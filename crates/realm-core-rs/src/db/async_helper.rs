@@ -6,8 +6,8 @@ use super::options::DbOptions;
 use super::*;
 use crate::abi::vtable::{name_bytes, si_class_type_info};
 use crate::cxx::operator_delete;
-use crate::mutex::Condition;
 use crate::shared_ptr::InPlaceBlock;
+use crate::transaction::Transaction;
 use crate::unique_function::{Impl, UniqueFunction};
 
 // ---------------------------------------------------------------------------
@@ -45,63 +45,6 @@ pub extern "C-unwind" fn db_async_sync_to_disk(this: &Db, f: &mut UniqueFunction
 }
 
 // --- async_request_write_mutex ----------------------------------------------------
-
-/// `Transaction::AsyncState`
-#[repr(i32)]
-enum AsyncStage {
-    Requesting = 1,
-    HasLock = 2,
-}
-
-/// The members of a `Transaction` for asynchronous writes. The class is not converted yet.
-///
-/// The mutex protects the other members.
-#[derive(Clone, Copy)]
-struct AsyncState<'a> {
-    transaction: *mut u8,
-    db: &'a Db,
-    mutex: &'a Mutex,
-    condition: &'a Condition,
-}
-
-impl<'a> AsyncState<'a> {
-    /// # Safety
-    /// `transaction` must be a `Transaction` during `'a`.
-    unsafe fn new(transaction: *mut u8) -> Self {
-        // SAFETY: same contract. The members are at these offsets.
-        unsafe {
-            AsyncState {
-                transaction,
-                db: Db::from_ptr((*transaction.add(L::Transaction_db).cast::<SharedPtr>()).get()),
-                mutex: &*transaction.add(L::Transaction_m_async_mutex).cast(),
-                condition: &*transaction.add(L::Transaction_m_async_cv).cast(),
-            }
-        }
-    }
-
-    fn stage(&self) -> &'a Cell<i32> {
-        // SAFETY: the transaction has the member at this offset.
-        unsafe { &*self.transaction.add(L::Transaction_m_async_stage).cast() }
-    }
-
-    /// When the write lock was requested, in nanoseconds.
-    fn request_time(&self) -> &'a Cell<i64> {
-        // SAFETY: the transaction has the member at this offset.
-        unsafe { &*self.transaction.add(L::Transaction_m_request_time_point).cast() }
-    }
-
-    /// Something waits for `condition`.
-    fn waiting_for_write_lock(&self) -> &'a Cell<bool> {
-        // SAFETY: the transaction has the member at this offset.
-        unsafe { &*self.transaction.add(L::Transaction_m_waiting_for_write_lock).cast() }
-    }
-
-    /// The number of the transaction in log messages.
-    fn log_id(&self) -> Printable {
-        // SAFETY: the transaction has the member at this offset.
-        Printable::uint(unsafe { self.transaction.add(L::Transaction_m_log_id).cast::<u32>().read() }.into())
-    }
-}
 
 /// The lambda `[weak_tr, cb = std::move(when_acquired)]` in a
 /// `UniqueFunction<void()>::SpecificImpl`.
@@ -158,25 +101,11 @@ unsafe extern "C-unwind" fn got_write_lock_d0(this: *mut GotWriteLock) {
 unsafe extern "C-unwind" fn got_write_lock_call(this: *const GotWriteLock) {
     // SAFETY: same contract.
     let this = unsafe { &*this };
-    let mut transaction = None;
-    let Some(object) = this.transaction.lock().map(|new| transaction.insert(new).get()).filter(|t| !t.is_null()) else {
+    let Some(transaction) = this.transaction.lock().filter(|transaction| !transaction.get().is_null()) else {
         return;
     };
-    // SAFETY: `transaction` keeps the object alive.
-    let state = unsafe { AsyncState::new(object) };
-    let _lock = state.mutex.lock(); // Throws
-    if state.stage().get() == AsyncStage::Requesting as i32 {
-        state.stage().set(AsyncStage::HasLock as i32);
-    }
-    if state.db.logger().is_some() {
-        let time = Instant(state.request_time().get()).microseconds_until(Instant::now());
-        state.db.log_transaction(LEVEL_TRACE, c"Tr %1, Got write lock in %2 us", &[state.log_id(), time]); // Throws
-    }
-    if state.waiting_for_write_lock().replace(false) {
-        state.condition.notify_one();
-    } else if !this.when_acquired.is_empty() {
-        this.when_acquired.call(); // Throws
-    }
+    // SAFETY: the pointer keeps the transaction alive.
+    let _lock = unsafe { Transaction::from_ptr(transaction.get()) }.got_write_lock(&this.when_acquired); // Throws
     // As in C++, the transaction is released while this has the mutex.
     drop(transaction);
 }
@@ -191,14 +120,8 @@ pub unsafe extern "C-unwind" fn db_async_request_write_mutex(
     transaction: &SharedPtr,
     when_acquired: &mut UniqueFunction,
 ) {
-    {
-        // SAFETY: same contract.
-        let state = unsafe { AsyncState::new(transaction.get()) };
-        let _lock = state.mutex.lock(); // Throws
-        state.stage().set(AsyncStage::Requesting as i32);
-        state.request_time().set(Instant::now().0);
-        state.db.log_transaction(LEVEL_TRACE, c"Tr %1: Async request write lock", &[state.log_id()]); // Throws
-    }
+    // SAFETY: same contract.
+    unsafe { Transaction::from_ptr(transaction.get()) }.request_write_lock(); // Throws
     let function = CxxBox::new(GotWriteLock {
         // SAFETY: the vtable is that of this class.
         base: unsafe { Impl::new(address_point(&GOT_WRITE_LOCK_VTABLE)) },

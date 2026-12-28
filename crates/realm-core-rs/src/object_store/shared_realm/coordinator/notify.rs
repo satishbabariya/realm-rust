@@ -510,7 +510,7 @@ pub unsafe extern "C-unwind" fn commit_write(this: *mut u8, realm: *mut u8, comm
         let tr = transaction(realm);
         {
             let _lock = Guard::new(this.add(CO_NOTIFIER_MUTEX));
-            transaction_commit_and_continue_as_read(tr, commit_to_disk as u8 as u32);
+            transaction_commit_and_continue_as_read(crate::transaction::Transaction::from_ptr(tr), commit_to_disk as u8 as u32);
             let v = this.add(CO_NOTIFIERS);
             let mut have_notifiers = false;
             for i in 0..vlen(v, 16) {
@@ -522,7 +522,7 @@ pub unsafe extern "C-unwind" fn commit_write(this: *mut u8, realm: *mut u8, comm
             }
             if have_notifiers {
                 let mut r: Sp = [null_mut(); 2];
-                transaction_duplicate(&mut r, tr);
+                transaction_duplicate((&raw mut r).cast(), crate::transaction::Transaction::from_ptr(tr));
                 sp_assign(this.add(CO_SKIP_VERSION), r);
             }
         }

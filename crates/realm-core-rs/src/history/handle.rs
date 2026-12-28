@@ -145,6 +145,33 @@ impl<'a> HistoryRef<'a> {
     }
 }
 
+/// A `std::unique_ptr<_impl::History>` that is not null.
+#[repr(transparent)]
+pub(crate) struct OwnedHistory(HistoryRef<'static>);
+const _: () = assert!(size_of::<Option<OwnedHistory>>() == 8);
+
+impl OwnedHistory {
+    /// # Safety
+    /// `history` must be null or a history from `new`, which this owns now.
+    pub(crate) unsafe fn from_raw(history: *mut u8) -> Option<Self> {
+        // SAFETY: same contract. The history lives until this is dropped.
+        unsafe { HistoryRef::from_ptr(history) }.map(OwnedHistory)
+    }
+
+    pub(crate) fn as_ref(&self) -> HistoryRef<'_> {
+        self.0
+    }
+}
+
+impl Drop for OwnedHistory {
+    fn drop(&mut self) {
+        type Delete = unsafe extern "C-unwind" fn(*mut u8);
+        const DELETE: usize = 8;
+        // SAFETY: this owns the history. The deleting destructor is the second function.
+        unsafe { vtable_fn::<Delete>(self.0.as_ptr(), DELETE)(self.0.as_ptr()) }
+    }
+}
+
 /// `bool History::no_pending_local_changes(version_type) const`
 #[export_name = "_ZNK5realm5_impl7History24no_pending_local_changesEm"]
 pub extern "C" fn default_no_pending_local_changes(_this: *const u8, _version: u64) -> bool {

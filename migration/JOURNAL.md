@@ -6971,3 +6971,11 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   `alloc_slab.rs` is typed.
 - **The callback for a write lock releases the transaction while it has the mutex of that transaction,** as C++ does.
 - **`DB::create` for a database in memory does not make the temporary `unique_ptr` of the history.** It has no side effects.
+- **`Transaction` is typed, with its stages as Rust enums.** A stage that C++ does not have is a panic. Its vtable and RTTI are
+  Rust statics now, not assembly.
+- **Using the database of a transaction that has ended is a panic.** Only `get_repl` accepts it, because in C++ it is an address
+  calculation that always gives a result.
+- **The committer of a commit lives until the read locks are released,** as in C++. The order of frees depends on that.
+- **`advance_read` with and without an observer is one function** with an `Option`. The C++ templates differ only in calls to the
+  observer, and to an empty one those calls do nothing.
+- **Copies of the logger's `shared_ptr` during a call are not made.** The database keeps the logger alive.

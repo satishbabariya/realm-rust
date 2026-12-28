@@ -14,7 +14,7 @@ use crate::group::write_path as group_write;
 use crate::object_store::transact_log_handler::cancel as transaction_cancel;
 use crate::transaction::{
     async_complete_writes as transaction_async_complete_writes,
-    promote_to_async as transaction_promote_to_async,
+    promote_to_async as transaction_promote_to_async, Transaction,
 };
 use crate::transaction::replicate::copy_to as transaction_copy_to;
 
@@ -316,7 +316,7 @@ pub unsafe extern "C-unwind" fn has_pending_async_work(this: *const u8) -> bool 
             return true;
         }
         let t = tr(this);
-        !t.is_null() && crate::transaction::is_async(t)
+        !t.is_null() && Transaction::from_ptr(t).is_async()
     }
 }
 
@@ -333,7 +333,7 @@ pub unsafe extern "C-unwind" fn call_completion_callbacks(this: *mut u8) {
             return;
         }
         let _sending_completions = CountGuard::new(at(this, R_RUNNING_COMPLETIONS));
-        let error = ExceptionPtr(crate::transaction::take_commit_exception(tr(this)));
+        let error = ExceptionPtr(Transaction::from_ptr(tr(this)).take_commit_exception().into_raw());
         // auto completions = std::move(m_async_commit_q);
         struct Completions([*mut u8; 3]);
         impl Drop for Completions {
@@ -392,7 +392,7 @@ pub unsafe extern "C-unwind" fn check_pending_write_requests(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         if !write_q_empty(this) {
-            if crate::transaction::is_async(tr(this)) {
+            if Transaction::from_ptr(tr(this)).is_async() {
                 run_writes_on_proper_thread(this);
             } else {
                 coord_async_request_write_mutex(coord(this), this);
@@ -517,7 +517,7 @@ pub unsafe extern "C-unwind" fn end_current_write(this: *mut u8, check_pending: 
             }
         }
         let mut uf = Uf(new_impl(ECW_IMPL_SIZE, &raw const realm_rs_sr_ecw_vtable, self_sp, this));
-        transaction_async_complete_writes(t, (&raw mut uf.0).cast());
+        transaction_async_complete_writes(Transaction::from_ptr(t), &mut *(&raw mut uf.0).cast());
         drop(uf);
         if check_pending && commit_q_empty(this) {
             check_pending_write_requests(this);
@@ -624,7 +624,7 @@ pub unsafe extern "C-unwind" fn run_writes(this: *mut u8) {
             // Realm might have been closed
             return;
         }
-        if crate::transaction::is_synchronizing(t) {
+        if Transaction::from_ptr(t).is_synchronizing() {
             // Wait for the synchronization complete callback before we run more
             // writes as we can't add commits while in that state
             return;
@@ -639,7 +639,7 @@ pub unsafe extern "C-unwind" fn run_writes(this: *mut u8) {
         let mut run_limit: i32 = 20; // max number of commits without full sync to disk
         while !write_q_empty(this) && !tr(this).is_null() {
             // We might have made a sync commit and thereby given up the write lock
-            if !crate::transaction::holds_write_mutex_pub(tr(this)) {
+            if !Transaction::from_ptr(tr(this)).holds_write_mutex() {
                 return;
             }
 
@@ -770,7 +770,7 @@ pub unsafe extern "C-unwind" fn async_begin_transaction(this: *mut u8, the_write
         drop(desc);
 
         if rd::<usize>(this, R_RUNNING_WRITES) == 0
-            && !crate::transaction::is_async(tr(this))
+            && !Transaction::from_ptr(tr(this)).is_async()
             && tr_stage(tr(this)) != STAGE_WRITING
         {
             coord_async_request_write_mutex(coord(this), this);
@@ -876,7 +876,7 @@ pub unsafe extern "C-unwind" fn async_commit_transaction(this: *mut u8, completi
             throw_wts(b"Can't commit a non-existing write transaction");
         }
 
-        transaction_promote_to_async(tr(this));
+        transaction_promote_to_async(Transaction::from_ptr(tr(this)));
         // grab a version lock on current version, push it along with the done block
         // do in-buffer-cache commit_transaction();
         let handle: u32 = rd(this, R_HANDLE);
@@ -1000,7 +1000,7 @@ pub unsafe extern "C-unwind" fn do_begin_transaction(this: *mut u8) {
         );
         super::schema::cache_new_schema(this);
         let t = tr(this);
-        if !t.is_null() && !crate::transaction::has_unsynced_commits(t) {
+        if !t.is_null() && !Transaction::from_ptr(t).has_unsynced_commits() {
             call_completion_callbacks(this);
         }
         drop(sending_notifications);
@@ -1111,9 +1111,9 @@ pub unsafe extern "C-unwind" fn do_invalidate(this: *mut u8) {
         if !immutable(this) {
             let t = tr(this);
             if !t.is_null() {
-                transaction_prepare_for_close(t);
+                transaction_prepare_for_close(Transaction::from_ptr(t));
                 call_completion_callbacks(this);
-                transaction_close(transaction(this));
+                transaction_close(Transaction::from_ptr(transaction(this)));
             }
         }
         sp_reset(this.add(R_TR));

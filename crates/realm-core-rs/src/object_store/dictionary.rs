@@ -50,7 +50,7 @@ use crate::types::OptMixed;
 use crate::table_ref::TableRefRepr;
 use crate::object_store::shared_realm::transaction as realm_transaction;
 use crate::transaction::duplicate as transaction_duplicate;
-use crate::transaction::advance_read::advance_read_null_observer as transaction_advance_read_null;
+use crate::transaction::Transaction;
 use crate::transaction::import::import_copy_of_collection as transaction_import_copy_of;
 use crate::obj::get_target_table as obj_get_target_table;
 
@@ -1592,7 +1592,8 @@ unsafe fn handler_call(h: *mut Handler, c: *const u8) {
         } else {
             let current = dict_transaction((*h).dict);
             let v = *(current.add(TRANSACTION_READ_LOCK) as *const [u64; 2]);
-            transaction_advance_read_null((*h).prev_rt[0] as *mut u8, core::ptr::null_mut(), v[0], v[1]);
+            let version = crate::db::VersionId { version: v[0], index: v[1] };
+            Transaction::from_ptr((*h).prev_rt[0] as *const u8).advance_read(None, version);
         }
         (*cs).collection_was_cleared = *c.add(CCS_WAS_CLEARED) != 0;
 
@@ -1742,7 +1743,7 @@ pub unsafe extern "C-unwind" fn dictionary_add_key_based_notification_callback(
         }
         let hg = HandlerGuard(&mut h);
         let tr = dict_transaction(h.dict);
-        transaction_duplicate((&raw mut h.prev_rt).cast(), tr);
+        transaction_duplicate((&raw mut h.prev_rt).cast(), Transaction::from_ptr(tr));
         let mut copy = [0usize; 2];
         transaction_import_copy_of((&raw mut copy).cast(), h.prev_rt[0] as *mut u8, h.dict);
         let cast = if copy[0] != 0 {

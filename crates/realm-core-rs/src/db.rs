@@ -47,9 +47,7 @@ use crate::replication::handle::Replication;
 use crate::serializer::s_bytes;
 use crate::throw::Class;
 use crate::to_string::with_built;
-use crate::transaction::{
-    close as transaction_close, initialize_replication as transaction_initialize_replication, transaction_c1,
-};
+use crate::transaction::{close as transaction_close, initialize_replication, transaction_d0, Stage, Transaction};
 pub(crate) use crate::types::Printable;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
@@ -80,18 +78,21 @@ extern "C" {
 }
 
 /// A time in nanoseconds, to measure how long something takes.
+#[repr(transparent)]
 #[derive(Clone, Copy)]
-struct Instant(i64);
+pub(crate) struct Instant(i64);
 
 impl Instant {
+    pub(crate) const ZERO: Self = Instant(0);
+
     /// `std::chrono::steady_clock::now()`
-    fn now() -> Self {
+    pub(crate) fn now() -> Self {
         // SAFETY: the function has no requirements.
         Instant(unsafe { steady_clock_now() })
     }
 
     /// The microseconds from this time to `end`, for a message.
-    fn microseconds_until(self, end: Instant) -> Printable {
+    pub(crate) fn microseconds_until(self, end: Instant) -> Printable {
         Printable::int((end.0 - self.0) / 1000)
     }
 }
@@ -283,11 +284,6 @@ impl Db {
         unsafe { self.logger.get().get().cast::<Logger>().as_ref() }
     }
 
-    /// `m_logger`
-    pub(crate) fn shared_logger(&self) -> &SharedPtr {
-        self.logger.get()
-    }
-
     /// `if (m_logger) m_logger->log(LogCategory::transaction, level, fmt, args...)`
     pub(crate) fn log_transaction(&self, level: i32, fmt: &CStr, args: &[Printable]) {
         if let Some(logger) = self.logger() {
@@ -296,10 +292,19 @@ impl Db {
     }
 
     /// `if (m_logger) m_logger->log(level, fmt, args...)`
-    fn log(&self, level: i32, fmt: &CStr, args: &[Printable]) {
+    pub(crate) fn log(&self, level: i32, fmt: &CStr, args: &[Printable]) {
         if let Some(logger) = self.logger() {
             logger.log_format(logger.category(), level, fmt, args); // Throws
         }
+    }
+
+    /// `reset_free_space_tracking()`: frees what a write transaction wrote since the last commit.
+    ///
+    /// # Safety
+    /// Nothing uses these nodes after this.
+    pub(crate) unsafe fn reset_free_space_tracking(&self) {
+        // SAFETY: same contract.
+        unsafe { self.alloc.reset_free_space_tracking() } // Throws
     }
 
     /// The size of the free space and of the rest, after the last commit of this object.
@@ -460,6 +465,7 @@ pub(crate) const LEVEL_TRACE: i32 = 1;
 pub(crate) const LEVEL_DEBUG: i32 = 2;
 pub(crate) const LEVEL_DETAIL: i32 = 3;
 pub(crate) const LEVEL_INFO: i32 = 4;
+pub(crate) const LEVEL_ERROR: i32 = 6;
 
 // ---------------------------------------------------------------------------
 // std::string helpers
@@ -618,7 +624,7 @@ struct TransactionBlock {
     vptr: *const u8,
     use_count: i32,
     weak_count: i32,
-    transaction: *mut u8,
+    transaction: *mut Transaction,
 }
 const _: () = assert!(size_of::<TransactionBlock>() == 0x18 && offset_of!(TransactionBlock, transaction) == 0x10);
 // SAFETY: no field points into the object.
@@ -662,28 +668,26 @@ extern "C" fn transaction_block_get_deleter(_this: *mut TransactionBlock, _type_
 ///
 /// # Safety
 /// `transaction` must be a `Transaction` from `new`, and is not used again.
-unsafe fn delete_transaction(transaction: *mut u8) {
-    // SAFETY: same contract. The deleting destructor is the second function.
+unsafe fn delete_transaction(transaction: *mut Transaction) {
+    // SAFETY: same contract. The class has no subclass.
     unsafe {
-        transaction_close(transaction); // Throws
-        vtable_fn::<unsafe extern "C-unwind" fn(*mut u8)>(transaction, 8)(transaction)
+        transaction_close(&*transaction); // Throws
+        transaction_d0(transaction);
     }
 }
 
 impl Db {
     /// `make_transaction_ref(shared_from_this(), &m_alloc, lock, stage)`: a new `Transaction`, which owns the
     /// read lock from then on.
-    fn make_transaction_ref(&self, lock: &ReadLockInfo, stage: i32) -> TransactionRef {
-        type Storage = [u64; L::Transaction_SIZE / 8];
+    fn make_transaction_ref(&self, lock: &ReadLockInfo, stage: Stage) -> TransactionRef {
         let db = self.shared_from_this(); // Throws
         // SAFETY: this constructs the transaction, which copies the pointer to the database. If there
         // is no memory for the control block, C++ also calls the deleter.
         unsafe {
-            let transaction = CxxBox::construct(|this: *mut Storage| {
-                transaction_c1(this.cast(), (&raw const db).cast(), self.alloc(), lock, stage) // Throws
+            let transaction = CxxBox::construct(|this| {
+                Transaction::construct(this, &db, self.alloc(), lock, stage) // Throws
             })
-            .into_raw()
-            .cast();
+            .into_raw();
             drop(db);
             let on_unwind = OnUnwind::new(transaction, |transaction| delete_transaction(transaction));
             let block = CxxBox::new(TransactionBlock {
@@ -693,7 +697,7 @@ impl Db {
                 transaction,
             }); // Throws
             on_unwind.disarm();
-            TransactionRef::new(SharedPtr::from_raw([transaction, block.into_raw().cast()]))
+            TransactionRef::new(SharedPtr::from_raw([transaction.cast(), block.into_raw().cast()]))
         }
     }
 }
@@ -752,15 +756,6 @@ pub extern "C-unwind" fn db_get_version_of_latest_snapshot(this: &Db) -> u64 {
     db_get_version_id_of_latest_snapshot(this).version // Throws
 }
 
-/// `Transaction::get_version()` (inline): `m_read_lock.m_version`.
-///
-/// # Safety
-/// `transaction` must be a `Transaction`.
-unsafe fn transaction_version(transaction: *const u8) -> u64 {
-    // SAFETY: same contract. The read lock is at this offset.
-    unsafe { (*transaction.add(L::Transaction_m_read_lock).cast::<ReadLockInfo>()).version }
-}
-
 /// `bool DB::has_changed(TransactionRef& tr)`
 ///
 /// # Safety
@@ -768,7 +763,7 @@ unsafe fn transaction_version(transaction: *const u8) -> u64 {
 #[export_name = "_ZN5realm2DB11has_changedERSt10shared_ptrINS_11TransactionEE"]
 pub unsafe extern "C-unwind" fn db_has_changed(this: &Db, tr: &SharedPtr) -> bool {
     // SAFETY: same contract.
-    this.fake_read_lock().is_none() && unsafe { transaction_version(tr.get()) } != db_get_version_of_latest_snapshot(this)
+    this.fake_read_lock().is_none() && unsafe { Transaction::from_ptr(tr.get()) }.version() != db_get_version_of_latest_snapshot(this)
     // Throws
 }
 
@@ -780,7 +775,7 @@ pub unsafe extern "C-unwind" fn db_has_changed(this: &Db, tr: &SharedPtr) -> boo
 pub unsafe extern "C-unwind" fn db_wait_for_change(this: &Db, tr: &SharedPtr) -> bool {
     let lock = this.controlmutex.lock(); // Throws
     // SAFETY: same contract.
-    let version = unsafe { transaction_version(tr.get()) };
+    let version = unsafe { Transaction::from_ptr(tr.get()) }.version();
     let latest_version = &this.info().latest_version_number;
     while version == latest_version.get() && this.wait_for_change_enabled.get() {
         this.new_commit_available.wait(&lock, None); // Throws
@@ -870,7 +865,7 @@ pub extern "C-unwind" fn db_remove_commit_listener(this: &Db, listener: *mut u8)
 /// `DisableReplication`: the database has no replication while this exists.
 #[repr(C)]
 pub struct DisableReplication {
-    transaction: *mut u8,
+    transaction: *const Transaction,
     owner: SharedPtr,
     replication: *const Replication,
     version: u64,
@@ -883,14 +878,11 @@ const _: () = {
 impl DisableReplication {
     /// # Safety
     /// `transaction` must be a `Transaction` for as long as the result exists.
-    unsafe fn new(transaction: *mut u8) -> Self {
-        // SAFETY: same contract. The members of the transaction are at these offsets.
-        unsafe {
-            let owner = (*transaction.add(L::Transaction_db).cast::<SharedPtr>()).clone();
-            let replication = Db::from_ptr(owner.get()).replication.replace(core::ptr::null());
-            transaction.add(L::Transaction_m_history).cast::<*mut u8>().write(null_mut());
-            DisableReplication { transaction, owner, replication, version: transaction_version(transaction) }
-        }
+    unsafe fn new(transaction: &Transaction) -> Self {
+        let owner = transaction.clone_db();
+        let replication = transaction.db().replication.replace(core::ptr::null());
+        transaction.forget_history();
+        DisableReplication { transaction, owner, replication, version: transaction.version() }
     }
 }
 
@@ -898,11 +890,10 @@ impl DisableReplication {
 impl Drop for DisableReplication {
     fn drop(&mut self) {
         // SAFETY: the contract of `new`, and this owns the database.
-        unsafe {
-            Db::from_ptr(self.owner.get()).replication.set(self.replication);
-            if self.version != transaction_version(self.transaction) {
-                transaction_initialize_replication(self.transaction); // Throws
-            }
+        let (db, transaction) = unsafe { (Db::from_ptr(self.owner.get()), &*self.transaction) };
+        db.replication.set(self.replication);
+        if self.version != transaction.version() {
+            initialize_replication(transaction); // Throws
         }
     }
 }
@@ -912,7 +903,7 @@ impl Drop for DisableReplication {
 /// # Safety
 /// `this` must be writable. The rest is as for `DisableReplication::new`.
 #[export_name = "_ZN5realm18DisableReplicationC1ERNS_11TransactionE"]
-pub unsafe extern "C" fn disable_replication_c1(this: *mut DisableReplication, t: *mut u8) {
+pub unsafe extern "C" fn disable_replication_c1(this: *mut DisableReplication, t: &Transaction) {
     // SAFETY: same contract.
     unsafe { this.write(DisableReplication::new(t)) }
 }
@@ -920,7 +911,7 @@ pub unsafe extern "C" fn disable_replication_c1(this: *mut DisableReplication, t
 /// # Safety
 /// As for [`disable_replication_c1`].
 #[export_name = "_ZN5realm18DisableReplicationC2ERNS_11TransactionE"]
-pub unsafe extern "C" fn disable_replication_c2(this: *mut DisableReplication, t: *mut u8) {
+pub unsafe extern "C" fn disable_replication_c2(this: *mut DisableReplication, t: &Transaction) {
     // SAFETY: same contract.
     unsafe { this.write(DisableReplication::new(t)) }
 }

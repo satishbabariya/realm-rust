@@ -9,6 +9,7 @@
 
 use core::cell::UnsafeCell;
 
+use super::{commit_and_continue_writing, Transaction};
 use crate::cluster_tree::Step;
 use crate::collection::base::CollectionType;
 use crate::copy_replication::CopyReplication;
@@ -222,11 +223,10 @@ fn add_class(repl: &Replication, table: &Table) {
 /// `void Transaction::replicate(Transaction* dest, Replication& repl) const`
 ///
 /// # Safety
-/// `destination` must be a `Transaction` that can write. It can be the same one as `source`.
+/// `destination` must be a write transaction. It can be the same one as `source`.
 #[export_name = "_ZNK5realm11Transaction9replicateEPS0_RNS_11ReplicationE"]
-pub unsafe extern "C-unwind" fn replicate(source: &Group, destination: *mut u8, repl: &Replication) {
-    // SAFETY: same contract.
-    let commit = || unsafe { super::commit_and_continue_writing(destination) }; // Throws
+pub unsafe extern "C-unwind" fn replicate(source: &Group, destination: &Transaction, repl: &Replication) {
+    let commit = || commit_and_continue_writing(destination); // Throws
     // Only the public tables. SAFETY: the name is in the file.
     let is_public = |name: StringData| unsafe { name.as_bytes() }.is_some_and(|name| name.starts_with(b"class_"));
     let keys = source.table_keys(is_public); // Throws
@@ -277,7 +277,7 @@ pub unsafe extern "C-unwind" fn copy_to(source: &Group, destination: &SharedPtr)
             |this| CopyReplication::destroy(this.cast()),
             |copy| {
                 let repl = Replication::from_ptr(copy.get().cast()).expect("the object is not null");
-                replicate(source, destination.get(), repl); // Throws
+                replicate(source, Transaction::from_ptr(destination.get()), repl); // Throws
             },
         );
     }

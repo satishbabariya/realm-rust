@@ -1,508 +1,472 @@
 //! Port of `realm/transaction.cpp`: `Transaction` (a `Group` bound to a read
 //! lock of a `DB`), its commit / rollback / end-read paths, the async-write
-//! state machine (`m_async_stage` under `m_async_mutex`), `import_copy_of`
-//! for every accessor kind, file-format upgrade, `copy_to` / `replicate`
-//! (in `transaction/replicate.rs`), `cow_outliers` (the `NodeTree` walk) and
-//! the `log_stage` map.
+//! state machine (`async_stage` under `async_mutex`), file-format upgrade and
+//! `cow_outliers` (the `NodeTree` walk). The submodules have `import_copy_of`
+//! for every accessor kind (`import`), `copy_to` / `replicate` (`replicate`),
+//! `advance_read` and the other functions that take an observer, and the
+//! `log_stage` map (`statics`).
 //!
-//! Layout. `Transaction` is C++-shaped memory: member offsets come from the
-//! layout probe (`Transaction_*`). transaction.o was the only definer of the
-//! `Transaction` vtable, RTTI and the inline virtuals `is_frozen` / `get_repl`;
-//! all are defined here.
-//!
-//! The C++ inlines several header constructors (`LnkLst()`, `LnkSet()`,
-//! `LnkLst(const Obj&, ColKey)` through `Obj::get_linklist_ptr`, `LnkSet(...)`
-//! through `Obj::get_linkset_ptr`, `CopyReplication(TransactionRef)`). They are
-//! mirrored store by store from the oracle's object code (see
-//! `transaction/import.rs`), since the heap layout of those objects is what the
-//! rest of the C++ reads.
+//! transaction.o was the only definer of the `Transaction` vtable, RTTI and the
+//! inline virtuals `is_frozen` / `get_repl`; all are defined here.
 //!
 //! Release build: `REALM_ASSERT` compiles to nothing; `REALM_UNREACHABLE`
 //! calls `util::terminate`.
 
-#![allow(clippy::missing_safety_doc)]
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::table::Table;
-use crate::abi::layout as L;
-use crate::db::{
-    logger_do_log, p_int, p_uint, throw_wrong_transaction_state, would_log, Db, SharedPtr, VersionId, LEVEL_INFO,
-    LEVEL_TRACE,
-};
+use core::cell::Cell;
+use core::mem::offset_of;
 use core::ptr::null_mut;
 
-pub(crate) mod advance_read;
-pub(crate) mod observe;
+use crate::abi::array::{ArrayCell, LocalArray};
+use crate::abi::layout as L;
+use crate::abi::vtable::{address_point, name_bytes, si_class_type_info, Slot};
 use crate::catch::{catch, ExceptionPtr, StdException};
+use crate::cxx::{noexcept, operator_delete, OnUnwind};
+use crate::db::async_helper::{db_async_end_write, db_async_sync_to_disk};
+use crate::db::txn::{
+    db_do_begin_possibly_async_write, db_do_commit, db_do_release_read_lock, db_end_write_on_correct_thread,
+    db_leak_read_lock, db_release_read_lock, with_committer,
+};
+use crate::db::{
+    db_get_version_of_latest_snapshot, throw_wrong_transaction_state, Db, Instant, LockType, Printable, ReadLockInfo,
+    SharedPtr, TransactionRef, VersionId, LEVEL_ERROR, LEVEL_INFO, LEVEL_TRACE,
+};
+use crate::group::handle::{fake_target_file_format, Group};
+use crate::group::{group_c2_slab, group_d2, group_get_child_ref, group_update_child_ref};
+use crate::history::handle::{HistoryRef, OwnedHistory};
+use crate::libstdcxx::StdVec;
+use crate::mutex::{Condition, Locked, Mutex};
+use crate::table::index::do_add_search_index;
+use crate::table::migrations::{migrate_set_orderings, migrate_sets_and_dictionaries};
+use crate::table::misc::migrate_col_keys;
+use crate::table::objects::clear as table_clear;
+use crate::table::COLKEY_NULL;
+pub use crate::types::TableRef;
 use crate::unique_function::UniqueFunction;
+
+pub(crate) mod advance_read;
 pub(crate) mod import;
+pub(crate) mod observe;
 pub(crate) mod replicate;
 mod statics;
 
 pub(crate) use statics::init_statics;
-use crate::alloc_slab::reset_free_space_tracking as slab_reset_free_space_tracking;
-use crate::db::async_helper::{db_async_end_write, db_async_sync_to_disk};
-use crate::db::txn::{
-    db_do_begin_possibly_async_write, db_do_release_read_lock, db_end_write_on_correct_thread,
-    db_leak_read_lock, db_release_read_lock, db_start_frozen, db_start_read,
-};
-use crate::group::{
-    do_get_table as group_do_get_table,
-    flush_accessors_for_commit as group_flush_accessors_for_commit,
-    get_file_format_version as group_get_file_format_version, group_c2_slab as group_c2, group_d2,
-    group_detach, group_key2ndx_checked, group_size, table_key_iterator_deref,
-    table_key_iterator_inc,
-};
-use crate::group_writer::{group_committer_c1, group_committer_d1};
-use crate::table::index::do_add_search_index as table_do_add_search_index;
-use crate::table::migrations::{
-    migrate_set_orderings as table_migrate_set_orderings,
-    migrate_sets_and_dictionaries as table_migrate_sets_and_dictionaries,
-};
-use crate::table::misc::migrate_col_keys as table_migrate_col_keys;
-use crate::table::objects::{
-    clear as table_clear, get_primary_key_column as table_get_primary_key_column,
-};
-use crate::table_ref::table_ref_arrow;
-pub use crate::types::TableRef;
-use crate::db::txn::db_do_commit;
-use crate::db::{LockType, ReadLockInfo};
-use crate::group_writer::group_committer_commit;
-use crate::group::{
-    attach_shared as group_attach_shared, remap_and_update_refs as group_remap_and_update_refs,
-};
-use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
 
-pub(crate) const TRANSACTION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/transaction.cpp\0");
-
-#[inline(always)]
-unsafe fn fld<T>(base: *const u8, off: usize) -> *mut T {
-    base.add(off).cast_mut().cast()
-}
-
-/// The function in the vtable of `obj` at byte offset `off` from the address
-/// point.
-#[inline(always)]
-unsafe fn vfn(obj: *const u8, off: usize) -> *const u8 {
-    let vptr = *(obj as *const *const u8);
-    *(vptr.add(off) as *const *const u8)
-}
-
-// --- layout ---------------------------------------------------------------------
-
-const T_DB: usize = L::Transaction_db;
-const T_DB_CB: usize = L::Transaction_db + 8;
-const T_HIST_READ: usize = L::Transaction_m_history_read;
-const T_HIST: usize = L::Transaction_m_history;
-const T_RL: usize = L::Transaction_m_read_lock;
-const T_OLDEST: usize = L::Transaction_m_oldest_version_not_persisted;
-/// `std::optional<ReadLockInfo>::_M_engaged`
-const T_OLDEST_SET: usize = T_OLDEST + L::RLI_SIZE;
-const T_COMMIT_EXC: usize = L::Transaction_m_commit_exception;
-const T_ASYNC_FAILED: usize = L::Transaction_m_async_commit_has_failed;
-const T_MUTEX: usize = L::Transaction_m_async_mutex;
-const T_CV: usize = L::Transaction_m_async_cv;
-const T_ASTAGE: usize = L::Transaction_m_async_stage;
-const T_REQ_TP: usize = L::Transaction_m_request_time_point;
-const T_WAIT_WL: usize = L::Transaction_m_waiting_for_write_lock;
-const T_WAIT_SYNC: usize = L::Transaction_m_waiting_for_sync;
-const T_STAGE: usize = L::Transaction_m_transact_stage;
-const T_LOG_ID: usize = L::Transaction_m_log_id;
-const STD_MUTEX_SIZE: usize = 40;
-/// `util::Logger::Level::error`
-const LEVEL_ERROR: i32 = 6;
 /// `IndexType::General`
 const INDEX_TYPE_GENERAL: i32 = 1;
 /// `Table::Type::TopLevelAsymmetric`
 const TABLE_TYPE_ASYMMETRIC: u8 = 2;
-/// `ClusterTree::m_size`
-const CLUSTER_TREE_M_SIZE: usize = 0x28;
-const _: () = assert!(L::Table_m_table_type == 0x578 && L::Table_m_clusters == 0x360);
 
-const _: () = assert!(
-    T_DB == 0x200 && T_HIST_READ == 0x210 && T_HIST == 0x218 && T_RL == 0x220 && T_OLDEST == 0x248 && T_OLDEST_SET == 0x270
-);
-const _: () = assert!(
-    T_COMMIT_EXC == 0x278 && T_ASYNC_FAILED == 0x280 && T_MUTEX == 0x288 && T_CV == 0x2b0 && T_ASTAGE == 0x2e0
-);
-const _: () = assert!(
-    T_REQ_TP == 0x2e8 && T_WAIT_WL == 0x2f0 && T_WAIT_SYNC == 0x2f1 && T_STAGE == 0x2f4 && T_LOG_ID == 0x2f8
-);
-const _: () = assert!(T_MUTEX + STD_MUTEX_SIZE == T_CV && L::Transaction_SIZE == 0x300 && L::Group_SIZE == T_DB);
-const _: () = assert!(L::RLI_SIZE == 40 && L::RLI_m_top_ref == 16 && L::RLI_m_file_size == 24 && L::RLI_m_type == 32);
+/// `DB::TransactStage`
+#[repr(i32)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    Ready = 0,
+    Reading = 1,
+    Writing = 2,
+    Frozen = 3,
+}
 
-// DB::TransactStage
-const STAGE_READY: i32 = 0;
-const STAGE_READING: i32 = 1;
-const STAGE_WRITING: i32 = 2;
-const STAGE_FROZEN: i32 = 3;
+impl Stage {
+    fn from_cpp(value: i32) -> Self {
+        match value {
+            0 => Stage::Ready,
+            1 => Stage::Reading,
+            2 => Stage::Writing,
+            3 => Stage::Frozen,
+            _ => panic!("there is no such stage of a transaction"),
+        }
+    }
+}
 
-// Transaction::AsyncState
-const ASYNC_IDLE: i32 = 0;
-const ASYNC_REQUESTING: i32 = 1;
-const ASYNC_HAS_LOCK: i32 = 2;
-const ASYNC_HAS_COMMITS: i32 = 3;
-const ASYNC_SYNCING: i32 = 4;
+/// `Transaction::AsyncState`: what the transaction does with the write lock for asynchronous writes.
+#[repr(i32)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AsyncStage {
+    Idle = 0,
+    Requesting = 1,
+    HasLock = 2,
+    HasCommits = 3,
+    Syncing = 4,
+}
 
-/// `DB::ReadLockInfo::Type::Live`
-
-/// `Replication` virtuals used here.
-const REPL_GET_HISTORY_WRITE: usize = 0x110;
-const REPL_CREATE_HISTORY_READ: usize = 0x118;
-/// `_impl::History::set_group(Group*, bool)`
-const HISTORY_SET_GROUP: usize = 0x40;
-/// Deleting destructor slot of a class with a virtual destructor first.
-const D0_VSLOT: usize = 8;
-
-/// `realm::VersionID` (both members `uint_fast64_t`), returned in RAX:RDX.
+/// `std::optional<ReadLockInfo>`
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct VersionID {
-    pub version: u64,
-    pub index: u64,
+struct OptionalReadLock {
+    lock: ReadLockInfo,
+    has_lock: bool,
 }
-const _: () = assert!(core::mem::size_of::<VersionID>() == 16);
+const _: () = assert!(offset_of!(OptionalReadLock, has_lock) == L::RLI_SIZE);
 
-/// `m_read_lock`
-#[inline]
-unsafe fn read_lock<'a>(t: *const u8) -> &'a ReadLockInfo {
-    &*fld(t, T_RL)
-}
+impl OptionalReadLock {
+    const NONE: Self = OptionalReadLock { lock: ReadLockInfo::NONE, has_lock: false };
 
-/// `db->grab_read_lock(ReadLockInfo::Live, VersionID())`
-unsafe fn grab_latest(t: *const u8) -> ReadLockInfo {
-    database(t).grab_read_lock(LockType::Live, VersionId::LATEST)
-}
+    fn some(lock: ReadLockInfo) -> Self {
+        OptionalReadLock { lock, has_lock: true }
+    }
 
-// --- externs --------------------------------------------------------------------
-
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNSt18condition_variableC1Ev"]
-    fn cv_c1(cv: *mut u8);
-    #[link_name = "_ZNSt18condition_variableD1Ev"]
-    fn cv_d1(cv: *mut u8);
-    #[link_name = "_ZNSt18condition_variable10notify_allEv"]
-    fn cv_notify_all(cv: *mut u8);
-    #[link_name = "_ZNSt18condition_variable4waitERSt11unique_lockISt5mutexE"]
-    fn cv_wait(cv: *mut u8, lock: *mut UniqueLockRepr);
-    #[link_name = "_ZSt20__throw_system_errori"]
-    fn throw_system_error(e: i32) -> !;
-    #[link_name = "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE10_M_releaseEv"]
-    fn sp_release_raw(ctrl: *mut u8);
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete_sized(p: *mut u8, n: usize);
-    #[link_name = "_ZSt20__throw_length_errorPKc"]
-    fn throw_length_error(msg: *const u8) -> !;
-}
-extern "C" {
-    fn pthread_mutex_lock(m: *mut u8) -> i32;
-    fn pthread_mutex_unlock(m: *mut u8) -> i32;
-}
-
-#[inline(always)]
-unsafe fn db(t: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(t, T_DB)
-}
-/// `*db`, which must not be null.
-pub(crate) unsafe fn database<'a>(t: *const u8) -> &'a Db {
-    Db::from_ptr(db(t))
-}
-/// `db->m_logger`, which can be null.
-unsafe fn db_logger(db: *mut u8) -> *mut u8 {
-    Db::from_ptr(db).shared_logger().get()
-}
-fn cat_transaction() -> *const u8 {
-    (&raw const *crate::logger::CAT_TRANSACTION.get()).cast()
-}
-/// `repl->initiate_transact(group, current_version, history_updated)`
-unsafe fn repl_initiate_transact(repl: *mut u8, group: *mut u8, current_version: u64, history_updated: bool) {
-    let repl = crate::replication::handle::Replication::from_ptr(repl).expect("there is a replication");
-    repl.initiate_transact(group, current_version, history_updated)
-}
-#[inline(always)]
-unsafe fn stage(t: *const u8) -> i32 {
-    *fld::<i32>(t, T_STAGE)
-}
-#[inline(always)]
-unsafe fn log_id(t: *const u8) -> u64 {
-    *fld::<u32>(t, T_LOG_ID) as u64
-}
-#[inline(always)]
-unsafe fn oldest_set(t: *const u8) -> bool {
-    *fld::<bool>(t, T_OLDEST_SET)
-}
-
-// --- std::mutex / unique_lock ----------------------------------------------------
-
-unsafe fn std_mutex_lock(m: *mut u8) {
-    let e = pthread_mutex_lock(m);
-    if e != 0 {
-        throw_system_error(e);
+    fn get(self) -> Option<ReadLockInfo> {
+        self.has_lock.then_some(self.lock)
     }
 }
 
-/// `std::unique_lock<std::mutex>` as `condition_variable::wait` sees it.
+/// `Transaction`: a group at one version of a database.
+///
+/// `DB` makes the objects with `new`, and C++ functions that are not ported read the fields. The thread
+/// of the commit helper uses the part for asynchronous writes, which `async_mutex` protects.
 #[repr(C)]
-struct UniqueLockRepr {
-    m: *mut u8,
-    owns: bool,
+pub struct Transaction {
+    /// The base class.
+    group: Group,
+    /// The database, or null after the end of the transaction.
+    db: Cell<SharedPtr>,
+    history_read: Cell<Option<OwnedHistory>>,
+    /// The history in use, or null: that in `history_read`, or the one of the replication.
+    history: Cell<*mut u8>,
+    read_lock: Cell<ReadLockInfo>,
+    /// The version of the last commit on disk, if there are commits which are not.
+    oldest_version_not_persisted: Cell<OptionalReadLock>,
+    /// Why the last asynchronous commit failed.
+    commit_exception: Cell<ExceptionPtr>,
+    async_commit_has_failed: Cell<bool>,
+    async_mutex: Mutex,
+    async_condition: Condition,
+    async_stage: Cell<AsyncStage>,
+    /// When the write lock was requested.
+    request_time: Cell<Instant>,
+    /// A thread waits for `async_condition`.
+    waiting_for_write_lock: Cell<bool>,
+    waiting_for_sync: Cell<bool>,
+    stage: Cell<Stage>,
+    /// The number of the transaction in log messages.
+    log_id: u32,
 }
-
-/// `util::CheckedLockGuard` / `CheckedUniqueLock` on `m_async_mutex`.
-struct AsyncLock(UniqueLockRepr);
-impl AsyncLock {
-    unsafe fn new(t: *mut u8) -> Self {
-        let m = t.add(T_MUTEX);
-        std_mutex_lock(m);
-        AsyncLock(UniqueLockRepr { m, owns: true })
-    }
-    unsafe fn unlock(&mut self) {
-        pthread_mutex_unlock(self.0.m);
-        self.0.owns = false;
-    }
-    /// `m_async_cv.wait(lck, [&] { return !*flag; })`
-    unsafe fn wait_while(&mut self, t: *mut u8, flag: usize) {
-        while *fld::<bool>(t, flag) {
-            cv_wait(t.add(T_CV), &mut self.0);
-        }
-    }
-}
-impl Drop for AsyncLock {
-    fn drop(&mut self) {
-        if self.0.owns {
-            unsafe { pthread_mutex_unlock(self.0.m) };
-        }
-    }
-}
+const _: () = {
+    assert!(size_of::<Transaction>() == L::Transaction_SIZE && offset_of!(Transaction, group) == 0);
+    assert!(offset_of!(Transaction, db) == L::Transaction_db);
+    assert!(offset_of!(Transaction, history_read) == L::Transaction_m_history_read);
+    assert!(offset_of!(Transaction, history) == L::Transaction_m_history);
+    assert!(offset_of!(Transaction, read_lock) == L::Transaction_m_read_lock);
+    assert!(
+        offset_of!(Transaction, oldest_version_not_persisted) == L::Transaction_m_oldest_version_not_persisted
+    );
+    assert!(offset_of!(Transaction, commit_exception) == L::Transaction_m_commit_exception);
+    assert!(offset_of!(Transaction, async_commit_has_failed) == L::Transaction_m_async_commit_has_failed);
+    assert!(offset_of!(Transaction, async_mutex) == L::Transaction_m_async_mutex);
+    assert!(offset_of!(Transaction, async_condition) == L::Transaction_m_async_cv);
+    assert!(offset_of!(Transaction, async_stage) == L::Transaction_m_async_stage);
+    assert!(offset_of!(Transaction, request_time) == L::Transaction_m_request_time_point);
+    assert!(offset_of!(Transaction, waiting_for_write_lock) == L::Transaction_m_waiting_for_write_lock);
+    assert!(offset_of!(Transaction, waiting_for_sync) == L::Transaction_m_waiting_for_sync);
+    assert!(offset_of!(Transaction, stage) == L::Transaction_m_transact_stage);
+    assert!(offset_of!(Transaction, log_id) == L::Transaction_m_log_id);
+};
 
 // --- vtable / RTTI ---------------------------------------------------------------
 
-core::arch::global_asm!(
-    ".pushsection .data.rel.ro,\"aw\"",
-    ".p2align 3",
-    ".globl _ZTVN5realm11TransactionE",
-    ".type _ZTVN5realm11TransactionE, @object",
-    ".size _ZTVN5realm11TransactionE, 64",
-    "_ZTVN5realm11TransactionE:",
-    ".quad 0",
-    ".quad _ZTIN5realm11TransactionE",
-    ".quad _ZN5realm11TransactionD1Ev",
-    ".quad _ZN5realm11TransactionD0Ev",
-    ".quad _ZNK5realm5Group13get_child_refEm",
-    ".quad _ZN5realm5Group16update_child_refEmm",
-    ".quad _ZNK5realm11Transaction9is_frozenEv",
-    ".quad _ZNK5realm11Transaction8get_replEv",
-    ".globl _ZTIN5realm11TransactionE",
-    ".type _ZTIN5realm11TransactionE, @object",
-    ".size _ZTIN5realm11TransactionE, 24",
-    "_ZTIN5realm11TransactionE:",
-    ".quad _ZTVN10__cxxabiv120__si_class_type_infoE+16",
-    ".quad _ZTSN5realm11TransactionE",
-    ".quad _ZTIN5realm5GroupE",
-    ".popsection",
-    ".pushsection .rodata,\"a\"",
-    ".globl _ZTSN5realm11TransactionE",
-    ".type _ZTSN5realm11TransactionE, @object",
-    ".size _ZTSN5realm11TransactionE, 23",
-    "_ZTSN5realm11TransactionE: .asciz \"N5realm11TransactionE\"",
-    ".popsection",
-);
-
 extern "C" {
-    #[link_name = "_ZTVN5realm11TransactionE"]
-    static TRANSACTION_VTABLE: [usize; 8];
+    #[link_name = "_ZTIN5realm5GroupE"]
+    static GROUP_TYPEINFO: [u8; 0];
 }
+
+#[export_name = "_ZTSN5realm11TransactionE"]
+pub static TRANSACTION_TYPEINFO_NAME: [u8; 22] = name_bytes("N5realm11TransactionE\0");
+
+#[export_name = "_ZTIN5realm11TransactionE"]
+pub static TRANSACTION_TYPEINFO: [Slot; 3] =
+    si_class_type_info(&TRANSACTION_TYPEINFO_NAME, (&raw const GROUP_TYPEINFO).cast());
+
+#[export_name = "_ZTVN5realm11TransactionE"]
+pub static TRANSACTION_VTABLE: [Slot; 8] = [
+    Slot::new(core::ptr::null()),
+    Slot::new(TRANSACTION_TYPEINFO.as_ptr().cast()),
+    Slot::new(transaction_d1 as *const u8),
+    Slot::new(transaction_d0 as *const u8),
+    Slot::new(group_get_child_ref as *const u8),
+    Slot::new(group_update_child_ref as *const u8),
+    Slot::new(transaction_is_frozen as *const u8),
+    Slot::new(transaction_get_repl as *const u8),
+];
 
 /// `bool Transaction::is_frozen() const noexcept` (inline virtual)
 #[export_name = "_ZNK5realm11Transaction9is_frozenEv"]
-pub unsafe extern "C" fn transaction_is_frozen(this: *const u8) -> bool {
-    stage(this) == STAGE_FROZEN
+pub extern "C" fn transaction_is_frozen(this: &Transaction) -> bool {
+    this.stage() == Stage::Frozen
 }
 
 /// `Replication* const* Transaction::get_repl() const` (inline virtual):
-/// `db->get_repl()`, the address of `DB::m_replication`.
+/// `db->get_repl()`, the address of `DB::m_replication`. Without a database this is not null either.
 #[export_name = "_ZNK5realm11Transaction8get_replEv"]
-pub unsafe extern "C" fn transaction_get_repl(this: *const u8) -> *mut *mut u8 {
-    fld::<*mut u8>(db(this), L::DB_m_replication)
-}
-
-#[inline]
-unsafe fn get_replication(this: *const u8) -> *mut u8 {
-    *transaction_get_repl(this)
+pub extern "C" fn transaction_get_repl(this: &Transaction) -> *mut *mut u8 {
+    this.shared_db().get().wrapping_add(L::DB_m_replication).cast()
 }
 
 // --- construction / destruction --------------------------------------------------
 
-/// The member destructors `~Transaction` runs after its (empty) body, also the
-/// constructor's cleanup once `m_async_cv` exists: `m_async_cv`,
-/// `m_commit_exception`, `m_history_read`, `db`, then the `Group` base.
-unsafe fn destroy_members(this: *mut u8) {
-    cv_d1(this.add(T_CV));
-    this.add(T_COMMIT_EXC).cast::<ExceptionPtr>().drop_in_place();
-    let h = *fld::<*mut u8>(this, T_HIST_READ);
-    if !h.is_null() {
-        let d: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(h, D0_VSLOT));
-        d(h);
+impl Transaction {
+    /// `Transaction(db, alloc, read_lock, stage)`: takes over the read lock.
+    ///
+    /// # Safety
+    /// `this` must be writable, and the object must stay in place. `db` must have a `DB`, whose
+    /// `m_alloc` is `alloc`. For [`Stage::Writing`], this thread must have the write lock.
+    pub(crate) unsafe fn construct(
+        this: *mut Self,
+        db: &SharedPtr,
+        alloc: *mut u8,
+        read_lock: &ReadLockInfo,
+        stage: Stage,
+    ) {
+        // SAFETY: same contract. This writes all fields before it makes a reference.
+        let (this, on_unwind) = unsafe {
+            group_c2_slab(this.cast(), alloc);
+            this.cast::<*const u8>().write(address_point(&TRANSACTION_VTABLE));
+            (&raw mut (*this).db).write(Cell::new(db.clone()));
+            (&raw mut (*this).history_read).write(Cell::new(None));
+            (&raw mut (*this).history).write(Cell::new(null_mut()));
+            (&raw mut (*this).read_lock).write(Cell::new(*read_lock));
+            (&raw mut (*this).oldest_version_not_persisted).write(Cell::new(OptionalReadLock::NONE));
+            (&raw mut (*this).commit_exception).write(Cell::new(ExceptionPtr::NULL));
+            (&raw mut (*this).async_commit_has_failed).write(Cell::new(false));
+            (&raw mut (*this).async_mutex).write(Mutex::new());
+            (&raw mut (*this).async_condition).write(Condition::new());
+            (&raw mut (*this).async_stage).write(Cell::new(AsyncStage::Idle));
+            (&raw mut (*this).request_time).write(Cell::new(Instant::ZERO));
+            (&raw mut (*this).waiting_for_write_lock).write(Cell::new(false));
+            (&raw mut (*this).waiting_for_sync).write(Cell::new(false));
+            (&raw mut (*this).stage).write(Cell::new(stage));
+            // util::gen_log_id(this)
+            (&raw mut (*this).log_id).write(((this as usize >> 4) & 0xffff) as u32);
+            (&*this, OnUnwind::new(this, |this| Self::destroy(this)))
+        };
+        // SAFETY: the read lock keeps the version, and the caller has the write lock if this can write.
+        unsafe { this.group.attach_shared(read_lock, stage == Stage::Writing) }; // Throws
+        if this.db().logger().is_some() {
+            // SAFETY: the statics exist before `main`.
+            let name = unsafe { statics::log_stage_lookup(stage as i32) }.unwrap_or_default();
+            this.trace(
+                c"Start %1 %2: %3 ref %4",
+                &[
+                    Printable::bytes(name.to_bytes()),
+                    this.log_id(),
+                    Printable::uint(read_lock.version),
+                    Printable::uint(read_lock.top_ref),
+                ],
+            ); // Throws
+        }
+        on_unwind.disarm();
     }
-    let cb = *fld::<*mut u8>(this, T_DB_CB);
-    if !cb.is_null() {
-        sp_release_raw(cb);
+
+    /// `~Transaction()`: the members in the opposite order, then the group.
+    ///
+    /// # Safety
+    /// `this` must be constructed, and is not used again.
+    unsafe fn destroy(this: *mut Self) {
+        // SAFETY: same contract. The other members need no destructor.
+        unsafe {
+            (&raw mut (*this).commit_exception).drop_in_place();
+            (&raw mut (*this).history_read).drop_in_place();
+            (&raw mut (*this).db).drop_in_place();
+            group_d2(this.cast());
+        }
     }
-    group_d2(this);
+
+    /// The transaction at an address.
+    ///
+    /// # Safety
+    /// `this` must be a constructed `Transaction` that exists during `'a`.
+    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Transaction {
+        // SAFETY: same contract.
+        unsafe { this.cast::<Transaction>().as_ref() }.expect("there is a transaction")
+    }
+
+    pub(crate) fn as_ptr(&self) -> *mut u8 {
+        (&raw const *self).cast_mut().cast()
+    }
+
+    /// The group that the transaction is.
+    pub(crate) fn group(&self) -> &Group {
+        &self.group
+    }
+
+    fn shared_db(&self) -> &SharedPtr {
+        // SAFETY: the pointer changes only at the end of the transaction, where no reference is in use.
+        unsafe { &*self.db.as_ptr() }
+    }
+
+    /// `*db`. The transaction must not have ended.
+    pub(crate) fn db(&self) -> &Db {
+        let db = self.shared_db().get();
+        assert!(!db.is_null(), "the transaction has ended");
+        // SAFETY: this owns the database.
+        unsafe { Db::from_ptr(db) }
+    }
+
+    /// `db`: null after the end of the transaction.
+    pub(crate) fn clone_db(&self) -> SharedPtr {
+        self.shared_db().clone()
+    }
+
+    /// `get_transact_stage()`
+    pub(crate) fn stage(&self) -> Stage {
+        self.stage.get()
+    }
+
+    /// The version of the transaction. After a commit, that of the commit.
+    pub(crate) fn version(&self) -> u64 {
+        self.read_lock.get().version
+    }
+
+    /// `get_version_of_current_transaction()`
+    pub(crate) fn version_id(&self) -> VersionId {
+        let lock = self.read_lock.get();
+        VersionId { version: lock.version, index: lock.reader_idx }
+    }
+
+    /// `get_version_of_latest_snapshot()`
+    pub(crate) fn version_of_latest_snapshot(&self) -> u64 {
+        db_get_version_of_latest_snapshot(self.db()) // Throws
+    }
+
+    /// `m_log_id`, for a message.
+    fn log_id(&self) -> Printable {
+        Printable::uint(self.log_id.into())
+    }
+
+    /// Writes a message about transactions, if there is a logger.
+    fn trace(&self, fmt: &core::ffi::CStr, args: &[Printable]) {
+        self.db().log_transaction(LEVEL_TRACE, fmt, args); // Throws
+    }
+
+    /// Throws if this is not a write transaction.
+    fn check_writing(&self) {
+        if self.stage() != Stage::Writing {
+            throw_wrong_transaction_state(b"Not a write transaction");
+        }
+    }
+
+    /// `is_attached()`: the transaction has not ended, and its database is open.
+    fn is_attached(&self) -> bool {
+        self.stage() != Stage::Ready && self.db().is_attached()
+    }
+
+    /// Another read lock on the latest version.
+    fn grab_latest(&self) -> ReadLockInfo {
+        self.db().grab_read_lock(LockType::Live, VersionId::LATEST) // Throws
+    }
+
+    /// Releases the lock of the last version on disk, if there is one.
+    fn release_oldest(&self) {
+        if let Some(oldest) = self.oldest_version_not_persisted.get().get() {
+            db_release_read_lock(self.db(), &oldest);
+            self.oldest_version_not_persisted.set(OptionalReadLock::NONE);
+        }
+    }
+
+    /// Has the write lock released by the thread that has it.
+    ///
+    /// # Safety
+    /// This thread or the commit helper must have it, for this transaction.
+    unsafe fn end_write(&self) {
+        // SAFETY: same contract.
+        unsafe { db_end_write_on_correct_thread(self.db()) }
+    }
+
+    /// `db->do_commit(*this, commit_to_disk)`: the new version. This must be a write transaction.
+    fn do_commit(&self, commit_to_disk: bool) -> u64 {
+        self.group.check_attached(); // Throws
+        self.check_writing(); // Throws
+        self.group.flush_accessors_for_commit(); // Throws
+        // SAFETY: this is a write transaction of the database, so it has the write lock.
+        unsafe { db_do_commit(self.db(), self, commit_to_disk.into()) } // Throws
+    }
 }
 
 /// `Transaction(DBRef db, SlabAlloc* alloc, DB::ReadLockInfo& rli, DB::TransactStage stage)`
+///
+/// # Safety
+/// As for [`Transaction::construct`].
 #[export_name = "_ZN5realm11TransactionC2ESt10shared_ptrINS_2DBEEPNS_9SlabAllocERNS2_12ReadLockInfoENS2_13TransactStageE"]
-pub unsafe extern "C-unwind" fn transaction_c2(this: *mut u8, dbref: *const [*mut u8; 2], alloc: *mut u8, rli: *const ReadLockInfo, stage: i32) {
-    group_c2(this, alloc);
-    *fld::<*const u8>(this, 0) = TRANSACTION_VTABLE.as_ptr().add(2).cast();
-    // db(_db): a copy of the shared_ptr
-    *fld::<*mut u8>(this, T_DB) = (*dbref)[0];
-    let cb = (*dbref)[1];
-    *fld::<*mut u8>(this, T_DB_CB) = cb;
-    if !cb.is_null() {
-        crate::db::sp_add_ref(cb);
-    }
-    *fld::<*mut u8>(this, T_HIST_READ) = null_mut();
-    *fld::<*mut u8>(this, T_HIST) = null_mut();
-    *fld(this, T_RL) = *rli;
-    *fld::<bool>(this, T_OLDEST_SET) = false;
-    *fld::<*mut u8>(this, T_COMMIT_EXC) = null_mut();
-    *fld::<bool>(this, T_ASYNC_FAILED) = false;
-    core::ptr::write_bytes(this.add(T_MUTEX), 0, STD_MUTEX_SIZE);
-    cv_c1(this.add(T_CV));
-
-    struct Guard(*mut u8);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            unsafe { destroy_members(self.0) }
-        }
-    }
-    let guard = Guard(this);
-
-    *fld::<i32>(this, T_ASTAGE) = ASYNC_IDLE;
-    *fld::<u64>(this, T_REQ_TP) = 0;
-    *fld::<bool>(this, T_WAIT_WL) = false;
-    *fld::<bool>(this, T_WAIT_SYNC) = false;
-    // m_log_id(util::gen_log_id(this))
-    *fld::<u32>(this, T_LOG_ID) = ((this as usize >> 4) & 0xffff) as u32;
-    let writable = stage == STAGE_WRITING;
-    // m_transact_stage = transact_Ready; set_transact_stage(stage);
-    *fld::<i32>(this, T_STAGE) = stage;
-    group_attach_shared(
-        this,
-        (read_lock(this).top_ref) as usize,
-        (read_lock(this).file_size) as usize,
-        u32::from(writable),
-        (*rli).version,
-        (*rli).reader_idx,
-    );
-    let logger = db_logger(db(this));
-    if !logger.is_null() {
-        let name = statics::log_stage_lookup(stage);
-        if would_log(logger, cat_transaction(), LEVEL_TRACE) {
-            logger_do_log(
-                logger,
-                cat_transaction(),
-                LEVEL_TRACE,
-                c"Start %1 %2: %3 ref %4",
-                &[
-                    p_cstr(name.map_or(core::ptr::null(), |name| name.as_ptr().cast())),
-                    p_uint(log_id(this)),
-                    p_uint((*rli).version),
-                    p_uint(read_lock(this).top_ref),
-                ],
-            );
-        }
-    }
-    core::mem::forget(guard);
+pub unsafe extern "C-unwind" fn transaction_c2(
+    this: *mut Transaction,
+    db: &SharedPtr,
+    alloc: *mut u8,
+    read_lock: &ReadLockInfo,
+    stage: i32,
+) {
+    // SAFETY: same contract.
+    unsafe { Transaction::construct(this, db, alloc, read_lock, Stage::from_cpp(stage)) } // Throws
 }
+
+/// # Safety
+/// As for [`Transaction::construct`].
 #[export_name = "_ZN5realm11TransactionC1ESt10shared_ptrINS_2DBEEPNS_9SlabAllocERNS2_12ReadLockInfoENS2_13TransactStageE"]
-pub unsafe extern "C-unwind" fn transaction_c1(this: *mut u8, dbref: *const [*mut u8; 2], alloc: *mut u8, rli: *const ReadLockInfo, stage: i32) {
-    transaction_c2(this, dbref, alloc, rli, stage)
+pub unsafe extern "C-unwind" fn transaction_c1(
+    this: *mut Transaction,
+    db: &SharedPtr,
+    alloc: *mut u8,
+    read_lock: &ReadLockInfo,
+    stage: i32,
+) {
+    // SAFETY: same contract.
+    unsafe { Transaction::construct(this, db, alloc, read_lock, Stage::from_cpp(stage)) } // Throws
 }
 
 /// `~Transaction()`
+///
+/// # Safety
+/// `this` must be constructed, and is not used again.
 #[export_name = "_ZN5realm11TransactionD2Ev"]
-pub unsafe extern "C" fn transaction_d2(this: *mut u8) {
-    *fld::<*const u8>(this, 0) = TRANSACTION_VTABLE.as_ptr().add(2).cast();
-    destroy_members(this);
+pub unsafe extern "C" fn transaction_d2(this: *mut Transaction) {
+    // SAFETY: same contract.
+    unsafe { Transaction::destroy(this) }
 }
+
+/// # Safety
+/// As for [`transaction_d2`].
 #[export_name = "_ZN5realm11TransactionD1Ev"]
-pub unsafe extern "C" fn transaction_d1(this: *mut u8) {
-    transaction_d2(this)
+pub unsafe extern "C" fn transaction_d1(this: *mut Transaction) {
+    // SAFETY: same contract.
+    unsafe { Transaction::destroy(this) }
 }
+
+/// The deleting destructor.
+///
+/// # Safety
+/// As for [`transaction_d2`], and `this` must be from `new`.
 #[export_name = "_ZN5realm11TransactionD0Ev"]
-pub unsafe extern "C" fn transaction_d0(this: *mut u8) {
-    transaction_d2(this);
-    operator_delete_sized(this, L::Transaction_SIZE);
+pub unsafe extern "C" fn transaction_d0(this: *mut Transaction) {
+    // SAFETY: same contract.
+    unsafe {
+        Transaction::destroy(this);
+        operator_delete(this.cast(), size_of::<Transaction>());
+    }
 }
 
 // --- small members --------------------------------------------------------------
 
 /// `void Transaction::set_transact_stage(DB::TransactStage) noexcept`
+///
+/// # Safety
+/// The transaction must have the locks for this stage.
 #[export_name = "_ZN5realm11Transaction18set_transact_stageENS_2DB13TransactStageE"]
-pub unsafe extern "C" fn set_transact_stage(this: *mut u8, s: i32) {
-    *fld::<i32>(this, T_STAGE) = s;
+pub unsafe extern "C" fn set_transact_stage(this: &Transaction, stage: i32) {
+    this.stage.set(Stage::from_cpp(stage));
 }
 
-/// `Group::check_attached()`: `throw StaleAccessor("Stale transaction")`.
-#[inline]
-unsafe fn check_attached(this: *const u8) {
-    if !*fld::<bool>(this, L::Group_m_attached) {
-        crate::serializer::throw_stale_accessor();
-    }
-}
-
-/// `bool Transaction::is_attached()` (inline): not Ready, and the DB attached.
-#[inline]
-unsafe fn is_attached(this: *const u8) -> bool {
-    stage(this) != STAGE_READY && database(this).is_attached()
-}
-
-/// `bool Transaction::holds_write_mutex() const noexcept` (inline)
-unsafe fn holds_write_mutex(this: *mut u8) -> bool {
-    let _lck = AsyncLock::new(this);
-    let s = *fld::<i32>(this, T_ASTAGE);
-    s == ASYNC_HAS_LOCK || s == ASYNC_HAS_COMMITS
-}
-
-/// `bool Transaction::is_async() noexcept` (inline)
-pub(crate) unsafe fn is_async(this: *mut u8) -> bool {
-    let _lck = AsyncLock::new(this);
-    *fld::<i32>(this, T_ASTAGE) != ASYNC_IDLE
-}
-
-/// `bool Transaction::is_synchronizing() noexcept` (inline)
-pub(crate) unsafe fn is_synchronizing(this: *mut u8) -> bool {
-    let _lck = AsyncLock::new(this);
-    *fld::<i32>(this, T_ASTAGE) == ASYNC_SYNCING
-}
-
-/// `bool Transaction::has_unsynced_commits() noexcept` (inline)
-pub(crate) unsafe fn has_unsynced_commits(this: *mut u8) -> bool {
-    let _lck = AsyncLock::new(this);
-    oldest_set(this)
-}
-
-/// `std::exception_ptr Transaction::get_commit_exception() noexcept` (inline):
-/// moves `m_commit_exception` out, leaving it null.
-pub(crate) unsafe fn take_commit_exception(this: *mut u8) -> *mut u8 {
-    let _lck = AsyncLock::new(this);
-    core::mem::replace(&mut *fld::<*mut u8>(this, T_COMMIT_EXC), null_mut())
-}
-
-/// `bool Transaction::holds_write_mutex() const noexcept` for other modules.
-pub(crate) unsafe fn holds_write_mutex_pub(this: *mut u8) -> bool {
-    holds_write_mutex(this)
+/// `bool holds_write_mutex() const noexcept`
+#[export_name = "_ZNK5realm11Transaction17holds_write_mutexEv"]
+pub extern "C" fn holds_write_mutex(this: &Transaction) -> bool {
+    noexcept(|| this.holds_write_mutex())
 }
 
 /// `size_t Transaction::get_commit_size() const`
 #[export_name = "_ZNK5realm11Transaction15get_commit_sizeEv"]
-pub unsafe extern "C" fn get_commit_size(this: *const u8) -> usize {
-    if stage(this) == STAGE_WRITING {
-        let alloc = *fld::<*const u8>(this, L::Group_m_alloc);
-        *fld::<usize>(alloc, L::SlabAlloc_m_commit_size)
+pub extern "C" fn get_commit_size(this: &Transaction) -> usize {
+    if this.stage() == Stage::Writing {
+        this.group.slab_alloc().commit_size()
     } else {
         0
     }
@@ -510,735 +474,657 @@ pub unsafe extern "C" fn get_commit_size(this: *const u8) -> usize {
 
 /// `void Transaction::close()`
 #[export_name = "_ZN5realm11Transaction5closeEv"]
-pub unsafe extern "C-unwind" fn close(this: *mut u8) {
-    if stage(this) == STAGE_WRITING {
-        rollback(this);
+pub extern "C-unwind" fn close(this: &Transaction) {
+    if this.stage() == Stage::Writing {
+        rollback(this); // Throws
     }
-    let s = stage(this);
-    if s == STAGE_READING || s == STAGE_FROZEN {
+    if matches!(this.stage(), Stage::Reading | Stage::Frozen) {
         do_end_read(this);
     }
 }
 
 /// `DB::version_type Transaction::commit()`
 #[export_name = "_ZN5realm11Transaction6commitEv"]
-pub unsafe extern "C-unwind" fn commit(this: *mut u8) -> u64 {
-    check_attached(this);
-    if stage(this) != STAGE_WRITING {
-        throw_wrong_transaction_state(b"Not a write transaction");
-    }
-    group_flush_accessors_for_commit(this);
-    let new_version = db_do_commit(database(this), this, 1);
-    // grab a read lock on the latest snapshot and release it again, so that
-    // m_read_lock is valid for wait_for_change
-    let lock_after_commit = grab_latest(this);
-    db_release_read_lock(database(this), &lock_after_commit);
-    db_end_write_on_correct_thread(database(this));
+pub extern "C-unwind" fn commit(this: &Transaction) -> u64 {
+    let new_version = this.do_commit(true); // Throws
+    // The version of the commit stays in `read_lock` for `wait_for_change`, without a lock.
+    let lock_after_commit = this.grab_latest(); // Throws
+    db_release_read_lock(this.db(), &lock_after_commit);
+    // SAFETY: a write transaction has the write lock.
+    unsafe { this.end_write() };
     do_end_read(this);
-    *fld(this, T_RL) = lock_after_commit;
+    this.read_lock.set(lock_after_commit);
     new_version
 }
 
 /// `void Transaction::rollback()`
 #[export_name = "_ZN5realm11Transaction8rollbackEv"]
-pub unsafe extern "C-unwind" fn rollback(this: *mut u8) {
+pub extern "C-unwind" fn rollback(this: &Transaction) {
     // The DB may have been detached during exception handling: back out
     // without changing state.
-    if !is_attached(this) {
+    if !this.is_attached() {
         return;
     }
-    if stage(this) == STAGE_READY {
-        return;
-    }
-    if stage(this) != STAGE_WRITING {
-        throw_wrong_transaction_state(b"Not a write transaction");
-    }
-    // db->reset_free_space_tracking()
-    slab_reset_free_space_tracking(db(this).add(L::DB_m_alloc));
-    if !holds_write_mutex(this) {
-        db_end_write_on_correct_thread(database(this));
+    this.check_writing(); // Throws
+    // SAFETY: the write transaction ends, and its group is detached. It has the write lock.
+    unsafe {
+        this.db().reset_free_space_tracking(); // Throws
+        if !this.holds_write_mutex() {
+            this.end_write();
+        }
     }
     do_end_read(this);
 }
 
 /// `void Transaction::end_read()`
 #[export_name = "_ZN5realm11Transaction8end_readEv"]
-pub unsafe extern "C-unwind" fn end_read(this: *mut u8) {
-    if stage(this) == STAGE_READY {
-        return;
+pub extern "C-unwind" fn end_read(this: &Transaction) {
+    match this.stage() {
+        Stage::Ready => {}
+        Stage::Writing => throw_wrong_transaction_state(b"Illegal end_read when in write mode"),
+        Stage::Reading | Stage::Frozen => do_end_read(this),
     }
-    if stage(this) == STAGE_WRITING {
-        throw_wrong_transaction_state(b"Illegal end_read when in write mode");
-    }
-    do_end_read(this);
 }
 
 /// `VersionID Transaction::commit_and_continue_as_read(bool commit_to_disk)`
 #[export_name = "_ZN5realm11Transaction27commit_and_continue_as_readEb"]
-pub unsafe extern "C-unwind" fn commit_and_continue_as_read(this: *mut u8, commit_to_disk: u32) -> VersionID {
+pub extern "C-unwind" fn commit_and_continue_as_read(this: &Transaction, commit_to_disk: u32) -> VersionId {
     // GCC leaves the upper bits of narrow argument registers undefined.
-    let commit_to_disk: bool = commit_to_disk as u8 != 0;
-    check_attached(this);
-    if stage(this) != STAGE_WRITING {
-        throw_wrong_transaction_state(b"Not a write transaction");
-    }
-    group_flush_accessors_for_commit(this);
-    let version = db_do_commit(database(this), this, u32::from(commit_to_disk));
+    let commit_to_disk = commit_to_disk as u8 != 0;
+    let version = this.do_commit(commit_to_disk); // Throws
 
-    let mut reader_idx = 0u64;
+    let mut index = 0;
     catch::<StdException>(
-        || {
-            // Grabbing the new lock before releasing the old one keeps the
-            // transaction count from going to zero.
-            let new_read_lock = grab_latest(this);
-            *fld::<*mut u8>(this, T_HIST) = null_mut();
-            set_transact_stage(this, STAGE_READING);
-            if commit_to_disk || oldest_set(this) {
-                db_release_read_lock(database(this), &*read_lock(this));
-            } else {
-                // m_oldest_version_not_persisted = m_read_lock
-                *fld(this, T_OLDEST) = *read_lock(this);
-                *fld::<bool>(this, T_OLDEST_SET) = true;
-            }
-            if commit_to_disk && oldest_set(this) {
-                db_release_read_lock(database(this), &*fld::<ReadLockInfo>(this, T_OLDEST));
-                *fld::<bool>(this, T_OLDEST_SET) = false;
-            }
-            *fld(this, T_RL) = new_read_lock;
-            {
-                let _lck = AsyncLock::new(this);
-                let st = fld::<i32>(this, T_ASTAGE);
-                if commit_to_disk {
-                    if *st == ASYNC_REQUESTING {
-                        *st = ASYNC_HAS_LOCK;
-                    } else {
-                        db_end_write_on_correct_thread(database(this));
-                        *st = ASYNC_IDLE;
-                    }
-                } else {
-                    *st = ASYNC_HAS_COMMITS;
-                }
-            }
-            // Remap the file if it has grown, and update refs in the node structure.
-            group_remap_and_update_refs(
-                this,
-                (read_lock(this).top_ref) as usize,
-                (read_lock(this).file_size) as usize,
-                u32::from(false),
-            );
-            reader_idx = new_read_lock.reader_idx;
-        },
+        || index = this.continue_as_read(commit_to_disk), // Throws
         |e| {
-            let logger = db_logger(db(this));
-            if !logger.is_null() && would_log(logger, cat_transaction(), LEVEL_ERROR) {
-                logger_do_log(
-                    logger,
-                    cat_transaction(),
-                    LEVEL_ERROR,
-                    c"Tr %1: Commit failed with exception: \"%2\"",
-                    &[p_uint(log_id(this)), p_cstr(e.what().as_ptr().cast())],
-                );
-            }
-            // further use of the transaction for reading is unsafe
-            set_transact_stage(this, STAGE_READY);
+            let what = Printable::bytes(e.what().to_bytes());
+            let args = [this.log_id(), what];
+            this.db().log_transaction(LEVEL_ERROR, c"Tr %1: Commit failed with exception: \"%2\"", &args); // Throws
+            // Nothing can be read with this transaction any more.
+            this.stage.set(Stage::Ready);
             e.rethrow();
         },
     );
-    VersionID { version, index: reader_idx }
+    VersionId { version, index }
+}
+
+impl Transaction {
+    /// The part of `commit_and_continue_as_read` after the commit. Returns the index of the read lock.
+    fn continue_as_read(&self, commit_to_disk: bool) -> u64 {
+        // Grabbing the new lock before releasing the old one keeps the
+        // transaction count from going to zero.
+        let new_read_lock = self.grab_latest(); // Throws
+        self.history.set(null_mut());
+        self.stage.set(Stage::Reading);
+        let old_read_lock = self.read_lock.get();
+        if commit_to_disk || self.oldest_version_not_persisted.get().has_lock {
+            db_release_read_lock(self.db(), &old_read_lock);
+        } else {
+            self.oldest_version_not_persisted.set(OptionalReadLock::some(old_read_lock));
+        }
+        if commit_to_disk {
+            self.release_oldest();
+        }
+        self.read_lock.set(new_read_lock);
+        {
+            let _lock = self.async_mutex.lock(); // Throws
+            let stage = if !commit_to_disk {
+                AsyncStage::HasCommits
+            } else if self.async_stage.get() == AsyncStage::Requesting {
+                AsyncStage::HasLock
+            } else {
+                // SAFETY: this was a write transaction, which has the write lock.
+                unsafe { self.end_write() };
+                AsyncStage::Idle
+            };
+            self.async_stage.set(stage);
+        }
+        // Remap the file if it has grown, and update refs in the node structure.
+        // SAFETY: the transaction has a lock on this version.
+        unsafe { self.group.remap_and_update_refs(&new_read_lock, false) }; // Throws
+        new_read_lock.reader_idx
+    }
 }
 
 /// `VersionID Transaction::commit_and_continue_writing()`
 #[export_name = "_ZN5realm11Transaction27commit_and_continue_writingEv"]
-pub unsafe extern "C-unwind" fn commit_and_continue_writing(this: *mut u8) -> VersionID {
-    check_attached(this);
-    if stage(this) != STAGE_WRITING {
-        throw_wrong_transaction_state(b"Not a write transaction");
+pub extern "C-unwind" fn commit_and_continue_writing(this: &Transaction) -> VersionId {
+    let version = this.do_commit(true); // Throws
+    let lock_after_commit = this.grab_latest(); // Throws
+    db_release_read_lock(this.db(), &this.read_lock.get());
+    this.read_lock.set(lock_after_commit);
+    if let Some(replication) = this.db().replication() {
+        // SAFETY: the group is in a write transaction.
+        unsafe { replication.initiate_transact(this.as_ptr(), lock_after_commit.version, false) } // Throws
     }
-    group_flush_accessors_for_commit(this);
-    let version = db_do_commit(database(this), this, 1);
-    let lock_after_commit = grab_latest(this);
-    db_release_read_lock(database(this), &*read_lock(this));
-    *fld(this, T_RL) = lock_after_commit;
-    let repl = *fld::<*mut u8>(db(this), L::DB_m_replication);
-    if !repl.is_null() {
-        repl_initiate_transact(repl, this, lock_after_commit.version, false);
+    // SAFETY: the transaction has a lock on this version, and still the write lock.
+    unsafe { this.group.remap_and_update_refs(&lock_after_commit, true) }; // Throws
+    VersionId { version, index: lock_after_commit.reader_idx }
+}
+
+impl Transaction {
+    /// `freeze()`. Throws if this is not a read transaction.
+    fn freeze(&self) -> TransactionRef {
+        if self.stage() != Stage::Reading {
+            throw_wrong_transaction_state(b"Can only freeze a read transaction");
+        }
+        self.db().start_frozen(self.version_id()) // Throws
     }
-    group_remap_and_update_refs(
-        this,
-        (read_lock(this).top_ref) as usize,
-        (read_lock(this).file_size) as usize,
-        u32::from(true),
-    );
-    VersionID { version, index: lock_after_commit.reader_idx }
+
+    /// `duplicate()`: a transaction at the same version. Throws if this has ended or has changes.
+    pub(crate) fn duplicate(&self) -> TransactionRef {
+        match self.stage() {
+            Stage::Ready => throw_wrong_transaction_state(
+                b"Cannot duplicate a transaction which does not have a read lock.",
+            ),
+            Stage::Reading => {}
+            Stage::Frozen => return self.db().start_frozen(self.version_id()), // Throws
+            Stage::Writing => {
+                if get_commit_size(self) != 0 {
+                    throw_wrong_transaction_state(
+                        b"Can only duplicate a write transaction before any changes have been made.",
+                    );
+                }
+            }
+        }
+        self.db().start_read(self.version_id()) // Throws
+    }
+
+    /// `get_history()`: null if the database has no replication, or the transaction has ended.
+    pub(crate) fn history(&self) -> Option<HistoryRef<'_>> {
+        if self.history.get().is_null() {
+            if let Some(replication) = self.db().replication() {
+                match self.stage() {
+                    Stage::Reading | Stage::Frozen => {
+                        let mut own = self.history_read.take();
+                        if own.is_none() {
+                            own = replication.create_history_read(); // Throws
+                        }
+                        let history = own.as_ref().expect("the replication makes a history").as_ref();
+                        self.history.set(history.as_ptr());
+                        // SAFETY: the group exists for longer than the history.
+                        unsafe { history.set_group(self.as_ptr(), false) };
+                        self.history_read.set(own);
+                    }
+                    Stage::Writing => {
+                        let history = replication.history_write(); // Throws
+                        self.history.set(history.map_or(null_mut(), HistoryRef::as_ptr));
+                    }
+                    Stage::Ready => {}
+                }
+            }
+        }
+        // SAFETY: this or the replication owns the history.
+        unsafe { HistoryRef::from_ptr(self.history.get()) }
+    }
 }
 
 /// `TransactionRef Transaction::freeze()`
+///
+/// # Safety
+/// `ret` must be writable.
 #[export_name = "_ZN5realm11Transaction6freezeEv"]
-pub unsafe extern "C-unwind" fn freeze(ret: *mut [*mut u8; 2], this: *mut u8) -> *mut [*mut u8; 2] {
-    if stage(this) != STAGE_READING {
-        throw_wrong_transaction_state(b"Can only freeze a read transaction");
-    }
-    let rl = read_lock(this);
-    db_start_frozen(ret.cast(), database(this), VersionId { version: (*rl).version, index: (*rl).reader_idx }).cast()
+pub unsafe extern "C-unwind" fn freeze(ret: *mut SharedPtr, this: &Transaction) -> *mut SharedPtr {
+    let transaction = this.freeze(); // Throws
+    // SAFETY: same contract.
+    unsafe { ret.write(transaction.into_shared_ptr()) };
+    ret
 }
 
 /// `TransactionRef Transaction::duplicate()`
+///
+/// # Safety
+/// `ret` must be writable.
 #[export_name = "_ZN5realm11Transaction9duplicateEv"]
-pub unsafe extern "C-unwind" fn duplicate(ret: *mut [*mut u8; 2], this: *mut u8) -> *mut [*mut u8; 2] {
-    let rl = read_lock(this);
-    let version = (*rl).version;
-    let index = (*rl).reader_idx;
-    match stage(this) {
-        STAGE_READY => throw_wrong_transaction_state(b"Cannot duplicate a transaction which does not have a read lock."),
-        STAGE_READING => db_start_read(ret.cast(), database(this), VersionId { version, index }).cast(),
-        STAGE_FROZEN => db_start_frozen(ret.cast(), database(this), VersionId { version, index }).cast(),
-        STAGE_WRITING => {
-            if get_commit_size(this) != 0 {
-                throw_wrong_transaction_state(
-                    b"Can only duplicate a write transaction before any changes have been made.",
-                );
-            }
-            db_start_read(ret.cast(), database(this), VersionId { version, index }).cast()
-        }
-        _ => {
-            // REALM_UNREACHABLE()
-            let mut empty = [0usize; 2];
-            crate::terminate::terminate(b"Unreachable code\0".as_ptr(), TRANSACTION_CPP.as_ptr(), 394, &mut empty)
-        }
-    }
+pub unsafe extern "C-unwind" fn duplicate(ret: *mut SharedPtr, this: &Transaction) -> *mut SharedPtr {
+    let transaction = this.duplicate(); // Throws
+    // SAFETY: same contract.
+    unsafe { ret.write(transaction.into_shared_ptr()) };
+    ret
 }
 
 /// `_impl::History* Transaction::get_history() const`
 #[export_name = "_ZNK5realm11Transaction11get_historyEv"]
-pub unsafe extern "C-unwind" fn get_history(this: *const u8) -> *mut u8 {
-    let this = this.cast_mut();
-    if (*fld::<*mut u8>(this, T_HIST)).is_null() {
-        let repl = get_replication(this);
-        if !repl.is_null() {
-            match stage(this) {
-                STAGE_READING | STAGE_FROZEN => {
-                    if (*fld::<*mut u8>(this, T_HIST_READ)).is_null() {
-                        // m_history_read = repl->_create_history_read();
-                        let f: unsafe extern "C-unwind" fn(*mut *mut u8, *mut u8) -> *mut *mut u8 =
-                            core::mem::transmute(vfn(repl, REPL_CREATE_HISTORY_READ));
-                        let mut tmp: *mut u8 = null_mut();
-                        f(&mut tmp, repl);
-                        let old = core::mem::replace(&mut *fld::<*mut u8>(this, T_HIST_READ), tmp);
-                        if !old.is_null() {
-                            let d: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(old, D0_VSLOT));
-                            d(old);
-                        }
-                    }
-                    let h = *fld::<*mut u8>(this, T_HIST_READ);
-                    *fld::<*mut u8>(this, T_HIST) = h;
-                    let g: unsafe extern "C-unwind" fn(*mut u8, *mut u8, bool) =
-                        core::mem::transmute(vfn(h, HISTORY_SET_GROUP));
-                    g(h, this, false);
-                }
-                STAGE_WRITING => {
-                    let f: unsafe extern "C-unwind" fn(*mut u8) -> *mut u8 =
-                        core::mem::transmute(vfn(repl, REPL_GET_HISTORY_WRITE));
-                    *fld::<*mut u8>(this, T_HIST) = f(repl);
-                }
-                _ => {}
-            }
-        }
-    }
-    *fld::<*mut u8>(this, T_HIST)
-}
-
-/// `void Transaction::promote_to_async()`
-#[export_name = "_ZN5realm11Transaction16promote_to_asyncEv"]
-pub unsafe extern "C-unwind" fn promote_to_async(this: *mut u8) {
-    let _lck = AsyncLock::new(this);
-    let st = fld::<i32>(this, T_ASTAGE);
-    if *st == ASYNC_IDLE {
-        *st = ASYNC_HAS_LOCK;
-    }
+pub extern "C-unwind" fn get_history(this: &Transaction) -> *mut u8 {
+    this.history().map_or(null_mut(), HistoryRef::as_ptr) // Throws
 }
 
 /// `void Transaction::initialize_replication()`
 #[export_name = "_ZN5realm11Transaction22initialize_replicationEv"]
-pub unsafe extern "C-unwind" fn initialize_replication(this: *mut u8) {
-    if stage(this) == STAGE_WRITING {
-        let repl = get_replication(this);
-        if !repl.is_null() {
-            let current_version = read_lock(this).version;
-            repl_initiate_transact(repl, this, current_version, false);
+pub extern "C-unwind" fn initialize_replication(this: &Transaction) {
+    if this.stage() == Stage::Writing {
+        if let Some(replication) = this.db().replication() {
+            // SAFETY: the group is in a write transaction.
+            unsafe { replication.initiate_transact(this.as_ptr(), this.version(), false) } // Throws
         }
+    }
+}
+
+impl Transaction {
+    /// The history of a write transaction is not that of the replication any more.
+    pub(crate) fn forget_history(&self) {
+        self.history.set(null_mut());
     }
 }
 
 // --- async commits ---------------------------------------------------------------
 
-/// `void Transaction::complete_async_commit()`
+impl Transaction {
+    /// `holds_write_mutex()`: the transaction has the write lock for asynchronous writes.
+    pub(crate) fn holds_write_mutex(&self) -> bool {
+        let _lock = self.async_mutex.lock(); // Throws
+        matches!(self.async_stage.get(), AsyncStage::HasLock | AsyncStage::HasCommits)
+    }
+
+    /// `is_async()`
+    pub(crate) fn is_async(&self) -> bool {
+        let _lock = self.async_mutex.lock(); // Throws
+        self.async_stage.get() != AsyncStage::Idle
+    }
+
+    /// `is_synchronizing()`
+    pub(crate) fn is_synchronizing(&self) -> bool {
+        let _lock = self.async_mutex.lock(); // Throws
+        self.async_stage.get() == AsyncStage::Syncing
+    }
+
+    /// `has_unsynced_commits()`
+    pub(crate) fn has_unsynced_commits(&self) -> bool {
+        let _lock = self.async_mutex.lock(); // Throws
+        self.oldest_version_not_persisted.get().has_lock
+    }
+
+    /// `get_commit_exception()`: moves it out, so that it is null after this.
+    pub(crate) fn take_commit_exception(&self) -> ExceptionPtr {
+        let _lock = self.async_mutex.lock(); // Throws
+        self.commit_exception.replace(ExceptionPtr::NULL)
+    }
+
+    /// Sets a flag and waits until another thread clears it.
+    fn wait_until_cleared<'a>(&'a self, mut lock: Locked<'a>, flag: &Cell<bool>) -> Locked<'a> {
+        flag.set(true);
+        while flag.get() {
+            lock = self.async_condition.wait(lock);
+        }
+        lock
+    }
+
+    /// The part of `DB::async_request_write_mutex` for the transaction.
+    pub(crate) fn request_write_lock(&self) {
+        let _lock = self.async_mutex.lock(); // Throws
+        self.async_stage.set(AsyncStage::Requesting);
+        self.request_time.set(Instant::now());
+        self.trace(c"Tr %1: Async request write lock", &[self.log_id()]); // Throws
+    }
+
+    /// Runs on the helper thread when it has the write lock for this transaction. Calls `when_acquired`,
+    /// unless a thread waits for the lock. Returns the lock of the mutex.
+    pub(crate) fn got_write_lock(&self, when_acquired: &UniqueFunction) -> Locked<'_> {
+        let lock = self.async_mutex.lock(); // Throws
+        if self.async_stage.get() == AsyncStage::Requesting {
+            self.async_stage.set(AsyncStage::HasLock);
+        }
+        if self.db().logger().is_some() {
+            let time = self.request_time.get().microseconds_until(Instant::now());
+            self.trace(c"Tr %1, Got write lock in %2 us", &[self.log_id(), time]); // Throws
+        }
+        if self.waiting_for_write_lock.replace(false) {
+            self.async_condition.notify_one();
+        } else if !when_acquired.is_empty() {
+            when_acquired.call(); // Throws
+        }
+        lock
+    }
+
+    /// The function that `async_complete_writes` gives to the helper thread.
+    fn sync_commits(&self, when_synchronized: &UniqueFunction) {
+        complete_async_commit(self);
+        let _lock = self.async_mutex.lock(); // Throws
+        self.async_stage.set(AsyncStage::Idle);
+        if self.waiting_for_sync.replace(false) {
+            self.async_condition.notify_all();
+        } else {
+            when_synchronized.call(); // Throws
+        }
+    }
+}
+
+/// `void Transaction::promote_to_async()`
+///
+/// # Safety
+/// This must be a write transaction, or a transaction with asynchronous writes.
+#[export_name = "_ZN5realm11Transaction16promote_to_asyncEv"]
+pub unsafe extern "C-unwind" fn promote_to_async(this: &Transaction) {
+    let _lock = this.async_mutex.lock(); // Throws
+    if this.async_stage.get() == AsyncStage::Idle {
+        this.async_stage.set(AsyncStage::HasLock);
+    }
+}
+
+/// `void Transaction::complete_async_commit()`: writes the commits to the disk.
 #[export_name = "_ZN5realm11Transaction21complete_async_commitEv"]
-pub unsafe extern "C-unwind" fn complete_async_commit(this: *mut u8) {
-    // sync to disk:
-    let mut read_lock = ReadLockInfo::NONE;
-    let rl = &raw mut read_lock;
+pub extern "C-unwind" fn complete_async_commit(this: &Transaction) {
+    let read_lock = Cell::new(ReadLockInfo::NONE);
     catch::<StdException>(
         || {
-            *rl = grab_latest(this);
-            let logger = db_logger(db(this));
-            if !logger.is_null() && would_log(logger, cat_transaction(), LEVEL_TRACE) {
-                logger_do_log(
-                    logger,
-                    cat_transaction(),
-                    LEVEL_TRACE,
-                    c"Tr %1: Committing ref %2 to disk",
-                    &[p_uint(log_id(this)), p_uint((*rl).top_ref)],
-                );
-            }
-            // GroupCommitter out(*this);
-            struct Gc([u64; L::GroupCommitter_SIZE / 8]);
-            let mut gc_buf = Gc([0; L::GroupCommitter_SIZE / 8]);
-            let gc = gc_buf.0.as_mut_ptr().cast::<u8>();
-            group_committer_c1(gc, this, 0, null_mut());
-            struct GcGuard(*mut u8);
-            impl Drop for GcGuard {
-                fn drop(&mut self) {
-                    unsafe { group_committer_d1(self.0) }
-                }
-            }
-            let _g = GcGuard(gc);
-            group_committer_commit(gc, ((*rl).top_ref) as usize);
-            // release before the callback, which may re-request the write mutex
-            db_release_read_lock(database(this), &*rl);
-            if oldest_set(this) {
-                db_release_read_lock(database(this), &*fld::<ReadLockInfo>(this, T_OLDEST));
-                *fld::<bool>(this, T_OLDEST_SET) = false;
+            read_lock.set(this.grab_latest()); // Throws
+            let top_ref = read_lock.get().top_ref;
+            this.trace(c"Tr %1: Committing ref %2 to disk", &[this.log_id(), Printable::uint(top_ref)]); // Throws
+            // SAFETY: the transaction has the write lock, and the ref is that of the last commit.
+            unsafe {
+                with_committer(this.as_ptr(), 0, null_mut(), |committer| {
+                    committer.commit(top_ref as usize); // Throws
+                    // Release before the callback, which may request the write mutex again.
+                    db_release_read_lock(this.db(), &read_lock.get());
+                    this.release_oldest();
+                }) // Throws
             }
         },
         |e| {
-            *this.add(T_COMMIT_EXC).cast::<ExceptionPtr>() = ExceptionPtr::current();
-            let logger = db_logger(db(this));
-            if !logger.is_null() && would_log(logger, cat_transaction(), LEVEL_ERROR) {
-                logger_do_log(
-                    logger,
-                    cat_transaction(),
-                    LEVEL_ERROR,
-                    c"Tr %1: Committing to disk failed with exception: \"%2\"",
-                    &[p_uint(log_id(this)), p_cstr(e.what().as_ptr().cast())],
-                );
-            }
-            *fld::<bool>(this, T_ASYNC_FAILED) = true;
-            db_release_read_lock(database(this), &*rl);
+            this.commit_exception.set(ExceptionPtr::current());
+            let args = [this.log_id(), Printable::bytes(e.what().to_bytes())];
+            let message = c"Tr %1: Committing to disk failed with exception: \"%2\"";
+            this.db().log_transaction(LEVEL_ERROR, message, &args); // Throws
+            this.async_commit_has_failed.set(true);
+            db_release_read_lock(this.db(), &read_lock.get());
         },
     );
 }
 
 /// `void Transaction::async_complete_writes(util::UniqueFunction<void()> when_synchronized)`
+///
+/// # Safety
+/// The transaction must exist until `when_synchronized` was called.
 #[export_name = "_ZN5realm11Transaction21async_complete_writesENS_4util14UniqueFunctionIFvvEEE"]
-pub unsafe extern "C-unwind" fn async_complete_writes(this: *mut u8, when_synchronized: *mut UniqueFunction) {
-    let _lck = AsyncLock::new(this);
-    let st = fld::<i32>(this, T_ASTAGE);
-    if *st == ASYNC_HAS_LOCK {
-        // Nothing to commit to disk - just release the write lock
-        *st = ASYNC_IDLE;
-        db_async_end_write(database(this));
-    } else if *st == ASYNC_HAS_COMMITS {
-        *st = ASYNC_SYNCING;
-        *this.add(T_COMMIT_EXC).cast::<ExceptionPtr>() = ExceptionPtr::NULL;
-        // get a callback on the helper thread, in which to sync to disk
-        let mut f = statics::new_async_complete_lambda(this, (*when_synchronized).take());
-        db_async_sync_to_disk(database(this), &mut f);
-    }
-}
-
-/// The body of the lambda `async_complete_writes` hands to `async_sync_to_disk`
-/// (`noexcept`).
-unsafe fn async_complete_lambda_body(this: *mut u8, cb: &UniqueFunction) {
-    complete_async_commit(this);
-    let _lck = AsyncLock::new(this);
-    *fld::<i32>(this, T_ASTAGE) = ASYNC_IDLE;
-    if *fld::<bool>(this, T_WAIT_SYNC) {
-        *fld::<bool>(this, T_WAIT_SYNC) = false;
-        cv_notify_all(this.add(T_CV));
-    } else {
-        cb.call();
+pub unsafe extern "C-unwind" fn async_complete_writes(this: &Transaction, when_synchronized: &mut UniqueFunction) {
+    let _lock = this.async_mutex.lock(); // Throws
+    match this.async_stage.get() {
+        AsyncStage::HasLock => {
+            // Nothing to commit to disk - just release the write lock
+            this.async_stage.set(AsyncStage::Idle);
+            // SAFETY: the transaction has the write lock.
+            unsafe { db_async_end_write(this.db()) } // Throws
+        }
+        AsyncStage::HasCommits => {
+            this.async_stage.set(AsyncStage::Syncing);
+            this.commit_exception.set(ExceptionPtr::NULL);
+            // get a callback on the helper thread, in which to sync to disk
+            // SAFETY: same contract.
+            let mut f = unsafe { statics::new_async_complete_lambda(this, when_synchronized.take()) }; // Throws
+            db_async_sync_to_disk(this.db(), &mut f); // Throws
+        }
+        _ => {}
     }
 }
 
 /// `void Transaction::prepare_for_close()`
 #[export_name = "_ZN5realm11Transaction17prepare_for_closeEv"]
-pub unsafe extern "C-unwind" fn prepare_for_close(this: *mut u8) {
-    let mut lck = AsyncLock::new(this);
-    match *fld::<i32>(this, T_ASTAGE) {
-        ASYNC_REQUESTING => {
+pub extern "C-unwind" fn prepare_for_close(this: &Transaction) {
+    let mut _lock = this.async_mutex.lock(); // Throws
+    match this.async_stage.get() {
+        AsyncStage::Idle => {}
+        AsyncStage::Requesting => {
             // A wait on the write lock cannot be cancelled: wait for it.
-            *fld::<bool>(this, T_WAIT_WL) = true;
-            lck.wait_while(this, T_WAIT_WL);
-            db_end_write_on_correct_thread(database(this));
+            _lock = this.wait_until_cleared(_lock, &this.waiting_for_write_lock);
+            // SAFETY: the helper thread has the write lock for this transaction.
+            unsafe { this.end_write() };
         }
-        ASYNC_HAS_LOCK => {
-            if stage(this) == STAGE_WRITING {
-                slab_reset_free_space_tracking(db(this).add(L::DB_m_alloc));
-                *fld::<i32>(this, T_STAGE) = STAGE_READING;
+        AsyncStage::HasLock => {
+            if this.stage() == Stage::Writing {
+                // SAFETY: the transaction ends, and its group is detached.
+                unsafe { this.db().reset_free_space_tracking() }; // Throws
+                this.stage.set(Stage::Reading);
             }
-            if oldest_set(this) {
+            if this.oldest_version_not_persisted.get().has_lock {
                 complete_async_commit(this);
             }
-            db_end_write_on_correct_thread(database(this));
+            // SAFETY: the transaction has the write lock.
+            unsafe { this.end_write() };
         }
-        ASYNC_HAS_COMMITS => {
+        AsyncStage::HasCommits => {
             complete_async_commit(this);
-            db_end_write_on_correct_thread(database(this));
+            // SAFETY: the transaction has the write lock.
+            unsafe { this.end_write() };
         }
-        ASYNC_SYNCING => {
+        AsyncStage::Syncing => {
             // The worker thread is writing: wait for it to complete.
-            *fld::<bool>(this, T_WAIT_SYNC) = true;
-            lck.wait_while(this, T_WAIT_SYNC);
+            _lock = this.wait_until_cleared(_lock, &this.waiting_for_sync);
         }
-        _ => {}
     }
-    *fld::<i32>(this, T_ASTAGE) = ASYNC_IDLE;
+    this.async_stage.set(AsyncStage::Idle);
 }
 
 /// `void Transaction::acquire_write_lock()`
 #[export_name = "_ZN5realm11Transaction18acquire_write_lockEv"]
-pub unsafe extern "C-unwind" fn acquire_write_lock(this: *mut u8) {
-    let mut lck = AsyncLock::new(this);
-    match *fld::<i32>(this, T_ASTAGE) {
-        ASYNC_IDLE => {
-            lck.unlock();
-            db_do_begin_possibly_async_write(database(this));
+pub extern "C-unwind" fn acquire_write_lock(this: &Transaction) {
+    let lock = this.async_mutex.lock(); // Throws
+    match this.async_stage.get() {
+        AsyncStage::Idle => {
+            drop(lock);
+            db_do_begin_possibly_async_write(this.db()); // Throws
         }
-        ASYNC_REQUESTING => {
-            *fld::<bool>(this, T_WAIT_WL) = true;
-            lck.wait_while(this, T_WAIT_WL);
+        AsyncStage::Requesting => drop(this.wait_until_cleared(lock, &this.waiting_for_write_lock)),
+        AsyncStage::HasLock | AsyncStage::HasCommits => {}
+        AsyncStage::Syncing => {
+            drop(this.wait_until_cleared(lock, &this.waiting_for_sync));
+            db_do_begin_possibly_async_write(this.db()); // Throws
         }
-        ASYNC_SYNCING => {
-            *fld::<bool>(this, T_WAIT_SYNC) = true;
-            lck.wait_while(this, T_WAIT_SYNC);
-            lck.unlock();
-            db_do_begin_possibly_async_write(database(this));
-        }
-        _ => {}
+    }
+}
+
+// --- the end of a transaction ----------------------------------------------------
+
+impl Transaction {
+    /// The last part of the end of a transaction.
+    fn become_ready(&self) {
+        self.stage.set(Stage::Ready);
+        self.db.set(SharedPtr::null());
     }
 }
 
 /// `void Transaction::do_end_read() noexcept`
 #[export_name = "_ZN5realm11Transaction11do_end_readEv"]
-pub unsafe extern "C-unwind" fn do_end_read(this: *mut u8) {
-    crate::cxx::noexcept(|| {
-        let logger = db_logger(db(this));
-        if !logger.is_null() && would_log(logger, cat_transaction(), LEVEL_TRACE) {
-            logger_do_log(logger, cat_transaction(), LEVEL_TRACE, c"End transaction %1", &[p_uint(log_id(this))]);
-        }
-        prepare_for_close(this);
-        group_detach(this);
+pub extern "C-unwind" fn do_end_read(this: &Transaction) {
+    noexcept(|| {
+        this.trace(c"End transaction %1", &[this.log_id()]); // Throws
+        prepare_for_close(this); // Throws
+        this.group.detach();
         // Async commits that failed are lost; the version the top pointer
         // references must not be released (overwriting it would corrupt the
         // file).
-        if oldest_set(this) {
-            db_leak_read_lock(database(this), &*fld::<ReadLockInfo>(this, T_OLDEST));
+        if let Some(oldest) = this.oldest_version_not_persisted.get().get() {
+            db_leak_read_lock(this.db(), &oldest);
         }
-        db_release_read_lock(database(this), &*read_lock(this));
-        set_transact_stage(this, STAGE_READY);
-        reset_db(this);
+        db_release_read_lock(this.db(), &this.read_lock.get());
+        this.become_ready();
     })
-}
-
-/// `db.reset()`
-#[inline]
-unsafe fn reset_db(this: *mut u8) {
-    let cb = *fld::<*mut u8>(this, T_DB_CB);
-    *fld::<*mut u8>(this, T_DB) = null_mut();
-    *fld::<*mut u8>(this, T_DB_CB) = null_mut();
-    if !cb.is_null() {
-        sp_release_raw(cb);
-    }
 }
 
 /// `void Transaction::close_read_with_lock()`: `do_end_read` with the DB
 /// mutex held and no async commits outstanding.
+///
+/// # Safety
+/// This must be a read transaction, and the caller must have the mutex of the database.
 #[export_name = "_ZN5realm11Transaction20close_read_with_lockEv"]
-pub unsafe extern "C-unwind" fn close_read_with_lock(this: *mut u8) {
-    {
-        let _lck = AsyncLock::new(this);
-    }
-    group_detach(this);
-    db_do_release_read_lock(database(this), &*read_lock(this));
-    set_transact_stage(this, STAGE_READY);
-    reset_db(this);
+pub unsafe extern "C-unwind" fn close_read_with_lock(this: &Transaction) {
+    drop(this.async_mutex.lock()); // Throws
+    this.group.detach();
+    db_do_release_read_lock(this.db(), &this.read_lock.get());
+    this.become_ready();
 }
 
-// --- file format upgrade ---------------------------------------------------------
+// --- tables of a group -----------------------------------------------------------
 
-impl TableRef {
-    unsafe fn arrow(&self) -> *mut u8 {
-        table_ref_arrow(core::ptr::from_ref(self).cast())
-    }
-}
-
-/// `TableRef Group::get_table(TableKey)` (inline): `check_attached()`,
-/// `key2ndx_checked`, `do_get_table`, the table's instance version.
-pub(crate) unsafe fn group_get_table(g: *mut u8, key: u32) -> TableRef {
-    check_attached(g);
-    let ndx = group_key2ndx_checked(g, key);
-    let t = group_do_get_table(g, ndx);
-    TableRef { table: t, version: if t.is_null() { 0 } else { allocator_get_instance_version(t) } }
-}
-
-/// `util::Printable(const char*)`: a string view of `strlen(s)` bytes.
-unsafe fn p_cstr(s: *const u8) -> crate::db::Printable {
-    crate::db::p_bytes(core::ffi::CStr::from_ptr(s.cast()).to_bytes())
+/// `TableRef Group::get_table(TableKey)` (inline). Throws if the group is not attached or there is no such
+/// table.
+///
+/// # Safety
+/// `group` must be a constructed `Group`, which exists for as long as the table is used.
+pub(crate) unsafe fn group_get_table(group: *mut u8, key: u32) -> TableRef {
+    // SAFETY: same contract.
+    unsafe { Group::from_ptr(group) }.expect("there is a group").table_ref(key) // Throws
 }
 
 /// `TableRef Group::get_table(TableKey) const` and its non-const twin: inline
 /// in group.hpp, emitted out of line only by transaction.o (sort_descriptor
 /// calls the const one).
 #[export_name = "_ZNK5realm5Group9get_tableENS_8TableKeyE"]
-pub unsafe extern "C-unwind" fn group_get_table_const_export(g: *mut u8, key: u32) -> TableRef {
-    group_get_table(g, key)
+pub extern "C-unwind" fn group_get_table_const_export(group: &Group, key: u32) -> TableRef {
+    group.table_ref(key) // Throws
 }
 #[export_name = "_ZN5realm5Group9get_tableENS_8TableKeyE"]
-pub unsafe extern "C-unwind" fn group_get_table_export(g: *mut u8, key: u32) -> TableRef {
-    group_get_table(g, key)
+pub extern "C-unwind" fn group_get_table_export(group: &Group, key: u32) -> TableRef {
+    group.table_ref(key) // Throws
 }
 
-/// `TableKeys` iteration: `TableKeyIterator(group, pos)`.
-#[repr(C)]
-pub(crate) struct TableKeyIter {
-    group: *const u8,
-    pos: usize,
-    index_in_group: usize,
-    key: u32,
-}
-const _: () = assert!(
-    L::TableKeyIterator_m_group == 0 && L::TableKeyIterator_m_pos == 8 && L::TableKeyIterator_m_index_in_group == 16
-);
-const _: () = assert!(L::TableKeyIterator_m_table_key == 24 && L::TableKey_null_value == 0x7fff_ffff);
-impl TableKeyIter {
-    pub(crate) fn new(g: *const u8) -> Self {
-        TableKeyIter { group: g, pos: 0, index_in_group: 0, key: L::TableKey_null_value }
-    }
-    pub(crate) fn pos(&self) -> usize {
-        self.pos
-    }
-    pub(crate) unsafe fn get(&mut self) -> u32 {
-        table_key_iterator_deref((self as *mut Self).cast())
-    }
-    pub(crate) unsafe fn inc(&mut self) {
-        table_key_iterator_inc((self as *mut Self).cast());
-    }
-}
-
-/// `for (auto k : get_table_keys()) f(k)`: the end position is `size()` read
-/// once, as the range-for does.
-pub(crate) unsafe fn for_each_table_key(g: *mut u8, mut f: impl FnMut(u32)) {
-    let mut it = TableKeyIter::new(g);
-    let end = group_size(g);
-    while it.pos() != end {
-        f(it.get());
-        it.inc();
-    }
-}
+// --- file format upgrade ---------------------------------------------------------
 
 /// `void Transaction::upgrade_file_format(int target_file_format_version)`
+///
+/// # Safety
+/// This must be a write transaction.
 #[export_name = "_ZN5realm11Transaction19upgrade_file_formatEi"]
-pub unsafe extern "C-unwind" fn upgrade_file_format(this: *mut u8, target: i32) {
-    let fake = &*(&raw const crate::group::FAKE_TARGET_FILE_FORMAT);
-    if fake[1] as u8 != 0 && fake[0] == target {
+pub unsafe extern "C-unwind" fn upgrade_file_format(this: &Transaction, target: i32) {
+    if fake_target_file_format() == Some(target) {
         // Testing, mockup scenario, not a real upgrade.
         return;
     }
-    let current = group_get_file_format_version(this);
-    {
-        // if (auto logger = get_logger()) logger->info(...)
-        let d = db(this);
-        let logger = *fld::<*mut u8>(d, L::DB_m_logger);
-        let mut sp = SharedPtr::from_raw([logger, *fld::<*mut u8>(d, L::DB_m_logger + 8)]);
-        if !sp.0[1].is_null() {
-            crate::db::sp_add_ref(sp.0[1]);
-        }
-        if !logger.is_null() {
-            let cat = crate::db::logger_category(logger);
-            if would_log(logger, cat, LEVEL_INFO) {
-                logger_do_log(
-                    logger,
-                    cat,
-                    LEVEL_INFO,
-                    c"Upgrading from file format version %1 to %2",
-                    &[p_int(current as i64), p_int(target as i64)],
-                );
-            }
-        }
-        sp.reset();
-    }
+    let group = &this.group;
+    let current = group.file_format_version();
+    let versions = [current, target].map(|version| Printable::int(version.into()));
+    this.db().log(LEVEL_INFO, c"Upgrading from file format version %1 to %2", &versions); // Throws
+
     // Ensure a search index on every primary key column.
     if current < 22 {
-        for_each_table_key(this, |k| {
-            let t = group_get_table(this, k);
-            let col = table_get_primary_key_column(Table::from_ptr(t.arrow()));
-            if col != i64::MAX {
-                table_do_add_search_index(Table::from_ptr(t.arrow()), col, INDEX_TYPE_GENERAL);
+        group.for_each_table_key(|key| {
+            let table = group.attached_table(key); // Throws
+            let col_key = table.primary_key_col();
+            if col_key != COLKEY_NULL {
+                do_add_search_index(table, col_key, INDEX_TYPE_GENERAL); // Throws
             }
         });
     }
     if current == 22 {
         // Asymmetric tables must be empty.
-        for_each_table_key(this, |k| {
-            let t = group_get_table(this, k);
-            if *fld::<u8>(t.arrow(), L::Table_m_table_type) == TABLE_TYPE_ASYMMETRIC
-                && *fld::<usize>(t.arrow(), L::Table_m_clusters + CLUSTER_TREE_M_SIZE) > 0
-            {
-                table_clear(Table::from_ptr(t.arrow()));
+        group.for_each_table_key(|key| {
+            let table = group.attached_table(key); // Throws
+            if table.table_type() == TABLE_TYPE_ASYMMETRIC && table.clusters.len() > 0 {
+                table_clear(table); // Throws
             }
         });
     }
     if (21..23).contains(&current) {
         // Upgrade Set and Dictionary columns.
-        for_each_table_key(this, |k| {
-            let t = group_get_table(this, k);
-            table_migrate_sets_and_dictionaries(Table::from_ptr(t.arrow()));
-        });
+        group.for_each_table_key(|key| migrate_sets_and_dictionaries(group.attached_table(key))); // Throws
     }
     if current < 24 {
-        for_each_table_key(this, |k| {
-            let t = group_get_table(this, k);
+        group.for_each_table_key(|key| {
+            let table = group.attached_table(key); // Throws
             // rewrite sets to use the new string/binary order
-            table_migrate_set_orderings(Table::from_ptr(t.arrow()));
-            table_migrate_col_keys(Table::from_ptr(t.arrow()));
+            migrate_set_orderings(table); // Throws
+            migrate_col_keys(table); // Throws
         });
     }
 }
 
 // --- cow_outliers ------------------------------------------------------------------
 
-/// `std::vector<size_t>`
-#[repr(C)]
-struct VecUsize {
-    begin: *mut usize,
-    end: *mut usize,
-    cap: *mut usize,
-}
-impl VecUsize {
-    unsafe fn len(&self) -> usize {
-        self.end.offset_from(self.begin) as usize
-    }
-    /// `push_back` (libstdc++ `_M_realloc_insert`: capacity `size + max(size, 1)`).
-    unsafe fn push_back(&mut self, v: usize) {
-        if self.end != self.cap {
-            *self.end = v;
-            self.end = self.end.add(1);
-            return;
-        }
-        let n = self.len();
-        if n == usize::MAX / 16 {
-            throw_length_error(c"vector::_M_realloc_insert".as_ptr().cast());
-        }
-        let mut len = n + n.max(1);
-        if len < n || len > usize::MAX / 16 {
-            len = usize::MAX / 16;
-        }
-        let p = crate::cxx::operator_new(len * 8).cast::<usize>();
-        *p.add(n) = v;
-        if n > 0 {
-            core::ptr::copy(self.begin, p, n);
-        }
-        if !self.begin.is_null() {
-            operator_delete_sized(self.begin.cast(), (self.cap as usize) - (self.begin as usize));
-        }
-        self.begin = p;
-        self.end = p.add(n + 1);
-        self.cap = p.add(len);
-    }
-}
-
 /// The `NodeTree` local class: copy-on-write every node that lies (partly)
 /// above `evac_limit`, until `work_limit` bytes / entries have been spent.
 struct NodeTree {
     evac_limit: usize,
     work_limit: i64,
-    moved: usize,
 }
 
 impl NodeTree {
-    /// `bool trv(Array& current_node, unsigned level, std::vector<size_t>& progress)`
-    unsafe fn trv(&mut self, current: crate::abi::array::ArrayPtr, level: usize, progress: &mut VecUsize) -> bool {
+    /// `trv(current_node, level, progress)`: `progress[level]` is the index where to continue in this node.
+    /// Returns false if there is work left.
+    ///
+    /// # Safety
+    /// `current` must be attached to a node of the group, and the group must be in a write transaction.
+    unsafe fn traverse(&mut self, current: &ArrayCell, level: usize, progress: &mut StdVec<usize>) -> bool {
         if self.work_limit < 0 {
             return false;
         }
-        if current.is_read_only() {
-            let byte_size = crate::array::get_byte_size(current.0);
-            if current.r#ref() + byte_size > self.evac_limit {
-                current.copy_on_write();
-                self.moved += 1;
-                self.work_limit -= byte_size as i64;
+        // SAFETY: same contract.
+        let has_refs = unsafe {
+            let array = current.as_ptr();
+            if array.is_read_only() {
+                let byte_size = crate::array::get_byte_size(array.0);
+                if array.r#ref() + byte_size > self.evac_limit {
+                    array.copy_on_write(); // Throws
+                    self.work_limit -= byte_size as i64;
+                }
             }
-        }
-        if current.has_refs() {
-            let sz = current.size();
-            self.work_limit -= sz as i64;
+            array.has_refs()
+        };
+        if has_refs {
+            let len = current.len();
+            self.work_limit -= len as i64;
             if progress.len() == level {
-                progress.push_back(0);
+                progress.push(0); // Throws
             }
-            let mut ndx = *progress.begin.add(level);
-            while ndx < sz {
-                let val = current.get(ndx);
-                if val != 0 && val & 1 == 0 {
-                    let mut arr = crate::abi::array::stack_array(current.alloc_ptr());
-                    let a = arr.ptr();
-                    a.set_parent(current.as_array_parent(), ndx);
-                    a.init_from_parent();
-                    if !self.trv(a, level + 1, progress) {
-                        return false;
+            while let Some(&ndx) = progress.as_slice().get(level).filter(|&&ndx| ndx < len) {
+                let value = current.get(ndx);
+                if value != 0 && value & 1 == 0 {
+                    let child = LocalArray::with_parent(current, ndx);
+                    // SAFETY: the parent has the ref of a node there.
+                    unsafe {
+                        child.as_ptr().init_from_parent();
+                        if !self.traverse(&child, level + 1, progress) {
+                            return false;
+                        }
                     }
                 }
-                let slot = progress.begin.add(level);
-                *slot += 1;
-                ndx = *slot;
+                progress.as_mut_slice()[level] += 1;
             }
-            while progress.len() > level {
-                progress.end = progress.end.sub(1);
-            }
+            progress.truncate(level);
         }
         true
     }
 }
 
-const S_TABLE_NAME_NDX: usize = 0;
-const S_TABLE_REFS_NDX: usize = 1;
-const S_HIST_REF_NDX: usize = 8;
+const TABLE_NAMES_NDX: usize = 0;
+const TABLE_REFS_NDX: usize = 1;
 
 /// `void Transaction::cow_outliers(std::vector<size_t>& progress, size_t evac_limit, size_t work_limit)`
+///
+/// # Safety
+/// This must be a write transaction, and `progress` empty or from the last call.
 #[export_name = "_ZN5realm11Transaction12cow_outliersERSt6vectorImSaImEEmm"]
-pub unsafe extern "C-unwind" fn cow_outliers(this: *mut u8, progress: *mut u8, evac_limit: usize, work_limit: usize) {
-    use crate::abi::array::ArrayPtr;
-    let progress = &mut *progress.cast::<VecUsize>();
-    let mut node_tree = NodeTree { evac_limit, work_limit: work_limit as i64, moved: 0 };
-    if progress.len() == 0 {
-        progress.push_back(S_TABLE_NAME_NDX);
+pub unsafe extern "C-unwind" fn cow_outliers(
+    this: &Transaction,
+    progress: &mut StdVec<usize>,
+    evac_limit: usize,
+    work_limit: usize,
+) {
+    let group = &this.group;
+    let mut node_tree = NodeTree { evac_limit, work_limit: work_limit as i64 };
+    if progress.is_empty() {
+        progress.push(TABLE_NAMES_NDX); // Throws
     }
-    if *progress.begin == S_TABLE_NAME_NDX {
-        if !node_tree.trv(ArrayPtr(this.add(L::Group_m_table_names)), 1, progress) {
-            return;
-        }
-        *progress.end.sub(1) = S_TABLE_REFS_NDX; // tables next
-    }
-    if *progress.begin == S_TABLE_REFS_NDX {
-        if !node_tree.trv(ArrayPtr(this.add(L::Group_m_tables)), 1, progress) {
-            return;
-        }
-        *progress.end.sub(1) = S_HIST_REF_NDX; // history next
-    }
-    let top = ArrayPtr(this.add(L::Group_m_top));
-    if *progress.begin == S_HIST_REF_NDX && top.get(S_HIST_REF_NDX) != 0 {
-        let mut hist = crate::abi::array::stack_array(top.alloc_ptr());
-        let h = hist.ptr();
-        h.set_parent(top.as_array_parent(), S_HIST_REF_NDX);
-        h.init_from_parent();
-        if !node_tree.trv(h, 1, progress) {
-            return;
+    for (ndx, array, next) in [
+        (TABLE_NAMES_NDX, group.table_names(), TABLE_REFS_NDX),
+        (TABLE_REFS_NDX, group.tables(), L::Group_s_hist_ref_ndx),
+    ] {
+        if progress.as_slice()[0] == ndx {
+            // SAFETY: same contract.
+            if !unsafe { node_tree.traverse(array, 1, progress) } {
+                return;
+            }
+            *progress.as_mut_slice().last_mut().expect("the first number is still there") = next;
         }
     }
-    let _ = node_tree.moved;
-    // progress.clear()
-    progress.end = progress.begin;
+    let top = group.top();
+    if progress.as_slice()[0] == L::Group_s_hist_ref_ndx && top.get(L::Group_s_hist_ref_ndx) != 0 {
+        let history = LocalArray::with_parent(top, L::Group_s_hist_ref_ndx);
+        // SAFETY: same contract. The top array has the ref of the history there.
+        unsafe {
+            history.as_ptr().init_from_parent();
+            if !node_tree.traverse(&history, 1, progress) {
+                return;
+            }
+        }
+    }
+    progress.clear();
 }
-
-// --- import_copy_of / copy_to / replicate (submodules) ---------------------------
-
-

@@ -612,7 +612,7 @@ pub unsafe extern "C-unwind" fn update_schema(
         });
 
         if !in_transaction {
-            crate::transaction::observe::promote_to_write(transaction(this));
+            crate::transaction::Transaction::from_ptr(transaction(this)).promote_to_write(None);
 
             // Beginning the write transaction may have advanced the version and
             // left us with nothing to do if someone else initialized the schema

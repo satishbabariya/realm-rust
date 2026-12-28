@@ -4,22 +4,27 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::UnsafeCell;
+use core::mem::offset_of;
 use core::ptr::null_mut;
 
 use super::{
-    add_table_with_primary_key, check_attached, check_table_name_uniqueness, clear_history, do_add_table, do_get_table,
-    do_get_table_by_name, get_history_schema_version, get_object, get_sync_file_id, group_key2ndx_checked,
-    prepare_top_for_history, set_file_format_version, validate,
+    add_table_with_primary_key, advance_transact, attach_shared, check_attached, check_table_name_uniqueness,
+    clear_history, create_empty_group, do_add_table, do_get_table, do_get_table_by_name, flush_accessors_for_commit,
+    get_file_format_version, get_history_schema_version, get_object, get_sync_file_id, group_detach,
+    group_key2ndx_checked, group_size, prepare_top_for_history, remap_and_update_refs, set_file_format_version,
+    table_key_iterator_deref, table_key_iterator_inc, update_allocator_wrappers, validate, FAKE_TARGET_FILE_FORMAT,
 };
 use crate::abi::array::{vtable_fn, ArrayCell};
 use crate::abi::layout as L;
+use crate::alloc_slab::handle::SlabAlloc;
 use crate::bplustree::TreeRef;
+use crate::db::ReadLockInfo;
 use crate::libstdcxx::LocalVec;
 use crate::obj::Obj;
 use crate::rb_tree::RbTree;
 use crate::table::Table;
 use crate::table_ref::table_ref_unsafe_create;
-use crate::transaction::{for_each_table_key, group_get_table};
+use crate::transact_log::parser::BlockStream;
 use crate::types::{ObjLink, StringData, TableRef};
 
 /// A C++ `Group`. A reference to one is a promise that it is constructed and that it outlives the
@@ -58,8 +63,9 @@ impl Group {
 
     /// `get_table(TableKey)`. Throws if the group is not attached or there is no such table.
     pub(crate) fn table_ref(&self, key: u32) -> TableRef {
-        // SAFETY: the group is valid.
-        unsafe { group_get_table(self.as_ptr(), key) } // Throws
+        self.check_attached(); // Throws
+        // SAFETY: the group is valid, and has a table at this index.
+        unsafe { table_ref_unsafe_create(do_get_table(self.as_ptr(), self.table_ndx(key))) } // Throws
     }
 
     /// `*get_table(TableKey)`. Throws as [`table_ref`](Self::table_ref).
@@ -121,15 +127,104 @@ impl Group {
     /// The keys of the tables that `filter` accepts by their names.
     pub(crate) fn table_keys(&self, filter: impl Fn(StringData) -> bool) -> LocalVec<u32> {
         let mut keys = LocalVec::new();
-        // SAFETY: the group is valid, and does not change in the meantime.
-        unsafe {
-            for_each_table_key(self.as_ptr(), |key| {
-                if filter(self.table_name(key)) {
-                    keys.push(key); // Throws
-                }
-            });
-        }
+        self.for_each_table_key(|key| {
+            if filter(self.table_name(key)) {
+                keys.push(key); // Throws
+            }
+        });
         keys
+    }
+
+    /// Calls `f` with the key of each table. `f` must not add or remove tables.
+    pub(crate) fn for_each_table_key(&self, mut f: impl FnMut(u32)) {
+        // SAFETY: the group is valid.
+        let len = unsafe { group_size(self.as_ptr()) };
+        let mut keys = TableKeyIterator { group: self, pos: 0, index_in_group: 0, key: L::TableKey_null_value };
+        let iterator = (&raw mut keys).cast();
+        for _ in 0..len {
+            // SAFETY: the iterator has a valid group, and is not after its last table.
+            unsafe {
+                f(table_key_iterator_deref(iterator)); // Throws
+                table_key_iterator_inc(iterator);
+            }
+        }
+    }
+
+    /// Throws `StaleAccessor` if the group is not attached.
+    pub(crate) fn check_attached(&self) {
+        // SAFETY: the group is valid.
+        unsafe { check_attached(self.as_ptr()) } // Throws
+    }
+
+    /// `m_alloc`
+    pub(crate) fn slab_alloc(&self) -> &SlabAlloc {
+        // SAFETY: the group is valid, and has a pointer to its allocator at this offset.
+        unsafe { &**self.as_ptr().add(L::Group_m_alloc).cast::<*const SlabAlloc>() }
+    }
+
+    /// `attach_shared(top_ref, file_size, writable, version)`: attaches it to a version of the file.
+    ///
+    /// # Safety
+    /// The version must stay in the file while the group is attached. If it is to be writable, this
+    /// thread must have the write lock.
+    pub(crate) unsafe fn attach_shared(&self, version: &ReadLockInfo, writable: bool) {
+        let ReadLockInfo { version, reader_idx, top_ref, file_size, .. } = *version;
+        // SAFETY: same contract.
+        unsafe {
+            attach_shared(self.as_ptr(), top_ref as usize, file_size as usize, writable.into(), version, reader_idx)
+            // Throws
+        }
+    }
+
+    /// `remap_and_update_refs(top_ref, file_size, writable)`: attaches it to the version that it wrote.
+    ///
+    /// # Safety
+    /// As for [`attach_shared`](Self::attach_shared).
+    pub(crate) unsafe fn remap_and_update_refs(&self, version: &ReadLockInfo, writable: bool) {
+        let (top_ref, file_size) = (version.top_ref as usize, version.file_size as usize);
+        // SAFETY: same contract.
+        unsafe { remap_and_update_refs(self.as_ptr(), top_ref, file_size, writable.into()) } // Throws
+    }
+
+    /// `detach()`: the accessors can not be used after this.
+    pub(crate) fn detach(&self) {
+        // SAFETY: the group is valid.
+        unsafe { group_detach(self.as_ptr()) }
+    }
+
+    /// `flush_accessors_for_commit()`
+    pub(crate) fn flush_accessors_for_commit(&self) {
+        // SAFETY: the group is valid.
+        unsafe { flush_accessors_for_commit(self.as_ptr()) } // Throws
+    }
+
+    /// `update_allocator_wrappers(writable)`: the tables get the state of the allocator.
+    pub(crate) fn update_allocator_wrappers(&self, writable: bool) {
+        // SAFETY: the group is valid.
+        unsafe { update_allocator_wrappers(self.as_ptr(), writable.into()) }
+    }
+
+    /// `advance_transact(top_ref, in, writable)`: attaches it to a version, to which `input` has the
+    /// changes.
+    ///
+    /// # Safety
+    /// As for [`attach_shared`](Self::attach_shared), and the allocator must be at this version.
+    pub(crate) unsafe fn advance_transact(
+        &self,
+        top_ref: u64,
+        input: Option<&mut dyn BlockStream<'_>>,
+        writable: bool,
+    ) {
+        // SAFETY: same contract.
+        unsafe { advance_transact(self.as_ptr(), top_ref as usize, input, writable) } // Throws
+    }
+
+    /// Makes the nodes of an empty group, if there are none. The group must be in a write transaction.
+    pub(crate) fn create_if_missing(&self) {
+        if !self.top().is_attached() {
+            // SAFETY: the group is valid, and has no nodes.
+            unsafe { create_empty_group(self.as_ptr()) } // Throws
+        }
     }
 
     /// The name of a table, which can be read until the group changes. Throws if there is no such
@@ -139,9 +234,22 @@ impl Group {
         unsafe { crate::array_string_short::get(self.as_ptr().add(L::Group_m_table_names), self.table_ndx(key)) }
     }
 
-    fn top(&self) -> &ArrayCell {
+    /// `m_top`
+    pub(crate) fn top(&self) -> &ArrayCell {
         // SAFETY: the group is valid, and has the array at this offset.
         unsafe { &*self.as_ptr().add(L::Group_m_top).cast() }
+    }
+
+    /// `m_tables`: the refs of the tables.
+    pub(crate) fn tables(&self) -> &ArrayCell {
+        // SAFETY: as in `top`.
+        unsafe { &*self.as_ptr().add(L::Group_m_tables).cast() }
+    }
+
+    /// `m_table_names`
+    pub(crate) fn table_names(&self) -> &ArrayCell {
+        // SAFETY: as in `top`. An `ArrayStringShort` starts with its `Array`.
+        unsafe { &*self.as_ptr().add(L::Group_m_table_names).cast() }
     }
 
     /// `get_history_ref(top)`: the ref of the history in the top array of a group, or 0.
@@ -172,6 +280,12 @@ impl Group {
             top.push(0); // Throws
         }
         top.set(HISTORY_VERSION_NDX, (i64::from(version as u32) << 1) | 1); // Throws
+    }
+
+    /// `get_file_format_version()`
+    pub(crate) fn file_format_version(&self) -> i32 {
+        // SAFETY: the group is valid.
+        unsafe { get_file_format_version(self.as_ptr()) }
     }
 
     /// `set_file_format_version(version)`
@@ -258,6 +372,29 @@ impl Group {
             RbTree::emplace(tables, |other| other.cmp(&key), |place| place.write(key)); // Throws
         }
     }
+}
+
+/// `TableKeyIterator`
+#[repr(C)]
+struct TableKeyIterator {
+    group: *const Group,
+    pos: usize,
+    index_in_group: usize,
+    key: u32,
+}
+const _: () = {
+    assert!(size_of::<TableKeyIterator>() == L::TableKeyIterator_SIZE);
+    assert!(offset_of!(TableKeyIterator, group) == L::TableKeyIterator_m_group);
+    assert!(offset_of!(TableKeyIterator, pos) == L::TableKeyIterator_m_pos);
+    assert!(offset_of!(TableKeyIterator, index_in_group) == L::TableKeyIterator_m_index_in_group);
+    assert!(offset_of!(TableKeyIterator, key) == L::TableKeyIterator_m_table_key);
+};
+
+/// The file format that a test wants as the newest one.
+pub(crate) fn fake_target_file_format() -> Option<i32> {
+    // SAFETY: a test sets it before it opens a file.
+    let [version, is_set] = unsafe { FAKE_TARGET_FILE_FORMAT };
+    (is_set as u8 != 0).then_some(version)
 }
 
 /// `group`, or null.

@@ -156,7 +156,7 @@ unsafe fn table_get_link_target(t: *const u8, col: i64) -> TableRefRepr {
 /// `g` is a valid `Group`; `key` names one of its tables.
 unsafe fn group_get_table(g: *const u8, key: u32) -> TableRefRepr {
     // SAFETY: caller contract; the const overload only reads the group.
-    unsafe { crate::transaction::group_get_table_const_export(g.cast_mut(), key) }
+    unsafe { crate::transaction::group_get_table(g.cast_mut(), key) }
 }
 /// # Safety
 /// `ret` is uninitialised storage for a `std::string`; `state` is a valid

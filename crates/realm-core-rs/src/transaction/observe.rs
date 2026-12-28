@@ -1,5 +1,5 @@
-//! The `Transaction` member templates instantiated with a real instruction
-//! observer (transaction.hpp:341-541).
+//! The `Transaction` member templates that take an instruction observer
+//! (transaction.hpp:341-541), except `advance_read`.
 //!
 //! object-store's `transact_log_handler.cpp` instantiates `advance_read<O>`,
 //! `promote_to_write<O>`, `rollback_and_continue_as_read<O>` and
@@ -10,197 +10,116 @@
 //!
 //! Release build: `REALM_ASSERT` compiles to nothing.
 
-use super::advance_read::{internal_advance_read, Observer};
-pub(crate) use super::advance_read::advance_read_null_observer;
-use super::{cat_transaction, database, db, db_logger, fld, log_id, read_lock, repl_initiate_transact, stage, vfn, STAGE_READING, STAGE_WRITING, T_HIST};
-use crate::abi::layout as L;
-use crate::db::{
-    logger_do_log, p_int, p_uint, throw_wrong_transaction_state,
-    would_log, ReadLockInfo, LEVEL_TRACE,
-};
-use crate::history::handle::HistoryRef;
-pub(crate) use crate::transact_log::parser::{parse_transact_log, InstructionHandler};
-use crate::transact_log::parser::{ChangesetStream, OneBlock};
 use core::ptr::null_mut;
-use crate::db::db_get_version_of_latest_snapshot;
-use crate::db::txn::db_end_write_on_correct_thread;
 
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
-    fn steady_clock_now() -> i64;
-}
+use super::advance_read::Observer;
+use super::{acquire_write_lock, Stage, Transaction};
+use crate::cxx::OnDrop;
+use crate::db::{read_lock_check, throw_wrong_transaction_state, Instant, Printable, ReadLockInfo, VersionId};
+use crate::history::handle::HistoryRef;
+use crate::obj::throw_illegal_operation;
+use crate::replication::handle::Replication;
+use crate::transact_log::parser::{ChangesetStream, OneBlock};
+pub(crate) use crate::transact_log::parser::{parse_transact_log, InstructionHandler};
 
-/// `Replication::_get_history_write()`
-const REPL_GET_HISTORY_WRITE: usize = 0x110;
-
-/// `Tr %1: ...` messages print `m_log_id`, an `unsigned int`.
-unsafe fn trace(this: *mut u8, fmt: &core::ffi::CStr, values: &[crate::db::Printable]) {
-    let logger = db_logger(db(this));
-    if !logger.is_null() && would_log(logger, cat_transaction(), LEVEL_TRACE) {
-        logger_do_log(logger, cat_transaction(), LEVEL_TRACE, fmt, values);
-    }
-}
-
-#[inline]
-unsafe fn read_lock_version(this: *const u8) -> u64 {
-    read_lock(this).version
-}
-
-/// `VersionID get_version_of_current_transaction() const`: the read lock's
-/// version and reader index.
-pub(crate) unsafe fn version_of_current_transaction(this: *const u8) -> (u64, u64) {
-    (read_lock_version(this), read_lock(this).reader_idx)
-}
-
-/// `DB::version_type get_version_of_latest_snapshot()`
-pub(crate) unsafe fn version_of_latest_snapshot(this: *const u8) -> u64 {
-    db_get_version_of_latest_snapshot(database(this))
-}
-
-/// `DB::TransactStage get_transact_stage() const noexcept`
-pub(crate) unsafe fn transact_stage(this: *const u8) -> i32 {
-    stage(this)
-}
-
-/// `bool holds_write_mutex() const noexcept`
-#[export_name = "_ZNK5realm11Transaction17holds_write_mutexEv"]
-pub unsafe extern "C" fn holds_write_mutex_export(this: *mut u8) -> bool {
-    super::holds_write_mutex(this)
-}
-
-/// `template <class O> void advance_read(O* observer, VersionID)` with a
-/// non-null observer.
-pub(crate) unsafe fn advance_read_observed(this: *mut u8, observer: Observer<'_>, version: u64, index: u64) {
-    if stage(this) != STAGE_READING {
-        throw_wrong_transaction_state(b"Not a read transaction");
-    }
-    // It is an error if the new version precedes the currently bound one.
-    if version < read_lock_version(this) {
-        crate::obj::throw_illegal_operation(b"Requesting an older version when advancing");
-    }
-    let Some(history) = HistoryRef::from_ptr(super::get_history(this)) else {
-        crate::obj::throw_illegal_operation(b"No transaction log when advancing")
-    };
-    internal_advance_read(this, Some(observer), version, index, history, false);
-}
-
-/// `template <class O> bool promote_to_write(O* observer, bool nonblocking = false)`
-/// with a non-null observer and `nonblocking == false` (the only use).
-pub(crate) unsafe fn promote_to_write_observed(this: *mut u8, observer: Observer<'_>) -> bool {
-    promote_to_write_impl(this, Some(observer))
-}
-
-/// `bool promote_to_write()`: the `NullInstructionObserver` instantiation
-/// (no observer, `nonblocking == false`).
-pub(crate) unsafe fn promote_to_write(this: *mut u8) -> bool {
-    promote_to_write_impl(this, None)
-}
-
-unsafe fn promote_to_write_impl(this: *mut u8, observer: Option<Observer<'_>>) -> bool {
-    if stage(this) != STAGE_READING {
-        throw_wrong_transaction_state(b"Not a read transaction");
-    }
-    if !super::holds_write_mutex(this) {
-        let t1 = steady_clock_now();
-        super::acquire_write_lock(this);
-        if !db_logger(db(this)).is_null() {
-            let t2 = steady_clock_now();
-            trace(this, c"Tr %1: Acquired write lock in %2 us", &[p_uint(log_id(this)), p_int((t2 - t1) / 1000)]);
+impl Transaction {
+    /// `promote_to_write(observer)`: waits for the write lock and advances to the latest version. Throws if
+    /// this is not a read transaction.
+    pub(crate) fn promote_to_write(&self, observer: Option<Observer<'_>>) {
+        if self.stage() != Stage::Reading {
+            throw_wrong_transaction_state(b"Not a read transaction");
         }
-    }
-    let old_version = read_lock_version(this);
-    {
-        // catch (...) { if (!holds_write_mutex()) db->end_write_on_correct_thread();
-        //               m_history = nullptr; throw; }
-        struct Unwind(*mut u8);
-        impl Drop for Unwind {
-            fn drop(&mut self) {
-                unsafe {
-                    if !super::holds_write_mutex(self.0) {
-                        db_end_write_on_correct_thread(database(self.0));
-                    }
-                    *fld::<*mut u8>(self.0, T_HIST) = null_mut();
-                }
+        if !self.holds_write_mutex() {
+            let start = Instant::now();
+            acquire_write_lock(self); // Throws
+            if self.db().logger().is_some() {
+                let time = start.microseconds_until(Instant::now());
+                self.trace(c"Tr %1: Acquired write lock in %2 us", &[self.log_id(), time]); // Throws
             }
         }
-        let guard = Unwind(this);
-        let repl = *fld::<*mut u8>(db(this), L::DB_m_replication);
-        if repl.is_null() {
-            crate::obj::throw_illegal_operation(b"No transaction log when promoting to write");
-        }
-        // VersionID version = VersionID(); // Latest
-        let f: unsafe extern "C-unwind" fn(*mut u8) -> *mut u8 = core::mem::transmute(vfn(repl, REPL_GET_HISTORY_WRITE));
-        let hist = f(repl);
-        *fld::<*mut u8>(this, T_HIST) = hist;
-        let history = HistoryRef::from_ptr(hist).expect("the replication has a history");
-        let history_updated = internal_advance_read(this, observer, u64::MAX, 0, history, true);
-        let current_version = read_lock_version(this);
-        let alloc = *fld::<*mut u8>(this, L::Group_m_alloc);
-        crate::alloc_slab::init_mapping_management(alloc, current_version);
-        repl_initiate_transact(repl, this, current_version, history_updated);
+        let old_version = self.version();
+        let on_unwind = OnDrop::new(|| {
+            if !self.holds_write_mutex() {
+                // SAFETY: the transaction has the write lock.
+                unsafe { self.end_write() }
+            }
+            self.forget_history();
+        });
+        let Some(replication) = self.db().replication() else {
+            throw_illegal_operation(b"No transaction log when promoting to write")
+        };
+        let history = replication.history_write(); // Throws
+        self.history.set(history.map_or(null_mut(), HistoryRef::as_ptr));
+        let history = history.expect("the replication has a history");
+        // SAFETY: this is the history of the database, and the transaction has the write lock.
+        let history_updated = unsafe { self.internal_advance_read(observer, VersionId::LATEST, history, true) };
+        // Throws
+        self.group().slab_alloc().init_mapping_management(self.version());
+        // SAFETY: the group is in a write transaction from now on.
+        unsafe { replication.initiate_transact(self.as_ptr(), self.version(), history_updated) }; // Throws
         // If the group has no top array, create the node structure for an
         // empty group now, to be ready for modifications.
-        if !crate::abi::array::ArrayPtr(this.add(L::Group_m_top)).is_attached() {
-            crate::group::create_empty_group(this);
+        self.group().create_if_missing(); // Throws
+        on_unwind.cancel();
+
+        let [old, new] = [old_version, self.version()].map(Printable::uint);
+        self.trace(c"Tr %1: Promote to write: %2 -> %3", &[self.log_id(), old, new]); // Throws
+        self.stage.set(Stage::Writing);
+    }
+
+    /// The replication, to roll back. Throws if this is not a write transaction.
+    fn replication_for_rollback(&self) -> &Replication {
+        self.check_writing(); // Throws
+        self.db()
+            .replication()
+            .unwrap_or_else(|| throw_illegal_operation(b"No transaction log when rolling back"))
+    }
+
+    /// `rollback_and_continue_as_read()`. Throws if this is not a write transaction.
+    pub(crate) fn rollback_and_continue_as_read(&self) {
+        self.replication_for_rollback(); // Throws
+        // Mark all managed space (beyond the attached file) as free.
+        // SAFETY: the group is attached to the last commit below, and its accessors with it.
+        unsafe { self.db().reset_free_space_tracking() }; // Throws
+        let read_lock = self.read_lock.get();
+        read_lock_check(&read_lock);
+        let ReadLockInfo { top_ref, file_size, .. } = read_lock;
+        let group = self.group();
+        // Since we had the write lock, we already have the latest encrypted pages
+        // in memory.
+        group.slab_alloc().update_reader_view(file_size as usize); // Throws
+        group.update_allocator_wrappers(false);
+        // SAFETY: the transaction has a read lock on the version, and the allocator has mapped it.
+        unsafe { group.advance_transact(top_ref, None, false) }; // Throws
+        if !self.holds_write_mutex() {
+            // SAFETY: a write transaction has the write lock.
+            unsafe { self.end_write() };
         }
-        core::mem::forget(guard);
+        self.trace(c"Tr %1, Rollback", &[self.log_id()]); // Throws
+        self.forget_history();
+        self.stage.set(Stage::Reading);
     }
-    trace(
-        this,
-        c"Tr %1: Promote to write: %2 -> %3",
-        &[p_uint(log_id(this)), p_uint(old_version), p_uint(read_lock_version(this))],
-    );
-    super::set_transact_stage(this, STAGE_WRITING);
-    true
-}
 
-/// `void rollback_and_continue_as_read()`
-pub(crate) unsafe fn rollback_and_continue_as_read(this: *mut u8) {
-    if stage(this) != STAGE_WRITING {
-        throw_wrong_transaction_state(b"Not a write transaction");
+    /// `rollback_and_continue_as_read(observer)`: the observer gets the changes that are undone.
+    pub(crate) fn rollback_and_continue_as_read_observed(&self, observer: Observer<'_>) {
+        let changes = self.replication_for_rollback().uncommitted_changes(); // Throws
+        if !changes.is_empty() {
+            observer(&mut OneBlock(changes)); // Throws
+        }
+        self.rollback_and_continue_as_read(); // Throws
     }
-    let repl = *fld::<*mut u8>(db(this), L::DB_m_replication);
-    if repl.is_null() {
-        crate::obj::throw_illegal_operation(b"No transaction log when rolling back");
-    }
-    // Mark all managed space (beyond the attached file) as free.
-    crate::alloc_slab::reset_free_space_tracking(db(this).add(L::DB_m_alloc));
-    crate::db::read_lock_check(read_lock(this));
-    let ReadLockInfo { top_ref, file_size, .. } = *read_lock(this);
-    // Since we had the write lock, we already have the latest encrypted pages
-    // in memory.
-    let alloc = *fld::<*mut u8>(this, L::Group_m_alloc);
-    crate::alloc_slab::update_reader_view(alloc, file_size as usize);
-    crate::group::update_allocator_wrappers(this, false as u32);
-    crate::group::advance_transact(this, top_ref as usize, None, false);
-    if !super::holds_write_mutex(this) {
-        db_end_write_on_correct_thread(database(this));
-    }
-    trace(this, c"Tr %1, Rollback", &[p_uint(log_id(this))]);
-    *fld::<*mut u8>(this, T_HIST) = null_mut();
-    super::set_transact_stage(this, STAGE_READING);
-}
 
-/// `template <class O> void rollback_and_continue_as_read(O& observer)`
-pub(crate) unsafe fn rollback_and_continue_as_read_observed(this: *mut u8, observer: Observer<'_>) {
-    if stage(this) != STAGE_WRITING {
-        throw_wrong_transaction_state(b"Not a write transaction");
+    /// `parse_history(observer, begin, end)`: the observer gets the changes between the two versions.
+    ///
+    /// # Safety
+    /// The history must have these versions.
+    pub(crate) unsafe fn parse_history(&self, observer: Observer<'_>, begin: u64, end: u64) {
+        let history = self.history().expect("the transaction has a history"); // Throws
+        // SAFETY: same contract. The group of the history is this one.
+        let mut changes = unsafe {
+            history.ensure_updated(self.version()); // Throws
+            ChangesetStream::new(history, begin, end)
+        };
+        observer(&mut changes); // Throws
     }
-    let repl = *fld::<*mut u8>(db(this), L::DB_m_replication);
-    if repl.is_null() {
-        crate::obj::throw_illegal_operation(b"No transaction log when rolling back");
-    }
-    let (data, size) = crate::replication::uncommitted_changes(repl);
-    if size != 0 {
-        observer(&mut OneBlock(core::slice::from_raw_parts(data, size)));
-    }
-    rollback_and_continue_as_read(this);
-}
-
-/// `template <class O> void parse_history(O& observer, version_type begin, version_type end)`
-pub(crate) unsafe fn parse_history_observed(this: *mut u8, observer: Observer<'_>, begin: u64, end: u64) {
-    let history = HistoryRef::from_ptr(super::get_history(this)).expect("the transaction has a history");
-    history.ensure_updated(read_lock_version(this));
-    observer(&mut ChangesetStream::new(history, begin, end));
 }

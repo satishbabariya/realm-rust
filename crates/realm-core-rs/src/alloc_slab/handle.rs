@@ -193,6 +193,12 @@ impl SlabAlloc {
         unsafe { align_filesize_for_mmap(self.as_ptr(), top_ref, config.as_ptr()) } // Throws
     }
 
+    /// `update_reader_view(file_size)`: maps the file up to this size.
+    pub(crate) fn update_reader_view(&self, file_size: usize) {
+        // SAFETY: the allocator is constructed.
+        unsafe { update_reader_view(self.as_ptr(), file_size) } // Throws
+    }
+
     /// `init_mapping_management(currently_live_version)`
     pub(crate) fn init_mapping_management(&self, currently_live_version: u64) {
         // SAFETY: the allocator is constructed.
