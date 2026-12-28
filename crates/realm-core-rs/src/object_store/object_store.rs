@@ -434,7 +434,8 @@ impl PropertyCopy {
     ///
     /// # Safety
     ///
-    /// `src` points to a live `Property`.
+    /// `src` points to a live `Property`. `slot` stays alive, at the same
+    /// address and untouched, until the returned guard drops.
     unsafe fn new(slot: &mut core::mem::MaybeUninit<PropertyCopy>, src: *const u8) -> PropertyGuard {
         // SAFETY: the caller guarantees the pointers (see `# Safety`).
         unsafe {
