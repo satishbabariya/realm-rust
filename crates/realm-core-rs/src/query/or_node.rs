@@ -2,7 +2,7 @@
 
 use crate::abi::layout as L;
 use crate::cxx::operator_delete;
-use crate::encrypted_file_mapping::{vec_resize_zero, BitVec, RawVec};
+use crate::libstdcxx::{BitVec, StdVec};
 use crate::query_engine::*;
 use crate::serializer::{s_append, s_bytes, s_init_empty, s_len, s_move_assign, s_move_construct};
 use crate::unicode::std_string_from_bytes;
@@ -54,8 +54,7 @@ unsafe fn cond_at(this: *mut u8, i: usize) -> *mut u8 {
 unsafe fn words<'a>(this: *mut u8, off: usize) -> &'a mut [usize] {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let v = RawVec::at(this.add(off));
-        core::slice::from_raw_parts_mut(v.start.cast::<usize>(), v.len(8))
+        (*this.add(off).cast::<StdVec<usize>>()).as_mut_slice()
     }
 }
 /// # Safety
@@ -65,7 +64,7 @@ unsafe fn words<'a>(this: *mut u8, off: usize) -> &'a mut [usize] {
 unsafe fn was_match<'a>(this: *mut u8) -> &'a mut BitVec {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        BitVec::at(this.add(OR_WAS_MATCH))
+        &mut *this.add(OR_WAS_MATCH).cast()
     }
 }
 
@@ -99,12 +98,9 @@ pub(crate) unsafe fn or_construct(this: *mut u8, condition: *mut *mut u8) {
 unsafe fn or_members_destroy(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let wm = was_match(this);
-        if !wm.start_p.is_null() {
-            operator_delete(wm.start_p.cast(), wm.eos as usize - wm.start_p as usize);
-        }
-        RawVec::at(this.add(OR_LAST)).free_storage();
-        RawVec::at(this.add(OR_START)).free_storage();
+        was_match(this).free();
+        (*this.add(OR_LAST).cast::<StdVec<usize>>()).free();
+        (*this.add(OR_START).cast::<StdVec<usize>>()).free();
         let c = conditions(this);
         let n = c.len();
         for i in 0..n {
@@ -213,15 +209,13 @@ unsafe fn reset_caches(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let n = conditions(this).len();
-        let s = RawVec::at(this.add(OR_START));
-        s.finish = s.start;
-        vec_resize_zero(this.add(OR_START), n, 8, c"vector::_M_fill_insert");
-        let l = RawVec::at(this.add(OR_LAST));
-        l.finish = l.start;
-        vec_resize_zero(this.add(OR_LAST), n, 8, c"vector::_M_fill_insert");
-        let wm = was_match(this);
-        wm.set_finish(0);
-        wm.resize(n);
+        for off in [OR_START, OR_LAST] {
+            let cache = &mut *this.add(off).cast::<StdVec<usize>>();
+            cache.clear();
+            cache.resize(n, 0); // Throws
+        }
+        was_match(this).clear();
+        was_match(this).resize(n); // Throws
     }
 }
 

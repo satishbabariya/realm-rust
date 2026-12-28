@@ -44,6 +44,7 @@ use crate::abi::layout as L;
 use crate::abi::vtable::{address_point, name_bytes, si_class_type_info, Slot};
 use crate::cxx::{noexcept, operator_delete, with_string};
 use crate::libstdcxx::{CxxBox, LocalVec, StdString, StdVec};
+use crate::mutex::{Locked, Mutex};
 use crate::rb_tree::RbTree;
 use crate::shared_ptr::{InPlaceBlock, SharedPtr};
 use crate::to_string::{OStream, Ostream};
@@ -52,9 +53,6 @@ use crate::types::StringView;
 extern "C" {
     fn __cxa_atexit(f: unsafe extern "C" fn(*mut u8), obj: *mut u8, dso: *mut u8) -> i32;
     static __dso_handle: u8;
-    fn pthread_mutex_lock(mutex: *mut Mutex) -> i32;
-    fn pthread_mutex_unlock(mutex: *mut Mutex) -> i32;
-    fn pthread_mutex_destroy(mutex: *mut Mutex) -> i32;
 
     #[link_name = "_ZTIN5realm4util6LoggerE"]
     static TYPEINFO_LOGGER: u8;
@@ -66,39 +64,6 @@ extern "C" {
 
 // --- mutexes -------------------------------------------------------------------------
 
-/// A `std::mutex` or `util::Mutex`: a `pthread_mutex_t`.
-#[repr(C)]
-struct Mutex(UnsafeCell<[u64; 5]>);
-const _: () = assert!(size_of::<Mutex>() == L::StdMutex_SIZE);
-// SAFETY: a mutex is made for use from more than one thread.
-unsafe impl Sync for Mutex {}
-
-/// Unlocks the mutex when dropped, as `std::lock_guard`.
-struct Locked<'a>(&'a Mutex);
-
-impl Mutex {
-    /// Locks the mutex. The error of `pthread_mutex_lock` goes to `failed`.
-    fn lock(&self, failed: impl FnOnce(i32)) -> Locked<'_> {
-        // SAFETY: the mutex is initialized.
-        let error = unsafe { pthread_mutex_lock(self.as_ptr()) };
-        if error != 0 {
-            failed(error); // Throws
-        }
-        Locked(self)
-    }
-
-    fn as_ptr(&self) -> *mut Mutex {
-        (&raw const *self).cast_mut()
-    }
-}
-
-impl Drop for Locked<'_> {
-    fn drop(&mut self) {
-        // SAFETY: this thread has the lock.
-        unsafe { pthread_mutex_unlock(self.0.as_ptr()) };
-    }
-}
-
 /// A global `auto& mutex = *new std::mutex;`.
 struct GlobalMutex(AtomicPtr<Mutex>);
 
@@ -109,20 +74,15 @@ impl GlobalMutex {
 
     fn init(&self) {
         // SAFETY: this constructs the mutex.
-        let mutex = unsafe { CxxBox::construct(|this: *mut Mutex| this.write(Mutex(UnsafeCell::new([0; 5])))) };
+        let mutex = unsafe { CxxBox::construct(|this: *mut Mutex| this.write(Mutex::new())) };
         self.0.store(mutex.into_raw(), Ordering::Release);
     }
 
     /// `std::mutex::lock()`
     fn lock(&self) -> Locked<'static> {
-        extern "C-unwind" {
-            #[link_name = "_ZSt20__throw_system_errori"]
-            fn throw_system_error(e: i32) -> !;
-        }
         // SAFETY: the static initializer has made the mutex, which is never freed.
         let mutex = unsafe { &*self.0.load(Ordering::Acquire) };
-        // SAFETY: this only throws.
-        mutex.lock(|error| unsafe { throw_system_error(error) }) // Throws
+        mutex.lock() // Throws
     }
 }
 
@@ -703,18 +663,14 @@ logger_class!(thread_safe_logger, ThreadSafeLogger, "N5realm4util16ThreadSafeLog
 
 impl DoLog for ThreadSafeLogger {
     fn do_log(&self, category: &LogCategory, level: i32, message: &StdString) {
-        let _lock = self.mutex.lock(|error| crate::thread::mutex_lock_failed(error));
+        let _lock = self.mutex.lock_or_terminate();
         // SAFETY: the `shared_ptr` keeps the logger alive.
         unsafe { Logger::log(self.base_logger.get().cast(), category, level, message) } // Throws
     }
 
     unsafe fn destroy_members(&mut self) {
         self.base_logger.reset();
-        // SAFETY: same contract.
-        let error = unsafe { pthread_mutex_destroy(self.mutex.as_ptr()) };
-        if error != 0 {
-            crate::thread::mutex_destroy_failed(error);
-        }
+        self.mutex.destroy();
     }
 }
 

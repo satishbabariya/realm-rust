@@ -1012,11 +1012,9 @@ pub unsafe extern "C-unwind" fn db_compact(this: *mut u8, bump_version_number: u
             write_key = key;
         }
     } else {
-        let enc = file_get_encryption(File::from_ptr(slab_get_file(db_alloc(this))));
-        if !enc.is_null() {
+        if let Some(encryption) = File::from_ptr(slab_get_file(db_alloc(this))).encryption() {
             key_buffer = crate::cxx::operator_new_array(64);
-            core::ptr::write_bytes(key_buffer, 0, 64);
-            core::ptr::copy_nonoverlapping(encryption_get_key(enc), key_buffer, 64);
+            key_buffer.cast::<[u8; 64]>().write(encryption.key());
             write_key = key_buffer;
         }
     }
@@ -1116,16 +1114,6 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZNK5realm4util14EncryptedFileFile7get_keyEv"]
     fn encryption_get_key_dummy(p: *const u8) -> *const u8;
-}
-
-/// `encryption->get_key()` (inline): under `EncryptedFile::mutex`, the
-/// cryptor's key buffer.
-unsafe fn encryption_get_key(enc: *mut u8) -> *const u8 {
-    let m = enc.add(L::EncryptedFile_mutex);
-    std_mutex_lock(m);
-    let k = enc.add(L::EncryptedFile_cryptor + L::AESCryptor_m_key);
-    std_mutex_unlock(m);
-    k
 }
 
 /// `Group::get_logical_file_size()` on a transaction (inline).

@@ -24,13 +24,12 @@ use core::ptr::null_mut;
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::basic_system_errors::make_error_code as make_basic_error_code;
-use crate::cxx::{operator_delete, PendingException, StdStringObj};
-use crate::encrypted_file_mapping::{
-    encrypted_file_add_mapping, mapping_d1, mapping_read_barrier, mapping_write_barrier,
-};
+use crate::cxx::{PendingException, StdStringObj};
+use crate::encrypted_file_mapping::{EncryptedFile, EncryptedFileMapping};
 use crate::error_category::Message;
 use crate::exceptions::{runtime_error_c1, runtime_error_from_status_c1};
 use crate::file::page_size;
+use crate::libstdcxx::CxxBox;
 use crate::status::Status;
 use crate::to_string::{format as util_format, printable_str as printable_to_string};
 pub(crate) use crate::types::ErrorCode;
@@ -78,12 +77,12 @@ extern "C-unwind" {
 
 /// A C++ `FileAttributes`.
 #[repr(C)]
-pub struct FileAttributes {
+pub struct FileAttributes<'a> {
     pub(crate) fd: i32,
     /// `File::AccessMode`
     pub(crate) access: i32,
-    /// The `EncryptedFile`, or null.
-    pub(crate) encryption: *mut u8,
+    /// Null if the file is not encrypted.
+    pub(crate) encryption: Option<&'a EncryptedFile>,
 }
 const _: () = {
     assert!(size_of::<FileAttributes>() == L::FileAttributes_SIZE);
@@ -294,22 +293,6 @@ pub extern "C" fn round_up_to_page_size(size: usize) -> usize {
     size.wrapping_add(page_size).wrapping_sub(1) & !page_size.wrapping_sub(1)
 }
 
-/// `std::unique_ptr<EncryptedFileMapping>::reset(p)`: the old mapping (if
-/// any) is destroyed and freed after the new pointer is stored.
-///
-/// # Safety
-/// `slot` must own its mapping, or be null. It takes the ownership of `p`.
-pub(crate) unsafe fn reset_mapping(slot: &mut *mut u8, p: *mut u8) {
-    let old = core::mem::replace(slot, p);
-    if !old.is_null() {
-        // SAFETY: same contract. The old mapping is not used again.
-        unsafe {
-            mapping_d1(old);
-            operator_delete(old, L::EncryptedFileMapping_SIZE);
-        }
-    }
-}
-
 /// `ScopeExitFail` around the anonymous mapping: unmapped only if
 /// `add_mapping` throws.
 struct UnmapOnUnwind {
@@ -334,45 +317,30 @@ fn protection(access: i32) -> i32 {
 
 /// `void* mmap(const FileAttributes&, size_t size, uint64_t offset,
 /// std::unique_ptr<EncryptedFileMapping>& mapping)`.
-///
-/// # Safety
-/// The encrypted file must be null or valid. `mapping` must own its mapping, or be null.
 #[export_name = "_ZN5realm4util4mmapERKNS0_14FileAttributesEmmRSt10unique_ptrINS0_20EncryptedFileMappingESt14default_deleteIS5_EE"]
-pub unsafe extern "C-unwind" fn mmap_export(
+pub extern "C-unwind" fn mmap_export(
     file: &FileAttributes,
     mut size: usize,
     offset: u64,
-    mapping: &mut *mut u8,
+    mapping: &mut Option<CxxBox<EncryptedFileMapping>>,
 ) -> *mut u8 {
     // _impl::SimulatedFailure::trigger_mmap(size) is empty in this build.
-    if !file.encryption.is_null() {
+    if let Some(encryption) = file.encryption {
         let page_start = offset & !(page_size() as u64).wrapping_sub(1);
         size = size.wrapping_add(offset.wrapping_sub(page_start) as usize);
         size = round_up_to_page_size(size);
         let addr = mmap_anon(size); // Throws
         let cleanup = UnmapOnUnwind { addr, size };
-        let mut fresh = null_mut();
-        // SAFETY: same contract. The new mapping has `size` bytes.
-        unsafe {
-            encrypted_file_add_mapping(
-                &mut fresh,
-                file.encryption,
-                page_start as i64,
-                addr,
-                size,
-                file.access,
-            ); // Throws
-            core::mem::forget(cleanup);
-            reset_mapping(mapping, fresh);
-        }
+        // SAFETY: the new memory has `size` bytes. The caller unmaps it after the mapping is destroyed.
+        let fresh = unsafe { encryption.add_mapping(page_start as i64, addr, size, file.access) }; // Throws
+        core::mem::forget(cleanup);
+        *mapping = Some(fresh);
         return addr.wrapping_sub(page_start as usize).wrapping_add(offset as usize);
     }
 
-    // SAFETY: same contract. A new shared mapping affects no other memory.
-    let addr = unsafe {
-        reset_mapping(mapping, null_mut());
-        mmap(null_mut(), size, protection(file.access), L::MAP_SHARED, file.fd, offset as i64)
-    };
+    *mapping = None;
+    // SAFETY: a new shared mapping affects no other memory.
+    let addr = unsafe { mmap(null_mut(), size, protection(file.access), L::MAP_SHARED, file.fd, offset as i64) };
     if addr != MAP_FAILED {
         return addr;
     }
@@ -395,16 +363,18 @@ pub unsafe extern "C-unwind" fn mmap_export(
 /// `file.encryption->add_mapping(offset, addr, 0, file.access)`.
 ///
 /// # Safety
-/// `ret` must be writable, and the encrypted file valid.
+/// `ret` must be writable. The rest is as for [`EncryptedFile::add_mapping`].
 #[export_name = "_ZN5realm4util15reserve_mappingEPvRKNS0_14FileAttributesEm"]
 pub unsafe extern "C-unwind" fn reserve_mapping(
-    ret: *mut *mut u8,
+    ret: *mut CxxBox<EncryptedFileMapping>,
     addr: *mut u8,
     file: &FileAttributes,
     offset: u64,
-) -> *mut *mut u8 {
+) -> *mut CxxBox<EncryptedFileMapping> {
+    let encryption = file.encryption.expect("only an encrypted file has mappings");
     // SAFETY: same contract.
-    unsafe { encrypted_file_add_mapping(ret, file.encryption, offset as i64, addr, 0, file.access) } // Throws
+    unsafe { ret.write(encryption.add_mapping(offset as i64, addr, 0, file.access)) }; // Throws
+    ret
 }
 
 /// `void* mmap_anon(size_t)`.
@@ -496,7 +466,8 @@ pub unsafe extern "C-unwind" fn do_encryption_read_barrier(
     to_modify: i32,
 ) {
     // SAFETY: same contract.
-    unsafe { mapping_read_barrier(mapping, addr, size, to_modify) } // Throws
+    let mapping = unsafe { EncryptedFileMapping::from_ptr(mapping) };
+    mapping.read_barrier(addr, size, to_modify as u8 != 0) // Throws
 }
 
 /// `void do_encryption_write_barrier(const void*, size_t, EncryptedFileMapping*)`.
@@ -506,5 +477,5 @@ pub unsafe extern "C-unwind" fn do_encryption_read_barrier(
 #[export_name = "_ZN5realm4util27do_encryption_write_barrierEPKvmPNS0_20EncryptedFileMappingE"]
 pub unsafe extern "C-unwind" fn do_encryption_write_barrier(addr: *const u8, size: usize, mapping: *mut u8) {
     // SAFETY: same contract.
-    unsafe { mapping_write_barrier(mapping, addr, size) }
+    unsafe { EncryptedFileMapping::from_ptr(mapping) }.write_barrier(addr, size)
 }
