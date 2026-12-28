@@ -20,6 +20,8 @@ extern "C" {
     fn rb_insert_and_rebalance(left: bool, node: *mut NodeBase, parent: *mut NodeBase, header: *mut NodeBase);
     #[link_name = "_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base"]
     fn rb_increment(node: *mut NodeBase) -> *mut NodeBase;
+    #[link_name = "_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base"]
+    fn rb_decrement(node: *mut NodeBase) -> *mut NodeBase;
     #[link_name = "_ZSt28_Rb_tree_rebalance_for_erasePSt18_Rb_tree_node_baseRS_"]
     fn rb_rebalance_for_erase(node: *mut NodeBase, header: *mut NodeBase) -> *mut NodeBase;
 }
@@ -395,6 +397,14 @@ impl<'a, T: Movable> Cursor<'a, T> {
         Cursor { tree, node: node.cast() }
     }
 
+    /// Goes to the place of a C++ iterator.
+    ///
+    /// # Safety
+    /// As for [`from_iterator`](Self::from_iterator).
+    pub(crate) unsafe fn at_iterator(self, node: *mut u8) -> Self {
+        Cursor { node: node.cast(), ..self }
+    }
+
     /// The C++ iterator for this place.
     pub(crate) fn as_iterator(&self) -> *mut u8 {
         self.node.cast()
@@ -410,6 +420,23 @@ impl<'a, T: Movable> Cursor<'a, T> {
         let is_end = self.node.cast_const() == &raw const self.tree.header;
         // SAFETY: the node is in the tree, and all nodes but the header have a value.
         (!is_end).then(|| unsafe { &(*self.node.cast::<Node<T>>()).value })
+    }
+
+    /// As [`value`](Self::value). A change must not affect the order.
+    pub(crate) fn value_mut(&mut self) -> Option<&mut T> {
+        self.value()?;
+        // SAFETY: this is not the end, so the node has a value. `&mut self` makes the access unique.
+        Some(unsafe { &mut (*self.node.cast::<Node<T>>()).value })
+    }
+
+    /// `--it`. Returns false at the first value, or if there is none, and then stays there.
+    pub(crate) fn move_back(&mut self) -> bool {
+        if self.tree.is_empty() || self.node == self.tree.header.left {
+            return false;
+        }
+        // SAFETY: the node is in the tree or its header, and not the first one.
+        self.node = unsafe { rb_decrement(self.node) };
+        true
     }
 
     /// `end()`

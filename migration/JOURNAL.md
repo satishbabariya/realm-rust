@@ -7001,3 +7001,13 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   state in the file is cleared, as in C++.
 - **`WriteWindowMgr` moves the window that was used last to the front with a rotation.** The maps are used in closures, so that no
   window is used after another one replaced it.
+- **`SlabAlloc` is typed. Its vectors are taken out of the allocator while they are used,** so that no reference into one of them
+  is alive when a callback changes the allocator. The rings of free blocks are walked with a `Block` handle.
+- **A new translation table is only swapped in when there is a place for the old one.** The place is reserved first, which keeps
+  the order of allocations of C++.
+- **The `catch (...)` for "unknown error" when a file is opened is not there.** Nothing in that call throws anything but a
+  `std::exception`.
+- **`do_free` can unwind,** because the race detector throws. A ref out of range or an inconsistent slab is a panic.
+- **`free_block` sets only the ref of a freed block, not its links.** A block that is merged keeps what was in its memory, and a
+  later node can have those bytes as padding in the file. Clearing the links changed 5 bytes of the `mixed` trace, and nothing in
+  the unwind probe.

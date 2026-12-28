@@ -35,7 +35,7 @@ use core::sync::atomic::{AtomicI32, Ordering};
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::abi::vtable::{address_point, Slot};
-use crate::alloc_slab::handle::SlabAlloc;
+use crate::alloc_slab::SlabAlloc;
 use crate::cxx::{noexcept, OnDrop, OnUnwind, PendingException};
 use crate::error_codes::code;
 use crate::file::{file_try_remove, rw_lock, try_remove_dir_recursive, File, MapBase};

@@ -8,12 +8,12 @@ use super::txn::{db_release_all_read_locks, TransactionRef};
 use super::*;
 use crate::abi::array::ArrayCell;
 use crate::abi::vtable::{name_bytes, si_class_type_info};
-use crate::alloc_slab::handle::{Config, SlabAlloc};
+use crate::alloc_slab::{Config, Header, SlabAlloc};
 use crate::backup_restore::{
     backup_realm_if_needed, cleanup_backups, ctor_c1 as backup_handler_c1, is_accepted_file_format,
     must_restore_from_backup, restore_from_backup, BackupHandler,
 };
-use crate::catch::{catch, catchable, Caught};
+use crate::catch::{catch, catchable, Caught, FileAccessError, InvalidDatabase};
 use crate::cxx::{operator_new_array, try_catch_all, with_object_mut, with_string};
 use crate::disable_sync_to_disk::get_disable_sync_to_disk;
 use crate::exceptions::{
@@ -38,14 +38,6 @@ catchable! {
     /// `realm::SlabAlloc::Retry`.
     struct Retry => realm_rs_db_catch_retry, "_ZTIN5realm9SlabAlloc5RetryE"
 }
-catchable! {
-    /// `realm::InvalidDatabase`.
-    struct InvalidDatabase: Exception => realm_rs_db_catch_invalid_database, "_ZTIN5realm15InvalidDatabaseE"
-}
-catchable! {
-    /// `realm::FileAccessError`.
-    struct FileAccessError: Exception => realm_rs_db_catch_file_access, "_ZTIN5realm15FileAccessErrorE"
-}
 
 /// The version of the file format that a session with this history needs.
 fn target_file_format_version(current: i32, history_type: i32) -> i32 {
@@ -54,7 +46,7 @@ fn target_file_format_version(current: i32, history_type: i32) -> i32 {
 }
 
 /// The size of the header of a file, which is all that an empty database has.
-const EMPTY_FILE_SIZE: usize = L::SlabAlloc_Header_SIZE;
+const EMPTY_FILE_SIZE: usize = size_of::<Header>();
 
 /// `Replication::HistoryType`
 mod history {

@@ -483,6 +483,15 @@ impl<T: Movable> StdVec<T> {
         }
     }
 
+    /// Gives a full vector the buffer that [`Self::push`] would give it. The next `push` then
+    /// allocates nothing.
+    pub(crate) fn reserve_one(&mut self) {
+        if self.is_full() {
+            let len = self.len();
+            self.move_to(Self::with_capacity(len + len.max(1))); // Throws
+        }
+    }
+
     /// `insert(begin() + ndx, value)`: a full vector gets a new buffer of double the size.
     pub(crate) fn insert(&mut self, ndx: usize, value: T) {
         let last = self.len();
@@ -851,6 +860,33 @@ pub(crate) struct OwnedVec<T: Movable>(StdVec<T>);
 impl<T: Movable> OwnedVec<T> {
     pub(crate) const fn new() -> Self {
         OwnedVec(StdVec::EMPTY)
+    }
+
+    /// `clear()`: destroys the elements, from the first to the last, and keeps the buffer.
+    pub(crate) fn clear(&mut self) {
+        self.shrink(0);
+    }
+
+    /// `erase(begin() + len, end())`
+    fn shrink(&mut self, len: usize) {
+        let removed: *mut [T] = &raw mut self.0.as_mut_slice()[len..];
+        self.0.truncate(len);
+        // SAFETY: the elements are constructed, and the vector does not have them anymore.
+        unsafe { core::ptr::drop_in_place(removed) };
+    }
+
+    /// `erase(remove_if(begin(), end(), !keep), end())`: destroys those that are removed from the
+    /// first to the last.
+    pub(crate) fn retain(&mut self, keep: impl Fn(&T) -> bool) {
+        let mut kept = 0;
+        for ndx in 0..self.0.len() {
+            let values = self.0.as_mut_slice();
+            if keep(&values[ndx]) {
+                values[kept..=ndx].rotate_right(1);
+                kept += 1;
+            }
+        }
+        self.shrink(kept);
     }
 }
 
