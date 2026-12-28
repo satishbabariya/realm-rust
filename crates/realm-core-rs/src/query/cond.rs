@@ -28,86 +28,133 @@ pub(crate) fn is_null(s: StringData) -> bool {
     s.data.is_null()
 }
 #[inline]
+/// # Safety
+/// `s` is null with size 0, or a readable byte range, valid for `'a`.
 unsafe fn bytes<'a>(s: StringData) -> &'a [u8] {
-    if s.size == 0 {
-        &[]
-    } else {
-        core::slice::from_raw_parts(s.data, s.size)
+    // SAFETY: the caller guarantees the byte ranges (see `# Safety`).
+    unsafe {
+        if s.size == 0 {
+            &[]
+        } else {
+            core::slice::from_raw_parts(s.data, s.size)
+        }
     }
 }
 
 /// `StringData operator==` / `BinaryData operator==`.
+///
+/// # Safety
+/// `a` and `b` are each null with size 0, or a readable byte range.
 pub(crate) unsafe fn sd_eq(a: StringData, b: StringData) -> bool {
-    a.size == b.size && is_null(a) == is_null(b) && bytes(a) == bytes(b)
+    // SAFETY: the caller guarantees the byte ranges (see `# Safety`).
+    unsafe {
+        a.size == b.size && is_null(a) == is_null(b) && bytes(a) == bytes(b)
+    }
 }
 /// `StringData operator<` / `BinaryData operator<`: null sorts first.
+///
+/// # Safety
+/// `a` and `b` are each null with size 0, or a readable byte range.
 pub(crate) unsafe fn sd_lt(a: StringData, b: StringData) -> bool {
-    if is_null(a) || is_null(b) {
-        return (!is_null(a) as u8) < (!is_null(b) as u8);
-    }
-    let n = a.size.min(b.size);
-    match bytes(a)[..n].cmp(&bytes(b)[..n]) {
-        core::cmp::Ordering::Equal => a.size < b.size,
-        o => o == core::cmp::Ordering::Less,
+    // SAFETY: the caller guarantees the byte ranges (see `# Safety`).
+    unsafe {
+        if is_null(a) || is_null(b) {
+            return (!is_null(a) as u8) < (!is_null(b) as u8);
+        }
+        let n = a.size.min(b.size);
+        match bytes(a)[..n].cmp(&bytes(b)[..n]) {
+            core::cmp::Ordering::Equal => a.size < b.size,
+            o => o == core::cmp::Ordering::Less,
+        }
     }
 }
 /// `v.begins_with(d)`
+///
+/// # Safety
+/// `v` and `d` are each null with size 0, or a readable byte range.
 pub(crate) unsafe fn begins_with(v: StringData, d: StringData) -> bool {
-    if is_null(v) && !is_null(d) {
-        return false;
+    // SAFETY: the caller guarantees the byte ranges (see `# Safety`).
+    unsafe {
+        if is_null(v) && !is_null(d) {
+            return false;
+        }
+        d.size <= v.size && bytes(v)[..d.size] == *bytes(d)
     }
-    d.size <= v.size && bytes(v)[..d.size] == *bytes(d)
 }
 /// `v.ends_with(d)`
+///
+/// # Safety
+/// `v` and `d` are each null with size 0, or a readable byte range.
 pub(crate) unsafe fn ends_with(v: StringData, d: StringData) -> bool {
-    if is_null(v) && !is_null(d) {
-        return false;
+    // SAFETY: the caller guarantees the byte ranges (see `# Safety`).
+    unsafe {
+        if is_null(v) && !is_null(d) {
+            return false;
+        }
+        d.size <= v.size && bytes(v)[v.size - d.size..] == *bytes(d)
     }
-    d.size <= v.size && bytes(v)[v.size - d.size..] == *bytes(d)
 }
 /// `v.contains(d)` (`std::search`)
+///
+/// # Safety
+/// `v` and `d` are each null with size 0, or a readable byte range.
 pub(crate) unsafe fn contains(v: StringData, d: StringData) -> bool {
-    if is_null(v) && !is_null(d) {
-        return false;
+    // SAFETY: the caller guarantees the byte ranges (see `# Safety`).
+    unsafe {
+        if is_null(v) && !is_null(d) {
+            return false;
+        }
+        d.size == 0 || bytes(v).windows(d.size).any(|w| w == bytes(d))
     }
-    d.size == 0 || bytes(v).windows(d.size).any(|w| w == bytes(d))
 }
 /// `v.contains(d, charmap)` (Boyer-Moore-Horspool over the precomputed jumps).
+///
+/// # Safety
+/// `v` and `d` are each null with size 0, or a readable byte range; `charmap` is `d`'s jump table.
 pub(crate) unsafe fn contains_charmap(v: StringData, d: StringData, charmap: &[u8; 256]) -> bool {
-    if is_null(v) && !is_null(d) {
-        return false;
-    }
-    let needle_size = d.size;
-    if needle_size == 0 {
-        return true;
-    }
-    let last_char_pos = needle_size - 1;
-    let last_char = *d.data.add(last_char_pos);
-    let mut p = last_char_pos;
-    while p < v.size {
-        let c = *v.data.add(p);
-        if c == last_char {
-            let cand = StringData { data: v.data.add(p + 1 - needle_size), size: needle_size };
-            if sd_eq(cand, d) {
-                return true;
+    // SAFETY: the caller guarantees the byte ranges (see `# Safety`).
+    unsafe {
+        if is_null(v) && !is_null(d) {
+            return false;
+        }
+        let needle_size = d.size;
+        if needle_size == 0 {
+            return true;
+        }
+        let last_char_pos = needle_size - 1;
+        let last_char = *d.data.add(last_char_pos);
+        let mut p = last_char_pos;
+        while p < v.size {
+            let c = *v.data.add(p);
+            if c == last_char {
+                let cand = StringData { data: v.data.add(p + 1 - needle_size), size: needle_size };
+                if sd_eq(cand, d) {
+                    return true;
+                }
+            }
+            if charmap[c as usize] == 0 {
+                p += needle_size;
+            } else {
+                p += charmap[c as usize] as usize;
             }
         }
-        if charmap[c as usize] == 0 {
-            p += needle_size;
-        } else {
-            p += charmap[c as usize] as usize;
-        }
+        false
     }
-    false
 }
 /// `v.like(d)`
+///
+/// # Safety
+/// `v` and `d` are each null with size 0, or a readable byte range.
 pub(crate) unsafe fn like(v: StringData, d: StringData) -> bool {
-    if is_null(v) || is_null(d) {
-        return is_null(v) && is_null(d);
+    // SAFETY: the caller guarantees the byte ranges (see `# Safety`).
+    unsafe {
+        if is_null(v) || is_null(d) {
+            return is_null(v) && is_null(d);
+        }
+        let t = crate::string_data::StringData { data: v.data, size: v.size };
+        let p = crate::string_data::StringData { data: d.data, size: d.size };
+        crate::string_data::matchlike(&t, &p)
     }
-    let t = crate::string_data::StringData { data: v.data, size: v.size };
-    let p = crate::string_data::StringData { data: d.data, size: d.size };
-    crate::string_data::matchlike(&t, &p)
 }
 
 /// `case_map(v, upper, IgnoreErrors)` into a local `std::string`.
@@ -119,29 +166,45 @@ pub(crate) struct CaseMapped {
     local: bool,
 }
 impl CaseMapped {
+    /// # Safety
+    /// `v` is null with size 0, or a readable byte range.
     pub(crate) unsafe fn new(v: StringData, upper: bool) -> Self {
-        let mut s = [0u64; 4];
-        let p: *mut u8 = s.as_mut_ptr().cast();
-        crate::unicode::case_map_ignore_errors(p, sdv(v), upper as i32, 0);
-        let local = crate::serializer::s_ptr(p) == p.add(L::StdString_local_buf);
-        CaseMapped { s, local }
-    }
-    pub(crate) unsafe fn c_str(&self) -> *const u8 {
-        let p = self.s.as_ptr().cast::<u8>();
-        if self.local {
-            p.add(L::StdString_local_buf)
-        } else {
-            crate::serializer::s_ptr(p)
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            let mut s = [0u64; 4];
+            let p: *mut u8 = s.as_mut_ptr().cast();
+            crate::unicode::case_map_ignore_errors(p, sdv(v), upper as i32, 0);
+            let local = crate::serializer::s_ptr(p) == p.add(L::StdString_local_buf);
+            CaseMapped { s, local }
         }
     }
+    /// # Safety
+    /// None beyond `self` being built by `new` (it is: the fields are private).
+    pub(crate) unsafe fn c_str(&self) -> *const u8 {
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            let p = self.s.as_ptr().cast::<u8>();
+            if self.local {
+                p.add(L::StdString_local_buf)
+            } else {
+                crate::serializer::s_ptr(p)
+            }
+        }
+    }
+    /// # Safety
+    /// None beyond `self` being built by `new` (it is: the fields are private).
     pub(crate) unsafe fn sd(&self) -> StringData {
-        StringData { data: self.c_str(), size: crate::serializer::s_len(self.s.as_ptr().cast()) }
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            StringData { data: self.c_str(), size: crate::serializer::s_len(self.s.as_ptr().cast()) }
+        }
     }
 }
 impl Drop for CaseMapped {
     fn drop(&mut self) {
         // ~basic_string: an SSO string owns no heap block.
         if !self.local {
+            // SAFETY: a heap string built by `new`, freed once here.
             unsafe { crate::unicode::std_string_dispose(self.s.as_mut_ptr().cast()) }
         }
     }
@@ -151,24 +214,46 @@ extern "C" {
     fn strlen(s: *const core::ffi::c_char) -> usize;
 }
 /// `StringData(const char*)`: `strlen`.
+///
+/// # Safety
+/// `p` is a NUL-terminated string.
 unsafe fn cstr(p: *const u8) -> StringData {
-    StringData { data: p, size: strlen(p.cast()) }
+    // SAFETY: the caller guarantees the byte ranges (see `# Safety`).
+    unsafe {
+        StringData { data: p, size: strlen(p.cast()) }
+    }
 }
+/// # Safety
+/// `h` is null with size 0, or a readable byte range; `up` and `lo` are NUL-terminated case maps of one needle.
 unsafe fn equal_case_fold(h: StringData, up: *const u8, lo: *const u8) -> bool {
-    crate::unicode::equal_case_fold(sdv(h), up, lo)
+    // SAFETY: the caller guarantees the byte ranges (see `# Safety`).
+    unsafe {
+        crate::unicode::equal_case_fold(sdv(h), up, lo)
+    }
 }
+/// # Safety
+/// `h` is null with size 0, or a readable byte range; `up` and `lo` are case maps of one needle with `n` readable bytes each.
 unsafe fn search_case_fold(h: StringData, up: *const u8, lo: *const u8, n: usize) -> usize {
-    crate::unicode::search_case_fold(sdv(h), up, lo, n)
+    // SAFETY: the caller guarantees the byte ranges (see `# Safety`).
+    unsafe {
+        crate::unicode::search_case_fold(sdv(h), up, lo, n)
+    }
 }
 /// `string_like_ins(text, upper, lower)` (callers pass the lower case
 /// needle as `upper`, as the C++ does).
+///
+/// # Safety
+/// `text`, `upper` and `lower` are each null with size 0, or a readable byte range.
 unsafe fn string_like_ins(text: StringData, upper: StringData, lower: StringData) -> bool {
-    crate::unicode::string_like_ins3(sdv(text), sdv(upper), sdv(lower))
+    // SAFETY: the caller guarantees the byte ranges (see `# Safety`).
+    unsafe {
+        crate::unicode::string_like_ins3(sdv(text), sdv(upper), sdv(lower))
+    }
 }
-unsafe fn prefix(v: StringData, n: usize) -> StringData {
+fn prefix(v: StringData, n: usize) -> StringData {
     StringData { data: v.data, size: n }
 }
-unsafe fn suffix(v: StringData, n: usize) -> StringData {
+fn suffix(v: StringData, n: usize) -> StringData {
     StringData { data: v.data.wrapping_add(v.size - n), size: n }
 }
 
@@ -237,9 +322,12 @@ impl<const N: usize> Cmp for Fixed<N> {
 /// `StringData` / `BinaryData` as values of the template form.
 impl Cmp for StringData {
     fn eq(&self, o: &Self) -> bool {
+        // SAFETY: the templates compare only leaf values and needles, whose
+        // bytes are readable while the query runs.
         unsafe { sd_eq(*self, *o) }
     }
     fn lt(&self, o: &Self) -> bool {
+        // SAFETY: as for `eq`.
         unsafe { sd_lt(*self, *o) }
     }
 }
@@ -250,10 +338,20 @@ pub(crate) trait Cond {
     /// `cond(v1, v2, v1null, v2null)` (template form)
     fn t<T: Cmp>(a: &T, b: &T, an: bool, bn: bool) -> bool;
     /// `cond(BinaryData v1, BinaryData v2)`
+    ///
+    /// # Safety
+    /// `v1` and `v2` are each null with size 0, or a readable byte range.
     unsafe fn bin(v1: StringData, v2: StringData) -> bool;
     /// `cond(StringData v1, const char* upper, const char* lower, StringData v2)`
+    ///
+    /// # Safety
+    /// `v1` and `v2` are each null with size 0, or a readable byte range;
+    /// `up` and `lo` are `v1`'s NUL-terminated upper and lower case maps.
     unsafe fn str4(v1: StringData, up: *const u8, lo: *const u8, v2: StringData) -> bool;
     /// `cond(const QueryValue& m1, const QueryValue& m2)`
+    ///
+    /// # Safety
+    /// The string or binary payloads of `m1` and `m2`, if any, are readable.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool;
 }
 
@@ -271,21 +369,32 @@ fn m_is(m: &Mixed, t: i32) -> bool {
 fn m_sd(m: &Mixed) -> StringData {
     StringData { data: m.w[0] as *const u8, size: m.w[1] as usize }
 }
-unsafe fn m_tc(a: &Mixed, b: &Mixed) -> bool {
+fn m_tc(a: &Mixed, b: &Mixed) -> bool {
     crate::mixed::types_are_comparable(a, b)
 }
+/// # Safety
+/// The string or binary payloads of `a` and `b`, if any, are readable.
 unsafe fn m_cmp(a: &Mixed, b: &Mixed) -> i32 {
-    crate::mixed::compare(a, b)
+    // SAFETY: the caller guarantees the byte ranges (see `# Safety`).
+    unsafe {
+        crate::mixed::compare(a, b)
+    }
 }
 const T_STRING: i32 = L::DataType_String;
 const T_BINARY: i32 = L::DataType_Binary;
 /// The string/binary dispatch most `QueryValue` forms share: string pair →
 /// `f(string)`, binary pair → `f(binary)`, otherwise `other`.
+///
+/// # Safety
+/// The string or binary payloads of `m1` and `m2`, if any, are readable; `f` accepts any such pair.
 unsafe fn m_bytes(m1: &Mixed, m2: &Mixed, f: unsafe fn(StringData, StringData) -> bool, other: bool) -> bool {
-    if (m_is(m1, T_STRING) && m_is(m2, T_STRING)) || (m_is(m1, T_BINARY) && m_is(m2, T_BINARY)) {
-        return f(m_sd(m1), m_sd(m2));
+    // SAFETY: the caller guarantees the byte ranges (see `# Safety`).
+    unsafe {
+        if (m_is(m1, T_STRING) && m_is(m2, T_STRING)) || (m_is(m1, T_BINARY) && m_is(m2, T_BINARY)) {
+            return f(m_sd(m1), m_sd(m2));
+        }
+        other
     }
-    other
 }
 
 // --- the functors ----------------------------------------------------------
@@ -321,14 +430,29 @@ impl Cond for Equal {
     fn t<T: Cmp>(a: &T, b: &T, an: bool, bn: bool) -> bool {
         (an && bn) || (!an && !bn && a.eq(b))
     }
+    /// # Safety
+    /// `Cond::bin`'s contract.
     unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        sd_eq(v1, v2)
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            sd_eq(v1, v2)
+        }
     }
+    /// # Safety
+    /// `Cond::str4`'s contract.
     unsafe fn str4(v1: StringData, _: *const u8, _: *const u8, v2: StringData) -> bool {
-        sd_eq(v1, v2)
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            sd_eq(v1, v2)
+        }
     }
+    /// # Safety
+    /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
-        (m_null(m1) && m_null(m2)) || (m_tc(m1, m2) && m_cmp(m1, m2) == 0)
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            (m_null(m1) && m_null(m2)) || (m_tc(m1, m2) && m_cmp(m1, m2) == 0)
+        }
     }
 }
 impl Cond for NotEqual {
@@ -339,14 +463,26 @@ impl Cond for NotEqual {
         }
         !(an && bn)
     }
+    /// # Safety
+    /// `Cond::bin`'s contract.
     unsafe fn bin(v1: StringData, v2: StringData) -> bool {
         Self::t(&v1, &v2, false, false)
     }
+    /// # Safety
+    /// `Cond::str4`'s contract.
     unsafe fn str4(v1: StringData, _: *const u8, _: *const u8, v2: StringData) -> bool {
-        !sd_eq(v1, v2)
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            !sd_eq(v1, v2)
+        }
     }
+    /// # Safety
+    /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
-        !Equal::mixed(m1, m2)
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            !Equal::mixed(m1, m2)
+        }
     }
 }
 macro_rules! ordered {
@@ -360,15 +496,24 @@ macro_rules! ordered {
                 }
                 a.$op(b)
             }
+            /// # Safety
+            /// `Cond::bin`'s contract.
             unsafe fn bin(v1: StringData, v2: StringData) -> bool {
                 Self::t(&v1, &v2, false, false)
             }
+            /// # Safety
+            /// `Cond::str4`'s contract.
             unsafe fn str4(_: StringData, _: *const u8, _: *const u8, _: StringData) -> bool {
                 false
             }
+            /// # Safety
+            /// `Cond::mixed`'s contract.
             unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
-                let f: unsafe fn(&Mixed, &Mixed) -> bool = $m;
-                f(m1, m2)
+                // SAFETY: `Cond`'s contract (see `# Safety`).
+                unsafe {
+                    let f: unsafe fn(&Mixed, &Mixed) -> bool = $m;
+                    f(m1, m2)
+                }
             }
         }
     };
@@ -399,167 +544,293 @@ macro_rules! no_t {
 impl Cond for Contains {
     const DESC: &'static [u8] = Self::D;
     no_t!();
+    /// # Safety
+    /// `Cond::bin`'s contract.
     unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        contains(v2, v1)
-    }
-    unsafe fn str4(v1: StringData, _: *const u8, _: *const u8, v2: StringData) -> bool {
-        contains(v2, v1)
-    }
-    unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
-        if m_null(m1) {
-            return !m_null(m2);
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            contains(v2, v1)
         }
-        m_bytes(m1, m2, |a, b| contains(b, a), false)
+    }
+    /// # Safety
+    /// `Cond::str4`'s contract.
+    unsafe fn str4(v1: StringData, _: *const u8, _: *const u8, v2: StringData) -> bool {
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            contains(v2, v1)
+        }
+    }
+    /// # Safety
+    /// `Cond::mixed`'s contract.
+    unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            if m_null(m1) {
+                return !m_null(m2);
+            }
+            m_bytes(m1, m2, |a, b| contains(b, a), false)
+        }
     }
 }
 impl Cond for Like {
     const DESC: &'static [u8] = Self::D;
     no_t!();
+    /// # Safety
+    /// `Cond::bin`'s contract.
     unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        like(v2, v1)
-    }
-    unsafe fn str4(v1: StringData, _: *const u8, _: *const u8, v2: StringData) -> bool {
-        like(v2, v1)
-    }
-    unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
-        if m_null(m1) && m_null(m2) {
-            return true;
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            like(v2, v1)
         }
-        m_bytes(m1, m2, |a, b| like(b, a), false)
+    }
+    /// # Safety
+    /// `Cond::str4`'s contract.
+    unsafe fn str4(v1: StringData, _: *const u8, _: *const u8, v2: StringData) -> bool {
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            like(v2, v1)
+        }
+    }
+    /// # Safety
+    /// `Cond::mixed`'s contract.
+    unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            if m_null(m1) && m_null(m2) {
+                return true;
+            }
+            m_bytes(m1, m2, |a, b| like(b, a), false)
+        }
     }
 }
 impl Cond for BeginsWith {
     const DESC: &'static [u8] = Self::D;
     no_t!();
+    /// # Safety
+    /// `Cond::bin`'s contract.
     unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        begins_with(v2, v1)
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            begins_with(v2, v1)
+        }
     }
+    /// # Safety
+    /// `Cond::str4`'s contract.
     unsafe fn str4(v1: StringData, _: *const u8, _: *const u8, v2: StringData) -> bool {
-        begins_with(v2, v1)
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            begins_with(v2, v1)
+        }
     }
+    /// # Safety
+    /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
-        m_bytes(m1, m2, |a, b| begins_with(b, a), false)
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            m_bytes(m1, m2, |a, b| begins_with(b, a), false)
+        }
     }
 }
 impl Cond for EndsWith {
     const DESC: &'static [u8] = Self::D;
     no_t!();
+    /// # Safety
+    /// `Cond::bin`'s contract.
     unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        ends_with(v2, v1)
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            ends_with(v2, v1)
+        }
     }
+    /// # Safety
+    /// `Cond::str4`'s contract.
     unsafe fn str4(v1: StringData, _: *const u8, _: *const u8, v2: StringData) -> bool {
-        ends_with(v2, v1)
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            ends_with(v2, v1)
+        }
     }
+    /// # Safety
+    /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
-        m_bytes(m1, m2, |a, b| ends_with(b, a), false)
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            m_bytes(m1, m2, |a, b| ends_with(b, a), false)
+        }
     }
 }
 
 // Case-insensitive functors: `str4` uses the precomputed needles, `slow`
 // case-maps the needle (upper first, then lower) on every call.
 impl ContainsIns {
+    /// # Safety
+    /// `v1` and `v2` are each null with size 0, or a readable byte range.
     pub(crate) unsafe fn slow(v1: StringData, v2: StringData) -> bool {
-        if is_null(v2) && !is_null(v1) {
-            return false;
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            if is_null(v2) && !is_null(v1) {
+                return false;
+            }
+            if v1.size == 0 && !is_null(v2) {
+                return true;
+            }
+            let up = CaseMapped::new(v1, true);
+            let lo = CaseMapped::new(v1, false);
+            search_case_fold(v2, up.c_str(), lo.c_str(), v1.size) != v2.size
         }
-        if v1.size == 0 && !is_null(v2) {
-            return true;
-        }
-        let up = CaseMapped::new(v1, true);
-        let lo = CaseMapped::new(v1, false);
-        search_case_fold(v2, up.c_str(), lo.c_str(), v1.size) != v2.size
     }
     /// The Boyer-Moore form `StringNode<ContainsIns>` uses.
+    ///
+    /// # Safety
+    /// `v1` and `v2` are each null with size 0, or a readable byte range; `up` and `lo` are `v1`'s NUL-terminated case maps; `cm` is their jump table.
     pub(crate) unsafe fn charmap(v1: StringData, up: *const u8, lo: *const u8, cm: &[u8; 256], v2: StringData) -> bool {
-        if is_null(v2) && !is_null(v1) {
-            return false;
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            if is_null(v2) && !is_null(v1) {
+                return false;
+            }
+            if v1.size == 0 && !is_null(v2) {
+                return true;
+            }
+            crate::unicode::contains_ins(sdv(v2), up, lo, v1.size, cm)
         }
-        if v1.size == 0 && !is_null(v2) {
-            return true;
-        }
-        crate::unicode::contains_ins(sdv(v2), up, lo, v1.size, cm)
     }
 }
 impl Cond for ContainsIns {
     const DESC: &'static [u8] = Self::D;
     no_t!();
+    /// # Safety
+    /// `Cond::bin`'s contract.
     unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        Self::slow(v1, v2)
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            Self::slow(v1, v2)
+        }
     }
+    /// # Safety
+    /// `Cond::str4`'s contract.
     unsafe fn str4(v1: StringData, up: *const u8, lo: *const u8, v2: StringData) -> bool {
-        if is_null(v2) && !is_null(v1) {
-            return false;
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            if is_null(v2) && !is_null(v1) {
+                return false;
+            }
+            if v1.size == 0 && !is_null(v2) {
+                return true;
+            }
+            search_case_fold(v2, up, lo, v1.size) != v2.size
         }
-        if v1.size == 0 && !is_null(v2) {
-            return true;
-        }
-        search_case_fold(v2, up, lo, v1.size) != v2.size
     }
+    /// # Safety
+    /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
-        if m_null(m1) {
-            return !m_null(m2);
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            if m_null(m1) {
+                return !m_null(m2);
+            }
+            m_bytes(m1, m2, Self::slow, false)
         }
-        m_bytes(m1, m2, Self::slow, false)
     }
 }
 impl LikeIns {
+    /// # Safety
+    /// `v1` and `v2` are each null with size 0, or a readable byte range.
     pub(crate) unsafe fn slow(v1: StringData, v2: StringData) -> bool {
-        if is_null(v2) || is_null(v1) {
-            return is_null(v2) && is_null(v1);
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            if is_null(v2) || is_null(v1) {
+                return is_null(v2) && is_null(v1);
+            }
+            let up = CaseMapped::new(v1, true);
+            let lo = CaseMapped::new(v1, false);
+            string_like_ins(v2, lo.sd(), up.sd())
         }
-        let up = CaseMapped::new(v1, true);
-        let lo = CaseMapped::new(v1, false);
-        string_like_ins(v2, lo.sd(), up.sd())
     }
 }
 impl Cond for LikeIns {
     const DESC: &'static [u8] = Self::D;
     no_t!();
+    /// # Safety
+    /// `Cond::bin`'s contract.
     unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        Self::slow(v1, v2)
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            Self::slow(v1, v2)
+        }
     }
+    /// # Safety
+    /// `Cond::str4`'s contract.
     unsafe fn str4(v1: StringData, up: *const u8, lo: *const u8, v2: StringData) -> bool {
-        if is_null(v2) || is_null(v1) {
-            return is_null(v2) && is_null(v1);
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            if is_null(v2) || is_null(v1) {
+                return is_null(v2) && is_null(v1);
+            }
+            string_like_ins(v2, cstr(lo), cstr(up))
         }
-        string_like_ins(v2, cstr(lo), cstr(up))
     }
+    /// # Safety
+    /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
-        if m_null(m1) && m_null(m2) {
-            return true;
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            if m_null(m1) && m_null(m2) {
+                return true;
+            }
+            m_bytes(m1, m2, Self::slow, false)
         }
-        m_bytes(m1, m2, Self::slow, false)
     }
 }
 macro_rules! affix_ins {
     ($name:ident, $cut:ident) => {
         impl $name {
+            /// # Safety
+            /// `v1` and `v2` are each null with size 0, or a readable byte range.
             pub(crate) unsafe fn slow(v1: StringData, v2: StringData) -> bool {
-                if is_null(v2) && !is_null(v1) {
-                    return false;
+                // SAFETY: `Cond`'s contract (see `# Safety`).
+                unsafe {
+                    if is_null(v2) && !is_null(v1) {
+                        return false;
+                    }
+                    if v1.size > v2.size {
+                        return false;
+                    }
+                    let up = CaseMapped::new(v1, true);
+                    let lo = CaseMapped::new(v1, false);
+                    equal_case_fold($cut(v2, v1.size), up.c_str(), lo.c_str())
                 }
-                if v1.size > v2.size {
-                    return false;
-                }
-                let up = CaseMapped::new(v1, true);
-                let lo = CaseMapped::new(v1, false);
-                equal_case_fold($cut(v2, v1.size), up.c_str(), lo.c_str())
             }
         }
         impl Cond for $name {
             const DESC: &'static [u8] = Self::D;
             no_t!();
+            /// # Safety
+            /// `Cond::bin`'s contract.
             unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-                Self::slow(v1, v2)
-            }
-            unsafe fn str4(v1: StringData, up: *const u8, lo: *const u8, v2: StringData) -> bool {
-                if is_null(v2) && !is_null(v1) {
-                    return false;
+                // SAFETY: `Cond`'s contract (see `# Safety`).
+                unsafe {
+                    Self::slow(v1, v2)
                 }
-                v1.size <= v2.size && equal_case_fold($cut(v2, v1.size), up, lo)
             }
+            /// # Safety
+            /// `Cond::str4`'s contract.
+            unsafe fn str4(v1: StringData, up: *const u8, lo: *const u8, v2: StringData) -> bool {
+                // SAFETY: `Cond`'s contract (see `# Safety`).
+                unsafe {
+                    if is_null(v2) && !is_null(v1) {
+                        return false;
+                    }
+                    v1.size <= v2.size && equal_case_fold($cut(v2, v1.size), up, lo)
+                }
+            }
+            /// # Safety
+            /// `Cond::mixed`'s contract.
             unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
-                m_bytes(m1, m2, Self::slow, false)
+                // SAFETY: `Cond`'s contract (see `# Safety`).
+                unsafe {
+                    m_bytes(m1, m2, Self::slow, false)
+                }
             }
         }
     };
@@ -567,69 +838,109 @@ macro_rules! affix_ins {
 affix_ins!(BeginsWithIns, prefix);
 affix_ins!(EndsWithIns, suffix);
 impl EqualIns {
+    /// # Safety
+    /// `v1` and `v2` are each null with size 0, or a readable byte range.
     pub(crate) unsafe fn slow(v1: StringData, v2: StringData) -> bool {
-        if is_null(v1) != is_null(v2) {
-            return false;
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            if is_null(v1) != is_null(v2) {
+                return false;
+            }
+            if v1.size != v2.size {
+                return false;
+            }
+            let up = CaseMapped::new(v1, true);
+            let lo = CaseMapped::new(v1, false);
+            equal_case_fold(v2, up.c_str(), lo.c_str())
         }
-        if v1.size != v2.size {
-            return false;
-        }
-        let up = CaseMapped::new(v1, true);
-        let lo = CaseMapped::new(v1, false);
-        equal_case_fold(v2, up.c_str(), lo.c_str())
     }
 }
 impl Cond for EqualIns {
     const DESC: &'static [u8] = Self::D;
     no_t!();
+    /// # Safety
+    /// `Cond::bin`'s contract.
     unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        Self::slow(v1, v2)
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            Self::slow(v1, v2)
+        }
     }
+    /// # Safety
+    /// `Cond::str4`'s contract.
     unsafe fn str4(v1: StringData, up: *const u8, lo: *const u8, v2: StringData) -> bool {
-        if is_null(v1) != is_null(v2) {
-            return false;
-        }
-        v1.size == v2.size && equal_case_fold(v2, up, lo)
-    }
-    unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
-        if m_null(m1) && m_null(m2) {
-            return true;
-        }
-        if m_tc(m1, m2) {
-            if m_is(m1, T_STRING) && m_is(m2, T_STRING) || m_is(m1, T_BINARY) && m_is(m2, T_BINARY) {
-                return Self::slow(m_sd(m1), m_sd(m2));
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            if is_null(v1) != is_null(v2) {
+                return false;
             }
-            return m_cmp(m1, m2) == 0;
+            v1.size == v2.size && equal_case_fold(v2, up, lo)
         }
-        false
+    }
+    /// # Safety
+    /// `Cond::mixed`'s contract.
+    unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            if m_null(m1) && m_null(m2) {
+                return true;
+            }
+            if m_tc(m1, m2) {
+                if m_is(m1, T_STRING) && m_is(m2, T_STRING) || m_is(m1, T_BINARY) && m_is(m2, T_BINARY) {
+                    return Self::slow(m_sd(m1), m_sd(m2));
+                }
+                return m_cmp(m1, m2) == 0;
+            }
+            false
+        }
     }
 }
 impl NotEqualIns {
+    /// # Safety
+    /// `v1` and `v2` are each null with size 0, or a readable byte range.
     pub(crate) unsafe fn slow(v1: StringData, v2: StringData) -> bool {
-        if is_null(v1) != is_null(v2) {
-            return true;
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            if is_null(v1) != is_null(v2) {
+                return true;
+            }
+            if v1.size != v2.size {
+                return true;
+            }
+            let up = CaseMapped::new(v1, true);
+            let lo = CaseMapped::new(v1, false);
+            !equal_case_fold(v2, up.c_str(), lo.c_str())
         }
-        if v1.size != v2.size {
-            return true;
-        }
-        let up = CaseMapped::new(v1, true);
-        let lo = CaseMapped::new(v1, false);
-        !equal_case_fold(v2, up.c_str(), lo.c_str())
     }
 }
 impl Cond for NotEqualIns {
     const DESC: &'static [u8] = Self::D;
     no_t!();
+    /// # Safety
+    /// `Cond::bin`'s contract.
     unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        Self::slow(v1, v2)
-    }
-    unsafe fn str4(v1: StringData, up: *const u8, lo: *const u8, v2: StringData) -> bool {
-        if is_null(v1) != is_null(v2) {
-            return true;
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            Self::slow(v1, v2)
         }
-        v1.size != v2.size || !equal_case_fold(v2, up, lo)
     }
+    /// # Safety
+    /// `Cond::str4`'s contract.
+    unsafe fn str4(v1: StringData, up: *const u8, lo: *const u8, v2: StringData) -> bool {
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            if is_null(v1) != is_null(v2) {
+                return true;
+            }
+            v1.size != v2.size || !equal_case_fold(v2, up, lo)
+        }
+    }
+    /// # Safety
+    /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
-        !EqualIns::mixed(m1, m2)
+        // SAFETY: `Cond`'s contract (see `# Safety`).
+        unsafe {
+            !EqualIns::mixed(m1, m2)
+        }
     }
 }
