@@ -22,9 +22,11 @@ pub(crate) enum Class {
     KeyNotFound,
     LogicError,
     MigrationFailed,
+    MultipleSyncAgents,
     ObjectAlreadyExists,
     RuntimeError,
     StaleAccessor,
+    WrongTransactionState,
 }
 
 /// A `Class(ErrorCodes::Error, std::string_view)` constructor.
@@ -61,9 +63,11 @@ impl Class {
             Class::KeyNotFound => parts!(KeyNotFound, logic_error_c1),
             Class::LogicError => parts!(LogicError, logic_error_c1),
             Class::MigrationFailed => parts!(MigrationFailed, logic_error_c1),
+            Class::MultipleSyncAgents => parts!(MultipleSyncAgents, runtime_error_c1),
             Class::ObjectAlreadyExists => parts!(ObjectAlreadyExists, runtime_error_c1),
             Class::RuntimeError => parts!(RuntimeError, runtime_error_c1),
             Class::StaleAccessor => parts!(StaleAccessor, logic_error_c1),
+            Class::WrongTransactionState => parts!(WrongTransactionState, logic_error_c1),
         }
     }
 }

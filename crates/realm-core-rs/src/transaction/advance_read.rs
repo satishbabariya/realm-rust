@@ -9,8 +9,9 @@
 //! `parse_transact_log(in, NullInstructionObserver&)` validation pass) is
 //! therefore not mirrored: it ends in `REALM_UNREACHABLE()`.
 
-use super::{db, fld, log_id, read_lock, stage, STAGE_READING, T_RL};
-use crate::db::txn::{db_release_read_lock, grab_read_lock, ReadLockGuard};
+use super::{fld, log_id, read_lock, stage, STAGE_READING, T_RL};
+use super::{cat_transaction, database};
+use crate::db::txn::{db_release_read_lock, ReadLockGuard};
 use crate::db::{LockType, ReadLockInfo};
 
 const TRANSACTION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/transaction.hpp\0");
@@ -19,7 +20,7 @@ use crate::abi::layout as L;
 use crate::group::handle::Group;
 use crate::history::handle::HistoryRef;
 use crate::transact_log::parser::{BlockStream, ChangesetStream};
-use crate::db::{cat_transaction, db_logger, logger_do_log, p_uint, throw_wrong_transaction_state, would_log, LEVEL_TRACE};
+use crate::db::{logger_do_log, p_uint, throw_wrong_transaction_state, would_log, VersionId, LEVEL_TRACE};
 
 // --- advance_read ------------------------------------------------------------------
 
@@ -48,15 +49,15 @@ pub(super) unsafe fn internal_advance_read(
     history: HistoryRef<'_>,
     writable: bool,
 ) -> bool {
-    let dbp = db(this);
-    let new_read_lock = grab_read_lock(dbp, LockType::Live, version, index);
+    let dbp = database(this);
+    let new_read_lock = dbp.grab_read_lock(LockType::Live, VersionId { version, index });
     let cur = read_lock(this).version;
     if new_read_lock.version == cur {
         db_release_read_lock(dbp, &new_read_lock);
         // History::update_early_from_top_ref() was not called; update the
         // allocator wrappers merely to update write protection.
         crate::group::update_allocator_wrappers(this, writable as u32);
-        let logger = db_logger(dbp);
+        let logger = dbp.shared_logger().get();
         if !logger.is_null() && would_log(logger, cat_transaction(), LEVEL_TRACE) {
             logger_do_log(
                 logger,
@@ -91,10 +92,10 @@ pub(super) unsafe fn internal_advance_read(
     crate::group::advance_transact(this, new_top_ref as usize, Some(&mut input), writable);
     // g.release()
     guard.release();
-    db_release_read_lock(dbp, read_lock(this));
+    db_release_read_lock(dbp, &*read_lock(this));
     *fld(this, T_RL) = new_read_lock;
 
-    let logger = db_logger(dbp);
+    let logger = dbp.shared_logger().get();
     if !logger.is_null() && would_log(logger, cat_transaction(), LEVEL_TRACE) {
         logger_do_log(
             logger,

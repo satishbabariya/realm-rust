@@ -9,9 +9,10 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::cell::UnsafeCell;
+use core::cell::{Cell, UnsafeCell};
 
 use crate::abi::layout as L;
+use crate::mutex::{InterprocessLocked, InterprocessMutex};
 use crate::thread::{condvar_destroy_failed, condvar_init_failed};
 
 extern "C" {
@@ -51,14 +52,102 @@ impl SharedCondVar {
     }
 }
 
-/// `InterprocessCondVar`. The shared part is a C++ `CondVar`, which is one
-/// `pthread_cond_t`.
+/// A `timespec`: a time of the real-time clock.
 #[repr(C)]
-struct CondVar {
-    shared_part: *mut u8,
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Timespec {
+    pub(crate) seconds: i64,
+    pub(crate) nanoseconds: i64,
 }
-const _: () = assert!(size_of::<CondVar>() == L::InterprocessCondVar_SIZE);
-const _: () = assert!(core::mem::offset_of!(CondVar, shared_part) == L::InterprocessCondVar_m_shared_part);
+
+impl Timespec {
+    /// The time now, in microseconds.
+    pub(crate) fn now() -> Self {
+        #[repr(C)]
+        struct Timeval {
+            seconds: i64,
+            microseconds: i64,
+        }
+        extern "C" {
+            fn gettimeofday(time: *mut Timeval, zone: *mut u8) -> i32;
+        }
+        let mut time = Timeval { seconds: 0, microseconds: 0 };
+        // SAFETY: `time` is writable, and the zone may be null.
+        unsafe { gettimeofday(&mut time, core::ptr::null_mut()) };
+        Timespec { seconds: time.seconds, nanoseconds: time.microseconds * 1000 }
+    }
+
+    /// This many nanoseconds, less than a second, later.
+    pub(crate) fn add_nanoseconds(self, nanoseconds: i64) -> Self {
+        let nanoseconds = self.nanoseconds + nanoseconds;
+        if nanoseconds >= 1_000_000_000 {
+            Timespec { seconds: self.seconds + 1, nanoseconds: nanoseconds - 1_000_000_000 }
+        } else {
+            Timespec { nanoseconds, ..self }
+        }
+    }
+}
+
+/// `util::InterprocessCondVar`: a pointer to a [`SharedCondVar`], for a part of the lock file.
+#[repr(transparent)]
+pub(crate) struct InterprocessCondVar {
+    /// Null before the first `set_shared_part`, and after `close`.
+    shared_part: Cell<*const SharedCondVar>,
+}
+const _: () = assert!(size_of::<InterprocessCondVar>() == L::InterprocessCondVar_SIZE);
+const _: () = assert!(L::InterprocessCondVar_m_shared_part == 0);
+
+impl InterprocessCondVar {
+    pub(crate) const fn new() -> Self {
+        InterprocessCondVar { shared_part: Cell::new(core::ptr::null()) }
+    }
+
+    /// `close()`: forgets the shared part, which others may still use.
+    pub(crate) fn close(&self) {
+        self.shared_part.set(core::ptr::null());
+    }
+
+    /// `set_shared_part(part, base_path, name, temp_dir)`. The names are for systems that need named
+    /// pipes.
+    ///
+    /// # Safety
+    /// `part` must be initialized until this gets another one or is closed.
+    pub(crate) unsafe fn set_shared_part(&self, part: *const SharedCondVar) {
+        self.shared_part.set(part);
+    }
+
+    fn shared_part(&self) -> *mut u8 {
+        let part = self.shared_part.get();
+        assert!(!part.is_null(), "the condition variable has no shared part");
+        part.cast_mut().cast()
+    }
+
+    /// `notify_all()`
+    pub(crate) fn notify_all(&self) {
+        // SAFETY: `set_shared_part` got an initialized condition variable.
+        unsafe { pthread_cond_broadcast(self.shared_part()) };
+    }
+
+    /// `wait(mutex, deadline)`: unlocks the mutex while this thread waits. It can return without a
+    /// notification.
+    pub(crate) fn wait(&self, lock: &InterprocessLocked<'_>, deadline: Option<&Timespec>) {
+        let condition = self.shared_part();
+        let mutex = lock.shared_part().as_ptr();
+        // SAFETY: both are initialized, and this thread has the lock. That is still so after an error.
+        unsafe {
+            let error = match deadline {
+                None => pthread_cond_wait(condition, mutex),
+                Some(deadline) => pthread_cond_timedwait(condition, mutex, (&raw const *deadline).cast()),
+            };
+            if error == 0 || (error == L::ETIMEDOUT && deadline.is_some()) {
+                return;
+            }
+            crate::thread::condvar_handle_wait_error(condition, error); // Throws
+            // The last owner of the mutex died.
+            crate::thread::robust_mutex_mark_as_consistent(mutex);
+        }
+    }
+}
 
 /// `InterprocessCondVar()`: `m_shared_part = nullptr`.
 ///
@@ -67,7 +156,7 @@ const _: () = assert!(core::mem::offset_of!(CondVar, shared_part) == L::Interpro
 #[export_name = "_ZN5realm4util19InterprocessCondVarC2Ev"]
 pub unsafe extern "C" fn interprocess_condvar_ctor(this: *mut u8) {
     // SAFETY: same contract.
-    unsafe { this.cast::<CondVar>().write(CondVar { shared_part: core::ptr::null_mut() }) }
+    unsafe { this.cast::<InterprocessCondVar>().write(InterprocessCondVar::new()) }
 }
 
 /// C1 (no virtual bases, so the same as C2).
@@ -88,7 +177,7 @@ pub unsafe extern "C" fn interprocess_condvar_ctor_c1(this: *mut u8) {
 #[export_name = "_ZN5realm4util19InterprocessCondVar5closeEv"]
 pub unsafe extern "C" fn interprocess_condvar_close(this: *mut u8) {
     // SAFETY: same contract.
-    unsafe { (*this.cast::<CondVar>()).shared_part = core::ptr::null_mut() };
+    unsafe { &*this.cast::<InterprocessCondVar>() }.close();
 }
 
 /// `~InterprocessCondVar() noexcept`: `close()`. The oracle's destructor is a
@@ -110,7 +199,7 @@ pub extern "C" fn interprocess_condvar_dtor_d1(this: *mut u8) {
 /// the caller constructs and destroys them.
 ///
 /// # Safety
-/// `this` must be constructed.
+/// `this` must be constructed. The rest is as for [`InterprocessCondVar::set_shared_part`].
 #[export_name = "_ZN5realm4util19InterprocessCondVar15set_shared_partERNS0_7CondVarENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES9_S9_"]
 pub unsafe extern "C" fn interprocess_condvar_set_shared_part(
     this: *mut u8,
@@ -120,7 +209,7 @@ pub unsafe extern "C" fn interprocess_condvar_set_shared_part(
     _tmp_path: *mut u8,
 ) {
     // SAFETY: same contract.
-    unsafe { (*this.cast::<CondVar>()).shared_part = shared };
+    unsafe { (*this.cast::<InterprocessCondVar>()).set_shared_part(shared.cast()) };
 }
 
 /// `static void init_shared_part(SharedPart&)`: placement-new
@@ -150,20 +239,10 @@ pub extern "C" fn interprocess_condvar_release_shared_part(_this: *mut u8) {}
 /// this thread must hold the mutex. `tp` must be null or a `timespec`.
 #[export_name = "_ZN5realm4util19InterprocessCondVar4waitERNS0_17InterprocessMutexEPK8timespec"]
 pub unsafe extern "C-unwind" fn interprocess_condvar_wait(this: *mut u8, m: *mut u8, tp: *const u8) {
-    // SAFETY: CondVar::m_impl and Mutex::m_impl are both at offset 0.
+    // SAFETY: same contract. The caller keeps the lock.
     unsafe {
-        let cv = (*this.cast::<CondVar>()).shared_part;
-        let mutex = *m.add(L::InterprocessMutex_m_shared_part).cast::<*mut u8>();
-        let r = if tp.is_null() {
-            pthread_cond_wait(cv, mutex)
-        } else {
-            pthread_cond_timedwait(cv, mutex, tp)
-        };
-        if r == 0 || (r == L::ETIMEDOUT && !tp.is_null()) {
-            return;
-        }
-        crate::thread::condvar_handle_wait_error(cv, r); // Throws
-        crate::thread::robust_mutex_mark_as_consistent(mutex);
+        let lock = InterprocessMutex::from_ptr(m).assume_locked();
+        (*this.cast::<InterprocessCondVar>()).wait(&lock, tp.cast::<Timespec>().as_ref()); // Throws
     }
 }
 
@@ -175,5 +254,5 @@ pub unsafe extern "C-unwind" fn interprocess_condvar_wait(this: *mut u8, m: *mut
 #[export_name = "_ZN5realm4util19InterprocessCondVar10notify_allEv"]
 pub unsafe extern "C" fn interprocess_condvar_notify_all(this: *mut u8) {
     // SAFETY: same contract.
-    unsafe { pthread_cond_broadcast((*this.cast::<CondVar>()).shared_part) };
+    unsafe { &*this.cast::<InterprocessCondVar>() }.notify_all();
 }

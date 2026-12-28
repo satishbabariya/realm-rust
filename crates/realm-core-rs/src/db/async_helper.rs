@@ -1,46 +1,107 @@
 //! The asynchronous functions of `DB`, its constructor and the `DB::create*` factories.
 
-use core::mem::offset_of;
-
 use super::commit_helper::AsyncCommitHelper;
 use super::logger::{in_place_block, DbLogger};
+use super::options::DbOptions;
 use super::*;
-use crate::abi::vtable::{address_point, name_bytes, si_class_type_info, Slot};
-use crate::interprocess_condvar::{
-    interprocess_condvar_ctor_c1 as ipc_condvar_c1, interprocess_condvar_dtor_d1 as ipc_condvar_d1,
-};
-use crate::mutex::{Condition, Mutex};
+use crate::abi::vtable::{name_bytes, si_class_type_info};
+use crate::cxx::operator_delete;
+use crate::mutex::Condition;
+use crate::shared_ptr::InPlaceBlock;
 use crate::unique_function::{Impl, UniqueFunction};
 
 // ---------------------------------------------------------------------------
 // DB::async_* entry points
 // ---------------------------------------------------------------------------
 
-/// `*m_commit_helper`
-unsafe fn commit_helper<'a>(db: *mut u8) -> &'a AsyncCommitHelper {
-    (*db_commit_helper(db)).as_ref().expect("the database has asynchronous writes")
+impl Db {
+    /// `*m_commit_helper`
+    fn async_helper(&self) -> &AsyncCommitHelper {
+        self.commit_helper().expect("the database has asynchronous writes")
+    }
 }
 
-/// `void DB::async_begin_write(util::UniqueFunction<void()> fn)` (the
-/// argument is passed by invisible reference; it is moved from).
+/// `void DB::async_begin_write(util::UniqueFunction<void()> fn)`: calls `f` when the helper thread has the
+/// write lock.
 #[export_name = "_ZN5realm2DB17async_begin_writeENS_4util14UniqueFunctionIFvvEEE"]
-pub unsafe extern "C-unwind" fn db_async_begin_write(this: *mut u8, f: &mut UniqueFunction) {
-    commit_helper(this).begin_write(f.take())
+pub extern "C-unwind" fn db_async_begin_write(this: &Db, f: &mut UniqueFunction) {
+    this.async_helper().begin_write(f.take()) // Throws
 }
 
 /// `void DB::async_end_write()`
+///
+/// # Safety
+/// The helper thread or this one must have the write lock.
 #[export_name = "_ZN5realm2DB15async_end_writeEv"]
-pub unsafe extern "C-unwind" fn db_async_end_write(this: *mut u8) {
-    commit_helper(this).end_write()
+pub unsafe extern "C-unwind" fn db_async_end_write(this: &Db) {
+    this.async_helper().end_write() // Throws
 }
 
-/// `void DB::async_sync_to_disk(util::UniqueFunction<void()> fn)`
+/// `void DB::async_sync_to_disk(util::UniqueFunction<void()> fn)`: calls `f` on the helper thread, which must
+/// have the write lock.
 #[export_name = "_ZN5realm2DB18async_sync_to_diskENS_4util14UniqueFunctionIFvvEEE"]
-pub unsafe extern "C-unwind" fn db_async_sync_to_disk(this: *mut u8, f: &mut UniqueFunction) {
-    commit_helper(this).sync_to_disk(f.take())
+pub extern "C-unwind" fn db_async_sync_to_disk(this: &Db, f: &mut UniqueFunction) {
+    this.async_helper().sync_to_disk(f.take()) // Throws
 }
 
 // --- async_request_write_mutex ----------------------------------------------------
+
+/// `Transaction::AsyncState`
+#[repr(i32)]
+enum AsyncStage {
+    Requesting = 1,
+    HasLock = 2,
+}
+
+/// The members of a `Transaction` for asynchronous writes. The class is not converted yet.
+///
+/// The mutex protects the other members.
+#[derive(Clone, Copy)]
+struct AsyncState<'a> {
+    transaction: *mut u8,
+    db: &'a Db,
+    mutex: &'a Mutex,
+    condition: &'a Condition,
+}
+
+impl<'a> AsyncState<'a> {
+    /// # Safety
+    /// `transaction` must be a `Transaction` during `'a`.
+    unsafe fn new(transaction: *mut u8) -> Self {
+        // SAFETY: same contract. The members are at these offsets.
+        unsafe {
+            AsyncState {
+                transaction,
+                db: Db::from_ptr((*transaction.add(L::Transaction_db).cast::<SharedPtr>()).get()),
+                mutex: &*transaction.add(L::Transaction_m_async_mutex).cast(),
+                condition: &*transaction.add(L::Transaction_m_async_cv).cast(),
+            }
+        }
+    }
+
+    fn stage(&self) -> &'a Cell<i32> {
+        // SAFETY: the transaction has the member at this offset.
+        unsafe { &*self.transaction.add(L::Transaction_m_async_stage).cast() }
+    }
+
+    /// When the write lock was requested, in nanoseconds.
+    fn request_time(&self) -> &'a Cell<i64> {
+        // SAFETY: the transaction has the member at this offset.
+        unsafe { &*self.transaction.add(L::Transaction_m_request_time_point).cast() }
+    }
+
+    /// Something waits for `condition`.
+    fn waiting_for_write_lock(&self) -> &'a Cell<bool> {
+        // SAFETY: the transaction has the member at this offset.
+        unsafe { &*self.transaction.add(L::Transaction_m_waiting_for_write_lock).cast() }
+    }
+
+    /// The number of the transaction in log messages.
+    fn log_id(&self) -> Printable {
+        // SAFETY: the transaction has the member at this offset.
+        Printable::uint(unsafe { self.transaction.add(L::Transaction_m_log_id).cast::<u32>().read() }.into())
+    }
+}
 
 /// The lambda `[weak_tr, cb = std::move(when_acquired)]` in a
 /// `UniqueFunction<void()>::SpecificImpl`.
@@ -52,6 +113,9 @@ struct GotWriteLock {
 }
 const _: () = assert!(size_of::<GotWriteLock>() == 0x20 && offset_of!(GotWriteLock, base) == 0);
 
+// SAFETY: no field points into the object.
+unsafe impl Movable for GotWriteLock {}
+
 extern "C" {
     #[link_name = "_ZTIN5realm4util14UniqueFunctionIFvvEE4ImplE"]
     static UF_IMPL_TI: [u8; 0];
@@ -61,388 +125,330 @@ const GOT_WRITE_LOCK_NAME: &str = "N5realm4util14UniqueFunctionIFvvEE12SpecificI
 static GOT_WRITE_LOCK_TS: [u8; GOT_WRITE_LOCK_NAME.len()] = name_bytes(GOT_WRITE_LOCK_NAME);
 static GOT_WRITE_LOCK_TI: [Slot; 3] = si_class_type_info(&GOT_WRITE_LOCK_TS, (&raw const UF_IMPL_TI).cast());
 static GOT_WRITE_LOCK_VTABLE: [Slot; 5] = [
-    Slot::new(null()),
+    Slot::new(core::ptr::null()),
     Slot::new(GOT_WRITE_LOCK_TI.as_ptr().cast()),
     Slot::new(got_write_lock_d1 as *const u8),
     Slot::new(got_write_lock_d0 as *const u8),
     Slot::new(got_write_lock_call as *const u8),
 ];
 
+/// # Safety
+/// `this` must be constructed, and is not used again.
 unsafe extern "C-unwind" fn got_write_lock_d1(this: *mut GotWriteLock) {
-    (&raw mut (*this).when_acquired).drop_in_place();
-    (&raw mut (*this).transaction).drop_in_place();
+    // SAFETY: same contract. The last member comes first.
+    unsafe {
+        (&raw mut (*this).when_acquired).drop_in_place(); // Throws
+        (&raw mut (*this).transaction).drop_in_place();
+    }
 }
+/// # Safety
+/// As for [`got_write_lock_d1`], and `this` must be from `new`.
 unsafe extern "C-unwind" fn got_write_lock_d0(this: *mut GotWriteLock) {
-    got_write_lock_d1(this);
-    operator_delete(this.cast(), size_of::<GotWriteLock>());
+    // SAFETY: same contract.
+    unsafe {
+        got_write_lock_d1(this); // Throws
+        operator_delete(this.cast(), size_of::<GotWriteLock>());
+    }
 }
 
-/// The lambda's body.
+/// The lambda's body, on the helper thread.
+///
+/// # Safety
+/// `this` must be constructed.
 unsafe extern "C-unwind" fn got_write_lock_call(this: *const GotWriteLock) {
-    let Some(tr) = (*this).transaction.lock().filter(|tr| !tr.get().is_null()) else {
+    // SAFETY: same contract.
+    let this = unsafe { &*this };
+    let mut transaction = None;
+    let Some(object) = this.transaction.lock().map(|new| transaction.insert(new).get()).filter(|t| !t.is_null()) else {
         return;
     };
-    let t = tr.get();
-    let _lck = (*fld::<Mutex>(t, L::Transaction_m_async_mutex)).lock();
-    if *fld::<i32>(t, L::Transaction_m_async_stage) == ASYNC_REQUESTING {
-        *fld::<i32>(t, L::Transaction_m_async_stage) = ASYNC_HAS_LOCK;
+    // SAFETY: `transaction` keeps the object alive.
+    let state = unsafe { AsyncState::new(object) };
+    let _lock = state.mutex.lock(); // Throws
+    if state.stage().get() == AsyncStage::Requesting as i32 {
+        state.stage().set(AsyncStage::HasLock as i32);
     }
-    let logger = db_logger(*fld::<*mut u8>(t, L::Transaction_db));
-    if !logger.is_null() {
-        let t2 = steady_clock_now();
-        if would_log(logger, cat_transaction(), LEVEL_TRACE) {
-            let us = (t2 - *fld::<i64>(t, L::Transaction_m_request_time_point)) / 1000;
-            logger_do_log(
-                logger,
-                cat_transaction(),
-                LEVEL_TRACE,
-                c"Tr %1, Got write lock in %2 us",
-                &[p_uint(*fld::<u32>(t, L::Transaction_m_log_id) as u64), p_int(us)],
-            );
-        }
+    if state.db.logger().is_some() {
+        let time = Instant(state.request_time().get()).microseconds_until(Instant::now());
+        state.db.log_transaction(LEVEL_TRACE, c"Tr %1, Got write lock in %2 us", &[state.log_id(), time]); // Throws
     }
-    if *fld::<bool>(t, L::Transaction_m_waiting_for_write_lock) {
-        *fld::<bool>(t, L::Transaction_m_waiting_for_write_lock) = false;
-        (*fld::<Condition>(t, L::Transaction_m_async_cv)).notify_one();
-    } else if !(*this).when_acquired.is_empty() {
-        (*this).when_acquired.call();
+    if state.waiting_for_write_lock().replace(false) {
+        state.condition.notify_one();
+    } else if !this.when_acquired.is_empty() {
+        this.when_acquired.call(); // Throws
     }
-    // The transaction is released while the lock is held.
-    drop(tr);
+    // As in C++, the transaction is released while this has the mutex.
+    drop(transaction);
 }
-
-const ASYNC_REQUESTING: i32 = 1;
-const ASYNC_HAS_LOCK: i32 = 2;
 
 /// `void DB::async_request_write_mutex(TransactionRef& tr, util::UniqueFunction<void()>&& when_acquired)`
+///
+/// # Safety
+/// `transaction` must have a `Transaction` of this database.
 #[export_name = "_ZN5realm2DB25async_request_write_mutexERSt10shared_ptrINS_11TransactionEEONS_4util14UniqueFunctionIFvvEEE"]
 pub unsafe extern "C-unwind" fn db_async_request_write_mutex(
-    this: *mut u8,
-    tr: &SharedPtr,
+    this: &Db,
+    transaction: &SharedPtr,
     when_acquired: &mut UniqueFunction,
 ) {
-    let t = tr.get();
     {
-        let _lck = (*fld::<Mutex>(t, L::Transaction_m_async_mutex)).lock();
-        *fld::<i32>(t, L::Transaction_m_async_stage) = ASYNC_REQUESTING;
-        *fld::<i64>(t, L::Transaction_m_request_time_point) = steady_clock_now();
-        let logger = db_logger(*fld::<*mut u8>(t, L::Transaction_db));
-        if !logger.is_null() && would_log(logger, cat_transaction(), LEVEL_TRACE) {
-            logger_do_log(
-                logger,
-                cat_transaction(),
-                LEVEL_TRACE,
-                c"Tr %1: Async request write lock",
-                &[p_uint(*fld::<u32>(t, L::Transaction_m_log_id) as u64)],
-            );
-        }
+        // SAFETY: same contract.
+        let state = unsafe { AsyncState::new(transaction.get()) };
+        let _lock = state.mutex.lock(); // Throws
+        state.stage().set(AsyncStage::Requesting as i32);
+        state.request_time().set(Instant::now().0);
+        state.db.log_transaction(LEVEL_TRACE, c"Tr %1: Async request write lock", &[state.log_id()]); // Throws
     }
-    let transaction = WeakPtr::new(tr);
-    let when_acquired = when_acquired.take();
-    let base = Impl::new(address_point(&GOT_WRITE_LOCK_VTABLE));
-    let function = CxxBox::construct(|new: *mut GotWriteLock| new.write(GotWriteLock { base, transaction, when_acquired }));
-    commit_helper(this).begin_write(UniqueFunction::from_raw(function.into_raw().cast()));
+    let function = CxxBox::new(GotWriteLock {
+        // SAFETY: the vtable is that of this class.
+        base: unsafe { Impl::new(address_point(&GOT_WRITE_LOCK_VTABLE)) },
+        transaction: WeakPtr::new(transaction),
+        when_acquired: when_acquired.take(),
+    }); // Throws
+    // SAFETY: the vtable is that of the function object, which is from `new`.
+    let function = unsafe { UniqueFunction::from_raw(function.into_raw().cast()) };
+    this.async_helper().begin_write(function); // Throws
 }
 
-in_place_block!(
-    SP_DB_VTABLE,
-    [u64; L::DB_SIZE / 8],
-    "St23_Sp_counted_ptr_inplaceIN5realm2DBESaIvELN9__gnu_cxx12_Lock_policyE2EE",
-    |db: *mut [u64; L::DB_SIZE / 8]| open::db_d1(db.cast())
-);
+// ---------------------------------------------------------------------------
+// The logger
+// ---------------------------------------------------------------------------
 
 /// `void DB::set_logger(const std::shared_ptr<util::Logger>& logger) noexcept`
+///
+/// # Safety
+/// Nothing else may use the logger of the database during this.
 #[export_name = "_ZN5realm2DB10set_loggerERKSt10shared_ptrINS_4util6LoggerEE"]
-pub unsafe extern "C-unwind" fn db_set_logger(this: *mut u8, logger: *const [*mut u8; 2]) {
-    crate::cxx::noexcept(|| {
-        if !(*logger)[0].is_null() {
-            set_logger_part(this, logger);
+pub unsafe extern "C-unwind" fn db_set_logger(this: &Db, logger: &SharedPtr) {
+    noexcept(|| {
+        if !logger.get().is_null() {
+            // SAFETY: same contract.
+            unsafe { this.set_logger_part(logger) } // Throws
         }
     })
 }
 
-/// `m_logger = std::make_shared<DBLogger>(logger, m_log_id);`
-pub(super) unsafe fn set_logger_part(this: *mut u8, logger: *const [*mut u8; 2]) {
-    let base_logger = &*logger.cast::<SharedPtr>();
-    let new = DbLogger::make_shared(base_logger, *fld::<u32>(this, L::DB_m_log_id));
-    *fld::<SharedPtr>(this, L::DB_m_logger) = new;
+impl Db {
+    /// `m_logger = std::make_shared<DBLogger>(logger, m_log_id);`
+    ///
+    /// # Safety
+    /// As for [`db_set_logger`].
+    pub(super) unsafe fn set_logger_part(&self, logger: &SharedPtr) {
+        let logger = DbLogger::make_shared(logger, self.log_id); // Throws
+        // SAFETY: same contract.
+        drop(unsafe { self.logger.replace(logger) });
+    }
 }
 
 // ---------------------------------------------------------------------------
 // DB::DB and DB::create
 // ---------------------------------------------------------------------------
 
-pub(super) const DB_BLOCK_SIZE: usize = 0x3d8;
-const SP_OBJ: usize = 0x10;
-const _: () = assert!(DB_BLOCK_SIZE == SP_OBJ + L::DB_SIZE);
-
-/// `std::function<void(int, int)>` manager call: `op` 2 = clone, 3 = destroy.
-/// `src._M_manager(dest, src, op)`
-unsafe fn function_manager(dest: *mut u8, src: *const u8, op: i32) {
-    let mgr: unsafe extern "C-unwind" fn(*mut u8, *const u8, i32) -> bool =
-        core::mem::transmute(*fld::<*const u8>(src, 16));
-    mgr(dest, src, op);
-}
-
 /// `DB::DB(Private, const DBOptions& options)`
+///
+/// # Safety
+/// `this` must be writable. The object must stay in place.
 #[export_name = "_ZN5realm2DBC2ENS0_7PrivateERKNS_9DBOptionsE"]
-pub unsafe extern "C-unwind" fn db_c2(this: *mut u8, options: *const u8) {
-    db_construct(this, options)
+pub unsafe extern "C-unwind" fn db_c2(this: *mut Db, options: &DbOptions) {
+    // SAFETY: same contract. The members are written one by one, because some of them must stay in place.
+    unsafe {
+        (&raw mut (*this).weak_this).write(MemberCell::new(WeakPtr::null()));
+        (&raw mut (*this).mutex).write(Mutex::new());
+        (&raw mut (*this).transaction_count).write(Cell::new(0));
+        SlabAlloc::construct(&raw mut (*this).alloc); // Throws
+        (&raw mut (*this).history).write(Cell::new(null_mut()));
+        (&raw mut (*this).version_manager).write(MemberCell::new(None));
+        (&raw mut (*this).marker_observer).write(MemberCell::new(None));
+        (&raw mut (*this).replication).write(Cell::new(core::ptr::null()));
+        (&raw mut (*this).free_space).write(Cell::new(0));
+        (&raw mut (*this).locked_space).write(Cell::new(0));
+        (&raw mut (*this).used_space).write(Cell::new(0));
+        (&raw mut (*this).local_locks_held).write(VecCell::new());
+        (&raw mut (*this).evac_stage).write(AtomicI32::new(0));
+        File::construct((&raw mut (*this).file).cast());
+        (&raw mut (*this).file_map).write(MemberCell::new(MapBase::new()));
+        (&raw mut (*this).in_memory_info).write(MemberCell::new(None));
+        (&raw mut (*this).info).write(Cell::new(core::ptr::null()));
+        (&raw mut (*this).wait_for_change_enabled).write(Cell::new(true));
+        (&raw mut (*this).write_transaction_open).write(Cell::new(false));
+        StdString::construct_from((&raw mut (*this).db_path).cast(), b"");
+        (&raw mut (*this).file_format_version).write(Cell::new(0));
+        (&raw mut (*this).writemutex).write(InterprocessMutex::new());
+        (&raw mut (*this).fake_read_lock_if_immutable).write(MemberCell::new(None));
+        (&raw mut (*this).controlmutex).write(InterprocessMutex::new());
+        (&raw mut (*this).versionlist_mutex).write(InterprocessMutex::new());
+        (&raw mut (*this).new_commit_available).write(InterprocessCondVar::new());
+        (&raw mut (*this).pick_next_writer).write(InterprocessCondVar::new());
+        (&raw mut (*this).upgrade_callback).write(UpgradeCallback::EMPTY);
+        (&raw mut (*this).commit_helper).write(MemberCell::new(None));
+        (&raw mut (*this).logger).write(MemberCell::new(SharedPtr::null()));
+        (&raw mut (*this).commit_listener_mutex).write(Mutex::new());
+        (&raw mut (*this).commit_listeners).write(VecCell::new());
+        (&raw mut (*this).is_sync_agent).write(Cell::new(false));
+        (&raw mut (*this).log_id).write((this.addr() >> 4) as u32 & 0xffff);
+
+        let on_unwind = OnUnwind::new(this, |this| Db::destroy_members(this));
+        (*this).upgrade_callback.clone_from(&options.upgrade_callback); // Throws
+        if options.enable_async_writes {
+            let helper = AsyncCommitHelper::new(&*this); // Throws
+            drop((*this).commit_helper.replace(Some(helper)));
+        }
+        on_unwind.disarm();
+    }
 }
+/// # Safety
+/// As for [`db_c2`].
 #[export_name = "_ZN5realm2DBC1ENS0_7PrivateERKNS_9DBOptionsE"]
-pub unsafe extern "C-unwind" fn db_c1(this: *mut u8, options: *const u8) {
-    db_construct(this, options)
+pub unsafe extern "C-unwind" fn db_c1(this: *mut Db, options: &DbOptions) {
+    // SAFETY: same contract.
+    unsafe { db_c2(this, options) } // Throws
 }
 
-unsafe fn db_construct(this: *mut u8, options: *const u8) {
-    core::ptr::write_bytes(this, 0, 0x3c);
-    slab_c1(db_alloc(this));
-    // Members destroyed if a later step throws, in reverse order.
-    struct Undo {
-        db: *mut u8,
-        stage: u32,
-    }
-    impl Drop for Undo {
-        fn drop(&mut self) {
-            unsafe {
-                let db = self.db;
-                if self.stage >= 5 {
-                    ipc_condvar_d1(db.add(L::DB_m_pick_next_writer));
-                }
-                if self.stage >= 4 {
-                    ipc_condvar_d1(db.add(L::DB_m_new_commit_available));
-                }
-                if self.stage >= 3 {
-                    let p = *fld::<*mut u8>(db, L::DB_m_fake_read_lock_if_immutable);
-                    if !p.is_null() {
-                        operator_delete(p, L::RLI_SIZE);
-                    }
-                    std_string_dispose(db.add(L::DB_m_db_path));
-                    db_in_memory_info(db).drop_in_place();
-                    mapbase_d2(db.add(L::DB_m_file_map).cast());
-                }
-                if self.stage >= 2 {
-                    file_d1(db.add(L::DB_m_file).cast());
-                }
-                if self.stage >= 1 {
-                    let v = db.add(L::DB_m_local_locks_held);
-                    let s = *fld::<*mut u8>(v, 0);
-                    if !s.is_null() {
-                        operator_delete(s, *fld::<usize>(v, 16) - s as usize);
-                    }
-                    db_marker_observer(db).drop_in_place();
-                    db_version_manager(db).drop_in_place();
-                    let h = *fld::<*mut u8>(db, L::DB_m_history);
-                    if !h.is_null() {
-                        let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(h, 8));
-                        f(h);
-                    }
-                    slab_d1(db_alloc(db));
-                    let cb = *fld::<*mut u8>(db, 8);
-                    if !cb.is_null() {
-                        sp_weak_release(cb);
-                    }
-                }
-            }
-        }
-    }
-    let mut undo = Undo { db: this, stage: 1 };
-    core::ptr::write_bytes(this.add(L::DB_m_history), 0, 0x30);
-    *fld::<u64>(this, 0x250) = 0;
-    core::ptr::write_bytes(this.add(L::DB_m_local_locks_held), 0, 24);
-    *fld::<u32>(this, L::DB_m_evac_stage) = 0;
-    file_c1(this.add(L::DB_m_file).cast());
-    undo.stage = 2;
-    mapbase_c2(this.add(L::DB_m_file_map).cast());
-    *fld::<u16>(this, L::DB_m_wait_for_change_enabled) = 1;
-    let path = this.add(L::DB_m_db_path);
-    *fld::<*mut u8>(path, 0) = path.add(16);
-    *fld::<usize>(path, 8) = 0;
-    *path.add(16) = 0;
-    *fld::<i32>(this, L::DB_m_file_format_version) = 0;
-    core::ptr::write_bytes(this.add(L::DB_m_in_memory_info), 0, 16);
-    core::ptr::write_bytes(this.add(L::DB_m_writemutex), 0, 32);
-    undo.stage = 3;
-    ipc_condvar_c1(this.add(L::DB_m_new_commit_available));
-    undo.stage = 4;
-    ipc_condvar_c1(this.add(L::DB_m_pick_next_writer));
-    undo.stage = 5;
-    // m_upgrade_callback(options.upgrade_callback) (a copy: options is const)
-    let cbk = this.add(L::DB_m_upgrade_callback);
-    core::ptr::write_bytes(cbk, 0, 32);
-    let src = options.add(L::DBOptions_upgrade_callback);
-    if !(*fld::<*const u8>(src, 16)).is_null() {
-        function_manager(cbk, src, 2);
-        *fld::<[u64; 2]>(cbk, 16) = *fld::<[u64; 2]>(src, 16);
-    }
-    core::mem::forget(undo);
-    *fld::<u64>(this, 0x3a0) = 0;
-    db_commit_helper(this).write(None);
-    *fld::<[u64; 2]>(this, L::DB_m_logger) = [0; 2];
-    core::ptr::write_bytes(this.add(0x380), 0, 32);
-    *fld::<u64>(this, 0x3b8) = 0;
-    *fld::<u8>(this, L::DB_m_is_sync_agent) = 0;
-    *fld::<u32>(this, L::DB_m_log_id) = ((this as usize >> 4) & 0xffff) as u32;
-    core::ptr::write_bytes(this.add(L::DB_m_commit_listeners), 0, 16);
-    if *fld::<bool>(options, L::DBOptions_enable_async_writes) {
-        struct Rest(*mut u8);
-        impl Drop for Rest {
-            fn drop(&mut self) {
-                unsafe { open::db_destroy_from_upgrade_callback(self.0) }
-            }
-        }
-        let g = Rest(this);
-        let helper = AsyncCommitHelper::new(this);
-        core::mem::forget(g);
-        *db_commit_helper(this) = Some(helper);
-    }
-}
+in_place_block!(
+    SP_DB_VTABLE,
+    Db,
+    "St23_Sp_counted_ptr_inplaceIN5realm2DBESaIvELN9__gnu_cxx12_Lock_policyE2EE",
+    |db: *mut Db| open::db_d1(db)
+);
+const _: () = assert!(size_of::<InPlaceBlock<Db>>() == 0x3d8);
 
-/// `std::make_shared<DB>(Private(), options)` into `ret`.
-unsafe fn make_shared_db(ret: *mut [*mut u8; 2], options: *const u8) {
-    let block = operator_new(DB_BLOCK_SIZE);
-    *fld::<u64>(block, 8) = 0x1_0000_0001;
-    *(block as *mut *const u8) = address_point(&SP_DB_VTABLE);
-    struct Free(*mut u8);
-    impl Drop for Free {
-        fn drop(&mut self) {
-            unsafe { operator_delete(self.0, DB_BLOCK_SIZE) }
+/// `auto db = std::make_shared<DB>(Private(), options); open(*db); return db;`
+fn create(options: &DbOptions, open: impl FnOnce(&Db)) -> SharedPtr {
+    // SAFETY: this constructs the database, and the vtable is that of the control block. Nothing else has a
+    // reference to `weak_this`.
+    unsafe {
+        let shared = InPlaceBlock::make_shared(SP_DB_VTABLE.as_ptr().cast(), |db| db_c1(db, options)); // Throws
+        let db = Db::from_ptr(shared.get());
+        if db.weak_this.get().is_expired() {
+            drop(db.weak_this.replace(WeakPtr::new(&shared)));
         }
-    }
-    let g = Free(block);
-    let db = block.add(SP_OBJ);
-    db_construct(db, options);
-    core::mem::forget(g);
-    (*ret) = [db, block];
-    // __enable_shared_from_this_base: set the weak_this if it has expired.
-    let wcb = *fld::<*mut u8>(db, 8);
-    if wcb.is_null() || *fld::<i32>(wcb, 8) == 0 {
-        sp_weak_add_ref(block);
-        *fld::<*mut u8>(db, 0) = db;
-        *fld::<*mut u8>(db, 8) = block;
-        if !wcb.is_null() {
-            sp_weak_release(wcb);
-        }
-    }
-}
-
-/// The returned `DBRef` (sret), released if `open` throws.
-struct RetRef(*mut [*mut u8; 2]);
-impl Drop for RetRef {
-    fn drop(&mut self) {
-        unsafe {
-            let cb = (*self.0)[1];
-            if !cb.is_null() {
-                sp_release(cb);
-            }
-        }
+        open(db); // Throws
+        shared
     }
 }
 
 /// `DBRef DB::create(const std::string& file, const DBOptions& options)`
+///
+/// # Safety
+/// `ret` must be writable. The encryption key in the options must be null or have 64 bytes.
 #[export_name = "_ZN5realm2DB6createERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS_9DBOptionsE"]
-pub unsafe extern "C-unwind" fn db_create(ret: *mut [*mut u8; 2], file: *const u8, options: *const u8) -> *mut [*mut u8; 2] {
-    make_shared_db(ret, options);
-    let g = RetRef(ret);
-    open::db_open(( *ret)[0], file, options);
-    core::mem::forget(g);
+pub unsafe extern "C-unwind" fn db_create(
+    ret: *mut SharedPtr,
+    file: &StdString,
+    options: &DbOptions,
+) -> *mut SharedPtr {
+    // SAFETY: same contract. The database is new.
+    unsafe { ret.write(create(options, |db| open::db_open(db, file, options))) }; // Throws
     ret
 }
 
 /// `DBRef DB::create(Replication& repl, const std::string& file, const DBOptions& options)`
+///
+/// # Safety
+/// As for [`db_create`]. `replication` must exist for longer than the database.
 #[export_name = "_ZN5realm2DB6createERNS_11ReplicationERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS_9DBOptionsE"]
-pub unsafe extern "C-unwind" fn db_create_repl(ret: *mut [*mut u8; 2], repl: *mut u8, file: *const u8, options: *const u8) -> *mut [*mut u8; 2] {
-    make_shared_db(ret, options);
-    let g = RetRef(ret);
-    open::db_open_repl(( *ret)[0], repl, file, options);
-    core::mem::forget(g);
+pub unsafe extern "C-unwind" fn db_create_repl(
+    ret: *mut SharedPtr,
+    replication: &Replication,
+    file: &StdString,
+    options: &DbOptions,
+) -> *mut SharedPtr {
+    // SAFETY: same contract. The database is new.
+    unsafe { ret.write(create(options, |db| open::db_open_repl(db, replication, file, options))) }; // Throws
     ret
 }
 
-/// `retval->m_history = std::move(repl);` (deleting a previous history).
-unsafe fn take_history(db: *mut u8, repl: *mut *mut u8) -> *mut u8 {
-    let r = core::mem::replace(&mut *repl, null_mut());
-    let old = core::mem::replace(&mut *fld::<*mut u8>(db, L::DB_m_history), r);
-    if !old.is_null() {
-        let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(old, 8));
-        f(old);
+impl Db {
+    /// `m_history = std::move(replication)`. Returns the replication.
+    ///
+    /// # Safety
+    /// `replication` must have a `Replication` from `new`. The database has none that is in use.
+    unsafe fn take_history(&self, replication: &mut *mut u8) -> &Replication {
+        // SAFETY: same contract.
+        unsafe {
+            self.set_history(core::mem::replace(replication, null_mut()));
+            Replication::from_ptr(self.history.get()).expect("there is a replication")
+        }
     }
-    r
 }
 
 /// `DBRef DB::create(std::unique_ptr<Replication> repl, const std::string& file, const DBOptions& options)`
+///
+/// # Safety
+/// As for [`db_create`]. `replication` must have a `Replication`.
 #[export_name = "_ZN5realm2DB6createESt10unique_ptrINS_11ReplicationESt14default_deleteIS2_EERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS_9DBOptionsE"]
 pub unsafe extern "C-unwind" fn db_create_unique_repl(
-    ret: *mut [*mut u8; 2],
-    repl: *mut *mut u8,
-    file: *const u8,
-    options: *const u8,
-) -> *mut [*mut u8; 2] {
-    make_shared_db(ret, options);
-    let g = RetRef(ret);
-    let db = (*ret)[0];
-    let r = take_history(db, repl);
-    open::db_open_repl(db, r, file, options);
-    core::mem::forget(g);
+    ret: *mut SharedPtr,
+    replication: &mut *mut u8,
+    file: &StdString,
+    options: &DbOptions,
+) -> *mut SharedPtr {
+    // SAFETY: same contract. The database is new.
+    unsafe {
+        ret.write(create(options, |db| {
+            open::db_open_repl(db, db.take_history(replication), file, options) // Throws
+        }))
+    };
     ret
 }
 
 /// `DBRef DB::create(std::unique_ptr<Replication> repl, const DBOptions& options)`
+///
+/// # Safety
+/// `ret` must be writable, and `replication` must have a `Replication`.
 #[export_name = "_ZN5realm2DB6createESt10unique_ptrINS_11ReplicationESt14default_deleteIS2_EERKNS_9DBOptionsE"]
-pub unsafe extern "C-unwind" fn db_create_in_memory_repl(ret: *mut [*mut u8; 2], repl: *mut *mut u8, options: *const u8) -> *mut [*mut u8; 2] {
-    make_shared_db(ret, options);
-    let g = RetRef(ret);
-    let db = (*ret)[0];
-    let r = take_history(db, repl);
-    open::db_open_in_memory(db, r, options);
-    core::mem::forget(g);
+pub unsafe extern "C-unwind" fn db_create_in_memory_repl(
+    ret: *mut SharedPtr,
+    replication: &mut *mut u8,
+    options: &DbOptions,
+) -> *mut SharedPtr {
+    // SAFETY: same contract. The database is new.
+    unsafe {
+        ret.write(create(options, |db| {
+            open::db_open_in_memory(db, db.take_history(replication), options) // Throws
+        }))
+    };
     ret
 }
 
 /// `DBRef DB::create_in_memory(std::unique_ptr<Replication> repl, const std::string& in_memory_path, const DBOptions& options)`
+///
+/// # Safety
+/// As for [`db_create_in_memory_repl`].
 #[export_name = "_ZN5realm2DB16create_in_memoryESt10unique_ptrINS_11ReplicationESt14default_deleteIS2_EERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS_9DBOptionsE"]
 pub unsafe extern "C-unwind" fn db_create_in_memory(
-    ret: *mut [*mut u8; 2],
-    repl: *mut *mut u8,
-    in_memory_path: *const u8,
-    options: *const u8,
-) -> *mut [*mut u8; 2] {
-    // create(std::move(repl), options): the unique_ptr temporary is moved
-    // into the parameter, then destroyed (empty) after the call.
-    let mut tmp: *mut u8 = core::mem::replace(&mut *repl, null_mut());
-    struct DelRepl(*mut *mut u8);
-    impl Drop for DelRepl {
-        fn drop(&mut self) {
-            unsafe {
-                let r = *self.0;
-                if !r.is_null() {
-                    let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(r, 8));
-                    f(r);
-                }
-            }
-        }
-    }
-    let g = DelRepl(&mut tmp);
-    db_create_in_memory_repl(ret, &mut tmp, options);
-    drop(g);
-    let rg = RetRef(ret);
-    s_copy_assign((*ret)[0].add(L::DB_m_db_path), s_bytes(in_memory_path));
-    core::mem::forget(rg);
+    ret: *mut SharedPtr,
+    replication: &mut *mut u8,
+    in_memory_path: &StdString,
+    options: &DbOptions,
+) -> *mut SharedPtr {
+    // SAFETY: same contract. The database is new.
+    unsafe {
+        ret.write(create(options, |db| {
+            open::db_open_in_memory(db, db.take_history(replication), options); // Throws
+            db.db_path.get_mut().copy_assign(in_memory_path); // Throws
+        }))
+    };
     ret
 }
 
 /// `DBRef DB::create(BinaryData buffer, bool take_ownership)`
+///
+/// # Safety
+/// `ret` must be writable. The rest is as for `DB::open` with a buffer.
 #[export_name = "_ZN5realm2DB6createENS_10BinaryDataEb"]
-pub unsafe extern "C-unwind" fn db_create_buffer(ret: *mut [*mut u8; 2], data: *const u8, size: usize, take_ownership: u32) -> *mut [*mut u8; 2] {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let take_ownership: bool = take_ownership as u8 != 0;
-    let mut options = open::LocalOptions::new();
-    options.init();
-    *fld::<bool>(options.ptr(), L::DBOptions_is_immutable) = true;
-    make_shared_db(ret, options.ptr());
-    let g = RetRef(ret);
-    open::db_open_buffer((*ret)[0], data, size, (take_ownership) as u32);
-    core::mem::forget(g);
-    options.destroy();
+pub unsafe extern "C-unwind" fn db_create_buffer(
+    ret: *mut SharedPtr,
+    data: *const u8,
+    size: usize,
+    take_ownership: u32,
+) -> *mut SharedPtr {
+    let db = DbOptions::with_new(|options| {
+        options.is_immutable = true;
+        // SAFETY: same contract. The database is new.
+        create(options, |db| unsafe { open::db_open_buffer(db, data, size, take_ownership) }) // Throws
+    });
+    // SAFETY: same contract.
+    unsafe { ret.write(db) };
     ret
 }

@@ -61,7 +61,8 @@ use crate::db::async_helper::{
     db_async_request_write_mutex, db_create, db_create_buffer,
     db_create_in_memory_repl as db_create_history, db_create_unique_repl as db_create_history_path,
 };
-use crate::db::txn::{db_start_frozen, db_start_read, db_start_write};
+use crate::db::txn::{db_start_frozen, db_start_read};
+use crate::db::{Db, VersionId};
 use crate::db::open::{db_close, db_compact, db_write_copy};
 
 // ---------------------------------------------------------------------------
@@ -127,9 +128,6 @@ const BC_WILL_SEND: usize = 0x10;
 const BC_DID_SEND: usize = 0x18;
 
 /// `DB`: `m_mutex` (0x10), `m_free_space` (0x240), `m_used_space` (0x250).
-const DB_MUTEX: usize = 0x10;
-const DB_FREE_SPACE: usize = 0x240;
-const DB_USED_SPACE: usize = 0x250;
 
 /// `s_coordinators_per_path` node: next, `std::string` key (8),
 /// `weak_ptr<RealmCoordinator>` (0x28), cached hash (0x38).
@@ -285,6 +283,16 @@ unsafe fn db(c: *const u8) -> *mut u8 {
     unsafe {
         rd(c, CO_DB)
     }
+}
+
+/// `*m_db`
+///
+/// # Safety
+///
+/// `c` points to a live `RealmCoordinator` that has a database.
+unsafe fn database<'a>(c: *const u8) -> &'a Db {
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe { Db::from_ptr(db(c)) }
 }
 
 /// `weak_ptr::expired()` for the weak_ptr at `w`.
@@ -1270,7 +1278,7 @@ unsafe fn rc_destroy(c: *mut u8) {
             }
         }
         if !db(c).is_null() {
-            db_remove_commit_listener(db(c), c);
+            db_remove_commit_listener(database(c), c);
         }
         notifier_reset(c);
         for v in [CO_NEW_NOTIFIERS, CO_NOTIFIERS] {
@@ -2002,7 +2010,7 @@ pub unsafe extern "C-unwind" fn open_db(this: *mut u8) -> bool {
             || {
                 if immutable && !rd::<*mut u8>(m, C_REALM_DATA).is_null() {
                     let mut r: Sp = [null_mut(); 2];
-                    db_create_buffer(&mut r, rd(m, C_REALM_DATA), rd(m, C_REALM_DATA + 8), 0);
+                    db_create_buffer((&raw mut r).cast(), rd(m, C_REALM_DATA), rd(m, C_REALM_DATA + 8), 0);
                     sp_assign(this.add(CO_DB), r);
                     outcome.set(1);
                     return;
@@ -2040,14 +2048,14 @@ pub unsafe extern "C-unwind" fn open_db(this: *mut u8) -> bool {
                     wr(o, crate::abi::layout::DBOptions_backup_at_file_format_change, rd::<u8>(m, C_BACKUP));
                     let mut h = History(core::mem::replace(&mut history.0, null_mut()));
                     if rd::<usize>(m, C_PATH + 8) != 0 {
-                        db_create_history_path(&mut r, &mut h.0, m.add(C_PATH), o);
+                        db_create_history_path((&raw mut r).cast(), &mut h.0, &*m.add(C_PATH).cast(), options.get());
                     } else {
-                        db_create_history(&mut r, &mut h.0, o);
+                        db_create_history((&raw mut r).cast(), &mut h.0, options.get());
                     }
                     drop(h);
                 } else {
                     wr(o, crate::abi::layout::DBOptions_no_create, 1u8);
-                    db_create(&mut r, m.add(C_PATH), o);
+                    db_create((&raw mut r).cast(), &*m.add(C_PATH).cast(), options.get());
                 }
                 sp_assign(this.add(CO_DB), r);
                 drop(history);
@@ -2072,14 +2080,10 @@ pub unsafe extern "C-unwind" fn open_db(this: *mut u8) -> bool {
             let mut free_space: usize = 0;
             let mut used_space: usize = 0;
             {
-                let mut tr = SharedPtr::null();
-                db_start_write(&mut tr.0, db(this), 1);
-                if !tr.get().is_null() {
-                    transaction_commit(tr.get());
-                    let d = db(this);
-                    let _lock = Guard::new(d.add(DB_MUTEX));
-                    free_space = rd(d, DB_FREE_SPACE);
-                    used_space = rd(d, DB_USED_SPACE);
+                let db = database(this);
+                if let Some(tr) = db.try_start_write() {
+                    transaction_commit(tr.as_ptr());
+                    (free_space, used_space) = db.space();
                 }
             }
             if free_space > 0 {
@@ -2091,7 +2095,7 @@ pub unsafe extern "C-unwind" fn open_db(this: *mut u8) -> bool {
                 let invoke: unsafe extern "C-unwind" fn(*const u8, *mut usize, *mut usize) -> bool =
                     core::mem::transmute(rd::<*const u8>(m, C_COMPACT + F_INVOKER));
                 if invoke(m.add(C_COMPACT), &mut total, &mut used) {
-                    db_compact(db(this), 0, null_mut(), 0);
+                    db_compact(database(this), 0, null_mut(), 0);
                 }
             }
         }
@@ -2165,7 +2169,7 @@ pub unsafe extern "C-unwind" fn init_external_helpers(this: *mut u8) {
                 },
             );
         }
-        db_add_commit_listener(db(this), this);
+        db_add_commit_listener(database(this), this);
     }
 }
 
@@ -2178,7 +2182,7 @@ pub unsafe extern "C-unwind" fn init_external_helpers(this: *mut u8) {
 pub unsafe extern "C-unwind" fn rc_close(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        db_close(db(this), 0);
+        db_close(database(this), 0);
         sp_reset(this.add(CO_DB));
     }
 }
@@ -2209,9 +2213,9 @@ pub unsafe extern "C-unwind" fn begin_read(ret: *mut Sp, this: *mut u8, version:
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         if frozen as u8 != 0 {
-            db_start_frozen(ret, db(this), version, index)
+            db_start_frozen(ret.cast(), database(this), VersionId { version, index }).cast()
         } else {
-            db_start_read(ret, db(this), version, index)
+            db_start_read(ret.cast(), database(this), VersionId { version, index }).cast()
         }
     }
 }
@@ -2225,7 +2229,7 @@ pub unsafe extern "C-unwind" fn begin_read(ret: *mut Sp, this: *mut u8, version:
 pub unsafe extern "C-unwind" fn compact(this: *mut u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        db_compact(db(this), 0, null_mut(), 0)
+        db_compact(database(this), 0, null_mut(), 0)
     }
 }
 
@@ -2238,7 +2242,7 @@ pub unsafe extern "C-unwind" fn compact(this: *mut u8) -> bool {
 pub unsafe extern "C-unwind" fn write_copy(this: *mut u8, path_len: usize, path: *const u8, key: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        db_write_copy(db(this), path_len, path, key)
+        db_write_copy(database(this), path_len, path, key)
     }
 }
 
@@ -2251,7 +2255,7 @@ pub unsafe extern "C-unwind" fn write_copy(this: *mut u8, path_len: usize, path:
 pub unsafe extern "C-unwind" fn enable_wait_for_change(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        db_enable_wait_for_change(db(this))
+        db_enable_wait_for_change(database(this))
     }
 }
 
@@ -2264,7 +2268,7 @@ pub unsafe extern "C-unwind" fn enable_wait_for_change(this: *mut u8) {
 pub unsafe extern "C-unwind" fn wait_for_change(this: *mut u8, tr: *mut Sp) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        db_wait_for_change(db(this), tr)
+        db_wait_for_change(database(this), &*tr.cast())
     }
 }
 
@@ -2277,7 +2281,7 @@ pub unsafe extern "C-unwind" fn wait_for_change(this: *mut u8, tr: *mut Sp) -> b
 pub unsafe extern "C-unwind" fn wait_for_change_release(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        db_wait_for_change_release(db(this))
+        db_wait_for_change_release(database(this))
     }
 }
 
@@ -2291,7 +2295,7 @@ pub unsafe extern "C-unwind" fn can_advance(this: *mut u8, realm: *mut u8) -> bo
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let seen: u64 = rd(realm, R_SCHEMA_TV);
-        seen != db_get_version_of_latest_snapshot(db(this))
+        seen != db_get_version_of_latest_snapshot(database(this))
     }
 }
 
@@ -2498,7 +2502,7 @@ pub unsafe extern "C-unwind" fn async_request_write_mutex(this: *mut u8, realm: 
         wr(impl_, 8, lambda.0);
         core::mem::forget(lambda);
         let mut when_acquired = UniqueFunction::from_raw(impl_.cast());
-        db_async_request_write_mutex(db(this), &tr, &mut when_acquired);
+        db_async_request_write_mutex(database(this), &tr, &mut when_acquired);
         drop(when_acquired);
         drop(tr);
     }

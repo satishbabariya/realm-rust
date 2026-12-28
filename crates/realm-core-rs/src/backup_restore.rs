@@ -172,7 +172,7 @@ pub unsafe extern "C-unwind" fn append_to_file_logger_d0(this: *mut AppendToFile
 // --- BackupHandler ---------------------------------------------------------------
 
 /// A version, and the age in seconds from which its backup is deleted.
-type VersionTime = [i32; 2];
+pub(crate) type VersionTime = [i32; 2];
 
 /// `BackupHandler`. It has strings, so it must stay in place.
 #[repr(C)]

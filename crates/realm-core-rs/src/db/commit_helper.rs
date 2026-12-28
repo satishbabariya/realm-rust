@@ -10,6 +10,7 @@ use core::cell::{Cell, RefCell};
 use core::mem::size_of;
 use core::ptr::NonNull;
 
+use super::Db;
 use super::txn::{db_do_begin_write, db_do_end_write};
 use crate::abi::vtable::{address_point, name_bytes, si_class_type_info, Slot};
 use crate::cxx::operator_delete;
@@ -22,7 +23,7 @@ use crate::unique_function::UniqueFunction;
 #[repr(C)]
 pub(super) struct AsyncCommitHelper {
     /// The `DB` that owns this.
-    db: *mut u8,
+    db: NonNull<Db>,
     thread: Thread,
     mutex: Mutex,
     /// Tells the thread that there is something to do.
@@ -58,12 +59,12 @@ impl AsyncCommitHelper {
     ///
     /// # Safety
     /// `db` must be a `DB` that exists for longer than this.
-    pub(super) unsafe fn new(db: *mut u8) -> CxxBox<Self> {
+    pub(super) unsafe fn new(db: &Db) -> CxxBox<Self> {
         // SAFETY: this constructs the object. The queue is allocated after the object.
         unsafe {
             CxxBox::construct(|this: *mut Self| {
                 this.write(AsyncCommitHelper {
-                    db,
+                    db: db.into(),
                     thread: Thread::new(),
                     mutex: Mutex::new(),
                     cv_worker: Condition::new(),
@@ -86,13 +87,13 @@ impl AsyncCommitHelper {
     /// Takes the write lock on this thread.
     fn do_begin_write(&self) {
         // SAFETY: the `DB` exists for longer than this.
-        unsafe { db_do_begin_write(self.db) } // Throws
+        db_do_begin_write(unsafe { self.db.as_ref() }) // Throws
     }
 
     /// Releases the write lock, which this thread must have.
     fn do_end_write(&self) {
         // SAFETY: the `DB` exists for longer than this.
-        unsafe { db_do_end_write(self.db) }
+        unsafe { db_do_end_write(self.db.as_ref()) }
     }
 
     fn has_pending_write_requests(&self) -> bool {

@@ -5,7 +5,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::{Cell, UnsafeCell};
-use core::mem::size_of;
+use core::mem::{size_of, ManuallyDrop};
 
 use crate::abi::layout as L;
 use crate::thread::{
@@ -140,7 +140,7 @@ impl RobustMutex {
         }
     }
 
-    fn as_ptr(&self) -> *mut u8 {
+    pub(crate) fn as_ptr(&self) -> *mut u8 {
         self.0.as_ptr().cast()
     }
 
@@ -193,6 +193,11 @@ const _: () = assert!(size_of::<InterprocessMutex>() == 8 && L::InterprocessMute
 pub(crate) struct InterprocessLocked<'a>(&'a InterprocessMutex);
 
 impl InterprocessMutex {
+    /// `InterprocessMutex()`: a mutex without a shared part.
+    pub(crate) const fn new() -> Self {
+        InterprocessMutex { shared_part: Cell::new(core::ptr::null()) }
+    }
+
     /// The mutex at an address, for files that are not converted yet.
     ///
     /// # Safety
@@ -229,6 +234,14 @@ impl InterprocessMutex {
         self.shared_part().try_lock().then(|| InterprocessLocked(self)) // Throws
     }
 
+    /// The lock that this thread has already. It stays locked.
+    ///
+    /// # Safety
+    /// This thread must have the lock while this exists.
+    pub(crate) unsafe fn assume_locked(&self) -> ManuallyDrop<InterprocessLocked<'_>> {
+        ManuallyDrop::new(InterprocessLocked(self))
+    }
+
     /// `unlock()`
     ///
     /// # Safety
@@ -240,6 +253,11 @@ impl InterprocessMutex {
 }
 
 impl InterprocessLocked<'_> {
+    /// The locked mutex.
+    pub(crate) fn shared_part(&self) -> &RobustMutex {
+        self.0.shared_part()
+    }
+
     /// Keeps the lock. The caller must call [`InterprocessMutex::unlock`] later.
     pub(crate) fn keep(self) {
         core::mem::forget(self);

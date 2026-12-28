@@ -25,8 +25,8 @@
 use crate::table::Table;
 use crate::abi::layout as L;
 use crate::db::{
-    cat_transaction, db_logger, logger_do_log, p_int, p_uint, repl_initiate_transact,
-    throw_wrong_transaction_state, would_log, SharedPtr, LEVEL_INFO, LEVEL_TRACE,
+    logger_do_log, p_int, p_uint, throw_wrong_transaction_state, would_log, Db, SharedPtr, VersionId, LEVEL_INFO,
+    LEVEL_TRACE,
 };
 use core::ptr::null_mut;
 
@@ -64,7 +64,7 @@ use crate::table::objects::{
 };
 use crate::table_ref::table_ref_arrow;
 pub use crate::types::TableRef;
-use crate::db::txn::{db_do_commit, grab_read_lock};
+use crate::db::txn::db_do_commit;
 use crate::db::{LockType, ReadLockInfo};
 use crate::group_writer::group_committer_commit;
 use crate::group::{
@@ -170,7 +170,7 @@ unsafe fn read_lock<'a>(t: *const u8) -> &'a ReadLockInfo {
 
 /// `db->grab_read_lock(ReadLockInfo::Live, VersionID())`
 unsafe fn grab_latest(t: *const u8) -> ReadLockInfo {
-    grab_read_lock(db(t), LockType::Live, u64::MAX, 0)
+    database(t).grab_read_lock(LockType::Live, VersionId::LATEST)
 }
 
 // --- externs --------------------------------------------------------------------
@@ -202,6 +202,22 @@ extern "C" {
 #[inline(always)]
 unsafe fn db(t: *const u8) -> *mut u8 {
     *fld::<*mut u8>(t, T_DB)
+}
+/// `*db`, which must not be null.
+pub(crate) unsafe fn database<'a>(t: *const u8) -> &'a Db {
+    Db::from_ptr(db(t))
+}
+/// `db->m_logger`, which can be null.
+unsafe fn db_logger(db: *mut u8) -> *mut u8 {
+    Db::from_ptr(db).shared_logger().get()
+}
+fn cat_transaction() -> *const u8 {
+    (&raw const *crate::logger::CAT_TRANSACTION.get()).cast()
+}
+/// `repl->initiate_transact(group, current_version, history_updated)`
+unsafe fn repl_initiate_transact(repl: *mut u8, group: *mut u8, current_version: u64, history_updated: bool) {
+    let repl = crate::replication::handle::Replication::from_ptr(repl).expect("there is a replication");
+    repl.initiate_transact(group, current_version, history_updated)
 }
 #[inline(always)]
 unsafe fn stage(t: *const u8) -> i32 {
@@ -441,7 +457,7 @@ unsafe fn check_attached(this: *const u8) {
 /// `bool Transaction::is_attached()` (inline): not Ready, and the DB attached.
 #[inline]
 unsafe fn is_attached(this: *const u8) -> bool {
-    stage(this) != STAGE_READY && crate::db::db_is_attached(db(this))
+    stage(this) != STAGE_READY && database(this).is_attached()
 }
 
 /// `bool Transaction::holds_write_mutex() const noexcept` (inline)
@@ -512,12 +528,12 @@ pub unsafe extern "C-unwind" fn commit(this: *mut u8) -> u64 {
         throw_wrong_transaction_state(b"Not a write transaction");
     }
     group_flush_accessors_for_commit(this);
-    let new_version = db_do_commit(db(this), this, 1);
+    let new_version = db_do_commit(database(this), this, 1);
     // grab a read lock on the latest snapshot and release it again, so that
     // m_read_lock is valid for wait_for_change
     let lock_after_commit = grab_latest(this);
-    db_release_read_lock(db(this), &lock_after_commit);
-    db_end_write_on_correct_thread(db(this));
+    db_release_read_lock(database(this), &lock_after_commit);
+    db_end_write_on_correct_thread(database(this));
     do_end_read(this);
     *fld(this, T_RL) = lock_after_commit;
     new_version
@@ -540,7 +556,7 @@ pub unsafe extern "C-unwind" fn rollback(this: *mut u8) {
     // db->reset_free_space_tracking()
     slab_reset_free_space_tracking(db(this).add(L::DB_m_alloc));
     if !holds_write_mutex(this) {
-        db_end_write_on_correct_thread(db(this));
+        db_end_write_on_correct_thread(database(this));
     }
     do_end_read(this);
 }
@@ -567,7 +583,7 @@ pub unsafe extern "C-unwind" fn commit_and_continue_as_read(this: *mut u8, commi
         throw_wrong_transaction_state(b"Not a write transaction");
     }
     group_flush_accessors_for_commit(this);
-    let version = db_do_commit(db(this), this, u32::from(commit_to_disk));
+    let version = db_do_commit(database(this), this, u32::from(commit_to_disk));
 
     let mut reader_idx = 0u64;
     catch::<StdException>(
@@ -578,14 +594,14 @@ pub unsafe extern "C-unwind" fn commit_and_continue_as_read(this: *mut u8, commi
             *fld::<*mut u8>(this, T_HIST) = null_mut();
             set_transact_stage(this, STAGE_READING);
             if commit_to_disk || oldest_set(this) {
-                db_release_read_lock(db(this), read_lock(this));
+                db_release_read_lock(database(this), &*read_lock(this));
             } else {
                 // m_oldest_version_not_persisted = m_read_lock
                 *fld(this, T_OLDEST) = *read_lock(this);
                 *fld::<bool>(this, T_OLDEST_SET) = true;
             }
             if commit_to_disk && oldest_set(this) {
-                db_release_read_lock(db(this), fld(this, T_OLDEST));
+                db_release_read_lock(database(this), &*fld::<ReadLockInfo>(this, T_OLDEST));
                 *fld::<bool>(this, T_OLDEST_SET) = false;
             }
             *fld(this, T_RL) = new_read_lock;
@@ -596,7 +612,7 @@ pub unsafe extern "C-unwind" fn commit_and_continue_as_read(this: *mut u8, commi
                     if *st == ASYNC_REQUESTING {
                         *st = ASYNC_HAS_LOCK;
                     } else {
-                        db_end_write_on_correct_thread(db(this));
+                        db_end_write_on_correct_thread(database(this));
                         *st = ASYNC_IDLE;
                     }
                 } else {
@@ -639,9 +655,9 @@ pub unsafe extern "C-unwind" fn commit_and_continue_writing(this: *mut u8) -> Ve
         throw_wrong_transaction_state(b"Not a write transaction");
     }
     group_flush_accessors_for_commit(this);
-    let version = db_do_commit(db(this), this, 1);
+    let version = db_do_commit(database(this), this, 1);
     let lock_after_commit = grab_latest(this);
-    db_release_read_lock(db(this), read_lock(this));
+    db_release_read_lock(database(this), &*read_lock(this));
     *fld(this, T_RL) = lock_after_commit;
     let repl = *fld::<*mut u8>(db(this), L::DB_m_replication);
     if !repl.is_null() {
@@ -663,7 +679,7 @@ pub unsafe extern "C-unwind" fn freeze(ret: *mut [*mut u8; 2], this: *mut u8) ->
         throw_wrong_transaction_state(b"Can only freeze a read transaction");
     }
     let rl = read_lock(this);
-    db_start_frozen(ret, db(this), (*rl).version, (*rl).reader_idx)
+    db_start_frozen(ret.cast(), database(this), VersionId { version: (*rl).version, index: (*rl).reader_idx }).cast()
 }
 
 /// `TransactionRef Transaction::duplicate()`
@@ -674,15 +690,15 @@ pub unsafe extern "C-unwind" fn duplicate(ret: *mut [*mut u8; 2], this: *mut u8)
     let index = (*rl).reader_idx;
     match stage(this) {
         STAGE_READY => throw_wrong_transaction_state(b"Cannot duplicate a transaction which does not have a read lock."),
-        STAGE_READING => db_start_read(ret, db(this), version, index),
-        STAGE_FROZEN => db_start_frozen(ret, db(this), version, index),
+        STAGE_READING => db_start_read(ret.cast(), database(this), VersionId { version, index }).cast(),
+        STAGE_FROZEN => db_start_frozen(ret.cast(), database(this), VersionId { version, index }).cast(),
         STAGE_WRITING => {
             if get_commit_size(this) != 0 {
                 throw_wrong_transaction_state(
                     b"Can only duplicate a write transaction before any changes have been made.",
                 );
             }
-            db_start_read(ret, db(this), version, index)
+            db_start_read(ret.cast(), database(this), VersionId { version, index }).cast()
         }
         _ => {
             // REALM_UNREACHABLE()
@@ -788,9 +804,9 @@ pub unsafe extern "C-unwind" fn complete_async_commit(this: *mut u8) {
             let _g = GcGuard(gc);
             group_committer_commit(gc, ((*rl).top_ref) as usize);
             // release before the callback, which may re-request the write mutex
-            db_release_read_lock(db(this), rl);
+            db_release_read_lock(database(this), &*rl);
             if oldest_set(this) {
-                db_release_read_lock(db(this), fld(this, T_OLDEST));
+                db_release_read_lock(database(this), &*fld::<ReadLockInfo>(this, T_OLDEST));
                 *fld::<bool>(this, T_OLDEST_SET) = false;
             }
         },
@@ -807,7 +823,7 @@ pub unsafe extern "C-unwind" fn complete_async_commit(this: *mut u8) {
                 );
             }
             *fld::<bool>(this, T_ASYNC_FAILED) = true;
-            db_release_read_lock(db(this), rl);
+            db_release_read_lock(database(this), &*rl);
         },
     );
 }
@@ -820,13 +836,13 @@ pub unsafe extern "C-unwind" fn async_complete_writes(this: *mut u8, when_synchr
     if *st == ASYNC_HAS_LOCK {
         // Nothing to commit to disk - just release the write lock
         *st = ASYNC_IDLE;
-        db_async_end_write(db(this));
+        db_async_end_write(database(this));
     } else if *st == ASYNC_HAS_COMMITS {
         *st = ASYNC_SYNCING;
         *this.add(T_COMMIT_EXC).cast::<ExceptionPtr>() = ExceptionPtr::NULL;
         // get a callback on the helper thread, in which to sync to disk
         let mut f = statics::new_async_complete_lambda(this, (*when_synchronized).take());
-        db_async_sync_to_disk(db(this), &mut f);
+        db_async_sync_to_disk(database(this), &mut f);
     }
 }
 
@@ -853,7 +869,7 @@ pub unsafe extern "C-unwind" fn prepare_for_close(this: *mut u8) {
             // A wait on the write lock cannot be cancelled: wait for it.
             *fld::<bool>(this, T_WAIT_WL) = true;
             lck.wait_while(this, T_WAIT_WL);
-            db_end_write_on_correct_thread(db(this));
+            db_end_write_on_correct_thread(database(this));
         }
         ASYNC_HAS_LOCK => {
             if stage(this) == STAGE_WRITING {
@@ -863,11 +879,11 @@ pub unsafe extern "C-unwind" fn prepare_for_close(this: *mut u8) {
             if oldest_set(this) {
                 complete_async_commit(this);
             }
-            db_end_write_on_correct_thread(db(this));
+            db_end_write_on_correct_thread(database(this));
         }
         ASYNC_HAS_COMMITS => {
             complete_async_commit(this);
-            db_end_write_on_correct_thread(db(this));
+            db_end_write_on_correct_thread(database(this));
         }
         ASYNC_SYNCING => {
             // The worker thread is writing: wait for it to complete.
@@ -886,7 +902,7 @@ pub unsafe extern "C-unwind" fn acquire_write_lock(this: *mut u8) {
     match *fld::<i32>(this, T_ASTAGE) {
         ASYNC_IDLE => {
             lck.unlock();
-            db_do_begin_possibly_async_write(db(this));
+            db_do_begin_possibly_async_write(database(this));
         }
         ASYNC_REQUESTING => {
             *fld::<bool>(this, T_WAIT_WL) = true;
@@ -896,7 +912,7 @@ pub unsafe extern "C-unwind" fn acquire_write_lock(this: *mut u8) {
             *fld::<bool>(this, T_WAIT_SYNC) = true;
             lck.wait_while(this, T_WAIT_SYNC);
             lck.unlock();
-            db_do_begin_possibly_async_write(db(this));
+            db_do_begin_possibly_async_write(database(this));
         }
         _ => {}
     }
@@ -916,9 +932,9 @@ pub unsafe extern "C-unwind" fn do_end_read(this: *mut u8) {
         // references must not be released (overwriting it would corrupt the
         // file).
         if oldest_set(this) {
-            db_leak_read_lock(db(this), fld(this, T_OLDEST));
+            db_leak_read_lock(database(this), &*fld::<ReadLockInfo>(this, T_OLDEST));
         }
-        db_release_read_lock(db(this), read_lock(this));
+        db_release_read_lock(database(this), &*read_lock(this));
         set_transact_stage(this, STAGE_READY);
         reset_db(this);
     })
@@ -943,7 +959,7 @@ pub unsafe extern "C-unwind" fn close_read_with_lock(this: *mut u8) {
         let _lck = AsyncLock::new(this);
     }
     group_detach(this);
-    db_do_release_read_lock(db(this), read_lock(this));
+    db_do_release_read_lock(database(this), &*read_lock(this));
     set_transact_stage(this, STAGE_READY);
     reset_db(this);
 }

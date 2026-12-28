@@ -731,8 +731,7 @@ fn throw_invalid_argument_fmt(fmt: &core::ffi::CStr, args: &[Printable]) -> ! {
 /// `throw WrongTransactionState(msg)`
 #[cold]
 fn throw_wts(msg: &[u8]) -> ! {
-    // SAFETY: `msg` is a readable slice; nothing else is read.
-    unsafe { crate::db::throw_wrong_transaction_state(msg) }
+    crate::db::throw_wrong_transaction_state(msg)
 }
 
 /// `Printable(StringData)`
@@ -888,7 +887,7 @@ pub unsafe extern "C-unwind" fn realm_config_needs_file_format_upgrade(this: *co
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let key: [*const u8; 3] = rd(this, C_ENC_KEY);
-        db_needs_file_format_upgrade(this.add(C_PATH), key[0], key[1] as usize - key[0] as usize)
+        db_needs_file_format_upgrade(&*this.add(C_PATH).cast(), key[0], key[1] as usize - key[0] as usize)
     }
 }
 

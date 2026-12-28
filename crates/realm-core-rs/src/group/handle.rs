@@ -7,8 +7,9 @@ use core::cell::UnsafeCell;
 use core::ptr::null_mut;
 
 use super::{
-    add_table_with_primary_key, check_attached, check_table_name_uniqueness, do_add_table, do_get_table,
-    do_get_table_by_name, get_object, get_sync_file_id, group_key2ndx_checked, prepare_top_for_history, validate,
+    add_table_with_primary_key, check_attached, check_table_name_uniqueness, clear_history, do_add_table, do_get_table,
+    do_get_table_by_name, get_history_schema_version, get_object, get_sync_file_id, group_key2ndx_checked,
+    prepare_top_for_history, set_file_format_version, validate,
 };
 use crate::abi::array::{vtable_fn, ArrayCell};
 use crate::abi::layout as L;
@@ -25,6 +26,11 @@ use crate::types::{ObjLink, StringData, TableRef};
 /// reference. Other pointers reach it at the same time, so all of it is a cell.
 #[repr(C, align(8))]
 pub struct Group(UnsafeCell<[u8; L::Group_SIZE]>);
+
+/// Where the top array of a group has the size of the file and the version of the history, as tagged
+/// integers.
+const FILE_SIZE_NDX: usize = 2;
+const HISTORY_VERSION_NDX: usize = 9;
 
 impl Group {
     /// # Safety
@@ -150,6 +156,48 @@ impl Group {
     /// The ref of the history of this group, or 0.
     pub(crate) fn history_ref(&self) -> usize {
         Self::history_ref_in(self.top())
+    }
+
+    /// `get_history_schema_version()`
+    pub(crate) fn history_schema_version(&self) -> i32 {
+        // SAFETY: the group is valid.
+        unsafe { get_history_schema_version(self.as_ptr()) }
+    }
+
+    /// `set_history_schema_version(version)`. The group must be in a write transaction.
+    pub(crate) fn set_history_schema_version(&self, version: i32) {
+        let top = self.top();
+        assert!(top.is_attached());
+        while top.len() <= HISTORY_VERSION_NDX {
+            top.push(0); // Throws
+        }
+        top.set(HISTORY_VERSION_NDX, (i64::from(version as u32) << 1) | 1); // Throws
+    }
+
+    /// `set_file_format_version(version)`
+    pub(crate) fn set_file_format_version(&self, version: i32) {
+        // SAFETY: the group is valid.
+        unsafe { set_file_format_version(self.as_ptr(), version) }
+    }
+
+    /// `clear_history()`. The group must be in a write transaction.
+    pub(crate) fn clear_history(&self) {
+        // SAFETY: the group is valid.
+        unsafe { clear_history(self.as_ptr()) } // Throws
+    }
+
+    /// `get_logical_file_size(top)`: the size of the file, from the top array of a group, or 0.
+    pub(crate) fn logical_file_size_in(top: &ArrayCell) -> usize {
+        if top.is_attached() && top.len() > FILE_SIZE_NDX {
+            (top.get(FILE_SIZE_NDX) as u64 >> 1) as usize
+        } else {
+            0
+        }
+    }
+
+    /// `get_logical_file_size()`
+    pub(crate) fn logical_file_size(&self) -> usize {
+        Self::logical_file_size_in(self.top())
     }
 
     /// `prepare_top_for_history(type, schema_version, file_ident)`. The group must be in a write

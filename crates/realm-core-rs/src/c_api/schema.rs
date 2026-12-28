@@ -938,8 +938,7 @@ unsafe fn throw_invalid_column_key(r: *mut u8, key: u32) -> ! {
     // SAFETY: `args[0]` is writable.
     unsafe { crate::to_string::printable_ctor_c1((&raw mut args[0]).cast(), name.data, name.size) };
     {
-        // SAFETY: the format arguments are live.
-        let mut msg = unsafe { LocalString::format(c"Invalid property for object type: %1", &args) };
+        let mut msg = LocalString::format(c"Invalid property for object type: %1", &args);
         // SAFETY: `msg` is live; the exception block is fresh.
         unsafe {
             let m = msg.bytes();
