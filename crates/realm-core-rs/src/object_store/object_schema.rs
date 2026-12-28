@@ -932,7 +932,7 @@ pub(super) unsafe fn type_string(out: *mut u8, p: *const u8) {
     }
 }
 
-fn p_cstr(s: &'static [u8]) -> Printable {
+fn p_cstr(s: &'static [u8]) -> Printable<'static> {
     p_bytes(s)
 }
 

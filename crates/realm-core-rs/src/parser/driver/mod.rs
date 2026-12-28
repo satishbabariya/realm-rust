@@ -300,10 +300,10 @@ pub(crate) fn throw_lit(kind: QErr, msg: &[u8]) -> ! {
 ///
 /// Every `Printable` that `values` returns refers to data that is live
 /// until the message is built.
-pub(crate) unsafe fn throw_fmt<const N: usize>(
+pub(crate) unsafe fn throw_fmt<'a, const N: usize>(
     kind: QErr,
     fmt: &core::ffi::CStr,
-    values: impl FnOnce() -> [Printable; N],
+    values: impl FnOnce() -> [Printable<'a>; N],
 ) -> ! {
     // SAFETY: the caller's contract; the message string is guarded until the throw.
     unsafe {
@@ -340,7 +340,7 @@ unsafe fn throw_with_guard(pe: PendingException, kind: QErr, msg: &[u8], g: Stri
 }
 
 /// `Printable(std::string_view)` / `Printable(const char*)`
-pub(crate) fn p_sv(s: &[u8]) -> Printable {
+pub(crate) fn p_sv(s: &[u8]) -> Printable<'_> {
     p_bytes(s)
 }
 /// `Printable(const char*)` of a NUL-terminated string.
@@ -348,7 +348,7 @@ pub(crate) fn p_sv(s: &[u8]) -> Printable {
 /// # Safety
 ///
 /// `s` points to a NUL-terminated string that outlives the `Printable`.
-pub(crate) unsafe fn p_cstr(s: *const u8) -> Printable {
+pub(crate) unsafe fn p_cstr<'a>(s: *const u8) -> Printable<'a> {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         p_bytes(core::ffi::CStr::from_ptr(s.cast()).to_bytes())
@@ -357,13 +357,13 @@ pub(crate) unsafe fn p_cstr(s: *const u8) -> Printable {
 /// # Safety
 ///
 /// `s` points to a live `std::string` that outlives the `Printable`.
-pub(crate) unsafe fn p_str(s: *const u8) -> Printable {
+pub(crate) unsafe fn p_str<'a>(s: *const u8) -> Printable<'a> {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         p_string(s)
     }
 }
-pub(crate) fn p_u(v: u64) -> Printable {
+pub(crate) fn p_u(v: u64) -> Printable<'static> {
     p_uint(v)
 }
 

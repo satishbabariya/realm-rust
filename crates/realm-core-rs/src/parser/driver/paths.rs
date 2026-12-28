@@ -78,7 +78,7 @@ unsafe fn class_name(t: &TableRef) -> StringData {
 ///
 /// `s` is null or refers to `size` bytes that are live until the
 /// `Printable` is used.
-unsafe fn p_sd(s: StringData) -> Printable {
+unsafe fn p_sd<'a>(s: StringData) -> Printable<'a> {
     if s.data.is_null() {
         p_sv(b"")
     } else {
@@ -104,16 +104,9 @@ unsafe extern "C-unwind" fn printable_path_element_fun(os: *mut u8, obj: *const 
 /// # Safety
 ///
 /// `pe` points to a `PathElement` that is live until the `Printable` is used.
-unsafe fn p_path_element(pe: *const u8) -> Printable {
-    // SAFETY: writes the three words of a callback `Printable`, the layout `L` records.
-    unsafe {
-        let mut p = [0u64; 3];
-        let pp = p.as_mut_ptr().cast::<u8>();
-        wr::<i32>(pp, L::Printable_m_type, L::Printable_Type_Callback);
-        wr::<*const u8>(pp, L::Printable_m_callback_data, pe);
-        wr::<*const u8>(pp, L::Printable_m_callback_fn, printable_path_element_fun as *const u8);
-        core::mem::transmute::<[u64; 3], Printable>(p)
-    }
+unsafe fn p_path_element<'a>(pe: *const u8) -> Printable<'a> {
+    // SAFETY: the caller's contract, which is also that of the callback.
+    unsafe { crate::db::p_callback(pe, printable_path_element_fun) }
 }
 
 /// `PathElement::operator=(const PathElement&)` onto an existing element.

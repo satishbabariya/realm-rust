@@ -159,7 +159,10 @@ pub unsafe extern "C" fn mapping_error_d0(this: *mut u8) {
 ///
 /// Every `Printable` that `values` returns refers to data that is live until
 /// the message is built.
-unsafe fn throw_mapping_error<const N: usize>(fmt: &core::ffi::CStr, values: impl FnOnce() -> [Printable; N]) -> ! {
+unsafe fn throw_mapping_error<'a, const N: usize>(
+    fmt: &core::ffi::CStr,
+    values: impl FnOnce() -> [Printable<'a>; N],
+) -> ! {
     // SAFETY: the caller's contract; the message is guarded until the throw.
     unsafe {
         let pe = PendingException::new(MAPPING_ERROR_SIZE);
@@ -363,7 +366,7 @@ unsafe fn string_hash(s: *const u8) -> u64 {
 ///
 /// A non-null `data` points to `size` bytes that are live until the
 /// `Printable` is used.
-unsafe fn p_sd(data: *const u8, size: usize) -> Printable {
+unsafe fn p_sd<'a>(data: *const u8, size: usize) -> Printable<'a> {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         if data.is_null() {
@@ -379,7 +382,7 @@ unsafe fn p_sd(data: *const u8, size: usize) -> Printable {
 /// # Safety
 ///
 /// `s` points to a `std::string` that is live until the `Printable` is used.
-unsafe fn p_str(s: *const u8) -> Printable {
+unsafe fn p_str<'a>(s: *const u8) -> Printable<'a> {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         p_bytes(s_bytes(s))

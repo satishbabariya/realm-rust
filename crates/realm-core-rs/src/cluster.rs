@@ -195,8 +195,9 @@ fn unreachable_at(line: i64) -> ! {
 }
 
 /// The name of the table, for a message.
-fn text(name: StringData) -> Printable {
-    Printable::str(name.data, name.size)
+fn text<'a>(name: StringData) -> Printable<'a> {
+    // SAFETY: a name of a class or a column is in the file.
+    unsafe { Printable::text(name) }
 }
 
 /// `ClusterNode::get_owning_table()`

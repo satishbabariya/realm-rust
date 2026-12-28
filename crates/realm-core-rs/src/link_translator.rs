@@ -129,7 +129,7 @@ impl LinkVisitor for Subclass<'_> {
 }
 
 /// What `operator<<` writes for a `ColumnType`: a name, or the number if it has none.
-pub(crate) fn printable_column_type(col_type: i64) -> Printable {
+pub(crate) fn printable_column_type(col_type: i64) -> Printable<'static> {
     let name: &'static [u8] = match col_type {
         0 => b"col_type_Int",
         1 => b"col_type_Bool",
@@ -150,7 +150,7 @@ pub(crate) fn printable_column_type(col_type: i64) -> Printable {
         17 => b"col_type_UUID",
         _ => return Printable::int(col_type),
     };
-    Printable::str(name.as_ptr(), name.len())
+    Printable::bytes(name)
 }
 
 /// `throw std::runtime_error(util::format(fmt, col_type))`

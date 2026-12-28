@@ -740,7 +740,7 @@ fn throw_wts(msg: &[u8]) -> ! {
 ///
 /// `s` is null with size 0, or a readable byte range.
 #[inline]
-unsafe fn p_sd(s: StringData) -> Printable {
+unsafe fn p_sd<'a>(s: StringData) -> Printable<'a> {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         crate::db::p_bytes(core::slice::from_raw_parts(s.data, s.size))
@@ -1931,7 +1931,7 @@ pub unsafe extern "C-unwind" fn get_schema_version(config: *const u8) -> u64 {
 
 /// `[n]`: `Printable(uint64_t)`
 #[inline]
-fn p_u(v: u64) -> Printable {
+fn p_u(v: u64) -> Printable<'static> {
     p_uint(v)
 }
 

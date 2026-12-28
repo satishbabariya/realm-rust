@@ -403,7 +403,7 @@ impl Replication {
 
     /// `if (auto logger = would_log(debug)) logger->log(LogCategory::object, debug, fmt, args...)`.
     /// The format may use no more than the `args`.
-    pub(crate) fn log_object<const N: usize>(&self, fmt: &CStr, args: impl FnOnce() -> [Printable; N]) {
+    pub(crate) fn log_object<'a, const N: usize>(&self, fmt: &CStr, args: impl FnOnce() -> [Printable<'a>; N]) {
         // `would_log` asks about the category of the logger, and `log` about that of the message.
         if let Some(logger) = self.0.would_log(LOG_DEBUG).filter(|logger| logger.would_log(CAT_OBJECT.get(), LOG_DEBUG)) {
             logger.log_format(CAT_OBJECT.get(), LOG_DEBUG, fmt, &args()); // Throws

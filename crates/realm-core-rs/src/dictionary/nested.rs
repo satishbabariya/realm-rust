@@ -14,7 +14,7 @@ use crate::path_element::{Path, PathElement};
 use crate::shared_ptr::SharedPtr;
 use crate::throw::{throw, throw_format_in, Class};
 use crate::to_string::Ostream;
-use crate::types::{Mixed, Printable, StringData};
+use crate::types::{Mixed, StringData};
 use crate::{array_mixed, mixed};
 
 const _: () = assert!(L::StableIndex_m_salt == 4 && L::StableIndex_SIZE == 8);
@@ -36,7 +36,7 @@ pub(crate) fn salt_of(index: u64) -> i64 {
 pub(super) unsafe fn throw_key_not_found(key: &Mixed) -> ! {
     // C++ allocates the exception before it makes the message.
     let pending = PendingException::new(L::Exception_SIZE);
-    let args = [Printable::callback(core::ptr::from_ref(key).cast(), print_mixed)];
+    let args = [crate::table::objects::print_mixed(key)];
     let format = c"Cannot remove key %1 from dictionary: key not found";
     throw_format_in(pending, Class::KeyNotFound, code::KeyNotFound, format, &args)
 }

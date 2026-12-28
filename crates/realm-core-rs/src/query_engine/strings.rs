@@ -1089,15 +1089,13 @@ pub unsafe extern "C-unwind" fn string_node_equal_find_first_local_impl(this: *m
 }
 
 pub(crate) use crate::types::Printable;
-impl Printable {
+impl Printable<'_> {
     /// # Safety
     ///
     /// `s` points to a live `std::string` that outlives the `Printable`.
     pub(crate) unsafe fn std_string(s: *const u8) -> Self {
         // SAFETY: the caller's contract (see `# Safety`).
-        unsafe {
-            Self::str(crate::serializer::s_ptr(s), crate::serializer::s_len(s))
-        }
+        unsafe { Self::bytes(s_bytes(s)) }
     }
 }
 
@@ -1141,7 +1139,7 @@ pub unsafe extern "C-unwind" fn string_node_equal_describe(ret: *mut u8, this: *
             crate::serializer::print_value_string(pv.ptr(), it.data, it.size);
             let pg = StringGuard(pv.ptr());
             let sep: &[u8] = if is_first { b"" } else { b", " };
-            let args = [Printable::str(sep.as_ptr(), sep.len()), Printable::std_string(pv.ptr())];
+            let args = [Printable::bytes(sep), Printable::std_string(pv.ptr())];
             let mut f = LocalString::new();
             util_format(f.ptr(), c"%1%2", &args);
             let fg = StringGuard(f.ptr());

@@ -199,7 +199,8 @@ fn add_class(repl: &Replication, table: &Table) {
         repl.add_class(table.key(), name, table.table_type()); // Throws
         return;
     }
-    let printable = |name: StringData| Printable::str(name.data, name.size);
+    // SAFETY: a name of a class or a column is in the file.
+    let printable = |name: StringData| unsafe { Printable::text(name) };
     let pk_col = table.primary_key_col();
     if pk_col == COLKEY_NULL {
         let class_name = printable(get_class_name(table));

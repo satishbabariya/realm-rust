@@ -26,6 +26,7 @@ use crate::to_string::{
 use crate::unicode::std_string_dispose;
 use crate::exceptions::invalid_argument_c1;
 use crate::geospatial::{
+    Geospatial,
     geo_region_c1, geo_region_contains, geo_region_d1,
     geo_region_get_conversion_status, geospatial_ostream_insert, geospatial_point_from_obj,
 };
@@ -155,8 +156,8 @@ unsafe fn geospatial_move(this: *mut u8, other: *mut u8) {
 }
 
 /// `util::Printable(const std::string&)`
-fn p_string(s: &[u8]) -> Printable {
-    Printable::str(s.as_ptr(), s.len())
+fn p_string(s: &[u8]) -> Printable<'_> {
+    Printable::bytes(s)
 }
 
 /// The `Printable(const Geospatial&)` callback: `os << geo`.
@@ -192,9 +193,10 @@ unsafe fn check_conversion(this: *const u8) {
         let _sg = Guard::new(|| crate::status::error_info_unbind_ptr(status.cast()));
         let pe = PendingException::new(L::InvalidArgument_SIZE);
         let reason = s_bytes(status.add(L::StatusErrorInfo_m_reason));
-        let f: unsafe extern "C-unwind" fn(*mut Ostream, *const u8) = printable_geospatial_fun;
         let args = [
-            Printable::callback(this.add(GWC_GEO), f),
+            Printable::with(&*this.add(GWC_GEO).cast::<Geospatial>(), |out, geo| {
+                geospatial_ostream_insert(out, geo);
+            }),
             p_string(reason),
         ];
         let mut msg = StdStringObj::new();

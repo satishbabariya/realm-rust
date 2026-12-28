@@ -274,7 +274,7 @@ unsafe fn opt_key_paths_move_assign(dst: *mut u8, src: *mut u8) {
 /// # Safety
 ///
 /// `ptr` is null, or points to `len` bytes readable while the `Printable` is used.
-unsafe fn p_sv(len: usize, ptr: *const u8) -> Printable {
+unsafe fn p_sv<'a>(len: usize, ptr: *const u8) -> Printable<'a> {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         if ptr.is_null() {
