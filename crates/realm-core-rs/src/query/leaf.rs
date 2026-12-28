@@ -27,8 +27,16 @@ pub(crate) trait LeafT {
     /// Offset of the `ArrayPayload` base that `Cluster::init_leaf` takes.
     const PAYLOAD: usize = 0;
     type V: Copy;
+    /// Element `i` of the leaf at `p`.
+    ///
+    /// # Safety
+    /// `p` points to a constructed, initialized leaf of this type; `i` is
+    /// less than its size.
     unsafe fn get(p: *const u8, i: usize) -> Self::V;
     /// `~LeafType()`: only the composite leaves own anything.
+    ///
+    /// # Safety
+    /// `p` points to a constructed leaf of this type, not used again.
     unsafe fn destroy(p: *mut u8) {
         let _ = p;
     }
@@ -47,30 +55,57 @@ impl<T: LeafT> OptLeaf<T> {
     pub(crate) fn at(p: *mut u8) -> Self {
         OptLeaf(p, core::marker::PhantomData)
     }
+    /// Whether a leaf is held.
+    ///
+    /// # Safety
+    /// `self` points to an initialized `std::optional<LeafType>`.
     #[inline]
     pub(crate) unsafe fn engaged(self) -> bool {
-        *self.0.add(T::SIZE) != 0
+        // SAFETY: the caller guarantees the optional; its flag follows the leaf.
+        unsafe { *self.0.add(T::SIZE) != 0 }
     }
     /// `reset()`
+    ///
+    /// # Safety
+    /// `self` points to an initialized `std::optional<LeafType>`.
     pub(crate) unsafe fn reset(self) {
-        if self.engaged() {
-            *self.0.add(T::SIZE) = 0;
-            T::destroy(self.0);
+        // SAFETY: the caller guarantees the optional; an engaged one holds a leaf.
+        unsafe {
+            if self.engaged() {
+                *self.0.add(T::SIZE) = 0;
+                T::destroy(self.0);
+            }
         }
     }
     /// `emplace(alloc)`
+    ///
+    /// # Safety
+    /// `self` points to an initialized `std::optional<LeafType>`; `alloc`
+    /// points to a live `Allocator` that outlives the leaf.
     pub(crate) unsafe fn emplace(self, alloc: *const u8) {
-        self.reset();
-        construct_at(self.0, T::KIND, alloc);
-        *self.0.add(T::SIZE) = 1;
+        // SAFETY: the caller guarantees the optional and the allocator.
+        unsafe {
+            self.reset();
+            construct_at(self.0, T::KIND, alloc);
+            *self.0.add(T::SIZE) = 1;
+        }
     }
     /// Default construction (disengaged).
+    ///
+    /// # Safety
+    /// `self` points to storage for a `std::optional<LeafType>`.
     pub(crate) unsafe fn init(self) {
-        *self.0.add(T::SIZE) = 0;
+        // SAFETY: the caller guarantees the storage.
+        unsafe { *self.0.add(T::SIZE) = 0 }
     }
+    /// Element `i` of the held leaf.
+    ///
+    /// # Safety
+    /// `self` holds an initialized leaf; `i` is less than its size.
     #[inline]
     pub(crate) unsafe fn get(self, i: usize) -> T::V {
-        T::get(self.0, i)
+        // SAFETY: the caller guarantees the leaf and the index.
+        unsafe { T::get(self.0, i) }
     }
     #[inline]
     pub(crate) fn ptr(self) -> *mut u8 {
@@ -85,7 +120,10 @@ impl LeafT for LInt {
     const SIZE: usize = L::ArrayInteger_SIZE;
     type V = i64;
     unsafe fn get(p: *const u8, i: usize) -> i64 {
-        ArrayPtr(p.cast_mut()).get(i)
+        // SAFETY: `LeafT::get`'s contract.
+        unsafe {
+            ArrayPtr(p.cast_mut()).get(i)
+        }
     }
 }
 
@@ -97,12 +135,15 @@ impl LeafT for LIntNull {
     const SIZE: usize = L::ArrayIntNull_SIZE;
     type V = Option<i64>;
     unsafe fn get(p: *const u8, i: usize) -> Option<i64> {
-        let a = ArrayPtr(p.cast_mut());
-        let v = a.get(i + 1);
-        if v == a.get(0) {
-            None
-        } else {
-            Some(v)
+        // SAFETY: `LeafT::get`'s contract.
+        unsafe {
+            let a = ArrayPtr(p.cast_mut());
+            let v = a.get(i + 1);
+            if v == a.get(0) {
+                None
+            } else {
+                Some(v)
+            }
         }
     }
 }
@@ -115,7 +156,10 @@ impl LeafT for LFloat {
     const SIZE: usize = L::BasicArrayFloat_SIZE;
     type V = f32;
     unsafe fn get(p: *const u8, i: usize) -> f32 {
-        ArrayPtr(p.cast_mut()).data().cast::<f32>().add(i).read_unaligned()
+        // SAFETY: `LeafT::get`'s contract.
+        unsafe {
+            ArrayPtr(p.cast_mut()).data().cast::<f32>().add(i).read_unaligned()
+        }
     }
 }
 pub(crate) struct LDouble;
@@ -125,7 +169,10 @@ impl LeafT for LDouble {
     const SIZE: usize = L::BasicArrayDouble_SIZE;
     type V = f64;
     unsafe fn get(p: *const u8, i: usize) -> f64 {
-        ArrayPtr(p.cast_mut()).data().cast::<f64>().add(i).read_unaligned()
+        // SAFETY: `LeafT::get`'s contract.
+        unsafe {
+            ArrayPtr(p.cast_mut()).data().cast::<f64>().add(i).read_unaligned()
+        }
     }
 }
 
@@ -135,11 +182,17 @@ impl LeafT for LBinary {
     const SIZE: usize = L::ArrayBinary_SIZE;
     type V = StringData;
     unsafe fn get(p: *const u8, i: usize) -> StringData {
-        let b = crate::array_binary::get(p, i);
-        StringData { data: b.data, size: b.size }
+        // SAFETY: `LeafT::get`'s contract.
+        unsafe {
+            let b = crate::array_binary::get(p, i);
+            StringData { data: b.data, size: b.size }
+        }
     }
     unsafe fn destroy(p: *mut u8) {
-        crate::array_binary::blob_classes::dtor_d1(p)
+        // SAFETY: `LeafT::destroy`'s contract.
+        unsafe {
+            crate::array_binary::blob_classes::dtor_d1(p)
+        }
     }
 }
 
@@ -151,11 +204,14 @@ impl LeafT for LBoolNull {
     const SIZE: usize = L::ArrayBoolNull_SIZE;
     type V = Option<bool>;
     unsafe fn get(p: *const u8, i: usize) -> Option<bool> {
-        let v = ArrayPtr(p.cast_mut()).get(i);
-        if v == 3 {
-            None
-        } else {
-            Some(v != 0)
+        // SAFETY: `LeafT::get`'s contract.
+        unsafe {
+            let v = ArrayPtr(p.cast_mut()).get(i);
+            if v == 3 {
+                None
+            } else {
+                Some(v != 0)
+            }
         }
     }
 }
@@ -168,16 +224,22 @@ impl LeafT for LTimestamp {
     const SIZE: usize = L::ArrayTimestamp_SIZE;
     type V = Timestamp;
     unsafe fn get(p: *const u8, i: usize) -> Timestamp {
-        match LIntNull::get(p.add(L::ArrayTimestamp_m_seconds), i) {
-            None => Timestamp { seconds: 0, nanoseconds: 0, is_null: true },
-            Some(s) => {
-                let ns = ArrayPtr(p.add(L::ArrayTimestamp_m_nanoseconds).cast_mut()).get(i);
-                Timestamp { seconds: s, nanoseconds: ns as i32, is_null: false }
+        // SAFETY: `LeafT::get`'s contract.
+        unsafe {
+            match LIntNull::get(p.add(L::ArrayTimestamp_m_seconds), i) {
+                None => Timestamp { seconds: 0, nanoseconds: 0, is_null: true },
+                Some(s) => {
+                    let ns = ArrayPtr(p.add(L::ArrayTimestamp_m_nanoseconds).cast_mut()).get(i);
+                    Timestamp { seconds: s, nanoseconds: ns as i32, is_null: false }
+                }
             }
         }
     }
     unsafe fn destroy(p: *mut u8) {
-        array_timestamp_d1(p)
+        // SAFETY: `LeafT::destroy`'s contract.
+        unsafe {
+            array_timestamp_d1(p)
+        }
     }
 }
 
@@ -187,7 +249,10 @@ impl LeafT for LDecimal {
     const SIZE: usize = L::ArrayDecimal128_SIZE;
     type V = Decimal128;
     unsafe fn get(p: *const u8, i: usize) -> Decimal128 {
-        crate::array_decimal128::get(p.cast_mut(), i)
+        // SAFETY: `LeafT::get`'s contract.
+        unsafe {
+            crate::array_decimal128::get(p.cast_mut(), i)
+        }
     }
 }
 
@@ -202,10 +267,13 @@ macro_rules! fixed_leaf {
             type V = Option<Fixed<$n>>;
             unsafe fn get(p: *const u8, i: usize) -> Option<Fixed<$n>> {
                 use crate::array_fixed_bytes::$m as fb;
-                if fb::is_null(p, i) {
-                    return None;
-                }
-                let r = fb::get(p, i);
+                // SAFETY: `LeafT::get`'s contract.
+                let r = unsafe {
+                    if fb::is_null(p, i) {
+                        return None;
+                    }
+                    fb::get(p, i)
+                };
                 let mut b = [0u8; 16];
                 b[..8].copy_from_slice(&r.lo.to_le_bytes());
                 b[8..].copy_from_slice(&r.hi.to_le_bytes());

@@ -26,28 +26,54 @@ const NULL_FLOAT: u32 = 0x7fc0_00aa;
 const NULL_DOUBLE: u64 = 0x7ff8_0000_0000_00aa;
 
 /// `m_source_column->get_any(index)`
+///
+/// # Safety
+///
+/// `this` points to a live `QueryState` with a source column that has element `index`.
 unsafe fn get_any(this: *mut u8, index: usize) -> Mixed {
-    let src: *mut u8 = rd(this, QS_SOURCE_COLUMN);
-    let mut m = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-    let f: unsafe extern "C-unwind" fn(*mut Mixed, *const u8, usize) -> *mut Mixed = core::mem::transmute(vfn(src, VS_GET_ANY));
-    f(&mut m, src, index);
-    m
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        let src: *mut u8 = rd(this, QS_SOURCE_COLUMN);
+        let mut m = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
+        let f: unsafe extern "C-unwind" fn(*mut Mixed, *const u8, usize) -> *mut Mixed = core::mem::transmute(vfn(src, VS_GET_ANY));
+        f(&mut m, src, index);
+        m
+    }
 }
 /// The value a `match` overload sees: `match(index, value)` replaces it with
 /// the source column's when there is one; `match(index)` always reads it.
+///
+/// # Safety
+///
+/// `this` points to a live `QueryState`; with `value` absent or a source column set, the column has element `index`.
 unsafe fn value_of(this: *mut u8, index: usize, value: Option<Mixed>) -> Mixed {
-    match value {
-        Some(v) if rd::<usize>(this, QS_SOURCE_COLUMN) == 0 => v,
-        _ => get_any(this, index),
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        match value {
+            Some(v) if rd::<usize>(this, QS_SOURCE_COLUMN) == 0 => v,
+            _ => get_any(this, index),
+        }
     }
 }
+/// # Safety
+///
+/// `this` points to a live `QueryState`.
 #[inline]
 unsafe fn more(this: *mut u8) -> bool {
-    rd::<usize>(this, QS_LIMIT) > rd::<usize>(this, QS_MATCH_COUNT)
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        rd::<usize>(this, QS_LIMIT) > rd::<usize>(this, QS_MATCH_COUNT)
+    }
 }
+/// # Safety
+///
+/// `this` points to a live `QueryState`.
 #[inline]
 unsafe fn bump(this: *mut u8) {
-    wr(this, QS_MATCH_COUNT, rd::<usize>(this, QS_MATCH_COUNT) + 1);
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        wr(this, QS_MATCH_COUNT, rd::<usize>(this, QS_MATCH_COUNT) + 1);
+    }
 }
 
 fn float_ok(v: f32) -> bool {
@@ -56,214 +82,300 @@ fn float_ok(v: f32) -> bool {
 fn double_ok(v: f64) -> bool {
     v.to_bits() != NULL_DOUBLE && !v.is_nan()
 }
-unsafe fn decimal_of(m: &Mixed) -> Decimal128 {
+fn decimal_of(m: &Mixed) -> Decimal128 {
     Decimal128 { w: m.w }
 }
-unsafe fn decimal_ok(d: &Decimal128) -> bool {
+fn decimal_ok(d: &Decimal128) -> bool {
     !crate::decimal128::is_null(d) && !crate::decimal128::is_nan(d)
 }
 
 /// An element type of the aggregates.
 pub(crate) trait AggT {
     /// `QueryStateSum<T>`'s `m_state.accumulate(value.get<T>())` at `st`.
+    ///
+    /// # Safety
+    /// `st` points to the live `Sum<T>` state of a `QueryStateSum<T>`; `v` is
+    /// a non-null `Mixed` of this type.
     unsafe fn sum(st: *mut u8, v: &Mixed) -> bool;
     /// `MinMaxAggregateOperator<T, less|greater>::accumulate(value.get<T>())`.
+    ///
+    /// # Safety
+    /// `st` points to the live state of a `QueryStateMinMax<T>`; `v` is a
+    /// non-null `Mixed` of this type.
     unsafe fn minmax(st: *mut u8, v: &Mixed, max: bool) -> bool;
 }
 /// `Sum<T>`: `{ResultType m_result; size_t m_count}`.
+///
+/// # Safety
+///
+/// `st` points to a live `Sum<T>` whose count follows a `result_size`-byte result.
 unsafe fn count_up(st: *mut u8, result_size: usize) {
-    wr(st, result_size, rd::<usize>(st, result_size) + 1);
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        wr(st, result_size, rd::<usize>(st, result_size) + 1);
+    }
 }
 
 pub(crate) struct AInt;
 impl AggT for AInt {
     unsafe fn sum(st: *mut u8, v: &Mixed) -> bool {
-        // m_result = uint64_t(m_result) + value
-        wr(st, 0, rd::<i64>(st, 0).wrapping_add(v.w[0] as i64));
-        count_up(st, 8);
-        true
+        // SAFETY: `AggT`'s contract: `st` is this type's live state.
+        unsafe {
+            // m_result = uint64_t(m_result) + value
+            wr(st, 0, rd::<i64>(st, 0).wrapping_add(v.w[0] as i64));
+            count_up(st, 8);
+            true
+        }
     }
     unsafe fn minmax(st: *mut u8, v: &Mixed, max: bool) -> bool {
-        let x = v.w[0] as i64;
-        let has = rd::<u8>(st, 8) != 0;
-        let cur: i64 = rd(st, 0);
-        if !has || (if max { x > cur } else { x < cur }) {
-            wr(st, 0, x);
-            wr::<u8>(st, 8, 1);
-            return true;
+        // SAFETY: `AggT`'s contract: `st` is this type's live state.
+        unsafe {
+            let x = v.w[0] as i64;
+            let has = rd::<u8>(st, 8) != 0;
+            let cur: i64 = rd(st, 0);
+            if !has || (if max { x > cur } else { x < cur }) {
+                wr(st, 0, x);
+                wr::<u8>(st, 8, 1);
+                return true;
+            }
+            false
         }
-        false
     }
 }
 pub(crate) struct AFloat;
 impl AggT for AFloat {
     unsafe fn sum(st: *mut u8, v: &Mixed) -> bool {
-        let x = f32::from_bits(v.w[0] as u32);
-        if float_ok(x) {
-            wr(st, 0, rd::<f64>(st, 0) + x as f64);
-            count_up(st, 8);
-            return true;
+        // SAFETY: `AggT`'s contract: `st` is this type's live state.
+        unsafe {
+            let x = f32::from_bits(v.w[0] as u32);
+            if float_ok(x) {
+                wr(st, 0, rd::<f64>(st, 0) + x as f64);
+                count_up(st, 8);
+                return true;
+            }
+            false
         }
-        false
     }
     unsafe fn minmax(st: *mut u8, v: &Mixed, max: bool) -> bool {
-        let x = f32::from_bits(v.w[0] as u32);
-        let has = rd::<u8>(st, 4) != 0;
-        let cur: f32 = rd(st, 0);
-        if float_ok(x) && (!has || (if max { x > cur } else { x < cur })) {
-            wr(st, 0, x);
-            wr::<u8>(st, 4, 1);
-            return true;
+        // SAFETY: `AggT`'s contract: `st` is this type's live state.
+        unsafe {
+            let x = f32::from_bits(v.w[0] as u32);
+            let has = rd::<u8>(st, 4) != 0;
+            let cur: f32 = rd(st, 0);
+            if float_ok(x) && (!has || (if max { x > cur } else { x < cur })) {
+                wr(st, 0, x);
+                wr::<u8>(st, 4, 1);
+                return true;
+            }
+            false
         }
-        false
     }
 }
 pub(crate) struct ADouble;
 impl AggT for ADouble {
     unsafe fn sum(st: *mut u8, v: &Mixed) -> bool {
-        let x = f64::from_bits(v.w[0]);
-        if double_ok(x) {
-            wr(st, 0, rd::<f64>(st, 0) + x);
-            count_up(st, 8);
-            return true;
+        // SAFETY: `AggT`'s contract: `st` is this type's live state.
+        unsafe {
+            let x = f64::from_bits(v.w[0]);
+            if double_ok(x) {
+                wr(st, 0, rd::<f64>(st, 0) + x);
+                count_up(st, 8);
+                return true;
+            }
+            false
         }
-        false
     }
     unsafe fn minmax(st: *mut u8, v: &Mixed, max: bool) -> bool {
-        let x = f64::from_bits(v.w[0]);
-        let has = rd::<u8>(st, 8) != 0;
-        let cur: f64 = rd(st, 0);
-        if double_ok(x) && (!has || (if max { x > cur } else { x < cur })) {
-            wr(st, 0, x);
-            wr::<u8>(st, 8, 1);
-            return true;
+        // SAFETY: `AggT`'s contract: `st` is this type's live state.
+        unsafe {
+            let x = f64::from_bits(v.w[0]);
+            let has = rd::<u8>(st, 8) != 0;
+            let cur: f64 = rd(st, 0);
+            if double_ok(x) && (!has || (if max { x > cur } else { x < cur })) {
+                wr(st, 0, x);
+                wr::<u8>(st, 8, 1);
+                return true;
+            }
+            false
         }
-        false
     }
 }
 pub(crate) struct ADecimal;
 impl AggT for ADecimal {
     unsafe fn sum(st: *mut u8, v: &Mixed) -> bool {
-        let x = decimal_of(v);
-        if decimal_ok(&x) {
-            crate::decimal128::add_assign(&mut *st.cast(), x);
-            count_up(st, 16);
-            return true;
+        // SAFETY: `AggT`'s contract: `st` is this type's live state.
+        unsafe {
+            let x = decimal_of(v);
+            if decimal_ok(&x) {
+                crate::decimal128::add_assign(&mut *st.cast(), x);
+                count_up(st, 16);
+                return true;
+            }
+            false
         }
-        false
     }
     unsafe fn minmax(st: *mut u8, v: &Mixed, max: bool) -> bool {
-        let x = decimal_of(v);
-        let has = rd::<u8>(st, 16) != 0;
-        let cur = st.cast::<Decimal128>();
-        if decimal_ok(&x)
-            && (!has || (if max { crate::decimal128::gt(&x, &*cur) } else { crate::decimal128::lt(&x, &*cur) }))
-        {
-            wr(st, 0, x);
-            wr::<u8>(st, 16, 1);
-            return true;
+        // SAFETY: `AggT`'s contract: `st` is this type's live state.
+        unsafe {
+            let x = decimal_of(v);
+            let has = rd::<u8>(st, 16) != 0;
+            let cur = st.cast::<Decimal128>();
+            if decimal_ok(&x)
+                && (!has || (if max { crate::decimal128::gt(&x, &*cur) } else { crate::decimal128::lt(&x, &*cur) }))
+            {
+                wr(st, 0, x);
+                wr::<u8>(st, 16, 1);
+                return true;
+            }
+            false
         }
-        false
     }
 }
 pub(crate) struct ATimestamp;
 impl AggT for ATimestamp {
     unsafe fn sum(_: *mut u8, _: &Mixed) -> bool {
+        // No sum over timestamps.
         unreachable!()
     }
     /// `Timestamp` from a non-null `Mixed`; `valid_for_agg` rejects nulls
     /// (a null `Mixed` never gets here).
     unsafe fn minmax(st: *mut u8, v: &Mixed, max: bool) -> bool {
-        let (s, n) = (v.w[0] as i64, v.w[1] as u32 as i32);
-        let has = rd::<u8>(st, 16) != 0;
-        let (cs, cn): (i64, i32) = (rd(st, 0), rd(st, 8));
-        // Timestamp::operator< / operator> on two non-null values.
-        let less = s < cs || (s == cs && n < cn);
-        let greater = s > cs || (s == cs && n > cn);
-        if !has || (if max { greater } else { less }) {
-            wr(st, 0, s);
-            wr(st, 8, n);
-            wr::<u8>(st, 12, 0);
-            wr::<u8>(st, 16, 1);
-            return true;
+        // SAFETY: `AggT`'s contract: `st` is this type's live state.
+        unsafe {
+            let (s, n) = (v.w[0] as i64, v.w[1] as u32 as i32);
+            let has = rd::<u8>(st, 16) != 0;
+            let (cs, cn): (i64, i32) = (rd(st, 0), rd(st, 8));
+            // Timestamp::operator< / operator> on two non-null values.
+            let less = s < cs || (s == cs && n < cn);
+            let greater = s > cs || (s == cs && n > cn);
+            if !has || (if max { greater } else { less }) {
+                wr(st, 0, s);
+                wr(st, 8, n);
+                wr::<u8>(st, 12, 0);
+                wr::<u8>(st, 16, 1);
+                return true;
+            }
+            false
         }
-        false
     }
 }
 pub(crate) struct AMixed;
 impl AggT for AMixed {
     unsafe fn sum(st: *mut u8, v: &Mixed) -> bool {
-        if crate::mixed::accumulate_numeric_to(v, &mut *st.cast()) {
-            count_up(st, 16);
-            return true;
+        // SAFETY: `AggT`'s contract: `st` is this type's live state.
+        unsafe {
+            if crate::mixed::accumulate_numeric_to(v, &mut *st.cast()) {
+                count_up(st, 16);
+                return true;
+            }
+            false
         }
-        false
     }
     unsafe fn minmax(st: *mut u8, v: &Mixed, max: bool) -> bool {
-        // valid_for_agg(Mixed): non-null, and not a NaN decimal.
-        if v.m_type == 0 || (v.m_type == T_DECIMAL && crate::decimal128::is_nan(&decimal_of(v))) {
-            return false;
+        // SAFETY: `AggT`'s contract: `st` is this type's live state.
+        unsafe {
+            // valid_for_agg(Mixed): non-null, and not a NaN decimal.
+            if v.m_type == 0 || (v.m_type == T_DECIMAL && crate::decimal128::is_nan(&decimal_of(v))) {
+                return false;
+            }
+            let has = rd::<u8>(st, 24) != 0;
+            let cur = st.cast::<Mixed>();
+            let c = if has { crate::mixed::compare(v, &*cur) } else { 0 };
+            if !has || (if max { c > 0 } else { c < 0 }) {
+                *cur = *v;
+                wr::<u8>(st, 24, 1);
+                return true;
+            }
+            false
         }
-        let has = rd::<u8>(st, 24) != 0;
-        let cur = st.cast::<Mixed>();
-        let c = if has { crate::mixed::compare(v, &*cur) } else { 0 };
-        if !has || (if max { c > 0 } else { c < 0 }) {
-            *cur = *v;
-            wr::<u8>(st, 24, 1);
-            return true;
-        }
-        false
     }
 }
 
 /// `QueryStateSum<T>::match`
+///
+/// # Safety
+///
+/// `this` points to a live `QueryState`; with `value` absent or a source column set, the column has element `index`.
 pub(crate) unsafe fn sum_match<T: AggT>(this: *mut u8, index: usize, value: Option<Mixed>) -> bool {
-    let v = value_of(this, index, value);
-    if v.m_type != 0 {
-        if !T::sum(this.add(QS_STATE), &v) {
-            return true;
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        let v = value_of(this, index, value);
+        if v.m_type != 0 {
+            if !T::sum(this.add(QS_STATE), &v) {
+                return true;
+            }
+            bump(this);
         }
-        bump(this);
+        more(this)
     }
-    more(this)
 }
 /// `QueryStateMinMax<R, State>::match`
+///
+/// # Safety
+///
+/// `this` points to a live `QueryState` of a min/max; with `value` absent or a source column set, the column has element `index`; with key values set, they have element `index`.
 pub(crate) unsafe fn minmax_match<T: AggT, const MAX: bool>(this: *mut u8, index: usize, value: Option<Mixed>) -> bool {
-    let v = value_of(this, index, value);
-    if v.m_type != 0 {
-        if !T::minmax(this.add(QS_STATE), &v, MAX) {
-            return true;
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        let v = value_of(this, index, value);
+        if v.m_type != 0 {
+            if !T::minmax(this.add(QS_STATE), &v, MAX) {
+                return true;
+            }
+            bump(this);
+            let kv: *mut u8 = rd(this, QS_KEY_VALUES);
+            let k = if kv.is_null() { index as u64 } else { crate::array_unsigned::get(kv, index) };
+            wr(this, QS_MINMAX_KEY, k.wrapping_add(rd::<u64>(this, QS_KEY_OFFSET)));
         }
-        bump(this);
-        let kv: *mut u8 = rd(this, QS_KEY_VALUES);
-        let k = if kv.is_null() { index as u64 } else { crate::array_unsigned::get(kv, index) };
-        wr(this, QS_MINMAX_KEY, k.wrapping_add(rd::<u64>(this, QS_KEY_OFFSET)));
+        more(this)
     }
-    more(this)
 }
-pub(crate) unsafe fn qs_d1(_this: *mut u8) {}
+pub(crate) fn qs_d1(_this: *mut u8) {}
+/// # Safety
+///
+/// `this` points to a live, `operator new`-allocated state of `SIZE` bytes, not used again.
 pub(crate) unsafe fn qs_d0<const SIZE: usize>(this: *mut u8) {
-    operator_delete(this, SIZE);
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        operator_delete(this, SIZE);
+    }
 }
 
 macro_rules! sum_exports {
     ($t:ty, $size:literal, $m2:literal, $m1:literal, $d1:literal, $d0:literal) => {
         const _: () = {
             #[export_name = $m2]
+            /// `match(index, value)`
+            ///
+            /// # Safety
+            /// `this` points to a live `QueryStateSum` of this type; `value`'s
+            /// payload, if any, is readable.
             pub unsafe extern "C" fn m2(this: *mut u8, index: usize, value: Mixed) -> bool {
-                sum_match::<$t>(this, index, Some(value))
+                // SAFETY: the caller guarantees the state.
+                unsafe { sum_match::<$t>(this, index, Some(value)) }
             }
             #[export_name = $m1]
+            /// `match(index)`
+            ///
+            /// # Safety
+            /// `this` points to a live `QueryStateSum` of this type with a
+            /// source column that has element `index`.
             pub unsafe extern "C" fn m1(this: *mut u8, index: usize) -> bool {
-                sum_match::<$t>(this, index, None)
+                // SAFETY: the caller guarantees the state.
+                unsafe { sum_match::<$t>(this, index, None) }
             }
             #[export_name = $d1]
-            pub unsafe extern "C" fn d1(this: *mut u8) {
+            pub extern "C" fn d1(this: *mut u8) {
                 qs_d1(this)
             }
             #[export_name = $d0]
+            /// The deleting destructor.
+            ///
+            /// # Safety
+            /// `this` points to a live, `operator new`-allocated state, not used again.
             pub unsafe extern "C" fn d0(this: *mut u8) {
-                qs_d0::<$size>(this)
+                // SAFETY: the caller guarantees the state.
+                unsafe { qs_d0::<$size>(this) }
             }
         };
     };
@@ -284,12 +396,24 @@ macro_rules! minmax_exports {
     ($t:ty, $max:literal, $m2:literal, $m1:literal) => {
         const _: () = {
             #[export_name = $m2]
+            /// `match(index, value)`
+            ///
+            /// # Safety
+            /// `this` points to a live `QueryStateMinMax` of this type; `value`'s
+            /// payload, if any, is readable.
             pub unsafe extern "C" fn m2(this: *mut u8, index: usize, value: Mixed) -> bool {
-                minmax_match::<$t, $max>(this, index, Some(value))
+                // SAFETY: the caller guarantees the state.
+                unsafe { minmax_match::<$t, $max>(this, index, Some(value)) }
             }
             #[export_name = $m1]
+            /// `match(index)`
+            ///
+            /// # Safety
+            /// `this` points to a live `QueryStateMinMax` of this type with a
+            /// source column that has element `index`.
             pub unsafe extern "C" fn m1(this: *mut u8, index: usize) -> bool {
-                minmax_match::<$t, $max>(this, index, None)
+                // SAFETY: the caller guarantees the state.
+                unsafe { minmax_match::<$t, $max>(this, index, None) }
             }
         };
     };
@@ -298,12 +422,17 @@ macro_rules! minmax_dtors {
     ($size:literal, $d1:literal, $d0:literal) => {
         const _: () = {
             #[export_name = $d1]
-            pub unsafe extern "C" fn d1(this: *mut u8) {
+            pub extern "C" fn d1(this: *mut u8) {
                 qs_d1(this)
             }
             #[export_name = $d0]
+            /// The deleting destructor.
+            ///
+            /// # Safety
+            /// `this` points to a live, `operator new`-allocated state, not used again.
             pub unsafe extern "C" fn d0(this: *mut u8) {
-                qs_d0::<$size>(this)
+                // SAFETY: the caller guarantees the state.
+                unsafe { qs_d0::<$size>(this) }
             }
         };
     };
