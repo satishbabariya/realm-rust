@@ -144,6 +144,25 @@ impl LstMixed {
         }
     }
 
+    /// `std::shared_ptr<CollectionBase>(std::make_unique<Lst<Mixed>>())`: a list without a
+    /// column.
+    pub(crate) fn new_empty_shared() -> SharedPtr {
+        let construct = |this: *mut Self| {
+            // SAFETY: `this` is the new block. `Lst()` does not throw.
+            unsafe { this.write(Self::new(CollectionBaseImpl::empty(vptr(ARRAY_PARENT_VPTR)), 0)) }
+        };
+        // SAFETY: the closure constructs a list.
+        let list = unsafe { CxxBox::construct(construct) }.into_raw(); // Throws
+        let owner = Owner { collection: list.cast(), delete: Self::delete };
+        let shared = owner.into_shared(&raw const SP_DELETER_VTABLE); // Throws
+        // SAFETY: the list is constructed, and has this base. The only reference is that of the
+        // result.
+        unsafe {
+            enable_shared_from_this(shared[0].add(COLLECTION_PARENT), shared[1]);
+            SharedPtr::from_raw(shared)
+        }
+    }
+
     /// `Lst(owner, col_key)`
     ///
     /// # Safety

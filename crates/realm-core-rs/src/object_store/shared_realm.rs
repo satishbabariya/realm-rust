@@ -287,9 +287,6 @@ impl ChangesBuf {
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm19ThreadSafeReference7resolveISt10shared_ptrINS_5RealmEEEET_RKS4_"]
-    fn tsr_resolve_realm(ret: *mut Sp, this: *mut u8, realm: *const Sp) -> *mut Sp;
-
     #[link_name = "__cxa_rethrow"]
     fn cxa_rethrow() -> !;
 }
@@ -1323,7 +1320,7 @@ pub unsafe extern "C-unwind" fn get_shared_realm_tsr(ret: *mut Sp, tsr: *mut u8,
         }
         let null_realm: Sp = [null_mut(); 2];
         let mut r: Sp = [null_mut(); 2];
-        tsr_resolve_realm(&mut r, tsr, &null_realm);
+        crate::object_store::thread_safe_reference::tsr_resolve_realm((&raw mut r).cast(), &mut *tsr.cast(), (&raw const null_realm).cast());
         let mut realm = owned(r);
         let config = realm.get().add(R_CONFIG);
         let path = StringData { data: rd(config, C_PATH), size: rd(config, C_PATH + 8) };

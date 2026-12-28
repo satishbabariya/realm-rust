@@ -118,6 +118,20 @@ const _: () = {
     assert!(BASE + 8 == L::SetImpl_m_obj_mem);
 };
 
+impl<E: SetElem + SpVt> Set<E> {
+    /// `std::shared_ptr<CollectionBase>(std::make_unique<Set<T>>())`: a set without a column.
+    pub(crate) fn new_empty_shared() -> crate::shared_ptr::SharedPtr {
+        // SAFETY: this constructs a set of this class, which does not throw.
+        let set = unsafe { crate::libstdcxx::CxxBox::construct(|this| Self::construct_empty(this)) }.into_raw(); // Throws
+        // SAFETY: the set is from `operator new`, and only the block owns it.
+        let delete = |p: *mut u8| unsafe { Self::delete(p.cast()) };
+        let owner = super::Owner { collection: set.cast(), delete };
+        let shared = owner.into_shared(E::sp_vt().cast()); // Throws
+        // SAFETY: the only reference is that of the result.
+        unsafe { crate::shared_ptr::SharedPtr::from_raw(shared) }
+    }
+}
+
 /// Construction, destruction and the state of the accessor.
 impl<E: SetElem> Set<E> {
     /// # Safety
