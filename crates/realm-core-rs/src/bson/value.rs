@@ -33,7 +33,7 @@ use core::mem::{offset_of, size_of, ManuallyDrop};
 use core::ptr::{addr_of_mut, null_mut};
 
 use crate::abi::decimal::Decimal128;
-use crate::bson_regex::{regex_options, regex_pattern};
+use crate::bson_regex::{regex_pattern, RegularExpression as Regex};
 use crate::cxx::{operator_delete, operator_new};
 use crate::libstdcxx::{StdString, StdVec};
 use crate::serializer::s_move_construct;
@@ -226,13 +226,6 @@ impl Bson {
     }
 }
 
-/// `RegularExpression`: the pattern, then the option flags.
-#[repr(C)]
-struct Regex {
-    pattern: StdString,
-    options: i32,
-}
-
 /// The union of `Bson`. `ty` says which member is constructed; the scalar
 /// members are trivially copyable and need no destruction.
 #[repr(C)]
@@ -256,7 +249,6 @@ union Val {
     array: *mut Array,
 }
 const _: () = assert!(size_of::<Val>() == 40);
-const _: () = assert!(offset_of!(Regex, options) == 32);
 
 /// `BsonArray`
 pub(crate) type Array = StdVec<Bson>;
@@ -1418,19 +1410,16 @@ fn regex_eq(a: &Regex, b: &Regex) -> bool {
     // SAFETY: `regex_pattern` builds the pattern copy of the constructed
     // regular expression `b` into the 32 bytes at `rp`, which stay put.
     let rp = unsafe {
-        regex_pattern(rp.as_mut_ptr().cast(), (b as *const Regex).cast());
+        regex_pattern(rp.as_mut_ptr().cast(), b);
         rp.assume_init_mut()
     };
     let mut lp = core::mem::MaybeUninit::<LocalString>::uninit();
     // SAFETY: as above, for `a` into `lp`.
     let lp = unsafe {
-        regex_pattern(lp.as_mut_ptr().cast(), (a as *const Regex).cast());
+        regex_pattern(lp.as_mut_ptr().cast(), a);
         lp.assume_init_mut()
     };
-    // SAFETY: `regex_options` reads the option flags of a constructed
-    // regular expression.
-    let eq = lp.bytes() == rp.bytes()
-        && unsafe { regex_options((a as *const Regex).cast()) == regex_options((b as *const Regex).cast()) };
+    let eq = lp.bytes() == rp.bytes() && a.options == b.options;
     // SAFETY: each string is dropped once, in place, left first.
     unsafe {
         core::ptr::drop_in_place(lp);
