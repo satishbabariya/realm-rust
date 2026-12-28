@@ -110,6 +110,7 @@ pub mod data_type {
     pub const UUID: i32 = 17;
     /// The nested collections, which only a [`Mixed`](super::Mixed) has.
     pub const LIST: i32 = 19;
+    pub const SET: i32 = 20;
     pub const DICTIONARY: i32 = 21;
 }
 

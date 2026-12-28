@@ -14,7 +14,6 @@
 
 use core::cell::Cell;
 use core::mem::offset_of;
-use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::abi::array::MemRef;
 use crate::abi::decimal::Decimal128;
@@ -29,24 +28,17 @@ use crate::libstdcxx::StdVec;
 use crate::table::Table;
 use crate::throw::{throw, throw_format, Class};
 use crate::types::{data_type, BinaryData, CascadeLink, Mixed, ObjectKeys, StringData, Timestamp};
-pub(crate) use crate::geospatial::table_get_column_key;
-pub(crate) use crate::query::inline::table_check_column;
-pub(crate) use crate::spec::get_key as spec_get_key;
 pub(crate) use crate::table::columns::{
     get_opposite_column as table_get_opposite_column, get_parent_group as table_get_parent_group,
 };
-pub(crate) use crate::table::objects::{
-    get_primary_key as table_get_primary_key,
-    get_primary_key_column as table_get_primary_key_column,
-};
+pub(crate) use crate::table::objects::get_primary_key as table_get_primary_key;
 use crate::table::objects::{
     invalidate_object as table_invalidate_object, remove_object as table_remove_object,
 };
-pub(crate) use crate::table_ref::{const_table_ref_bool as tref_bool, table_ref_arrow as tref_arrow};
+pub(crate) use crate::table_ref::const_table_ref_bool as tref_bool;
 pub use crate::types::{ObjLink, OptBool, OptF32, OptF64, OptI64, TableRef};
 pub use crate::types::TableRef as TRef;
 pub(crate) use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
-pub(crate) use crate::transaction::group_get_table_const_export as group_get_table;
 pub(crate) use crate::table::columns::{
     get_collection_type as table_get_collection_type,
     get_opposite_table as table_get_opposite_table,
@@ -62,12 +54,10 @@ pub(crate) mod compare;
 mod exports;
 mod get;
 pub(crate) mod path;
-mod raw;
 pub(crate) mod rtti;
 pub(crate) mod set;
 
 pub(crate) use exports::*;
-pub(crate) use raw::*;
 
 /// `class Obj`: an object of a table.
 ///
@@ -433,22 +423,13 @@ pub(crate) fn col_has(c: i64, attr: u64) -> bool {
     c as u64 & attr != 0
 }
 
-// Mixed::m_type is DataType + 1 (0 is null).
-pub(crate) const MT_NULL: u32 = 0;
-pub(crate) const MT_FLOAT: u32 = 10;
-pub(crate) const MT_DOUBLE: u32 = 11;
+// Mixed::m_type is DataType + 1.
 pub(crate) const MT_LINK: u32 = 13;
 pub(crate) const MT_OBJECTID: u32 = 16;
 pub(crate) const MT_TYPEDLINK: u32 = 17;
 pub(crate) const MT_UUID: u32 = 18;
-pub(crate) const MT_LIST: u32 = 20;
-pub(crate) const MT_SET: u32 = 21;
-pub(crate) const MT_DICTIONARY: u32 = 22;
 const _: () = assert!(MT_TYPEDLINK == L::Mixed_TYPE_TYPEDLINK && MT_LINK == L::Mixed_TYPE_LINK);
 const _: () = assert!(MT_OBJECTID == L::Mixed_TYPE_OBJECTID && MT_UUID == L::Mixed_TYPE_UUID);
-
-/// `CollectionType::List`
-pub(crate) const COLL_LIST: i32 = 19;
 
 /// `Mixed()`
 pub(crate) const fn mixed_null() -> Mixed {
@@ -483,10 +464,6 @@ pub(crate) fn mixed_timestamp(t: Timestamp) -> Mixed {
 /// `Mixed(Decimal128)`: null for the null decimal.
 pub(crate) fn mixed_decimal(d: Decimal128) -> Mixed {
     if d.is_null() { Mixed::NULL } else { Mixed::new(data_type::DECIMAL, d.w) }
-}
-#[inline]
-pub(crate) fn m_is(m: &Mixed, mt: u32) -> bool {
-    m.m_type == mt
 }
 
 /// The bits of a null in a column of floats.

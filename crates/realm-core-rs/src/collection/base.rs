@@ -21,6 +21,7 @@ use crate::db::{p_bytes, sp_add_ref_lock};
 use crate::dictionary::Dictionary;
 use crate::error_codes::code;
 use crate::libstdcxx::LocalVec;
+use crate::lst::mixed::LstMixed;
 use crate::lst::ListBase;
 use crate::obj::{build_index, get_alloc as obj_get_alloc, get_target_table, CascadeState, Obj};
 use crate::path_element::{FullPath, Path, PathElement};
@@ -183,6 +184,20 @@ impl CollectionBase {
         }
     }
 
+    /// `set_owner(owner, col_key)`
+    pub(crate) fn set_owner(&self, owner: &Obj, col_key: i64) {
+        // SAFETY: the slot has this signature.
+        unsafe {
+            call_virtual!(self, CollectionBase_set_owner_obj_VSLOT, owner => *const Obj, col_key => i64) // Throws
+        }
+    }
+
+    /// `dynamic_cast<const Lst<Mixed>*>(this)`
+    pub(crate) fn as_list_of_mixed(&self) -> Option<&LstMixed> {
+        // SAFETY: the type info is that of the class.
+        unsafe { self.dynamic_cast(&raw const TI_LST_MIXED) }
+    }
+
     /// `dynamic_cast<const LstBase*>(this)`
     pub(crate) fn as_list(&self) -> Option<&ListBase> {
         // SAFETY: the type info is that of the base of all lists.
@@ -213,6 +228,8 @@ impl CollectionBase {
 extern "C" {
     #[link_name = "_ZTIN5realm14CollectionBaseE"]
     static TI_COLLECTION_BASE: u8;
+    #[link_name = "_ZTIN5realm3LstINS_5MixedEEE"]
+    static TI_LST_MIXED: u8;
     #[link_name = "_ZTIN5realm7LstBaseE"]
     static TI_LST_BASE: u8;
     #[link_name = "_ZTIN5realm7SetBaseE"]
@@ -230,6 +247,11 @@ impl<T> UniqueCollection<T> {
     /// `collection` must be from C++ `new`, with a class that has `T` at its start. This owns it now.
     pub(crate) unsafe fn from_raw(collection: *mut u8) -> Self {
         UniqueCollection(NonNull::new(collection.cast()).expect("the collection is not null"))
+    }
+
+    /// `release()`
+    pub(crate) fn into_raw(self) -> *mut u8 {
+        core::mem::ManuallyDrop::new(self).0.as_ptr().cast()
     }
 }
 

@@ -5,10 +5,10 @@
 //!   destructors and the `get_any` override (with their `this`-adjusting
 //!   thunks) are defined here. Their `BasicArray<T>` members come from query.o.
 
-#![allow(unsafe_op_in_unsafe_fn)]
-#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
+use super::get::{mixed_double, mixed_float};
 use super::*;
+use crate::basic_array::BasicArray;
+use crate::bpt::export;
 use crate::query::arrays::{
     need_spec as array_payload_need_spec, set_spec as array_payload_set_spec,
 };
@@ -122,102 +122,122 @@ pub static BAN_D_VTABLE: [Slot; 18] = [
     Slot(array_payload_set_spec as *const u8),
 ];
 
-/// `~BasicArrayNull()`: the `BasicArray<T>` vptrs, then `~ArrayPayload()`
-/// (`Node` has a trivial destructor).
-unsafe fn ban_destroy(this: *mut u8, base_vt: *const [*const u8; 0]) {
-    let vt = base_vt.cast::<u8>();
-    *fld::<*const u8>(this, 0) = vt.add(0x10);
-    *fld::<*const u8>(this, PAYLOAD) = vt.add(0x58);
-    crate::node::array_payload_d2(this.add(PAYLOAD));
+/// `~BasicArrayNull()`: sets the vptrs of `BasicArray<T>`, then destroys the `ArrayPayload`.
+///
+/// # Safety
+/// `this` must be a constructed array that is not used again, and `vtable` that of its `BasicArray<T>`.
+unsafe fn destroy(this: *mut u8, vtable: *const [*const u8; 0]) {
+    let vtable = vtable.cast::<u8>();
+    // SAFETY: same contract. The vtable has these two address points.
+    unsafe {
+        this.cast::<*const u8>().write(vtable.add(0x10));
+        this.add(PAYLOAD).cast::<*const u8>().write(vtable.add(0x58));
+        crate::node::array_payload_d2(this.add(PAYLOAD));
+    }
 }
 
-macro_rules! ban_dtors {
-    ($vt:expr, $d2:ident, $d1:ident, $d0:ident, $thn_d1:ident, $thn_d0:ident, $sd2:literal, $sd1:literal, $sd0:literal, $sthn1:literal, $sthn0:literal) => {
-        #[export_name = $sd2]
-        pub unsafe extern "C" fn $d2(this: *mut u8) {
-            ban_destroy(this, &raw const $vt)
-        }
+/// The members of `BasicArrayNull<$T>`. The thunks get a pointer to the `ArrayPayload`.
+macro_rules! members {
+    ($T:ty, $vtable:ident, $mixed:expr, [$($sym:literal),*], $d1:ident, $d0:ident, $get_any:ident,
+     $thunk_d1:ident, $thunk_d0:ident, $thunk_get_any:ident) => {
+        members!(@define $T, $vtable, $mixed, $($sym),*, $d1, $d0, $get_any, $thunk_d1, $thunk_d0, $thunk_get_any);
+    };
+    (@define $T:ty, $vtable:ident, $mixed:expr, $sd2:literal, $sd1:literal, $sd0:literal, $sget:literal,
+     $std1:literal, $std0:literal, $stget:literal, $d1:ident, $d0:ident, $get_any:ident,
+     $thunk_d1:ident, $thunk_d0:ident, $thunk_get_any:ident) => {
+        export!($sd2, unsafe noexcept fn(this: *mut u8) {
+            // SAFETY: C++ destroys the array once.
+            unsafe { destroy(this, &raw const $vtable) }
+        });
+        /// # Safety
+        /// `this` must be a constructed array that is not used again.
         #[export_name = $sd1]
-        pub unsafe extern "C" fn $d1(this: *mut u8) {
-            ban_destroy(this, &raw const $vt)
+        unsafe extern "C" fn $d1(this: *mut u8) {
+            // SAFETY: same contract.
+            unsafe { destroy(this, &raw const $vtable) }
         }
+        /// # Safety
+        /// `this` must be a constructed array from `operator new` that is not used again.
         #[export_name = $sd0]
-        pub unsafe extern "C" fn $d0(this: *mut u8) {
-            ban_destroy(this, &raw const $vt);
-            crate::cxx::operator_delete(this, 0x40);
+        unsafe extern "C" fn $d0(this: *mut u8) {
+            // SAFETY: same contract.
+            unsafe {
+                destroy(this, &raw const $vtable);
+                crate::cxx::operator_delete(this, 0x40);
+            }
         }
-        #[export_name = $sthn1]
-        pub unsafe extern "C" fn $thn_d1(this: *mut u8) {
-            ban_destroy(this.sub(PAYLOAD), &raw const $vt)
+        /// `Mixed get_any(size_t ndx) const`
+        ///
+        /// # Safety
+        /// `this` must be an attached array that has the element.
+        #[export_name = $sget]
+        unsafe extern "C" fn $get_any(this: *mut u8, ndx: usize) -> Mixed {
+            // SAFETY: same contract.
+            $mixed(unsafe { BasicArray::<$T>::from_ptr(this) }.get_nullable(ndx))
         }
-        #[export_name = $sthn0]
-        pub unsafe extern "C" fn $thn_d0(this: *mut u8) {
-            $d0(this.sub(PAYLOAD))
+        /// # Safety
+        /// `payload` must be in an array as the destructor takes.
+        #[export_name = $std1]
+        unsafe extern "C" fn $thunk_d1(payload: *mut u8) {
+            // SAFETY: same contract.
+            unsafe { $d1(payload.sub(PAYLOAD)) }
+        }
+        /// # Safety
+        /// `payload` must be in an array as the destructor takes.
+        #[export_name = $std0]
+        unsafe extern "C" fn $thunk_d0(payload: *mut u8) {
+            // SAFETY: same contract.
+            unsafe { $d0(payload.sub(PAYLOAD)) }
+        }
+        /// # Safety
+        /// `payload` must be in an array that has the element.
+        #[export_name = $stget]
+        unsafe extern "C" fn $thunk_get_any(payload: *mut u8, ndx: usize) -> Mixed {
+            // SAFETY: same contract.
+            unsafe { $get_any(payload.sub(PAYLOAD), ndx) }
         }
     };
 }
-ban_dtors!(
+members!(
+    f32,
     BASIC_ARRAY_F_VTABLE,
-    ban_f_d2,
+    mixed_float,
+    [
+        "_ZN5realm14BasicArrayNullIfED2Ev",
+        "_ZN5realm14BasicArrayNullIfED1Ev",
+        "_ZN5realm14BasicArrayNullIfED0Ev",
+        "_ZNK5realm14BasicArrayNullIfE7get_anyEm",
+        "_ZThn56_N5realm14BasicArrayNullIfED1Ev",
+        "_ZThn56_N5realm14BasicArrayNullIfED0Ev",
+        "_ZThn56_NK5realm14BasicArrayNullIfE7get_anyEm"
+    ],
     ban_f_d1,
     ban_f_d0,
+    ban_f_get_any,
     ban_f_thn_d1,
     ban_f_thn_d0,
-    "_ZN5realm14BasicArrayNullIfED2Ev",
-    "_ZN5realm14BasicArrayNullIfED1Ev",
-    "_ZN5realm14BasicArrayNullIfED0Ev",
-    "_ZThn56_N5realm14BasicArrayNullIfED1Ev",
-    "_ZThn56_N5realm14BasicArrayNullIfED0Ev"
+    ban_f_thn_get_any
 );
-ban_dtors!(
+members!(
+    f64,
     BASIC_ARRAY_D_VTABLE,
-    ban_d_d2,
+    mixed_double,
+    [
+        "_ZN5realm14BasicArrayNullIdED2Ev",
+        "_ZN5realm14BasicArrayNullIdED1Ev",
+        "_ZN5realm14BasicArrayNullIdED0Ev",
+        "_ZNK5realm14BasicArrayNullIdE7get_anyEm",
+        "_ZThn56_N5realm14BasicArrayNullIdED1Ev",
+        "_ZThn56_N5realm14BasicArrayNullIdED0Ev",
+        "_ZThn56_NK5realm14BasicArrayNullIdE7get_anyEm"
+    ],
     ban_d_d1,
     ban_d_d0,
+    ban_d_get_any,
     ban_d_thn_d1,
     ban_d_thn_d0,
-    "_ZN5realm14BasicArrayNullIdED2Ev",
-    "_ZN5realm14BasicArrayNullIdED1Ev",
-    "_ZN5realm14BasicArrayNullIdED0Ev",
-    "_ZThn56_N5realm14BasicArrayNullIdED1Ev",
-    "_ZThn56_N5realm14BasicArrayNullIdED0Ev"
+    ban_d_thn_get_any
 );
-
-/// `Mixed BasicArrayNull<float>::get_any(size_t ndx) const`: `Mixed(get(ndx))`;
-/// the null case stores only the type.
-#[export_name = "_ZNK5realm14BasicArrayNullIfE7get_anyEm"]
-pub unsafe extern "C" fn ban_f_get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
-    let data = *fld::<*const u32>(this, L::Array_m_data);
-    let bits = *data.add(ndx);
-    if is_null_float_bits(bits) {
-        (*ret).m_type = MT_NULL;
-    } else {
-        *(&raw mut (*ret).w).cast::<u32>() = bits;
-        (*ret).m_type = MT_FLOAT;
-    }
-    ret
-}
-#[export_name = "_ZThn56_NK5realm14BasicArrayNullIfE7get_anyEm"]
-pub unsafe extern "C" fn ban_f_thn_get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
-    ban_f_get_any(ret, this.sub(PAYLOAD), ndx)
-}
-/// `Mixed BasicArrayNull<double>::get_any(size_t ndx) const`
-#[export_name = "_ZNK5realm14BasicArrayNullIdE7get_anyEm"]
-pub unsafe extern "C" fn ban_d_get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
-    let data = *fld::<*const u64>(this, L::Array_m_data);
-    let bits = *data.add(ndx);
-    if is_null_double_bits(bits) {
-        (*ret).m_type = MT_NULL;
-    } else {
-        (*ret).w[0] = bits;
-        (*ret).m_type = MT_DOUBLE;
-    }
-    ret
-}
-#[export_name = "_ZThn56_NK5realm14BasicArrayNullIdE7get_anyEm"]
-pub unsafe extern "C" fn ban_d_thn_get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
-    ban_d_get_any(ret, this.sub(PAYLOAD), ndx)
-}
 
 // `ObjCollectionBase<LstBase>::~ObjCollectionBase()` (D2/D1). obj.cpp.o was
 // the last C++ definer the unwind probe extracted; every other definer is a

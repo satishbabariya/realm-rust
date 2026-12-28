@@ -108,16 +108,6 @@ impl SharedPtr {
         SharedPtr(raw)
     }
 
-    /// The result of a function that returns a `shared_ptr` in memory.
-    ///
-    /// # Safety
-    /// `init` must construct a `shared_ptr` at its argument, or leave it null.
-    pub(crate) unsafe fn returned_by(init: impl FnOnce(*mut [*mut u8; 2])) -> Self {
-        let mut result = Self::null();
-        init(&mut result.0); // Throws
-        result
-    }
-
     pub(crate) fn get(&self) -> *mut u8 {
         self.0[0]
     }

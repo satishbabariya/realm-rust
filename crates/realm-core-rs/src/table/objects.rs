@@ -133,7 +133,17 @@ pub extern "C-unwind" fn get_name(t: &Table) -> StringData {
 #[export_name = "_ZNK5realm5Table14get_class_nameEv"]
 pub extern "C-unwind" fn get_class_name(t: &Table) -> StringData {
     // SAFETY: the name can be read.
-    unsafe { crate::obj::table_name_to_class_name(get_name(t)) }
+    unsafe { class_name_of(get_name(t)) }
+}
+
+/// `Group::table_name_to_class_name(name)`: the name without `class_` at its start.
+///
+/// # Safety
+/// The name must be readable.
+pub(crate) unsafe fn class_name_of(name: StringData) -> StringData {
+    // SAFETY: same contract.
+    let class_name = unsafe { name.as_bytes() }.and_then(|name| name.strip_prefix(b"class_"));
+    class_name.map_or(name, |name| StringData { data: name.as_ptr(), size: name.len() })
 }
 
 /// `const char* Table::get_state() const noexcept`

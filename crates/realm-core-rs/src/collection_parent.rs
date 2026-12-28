@@ -34,16 +34,18 @@ pub(crate) use key_generator::generate_key;
 
 use crate::abi::layout as L;
 use crate::bplustree::{NodeFn, TreeRef};
-use crate::collection::base::{CollectionBaseImpl, UpdateStatus};
+use crate::collection::base::{CollectionBaseImpl, UniqueCollection, UpdateStatus};
 use crate::cxx::operator_delete;
 use crate::db::{sp_counts, sp_weak_add_ref, sp_weak_release, SP_USE};
 use crate::error_codes::code;
 use crate::libstdcxx::{CxxBox, StdVec};
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
-use crate::lst::{Lst, LstE};
+use crate::lst::{ListBase, Lst, LstE};
 use crate::path_element::PathElement;
 use crate::set::lnk_set::LnkSet;
+use crate::set::SetBase;
+use crate::shared_ptr::SharedPtr;
 use crate::throw::{throw, Class};
 use crate::to_string::OStream;
 use crate::transact_log::StableIndex;
@@ -382,7 +384,7 @@ fn new_dictionary(col: i64, level: u8) -> *mut u8 {
 /// A `std::unique_ptr` to a collection, in the memory that the caller has for the result.
 type UniqueResult<'a> = &'a mut MaybeUninit<*mut u8>;
 /// The same for a `std::shared_ptr`.
-type SharedResult<'a> = &'a mut MaybeUninit<[*mut u8; 2]>;
+type SharedResult<'a> = &'a mut MaybeUninit<SharedPtr>;
 
 /// `std::unique_ptr<SetBase> create_collection<SetBase, Set, LnkSet>(ColKey, uint8_t)`
 #[export_name = "_ZN5realm17create_collectionINS_7SetBaseENS_3SetENS_6LnkSetEEESt10unique_ptrIT_St14default_deleteIS5_EENS_6ColKeyEh"]
@@ -493,9 +495,14 @@ impl Owner {
 #[export_name = "_ZN5realm16CollectionParent18get_collection_ptrENS_6ColKeyEh"]
 pub extern "C-unwind" fn get_collection_ptr(ret: SharedResult<'_>, col: i64, level: u32) -> SharedResult<'_> {
     // GCC leaves the upper bits of narrow argument registers undefined.
-    let level = level as u8;
+    ret.write(new_collection(col, level as u8)); // Throws
+    ret
+}
+
+/// `get_collection_ptr(col_key, level)`: a collection without an owner, or null.
+pub(crate) fn new_collection(col: i64, level: u8) -> SharedPtr {
     // Throws
-    ret.write(if col & COL_ATTR_LIST != 0 {
+    let collection = if col & COL_ATTR_LIST != 0 {
         let list = Owner { collection: new_lst_for_column(col, level), delete: delete_virtual };
         list.into_shared(&raw const SP_LSTBASE_VTABLE)
     } else if col & COL_ATTR_SET != 0 {
@@ -509,8 +516,21 @@ pub extern "C-unwind" fn get_collection_ptr(ret: SharedResult<'_>, col: i64, lev
         shared
     } else {
         [null_mut(); 2]
-    });
-    ret
+    };
+    // SAFETY: the only reference is that of the result.
+    unsafe { SharedPtr::from_raw(collection) }
+}
+
+/// `get_listbase_ptr(col_key, 0)`: a list without an owner.
+pub(crate) fn new_list(col: i64) -> UniqueCollection<ListBase> {
+    // SAFETY: this is a new list.
+    unsafe { UniqueCollection::from_raw(new_lst_for_column(col, 0)) } // Throws
+}
+
+/// `get_setbase_ptr(col_key, 0)`: a set without an owner.
+pub(crate) fn new_set_base(col: i64) -> UniqueCollection<SetBase> {
+    // SAFETY: this is a new set.
+    unsafe { UniqueCollection::from_raw(new_set_for_column(col)) } // Throws
 }
 
 /// `_M_enable_shared_from_this_with`: sets the weak pointer of the parent to itself, if that has

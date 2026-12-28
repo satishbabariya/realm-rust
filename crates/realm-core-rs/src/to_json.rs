@@ -32,10 +32,8 @@ use crate::group::{do_get_table, group_key2ndx_checked, group_size, table_keys_i
 use crate::libstdcxx::StdString;
 use crate::memory_output_stream::Ios;
 use crate::mixed_value::MixedValue;
-use crate::obj::collections::get_collection_ptr;
-use crate::obj::{get_any, get_target_table, table_get_object, Obj};
+use crate::obj::{get_any, get_target_table, Obj};
 use crate::serializer::timestamp_to_string;
-use crate::shared_ptr::SharedPtr;
 use crate::table::columns::get_parent_group;
 use crate::table::json::schema_to_json as table_schema_to_json;
 use crate::table::objects::{
@@ -524,7 +522,7 @@ unsafe extern "C-unwind" fn print_link(link: *mut u8, value: *const Mixed) {
                 out.string_data(get_name(Table::from_ptr(table_ref_arrow(&target_table))).as_bytes()); // Throws
                 out.write(b"\", \"value\": "); // Throws
             }
-            let target = table_get_object(table_ref_arrow(&target_table), obj_key); // Throws
+            let target = Table::from_ref(&target_table).clusters.get(obj_key); // Throws
             obj_to_json((&raw const target).cast(), out.as_mut_ptr(), mode); // Throws
             if mode == MODE_XJSON_PLUS {
                 out.write(b"}}"); // Throws
@@ -603,9 +601,7 @@ unsafe fn column_to_json(obj: &Obj, col_key: i64, out: &mut OStream, mode: i32) 
 
         if col_key & COL_ATTR_COLLECTION != 0 {
             type ToJson = unsafe extern "C-unwind" fn(*const u8, *mut Ostream, i32, FunctionRef);
-            let collection = SharedPtr::returned_by(|ret| {
-                get_collection_ptr(ret, obj, col_key); // Throws
-            });
+            let collection = (*obj).collection(col_key); // Throws
             let to_json = vtable_fn::<ToJson>(collection.get(), L::CollectionBase_to_json_VSLOT);
             to_json(collection.get(), out.as_mut_ptr(), mode, print_link); // Throws
             return;

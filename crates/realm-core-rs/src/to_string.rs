@@ -196,18 +196,20 @@ impl OStream {
     }
 }
 
-/// `std::ostringstream out; write(out); return out.str();`
+/// `std::ostringstream out; write(out); return out.str();`. The result of `write` is dropped before
+/// the stream, as a local that is declared after it.
 ///
 /// # Safety
 /// `ret` must be writable for a `std::string`, which must stay in place.
-pub(crate) unsafe fn ostringstream_str_of(ret: *mut StdString, write: impl FnOnce(&mut OStream)) {
+pub(crate) unsafe fn ostringstream_str_of<T>(ret: *mut StdString, write: impl FnOnce(&mut OStream) -> T) {
     let mut stream = CxxObj::<OSTRINGSTREAM_WORDS>::new();
     // SAFETY: same contract. The guard has room for the stream, which stays in place.
     unsafe {
         ostringstream_ctor(stream.ptr()); // Throws
         stream.constructed(destroy_ostringstream);
-        write(OStream::from_raw(stream.ptr().add(L::StdOstringstream_ostream))); // Throws
+        let local = write(OStream::from_raw(stream.ptr().add(L::StdOstringstream_ostream))); // Throws
         ostringstream_str(ret.cast(), stream.ptr()); // Throws
+        drop(local);
         release_ostringstream_buf(stream.ptr());
     }
 }

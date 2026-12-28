@@ -477,7 +477,7 @@ pub unsafe extern "C-unwind" fn realm_get_object(realm: *const u8, tbl_key: u32,
         // SAFETY: `realm` is a realm_t; the table comes from its group.
         unsafe {
             let table = get_table(sp, tbl_key);
-            let o = crate::obj::table_get_object(table_ref_arrow(&table), obj_key);
+            let o = Table::from_ptr(table_ref_arrow(&table)).clusters.get(obj_key);
             make_object(&mut object, sp, &o);
         }
         Ptr(new_object_named(&mut object))
@@ -552,7 +552,7 @@ pub unsafe extern "C-unwind" fn realm_object_find_with_primary_key(
         set_found(true);
         // SAFETY: as above; `sp` is the realm's shared_ptr.
         unsafe {
-            let o = crate::obj::table_get_object(table_ref_arrow(&table), obj_key);
+            let o = Table::from_ptr(table_ref_arrow(&table)).clusters.get(obj_key);
             Ptr(new_object_from(sp, &o))
         }
     })
@@ -655,7 +655,7 @@ unsafe fn throw_object_already_exists(realm: *const u8, table_key: u32, pk: Real
         let g = crate::object_store::shared_realm::read_group(realm_ptr(realm_sp(realm)));
         let ndx = crate::group::group_key2ndx_checked(g, table_key);
         let n = crate::array_string_short::get(g.add(L::Group_m_table_names), ndx);
-        crate::obj::table_name_to_class_name(n)
+        crate::table::objects::class_name_of(n)
     };
     crate::table::objects::throw_object_already_exists_in(pe, name, &m_to_mixed(pk))
 }

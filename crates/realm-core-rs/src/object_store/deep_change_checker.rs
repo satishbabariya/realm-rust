@@ -23,7 +23,7 @@ use crate::abi::layout as L;
 use crate::collection_parent::elem::MixE;
 use crate::collection_parent::M;
 use crate::cxx::{operator_delete, operator_new};
-use crate::obj::{table_get_object, Obj, TRef};
+use crate::obj::{Obj, TRef};
 use crate::bpt::{Bpt, Tree};
 use core::ptr::null_mut;
 use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
@@ -386,7 +386,7 @@ unsafe fn check_outgoing_links(this: *mut Dcc, table: *const u8, obj_key: i64, f
         if it == end || (*it).links.is_empty() {
             return false;
         }
-        let obj = table_get_object(table, obj_key);
+        let obj = Table::from_ptr(table).clusters.get(obj_key);
         let (mut c, end) = ((*it).links.b as *const i64, (*it).links.e as *const i64);
         while c != end {
             if linked_object_changed(this, table, &obj, obj_key, *c, filtered, depth) {
@@ -623,7 +623,7 @@ unsafe fn find_changed_columns(
             return;
         }
         let depth = depth + 1;
-        let obj = table_get_object(table, *key);
+        let obj = Table::from_ptr(table).clusters.get(*key);
         let check_mixed = |v: M| {
             if (v.m_type == MIXED_LINK || v.m_type == MIXED_TYPED_LINK) && v.w[0] as i64 >= NULL_KEY {
                 let k = v.w[0] as i64;
@@ -886,7 +886,7 @@ unsafe fn find_related_tables(out: *mut RawVec<Related>, table: *const u8, kpa: 
         crate::transaction::for_each_table_key(group, |tk| {
             let cur = crate::transaction::group_get_table(group, tk).table as *const u8;
             let backlinks = if has_key_paths { get_mapping(tk) } else { null_mut() };
-            crate::obj::for_each_backlink_column(cur, |backlink_col| {
+            Table::from_ptr(cur).backlink_columns_by_leaf().any(|backlink_col| {
                 let origin_table_key = table_get_opposite_table_key(Table::from_ptr(cur), backlink_col);
                 let origin_link_col = table_get_opposite_column(Table::from_ptr(cur), backlink_col);
                 let links = get_mapping(origin_table_key);

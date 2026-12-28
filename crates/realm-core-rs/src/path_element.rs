@@ -84,6 +84,30 @@ impl PathElement {
         f(&element) // Throws
     }
 
+    /// As [`with_key`](Self::with_key), but with a copy of a copy of the element. The function in C++
+    /// that finds an element by its index makes a temporary, assigns it, and returns it in a pair.
+    pub(crate) fn with_copied_key<R>(key: &[u8], f: impl FnOnce(&PathElement) -> R) -> R {
+        let mut pair = PathElement::index(0);
+        {
+            let mut local = PathElement::index(0);
+            // SAFETY: an index has nothing to destroy. The elements stay in place.
+            unsafe {
+                Self::with_key(key, |temporary| Self::construct_key(&mut local, temporary.get_key())); // Throws
+                Self::construct_key(&mut pair, local.get_key()); // Throws
+            }
+        }
+        f(&pair) // Throws
+    }
+
+    /// `get_col_key()`, if this is a column.
+    pub(crate) fn as_column(&self) -> Option<i64> {
+        if self.element_type != L::PathElement_Type_column {
+            return None;
+        }
+        // SAFETY: an element of this type has a column key, which is one word.
+        Some(unsafe { self.value.index } as i64)
+    }
+
     /// `get_key()`, for an element that is a key.
     pub(crate) fn get_key(&self) -> &[u8] {
         assert!(self.element_type == L::PathElement_Type_key, "the path element is a key");
@@ -190,6 +214,39 @@ impl Path {
         self.0.as_mut_slice()[0] = PathElement::column(col_key);
     }
 
+    /// `path[0] = PathElement(key)`, where the first element is a column.
+    pub(crate) fn set_first_key(&mut self, key: &[u8]) {
+        let first = &mut self.0.as_mut_slice()[0];
+        assert!(first.as_column().is_some());
+        // SAFETY: a column has nothing to destroy. The element moves only by `relocate`.
+        PathElement::with_key(key, |temporary| unsafe { PathElement::construct_key(first, temporary.get_key()) });
+        // Throws
+    }
+
+    pub(crate) fn as_slice(&self) -> &[PathElement] {
+        self.0.as_slice()
+    }
+
+    /// `emplace_back(col_key)`
+    pub(crate) fn push_column(&mut self, col_key: i64) {
+        // SAFETY: this constructs an element.
+        unsafe { self.emplace_back(|this| this.write(PathElement::column(col_key))) } // Throws
+    }
+
+    /// `push_back(key)`: the element is made before a new buffer is allocated.
+    pub(crate) fn push_back_key(&mut self, key: &[u8]) {
+        let mut element = PathElement::index(0);
+        // SAFETY: an index has nothing to destroy. The element stays in place, and is not used after
+        // it is relocated.
+        unsafe {
+            PathElement::construct_key(&mut element, key); // Throws
+            self.emplace_back(|this| {
+                PathElement::relocate(this, &mut element);
+                core::ptr::write(&mut element, PathElement::index(0));
+            }); // Throws
+        }
+    }
+
     /// `emplace_back(ndx)`
     pub(crate) fn push_index(&mut self, ndx: usize) {
         // SAFETY: this constructs an element.
@@ -214,8 +271,8 @@ impl Drop for Path {
 /// `FullPath`
 #[repr(C)]
 pub(crate) struct FullPath {
-    top_table: u32,
-    top_objkey: i64,
+    pub(crate) top_table: u32,
+    pub(crate) top_objkey: i64,
     pub(crate) path_from_top: Path,
 }
 impl FullPath {

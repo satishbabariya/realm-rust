@@ -12,12 +12,11 @@ use crate::collection::base::CollectionBase;
 use crate::group::handle::Group;
 use crate::libstdcxx::CxxBox;
 use crate::lst::lnk_lst::{self, LnkLst};
-use crate::obj::collections::{
-    get_collection_ptr_path, get_linkcollection_ptr, get_listbase_ptr, get_setbase_ptr,
-};
+use crate::obj::collections::{get_listbase_ptr, get_setbase_ptr};
 use crate::obj::{is_valid, Obj};
 use crate::query::q::query_import_c1;
 use crate::set::lnk_set::LnkSet;
+use crate::shared_ptr::SharedPtr;
 use crate::table::Table;
 use crate::table_view::table_view_ctor_handover_c1;
 use crate::types::TableRef;
@@ -163,10 +162,10 @@ pub unsafe extern "C-unwind" fn import_copy_of_setbase(
 /// `this` must be a transaction, and `original` a collection. `ret` must be writable.
 #[export_name = "_ZN5realm11Transaction14import_copy_ofERKNS_14CollectionBaseE"]
 pub unsafe extern "C-unwind" fn import_copy_of_collection(
-    ret: *mut [*mut u8; 2],
+    ret: *mut SharedPtr,
     this: *mut u8,
     original: *const u8,
-) -> *mut [*mut u8; 2] {
+) -> *mut SharedPtr {
     // SAFETY: same contract. The path is a vector.
     unsafe {
         let original = CollectionBase::from_ptr(original);
@@ -174,9 +173,9 @@ pub unsafe extern "C-unwind" fn import_copy_of_collection(
         match import_obj(transaction(this), original.obj_ptr()) {
             Some(obj) => {
                 let path = original.short_path();
-                get_collection_ptr_path(ret, &obj, (&raw const path).cast());
+                ret.write(obj.collection_at(&path));
             }
-            None => ret.write([null_mut(); 2]),
+            None => ret.write(SharedPtr::null()),
         }
     }
     ret
@@ -255,7 +254,7 @@ pub unsafe extern "C-unwind" fn import_copy_of_obj_list_ptr(
         match import_obj(transaction(this), &owner) {
             Some(obj) => {
                 let col_key = vtable_fn::<GetOwningColKey>(original, GET_OWNING_COL_KEY)(original);
-                get_linkcollection_ptr(ret, &obj, col_key);
+                ret.write(obj.link_collection(col_key));
             }
             // Some collection that is empty.
             None => ret.write(LnkLst::new_unique_empty().cast::<u8>().add(lnk_lst::OBJ_LIST)),
