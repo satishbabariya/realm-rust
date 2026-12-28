@@ -193,13 +193,15 @@ impl SlabAlloc {
     /// `extend_fast_mapping_with_slab(address)`: adds an entry for the slab that was added last.
     pub(super) fn extend_translations_with_slab(&self, addr: *mut u8) {
         let size = self.translation_table_size.get() + 1;
+        // The slab is there already, so the size counts it even if the rest of this throws. The old table
+        // can then be shorter than the size says, the next time.
+        self.translation_table_size.set(size);
         let new = Translations::new(size); // Throws
         self.with_translations(|old| {
-            new.iter().zip(&old[..size - 1]).for_each(|(new, old)| new.assign(old));
+            new[..size - 1].iter().zip(old).for_each(|(new, old)| new.assign(old));
         });
         new[size - 1].mapping_addr.set(addr);
         new[size - 1].lowest_possible_xover_offset.store(SECTION_SIZE, Ordering::Relaxed);
-        self.translation_table_size.set(size);
         let count = size - self.slabs.take().len();
         let replaced_at_version = self.youngest_live_version.get();
         // The new table is in use only when there is a place for the old one.

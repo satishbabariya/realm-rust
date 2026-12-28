@@ -878,15 +878,24 @@ impl<T: Movable> OwnedVec<T> {
     /// `erase(remove_if(begin(), end(), !keep), end())`: destroys those that are removed from the
     /// first to the last.
     pub(crate) fn retain(&mut self, keep: impl Fn(&T) -> bool) {
+        let (first, len) = (self.0.begin, self.0.len());
+        // If anything unwinds, the vector is empty, and the elements are leaked.
+        self.0.truncate(0);
         let mut kept = 0;
-        for ndx in 0..self.0.len() {
-            let values = self.0.as_mut_slice();
-            if keep(&values[ndx]) {
-                values[kept..=ndx].rotate_right(1);
-                kept += 1;
+        for ndx in 0..len {
+            // SAFETY: each element is constructed, and is either moved to a place before it, which has no
+            // element anymore, or destroyed.
+            unsafe {
+                let value = first.add(ndx);
+                if keep(&*value) {
+                    first.add(kept).copy_from(value, 1);
+                    kept += 1;
+                } else {
+                    value.drop_in_place();
+                }
             }
         }
-        self.shrink(kept);
+        self.0.end = first.wrapping_add(kept);
     }
 }
 

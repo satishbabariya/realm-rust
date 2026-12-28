@@ -7004,7 +7004,8 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **`SlabAlloc` is typed. Its vectors are taken out of the allocator while they are used,** so that no reference into one of them
   is alive when a callback changes the allocator. The rings of free blocks are walked with a `Block` handle.
 - **A new translation table is only swapped in when there is a place for the old one.** The place is reserved first, which keeps
-  the order of allocations of C++.
+  the order of allocations of C++. The size of the table counts a new slab before the new table is allocated, as in C++, so that
+  it is right when the allocation fails.
 - **The `catch (...)` for "unknown error" when a file is opened is not there.** Nothing in that call throws anything but a
   `std::exception`.
 - **`do_free` can unwind,** because the race detector throws. A ref out of range or an inconsistent slab is a panic.
