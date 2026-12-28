@@ -123,19 +123,38 @@ struct Slot<F, H> {
 /// `try { body(); } catch (const realm::Exception& e) { if (handler(&e)) throw; }`
 /// Returns `true` if an exception was caught and swallowed.
 pub(crate) fn catch_exception<F: FnOnce(), H: FnOnce(*const u8) -> bool>(body: F, handler: H) -> bool {
+    /// Runs the body closure.
+    ///
+    /// # Safety
+    /// `d` points to this call's `Slot`.
     unsafe extern "C-unwind" fn tramp<F: FnOnce(), H: FnOnce(*const u8) -> bool>(d: *mut u8) {
-        ((*(d as *mut Slot<F, H>)).f.take().unwrap())()
+        // SAFETY: the frame passes back the `Slot` it was given.
+        let slot = unsafe { &mut *(d as *mut Slot<F, H>) };
+        (slot.f.take().unwrap())()
     }
+    /// Runs the handler closure.
+    ///
+    /// # Safety
+    /// `d` points to this call's `Slot`.
     unsafe extern "C-unwind" fn hand<F: FnOnce(), H: FnOnce(*const u8) -> bool>(e: *const u8, d: *mut u8) -> bool {
-        ((*(d as *mut Slot<F, H>)).h.take().unwrap())(e)
+        // SAFETY: the frame passes back the `Slot` it was given.
+        let slot = unsafe { &mut *(d as *mut Slot<F, H>) };
+        (slot.h.take().unwrap())(e)
     }
     let mut slot = Slot { f: Some(body), h: Some(handler) };
+    // SAFETY: the frame calls `tramp`, then `hand` at most once, with `slot`.
     unsafe { realm_rs_query_catch_exception(tramp::<F, H>, (&raw mut slot).cast(), hand::<F, H>) }
 }
 
 /// `e.what()` (the virtual at slot 2 of `std::exception`).
+///
+/// # Safety
+/// `e` points to a live `std::exception`.
 pub(crate) unsafe fn exception_what(e: *const u8) -> *const u8 {
-    let vptr = *(e as *const *const u8);
-    let f: unsafe extern "C" fn(*const u8) -> *const u8 = core::mem::transmute(*(vptr.add(0x10) as *const *const u8));
-    f(e)
+    // SAFETY: slot 2 of a `std::exception` vtable is `what() const`.
+    unsafe {
+        let vptr = *(e as *const *const u8);
+        let f: unsafe extern "C" fn(*const u8) -> *const u8 = core::mem::transmute(*(vptr.add(0x10) as *const *const u8));
+        f(e)
+    }
 }
