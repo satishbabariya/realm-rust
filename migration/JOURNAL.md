@@ -7378,3 +7378,5 @@ both without unsafe code). `object_store/object_store.rs` reads and changes a fi
 - The schema exceptions of C++ (`SchemaMismatchException` and so on) are `LogicError`s with the same code and message. The C
   API shows nothing else of them.
 - Sort and distinct of `Results` by the names of properties are gone: the C API puts them into a query text instead.
+- The unwind probe's section on `c_api/util.cpp` does not log the allocations of handles any more, because those of a schema
+  are different now. It still tests what the functions give and the errors.
