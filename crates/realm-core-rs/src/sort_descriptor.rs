@@ -81,8 +81,7 @@ impl ColumnKey {
 
     /// `get_description(table)`
     fn description(&self, table: &Table, out: &mut Vec<u8>) {
-        // SAFETY: the name is in the spec of the live table, which outlives this call.
-        out.extend_from_slice(unsafe { table.column_name(self.col).as_bytes() }.unwrap_or_default());
+        out.extend_from_slice(table.column_name(self.col));
         if let Some(key) = &self.key {
             // util::format("[%1]", util::serializer::print_value(m_index)): `'key'` in brackets.
             out.extend_from_slice(b"['");

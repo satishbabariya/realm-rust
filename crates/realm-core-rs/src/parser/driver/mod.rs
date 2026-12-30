@@ -101,8 +101,7 @@ fn type_name(data_type: i32) -> Printable<'static> {
 
 /// The name of the class of a table, for a message.
 fn class_name(table: &Table) -> Printable<'_> {
-    // SAFETY: the name is in the table's group, which does not change while the table is borrowed.
-    Printable::bytes(unsafe { get_class_name(table).as_bytes() }.unwrap_or_default())
+    Printable::bytes(get_class_name(table))
 }
 
 /// `REALM_ASSERT` in `driver.cpp`.
@@ -119,7 +118,7 @@ fn key_of(item: &PathItem) -> &[u8] {
 
 /// `table.get_column_key(name)`
 fn column_key(table: &Table, name: &[u8]) -> Option<i64> {
-    let column = table.column_key(StringData::of(name));
+    let column = table.column_key(name);
     (column != crate::table::COLKEY_NULL).then_some(column)
 }
 

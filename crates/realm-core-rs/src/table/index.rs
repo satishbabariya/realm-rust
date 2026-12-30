@@ -118,7 +118,7 @@ fn initial_value(col_key: i64, value: Mixed) -> Mixed {
 }
 
 /// `void Table::update_indexes(ObjKey, const FieldValues&)`
-pub extern "C-unwind" fn update_indexes(t: &Table, key: i64, values: &StdVec<FieldValue>) {
+pub fn update_indexes(t: &Table, key: i64, values: &StdVec<FieldValue>) {
     if crate::obj::key_unresolved(key) {
         return;
     }
@@ -234,13 +234,13 @@ pub fn remove_search_index(t: &Table, col_key: i64) {
 // ---------------------------------------------------------------------------
 
 /// `bool Table::is_enumerated(ColKey) const noexcept`
-pub extern "C" fn is_enumerated(t: &Table, col_key: i64) -> bool {
+pub fn is_enumerated(t: &Table, col_key: i64) -> bool {
     let spec_ndx = t.colkey2spec_ndx(col_key);
     t.with_spec(|spec| crate::spec::is_string_enum_type(spec, spec_ndx))
 }
 
 /// `IndexType Table::search_index_type(ColKey) const noexcept`
-pub extern "C" fn search_index_type(t: &Table, col_key: i64) -> i32 {
+pub fn search_index_type(t: &Table, col_key: i64) -> i32 {
     if t.index(col_index(col_key)).is_none() {
         INDEX_NONE
     } else if t.column_attr(col_key) & ATTR_FULLTEXT_INDEXED != 0 {

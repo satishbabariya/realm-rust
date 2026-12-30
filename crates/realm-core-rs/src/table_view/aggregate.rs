@@ -141,22 +141,22 @@ impl TableView {
 }
 
 /// `std::optional<Mixed> TableView::min(ColKey, ObjKey*) const`
-pub extern "C-unwind" fn min(this: &TableView, col_key: i64, return_key: Option<&mut i64>) -> OptMixed {
+pub fn min(this: &TableView, col_key: i64, return_key: Option<&mut i64>) -> OptMixed {
     this.min_or_max(col_key, Extreme::Min, return_key) // Throws
 }
 
 /// `std::optional<Mixed> TableView::max(ColKey, ObjKey*) const`
-pub extern "C-unwind" fn max(this: &TableView, col_key: i64, return_key: Option<&mut i64>) -> OptMixed {
+pub fn max(this: &TableView, col_key: i64, return_key: Option<&mut i64>) -> OptMixed {
     this.min_or_max(col_key, Extreme::Max, return_key) // Throws
 }
 
 /// `std::optional<Mixed> TableView::sum(ColKey) const`
-pub extern "C-unwind" fn sum(this: &TableView, col_key: i64) -> OptMixed {
+pub fn sum(this: &TableView, col_key: i64) -> OptMixed {
     this.sum(col_key) // Throws
 }
 
 /// `std::optional<Mixed> TableView::avg(ColKey, size_t*) const`
-pub extern "C-unwind" fn avg(this: &TableView, col_key: i64, value_count: Option<&mut usize>) -> OptMixed {
+pub fn avg(this: &TableView, col_key: i64, value_count: Option<&mut usize>) -> OptMixed {
     this.average(col_key, value_count) // Throws
 }
 

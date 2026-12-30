@@ -98,7 +98,7 @@ pub(crate) fn throw_std_system_error(err: i32, what: &[u8]) -> ! {
 // --- mappings --------------------------------------------------------------------
 
 /// `size_t round_up_to_page_size(size_t) noexcept`.
-pub extern "C" fn round_up_to_page_size(size: usize) -> usize {
+pub fn round_up_to_page_size(size: usize) -> usize {
     let page_size = page_size();
     size.wrapping_add(page_size).wrapping_sub(1) & !page_size.wrapping_sub(1)
 }

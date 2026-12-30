@@ -93,7 +93,7 @@ impl UuidV {
 ///
 /// # Safety
 /// `out` must be writable for a `std::string`.
-pub unsafe extern "C" fn to_string(out: *mut u8, this: &UuidV) -> *mut u8 {
+pub unsafe fn to_string(out: *mut u8, this: &UuidV) -> *mut u8 {
     // SAFETY: same contract.
     unsafe { std_string_from_bytes(out, &this.format()) };
     out

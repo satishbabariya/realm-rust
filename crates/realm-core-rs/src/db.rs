@@ -443,7 +443,7 @@ impl Db {
 // ---------------------------------------------------------------------------
 
 /// `uint_fast64_t DB::get_number_of_versions()`
-pub extern "C" fn db_get_number_of_versions(this: &Db) -> u64 {
+pub fn db_get_number_of_versions(this: &Db) -> u64 {
     if this.fake_read_lock().is_some() {
         return 1;
     }

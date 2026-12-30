@@ -49,15 +49,6 @@ impl LinkVisitor for BacklinkTraverser<'_> {
 /// What [`Obj::traverse`] calls for each object above, with the column and the index of the link.
 type Visit<'a> = &'a mut dyn FnMut(&Obj, i64, Mixed);
 
-/// The bytes of a name. A null name is empty.
-///
-/// # Safety
-/// The name must be readable during `'a`.
-unsafe fn name_bytes<'a>(name: StringData) -> &'a [u8] {
-    // SAFETY: same contract.
-    unsafe { name.as_bytes() }.unwrap_or(&[])
-}
-
 impl Obj {
     /// The link to an embedded object: the object that has it, and its column there. `None` if there
     /// is no column with exactly one link.
@@ -134,8 +125,7 @@ impl Obj {
         if path.path_from_top.as_slice().is_empty() {
             path.path_from_top.push_column(col); // Throws
         } else {
-            // SAFETY: the name is in the table, which does not change.
-            let name = unsafe { name_bytes(owner.table().column_name(col)) }; // Throws
+            let name = owner.table().column_name(col); // Throws
             path.path_from_top.push_back_key(name); // Throws
         }
         path
@@ -149,8 +139,7 @@ impl Obj {
         if path.as_slice().is_empty() {
             path.push_column(col); // Throws
         } else {
-            // SAFETY: the name is in the table, which does not change.
-            path.push_key(unsafe { name_bytes(table.column_name(col)) }); // Throws
+            path.push_key(table.column_name(col)); // Throws
         }
     }
 }
@@ -180,7 +169,7 @@ pub unsafe fn get_id(ret: *mut u8, this: *const Obj) -> *mut u8 {
             let mut path = this.path(); // Throws
             let top_table = this.group_table(path.top_table); // Throws
             let top_table = Table::from_ref(&top_table); // Throws
-            out.string_data(table_get_class_name(top_table).as_bytes()).put(b'['); // Throws
+            out.string_data(Some(table_get_class_name(top_table))).put(b'['); // Throws
             if top_table.primary_key_col() != COL_NULL {
                 let primary_key = table_get_primary_key(top_table, path.top_objkey); // Throws
                 primary_key.print(out); // Throws
@@ -190,7 +179,7 @@ pub unsafe fn get_id(ret: *mut u8, this: *const Obj) -> *mut u8 {
             out.put(b']'); // Throws
             if let Some(first) = path.path_from_top.as_slice().first() {
                 let col = first.as_column().expect("a path starts with a column");
-                path.path_from_top.set_first_key(name_bytes(top_table.column_name(col))); // Throws
+                path.path_from_top.set_first_key(top_table.column_name(col)); // Throws
                 path.path_from_top.print(out); // Throws
             }
         });
@@ -202,7 +191,7 @@ pub unsafe fn get_id(ret: *mut u8, this: *const Obj) -> *mut u8 {
 ///
 /// # Safety
 /// As for [`get_id`].
-pub unsafe extern "C-unwind" fn to_string(ret: *mut u8, this: *const Obj) -> *mut u8 {
+pub unsafe fn to_string(ret: *mut u8, this: *const Obj) -> *mut u8 {
     // SAFETY: same contract. The stream is constructed.
     unsafe {
         written_into(ret.cast::<StdString>(), |out| obj_to_json(&*this, out, 0)); // Throws

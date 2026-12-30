@@ -83,30 +83,24 @@ impl Table {
 // ---------------------------------------------------------------------------
 
 /// `StringData Table::get_name() const noexcept`
-pub fn get_name(t: &Table) -> StringData {
+pub fn get_name(t: &Table) -> &[u8] {
     // SAFETY: a parent of the top array is a group, also after the table is detached.
     let group = unsafe { Group::from_ptr(t.top.parent()) };
-    group.map_or(EMPTY_NAME, |group| group.table_name(t.key()))
+    group.map_or(b"", |group| group.table_name(t.key()))
 }
 
 /// `StringData Table::get_class_name() const noexcept`
-pub fn get_class_name(t: &Table) -> StringData {
-    // SAFETY: the name can be read.
-    unsafe { class_name_of(get_name(t)) }
+pub fn get_class_name(t: &Table) -> &[u8] {
+    class_name_of(get_name(t))
 }
 
 /// `Group::table_name_to_class_name(name)`: the name without `class_` at its start.
-///
-/// # Safety
-/// The name must be readable.
-pub(crate) unsafe fn class_name_of(name: StringData) -> StringData {
-    // SAFETY: same contract.
-    let class_name = unsafe { name.as_bytes() }.and_then(|name| name.strip_prefix(b"class_"));
-    class_name.map_or(name, |name| StringData { data: name.as_ptr(), size: name.len() })
+pub(crate) fn class_name_of(name: &[u8]) -> &[u8] {
+    name.strip_prefix(b"class_").unwrap_or(name)
 }
 
 /// `const char* Table::get_state() const noexcept`
-pub extern "C" fn get_state(t: &Table) -> *const c_char {
+pub fn get_state(t: &Table) -> *const c_char {
     let state = match t.cookie.load(Ordering::Relaxed) {
         COOKIE_CREATED => c"created",
         COOKIE_TRANSACTION_ENDED => c"transaction_ended",
@@ -120,12 +114,12 @@ pub extern "C" fn get_state(t: &Table) -> *const c_char {
 }
 
 /// `size_t Table::get_index_in_group() const noexcept`
-pub extern "C" fn get_index_in_group(t: &Table) -> usize {
+pub fn get_index_in_group(t: &Table) -> usize {
     if t.parent_group().is_some() { t.top.ndx_in_parent() } else { usize::MAX }
 }
 
 /// `ColKey Table::get_primary_key_column() const`
-pub extern "C" fn get_primary_key_column(t: &Table) -> i64 {
+pub fn get_primary_key_column(t: &Table) -> i64 {
     t.primary_key_col()
 }
 
@@ -153,7 +147,7 @@ pub fn get_next_valid_key(t: &Table) -> i64 {
 }
 
 /// `bool Table::has_any_embedded_objects()`
-pub extern "C-unwind" fn has_any_embedded_objects(t: &Table) -> bool {
+pub fn has_any_embedded_objects(t: &Table) -> bool {
     if let Some(known) = t.has_any_embedded_objects.get() {
         return known;
     }
@@ -185,7 +179,7 @@ fn check_can_create_without_primary_key(t: &Table) {
 }
 
 /// `Obj Table::create_object(ObjKey, const FieldValues&)`
-pub extern "C-unwind" fn create_object(t: &Table, key: i64, values: &StdVec<FieldValue>) -> Obj {
+pub fn create_object(t: &Table, key: i64, values: &StdVec<FieldValue>) -> Obj {
     check_can_create_without_primary_key(t); // Throws
     if key != NULL_KEY {
         return t.clusters.insert(key, values); // Throws
@@ -204,7 +198,7 @@ pub extern "C-unwind" fn create_object(t: &Table, key: i64, values: &StdVec<Fiel
 }
 
 /// `Obj Table::create_linked_object()`
-pub extern "C-unwind" fn create_linked_object(t: &Table) -> Obj {
+pub fn create_linked_object(t: &Table) -> Obj {
     let object_id = allocate_object_id_squeezed(t); // Throws
     let key = object_id.local_key(t.sync_file_id());
     if let Some(repl) = t.repl() {
@@ -215,7 +209,7 @@ pub extern "C-unwind" fn create_linked_object(t: &Table) -> Obj {
 
 /// `throw ObjectAlreadyExists(class_name, primary_key)`
 #[cold]
-pub(crate) fn throw_object_already_exists(class_name: StringData, primary_key: &Mixed) -> ! {
+pub(crate) fn throw_object_already_exists(class_name: &[u8], primary_key: &Mixed) -> ! {
     throw_format(
         Class::ObjectAlreadyExists,
         code::ObjectAlreadyExists,
@@ -242,7 +236,7 @@ fn check_primary_key(t: &Table, primary_key: &Mixed) {
 }
 
 /// `Obj Table::create_object_with_primary_key(const Mixed&, FieldValues&&, UpdateMode, bool*)`
-pub extern "C-unwind" fn create_object_with_primary_key(
+pub fn create_object_with_primary_key(
     t: &Table,
     primary_key: &Mixed,
     field_values: &mut StdVec<FieldValue>,
@@ -520,7 +514,7 @@ pub fn get_or_create_tombstone(t: &Table, key: i64, pk_col: i64, pk_val: Mixed) 
 // ---------------------------------------------------------------------------
 
 /// `void Table::remove_object(ObjKey)`
-pub extern "C-unwind" fn remove_object(t: &Table, key: i64) {
+pub fn remove_object(t: &Table, key: i64) {
     if t.removal_cascades() {
         let mut state = t.cascade(MODE_STRONG);
         state.to_be_deleted.push(ObjectKeys { table: t.key(), object: key }); // Throws
@@ -585,7 +579,7 @@ pub(crate) fn batch_erase_rows(t: &Table, keys: &BTree<KeyE>) {
 }
 
 /// `void Table::clear()`
-pub extern "C-unwind" fn clear(t: &Table) {
+pub fn clear(t: &Table) {
     let mut state = t.cascade(MODE_STRONG);
     t.clusters.clear(&mut state); // Throws
     free_collision_table(t); // Throws

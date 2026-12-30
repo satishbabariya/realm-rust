@@ -26,8 +26,7 @@ use crate::abi::layout as L;
 use crate::leaf::child::Accessor;
 use crate::leaf::short_texts::ShortTexts;
 use crate::obj::throw_invalid_argument_fmt;
-use crate::to_string::string_printable;
-use crate::types::StringData;
+use crate::printable::Printable;
 
 const ENUM_KEYS_NDX: usize = 4;
 
@@ -41,12 +40,6 @@ pub struct Spec {
     enumkeys: Array,
     keys: Array,
     num_public_columns: usize,
-}
-
-/// The bytes of a name.
-fn text<'a>(name: StringData) -> Option<&'a [u8]> {
-    // SAFETY: a caller gives a name that can be read during the call.
-    unsafe { name.as_bytes() }
 }
 
 impl Spec {
@@ -86,18 +79,18 @@ impl Spec {
     }
 
     /// `get_column_name(column_ndx)`
-    pub(crate) fn column_name(&self, column_ndx: usize) -> StringData {
-        self.names.get(column_ndx).map_or(StringData::NULL, StringData::of)
+    pub(crate) fn column_name(&self, column_ndx: usize) -> &[u8] {
+        self.names.get(column_ndx).unwrap_or_default()
     }
 
     /// `rename_column(column_ndx, name)`
-    pub(crate) fn rename_column(&mut self, column_ndx: usize, name: StringData) {
-        self.names.set(column_ndx, text(name)); // Throws
+    pub(crate) fn rename_column(&mut self, column_ndx: usize, name: &[u8]) {
+        self.names.set(column_ndx, Some(name)); // Throws
     }
 
     /// `get_column_index(name)`
-    pub(crate) fn column_ndx(&self, name: StringData) -> Option<usize> {
-        self.names.find(text(name), 0..self.names.len())
+    pub(crate) fn column_ndx(&self, name: &[u8]) -> Option<usize> {
+        self.names.find(Some(name), 0..self.names.len())
     }
 
     /// `Spec(alloc)`: detached arrays.
@@ -146,12 +139,12 @@ impl Spec {
 
 /// `throw InvalidArgument(ErrorCodes::InvalidName, util::format(fmt, name))`.
 #[cold]
-fn throw_invalid_name(fmt: &CStr, name: StringData) -> ! {
-    throw_invalid_argument_fmt(L::ErrorCodes_InvalidName, fmt, &[string_printable(name)])
+fn throw_invalid_name(fmt: &CStr, name: &[u8]) -> ! {
+    throw_invalid_argument_fmt(L::ErrorCodes_InvalidName, fmt, &[Printable::bytes(name)])
 }
 
 /// `void Spec::detach() noexcept`
-pub extern "C" fn spec_detach(this: &mut Spec) {
+pub fn spec_detach(this: &mut Spec) {
     this.top.detach();
 }
 
@@ -159,7 +152,7 @@ pub extern "C" fn spec_detach(this: &mut Spec) {
 ///
 /// # Safety
 /// `ref` must be the ref of a spec, in the allocator of `this`.
-pub unsafe extern "C" fn spec_init_ref(this: &mut Spec, r#ref: usize) {
+pub unsafe fn spec_init_ref(this: &mut Spec, r#ref: usize) {
     // SAFETY: same contract.
     unsafe {
         let addr = translate(this.top.allocator(), r#ref);
@@ -171,7 +164,7 @@ pub unsafe extern "C" fn spec_init_ref(this: &mut Spec, r#ref: usize) {
 ///
 /// # Safety
 /// `mem` must be the node of a spec, in the allocator of `this`.
-pub unsafe extern "C" fn spec_init_mem(this: &mut Spec, mem: MemRef) {
+pub unsafe fn spec_init_mem(this: &mut Spec, mem: MemRef) {
     // SAFETY: same contract. The parent of the other arrays is `top`, whose slots have their refs.
     unsafe {
         this.top.as_mut_ptr().init_from_mem(mem);
@@ -231,15 +224,15 @@ pub fn migrate_column_keys(this: &mut Spec) -> bool {
 }
 
 /// `void Spec::insert_column(size_t, ColKey, ColumnType, StringData, int attr)`
-pub extern "C-unwind" fn insert_column(
+pub fn insert_column(
     this: &mut Spec,
     column_ndx: usize,
     col_key: i64,
     r#type: i32,
-    name: StringData,
+    name: &[u8],
     attr: i32,
 ) {
-    if name.size > L::Table_max_column_name_length {
+    if name.len() > L::Table_max_column_name_length {
         throw_invalid_name(c"Name too long: %1", name);
     }
     if this.column_ndx(name).is_some() {
@@ -248,7 +241,7 @@ pub extern "C-unwind" fn insert_column(
 
     let backlink = i64::from(r#type) == L::col_type_BackLink;
     if !backlink {
-        this.names.insert(column_ndx, text(name)); // Throws
+        this.names.insert(column_ndx, Some(name)); // Throws
         this.num_public_columns += 1;
     }
 
@@ -262,12 +255,12 @@ pub extern "C-unwind" fn insert_column(
 }
 
 /// `bool Spec::is_string_enum_type(size_t) const noexcept`
-pub extern "C" fn is_string_enum_type(this: &Spec, column_ndx: usize) -> bool {
+pub fn is_string_enum_type(this: &Spec, column_ndx: usize) -> bool {
     this.enumkeys.is_attached() && this.enumkeys.get(column_ndx) != 0
 }
 
 /// `void Spec::erase_column(size_t)`
-pub extern "C-unwind" fn erase_column(this: &mut Spec, column_ndx: usize) {
+pub fn erase_column(this: &mut Spec, column_ndx: usize) {
     if !this.is_backlink(column_ndx) {
         if is_string_enum_type(this, column_ndx) {
             // SAFETY: the ref is valid, and is removed.
@@ -293,13 +286,13 @@ pub extern "C-unwind" fn erase_column(this: &mut Spec, column_ndx: usize) {
 }
 
 /// `ref_type Spec::get_enumkeys_ref(size_t, ArrayParent*& keys_parent) noexcept`
-pub extern "C" fn get_enumkeys_ref(this: &mut Spec, column_ndx: usize, keys_parent: &mut *mut u8) -> usize {
+pub fn get_enumkeys_ref(this: &mut Spec, column_ndx: usize, keys_parent: &mut *mut u8) -> usize {
     // SAFETY: the array is valid.
     *keys_parent = unsafe { this.enumkeys.as_mut_ptr().as_array_parent() };
     this.enumkeys.get_ref(column_ndx)
 }
 
 /// `ColKey Spec::get_key(size_t) const`
-pub extern "C" fn get_key(this: &Spec, column_ndx: usize) -> i64 {
+pub fn get_key(this: &Spec, column_ndx: usize) -> i64 {
     this.keys.get(column_ndx)
 }

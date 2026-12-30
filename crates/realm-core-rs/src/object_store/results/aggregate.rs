@@ -104,9 +104,7 @@ fn throw_unsupported(column: i64, table: &Table, aggregate: Aggregate) -> ! {
         b"dictionary"
     };
     let nullable: &[u8] = if column & NULLABLE != 0 { b"?" } else { b"" };
-    // SAFETY: the names are in the group until that changes.
-    let [class_name, column_name] =
-        [get_class_name(table), table.column_name(column)].map(|name| unsafe { name.as_bytes() }.unwrap_or_default());
+    let (class_name, column_name) = (get_class_name(table), table.column_name(column));
     throw_illegal_operation_fmt(
         c"Operation '%1' not supported for %2%3 %4 '%5.%6'",
         &[

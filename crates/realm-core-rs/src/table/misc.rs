@@ -25,13 +25,13 @@ use crate::types::Printable;
 // ---------------------------------------------------------------------------
 
 /// `void Table::detach(LifeCycleCookie) noexcept`
-pub extern "C" fn detach(t: &Table, cookie: u32) {
+pub fn detach(t: &Table, cookie: u32) {
     t.cookie.store(cookie, Ordering::Relaxed);
     t.alloc.bump_instance_version();
 }
 
 /// `void Table::fully_detach() noexcept`
-pub extern "C" fn fully_detach(t: &Table) {
+pub fn fully_detach(t: &Table) {
     t.with_spec(|spec| crate::spec::spec_detach(spec));
     t.top.detach();
     t.index_refs.detach();
@@ -123,7 +123,7 @@ impl Table {
 }
 
 /// `void Table::update_from_parent() noexcept`
-pub extern "C" fn update_from_parent(t: &Table) {
+pub fn update_from_parent(t: &Table) {
     if t.top.is_attached() {
         // SAFETY: the group has the ref of the table.
         unsafe { t.top.as_ptr().init_from_parent() }
@@ -155,7 +155,7 @@ pub fn flush_for_commit(t: &Table) {
 }
 
 /// `void Table::refresh_content_version()`
-pub extern "C" fn refresh_content_version(t: &Table) {
+pub fn refresh_content_version(t: &Table) {
     // The top array of a table in an old file can be too short to have a version. The counter
     // then has to change each time.
     let version = t.top_tagged(TOP_VERSION);
@@ -184,7 +184,7 @@ pub fn refresh_accessor_tree(t: &Table) {
 }
 
 /// `bool Table::is_cross_table_link_target() const noexcept`
-pub extern "C" fn is_cross_table_link_target(t: &Table) -> bool {
+pub fn is_cross_table_link_target(t: &Table) -> bool {
     t.backlink_columns()
         .any(|col_key| col_type(col_key) == COL_TYPE_BACKLINK && !columns::links_to_self(t, col_key))
 }
@@ -221,9 +221,8 @@ pub fn do_set_table_type(t: &Table, table_type: u32) {
 }
 
 /// `Printable(StringData)`
-pub(super) fn text<'a>(s: StringData) -> Printable<'a> {
-    // SAFETY: the callers give names that are in the file, or that their own caller keeps.
-    unsafe { Printable::text(s) }
+pub(super) fn text(s: &[u8]) -> Printable<'_> {
+    Printable::bytes(s)
 }
 
 /// `throw IllegalOperation(util::format(fmt, names...))`
@@ -287,7 +286,7 @@ fn count_incoming_links(t: &Table, cluster: &Cluster, counts: &mut [LinkCount]) 
 }
 
 /// `void Table::set_embedded(bool, bool)`
-pub extern "C-unwind" fn set_embedded(t: &Table, embedded: u32, handle_backlinks: u32) {
+pub fn set_embedded(t: &Table, embedded: u32, handle_backlinks: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let handle_backlinks = handle_backlinks as u8 != 0;
     if embedded as u8 == 0 {

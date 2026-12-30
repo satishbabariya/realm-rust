@@ -13,7 +13,7 @@ use crate::leaf::{Accessor, Leaf};
 use crate::lst::mixed::LstMixed;
 use crate::table::columns::remove_recursive;
 use crate::table::objects::{create_linked_object, create_object};
-use crate::to_string::string_printable;
+use crate::types::Printable;
 
 /// The largest string and binary that can be stored.
 const MAX_STRING_LEN: usize = 0xFF_FFEF;
@@ -269,7 +269,7 @@ impl Obj {
         if target_key != NULL_KEY {
             // C++ makes an exception here if the target does not exist, but does not throw it.
             if target.is_embedded() {
-                let name = string_printable(self.table().column_name(col));
+                let name = Printable::bytes(self.table().column_name(col));
                 throw_illegal_operation_fmt(c"Setting not allowed on embedded object: %1", &[name]);
             }
         }

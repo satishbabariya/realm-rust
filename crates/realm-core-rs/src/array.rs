@@ -116,7 +116,7 @@ pub(crate) unsafe fn get_direct_w(data: *const u8, width: usize, ndx: usize) -> 
 // --- Array members ----------------------------------------------------------
 
 /// `static size_t Array::bit_width(int64_t)`
-pub extern "C" fn bit_width(v: i64) -> usize {
+pub fn bit_width(v: i64) -> usize {
     format::bit_width(v)
 }
 
@@ -124,7 +124,7 @@ pub extern "C" fn bit_width(v: i64) -> usize {
 ///
 /// # Safety
 /// Needs an attached array.
-pub unsafe extern "C" fn update_width_cache_from_header(this: *mut u8) {
+pub unsafe fn update_width_cache_from_header(this: *mut u8) {
     // SAFETY: the width comes from the array's own header.
     unsafe { arr(this).set_width_cache(arr(this).header_ref().width()) }
 }
@@ -133,7 +133,7 @@ pub unsafe extern "C" fn update_width_cache_from_header(this: *mut u8) {
 ///
 /// # Safety
 /// Needs a valid array. `mem` must be a node in the array's allocator.
-pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
+pub unsafe fn init_from_mem(this: *mut u8, mem: MemRef) {
     // SAFETY: same contract; the array is attached once `attach_node` returns.
     unsafe {
         arr(this).attach_node(mem);
@@ -161,7 +161,7 @@ pub unsafe fn set_type(this: *mut u8, r#type: i32) {
 /// # Safety
 /// Needs an attached array with refs and at least `offset` elements. Nothing may
 /// use the children from `offset` on, or any node below them, after this call.
-pub unsafe extern "C" fn destroy_children(this: *mut u8, offset: usize) {
+pub unsafe fn destroy_children(this: *mut u8, offset: usize) {
     // SAFETY: freeing the children does not modify this array's own node.
     let (elements, alloc) = unsafe { (arr(this).elements(), arr(this).alloc_ptr()) };
     for r#ref in (offset..elements.len()).filter_map(|i| as_ref(elements.get(i))) {
@@ -263,7 +263,7 @@ pub unsafe fn move_range(this: *mut u8, begin: usize, end: usize, dest_begin: us
 /// # Safety
 /// Needs two different attached arrays with valid or null parents. `this` must
 /// have at least `ndx` elements.
-pub unsafe extern "C-unwind" fn move_to(this: *mut u8, dst: *mut u8, ndx: usize) {
+pub unsafe fn move_to(this: *mut u8, dst: *mut u8, ndx: usize) {
     let (a, d) = (arr(this), arr(dst));
     // SAFETY: `alloc` makes `dst` writable, with room for the moved elements. The
     // arrays have different nodes, so the two borrows do not overlap.
@@ -288,7 +288,7 @@ pub unsafe extern "C-unwind" fn move_to(this: *mut u8, dst: *mut u8, ndx: usize)
 /// # Safety
 /// Needs an attached array with a valid or null parent and more than `ndx`
 /// elements.
-pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: i64) {
+pub unsafe fn set(this: *mut u8, ndx: usize, value: i64) {
     let a = arr(this);
     // SAFETY: the element is inside the payload, and the array is writable after
     // `copy_on_write`.
@@ -306,7 +306,7 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: i64) {
 ///
 /// # Safety
 /// As for [`set`].
-pub unsafe extern "C-unwind" fn set_as_ref(this: *mut u8, ndx: usize, r#ref: usize) {
+pub unsafe fn set_as_ref(this: *mut u8, ndx: usize, r#ref: usize) {
     // SAFETY: same contract.
     unsafe { set(this, ndx, r#ref as i64) }
 }
@@ -315,7 +315,7 @@ pub unsafe extern "C-unwind" fn set_as_ref(this: *mut u8, ndx: usize, r#ref: usi
 ///
 /// # Safety
 /// Needs an attached array with a valid or null parent.
-pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: i64) {
+pub unsafe fn insert(this: *mut u8, ndx: usize, value: i64) {
     let a = arr(this);
     // SAFETY: `alloc` makes the array writable, and the payload is borrowed only
     // here, after it.
@@ -370,7 +370,7 @@ unsafe fn shrink(a: ArrayPtr, new_size: usize) {
 /// # Safety
 /// Needs an attached array with a valid or null parent and at least `new_size`
 /// elements.
-pub unsafe extern "C-unwind" fn truncate(this: *mut u8, new_size: usize) {
+pub unsafe fn truncate(this: *mut u8, new_size: usize) {
     let a = arr(this);
     // SAFETY: the array is writable after `copy_on_write`.
     unsafe {
@@ -387,7 +387,7 @@ pub unsafe extern "C-unwind" fn truncate(this: *mut u8, new_size: usize) {
 /// # Safety
 /// As for [`truncate`]. Nothing may use the removed children, or any node below
 /// them, after this call.
-pub unsafe extern "C-unwind" fn truncate_and_destroy_children(this: *mut u8, new_size: usize) {
+pub unsafe fn truncate_and_destroy_children(this: *mut u8, new_size: usize) {
     let a = arr(this);
     // SAFETY: the array is writable after `copy_on_write`, and the caller gives up
     // the removed children.
@@ -425,7 +425,7 @@ pub unsafe fn do_ensure_minimum_width(this: *mut u8, value: i64) {
 ///
 /// # Safety
 /// Needs an attached array. `end` must be at most its size, or `NOT_FOUND`.
-pub unsafe extern "C" fn sum(this: *const u8, start: usize, end: usize) -> i64 {
+pub unsafe fn sum(this: *const u8, start: usize, end: usize) -> i64 {
     // SAFETY: nothing modifies the array during the call.
     let elements = unsafe { arr(this).elements() };
     elements.sum(start..if end == NOT_FOUND { elements.len() } else { end })
@@ -462,7 +462,7 @@ fn throw_byte_size_overflow() -> ! {
 ///
 /// # Safety
 /// `alloc` must be a valid allocator.
-pub unsafe extern "C-unwind" fn create(
+pub unsafe fn create(
     r#type: i32,
     context_flag: u32,
     width_type: i32,
@@ -500,7 +500,7 @@ pub unsafe extern "C-unwind" fn create(
 ///
 /// # Safety
 /// `header` must point to a readable node with more than `ndx` elements.
-pub unsafe extern "C" fn get_from_header(header: *const u8, ndx: usize) -> i64 {
+pub unsafe fn get_from_header(header: *const u8, ndx: usize) -> i64 {
     // SAFETY: the element is inside the payload.
     unsafe { get_direct_w(header.add(HEADER_SIZE), header_at(header).width(), ndx) }
 }
@@ -509,7 +509,7 @@ pub unsafe extern "C" fn get_from_header(header: *const u8, ndx: usize) -> i64 {
 ///
 /// # Safety
 /// Needs an attached array.
-pub unsafe extern "C" fn lower_bound_int(this: *const u8, value: i64) -> usize {
+pub unsafe fn lower_bound_int(this: *const u8, value: i64) -> usize {
     // SAFETY: nothing modifies the array during the call.
     unsafe { arr(this).elements() }.partition_point(|v| v < value)
 }
@@ -518,7 +518,7 @@ pub unsafe extern "C" fn lower_bound_int(this: *const u8, value: i64) -> usize {
 ///
 /// # Safety
 /// Needs an attached array.
-pub unsafe extern "C" fn upper_bound_int(this: *const u8, value: i64) -> usize {
+pub unsafe fn upper_bound_int(this: *const u8, value: i64) -> usize {
     // SAFETY: nothing modifies the array during the call.
     unsafe { arr(this).elements() }.partition_point(|v| value >= v)
 }
@@ -528,7 +528,7 @@ pub unsafe extern "C" fn upper_bound_int(this: *const u8, value: i64) -> usize {
 ///
 /// # Safety
 /// Needs an attached array. `end` must be at most its size, or `NOT_FOUND`.
-pub unsafe extern "C" fn find_first(this: *const u8, value: i64, start: usize, end: usize) -> usize {
+pub unsafe fn find_first(this: *const u8, value: i64, start: usize, end: usize) -> usize {
     // SAFETY: nothing modifies the array during the call.
     let elements = unsafe { arr(this).elements() };
     let end = if end == NOT_FOUND { elements.len() } else { end };
@@ -540,7 +540,7 @@ pub unsafe extern "C" fn find_first(this: *const u8, value: i64, start: usize, e
 /// # Safety
 /// Needs an attached array whose refs, if it has any, are valid in its own
 /// allocator, and a writable `mem`.
-pub unsafe extern "C" fn mem_usage(this: *const u8, mem: *mut usize) {
+pub unsafe fn mem_usage(this: *const u8, mem: *mut usize) {
     let a = arr(this);
     // SAFETY: nothing here modifies a node. Each local array stays in place while
     // its handle is used.

@@ -898,7 +898,7 @@ impl EncryptedFileMapping {
 // --- size conversions ----------------------------------------------------------
 
 /// `SizeType encrypted_size_to_data_size(SizeType) noexcept`.
-pub extern "C" fn encrypted_size_to_data_size(size: i64) -> i64 {
+pub fn encrypted_size_to_data_size(size: i64) -> i64 {
     if size == 0 {
         0
     } else {
@@ -908,7 +908,7 @@ pub extern "C" fn encrypted_size_to_data_size(size: i64) -> i64 {
 
 /// `SizeType data_size_to_encrypted_size(SizeType) noexcept`: rounded up to a
 /// whole page, then mapped to its file position.
-pub extern "C" fn data_size_to_encrypted_size(mut size: i64) -> i64 {
+pub fn data_size_to_encrypted_size(mut size: i64) -> i64 {
     let r = size % PAGE as i64;
     size = size.wrapping_add(if r != 0 { PAGE as i64 - r } else { 0 });
     data_pos_to_file_pos(size)

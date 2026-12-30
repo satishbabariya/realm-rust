@@ -41,7 +41,7 @@ use crate::table::{
     COL_TYPE_OBJECTID, COL_TYPE_STRING, COL_TYPE_TIMESTAMP, COL_TYPE_TYPEDLINK, COL_TYPE_UUID,
 };
 use crate::throw::{throw, throw_format, Class};
-use crate::types::{data_type, Mixed, ObjLink, Printable, StringData};
+use crate::types::{data_type, Mixed, ObjLink, Printable};
 
 /// The slot of the first column. The keys come before it.
 const FIRST_COLUMN: usize = 1;
@@ -198,9 +198,8 @@ fn unreachable_at(line: i64) -> ! {
 }
 
 /// The name of the table, for a message.
-fn text<'a>(name: StringData) -> Printable<'a> {
-    // SAFETY: a name of a class or a column is in the file.
-    unsafe { Printable::text(name) }
+fn text(name: &[u8]) -> Printable<'_> {
+    Printable::bytes(name)
 }
 
 /// `void ClusterNode::get(ObjKey, State&) const`: finds an object. Throws if there is none.
@@ -431,7 +430,7 @@ pub fn cluster_create(this: &Cluster) {
 ///
 /// # Safety
 /// The parent must hold the ref of a leaf of the tree.
-pub unsafe extern "C" fn cluster_update_from_parent(this: &Cluster) {
+pub unsafe fn cluster_update_from_parent(this: &Cluster) {
     // SAFETY: same contract. A slot 0 without a tag has the ref of the keys.
     unsafe {
         this.array.as_ptr().init_from_parent();
@@ -442,7 +441,7 @@ pub unsafe extern "C" fn cluster_update_from_parent(this: &Cluster) {
 }
 
 /// `void Cluster::update_ref_in_parent(RowKey, ref_type)`, which only an inner node has.
-pub extern "C" fn cluster_update_ref_in_parent(_this: &Cluster, _key: u64, _ref: usize) {
+pub fn cluster_update_ref_in_parent(_this: &Cluster, _key: u64, _ref: usize) {
     unreachable_at(239)
 }
 
@@ -450,7 +449,7 @@ pub extern "C" fn cluster_update_ref_in_parent(_this: &Cluster, _key: u64, _ref:
 ///
 /// # Safety
 /// `header` must be a cluster in this allocator.
-pub unsafe extern "C" fn cluster_node_size_from_header(alloc: *const u8, header: *const u8) -> usize {
+pub unsafe fn cluster_node_size_from_header(alloc: *const u8, header: *const u8) -> usize {
     // SAFETY: same contract. A slot 0 without a tag has the ref of the keys.
     unsafe {
         let first = get_from_header(header, 0);
@@ -467,7 +466,7 @@ pub unsafe extern "C" fn cluster_node_size_from_header(alloc: *const u8, header:
 // ---------------------------------------------------------------------------
 
 /// `void Cluster::insert_column(ColKey)`: adds a leaf with a default value for each object.
-pub extern "C-unwind" fn cluster_insert_column(this: &Cluster, col_key: i64) {
+pub fn cluster_insert_column(this: &Cluster, col_key: i64) {
     let array = &this.array;
     let slot = col_index(col_key) + FIRST_COLUMN;
     let kind = leaf_kind(col_key).unwrap_or_else(|| unreachable_at(649));
@@ -494,7 +493,7 @@ pub extern "C-unwind" fn cluster_insert_column(this: &Cluster, col_key: i64) {
 }
 
 /// `void Cluster::remove_column(ColKey)`
-pub extern "C-unwind" fn cluster_remove_column(this: &Cluster, col_key: i64) {
+pub fn cluster_remove_column(this: &Cluster, col_key: i64) {
     let array = &this.array;
     let slot = col_index(col_key) + FIRST_COLUMN;
     let r#ref = array.get_ref(slot);
@@ -622,13 +621,13 @@ impl Cluster {
 }
 
 /// `void Cluster::move(size_t ndx, ClusterNode* new_node, int64_t offset)`
-pub extern "C-unwind" fn cluster_move(this: &Cluster, ndx: usize, new_leaf: &Cluster, offset: i64) {
+pub fn cluster_move(this: &Cluster, ndx: usize, new_leaf: &Cluster, offset: i64) {
     this.move_to(ndx, new_leaf, offset) // Throws
 }
 
 /// `ref_type Cluster::insert(RowKey, const FieldValues&, State&)`: adds an object. If the cluster is
 /// full, this divides it and returns the ref of the new one.
-pub extern "C-unwind" fn cluster_insert(
+pub fn cluster_insert(
     this: &Cluster,
     key_value: u64,
     values: &StdVec<FieldValue>,
@@ -672,7 +671,7 @@ pub extern "C-unwind" fn cluster_insert(
 }
 
 /// `bool Cluster::try_get(RowKey, State&) const noexcept`
-pub extern "C" fn cluster_try_get(this: &Cluster, key_value: u64, state: &mut State) -> bool {
+pub fn cluster_try_get(this: &Cluster, key_value: u64, state: &mut State) -> bool {
     state.set_mem(this.array.mem());
     let ndx = this.lower_bound_key(key_value);
     let found = ndx < this.len() && this.key_value(ndx) == key_value;
@@ -683,7 +682,7 @@ pub extern "C" fn cluster_try_get(this: &Cluster, key_value: u64, state: &mut St
 }
 
 /// `ObjKey Cluster::get(size_t, State&) const`
-pub extern "C" fn cluster_get(this: &Cluster, ndx: usize, state: &mut State) -> i64 {
+pub fn cluster_get(this: &Cluster, ndx: usize, state: &mut State) -> i64 {
     state.index = ndx;
     state.set_mem(this.array.mem());
     this.key(ndx)
@@ -691,6 +690,6 @@ pub extern "C" fn cluster_get(this: &Cluster, ndx: usize, state: &mut State) -> 
 
 /// `size_t Cluster::get_ndx(RowKey, size_t ndx) const noexcept`: the index in the tree of an object.
 /// `ndx` is that of the first object here.
-pub extern "C" fn cluster_get_ndx(this: &Cluster, key_value: u64, ndx: usize) -> usize {
+pub fn cluster_get_ndx(this: &Cluster, key_value: u64, ndx: usize) -> usize {
     this.find(key_value).map_or(usize::MAX, |found| found.wrapping_add(ndx))
 }

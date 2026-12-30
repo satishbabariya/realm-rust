@@ -152,7 +152,7 @@ pub unsafe fn robust_mutex_try_low_level_lock(this: *mut u8) -> c_int {
 ///
 /// # Safety
 /// `this` must be readable and writable for a mutex.
-pub unsafe extern "C" fn robust_mutex_is_valid(this: *mut u8) -> bool {
+pub unsafe fn robust_mutex_is_valid(this: *mut u8) -> bool {
     // SAFETY: same contract. The lock is ours when it is released.
     unsafe {
         let r = libc::pthread_mutex_trylock(this.cast());
@@ -167,7 +167,7 @@ pub unsafe extern "C" fn robust_mutex_is_valid(this: *mut u8) -> bool {
 ///
 /// # Safety
 /// `this` must be an initialized mutex.
-pub unsafe extern "C" fn robust_mutex_mark_as_consistent(this: *mut u8) {
+pub unsafe fn robust_mutex_mark_as_consistent(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { libc::pthread_mutex_consistent(this.cast()) };
 }
@@ -216,7 +216,7 @@ pub fn condvar_attr_init_failed(err: c_int) -> ! {
     init_error(err, b"pthread_condattr_init() failed")
 }
 
-pub extern "C" fn condvar_destroy_failed(err: c_int) -> ! {
+pub fn condvar_destroy_failed(err: c_int) -> ! {
     match err {
         libc::EBUSY => terminate(c"Destruction of condition variable in use", 316),
         _ => terminate(c"pthread_cond_destroy() failed", 317),

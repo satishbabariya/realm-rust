@@ -266,7 +266,7 @@ fn node_at(addr: *mut u8) -> MemRef {
 }
 
 /// `static Allocator& Allocator::get_default() noexcept`
-pub extern "C" fn get_default() -> *const u8 {
+pub fn get_default() -> *const u8 {
     (&raw const DEFAULT_ALLOC).cast()
 }
 
@@ -417,7 +417,7 @@ fn bad_translation_entry(cookie: u64, r#ref: usize, idx: usize) -> ! {
 ///
 /// # Safety
 /// `this` must be a valid allocator, and `ref` a valid ref in it.
-pub unsafe extern "C-unwind" fn translate(this: *const u8, r#ref: usize) -> *mut u8 {
+pub unsafe fn translate(this: *const u8, r#ref: usize) -> *mut u8 {
     let alloc = this.cast::<Allocator>();
     let (idx, offset) = split_ref(r#ref);
     // SAFETY: same contract. A valid ref is in a mapped section, at a node that starts

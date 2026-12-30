@@ -47,9 +47,9 @@ use crate::table::objects::{
 use crate::table::{
     col_attrs, col_type, Table, ATTR_COLLECTION, ATTR_DICTIONARY, ATTR_LIST, COLKEY_NULL,
 };
-use crate::to_string::{string_printable, with_built_string, with_format};
+use crate::to_string::{with_built_string, with_format};
 use crate::transact_log::{Arg, StableIndex, TransactLog};
-use crate::types::{data_type, Mixed, Printable, StringData};
+use crate::types::{data_type, Mixed, Printable};
 
 const NULL_OBJ_KEY: i64 = L::ObjKey_null_value;
 const TRACE: i32 = level::TRACE;
@@ -105,11 +105,11 @@ fn print_data_type(data_type: i32) -> Printable<'static> {
 }
 
 fn print_class(table: &Table) -> Printable<'_> {
-    string_printable(get_class_name(table))
+    Printable::bytes(get_class_name(table))
 }
 
 fn print_column(table: &Table, col_key: i64) -> Printable<'_> {
-    string_printable(table.column_name(col_key))
+    Printable::bytes(table.column_name(col_key))
 }
 
 /// Calls `f` with `value.to_string(max_width_of_value)`.
@@ -138,8 +138,7 @@ fn named_path(collection: &dyn CollectionBase) -> Path {
 /// `path[0] = PathElement(table->get_column_name(path[0].get_col_key()))`
 fn name_first_element(path: &mut Path, table: &Table) {
     let name = table.column_name(first_column(path));
-    // SAFETY: the name is in the table, which does not change.
-    path.set_first_key(unsafe { name.as_bytes() }.unwrap_or_default()); // Throws
+    path.set_first_key(name); // Throws
 }
 
 /// `path[0].get_col_key()`
@@ -375,9 +374,9 @@ fn with_target_table(table: &Table, col_key: i64, f: impl FnOnce(&Table)) {
 
 impl Replication {
     /// `void Replication::add_class(TableKey, StringData, Table::Type)`
-    pub(crate) fn add_class(&self, key: u32, name: StringData, table_type: u8) {
+    pub(crate) fn add_class(&self, key: u32, name: &[u8], table_type: u8) {
         if let Some(logger) = self.would_log(DEBUG) {
-            let name = string_printable(name);
+            let name = Printable::bytes(name);
             // Throws
             if table_type == L::Table_Type_Embedded {
                 log(logger, DEBUG, c"Add %1 class '%2'", &[print_table_type(table_type), name]);
@@ -394,18 +393,17 @@ impl Replication {
     pub(crate) fn add_class_with_primary_key(
         &self,
         key: u32,
-        name: StringData,
+        name: &[u8],
         pk_type: i32,
-        pk_name: StringData,
+        pk_name: &[u8],
         table_type: u8,
     ) {
         if let Some(logger) = self.would_log(DEBUG) {
-            // SAFETY: the name of a class is readable.
-            let class_name = unsafe { class_name_of(name) };
+            let class_name = class_name_of(name);
             log(logger, DEBUG, c"Add %1 class '%2' with primary key property '%3' of %4", &[
                 print_table_type(table_type),
-                string_printable(class_name),
-                string_printable(pk_name),
+                Printable::bytes(class_name),
+                Printable::bytes(pk_name),
                 print_data_type(pk_type),
             ]); // Throws
         }
@@ -414,11 +412,10 @@ impl Replication {
     }
 
     /// `void Replication::erase_class(TableKey, StringData, size_t)`
-    pub(crate) fn erase_class(&self, key: u32, name: StringData) {
+    pub(crate) fn erase_class(&self, key: u32, name: &[u8]) {
         if let Some(logger) = self.would_log(DEBUG) {
-            // SAFETY: the name of a class is readable.
-            let class_name = unsafe { class_name_of(name) };
-            log(logger, DEBUG, c"Remove class '%1'", &[string_printable(class_name)]); // Throws
+            let class_name = class_name_of(name);
+            log(logger, DEBUG, c"Remove class '%1'", &[Printable::bytes(class_name)]); // Throws
         }
         self.unselect_all();
         self.append(L::Instruction_EraseGroupLevelTable, &[Arg::I(key.into())]); // Throws
@@ -431,7 +428,7 @@ impl Replication {
         table: &Table,
         col_key: i64,
         data_type: i32,
-        name: StringData,
+        name: &[u8],
         target: Option<&Table>,
     ) {
         if let Some(logger) = self.would_log(DEBUG) {
@@ -441,7 +438,7 @@ impl Replication {
                 attrs if attrs & ATTR_DICTIONARY != 0 => c"dictionary ",
                 _ => c"set ",
             });
-            let (class_name, name) = (print_class(table), string_printable(name));
+            let (class_name, name) = (print_class(table), Printable::bytes(name));
             // Throws
             if let Some(target) = target {
                 log(logger, DEBUG, c"On class '%1': Add property '%2' %3linking '%4'", &[

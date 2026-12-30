@@ -69,7 +69,7 @@ static GROUP_AS_PARENT: ParentMethods = ParentMethods::new(table_ref, update_tab
 ///
 /// # Safety
 /// `parent` must be at the start of an attached [`Group`].
-unsafe extern "C-unwind" fn table_ref(parent: *const u8, ndx: usize) -> usize {
+unsafe fn table_ref(parent: *const u8, ndx: usize) -> usize {
     // SAFETY: same contract.
     unsafe { &*parent.cast::<Group>() }.tables.get_ref(ndx)
 }
@@ -78,7 +78,7 @@ unsafe extern "C-unwind" fn table_ref(parent: *const u8, ndx: usize) -> usize {
 ///
 /// # Safety
 /// As for [`table_ref`].
-unsafe extern "C-unwind" fn update_table_ref(parent: *mut u8, ndx: usize, r#ref: usize) {
+unsafe fn update_table_ref(parent: *mut u8, ndx: usize, r#ref: usize) {
     // SAFETY: same contract.
     unsafe { &*parent.cast::<Group>() }.tables.set(ndx, r#ref as i64) // Throws
 }

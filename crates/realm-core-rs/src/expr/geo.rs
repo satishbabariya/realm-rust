@@ -101,7 +101,7 @@ impl Expression for GeoWithinCompare {
         self.link_map.set_base_table(table);
         let target = self.link_map.target_table();
         let target = table_of(&target);
-        let column = |name: &[u8]| target.column_key(crate::types::StringData { data: name.as_ptr(), size: name.len() });
+        let column = |name: &[u8]| target.column_key(name);
         self.coords_col = column(b"coordinates");
         self.type_col = column(b"type");
         let (coords, ty) = (self.coords_col, self.type_col);
@@ -119,7 +119,7 @@ impl Expression for GeoWithinCompare {
         if !target.is_embedded() {
             let name = crate::table::objects::get_class_name(target);
             let fmt = c"A GEOWITHIN query can only operate on a link to an embedded class but '%1' is at the top level";
-            throw_runtime_error(&format(fmt, &[crate::to_string::string_printable(name)]));
+            throw_runtime_error(&format(fmt, &[crate::types::Printable::bytes(name)]));
         }
     }
 

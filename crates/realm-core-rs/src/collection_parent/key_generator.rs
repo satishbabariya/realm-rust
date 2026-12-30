@@ -59,7 +59,7 @@ impl MersenneTwister {
 
 /// `int64_t CollectionParent::generate_key(size_t sz)`: a key that is not 0, and is small if the
 /// collection is.
-pub extern "C-unwind" fn generate_key(sz: usize) -> i64 {
+pub fn generate_key(sz: usize) -> i64 {
     static GENERATOR: Mutex<MersenneTwister> = Mutex::new(MersenneTwister::new(5489));
     let mut generator = GENERATOR.lock().unwrap_or_else(PoisonError::into_inner);
     loop {

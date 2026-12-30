@@ -36,7 +36,7 @@ unsafe extern "C" {
 }
 
 /// `void realm::millisleep(unsigned long milliseconds)`
-pub extern "C" fn millisleep(milliseconds: u64) {
+pub fn millisleep(milliseconds: u64) {
     let secs = milliseconds / 1000;
     let ms = milliseconds % 1000;
     let ts = Timespec { tv_sec: secs as i64, tv_nsec: (ms * 1000 * 1000) as i64 };
@@ -46,7 +46,7 @@ pub extern "C" fn millisleep(milliseconds: u64) {
 /// `int64_t realm::platform_timegm(tm time)`. `tm` is 56 bytes, so it is passed
 /// in memory (the same as `byval` in the SysV ABI). Note the C++ truncation to
 /// `int32_t` ("unix_time comes as a int32_t"), mirrored here.
-pub extern "C" fn platform_timegm(mut time: Tm) -> i64 {
+pub fn platform_timegm(mut time: Tm) -> i64 {
     let unix_time = timegm(&mut time);
     unix_time as i32 as i64
 }

@@ -13,13 +13,6 @@ use crate::libstdcxx::StdString;
 pub(crate) use crate::ostream::OStream;
 use crate::types::{Printable, StringData};
 
-/// `Printable(StringData)`: null is `<null>`. A `StringData` does not say how long its string lives,
-/// so nothing checks `'a`.
-pub(crate) fn string_printable<'a>(string: StringData) -> Printable<'a> {
-    // SAFETY: the callers give strings that are in the file, or that their own caller keeps.
-    Printable::string_data(unsafe { string.as_bytes() })
-}
-
 /// `format(out, fmt, args...)`: `%N` in the format is the value with that number, from 1, and `%%` is a `%`.
 fn format_to(out: &mut OStream, fmt: &CStr, args: &[Printable]) {
     let mut fmt = fmt.to_bytes();

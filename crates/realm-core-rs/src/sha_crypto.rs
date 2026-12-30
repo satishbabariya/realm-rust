@@ -98,7 +98,7 @@ pub unsafe fn sha1(input: *const u8, n: usize, out: *mut u8) {
 ///
 /// # Safety
 /// `n` bytes must be readable at `input` and 32 at `key`, and 28 writable at `out`.
-pub unsafe extern "C" fn hmac_sha224(input: *const u8, n: usize, out: *mut u8, key: *const u8) {
+pub unsafe fn hmac_sha224(input: *const u8, n: usize, out: *mut u8, key: *const u8) {
     let mut len = 0;
     // SAFETY: same contract. A SHA-224 digest has 28 bytes.
     unsafe { HMAC(EVP_sha224(), key, 32, input, n, out, &mut len) };

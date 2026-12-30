@@ -22,8 +22,7 @@ impl dyn CollectionBase + '_ {
     /// A text with the kind of the collection, its object, and where it is there.
     pub(super) fn describe(&self) -> Vec<u8> {
         let mut path = self.short_path(); // Throws
-        // SAFETY: the name is in the file until that changes.
-        path.set_first_key(unsafe { self.property_name().as_bytes() }.unwrap_or_default()); // Throws
+        path.set_first_key(self.property_name()); // Throws
         OStream::text_of(|out| {
             out.write(self.collection_type().name()).put(b' ').write(&id_of(&self.obj())); // Throws
             path.print(out);
