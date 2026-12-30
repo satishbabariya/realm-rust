@@ -8,7 +8,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::libstdcxx::StdString;
 use crate::string_data::like;
 
 static LENGTHS: [u8; 256] = [
@@ -78,15 +77,6 @@ fn case_map_into(source: &[u8], upper: bool, result: &mut [u8]) -> bool {
 pub(crate) fn case_map(text: &[u8], upper: bool) -> Option<Vec<u8>> {
     let mut result = vec![0; text.len()];
     case_map_into(text, upper, &mut result).then_some(result)
-}
-
-/// `std::string::~basic_string()`.
-///
-/// # Safety
-/// `s` must be a constructed `std::string` that is not used again.
-pub(crate) unsafe fn std_string_dispose(s: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { StdString::destroy(s.cast()) }
 }
 
 /// A text in upper and in lower case, for comparisons that ignore the case. Both have the length of the text.

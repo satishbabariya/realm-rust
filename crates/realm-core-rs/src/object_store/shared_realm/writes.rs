@@ -2,11 +2,9 @@
 //! data, and the notifications of a realm.
 
 use crate::throw::throw_file_access_error;
-use crate::libstdcxx::StdString;
 use std::collections::VecDeque;
 
 use super::*;
-use crate::cxx::with_string;
 use crate::db::{call_with_lock, db_delete_files, p_bytes};
 use crate::error::{attempt, catch, Error};
 use crate::file::file_exists;
@@ -528,8 +526,8 @@ pub(crate) fn throw_invalid_encryption_key() -> ! {
 /// `delete_files(realm_file_path, did_delete)`. Throws if a realm uses the file. As in C++, `did_delete` does not change
 /// if there is only a directory for the file.
 pub(crate) fn delete_files(path: &[u8], mut did_delete: Option<&mut bool>) {
-    let mut delete = |path: &StdString| call_with_lock(path, |path| db_delete_files(path, did_delete.as_deref_mut(), 0));
-    let is_locked = match with_string(path, |path| catch(Class::FileAccessError, || delete(path))) {
+    let delete = || call_with_lock(path, |path| db_delete_files(path, did_delete.as_deref_mut(), false));
+    let is_locked = match catch(Class::FileAccessError, delete) {
         Ok(is_locked) => is_locked,
         // This is thrown only if the parent directory of the lock file does not exist,
         // which obviously indicates that we didn't need to delete anything

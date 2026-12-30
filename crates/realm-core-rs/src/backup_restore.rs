@@ -18,7 +18,6 @@ use crate::file::{
     file_copy, file_exists, file_move, file_remove, file_try_remove, get_file_pos, get_free_space,
     get_size_static_path, last_write_time, File,
 };
-use crate::libstdcxx::StdString;
 use crate::logger::{level_prefix, LogCategory};
 use crate::time::time_text;
 use crate::to_string::format;
@@ -43,17 +42,17 @@ pub(crate) fn is_accepted_file_format(version: i32) -> bool {
 
 /// `BackupHandler`: the backups of the file at a path.
 pub(crate) struct BackupHandler<'a> {
-    path: &'a StdString,
+    path: &'a [u8],
 }
 
 impl<'a> BackupHandler<'a> {
-    pub(crate) fn new(path: &'a StdString) -> Self {
+    pub(crate) fn new(path: &'a [u8]) -> Self {
         BackupHandler { path }
     }
 
     /// The start of the names of the backups: the path without `realm`, and with a dot at its end.
     fn prefix(&self) -> Vec<u8> {
-        let path = self.path.as_bytes();
+        let path = self.path;
         match path {
             [_, .., b'.', b'r', b'e', b'a', b'l', b'm'] => path[..path.len() - 5].to_vec(),
             [.., b'.'] => path.to_vec(),
@@ -74,7 +73,7 @@ impl<'a> BackupHandler<'a> {
 
     /// Adds a line to the log, if a new logger logs this level. `fmt` gets the time, the name and the age.
     fn log(&self, level: i32, fmt: &CStr, name: &[u8], age: Option<f64>) {
-        let log_path = [self.path.as_bytes(), b".backup-log"].concat();
+        let log_path = [self.path, b".backup-log"].concat();
         let file = File::open_new(&log_path, L::File_mode_Append); // Throws
         let time = time_text(now()); // Throws
         if LogCategory::Storage.default_level() > level {
@@ -101,7 +100,7 @@ impl<'a> BackupHandler<'a> {
         if let Some(version) = self.accepted_backup() {
             self.with_backup(version, |name| {
                 self.log(L::LogLevel_info, c"%1 : Restoring from backup: %2", name, None); // Throws
-                file_move(name, self.path.as_bytes()); // Throws
+                file_move(name, self.path); // Throws
             });
         }
     }
@@ -142,8 +141,8 @@ impl<'a> BackupHandler<'a> {
         }
         let mut insufficient = false;
         _ = attempt(|| {
-            let free = get_free_space(self.path.as_bytes()); // Throws
-            if free < get_size_static_path(self.path.as_bytes()).wrapping_mul(2) {
+            let free = get_free_space(self.path); // Throws
+            if free < get_size_static_path(self.path).wrapping_mul(2) {
                 self.log(L::LogLevel_error, c"%1 : Insufficient free space for backup: %2", name, None); // Throws
                 insufficient = true;
             }
@@ -154,7 +153,7 @@ impl<'a> BackupHandler<'a> {
         self.log(L::LogLevel_info, c"%1 : Creating backup: %2", name, None); // Throws
         let part = &[name, b".part"].concat();
         let copied = attempt(|| {
-            file_copy(self.path.as_bytes(), part, true); // Throws
+            file_copy(self.path, part, true); // Throws
             file_move(part, name); // Throws
             self.log(L::LogLevel_info, c"%1 : Completed backup: %2", name, None); // Throws
         });

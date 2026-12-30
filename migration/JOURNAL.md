@@ -8037,6 +8037,13 @@ and what a thread has read stays valid.
 - `free_extra_slabs` makes only `translation_table_size` smaller. The vector then has more entries than the size says, as in C++.
 - The memory for new nodes is not initialized. `Memory::new` throws if there is none, where a plain `Vec` would stop the process.
 
+## The paths of a database are byte vectors
+
+`DB::m_db_path`, `DBOptions::temp_dir` and the paths of the lock file, the management directory and the compaction file
+are `Vec<u8>`; `DbOptions::new()` replaces its in-place constructor. `call_with_lock` takes a closure. The strings that C++
+builds for named pipes (`lockfile_prefix`, `temp_dir` + name) are not made, since this build has none and the order of
+allocations no longer counts. `attach_file`, `read_only_version_check` and the header checks take the path as `&[u8]`.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of
