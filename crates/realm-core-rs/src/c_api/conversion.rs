@@ -215,13 +215,8 @@ fn to_capi_fill(m: &M, v: &mut CapiOut) {
         T_LINK => conversion_terminate(c"Not implemented yet", 205),
         T_OBJECT_ID => {
             v.ty = RLM_TYPE_OBJECT_ID;
-            let mut id = [0u8; 12];
-            id[..8].copy_from_slice(&a.to_le_bytes());
-            id[8..].copy_from_slice(&(b as u32).to_le_bytes());
-            let bytes = crate::object_id::to_bytes(&crate::object_id::ObjectId(id));
-            let mut w = [0u8; 16];
-            w[..12].copy_from_slice(&bytes.0);
-            v.u = [u64::from_le_bytes(w[..8].try_into().unwrap()), u64::from_le_bytes(w[8..].try_into().unwrap())];
+            // It has 12 bytes.
+            v.u = [a, u64::from(b as u32)];
         }
         T_TYPED_LINK => {
             // realm_link_t { target_table (u32), target (i64 at 8) }

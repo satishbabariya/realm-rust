@@ -9,6 +9,8 @@ use core::cmp::Ordering;
 use core::ops::Deref;
 
 use super::schema::Schema;
+#[cfg(not(test))]
+use crate::collection::base::CollectionType;
 use crate::std_sort;
 use crate::col_key::{col_attrs, col_type, ATTR_DICTIONARY, ATTR_LIST, ATTR_NULLABLE, ATTR_SET};
 
@@ -189,17 +191,17 @@ impl PropertyType {
         }
     }
 
-    /// `process_collection(property)`: an `std::optional<CollectionType>`, with bit 32 set if there is one.
-    pub(super) fn core_collection_type(self) -> u64 {
-        const ENGAGED: u64 = 1 << 32;
+    /// `process_collection(property)`: the type of the collection in the column, if it has one.
+    #[cfg(not(test))]
+    pub(super) fn core_collection_type(self) -> Option<CollectionType> {
         if self.is_array() {
-            ENGAGED | 19
+            Some(CollectionType::List)
         } else if self.is_set() {
-            ENGAGED | 20
+            Some(CollectionType::Set)
         } else if self.has(Self::DICTIONARY) {
-            ENGAGED | 21
+            Some(CollectionType::Dictionary)
         } else {
-            0
+            None
         }
     }
 

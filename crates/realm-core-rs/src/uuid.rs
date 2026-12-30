@@ -1,27 +1,17 @@
-//! Port of `realm/uuid.cpp`: `UUID` parsing, validation and formatting, plus
-//! the exception type `InvalidUUIDString`. That type is a header-only
-//! `std::logic_error` subclass whose vtable, RTTI and destructors only uuid.o
-//! emits, so they are defined here.
-//!
-//! `UUID` is `{ std::array<uint8_t, 16> m_bytes; }`. `std::string` results go
-//! through sret and are built like libstdc++ builds them (see unicode.rs), so
-//! the heap sees the same allocations.
+//! `UUID` (`realm/uuid.cpp`): parsing, validation and formatting.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::throw::{Class, format, throw_foreign};
-use crate::object_id::hex_digits;
-use crate::types::{Printable};
-
+use crate::object_id::{hex_digits, parse_hex_digit};
+use crate::types::Printable;
 
 /// `UUID`
 #[derive(Clone, Copy)]
-pub struct Uuid(pub [u8; 16]);
+pub(crate) struct Uuid(pub [u8; 16]);
 
-/// `throw InvalidUUIDString{util::format("Invalid string format encountered
-/// when constructing a UUID: '%1'.", init)}`, in GCC's order: allocate,
-/// Printable, format, construct, dispose the temporary, throw.
+/// `throw InvalidUUIDString(init)`
 #[cold]
 fn throw_invalid_uuid_string(init: &[u8]) -> ! {
     let fmt = c"Invalid string format encountered when constructing a UUID: '%1'.";
@@ -41,25 +31,15 @@ fn is_valid(s: &[u8]) -> bool {
         && s.iter().enumerate().all(|(i, c)| if is_hyphen_pos(i) { *c == b'-' } else { c.is_ascii_hexdigit() })
 }
 
-/// The value of a hex digit.
-fn parse_xdigit(ch: u8) -> u8 {
-    match ch {
-        b'0'..=b'9' => ch - b'0',
-        b'a'..=b'f' => ch - b'a' + 10,
-        b'A'..=b'F' => ch - b'A' + 10,
-        _ => 0xff, // char(-1)
-    }
-}
-
 impl Uuid {
     fn parse(s: &[u8]) -> Option<Uuid> {
         if !is_valid(s) {
             return None;
         }
-        let mut digits = s.iter().filter(|c| **c != b'-').map(|c| parse_xdigit(*c));
+        let mut digits = s.iter().filter(|c| **c != b'-').map(|c| parse_hex_digit(*c));
         let mut bytes = [0; 16];
         for byte in &mut bytes {
-            *byte = digits.next()? << 4 | digits.next()?;
+            *byte = digits.next()?? << 4 | digits.next()??;
         }
         Some(Uuid(bytes))
     }

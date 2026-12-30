@@ -6,7 +6,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::ffi::{c_char, c_void, CStr};
+use core::ffi::{c_char, CStr};
 use core::mem::MaybeUninit;
 use core::ptr::{null, NonNull};
 
@@ -47,12 +47,6 @@ const COL_ATTR_LIST: i64 = 0x0800_0000;
 const COL_ATTR_DICTIONARY: i64 = 0x1000_0000;
 const COL_ATTR_SET: i64 = 0x2000_0000;
 const COL_ATTR_COLLECTION: i64 = COL_ATTR_LIST | COL_ATTR_DICTIONARY | COL_ATTR_SET;
-
-extern "C" {
-    // The C signature; older modules declare it returning `*mut u8`.
-    #[allow(clashing_extern_declarations)]
-    fn malloc(size: usize) -> *mut c_void;
-}
 
 // ---------------------------------------------------------------------------
 // The handle
@@ -444,7 +438,7 @@ pub(crate) extern "C-unwind" fn realm_object_to_string(object: &ObjectHandle) ->
         let bytes = crate::obj::path::json_text(object.value.obj()); // Throws
         // SAFETY: the new memory has room for the text and the NUL.
         unsafe {
-            let copy = NonNull::new(malloc(bytes.len() + 1).cast::<u8>())?;
+            let copy = NonNull::new(libc::malloc(bytes.len() + 1).cast::<u8>())?;
             bytes.as_ptr().copy_to_nonoverlapping(copy.as_ptr(), bytes.len());
             copy.add(bytes.len()).write(0);
             Some(copy)

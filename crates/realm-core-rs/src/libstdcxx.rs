@@ -231,11 +231,6 @@ impl StdString {
         self.replace(self.len, 0, src); // Throws
     }
 
-    /// `push_back(c)`.
-    pub(crate) fn push(&mut self, c: u8) {
-        self.append(&[c]); // Throws
-    }
-
     /// `assign(src)` or `= string_view`.
     pub(crate) fn assign(&mut self, src: &[u8]) {
         self.replace(0, self.len, src); // Throws

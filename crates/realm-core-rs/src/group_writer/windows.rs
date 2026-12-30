@@ -116,7 +116,7 @@ pub struct WriteWindowMgr<'a> {
 impl<'a> WriteWindowMgr<'a> {
     /// `WriteWindowMgr(alloc, durability, monitor)`
     pub(super) fn new(alloc: &'a SlabAlloc, durability: u16, monitor: Option<&Arc<WriteMonitor>>) -> Self {
-        let mut map_windows = Vec::with_capacity(MAX_WINDOWS); // Throws
+        let map_windows = Vec::with_capacity(MAX_WINDOWS); // Throws
         // The block is larger than the file, so that one window is enough.
         let bits = usize::BITS - alloc.total_size().leading_zeros();
         let window_alignment = (1 << bits).max(1024 * 1024);

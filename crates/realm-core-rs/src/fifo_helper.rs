@@ -17,25 +17,22 @@
 //! - `try_create(path, true)` swallows every exception (`catch (...)`)
 //!   and returns false; with `false` it lets them through.
 //!
-//! As in the C++, `mkfifo` and `stat` see the path only up to a NUL in it.
+//! As in the C++, the system calls see the path only up to a NUL in it.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::ffi::{c_char, CStr};
+use core::ffi::CStr;
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::FileTypeExt;
 
 use crate::abi::layout as L;
 use crate::error::attempt;
-use crate::file_mapper::{error_message, throw_system_error};
+use crate::file_mapper::{errno, error_message, throw_system_error};
 use crate::throw::{format, throw_file_access_error};
 use crate::types::Printable;
-
-extern "C" {
-    fn mkfifo(path: *const c_char, mode: u32) -> i32;
-    fn stat(path: *const c_char, buf: *mut u8) -> i32;
-}
-
-const _: () = assert!(L::StructStat_st_mode + 4 <= L::StructStat_SIZE);
 
 #[cold]
 fn throw_not_a_fifo(path: &[u8]) -> ! {
@@ -51,26 +48,19 @@ fn throw_create_failed(err: i32, path: &[u8]) -> ! {
 
 /// The anonymous-namespace `check_is_fifo(path)`.
 fn check_is_fifo(path: &CStr) {
-    let mut buf = [0u64; L::StructStat_SIZE / 8];
-    // SAFETY: `buf` has room for the `struct stat`.
-    let mode = unsafe {
-        if stat(path.as_ptr(), buf.as_mut_ptr().cast()) != 0 {
-            return;
-        }
-        *buf.as_ptr().byte_add(L::StructStat_st_mode).cast::<u32>()
-    };
-    if mode & L::S_IFMT != L::S_IFIFO {
-        throw_not_a_fifo(path.to_bytes());
+    let path = path.to_bytes();
+    if fs::metadata(OsStr::from_bytes(path)).is_ok_and(|entry| !entry.file_type().is_fifo()) {
+        throw_not_a_fifo(path);
     }
 }
 
 fn create(path: &CStr) {
     // SAFETY: the path is a C string.
-    if unsafe { mkfifo(path.as_ptr(), 0o666) } != -1 {
+    if unsafe { libc::mkfifo(path.as_ptr(), 0o666) } != -1 {
         return;
     }
-    match std::io::Error::last_os_error().raw_os_error().unwrap_or(0) {
-        L::ENOSYS | L::EEXIST => check_is_fifo(path), // Throws
+    match errno() {
+        libc::ENOSYS | libc::EEXIST => check_is_fifo(path), // Throws
         err => throw_create_failed(err, path.to_bytes()),
     }
 }

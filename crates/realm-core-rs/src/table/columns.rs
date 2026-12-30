@@ -8,14 +8,10 @@ use core::ffi::CStr;
 use super::index::refresh_index_accessors;
 use super::objects::do_set_primary_key_column;
 use super::*;
-use crate::array::{Place};
+use crate::array::Place;
+use crate::collection::base::CollectionType;
 use crate::obj::CascadeState;
 use crate::throw::{throw, Class};
-
-// `CollectionType`
-pub(crate) const COLL_LIST: u32 = 19;
-pub(crate) const COLL_SET: u32 = 20;
-pub(crate) const COLL_DICTIONARY: u32 = 21;
 
 // `Table::Type`
 pub(crate) const TYPE_TOP_LEVEL: u8 = 0;
@@ -85,30 +81,23 @@ pub fn build_column_mapping(t: &Table) {
     }
 }
 
-/// The value of a `std::optional<CollectionType>`: the type, then whether there is one.
-fn collection_type(optional: u64) -> Option<u32> {
-    ((optional >> 32) as u8 != 0).then_some(optional as u32)
-}
-
 /// `ColKey Table::add_column(DataType, StringData, bool, std::optional<CollectionType>, DataType)`
 pub fn add_column(
     t: &Table,
     data_type: i32,
     name: &[u8],
-    nullable: u32,
-    collection: u64,
+    nullable: bool,
+    collection: Option<CollectionType>,
     key_type: i32,
 ) -> i64 {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let nullable = nullable as u8 != 0;
     if data_type == COL_TYPE_TYPEDLINK {
         throw_illegal(b"TypedLink properties not yet supported");
     }
-    let mut attr = match collection_type(collection) {
-        Some(COLL_LIST) => ATTR_LIST,
-        Some(COLL_SET) => ATTR_SET,
-        Some(COLL_DICTIONARY) => ATTR_DICTIONARY,
-        _ => 0,
+    let mut attr = match collection {
+        Some(CollectionType::List) => ATTR_LIST,
+        Some(CollectionType::Set) => ATTR_SET,
+        Some(CollectionType::Dictionary) => ATTR_DICTIONARY,
+        None => 0,
     };
     if nullable || data_type == COL_TYPE_MIXED {
         attr |= ATTR_NULLABLE;
@@ -122,7 +111,7 @@ pub fn add_link_column(
     t: &Table,
     target: &Table,
     name: &[u8],
-    collection: u64,
+    collection: Option<CollectionType>,
     key_type: i32,
 ) -> i64 {
     let (Some(origin_group), Some(target_group)) = (t.parent_group(), target.parent_group()) else {
@@ -135,15 +124,14 @@ pub fn add_link_column(
         throw_illegal(b"Ephemeral objects not supported");
     }
     t.reset_has_any_embedded_objects();
-    let attr = match collection_type(collection) {
+    let attr = match collection {
         None => ATTR_NULLABLE,
-        Some(COLL_LIST) => ATTR_LIST,
-        Some(COLL_SET) if target.table_type() == TYPE_EMBEDDED => {
+        Some(CollectionType::List) => ATTR_LIST,
+        Some(CollectionType::Set) if target.table_type() == TYPE_EMBEDDED => {
             throw_illegal(b"Set of embedded objects not supported")
         }
-        Some(COLL_SET) => ATTR_SET,
-        Some(COLL_DICTIONARY) => ATTR_DICTIONARY | ATTR_NULLABLE,
-        Some(_) => 0,
+        Some(CollectionType::Set) => ATTR_SET,
+        Some(CollectionType::Dictionary) => ATTR_DICTIONARY | ATTR_NULLABLE,
     };
     let col_key = generate_col_key(t, COL_TYPE_LINK, attr);
     do_insert_column(t, col_key, COL_TYPE_LINK, name, Some(target), key_type) // Throws
@@ -297,14 +285,14 @@ pub fn rename_column(t: &Table, col_key: i64, name: &[u8]) {
 }
 
 /// `CollectionType Table::get_collection_type(ColKey) const`
-pub fn get_collection_type(col_key: i64) -> u32 {
+pub fn get_collection_type(col_key: i64) -> CollectionType {
     let attrs = col_attrs(col_key);
     if attrs & ATTR_LIST != 0 {
-        COLL_LIST
+        CollectionType::List
     } else if attrs & ATTR_SET != 0 {
-        COLL_SET
+        CollectionType::Set
     } else {
-        COLL_DICTIONARY
+        CollectionType::Dictionary
     }
 }
 

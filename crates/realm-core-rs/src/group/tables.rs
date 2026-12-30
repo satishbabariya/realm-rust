@@ -284,7 +284,7 @@ impl Group {
         self.num_tables.set(self.num_tables.get() + 1);
 
         let table = self.create_table_accessor(ndx); // Throws
-        do_set_table_type(table, table_type.into()); // Throws
+        do_set_table_type(table, table_type); // Throws
         table
     }
 

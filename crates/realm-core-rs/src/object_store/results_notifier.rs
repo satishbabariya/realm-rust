@@ -16,7 +16,6 @@ use super::shared_realm::RealmRef;
 use crate::collection::base::CollectionPtr;
 use crate::db::txn::TransactionRef;
 use crate::obj::{table_get_class_name, NULL_KEY};
-use crate::libstdcxx::LocalVec;
 use crate::query::q::Query;
 use crate::transaction::import::import_collection;
 use crate::table::{Table, TableVersions};

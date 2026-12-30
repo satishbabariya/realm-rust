@@ -29,7 +29,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::backtrace::capture;
+use crate::backtrace::backtrace_text;
 use crate::throw::{Class, format, throw_runtime_error};
 use core::cell::{Cell, OnceCell, UnsafeCell};
 use core::mem::{offset_of, size_of, ManuallyDrop};
@@ -88,14 +88,8 @@ extern "C" {
     fn EVP_CipherUpdate(ctx: *mut u8, out: *mut u8, outl: *mut i32, input: *const u8, inl: i32) -> i32;
     fn EVP_CipherFinal_ex(ctx: *mut u8, out: *mut u8, outl: *mut i32) -> i32;
 
-    fn fsync(fd: i32) -> i32;
-
     #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
     fn steady_clock_now() -> i64;
-
-}
-
-extern "C-unwind" {
 }
 
 // --- position arithmetic (all in `SizeType` / `size_t`, as the C++) ---------
@@ -826,7 +820,7 @@ impl EncryptedFileMapping {
     fn do_sync(&self, access: &mut Access) {
         self.do_flush(access);
         // SAFETY: this only needs a descriptor.
-        unsafe { fsync(access.file.fd) };
+        unsafe { libc::fsync(access.file.fd) };
     }
 
     pub(crate) fn flush(&self) {
@@ -917,7 +911,7 @@ pub fn data_size_to_encrypted_size(mut size: i64) -> i64 {
 /// `throw DecryptionFailed(message)`. The message gets the stack of the caller.
 #[cold]
 fn throw_decryption_failed(message: &[u8]) -> ! {
-    let stack = capture().text();
+    let stack = backtrace_text();
     let message = format(c"Decryption failed: %1\n%2\n", &[message, &stack].map(Printable::bytes));
     Error::file(Class::DecryptionFailed, L::ErrorCodes_DecryptionFailed, message, b"", 0).throw()
 }

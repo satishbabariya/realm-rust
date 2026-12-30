@@ -356,9 +356,7 @@ pub fn rollback(this: &Transaction) {
 }
 
 /// `VersionID Transaction::commit_and_continue_as_read(bool commit_to_disk)`
-pub fn commit_and_continue_as_read(this: &Transaction, commit_to_disk: u32) -> VersionId {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let commit_to_disk = commit_to_disk as u8 != 0;
+pub fn commit_and_continue_as_read(this: &Transaction, commit_to_disk: bool) -> VersionId {
     let version = this.do_commit(commit_to_disk); // Throws
 
     // Throws

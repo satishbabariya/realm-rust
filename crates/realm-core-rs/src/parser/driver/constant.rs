@@ -16,7 +16,7 @@ use crate::parser::syntax::{
 use crate::table::aggregates::{mixed_double, mixed_float};
 use crate::table::objects::find_primary_key;
 use crate::types::{data_type, Mixed, ObjLink, TableRef};
-use crate::utilities::{platform_timegm, Tm};
+use crate::time::seconds_since_epoch;
 
 /// The longest name of a class, which is that of a table without `class_`.
 const MAX_CLASS_NAME_LENGTH: usize = 57;
@@ -63,15 +63,12 @@ fn parse_date(text: &[u8]) -> (i64, i32) {
         *field = number().expect("the scanner only accepts text with these numbers");
     }
     let nanoseconds = number().unwrap_or(0);
-    let [year, month, tm_mday, tm_hour, tm_min, tm_sec] = fields;
-    let (tm_year, tm_mon) = (year.wrapping_sub(1900), month.wrapping_sub(1));
-    if tm_year < 0 {
+    let [year, month, day, hour, minute, second] = fields;
+    let (year, month) = (year.wrapping_sub(1900), month.wrapping_sub(1));
+    if year < 0 {
         throw_text(QueryError::Query, b"Conversion of dates before 1900 is not supported.");
     }
-    let (tm_wday, tm_yday, tm_isdst, tm_gmtoff, tm_zone) = (0, 0, 0, 0, core::ptr::null());
-    let time =
-        Tm { tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst, tm_gmtoff, tm_zone };
-    let seconds = platform_timegm(time);
+    let seconds = seconds_since_epoch([year, month, day, hour, minute, second]);
     if nanoseconds < 0 {
         throw_text(QueryError::Syntax, b"The nanoseconds of a Timestamp cannot be negative.");
     }

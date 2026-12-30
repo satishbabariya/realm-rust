@@ -5,21 +5,14 @@
 //! paths are on the gate. The error paths throw the same exception types with
 //! the same `what()` text as the C++; `make unwind-check` compares those
 //! strings between the oracle and the hybrid.
-//!
-//! Deviations (error paths only, never reached by a trace):
-//! * Exception messages are assembled in Rust and copied into one fresh
-//!   `std::string`, instead of the C++'s chain of `std::string` temporaries
-//!   (`prefix + msg + " size: " + ...`). The text is identical; the
-//!   intermediate heap allocations are not.
-//! * `SystemError(int, string_view)` formats its message once into the
-//!   `Status`; the C++ formats it into a temporary and then copies it.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::throw::{Class, format, throw, throw_format, throw_runtime_error};
-use core::mem::offset_of;
 use core::ptr::null_mut;
+
+use libc::{MAP_ANON, MAP_FAILED, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, PROT_READ, PROT_WRITE};
 
 use crate::abi::layout as L;
 use crate::encrypted_file_mapping::{EncryptedFile, EncryptedFileMapping};
@@ -27,16 +20,7 @@ use crate::file::page_size;
 use crate::libstdcxx::CxxBox;
 use crate::types::Printable;
 
-const MAP_FAILED: *mut u8 = !0usize as *mut u8;
-
-extern "C" {
-    fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
-    fn munmap(addr: *mut u8, len: usize) -> i32;
-    fn msync(addr: *mut u8, len: usize, flags: i32) -> i32;
-}
-
-/// A C++ `FileAttributes`.
-#[repr(C)]
+/// `FileAttributes`
 pub struct FileAttributes<'a> {
     pub(crate) fd: i32,
     /// `File::AccessMode`
@@ -44,19 +28,13 @@ pub struct FileAttributes<'a> {
     /// Null if the file is not encrypted.
     pub(crate) encryption: Option<&'a EncryptedFile>,
 }
-const _: () = {
-    assert!(size_of::<FileAttributes>() == L::FileAttributes_SIZE);
-    assert!(offset_of!(FileAttributes, fd) == L::FileAttributes_fd);
-    assert!(offset_of!(FileAttributes, access) == L::FileAttributes_access);
-    assert!(offset_of!(FileAttributes, encryption) == L::FileAttributes_encryption);
-};
 
-fn errno() -> i32 {
+pub(crate) fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
 fn is_mmap_memory_error(err: i32) -> bool {
-    err == L::EAGAIN || err == L::EMFILE || err == L::ENOMEM
+    err == libc::EAGAIN || err == libc::EMFILE || err == libc::ENOMEM
 }
 
 // --- messages --------------------------------------------------------------------
@@ -119,9 +97,9 @@ impl Drop for UnmapOnUnwind {
 /// The protection for a `File::AccessMode`.
 fn protection(access: i32) -> i32 {
     if access == L::File_access_ReadWrite {
-        L::PROT_READ | L::PROT_WRITE
+        PROT_READ | PROT_WRITE
     } else {
-        L::PROT_READ
+        PROT_READ
     }
 }
 
@@ -149,9 +127,9 @@ pub fn mmap_export(
 
     *mapping = None;
     // SAFETY: a new shared mapping affects no other memory.
-    let addr = unsafe { mmap(null_mut(), size, protection(file.access), L::MAP_SHARED, file.fd, offset as i64) };
+    let addr = unsafe { libc::mmap(null_mut(), size, protection(file.access), MAP_SHARED, file.fd, offset as i64) };
     if addr != MAP_FAILED {
-        return addr;
+        return addr.cast();
     }
     let err = errno();
     let (size, offset) = (Printable::uint(size as u64), Printable::uint(offset));
@@ -166,9 +144,7 @@ pub fn mmap_export(
 /// `void* mmap_anon(size_t)`.
 pub fn mmap_anon(size: usize) -> *mut u8 {
     // SAFETY: a new private mapping affects no other memory.
-    let addr = unsafe {
-        mmap(null_mut(), size, L::PROT_READ | L::PROT_WRITE, L::MAP_ANON | L::MAP_PRIVATE, -1, 0)
-    };
+    let addr = unsafe { libc::mmap(null_mut(), size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0) };
     if addr == MAP_FAILED {
         let err = errno();
         if is_mmap_memory_error(err) {
@@ -179,7 +155,7 @@ pub fn mmap_anon(size: usize) -> *mut u8 {
         let what = format(c"mmap() failed (size: %1, offset is 0)", &[Printable::uint(size as u64)]);
         throw_std_system_error(err, &what);
     }
-    addr
+    addr.cast()
 }
 
 /// `void* mmap_fixed(FileDesc, void* address_request, size_t, File::AccessMode,
@@ -194,15 +170,15 @@ pub unsafe fn mmap_fixed(
     access: i32,
     offset: u64,
 ) -> *mut u8 {
-    let flags = L::MAP_SHARED | L::MAP_FIXED;
+    let flags = MAP_SHARED | MAP_FIXED;
     // SAFETY: same contract.
-    let addr = unsafe { mmap(address_request, size, protection(access), flags, fd, offset as i64) };
-    if addr != MAP_FAILED && addr != address_request {
+    let addr = unsafe { libc::mmap(address_request.cast(), size, protection(access), flags, fd, offset as i64) };
+    if addr != MAP_FAILED && addr.cast() != address_request {
         let mut msg = [b"mmap() failed: ", error_message(errno()).as_slice()].concat();
         msg.extend_from_slice(b", when mapping an already reserved memory area");
         throw_runtime_error(&msg);
     }
-    addr
+    addr.cast()
 }
 
 /// `void munmap(void* addr, size_t size)`: page-aligns `addr` downwards first.
@@ -212,7 +188,7 @@ pub unsafe fn mmap_fixed(
 pub unsafe fn munmap_export(addr: *mut u8, size: usize) {
     let shift = addr.addr() & page_size().wrapping_sub(1);
     // SAFETY: same contract.
-    if unsafe { munmap(addr.wrapping_sub(shift), size.wrapping_add(shift)) } != 0 {
+    if unsafe { libc::munmap(addr.wrapping_sub(shift).cast(), size.wrapping_add(shift)) } != 0 {
         throw_std_system_error(errno(), b"munmap() failed");
     }
 }
@@ -225,13 +201,13 @@ pub unsafe fn munmap_export(addr: *mut u8, size: usize) {
 pub unsafe fn msync_export(_fd: i32, addr: *mut u8, size: usize) {
     let mut retries_left = 1000;
     // SAFETY: same contract.
-    while unsafe { msync(addr, size, L::MS_SYNC) } != 0 {
+    while unsafe { libc::msync(addr.cast(), size, libc::MS_SYNC) } != 0 {
         let err = errno();
         if retries_left == 0 {
             throw_std_system_error(err, b"msync() retries exhausted");
         }
         retries_left -= 1;
-        if err != L::EINTR {
+        if err != libc::EINTR {
             throw_std_system_error(err, b"msync() failed");
         }
     }
@@ -245,9 +221,9 @@ pub unsafe fn do_encryption_read_barrier(
     addr: *const u8,
     size: usize,
     mapping: *mut u8,
-    to_modify: i32,
+    to_modify: bool,
 ) {
     // SAFETY: same contract.
     let mapping = unsafe { EncryptedFileMapping::from_ptr(mapping) };
-    mapping.read_barrier(addr, size, to_modify as u8 != 0) // Throws
+    mapping.read_barrier(addr, size, to_modify) // Throws
 }

@@ -92,7 +92,7 @@ impl Obj {
         let idx = col_idx(col);
         if col_has(col, ATTR_COLLECTION) {
             let root = self.root_field(idx); // Throws
-            return Mixed::collection(table_get_collection_type(col) as i32, root);
+            return table_get_collection_type(col).mixed(root);
         }
         // All of them throw as `refresh`.
         match col_type(col) {

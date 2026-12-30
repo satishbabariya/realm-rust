@@ -9,7 +9,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::ffi::{c_char, CStr};
+use core::ffi::CStr;
+use std::time::SystemTime;
 
 use crate::abi::layout as L;
 use crate::error::attempt;
@@ -19,15 +20,9 @@ use crate::file::{
 };
 use crate::libstdcxx::StdString;
 use crate::logger::{level_prefix, LogCategory};
-use crate::time::gmtime;
+use crate::time::time_text;
 use crate::to_string::format;
 use crate::types::Printable;
-use crate::utilities::Tm;
-
-extern "C" {
-    fn time(t: *mut i64) -> i64;
-    fn strftime(s: *mut u8, max: usize, fmt: *const c_char, tm: *const Tm) -> usize;
-}
 
 /// The versions of the file format that can be opened.
 const ACCEPTED_VERSIONS: [i32; 7] = [24, 23, 22, 21, 20, 11, 10];
@@ -36,19 +31,9 @@ const ACCEPTED_VERSIONS: [i32; 7] = [24, 23, 22, 21, 20, 11, 10];
 const VERSIONS_TO_DELETE: [i32; 6] = [23, 22, 21, 20, 11, 10];
 const MAX_AGE: f64 = (3 * 31 * 24 * 60 * 60) as f64;
 
-/// The current time.
+/// The current time in seconds.
 fn now() -> i64 {
-    // SAFETY: the result needs no place.
-    unsafe { time(core::ptr::null_mut()) }
-}
-
-/// The current time as text.
-fn time_text() -> Vec<u8> {
-    let mut text = [0u8; 100];
-    let tm = gmtime(now()); // Throws
-    // SAFETY: the buffer has this size.
-    let len = unsafe { strftime(text.as_mut_ptr(), text.len(), c"%c".as_ptr(), &tm) };
-    text[..len].to_vec()
+    SystemTime::UNIX_EPOCH.elapsed().map_or(0, |time| time.as_secs() as i64)
 }
 
 /// Whether files of this version can be opened.
@@ -91,7 +76,7 @@ impl<'a> BackupHandler<'a> {
     fn log(&self, level: i32, fmt: &CStr, name: &[u8], age: Option<f64>) {
         let log_path = [self.path.as_bytes(), b".backup-log"].concat();
         let file = File::open_new(&log_path, L::File_mode_Append); // Throws
-        let time = time_text(); // Throws
+        let time = time_text(now()); // Throws
         if LogCategory::Storage.default_level() > level {
             return;
         }

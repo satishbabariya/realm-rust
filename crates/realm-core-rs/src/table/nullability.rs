@@ -160,9 +160,7 @@ fn move_dictionaries(t: &Table, key_from: i64, key_to: i64) {
 /// `void Table::convert_column(ColKey, ColKey, bool)`
 ///
 /// The columns must be in the table. They must have the same type, and `to` be nullable if `from` is not.
-pub fn convert_column(t: &Table, from: i64, to: i64, throw_on_null: u32) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let throw = throw_on_null as u8 != 0;
+pub fn convert_column(t: &Table, from: i64, to: i64, throw_on_null: bool) {
     let nullable = col_attrs(from) & ATTR_NULLABLE != 0;
     if col_attrs(from) & ATTR_DICTIONARY != 0 {
         return move_dictionaries(t, from, to); // Throws
@@ -170,24 +168,24 @@ pub fn convert_column(t: &Table, from: i64, to: i64, throw_on_null: u32) {
     if col_attrs(from) & (ATTR_LIST | ATTR_SET) != 0 {
         match col_type(from) {
             COL_TYPE_INT if nullable => {
-                change_nullability_list::<el::OptI64E, el::I64>(t, from, to, throw, |v| v.expect("a value that is null is not valid"))
+                change_nullability_list::<el::OptI64E, el::I64>(t, from, to, throw_on_null, |v| v.expect("a value that is null is not valid"))
             }
-            COL_TYPE_INT => change_nullability_list::<el::I64, el::OptI64E>(t, from, to, throw, |&v| Some(v)),
-            COL_TYPE_FLOAT => change_nullability_list::<el::F32, el::F32>(t, from, to, throw, |v| *v),
-            COL_TYPE_DOUBLE => change_nullability_list::<el::F64, el::F64>(t, from, to, throw, |v| *v),
-            COL_TYPE_BOOL => change_nullability_list::<el::OptBoolE, el::OptBoolE>(t, from, to, throw, |v| *v),
-            COL_TYPE_STRING => change_nullability_list::<el::StrE, el::StrE>(t, from, to, throw, |v| *v),
-            COL_TYPE_BINARY => change_nullability_list::<el::BinE, el::BinE>(t, from, to, throw, |v| *v),
-            COL_TYPE_TIMESTAMP => change_nullability_list::<el::TsE, el::TsE>(t, from, to, throw, |v| *v),
+            COL_TYPE_INT => change_nullability_list::<el::I64, el::OptI64E>(t, from, to, throw_on_null, |&v| Some(v)),
+            COL_TYPE_FLOAT => change_nullability_list::<el::F32, el::F32>(t, from, to, throw_on_null, |v| *v),
+            COL_TYPE_DOUBLE => change_nullability_list::<el::F64, el::F64>(t, from, to, throw_on_null, |v| *v),
+            COL_TYPE_BOOL => change_nullability_list::<el::OptBoolE, el::OptBoolE>(t, from, to, throw_on_null, |v| *v),
+            COL_TYPE_STRING => change_nullability_list::<el::StrE, el::StrE>(t, from, to, throw_on_null, |v| *v),
+            COL_TYPE_BINARY => change_nullability_list::<el::BinE, el::BinE>(t, from, to, throw_on_null, |v| *v),
+            COL_TYPE_TIMESTAMP => change_nullability_list::<el::TsE, el::TsE>(t, from, to, throw_on_null, |v| *v),
             COL_TYPE_OBJECTID if nullable => {
-                change_nullability_list::<el::OptOidE, el::OidE>(t, from, to, throw, |v| v.expect("a value that is null is not valid"))
+                change_nullability_list::<el::OptOidE, el::OidE>(t, from, to, throw_on_null, |v| v.expect("a value that is null is not valid"))
             }
-            COL_TYPE_OBJECTID => change_nullability_list::<el::OidE, el::OptOidE>(t, from, to, throw, |&v| Some(v)),
-            COL_TYPE_DECIMAL => change_nullability_list::<el::Dec, el::Dec>(t, from, to, throw, |v| *v),
+            COL_TYPE_OBJECTID => change_nullability_list::<el::OidE, el::OptOidE>(t, from, to, throw_on_null, |&v| Some(v)),
+            COL_TYPE_DECIMAL => change_nullability_list::<el::Dec, el::Dec>(t, from, to, throw_on_null, |v| *v),
             COL_TYPE_UUID if nullable => {
-                change_nullability_list::<el::OptUuidE, el::UuidE>(t, from, to, throw, |v| v.expect("a value that is null is not valid"))
+                change_nullability_list::<el::OptUuidE, el::UuidE>(t, from, to, throw_on_null, |v| v.expect("a value that is null is not valid"))
             }
-            COL_TYPE_UUID => change_nullability_list::<el::UuidE, el::OptUuidE>(t, from, to, throw, |&v| Some(v)),
+            COL_TYPE_UUID => change_nullability_list::<el::UuidE, el::OptUuidE>(t, from, to, throw_on_null, |&v| Some(v)),
             COL_TYPE_LINK | COL_TYPE_TYPEDLINK | COL_TYPE_MIXED => unreachable_code(3133),
             _ => {}
         }
@@ -196,14 +194,12 @@ pub fn convert_column(t: &Table, from: i64, to: i64, throw_on_null: u32) {
 
     match col_type(from) {
         COL_TYPE_LINK | COL_TYPE_TYPEDLINK | COL_TYPE_MIXED => unreachable_code(3196),
-        _ => change_nullability(t, from, to, throw), // Throws
+        _ => change_nullability(t, from, to, throw_on_null), // Throws
     }
 }
 
 /// `ColKey Table::set_nullability(ColKey, bool, bool)`
-pub fn set_nullability(t: &Table, col_key: i64, nullable: u32, throw_on_null: u32) -> i64 {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let nullable = nullable as u8 != 0;
+pub fn set_nullability(t: &Table, col_key: i64, nullable: bool, throw_on_null: bool) -> i64 {
     let mut attr = col_attrs(col_key);
     if (attr & ATTR_NULLABLE != 0) == nullable {
         return col_key;

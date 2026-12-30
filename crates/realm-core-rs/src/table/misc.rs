@@ -185,9 +185,7 @@ pub fn migrate_col_keys(t: &Table) {
 // ---------------------------------------------------------------------------
 
 /// `void Table::do_set_table_type(Type)`
-pub fn do_set_table_type(t: &Table, table_type: u32) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let table_type = table_type as u8;
+pub fn do_set_table_type(t: &Table, table_type: u8) {
     while t.top.len() <= TOP_FLAGS {
         t.top.push(0); // Throws
     }
@@ -208,9 +206,7 @@ pub(super) fn throw_illegal_operation(fmt: &CStr, names: &[Printable]) -> ! {
 }
 
 /// `void Table::set_table_type(Type, bool)`
-pub fn set_table_type(t: &Table, table_type: u32, handle_backlinks: u32) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let table_type = table_type as u8;
+pub fn set_table_type(t: &Table, table_type: u8, handle_backlinks: bool) {
     let old_type = t.table_type.get();
     if table_type == old_type {
         return;
@@ -220,7 +216,7 @@ pub fn set_table_type(t: &Table, table_type: u32, handle_backlinks: u32) {
         let args = [text(get_class_name(t)), types[0], types[1]];
         throw_format(Class::LogicError, MigrationFailed, c"Cannot change '%1' from %2 to %3", &args);
     }
-    set_embedded(t, (table_type == TYPE_EMBEDDED).into(), handle_backlinks); // Throws
+    set_embedded(t, table_type == TYPE_EMBEDDED, handle_backlinks); // Throws
 }
 
 /// How many links an object has to it.
@@ -261,18 +257,16 @@ fn count_incoming_links(t: &Table, cluster: &Cluster, counts: &mut [LinkCount]) 
 }
 
 /// `void Table::set_embedded(bool, bool)`
-pub fn set_embedded(t: &Table, embedded: u32, handle_backlinks: u32) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let handle_backlinks = handle_backlinks as u8 != 0;
-    if embedded as u8 == 0 {
-        return do_set_table_type(t, TYPE_TOP_LEVEL.into()); // Throws
+pub fn set_embedded(t: &Table, embedded: bool, handle_backlinks: bool) {
+    if !embedded {
+        return do_set_table_type(t, TYPE_TOP_LEVEL); // Throws
     }
     let fail = |fmt| throw_illegal_operation(fmt, &[text(get_class_name(t))]);
     if t.primary_key_col.get() != COLKEY_NULL {
         fail(c"Cannot change '%1' to embedded when using a primary key.");
     }
     if t.clusters.len() == 0 {
-        return do_set_table_type(t, TYPE_EMBEDDED.into()); // Throws
+        return do_set_table_type(t, TYPE_EMBEDDED); // Throws
     }
 
     let mut counts = Vec::new();
@@ -308,5 +302,5 @@ pub fn set_embedded(t: &Table, embedded: u32, handle_backlinks: u32) {
         obj.handle_multiple_backlinks_during_schema_migration(); // Throws
         obj.remove(); // Throws
     }
-    do_set_table_type(t, TYPE_EMBEDDED.into()); // Throws
+    do_set_table_type(t, TYPE_EMBEDDED); // Throws
 }

@@ -130,9 +130,6 @@ fn data_type_name(t: i32) -> &'static [u8] {
     }
 }
 
-extern "C" {
-}
-
 /// `throw query_parser::InvalidQueryArgError(msg)`.
 #[cold]
 fn throw_invalid_query_arg(msg: &[u8]) -> ! {

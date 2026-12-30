@@ -18,7 +18,6 @@
 
 use crate::throw::{throw, throw_bad_alloc, Class};
 use core::cell::Cell;
-use core::ffi::c_void;
 use core::mem::offset_of;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
@@ -30,21 +29,6 @@ use crate::format::{Header, HEADER_SIZE};
 use crate::terminate::terminate_with_info;
 use crate::types::{MemRef, NodeRef, Printable};
 
-extern "C" {
-    fn malloc(size: usize) -> *mut c_void;
-    fn realloc(p: *mut c_void, size: usize) -> *mut c_void;
-    fn free(p: *mut c_void);
-}
-
-/// libc `free`, for callers outside this module.
-///
-/// # Safety
-/// `p` must be null or from `malloc`, and is not used again.
-pub(crate) unsafe fn c_free(p: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { free(p.cast()) }
-}
-
 /// Decrypts the node at `addr` if it is encrypted.
 ///
 /// # Safety
@@ -54,8 +38,8 @@ unsafe fn read_node(addr: *mut u8, mapping: *mut u8) -> *mut u8 {
     // SAFETY: same contract. The header is readable after the first barrier.
     unsafe {
         if !mapping.is_null() {
-            do_encryption_read_barrier(addr, HEADER_SIZE, mapping, 0); // Throws
-            do_encryption_read_barrier(addr, (*addr.cast::<Header>()).byte_size(), mapping, 0); // Throws
+            do_encryption_read_barrier(addr, HEADER_SIZE, mapping, false); // Throws
+            do_encryption_read_barrier(addr, (*addr.cast::<Header>()).byte_size(), mapping, false); // Throws
         }
     }
     addr
@@ -213,7 +197,7 @@ impl AllocRef {
     fn do_alloc(self, size: usize) -> MemRef {
         match self.whole() {
             // SAFETY: `malloc` gives null or memory.
-            Whole::Default => node_at(unsafe { malloc(size) }.cast()), // Throws
+            Whole::Default => node_at(unsafe { libc::malloc(size) }.cast()), // Throws
             Whole::Slab(alloc) => alloc.alloc(size),           // Throws
             Whole::Wrapped(alloc) => {
                 let node = alloc.wrapped().do_alloc(size); // Throws
@@ -232,7 +216,7 @@ impl AllocRef {
         let owner = if let Whole::Wrapped(alloc) = self.whole() { alloc.wrapped() } else { self };
         let new = match owner.whole() {
             // SAFETY: same contract. The node is from `malloc`.
-            Whole::Default => node_at(unsafe { realloc(node.addr().cast(), new_size) }.cast()), // Throws
+            Whole::Default => node_at(unsafe { libc::realloc(node.addr().cast(), new_size) }.cast()), // Throws
             Whole::Slab(alloc) => {
                 let new = alloc.alloc(new_size); // Throws
                 // SAFETY: same contract. The new node is not in the old one.
@@ -258,7 +242,7 @@ impl AllocRef {
         // SAFETY: same contract. A node of the default allocator is from `malloc`.
         unsafe {
             match self.whole() {
-                Whole::Default => free(node.addr().cast()),
+                Whole::Default => libc::free(node.addr().cast()),
                 Whole::Slab(alloc) => alloc.free(node), // Throws
                 Whole::Wrapped(alloc) => alloc.wrapped().free(node), // Throws
             }
@@ -302,7 +286,7 @@ impl AllocRef {
             let addr = translation.mapping_addr.get().add(offset);
             let mapping = translation.encrypted_mapping.get();
             if !mapping.is_null() {
-                do_encryption_read_barrier(addr, HEADER_SIZE, mapping, 0); // Throws
+                do_encryption_read_barrier(addr, HEADER_SIZE, mapping, false); // Throws
             }
             (addr, (*addr.cast::<Header>()).byte_size())
         };

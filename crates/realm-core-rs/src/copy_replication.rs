@@ -55,12 +55,6 @@ pub(crate) struct CopyReplication<'a> {
     tables: HashMap<*const Table, &'a Table>,
 }
 
-/// The value of a `std::optional<CollectionType>` for a column: the type, then whether there is one.
-fn optional_collection_type(collection: Option<CollectionType>) -> u64 {
-    collection.map_or(0, |collection| 1 << 32 | collection as u64)
-}
-const _: () = assert!(L::OptionalCollectionType_List_BITS == 1 << 32 | L::CollectionType_List as u64);
-
 fn collection_type(col_key: i64) -> Option<CollectionType> {
     match col_attrs(col_key) {
         attrs if attrs & ATTR_LIST != 0 => Some(CollectionType::List),
@@ -273,16 +267,15 @@ impl<'a> CopyReplication<'a> {
             return;
         }
         let collection = collection_type(col_key);
-        let optional_collection = optional_collection_type(collection);
         if let Some(target) = target {
             let target = self.destination().table_ref_by_name(get_name(target)); // Throws
             let target = target.table(); // Throws
-            add_link_column(table, target, name, optional_collection, data_type::STRING); // Throws
+            add_link_column(table, target, name, collection, data_type::STRING); // Throws
             return;
         }
-        let nullable = u32::from(col_attrs(col_key) & ATTR_NULLABLE != 0);
+        let nullable = col_attrs(col_key) & ATTR_NULLABLE != 0;
         let key_type = source.dictionary_key_type(col_key);
-        let new_col_key = add_column(table, data_type, name, nullable, optional_collection, key_type); // Throws
+        let new_col_key = add_column(table, data_type, name, nullable, collection, key_type); // Throws
         if collection.is_none() {
             let index_type = search_index_type(source, col_key);
             if index_type != L::IndexType_None {

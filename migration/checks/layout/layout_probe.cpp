@@ -263,12 +263,7 @@ int main()
                     size_t(reinterpret_cast<char*>(static_cast<std::ostream*>(&os)) - reinterpret_cast<char*>(&os)));
     }
     {
-        // util/file_mapper.cpp: FileAttributes, and the exceptions it throws
-        using util::FileAttributes;
-        SZ(FileAttributes);
-        OFF(FileAttributes, fd);
-        OFF(FileAttributes, access);
-        OFF(FileAttributes, encryption);
+        // util/file_mapper.cpp: the exceptions it throws
         std::printf("pub const File_access_ReadOnly: i32 = %d;\n", int(util::File::access_ReadOnly));
         std::printf("pub const File_access_ReadWrite: i32 = %d;\n", int(util::File::access_ReadWrite));
         std::printf("pub const ErrorCodes_SystemError: i32 = %d;\n", int(ErrorCodes::SystemError));
@@ -285,22 +280,12 @@ int main()
         // it classifies, and util::bad_alloc (ExceptionWithBacktrace<std::bad_alloc>).
         using util::Mutex;
         using util::CondVar;
-        std::printf("pub const PthreadMutexattr_SIZE: usize = %zu;\n", sizeof(pthread_mutexattr_t));
-        std::printf("pub const PthreadCondattr_SIZE: usize = %zu;\n", sizeof(pthread_condattr_t));
         std::printf("pub const PTHREAD_PROCESS_SHARED: i32 = %d;\n", PTHREAD_PROCESS_SHARED);
         std::printf("pub const PTHREAD_MUTEX_ROBUST: i32 = %d;\n", PTHREAD_MUTEX_ROBUST);
         std::printf("pub const EBUSY: i32 = %d;\npub const EDEADLK: i32 = %d;\n", EBUSY, EDEADLK);
         std::printf("pub const EINVAL: i32 = %d;\npub const EPERM: i32 = %d;\n", EINVAL, EPERM);
         std::printf("pub const EOWNERDEAD: i32 = %d;\npub const ENOTRECOVERABLE: i32 = %d;\n", EOWNERDEAD,
                     ENOTRECOVERABLE);
-        struct BadAllocProbe : util::bad_alloc {
-            void print() const
-            {
-                std::printf("pub const Backtrace_SIZE: usize = %zu;\n", sizeof(util::Backtrace));
-            }
-        };
-        BadAllocProbe probe;
-        probe.print();
     }
     {
         // util/interprocess_condvar.cpp (no REALM_CONDVAR_EMULATION here): the
@@ -366,7 +351,6 @@ int main()
         std::printf("pub const File_mode_Append: i32 = %d;\n", int(util::File::mode_Append));
         std::printf("pub const File_mode_Read: i32 = %d;\n", int(util::File::mode_Read));
         std::printf("pub const UtilFile_SIZE: usize = %zu;\n", sizeof(util::File));
-        std::printf("pub const StdTm_SIZE: usize = %zu;\n", sizeof(std::tm));
         // util/file.cpp
         {
             using F = util::File;
@@ -416,15 +400,7 @@ int main()
             std::printf("pub const EncryptedFile_mappings: usize = %zu;\n", offsetof(util::EncryptedFile, mappings));
             std::printf("pub const FunctionRef_m_obj: usize = %zu;\n", offsetof(F::ForEachHandler, m_obj));
             std::printf("pub const FunctionRef_m_callback: usize = %zu;\n", offsetof(F::ForEachHandler, m_callback));
-            std::printf("pub const StructStat_st_dev: usize = %zu;\n", offsetof(struct stat, st_dev));
-            std::printf("pub const StructStat_st_ino: usize = %zu;\n", offsetof(struct stat, st_ino));
-            std::printf("pub const StructStat_st_size: usize = %zu;\n", offsetof(struct stat, st_size));
-            std::printf("pub const StructStat_st_mtime: usize = %zu;\n", offsetof(struct stat, st_mtim));
             std::printf("pub const S_IFDIR: u32 = %u;\n", unsigned(S_IFDIR));
-            std::printf("pub const StructStatvfs_SIZE: usize = %zu;\n", sizeof(struct statvfs));
-            std::printf("pub const StructStatvfs_f_bsize: usize = %zu;\n", offsetof(struct statvfs, f_bsize));
-            std::printf("pub const StructStatvfs_f_bavail: usize = %zu;\n", offsetof(struct statvfs, f_bavail));
-            std::printf("pub const Dirent64_d_name: usize = %zu;\n", offsetof(struct dirent64, d_name));
             std::printf("pub const O_RDONLY: i32 = %d;\n", O_RDONLY);
             std::printf("pub const O_RDWR: i32 = %d;\n", O_RDWR);
             std::printf("pub const O_CREAT: i32 = %d;\n", O_CREAT);
@@ -454,9 +430,7 @@ int main()
     {
         // util/fifo_helper.cpp
         std::printf("pub const ErrorCodes_FileAlreadyExists: i32 = %d;\n", int(ErrorCodes::FileAlreadyExists));
-        std::printf("pub const StructStat_SIZE: usize = %zu;\n", sizeof(struct stat));
-        std::printf("pub const StructStat_st_mode: usize = %zu;\n", offsetof(struct stat, st_mode));
-        std::printf("pub const S_IFMT: u32 = %u;\npub const S_IFIFO: u32 = %u;\n", unsigned(S_IFMT), unsigned(S_IFIFO));
+        std::printf("pub const S_IFMT: u32 = %u;\n", unsigned(S_IFMT));
         std::printf("pub const EEXIST: i32 = %d;\npub const ENOSYS: i32 = %d;\n", EEXIST, ENOSYS);
     }
     {
@@ -562,11 +536,6 @@ int main()
         std::printf("pub const CollectionType_List: u32 = %d;\n", int(CollectionType::List));
         std::printf("pub const CollectionType_Set: u32 = %d;\n", int(CollectionType::Set));
         std::printf("pub const CollectionType_Dictionary: u32 = %d;\n", int(CollectionType::Dictionary));
-        std::optional<CollectionType> oc = CollectionType::List;
-        std::uint64_t ow = 0;
-        static_assert(sizeof(oc) == 8);
-        std::memcpy(&ow, &oc, sizeof(oc));
-        std::printf("pub const OptionalCollectionType_List_BITS: u64 = %llu;\n", (unsigned long long)(ow & 0xFFFFFFFFFFull));
     }
     {
         // The descriptors of a table_view.cpp view.

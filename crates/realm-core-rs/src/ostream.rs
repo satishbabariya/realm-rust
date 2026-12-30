@@ -123,14 +123,10 @@ fn without_zeros(number: &str) -> &str {
 mod tests {
     use super::*;
 
-    extern "C" {
-        fn snprintf(buffer: *mut u8, size: usize, format: *const core::ffi::c_char, ...) -> i32;
-    }
-
     fn printf(format: &core::ffi::CStr, precision: usize, value: f64) -> String {
         let mut buffer = [0; 512];
         // SAFETY: the format takes an `int` and a `double`, and the buffer has this size.
-        let len = unsafe { snprintf(buffer.as_mut_ptr(), buffer.len(), format.as_ptr(), precision as i32, value) };
+        let len = unsafe { libc::snprintf(buffer.as_mut_ptr().cast(), buffer.len(), format.as_ptr(), precision as i32, value) };
         String::from_utf8(buffer[..len as usize].to_vec()).unwrap()
     }
 

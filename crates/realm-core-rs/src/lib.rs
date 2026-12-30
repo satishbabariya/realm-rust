@@ -42,7 +42,6 @@ pub(crate) mod types;
 #[cfg(not(test))]
 pub(crate) mod libstdcxx;
 pub(crate) mod string_data;
-pub(crate) mod utilities;
 mod vec_cell;
 pub(crate) mod base64;
 #[cfg(not(test))]
