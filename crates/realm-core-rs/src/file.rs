@@ -6,13 +6,13 @@
 //!   4, `std::unique_ptr<EncryptedFile> m_encryption` at 8, `std::string
 //!   m_path` at 16. The move constructor and move assignment move the first
 //!   three only: the target's `m_path` is left as it was (empty for a new
-//!   object). Move assignment `close()`s first.
+//!   object). Move assignment `libc::close()`s first.
 //! - **`m_path = path`** in `open_internal` is `_M_replace(0, size(), p, n)`:
 //!   in place when it fits, else `_M_mutate`, so a path of 16..29 bytes into an
 //!   empty string gets capacity 30 (`_M_create`'s doubling). `get_path()`
 //!   copies with exact capacity.
-//! - **`close()`** frees the `EncryptedFile` inline (its mappings vector, then
-//!   `~AESCryptor`, then the 248-byte object), unlocks (`flock(LOCK_UN)`,
+//! - **`libc::close()`** frees the `EncryptedFile` inline (its mappings vector, then
+//!   `~AESCryptor`, then the 248-byte object), unlocks (`libc::flock(LOCK_UN)`,
 //!   retried on EINTR) and closes. It is `noexcept`: an unlock failure
 //!   terminates, as do `unlock()`, `rw_unlock()`, `MapBase::unmap()` and the
 //!   other `noexcept` members here (see `cxx::noexcept`).
@@ -41,7 +41,7 @@
 
 use crate::throw::{throw_file_access_error, throw_out_of_disk_space};
 use core::cell::Cell;
-use core::ffi::{c_char, CStr};
+use core::ffi::CStr;
 use core::mem::offset_of;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -69,68 +69,11 @@ const SEEK_CUR: i32 = 1;
 const SC_PAGESIZE: i32 = 30;
 const PROT_NONE: i32 = 0;
 
-extern "C" {
-    fn open(path: *const c_char, flags: i32, ...) -> i32;
-    fn close(fd: i32) -> i32;
-    fn pread(fd: i32, buf: *mut u8, n: usize, off: i64) -> isize;
-    fn pwrite(fd: i32, buf: *const u8, n: usize, off: i64) -> isize;
-    fn lseek(fd: i32, off: i64, whence: i32) -> i64;
-    fn fstat(fd: i32, buf: *mut Stat) -> i32;
-    fn stat(path: *const c_char, buf: *mut Stat) -> i32;
-    fn statvfs(path: *const c_char, buf: *mut Statvfs) -> i32;
-    fn ftruncate(fd: i32, len: i64) -> i32;
-    fn posix_fallocate(fd: i32, off: i64, len: i64) -> i32;
-    fn fsync(fd: i32) -> i32;
-    fn flock(fd: i32, op: i32) -> i32;
-    fn access(path: *const c_char, mode: i32) -> i32;
-    fn unlink(path: *const c_char) -> i32;
-    fn rename(old: *const c_char, new: *const c_char) -> i32;
-    fn mkdir(path: *const c_char, mode: u32) -> i32;
-    fn rmdir(path: *const c_char) -> i32;
-    fn sysconf(name: i32) -> i64;
-    fn opendir(path: *const c_char) -> *mut u8;
-    fn closedir(dirp: *mut u8) -> i32;
-    fn readdir64(dirp: *mut u8) -> *const u8;
-    fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
-    fn __errno_location() -> *mut i32;
-}
 
 // --- the C library's structs ---------------------------------------------------
 
-/// `struct stat`
-#[repr(C)]
-struct Stat {
-    dev: u64,
-    ino: u64,
-    _nlink: u64,
-    mode: u32,
-    _owner: [u32; 3],
-    _rdev: u64,
-    size: i64,
-    _blocks: [i64; 2],
-    _atime: [i64; 2],
-    mtime: i64,
-    _rest: [i64; 6],
-}
-
-/// `struct statvfs`
-#[repr(C)]
-struct Statvfs {
-    bsize: u64,
-    _counts: [u64; 3],
-    bavail: u64,
-    _rest: [u64; 9],
-}
-
-const _: () = {
-    assert!(size_of::<Stat>() == L::StructStat_SIZE);
-    assert!(offset_of!(Stat, dev) == L::StructStat_st_dev && offset_of!(Stat, ino) == L::StructStat_st_ino);
-    assert!(offset_of!(Stat, mode) == L::StructStat_st_mode && offset_of!(Stat, size) == L::StructStat_st_size);
-    assert!(offset_of!(Stat, mtime) == L::StructStat_st_mtime);
-    assert!(size_of::<Statvfs>() == L::StructStatvfs_SIZE);
-    assert!(offset_of!(Statvfs, bsize) == L::StructStatvfs_f_bsize);
-    assert!(offset_of!(Statvfs, bavail) == L::StructStatvfs_f_bavail);
-};
+type Stat = libc::stat;
+type Statvfs = libc::statvfs;
 
 fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
@@ -151,12 +94,12 @@ unsafe fn stored<T>(call: impl FnOnce(*mut T) -> i32) -> Result<T, i32> {
 
 fn stat_path(path: &StdString) -> Result<Stat, i32> {
     // SAFETY: `stat` writes the struct when it succeeds.
-    unsafe { stored(|st| stat(path.c_str().as_ptr(), st)) }
+    unsafe { stored(|st| libc::stat(path.c_str().as_ptr(), st)) }
 }
 
 fn stat_fd(fd: i32) -> Result<Stat, i32> {
     // SAFETY: `fstat` writes the struct when it succeeds.
-    unsafe { stored(|st| fstat(fd, st)) }
+    unsafe { stored(|st| libc::fstat(fd, st)) }
 }
 
 // --- errors --------------------------------------------------------------------
@@ -213,7 +156,7 @@ fn failure_code(err: i32, denied: &[i32]) -> i32 {
 /// `bool try_make_dir(const std::string& path)`.
 pub fn try_make_dir(path: &StdString) -> bool {
     // SAFETY: the path is a C string.
-    if unsafe { mkdir(path.c_str().as_ptr(), 0o755) } == 0 {
+    if unsafe { libc::mkdir(path.c_str().as_ptr(), 0o755) } == 0 {
         return true;
     }
     let err = errno();
@@ -227,7 +170,7 @@ pub fn try_make_dir(path: &StdString) -> bool {
 /// `bool try_remove_dir(const std::string& path)`.
 pub fn try_remove_dir(path: &StdString) -> bool {
     // SAFETY: the path is a C string.
-    if unsafe { rmdir(path.c_str().as_ptr()) } == 0 {
+    if unsafe { libc::rmdir(path.c_str().as_ptr()) } == 0 {
         return true;
     }
     let err = errno();
@@ -266,7 +209,7 @@ pub fn page_size() -> usize {
         return v;
     }
     // SAFETY: `sysconf` takes any name.
-    let v = unsafe { sysconf(SC_PAGESIZE) } as usize;
+    let v = unsafe { libc::sysconf(SC_PAGESIZE) } as usize;
     PAGE_SIZE.store(v, Ordering::Release);
     v
 }
@@ -294,7 +237,7 @@ const _: () = {
 fn unlock_fd(fd: i32) {
     loop {
         // SAFETY: this only needs a descriptor, which may be bad.
-        if unsafe { flock(fd, L::LOCK_UN) } == 0 {
+        if unsafe { libc::flock(fd, L::LOCK_UN) } == 0 {
             return;
         }
         let err = errno();
@@ -386,7 +329,7 @@ impl File {
         drop(unsafe { CxxBox::from_raw(old) });
     }
 
-    /// `open(path, mode)`
+    /// `libc::open(path, mode)`
     fn open_mode(&mut self, path: &[u8], mode: i32) {
         let (read_write, auto) = (L::File_access_ReadWrite, L::File_create_Auto);
         let (access, create, flags) = match mode {
@@ -399,7 +342,7 @@ impl File {
         self.open(path, access, create, flags); // Throws
     }
 
-    /// `open(path, access, create, flags)`
+    /// `libc::open(path, access, create, flags)`
     pub(crate) fn open(&mut self, path: &[u8], access: i32, create: i32, flags: i32) {
         self.try_open(path, access, create, flags, false); // Throws
     }
@@ -425,7 +368,7 @@ impl File {
             open_flags |= L::O_APPEND;
         }
         // SAFETY: the path is a C string.
-        let fd = unsafe { open(self.path.c_str().as_ptr(), open_flags, 0o644 as core::ffi::c_uint) };
+        let fd = unsafe { libc::open(self.path.c_str().as_ptr(), open_flags, 0o644 as core::ffi::c_uint) };
         if fd >= 0 {
             self.fd.set(fd);
             self.have_lock.set(false);
@@ -441,7 +384,7 @@ impl File {
         throw_open_error(path, err, create)
     }
 
-    /// `open(path, bool& was_created)`: returns `was_created`.
+    /// `libc::open(path, bool& was_created)`: returns `was_created`.
     fn open_was_created(&mut self, path: &[u8]) -> bool {
         loop {
             if self.try_open(path, L::File_access_ReadWrite, L::File_create_Must, 0, true) {
@@ -453,7 +396,7 @@ impl File {
         }
     }
 
-    /// `close()`
+    /// `libc::close()`
     pub(crate) fn close(&self) {
         self.set_encryption(None);
         let fd = self.fd.get();
@@ -462,7 +405,7 @@ impl File {
         }
         self.release_lock(); // Throws
         // SAFETY: this owns the descriptor, which is not used again.
-        if unsafe { close(fd) } != 0 {
+        if unsafe { libc::close(fd) } != 0 {
             assert_failed(c"Assertion failed: r == 0", 618);
         }
         self.fd.set(-1);
@@ -523,7 +466,7 @@ pub unsafe fn read_static(fd: i32, pos: i64, data: *mut u8, size: usize) -> usiz
     while done < size {
         let n = (size - done).min(SSIZE_MAX);
         // SAFETY: same contract.
-        let r = unsafe { pread(fd, data.add(done), n, pos.wrapping_add(done as i64)) };
+        let r = unsafe { libc::pread(fd, data.add(done).cast(), n, pos.wrapping_add(done as i64)) };
         if r == 0 {
             break;
         }
@@ -565,7 +508,7 @@ pub unsafe fn write_static(fd: i32, pos: i64, data: *const u8, size: usize) {
     while done < size {
         let n = (size - done).min(SSIZE_MAX);
         // SAFETY: same contract.
-        let r = unsafe { pwrite(fd, data.add(done), n, pos.wrapping_add(done as i64)) };
+        let r = unsafe { libc::pwrite(fd, data.add(done).cast(), n, pos.wrapping_add(done as i64)) };
         if r < 0 {
             throw_write_error(c"write() failed: %1", errno());
         }
@@ -602,7 +545,7 @@ pub unsafe extern "C-unwind" fn file_write(this: &File, pos: i64, data: *const u
 #[export_name = "_ZN5realm4util4File12get_file_posEv"]
 pub extern "C-unwind" fn get_file_pos(this: &File) -> i64 {
     // SAFETY: this only needs a descriptor.
-    let pos = unsafe { lseek(this.fd.get(), 0, SEEK_CUR) };
+    let pos = unsafe { libc::lseek(this.fd.get(), 0, SEEK_CUR) };
     if pos < 0 {
         throw_system_error(errno(), b"lseek() failed");
     }
@@ -618,7 +561,7 @@ pub fn get_size_static_path(path: &StdString) -> i64 {
 /// `static SizeType get_size_static(FileDesc)`.
 pub fn get_size_static_fd(fd: i32) -> i64 {
     match stat_fd(fd) {
-        Ok(st) => st.size,
+        Ok(st) => st.st_size,
         Err(err) => throw_system_error(err, b"fstat() failed"),
     }
 }
@@ -635,7 +578,7 @@ pub fn resize(this: &File, size: i64) {
     this.assert_attached(828);
     let size = if this.is_encrypted() { data_size_to_encrypted_size(size) } else { size };
     // SAFETY: this only needs a descriptor.
-    if unsafe { ftruncate(this.fd.get(), size) } != 0 {
+    if unsafe { libc::ftruncate(this.fd.get(), size) } != 0 {
         throw_write_error(c"ftruncate() failed: %1", errno());
     }
 }
@@ -672,7 +615,7 @@ pub fn prealloc_if_supported(this: &File, offset: i64, size: i64) -> bool {
     }
     loop {
         // SAFETY: this only needs a descriptor.
-        match unsafe { posix_fallocate(this.fd.get(), offset, size) } {
+        match unsafe { libc::posix_fallocate(this.fd.get(), offset, size) } {
             0 => return true,
             L::EINTR => {}
             L::EINVAL | L::EPERM | L::EOPNOTSUPP => return false,
@@ -691,7 +634,7 @@ pub extern "C-unwind" fn seek(this: &File, position: i64) {
 /// `static void seek_static(FileDesc, SizeType position)`.
 pub fn seek_static(fd: i32, position: i64) {
     // SAFETY: this only needs a descriptor.
-    if unsafe { lseek(fd, position, SEEK_SET) } < 0 {
+    if unsafe { libc::lseek(fd, position, SEEK_SET) } < 0 {
         throw_system_error(errno(), b"lseek() failed");
     }
 }
@@ -700,7 +643,7 @@ pub fn seek_static(fd: i32, position: i64) {
 pub fn file_sync(this: &File) {
     this.assert_attached(1063);
     // SAFETY: this only needs a descriptor.
-    if unsafe { fsync(this.fd.get()) } != 0 {
+    if unsafe { libc::fsync(this.fd.get()) } != 0 {
         throw_system_error(errno(), b"fsync() failed");
     }
 }
@@ -727,7 +670,7 @@ pub fn lock(this: &File, exclusive: u32, non_blocking: u32) -> bool {
     }
     loop {
         // SAFETY: this only needs a descriptor.
-        if unsafe { flock(this.fd.get(), operation) } == 0 {
+        if unsafe { libc::flock(this.fd.get(), operation) } == 0 {
             this.have_lock.set(true);
             return true;
         }
@@ -752,7 +695,7 @@ pub fn rw_unlock(this: &File) {
 /// `static bool exists(const std::string& path)`.
 pub fn file_exists(path: &StdString) -> bool {
     // SAFETY: the path is a C string.
-    if unsafe { access(path.c_str().as_ptr(), L::F_OK) } == 0 {
+    if unsafe { libc::access(path.c_str().as_ptr(), L::F_OK) } == 0 {
         return true;
     }
     match errno() {
@@ -764,7 +707,7 @@ pub fn file_exists(path: &StdString) -> bool {
 /// `static bool is_dir(const std::string& path)`.
 pub fn file_is_dir(path: &StdString) -> bool {
     match stat_path(path) {
-        Ok(st) => st.mode & L::S_IFMT == L::S_IFDIR,
+        Ok(st) => st.st_mode & L::S_IFMT == L::S_IFDIR,
         Err(L::EACCES | L::ENOENT | L::ENOTDIR) => false,
         Err(err) => throw_system_error(err, b"stat() failed"),
     }
@@ -780,7 +723,7 @@ pub fn file_remove(path: &StdString) {
 /// `static bool try_remove(const std::string& path)`.
 pub fn file_try_remove(path: &StdString) -> bool {
     // SAFETY: the path is a C string.
-    if unsafe { unlink(path.c_str().as_ptr()) } == 0 {
+    if unsafe { libc::unlink(path.c_str().as_ptr()) } == 0 {
         return true;
     }
     let err = errno();
@@ -794,7 +737,7 @@ pub fn file_try_remove(path: &StdString) -> bool {
 /// `static void move(const std::string& old_path, const std::string& new_path)`.
 pub fn file_move(old_path: &StdString, new_path: &StdString) {
     // SAFETY: the paths are C strings.
-    if unsafe { rename(old_path.c_str().as_ptr(), new_path.c_str().as_ptr()) } == 0 {
+    if unsafe { libc::rename(old_path.c_str().as_ptr(), new_path.c_str().as_ptr()) } == 0 {
         return;
     }
     let err = errno();
@@ -930,7 +873,7 @@ pub fn set_encryption_key(this: &File, key: Option<&[u8; 64]>) {
 /// `static std::time_t last_write_time(const std::string& path)`.
 pub fn last_write_time(path: &StdString) -> i64 {
     match stat_path(path) {
-        Ok(st) => st.mtime,
+        Ok(st) => st.st_mtime,
         Err(err) => throw_system_error(err, b"stat() failed"),
     }
 }
@@ -938,8 +881,8 @@ pub fn last_write_time(path: &StdString) -> i64 {
 /// `static SizeType get_free_space(const std::string& path)`.
 pub fn get_free_space(path: &StdString) -> i64 {
     // SAFETY: `statvfs` writes the struct when it succeeds.
-    match unsafe { stored(|st: *mut Statvfs| statvfs(path.c_str().as_ptr(), st)) } {
-        Ok(st) => st.bavail.wrapping_mul(st.bsize) as i64,
+    match unsafe { stored(|st: *mut Statvfs| libc::statvfs(path.c_str().as_ptr(), st)) } {
+        Ok(st) => st.f_bavail.wrapping_mul(st.f_bsize) as i64,
         Err(err) => throw_system_error(err, b"statvfs() failed"),
     }
 }
@@ -1045,7 +988,7 @@ impl MapBase {
     /// `try_reserve(file, access, size, offset)`: gets memory, but maps nothing yet.
     pub(crate) fn try_reserve(&mut self, file: &File, access: i32, size: usize, offset: i64) -> bool {
         // SAFETY: a new private mapping affects no other memory.
-        let addr = unsafe { mmap(null_mut(), size, PROT_NONE, L::MAP_PRIVATE | L::MAP_ANON, -1, 0) };
+        let addr = unsafe { libc::mmap(null_mut(), size, PROT_NONE, L::MAP_PRIVATE | L::MAP_ANON, -1, 0) }.cast::<u8>();
         if addr == MAP_FAILED {
             return false;
         }
@@ -1079,7 +1022,7 @@ impl MapBase {
             let flags = L::MAP_ANON | L::MAP_PRIVATE | L::MAP_FIXED;
             // SAFETY: the pages are reserved for this, and nothing uses them yet.
             unsafe {
-                let addr = mmap(start, extension, L::PROT_READ | L::PROT_WRITE, flags, -1, 0);
+                let addr = libc::mmap(start.cast(), extension, L::PROT_READ | L::PROT_WRITE, flags, -1, 0).cast::<u8>();
                 if addr == MAP_FAILED {
                     return false;
                 }
@@ -1174,7 +1117,7 @@ pub fn mapbase_try_reserve(
 /// `util::DirScanner`: the names in a directory. It has no `DIR` if there is no directory.
 #[repr(C)]
 pub struct DirScanner {
-    dirp: *mut u8,
+    dirp: *mut libc::DIR,
 }
 
 const _: () = {
@@ -1185,7 +1128,7 @@ const _: () = {
 impl DirScanner {
     fn open(path: &StdString, allow_missing: bool) -> Self {
         // SAFETY: the path is a C string.
-        let dirp = unsafe { opendir(path.c_str().as_ptr()) };
+        let dirp = unsafe { libc::opendir(path.c_str().as_ptr()) };
         if dirp.is_null() {
             let err = errno();
             if !(allow_missing && err == L::ENOENT) {
@@ -1208,8 +1151,8 @@ impl DirScanner {
             let entry = loop {
                 // SAFETY: `errno` is a variable of this thread, and the directory is open.
                 let entry = unsafe {
-                    *__errno_location() = 0;
-                    readdir64(self.dirp)
+                    *libc::__errno_location() = 0;
+                    libc::readdir64(self.dirp)
                 };
                 if !entry.is_null() || errno() != L::EAGAIN {
                     break entry;
@@ -1223,7 +1166,7 @@ impl DirScanner {
                 return false;
             }
             // SAFETY: the entry has a C string, which stays there until the next call.
-            let entry = unsafe { CStr::from_ptr(entry.add(L::Dirent64_d_name).cast()) };
+            let entry = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
             let found = with_string(entry.to_bytes(), |entry| {
                 let found = !matches!(entry.as_bytes(), b"." | b"..");
                 if found {
@@ -1242,7 +1185,7 @@ impl DirScanner {
 impl Drop for DirScanner {
     fn drop(&mut self) {
         // SAFETY: this owns the directory, which is not used again.
-        if !self.dirp.is_null() && unsafe { closedir(self.dirp) } != 0 {
+        if !self.dirp.is_null() && unsafe { libc::closedir(self.dirp) } != 0 {
             assert_failed(c"Assertion failed: r == 0", 1918);
         }
     }

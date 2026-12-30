@@ -11,7 +11,6 @@ use crate::copy_replication::CopyReplication;
 use crate::dictionary::{string_bytes, Dictionary};
 use crate::error_codes::code::BrokenInvariant;
 use crate::group::Group;
-use crate::libstdcxx::LocalVec;
 use crate::lst::mixed::LstMixed;
 use crate::obj::Obj;
 use crate::path_element::PathElement;
@@ -46,8 +45,8 @@ struct Column<'a> {
 const _: () = assert!(size_of::<Column<'static>>() == 16);
 
 /// `get_col_info(table)`: all columns, or none without a table.
-fn column_info(table: Option<&Table>) -> LocalVec<Column<'_>> {
-    let mut columns = LocalVec::new();
+fn column_info(table: Option<&Table>) -> Vec<Column<'_>> {
+    let mut columns = Vec::new();
     let Some(table) = table else { return columns };
     for key in table.public_columns() {
         let embedded_table = target_table(table, key).filter(|target| target.is_embedded()); // Throws

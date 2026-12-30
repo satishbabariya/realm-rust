@@ -799,11 +799,6 @@ impl<T: Movable> LocalVec<T> {
         self.0.reserve(capacity); // Throws
     }
 
-    /// `clear()`: keeps the buffer.
-    pub(crate) fn clear(&mut self) {
-        self.0.clear();
-    }
-
     pub(crate) fn pop(&mut self) -> Option<T> {
         self.0.pop()
     }

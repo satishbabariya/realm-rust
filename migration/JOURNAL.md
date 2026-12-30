@@ -7935,6 +7935,14 @@ visits the elements must not use the same tree.
 - With `btree.rs` and `leaf/` complete, `bpt.rs`, `bplustree.rs`, `cluster/leaf.rs` and all `array_*.rs` are gone. The names of tables and
   columns are a `leaf::ShortTexts` that is not nullable: it reads a null as "", as in C++.
 
+## The system is called through the `libc` crate
+
+Threads, mutexes, condition variables, files and the commit helper had their own declarations of the C functions and copies
+of `struct stat`, `struct statvfs`, `epoll_event` and the sizes of the pthread types. They use `libc` now, which has them for
+each target, so an ARM build gets its own layouts. The mutexes and condition variables in the lock file are the same
+`pthread_mutex_t` and `pthread_cond_t`. A trap: `readdir64` gives a `*mut dirent64` now, so an offset from the layout probe
+added to it counts in entries, not bytes; the name is read as `(*entry).d_name`.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of

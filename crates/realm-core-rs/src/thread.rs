@@ -20,39 +20,18 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::ffi::{c_int, CStr};
+use core::mem::MaybeUninit;
 
-use crate::abi::layout as L;
 use crate::file_mapper::throw_std_system_error;
 use crate::terminate::terminate as util_terminate;
 use crate::throw::{throw_bad_alloc, throw_foreign, Class};
 
-type MutexAttr = [u32; L::PthreadMutexattr_SIZE / 4];
-type CondAttr = [u32; L::PthreadCondattr_SIZE / 4];
-
 /// The number of this thread, as `std::thread::id` prints it.
 pub(crate) fn current_id() -> usize {
-    unsafe extern "C" {
-        safe fn pthread_self() -> usize;
-    }
-    pthread_self()
+    // SAFETY: `pthread_self` has no preconditions.
+    unsafe { libc::pthread_self() as usize }
 }
 
-extern "C" {
-    fn pthread_mutexattr_init(attr: *mut u32) -> c_int;
-    fn pthread_mutexattr_setpshared(attr: *mut u32, pshared: c_int) -> c_int;
-    fn pthread_mutexattr_setrobust(attr: *mut u32, robust: c_int) -> c_int;
-    fn pthread_mutexattr_destroy(attr: *mut u32) -> c_int;
-    fn pthread_mutex_init(m: *mut u8, attr: *const u32) -> c_int;
-    fn pthread_mutex_lock(m: *mut u8) -> c_int;
-    fn pthread_mutex_trylock(m: *mut u8) -> c_int;
-    fn pthread_mutex_unlock(m: *mut u8) -> c_int;
-    fn pthread_mutex_consistent(m: *mut u8) -> c_int;
-    fn pthread_condattr_init(attr: *mut u32) -> c_int;
-    fn pthread_condattr_setpshared(attr: *mut u32, pshared: c_int) -> c_int;
-    fn pthread_condattr_destroy(attr: *mut u32) -> c_int;
-    fn pthread_cond_init(c: *mut u8, attr: *const u32) -> c_int;
-
-}
 
 /// `REALM_TERMINATE(message)` at `line` of thread.cpp.
 #[cold]
@@ -65,7 +44,7 @@ fn terminate(message: &'static CStr, line: i64) -> ! {
 /// The shared shape of `{Mutex,CondVar}::{init_failed,attr_init_failed}`.
 #[cold]
 fn init_error(err: c_int, what: &[u8]) -> ! {
-    if err == L::ENOMEM {
+    if err == libc::ENOMEM {
         throw_bad_alloc();
     }
     throw_std_system_error(err, what)
@@ -86,22 +65,22 @@ fn throw_not_recoverable() -> ! {
 /// `this` must be writable, with no mutex in use there.
 pub unsafe fn mutex_init_as_process_shared(this: *mut u8, robust_if_available: i32) {
     let robust = robust_if_available as u8 != 0; // bool arrives in the low byte
-    let mut attr: MutexAttr = Default::default();
+    let mut attr = MaybeUninit::<libc::pthread_mutexattr_t>::uninit();
     let attr = attr.as_mut_ptr();
     // SAFETY: `attr` has room for the attributes.
-    let r = unsafe { pthread_mutexattr_init(attr) };
+    let r = unsafe { libc::pthread_mutexattr_init(attr) };
     if r != 0 {
         mutex_attr_init_failed(r); // Throws
     }
     // SAFETY: `attr` is initialized until it is destroyed. The rest is the caller's
     // guarantee.
     let r = unsafe {
-        pthread_mutexattr_setpshared(attr, L::PTHREAD_PROCESS_SHARED);
+        libc::pthread_mutexattr_setpshared(attr, libc::PTHREAD_PROCESS_SHARED);
         if robust {
-            pthread_mutexattr_setrobust(attr, L::PTHREAD_MUTEX_ROBUST);
+            libc::pthread_mutexattr_setrobust(attr, libc::PTHREAD_MUTEX_ROBUST);
         }
-        let r = pthread_mutex_init(this, attr);
-        pthread_mutexattr_destroy(attr);
+        let r = libc::pthread_mutex_init(this.cast(), attr);
+        libc::pthread_mutexattr_destroy(attr);
         r
     };
     if r != 0 {
@@ -121,7 +100,7 @@ pub fn mutex_attr_init_failed(err: c_int) -> ! {
 #[export_name = "_ZN5realm4util5Mutex14destroy_failedEi"]
 pub extern "C" fn mutex_destroy_failed(err: c_int) -> ! {
     match err {
-        L::EBUSY => terminate(c"Destruction of mutex in use", 166),
+        libc::EBUSY => terminate(c"Destruction of mutex in use", 166),
         _ => terminate(c"pthread_mutex_destroy() failed", 167),
     }
 }
@@ -129,9 +108,9 @@ pub extern "C" fn mutex_destroy_failed(err: c_int) -> ! {
 #[export_name = "_ZN5realm4util5Mutex11lock_failedEi"]
 pub extern "C" fn mutex_lock_failed(err: c_int) -> ! {
     match err {
-        L::EDEADLK => terminate(c"pthread_mutex_lock() failed: Recursive locking of mutex (deadlock)", 175),
-        L::EINVAL => terminate(c"pthread_mutex_lock() failed: Invalid mutex object provided", 177),
-        L::EAGAIN => terminate(c"pthread_mutex_lock() failed: Maximum number of recursive locks exceeded", 179),
+        libc::EDEADLK => terminate(c"pthread_mutex_lock() failed: Recursive locking of mutex (deadlock)", 175),
+        libc::EINVAL => terminate(c"pthread_mutex_lock() failed: Invalid mutex object provided", 177),
+        libc::EAGAIN => terminate(c"pthread_mutex_lock() failed: Maximum number of recursive locks exceeded", 179),
         _ => terminate(c"pthread_mutex_lock() failed", 181),
     }
 }
@@ -144,10 +123,10 @@ pub extern "C" fn mutex_lock_failed(err: c_int) -> ! {
 /// `this` must be an initialized mutex.
 pub unsafe fn robust_mutex_low_level_lock(this: *mut u8) -> bool {
     // SAFETY: same contract.
-    match unsafe { pthread_mutex_lock(this) } {
+    match unsafe { libc::pthread_mutex_lock(this.cast()) } {
         0 => true,
-        L::EOWNERDEAD => false,
-        L::ENOTRECOVERABLE => throw_not_recoverable(),
+        libc::EOWNERDEAD => false,
+        libc::ENOTRECOVERABLE => throw_not_recoverable(),
         err => mutex_lock_failed(err),
     }
 }
@@ -159,11 +138,11 @@ pub unsafe fn robust_mutex_low_level_lock(this: *mut u8) -> bool {
 /// `this` must be an initialized mutex.
 pub unsafe fn robust_mutex_try_low_level_lock(this: *mut u8) -> c_int {
     // SAFETY: same contract.
-    match unsafe { pthread_mutex_trylock(this) } {
+    match unsafe { libc::pthread_mutex_trylock(this.cast()) } {
         0 => 1,
-        L::EBUSY => 0,
-        L::EOWNERDEAD => -1,
-        L::ENOTRECOVERABLE => throw_not_recoverable(),
+        libc::EBUSY => 0,
+        libc::EOWNERDEAD => -1,
+        libc::ENOTRECOVERABLE => throw_not_recoverable(),
         err => mutex_lock_failed(err),
     }
 }
@@ -176,11 +155,11 @@ pub unsafe fn robust_mutex_try_low_level_lock(this: *mut u8) -> c_int {
 pub unsafe fn robust_mutex_is_valid(this: *mut u8) -> bool {
     // SAFETY: same contract. The lock is ours when it is released.
     unsafe {
-        let r = pthread_mutex_trylock(this);
+        let r = libc::pthread_mutex_trylock(this.cast());
         if r == 0 {
-            pthread_mutex_unlock(this);
+            libc::pthread_mutex_unlock(this.cast());
         }
-        r != L::EINVAL
+        r != libc::EINVAL
     }
 }
 
@@ -190,7 +169,7 @@ pub unsafe fn robust_mutex_is_valid(this: *mut u8) -> bool {
 /// `this` must be an initialized mutex.
 pub unsafe fn robust_mutex_mark_as_consistent(this: *mut u8) {
     // SAFETY: same contract.
-    unsafe { pthread_mutex_consistent(this) };
+    unsafe { libc::pthread_mutex_consistent(this.cast()) };
 }
 
 // --- CondVar (m_impl at 0) --------------------------------------------------
@@ -200,19 +179,19 @@ pub unsafe fn robust_mutex_mark_as_consistent(this: *mut u8) {
 /// # Safety
 /// `this` must be writable, with no condition variable in use there.
 pub unsafe fn condvar_ctor_process_shared(this: *mut u8) {
-    let mut attr: CondAttr = Default::default();
+    let mut attr = MaybeUninit::<libc::pthread_condattr_t>::uninit();
     let attr = attr.as_mut_ptr();
     // SAFETY: `attr` has room for the attributes.
-    let r = unsafe { pthread_condattr_init(attr) };
+    let r = unsafe { libc::pthread_condattr_init(attr) };
     if r != 0 {
         condvar_attr_init_failed(r); // Throws
     }
     // SAFETY: `attr` is initialized until it is destroyed. The rest is the caller's
     // guarantee.
     let r = unsafe {
-        pthread_condattr_setpshared(attr, L::PTHREAD_PROCESS_SHARED);
-        let r = pthread_cond_init(this, attr);
-        pthread_condattr_destroy(attr);
+        libc::pthread_condattr_setpshared(attr, libc::PTHREAD_PROCESS_SHARED);
+        let r = libc::pthread_cond_init(this.cast(), attr);
+        libc::pthread_condattr_destroy(attr);
         r
     };
     if r != 0 {
@@ -239,7 +218,7 @@ pub fn condvar_attr_init_failed(err: c_int) -> ! {
 
 pub fn condvar_destroy_failed(err: c_int) -> ! {
     match err {
-        L::EBUSY => terminate(c"Destruction of condition variable in use", 316),
+        libc::EBUSY => terminate(c"Destruction of condition variable in use", 316),
         _ => terminate(c"pthread_cond_destroy() failed", 317),
     }
 }
@@ -249,13 +228,13 @@ pub fn condvar_destroy_failed(err: c_int) -> ! {
 /// terminate.
 pub fn condvar_handle_wait_error(_this: *mut u8, err: c_int) {
     match err {
-        L::ENOTRECOVERABLE => throw_not_recoverable(),
-        L::EOWNERDEAD => {}
-        L::EINVAL => {
+        libc::ENOTRECOVERABLE => throw_not_recoverable(),
+        libc::EOWNERDEAD => {}
+        libc::EINVAL => {
             terminate(c"pthread_cond_wait()/pthread_cond_timedwait() failed: Invalid argument provided", 294)
         }
         // Upstream's two literals concatenate without a space.
-        L::EPERM => {
+        libc::EPERM => {
             terminate(c"pthread_cond_wait()/pthread_cond_timedwait() failed:Mutex not owned by calling thread", 296)
         }
         _ => terminate(c"pthread_cond_wait()/pthread_cond_timedwait() failed", 299),

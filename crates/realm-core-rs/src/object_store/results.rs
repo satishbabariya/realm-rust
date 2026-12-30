@@ -22,7 +22,6 @@ use crate::cluster_tree::iterator::TreeIterator;
 use crate::collection::base::{CollectionBase, CollectionPtr};
 use crate::db::{p_bytes, throw_stale_accessor, throw_wrong_transaction_state};
 use crate::error_codes::code;
-use crate::libstdcxx::LocalVec;
 use crate::mixed;
 use crate::obj::{throw_illegal_operation, throw_invalid_argument_fmt, throw_logic_error, Obj, NULL_KEY};
 use crate::query::q::Query;
@@ -55,7 +54,7 @@ struct State {
     iterator: Option<Box<TreeIterator>>,
     notifier: Option<NotifierHandle>,
     /// The indices of the values in the collection, once something asked for them.
-    list_indices: Option<LocalVec<usize>>,
+    list_indices: Option<Vec<usize>>,
     view: TableView,
     query: Query,
     mode: Mode,
@@ -347,7 +346,7 @@ impl Results {
         if state.list_indices.is_some() && !has_changed {
             return;
         }
-        let indices = state.list_indices.get_or_insert_with(LocalVec::new);
+        let indices = state.list_indices.get_or_insert_with(Vec::new);
         if elements.len() == 0 {
             indices.clear();
         }

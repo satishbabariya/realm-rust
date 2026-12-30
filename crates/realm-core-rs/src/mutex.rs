@@ -14,18 +14,10 @@ use crate::thread::{
     robust_mutex_low_level_lock, robust_mutex_mark_as_consistent, robust_mutex_try_low_level_lock,
 };
 
-extern "C" {
-    fn pthread_mutex_lock(mutex: *mut Mutex) -> i32;
-    fn pthread_mutex_unlock(mutex: *mut Mutex) -> i32;
-    fn pthread_mutex_destroy(mutex: *mut Mutex) -> i32;
-    fn pthread_cond_signal(condition: *mut Condition) -> i32;
-    fn pthread_cond_broadcast(condition: *mut Condition) -> i32;
-    fn pthread_cond_wait(condition: *mut Condition, mutex: *mut Mutex) -> i32;
-}
 
 /// A `pthread_mutex_t`. `std::mutex` and `util::Mutex` have no other member.
 #[repr(C)]
-pub(crate) struct Mutex(UnsafeCell<[u64; 5]>);
+pub(crate) struct Mutex(UnsafeCell<libc::pthread_mutex_t>);
 const _: () = assert!(size_of::<Mutex>() == L::StdMutex_SIZE);
 // SAFETY: a mutex is made for use from more than one thread.
 unsafe impl Sync for Mutex {}
@@ -36,17 +28,17 @@ pub(crate) struct Locked<'a>(&'a Mutex);
 impl Mutex {
     /// `PTHREAD_MUTEX_INITIALIZER`
     pub(crate) const fn new() -> Self {
-        Mutex(UnsafeCell::new([0; 5]))
+        Mutex(UnsafeCell::new(libc::PTHREAD_MUTEX_INITIALIZER))
     }
 
-    fn as_ptr(&self) -> *mut Mutex {
-        (&raw const *self).cast_mut()
+    fn as_ptr(&self) -> *mut libc::pthread_mutex_t {
+        self.0.get()
     }
 
     /// `std::mutex::lock()`: throws `std::system_error` if that fails.
     pub(crate) fn lock(&self) -> Locked<'_> {
         // SAFETY: the mutex is initialized.
-        let error = unsafe { pthread_mutex_lock(self.as_ptr()) };
+        let error = unsafe { libc::pthread_mutex_lock(self.as_ptr()) };
         if error != 0 {
             throw_mutex_failed(error)
         }
@@ -57,7 +49,7 @@ impl Mutex {
     pub(crate) fn destroy(&mut self) {
         // SAFETY: the mutex is initialized. A `pthread_mutex_t` of glibc has no resources, so a
         // use after this is an error, but not undefined.
-        let error = unsafe { pthread_mutex_destroy(self.as_ptr()) };
+        let error = unsafe { libc::pthread_mutex_destroy(self.as_ptr()) };
         if error != 0 {
             mutex_destroy_failed(error);
         }
@@ -73,41 +65,41 @@ pub(crate) fn throw_mutex_failed(error: i32) -> ! {
 impl Drop for Locked<'_> {
     fn drop(&mut self) {
         // SAFETY: this thread has the lock.
-        unsafe { pthread_mutex_unlock(self.0.as_ptr()) };
+        unsafe { libc::pthread_mutex_unlock(self.0.as_ptr()) };
     }
 }
 
 /// A `std::condition_variable`: a `pthread_cond_t`, for the threads of one process.
 #[repr(C)]
-pub(crate) struct Condition(UnsafeCell<[u64; 6]>);
+pub(crate) struct Condition(UnsafeCell<libc::pthread_cond_t>);
 // SAFETY: a condition variable is made for use from more than one thread.
 unsafe impl Sync for Condition {}
 
 impl Condition {
     /// `PTHREAD_COND_INITIALIZER`
     pub(crate) const fn new() -> Self {
-        Condition(UnsafeCell::new([0; 6]))
+        Condition(UnsafeCell::new(libc::PTHREAD_COND_INITIALIZER))
     }
 
-    fn as_ptr(&self) -> *mut Condition {
-        (&raw const *self).cast_mut()
+    fn as_ptr(&self) -> *mut libc::pthread_cond_t {
+        self.0.get()
     }
 
     pub(crate) fn notify_one(&self) {
         // SAFETY: the condition variable is initialized.
-        unsafe { pthread_cond_signal(self.as_ptr()) };
+        unsafe { libc::pthread_cond_signal(self.as_ptr()) };
     }
 
     pub(crate) fn notify_all(&self) {
         // SAFETY: the condition variable is initialized.
-        unsafe { pthread_cond_broadcast(self.as_ptr()) };
+        unsafe { libc::pthread_cond_broadcast(self.as_ptr()) };
     }
 
     /// `wait(lock)`: unlocks the mutex while this thread waits. It can return without a
     /// notification.
     pub(crate) fn wait<'a>(&self, lock: Locked<'a>) -> Locked<'a> {
         // SAFETY: both are initialized, and this thread has the lock.
-        let error = unsafe { pthread_cond_wait(self.as_ptr(), lock.0.as_ptr()) };
+        let error = unsafe { libc::pthread_cond_wait(self.as_ptr(), lock.0.as_ptr()) };
         assert!(error == 0, "waiting for a condition variable failed");
         lock
     }
@@ -223,7 +215,7 @@ impl InterprocessMutex {
     /// This thread must have the lock, with no [`InterprocessLocked`] for it.
     pub(crate) unsafe fn unlock(&self) {
         // SAFETY: same contract.
-        unsafe { pthread_mutex_unlock(self.shared_part().0.as_ptr()) };
+        unsafe { libc::pthread_mutex_unlock(self.shared_part().0.as_ptr()) };
     }
 }
 
