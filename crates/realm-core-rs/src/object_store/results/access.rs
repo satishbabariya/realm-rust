@@ -420,17 +420,13 @@ unsafe fn ensure_collection(r: *mut u8, eval: u32) {
             return;
         }
         (*rp(r)).last_version = collection_content_version(list);
-        let indices = &mut *indices;
         if list.len() == 0 {
-            indices.clear();
-            return;
+            (*indices).clear();
         }
-        let (sort_order, distinct) = (*rp(r)).ordering.sort_and_distinct();
-        if distinct {
-            list.distinct(&mut indices.0, sort_order); // Throws
-        } else if let Some(ascending) = sort_order {
-            list.sort(&mut indices.0, ascending); // Throws
-        }
+        // C++ sorts or deduplicates the plain values here (`m_collection->sort()` and `distinct()`). Nothing
+        // in the port can ask for that: `realm_results_sort` and `realm_results_distinct` parse the ordering
+        // against the table of the results, which a collection of plain values does not have, so they fail
+        // first. Only a limit gets here, and it leaves the indices as they are (empty at first), as in C++.
     }
 }
 

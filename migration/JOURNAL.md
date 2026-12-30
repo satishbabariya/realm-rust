@@ -7603,6 +7603,15 @@ chose through the table is now an `enum` or a trait: the width and kind of an ar
 - `TableView::destroy` hands the ordering's destructor a pointer that is not derived from a shared borrow,
   since the destructor writes the vtable.
 
+## Results no longer sorts plain values itself
+
+- `ensure_collection` (C++ `Results::ensure_up_to_date`, collection mode) ended with `m_collection->distinct()` or
+  `sort()` on the list indices of a collection of plain values. No caller can get there with a sort or a distinct:
+  the C API builds both from a string that it parses against `get_table()`, and a collection of plain values has no
+  table, so `realm_results_sort` and `realm_results_distinct` fail before an ordering exists. Those calls are deleted.
+- A limit does get there (`realm_results_limit` on such a collection). Upstream then leaves `m_list_indices` as it
+  was, empty the first time, so the limited results are empty. The port keeps that.
+
 ## Collections are `Arc<dyn CollectionBase>`
 
 Lists, sets and dictionaries are Rust structs behind the traits `CollectionBase`, `ListBase`, `SetBase` and `CollectionParent`
