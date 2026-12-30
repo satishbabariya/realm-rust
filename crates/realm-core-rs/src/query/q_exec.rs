@@ -10,7 +10,7 @@ use crate::logger::{level, LogCategory, Logger};
 use crate::table::Table;
 use crate::error::{catch, Class};
 use super::inline::{rd, vslot, wr};
-use crate::table_view::{table_view_from_query, TvRet};
+use crate::libstdcxx;
 use super::q::*;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
@@ -21,14 +21,13 @@ use crate::query_engine::{gather_children, set_cluster, v_collect_dependencies, 
 use crate::serializer::{s_append, s_assign, s_bytes, s_len, s_move_assign};
 use crate::table::aggregates::{self as agg, AggLeaf, Extreme};
 use crate::types::OptMixed;
-use crate::table_ref::{const_table_ref_arrow, const_table_ref_check, const_table_ref_deref, table_ref_arrow};
+use crate::table_ref::{const_table_ref_check, const_table_ref_deref};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::mem::MaybeUninit;
 use crate::cluster_tree::iterator::TreeIterator;
 use crate::table::columns::get_parent_group as table_get_parent_group;
 use crate::table::{TableVersion, TableVersions};
 use crate::table_view::{DescriptorOrdering, TableView};
-use crate::transaction::group_get_table;
 
 extern "C" {
     #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
@@ -36,8 +35,6 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
-    fn allocator_get_content_version(alloc: *const u8) -> u64;
 }
 
 const QS_KEY_OFFSET: usize = 16;
@@ -47,12 +44,7 @@ const QS_LIMIT: usize = 40;
 const VS_QS_MATCH_MIXED: usize = L::QueryStateBase_match_mixed_VSLOT;
 const VS_INDEX_BASED_KEYS: usize = L::ParentNode_index_based_keys_VSLOT;
 const VS_AGGREGATE_LOCAL: usize = L::ParentNode_aggregate_local_VSLOT;
-const VS_OL_SIZE: usize = L::ObjList_size_VSLOT;
-const VS_OL_GET_KEY: usize = L::ObjList_get_key_VSLOT;
-const VS_OL_GET_OBJECT: usize = L::ObjList_get_key_VSLOT + 8;
-const VS_OL_SYNC_IF_NEEDED: usize = L::ObjList_sync_if_needed_VSLOT;
-const VS_OL_GET_DEPENDENCIES: usize = L::ObjList_sync_if_needed_VSLOT + 8;
-const _: () = assert!(VS_OL_GET_OBJECT == 40 && VS_OL_GET_DEPENDENCIES == 56 && VS_QS_MATCH_MIXED == 16);
+const _: () = assert!(VS_QS_MATCH_MIXED == 16);
 const CLUSTER_KEYS: usize = L::ClusterNode_m_keys;
 const CLUSTER_OFFSET: usize = 0xb8;
 const NULL_KEY: i64 = -1;
@@ -195,36 +187,6 @@ unsafe fn ie_get(ie: *const u8, ndx: usize) -> i64 {
 }
 
 /// # Safety
-/// `v` points to a live `ObjList`.
-unsafe fn ol_size(v: *const u8) -> usize {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let f: unsafe extern "C-unwind" fn(*const u8) -> usize = core::mem::transmute(vslot(v, VS_OL_SIZE));
-        f(v)
-    }
-}
-/// # Safety
-/// `v` points to a live `ObjList`; `i` is less than its size.
-unsafe fn ol_get_key(v: *const u8, i: usize) -> i64 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let f: unsafe extern "C-unwind" fn(*const u8, usize) -> i64 = core::mem::transmute(vslot(v, VS_OL_GET_KEY));
-        f(v, i)
-    }
-}
-/// # Safety
-/// `v` points to a live `ObjList`; `i` is less than its size.
-unsafe fn ol_get_object(v: *const u8, i: usize) -> Obj {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut o = MaybeUninit::<Obj>::uninit();
-        let f: unsafe extern "C-unwind" fn(*mut Obj, *const u8, usize) -> *mut Obj = core::mem::transmute(vslot(v, VS_OL_GET_OBJECT));
-        f(o.as_mut_ptr(), v, i);
-        o.assume_init()
-    }
-}
-
-/// # Safety
 /// `st` points to a live `QueryStateBase`; `m`'s string or binary payload, if any, is readable.
 unsafe fn st_match_mixed(st: *mut u8, i: usize, m: Mixed) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -334,10 +296,10 @@ fn micros_since(t1: i64) -> i64 {
 pub unsafe extern "C-unwind" fn init(q: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        const_table_ref_check((&raw mut (*qp(q)).table).cast());
+        const_table_ref_check(&(*qp(q)).table);
         let root = root_node(q);
         if !root.is_null() {
-            crate::query_engine::v_init(root, view(q).is_null());
+            crate::query_engine::v_init(root, (*qp(q)).list().is_none());
             let mut vec = LocalVec(CxxVec::new());
             gather_children(root, &mut vec.0);
         }
@@ -462,13 +424,13 @@ unsafe fn obj_get_as_mixed(o: &Obj, col: i64, kind: AggLeaf) -> Mixed {
 pub(crate) unsafe fn aggregate(q: *const u8, st: *mut u8, col: i64, kind: AggLeaf) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        if !has_conditions(q) && view(q).is_null() {
+        if !has_conditions(q) && (*qp(q)).list().is_none() {
             agg::aggregate(Table::from_ptr(table_ptr(q)), st, col, kind);
             return;
         }
         init(q);
-        let v = view(q);
-        if v.is_null() {
+        let v = (*qp(q)).list();
+        if v.is_none() {
             let pn = root_node(q);
             let best = find_best_node(q, pn);
             let node = child(pn, best);
@@ -497,9 +459,9 @@ pub(crate) unsafe fn aggregate(q: *const u8, st: *mut u8, col: i64, kind: AggLea
                 });
             }
         } else {
-            let sz = ol_size(v);
-            for i in 0..sz {
-                let o = ol_get_object(v, i);
+            let v = v.expect("there is a list");
+            for i in 0..v.len() {
+                let o = v.object(i);
                 if obj_is_valid(&o) && eval_object(q, &o) {
                     wr::<i64>(st, QS_KEY_OFFSET, o.key);
                     st_match_mixed(st, 0, obj_get_as_mixed(&o, col, kind));
@@ -517,7 +479,7 @@ pub(crate) unsafe fn aggregate(q: *const u8, st: *mut u8, col: i64, kind: AggLea
 unsafe fn table_deref<'a>(q: *const u8) -> &'a Table {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        Table::from_ptr(const_table_ref_deref((&raw mut (*qp(q)).table).cast()))
+        Table::from_ptr(const_table_ref_deref(&(*qp(q)).table))
     }
 }
 
@@ -584,24 +546,16 @@ pub unsafe extern "C-unwind" fn find(q: *const u8) -> i64 {
 
         init(q);
 
-        let o = ordering(q);
-        if !o.is_null()
-            && (DescriptorOrdering::from_ptr(o).will_apply_sort() || DescriptorOrdering::from_ptr(o).will_apply_distinct())
-        {
-            let mut tv = core::mem::MaybeUninit::<TableView>::uninit();
-            let tvp: *mut u8 = tv.as_mut_ptr().cast();
-            find_all(tvp, q, usize::MAX);
-            let g = TvRet(tvp);
-            let view = TableView::from_ptr(tvp);
+        let query = &*qp(q);
+        if query.ordering.as_ref().is_some_and(|ordering| ordering.will_apply_sort() || ordering.will_apply_distinct()) {
+            let view = query.find_all(usize::MAX);
             if view.len() > 0 {
                 ret = view.key(0);
             }
-            drop(g);
         } else if !has_conditions(q) {
-            let v = view(q);
-            if !v.is_null() {
-                if ol_size(v) > 0 {
-                    ret = ol_get_key(v, 0);
+            if let Some(v) = (*qp(q)).list() {
+                if v.len() > 0 {
+                    ret = v.key(0);
                 }
             } else if crate::table::Table::from_ptr(table_arrow(q)).clusters.len() == 0 {
                 ret = NULL_KEY;
@@ -609,11 +563,10 @@ pub unsafe extern "C-unwind" fn find(q: *const u8) -> i64 {
                 ret = TreeIterator::with(&Table::from_ptr(table_ptr(q)).clusters, 0, |it| it.object().key);
             }
         } else {
-            let v = view(q);
-            if !v.is_null() {
-                let sz = ol_size(v);
+            if let Some(v) = (*qp(q)).list() {
+                let sz = v.len();
                 for i in 0..sz {
-                    let o = ol_get_object(v, i);
+                    let o = v.object(i);
                     if eval_object(q, &o) {
                         ret = o.key;
                         break;
@@ -672,11 +625,10 @@ pub unsafe extern "C-unwind" fn do_find_all(q: *const u8, st: *mut u8) {
         init(q);
 
         let has_cond = has_conditions(q);
-        let v = view(q);
-        if !v.is_null() {
-            let sz = ol_size(v);
+        if let Some(v) = (*qp(q)).list() {
+            let sz = v.len();
             for t in 0..sz {
-                let o = ol_get_object(v, t);
+                let o = v.object(t);
                 if eval_object(q, &o) {
                     wr::<i64>(st, QS_KEY_OFFSET, o.key);
                     if !st_match_mixed(st, 0, MIXED_NULL) {
@@ -735,47 +687,52 @@ pub unsafe extern "C-unwind" fn do_find_all(q: *const u8, st: *mut u8) {
     }
 }
 
-/// `TableView Query::find_all(size_t limit) const`
-///
-/// # Safety
-/// `ret` is storage for a `TableView`; `q` points to a live `Query`.
-pub unsafe extern "C-unwind" fn find_all(ret: *mut u8, q: *const u8, limit: usize) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        table_view_from_query(ret, q, limit);
-        let g = TvRet(ret);
-        let o = ordering(q);
-        if !o.is_null() {
-            TableView::from_ptr(ret).set_ordering(&*o.cast::<DescriptorOrdering>());
-        } else {
-            TableView::from_ptr(ret).do_sync();
+impl Query {
+    /// `find_all(limit)`
+    pub(crate) fn find_all(&self, limit: usize) -> TableView {
+        let view = TableView::of_query(self, limit); // Throws
+        match &self.ordering {
+            Some(ordering) => view.set_ordering(ordering), // Throws
+            None => view.do_sync(),                        // Throws
         }
-        g.release();
-        ret
+        view
     }
-}
 
-/// `TableView Query::find_all(const DescriptorOrdering&) const`
-///
-/// # Safety
-/// `ret` is storage for a `TableView`; `q` points to a live `Query`; `descriptor` to a live `DescriptorOrdering`.
-pub unsafe extern "C-unwind" fn find_all_ordering(ret: *mut u8, q: *const u8, descriptor: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let ordering = DescriptorOrdering::from_ptr(descriptor);
+    /// `find_all(ordering)`
+    pub(crate) fn find_all_ordered(&self, ordering: &DescriptorOrdering) -> TableView {
         if ordering.is_empty() {
-            return find_all(ret, q, usize::MAX);
+            return self.find_all(usize::MAX); // Throws
         }
         let limits: Option<Vec<usize>> =
             ordering.with_descriptors(|descriptors| descriptors.iter().map(|descriptor| descriptor.as_limit()).collect());
         if let Some(limits) = limits {
-            return find_all(ret, q, limits.into_iter().min().unwrap_or(usize::MAX));
+            return self.find_all(limits.into_iter().min().unwrap_or(usize::MAX)); // Throws
         }
-        table_view_from_query(ret, q, usize::MAX);
-        let g = TvRet(ret);
-        TableView::from_ptr(ret).set_ordering(&*descriptor.cast::<DescriptorOrdering>());
-        g.release();
-        ret
+        self.find_all_and_apply(ordering) // Throws
+    }
+
+    fn find_all_and_apply(&self, ordering: &DescriptorOrdering) -> TableView {
+        let view = TableView::of_query(self, usize::MAX); // Throws
+        view.set_ordering(ordering); // Throws
+        view
+    }
+
+    /// `count(ordering)`
+    pub(crate) fn count(&self, ordering: &DescriptorOrdering) -> usize {
+        if !self.has_table() {
+            return 0;
+        }
+        let limit = ordering.min_limit();
+        if limit == Some(0) {
+            return 0;
+        }
+        // No `FilterDescriptor` is made in this port.
+        if ordering.will_apply_distinct() {
+            self.find_all_and_apply(ordering).len() // Throws
+        } else {
+            // SAFETY: this is a query.
+            unsafe { do_count((&raw const *self).cast(), limit.unwrap_or(usize::MAX)) } // Throws
+        }
     }
 }
 
@@ -799,8 +756,7 @@ pub unsafe extern "C-unwind" fn do_count(q: *const u8, limit: usize) -> usize {
         }
 
         if !has_conditions(q) {
-            let v = view(q);
-            let total = if !v.is_null() { ol_size(v) } else { crate::table::Table::from_ptr(table_arrow(q)).clusters.len() };
+            let total = if let Some(v) = (*qp(q)).list() { v.len() } else { crate::table::Table::from_ptr(table_arrow(q)).clusters.len() };
             let cnt_all = total.min(limit);
             if let Some(logger) = logger {
                 log_debug(logger, c"Query count (no condition): limit = %1 -> result: %2", &[p_int(limit as i64), p_uint(cnt_all as u64)]);
@@ -816,11 +772,10 @@ pub unsafe extern "C-unwind" fn do_count(q: *const u8, limit: usize) -> usize {
 
         init(q);
 
-        let v = view(q);
-        if !v.is_null() {
-            let sz = ol_size(v);
+        if let Some(v) = (*qp(q)).list() {
+            let sz = v.len();
             for i in 0..sz {
-                let o = ol_get_object(v, i);
+                let o = v.object(i);
                 if obj_is_valid(&o) && eval_object(q, &o) {
                     cnt += 1;
                 }
@@ -887,37 +842,6 @@ pub unsafe extern "C-unwind" fn count(q: *const u8) -> usize {
     }
 }
 
-/// `size_t Query::count(const DescriptorOrdering&) const`
-///
-/// # Safety
-/// `q` points to a live `Query`; `descriptor` to a live `DescriptorOrdering`.
-pub unsafe extern "C-unwind" fn count_ordering(q: *const u8, descriptor: *const u8) -> usize {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if !table_valid(q) {
-            return 0;
-        }
-        let ordering = DescriptorOrdering::from_ptr(descriptor);
-        let min_limit = ordering.min_limit();
-        if min_limit == Some(0) {
-            return 0;
-        }
-        let limit = usize::MAX;
-        // No `FilterDescriptor` is made in this port.
-        if !ordering.will_apply_distinct() {
-            return do_count(q, min_limit.unwrap_or(limit));
-        }
-        let mut tv = core::mem::MaybeUninit::<TableView>::uninit();
-        let tvp: *mut u8 = tv.as_mut_ptr().cast();
-        table_view_from_query(tvp, q, limit);
-        let g = TvRet(tvp);
-        TableView::from_ptr(tvp).set_ordering(&*descriptor.cast::<DescriptorOrdering>());
-        let n = TableView::from_ptr(tvp).len();
-        drop(g);
-        n
-    }
-}
-
 // --- descriptions -------------------------------------------------------------------
 
 /// `std::string Query::get_description(util::serializer::SerialisationState&) const`
@@ -936,21 +860,18 @@ pub unsafe extern "C-unwind" fn get_description_state(ret: *mut u8, q: *const u8
             tmp.arm();
             s_move_assign(ret, tmp.p());
         }
-        let v = view(q);
-        if !v.is_null() {
+        if let Some(v) = (*qp(q)).list() {
             let mut tmp = Str::new();
-            crate::db::format_into(tmp.p(), c" VIEW { %1 element(s) }", &[p_uint(ol_size(v) as u64)]);
+            crate::db::format_into(tmp.p(), c" VIEW { %1 element(s) }", &[p_uint(v.len() as u64)]);
             tmp.arm();
             s_append(ret, s_bytes(tmp.p()));
         }
         if s_len(ret) == 0 {
             s_assign(ret, b"TRUEPREDICATE");
         }
-        let o = ordering(q);
-        if !o.is_null() {
+        if let Some(ordering) = &(*qp(q)).ordering {
             // " " + m_ordering->get_description(m_table)
-            let t = table(q);
-            let description = DescriptorOrdering::from_ptr(o).description(Table::from_ptr(const_table_ref_arrow(&t))); // Throws
+            let description = ordering.description((*qp(q)).table()); // Throws
             s_append(ret, b" ");
             s_append(ret, &description);
         }
@@ -1034,68 +955,40 @@ unsafe fn get_link_dependencies(mut node: *const u8, tables: *mut u8) {
     }
 }
 
-/// `void Query::get_outside_versions(TableVersions&) const`
-///
-/// # Safety
-/// `q` points to a live `Query`; `versions` to a live `TableVersions`.
-pub unsafe extern "C-unwind" fn get_outside_versions(q: *const u8, versions: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if !table_valid(q) {
+impl Query {
+    /// `get_outside_versions(versions)`: adds the versions of the tables that this depends on.
+    pub(crate) fn add_versions(&self, versions: &mut TableVersions) {
+        if !self.has_table() {
             return;
         }
-        let t = table_ptr(q);
-        let keys = &mut (*qp(q)).table_keys;
-        if keys.len() == 0 {
-            keys.push(&crate::table::Table::from_ptr(t).key().to_ne_bytes());
-            let root = root_node(q);
-            if !root.is_null() {
-                get_link_dependencies(root, (keys as *mut CxxVec<4>).cast());
-            }
+        let table = self.table();
+        let mut add = |table: &Table| versions.push(TableVersion { table: table.key(), content_version: table.content_version() }); // Throws
+        add(table);
+        let keys = self.table_keys.get_or_init(|| {
+            let mut keys = libstdcxx::LocalVec::<u32>::new();
+            keys.push(table.key());
+            // SAFETY: the vector is for keys of tables. The root is null or a node.
+            unsafe { get_link_dependencies(self.root_node(), (&raw mut keys).cast()) }; // Throws
+            keys.0.as_slice()[1..].to_vec()
+        });
+        if let Some(group) = table.parent_group() {
+            keys.iter().for_each(|key| {
+                // SAFETY: the group has the table, and keeps its accessor.
+                add(unsafe { Table::from_ref(&group.table_ref(*key)) }) // Throws
+            });
         }
-        let content_version = allocator_get_content_version(t);
-        (*versions.cast::<TableVersions>()).push(TableVersion { table: crate::table::Table::from_ptr(t).key(), content_version });
-        let g = table_get_parent_group(Table::from_ptr(t));
-        if !g.is_null() {
-            let n = keys.len();
-            for i in 1..n {
-                let key = *((*qp(q)).table_keys.begin as *const u32).add(i);
-                let tr = group_get_table(g, key);
-                let version = allocator_get_content_version(table_ref_arrow(&tr));
-                (*versions.cast::<TableVersions>()).push(TableVersion { table: key, content_version: version });
-            }
-        }
-        let v = view(q);
-        if !v.is_null() {
-            let f: unsafe extern "C-unwind" fn(*const u8, *mut u8) = core::mem::transmute(vslot(v, VS_OL_GET_DEPENDENCIES));
-            f(v, versions);
+        if let Some(list) = self.list() {
+            list.add_dependencies(versions); // Throws
         }
     }
-}
 
-/// `TableVersions Query::sync_view_if_needed() const`
-///
-/// # Safety
-/// `ret` is storage for a `TableVersions`; `q` points to a live `Query`.
-pub unsafe extern "C-unwind" fn sync_view_if_needed(ret: *mut u8, q: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let v = view(q);
-        if !v.is_null() {
-            let f: unsafe extern "C-unwind" fn(*const u8) = core::mem::transmute(vslot(v, VS_OL_SYNC_IF_NEEDED));
-            f(v);
+    /// `sync_view_if_needed()`: the versions of the tables that this depends on.
+    pub(crate) fn sync_view_if_needed(&self) -> libstdcxx::LocalVec<TableVersion> {
+        if let Some(list) = self.list() {
+            list.sync_if_needed(); // Throws
         }
-        core::ptr::write_bytes(ret, 0, 24);
-        let g = VersionsRet(ret);
-        get_outside_versions(q, ret);
-        core::mem::forget(g);
-        ret
-    }
-}
-struct VersionsRet(*mut u8);
-impl Drop for VersionsRet {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` is the zeroed or filled `TableVersions` result.
-        unsafe { super::inline::vec_free(self.0) }
+        let mut versions = libstdcxx::LocalVec::new();
+        self.add_versions(&mut versions.0); // Throws
+        versions
     }
 }

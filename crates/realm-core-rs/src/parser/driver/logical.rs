@@ -86,7 +86,7 @@ pub unsafe extern "C-unwind" fn not_node_visit(ret: *mut u8, this: *mut u8, drv:
         let mut qo = QueryObj::new();
         where_(qo.p(), drv);
         qo.arm();
-        q::query_not(qo.p());
+        (*q::qp(qo.p())).not();
         and_visit(qo.p(), rd(this, NOT_QUERY), drv);
         q::query_copy_c1(ret, qo.p());
         qo.destroy();
@@ -105,15 +105,15 @@ pub unsafe extern "C-unwind" fn or_node_visit(ret: *mut u8, this: *mut u8, drv: 
     unsafe {
         query_of_base(ret, drv);
         let g = RetQuery::new(ret);
-        q::query_group(ret);
+        (*q::qp(ret)).group();
         let v = &*(this.add(LG_CHILDREN) as *const CxxVec<8>);
         let mut p = v.begin;
         while p != v.end {
-            q::query_or(ret);
+            (*q::qp(ret)).or();
             and_visit(ret, rd(p, 0), drv);
             p = p.add(8);
         }
-        q::query_end_group(ret);
+        (*q::qp(ret)).end_group();
         g.done()
     }
 }

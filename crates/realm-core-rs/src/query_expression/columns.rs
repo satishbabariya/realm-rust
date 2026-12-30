@@ -23,10 +23,9 @@ use crate::decimal128::{
 use crate::dictionary::Dictionary;
 use crate::mixed::{accumulate_numeric_to as mixed_accumulate_numeric_to, compare as mixed_compare};
 use crate::obj::get_int as obj_get_int_idx;
-use crate::query::q::{query_copy_c1 as query_copy, query_d1};
+use crate::query::q::{query_copy_c1 as query_copy, query_d1, Query};
 use crate::to_string::printable_str;
 use crate::decimal128::div_usize as decimal_div;
-use crate::query::q::query_c1_tv as query_c1;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 
 // ---------------------------------------------------------------------------
@@ -2218,7 +2217,7 @@ pub unsafe extern "C-unwind" fn columns_string_fulltext(ret: *mut u8, this: *con
         let own: TableRef = crate::table::Table::from_ptr(t).own_ref();
         let mut q = [0u64; L::Query_SIZE / 8];
         let qp = q.as_mut_ptr().cast::<u8>();
-        query_c1(qp, own, core::ptr::null_mut());
+        qp.cast::<Query>().write(Query::of_table(own));
         let _g = QueryGuard(qp);
         let r = crate::query::q_build::fulltext_link_map(qp, rd(this, CS_COL), crate::types::StringData { data, size }, lm);
         query_copy(ret, r);

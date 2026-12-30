@@ -5,12 +5,14 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::RefCell;
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use super::handle::{AnyHandle, Content, Handle, OwnedHandle};
-use crate::object_store::results::ResultsBox;
+use crate::object_store::results::Results;
 use crate::object_store::shared_realm::{RealmRef, WeakRealmRef};
 use crate::object_store::thread_safe_reference::{RealmReference, ResultsReference};
-use crate::query::query_box::{QueryBox, SharedOrdering};
+use crate::query::q::Query;
+use crate::query::query_box::SharedOrdering;
 
 /// `realm_t`
 pub(crate) type RealmHandle = Handle<RealmRef>;
@@ -44,31 +46,52 @@ impl Content for RealmReference {}
 /// `realm_query_t`
 pub(crate) type QueryHandle = Handle<QueryContent>;
 
-#[derive(Clone)]
 pub(crate) struct QueryContent {
-    pub(super) query: QueryBox,
+    /// `realm_query_find_first` changes the ordering in it, and `realm_results_filter` takes its conditions. A query of a
+    /// frozen realm is for all threads.
+    query: RwLock<Query>,
     pub(super) realm: WeakRealmRef,
     pub(super) ordering: Option<SharedOrdering>,
     /// What `realm_query_get_description()` returned last. It ends with a NUL.
     pub(super) description: RefCell<Vec<u8>>,
 }
 
+impl QueryContent {
+    pub(super) fn new(query: Query, ordering: Option<SharedOrdering>, realm: WeakRealmRef) -> Self {
+        QueryContent { query: RwLock::new(query), realm, ordering, description: RefCell::default() }
+    }
+
+    pub(super) fn query(&self) -> RwLockReadGuard<'_, Query> {
+        self.query.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn query_mut(&self) -> RwLockWriteGuard<'_, Query> {
+        self.query.write().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 impl Content for QueryContent {
     fn clone_handle(&self) -> OwnedHandle {
-        Handle::new(self.clone()).into() // Throws
+        let copy = QueryContent {
+            query: RwLock::new(self.query().clone()), // Throws
+            realm: self.realm.clone(),
+            ordering: self.ordering.clone(),
+            description: self.description.clone(),
+        };
+        Handle::new(copy).into()
     }
 }
 
 /// `realm_results_t`
-pub(crate) type ResultsHandle = Handle<ResultsBox>;
+pub(crate) type ResultsHandle = Handle<Results>;
 
-impl Content for ResultsBox {
+impl Content for Results {
     fn clone_handle(&self) -> OwnedHandle {
         Handle::new(self.clone()).into() // Throws
     }
 
     fn is_frozen(&self) -> bool {
-        ResultsBox::is_frozen(self)
+        Results::is_frozen(self)
     }
 
     fn reference(&self) -> OwnedHandle {

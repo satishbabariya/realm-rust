@@ -10,9 +10,9 @@ pub(crate) use super::collection::List;
 use super::collection::not_implemented;
 use crate::collection::base::ListBase;
 use crate::lst::lnk_lst::LnkLst;
-use crate::obj_list::ObjListClass;
+use crate::obj_list::ObjList;
 use crate::obj::{throw_illegal_operation, Obj};
-use crate::query::q::query_c1_list;
+use crate::query::q::Query;
 use crate::table::Table;
 use crate::types::{Mixed, TableRef};
 
@@ -36,17 +36,12 @@ impl List {
     }
 
     /// `get_query()`: a query for the linked objects.
-    ///
-    /// # Safety
-    /// `query` must be memory for a `Query`.
-    pub(crate) unsafe fn query(&self, query: *mut u8) {
+    pub(crate) fn query(&self) -> Query {
         let table = self.table(); // Throws
         let links = self.links().expect("the elements are links");
-        // SAFETY: same contract.
-        unsafe {
-            let table = Table::from_ref(&table).own_ref(); // Throws
-            query_c1_list(query, table, links.obj_list()) // Throws
-        }
+        // SAFETY: the table is alive, as the list is attached.
+        let table = unsafe { Table::from_ref(&table) }.own_ref(); // Throws
+        Query::of_list(table, links.clone_list()) // Throws
     }
 
     pub(crate) fn get_any(&self, ndx: usize) -> Mixed {

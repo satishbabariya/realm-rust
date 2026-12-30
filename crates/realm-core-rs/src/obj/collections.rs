@@ -7,7 +7,7 @@ use crate::dictionary::{string_bytes, Dictionary};
 use crate::libstdcxx::LocalVec;
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
-use crate::obj_list::ObjListClass;
+use crate::obj_list::ObjList;
 use crate::path_element::{FullPath, Path, PathElement};
 use crate::set::lnk_set::LnkSet;
 use crate::transact_log::StableIndex;
@@ -96,18 +96,18 @@ impl Obj {
         Some(collection)
     }
 
-    /// `get_linkcollection_ptr(ColKey)`: a new `ObjList` that the caller owns, or null if the column
-    /// is not a collection.
-    pub(crate) fn link_collection(&self, col: i64) -> *mut u8 {
+    /// `get_linkcollection_ptr(ColKey)`: the links in a collection, or `None` if the column is not
+    /// a collection.
+    pub(crate) fn link_collection(&self, col: i64) -> Option<Box<dyn ObjList>> {
         // Throws
         if col_has(col, ATTR_LIST) {
-            LnkLst::of(self, col).into_obj_list()
+            Some(Box::new(LnkLst::of(self, col)))
         } else if col_has(col, ATTR_SET) {
-            LnkSet::of(self, col).into_obj_list()
+            Some(Box::new(LnkSet::of(self, col)))
         } else if col_has(col, ATTR_DICTIONARY) {
-            self.with_dictionary(col, Dictionary::new_obj_list)
+            Some(self.with_dictionary(col, Dictionary::as_obj_list))
         } else {
-            core::ptr::null_mut()
+            None
         }
     }
 
@@ -138,16 +138,6 @@ fn enter_by_index(collection: &mut CollectionPtr, index: u64) -> bool {
     }
     let value = list.get(ndx); // Throws
     enter(collection, &PathElement::index(ndx), &value) // Throws
-}
-
-/// `LinkCollectionPtr Obj::get_linkcollection_ptr(ColKey) const`
-///
-/// # Safety
-/// `this` must be a live object, `ret` room for a pointer.
-pub unsafe fn get_linkcollection_ptr(ret: *mut *mut u8, this: *const Obj, col: i64) -> *mut *mut u8 {
-    // SAFETY: same contract.
-    unsafe { ret.write((*this).link_collection(col)) }; // Throws
-    ret
 }
 
 /// An object as the parent of the collections in its columns. The index is that of a column.

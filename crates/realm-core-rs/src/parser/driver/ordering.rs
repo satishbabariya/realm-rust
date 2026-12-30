@@ -36,10 +36,9 @@ impl Drop for LinkChainGuard {
 ///
 /// # Safety
 ///
-/// `ret` is storage for the returned pointer, `this` points to a live
-/// `DescriptorOrderingNode` and `drv` to a live `ParserDriver` with its base
+/// `this` points to a live `DescriptorOrderingNode` and `drv` to a live `ParserDriver` with its base
 /// table set.
-pub unsafe extern "C-unwind" fn descriptor_ordering_node_visit(ret: *mut *mut u8, this: *mut u8, drv: *mut u8) -> *mut *mut u8 {
+pub(crate) unsafe fn descriptor_ordering_node_visit(this: *mut u8, drv: *mut u8) -> Option<DescriptorOrdering> {
     // SAFETY: the caller's contract. Each `Local` is armed only once its object is
     // constructed in it (a zeroed vector or link chain counts as constructed).
     unsafe {
@@ -115,7 +114,6 @@ pub unsafe extern "C-unwind" fn descriptor_ordering_node_visit(ret: *mut *mut u8
                 ordering.prepend_sort(Descriptor::sort(property_columns, ascending));
             }
         }
-        *ret = ordering.map_or(core::ptr::null_mut(), DescriptorOrdering::into_shared);
-        ret
+        ordering
     }
 }

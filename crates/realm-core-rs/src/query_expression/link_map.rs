@@ -6,7 +6,7 @@
 //! query_engine/strings.rs (StringNodeFulltext owns a LinkMap too).
 
 use crate::lst::lnk_lst::LnkLst;
-use crate::obj_list::ObjListClass;
+use crate::obj_list::ObjList;
 use crate::bplustree::TreeRef;
 use crate::table::Table;
 use super::*;
@@ -26,9 +26,6 @@ use crate::dictionary::Dictionary;
 use crate::lst::key::KeyE;
 use crate::obj::{
     Obj, get_t_key as obj_get_objkey,
-};
-use crate::obj::collections::{
-    get_linkcollection_ptr as obj_get_linkcollection_ptr,
 };
 use crate::table::columns::get_opposite_column as table_get_opposite_column;
 use crate::table_ref::{const_table_ref_bool, const_table_ref_deref};
@@ -236,51 +233,14 @@ impl LocalObj {
     }
 }
 
-/// A `std::unique_ptr<LinkCollectionBase>` local.
-struct LinkCollection(*mut u8);
-impl LinkCollection {
-    /// # Safety
-    ///
-    /// The collection is non-null.
-    unsafe fn size(&self) -> usize {
-        // SAFETY: the caller's contract (see `# Safety`).
-        unsafe {
-            let f: unsafe extern "C-unwind" fn(*const u8) -> usize = core::mem::transmute(vfn(self.0, 0x10));
-            f(self.0)
-        }
-    }
-    /// # Safety
-    ///
-    /// The collection is non-null and has more than `i` links.
-    unsafe fn get_key(&self, i: usize) -> i64 {
-        // SAFETY: the caller's contract (see `# Safety`).
-        unsafe {
-            let f: unsafe extern "C-unwind" fn(*const u8, usize) -> i64 = core::mem::transmute(vfn(self.0, 0x20));
-            f(self.0, i)
-        }
-    }
-}
-impl Drop for LinkCollection {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: a non-null pointer is an owned collection; slot `VS_D0` is its deleting destructor.
-            unsafe {
-                let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(self.0, VS_D0));
-                f(self.0)
-            }
-        }
-    }
-}
+/// The links in this column.
+///
 /// # Safety
 ///
 /// `obj` points to a live `Obj` with the link collection column `col`.
-unsafe fn linkcollection_ptr(obj: *const u8, col: i64) -> LinkCollection {
+unsafe fn linkcollection_ptr(obj: *const u8, col: i64) -> Box<dyn ObjList> {
     // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let mut p: *mut u8 = core::ptr::null_mut();
-        obj_get_linkcollection_ptr(&mut p, obj.cast(), col);
-        LinkCollection(p)
-    }
+    unsafe { (*obj.cast::<Obj>()).link_collection(col) }.expect("the column has a collection of links") // Throws
 }
 
 /// A local `std::vector<ObjKey>` freed on scope exit.
@@ -504,9 +464,9 @@ pub unsafe extern "C-unwind" fn link_map_map_links_key(lm: *const u8, column: us
             match pe_type(pe) {
                 PE_ALL => {
                     let coll = linkcollection_ptr(obj.ptr(), col);
-                    let sz = coll.size();
+                    let sz = coll.len();
                     for t in 0..sz {
-                        if !link_map_map_links_key(lm, column + 1, coll.get_key(t), f) {
+                        if !link_map_map_links_key(lm, column + 1, coll.key(t), f) {
                             return false;
                         }
                     }
@@ -528,7 +488,7 @@ pub unsafe extern "C-unwind" fn link_map_map_links_key(lm: *const u8, column: us
                         } else if ndx >= sz {
                             return true;
                         }
-                        if !link_map_map_links_key(lm, column + 1, ObjListClass::key(&list, ndx), f) {
+                        if !link_map_map_links_key(lm, column + 1, ObjList::key(&list, ndx), f) {
                             return false;
                         }
                     }
@@ -761,9 +721,9 @@ pub unsafe extern "C-unwind" fn link_map_get_origin_objkeys(
                 let o = LocalObj::get(link_table.table, rd(p, 0));
                 if link_col & ATTR_COLLECTION != 0 {
                     let coll = linkcollection_ptr(o.ptr(), link_col);
-                    let sz = coll.size();
+                    let sz = coll.len();
                     for i in 0..sz {
-                        let x = coll.get_key(i);
+                        let x = coll.key(i);
                         if x != NULL_KEY {
                             push_key(r, x);
                         }

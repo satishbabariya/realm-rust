@@ -37,12 +37,6 @@ fn throw_stale(message: &[u8]) -> ! {
 }
 
 impl TreeIterator {
-    /// # Safety
-    /// `this` must be an iterator that keeps the promises of [`TreeIterator`] during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
-        // SAFETY: same contract.
-        unsafe { &*this.cast() }
-    }
 
     /// Constructs the members. `ndx` is the position.
     ///
@@ -93,6 +87,26 @@ impl TreeIterator {
         this.key.set(other.key.get());
         this.leaf_invalid.set(other.leaf_invalid.get());
         this.leaf_start_pos.set(this.position.get().wrapping_sub(this.state.index.get()));
+    }
+
+    /// `Iterator(tree, 0)`, at an address of its own, because it must stay in place.
+    pub(crate) fn boxed(tree: &ClusterTree) -> Box<Self> {
+        let mut this = Box::new_uninit();
+        // SAFETY: the box stays in place. The constructor has written it if it returns.
+        unsafe {
+            Self::construct(this.as_mut_ptr(), tree, 0); // Throws
+            this.assume_init()
+        }
+    }
+
+    /// A copy at an address of its own.
+    pub(crate) fn to_box(&self) -> Box<Self> {
+        let mut copy = Box::new_uninit();
+        // SAFETY: as above. The tree is that of this, which is alive.
+        unsafe {
+            Self::copy_construct(copy.as_mut_ptr(), self); // Throws
+            copy.assume_init()
+        }
     }
 
     /// Runs `f` with a local iterator. Its destructor does nothing.

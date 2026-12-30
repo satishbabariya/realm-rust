@@ -269,7 +269,7 @@ fn new_value_obj_key() -> *mut u8 {
 unsafe fn empty_query(ret: *mut u8) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        q::query_c1(ret);
+        q::qp(ret).write(q::Query::default());
         ret
     }
 }

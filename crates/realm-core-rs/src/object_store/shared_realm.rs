@@ -55,12 +55,6 @@ const NOT_VERSIONED: u64 = u64::MAX;
 pub(crate) struct RealmRef(SharedPtr);
 
 impl RealmRef {
-    /// # Safety
-    /// `realm` must have a [`Realm`].
-    pub(crate) unsafe fn of(realm: &SharedPtr) -> &Self {
-        // SAFETY: both types have the same layout.
-        unsafe { &*(&raw const *realm).cast() }
-    }
 
     pub(crate) fn shared(&self) -> &SharedPtr {
         &self.0

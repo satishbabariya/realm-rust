@@ -13,6 +13,13 @@ pub(crate) struct RaceDetector(AtomicBool);
 /// `util::CriticalSection`: it ends when this is dropped, also while an exception unwinds.
 pub(crate) struct CriticalSection<'a>(&'a AtomicBool);
 
+/// A copy is not in a critical section.
+impl Clone for RaceDetector {
+    fn clone(&self) -> Self {
+        Self::new()
+    }
+}
+
 impl RaceDetector {
     pub(crate) const fn new() -> Self {
         RaceDetector(AtomicBool::new(false))

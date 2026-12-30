@@ -25,7 +25,7 @@ use crate::libstdcxx::{LocalVec, StdVec};
 use crate::obj::Obj;
 use crate::object_store::collection::{Accessor, Collection, Dictionary, List, Set};
 use crate::object_store::object::Object;
-use crate::object_store::results::{results_table_c1, ResultsBox};
+use crate::object_store::results::Results;
 use crate::object_store::shared_realm::RealmRef;
 use crate::object_store::thread_safe_reference::ObjectReference;
 use crate::table::columns::get_link_target;
@@ -249,10 +249,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_object_find_with_primary_key(
 pub(crate) extern "C-unwind" fn realm_object_find_all(realm: &RealmHandle, class: u32) -> Option<Box<ResultsHandle>> {
     wrap_err(|| {
         let table = table_ref_of(realm, class); // Throws
-        let mut realm = realm.realm().shared().clone();
-        // SAFETY: the table is one of the realm. The realm is moved from.
-        let results = unsafe { ResultsBox::construct(|results| results_table_c1(results, (&raw mut realm).cast(), table)) }; // Throws
-        Some(Handle::new(results))
+        Some(Handle::new(Results::of_table(realm.realm(), table))) // Throws
     })
 }
 

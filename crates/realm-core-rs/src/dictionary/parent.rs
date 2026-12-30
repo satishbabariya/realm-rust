@@ -8,6 +8,7 @@ use crate::collection::base::{
 use crate::error::noexcept;
 use crate::libstdcxx::LocalVec;
 use crate::obj::Obj;
+use crate::obj_list::ObjList;
 use crate::path_element::{FullPath, Path, PathElement};
 use crate::to_string::OStream;
 use crate::transact_log::StableIndex;
@@ -54,12 +55,8 @@ impl CollectionBase for Dictionary {
         // SAFETY: the key is in the dictionary. The element has a copy of it.
         PathElement::with_copied_key(unsafe { string_bytes(&key) }, f) // Throws
     }
-    fn clone_as_obj_list(&self) -> *mut u8 {
-        if self.value_type() == data_type::LINK {
-            self.new_obj_list() // Throws
-        } else {
-            core::ptr::null_mut()
-        }
+    fn clone_as_obj_list(&self) -> Option<Box<dyn ObjList>> {
+        (self.value_type() == data_type::LINK).then(|| self.as_obj_list()) // Throws
     }
     fn as_dictionary(&self) -> Option<&Dictionary> {
         Some(self)
