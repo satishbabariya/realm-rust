@@ -118,31 +118,96 @@ const _: () = assert!(VS_SEARCH_INDEX_INIT == 0x90 && VS_FIND_FIRST_LOCAL_IMPL =
 const _: () = assert!(L::QueryStateBase_match_VSLOT == 0x18 && L::QueryStateBase_m_source_column == 48);
 
 // IndexEvaluator (and std::optional<IndexEvaluator>: the engaged flag follows)
-pub(crate) const IE_MATCHES: usize = L::IndexEvaluator_m_index_matches;
-pub(crate) const IE_ACTUAL_KEY: usize = L::IndexEvaluator_m_actual_key;
-pub(crate) const IE_LAST_START_KEY: usize = L::IndexEvaluator_m_last_start_key;
-pub(crate) const IE_RESULTS_START: usize = L::IndexEvaluator_m_results_start;
-pub(crate) const IE_RESULTS_NDX: usize = L::IndexEvaluator_m_results_ndx;
-pub(crate) const IE_RESULTS_END: usize = L::IndexEvaluator_m_results_end;
-pub(crate) const IE_MATCHING_KEYS: usize = L::IndexEvaluator_m_matching_keys;
-pub(crate) const IE_SIZE: usize = L::IndexEvaluator_SIZE;
-const _: () = assert!(IE_MATCHES == 0 && IE_ACTUAL_KEY == 16 && IE_LAST_START_KEY == 24 && IE_RESULTS_START == 32);
-const _: () = assert!(IE_RESULTS_NDX == 40 && IE_RESULTS_END == 48 && IE_MATCHING_KEYS == 56 && IE_SIZE == 64);
-const _: () = assert!(L::OptIndexEvaluator_SIZE == IE_SIZE + 8);
+/// `realm::IndexEvaluator`: the keys that a search index found for a node.
+#[repr(C)]
+pub(crate) struct IndexEvaluator {
+    /// `std::shared_ptr<IntegerColumn> m_index_matches`: the pointer
+    pub(crate) index_matches: *mut u8,
+    /// and its control block.
+    pub(crate) index_matches_cb: *mut u8,
+    /// `ObjKey m_actual_key`
+    pub(crate) actual_key: i64,
+    /// `ObjKey m_last_start_key`
+    pub(crate) last_start_key: i64,
+    /// `size_t m_results_start`
+    pub(crate) results_start: usize,
+    /// `size_t m_results_ndx`
+    pub(crate) results_ndx: usize,
+    /// `size_t m_results_end`
+    pub(crate) results_end: usize,
+    /// `const std::vector<ObjKey>* m_matching_keys`
+    pub(crate) matching_keys: *const CxxVec<8>,
+}
+/// `std::optional<IndexEvaluator>`
+#[repr(C)]
+pub(crate) struct OptIndexEvaluator {
+    pub(crate) value: IndexEvaluator,
+    pub(crate) engaged: bool,
+}
+pub(crate) const IE_SIZE: usize = core::mem::size_of::<IndexEvaluator>();
+const _: () = {
+    use core::mem::offset_of;
+    assert!(offset_of!(IndexEvaluator, index_matches) == L::IndexEvaluator_m_index_matches);
+    assert!(offset_of!(IndexEvaluator, actual_key) == L::IndexEvaluator_m_actual_key);
+    assert!(offset_of!(IndexEvaluator, last_start_key) == L::IndexEvaluator_m_last_start_key);
+    assert!(offset_of!(IndexEvaluator, results_start) == L::IndexEvaluator_m_results_start);
+    assert!(offset_of!(IndexEvaluator, results_ndx) == L::IndexEvaluator_m_results_ndx);
+    assert!(offset_of!(IndexEvaluator, results_end) == L::IndexEvaluator_m_results_end);
+    assert!(offset_of!(IndexEvaluator, matching_keys) == L::IndexEvaluator_m_matching_keys);
+    assert!(IE_SIZE == L::IndexEvaluator_SIZE && IE_SIZE == 64);
+    assert!(offset_of!(OptIndexEvaluator, engaged) == IE_SIZE);
+    assert!(core::mem::size_of::<OptIndexEvaluator>() == L::OptIndexEvaluator_SIZE);
+};
+/// An `IndexEvaluator*` as a pointer to its typed fields.
+#[inline]
+pub(crate) fn iev(p: *const u8) -> *mut IndexEvaluator {
+    p.cast_mut().cast()
+}
+/// A `std::optional<IndexEvaluator>*` as a pointer to its typed fields.
+#[inline]
+pub(crate) fn oiev(p: *const u8) -> *mut OptIndexEvaluator {
+    p.cast_mut().cast()
+}
 
 // NotNode
-const NOT_CONDITION: usize = L::NotNode_m_condition;
-const NOT_RANGE_START: usize = L::NotNode_m_known_range_start;
-const NOT_RANGE_END: usize = L::NotNode_m_known_range_end;
-const NOT_FIRST: usize = L::NotNode_m_first_in_known_range;
-const NOT_SIZE: usize = L::NotNode_SIZE;
-const _: () = assert!(NOT_CONDITION == 112 && NOT_RANGE_START == 120 && NOT_RANGE_END == 128);
-const _: () = assert!(NOT_FIRST == 136 && NOT_SIZE == 144);
+/// `realm::NotNode`
+#[repr(C)]
+pub(crate) struct NotNode {
+    pub(crate) base: ParentNode,
+    /// `std::unique_ptr<ParentNode> m_condition`
+    pub(crate) condition: *mut u8,
+    pub(crate) known_range_start: usize,
+    pub(crate) known_range_end: usize,
+    pub(crate) first_in_known_range: usize,
+}
+pub(crate) const NOT_SIZE: usize = core::mem::size_of::<NotNode>();
+const _: () = {
+    use core::mem::offset_of;
+    assert!(offset_of!(NotNode, condition) == L::NotNode_m_condition);
+    assert!(offset_of!(NotNode, known_range_start) == L::NotNode_m_known_range_start);
+    assert!(offset_of!(NotNode, known_range_end) == L::NotNode_m_known_range_end);
+    assert!(offset_of!(NotNode, first_in_known_range) == L::NotNode_m_first_in_known_range);
+    assert!(NOT_SIZE == L::NotNode_SIZE);
+};
+#[inline]
+pub(crate) fn notn(p: *const u8) -> *mut NotNode {
+    p.cast_mut().cast()
+}
 
 // ExpressionNode
-const EXPR: usize = L::ExpressionNode_m_expression;
-const EXPR_SIZE: usize = L::ExpressionNode_SIZE;
-const _: () = assert!(EXPR == 112 && EXPR_SIZE == 120);
+/// `realm::ExpressionNode`
+#[repr(C)]
+pub(crate) struct ExpressionNode {
+    pub(crate) base: ParentNode,
+    /// `std::unique_ptr<Expression> m_expression`
+    pub(crate) expression: *mut u8,
+}
+const EXPR_SIZE: usize = core::mem::size_of::<ExpressionNode>();
+const _: () = assert!(core::mem::offset_of!(ExpressionNode, expression) == L::ExpressionNode_m_expression && EXPR_SIZE == L::ExpressionNode_SIZE);
+#[inline]
+fn exn(p: *const u8) -> *mut ExpressionNode {
+    p.cast_mut().cast()
+}
 const _: () = assert!(L::Expression_init_VSLOT == 0x10 && L::Expression_find_first_VSLOT == 0x18);
 const _: () = assert!(L::Expression_set_base_table_VSLOT == 0x20 && L::Expression_set_cluster_VSLOT == 0x28);
 const _: () = assert!(L::Expression_collect_dependencies_VSLOT == 0x30 && L::Expression_description_VSLOT == 0x40);
@@ -1037,13 +1102,13 @@ pub unsafe extern "C-unwind" fn parent_node_find_all_local(this: *mut u8, mut st
 pub(crate) unsafe fn ie_default(ie: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        wr::<[usize; 2]>(ie, IE_MATCHES, [0, 0]);
-        wr::<i64>(ie, IE_ACTUAL_KEY, NULL_KEY);
-        wr::<i64>(ie, IE_LAST_START_KEY, NULL_KEY);
-        wr::<usize>(ie, IE_RESULTS_START, 0);
-        wr::<usize>(ie, IE_RESULTS_NDX, 0);
-        wr::<usize>(ie, IE_RESULTS_END, 0);
-        wr::<usize>(ie, IE_MATCHING_KEYS, 0);
+        (*iev(ie)).index_matches = core::ptr::null_mut(); (*iev(ie)).index_matches_cb = core::ptr::null_mut();
+        (*iev(ie)).actual_key = NULL_KEY;
+        (*iev(ie)).last_start_key = NULL_KEY;
+        (*iev(ie)).results_start = 0;
+        (*iev(ie)).results_ndx = 0;
+        (*iev(ie)).results_end = 0;
+        (*iev(ie)).matching_keys = core::ptr::null();
     }
 }
 
@@ -1056,7 +1121,7 @@ pub(crate) unsafe fn ie_default(ie: *mut u8) {
 unsafe fn ie_release(ie: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let cb: *mut u8 = rd(ie, IE_MATCHES + 8);
+        let cb: *mut u8 = (*iev(ie)).index_matches_cb;
         if !cb.is_null() {
             crate::db::sp_release(cb);
         }
@@ -1072,7 +1137,7 @@ unsafe fn ie_release(ie: *mut u8) {
 pub(crate) unsafe fn opt_ie_engaged(opt: *const u8) -> bool {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        rd::<u8>(opt, IE_SIZE) != 0
+        (*oiev(opt)).engaged
     }
 }
 
@@ -1087,19 +1152,19 @@ pub(crate) unsafe fn opt_ie_assign_default(opt: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         if opt_ie_engaged(opt) {
-            let cb: *mut u8 = rd(opt, IE_MATCHES + 8);
-            wr::<[usize; 2]>(opt, IE_MATCHES, [0, 0]);
+            let cb: *mut u8 = (*iev(opt)).index_matches_cb;
+            (*iev(opt)).index_matches = core::ptr::null_mut(); (*iev(opt)).index_matches_cb = core::ptr::null_mut();
             if !cb.is_null() {
                 crate::db::sp_release(cb);
             }
-            wr::<i64>(opt, IE_ACTUAL_KEY, NULL_KEY);
-            wr::<i64>(opt, IE_LAST_START_KEY, NULL_KEY);
-            wr::<usize>(opt, IE_RESULTS_START, 0);
-            wr::<usize>(opt, IE_RESULTS_NDX, 0);
-            wr::<usize>(opt, IE_RESULTS_END, 0);
-            wr::<usize>(opt, IE_MATCHING_KEYS, 0);
+            (*iev(opt)).actual_key = NULL_KEY;
+            (*iev(opt)).last_start_key = NULL_KEY;
+            (*iev(opt)).results_start = 0;
+            (*iev(opt)).results_ndx = 0;
+            (*iev(opt)).results_end = 0;
+            (*iev(opt)).matching_keys = core::ptr::null();
         } else {
-            wr::<u8>(opt, IE_SIZE, 1);
+            (*oiev(opt)).engaged = true;
             ie_default(opt);
         }
     }
@@ -1114,7 +1179,7 @@ pub(crate) unsafe fn opt_ie_reset(opt: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         if opt_ie_engaged(opt) {
-            wr::<u8>(opt, IE_SIZE, 0);
+            (*oiev(opt)).engaged = false;
             ie_release(opt);
         }
     }
@@ -1129,14 +1194,14 @@ pub(crate) unsafe fn opt_ie_reset(opt: *mut u8) {
 pub(crate) unsafe fn opt_ie_copy_construct(dst: *mut u8, src: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        wr::<u8>(dst, IE_SIZE, 0);
+        (*oiev(dst)).engaged = false;
         if opt_ie_engaged(src) {
             core::ptr::copy_nonoverlapping(src, dst, IE_SIZE);
-            let cb: *mut u8 = rd(src, IE_MATCHES + 8);
+            let cb: *mut u8 = (*iev(src)).index_matches_cb;
             if !cb.is_null() {
                 crate::db::sp_add_ref(cb);
             }
-            wr::<u8>(dst, IE_SIZE, 1);
+            (*oiev(dst)).engaged = true;
         }
     }
 }
@@ -1258,24 +1323,24 @@ impl Drop for HeapGuard {
 pub unsafe extern "C-unwind" fn index_evaluator_init(this: *mut u8, index: *mut u8, value: Mixed) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        wr::<usize>(this, IE_MATCHING_KEYS, 0);
+        (*iev(this)).matching_keys = core::ptr::null();
         let mut res = InternalFindResult { payload: 0, start_ndx: 0, end_ndx: 0 };
-        wr::<i64>(this, IE_LAST_START_KEY, NULL_KEY);
-        wr::<usize>(this, IE_RESULTS_START, 0);
+        (*iev(this)).last_start_key = NULL_KEY;
+        (*iev(this)).results_start = 0;
         let f: unsafe extern "C-unwind" fn(*const u8, Mixed, *mut InternalFindResult) -> i32 =
             core::mem::transmute(vfn(index, L::SearchIndex_find_all_no_copy_VSLOT));
         let fr = f(index, value, &mut res);
 
         // m_index_matches.reset();
-        let cb: *mut u8 = rd(this, IE_MATCHES + 8);
-        wr::<[usize; 2]>(this, IE_MATCHES, [0, 0]);
+        let cb: *mut u8 = (*iev(this)).index_matches_cb;
+        (*iev(this)).index_matches = core::ptr::null_mut(); (*iev(this)).index_matches_cb = core::ptr::null_mut();
         if !cb.is_null() {
             crate::db::sp_release(cb);
         }
         match fr {
             FIND_RES_SINGLE => {
-                wr::<i64>(this, IE_ACTUAL_KEY, res.payload);
-                wr::<usize>(this, IE_RESULTS_END, 1);
+                (*iev(this)).actual_key = res.payload;
+                (*iev(this)).results_end = 1;
             }
             FIND_RES_COLUMN => {
                 let root: *const u8 = rd(index, L::SearchIndex_m_root_array);
@@ -1297,22 +1362,22 @@ pub unsafe extern "C-unwind" fn index_evaluator_init(this: *mut u8, index: *mut 
                 wr::<*const u8>(cbn, 0, sp_counted_ptr_integer_column_vptr());
                 wr::<u64>(cbn, 8, 0x0000_0001_0000_0001);
                 wr::<*mut u8>(cbn, 16, col);
-                let old: *mut u8 = rd(this, IE_MATCHES + 8);
-                wr::<*mut u8>(this, IE_MATCHES, col);
-                wr::<*mut u8>(this, IE_MATCHES + 8, cbn);
+                let old: *mut u8 = (*iev(this)).index_matches_cb;
+                (*iev(this)).index_matches = col;
+                (*iev(this)).index_matches_cb = cbn;
                 if !old.is_null() {
                     crate::db::sp_release(old);
                 }
-                wr::<usize>(this, IE_RESULTS_START, res.start_ndx);
-                wr::<usize>(this, IE_RESULTS_END, res.end_ndx);
-                wr::<i64>(this, IE_ACTUAL_KEY, bptree_int_get(col, res.start_ndx));
+                (*iev(this)).results_start = res.start_ndx;
+                (*iev(this)).results_end = res.end_ndx;
+                (*iev(this)).actual_key = bptree_int_get(col, res.start_ndx);
             }
             FIND_RES_NOT_FOUND => {
-                wr::<usize>(this, IE_RESULTS_END, 0);
+                (*iev(this)).results_end = 0;
             }
             _ => {}
         }
-        wr::<usize>(this, IE_RESULTS_NDX, rd(this, IE_RESULTS_START));
+        (*iev(this)).results_ndx = (*iev(this)).results_start;
     }
 }
 
@@ -1327,15 +1392,15 @@ pub unsafe extern "C-unwind" fn index_evaluator_init_storage(this: *mut u8, stor
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         let storage = storage_raw.cast::<CxxVec<8>>();
-        wr(this, IE_MATCHING_KEYS, storage);
-        wr::<i64>(this, IE_ACTUAL_KEY, NULL_KEY);
-        wr::<i64>(this, IE_LAST_START_KEY, NULL_KEY);
-        wr::<usize>(this, IE_RESULTS_START, 0);
+        (*iev(this)).matching_keys = storage;
+        (*iev(this)).actual_key = NULL_KEY;
+        (*iev(this)).last_start_key = NULL_KEY;
+        (*iev(this)).results_start = 0;
         let n = (*storage).len();
-        wr::<usize>(this, IE_RESULTS_END, n);
-        wr::<usize>(this, IE_RESULTS_NDX, 0);
+        (*iev(this)).results_end = n;
+        (*iev(this)).results_ndx = 0;
         if n != 0 {
-            wr::<i64>(this, IE_ACTUAL_KEY, rd((*storage).at(0), 0));
+            (*iev(this)).actual_key = rd((*storage).at(0), 0);
         }
     }
 }
@@ -1349,16 +1414,16 @@ pub unsafe extern "C-unwind" fn index_evaluator_init_storage(this: *mut u8, stor
 unsafe fn ie_get_internal(this: *const u8, ndx: usize) -> i64 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let mk: *const CxxVec<8> = rd(this, IE_MATCHING_KEYS);
+        let mk: *const CxxVec<8> = (*iev(this)).matching_keys;
         if !mk.is_null() {
             return rd((*mk).at(ndx), 0);
         }
-        let col: *const u8 = rd(this, IE_MATCHES);
+        let col: *const u8 = (*iev(this)).index_matches;
         if !col.is_null() {
             return bptree_int_get(col, ndx);
         }
-        if rd::<usize>(this, IE_RESULTS_END) == 1 {
-            return rd(this, IE_ACTUAL_KEY);
+        if (*iev(this)).results_end == 1 {
+            return (*iev(this)).actual_key;
         }
         NULL_KEY
     }
@@ -1383,25 +1448,25 @@ pub unsafe extern "C-unwind" fn index_evaluator_do_search_index(
             return NPOS;
         }
         let first_key = crate::cluster::Cluster::from_ptr(cluster).key(start);
-        if first_key < rd::<i64>(this, IE_LAST_START_KEY) {
-            let rs: usize = rd(this, IE_RESULTS_START);
-            wr(this, IE_RESULTS_NDX, rs);
-            let k = if rs != rd::<usize>(this, IE_RESULTS_END) { ie_get_internal(this, rs) } else { NULL_KEY };
-            wr(this, IE_ACTUAL_KEY, k);
+        if first_key < (*iev(this)).last_start_key {
+            let rs: usize = (*iev(this)).results_start;
+            (*iev(this)).results_ndx = rs;
+            let k = if rs != (*iev(this)).results_end { ie_get_internal(this, rs) } else { NULL_KEY };
+            (*iev(this)).actual_key = k;
         }
-        wr(this, IE_LAST_START_KEY, first_key);
+        (*iev(this)).last_start_key = first_key;
 
-        if rd::<usize>(this, IE_RESULTS_NDX) < rd::<usize>(this, IE_RESULTS_END) {
-            while first_key > rd::<i64>(this, IE_ACTUAL_KEY) {
-                let n = rd::<usize>(this, IE_RESULTS_NDX) + 1;
-                wr(this, IE_RESULTS_NDX, n);
-                if n == rd::<usize>(this, IE_RESULTS_END) {
+        if (*iev(this)).results_ndx < (*iev(this)).results_end {
+            while first_key > (*iev(this)).actual_key {
+                let n = (*iev(this)).results_ndx + 1;
+                (*iev(this)).results_ndx = n;
+                if n == (*iev(this)).results_end {
                     return NPOS;
                 }
-                wr(this, IE_ACTUAL_KEY, ie_get_internal(this, n));
+                (*iev(this)).actual_key = ie_get_internal(this, n);
             }
             let last_key = crate::cluster::Cluster::from_ptr(cluster).key(end - 1);
-            let actual: i64 = rd(this, IE_ACTUAL_KEY);
+            let actual: i64 = (*iev(this)).actual_key;
             if actual > last_key {
                 return NPOS;
             }
@@ -1423,7 +1488,7 @@ pub unsafe extern "C-unwind" fn index_evaluator_do_search_index(
 unsafe fn not_condition(this: *const u8) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        rd(this, NOT_CONDITION)
+        (*notn(this)).condition
     }
 }
 
@@ -1449,9 +1514,9 @@ pub unsafe extern "C-unwind" fn not_node_evaluate_at(this: *mut u8, rowndx: usiz
 pub unsafe extern "C-unwind" fn not_node_update_known(this: *mut u8, start: usize, end: usize, first: usize) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        wr(this, NOT_RANGE_START, start);
-        wr(this, NOT_RANGE_END, end);
-        wr(this, NOT_FIRST, first);
+        (*notn(this)).known_range_start = start;
+        (*notn(this)).known_range_end = end;
+        (*notn(this)).first_in_known_range = first;
     }
 }
 
@@ -1481,7 +1546,7 @@ pub unsafe extern "C-unwind" fn not_node_find_first_loop(this: *mut u8, start: u
 unsafe fn known(this: *const u8) -> (usize, usize, usize) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        (rd(this, NOT_RANGE_START), rd(this, NOT_RANGE_END), rd(this, NOT_FIRST))
+        ((*notn(this)).known_range_start, (*notn(this)).known_range_end, (*notn(this)).first_in_known_range)
     }
 }
 
@@ -1520,7 +1585,7 @@ pub unsafe extern "C-unwind" fn not_node_find_first_covers_known(this: *mut u8, 
 pub unsafe extern "C-unwind" fn not_node_find_first_covered_by_known(this: *mut u8, start: usize, end: usize) -> usize {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let kf: usize = rd(this, NOT_FIRST);
+        let kf: usize = (*notn(this)).first_in_known_range;
         if kf != NPOS {
             if kf > end {
                 return NPOS;
@@ -1651,9 +1716,9 @@ pub unsafe extern "C-unwind" fn not_node_cluster_changed(this: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         set_cluster(not_condition(this), cluster_of(this));
-        wr::<usize>(this, NOT_RANGE_START, 0);
-        wr::<usize>(this, NOT_RANGE_END, 0);
-        wr::<usize>(this, NOT_FIRST, NPOS);
+        (*notn(this)).known_range_start = 0;
+        (*notn(this)).known_range_end = 0;
+        (*notn(this)).first_in_known_range = NPOS;
     }
 }
 
@@ -1745,12 +1810,12 @@ pub unsafe extern "C-unwind" fn not_node_clone(ret: *mut *mut u8, this: *const u
         parent_copy_construct(p, this);
         let g = CtorGuard { this: p, dtor: parent_destroy };
         let cond = not_condition(this);
-        wr::<*mut u8>(p, NOT_CONDITION, if cond.is_null() { core::ptr::null_mut() } else { v_clone(cond) });
+        (*notn(p)).condition = if cond.is_null() { core::ptr::null_mut() } else { v_clone(cond) };
         g.disarm();
         core::mem::forget(hg);
-        wr::<usize>(p, NOT_RANGE_START, rd(this, NOT_RANGE_START));
-        wr::<usize>(p, NOT_RANGE_END, rd(this, NOT_RANGE_END));
-        wr::<usize>(p, NOT_FIRST, rd(this, NOT_FIRST));
+        (*notn(p)).known_range_start = (*notn(this)).known_range_start;
+        (*notn(p)).known_range_end = (*notn(this)).known_range_end;
+        (*notn(p)).first_in_known_range = (*notn(this)).first_in_known_range;
         wr(p, 0, not_node_vptr());
         *ret = p;
         ret
@@ -1815,7 +1880,7 @@ pub unsafe extern "C" fn not_node_d0(this: *mut u8) {
 unsafe fn expression(this: *const u8) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        rd(this, EXPR)
+        (*exn(this)).expression
     }
 }
 
@@ -1828,7 +1893,7 @@ unsafe fn expression_node_construct(this: *mut u8, expression_slot: *mut *mut u8
     unsafe {
         parent_default_construct(this);
         wr(this, 0, expression_node_vptr());
-        wr(this, EXPR, *expression_slot);
+        (*exn(this)).expression = *expression_slot;
         *expression_slot = core::ptr::null_mut();
         (*pn(this)).dt = 50.0f64;
     }
@@ -1873,7 +1938,7 @@ unsafe fn expression_node_copy_construct(this: *mut u8, from: *const u8) {
             core::mem::transmute(vfn(e, L::Expression_clone_VSLOT));
         f(&mut out, e);
         g.disarm();
-        wr(this, EXPR, out);
+        (*exn(this)).expression = out;
         wr(this, 0, expression_node_vptr());
     }
 }

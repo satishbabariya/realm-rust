@@ -15,7 +15,7 @@ use crate::array_mixed::Mixed;
 use crate::cluster_tree::Step;
 use crate::db::{logger_log, logger_log_cat, p_bytes, p_int, p_string, p_uint, would_log, LEVEL_DEBUG, Printable};
 use crate::obj::{self, Obj};
-use crate::query_engine::{gather_children, set_cluster, v_collect_dependencies, v_describe_expression, CxxVec, LocalVec, NPOS, pn};
+use crate::query_engine::{gather_children, set_cluster, v_collect_dependencies, v_describe_expression, CxxVec, LocalVec, NPOS, pn, iev};
 use crate::serializer::{s_append, s_assign, s_bytes, s_len, s_move_assign, s_prepend};
 use crate::table::aggregates::{self as agg, AggLeaf, Extreme};
 use crate::types::OptMixed;
@@ -175,11 +175,11 @@ unsafe fn remove_child(pn: *mut u8, best: usize) {
 unsafe fn ie_size(ie: *const u8) -> usize {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let mk: *const CxxVec<8> = rd(ie, crate::query_engine::IE_MATCHING_KEYS);
+        let mk: *const CxxVec<8> = (*iev(ie)).matching_keys;
         if !mk.is_null() {
             return (*mk).len();
         }
-        rd::<usize>(ie, crate::query_engine::IE_RESULTS_END) - rd::<usize>(ie, crate::query_engine::IE_RESULTS_START)
+        (*iev(ie)).results_end - (*iev(ie)).results_start
     }
 }
 /// `IndexEvaluator::get(ndx)`
@@ -189,16 +189,16 @@ unsafe fn ie_size(ie: *const u8) -> usize {
 unsafe fn ie_get(ie: *const u8, ndx: usize) -> i64 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let ndx = ndx + rd::<usize>(ie, crate::query_engine::IE_RESULTS_START);
-        let mk: *const CxxVec<8> = rd(ie, crate::query_engine::IE_MATCHING_KEYS);
+        let ndx = ndx + (*iev(ie)).results_start;
+        let mk: *const CxxVec<8> = (*iev(ie)).matching_keys;
         if !mk.is_null() {
             return *((*mk).at(ndx) as *const i64);
         }
-        let matches: *const u8 = rd(ie, crate::query_engine::IE_MATCHES);
+        let matches: *const u8 = (*iev(ie)).index_matches;
         if !matches.is_null() {
             int_column_get(matches, ndx)
-        } else if rd::<usize>(ie, crate::query_engine::IE_RESULTS_END) == 1 {
-            rd(ie, crate::query_engine::IE_ACTUAL_KEY)
+        } else if (*iev(ie)).results_end == 1 {
+            (*iev(ie)).actual_key
         } else {
             NULL_KEY
         }

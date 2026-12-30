@@ -95,8 +95,7 @@ pub(crate) const STATE_OR_CONDITION_CHILDREN: u32 = 2;
 const VS_D0: usize = 8;
 const VS_CLONE_OBJ_LIST: usize = L::ObjList_clone_obj_list_VSLOT;
 const TABLE_TYPE_ASYMMETRIC: u8 = 2;
-const NOT_CONDITION: usize = L::NotNode_m_condition;
-const NOT_SIZE: usize = L::NotNode_SIZE;
+use crate::query_engine::{notn, NOT_SIZE};
 const EXPR_NODE_SIZE: usize = L::ExpressionNode_SIZE;
 /// `Expression::get_base_table()`: between `collect_dependencies` and
 /// `description`.
@@ -1165,7 +1164,7 @@ pub(crate) unsafe fn add_expression_node(q: *mut u8, expr: *mut *mut u8) {
 unsafe fn or_conditions(or_node: *mut u8) -> *mut CxxVec<8> {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        or_node.add(super::or_node::OR_CONDITIONS).cast()
+        &raw mut (*super::or_node::orn(or_node)).conditions
     }
 }
 
@@ -1310,7 +1309,7 @@ unsafe fn new_not_node(condition: *mut u8) -> *mut u8 {
         let p = operator_new(NOT_SIZE);
         parent_default_construct(p);
         (*pn(p)).dt = 50.0f64;
-        wr(p, NOT_CONDITION, condition);
+        (*notn(p)).condition = condition;
         wr(p, 0, crate::query_engine::rtti::not_node_vptr());
         p
     }
