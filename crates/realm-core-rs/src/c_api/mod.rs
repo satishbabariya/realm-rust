@@ -19,20 +19,18 @@ pub mod notifications;
 pub mod query;
 pub mod realm;
 pub mod schema;
+mod user_code;
 pub mod util;
 
-use crate::c_api::error::set_last_exception;
-use crate::catch::{catch_all, ExceptionPtr};
+use crate::c_api::error::set_last_error;
+use crate::error::attempt;
 
 /// `wrap_err(f)` from `c_api/util.hpp`:
 /// `try { return f(); } catch (...) { set_last_exception(std::current_exception()); return {}; }`.
 /// `R::default()` stands for the value-initialised `{}`.
 pub(crate) fn wrap_err<R: Default>(f: impl FnOnce() -> R) -> R {
-    let mut result = None;
-    catch_all(|| result = Some(f()), |_| {
-        let mut exception = ExceptionPtr::current();
-        // SAFETY: the function takes the exception out of the pointer.
-        unsafe { set_last_exception((&raw mut exception).cast()) }
-    });
-    result.unwrap_or_default()
+    attempt(f).unwrap_or_else(|error| {
+        set_last_error(&error);
+        R::default()
+    })
 }

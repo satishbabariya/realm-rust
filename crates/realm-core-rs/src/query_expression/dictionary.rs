@@ -169,7 +169,7 @@ unsafe fn path_emplace_back(v: &mut CxxVec<PE_SIZE>, make: impl FnOnce(*mut u8))
         let size = v.len();
         let max = (isize::MAX as usize) / PE_SIZE;
         if size == max {
-            crate::query_engine::throw_length_error(c"vector::_M_realloc_insert".as_ptr().cast());
+            crate::throw::throw_length_error(b"vector::_M_realloc_insert");
         }
         let mut len = size + core::cmp::max(size, 1);
         if len < size || len > max {

@@ -30,6 +30,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::throw::throw_runtime_error;
 use crate::output_stream::ArrayWriter;
 use crate::abi::array::{
     destroy_deep_ref, get_size_from_header, header_at, read_element, stack_array, translate, ArrayPtr, MemRef,
@@ -45,14 +46,8 @@ use core::mem::{offset_of, size_of};
 pub(crate) use crate::abi::array::alloc_is_read_only;
 
 extern "C-unwind" {
-    #[link_name = "_ZNSt14overflow_errorC1EPKc"]
-    fn overflow_error_ctor(this: *mut u8, what: *const u8);
 }
 extern "C" {
-    #[link_name = "_ZTISt14overflow_error"]
-    static TYPEINFO_OVERFLOW_ERROR: u8;
-    #[link_name = "_ZNSt14overflow_errorD1Ev"]
-    fn overflow_error_dtor(this: *mut u8);
 }
 
 const TYPE_INNER_BPTREE_NODE: i32 = L::NodeHeader_type_InnerBptreeNode;
@@ -480,14 +475,7 @@ pub fn calc_aligned_byte_size(size: usize, width: i32) -> usize {
 /// `throw std::overflow_error("Byte size overflow")`
 #[cold]
 fn throw_byte_size_overflow() -> ! {
-    // SAFETY: the storage has the size of a `std::overflow_error` (16 bytes), is
-    // constructed before it is thrown, and is thrown with that class's typeinfo
-    // and destructor.
-    unsafe {
-        let pe = crate::cxx::PendingException::new(16);
-        overflow_error_ctor(pe.ptr(), c"Byte size overflow".as_ptr().cast());
-        pe.throw(&raw const TYPEINFO_OVERFLOW_ERROR, overflow_error_dtor)
-    }
+    throw_runtime_error(b"Byte size overflow")
 }
 
 /// `static MemRef Array::create(Type, bool context_flag, WidthType, size_t

@@ -91,12 +91,6 @@ const _: () = assert!(L::Query_SIZE == 136);
 
 const MT_DECIMAL: u32 = 12;
 
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZSt20__throw_length_errorPKc"]
-    fn throw_length_error(what: *const u8) -> !;
-}
-
 // ---------------------------------------------------------------------------
 // shared helpers
 // ---------------------------------------------------------------------------
@@ -1614,7 +1608,7 @@ pub(crate) unsafe fn vec_reserve(v: &mut CxxVec<8>, n: usize) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         if n > (isize::MAX as usize) / 8 {
-            throw_length_error(c"vector::reserve".as_ptr().cast());
+            crate::throw::throw_length_error(b"vector::reserve");
         }
         if n > v.capacity() {
             let len = v.len();

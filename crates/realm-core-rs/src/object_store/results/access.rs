@@ -5,7 +5,7 @@
 use crate::table::Table;
 use super::*;
 use crate::collection_parent::M;
-use crate::cxx::{operator_delete, PendingException};
+use crate::cxx::operator_delete;
 use crate::db::{throw_stale_accessor, throw_wrong_transaction_state};
 use crate::obj::Obj;
 use crate::object_store::results::helpers::{opt_reset, table_view_move_assign, TvAt};
@@ -110,26 +110,10 @@ pub(crate) unsafe fn vec_free(v: *mut [usize; 3]) {
     }
 }
 
-/// `throw OutOfBounds{msg, ndx, size}`: the exception is allocated before
-/// `size` is evaluated, and freed if that throws.
+/// `throw OutOfBounds{msg, ndx, size()}`
 #[cold]
 pub(crate) fn throw_out_of_bounds_with(msg: &[u8], ndx: usize, size: impl FnOnce() -> usize) -> ! {
-    use crate::exceptions::OutOfBounds;
-    /// The thrown object's destructor.
-    ///
-    /// # Safety
-    /// `p` points to a live `OutOfBounds`.
-    unsafe extern "C" fn d1(p: *mut u8) {
-        // SAFETY: the caller guarantees `p`.
-        unsafe { OutOfBounds::d1(p) }
-    }
-    let pe = PendingException::new(L::OutOfBounds_SIZE);
-    let sz = size();
-    // SAFETY: `pe` holds room for an `OutOfBounds`; `msg` is `len` bytes.
-    unsafe { crate::exceptions::out_of_bounds_c1(pe.ptr(), msg.len(), msg.as_ptr(), ndx, sz) };
-    // SAFETY: `pe` holds the constructed exception with that typeinfo and
-    // destructor.
-    unsafe { pe.throw(OutOfBounds::TI.as_ptr().cast(), d1) }
+    crate::throw::throw_out_of_bounds(msg, ndx, size())
 }
 
 // ---------------------------------------------------------------------------

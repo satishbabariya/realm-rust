@@ -147,9 +147,6 @@ fn string_of(bytes: &[u8]) -> StringData {
     StringData { data: bytes.as_ptr(), size: bytes.len() }
 }
 
-extern "C" {
-}
-
 /// A C++ `ArrayMixed`.
 ///
 /// It is **constructed** once its constructor has run, and **attached** when its

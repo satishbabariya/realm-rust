@@ -24,12 +24,11 @@ use crate::collection::base::{Aggregate, CollectionBase, CollectionBaseImpl, Col
 use crate::collection::{do_init_from_parent, out_of_bounds};
 use crate::collection_parent::elem::{self as el};
 use crate::collection_parent::M;
-use crate::cxx::PendingException;
 use crate::dictionary::json::call_with_mixed;
 use crate::error_codes::code;
 use crate::obj::Obj;
 use crate::path_element::FullPath;
-use crate::throw::{throw, throw_format_in, Class};
+use crate::throw::{throw, throw_format, Class};
 use crate::to_json::mixed_to_json;
 use crate::to_string::OStream;
 use crate::types::{data_type, FunctionRef};
@@ -63,10 +62,8 @@ fn validate_index(list: &dyn CollectionBase, msg: &CStr, ndx: usize, size: usize
 /// `throw InvalidArgument(ErrorCodes::PropertyNotNullable, util::format("List: %1", get_property_name()))`
 #[cold]
 fn throw_not_nullable(list: &dyn CollectionBase) -> ! {
-    // The exception is allocated before the message is built.
-    let pending = PendingException::new(L::Exception_SIZE);
     let name = crate::to_string::string_printable(list.property_name()); // Throws
-    throw_format_in(pending, Class::InvalidArgument, code::PropertyNotNullable, c"List: %1", &[name])
+    throw_format(Class::InvalidArgument, code::PropertyNotNullable, c"List: %1", &[name])
 }
 
 // ---------------------------------------------------------------------------

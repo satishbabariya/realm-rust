@@ -9,12 +9,9 @@ use super::*;
 use crate::abi::array::ArrayCell;
 use crate::alloc_slab::{Config, Header, SlabAlloc};
 use crate::backup_restore::{is_accepted_file_format, BackupHandler};
-use crate::catch::{catch, catchable, Caught, FileAccessError, InvalidDatabase};
-use crate::cxx::{operator_new_array, try_catch_all, with_object_mut, with_string};
-use crate::exceptions::{
-    self, exception_code, invalid_database_construct, throw_file_format_upgrade_required, throw_incompatible_histories,
-    throw_incompatible_lock_file, throw_unsupported_file_format_version,
-};
+use crate::error::{attempt, catch, Class};
+use crate::cxx::{operator_new_array, with_object_mut, with_string};
+use crate::throw::{format, throw_file_format_upgrade_required, throw_incompatible_histories, throw_incompatible_lock_file, throw_invalid_database, throw_unsupported_file_format_version};
 use crate::file::{file_move, file_remove, file_sync, get_size, prealloc, resize, rw_unlock, try_make_dir};
 use crate::group::{
     read_only_version_check, target_file_format_version, validate_top_array, Group, HistoryPart, HistoryVersion,
@@ -24,11 +21,6 @@ use crate::mutex::RobustMutex;
 use crate::replication::history_name;
 use crate::transaction::{close_read_with_lock, commit, upgrade_file_format};
 use crate::utilities::millisleep;
-
-catchable! {
-    /// `realm::SlabAlloc::Retry`.
-    struct Retry => realm_rs_db_catch_retry, "_ZTIN5realm9SlabAlloc5RetryE"
-}
 
 /// The size of the header of a file, which is all that an empty database has.
 const EMPTY_FILE_SIZE: usize = size_of::<Header>();
@@ -97,28 +89,13 @@ fn random_device_value() -> u32 {
 /// `throw IncompatibleLockFile(path, util::format(fmt, args...))`
 #[cold]
 fn throw_lock_file(path: &StdString, fmt: &CStr, args: &[Printable]) -> ! {
-    let mut message = LocalString::format(fmt, args);
-    throw_incompatible_lock_file(path, message.string())
+    throw_incompatible_lock_file(path.as_bytes(), &format(fmt, args))
 }
 
 /// `throw IncompatibleHistories(util::format(fmt, args...), path)`
 #[cold]
 fn throw_histories(path: &StdString, fmt: &CStr, args: &[Printable]) -> ! {
-    let mut message = LocalString::format(fmt, args);
-    throw_incompatible_histories(message.string(), path)
-}
-
-/// `throw InvalidDatabase(e.what(), path);` in the handler of `e`.
-#[cold]
-fn throw_invalid_database(what: &CStr, path: &StdString) -> ! {
-    let pending = PendingException::new(L::InvalidDatabase_SIZE); // Throws
-    // SAFETY: this constructs the exception. The type info and the destructor are those of the class.
-    unsafe {
-        with_string(what.to_bytes(), |message| {
-            invalid_database_construct(pending.ptr(), message.as_bytes(), path) // Throws
-        });
-        pending.throw(exceptions::InvalidDatabase::TI.as_ptr().cast(), exceptions::InvalidDatabase::d1)
-    }
+    throw_incompatible_histories(&format(fmt, args), path.as_bytes())
 }
 
 // ---------------------------------------------------------------------------
@@ -453,7 +430,7 @@ impl Opening<'_> {
             let monitor = WriteMonitor::new(versions);
             drop(db.write_monitor.replace(Some(monitor)));
             let attach = || self.top_ref = db.alloc.attach_file(self.path, &mut config, db.write_monitor()); // Throws
-            if catch::<Retry>(attach, |_| ()) {
+            if catch(Class::Retry, attach).is_err() {
                 return Attempt::Retry;
             }
         }
@@ -519,14 +496,12 @@ impl Opening<'_> {
         let validate = || unsafe {
             alloc.with_top_array(self.top_ref, |top| validate_top_array(top, alloc, None, None)) // Throws
         };
-        catch::<InvalidDatabase>(validate, |e: &Caught<InvalidDatabase>| {
-            // SAFETY: the exception has its path at this offset.
-            let path = unsafe { &*e.as_ptr().add(L::FileAccessError_m_path).cast::<StdString>() };
-            if path.as_bytes().is_empty() {
-                throw_invalid_database(e.what(), self.path);
+        if let Err(error) = catch(Class::InvalidDatabase, validate) {
+            if error.path().is_empty() {
+                throw_invalid_database(error.what(), self.path.as_bytes());
             }
-            e.rethrow();
-        });
+            error.throw();
+        }
     }
 
     /// Checks that the file fits to the history of this process, and prepares the file and `info` for a new
@@ -548,7 +523,7 @@ impl Opening<'_> {
             alloc.convert_from_streaming_form(top_ref); // Throws
             let mut size_changed = false;
             let align = || size_changed = alloc.align_filesize_for_mmap(top_ref, config); // Throws
-            if catch::<Retry>(align, |_| ()) || size_changed {
+            if catch(Class::Retry, align).is_err() || size_changed {
                 return Attempt::Retry;
             }
         }
@@ -600,7 +575,7 @@ impl Opening<'_> {
         let needs_history_upgrade = stored < current && has_data;
         let needs_format_upgrade = self.file_format_version < self.target_file_format_version && has_data;
         if !self.options.allow_file_format_upgrade && (needs_history_upgrade || needs_format_upgrade) {
-            throw_file_format_upgrade_required(self.db.db_path.get());
+            throw_file_format_upgrade_required(self.db.db_path.get().as_bytes());
         }
     }
 
@@ -1043,7 +1018,7 @@ pub unsafe fn db_close_internal(
         info.num_participants.set(participants);
         if participants == 0 && info.durability == durability::MEM_ONLY && !is_in_memory {
             // The session ends, and the file is only a buffer for it. It does not matter if that fails.
-            try_catch_all(|| with_string(this.db_path.get().as_bytes(), |path| file_remove(path)));
+            _ = attempt(|| with_string(this.db_path.get().as_bytes(), |path| file_remove(path)));
         }
         lock.unlock();
     }
@@ -1135,7 +1110,7 @@ pub fn db_upgrade_file_format(
     let group = transaction.group();
     let check_allowed = || {
         if allow_file_format_upgrade as u8 == 0 {
-            throw_file_format_upgrade_required(this.db_path.get());
+            throw_file_format_upgrade_required(this.db_path.get().as_bytes());
         }
     };
     let mut is_dirty = false;
@@ -1178,12 +1153,10 @@ pub unsafe fn db_needs_file_format_upgrade(file: &StdString, key: *const u8, key
             let version = alloc.committed_file_format_version();
             result = version != 0 && version < L::Group_g_current_file_format_version;
         };
-        catch::<FileAccessError>(attach, |e: &Caught<FileAccessError>| {
-            // SAFETY: the exception derives from `realm::Exception`.
-            if exception_code(unsafe { &*e.as_ptr().cast() }) != code::FileNotFound {
-                e.rethrow();
-            }
-        });
+        match catch(Class::FileAccessError, attach) {
+            Err(error) if error.code() != code::FileNotFound => error.throw(),
+            _ => {}
+        }
         result
     };
     // SAFETY: the first function constructs the allocator.

@@ -1,24 +1,20 @@
 //! The transactions of a realm that can write, those that wait until the write lock is free and until the disk has the
 //! data, and the notifications of a realm.
 
+use crate::throw::throw_file_access_error;
+use crate::libstdcxx::StdString;
 use std::collections::VecDeque;
 
 use super::*;
-use crate::catch::{catch, catch_all, catchable, ExceptionPtr, FileAccessError, StdException};
 use crate::cxx::with_string;
 use crate::db::{call_with_lock, db_delete_files, p_bytes};
-use crate::exceptions::throw_file_access_error;
+use crate::error::{attempt, catch, Error};
 use crate::file::file_exists;
 use crate::object_store::scheduler::Work;
 use crate::to_string::with_format;
 use crate::transaction::replicate::copy_to;
 use crate::transaction::{async_complete_writes, close as close_transaction, promote_to_async};
 use crate::unique_function::UniqueFunction;
-
-catchable! {
-    /// `UnsupportedSchemaChange`
-    struct UnsupportedSchemaChange: Exception => realm_rs_catch_unsupported_schema_change, "_ZTIN5realm5_impl23UnsupportedSchemaChangeE"
-}
 
 // ---------------------------------------------------------------------------
 // The queues
@@ -33,13 +29,13 @@ struct AsyncWrite {
 
 /// `AsyncCommitDesc`: a commit that is not written to the disk yet.
 struct AsyncCommit {
-    /// Gets the error, or null. `None` if it was cancelled.
+    /// `None` if it was cancelled.
     when_completed: Option<OnCommit>,
     handle: u32,
 }
 
-/// Called when a commit is on the disk, or with the exception that prevented it.
-pub(crate) type OnCommit = Box<dyn Fn(&ExceptionPtr)>;
+/// Called when a commit is on the disk, or with the error that prevented it.
+pub(crate) type OnCommit = Box<dyn Fn(Option<&Error>)>;
 
 /// The transactions of a realm that are not completed yet.
 #[derive(Default)]
@@ -121,10 +117,10 @@ impl Realm {
             return;
         }
         let _running = CountGuard::new(&queues.running_completions);
-        let error = self.current_transaction().map_or(ExceptionPtr::NULL, |transaction| transaction.take_commit_exception());
+        let error = self.current_transaction().and_then(|transaction| transaction.take_commit_exception());
         let completions = queues.commits.take();
         for when_completed in completions.iter().filter_map(|commit| commit.when_completed.as_ref()) {
-            when_completed(&error); // Throws
+            when_completed(error.as_ref()); // Throws
         }
     }
 
@@ -236,17 +232,15 @@ impl Realm {
             queues.is_barrier_requested.set(false);
             let prev_version = transaction.version();
             drop(transaction);
-            catch::<StdException>(
-                || (write.writer)(), // Throws
-                |exception| {
-                    if let Some(transaction) = self.current_transaction() {
-                        transaction.rollback_and_continue_as_read(); // Throws
-                    }
-                    queues.notify_only.set(false);
-                    self.end_current_write(true); // Throws
-                    exception.rethrow() // Throws
-                },
-            );
+            // Throws
+            if let Err(error) = catch(Class::StdException, || (write.writer)()) {
+                if let Some(transaction) = self.current_transaction() {
+                    transaction.rollback_and_continue_as_read(); // Throws
+                }
+                queues.notify_only.set(false);
+                self.end_current_write(true); // Throws
+                error.throw() // Throws
+            }
 
             // if we've merely delivered a notification, the full transaction will follow later
             // and terminate with a call to async commit or async cancel
@@ -316,20 +310,17 @@ impl Realm {
         // do in-buffer-cache commit_transaction();
         let handle = self.queues.new_handle();
         self.queues.commits.borrow_mut().push(AsyncCommit { when_completed: Some(when_completed), handle });
-        catch_all(
-            || self.coordinator().commit_write(self, false), // Throws
-            |exception| {
-                // If the exception happened before the commit, we need to roll back the
-                // transaction and remove the completion handler from the queue
-                if self.is_in_transaction() {
-                    self.cancel_transaction(); // Throws
-                    self.queues.remove_commit(handle);
-                } else if self.has_transaction() {
-                    self.end_current_write(false); // Throws
-                }
-                exception.rethrow() // Throws
-            },
-        );
+        if let Err(error) = attempt(|| self.coordinator().commit_write(self, false)) {
+            // If the exception happened before the commit, we need to roll back the
+            // transaction and remove the completion handler from the queue
+            if self.is_in_transaction() {
+                self.cancel_transaction(); // Throws
+                self.queues.remove_commit(handle);
+            } else if self.has_transaction() {
+                self.end_current_write(false); // Throws
+            }
+            error.throw() // Throws
+        }
 
         if self.queues.is_running_writes() {
             // we're called from with the callback loop and it will take care of releasing lock
@@ -368,11 +359,12 @@ impl Realm {
 
     /// Calls `advance`, which can find that another process has changed the schema.
     fn with_schema_errors(&self, advance: impl FnOnce()) {
-        catch::<UnsupportedSchemaChange>(advance, |exception| {
+        // Throws
+        if let Err(error) = catch(Class::UnsupportedSchemaChange, advance) {
             self.translate_schema_error(); // Throws
             // Something strange happened so just rethrow the old exception
-            exception.rethrow() // Throws
-        });
+            error.throw() // Throws
+        }
     }
 
     /// `do_begin_transaction()`
@@ -537,25 +529,19 @@ pub(crate) fn throw_invalid_encryption_key() -> ! {
 /// `delete_files(realm_file_path, did_delete)`. Throws if a realm uses the file. As in C++, `did_delete` does not change
 /// if there is only a directory for the file.
 pub(crate) fn delete_files(path: &[u8], mut did_delete: Option<&mut bool>) {
-    let mut is_locked = false;
-    let is_missing = with_string(path, |path| {
-        catch::<FileAccessError>(
-            || is_locked = call_with_lock(path, |path| db_delete_files(path, did_delete.as_deref_mut(), 0)), // Throws
-            |exception| {
-                // This is thrown only if the parent directory of the lock file does not exist,
-                // which obviously indicates that we didn't need to delete anything
-                if exception.file_error().0 != code::FileNotFound {
-                    exception.rethrow() // Throws
-                }
-            },
-        )
-    });
-    if is_missing {
-        if let Some(did_delete) = did_delete {
-            *did_delete = false;
+    let mut delete = |path: &StdString| call_with_lock(path, |path| db_delete_files(path, did_delete.as_deref_mut(), 0));
+    let is_locked = match with_string(path, |path| catch(Class::FileAccessError, || delete(path))) {
+        Ok(is_locked) => is_locked,
+        // This is thrown only if the parent directory of the lock file does not exist,
+        // which obviously indicates that we didn't need to delete anything
+        Err(error) if error.code() == code::FileNotFound => {
+            if let Some(did_delete) = did_delete {
+                *did_delete = false;
+            }
+            return;
         }
-        return;
-    }
+        Err(error) => error.throw(), // Throws
+    };
     if !is_locked {
         with_format(c"Cannot delete files of an open Realm: '%1' is still in use.", &[p_bytes(path)], |message| {
             throw_file_access_error(code::DeleteOnOpenRealm, message, path, 0) // Throws

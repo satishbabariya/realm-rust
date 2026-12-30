@@ -14,18 +14,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::throw::{Class, throw};
 use crate::abi::array::{allocator_free, ArrayPtr, MemRef, HEADER_SIZE};
 use crate::abi::layout as L;
 use crate::alloc::Allocator;
-use crate::cxx::PendingException;
-use crate::exceptions::logic_error_c1;
 use crate::format::Header;
 
 extern "C" {
-    #[link_name = "_ZTIN5realm10LogicErrorE"]
-    static TYPEINFO_LOGIC_ERROR: u8;
-    #[link_name = "_ZN5realm10LogicErrorD1Ev"]
-    fn logic_error_dtor(this: *mut u8);
 }
 
 /// `throw realm::LogicError(ErrorCodes::WrongTransactionState, "Trying to
@@ -33,14 +28,8 @@ extern "C" {
 /// `Allocator::alloc` / `realloc_` do.
 #[cold]
 fn throw_wrong_transaction_state() -> ! {
-    let msg = b"Trying to modify database while in read transaction";
-    // SAFETY: the storage has the size of the exception that is built in it, and the
-    // typeinfo and destructor are those of its class.
-    unsafe {
-        let e = PendingException::new(L::LogicError_SIZE);
-        logic_error_c1(e.ptr(), L::ErrorCodes_WrongTransactionState, msg.len(), msg.as_ptr()); // Throws
-        e.throw(&raw const TYPEINFO_LOGIC_ERROR, logic_error_dtor)
-    }
+    let message = b"Trying to modify database while in read transaction";
+    throw(Class::LogicError, L::ErrorCodes_WrongTransactionState, message)
 }
 
 /// `MemRef Allocator::alloc(size_t)` (inline).

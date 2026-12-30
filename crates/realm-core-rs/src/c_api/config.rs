@@ -1,5 +1,4 @@
-//! `object-store/c_api/config.cpp`: `realm_config_t` and the functions that read and change it, and the exception
-//! `CallbackFailed`.
+//! `object-store/c_api/config.cpp`: `realm_config_t` and the functions that read and change it.
 //!
 //! The functions of the user are closures in the [`RealmConfig`], so an open realm can call them after the config is
 //! released. The user must keep their `userdata` alive for that.
@@ -13,100 +12,18 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::conversion::conversion_terminate;
-use super::error::{es_get_and_clear_user_code_error, es_get_thread_local};
+use super::error::take_user_error;
 use super::handles::{
     realm_rs_h_wrapc_clone, realm_rs_h_wrapc_equals, realm_rs_h_wrapc_get_tsr, realm_rs_h_wrapc_is_frozen, RealmHandle,
-    WrapC, TI_WRAPC, WRAPC_COOKIE,
+    WrapC, TI_WRAPC,
 };
 use super::schema::{SchemaHandle, SchemaSource};
-use super::wrap_err;
+use super::{user_code, wrap_err};
 use crate::abi::vtable::{address_point, si_class_type_info, Slot};
-use crate::cxx::{noexcept, operator_delete, PendingException};
+use crate::error::{noexcept, Error};
 use crate::object_store::schema::{Schema, SubsetMode};
 use super::scheduler::SchedulerHandle;
 use crate::object_store::shared_realm::{throw_invalid_encryption_key, RealmConfig, RealmRef};
-
-core::arch::global_asm!(include_str!("config_rtti.s"), options(att_syntax));
-
-/// `sizeof(CallbackFailed)`: `RuntimeError` (0x10), then `user_code_error`.
-const CF_SIZE: usize = 0x18;
-const CF_USER_CODE_ERROR: usize = 0x10;
-const CF_MESSAGE: &[u8] = b"User-provided callback failed";
-
-#[allow(improper_ctypes)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm12RuntimeErrorD2Ev"]
-    fn runtime_error_d2(this: *mut u8);
-}
-
-extern "C" {
-    #[link_name = "_ZTVN5realm5c_api14CallbackFailedE"]
-    static VT_CALLBACK_FAILED: [*const u8; 5];
-    #[link_name = "_ZTIN5realm5c_api14CallbackFailedE"]
-    static TI_CALLBACK_FAILED: u8;
-}
-
-// ---------------------------------------------------------------------------
-// CallbackFailed
-// ---------------------------------------------------------------------------
-
-/// `~CallbackFailed()`: no members of its own beyond `RuntimeError`'s.
-///
-/// # Safety
-///
-/// `this` points to a live `CallbackFailed`, not used again.
-pub unsafe extern "C" fn callback_failed_d2(this: *mut u8) {
-    // SAFETY: the caller guarantees `this`.
-    unsafe {
-        *(this as *mut *const u8) = VT_CALLBACK_FAILED.as_ptr().add(2).cast();
-        runtime_error_d2(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `CallbackFailed`, not used again.
-#[export_name = "_ZN5realm5c_api14CallbackFailedD1Ev"]
-pub unsafe extern "C" fn callback_failed_d1(this: *mut u8) {
-    // SAFETY: the caller guarantees `this`.
-    unsafe {
-        callback_failed_d2(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live heap `CallbackFailed`, not used again.
-#[export_name = "_ZN5realm5c_api14CallbackFailedD0Ev"]
-pub unsafe extern "C" fn callback_failed_d0(this: *mut u8) {
-    // SAFETY: the caller guarantees `this`; it is CF_SIZE bytes from `operator new`.
-    unsafe {
-        callback_failed_d2(this);
-        operator_delete(this, CF_SIZE);
-    }
-}
-
-/// `throw CallbackFailed{user_code_error}`, with the exception storage
-/// allocated before `user_code_error` is evaluated when `uce` is `None`
-/// (`throw CallbackFailed{ErrorStorage::get_thread_local()->get_and_clear_user_code_error()}`).
-///
-/// # Safety
-///
-/// `uce`, if set, is a user code error pointer or null.
-#[cold]
-unsafe fn throw_callback_failed(uce: Option<*mut u8>) -> ! {
-    // SAFETY: `pe` holds room for a `CallbackFailed`; its typeinfo and destructor match.
-    unsafe {
-        let pe = PendingException::new(CF_SIZE);
-        let e = pe.ptr();
-        let uce = match uce {
-            Some(u) => u,
-            None => es_get_and_clear_user_code_error(es_get_thread_local()),
-        };
-        crate::exceptions::runtime_error_c1(e, crate::error_codes::code::CallbackFailed, CF_MESSAGE.len(), CF_MESSAGE.as_ptr());
-        *(e as *mut *const u8) = VT_CALLBACK_FAILED.as_ptr().add(2).cast();
-        e.add(CF_USER_CODE_ERROR).cast::<*mut u8>().write(uce);
-        pe.throw(&raw const TI_CALLBACK_FAILED, callback_failed_d1)
-    }
-}
 
 // ---------------------------------------------------------------------------
 // The handle
@@ -171,7 +88,7 @@ extern "C-unwind" fn handle_delete(this: Box<ConfigHandle>) {
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_config_new() -> Box<ConfigHandle> {
     Box::new(ConfigHandle {
-        base: WrapC { vptr: address_point(&HANDLE_VTABLE), cookie: WRAPC_COOKIE },
+        base: WrapC::new(address_point(&HANDLE_VTABLE)),
         config: RealmConfig::default(),
         free_functions: BTreeMap::new(),
     })
@@ -402,9 +319,8 @@ impl Callback<MigrationFn> {
         let (old_realm, realm) = (RealmHandle::new(old_realm.clone()), RealmHandle::new(realm.clone()));
         let schema = SchemaHandle::new(SchemaSource::Owned(schema.clone()));
         // SAFETY: the user gave the function for this `userdata`.
-        if !unsafe { (self.function)(self.userdata, &old_realm, &realm, &schema) } {
-            // SAFETY: there is no error to pass.
-            unsafe { throw_callback_failed(None) }
+        if !user_code::call(|| unsafe { (self.function)(self.userdata, &old_realm, &realm, &schema) }) {
+            Error::callback_failed(take_user_error()).throw()
         }
     }
 }
@@ -412,9 +328,8 @@ impl Callback<MigrationFn> {
 impl Callback<InitializationFn> {
     fn call(&self, realm: &RealmRef) {
         // SAFETY: the user gave the function for this `userdata`.
-        if !unsafe { (self.function)(self.userdata, &RealmHandle::new(realm.clone())) } {
-            // SAFETY: there is no error to pass.
-            unsafe { throw_callback_failed(None) }
+        if !user_code::call(|| unsafe { (self.function)(self.userdata, &RealmHandle::new(realm.clone())) }) {
+            Error::callback_failed(take_user_error()).throw()
         }
     }
 }
@@ -423,14 +338,12 @@ impl Callback<ShouldCompactFn> {
     /// This cannot fail with its result, so only an error that the user registered counts.
     fn call(&self, total_bytes: usize, used_bytes: usize) -> bool {
         // SAFETY: the user gave the function for this `userdata`.
-        let result = unsafe { (self.function)(self.userdata, total_bytes as u64, used_bytes as u64) };
-        // SAFETY: this is the error storage of the thread.
-        let error = unsafe { es_get_and_clear_user_code_error(es_get_thread_local()) };
-        if !error.is_null() {
-            // SAFETY: this is an error of the user.
-            unsafe { throw_callback_failed(Some(error)) }
+        let call = || unsafe { (self.function)(self.userdata, total_bytes as u64, used_bytes as u64) };
+        let result = user_code::call(call); // Throws
+        match take_user_error() {
+            0 => result,
+            error => Error::callback_failed(error).throw(),
         }
-        result
     }
 }
 
@@ -490,14 +403,3 @@ pub(crate) unsafe extern "C-unwind" fn realm_config_set_should_compact_on_launch
     });
     config.free_later(userdata, free);
 }
-
-// ---------------------------------------------------------------------------
-// ~Array()
-// ---------------------------------------------------------------------------
-//
-// Header-inline and emitted weakly by every user. config.o was its first
-// archive definer in the hybrid link, so it is defined here, beside the other
-// symbols this unit had to take over (see config_weak.s). `Array` has no
-// members needing destruction; D0 frees the 0x70-byte object.
-
-const _: () = assert!(crate::abi::layout::Array_ARRAYPARENT_BASE == 56);

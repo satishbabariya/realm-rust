@@ -10,10 +10,10 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock, Weak};
 
 use super::*;
-use crate::catch::{catch, catchable};
 use crate::cxx::with_string;
 use crate::db::open::db_close;
 use crate::db::{db_get_version_of_latest_snapshot, p_bytes, CommitListener, DbRef, OpenSettings};
+use crate::error::attempt;
 use crate::file::file_remove;
 use crate::object_store::collection_notifier::lock;
 use crate::object_store::external_commit_helper::{normalize_dir, ExternalCommitHelper};
@@ -23,15 +23,6 @@ use crate::transaction::commit;
 use notify::Notifiers;
 
 const REALM_COORDINATOR_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/impl/realm_coordinator.cpp\0");
-
-catchable! {
-    /// `realm::FileFormatUpgradeRequired`
-    struct FileFormatUpgradeRequired: Exception => realm_rs_catch_upgrade_required, "_ZTIN5realm25FileFormatUpgradeRequiredE"
-}
-catchable! {
-    /// `realm::UnsupportedFileFormatVersion`
-    struct UnsupportedFileFormatVersion: Exception => realm_rs_catch_unsupported_format, "_ZTIN5realm28UnsupportedFileFormatVersionE"
-}
 
 // ---------------------------------------------------------------------------
 // The start of the process
@@ -347,23 +338,11 @@ impl RealmCoordinator {
             allow_file_format_upgrade: !config.disable_format_upgrade && !resets_file,
             temp_dir: temp_dir.as_deref(),
         };
-        let mut db = None;
-        let mut open = || {
-            catch::<UnsupportedFileFormatVersion>(
-                || db = Some(DbRef::open(&settings)), // Throws
-                |exception| {
-                    if !resets_file {
-                        exception.rethrow() // Throws
-                    }
-                },
-            );
-        };
-        catch::<FileFormatUpgradeRequired>(&mut open, |exception| {
-            if !resets_file {
-                exception.rethrow() // Throws
+        let db = attempt(|| DbRef::open(&settings)).unwrap_or_else(|error| {
+            let is_format = matches!(error.class(), Class::UnsupportedFileFormatVersion | Class::FileFormatUpgradeRequired);
+            if !resets_file || !is_format {
+                error.throw() // Throws
             }
-        });
-        let db = db.unwrap_or_else(|| {
             with_string(&config.path, |path| file_remove(path)); // Throws
             DbRef::open(&settings) // Throws
         });

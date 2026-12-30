@@ -1,21 +1,19 @@
 //! `LnkSet`: a `Set<ObjKey>` that hides its unresolved links (collection/unresolved.rs).
 
+use crate::throw::{format, throw_out_of_bounds};
 use core::mem::offset_of;
 
 use super::set_to_json;
-use crate::abi::layout as L;
 use crate::collection::base::{Aggregate, CollectionBase, CollectionBaseImpl, SetBase, UpdateStatus};
 use crate::collection::unresolved::{is_unresolved, Unresolved};
 use crate::collection_parent::set_t::{Pair, Set};
-use crate::cxx::PendingException;
-use crate::exceptions::{out_of_bounds_c1, OutOfBounds};
 use crate::libstdcxx::StdVec;
 use crate::lst::KeyE;
 use crate::obj::Obj;
 use crate::obj_list::{ObjListClass, ObjListPart};
 use crate::table::objects::batch_erase_rows;
 use crate::table::Table;
-use crate::to_string::{string_printable, with_format, OStream};
+use crate::to_string::{string_printable, OStream};
 use crate::types::{data_type, FunctionRef, Mixed, ObjLink, TableRef};
 
 /// `LnkSet`: the accessor for a set of links to one table. It must stay in place, as a [`Set`].
@@ -94,16 +92,8 @@ impl LnkSet {
     /// `throw OutOfBounds(util::format("Invalid index into set: %1", get_property_name()), ndx, len)`
     #[cold]
     fn throw_out_of_bounds(&self, ndx: usize, len: usize) -> ! {
-        // The exception is allocated before the message is built.
-        let pending = PendingException::new(L::OutOfBounds_SIZE);
         let name = string_printable(self.property_name()); // Throws
-        // Throws
-        with_format(c"Invalid index into set: %1", &[name], |message| {
-            // SAFETY: the storage has the size of the class.
-            unsafe { out_of_bounds_c1(pending.ptr(), message.len(), message.as_ptr(), ndx, len) } // Throws
-        });
-        // SAFETY: the exception is constructed, and this is its class.
-        unsafe { pending.throw(OutOfBounds::TI.as_ptr().cast(), OutOfBounds::d1) }
+        throw_out_of_bounds(&format(c"Invalid index into set: %1", &[name]), ndx, len) // Throws
     }
 
     /// `get(ndx)`

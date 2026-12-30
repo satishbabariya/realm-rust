@@ -120,8 +120,7 @@ pub unsafe extern "C" fn terminate_with_info(
     }
 
     // terminate_internal(ss)
-    // SAFETY: `out` is constructed.
-    unsafe { backtrace::capture().print(out) };
+    write(&backtrace::capture().text());
     write(b"\n!!! IMPORTANT: Please report this at https://github.com/realm/realm-core/issues/new/choose");
     let cerr = &raw mut STD_CERR;
     // SAFETY: `cerr` is constructed when the process starts.

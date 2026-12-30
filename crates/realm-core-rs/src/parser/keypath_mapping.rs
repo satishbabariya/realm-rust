@@ -25,10 +25,10 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::throw::{format, throw_runtime_error};
 use crate::table::Table;
 use crate::abi::layout as L;
-use crate::cxx::PendingException;
-use crate::db::{format_into, p_bytes, Printable};
+use crate::db::{p_bytes, Printable};
 use crate::object_store::hashtable as ht;
 use crate::serializer::s_bytes;
 use crate::table_ref::{table_ref_arrow, TableRefRepr};
@@ -53,8 +53,6 @@ const TN_VALUE: usize = 0x28;
 const STRING_HASH_SEED: usize = 0xc70f6907;
 /// `max_substitutions_allowed`
 const MAX_SUBSTITUTIONS: usize = 50;
-/// `sizeof(MappingError)`: vptr + `std::runtime_error`'s COW string.
-const MAPPING_ERROR_SIZE: usize = 16;
 /// `LinkChain::m_current_table`
 const LINK_CHAIN_CURRENT_TABLE: usize = 0x18;
 /// `util::Optional<std::string>`: the engaged flag follows the string.
@@ -66,114 +64,14 @@ const MAX_TABLE_NAME_LENGTH: usize = 63;
 extern "C" {
     #[link_name = "_ZSt11_Hash_bytesPKvmm"]
     fn hash_bytes(p: *const u8, len: usize, seed: usize) -> usize;
-    #[link_name = "_ZNSt13runtime_errorD2Ev"]
-    fn runtime_error_d2(this: *mut u8);
-}
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn runtime_error_c1_string(this: *mut u8, what: *const u8);
-    #[link_name = "_ZSt19__throw_logic_errorPKc"]
-    fn throw_logic_error(msg: *const u8) -> !;
 }
 
-// MappingError: typeinfo and vtable as the oracle emits them (weak comdat
-// data there; only keypath_mapping.cpp defines them).
-core::arch::global_asm!(
-    r#"
-    .section .rodata._ZTSN5realm12query_parser12MappingErrorE,"aG",@progbits,_ZTSN5realm12query_parser12MappingErrorE,comdat
-    .weak _ZTSN5realm12query_parser12MappingErrorE
-_ZTSN5realm12query_parser12MappingErrorE:
-    .asciz "N5realm12query_parser12MappingErrorE"
-    .section .data.rel.ro._ZTIN5realm12query_parser12MappingErrorE,"awG",@progbits,_ZTIN5realm12query_parser12MappingErrorE,comdat
-    .weak _ZTIN5realm12query_parser12MappingErrorE
-    .p2align 3
-_ZTIN5realm12query_parser12MappingErrorE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm12query_parser12MappingErrorE
-    .quad _ZTISt13runtime_error
-    .section .data.rel.ro._ZTVN5realm12query_parser12MappingErrorE,"awG",@progbits,_ZTVN5realm12query_parser12MappingErrorE,comdat
-    .weak _ZTVN5realm12query_parser12MappingErrorE
-    .p2align 3
-_ZTVN5realm12query_parser12MappingErrorE:
-    .quad 0
-    .quad _ZTIN5realm12query_parser12MappingErrorE
-    .quad _ZN5realm12query_parser12MappingErrorD1Ev
-    .quad _ZN5realm12query_parser12MappingErrorD0Ev
-    .quad _ZNKSt13runtime_error4whatEv
-    .text
-"#,
-    options(att_syntax)
-);
-
-extern "C" {
-    #[link_name = "_ZTIN5realm12query_parser12MappingErrorE"]
-    static MAPPING_ERROR_TI: u8;
-    #[link_name = "_ZTVN5realm12query_parser12MappingErrorE"]
-    static MAPPING_ERROR_TV: u8;
-}
-
-/// `MappingError::~MappingError()` (base object)
-///
-/// # Safety
-///
-/// `this` points to a live `MappingError`, not used again.
-pub unsafe extern "C" fn mapping_error_d2(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        *(this as *mut *const u8) = core::ptr::addr_of!(MAPPING_ERROR_TV).add(16);
-        runtime_error_d2(this);
-    }
-}
-/// `MappingError::~MappingError()` (complete object)
-///
-/// # Safety
-///
-/// As for [`mapping_error_d2`].
-#[export_name = "_ZN5realm12query_parser12MappingErrorD1Ev"]
-pub unsafe extern "C" fn mapping_error_d1(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        mapping_error_d2(this)
-    }
-}
-/// `MappingError::~MappingError()` (deleting)
-///
-/// # Safety
-///
-/// `this` points to a heap `MappingError` from `operator new`, not used again.
-#[export_name = "_ZN5realm12query_parser12MappingErrorD0Ev"]
-pub unsafe extern "C" fn mapping_error_d0(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        mapping_error_d2(this);
-        crate::cxx::operator_delete(this, MAPPING_ERROR_SIZE);
-    }
-}
-
-/// `throw MappingError(util::format(fmt, values...))`: the exception is
-/// allocated first, then `values()` builds the arguments, then the message.
-///
-/// # Safety
-///
-/// Every `Printable` that `values` returns refers to data that is live until
-/// the message is built.
-unsafe fn throw_mapping_error<'a, const N: usize>(
+/// `throw MappingError(util::format(fmt, values...))`
+fn throw_mapping_error<'a, const N: usize>(
     fmt: &core::ffi::CStr,
     values: impl FnOnce() -> [Printable<'a>; N],
 ) -> ! {
-    // SAFETY: the caller's contract; the message is guarded until the throw.
-    unsafe {
-        let pe = PendingException::new(MAPPING_ERROR_SIZE);
-        let vals = values();
-        let mut msg = StrGuard::new();
-        format_into(msg.p(), fmt, &vals);
-        msg.arm();
-        runtime_error_c1_string(pe.ptr(), msg.p());
-        *(pe.ptr() as *mut *const u8) = core::ptr::addr_of!(MAPPING_ERROR_TV).add(16);
-        msg.destroy();
-        pe.throw(core::ptr::addr_of!(MAPPING_ERROR_TI), mapping_error_d1)
-    }
+    throw_runtime_error(&format(fmt, &values()))
 }
 
 // --- strings -----------------------------------------------------------------
@@ -245,7 +143,7 @@ pub(super) unsafe fn string_from_raw(dst: *mut u8, data: *const u8, size: usize)
     unsafe {
         if data.is_null() {
             if size != 0 {
-                throw_logic_error(c"basic_string: construction from null is not valid".as_ptr().cast());
+                crate::throw::throw_foreign(crate::throw::Class::StdLogicError, b"basic_string: construction from null is not valid");
             }
             std_string_from_bytes(dst, &[]);
         } else {

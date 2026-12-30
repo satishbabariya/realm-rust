@@ -18,9 +18,9 @@ use super::shared_realm::RealmRef;
 use crate::collection::base::{CollectionBase, CollectionPtr, CollectionType};
 use crate::db::p_bytes;
 use crate::error_codes::code;
-use crate::obj::{throw_logic_like, Obj};
+use crate::obj::Obj;
 use crate::path_element::PathElement;
-use crate::throw::{throw_format, Class};
+use crate::throw::{Class, throw, throw_format};
 use crate::transaction::import::import_collection;
 use crate::types::TableRef;
 
@@ -32,10 +32,7 @@ const PROPERTY_TYPE_NOT_COLLECTION: u16 = 0xfc7f;
 /// `throw NotImplemented()`
 #[cold]
 pub(super) fn not_implemented() -> ! {
-    use crate::exceptions::NotImplemented as E;
-    let (vtable, type_info) = (E::VTABLE.as_ptr().cast(), E::TI.as_ptr().cast());
-    // SAFETY: the parts are those of the class.
-    unsafe { throw_logic_like(code::IllegalOperation, b"Not implemented", vtable, type_info, E::d1, false) }
+    throw(Class::NotImplemented, code::IllegalOperation, b"Not implemented")
 }
 
 /// What kind of accessor a [`Collection`] is.

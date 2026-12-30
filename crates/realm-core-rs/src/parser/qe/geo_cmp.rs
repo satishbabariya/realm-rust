@@ -9,9 +9,10 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::throw::{Class, format, throw_format, throw_runtime_error};
 use crate::table::Table;
 use crate::abi::layout as L;
-use crate::cxx::{PendingException, StdStringObj};
+use crate::cxx::StdStringObj;
 use crate::query_engine::{rd, s_bytes, wr, CxxVec, TableRef};
 use crate::query_expression::columns::arrow;
 use crate::query_expression::{
@@ -20,18 +21,14 @@ use crate::query_expression::{
     LinkFn, LocalObj, NewGuard,
 };
 use crate::query_engine::strings::link_map_destroy;
-use crate::to_string::{
-    destroy_stringstream, release_stringstream_buf, stringstream_ctor, stringstream_str, OStream, Ostream, STRINGSTREAM_WORDS,
-};
+use crate::to_string::{OStream, Ostream, STRINGSTREAM_WORDS, destroy_stringstream, release_stringstream_buf, string_printable, stringstream_ctor, stringstream_str};
 use crate::unicode::std_string_dispose;
-use crate::exceptions::invalid_argument_c1;
 use crate::geospatial::{
     Geospatial,
     geo_region_c1, geo_region_contains, geo_region_d1,
     geo_region_get_conversion_status, geospatial_ostream_insert, geospatial_point_from_obj,
 };
 use crate::query::q::query_c1_expr as query_from_expression;
-use crate::to_string::{format as util_format, printable_ctor_c1 as printable_from_string_data};
 use crate::table::objects::get_class_name as table_get_class_name;
 
 const GWC_LM: usize = 8;
@@ -74,19 +71,9 @@ use crate::types::Printable;
 extern "C-unwind" {
     #[link_name = "_ZTVN5realm16GeoWithinCompareE"]
     static GWC_VTABLE: [usize; 2];
-    #[link_name = "_ZTIN5realm15InvalidArgumentE"]
-    static TYPEINFO_INVALID_ARGUMENT: u8;
-    #[link_name = "_ZTISt13runtime_error"]
-    static TYPEINFO_STD_RUNTIME_ERROR: u8;
-    #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn std_runtime_error_c1(this: *mut u8, what: *const u8);
 }
 
 extern "C" {
-    #[link_name = "_ZN5realm15InvalidArgumentD1Ev"]
-    fn invalid_argument_d1(this: *mut u8);
-    #[link_name = "_ZNSt13runtime_errorD1Ev"]
-    fn std_runtime_error_d1(this: *mut u8);
 }
 
 /// Runs `f` on scope exit unless disarmed.
@@ -190,7 +177,6 @@ unsafe fn check_conversion(this: *const u8) {
             return;
         }
         let _sg = Guard::new(|| crate::status::error_info_unbind_ptr(status.cast()));
-        let pe = PendingException::new(L::InvalidArgument_SIZE);
         let reason = s_bytes(status.add(L::StatusErrorInfo_m_reason));
         let args = [
             Printable::with(&*this.add(GWC_GEO).cast::<Geospatial>(), |out, geo| {
@@ -198,13 +184,8 @@ unsafe fn check_conversion(this: *const u8) {
             }),
             p_string(reason),
         ];
-        let mut msg = StdStringObj::new();
-        util_format(msg.ptr(), c"Invalid region in GEOWITHIN query for parameter '%1': '%2'".as_ptr().cast(), args.as_ptr().cast(), 2);
-        msg.constructed(std_string_dispose);
-        let m = s_bytes(msg.ptr());
-        invalid_argument_c1(pe.ptr(), rd::<i32>(status, 4), m.len(), m.as_ptr());
-        msg.destroy();
-        pe.throw(&raw const TYPEINFO_INVALID_ARGUMENT, invalid_argument_d1)
+        let fmt = c"Invalid region in GEOWITHIN query for parameter '%1': '%2'";
+        throw_format(Class::InvalidArgument, rd::<i32>(status, 4), fmt, &args)
     }
 }
 
@@ -320,7 +301,6 @@ pub unsafe extern "C-unwind" fn gwc_set_base_table(this: *mut u8, table: TableRe
         {
             // SerialisationState none;
             let mut none = super::sca::StateGuard([0u64; L::SerialisationState_SIZE / 8]);
-            let pe = PendingException::new(L::StdRuntimeError_SIZE);
             let mut desc = StdStringObj::new();
             let vt: *const usize = rd(this, 0);
             let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, *mut u8) -> *mut u8 =
@@ -328,34 +308,15 @@ pub unsafe extern "C-unwind" fn gwc_set_base_table(this: *mut u8, table: TableRe
             f(desc.ptr(), this, none.0.as_mut_ptr().cast());
             desc.constructed(std_string_dispose);
             let args = [p_string(s_bytes(desc.ptr()))];
-            let mut msg = StdStringObj::new();
-            util_format(msg.ptr(), c"Query '%1' links to data in the wrong format for a geoWithin query".as_ptr().cast(), args.as_ptr().cast(), 1);
-            msg.constructed(std_string_dispose);
-            std_runtime_error_c1(pe.ptr(), msg.ptr());
-            msg.destroy();
-            desc.destroy();
-            pe.throw(&raw const TYPEINFO_STD_RUNTIME_ERROR, std_runtime_error_d1)
+            let fmt = c"Query '%1' links to data in the wrong format for a geoWithin query";
+            throw_runtime_error(&format(fmt, &args))
         }
         let t = lm_target_table(lm(this));
         if crate::table::Table::from_ptr(arrow(&t)).table_type() != TABLE_TYPE_EMBEDDED {
-            let pe = PendingException::new(L::StdRuntimeError_SIZE);
             let t = lm_target_table(lm(this));
-            let name = table_get_class_name(Table::from_ptr(arrow(&t)));
-            let mut arg = Printable::EMPTY;
-            printable_from_string_data((&raw mut arg).cast(), name.data, name.size);
-            let mut msg = StdStringObj::new();
-            util_format(
-                msg.ptr(),
-                c"A GEOWITHIN query can only operate on a link to an embedded class but '%1' is at the top level"
-                    .as_ptr()
-                    .cast(),
-                (&raw const arg).cast(),
-                1,
-            );
-            msg.constructed(std_string_dispose);
-            std_runtime_error_c1(pe.ptr(), msg.ptr());
-            msg.destroy();
-            pe.throw(&raw const TYPEINFO_STD_RUNTIME_ERROR, std_runtime_error_d1)
+            let name = string_printable(table_get_class_name(Table::from_ptr(arrow(&t))));
+            let fmt = c"A GEOWITHIN query can only operate on a link to an embedded class but '%1' is at the top level";
+            throw_runtime_error(&format(fmt, &[name]))
         }
     }
 }

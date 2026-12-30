@@ -7677,3 +7677,23 @@ callback of the user, or a database with its number. `LogCategory` (`log_categor
 that it had (4 bytes of `test_backup-olden-and-golden` on GitHub, 2 bytes of `test_upgrade_database_4_22` on one machine) were in the
 padding of a node, which depends on what the heap had there. It uses `--skip-padding` now. `harness/realm_tree.py` with the
 upgraded files shows that a change in any other byte is found.
+
+## Errors are a Rust type, not C++ exceptions
+
+The port threw objects of the C++ exception classes, with their vtables, typeinfo and destructors, and caught them with assembly.
+Nothing in C++ needs those classes now, because only `realm.h` faces C++.
+
+- `error.rs` has no unsafe code. An `Error` holds a `Class`, a code, a text and, for some classes, a path or an errno.
+  `Error::throw` unwinds with it as a Rust panic, `attempt` and `catch(class, body)` stop it. `Class::is_a` has the inheritance of the
+  C++ classes, because `catch (const InvalidArgument&)` also catches what derives from it. `throw.rs` has a function for each kind
+  of error. New code uses `crate::throw` and `crate::error`, nothing else.
+- `what()` ends at the first NUL, as in C++, where the text goes through a `const char*`.
+- A function of the user can throw a C++ exception. `c_api/user_code.rs` calls it in one assembly frame that has the clauses that
+  the C API had, and makes an `Error` of the exception. A Rust error that comes through the same frame (a callback that calls the API
+  again) goes on as it is: the frame compares the exception class with the one of the Rust runtime.
+- A function of `realm.h` that has no error result is not wrapped in C++ either. An error in one leaves it as a Rust panic, which
+  a C++ caller can only catch with `catch (...)`.
+- Trap: a handle of the C API is cast from `&WrapC` to its real type. When the real type changes itself through a `Cell` and
+  `WrapC` has none, the compiler assumes that the memory behind `&WrapC` does not change, and a released handle was used again.
+  The base type must have a `Cell` too. valgrind found it.
+- Trap: memory that C++ code frees with `delete[]` must come from `operator new[]`, not from `operator new`.

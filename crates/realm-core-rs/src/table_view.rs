@@ -341,7 +341,7 @@ impl TableView {
 
     /// `operator=(TableView&& source)`
     pub(crate) fn move_assign(&mut self, source: &mut TableView) {
-        crate::cxx::noexcept(|| {
+        crate::error::noexcept(|| {
             self.table.set(source.table.get());
             self.keys.move_from(source.keys.take());
             self.is_attached.0.set(source.is_attached.0.get());

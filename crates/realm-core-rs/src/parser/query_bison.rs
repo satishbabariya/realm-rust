@@ -25,11 +25,13 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use crate::error::catch;
+use crate::throw::{Class, throw_foreign};
 use crate::types::StringView;
 use super::bison_tables::*;
 use super::keypath_mapping::StrGuard;
 use crate::abi::layout as L;
-use crate::cxx::{operator_delete, operator_new, PendingException};
+use crate::cxx::{operator_delete, operator_new};
 use crate::serializer::{s_append, s_assign, s_bytes, s_copy_assign, s_move_construct, s_ptr, string_reserve};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ffi::c_char;
@@ -103,7 +105,6 @@ const LOGICAL_NODE_SIZE: usize = 0x20;
 const NOT_NODE_SIZE: usize = 0x10;
 const LINK_AGGR_NODE_SIZE: usize = 0x38;
 const LIST_AGGR_NODE_SIZE: usize = 0x18;
-const SYNTAX_ERROR_SIZE: usize = 0x10;
 
 // PathNode
 const PN_ELEMS: usize = 0x8;
@@ -168,31 +169,10 @@ unsafe fn wr<T>(p: *mut u8, off: usize, v: T) {
 
 // --- RTTI, vtables -----------------------------------------------------------
 
-// syntax_error, parser, PathNode and PostOpNode: typeinfo and vtables as
+// parser, PathNode and PostOpNode: typeinfo and vtables as
 // query_bison.o emits them (weak comdat data).
 core::arch::global_asm!(
     r#"
-    .section .rodata._ZTSN2yy6parser12syntax_errorE,"aG",@progbits,_ZTSN2yy6parser12syntax_errorE,comdat
-    .weak _ZTSN2yy6parser12syntax_errorE
-_ZTSN2yy6parser12syntax_errorE:
-    .asciz "N2yy6parser12syntax_errorE"
-    .section .data.rel.ro._ZTIN2yy6parser12syntax_errorE,"awG",@progbits,_ZTIN2yy6parser12syntax_errorE,comdat
-    .weak _ZTIN2yy6parser12syntax_errorE
-    .p2align 3
-_ZTIN2yy6parser12syntax_errorE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN2yy6parser12syntax_errorE
-    .quad _ZTISt13runtime_error
-    .section .data.rel.ro._ZTVN2yy6parser12syntax_errorE,"awG",@progbits,_ZTVN2yy6parser12syntax_errorE,comdat
-    .weak _ZTVN2yy6parser12syntax_errorE
-    .p2align 3
-_ZTVN2yy6parser12syntax_errorE:
-    .quad 0
-    .quad _ZTIN2yy6parser12syntax_errorE
-    .quad _ZN2yy6parser12syntax_errorD1Ev
-    .quad _ZN2yy6parser12syntax_errorD0Ev
-    .quad _ZNKSt13runtime_error4whatEv
-
     .section .rodata._ZTSN2yy6parserE,"aG",@progbits,_ZTSN2yy6parserE,comdat
     .weak _ZTSN2yy6parserE
 _ZTSN2yy6parserE:
@@ -262,10 +242,6 @@ _ZTVN5realm12query_parser10PostOpNodeE:
 );
 
 extern "C" {
-    #[link_name = "_ZTVN2yy6parser12syntax_errorE"]
-    static SYNTAX_ERROR_TV: u8;
-    #[link_name = "_ZTIN2yy6parser12syntax_errorE"]
-    static SYNTAX_ERROR_TI: u8;
     #[link_name = "_ZTVN2yy6parserE"]
     static PARSER_TV: u8;
     #[link_name = "_ZTVN5realm12query_parser8PathNodeE"]
@@ -324,10 +300,6 @@ extern "C" {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNSt13runtime_errorC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn runtime_error_c2_string(this: *mut u8, what: *const u8);
-    #[link_name = "_ZNSt13runtime_errorD2Ev"]
-    fn runtime_error_d2(this: *mut u8);
     #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
     fn ostream_insert(os: *mut u8, s: *const u8, n: isize) -> *mut u8;
     #[link_name = "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_PKc"]
@@ -681,7 +653,7 @@ unsafe fn st_push(p: *mut u8, t: *mut u8) {
             let n = (end as usize - begin as usize) / SS;
             let max = isize::MAX as usize / SS;
             if n == max {
-                crate::sort_descriptor::throw_length_error(b"vector::_M_realloc_insert\0");
+                crate::throw::throw_length_error(b"vector::_M_realloc_insert");
             }
             let len = (n + n.max(1)).min(max);
             let nb = operator_new(len * SS);
@@ -742,59 +714,9 @@ unsafe fn st_clear(p: *mut u8) {
 
 // --- syntax_error ------------------------------------------------------------
 
-/// `parser::syntax_error::~syntax_error()` (base object)
-///
-/// # Safety
-///
-/// `this` points to a live `syntax_error`.
-pub unsafe extern "C" fn syntax_error_d2(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        wr(this, 0, core::ptr::addr_of!(SYNTAX_ERROR_TV).add(16));
-        runtime_error_d2(this);
-    }
-}
-/// `parser::syntax_error::~syntax_error()` (complete object)
-///
-/// # Safety
-///
-/// `this` points to a live `syntax_error`.
-#[export_name = "_ZN2yy6parser12syntax_errorD1Ev"]
-pub unsafe extern "C" fn syntax_error_d1(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        syntax_error_d2(this)
-    }
-}
-/// `parser::syntax_error::~syntax_error()` (deleting)
-///
-/// # Safety
-///
-/// `this` points to a live `syntax_error`.
-#[export_name = "_ZN2yy6parser12syntax_errorD0Ev"]
-pub unsafe extern "C" fn syntax_error_d0(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        syntax_error_d2(this);
-        operator_delete(this, SYNTAX_ERROR_SIZE);
-    }
-}
-
-/// `throw yy::parser::syntax_error(msg)` with a string literal: the exception
-/// first, then the temporary `std::string`, the `runtime_error` copy, the
-/// temporary freed.
+/// `throw yy::parser::syntax_error(msg)`
 fn throw_syntax_error(msg: &[u8]) -> ! {
-    // SAFETY: the message string is guarded until the exception copies it.
-    unsafe {
-        let pe = PendingException::new(SYNTAX_ERROR_SIZE);
-        let mut m = StrGuard::new();
-        std_string_from_bytes(m.p(), msg);
-        m.arm();
-        runtime_error_c2_string(pe.ptr(), m.p());
-        wr(pe.ptr(), 0, core::ptr::addr_of!(SYNTAX_ERROR_TV).add(16));
-        m.destroy();
-        pe.throw(core::ptr::addr_of!(SYNTAX_ERROR_TI), syntax_error_d1)
-    }
+    throw_foreign(Class::ParserError, msg)
 }
 
 // --- the parser object -------------------------------------------------------
@@ -1070,16 +992,12 @@ unsafe fn call_error(this: *mut u8, m: *const u8) {
 ///
 /// # Safety
 ///
-/// `this` points to a live `yy::parser` and `e` points to a live
-/// `syntax_error`.
-#[export_name = "_ZN2yy6parser5errorERKNS0_12syntax_errorE"]
-pub unsafe extern "C-unwind" fn error_syntax_error(this: *mut u8, e: *const u8) {
+/// `this` points to a live `yy::parser`.
+unsafe fn error_syntax_error(this: *mut u8, what: &[u8]) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let what: unsafe extern "C-unwind" fn(*const u8) -> *const c_char = vslot(e, 2);
-        let w = what(e);
         let mut s = StrGuard::new();
-        std_string_from_bytes(s.p(), core::ffi::CStr::from_ptr(w).to_bytes());
+        std_string_from_bytes(s.p(), what);
         s.arm();
         call_error(this, s.p());
         s.destroy();
@@ -1515,7 +1433,7 @@ unsafe fn store_push(drv: *mut u8, node: *mut u8) {
             let n = end.offset_from(begin) as usize;
             let max = isize::MAX as usize / 8;
             if n == max {
-                crate::sort_descriptor::throw_length_error(b"vector::_M_realloc_insert\0");
+                crate::throw::throw_length_error(b"vector::_M_realloc_insert");
             }
             let len = (n + n.max(1)).min(max);
             let nb = operator_new(len * 8) as *mut *mut u8;
@@ -1576,7 +1494,7 @@ unsafe fn ptrvec_push(v: *mut u8, x: *mut u8) {
         let n = end.offset_from(begin) as usize;
         let max = isize::MAX as usize / 8;
         if n == max {
-            crate::sort_descriptor::throw_length_error(b"vector::_M_realloc_insert\0");
+            crate::throw::throw_length_error(b"vector::_M_realloc_insert");
         }
         let len = (n + n.max(1)).min(max);
         let nb = operator_new(len * 8) as *mut *mut u8;
@@ -1825,7 +1743,8 @@ unsafe fn create_property(drv: *mut u8, path: *mut u8, comp: Option<u8>) -> *mut
                     wr::<u8>(p, 0x10, c);
                     wr::<u8>(p, 0x11, 1);
                 }
-                None => wr::<u8>(p, 0x11, 0),
+                // Copies read the two bytes together, so both are written.
+                None => wr::<[u8; 2]>(p, 0x10, [0, 0]),
             }
             wr::<usize>(p, 0x18, 0);
             core::ptr::write_bytes(p.add(0x20), 0, 0x18); // m_link_chain.m_link_cols
@@ -1985,7 +1904,7 @@ unsafe fn descriptor_add(d: *mut u8, path: *mut u8) {
             let n = (end as usize - begin as usize) / V;
             let max = isize::MAX as usize / V;
             if n == max {
-                crate::sort_descriptor::throw_length_error(b"vector::_M_realloc_insert\0");
+                crate::throw::throw_length_error(b"vector::_M_realloc_insert");
             }
             let len = (n + n.max(1)).min(max);
             let nb = operator_new(len * V);
@@ -2457,7 +2376,7 @@ pub(crate) unsafe fn path_push(v: *mut u8, make: impl FnOnce(*mut u8)) {
         let n = (end as usize - begin as usize) / PE_SIZE;
         let max = isize::MAX as usize / PE_SIZE;
         if n == max {
-            crate::sort_descriptor::throw_length_error(b"vector::_M_realloc_insert\0");
+            crate::throw::throw_length_error(b"vector::_M_realloc_insert");
         }
         let len = (n + n.max(1)).min(max);
         let g = NewGuard::new(len * PE_SIZE);
@@ -2555,22 +2474,6 @@ pub(crate) unsafe fn path_add_element(path: *mut u8, elem: *mut u8) {
 
 // --- parse -------------------------------------------------------------------
 
-try_catch_with_syntax_error!();
-macro_rules! try_catch_with_syntax_error {
-    () => {
-        crate::cxx::try_catch_with!(realm_rs_bison_catch_syntax_error, "_ZTIN2yy6parser12syntax_errorE");
-    };
-}
-use try_catch_with_syntax_error;
-
-extern "C-unwind" {
-    fn realm_rs_bison_catch_syntax_error(
-        f: unsafe extern "C-unwind" fn(*mut u8),
-        h: unsafe extern "C-unwind" fn(*mut u8, *mut u8),
-        d: *mut u8,
-    ) -> bool;
-}
-
 /// `try { f(); } catch (const syntax_error& e) { YYCDEBUG ...; error(e); }`:
 /// true if caught.
 ///
@@ -2578,45 +2481,18 @@ extern "C-unwind" {
 ///
 /// `this` points to a live `yy::parser`.
 unsafe fn catch_syntax_error<F: FnOnce()>(this: *mut u8, f: F) -> bool {
+    let Err(error) = catch(Class::ParserError, f) else { return false };
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        struct Data<F> {
-            f: Option<F>,
-            this: *mut u8,
+        if rd::<i32>(this, P_DEBUG) != 0 {
+            let o = ostream_cstr(rd(this, P_CDEBUG), c"Caught exception: ".as_ptr());
+            let what = std::ffi::CString::new(error.what()).unwrap_or_default();
+            let o = ostream_cstr(o, what.as_ptr());
+            ostream_char(o, b'\n' as u32);
         }
-        /// The `try` body.
-        ///
-        /// # Safety
-        ///
-        /// `d` points to the `Data<F>` that `catch_syntax_error` passes.
-        unsafe extern "C-unwind" fn body<F: FnOnce()>(d: *mut u8) {
-            // SAFETY: the caller's contract.
-            let d = unsafe { &mut *(d as *mut Data<F>) };
-            (d.f.take().unwrap())()
-        }
-        /// The `catch (const syntax_error& e)` handler.
-        ///
-        /// # Safety
-        ///
-        /// `d` is as for `body`, and `e` points to the caught `syntax_error`.
-        unsafe extern "C-unwind" fn handler<F: FnOnce()>(d: *mut u8, e: *mut u8) {
-            // SAFETY: the caller's contract; `what()` is vtable slot 2 and
-            // returns a C string.
-            unsafe {
-                let d = &mut *(d as *mut Data<F>);
-                if rd::<i32>(d.this, P_DEBUG) != 0 {
-                    let os: *mut u8 = rd(d.this, P_CDEBUG);
-                    let o = ostream_cstr(os, c"Caught exception: ".as_ptr());
-                    let what: unsafe extern "C-unwind" fn(*const u8) -> *const c_char = vslot(e, 2);
-                    let o = ostream_cstr(o, what(e));
-                    ostream_char(o, b'\n' as u32);
-                }
-                error_syntax_error(d.this, e);
-            }
-        }
-        let mut d = Data { f: Some(f), this };
-        realm_rs_bison_catch_syntax_error(body::<F>, handler::<F>, (&raw mut d).cast())
+        error_syntax_error(this, error.what());
     }
+    true
 }
 
 /// The cleanup of `catch (...)` in `parse()`: the lookahead and the stack
@@ -2884,13 +2760,7 @@ unsafe fn sv<T: Copy>(this: *const u8, i: usize) -> T {
 
 /// `basic_string::substr(1, n)` on an empty string.
 fn substr_out_of_range() -> ! {
-    // SAFETY: the format takes a C string and two `size_t`s, as passed.
-    unsafe { crate::query_engine::throw_out_of_range_fmt(
-        c"%s: __pos (which is %zu) > this->size() (which is %zu)".as_ptr().cast(),
-        c"basic_string::substr".as_ptr(),
-        1usize,
-        0usize,
-    ) }
+    crate::throw::throw_out_of_range(c"basic_string::substr: __pos (which is %1) > this->size() (which is %2)", 1, 0)
 }
 
 /// `std::string::substr(1, size() - 2)` of a quoted literal.

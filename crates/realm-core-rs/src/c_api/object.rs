@@ -16,14 +16,12 @@ use super::conversion::{
 };
 use super::handle::{handle_content, Handle};
 use super::handles::{
-    new_results_handle, realm_rs_h_wrapc_clone, NewHandle, Ptr, RealmHandle, ResultsHandle, StackResults, WrapC, TI_WRAPC, WRAPC_COOKIE,
+    new_results_handle, realm_rs_h_wrapc_clone, NewHandle, Ptr, RealmHandle, ResultsHandle, StackResults, WrapC, TI_WRAPC,
 };
 use super::wrap_err;
-use crate::abi::layout as L;
 use crate::abi::vtable::{address_point, si_class_type_info, Slot};
 use crate::cluster_tree::FieldValue;
 use crate::collection::base::CollectionType;
-use crate::cxx::PendingException;
 use crate::db::{p_bytes, LocalString};
 use crate::error_codes::code;
 use crate::libstdcxx::{LocalVec, StdVec};
@@ -36,7 +34,7 @@ use crate::object_store::thread_safe_reference::ObjectReference;
 use crate::table::columns::get_link_target;
 use crate::table::objects::{
     class_name_of, create_object, create_object_with_primary_key, find_primary_key, get_primary_key_column,
-    throw_object_already_exists_in,
+    throw_object_already_exists,
 };
 use crate::table::Table;
 use crate::throw::{throw_format, Class};
@@ -88,7 +86,7 @@ static HANDLE_VTABLE: [Slot; 8] = [
 
 impl ObjectHandle {
     pub(super) fn new(value: Object) -> Box<Self> {
-        Box::new(ObjectHandle { base: WrapC { vptr: address_point(&HANDLE_VTABLE), cookie: WRAPC_COOKIE }, value })
+        Box::new(ObjectHandle { base: WrapC::new(address_point(&HANDLE_VTABLE)), value })
     }
 
     /// `new realm_object_t({realm, obj})`
@@ -115,7 +113,7 @@ extern "C-unwind" fn handle_delete(this: Box<ObjectHandle>) {
 }
 
 extern "C-unwind" fn handle_clone(this: &ObjectHandle) -> Box<ObjectHandle> {
-    Box::new(ObjectHandle { base: WrapC { ..this.base }, value: this.value.clone() })
+    Box::new(ObjectHandle { base: WrapC::new(this.base.vptr), value: this.value.clone() })
 }
 
 extern "C-unwind" fn handle_is_frozen(this: &ObjectHandle) -> bool {
@@ -344,10 +342,9 @@ pub(crate) unsafe extern "C-unwind" fn realm_object_create_with_primary_key(
         let pk = unsafe { from_capi(pk) };
         let (object, created) = get_or_create(realm, table_of(realm, class), &pk); // Throws
         if !created {
-            let pending = PendingException::new(L::Exception_SIZE);
             // SAFETY: the name is one in the group.
             let name = unsafe { class_name_of(realm.realm().transaction().group().table_name(class)) }; // Throws
-            throw_object_already_exists_in(pending, name, &pk);
+            throw_object_already_exists(name, &pk);
         }
         Some(object)
     })

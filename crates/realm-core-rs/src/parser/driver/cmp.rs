@@ -2,6 +2,7 @@
 //! `OperationNode`, `EqualityNode`, `RelationalNode`, `StringOpsNode` and
 //! `BetweenNode`.
 
+use crate::error::attempt;
 use crate::table::Table;
 use super::logical::*;
 use super::nodes::*;
@@ -304,7 +305,6 @@ pub(crate) unsafe fn throw_descs<'a, const N: usize, const M: usize>(
 ) -> ! {
     // SAFETY: the caller's contract; the descriptions are guarded until the throw.
     unsafe {
-        let pe = PendingException::new(L::Exception_SIZE);
         let mut ds: Descs<N> = Descs { s: core::array::from_fn(|_| LocalString::new()), n: 0 };
         let mut ptrs = [core::ptr::null::<u8>(); N];
         for i in 0..N {
@@ -313,11 +313,7 @@ pub(crate) unsafe fn throw_descs<'a, const N: usize, const M: usize>(
             ptrs[i] = ds.s[i].ptr();
         }
         let vals = values(ptrs);
-        let mut msg = LocalString::new();
-        format_into(msg.ptr(), fmt, &vals);
-        let g = StringGuard(msg.ptr());
-        let bytes = s_bytes(msg.ptr());
-        throw_with_guard(pe, kind, bytes, g)
+        throw_fmt(kind, fmt, || vals)
     }
 }
 
@@ -532,7 +528,7 @@ pub(crate) unsafe fn print_pretty_objlink(ret: *mut u8, link: crate::obj::ObjLin
             return;
         }
         let mut done = false;
-        let caught = crate::cxx::try_catch_all(|| {
+        let caught = attempt(|| {
             let table = crate::transaction::group_get_table(g, link.table);
             if !crate::table_ref::const_table_ref_bool((&raw const table).cast()) {
                 std_string_from_bytes(ret, b"link to an invalid table");
@@ -553,7 +549,7 @@ pub(crate) unsafe fn print_pretty_objlink(ret: *mut u8, link: crate::obj::ObjLin
             done = true;
             drop(pg);
         });
-        if caught || !done {
+        if caught.is_err() || !done {
             std_string_from_bytes(ret, b"invalid link");
         }
     }
@@ -595,30 +591,20 @@ unsafe fn handle_typed_links(drv: *mut u8, list: &mut UPtr, expr: &mut UPtr, t: 
                 (l.table, l.key)
             } else {
                 let target_type = type_name(m_type(&val));
-                let pe = PendingException::new(L::Exception_SIZE);
                 let mut d = LocalString::new();
                 crate::query_expression::link_map::link_map_description(d.ptr(), lm, drv.add(D_STATE));
-                let dg = StringGuard(d.ptr());
-                let mut msg = LocalString::new();
-                format_into(
-                    msg.ptr(),
-                    c"Unsupported comparison between '%1' and type '%2'",
-                    &[p_str(d.ptr()), p_cstr(target_type)],
-                );
-                let g = StringGuard(msg.ptr());
-                let bytes = s_bytes(msg.ptr());
-                drop(dg);
-                throw_with_guard(pe, QErr::Query, bytes, g);
+                let _dg = StringGuard(d.ptr());
+                let fmt = c"Unsupported comparison between '%1' and type '%2'";
+                throw_fmt(QErr::Query, fmt, || [p_str(d.ptr()), p_cstr(target_type)]);
             };
             if left_dest_table_key == right_table_key {
                 vb_set_obj_key(obj_keys.0.add(VAL_BASE), i, right_obj_key);
             } else {
                 let bt = base_table(drv);
                 let grp = crate::table::columns::get_parent_group(Table::from_ptr(crate::query_expression::const_table_ref_arrow((&raw const bt).cast())));
-                let pe = PendingException::new(L::Exception_SIZE);
                 let mut d = LocalString::new();
                 crate::query_expression::link_map::link_map_description(d.ptr(), lm, drv.add(D_STATE));
-                let dg = StringGuard(d.ptr());
+                let _dg = StringGuard(d.ptr());
                 let target = crate::query_expression::link_map::lm_target_table(lm);
                 let name = crate::table::objects::get_class_name(Table::from_ptr(crate::query_expression::const_table_ref_arrow((&raw const target).cast())));
                 let mut pp = LocalString::new();
@@ -627,18 +613,9 @@ unsafe fn handle_typed_links(drv: *mut u8, list: &mut UPtr, expr: &mut UPtr, t: 
                     crate::obj::ObjLink::new(right_obj_key, right_table_key),
                     grp,
                 );
-                let pg = StringGuard(pp.ptr());
-                let mut msg = LocalString::new();
-                format_into(
-                    msg.ptr(),
-                    c"The relationship '%1' which links to type '%2' cannot be compared to an argument of type %3",
-                    &[p_str(d.ptr()), p_sd(name), p_str(pp.ptr())],
-                );
-                let g = StringGuard(msg.ptr());
-                let bytes = s_bytes(msg.ptr());
-                drop(pg);
-                drop(dg);
-                throw_with_guard(pe, QErr::Arg, bytes, g);
+                let _pg = StringGuard(pp.ptr());
+                let fmt = c"The relationship '%1' which links to type '%2' cannot be compared to an argument of type %3";
+                throw_fmt(QErr::Arg, fmt, || [p_str(d.ptr()), p_sd(name), p_str(pp.ptr())]);
             }
         }
         // expr = std::move(obj_keys)

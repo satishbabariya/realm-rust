@@ -22,7 +22,7 @@ use crate::collection::base::{
 use crate::collection::do_init_from_parent;
 use crate::collection_parent::elem::{Elem, MixE};
 use crate::collection_parent::throw_invalid_column_key;
-use crate::cxx::noexcept;
+use crate::error::noexcept;
 use crate::dictionary::json::element_to_json;
 use crate::dictionary::nested::{salt_of, stable_index};
 use crate::dictionary::Dictionary;

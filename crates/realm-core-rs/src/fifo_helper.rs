@@ -23,79 +23,29 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
-use crate::basic_system_errors::basic_system_error_category;
-use crate::cxx::{PendingException, StdStringObj};
-use crate::db::{format_into, p_bytes, p_string};
-use crate::error_category::Message;
-use crate::exceptions::file_access_error_c1 as file_access_error_ctor;
-use crate::file_mapper::throw_system_error_temp;
-use crate::serializer::s_bytes;
-use crate::types::StringView;
-use crate::unicode::std_string_dispose;
+use crate::error::attempt;
+use crate::file_mapper::{errno_msg, throw_system_error};
+use crate::throw::{format, throw_file_access_error};
+use crate::types::{Printable, StringView};
 
 extern "C" {
     fn mkfifo(path: *const u8, mode: u32) -> i32;
     fn stat(path: *const u8, buf: *mut u8) -> i32;
-
-    #[link_name = "_ZN5realm15FileAccessErrorD1Ev"]
-    fn file_access_error_d1(this: *mut u8);
-    #[link_name = "_ZTIN5realm15FileAccessErrorE"]
-    static TYPEINFO_FILE_ACCESS_ERROR: u8;
 }
 
 const _: () = assert!(L::StructStat_st_mode + 4 <= L::StructStat_SIZE);
 
 #[cold]
 fn throw_not_a_fifo(path: &[u8]) -> ! {
-    // SAFETY: the storage has the size of the exception that is built in it, and the
-    // typeinfo and destructor are those of its class.
-    unsafe {
-        let pe = PendingException::new(L::FileAccessError_SIZE);
-        // The formatted message is a temporary of the throw expression:
-        // it outlives the exception's constructor.
-        let mut msg = StdStringObj::new();
-        format_into(
-            msg.ptr(),
-            c"Cannot create fifo at path '%1': a non-fifo entry already exists at that path.",
-            &[p_bytes(path)],
-        );
-        msg.constructed(std_string_dispose);
-        let m = s_bytes(msg.ptr());
-        file_access_error_ctor(
-            pe.ptr(),
-            L::ErrorCodes_FileAlreadyExists,
-            m.len(),
-            m.as_ptr(),
-            path.len(),
-            path.as_ptr(),
-            0,
-        );
-        msg.destroy();
-        pe.throw(&raw const TYPEINFO_FILE_ACCESS_ERROR, file_access_error_d1)
-    }
+    let fmt = c"Cannot create fifo at path '%1': a non-fifo entry already exists at that path.";
+    throw_file_access_error(L::ErrorCodes_FileAlreadyExists, &format(fmt, &[Printable::bytes(path)]), path, 0)
 }
 
 /// `throw SystemError(err, format_errno("Failed to create fifo at '%2': %1", err, path))`
 #[cold]
 fn throw_create_failed(err: i32, path: &[u8]) -> ! {
-    // The error's message is a temporary of the `util::format` call; the formatted
-    // string one of the throw expression.
-    let mut msg = StdStringObj::new();
-    // SAFETY: each string is constructed before it is read, and slot
-    // `ErrorCategory_vt_message` of a category's vtable is `message`.
-    unsafe {
-        let category = basic_system_error_category();
-        let message = vtable_fn::<Message>(category, L::ErrorCategory_vt_message);
-        let mut m = StdStringObj::new();
-        message(m.ptr(), category, err);
-        m.constructed(std_string_dispose);
-        format_into(msg.ptr(), c"Failed to create fifo at '%2': %1", &[p_string(m.ptr()), p_bytes(path)]);
-        msg.constructed(std_string_dispose);
-        m.destroy();
-        throw_system_error_temp(err, &mut msg)
-    }
+    throw_system_error(err, &format(c"Failed to create fifo at '%2': %1", &[&errno_msg(b"", err), path].map(Printable::bytes)))
 }
 
 /// The anonymous-namespace `check_is_fifo(path)`.
@@ -156,7 +106,7 @@ pub unsafe fn try_create_fifo(len: usize, path: *const u8, has_more_fallbacks: i
     // SAFETY: same contract.
     let create = || unsafe { create_fifo(len, path) };
     if has_more_fallbacks as u8 != 0 {
-        return !crate::cxx::try_catch_all(create);
+        return attempt(create).is_ok();
     }
     create(); // Throws
     true

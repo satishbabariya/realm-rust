@@ -73,8 +73,3 @@ unsafe extern "C-unwind" fn message(ret: *mut u8, _this: *const u8, value: i32) 
 pub extern "C" fn make_error_code(err: i32) -> ErrorCode {
     ErrorCode { value: err, category: CATEGORY.get().cast() }
 }
-
-/// `const std::error_category& basic_system_error_category()`.
-pub extern "C" fn basic_system_error_category() -> *const u8 {
-    CATEGORY.get()
-}

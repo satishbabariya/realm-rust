@@ -1,20 +1,7 @@
-//! Port of `upstream/src/realm/global_key.cpp`: `operator<<` / `operator>>`
-//! for `GlobalKey`, `GlobalKey::to_string`, `GlobalKey::from_string` and
-//! `GlobalKey::GlobalKey(Mixed)`.
+//! Port of `upstream/src/realm/global_key.cpp`: `GlobalKey`.
 //!
 //! `GlobalKey` is `{ uint64_t m_lo; uint64_t m_hi; }`; the default value is
 //! `{-1, -1}`.
-//!
-//! `operator<<` writes `'{' << setw(4) << right << setfill('0') << hex << hi
-//! << '-' << ... << lo << '}' << setfill(' ') << setw(0)`.
-//!
-//! `operator>>` reads up to and including `'}'` into a `std::string` under
-//! an `istream::sentry`, then `from_string`; on `InvalidArgument` it stores
-//! the default key and sets failbit. The Rust runs the same body under
-//! `cxx::try_catch_invalid_argument`, so `from_string` really throws (as
-//! its allocations show) and an `InvalidArgument` rethrown by the stream is
-//! handled too; any other exception (`bad_alloc`, a stream's
-//! `ios_base::failure`) propagates as in the C++.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]

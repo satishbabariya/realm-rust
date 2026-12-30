@@ -10,15 +10,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::throw::{Class, format, throw_foreign};
 use crate::abi::layout as L;
-use crate::abi::vtable::address_point;
-use crate::cxx::{operator_delete, PendingException, StdStringObj};
-use crate::db::{format_into, p_bytes};
 use crate::object_id::hex_digits;
-use crate::types::StringData;
-use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::types::{Printable, StringData};
+use crate::unicode::{std_string_from_bytes};
 
-pub use crate::abi::vtable::Slot;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -28,72 +25,8 @@ pub struct UuidV {
 const _: () = assert!(core::mem::size_of::<UuidV>() == L::UUID_SIZE);
 
 extern "C-unwind" {
-    #[link_name = "_ZNSt11logic_errorC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn logic_error_ctor_c2(this: *mut u8, what: *const u8);
 }
 extern "C" {
-    #[link_name = "_ZNSt11logic_errorD2Ev"]
-    fn logic_error_dtor_d2(this: *mut u8);
-    #[link_name = "_ZNKSt11logic_error4whatEv"]
-    fn logic_error_what(this: *const u8) -> *const u8;
-    #[link_name = "_ZTISt11logic_error"]
-    static TYPEINFO_LOGIC_ERROR: u8;
-    #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-    static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-}
-
-// --- InvalidUUIDString : std::logic_error (sizeof == sizeof(std::logic_error)) ---
-
-const INVALID_UUID_STRING_SIZE: usize = L::InvalidUUIDString_SIZE;
-
-pub static TS_INVALID_UUID_STRING: [u8; 28] = *b"N5realm17InvalidUUIDStringE\0";
-
-pub static TI_INVALID_UUID_STRING: [Slot; 3] = [
-    Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-    Slot(TS_INVALID_UUID_STRING.as_ptr()),
-    Slot(&raw const TYPEINFO_LOGIC_ERROR),
-];
-
-/// Layout copied from uuid.o: offset-to-top, typeinfo, D1, D0, `logic_error::what`.
-pub static INVALID_UUID_STRING_VTABLE: [Slot; 5] = [
-    Slot(core::ptr::null()),
-    Slot(TI_INVALID_UUID_STRING.as_ptr().cast()),
-    Slot(invalid_uuid_string_d1 as *const u8),
-    Slot(invalid_uuid_string_d0 as *const u8),
-    Slot(logic_error_what as *const u8),
-];
-
-/// `InvalidUUIDString::~InvalidUUIDString()` D2: reset the vptr, then destroy the base.
-///
-/// # Safety
-/// `this` must be an `InvalidUUIDString` that is not used again.
-pub unsafe extern "C" fn invalid_uuid_string_d2(this: *mut u8) {
-    // SAFETY: the object starts with its vptr.
-    unsafe {
-        this.cast::<*const u8>().write(address_point(&INVALID_UUID_STRING_VTABLE));
-        logic_error_dtor_d2(this);
-    }
-}
-
-/// D1 (no virtual bases, so the same as D2).
-///
-/// # Safety
-/// As for [`invalid_uuid_string_d2`].
-pub unsafe extern "C" fn invalid_uuid_string_d1(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { invalid_uuid_string_d2(this) }
-}
-
-/// D0: D1, then `operator delete(this, sizeof(InvalidUUIDString))`.
-///
-/// # Safety
-/// As for [`invalid_uuid_string_d2`], and `this` must come from `operator new`.
-pub unsafe extern "C" fn invalid_uuid_string_d0(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe {
-        invalid_uuid_string_d2(this);
-        operator_delete(this, INVALID_UUID_STRING_SIZE);
-    }
 }
 
 /// `throw InvalidUUIDString{util::format("Invalid string format encountered
@@ -101,22 +34,8 @@ pub unsafe extern "C" fn invalid_uuid_string_d0(this: *mut u8) {
 /// Printable, format, construct, dispose the temporary, throw.
 #[cold]
 fn throw_invalid_uuid_string(init: &[u8]) -> ! {
-    // SAFETY: the storage has the size of the exception that is built in it, and the
-    // typeinfo and destructor are those of its class.
-    unsafe {
-        let pe = PendingException::new(INVALID_UUID_STRING_SIZE);
-        let mut s = StdStringObj::new();
-        format_into(
-            s.ptr(),
-            c"Invalid string format encountered when constructing a UUID: '%1'.",
-            &[p_bytes(init)],
-        );
-        s.constructed(std_string_dispose);
-        logic_error_ctor_c2(pe.ptr(), s.ptr());
-        pe.ptr().cast::<*const u8>().write(address_point(&INVALID_UUID_STRING_VTABLE));
-        s.destroy();
-        pe.throw(TI_INVALID_UUID_STRING.as_ptr().cast(), invalid_uuid_string_d1)
-    }
+    let fmt = c"Invalid string format encountered when constructing a UUID: '%1'.";
+    throw_foreign(Class::StdLogicError, &format(fmt, &[Printable::bytes(init)]))
 }
 
 // --- UUID ---

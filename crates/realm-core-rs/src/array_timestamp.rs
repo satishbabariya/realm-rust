@@ -44,9 +44,6 @@ const _: () = assert!(L::ArrayInteger_SIZE == L::Array_SIZE + 8);
 
 const NPOS: usize = usize::MAX;
 
-extern "C" {
-}
-
 /// The three arrays of a C++ `ArrayTimestamp`. It is **attached** when all three
 /// are; both columns then have the same number of elements.
 #[derive(Clone, Copy)]

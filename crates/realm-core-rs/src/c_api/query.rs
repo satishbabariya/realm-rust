@@ -19,6 +19,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error_codes::code;
+use crate::throw::{Class, throw_format};
 use super::conversion::{from_capi, to_capi, RealmValue, RLM_TYPE_LINK, RLM_TYPE_NULL};
 use super::conversion::{
     RLM_TYPE_BINARY, RLM_TYPE_BOOL, RLM_TYPE_DECIMAL128, RLM_TYPE_DICTIONARY, RLM_TYPE_DOUBLE, RLM_TYPE_FLOAT,
@@ -37,7 +39,7 @@ use crate::abi::layout as L;
 use crate::array_string_short::StringData;
 use crate::array_timestamp::Timestamp;
 use crate::collection_parent::M;
-use crate::cxx::{operator_new, PendingException};
+use crate::cxx::operator_new;
 use crate::db::{p_uint, sp_add_ref, sp_add_ref_lock, sp_weak_add_ref, sp_weak_release, LocalString, SharedPtr};
 use crate::cxx::with_string;
 use crate::query::inline::rd;
@@ -63,7 +65,7 @@ use crate::query::q::{
 };
 use crate::query::q_build::{ObjectIdArg, UuidArg};
 use crate::query::q_exec::{count_ordering, find, get_description};
-use crate::query_engine::{throw_length_error, CxxVec};
+use crate::query_engine::CxxVec;
 use crate::serializer::{s_append, s_bytes, s_cap, s_len, s_move_assign, s_move_construct, s_prepend, s_ptr};
 use crate::sort_descriptor::{ordering_append_copy, ordering_assign, ordering_copy_c1, ordering_get_description};
 use crate::table_ref::{const_table_ref_arrow, TableRefRepr};
@@ -490,25 +492,10 @@ unsafe extern "C-unwind" fn qa_objlink(this: *mut Adapter, i: usize) -> ObjLink 
 /// # Safety
 /// See `qa_bool`.
 unsafe extern "C-unwind" fn qa_geospatial(_ret: *mut u8, this: *mut Adapter, i: usize) -> *mut u8 {
-    use crate::exceptions::LogicError as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        // SAFETY: the runtime destroys the thrown LogicError once.
-        unsafe { T::d1(p) }
-    }
     // SAFETY: caller contract.
     unsafe { arguments_verify_ndx(this.cast(), i) };
-    let pe = PendingException::new(L::Exception_SIZE);
-    let mut msg =
-        LocalString::format(c"geospatial in the C-API is not yet implemented (for argument %1)", &[p_uint(i as u64)]);
-    // SAFETY: `pe` is unconstructed exception storage; the message is a
-    // live string that the constructor copies.
-    unsafe {
-        let m = msg.bytes();
-        crate::exceptions::logic_error_c1(pe.ptr(), crate::error_codes::code::RuntimeError, m.len(), m.as_ptr());
-    }
-    msg.destroy();
-    // SAFETY: `pe` holds a constructed LogicError.
-    unsafe { pe.throw(T::TI.as_ptr().cast(), d1) }
+    let fmt = c"geospatial in the C-API is not yet implemented (for argument %1)";
+    throw_format(Class::LogicError, code::RuntimeError, fmt, &[p_uint(i as u64)])
 }
 /// `list_for_argument(ndx)`: a vector reserved to `nb_args`, then each value
 /// converted and pushed.
@@ -525,7 +512,7 @@ unsafe extern "C-unwind" fn qa_list(ret: *mut CxxVec<24>, this: *mut Adapter, nd
     let n = a.nb_args;
     if n > MIXED_VEC_MAX {
         // SAFETY: the message is NUL-terminated.
-        unsafe { throw_length_error(c"vector::reserve".as_ptr().cast()) }
+        crate::throw::throw_length_error(b"vector::reserve")
     }
     if n != 0 {
         // SAFETY: a fresh block of `n` elements.

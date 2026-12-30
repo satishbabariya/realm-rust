@@ -3,6 +3,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::throw::{format, throw_file_access_error};
 use core::ffi::CStr;
 use core::sync::atomic::{AtomicI32, Ordering};
 
@@ -11,13 +12,9 @@ use crate::abi::array::{ArrayCell, LocalArray};
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
 use crate::bplustree::TreeRef;
-use crate::cxx::with_string;
 use crate::error_codes::code;
-use crate::exceptions::{
-    file_access_error_c1, invalid_database_construct, throw_new, FileAccessError, FileError, InvalidDatabase,
-};
 use crate::libstdcxx::StdString;
-use crate::to_string::{with_format, OStream};
+use crate::to_string::{OStream};
 use crate::types::Printable;
 
 const TABLE_NAMES_NDX: usize = L::Group_s_table_name_ndx;
@@ -68,16 +65,7 @@ fn print_optional(out: &mut OStream, value: &Option<u64>) {
 /// `throw InvalidDatabase(util::format(fmt, args...), "")`
 #[cold]
 fn throw_invalid_database(fmt: &CStr, args: &[Printable]) -> ! {
-    with_format(fmt, args, |message| {
-        with_string(b"", |path| {
-            // SAFETY: this constructs the class.
-            unsafe {
-                throw_new::<FileError>(&InvalidDatabase::TI, InvalidDatabase::d1, |this| {
-                    invalid_database_construct(this, message, path) // Throws
-                })
-            }
-        })
-    })
+    crate::throw::throw_invalid_database(&format(fmt, args), b"")
 }
 
 /// `validate_top_array(top, alloc, read_lock_file_size, read_lock_version)`: throws `InvalidDatabase` if this
@@ -120,18 +108,9 @@ pub(crate) fn read_only_version_check(alloc: &SlabAlloc, top_ref: usize, path: &
         return version;
     }
     let path = path.as_bytes();
-    // SAFETY: this constructs the class.
-    unsafe {
-        throw_new::<FileError>(&FileAccessError::TI, FileAccessError::d1, |this| {
-            let args = [Printable::bytes(path), Printable::int(version.into())];
-            let fmt = c"Realm file at path '%1' cannot be opened in read-only mode because it has a file format version (%2) which requires an upgrade";
-            // Throws
-            with_format(fmt, &args, |message| {
-                let (len, data) = (message.len(), message.as_ptr());
-                file_access_error_c1(this, code::FileFormatUpgradeRequired, len, data, path.len(), path.as_ptr(), 0)
-            })
-        })
-    }
+    let args = [Printable::bytes(path), Printable::int(version.into())];
+    let fmt = c"Realm file at path '%1' cannot be opened in read-only mode because it has a file format version (%2) which requires an upgrade";
+    throw_file_access_error(code::FileFormatUpgradeRequired, &format(fmt, &args), path, 0)
 }
 
 // ---------------------------------------------------------------------------

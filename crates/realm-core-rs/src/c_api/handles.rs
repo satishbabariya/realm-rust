@@ -18,6 +18,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use core::cell::Cell;
+use crate::throw::{Class, throw};
+use crate::error_codes::code;
 use crate::abi::layout as L;
 use crate::abi::vtable::{address_point, si_class_type_info, Slot};
 use crate::cxx::{operator_delete, operator_new};
@@ -43,15 +46,23 @@ weak_aliases! {
 
 }
 
-pub(super) const WRAPC_COOKIE: u64 = 0xdead_beef_dead_beef;
+const WRAPC_COOKIE: u64 = 0xdead_beef_dead_beef;
 /// Offset of a vtable's primary address point (past offset-to-top and RTTI).
 pub(super) const VT_ADDRESS_POINT: usize = 0x10;
 
-/// `class WrapC`: vptr, then the cookie.
+/// `class WrapC`: what every handle starts with.
 #[repr(C)]
 pub(crate) struct WrapC {
     pub(super) vptr: *const u8,
-    pub(super) cookie: u64,
+    /// A `Cell`, because the handle that starts with this can change behind a `&WrapC`. Without it the compiler assumes
+    /// that nothing changes the memory.
+    cookie: Cell<u64>,
+}
+
+impl WrapC {
+    pub(super) fn new(vptr: *const u8) -> Self {
+        WrapC { vptr, cookie: Cell::new(WRAPC_COOKIE) }
+    }
 }
 
 /// `realm_t`
@@ -76,7 +87,7 @@ static REALM_VTABLE: [Slot; 8] = [
 
 impl RealmHandle {
     pub(crate) fn new(realm: RealmRef) -> Self {
-        RealmHandle { base: WrapC { vptr: address_point(&REALM_VTABLE), cookie: WRAPC_COOKIE }, realm }
+        RealmHandle { base: WrapC::new(address_point(&REALM_VTABLE)), realm }
     }
 
     pub(super) fn realm(&self) -> &RealmRef {
@@ -172,20 +183,7 @@ impl Drop for NewGuard {
 /// `WrapC::clone()`: `throw NotClonable()` (`RuntimeError(NotCloneable, "Not clonable")`).
 #[no_mangle]
 pub(super) extern "C-unwind" fn realm_rs_h_wrapc_clone(_this: *const u8) -> *mut u8 {
-    use crate::exceptions::NotClonable as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        // SAFETY: called by the C++ runtime on the thrown NotClonable.
-        unsafe { T::d1(p) }
-    }
-    let pe = crate::cxx::PendingException::new(crate::abi::layout::Exception_SIZE);
-    let msg = b"Not clonable";
-    // SAFETY: `pe` is fresh exception storage of the class's size; the
-    // RuntimeError base is built first, then the derived vptr is set.
-    unsafe {
-        crate::exceptions::runtime_error_c1(pe.ptr(), crate::error_codes::code::NotCloneable, msg.len(), msg.as_ptr());
-        pe.ptr().cast::<*const u8>().write(T::VTABLE.as_ptr().cast::<u8>().wrapping_add(VT_ADDRESS_POINT));
-        pe.throw(T::TI.as_ptr().cast(), d1)
-    }
+    throw(Class::NotCloneable, code::NotCloneable, b"Not clonable")
 }
 
 /// `WrapC::is_frozen()`: `false`.
@@ -203,18 +201,8 @@ pub(super) extern "C" fn realm_rs_h_wrapc_equals(this: *const u8, other: *const 
 /// `WrapC::get_thread_safe_reference()`: `throw LogicError{IllegalOperation, ...}`.
 #[no_mangle]
 pub(super) extern "C-unwind" fn realm_rs_h_wrapc_get_tsr(_this: *const u8) -> *mut u8 {
-    use crate::exceptions::LogicError as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        // SAFETY: called by the C++ runtime on the thrown LogicError.
-        unsafe { T::d1(p) }
-    }
-    let pe = crate::cxx::PendingException::new(crate::abi::layout::Exception_SIZE);
-    let msg = b"Thread safe references cannot be created for this object type";
-    // SAFETY: `pe` is fresh exception storage of LogicError's size.
-    unsafe {
-        crate::exceptions::logic_error_c1(pe.ptr(), crate::error_codes::code::IllegalOperation, msg.len(), msg.as_ptr());
-        pe.throw(T::TI.as_ptr().cast(), d1)
-    }
+    let message = b"Thread safe references cannot be created for this object type";
+    throw(Class::LogicError, code::IllegalOperation, message)
 }
 
 // ---------------------------------------------------------------------------
@@ -270,7 +258,7 @@ unsafe extern "C" fn realm_rs_h_wrapc_d0(this: *mut u8) {
 /// `h` is a writable handle block.
 pub(crate) unsafe fn wrapc_init(h: *mut u8) {
     // SAFETY: caller contract; the vtable address is only stored.
-    unsafe { h.cast::<WrapC>().write(WrapC { vptr: vptr(&VT_WRAPC), cookie: WRAPC_COOKIE }) }
+    unsafe { h.cast::<WrapC>().write(WrapC::new(vptr(&VT_WRAPC))) }
 }
 
 /// `realm_query`: `WrapC`, the `Query`, `weak_ptr<Realm>`, the
@@ -310,8 +298,7 @@ pub(crate) unsafe fn query_handle_init(h: *mut u8, query: *mut u8, ordering: *mu
     // SAFETY: caller contract; each member is written once, in the
     // constructor's order.
     unsafe {
-        (&raw mut (*q).base.cookie).write(WRAPC_COOKIE);
-        (&raw mut (*q).base.vptr).write(vptr(&VT_REALM_QUERY));
+        (&raw mut (*q).base).write(WrapC::new(vptr(&VT_REALM_QUERY)));
         crate::query::q::query_move_c1(query_of(h), query);
         let w = *weak;
         if !w[1].is_null() {
@@ -386,8 +373,7 @@ unsafe extern "C-unwind" fn realm_rs_h_query_clone(this: *const u8) -> *mut u8 {
     let src = this.cast::<QueryHandle>();
     // SAFETY: `src` is live; `h` is a fresh 0xd0-byte block.
     unsafe {
-        (&raw mut (*h).base.cookie).write((*src).base.cookie);
-        (&raw mut (*h).base.vptr).write(vptr(&VT_REALM_QUERY));
+        (&raw mut (*h).base).write(WrapC::new(vptr(&VT_REALM_QUERY)));
         crate::query::q::query_copy_c1(query_of(h.cast()), query_of(this));
     }
     // SAFETY: as above; the weak count and the ordering's reference count
