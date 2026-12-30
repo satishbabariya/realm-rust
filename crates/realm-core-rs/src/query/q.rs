@@ -19,7 +19,7 @@ use crate::table_ref::TableRefRepr;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::libstdcxx::StdString;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use crate::query::inline::table_view_copy;
+use crate::table_view::table_view_copy;
 use crate::query_engine::expression_node_c1;
 use crate::transaction::import::{
     import_copy_of_obj_list_ptr as tr_import_list, import_copy_of_table_view as tr_import_tv,
@@ -680,8 +680,9 @@ pub unsafe extern "C-unwind" fn query_c1_list_ptr(q: *mut u8, t: TableRefRepr, l
 unsafe fn clone_table_view(tv: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let p = operator_new(L::TableView_SIZE);
-        let hg = HeapGuard(p, L::TableView_SIZE);
+        let size = core::mem::size_of::<crate::table_view::TableView>();
+        let p = operator_new(size);
+        let hg = HeapGuard(p, size);
         table_view_copy(p, tv);
         core::mem::forget(hg);
         p

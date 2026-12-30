@@ -743,14 +743,15 @@ pub extern "C-unwind" fn set_primary_key_column(t: &Table, col_key: i64) {
 /// `bool Table::contains_unique_values(ColKey) const`
 pub fn contains_unique_values(t: &Table, col_key: i64) -> bool {
     use crate::cxx::CxxObj;
-    use crate::query::{inline::table_view_d1, q::query_c1_tv, q::query_d1, q_exec::find_all};
+    use crate::table_view::table_view_d1;
+    use crate::query::{q::query_c1_tv, q::query_d1, q_exec::find_all};
 
     if search_index_type(t, col_key) == INDEX_GENERAL {
         t.check_column(col_key); // Throws
         return !t.index(col_index(col_key)).unwrap().has_duplicate_values();
     }
     let mut query = CxxObj::<{ L::Query_SIZE / 8 }>::new();
-    let mut view = CxxObj::<{ L::TableView_SIZE / 8 }>::new();
+    let mut view = CxxObj::<{ core::mem::size_of::<crate::table_view::TableView>() / 8 }>::new();
     // SAFETY: both objects stay in place, and are used only while they are constructed.
     let num_distinct = unsafe {
         // TableView tv = where().find_all();

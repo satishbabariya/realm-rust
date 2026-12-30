@@ -8,7 +8,8 @@
 
 use crate::table::Table;
 use super::catch::{catch_exception, exception_what};
-use super::inline::{rd, table_view_from_query, vslot, wr, TvRet};
+use super::inline::{rd, vslot, wr};
+use crate::table_view::{table_view_from_query, TvRet};
 use super::q::*;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
@@ -596,7 +597,7 @@ pub unsafe extern "C-unwind" fn find(q: *const u8) -> i64 {
         if !o.is_null()
             && (crate::sort_descriptor::ordering_will_apply_sort(o) || crate::sort_descriptor::ordering_will_apply_distinct(o))
         {
-            let mut tv = [0u64; L::TableView_SIZE / 8];
+            let mut tv = core::mem::MaybeUninit::<TableView>::uninit();
             let tvp: *mut u8 = tv.as_mut_ptr().cast();
             find_all(tvp, q, usize::MAX);
             let g = TvRet(tvp);
@@ -930,7 +931,7 @@ pub unsafe extern "C-unwind" fn count_ordering(q: *const u8, descriptor: *const 
             }
             return do_count(q, limit);
         }
-        let mut tv = [0u64; L::TableView_SIZE / 8];
+        let mut tv = core::mem::MaybeUninit::<TableView>::uninit();
         let tvp: *mut u8 = tv.as_mut_ptr().cast();
         table_view_from_query(tvp, q, limit);
         let g = TvRet(tvp);

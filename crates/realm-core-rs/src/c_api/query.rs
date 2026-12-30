@@ -55,7 +55,8 @@ use crate::object_store::shared_realm::{Realm, RealmRef};
 use crate::object_store::thread_safe_reference::ResultsReference;
 use crate::parser::driver::{arguments_verify_ndx, table_query_args, table_query_vec};
 use crate::parser::keypath_mapping::{kpm_add_mapping, kpm_add_table_mapping, kpm_destroy, kpm_init, KPM_SIZE};
-use crate::query::inline::{ordering_d1, table_view_d1};
+use crate::query::inline::ordering_d1;
+use crate::table_view::table_view_d1;
 use crate::query::q::{
     ordering_bind, ordering_unbind, query_and_query, query_copy_c1, query_d1, query_get_ordering, query_move_c1,
     query_set_ordering,
@@ -88,7 +89,7 @@ const MIXED_VEC_MAX: usize = isize::MAX as usize / size_of::<M>();
 
 const QUERY_WORDS: usize = L::Query_SIZE / 8;
 const ORDERING_WORDS: usize = L::DescriptorOrdering_SIZE / 8;
-const TABLE_VIEW_WORDS: usize = L::TableView_SIZE / 8;
+const TABLE_VIEW_WORDS: usize = core::mem::size_of::<crate::table_view::TableView>() / 8;
 const KPM_WORDS: usize = KPM_SIZE / 8;
 
 extern "C" {

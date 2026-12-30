@@ -7505,3 +7505,15 @@ reach the parser directly. Before they go, `query_probe` runs fixed queries over
 - About 40 strings that do not parse: unterminated strings and escapes, missing operands, bad SORT/LIMIT/DISTINCT,
   bad literals. `num => 1` parses as `n > 0`, and `@links.G.loc.num > 0` fails with code 2015 and the message
   "null" in both stacks.
+
+## TableView: one typed lifecycle instead of four copies by byte offset
+
+`TableView` was built, copied, moved and destroyed in four places: query/inline.rs (copy, from a query, destructor),
+results/helpers.rs (default, from a query, move assignment), results/core_impl.rs (from a table, move constructor),
+each writing fields at `L::TableView_*` offsets. Only Rust reads the layout now (trace_runner and the probes use the C
+API, and no linked C++ object touches a `TableView`), and unused bytes may differ, so the order of stores and of
+allocations no longer has to match C++. All of them are now `TableView` methods over its typed fields:
+`construct_default`, `construct_for_table`, `construct_from_query`, `construct_copy`, `construct_move`,
+`move_assign`, `destroy`. The old names are thin wrappers for the callers that still pass raw pointers (Results, which
+holds the view at `R_TV`, comes next). `DescriptorOrdering::move_assign` deletes the old descriptors. Stack views are
+`MaybeUninit<TableView>`.

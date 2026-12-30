@@ -9,7 +9,7 @@ use crate::collection_parent::M;
 use crate::cxx::{operator_delete, PendingException};
 use crate::db::{throw_stale_accessor, throw_wrong_transaction_state};
 use crate::obj::Obj;
-use crate::object_store::results::helpers::{opt_reset, table_view_move_assign, TvAt, TvBuf};
+use crate::object_store::results::helpers::{opt_reset, table_view_move_assign, TvAt};
 use crate::string_data::StringData;
 use crate::cluster_tree::iterator::TreeIterator;
 use crate::obj::{is_valid as obj_is_valid};
@@ -91,11 +91,7 @@ pub(crate) unsafe fn cb_get_any(c: *const u8, ndx: usize) -> M {
 #[inline]
 unsafe fn tv_size(tv: *const u8) -> usize {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let b: usize = rd(tv, L::TableView_m_key_values);
-        let e: usize = rd(tv, L::TableView_m_key_values + 8);
-        (e - b) / 8
-    }
+    unsafe { TableView::from_ptr(tv).len() }
 }
 /// # Safety
 ///
@@ -103,9 +99,7 @@ unsafe fn tv_size(tv: *const u8) -> usize {
 #[inline]
 unsafe fn tv_key(tv: *const u8, ndx: usize) -> i64 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        *rd::<*const i64>(tv, L::TableView_m_key_values).add(ndx)
-    }
+    unsafe { TableView::from_ptr(tv).key(ndx) }
 }
 /// # Safety
 ///
@@ -355,7 +349,7 @@ pub unsafe fn results_get_table(r: *const u8) -> TableRefRepr {
         results_validate_read(r);
         match mode(r) {
             MODE_EMPTY | MODE_QUERY => rd(r, R_QUERY + L::Query_m_table),
-            MODE_TABLE_VIEW => rd(r, R_TV + L::TableView_m_table),
+            MODE_TABLE_VIEW => TableView::from_ptr(r.add(R_TV)).table_ref(),
             MODE_COLLECTION => coll_target_table(collection(r)),
             _ => rd(r, R_TABLE),
         }
@@ -503,9 +497,9 @@ unsafe fn ensure_query(r: *mut u8, eval: u32) {
         }
         sync_view(r);
         if policy(r) != POLICY_ASYNC_ONLY {
-            let mut buf = TvBuf([0; L::TableView_SIZE]);
-            query_find_all_ordering(buf.ptr(), r.add(R_QUERY), r.add(R_ORDERING));
-            let tmp = TvAt(buf.ptr());
+            let mut buf = core::mem::MaybeUninit::<crate::table_view::TableView>::uninit();
+            query_find_all_ordering(buf.as_mut_ptr().cast(), r.add(R_QUERY), r.add(R_ORDERING));
+            let tmp = TvAt(buf.as_mut_ptr().cast());
             table_view_move_assign(r.add(R_TV), tmp.0);
         }
         set_mode(r, MODE_TABLE_VIEW);
@@ -656,8 +650,7 @@ pub unsafe fn results_try_get_obj(ret: *mut OptObj, r: *mut u8, row: usize) -> *
                 let tv = r.add(R_TV);
                 if row < tv_size(tv) {
                     let key = tv_key(tv, row);
-                    let t = const_table_ref_arrow(tv.add(L::TableView_m_table).cast());
-                    o.write(Table::from_ptr(t).clusters.find(key).unwrap_or(Obj::null()));
+                    o.write(TableView::from_ptr(tv).table().clusters.find(key).unwrap_or(Obj::null()));
                     (*ret).e = true;
                     return ret;
                 }
@@ -706,8 +699,7 @@ pub unsafe fn results_get_any(ret: *mut M, r: *mut u8, ndx: usize) -> *mut M {
                     if policy(r) == POLICY_NEVER {
                         // m_table_view.is_obj_valid(ndx)
                         let key = tv_key(tv, ndx);
-                        let t = const_table_ref_arrow(tv.add(L::TableView_m_table).cast());
-                        if key == NULL_KEY || !Table::from_ptr(t).clusters.contains(key) {
+                        if key == NULL_KEY || !TableView::from_ptr(tv).table().clusters.contains(key) {
                             ret.write(M::NULL);
                             return ret;
                         }
