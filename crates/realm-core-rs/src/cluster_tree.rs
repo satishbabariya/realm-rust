@@ -54,7 +54,7 @@ use crate::types::{Mixed, Printable, TableRef};
 ///
 /// Objects in it can change while a shared reference exists, so what changes is in cells.
 pub struct ClusterTree {
-    owner: Owner,
+    owner: Cell<Owner>,
     top_position: usize,
     /// `None` if the tree is not attached. The accessor stays at its address until the tree gets another one.
     root: UnsafeCell<Option<Box<Node>>>,
@@ -79,7 +79,12 @@ pub(crate) enum Step {
 impl ClusterTree {
     /// `ClusterTree(owner, alloc, top_position)`: not attached.
     pub(crate) fn new(owner: Owner, top_position: usize) -> Self {
-        ClusterTree { owner, top_position, root: UnsafeCell::new(None), size: Cell::new(0) }
+        ClusterTree { owner: Cell::new(owner), top_position, root: UnsafeCell::new(None), size: Cell::new(0) }
+    }
+
+    /// Says which table this is the tree of. It must not be attached yet.
+    pub(crate) fn set_table(&self, table: &'static Table) {
+        self.owner.set(Owner::new(table));
     }
 
     /// The slot of the ref in the parent.
@@ -88,12 +93,12 @@ impl ClusterTree {
     }
 
     pub(crate) fn owner(&self) -> Owner {
-        self.owner
+        self.owner.get()
     }
 
     /// `*get_owning_table()`
-    pub(crate) fn table(&self) -> &Table {
-        self.owner.table().expect("the tree is that of a table")
+    pub(crate) fn table(&self) -> &'static Table {
+        self.owner().table().expect("the tree is that of a table")
     }
 
     /// `get_table_ref()`
@@ -197,7 +202,7 @@ impl ClusterTree {
 
     /// Attaches the tree to the ref in `place`, which is one for such a tree. Returns whether there is one.
     pub(crate) fn init_from(&self, place: Place) -> bool {
-        let root = (place.child_ref() != 0).then(|| Node::at_place(self.owner, 0, place)); // Throws
+        let root = (place.child_ref() != 0).then(|| Node::at_place(self.owner(), 0, place)); // Throws
         self.size.set(root.as_ref().map_or(0, Node::tree_len));
         self.set_root(root);
         self.root_or_none().is_some()
@@ -242,7 +247,7 @@ impl ClusterTree {
         let root = self.root();
         let sibling_ref = root.insert(key as u64, values, state); // Throws
         if sibling_ref != 0 {
-            let new_root = Inner::create(self.owner, root.depth() + 1); // Throws
+            let new_root = Inner::create(self.owner(), root.depth() + 1); // Throws
             new_root.push(root.array.node_ref(), 0); // Throws
             new_root.push(sibling_ref, state.split_key as u64); // Throws
             new_root.update_tree_len(); // Throws
@@ -308,7 +313,7 @@ impl ClusterTree {
             }); // Throws
         }
         self.root().array.destroy_deep();
-        self.replace_root(Node::Leaf(Cluster::create(self.owner))); // Throws
+        self.replace_root(Node::Leaf(Cluster::create(self.owner()))); // Throws
         self.bump_versions();
         self.size.set(0);
     }
@@ -325,7 +330,7 @@ impl ClusterTree {
             Node::Leaf(root) => {
                 let ndx = root.lower_bound_key(key as u64);
                 // SAFETY: the root is a cluster of the tree.
-                (ndx < root.len()).then(|| (unsafe { Cluster::at(self.owner, 0, root.array.mem()) }, ndx))
+                (ndx < root.len()).then(|| (unsafe { Cluster::at(self.owner(), 0, root.array.mem()) }, ndx))
             }
             Node::Inner(root) => root.get_leaf(key as u64, 0),
         }

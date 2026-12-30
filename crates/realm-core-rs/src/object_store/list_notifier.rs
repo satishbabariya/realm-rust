@@ -13,7 +13,6 @@ use super::results_notifier::Delivery;
 use super::shared_realm::RealmRef;
 use crate::collection::base::{CollectionBase, CollectionPtr};
 use crate::obj::Obj;
-use crate::table::Table;
 use crate::printable::Print;
 use crate::to_string::OStream;
 use crate::transaction::Transaction;
@@ -105,8 +104,7 @@ impl Source for ListSource {
 
         if run.objects.info.is_some() && self.has_objects {
             let target = list.obj().target_table(list.col_key()); // Throws
-            // SAFETY: the table is in the transaction of the list.
-            let target = unsafe { Table::from_ref(&target) };
+            let target = target.table();
             let mut objects = run.objects.checker(target); // Throws
             let changes = &mut *run.changes;
             let mut is_changed = |index| {

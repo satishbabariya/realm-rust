@@ -7,7 +7,6 @@ use crate::btree::BTree;
 use crate::collection_parent::elem::{MixE, StrE};
 use crate::group::Group;
 use crate::obj::mixed_string;
-use crate::table::Table;
 use crate::types::{data_type as dt, Mixed, ObjLink};
 
 const COLLECTION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/collection.cpp");
@@ -159,8 +158,7 @@ impl PathSearch {
         // SAFETY: same contract.
         let obj = unsafe { (*self.group).object(link) }; // Throws
         let table_ref = obj.table_ref();
-        // SAFETY: the table lives as long as the group.
-        let table = unsafe { Table::from_ref(&table_ref) }; // Throws
+        let table = table_ref.table(); // Throws
         let col = table.column_key(name);
         if col == super::COLKEY_NULL {
             return;
@@ -168,8 +166,7 @@ impl PathSearch {
         let mut value = obj.value(col); // Throws
         if value.is_type(dt::LINK) && index + 1 != self.path.len() {
             let target = obj.target_table(col); // Throws
-            // SAFETY: as above.
-            let table = unsafe { Table::from_ref(&target) }.key(); // Throws
+            let table = target.table().key(); // Throws
             value = Mixed::from_link(ObjLink { table, key: value.int_val(), _pad: 0 });
         }
         // SAFETY: same contract. The value is from the group.

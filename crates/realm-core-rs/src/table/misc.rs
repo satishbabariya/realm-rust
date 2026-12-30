@@ -12,7 +12,7 @@ use super::objects::{get_class_name, remove_object};
 use super::*;
 use crate::logger::Logger;
 use crate::array::{create_static, DestroyDeepGuard, LocalArray, MemRef, OwnedNode};
-use crate::cluster::{create_empty_cluster, Cluster, Owner};
+use crate::cluster::{create_empty_cluster, Cluster};
 use crate::cluster_tree::Step;
 use crate::error_codes::code::{IllegalOperation, MigrationFailed};
 use crate::libstdcxx::LocalVec;
@@ -94,27 +94,12 @@ impl Table {
         self.primary_key_col.set(self.top_tagged(TOP_PK_COL).map_or(COLKEY_NULL, |col_key| col_key as i64));
     }
 
-    /// Creates the accessor for the tombstones, which is not attached. There must be none yet.
-    pub(super) fn new_tombstones(&self) {
-        // SAFETY: the table outlives the tree, and is its allocator.
-        let owner = unsafe { Owner::new(self.as_ptr().cast(), self.allocator()) };
-        let tree = ClusterTree::new(owner, TOP_TOMBSTONES);
-        self.tombstones.set(Box::into_raw(Box::new(tree)));
-    }
-
-    /// Creates or deletes the tree of tombstones, as the top array has one or not.
+    /// The table has tombstones if its top array has a tree of them.
     pub(super) fn init_tombstones_from_parent(&self) {
-        if self.top.len() > TOP_TOMBSTONES && self.top.get_ref(TOP_TOMBSTONES) != 0 {
-            if self.tombstones.get().is_null() {
-                self.new_tombstones();
-            }
-            self.tombstones().unwrap().init_from_parent(); // Throws
-        } else {
-            let old = self.tombstones.replace(null_mut());
-            if !old.is_null() {
-                // SAFETY: the table owned the tree, and no longer has it.
-                drop(unsafe { Box::from_raw(old) })
-            }
+        let has_tombstones = self.top.len() > TOP_TOMBSTONES && self.top.get_ref(TOP_TOMBSTONES) != 0;
+        self.has_tombstones.set(has_tombstones);
+        if has_tombstones {
+            self.tombstones.init_from_parent(); // Throws
         }
     }
 }
@@ -265,8 +250,7 @@ fn count_incoming_links(t: &Table, cluster: &Cluster, counts: &mut [LinkCount]) 
             let source_col = columns::get_opposite_column(t, col_key);
             if col_type(source_col) == COL_TYPE_MIXED {
                 let source = columns::get_opposite_table(t, col_key); // Throws
-                // SAFETY: the ref is that of a table of the same group.
-                let source = unsafe { Table::from_ptr(source.table) };
+                let source = source.accessor();
                 // GCC evaluates the arguments right to left.
                 let source_name = source.column_name(source_col);
                 let source_class = get_class_name(source);

@@ -28,8 +28,7 @@ pub(crate) use crate::table::columns::{
 pub(crate) use crate::table::objects::get_primary_key as table_get_primary_key;
 use crate::table::objects::{remove_object as table_remove_object,
 };
-pub(crate) use crate::table_ref::const_table_ref_bool as tref_bool;
-pub use crate::types::{ObjLink, TableRef};
+pub(crate) use crate::types::{ObjLink, TableRef};
 pub(crate) use crate::table::columns::{
     get_collection_type as table_get_collection_type,
     get_opposite_table as table_get_opposite_table,
@@ -119,7 +118,7 @@ impl Obj {
 
     /// `explicit operator bool()`: whether there is a table.
     pub(crate) fn truthy(&self) -> bool {
-        !self.table.get().table.is_null()
+        !self.table.get().is_null()
     }
 
     /// `m_table`
@@ -129,21 +128,18 @@ impl Obj {
 
     /// Whether the table ref is not stale.
     fn has_table(&self) -> bool {
-        // SAFETY: the ref is as this type says.
-        unsafe { tref_bool(&self.table.get()) }
+        self.table.get().is_valid()
     }
 
     /// `*m_table`. Throws if the ref is null or stale.
     pub(crate) fn table(&self) -> &Table {
-        // SAFETY: the group keeps the accessor for as long as this can be used.
-        unsafe { Table::from_ref(&self.table.get()) } // Throws
+        self.table.get().table() // Throws
     }
 
     /// `m_table.unchecked_ptr()`: the table, even if it is detached.
     pub(crate) fn unchecked_table(&self) -> &Table {
         assert!(self.truthy());
-        // SAFETY: as in `table`.
-        unsafe { Table::from_ptr(self.table.get().table) }
+        self.table.get().accessor()
     }
 
     /// `get_tree_top()`: the tree that has the object.
@@ -262,8 +258,7 @@ impl Obj {
         } else {
             self.target_table(col) // Throws
         };
-        // SAFETY: the table is one of the group.
-        unsafe { Table::from_ref(&target) }.clusters.get(link.int_val()) // Throws
+        target.table().clusters.get(link.int_val()) // Throws
     }
 
     /// `get_linked_object(ColKey)`: an object without a table if there is no link.
@@ -282,8 +277,7 @@ impl Obj {
             if self.backlink_count_in(col) == 1 {
                 let key = self.backlink(col, 0); // Throws
                 let origin = table_get_opposite_table(table, col); // Throws
-                // SAFETY: the table is one of the group.
-                return unsafe { Table::from_ref(&origin) }.clusters.get(key); // Throws
+                return origin.table().clusters.get(key); // Throws
             }
         }
         Obj::null()

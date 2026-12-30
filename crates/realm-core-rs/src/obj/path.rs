@@ -61,8 +61,7 @@ impl Obj {
             let backlinks = self.all_backlinks(col); // Throws
             if let [key] = backlinks[..] {
                 let origin = table_get_opposite_table(table, col); // Throws
-                // SAFETY: the table is one of the group.
-                let owner = unsafe { Table::from_ref(&origin) }.clusters.get(key); // Throws
+                let owner = origin.table().clusters.get(key); // Throws
                 return Some(f(owner, table_get_opposite_column(table, col))); // Throws
             }
         }
@@ -155,7 +154,7 @@ pub unsafe fn get_id(ret: *mut u8, this: *const Obj) -> *mut u8 {
         written_into(ret.cast::<StdString>(), |out| {
             let mut path = this.path(); // Throws
             let top_table = this.group_table(path.top_table); // Throws
-            let top_table = Table::from_ref(&top_table); // Throws
+            let top_table = top_table.table(); // Throws
             out.string_data(Some(table_get_class_name(top_table))).put(b'['); // Throws
             if top_table.primary_key_col() != COL_NULL {
                 let primary_key = table_get_primary_key(top_table, path.top_objkey); // Throws

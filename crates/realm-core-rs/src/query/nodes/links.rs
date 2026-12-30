@@ -12,7 +12,6 @@ use crate::lst::key::KeyE;
 use crate::col_key::{col_attrs, ATTR_COLLECTION, ATTR_DICTIONARY};
 use crate::mixed::compare;
 use crate::table::columns::{get_opposite_table, get_opposite_table_key};
-use crate::table::Table;
 use crate::types::{Mixed, ObjLink};
 
 const NULL_KEY: i64 = -1;
@@ -151,8 +150,7 @@ impl Condition for LinksTo {
 
     fn describe(&self, base: &Base, out: &mut Description) {
         let target = get_opposite_table(base.table(), base.column); // Throws
-        // SAFETY: the group has the table.
-        let table = unsafe { Table::from_ref(&target) }.key(); // Throws
+        let table = target.table().key(); // Throws
         out.condition(base, if self.is_equal { Op::Equal } else { Op::NotEqual }, |out| {
             let has_list = self.keys.len() > 1;
             out.write(if has_list { b"{" } else { b"" });

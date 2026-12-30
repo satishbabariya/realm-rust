@@ -212,8 +212,7 @@ impl Dictionary {
         self.elements(); // Throws
         let dictionary = self.core_ptr().clone();
         let transaction = transaction_of(&*dictionary).duplicate(); // Throws
-        // SAFETY: the object of an accessor is one of its realm.
-        let copy = unsafe { import_collection(transaction.group(), &*dictionary) }; // Throws
+        let copy = import_collection(transaction.group(), &*dictionary); // Throws
         let previous = Previous { dictionary: copy, transaction };
         let versions = Mutex::new(Versions { current: dictionary, previous: Some(previous) });
 

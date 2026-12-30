@@ -170,8 +170,7 @@ impl LstE for KeyE {
     fn do_clear(list: &Lst<Self>) {
         const NULL_KEY: i64 = -1;
         let target_table = list.base().target_table(); // Throws
-        // SAFETY: the target table is alive as long as the list is used.
-        let target_table = unsafe { Table::from_ref(&target_table) }; // Throws
+        let target_table = target_table.table(); // Throws
         let len = list.len(); // Throws
         if target_table.table_type() == L::Table_Type_Embedded {
             list.clear_embedded(target_table, len); // Throws

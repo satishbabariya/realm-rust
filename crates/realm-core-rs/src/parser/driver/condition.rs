@@ -109,8 +109,7 @@ pub(super) fn describe_link(link: ObjLink, group: &crate::group::Group) -> Vec<u
         if table == TableRef::NULL {
             return b"link to an invalid table".to_vec();
         }
-        // SAFETY: the table is in the group.
-        let table = unsafe { Table::from_ref(&table) };
+        let table = table.table();
         let object = table.clusters.get(link.key); // Throws
         let mut primary_key = Mixed::NULL;
         // SAFETY: the object is in the table.

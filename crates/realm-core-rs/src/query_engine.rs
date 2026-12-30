@@ -11,7 +11,7 @@ use crate::cxx::operator_delete;
 // ---------------------------------------------------------------------------
 
 /// `ConstTableRef`: `{Table*, instance_version}`, passed in two registers.
-pub use crate::types::TableRef;
+pub(crate) use crate::types::TableRef;
 const _: () = assert!(core::mem::size_of::<TableRef>() == L::ConstTableRef_SIZE);
 
 // ---------------------------------------------------------------------------

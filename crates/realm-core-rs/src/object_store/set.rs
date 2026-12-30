@@ -13,7 +13,6 @@ use crate::collection_parent::set_t::Pair;
 use crate::query::q::Query;
 use crate::obj_list::ObjList;
 use crate::set::lnk_set::LnkSet;
-use crate::table::Table;
 use crate::types::{Mixed, TableRef};
 
 impl Set {
@@ -39,8 +38,7 @@ impl Set {
     pub(crate) fn query(&self) -> Query {
         let table = self.table(); // Throws
         let links = self.links().expect("the elements are links");
-        // SAFETY: the table is alive, as the list is attached.
-        let table = unsafe { Table::from_ref(&table) }.own_ref(); // Throws
+        let table = table.table().own_ref(); // Throws
         Query::of_list(table, links.clone_list()) // Throws
     }
 

@@ -644,6 +644,12 @@ impl ArrayCell {
         change(unsafe { &mut *self.0.get() })
     }
 
+    /// The place of the child `ndx` of an array that is never deleted.
+    pub(crate) fn static_place(&'static self, ndx: usize) -> Place {
+        // SAFETY: the array stays valid. What element `ndx` is the ref of is up to those who set it.
+        unsafe { self.place(ndx) }
+    }
+
     /// The place of the child `ndx` of this array.
     ///
     /// # Safety
@@ -829,6 +835,11 @@ impl ArrayCell {
     /// `lower_bound_int(value)`: the index of the first element that is not less, in a sorted array.
     pub(crate) fn lower_bound(&self, value: i64) -> usize {
         self.array().elements().partition_point(|element| element < value)
+    }
+
+    /// The child `ndx`, if there is one, for a read. The array must not change while something uses it.
+    pub(crate) fn child(&self, ndx: usize) -> Option<NodeView<'_>> {
+        self.array().child(ndx)
     }
 
     /// `sum()`

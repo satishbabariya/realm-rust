@@ -32,8 +32,7 @@ const DICTIONARY: Mixed = CollectionType::Dictionary.mixed(0);
 /// `get_opposite_table(col_key)`: the table that the links in a column are to.
 fn target_table(table: &Table, col_key: i64) -> Option<&Table> {
     let target = get_opposite_table(table, col_key); // Throws
-    // SAFETY: the table is null or in the same group, which keeps it as long as this one.
-    unsafe { target.table.cast::<Table>().as_ref() }
+    target.unchecked()
 }
 
 /// An element of `ColInfo`: a column, and the table of its objects if they are embedded.
@@ -140,8 +139,7 @@ fn add_properties<'a>(repl: &mut CopyReplication<'a>, object: &Obj, columns: &[C
 /// Sets a property that is not a list, set or dictionary by its type.
 fn add_value<'a>(repl: &mut CopyReplication<'a>, object: &Obj, col_key: i64, embedded: Option<Embedded<'a, '_>>) {
     let value = object.value(col_key); // Throws
-    // SAFETY: the table of an object is alive. The data of the value is in the object.
-    let mut set = |value| unsafe { repl.set(Table::from_ptr(object.table_ref().table), col_key, object.key, value) }; // Throws
+    let mut set = |value| repl.set(object.table_ref().accessor(), col_key, object.key, value); // Throws
     if value.is_type(data_type::LIST) {
         set(LIST);
         LstMixed::with_owner(object, col_key, |list| add_list(list, repl, embedded)); // Throws

@@ -17,7 +17,6 @@ use crate::array::NodeView;
 use crate::btree::BTree;
 use crate::lst::key::KeyE;
 use crate::table::objects::get_class_name;
-use crate::table::Table;
 use crate::types::Printable;
 use base::CollectionBase;
 use unresolved::is_unresolved;
@@ -88,8 +87,7 @@ pub(crate) fn out_of_bounds(this: &dyn CollectionBase, msg: &CStr, index: usize,
     path.erase_first(); // Throws
     let property = this.property_name(); // Throws
     let obj = this.obj();
-    // SAFETY: the table of the object is alive.
-    let class_name = get_class_name(unsafe { Table::from_ref(&obj.table_ref()) }); // Throws
+    let class_name = get_class_name(obj.table_ref().table()); // Throws
     let type_name = this.collection_type().name();
     let args = [
         Printable::bytes(msg.to_bytes()),

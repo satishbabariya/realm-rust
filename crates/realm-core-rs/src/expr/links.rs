@@ -73,8 +73,7 @@ impl Subexpr for LinkCount {
         let links = self.link_map.links(index.row); // Throws
         destination.init(true, links.len());
         let target = self.link_map.target_table();
-        // SAFETY: the target table of a link map that has links is alive while the query runs.
-        let table = unsafe { crate::table::Table::from_ptr(target.table) };
+        let table = target.accessor();
         let col = self.column_key;
         for (i, key) in links.into_iter().enumerate() {
             let obj = table.clusters.get(key); // Throws
@@ -155,8 +154,7 @@ impl Subexpr for BacklinkCount {
             // while it does.
             let key = unsafe { cluster.as_ref() }.key(index.row);
             let base = self.link_map.base_table();
-            // SAFETY: the base table is alive while the query runs.
-            let table = unsafe { crate::table::Table::from_ptr(base.table) };
+            let table = base.accessor();
             table.clusters.get(key).backlink_count() // Throws
         };
         set_count(destination, count);

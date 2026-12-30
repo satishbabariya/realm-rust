@@ -256,8 +256,7 @@ impl Obj {
             throw_invalid_argument(code::TypeMismatch, b"Property not a link");
         }
         let target = self.target_table(col); // Throws
-        // SAFETY: the table is one of the group.
-        let target = unsafe { Table::from_ref(&target) }; // Throws
+        let target = target.table(); // Throws
         let target_table_key = target.key();
         if target_key != NULL_KEY {
             // C++ makes an exception here if the target does not exist, but does not throw it.
@@ -312,8 +311,7 @@ impl Obj {
             throw_invalid_argument(code::TypeMismatch, b"Property not a link type");
         }
         let target = self.target_table(col); // Throws
-        // SAFETY: the table is one of the group.
-        let target = unsafe { Table::from_ref(&target) }; // Throws
+        let target = target.table(); // Throws
         let created = if target.is_embedded() {
             create_linked_object(target) // Throws
         } else {

@@ -41,7 +41,6 @@ use crate::table::migrations::{migrate_set_orderings, migrate_sets_and_dictionar
 use crate::table::misc::migrate_col_keys;
 use crate::table::objects::clear as table_clear;
 use crate::table::COLKEY_NULL;
-pub use crate::types::TableRef;
 use crate::unique_function::UniqueFunction;
 
 pub(crate) mod advance_read;
@@ -221,11 +220,6 @@ impl Transaction {
     /// `is_frozen()`
     pub(crate) fn is_frozen(&self) -> bool {
         self.stage() == Stage::Frozen
-    }
-
-    /// `get_repl()`: where the database has the pointer to its replication. The transaction must not have ended.
-    pub(crate) fn repl_slot(&self) -> *const *mut u8 {
-        self.db().repl_slot()
     }
 
     /// `*db`. The transaction must not have ended.
@@ -726,18 +720,6 @@ pub unsafe fn close_read_with_lock(this: &Transaction) {
     this.group.detach();
     db_do_release_read_lock(this.db(), &this.read_lock.get());
     this.become_ready();
-}
-
-// --- tables of a group -----------------------------------------------------------
-
-/// `TableRef Group::get_table(TableKey)` (inline). Throws if the group is not attached or there is no such
-/// table.
-///
-/// # Safety
-/// `group` must be a constructed `Group`, which exists for as long as the table is used.
-pub(crate) unsafe fn group_get_table(group: *mut u8, key: u32) -> TableRef {
-    // SAFETY: same contract.
-    unsafe { Group::from_ptr(group) }.expect("there is a group").table_ref(key) // Throws
 }
 
 // --- file format upgrade ---------------------------------------------------------

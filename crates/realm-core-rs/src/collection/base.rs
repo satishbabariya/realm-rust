@@ -605,8 +605,7 @@ impl CollectionBaseImpl {
     /// `get_table_unchecked()`: the table of the owner.
     pub(crate) fn table(&self) -> &Table {
         let table = self.parent().table(); // Throws
-        // SAFETY: the table of the parent is alive as long as the collection is used.
-        unsafe { Table::from_ptr(table.table) }
+        table.accessor()
     }
 
     /// `get_obj().get_target_table(col_key)`: the table that a column of links points to.
@@ -635,8 +634,7 @@ impl CollectionBaseImpl {
     /// `*get_table()`: the table of the owner. Throws if its accessor is for another table now.
     pub(crate) fn checked_table(&self) -> &Table {
         let table = self.parent().table(); // Throws
-        // SAFETY: the table of the parent is alive as long as the collection is used.
-        unsafe { Table::from_ref(&table) } // Throws
+        table.table() // Throws
     }
 
     /// `get_replication()`

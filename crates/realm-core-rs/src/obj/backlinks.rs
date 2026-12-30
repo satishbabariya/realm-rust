@@ -222,8 +222,7 @@ impl Obj {
                 break;
             }
             let origin_table = get_opposite_table(table, col); // Throws
-            // SAFETY: the table is one of the group.
-            let origin_table = unsafe { Table::from_ref(&origin_table) }; // Throws
+            let origin_table = origin_table.table(); // Throws
             let origin_col = get_opposite_column(table, col);
             let keys = other.all_backlinks(col); // Throws
             if col_type(origin_col) == CT_LINK && !col_has(origin_col, ATTR_DICTIONARY | ATTR_SET) {
@@ -245,8 +244,7 @@ impl Obj {
         let table = self.table(); // Throws
         for col in table.backlink_columns_by_leaf() {
             let origin_table = get_opposite_table(table, col); // Throws
-            // SAFETY: the table is one of the group.
-            let origin_table = unsafe { Table::from_ref(&origin_table) }; // Throws
+            let origin_table = origin_table.table(); // Throws
             let origin_col = get_opposite_column(table, col);
             let keys = self.all_backlinks(col); // Throws
             for key in keys.iter() {

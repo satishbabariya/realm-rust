@@ -232,7 +232,7 @@ impl Subexpr for SubQueryCount {
 
     fn description(&self, state: &mut State) -> Vec<u8> {
         let base = self.link_map.base_table();
-        assert!(!base.table.is_null());
+        assert!(!base.is_null());
         let target = state.describe_columns(&self.link_map, COLKEY_NULL); // Throws
         let var_name = state.variable_name(base); // Throws
         state.push_prefix(&var_name); // Throws

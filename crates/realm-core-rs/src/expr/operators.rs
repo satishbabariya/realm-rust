@@ -122,8 +122,8 @@ impl Subexpr for Operator {
         let l = self.left.get_base_table();
         let r = self.right.get_base_table();
         // Queries do not support multiple different tables; all tables must be the same.
-        assert!(l.table.is_null() || r.table.is_null() || l == r);
-        if l.table.is_null() {
+        assert!(l.is_null() || r.is_null() || l == r);
+        if l.is_null() {
             r
         } else {
             l
@@ -182,8 +182,7 @@ pub(crate) enum SizeOf {
 
 /// The size of the list or dictionary of a `Mixed`, with `ref`, as the collection of an object of `table`.
 fn nested_size(table: TableRef, r#ref: usize, list: bool) -> usize {
-    // SAFETY: the base table of an expression that is evaluated is alive, and the ref that of a collection in its file.
-    let parent = unsafe { crate::dictionary::json::DummyParent::new(table, r#ref) }; // Throws
+    let parent = crate::dictionary::json::DummyParent::new(table, r#ref); // Throws
     if list {
         crate::lst::mixed::LstMixed::with_parent(&parent, 0, |list| list.len()) // Throws
     } else {

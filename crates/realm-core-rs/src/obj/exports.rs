@@ -34,26 +34,6 @@ macro_rules! member {
     };
 }
 
-/// `Obj::Obj(TableRef table, MemRef mem, ObjKey key, size_t row_ndx)`
-///
-/// # Safety
-/// `this` must be writable, and the rest as for [`Obj::new`].
-pub unsafe fn ctor_c1(
-    this: *mut Obj,
-    table: *mut u8,
-    version: u64,
-    mem_addr: *mut u8,
-    mem_ref: usize,
-    key: i64,
-    row: usize,
-) {
-    // SAFETY: same contract.
-    unsafe {
-        let mem = MemRef { addr: mem_addr, r#ref: mem_ref };
-        this.write(Obj::new(TableRef { table, version }, mem, key, row)) // Throws
-    }
-}
-
 member!(
     /// `void Obj::checked_update_if_needed() const`
     checked_update_if_needed(obj) { obj.checked_refresh() }

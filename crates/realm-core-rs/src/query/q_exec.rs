@@ -339,8 +339,7 @@ impl Query {
         });
         if let Some(group) = table.parent_group() {
             keys.iter().for_each(|key| {
-                // SAFETY: the group has the table, and keeps its accessor.
-                add(unsafe { Table::from_ref(&group.table_ref(*key)) }) // Throws
+                add(group.table_ref(*key).table()) // Throws
             });
         }
         if let Some(list) = self.list() {

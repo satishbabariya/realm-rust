@@ -268,6 +268,11 @@ impl AllocRef {
         AllocRef(NonNull::new(alloc.cast_mut()).expect("an allocator is not null"))
     }
 
+    /// The handle of an allocator that is never deleted.
+    pub(crate) fn of_wrapped(alloc: &'static WrappedAllocator) -> Self {
+        AllocRef(NonNull::from(alloc).cast())
+    }
+
     /// `Allocator::get_default()`
     pub(crate) fn heap() -> Self {
         AllocRef(NonNull::from(&DEFAULT_ALLOC))
@@ -285,11 +290,6 @@ impl AllocRef {
     /// The counter of `get_content_version()`.
     pub(crate) fn content_version_counter(&self) -> &AtomicU64 {
         &self.get().content_versioning_counter
-    }
-
-    /// `get_instance_version()`
-    pub(crate) fn instance_version(self) -> u64 {
-        self.get().instance_versioning_counter.load(Ordering::Relaxed)
     }
 
     /// Whether the node with this ref is in the file, so that it must not change.

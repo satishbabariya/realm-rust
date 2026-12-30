@@ -52,12 +52,11 @@ impl State {
             desc.extend(link_map.description(self)); // Throws
         }
         let target = link_map.target_table();
-        if !target.table.is_null() && target_col_key != super::COLKEY_NULL {
+        if !target.is_null() && target_col_key != super::COLKEY_NULL {
             if !desc.is_empty() {
                 desc.extend(super::VALUE_SEPARATOR);
             }
-            // SAFETY: the tables of a link map are alive while the query is.
-            desc.extend(self.column_name(unsafe { Table::from_ptr(target.table) }, target_col_key)); // Throws
+            desc.extend(self.column_name(target.accessor(), target_col_key)); // Throws
         }
         desc
     }
@@ -147,12 +146,11 @@ pub(crate) fn value_to_string(value: &Mixed, printer: Printer, state: &State) ->
         }
         Printer::ObjKey => {
             let target = state.target_table();
-            if target.table.is_null() {
+            if target.is_null() {
                 // SAFETY: as above.
                 unsafe { built(|ret| _ = ser::print_value_obj_key(ret, value.int_val())) }
             } else {
-                // SAFETY: the target table of the state is alive.
-                let table_key = unsafe { Table::from_ptr(target.table) }.key();
+                let table_key = target.accessor().key();
                 print_link(value.int_val(), table_key, state)
             }
         }

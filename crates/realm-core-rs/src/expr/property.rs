@@ -14,8 +14,7 @@ pub(crate) struct Prop {
 
 /// The table that a link map has. Its tables are alive while the query is used, so the ref is not checked.
 pub(crate) fn table_of(t: &TableRef) -> &Table {
-    // SAFETY: the tables of an expression are tables of the group of the query, which is alive while it is used.
-    unsafe { Table::from_ptr(t.table) }
+    t.accessor()
 }
 
 impl Prop {

@@ -3,13 +3,12 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::alloc::AllocRef;
 use core::ffi::CStr;
 
 use super::index::refresh_index_accessors;
 use super::objects::do_set_primary_key_column;
 use super::*;
-use crate::array::{destroy_deep_ref, LocalArray, Place};
+use crate::array::{destroy_deep_ref, Place};
 use crate::group::group_ptr;
 use crate::obj::CascadeState;
 use crate::throw::{throw, Class};
@@ -271,8 +270,7 @@ pub fn erase_root_column(t: &Table, col_key: i64) {
     if col_type(col_key) == COL_TYPE_LINK {
         let target_table = get_opposite_table(t, col_key); // Throws
         let target_column = get_opposite_column(t, col_key);
-        // SAFETY: the group owns the table.
-        let target_table = unsafe { Table::from_ref(&target_table) }; // Throws
+        let target_table = target_table.table(); // Throws
         do_erase_root_column(target_table, target_column); // Throws
     }
     do_erase_root_column(t, col_key); // Throws
@@ -314,7 +312,7 @@ pub fn rename_column(t: &Table, col_key: i64, name: &[u8]) {
 }
 
 /// `CollectionType Table::get_collection_type(ColKey) const`
-pub fn get_collection_type(_t: *const u8, col_key: i64) -> u32 {
+pub fn get_collection_type(col_key: i64) -> u32 {
     let attrs = col_attrs(col_key);
     if attrs & ATTR_LIST != 0 {
         COLL_LIST
@@ -329,33 +327,20 @@ pub fn get_collection_type(_t: *const u8, col_key: i64) -> u32 {
 // Attaching the table
 // ---------------------------------------------------------------------------
 
-/// `TableKey Table::get_key_direct(Allocator&, ref_type)`
-///
-/// # Safety
-/// `alloc` must be a valid allocator, and `top_ref` the ref of the top array of a table in it.
-pub unsafe fn get_key_direct(alloc: AllocRef, top_ref: usize) -> u32 {
-    // SAFETY: same contract.
-    let top = unsafe {
-        let top = LocalArray::new(alloc);
-        top.init_from_ref(top_ref);
-        top
-    };
+/// `Table::get_key_direct(alloc, top_ref)`: the key of the table with this top array.
+pub(crate) fn stored_key(top: crate::array::NodeView) -> u32 {
     // A table in an old file has no key.
-    if top.len() > TOP_KEY { (top.get(TOP_KEY) as u64 >> 1) as u32 } else { TABLEKEY_NULL }
+    if top.elements().len() > TOP_KEY { (top.elements().get(TOP_KEY) as u64 >> 1) as u32 } else { TABLEKEY_NULL }
 }
 
-/// `void Table::init(ref_type, ArrayParent*, size_t, bool is_writable, bool is_frozen)`
-///
-/// # Safety
-/// `top_ref` must be the ref of the top array of a table, in the allocator of `t`. `place` must
-/// be that of the ref in a group.
-pub(crate) unsafe fn init(t: &Table, top_ref: usize, place: Place, is_writable: bool, is_frozen: bool) {
+/// `init(top_ref, parent, ndx_in_parent, is_writable, is_frozen)`: attaches the table. `place` has the ref of its top array, and
+/// is in a group.
+pub(crate) fn init(t: &Table, place: Place, is_writable: bool, is_frozen: bool) {
     t.is_frozen.set(is_frozen);
     t.alloc.set_read_only(!is_writable);
-    let top = &t.top;
+    let top = t.top;
     top.set_parent(place);
-    // SAFETY: same contract.
-    unsafe { top.init_from_ref(top_ref) };
+    top.init_from_parent();
     t.init_spec_from_parent();
     // A table in an old file has a shorter top array, and a zero for what it does not have.
     while top.len() <= TOP_PK_COL {
@@ -401,7 +386,7 @@ impl Table {
     fn create_column_arrays(&self) {
         let num_columns = self.with_spec(|spec| spec.column_count());
         for (array, node_type, value) in [
-            (&self.index_refs, L::NodeHeader_type_HasRefs, 0),
+            (self.index_refs, L::NodeHeader_type_HasRefs, 0),
             (&self.opposite_table, L::NodeHeader_type_Normal, TABLEKEY_NULL.into()),
             (&self.opposite_column, L::NodeHeader_type_Normal, COLKEY_NULL),
         ] {

@@ -19,7 +19,6 @@ use crate::decimal128::is_null as decimal_is_null;
 use crate::object_store::collection::Collection;
 use crate::object_store::object_schema::ObjectSchema;
 use crate::object_store::shared_realm::Realm;
-use crate::table_ref::const_table_ref_arrow;
 use crate::terminate::terminate;
 use crate::error_codes::code;
 use crate::throw::{throw_format, Class};
@@ -249,25 +248,16 @@ pub(crate) fn with_class<R>(realm: &Realm, key: u32, read: impl FnOnce(&ObjectSc
 }
 
 /// Throws an exception about a property. The format has the names of the class and the property.
-///
-/// # Safety
-/// `table` must be a [`Table`] of the realm, with the column.
-unsafe fn throw_property_error(realm: &Realm, table: *const u8, col: i64, code: i32, format: &core::ffi::CStr) -> ! {
-    // SAFETY: same contract.
-    let table = unsafe { Table::from_ptr(table) };
+fn throw_property_error(realm: &Realm, table: &Table, col: i64, code: i32, format: &core::ffi::CStr) -> ! {
     let class = with_class(realm, table.key(), |class| class.name.to_vec()); // Throws
     let column = table.column_name(col); // Throws
     throw_format(Class::InvalidArgument, code, format, &[p_bytes(&class), p_bytes(column)])
 }
 
 /// `void report_type_mismatch(const SharedRealm&, const Table&, ColKey)` (util.hpp:48)
-///
-/// # Safety
-/// `table` must be a [`Table`] of the realm, with the column.
 #[cold]
-pub(crate) unsafe fn report_type_mismatch(realm: &Realm, table: *const u8, col: i64) -> ! {
-    // SAFETY: same contract.
-    unsafe { throw_property_error(realm, table, col, code::TypeMismatch, c"Type mismatch for property '%1.%2'.") }
+pub(crate) fn report_type_mismatch(realm: &Realm, table: &Table, col: i64) -> ! {
+    throw_property_error(realm, table, col, code::TypeMismatch, c"Type mismatch for property '%1.%2'.")
 }
 
 /// Why a column cannot have a value.
@@ -277,9 +267,7 @@ enum Mismatch {
     Type,
 }
 
-/// # Safety
-/// `table` must be a [`Table`] with the column.
-unsafe fn find_mismatch(table: *const u8, col: i64, val: &M) -> Option<Mismatch> {
+fn find_mismatch(table: &Table, col: i64, val: &M) -> Option<Mismatch> {
     if val.is_null() {
         return (col & COL_ATTR_NULLABLE == 0).then_some(Mismatch::NotNullable);
     }
@@ -289,12 +277,8 @@ unsafe fn find_mismatch(table: *const u8, col: i64, val: &M) -> Option<Mismatch>
         (_, COL_TYPE_MIXED) => true,
         // It must link to the table of the column
         (T_TYPED_LINK, COL_TYPE_LINK) => {
-            // SAFETY: same contract. The reference is to the table that the links go to.
-            let target = unsafe {
-                let target = table_get_link_target(Table::from_ptr(table), col); // Throws
-                Table::from_ptr(const_table_ref_arrow(&target)).key()
-            };
-            target == val.payload()[1] as u32
+            let target = table_get_link_target(table, col).table(); // Throws
+            target.key() == val.payload()[1] as u32
         }
         _ => val_type == col_type,
     };
@@ -303,44 +287,35 @@ unsafe fn find_mismatch(table: *const u8, col: i64, val: &M) -> Option<Mismatch>
 
 /// `check_value_assignable(const SharedRealm&, const Table&, ColKey, Mixed)` (util.hpp:57): throws if the column cannot
 /// have the value.
-///
-/// # Safety
-/// `table` must be a [`Table`] of the realm, with the column.
-pub(crate) unsafe fn check_value_assignable_in(realm: &Realm, table: *const u8, col: i64, val: &M) {
-    // SAFETY: same contract.
-    unsafe {
-        match find_mismatch(table, col, val) {
-            None => {}
-            Some(Mismatch::Type) => report_type_mismatch(realm, table, col), // Throws
-            Some(Mismatch::NotNullable) => {
-                let format = c"Invalid null value for non-nullable property '%1.%2'.";
-                throw_property_error(realm, table, col, code::PropertyNotNullable, format) // Throws
-            }
+pub(crate) fn check_value_assignable_in(realm: &Realm, table: &Table, col: i64, val: &M) {
+    match find_mismatch(table, col, val) {
+        None => {}
+        Some(Mismatch::Type) => report_type_mismatch(realm, table, col), // Throws
+        Some(Mismatch::NotNullable) => {
+            let format = c"Invalid null value for non-nullable property '%1.%2'.";
+            throw_property_error(realm, table, col, code::PropertyNotNullable, format) // Throws
         }
     }
 }
 
 /// Calls the function with the realm, the table and the column of a collection.
-fn with_column<R>(collection: &Collection, f: impl FnOnce(&Realm, *const u8, i64) -> R) -> R {
+fn with_column<R>(collection: &Collection, f: impl FnOnce(&Realm, &Table, i64) -> R) -> R {
     let table = collection.parent_table_key(); // Throws
     let realm = collection.realm();
     let table = realm.transaction().group().table_ref(table); // Throws
-    // SAFETY: the table is one of the realm.
-    let table = unsafe { Table::from_ref(&table) };
-    f(realm, table.as_ptr(), collection.parent_column_key()) // Throws
+    let table = table.table();
+    f(realm, table, collection.parent_column_key()) // Throws
 }
 
 /// `check_value_assignable(const object_store::Collection&, Mixed)`: throws if the collection cannot have this value.
 pub(crate) fn check_value_assignable(collection: &Collection, val: &M) {
-    // SAFETY: these are the realm, and the table and the column in it.
-    with_column(collection, |realm, table, col| unsafe { check_value_assignable_in(realm, table, col, val) }) // Throws
+    with_column(collection, |realm, table, col| check_value_assignable_in(realm, table, col, val)) // Throws
 }
 
 /// Whether the collection can have this value.
 pub(crate) fn is_value_assignable(collection: &Collection, val: &M) -> bool {
     with_column(collection, |realm, table, col| {
-        // SAFETY: as above.
-        let is_assignable = unsafe { find_mismatch(table, col, val) }.is_none(); // Throws
+        let is_assignable = find_mismatch(table, col, val).is_none(); // Throws
         if !is_assignable {
             with_class(realm, collection.parent_table_key(), |_| ()); // Throws if the schema does not have the class
         }

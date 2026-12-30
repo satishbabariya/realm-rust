@@ -71,8 +71,7 @@ impl Handle<Object> {
     /// # Safety
     /// `obj` must be an object of `realm`.
     pub(super) unsafe fn for_object(realm: &RealmRef, obj: Obj) -> Box<Self> {
-        // SAFETY: same contract.
-        Self::new(unsafe { Object::new(realm, obj) }) // Throws
+        Self::new(Object::new(realm, obj)) // Throws
     }
 }
 
@@ -131,15 +130,13 @@ fn table_ref_of(realm: &RealmHandle, key: u32) -> TableRef {
 
 /// `*rlm.read_group().get_table(key)`
 fn table_of(realm: &RealmHandle, key: u32) -> &Table {
-    // SAFETY: the group keeps its table accessors.
-    unsafe { Table::from_ref(&table_ref_of(realm, key)) } // Throws
+    table_ref_of(realm, key).table() // Throws
 }
 
 /// `throw PropertyTypeMismatch{schema.name, column_name}`
 #[cold]
 fn throw_type_mismatch(object: &Object, table: &Table, col: i64) -> ! {
-    // SAFETY: an object that exists has a live realm, and the table is that of the object.
-    unsafe { report_type_mismatch(object.realm(), table.as_ptr(), col) }
+    report_type_mismatch(object.realm(), table, col)
 }
 
 /// The values of an argument that points to `len` of them.
@@ -162,8 +159,7 @@ fn value_of(obj: &Obj, col: i64) -> RealmValue {
         return to_capi(&value);
     }
     let target = get_link_target(obj.table(), col); // Throws
-    // SAFETY: the target of a link column is a table of the same group.
-    let target = unsafe { Table::from_ref(&target) }; // Throws
+    let target = target.table(); // Throws
     to_capi(&Mixed::from_link(ObjLink::new(value.int_val(), target.key())))
 }
 
@@ -538,8 +534,7 @@ fn set_values<'a>(object: &Object, values: impl Iterator<Item = (i64, Mixed<'a>)
         if col & COL_ATTR_COLLECTION != 0 {
             throw_type_mismatch(object, table, col);
         }
-        // SAFETY: the table is that of the object, whose realm is alive. It has the column.
-        unsafe { check_value_assignable_in(object.realm(), table.as_ptr(), col, &value) }; // Throws
+        check_value_assignable_in(object.realm(), table, col, &value); // Throws
     }
     for (col, value) in values {
         obj.set_value(col, value, is_default); // Throws
@@ -636,8 +631,7 @@ pub(crate) extern "C-unwind" fn realm_get_linked_object(object: &ObjectHandle, p
 
 /// A new handle for the collection at a property of an object that exists.
 fn new_collection<T: Accessor + Content>(object: &Object, property: i64) -> Option<Box<CollectionHandle<T>>> {
-    // SAFETY: an object that exists is one of its realm, which is alive.
-    Some(CollectionHandle::new(unsafe { Collection::of_object(object.realm(), object.obj(), property) })) // Throws
+    Some(CollectionHandle::new(Collection::of_object(object.realm(), object.obj(), property))) // Throws
 }
 
 /// `realm_list_t* realm_set_list(realm_object_t*, realm_property_key_t)`

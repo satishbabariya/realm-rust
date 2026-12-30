@@ -8,7 +8,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::error::noexcept;
-use crate::table::Table;
 
 use crate::abi::layout as L;
 use crate::base64;
@@ -21,7 +20,6 @@ use crate::serializer::timestamp_text;
 use crate::table::objects::{
     get_class_name, get_name, get_primary_key, get_primary_key_column,
 };
-use crate::table_ref::{const_table_ref_bool, table_ref_arrow};
 use crate::to_string::OStream;
 use crate::types::{data_type, Mixed, ObjLink, TableRef, Timestamp};
 
@@ -39,7 +37,6 @@ const COL_TYPE_MASK: i64 = 0x3f;
 const COL_TYPE_LINK: i64 = 12;
 const COL_ATTR_COLLECTION: i64 = (L::ColAttr_Collection as i64) << 22;
 const _: () = assert!(COL_ATTR_COLLECTION == 0x3800_0000);
-const TABLE_TYPE_EMBEDDED: u8 = 1;
 
 // ---------------------------------------------------------------------------
 // Values
@@ -247,15 +244,6 @@ pub fn mixed_to_json(this: &Mixed, out: &mut OStream, mode: i32) {
 // Group, Table
 // ---------------------------------------------------------------------------
 
-/// `Table::is_embedded()`
-///
-/// # Safety
-/// `table` must be a constructed `Table`.
-unsafe fn is_embedded(table: *const u8) -> bool {
-    // SAFETY: same contract.
-    unsafe { crate::table::Table::from_ptr(table).table_type() == TABLE_TYPE_EMBEDDED }
-}
-
 // ---------------------------------------------------------------------------
 // Obj
 // ---------------------------------------------------------------------------
@@ -263,98 +251,89 @@ unsafe fn is_embedded(table: *const u8) -> bool {
 /// `print_link(value)`: writes an embedded object, or the primary key or object key of
 /// another one. `target_table` is the table that the links of the column go to, or null.
 ///
-/// # Safety
 /// `obj` must be valid. `value` must be a link, to that table if there is one.
-unsafe fn print_link(obj: &Obj, target_table: &TableRef, out: &mut OStream, value: &Mixed, mode: i32) {
-    // SAFETY: same contract. The target of a link exists.
-    unsafe {
-        // A link without a table has only the object key.
-        let ObjLink { key: obj_key, table: table_key, .. } = ObjLink::from_payload(value.payload());
-        // Without a table for the column, it must be a typed link.
-        let is_typed_link = !const_table_ref_bool(target_table);
-        let target_table = if is_typed_link {
-            Table::from_ptr(table_ref_arrow(&obj.table_ref())).group().table_ref(table_key) // Throws
-        } else {
-            *target_table
-        };
+fn print_link(obj: &Obj, target_table: &TableRef, out: &mut OStream, value: &Mixed, mode: i32) {
+    // A link without a table has only the object key.
+    let ObjLink { key: obj_key, table: table_key, .. } = ObjLink::from_payload(value.payload());
+    // Without a table for the column, it must be a typed link.
+    let is_typed_link = !target_table.is_valid();
+    let target_table = if is_typed_link {
+        obj.table_ref().table().group().table_ref(table_key) // Throws
+    } else {
+        *target_table
+    };
 
-        if is_embedded(table_ref_arrow(&target_table)) {
-            if mode == MODE_XJSON_PLUS {
-                out.write(b"{ \"$embedded\": {").write(b"\"table\": \""); // Throws
-                out.write(get_name(Table::from_ptr(table_ref_arrow(&target_table)))); // Throws
-                out.write(b"\", \"value\": "); // Throws
-            }
-            let target = Table::from_ref(&target_table).clusters.get(obj_key); // Throws
-            obj_to_json(&target, out, mode); // Throws
-            if mode == MODE_XJSON_PLUS {
-                out.write(b"}}"); // Throws
-            }
+    if target_table.table().is_embedded() {
+        if mode == MODE_XJSON_PLUS {
+            out.write(b"{ \"$embedded\": {").write(b"\"table\": \""); // Throws
+            out.write(get_name(target_table.table())); // Throws
+            out.write(b"\", \"value\": "); // Throws
+        }
+        let target = target_table.table().clusters.get(obj_key); // Throws
+        obj_to_json(&target, out, mode); // Throws
+        if mode == MODE_XJSON_PLUS {
+            out.write(b"}}"); // Throws
+        }
+    } else {
+        let pk_col_key = get_primary_key_column(target_table.table());
+        let has_table = mode == MODE_XJSON_PLUS || is_typed_link;
+        if has_table {
+            out.write(b"{ \"$link\": {").write(b"\"table\": \""); // Throws
+            out.write(get_class_name(target_table.table())); // Throws
+            out.write(b"\", \"key\": "); // Throws
+        }
+        if pk_col_key != NULL_COL_KEY {
+            let primary_key = get_primary_key(target_table.table(), obj_key); // Throws
+            mixed_to_json(&primary_key, out, mode);
         } else {
-            let pk_col_key = get_primary_key_column(Table::from_ptr(table_ref_arrow(&target_table)));
-            let has_table = mode == MODE_XJSON_PLUS || is_typed_link;
-            if has_table {
-                out.write(b"{ \"$link\": {").write(b"\"table\": \""); // Throws
-                out.write(get_class_name(Table::from_ptr(table_ref_arrow(&target_table)))); // Throws
-                out.write(b"\", \"key\": "); // Throws
-            }
-            if pk_col_key != NULL_COL_KEY {
-                let primary_key = get_primary_key(Table::from_ptr(table_ref_arrow(&target_table)), obj_key); // Throws
-                mixed_to_json(&primary_key, out, mode);
-            } else {
-                out.long(obj_key); // Throws
-            }
-            if has_table {
-                out.write(b"}}"); // Throws
-            }
+            out.long(obj_key); // Throws
+        }
+        if has_table {
+            out.write(b"}}"); // Throws
         }
     }
 }
 
 /// `void Obj::to_json(std::ostream& out, JSONOutputMode output_mode) const`
 ///
-/// # Safety
 /// The object must be valid.
-pub unsafe fn obj_to_json(obj: &Obj, out: &mut OStream, mode: i32) {
-    // SAFETY: same contract. A `TableRef` checks that its table is still there.
-    unsafe {
-        let mut first = true;
-        out.write(b"{"); // Throws
-        if mode == MODE_JSON
-            && get_primary_key_column(Table::from_ptr(table_ref_arrow(&obj.table_ref()))) == NULL_COL_KEY
-            && !is_embedded(table_ref_arrow(&obj.table_ref()))
-        {
-            first = false;
-            out.write(b"\"_key\":").long(obj.key); // Throws
-        }
-
-        // for (auto ck : m_table->get_column_keys())
-        let table = Table::from_ref(&obj.table_ref()); // Throws
-        for pos in 0..table.public_column_count() {
-            let col_key = table.spec_ndx2colkey(pos);
-            if !first {
-                out.write(b","); // Throws
-            }
-            first = false;
-            out.write(b"\""); // Throws
-            out.write(table.column_name(col_key)); // Throws
-            out.write(b"\":"); // Throws
-            column_to_json(obj, col_key, out, mode); // Throws
-        }
-        out.write(b"}"); // Throws
+pub fn obj_to_json(obj: &Obj, out: &mut OStream, mode: i32) {
+    let mut first = true;
+    out.write(b"{"); // Throws
+    if mode == MODE_JSON
+        && get_primary_key_column(obj.table_ref().table()) == NULL_COL_KEY
+        && !obj.table_ref().table().is_embedded()
+    {
+        first = false;
+        out.write(b"\"_key\":").long(obj.key); // Throws
     }
+
+    // for (auto ck : m_table->get_column_keys())
+    let table = obj.table_ref().table(); // Throws
+    for pos in 0..table.public_column_count() {
+        let col_key = table.spec_ndx2colkey(pos);
+        if !first {
+            out.write(b","); // Throws
+        }
+        first = false;
+        out.write(b"\""); // Throws
+        out.write(table.column_name(col_key)); // Throws
+        out.write(b"\":"); // Throws
+        column_to_json(obj, col_key, out, mode); // Throws
+    }
+    out.write(b"}"); // Throws
 }
 
 /// The value of a column, for `Obj::to_json`.
 ///
-/// # Safety
 /// `obj` must be valid, and have the column.
-unsafe fn column_to_json(obj: &Obj, col_key: i64, out: &mut OStream, mode: i32) {
+fn column_to_json(obj: &Obj, col_key: i64, out: &mut OStream, mode: i32) {
     // SAFETY: same contract. The callback gets the links of the column.
     unsafe {
         let mut target_table = TableRef::NULL;
         if (col_key >> COL_TYPE_SHIFT) & COL_TYPE_MASK == COL_TYPE_LINK {
             target_table = get_target_table(obj, col_key); // Throws
-            table_ref_arrow(&target_table); // Throws
+            target_table.table(); // Throws
         }
         let print_link = |out: &mut OStream, link: &Mixed| print_link(obj, &target_table, out, link, mode); // Throws
 

@@ -335,8 +335,8 @@ impl Expression for Compare {
         let l = self.left.get_base_table();
         let r = self.right.get_base_table();
         // All main tables in each subexpression of a query (table.columns() or table.link()) must be the same.
-        assert!(l.table.is_null() || r.table.is_null() || l == r);
-        if l.table.is_null() {
+        assert!(l.is_null() || r.is_null() || l == r);
+        if l.is_null() {
             r
         } else {
             l

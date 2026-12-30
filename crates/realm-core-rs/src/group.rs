@@ -212,15 +212,9 @@ impl Group {
         self.transaction().is_frozen()
     }
 
-    /// `get_repl()`: where the pointer to the replication is.
-    fn repl_slot(&self) -> *const *mut u8 {
-        self.transaction().repl_slot()
-    }
-
-    /// The replication, if there is one.
-    fn repl(&self) -> Option<&Replication> {
-        // SAFETY: the pointer is to a member of the transaction, or to `g_dummy_replication`.
-        unsafe { Replication::from_ptr(*self.repl_slot()) }
+    /// `get_repl()`: the replication of the database, if it has one.
+    pub(crate) fn repl(&self) -> Option<&Replication> {
+        self.transaction().db().replication()
     }
 
     /// `get_file_format_version()`

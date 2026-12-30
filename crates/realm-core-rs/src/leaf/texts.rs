@@ -3,7 +3,6 @@
 use crate::alloc::AllocRef;
 use core::mem;
 use core::ops::Range;
-use core::ptr::NonNull;
 
 use super::big_blobs::BigBlobs;
 use super::binaries::binary_in;
@@ -11,7 +10,7 @@ use super::child::Accessor;
 use super::short_texts::ShortTexts;
 use super::small_blobs::SmallBlobs;
 use crate::array::{Array, NodeView};
-use crate::spec::{enumkeys_place, Spec};
+use crate::table::Table;
 
 /// The lengths up to which a value can be in [`Format::Short`] and [`Format::Medium`]. The leaf changes to the next one when it
 /// gets a longer value, and never back.
@@ -30,8 +29,8 @@ use Format::{Big, Enum, Medium, Short};
 
 pub(crate) struct Texts {
     format: Format,
-    /// The spec of the table and the index of the column, for [`Format::Enum`].
-    column: Option<(NonNull<Spec>, usize)>,
+    /// The table and the index of the column in its spec, for [`Format::Enum`].
+    column: Option<(&'static Table, usize)>,
 }
 
 impl Texts {
@@ -40,11 +39,8 @@ impl Texts {
     }
 
     /// `set_spec(spec, column)`: what an attached leaf needs in a column of a table with few different values.
-    ///
-    /// # Safety
-    /// `spec` must be that of the table, and outlive this.
-    pub(crate) unsafe fn set_column(&mut self, spec: NonNull<Spec>, column: usize) {
-        self.column = Some((spec, column));
+    pub(crate) fn set_column(&mut self, table: &'static Table, column: usize) {
+        self.column = Some((table, column));
     }
 
     pub(crate) fn create(&mut self) {
@@ -196,10 +192,10 @@ impl Texts {
 
     /// The values that the column has.
     fn values(&self) -> Box<Texts> {
-        let (mut spec, column) = self.column.expect("the leaf has the column of its table");
-        // SAFETY: the spec outlives this. It has the ref of a leaf with the values, and is the parent of that.
+        let (table, column) = self.column.expect("the leaf has the column of its table");
+        // SAFETY: the place has the ref of a leaf with the values.
         unsafe {
-            let place = enumkeys_place(spec.as_mut(), column);
+            let place = table.enum_values_place(column);
             let mut values = Box::new(Texts::new(self.root().allocator()));
             values.init_from_ref(place.child_ref());
             values.root_mut().set_parent(place);

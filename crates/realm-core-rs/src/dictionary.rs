@@ -281,8 +281,7 @@ impl Dictionary {
     /// `get_key_type()`: asks the table of the owner for the type of the keys.
     fn update_key_type(&self) {
         let col = self.base().col_key();
-        // SAFETY: the table of the owner is alive as long as the dictionary is used.
-        let table = unsafe { Table::from_ref(&self.base().obj_table()) }; // Throws
+        let table = self.base().obj_table().table(); // Throws
         let key_type = if col as u64 & u64::from(crate::table::ATTR_DICTIONARY) << 22 == 0 {
             data_type::STRING
         } else {
@@ -573,8 +572,7 @@ impl Dictionary {
         if !value.is_type(data_type::TYPED_LINK) {
             return Obj::null();
         }
-        // SAFETY: the table of the owner is alive as long as the dictionary is used.
-        let table = unsafe { Table::from_ref(&self.base().obj_table()) }; // Throws
+        let table = self.base().obj_table().table(); // Throws
         table.group().object(value.link()) // Throws
     }
 
@@ -629,8 +627,7 @@ impl Dictionary {
             return value;
         }
         let target = get_opposite_table(table, self.base().col_key()); // Throws
-        // SAFETY: the target table is alive as long as the dictionary is used.
-        let target = unsafe { Table::from_ref(&target) }; // Throws
+        let target = target.table(); // Throws
         let link = ObjLink::new(value.int_val(), target.key());
         if !link.is_unresolved() && (link.key == NULL_KEY || !target.clusters.contains(link.key)) {
             throw(Class::InvalidArgument, code::KeyNotFound, b"Target object not found");
@@ -703,8 +700,7 @@ impl Dictionary {
     /// `create_and_insert_linked_object(key)`
     pub(crate) fn create_and_insert(&self, key: Mixed) -> Obj {
         let target = self.base().target_table(); // Throws
-        // SAFETY: the target table is alive as long as the dictionary is used.
-        let target = unsafe { Table::from_ref(&target) }; // Throws
+        let target = target.table(); // Throws
         let object = if target.table_type() == L::Table_Type_Embedded {
             create_linked_object(target) // Throws
         } else {

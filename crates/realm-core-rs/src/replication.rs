@@ -205,13 +205,6 @@ impl Replication {
         }
     }
 
-    /// # Safety
-    /// `this` must be null or a `Replication` that stays alive during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> Option<&'a Replication> {
-        // SAFETY: same contract.
-        unsafe { this.cast::<Replication>().as_ref() }
-    }
-
     /// `initialize(db)`
     pub(crate) fn initialize(&self, db: &Db) {
         self.history.initialize(db);
@@ -365,8 +358,7 @@ fn link_target(col_key: i64, value: &Mixed) -> Option<i64> {
 /// Calls `f` with the table that the links of the column are to.
 fn with_target_table(table: &Table, col_key: i64, f: impl FnOnce(&Table)) {
     let target = get_opposite_table(table, col_key); // Throws
-    // SAFETY: the group keeps the accessor of the table.
-    f(unsafe { Table::from_ref(&target) }) // Throws
+    f(target.table()) // Throws
 }
 
 impl Replication {

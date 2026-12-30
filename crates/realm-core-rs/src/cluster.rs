@@ -15,7 +15,6 @@ use crate::alloc::AllocRef;
 use core::cell::{Cell, UnsafeCell};
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
-use core::ptr::NonNull;
 
 pub(crate) use erase::{cluster_remove_backlinks_keys, cluster_remove_backlinks_links};
 pub(crate) use field_values::field_values_insert;
@@ -43,20 +42,21 @@ const FIRST_COLUMN: usize = 1;
 /// The most objects in a cluster (`cluster_node_size`).
 const MAX_OBJECTS: usize = 256;
 
-/// The table of a tree and its allocator, for the accessors of the nodes. Both are valid for as long as anything uses this.
+/// The table of a tree and its allocator, for the accessors of the nodes.
 #[derive(Clone, Copy)]
 pub(crate) struct Owner {
     /// `None` for a tree in an old dictionary.
-    table: Option<NonNull<Table>>,
+    table: Option<&'static Table>,
     alloc: AllocRef,
 }
 
 impl Owner {
-    /// # Safety
-    /// `table` must be null, or a table with this allocator. It must stay in place until the last accessor that has this is used
-    /// the last time.
-    pub(crate) unsafe fn new(table: *mut Table, alloc: AllocRef) -> Self {
-        Owner { table: NonNull::new(table), alloc }
+    pub(crate) fn new(table: &'static Table) -> Self {
+        Owner { table: Some(table), alloc: table.allocator() }
+    }
+
+    pub(crate) fn without_table(alloc: AllocRef) -> Self {
+        Owner { table: None, alloc }
     }
 
     pub(crate) fn alloc(self) -> AllocRef {
@@ -64,9 +64,8 @@ impl Owner {
     }
 
     /// `get_owning_table()`
-    pub(crate) fn table(&self) -> Option<&Table> {
-        // SAFETY: the table is alive.
-        self.table.map(|table| unsafe { table.as_ref() })
+    pub(crate) fn table(self) -> Option<&'static Table> {
+        self.table
     }
 }
 
@@ -450,8 +449,7 @@ impl Cluster {
 
 /// `*table.get_opposite_table(col)`
 fn opposite_table(table: &Table, col_key: i64) -> &Table {
-    // SAFETY: the target of a link column is a table of the same group, which keeps it alive.
-    unsafe { Table::from_ref(&get_opposite_table(table, col_key)) } // Throws
+    get_opposite_table(table, col_key).table() // Throws
 }
 
 impl Cluster {

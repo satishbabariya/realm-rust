@@ -84,8 +84,7 @@ impl LnkLst {
     /// Runs `f` with `*get_target_table()`.
     fn with_target_table<R>(&self, f: impl FnOnce(&Table) -> R) -> R {
         let table = self.list.base().target_table(); // Throws
-        // SAFETY: the target table is alive as long as the list is used.
-        f(unsafe { Table::from_ref(&table) }) // Throws
+        f(table.table()) // Throws
     }
 }
 

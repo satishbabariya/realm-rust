@@ -20,8 +20,7 @@ pub(crate) const INDEX_FULLTEXT: i32 = 2;
 impl Table {
     /// `ClusterColumn(&m_clusters, col_key, type)`
     fn index_column(&self, col_key: i64, fulltext: bool) -> ClusterColumn {
-        // SAFETY: the tree is that of this table, which owns the indexes.
-        unsafe { ClusterColumn::new(&self.clusters, col_key, fulltext) }
+        ClusterColumn::new(self.own_ref().accessor(), col_key, fulltext)
     }
 }
 
@@ -42,8 +41,8 @@ pub fn refresh_index_accessors(t: &Table) {
         if let Some(index) = t.index(col_ndx) {
             index.refresh(column);
         } else {
-            // SAFETY: the array of refs has that of the index, and stays in the table. There is no old index.
-            unsafe { t.set_index(col_ndx, Some(StringIndex::attach(column, &t.index_refs, col_ndx))) } // Throws
+            // SAFETY: there is no old index.
+            unsafe { t.set_index(col_ndx, Some(StringIndex::attach(column, t.index_refs, col_ndx))) } // Throws
         }
     }
 }
@@ -167,14 +166,11 @@ pub fn do_add_search_index(t: &Table, col_key: i64, index_type: i32) {
         throw_illegal_operation(c"Index not supported for this property: %1", &[text(t.column_name(col_key))]);
     }
     let column = t.index_column(col_key, index_type == INDEX_FULLTEXT);
-    // SAFETY: the table owns the new index. The array of refs gets its ref, and is in the table.
-    let index_ref = unsafe {
-        let index = StringIndex::create(column, t.allocator()); // Throws
-        index.set_parent(&t.index_refs, col_ndx);
-        let index_ref = index.node_ref();
-        t.set_index(col_ndx, Some(index));
-        index_ref
-    };
+    let index = StringIndex::create(column, t.allocator()); // Throws
+    index.set_parent(t.index_refs, col_ndx);
+    let index_ref = index.node_ref();
+    // SAFETY: there is no old index.
+    unsafe { t.set_index(col_ndx, Some(index)) }
     t.index_refs.set(col_ndx, index_ref as i64); // Throws
     populate_search_index(t, col_key); // Throws
 }

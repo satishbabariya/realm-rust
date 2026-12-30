@@ -67,8 +67,7 @@ impl Base {
 
     /// `m_table->`. Throws if the ref is null or stale.
     pub(crate) fn table(&self) -> &Table {
-        // SAFETY: the group keeps the accessor for as long as the query can be used.
-        unsafe { Table::from_ref(&self.table) } // Throws
+        self.table.table() // Throws
     }
 
     /// Whether the column has a search index that finds values.
@@ -232,7 +231,7 @@ impl All {
     /// `set_table(table)`
     pub(crate) fn set_table(&mut self, table: TableRef) {
         // The nodes after one that has the table have it too.
-        let count = self.nodes.iter().position(|node| node.base.table.table == table.table).unwrap_or(self.nodes.len());
+        let count = self.nodes.iter().position(|node| node.base.table.same_accessor(&table)).unwrap_or(self.nodes.len());
         self.nodes[..count].iter_mut().for_each(|node| node.base.table = table);
         for node in self.nodes[..count].iter_mut().rev() {
             node.condition.set_table(&node.base); // Throws
@@ -287,8 +286,7 @@ impl All {
     /// `match(obj)`
     fn matches(&mut self, object: &Obj) -> bool {
         let table = object.table_ref();
-        // SAFETY: the object has a table.
-        let table = unsafe { Table::from_ref(&table) }; // Throws
+        let table = table.table(); // Throws
         let (mem, row) = object.place();
         // SAFETY: this is the cluster of the object, which does not change here.
         let cluster = unsafe {

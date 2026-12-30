@@ -14,7 +14,6 @@ use super::shared_realm::RealmRef;
 use crate::obj::path::get_id;
 use crate::obj::Obj;
 use crate::table::Table;
-use crate::table_ref::const_table_ref_bool;
 use crate::to_string::with_built_string;
 use crate::transaction::Transaction;
 use crate::types::TableRef;
@@ -27,8 +26,7 @@ pub(super) fn id_of(obj: &Obj) -> Vec<u8> {
 
 /// The table, if it was not removed. The ref must be from this transaction.
 fn valid_table<'a>(table: &TableRef, _: &'a Transaction) -> Option<&'a Table> {
-    // SAFETY: the memory of a table accessor is kept as long as its group.
-    unsafe { const_table_ref_bool(table).then(|| Table::from_ref(table)) }
+    table.is_valid().then(|| table.table())
 }
 
 /// `ObjectNotifier`
@@ -53,8 +51,7 @@ pub(crate) fn object_notifier(realm: &RealmRef, obj: &Obj) -> Arc<Notifier> {
 impl Source for ObjectSource {
     fn reattach(&mut self, transaction: &Transaction) {
         if let Some((table, _)) = &mut self.object {
-            // SAFETY: as in `valid_table`. The old transaction is still there.
-            let key = unsafe { Table::from_ref(table) }.key(); // Throws
+            let key = table.table().key(); // Throws
             *table = transaction.group().table_ref(key); // Throws
         }
     }

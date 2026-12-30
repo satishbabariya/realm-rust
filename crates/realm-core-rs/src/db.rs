@@ -220,11 +220,6 @@ impl Db {
         self.fake_read_lock().is_some() || !self.info.get().is_null()
     }
 
-    /// Where the pointer to the replication is, which is null for a database without one.
-    pub(crate) fn repl_slot(&self) -> *const *mut u8 {
-        self.replication.as_ptr().cast_const().cast()
-    }
-
     /// `get_replication()`
     pub(crate) fn replication(&self) -> Option<&Replication> {
         // SAFETY: C++ and `open` set it to a replication that exists for longer than the database.

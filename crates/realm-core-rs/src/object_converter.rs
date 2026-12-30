@@ -31,7 +31,6 @@ use crate::table::objects::{create_object, get_name, get_object_with_primary_key
 use crate::table::{
     col_attrs, col_type, Table, ATTR_DICTIONARY, ATTR_LIST, ATTR_SET, COLKEY_NULL, COL_TYPE_MIXED,
 };
-use crate::table_ref::const_table_ref_bool;
 use crate::types::{data_type, Mixed, ObjLink, TableRef};
 
 /// Compares two values of live objects.
@@ -92,8 +91,7 @@ impl EmbeddedObjectConverter {
             let key = embedded_in_dst.table().key(); // Throws
             // Throws
             let converter = converters.get_or_insert(key, || {
-                // SAFETY: the tables are those of live objects.
-                unsafe { ObjectConverter::new(src_table, dst_table, Some(self)) }
+                ObjectConverter::new(src_table, dst_table, Some(self))
             });
             converter.copy(&embedded_in_src, &embedded_in_dst, None); // Throws
         }
@@ -178,9 +176,8 @@ const _: () = {
 };
 
 impl<'a> ValueConverter<'a> {
-    /// # Safety
     /// The tables must be null, or accessors that their groups have for as long as this is used.
-    unsafe fn new(
+    fn new(
         src_table: TableRef,
         src_col: i64,
         dst_table: TableRef,
@@ -210,26 +207,22 @@ impl<'a> ValueConverter<'a> {
 
     /// Throws if the table is detached.
     fn src_table(&self) -> &Table {
-        // SAFETY: the type's invariant.
-        unsafe { Table::from_ref(&self.src_table) } // Throws
+        self.src_table.table() // Throws
     }
 
     /// Throws if the table is detached.
     fn dst_table(&self) -> &Table {
-        // SAFETY: the type's invariant.
-        unsafe { Table::from_ref(&self.dst_table) } // Throws
+        self.dst_table.table() // Throws
     }
 
     /// `m_opposite_of_src`, if it is a table that is not detached.
     fn src_link_table(&self) -> Option<&Table> {
-        // SAFETY: the type's invariant.
-        unsafe { const_table_ref_bool(&self.opposite_of_src).then(|| Table::from_ref(&self.opposite_of_src)) }
+        self.opposite_of_src.is_valid().then(|| self.opposite_of_src.table())
     }
 
     /// `*m_opposite_of_dst`. Throws if there is no table.
     fn dst_link_table(&self) -> &Table {
-        // SAFETY: the type's invariant.
-        unsafe { Table::from_ref(&self.opposite_of_dst) } // Throws
+        self.opposite_of_dst.table() // Throws
     }
 
     fn track(&self, src: &Obj, dst: &Obj) {
@@ -329,11 +322,9 @@ impl<'a> ValueConverter<'a> {
         let src_group = self.src_table().parent_group().expect("the table has a group");
         let src_link_ref = src_group.table_ref(link.table);
         let dst_group = self.dst_table().parent_group().expect("the table has a group");
-        // SAFETY: the groups have the tables.
-        let src_link_table = unsafe { Table::from_ref(&src_link_ref) };
+        let src_link_table = src_link_ref.table();
         let dst_link_ref = dst_group.table_ref_by_name(get_name(src_link_table));
-        // SAFETY: as above. The group may have no such table: that throws.
-        let dst_link_table = || unsafe { Table::from_ref(&dst_link_ref) };
+        let dst_link_table = || dst_link_ref.table();
         let dst_link = if src_link_table.primary_key_col() != COLKEY_NULL {
             let primary_key = get_primary_key(src_link_table, link.key);
             let dst_link = get_object_with_primary_key(dst_link_table(), primary_key);
@@ -636,24 +627,19 @@ const _: () = assert!(size_of::<ObjectConverter<'_>>() == L::IROC_SIZE);
 const _: () = assert!(offset_of!(ObjectConverter<'_>, columns_cache) == L::IROC_m_columns_cache);
 
 impl<'a> ObjectConverter<'a> {
-    /// # Safety
-    /// As for [`ValueConverter::new`].
-    unsafe fn new(
+    fn new(
         src_ref: TableRef,
         dst_ref: TableRef,
         embedded_tracker: Option<&'a EmbeddedObjectConverter>,
     ) -> Self {
-        // SAFETY: same contract.
-        let src_table = unsafe { Table::from_ref(&src_ref) }; // Throws
+        let src_table = src_ref.table(); // Throws
         let mut columns_cache = LocalVec::new();
         columns_cache.reserve(src_table.public_column_count()); // Throws
         // The primary key is the same already.
         for src_col in src_table.public_columns().filter(|&col| col != src_table.primary_key_col()) {
-            // SAFETY: same contract.
-            let dst_table = unsafe { Table::from_ref(&dst_ref) }; // Throws
+            let dst_table = dst_ref.table(); // Throws
             let dst_col = dst_table.column_key(src_table.column_name(src_col));
-            // SAFETY: same contract.
-            let make = || unsafe { ValueConverter::new(src_ref, src_col, dst_ref, dst_col, embedded_tracker) };
+            let make = || ValueConverter::new(src_ref, src_col, dst_ref, dst_col, embedded_tracker);
             columns_cache.emplace_back(make); // Throws
         }
         ObjectConverter { embedded_tracker, columns_cache }

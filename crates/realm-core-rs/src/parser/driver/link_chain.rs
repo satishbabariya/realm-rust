@@ -25,8 +25,7 @@ pub(super) struct LinkChain<'a> {
 /// The table that a link leads to.
 fn opposite_table(table: &Table, column: i64) -> &Table {
     let opposite = get_opposite_table(table, column); // Throws
-    // SAFETY: the table is in the same group, so it lives as long as the other one.
-    unsafe { Table::from_ref(&opposite) } // Throws
+    opposite.table() // Throws
 }
 
 impl<'a> LinkChain<'a> {

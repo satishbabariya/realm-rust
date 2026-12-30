@@ -22,18 +22,8 @@ pub unsafe fn bytes_at<'a>(data: *const u8, size: usize) -> Option<&'a [u8]> {
     (!data.is_null()).then(|| unsafe { slice::from_raw_parts(data, size) })
 }
 
-/// `realm::TableRef` and `realm::ConstTableRef`: the table and the allocator's
-/// instance version when the ref was made. The ref is stale once they differ.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct TableRef {
-    pub table: *mut u8,
-    pub version: u64,
-}
-
-impl TableRef {
-    pub const NULL: TableRef = TableRef { table: core::ptr::null_mut(), version: 0 };
-}
+#[cfg(not(test))]
+pub(crate) use crate::table_ref::TableRef;
 
 /// `realm::MemRef`: a node's address and its ref in the file.
 #[repr(C)]
@@ -214,9 +204,6 @@ const _: () = {
     assert!(offset_of!(Timestamp, seconds) == L::Timestamp_m_seconds);
     assert!(offset_of!(Timestamp, nanoseconds) == L::Timestamp_m_nanoseconds);
     assert!(offset_of!(Timestamp, is_null) == L::Timestamp_m_is_null);
-    assert!(size_of::<TableRef>() == L::TableRef_SIZE && L::ConstTableRef_SIZE == L::TableRef_SIZE);
-    assert!(offset_of!(TableRef, table) == L::ConstTableRef_m_table);
-    assert!(offset_of!(TableRef, version) == L::ConstTableRef_m_instance_version);
 };
 
 /// `realm::ObjLink`: an object key and its table's key. C++ passes it in two

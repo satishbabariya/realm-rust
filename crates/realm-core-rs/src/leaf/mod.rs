@@ -21,7 +21,6 @@ mod texts;
 mod timestamps;
 
 use crate::alloc::AllocRef;
-use core::ptr::NonNull;
 
 pub(crate) use binaries::{binary_in, Binaries};
 pub(crate) use child::{Accessor, Child};
@@ -40,7 +39,6 @@ use crate::array::{Array, Place};
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::cluster::Owner;
-use crate::spec::Spec;
 use crate::types::{data_type, Mixed, ObjLink, Timestamp};
 
 /// The integer for null in a leaf of bools.
@@ -212,9 +210,7 @@ impl Leaf {
     /// Tells a leaf of texts about its column. The tree of an old dictionary has no table.
     pub(crate) fn set_spec(&mut self, owner: Owner, col_ndx: usize) {
         if let (Leaf::String(texts), Some(table)) = (self, owner.table()) {
-            let spec = NonNull::new(table.spec_ptr().cast::<Spec>()).expect("a table has a spec");
-            // SAFETY: the owner promises that the table is alive while the leaf is used.
-            unsafe { texts.set_column(spec, table.leaf_ndx2spec_ndx(col_ndx)) }
+            texts.set_column(table, table.leaf_ndx2spec_ndx(col_ndx));
         }
     }
 

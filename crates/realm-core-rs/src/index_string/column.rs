@@ -5,11 +5,12 @@ use crate::cluster_tree::{ClusterTree, Step};
 use crate::collection_parent::elem::StrE;
 use crate::lst::Lst;
 use crate::obj::{col_has, ATTR_COLLECTION};
+use crate::table::Table;
 
-/// Having one says that its tree is that of a table which is attached and has the column.
+/// The table must be attached and have the column when something uses this.
 #[derive(Clone, Copy)]
 pub(crate) struct ClusterColumn {
-    tree: *const ClusterTree,
+    table: &'static Table,
     key: i64,
     /// This is a full-text index: it has the words of the strings.
     pub(super) tokenize: bool,
@@ -19,17 +20,13 @@ pub(crate) struct ClusterColumn {
 
 impl ClusterColumn {
     /// `ClusterColumn(tree, column_key, type)`
-    ///
-    /// # Safety
-    /// `tree` must be that of a table that has the column, for as long as the index is used.
-    pub(crate) unsafe fn new(tree: *const ClusterTree, key: i64, tokenize: bool) -> Self {
+    pub(crate) fn new(table: &'static Table, key: i64, tokenize: bool) -> Self {
         let full_word = tokenize || col_has(key, ATTR_COLLECTION);
-        ClusterColumn { tree, key, tokenize, full_word }
+        ClusterColumn { table, key, tokenize, full_word }
     }
 
     fn tree(&self) -> &ClusterTree {
-        // SAFETY: the tree is that of an attached table.
-        unsafe { &*self.tree }
+        &self.table.clusters
     }
 
     /// `get_value(key)`. Throws if there is no such object.

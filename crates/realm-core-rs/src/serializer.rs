@@ -590,7 +590,7 @@ impl SerialisationState {
             if crate::obj::col_type(col_key) == u64::from(L::ColType_BackLink) {
                 let origin = find_backlink_origin(table, col_key); // Throws
                 let (origin, origin_col) = origin.get().expect("a backlink column has an origin");
-                let origin = Table::from_ref(&origin); // Throws
+                let origin = origin.table(); // Throws
                 let class_name = get_class_name(origin);
                 let build = |name: *mut u8| self.column_name(name, origin, origin_col); // Throws
                 with_result(build, |name| {
@@ -672,8 +672,7 @@ pub unsafe fn get_variable_name(ret: *mut u8, this: *mut u8, table: TableRef) ->
     let is_taken = |name: &[u8]| {
         let is_prefix = state.subquery_prefix_list.as_slice().iter().any(|prefix| prefix.as_bytes() == name);
         is_prefix || {
-            // SAFETY: same contract.
-            let table = unsafe { Table::from_ref(&table) }; // Throws
+            let table = table.table(); // Throws
             table.column_key(name) != COLKEY_NULL
         }
     };
@@ -718,7 +717,7 @@ pub unsafe fn get_column_name(
         if col_key == COLKEY_NULL {
             return return_text(ret, b"");
         }
-        SerialisationState::from_ptr(this).column_name(ret, Table::from_ref(&table), col_key); // Throws
+        SerialisationState::from_ptr(this).column_name(ret, table.table(), col_key); // Throws
     }
     ret
 }
@@ -735,7 +734,7 @@ pub unsafe fn describe_column(
 ) -> *mut u8 {
     // SAFETY: same contract.
     let describe = |desc: &mut StdString| unsafe {
-        if table.table.is_null() || col_key == COLKEY_NULL {
+        if table.is_null() || col_key == COLKEY_NULL {
             return;
         }
         let state = SerialisationState::from_ptr(this);
@@ -749,7 +748,7 @@ pub unsafe fn describe_column(
                 desc.append(text.as_bytes());
             });
         }
-        state.append_column_name(desc, Table::from_ref(&table), col_key); // Throws
+        state.append_column_name(desc, table.table(), col_key); // Throws
     };
     // SAFETY: same contract.
     unsafe { return_built(ret, describe) } // Throws

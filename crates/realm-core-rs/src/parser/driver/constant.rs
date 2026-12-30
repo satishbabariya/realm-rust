@@ -264,8 +264,7 @@ impl Driver<'_> {
         if table == TableRef::NULL {
             throw_fmt(QueryError::Query, c"Unknown object type '%1'", &[Printable::bytes(class)]);
         }
-        // SAFETY: the table is in the group.
-        let table = unsafe { Table::from_ref(&table) };
+        let table = table.table();
         if table.primary_key_col() == crate::table::COLKEY_NULL {
             // C++ does not check this.
             throw_fmt(QueryError::Query, c"Object type '%1' has no primary key", &[Printable::bytes(class)]);

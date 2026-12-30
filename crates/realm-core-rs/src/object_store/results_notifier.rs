@@ -363,8 +363,7 @@ pub(super) fn list_results_notifier(realm: &RealmRef, list: Option<CollectionPtr
 impl Source for ListResultsSource {
     fn reattach(&mut self, transaction: &Transaction) {
         if let Some(list) = self.list.as_ref().filter(|list| list.is_attached()) {
-            // SAFETY: the object of the list is one of the transaction that it was found in, which is alive.
-            self.list = unsafe { import_collection(transaction.group(), &**list) }; // Throws
+            self.list = import_collection(transaction.group(), &**list); // Throws
         }
     }
 

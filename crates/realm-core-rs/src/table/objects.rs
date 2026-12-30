@@ -5,7 +5,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::error::attempt;
-use core::ffi::c_char;
 
 use super::columns::{
     get_opposite_column, get_opposite_table_key, nullify_links, remove_recursive, terminate,
@@ -98,17 +97,15 @@ pub(crate) fn class_name_of(name: &[u8]) -> &[u8] {
 }
 
 /// `const char* Table::get_state() const noexcept`
-pub fn get_state(t: &Table) -> *const c_char {
-    let state = match t.cookie.load(Ordering::Relaxed) {
-        COOKIE_CREATED => c"created",
-        COOKIE_TRANSACTION_ENDED => c"transaction_ended",
-        COOKIE_INITIALIZED => c"initialised",
-        COOKIE_REMOVED => c"removed",
-        COOKIE_VOID => c"void",
-        COOKIE_DELETED => c"deleted",
-        _ => c"",
-    };
-    state.as_ptr()
+pub(crate) fn state_name(t: &Table) -> &'static [u8] {
+    match t.cookie.load(Ordering::Relaxed) {
+        COOKIE_CREATED => b"created",
+        COOKIE_TRANSACTION_ENDED => b"transaction_ended",
+        COOKIE_INITIALIZED => b"initialised",
+        COOKIE_REMOVED => b"removed",
+        COOKIE_VOID => b"void",
+        _ => b"",
+    }
 }
 
 /// `size_t Table::get_index_in_group() const noexcept`
@@ -460,7 +457,7 @@ pub fn ensure_graveyard(t: &Table) {
     // last one. The node has room for that, and `init_from_parent` reads it again.
     let mem = crate::cluster::create_empty_cluster(t.allocator()); // Throws
     t.top.update_child_ref(TOP_TOMBSTONES, mem.r#ref); // Throws
-    t.new_tombstones();
+    t.has_tombstones.set(true);
     let tombstones = t.tombstones().unwrap();
     tombstones.init_from_parent(); // Throws
     for col_key in t.leaf_ndx2colkey.iter().filter(|col_key| *col_key != COLKEY_NULL) {

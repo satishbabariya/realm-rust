@@ -7993,6 +7993,19 @@ elements on top of it, `UnsignedCell` those of the index, and the leaves use `Ar
 - An iterator of a tree has the keys of its leaf and the position. It gets the tree with every call, so it has no pointer to it.
 - The functions that print a tree for a debugger are gone, as nothing calls them.
 
+## Tables, and refs to them
+
+The accessor of a table was never deleted once it was in a group: a group that is done with it puts it in a list, and another group takes
+it from there. So `Table::new` returns a `&'static Table`, and a `TableRef` has one of those and a version. Using a ref is safe then, because a
+stale one is found out by the version (`table_ref.rs` forbids unsafe code).
+
+- The arrays that are the parent of others (`top`, the refs of the indexes, the top array and the enumerated values of the spec) and
+  the allocator of the table are never deleted either. So the places in them are safe to give away (`ArrayCell::static_place`).
+- An accessor whose `init` throws goes to the same list. C++ deletes it.
+- The tree of tombstones is always there, and `has_tombstones` says whether it is in use.
+- `get_repl()` asks the group. A table that is not attached has no replication. `is_replication_disabled` replaces the pointer to
+  `g_dummy_replication`.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of

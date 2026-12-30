@@ -133,8 +133,7 @@ fn describe_columns(columns: &[ColumnPath], table: &Table, ascending: Option<&[b
     for (ndx, path) in columns.iter().enumerate() {
         let mut current = table.new_ref();
         for (step, column) in path.iter().enumerate() {
-            // SAFETY: the table of each step is alive, as in C++, which uses `unchecked_ptr()`.
-            let table = unsafe { Table::from_ptr(current.table) };
+            let table = current.accessor();
             column.description(table, out);
             if step + 1 < path.len() {
                 out.push(b'.');
@@ -236,12 +235,10 @@ impl Descriptor {
             let mut current: &Table = table;
             for column in links {
                 let target = column.target_table(current);
-                // SAFETY: a ref to a table of the group, which keeps the memory of its accessors.
-                if !unsafe { crate::table_ref::const_table_ref_bool(&target) } {
+                if !target.is_valid() {
                     return;
                 }
-                // SAFETY: the ref is valid, as checked above.
-                let target = unsafe { Table::from_ptr(target.table) };
+                let target = target.accessor();
                 keys.push(target.key());
                 current = target;
             }
@@ -352,8 +349,7 @@ impl<'a> Sorter<'a> {
                     invalid_sort(b"All but last property must be a link");
                 }
                 let target = crate::table::columns::get_link_target(table, column.col);
-                // SAFETY: as `unchecked_ptr()` in C++: the target table of a link column is alive.
-                tables.push(unsafe { Table::from_ptr(target.table) });
+                tables.push(target.accessor());
             }
             let mut translated_keys = vec![NULL_KEY; translated_size];
             for pair in pairs {

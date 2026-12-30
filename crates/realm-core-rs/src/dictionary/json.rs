@@ -7,7 +7,8 @@ use crate::abi::layout as L;
 use crate::collection::base::{CollectionParent, CollectionType, UpdateStatus};
 use crate::libstdcxx::LocalVec;
 use crate::lst::mixed::LstMixed;
-use crate::obj::{ctor_c1 as obj_c1, Obj};
+use crate::array::MemRef;
+use crate::obj::Obj;
 use crate::path_element::{FullPath, Path};
 use crate::to_json::mixed_to_json;
 use crate::printable::Print;
@@ -24,12 +25,10 @@ pub(crate) struct DummyParent {
 impl DummyParent {
     /// `DummyParent(table, ref)`
     ///
-    /// # Safety
     /// `table` must be null or have an accessor, which may be detached.
-    pub(crate) unsafe fn new(table: TableRef, r#ref: usize) -> Self {
-        let mut obj = Obj::null();
-        // SAFETY: same contract.
-        unsafe { obj_c1(&mut obj, table.table, table.version, null_mut(), 0, -1, 0) }; // Throws
+    pub(crate) fn new(table: TableRef, r#ref: usize) -> Self {
+        // SAFETY: nothing reads the object, only its table.
+        let obj = unsafe { Obj::new(table, MemRef { addr: null_mut(), r#ref: 0 }, -1, 0) }; // Throws
         DummyParent { obj, r#ref }
     }
 }
@@ -86,14 +85,11 @@ pub(crate) unsafe fn nested_to_json(
     mode: i32,
     print_link: LinkPrinter<'_>,
 ) {
-    // SAFETY: same contract.
-    unsafe {
-        let parent = DummyParent::new(table, value.payload()[0] as usize); // Throws
-        if value.is_type(data_type::DICTIONARY) {
-            Dictionary::with_parent(&parent, index, |dict| dict.to_json(out, mode, print_link)); // Throws
-        } else {
-            LstMixed::with_parent(&parent, index, |list| list.to_json(out, mode, print_link)); // Throws
-        }
+    let parent = DummyParent::new(table, value.payload()[0] as usize); // Throws
+    if value.is_type(data_type::DICTIONARY) {
+        Dictionary::with_parent(&parent, index, |dict| dict.to_json(out, mode, print_link)); // Throws
+    } else {
+        LstMixed::with_parent(&parent, index, |list| list.to_json(out, mode, print_link)); // Throws
     }
 }
 

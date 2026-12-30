@@ -225,7 +225,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_dictionary_get_linked_object(dict: 
     // SAFETY: same contract. The object is one of this realm.
     wrap_err(|| unsafe {
         let obj = dict.value.object(string_key(&key)); // Throws
-        if obj.table_ref().table.is_null() {
+        if obj.table_ref().is_null() {
             return None;
         }
         Some(ObjectHandle::for_object(dict.value.realm(), obj)) // Throws

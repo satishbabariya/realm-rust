@@ -54,26 +54,16 @@ impl StringIndex {
     }
 
     /// The index whose ref is element `ndx` of `parent`.
-    ///
-    /// # Safety
-    /// The element must be the ref of an index over the column. `parent` must outlive the index, and stay in place.
-    pub(crate) unsafe fn attach(column: ClusterColumn, parent: &ArrayCell, ndx: usize) -> Box<Self> {
-        // SAFETY: same contract.
-        unsafe {
-            let root = ArrayCell::new(parent.allocator());
-            root.init_from_ref(parent.get_ref(ndx));
-            root.set_parent(parent.place(ndx));
-            Box::new(StringIndex { column: Cell::new(column), root })
-        }
+    pub(crate) fn attach(column: ClusterColumn, parent: &'static ArrayCell, ndx: usize) -> Box<Self> {
+        let root = ArrayCell::new(parent.allocator());
+        root.set_parent(parent.static_place(ndx));
+        root.init_from_parent();
+        Box::new(StringIndex { column: Cell::new(column), root })
     }
 
     /// `set_parent(parent, ndx_in_parent)`
-    ///
-    /// # Safety
-    /// `parent` must outlive the index, and stay in place. Element `ndx` must be for the ref of this index.
-    pub(crate) unsafe fn set_parent(&self, parent: &ArrayCell, ndx: usize) {
-        // SAFETY: same contract.
-        self.root.set_parent(unsafe { parent.place(ndx) })
+    pub(crate) fn set_parent(&self, parent: &'static ArrayCell, ndx: usize) {
+        self.root.set_parent(parent.static_place(ndx))
     }
 
     /// `update_from_parent()`: attaches the index to the ref in its parent, which can be another one than before.

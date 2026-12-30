@@ -96,8 +96,7 @@ fn link_node(table: &Table, op: Op, value: Mixed, column: i64) -> Node {
         data_type::LINK => value.int_val(),
         data_type::TYPED_LINK => {
             let target = get_opposite_table(table, column); // Throws
-            // SAFETY: the group has the table.
-            if unsafe { Table::from_ref(&target) }.key() != value.link().table {
+            if target.table().key() != value.link().table {
                 return nodes::never();
             }
             value.int_val()

@@ -26,7 +26,6 @@ use crate::parser::keypath_mapping::KeyPathMapping;
 use crate::query::q::Query;
 use crate::query::query_box::SharedOrdering;
 use crate::sort_descriptor::DescriptorOrdering;
-use crate::table::Table;
 use crate::table_view::TableView;
 use crate::throw::{throw, throw_foreign, Class};
 use crate::types::{Mixed, TableRef};
@@ -67,10 +66,7 @@ fn query_terminate(msg: &core::ffi::CStr, line: i64) -> ! {
 fn keypath_mapping(realm: &Realm) -> KeyPathMapping {
     let mut mapping = KeyPathMapping::default();
     for class in realm.schema().iter() {
-        // SAFETY: the group of the realm keeps the table while the realm is not used for something else.
-        let table = LazyCell::new(|| unsafe {
-            Table::from_ref(&realm.transaction().group().table_ref(class.table_key)) // Throws
-        });
+        let table = LazyCell::new(|| realm.transaction().group().table_ref(class.table_key).table()); // Throws
         if !class.alias.is_empty() {
             mapping.add_table(&table, &class.alias);
         }
@@ -101,8 +97,7 @@ unsafe fn parse_and_apply_query(
     args: *const QueryArg,
 ) -> Query {
     let mapping = keypath_mapping(realm); // Throws
-    // SAFETY: `table` is a table of the realm. This throws if it is stale.
-    let table = unsafe { Table::from_ref(&table) };
+    let table = table.table();
     // SAFETY: same contract.
     let (text, args) = unsafe { (bytes_of(query_string), Arguments::from_raw(args, num_args)) }; // Throws
     table_query(table, text, &args, mapping) // Throws
@@ -415,8 +410,7 @@ unsafe fn results_ordering(results: &ResultsHandle, op: &str, ordering: *const c
         let ordering = unsafe { bytes_of(ordering) }; // Throws
         let text = [b"TRUEPREDICATE ", op.as_bytes(), b"(", ordering, b")"].concat();
         let table = results.table(); // Throws
-        // SAFETY: the table is that of the results. This throws if it is stale.
-        let table = unsafe { Table::from_ref(&table) };
+        let table = table.table();
         let mut query = table_query(table, &text, &Arguments::Given(&[]), KeyPathMapping::default()); // Throws
         let ordering = query.ordering.take().expect("the string has an ordering");
         Some(Handle::new(results.apply_ordering(&ordering))) // Throws

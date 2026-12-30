@@ -16,7 +16,6 @@ use crate::race_detector::RaceDetector;
 use crate::table::columns::get_opposite_column;
 use crate::table::objects::batch_erase_objects;
 use crate::table::{Table, TableVersion, TableVersions};
-use crate::table_ref::const_table_ref_bool;
 use crate::transaction::import::{import_obj, import_obj_list, import_table};
 use crate::transaction::Transaction;
 use crate::types::TableRef;
@@ -130,12 +129,10 @@ impl TableView {
         // SAFETY: only a view of a transaction can be handed over.
         let source_transaction = unsafe { Transaction::from_ptr(source_group.as_ptr()) };
         let is_same_version = source_transaction.version() == transaction.version();
-        // SAFETY: the collection is as this type says.
-        let collection = unsafe { import_obj_list(transaction.group(), source.list()) }; // Throws
+        let collection = import_obj_list(transaction.group(), source.list()); // Throws
         view.collection = collection.map(ListBox);
         if source.source_column != NULL_COL {
-            // SAFETY: the object is as this type says.
-            let imported = unsafe { import_obj(transaction.group(), &source.linked_obj) }; // Throws
+            let imported = import_obj(transaction.group(), &source.linked_obj); // Throws
             view.linked_obj = imported.unwrap_or(Obj::null());
         }
         if was_in_sync && policy != policy::STAY && is_same_version {
@@ -183,14 +180,12 @@ impl TableView {
 
     /// Whether the table ref is not null or stale.
     fn has_table(&self) -> bool {
-        // SAFETY: the ref is as this type says.
-        unsafe { const_table_ref_bool(&self.table) }
+        self.table.is_valid()
     }
 
     /// `*m_table`. Throws if the ref is null or stale.
     pub(crate) fn table(&self) -> &Table {
-        // SAFETY: the group keeps the accessor for as long as this can be used.
-        unsafe { Table::from_ref(&self.table) } // Throws
+        self.table.table() // Throws
     }
 
     /// `m_table->try_get_object(key)`
@@ -214,8 +209,7 @@ impl TableView {
         };
         let table = self.has_table().then(|| self.table());
         if self.source_column != NULL_COL && self.linked_obj.table_ref() != TableRef::NULL {
-            // SAFETY: the ref is as `Obj` says.
-            if unsafe { const_table_ref_bool(&self.linked_obj.table_ref()) } {
+            if self.linked_obj.table_ref().is_valid() {
                 add(self.linked_obj.table()); // Throws
             }
         } else if let Some(query) = &self.query {
@@ -292,8 +286,7 @@ impl TableView {
     /// The part of `do_sync()` for a view of a query.
     fn run_query(&self) {
         // Without a query this throws, as it does without a table.
-        // SAFETY: the table is as this type says.
-        unsafe { Table::from_ref(&self.query.as_ref().map_or(TableRef::NULL, |query| query.table)) }; // Throws
+        self.query.as_ref().map_or(TableRef::NULL, |query| query.table).table(); // Throws
         let query = self.query.as_ref().expect("there is a table");
         if self.is_attached.replace(true) {
             self.keys.clear();

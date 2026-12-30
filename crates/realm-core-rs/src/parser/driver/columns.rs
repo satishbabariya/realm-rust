@@ -181,8 +181,7 @@ impl Subexpr {
 impl LinkColumns {
     /// The table that the last link leads to.
     pub(super) fn target_table(&self) -> &Table {
-        // SAFETY: the tables of a link map are alive while a query is made.
-        unsafe { Table::from_ref(&self.link_map().target_table()) } // Throws
+        self.link_map().target_table().table() // Throws
     }
 
     /// The column, if there is only one link.

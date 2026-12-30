@@ -44,8 +44,7 @@ impl Clone for LinkMap {
 
 /// A table of a link map. Its tables are alive while the query is used, so the ref is not checked.
 fn table(t: &TableRef) -> &Table {
-    // SAFETY: the tables of a link map are tables of the group of the query, which is alive while it is used.
-    unsafe { Table::from_ptr(t.table) }
+    t.accessor()
 }
 
 impl LinkMap {
@@ -153,7 +152,7 @@ impl LinkMap {
     pub(crate) fn description(&self, state: &mut State) -> Vec<u8> {
         let mut s = Vec::new();
         for (i, key) in self.keys.iter().enumerate() {
-            if let Some(t) = self.tables.get(i).filter(|t| !t.table.is_null()) {
+            if let Some(t) = self.tables.get(i).filter(|t| !t.is_null()) {
                 s.extend(state.column_name(table(t), key.col));
                 if key.has_index() {
                     s.push(b'[');

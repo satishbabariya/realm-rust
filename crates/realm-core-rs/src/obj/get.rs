@@ -92,7 +92,7 @@ impl Obj {
         let idx = col_idx(col);
         if col_has(col, ATTR_COLLECTION) {
             let collection = self.int_field(idx) as usize; // Throws
-            return mixed_ref(collection, table_get_collection_type(table.as_ptr(), col) as i32);
+            return mixed_ref(collection, table_get_collection_type(col) as i32);
         }
         // All of them throw as `refresh`.
         match col_type(col) {
