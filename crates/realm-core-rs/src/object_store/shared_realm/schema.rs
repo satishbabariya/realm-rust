@@ -50,22 +50,6 @@ extern "C" {
     static SP_INPLACE_REALM_VTABLE: [*const u8; 0];
 }
 
-/// `std::function<void()>` (and the other `std::function`s: functor storage,
-/// manager, invoker).
-#[repr(C)]
-pub(crate) struct StdFunction {
-    functor: [*mut u8; 2],
-    manager: Option<unsafe extern "C-unwind" fn(*mut u8, *const u8, i32) -> bool>,
-    invoker: *const u8,
-}
-impl StdFunction {
-    /// A default-constructed (empty) `std::function`, which owns nothing.
-    pub(crate) fn empty() -> Self {
-        StdFunction { functor: [core::ptr::null_mut(); 2], manager: None, invoker: core::ptr::null() }
-    }
-}
-const _: () = assert!(core::mem::size_of::<StdFunction>() == crate::abi::layout::StdFunction_SIZE);
-
 /// `throw InvalidSchemaVersionException(old_version, new_version, must_exactly_equal)`
 #[cold]
 fn throw_invalid_schema_version(old_version: u64, new_version: u64, must_exactly_equal: bool) -> ! {
@@ -288,24 +272,11 @@ unsafe fn swap_schema(this: *mut u8, schema: &mut Schema, version: &mut u64) {
 /// Calls the migration function of the user, with a realm that has the version of the file before the migration.
 ///
 /// # Safety
-/// `this` must be a `Realm`, and the function a `MigrationFunction`.
-unsafe fn call_migration_function(this: *mut u8, function: &StdFunction) {
+/// `this` must be a `Realm`.
+unsafe fn call_migration_function(this: *mut u8, function: &MigrationFunction) {
     // SAFETY: same contract. The configs and the new realm are constructed here, and dropped once.
     unsafe {
-        // auto config = m_config;
-        let mut cfg = ConfigBuf([0; CONFIG_SIZE / 8]);
-        let config: *mut u8 = cfg.0.as_mut_ptr().cast();
-        realm_config_copy(config, this.add(R_CONFIG));
-        struct Cfg(*mut u8);
-        impl Drop for Cfg {
-            fn drop(&mut self) {
-                // SAFETY: `self.0` holds the constructed config copy.
-                unsafe { realm_config_dtor(self.0) }
-            }
-        }
-        let _cfg = Cfg(config);
-        wr(config, C_MODE, MODE_READ_ONLY);
-        *config_schema(config) = None;
+        let config = RealmConfig { schema_mode: MODE_READ_ONLY, schema: None, ..config_of(this).clone() };
 
         // auto old_realm = std::make_shared<Realm>(std::move(config), none, m_coordinator, Private());
         let cb = operator_new(0x10 + REALM_SIZE);
@@ -337,11 +308,7 @@ unsafe fn call_migration_function(this: *mut u8, function: &StdFunction) {
                 }
             }
             let _c = CoordGuard(&mut c);
-            let mut moved = ConfigBuf([0; CONFIG_SIZE / 8]);
-            let m: *mut u8 = moved.0.as_mut_ptr().cast();
-            realm_config_move(m, config);
-            let _m = Cfg(m);
-            realm_c1(realm, m, OptVersionId { version: 0, index: 0, engaged: 0 }, &mut c);
+            realm_c1(realm, config, OptVersionId { version: 0, index: 0, engaged: 0 }, &mut c);
         }
         block.1 = false;
         // enable_shared_from_this: hook the new owner into the weak_this slot.
@@ -359,11 +326,8 @@ unsafe fn call_migration_function(this: *mut u8, function: &StdFunction) {
         wr(realm, R_AUTO_REFRESH, 0u8);
 
         // migration_function(old_realm, shared_from_this(), m_schema);
-        let mut self_sp = db_shared_from_this(this);
-        let mut old_copy = owned(sp_copy((&raw const old_realm.0).cast()));
-        let invoke: unsafe extern "C-unwind" fn(*const StdFunction, *mut Sp, *mut Sp, *mut u8) = core::mem::transmute(function.invoker);
-        invoke(function, &mut old_copy.0, &mut self_sp.0, schema_ptr(this).cast());
-        drop(old_copy);
+        let self_sp = db_shared_from_this(this);
+        function(&old_realm, &self_sp, schema_of(this)); // Throws
         drop(self_sp);
         drop(old_realm);
     }
@@ -377,8 +341,8 @@ pub(crate) unsafe fn update_schema(
     this: *mut u8,
     mut target: Schema,
     version: u64,
-    migration_function: &StdFunction,
-    initialization_function: &StdFunction,
+    migration_function: Option<&MigrationFunction>,
+    initialization_function: Option<&InitializationFunction>,
     in_transaction: bool,
 ) {
     // SAFETY: same contract.
@@ -464,9 +428,11 @@ pub(crate) unsafe fn update_schema(
                 swap_schema(this, target, &mut other_version);
                 wr(this, R_IN_MIGRATION, 0u8);
             });
-            call_migration_function(this, migration_function); // Throws
+            if let Some(function) = migration_function {
+                call_migration_function(this, function); // Throws
+            }
         };
-        let has_migration = migration_function.manager.is_some() && !additive;
+        let has_migration = migration_function.is_some() && !additive;
         os::apply_schema_changes(
             Transaction::from_ptr(transaction(this)),
             &mut target,
@@ -475,20 +441,17 @@ pub(crate) unsafe fn update_schema(
                 from_version: old_schema_version,
                 to_version: version,
                 mode,
-                handle_backlinks: rd::<u8>(this, R_CONFIG + 0x141) != 0,
+                handle_backlinks: config_of(this).automatically_handle_backlinks_in_migrations,
                 function: if has_migration { Some(&mut run_migration) } else { None },
             },
         ); // Throws
 
-        if initialization_function.manager.is_some() && old_schema_version == NOT_VERSIONED {
+        if let Some(function) = initialization_function.filter(|_| old_schema_version == NOT_VERSIONED) {
             // Initialization function needs to see the latest schema
             let mut other_version = os::schema_version(group(this));
             swap_schema(this, &mut target, &mut other_version);
             let _restore = OnExit(|| swap_schema(this, &mut target, &mut other_version));
-            let mut self_sp = db_shared_from_this(this);
-            let invoke: unsafe extern "C-unwind" fn(*const StdFunction, *mut Sp) =
-                core::mem::transmute(initialization_function.invoker);
-            invoke(initialization_function, &mut self_sp.0); // Throws
+            function(&db_shared_from_this(this)); // Throws
         }
 
         *schema_ptr(this) = target;

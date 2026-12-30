@@ -7383,3 +7383,13 @@ both without unsafe code). `object_store/object_store.rs` reads and changes a fi
 - `realm_set_find` and `realm_set_erase` catch the exact classes `NotNullable` and `PropertyTypeMismatch` in C++, so throwing
   their base class there was a bug that only the random tests of sets found. The check now returns why a column cannot have a
   value, and nothing is thrown and caught. Before an exception gets a simpler class, look for its `_ZTI` name in the crate.
+
+## The settings of a realm as an ordinary Rust type (milestone 3)
+
+`RealmConfig` is a Rust struct (`object_store/shared_realm/config.rs`), and so are `realm_config_t` and `realm_t`. What to know:
+
+- `Realm` and `RealmCoordinator` still have their C++ layouts. They hold a `RealmConfig` in the bytes where C++ has its own.
+- The functions of the user are `Arc<dyn Fn>`s. `realm_config_t` frees their `userdata` itself, once for each `userdata`
+  address, also if two functions share it.
+- The options that the C API cannot set are gone: sync, audit, a realm in a buffer, `clear_on_invalid_file`.
+- The config of a new realm is copied, because the C API can open several realms with one config.

@@ -30,8 +30,8 @@
 pub(crate) mod notify;
 use notify::{notifiers_of, Notifiers};
 
-use crate::libstdcxx::StdString;
-use super::config::{config_copy, config_copy_assign, config_destroy, config_move, function_destroy, function_move, string_move};
+use crate::cxx::with_string;
+use crate::db::p_bytes;
 use super::*;
 use crate::db::{sp_add_ref_lock, sp_weak_add_ref, sp_weak_release};
 use crate::object_store::hashtable as ht;
@@ -58,7 +58,7 @@ use crate::terminate::terminate;
 use crate::transaction::commit as transaction_commit;
 use crate::unique_function::UniqueFunction;
 use crate::db::async_helper::{
-    db_async_request_write_mutex, db_create, db_create_buffer,
+    db_async_request_write_mutex, db_create,
     db_create_in_memory_repl as db_create_history, db_create_unique_repl as db_create_history_path,
 };
 use crate::db::txn::{db_start_frozen, db_start_read};
@@ -90,18 +90,6 @@ const RC_BLOCK: usize = 16 + RC_SIZE;
 /// `_Sp_counted_ptr_inplace<Realm>`
 const REALM_BLOCK: usize = 16 + REALM_SIZE;
 
-/// The `RealmConfig` members read here, relative to the coordinator.
-const M_PATH: usize = CO_CONFIG + C_PATH;
-const M_MODE: usize = CO_CONFIG + C_MODE;
-const M_AUTO_NOTIFY: usize = CO_CONFIG + C_AUTO_NOTIFY;
-/// `disable_format_upgrade` (the byte after `cache`)
-const C_DISABLE_FORMAT_UPGRADE: usize = C_CACHE + 1;
-/// `clear_on_invalid_file`
-const C_CLEAR_ON_INVALID: usize = C_BACKUP + 3;
-/// `std::function` invoker
-const F_INVOKER: usize = 0x18;
-const F_MANAGER: usize = 0x10;
-
 /// `WeakRealmNotifier`: `m_realm` (weak_ptr, 0), `m_realm_key` (0x10),
 /// `m_cache` (0x18), `m_scheduler` (0x20).
 const WRN_KEY: usize = 0x10;
@@ -117,6 +105,15 @@ const WRN_MAX: usize = isize::MAX as usize / WRN_SIZE;
 const N_KEY: usize = 0x08;
 const N_WEAK: usize = 0x28;
 const MUTEX_SIZE: usize = 0x28;
+
+/// `m_config`, which is an ordinary Rust value in the memory of a C++ class.
+///
+/// # Safety
+/// `c` must be storage for a `RealmCoordinator`.
+unsafe fn co_config(c: *const u8) -> *mut RealmConfig {
+    // SAFETY: same contract.
+    unsafe { at(c, CO_CONFIG) }
+}
 
 const RC_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/impl/realm_coordinator.cpp\0");
 
@@ -153,8 +150,6 @@ extern "C-unwind" {
     fn throw_length_error(what: *const u8) -> !;
     #[link_name = "_ZSt19__throw_logic_errorPKc"]
     fn throw_std_logic_error(what: *const u8) -> !;
-    #[link_name = "_ZSt25__throw_bad_function_callv"]
-    fn throw_bad_function_call() -> !;
     #[link_name = "_ZSt11_Hash_bytesPKvmm"]
     fn hash_bytes(p: *const u8, len: usize, seed: usize) -> usize;
     #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEaSEOS4_"]
@@ -391,16 +386,30 @@ unsafe fn vcall0(obj: *mut u8, slot: usize) {
     }
 }
 
-/// `util::Printable(std::string)`
+/// The `std::string` move constructor: the buffer is stolen, or the local
+/// buffer copied (`len + 1` bytes); the source is left empty.
 ///
 /// # Safety
 ///
-/// `s` points to a live `std::string`.
-#[inline]
-unsafe fn p_string<'a>(s: *const u8) -> Printable<'a> {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+/// `dst` points to uninitialised `std::string` storage; `src` points to a distinct live `std::string`, left empty.
+unsafe fn string_move(dst: *mut u8, src: *mut u8) {
+    // SAFETY: the caller guarantees both strings; the local buffer is at +16.
     unsafe {
-        crate::db::p_bytes(string_bytes(s))
+        let dst_local = dst.add(16);
+        let src_local = src.add(16);
+        wr(dst, 0, dst_local);
+        let p: *mut u8 = rd(src, 0);
+        let len: usize = rd(src, 8);
+        if p == src_local {
+            core::ptr::copy_nonoverlapping(src_local, dst_local, len + 1);
+        } else {
+            wr(dst, 0, p);
+            wr(dst, 16, rd::<usize>(src, 16));
+        }
+        wr(dst, 8, len);
+        wr(src, 0, src_local);
+        wr(src, 8, 0usize);
+        *src_local = 0;
     }
 }
 
@@ -410,77 +419,6 @@ fn rc_terminate(msg: &core::ffi::CStr, line: i64) -> ! {
     let mut empty: [usize; 2] = [0, 0];
     // SAFETY: both strings are NUL-terminated; `empty` is an empty argument list.
     unsafe { terminate(msg.as_ptr().cast(), RC_CPP.as_ptr(), line, &mut empty) }
-}
-
-/// A `RealmConfig` local, destroyed on scope exit. Built in place and never
-/// moved (its strings may point into themselves).
-struct LocalConfig(ConfigBuf, bool);
-impl LocalConfig {
-    fn new() -> Self {
-        LocalConfig(ConfigBuf([0; CONFIG_SIZE / 8]), false)
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.0 .0.as_mut_ptr().cast()
-    }
-    /// # Safety
-    ///
-    /// `src` points to a live `RealmConfig`; this local holds none yet.
-    unsafe fn copy_from(&mut self, src: *const u8) -> *mut u8 {
-        // SAFETY: the caller guarantees the pointers (see `# Safety`).
-        unsafe {
-            let p = self.ptr();
-            config_copy(p, src);
-            self.1 = true;
-            p
-        }
-    }
-    /// # Safety
-    ///
-    /// `src` points to a live `RealmConfig`; this local holds none yet.
-    unsafe fn move_from(&mut self, src: *mut u8) -> *mut u8 {
-        // SAFETY: the caller guarantees the pointers (see `# Safety`).
-        unsafe {
-            let p = self.ptr();
-            config_move(p, src);
-            self.1 = true;
-            p
-        }
-    }
-    /// # Safety
-    ///
-    /// The flag is set only while a `RealmConfig` is constructed here.
-    unsafe fn destroy(&mut self) {
-        // SAFETY: the caller guarantees the pointers (see `# Safety`).
-        unsafe {
-            if self.1 {
-                self.1 = false;
-                config_destroy(self.ptr());
-            }
-        }
-    }
-}
-impl Drop for LocalConfig {
-    fn drop(&mut self) {
-        // SAFETY: `destroy` checks the flag that tracks construction.
-        unsafe { self.destroy() }
-    }
-}
-
-/// A `std::function` local (empty until moved into), destroyed on scope exit.
-struct LocalFunction([u64; 4]);
-impl LocalFunction {
-    fn empty() -> Self {
-        LocalFunction([0; 4])
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-}
-impl Drop for LocalFunction {
-    fn drop(&mut self) {
-        // SAFETY: the local always holds a valid (maybe empty) `std::function`.
-        unsafe { function_destroy(self.ptr()) }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -763,36 +701,16 @@ pub unsafe extern "C-unwind" fn get_coordinator(ret: *mut Sp, path: StringData) 
 unsafe fn rc_construct(c: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        wr(c, 0x28, 0u8);
-        let b = rd::<u8>(c, 0x82) & 0xfc;
-        wr(c, 0x82, b);
         wr(c, 0, (&raw const RC_VTABLE).cast::<*const u8>().add(2));
-        wr(c, 0x18, c.add(0x28));
-        wr(c, 0x60, c.add(0x70));
-        for off in [0x08usize, 0x10, 0x20, 0x38, 0x40, 0x58, 0x68] {
-            wr(c, off, 0u64);
-        }
-        wr(c, 0x70, 0u8);
-        wr(c, 0x80, 0u16);
-        config_schema(c.add(CO_CONFIG)).write(None);
-        wr(c, 0xa8, u64::MAX);
-        for off in [0xc0usize, 0xc8, 0xe0, 0xe8, 0x100, 0x108] {
-            wr(c, off, 0u64);
-        }
-        wr(c, 0x110, 0u16);
-        wr(c, 0x138, 0u8);
-        for off in [0x48usize, 0xb0, 0xd0, 0xf0, 0x118, 0x128, 0x140] {
+        wr(c, CO_WEAK, [0u64; 2]);
+        co_config(c).write(RealmConfig::default());
+        for off in [0x160usize, 0x170, 0x180] {
             wr(c, off, [0u64; 2]);
         }
-        wr(c, 0x150, u64::MAX);
-        wr(c, 0x158, 0x10001u32);
         wr(c, 0x190, 0u64);
         cached_schema(c).write(None);
         for off in [0x1c8usize, 0x1f0, 0x208, 0x2d0] {
             wr(c, off, 0u64);
-        }
-        for off in [0x160usize, 0x170, 0x180] {
-            wr(c, off, [0u64; 2]);
         }
         wr(c, CO_SCHEMA_VERSION, [u64::MAX, 0]);
         for off in [0x1d0usize, 0x1e0, 0x1f8, 0x2c0] {
@@ -868,7 +786,7 @@ unsafe fn rc_destroy(c: *mut u8) {
         if !cb.is_null() {
             sp_release(cb);
         }
-        config_destroy(c.add(CO_CONFIG));
+        co_config(c).drop_in_place();
         let cb: *mut u8 = rd(c, CO_WEAK + 8);
         if !cb.is_null() {
             sp_weak_release(cb);
@@ -964,26 +882,18 @@ pub unsafe extern "C" fn sp_rc_get_deleter(this: *mut u8, ti: *const u8) -> *mut
 ///
 /// # Safety
 ///
-/// `this` points to a live `RealmCoordinator`. `config` points to a live `RealmConfig`.
-pub unsafe extern "C-unwind" fn set_config(this: *mut u8, config: *const u8) {
+/// `this` points to a live `RealmCoordinator`.
+pub(crate) unsafe fn set_config(this: *mut u8, config: &RealmConfig) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         use crate::error_codes::code::{IllegalCombination, MismatchedConfig};
         let ia = |msg: &[u8]| -> ! { crate::obj::throw_invalid_argument(IllegalCombination, msg) };
-        let key: Vec3 = rd(config, C_ENC_KEY);
-        let key_len = key[1] as usize - key[0] as usize;
-        let mode = rd::<u8>(config, C_MODE);
-        let has_migration = !rd::<*mut u8>(config, C_MIGRATION + F_MANAGER).is_null();
-        let has_init = !rd::<*mut u8>(config, C_INIT + F_MANAGER).is_null();
-        let has_sync = !rd::<*mut u8>(config, C_SYNC).is_null();
-        let has_data = !rd::<*mut u8>(config, C_REALM_DATA).is_null();
-        let path_len: usize = rd(config, C_PATH + 8);
-        let in_memory = rd::<u8>(config, C_IN_MEMORY) != 0;
-        if !key[0].is_null() && key_len != 64 {
+        let mode = config.schema_mode;
+        let has_migration = config.migration_function.is_some();
+        let has_init = config.initialization_function.is_some();
+        let encrypted = !config.encryption_key.is_empty();
+        if encrypted && config.encryption_key.len() != 64 {
             super::writes::throw_invalid_encryption_key();
-        }
-        if mode == MODE_IMMUTABLE && has_sync {
-            ia(b"Synchronized Realms cannot be opened in immutable mode");
         }
         if (mode == MODE_ADDITIVE_DISCOVERED || mode == MODE_ADDITIVE_EXPLICIT) && has_migration {
             ia(b"Realms opened in Additive-only schema mode do not use a migration function");
@@ -1000,20 +910,11 @@ pub unsafe extern "C-unwind" fn set_config(this: *mut u8, config: *const u8) {
         if mode == MODE_READ_ONLY && has_init {
             ia(b"Realms opened in read-only mode do not use an initialization function");
         }
-        let has_schema = (*config_schema(config)).is_some();
-        if has_schema && rd::<u64>(config, C_SCHEMA_VERSION) == NOT_VERSIONED {
+        let has_schema = config.schema.is_some();
+        if has_schema && config.schema_version == NOT_VERSIONED {
             ia(b"A schema version must be specified when the schema is specified");
         }
-        if has_data && (mode != MODE_IMMUTABLE || !in_memory) {
-            ia(b"In-memory realms initialized from memory buffers can only be opened in read-only mode");
-        }
-        if has_data && path_len != 0 {
-            ia(b"Specifying both memory buffer and path is invalid");
-        }
-        if has_data && key_len != 0 {
-            ia(b"Memory buffers do not support encryption");
-        }
-        if in_memory && key_len != 0 {
+        if config.in_memory && encrypted {
             ia(b"Encryption is not supported for in-memory realms");
         }
 
@@ -1027,38 +928,33 @@ pub unsafe extern "C-unwind" fn set_config(this: *mut u8, config: *const u8) {
             }
             p = p.add(WRN_SIZE);
         }
-        let m = this.add(CO_CONFIG);
+        let m = &mut *co_config(this);
         if no_existing_realm {
-            config_copy_assign(m, config);
-            sp_reset(m.add(C_SCHED));
+            *m = RealmConfig { scheduler: SharedPtr::null(), ..config.clone() };
             return;
         }
         let mismatch = |fmt: &core::ffi::CStr| -> ! {
-            throw_logic_error_fmt(MismatchedConfig, fmt, &[p_string(config.add(C_PATH))])
+            throw_logic_error_fmt(MismatchedConfig, fmt, &[p_bytes(&config.path)])
         };
-        if (rd::<u8>(m, C_MODE) == MODE_IMMUTABLE) != (mode == MODE_IMMUTABLE) {
+        if (m.schema_mode == MODE_IMMUTABLE) != (mode == MODE_IMMUTABLE) {
             mismatch(c"Realm at path '%1' already opened with different read permissions.");
         }
-        if (rd::<u8>(m, C_IN_MEMORY) != 0) != in_memory {
+        if m.in_memory != config.in_memory {
             mismatch(c"Realm at path '%1' already opened with different inMemory settings.");
         }
-        let mkey: Vec3 = rd(m, C_ENC_KEY);
-        let mkey_len = mkey[1] as usize - mkey[0] as usize;
-        if mkey_len != key_len
-            || (key_len != 0 && core::slice::from_raw_parts(mkey[0], key_len) != core::slice::from_raw_parts(key[0], key_len))
-        {
+        if m.encryption_key != config.encryption_key {
             mismatch(c"Realm at path '%1' already opened with a different encryption key.");
         }
-        if rd::<u8>(m, C_MODE) != mode {
+        if m.schema_mode != mode {
             mismatch(c"Realm at path '%1' already opened with a different schema mode.");
         }
         {
             let _lock = Guard::new(this.add(CO_SCHEMA_MUTEX));
             let sv: u64 = rd(this, CO_SCHEMA_VERSION);
-            if has_schema && sv != NOT_VERSIONED && sv != rd::<u64>(config, C_SCHEMA_VERSION) {
+            if has_schema && sv != NOT_VERSIONED && sv != config.schema_version {
                 mismatch(c"Realm at path '%1' already opened with different schema version.");
             }
-            wr(m, C_CACHE, rd::<u8>(config, C_CACHE));
+            m.cache = config.cache;
         }
     }
 }
@@ -1067,11 +963,11 @@ pub unsafe extern "C-unwind" fn set_config(this: *mut u8, config: *const u8) {
 ///
 /// # Safety
 ///
-/// `ret` is storage for a `shared_ptr<Realm>`. `this` points to a live `RealmCoordinator`. `config` points to a live `RealmConfig`; `scheduler` to a live `shared_ptr<util::Scheduler>`.
-pub unsafe extern "C-unwind" fn get_cached_realm(ret: *mut Sp, this: *mut u8, config: *const u8, scheduler: *mut Sp) -> *mut Sp {
+/// `ret` is storage for a `shared_ptr<Realm>`. `this` points to a live `RealmCoordinator`. `scheduler` points to a live `shared_ptr<util::Scheduler>`.
+pub(crate) unsafe fn get_cached_realm(ret: *mut Sp, this: *mut u8, config: &RealmConfig, scheduler: *mut Sp) -> *mut Sp {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        if rd::<u8>(config, C_CACHE) == 0 {
+        if !config.cache {
             *ret = [null_mut(); 2];
             return ret;
         }
@@ -1087,16 +983,16 @@ pub unsafe extern "C-unwind" fn get_cached_realm(ret: *mut Sp, this: *mut u8, co
 ///
 /// # Safety
 ///
-/// `ret` is storage for a `shared_ptr<Realm>`. `this` points to a live `RealmCoordinator`. `config` points to a live `RealmConfig`; `scheduler` to a live `shared_ptr<util::Scheduler>`.
-pub unsafe extern "C-unwind" fn do_get_cached_realm(ret: *mut Sp, this: *mut u8, config: *const u8, scheduler: *mut Sp) -> *mut Sp {
+/// `ret` is storage for a `shared_ptr<Realm>`. `this` points to a live `RealmCoordinator`. `scheduler` points to a live `shared_ptr<util::Scheduler>`.
+pub(crate) unsafe fn do_get_cached_realm(ret: *mut Sp, this: *mut u8, config: &RealmConfig, scheduler: *mut Sp) -> *mut Sp {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         *ret = [null_mut(); 2];
-        if rd::<u8>(config, C_CACHE) == 0 {
+        if !config.cache {
             return ret;
         }
         if (*scheduler)[0].is_null() {
-            sp_copy_assign(scheduler.cast(), rd(config, C_SCHED));
+            sp_copy_assign(scheduler.cast(), config.scheduler.0);
         }
         if (*scheduler)[0].is_null() {
             return ret;
@@ -1120,11 +1016,11 @@ pub unsafe extern "C-unwind" fn do_get_cached_realm(ret: *mut Sp, this: *mut u8,
             if rd::<u64>(realm.get(), R_SCHEMA_VERSION) == NOT_VERSIONED {
                 break;
             }
-            if (*config_schema(config)).as_ref().is_some_and(|schema| schema != schema_of(realm.get())) {
+            if config.schema.as_ref().is_some_and(|schema| schema != schema_of(realm.get())) {
                 throw_logic_error_fmt(
                     crate::error_codes::code::MismatchedConfig,
                     c"Realm at path '%1' already opened on current thread with different schema.",
-                    &[p_string(config.add(C_PATH))],
+                    &[p_bytes(&config.path)],
                 );
             }
             *ret = realm.0;
@@ -1140,17 +1036,14 @@ pub unsafe extern "C-unwind" fn do_get_cached_realm(ret: *mut Sp, this: *mut u8,
 // ---------------------------------------------------------------------------
 
 /// `Realm::make_shared_realm(std::move(config), version, coordinator)`:
-/// `make_shared<Realm>`, then `realm = ` the result. `config` is moved
-/// from; `coordinator` is consumed.
+/// `make_shared<Realm>`, then `realm = ` the result.
 ///
 /// # Safety
 ///
-/// `realm` points to a live `shared_ptr<Realm>`; `config` to a live `RealmConfig` it moves from.
-unsafe fn make_shared_realm(realm: *mut Sp, config: *mut u8, version: OptVersionId, coordinator: SharedPtr) {
+/// `realm` points to a live `shared_ptr<Realm>`.
+unsafe fn make_shared_realm(realm: *mut Sp, config: RealmConfig, version: OptVersionId, coordinator: SharedPtr) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let mut p = LocalConfig::new();
-        p.move_from(config);
         let block = operator_new(REALM_BLOCK);
         struct Block(*mut u8);
         impl Drop for Block {
@@ -1163,11 +1056,7 @@ unsafe fn make_shared_realm(realm: *mut Sp, config: *mut u8, version: OptVersion
         wr(block, 0, (&raw const SP_REALM_VTABLE).cast::<*const u8>().add(2));
         wr(block, 8, 0x0000_0001_0000_0001u64);
         let mut coordinator = coordinator;
-        {
-            let mut q = LocalConfig::new();
-            let qp = q.move_from(p.ptr());
-            realm_c1(block.add(16), qp, version, &mut coordinator.0);
-        }
+        realm_c1(block.add(16), config, version, &mut coordinator.0);
         drop(coordinator);
         core::mem::forget(guard);
         let r = block.add(16);
@@ -1180,27 +1069,27 @@ unsafe fn make_shared_realm(realm: *mut Sp, config: *mut u8, version: OptVersion
 ///
 /// # Safety
 ///
-/// `ret` is storage for a `shared_ptr<Realm>`. `this` points to a live `RealmCoordinator`. `config` points to a live `RealmConfig` it moves from.
-pub unsafe extern "C-unwind" fn get_realm(ret: *mut Sp, this: *mut u8, config: *mut u8, version: OptVersionId) -> *mut Sp {
+/// `ret` is storage for a `shared_ptr<Realm>`. `this` points to a live `RealmCoordinator`.
+pub(crate) unsafe fn get_realm(ret: *mut Sp, this: *mut u8, mut config: RealmConfig, version: OptVersionId) -> *mut Sp {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        if rd::<*mut u8>(config, C_SCHED).is_null() {
+        if config.scheduler.get().is_null() {
             let mut s: Sp = [null_mut(); 2];
             if version.engaged as u8 != 0 {
                 scheduler_make_frozen(&mut s, version.version, version.index);
             } else {
                 scheduler_make_default(&mut s);
             }
-            sp_assign(config.add(C_SCHED), s);
+            config.scheduler = SharedPtr(s);
         }
         *ret = [null_mut(); 2];
         let mut guard = RetGuard(ret);
         let mut lock = UniqueLock::new(this.add(CO_REALM_MUTEX));
-        set_config(this, config);
+        set_config(this, &config);
         let mut cached: Sp = [null_mut(); 2];
         {
             let mut none = SharedPtr::null();
-            do_get_cached_realm(&mut cached, this, config, &mut none.0);
+            do_get_cached_realm(&mut cached, this, &config, &mut none.0);
         }
         sp_assign(ret.cast(), cached);
         if !(*ret)[0].is_null() {
@@ -1256,7 +1145,7 @@ pub unsafe extern "C-unwind" fn freeze_realm(ret: *mut Sp, this: *mut u8, source
         let mut cached: Sp = [null_mut(); 2];
         {
             let mut s = owned(sp_copy((&raw const sched.0).cast()));
-            do_get_cached_realm(&mut cached, this, source.add(R_CONFIG), &mut s.0);
+            do_get_cached_realm(&mut cached, this, config_of(source), &mut s.0);
         }
         sp_assign(ret.cast(), cached);
         if !(*ret)[0].is_null() {
@@ -1265,14 +1154,12 @@ pub unsafe extern "C-unwind" fn freeze_realm(ret: *mut Sp, this: *mut u8, source
             guard.release();
             return ret;
         }
-        let mut config = LocalConfig::new();
-        let cp = config.copy_from(source.add(R_CONFIG));
-        sp_copy_assign(cp.add(C_SCHED), sched.0);
+        let config = RealmConfig { scheduler: sched.clone(), ..config_of(source).clone() };
+        let cache = config.cache;
         let coordinator = shared_from_this(this);
-        make_shared_realm(ret, cp, OptVersionId { version: version.version, index: version.index, engaged: 1 }, coordinator);
+        make_shared_realm(ret, config, OptVersionId { version: version.version, index: version.index, engaged: 1 }, coordinator);
         realm_copy_schema_from((*ret)[0], source);
-        wrn_emplace_back(this, ret, rd::<u8>(cp, C_CACHE) != 0);
-        config.destroy();
+        wrn_emplace_back(this, ret, cache);
         drop(sched);
         drop(lock);
         guard.release();
@@ -1286,10 +1173,10 @@ pub unsafe extern "C-unwind" fn freeze_realm(ret: *mut Sp, this: *mut u8, source
 ///
 /// # Safety
 ///
-/// `this` points to a live `RealmCoordinator`. `config` points to a live `RealmConfig` it moves from; `realm` to a live `shared_ptr<Realm>`; `realm_lock` to a lock that owns this coordinator's realm mutex.
-pub unsafe extern "C-unwind" fn do_get_realm(
+/// `this` points to a live `RealmCoordinator`. `realm` points to a live `shared_ptr<Realm>`; `realm_lock` to a lock that owns this coordinator's realm mutex.
+pub(crate) unsafe fn do_get_realm(
     this: *mut u8,
-    config: *mut u8,
+    mut config: RealmConfig,
     realm: *mut Sp,
     version: OptVersionId,
     realm_lock: *mut UniqueLock,
@@ -1300,34 +1187,25 @@ pub unsafe extern "C-unwind" fn do_get_realm(
         open_db(this);
 
         // auto schema = std::move(config.schema);
-        let mut schema = (*config_schema(config)).take();
-        let mut migration = LocalFunction::empty();
-        function_move(migration.ptr(), config.add(C_MIGRATION));
-        let mut initialization = LocalFunction::empty();
-        function_move(initialization.ptr(), config.add(C_INIT));
+        let mut schema = config.schema.take();
+        let migration = config.migration_function.take();
+        let initialization = config.initialization_function.take();
+        let (cache, schema_version) = (config.cache, config.schema_version);
 
         let coordinator = shared_from_this(this);
         make_shared_realm(realm, config, version, coordinator);
-        let cache = rd::<u8>(config, C_CACHE) != 0;
         wrn_emplace_back(this, realm, cache);
-
-        if !rd::<*mut u8>((*realm)[0], R_CONFIG + C_AUDIT).is_null() {
-            rc_terminate(c"Cannot use Audit interface if Realm Core is built without Sync", 361);
-        }
 
         if cache && version.engaged as u8 != 0 {
             if let Some(schema) = schema.take() {
-                update_schema((*realm)[0], schema, 0, &StdFunction::empty(), &StdFunction::empty(), false);
+                update_schema((*realm)[0], schema, 0, None, None, false);
             }
         }
 
         (*realm_lock).unlock();
         if let Some(schema) = schema {
-            let version = rd(config, C_SCHEMA_VERSION);
-            update_schema((*realm)[0], schema, version, &*migration.ptr().cast(), &*initialization.ptr().cast(), false);
+            update_schema((*realm)[0], schema, schema_version, migration.as_ref(), initialization.as_ref(), false);
         }
-        drop(initialization);
-        drop(migration);
     }
 }
 
@@ -1438,28 +1316,18 @@ pub unsafe extern "C-unwind" fn open_db(this: *mut u8) -> bool {
         if !db(this).is_null() {
             return false;
         }
-        let m = this.add(CO_CONFIG);
-        let mode = rd::<u8>(m, C_MODE);
+        let config = &*co_config(this);
+        let mode = config.schema_mode;
         let immutable = mode == MODE_IMMUTABLE;
-        let server_synchronization_mode = !rd::<*mut u8>(m, C_SYNC).is_null() || rd::<u8>(m, C_FORCE_SYNC) != 0;
         let schema_mode_reset_file = mode == MODE_SOFT_RESET || mode == MODE_HARD_RESET;
 
-        // 0: opened (go on), 1: opened from a buffer (return true),
-        // 2: caught (reopened; return its result)
-        let outcome = core::cell::Cell::new(0u8);
-        let reopened = core::cell::Cell::new(false);
+        // The result of the second try, if there was one.
+        let reopened = core::cell::Cell::new(None);
         try_catch_with(
             realm_rs_rc_catch_open_db,
             || {
-                if immutable && !rd::<*mut u8>(m, C_REALM_DATA).is_null() {
-                    let mut r: Sp = [null_mut(); 2];
-                    db_create_buffer((&raw mut r).cast(), rd(m, C_REALM_DATA), rd(m, C_REALM_DATA + 8), 0);
-                    sp_assign(this.add(CO_DB), r);
-                    outcome.set(1);
-                    return;
-                }
                 let mut history = History(null_mut());
-                if server_synchronization_mode {
+                if config.force_sync_history {
                     rc_terminate(c"Realm was not built with sync enabled", 467);
                 } else if !immutable {
                     make_in_realm_history(&mut history.0);
@@ -1468,36 +1336,37 @@ pub unsafe extern "C-unwind" fn open_db(this: *mut u8) -> bool {
                 crate::db::DbOptions::with_new(|options| {
                     let o: *mut u8 = (&raw mut *options).cast();
                     wr(o, crate::abi::layout::DBOptions_enable_async_writes, 1u8);
-                    wr(o, crate::abi::layout::DBOptions_durability, rd::<u8>(m, C_IN_MEMORY) as u16);
+                    wr(o, crate::abi::layout::DBOptions_durability, config.in_memory as u16);
                     wr(o, crate::abi::layout::DBOptions_is_immutable, immutable as u8);
                     sp_copy_assign(o.add(crate::abi::layout::DBOptions_logger), (*get_default_logger()).0);
-                    if rd::<usize>(m, C_FIFO + 8) != 0 {
+                    if !config.fifo_files_fallback_path.is_empty() {
                         let mut dir = LocalString::with(|p| {
-                            normalize_dir(p, m.add(C_FIFO));
+                            with_string(&config.fifo_files_fallback_path, |dir| normalize_dir(p, (&raw const *dir).cast()));
                         });
                         string_move_assign(o.add(crate::abi::layout::DBOptions_temp_dir), dir.ptr());
                         dir.destroy();
                     }
-                    wr(o, crate::abi::layout::DBOptions_encryption_key, rd::<*const u8>(m, C_ENC_KEY));
+                    wr(o, crate::abi::layout::DBOptions_encryption_key, config.encryption_key_ptr());
                     wr(
                         o,
                         crate::abi::layout::DBOptions_allow_file_format_upgrade,
-                        (rd::<u8>(m, C_DISABLE_FORMAT_UPGRADE) == 0 && !schema_mode_reset_file) as u8,
+                        (!config.disable_format_upgrade && !schema_mode_reset_file) as u8,
                     );
-                    wr(o, crate::abi::layout::DBOptions_clear_on_invalid_file, rd::<u8>(m, C_CLEAR_ON_INVALID));
                     let mut r: Sp = [null_mut(); 2];
                     if !history.0.is_null() {
-                        wr(o, crate::abi::layout::DBOptions_backup_at_file_format_change, rd::<u8>(m, C_BACKUP));
+                        wr(o, crate::abi::layout::DBOptions_backup_at_file_format_change, 1u8);
                         let mut h = History(core::mem::replace(&mut history.0, null_mut()));
-                        if rd::<usize>(m, C_PATH + 8) != 0 {
-                            db_create_history_path((&raw mut r).cast(), &mut h.0, &*m.add(C_PATH).cast(), options);
+                        if !config.path.is_empty() {
+                            with_string(&config.path, |path| {
+                                db_create_history_path((&raw mut r).cast(), &mut h.0, path, options)
+                            });
                         } else {
                             db_create_history((&raw mut r).cast(), &mut h.0, options);
                         }
                         drop(h);
                     } else {
                         wr(o, crate::abi::layout::DBOptions_no_create, 1u8);
-                        db_create((&raw mut r).cast(), &*m.add(C_PATH).cast(), options);
+                        with_string(&config.path, |path| db_create((&raw mut r).cast(), path, options));
                     }
                     sp_assign(this.add(CO_DB), r);
                     drop(history);
@@ -1507,18 +1376,15 @@ pub unsafe extern "C-unwind" fn open_db(this: *mut u8) -> bool {
                 if !schema_mode_reset_file {
                     cxa_rethrow();
                 }
-                file_remove(&*m.add(C_PATH).cast::<StdString>());
-                reopened.set(open_db(this));
-                outcome.set(2);
+                with_string(&config.path, |path| file_remove(path));
+                reopened.set(Some(open_db(this)));
             },
         );
-        match outcome.get() {
-            1 => return true,
-            2 => return reopened.get(),
-            _ => {}
+        if let Some(opened) = reopened.get() {
+            return opened;
         }
 
-        if !rd::<*mut u8>(m, C_COMPACT + F_MANAGER).is_null() {
+        if let Some(should_compact) = &config.should_compact_on_launch_function {
             let mut free_space: usize = 0;
             let mut used_space: usize = 0;
             {
@@ -1528,17 +1394,8 @@ pub unsafe extern "C-unwind" fn open_db(this: *mut u8) -> bool {
                     (free_space, used_space) = db.space();
                 }
             }
-            if free_space > 0 {
-                let mut total = free_space + used_space;
-                let mut used = used_space;
-                if rd::<*mut u8>(m, C_COMPACT + F_MANAGER).is_null() {
-                    throw_bad_function_call();
-                }
-                let invoke: unsafe extern "C-unwind" fn(*const u8, *mut usize, *mut usize) -> bool =
-                    core::mem::transmute(rd::<*const u8>(m, C_COMPACT + F_INVOKER));
-                if invoke(m.add(C_COMPACT), &mut total, &mut used) {
-                    db_compact(database(this), 0, null_mut(), 0);
-                }
+            if free_space > 0 && should_compact(free_space + used_space, used_space) {
+                db_compact(database(this), 0, null_mut(), 0);
             }
         }
 
@@ -1555,7 +1412,9 @@ pub unsafe extern "C-unwind" fn open_db(this: *mut u8) -> bool {
 pub unsafe extern "C-unwind" fn init_external_helpers(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        if rd::<*mut u8>(this, CO_NOTIFIER).is_null() && rd::<u8>(this, M_MODE) != MODE_IMMUTABLE && rd::<u8>(this, M_AUTO_NOTIFY) != 0 {
+        let config = &*co_config(this);
+        let wants_notifier = config.schema_mode != MODE_IMMUTABLE && config.automatic_change_notifications;
+        if rd::<*mut u8>(this, CO_NOTIFIER).is_null() && wants_notifier {
             try_catch_with(
                 realm_rs_rc_catch_system_error,
                 || {
@@ -1568,7 +1427,7 @@ pub unsafe extern "C-unwind" fn init_external_helpers(this: *mut u8) {
                         }
                     }
                     let free = Free(p);
-                    ech_c1(p, this, this.add(CO_CONFIG));
+                    ech_c1(p, this, &config.path, &config.fifo_files_fallback_path);
                     core::mem::forget(free);
                     let old: *mut u8 = rd(this, CO_NOTIFIER);
                     wr(this, CO_NOTIFIER, p);
@@ -1583,7 +1442,7 @@ pub unsafe extern "C-unwind" fn init_external_helpers(this: *mut u8) {
                     let what: unsafe extern "C" fn(*const u8) -> *const core::ffi::c_char = core::mem::transmute(vslot(e, 0x10));
                     let w = core::ffi::CStr::from_ptr(what(e));
                     let mut msg = LocalString::format(c"Failed to create ExternalCommitHelper: %1", &[crate::db::p_bytes(w.to_bytes())]);
-                    let path = string_bytes(this.add(M_PATH));
+                    let path: &[u8] = &config.path;
                     let code: i32 = rd(e, 0x10);
                     {
                         let m = msg.bytes();
@@ -1637,7 +1496,7 @@ pub unsafe extern "C-unwind" fn delete_and_reopen(this: *mut u8) {
     unsafe {
         let _lock = Guard::new(this.add(CO_REALM_MUTEX));
         rc_close(this);
-        file_remove(&*this.add(M_PATH).cast::<StdString>());
+        with_string(&(*co_config(this)).path, |path| file_remove(path));
         open_db(this);
     }
 }
@@ -1828,7 +1687,7 @@ pub unsafe extern "C-unwind" fn unregister_realm(this: *mut u8, realm: *mut u8) 
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let _lock = Guard::new(this.add(CO_REALM_MUTEX));
-        if rd::<u8>(this, M_AUTO_NOTIFY) == 0 {
+        if !(*co_config(this)).automatic_change_notifications {
             notifiers_of(this).clean_up_dead_notifiers();
         }
         // remove_if(expired || is_for_realm), then erase

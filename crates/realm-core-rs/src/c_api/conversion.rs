@@ -107,17 +107,11 @@ const CONVERSION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/
 
 
 /// `REALM_TERMINATE(msg)` at `conversion.hpp:line`.
-///
-/// # Safety
-///
-/// `msg` is NUL-terminated.
 #[cold]
-pub(crate) unsafe fn conversion_terminate(msg: &'static [u8], line: i64) -> ! {
-    // SAFETY: the caller guarantees the terminator; the file name is a NUL-terminated literal.
-    unsafe {
-        let mut none = [0usize; 2];
-        terminate(msg.as_ptr(), CONVERSION_HPP.as_ptr(), line, &mut none)
-    }
+pub(crate) fn conversion_terminate(msg: &core::ffi::CStr, line: i64) -> ! {
+    let mut none = [0usize; 2];
+    // SAFETY: both strings have a NUL at the end, and the list is empty.
+    unsafe { terminate(msg.as_ptr().cast(), CONVERSION_HPP.as_ptr(), line, &mut none) }
 }
 
 #[inline]
@@ -186,7 +180,7 @@ pub(crate) unsafe fn from_capi(v: RealmValue) -> M {
         RLM_TYPE_LIST => mixed(M_LIST, 0, 0),
         RLM_TYPE_DICTIONARY => mixed(M_DICTIONARY, 0, 0),
         // SAFETY: the message is NUL-terminated.
-        _ => unsafe { conversion_terminate(b"Invalid realm_value_t\0", 152) },
+        _ => conversion_terminate(c"Invalid realm_value_t", 152),
     }
 }
 
@@ -243,7 +237,7 @@ fn to_capi_fill(m: &M, v: &mut CapiOut) {
             v.u = [a, b];
         }
         // SAFETY: the message is NUL-terminated.
-        T_LINK => unsafe { conversion_terminate(b"Not implemented yet\0", 205) },
+        T_LINK => conversion_terminate(c"Not implemented yet", 205),
         T_OBJECT_ID => {
             v.ty = RLM_TYPE_OBJECT_ID;
             let mut id = [0u8; 12];
@@ -264,7 +258,7 @@ fn to_capi_fill(m: &M, v: &mut CapiOut) {
             v.u = [a, b];
         }
         // SAFETY: the message is NUL-terminated.
-        T_MIXED => unsafe { conversion_terminate(b"Invalid Mixed value type\0", 227) },
+        T_MIXED => conversion_terminate(c"Invalid Mixed value type", 227),
         T_LIST => v.ty = RLM_TYPE_LIST,
         T_DICTIONARY => v.ty = RLM_TYPE_DICTIONARY,
         _ => {}

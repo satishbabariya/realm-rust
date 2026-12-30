@@ -22,9 +22,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use super::handles::{realm_handle_init, RealmHandle};
+use super::config::ConfigHandle;
+use super::handles::{RealmHandle, WrapC};
 use super::collection::throw_tsr_mismatch;
 use super::wrap_err;
+use crate::object_store::shared_realm::RealmConfig;
+use crate::shared_ptr::SharedPtr;
 use crate::cxx::{operator_delete, operator_new};
 use crate::db::{sp_add_ref, sp_add_ref_lock, sp_release, sp_weak_add_ref, sp_weak_release};
 use crate::object_store::object_store::find_table;
@@ -35,6 +38,7 @@ use crate::throw::{throw, Class};
 use crate::object_store::shared_realm::{
     self as R, writes as W, OptVersionId, R_BINDING,
 };
+use core::ffi::{c_char, CStr};
 use core::ffi::c_void;
 use core::mem::{offset_of, size_of};
 use core::ptr::null_mut;
@@ -304,10 +308,6 @@ impl OwnedSp {
     fn null() -> Self {
         OwnedSp([null_mut(); 2])
     }
-    /// Hands the reference over to the caller.
-    fn take(mut self) -> Sp {
-        core::mem::replace(&mut self.0, [null_mut(); 2])
-    }
 }
 impl Drop for OwnedSp {
     fn drop(&mut self) {
@@ -320,7 +320,7 @@ impl Drop for OwnedSp {
 
 /// The `shared_ptr<Realm>` inside a `realm_t`.
 fn realm_sp(realm: *const u8) -> *const Sp {
-    realm.wrapping_add(offset_of!(RealmHandle, realm)).cast()
+    realm.wrapping_add(size_of::<WrapC>()).cast()
 }
 
 /// `realm_t::get()`.
@@ -329,7 +329,7 @@ fn realm_sp(realm: *const u8) -> *const Sp {
 /// `realm` is a live `realm_t`.
 unsafe fn realm_ptr(realm: *const u8) -> *mut u8 {
     // SAFETY: caller contract.
-    unsafe { (*realm.cast::<RealmHandle>()).realm }
+    unsafe { (*realm.cast::<RealmHandle>()).get() }
 }
 
 /// A fresh handle block freed again (sized delete) if dropped before release.
@@ -1284,74 +1284,28 @@ pub unsafe extern "C" fn realm_get_library_version_numbers(out_major: *mut i32, 
     }
 }
 
-/// A `RealmConfig` temporary on the stack, destroyed on scope exit once built.
-#[repr(C, align(16))]
-pub(super) struct StackConfig {
-    buf: [u64; CONFIG_SIZE / 8],
-    pub(super) live: bool,
-}
-const CONFIG_SIZE: usize = 0x148;
-impl StackConfig {
-    pub(super) fn new() -> Self {
-        StackConfig { buf: [0; CONFIG_SIZE / 8], live: false }
-    }
-    pub(super) fn ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr().cast()
-    }
-}
-impl Drop for StackConfig {
-    fn drop(&mut self) {
-        if self.live {
-            // SAFETY: the config was constructed in place and not moved.
-            unsafe { R::realm_config_d1(self.buf.as_mut_ptr().cast()) }
-        }
-    }
-}
-
-/// A raw pointer with `{}` = null, for `wrap_err`.
-struct Ptr(*mut u8);
-impl Default for Ptr {
-    fn default() -> Self {
-        Ptr(null_mut())
-    }
-}
-
-/// `realm_t* realm_open(const realm_config_t*)`:
-/// `new shared_realm{Realm::get_shared_realm(*config)}`: the handle is
-/// allocated first, then the by-value config copy is made.
-///
-/// # Safety
-/// `config` is a live `realm_config_t`.
+/// `realm_t* realm_open(const realm_config_t*)`
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_open(config: *const u8) -> *mut u8 {
+pub(crate) extern "C-unwind" fn realm_open(config: &ConfigHandle) -> Option<Box<RealmHandle>> {
     wrap_err(|| {
-        // SAFETY: plain allocation.
-        let h = unsafe { NewBlock::alloc(size_of::<RealmHandle>()) };
-        let mut cfg = StackConfig::new();
-        // SAFETY: the RealmConfig base sits after the WrapC of the handle.
-        unsafe { R::realm_config_copy_c1(cfg.ptr(), config.add(0x10)) };
-        cfg.live = true;
-        let mut ret: Sp = [null_mut(); 2];
-        // SAFETY: `cfg` is a live config, moved from by the callee.
-        unsafe { R::get_shared_realm(&mut ret, cfg.ptr()) };
-        let p = h.release();
-        // SAFETY: `p` is a fresh handle block; `ret` is owned.
-        unsafe { realm_handle_init(p, ret) };
-        // `cfg` (self-referential strings) is destroyed in place at scope end.
-        Ptr(p)
+        let mut realm = [null_mut(); 2];
+        // SAFETY: the function makes a `shared_ptr` there.
+        unsafe { R::get_shared_realm(&mut realm, config.config.clone()) }; // Throws
+        // SAFETY: the reference is that of `realm`.
+        Some(Box::new(RealmHandle::new(unsafe { SharedPtr::from_raw(realm) })))
     })
-    .0
 }
 
 /// `bool realm_convert_with_config(const realm_t*, const realm_config_t*, bool merge_with_existing)`
-///
-/// # Safety
-/// `realm` is a live `realm_t`, `config` a live `realm_config_t`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_convert_with_config(realm: *const u8, config: *const u8, merge_with_existing: u32) -> bool {
+pub(crate) extern "C-unwind" fn realm_convert_with_config(
+    realm: &RealmHandle,
+    config: &ConfigHandle,
+    merge_with_existing: bool,
+) -> bool {
     wrap_err(|| {
-        // SAFETY: both handles are live; the RealmConfig base is at +0x10.
-        unsafe { R::convert(realm_ptr(realm), config.add(0x10), merge_with_existing as u8 as u32) };
+        // SAFETY: the handle keeps the realm alive.
+        unsafe { R::convert(realm.get(), &config.config, merge_with_existing) }; // Throws
         true
     })
 }
@@ -1364,77 +1318,29 @@ pub struct BinaryC {
     size: usize,
 }
 
-/// `bool realm_convert_with_path(const realm_t*, const char* path, realm_binary_t encryption_key, bool merge_with_existing)`:
-/// a default `Realm::Config` with the path (`operator=(const char*)`) and,
-/// for a non-null key, `encryption_key.assign(data, data + size)`.
+/// `bool realm_convert_with_path(const realm_t*, const char* path, realm_binary_t encryption_key, bool merge_with_existing)`
 ///
 /// # Safety
-/// `realm` is a live `realm_t`; `path` NUL-terminated; a non-null key covers `size` bytes.
+/// `path` must be a C string, and `encryption_key` must have its size, or be null.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_convert_with_path(realm: *const u8, path: *const u8, encryption_key: BinaryC, merge_with_existing: u32) -> bool {
+pub(crate) unsafe extern "C-unwind" fn realm_convert_with_path(
+    realm: &RealmHandle,
+    path: *const c_char,
+    encryption_key: BinaryC,
+    merge_with_existing: bool,
+) -> bool {
     wrap_err(|| {
-        let mut cfg = StackConfig::new();
-        let c = cfg.ptr();
-        // SAFETY: `c` is a zeroed 0x148-byte buffer, built as `RealmConfig()`.
-        unsafe { default_config(c) };
-        cfg.live = true;
-        // SAFETY: `path` is NUL-terminated.
-        let p = unsafe { core::slice::from_raw_parts(path, strlen(path)) };
-        // SAFETY: `c + C_PATH` is the config's live, empty path string.
-        unsafe { crate::serializer::s_assign(c.add(R::C_PATH), p) };
+        // SAFETY: same contract.
+        let path = unsafe { CStr::from_ptr(path) }.to_bytes().into();
+        let mut config = RealmConfig { path, ..RealmConfig::default() };
         if !encryption_key.data.is_null() {
-            // SAFETY: the key covers `size` bytes; the vector is empty.
-            unsafe { char_vector_assign_fresh(c.add(R::C_ENC_KEY), encryption_key.data, encryption_key.size) };
+            // SAFETY: same contract.
+            config.encryption_key = unsafe { core::slice::from_raw_parts(encryption_key.data, encryption_key.size) }.to_vec();
         }
-        // SAFETY: the handle's Realm is live.
-        unsafe { R::convert(realm_ptr(realm), c, merge_with_existing as u8 as u32) };
+        // SAFETY: the handle keeps the realm alive.
+        unsafe { R::convert(realm.get(), &config, merge_with_existing) }; // Throws
         true
     })
-}
-
-/// `RealmConfig()` in a zeroed buffer: empty strings in their local buffers,
-/// `schema_version = -1`, `max_number_of_active_versions = -1`,
-/// `backup_at_file_format_change` and `automatic_change_notifications` set
-/// (`automatically_handle_backlinks_in_migrations` stays false).
-///
-/// # Safety
-/// `c` is a zeroed, writable 0x148-byte buffer.
-pub(super) unsafe fn default_config(c: *mut u8) {
-    // SAFETY: caller contract.
-    unsafe {
-        R::config_schema(c).write(None);
-        for s in [R::C_PATH, R::C_FIFO] {
-            c.add(s).cast::<*mut u8>().write(c.add(s + 16));
-        }
-        c.add(R::C_SCHEMA_VERSION).cast::<u64>().write(u64::MAX);
-        c.add(R::C_MAX_VERSIONS).cast::<u64>().write(u64::MAX);
-        c.add(R::C_BACKUP).write(1);
-        c.add(R::C_AUTO_NOTIFY).write(1);
-    }
-}
-
-/// `std::vector<char>::assign(first, first + n)` on an empty vector: storage
-/// of exactly `n` bytes when `n` exceeds the (zero) capacity.
-///
-/// # Safety
-/// `v` is an empty `std::vector<char>` with no storage; `src` covers `n` bytes.
-pub(super) unsafe fn char_vector_assign_fresh(v: *mut u8, src: *const u8, n: usize) {
-    if n == 0 {
-        return;
-    }
-    if n > isize::MAX as usize {
-        // SAFETY: throws std::length_error.
-        unsafe { throw_length_error(c"cannot create std::vector larger than max_size()".as_ptr().cast()) }
-    }
-    // SAFETY: `operator new` may throw; the vector is untouched then.
-    unsafe {
-        let p = operator_new(n);
-        core::ptr::copy_nonoverlapping(src, p, n);
-        let w = v.cast::<*mut u8>();
-        w.write(p);
-        w.add(1).write(p.add(n));
-        w.add(2).write(p.add(n));
-    }
 }
 
 /// `bool realm_delete_files(const char* realm_file_path, bool* did_delete_realm)`
@@ -1475,20 +1381,10 @@ pub unsafe extern "C-unwind" fn realm_delete_files(realm_file_path: *const u8, d
 }
 
 /// `realm_t* _realm_from_native_ptr(const void* pshared_ptr, size_t n)`
-///
-/// # Safety
-/// `pshared_ptr` points at a live `shared_ptr<Realm>`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn _realm_from_native_ptr(pshared_ptr: *const u8, n: usize) -> *mut u8 {
+pub(crate) extern "C-unwind" fn _realm_from_native_ptr(pshared_ptr: &SharedPtr, n: usize) -> Box<RealmHandle> {
     check_native_size(n, LINE_FROM_NATIVE);
-    // SAFETY: plain allocation.
-    let h = unsafe { NewBlock::alloc(size_of::<RealmHandle>()) };
-    // SAFETY: caller contract.
-    let sp = unsafe { OwnedSp::copy(pshared_ptr.cast()) };
-    let p = h.release();
-    // SAFETY: `p` is a fresh handle block; the copy's reference moves in.
-    unsafe { realm_handle_init(p, sp.take()) };
-    p
+    Box::new(RealmHandle::new(pshared_ptr.clone()))
 }
 
 /// `void _realm_get_native_ptr(const realm_t*, void* pshared_ptr, size_t n)`:
@@ -1772,26 +1668,16 @@ pub unsafe extern "C-unwind" fn realm_refresh(realm: *mut u8, did_refresh: *mut 
     })
 }
 
-/// `realm_t* realm_freeze(const realm_t*)`: `new realm_t{p.freeze()}`.
-///
-/// # Safety
-/// `live_realm` is a live `realm_t`.
+/// `realm_t* realm_freeze(const realm_t*)`
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_freeze(live_realm: *const u8) -> *mut u8 {
+pub(crate) extern "C-unwind" fn realm_freeze(live_realm: &RealmHandle) -> Option<Box<RealmHandle>> {
     wrap_err(|| {
-        // SAFETY: the handle's Realm is live.
-        let r = unsafe { realm_ptr(live_realm) };
-        // SAFETY: plain allocation.
-        let h = unsafe { NewBlock::alloc(size_of::<RealmHandle>()) };
-        let mut ret: Sp = [null_mut(); 2];
-        // SAFETY: `r` is live.
-        unsafe { R::freeze(&mut ret, r) };
-        let p = h.release();
-        // SAFETY: `p` is a fresh handle block; `ret` is owned.
-        unsafe { realm_handle_init(p, ret) };
-        Ptr(p)
+        let mut realm = [null_mut(); 2];
+        // SAFETY: the handle keeps the realm alive, and the function makes a `shared_ptr` there.
+        unsafe { R::freeze(&mut realm, live_realm.get()) }; // Throws
+        // SAFETY: the reference is that of `realm`.
+        Some(Box::new(RealmHandle::new(unsafe { SharedPtr::from_raw(realm) })))
     })
-    .0
 }
 
 /// `bool realm_compact(realm_t*, bool* did_compact)`
@@ -1854,7 +1740,7 @@ pub unsafe extern "C-unwind" fn realm_remove_table(realm: *mut u8, table_name: *
 /// `tsr` is null or a live `realm_thread_safe_reference`; `scheduler` null
 /// or a live `realm_scheduler_t`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_from_thread_safe_reference(tsr: *mut u8, scheduler: *mut u8) -> *mut u8 {
+pub(crate) unsafe extern "C-unwind" fn realm_from_thread_safe_reference(tsr: *mut u8, scheduler: *mut u8) -> Option<Box<RealmHandle>> {
     wrap_err(|| {
         let rtsr = if tsr.is_null() {
             null_mut()
@@ -1894,16 +1780,10 @@ pub unsafe extern "C-unwind" fn realm_from_thread_safe_reference(tsr: *mut u8, s
             drop(t);
             drop(arg);
         }
-        let realm = OwnedSp(ret);
-        // SAFETY: plain allocation.
-        let h = unsafe { NewBlock::alloc(size_of::<RealmHandle>()) };
-        let p = h.release();
-        // SAFETY: `p` is a fresh handle block; the Realm's reference moves in.
-        unsafe { realm_handle_init(p, realm.take()) };
-        drop(sch);
-        Ptr(p)
+        // SAFETY: the reference is that of `ret`.
+        let realm = unsafe { SharedPtr::from_raw(ret) };
+        Some(Box::new(RealmHandle::new(realm)))
     })
-    .0
 }
 
 /// `realm_callback_token_t* realm_add_schema_changed_callback(realm_t*, callback, userdata, free_userdata)`

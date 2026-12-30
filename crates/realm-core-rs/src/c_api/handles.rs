@@ -19,6 +19,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::abi::layout as L;
+use crate::abi::vtable::{address_point, si_class_type_info, Slot};
 use crate::cxx::{operator_delete, operator_new};
 use crate::shared_ptr::SharedPtr;
 use core::mem::{offset_of, size_of};
@@ -44,13 +45,6 @@ weak_aliases! {
     "_ZN27realm_thread_safe_referenceD1Ev" = realm_rs_h_tsr_d1;
     "_ZN27realm_thread_safe_referenceD2Ev" = realm_rs_h_tsr_d1;
     "_ZN27realm_thread_safe_referenceD0Ev" = realm_rs_h_tsr_d0;
-    "_ZN12shared_realmD1Ev" = realm_rs_h_realm_d1;
-    "_ZN12shared_realmD2Ev" = realm_rs_h_realm_d1;
-    "_ZN12shared_realmD0Ev" = realm_rs_h_realm_d0;
-    "_ZNK12shared_realm5cloneEv" = realm_rs_h_realm_clone;
-    "_ZNK12shared_realm9is_frozenEv" = realm_rs_h_realm_is_frozen;
-    "_ZNK12shared_realm6equalsERKN5realm5c_api5WrapCE" = realm_rs_h_realm_equals;
-    "_ZNK12shared_realm25get_thread_safe_referenceEv" = realm_rs_h_realm_get_tsr;
     "_ZN12shared_realm21thread_safe_referenceD1Ev" = realm_rs_h_realm_tsr_d1;
     "_ZN12shared_realm21thread_safe_referenceD2Ev" = realm_rs_h_realm_tsr_d1;
     "_ZN12shared_realm21thread_safe_referenceD0Ev" = realm_rs_h_realm_tsr_d0;
@@ -76,21 +70,73 @@ struct TsrHandle {
 }
 const _: () = assert!(size_of::<TsrHandle>() == 0x18 && offset_of!(TsrHandle, tsr) == 0x10);
 
-/// `shared_realm` (`realm_t`): `WrapC`, then the `shared_ptr<Realm>` base.
+/// `realm_t`
 #[repr(C)]
 pub(crate) struct RealmHandle {
     base: WrapC,
-    pub(crate) realm: *mut u8,
-    pub(crate) ctrl: *mut u8,
+    realm: SharedPtr,
 }
 const _: () = assert!(size_of::<RealmHandle>() == 0x20 && offset_of!(RealmHandle, realm) == 0x10);
 
+static REALM_TYPE_INFO: [Slot; 3] = si_class_type_info(b"12shared_realm\0", &raw const TI_WRAPC);
+static REALM_VTABLE: [Slot; 8] = [
+    Slot::new(core::ptr::null()),
+    Slot::new((&raw const REALM_TYPE_INFO).cast()),
+    Slot::new(realm_handle_drop as *const u8),
+    Slot::new(realm_handle_delete as *const u8),
+    Slot::new(realm_handle_clone as *const u8),
+    Slot::new(realm_handle_is_frozen as *const u8),
+    Slot::new(realm_handle_equals as *const u8),
+    Slot::new(realm_handle_get_tsr as *const u8),
+];
+
 impl RealmHandle {
+    pub(crate) fn new(realm: SharedPtr) -> Self {
+        RealmHandle { base: WrapC { vptr: address_point(&REALM_VTABLE), cookie: WRAPC_COOKIE }, realm }
+    }
+
+    /// The `Realm`.
+    pub(super) fn get(&self) -> *mut u8 {
+        self.realm.get()
+    }
+
     /// The `shared_ptr<Realm>`.
     pub(super) fn shared(&self) -> &SharedPtr {
-        // SAFETY: the last two fields are the two words of a `shared_ptr`.
-        unsafe { &*(&raw const *self).cast::<u8>().add(offset_of!(RealmHandle, realm)).cast() }
+        &self.realm
     }
+}
+
+/// The destructor that keeps the memory.
+///
+/// # Safety
+/// `this` must be a handle, which is not used again.
+unsafe extern "C-unwind" fn realm_handle_drop(this: *mut RealmHandle) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
+}
+
+extern "C-unwind" fn realm_handle_delete(this: Box<RealmHandle>) {
+    drop(this);
+}
+
+/// The same realm.
+extern "C-unwind" fn realm_handle_clone(this: &RealmHandle) -> Box<RealmHandle> {
+    Box::new(RealmHandle::new(this.realm.clone()))
+}
+
+extern "C-unwind" fn realm_handle_is_frozen(this: &RealmHandle) -> bool {
+    // SAFETY: the handle keeps the realm alive.
+    unsafe { crate::object_store::shared_realm::is_frozen(this.get()) }
+}
+
+extern "C-unwind" fn realm_handle_equals(this: &RealmHandle, other: &WrapC) -> bool {
+    // SAFETY: only these handles have this vptr.
+    other.vptr == this.base.vptr && unsafe { (*(&raw const *other).cast::<RealmHandle>()).get() } == this.get()
+}
+
+extern "C-unwind" fn realm_handle_get_tsr(this: &RealmHandle) -> *mut u8 {
+    // SAFETY: the constructor reads the `shared_ptr` of the realm.
+    unsafe { new_tsr((&raw const this.realm).cast(), tsr_c2_realm, &VT_REALM_TSR) }
 }
 
 /// A raw pointer that is null by default, for `wrap_err`.
@@ -108,12 +154,8 @@ extern "C" {
     pub(super) static TI_WRAPC: u8;
     #[link_name = "_ZTI27realm_thread_safe_reference"]
     pub(super) static TI_TSR: u8;
-    #[link_name = "_ZTV12shared_realm"]
-    static VT_SHARED_REALM: u8;
     #[link_name = "_ZTVN12shared_realm21thread_safe_referenceE"]
     static VT_REALM_TSR: u8;
-    #[link_name = "_ZTI12shared_realm"]
-    static TI_SHARED_REALM: u8;
 
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
 }
@@ -126,12 +168,6 @@ use crate::object_store::thread_safe_reference::{
 /// The primary address point of vtable `vt`.
 fn vptr(vt: &u8) -> *const u8 {
     (vt as *const u8).wrapping_add(VT_ADDRESS_POINT)
-}
-
-/// The accessor inside a `realm_list` / `realm_dictionary`, or the
-/// `Object` inside a `realm_object`.
-fn inner(handle: *const u8) -> *mut u8 {
-    handle.wrapping_add(size_of::<WrapC>()) as *mut u8
 }
 
 /// A freshly allocated handle that is freed again (sized delete) if the
@@ -262,102 +298,9 @@ unsafe fn tsr_destroy(this: *mut u8, vt: &u8) {
 }
 
 // ---------------------------------------------------------------------------
-// shared_realm (realm_t): WrapC, then shared_ptr<Realm>
+// shared_realm::thread_safe_reference
 // ---------------------------------------------------------------------------
 
-/// `new shared_realm{sp}` for a `shared_ptr<Realm>` whose reference the
-/// handle takes over: cookie, vptr, then the pointer pair.
-///
-/// # Safety
-/// `h` is a fresh 0x20-byte block; `sp` is an owned `shared_ptr<Realm>`.
-pub(crate) unsafe fn realm_handle_init(h: *mut u8, sp: [*mut u8; 2]) {
-    let h = h.cast::<RealmHandle>();
-    // SAFETY: `h` is writable per the caller's contract.
-    unsafe {
-        (&raw mut (*h).base.cookie).write(WRAPC_COOKIE);
-        (&raw mut (*h).base.vptr).write(vptr(&VT_SHARED_REALM));
-        (&raw mut (*h).realm).write(sp[0]);
-        (&raw mut (*h).ctrl).write(sp[1]);
-    }
-}
-
-/// `~shared_realm()`: the vptr, then the `shared_ptr` base.
-///
-/// # Safety
-/// `this` is a live `shared_realm`, destroyed once.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_realm_d1(this: *mut u8) {
-    let h = this.cast::<RealmHandle>();
-    // SAFETY: `this` is live; its reference is released once.
-    unsafe {
-        (&raw mut (*h).base.vptr).write(vptr(&VT_SHARED_REALM));
-        let ctrl = (*h).ctrl;
-        if !ctrl.is_null() {
-            crate::db::sp_release(ctrl);
-        }
-    }
-}
-/// # Safety
-/// `this` is a heap `shared_realm`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_realm_d0(this: *mut u8) {
-    // SAFETY: forwarded caller contract; the 0x20-byte block is freed after.
-    unsafe {
-        realm_rs_h_realm_d1(this);
-        operator_delete(this, size_of::<RealmHandle>());
-    }
-}
-/// `new shared_realm{*this}`: the copy is laid out (cookie, pointer pair),
-/// the reference taken, then the vptr set. (The oracle first stores the
-/// `WrapC` vptr, which nothing can observe: no call can throw in between.)
-///
-/// # Safety
-/// `this` is a live `shared_realm`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_realm_clone(this: *const u8) -> *mut u8 {
-    let g = NewGuard::alloc(size_of::<RealmHandle>());
-    let (h, src) = (g.release().cast::<RealmHandle>(), this.cast::<RealmHandle>());
-    // SAFETY: `src` is live; `h` is a fresh 0x20-byte block.
-    unsafe {
-        (&raw mut (*h).base.cookie).write((*src).base.cookie);
-        (&raw mut (*h).realm).write((*src).realm);
-        (&raw mut (*h).ctrl).write((*src).ctrl);
-        if !(*src).ctrl.is_null() {
-            crate::db::sp_add_ref((*src).ctrl);
-        }
-        (&raw mut (*h).base.vptr).write(vptr(&VT_SHARED_REALM));
-    }
-    h.cast()
-}
-/// `get()->is_frozen()`.
-///
-/// # Safety
-/// `this` is a live `shared_realm` holding a Realm.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_realm_is_frozen(this: *const u8) -> bool {
-    // SAFETY: the handle's Realm is live.
-    unsafe { crate::object_store::shared_realm::is_frozen((*this.cast::<RealmHandle>()).realm) }
-}
-/// Another `shared_realm` holding the same Realm.
-///
-/// # Safety
-/// `this` is a live `shared_realm`, `other` a live `WrapC`.
-#[no_mangle]
-unsafe extern "C" fn realm_rs_h_realm_equals(this: *const u8, other: *const u8) -> bool {
-    // SAFETY: `other` is a polymorphic WrapC.
-    let o = unsafe { __dynamic_cast(other, &TI_WRAPC, &TI_SHARED_REALM, 0) };
-    // SAFETY: both handles are live.
-    !o.is_null() && unsafe { (*o.cast::<RealmHandle>()).realm == (*this.cast::<RealmHandle>()).realm }
-}
-/// `new thread_safe_reference{*this}`.
-///
-/// # Safety
-/// `this` is a live `shared_realm`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_realm_get_tsr(this: *const u8) -> *mut u8 {
-    // SAFETY: the shared_ptr base is what the constructor reads.
-    unsafe { new_tsr(inner(this), tsr_c2_realm, &VT_REALM_TSR) }
-}
 /// # Safety
 /// `this` is a live `shared_realm::thread_safe_reference`.
 #[no_mangle]

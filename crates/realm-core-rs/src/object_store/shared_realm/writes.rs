@@ -7,7 +7,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::libstdcxx::StdString;
+use crate::cxx::with_string;
 use super::*;
 use crate::object_store::deque::Dq;
 use crate::transaction::{
@@ -95,7 +95,6 @@ const REPL_GET_HISTORY_TYPE: usize = 0xf0;
 
 /// `RealmConfig::sync_config` (a `shared_ptr`, null without sync) and
 /// `force_sync_history`.
-const C_SYNC_CONFIG: usize = C_SYNC;
 
 // ---------------------------------------------------------------------------
 // The queues
@@ -1229,29 +1228,16 @@ pub unsafe extern "C-unwind" fn do_refresh(this: *mut u8) -> bool {
 ///
 /// # Safety
 ///
-/// `this` points to a live `Realm`. `config` points to a live `RealmConfig`.
-pub(super) unsafe fn convert(this: *mut u8, config: *const u8, merge_into_existing: bool) {
+/// `this` points to a live `Realm`.
+pub(super) unsafe fn convert(this: *mut u8, config: &RealmConfig, merge_into_existing: bool) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         verify_thread(this);
         verify_open(this);
 
-        if merge_into_existing && file_exists(&*config.add(C_PATH).cast::<StdString>()) {
+        if merge_into_existing && with_string(&config.path, |path| file_exists(path)) {
             let mut dest: Sp = [null_mut(); 2];
-            {
-                let mut cb = ConfigBuf([0; CONFIG_SIZE / 8]);
-                let tmp = (&raw mut cb).cast::<u8>();
-                realm_config_copy(tmp, config);
-                struct Cfg(*mut u8);
-                impl Drop for Cfg {
-                    fn drop(&mut self) {
-                        // SAFETY: the guard is armed only while it owns what it releases.
-                        unsafe { realm_config_dtor(self.0) }
-                    }
-                }
-                let tmp = Cfg(tmp);
-                get_shared_realm(&mut dest, tmp.0);
-            }
+            get_shared_realm(&mut dest, config.clone());
             let destination_realm = owned(dest);
             let d = destination_realm.get();
             begin_transaction(d);
@@ -1267,9 +1253,7 @@ pub(super) unsafe fn convert(this: *mut u8, config: *const u8, merge_into_existi
             return;
         }
 
-        let key_begin: *const u8 = rd(config, C_ENC_KEY);
-        let key_end: *const u8 = rd(config, C_ENC_KEY + 8);
-        let key_len = key_end as usize - key_begin as usize;
+        let key_len = config.encryption_key.len();
         if key_len != 0 && key_len != 64 {
             throw_invalid_encryption_key();
         }
@@ -1284,14 +1268,11 @@ pub(super) unsafe fn convert(this: *mut u8, config: *const u8, merge_into_existi
                 core::mem::transmute(vslot(repl, REPL_GET_HISTORY_TYPE));
             let _ = get_history_type(repl);
         }
-        let dst_is_sync = !rd::<*mut u8>(config, C_SYNC_CONFIG).is_null() || rd::<u8>(config, C_FORCE_SYNC) != 0;
-
-        if dst_is_sync {
-            let path = config.add(C_PATH);
-            coord_write_copy(coord(this), rd(path, 8), rd(path, 0), key_begin);
+        let key = config.encryption_key_ptr();
+        if config.force_sync_history {
+            coord_write_copy(coord(this), config.path.len(), config.path.as_ptr(), key);
         } else {
-            let path = &*config.add(C_PATH).cast::<StdString>();
-            Group::at(t).write_path(path.as_bytes(), key_begin.cast::<[u8; 64]>().as_ref(), 0, true);
+            Group::at(t).write_path(&config.path, key.cast::<[u8; 64]>().as_ref(), 0, true);
         }
     }
 }
