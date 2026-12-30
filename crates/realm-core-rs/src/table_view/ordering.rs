@@ -45,11 +45,20 @@ impl DescriptorOrdering {
         }
     }
 
+    /// `DescriptorOrdering(DescriptorOrdering&&)`: a new ordering with the descriptors and dependencies of
+    /// this, which is left with none.
+    pub(crate) fn take(&self) -> Self {
+        let ordering = Self::new();
+        ordering.descriptors.move_from(self.descriptors.take());
+        ordering.dependencies.move_from(self.dependencies.take());
+        ordering
+    }
+
     pub(crate) fn as_ptr(&self) -> *mut u8 {
         (&raw const *self).cast_mut().cast()
     }
 
-    pub(super) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.descriptors.len()
     }
 

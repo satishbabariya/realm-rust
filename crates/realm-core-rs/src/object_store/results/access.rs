@@ -22,7 +22,7 @@ pub(crate) use crate::sort_descriptor::ordering_will_apply_sort;
 use crate::sort_descriptor::ordering_will_apply_distinct;
 use crate::table_ref::const_table_ref_deref;
 use crate::libstdcxx::LocalVec;
-use crate::table_view::{DescriptorOrdering, TableView};
+use crate::table_view::TableView;
 use crate::terminate::terminate as util_terminate;
 use crate::mixed::compare as mixed_compare;
 use crate::abi::array::vtable_fn;
@@ -183,8 +183,8 @@ pub unsafe fn results_is_valid(r: *const u8) -> bool {
         if !realm.is_null() {
             Realm::from_ptr(realm).verify_thread(); // Throws
         }
-        if rd::<usize>(r, R_TABLE) != 0 {
-            return const_table_ref_bool(r.add(R_TABLE).cast());
+        if !(*rp(r)).table.table.is_null() {
+            return const_table_ref_bool(field!(r, table).cast());
         }
         let c = collection(r);
         if !c.is_null() {
@@ -249,8 +249,8 @@ pub unsafe fn results_actual_index(r: *const u8, ndx: usize) -> usize {
 pub(crate) unsafe fn list_index(r: *const u8, ndx: usize) -> usize {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let b: *const usize = rd(r, R_LIST_INDICES);
-        let e: *const usize = rd(r, R_LIST_INDICES + 8);
+        let b: *const usize = (*rp(r)).list_indices.begin().cast_const();
+        let e: *const usize = (*rp(r)).list_indices.end().cast_const();
         if ndx < e.offset_from(b) as usize {
             *b.add(ndx)
         } else {
@@ -303,8 +303,8 @@ pub unsafe fn results_is_in_table_order(r: *const u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         match mode(r) {
-            MODE_QUERY => rd::<usize>(r, R_QUERY + L::Query_m_view) == 0 && !ordering_will_apply_sort(r.add(R_ORDERING)),
-            MODE_TABLE_VIEW => TableView::from_ptr(r.add(R_TV)).is_in_table_order(),
+            MODE_QUERY => (*rp(r)).query.view.is_null() && !ordering_will_apply_sort(field!(r, ordering)),
+            MODE_TABLE_VIEW => (*rp(r)).table_view.is_in_table_order(),
             m => m != MODE_COLLECTION,
         }
     }
@@ -348,10 +348,10 @@ pub unsafe fn results_get_table(r: *const u8) -> TableRefRepr {
         let _l = ResultsLock::new(r);
         results_validate_read(r);
         match mode(r) {
-            MODE_EMPTY | MODE_QUERY => rd(r, R_QUERY + L::Query_m_table),
-            MODE_TABLE_VIEW => TableView::from_ptr(r.add(R_TV)).table_ref(),
+            MODE_EMPTY | MODE_QUERY => (*rp(r)).query.table,
+            MODE_TABLE_VIEW => (*rp(r)).table_view.table_ref(),
             MODE_COLLECTION => coll_target_table(collection(r)),
-            _ => rd(r, R_TABLE),
+            _ => (*rp(r)).table,
         }
     }
 }
@@ -369,7 +369,7 @@ unsafe fn sync_view(r: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let mut v = [0usize; 3];
-        query_sync_view_if_needed((&raw mut v).cast(), r.add(R_QUERY));
+        query_sync_view_if_needed((&raw mut v).cast(), field!(r, query));
         vec_free(&mut v);
     }
 }
@@ -383,7 +383,7 @@ unsafe fn take_view_of_notifier(r: *mut u8) -> bool {
     // SAFETY: same contract. The view is moved from, and then dropped.
     unsafe {
         let Some(view) = notifier(r).and_then(|notifier| notifier.take_table_view()) else { return false }; // Throws
-        table_view_move_assign(r.add(R_TV), view.as_ptr());
+        table_view_move_assign(field!(r, table_view), view.as_ptr());
         true
     }
 }
@@ -409,7 +409,7 @@ pub unsafe fn results_ensure_up_to_date(r: *mut u8, eval: u32) {
                     super::ops::results_prepare_async(r, 0);
                 }
                 if policy(r) == POLICY_AUTO {
-                    TableView::from_ptr(r.add(R_TV)).sync_if_needed();
+                    (*rp(r)).table_view.sync_if_needed();
                 }
             }
             _ => {}
@@ -423,8 +423,7 @@ pub unsafe fn results_ensure_up_to_date(r: *mut u8, eval: u32) {
 unsafe fn ensure_collection(r: *mut u8, eval: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let o = r.add(R_ORDERING);
-        if rd::<usize>(o, L::DescriptorOrdering_m_descriptors) == rd::<usize>(o, L::DescriptorOrdering_m_descriptors + 8) {
+        if (*rp(r)).ordering.len() == 0 {
             return;
         }
         if is_object_type(results_do_get_type(r)) {
@@ -440,17 +439,17 @@ unsafe fn ensure_collection(r: *mut u8, eval: u32) {
                     }
                 }
                 let _g = Q(qp);
-                query_move_assign(r.add(R_QUERY), qp);
+                query_move_assign(field!(r, query), qp);
             }
             set_mode(r, MODE_QUERY);
             results_ensure_up_to_date(r, eval);
             return;
         }
-        let indices = r.add(R_LIST_INDICES).cast::<LocalVec<usize>>();
+        let indices = field!(r, list_indices).cast::<LocalVec<usize>>();
         if let Some(new) = notifier(r).and_then(|notifier| notifier.take_list_indices()) {
             opt_reset(indices.cast());
             indices.write(new);
-            *f::<u8>(r, R_LIST_INDICES_ENGAGED) = 1;
+            (*rp(r)).list_indices_engaged = true;
             if !Realm::from_ptr(realm(r)).is_in_transaction() {
                 return;
             }
@@ -460,19 +459,19 @@ unsafe fn ensure_collection(r: *mut u8, eval: u32) {
         if !has_list_indices(r) {
             // m_list_indices = std::vector<size_t>{}
             indices.write(LocalVec::new());
-            *f::<u8>(r, R_LIST_INDICES_ENGAGED) = 1;
+            (*rp(r)).list_indices_engaged = true;
             needs_update = true;
         }
         if !needs_update {
             return;
         }
-        *f::<u64>(r, R_LAST_VERSION) = collection_content_version(collection(r));
+        (*rp(r)).last_version = collection_content_version(collection(r));
         let indices = &mut *indices;
         if list.len() == 0 {
             indices.clear();
             return;
         }
-        let (sort_order, distinct) = (*o.cast::<DescriptorOrdering>()).sort_and_distinct();
+        let (sort_order, distinct) = (*rp(r)).ordering.sort_and_distinct();
         if distinct {
             list.distinct(indices, sort_order); // Throws
         } else if let Some(ascending) = sort_order {
@@ -487,7 +486,7 @@ unsafe fn ensure_collection(r: *mut u8, eval: u32) {
 unsafe fn ensure_query(r: *mut u8, eval: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        if eval == EVALUATE_COUNT && !ordering_will_apply_distinct(r.add(R_ORDERING)) {
+        if eval == EVALUATE_COUNT && !ordering_will_apply_distinct(field!(r, ordering)) {
             sync_view(r);
             return;
         }
@@ -498,9 +497,9 @@ unsafe fn ensure_query(r: *mut u8, eval: u32) {
         sync_view(r);
         if policy(r) != POLICY_ASYNC_ONLY {
             let mut buf = core::mem::MaybeUninit::<crate::table_view::TableView>::uninit();
-            query_find_all_ordering(buf.as_mut_ptr().cast(), r.add(R_QUERY), r.add(R_ORDERING));
+            query_find_all_ordering(buf.as_mut_ptr().cast(), field!(r, query), field!(r, ordering));
             let tmp = TvAt(buf.as_mut_ptr().cast());
-            table_view_move_assign(r.add(R_TV), tmp.0);
+            table_view_move_assign(field!(r, table_view), tmp.0);
         }
         set_mode(r, MODE_TABLE_VIEW);
         if eval != EVALUATE_SNAPSHOT && notifier(r).is_none() {
@@ -522,7 +521,7 @@ pub unsafe fn results_do_size(r: *mut u8) -> usize {
         match mode(r) {
             MODE_EMPTY => 0,
             MODE_TABLE => {
-                let t = r.add(R_TABLE) as *const TableRefRepr;
+                let t = &raw const (*rp(r)).table;
                 if const_table_ref_bool(t) {
                     table_size(const_table_ref_arrow(t))
                 } else {
@@ -531,13 +530,13 @@ pub unsafe fn results_do_size(r: *mut u8) -> usize {
             }
             MODE_COLLECTION => {
                 if has_list_indices(r) {
-                    (rd::<usize>(r, R_LIST_INDICES + 8) - rd::<usize>(r, R_LIST_INDICES)) / 8
+                    (*rp(r)).list_indices.len()
                 } else {
                     cb_size(collection(r))
                 }
             }
-            MODE_QUERY => query_count(r.add(R_QUERY), r.add(R_ORDERING)),
-            _ => tv_size(r.add(R_TV)),
+            MODE_QUERY => query_count(field!(r, query), field!(r, ordering)),
+            _ => tv_size(field!(r, table_view)),
         }
     }
 }
@@ -617,10 +616,10 @@ pub unsafe fn results_try_get_obj(ret: *mut OptObj, r: *mut u8, row: usize) -> *
         let o = (*ret).obj.as_mut_ptr();
         match mode(r) {
             MODE_TABLE => {
-                let t = r.add(R_TABLE) as *const TableRefRepr;
+                let t = &raw const (*rp(r)).table;
                 if const_table_ref_bool(t) && row < table_size(const_table_ref_arrow(t)) {
                     let table = const_table_ref_deref(t);
-                    iterator_wrapper_get(o, r.add(R_ITERATOR), table, row);
+                    iterator_wrapper_get(o, field!(r, iterator), table, row);
                     (*ret).e = true;
                     return ret;
                 }
@@ -632,10 +631,10 @@ pub unsafe fn results_try_get_obj(ret: *mut OptObj, r: *mut u8, row: usize) -> *
                     if m.m_type == 0 {
                         o.write(Obj::null());
                     } else if m.m_type == MT_LINK {
-                        let table = Table::from_ptr(const_table_ref_arrow(r.add(R_TABLE).cast()));
+                        let table = Table::from_ptr(const_table_ref_arrow(field!(r, table).cast()));
                         o.write(table.clusters.get(m.w[0] as i64));
                     } else if m.m_type - 1 == MT_TYPED_LINK - 1 {
-                        let table = Table::from_ptr(const_table_ref_arrow(r.add(R_TABLE).cast()));
+                        let table = Table::from_ptr(const_table_ref_arrow(field!(r, table).cast()));
                         o.write(table.group().object(crate::types::ObjLink::new(m.w[0] as i64, m.w[1] as u32)));
                     } else {
                         (*ret).e = false;
@@ -647,7 +646,7 @@ pub unsafe fn results_try_get_obj(ret: *mut OptObj, r: *mut u8, row: usize) -> *
             }
             MODE_QUERY => unreachable(0x1a5),
             MODE_TABLE_VIEW => {
-                let tv = r.add(R_TV);
+                let tv = field!(r, table_view);
                 if row < tv_size(tv) {
                     let key = tv_key(tv, row);
                     o.write(TableView::from_ptr(tv).table().clusters.find(key).unwrap_or(Obj::null()));
@@ -675,10 +674,10 @@ pub unsafe fn results_get_any(ret: *mut M, r: *mut u8, ndx: usize) -> *mut M {
         results_ensure_up_to_date(r, EVALUATE_NORMAL);
         match mode(r) {
             MODE_TABLE => {
-                let table: *const u8 = rd(r, R_TABLE);
+                let table: *const u8 = (*rp(r)).table.table;
                 if ndx < table_size(table) {
                     let mut o = core::mem::MaybeUninit::<Obj>::uninit();
-                    iterator_wrapper_get(o.as_mut_ptr(), r.add(R_ITERATOR), table, ndx);
+                    iterator_wrapper_get(o.as_mut_ptr(), field!(r, iterator), table, ndx);
                     ret.write(mixed_link(table_key_of(table), (*o.as_ptr()).key));
                     return ret;
                 }
@@ -694,7 +693,7 @@ pub unsafe fn results_get_any(ret: *mut M, r: *mut u8, ndx: usize) -> *mut M {
             }
             MODE_QUERY => unreachable(0x1c4),
             MODE_TABLE_VIEW => {
-                let tv = r.add(R_TV);
+                let tv = field!(r, table_view);
                 if ndx < tv_size(tv) {
                     if policy(r) == POLICY_NEVER {
                         // m_table_view.is_obj_valid(ndx)
@@ -705,7 +704,7 @@ pub unsafe fn results_get_any(ret: *mut M, r: *mut u8, ndx: usize) -> *mut M {
                         }
                     }
                     let key = tv_key(tv, ndx);
-                    let tk = table_key_of(const_table_ref_arrow(r.add(R_TABLE).cast()));
+                    let tk = table_key_of(const_table_ref_arrow(field!(r, table).cast()));
                     ret.write(mixed_link(tk, key));
                     return ret;
                 }
@@ -732,7 +731,7 @@ pub(crate) unsafe fn results_get_nested<T: Accessor>(r: *mut u8, ndx: usize) -> 
             // An index has nothing to destroy. A key can point into itself, so it stays in place.
             let mut element = PathElement::index(0);
             vtable_fn::<Get>(c.as_ptr(), VS_CB_GET_PATH_ELEMENT)(&mut element, c.as_ptr(), actual); // Throws
-            return Collection::nested_in(RealmRef::of(&*r.add(R_REALM).cast()), c, &element);
+            return Collection::nested_in(RealmRef::of(&(*rp(r)).realm), c, &element);
         }
         let what: &[u8] = if T::KIND == Kind::List { b"get_list() on Results" } else { b"get_dictionary() on Results" };
         throw_out_of_bounds_with(what, ndx, || cb_size(collection(r)))
@@ -756,7 +755,7 @@ pub unsafe fn results_index_of_mixed(r: *mut u8, value: *const M) -> usize {
         results_ensure_up_to_date(r, EVALUATE_NORMAL);
         let v = &*value;
         if v.m_type == MT_TYPED_LINK {
-            let t = r.add(R_TABLE) as *const TableRefRepr;
+            let t = &raw const (*rp(r)).table;
             if const_table_ref_bool(t) && table_key_of(const_table_ref_arrow(t)) != v.w[1] as u32 {
                 return NPOS;
             }
@@ -765,15 +764,15 @@ pub unsafe fn results_index_of_mixed(r: *mut u8, value: *const M) -> usize {
         match mode(r) {
             MODE_EMPTY | MODE_TABLE => {
                 if is_link {
-                    let t = const_table_ref_arrow(r.add(R_TABLE).cast());
+                    let t = const_table_ref_arrow(field!(r, table).cast());
                     return Table::from_ptr(t).clusters.index_of(v.w[0] as i64).unwrap_or(NPOS);
                 }
             }
             MODE_COLLECTION => {
                 if has_list_indices(r) {
                     let mut i = 0usize;
-                    while i < (rd::<usize>(r, R_LIST_INDICES + 8) - rd::<usize>(r, R_LIST_INDICES)) / 8 {
-                        let idx = *rd::<*const usize>(r, R_LIST_INDICES).add(i);
+                    while i < (*rp(r)).list_indices.len() {
+                        let idx = *(*rp(r)).list_indices.begin().cast_const().add(i);
                         let m = cb_get_any(collection(r), idx);
                         if mixed_compare(&*value, &m) == 0 {
                             return i;
@@ -789,7 +788,7 @@ pub unsafe fn results_index_of_mixed(r: *mut u8, value: *const M) -> usize {
             MODE_QUERY | MODE_TABLE_VIEW => {
                 if is_link {
                     // m_table_view.find_by_source_ndx(key)
-                    let tv = r.add(R_TV);
+                    let tv = field!(r, table_view);
                     let key = v.w[0] as i64;
                     let n = tv_size(tv);
                     for i in 0..n {
@@ -817,7 +816,7 @@ pub unsafe fn results_index_of_obj(r: *mut u8, obj: *const Obj) -> usize {
         if !obj_is_valid(obj) {
             crate::obj::throw_stale_accessor(b"Attempting to access an invalid object");
         }
-        let t = r.add(R_TABLE) as *const TableRefRepr;
+        let t = &raw const (*rp(r)).table;
         if const_table_ref_bool(t) && (*obj).table_ref().table != (*t).table {
             let ot = (*obj).table_ref();
             let theirs = table_get_class_name(Table::from_ptr(crate::table_ref::table_ref_arrow((&raw const ot).cast())));

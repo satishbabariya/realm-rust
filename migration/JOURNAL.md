@@ -7538,3 +7538,24 @@ allocations no longer has to match C++. All of them are now `TableView` methods 
 `move_assign`, `destroy`. The old names are thin wrappers for the callers that still pass raw pointers (Results, which
 holds the view at `R_TV`, comes next). `DescriptorOrdering::move_assign` deletes the old descriptors. Stack views are
 `MaybeUninit<TableView>`.
+
+## Results is a Rust struct
+
+- `object_store/results.rs` defines `Results` as a `repr(C)` struct of typed fields (`SharedPtr`, `Query`,
+  `TableRef`, `TableView`, `DescriptorOrdering`, `StdVec<usize>` with its engaged flag,
+  `Option<NotifierHandle>`, the mode, policy and version words, and the iterator and mutex pointers). The
+  `R_*` offset table is gone. `rp(r)` turns a `Results*` into a pointer to the struct, and `field!(r, name)`
+  gives the byte pointer of a member for the functions that still take one (the Query and TableView C++
+  member functions).
+- No C++ code reads a `Results` any more (the C API handle `realm_results` is Rust, and the probes use the C
+  API), so the layout no longer follows GCC's: the `m_object_schema` slot is dropped, since nothing in the port
+  ever fills it (it was always null), and the notifier takes one word instead of two. The struct is 0x2c0
+  bytes instead of 0x2d0; `ResultsHandle` takes its size from the struct. Heap blocks of other sizes change only
+  unused bytes of the file.
+- Constructors write each field once through `&raw mut` (`ptr::write`), never by assignment: an assignment
+  would drop the garbage that the storage held before. Copy and move are member by member as in C++; the
+  shared pointers are copied with `SharedPtr::clone` and released by dropping the field, which is what
+  `sp_add_ref` and `sp_release` did by hand.
+- `DescriptorOrdering::take()` is the move constructor: a new ordering that takes both vectors.
+- `TableView::destroy` hands the ordering's destructor a pointer that is not derived from a shared borrow,
+  since the destructor writes the vtable.
