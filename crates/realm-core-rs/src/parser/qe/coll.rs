@@ -24,7 +24,7 @@ use crate::query_engine::{rd, wr, CxxVec, LocalString, StringGuard, TableRef};
 use crate::query_expression::columns::{
     arrow, cc_alloc, cc_clb, cc_copy_construct, cc_destroy_members, cc_lm, column_list_base_description,
     column_list_base_get_lists, idx_initialize, idx_next, idx_row, idx_set_size, key_at, make_aggregate_with,
-    make_element_length_with, plus_strings, printable_path_fun, size_operator_construct, to_string_callback,
+    make_element_length_with, plus_strings, path_to_string, size_operator_construct,
     vec_reserve, columns_collection_evaluate_mixed, columns_collection_set_base_table, CC_COL,
     CC_INDEX, CC_INDEX_ENGAGED, CC_LIST_REFS, CC_SIZE, ELL_LIST, ELL_SIZE,
 };
@@ -544,7 +544,7 @@ pub(crate) unsafe fn lst_mixed_description(ret: *mut u8, this: *const u8, state:
     unsafe {
         // GCC evaluates the right operand first.
         let mut b = LocalString::new();
-        to_string_callback(b.ptr(), this.add(LM_PATH), printable_path_fun);
+        path_to_string(b.ptr(), this.add(LM_PATH));
         let gb = StringGuard(b.ptr());
         let mut a = LocalString::new();
         column_list_base_description(a.ptr(), cc_clb(this), state);

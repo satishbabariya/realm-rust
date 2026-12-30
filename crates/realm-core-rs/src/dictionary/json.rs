@@ -3,7 +3,6 @@
 use core::mem::transmute;
 use core::ptr::null_mut;
 
-use super::nested::print_mixed;
 use super::Dictionary;
 use crate::abi::layout as L;
 use crate::collection::base::{CollectionParent, CollectionType, UpdateStatus};
@@ -12,6 +11,7 @@ use crate::lst::mixed::LstMixed;
 use crate::obj::{ctor_c1 as obj_c1, Obj};
 use crate::path_element::{FullPath, Path};
 use crate::to_json::mixed_to_json;
+use crate::printable::Print;
 use crate::to_string::OStream;
 use crate::transact_log::StableIndex;
 pub use crate::types::FunctionRef;
@@ -126,7 +126,7 @@ pub(crate) unsafe fn element_to_json(
             data_type::DICTIONARY | data_type::LIST => {
                 nested_to_json(table, index, value, out, mode, print_link); // Throws
             }
-            _ => mixed_to_json(value, out.as_mut_ptr(), mode),
+            _ => mixed_to_json(value, out, mode),
         }
     }
 }
@@ -146,8 +146,7 @@ impl Dictionary {
                 out.write(b","); // Throws
             }
             let key = self.key(ndx); // Throws
-            // SAFETY: the key is in the dictionary.
-            unsafe { print_mixed(out.as_mut_ptr(), (&raw const key).cast()) }; // Throws
+            key.print(out); // Throws
             out.write(b":"); // Throws
             let value = self.value(ndx); // Throws
             // SAFETY: same contract. The value is from the dictionary, and the table is that of the

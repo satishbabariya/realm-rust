@@ -31,7 +31,6 @@ use crate::index_string::StringIndex;
 use crate::libstdcxx::{StdVec, VecCell};
 use crate::replication::Replication;
 use crate::spec::Spec;
-use crate::to_string::{ostream_insert, Ostream};
 pub(crate) use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
 use crate::types::TableRef;
 
@@ -483,27 +482,6 @@ pub extern "C" fn get_data_type_name(t: i32) -> *const u8 {
         _ => b"unknown\0",
     };
     s.as_ptr()
-}
-
-/// `std::ostream& operator<<(std::ostream&, Table::Type)`
-///
-/// # Safety
-/// `o` must be a constructed `std::ostream`.
-pub unsafe fn table_type_out(o: *mut Ostream, t: u32) -> *mut Ostream {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let t = t as u8;
-    // SAFETY: same contract. The lengths are those of the strings.
-    let insert = |s: &[u8]| unsafe { ostream_insert(o, s.as_ptr(), s.len() as _) }; // Throws
-    match t {
-        0 => insert(b"TopLevel"),
-        1 => insert(b"Embedded"),
-        2 => insert(b"TopLevelAsymmetric"),
-        _ => {
-            insert(b"Invalid table type: ");
-            // `operator<<(ostream&, unsigned char)`: one character.
-            insert(&[t])
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------

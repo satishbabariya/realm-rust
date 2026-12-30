@@ -181,10 +181,8 @@ pub(crate) fn vt16(vt: *const [*const u8; 0]) -> *const u8 {
 
 /// `REALM_UNREACHABLE()` in driver.cpp at `line`.
 pub(crate) fn unreachable(line: i64) -> ! {
-    const DRIVER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/parser/driver.cpp\0");
-    let mut empty = [0usize; 2];
-    // SAFETY: C strings for the message and file, and an empty printable list.
-    unsafe { util_terminate(c"Unreachable code".as_ptr().cast(), DRIVER_CPP.as_ptr(), line, &mut empty) }
+    const DRIVER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/parser/driver.cpp");
+    util_terminate(c"Unreachable code", DRIVER_CPP, line)
 }
 
 /// `std::string` of a `StringData` table name etc.

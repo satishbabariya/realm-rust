@@ -8,7 +8,6 @@ use super::cmp::*;
 use super::nodes::*;
 use super::*;
 use crate::abi::decimal::Decimal128;
-use crate::db::p_callback;
 use crate::obj::{mixed_key, mixed_link, mixed_null, mixed_string, mixed_timestamp, ObjLink};
 use crate::parser::qe::misc::{cbv_new, cml_new, cml_set, csv_construct, CSV_SIZE_PUB};
 use crate::parser::qe::sub::s_description;
@@ -108,7 +107,7 @@ extern "C-unwind" {
     fn istream_extract_double(this: *mut u8, v: *mut f64) -> *mut u8;
 }
 
-const DRIVER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/parser/driver.cpp\0");
+const DRIVER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/parser/driver.cpp");
 
 // --- Mixed construction ------------------------------------------------------
 
@@ -339,18 +338,14 @@ fn get_timestamp_if_valid(seconds: i64, nanoseconds: i32) -> Mixed {
     if both_non_negative || both_non_positive {
         // Timestamp(seconds, nanoseconds)
         if !(-1_000_000_000 < nanoseconds && nanoseconds < 1_000_000_000) {
-            const TIMESTAMP_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/timestamp.hpp\0");
-            let mut p = [crate::db::p_int(nanoseconds as i64)];
-            let mut list: [usize; 2] = [p.as_mut_ptr() as usize, 1];
-            // SAFETY: C strings for the message, file and names; `list` is the
-            // `{data, size}` of `p`, which outlives the call.
-            unsafe { terminate_with_info(
-                c"Assertion failed: -nanoseconds_per_second < nanoseconds && nanoseconds < nanoseconds_per_second".as_ptr().cast(),
-                TIMESTAMP_HPP.as_ptr(),
+            const TIMESTAMP_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/timestamp.hpp");
+            terminate_with_info(
+                c"Assertion failed: -nanoseconds_per_second < nanoseconds && nanoseconds < nanoseconds_per_second",
+                TIMESTAMP_HPP,
                 73,
-                c"(nanoseconds)".as_ptr().cast(),
-                &mut list,
-            ) };
+                c"(nanoseconds)",
+                &[crate::db::p_int(nanoseconds as i64)],
+            );
         }
         return mixed_timestamp(crate::array_timestamp::Timestamp { seconds, nanoseconds, is_null: false });
     }
@@ -468,8 +463,7 @@ fn timestamp_value(text: &[u8]) -> Mixed {
             );
             fmt.dispose();
             if cnt < 6 {
-                let mut empty = [0usize; 2];
-                super::cols::util_terminate(c"Assertion failed: cnt >= 6".as_ptr().cast(), DRIVER_CPP.as_ptr(), 1273, &mut empty);
+                super::cols::util_terminate(c"Assertion failed: cnt >= 6", DRIVER_CPP, 1273);
             }
             tmp.tm_year -= 1900; // epoch offset (see man mktime)
             tmp.tm_mon -= 1; // converts from 1-12 to 0-11
@@ -580,16 +574,6 @@ unsafe fn convert_if_needed(value: &mut Mixed, hint: i32, this: *const u8) {
     }
 }
 
-/// # Safety
-///
-/// `os` points to a live `std::ostream` and `m` to a live `Mixed`.
-unsafe extern "C-unwind" fn print_mixed_cb(os: *mut u8, m: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        crate::mixed::ostream_mixed(os, m.cast());
-    }
-}
-
 /// `std::make_unique<Value<T>>(v)` for a value already held in a `Mixed`.
 ///
 /// # Safety
@@ -695,7 +679,7 @@ pub unsafe extern "C-unwind" fn constant_node_visit(ret: *mut *mut u8, this: *mu
                     format_into(
                         t.ptr(),
                         c"argument %1 with value '%2'",
-                        &[p_str(ep), p_callback((&raw const value).cast(), print_mixed_cb)],
+                        &[p_str(ep), crate::types::Printable::Value(&value)],
                     );
                 }
                 let tg = StringGuard(t.ptr());
@@ -717,14 +701,8 @@ pub unsafe extern "C-unwind" fn constant_node_visit(ret: *mut *mut u8, this: *mu
                 // Perhaps class prefix is missing
                 let name = s_bytes(target);
                 if name.len() > 57 {
-                    const GROUP_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/group.hpp\0");
-                    let mut empty = [0usize; 2];
-                    super::cols::util_terminate(
-                        c"Assertion failed: class_name.size() <= max_class_name_length".as_ptr().cast(),
-                        GROUP_HPP.as_ptr(),
-                        299,
-                        &mut empty,
-                    );
+                    const GROUP_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/group.hpp");
+                    super::cols::util_terminate(c"Assertion failed: class_name.size() <= max_class_name_length", GROUP_HPP, 299);
                 }
                 let mut buffer = [0u8; 63];
                 buffer[..6].copy_from_slice(b"class_");
@@ -908,14 +886,12 @@ pub unsafe extern "C-unwind" fn list_node_visit(ret: *mut *mut u8, this: *mut u8
             if !value.is_null() {
                 let n = vb_size(value);
                 if n != 1 {
-                    let mut p = [crate::db::p_uint(n as u64)];
-                    let mut list: [usize; 2] = [p.as_mut_ptr() as usize, 1];
                     terminate_with_info(
-                        c"Assertion failed: value->size() == 1".as_ptr().cast(),
-                        DRIVER_CPP.as_ptr(),
+                        c"Assertion failed: value->size() == 1",
+                        DRIVER_CPP,
                         1681,
-                        c"(value->size())".as_ptr().cast(),
-                        &mut list,
+                        c"(value->size())",
+                        &[crate::db::p_uint(n as u64)],
                     );
                 }
                 cml_set(r.0, ndx, crate::query_expression::vb_at(value, 0));

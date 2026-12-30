@@ -18,7 +18,6 @@ use crate::abi::layout as L;
 use crate::bplustree::{base_create, base_init_from_ref, TreeRef};
 use crate::bpt::{with_tree, Tree};
 use crate::collection_parent::elem::{MixE, StrE};
-use crate::replication::print_path;
 use crate::group::Group;
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::lst::key::KeyE;
@@ -33,7 +32,7 @@ use crate::types::{ObjLink, Printable, StringData};
 use base::{CollectionBase, UpdateStatus};
 use unresolved::{is_unresolved};
 
-const COLLECTION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/collection.cpp\0");
+const COLLECTION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/collection.cpp");
 
 // ---------------------------------------------------------------------------
 // _impl helpers
@@ -228,9 +227,8 @@ impl Search<'_> {
         if key == b"@keys" {
             *self.path_only_unary_keys = false;
             if !end_of_path {
-                let message = c"Assertion failed: end_of_path".as_ptr().cast();
-                // SAFETY: both are C strings.
-                unsafe { terminate(message, COLLECTION_CPP.as_ptr(), 166, &mut [0; 2]) }
+                let message = c"Assertion failed: end_of_path";
+                terminate(message, COLLECTION_CPP, 166)
             }
             // SAFETY: the function uses only its argument.
             unsafe {
@@ -347,7 +345,7 @@ pub(crate) fn out_of_bounds(this: &dyn CollectionBase, msg: &CStr, index: usize,
         Printable::bytes(type_name),
         string_printable(class_name),
         string_printable(property),
-        print_path(&path),
+        Printable::Value(&path),
     ];
     throw_out_of_bounds(&format(c"%1 on %2 '%3.%4%5'", &args), index, size) // Throws
 }

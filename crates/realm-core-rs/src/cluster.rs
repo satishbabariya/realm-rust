@@ -177,10 +177,8 @@ fn leaf_kind(col_key: i64) -> Option<Kind> {
 /// `REALM_UNREACHABLE()` at a line of `cluster.cpp`.
 #[cold]
 fn unreachable_at(line: i64) -> ! {
-    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/cluster.cpp\0");
-    let mut no_values = [0; 2];
-    // SAFETY: the texts are C strings, and the list is empty.
-    unsafe { crate::terminate::terminate(c"Unreachable code".as_ptr().cast(), FILE.as_ptr(), line, &mut no_values) }
+    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/cluster.cpp");
+    crate::terminate::terminate(c"Unreachable code", FILE, line)
 }
 
 /// The name of the table, for a message.

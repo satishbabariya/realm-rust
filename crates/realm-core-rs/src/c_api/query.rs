@@ -46,7 +46,7 @@ use crate::table_view::TableView;
 use crate::throw::{throw, throw_foreign, throw_format, Class};
 use crate::types::{Mixed, TableRef};
 
-const QUERY_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/query.cpp\0");
+const QUERY_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/query.cpp");
 /// `REALM_TERMINATE` in `type_for_argument` and `REALM_ASSERT_RELEASE` in
 /// `realm_query_find_all`.
 const LINE_TYPE_FOR_ARGUMENT: i64 = 146;
@@ -100,10 +100,8 @@ impl Drop for Mapping {
 
 /// `REALM_TERMINATE(msg)` / `REALM_ASSERT_RELEASE` at `query.cpp:line`.
 #[cold]
-fn query_terminate(msg: &'static [u8], line: i64) -> ! {
-    let mut none = [0usize; 2];
-    // SAFETY: both strings are NUL-terminated; an empty value list.
-    unsafe { crate::terminate::terminate(msg.as_ptr(), QUERY_CPP.as_ptr(), line, &mut none) }
+fn query_terminate(msg: &core::ffi::CStr, line: i64) -> ! {
+    crate::terminate::terminate(msg, QUERY_CPP, line)
 }
 
 // ---------------------------------------------------------------------------
@@ -391,7 +389,7 @@ unsafe extern "C-unwind" fn qa_type(this: *mut Adapter, i: usize) -> i32 {
     // SAFETY: caller contract.
     let ty = unsafe { (*(*arg_at(this, i)).arg).ty };
     match ty {
-        RLM_TYPE_NULL => query_terminate(b"Query parser did not call is_argument_null()\0", LINE_TYPE_FOR_ARGUMENT),
+        RLM_TYPE_NULL => query_terminate(c"Query parser did not call is_argument_null()", LINE_TYPE_FOR_ARGUMENT),
         RLM_TYPE_INT => 0,
         RLM_TYPE_STRING => 2,
         RLM_TYPE_BOOL => 1,
@@ -690,7 +688,7 @@ pub(crate) extern "C-unwind" fn realm_query_find_first(
 pub(crate) extern "C-unwind" fn realm_query_find_all(query: &QueryHandle) -> Option<Box<ResultsHandle>> {
     wrap_err(|| {
         let realm = query.realm.upgrade();
-        let realm = realm.unwrap_or_else(|| query_terminate(b"Assertion failed: shared_realm\0", LINE_FIND_ALL));
+        let realm = realm.unwrap_or_else(|| query_terminate(c"Assertion failed: shared_realm", LINE_FIND_ALL));
         let results = Results::of_query(&realm, query.query().clone(), query.with_ordering(DescriptorOrdering::clone)); // Throws
         Some(Handle::new(results))
     })

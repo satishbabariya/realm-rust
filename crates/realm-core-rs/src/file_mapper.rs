@@ -21,16 +21,10 @@ use crate::throw::{Class, format, throw, throw_format, throw_runtime_error};
 use core::mem::offset_of;
 use core::ptr::null_mut;
 
-use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
-use crate::basic_system_errors::make_error_code as make_basic_error_code;
-use crate::cxx::StdStringObj;
 use crate::encrypted_file_mapping::{EncryptedFile, EncryptedFileMapping};
-use crate::error_category::Message;
 use crate::file::page_size;
 use crate::libstdcxx::CxxBox;
-use crate::to_string::{printable_str as printable_to_string};
-pub(crate) use crate::types::ErrorCode;
 use crate::types::Printable;
 
 const MAP_FAILED: *mut u8 = !0usize as *mut u8;
@@ -39,10 +33,6 @@ extern "C" {
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
     fn munmap(addr: *mut u8, len: usize) -> i32;
     fn msync(addr: *mut u8, len: usize, flags: i32) -> i32;
-    #[link_name = "_ZNSt3_V215system_categoryEv"]
-    fn system_category() -> *const *const usize;
-    #[link_name = "_ZNSt3_V216generic_categoryEv"]
-    fn generic_category() -> *const *const usize;
 }
 
 /// A C++ `FileAttributes`.
@@ -71,46 +61,14 @@ fn is_mmap_memory_error(err: i32) -> bool {
 
 // --- messages --------------------------------------------------------------------
 
-/// `code.message()`: the virtual `error_category::message(int)`.
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place.
-pub(crate) unsafe fn construct_message(ret: *mut u8, code: &ErrorCode) {
-    let category = code.category.cast::<u8>();
-    // SAFETY: same contract. The slot of a category's vtable is `message`.
-    unsafe { vtable_fn::<Message>(category, L::ErrorCategory_vt_message)(ret, category, code.value) }; // Throws
-}
-
-/// The bytes of the `std::string` that `build` makes.
-///
-/// # Safety
-/// `build` must construct a `std::string` at its argument.
-unsafe fn string_bytes(build: impl FnOnce(*mut u8)) -> Vec<u8> {
-    let mut s = StdStringObj::new();
-    // SAFETY: same contract. The string stays in place.
-    unsafe { s.construct(build) }; // Throws
-    s.string().as_bytes().to_vec()
-}
-
-/// `code.message()`, as bytes.
-fn error_message(code: &ErrorCode) -> Vec<u8> {
-    // SAFETY: `message` constructs a string.
-    unsafe { string_bytes(|s| construct_message(s, code)) } // Throws
-}
-
-/// `util::to_string(size_t)`: `Printable(v).str()`.
-fn to_string_uint(v: usize) -> Vec<u8> {
-    // SAFETY: `str` constructs a string.
-    unsafe {
-        string_bytes(|s| {
-            printable_to_string(s, &Printable::uint(v as u64)); // Throws
-        })
+/// `code.message()` for an `errno`. All the categories that C++ uses have the text of `strerror`.
+pub(crate) fn error_message(err: i32) -> Vec<u8> {
+    let mut text = std::io::Error::from_raw_os_error(err).to_string();
+    // Rust adds the number.
+    if let Some(end) = text.rfind(" (os error ") {
+        text.truncate(end);
     }
-}
-
-/// `get_errno_msg(prefix, err)`: `prefix + make_basic_system_error_code(err).message()`.
-pub(crate) fn errno_msg(prefix: &[u8], err: i32) -> Vec<u8> {
-    [prefix, &error_message(&make_basic_error_code(err))].concat()
+    text.into_bytes()
 }
 
 // --- exceptions ------------------------------------------------------------------
@@ -125,8 +83,7 @@ fn throw_address_space_exhausted(msg: Vec<u8>) -> ! {
 /// `throw SystemError(err_no, msg)`.
 #[cold]
 pub(crate) fn throw_system_error(err_no: i32, msg: &[u8]) -> ! {
-    // SAFETY: the function has no requirements.
-    let message = error_message(&ErrorCode { value: err_no, category: unsafe { generic_category() } });
+    let message = error_message(err_no);
     let args = [Printable::bytes(msg), Printable::bytes(&message), Printable::int(err_no.into())];
     throw_format(Class::SystemError, L::ErrorCodes_SystemError, c"%1: %2 (%3)", &args)
 }
@@ -135,9 +92,7 @@ pub(crate) fn throw_system_error(err_no: i32, msg: &[u8]) -> ! {
 /// `runtime_error(what + (": " + ec.message()))`, then `_M_code`.
 #[cold]
 pub(crate) fn throw_std_system_error(err: i32, what: &[u8]) -> ! {
-    // SAFETY: the function has no requirements.
-    let code = ErrorCode { value: err, category: unsafe { system_category() } };
-    throw_runtime_error(&[what, b": ", &error_message(&code)].concat())
+    throw_runtime_error(&[what, b": ", &error_message(err)].concat())
 }
 
 // --- mappings --------------------------------------------------------------------
@@ -201,7 +156,7 @@ pub fn mmap_export(
     let err = errno();
     let (size, offset) = (Printable::uint(size as u64), Printable::uint(offset));
     if is_mmap_memory_error(err) {
-        let message = error_message(&make_basic_error_code(err)); // Throws
+        let message = error_message(err); // Throws
         let values = [Printable::bytes(&message), size, offset];
         throw_address_space_exhausted(format(c"mmap() failed: %1 (size: %2, offset: %3)", &values));
     }
@@ -217,10 +172,11 @@ pub fn mmap_anon(size: usize) -> *mut u8 {
     if addr == MAP_FAILED {
         let err = errno();
         if is_mmap_memory_error(err) {
-            let msg = errno_msg(b"mmap() failed: ", err); // Throws
-            throw_address_space_exhausted([&msg, b" size: ".as_slice(), &to_string_uint(size)].concat());
+            let message = error_message(err);
+            let values = [Printable::bytes(&message), Printable::uint(size as u64)];
+            throw_address_space_exhausted(format(c"mmap() failed: %1 size: %2", &values));
         }
-        let what = [b"mmap() failed (size: ".as_slice(), &to_string_uint(size), b", offset is 0)"].concat();
+        let what = format(c"mmap() failed (size: %1, offset is 0)", &[Printable::uint(size as u64)]);
         throw_std_system_error(err, &what);
     }
     addr
@@ -242,7 +198,7 @@ pub unsafe fn mmap_fixed(
     // SAFETY: same contract.
     let addr = unsafe { mmap(address_request, size, protection(access), flags, fd, offset as i64) };
     if addr != MAP_FAILED && addr != address_request {
-        let mut msg = errno_msg(b"mmap() failed: ", errno()); // Throws
+        let mut msg = [b"mmap() failed: ", error_message(errno()).as_slice()].concat();
         msg.extend_from_slice(b", when mapping an already reserved memory area");
         throw_runtime_error(&msg);
     }

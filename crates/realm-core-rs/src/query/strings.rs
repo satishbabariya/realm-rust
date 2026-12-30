@@ -249,21 +249,7 @@ unsafe fn case_map_opt(out: *mut u8, v: StringData, upper: bool) -> bool {
 unsafe fn malformed_utf8_message(ret: *mut u8, v: StringData) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        util_format_string_data(ret, c"Malformed UTF-8: %1".as_ptr().cast(), &v);
-    }
-}
-
-/// `std::string util::format<StringData&>(const char*, StringData&)`
-///
-/// # Safety
-///
-/// `ret` is storage for a `std::string`; `fmt` is a NUL-terminated format; `v`'s bytes are readable.
-pub unsafe extern "C-unwind" fn util_format_string_data(ret: *mut u8, fmt: *const u8, v: &StringData) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut printable = [0u64; L::Printable_SIZE / 8];
-        crate::to_string::printable_ctor_c1(printable.as_mut_ptr().cast(), v.data, v.size);
-        crate::to_string::format(ret, fmt, printable.as_ptr().cast(), 1)
+        crate::to_string::format_into(ret.cast(), c"Malformed UTF-8: %1", &[crate::to_string::string_printable(v)]);
     }
 }
 

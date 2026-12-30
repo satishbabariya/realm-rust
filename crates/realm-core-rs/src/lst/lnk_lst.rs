@@ -219,9 +219,8 @@ impl LnkLst {
 #[cold]
 fn not_implemented(line: i64) -> ! {
     // `__FILE__` as the oracle was compiled.
-    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/list.hpp\0");
-    // SAFETY: the message and `FILE` end with a NUL, and the list of values is empty.
-    unsafe { terminate(c"Not implemented yet".as_ptr().cast(), FILE.as_ptr(), line, &mut [0, 0]) }
+    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/list.hpp");
+    terminate(c"Not implemented yet", FILE, line)
 }
 
 impl CollectionBase for LnkLst {

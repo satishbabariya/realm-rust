@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::collection_parent::elem::MixE;
-use crate::collection_parent::ostream_path;
 use crate::collection_parent::set_t::Set;
 use crate::dictionary::{string_bytes, Dictionary};
 use crate::libstdcxx::StdString;
@@ -10,11 +9,11 @@ use crate::link_translator::{translate, LinkVisitor};
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
 use crate::lst::{KeyE, Lst};
-use crate::mixed::ostream_mixed;
 use crate::path_element::{FullPath, Path};
 use crate::set::lnk_set::LnkSet;
 use crate::to_json::obj_to_json;
-use crate::to_string::ostringstream_str_of;
+use crate::printable::Print;
+use crate::to_string::written_into;
 
 /// `BacklinkTraverser`: finds the index of the link to `target`, for a collection with an index.
 struct BacklinkTraverser<'a> {
@@ -177,14 +176,14 @@ pub unsafe fn get_id(ret: *mut u8, this: *const Obj) -> *mut u8 {
     unsafe {
         let this = &*this;
         // Throws
-        ostringstream_str_of(ret.cast::<StdString>(), |out| {
+        written_into(ret.cast::<StdString>(), |out| {
             let mut path = this.path(); // Throws
             let top_table = this.group_table(path.top_table); // Throws
             let top_table = Table::from_ref(&top_table); // Throws
             out.string_data(table_get_class_name(top_table).as_bytes()).put(b'['); // Throws
             if top_table.primary_key_col() != COL_NULL {
                 let primary_key = table_get_primary_key(top_table, path.top_objkey); // Throws
-                ostream_mixed(out.as_mut_ptr().cast(), &primary_key); // Throws
+                primary_key.print(out); // Throws
             } else {
                 out.write(b"ObjKey(").long(path.top_objkey).write(b")"); // Throws
             }
@@ -192,9 +191,8 @@ pub unsafe fn get_id(ret: *mut u8, this: *const Obj) -> *mut u8 {
             if let Some(first) = path.path_from_top.as_slice().first() {
                 let col = first.as_column().expect("a path starts with a column");
                 path.path_from_top.set_first_key(name_bytes(top_table.column_name(col))); // Throws
-                ostream_path(out.as_mut_ptr().cast(), core::ptr::from_ref(&path.path_from_top).cast()); // Throws
+                path.path_from_top.print(out); // Throws
             }
-            path
         });
     }
     ret
@@ -207,7 +205,7 @@ pub unsafe fn get_id(ret: *mut u8, this: *const Obj) -> *mut u8 {
 pub unsafe extern "C-unwind" fn to_string(ret: *mut u8, this: *const Obj) -> *mut u8 {
     // SAFETY: same contract. The stream is constructed.
     unsafe {
-        ostringstream_str_of(ret.cast::<StdString>(), |out| obj_to_json(this.cast(), out.as_mut_ptr(), 0)); // Throws
+        written_into(ret.cast::<StdString>(), |out| obj_to_json(&*this, out, 0)); // Throws
     }
     ret
 }

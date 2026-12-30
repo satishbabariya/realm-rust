@@ -15,7 +15,6 @@ use crate::base64;
 use crate::cxx::{with_string, StdStringObj};
 use crate::dictionary::json::{call_with_mixed, nested_to_json, FunctionRef};
 use crate::libstdcxx::StdString;
-use crate::memory_output_stream::Ios;
 use crate::mixed_value::MixedValue;
 use crate::obj::{get_any, get_target_table, Obj};
 use crate::serializer::timestamp_text;
@@ -23,7 +22,7 @@ use crate::table::objects::{
     get_class_name, get_name, get_primary_key, get_primary_key_column,
 };
 use crate::table_ref::{const_table_ref_bool, table_ref_arrow};
-use crate::to_string::{OStream, Ostream};
+use crate::to_string::OStream;
 use crate::types::{data_type, Mixed, ObjLink, TableRef, Timestamp};
 
 pub(crate) mod insert;
@@ -47,15 +46,14 @@ const TABLE_TYPE_EMBEDDED: u8 = 1;
 // ---------------------------------------------------------------------------
 
 /// `std::numeric_limits<T>::digits10 + 1`
-const FLOAT_PRECISION: i64 = 7;
-const DOUBLE_PRECISION: i64 = 16;
+const FLOAT_PRECISION: usize = 7;
+const DOUBLE_PRECISION: usize = 16;
 
 /// `out_floats<T>(out, value)`: restores the precision, but as in C++ not `std::scientific`.
-fn out_floats(out: &mut OStream, value: f64, precision: i64) {
-    let old = out.ios().set_precision(precision);
-    out.ios().set_flags(Ios::FLOATFIELD, Ios::SCIENTIFIC);
-    out.double(value); // Throws
-    out.ios().set_precision(old);
+fn out_floats(out: &mut OStream, value: f64, precision: usize) {
+    let old = out.set_precision(precision);
+    out.set_scientific();
+    out.double(value).set_precision(old);
 }
 
 /// The characters that `out_string` escapes, and what it writes after the backslash.
@@ -240,10 +238,10 @@ fn write_mixed(out: &mut OStream, value: MixedValue, mode: i32) {
 /// `void Mixed::to_json(std::ostream&, JSONOutputMode) const noexcept`
 ///
 /// # Safety
-/// `this` must be a mixed whose string or binary can be read, `out` a live stream.
-pub unsafe extern "C" fn mixed_to_json(this: *const Mixed, out: *mut Ostream, mode: i32) {
+/// `this` must be a mixed whose string or binary can be read.
+pub unsafe fn mixed_to_json(this: &Mixed, out: &mut OStream, mode: i32) {
     // SAFETY: same contract.
-    let (value, out) = unsafe { (MixedValue::of(&*this), OStream::from_raw(out)) };
+    let value = unsafe { MixedValue::of(this) };
     noexcept(|| write_mixed(out, value, mode))
 }
 
@@ -267,7 +265,7 @@ unsafe fn is_embedded(table: *const u8) -> bool {
 /// What the lambda `print_link` of `Obj::to_json` captures.
 struct PrintLink<'a> {
     obj: &'a Obj,
-    out: *mut Ostream,
+    out: &'a mut OStream,
     mode: i32,
     /// The table that the links of the column go to, or null.
     target_table: TableRef,
@@ -282,8 +280,8 @@ struct PrintLink<'a> {
 unsafe extern "C-unwind" fn print_link(link: *mut u8, value: *const Mixed) {
     // SAFETY: same contract. The target of a link exists.
     unsafe {
-        let PrintLink { obj, out, mode, target_table } = &*link.cast::<PrintLink>();
-        let (out, mode) = (OStream::from_raw(*out), *mode);
+        let PrintLink { obj, out, mode, target_table } = &mut *link.cast::<PrintLink>();
+        let (out, mode) = (&mut **out, *mode);
         // A link without a table has only the object key.
         let ObjLink { key: obj_key, table: table_key, .. } = ObjLink::from_payload((*value).w);
         // Without a table for the column, it must be a typed link.
@@ -301,7 +299,7 @@ unsafe extern "C-unwind" fn print_link(link: *mut u8, value: *const Mixed) {
                 out.write(b"\", \"value\": "); // Throws
             }
             let target = Table::from_ref(&target_table).clusters.get(obj_key); // Throws
-            obj_to_json((&raw const target).cast(), out.as_mut_ptr(), mode); // Throws
+            obj_to_json(&target, out, mode); // Throws
             if mode == MODE_XJSON_PLUS {
                 out.write(b"}}"); // Throws
             }
@@ -315,7 +313,7 @@ unsafe extern "C-unwind" fn print_link(link: *mut u8, value: *const Mixed) {
             }
             if pk_col_key != NULL_COL_KEY {
                 let primary_key = get_primary_key(Table::from_ptr(table_ref_arrow(&target_table)), obj_key); // Throws
-                mixed_to_json(&primary_key, out.as_mut_ptr(), mode);
+                mixed_to_json(&primary_key, out, mode);
             } else {
                 out.long(obj_key); // Throws
             }
@@ -329,12 +327,10 @@ unsafe extern "C-unwind" fn print_link(link: *mut u8, value: *const Mixed) {
 /// `void Obj::to_json(std::ostream& out, JSONOutputMode output_mode) const`
 ///
 /// # Safety
-/// `this` must be a constructed `Obj`, and `out` a constructed `std::ostream`.
-pub unsafe fn obj_to_json(this: *const u8, out: *mut Ostream, mode: i32) {
+/// The object must be valid.
+pub unsafe fn obj_to_json(obj: &Obj, out: &mut OStream, mode: i32) {
     // SAFETY: same contract. A `TableRef` checks that its table is still there.
     unsafe {
-        let obj = &*this.cast::<Obj>();
-        let out = OStream::from_raw(out);
         let mut first = true;
         out.write(b"{"); // Throws
         if mode == MODE_JSON
@@ -369,7 +365,7 @@ pub unsafe fn obj_to_json(this: *const u8, out: *mut Ostream, mode: i32) {
 unsafe fn column_to_json(obj: &Obj, col_key: i64, out: &mut OStream, mode: i32) {
     // SAFETY: same contract. The callback gets the state that it needs, which stays alive.
     unsafe {
-        let mut link = PrintLink { obj, out: out.as_mut_ptr(), mode, target_table: TableRef::NULL };
+        let mut link = PrintLink { obj, out: out, mode, target_table: TableRef::NULL };
         if (col_key >> COL_TYPE_SHIFT) & COL_TYPE_MASK == COL_TYPE_LINK {
             link.target_table = get_target_table(obj, col_key); // Throws
             table_ref_arrow(&link.target_table); // Throws
@@ -387,7 +383,7 @@ unsafe fn column_to_json(obj: &Obj, col_key: i64, out: &mut OStream, mode: i32) 
             data_type::DICTIONARY | data_type::LIST => {
                 nested_to_json(obj.table_ref(), 0, &value, out, mode, print_link); // Throws
             }
-            _ => mixed_to_json(&value, out.as_mut_ptr(), mode),
+            _ => mixed_to_json(&value, out, mode),
         }
     }
 }

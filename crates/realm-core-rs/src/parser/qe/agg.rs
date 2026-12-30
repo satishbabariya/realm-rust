@@ -31,21 +31,12 @@ use crate::dictionary::Dictionary;
 use crate::query_expression::value_base_init_for_links;
 use crate::terminate::terminate as util_terminate;
 
-static QE_HPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/query_expression.hpp\0").as_bytes();
+const QE_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/query_expression.hpp");
 
 /// `REALM_UNREACHABLE()` in `do_dictionary_agg` (query_expression.hpp:3809):
 /// only the `Mixed` operations aggregate dictionaries.
-///
-/// # Safety
-///
-/// None beyond `util::terminate`'s: it never returns.
-unsafe fn dictionary_agg_unreachable() -> ! {
-    // SAFETY: `terminate` takes a message, a file name and a line, all valid C strings
-    // or integers, and an empty argument list.
-    unsafe {
-        let mut list = [0usize, 0usize];
-        util_terminate(c"Unreachable code".as_ptr().cast(), QE_HPP.as_ptr(), 3809, &mut list)
-    }
+fn dictionary_agg_unreachable() -> ! {
+    util_terminate(c"Unreachable code", QE_HPP, 3809)
 }
 
 // ---------------------------------------------------------------------------

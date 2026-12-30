@@ -100,7 +100,7 @@ impl Status {
         // SAFETY: this constructs the string. A `Printable` borrows what it prints.
         unsafe {
             Self::with_reason(code, |text| {
-                crate::to_string::format(text, fmt.as_ptr().cast(), args.as_ptr(), args.len()); // Throws
+                crate::to_string::format_into(text.cast(), fmt, args); // Throws
             })
         }
     }

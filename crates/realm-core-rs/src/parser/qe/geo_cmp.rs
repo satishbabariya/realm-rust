@@ -21,12 +21,12 @@ use crate::query_expression::{
     LinkFn, LocalObj, NewGuard,
 };
 use crate::query_engine::strings::link_map_destroy;
-use crate::to_string::{OStream, Ostream, STRINGSTREAM_WORDS, destroy_stringstream, release_stringstream_buf, string_printable, stringstream_ctor, stringstream_str};
+use crate::to_string::{string_printable, written_into};
 use crate::unicode::std_string_dispose;
 use crate::geospatial::{
     Geospatial,
     geo_region_c1, geo_region_contains, geo_region_d1,
-    geo_region_get_conversion_status, geospatial_ostream_insert, geospatial_point_from_obj,
+    geo_region_get_conversion_status, geospatial_point_from_obj,
 };
 use crate::query::q::query_c1_expr as query_from_expression;
 use crate::table::objects::get_class_name as table_get_class_name;
@@ -147,18 +147,6 @@ fn p_string(s: &[u8]) -> Printable<'_> {
     Printable::bytes(s)
 }
 
-/// The `Printable(const Geospatial&)` callback: `os << geo`.
-///
-/// # Safety
-///
-/// `os` is a live ostream and `p` a constructed `Geospatial`.
-pub unsafe extern "C-unwind" fn printable_geospatial_fun(os: *mut Ostream, p: *const u8) {
-    // SAFETY: the caller's contract.
-    unsafe {
-        geospatial_ostream_insert(OStream::from_raw(os), &*p.cast());
-    }
-}
-
 /// The `GeoWithinCompare` constructor's status check: throws
 /// `InvalidArgument(status.code(), format("Invalid region ... '%1': '%2'",
 /// m_bounds, status.reason()))` when the region did not convert.
@@ -179,9 +167,7 @@ unsafe fn check_conversion(this: *const u8) {
         let _sg = Guard::new(|| crate::status::error_info_unbind_ptr(status.cast()));
         let reason = s_bytes(status.add(L::StatusErrorInfo_m_reason));
         let args = [
-            Printable::with(&*this.add(GWC_GEO).cast::<Geospatial>(), |out, geo| {
-                geospatial_ostream_insert(out, geo);
-            }),
+            Printable::Value(&*this.add(GWC_GEO).cast::<Geospatial>()),
             p_string(reason),
         ];
         let fmt = c"Invalid region in GEOWITHIN query for parameter '%1': '%2'";
@@ -465,12 +451,7 @@ unsafe fn print_value_geospatial_copy(ret: *mut u8, geo: *const u8) {
         let cp: *mut u8 = copy.as_mut_ptr().cast();
         super::geo::geospatial_copy(cp, geo);
         let _cg = Guard::new(|| crate::geospatial::geospatial_destroy(cp));
-        let mut ss = crate::cxx::CxxObj::<STRINGSTREAM_WORDS>::new();
-        stringstream_ctor(ss.ptr());
-        ss.constructed(destroy_stringstream);
-        geospatial_ostream_insert(OStream::from_raw(ss.ptr().add(L::StdStringstream_ostream)), &*cp.cast());
-        stringstream_str(ret, ss.ptr());
-        release_stringstream_buf(ss.ptr());
+        written_into(ret.cast(), |out| (*cp.cast::<Geospatial>()).print(out));
     }
 }
 

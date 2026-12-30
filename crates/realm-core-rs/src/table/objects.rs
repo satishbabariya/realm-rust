@@ -58,17 +58,7 @@ fn global_key(primary_key: &Mixed) -> GlobalKey {
 
 /// `Printable(const Mixed&)`
 pub(crate) fn print_mixed(value: &Mixed) -> Printable<'_> {
-    // SAFETY: the stream is constructed. A string in the value is that of a live object, or of the caller.
-    Printable::with(value, |out, value| unsafe {
-        crate::mixed::ostream_mixed(out.as_mut_ptr(), value); // Throws
-    })
-}
-
-/// `Printable(const ObjKey&)`
-pub(crate) fn print_obj_key(key: &i64) -> Printable<'_> {
-    Printable::with(key, |out, key| {
-        out.write(b"ObjKey(").long(*key).write(b")"); // Throws
-    })
+    Printable::Value(value)
 }
 
 impl Table {
@@ -302,7 +292,7 @@ pub extern "C-unwind" fn create_object_with_primary_key(
     if let Some(tombstone_key) = tombstone_key {
         if let Some(repl) = repl {
             repl.log_object(c"Cancel tombstone on '%1': %2", || {
-                [text(get_class_name(t)), print_obj_key(&tombstone_key)]
+                [text(get_class_name(t)), Printable::ObjKey(tombstone_key)]
             }); // Throws
         }
         replace_tombstone(t, tombstone_key, &mut obj); // Throws
@@ -522,7 +512,7 @@ pub fn get_or_create_tombstone(t: &Table, key: i64, pk_col: i64, pk_val: Mixed) 
     }
     if let Some(repl) = t.repl() {
         repl.log_object(c"Create tombstone for object '%1' with primary key %2 : %3", || {
-            [text(get_class_name(t)), print_mixed(&pk_val), print_obj_key(&tombstone_key)]
+            [text(get_class_name(t)), print_mixed(&pk_val), Printable::ObjKey(tombstone_key)]
         }); // Throws
     }
     let mut values = LocalVec::new();

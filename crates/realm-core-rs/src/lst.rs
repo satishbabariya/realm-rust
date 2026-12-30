@@ -435,7 +435,7 @@ unsafe fn list_to_json(list: &dyn CollectionBase, out: &mut OStream, mode: i32, 
             if value.is_type(data_type::LINK) || value.is_type(data_type::TYPED_LINK) {
                 call_with_mixed(print_link, &value); // Throws
             } else {
-                mixed_to_json(&value, out.as_mut_ptr(), mode);
+                mixed_to_json(&value, out, mode);
             }
         }
     }

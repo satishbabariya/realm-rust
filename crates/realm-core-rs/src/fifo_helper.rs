@@ -25,7 +25,7 @@
 
 use crate::abi::layout as L;
 use crate::error::attempt;
-use crate::file_mapper::{errno_msg, throw_system_error};
+use crate::file_mapper::{error_message, throw_system_error};
 use crate::throw::{format, throw_file_access_error};
 use crate::types::{Printable, StringView};
 
@@ -45,7 +45,7 @@ fn throw_not_a_fifo(path: &[u8]) -> ! {
 /// `throw SystemError(err, format_errno("Failed to create fifo at '%2': %1", err, path))`
 #[cold]
 fn throw_create_failed(err: i32, path: &[u8]) -> ! {
-    throw_system_error(err, &format(c"Failed to create fifo at '%2': %1", &[&errno_msg(b"", err), path].map(Printable::bytes)))
+    throw_system_error(err, &format(c"Failed to create fifo at '%2': %1", &[&error_message(err), path].map(Printable::bytes)))
 }
 
 /// The anonymous-namespace `check_is_fifo(path)`.

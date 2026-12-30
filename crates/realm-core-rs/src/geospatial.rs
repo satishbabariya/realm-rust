@@ -29,6 +29,7 @@ use crate::lst::Lst;
 use crate::obj::{get_t_string as obj_get_string, Obj};
 use crate::status::Status;
 use crate::table::{Table, COLKEY_NULL};
+use crate::printable::Print;
 use crate::to_string::{format_into, with_built_string, with_format, OStream};
 use crate::types::{Printable, StringData};
 
@@ -117,7 +118,7 @@ impl GeoPoint {
 
     /// `Printable(const GeoPoint&)`: prints `Geospatial(point)`.
     fn printable(&self) -> Printable<'_> {
-        Printable::with(self, |out, point| Geospatial::from_point(Some(*point)).print(out))
+        Printable::Value(self)
     }
 }
 
@@ -334,10 +335,10 @@ impl Geospatial {
     }
 
     /// `out << *this`
-    fn print(&self, out: &mut OStream) {
+    pub(crate) fn print(&self, out: &mut OStream) {
         // SAFETY: this constructs the string.
         unsafe {
-            with_built_string(|string| self.to_string(string), |text| out.write(text).as_mut_ptr()); // Throws
+            with_built_string(|string| self.to_string(string), |text| _ = out.write(text)); // Throws
         }
     }
 
@@ -600,10 +601,10 @@ pub(crate) unsafe fn geospatial_destroy(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { this.cast::<Geospatial>().drop_in_place() }
 }
-/// `std::ostream& operator<<(std::ostream&, const Geospatial&)`
-pub extern "C-unwind" fn geospatial_ostream_insert<'a>(out: &'a mut OStream, geo: &Geospatial) -> &'a mut OStream {
-    geo.print(out); // Throws
-    out
+impl Print for Geospatial {
+    fn print(&self, out: &mut OStream) {
+        Geospatial::print(self, out); // Throws
+    }
 }
 /// `Status Geospatial::is_valid() const noexcept`
 ///
@@ -667,4 +668,10 @@ pub unsafe fn geospatial_point_from_obj(
     let (type_col, coords_col) = (find(type_col, TYPE_COL), find(coords_col, COORDS_COL)); // Throws
     // SAFETY: same contract.
     unsafe { Optional::write(ret, read_point(obj, type_col, coords_col)) } // Throws
+}
+
+impl Print for GeoPoint {
+    fn print(&self, out: &mut OStream) {
+        Geospatial::from_point(Some(*self)).print(out); // Throws
+    }
 }

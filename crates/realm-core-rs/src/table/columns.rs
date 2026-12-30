@@ -23,14 +23,12 @@ pub(crate) const TYPE_TOP_LEVEL: u8 = 0;
 pub(crate) const TYPE_EMBEDDED: u8 = 1;
 pub(crate) const TYPE_TOP_LEVEL_ASYMMETRIC: u8 = 2;
 
-static TABLE_CPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/table.cpp\0").as_bytes();
+const TABLE_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/table.cpp");
 
 /// `util::terminate(message, __FILE__, line)` in table.cpp.
 #[cold]
 pub(super) fn terminate(message: &CStr, line: i64) -> ! {
-    let mut no_values = [0; 2];
-    // SAFETY: both strings end with a zero, and the list of values is empty.
-    unsafe { crate::terminate::terminate(message.as_ptr().cast(), TABLE_CPP.as_ptr(), line, &mut no_values) }
+    crate::terminate::terminate(message, TABLE_CPP, line)
 }
 
 /// `throw IllegalOperation(message)`

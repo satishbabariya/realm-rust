@@ -18,11 +18,11 @@ use crate::file::file_remove;
 use crate::object_store::collection_notifier::lock;
 use crate::object_store::external_commit_helper::{normalize_dir, ExternalCommitHelper};
 use crate::object_store::scheduler::make_frozen;
-use crate::terminate::terminate_at;
+use crate::terminate::terminate;
 use crate::transaction::commit;
 use notify::Notifiers;
 
-const REALM_COORDINATOR_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/impl/realm_coordinator.cpp\0");
+const REALM_COORDINATOR_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/impl/realm_coordinator.cpp");
 
 // ---------------------------------------------------------------------------
 // The start of the process
@@ -302,7 +302,7 @@ impl RealmCoordinator {
     pub(super) fn bind_to_context(&self, realm: &Realm) {
         let mut state = lock(&self.shared.state);
         let Some(registered) = state.realms.iter_mut().find(|registered| registered.realm.is_for(realm)) else {
-            terminate_at(c"Invalid Realm passed to bind_to_context()", REALM_COORDINATOR_CPP, 412)
+            terminate(c"Invalid Realm passed to bind_to_context()", REALM_COORDINATOR_CPP, 412)
         };
         registered.scheduler = realm.scheduler.get();
     }
@@ -325,7 +325,7 @@ impl RealmCoordinator {
             return;
         }
         if config.force_sync_history {
-            terminate_at(c"Realm was not built with sync enabled", REALM_COORDINATOR_CPP, 467);
+            terminate(c"Realm was not built with sync enabled", REALM_COORDINATOR_CPP, 467);
         }
         let resets_file = matches!(config.schema_mode, MODE_SOFT_RESET | MODE_HARD_RESET);
         let fallback_path = &config.fifo_files_fallback_path;

@@ -19,7 +19,7 @@ const IX_CIRCLE: u32 = 4;
 const T_GEOSPATIAL: i32 = 22;
 const _: () = assert!(GN_GEO + GEO_SIZE == 0x60 && GEO_INDEX == 48 && GEO_REGION == 56);
 
-const DRIVER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/parser/driver.cpp\0");
+const DRIVER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/parser/driver.cpp");
 
 extern "C" {
     #[link_name = "_ZTVN5realm12query_parser14GeospatialNodeE"]
@@ -365,7 +365,7 @@ pub unsafe extern "C-unwind" fn geo_within_node_visit(ret: *mut u8, this: *mut u
             throw_fmt(
                 QErr::Query,
                 c"The right hand side of 'geoWithin' must be a valid Geospatial value, got '%1'",
-                || [crate::db::p_callback(gp, printable_geospatial)],
+                || [Printable::Value(&*gp.cast::<crate::geospatial::Geospatial>())],
             );
         }
         let mut status: *mut u8 = core::ptr::null_mut();
@@ -390,16 +390,6 @@ pub unsafe extern "C-unwind" fn geo_within_node_visit(ret: *mut u8, this: *mut u
     }
 }
 
-/// # Safety
-///
-/// `os` points to a live `std::ostream` and `p` to a live `Geospatial`.
-unsafe extern "C-unwind" fn printable_geospatial(os: *mut u8, p: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        crate::parser::qe::geo_cmp::printable_geospatial_fun(os, p)
-    }
-}
-
 /// `REALM_ASSERT_3(left, cmp, right)` failure (`util::terminate` with both values).
 #[cold]
 fn assert3(line: i64, msg: &core::ffi::CStr, l: u64, r: u64, chars: bool) -> ! {
@@ -411,10 +401,7 @@ fn assert3(line: i64, msg: &core::ffi::CStr, l: u64, r: u64, chars: bool) -> ! {
     } else {
         [p_u(l), p_u(r)]
     };
-    let mut list: [usize; 2] = [p.as_ptr() as usize, 2];
-    // SAFETY: the message and file are C strings, and `list` is the
-    // `{data, size}` of the two printables, which outlive the call.
-    unsafe { super::cols::util_terminate(msg.as_ptr().cast(), DRIVER_CPP.as_ptr(), line, &mut list) }
+    crate::terminate::terminate_with_info(msg, DRIVER_CPP, line, c"", &p)
 }
 
 /// The `type_String` branch: parse `"simulated GEOWITHIN " + str` with a
@@ -476,8 +463,7 @@ unsafe fn geo_from_string_argument(geo_from_argument: &mut GeoBuf, args: *mut u8
         let result: *mut u8 = rd(sub_driver, D_RESULT);
         let node = dyn_cast(result, &raw const TI_QUERY_NODE, &raw const TI_GEO_WITHIN_NODE);
         if node.is_null() {
-            let mut empty = [0usize; 2];
-            super::cols::util_terminate(c"Assertion failed: node".as_ptr().cast(), DRIVER_CPP.as_ptr(), 910, &mut empty);
+            super::cols::util_terminate(c"Assertion failed: node", DRIVER_CPP, 910);
         }
         let geo: *mut u8 = rd(node, GW_GEO);
         if !geo.is_null() {

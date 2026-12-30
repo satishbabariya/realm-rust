@@ -53,7 +53,7 @@ pub(crate) unsafe fn set_to_json(set: &dyn CollectionBase, out: &mut OStream, mo
             if value.is_type(data_type::LINK) || value.is_type(data_type::TYPED_LINK) {
                 call_with_mixed(print_link, &value); // Throws
             } else {
-                mixed_to_json(&value, out.as_mut_ptr(), mode); // Throws
+                mixed_to_json(&value, out, mode); // Throws
             }
         }
     }

@@ -14,7 +14,8 @@ use super::shared_realm::RealmRef;
 use crate::collection::base::{CollectionBase, CollectionPtr};
 use crate::obj::Obj;
 use crate::table::Table;
-use crate::to_string::with_ostringstream_str;
+use crate::printable::Print;
+use crate::to_string::OStream;
 use crate::transaction::Transaction;
 
 impl dyn CollectionBase + '_ {
@@ -23,13 +24,10 @@ impl dyn CollectionBase + '_ {
         let mut path = self.short_path(); // Throws
         // SAFETY: the name is in the file until that changes.
         path.set_first_key(unsafe { self.property_name().as_bytes() }.unwrap_or_default()); // Throws
-        with_ostringstream_str(
-            |out| {
-                out.write(self.collection_type().name()).put(b' ').write(&id_of(&self.obj())); // Throws
-                path.write_to(out); // Throws
-            },
-            |text| text.as_bytes().to_vec(),
-        ) // Throws
+        OStream::text_of(|out| {
+            out.write(self.collection_type().name()).put(b' ').write(&id_of(&self.obj())); // Throws
+            path.print(out);
+        })
     }
 
     /// The changes in this collection are added to `info`. The result is that of `add_collection`.

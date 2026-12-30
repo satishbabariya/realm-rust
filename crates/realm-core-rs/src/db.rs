@@ -70,8 +70,8 @@ pub(crate) use shared::{LockType, ReadLockInfo};
 pub(crate) use txn::TransactionRef;
 pub(crate) use async_helper::OpenSettings;
 
-const DB_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.cpp\0");
-const DB_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.hpp\0");
+const DB_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.cpp");
+const DB_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.hpp");
 
 extern "C" {
     #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
@@ -294,31 +294,11 @@ fn throw_bad_weak_ptr() -> ! {
 // Logging, for files that are not converted yet
 // ---------------------------------------------------------------------------
 
-const _: () = {
-    assert!(size_of::<Printable>() == L::Printable_SIZE);
-    assert!(L::Printable_m_uint == 8 && L::Printable_m_string_len == 8 && L::StringView_len_then_ptr);
-    assert!(L::Printable_m_callback_data == 8 && L::Printable_m_callback_fn == 16);
-    assert!(L::Printable_Type_Int == Printable::INT && L::Printable_Type_Uint == Printable::UINT);
-    assert!(L::Printable_Type_Double == Printable::DOUBLE && L::Printable_Type_String == Printable::STRING);
-    assert!(L::Printable_Type_Callback == Printable::CALLBACK);
-};
-
 pub(crate) fn p_uint(v: u64) -> Printable<'static> {
     Printable::uint(v)
 }
 pub(crate) fn p_int(v: i64) -> Printable<'static> {
     Printable::int(v)
-}
-/// `Printable` of kind `Callback`: `f(os, data)` prints the value.
-///
-/// # Safety
-/// During `'a`, a call of `f` with a constructed `std::ostream` and `data` must be sound.
-pub(crate) unsafe fn p_callback<'a>(
-    data: *const u8,
-    f: unsafe extern "C-unwind" fn(*mut u8, *const u8),
-) -> Printable<'a> {
-    // SAFETY: same contract.
-    unsafe { Printable::callback(data, f) }
 }
 pub(crate) fn p_bytes(s: &[u8]) -> Printable<'_> {
     Printable::bytes(s)
@@ -461,9 +441,7 @@ fn throw_runtime_error(code: i32, msg: &[u8]) -> ! {
 /// `REALM_ASSERT_RELEASE(c)` / `REALM_UNREACHABLE()` failure in db.cpp.
 #[cold]
 fn db_terminate(msg: &CStr, line: i64) -> ! {
-    let mut empty = [0usize; 2];
-    // SAFETY: the strings end with a NUL.
-    unsafe { crate::terminate::terminate(msg.as_ptr().cast(), DB_CPP.as_ptr(), line, &mut empty) }
+    crate::terminate::terminate(msg, DB_CPP, line)
 }
 
 /// `ReadLockInfo::check()`: `REALM_ASSERT_RELEASE_EX((m_top_ref & 7) == 0 &&
@@ -473,17 +451,13 @@ pub(crate) fn read_lock_check(lock: &ReadLockInfo) {
         return;
     }
     let values = [lock.version, lock.reader_idx, lock.top_ref, lock.file_size].map(p_uint);
-    let mut list = [values.as_ptr() as usize, values.len()];
-    // SAFETY: the strings end with a NUL, and the list has the values.
-    unsafe {
-        crate::terminate::terminate_with_info(
-            c"Assertion failed: (m_top_ref & 7) == 0 && m_top_ref < m_file_size".as_ptr().cast(),
-            DB_HPP.as_ptr(),
-            476,
-            c"(m_version, m_reader_idx, m_top_ref, m_file_size)".as_ptr().cast(),
-            &mut list,
-        )
-    }
+    crate::terminate::terminate_with_info(
+        c"Assertion failed: (m_top_ref & 7) == 0 && m_top_ref < m_file_size",
+        DB_HPP,
+        476,
+        c"(m_version, m_reader_idx, m_top_ref, m_file_size)",
+        &values,
+    )
 }
 
 // ---------------------------------------------------------------------------

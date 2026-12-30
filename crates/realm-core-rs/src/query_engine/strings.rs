@@ -1095,7 +1095,7 @@ impl Printable<'_> {
 pub(crate) unsafe fn util_format(ret: *mut u8, fmt: &core::ffi::CStr, args: &[Printable]) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        crate::to_string::format(ret, fmt.as_ptr().cast(), args.as_ptr().cast(), args.len());
+        crate::to_string::format_into(ret.cast(), fmt, args);
     }
 }
 
@@ -1681,11 +1681,8 @@ pub unsafe extern "C-unwind" fn string_node_fulltext_describe_condition(ret: *mu
 /// `REALM_UNREACHABLE()` (query_engine.hpp:2108).
 #[export_name = "_ZN5realm18StringNodeFulltext17_find_first_localEmm"]
 pub extern "C-unwind" fn string_node_fulltext_find_first_local_impl(_this: *mut u8, _s: usize, _e: usize) -> usize {
-    static HPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/query_engine.hpp\0").as_bytes();
-    let mut list = [0usize, 0usize];
-    // SAFETY: the message and file name are NUL-terminated; `list` is an
-    // empty argument list.
-    unsafe { util_terminate(c"Unreachable code".as_ptr().cast(), HPP.as_ptr(), 2108, &mut list) }
+    const HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/query_engine.hpp");
+    util_terminate(c"Unreachable code", HPP, 2108)
 }
 
 /// `void StringNodeFulltext::_search_index_init()`

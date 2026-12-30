@@ -68,14 +68,6 @@ pub struct MemRef {
     pub r#ref: usize,
 }
 
-/// `std::error_code`. A category is an object that starts with its vtable pointer.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct ErrorCode {
-    pub value: i32,
-    pub category: *const *const usize,
-}
-
 /// `std::string_view`, whose libstdc++ layout puts the length first.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -224,7 +216,7 @@ const _: () = {
     assert!(data_type::TYPED_LINK == L::DataType_TypedLink && data_type::UUID == L::DataType_UUID);
     assert!(data_type::LIST == L::DataType_List && data_type::DICTIONARY == L::DataType_Dictionary);
     assert!(L::Mixed_string_val == 8 && L::Mixed_link_val == 8);
-    assert!(size_of::<ErrorCode>() == 16 && size_of::<FunctionRef>() == 16);
+    assert!(size_of::<FunctionRef>() == 16);
     assert!(size_of::<StringView>() == 16 && L::StringView_len_then_ptr);
     assert!(size_of::<Timestamp>() == L::Timestamp_SIZE);
     assert!(offset_of!(Timestamp, seconds) == L::Timestamp_m_seconds);

@@ -9,6 +9,7 @@ use core::ptr::addr_of_mut;
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new};
 use crate::libstdcxx::{StdString, StdVec};
+use crate::printable::Print;
 use crate::to_string::OStream;
 
 #[repr(C)]
@@ -156,7 +157,7 @@ impl PathElement {
     }
 
     /// `out << *this`
-    pub(crate) fn write_to(&self, out: &mut OStream) {
+    fn write_to(&self, out: &mut OStream) {
         // SAFETY: the type says which member of the union is constructed. An index and a column
         // key are both one word.
         let (index, key) = unsafe {
@@ -243,7 +244,7 @@ impl Path {
     }
 
     /// `out << path`
-    pub(crate) fn write_to(&self, out: &mut OStream) {
+    fn write_to(&self, out: &mut OStream) {
         for element in self.0.as_slice() {
             out.put(b'['); // Throws
             element.write_to(out); // Throws
@@ -341,3 +342,15 @@ const _: () = {
     assert!(offset_of!(FullPath, top_objkey) == L::FullPath_top_objkey);
     assert!(offset_of!(FullPath, path_from_top) == L::FullPath_path_from_top);
 };
+
+impl Print for PathElement {
+    fn print(&self, out: &mut OStream) {
+        self.write_to(out);
+    }
+}
+
+impl Print for Path {
+    fn print(&self, out: &mut OStream) {
+        self.write_to(out);
+    }
+}

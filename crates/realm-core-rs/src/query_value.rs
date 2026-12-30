@@ -23,7 +23,8 @@
 use crate::throw::{Class, throw};
 use crate::abi::layout as L;
 use crate::unicode::{std_string_dispose, std_string_from_bytes, std_string_init_resized};
-use crate::to_string::format as util_format;
+use crate::to_string::format;
+use crate::types::Printable;
 
 #[repr(C)]
 pub struct TypeOfValue {
@@ -161,31 +162,11 @@ fn throw_invalid_query_arg(msg: &[u8]) -> ! {
 }
 
 /// `throw InvalidQueryArgError(util::format(fmt, args...))` with StringData
-/// arguments. Takes at most two arguments.
+/// arguments.
 #[cold]
 fn throw_invalid_query_arg_fmt(fmt: &core::ffi::CStr, args: &[&[u8]]) -> ! {
-    assert!(args.len() <= 2);
-    let mut printables = [[0u64; 4]; 2];
-    for (i, a) in args.iter().enumerate() {
-        // SAFETY: each slot is 32 bytes, 8-aligned (a util::Printable); `a`
-        // stays alive until the message is copied below.
-        unsafe { crate::to_string::printable_ctor_c1(printables[i].as_mut_ptr().cast(), a.as_ptr(), a.len()) };
-    }
-    let mut s = [0u64; L::StdString_SIZE / 8];
-    let sp = s.as_mut_ptr().cast::<u8>();
-    // SAFETY: `sp` is uninitialised std::string storage that util::format
-    // constructs (sret); `fmt` is NUL-terminated and names only %1..%len of
-    // the `args.len()` constructed Printables. The result's data pointer and
-    // length are read from the constructed string before it is disposed.
-    let msg = unsafe {
-        util_format(sp, fmt.as_ptr().cast(), printables.as_ptr().cast(), args.len());
-        let ptr = *(sp.add(L::StdString_ptr) as *const *const u8);
-        let len = *(sp.add(L::StdString_len) as *const usize);
-        let msg = core::slice::from_raw_parts(ptr, len).to_vec();
-        std_string_dispose(sp);
-        msg
-    };
-    throw_invalid_query_arg(&msg)
+    let args: Vec<_> = args.iter().map(|text| Printable::bytes(text)).collect();
+    throw_invalid_query_arg(&format(fmt, &args))
 }
 
 /// `get_single_from(std::string_view)`: case-insensitive (ASCII) lookup.

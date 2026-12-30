@@ -389,11 +389,8 @@ impl SlabAlloc {
             let mut args = LocalVec::new();
             values.iter().for_each(|value| args.push(Printable::uint(*value as u64)));
             args.push(Printable::bytes(path));
-            let mut list = [args.as_ptr() as usize, args.len()];
-            let (message, names) = (message.as_ptr().cast(), names.as_ptr().cast());
-            const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/alloc_slab.cpp\0");
-            // SAFETY: the strings end with a NUL, and this is the `initializer_list` of the values.
-            unsafe { crate::terminate::terminate_with_info(message, FILE.as_ptr(), line, names, &mut list) }
+            const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/alloc_slab.cpp");
+            crate::terminate::terminate_with_info(message, FILE, line, names, &args)
         })
     }
 

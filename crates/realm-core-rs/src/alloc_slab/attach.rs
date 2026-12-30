@@ -11,16 +11,16 @@ use super::header::{
 };
 use super::{align_to_section, AttachMode, FreeSpace, SlabAlloc};
 use crate::abi::layout as L;
-use crate::cxx::{OnDrop, StdStringObj};
+use crate::cxx::OnDrop;
 use crate::db::WriteMonitor;
 use crate::error_codes::code;
 use crate::file::{
-    file_sync, format_errno_into, get_size, page_size, prealloc, resize, set_encryption_key, File,
+    file_sync, format_errno, get_size, page_size, prealloc, resize, set_encryption_key, File,
 };
 use crate::file_mapper::round_up_to_page_size;
 use crate::group::Group;
 use crate::libstdcxx::StdString;
-use crate::to_string::with_format;
+use crate::to_string::format;
 use crate::types::Printable;
 
 /// `SlabAlloc::Config`: how to open a file.
@@ -79,16 +79,15 @@ fn throw_retry() -> ! {
 /// `throw FileAccessError(..)` for one that says why the file can't be opened.
 #[cold]
 fn throw_open_failed(path: &StdString, read_only: bool, (error, errno): (i32, i32)) -> ! {
-    let mut message = StdStringObj::new();
     let path = path.as_bytes();
     let fmt = c"Failed to open Realm file at path '%2': %1";
-    format_errno_into(&mut message, fmt, errno, &[Printable::bytes(path)]); // Throws
+    let mut message = format_errno(fmt, errno, &[Printable::bytes(path)]);
     if error == code::PermissionDenied {
         let mode: &[u8] = if read_only { b"read" } else { b"read-write" };
         let fmt = c". Please use a path where your app has %1 permissions.";
-        with_format(fmt, &[Printable::bytes(mode)], |text| message.string().append(text)); // Throws
+        message.extend(format(fmt, &[Printable::bytes(mode)]));
     }
-    throw_file_access_error(error, message.string().as_bytes(), path, errno)
+    throw_file_access_error(error, &message, path, errno)
 }
 
 impl SlabAlloc {

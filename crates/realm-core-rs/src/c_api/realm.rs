@@ -30,8 +30,8 @@ use crate::throw::{throw, throw_foreign, Class};
 /// `REALM_ASSERT_RELEASE(n == sizeof(SharedRealm))` lines in realm.cpp.
 const LINE_FROM_NATIVE: i64 = 109;
 const LINE_GET_NATIVE: i64 = 116;
-const REALM_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/realm.cpp\0");
-const NATIVE_SIZE_ASSERT: &[u8] = b"Assertion failed: n == sizeof(SharedRealm)\0";
+const REALM_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/realm.cpp");
+const NATIVE_SIZE_ASSERT: &core::ffi::CStr = c"Assertion failed: n == sizeof(SharedRealm)";
 
 // ---------------------------------------------------------------------------
 // The callbacks
@@ -326,11 +326,7 @@ pub(crate) extern "C-unwind" fn _realm_get_native_ptr(realm: &RealmHandle, pshar
 /// `REALM_ASSERT_RELEASE(n == sizeof(SharedRealm))`
 fn check_native_size(n: usize, line: i64) {
     if n != size_of::<SharedPtr<RealmRef>>() {
-        let mut values = [0usize; 2];
-        // SAFETY: the texts are C strings, and there are no values to print.
-        unsafe {
-            crate::terminate::terminate(NATIVE_SIZE_ASSERT.as_ptr(), REALM_CPP.as_ptr(), line, (&raw mut values).cast())
-        }
+        crate::terminate::terminate(NATIVE_SIZE_ASSERT, REALM_CPP, line)
     }
 }
 

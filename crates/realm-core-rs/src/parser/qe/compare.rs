@@ -860,32 +860,14 @@ pub(crate) unsafe fn description<C: CmpCond>(ret: *mut u8, this: *const u8, stat
 }
 
 /// `util::serializer::print_value<std::string>(std::string value)` with the
-/// argument object at `arg` (owned by the caller): `std::stringstream ss;
-/// ss << value; return ss.str();`. The oracle's out-of-line instantiation
-/// calls the library `~basic_stringstream` (unsized free of the buffer), so
-/// the guard destroys it that way rather than via release_stringstream_buf.
+/// argument object at `arg` (owned by the caller): a copy.
 ///
 /// # Safety
 ///
 /// `ret` is writable string storage and `arg` a constructed `std::string`.
 pub(crate) unsafe fn print_value_string_by_value(ret: *mut u8, arg: *mut u8) {
-    // SAFETY: the stringstream is local, constructed before its guard, and the string is
-    // read out before the guard destroys it.
+    // SAFETY: the caller's contract.
     unsafe {
-        use crate::cxx::CxxObj;
-        use crate::to_string::{
-            destroy_stringstream, ostream_insert, stringstream_ctor, stringstream_str,
-            STRINGSTREAM_WORDS,
-        };
-        let mut guard = CxxObj::<STRINGSTREAM_WORDS>::new();
-        let ss = guard.ptr();
-        stringstream_ctor(ss);
-        guard.constructed(destroy_stringstream);
-        ostream_insert(
-            ss.add(crate::abi::layout::StdStringstream_ostream).cast(),
-            crate::serializer::s_ptr(arg),
-            crate::serializer::s_len(arg) as isize,
-        );
-        stringstream_str(ret, ss);
+        std_string_from_bytes(ret, s_bytes(arg));
     }
 }

@@ -25,7 +25,7 @@ use crate::query_engine::strings::{link_map_destroy, search_index_find_all};
 use crate::query_engine::{rd, wr, CxxVec, LocalString, StringGuard, TableRef};
 use crate::query_expression::columns::{
     arrow, describe_type_and_columns, get_links, idx_initialize, idx_next, idx_set_size, key_at, mixed_decimal,
-    mixed_null, plus_strings, to_string_callback, printable_path_fun, vb_set_value,
+    mixed_null, plus_strings, path_to_string, vb_set_value,
 };
 use crate::query_expression::dictionary::{matches_clear, matches_copy, matches_vec, path_copy, path_destroy, path_vec, PathGuard};
 use crate::query_expression::{
@@ -1226,7 +1226,7 @@ pub(crate) unsafe fn cm_description(ret: *mut u8, this: *const u8, state: *mut u
     unsafe {
         // GCC evaluates the right operand first.
         let mut b = LocalString::new();
-        to_string_callback(b.ptr(), this.add(CM_PATH), printable_path_fun);
+        path_to_string(b.ptr(), this.add(CM_PATH));
         let gb = StringGuard(b.ptr());
         let mut a = LocalString::new();
         description(a.ptr(), this, state);
