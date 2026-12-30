@@ -19,6 +19,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::cxx::with_string;
 use crate::cxx::{noexcept, operator_delete, operator_new, PendingException, StdStringObj};
 use crate::db::{db_get_core_file, format_into, p_string, p_uint};
 use crate::serializer::{s_append, s_bytes, s_init_empty, s_len, s_move_assign, s_ptr, string_push_back, string_reserve};
@@ -45,8 +46,6 @@ const ECH_PARENT: usize = 0;
 const ECH_NOTIFY_FD: usize = 8;
 
 // `RealmConfig`
-const CONFIG_PATH: usize = 0;
-const CONFIG_FIFO_FILES_FALLBACK_PATH: usize = 0x48;
 
 /// `DB::CoreFileType::Note`
 const CORE_NOTE: i32 = 3;
@@ -707,12 +706,12 @@ unsafe fn assign_fallback_note_file(path: *mut u8, dir: *const u8, config_path: 
     }
 }
 
-/// `ExternalCommitHelper::ExternalCommitHelper(RealmCoordinator&, const RealmConfig&)`
+/// `ExternalCommitHelper::ExternalCommitHelper(RealmCoordinator&, const RealmConfig&)`, which gets the members of the config that it uses.
 ///
 /// # Safety
 ///
-/// `this` is `ExternalCommitHelper` storage; `parent` a live `RealmCoordinator`; `config` a live `RealmConfig`.
-pub unsafe extern "C-unwind" fn ech_ctor(this: *mut u8, parent: *mut u8, config: *const u8) {
+/// `this` is `ExternalCommitHelper` storage; `parent` a live `RealmCoordinator`.
+pub(crate) unsafe fn ech_ctor(this: *mut u8, parent: *mut u8, path: &[u8], fifo_files_fallback_path: &[u8]) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         *fld::<*mut u8>(this, ECH_PARENT) = parent;
@@ -728,12 +727,13 @@ pub unsafe extern "C-unwind" fn ech_ctor(this: *mut u8, parent: *mut u8, config:
         }
         let fd_member = FdMember(fd);
 
-        let config_path = config.add(CONFIG_PATH);
+        let mut config_path = StdStringObj::new();
+        local_string(&mut config_path, |p| std_string_from_bytes(p, path));
         let mut path = StdStringObj::new();
         local_string(&mut path, |p| s_init_empty(p));
         let mut temp_dir = StdStringObj::new();
         local_string(&mut temp_dir, |p| {
-            normalize_dir(p, config.add(CONFIG_FIFO_FILES_FALLBACK_PATH));
+            with_string(fifo_files_fallback_path, |dir| normalize_dir(p, (&raw const *dir).cast()));
         });
         let mut sys_temp_dir = StdStringObj::new();
         {
@@ -750,15 +750,15 @@ pub unsafe extern "C-unwind" fn ech_ctor(this: *mut u8, parent: *mut u8, config:
         let has_temp = s_len(temp_dir.ptr()) != 0;
         let has_sys = s_len(sys_temp_dir.ptr()) != 0;
 
-        assign_note_file(path.ptr(), config_path);
+        assign_note_file(path.ptr(), config_path.ptr());
         let mut created =
             crate::fifo_helper::try_create_fifo(s_len(path.ptr()), s_ptr(path.ptr()), (has_temp || has_sys) as i32);
         if !created && has_temp {
-            assign_fallback_note_file(path.ptr(), temp_dir.ptr(), config_path);
+            assign_fallback_note_file(path.ptr(), temp_dir.ptr(), config_path.ptr());
             created = crate::fifo_helper::try_create_fifo(s_len(path.ptr()), s_ptr(path.ptr()), has_sys as i32);
         }
         if !created && has_sys {
-            assign_fallback_note_file(path.ptr(), sys_temp_dir.ptr(), config_path);
+            assign_fallback_note_file(path.ptr(), sys_temp_dir.ptr(), config_path.ptr());
             crate::fifo_helper::create_fifo(s_len(path.ptr()), s_ptr(path.ptr()));
         }
 

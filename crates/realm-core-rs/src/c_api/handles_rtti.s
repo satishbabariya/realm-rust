@@ -82,40 +82,6 @@ _ZTSN5realm19ThreadSafeReferenceE:
     .ascii "\116\065\162\145\141\154\155\061\071\124\150\162\145\141\144\123\141\146\145\122\145\146\145\162\145\156\143\145\105\000"
 // shared_realm (realm_t), its thread_safe_reference and the shared_ptr<Realm>
 // base typeinfo: from the oracle c_api/realm.o, its only other definer.
-    .section .data.rel.ro._ZTV12shared_realm,"aw"
-    .p2align 3
-    .weak _ZTV12shared_realm
-    .type _ZTV12shared_realm,@object
-    .size _ZTV12shared_realm,64
-_ZTV12shared_realm:
-    .quad 0
-    .quad _ZTI12shared_realm
-    .quad _ZN12shared_realmD1Ev
-    .quad _ZN12shared_realmD0Ev
-    .quad _ZNK12shared_realm5cloneEv
-    .quad _ZNK12shared_realm9is_frozenEv
-    .quad _ZNK12shared_realm6equalsERKN5realm5c_api5WrapCE
-    .quad _ZNK12shared_realm25get_thread_safe_referenceEv
-    .section .data.rel.ro._ZTI12shared_realm,"aw"
-    .p2align 3
-    .weak _ZTI12shared_realm
-    .type _ZTI12shared_realm,@object
-    .size _ZTI12shared_realm,56
-_ZTI12shared_realm:
-    .quad _ZTVN10__cxxabiv121__vmi_class_type_infoE+16
-    .quad _ZTS12shared_realm
-    .quad 8589934592
-    .quad _ZTIN5realm5c_api5WrapCE
-    .quad 2
-    .quad _ZTISt10shared_ptrIN5realm5RealmEE
-    .quad 4098
-    .section .rodata._ZTS12shared_realm,"a"
-    .p2align 0
-    .weak _ZTS12shared_realm
-    .type _ZTS12shared_realm,@object
-    .size _ZTS12shared_realm,15
-_ZTS12shared_realm:
-    .ascii "\061\062\163\150\141\162\145\144\137\162\145\141\154\155\000"
     .section .data.rel.ro._ZTVN12shared_realm21thread_safe_referenceE,"aw"
     .p2align 3
     .weak _ZTVN12shared_realm21thread_safe_referenceE

@@ -29,6 +29,7 @@ pub(crate) mod basic_array;
 pub(crate) mod catch;
 #[cfg(not(test))]
 pub(crate) mod unique_function;
+pub(crate) mod callback_registry;
 pub(crate) mod abi_narrow;
 pub(crate) mod disable_sync_to_disk;
 pub(crate) mod format;

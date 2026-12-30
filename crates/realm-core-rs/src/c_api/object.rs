@@ -207,7 +207,7 @@ fn col_type(col: i64) -> i64 {
 /// `rlm.read_group()`
 fn group_of(realm: &RealmHandle) -> &Group {
     // SAFETY: the realm of a handle is alive, and it keeps its group.
-    unsafe { Group::at(read_group(realm.realm)) } // Throws
+    unsafe { Group::at(read_group(realm.get())) } // Throws
 }
 
 /// `rlm.read_group().get_table(key)`. Throws if there is no such table.
@@ -356,7 +356,7 @@ pub(crate) extern "C-unwind" fn realm_object_create(realm: &RealmHandle, class: 
         let table = table_of(realm, class); // Throws
         if get_primary_key_column(table) != NULL_COL_KEY {
             // SAFETY: the realm of a handle is alive.
-            let name = &unsafe { schema_for_table(realm.realm, class) }.name; // Throws
+            let name = &unsafe { schema_for_table(realm.get(), class) }.name; // Throws
             let format = c"'%1' does not have a primary key defined";
             throw_format(Class::LogicError, code::MissingPrimaryKey, format, &[p_bytes(name)]);
         }
