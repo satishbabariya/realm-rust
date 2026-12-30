@@ -393,7 +393,6 @@ impl Leaf {
 /// # Safety
 /// `this` must be writable for `ArrayMixed_SIZE` bytes and aligned to 8. `alloc` must
 /// be a valid allocator that outlives it.
-#[export_name = "_ZN5realm10ArrayMixedC2ERNS_9AllocatorE"]
 pub unsafe extern "C-unwind" fn ctor_base(this: *mut u8, alloc: *const u8) {
     let leaf = Leaf::new(this);
     // SAFETY: the members are inside the object, and the address points inside the
@@ -426,7 +425,6 @@ pub unsafe extern "C-unwind" fn ctor_complete(this: *mut u8, alloc: *const u8) {
 
 /// # Safety
 /// `this` must be a constructed `ArrayMixed`.
-#[export_name = "_ZN5realm10ArrayMixed6createEv"]
 pub unsafe extern "C-unwind" fn create(this: *mut u8) {
     let leaf = Leaf::new(this);
     // SAFETY: the base array is attached before the first element is set.
@@ -439,7 +437,6 @@ pub unsafe extern "C-unwind" fn create(this: *mut u8) {
 
 /// # Safety
 /// `this` must be a constructed `ArrayMixed`, and `mem` a mixed leaf in its allocator.
-#[export_name = "_ZN5realm10ArrayMixed13init_from_memENS_6MemRefE"]
 pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
     let leaf = Leaf::new(this);
     // SAFETY: same contract. The payload arrays are attached again on first use.
@@ -467,7 +464,6 @@ pub unsafe extern "C-unwind" fn add(this: *mut u8, value: Mixed) {
 
 /// # Safety
 /// As for [`add`], and the leaf must have more than `ndx` elements.
-#[export_name = "_ZN5realm10ArrayMixed3setEmNS_5MixedE"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: Mixed) {
     let leaf = Leaf::new(this);
     // SAFETY: same contract.
@@ -527,7 +523,6 @@ pub unsafe extern "C-unwind" fn set_null(this: *mut u8, ndx: usize) {
 ///
 /// # Safety
 /// As for [`set_null`], and `ret` must be writable.
-#[export_name = "_ZNK5realm10ArrayMixed3getEm"]
 pub unsafe extern "C-unwind" fn get(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
     // SAFETY: same contract.
     unsafe { ret.write(Leaf::new(this).get(ndx)) };
@@ -536,7 +531,6 @@ pub unsafe extern "C-unwind" fn get(ret: *mut Mixed, this: *const u8, ndx: usize
 
 /// # Safety
 /// `this` must be an attached `ArrayMixed`.
-#[export_name = "_ZN5realm10ArrayMixed5clearEv"]
 pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
     let leaf = Leaf::new(this);
     let base = leaf.base();
@@ -566,7 +560,6 @@ pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
 
 /// # Safety
 /// As for [`set_null`].
-#[export_name = "_ZN5realm10ArrayMixed5eraseEm"]
 pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
     let leaf = Leaf::new(this);
     // SAFETY: same contract. The keys are read and changed only where there are any.
@@ -585,7 +578,6 @@ pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
 /// # Safety
 /// `this` and `dst` must be attached and different `ArrayMixed`s, and `this` must have
 /// at least `ndx` elements.
-#[export_name = "_ZN5realm10ArrayMixed4moveERS0_m"]
 pub unsafe extern "C-unwind" fn move_(this: *mut u8, dst: *mut u8, ndx: usize) {
     let leaf = Leaf::new(this);
     // SAFETY: the elements are copied before they are removed. Nested collections now
@@ -695,10 +687,6 @@ pub unsafe extern "C" fn get_key(this: *const u8, ndx: usize) -> i64 {
     }
     key
 }
-
-/// `void ArrayMixed::verify() const`: `// TODO: Implement` upstream.
-#[export_name = "_ZNK5realm10ArrayMixed6verifyEv"]
-pub extern "C" fn verify(_this: *const u8) {}
 
 /// Attach `arr` to slot `ndx_in_parent`, with a new array if the slot is empty.
 ///
@@ -906,20 +894,16 @@ pub mod array_ref {
         // SAFETY: same contract.
         unsafe { operator_delete_sized(this, L::ArrayRef_SIZE) };
     }
-    #[export_name = "_ZThn56_N5realm8ArrayRefD1Ev"]
     pub extern "C" fn thunk56_d1(_this: *mut u8) {}
     /// # Safety
     /// As for [`dtor_d0`], with `this` at the `ArrayParent` subobject.
-    #[export_name = "_ZThn56_N5realm8ArrayRefD0Ev"]
     pub unsafe extern "C" fn thunk56_d0(this: *mut u8) {
         // SAFETY: the subobject is this far into the object.
         unsafe { dtor_d0(this.sub(L::Array_ARRAYPARENT_BASE)) };
     }
 
-    #[export_name = "_ZTSN5realm8ArrayRefE"]
     pub static TYPEINFO_NAME: [u8; 18] = *b"N5realm8ArrayRefE\0";
 
-    #[export_name = "_ZTIN5realm8ArrayRefE"]
     pub static TYPEINFO: [Slot; 3] = [
         Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
         Slot(TYPEINFO_NAME.as_ptr()),

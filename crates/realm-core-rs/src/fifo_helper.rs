@@ -134,8 +134,7 @@ unsafe fn create(path: &[u8]) {
 ///
 /// # Safety
 /// `path` must be readable for `len` bytes and a NUL after them.
-#[export_name = "_ZN5realm4util11create_fifoESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn create_fifo(len: usize, path: *const u8) {
+pub unsafe fn create_fifo(len: usize, path: *const u8) {
     // SAFETY: same contract.
     unsafe { create(StringView { len, data: path }.as_bytes()) } // Throws
 }
@@ -153,8 +152,7 @@ pub(crate) fn try_create(path: &[u8], has_more_fallbacks: bool) -> bool {
 ///
 /// # Safety
 /// As for [`create_fifo`].
-#[export_name = "_ZN5realm4util15try_create_fifoESt17basic_string_viewIcSt11char_traitsIcEEb"]
-pub unsafe extern "C-unwind" fn try_create_fifo(len: usize, path: *const u8, has_more_fallbacks: i32) -> bool {
+pub unsafe fn try_create_fifo(len: usize, path: *const u8, has_more_fallbacks: i32) -> bool {
     // SAFETY: same contract.
     let create = || unsafe { create_fifo(len, path) };
     if has_more_fallbacks as u8 != 0 {

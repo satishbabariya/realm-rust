@@ -17,7 +17,7 @@
 use crate::abi::array::{allocator_free, vtable_fn, ArrayPtr, MemRef, HEADER_SIZE};
 use crate::abi::layout as L;
 use crate::alloc::Allocator;
-use crate::cxx::{operator_delete, PendingException};
+use crate::cxx::PendingException;
 use crate::exceptions::logic_error_c1;
 use crate::format::Header;
 
@@ -186,8 +186,7 @@ fn grown_capacity(capacity: usize, needed: usize) -> usize {
 ///
 /// # Safety
 /// `this` must be an attached array. The slack in its node is not initialized.
-#[export_name = "_ZN5realm4Node5allocEmm"]
-pub unsafe extern "C-unwind" fn node_alloc(this: *mut u8, init_size: usize, new_width: usize) {
+pub unsafe fn node_alloc(this: *mut u8, init_size: usize, new_width: usize) {
     type CalcByteLen = unsafe extern "C-unwind" fn(*const u8, usize, usize) -> usize;
     const CALC_BYTE_LEN_SLOT: usize = 16;
     let a = ArrayPtr(this);
@@ -226,8 +225,7 @@ pub unsafe extern "C-unwind" fn node_alloc(this: *mut u8, init_size: usize, new_
 ///
 /// # Safety
 /// `this` must be an attached array. Nothing else may use its node after this call.
-#[export_name = "_ZN5realm4Node16do_copy_on_writeEm"]
-pub unsafe extern "C-unwind" fn node_do_copy_on_write(this: *mut u8, minimum_size: usize) {
+pub unsafe fn node_do_copy_on_write(this: *mut u8, minimum_size: usize) {
     let a = ArrayPtr(this);
     // SAFETY: the array is attached. The new node is larger than what is copied to it.
     unsafe {
@@ -249,65 +247,22 @@ pub unsafe extern "C-unwind" fn node_do_copy_on_write(this: *mut u8, minimum_siz
     }
 }
 
-/// `Node::~Node()` D1/D2: trivial.
-pub extern "C" fn node_d1(_this: *mut u8) {}
-
-/// The deleting destructor.
-///
-/// # Safety
-/// `this` must be a `Node` from `operator new` that is not used again.
-pub unsafe extern "C" fn node_d0(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { operator_delete(this, L::Node_SIZE) }
-}
-
-/// `ArrayPayload::~ArrayPayload()` D1/D2: trivial.
-pub extern "C" fn array_payload_d1(_this: *mut u8) {}
-#[export_name = "_ZN5realm12ArrayPayloadD2Ev"]
 pub extern "C" fn array_payload_d2(_this: *mut u8) {}
-
-/// The deleting destructor.
-///
-/// # Safety
-/// `this` must be an `ArrayPayload`, which is one vptr, from `operator new` that is not
-/// used again.
-pub unsafe extern "C" fn array_payload_d0(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { operator_delete(this, 8) }
-}
 
 mod rtti {
     use crate::abi::vtable::Slot;
-
-    use crate::query::arrays::{need_spec as need_spec_, set_spec as set_spec_};
 
     extern "C" {
         #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]
         static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
         #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
         static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-        #[link_name = "__cxa_pure_virtual"]
-        fn cxa_pure_virtual();
     }
 
-    macro_rules! f {
-        ($e:expr) => {
-            Slot($e as *const u8)
-        };
-    }
-    const fn word0() -> Slot {
-        Slot(core::ptr::null())
-    }
-    const PURE: Slot = Slot(cxa_pure_virtual as *const u8);
-
-    #[export_name = "_ZTSN5realm10NodeHeaderE"]
     pub static TS_NODE_HEADER: [u8; 21] = *b"N5realm10NodeHeaderE\0";
-    #[export_name = "_ZTSN5realm4NodeE"]
     pub static TS_NODE: [u8; 14] = *b"N5realm4NodeE\0";
-    #[export_name = "_ZTSN5realm12ArrayPayloadE"]
     pub static TS_ARRAY_PAYLOAD: [u8; 23] = *b"N5realm12ArrayPayloadE\0";
 
-    #[export_name = "_ZTIN5realm10NodeHeaderE"]
     pub static TI_NODE_HEADER: [Slot; 2] = [
         Slot((&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
         Slot(TS_NODE_HEADER.as_ptr()),
@@ -324,26 +279,4 @@ mod rtti {
         Slot(TS_ARRAY_PAYLOAD.as_ptr()),
     ];
 
-    #[export_name = "_ZTVN5realm4NodeE"]
-    pub static NODE_VTABLE: [Slot; 6] = [
-        word0(),
-        Slot(TI_NODE.as_ptr().cast()),
-        f!(super::node_d1),
-        f!(super::node_d0),
-        f!(super::calc_byte_len),
-        f!(super::calc_item_count),
-    ];
-
-    #[export_name = "_ZTVN5realm12ArrayPayloadE"]
-    pub static ARRAY_PAYLOAD_VTABLE: [Slot; 9] = [
-        word0(),
-        Slot(TI_ARRAY_PAYLOAD.as_ptr().cast()),
-        f!(super::array_payload_d1),
-        f!(super::array_payload_d0),
-        PURE,
-        PURE,
-        PURE,
-        f!(need_spec_),
-        f!(set_spec_),
-    ];
 }

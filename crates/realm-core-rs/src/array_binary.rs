@@ -129,7 +129,6 @@ unsafe fn construct_leaf(this: *mut u8, is_big: bool) -> Leaf {
 /// # Safety
 /// `this` must be writable for `ArrayBinary_SIZE` bytes and aligned to 8.
 /// `alloc` must be a valid allocator for as long as the object is used.
-#[export_name = "_ZN5realm11ArrayBinaryC2ERNS_9AllocatorE"]
 pub unsafe extern "C" fn ctor_c2(this: *mut u8, alloc: *const u8) {
     let vt = (&raw const blob_classes::VTABLE).cast::<u8>();
     let repr = this.cast::<Repr>();
@@ -155,7 +154,6 @@ pub unsafe extern "C" fn ctor_c1(this: *mut u8, alloc: *const u8) {
 ///
 /// # Safety
 /// `this` must be constructed and not yet attached.
-#[export_name = "_ZN5realm11ArrayBinary6createEv"]
 pub unsafe extern "C-unwind" fn create(this: *mut u8) {
     // SAFETY: the constructor made a small leaf, which is what C++ assumes too.
     unsafe { SmallBlobs::new((*this.cast::<Repr>()).arr).create() }
@@ -166,7 +164,6 @@ pub unsafe extern "C-unwind" fn create(this: *mut u8) {
 /// # Safety
 /// `this` must be constructed. `mem` must be the root of a binary leaf in its
 /// allocator.
-#[export_name = "_ZN5realm11ArrayBinary13init_from_memENS_6MemRefE"]
 pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
     // SAFETY: the context flag says which kind of leaf `mem` is. The parent is
     // read before the accessor that holds it is overwritten.
@@ -215,7 +212,6 @@ pub unsafe extern "C" fn init_from_parent(this: *mut u8) {
 ///
 /// # Safety
 /// `this` must be attached.
-#[export_name = "_ZNK5realm11ArrayBinary4sizeEv"]
 pub unsafe extern "C" fn size(this: *const u8) -> usize {
     // SAFETY: same contract.
     unsafe {
@@ -284,7 +280,6 @@ pub unsafe extern "C-unwind" fn add(this: *mut u8, value: BinaryData) {
 ///
 /// # Safety
 /// As for [`add`], and there must be more than `ndx` elements.
-#[export_name = "_ZN5realm11ArrayBinary3setEmNS_10BinaryDataE"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: BinaryData) {
     // SAFETY: same contract.
     unsafe {
@@ -299,7 +294,6 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: BinaryData
 ///
 /// # Safety
 /// As for [`add`], and there must be at least `ndx` elements.
-#[export_name = "_ZN5realm11ArrayBinary6insertEmNS_10BinaryDataE"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: BinaryData) {
     // SAFETY: same contract.
     unsafe {
@@ -314,7 +308,6 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: BinaryD
 ///
 /// # Safety
 /// `this` must be attached with more than `ndx` elements.
-#[export_name = "_ZNK5realm11ArrayBinary3getEm"]
 pub unsafe extern "C" fn get(this: *const u8, ndx: usize) -> BinaryData {
     // SAFETY: same contract.
     unsafe {
@@ -381,7 +374,6 @@ pub unsafe extern "C" fn is_null(this: *const u8, ndx: usize) -> bool {
 ///
 /// # Safety
 /// As for [`get`]. Nothing may use the element after this call.
-#[export_name = "_ZN5realm11ArrayBinary5eraseEm"]
 pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
     // SAFETY: same contract.
     unsafe {
@@ -397,7 +389,6 @@ pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
 /// # Safety
 /// `this` and `dst` must be attached and different, and `this` must have at
 /// least `ndx` elements.
-#[export_name = "_ZN5realm11ArrayBinary4moveERS0_m"]
 pub unsafe extern "C-unwind" fn r#move(this: *mut u8, dst: *mut u8, ndx: usize) {
     // SAFETY: every index is below the size, and the elements are copied before
     // they are removed.
@@ -416,7 +407,6 @@ pub unsafe extern "C-unwind" fn r#move(this: *mut u8, dst: *mut u8, ndx: usize) 
 ///
 /// # Safety
 /// `this` must be attached. Nothing may use its elements after this call.
-#[export_name = "_ZN5realm11ArrayBinary5clearEv"]
 pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
     // SAFETY: same contract.
     unsafe {
@@ -441,10 +431,6 @@ pub unsafe extern "C" fn find_first(this: *const u8, value: BinaryData, begin: u
         }
     }
 }
-
-/// `void ArrayBinary::verify() const`: empty without `REALM_DEBUG`.
-#[export_name = "_ZNK5realm11ArrayBinary6verifyEv"]
-pub extern "C" fn verify(_this: *const u8) {}
 
 // --- RTTI, vtables, destructors -------------------------------------------------
 
@@ -594,7 +580,6 @@ pub mod blob_classes {
         }
     }
 
-    #[export_name = "_ZTSN5realm11ArrayBinaryE"]
     pub static TYPEINFO_NAME: [u8; 22] = *b"N5realm11ArrayBinaryE\0";
 
     #[export_name = "_ZTIN5realm11ArrayBinaryE"]
@@ -604,7 +589,6 @@ pub mod blob_classes {
         Slot(&raw const TYPEINFO_ARRAY_PAYLOAD),
     ];
 
-    #[export_name = "_ZTVN5realm11ArrayBinaryE"]
     pub static VTABLE: [Slot; 9] = [
         word(0),
         Slot(TYPEINFO.as_ptr().cast()),

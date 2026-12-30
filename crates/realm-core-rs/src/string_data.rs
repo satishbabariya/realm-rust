@@ -36,14 +36,6 @@ impl StringData {
         (!self.is_null()).then(|| unsafe { core::slice::from_raw_parts(self.data, self.size) })
     }
 
-    /// `operator==(StringData, StringData)`: null is not equal to "".
-    ///
-    /// # Safety
-    /// As for [`as_bytes`](Self::as_bytes), for both strings.
-    pub unsafe fn eq(self, other: StringData) -> bool {
-        // SAFETY: same contract.
-        unsafe { self.as_bytes() == other.as_bytes() }
-    }
 }
 
 /// `matchlike<has_alternate_pattern>` from the anonymous namespace: `*` matches any

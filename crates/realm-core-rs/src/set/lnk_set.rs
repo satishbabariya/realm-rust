@@ -18,7 +18,7 @@ use crate::libstdcxx::CxxBox;
 use crate::lst::KeyE;
 use crate::to_string::string_printable;
 use crate::obj::Obj;
-use crate::table::objects::{batch_erase_rows, remove_object};
+use crate::table::objects::batch_erase_rows;
 use crate::table::Table;
 use crate::to_string::{OStream, Ostream};
 use crate::types::FunctionRef;
@@ -87,18 +87,6 @@ impl LnkSet {
         core::ptr::from_ref(self).cast_mut().cast()
     }
 
-    /// `LnkSet()`: a set without an owner.
-    ///
-    /// # Safety
-    /// `this` must be writable. The set must stay in place.
-    unsafe fn construct_empty(this: *mut Self) {
-        // SAFETY: same contract.
-        unsafe {
-            addr_of_mut!((*this).base).write(LinkSetBase::new());
-            Set::construct_empty(addr_of_mut!((*this).set));
-        }
-    }
-
     /// `LnkSet(col_key)`. If this throws, there is nothing to destroy.
     ///
     /// # Safety
@@ -127,12 +115,6 @@ impl LnkSet {
     pub(crate) fn new_unique(owner: &Obj, col: i64) -> *mut Self {
         // SAFETY: this constructs a set.
         unsafe { CxxBox::construct(|this| Self::construct_with_owner(this, owner, col)).into_raw() } // Throws
-    }
-
-    /// `std::make_unique<LnkSet>()`, which the caller owns.
-    pub(crate) fn new_unique_empty() -> *mut Self {
-        // SAFETY: this constructs a set.
-        unsafe { CxxBox::construct(|this| Self::construct_empty(this)).into_raw() } // Throws
     }
 
     /// `~LnkSet()`
@@ -245,12 +227,6 @@ impl LnkSet {
         self.with_target_table(|table| table.clusters.get(key)) // Throws
     }
 
-    /// `remove_target_row(ndx)`: removes the object, and with it all links to it.
-    fn remove_target_row(&self, ndx: usize) {
-        let key = self.get(ndx); // Throws
-        self.with_target_table(|table| remove_object(table, key)) // Throws
-    }
-
     /// `remove_all_target_rows()`
     pub(crate) fn remove_all_target_rows(&self) {
         // Throws
@@ -261,12 +237,6 @@ impl LnkSet {
     }
 }
 
-export!("_ZN5realm6LnkSet17remove_target_rowEm", fn(this: &LnkSet, ndx: usize) {
-    this.remove_target_row(ndx) // Throws
-});
-export!("_ZN5realm6LnkSet22remove_all_target_rowsEv", fn(this: &LnkSet) {
-    this.remove_all_target_rows() // Throws
-});
 export!("_ZNK5realm6LnkSet7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE",
     unsafe fn(this: &LnkSet, out: *mut Ostream, mode: i32, print_link: FunctionRef) {
         // SAFETY: C++ passes a stream, and a function for links.

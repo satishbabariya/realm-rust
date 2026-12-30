@@ -49,7 +49,7 @@ use crate::table::{
 };
 use crate::throw::{throw, throw_format, Class};
 use crate::types::{data_type, Mixed, ObjLink, Printable, StringData};
-use crate::{array_mixed, array_string};
+use crate::array_mixed;
 
 /// The slot of the first column. The keys come before it.
 const FIRST_COLUMN: usize = 1;
@@ -201,8 +201,7 @@ fn text<'a>(name: StringData) -> Printable<'a> {
 }
 
 /// `void ClusterNode::get(ObjKey, State&) const`: finds an object. Throws if there is none.
-#[export_name = "_ZNK5realm11ClusterNode3getENS_6ObjKeyERNS0_5StateE"]
-pub extern "C-unwind" fn cluster_node_get(this: &ClusterNode, key: i64, state: &mut State) {
+pub fn cluster_node_get(this: &ClusterNode, key: i64, state: &mut State) {
     if key == NULL_KEY || !Node::of(this).try_get(key as u64, state) {
         let args = [Printable::int(key), text(get_name(this.table()))];
         throw_format(Class::KeyNotFound, code::KeyNotFound, c"No object with key '%1' in '%2'", &args);
@@ -583,41 +582,6 @@ pub extern "C-unwind" fn cluster_remove_column(this: &Cluster, col_key: i64) {
         array.remove(slot); // Throws
     } else {
         array.set(slot, 0); // Throws
-    }
-}
-
-/// `void Cluster::init_leaf(ColKey, ArrayPayload*) const`
-///
-/// # Safety
-/// As for [`Cluster::init_leaf`].
-#[export_name = "_ZNK5realm7Cluster9init_leafENS_6ColKeyEPNS_12ArrayPayloadE"]
-pub unsafe extern "C-unwind" fn cluster_init_leaf(this: &Cluster, col_key: i64, leaf: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { this.init_leaf(col_key, leaf) } // Throws
-}
-
-/// `void Cluster::upgrade_string_to_enum(ColKey, ArrayString& keys)`: replaces the strings of a column
-/// by their indexes in `keys`.
-///
-/// # Safety
-/// The table must have the column, with strings that are all in `keys`, a sorted `ArrayString`.
-pub unsafe fn cluster_upgrade_string_to_enum(this: &Cluster, col_key: i64, keys: *mut u8) {
-    let alloc = this.array.allocator();
-    let slot = col_index(col_key) + FIRST_COLUMN;
-    let r#ref = this.array.get_ref(slot);
-    let mut buffer = LeafBuf::new();
-    // SAFETY: same contract. The accessor stays in place. The old leaf is not used after the last call.
-    unsafe {
-        let indexes = LocalArray::new(alloc);
-        indexes.create(L::NodeHeader_type_Normal, false, 0, 0); // Throws
-        let values = buffer.construct(Kind::String, alloc);
-        values.init_from_ref(r#ref);
-        for ndx in 0..values.len() {
-            let value = array_string::get(values.as_ptr(), ndx);
-            indexes.push(array_string::lower_bound(keys, value) as i64); // Throws
-        }
-        this.array.set(slot, indexes.node_ref() as i64); // Throws
-        destroy_deep_ref(r#ref, alloc);
     }
 }
 

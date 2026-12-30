@@ -294,16 +294,3 @@ unsafe fn delete_table(table: *mut Table) {
 // ---------------------------------------------------------------------------
 // C++ names
 // ---------------------------------------------------------------------------
-
-/// `void Group::update_allocator_wrappers(bool writable)`
-#[export_name = "_ZN5realm5Group25update_allocator_wrappersEb"]
-pub extern "C" fn update_allocator_wrappers(this: &Group, writable: u32) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    this.update_allocator_wrappers(writable as u8 != 0)
-}
-
-/// `Table* Group::do_get_table(size_t table_ndx)`
-#[export_name = "_ZN5realm5Group12do_get_tableEm"]
-pub extern "C-unwind" fn do_get_table(this: &Group, ndx: usize) -> &Table {
-    this.table_at(ndx) // Throws
-}

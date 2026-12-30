@@ -27,7 +27,7 @@ pub(crate) mod elem;
 mod key_generator;
 pub(crate) mod set_t;
 
-use core::mem::{offset_of, ManuallyDrop, MaybeUninit};
+use core::mem::{offset_of, ManuallyDrop};
 use core::ptr::null_mut;
 
 pub(crate) use key_generator::generate_key;
@@ -38,7 +38,7 @@ use crate::collection::base::UniqueCollection;
 use crate::cxx::operator_delete;
 use crate::db::{sp_counts, sp_weak_add_ref, sp_weak_release, SP_USE};
 use crate::error_codes::code;
-use crate::libstdcxx::{CxxBox, StdVec};
+use crate::libstdcxx::CxxBox;
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
 use crate::lst::{ListBase, Lst, LstE};
@@ -48,7 +48,6 @@ use crate::set::SetBase;
 use crate::shared_ptr::SharedPtr;
 use crate::throw::{throw, Class};
 use crate::to_string::OStream;
-use crate::transact_log::StableIndex;
 use set_t::{Set, SetElem};
 pub(crate) use crate::types::Mixed as M;
 
@@ -175,8 +174,7 @@ pub fn check_column_type_objkey(col: i64) {
 ///
 /// # Safety
 /// `os` must be a `std::ostream` that nothing else uses, and `e` a `PathElement`.
-#[export_name = "_ZN5realmlsERSoRKNS_11PathElementE"]
-pub unsafe extern "C-unwind" fn ostream_path_element(os: *mut u8, e: *const u8) -> *mut u8 {
+pub unsafe fn ostream_path_element(os: *mut u8, e: *const u8) -> *mut u8 {
     // SAFETY: same contract.
     unsafe { (*e.cast::<PathElement>()).write_to(OStream::from_raw(os.cast())) } // Throws
     os
@@ -186,22 +184,10 @@ pub unsafe extern "C-unwind" fn ostream_path_element(os: *mut u8, e: *const u8) 
 ///
 /// # Safety
 /// `os` must be a `std::ostream` that nothing else uses, and `path` a `std::vector<PathElement>`.
-#[export_name = "_ZN5realmlsERSoRKSt6vectorINS_11PathElementESaIS2_EE"]
-pub unsafe extern "C-unwind" fn ostream_path(os: *mut u8, path: *const u8) -> *mut u8 {
+pub unsafe fn ostream_path(os: *mut u8, path: *const u8) -> *mut u8 {
     // SAFETY: same contract.
     unsafe { (*path.cast::<Path>()).write_to(OStream::from_raw(os.cast())) } // Throws
     os
-}
-
-/// `bool StablePath::is_prefix_of(const StablePath&) const noexcept`
-///
-/// # Safety
-/// Both must be a `std::vector<StableIndex>`.
-#[export_name = "_ZNK5realm10StablePath12is_prefix_ofERKS0_"]
-pub unsafe extern "C" fn stable_path_is_prefix_of(this: *const u8, other: *const u8) -> bool {
-    // SAFETY: same contract.
-    let [this, other] = unsafe { [this, other].map(|path| (*path.cast::<StdVec<StableIndex>>()).as_slice()) };
-    other.starts_with(this)
 }
 
 // ---------------------------------------------------------------------------
@@ -214,8 +200,7 @@ const WEAK_SELF: usize = 8;
 ///
 /// # Safety
 /// `this` must be a constructed `CollectionParent` that is not used again.
-#[export_name = "_ZN5realm16CollectionParentD2Ev"]
-pub unsafe extern "C-unwind" fn collection_parent_d2(this: *mut u8) {
+pub unsafe fn collection_parent_d2(this: *mut u8) {
     // SAFETY: same contract. The weak pointer has its own reference to the control block.
     unsafe {
         wr(this, 0, (&raw const CP_VTABLE).cast::<u8>().add(0x10));
@@ -353,34 +338,6 @@ fn new_lst_for_column(col: i64, level: u8) -> *mut u8 {
 /// `new Dictionary(col_key, level)`
 fn new_dictionary(col: i64, level: u8) -> *mut u8 {
     crate::dictionary::Dictionary::new_unique(col, level).cast() // Throws
-}
-
-/// A `std::unique_ptr` to a collection, in the memory that the caller has for the result.
-type UniqueResult<'a> = &'a mut MaybeUninit<*mut u8>;
-
-/// `std::unique_ptr<SetBase> create_collection<SetBase, Set, LnkSet>(ColKey, uint8_t)`
-pub fn create_collection_set(ret: UniqueResult<'_>, col: i64, _level: u32) -> UniqueResult<'_> {
-    ret.write(new_set_for_column(col)); // Throws
-    ret
-}
-
-/// `std::unique_ptr<LstBase> create_collection<LstBase, Lst, LnkLst>(ColKey, uint8_t)`
-pub fn create_collection_lst(ret: UniqueResult<'_>, col: i64, level: u32) -> UniqueResult<'_> {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    ret.write(new_lst_for_column(col, level as u8)); // Throws
-    ret
-}
-
-/// `LstBasePtr CollectionParent::get_listbase_ptr(ColKey, uint8_t)`
-#[export_name = "_ZN5realm16CollectionParent16get_listbase_ptrENS_6ColKeyEh"]
-pub extern "C-unwind" fn get_listbase_ptr(ret: UniqueResult<'_>, col: i64, level: u32) -> UniqueResult<'_> {
-    create_collection_lst(ret, col, level) // Throws
-}
-
-/// `SetBasePtr CollectionParent::get_setbase_ptr(ColKey, uint8_t)`
-#[export_name = "_ZN5realm16CollectionParent15get_setbase_ptrENS_6ColKeyEh"]
-pub extern "C-unwind" fn get_setbase_ptr(ret: UniqueResult<'_>, col: i64, level: u32) -> UniqueResult<'_> {
-    create_collection_set(ret, col, level) // Throws
 }
 
 /// `_Sp_counted_deleter<T*, default_delete<T>, ...>`: the control block of a `shared_ptr` made

@@ -137,12 +137,6 @@ impl Drop for ConverterMap<'_> {
     }
 }
 
-/// `void EmbeddedObjectConverter::process_pending()`
-#[export_name = "_ZN5realm10converters23EmbeddedObjectConverter15process_pendingEv"]
-pub extern "C-unwind" fn process_pending(this: &EmbeddedObjectConverter) {
-    this.process_pending() // Throws
-}
-
 // ---------------------------------------------------------------------------
 // InterRealmValueConverter
 
@@ -694,46 +688,4 @@ impl<'a> ObjectConverter<'a> {
             column.copy_value(src, dst, update_out.as_deref_mut()); // Throws
         }
     }
-}
-
-/// `InterRealmObjectConverter(ConstTableRef, TableRef, EmbeddedObjectConverter*)`, as a base.
-///
-/// # Safety
-/// `this` must be writable. The tables must be null, or accessors that their groups have for as long as the converter is
-/// used.
-pub unsafe extern "C-unwind" fn object_converter_c2<'a>(
-    this: *mut ObjectConverter<'a>,
-    src_table: TableRef,
-    dst_table: TableRef,
-    embedded_tracker: Option<&'a EmbeddedObjectConverter>,
-) {
-    // SAFETY: same contract.
-    unsafe { this.write(ObjectConverter::new(src_table, dst_table, embedded_tracker)) } // Throws
-}
-
-/// The complete object constructor, which is the same.
-///
-/// # Safety
-/// `this` must be writable. The tables must be null, or accessors that their groups have for as long as the converter is
-/// used.
-#[export_name = "_ZN5realm10converters25InterRealmObjectConverterC1ENS_13ConstTableRefENS_8TableRefEPNS0_23EmbeddedObjectConverterE"]
-pub unsafe extern "C-unwind" fn object_converter_c1<'a>(
-    this: *mut ObjectConverter<'a>,
-    src_table: TableRef,
-    dst_table: TableRef,
-    embedded_tracker: Option<&'a EmbeddedObjectConverter>,
-) {
-    // SAFETY: same contract.
-    unsafe { object_converter_c2(this, src_table, dst_table, embedded_tracker) } // Throws
-}
-
-/// `void copy(const Obj& src, Obj& dst, bool* update_out)`
-#[export_name = "_ZN5realm10converters25InterRealmObjectConverter4copyERKNS_3ObjERS2_Pb"]
-pub extern "C-unwind" fn object_converter_copy(
-    this: &ObjectConverter<'_>,
-    src: &Obj,
-    dst: &Obj,
-    update_out: Option<&mut bool>,
-) {
-    this.copy(src, dst, update_out) // Throws
 }

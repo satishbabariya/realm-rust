@@ -73,7 +73,6 @@ pub(crate) fn terminate_at(message: &core::ffi::CStr, file: &'static str, line: 
 /// # Safety
 /// `msg` and `file` must be C strings, and `values` an `initializer_list` of
 /// constructed `Printable`s.
-#[export_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
 pub unsafe extern "C" fn terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> ! {
     // SAFETY: same contract.
     unsafe { terminate_with_info(msg, file, line, core::ptr::null(), values) }
@@ -85,7 +84,6 @@ pub unsafe extern "C" fn terminate(msg: *const u8, file: *const u8, line: i64, v
 ///
 /// # Safety
 /// As for [`terminate`]. `names` must be null or a C string.
-#[export_name = "_ZN5realm4util19terminate_with_infoEPKcS2_lS2_OSt16initializer_listINS0_9PrintableEE"]
 pub unsafe extern "C" fn terminate_with_info(
     msg: *const u8,
     file: *const u8,

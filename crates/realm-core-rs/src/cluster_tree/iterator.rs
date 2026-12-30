@@ -169,11 +169,6 @@ impl TreeIterator {
         self.key.set(self.leaf.key(index));
     }
 
-    /// `get_position()`: the index of the object. Throws if it is removed.
-    fn position(&self) -> usize {
-        self.tree().index_of(self.key()).unwrap_or_else(|| throw_stale(b"Stale iterator"))
-    }
-
     /// `go(ndx)`. Throws if there are not that many objects.
     pub(crate) fn go(&self, ndx: usize) {
         let len = self.tree().len();
@@ -235,35 +230,6 @@ impl TreeIterator {
         }
     }
 
-    /// `it += n`
-    fn advance_by(&self, mut n: usize) {
-        if n == 0 {
-            return;
-        }
-        // Throws
-        if self.skip_removed() {
-            self.position.set(match self.key() {
-                NULL_KEY => self.tree().len(),
-                key => self.tree().index_of(key).unwrap_or(usize::MAX),
-            });
-            n -= 1;
-        }
-        if n > 0 {
-            let position = self.position.get().wrapping_add(n);
-            self.position.set(position);
-            let index = self.state.index.get();
-            if n < self.leaf.len().wrapping_sub(index) {
-                self.set_index(index.wrapping_add(n));
-            } else if position < self.tree().len() {
-                self.seek(position); // Throws
-            } else {
-                self.key.set(NULL_KEY);
-                self.position.set(self.tree().len());
-            }
-        }
-        self.leaf_invalid.set(self.key() == NULL_KEY);
-    }
-
     /// `*it`. Throws if the object is removed. The result is used only until the next call for this
     /// iterator.
     pub(crate) fn object(&self) -> &Obj {
@@ -283,35 +249,3 @@ impl TreeIterator {
 // ---------------------------------------------------------------------------
 // The C++ names
 // ---------------------------------------------------------------------------
-
-/// `ClusterTree::Iterator::Iterator(const ClusterTree&, size_t ndx)`
-///
-/// # Safety
-/// As for [`TreeIterator::construct`].
-#[export_name = "_ZN5realm11ClusterTree8IteratorC1ERKS0_m"]
-pub unsafe extern "C-unwind" fn iterator_c1(this: *mut TreeIterator, tree: &ClusterTree, ndx: usize) {
-    // SAFETY: same contract.
-    unsafe { TreeIterator::construct(this, tree, ndx) } // Throws
-}
-#[export_name = "_ZN5realm11ClusterTree8Iterator12get_positionEv"]
-pub extern "C-unwind" fn iterator_get_position(this: &TreeIterator) -> usize {
-    this.position() // Throws
-}
-#[export_name = "_ZN5realm11ClusterTree8Iterator2goEm"]
-pub extern "C-unwind" fn iterator_go(this: &TreeIterator, ndx: usize) {
-    this.go(ndx) // Throws
-}
-#[export_name = "_ZN5realm11ClusterTree8IteratorppEv"]
-pub extern "C-unwind" fn iterator_inc(this: &TreeIterator) -> &TreeIterator {
-    this.advance(); // Throws
-    this
-}
-#[export_name = "_ZN5realm11ClusterTree8IteratorpLEl"]
-pub extern "C-unwind" fn iterator_add_assign(this: &TreeIterator, adj: isize) -> &TreeIterator {
-    this.advance_by(adj as usize); // Throws
-    this
-}
-#[export_name = "_ZNK5realm11ClusterTree8IteratorptEv"]
-pub extern "C-unwind" fn iterator_arrow(this: &TreeIterator) -> &Obj {
-    this.object() // Throws
-}

@@ -4,7 +4,6 @@
 
 use crate::table::Table;
 use super::*;
-use crate::collection_parent::elem::{self, Elem};
 use crate::collection_parent::M;
 use crate::cxx::{operator_delete, PendingException};
 use crate::db::{throw_stale_accessor, throw_wrong_transaction_state};
@@ -42,7 +41,6 @@ pub(crate) const VS_CB_IS_ATTACHED: usize = 0xd0;
 const NPOS: usize = usize::MAX;
 const NULL_KEY: i64 = -1;
 const NULL_TABLE_KEY: u32 = 0x7fff_ffff;
-const COL_ATTR_NULLABLE: i64 = 0x400_0000;
 /// `Mixed::m_type` of a `Link` and a `TypedLink`.
 const MT_LINK: u32 = 13;
 const MT_TYPED_LINK: u32 = 17;
@@ -849,166 +847,6 @@ unsafe fn throw_object_type_mismatch(theirs: StringData, ours: StringData) -> ! 
 // ---------------------------------------------------------------------------
 // The typed element access templates
 // ---------------------------------------------------------------------------
-
-/// `util::Optional<T>` as returned by value (SysV classification of the
-/// `repr(C)` mirror).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct Opt<V: Copy> {
-    v: V,
-    e: bool,
-}
-
-/// `get_unwraped<T>(collection, ndx)`
-///
-/// # Safety
-///
-/// `c` points to a live `CollectionBase`.
-unsafe fn get_unwrapped<E: Elem>(c: *const u8, ndx: usize) -> E::V {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let m = cb_get_any(c, ndx);
-        if m.m_type != 0 {
-            return E::from_mixed(&m);
-        }
-        E::default_value(coll_col_key(c) & COL_ATTR_NULLABLE != 0)
-    }
-}
-
-/// `util::Optional<T> Results::try_get<T>(size_t)`
-///
-/// # Safety
-///
-/// `r` points to a live `Results`.
-unsafe fn try_get<E: Elem>(r: *mut u8, ndx: usize) -> Opt<E::V> {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        results_validate_read(r);
-        results_ensure_up_to_date(r, EVALUATE_NORMAL);
-        if mode(r) == MODE_COLLECTION {
-            let ndx = results_actual_index(r, ndx);
-            if ndx < cb_size(collection(r)) {
-                return Opt { v: get_unwrapped::<E>(collection(r), ndx), e: true };
-            }
-        }
-        Opt { v: core::mem::zeroed(), e: false }
-    }
-}
-
-/// `T Results::get<T>(size_t)`
-///
-/// # Safety
-///
-/// `r` points to a live `Results`.
-unsafe fn get<E: Elem>(r: *mut u8, ndx: usize) -> E::V {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let _l = ResultsLock::new(r);
-        let row = try_get::<E>(r, ndx);
-        if row.e {
-            return row.v;
-        }
-        throw_out_of_bounds_with(b"get() on Results", ndx, || results_do_size(r))
-    }
-}
-
-/// `util::Optional<T> Results::first<T>()`
-///
-/// # Safety
-///
-/// `r` points to a live `Results`.
-unsafe fn first<E: Elem>(r: *mut u8) -> Opt<E::V> {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let _l = ResultsLock::new(r);
-        try_get::<E>(r, 0)
-    }
-}
-
-/// `util::Optional<T> Results::last<T>()`
-///
-/// # Safety
-///
-/// `r` points to a live `Results`.
-unsafe fn last<E: Elem>(r: *mut u8) -> Opt<E::V> {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let _l = ResultsLock::new(r);
-        results_validate_read(r);
-        if mode(r) == MODE_QUERY {
-            results_ensure_up_to_date(r, EVALUATE_NORMAL);
-        }
-        try_get::<E>(r, results_do_size(r).wrapping_sub(1))
-    }
-}
-
-/// The four instantiations for one element type; `$m` is the mangled type
-/// and `$o` the mangled `std::optional<T>` return (`St8optionalIT_` for a
-/// plain `T`, the `S2_IT_` back-reference for an optional one).
-macro_rules! results_type {
-    ($e:ty, $m:literal, $o:literal) => {
-        const _: () = {
-            /// # Safety
-            ///
-            /// `r` points to a live `Results`.
-            #[export_name = concat!("_ZN5realm7Results7try_getI", $m, "EE", $o, "Em")]
-            unsafe extern "C-unwind" fn try_get_t(r: *mut u8, ndx: usize) -> Opt<<$e as Elem>::V> {
-                // SAFETY: the caller guarantees the pointers (see `# Safety`).
-                unsafe {
-                    try_get::<$e>(r, ndx)
-                }
-            }
-            /// # Safety
-            ///
-            /// `r` points to a live `Results`.
-            #[export_name = concat!("_ZN5realm7Results3getI", $m, "EET_m")]
-            unsafe extern "C-unwind" fn get_t(r: *mut u8, ndx: usize) -> <$e as Elem>::V {
-                // SAFETY: the caller guarantees the pointers (see `# Safety`).
-                unsafe {
-                    get::<$e>(r, ndx)
-                }
-            }
-            /// # Safety
-            ///
-            /// `r` points to a live `Results`.
-            #[export_name = concat!("_ZN5realm7Results5firstI", $m, "EE", $o, "Ev")]
-            unsafe extern "C-unwind" fn first_t(r: *mut u8) -> Opt<<$e as Elem>::V> {
-                // SAFETY: the caller guarantees the pointers (see `# Safety`).
-                unsafe {
-                    first::<$e>(r)
-                }
-            }
-            /// # Safety
-            ///
-            /// `r` points to a live `Results`.
-            #[export_name = concat!("_ZN5realm7Results4lastI", $m, "EE", $o, "Ev")]
-            unsafe extern "C-unwind" fn last_t(r: *mut u8) -> Opt<<$e as Elem>::V> {
-                // SAFETY: the caller guarantees the pointers (see `# Safety`).
-                unsafe {
-                    last::<$e>(r)
-                }
-            }
-        };
-    };
-}
-
-results_type!(elem::Bool, "b", "St8optionalIT_");
-results_type!(elem::I64, "l", "St8optionalIT_");
-results_type!(elem::F32, "f", "St8optionalIT_");
-results_type!(elem::F64, "d", "St8optionalIT_");
-results_type!(elem::StrE, "NS_10StringDataE", "St8optionalIT_");
-results_type!(elem::BinE, "NS_10BinaryDataE", "St8optionalIT_");
-results_type!(elem::TsE, "NS_9TimestampE", "St8optionalIT_");
-results_type!(elem::OidE, "NS_8ObjectIdE", "St8optionalIT_");
-results_type!(elem::Dec, "NS_10Decimal128E", "St8optionalIT_");
-results_type!(elem::UuidE, "NS_4UUIDE", "St8optionalIT_");
-results_type!(elem::MixE, "NS_5MixedE", "St8optionalIT_");
-results_type!(elem::OptBoolE, "St8optionalIbE", "S2_IT_");
-results_type!(elem::OptI64E, "St8optionalIlE", "S2_IT_");
-results_type!(elem::OptF32E, "St8optionalIfE", "S2_IT_");
-results_type!(elem::OptF64E, "St8optionalIdE", "S2_IT_");
-results_type!(elem::OptOidE, "St8optionalINS_8ObjectIdEE", "S2_IT_");
-results_type!(elem::OptUuidE, "St8optionalINS_4UUIDEE", "S2_IT_");
 
 /// `Obj Results::get<Obj>(size_t)`
 ///

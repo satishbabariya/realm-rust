@@ -136,37 +136,21 @@ const _: () = {
 
 // --- RTTI and vtables (tokenizer.o is the only object that emits them) ---
 
-#[export_name = "_ZTSN5realm9TokenizerE"]
 pub static TS_TOKENIZER: [u8; 19] = *b"N5realm9TokenizerE\0";
-#[export_name = "_ZTSN5realm16DefaultTokenizerE"]
 pub static TS_DEFAULT_TOKENIZER: [u8; 27] = *b"N5realm16DefaultTokenizerE\0";
 
-#[export_name = "_ZTIN5realm9TokenizerE"]
 pub static TI_TOKENIZER: [Slot; 2] = [
     Slot((&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
     Slot(TS_TOKENIZER.as_ptr()),
 ];
 
-#[export_name = "_ZTIN5realm16DefaultTokenizerE"]
 pub static TI_DEFAULT_TOKENIZER: [Slot; 3] = [
     Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
     Slot(TS_DEFAULT_TOKENIZER.as_ptr()),
     Slot(TI_TOKENIZER.as_ptr().cast()),
 ];
 
-/// The abstract class's vtable: GCC leaves its destructor slots null.
-#[export_name = "_ZTVN5realm9TokenizerE"]
-pub static TOKENIZER_VTABLE: [Slot; 6] = [
-    Slot(core::ptr::null()),
-    Slot(TI_TOKENIZER.as_ptr().cast()),
-    Slot(core::ptr::null()),
-    Slot(core::ptr::null()),
-    Slot(tokenizer_reset as *const u8),
-    Slot(__cxa_pure_virtual as *const u8),
-];
-
 /// offset-to-top, typeinfo, D1, D0, `reset`, `next`.
-#[export_name = "_ZTVN5realm16DefaultTokenizerE"]
 pub static DEFAULT_TOKENIZER_VTABLE: [Slot; 6] = [
     Slot(core::ptr::null()),
     Slot(TI_DEFAULT_TOKENIZER.as_ptr().cast()),
@@ -175,13 +159,6 @@ pub static DEFAULT_TOKENIZER_VTABLE: [Slot; 6] = [
     Slot(tokenizer_reset as *const u8),
     Slot(default_tokenizer_next as *const u8),
 ];
-
-/// The destructors do nothing: a tokenizer owns no memory.
-///
-/// # Safety
-/// None.
-#[export_name = "_ZN5realm9TokenizerD2Ev"]
-pub unsafe extern "C" fn tokenizer_d2(_this: *mut Tokenizer) {}
 
 /// The deleting destructor.
 ///
@@ -213,8 +190,7 @@ pub unsafe extern "C" fn default_tokenizer_d0(this: *mut Tokenizer) {
 ///
 /// # Safety
 /// `out` must be writable.
-#[export_name = "_ZN5realm9Tokenizer12get_instanceEv"]
-pub unsafe extern "C-unwind" fn tokenizer_get_instance(out: *mut *mut Tokenizer) -> *mut *mut Tokenizer {
+pub unsafe fn tokenizer_get_instance(out: *mut *mut Tokenizer) -> *mut *mut Tokenizer {
     // SAFETY: the storage has the size of a tokenizer, for which zero is a valid value.
     unsafe {
         let this = operator_new(size_of::<Tokenizer>()).cast::<Tokenizer>(); // Throws
@@ -299,7 +275,6 @@ impl Tokenizer {
 ///
 /// # Safety
 /// `this` must be a tokenizer. The text is as for [`Tokenizer`].
-#[export_name = "_ZN5realm9Tokenizer5resetESt17basic_string_viewIcSt11char_traitsIcEE"]
 pub unsafe extern "C" fn tokenizer_reset(this: *mut Tokenizer, text: StringView) -> *mut Tokenizer {
     // SAFETY: same contract.
     let tokenizer = unsafe { &mut *this };
@@ -411,8 +386,7 @@ pub unsafe extern "C" fn default_tokenizer_next(this: *mut Tokenizer) -> bool {
 ///
 /// # Safety
 /// `out` must be writable, and `this` a tokenizer with a readable text.
-#[export_name = "_ZN5realm9Tokenizer14get_all_tokensB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn tokenizer_get_all_tokens(out: *mut StringSet, this: *mut Tokenizer) -> *mut StringSet {
+pub unsafe fn tokenizer_get_all_tokens(out: *mut StringSet, this: *mut Tokenizer) -> *mut StringSet {
     // SAFETY: same contract. The set is constructed.
     unsafe {
         let tokenizer = &mut *this;
@@ -464,8 +438,7 @@ const NON_ALNUM: &[u8] = b"Non alphanumeric characters not allowed inside search
 ///
 /// # Safety
 /// `out` must be writable, and `this` a tokenizer with a readable text.
-#[export_name = "_ZN5realm9Tokenizer17get_search_tokensB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn tokenizer_get_search_tokens(
+pub unsafe fn tokenizer_get_search_tokens(
     out: *mut SearchTokens,
     this: *mut Tokenizer,
 ) -> *mut SearchTokens {
@@ -531,82 +504,3 @@ pub unsafe extern "C-unwind" fn tokenizer_get_search_tokens(
     out
 }
 
-impl TokenEntry {
-    /// The destructor of the pair: the ranges, the positions, then the string.
-    ///
-    /// # Safety
-    /// `this` must be constructed, and is not used again.
-    unsafe fn destroy(this: *mut Self) {
-        // SAFETY: same contract.
-        unsafe {
-            (*this).info.ranges.free();
-            (*this).info.positions.free();
-            StdString::destroy(&raw mut (*this).token);
-        }
-    }
-}
-
-/// `TokenInfoMap Tokenizer::get_token_info()`: per token, its positions and
-/// character ranges; a repeated token halves its frequency increment, and
-/// the final weight scales the frequency by the token's share of the text.
-///
-/// # Safety
-/// `out` must be writable, and `this` a tokenizer with a readable text.
-#[export_name = "_ZN5realm9Tokenizer14get_token_infoB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn tokenizer_get_token_info(
-    out: *mut TokenInfoMap,
-    this: *mut Tokenizer,
-) -> *mut TokenInfoMap {
-    // SAFETY: same contract. The map is constructed, and stays in place, as the strings do.
-    unsafe {
-        let tokenizer = &mut *this;
-        let info = TreeGuard::new(out, TokenEntry::destroy);
-        let mut num_tokens: u32 = 0;
-        while tokenizer.next() {
-            // `info.find(std::string(get_token()))`
-            let found = {
-                let mut token = StdStringObj::new();
-                token.construct(|s| StdString::construct_from(s.cast(), tokenizer.token())); // Throws
-                let token = token.string().as_bytes();
-                (*out).find_mut(|entry| entry.token.as_bytes().cmp(token))
-            };
-            let range = tokenizer.range;
-            if let Some(TokenEntry { info, .. }) = found {
-                info.positions.push(num_tokens); // Throws
-                info.ranges.push(range); // Throws
-                info.weight *= 2.0;
-                info.frequency += 1.0 / info.weight;
-            } else {
-                // `info.emplace(std::string(get_token()), TokenInfo(num_tokens, get_range()))`:
-                // the TokenInfo argument is built first, then the string.
-                let mut positions = LocalVec::new();
-                positions.push(num_tokens); // Throws
-                let mut ranges = LocalVec::new();
-                ranges.push(range); // Throws
-                let mut token = StdStringObj::new();
-                token.construct(|s| StdString::construct_from(s.cast(), tokenizer.token())); // Throws
-                let token = token.ptr().cast::<StdString>();
-                RbTree::emplace(
-                    out,
-                    |entry| entry.token.as_bytes().cmp((*token).as_bytes()),
-                    |entry| {
-                        StdString::move_construct(&raw mut (*entry).token, token);
-                        (&raw mut (*entry).info).write(TokenInfo {
-                            weight: 1.0,
-                            frequency: 1.0,
-                            positions: positions.into_inner(),
-                            ranges: ranges.into_inner(),
-                        });
-                    },
-                ); // Throws
-            }
-            num_tokens = num_tokens.wrapping_add(1);
-        }
-        for TokenEntry { info, .. } in (*out).iter_mut() {
-            let coeff = (0.5 * info.positions.len() as f64) / f64::from(num_tokens) + 0.5;
-            info.weight = info.frequency * coeff;
-        }
-        info.release();
-    }
-    out
-}

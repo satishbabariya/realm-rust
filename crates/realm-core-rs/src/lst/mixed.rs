@@ -306,18 +306,6 @@ impl LstMixed {
         }
     }
 
-    /// `operator=(other)` but for the tree.
-    ///
-    /// # Safety
-    /// `this` must be a constructed list, and not be `other`.
-    unsafe fn assign_base(this: *mut Self, other: &Self) {
-        // SAFETY: same contract.
-        unsafe {
-            CollectionBaseImpl::assign(addr_of_mut!((*this).list.base), &other.list.base);
-            (*addr_of_mut!((*this).parent)).set_level(other.parent.level());
-        }
-    }
-
     fn try_tree(&self) -> Option<Tree<'_, MixE>> {
         let tree = self.tree.get();
         // SAFETY: if the tree is not null, it is one of this type.
@@ -891,56 +879,18 @@ export!("_ZNK5realm3LstINS_5MixedEE8get_listERKNS_11PathElementE",
     }
 );
 
-export!("_ZN5realm3LstINS_5MixedEEaSERKS2_", unsafe fn(this: *mut LstMixed, other: &LstMixed) -> *mut LstMixed {
-    if !core::ptr::eq(this, other) {
-        // SAFETY: C++ passes two constructed lists, which are not the same one.
-        unsafe {
-            LstMixed::assign_base(this, other);
-            (*this).reset_tree(null_mut());
-            (*this).base().reset_content_version();
-        }
-    }
-    this
-});
-// The bases have no move assignment, so only the tree moves.
-export!("_ZN5realm3LstINS_5MixedEEaSEOS2_", unsafe fn(this: *mut LstMixed, other: &LstMixed) -> *mut LstMixed {
-    if !core::ptr::eq(this, other) {
-        // SAFETY: C++ passes two constructed lists, which are not the same one.
-        unsafe {
-            LstMixed::assign_base(this, other);
-            (*this).reset_tree(other.tree.replace(null_mut()));
-            if !(*this).tree.get().is_null() {
-                TreeRef::from_ptr((*this).tree.get()).set_parent((*this).base().array_parent(), 0);
-            }
-        }
-    }
-    this
-});
-
 export!("_ZNK5realm3LstINS_5MixedEE4sizeEv", fn(this: &LstMixed) -> usize { this.len() });
 export!("_ZNK5realm3LstINS_5MixedEE7get_anyEm", fn(this: &LstMixed, ndx: usize) -> Mixed { this.get(ndx) });
 export!("_ZNK5realm3LstINS_5MixedEE7is_nullEm", fn(this: &LstMixed, ndx: usize) -> bool { this.get(ndx).is_null() });
 export!("_ZNK5realm3LstINS_5MixedEE13get_data_typeEv", fn(_this: &LstMixed) -> i32 { L::DataType_Mixed });
-export!("_ZNK5realm3LstINS_5MixedEE10find_firstERKS1_", unsafe fn(this: &LstMixed, value: &Mixed) -> usize {
-    // SAFETY: C++ passes a valid value.
-    unsafe { this.find_first(*value) }
-});
 export!("_ZNK5realm3LstINS_5MixedEE8find_anyES1_", unsafe fn(this: &LstMixed, value: Mixed) -> usize {
     // SAFETY: C++ passes a valid value.
     unsafe { this.find_first(value) }
 });
 
-export!("_ZN5realm3LstINS_5MixedEE3setEmS1_", unsafe fn(this: &LstMixed, ndx: usize, value: Mixed) -> Mixed {
-    // SAFETY: C++ passes a valid value.
-    unsafe { this.set(ndx, value) }
-});
 export!("_ZN5realm3LstINS_5MixedEE7set_anyEmS1_", unsafe fn(this: &LstMixed, ndx: usize, value: Mixed) {
     // SAFETY: C++ passes a valid value.
     unsafe { this.set(ndx, value) };
-});
-export!("_ZN5realm3LstINS_5MixedEE6insertEmS1_", unsafe fn(this: &LstMixed, ndx: usize, value: Mixed) {
-    // SAFETY: C++ passes a valid value.
-    unsafe { this.insert(ndx, value) }
 });
 export!("_ZN5realm3LstINS_5MixedEE10insert_anyEmS1_", unsafe fn(this: &LstMixed, ndx: usize, value: Mixed) {
     // SAFETY: C++ passes a valid value.
@@ -949,7 +899,6 @@ export!("_ZN5realm3LstINS_5MixedEE10insert_anyEmS1_", unsafe fn(this: &LstMixed,
 export!("_ZN5realm3LstINS_5MixedEE8set_nullEm", fn(this: &LstMixed, ndx: usize) { this.set_null(ndx) });
 export!("_ZN5realm3LstINS_5MixedEE11insert_nullEm", fn(this: &LstMixed, ndx: usize) { this.insert_null(ndx) });
 export!("_ZN5realm3LstINS_5MixedEE6resizeEm", fn(this: &LstMixed, new_len: usize) { this.resize(new_len) });
-export!("_ZN5realm3LstINS_5MixedEE6removeEm", fn(this: &LstMixed, ndx: usize) -> Mixed { this.remove(ndx) });
 export!("_ZN5realm3LstINS_5MixedEE6removeEmm", fn(this: &LstMixed, from: usize, to: usize) {
     this.remove_range(from, to)
 });
@@ -1099,7 +1048,6 @@ export!("_ZNSt19_Sp_counted_deleterIPN5realm3LstINS0_5MixedEEESt14default_delete
     }
 );
 sp_deleter_fn!(destroy, "_ZNSt19_Sp_counted_deleterIPN5realm3LstINS0_5MixedEEESt14default_deleteIS3_ESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_destroyEv");
-sp_deleter_fn!(d1, "_ZNSt19_Sp_counted_deleterIPN5realm3LstINS0_5MixedEEESt14default_deleteIS3_ESaIvELN9__gnu_cxx12_Lock_policyE2EED2Ev");
 sp_deleter_fn!(d1, "_ZNSt19_Sp_counted_deleterIPN5realm3LstINS0_5MixedEEESt14default_deleteIS3_ESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev");
 sp_deleter_fn!(d0, "_ZNSt19_Sp_counted_deleterIPN5realm3LstINS0_5MixedEEESt14default_deleteIS3_ESaIvELN9__gnu_cxx12_Lock_policyE2EED0Ev");
 sp_deleter_fn!(get_deleter, "_ZNSt19_Sp_counted_deleterIPN5realm3LstINS0_5MixedEEESt14default_deleteIS3_ESaIvELN9__gnu_cxx12_Lock_policyE2EE14_M_get_deleterERKSt9type_info");

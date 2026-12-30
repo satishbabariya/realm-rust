@@ -35,11 +35,11 @@ use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, with_string, PendingException, StdStringObj};
 use crate::demangle::util_demangle;
-use crate::error_codes::{code, error_categories, error_string};
+use crate::error_codes::code;
 use crate::libstdcxx::StdString;
 use crate::status::Status;
 use crate::to_string::with_format;
-use crate::types::{Printable, StringView};
+use crate::types::Printable;
 
 use crate::abi::vtable::{address_point, name_bytes, si_class_type_info};
 
@@ -385,35 +385,9 @@ pub extern "C" fn exception_what(this: &Base) -> *const u8 {
     this.status.reason().as_bytes().as_ptr()
 }
 
-/// `const Status& Exception::to_status() const`.
-#[export_name = "_ZNK5realm9Exception9to_statusEv"]
-pub extern "C" fn exception_to_status_member(this: &Base) -> *const u8 {
-    (&raw const this.status).cast()
-}
-
-/// `std::string_view Exception::reason() const noexcept`.
-#[export_name = "_ZNK5realm9Exception6reasonEv"]
-pub extern "C" fn exception_reason(this: &Base) -> StringView {
-    let reason = this.status.reason().as_bytes();
-    StringView { len: reason.len(), data: reason.as_ptr() }
-}
-
 /// `ErrorCodes::Error Exception::code() const noexcept` (OK for a null status).
-#[export_name = "_ZNK5realm9Exception4codeEv"]
 pub extern "C" fn exception_code(this: &Base) -> i32 {
     this.status.code()
-}
-
-/// `ErrorCategory Exception::category() const noexcept`.
-#[export_name = "_ZNK5realm9Exception8categoryEv"]
-pub extern "C" fn exception_category(this: &Base) -> u32 {
-    error_categories(this.status.code())
-}
-
-/// `std::string_view Exception::code_string() const noexcept`.
-#[export_name = "_ZNK5realm9Exception11code_stringEv"]
-pub extern "C" fn exception_code_string(this: &Base) -> StringView {
-    error_string(this.status.code())
 }
 
 // --- destructors ---

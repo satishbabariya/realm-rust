@@ -17,10 +17,6 @@ use crate::cxx::OnUnwind;
 extern "C" {
     #[link_name = "_ZTCN5realm4util18MemoryOutputStreamE0_So"]
     static CV_OSTREAM_IN_MOS: [u8; 0];
-    #[link_name = "_ZTVN5realm4util18MemoryOutputStreamE"]
-    static VT_MOS: [u8; 0];
-    #[link_name = "_ZTVN5realm4util21MemoryOutputStreambufE"]
-    static VT_MOSB: [u8; 0];
     #[link_name = "_ZTVSt15basic_streambufIcSt11char_traitsIcEE"]
     static VT_BASIC_STREAMBUF: [u8; 0];
     #[link_name = "_ZTCN5realm4util17MemoryInputStreamE0_Si"]
@@ -44,8 +40,6 @@ extern "C-unwind" {
     fn basic_ios_init(this: *mut u8, sb: *mut u8);
     #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE5imbueERKSt6locale"]
     fn basic_ios_imbue(ret: *mut u8, this: *mut u8, loc: *const u8) -> *mut u8;
-    #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE4fillEc"]
-    fn basic_ios_set_fill(this: *mut u8, c: i32) -> i8;
     #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE5clearESt12_Ios_Iostate"]
     fn ios_clear(ios: *mut u8, state: i32);
     #[link_name = "_ZNSt6localeC1Ev"]
@@ -118,9 +112,6 @@ impl Ios {
     pub(crate) fn width(&self) -> i64 {
         self.width
     }
-    pub(crate) fn set_width(&mut self, width: i64) {
-        self.width = width;
-    }
     /// `precision(precision)`: returns the old one.
     pub(crate) fn set_precision(&mut self, precision: i64) -> i64 {
         replace(&mut self.precision, precision)
@@ -128,11 +119,6 @@ impl Ios {
     /// Replaces the format flags in `mask`.
     pub(crate) fn set_flags(&mut self, mask: u32, value: u32) {
         self.flags = (self.flags as u32 & !mask | value) as i32;
-    }
-    /// `fill(c)`.
-    pub(crate) fn set_fill(&mut self, c: u8) {
-        // SAFETY: the stream is constructed.
-        unsafe { basic_ios_set_fill((&raw mut *self).cast(), i32::from(c)) }; // Throws
     }
     /// `exceptions(mask)`: throws if the stream already has such a state.
     pub(crate) fn set_exceptions(&mut self, mask: i32) {
@@ -153,13 +139,6 @@ impl Ios {
             basic_ios_imbue((&raw mut old).cast(), (&raw mut *self).cast(), locale_classic()); // Throws
             locale_d1((&raw mut old).cast());
         }
-    }
-    /// `!stream`: whether an operation failed.
-    pub(crate) fn fail(&self) -> bool {
-        self.state & L::IosBase_failbit_badbit != 0
-    }
-    pub(crate) fn streambuf(&self) -> *mut Streambuf {
-        self.streambuf
     }
 }
 
@@ -288,28 +267,6 @@ fn vtable(table: *const [u8; 0], offset: usize) -> *const u8 {
 }
 
 impl MemoryOutputStream {
-    /// `MemoryOutputStream()`.
-    ///
-    /// # Safety
-    /// `this` must be writable. The stream must stay in place.
-    pub(crate) unsafe fn construct(this: *mut Self) {
-        // SAFETY: same contract. The parts are constructed in the order of C++: the
-        // virtual base first, whose `init` only stores the address of the streambuf.
-        unsafe {
-            let ios = &raw mut (*this).ios;
-            let streambuf = &raw mut (*this).streambuf;
-            Ios::construct(ios);
-            (&raw mut (*this).vptr).write(vtable(&raw const CV_OSTREAM_IN_MOS, 24));
-            (&raw mut (*ios).vptr).write(vtable(&raw const CV_OSTREAM_IN_MOS, 64));
-            basic_ios_init(ios.cast(), streambuf.cast()); // Throws
-            (&raw mut (*this).vptr).write(vtable(&raw const VT_MOS, 24));
-            (&raw mut (*ios).vptr).write(vtable(&raw const VT_MOS, 64));
-
-            Streambuf::construct(streambuf);
-            (&raw mut (*streambuf).vptr).write(vtable(&raw const VT_MOSB, 16));
-        }
-    }
-
     /// `~MemoryOutputStream()`.
     ///
     /// # Safety
@@ -325,39 +282,6 @@ impl MemoryOutputStream {
         }
     }
 
-    /// `imbue(std::locale::classic()); fill(fill);`
-    pub(crate) fn imbue_classic(&mut self, fill: u8) {
-        self.ios.imbue_classic(); // Throws
-        self.ios.set_fill(fill); // Throws
-    }
-
-    /// `set_buffer(begin, end)`: writes start at `begin`, and errors are cleared.
-    ///
-    /// # Safety
-    /// The buffer must be writable while the stream writes to it.
-    pub(crate) unsafe fn set_buffer(&mut self, begin: *mut u8, len: usize) {
-        self.streambuf.pbase = begin;
-        self.streambuf.pptr = begin;
-        // SAFETY: same contract. The stream is constructed.
-        unsafe {
-            self.streambuf.epptr = begin.add(len);
-            ios_clear((&raw mut self.ios).cast(), 0); // Throws
-        }
-    }
-
-    /// `size()`: the number of chars written to the buffer.
-    pub(crate) fn size(&self) -> usize {
-        self.streambuf.pptr.addr() - self.streambuf.pbase.addr()
-    }
-
-    pub(crate) fn ios(&mut self) -> &mut Ios {
-        &mut self.ios
-    }
-
-    /// The `std::ostream` that this starts with.
-    pub(crate) fn as_ostream(&mut self) -> *mut u8 {
-        (&raw mut *self).cast()
-    }
 }
 
 /// A C++ `util::MemoryInputStream`: a `std::istream`, its `MemoryInputStreambuf`, and the virtual base.

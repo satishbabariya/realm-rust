@@ -28,7 +28,7 @@ use crate::bplustree::TreeRef;
 use crate::bpt::{export, Bpt, Tree};
 use crate::collection::base::{CollectionBase, CollectionBaseImpl, CollectionType, UpdateStatus};
 use crate::collection::{collection_d2, do_init_from_parent, out_of_bounds};
-use crate::collection_parent::elem::{self as el, Elem};
+use crate::collection_parent::elem::{self as el};
 use crate::collection_parent::set_t::OptBoolArg;
 use crate::collection_parent::{OptM, Owner, SpDeleter, M};
 use crate::cxx::{operator_delete, with_object, PendingException};
@@ -776,15 +776,6 @@ impl<E: LstE> Lst<E> {
         self.base().bump_content_version(); // Throws
     }
 
-    /// `add(value)`
-    ///
-    /// # Safety
-    /// As for [`set`](Self::set).
-    pub(crate) unsafe fn add(&self, value: E::V) {
-        // SAFETY: same contract.
-        unsafe { self.insert(self.len(), value) } // Throws
-    }
-
     /// `remove(ndx)`: gives the old value.
     fn remove(&self, ndx: usize) -> E::V {
         let old = self.do_get(ndx, c"remove()"); // Throws
@@ -1101,7 +1092,6 @@ macro_rules! lst_sp_fn {
 
 mod exports {
     use super::*;
-    use crate::abi_narrow::Narrow;
     use crate::collection_parent::elem::*;
     use crate::collection_parent::set_t::sp_fn;
     include!("lst/exports.rs");

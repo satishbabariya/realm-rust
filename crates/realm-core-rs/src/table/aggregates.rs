@@ -423,13 +423,11 @@ fn over_table(t: &Table, col_key: i64) -> impl Pass + '_ {
 }
 
 /// `std::optional<Mixed> Table::sum(ColKey) const`
-#[export_name = "_ZNK5realm5Table3sumENS_6ColKeyE"]
 pub extern "C-unwind" fn sum(t: &Table, col_key: i64) -> OptMixed {
     helper_sum(t, col_key, over_table(t, col_key)) // Throws
 }
 
 /// `std::optional<Mixed> Table::avg(ColKey, size_t*) const`
-#[export_name = "_ZNK5realm5Table3avgENS_6ColKeyEPm"]
 pub extern "C-unwind" fn avg(t: &Table, col_key: i64, value_count: Option<&mut usize>) -> OptMixed {
     helper_avg(t, col_key, value_count, over_table(t, col_key)) // Throws
 }
@@ -456,13 +454,11 @@ pub fn minmax_max(
 }
 
 /// `std::optional<Mixed> Table::min(ColKey, ObjKey*) const`
-#[export_name = "_ZNK5realm5Table3minENS_6ColKeyEPNS_6ObjKeyE"]
 pub extern "C-unwind" fn min(t: &Table, col_key: i64, return_ndx: Option<&mut i64>) -> OptMixed {
     minmax_min(t, t, col_key, return_ndx) // Throws
 }
 
 /// `std::optional<Mixed> Table::max(ColKey, ObjKey*) const`
-#[export_name = "_ZNK5realm5Table3maxENS_6ColKeyEPNS_6ObjKeyE"]
 pub extern "C-unwind" fn max(t: &Table, col_key: i64, return_ndx: Option<&mut i64>) -> OptMixed {
     minmax_max(t, t, col_key, return_ndx) // Throws
 }

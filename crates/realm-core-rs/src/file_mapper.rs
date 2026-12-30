@@ -283,7 +283,6 @@ fn throw_std_runtime_error(what: &[u8]) -> ! {
 // --- mappings --------------------------------------------------------------------
 
 /// `size_t round_up_to_page_size(size_t) noexcept`.
-#[export_name = "_ZN5realm4util21round_up_to_page_sizeEm"]
 pub extern "C" fn round_up_to_page_size(size: usize) -> usize {
     let page_size = page_size();
     size.wrapping_add(page_size).wrapping_sub(1) & !page_size.wrapping_sub(1)
@@ -313,8 +312,7 @@ fn protection(access: i32) -> i32 {
 
 /// `void* mmap(const FileAttributes&, size_t size, uint64_t offset,
 /// std::unique_ptr<EncryptedFileMapping>& mapping)`.
-#[export_name = "_ZN5realm4util4mmapERKNS0_14FileAttributesEmmRSt10unique_ptrINS0_20EncryptedFileMappingESt14default_deleteIS5_EE"]
-pub extern "C-unwind" fn mmap_export(
+pub fn mmap_export(
     file: &FileAttributes,
     mut size: usize,
     offset: u64,
@@ -355,8 +353,7 @@ pub extern "C-unwind" fn mmap_export(
 }
 
 /// `void* mmap_anon(size_t)`.
-#[export_name = "_ZN5realm4util9mmap_anonEm"]
-pub extern "C-unwind" fn mmap_anon(size: usize) -> *mut u8 {
+pub fn mmap_anon(size: usize) -> *mut u8 {
     // SAFETY: a new private mapping affects no other memory.
     let addr = unsafe {
         mmap(null_mut(), size, L::PROT_READ | L::PROT_WRITE, L::MAP_ANON | L::MAP_PRIVATE, -1, 0)
@@ -378,8 +375,7 @@ pub extern "C-unwind" fn mmap_anon(size: usize) -> *mut u8 {
 ///
 /// # Safety
 /// The `size` bytes at `address_request` must be a mapping that nothing uses.
-#[export_name = "_ZN5realm4util10mmap_fixedEiPvmNS0_4File10AccessModeEm"]
-pub unsafe extern "C-unwind" fn mmap_fixed(
+pub unsafe fn mmap_fixed(
     fd: i32,
     address_request: *mut u8,
     size: usize,
@@ -401,8 +397,7 @@ pub unsafe extern "C-unwind" fn mmap_fixed(
 ///
 /// # Safety
 /// The pages must be a mapping that is not used again.
-#[export_name = "_ZN5realm4util6munmapEPvm"]
-pub unsafe extern "C-unwind" fn munmap_export(addr: *mut u8, size: usize) {
+pub unsafe fn munmap_export(addr: *mut u8, size: usize) {
     let shift = addr.addr() & page_size().wrapping_sub(1);
     // SAFETY: same contract.
     if unsafe { munmap(addr.wrapping_sub(shift), size.wrapping_add(shift)) } != 0 {
@@ -415,8 +410,7 @@ pub unsafe extern "C-unwind" fn munmap_export(addr: *mut u8, size: usize) {
 ///
 /// # Safety
 /// The pages must be a shared mapping.
-#[export_name = "_ZN5realm4util5msyncEiPvm"]
-pub unsafe extern "C-unwind" fn msync_export(_fd: i32, addr: *mut u8, size: usize) {
+pub unsafe fn msync_export(_fd: i32, addr: *mut u8, size: usize) {
     let mut retries_left = 1000;
     // SAFETY: same contract.
     while unsafe { msync(addr, size, L::MS_SYNC) } != 0 {
@@ -435,8 +429,7 @@ pub unsafe extern "C-unwind" fn msync_export(_fd: i32, addr: *mut u8, size: usiz
 ///
 /// # Safety
 /// `mapping` must be valid, and the `size` bytes at `addr` part of it.
-#[export_name = "_ZN5realm4util26do_encryption_read_barrierEPKvmPNS0_20EncryptedFileMappingEb"]
-pub unsafe extern "C-unwind" fn do_encryption_read_barrier(
+pub unsafe fn do_encryption_read_barrier(
     addr: *const u8,
     size: usize,
     mapping: *mut u8,

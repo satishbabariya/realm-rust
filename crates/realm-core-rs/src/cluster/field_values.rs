@@ -2,37 +2,11 @@
 
 use crate::cluster_tree::FieldValue;
 use crate::libstdcxx::StdVec;
-use crate::std_sort::sort;
 use crate::table::col_index;
 use crate::types::Mixed;
 
-/// `FieldValues(std::initializer_list<FieldValue>)`
-///
-/// # Safety
-/// `this` must be writable, and `values` point to `len` values.
-pub unsafe fn field_values_c2(this: *mut StdVec<FieldValue>, values: *const FieldValue, len: usize) {
-    let mut copy = StdVec::EMPTY;
-    if len != 0 {
-        copy.reserve(len); // Throws
-        // SAFETY: same contract. A pointer to at least one value is not null.
-        let values = unsafe { core::slice::from_raw_parts(values, len) };
-        values.iter().for_each(|value| copy.push(*value));
-        sort(copy.as_mut_slice(), |a, b| col_index(a.col_key) < col_index(b.col_key));
-    }
-    // SAFETY: same contract.
-    unsafe { this.write(copy) }
-}
-/// # Safety
-/// As for [`field_values_c2`].
-#[export_name = "_ZN5realm11FieldValuesC1ESt16initializer_listINS_10FieldValueEE"]
-pub unsafe extern "C-unwind" fn field_values_c1(this: *mut StdVec<FieldValue>, values: *const FieldValue, len: usize) {
-    // SAFETY: same contract.
-    unsafe { field_values_c2(this, values, len) } // Throws
-}
-
 /// `void FieldValues::insert(ColKey, Mixed, bool is_default)`
-#[export_name = "_ZN5realm11FieldValues6insertENS_6ColKeyENS_5MixedEb"]
-pub extern "C-unwind" fn field_values_insert(
+pub fn field_values_insert(
     this: &mut StdVec<FieldValue>,
     col_key: i64,
     value: Mixed,

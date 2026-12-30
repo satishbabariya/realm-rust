@@ -18,7 +18,6 @@ use core::ptr::NonNull;
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::abi::vtable::Slot;
-use crate::cxx::operator_delete;
 use crate::obj::Obj;
 
 /// The `ObjList` base of an object. A reference to one is a promise that the object is constructed.
@@ -123,22 +122,10 @@ impl Drop for ObjListBox {
 extern "C" {
     #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]
     static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-    #[link_name = "__cxa_pure_virtual"]
-    fn cxa_pure_virtual();
 }
 
-/// `ObjList::~ObjList()` D1/D2: nothing to destroy.
-pub extern "C" fn obj_list_d1(_this: *mut u8) {}
 #[export_name = "_ZN5realm7ObjListD2Ev"]
 pub extern "C" fn obj_list_d2(_this: *mut u8) {}
-/// `ObjList::~ObjList()` D0: `operator delete(this, sizeof(ObjList))`.
-///
-/// # Safety
-/// `this` must be an `ObjList` from `operator new` that is not used again.
-pub unsafe extern "C" fn obj_list_d0(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { operator_delete(this, 8) };
-}
 
 /// `virtual bool ObjList::matches(const ObjList&) const { return true; }`
 pub extern "C" fn obj_list_matches(_this: *const u8, _other: *const u8) -> bool {
@@ -161,35 +148,10 @@ pub extern "C" fn obj_list_get_owning_col_key(_this: *const u8) -> i64 {
     0x7fff_ffff_ffff_ffff
 }
 
-#[export_name = "_ZTSN5realm7ObjListE"]
 pub static TS_OBJ_LIST: [u8; 17] = *b"N5realm7ObjListE\0";
 
 #[export_name = "_ZTIN5realm7ObjListE"]
 pub static TI_OBJ_LIST: [Slot; 2] = [
     Slot((&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
     Slot(TS_OBJ_LIST.as_ptr()),
-];
-
-const PURE: Slot = Slot(cxa_pure_virtual as *const u8);
-
-/// Layout copied from obj_list.o: offset-to-top, typeinfo, D1, D0, eight pure
-/// virtuals (size, get_target_table, get_key, get_object, sync_if_needed,
-/// get_dependencies, is_in_sync, clone_obj_list), then the three inline ones.
-#[export_name = "_ZTVN5realm7ObjListE"]
-pub static OBJ_LIST_VTABLE: [Slot; 15] = [
-    Slot(core::ptr::null()),
-    Slot(TI_OBJ_LIST.as_ptr().cast()),
-    Slot(obj_list_d1 as *const u8),
-    Slot(obj_list_d0 as *const u8),
-    PURE,
-    PURE,
-    PURE,
-    PURE,
-    PURE,
-    PURE,
-    PURE,
-    PURE,
-    Slot(obj_list_matches as *const u8),
-    Slot(obj_list_get_owning_obj as *const u8),
-    Slot(obj_list_get_owning_col_key as *const u8),
 ];

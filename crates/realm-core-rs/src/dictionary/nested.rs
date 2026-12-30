@@ -4,12 +4,12 @@
 use super::{throw_stale, Dictionary};
 use crate::abi::layout as L;
 use crate::collection::base::CollectionType;
-use crate::cxx::{noexcept, PendingException};
+use crate::cxx::noexcept;
 use crate::error_codes::code;
 use crate::lst::mixed::LstMixed;
 use crate::path_element::{Path, PathElement};
 use crate::shared_ptr::SharedPtr;
-use crate::throw::{throw, throw_format_in, Class};
+use crate::throw::{throw, Class};
 use crate::to_string::Ostream;
 use crate::types::Mixed;
 use crate::mixed;
@@ -24,18 +24,6 @@ pub(crate) fn stable_index(salt: i64) -> u64 {
 /// `StableIndex::get_salt()`
 pub(crate) fn salt_of(index: u64) -> i64 {
     i64::from((index >> 32) as i32)
-}
-
-/// `throw KeyNotFound(util::format("Cannot remove key %1 from dictionary: key not found", key))`
-///
-/// # Safety
-/// The data of a string in `key` must be readable.
-pub(super) unsafe fn throw_key_not_found(key: &Mixed) -> ! {
-    // C++ allocates the exception before it makes the message.
-    let pending = PendingException::new(L::Exception_SIZE);
-    let args = [crate::table::objects::print_mixed(key)];
-    let format = c"Cannot remove key %1 from dictionary: key not found";
-    throw_format_in(pending, Class::KeyNotFound, code::KeyNotFound, format, &args)
 }
 
 /// `out << value`

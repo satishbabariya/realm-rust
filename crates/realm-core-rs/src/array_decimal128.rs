@@ -156,7 +156,6 @@ pub(crate) unsafe fn get(this: *mut u8, ndx: usize) -> Decimal128 {
 /// # Safety
 /// `this` must be an attached `ArrayDecimal128` with a valid or null parent and
 /// more than `ndx` elements.
-#[export_name = "_ZN5realm15ArrayDecimal1283setEmNS_10Decimal128E"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: Decimal128) {
     let a = Decimals::new(this).0;
     // SAFETY: `copy_on_write` and `upgrade_leaf` leave the leaf writable. The
@@ -173,7 +172,6 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: Decimal128
 /// # Safety
 /// `this` must be an attached `ArrayDecimal128` with a valid or null parent and at
 /// least `ndx` elements.
-#[export_name = "_ZN5realm15ArrayDecimal1286insertEmNS_10Decimal128E"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: Decimal128) {
     let a = Decimals::new(this).0;
     // SAFETY: `copy_on_write` and `alloc` make the leaf writable, `alloc` with room
@@ -207,7 +205,6 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: Decimal
 /// `this` must be an attached `ArrayDecimal128` with a valid or null parent and
 /// more than `ndx` elements. The bytes of one element after the last one must be
 /// readable; see below.
-#[export_name = "_ZN5realm15ArrayDecimal1285eraseEm"]
 pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
     let leaf = Decimals::new(this);
     let a = leaf.0;
@@ -232,7 +229,6 @@ pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
 /// # Safety
 /// `this` and `dst_arr` must be attached and different `ArrayDecimal128`s with valid
 /// or null parents, and `this` must have at least `ndx` elements.
-#[export_name = "_ZN5realm15ArrayDecimal1284moveERS0_m"]
 pub unsafe extern "C-unwind" fn move_(this: *mut u8, dst_arr: *mut u8, ndx: usize) {
     let (src, dst) = (Decimals::new(this), Decimals::new(dst_arr));
     // SAFETY: the elements are copied before they are removed. The two leaves have
@@ -391,28 +387,24 @@ pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
 
 /// # Safety
 /// As for [`dtor_d1`], with `this` at the `Array` subobject.
-#[export_name = "_ZThn8_N5realm15ArrayDecimal128D1Ev"]
 pub unsafe extern "C" fn thunk8_d1(this: *mut u8) {
     // SAFETY: the subobject is this far into the object.
     unsafe { dtor_d1(this.sub(ARRAY_BASE)) };
 }
 /// # Safety
 /// As for [`dtor_d0`], with `this` at the `Array` subobject.
-#[export_name = "_ZThn8_N5realm15ArrayDecimal128D0Ev"]
 pub unsafe extern "C" fn thunk8_d0(this: *mut u8) {
     // SAFETY: the subobject is this far into the object.
     unsafe { dtor_d0(this.sub(ARRAY_BASE)) };
 }
 /// # Safety
 /// As for [`dtor_d1`], with `this` at the `ArrayParent` subobject.
-#[export_name = "_ZThn64_N5realm15ArrayDecimal128D1Ev"]
 pub unsafe extern "C" fn thunk64_d1(this: *mut u8) {
     // SAFETY: the subobject is this far into the object.
     unsafe { dtor_d1(this.sub(PARENT_BASE)) };
 }
 /// # Safety
 /// As for [`dtor_d0`], with `this` at the `ArrayParent` subobject.
-#[export_name = "_ZThn64_N5realm15ArrayDecimal128D0Ev"]
 pub unsafe extern "C" fn thunk64_d0(this: *mut u8) {
     // SAFETY: the subobject is this far into the object.
     unsafe { dtor_d0(this.sub(PARENT_BASE)) };
@@ -461,7 +453,6 @@ const fn word(v: i64) -> Slot {
     Slot(v as usize as *const u8)
 }
 
-#[export_name = "_ZTSN5realm15ArrayDecimal128E"]
 pub static TYPEINFO_NAME: [u8; 26] = *b"N5realm15ArrayDecimal128E\0";
 
 /// `__vmi_class_type_info`: vptr, name, flags:u32, base_count:u32, then

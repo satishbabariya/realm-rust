@@ -283,7 +283,6 @@ pub extern "C" fn calc_item_count(_this: *const u8, bytes: usize, width: usize) 
 /// # Safety
 /// `this` must be an attached `ArrayStringShort`. `end` must be `usize::MAX` or at
 /// most its size. `value.data` must be null or readable for `value.size` bytes.
-#[export_name = "_ZNK5realm16ArrayStringShort10find_firstENS_10StringDataEmm"]
 pub unsafe extern "C" fn find_first(this: *const u8, value: StringData, begin: usize, end: usize) -> usize {
     // SAFETY: same contract.
     unsafe { ShortStrings::new(this).find(value, begin, end) }.unwrap_or(NPOS)
@@ -327,27 +326,22 @@ pub mod rtti {
         // SAFETY: same contract; the class has this size.
         unsafe { operator_delete_sized(this, L::ArrayStringShort_SIZE) };
     }
-    #[export_name = "_ZThn56_N5realm16ArrayStringShortD1Ev"]
     pub extern "C" fn thunk56_d1(_this: *mut u8) {}
     /// # Safety
     /// As for [`dtor_d0`], with `this` at the `ArrayParent` subobject.
-    #[export_name = "_ZThn56_N5realm16ArrayStringShortD0Ev"]
     pub unsafe extern "C" fn thunk56_d0(this: *mut u8) {
         // SAFETY: the subobject is this far into the object.
         unsafe { dtor_d0(this.sub(L::Array_ARRAYPARENT_BASE)) };
     }
 
-    #[export_name = "_ZTSN5realm16ArrayStringShortE"]
     pub static TYPEINFO_NAME: [u8; 27] = *b"N5realm16ArrayStringShortE\0";
 
-    #[export_name = "_ZTIN5realm16ArrayStringShortE"]
     pub static TYPEINFO: [Slot; 3] = [
         Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
         Slot(TYPEINFO_NAME.as_ptr()),
         Slot(&raw const TYPEINFO_ARRAY),
     ];
 
-    #[export_name = "_ZTVN5realm16ArrayStringShortE"]
     pub static VTABLE: [Slot; 14] = [
         word(0),
         Slot(TYPEINFO.as_ptr().cast()),

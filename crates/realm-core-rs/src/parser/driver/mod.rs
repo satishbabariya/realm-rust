@@ -660,7 +660,6 @@ pub unsafe extern "C-unwind" fn table_query_vec(ret: *mut u8, table: *const u8, 
     }
 }
 
-
 /// `Query Table::query(const std::string&, const std::vector<Mixed>&, const KeyPathMapping&) const`
 ///
 /// # Safety
@@ -757,7 +756,6 @@ pub(crate) fn default_args() -> *mut u8 {
 pub(crate) fn default_mapping() -> *const u8 {
     (&raw const S_DEFAULT_MAPPING).cast()
 }
-
 
 /// `typeid(*p).name()` pointer: the name as `std::type_info::operator==` compares it.
 ///

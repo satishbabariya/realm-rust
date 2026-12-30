@@ -125,7 +125,6 @@ impl Timestamps {
 /// # Safety
 /// `this` must be writable for `ArrayTimestamp_SIZE` bytes and aligned to 8.
 /// `alloc` must be a valid allocator for as long as the object is used.
-#[export_name = "_ZN5realm14ArrayTimestampC2ERNS_9AllocatorE"]
 pub unsafe extern "C" fn ctor_base(this: *mut u8, alloc: *const u8) {
     let leaf = Timestamps::new(this);
     let ats = (&raw const ARRAY_TIMESTAMP_VTABLE).cast::<u8>();
@@ -172,7 +171,6 @@ pub unsafe extern "C" fn ctor_complete(this: *mut u8, alloc: *const u8) {
 ///
 /// # Safety
 /// `this` must be a constructed `ArrayTimestamp`.
-#[export_name = "_ZN5realm14ArrayTimestamp6createEv"]
 pub unsafe extern "C-unwind" fn create(this: *mut u8) {
     let leaf = Timestamps::new(this);
     // SAFETY: the arrays have a valid allocator, and each new node is attached
@@ -198,7 +196,6 @@ pub unsafe extern "C-unwind" fn create(this: *mut u8) {
 /// # Safety
 /// `this` must be a constructed `ArrayTimestamp`, and `mem` the root of a timestamp
 /// leaf in its allocator.
-#[export_name = "_ZN5realm14ArrayTimestamp13init_from_memENS_6MemRefE"]
 pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
     let leaf = Timestamps::new(this);
     // SAFETY: the root holds the refs of both columns.
@@ -214,7 +211,6 @@ pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
 /// # Safety
 /// `this` must be an attached `ArrayTimestamp` with a valid or null parent and more
 /// than `ndx` elements.
-#[export_name = "_ZN5realm14ArrayTimestamp3setEmNS_9TimestampE"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: Timestamp) {
     let Timestamps { seconds, nanos, .. } = Timestamps::new(this);
     // SAFETY: same contract. A new null value is chosen before the seconds are
@@ -235,7 +231,6 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: Timestamp)
 ///
 /// # Safety
 /// As for [`set`], but the leaf must have at least `ndx` elements.
-#[export_name = "_ZN5realm14ArrayTimestamp6insertEmNS_9TimestampE"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: Timestamp) {
     let Timestamps { seconds, nanos, .. } = Timestamps::new(this);
     // SAFETY: as in `set`.
@@ -331,7 +326,3 @@ pub unsafe extern "C" fn find_first_in_range(
         (start..end).find(|&i| in_range(i)).unwrap_or(NPOS)
     }
 }
-
-/// `void ArrayTimestamp::verify() const`: empty without `REALM_DEBUG`.
-#[export_name = "_ZNK5realm14ArrayTimestamp6verifyEv"]
-pub extern "C" fn verify(_this: *const u8) {}

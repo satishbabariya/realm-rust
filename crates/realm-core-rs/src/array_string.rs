@@ -215,7 +215,6 @@ unsafe fn construct_big(this: *mut Repr, nullable: bool) -> BigBlobs {
 /// # Safety
 /// `this` must be writable for `ArrayString_SIZE` bytes and aligned to 8. `alloc`
 /// must be a valid allocator for as long as the object is used.
-#[export_name = "_ZN5realm11ArrayStringC2ERNS_9AllocatorE"]
 pub unsafe extern "C" fn ctor_c2(this: *mut u8, alloc: *const u8) {
     let vt = (&raw const rtti::VTABLE).cast::<u8>();
     let repr = this.cast::<Repr>();
@@ -247,7 +246,6 @@ pub unsafe extern "C" fn ctor_c1(this: *mut u8, alloc: *const u8) {
 ///
 /// # Safety
 /// `this` must be constructed and not yet attached.
-#[export_name = "_ZN5realm11ArrayString6createEv"]
 pub unsafe extern "C-unwind" fn create(this: *mut u8) {
     // SAFETY: the array's allocator is valid, and `create_static` returns a new
     // node in it.
@@ -264,7 +262,6 @@ pub unsafe extern "C-unwind" fn create(this: *mut u8) {
 /// # Safety
 /// `this` must be constructed. `mem` must be the root of a string leaf in its
 /// allocator. If the leaf is an enum leaf, the spec and column must be set.
-#[export_name = "_ZN5realm11ArrayString13init_from_memENS_6MemRefE"]
 pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
     let repr = this.cast::<Repr>();
     // SAFETY: the header says which kind of leaf `mem` is. The parent is read
@@ -411,7 +408,6 @@ pub unsafe extern "C" fn detach(this: *mut u8) {
 ///
 /// # Safety
 /// `this` must be attached.
-#[export_name = "_ZNK5realm11ArrayString4sizeEv"]
 pub unsafe extern "C" fn size(this: *const u8) -> usize {
     // SAFETY: same contract.
     unsafe {
@@ -447,7 +443,6 @@ pub unsafe extern "C-unwind" fn add(this: *mut u8, value: StringData) {
 ///
 /// # Safety
 /// As for [`add`], and there must be more than `ndx` elements.
-#[export_name = "_ZN5realm11ArrayString3setEmNS_10StringDataE"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: StringData) {
     // SAFETY: same contract. An enum leaf stores the index of the value, which is
     // added to the values first if it is new.
@@ -473,7 +468,6 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: StringData
 ///
 /// # Safety
 /// As for [`add`], and there must be at least `ndx` elements.
-#[export_name = "_ZN5realm11ArrayString6insertEmNS_10StringDataE"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: StringData) {
     // SAFETY: same contract.
     unsafe {
@@ -493,7 +487,6 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: StringD
 ///
 /// # Safety
 /// `this` must be attached with more than `ndx` elements.
-#[export_name = "_ZNK5realm11ArrayString3getEm"]
 pub unsafe extern "C" fn get(this: *const u8, ndx: usize) -> StringData {
     // SAFETY: same contract; an enum leaf's elements are indexes of its values.
     unsafe {
@@ -547,7 +540,6 @@ pub unsafe extern "C" fn is_null(this: *const u8, ndx: usize) -> bool {
 ///
 /// # Safety
 /// As for [`get`]. Nothing may use the element after this call.
-#[export_name = "_ZN5realm11ArrayString5eraseEm"]
 pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
     // SAFETY: same contract.
     unsafe {
@@ -565,7 +557,6 @@ pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
 /// # Safety
 /// `this` and `dst` must be attached and different, and `this` must have at
 /// least `ndx` elements.
-#[export_name = "_ZN5realm11ArrayString4moveERS0_m"]
 pub unsafe extern "C-unwind" fn r#move(this: *mut u8, dst: *mut u8, ndx: usize) {
     // SAFETY: every index is below the size, and the elements are copied before
     // they are removed.
@@ -586,7 +577,6 @@ pub unsafe extern "C-unwind" fn r#move(this: *mut u8, dst: *mut u8, ndx: usize) 
 ///
 /// # Safety
 /// `this` must be attached. Nothing may use its elements after this call.
-#[export_name = "_ZN5realm11ArrayString5clearEv"]
 pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
     // SAFETY: same contract.
     unsafe {
@@ -615,41 +605,6 @@ pub unsafe extern "C" fn find_first(this: *const u8, value: StringData, begin: u
                 index => a.find_first(index as i64, begin, end),
             },
         }
-    }
-}
-
-/// `lower_bound_string<T>`: the first of `0..n` for which `is_less` is false.
-/// The probe order is that of C++, which matters if the strings are not sorted.
-fn lower_bound_string(n: usize, is_less: impl Fn(usize) -> bool) -> usize {
-    let mut i = 0;
-    let mut sz = n;
-    while 0 < sz {
-        let half = sz / 2;
-        let mid = i + half;
-        if is_less(mid) {
-            i = mid + 1;
-            sz -= half + 1;
-        } else {
-            sz = half;
-        }
-    }
-    i
-}
-
-/// `size_t ArrayString::lower_bound(StringData)`
-///
-/// # Safety
-/// `this` must be attached. `value.data` must be null or readable for
-/// `value.size` bytes.
-pub unsafe extern "C" fn lower_bound(this: *mut u8, value: StringData) -> usize {
-    // SAFETY: every probe is below the leaf's size, and nothing changes the leaf
-    // while its strings are compared.
-    unsafe {
-        if let Leaf::Enum(..) = Leaf::of(this) {
-            return NPOS;
-        }
-        let value = value.as_bytes();
-        lower_bound_string(size(this), |i| get(this, i).as_bytes() < value)
     }
 }
 
@@ -717,10 +672,6 @@ unsafe fn upgraded_leaf(this: *mut u8, value_size: usize) -> Leaf {
     }
 }
 
-/// `void ArrayString::verify() const`: empty without `REALM_DEBUG`.
-#[export_name = "_ZNK5realm11ArrayString6verifyEv"]
-pub extern "C" fn verify(_this: *const u8) {}
-
 // --- RTTI, vtable, destructors ------------------------------------------------------
 
 pub mod rtti {
@@ -785,7 +736,6 @@ pub mod rtti {
         }
     }
 
-    #[export_name = "_ZTSN5realm11ArrayStringE"]
     pub static TYPEINFO_NAME: [u8; 22] = *b"N5realm11ArrayStringE\0";
 
     #[export_name = "_ZTIN5realm11ArrayStringE"]
@@ -795,7 +745,6 @@ pub mod rtti {
         Slot(&raw const TYPEINFO_ARRAY_PAYLOAD),
     ];
 
-    #[export_name = "_ZTVN5realm11ArrayStringE"]
     pub static VTABLE: [Slot; 9] = [
         Slot(core::ptr::null()),
         Slot(TYPEINFO.as_ptr().cast()),

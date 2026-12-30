@@ -223,21 +223,6 @@ impl TransactionRef {
     }
 }
 
-/// `DBRef DB::create(const std::string& file, const DBOptions& options)`
-///
-/// # Safety
-/// `ret` must be writable. The encryption key in the options must be null or have 64 bytes.
-#[export_name = "_ZN5realm2DB6createERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS_9DBOptionsE"]
-pub unsafe extern "C-unwind" fn db_create(
-    ret: *mut SharedPtr,
-    file: &StdString,
-    options: &DbOptions,
-) -> *mut SharedPtr {
-    // SAFETY: same contract. The database is new.
-    unsafe { ret.write(create(options, |db| open::db_open(db, file, options))) }; // Throws
-    ret
-}
-
 impl Db {
     /// `m_history = std::move(replication)`. Returns the replication.
     ///
@@ -250,66 +235,4 @@ impl Db {
             Replication::from_ptr(self.history.get()).expect("there is a replication")
         }
     }
-}
-
-/// `DBRef DB::create(std::unique_ptr<Replication> repl, const std::string& file, const DBOptions& options)`
-///
-/// # Safety
-/// As for [`db_create`]. `replication` must have a `Replication`.
-#[export_name = "_ZN5realm2DB6createESt10unique_ptrINS_11ReplicationESt14default_deleteIS2_EERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS_9DBOptionsE"]
-pub unsafe extern "C-unwind" fn db_create_unique_repl(
-    ret: *mut SharedPtr,
-    replication: &mut *mut u8,
-    file: &StdString,
-    options: &DbOptions,
-) -> *mut SharedPtr {
-    // SAFETY: same contract. The database is new.
-    unsafe {
-        ret.write(create(options, |db| {
-            open::db_open_repl(db, db.take_history(replication), file, options) // Throws
-        }))
-    };
-    ret
-}
-
-/// `DBRef DB::create_in_memory(std::unique_ptr<Replication> repl, const std::string& in_memory_path, const DBOptions& options)`
-///
-/// # Safety
-/// `ret` must be writable, and `replication` must have a `Replication`.
-#[export_name = "_ZN5realm2DB16create_in_memoryESt10unique_ptrINS_11ReplicationESt14default_deleteIS2_EERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS_9DBOptionsE"]
-pub unsafe extern "C-unwind" fn db_create_in_memory(
-    ret: *mut SharedPtr,
-    replication: &mut *mut u8,
-    in_memory_path: &StdString,
-    options: &DbOptions,
-) -> *mut SharedPtr {
-    // SAFETY: same contract. The database is new.
-    unsafe {
-        ret.write(create(options, |db| {
-            open::db_open_in_memory(db, db.take_history(replication), options); // Throws
-            db.db_path.get_mut().copy_assign(in_memory_path); // Throws
-        }))
-    };
-    ret
-}
-
-/// `DBRef DB::create(BinaryData buffer, bool take_ownership)`
-///
-/// # Safety
-/// `ret` must be writable. The rest is as for `DB::open` with a buffer.
-#[export_name = "_ZN5realm2DB6createENS_10BinaryDataEb"]
-pub unsafe extern "C-unwind" fn db_create_buffer(
-    ret: *mut SharedPtr,
-    data: *const u8,
-    size: usize,
-    take_ownership: u32,
-) -> *mut SharedPtr {
-    let db = DbOptions::with_new(|options| {
-        options.is_immutable = true;
-        // SAFETY: same contract. The database is new.
-        create(options, |db| unsafe { open::db_open_buffer(db, data, size, take_ownership) }) // Throws
-    });
-    // SAFETY: same contract.
-    unsafe { ret.write(db) };
-    ret
 }

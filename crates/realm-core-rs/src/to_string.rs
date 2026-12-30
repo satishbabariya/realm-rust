@@ -417,7 +417,6 @@ unsafe fn insert_quoted(out: *mut Ostream, s: &[u8]) {
 ///
 /// # Safety
 /// `this` must be writable. The `Printable` borrows the string.
-#[export_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
 pub unsafe extern "C" fn printable_ctor_c1(this: *mut Printable, data: *const u8, size: usize) {
     // SAFETY: same contract.
     unsafe { this.write(string_printable(StringData { data, size })) }
@@ -491,8 +490,7 @@ unsafe fn printables<'a>(data: *const Printable<'a>, len: usize) -> &'a [Printab
 /// # Safety
 /// `out` must be a constructed `std::ostream`, and `values` the address and length of
 /// an array of `Printable`s whose values still exist.
-#[export_name = "_ZN5realm4util9Printable9print_allERSoRKSt16initializer_listIS1_Eb"]
-pub unsafe extern "C-unwind" fn printable_print_all(out: *mut Ostream, values: *const [usize; 2], quote: i32) {
+pub unsafe fn printable_print_all(out: *mut Ostream, values: *const [usize; 2], quote: i32) {
     // SAFETY: same contract.
     unsafe {
         let [data, len] = *values;
@@ -515,8 +513,7 @@ pub unsafe extern "C-unwind" fn printable_print_all(out: *mut Ostream, values: *
 /// # Safety
 /// `ret` must be writable for a `std::string`, which must stay in place. `this` must be
 /// a `Printable` whose value still exists.
-#[export_name = "_ZNK5realm4util9Printable3strB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn printable_str(ret: *mut u8, this: *const Printable) -> *mut u8 {
+pub unsafe fn printable_str(ret: *mut u8, this: *const Printable) -> *mut u8 {
     // SAFETY: same contract.
     unsafe {
         ostringstream_str_of(ret.cast(), |out| {

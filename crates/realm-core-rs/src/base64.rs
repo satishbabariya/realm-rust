@@ -142,16 +142,6 @@ unsafe fn span_mut<'a>(data: *mut u8, size: usize) -> &'a mut [u8] {
     if data.is_null() { &mut [] } else { unsafe { core::slice::from_raw_parts_mut(data, size) } }
 }
 
-/// `size_t util::base64_encode(Span<const char> in_buffer, Span<char> out_buffer) noexcept`
-///
-/// # Safety
-/// The spans must be valid and must not overlap. The second must have room for
-/// `base64_encoded_size(in_len)` characters.
-pub unsafe extern "C" fn base64_encode(in_ptr: *const u8, in_len: usize, out_ptr: *mut u8, out_len: usize) -> usize {
-    // SAFETY: same contract.
-    unsafe { encode(span(in_ptr, in_len), span_mut(out_ptr, out_len)) }
-}
-
 /// `std::optional<size_t> util::base64_decode(Span<const char> input, Span<char> out_buffer) noexcept`
 ///
 /// # Safety
@@ -170,13 +160,10 @@ pub unsafe extern "C" fn base64_decode(
 }
 
 #[cfg(not(test))]
-pub use to_vector::base64_decode_to_vector;
 
 #[cfg(not(test))]
 mod to_vector {
-    use super::{decode, span, span_mut};
     use crate::abi::layout as L;
-    use crate::cxx::{operator_delete, operator_new};
 
     /// `std::optional<std::vector<char>>`
     #[repr(C)]
@@ -190,59 +177,6 @@ mod to_vector {
     const _: () = assert!(core::mem::offset_of!(OptionalVector, engaged) == L::OptionalVectorChar_engaged);
     const _: () = assert!(L::VectorChar_begin_end_cap);
 
-    /// An array of zeros from `operator new`.
-    fn zeroed(size: usize) -> *mut u8 {
-        // SAFETY: the array has `size` bytes.
-        unsafe {
-            let p = operator_new(size);
-            p.write_bytes(0, size);
-            p
-        }
-    }
-
-    /// `std::optional<std::vector<char>> util::base64_decode_to_vector(Span<const char> encoded)` (sret).
-    /// `std::vector<char> decoded(max_size)` allocates `max_size` zeroed bytes
-    /// (nothing for 0). A failed decode frees them. `resize` to a smaller size
-    /// moves only `end`; to a larger one (see [`decode`]) it moves to a new array.
-    ///
-    /// # Safety
-    /// The span must be valid, and `out` writable.
-    pub unsafe extern "C" fn base64_decode_to_vector(
-        out: *mut OptionalVector,
-        in_ptr: *const u8,
-        in_len: usize,
-    ) -> *mut OptionalVector {
-        let mut capacity = (in_len * 3).div_ceil(4); // base64_decoded_size
-        let mut begin = if capacity == 0 { core::ptr::null_mut() } else { zeroed(capacity) };
-        // SAFETY: the arrays have the sizes that they are used with here. If nothing was
-        // decoded, only the flag of the optional is set, as in C++.
-        unsafe {
-            match decode(span(in_ptr, in_len), span_mut(begin, capacity)) {
-                Some(size) => {
-                    if size > capacity {
-                        let new = zeroed(2 * capacity);
-                        new.copy_from_nonoverlapping(begin, capacity);
-                        operator_delete(begin, capacity);
-                        begin = new;
-                        capacity *= 2;
-                    }
-                    out.write(OptionalVector {
-                        begin,
-                        end: begin.wrapping_add(size),
-                        end_of_storage: begin.wrapping_add(capacity),
-                        engaged: true,
-                    });
-                }
-                None => {
-                    if !begin.is_null() {
-                        operator_delete(begin, capacity);
-                    }
-                    (*out).engaged = false;
-                }
-            }
-        }
-        out
-    }
 }
 
 #[cfg(test)]

@@ -54,16 +54,6 @@ const _: () = {
     assert!(offset_of!(Spec, num_public_columns) == L::Spec_m_num_public_columns);
 };
 
-/// The `Spec` of a table, to change it.
-///
-/// # Safety
-/// `table` must be a constructed `Table` that stays alive during `'a`, when its spec is not used
-/// in any other way.
-pub(crate) unsafe fn spec_of_mut<'a>(table: *mut u8) -> &'a mut Spec {
-    // SAFETY: same contract.
-    unsafe { &mut *table.add(L::Table_m_spec).cast() }
-}
-
 impl Spec {
     fn is_backlink(&self, column_ndx: usize) -> bool {
         i64::from(self.types.get(column_ndx) as i32) == L::col_type_BackLink
@@ -307,23 +297,6 @@ pub extern "C-unwind" fn erase_column(this: &mut Spec, column_ndx: usize) {
     this.keys.remove(column_ndx); // Throws
 }
 
-/// `void Spec::upgrade_string_to_enum(size_t, ref_type keys_ref)`
-///
-/// # Safety
-/// `keys_ref` must be a valid ref, which the spec then owns.
-pub unsafe fn upgrade_string_to_enum(this: &mut Spec, column_ndx: usize, keys_ref: usize) {
-    if !this.enumkeys.is_attached() {
-        // SAFETY: the array has no node yet. Its parent is in the same object.
-        unsafe {
-            let enumkeys = this.enumkeys.as_mut_ptr();
-            enumkeys.create_sized(L::NodeHeader_type_HasRefs, false, this.num_public_columns, 0); // Throws
-            this.top.set(ENUM_KEYS_NDX, enumkeys.r#ref() as i64); // Throws
-            enumkeys.set_parent(this.top.as_mut_ptr().as_array_parent(), ENUM_KEYS_NDX);
-        }
-    }
-    this.enumkeys.set(column_ndx, keys_ref as i64); // Throws
-}
-
 /// `ref_type Spec::get_enumkeys_ref(size_t, ArrayParent*& keys_parent) noexcept`
 pub extern "C" fn get_enumkeys_ref(this: &mut Spec, column_ndx: usize, keys_parent: &mut *mut u8) -> usize {
     // SAFETY: the array is valid.
@@ -332,7 +305,6 @@ pub extern "C" fn get_enumkeys_ref(this: &mut Spec, column_ndx: usize, keys_pare
 }
 
 /// `ColKey Spec::get_key(size_t) const`
-#[export_name = "_ZNK5realm4Spec7get_keyEm"]
 pub extern "C" fn get_key(this: &Spec, column_ndx: usize) -> i64 {
     this.keys.get(column_ndx)
 }

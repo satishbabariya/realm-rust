@@ -239,8 +239,7 @@ pub(crate) extern "C-unwind" fn select_collection(
 
 /// `[[noreturn]] void TransactLogParser::parser_error() const`:
 /// `throw Exception(ErrorCodes::BadChangeset, "Bad transaction log");`
-#[export_name = "_ZNK5realm5_impl17TransactLogParser12parser_errorEv"]
-pub extern "C-unwind" fn parser_error(_this: *const u8) -> ! {
+pub fn parser_error(_this: *const u8) -> ! {
     let msg = b"Bad transaction log";
     // SAFETY: the storage has the size of the exception that is built in it, and the
     // typeinfo and destructor are those of its class.

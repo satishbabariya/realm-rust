@@ -126,12 +126,6 @@ impl<T> RbTree<T> {
         self.find_value(order).map(|value| unsafe { &*value })
     }
 
-    /// As [`find`](Self::find). A change must not affect the order.
-    pub(crate) fn find_mut(&mut self, order: impl Fn(&T) -> Ordering) -> Option<&mut T> {
-        // SAFETY: the value is in the tree, and `&mut self` makes the access unique.
-        self.find_value(order).map(|value| unsafe { &mut *value })
-    }
-
     fn find_value(&self, order: impl Fn(&T) -> Ordering) -> Option<*mut T> {
         let mut node = self.header.parent;
         while !node.is_null() {
@@ -174,12 +168,6 @@ impl<T> RbTree<T> {
     pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
         // SAFETY: all nodes but the header have a value.
         self.nodes().map(|node| unsafe { &(*node).value })
-    }
-
-    /// The values in order. A change must not affect the order.
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        // SAFETY: as in `iter`. Each node comes once, and `&mut self` makes the access unique.
-        self.nodes().map(|node| unsafe { &mut (*node).value })
     }
 
     /// Where a new value goes, or as the error the one for which `order` returns `Equal`.

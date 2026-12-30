@@ -175,17 +175,6 @@ const NIL: u32 = u32::MAX;
 pub(crate) enum LockType {
     Frozen = 0,
     Live = 1,
-    Full = 2,
-}
-
-impl LockType {
-    pub(crate) fn from_cpp(value: i32) -> Self {
-        match value {
-            0 => LockType::Frozen,
-            1 => LockType::Live,
-            _ => LockType::Full,
-        }
-    }
 }
 
 /// `DB::ReadLockInfo`: a lock on a version, so that its part of the file is not used again.
@@ -248,7 +237,6 @@ impl ReadCount {
         match lock_type {
             LockType::Frozen => &mut self.frozen,
             LockType::Live => &mut self.live,
-            LockType::Full => &mut self.full,
         }
     }
 

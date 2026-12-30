@@ -35,7 +35,7 @@
 use super::wrap_err;
 use crate::cxx::{noexcept, operator_delete, operator_new};
 use crate::error_codes::{code, error_categories};
-use crate::serializer::{s_assign, s_bytes, s_copy_assign, s_len, s_move_assign, s_move_construct, s_ptr};
+use crate::serializer::{s_assign, s_bytes, s_len, s_ptr};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::cell::{Cell, UnsafeCell};
 use crate::exceptions::exception_code;
@@ -326,119 +326,6 @@ unsafe fn es_copy_construct(dst: *mut u8, src: *const u8) {
 
 // ---- ErrorStorage members ----
 
-/// `ErrorStorage(std::exception_ptr) noexcept`
-///
-/// # Safety
-///
-/// `this` is writable `ErrorStorage` storage; `eptr` points to an `exception_ptr`.
-unsafe extern "C" fn es_ctor_eptr(this: *mut u8, eptr: *mut *mut u8) {
-    // SAFETY: the caller guarantees both.
-    unsafe {
-        string_init_empty(this.add(ES_MSG));
-        string_init_empty(this.add(ES_PATH));
-        *fld::<*mut u8>(this, ES_UCE) = core::ptr::null_mut();
-        *fld::<u8>(this, ES_ENGAGED) = 0;
-        // assign(std::move(ptr)): the by-value argument takes the pointer.
-        let mut tmp = core::mem::replace(&mut *eptr, core::ptr::null_mut());
-        es_assign(this, &mut tmp);
-        if !tmp.is_null() {
-            exception_ptr_release(&mut tmp);
-        }
-    }
-}
-/// # Safety
-///
-/// As for the C++ constructor: `this` is storage, `eptr` an `exception_ptr`.
-#[export_name = "_ZN5realm5c_api12ErrorStorageC1ENSt15__exception_ptr13exception_ptrE"]
-pub unsafe extern "C" fn es_c1_eptr(this: *mut u8, eptr: *mut *mut u8) {
-    // SAFETY: the caller guarantees both.
-    unsafe {
-        es_ctor_eptr(this, eptr)
-    }
-}
-
-/// # Safety
-///
-/// `this` is writable storage, `other` a live `ErrorStorage`.
-#[export_name = "_ZN5realm5c_api12ErrorStorageC1ERKS1_"]
-pub unsafe extern "C-unwind" fn es_c1_copy(this: *mut u8, other: *const u8) {
-    // SAFETY: the caller guarantees both.
-    unsafe {
-        es_copy_construct(this, other)
-    }
-}
-
-/// `ErrorStorage(ErrorStorage&&)`
-///
-/// # Safety
-///
-/// `this` is writable storage, `other` a live `ErrorStorage`; they do not overlap.
-unsafe fn es_move_construct(this: *mut u8, other: *mut u8) {
-    // SAFETY: the caller guarantees both.
-    unsafe {
-        core::ptr::copy_nonoverlapping(other, this, ES_OPT_BYTES);
-        s_move_construct(this.add(ES_MSG), other.add(ES_MSG));
-        string_init_empty(this.add(ES_PATH));
-        *fld::<*mut u8>(this, ES_UCE) = *fld::<*mut u8>(other, ES_UCE);
-        fix_message(this);
-        *fld::<u8>(other, ES_ENGAGED) = 0;
-    }
-}
-/// # Safety
-///
-/// `this` is writable storage, `other` a live `ErrorStorage`.
-#[export_name = "_ZN5realm5c_api12ErrorStorageC1EOS1_"]
-pub unsafe extern "C" fn es_c1_move(this: *mut u8, other: *mut u8) {
-    // SAFETY: the caller guarantees both.
-    unsafe {
-        es_move_construct(this, other)
-    }
-}
-
-/// `ErrorStorage& operator=(const ErrorStorage&)`
-///
-/// # Safety
-///
-/// `this` and `other` point to live `ErrorStorage`s (possibly the same).
-#[export_name = "_ZN5realm5c_api12ErrorStorageaSERKS1_"]
-pub unsafe extern "C-unwind" fn es_copy_assign(this: *mut u8, other: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees both.
-    unsafe {
-        core::ptr::copy(other, this, ES_OPT_BYTES);
-        if !core::ptr::eq(this.add(ES_MSG), other.add(ES_MSG)) {
-            s_copy_assign(this.add(ES_MSG), s_bytes(other.add(ES_MSG)));
-        }
-        *fld::<*mut u8>(this, ES_UCE) = *fld::<*mut u8>(other, ES_UCE);
-        fix_message(this);
-        this
-    }
-}
-
-/// `ErrorStorage& operator=(ErrorStorage&&)`
-///
-/// # Safety
-///
-/// `this` and `other` point to live `ErrorStorage`s (possibly the same).
-#[export_name = "_ZN5realm5c_api12ErrorStorageaSEOS1_"]
-pub unsafe extern "C" fn es_move_assign(this: *mut u8, other: *mut u8) -> *mut u8 {
-    // SAFETY: the caller guarantees both.
-    unsafe {
-        core::ptr::copy(other, this, ES_OPT_BYTES);
-        let (dst, src) = (this.add(ES_MSG), other.add(ES_MSG));
-        if dst == src {
-            // self-move: libstdc++ skips the copy, then clears the source
-            *fld::<usize>(src, crate::abi::layout::StdString_len) = 0;
-            *s_ptr(src) = 0;
-        } else {
-            s_move_assign(dst, src);
-        }
-        *fld::<*mut u8>(this, ES_UCE) = *fld::<*mut u8>(other, ES_UCE);
-        fix_message(this);
-        *fld::<u8>(other, ES_ENGAGED) = 0;
-        this
-    }
-}
-
 /// `bool operator==(const ErrorStorage&) const noexcept`
 ///
 /// # Safety
@@ -455,16 +342,6 @@ unsafe fn es_equal(a: *const u8, b: *const u8) -> bool {
         *fld::<i32>(a, RE_ERROR) == *fld::<i32>(b, RE_ERROR)
             && s_len(a.add(ES_MSG)) == s_len(b.add(ES_MSG))
             && s_bytes(a.add(ES_MSG)) == s_bytes(b.add(ES_MSG))
-    }
-}
-/// # Safety
-///
-/// `this` and `other` point to live `ErrorStorage`s.
-#[export_name = "_ZNK5realm5c_api12ErrorStorageeqERKS1_"]
-pub unsafe extern "C" fn es_eq(this: *const u8, other: *const u8) -> bool {
-    // SAFETY: the caller guarantees both.
-    unsafe {
-        es_equal(this, other)
     }
 }
 
@@ -590,27 +467,6 @@ unsafe fn es_assign(es: *mut u8, eptr: *mut *mut u8) {
         })
     }
 }
-/// # Safety
-///
-/// `this` points to a live `ErrorStorage`; `eptr` to an `exception_ptr`.
-#[export_name = "_ZN5realm5c_api12ErrorStorage6assignENSt15__exception_ptr13exception_ptrE"]
-pub unsafe extern "C" fn es_assign_export(this: *mut u8, eptr: *mut *mut u8) {
-    // SAFETY: the caller guarantees both.
-    unsafe {
-        es_assign(this, eptr)
-    }
-}
-
-/// # Safety
-///
-/// `this` points to a live `ErrorStorage`.
-#[export_name = "_ZNK5realm5c_api12ErrorStorage9has_errorEv"]
-pub unsafe extern "C" fn es_has_error(this: *const u8) -> bool {
-    // SAFETY: the caller guarantees `this`.
-    unsafe {
-        engaged(this)
-    }
-}
 
 /// `bool get_as_realm_error_t(realm_error_t* out) const noexcept`
 ///
@@ -629,16 +485,6 @@ unsafe fn es_get(es: *const u8, out: *mut u8) -> bool {
         true
     }
 }
-/// # Safety
-///
-/// `this` points to a live `ErrorStorage`; `out` is null or writable.
-#[export_name = "_ZNK5realm5c_api12ErrorStorage20get_as_realm_error_tEP11realm_error"]
-pub unsafe extern "C" fn es_get_as_realm_error_t(this: *const u8, out: *mut u8) -> bool {
-    // SAFETY: the caller guarantees both.
-    unsafe {
-        es_get(this, out)
-    }
-}
 
 /// `bool clear() noexcept`
 ///
@@ -653,32 +499,10 @@ unsafe fn es_clear(es: *mut u8) -> bool {
         ret
     }
 }
-/// # Safety
-///
-/// `this` points to a live `ErrorStorage`.
-#[export_name = "_ZN5realm5c_api12ErrorStorage5clearEv"]
-pub unsafe extern "C" fn es_clear_export(this: *mut u8) -> bool {
-    // SAFETY: the caller guarantees `this`.
-    unsafe {
-        es_clear(this)
-    }
-}
 
 /// # Safety
 ///
 /// `this` points to a live `ErrorStorage`.
-#[export_name = "_ZN5realm5c_api12ErrorStorage19set_user_code_errorEPv"]
-pub unsafe extern "C" fn es_set_user_code_error(this: *mut u8, user_code_error: *mut u8) {
-    // SAFETY: the caller guarantees `this`.
-    unsafe {
-        *fld::<*mut u8>(this, ES_UCE) = user_code_error;
-    }
-}
-
-/// # Safety
-///
-/// `this` points to a live `ErrorStorage`.
-#[export_name = "_ZN5realm5c_api12ErrorStorage29get_and_clear_user_code_errorEv"]
 pub unsafe extern "C" fn es_get_and_clear_user_code_error(this: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees `this`.
     unsafe {
@@ -731,7 +555,6 @@ fn thread_local_storage() -> *mut u8 {
         es
     })
 }
-#[export_name = "_ZN5realm5c_api12ErrorStorage16get_thread_localEv"]
 pub extern "C" fn es_get_thread_local() -> *mut u8 {
     thread_local_storage()
 }
@@ -742,7 +565,6 @@ pub extern "C" fn es_get_thread_local() -> *mut u8 {
 /// # Safety
 ///
 /// `eptr` points to an `exception_ptr`.
-#[export_name = "_ZN5realm5c_api18set_last_exceptionENSt15__exception_ptr13exception_ptrE"]
 pub unsafe extern "C" fn set_last_exception(eptr: *mut *mut u8) {
     // SAFETY: the caller guarantees `eptr`; the thread's storage is live.
     unsafe {

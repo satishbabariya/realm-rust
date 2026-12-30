@@ -266,7 +266,6 @@ pub unsafe extern "C-unwind" fn replicate(source: &Group, destination: &Transact
 ///
 /// # Safety
 /// `destination` must have a `Transaction` that can write.
-#[export_name = "_ZNK5realm11Transaction7copy_toESt10shared_ptrIS0_E"]
 pub unsafe extern "C-unwind" fn copy_to(source: &Group, destination: &SharedPtr) {
     // SAFETY: same contract. The object is constructed and destroyed as a `CopyReplication`. C++
     // reaches it only as the `Replication` at its start, so it is a cell. The caller keeps the

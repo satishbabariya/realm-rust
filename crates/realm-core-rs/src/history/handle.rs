@@ -177,10 +177,8 @@ pub extern "C" fn default_no_pending_local_changes(_this: *const u8, _version: u
     true
 }
 
-#[export_name = "_ZTSN5realm5_impl7HistoryE"]
 pub static HISTORY_TYPEINFO_NAME: [u8; 23] = *b"N5realm5_impl7HistoryE\0";
 
-#[export_name = "_ZTIN5realm5_impl7HistoryE"]
 pub static HISTORY_TYPEINFO: [Slot; 2] = {
     extern "C" {
         #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]

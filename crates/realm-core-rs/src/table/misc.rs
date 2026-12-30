@@ -7,8 +7,8 @@
 use core::ffi::CStr;
 use core::mem::offset_of;
 
-use super::index::{refresh_index_accessors, search_index_type};
-use super::objects::{get_class_name, get_object_with_primary_key, remove_object};
+use super::index::refresh_index_accessors;
+use super::objects::{get_class_name, remove_object};
 use super::*;
 use crate::abi::array::{create_static, DestroyDeepGuard, LocalArray, MemRef, OwnedNode};
 use crate::cluster::{create_empty_cluster, Cluster};
@@ -230,8 +230,7 @@ pub(super) fn throw_illegal_operation(fmt: &CStr, names: &[Printable]) -> ! {
 }
 
 /// `void Table::set_table_type(Type, bool)`
-#[export_name = "_ZN5realm5Table14set_table_typeENS0_4TypeEb"]
-pub extern "C-unwind" fn set_table_type(t: &Table, table_type: u32, handle_backlinks: u32) {
+pub fn set_table_type(t: &Table, table_type: u32, handle_backlinks: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let table_type = table_type as u8;
     let old_type = t.table_type.get();
@@ -348,41 +347,6 @@ pub extern "C-unwind" fn set_embedded(t: &Table, embedded: u32, handle_backlinks
 // ---------------------------------------------------------------------------
 // Equality, LinkChain
 // ---------------------------------------------------------------------------
-
-/// Whether the tables have the same columns, except for their type.
-fn has_same_columns(t: &Table, other: &Table) -> bool {
-    (0..t.public_column_count()).all(|spec_ndx| {
-        let col_key = t.spec_ndx2colkey(spec_ndx);
-        let name = t.column_name(col_key);
-        // get_column_key(name)
-        let other_ndx = other.with_spec(|spec| spec.column_ndx(name));
-        let Some(other_col) = other_ndx.map(|spec_ndx| other.spec_ndx2colkey(spec_ndx)) else {
-            return false;
-        };
-        search_index_type(t, col_key) == search_index_type(other, other_col)
-            && col_attrs(col_key) == col_attrs(other_col)
-    })
-}
-
-/// `bool Table::operator==(const Table&) const`
-#[export_name = "_ZNK5realm5TableeqERKS0_"]
-pub extern "C-unwind" fn table_eq(t: &Table, other: &Table) -> bool {
-    if t.clusters.len() != other.clusters.len() || !has_same_columns(t, other) {
-        return false;
-    }
-    let pk_col = t.primary_key_col.get();
-    let mut equal = true;
-    t.clusters.for_each_object(|obj| {
-        let other_obj = if pk_col != COLKEY_NULL {
-            get_object_with_primary_key(other, obj.value(pk_col)) // Throws
-        } else {
-            other.clusters.get(obj.key) // Throws
-        };
-        equal = other_obj.truthy() && obj.is_equal(&other_obj); // Throws
-        if equal { Step::Next } else { Step::Stop }
-    }); // Throws
-    equal
-}
 
 /// `ExtendedColumnKey`: a column, and an index in its collections. It is only used by reference,
 /// because the index can be a string, which must stay in place.

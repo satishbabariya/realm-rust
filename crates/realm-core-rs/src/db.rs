@@ -686,7 +686,6 @@ impl Db {
 // ---------------------------------------------------------------------------
 
 /// `uint_fast64_t DB::get_number_of_versions()`
-#[export_name = "_ZN5realm2DB22get_number_of_versionsEv"]
 pub extern "C" fn db_get_number_of_versions(this: &Db) -> u64 {
     if this.fake_read_lock().is_some() {
         return 1;
@@ -714,40 +713,8 @@ pub fn db_get_version_id_of_latest_snapshot(this: &Db) -> VersionId {
 }
 
 /// `DB::version_type DB::get_version_of_latest_snapshot()`
-#[export_name = "_ZN5realm2DB30get_version_of_latest_snapshotEv"]
-pub extern "C-unwind" fn db_get_version_of_latest_snapshot(this: &Db) -> u64 {
+pub fn db_get_version_of_latest_snapshot(this: &Db) -> u64 {
     db_get_version_id_of_latest_snapshot(this).version // Throws
-}
-
-/// `bool DB::try_claim_sync_agent()`
-pub fn db_try_claim_sync_agent(this: &Db) -> bool {
-    let _lock = this.controlmutex.lock(); // Throws
-    let sync_agent_present = &this.info().sync_agent_present;
-    if sync_agent_present.get() != 0 {
-        return false;
-    }
-    sync_agent_present.set(1);
-    this.is_sync_agent.set(true);
-    true
-}
-
-/// `void DB::claim_sync_agent()`
-#[export_name = "_ZN5realm2DB16claim_sync_agentEv"]
-pub extern "C-unwind" fn db_claim_sync_agent(this: &Db) {
-    // Throws
-    if !db_try_claim_sync_agent(this) {
-        let message = b"Multiple sync agents attempted to join the same session";
-        crate::throw::throw(Class::MultipleSyncAgents, code::MultipleSyncAgents, message);
-    }
-}
-
-/// `void DB::release_sync_agent()`
-#[export_name = "_ZN5realm2DB18release_sync_agentEv"]
-pub extern "C-unwind" fn db_release_sync_agent(this: &Db) {
-    let _lock = this.controlmutex.lock(); // Throws
-    if this.is_sync_agent.replace(false) {
-        this.info().sync_agent_present.set(0);
-    }
 }
 
 /// `DB::CommitListener`
@@ -866,33 +833,13 @@ impl CoreFile {
     }
 }
 
-/// `std::string DB::get_core_file(const std::string& base_path, CoreFileType)`
-///
-/// # Safety
-/// `ret` must be writable. The string must stay in place.
-#[export_name = "_ZN5realm2DB13get_core_fileERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS0_12CoreFileTypeE"]
-pub unsafe extern "C-unwind" fn db_get_core_file(ret: *mut StdString, base_path: &StdString, ty: u32) -> *mut StdString {
-    let file = match ty as u8 {
-        0 => CoreFile::Lock,
-        1 => CoreFile::Storage,
-        2 => CoreFile::Management,
-        3 => CoreFile::Note,
-        4 => CoreFile::Log,
-        _ => db_terminate(c"Unreachable code", 2661),
-    };
-    // SAFETY: same contract.
-    unsafe { file.construct_path(ret, base_path) }; // Throws
-    ret
-}
-
 /// `get_core_file(path, Note)`: the path for the named pipe of the database.
 pub(crate) fn note_file_path(path: &[u8]) -> Vec<u8> {
     [path, CoreFile::Note.suffix()].concat()
 }
 
 /// `void DB::delete_files(const std::string& base_path, bool* did_delete, bool delete_lockfile)`
-#[export_name = "_ZN5realm2DB12delete_filesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPbb"]
-pub extern "C-unwind" fn db_delete_files(base_path: &StdString, did_delete: Option<&mut bool>, delete_lockfile: u32) {
+pub fn db_delete_files(base_path: &StdString, did_delete: Option<&mut bool>, delete_lockfile: u32) {
     let deleted = CoreFile::Storage.with_path(base_path, |path| file_try_remove(path)); // Throws
     if let (true, Some(did_delete)) = (deleted, did_delete) {
         *did_delete = true;
@@ -935,8 +882,7 @@ pub(crate) fn call_with_lock(realm_path: &StdString, callback: impl FnOnce(&StdS
 ///
 /// # Safety
 /// `callback` must be valid.
-#[export_name = "_ZN5realm2DB14call_with_lockERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEONS_4util11FunctionRefIFvS8_EEE"]
-pub unsafe extern "C-unwind" fn db_call_with_lock(realm_path: &StdString, callback: &CallbackWithLock) -> bool {
+pub unsafe fn db_call_with_lock(realm_path: &StdString, callback: &CallbackWithLock) -> bool {
     CoreFile::Lock.with_path(realm_path, |lockfile_path| {
         File::with_new(|lockfile| {
             lockfile.open(lockfile_path.as_bytes(), L::File_access_ReadWrite, L::File_create_Auto, 0); // Throws
@@ -973,7 +919,6 @@ impl StaticString {
 }
 
 /// `std::string DBOptions::sys_tmp_dir`
-#[export_name = "_ZN5realm9DBOptions11sys_tmp_dirB5cxx11E"]
 pub static DBOPTIONS_SYS_TMP_DIR: StaticString = StaticString(UnsafeCell::new(MaybeUninit::zeroed()));
 
 /// `_GLOBAL__sub_I_db.cpp`: `sys_tmp_dir = getenv("TMPDIR") ? getenv("TMPDIR") : ""`

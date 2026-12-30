@@ -70,15 +70,6 @@ pub(crate) enum Stage {
 }
 
 impl Stage {
-    fn from_cpp(value: i32) -> Self {
-        match value {
-            0 => Stage::Ready,
-            1 => Stage::Reading,
-            2 => Stage::Writing,
-            3 => Stage::Frozen,
-            _ => panic!("there is no such stage of a transaction"),
-        }
-    }
 }
 
 /// `Transaction::AsyncState`: what the transaction does with the write lock for asynchronous writes.
@@ -167,14 +158,11 @@ const _: () = {
 
 // --- vtable / RTTI ---------------------------------------------------------------
 
-#[export_name = "_ZTSN5realm11TransactionE"]
 pub static TRANSACTION_TYPEINFO_NAME: [u8; 22] = name_bytes("N5realm11TransactionE\0");
 
-#[export_name = "_ZTIN5realm11TransactionE"]
 pub static TRANSACTION_TYPEINFO: [Slot; 3] =
     si_class_type_info(&TRANSACTION_TYPEINFO_NAME, TI_GROUP.as_ptr().cast());
 
-#[export_name = "_ZTVN5realm11TransactionE"]
 pub static TRANSACTION_VTABLE: [Slot; 8] = [
     Slot::new(core::ptr::null()),
     Slot::new(TRANSACTION_TYPEINFO.as_ptr().cast()),
@@ -394,17 +382,7 @@ pub unsafe extern "C" fn transaction_d0(this: *mut Transaction) {
 
 // --- small members --------------------------------------------------------------
 
-/// `void Transaction::set_transact_stage(DB::TransactStage) noexcept`
-///
-/// # Safety
-/// The transaction must have the locks for this stage.
-#[export_name = "_ZN5realm11Transaction18set_transact_stageENS_2DB13TransactStageE"]
-pub unsafe extern "C" fn set_transact_stage(this: &Transaction, stage: i32) {
-    this.stage.set(Stage::from_cpp(stage));
-}
-
 /// `size_t Transaction::get_commit_size() const`
-#[export_name = "_ZNK5realm11Transaction15get_commit_sizeEv"]
 pub extern "C" fn get_commit_size(this: &Transaction) -> usize {
     if this.stage() == Stage::Writing {
         this.group.slab_alloc().commit_size()
@@ -414,7 +392,6 @@ pub extern "C" fn get_commit_size(this: &Transaction) -> usize {
 }
 
 /// `void Transaction::close()`
-#[export_name = "_ZN5realm11Transaction5closeEv"]
 pub extern "C-unwind" fn close(this: &Transaction) {
     if this.stage() == Stage::Writing {
         rollback(this); // Throws
@@ -425,7 +402,6 @@ pub extern "C-unwind" fn close(this: &Transaction) {
 }
 
 /// `DB::version_type Transaction::commit()`
-#[export_name = "_ZN5realm11Transaction6commitEv"]
 pub extern "C-unwind" fn commit(this: &Transaction) -> u64 {
     let new_version = this.do_commit(true); // Throws
     // The version of the commit stays in `read_lock` for `wait_for_change`, without a lock.
@@ -439,8 +415,7 @@ pub extern "C-unwind" fn commit(this: &Transaction) -> u64 {
 }
 
 /// `void Transaction::rollback()`
-#[export_name = "_ZN5realm11Transaction8rollbackEv"]
-pub extern "C-unwind" fn rollback(this: &Transaction) {
+pub fn rollback(this: &Transaction) {
     // The DB may have been detached during exception handling: back out
     // without changing state.
     if !this.is_attached() {
@@ -457,19 +432,8 @@ pub extern "C-unwind" fn rollback(this: &Transaction) {
     do_end_read(this);
 }
 
-/// `void Transaction::end_read()`
-#[export_name = "_ZN5realm11Transaction8end_readEv"]
-pub extern "C-unwind" fn end_read(this: &Transaction) {
-    match this.stage() {
-        Stage::Ready => {}
-        Stage::Writing => throw_wrong_transaction_state(b"Illegal end_read when in write mode"),
-        Stage::Reading | Stage::Frozen => do_end_read(this),
-    }
-}
-
 /// `VersionID Transaction::commit_and_continue_as_read(bool commit_to_disk)`
-#[export_name = "_ZN5realm11Transaction27commit_and_continue_as_readEb"]
-pub extern "C-unwind" fn commit_and_continue_as_read(this: &Transaction, commit_to_disk: u32) -> VersionId {
+pub fn commit_and_continue_as_read(this: &Transaction, commit_to_disk: u32) -> VersionId {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let commit_to_disk = commit_to_disk as u8 != 0;
     let version = this.do_commit(commit_to_disk); // Throws
@@ -528,8 +492,7 @@ impl Transaction {
 }
 
 /// `VersionID Transaction::commit_and_continue_writing()`
-#[export_name = "_ZN5realm11Transaction27commit_and_continue_writingEv"]
-pub extern "C-unwind" fn commit_and_continue_writing(this: &Transaction) -> VersionId {
+pub fn commit_and_continue_writing(this: &Transaction) -> VersionId {
     let version = this.do_commit(true); // Throws
     let lock_after_commit = this.grab_latest(); // Throws
     db_release_read_lock(this.db(), &this.read_lock.get());
@@ -544,13 +507,6 @@ pub extern "C-unwind" fn commit_and_continue_writing(this: &Transaction) -> Vers
 }
 
 impl Transaction {
-    /// `freeze()`. Throws if this is not a read transaction.
-    fn freeze(&self) -> TransactionRef {
-        if self.stage() != Stage::Reading {
-            throw_wrong_transaction_state(b"Can only freeze a read transaction");
-        }
-        self.db().start_frozen(self.version_id()) // Throws
-    }
 
     /// `duplicate()`: a transaction at the same version. Throws if this has ended or has changes.
     pub(crate) fn duplicate(&self) -> TransactionRef {
@@ -598,36 +554,6 @@ impl Transaction {
         // SAFETY: this or the replication owns the history.
         unsafe { HistoryRef::from_ptr(self.history.get()) }
     }
-}
-
-/// `TransactionRef Transaction::freeze()`
-///
-/// # Safety
-/// `ret` must be writable.
-#[export_name = "_ZN5realm11Transaction6freezeEv"]
-pub unsafe extern "C-unwind" fn freeze(ret: *mut SharedPtr, this: &Transaction) -> *mut SharedPtr {
-    let transaction = this.freeze(); // Throws
-    // SAFETY: same contract.
-    unsafe { ret.write(transaction.into_shared_ptr()) };
-    ret
-}
-
-/// `TransactionRef Transaction::duplicate()`
-///
-/// # Safety
-/// `ret` must be writable.
-#[export_name = "_ZN5realm11Transaction9duplicateEv"]
-pub unsafe extern "C-unwind" fn duplicate(ret: *mut SharedPtr, this: &Transaction) -> *mut SharedPtr {
-    let transaction = this.duplicate(); // Throws
-    // SAFETY: same contract.
-    unsafe { ret.write(transaction.into_shared_ptr()) };
-    ret
-}
-
-/// `_impl::History* Transaction::get_history() const`
-#[export_name = "_ZNK5realm11Transaction11get_historyEv"]
-pub extern "C-unwind" fn get_history(this: &Transaction) -> *mut u8 {
-    this.history().map_or(null_mut(), HistoryRef::as_ptr) // Throws
 }
 
 /// `void Transaction::initialize_replication()`
@@ -733,8 +659,7 @@ impl Transaction {
 ///
 /// # Safety
 /// This must be a write transaction, or a transaction with asynchronous writes.
-#[export_name = "_ZN5realm11Transaction16promote_to_asyncEv"]
-pub unsafe extern "C-unwind" fn promote_to_async(this: &Transaction) {
+pub unsafe fn promote_to_async(this: &Transaction) {
     let _lock = this.async_mutex.lock(); // Throws
     if this.async_stage.get() == AsyncStage::Idle {
         this.async_stage.set(AsyncStage::HasLock);
@@ -772,8 +697,7 @@ pub fn complete_async_commit(this: &Transaction) {
 ///
 /// # Safety
 /// The transaction must exist until `when_synchronized` was called.
-#[export_name = "_ZN5realm11Transaction21async_complete_writesENS_4util14UniqueFunctionIFvvEEE"]
-pub unsafe extern "C-unwind" fn async_complete_writes(this: &Transaction, when_synchronized: &mut UniqueFunction) {
+pub unsafe fn async_complete_writes(this: &Transaction, when_synchronized: &mut UniqueFunction) {
     let _lock = this.async_mutex.lock(); // Throws
     match this.async_stage.get() {
         AsyncStage::HasLock => {
@@ -795,8 +719,7 @@ pub unsafe extern "C-unwind" fn async_complete_writes(this: &Transaction, when_s
 }
 
 /// `void Transaction::prepare_for_close()`
-#[export_name = "_ZN5realm11Transaction17prepare_for_closeEv"]
-pub extern "C-unwind" fn prepare_for_close(this: &Transaction) {
+pub fn prepare_for_close(this: &Transaction) {
     let mut _lock = this.async_mutex.lock(); // Throws
     match this.async_stage.get() {
         AsyncStage::Idle => {}
@@ -832,8 +755,7 @@ pub extern "C-unwind" fn prepare_for_close(this: &Transaction) {
 }
 
 /// `void Transaction::acquire_write_lock()`
-#[export_name = "_ZN5realm11Transaction18acquire_write_lockEv"]
-pub extern "C-unwind" fn acquire_write_lock(this: &Transaction) {
+pub fn acquire_write_lock(this: &Transaction) {
     let lock = this.async_mutex.lock(); // Throws
     match this.async_stage.get() {
         AsyncStage::Idle => {

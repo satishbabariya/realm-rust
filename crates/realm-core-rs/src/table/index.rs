@@ -217,8 +217,7 @@ impl Table {
 }
 
 /// `void Table::add_search_index(ColKey, IndexType)`
-#[export_name = "_ZN5realm5Table16add_search_indexENS_6ColKeyENS_9IndexTypeE"]
-pub extern "C-unwind" fn add_search_index(t: &Table, col_key: i64, index_type: i32) {
+pub fn add_search_index(t: &Table, col_key: i64, index_type: i32) {
     t.check_column(col_key); // Throws
     // As it is before the other index is removed, so it can end up with both attributes.
     let attr = t.column_attr(col_key);
@@ -241,8 +240,7 @@ pub extern "C-unwind" fn add_search_index(t: &Table, col_key: i64, index_type: i
 }
 
 /// `void Table::remove_search_index(ColKey)`
-#[export_name = "_ZN5realm5Table19remove_search_indexENS_6ColKeyE"]
-pub extern "C-unwind" fn remove_search_index(t: &Table, col_key: i64) {
+pub fn remove_search_index(t: &Table, col_key: i64) {
     t.check_column(col_key); // Throws
     let col_ndx = col_index(col_key);
     let Some(index) = t.index(col_ndx) else { return };
@@ -258,7 +256,6 @@ pub extern "C-unwind" fn remove_search_index(t: &Table, col_key: i64) {
 // ---------------------------------------------------------------------------
 
 /// `bool Table::is_enumerated(ColKey) const noexcept`
-#[export_name = "_ZNK5realm5Table13is_enumeratedENS_6ColKeyE"]
 pub extern "C" fn is_enumerated(t: &Table, col_key: i64) -> bool {
     let spec_ndx = t.colkey2spec_ndx(col_key);
     t.with_spec(|spec| crate::spec::is_string_enum_type(spec, spec_ndx))
@@ -283,7 +280,6 @@ pub fn get_search_index(t: &Table, col_key: i64) -> *mut u8 {
 
 /// `StringIndex* Table::get_string_index(ColKey) const noexcept`: the
 /// `dynamic_cast` always succeeds (every accessor is a `StringIndex`).
-#[export_name = "_ZNK5realm5Table16get_string_indexENS_6ColKeyE"]
-pub extern "C-unwind" fn get_string_index(t: &Table, col_key: i64) -> *mut u8 {
+pub fn get_string_index(t: &Table, col_key: i64) -> *mut u8 {
     get_search_index(t, col_key) // Throws
 }

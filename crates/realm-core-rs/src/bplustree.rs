@@ -288,14 +288,12 @@ impl Drop for NodeBox<'_> {
 }
 
 /// `bool BPlusTreeNode::get_context_flag() const noexcept`
-#[export_name = "_ZNK5realm13BPlusTreeNode16get_context_flagEv"]
 pub extern "C" fn node_get_context_flag(this: NodeRef<'_>) -> bool {
     // SAFETY: a node has a header in the allocator of its tree.
     unsafe { header_at(this.tree().mem(this.node_ref()).addr) }.context_flag()
 }
 
 /// `void BPlusTreeNode::set_context_flag(bool) noexcept`
-#[export_name = "_ZN5realm13BPlusTreeNode16set_context_flagEb"]
 pub extern "C" fn node_set_context_flag(this: NodeRef<'_>, value: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let value = value as u8 != 0;
@@ -1383,15 +1381,13 @@ impl<'t> TreeRef<'t> {
 ///
 /// # Safety
 /// The tree must not be used again.
-#[export_name = "_ZN5realm13BPlusTreeBaseD2Ev"]
 pub unsafe extern "C-unwind" fn base_d2(this: TreeRef<'_>) {
     this.base().vptr.set(address_point(&rtti::BASE_VTABLE).cast());
     drop(this.take_root());
 }
 
 /// `void BPlusTreeBase::create()`
-#[export_name = "_ZN5realm13BPlusTreeBase6createEv"]
-pub extern "C-unwind" fn base_create(this: TreeRef<'_>) {
+pub fn base_create(this: TreeRef<'_>) {
     type UpdateChildRef = unsafe extern "C-unwind" fn(*mut u8, usize, usize);
     if this.is_attached() {
         return;
@@ -1415,7 +1411,6 @@ pub extern "C-unwind" fn base_create(this: TreeRef<'_>) {
 ///
 /// # Safety
 /// Nothing may use the nodes of the tree after this.
-#[export_name = "_ZN5realm13BPlusTreeBase7destroyEv"]
 pub unsafe extern "C-unwind" fn base_destroy(this: TreeRef<'_>) {
     if this.is_attached() {
         // SAFETY: same contract.
@@ -1426,7 +1421,6 @@ pub unsafe extern "C-unwind" fn base_destroy(this: TreeRef<'_>) {
 }
 
 /// `void BPlusTreeBase::replace_root(std::unique_ptr<BPlusTreeNode> new_root)`
-#[export_name = "_ZN5realm13BPlusTreeBase12replace_rootESt10unique_ptrINS_13BPlusTreeNodeESt14default_deleteIS2_EE"]
 pub extern "C-unwind" fn base_replace_root<'t>(this: TreeRef<'t>, new_root: &mut Option<NodeBox<'t>>) {
     // Maintain parent.
     if let Some(root) = new_root {
@@ -1437,8 +1431,7 @@ pub extern "C-unwind" fn base_replace_root<'t>(this: TreeRef<'t>, new_root: &mut
 }
 
 /// `void BPlusTreeBase::bptree_insert(size_t n, InsertFunc)`
-#[export_name = "_ZN5realm13BPlusTreeBase13bptree_insertEmNS_4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEE"]
-pub extern "C-unwind" fn base_bptree_insert(this: TreeRef<'_>, ndx: usize, func: NodeFn<'_, usize>) {
+pub fn base_bptree_insert(this: TreeRef<'_>, ndx: usize, func: NodeFn<'_, usize>) {
     let root = this.root();
     let ndx = if ndx == root.tree_len() { NPOS } else { ndx };
     let mut state = State::default();
@@ -1462,8 +1455,7 @@ pub extern "C-unwind" fn base_bptree_insert(this: TreeRef<'_>, ndx: usize, func:
 }
 
 /// `void BPlusTreeBase::bptree_erase(size_t n, EraseFunc)`
-#[export_name = "_ZN5realm13BPlusTreeBase12bptree_eraseEmNS_4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEE"]
-pub extern "C-unwind" fn base_bptree_erase(this: TreeRef<'_>, ndx: usize, func: NodeFn<'_, usize>) {
+pub fn base_bptree_erase(this: TreeRef<'_>, ndx: usize, func: NodeFn<'_, usize>) {
     let root = this.root();
     let mut root_size = (root.vtable().bptree_erase)(root, ndx, func); // Throws
     while root_size == 1 {
@@ -1515,9 +1507,6 @@ pub unsafe extern "C" fn base_size_from_header(header: *const u8) -> usize {
 // ---------------------------------------------------------------------------
 // BPlusTreeNode destructors, ArrayUnsigned destructors
 // ---------------------------------------------------------------------------
-
-#[export_name = "_ZN5realm13BPlusTreeNodeD2Ev"]
-pub extern "C" fn node_d2(_this: *mut u8) {}
 
 pub extern "C" fn array_unsigned_d1(_this: *mut u8) {}
 
@@ -1578,18 +1567,13 @@ pub mod rtti {
     const PURE: Slot = Slot(cxa_pure_virtual as *const u8);
 
     // typeinfo names
-    #[export_name = "_ZTSN5realm13BPlusTreeNodeE"]
     pub static TS_NODE: [u8; 24] = *b"N5realm13BPlusTreeNodeE\0";
-    #[export_name = "_ZTSN5realm13BPlusTreeLeafE"]
     pub static TS_LEAF: [u8; 24] = *b"N5realm13BPlusTreeLeafE\0";
-    #[export_name = "_ZTSN5realm13BPlusTreeBaseE"]
     pub static TS_BASE: [u8; 24] = *b"N5realm13BPlusTreeBaseE\0";
-    #[export_name = "_ZTSN5realm14BPlusTreeInnerE"]
     pub static TS_INNER: [u8; 25] = *b"N5realm14BPlusTreeInnerE\0";
 
     /// ArrayUnsigned's RTTI is COMDAT in only four objects (this one, cluster,
     /// cluster_tree, query_engine); define it so bplustree.o is not dragged in.
-    #[export_name = "_ZTSN5realm13ArrayUnsignedE"]
     pub static TS_ARRAY_UNSIGNED: [u8; 24] = *b"N5realm13ArrayUnsignedE\0";
     #[export_name = "_ZTIN5realm13ArrayUnsignedE"]
     pub static TYPEINFO_ARRAY_UNSIGNED: [Slot; 3] = [
@@ -1598,7 +1582,6 @@ pub mod rtti {
         Slot(&raw const TYPEINFO_NODE),
     ];
 
-    #[export_name = "_ZTIN5realm13BPlusTreeNodeE"]
     pub static TI_NODE: [Slot; 2] = [
         Slot((&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
         Slot(TS_NODE.as_ptr()),
@@ -1616,7 +1599,6 @@ pub mod rtti {
     ];
     /// `__vmi_class_type_info`: flags 0, two bases — BPlusTreeNode (public, at
     /// 0) and Array (private, at 16): `offset << 8 | public(2)`.
-    #[export_name = "_ZTIN5realm14BPlusTreeInnerE"]
     pub static TI_INNER: [Slot; 7] = [
         Slot((&raw const VMI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
         Slot(TS_INNER.as_ptr()),
@@ -1627,17 +1609,6 @@ pub mod rtti {
         word((IN_ARRAY as i64) << 8),
     ];
 
-    /// Abstract classes: GCC leaves the destructor slots 0.
-    #[export_name = "_ZTVN5realm13BPlusTreeNodeE"]
-    pub static NODE_VTABLE: [Slot; 18] = [
-        word(0),
-        Slot(TI_NODE.as_ptr().cast()),
-        word(0),
-        word(0),
-        PURE, PURE, PURE, PURE, PURE, PURE, PURE, PURE, PURE, PURE, PURE, PURE, PURE, PURE,
-    ];
-
-    #[export_name = "_ZTVN5realm13BPlusTreeLeafE"]
     pub static LEAF_VTABLE: [Slot; 18] = [
         word(0),
         Slot(TI_LEAF.as_ptr().cast()),
@@ -1659,7 +1630,6 @@ pub mod rtti {
         PURE,
     ];
 
-    #[export_name = "_ZTVN5realm13BPlusTreeBaseE"]
     pub static BASE_VTABLE: [Slot; 11] = [
         word(0),
         Slot(TI_BASE.as_ptr().cast()),
@@ -1713,7 +1683,6 @@ pub mod rtti {
         fp(thunk56_update_child_ref_),
     ];
 
-    #[export_name = "_ZTVN5realm13ArrayUnsignedE"]
     pub static ARRAY_UNSIGNED_VTABLE: [Slot; 6] = [
         word(0),
         Slot(TYPEINFO_ARRAY_UNSIGNED.as_ptr().cast()),
