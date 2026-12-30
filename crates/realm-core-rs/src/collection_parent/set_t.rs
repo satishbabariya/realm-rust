@@ -184,7 +184,7 @@ impl<E: SetElem> Set<E> {
     ///
     /// # Safety
     /// As for [`construct`](Self::construct).
-    unsafe fn copy_construct(this: *mut Self, other: &Self) {
+    pub(crate) unsafe fn copy_construct(this: *mut Self, other: &Self) {
         // SAFETY: same contract. The vtable has these address points.
         unsafe {
             let vptr = E::vt().add(ARRAY_PARENT_VPTR);

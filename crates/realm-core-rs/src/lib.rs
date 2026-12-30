@@ -199,6 +199,8 @@ pub mod array_with_find;
 #[cfg(not(test))]
 pub mod alloc;
 #[cfg(not(test))]
+mod header_inline;
+#[cfg(not(test))]
 pub mod table_ref;
 #[cfg(not(test))]
 pub mod obj_list;

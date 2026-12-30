@@ -23,6 +23,8 @@ use crate::table::Table;
 use crate::to_string::{OStream, Ostream};
 use crate::types::FunctionRef;
 
+mod header_inline;
+
 const VPTR: usize = 0x10;
 const OBJ_LIST_VPTR: usize = 0x1b0;
 

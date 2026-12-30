@@ -34,7 +34,7 @@ extern "C" {
 }
 
 #[cold]
-fn throw_buffer_size_overflow() -> ! {
+pub(crate) fn throw_buffer_size_overflow() -> ! {
     // SAFETY: the exception is one vptr, and the typeinfo and destructor are those of
     // its class.
     unsafe {

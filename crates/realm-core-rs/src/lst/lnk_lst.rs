@@ -23,6 +23,8 @@ use crate::throw::{throw_format_in, Class};
 use crate::to_string::OStream;
 use crate::types::FunctionRef;
 
+mod header_inline;
+
 const VPTR: usize = 0x10;
 const OBJ_LIST_VPTR: usize = 0x1d8;
 const NULL_KEY: i64 = -1;

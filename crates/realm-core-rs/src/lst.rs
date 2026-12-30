@@ -44,6 +44,7 @@ use crate::to_string::{OStream, Ostream};
 use crate::types::{data_type, FunctionRef};
 
 pub(crate) mod agg;
+mod header_inline;
 pub(crate) mod key;
 pub(crate) mod lnk_lst;
 pub(crate) mod misc;

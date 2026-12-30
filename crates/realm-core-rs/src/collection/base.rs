@@ -5,6 +5,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+mod header_inline;
+
 use core::cell::{Cell, UnsafeCell};
 use core::mem::{offset_of, ManuallyDrop, MaybeUninit};
 use core::ops::Deref;
@@ -201,12 +203,10 @@ impl CollectionBase {
 
     /// `get_property_name()`: the name of the column, which stays there.
     pub(crate) fn property_name(&self) -> StringData {
-        extern "C-unwind" {
-            #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
-            fn get_property_name(this: &CollectionBase) -> StringData;
-        }
-        // SAFETY: this is a collection.
-        unsafe { get_property_name(self) } // Throws
+        // `get_table()->get_column_name(get_col_key())`
+        let table = self.obj().table_ref();
+        // SAFETY: the table of the owner is alive as long as the collection is used.
+        unsafe { Table::from_ref(&table) }.column_name(self.col_key()) // Throws
     }
 
     /// `operator==`: whether both are of the same column of the same object.
@@ -798,8 +798,8 @@ impl CollectionBaseImpl {
     /// `has_changed()`: whether the content is another than at the last call. `update` is the
     /// `update_if_needed()` of the class. This does not throw.
     pub(crate) fn has_changed(&self, update: impl FnOnce()) -> bool {
-        // If the update throws, the answer is no.
-        try_catch_all(update) && {
+        // If the update throws, the answer is no. `try_catch_all` is true if it caught one.
+        !try_catch_all(update) && {
             let version = self.content_version.get();
             self.last_content_version.replace(version) != version
         }

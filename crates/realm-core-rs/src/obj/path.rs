@@ -145,7 +145,7 @@ impl Obj {
 
     /// `add_index(path, index)`: adds the property that the index is of. The first element is the
     /// column, and the others are names.
-    fn add_index(&self, path: &mut Path, index: u64) {
+    pub(crate) fn add_index(&self, path: &mut Path, index: u64) {
         let table = self.table(); // Throws
         let col = table.leaf_ndx2colkey(si_index(index) as usize);
         if path.as_slice().is_empty() {
