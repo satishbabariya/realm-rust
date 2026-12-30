@@ -1,23 +1,88 @@
 //! `util::File::Streambuf` (`realm/util/file.hpp`): a `std::streambuf` that writes to a file.
 //!
-//! Its members are inline in C++. Its vtable is weak and first emitted by an object that is always
-//! linked, so it is referenced, not defined, here.
+//! A `std::ostream` calls it through the table of virtual functions here.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::mem::offset_of;
+use core::ptr::null;
 
 use crate::abi::layout as L;
+use crate::abi::vtable::{address_point, Slot};
 use crate::cxx::{operator_new_array, try_catch_all, OnUnwind};
 use crate::file::{file_write, get_file_pos, seek, File};
 use crate::memory_output_stream::Streambuf;
 
 extern "C" {
-    #[link_name = "_ZTVN5realm4util4File9StreambufE"]
-    static VTABLE: [*const u8; 0];
     #[link_name = "_ZdaPv"]
     fn operator_delete_array(p: *mut u8);
+}
+
+/// The functions that `std::basic_streambuf<char>` has for what this does not do.
+mod base {
+    macro_rules! functions {
+        ($($name:ident = $symbol:literal)*) => {
+            extern "C-unwind" {
+                $(#[link_name = concat!("_ZNSt15basic_streambufIcSt11char_traitsIcEE", $symbol)]
+                pub(super) fn $name();)*
+            }
+        };
+    }
+    functions! {
+        imbue = "5imbueERKSt6locale"
+        setbuf = "6setbufEPcl"
+        seekoff = "7seekoffElSt12_Ios_SeekdirSt13_Ios_Openmode"
+        seekpos = "7seekposESt4fposI11__mbstate_tESt13_Ios_Openmode"
+        showmanyc = "9showmanycEv"
+        xsgetn = "6xsgetnEPcl"
+        underflow = "9underflowEv"
+        uflow = "5uflowEv"
+        pbackfail = "9pbackfailEi"
+        xsputn = "6xsputnEPKcl"
+    }
+}
+
+/// The table of virtual functions. Nothing deletes a buffer through it and nothing seeks in one, so there are no
+/// destructors, and `seekpos` is the one that fails.
+static VTABLE: [Slot; 16] = [
+    Slot::new(null()), // the offset to the top
+    Slot::new(null()), // the type
+    Slot::new(null()), // ~Streambuf()
+    Slot::new(null()), // ~Streambuf(), deleting
+    Slot::new(base::imbue as *const u8),
+    Slot::new(base::setbuf as *const u8),
+    Slot::new(base::seekoff as *const u8),
+    Slot::new(base::seekpos as *const u8),
+    Slot::new(sync as *const u8),
+    Slot::new(base::showmanyc as *const u8),
+    Slot::new(base::xsgetn as *const u8),
+    Slot::new(base::underflow as *const u8),
+    Slot::new(base::uflow as *const u8),
+    Slot::new(base::pbackfail as *const u8),
+    Slot::new(base::xsputn as *const u8),
+    Slot::new(overflow as *const u8),
+];
+
+/// `sync()`: `std::ostream::flush` calls this.
+extern "C-unwind" fn sync(this: &mut FileStreambuf) -> i32 {
+    this.flush(); // Throws
+    0
+}
+
+/// `overflow(c)`: writes the full buffer to the file, and then puts `c` in it.
+extern "C-unwind" fn overflow(this: &mut FileStreambuf, c: i32) -> i32 {
+    const EOF: i32 = -1;
+    this.flush(); // Throws
+    if c == EOF {
+        return 0; // anything but EOF
+    }
+    // SAFETY: the buffer is empty now, and has room for at least one byte.
+    unsafe {
+        this.base.pptr.write(c as u8);
+        this.base.pptr = this.base.pptr.add(1);
+    }
+    c
 }
 
 /// `File::Streambuf`. It must stay in place, because a stream points to it.
@@ -45,7 +110,7 @@ impl FileStreambuf {
             let base = &raw mut (*this).base;
             Streambuf::construct(base);
             let on_unwind = OnUnwind::new(base, Streambuf::destroy);
-            (*base).vptr = vptr();
+            (*base).vptr = address_point(&VTABLE);
             (&raw mut (*this).file).write(file);
             let buffer = operator_new_array(buffer_size); // Throws
             on_unwind.disarm();
@@ -63,7 +128,7 @@ impl FileStreambuf {
     pub(crate) unsafe fn destroy(this: *mut Self) {
         // SAFETY: same contract.
         unsafe {
-            (*this).base.vptr = vptr();
+            (*this).base.vptr = address_point(&VTABLE);
             if (*(*this).file).is_attached() {
                 try_catch_all(|| (*this).flush());
             }
@@ -90,8 +155,4 @@ impl FileStreambuf {
             seek(file, pos + len as i64); // Throws
         }
     }
-}
-
-fn vptr() -> *const u8 {
-    (&raw const VTABLE).cast::<u8>().wrapping_add(16)
 }

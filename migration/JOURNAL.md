@@ -7579,3 +7579,5 @@ chose through the table is now an `enum` or a trait: the width and kind of an ar
   that out changes the refs of the file.
 - **Allocating a node must also refresh the width that the accessor keeps.** With the table this was one store; now it is easy to
   forget, and the next read uses the old width.
+- **`File::Streambuf` was still C++.** Its functions came from the S2 objects, whose compiler had made a copy of them. They are
+  Rust now (`file_stream.rs`), so the linker cannot choose the copy in `librealm.a` and take more of it.

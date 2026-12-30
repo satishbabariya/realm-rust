@@ -1322,15 +1322,6 @@ _ZTIN5realm3SetINS_6ObjKeyEEE:
 _ZTIN5realm4util18AtomicRefCountBaseE:
     .quad _ZTVN10__cxxabiv117__class_type_infoE+16
     .quad _ZTSN5realm4util18AtomicRefCountBaseE
-    .section .data.rel.ro._ZTIN5realm4util4File9StreambufE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm4util4File9StreambufE
-    .type _ZTIN5realm4util4File9StreambufE,@object
-    .size _ZTIN5realm4util4File9StreambufE,24
-_ZTIN5realm4util4File9StreambufE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm4util4File9StreambufE
-    .quad _ZTISt15basic_streambufIcSt11char_traitsIcEE
     .section .data.rel.ro._ZTIN5realm5_impl12OutputStreamE,"aw"
     .p2align 3
     .globl _ZTIN5realm5_impl12OutputStreamE
@@ -2623,13 +2614,6 @@ _ZTSN5realm3SetINS_6ObjKeyEEE:
     .size _ZTSN5realm4util18AtomicRefCountBaseE,34
 _ZTSN5realm4util18AtomicRefCountBaseE:
     .ascii "\116\065\162\145\141\154\155\064\165\164\151\154\061\070\101\164\157\155\151\143\122\145\146\103\157\165\156\164\102\141\163\145\105\000"
-    .section .rodata._ZTSN5realm4util4File9StreambufE,"a"
-    .p2align 0
-    .globl _ZTSN5realm4util4File9StreambufE
-    .type _ZTSN5realm4util4File9StreambufE,@object
-    .size _ZTSN5realm4util4File9StreambufE,29
-_ZTSN5realm4util4File9StreambufE:
-    .ascii "\116\065\162\145\141\154\155\064\165\164\151\154\064\106\151\154\145\071\123\164\162\145\141\155\142\165\146\105\000"
     .section .rodata._ZTSN5realm5_impl12OutputStreamE,"a"
     .p2align 0
     .globl _ZTSN5realm5_impl12OutputStreamE
@@ -5783,28 +5767,6 @@ _ZTVN5realm3SetINS_6ObjKeyEEE:
     .quad _ZThn16_N5realm3SetINS_6ObjKeyEED0Ev
     .quad _ZThn16_NK5realm18CollectionBaseImplINS_7SetBaseEE13get_child_refEm
     .quad _ZThn16_N5realm18CollectionBaseImplINS_7SetBaseEE16update_child_refEmm
-    .section .data.rel.ro._ZTVN5realm4util4File9StreambufE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm4util4File9StreambufE
-    .type _ZTVN5realm4util4File9StreambufE,@object
-    .size _ZTVN5realm4util4File9StreambufE,128
-_ZTVN5realm4util4File9StreambufE:
-    .quad 0
-    .quad _ZTIN5realm4util4File9StreambufE
-    .quad _ZN5realm4util4File9StreambufD1Ev
-    .quad _ZN5realm4util4File9StreambufD0Ev
-    .quad _ZNSt15basic_streambufIcSt11char_traitsIcEE5imbueERKSt6locale
-    .quad _ZNSt15basic_streambufIcSt11char_traitsIcEE6setbufEPcl
-    .quad _ZNSt15basic_streambufIcSt11char_traitsIcEE7seekoffElSt12_Ios_SeekdirSt13_Ios_Openmode
-    .quad _ZN5realm4util4File9Streambuf7seekposESt4fposI11__mbstate_tESt13_Ios_Openmode
-    .quad _ZN5realm4util4File9Streambuf4syncEv
-    .quad _ZNSt15basic_streambufIcSt11char_traitsIcEE9showmanycEv
-    .quad _ZNSt15basic_streambufIcSt11char_traitsIcEE6xsgetnEPcl
-    .quad _ZNSt15basic_streambufIcSt11char_traitsIcEE9underflowEv
-    .quad _ZNSt15basic_streambufIcSt11char_traitsIcEE5uflowEv
-    .quad _ZNSt15basic_streambufIcSt11char_traitsIcEE9pbackfailEi
-    .quad _ZNSt15basic_streambufIcSt11char_traitsIcEE6xsputnEPKcl
-    .quad _ZN5realm4util4File9Streambuf8overflowEi
     .section .data.rel.ro._ZTVN5realm5_impl12OutputStreamE,"aw"
     .p2align 3
     .globl _ZTVN5realm5_impl12OutputStreamE
