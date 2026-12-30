@@ -15,8 +15,8 @@ use super::object_changeset::ObjectChangeSet;
 use super::shared_realm::RealmRef;
 use crate::collection::base::CollectionPtr;
 use crate::db::txn::TransactionRef;
-use crate::libstdcxx::LocalVec;
 use crate::obj::{table_get_class_name, NULL_KEY};
+use crate::libstdcxx::LocalVec;
 use crate::query::q::Query;
 use crate::transaction::import::import_collection;
 use crate::table::{table_versions_eq, Table, TableVersion};
@@ -96,8 +96,8 @@ struct ViewDelivery {
 }
 
 struct IndexDelivery {
-    handover: Option<(LocalVec<usize>, u64)>,
-    delivered: Option<(LocalVec<usize>, u64)>,
+    handover: Option<(Vec<usize>, u64)>,
+    delivered: Option<(Vec<usize>, u64)>,
     were_used: bool,
 }
 
@@ -138,7 +138,7 @@ impl Delivery {
     }
 
     /// `do_prepare_handover(transaction)` for the indices of a collection.
-    fn hand_over_indices(&self, indices: Option<LocalVec<usize>>, transaction: &Transaction) {
+    fn hand_over_indices(&self, indices: Option<Vec<usize>>, transaction: &Transaction) {
         let Results::Indices(IndexDelivery { handover, .. }) = &mut *lock(&self.0) else { return };
         *handover = indices.map(|indices| (indices, transaction.version()));
     }
@@ -194,7 +194,7 @@ impl Notifier {
     }
 
     /// `get_list_indices(out)`: the indices that the worker made, if they are for this version of the realm.
-    pub(super) fn take_list_indices(&self) -> Option<LocalVec<usize>> {
+    pub(super) fn take_list_indices(&self) -> Option<Vec<usize>> {
         let (delivery, transaction) = self.delivery();
         let Results::Indices(IndexDelivery { delivered, .. }) = &mut *lock(&delivery.0) else { return None };
         let version = transaction?.version();
@@ -342,7 +342,7 @@ impl Source for QuerySource {
 struct ListResultsSource {
     list: Option<CollectionPtr>,
     /// The indices of the results in the collection, until they are handed over.
-    indices: Option<LocalVec<usize>>,
+    indices: Option<Vec<usize>>,
     /// How many there were in the last run.
     previous_len: usize,
 }
@@ -390,7 +390,7 @@ impl Source for ListResultsSource {
         }
         let _logger = run.log_duration(c"ListResultsNotifier");
 
-        let mut indices = LocalVec::new();
+        let mut indices = Vec::new();
         // Values that are not objects cannot be sorted or made distinct: see `ensure_collection`.
         (0..list.len()).for_each(|index| indices.push(index));
         list.add_nested_modifications(run.changes); // Throws
