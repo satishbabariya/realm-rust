@@ -13,7 +13,6 @@ mod write;
 
 use core::ptr::NonNull;
 use core::cell::{Cell, UnsafeCell};
-use core::ptr::null_mut;
 
 use self::accessors::TableAccessors;
 pub(crate) use self::tables::throw_no_such_table;
@@ -138,10 +137,6 @@ impl Group {
     pub(crate) unsafe fn place(&self, ndx: usize) -> Place {
         // SAFETY: same contract.
         unsafe { Place::new(NonNull::from(self), ndx) }
-    }
-
-    pub(crate) fn as_ptr(&self) -> *mut u8 {
-        (&raw const *self).cast_mut().cast()
     }
 
     /// `m_alloc`
@@ -375,10 +370,4 @@ impl Group {
         top.push((size_of::<Header>() as i64) << 1 | 1); // Throws
         top_guard.release();
     }
-
-}
-
-/// `group`, or null.
-pub(crate) fn group_ptr(group: Option<&Group>) -> *mut u8 {
-    group.map_or(null_mut(), Group::as_ptr)
 }

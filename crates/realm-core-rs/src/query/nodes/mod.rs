@@ -76,7 +76,7 @@ impl Base {
     }
 
     /// The search index of the column, if it has one.
-    fn index(&self) -> Option<&StringIndex> {
+    fn index(&self) -> Option<std::sync::Arc<StringIndex>> {
         let table = self.table(); // Throws
         table.check_column(self.column); // Throws
         table.index(col_index(self.column))

@@ -25,7 +25,7 @@ use std::sync::Arc;
 use crate::error::noexcept;
 use crate::array::{ArrayCell, LocalArray, MemRef};
 use crate::abi::layout as L;
-use crate::alloc::{get_byte_size_from_header, Allocator, AllocatorKind, SECTION_SIZE};
+use crate::alloc::{Allocator, AllocatorKind, SECTION_SIZE};
 use crate::char_buffer::CharArray;
 use crate::error::attempt;
 use crate::db::WriteMonitor;
@@ -409,17 +409,15 @@ impl SlabAlloc {
     /// `do_free(ref, addr)`
     ///
     /// # Safety
-    /// `addr` must be the address of the node at `ref`, which is not used again.
-    pub(crate) unsafe fn free(&self, r#ref: usize, addr: *mut u8) {
+    /// The node must be one of this, and is not used again.
+    pub(crate) unsafe fn free(&self, node: MemRef) {
+        let (r#ref, addr) = (node.node_ref(), node.addr());
         let _section = self.changes.enter(); // Throws
         let is_in_file = r#ref < self.baseline();
         // SAFETY: same contract. A node in the file has no capacity in its header.
         let size = unsafe {
-            if is_in_file {
-                get_byte_size_from_header(addr)
-            } else {
-                (*addr.cast::<crate::format::Header>()).capacity()
-            }
+            let header = &*addr.cast::<crate::format::Header>();
+            if is_in_file { header.byte_size() } else { header.capacity() }
         };
         if self.free_space.get() == FreeSpace::Invalid {
             return;

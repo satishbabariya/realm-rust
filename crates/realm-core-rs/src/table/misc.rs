@@ -36,9 +36,7 @@ pub fn fully_detach(t: &Table) {
     t.index_refs.detach();
     t.opposite_table.detach();
     t.opposite_column.detach();
-    // m_index_accessors.clear()
-    // SAFETY: a table that is not attached has no use for them.
-    unsafe { t.delete_indexes() }
+    t.index_accessors.resize(0);
 }
 
 /// `static ref_type Table::create_empty_table(Allocator&, TableKey)`

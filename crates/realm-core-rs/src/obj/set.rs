@@ -14,6 +14,7 @@ use crate::lst::mixed::LstMixed;
 use crate::table::columns::remove_recursive;
 use crate::table::objects::{create_linked_object, create_object};
 use crate::types::{NodeRef, Printable};
+use std::sync::Arc;
 
 /// The largest string and binary that can be stored.
 const MAX_STRING_LEN: usize = 0xFF_FFEF;
@@ -69,7 +70,7 @@ impl Obj {
     }
 
     /// `m_table->get_search_index(col_key)`. Throws if the table does not have the column.
-    fn search_index(&self, col: i64) -> Option<&StringIndex> {
+    fn search_index(&self, col: i64) -> Option<Arc<StringIndex>> {
         let table = self.table(); // Throws
         table.check_column(col); // Throws
         table.index(col_idx(col) as usize)

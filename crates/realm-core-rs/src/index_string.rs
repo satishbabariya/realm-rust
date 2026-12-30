@@ -47,18 +47,18 @@ pub(crate) struct StringIndex {
 
 impl StringIndex {
     /// A new index without entries. The caller must give it a parent, or free its nodes.
-    pub(crate) fn create(column: ClusterColumn, alloc: AllocRef) -> Box<Self> {
+    pub(crate) fn create(column: ClusterColumn, alloc: AllocRef) -> Self {
         let root = ArrayCell::new(alloc);
         modify::create_node(&root, true); // Throws
-        Box::new(StringIndex { column: Cell::new(column), root })
+        StringIndex { column: Cell::new(column), root }
     }
 
     /// The index whose ref is element `ndx` of `parent`.
-    pub(crate) fn attach(column: ClusterColumn, parent: &'static ArrayCell, ndx: usize) -> Box<Self> {
+    pub(crate) fn attach(column: ClusterColumn, parent: &'static ArrayCell, ndx: usize) -> Self {
         let root = ArrayCell::new(parent.allocator());
         root.set_parent(parent.static_place(ndx));
         root.init_from_parent();
-        Box::new(StringIndex { column: Cell::new(column), root })
+        StringIndex { column: Cell::new(column), root }
     }
 
     /// `set_parent(parent, ndx_in_parent)`

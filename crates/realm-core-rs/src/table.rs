@@ -13,9 +13,10 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::alloc::AllocRef;
+use std::sync::Arc;
+use index::IndexAccessors;
 use core::cell::{Cell, UnsafeCell};
 use core::mem::offset_of;
-use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::array::ArrayCell;
@@ -67,7 +68,7 @@ pub struct Table {
     opposite_table: ArrayCell,
     opposite_column: ArrayCell,
     /// The accessors of `index_refs`, null for a column without index. The table owns them.
-    index_accessors: VecCell<*mut StringIndex>,
+    index_accessors: IndexAccessors,
     primary_key_col: Cell<i64>,
     /// Whether changes of the table are not replicated for now.
     is_replication_disabled: Cell<bool>,
@@ -219,39 +220,13 @@ impl Table {
     }
 
     /// The search index of the column with this index in its key.
-    pub(crate) fn index(&self, col_ndx: usize) -> Option<&StringIndex> {
-        // SAFETY: the table owns the index.
-        unsafe { self.index_accessors.at(col_ndx).as_ref() }
+    pub(crate) fn index(&self, col_ndx: usize) -> Option<Arc<StringIndex>> {
+        self.index_accessors.get(col_ndx)
     }
 
     /// The search indexes of all columns.
-    fn indexes(&self) -> impl Iterator<Item = &StringIndex> {
-        // SAFETY: as in `index`.
-        self.index_accessors.iter().filter_map(|index| unsafe { index.as_ref() })
-    }
-
-    /// Replaces the search index of a column, and deletes the old one.
-    ///
-    /// # Safety
-    /// The old index must not be used again.
-    unsafe fn set_index(&self, col_ndx: usize, index: Option<Box<StringIndex>>) {
-        let old = self.index_accessors.replace(col_ndx, index.map_or(null_mut(), Box::into_raw));
-        if !old.is_null() {
-            // SAFETY: the table owned the index, and no longer has it.
-            drop(unsafe { Box::from_raw(old) });
-        }
-    }
-
-    /// Deletes all search indexes.
-    ///
-    /// # Safety
-    /// They must not be used again.
-    unsafe fn delete_indexes(&self) {
-        for col_ndx in 0..self.index_accessors.len() {
-            // SAFETY: same contract.
-            unsafe { self.set_index(col_ndx, None) }
-        }
-        self.index_accessors.clear();
+    fn indexes(&self) -> impl Iterator<Item = Arc<StringIndex>> + '_ {
+        (0..self.index_accessors.len()).filter_map(|col_ndx| self.index(col_ndx))
     }
 
     /// `leaf_ndx2colkey(ColKey::Idx)`
@@ -494,7 +469,7 @@ impl Table {
             index_refs: forever(array(TOP_SEARCH_INDEXES)),
             opposite_table: array(TOP_OPPOSITE_TABLE),
             opposite_column: array(TOP_OPPOSITE_COLUMN),
-            index_accessors: VecCell::new(),
+            index_accessors: IndexAccessors::new(),
             primary_key_col: Cell::new(COLKEY_NULL),
             is_replication_disabled: Cell::new(false),
             is_frozen: Cell::new(false),

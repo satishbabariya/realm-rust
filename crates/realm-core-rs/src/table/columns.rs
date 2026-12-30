@@ -9,7 +9,6 @@ use super::index::refresh_index_accessors;
 use super::objects::do_set_primary_key_column;
 use super::*;
 use crate::array::{Place};
-use crate::group::group_ptr;
 use crate::obj::CascadeState;
 use crate::throw::{throw, Class};
 
@@ -46,19 +45,10 @@ fn make_colkey(ndx: usize, column_type: i32, attrs: u32, tag: u32) -> i64 {
         | bits(tag.into(), 0xffff_ffff, 30)) as i64
 }
 
-/// `Group* Table::get_parent_group() const noexcept`
-pub fn get_parent_group(t: &Table) -> *mut u8 {
-    group_ptr(t.parent_group())
-}
-
 impl Table {
     /// `m_index_accessors.resize(len)`
     pub(super) fn resize_index_accessors(&self, len: usize) {
-        for col_ndx in len..self.index_accessors.len() {
-            // SAFETY: null is always valid. The column no longer exists.
-            unsafe { self.set_index(col_ndx, None) }
-        }
-        self.index_accessors.resize(len, null_mut()); // Throws
+        self.index_accessors.resize(len); // Throws
     }
 }
 
@@ -135,12 +125,10 @@ pub fn add_link_column(
     collection: u64,
     key_type: i32,
 ) -> i64 {
-    let origin_group = get_parent_group(t);
-    let target_group = get_parent_group(target);
-    if origin_group.is_null() || target_group.is_null() {
+    let (Some(origin_group), Some(target_group)) = (t.parent_group(), target.parent_group()) else {
         terminate(c"Assertion failed: origin_group && target_group", 426);
-    }
-    if origin_group != target_group {
+    };
+    if !core::ptr::eq(origin_group, target_group) {
         terminate(c"Assertion failed: origin_group == target_group", 427);
     }
     if target.table_type() == TYPE_TOP_LEVEL_ASYMMETRIC {
@@ -242,8 +230,7 @@ pub fn do_erase_root_column(t: &Table, col_key: i64) {
     if let Some(index) = t.index_refs.disown(col_ndx) {
         drop(index);
         t.index_refs.set(col_ndx, 0); // Throws
-        // SAFETY: null is always valid. The nodes of the old index are gone.
-        unsafe { t.set_index(col_ndx, None) }
+        t.index_accessors.set(col_ndx, None);
     }
     t.opposite_table.set(col_ndx, TABLEKEY_NULL.into()); // Throws
     t.opposite_column.set(col_ndx, COLKEY_NULL); // Throws

@@ -30,7 +30,7 @@ fn cascade_mode(target_key: i64) -> i32 {
 // Lst<StringData>
 
 impl Lst<StrE> {
-    fn string_index(&self) -> Option<&StringIndex> {
+    fn string_index(&self) -> Option<std::sync::Arc<StringIndex>> {
         get_search_index(self.base().table(), self.base().col_key()) // Throws
     }
 
@@ -56,7 +56,7 @@ impl LstE for StrE {
     fn do_set(list: &Lst<Self>, ndx: usize, value: Option<&[u8]>) {
         if let Some(index) = list.string_index() {
             index.check_text(value); // Throws
-            list.remove_from_index(index, ndx); // Throws
+            list.remove_from_index(&index, ndx); // Throws
             index.insert(list.base().owner_key(), &StrE::to_mixed(value)); // Throws
         }
         list.tree().set(ndx, value) // Throws
@@ -72,7 +72,7 @@ impl LstE for StrE {
 
     fn do_remove(list: &Lst<Self>, ndx: usize) {
         if let Some(index) = list.string_index() {
-            list.remove_from_index(index, ndx); // Throws
+            list.remove_from_index(&index, ndx); // Throws
         }
         list.tree().erase(ndx); // Throws
     }
