@@ -7,12 +7,14 @@ use core::cmp::{max, min};
 use super::find::{find_end, find_start};
 use super::{create_key, matched_part, ClusterColumn, KeyList, List, StringIndex, Value};
 use super::{KEY_LENGTH, MAX_KEY, MAX_OFFSET};
-use crate::abi::array::{ArrayCell, LocalArray, NodeView};
+use crate::array::{ArrayCell, LocalArray, NodeView};
 use crate::abi::layout as L;
 use crate::db::p_uint;
 use crate::error_codes::code;
 use crate::throw::{throw_format, Class};
 use crate::tokenizer::all_tokens;
+use crate::array::header_of;
+use crate::types::NodeRef;
 
 const MAX_BPNODE_SIZE: usize = 1000;
 
@@ -99,8 +101,7 @@ fn object_slot(key: i64) -> i64 {
 
 impl KeyList {
     fn insert_key(&self, ndx: usize, key: i64) {
-        // SAFETY: a key has no data elsewhere.
-        unsafe { self.insert(ndx, key) } // Throws
+        self.insert(ndx, key) // Throws
     }
 
     /// `insert_to_existing_list_at_lower`: adds a key for `value` to the ones from `lower` on, which have that value.
@@ -185,9 +186,8 @@ impl<'a> Node<'a> {
         if let Some(key) = self.array.get_tagged(ndx) {
             return Slot::Object(key as i64);
         }
-        // SAFETY: an element that is no key is the ref of a node, which does not change here.
-        let node = unsafe { NodeView::new(self.array.get_ref(ndx), self.array.allocator()) };
-        if node.header.context_flag() { Slot::Index } else { Slot::List }
+        let header = header_of(self.array.child_at(ndx), self.array.allocator());
+        if header.context_flag() { Slot::Index } else { Slot::List }
     }
 
     /// `insert_with_offset` or `TreeInsert`. The node must be the root, or that of a subindex.
@@ -202,8 +202,7 @@ impl<'a> Node<'a> {
         for child in new_nodes {
             self.of(&new_root).add_child(child); // Throws
         }
-        // SAFETY: the new node has the old one.
-        unsafe { self.array.init_from_ref(new_root.node_ref()) }
+        self.array.init_from_mem(new_root.mem());
         self.array.update_parent(); // Throws
     }
 
@@ -299,7 +298,7 @@ impl<'a> Node<'a> {
     /// The last key of a node that no other node has yet.
     fn last_key_of(self, new_ref: usize) -> i64 {
         // SAFETY: the ref is that of a node of the index, which does not change here.
-        let node = unsafe { NodeView::new(new_ref, self.array.allocator()) };
+        let node = unsafe { NodeView::new(NodeRef::new(new_ref), self.array.allocator()) };
         let keys = node.child(0).expect("a node has an array of keys").elements();
         keys.get(keys.len() - 1)
     }
@@ -475,8 +474,7 @@ impl<'a> Node<'a> {
                 Slot::Object(_) => return remove_slot(), // Throws
                 Slot::List => {
                     let list = List::of_node(self.array, ndx + 1);
-                    // SAFETY: a key has no data elsewhere.
-                    let ndx_in_list = unsafe { list.find(object) }.expect("the index has the entry");
+                    let ndx_in_list = list.find(object).expect("the index has the entry");
                     list.erase(ndx_in_list); // Throws
                     if list.len() == 0 {
                         remove_slot(); // Throws
@@ -538,11 +536,10 @@ impl StringIndex {
 
         // Collapse top nodes with single item
         while root.is_inner() && root.len() <= 2 {
-            let r#ref = root.get_ref(1);
+            let r#ref = root.child_at(1);
             root.set(1, 1); // Keeps the child when the root goes
             root.destroy_deep();
-            // SAFETY: this was the ref of the only child, and has no other parent now.
-            unsafe { root.init_from_ref(r#ref) }
+            root.init_from_ref(r#ref);
             root.update_parent(); // Throws
         }
     }

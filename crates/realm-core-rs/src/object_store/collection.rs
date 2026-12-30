@@ -159,38 +159,31 @@ impl Collection {
 
     /// `Collection(realm, collection)`
     ///
-    /// # Safety
     /// `core` must be a collection of `realm`.
-    pub(crate) unsafe fn new<T: Accessor>(realm: RealmRef, core: CollectionPtr) -> T {
+    pub(crate) fn new<T: Accessor>(realm: RealmRef, core: CollectionPtr) -> T {
         let mut collection = Collection { core: Some(core), realm: Some(realm), ..Self::empty(T::KIND) };
         collection.element_type = PropertyType::of_column(collection.core().col_key()).0 & PROPERTY_TYPE_NOT_COLLECTION;
         if collection.is_object() {
             let target = collection.target_table(); // Throws
-            // SAFETY: the target of a link column is a table of the same realm.
-            collection.embedded = unsafe { crate::table::Table::from_ref(&target) }.is_embedded(); // Throws
+            collection.embedded = target.table().is_embedded(); // Throws
         }
         T::from_collection(collection)
     }
 
     /// `Collection(realm, obj, col)`
     ///
-    /// # Safety
     /// `obj` must be an object of `realm`.
-    pub(crate) unsafe fn of_object<T: Accessor>(realm: &RealmRef, obj: &Obj, col: i64) -> T {
-        // SAFETY: same contract.
-        unsafe { Self::new(realm.clone(), obj.collection(col)) } // Throws
+    pub(crate) fn of_object<T: Accessor>(realm: &RealmRef, obj: &Obj, col: i64) -> T {
+        Self::new(realm.clone(), obj.collection(col)) // Throws
     }
 
     /// `freeze(frozen_realm)`: the same collection in another realm, or a detached one if the object
     /// is not there.
     pub(crate) fn freeze<T: Accessor>(this: &T, realm: &RealmRef) -> T {
         let transaction = realm.transaction(); // Throws
-        // SAFETY: the object of an accessor is one of its realm. The copy is a collection of the other one.
-        unsafe {
-            match import_collection(transaction.group(), this.core()) {
-                Some(copy) => Self::new(realm.clone(), copy), // Throws
-                None => Self::detached(),
-            }
+        match import_collection(transaction.group(), this.core()) {
+            Some(copy) => Self::new(realm.clone(), copy), // Throws
+            None => Self::detached(),
         }
     }
 }
@@ -346,8 +339,7 @@ impl Collection {
             Kind::List => parent.list_at(element),             // Throws
             Kind::Set => unreachable!("a set is never an element"),
         };
-        // SAFETY: same contract. The nested collection is one of the same realm.
-        unsafe { Self::new(realm.clone(), core) } // Throws
+        Self::new(realm.clone(), core) // Throws
     }
 }
 

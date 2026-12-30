@@ -2,7 +2,6 @@
 
 pub(crate) mod binding_context;
 pub(crate) mod change_info;
-pub mod class;
 pub mod collection_change_builder;
 pub mod external_commit_helper;
 pub mod object;

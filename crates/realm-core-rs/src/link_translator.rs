@@ -1,12 +1,10 @@
-//! `LinkTranslator` (link_translator.cpp): what changes the links in one property of an object. A
-//! subclass has a virtual member for each kind of property that can have links.
+//! `LinkTranslator` (link_translator.cpp): what changes the links in one property of an object.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::throw::{format, throw_runtime_error};
 use core::ffi::CStr;
-use core::mem::offset_of;
 
 use crate::abi::layout as L;
 use crate::collection_parent::elem::MixE;
@@ -23,32 +21,6 @@ const COL_ATTR_DICTIONARY: i64 = 1 << 28;
 const COL_ATTR_SET: i64 = 1 << 29;
 const COL_TYPE_MIXED: i64 = 6;
 const COL_TYPE_LINK: i64 = L::col_type_Link;
-
-/// The vtable of a subclass, from the address point on. `this` is the translator.
-#[repr(C)]
-struct VTable {
-    on_list_of_links: unsafe extern "C-unwind" fn(*const LinkTranslator, &LnkLst),
-    on_list_of_mixed: unsafe extern "C-unwind" fn(*const LinkTranslator, &LstMixed),
-    on_set_of_links: unsafe extern "C-unwind" fn(*const LinkTranslator, &LnkSet),
-    on_set_of_mixed: unsafe extern "C-unwind" fn(*const LinkTranslator, &Set<MixE>),
-    on_dictionary: unsafe extern "C-unwind" fn(*const LinkTranslator, &Dictionary),
-    on_link_property: unsafe extern "C-unwind" fn(*const LinkTranslator, i64),
-    on_mixed_property: unsafe extern "C-unwind" fn(*const LinkTranslator, i64),
-}
-
-/// A C++ `LinkTranslator`. The vptr is that of a subclass, except during construction. A reference
-/// to one is a promise that the object is valid.
-#[repr(C)]
-pub struct LinkTranslator {
-    vptr: *const VTable,
-    origin: Obj,
-    col: i64,
-}
-const _: () = {
-    assert!(offset_of!(LinkTranslator, origin) == 8);
-    assert!(offset_of!(LinkTranslator, col) == 0x48);
-    assert!(size_of::<LinkTranslator>() == 0x50);
-};
 
 /// What to do with a property that can have links, for each kind of property. `origin` is the object
 /// with the property, and `col` its column.
@@ -80,8 +52,7 @@ pub(crate) fn translate(origin: &Obj, col: i64, visitor: &mut impl LinkVisitor) 
         }
     } else if col & COL_ATTR_DICTIONARY != 0 {
         let visit = |dictionary: &Dictionary| visitor.dictionary(origin, col, dictionary);
-        // SAFETY: the object is valid. Its cells can change.
-        unsafe { Dictionary::with_updated_owner(origin, col, visit) }
+        Dictionary::with_updated_owner(origin, col, visit)
     } else {
         match col_type {
             COL_TYPE_LINK => visitor.link_property(origin, col),
@@ -120,8 +91,4 @@ pub(crate) fn printable_column_type(col_type: i64) -> Printable<'static> {
 #[cold]
 fn throw_unhandled(fmt: &CStr, col_type: i64) -> ! {
     throw_runtime_error(&format(fmt, &[printable_column_type(col_type)]))
-}
-
-extern "C" {
-    fn __cxa_pure_virtual();
 }

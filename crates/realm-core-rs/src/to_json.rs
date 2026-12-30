@@ -8,20 +8,15 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::error::noexcept;
-use crate::table::Table;
 
 use crate::abi::layout as L;
 use crate::base64;
-use crate::cxx::{with_string, StdStringObj};
 use crate::dictionary::json::nested_to_json;
-use crate::libstdcxx::StdString;
-use crate::mixed_value::MixedValue;
-use crate::obj::{get_any, get_target_table, Obj};
+use crate::obj::Obj;
 use crate::serializer::timestamp_text;
 use crate::table::objects::{
     get_class_name, get_name, get_primary_key, get_primary_key_column,
 };
-use crate::table_ref::{const_table_ref_bool, table_ref_arrow};
 use crate::to_string::OStream;
 use crate::types::{data_type, Mixed, ObjLink, TableRef, Timestamp};
 
@@ -39,7 +34,6 @@ const COL_TYPE_MASK: i64 = 0x3f;
 const COL_TYPE_LINK: i64 = 12;
 const COL_ATTR_COLLECTION: i64 = (L::ColAttr_Collection as i64) << 22;
 const _: () = assert!(COL_ATTR_COLLECTION == 0x3800_0000);
-const TABLE_TYPE_EMBEDDED: u8 = 1;
 
 // ---------------------------------------------------------------------------
 // Values
@@ -68,39 +62,20 @@ fn find_escape(text: &[u8]) -> Option<(usize, u8)> {
     })
 }
 
-/// `out_string(out, std::string str)`: at each escape, writes the text before it from a new
-/// string, and assigns the text after it to `str`.
-fn out_string(out: &mut OStream, text: &[u8]) {
-    with_string(text, |rest: &mut StdString| {
-        while let Some((pos, escape)) = find_escape(rest.as_bytes()) {
-            with_string(&rest.as_bytes()[..pos], |head| {
-                out.write(head.as_bytes()).put(b'\\').put(escape); // Throws
-            });
-            let mut tail = StdStringObj::new();
-            // SAFETY: the guard has room for the string, and stays in place.
-            unsafe {
-                tail.construct(|tail| StdString::construct_from(tail.cast(), &rest.as_bytes()[pos + 1..])); // Throws
-            }
-            rest.move_assign(tail.string());
-        }
-        out.write(rest.as_bytes()); // Throws
-    })
+/// `out_string(out, text)`
+fn out_string(out: &mut OStream, mut text: &[u8]) {
+    while let Some((pos, escape)) = find_escape(text) {
+        out.write(&text[..pos]).put(b'\\').put(escape); // Throws
+        text = &text[pos + 1..];
+    }
+    out.write(text); // Throws
 }
 
 /// `out_binary(out, bin)`
 fn out_binary(out: &mut OStream, data: &[u8]) {
-    with_string(b"", |encoded| {
-        encoded.resize(4 * data.len().div_ceil(3), 0); // Throws
-        base64::encode(data, encoded.as_bytes_mut());
-        out.write(encoded.as_bytes()); // Throws
-    })
-}
-
-/// `out << text`, where `text` is the result of a `to_string()`.
-fn out_temporary(out: &mut OStream, text: &[u8]) {
-    with_string(text, |text| {
-        out.write(text.as_bytes()); // Throws
-    })
+    let mut encoded = vec![0; 4 * data.len().div_ceil(3)];
+    base64::encode(data, &mut encoded);
+    out.write(&encoded); // Throws
 }
 
 /// `out << timestamp`
@@ -130,27 +105,33 @@ fn bool_text(value: bool) -> &'static [u8] {
 }
 
 /// `out_mixed_json(out, value)`: null is up to the caller, and other values write nothing.
-fn write_json(out: &mut OStream, value: MixedValue) {
+fn write_json(out: &mut OStream, value: Mixed) {
     match value {
-        MixedValue::Int(value) => {
+        Mixed::Int(value) => {
             out.long(value); // Throws
         }
-        MixedValue::Bool(value) => {
+        Mixed::Bool(value) => {
             out.write(bool_text(value)); // Throws
         }
-        MixedValue::Float(value) => out_floats(out, value.into(), FLOAT_PRECISION), // Throws
-        MixedValue::Double(value) => out_floats(out, value, DOUBLE_PRECISION),      // Throws
-        MixedValue::Null | MixedValue::Link | MixedValue::Collection => {}
+        Mixed::Float(value) => out_floats(out, value.into(), FLOAT_PRECISION), // Throws
+        Mixed::Double(value) => out_floats(out, value, DOUBLE_PRECISION),      // Throws
+        Mixed::Null | Mixed::Link(_) | Mixed::TypeOfValue(_) | Mixed::List(_) | Mixed::Set(_) | Mixed::Dictionary(_) => {}
         quoted => {
             out.write(b"\""); // Throws
             match quoted {
-                MixedValue::String(value) => out_string(out, value),       // Throws
-                MixedValue::Binary(value) => out_binary(out, value),       // Throws
-                MixedValue::Timestamp(value) => out_timestamp(out, &value), // Throws
-                MixedValue::Decimal(value) => out_temporary(out, value.to_text().as_bytes()), // Throws
-                MixedValue::ObjectId(value) => out_temporary(out, &value.format()), // Throws
-                MixedValue::Uuid(value) => out_temporary(out, &value.format()), // Throws
-                MixedValue::TypedLink(link) => out_link(out, link),        // Throws
+                Mixed::String(value) => out_string(out, value),       // Throws
+                Mixed::Binary(value) => out_binary(out, value),       // Throws
+                Mixed::Timestamp(value) => out_timestamp(out, &value), // Throws
+                Mixed::Decimal(value) => {
+                    out.write(value.to_text().as_bytes()); // Throws
+                }
+                Mixed::ObjectId(value) => {
+                    out.write(&value.format()); // Throws
+                }
+                Mixed::Uuid(value) => {
+                    out.write(&value.format()); // Throws
+                }
+                Mixed::TypedLink(link) => out_link(out, link),        // Throws
                 _ => {}
             }
             out.write(b"\""); // Throws
@@ -160,61 +141,61 @@ fn write_json(out: &mut OStream, value: MixedValue) {
 
 /// `Mixed::to_xjson(out)`. A typed link writes its object key as a `Mixed`. That is a link
 /// without a table or a null, which write nothing.
-fn write_xjson(out: &mut OStream, value: MixedValue) {
+fn write_xjson(out: &mut OStream, value: Mixed) {
     match value {
-        MixedValue::Int(value) => {
+        Mixed::Int(value) => {
             out.write(b"{\"$numberLong\": \"").long(value).write(b"\"}"); // Throws
         }
-        MixedValue::Bool(value) => {
+        Mixed::Bool(value) => {
             out.write(bool_text(value)); // Throws
         }
-        MixedValue::Float(value) => {
+        Mixed::Float(value) => {
             out.write(b"{\"$numberDouble\": \""); // Throws
             out_floats(out, value.into(), FLOAT_PRECISION); // Throws
             out.write(b"\"}"); // Throws
         }
-        MixedValue::Double(value) => {
+        Mixed::Double(value) => {
             out.write(b"{\"$numberDouble\": \""); // Throws
             out_floats(out, value, DOUBLE_PRECISION); // Throws
             out.write(b"\"}"); // Throws
         }
-        MixedValue::String(value) => {
+        Mixed::String(value) => {
             out.write(b"\""); // Throws
             out_string(out, value); // Throws
             out.write(b"\""); // Throws
         }
-        MixedValue::Binary(value) => {
+        Mixed::Binary(value) => {
             out.write(b"{\"$binary\": {\"base64\": \""); // Throws
             out_binary(out, value); // Throws
             out.write(b"\", \"subType\": \"00\"}}"); // Throws
         }
-        MixedValue::Timestamp(value) => {
+        Mixed::Timestamp(value) => {
             let millis = value.seconds.wrapping_mul(1000).wrapping_add((value.nanoseconds / 1_000_000).into());
             out.write(b"{\"$date\": {\"$numberLong\": \"").long(millis).write(b"\"}}"); // Throws
         }
-        MixedValue::Decimal(value) => {
+        Mixed::Decimal(value) => {
             out.write(b"{\"$numberDecimal\": \""); // Throws
-            out_temporary(out, value.to_text().as_bytes()); // Throws
+            out.write(value.to_text().as_bytes()); // Throws
             out.write(b"\"}"); // Throws
         }
-        MixedValue::ObjectId(value) => {
+        Mixed::ObjectId(value) => {
             out.write(b"{\"$oid\": \""); // Throws
-            out_temporary(out, &value.format()); // Throws
+            out.write(&value.format()); // Throws
             out.write(b"\"}"); // Throws
         }
-        MixedValue::Uuid(value) => {
+        Mixed::Uuid(value) => {
             out.write(b"{\"$binary\": {\"base64\": \""); // Throws
-            out_binary(out, &value.bytes); // Throws
+            out_binary(out, &value.0); // Throws
             out.write(b"\", \"subType\": \"04\"}}"); // Throws
         }
-        MixedValue::TypedLink(_) | MixedValue::Null | MixedValue::Link | MixedValue::Collection => {}
+        _ => {}
     }
 }
 
 /// `Mixed::to_xjson_plus(out)`, where a link writes its table too. As in [`write_xjson`], it
 /// has no object key.
-fn write_xjson_plus(out: &mut OStream, value: MixedValue) {
-    if let MixedValue::TypedLink(link) = value {
+fn write_xjson_plus(out: &mut OStream, value: Mixed) {
+    if let Mixed::TypedLink(link) = value {
         out.write(b"{ \"$link\": { \"table\": \""); // Throws
         out_table_key(out, link.table); // Throws
         out.write(b"\", \"key\": ").write(b"}}"); // Throws
@@ -223,9 +204,9 @@ fn write_xjson_plus(out: &mut OStream, value: MixedValue) {
     }
 }
 
-fn write_mixed(out: &mut OStream, value: MixedValue, mode: i32) {
+fn write_mixed(out: &mut OStream, value: Mixed, mode: i32) {
     match (value, mode) {
-        (MixedValue::Null, _) => {
+        (Mixed::Null, _) => {
             out.write(b"null"); // Throws
         }
         (_, MODE_JSON) => write_json(out, value),            // Throws
@@ -237,26 +218,14 @@ fn write_mixed(out: &mut OStream, value: MixedValue, mode: i32) {
 
 /// `void Mixed::to_json(std::ostream&, JSONOutputMode) const noexcept`
 ///
-/// # Safety
 /// `this` must be a mixed whose string or binary can be read.
-pub unsafe fn mixed_to_json(this: &Mixed, out: &mut OStream, mode: i32) {
-    // SAFETY: same contract.
-    let value = unsafe { MixedValue::of(this) };
-    noexcept(|| write_mixed(out, value, mode))
+pub fn mixed_to_json(this: &Mixed, out: &mut OStream, mode: i32) {
+    noexcept(|| write_mixed(out, *this, mode))
 }
 
 // ---------------------------------------------------------------------------
 // Group, Table
 // ---------------------------------------------------------------------------
-
-/// `Table::is_embedded()`
-///
-/// # Safety
-/// `table` must be a constructed `Table`.
-unsafe fn is_embedded(table: *const u8) -> bool {
-    // SAFETY: same contract.
-    unsafe { crate::table::Table::from_ptr(table).table_type() == TABLE_TYPE_EMBEDDED }
-}
 
 // ---------------------------------------------------------------------------
 // Obj
@@ -265,113 +234,101 @@ unsafe fn is_embedded(table: *const u8) -> bool {
 /// `print_link(value)`: writes an embedded object, or the primary key or object key of
 /// another one. `target_table` is the table that the links of the column go to, or null.
 ///
-/// # Safety
 /// `obj` must be valid. `value` must be a link, to that table if there is one.
-unsafe fn print_link(obj: &Obj, target_table: &TableRef, out: &mut OStream, value: &Mixed, mode: i32) {
-    // SAFETY: same contract. The target of a link exists.
-    unsafe {
-        // A link without a table has only the object key.
-        let ObjLink { key: obj_key, table: table_key, .. } = ObjLink::from_payload(value.w);
-        // Without a table for the column, it must be a typed link.
-        let is_typed_link = !const_table_ref_bool(target_table);
-        let target_table = if is_typed_link {
-            Table::from_ptr(table_ref_arrow(&obj.table_ref())).group().table_ref(table_key) // Throws
-        } else {
-            *target_table
-        };
+fn print_link(obj: &Obj, target_table: &TableRef, out: &mut OStream, value: &Mixed, mode: i32) {
+    let obj_key = value.int_val();
+    // A link without a table has only the object key.
+    let table_key = value.as_link().map_or(0, |link| link.table);
+    // Without a table for the column, it must be a typed link.
+    let is_typed_link = !target_table.is_valid();
+    let target_table = if is_typed_link {
+        obj.table_ref().table().group().table_ref(table_key) // Throws
+    } else {
+        *target_table
+    };
 
-        if is_embedded(table_ref_arrow(&target_table)) {
-            if mode == MODE_XJSON_PLUS {
-                out.write(b"{ \"$embedded\": {").write(b"\"table\": \""); // Throws
-                out.write(get_name(Table::from_ptr(table_ref_arrow(&target_table)))); // Throws
-                out.write(b"\", \"value\": "); // Throws
-            }
-            let target = Table::from_ref(&target_table).clusters.get(obj_key); // Throws
-            obj_to_json(&target, out, mode); // Throws
-            if mode == MODE_XJSON_PLUS {
-                out.write(b"}}"); // Throws
-            }
+    if target_table.table().is_embedded() {
+        if mode == MODE_XJSON_PLUS {
+            out.write(b"{ \"$embedded\": {").write(b"\"table\": \""); // Throws
+            out.write(get_name(target_table.table())); // Throws
+            out.write(b"\", \"value\": "); // Throws
+        }
+        let target = target_table.table().clusters.get(obj_key); // Throws
+        obj_to_json(&target, out, mode); // Throws
+        if mode == MODE_XJSON_PLUS {
+            out.write(b"}}"); // Throws
+        }
+    } else {
+        let pk_col_key = get_primary_key_column(target_table.table());
+        let has_table = mode == MODE_XJSON_PLUS || is_typed_link;
+        if has_table {
+            out.write(b"{ \"$link\": {").write(b"\"table\": \""); // Throws
+            out.write(get_class_name(target_table.table())); // Throws
+            out.write(b"\", \"key\": "); // Throws
+        }
+        if pk_col_key != NULL_COL_KEY {
+            let primary_key = get_primary_key(target_table.table(), obj_key); // Throws
+            mixed_to_json(&primary_key, out, mode);
         } else {
-            let pk_col_key = get_primary_key_column(Table::from_ptr(table_ref_arrow(&target_table)));
-            let has_table = mode == MODE_XJSON_PLUS || is_typed_link;
-            if has_table {
-                out.write(b"{ \"$link\": {").write(b"\"table\": \""); // Throws
-                out.write(get_class_name(Table::from_ptr(table_ref_arrow(&target_table)))); // Throws
-                out.write(b"\", \"key\": "); // Throws
-            }
-            if pk_col_key != NULL_COL_KEY {
-                let primary_key = get_primary_key(Table::from_ptr(table_ref_arrow(&target_table)), obj_key); // Throws
-                mixed_to_json(&primary_key, out, mode);
-            } else {
-                out.long(obj_key); // Throws
-            }
-            if has_table {
-                out.write(b"}}"); // Throws
-            }
+            out.long(obj_key); // Throws
+        }
+        if has_table {
+            out.write(b"}}"); // Throws
         }
     }
 }
 
 /// `void Obj::to_json(std::ostream& out, JSONOutputMode output_mode) const`
 ///
-/// # Safety
 /// The object must be valid.
-pub unsafe fn obj_to_json(obj: &Obj, out: &mut OStream, mode: i32) {
-    // SAFETY: same contract. A `TableRef` checks that its table is still there.
-    unsafe {
-        let mut first = true;
-        out.write(b"{"); // Throws
-        if mode == MODE_JSON
-            && get_primary_key_column(Table::from_ptr(table_ref_arrow(&obj.table_ref()))) == NULL_COL_KEY
-            && !is_embedded(table_ref_arrow(&obj.table_ref()))
-        {
-            first = false;
-            out.write(b"\"_key\":").long(obj.key); // Throws
-        }
-
-        // for (auto ck : m_table->get_column_keys())
-        let table = Table::from_ref(&obj.table_ref()); // Throws
-        for pos in 0..table.public_column_count() {
-            let col_key = table.spec_ndx2colkey(pos);
-            if !first {
-                out.write(b","); // Throws
-            }
-            first = false;
-            out.write(b"\""); // Throws
-            out.write(table.column_name(col_key)); // Throws
-            out.write(b"\":"); // Throws
-            column_to_json(obj, col_key, out, mode); // Throws
-        }
-        out.write(b"}"); // Throws
+pub fn obj_to_json(obj: &Obj, out: &mut OStream, mode: i32) {
+    let mut first = true;
+    out.write(b"{"); // Throws
+    if mode == MODE_JSON
+        && get_primary_key_column(obj.table_ref().table()) == NULL_COL_KEY
+        && !obj.table_ref().table().is_embedded()
+    {
+        first = false;
+        out.write(b"\"_key\":").long(obj.key); // Throws
     }
+
+    // for (auto ck : m_table->get_column_keys())
+    let table = obj.table_ref().table(); // Throws
+    for pos in 0..table.public_column_count() {
+        let col_key = table.spec_ndx2colkey(pos);
+        if !first {
+            out.write(b","); // Throws
+        }
+        first = false;
+        out.write(b"\""); // Throws
+        out.write(table.column_name(col_key)); // Throws
+        out.write(b"\":"); // Throws
+        column_to_json(obj, col_key, out, mode); // Throws
+    }
+    out.write(b"}"); // Throws
 }
 
 /// The value of a column, for `Obj::to_json`.
 ///
-/// # Safety
 /// `obj` must be valid, and have the column.
-unsafe fn column_to_json(obj: &Obj, col_key: i64, out: &mut OStream, mode: i32) {
-    // SAFETY: same contract. The callback gets the links of the column.
-    unsafe {
-        let mut target_table = TableRef::NULL;
-        if (col_key >> COL_TYPE_SHIFT) & COL_TYPE_MASK == COL_TYPE_LINK {
-            target_table = get_target_table(obj, col_key); // Throws
-            table_ref_arrow(&target_table); // Throws
-        }
-        let print_link = |out: &mut OStream, link: &Mixed| print_link(obj, &target_table, out, link, mode); // Throws
+fn column_to_json(obj: &Obj, col_key: i64, out: &mut OStream, mode: i32) {
+    let mut target_table = TableRef::NULL;
+    if (col_key >> COL_TYPE_SHIFT) & COL_TYPE_MASK == COL_TYPE_LINK {
+        target_table = obj.target_table(col_key); // Throws
+        target_table.table(); // Throws
+    }
+    let print_link = |out: &mut OStream, link: &Mixed| print_link(obj, &target_table, out, link, mode); // Throws
 
-        if col_key & COL_ATTR_COLLECTION != 0 {
-            obj.collection(col_key).to_json(out, mode, &print_link); // Throws
-            return;
+    if col_key & COL_ATTR_COLLECTION != 0 {
+        obj.collection(col_key).to_json(out, mode, &print_link); // Throws
+        return;
+    }
+    let value = obj.value(col_key); // Throws
+    match value.data_type() {
+        data_type::LINK | data_type::TYPED_LINK => print_link(out, &value), // Throws
+        data_type::DICTIONARY | data_type::LIST => {
+            nested_to_json(obj.table_ref(), 0, &value, out, mode, &print_link); // Throws
         }
-        let mut value = Mixed::NULL;
-        get_any(&mut value, obj, col_key); // Throws
-        match value.data_type() {
-            data_type::LINK | data_type::TYPED_LINK => print_link(out, &value), // Throws
-            data_type::DICTIONARY | data_type::LIST => {
-                nested_to_json(obj.table_ref(), 0, &value, out, mode, &print_link); // Throws
-            }
-            _ => mixed_to_json(&value, out, mode),
-        }
+        _ => mixed_to_json(&value, out, mode),
     }
 }

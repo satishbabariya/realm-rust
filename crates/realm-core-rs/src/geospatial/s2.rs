@@ -7,7 +7,6 @@ use core::mem::{offset_of, MaybeUninit};
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
-use crate::abi::array::vtable_fn;
 use crate::libstdcxx::{CxxBox, StdString, StdVec};
 
 /// `S2Point`, which is a `Vector3<double>`.
@@ -75,22 +74,19 @@ extern "C-unwind" {
     fn s2loop_contains(this: &S2Loop, other: &S2Loop) -> bool;
 
     #[link_name = "_ZNK8S2LatLng10NormalizedEv"]
-    fn s2latlng_normalized(ret: *mut LatLng, this: &LatLng) -> *mut LatLng;
+    fn s2latlng_normalized(this: &LatLng) -> Returned<LatLng>;
     #[link_name = "_ZNK8S2LatLng7ToPointEv"]
-    fn s2latlng_to_point(ret: *mut S2Point, this: &LatLng) -> *mut S2Point;
+    fn s2latlng_to_point(this: &LatLng) -> Returned<S2Point>;
     #[link_name = "_ZN5S2Cap13FromAxisAngleERK7Vector3IdERK7S1Angle"]
-    fn s2cap_from_axis_angle(ret: *mut S2Cap, axis: &S2Point, angle: &f64) -> *mut S2Cap;
+    fn s2cap_from_axis_angle(axis: &S2Point, angle: &f64) -> Returned<S2Cap>;
 }
 
-/// The result of a function that writes it.
-///
-/// # Safety
-/// `call` must write a `T` at its argument.
-unsafe fn returned<T>(call: impl FnOnce(*mut T) -> *mut T) -> T {
-    let mut result = MaybeUninit::uninit();
-    call(result.as_mut_ptr());
-    // SAFETY: same contract.
-    unsafe { result.assume_init() }
+/// What a function returns whose class in C++ has a copy constructor. The caller gives the address of the result, also if
+/// a class of this size would be in registers. The part after the value makes this so large that Rust does it too.
+#[repr(C)]
+struct Returned<T> {
+    value: T,
+    _rest: MaybeUninit<[u64; 4]>,
 }
 
 impl LatLng {
@@ -107,14 +103,14 @@ impl LatLng {
 
     /// `Normalized()`
     pub(super) fn normalized(&self) -> Self {
-        // SAFETY: the function writes the result, which is two numbers.
-        unsafe { returned(|ret| s2latlng_normalized(ret, self)) }
+        // SAFETY: the function only reads the angles.
+        unsafe { s2latlng_normalized(self) }.value
     }
 
     /// `ToPoint()`
     pub(super) fn to_point(self) -> S2Point {
-        // SAFETY: the function writes the result, which is three numbers.
-        unsafe { returned(|ret| s2latlng_to_point(ret, &self)) }
+        // SAFETY: the function only reads the angles.
+        unsafe { s2latlng_to_point(&self) }.value
     }
 }
 
@@ -190,6 +186,23 @@ impl S2Polygon {
 #[repr(transparent)]
 pub(super) struct Region(NonNull<u8>);
 
+/// The function in vtable slot `slot` (a byte offset from the address point) of
+/// the C++ object at `obj`.
+///
+/// # Safety
+/// `obj` must point to a live C++ object with a vptr at offset 0 and a function
+/// in that slot. `F` must be the function pointer type of that function.
+#[inline]
+unsafe fn vtable_fn<F: Copy>(obj: *const u8, slot: usize) -> F {
+    const { assert!(size_of::<F>() == size_of::<*const u8>()) };
+    // SAFETY: the caller guarantees the vptr and the slot, and that the slot
+    // holds an `F`, which is pointer-sized as checked above.
+    unsafe {
+        let vptr = *obj.cast::<*const u8>();
+        *vptr.add(slot).cast::<F>()
+    }
+}
+
 impl Region {
     /// # Safety
     /// `region` must be from the `new` of a subclass of `S2Region`, and nothing else owns it.
@@ -199,9 +212,9 @@ impl Region {
 
     /// `make_unique<S2Cap>(S2Cap::FromAxisAngle(axis, angle))`
     pub(super) fn cap(axis: &S2Point, angle: f64) -> Self {
-        // SAFETY: the function writes the cap, which has no pointers to itself.
+        // SAFETY: the function makes a cap, which has no pointers to itself.
         unsafe {
-            let cap = returned(|ret| s2cap_from_axis_angle(ret, axis, &angle));
+            let cap = s2cap_from_axis_angle(axis, &angle).value;
             Self::from_raw(CxxBox::new(cap).into_raw()) // Throws
         }
     }

@@ -3,8 +3,9 @@
 use core::ops::Range;
 
 use super::child::{attach, Accessor, Child};
-use crate::abi::array::Array;
+use crate::array::Array;
 use crate::abi::layout as L;
+use crate::types::NodeRef;
 
 /// How many bytes one node can have.
 const MAX_LEN: usize = L::ArrayBlob_max_binary_size;
@@ -101,16 +102,14 @@ impl Blob {
     }
 }
 
-// SAFETY: this is what the array asks for.
-unsafe impl Accessor for Blob {
+impl Accessor for Blob {
     fn root(&self) -> &Array {
         &self.0
     }
     fn root_mut(&mut self) -> &mut Array {
         &mut self.0
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.0.init_from_ref(r#ref) }
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.0.init_from_ref(r#ref)
     }
 }

@@ -85,8 +85,7 @@ impl<'a> Driver<'a> {
         let mut column_name = column_name.to_vec();
         let mut column = None;
         if origin != TableRef::NULL {
-            // SAFETY: the table is in the group.
-            let origin = unsafe { Table::from_ref(&origin) };
+            let origin = origin.table();
             column_name = self.mapping.translate(origin, &column_name); // Throws
             column = column_key(origin, &column_name).map(|column| get_opposite_column(origin, column));
         }

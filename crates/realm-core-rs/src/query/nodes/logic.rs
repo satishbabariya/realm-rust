@@ -104,10 +104,9 @@ impl Condition for Or {
         self.alternatives.iter_mut().for_each(|alternative| alternative.init(will_query_ranges)); // Throws
     }
 
-    unsafe fn set_cluster(&mut self, _base: &Base, cluster: &Cluster) {
+    fn set_cluster(&mut self, _base: &Base, cluster: &Cluster) {
         for alternative in &mut self.alternatives {
-            // SAFETY: same contract.
-            unsafe { alternative.set_cluster(cluster) }; // Throws
+            alternative.set_cluster(cluster); // Throws
         }
         self.forget();
     }
@@ -202,9 +201,8 @@ impl Condition for Not {
         self.condition.init(false); // Throws
     }
 
-    unsafe fn set_cluster(&mut self, _base: &Base, cluster: &Cluster) {
-        // SAFETY: same contract.
-        unsafe { self.condition.set_cluster(cluster) }; // Throws
+    fn set_cluster(&mut self, _base: &Base, cluster: &Cluster) {
+        self.condition.set_cluster(cluster); // Throws
         self.known = KnownRows::default();
     }
 

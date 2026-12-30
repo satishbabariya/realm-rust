@@ -8,15 +8,10 @@ use core::ffi::CStr;
 use super::index::refresh_index_accessors;
 use super::objects::do_set_primary_key_column;
 use super::*;
-use crate::abi::array::{create_static, destroy_deep_ref, LocalArray};
-use crate::group::group_ptr;
+use crate::array::Place;
+use crate::collection::base::CollectionType;
 use crate::obj::CascadeState;
 use crate::throw::{throw, Class};
-
-// `CollectionType`
-pub(crate) const COLL_LIST: u32 = 19;
-pub(crate) const COLL_SET: u32 = 20;
-pub(crate) const COLL_DICTIONARY: u32 = 21;
 
 // `Table::Type`
 pub(crate) const TYPE_TOP_LEVEL: u8 = 0;
@@ -46,19 +41,10 @@ fn make_colkey(ndx: usize, column_type: i32, attrs: u32, tag: u32) -> i64 {
         | bits(tag.into(), 0xffff_ffff, 30)) as i64
 }
 
-/// `Group* Table::get_parent_group() const noexcept`
-pub fn get_parent_group(t: &Table) -> *mut u8 {
-    group_ptr(t.parent_group())
-}
-
 impl Table {
     /// `m_index_accessors.resize(len)`
     pub(super) fn resize_index_accessors(&self, len: usize) {
-        for col_ndx in len..self.index_accessors.len() {
-            // SAFETY: null is always valid. The column no longer exists.
-            unsafe { self.set_index(col_ndx, None) }
-        }
-        self.index_accessors.resize(len, null_mut()); // Throws
+        self.index_accessors.resize(len); // Throws
     }
 }
 
@@ -95,30 +81,23 @@ pub fn build_column_mapping(t: &Table) {
     }
 }
 
-/// The value of a `std::optional<CollectionType>`: the type, then whether there is one.
-fn collection_type(optional: u64) -> Option<u32> {
-    ((optional >> 32) as u8 != 0).then_some(optional as u32)
-}
-
 /// `ColKey Table::add_column(DataType, StringData, bool, std::optional<CollectionType>, DataType)`
 pub fn add_column(
     t: &Table,
     data_type: i32,
     name: &[u8],
-    nullable: u32,
-    collection: u64,
+    nullable: bool,
+    collection: Option<CollectionType>,
     key_type: i32,
 ) -> i64 {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let nullable = nullable as u8 != 0;
     if data_type == COL_TYPE_TYPEDLINK {
         throw_illegal(b"TypedLink properties not yet supported");
     }
-    let mut attr = match collection_type(collection) {
-        Some(COLL_LIST) => ATTR_LIST,
-        Some(COLL_SET) => ATTR_SET,
-        Some(COLL_DICTIONARY) => ATTR_DICTIONARY,
-        _ => 0,
+    let mut attr = match collection {
+        Some(CollectionType::List) => ATTR_LIST,
+        Some(CollectionType::Set) => ATTR_SET,
+        Some(CollectionType::Dictionary) => ATTR_DICTIONARY,
+        None => 0,
     };
     if nullable || data_type == COL_TYPE_MIXED {
         attr |= ATTR_NULLABLE;
@@ -132,30 +111,27 @@ pub fn add_link_column(
     t: &Table,
     target: &Table,
     name: &[u8],
-    collection: u64,
+    collection: Option<CollectionType>,
     key_type: i32,
 ) -> i64 {
-    let origin_group = get_parent_group(t);
-    let target_group = get_parent_group(target);
-    if origin_group.is_null() || target_group.is_null() {
+    let (Some(origin_group), Some(target_group)) = (t.parent_group(), target.parent_group()) else {
         terminate(c"Assertion failed: origin_group && target_group", 426);
-    }
-    if origin_group != target_group {
+    };
+    if !core::ptr::eq(origin_group, target_group) {
         terminate(c"Assertion failed: origin_group == target_group", 427);
     }
     if target.table_type() == TYPE_TOP_LEVEL_ASYMMETRIC {
         throw_illegal(b"Ephemeral objects not supported");
     }
     t.reset_has_any_embedded_objects();
-    let attr = match collection_type(collection) {
+    let attr = match collection {
         None => ATTR_NULLABLE,
-        Some(COLL_LIST) => ATTR_LIST,
-        Some(COLL_SET) if target.table_type() == TYPE_EMBEDDED => {
+        Some(CollectionType::List) => ATTR_LIST,
+        Some(CollectionType::Set) if target.table_type() == TYPE_EMBEDDED => {
             throw_illegal(b"Set of embedded objects not supported")
         }
-        Some(COLL_SET) => ATTR_SET,
-        Some(COLL_DICTIONARY) => ATTR_DICTIONARY | ATTR_NULLABLE,
-        Some(_) => 0,
+        Some(CollectionType::Set) => ATTR_SET,
+        Some(CollectionType::Dictionary) => ATTR_DICTIONARY | ATTR_NULLABLE,
     };
     let col_key = generate_col_key(t, COL_TYPE_LINK, attr);
     do_insert_column(t, col_key, COL_TYPE_LINK, name, Some(target), key_type) // Throws
@@ -220,7 +196,7 @@ pub fn do_insert_root_column(
     let init_slot = |array: &ArrayCell, value| {
         if col_ndx == array.len() { array.insert(col_ndx, value) } else { array.set(col_ndx, value) } // Throws
     };
-    init_slot(&t.index_refs, 0);
+    init_slot(t.index_refs, 0);
     init_slot(&t.opposite_table, TABLEKEY_NULL.into());
     init_slot(&t.opposite_column, COLKEY_NULL);
     refresh_index_accessors(t); // Throws
@@ -239,13 +215,10 @@ pub fn do_insert_root_column(
 /// `void Table::do_erase_root_column(ColKey)`
 pub fn do_erase_root_column(t: &Table, col_key: i64) {
     let col_ndx = col_index(col_key);
-    let index_ref = t.index_refs.get_ref(col_ndx);
-    if index_ref != 0 {
-        // SAFETY: the array owns the nodes of the index, and does not have it after this.
-        unsafe { destroy_deep_ref(index_ref, t.index_refs.allocator()) }
+    if let Some(index) = t.index_refs.disown(col_ndx) {
+        drop(index);
         t.index_refs.set(col_ndx, 0); // Throws
-        // SAFETY: null is always valid. The nodes of the old index are gone.
-        unsafe { t.set_index(col_ndx, None) }
+        t.index_accessors.set(col_ndx, None);
     }
     t.opposite_table.set(col_ndx, TABLEKEY_NULL.into()); // Throws
     t.opposite_column.set(col_ndx, COLKEY_NULL); // Throws
@@ -270,8 +243,7 @@ pub fn erase_root_column(t: &Table, col_key: i64) {
     if col_type(col_key) == COL_TYPE_LINK {
         let target_table = get_opposite_table(t, col_key); // Throws
         let target_column = get_opposite_column(t, col_key);
-        // SAFETY: the group owns the table.
-        let target_table = unsafe { Table::from_ref(&target_table) }; // Throws
+        let target_table = target_table.table(); // Throws
         do_erase_root_column(target_table, target_column); // Throws
     }
     do_erase_root_column(t, col_key); // Throws
@@ -313,14 +285,14 @@ pub fn rename_column(t: &Table, col_key: i64, name: &[u8]) {
 }
 
 /// `CollectionType Table::get_collection_type(ColKey) const`
-pub fn get_collection_type(_t: *const u8, col_key: i64) -> u32 {
+pub fn get_collection_type(col_key: i64) -> CollectionType {
     let attrs = col_attrs(col_key);
     if attrs & ATTR_LIST != 0 {
-        COLL_LIST
+        CollectionType::List
     } else if attrs & ATTR_SET != 0 {
-        COLL_SET
+        CollectionType::Set
     } else {
-        COLL_DICTIONARY
+        CollectionType::Dictionary
     }
 }
 
@@ -328,58 +300,33 @@ pub fn get_collection_type(_t: *const u8, col_key: i64) -> u32 {
 // Attaching the table
 // ---------------------------------------------------------------------------
 
-/// `TableKey Table::get_key_direct(Allocator&, ref_type)`
-///
-/// # Safety
-/// `alloc` must be a valid allocator, and `top_ref` the ref of the top array of a table in it.
-pub unsafe fn get_key_direct(alloc: *mut u8, top_ref: usize) -> u32 {
-    // SAFETY: same contract.
-    let top = unsafe {
-        let top = LocalArray::new(alloc);
-        top.as_ptr().init_from_ref(top_ref);
-        top
-    };
+/// `Table::get_key_direct(alloc, top_ref)`: the key of the table with this top array.
+pub(crate) fn stored_key(top: crate::array::NodeView) -> u32 {
     // A table in an old file has no key.
-    if top.len() > TOP_KEY { (top.get(TOP_KEY) as u64 >> 1) as u32 } else { TABLEKEY_NULL }
+    if top.elements().len() > TOP_KEY { (top.elements().get(TOP_KEY) as u64 >> 1) as u32 } else { TABLEKEY_NULL }
 }
 
-/// `void Table::init(ref_type, ArrayParent*, size_t, bool is_writable, bool is_frozen)`
-///
-/// # Safety
-/// `top_ref` must be the ref of the top array of a table, in the allocator of `t`. `parent` must
-/// be null, or a group that outlives the table and has that ref at `ndx_in_parent`.
-pub unsafe fn init(
-    t: &Table,
-    top_ref: usize,
-    parent: *mut u8,
-    ndx_in_parent: usize,
-    is_writable: u32,
-    is_frozen: u32,
-) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_writable = is_writable as u8 != 0;
-    t.is_frozen.set(is_frozen as u8 != 0);
+/// `init(top_ref, parent, ndx_in_parent, is_writable, is_frozen)`: attaches the table. `place` has the ref of its top array, and
+/// is in a group.
+pub(crate) fn init(t: &Table, place: Place, is_writable: bool, is_frozen: bool) {
+    t.is_frozen.set(is_frozen);
     t.alloc.set_read_only(!is_writable);
-    let top = &t.top;
-    // SAFETY: same contract.
-    unsafe {
-        top.as_ptr().set_parent(parent, ndx_in_parent);
-        top.as_ptr().init_from_ref(top_ref);
-    }
+    let top = t.top;
+    top.set_parent(place);
+    top.init_from_parent();
     t.init_spec_from_parent();
     // A table in an old file has a shorter top array, and a zero for what it does not have.
     while top.len() <= TOP_PK_COL {
         top.push(0); // Throws
     }
     if top.get_ref(TOP_CLUSTER_TREE) == 0 {
-        // SAFETY: the allocator is that of the table.
-        let mem = unsafe { crate::cluster::create_empty_cluster(top.allocator()) }; // Throws
-        top.set(TOP_CLUSTER_TREE, mem.r#ref as i64); // Throws
+        let mem = crate::cluster::create_empty_cluster(top.allocator()); // Throws
+        top.set(TOP_CLUSTER_TREE, mem.node_ref() as i64); // Throws
     }
     t.clusters.init_from_parent(); // Throws
 
     let key = top.get_tagged(TOP_KEY).unwrap_or_else(|| {
-        let key = ndx_in_parent as u64;
+        let key = place.ndx() as u64;
         top.set_tagged(TOP_KEY, key); // Throws
         key
     });
@@ -412,16 +359,11 @@ impl Table {
     fn create_column_arrays(&self) {
         let num_columns = self.with_spec(|spec| spec.column_count());
         for (array, node_type, value) in [
-            (&self.index_refs, L::NodeHeader_type_HasRefs, 0),
+            (self.index_refs, L::NodeHeader_type_HasRefs, 0),
             (&self.opposite_table, L::NodeHeader_type_Normal, TABLEKEY_NULL.into()),
             (&self.opposite_column, L::NodeHeader_type_Normal, COLKEY_NULL),
         ] {
-            let width_type = L::NodeHeader_wtype_Bits;
-            // SAFETY: the allocator is that of the table, and the node is new.
-            unsafe {
-                let mem = create_static(node_type, false, width_type, num_columns, value, self.allocator()); // Throws
-                array.as_ptr().init_from_mem(mem);
-            }
+            array.create(node_type, false, num_columns, value); // Throws
             array.update_parent(); // Throws
         }
     }

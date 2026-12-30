@@ -25,7 +25,6 @@ use crate::dictionary::json::{element_to_json, LinkPrinter};
 use crate::dictionary::nested::{salt_of, stable_index};
 use crate::dictionary::Dictionary;
 use crate::error_codes::code;
-use crate::libstdcxx::LocalVec;
 use crate::obj::{CascadeState, Obj, MODE_ALL, MODE_STRONG};
 use crate::path_element::{FullPath, Path, PathElement};
 use crate::table::columns::remove_recursive;
@@ -33,7 +32,7 @@ use crate::table::Table;
 use crate::throw::{throw, Class};
 use crate::to_string::OStream;
 use crate::transact_log::StableIndex;
-use crate::types::{data_type, Mixed, ObjLink, TableRef};
+use crate::types::{data_type, Mixed, NodeRef, ObjLink, TableRef};
 
 /// `Lst<Mixed>`: the accessor for such a list.
 ///
@@ -50,11 +49,7 @@ pub(crate) struct LstMixed {
 
 /// The link in `value`, or the null link if that is not a typed link.
 pub(crate) fn typed_link(value: &Mixed) -> ObjLink {
-    if value.is_type(data_type::TYPED_LINK) {
-        value.link()
-    } else {
-        ObjLink::NULL
-    }
+    value.as_link().unwrap_or(ObjLink::NULL)
 }
 
 /// `unresolved_to_null(value)`
@@ -187,30 +182,26 @@ impl LstMixed {
     }
 
     /// The element. An unresolved link reads as null.
-    fn element(&self, ndx: usize) -> Mixed {
+    fn element(&self, ndx: usize) -> Mixed<'_> {
         unresolved_to_null(self.tree().get(ndx)) // Throws
     }
 
     /// `do_get(ndx, msg)`
-    fn do_get(&self, ndx: usize, msg: &CStr) -> Mixed {
+    fn do_get(&self, ndx: usize, msg: &CStr) -> Mixed<'_> {
         validate_index(self, msg, ndx, self.len()); // Throws
         self.element(ndx) // Throws
     }
 
     /// `get(ndx)`
-    pub(crate) fn get(&self, ndx: usize) -> Mixed {
+    pub(crate) fn get(&self, ndx: usize) -> Mixed<'_> {
         self.do_get(ndx, c"get()") // Throws
     }
 
     /// `find_first(value)`: `npos` if the list does not have it. An unresolved link is found as null.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable.
-    pub(crate) unsafe fn find_first(&self, value: Mixed) -> usize {
+    pub(crate) fn find_first(&self, value: Mixed) -> usize {
         // Throws
         let Some(tree) = self.updated_tree() else { return usize::MAX };
-        // SAFETY: same contract.
-        let found = unsafe { tree.find(value) }; // Throws
+        let found = tree.find(value); // Throws
         let unresolved = if value.is_null() {
             (0..found.unwrap_or(tree.len())).find(|&ndx| tree.get(ndx).is_unresolved_link()) // Throws
         } else {
@@ -220,8 +211,7 @@ impl LstMixed {
     }
 
     fn find_link(&self, link: ObjLink) -> Option<usize> {
-        // SAFETY: a link has no data.
-        let ndx = unsafe { self.find_first(Mixed::from_link(link)) }; // Throws
+        let ndx = self.find_first(Mixed::from_link(link)); // Throws
         (ndx != usize::MAX).then_some(ndx)
     }
 
@@ -234,8 +224,7 @@ impl LstMixed {
                 out.write(b","); // Throws
             }
             let value = self.tree().get(ndx); // Throws
-            // SAFETY: the value is from the list, and the table is that of the owner.
-            unsafe { element_to_json(self.base().obj_table(), stable_index(ndx as i64), &value, out, mode, print_link) }
+            element_to_json(self.base().obj_table(), stable_index(ndx as i64), &value, out, mode, print_link);
         }
         out.write(b"]"); // Throws
     }
@@ -244,43 +233,31 @@ impl LstMixed {
 /// Changes. The data of a string or binary value must not be in the list, because it can move.
 impl LstMixed {
     /// `set(ndx, value)`: gives the old value.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable.
-    pub(crate) unsafe fn set(&self, ndx: usize, value: Mixed) -> Mixed {
+    pub(crate) fn set(&self, ndx: usize, value: Mixed) -> Mixed<'_> {
         let old = self.do_get(ndx, c"set()"); // Throws
-        // SAFETY: same contract. The list has a tree, because it has an element.
-        unsafe {
-            if let Some(replication) = self.base().replication() {
-                replication.list_set(self, ndx, value); // Throws
-            }
-            if value.m_type != old.m_type || !MixE::eq(&value, &old) {
-                self.do_set(ndx, value); // Throws
-                self.give_key(ndx, &value); // Throws
-                self.base().bump_content_version(); // Throws
-            }
+        if let Some(replication) = self.base().replication() {
+            replication.list_set(self, ndx, value); // Throws
+        }
+        if value.data_type() != old.data_type() || !MixE::eq(&value, &old) {
+            self.do_set(ndx, value); // Throws
+            self.give_key(ndx, &value); // Throws
+            self.base().bump_content_version(); // Throws
         }
         old
     }
 
     /// `insert(ndx, value)`
-    ///
-    /// # Safety
-    /// As for [`set`](Self::set).
-    pub(crate) unsafe fn insert(&self, ndx: usize, value: Mixed) {
+    pub(crate) fn insert(&self, ndx: usize, value: Mixed) {
         self.ensure_created(); // Throws
         let len = self.len(); // Throws
         validate_index(self, c"insert()", ndx, len + 1); // Throws
         if value.is_type(data_type::TYPED_LINK) {
             validate_link(self.base().checked_table(), value.link()); // Throws
         }
-        // SAFETY: same contract.
-        unsafe {
-            if let Some(replication) = self.base().replication() {
-                replication.list_insert(self, ndx, value); // Throws
-            }
-            self.do_insert(ndx, value); // Throws
+        if let Some(replication) = self.base().replication() {
+            replication.list_insert(self, ndx, value); // Throws
         }
+        self.do_insert(ndx, value); // Throws
         self.give_key(ndx, &value); // Throws
         self.base().bump_content_version(); // Throws
     }
@@ -294,9 +271,8 @@ impl LstMixed {
 
     /// `do_set(ndx, value)`
     ///
-    /// # Safety
-    /// As for [`set`](Self::set). The list must have been created.
-    unsafe fn do_set(&self, ndx: usize, value: Mixed) {
+    /// The list must have been created.
+    fn do_set(&self, ndx: usize, value: Mixed) {
         let old_link = typed_link(&self.tree().get(ndx)); // Throws
         let new_link = typed_link(&value);
         if value.is_type(data_type::TYPED_LINK) {
@@ -305,23 +281,18 @@ impl LstMixed {
         let mode = if old_link.is_unresolved() { MODE_ALL } else { MODE_STRONG };
         let mut state = CascadeState::new(mode);
         let recurse = self.base().replace_backlink(old_link, new_link, &mut state); // Throws
-        // SAFETY: same contract.
-        unsafe { self.tree().set(ndx, value) }; // Throws
+        self.tree().set(ndx, value); // Throws
         if recurse {
             remove_recursive(self.base().table(), &mut state); // Throws
         }
     }
 
     /// `do_insert(ndx, value)`
-    ///
-    /// # Safety
-    /// As for [`do_set`](Self::do_set).
-    unsafe fn do_insert(&self, ndx: usize, value: Mixed) {
+    fn do_insert(&self, ndx: usize, value: Mixed) {
         if value.is_type(data_type::TYPED_LINK) {
             self.base().set_backlink(value.link()); // Throws
         }
-        // SAFETY: same contract.
-        unsafe { self.tree().insert(ndx, value) } // Throws
+        self.tree().insert(ndx, value) // Throws
     }
 
     /// `do_remove(ndx)`
@@ -335,7 +306,7 @@ impl LstMixed {
     }
 
     /// `remove(ndx)`: gives the old value.
-    pub(crate) fn remove(&self, ndx: usize) -> Mixed {
+    pub(crate) fn remove(&self, ndx: usize) -> Mixed<'_> {
         let old = self.do_get(ndx, c"remove()"); // Throws
         if let Some(replication) = self.base().replication() {
             replication.list_erase(self, ndx); // Throws
@@ -386,8 +357,7 @@ impl LstMixed {
         }
         let (from, to) = if to > from { (from, to + 1) } else { (from + 1, to) };
         let tree = self.tree();
-        // SAFETY: null has no data.
-        unsafe { tree.insert(to, Mixed::NULL) }; // Throws
+        tree.insert(to, Mixed::NULL); // Throws
         tree.swap(from, to); // Throws
         tree.erase(from); // Throws
         self.base().bump_content_version(); // Throws
@@ -456,8 +426,7 @@ impl LstMixed {
     /// `replace_link(old_link, new_link)`: the first one, as for [`nullify`](Self::nullify).
     pub(crate) fn replace_link(&self, old_link: ObjLink, new_link: ObjLink) -> bool {
         if let Some(ndx) = self.find_link(old_link) {
-            // SAFETY: a link has no data.
-            unsafe { self.set(ndx, Mixed::from_link(new_link)) }; // Throws
+            self.set(ndx, Mixed::from_link(new_link)); // Throws
             return true;
         }
         self.any_nested(
@@ -480,15 +449,13 @@ impl LstMixed {
     /// `insert_collection(ndx, type)`
     pub(crate) fn insert_collection(&self, ndx: usize, collection_type: CollectionType) {
         self.check_nested(collection_type); // Throws
-        // SAFETY: a collection without a ref has no data.
-        unsafe { self.insert(ndx, collection_type.mixed(0)) } // Throws
+        self.insert(ndx, collection_type.mixed(None)) // Throws
     }
 
     /// `set_collection(ndx, type)`
     pub(crate) fn set_collection(&self, ndx: usize, collection_type: CollectionType) {
         self.check_nested(collection_type); // Throws
-        // SAFETY: a collection without a ref has no data.
-        unsafe { self.set(ndx, collection_type.mixed(0)) }; // Throws
+        self.set(ndx, collection_type.mixed(None)); // Throws
     }
 
     /// The index of the collection that this element is.
@@ -529,14 +496,13 @@ impl CollectionBase for LstMixed {
     fn len(&self) -> usize {
         self.len()
     }
-    fn get_any(&self, ndx: usize) -> Mixed {
+    fn get_any(&self, ndx: usize) -> Mixed<'_> {
         self.get(ndx)
     }
-    unsafe fn find_any(&self, value: Mixed) -> usize {
-        // SAFETY: same contract.
-        unsafe { self.find_first(value) }
+    fn find_any(&self, value: Mixed) -> usize {
+        self.find_first(value)
     }
-    fn aggregate(&self, kind: Aggregate) -> Option<Mixed> {
+    fn aggregate(&self, kind: Aggregate) -> Option<Mixed<'_>> {
         agg::aggregate::<MixE>(self.updated_tree(), kind) // Throws
     }
     fn clear(&self) {
@@ -573,13 +539,11 @@ impl CollectionBase for LstMixed {
 }
 
 impl ListBase for LstMixed {
-    unsafe fn insert_any(&self, ndx: usize, value: Mixed) {
-        // SAFETY: same contract.
-        unsafe { self.insert(ndx, value) }
+    fn insert_any(&self, ndx: usize, value: Mixed) {
+        self.insert(ndx, value)
     }
-    unsafe fn set_any(&self, ndx: usize, value: Mixed) {
-        // SAFETY: same contract.
-        unsafe { self.set(ndx, value) };
+    fn set_any(&self, ndx: usize, value: Mixed) {
+        self.set(ndx, value);
     }
     fn remove_range(&self, from: usize, to: usize) {
         self.remove_range(from, to)
@@ -601,7 +565,7 @@ impl CollectionParent for LstMixed {
         CollectionBase::short_path(self) // Throws
     }
 
-    fn stable_path(&self) -> LocalVec<StableIndex> {
+    fn stable_path(&self) -> Vec<StableIndex> {
         self.base().stable_path() // Throws
     }
 
@@ -630,7 +594,7 @@ impl CollectionParent for LstMixed {
     }
 
     /// `get_collection_ref(index, type)`
-    fn collection_ref(&self, index: u64, collection_type: CollectionType) -> usize {
+    fn collection_ref(&self, index: u64, collection_type: CollectionType) -> Option<NodeRef> {
         let Some(ndx) = self.find_key(index) else {
             throw(Class::StaleAccessor, code::StaleAccessor, b"This collection is no more")
         };
@@ -638,7 +602,7 @@ impl CollectionParent for LstMixed {
         if !value.is_type(collection_type.data_type()) {
             collection_type.throw_not_this();
         }
-        value.w[0] as usize
+        value.root()
     }
 
     /// `check_collection_ref(index, type)`
@@ -647,12 +611,11 @@ impl CollectionParent for LstMixed {
     }
 
     /// `set_collection_ref(index, ref, type)`
-    fn set_collection_ref(&self, index: u64, r#ref: usize, collection_type: CollectionType) {
+    fn set_collection_ref(&self, index: u64, root: Option<NodeRef>, collection_type: CollectionType) {
         let Some(ndx) = self.find_key(index) else {
             throw(Class::StaleAccessor, code::StaleAccessor, b"Collection has been deleted")
         };
-        // SAFETY: the value is a ref, which has no data to read.
-        unsafe { self.tree().set(ndx, collection_type.mixed(r#ref)) } // Throws
+        self.tree().set(ndx, collection_type.mixed(root)) // Throws
     }
 
     /// `add_index(path, index)`

@@ -17,24 +17,22 @@
 //! - `try_create(path, true)` swallows every exception (`catch (...)`)
 //!   and returns false; with `false` it lets them through.
 //!
-//! As in the C++, `path.data()` is passed to `mkfifo`/`stat` directly, so it
-//! must be NUL-terminated.
+//! As in the C++, the system calls see the path only up to a NUL in it.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use core::ffi::CStr;
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::FileTypeExt;
+
 use crate::abi::layout as L;
 use crate::error::attempt;
-use crate::file_mapper::{error_message, throw_system_error};
+use crate::file_mapper::{errno, error_message, throw_system_error};
 use crate::throw::{format, throw_file_access_error};
-use crate::types::{Printable};
-
-extern "C" {
-    fn mkfifo(path: *const u8, mode: u32) -> i32;
-    fn stat(path: *const u8, buf: *mut u8) -> i32;
-}
-
-const _: () = assert!(L::StructStat_st_mode + 4 <= L::StructStat_SIZE);
+use crate::types::Printable;
 
 #[cold]
 fn throw_not_a_fifo(path: &[u8]) -> ! {
@@ -49,46 +47,31 @@ fn throw_create_failed(err: i32, path: &[u8]) -> ! {
 }
 
 /// The anonymous-namespace `check_is_fifo(path)`.
-///
-/// # Safety
-/// A NUL must follow `path`.
-unsafe fn check_is_fifo(path: &[u8]) {
-    let mut buf = [0u64; L::StructStat_SIZE / 8];
-    // SAFETY: `buf` has room for the `struct stat`.
-    let mode = unsafe {
-        if stat(path.as_ptr(), buf.as_mut_ptr().cast()) != 0 {
-            return;
-        }
-        *buf.as_ptr().byte_add(L::StructStat_st_mode).cast::<u32>()
-    };
-    if mode & L::S_IFMT != L::S_IFIFO {
+fn check_is_fifo(path: &CStr) {
+    let path = path.to_bytes();
+    if fs::metadata(OsStr::from_bytes(path)).is_ok_and(|entry| !entry.file_type().is_fifo()) {
         throw_not_a_fifo(path);
     }
 }
 
-/// # Safety
-/// A NUL must follow `path`.
-unsafe fn create(path: &[u8]) {
-    // SAFETY: same contract.
-    if unsafe { mkfifo(path.as_ptr(), 0o666) } != -1 {
+fn create(path: &CStr) {
+    // SAFETY: the path is a C string.
+    if unsafe { libc::mkfifo(path.as_ptr(), 0o666) } != -1 {
         return;
     }
-    match std::io::Error::last_os_error().raw_os_error().unwrap_or(0) {
-        // SAFETY: same contract.
-        L::ENOSYS | L::EEXIST => unsafe { check_is_fifo(path) }, // Throws
-        err => throw_create_failed(err, path),
+    match errno() {
+        libc::ENOSYS | libc::EEXIST => check_is_fifo(path), // Throws
+        err => throw_create_failed(err, path.to_bytes()),
     }
 }
 
 /// Makes a named pipe, unless there is one. False if that did not work, and there are other paths to try.
 pub(crate) fn try_create(path: &[u8], has_more_fallbacks: bool) -> bool {
-    crate::cxx::with_string(path, |path| {
-        // SAFETY: a NUL follows the bytes of the string.
-        let create = || unsafe { create(path.as_bytes()) };
-        if has_more_fallbacks {
-            return attempt(create).is_ok();
-        }
-        create(); // Throws
-        true
-    })
+    let path = [path, b"\0"].concat();
+    let path = CStr::from_bytes_until_nul(&path).expect("there is a NUL at the end");
+    if has_more_fallbacks {
+        return attempt(|| create(path)).is_ok();
+    }
+    create(path); // Throws
+    true
 }

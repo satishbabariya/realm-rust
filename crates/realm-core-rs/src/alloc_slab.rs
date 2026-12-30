@@ -23,24 +23,23 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::error::noexcept;
-use crate::abi::array::{ArrayCell, LocalArray, MemRef};
-use crate::abi::layout as L;
-use crate::alloc::{get_byte_size_from_header, Allocator, AllocatorKind, SECTION_SIZE};
-use crate::char_buffer::CharArray;
+use crate::array::{ArrayCell, LocalArray, MemRef};
+use crate::alloc::{Allocator, AllocatorKind, RefTranslation, SECTION_SIZE};
 use crate::error::attempt;
 use crate::db::WriteMonitor;
 use crate::file::{file_sync, prealloc, File};
-use crate::libstdcxx::{LocalVec, Movable, OwnedVec};
 use crate::mutex::Mutex;
-use crate::node::get_capacity_from_header;
+use crate::alloc::AllocRef;
 use crate::race_detector::RaceDetector;
 use crate::rb_tree::{Cursor, RbTree};
 use crate::types::Printable;
+use crate::types::NodeRef;
 
 mod attach;
 mod blocks;
 mod header;
 mod mapping;
+mod memory;
 
 pub(crate) use attach::Config;
 pub(crate) use header::{Header, StreamingFooter};
@@ -59,31 +58,28 @@ fn align_to_section(size: usize) -> usize {
 }
 
 /// `SlabAlloc::AttachMode`
-#[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AttachMode {
-    None = L::SlabAlloc_attach_None,
-    /// A buffer that this frees.
-    OwnedBuffer = L::SlabAlloc_attach_OwnedBuffer,
-    SharedFile = L::SlabAlloc_attach_SharedFile,
-    UnsharedFile = L::SlabAlloc_attach_UnsharedFile,
+    None,
+    /// Only new nodes, without a file.
+    Empty,
+    SharedFile,
+    UnsharedFile,
     /// A file in memory.
-    Heap = L::SlabAlloc_attach_Heap,
+    Heap,
 }
 
 /// `SlabAlloc::FreeSpaceState`
-#[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FreeSpace {
-    Clean = L::SlabAlloc_free_space_Clean,
+    Clean,
     /// There are changes since the last commit.
-    Dirty = L::SlabAlloc_free_space_Dirty,
+    Dirty,
     /// Memory ran out, so that not all free space is known.
-    Invalid = L::SlabAlloc_free_space_Invalid,
+    Invalid,
 }
 
 /// A part of the file: `std::pair<const ref_type, size_t>`.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct FilePart {
     pub(crate) r#ref: usize,
@@ -92,30 +88,29 @@ pub(crate) struct FilePart {
 
 /// A vector of the allocator. Those of its methods that only read it write nothing, so that more than one
 /// thread can use them, as in C++. No method returns a reference into the vector.
-#[repr(transparent)]
-struct Member<T: Movable + 'static>(UnsafeCell<OwnedVec<T>>);
+struct Member<T: 'static>(UnsafeCell<Vec<T>>);
 
 /// The vector of a [`Member`], which goes back when this is dropped. The member is empty until then, so
 /// this is only for what no other thread uses at the same time.
-struct Taken<'a, T: Movable + 'static> {
+struct Taken<'a, T: 'static> {
     member: &'a Member<T>,
-    vec: OwnedVec<T>,
+    vec: Vec<T>,
 }
 
 /// The functions that run while the vector is borrowed are `fn` pointers, not closures, and what they get
 /// and return is `'static`. So they can't have a reference to the allocator, and can't keep one into the
 /// vector.
-impl<T: Movable> Member<T> {
+impl<T> Member<T> {
     const fn new() -> Self {
-        Member(UnsafeCell::new(OwnedVec::new()))
+        Member(UnsafeCell::new(Vec::new()))
     }
 
-    fn read<A: 'static, R: 'static>(&self, args: A, read: fn(&OwnedVec<T>, A) -> R) -> R {
+    fn read<A: 'static, R: 'static>(&self, args: A, read: fn(&Vec<T>, A) -> R) -> R {
         // SAFETY: the vector is constructed, and `read` can't reach it to change it.
         read(unsafe { &*self.0.get() }, args)
     }
 
-    fn change<A: 'static, R: 'static>(&self, args: A, change: fn(&mut OwnedVec<T>, A) -> R) -> R {
+    fn change<A: 'static, R: 'static>(&self, args: A, change: fn(&mut Vec<T>, A) -> R) -> R {
         // SAFETY: the vector is constructed, and `change` can't reach it in another way.
         change(unsafe { &mut *self.0.get() }, args)
     }
@@ -126,7 +121,7 @@ impl<T: Movable> Member<T> {
 
     /// What `get` returns for the element at `ndx`, if there is one.
     fn get<R: 'static>(&self, ndx: usize, get: fn(&T) -> R) -> Option<R> {
-        self.read((ndx, get), |vec, (ndx, get)| vec.as_slice().get(ndx).map(get))
+        self.read((ndx, get), |vec, (ndx, get)| vec.get(ndx).map(get))
     }
 
     /// What `get` returns for each element.
@@ -134,23 +129,20 @@ impl<T: Movable> Member<T> {
         (0..).map_while(move |ndx| self.get(ndx, get))
     }
 
-    /// `emplace_back(args...)`: a new buffer is allocated before `make` makes the element.
-    fn emplace_back<A: 'static>(&self, args: A, make: fn(A) -> T) {
-        self.change((args, make), |vec, (args, make)| {
-            vec.emplace_back(|| make(args)); // Throws
-        })
+    fn push(&self, value: T) {
+        self.change(value, |vec, value| vec.push(value))
     }
 
     /// Calls `change` with each element.
     fn change_each<A: Copy + 'static>(&self, args: A, change: fn(&mut T, A)) {
         self.change((args, change), |vec, (args, change)| {
-            vec.as_mut_slice().iter_mut().for_each(|value| change(value, args));
+            vec.iter_mut().for_each(|value| change(value, args));
         })
     }
 
     /// Calls `set` with the element at `ndx`, which must exist.
     fn set<A: 'static>(&self, ndx: usize, args: A, set: fn(&mut T, A)) {
-        self.change((ndx, args, set), |vec, (ndx, args, set)| set(&mut vec.as_mut_slice()[ndx], args))
+        self.change((ndx, args, set), |vec, (ndx, args, set)| set(&mut vec[ndx], args))
     }
 
     /// `pop_back`, which here returns the element.
@@ -164,35 +156,35 @@ impl<T: Movable> Member<T> {
     }
 
     fn take(&self) -> Taken<'_, T> {
-        Taken { member: self, vec: self.replace(OwnedVec::new()) }
+        Taken { member: self, vec: self.replace(Vec::new()) }
     }
 
-    fn replace(&self, new: OwnedVec<T>) -> OwnedVec<T> {
+    fn replace(&self, new: Vec<T>) -> Vec<T> {
         self.change(new, core::mem::replace)
     }
 
     /// `~vector()`
     fn free(&self) {
-        drop(self.replace(OwnedVec::new()));
+        drop(self.replace(Vec::new()));
     }
 }
 
-impl<T: Movable> Deref for Taken<'_, T> {
-    type Target = OwnedVec<T>;
-    fn deref(&self) -> &OwnedVec<T> {
+impl<T> Deref for Taken<'_, T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
         &self.vec
     }
 }
 
-impl<T: Movable> DerefMut for Taken<'_, T> {
-    fn deref_mut(&mut self) -> &mut OwnedVec<T> {
+impl<T> DerefMut for Taken<'_, T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
         &mut self.vec
     }
 }
 
-impl<T: Movable> Drop for Taken<'_, T> {
+impl<T> Drop for Taken<'_, T> {
     fn drop(&mut self) {
-        drop(self.member.replace(core::mem::replace(&mut self.vec, OwnedVec::new())));
+        drop(self.member.replace(core::mem::take(&mut self.vec)));
     }
 }
 
@@ -209,6 +201,8 @@ pub struct SlabAlloc {
     /// Finds out that two threads allocate or free nodes.
     changes: RaceDetector,
     mappings: Member<MapEntry>,
+    /// The table that `translate` uses. It can have more entries than the size says.
+    translations: Member<RefTranslation>,
     translation_table_size: Cell<usize>,
     /// Changes when a mapping is replaced, so that all addresses in it are out of date.
     mapping_version: AtomicU64,
@@ -249,6 +243,7 @@ impl Drop for SlabAlloc {
             self.slabs.free();
             self.old_translations.free();
             self.old_mappings.free();
+            self.translations.free();
             (*self.file.get()).close(); // Its `Drop` finds it closed.
             self.mappings.free();
         })
@@ -272,6 +267,7 @@ impl SlabAlloc {
             config: Cell::new(Config::DEFAULT),
             changes: RaceDetector::new(),
             mappings: Member::new(),
+            translations: Member::new(),
             translation_table_size: Cell::new(0),
             mapping_version: AtomicU64::new(1),
             youngest_live_version: Cell::new(1),
@@ -300,6 +296,13 @@ impl SlabAlloc {
 
     pub(crate) fn as_ptr(&self) -> *mut u8 {
         (&raw const *self).cast_mut().cast()
+    }
+
+    /// This as the allocator of accessors, which must all be gone before it is.
+    pub(crate) fn alloc_ref(&self) -> AllocRef {
+        // SAFETY: a slab allocator is valid and stays in place. The nodes go away with it, so nothing that has a node is used after
+        // it.
+        unsafe { AllocRef::new(self.as_ptr().cast()) }
     }
 
     /// `is_attached()`
@@ -358,14 +361,11 @@ impl SlabAlloc {
     /// # Safety
     /// `top_ref` must be 0 or the ref of an array in the attached file.
     pub(crate) unsafe fn with_top_array<R>(&self, top_ref: usize, f: impl FnOnce(&ArrayCell) -> R) -> R {
+        let top = LocalArray::new(self.alloc_ref());
         // SAFETY: same contract.
-        let top = unsafe {
-            let top = LocalArray::new(self.as_ptr());
-            if top_ref != 0 {
-                top.init_from_ref(top_ref); // Throws
-            }
-            top
-        };
+        if let Some(top_ref) = unsafe { NodeRef::if_ref(top_ref) } {
+            top.init_from_ref(top_ref); // Throws
+        }
         f(&top) // Throws
     }
 
@@ -375,7 +375,7 @@ impl SlabAlloc {
             return;
         }
         self.with_file_path(|path| {
-            let mut args = LocalVec::new();
+            let mut args = Vec::new();
             values.iter().for_each(|value| args.push(Printable::uint(*value as u64)));
             args.push(Printable::bytes(path));
             const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/alloc_slab.cpp");
@@ -397,23 +397,22 @@ impl SlabAlloc {
         self.commit_size.set(self.commit_size.get().wrapping_add(size));
         let block = self.allocate_block(block_size(size)); // Throws
         block.mark_allocated();
-        MemRef { addr: block.as_ptr(), r#ref: block.r#ref() }
+        // SAFETY: this is the new node.
+        unsafe { MemRef::new(block.as_ptr(), block.r#ref()) }
     }
 
     /// `do_free(ref, addr)`
     ///
     /// # Safety
-    /// `addr` must be the address of the node at `ref`, which is not used again.
-    pub(crate) unsafe fn free(&self, r#ref: usize, addr: *mut u8) {
+    /// The node must be one of this, and is not used again.
+    pub(crate) unsafe fn free(&self, node: MemRef) {
+        let (r#ref, addr) = (node.node_ref(), node.addr());
         let _section = self.changes.enter(); // Throws
         let is_in_file = r#ref < self.baseline();
         // SAFETY: same contract. A node in the file has no capacity in its header.
         let size = unsafe {
-            if is_in_file {
-                get_byte_size_from_header(addr)
-            } else {
-                get_capacity_from_header(addr)
-            }
+            let header = &*addr.cast::<crate::format::Header>();
+            if is_in_file { header.byte_size() } else { header.capacity() }
         };
         if self.free_space.get() == FreeSpace::Invalid {
             return;
@@ -557,17 +556,13 @@ impl SlabAlloc {
     /// # Safety
     /// No node is used after this.
     unsafe fn detach_from(&self, keep_file_open: bool) {
-        drop(self.replace_translations(None));
+        drop(self.replace_translations(Vec::new()));
         self.translation_table_size.set(0);
         self.set_read_only(true);
         // SAFETY: same contract.
         unsafe { self.purge_old_mappings(u64::MAX, 0) };
         match self.attach_mode.get() {
-            AttachMode::None => {}
-            AttachMode::OwnedBuffer => {
-                // SAFETY: the buffer is null or from `new char[]`, and this owns it.
-                drop(unsafe { CharArray::from_raw(self.data.replace(null_mut())) });
-            }
+            AttachMode::None | AttachMode::Empty => {}
             AttachMode::SharedFile | AttachMode::UnsharedFile => {
                 self.data.set(null_mut());
                 self.mappings.clear();

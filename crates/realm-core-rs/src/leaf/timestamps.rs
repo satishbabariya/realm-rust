@@ -1,13 +1,15 @@
 //! `ArrayTimestamp`: the seconds, which can be null, and the nanoseconds.
 
+use crate::alloc::AllocRef;
 use core::cmp::Ordering;
 use core::ops::Range;
 
 use super::child::{attach, Accessor, Child};
 use super::ints::NullableInts;
-use crate::abi::array::Array;
+use crate::array::Array;
 use crate::abi::layout as L;
 use crate::types::Timestamp;
+use crate::types::NodeRef;
 
 const SECONDS: usize = 0;
 const NANOSECONDS: usize = 1;
@@ -19,11 +21,8 @@ pub(crate) struct Timestamps {
 }
 
 impl Timestamps {
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        unsafe { Timestamps { root: Array::new(alloc), seconds: NullableInts::new(alloc), nanoseconds: Array::new(alloc) } }
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        Timestamps { root: Array::new(alloc), seconds: NullableInts::new(alloc), nanoseconds: Array::new(alloc) }
     }
 
     /// The order in which this makes the nodes decides where they are.
@@ -50,7 +49,7 @@ impl Timestamps {
     #[inline]
     pub(crate) fn get(&self, ndx: usize) -> Option<Timestamp> {
         let seconds = self.seconds.get(ndx)?;
-        Some(Timestamp { seconds, nanoseconds: self.nanoseconds.get(ndx) as i32, is_null: false })
+        Some(Timestamp { seconds, nanoseconds: self.nanoseconds.get(ndx) as i32 })
     }
 
     /// Null leaves the nanoseconds as they are.
@@ -108,17 +107,15 @@ impl Timestamps {
     }
 }
 
-// SAFETY: the node has the refs of the two others.
-unsafe impl Accessor for Timestamps {
+impl Accessor for Timestamps {
     fn root(&self) -> &Array {
         &self.root
     }
     fn root_mut(&mut self) -> &mut Array {
         &mut self.root
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.root.init_from_ref(r#ref) };
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.root.init_from_ref(r#ref);
         attach(&mut self.seconds, &self.root, SECONDS);
         attach(&mut self.nanoseconds, &self.root, NANOSECONDS);
     }

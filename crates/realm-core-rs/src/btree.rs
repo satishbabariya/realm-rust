@@ -9,16 +9,18 @@
 mod elements;
 mod inner;
 
+use crate::alloc::AllocRef;
 use core::cell::RefCell;
 use core::marker::PhantomData;
 use core::ptr;
 
-use inner::{insert_in_leaf, is_inner, new_cache, Cache, Inner, Split, MAX_LEN};
+use inner::{insert_in_leaf, is_inner, Cache, Inner, Split, MAX_LEN};
 
-use crate::abi::array::{child_ref_in, update_child_ref_in, Array, OwnedNode};
+use crate::array::{Array, OwnedNode, Place};
 use crate::collection_parent::elem::{BinE, Elem, MixE, I64};
 use crate::collection_parent::generate_key;
 use crate::leaf::{Accessor, Kind, Leaf};
+use crate::types::NodeRef;
 
 /// What a visitor of the leaves wants next.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,30 +34,23 @@ pub(crate) trait Element: Elem + Sized {
     const KIND: Kind;
 
     /// The data of a string or binary, also in a `Mixed`, is in the leaf.
-    fn get(leaf: &Leaf, ndx: usize) -> Self::V;
+    fn get(leaf: &Leaf, ndx: usize) -> Self::V<'_>;
 
-    /// # Safety
-    /// The data of a string or binary, also in a `Mixed`, must be readable. It must not be in the leaf.
-    unsafe fn set(leaf: &mut Leaf, ndx: usize, value: Self::V);
+    /// The data of a string or binary, also in a `Mixed`, must not be in the leaf.
+    fn set(leaf: &mut Leaf, ndx: usize, value: Self::V<'_>);
 
-    /// # Safety
     /// As for [`set`](Self::set).
-    unsafe fn insert(leaf: &mut Leaf, ndx: usize, value: Self::V);
+    fn insert(leaf: &mut Leaf, ndx: usize, value: Self::V<'_>);
 
     /// The first element that is equal to `value`.
-    ///
-    /// # Safety
-    /// The data of a string or binary, also in a `Mixed`, must be readable.
-    unsafe fn find(leaf: &Leaf, value: Self::V) -> Option<usize>;
+    fn find(leaf: &Leaf, value: Self::V<'_>) -> Option<usize>;
 
     /// Exchanges two elements of a tree.
     fn swap(tree: &BTree<Self>, first: usize, second: usize) {
         let (a, b) = (tree.get(first), tree.get(second));
-        // SAFETY: only types whose values have no data elsewhere use this.
-        unsafe {
-            tree.set(first, b); // Throws
-            tree.set(second, a); // Throws
-        }
+        // Only types whose values have no data elsewhere use this.
+        tree.set(first, b); // Throws
+        tree.set(second, a); // Throws
     }
 }
 
@@ -97,9 +92,9 @@ impl Root {
 
 /// A tree without the type of its elements.
 struct Nodes {
-    alloc: *const u8,
-    /// An `ArrayParent` or null, and the index of the ref of this tree there.
-    parent: (*mut u8, usize),
+    alloc: AllocRef,
+    /// Where the ref of this tree is.
+    parent: Place,
     root: Option<Root>,
     cache: Cache,
     len: usize,
@@ -116,8 +111,7 @@ impl Nodes {
     }
 
     fn put_root(&mut self, mut root: Root) {
-        // SAFETY: the parent is null, or valid and in its place for as long as the tree has it.
-        unsafe { root.array_mut().set_parent(self.parent) };
+        root.array_mut().set_parent(self.parent);
         self.root = Some(root);
     }
 
@@ -127,30 +121,22 @@ impl Nodes {
         self.parts().0.array_mut().update_parent(); // Throws
     }
 
-    /// # Safety
-    /// `ref` must be that of a tree with this kind of leaves in the allocator.
-    unsafe fn root_at(&self, r#ref: usize) -> Root {
-        // SAFETY: same contract.
-        unsafe {
-            if is_inner(r#ref, self.alloc) {
-                let mut inner = Inner::new(self.alloc);
-                inner.init_from_ref(r#ref);
-                Root::Inner(inner)
-            } else {
-                let mut leaf = self.cache.new_leaf();
-                leaf.init_from_ref(r#ref);
-                Root::Leaf(leaf)
-            }
+    /// The accessor for the root of a tree with this kind of leaves.
+    fn root_at(&self, r#ref: NodeRef) -> Root {
+        if is_inner(r#ref, self.alloc) {
+            let mut inner = Inner::new(self.alloc);
+            inner.init_from_ref(r#ref);
+            Root::Inner(inner)
+        } else {
+            let mut leaf = self.cache.new_leaf();
+            leaf.init_from_ref(r#ref);
+            Root::Leaf(leaf)
         }
     }
 
     /// Gives the parent the ref of the root.
     fn update_parent(&self) {
-        let (parent, ndx) = self.parent;
-        if !parent.is_null() {
-            // SAFETY: the parent is valid, and has this index.
-            unsafe { update_child_ref_in(parent, ndx, self.root().array().node_ref()) } // Throws
-        }
+        self.parent.update(self.root().array().node_ref()); // Throws
     }
 
     fn create(&mut self) {
@@ -160,7 +146,7 @@ impl Nodes {
         let mut leaf = self.cache.new_leaf();
         leaf.create(); // Throws
         // SAFETY: the node is new. Its parent owns it once it has the ref.
-        let node = unsafe { OwnedNode::new(leaf.node_ref(), self.alloc) };
+        let node = unsafe { OwnedNode::new(leaf.root().mem().node(), self.alloc) };
         self.root = Some(Root::Leaf(leaf));
         self.update_parent(); // Throws
         node.release();
@@ -219,8 +205,7 @@ impl Nodes {
                 Root::Inner(inner) => inner.is_compact(),
             };
             let old_ref = root.array().node_ref();
-            // SAFETY: the allocator is that of the tree.
-            let mut new_root = unsafe { Inner::new(self.alloc) };
+            let mut new_root = Inner::new(self.alloc);
             if ndx == usize::MAX && is_compact {
                 new_root.create(split.offset); // Throws
             } else {
@@ -247,7 +232,7 @@ impl Nodes {
         // An inner node with one child is not needed.
         while root_len == 1 {
             let (Root::Inner(inner), _) = self.parts() else { break };
-            let old_ref = inner.root().node_ref();
+            let old_ref = inner.root().mem().node();
             let child_ref = inner.take_first_child(); // Throws
             // SAFETY: the child is a node of the tree. The old root is not used any more, and has no child.
             unsafe {
@@ -270,8 +255,7 @@ impl Nodes {
             }
             Root::Leaf(mut old) => {
                 let array = old.array();
-                // SAFETY: the allocator is that of the tree.
-                let mut root = unsafe { Inner::new(self.alloc) };
+                let mut root = Inner::new(self.alloc);
                 root.create(MAX_LEN); // Throws
                 for start in (0..array.len()).step_by(MAX_LEN) {
                     let mut part = self.cache.new_leaf();
@@ -303,27 +287,17 @@ pub(crate) struct BTree<E> {
 
 impl<E: Element> BTree<E> {
     /// Not attached.
-    ///
-    /// # Safety
-    /// `alloc` must be a valid allocator that outlives the tree.
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        let cache = unsafe { new_cache(E::KIND, alloc) };
-        let nodes = Nodes { alloc, parent: (ptr::null_mut(), 0), root: None, cache, len: 0 };
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        let cache = Cache::new(E::KIND, alloc);
+        let nodes = Nodes { alloc, parent: Place::NONE, root: None, cache, len: 0 };
         BTree { nodes: RefCell::new(nodes), element: PhantomData }
     }
 
     /// The tree at `ref`.
-    ///
-    /// # Safety
-    /// As for [`new`](Self::new) and [`init_from_ref`](Self::init_from_ref).
-    pub(crate) unsafe fn at(alloc: *const u8, r#ref: usize) -> Self {
-        // SAFETY: same contract.
-        unsafe {
-            let tree = Self::new(alloc);
-            tree.init_from_ref(r#ref);
-            tree
-        }
+    pub(crate) fn at(alloc: AllocRef, r#ref: NodeRef) -> Self {
+        let tree = Self::new(alloc);
+        tree.init_from_ref(r#ref);
+        tree
     }
 
     /// Attaches the tree to a new root without elements, if it is not attached.
@@ -331,43 +305,26 @@ impl<E: Element> BTree<E> {
         self.nodes.borrow_mut().create() // Throws
     }
 
-    /// Attaches the tree to the nodes at `ref`.
-    ///
-    /// # Safety
-    /// `ref` must be that of a tree of this type in the allocator.
-    pub(crate) unsafe fn init_from_ref(&self, r#ref: usize) {
+    /// Attaches the tree to the nodes at `ref`, which must be those of a tree of this type.
+    pub(crate) fn init_from_ref(&self, r#ref: NodeRef) {
         let mut nodes = self.nodes.borrow_mut();
-        // SAFETY: same contract.
-        let root = unsafe { nodes.root_at(r#ref) };
+        let root = nodes.root_at(r#ref);
         nodes.len = root.tree_len();
         nodes.put_root(root);
         nodes.cache.invalidate();
     }
 
-    /// Attaches the tree to the ref in its parent. Returns `false` if there is none.
-    ///
-    /// # Safety
-    /// The tree must have a parent, and a ref there must be that of a tree of this type.
-    pub(crate) unsafe fn init_from_parent(&self) -> bool {
-        // SAFETY: same contract.
-        unsafe {
-            let (parent, ndx) = self.nodes.borrow().parent;
-            let r#ref = child_ref_in(parent, ndx);
-            if r#ref != 0 {
-                self.init_from_ref(r#ref);
-            }
-            r#ref != 0
-        }
+    /// Attaches the tree to the ref in its parent, which it must have. Returns `false` if there is none.
+    pub(crate) fn init_from_parent(&self) -> bool {
+        let parent = self.nodes.borrow().parent;
+        parent.child().inspect(|r#ref| self.init_from_ref(*r#ref)).is_some()
     }
 
-    /// # Safety
-    /// `parent` must be null or an `ArrayParent` that stays valid and in place for as long as this has it.
-    pub(crate) unsafe fn set_parent(&self, parent: *mut u8, ndx_in_parent: usize) {
+    pub(crate) fn set_parent(&self, place: Place) {
         let mut nodes = self.nodes.borrow_mut();
-        nodes.parent = (parent, ndx_in_parent);
+        nodes.parent = place;
         if let Some(root) = &mut nodes.root {
-            // SAFETY: same contract.
-            unsafe { root.array_mut().set_parent((parent, ndx_in_parent)) }
+            root.array_mut().set_parent(place);
         }
     }
 
@@ -416,33 +373,30 @@ impl<E: Element> BTree<E> {
         result.expect("the tree has this element")
     }
 
-    pub(crate) fn get(&self, ndx: usize) -> E::V {
-        self.read(ndx, E::get) // Throws
+    pub(crate) fn get(&self, ndx: usize) -> E::V<'_> {
+        self.read(ndx, |leaf, ndx| {
+            // SAFETY: the data of a value is in the file, not in the accessor. It stays there until the tree changes.
+            E::get(unsafe { &*ptr::from_ref(leaf) }, ndx)
+        }) // Throws
     }
 
-    /// # Safety
-    /// The data of a string or binary, also in a `Mixed`, must be readable. It must not be in the tree.
-    pub(crate) unsafe fn set(&self, ndx: usize, value: E::V) {
+    /// The data of a string or binary, also in a `Mixed`, must not be in the tree.
+    pub(crate) fn set(&self, ndx: usize, value: E::V<'_>) {
         let nodes = &mut *self.nodes.borrow_mut();
         assert!(ndx < nodes.len);
-        // SAFETY: same contract.
-        nodes.access(ndx, &mut |leaf, ndx| unsafe { E::set(leaf, ndx, value) }) // Throws
+        nodes.access(ndx, &mut |leaf, ndx| E::set(leaf, ndx, value)) // Throws
     }
 
-    /// # Safety
     /// As for [`set`](Self::set).
-    pub(crate) unsafe fn insert(&self, ndx: usize, value: E::V) {
+    pub(crate) fn insert(&self, ndx: usize, value: E::V<'_>) {
         let nodes = &mut *self.nodes.borrow_mut();
         assert!(ndx <= nodes.len);
-        // SAFETY: same contract.
-        nodes.insert(ndx, &mut |leaf, ndx| unsafe { E::insert(leaf, ndx, value) }) // Throws
+        nodes.insert(ndx, &mut |leaf, ndx| E::insert(leaf, ndx, value)) // Throws
     }
 
-    /// # Safety
     /// As for [`set`](Self::set).
-    pub(crate) unsafe fn push(&self, value: E::V) {
-        // SAFETY: same contract.
-        unsafe { self.insert(self.len(), value) } // Throws
+    pub(crate) fn push(&self, value: E::V<'_>) {
+        self.insert(self.len(), value) // Throws
     }
 
     pub(crate) fn erase(&self, ndx: usize) {
@@ -460,12 +414,8 @@ impl<E: Element> BTree<E> {
     }
 
     /// The first element that is equal to `value`.
-    ///
-    /// # Safety
-    /// The data of a string or binary, also in a `Mixed`, must be readable.
-    pub(crate) unsafe fn find(&self, value: E::V) -> Option<usize> {
-        // SAFETY: same contract.
-        self.find_in_leaves(|leaf| unsafe { E::find(leaf, value) }) // Throws
+    pub(crate) fn find(&self, value: E::V<'_>) -> Option<usize> {
+        self.find_in_leaves(|leaf| E::find(leaf, value)) // Throws
     }
 
     fn find_in_leaves(&self, find: impl Fn(&Leaf) -> Option<usize>) -> Option<usize> {
@@ -482,7 +432,7 @@ impl<E: Element> BTree<E> {
     }
 
     /// Calls `f` with each element and its index, in order. `f` must not use the tree.
-    pub(crate) fn for_each(&self, mut f: impl FnMut(E::V, usize)) {
+    pub(crate) fn for_each(&self, mut f: impl FnMut(E::V<'_>, usize)) {
         self.traverse(|leaf, start| {
             (0..leaf.len()).for_each(|ndx| f(E::get(leaf, ndx), start + ndx)); // Throws
             Control::GoOn
@@ -490,7 +440,7 @@ impl<E: Element> BTree<E> {
     }
 
     /// Whether `f` is true for all elements. It gets them in order, until it returns `false`, and must not use the tree.
-    pub(crate) fn all(&self, mut f: impl FnMut(E::V) -> bool) -> bool {
+    pub(crate) fn all(&self, mut f: impl FnMut(E::V<'_>) -> bool) -> bool {
         let mut result = true;
         self.traverse(|leaf, _| {
             result = (0..leaf.len()).all(|ndx| f(E::get(leaf, ndx))); // Throws
@@ -500,10 +450,8 @@ impl<E: Element> BTree<E> {
     }
 
     /// Copies of the elements.
-    pub(crate) fn to_vec(&self) -> Vec<E::V> {
-        let mut all = Vec::with_capacity(self.len());
-        self.for_each(|value, _| all.push(value)); // Throws
-        all
+    pub(crate) fn to_vec(&self) -> Vec<E::V<'_>> {
+        (0..self.len()).map(|ndx| self.get(ndx)).collect() // Throws
     }
 }
 

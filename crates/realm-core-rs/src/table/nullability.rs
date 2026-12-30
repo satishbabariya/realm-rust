@@ -12,7 +12,7 @@ use crate::abi::decimal::Decimal128;
 use crate::btree::{BTree, Element};
 use crate::collection_parent::elem::{self as el};
 use crate::throw::{throw_format, Class};
-use crate::types::{data_type, Mixed};
+use crate::types::Mixed;
 
 /// `throw RuntimeError(BrokenInvariant, ...)`: the new column cannot have the nulls.
 #[cold]
@@ -30,21 +30,10 @@ fn throw_has_nulls(t: &Table, col_key: i64) -> ! {
 // Columns of values
 // ---------------------------------------------------------------------------
 
-/// `default_value(false)`
-fn default_value(col_key: i64) -> Mixed {
-    match col_type(col_key) {
-        COL_TYPE_STRING | COL_TYPE_BINARY => Mixed::from_text(c"".to_bytes()),
-        COL_TYPE_DECIMAL => Mixed::new(data_type::DECIMAL, Decimal128::from_int(0).w),
-        // The other values are zero.
-        _ => Mixed::from_int(0),
-    }
-}
-
 /// `void Table::change_nullability<F, T>(ColKey, ColKey, bool)`
 ///
-/// # Safety
 /// The columns must be in the table and have values of the same type.
-unsafe fn change_nullability(t: &Table, key_from: i64, key_to: i64, throw_on_null: bool) {
+fn change_nullability(t: &Table, key_from: i64, key_to: i64, throw_on_null: bool) {
     let from_nullable = col_attrs(key_from) & ATTR_NULLABLE != 0;
     // Throws
     t.clusters.update(|cluster| {
@@ -55,10 +44,9 @@ unsafe fn change_nullability(t: &Table, key_from: i64, key_to: i64, throw_on_nul
                 if throw_on_null {
                     throw_has_nulls(t, key_from);
                 }
-                value = default_value(key_to);
+                value = Mixed::zero(col_type(key_to));
             }
-            // SAFETY: same contract. The data of the value is in the old leaf.
-            unsafe { to.set_value(ndx, &value) }; // Throws
+            to.set_value(ndx, &value); // Throws
         }
     })
 }
@@ -70,7 +58,7 @@ unsafe fn change_nullability(t: &Table, key_from: i64, key_to: i64, throw_on_nul
 /// `aggregate_operations::valid_for_agg(value)` for the types of the lists: an old list that is
 /// nullable has a default value in the new one where this is false.
 trait Valid: Element {
-    fn valid(value: &Self::V) -> bool {
+    fn valid(value: &Self::V<'_>) -> bool {
         !Self::is_null(value)
     }
 }
@@ -106,47 +94,36 @@ impl Valid for el::Dec {
 /// This is for sets too. C++ copies those as if they were single values, so that two columns have the
 /// same tree and the file is damaged.
 ///
-/// # Safety
 /// The columns must be in the table and have lists or sets of these types.
-unsafe fn change_nullability_list<From: Valid, To: Element>(
+fn change_nullability_list<From: Valid, To: Element>(
     t: &Table,
     key_from: i64,
     key_to: i64,
     throw_on_null: bool,
-    convert: fn(From::V) -> To::V,
+    convert: for<'v> fn(&'v From::V<'v>) -> To::V<'v>,
 ) {
     let from_nullable = col_attrs(key_from) & ATTR_NULLABLE != 0;
     let is_set = col_attrs(key_from) & ATTR_SET != 0;
-    let convert = |value| {
-        if !from_nullable || From::valid(&value) {
-            return Some(convert(value));
-        }
-        if throw_on_null {
-            throw_has_nulls(t, key_from);
-        }
-        // A set can have the default value already, so it only loses the null.
-        (!is_set).then(|| To::default_value(false))
-    };
     // The leaves have the refs of the lists.
     t.clusters.update(|cluster| {
         let (from, mut to) = (cluster.leaf(key_from), cluster.leaf(key_to)); // Throws
         for ndx in 0..cluster.len() {
-            let list_ref = from.array().get_ref(ndx);
-            if list_ref == 0 {
-                continue;
-            }
-            // SAFETY: same contract. A value points into the old list, which does not change.
-            unsafe {
-                let from_list = BTree::<From>::at(t.as_ptr(), list_ref);
-                let to_list = BTree::<To>::new(t.as_ptr());
-                to_list.create(); // Throws
-                for ndx in 0..from_list.len() {
-                    if let Some(value) = convert(from_list.get(ndx)) {
-                        to_list.push(value); // Throws
-                    }
+            let Some(list_ref) = from.array().node_at(ndx) else { continue };
+            let from_list = BTree::<From>::at(t.allocator(), list_ref);
+            let to_list = BTree::<To>::new(t.allocator());
+            to_list.create(); // Throws
+            for ndx in 0..from_list.len() {
+                let value = from_list.get(ndx); // Throws
+                if !from_nullable || From::valid(&value) {
+                    to_list.push(convert(&value)); // Throws
+                } else if throw_on_null {
+                    throw_has_nulls(t, key_from);
+                } else if !is_set {
+                    // A set can have the default value already, so it only loses the null.
+                    to_list.push(To::default_value(false)); // Throws
                 }
-                to.array_mut().set(ndx, to_list.node_ref() as i64); // Throws
             }
+            to.array_mut().set(ndx, to_list.node_ref() as i64); // Throws
         }
     }) // Throws
 }
@@ -166,73 +143,53 @@ fn move_dictionaries(t: &Table, key_from: i64, key_to: i64) {
     }) // Throws
 }
 
-fn same<T>(value: T) -> T {
-    value
-}
-
 // ---------------------------------------------------------------------------
 // convert_column, set_nullability
 // ---------------------------------------------------------------------------
 
 /// `void Table::convert_column(ColKey, ColKey, bool)`
 ///
-/// # Safety
-/// The columns must be in the table. They must have the same type, and `to` be nullable if `from`
-/// is not.
-pub unsafe fn convert_column(t: &Table, from: i64, to: i64, throw_on_null: u32) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let throw = throw_on_null as u8 != 0;
+/// The columns must be in the table. They must have the same type, and `to` be nullable if `from` is not.
+pub fn convert_column(t: &Table, from: i64, to: i64, throw_on_null: bool) {
     let nullable = col_attrs(from) & ATTR_NULLABLE != 0;
     if col_attrs(from) & ATTR_DICTIONARY != 0 {
         return move_dictionaries(t, from, to); // Throws
     }
     if col_attrs(from) & (ATTR_LIST | ATTR_SET) != 0 {
-        // SAFETY: same contract. The lists and sets are of the type of the column.
-        unsafe {
-            match col_type(from) {
-                COL_TYPE_INT if nullable => {
-                    change_nullability_list::<el::OptI64E, el::I64>(t, from, to, throw, |opt| opt.v)
-                }
-                COL_TYPE_INT => change_nullability_list::<el::I64, el::OptI64E>(t, from, to, throw, |v| {
-                    el::OptI64 { v, engaged: true }
-                }),
-                COL_TYPE_FLOAT => change_nullability_list::<el::F32, el::F32>(t, from, to, throw, same),
-                COL_TYPE_DOUBLE => change_nullability_list::<el::F64, el::F64>(t, from, to, throw, same),
-                COL_TYPE_BOOL => change_nullability_list::<el::OptBoolE, el::OptBoolE>(t, from, to, throw, same),
-                COL_TYPE_STRING => change_nullability_list::<el::StrE, el::StrE>(t, from, to, throw, same),
-                COL_TYPE_BINARY => change_nullability_list::<el::BinE, el::BinE>(t, from, to, throw, same),
-                COL_TYPE_TIMESTAMP => change_nullability_list::<el::TsE, el::TsE>(t, from, to, throw, same),
-                COL_TYPE_OBJECTID if nullable => {
-                    change_nullability_list::<el::OptOidE, el::OidE>(t, from, to, throw, |opt| opt.v)
-                }
-                COL_TYPE_OBJECTID => change_nullability_list::<el::OidE, el::OptOidE>(t, from, to, throw, |v| {
-                    el::OptOid { v, engaged: true }
-                }),
-                COL_TYPE_DECIMAL => change_nullability_list::<el::Dec, el::Dec>(t, from, to, throw, same),
-                COL_TYPE_UUID if nullable => {
-                    change_nullability_list::<el::OptUuidE, el::UuidE>(t, from, to, throw, |opt| opt.v)
-                }
-                COL_TYPE_UUID => change_nullability_list::<el::UuidE, el::OptUuidE>(t, from, to, throw, |v| {
-                    el::OptUuid { v, engaged: true }
-                }),
-                COL_TYPE_LINK | COL_TYPE_TYPEDLINK | COL_TYPE_MIXED => unreachable_code(3133),
-                _ => {}
+        match col_type(from) {
+            COL_TYPE_INT if nullable => {
+                change_nullability_list::<el::OptI64E, el::I64>(t, from, to, throw_on_null, |v| v.expect("a value that is null is not valid"))
             }
+            COL_TYPE_INT => change_nullability_list::<el::I64, el::OptI64E>(t, from, to, throw_on_null, |&v| Some(v)),
+            COL_TYPE_FLOAT => change_nullability_list::<el::F32, el::F32>(t, from, to, throw_on_null, |v| *v),
+            COL_TYPE_DOUBLE => change_nullability_list::<el::F64, el::F64>(t, from, to, throw_on_null, |v| *v),
+            COL_TYPE_BOOL => change_nullability_list::<el::OptBoolE, el::OptBoolE>(t, from, to, throw_on_null, |v| *v),
+            COL_TYPE_STRING => change_nullability_list::<el::StrE, el::StrE>(t, from, to, throw_on_null, |v| *v),
+            COL_TYPE_BINARY => change_nullability_list::<el::BinE, el::BinE>(t, from, to, throw_on_null, |v| *v),
+            COL_TYPE_TIMESTAMP => change_nullability_list::<el::TsE, el::TsE>(t, from, to, throw_on_null, |v| *v),
+            COL_TYPE_OBJECTID if nullable => {
+                change_nullability_list::<el::OptOidE, el::OidE>(t, from, to, throw_on_null, |v| v.expect("a value that is null is not valid"))
+            }
+            COL_TYPE_OBJECTID => change_nullability_list::<el::OidE, el::OptOidE>(t, from, to, throw_on_null, |&v| Some(v)),
+            COL_TYPE_DECIMAL => change_nullability_list::<el::Dec, el::Dec>(t, from, to, throw_on_null, |v| *v),
+            COL_TYPE_UUID if nullable => {
+                change_nullability_list::<el::OptUuidE, el::UuidE>(t, from, to, throw_on_null, |v| v.expect("a value that is null is not valid"))
+            }
+            COL_TYPE_UUID => change_nullability_list::<el::UuidE, el::OptUuidE>(t, from, to, throw_on_null, |&v| Some(v)),
+            COL_TYPE_LINK | COL_TYPE_TYPEDLINK | COL_TYPE_MIXED => unreachable_code(3133),
+            _ => {}
         }
         return; // Throws
     }
 
     match col_type(from) {
         COL_TYPE_LINK | COL_TYPE_TYPEDLINK | COL_TYPE_MIXED => unreachable_code(3196),
-        // SAFETY: same contract.
-        _ => unsafe { change_nullability(t, from, to, throw) }, // Throws
+        _ => change_nullability(t, from, to, throw_on_null), // Throws
     }
 }
 
 /// `ColKey Table::set_nullability(ColKey, bool, bool)`
-pub fn set_nullability(t: &Table, col_key: i64, nullable: u32, throw_on_null: u32) -> i64 {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let nullable = nullable as u8 != 0;
+pub fn set_nullability(t: &Table, col_key: i64, nullable: bool, throw_on_null: bool) -> i64 {
     let mut attr = col_attrs(col_key);
     if (attr & ATTR_NULLABLE != 0) == nullable {
         return col_key;
@@ -255,8 +212,7 @@ pub fn set_nullability(t: &Table, col_key: i64, nullable: u32, throw_on_null: u3
             }
         }
         let undo = RemoveColumn(t, new_col);
-        // SAFETY: the new column is like the old one, except that one of them is nullable.
-        unsafe { convert_column(t, col_key, new_col, throw_on_null) }; // Throws
+        convert_column(t, col_key, new_col, throw_on_null); // Throws
         core::mem::forget(undo);
 
         if is_primary_key {

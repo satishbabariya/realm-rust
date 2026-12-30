@@ -3,19 +3,19 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use core::cell::UnsafeCell;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::{throw_no_such_table, Group};
-use crate::cxx::{operator_delete, OnUnwind};
-use crate::libstdcxx::{CxxBox, VecCell};
-use crate::table::columns::{get_key_direct, init as table_init};
+use crate::cxx::OnDrop;
+use crate::table::columns::{stored_key, init as table_init};
 use crate::table::index::refresh_index_accessors;
 use crate::table::misc::{
     detach as table_detach, flush_for_commit, fully_detach, refresh_accessor_tree, update_from_parent,
 };
-use crate::table::{table_c1, table_d1, Table, COOKIE_REMOVED, COOKIE_TRANSACTION_ENDED, COOKIE_VOID};
+use crate::table::{Table, COOKIE_REMOVED, COOKIE_TRANSACTION_ENDED, COOKIE_VOID};
 
 // ---------------------------------------------------------------------------
 // The accessors of one group
@@ -25,40 +25,43 @@ use crate::table::{table_c1, table_d1, Table, COOKIE_REMOVED, COOKIE_TRANSACTION
 ///
 /// Threads that share a frozen group read a slot without a lock while another thread fills it. Everything
 /// else is done by the one thread that uses the group. A table is not deleted after it was in a group.
-#[repr(transparent)]
-pub(super) struct TableAccessors(VecCell<*mut Table>);
+pub(super) struct TableAccessors(UnsafeCell<Vec<AtomicPtr<Table>>>);
 
 impl TableAccessors {
     pub(super) const fn new() -> Self {
-        TableAccessors(VecCell::new())
+        TableAccessors(UnsafeCell::new(Vec::new()))
     }
 
-    fn slot(&self, ndx: usize) -> &AtomicPtr<Table> {
-        assert!(ndx < self.0.len());
-        // SAFETY: the vector has this element, and grows only while no other thread uses the group.
-        unsafe { AtomicPtr::from_ptr((*self.0.as_ptr()).begin().add(ndx)) }
+    fn slots(&self) -> &[AtomicPtr<Table>] {
+        // SAFETY: the vector changes only while no other thread uses the group. No method here has a slot while it
+        // changes the vector.
+        unsafe { &*self.0.get() }
+    }
+
+    fn change<R>(&self, change: impl FnOnce(&mut Vec<AtomicPtr<Table>>) -> R) -> R {
+        // SAFETY: only the thread that uses the group does this, and `change` can't reach the vector in another way.
+        change(unsafe { &mut *self.0.get() })
     }
 
     /// The accessor of the table, if there is one yet.
     pub(super) fn get(&self, ndx: usize) -> Option<&'static Table> {
-        if ndx >= self.0.len() {
-            return None;
-        }
+        let accessor = self.slots().get(ndx)?.load(Ordering::Acquire);
         // SAFETY: an accessor is complete before it is in its slot, and is never deleted.
-        unsafe { self.slot(ndx).load(Ordering::Acquire).as_ref() }
+        unsafe { accessor.as_ref() }
     }
 
-    pub(super) fn set(&self, ndx: usize, table: Option<&Table>) {
-        self.slot(ndx).store(table.map_or(null_mut(), |table| table.as_ptr().cast()), Ordering::Release);
+    pub(super) fn set(&self, ndx: usize, table: Option<&'static Table>) {
+        let table = table.map_or(null_mut(), |table| core::ptr::from_ref(table).cast_mut());
+        self.slots()[ndx].store(table, Ordering::Release);
     }
 
     pub(super) fn len(&self) -> usize {
-        self.0.len()
+        self.slots().len()
     }
 
     /// Adds a slot without an accessor.
     pub(super) fn push_empty(&self) {
-        self.0.push(null_mut()); // Throws
+        self.change(|slots| slots.push(AtomicPtr::new(null_mut())));
     }
 
     /// The accessors that exist, with their indexes.
@@ -67,11 +70,11 @@ impl TableAccessors {
     }
 
     pub(super) fn clear(&self) {
-        self.0.clear();
+        self.change(Vec::clear);
     }
 
     pub(super) fn free(&self) {
-        self.0.free();
+        self.change(core::mem::take);
     }
 }
 
@@ -128,8 +131,8 @@ impl TableRecycler {
 impl Group {
     /// The key that is stored in the table at an index, or `None` if there is no table.
     pub(super) fn stored_key_at(&self, ndx: usize) -> Option<u32> {
-        // SAFETY: the ref is that of a table in the allocator.
-        self.table_node(ndx).map(|table_ref| unsafe { get_key_direct(self.slab_alloc().as_ptr(), table_ref) })
+        self.table_node(ndx)?;
+        self.tables.child(ndx).map(stored_key)
     }
 
     /// The key of the table at an index, or `None` if there is no table.
@@ -153,32 +156,21 @@ impl Group {
 
     /// `create_table_accessor(ndx)`. Throws if there is no such table.
     pub(super) fn create_table_accessor(&self, ndx: usize) -> &'static Table {
-        let Some(table_ref) = self.table_node(ndx) else { throw_no_such_table() };
-        let alloc = self.slab_alloc().as_ptr();
-        // SAFETY: the ref is that of the table at this index. The group outlives the use of its accessors.
-        let init = |table: &Table| unsafe {
-            let (is_writable, is_frozen) = (self.is_writable(), self.is_frozen());
-            table_init(table, table_ref, self.as_ptr(), ndx, is_writable.into(), is_frozen.into()) // Throws
-        };
+        if self.table_node(ndx).is_none() {
+            throw_no_such_table()
+        }
+        let alloc = self.slab_alloc().alloc_ref();
         let recycled = TableRecycler::get().take();
-        let table = match recycled {
-            Some(table) => {
-                // SAFETY: the allocator and the replication outlive the use of the accessor by this group.
-                unsafe { table.revive(self.repl_slot(), alloc, self.is_writable()) };
-                init(table); // Throws
-                table
-            }
-            // SAFETY: as above. The table is new, and is deleted if `init` throws.
-            None => unsafe {
-                let construct = |table| table_c1(table, self.repl_slot(), alloc); // Throws
-                let table = CxxBox::construct(construct).into_raw();
-                let on_unwind = OnUnwind::new(table, delete_table);
-                init(&*table); // Throws
-                on_unwind.disarm();
-                &*table
-            },
-        };
+        let table = recycled.unwrap_or_else(|| Table::new(alloc));
+        // Another group can use the accessor if this throws.
+        let on_unwind = OnDrop::new(|| Self::retire(table, COOKIE_VOID));
+        if recycled.is_some() {
+            table.revive(alloc, self.is_writable());
+        }
+        // SAFETY: the group outlives its use of the accessor, and has the ref of a table at this index.
+        table_init(table, unsafe { self.place(ndx) }, self.is_writable(), self.is_frozen()); // Throws
         refresh_index_accessors(table); // Throws
+        on_unwind.cancel();
         self.accessors.set(ndx, Some(table));
         table
     }
@@ -209,10 +201,10 @@ impl Group {
             if let Some(table) = self.accessors.get(self.accessors.len() - 1) {
                 Self::retire(table, COOKIE_VOID); // Throws
             }
-            self.accessors.0.pop();
+            self.accessors.change(Vec::pop);
         }
         while self.accessors.len() < len {
-            self.accessors.push_empty(); // Throws
+            self.accessors.push_empty();
         }
     }
 
@@ -244,8 +236,8 @@ impl Group {
             self.accessors.clear();
             return;
         }
-        if self.tables.len() > self.accessors.len() {
-            self.accessors.0.resize(self.tables.len(), null_mut()); // Throws
+        while self.accessors.len() < self.tables.len() {
+            self.accessors.push_empty();
         }
         for (ndx, table) in self.accessors.iter() {
             if self.stored_key_at(ndx) == Some(table.key()) {
@@ -257,19 +249,3 @@ impl Group {
         }
     }
 }
-
-/// `delete table`
-///
-/// # Safety
-/// `table` must be from `new`, and is not used again.
-unsafe fn delete_table(table: *mut Table) {
-    // SAFETY: same contract.
-    unsafe {
-        table_d1(table);
-        operator_delete(table.cast(), size_of::<Table>());
-    }
-}
-
-// ---------------------------------------------------------------------------
-// C++ names
-// ---------------------------------------------------------------------------

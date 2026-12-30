@@ -16,19 +16,17 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::RefCell;
-use core::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::col_key::{ATTR_COLLECTION, ATTR_DICTIONARY, ATTR_LIST};
 use crate::dictionary::Dictionary;
 use crate::error_codes::code::InvalidSortDescriptor;
 use crate::group::Group;
-use crate::libstdcxx::VecCell;
 use crate::obj::Obj;
-use crate::table::{Table, TableVersion, TableVersions};
+use crate::table::{Table, TableVersions};
 use crate::throw::{throw, Class};
 use crate::types::{Mixed, TableRef};
+use crate::vec_cell::VecCell;
 
 /// `ObjKey()`
 const NULL_KEY: i64 = -1;
@@ -96,25 +94,30 @@ impl ColumnKey {
     }
 
     /// `obj.get_dictionary(col).try_get(key)`
-    fn dictionary_value(&self, obj: &Obj, key: &[u8]) -> Option<Mixed> {
-        // SAFETY: the object is valid, and the key outlives the lookup.
-        unsafe { Dictionary::with_updated_owner(obj, self.col, |dictionary| dictionary.try_get(&Mixed::from_text(key))) }
+    fn dictionary_value<'v>(&self, obj: &'v Obj, key: &[u8]) -> Option<Mixed<'v>> {
+        let key = Mixed::text(Some(key));
+        // SAFETY: the object is valid. The value is in the file, and not in the accessor of the dictionary.
+        unsafe {
+            Dictionary::with_updated_owner(obj, self.col, |dictionary| {
+                dictionary.try_get(&key).map(|value| value.outliving())
+            })
+        }
     }
 
     /// `get_link_target(obj)`
     fn link_target(&self, obj: &Obj) -> i64 {
         match &self.key {
             None => obj.link_key(self.col), // Throws
-            Some(key) if has_attr(self.col, ATTR_DICTIONARY) => match self.dictionary_value(obj, key) {
-                Some(value) if value.m_type == crate::abi::layout::Mixed_TYPE_TYPEDLINK => value.link().key,
-                _ => NULL_KEY,
-            },
+            Some(key) if has_attr(self.col, ATTR_DICTIONARY) => {
+                let link = self.dictionary_value(obj, key).and_then(|value| value.as_link());
+                link.map_or(NULL_KEY, |link| link.key)
+            }
             Some(_) => NULL_KEY,
         }
     }
 
     /// `get_value(obj)`
-    fn value(&self, obj: &Obj) -> Mixed {
+    fn value<'v>(&self, obj: &'v Obj) -> Mixed<'v> {
         match &self.key {
             None => obj.value(self.col), // Throws
             Some(key) if has_attr(self.col, ATTR_DICTIONARY) => self.dictionary_value(obj, key).unwrap_or(Mixed::NULL),
@@ -128,8 +131,7 @@ fn describe_columns(columns: &[ColumnPath], table: &Table, ascending: Option<&[b
     for (ndx, path) in columns.iter().enumerate() {
         let mut current = table.new_ref();
         for (step, column) in path.iter().enumerate() {
-            // SAFETY: the table of each step is alive, as in C++, which uses `unchecked_ptr()`.
-            let table = unsafe { Table::from_ptr(current.table) };
+            let table = current.accessor();
             column.description(table, out);
             if step + 1 < path.len() {
                 out.push(b'.');
@@ -231,12 +233,10 @@ impl Descriptor {
             let mut current: &Table = table;
             for column in links {
                 let target = column.target_table(current);
-                // SAFETY: a ref to a table of the group, which keeps the memory of its accessors.
-                if !unsafe { crate::table_ref::const_table_ref_bool(&target) } {
+                if !target.is_valid() {
                     return;
                 }
-                // SAFETY: the ref is valid, as checked above.
-                let target = unsafe { Table::from_ptr(target.table) };
+                let target = target.accessor();
                 keys.push(target.key());
                 current = target;
             }
@@ -279,7 +279,8 @@ impl Descriptor {
 pub(crate) struct IndexPair {
     pub(crate) key: i64,
     index_in_view: usize,
-    cached_value: Mixed,
+    /// Its data is in the file, which does not change during the sort.
+    cached_value: Mixed<'static>,
 }
 
 impl IndexPair {
@@ -308,8 +309,9 @@ struct SortColumn<'a> {
 /// `BaseDescriptor::Sorter`: the order of index pairs by the columns of a descriptor.
 pub(crate) struct Sorter<'a> {
     columns: Vec<SortColumn<'a>>,
-    /// The values of the objects of each column after the first, by the low byte of their key.
-    cache: Vec<RefCell<Vec<(i64, Mixed)>>>,
+    /// The values of the objects of each column after the first, by the low byte of their key. Their data is in the file, as that
+    /// of [`IndexPair::cached_value`].
+    cache: Vec<RefCell<Vec<(i64, Mixed<'static>)>>>,
 }
 
 fn invalid_sort(message: &[u8]) -> ! {
@@ -345,8 +347,7 @@ impl<'a> Sorter<'a> {
                     invalid_sort(b"All but last property must be a link");
                 }
                 let target = crate::table::columns::get_link_target(table, column.col);
-                // SAFETY: as `unchecked_ptr()` in C++: the target table of a link column is alive.
-                tables.push(unsafe { Table::from_ptr(target.table) });
+                tables.push(target.accessor());
             }
             let mut translated_keys = vec![NULL_KEY; translated_size];
             for pair in pairs {
@@ -384,7 +385,7 @@ impl<'a> Sorter<'a> {
     }
 
     /// The value of column `t` (not the first) of the object `key`, through the cache.
-    fn cached_value(&self, t: usize, key: i64) -> Mixed {
+    fn cached_value(&self, t: usize, key: i64) -> Mixed<'static> {
         let mut cache = self.cache[t - 1].borrow_mut();
         if cache.is_empty() {
             cache.resize(256, (NULL_KEY, Mixed::NULL));
@@ -393,7 +394,8 @@ impl<'a> Sorter<'a> {
         if slot.0 != key {
             let column = &self.columns[t];
             let obj = column.table.clusters.get(key); // Throws
-            *slot = (key, column.column.value(&obj)); // Throws
+            // SAFETY: the data is in the file, as said there.
+            *slot = (key, unsafe { column.column.value(&obj).outliving() }); // Throws
         }
         slot.1
     }
@@ -415,13 +417,11 @@ impl<'a> Sorter<'a> {
                 }
             }
             let c = if t == 0 {
-                // SAFETY: the values are of objects of the view, whose strings are readable.
-                unsafe { crate::mixed::compare(&i.cached_value, &j.cached_value) }
+                crate::mixed::compare(&i.cached_value, &j.cached_value)
             } else {
                 let value_i = self.cached_value(t, key_i); // Throws
                 let value_j = self.cached_value(t, key_j); // Throws
-                // SAFETY: as above.
-                unsafe { crate::mixed::compare(&value_i, &value_j) }
+                crate::mixed::compare(&value_i, &value_j)
             };
             if c != 0 {
                 return if column.ascending { c < 0 } else { c > 0 };
@@ -443,7 +443,8 @@ impl<'a> Sorter<'a> {
                 }
             }
             let obj = column.table.clusters.get(key); // Throws
-            pair.cached_value = column.column.value(&obj); // Throws
+            // SAFETY: the data is in the file, as said for the field.
+            pair.cached_value = unsafe { column.column.value(&obj).outliving() }; // Throws
         }
     }
 }
@@ -532,13 +533,9 @@ impl<T> Locked<T> {
 
 /// `DescriptorOrdering`: the descriptors that a view is sorted, made distinct and limited by.
 pub struct DescriptorOrdering {
-    /// `util::AtomicRefCountBase`: the owners of a shared ordering, less one.
-    ref_count: AtomicUsize,
     descriptors: Locked<Descriptor>,
     /// The tables that the links of the columns go to, for the versions a view depends on.
     dependencies: Locked<u32>,
-    /// Whether this is shared (on the heap, as a `bind_ptr`).
-    shared: AtomicBool,
 }
 
 impl Default for DescriptorOrdering {
@@ -560,20 +557,9 @@ impl Clone for DescriptorOrdering {
 impl DescriptorOrdering {
     pub(crate) const fn new() -> Self {
         DescriptorOrdering {
-            ref_count: AtomicUsize::new(0),
             descriptors: Locked::new(),
             dependencies: Locked::new(),
-            shared: AtomicBool::new(false),
         }
-    }
-
-    /// The ordering at `p`.
-    ///
-    /// # Safety
-    /// `p` must point to a live ordering.
-    pub(crate) unsafe fn from_ptr<'a>(p: *const u8) -> &'a Self {
-        // SAFETY: same contract.
-        unsafe { &*p.cast() }
     }
 
     /// `operator=(const DescriptorOrdering&)`: the descriptors of `other`; the dependencies stay.
@@ -692,43 +678,7 @@ impl DescriptorOrdering {
         for &key in self.dependencies.borrow().iter() {
             let group = group.expect("an ordering with dependencies has a group");
             let content_version = group.attached_table(key).content_version(); // Throws
-            versions.push(TableVersion { table: key, content_version }); // Throws
-        }
-    }
-
-    // --- util::bind_ptr<DescriptorOrdering> ---
-
-    /// `new DescriptorOrdering(...)` for a `bind_ptr`, with no owner yet.
-    pub(crate) fn into_shared(self) -> *mut u8 {
-        self.shared.store(true, Ordering::Relaxed);
-        Box::into_raw(Box::new(self)).cast()
-    }
-
-    /// `bind_ptr` copy: one more owner.
-    ///
-    /// # Safety
-    /// `p` must be null or a shared ordering.
-    pub(crate) unsafe fn bind(p: *mut u8) {
-        if !p.is_null() {
-            // SAFETY: same contract.
-            unsafe { Self::from_ptr(p) }.ref_count.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    /// `bind_ptr` release: the last owner deletes the ordering.
-    ///
-    /// # Safety
-    /// `p` must be null or a shared ordering, whose reference the caller gives up.
-    pub(crate) unsafe fn unbind(p: *mut u8) {
-        if p.is_null() {
-            return;
-        }
-        // SAFETY: same contract.
-        let ordering = unsafe { Self::from_ptr(p) };
-        assert!(ordering.shared.load(Ordering::Relaxed));
-        if ordering.ref_count.fetch_sub(1, Ordering::SeqCst) == 1 {
-            // SAFETY: the last owner had the box that `into_shared` made.
-            drop(unsafe { Box::from_raw(p.cast::<DescriptorOrdering>()) });
+            versions.push(content_version); // Throws
         }
     }
 }

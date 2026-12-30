@@ -3,14 +3,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::sort_descriptor::DescriptorOrdering;
+use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::nodes::{self, All, Node};
-use super::query_box::SharedOrdering;
-use crate::abi::layout as L;
 use crate::obj_list::ObjList;
 use crate::table::Table;
-use crate::table_ref::const_table_ref_bool;
 use crate::table_view::TableView;
 use crate::transaction::import::{import_obj_list, import_table};
 use crate::transaction::Transaction;
@@ -28,10 +27,8 @@ pub(crate) struct Query {
     table_view: Option<Box<TableView>>,
     /// Which one it searches if it has both.
     is_collection_first: bool,
-    pub(crate) ordering: Option<SharedOrdering>,
+    pub(crate) ordering: Option<Arc<DescriptorOrdering>>,
 }
-// The expression for a subquery has a query in memory of this size.
-const _: () = assert!(size_of::<Query>() <= L::Query_SIZE && align_of::<Query>() == 8);
 
 /// `QueryGroup`
 #[derive(Default)]
@@ -53,7 +50,6 @@ enum State {
 }
 
 const TABLE_TYPE_ASYMMETRIC: u8 = 2;
-/// `Expression::get_base_table()`: between `collect_dependencies` and `description`.
 
 impl QueryGroup {
     /// The conditions. What a run of the query has left in them does not matter for the next one.
@@ -79,11 +75,8 @@ impl Clone for QueryGroup {
 
 /// Throws if there can be no query on this table.
 fn check_table(table: &TableRef) {
-    // SAFETY: the ref is as `Query` says.
-    unsafe {
-        if Table::from_ref(table).table_type() == TABLE_TYPE_ASYMMETRIC {
-            crate::obj::throw_illegal_operation(b"Query on ephemeral objects not allowed");
-        }
+    if table.table().table_type() == TABLE_TYPE_ASYMMETRIC {
+        crate::obj::throw_illegal_operation(b"Query on ephemeral objects not allowed");
     }
 }
 
@@ -148,8 +141,7 @@ impl Query {
     /// `Query(source, transaction, policy)`: the same query in another transaction.
     pub(crate) fn import(source: &Query, transaction: &Transaction, policy: i32) -> Self {
         let table_view = source.table_view.as_ref().map(|view| Box::new(TableView::import(view, transaction, policy))); // Throws
-        // SAFETY: the objects are as this type says.
-        let collection = unsafe { import_obj_list(transaction.group(), source.collection.as_deref()) }; // Throws
+        let collection = import_obj_list(transaction.group(), source.collection.as_deref()); // Throws
         let mut query = Query {
             groups: source.groups.clone(), // Throws
             table_keys: OnceLock::new(),
@@ -169,8 +161,7 @@ impl Query {
     pub(crate) fn of_expression(expression: Box<dyn crate::expr::Expression>) -> Self {
         let mut query = Self::default();
         let base_table = expression.get_base_table();
-        // SAFETY: the ref is as this type says.
-        if unsafe { const_table_ref_bool(&base_table) } {
+        if base_table.is_valid() {
             query.set_table(base_table); // Throws
         }
         query.add_node(nodes::expression(expression)); // Throws
@@ -181,14 +172,12 @@ impl Query {
 
     /// Whether the table ref is not null or stale.
     pub(crate) fn has_table(&self) -> bool {
-        // SAFETY: the ref is as this type says.
-        unsafe { const_table_ref_bool(&self.table) }
+        self.table.is_valid()
     }
 
     /// `*m_table`. Throws if the ref is null or stale.
     pub(crate) fn table(&self) -> &Table {
-        // SAFETY: the group keeps the accessor for as long as this can be used.
-        unsafe { Table::from_ref(&self.table) } // Throws
+        self.table.table() // Throws
     }
 
     /// `m_view`: the list that the query searches, if it is not the whole table.

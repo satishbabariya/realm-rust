@@ -4,7 +4,6 @@ use super::*;
 use crate::collection_parent::elem::MixE;
 use crate::collection_parent::set_t::Set;
 use crate::dictionary::{string_bytes, Dictionary};
-use crate::libstdcxx::StdString;
 use crate::link_translator::{translate, LinkVisitor};
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
@@ -13,12 +12,12 @@ use crate::path_element::{FullPath, Path};
 use crate::set::lnk_set::LnkSet;
 use crate::to_json::obj_to_json;
 use crate::printable::Print;
-use crate::to_string::written_into;
+use crate::to_string::OStream;
 
 /// `BacklinkTraverser`: finds the index of the link to `target`, for a collection with an index.
 struct BacklinkTraverser<'a> {
     target: &'a Obj,
-    index: Mixed,
+    index: Mixed<'static>,
 }
 
 impl LinkVisitor for BacklinkTraverser<'_> {
@@ -37,9 +36,10 @@ impl LinkVisitor for BacklinkTraverser<'_> {
     fn dictionary(&mut self, _origin: &Obj, _col: i64, dictionary: &Dictionary) {
         let target = self.target.link(); // Throws
         let mut pairs = (0..dictionary.len()).map(|ndx| dictionary.get_pair(ndx)); // Throws
-        let is_target = |value: &Mixed| value.is_type(data_type::TYPED_LINK) && value.link() == target;
+        let is_target = |value: &Mixed| value.as_link() == Some(target);
         if let Some((key, _)) = pairs.find(|(_, value)| is_target(value)) {
-            self.index = key;
+            // SAFETY: the key is in the dictionary of the object, which does not change while the target is looked for.
+            self.index = unsafe { key.outliving() };
         }
     }
     fn link_property(&mut self, _origin: &Obj, _col: i64) {}
@@ -60,8 +60,7 @@ impl Obj {
             let backlinks = self.all_backlinks(col); // Throws
             if let [key] = backlinks[..] {
                 let origin = table_get_opposite_table(table, col); // Throws
-                // SAFETY: the table is one of the group.
-                let owner = unsafe { Table::from_ref(&origin) }.clusters.get(key); // Throws
+                let owner = origin.table().clusters.get(key); // Throws
                 return Some(f(owner, table_get_opposite_column(table, col))); // Throws
             }
         }
@@ -102,8 +101,7 @@ impl Obj {
         if col_has(col, ATTR_LIST) {
             // Throws
             return Lst::<KeyE>::with_owner(owner, col, |list| {
-                // SAFETY: a key has no data to read.
-                let ndx = unsafe { list.find_first(self.key) }; // Throws
+                let ndx = list.find_first(self.key); // Throws
                 let mut path = list.path(); // Throws
                 path.path_from_top.push_index(ndx); // Throws
                 path
@@ -112,12 +110,10 @@ impl Obj {
         if col_has(col, ATTR_DICTIONARY) {
             // Throws
             return Dictionary::with_owner(owner, col, |dictionary| {
-                // SAFETY: a link has no data to read.
-                let ndx = unsafe { dictionary.find_first(Mixed::from_link(self.link())) }; // Throws
+                let ndx = dictionary.find_first(Mixed::from_link(self.link())); // Throws
                 let mut path = dictionary.base().path(); // Throws
                 let key = dictionary.get_key(ndx.unwrap_or(usize::MAX)); // Throws
-                // SAFETY: the key is a string in the dictionary, which does not change.
-                path.path_from_top.push_back_key(unsafe { string_bytes(&key) }); // Throws
+                path.path_from_top.push_back_key(string_bytes(&key)); // Throws
                 path
             });
         }
@@ -144,57 +140,30 @@ impl Obj {
     }
 }
 
-/// `util::FunctionRef<Sig>`: the callable and the function that calls it.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct FnRef<F> {
-    object: *mut u8,
-    call: F,
-}
-type VisitRef = FnRef<unsafe extern "C-unwind" fn(*mut u8, *const Obj, i64, Mixed)>;
-type SetLenRef = FnRef<unsafe extern "C-unwind" fn(*mut u8, usize)>;
-const _: () = assert!(size_of::<VisitRef>() == 16 && size_of::<SetLenRef>() == 16);
-
-/// `std::string Obj::get_id() const`: the class and the key of the top object, then the path.
-///
-/// # Safety
-/// The object must be as [`Obj`] says. `ret` must be writable for a string, which stays in place.
-pub unsafe fn get_id(ret: *mut u8, this: *const Obj) -> *mut u8 {
-    // SAFETY: same contract. The names are in tables that do not change. The stream is constructed,
-    // and a `Path` is a vector.
-    unsafe {
-        let this = &*this;
-        // Throws
-        written_into(ret.cast::<StdString>(), |out| {
-            let mut path = this.path(); // Throws
-            let top_table = this.group_table(path.top_table); // Throws
-            let top_table = Table::from_ref(&top_table); // Throws
-            out.string_data(Some(table_get_class_name(top_table))).put(b'['); // Throws
-            if top_table.primary_key_col() != COL_NULL {
-                let primary_key = table_get_primary_key(top_table, path.top_objkey); // Throws
-                primary_key.print(out); // Throws
-            } else {
-                out.write(b"ObjKey(").long(path.top_objkey).write(b")"); // Throws
-            }
-            out.put(b']'); // Throws
-            if let Some(first) = path.path_from_top.as_slice().first() {
-                let col = first.as_column().expect("a path starts with a column");
-                path.path_from_top.set_first_key(top_table.column_name(col)); // Throws
-                path.path_from_top.print(out); // Throws
-            }
-        });
-    }
-    ret
+/// `get_id()`: the class and the key of the top object, then the path.
+pub(crate) fn id_text(obj: &Obj) -> Vec<u8> {
+    // Throws
+    OStream::text_of(|out| {
+        let mut path = obj.path(); // Throws
+        let top_table = obj.group_table(path.top_table); // Throws
+        let top_table = top_table.table(); // Throws
+        out.string_data(Some(table_get_class_name(top_table))).put(b'[');
+        if top_table.primary_key_col() != COL_NULL {
+            let primary_key = table_get_primary_key(top_table, path.top_objkey); // Throws
+            primary_key.print(out); // Throws
+        } else {
+            out.write(b"ObjKey(").long(path.top_objkey).write(b")");
+        }
+        out.put(b']');
+        if let Some(first) = path.path_from_top.as_slice().first() {
+            let col = first.as_column().expect("a path starts with a column");
+            path.path_from_top.set_first_key(top_table.column_name(col)); // Throws
+            path.path_from_top.print(out); // Throws
+        }
+    })
 }
 
-/// `std::string Obj::to_string() const`: the object as JSON.
-///
-/// # Safety
-/// As for [`get_id`].
-pub unsafe fn to_string(ret: *mut u8, this: *const Obj) -> *mut u8 {
-    // SAFETY: same contract. The stream is constructed.
-    unsafe {
-        written_into(ret.cast::<StdString>(), |out| obj_to_json(&*this, out, 0)); // Throws
-    }
-    ret
+/// `to_string()`: the object as JSON.
+pub(crate) fn json_text(obj: &Obj) -> Vec<u8> {
+    OStream::text_of(|out| obj_to_json(obj, out, 0)) // Throws
 }

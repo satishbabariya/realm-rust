@@ -12,7 +12,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::cell::UnsafeCell;
 use core::mem::{align_of, offset_of, size_of, ManuallyDrop, MaybeUninit};
 use core::ops::{Deref, DerefMut};
 use core::ptr::{null_mut, NonNull};
@@ -42,12 +41,6 @@ impl StdString {
         // SAFETY: `self` is a constructed string (the type's invariant), so
         // `ptr` points to `len` initialized bytes that live as long as it.
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
-    }
-
-    /// The string's bytes, without the terminating NUL.
-    pub(crate) fn as_bytes_mut(&mut self) -> &mut [u8] {
-        // SAFETY: as in `as_bytes`; `&mut self` makes the access unique.
-        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
     }
 
     /// The local buffer, which has room for 15 characters and the NUL.
@@ -91,17 +84,6 @@ impl StdString {
             let ptr = Self::construct(this, bytes.len(), bytes.len()); // Throws
             ptr.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
         }
-    }
-
-    /// `std::string s; s.resize(len);`: a heap buffer has at least double the
-    /// capacity of the local one.
-    ///
-    /// # Safety
-    /// `this` must be writable. The string must stay in place.
-    pub(crate) unsafe fn construct_resized<'a>(this: *mut Self, len: usize) -> &'a mut [u8] {
-        let capacity = len.max(2 * L::StdString_local_capacity);
-        // SAFETY: same contract. The buffer has `len` initialized bytes.
-        unsafe { core::slice::from_raw_parts_mut(Self::construct(this, len, capacity), len) } // Throws
     }
 
     /// `basic_string(basic_string&&)`: takes a heap buffer, or copies a local one. `src`
@@ -216,71 +198,9 @@ impl StdString {
         }
     }
 
-    /// `append(src)`.
-    pub(crate) fn append(&mut self, src: &[u8]) {
-        self.replace(self.len, 0, src); // Throws
-    }
-
-    /// `push_back(c)`.
-    pub(crate) fn push(&mut self, c: u8) {
-        self.append(&[c]); // Throws
-    }
-
-    /// `insert(0, src)`.
-    pub(crate) fn prepend(&mut self, src: &[u8]) {
-        self.replace(0, 0, src); // Throws
-    }
-
     /// `assign(src)` or `= string_view`.
     pub(crate) fn assign(&mut self, src: &[u8]) {
         self.replace(0, self.len, src); // Throws
-    }
-
-    /// `clear()`: keeps the buffer.
-    pub(crate) fn clear(&mut self) {
-        // SAFETY: no byte is needed.
-        unsafe { self.set_len(0) }
-    }
-
-    /// `reserve(capacity)`.
-    pub(crate) fn reserve(&mut self, capacity: usize) {
-        if capacity > self.capacity() {
-            let new = self.create(capacity); // Throws
-            // SAFETY: the new buffer has room for the bytes.
-            unsafe {
-                new.0.copy_from_nonoverlapping(self.ptr, self.len);
-                self.replace_buffer(new);
-                self.set_len(self.len);
-            }
-        }
-    }
-
-    /// `resize(len, c)`.
-    pub(crate) fn resize(&mut self, len: usize, c: u8) {
-        let old_len = self.len;
-        self.reserve(len); // Throws
-        // SAFETY: the buffer has room for `len` bytes, and the new ones are written.
-        unsafe {
-            if len > old_len {
-                self.ptr.add(old_len).write_bytes(c, len - old_len);
-            }
-            self.set_len(len);
-        }
-    }
-
-    /// `= std::move(src)`: takes a heap buffer, and gives `src` the old one if that is on the
-    /// heap too. A local buffer is copied. `src` is left empty.
-    pub(crate) fn move_assign(&mut self, src: &mut StdString) {
-        if src.is_local() {
-            self.assign(src.as_bytes());
-        } else if self.is_local() {
-            // SAFETY: the local buffer needs no destructor.
-            unsafe { Self::move_construct(self, src) }
-        } else {
-            // Neither string points to itself.
-            core::mem::swap(self, src);
-        }
-        src.clear();
     }
 }
 
@@ -431,23 +351,6 @@ impl<T: Movable> StdVec<T> {
         }
     }
 
-    /// Gives a full vector the buffer that [`Self::push`] would give it. The next `push` then
-    /// allocates nothing.
-    pub(crate) fn reserve_one(&mut self) {
-        if self.is_full() {
-            let len = self.len();
-            self.move_to(Self::with_capacity(len + len.max(1))); // Throws
-        }
-    }
-
-    /// `insert(begin() + ndx, value)`: a full vector gets a new buffer of double the size.
-    pub(crate) fn insert(&mut self, ndx: usize, value: T) {
-        let last = self.len();
-        assert!(ndx <= last);
-        self.push(value); // Throws
-        self.as_mut_slice()[ndx..].rotate_right(1);
-    }
-
     /// `pop_back`, which here returns the element.
     pub(crate) fn pop(&mut self) -> Option<T> {
         if self.is_empty() {
@@ -475,11 +378,6 @@ impl<T: Movable> StdVec<T> {
         self.end = self.begin.wrapping_add(len);
     }
 
-    /// `clear()`: keeps the buffer.
-    pub(crate) fn clear(&mut self) {
-        self.end = self.begin;
-    }
-
     /// `resize`: the new elements are copies of `value`. If they don't fit, the new buffer
     /// has room for double the elements, or for `len` if that is more.
     pub(crate) fn resize(&mut self, len: usize, value: T)
@@ -497,19 +395,6 @@ impl<T: Movable> StdVec<T> {
         self.fill_to(len, value);
     }
 
-    /// `assign`: the elements are `len` copies of `value`. A new buffer has room for exactly
-    /// those.
-    pub(crate) fn assign(&mut self, len: usize, value: T)
-    where
-        T: Copy,
-    {
-        self.clear();
-        if len > self.capacity() {
-            self.move_to(Self::with_capacity(len)); // Throws
-        }
-        self.fill_to(len, value);
-    }
-
     /// Adds copies of `value` until there are `len` elements. The buffer must have room.
     fn fill_to(&mut self, len: usize, value: T)
     where
@@ -521,149 +406,6 @@ impl<T: Movable> StdVec<T> {
             unsafe { self.begin.add(i).write(value) };
         }
         self.end = self.begin.wrapping_add(len);
-    }
-
-    /// `erase(remove_if(begin(), end(), !keep), end())`
-    pub(crate) fn retain(&mut self, keep: impl Fn(&T) -> bool)
-    where
-        T: Copy,
-    {
-        let values = self.as_mut_slice();
-        let mut kept = 0;
-        for ndx in 0..values.len() {
-            if keep(&values[ndx]) {
-                values[kept] = values[ndx];
-                kept += 1;
-            }
-        }
-        self.truncate(kept);
-    }
-
-    /// `erase(begin() + ndx)`. Panics if there is no such element.
-    pub(crate) fn erase(&mut self, ndx: usize)
-    where
-        T: Copy,
-    {
-        self.as_mut_slice().copy_within(ndx + 1.., ndx);
-        self.end = self.end.wrapping_sub(1);
-    }
-}
-
-/// A [`StdVec`] in a C++ object that other pointers reach while a shared reference to it exists.
-/// It makes the promises of [`StdVec`]. No method returns a reference into the vector, so it can
-/// change between any two calls.
-#[repr(transparent)]
-pub struct VecCell<T: Copy>(UnsafeCell<StdVec<T>>);
-
-impl<T: Copy> Drop for VecCell<T> {
-    fn drop(&mut self) {
-        self.free()
-    }
-}
-
-impl<T: Copy> VecCell<T> {
-    pub(crate) const fn new() -> Self {
-        VecCell(UnsafeCell::new(StdVec::EMPTY))
-    }
-
-    fn vec(&self) -> &StdVec<T> {
-        // SAFETY: the vector is constructed. The callers copy from it, which changes nothing.
-        unsafe { &*self.0.get() }
-    }
-
-    /// Runs `change`. Changing a vector of values that are `Copy` runs no other code that could
-    /// reach it.
-    fn change<R>(&self, change: impl FnOnce(&mut StdVec<T>) -> R) -> R {
-        // SAFETY: the vector is constructed, and used in no other way until `change` returns.
-        change(unsafe { &mut *self.0.get() })
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.vec().len()
-    }
-
-    /// The element at `ndx`, which must exist.
-    pub(crate) fn at(&self, ndx: usize) -> T {
-        self.vec().as_slice()[ndx]
-    }
-
-    pub(crate) fn get(&self, ndx: usize) -> Option<T> {
-        self.vec().as_slice().get(ndx).copied()
-    }
-
-    /// Copies of the elements. It ends at the length at the time of each step.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = T> + '_ {
-        (0..).map_while(|ndx| self.get(ndx))
-    }
-
-    pub(crate) fn set(&self, ndx: usize, value: T) {
-        self.replace(ndx, value);
-    }
-
-    /// `push_back`
-    pub(crate) fn push(&self, value: T) {
-        self.change(|vec| vec.push(value)); // Throws
-    }
-
-    /// `pop_back`, which here returns the element.
-    pub(crate) fn pop(&self) -> Option<T> {
-        self.change(StdVec::pop)
-    }
-
-    /// Sets the element at `ndx` and returns the old one.
-    pub(crate) fn replace(&self, ndx: usize, value: T) -> T {
-        self.change(|vec| core::mem::replace(&mut vec.as_mut_slice()[ndx], value))
-    }
-
-    pub(crate) fn clear(&self) {
-        self.change(StdVec::clear)
-    }
-
-    /// `erase(begin() + ndx)`. Panics if there is no such element.
-    pub(crate) fn erase(&self, ndx: usize) {
-        self.change(|vec| vec.erase(ndx))
-    }
-
-    pub(crate) fn resize(&self, len: usize, value: T) {
-        self.change(|vec| vec.resize(len, value)) // Throws
-    }
-
-    /// Makes a vector without a buffer a copy of `other`. The new buffer has no spare room.
-    pub(crate) fn copy_from(&self, other: &Self) {
-        assert!(self.vec().capacity() == 0);
-        // Throws
-        self.change(|vec| {
-            vec.reserve(other.len());
-            other.iter().for_each(|value| vec.push(value));
-        });
-    }
-
-    /// `~vector()`. The vector is then empty.
-    pub(crate) fn free(&self) {
-        self.change(StdVec::free)
-    }
-
-    /// Moves the vector out. This is then empty.
-    pub(crate) fn take(&self) -> LocalVec<T> {
-        self.change(|vec| LocalVec(core::mem::replace(vec, StdVec::EMPTY)))
-    }
-
-    /// The move assignment: frees the buffer of this and takes that of `other`.
-    pub(crate) fn move_from(&self, other: LocalVec<T>) {
-        let old = self.change(|vec| LocalVec(core::mem::replace(vec, other.into_inner())));
-        drop(old);
-    }
-
-    pub(crate) fn as_ptr(&self) -> *mut StdVec<T> {
-        self.0.get()
-    }
-}
-
-impl<T: Copy> Clone for VecCell<T> {
-    fn clone(&self) -> Self {
-        let copy = Self::new();
-        copy.copy_from(self); // Throws
-        copy
     }
 }
 
@@ -763,11 +505,6 @@ impl<T: Movable> LocalVec<T> {
         self.0.push(value); // Throws
     }
 
-    /// `emplace_back`, as [`StdVec::emplace_back`].
-    pub(crate) fn emplace_back(&mut self, make: impl FnOnce() -> T) -> &mut T {
-        self.0.emplace_back(make) // Throws
-    }
-
     pub(crate) fn reserve(&mut self, capacity: usize) {
         self.0.reserve(capacity); // Throws
     }
@@ -807,74 +544,6 @@ impl<T: Movable> DerefMut for LocalVec<T> {
 
 impl<T: Movable> Drop for LocalVec<T> {
     fn drop(&mut self) {
-        self.0.free();
-    }
-}
-
-/// A `std::vector<T>` that destroys its elements, from the first to the last, and then frees its
-/// buffer.
-#[repr(transparent)]
-pub(crate) struct OwnedVec<T: Movable>(StdVec<T>);
-
-impl<T: Movable> OwnedVec<T> {
-    pub(crate) const fn new() -> Self {
-        OwnedVec(StdVec::EMPTY)
-    }
-
-    /// `clear()`: destroys the elements, from the first to the last, and keeps the buffer.
-    pub(crate) fn clear(&mut self) {
-        self.shrink(0);
-    }
-
-    /// `erase(begin() + len, end())`
-    fn shrink(&mut self, len: usize) {
-        let removed: *mut [T] = &raw mut self.0.as_mut_slice()[len..];
-        self.0.truncate(len);
-        // SAFETY: the elements are constructed, and the vector does not have them anymore.
-        unsafe { core::ptr::drop_in_place(removed) };
-    }
-
-    /// `erase(remove_if(begin(), end(), !keep), end())`: destroys those that are removed from the
-    /// first to the last.
-    pub(crate) fn retain(&mut self, keep: impl Fn(&T) -> bool) {
-        let (first, len) = (self.0.begin, self.0.len());
-        // If anything unwinds, the vector is empty, and the elements are leaked.
-        self.0.truncate(0);
-        let mut kept = 0;
-        for ndx in 0..len {
-            // SAFETY: each element is constructed, and is either moved to a place before it, which has no
-            // element anymore, or destroyed.
-            unsafe {
-                let value = first.add(ndx);
-                if keep(&*value) {
-                    first.add(kept).copy_from(value, 1);
-                    kept += 1;
-                } else {
-                    value.drop_in_place();
-                }
-            }
-        }
-        self.0.end = first.wrapping_add(kept);
-    }
-}
-
-impl<T: Movable> Deref for OwnedVec<T> {
-    type Target = StdVec<T>;
-    fn deref(&self) -> &StdVec<T> {
-        &self.0
-    }
-}
-
-impl<T: Movable> DerefMut for OwnedVec<T> {
-    fn deref_mut(&mut self) -> &mut StdVec<T> {
-        &mut self.0
-    }
-}
-
-impl<T: Movable> Drop for OwnedVec<T> {
-    fn drop(&mut self) {
-        // SAFETY: the elements are constructed, and not used again.
-        unsafe { core::ptr::drop_in_place(self.0.as_mut_slice()) };
         self.0.free();
     }
 }

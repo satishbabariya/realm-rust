@@ -3,12 +3,13 @@
 use core::marker::PhantomData;
 use core::ops::Range;
 
-use crate::abi::array::Array;
+use crate::array::Array;
 use crate::abi::decimal::Decimal128;
 use crate::cluster::Cluster;
 use crate::leaf::{self, Leaf};
-use crate::query::cond::Fixed;
-use crate::types::{Mixed, Timestamp};
+use crate::object_id::ObjectId;
+use crate::types::{Mixed, NodeRef, Timestamp};
+use crate::uuid::Uuid;
 
 /// How the values in the leaves of a column are read.
 pub(super) trait Column {
@@ -46,18 +47,15 @@ columns! {
     Floats: floats, leaf::Reals<f32> => f32, |leaf, ndx| leaf.number(ndx);
     /// Null is a NaN.
     Doubles: doubles, leaf::Reals<f64> => f64, |leaf, ndx| leaf.number(ndx);
-    /// Seconds and nanoseconds.
-    Timestamps: timestamps, leaf::Timestamps => Option<(i64, i32)>, |leaf, ndx| {
-        leaf.get(ndx).map(|value| (value.seconds, value.nanoseconds))
-    };
+    Timestamps: timestamps, leaf::Timestamps => Option<Timestamp>, |leaf, ndx| leaf.get(ndx);
     Decimals: decimals, leaf::Decimals => Decimal128, |leaf, ndx| leaf.get(ndx);
-    ObjectIds: object_ids, leaf::Fixed<12> => Option<Fixed<12>>, |leaf, ndx| leaf.get(ndx).map(Fixed);
-    Uuids: uuids, leaf::Fixed<16> => Option<Fixed<16>>, |leaf, ndx| leaf.get(ndx).map(Fixed);
+    ObjectIds: object_ids, leaf::Fixed<12> => Option<ObjectId>, |leaf, ndx| leaf.get(ndx).map(ObjectId);
+    Uuids: uuids, leaf::Fixed<16> => Option<Uuid>, |leaf, ndx| leaf.get(ndx).map(Uuid);
     Strings: texts, leaf::Texts => Option<&'a [u8]>, |leaf, ndx| leaf.get(ndx);
     Binaries: binaries, leaf::Binaries => Option<&'a [u8]>, |leaf, ndx| leaf.get(ndx);
-    AnyValues: mixed, leaf::MixedValues => Mixed, |leaf, ndx| leaf.get(ndx);
+    AnyValues: mixed, leaf::MixedValues => Mixed<'a>, |leaf, ndx| leaf.get(ndx);
     /// The refs of the collections of a column, which are 0 for the empty ones.
-    Refs: array, Array => usize, |leaf, ndx| leaf.get_ref(ndx);
+    Refs: array, Array => Option<NodeRef>, |leaf, ndx| leaf.node_at(ndx);
 }
 
 /// The key of the target of a link, or the null key.
@@ -96,9 +94,8 @@ impl<C> Default for Reader<C> {
 impl<C: Column> Reader<C> {
     /// Goes to the column in another cluster.
     ///
-    /// # Safety
     /// The cluster must not change as long as this reads the leaf.
-    pub(super) unsafe fn attach(&mut self, cluster: &Cluster, column: i64) {
+    pub(super) fn attach(&mut self, cluster: &Cluster, column: i64) {
         let leaf = self.leaf.insert(Box::new(cluster.table().new_leaf(column)));
         cluster.attach_leaf(column, leaf) // Throws
     }
@@ -142,12 +139,8 @@ impl Reader<Links> {
 
 impl Reader<AnyValues> {
     /// The first of these rows with a value that is equal to this one.
-    ///
-    /// # Safety
-    /// The data of a string or binary `value` must be readable.
-    pub(super) unsafe fn find_equal(&self, rows: Range<usize>, value: Mixed) -> Option<usize> {
-        // SAFETY: same contract.
-        if rows.is_empty() { None } else { unsafe { self.leaf().find(&value, rows) } }
+    pub(super) fn find_equal(&self, rows: Range<usize>, value: Mixed) -> Option<usize> {
+        if rows.is_empty() { None } else { self.leaf().find(&value, rows) }
     }
 }
 
@@ -178,10 +171,9 @@ impl Ranged for NullableInts {
 }
 
 impl Ranged for Timestamps {
-    type Bound = (i64, i32);
-    fn find_between(leaf: &leaf::Timestamps, rows: Range<usize>, from: (i64, i32), to: (i64, i32)) -> Option<usize> {
-        let bound = |(seconds, nanoseconds)| Timestamp { seconds, nanoseconds, is_null: false };
-        leaf.find_between(bound(from), bound(to), rows)
+    type Bound = Timestamp;
+    fn find_between(leaf: &leaf::Timestamps, rows: Range<usize>, from: Timestamp, to: Timestamp) -> Option<usize> {
+        leaf.find_between(from, to, rows)
     }
 }
 

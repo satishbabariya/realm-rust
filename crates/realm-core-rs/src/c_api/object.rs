@@ -6,22 +6,20 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::ffi::{c_char, c_void, CStr};
+use core::ffi::{c_char, CStr};
 use core::mem::MaybeUninit;
 use core::ptr::{null, NonNull};
 
 use super::collection::{catch_resolve_errors, put, throw_tsr_mismatch, CollectionHandle};
-use super::conversion::{
+use super::conversion::{RealmLink, 
     check_value_assignable_in, from_capi, report_type_mismatch, to_capi, with_class, RealmValue,
 };
 use super::handle::{AnyHandle, Content, Handle, OwnedHandle};
 use super::handles::{RealmHandle, ResultsHandle};
 use super::wrap_err;
-use crate::cluster_tree::FieldValue;
 use crate::collection::base::CollectionType;
-use crate::db::{p_bytes, LocalString};
+use crate::db::p_bytes;
 use crate::error_codes::code;
-use crate::libstdcxx::{LocalVec, StdVec};
 use crate::obj::Obj;
 use crate::object_store::collection::{Accessor, Collection, Dictionary, List, Set};
 use crate::object_store::object::Object;
@@ -49,14 +47,6 @@ const COL_ATTR_LIST: i64 = 0x0800_0000;
 const COL_ATTR_DICTIONARY: i64 = 0x1000_0000;
 const COL_ATTR_SET: i64 = 0x2000_0000;
 const COL_ATTR_COLLECTION: i64 = COL_ATTR_LIST | COL_ATTR_DICTIONARY | COL_ATTR_SET;
-/// `Table::UpdateMode::all`, the mode of the two-argument `create_object_with_primary_key`.
-const UPDATE_MODE_ALL: i32 = 2;
-
-extern "C" {
-    // The C signature; older modules declare it returning `*mut u8`.
-    #[allow(clashing_extern_declarations)]
-    fn malloc(size: usize) -> *mut c_void;
-}
 
 // ---------------------------------------------------------------------------
 // The handle
@@ -71,8 +61,7 @@ impl Handle<Object> {
     /// # Safety
     /// `obj` must be an object of `realm`.
     pub(super) unsafe fn for_object(realm: &RealmRef, obj: Obj) -> Box<Self> {
-        // SAFETY: same contract.
-        Self::new(unsafe { Object::new(realm, obj) }) // Throws
+        Self::new(Object::new(realm, obj)) // Throws
     }
 }
 
@@ -131,15 +120,13 @@ fn table_ref_of(realm: &RealmHandle, key: u32) -> TableRef {
 
 /// `*rlm.read_group().get_table(key)`
 fn table_of(realm: &RealmHandle, key: u32) -> &Table {
-    // SAFETY: the group keeps its table accessors.
-    unsafe { Table::from_ref(&table_ref_of(realm, key)) } // Throws
+    table_ref_of(realm, key).table() // Throws
 }
 
 /// `throw PropertyTypeMismatch{schema.name, column_name}`
 #[cold]
 fn throw_type_mismatch(object: &Object, table: &Table, col: i64) -> ! {
-    // SAFETY: an object that exists has a live realm, and the table is that of the object.
-    unsafe { report_type_mismatch(object.realm(), table.as_ptr(), col) }
+    report_type_mismatch(object.realm(), table, col)
 }
 
 /// The values of an argument that points to `len` of them.
@@ -162,8 +149,7 @@ fn value_of(obj: &Obj, col: i64) -> RealmValue {
         return to_capi(&value);
     }
     let target = get_link_target(obj.table(), col); // Throws
-    // SAFETY: the target of a link column is a table of the same group.
-    let target = unsafe { Table::from_ref(&target) }; // Throws
+    let target = target.table(); // Throws
     to_capi(&Mixed::from_link(ObjLink::new(value.int_val(), target.key())))
 }
 
@@ -235,7 +221,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_object_find_with_primary_key(
         let is_possible = if pk.is_null() {
             col & COL_ATTR_NULLABLE != 0
         } else {
-            col_type(col) == COL_TYPE_MIXED || i64::from(pk.m_type) == col_type(col) + 1
+            col_type(col) == COL_TYPE_MIXED || i64::from(pk.data_type()) == col_type(col)
         };
         let key = if is_possible { find_primary_key(table, pk) } else { NULL_OBJ_KEY }; // Throws
         put(out_found, key != NULL_OBJ_KEY);
@@ -263,7 +249,7 @@ pub(crate) extern "C-unwind" fn realm_object_create(realm: &RealmHandle, class: 
             let format = c"'%1' does not have a primary key defined";
             throw_format(Class::LogicError, code::MissingPrimaryKey, format, &[p_bytes(&name)]);
         }
-        let obj = create_object(table, NULL_OBJ_KEY, &StdVec::EMPTY); // Throws
+        let obj = create_object(table, NULL_OBJ_KEY, &[]); // Throws
         // SAFETY: the object is one of this realm.
         Some(unsafe { ObjectHandle::for_object(realm.realm(), obj) }) // Throws
     })
@@ -272,8 +258,7 @@ pub(crate) extern "C-unwind" fn realm_object_create(realm: &RealmHandle, class: 
 /// The object with this primary key, and whether it is a new one.
 fn get_or_create(realm: &RealmHandle, table: &Table, pk: &Mixed) -> (Box<ObjectHandle>, bool) {
     let mut created = false;
-    let mut values = LocalVec::<FieldValue>::new();
-    let obj = create_object_with_primary_key(table, pk, &mut values.0, UPDATE_MODE_ALL, Some(&mut created)); // Throws
+    let obj = create_object_with_primary_key(table, pk, Some(&mut created)); // Throws
     // SAFETY: the table is one of this realm.
     (unsafe { ObjectHandle::for_object(realm.realm(), obj) }, created) // Throws
 }
@@ -431,18 +416,10 @@ pub(crate) extern "C-unwind" fn realm_object_get_table(object: &ObjectHandle) ->
     object.value.obj().table().key() // Throws
 }
 
-/// `realm_link_t`
-#[repr(C)]
-pub(crate) struct RealmLink {
-    target_table: u32,
-    target: i64,
-}
-
 /// `realm_link_t realm_object_as_link(const realm_object_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_object_as_link(object: &ObjectHandle) -> RealmLink {
-    let link = object.value.obj().link(); // Throws
-    RealmLink { target_table: link.table, target: link.key }
+    object.value.obj().link().into() // Throws
 }
 
 /// `char* realm_object_to_string(realm_object_t*)`: the caller frees the string.
@@ -450,12 +427,10 @@ pub(crate) extern "C-unwind" fn realm_object_as_link(object: &ObjectHandle) -> R
 pub(crate) extern "C-unwind" fn realm_object_to_string(object: &ObjectHandle) -> Option<NonNull<u8>> {
     wrap_err(|| {
         object.value.verify_attached(); // Throws
-        // SAFETY: the function constructs the string.
-        let mut text = unsafe { LocalString::with(|text| _ = crate::obj::path::to_string(text, object.value.obj())) }; // Throws
-        let bytes = text.bytes();
+        let bytes = crate::obj::path::json_text(object.value.obj()); // Throws
         // SAFETY: the new memory has room for the text and the NUL.
         unsafe {
-            let copy = NonNull::new(malloc(bytes.len() + 1).cast::<u8>())?;
+            let copy = NonNull::new(libc::malloc(bytes.len() + 1).cast::<u8>())?;
             bytes.as_ptr().copy_to_nonoverlapping(copy.as_ptr(), bytes.len());
             copy.add(bytes.len()).write(0);
             Some(copy)
@@ -529,7 +504,7 @@ pub(super) fn value_by_property_index(object: &Object, index: usize) -> RealmVal
 }
 
 /// Checks all values, and then sets them.
-fn set_values(object: &Object, values: impl Iterator<Item = (i64, Mixed)> + Clone, is_default: bool) {
+fn set_values<'a>(object: &Object, values: impl Iterator<Item = (i64, Mixed<'a>)> + Clone, is_default: bool) {
     object.verify_attached(); // Throws
     let obj = object.obj();
     let table = obj.table(); // Throws
@@ -538,8 +513,7 @@ fn set_values(object: &Object, values: impl Iterator<Item = (i64, Mixed)> + Clon
         if col & COL_ATTR_COLLECTION != 0 {
             throw_type_mismatch(object, table, col);
         }
-        // SAFETY: the table is that of the object, whose realm is alive. It has the column.
-        unsafe { check_value_assignable_in(object.realm(), table.as_ptr(), col, &value) }; // Throws
+        check_value_assignable_in(object.realm(), table, col, &value); // Throws
     }
     for (col, value) in values {
         obj.set_value(col, value, is_default); // Throws
@@ -602,8 +576,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_set_json(object: &ObjectHandle, pro
         }
         // SAFETY: same contract.
         let text = if json.is_null() { &[] } else { unsafe { CStr::from_ptr(json) }.to_bytes() };
-        // SAFETY: the object has the column.
-        unsafe { crate::to_json::insert::obj_set_json(&mut obj, property, text) }; // Throws
+        crate::to_json::insert::obj_set_json(&mut obj, property, text); // Throws
         true
     })
 }
@@ -637,8 +610,7 @@ pub(crate) extern "C-unwind" fn realm_get_linked_object(object: &ObjectHandle, p
 
 /// A new handle for the collection at a property of an object that exists.
 fn new_collection<T: Accessor + Content>(object: &Object, property: i64) -> Option<Box<CollectionHandle<T>>> {
-    // SAFETY: an object that exists is one of its realm, which is alive.
-    Some(CollectionHandle::new(unsafe { Collection::of_object(object.realm(), object.obj(), property) })) // Throws
+    Some(CollectionHandle::new(Collection::of_object(object.realm(), object.obj(), property))) // Throws
 }
 
 /// `realm_list_t* realm_set_list(realm_object_t*, realm_property_key_t)`

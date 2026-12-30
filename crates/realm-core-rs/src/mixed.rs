@@ -35,33 +35,22 @@
 
 use core::cmp::Ordering;
 use core::ffi::CStr;
-use core::mem::MaybeUninit;
 
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
-use crate::cxx::{with_string, StdStringObj};
 use crate::decimal128 as dec;
-use crate::libstdcxx::StdString;
-use crate::object_id::ObjectIdV;
-use crate::query_value::{ctor_attributes_c1 as type_of_value_ctor, TypeOfValue};
+use crate::query_value::type_of_value;
 use crate::serializer::{
-    print_value_binary, print_value_obj_key, print_value_object_id, print_value_string, print_value_timestamp,
+    print_value_binary, print_value_bool, print_value_obj_key, print_value_object_id, print_value_string, print_value_timestamp,
     print_value_uuid, timestamp_text,
 };
 use crate::table::aggregates::{mixed_decimal, mixed_double, mixed_float};
 use crate::terminate::terminate as util_terminate;
 use crate::printable::Print;
-use crate::to_string::{written_into, OStream};
-use crate::types::{data_type, Mixed, StringData, Timestamp};
-use crate::uuid::UuidV;
+use crate::to_string::OStream;
+use crate::types::{data_type, Mixed};
 
 const MIXED: i32 = L::DataType_Mixed;
-const TYPE_OF_VALUE: i32 = L::DataType_TypeOfValue;
-const _: () = assert!(data_type::SET == L::DataType_Set && L::Mixed_SIZE == size_of::<Mixed>());
-
-/// Indexed by `m_type` (so entry 0 is null). "Changing these values breaks the
-/// file format for Set<Mixed>."
-const SORTING_RANK: [i32; 23] = [-1, 1, 0, 2, -1, 3, -1, -1, -1, 4, 1, 1, 1, 8, -1, -1, 5, 7, 6, 8, 9, 10, 11];
 
 /// `REALM_ASSERT_RELEASE(false && message)`
 #[cold]
@@ -73,62 +62,31 @@ fn unsupported(msg: &'static CStr, line: i64) -> ! {
 
 // --- the value ------------------------------------------------------------------
 
-/// The payload as each type has it. The caller checks the type first.
-impl Mixed {
-    fn bool_val(&self) -> bool {
-        self.w[0] as u8 != 0
-    }
-    fn float_val(&self) -> f32 {
-        f32::from_bits(self.w[0] as u32)
-    }
-    fn double_val(&self) -> f64 {
-        f64::from_bits(self.w[0])
-    }
-    pub(crate) fn decimal_val(&self) -> Decimal128 {
-        Decimal128 { w: self.w }
-    }
-    /// The seconds and nanoseconds of a timestamp.
-    fn timestamp_val(&self) -> (i64, i32) {
-        (self.int_val(), self.w[1] as i32)
-    }
-    /// The first `N` bytes.
-    fn bytes_val<const N: usize>(&self) -> [u8; N] {
-        core::array::from_fn(|i| self.payload_bytes()[i])
-    }
-    /// A string or a binary, or `None` if it points to nothing.
-    ///
-    /// # Safety
-    /// If this is a string or a binary, its data must be readable, and not change, during `'a`.
-    unsafe fn data_val<'a>(&self) -> Option<&'a [u8]> {
-        debug_assert!(self.is_type(data_type::STRING) || self.is_type(data_type::BINARY));
-        // SAFETY: same contract.
-        unsafe { self.get_string().as_bytes() }
-    }
-
+impl Mixed<'_> {
     /// `export_to_type<float>()`: zero for a type that is not converted.
     fn to_f32(self) -> f32 {
-        match self.data_type() {
-            data_type::INT => self.int_val() as f32,
-            data_type::FLOAT => self.float_val(),
+        match self {
+            Mixed::Int(value) => value as f32,
+            Mixed::Float(value) => value,
             _ => 0.0,
         }
     }
     /// `export_to_type<double>()`
     pub(crate) fn to_f64(self) -> f64 {
-        match self.data_type() {
-            data_type::INT => self.int_val() as f64,
-            data_type::FLOAT => f64::from(self.float_val()),
-            data_type::DOUBLE => self.double_val(),
+        match self {
+            Mixed::Int(value) => value as f64,
+            Mixed::Float(value) => value.into(),
+            Mixed::Double(value) => value,
             _ => 0.0,
         }
     }
     /// `export_to_type<Decimal128>()`. A float keeps 7 digits and a double 15.
     fn to_decimal(self) -> Decimal128 {
-        match self.data_type() {
-            data_type::INT => Decimal128::from_i64(self.int_val()),
-            data_type::FLOAT => Decimal128::from_f64(f64::from(self.float_val()), true),
-            data_type::DOUBLE => Decimal128::from_f64(self.double_val(), false),
-            data_type::DECIMAL => self.decimal_val(),
+        match self {
+            Mixed::Int(value) => Decimal128::from_i64(value),
+            Mixed::Float(value) => Decimal128::from_f64(value.into(), true),
+            Mixed::Double(value) => Decimal128::from_f64(value, false),
+            Mixed::Decimal(value) => value,
             _ => Decimal128::new(),
         }
     }
@@ -153,9 +111,9 @@ pub fn types_are_comparable(lhs: &Mixed, rhs: &Mixed) -> bool {
 /// `bool Mixed::accumulate_numeric_to(Decimal128&) const noexcept`: adds the value, if it is a
 /// number.
 pub fn accumulate_numeric_to(this: &Mixed, destination: &mut Decimal128) -> bool {
-    let is_number = match this.data_type() {
-        data_type::INT | data_type::DOUBLE | data_type::FLOAT => true,
-        data_type::DECIMAL => !this.decimal_val().is_nan(),
+    let is_number = match this {
+        Mixed::Int(_) | Mixed::Double(_) | Mixed::Float(_) => true,
+        Mixed::Decimal(value) => !value.is_nan(),
         _ => false,
     };
     if is_number {
@@ -196,98 +154,59 @@ fn compare_long_to_double(lhs: i64, rhs: f64) -> Ordering {
     }
 }
 
-/// `TypeOfValue(int64_t)`: the attributes, which must not be 0. Throws if they are.
-fn type_of_value(attributes: i64) -> i64 {
-    let mut value = MaybeUninit::<TypeOfValue>::uninit();
-    // SAFETY: the constructor initializes the value.
-    unsafe {
-        type_of_value_ctor(value.as_mut_ptr(), attributes); // Throws
-        value.assume_init().m_attributes
-    }
+/// `int Mixed::compare(const Mixed&) const noexcept`
+pub fn compare(this: &Mixed, other: &Mixed) -> i32 {
+    cmp(this, other) as i32
 }
 
-/// `int Mixed::compare(const Mixed&) const noexcept`
-///
-/// # Safety
-/// The data of a string or a binary must be readable.
-pub unsafe fn compare(this: &Mixed, other: &Mixed) -> i32 {
-    // SAFETY: same contract.
-    unsafe { cmp(this, other) as i32 }
+/// The order of values of types that are not compared by value. "Changing these values breaks the file format for
+/// `Set<Mixed>`."
+fn sorting_rank(value: &Mixed) -> i32 {
+    match value {
+        Mixed::Null => -1,
+        Mixed::Bool(_) => 0,
+        Mixed::Int(_) | Mixed::Float(_) | Mixed::Double(_) | Mixed::Decimal(_) => 1,
+        Mixed::String(_) => 2,
+        Mixed::Binary(_) => 3,
+        Mixed::Timestamp(_) => 4,
+        Mixed::ObjectId(_) => 5,
+        Mixed::Uuid(_) => 6,
+        Mixed::TypedLink(_) => 7,
+        Mixed::Link(_) | Mixed::TypeOfValue(_) => 8,
+        Mixed::List(_) => 9,
+        Mixed::Set(_) => 10,
+        Mixed::Dictionary(_) => 11,
+    }
 }
 
 /// Null sorts first. Numbers compare by value, and other types that differ by rank.
-///
-/// # Safety
-/// As for [`compare`].
-pub(crate) unsafe fn cmp(a: &Mixed, b: &Mixed) -> Ordering {
-    use data_type::*;
-    if a.is_null() || b.is_null() {
-        return b.is_null().cmp(&a.is_null());
-    }
-    match (a.data_type(), b.data_type()) {
-        (BOOL, BOOL) => a.bool_val().cmp(&b.bool_val()),
-        (INT, INT) | (LINK, LINK) => a.int_val().cmp(&b.int_val()),
-        (INT, FLOAT | DOUBLE) => compare_long_to_double(a.int_val(), b.to_f64()),
-        (FLOAT | DOUBLE, INT) => compare_long_to_double(b.int_val(), a.to_f64()).reverse(),
-        (FLOAT, FLOAT) => compare_float(a.float_val(), b.float_val(), f32::to_bits),
-        (FLOAT | DOUBLE, FLOAT | DOUBLE) => compare_f64(a.to_f64(), b.to_f64()),
-        (DECIMAL, INT | FLOAT | DOUBLE | DECIMAL) | (INT | FLOAT | DOUBLE, DECIMAL) => {
+pub(crate) fn cmp(a: &Mixed, b: &Mixed) -> Ordering {
+    use Mixed::*;
+    match (*a, *b) {
+        (Null, _) | (_, Null) => b.is_null().cmp(&a.is_null()),
+        (Bool(a), Bool(b)) => a.cmp(&b),
+        (Int(a), Int(b)) | (Link(a), Link(b)) => a.cmp(&b),
+        (Int(a), Float(_) | Double(_)) => compare_long_to_double(a, b.to_f64()),
+        (Float(_) | Double(_), Int(b)) => compare_long_to_double(b, a.to_f64()).reverse(),
+        (Float(a), Float(b)) => compare_float(a, b, f32::to_bits),
+        (Float(_) | Double(_), Float(_) | Double(_)) => compare_f64(a.to_f64(), b.to_f64()),
+        (Decimal(_), Int(_) | Float(_) | Double(_) | Decimal(_)) | (Int(_) | Float(_) | Double(_), Decimal(_)) => {
             a.to_decimal().cxx_cmp(&b.to_decimal())
         }
-        // SAFETY: same contract. `None` comes before every string.
-        (STRING, STRING) => unsafe { a.data_val().cmp(&b.data_val()) },
-        // SAFETY: same contract.
-        (BINARY, BINARY) => unsafe { a.data_val().unwrap_or_default().cmp(b.data_val().unwrap_or_default()) },
-        (TIMESTAMP, TIMESTAMP) => a.timestamp_val().cmp(&b.timestamp_val()),
-        (OBJECT_ID, OBJECT_ID) => a.bytes_val::<12>().cmp(&b.bytes_val::<12>()),
-        (UUID, UUID) => a.bytes_val::<16>().cmp(&b.bytes_val::<16>()),
-        (TYPED_LINK, TYPED_LINK) => {
-            let keys = |m: &Mixed| (m.link().table, m.link().key);
-            keys(a).cmp(&keys(b))
-        }
-        (TYPE_OF_VALUE, TYPE_OF_VALUE) => {
-            if type_of_value(a.int_val()) & type_of_value(b.int_val()) != 0 {
-                Ordering::Equal
-            } else {
-                a.int_val().cmp(&b.int_val())
-            }
-        }
-        (LIST | DICTIONARY | SET, _) => a.m_type.cmp(&b.m_type),
-        (
-            BOOL | INT | STRING | BINARY | FLOAT | DOUBLE | TIMESTAMP | OBJECT_ID | DECIMAL | LINK | TYPED_LINK | UUID,
-            _,
-        ) => {
-            // The REALM_ASSERT on distinct ranks is compiled out.
-            let rank = |m: &Mixed| SORTING_RANK[m.m_type as usize];
-            if rank(a) > rank(b) {
-                Ordering::Greater
-            } else {
-                Ordering::Less
-            }
-        }
-        _ => unsupported(c"Assertion failed: false && \"Compare not supported for this column type\"", 342),
+        (String(a), String(b)) | (Binary(a), Binary(b)) => a.cmp(b),
+        (Timestamp(a), Timestamp(b)) => a.cmp(&b),
+        (ObjectId(a), ObjectId(b)) => a.cmp(&b),
+        (Uuid(a), Uuid(b)) => a.cmp(&b),
+        (TypedLink(a), TypedLink(b)) => (a.table, a.key).cmp(&(b.table, b.key)),
+        (TypeOfValue(a), TypeOfValue(b)) if type_of_value(a) & type_of_value(b) != 0 => Ordering::Equal,
+        (TypeOfValue(a), TypeOfValue(b)) => a.cmp(&b),
+        (List(_) | Dictionary(_) | Set(_), _) => a.data_type().cmp(&b.data_type()),
+        (TypeOfValue(_), _) => unsupported(c"Assertion failed: false && \"Compare not supported for this column type\"", 342),
+        // The REALM_ASSERT on distinct ranks is compiled out.
+        _ if sorting_rank(a) > sorting_rank(b) => Ordering::Greater,
+        _ => Ordering::Less,
     }
 }
-
-// --- export_to_type<T> --------------------------------------------------------
-
-// --- get<std::optional<T>> ----------------------------------------------------
-// std::optional<T> is `{T payload; bool engaged}`, trivially copyable here; the
-// repr(C) types get the same SysV classification as the C++ ones.
-
-/// `std::optional<ObjectId>`
-#[repr(C)]
-pub struct OptObjectId {
-    v: ObjectIdV,
-    engaged: bool,
-}
-/// `std::optional<UUID>`
-#[repr(C)]
-pub struct OptUuid {
-    v: UuidV,
-    engaged: bool,
-}
-const _: () = assert!(size_of::<OptUuid>() == L::OPTIONAL_UUID_SIZE && size_of::<OptObjectId>() == 13);
 
 // --- arithmetic ---------------------------------------------------------------
 
@@ -301,12 +220,12 @@ struct Arith {
 
 impl Arith {
     /// Null unless both are numbers. The common type is the one with the higher `DataType`.
-    fn apply(&self, a: &Mixed, b: &Mixed) -> Mixed {
+    fn apply(&self, a: &Mixed, b: &Mixed) -> Mixed<'static> {
         if a.is_null() || b.is_null() {
             return Mixed::NULL;
         }
         match a.data_type().max(b.data_type()) {
-            data_type::INT => Mixed::from_int((self.int)(a.int_val(), b.int_val())),
+            data_type::INT => Mixed::Int((self.int)(a.int_val(), b.int_val())),
             data_type::FLOAT => mixed_float((self.float)(a.to_f32(), b.to_f32())),
             data_type::DOUBLE => mixed_double((self.double)(a.to_f64(), b.to_f64())),
             data_type::DECIMAL => mixed_decimal(&(self.decimal)(a.to_decimal(), b.to_decimal())),
@@ -344,22 +263,22 @@ macro_rules! sse {
 sse!(f32, 0x0040_0000, 0xffc0_0000);
 sse!(f64, 0x0008_0000_0000_0000, 0xfff8_0000_0000_0000);
 
-pub fn add(this: &Mixed, rhs: &Mixed) -> Mixed {
+pub fn add(this: &Mixed, rhs: &Mixed) -> Mixed<'static> {
     let decimal = |mut a, b| *dec::add_assign(&mut a, b);
     Arith { int: i64::wrapping_add, float: |a, b| b.op(a, |b, a| a + b), double: |a, b| b.op(a, |b, a| a + b), decimal }
         .apply(this, rhs)
 }
-pub fn sub(this: &Mixed, rhs: &Mixed) -> Mixed {
+pub fn sub(this: &Mixed, rhs: &Mixed) -> Mixed<'static> {
     let decimal = |mut a, b| *dec::sub_assign(&mut a, b);
     Arith { int: i64::wrapping_sub, float: |a, b| a.op(b, |a, b| a - b), double: |a, b| a.op(b, |a, b| a - b), decimal }
         .apply(this, rhs)
 }
-pub fn mul(this: &Mixed, rhs: &Mixed) -> Mixed {
+pub fn mul(this: &Mixed, rhs: &Mixed) -> Mixed<'static> {
     let decimal = |a, b| dec::mul_dec(&a, b);
     Arith { int: i64::wrapping_mul, float: |a, b| b.op(a, |b, a| a * b), double: |a, b| b.op(a, |b, a| a * b), decimal }
         .apply(this, rhs)
 }
-pub fn div(this: &Mixed, rhs: &Mixed) -> Mixed {
+pub fn div(this: &Mixed, rhs: &Mixed) -> Mixed<'static> {
     let decimal = |a, b| dec::div_dec(&a, b);
     Arith { int: int_div, float: |a, b| a.op(b, |a, b| a / b), double: |a, b| a.op(b, |a, b| a / b), decimal }
         .apply(this, rhs)
@@ -376,126 +295,71 @@ fn exact_i32(value: f64) -> Option<i32> {
 /// `StringData Mixed::get_index_data(std::array<char, 16>&) const noexcept`: the bytes that the
 /// string index has for the value. They are in `buffer`, unless the value has a string or a
 /// binary. A number has the same bytes in each type that can represent it.
-pub fn get_index_data(this: &Mixed, buffer: &mut [u8; 16]) -> StringData {
-    let mut put = |bytes: &[u8]| {
-        buffer[..bytes.len()].copy_from_slice(bytes);
-        StringData { data: buffer.as_ptr(), size: bytes.len() }
-    };
-    let payload = this.payload_bytes();
-    let whole = match this.data_type() {
-        data_type::INT => Some(this.int_val()),
-        data_type::BOOL => Some(i64::from(this.bool_val())),
-        data_type::FLOAT | data_type::DOUBLE => exact_i32(this.to_f64()).map(i64::from),
-        data_type::DECIMAL => this.decimal_val().to_int(),
+pub fn get_index_data<'a>(this: &Mixed<'a>, buffer: &'a mut [u8; 16]) -> Option<&'a [u8]> {
+    fn put<'a>(buffer: &'a mut [u8; 16], bytes: &[u8]) -> Option<&'a [u8]> {
+        let (data, _) = buffer.split_at_mut(bytes.len());
+        data.copy_from_slice(bytes);
+        Some(data)
+    }
+    let whole = match *this {
+        Mixed::Int(value) => Some(value),
+        Mixed::Bool(value) => Some(value.into()),
+        Mixed::Float(_) | Mixed::Double(_) => exact_i32(this.to_f64()).map(i64::from),
+        Mixed::Decimal(value) => value.to_int(),
         _ => None,
     };
     if let Some(whole) = whole {
-        return put(&whole.to_ne_bytes());
+        return put(buffer, &whole.to_le_bytes());
     }
-    let constant = |text: &'static [u8]| StringData { data: text.as_ptr(), size: text.len() };
-    match this.data_type() {
-        -1 => StringData::NULL,
-        data_type::FLOAT => put(&payload[..4]),
-        data_type::DOUBLE => put(&payload[..8]),
-        data_type::STRING | data_type::BINARY => this.get_string(),
-        data_type::TIMESTAMP | data_type::OBJECT_ID => put(&payload[..12]),
-        data_type::DECIMAL | data_type::UUID => put(&payload),
-        data_type::TYPED_LINK => {
-            // The table comes first.
-            let mut keys = [0; 12];
-            keys[..4].copy_from_slice(&payload[8..12]);
-            keys[4..].copy_from_slice(&payload[..8]);
-            put(&keys)
+    match *this {
+        Mixed::Null => None,
+        Mixed::Float(value) => put(buffer, &value.to_le_bytes()),
+        Mixed::Double(value) => put(buffer, &value.to_le_bytes()),
+        Mixed::String(data) | Mixed::Binary(data) => Some(data),
+        Mixed::Timestamp(value) => {
+            put(buffer, &[&value.seconds.to_le_bytes()[..], &value.nanoseconds.to_le_bytes()].concat())
         }
-        data_type::DICTIONARY => constant(b"__Dictionary__"),
-        data_type::LIST => constant(b"__List__"),
+        Mixed::ObjectId(id) => put(buffer, &id.0),
+        Mixed::Uuid(id) => put(buffer, &id.0),
+        Mixed::Decimal(value) => put(buffer, value.w.map(u64::to_le_bytes).as_flattened()),
+        Mixed::TypedLink(link) => put(buffer, &[&link.table.to_le_bytes()[..], &link.key.to_le_bytes()].concat()),
+        Mixed::Dictionary(_) => Some(b"__Dictionary__"),
+        Mixed::List(_) => Some(b"__List__"),
         _ => unsupported(c"Assertion failed: false && \"Index not supported for this column type\"", 753),
     }
 }
 
 // --- operator<< and to_string -----------------------------------------------------
 
-/// `print_value<ObjLink>` (the generic template).
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place.
-unsafe fn print_value_obj_link(ret: *mut u8, m: &Mixed) {
-    let link = m.link();
-    let print = |out: &mut OStream| {
-        out.put(b'{').write(b"TableKey(").ulong(u64::from(link.table)).write(b")").put(b',');
-        out.write(b"ObjKey(").long(link.key).write(b")").put(b'}');
-    };
-    // SAFETY: same contract.
-    unsafe { written_into(ret.cast(), print) } // Throws
-}
-
 /// `out << m`
-///
-/// # Safety
-/// As for [`compare`].
-unsafe fn print_mixed(out: &mut OStream, m: &Mixed) {
-    let [a, b] = m.w;
-    // `print_value` of the types that have it, which returns a string.
-    // SAFETY: same contract. Each of these constructs a string at `ret`, from the payload of the
-    // type that it is for.
-    let print_value = |ret: *mut u8| unsafe {
-        match m.data_type() {
-            data_type::STRING => {
-                print_value_string(ret, a as *const u8, b as usize); // Throws
-            }
-            data_type::BINARY => {
-                print_value_binary(ret, a as *const u8, b as usize); // Throws
-            }
-            data_type::TIMESTAMP => {
-                print_value_timestamp(ret, a, b); // Throws
-            }
-            data_type::DECIMAL => {
-                dec::to_string(ret, &m.decimal_val()); // Throws
-            }
-            data_type::OBJECT_ID => {
-                print_value_object_id(ret, a, b); // Throws
-            }
-            data_type::LINK => {
-                print_value_obj_key(ret, m.int_val()); // Throws
-            }
-            data_type::TYPED_LINK => print_value_obj_link(ret, m), // Throws
-            data_type::UUID => {
-                print_value_uuid(ret, a, b); // Throws
-            }
-            _ => StdString::construct_from(ret.cast(), b""),
+fn print_mixed(out: &mut OStream, m: &Mixed) {
+    let text = match *m {
+        Mixed::Null => b"null".to_vec(),
+        Mixed::Int(value) => value.to_string().into_bytes(),
+        Mixed::Bool(value) => print_value_bool(value).to_vec(),
+        Mixed::Float(_) | Mixed::Double(_) => {
+            out.double(m.to_f64());
+            return;
         }
+        Mixed::String(text) => print_value_string(Some(text)),
+        Mixed::Binary(data) => print_value_binary(Some(data)),
+        Mixed::Timestamp(value) => print_value_timestamp(value),
+        Mixed::Decimal(value) => value.to_text().into(),
+        Mixed::ObjectId(id) => print_value_object_id(&id),
+        Mixed::Link(key) => print_value_obj_key(key),
+        Mixed::TypedLink(link) => format!("{{TableKey({}),ObjKey({})}}", link.table, link.key).into_bytes(),
+        Mixed::Uuid(id) => print_value_uuid(&id),
+        Mixed::List(_) => b"list".to_vec(),
+        Mixed::Set(_) => b"set".to_vec(),
+        Mixed::Dictionary(_) => b"dictionary".to_vec(),
+        Mixed::TypeOfValue(_) => return,
     };
-    let text: &[u8] = match m.data_type() {
-        -1 => b"null",
-        data_type::INT => {
-            out.long(m.int_val()); // Throws
-            return;
-        }
-        data_type::BOOL if m.bool_val() => b"true",
-        data_type::BOOL => b"false",
-        data_type::FLOAT | data_type::DOUBLE => {
-            out.double(m.to_f64()); // Throws
-            return;
-        }
-        data_type::LIST => b"list",
-        data_type::SET => b"set",
-        data_type::DICTIONARY => b"dictionary",
-        MIXED | TYPE_OF_VALUE => return,
-        _ => {
-            let mut text = StdStringObj::new();
-            // SAFETY: the guard has room for the string, and stays in place.
-            unsafe { text.construct(print_value) }; // Throws
-            out.write(text.string().as_bytes()); // Throws
-            return;
-        }
-    };
-    out.write(text); // Throws
+    out.write(&text);
 }
 
-impl Print for Mixed {
+impl Print for Mixed<'_> {
     fn print(&self, out: &mut OStream) {
-        // SAFETY: a string in it is that of a live object, or of the caller.
-        unsafe { print_mixed(out, self) } // Throws
+        print_mixed(out, self) // Throws
     }
 }
 
@@ -513,37 +377,15 @@ fn print_hex(out: &mut OStream, data: &[u8], max_size: usize) {
     out.put(b'"'); // Throws
 }
 
-/// `std::string Mixed::to_string(size_t max_size) const noexcept`
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place. Else as for [`compare`].
-pub unsafe fn to_string(ret: *mut u8, this: &Mixed, max_size: usize) -> *mut u8 {
-    let string = ret.cast::<StdString>();
-    // SAFETY: same contract.
-    unsafe {
-        match this.data_type() {
-            data_type::STRING => {
-                let data = this.data_val().unwrap_or_default();
-                StdString::construct_from(string, b"\"");
-                with_string(&data[..data.len().min(max_size)], |text| {
-                    if data.len() > max_size {
-                        text.append(b" ...");
-                    }
-                    (*string).append(text.as_bytes());
-                });
-                (*string).append(b"\"");
-            }
-            data_type::BINARY => {
-                let data = this.data_val().unwrap_or_default();
-                written_into(string, |out| print_hex(out, data, max_size));
-            }
-            data_type::TIMESTAMP => {
-                let (seconds, nanoseconds) = this.timestamp_val();
-                let value = Timestamp { seconds, nanoseconds, is_null: false };
-                StdString::construct_from(string, timestamp_text(&value, &mut [0; 32]).to_bytes());
-            }
-            _ => written_into(string, |out| this.print(out)),
+/// `to_string(max_size)`: the value for a line of the log.
+pub(crate) fn to_log_text(value: &Mixed, max_size: usize) -> Vec<u8> {
+    match *value {
+        Mixed::String(text) => {
+            let more: &[u8] = if text.len() > max_size { b" ..." } else { b"" };
+            [b"\"", &text[..text.len().min(max_size)], more, b"\""].concat()
         }
+        Mixed::Binary(data) => OStream::text_of(|out| print_hex(out, data, max_size)),
+        Mixed::Timestamp(value) => timestamp_text(&value, &mut [0; 32]).to_bytes().to_vec(),
+        _ => OStream::text_of(|out| value.print(out)),
     }
-    ret
 }

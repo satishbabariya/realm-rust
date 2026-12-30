@@ -1,36 +1,14 @@
 //! Port of `realm/query_value.cpp`: `TypeOfValue`, the value behind RQL's
 //! `@type` operator (`mix.@type == 'int'`, `oi.@type == 'numeric'`).
 //!
-//! `TypeOfValue` is `{ int64_t m_attributes; }`, a bit set of `Attribute`s.
-//! Results reach only query output, which the harness judges by stdout
-//! (trace `queries_type`).
-//!
-//! Deviations, all off the traced paths:
-//! * `attribute_map` is a Rust `static` table, not a `std::vector` built by a
-//!   static initializer, so startup makes no heap allocation for it. During
-//!   queries the heap use matches the C++: `get_single_from` resizes a
-//!   `std::string` exactly as the C++ does.
-//! * `to_string` builds its result in Rust and copies it into a fresh
-//!   `std::string`. It skips the C++ temporaries (`std::vector`,
-//!   `std::accumulate`, `util::format`), which are heap-visible, but no trace
-//!   reaches it.
-//! * `REALM_ASSERT_RELEASE` failures abort with no message
-//!   (`util::terminate` prints one first).
+//! A `TypeOfValue` is an `i64`: a bit set of the attributes below. `REALM_ASSERT_RELEASE` failures abort with no message.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![forbid(unsafe_code)]
 
 use crate::throw::{Class, throw};
 use crate::abi::layout as L;
-use crate::unicode::{std_string_dispose, std_string_from_bytes, std_string_init_resized};
 use crate::to_string::format;
-use crate::types::Printable;
-
-#[repr(C)]
-pub struct TypeOfValue {
-    pub m_attributes: i64,
-}
-const _: () = assert!(core::mem::size_of::<TypeOfValue>() == L::TypeOfValue_SIZE);
+use crate::types::{Mixed, Printable};
 
 // enum TypeOfValue::Attribute
 const NULL: i64 = 0x0001;
@@ -152,9 +130,6 @@ fn data_type_name(t: i32) -> &'static [u8] {
     }
 }
 
-extern "C" {
-}
-
 /// `throw query_parser::InvalidQueryArgError(msg)`.
 #[cold]
 fn throw_invalid_query_arg(msg: &[u8]) -> ! {
@@ -171,26 +146,7 @@ fn throw_invalid_query_arg_fmt(fmt: &core::ffi::CStr, args: &[&[u8]]) -> ! {
 
 /// `get_single_from(std::string_view)`: case-insensitive (ASCII) lookup.
 pub(crate) fn get_single_from(str_: &[u8]) -> i64 {
-    // std::string lower_str; lower_str.resize(str.size()); std::transform(toLowerAscii)
-    // u64 storage: std::string's words need 8-byte alignment.
-    let mut lower = [0u64; L::StdString_SIZE / 8];
-    let lower = lower.as_mut_ptr() as *mut u8;
-    // SAFETY: `lower` is std::string storage; init_resized constructs a
-    // string of `str_.len()` chars and returns its writable buffer.
-    let p = unsafe { std_string_init_resized(lower, str_.len()) };
-    for (i, &c) in str_.iter().enumerate() {
-        // toLowerAscii: isascii(c) && isupper(c) ? _tolower(c) : c ("C" locale)
-        // SAFETY: `i < str_.len()`, the buffer's length.
-        unsafe { *p.add(i) = if c < 0x80 && c.is_ascii_uppercase() { c + 0x20 } else { c } };
-    }
-    // SAFETY: the buffer holds `str_.len()` initialised bytes until the
-    // dispose below; the slice is not used after it.
-    let found = unsafe {
-        let lower_str = core::slice::from_raw_parts(p, str_.len());
-        let found = ATTRIBUTE_MAP.iter().find(|(name, _)| *name == lower_str).map(|&(_, a)| a);
-        std_string_dispose(lower);
-        found
-    };
+    let found = ATTRIBUTE_MAP.iter().find(|(name, _)| *name == str_.to_ascii_lowercase()).map(|&(_, a)| a);
     match found {
         Some(a) => a,
         None => {
@@ -235,35 +191,12 @@ fn attribute_from(t: i32) -> i64 {
     throw_invalid_query_arg_fmt(c"Invalid value '%1' cannot be converted to 'TypeOfValue'", &[data_type_name(t)])
 }
 
-/// `TypeOfValue::TypeOfValue(int64_t attributes)`
-/// # Safety
-/// `this` points to writable storage for a `TypeOfValue`.
-pub unsafe fn ctor_attributes_c1(this: *mut TypeOfValue, attributes: i64) {
-    // SAFETY: same contract.
-    unsafe { ctor_attributes_c2(this, attributes) }
-}
-/// # Safety
-/// `this` points to writable storage for a `TypeOfValue`.
-pub unsafe fn ctor_attributes_c2(this: *mut TypeOfValue, attributes: i64) {
-    // SAFETY: the caller guarantees `this` is writable.
-    unsafe { (*this).m_attributes = attributes };
+/// `TypeOfValue(int64_t)`: the attributes, which must not be 0.
+pub(crate) fn type_of_value(attributes: i64) -> i64 {
     if attributes == 0 {
         throw_invalid_query_arg(b"Invalid value 0 found when converting to TypeOfValue; a type must be specified");
     }
-}
-
-/// `TypeOfValue(const Mixed&)`: null, or `attribute_from(value.get_type())`
-/// where `get_type()` is `DataType(m_type - 1)`.
-///
-/// # Safety
-/// `value` points to a live `Mixed`.
-unsafe fn from_mixed(value: *const u8) -> i64 {
-    // SAFETY: the caller guarantees a live Mixed; m_type is its i32 tag.
-    let m_type = unsafe { *(value.add(L::Mixed_m_type) as *const i32) };
-    if m_type == 0 {
-        return NULL;
-    }
-    attribute_from(m_type - 1)
+    attributes
 }
 
 /// `TypeOfValue(const ColKey&)`: `DataType(col_key.get_type())`, where the
@@ -281,19 +214,10 @@ fn attribute_name_of(att: i64) -> Option<&'static [u8]> {
     ATTRIBUTE_MAP.iter().find(|&&(_, a)| a == att).map(|&(n, _)| n)
 }
 
-/// `std::string TypeOfValue::to_string() const` (sret). See the module doc
-/// for the heap deviation.
-///
-/// # Safety
-/// `out` is uninitialised storage for a `std::string`; `this` points to a
-/// live `TypeOfValue`.
-pub unsafe fn to_string(out: *mut u8, this: *const TypeOfValue) -> *mut u8 {
-    // SAFETY: the caller guarantees `this` is live.
-    let att = unsafe { (*this).m_attributes };
-    if let Some(v) = attribute_name_of(att) {
-        // SAFETY: the caller guarantees `out` is string storage.
-        unsafe { std_string_from_bytes(out, v) };
-        return out;
+/// `TypeOfValue(attributes).to_string()`: the name of the attributes, or of each of them.
+pub(crate) fn type_names(att: i64) -> Vec<u8> {
+    if let Some(name) = attribute_name_of(att) {
+        return name.to_vec();
     }
     let mut values: Vec<&[u8]> = Vec::new();
     let mut bit_to_check: i64 = 1;
@@ -309,25 +233,13 @@ pub unsafe fn to_string(out: *mut u8, this: *const TypeOfValue) -> *mut u8 {
     if values.is_empty() {
         std::process::abort(); // REALM_ASSERT_RELEASE(values.size() > 0)
     }
-    if values.len() == 1 {
-        // SAFETY: the caller guarantees `out` is string storage.
-        unsafe { std_string_from_bytes(out, values[0]) };
-    } else {
-        let mut s: Vec<u8> = b"{".to_vec();
-        s.extend_from_slice(values[0]);
-        for v in &values[1..] {
-            s.extend_from_slice(b", ");
-            s.extend_from_slice(v);
-        }
-        s.push(b'}');
-        // SAFETY: the caller guarantees `out` is string storage.
-        unsafe { std_string_from_bytes(out, &s) };
+    if let [name] = *values {
+        return name.to_vec();
     }
-    out
+    [b"{", &*values.join(&b", "[..]), b"}"].concat()
 }
 
 /// `TypeOfValue(const Mixed&)`: the attributes of the type of a value.
-pub(crate) fn attributes_of(value: &crate::types::Mixed) -> i64 {
-    // SAFETY: the value is a live `Mixed`.
-    unsafe { from_mixed((value as *const crate::types::Mixed).cast()) }
+pub(crate) fn attributes_of(value: &Mixed) -> i64 {
+    if value.is_null() { NULL } else { attribute_from(value.data_type()) }
 }

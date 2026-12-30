@@ -9,7 +9,7 @@ use crate::lst::KeyE;
 use crate::obj::Obj;
 use crate::obj_list::ObjList;
 use crate::table::objects::batch_erase_rows;
-use crate::table::{Table, TableVersion, TableVersions};
+use crate::table::{Table, TableVersions};
 use crate::to_string::OStream;
 use crate::types::Printable;
 use crate::dictionary::json::LinkPrinter;
@@ -34,8 +34,8 @@ impl LnkSet {
 
     /// `LnkSet(const LnkSet& other)`
     fn copy(&self) -> Self {
-        let copy = Self::from_set(self.set.copy());
-        copy.unresolved.copy_from(&self.unresolved); // Throws
+        let mut copy = Self::from_set(self.set.copy());
+        copy.unresolved = self.unresolved.clone();
         copy
     }
 
@@ -73,8 +73,7 @@ impl LnkSet {
     /// Runs `f` with `*get_target_table()`.
     fn with_target_table<R>(&self, f: impl FnOnce(&Table) -> R) -> R {
         let table = self.set.base.target_table(); // Throws
-        // SAFETY: the target table is alive as long as the set is used.
-        f(unsafe { Table::from_ref(&table) }) // Throws
+        f(table.table()) // Throws
     }
 }
 
@@ -108,8 +107,7 @@ impl LnkSet {
             return usize::MAX;
         }
         self.update_if_needed(); // Throws
-        // SAFETY: a key has no data.
-        match unsafe { self.set.find(key) } {
+        match self.set.find(key) {
             usize::MAX => usize::MAX,
             ndx => self.unresolved.to_virtual(ndx),
         }
@@ -160,24 +158,24 @@ impl CollectionBase for LnkSet {
     }
 
     /// A typed link to the target table.
-    fn get_any(&self, ndx: usize) -> Mixed {
+    fn get_any(&self, ndx: usize) -> Mixed<'_> {
         self.update_if_needed(); // Throws
         let key = self.set.get(self.unresolved.to_real(ndx)); // Throws
         Mixed::from_link(ObjLink::new(key, self.with_target_table(Table::key))) // Throws
     }
 
-    unsafe fn find_any(&self, value: Mixed) -> usize {
+    fn find_any(&self, value: Mixed) -> usize {
         if value.is_type(data_type::LINK) {
             return self.find(value.int_val()); // Throws
         }
         // Throws
-        if value.is_type(data_type::TYPED_LINK) && value.link().table == self.with_target_table(Table::key) {
+        if value.as_link().is_some_and(|link| link.table == self.with_target_table(Table::key)) {
             return self.find(value.link().key); // Throws
         }
         usize::MAX
     }
 
-    fn aggregate(&self, kind: Aggregate) -> Option<Mixed> {
+    fn aggregate(&self, kind: Aggregate) -> Option<Mixed<'_>> {
         self.set.aggregate(kind) // Throws
     }
     fn clear(&self) {
@@ -212,16 +210,14 @@ impl CollectionBase for LnkSet {
 }
 
 impl SetBase for LnkSet {
-    unsafe fn insert_any(&self, value: Mixed) -> Pair {
+    fn insert_any(&self, value: Mixed) -> Pair {
         self.update_if_needed(); // Throws
-        // SAFETY: same contract.
-        self.inserted(unsafe { self.set.insert_any(value) }) // Throws
+        self.inserted(self.set.insert_any(value)) // Throws
     }
 
     /// As in C++, this does not update the set first.
-    unsafe fn erase_any(&self, value: Mixed) -> Pair {
-        // SAFETY: same contract.
-        self.erased(unsafe { self.set.erase_any(value) }) // Throws
+    fn erase_any(&self, value: Mixed) -> Pair {
+        self.erased(self.set.erase_any(value)) // Throws
     }
 }
 
@@ -245,7 +241,7 @@ impl ObjList for LnkSet {
     fn add_dependencies(&self, versions: &mut TableVersions) {
         if self.is_attached() {
             let table = self.obj().table(); // Throws
-            versions.push(TableVersion { table: table.key(), content_version: table.content_version() }); // Throws
+            versions.push(table.content_version()); // Throws
         }
     }
 

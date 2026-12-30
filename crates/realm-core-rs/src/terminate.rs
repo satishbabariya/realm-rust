@@ -33,7 +33,7 @@ pub(crate) fn terminate_with_info(message: &CStr, file: &str, line: i64, names: 
     // A panic from here on must not unwind.
     crate::error::noexcept(|| {
         let mut report = OStream::text_of(|out| write_report(out, message, file, line, names, values));
-        report.extend(backtrace::capture().text());
+        report.extend(backtrace::backtrace_text());
         report.extend(b"\n!!! IMPORTANT: Please report this at https://github.com/realm/realm-core/issues/new/choose");
         // There is nothing to do if that fails.
         _ = std::io::stderr().write_all(&report);

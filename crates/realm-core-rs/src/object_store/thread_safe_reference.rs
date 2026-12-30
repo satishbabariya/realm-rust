@@ -18,7 +18,6 @@ use crate::db::txn::TransactionRef;
 use crate::obj::Obj;
 use crate::query::q::Query;
 use crate::sort_descriptor::DescriptorOrdering;
-use crate::table::Table;
 
 /// `PayloadPolicy::Stay`
 const PAYLOAD_POLICY_STAY: i32 = 1;
@@ -66,8 +65,7 @@ fn find_object<T>(find: impl FnOnce() -> T) -> Option<T> {
 fn get_object(realm: &Realm, table_key: u32, key: i64) -> Obj {
     let transaction = realm.transaction(); // Throws
     let table = transaction.group().table_ref(table_key); // Throws
-    // SAFETY: the table is one of the transaction.
-    unsafe { Table::from_ref(&table) }.clusters.get(key) // Throws
+    table.table().clusters.get(key) // Throws
 }
 
 /// A reference to a list, a set or a dictionary.
@@ -109,8 +107,7 @@ impl CollectionReference {
         let PropertyOfObject { table_key, key, col_key } = self.property;
         let resolved = find_object(|| {
             let obj = get_object(realm, table_key, key); // Throws
-            // SAFETY: the object is one of this realm.
-            unsafe { Collection::of_object(realm, &obj, col_key) } // Throws
+            Collection::of_object(realm, &obj, col_key) // Throws
         });
         resolved.unwrap_or_else(Collection::detached)
     }
@@ -199,8 +196,7 @@ impl ResultsReference {
             Elements::OfCollection(PropertyOfObject { table_key, key, col_key }) => {
                 let transaction = realm.transaction(); // Throws
                 let table = transaction.group().table_ref(*table_key); // Throws
-                // SAFETY: the table is one of the transaction.
-                let objects = unsafe { &Table::from_ref(&table).clusters };
+                let objects = &table.table().clusters;
                 // Without the object, a detached collection of the type of the column makes the results invalid rather
                 // than empty, as for the other kinds of reference.
                 let collection = find_object(|| objects.get(*key).collection(*col_key)) // Throws

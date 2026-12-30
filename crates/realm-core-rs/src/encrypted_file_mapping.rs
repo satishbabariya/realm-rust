@@ -29,7 +29,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::backtrace::capture;
+use crate::backtrace::backtrace_text;
 use crate::throw::{Class, format, throw_runtime_error};
 use core::cell::{Cell, OnceCell, UnsafeCell};
 use core::mem::{offset_of, size_of, ManuallyDrop};
@@ -42,10 +42,11 @@ use crate::char_buffer::CharArray;
 use crate::cxx::OnUnwind;
 use crate::db::WriteMonitor;
 use crate::file::{get_size_static_fd, read_static, write_static};
-use crate::libstdcxx::{BitVec, CxxBox, StdVec, VecCell};
+use crate::libstdcxx::{BitVec, CxxBox, StdVec};
 use crate::mutex::{Locked, Mutex};
 use crate::sha_crypto::hmac_sha224;
 use crate::types::Printable;
+use crate::vec_cell::VecCell;
 
 const PAGE: usize = 4096; // encryption_page_size
 const PAGES_PER_BLOCK: usize = 64; // encryption_page_size / sizeof(IVTable)
@@ -87,14 +88,8 @@ extern "C" {
     fn EVP_CipherUpdate(ctx: *mut u8, out: *mut u8, outl: *mut i32, input: *const u8, inl: i32) -> i32;
     fn EVP_CipherFinal_ex(ctx: *mut u8, out: *mut u8, outl: *mut i32) -> i32;
 
-    fn fsync(fd: i32) -> i32;
-
     #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
     fn steady_clock_now() -> i64;
-
-}
-
-extern "C-unwind" {
 }
 
 // --- position arithmetic (all in `SizeType` / `size_t`, as the C++) ---------
@@ -300,11 +295,8 @@ impl AESCryptor {
 
     /// The HMAC of the encrypted page.
     fn calculate_hmac(&self) -> Hmac {
-        let mut hmac = [0; 28];
-        let page = self.rw_buffer.bytes();
-        // SAFETY: the second half of the key has the 32 bytes that this needs.
-        unsafe { hmac_sha224(page.as_ptr(), PAGE, hmac.as_mut_ptr(), self.key[32..].as_ptr()) };
-        hmac
+        let key = self.key[32..].try_into().expect("the second half of the key has 32 bytes");
+        hmac_sha224(self.rw_buffer.bytes(), key)
     }
 
     /// Whether the IVs of a page in the file differ from those in the cache, which is then updated.
@@ -474,7 +466,6 @@ impl AESCryptor {
 // --- EncryptedFile -----------------------------------------------------------
 
 /// `EncryptedFile`: what the mappings of an encrypted file share.
-#[repr(C)]
 pub struct EncryptedFile {
     mutex: Mutex,
     fd: i32,
@@ -483,14 +474,6 @@ pub struct EncryptedFile {
     /// The mappings of the file that exist. Only used with the mutex locked.
     mappings: VecCell<*const EncryptedFileMapping>,
 }
-
-const _: () = {
-    assert!(size_of::<EncryptedFile>() == L::EncryptedFile_SIZE);
-    assert!(offset_of!(EncryptedFile, mutex) == L::EncryptedFile_mutex);
-    assert!(offset_of!(EncryptedFile, fd) == L::EncryptedFile_fd);
-    assert!(offset_of!(EncryptedFile, cryptor) == L::EncryptedFile_cryptor);
-    assert!(offset_of!(EncryptedFile, mappings) == L::EncryptedFile_mappings);
-};
 
 /// The vector of mappings is freed before the cryptor.
 impl Drop for EncryptedFile {
@@ -828,7 +811,7 @@ impl EncryptedFileMapping {
     fn do_sync(&self, access: &mut Access) {
         self.do_flush(access);
         // SAFETY: this only needs a descriptor.
-        unsafe { fsync(access.file.fd) };
+        unsafe { libc::fsync(access.file.fd) };
     }
 
     pub(crate) fn flush(&self) {
@@ -919,7 +902,7 @@ pub fn data_size_to_encrypted_size(mut size: i64) -> i64 {
 /// `throw DecryptionFailed(message)`. The message gets the stack of the caller.
 #[cold]
 fn throw_decryption_failed(message: &[u8]) -> ! {
-    let stack = capture().text();
+    let stack = backtrace_text();
     let message = format(c"Decryption failed: %1\n%2\n", &[message, &stack].map(Printable::bytes));
     Error::file(Class::DecryptionFailed, L::ErrorCodes_DecryptionFailed, message, b"", 0).throw()
 }

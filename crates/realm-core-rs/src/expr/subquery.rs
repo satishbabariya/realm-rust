@@ -92,18 +92,15 @@ impl Subexpr for SubColumns {
 }
 
 /// `value.get<T>()` after `valid_for_agg`, for a value of a column of `data_type` that is not null.
-fn agg_of(value: &Mixed, data_type: i32) -> Option<Agg> {
-    let [a, b] = value.w;
+fn agg_of<'a>(value: &Mixed<'a>, data_type: i32) -> Option<Agg<'a>> {
     match data_type {
-        dt::INT => Some(Agg::I(a as i64)),
-        dt::FLOAT => Some(f32::from_bits(a as u32)).filter(|v| !v.is_nan()).map(Agg::F),
-        dt::DOUBLE => Some(f64::from_bits(a)).filter(|v| !v.is_nan()).map(Agg::D),
-        dt::DECIMAL => Some(value.decimal_val()).filter(|v| !v.is_nan()).map(Agg::Dec),
-        dt::TIMESTAMP => {
-            Some(Agg::T(crate::types::Timestamp { seconds: a as i64, nanoseconds: b as i32, is_null: false }))
-        }
+        dt::INT => value.as_int().map(Agg::I),
+        dt::FLOAT => value.as_float().filter(|v| !v.is_nan()).map(Agg::F),
+        dt::DOUBLE => value.as_double().filter(|v| !v.is_nan()).map(Agg::D),
+        dt::DECIMAL => value.as_decimal().filter(|v| !v.is_nan()).map(Agg::Dec),
+        dt::TIMESTAMP => value.as_timestamp().map(Agg::T),
         super::value::TYPE_MIXED => {
-            let is_nan = value.is_type(dt::DECIMAL) && value.decimal_val().is_nan();
+            let is_nan = value.as_decimal().is_some_and(|v| v.is_nan());
             (!is_nan).then_some(Agg::M(*value))
         }
         _ => None,
@@ -130,7 +127,7 @@ impl Subexpr for SubColumnAggregate {
 
     fn description(&self, state: &mut State) -> Vec<u8> {
         // GCC evaluates the description of the column, the last operand, first.
-        let column = text::with_empty_state(state.group(), |empty| self.column.description(empty)); // Throws
+        let column = self.column.description(&mut State::new(state.group())); // Throws
         let mut desc = state.describe_columns(&self.link_map, COLKEY_NULL); // Throws
         desc.extend_from_slice(VALUE_SEPARATOR);
         desc.extend_from_slice(self.op.text());
@@ -195,8 +192,6 @@ fn query_matches(query: &Query, obj: &crate::obj::Obj) -> bool {
 
 /// `m_query.get_description(state)`
 fn query_description(query: &Query, state: &mut State) -> Vec<u8> {
-    // SAFETY: the state is a live `SerialisationState`, which only this uses while it describes.
-    let state = unsafe { &mut *state.as_ptr().cast::<crate::serializer::SerialisationState>() };
     query.describe(state) // Throws
 }
 
@@ -232,7 +227,7 @@ impl Subexpr for SubQueryCount {
 
     fn description(&self, state: &mut State) -> Vec<u8> {
         let base = self.link_map.base_table();
-        assert!(!base.table.is_null());
+        assert!(!base.is_null());
         let target = state.describe_columns(&self.link_map, COLKEY_NULL); // Throws
         let var_name = state.variable_name(base); // Throws
         state.push_prefix(&var_name); // Throws

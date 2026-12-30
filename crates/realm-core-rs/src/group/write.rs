@@ -4,7 +4,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use super::{target_file_format_version, DestroyGuard, Group, HistoryVersion, TYPE_HAS_REFS, TYPE_NORMAL};
-use crate::abi::array::{ArrayCell, LocalArray, HEADER_SIZE};
+use crate::array::{write_ref, LocalArray, HEADER_SIZE};
 use crate::abi::layout as L;
 use crate::alloc_slab::{Header, SlabAlloc, StreamingFooter};
 use crate::cxx::with_object;
@@ -44,20 +44,14 @@ impl Group {
     /// wanted.
     fn write_history(&self, out: &OutputStream, part: HistoryPart) -> HistoryInfo {
         let mut info = HistoryInfo::default();
-        let history_ref = self.history_ref();
-        if history_ref != 0 {
+        if let Some(history_ref) = self.history_ref() {
             let HistoryVersion { history_type, history_schema_version, .. } = HistoryVersion::of(self.top());
             if part == HistoryPart::None || history_type == 0 {
                 return info;
             }
             info.history_type = history_type;
             info.history_schema_version = history_schema_version;
-            // SAFETY: the history is a tree of nodes in the allocator of the group.
-            info.history_ref = unsafe {
-                let history = LocalArray::new(self.slab_alloc().as_ptr());
-                history.init_from_ref(history_ref);
-                history.write_all(out, true) // Throws
-            };
+            info.history_ref = write_ref(history_ref, self.slab_alloc().alloc_ref(), out, false); // Throws
         }
         if part != HistoryPart::WithoutFileId {
             info.sync_file_id = self.sync_file_id();
@@ -70,24 +64,14 @@ impl Group {
 // Writing
 // ---------------------------------------------------------------------------
 
-/// `Array array(alloc); array.create(type); array.write(out, true)`, and frees the node at the end of the
-/// scope that the guard is in.
-fn write_empty_list(list: &ArrayCell, out: &OutputStream) -> usize {
-    // SAFETY: the caller made the node, which has nothing below it.
-    unsafe { list.write_all(out, true) } // Throws
-}
-
 /// Writes all but the header and the footer. Returns the ref of the top array, and the size of the file up
 /// to its end.
 fn write_nodes(out: &OutputStream, group: &Group, version: u64, part: HistoryPart) -> (usize, usize) {
-    // SAFETY: the arrays of an attached group are trees of nodes.
-    let (names_ref, tables_ref) =
-        unsafe { (group.table_names().write_all(out, true), group.tables().write_all(out, true)) }; // Throws
+    let (names_ref, tables_ref) = (group.table_names().write(out, false), group.tables().write(out, false)); // Throws
 
     let write_top = |alloc: &SlabAlloc| {
         alloc.attach_empty(); // Throws
-        // SAFETY: the allocator outlives the arrays.
-        let new_array = || unsafe { LocalArray::new(alloc.as_ptr()) };
+        let new_array = || LocalArray::new(alloc.alloc_ref());
         let top = new_array();
         top.create(TYPE_HAS_REFS, false, 0, 0); // Throws
         // The nodes below it are only in the stream.
@@ -109,7 +93,7 @@ fn write_nodes(out: &OutputStream, group: &Group, version: u64, part: HistoryPar
             let _sizes_guard = DestroyGuard(sizes);
             versions.create(TYPE_NORMAL, false, 0, 0); // Throws
             let _versions_guard = DestroyGuard(versions);
-            for list_ref in lists.each_ref().map(|list| write_empty_list(list, out)) {
+            for list_ref in lists.each_ref().map(|list| list.write(out, false)) {
                 top.push(list_ref as i64); // Throws
             }
             top.push(tagged(version)); // Throws
@@ -131,8 +115,7 @@ fn write_nodes(out: &OutputStream, group: &Group, version: u64, part: HistoryPar
         top.ensure_minimum_width(tagged(max_file_size as u64)); // Throws
         let file_size = top_ref + top.byte_size();
         top.set(L::Group_s_file_size_ndx, tagged(file_size as u64)); // Throws
-        // SAFETY: the array is attached.
-        unsafe { top.write_all(out, false) }; // Throws
+        top.write_shallow(out); // Throws
         (top_ref, file_size)
     };
     // SAFETY: this constructs the allocator, and nothing uses its nodes afterwards.

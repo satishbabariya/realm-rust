@@ -6,7 +6,10 @@ use core::ptr::null;
 use super::options::{durability, DbOptions};
 use super::txn::db_release_all_read_locks;
 use super::*;
-use crate::abi::array::ArrayCell;
+use std::thread::sleep;
+use std::time::Duration;
+
+use crate::array::ArrayCell;
 use crate::alloc_slab::{Config, Header, SlabAlloc};
 use crate::backup_restore::{is_accepted_file_format, BackupHandler};
 use crate::error::{attempt, catch, Class};
@@ -20,7 +23,6 @@ use crate::interprocess_condvar::SharedCondVar;
 use crate::mutex::RobustMutex;
 use crate::replication::history_name;
 use crate::transaction::{close_read_with_lock, commit, upgrade_file_format};
-use crate::utilities::millisleep;
 
 /// The size of the header of a file, which is all that an empty database has.
 const EMPTY_FILE_SIZE: usize = size_of::<Header>();
@@ -252,7 +254,7 @@ impl Opening<'_> {
                 if used == 1 {
                     random.seed(random_device_value()); // Throws
                 }
-                millisleep(random.next() % (used as u64 * 10));
+                sleep(Duration::from_millis(random.next() % (used as u64 * 10)));
             }
             // SAFETY: same contract.
             if let Attempt::Done = unsafe { self.try_open() } {
@@ -383,7 +385,6 @@ impl Opening<'_> {
             is_shared: true,
             read_only: false,
             no_create: !is_first || options.no_create,
-            skip_validate: !is_first,
             session_initiator: is_first,
             clear_file: is_first && options.durability == durability::MEM_ONLY,
             clear_file_on_error: options.clear_on_invalid_file,

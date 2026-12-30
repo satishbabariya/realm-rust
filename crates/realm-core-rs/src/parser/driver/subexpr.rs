@@ -3,7 +3,8 @@
 use super::*;
 use crate::expr::collection::Collection;
 use crate::expr::columns::Columns;
-use crate::expr::compare::{Compare, Condition, Constant};
+use crate::expr::compare::{Compare, Constant};
+use crate::query::nodes::Op;
 use crate::expr::links::LinkColumns;
 use crate::expr::operators::{Arithmetic, Operator};
 use crate::expr::{self, Class, ColumnsOf, Comparison};
@@ -48,7 +49,7 @@ impl Subexpr {
     }
 
     /// `get_mixed()`. A text in it is in the expression.
-    pub(super) fn value(&self) -> Mixed {
+    pub(super) fn value(&self) -> Mixed<'_> {
         if self.values().is_some_and(<[_]>::is_empty) {
             // C++ reads the first value of a list that has none.
             return Mixed::NULL;
@@ -79,7 +80,7 @@ impl Subexpr {
 
     /// `description(state)`
     pub(super) fn description(&self) -> Vec<u8> {
-        expr::text::with_empty_state(core::ptr::null_mut(), |state| self.0.description(state)) // Throws
+        self.0.description(&mut expr::State::new(None)) // Throws
     }
 
     // --- Classes ---
@@ -124,7 +125,7 @@ impl Subexpr {
     }
 
     /// The values of a constant, or `None` if this is something else.
-    pub(super) fn values(&self) -> Option<&[Mixed]> {
+    pub(super) fn values(&self) -> Option<&[Mixed<'_>]> {
         self.0.as_values().map(expr::Values::as_slice)
     }
 
@@ -148,22 +149,22 @@ impl Subexpr {
 /// these operators have one: `==`, `!=`, `IN` and those for text.
 pub(super) fn compare(op: CompareOp, case_sensitive: bool, left: Subexpr, right: Subexpr) -> Query {
     let condition = match (op, case_sensitive) {
-        (CompareOp::Equal | CompareOp::In, true) => Condition::Equal,
-        (CompareOp::NotEqual, true) => Condition::NotEqual,
-        (CompareOp::Equal | CompareOp::In, false) => Condition::EqualIns,
-        (CompareOp::NotEqual, false) => Condition::NotEqualIns,
-        (CompareOp::Greater, _) => Condition::Greater,
-        (CompareOp::Less, _) => Condition::Less,
-        (CompareOp::GreaterEqual, _) => Condition::GreaterEqual,
-        (CompareOp::LessEqual, _) => Condition::LessEqual,
-        (CompareOp::BeginsWith, true) => Condition::BeginsWith,
-        (CompareOp::EndsWith, true) => Condition::EndsWith,
-        (CompareOp::Contains, true) => Condition::Contains,
-        (CompareOp::Like, true) => Condition::Like,
-        (CompareOp::BeginsWith, false) => Condition::BeginsWithIns,
-        (CompareOp::EndsWith, false) => Condition::EndsWithIns,
-        (CompareOp::Contains, false) => Condition::ContainsIns,
-        (CompareOp::Like, false) => Condition::LikeIns,
+        (CompareOp::Equal | CompareOp::In, true) => Op::Equal,
+        (CompareOp::NotEqual, true) => Op::NotEqual,
+        (CompareOp::Equal | CompareOp::In, false) => Op::EqualIns,
+        (CompareOp::NotEqual, false) => Op::NotEqualIns,
+        (CompareOp::Greater, _) => Op::Greater,
+        (CompareOp::Less, _) => Op::Less,
+        (CompareOp::GreaterEqual, _) => Op::GreaterEqual,
+        (CompareOp::LessEqual, _) => Op::LessEqual,
+        (CompareOp::BeginsWith, true) => Op::BeginsWith,
+        (CompareOp::EndsWith, true) => Op::EndsWith,
+        (CompareOp::Contains, true) => Op::Contains,
+        (CompareOp::Like, true) => Op::Like,
+        (CompareOp::BeginsWith, false) => Op::BeginsWithIns,
+        (CompareOp::EndsWith, false) => Op::EndsWithIns,
+        (CompareOp::Contains, false) => Op::ContainsIns,
+        (CompareOp::Like, false) => Op::LikeIns,
         // C++ returns `Query()`.
         (CompareOp::Text, _) => return Query::default(),
     };

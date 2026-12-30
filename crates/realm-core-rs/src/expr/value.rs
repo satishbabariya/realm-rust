@@ -70,17 +70,13 @@ impl Value {
     }
 
     /// `ConstantMixedList`, with copies of the texts in the values.
-    ///
-    /// # Safety
-    /// A text in the values must be readable.
-    pub(crate) unsafe fn constant_mixed_list(values: &[Mixed], comparison: Option<Comparison>) -> Self {
+    pub(crate) fn constant_mixed_list(values: &[Mixed], comparison: Option<Comparison>) -> Self {
         let mut this = Self::new(TYPE_MIXED);
         this.class = Class::ConstantMixedList;
         this.values.init(true, values.len());
         for (i, value) in values.iter().enumerate() {
             this.values.set(i, *value);
-            // SAFETY: the caller makes sure that the text is readable.
-            unsafe { this.use_buffer(i) };
+            this.use_buffer(i);
         }
         this.comparison = comparison;
         this
@@ -91,7 +87,8 @@ impl Value {
         let mut this = Self::new(data_type);
         if let Some(bytes) = bytes {
             let buffer: Arc<[u8]> = bytes.into();
-            this.values.set(0, Mixed::new(data_type, [buffer.as_ptr() as u64, buffer.len() as u64]));
+            let value = if data_type == dt::STRING { Mixed::text(Some(&buffer)) } else { Mixed::binary(Some(&buffer)) };
+            this.values.set(0, value);
             this.buffers = vec![buffer];
         }
         this
@@ -102,18 +99,11 @@ impl Value {
     }
 
     /// `Mixed::use_buffer`: value `i` points to a copy of its text.
-    ///
-    /// # Safety
-    /// A text in value `i` must be readable.
-    unsafe fn use_buffer(&mut self, i: usize) {
+    fn use_buffer(&mut self, i: usize) {
         let value = self.values.get(i);
-        if !(value.is_type(dt::STRING) || value.is_type(dt::BINARY)) {
-            return;
-        }
-        let text = value.get_string();
-        // SAFETY: the caller makes sure that the text is readable.
-        let text: Arc<[u8]> = unsafe { text.as_bytes() }.unwrap_or_default().into();
-        self.values.set(i, Mixed::new(value.data_type(), [text.as_ptr() as u64, text.len() as u64]));
+        let Some(text) = value.bytes() else { return };
+        let text: Arc<[u8]> = text.into();
+        self.values.set(i, value.with_data_in(&text));
         self.buffers.push(text);
     }
 }
@@ -158,7 +148,7 @@ impl Subexpr for Value {
         self.comparison
     }
 
-    fn get_mixed(&self) -> Mixed {
+    fn get_mixed(&self) -> Mixed<'_> {
         self.values.first()
     }
 

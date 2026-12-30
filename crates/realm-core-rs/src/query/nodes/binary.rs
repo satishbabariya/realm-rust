@@ -23,9 +23,8 @@ impl Condition for Compare {
         Box::new(Compare { pattern: self.pattern.clone(), leaf: Reader::default() })
     }
 
-    unsafe fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
-        // SAFETY: same contract. The column has this type.
-        unsafe { self.leaf.attach(cluster, base.column) } // Throws
+    fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
+        self.leaf.attach(cluster, base.column) // Throws
     }
 
     fn find_first(&mut self, _base: &Base, _cluster: &Cluster, rows: Range<usize>) -> Option<usize> {

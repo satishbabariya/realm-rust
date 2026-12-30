@@ -10,13 +10,14 @@
 //! therefore not mirrored: it ends in `REALM_UNREACHABLE()`.
 
 use super::{Stage, Transaction};
-use crate::abi::array::LocalArray;
+use crate::array::LocalArray;
 use crate::db::txn::{db_release_read_lock, ReadLockGuard};
 use crate::db::{throw_wrong_transaction_state, LockType, Printable, ReadLockInfo, VersionId};
 use crate::group::Group;
 use crate::history::History;
 use crate::obj::throw_illegal_operation;
 use crate::transact_log::parser::{BlockStream, ChangesetStream};
+use crate::types::NodeRef;
 
 /// Parses a log for an instruction observer.
 pub(crate) type Observer<'f> = &'f mut dyn FnMut(&mut dyn BlockStream<'_>);
@@ -56,16 +57,14 @@ impl Transaction {
         let alloc = self.group().slab_alloc();
         alloc.update_reader_view(file_size as usize); // Throws
         self.group().update_allocator_wrappers(writable);
+        let top = LocalArray::new(alloc.alloc_ref());
         // SAFETY: the new read lock keeps the version, and the allocator has mapped it.
-        unsafe {
-            let top = LocalArray::new(alloc.as_ptr());
-            if top_ref != 0 {
-                top.as_ptr().init_from_ref(top_ref as usize);
-            }
-            history.update_from_ref_and_version(Group::history_ref_in(&top), new_version); // Throws
+        if let Some(top_ref) = unsafe { NodeRef::if_ref(top_ref as usize) } {
+            top.init_from_ref(top_ref);
         }
-        // SAFETY: the history has the changesets between the two versions, which have read locks.
-        let changes = || unsafe { ChangesetStream::new(history, old_version, new_version) };
+        history.update_from_ref_and_version(Group::history_ref_in(&top), new_version); // Throws
+        drop(top);
+        let changes = || ChangesetStream::new(history, old_version, new_version);
         if let Some(parse) = observer {
             // This has to happen in the context of the originally bound snapshot
             // and while the read transaction is still in a fully functional state.

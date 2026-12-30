@@ -11,9 +11,8 @@ mod tables;
 mod top;
 mod write;
 
+use core::ptr::NonNull;
 use core::cell::{Cell, UnsafeCell};
-use core::mem::offset_of;
-use core::ptr::null_mut;
 
 use self::accessors::TableAccessors;
 pub(crate) use self::tables::throw_no_such_table;
@@ -21,7 +20,7 @@ pub(crate) use self::top::{
     fake_target_file_format, read_only_version_check, target_file_format_version, validate_top_array, HistoryVersion,
 };
 pub(crate) use self::write::HistoryPart;
-use crate::abi::array::{create_static, Array, ArrayCell, ArrayParent, ParentMethods, DestroyDeepGuard};
+use crate::array::{ArrayCell, ArrayParent, DestroyDeepGuard, Place};
 use crate::abi::layout as L;
 use crate::alloc_slab::{Header, SlabAlloc};
 use crate::leaf::short_texts::ShortTexts;
@@ -33,6 +32,7 @@ use crate::serializer::throw_stale_accessor;
 use crate::transact_log::parser::{has_schema_change, BlockStream};
 use crate::transaction::Transaction;
 use crate::unique_function::UniqueFunction;
+use crate::types::NodeRef;
 
 /// `NodeHeader::type_Normal` and `type_HasRefs`
 const TYPE_NORMAL: i32 = 0;
@@ -40,10 +40,7 @@ const TYPE_HAS_REFS: i32 = 2;
 
 /// `Group`: the part of a `Transaction` that knows the tables. A reference to one is a promise that it is
 /// constructed and stays in its place. Other pointers reach it at the same time, so all that changes is in a cell.
-#[repr(C)]
 pub struct Group {
-    /// The parent of the top arrays of the tables. It is at the start, so a table gets its group from it.
-    as_parent: ArrayParent,
     transaction: *const Transaction,
     alloc: Cell<*const SlabAlloc>,
     file_format_version: Cell<i32>,
@@ -62,28 +59,20 @@ pub struct Group {
     tables_to_clear: UnsafeCell<RbTree<u32>>,
 }
 
-/// A group as the parent of its tables. Their refs are in `tables`.
-static GROUP_AS_PARENT: ParentMethods = ParentMethods::new(table_ref, update_table_ref);
+/// A group is the parent of its tables. Their refs are in `tables`.
+impl ArrayParent for Group {
+    fn child_ref(&self, ndx: usize) -> usize {
+        self.tables.get_ref(ndx)
+    }
 
-/// The ref of the table `ndx`.
-///
-/// # Safety
-/// `parent` must be at the start of an attached [`Group`].
-unsafe fn table_ref(parent: *const u8, ndx: usize) -> usize {
-    // SAFETY: same contract.
-    unsafe { &*parent.cast::<Group>() }.tables.get_ref(ndx)
+    fn update_child_ref(&self, ndx: usize, r#ref: usize) {
+        self.tables.set(ndx, r#ref as i64) // Throws
+    }
+
+    fn as_group(&self) -> Option<&Group> {
+        Some(self)
+    }
 }
-
-/// Sets the ref of the table `ndx`.
-///
-/// # Safety
-/// As for [`table_ref`].
-unsafe fn update_table_ref(parent: *mut u8, ndx: usize, r#ref: usize) {
-    // SAFETY: same contract.
-    unsafe { &*parent.cast::<Group>() }.tables.set(ndx, r#ref as i64) // Throws
-}
-
-const _: () = assert!(offset_of!(Group, as_parent) == 0);
 
 // ---------------------------------------------------------------------------
 // The class
@@ -114,7 +103,6 @@ impl Group {
             };
         }
         init! {
-            as_parent: ArrayParent::new(&GROUP_AS_PARENT),
             transaction: transaction,
             alloc: Cell::new(alloc),
             last_seen_mapping_version: Cell::new(0),
@@ -128,37 +116,26 @@ impl Group {
         // SAFETY: same contract. The parent of the arrays is in the same object. C++ leaves the version of
         // the file format as it is, and so does this.
         unsafe {
-            Array::construct((&raw mut (*this).top).cast(), alloc.cast());
-            Array::construct((&raw mut (*this).tables).cast(), alloc.cast());
-            (&raw mut (*this).table_names).write(UnsafeCell::new(ShortTexts::new(alloc.cast(), false)));
+            let alloc = (*alloc).alloc_ref();
+            (&raw mut (*this).top).write(ArrayCell::new(alloc));
+            (&raw mut (*this).tables).write(ArrayCell::new(alloc));
+            (&raw mut (*this).table_names).write(UnsafeCell::new(ShortTexts::new(alloc, false)));
             (&raw mut (*this).tables_to_clear).write(UnsafeCell::new(RbTree::new()));
 
             // `init_array_parents()`
             let this = &*this;
-            let parent = this.top.as_array_parent();
-            this.table_names().set_parent(parent, L::Group_s_table_name_ndx);
-            this.tables.set_parent(parent, L::Group_s_table_refs_ndx);
+            this.table_names().set_parent(this.top.place(L::Group_s_table_name_ndx));
+            this.tables.set_parent(this.top.place(L::Group_s_table_refs_ndx));
         }
     }
 
-    /// # Safety
-    /// `this` must be null or a constructed `Group` that stays alive during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> Option<&'a Group> {
-        // SAFETY: same contract.
-        unsafe { this.cast::<Group>().as_ref() }
-    }
-
-    /// The group at an address, for code that is sure that there is one.
+    /// The place of the ref of the table at an index.
     ///
     /// # Safety
-    /// As for [`from_ptr`](Self::from_ptr).
-    pub(crate) unsafe fn at<'a>(this: *const u8) -> &'a Group {
+    /// The group must stay in place, and outlive the use of the result.
+    pub(crate) unsafe fn place(&self, ndx: usize) -> Place {
         // SAFETY: same contract.
-        unsafe { Self::from_ptr(this) }.expect("the group is not null")
-    }
-
-    pub(crate) fn as_ptr(&self) -> *mut u8 {
-        (&raw const *self).cast_mut().cast()
+        unsafe { Place::new(NonNull::from(self), ndx) }
     }
 
     /// `m_alloc`
@@ -199,7 +176,7 @@ impl Group {
     }
 
     /// The transaction that this is a part of.
-    fn transaction(&self) -> &Transaction {
+    pub(crate) fn transaction(&self) -> &Transaction {
         // SAFETY: `construct` has this contract. Nothing uses the group after the transaction is destroyed.
         unsafe { &*self.transaction }
     }
@@ -209,15 +186,9 @@ impl Group {
         self.transaction().is_frozen()
     }
 
-    /// `get_repl()`: where the pointer to the replication is.
-    fn repl_slot(&self) -> *const *mut u8 {
-        self.transaction().repl_slot()
-    }
-
-    /// The replication, if there is one.
-    fn repl(&self) -> Option<&Replication> {
-        // SAFETY: the pointer is to a member of the transaction, or to `g_dummy_replication`.
-        unsafe { Replication::from_ptr(*self.repl_slot()) }
+    /// `get_repl()`: the replication of the database, if it has one.
+    pub(crate) fn repl(&self) -> Option<&Replication> {
+        self.transaction().db().replication()
     }
 
     /// `get_file_format_version()`
@@ -257,8 +228,7 @@ impl DestroyGuard<'_> {
 
 impl Drop for DestroyGuard<'_> {
     fn drop(&mut self) {
-        // SAFETY: the node is new, and nothing has its ref.
-        unsafe { self.0.destroy() }
+        self.0.destroy()
     }
 }
 
@@ -284,7 +254,7 @@ impl Group {
         if top_ref != 0 {
             // SAFETY: same contract. The top array has the refs of the other two.
             unsafe {
-                self.top.init_from_ref(top_ref);
+                self.top.init_from_ref(NodeRef::new(top_ref));
                 validate_top_array(&self.top, self.slab_alloc(), Some(file_size as u64), Some(version)); // Throws
                 self.attach_children();
             }
@@ -296,16 +266,10 @@ impl Group {
         self.resize_accessors(if self.tables.is_attached() { self.tables.len() } else { 0 }); // Throws
     }
 
-    /// `init_from_parent()` for `m_table_names` and `m_tables`.
-    ///
-    /// # Safety
-    /// The top array must be attached to that of a group.
-    unsafe fn attach_children(&self) {
-        // SAFETY: same contract.
-        unsafe {
-            self.table_names().as_ptr().init_from_parent();
-            self.tables.as_ptr().init_from_parent();
-        }
+    /// `init_from_parent()` for `m_table_names` and `m_tables`. The top array must be attached.
+    fn attach_children(&self) {
+        self.table_names().init_from_parent();
+        self.tables.init_from_parent();
     }
 
     /// `attach_shared(top_ref, file_size, writable, version)`: attaches it to a version of the file.
@@ -329,7 +293,7 @@ impl Group {
     unsafe fn update_refs(&self, top_ref: usize) {
         // SAFETY: same contract.
         unsafe {
-            self.top.init_from_ref(top_ref);
+            self.top.init_from_ref(NodeRef::new(top_ref));
             self.attach_children();
         }
         self.update_accessors_from_parent();
@@ -390,13 +354,8 @@ impl Group {
     fn create_empty_group(&self) {
         let (top, names) = (&self.top, self.table_names());
         top.create(TYPE_HAS_REFS, false, 0, 0); // Throws
-        // SAFETY: if this throws, nothing uses the nodes.
-        let top_guard = unsafe { DestroyDeepGuard::new(top) };
-        // SAFETY: the allocator is that of the array.
-        unsafe {
-            let multiply = L::NodeHeader_wtype_Multiply;
-            names.init_from_mem(create_static(TYPE_NORMAL, false, multiply, 0, 0, names.allocator())); // Throws
-        }
+        let top_guard = DestroyDeepGuard::new(top);
+        names.create_empty(L::NodeHeader_wtype_Multiply); // Throws
         let guard = DestroyGuard(names);
         top.push(names.node_ref() as i64); // Throws
         guard.release();
@@ -410,10 +369,4 @@ impl Group {
         top.push((size_of::<Header>() as i64) << 1 | 1); // Throws
         top_guard.release();
     }
-
-}
-
-/// `group`, or null.
-pub(crate) fn group_ptr(group: Option<&Group>) -> *mut u8 {
-    group.map_or(null_mut(), Group::as_ptr)
 }

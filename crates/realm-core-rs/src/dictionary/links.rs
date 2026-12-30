@@ -39,8 +39,7 @@ impl Dictionary {
         (0..self.len()).any(|ndx| {
             let value = self.values().get(ndx); // Throws
             let key = self.key(ndx); // Throws
-            // SAFETY: the key is in the dictionary, and copied before anything changes that.
-            let with_key = |f: &dyn Fn(&PathElement) -> bool| PathElement::with_key(unsafe { string_bytes(&key) }, f);
+            let with_key = |f: &dyn Fn(&PathElement) -> bool| PathElement::with_key(string_bytes(&key), f);
             if value.is_type(data_type::DICTIONARY) {
                 with_key(&|element| {
                     in_dictionary(&self.dictionary_at(element)) // Throws
@@ -57,13 +56,10 @@ impl Dictionary {
 
     /// `nullify(ndx)`: sets the value to null. The backlink is not there any more.
     pub(crate) fn nullify_at(&self, ndx: usize) {
-        // SAFETY: the key is in the dictionary. Null has no data.
-        unsafe {
-            if let Some(replication) = self.base().replication() {
-                replication.dictionary_set(self, ndx, self.key(ndx), Mixed::NULL); // Throws
-            }
-            self.values().set(ndx, Mixed::NULL); // Throws
+        if let Some(replication) = self.base().replication() {
+            replication.dictionary_set(self, ndx, self.key(ndx), Mixed::NULL); // Throws
         }
+        self.values().set(ndx, Mixed::NULL); // Throws
     }
 
     /// `nullify(link)`: sets the first link to this object to null, here or in a nested collection.
@@ -78,8 +74,7 @@ impl Dictionary {
     /// `replace_link(old_link, replace_link)`: the first such link, here or in a nested collection.
     pub(crate) fn replace_link(&self, old_link: ObjLink, new_link: ObjLink) -> bool {
         if let Some(ndx) = self.find_link(old_link) {
-            // SAFETY: the dictionary has the key, so it does not move. A link has no data.
-            unsafe { self.insert(self.key(ndx), Mixed::from_link(new_link)) }; // Throws
+            self.insert(self.key(ndx), Mixed::from_link(new_link)); // Throws
             return true;
         }
         self.any_nested(

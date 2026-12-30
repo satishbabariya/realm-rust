@@ -13,7 +13,7 @@ pub(crate) enum Arithmetic {
 }
 
 impl Arithmetic {
-    fn apply(self, a: &Mixed, b: &Mixed) -> Mixed {
+    fn apply(self, a: &Mixed, b: &Mixed) -> Mixed<'static> {
         match self {
             Arithmetic::Plus => crate::mixed::add(a, b),
             Arithmetic::Minus => crate::mixed::sub(a, b),
@@ -40,20 +40,21 @@ pub(crate) struct Operator {
     right: Box<dyn Subexpr>,
     left_is_const: bool,
     right_is_const: bool,
-    const_value: Mixed,
+    /// Its data is in one of the two operands.
+    const_value: Mixed<'static>,
 }
 
 impl Operator {
     pub(crate) fn new(oper: Arithmetic, left: Box<dyn Subexpr>, right: Box<dyn Subexpr>) -> Self {
         let left_is_const = left.has_single_value();
         let right_is_const = right.has_single_value();
-        let const_value = if left_is_const {
-            left.get_mixed()
-        } else if right_is_const {
-            right.get_mixed()
-        } else {
-            Mixed::NULL
+        let const_value = match (left_is_const, right_is_const) {
+            (true, _) => left.get_mixed(),
+            (_, true) => right.get_mixed(),
+            _ => Mixed::NULL,
         };
+        // SAFETY: the data is that of the operand, which this has.
+        let const_value = unsafe { const_value.outliving() };
         Operator { oper, left, right, left_is_const, right_is_const, const_value }
     }
 
@@ -121,8 +122,8 @@ impl Subexpr for Operator {
         let l = self.left.get_base_table();
         let r = self.right.get_base_table();
         // Queries do not support multiple different tables; all tables must be the same.
-        assert!(l.table.is_null() || r.table.is_null() || l == r);
-        if l.table.is_null() {
+        assert!(l.is_null() || r.is_null() || l == r);
+        if l.is_null() {
             r
         } else {
             l
@@ -180,10 +181,9 @@ pub(crate) enum SizeOf {
 }
 
 /// The size of the list or dictionary of a `Mixed`, with `ref`, as the collection of an object of `table`.
-fn nested_size(table: TableRef, r#ref: usize, list: bool) -> usize {
-    // SAFETY: the base table of an expression that is evaluated is alive, and the ref that of a collection in its file.
-    let parent = unsafe { crate::dictionary::json::DummyParent::new(table, r#ref) }; // Throws
-    if list {
+fn nested_size(table: TableRef, value: &Mixed) -> usize {
+    let parent = crate::dictionary::json::DummyParent::new(table, value); // Throws
+    if value.is_type(dt::LIST) {
         crate::lst::mixed::LstMixed::with_parent(&parent, 0, |list| list.len()) // Throws
     } else {
         crate::dictionary::Dictionary::with_parent(&parent, 0, crate::dictionary::Dictionary::len) // Throws
@@ -236,27 +236,19 @@ impl Subexpr for SizeOperator {
         self.expr.evaluate(index, &mut v); // Throws
         destination.init(v.from_list, v.len());
         for (i, elem) in v.as_slice().iter().enumerate() {
-            let size = |n: u64| Mixed::from_int(n as i64);
+            let size = |n: usize| Mixed::Int(n as i64);
             match self.of {
                 SizeOf::Int => destination.set(i, *elem),
                 SizeOf::Data => {
                     // `get<StringData>()` and `get<BinaryData>()` are null for a null value.
-                    if elem.is_null() || elem.w[0] == 0 {
-                        destination.set_null(i);
-                    } else {
-                        destination.set(i, size(elem.w[1]));
-                    }
+                    destination.set(i, elem.bytes().map_or(Mixed::Null, |data| size(data.len())));
                 }
                 SizeOf::Mixed => match elem.data_type() {
                     _ if elem.is_null() => destination.set_null(i),
-                    dt::STRING | dt::BINARY => destination.set(i, size(elem.w[1])),
-                    dt::LIST => {
-                        let n = nested_size(self.expr.get_base_table(), elem.w[0] as usize, true); // Throws
-                        destination.set(i, size(n as u64));
-                    }
-                    dt::DICTIONARY => {
-                        let n = nested_size(self.expr.get_base_table(), elem.w[0] as usize, false); // Throws
-                        destination.set(i, size(n as u64));
+                    dt::STRING | dt::BINARY => destination.set(i, size(elem.bytes().unwrap_or_default().len())),
+                    dt::LIST | dt::DICTIONARY => {
+                        let n = nested_size(self.expr.get_base_table(), elem); // Throws
+                        destination.set(i, size(n));
                     }
                     _ => {}
                 },
@@ -311,7 +303,7 @@ impl Subexpr for TypeOfValueOperator {
         destination.init(v.from_list, v.len());
         for (i, elem) in v.as_slice().iter().enumerate() {
             let attributes = crate::query_value::attributes_of(elem);
-            destination.set(i, Mixed::new(super::value::TYPE_TYPE_OF_VALUE, [attributes as u64, 0]));
+            destination.set(i, Mixed::TypeOfValue(attributes));
         }
     }
 

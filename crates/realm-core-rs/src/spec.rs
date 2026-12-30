@@ -19,9 +19,10 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::alloc::AllocRef;
 use core::ffi::CStr;
 
-use crate::abi::array::{create_static, destroy_deep_ref, stack_array, translate, Array, MemRef};
+use crate::array::{create_static, Array, ArrayCell, LocalArray, MemRef, Place};
 use crate::abi::layout as L;
 use crate::leaf::child::Accessor;
 use crate::leaf::short_texts::ShortTexts;
@@ -30,14 +31,14 @@ use crate::printable::Printable;
 
 const ENUM_KEYS_NDX: usize = 4;
 
-/// A C++ `Spec`. A reference to one makes the promises of [`Array`] for each of its arrays.
+/// `Spec`. The parents of its arrays are never deleted, as the table is not.
 pub struct Spec {
-    top: Array,
+    top: &'static ArrayCell,
     types: Array,
     names: ShortTexts,
     attr: Array,
     /// Not attached if no column has enum keys.
-    enumkeys: Array,
+    enumkeys: &'static ArrayCell,
     keys: Array,
     num_public_columns: usize,
 }
@@ -93,47 +94,47 @@ impl Spec {
         self.names.find(Some(name), 0..self.names.len())
     }
 
-    /// `Spec(alloc)`: detached arrays.
-    ///
-    /// # Safety
-    /// `this` must be writable, and `alloc` a valid allocator that outlives the spec, which must
-    /// stay in place.
-    pub(crate) unsafe fn construct(this: *mut Self, alloc: *const u8) {
-        // SAFETY: same contract. The parent of the arrays is in the same object.
-        unsafe {
-            Array::construct(&raw mut (*this).top, alloc);
-            let parent = (*this).top.as_mut_ptr().as_array_parent();
-            (&raw mut (*this).names).write(ShortTexts::new(alloc, false));
-            (*this).names.root_mut().set_parent((parent, 1));
-            for (array, ndx) in [
-                (&raw mut (*this).types, 0),
-                (&raw mut (*this).attr, 2),
-                (&raw mut (*this).enumkeys, ENUM_KEYS_NDX),
-                (&raw mut (*this).keys, 5),
-            ] {
-                Array::construct(array, alloc);
-                (*array).as_mut_ptr().set_parent(parent, ndx);
-            }
-            (&raw mut (*this).num_public_columns).write(0);
-        }
+    /// `Spec(alloc)`: arrays that are not attached.
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        let top: &'static ArrayCell = Box::leak(Box::new(ArrayCell::new(alloc)));
+        let array = |ndx| {
+            let mut array = Array::new(alloc);
+            array.set_parent(top.static_place(ndx));
+            array
+        };
+        let mut names = ShortTexts::new(alloc, false);
+        names.root_mut().set_parent(top.static_place(1));
+        let enumkeys: &'static ArrayCell = Box::leak(Box::new(ArrayCell::new(alloc)));
+        enumkeys.set_parent(top.static_place(ENUM_KEYS_NDX));
+        Spec { top, types: array(0), names, attr: array(2), enumkeys, keys: array(5), num_public_columns: 0 }
     }
 
-    /// `set_parent(parent, ndx_in_parent)`
-    ///
-    /// # Safety
-    /// `parent` must be the array that has the ref of this spec at `ndx`, and outlive it.
-    pub(crate) unsafe fn set_parent(&mut self, parent: *mut u8, ndx: usize) {
-        // SAFETY: same contract.
-        unsafe { self.top.as_mut_ptr().set_parent(parent, ndx) }
+    /// The place of the ref of all values that an enumerated column has.
+    pub(crate) fn enum_values_place(&self, column_ndx: usize) -> Place {
+        self.enumkeys.static_place(column_ndx)
+    }
+
+    /// `set_parent(parent, ndx_in_parent)`: the ref of this spec is in this place.
+    pub(crate) fn set_parent(&mut self, place: Place) {
+        self.top.set_parent(place)
     }
 
     /// `init_from_parent()`
-    ///
-    /// # Safety
-    /// The parent must have the ref of a spec.
-    pub(crate) unsafe fn init_from_parent(&mut self) {
-        // SAFETY: same contract.
-        unsafe { spec_init_ref(self, self.top.as_ptr().get_ref_from_parent()) }
+    pub(crate) fn init_from_parent(&mut self) {
+        self.top.init_from_parent();
+        self.types.init_from_parent();
+        self.names.root_mut().init_from_parent();
+        self.attr.init_from_parent();
+        if self.top.get_ref(ENUM_KEYS_NDX) == 0 {
+            self.enumkeys.detach();
+        } else {
+            self.enumkeys.init_from_parent();
+        }
+        self.keys.init_from_parent();
+
+        // The backlink columns are last.
+        let num_backlinks = (0..self.types.len()).rev().take_while(|i| self.is_backlink(*i)).count();
+        self.num_public_columns = self.types.len() - num_backlinks;
     }
 }
 
@@ -148,60 +149,18 @@ pub fn spec_detach(this: &mut Spec) {
     this.top.detach();
 }
 
-/// `void Spec::init(ref_type) noexcept`
-///
-/// # Safety
-/// `ref` must be the ref of a spec, in the allocator of `this`.
-pub unsafe fn spec_init_ref(this: &mut Spec, r#ref: usize) {
-    // SAFETY: same contract.
-    unsafe {
-        let addr = translate(this.top.allocator(), r#ref);
-        spec_init_mem(this, MemRef { addr, r#ref });
-    }
-}
-
-/// `void Spec::init(MemRef) noexcept`
-///
-/// # Safety
-/// `mem` must be the node of a spec, in the allocator of `this`.
-pub unsafe fn spec_init_mem(this: &mut Spec, mem: MemRef) {
-    // SAFETY: same contract. The parent of the other arrays is `top`, whose slots have their refs.
-    unsafe {
-        this.top.as_mut_ptr().init_from_mem(mem);
-        this.types.as_mut_ptr().init_from_parent();
-        this.names.root_mut().as_mut_ptr().init_from_parent();
-        this.attr.as_mut_ptr().init_from_parent();
-        match this.top.get_ref(ENUM_KEYS_NDX) {
-            0 => this.enumkeys.detach(),
-            r#ref => this.enumkeys.as_mut_ptr().init_from_ref(r#ref),
-        }
-        this.keys.as_mut_ptr().init_from_parent();
-    }
-
-    // The backlink columns are last.
-    let num_backlinks = (0..this.types.len()).rev().take_while(|i| this.is_backlink(*i)).count();
-    this.num_public_columns = this.types.len() - num_backlinks;
-}
-
 /// `static MemRef Spec::create_empty_spec(Allocator&)`
-///
-/// # Safety
-/// `alloc` must be a valid allocator.
-pub unsafe fn create_empty_spec(alloc: *const u8) -> MemRef {
-    // SAFETY: same contract. The refs are those of new nodes.
-    unsafe {
-        let empty = |wtype| create_static(L::NodeHeader_type_Normal, false, wtype, 0, 0, alloc).r#ref as i64; // Throws
-        let mut top = stack_array(alloc);
-        let top = top.ptr();
-        top.create(L::NodeHeader_type_HasRefs, false); // Throws
-        top.add(empty(L::NodeHeader_wtype_Bits)); // types
-        top.add(empty(L::NodeHeader_wtype_Multiply)); // names
-        top.add(empty(L::NodeHeader_wtype_Bits)); // attributes
-        top.add(0); // nested collections (vacant)
-        top.add(0); // enum keys
-        top.add(empty(L::NodeHeader_wtype_Bits)); // column keys
-        top.get_mem()
-    }
+pub(crate) fn create_empty_spec(alloc: AllocRef) -> MemRef {
+    let empty = |wtype| create_static(L::NodeHeader_type_Normal, false, wtype, 0, 0, alloc).node_ref() as i64; // Throws
+    let top = LocalArray::new(alloc);
+    top.create(L::NodeHeader_type_HasRefs, false, 0, 0); // Throws
+    top.push(empty(L::NodeHeader_wtype_Bits)); // types
+    top.push(empty(L::NodeHeader_wtype_Multiply)); // names
+    top.push(empty(L::NodeHeader_wtype_Bits)); // attributes
+    top.push(0); // nested collections (vacant)
+    top.push(0); // enum keys
+    top.push(empty(L::NodeHeader_wtype_Bits)); // column keys
+    top.mem()
 }
 
 /// `bool Spec::migrate_column_keys()`: rewrites old `col_type_LinkList` (13)
@@ -263,16 +222,14 @@ pub fn is_string_enum_type(this: &Spec, column_ndx: usize) -> bool {
 pub fn erase_column(this: &mut Spec, column_ndx: usize) {
     if !this.is_backlink(column_ndx) {
         if is_string_enum_type(this, column_ndx) {
-            // SAFETY: the ref is valid, and is removed.
-            unsafe { destroy_deep_ref(this.enumkeys.get_ref(column_ndx), this.top.allocator()) };
+            drop(this.enumkeys.disown(column_ndx));
             this.enumkeys.set(column_ndx, 0); // Throws
         }
 
         if this.enumkeys.is_attached() {
             this.enumkeys.remove(column_ndx); // Throws
-            if this.enumkeys.elements().iter().all(|r#ref| r#ref == 0) {
-                // SAFETY: the array has no children, and its ref is removed.
-                unsafe { this.enumkeys.as_mut_ptr().destroy_deep() };
+            if (0..this.enumkeys.len()).all(|ndx| this.enumkeys.get(ndx) == 0) {
+                this.enumkeys.destroy_deep();
                 this.top.set(ENUM_KEYS_NDX, 0); // Throws
             }
         }
@@ -283,13 +240,6 @@ pub fn erase_column(this: &mut Spec, column_ndx: usize) {
     this.types.remove(column_ndx); // Throws
     this.attr.remove(column_ndx); // Throws
     this.keys.remove(column_ndx); // Throws
-}
-
-/// `ref_type Spec::get_enumkeys_ref(size_t, ArrayParent*& keys_parent) noexcept`
-pub fn get_enumkeys_ref(this: &mut Spec, column_ndx: usize, keys_parent: &mut *mut u8) -> usize {
-    // SAFETY: the array is valid.
-    *keys_parent = unsafe { this.enumkeys.as_mut_ptr().as_array_parent() };
-    this.enumkeys.get_ref(column_ndx)
 }
 
 /// `ColKey Spec::get_key(size_t) const`

@@ -4,15 +4,13 @@
 //! of its neighbours, so that a block that is freed can merge with them. The blocks that are free are in
 //! rings, one for each size.
 
-use core::mem::offset_of;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use super::memory::Memory;
 use super::{align_to_section, SlabAlloc};
 use crate::abi::layout as L;
-use crate::char_buffer::CharArray;
 use crate::cxx::OnDrop;
-use crate::libstdcxx::Movable;
 use crate::rb_tree::Cursor;
 use crate::throw::{throw_format, Class};
 use crate::types::Printable;
@@ -24,26 +22,17 @@ const MAXIMAL_SLAB: usize = L::SlabAlloc_maximal_alloc;
 static TOTAL_SLAB_SIZE: AtomicUsize = AtomicUsize::new(0);
 
 /// `SlabAlloc::Slab`: memory for new nodes.
-#[repr(C)]
 pub struct Slab {
     /// The ref after the last one in the slab.
     pub(super) ref_end: usize,
-    addr: CharArray,
+    addr: Memory,
     size: usize,
 }
-const _: () = {
-    assert!(size_of::<Slab>() == L::SlabAlloc_Slab_SIZE);
-    assert!(offset_of!(Slab, ref_end) == L::SlabAlloc_Slab_ref_end);
-    assert!(offset_of!(Slab, addr) == L::SlabAlloc_Slab_addr);
-    assert!(offset_of!(Slab, size) == L::SlabAlloc_Slab_size);
-};
-// SAFETY: nothing in the slab points to this.
-unsafe impl Movable for Slab {}
 
 impl Slab {
     fn new(ref_end: usize, size: usize) -> Self {
         TOTAL_SLAB_SIZE.fetch_add(size, Ordering::Relaxed);
-        Slab { ref_end, addr: CharArray::uninit(size), size } // Throws
+        Slab { ref_end, addr: Memory::new(size), size } // Throws
     }
 
     pub(super) fn addr(&self) -> *mut u8 {
@@ -282,7 +271,6 @@ impl Boundary {
 }
 
 /// An element of `m_block_map`: the ring of all free blocks with a size.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) struct SizeClass {
     size: i32,
@@ -422,7 +410,7 @@ impl SlabAlloc {
         };
 
         let _lock = self.mapping_mutex.lock(); // Throws
-        self.slabs.emplace_back((ref_end, size), |(ref_end, size)| Slab::new(ref_end, size)); // Throws
+        self.slabs.push(Slab::new(ref_end, size)); // Throws
         // Nothing can find a node in a slab that has no translation, so the slab must not stay without one.
         // C++ keeps it, and can then read after the end of the table.
         let on_unwind = OnDrop::new(|| drop(self.slabs.pop()));

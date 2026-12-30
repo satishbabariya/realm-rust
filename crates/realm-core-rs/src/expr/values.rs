@@ -1,5 +1,6 @@
 //! `ValueBase`: the values that an expression gives for one object (or for a run of objects).
 
+use crate::table::aggregates::{mixed_double, mixed_float};
 use crate::types::Mixed;
 
 /// `ValueBase`. The values are `Mixed`s, which can point to text in the file or in the expression that made them.
@@ -9,7 +10,15 @@ pub(crate) struct Values {
     /// of object `i` of a run.
     pub(crate) from_list: bool,
     sorted: bool,
-    values: Vec<Mixed>,
+    /// The data is in the file, in the expression that made the values, or in an argument of the query. None of these changes while an
+    /// expression is evaluated.
+    values: Vec<Mixed<'static>>,
+}
+
+/// The value for [`Values::values`].
+fn keep(value: Mixed) -> Mixed<'static> {
+    // SAFETY: the data stays where it is as long as the values are used, as said there.
+    unsafe { value.outliving() }
 }
 
 impl Default for Values {
@@ -22,7 +31,7 @@ impl Default for Values {
 impl Values {
     /// `ValueBase(value)`
     pub(crate) fn of(value: Mixed) -> Self {
-        Values { from_list: false, sorted: false, values: vec![value] }
+        Values { from_list: false, sorted: false, values: vec![keep(value)] }
     }
 
     /// `init(from_link_list, nb_values)`. Values that are kept from before stay; new ones are null.
@@ -47,20 +56,20 @@ impl Values {
         self.values.len()
     }
 
-    pub(crate) fn as_slice(&self) -> &[Mixed] {
+    pub(crate) fn as_slice(&self) -> &[Mixed<'_>] {
         &self.values
     }
 
-    pub(crate) fn as_mut_slice(&mut self) -> &mut [Mixed] {
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [Mixed<'static>] {
         &mut self.values
     }
 
-    pub(crate) fn get(&self, i: usize) -> Mixed {
+    pub(crate) fn get(&self, i: usize) -> Mixed<'static> {
         self.values[i]
     }
 
     /// The first value. A list with no values gives null, where C++ reads past its end.
-    pub(crate) fn first(&self) -> Mixed {
+    pub(crate) fn first(&self) -> Mixed<'static> {
         self.values.first().copied().unwrap_or(Mixed::NULL)
     }
 
@@ -70,12 +79,17 @@ impl Values {
 
     /// `set(i, Mixed)`
     pub(crate) fn set(&mut self, i: usize, value: Mixed) {
-        self.values[i] = value;
+        self.values[i] = keep(value);
+    }
+
+    /// Adds a value at the end.
+    pub(crate) fn push(&mut self, value: Mixed) {
+        self.values.push(keep(value));
     }
 
     /// `set<T>(i, value)` for a typed value: a float or double null (the NaN of `null::is_null_float`) becomes null.
     pub(crate) fn set_typed(&mut self, i: usize, value: Mixed) {
-        self.values[i] = normalize(value);
+        self.values[i] = keep(normalize(value));
     }
 
     /// `operator=`: the values of another.
@@ -112,13 +126,10 @@ impl Values {
 }
 
 /// The float and double nulls are particular NaNs, which a `ValueBase` keeps as null.
-fn normalize(value: Mixed) -> Mixed {
-    use crate::types::data_type as dt;
-    if value.is_type(dt::FLOAT) && crate::obj::is_null_float_bits(value.w[0] as u32) {
-        return Mixed::NULL;
+fn normalize(value: Mixed<'_>) -> Mixed<'_> {
+    match value {
+        Mixed::Float(value) => mixed_float(value),
+        Mixed::Double(value) => mixed_double(value),
+        _ => value,
     }
-    if value.is_type(dt::DOUBLE) && crate::obj::is_null_double_bits(value.w[0]) {
-        return Mixed::NULL;
-    }
-    value
 }

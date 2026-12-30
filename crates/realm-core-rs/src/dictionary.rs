@@ -15,28 +15,29 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::alloc::AllocRef;
 use core::cell::{Cell, OnceCell};
 use core::cmp::Ordering;
 use core::ffi::CStr;
 use std::sync::{Arc, Weak};
 
 use crate::error::noexcept;
-use crate::abi::array::ArrayCell;
+use crate::array::ArrayCell;
 use crate::abi::layout as L;
 use crate::btree::{BTree, Element};
 use crate::collection::base::{CollectionBaseImpl, CollectionParent, CollectionType, UpdateStatus};
 use crate::collection::out_of_bounds;
 use crate::collection_parent::elem::{Elem, MixE, StrE, I64};
 use crate::error_codes::code;
-use crate::libstdcxx::StdVec;
 use crate::lst::key::KeyE;
 use crate::lst::mixed::{is_collection, typed_link, unresolved_to_null, validate_link};
-use crate::obj::{checked_update_if_needed, CascadeState, Obj, MODE_STRONG};
+use crate::obj::{CascadeState, Obj, MODE_STRONG};
 use crate::table::columns::{get_opposite_table, get_opposite_table_key, remove_recursive};
 use crate::table::objects::{create_linked_object, create_object};
 use crate::table::{Table, COL_TYPE_LINK, COL_TYPE_MIXED};
 use crate::throw::{throw, Class};
 use crate::types::{data_type, Mixed, ObjLink};
+use crate::types::NodeRef;
 
 pub(crate) mod agg;
 pub(crate) mod json;
@@ -77,26 +78,22 @@ struct Nodes {
 }
 
 impl Nodes {
-    /// # Safety
-    /// `alloc` must be a valid allocator that outlives this.
-    unsafe fn new(alloc: *const u8, key_type: i32) -> Self {
-        // SAFETY: same contract. The array lives as long as the trees, and has these slots when they are used.
-        unsafe {
-            let top = Box::new(ArrayCell::new(alloc));
-            let parent = top.as_array_parent();
-            let values = BTree::new(alloc);
-            values.set_parent(parent, TOP_VALUES);
-            let keys = if key_type == data_type::INT {
-                let keys = BTree::new(alloc);
-                keys.set_parent(parent, TOP_KEYS);
-                Keys::Int(keys)
-            } else {
-                let keys = BTree::new(alloc);
-                keys.set_parent(parent, TOP_KEYS);
-                Keys::Str(keys)
-            };
-            Nodes { top, keys, values }
-        }
+    fn new(alloc: AllocRef, key_type: i32) -> Self {
+        let top = Box::new(ArrayCell::new(alloc));
+        // SAFETY: the array lives as long as the trees, and has these trees below it when they are used.
+        let (keys_place, values_place) = unsafe { (top.place(TOP_KEYS), top.place(TOP_VALUES)) };
+        let values = BTree::new(alloc);
+        values.set_parent(values_place);
+        let keys = if key_type == data_type::INT {
+            let keys = BTree::new(alloc);
+            keys.set_parent(keys_place);
+            Keys::Int(keys)
+        } else {
+            let keys = BTree::new(alloc);
+            keys.set_parent(keys_place);
+            Keys::Str(keys)
+        };
+        Nodes { top, keys, values }
     }
 
     fn detach(&self) {
@@ -108,20 +105,14 @@ impl Nodes {
         }
     }
 
-    /// Attaches the nodes to the dictionary at `ref`.
-    ///
-    /// # Safety
-    /// `ref` must be that of a dictionary with this type of keys in the allocator.
-    unsafe fn init_from_ref(&self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe {
-            self.top.init_from_ref(r#ref);
-            match &self.keys {
-                Keys::Str(keys) => keys.init_from_parent(),
-                Keys::Int(keys) => keys.init_from_parent(),
-            };
-            self.values.init_from_parent();
-        }
+    /// Attaches the nodes to the dictionary at `ref`, which must have this type of keys.
+    fn init_from_ref(&self, r#ref: NodeRef) {
+        self.top.init_from_ref(r#ref);
+        match &self.keys {
+            Keys::Str(keys) => keys.init_from_parent(),
+            Keys::Int(keys) => keys.init_from_parent(),
+        };
+        self.values.init_from_parent();
     }
 
     /// Makes a dictionary without entries.
@@ -144,17 +135,13 @@ enum Keys {
 }
 
 /// `std::lower_bound`: the first index whose key is not less than `key`.
-///
-/// # Safety
-/// The data of a string must be readable.
-unsafe fn lower_bound<E: Element>(keys: &BTree<E>, key: E::V) -> usize {
+fn lower_bound<E: Element>(keys: &BTree<E>, key: E::V<'_>) -> usize {
     let mut first = 0;
     let mut len = keys.len();
     while len > 0 {
         let half = len / 2;
         let middle = first + half;
-        // SAFETY: same contract. The other key is in the tree.
-        if unsafe { E::compare(&keys.get(middle), &key) } == Some(Ordering::Less) {
+        if E::compare(&keys.get(middle), &key) == Some(Ordering::Less) {
             first = middle + 1;
             len -= half + 1;
         } else {
@@ -172,7 +159,7 @@ impl Keys {
         }
     }
 
-    fn get(&self, ndx: usize) -> Mixed {
+    fn get(&self, ndx: usize) -> Mixed<'_> {
         // Throws
         match self {
             Keys::Str(keys) => StrE::to_mixed(keys.get(ndx)),
@@ -181,28 +168,18 @@ impl Keys {
     }
 
     /// The first index whose key is not less than `key`, which must have the type of the keys.
-    ///
-    /// # Safety
-    /// The data of a string must be readable.
-    unsafe fn lower_bound(&self, key: &Mixed) -> usize {
-        // SAFETY: same contract.
-        unsafe {
-            match self {
-                Keys::Str(keys) => lower_bound(keys, key.get_string()), // Throws
-                Keys::Int(keys) => lower_bound(keys, key.int_val()),    // Throws
-            }
+    fn lower_bound(&self, key: &Mixed) -> usize {
+        match self {
+            Keys::Str(keys) => lower_bound(keys, key.bytes()), // Throws
+            Keys::Int(keys) => lower_bound(keys, key.int_val()),    // Throws
         }
     }
 
-    /// # Safety
-    /// As for [`lower_bound`](Self::lower_bound). The data must not be in the tree.
-    unsafe fn insert(&self, ndx: usize, key: &Mixed) {
-        // SAFETY: same contract.
-        unsafe {
-            match self {
-                Keys::Str(keys) => keys.insert(ndx, key.get_string()), // Throws
-                Keys::Int(keys) => keys.insert(ndx, key.int_val()),    // Throws
-            }
+    /// The data must not be in the tree.
+    fn insert(&self, ndx: usize, key: &Mixed) {
+        match self {
+            Keys::Str(keys) => keys.insert(ndx, key.bytes()), // Throws
+            Keys::Int(keys) => keys.insert(ndx, key.int_val()),    // Throws
         }
     }
 
@@ -216,24 +193,16 @@ impl Keys {
 }
 
 /// The bytes of a string. An empty slice if it is null.
-///
-/// # Safety
-/// The data of a string in `value` must be readable during `'a`.
-pub(crate) unsafe fn string_bytes<'a>(value: &Mixed) -> &'a [u8] {
-    // SAFETY: same contract.
-    unsafe { value.get_string().as_bytes() }.unwrap_or(&[])
+pub(crate) fn string_bytes<'a>(value: &Mixed<'a>) -> &'a [u8] {
+    value.bytes().unwrap_or(&[])
 }
 
 /// `validate_key_value(key)`
-///
-/// # Safety
-/// The data of a string must be readable.
-unsafe fn validate_key(key: &Mixed) {
+fn validate_key(key: &Mixed) {
     if !key.is_type(data_type::STRING) {
         return;
     }
-    // SAFETY: same contract.
-    let bytes = unsafe { string_bytes(key) };
+    let bytes = string_bytes(key);
     if bytes.first() == Some(&b'$') {
         let message = b"Dictionary::insert: key must not start with '$'";
         throw(Class::Exception, code::InvalidDictionaryKey, message);
@@ -306,8 +275,7 @@ impl Dictionary {
     /// `get_key_type()`: asks the table of the owner for the type of the keys.
     fn update_key_type(&self) {
         let col = self.base().col_key();
-        // SAFETY: the table of the owner is alive as long as the dictionary is used.
-        let table = unsafe { Table::from_ref(&self.base().obj_table()) }; // Throws
+        let table = self.base().obj_table().table(); // Throws
         let key_type = if col as u64 & u64::from(crate::table::ATTR_DICTIONARY) << 22 == 0 {
             data_type::STRING
         } else {
@@ -326,32 +294,21 @@ impl Dictionary {
         f(&dictionary) // Throws
     }
 
-    /// Runs `f` with `Dictionary(alloc, col_key, ref)`: a dictionary without an owner, for reading.
-    ///
-    /// # Safety
-    /// `alloc` must be a valid allocator, and `ref` that of a dictionary in it whose keys are strings.
-    pub(crate) unsafe fn with_ref<R>(alloc: *mut u8, col: i64, r#ref: usize, f: impl FnOnce(&Self) -> R) -> R {
+    /// Runs `f` with `Dictionary(alloc, col_key, ref)`: a dictionary without an owner, for reading. Its keys must be strings.
+    pub(crate) fn with_ref<R>(alloc: AllocRef, col: i64, r#ref: NodeRef, f: impl FnOnce(&Self) -> R) -> R {
         let mut dictionary = Self::from_state(CollectionBaseImpl::new(CollectionType::Dictionary, col), 0);
         dictionary.state.set_owner(&Obj::null(), col);
-        // SAFETY: same contract.
-        unsafe { dictionary.state.set_allocator(alloc) };
+        dictionary.state.set_allocator(alloc);
         let dictionary = &dictionary;
-        // SAFETY: same contract.
-        unsafe { dictionary.nodes.get_or_init(|| Nodes::new(alloc, data_type::STRING)).init_from_ref(r#ref) };
+        dictionary.nodes.get_or_init(|| Nodes::new(alloc, data_type::STRING)).init_from_ref(r#ref);
         f(dictionary) // Throws
     }
 
     /// Runs `f` with `obj->get_dictionary(col_key)`, which updates the object first.
-    ///
-    /// # Safety
-    /// `owner` must be a constructed `Obj`, and `col` a dictionary column of it.
-    pub(crate) unsafe fn with_updated_owner<R>(owner: *const Obj, col: i64, f: impl FnOnce(&Self) -> R) -> R {
-        // SAFETY: same contract. The update can change the object, so this uses a copy.
-        let owner = unsafe {
-            checked_update_if_needed(owner); // Throws
-            (*owner).clone()
-        };
-        Self::with_owner(&owner, col, f) // Throws
+    /// `col` must be a dictionary column of it.
+    pub(crate) fn with_updated_owner<R>(owner: &Obj, col: i64, f: impl FnOnce(&Self) -> R) -> R {
+        owner.checked_refresh(); // Throws
+        Self::with_owner(owner, col, f) // Throws
     }
 
     /// Runs `f` with `Dictionary(parent, index)`: the dictionary that is an element of `parent`.
@@ -421,20 +378,17 @@ impl Dictionary {
         self.base().update_content_version(); // Throws
         let detach = DetachOnUnwind(self);
         let r#ref = self.base().collection_ref(); // Throws
-        if r#ref == 0 && !allow_create {
+        if r#ref.is_none() && !allow_create {
             return UpdateStatus::Detached;
         }
         let nodes = self.nodes.get_or_init(|| {
-            // SAFETY: the allocator is that of the table, which outlives the dictionary. The parent is in the dictionary.
-            unsafe {
-                let nodes = Nodes::new(self.base().allocator(), self.key_type.get()); // Throws
-                nodes.top.set_parent(self.base().array_parent(), 0);
-                nodes
-            }
+            let nodes = Nodes::new(self.base().allocator(), self.key_type.get()); // Throws
+            // SAFETY: the parent is in the dictionary, and has its ref.
+            nodes.top.set_parent(unsafe { self.base().place() });
+            nodes
         });
-        if r#ref != 0 {
-            // SAFETY: this is the ref of a dictionary.
-            unsafe { nodes.init_from_ref(r#ref) }
+        if let Some(r#ref) = r#ref {
+            nodes.init_from_ref(r#ref);
         } else {
             nodes.create(); // Throws
         }
@@ -493,17 +447,17 @@ impl Dictionary {
     }
 
     /// `do_get(ndx)`: an unresolved link reads as null. The dictionary must be attached.
-    pub(crate) fn value(&self, ndx: usize) -> Mixed {
+    pub(crate) fn value(&self, ndx: usize) -> Mixed<'_> {
         unresolved_to_null(self.values().get(ndx)) // Throws
     }
 
     /// `do_get_key(ndx)`. The dictionary must be attached.
-    pub(crate) fn key(&self, ndx: usize) -> Mixed {
+    pub(crate) fn key(&self, ndx: usize) -> Mixed<'_> {
         self.keys().get(ndx) // Throws
     }
 
     /// `do_get_pair(ndx)`. The dictionary must be attached.
-    fn pair(&self, ndx: usize) -> (Mixed, Mixed) {
+    fn pair(&self, ndx: usize) -> (Mixed<'_>, Mixed<'_>) {
         (self.key(ndx), self.value(ndx)) // Throws
     }
 
@@ -518,8 +472,8 @@ impl Dictionary {
     /// As [`for_each_string_key`](Self::for_each_string_key), for a dictionary that [`with_ref`](Self::with_ref)
     /// attached: it has no owner to update from.
     pub(crate) fn for_each_string_key_attached(&self, mut f: impl FnMut(Mixed)) {
-        // SAFETY: this is the tree of keys. It gets an accessor of its own, so `f` can use the dictionary.
-        let keys = unsafe { BTree::<StrE>::at(self.base().allocator(), self.top().get_ref(TOP_KEYS)) }; // Throws
+        // The tree of keys gets an accessor of its own, so `f` can use the dictionary.
+        let keys = BTree::<StrE>::at(self.base().allocator(), self.top().child_at(TOP_KEYS)); // Throws
         keys.for_each(|key, _| f(StrE::to_mixed(key))); // Throws
     }
 
@@ -531,113 +485,81 @@ impl Dictionary {
     }
 
     /// `get_any(ndx)`
-    pub(crate) fn get_any(&self, ndx: usize) -> Mixed {
+    pub(crate) fn get_any(&self, ndx: usize) -> Mixed<'_> {
         self.check_index(c"get_any()", ndx); // Throws
         self.value(ndx) // Throws
     }
 
     /// `get_pair(ndx)`: the key and the value.
-    pub(crate) fn get_pair(&self, ndx: usize) -> (Mixed, Mixed) {
+    pub(crate) fn get_pair(&self, ndx: usize) -> (Mixed<'_>, Mixed<'_>) {
         self.check_index(c"get_pair()", ndx); // Throws
         self.pair(ndx) // Throws
     }
 
     /// `get_key(ndx)`
-    pub(crate) fn get_key(&self, ndx: usize) -> Mixed {
+    pub(crate) fn get_key(&self, ndx: usize) -> Mixed<'_> {
         self.check_index(c"get_key()", ndx); // Throws
         self.key(ndx) // Throws
     }
 
     /// `find_first(value)`: the index of the first such value.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable.
-    pub(crate) unsafe fn find_first(&self, value: Mixed) -> Option<usize> {
-        // SAFETY: same contract.
-        self.update().then(|| unsafe { self.values().find(value) }).flatten() // Throws
+    pub(crate) fn find_first(&self, value: Mixed) -> Option<usize> {
+        self.update().then(|| self.values().find(value)).flatten() // Throws
     }
 
     fn find_link(&self, link: ObjLink) -> Option<usize> {
-        // SAFETY: a link has no data.
-        unsafe { self.find_first(Mixed::from_link(link)) } // Throws
+        self.find_first(Mixed::from_link(link)) // Throws
     }
 
     /// `find_impl(key)`: the index of the first key that is not less than `key`, and that key. It is
     /// null if there is none, or if `key` has another type than the keys.
     ///
-    /// # Safety
-    /// The data of a string in `key` must be readable. The dictionary must be attached.
-    unsafe fn key_slot(&self, key: &Mixed) -> (usize, Mixed) {
+    /// The dictionary must be attached.
+    fn key_slot(&self, key: &Mixed) -> (usize, Mixed<'_>) {
         let keys = self.keys();
         let len = keys.len();
         if len == 0 || !key.is_type(self.key_type()) {
             return (len, Mixed::NULL);
         }
-        // SAFETY: same contract.
-        let ndx = unsafe { keys.lower_bound(key) }; // Throws
+        let ndx = keys.lower_bound(key); // Throws
         (ndx, if ndx < len { keys.get(ndx) } else { Mixed::NULL }) // Throws
     }
 
     /// `do_find_key(key)`. If `key` is null, this is the size.
-    ///
-    /// # Safety
-    /// As for [`key_slot`](Self::key_slot).
-    unsafe fn key_ndx(&self, key: &Mixed) -> Option<usize> {
-        // SAFETY: same contract. The other key is in the dictionary.
-        unsafe {
-            let (ndx, actual) = self.key_slot(key); // Throws
-            MixE::eq(&actual, key).then_some(ndx)
-        }
+    fn key_ndx(&self, key: &Mixed) -> Option<usize> {
+        let (ndx, actual) = self.key_slot(key); // Throws
+        MixE::eq(&actual, key).then_some(ndx)
     }
 
     /// `find_any_key(key)`: the index of the key. It is the size if `key` is null.
-    ///
-    /// # Safety
-    /// The data of a string in `key` must be readable.
-    pub(crate) unsafe fn find_key(&self, key: &Mixed) -> Option<usize> {
-        // SAFETY: same contract. The dictionary is attached if the update says so.
-        noexcept(|| if self.update() { unsafe { self.key_ndx(key) } } else { None })
+    pub(crate) fn find_key(&self, key: &Mixed) -> Option<usize> {
+        noexcept(|| if self.update() { self.key_ndx(key) } else { None })
     }
 
     /// `try_get(key)`
-    ///
-    /// # Safety
-    /// The data of a string in `key` must be readable.
-    pub(crate) unsafe fn try_get(&self, key: &Mixed) -> Option<Mixed> {
+    pub(crate) fn try_get(&self, key: &Mixed) -> Option<Mixed<'_>> {
         if !self.update() {
             return None;
         }
-        // SAFETY: same contract. The dictionary is attached.
-        unsafe { self.key_ndx(key) }.map(|ndx| self.value(ndx)) // Throws
+        self.key_ndx(key).map(|ndx| self.value(ndx)) // Throws
     }
 
     /// `get(key)`
-    ///
-    /// # Safety
-    /// As for [`try_get`](Self::try_get).
-    pub(crate) unsafe fn get(&self, key: &Mixed) -> Mixed {
-        // SAFETY: same contract.
-        unsafe { self.try_get(key) } // Throws
+    pub(crate) fn get(&self, key: &Mixed) -> Mixed<'_> {
+        self.try_get(key) // Throws
             .unwrap_or_else(|| throw(Class::KeyNotFound, code::KeyNotFound, b"Dictionary::get"))
     }
 
     /// The object that `value` links to, or an object without a table if that is not a typed link.
     pub(super) fn linked_object(&self, value: &Mixed) -> Obj {
-        if !value.is_type(data_type::TYPED_LINK) {
-            return Obj::null();
-        }
-        // SAFETY: the table of the owner is alive as long as the dictionary is used.
-        let table = unsafe { Table::from_ref(&self.base().obj_table()) }; // Throws
-        table.group().object(value.link()) // Throws
+        let Some(link) = value.as_link() else { return Obj::null() };
+        let table = self.base().obj_table().table(); // Throws
+        table.group().object(link) // Throws
     }
 
     /// `get_object(key)`
-    ///
-    /// # Safety
-    /// As for [`try_get`](Self::try_get).
-    pub(crate) unsafe fn get_object(&self, key: &Mixed) -> Obj {
-        // SAFETY: same contract.
-        let value = unsafe { self.try_get(key) }; // Throws
+    pub(crate) fn get_object(&self, key: &Mixed) -> Obj {
+        let value = self.try_get(key); // Throws
         self.linked_object(&value.unwrap_or(Mixed::NULL)) // Throws
     }
 }
@@ -675,10 +597,10 @@ impl Dictionary {
 
     /// `value` as it is stored: a link to an object of the target table becomes a typed link. Throws
     /// if there is no such object.
-    fn check_link(&self, table: &Table, value: Mixed) -> Mixed {
-        if value.is_type(data_type::TYPED_LINK) {
-            if !value.link().is_unresolved() {
-                validate_link(table, value.link()); // Throws
+    fn check_link<'a>(&self, table: &Table, value: Mixed<'a>) -> Mixed<'a> {
+        if let Some(link) = value.as_link() {
+            if !link.is_unresolved() {
+                validate_link(table, link); // Throws
             }
             return value;
         }
@@ -686,8 +608,7 @@ impl Dictionary {
             return value;
         }
         let target = get_opposite_table(table, self.base().col_key()); // Throws
-        // SAFETY: the target table is alive as long as the dictionary is used.
-        let target = unsafe { Table::from_ref(&target) }; // Throws
+        let target = target.table(); // Throws
         let link = ObjLink::new(value.int_val(), target.key());
         if !link.is_unresolved() && (link.key == NULL_KEY || !target.clusters.contains(link.key)) {
             throw(Class::InvalidArgument, code::KeyNotFound, b"Target object not found");
@@ -697,33 +618,26 @@ impl Dictionary {
 
     /// `insert(key, value)`: sets the value if the dictionary has the key. The result is the index
     /// of the key, and whether that is new.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `key` and `value` must be readable.
-    pub(crate) unsafe fn insert(&self, key: Mixed, value: Mixed) -> (usize, bool) {
+    pub(crate) fn insert(&self, key: Mixed, value: Mixed) -> (usize, bool) {
         let table = self.base().table(); // Throws
         if key.data_type() != self.key_type() {
             throw(Class::InvalidArgument, code::InvalidDictionaryKey, b"Dictionary::insert: Invalid key type");
         }
         self.check_value(table, &value); // Throws
-        // SAFETY: same contract.
-        unsafe { validate_key(&key) }; // Throws
+        validate_key(&key); // Throws
         self.ensure_created(); // Throws
         let value = self.check_link(table, value); // Throws
         if !self.is_attached() {
             throw_stale(b"Stale dictionary");
         }
-        // SAFETY: same contract. The dictionary is attached.
-        unsafe { self.insert_checked(table, key, value) } // Throws
+        self.insert_checked(table, key, value) // Throws
     }
 
     /// The rest of [`insert`](Self::insert).
     ///
-    /// # Safety
-    /// As for `insert`. The dictionary must be attached.
-    unsafe fn insert_checked(&self, table: &Table, key: Mixed, value: Mixed) -> (usize, bool) {
-        // SAFETY: same contract.
-        let (ndx, inserted) = unsafe {
+    /// The dictionary must be attached.
+    fn insert_checked(&self, table: &Table, key: Mixed, value: Mixed) -> (usize, bool) {
+        let (ndx, inserted) = {
             let (ndx, actual_key) = self.key_slot(&key); // Throws
             let inserted = !MixE::eq(&actual_key, &key);
             if inserted {
@@ -744,12 +658,9 @@ impl Dictionary {
         if !inserted {
             let old_value = self.values().get(ndx); // Throws
             old_link = typed_link(&old_value);
-            // SAFETY: same contract. The old value is in the dictionary.
-            unsafe {
-                changed = value.m_type != old_value.m_type || !MixE::eq(&value, &old_value);
-                if changed {
-                    self.values().set(ndx, value); // Throws
-                }
+            changed = value.data_type() != old_value.data_type() || !MixE::eq(&value, &old_value);
+            if changed {
+                self.values().set(ndx, value); // Throws
             }
         }
         if changed && is_collection(&value) {
@@ -768,54 +679,41 @@ impl Dictionary {
     }
 
     /// `create_and_insert_linked_object(key)`
-    ///
-    /// # Safety
-    /// As for [`insert`](Self::insert).
-    pub(crate) unsafe fn create_and_insert(&self, key: Mixed) -> Obj {
+    pub(crate) fn create_and_insert(&self, key: Mixed) -> Obj {
         let target = self.base().target_table(); // Throws
-        // SAFETY: the target table is alive as long as the dictionary is used.
-        let target = unsafe { Table::from_ref(&target) }; // Throws
+        let target = target.table(); // Throws
         let object = if target.table_type() == L::Table_Type_Embedded {
             create_linked_object(target) // Throws
         } else {
-            create_object(target, NULL_KEY, &StdVec::EMPTY) // Throws
+            create_object(target, NULL_KEY, &[]) // Throws
         };
-        // SAFETY: same contract. A link has no data.
-        unsafe { self.insert(key, KeyE::to_mixed(object.key)) }; // Throws
+        self.insert(key, KeyE::to_mixed(object.key)); // Throws
         object
     }
 
     /// `try_erase(key)`: whether the dictionary had the key.
-    ///
-    /// # Safety
-    /// The data of a string in `key` must be readable.
-    pub(crate) unsafe fn try_erase(&self, key: Mixed) -> bool {
-        // SAFETY: same contract. The dictionary is attached when the key is searched.
-        unsafe {
-            validate_key(&key); // Throws
-            if !self.update() {
-                return false;
-            }
-            let Some(ndx) = self.key_ndx(&key) else { return false }; // Throws
-            self.do_erase(ndx, key); // Throws
+    pub(crate) fn try_erase(&self, key: Mixed) -> bool {
+        validate_key(&key); // Throws
+        if !self.update() {
+            return false;
         }
+        let Some(ndx) = self.key_ndx(&key) else { return false }; // Throws
+        self.do_erase(ndx, key); // Throws
         true
     }
 
     /// `erase(iterator)`: gives the index of the iterator that C++ returns.
     pub(crate) fn erase_at(&self, ndx: usize) -> usize {
         self.check_index(c"erase()", ndx); // Throws
-        // SAFETY: the key is in the dictionary.
-        unsafe { self.do_erase(ndx, self.key(ndx)) }; // Throws
+        self.do_erase(ndx, self.key(ndx)); // Throws
         // C++ steps over the element that takes the place of the erased one.
         ndx + usize::from(ndx < self.len()) // Throws
     }
 
     /// `do_erase(ndx, key)`
     ///
-    /// # Safety
-    /// The data of a string in `key` must be readable. It can be in the dictionary.
-    unsafe fn do_erase(&self, ndx: usize, key: Mixed) {
+    /// It can be in the dictionary.
+    fn do_erase(&self, ndx: usize, key: Mixed) {
         {
             let mut state = CascadeState::new(MODE_STRONG);
             // Throws
@@ -824,8 +722,7 @@ impl Dictionary {
             }
         }
         if let Some(replication) = self.base().replication() {
-            // SAFETY: same contract.
-            unsafe { replication.dictionary_erase(self, ndx, key) }; // Throws
+            replication.dictionary_erase(self, ndx, key); // Throws
         }
         self.keys().erase(ndx); // Throws
         self.values().erase(ndx); // Throws
@@ -847,10 +744,9 @@ impl Dictionary {
         }
         let mut state = CascadeState::new(MODE_STRONG);
         let recurse = self.remove_backlinks(&mut state); // Throws
-        // SAFETY: the array is not used again.
-        unsafe { self.top().as_ptr().destroy_deep() };
+        self.top().destroy_deep();
         self.detach();
-        self.base().set_collection_ref(0); // Throws
+        self.base().set_collection_ref(None); // Throws
         // C++ does not do this, so that other accessors of the dictionary go on with the freed nodes.
         self.base().bump_content_version(); // Throws
         if recurse {

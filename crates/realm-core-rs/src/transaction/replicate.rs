@@ -26,14 +26,13 @@ use crate::types::{data_type, Mixed, Printable};
 const OBJECTS_PER_COMMIT: usize = 1000;
 
 /// What is written for a value that is a collection: its elements come after it.
-const LIST: Mixed = CollectionType::List.mixed(0);
-const DICTIONARY: Mixed = CollectionType::Dictionary.mixed(0);
+const LIST: Mixed = CollectionType::List.mixed(None);
+const DICTIONARY: Mixed = CollectionType::Dictionary.mixed(None);
 
 /// `get_opposite_table(col_key)`: the table that the links in a column are to.
 fn target_table(table: &Table, col_key: i64) -> Option<&Table> {
     let target = get_opposite_table(table, col_key); // Throws
-    // SAFETY: the table is null or in the same group, which keeps it as long as this one.
-    unsafe { target.table.cast::<Table>().as_ref() }
+    target.unchecked()
 }
 
 /// An element of `ColInfo`: a column, and the table of its objects if they are embedded.
@@ -92,20 +91,17 @@ fn add_list<'a>(list: &dyn ListBase, repl: &mut CopyReplication<'a>, embedded: O
 fn add_dictionary<'a>(dictionary: &Dictionary, repl: &mut CopyReplication<'a>, embedded: Option<Embedded<'a, '_>>) {
     for ndx in 0..dictionary.len() {
         let (key, value) = dictionary.get_pair(ndx); // Throws
-        // SAFETY: the data of the key is in the dictionary. It is a string if the value is a collection.
-        unsafe {
-            if value.is_type(data_type::LIST) {
-                repl.dictionary_insert(dictionary, key, LIST); // Throws
-                let nested = PathElement::with_key(string_bytes(&key), |key| dictionary.list_at(key)); // Throws
-                add_list(&*nested, repl, None); // Throws
-            } else if value.is_type(data_type::DICTIONARY) {
-                repl.dictionary_insert(dictionary, key, DICTIONARY); // Throws
-                let nested = PathElement::with_key(string_bytes(&key), |key| dictionary.dictionary_at(key)); // Throws
-                add_dictionary(&nested, repl, None); // Throws
-            } else {
-                repl.dictionary_insert(dictionary, key, value); // Throws
-                update(repl, embedded, &value); // Throws
-            }
+        if value.is_type(data_type::LIST) {
+            repl.dictionary_insert(dictionary, key, LIST); // Throws
+            let nested = PathElement::with_key(string_bytes(&key), |key| dictionary.list_at(key)); // Throws
+            add_list(&*nested, repl, None); // Throws
+        } else if value.is_type(data_type::DICTIONARY) {
+            repl.dictionary_insert(dictionary, key, DICTIONARY); // Throws
+            let nested = PathElement::with_key(string_bytes(&key), |key| dictionary.dictionary_at(key)); // Throws
+            add_dictionary(&nested, repl, None); // Throws
+        } else {
+            repl.dictionary_insert(dictionary, key, value); // Throws
+            update(repl, embedded, &value); // Throws
         }
     }
 }
@@ -128,12 +124,9 @@ fn add_properties<'a>(repl: &mut CopyReplication<'a>, object: &Obj, columns: &[C
                 repl.set_insert(&*set, value); // Throws
             }
         } else if attrs & ATTR_DICTIONARY != 0 {
-            // SAFETY: the owner is an object.
-            unsafe {
-                Dictionary::with_updated_owner(object, col_key, |dictionary| {
-                    add_dictionary(dictionary, repl, embedded); // Throws
-                });
-            }
+            Dictionary::with_updated_owner(object, col_key, |dictionary| {
+                add_dictionary(dictionary, repl, embedded); // Throws
+            });
         } else {
             add_value(repl, object, col_key, embedded); // Throws
         }
@@ -143,8 +136,7 @@ fn add_properties<'a>(repl: &mut CopyReplication<'a>, object: &Obj, columns: &[C
 /// Sets a property that is not a list, set or dictionary by its type.
 fn add_value<'a>(repl: &mut CopyReplication<'a>, object: &Obj, col_key: i64, embedded: Option<Embedded<'a, '_>>) {
     let value = object.value(col_key); // Throws
-    // SAFETY: the table of an object is alive. The data of the value is in the object.
-    let mut set = |value| unsafe { repl.set(Table::from_ptr(object.table_ref().table), col_key, object.key, value) }; // Throws
+    let mut set = |value| repl.set(object.table_ref().accessor(), col_key, object.key, value); // Throws
     if value.is_type(data_type::LIST) {
         set(LIST);
         LstMixed::with_owner(object, col_key, |list| add_list(list, repl, embedded)); // Throws
@@ -186,9 +178,8 @@ fn add_class(repl: &mut CopyReplication<'_>, table: &Table) {
 
 /// `void Transaction::replicate(Transaction* dest, Replication& repl) const`
 ///
-/// # Safety
 /// `destination` must be a write transaction. It can be the same one as `source`.
-unsafe fn replicate<'a>(source: &'a Group, destination: &Transaction, repl: &mut CopyReplication<'a>) {
+fn replicate<'a>(source: &'a Group, destination: &Transaction, repl: &mut CopyReplication<'a>) {
     let commit = || commit_and_continue_writing(destination); // Throws
     let is_public = |name: &[u8]| name.starts_with(b"class_"); // only the public tables
     let keys = source.table_keys(is_public); // Throws
@@ -213,7 +204,7 @@ unsafe fn replicate<'a>(source: &'a Group, destination: &Transaction, repl: &mut
         table.clusters.for_each_object(|object| {
             let primary_key = object.value(table.primary_key_col()); // Throws
             repl.create_object_with_primary_key(table, object.key, primary_key); // Throws
-            add_properties(repl, &object, &columns); // Throws
+            add_properties(repl, object, &columns); // Throws
             left -= 1;
             if left == 0 {
                 commit();
@@ -226,9 +217,7 @@ unsafe fn replicate<'a>(source: &'a Group, destination: &Transaction, repl: &mut
 
 /// `void Transaction::copy_to(TransactionRef dest) const`
 ///
-/// # Safety
-/// `destination` must be a transaction that can write.
-pub unsafe fn copy_to(source: &Group, destination: &Transaction) {
-    // SAFETY: same contract.
-    unsafe { replicate(source, destination, &mut CopyReplication::new(destination)) } // Throws
+/// `destination` must be a write transaction.
+pub fn copy_to(source: &Group, destination: &Transaction) {
+    replicate(source, destination, &mut CopyReplication::new(destination)) // Throws
 }

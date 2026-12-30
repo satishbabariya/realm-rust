@@ -8,13 +8,14 @@ use core::ffi::CStr;
 use core::sync::atomic::{AtomicI32, Ordering};
 
 use super::Group;
-use crate::abi::array::{ArrayCell, LocalArray};
+use crate::array::{ArrayCell, LocalArray};
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
 use crate::btree::BTree;
 use crate::collection_parent::elem::BinE;
 use crate::error_codes::code;
 use crate::types::Printable;
+use crate::types::NodeRef;
 
 const TABLE_NAMES_NDX: usize = L::Group_s_table_name_ndx;
 const TABLE_REFS_NDX: usize = L::Group_s_table_refs_ndx;
@@ -40,12 +41,8 @@ fn with_child<R>(top: &ArrayCell, ndx: usize, f: impl FnOnce(&ArrayCell) -> R) -
     if !top.is_attached() || top.len() <= ndx {
         return None;
     }
-    // SAFETY: the top array has the ref of a node in its allocator.
-    let child = unsafe {
-        let child = LocalArray::new(top.allocator());
-        child.init_from_ref(top.get_ref(ndx));
-        child
-    };
+    let child = LocalArray::new(top.allocator());
+    child.init_from_ref(top.child_at(ndx));
     Some(f(&child))
 }
 
@@ -151,12 +148,12 @@ impl HistoryVersion {
 
 impl Group {
     /// `get_history_ref(top)`: the ref of the history in the top array of a group, or 0.
-    pub(crate) fn history_ref_in(top: &ArrayCell) -> usize {
-        if top.is_attached() && top.len() > HISTORY_TYPE_NDX { top.get_ref(HISTORY_NDX) } else { 0 }
+    pub(crate) fn history_ref_in(top: &ArrayCell) -> Option<NodeRef> {
+        if top.is_attached() && top.len() > HISTORY_TYPE_NDX { top.node_at(HISTORY_NDX) } else { None }
     }
 
     /// The ref of the history of this group, or 0.
-    pub(crate) fn history_ref(&self) -> usize {
+    pub(crate) fn history_ref(&self) -> Option<NodeRef> {
         Self::history_ref_in(&self.top)
     }
 
@@ -166,7 +163,7 @@ impl Group {
     /// `changesets` must not be used after the group is destroyed.
     pub(crate) unsafe fn set_history_parent(&self, changesets: &BTree<BinE>) {
         // SAFETY: same contract.
-        unsafe { changesets.set_parent(self.top.as_array_parent(), HISTORY_NDX) }
+        changesets.set_parent(unsafe { self.top.place(HISTORY_NDX) })
     }
 
     /// `get_history_schema_version()`
@@ -232,13 +229,7 @@ impl Group {
 
     /// `get_history_size(top)`: how much of the file is the history.
     pub(crate) fn history_size_in(top: &ArrayCell) -> usize {
-        with_child(top, HISTORY_NDX, |history| {
-            let mut size = 0;
-            // SAFETY: the array is attached to a tree of nodes.
-            unsafe { crate::array::mem_usage(history.as_ptr().0, &mut size) };
-            size
-        })
-        .unwrap_or_default()
+        with_child(top, HISTORY_NDX, ArrayCell::total_size).unwrap_or_default()
     }
 
     /// `get_used_space()`: how much of the file is not free.

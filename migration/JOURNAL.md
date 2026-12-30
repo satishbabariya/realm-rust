@@ -7950,6 +7950,93 @@ added to it counts in entries, not bytes; the name is read as `(*entry).d_name`.
 `file_remove`, `file_move`, `file_copy`, `try_make_dir`, `resolve`, ...) take `&[u8]` and give the system the bytes up to
 the first zero, as `c_str()` did. The error texts keep the C++ names of the calls (`stat() failed`), not `libc::`.
 
+## Texts and values have a lifetime
+
+`StringData` and `BinaryData` are `Option<&[u8]>`, where `None` is null, and `Mixed` is `Mixed<'a>`: its text or binary can be read
+during `'a`. It has no C++ layout, and only its own methods see the type number and the two words.
+
+- `Mixed::data_type()` is the `DataType`, or -1 for null. C++ has a number that is one higher in `m_type`, and 0 for null.
+- `Mixed::new` is for values without data elsewhere. A text needs `Mixed::text`, a binary `Mixed::binary`.
+- The value of an object borrows the accessor of the object, although the data is in the file. `ClusterTree::value(key, column)` gives one
+  that borrows the tree. The few places that keep a value for longer (`Mixed::outliving`) are unsafe, and say why the data stays: a sort,
+  an aggregate and the values of an expression all run while nothing changes the file.
+- A value from an accessor with interior mutability (a list, a dictionary) can still be there when the accessor changes. As in C++, the
+  code must not use it after a change of the same node.
+- The conditions between two expressions and those of columns have the same operators (`query::nodes::Op`). A needle that is not UTF-8
+  matches as if it had only zeros, because C++ reads the empty result of its case mapping for the length of the needle.
+
+## Accessors of nodes, and the handle of an allocator
+
+`Node` (`node.rs`) has the memory of one node: it attaches, copies a node of the file before a change, grows and frees. `Array` has the
+elements on top of it, `UnsignedCell` those of the index, and the leaves use `Array`. None of them has a C++ layout.
+
+- `AllocRef` is a handle that can be copied. Making one is the promise that the allocator outlives every accessor that has it, so
+  allocating, constructing an accessor and creating a node are safe. What is unsafe is to say that a number is the ref of a node.
+- `Place` is the parent and the index of the ref there, and `ArrayParent` a trait with two methods: read the ref, and set it. A group, a
+  collection and an array are parents.
+- The table of a file from before tombstones has a shorter top array, but its tree of tombstones reads and sets element 13 of it. C++
+  reads and writes after the last element then, in the room that the node has. `ArrayParent for ArrayCell` does the same.
+- A node that moves while it has no parent sets a flag. The next parent asks for it (`take_missing_parent_update`).
+- `write` with `only_if_modified` looks at the node itself too: one that is in the file keeps its ref.
+- The state of a compaction is written without the nodes below it, because it has none.
+- The assertions on the C++ layout of the allocators, the mappings, the writer and `Obj` are gone, as no C++ object reads them.
+
+## Nodes of the tree of clusters
+
+`Cluster` (a leaf) and `Inner` (a node above leaves) both have a `ClusterNode`: the accessor of the node, its keys, its offset, and an
+`Owner` with the table and the allocator. `Node` is an enum of the two. All of them can move, and have no C++ layout.
+
+- C++ gives the array of keys a pointer to its parent, which is why a cluster could not move. Here the keys have a parent only during a
+  change (`change_keys`), as they need it only when their node moves.
+- An `Owner` is a handle like `AllocRef`: making one is the promise that the table and the allocator outlive the nodes.
+- Reading a child of a node is safe, because a node that is attached has only refs of nodes. `Node::at` with a ref from anywhere else is not.
+- An iterator of a tree has the keys of its leaf and the position. It gets the tree with every call, so it has no pointer to it.
+- The functions that print a tree for a debugger are gone, as nothing calls them.
+
+## Tables, and refs to them
+
+The accessor of a table was never deleted once it was in a group: a group that is done with it puts it in a list, and another group takes
+it from there. So `Table::new` returns a `&'static Table`, and a `TableRef` has one of those and a version. Using a ref is safe then, because a
+stale one is found out by the version (`table_ref.rs` forbids unsafe code).
+
+- The arrays that are the parent of others (`top`, the refs of the indexes, the top array and the enumerated values of the spec) and
+  the allocator of the table are never deleted either. So the places in them are safe to give away (`ArrayCell::static_place`).
+- An accessor whose `init` throws goes to the same list. C++ deletes it.
+- The tree of tombstones is always there, and `has_tombstones` says whether it is in use.
+- `get_repl()` asks the group. A table that is not attached has no replication. `is_replication_disabled` replaces the pointer to
+  `g_dummy_replication`.
+
+## A ref in Rust says that there is a node
+
+`NodeRef` is the ref of a node, and `MemRef` its address and ref. Their constructors are unsafe, and ask for a node of the kind that
+the accessors are for. After that, `init_from_ref`, `BTree::at`, `Cluster::at` and the like are safe functions. "No node" is
+`Option::None`, not 0.
+
+- A number becomes a `NodeRef` only where it is read from a node, or comes from the allocator: `if_ref` in `Place::child`, `child_at`,
+  the leaves, and a few places with a ref from a lock file.
+- A nested collection in a `Mixed` is made with `CollectionType::mixed(root)`, and read with `root()`. `Obj::value` gives such a value for a column of collections too, also for one that is not of `Mixed`.
+- A table finds its group with `ArrayParent::as_group`, not with a cast of the parent.
+- `DescriptorOrdering` is shared with `Arc`, in place of its own count.
+
+## `Mixed` is an enum
+
+`Mixed` had the layout of the C++ class: a type and two words. It is now an enum with a variant for each type.
+
+- A float or a double is stored as it is, so the bits of a NaN stay the same. `Mixed::Float` and `Mixed::Double` with the NaN for null are
+  not null: `mixed_float` and `mixed_double` turn that NaN into `Mixed::Null`, where C++ does so.
+- There is a variant `TypeOfValue`, because a constant like `'int'` in a query for `@type` goes through the same functions as the values.
+- `Timestamp` is never null. A place that can have none has an `Option<Timestamp>`.
+- `realm_value_t` is a type of its own in `c_api/conversion.rs`, and only that file reads its union.
+
+## The table of `translate` is a vector
+
+Other threads read the table with the addresses of the sections without a lock. `SlabAlloc` has it as a `Vec`, and an atomic pointer to its
+first entry for `translate`. A vector can move without moving its entries, so a table that is replaced goes to the list of old ones,
+and what a thread has read stays valid.
+
+- `free_extra_slabs` makes only `translation_table_size` smaller. The vector then has more entries than the size says, as in C++.
+- The memory for new nodes is not initialized. `Memory::new` throws if there is none, where a plain `Vec` would stop the process.
+
 ## The paths of a database are byte vectors
 
 `DB::m_db_path`, `DBOptions::temp_dir` and the paths of the lock file, the management directory and the compaction file
@@ -7969,8 +8056,6 @@ allocations no longer counts. `attach_file`, `read_only_version_check` and the h
 - The thread of the asynchronous commits gives up its reference to a transaction while it has the mutex of the transaction, as in C++. So
   it never has the last one.
 - The callback for upgrades of the file format is gone: `realm.h` cannot set one.
-
-  description shows. So the number of copies in C++ must stay (`QueryBox::and`).
 
 ## The parser writes both bytes of a disengaged comparison type
 

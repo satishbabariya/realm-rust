@@ -1,468 +1,180 @@
 //! Port of `upstream/src/realm/array_unsigned.cpp`.
 //!
-//! `ArrayUnsigned : public Node` is a byte-aligned unsigned integer array
+//! `ArrayUnsigned` is a byte-aligned unsigned integer array
 //! (widths 8/16/32/64) used for cluster keys and other compact unsigned
 //! columns. Its width rules are its own, not `Array`'s:
 //!
 //! - `bit_width(v)` picks 8, 16, 32 or 64. It never picks a sub-byte width and
 //!   it is not signed.
-//! - The array widens when a value exceeds `m_ubound` (= max for the current
-//!   width). It never narrows, except that `truncate(0)` resets to width 8.
+//! - The array widens when a value is above the greatest one for the current
+//!   width. It never narrows, except that `truncate(0)` resets to width 8.
 //! - `insert` with expansion rewrites every element at the new width, moving
 //!   from the top down and then from the insertion point down.
 //!
 //! The width and the element bytes are both on disk.
-//!
-//! ## Symbols
-//!
-//! 10 sole symbols, all defined here. `ArrayUnsigned` has no virtual functions
-//! of its own, so it has no vtable of its own. The inline helpers `alloc`
-//! (= `Node::alloc` + `set_width`), `init_from_mem`, `init_from_ref`,
-//! `bit_width`, `_get` and `_set` are mirrored. `Node::alloc`, `create_node` and
-//! `do_copy_on_write` are called.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::cell::UnsafeCell;
-use core::mem::offset_of;
-use core::{ptr, slice};
-
-use crate::abi::array::{header_at, node_alloc, translate, ArrayPtr, MemRef, HEADER_SIZE};
 use crate::abi::layout as L;
-use crate::node::create_node as node_create_node;
+use crate::alloc::AllocRef;
+use crate::node::{create_node, Node, Place};
 use crate::unsigned_ints as ints;
+use crate::types::{MemRef, NodeRef};
 
-const _: () = assert!(L::ArrayUnsigned_SIZE == 64);
-const _: () = assert!(L::ArrayUnsigned_m_width >= L::Node_SIZE - 8 && L::ArrayUnsigned_m_ubound >= L::Node_SIZE);
-
-/// A C++ `ArrayUnsigned`. **Valid**, **attached** and **writable** mean the same as
-/// for an [`ArrayPtr`].
-///
-/// The `Node` fields have the same offsets here and in `Array`, so `node` may be
-/// used for them, but not for the fields that `Array` adds, such as its width.
-#[derive(Clone, Copy)]
-struct Unsigned {
-    node: ArrayPtr,
+/// The accessor of a node with unsigned integers. The methods panic if it is not
+/// attached or an index is out of range.
+pub(crate) struct ArrayUnsigned {
+    node: Node,
+    /// The bits of an element.
+    width: u8,
 }
 
-impl Unsigned {
-    #[inline]
-    fn new(this: *mut u8) -> Self {
-        Unsigned { node: ArrayPtr(this) }
+impl ArrayUnsigned {
+    /// `ArrayUnsigned(alloc)`
+    pub(crate) const fn new(alloc: AllocRef) -> Self {
+        ArrayUnsigned { node: Node::new(alloc), width: 0 }
     }
 
-    /// # Safety
-    /// Needs an attached array.
-    #[inline]
-    unsafe fn width(self) -> u8 {
-        // SAFETY: attaching set this field.
-        unsafe { *self.node.0.add(L::ArrayUnsigned_m_width) }
+    pub(crate) fn is_attached(&self) -> bool {
+        self.node.is_attached()
     }
 
-    /// # Safety
-    /// Needs an attached array.
-    #[inline]
-    unsafe fn ubound(self) -> u64 {
-        // SAFETY: attaching set this field.
-        unsafe { *self.node.0.add(L::ArrayUnsigned_m_ubound).cast() }
+    pub(crate) fn detach(&mut self) {
+        self.node.detach()
+    }
+
+    /// `get_ref()`
+    pub(crate) fn node_ref(&self) -> usize {
+        self.node.node_ref()
+    }
+
+    /// `set_parent(parent, ndx_in_parent)`
+    pub(crate) fn set_parent(&mut self, place: Place) {
+        self.node.set_parent(place)
+    }
+
+    /// `update_parent()`: gives the parent the ref of this array.
+    pub(crate) fn update_parent(&mut self) {
+        self.node.update_parent() // Throws
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.node.len()
+    }
+
+    /// Attaches the array to the node `ref`.
+    pub(crate) fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.init_from_mem(self.node.allocator().node(r#ref))
+    }
+
+    fn init_from_mem(&mut self, mem: MemRef) {
+        self.node.attach(mem);
+        self.width = self.node.header().width() as u8;
     }
 
     /// The bytes of the elements.
-    ///
-    /// # Safety
-    /// Needs an attached array. The node must not change while the slice is in use.
     #[inline]
-    unsafe fn payload<'a>(self) -> &'a [u8] {
-        // SAFETY: an attached node stores `size` elements of `width` bits.
-        unsafe {
-            let bits = self.node.size() * usize::from(self.width());
-            slice::from_raw_parts(self.node.data(), bits.div_ceil(8))
-        }
+    fn payload(&self) -> &[u8] {
+        self.node.payload(self.width.into())
     }
 
-    /// Inline `alloc`: `Node::alloc` then `set_width(new_width)`. Makes the array
-    /// writable, with room for `init_size` elements of `new_width`.
-    ///
-    /// # Safety
-    /// Needs an attached array with a valid or null parent.
-    #[inline]
-    unsafe fn alloc(self, init_size: usize, new_width: u8) {
-        // SAFETY: same contract.
-        unsafe {
-            let payload_len = self.node.header_ref().payload_len(init_size, new_width.into());
-            node_alloc(self.node.0, payload_len, init_size, new_width.into()); // Throws
-            set_width(self.node.0, u32::from(new_width));
-        }
+    pub(crate) fn get(&self, ndx: usize) -> u64 {
+        assert!(ndx < self.node.len());
+        ints::get(self.payload(), self.width, ndx)
     }
 
-    /// Inline `init_from_mem`: `Node::init_from_mem`, then the width from the header.
-    ///
-    /// # Safety
-    /// Needs a valid array. `mem` must be a node in its allocator.
-    #[inline]
-    unsafe fn init_from_mem(self, mem: MemRef) {
-        // SAFETY: a valid array has these fields; the payload follows the header.
-        unsafe {
-            let header = header_at(mem.addr);
-            self.node.0.add(L::Array_m_ref).cast::<usize>().write(mem.r#ref);
-            self.node.set_data_field(mem.addr.add(HEADER_SIZE));
-            self.node.set_size_field(header.size());
-            set_width(self.node.0, header.width() as u32);
+    /// Makes the array writable, with room for `len` elements of `width`.
+    fn alloc(&mut self, len: usize, width: u8) {
+        let payload_len = self.node.header().payload_len(len, width.into());
+        self.node.alloc(payload_len, len, width.into()); // Throws
+        self.width = width;
+    }
+
+    pub(crate) fn set(&mut self, ndx: usize, value: u64) {
+        let (len, old_width) = (self.node.len(), self.width);
+        assert!(ndx < len);
+        self.node.copy_on_write(0); // Throws
+        if value > ints::max_value(old_width) {
+            let width = ints::bit_width(value);
+            self.alloc(len, width); // Throws
+            ints::widen(self.node.payload_mut(), old_width, width, len, None);
+        }
+        ints::set(self.node.payload_mut(), self.width, ndx, value);
+    }
+
+    pub(crate) fn insert(&mut self, ndx: usize, value: u64) {
+        let (old_len, old_width) = (self.node.len(), self.width);
+        assert!(ndx <= old_len);
+        let expand = value > ints::max_value(old_width);
+        let width = if expand { ints::bit_width(value) } else { old_width };
+        self.node.copy_on_write(0); // Throws
+        self.alloc(old_len + 1, width); // Throws
+
+        let payload = self.node.payload_mut();
+        if expand {
+            ints::widen(payload, old_width, width, old_len, Some(ndx));
+        } else {
+            let bytes = usize::from(width / 8);
+            payload.copy_within(ndx * bytes..old_len * bytes, (ndx + 1) * bytes);
+        }
+        ints::set(payload, width, ndx, value);
+    }
+
+    pub(crate) fn remove(&mut self, ndx: usize) {
+        let (len, bytes) = (self.node.len(), usize::from(self.width / 8));
+        assert!(ndx < len);
+        self.node.payload_mut().copy_within((ndx + 1) * bytes..len * bytes, ndx * bytes); // Throws
+        self.node.set_len(len - 1);
+    }
+
+    pub(crate) fn truncate(&mut self, len: usize) {
+        assert!(len <= self.node.len());
+        // As in C++, the length is set first, so that only the elements that stay are copied.
+        self.node.set_accessor_len(len);
+        self.node.set_len(len); // Throws
+        if len == 0 {
+            self.node.header_mut().set_width(8);
+            self.width = 8;
         }
     }
 
     /// The first element for which `go_right` is false. It gets each element and
     /// `value`, as signed integers if the width is below 8, as C++ compares them.
-    ///
-    /// # Safety
-    /// Needs an attached array.
-    #[inline]
-    unsafe fn bound(self, value: u64, unsigned: fn(u64, u64) -> bool, signed: fn(i64, i64) -> bool) -> usize {
-        // SAFETY: nothing changes the node during the search.
-        let (payload, width, size) = unsafe { (self.payload(), self.width(), self.node.size()) };
+    fn bound(&self, value: u64, unsigned: fn(u64, u64) -> bool, signed: fn(i64, i64) -> bool) -> usize {
+        let (payload, width, len) = (self.payload(), self.width, self.node.len());
         if width < 8 {
-            return ints::partition_point(size, |i| signed(ints::get(payload, width, i) as i64, value as i64));
+            return ints::partition_point(len, |i| signed(ints::get(payload, width, i) as i64, value as i64));
         }
-        ints::partition_point(size, |i| unsigned(ints::get(payload, width, i), value))
-    }
-}
-
-/// `void ArrayUnsigned::set_width(uint8_t)`
-///
-/// # Safety
-/// `this` must be a valid `ArrayUnsigned`.
-pub unsafe fn set_width(this: *mut u8, width: u32) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let width: u8 = width as u8;
-    // SAFETY: the fields are inside the object.
-    unsafe {
-        this.add(L::ArrayUnsigned_m_ubound).cast::<u64>().write(ints::max_value(width));
-        this.add(L::ArrayUnsigned_m_width).write(width);
-    }
-}
-
-/// `void ArrayUnsigned::create(size_t initial_size, uint64_t ubound_value)`
-///
-/// # Safety
-/// `this` must be a valid `ArrayUnsigned`.
-pub unsafe fn create(this: *mut u8, initial_size: usize, ubound_value: u64) {
-    let a = Unsigned::new(this);
-    // SAFETY: a valid array holds a valid allocator, and `create_node` returns a
-    // new node in it.
-    unsafe {
-        let mem = node_create_node(
-            initial_size,
-            a.node.alloc_ptr(),
-            0,
-            L::NodeHeader_type_Normal,
-            L::NodeHeader_wtype_Bits,
-            i32::from(ints::bit_width(ubound_value)),
-        ); // Throws
-        a.init_from_mem(mem);
-    }
-}
-
-/// `size_t ArrayUnsigned::lower_bound(uint64_t) const noexcept`
-///
-/// # Safety
-/// `this` must be an attached `ArrayUnsigned`.
-pub unsafe fn lower_bound(this: *mut u8, value: u64) -> usize {
-    // SAFETY: same contract.
-    unsafe { Unsigned::new(this).bound(value, |v, value| v < value, |v, value| v < value) }
-}
-
-/// `size_t ArrayUnsigned::upper_bound(uint64_t) const noexcept`
-///
-/// # Safety
-/// `this` must be an attached `ArrayUnsigned`.
-pub unsafe fn upper_bound(this: *mut u8, value: u64) -> usize {
-    // SAFETY: same contract.
-    unsafe { Unsigned::new(this).bound(value, |v, value| v <= value, |v, value| v <= value) }
-}
-
-/// `void ArrayUnsigned::insert(size_t ndx, uint64_t value)`
-///
-/// # Safety
-/// `this` must be an attached `ArrayUnsigned` with a valid or null parent and at
-/// least `ndx` elements.
-pub unsafe fn insert(this: *mut u8, ndx: usize, value: u64) {
-    let a = Unsigned::new(this);
-    // SAFETY: `alloc` makes the array writable with room for one more element. The
-    // payload is borrowed only after it returns.
-    unsafe {
-        let old_width = a.width();
-        let expand = value > a.ubound();
-        let new_width = if expand { ints::bit_width(value) } else { old_width };
-        let old_size = a.node.size();
-
-        a.node.copy_on_write(); // Throws
-        a.alloc(old_size + 1, new_width); // Throws
-
-        let payload = a.node.payload_mut();
-        if expand {
-            ints::widen(payload, old_width, new_width, old_size, Some(ndx));
-        } else {
-            let w = usize::from(new_width / 8);
-            payload.copy_within(ndx * w..old_size * w, (ndx + 1) * w);
-        }
-        ints::set(payload, new_width, ndx, value);
-    }
-}
-
-/// `void ArrayUnsigned::erase(size_t ndx)`
-///
-/// # Safety
-/// `this` must be an attached `ArrayUnsigned` with a valid or null parent and more
-/// than `ndx` elements.
-pub unsafe fn erase(this: *mut u8, ndx: usize) {
-    let a = Unsigned::new(this);
-    // SAFETY: `copy_on_write` makes the array writable.
-    unsafe {
-        a.node.copy_on_write(); // Throws
-        let (size, w) = (a.node.size(), usize::from(a.width() / 8));
-        a.node.payload_mut().copy_within((ndx + 1) * w..size * w, ndx * w);
-        a.node.set_size_field(size - 1);
-        a.node.set_header_size(size - 1);
-    }
-}
-
-/// `uint64_t ArrayUnsigned::get(size_t) const`
-///
-/// # Safety
-/// `this` must be an attached `ArrayUnsigned` with more than `index` elements.
-pub unsafe fn get(this: *mut u8, index: usize) -> u64 {
-    let a = Unsigned::new(this);
-    // SAFETY: nothing changes the node during the call.
-    unsafe { ints::get(a.payload(), a.width(), index) }
-}
-
-/// `void ArrayUnsigned::set(size_t ndx, uint64_t value)`
-///
-/// # Safety
-/// `this` must be an attached `ArrayUnsigned` with a valid or null parent and more
-/// than `ndx` elements.
-pub unsafe fn set(this: *mut u8, ndx: usize, value: u64) {
-    let a = Unsigned::new(this);
-    // SAFETY: `copy_on_write` and `alloc` make the array writable. The payload is
-    // borrowed only after they return.
-    unsafe {
-        a.node.copy_on_write(); // Throws
-        if value > a.ubound() {
-            let (size, old_width, new_width) = (a.node.size(), a.width(), ints::bit_width(value));
-            a.alloc(size, new_width); // Throws
-            ints::widen(a.node.payload_mut(), old_width, new_width, size, None);
-        }
-        ints::set(a.node.payload_mut(), a.width(), ndx, value);
-    }
-}
-
-/// `void ArrayUnsigned::truncate(size_t ndx)`
-///
-/// # Safety
-/// `this` must be an attached `ArrayUnsigned` with a valid or null parent and at
-/// least `ndx` elements.
-pub unsafe fn truncate(this: *mut u8, ndx: usize) {
-    let a = Unsigned::new(this);
-    // SAFETY: `copy_on_write` makes the array writable. As in C++, the size is set
-    // first, so only the elements that stay are copied.
-    unsafe {
-        a.node.set_size_field(ndx);
-        a.node.copy_on_write(); // Throws
-        a.node.set_header_size(ndx);
-        if ndx == 0 {
-            set_width(this, 8);
-            a.node.header_mut().set_width(8);
-        }
-    }
-}
-
-// --- The class as a struct ------------------------------------------------------
-
-/// `realm::ArrayUnsigned`, as laid out by the C++ compiler. The functions above and those of
-/// [`ArrayPtr`] use its fields.
-#[repr(C)]
-struct ArrayUnsigned {
-    /// The vptr of `Node` in C++.
-    _node_vptr: usize,
-    m_data: *mut u8,
-    m_ref: usize,
-    m_alloc: *const u8,
-    m_size: usize,
-    m_parent: *mut u8,
-    m_ndx_in_parent: u32,
-    m_missing_parent_update: bool,
-    m_width: u8,
-    m_ubound: u64,
-}
-
-const _: () = {
-    assert!(size_of::<ArrayUnsigned>() == L::ArrayUnsigned_SIZE);
-    assert!(offset_of!(ArrayUnsigned, m_data) == L::Array_m_data);
-    assert!(offset_of!(ArrayUnsigned, m_ref) == L::Array_m_ref);
-    assert!(offset_of!(ArrayUnsigned, m_alloc) == L::Array_m_alloc);
-    assert!(offset_of!(ArrayUnsigned, m_size) == L::Array_m_size);
-    assert!(offset_of!(ArrayUnsigned, m_parent) == L::Array_m_parent);
-    assert!(offset_of!(ArrayUnsigned, m_ndx_in_parent) == L::Array_m_ndx_in_parent);
-    assert!(offset_of!(ArrayUnsigned, m_missing_parent_update) == L::Array_m_missing_parent_update);
-    assert!(offset_of!(ArrayUnsigned, m_width) == L::ArrayUnsigned_m_width);
-    assert!(offset_of!(ArrayUnsigned, m_ubound) == L::ArrayUnsigned_m_ubound);
-};
-
-/// An `ArrayUnsigned` in a C++ object. It makes the same promises as an
-/// [`ArrayCell`](crate::abi::array::ArrayCell): it is valid, its parent is null or alive, and its
-/// node is alive if it is attached. The methods panic if it is not attached or an index is out of
-/// range.
-#[repr(transparent)]
-pub(crate) struct UnsignedCell(UnsafeCell<ArrayUnsigned>);
-
-impl UnsignedCell {
-    /// `ArrayUnsigned(alloc)`
-    ///
-    /// # Safety
-    /// `alloc` must be a valid allocator that outlives the array.
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        UnsignedCell(UnsafeCell::new(ArrayUnsigned {
-            _node_vptr: 0,
-            m_data: ptr::null_mut(),
-            m_ref: 0,
-            m_alloc: alloc,
-            m_size: 0,
-            m_parent: ptr::null_mut(),
-            m_ndx_in_parent: 0,
-            m_missing_parent_update: false,
-            m_width: 0,
-            m_ubound: 0,
-        }))
-    }
-
-    fn raw(&self) -> *mut u8 {
-        self.0.get().cast()
-    }
-
-    /// `set_parent(parent, ndx_in_parent)`
-    ///
-    /// # Safety
-    /// As for [`ArrayPtr::set_parent`].
-    pub(crate) unsafe fn set_parent(&self, parent: *mut u8, ndx_in_parent: usize) {
-        // SAFETY: same contract.
-        unsafe { ArrayPtr(self.raw()).set_parent(parent, ndx_in_parent) }
-    }
-
-    /// `init_from_ref(ref)`
-    ///
-    /// # Safety
-    /// `ref` must be that of a node of this class in the allocator of the array.
-    pub(crate) unsafe fn init_from_ref(&self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { init_from_ref(self.raw(), r#ref) }
+        ints::partition_point(len, |i| unsigned(ints::get(payload, width, i), value))
     }
 
     /// `create(len, max)`: attaches the array to a new node, for values up to `max`.
-    pub(crate) fn create(&self, len: usize, max: u64) {
-        // SAFETY: the array is valid.
-        unsafe { create(self.raw(), len, max) } // Throws
-    }
-
-    pub(crate) fn detach(&self) {
-        // SAFETY: the array is valid.
-        unsafe { ArrayPtr(self.raw()).detach() }
-    }
-
-    pub(crate) fn is_attached(&self) -> bool {
-        // SAFETY: the array is valid.
-        unsafe { ArrayPtr(self.raw()).is_attached() }
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        assert!(self.is_attached());
-        // SAFETY: the array is valid.
-        unsafe { ArrayPtr(self.raw()).size() }
-    }
-
-    /// `get_ref()`
-    pub(crate) fn node_ref(&self) -> usize {
-        assert!(self.is_attached());
-        // SAFETY: the array is valid.
-        unsafe { ArrayPtr(self.raw()).r#ref() }
-    }
-
-    pub(crate) fn get(&self, ndx: usize) -> u64 {
-        assert!(ndx < self.len());
-        // SAFETY: the array is attached and has this element.
-        unsafe { get(self.raw(), ndx) }
-    }
-
-    pub(crate) fn set(&self, ndx: usize, value: u64) {
-        assert!(ndx < self.len());
-        // SAFETY: the array is attached and has this element.
-        unsafe { set(self.raw(), ndx, value) } // Throws
-    }
-
-    pub(crate) fn insert(&self, ndx: usize, value: u64) {
-        assert!(ndx <= self.len());
-        // SAFETY: the array is attached and has the elements before this one.
-        unsafe { insert(self.raw(), ndx, value) } // Throws
+    pub(crate) fn create(&mut self, len: usize, max: u64) {
+        let width = ints::bit_width(max).into();
+        let mem = create_node(self.node.allocator(), L::NodeHeader_wtype_Bits, width, len); // Throws
+        self.init_from_mem(mem)
     }
 
     /// `add(value)`
-    pub(crate) fn push(&self, value: u64) {
+    pub(crate) fn push(&mut self, value: u64) {
         self.insert(self.len(), value) // Throws
-    }
-
-    /// `erase(ndx)`
-    pub(crate) fn remove(&self, ndx: usize) {
-        assert!(ndx < self.len());
-        // SAFETY: the array is attached and has this element.
-        unsafe { erase(self.raw(), ndx) } // Throws
-    }
-
-    pub(crate) fn truncate(&self, len: usize) {
-        assert!(len <= self.len());
-        // SAFETY: the array is attached and has this many elements.
-        unsafe { truncate(self.raw(), len) } // Throws
     }
 
     /// The index of the first element that is not below `value`. The array must be sorted.
     pub(crate) fn lower_bound(&self, value: u64) -> usize {
-        assert!(self.is_attached());
-        // SAFETY: the array is attached.
-        unsafe { lower_bound(self.raw(), value) }
-    }
-
-    /// `update_parent()`: gives the parent the ref of this array.
-    pub(crate) fn update_parent(&self) {
-        assert!(self.is_attached());
-        // SAFETY: the parent of a valid array is null or alive.
-        unsafe { ArrayPtr(self.raw()).update_parent() } // Throws
+        self.bound(value, |v, value| v < value, |v, value| v < value)
     }
 
     /// The index of the first element above `value`. The array must be sorted.
     pub(crate) fn upper_bound(&self, value: u64) -> usize {
-        assert!(self.is_attached());
-        // SAFETY: the array is attached.
-        unsafe { upper_bound(self.raw(), value) }
+        self.bound(value, |v, value| v <= value, |v, value| v <= value)
     }
 
     /// `adjust(begin, size(), diff)`: adds `diff` to each element from `begin` on.
-    pub(crate) fn adjust_from(&self, begin: usize, diff: i64) {
+    pub(crate) fn adjust_from(&mut self, begin: usize, diff: i64) {
         for ndx in begin..self.len() {
             self.set(ndx, self.get(ndx).wrapping_add_signed(diff)); // Throws
         }
-    }
-}
-
-// --- Inline members used by other ported units (bplustree.rs) -------------------
-
-/// Inline `ArrayUnsigned::init_from_ref(ref_type)`.
-///
-/// # Safety
-/// `this` must be a valid `ArrayUnsigned`, and `ref` a node in its allocator.
-pub(crate) unsafe fn init_from_ref(this: *mut u8, r#ref: usize) {
-    let a = Unsigned::new(this);
-    // SAFETY: same contract.
-    unsafe {
-        let addr = translate(a.node.alloc_ptr(), r#ref);
-        a.init_from_mem(MemRef { addr, r#ref });
     }
 }

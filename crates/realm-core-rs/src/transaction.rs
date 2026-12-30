@@ -18,7 +18,7 @@ use core::mem::offset_of;
 use core::ptr::null;
 
 use crate::error::noexcept;
-use crate::abi::array::{ArrayCell, LocalArray};
+use crate::array::{ArrayCell, LocalArray};
 use crate::abi::layout as L;
 use crate::error::{catch, Class, Error};
 use crate::cxx::OnUnwind;
@@ -34,14 +34,12 @@ use crate::db::{
 use crate::group_writer::committer::GroupCommitter;
 use crate::group::{fake_target_file_format, Group};
 use crate::history::History;
-use crate::libstdcxx::StdVec;
 use crate::mutex::{Condition, Locked, Mutex};
 use crate::table::index::do_add_search_index;
 use crate::table::migrations::{migrate_set_orderings, migrate_sets_and_dictionaries};
 use crate::table::misc::migrate_col_keys;
 use crate::table::objects::clear as table_clear;
 use crate::table::COLKEY_NULL;
-pub use crate::types::TableRef;
 use crate::unique_function::UniqueFunction;
 
 pub(crate) mod advance_read;
@@ -204,15 +202,6 @@ impl Transaction {
         }
     }
 
-    /// The transaction at an address.
-    ///
-    /// # Safety
-    /// `this` must be a constructed `Transaction` that exists during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Transaction {
-        // SAFETY: same contract.
-        unsafe { this.cast::<Transaction>().as_ref() }.expect("there is a transaction")
-    }
-
     /// The group that the transaction is.
     pub(crate) fn group(&self) -> &Group {
         &self.group
@@ -221,11 +210,6 @@ impl Transaction {
     /// `is_frozen()`
     pub(crate) fn is_frozen(&self) -> bool {
         self.stage() == Stage::Frozen
-    }
-
-    /// `get_repl()`: where the database has the pointer to its replication. The transaction must not have ended.
-    pub(crate) fn repl_slot(&self) -> *const *mut u8 {
-        self.db().repl_slot()
     }
 
     /// `*db`. The transaction must not have ended.
@@ -372,9 +356,7 @@ pub fn rollback(this: &Transaction) {
 }
 
 /// `VersionID Transaction::commit_and_continue_as_read(bool commit_to_disk)`
-pub fn commit_and_continue_as_read(this: &Transaction, commit_to_disk: u32) -> VersionId {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let commit_to_disk = commit_to_disk as u8 != 0;
+pub fn commit_and_continue_as_read(this: &Transaction, commit_to_disk: bool) -> VersionId {
     let version = this.do_commit(commit_to_disk); // Throws
 
     // Throws
@@ -728,18 +710,6 @@ pub unsafe fn close_read_with_lock(this: &Transaction) {
     this.become_ready();
 }
 
-// --- tables of a group -----------------------------------------------------------
-
-/// `TableRef Group::get_table(TableKey)` (inline). Throws if the group is not attached or there is no such
-/// table.
-///
-/// # Safety
-/// `group` must be a constructed `Group`, which exists for as long as the table is used.
-pub(crate) unsafe fn group_get_table(group: *mut u8, key: u32) -> TableRef {
-    // SAFETY: same contract.
-    unsafe { Group::from_ptr(group) }.expect("there is a group").table_ref(key) // Throws
-}
-
 // --- file format upgrade ---------------------------------------------------------
 
 /// `void Transaction::upgrade_file_format(int target_file_format_version)`
@@ -801,26 +771,19 @@ struct NodeTree {
 impl NodeTree {
     /// `trv(current_node, level, progress)`: `progress[level]` is the index where to continue in this node.
     /// Returns false if there is work left.
-    ///
-    /// # Safety
-    /// `current` must be attached to a node of the group, and the group must be in a write transaction.
-    unsafe fn traverse(&mut self, current: &ArrayCell, level: usize, progress: &mut StdVec<usize>) -> bool {
+    /// The group must be in a write transaction.
+    fn traverse(&mut self, current: &ArrayCell, level: usize, progress: &mut Vec<usize>) -> bool {
         if self.work_limit < 0 {
             return false;
         }
-        // SAFETY: same contract.
-        let has_refs = unsafe {
-            let array = current.as_ptr();
-            if array.is_read_only() {
-                let byte_size = crate::array::get_byte_size(array.0);
-                if array.r#ref() + byte_size > self.evac_limit {
-                    array.copy_on_write(); // Throws
-                    self.work_limit -= byte_size as i64;
-                }
+        if current.is_read_only() {
+            let byte_size = current.byte_size();
+            if current.node_ref() + byte_size > self.evac_limit {
+                current.copy_on_write(0); // Throws
+                self.work_limit -= byte_size as i64;
             }
-            array.has_refs()
-        };
-        if has_refs {
+        }
+        if current.has_refs() {
             let len = current.len();
             self.work_limit -= len as i64;
             if progress.len() == level {
@@ -828,16 +791,10 @@ impl NodeTree {
             }
             while let Some(&ndx) = progress.as_slice().get(level).filter(|&&ndx| ndx < len) {
                 let value = current.get(ndx);
-                if value != 0 && value & 1 == 0 {
-                    let child = LocalArray::with_parent(current, ndx);
-                    // SAFETY: the parent has the ref of a node there.
-                    unsafe {
-                        child.as_ptr().init_from_parent();
-                        if !self.traverse(&child, level + 1, progress) {
-                            return false;
-                        }
+                if value != 0 && value & 1 == 0
+                    && !self.traverse(&LocalArray::attached(current, ndx), level + 1, progress) {
+                        return false;
                     }
-                }
                 progress.as_mut_slice()[level] += 1;
             }
             progress.truncate(level);
@@ -855,7 +812,7 @@ const TABLE_REFS_NDX: usize = 1;
 /// This must be a write transaction, and `progress` empty or from the last call.
 pub unsafe fn cow_outliers(
     this: &Transaction,
-    progress: &mut StdVec<usize>,
+    progress: &mut Vec<usize>,
     evac_limit: usize,
     work_limit: usize,
 ) {
@@ -869,23 +826,16 @@ pub unsafe fn cow_outliers(
         (TABLE_REFS_NDX, group.tables(), L::Group_s_hist_ref_ndx),
     ] {
         if progress.as_slice()[0] == ndx {
-            // SAFETY: same contract.
-            if !unsafe { node_tree.traverse(array, 1, progress) } {
+            if !node_tree.traverse(array, 1, progress) {
                 return;
             }
             *progress.as_mut_slice().last_mut().expect("the first number is still there") = next;
         }
     }
     let top = group.top();
-    if progress.as_slice()[0] == L::Group_s_hist_ref_ndx && top.get(L::Group_s_hist_ref_ndx) != 0 {
-        let history = LocalArray::with_parent(top, L::Group_s_hist_ref_ndx);
-        // SAFETY: same contract. The top array has the ref of the history there.
-        unsafe {
-            history.as_ptr().init_from_parent();
-            if !node_tree.traverse(&history, 1, progress) {
-                return;
-            }
+    if progress.as_slice()[0] == L::Group_s_hist_ref_ndx && top.get(L::Group_s_hist_ref_ndx) != 0
+        && !node_tree.traverse(&LocalArray::attached(top, L::Group_s_hist_ref_ndx), 1, progress) {
+            return;
         }
-    }
     progress.clear();
 }

@@ -8,12 +8,11 @@ use std::sync::Arc;
 use super::change_info::TransactionChangeInfo;
 use super::collection_change_builder::CollectionChangeBuilder;
 use super::collection_notifier::{NewSource, Notifier, Required, Run, Source, State};
-use super::object_notifier::id_of;
+use crate::obj::path::id_text;
 use super::results_notifier::Delivery;
 use super::shared_realm::RealmRef;
 use crate::collection::base::{CollectionBase, CollectionPtr};
 use crate::obj::Obj;
-use crate::table::Table;
 use crate::printable::Print;
 use crate::to_string::OStream;
 use crate::transaction::Transaction;
@@ -24,7 +23,7 @@ impl dyn CollectionBase + '_ {
         let mut path = self.short_path(); // Throws
         path.set_first_key(self.property_name()); // Throws
         OStream::text_of(|out| {
-            out.write(self.collection_type().name()).put(b' ').write(&id_of(&self.obj())); // Throws
+            out.write(self.collection_type().name()).put(b' ').write(&id_text(&self.obj())); // Throws
             path.print(out);
         })
     }
@@ -105,8 +104,7 @@ impl Source for ListSource {
 
         if run.objects.info.is_some() && self.has_objects {
             let target = list.obj().target_table(list.col_key()); // Throws
-            // SAFETY: the table is in the transaction of the list.
-            let target = unsafe { Table::from_ref(&target) };
+            let target = target.table();
             let mut objects = run.objects.checker(target); // Throws
             let changes = &mut *run.changes;
             let mut is_changed = |index| {

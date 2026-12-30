@@ -221,8 +221,7 @@ pub unsafe fn db_do_commit(this: &Db, transaction: &Transaction, commit_to_disk:
     let new_version;
     if let Some(replication) = this.replication() {
         // If something throws, the replication has nothing to undo.
-        // SAFETY: same contract.
-        new_version = unsafe { replication.prepare_commit(current_version) }; // Throws
+        new_version = replication.prepare_commit(current_version); // Throws
         // SAFETY: same contract.
         unsafe { db_low_level_commit(this, new_version, transaction, commit_to_disk) }; // Throws
     } else {

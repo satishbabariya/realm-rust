@@ -20,84 +20,53 @@
 //!   destroyed, and the first child's key offset is kept at 0 by pushing it
 //!   down (`adjust_keys_first_child`). A root with one child is replaced by it.
 //!
-//! ## Linking
-//!
-//! cluster_tree.o is the first archive member to emit the `ClusterNodeInner`
-//! and `ClusterTree` class objects (vtable, typeinfo, name) and the inline
-//! `ClusterNodeInner` virtuals; all are defined here. Everything else it emits
-//! weakly (Array/BPlusTree class objects, FunctionRef thunks for its own
-//! lambdas, the `shared_ptr<ClusterNode>` control block class) is either
-//! emitted by an object the hybrid links anyway (cluster.o, query.o, ...) or is
-//! replaced here by Rust code with the same effect. `BPlusTree<Mixed>`'s
-//! destructor is reached through collection.rs's weak thunk (collection.o is
-//! its first definer).
-//!
-//! Release build: `REALM_ASSERT` compiles to nothing; `verify()` is empty.
-//!
 //! ## Files
 //!
-//! `node.rs` has the two classes of nodes as an enum, which replaces the virtual calls, and the
-//! storage of accessors. `inner.rs` is `ClusterNodeInner`, `iterator.rs` is `ClusterTree::Iterator`,
-//! `rtti.rs` has the class objects, and `exports.rs` the C++ names of the members of `ClusterTree`.
+//! `node.rs` has the two classes of nodes as an enum. `inner.rs` is `ClusterNodeInner`, and `iterator.rs` is
+//! `ClusterTree::Iterator`.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-mod dump;
 mod inner;
 pub(crate) mod iterator;
 mod links;
 pub(crate) mod node;
 
-use core::cell::Cell;
-use core::mem::{offset_of};
-use core::ptr::NonNull;
+use core::cell::{Cell, UnsafeCell};
 
-use inner::FIRST_CHILD;
+use inner::Inner;
 use iterator::TreeIterator;
-use node::{is_inner, Node, NodeBox};
+use node::Node;
 
-use crate::abi::array::{child_ref_in, translate, ArrayPtr, MemRef};
-use crate::cluster::{
-    cluster_create, cluster_tree_get, Cluster, ClusterNode, IteratorState,
-};
+use crate::array::{ArrayCell, MemRef, Place};
+use crate::cluster::{Cluster, Owner};
 use crate::error_codes::code;
-use crate::libstdcxx::StdVec;
 use crate::obj::{key_unresolved, CascadeState, Obj, State, NULL_KEY};
 use crate::table::index::{clear_indexes, erase_from_search_indexes, update_indexes};
-use crate::table::objects::free_local_id_after_hash_collision;
+use crate::table::objects::{free_local_id_after_hash_collision, get_name};
 use crate::table::Table;
-use crate::throw::{throw, Class};
-use crate::types::{Mixed, TableRef};
+use crate::throw::{throw, throw_format, Class};
+use crate::types::{Mixed, Printable, TableRef};
 
 /// `ClusterTree`: the objects of a table, or its tombstones.
 ///
-/// A reference to one is a promise that it is constructed, that its table is alive, and that it
-/// is attached if the table is. Objects in it can change while a shared reference exists, so all
-/// of its fields are cells. It must stay in place.
+/// Objects in it can change while a shared reference exists, so what changes is in cells.
 pub struct ClusterTree {
-    alloc: Cell<*mut u8>,
-    owner: Cell<*mut Table>,
-    top_position: Cell<usize>,
-    /// It owns the root. Null if the tree is not attached.
-    root: Cell<Option<NonNull<ClusterNode>>>,
+    owner: Cell<Owner>,
+    top_position: usize,
+    /// `None` if the tree is not attached. The accessor stays at its address until the tree gets another one.
+    root: UnsafeCell<Option<Box<Node>>>,
     size: Cell<usize>,
 }
 
 /// `FieldValue`: a column, its value, and whether that is the default.
-#[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FieldValue {
+pub struct FieldValue<'a> {
     pub(crate) col_key: i64,
-    pub(crate) value: Mixed,
+    pub(crate) value: Mixed<'a>,
     pub(crate) is_default: bool,
 }
-const _: () = {
-    assert!(size_of::<FieldValue>() == 0x28);
-    assert!(offset_of!(FieldValue, col_key) == 0);
-    assert!(offset_of!(FieldValue, value) == 8);
-    assert!(offset_of!(FieldValue, is_default) == 0x20);
-};
 
 /// Whether a traversal goes on.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -106,61 +75,34 @@ pub(crate) enum Step {
     Stop = 1,
 }
 
-/// `parent->get_child_ref(ndx)`
-///
-/// # Safety
-/// `parent` must be an `ArrayParent` with a ref in this slot.
-unsafe fn ref_in_parent(parent: *mut u8, ndx: usize) -> usize {
-    // SAFETY: same contract.
-    unsafe { child_ref_in(parent, ndx) }
-}
-
-impl Drop for ClusterTree {
-    fn drop(&mut self) {
-        self.set_root(None);
-    }
-}
-
 impl ClusterTree {
     /// `ClusterTree(owner, alloc, top_position)`: not attached.
-    ///
-    /// # Safety
-    /// `alloc` must be a valid allocator. `owner` must be null, or a table with this allocator. Both must
-    /// outlive the tree.
-    pub(crate) unsafe fn new(owner: *mut Table, alloc: *mut u8, top_position: usize) -> Self {
-        ClusterTree {
-            alloc: Cell::new(alloc),
-            owner: Cell::new(owner),
-            top_position: Cell::new(top_position),
-            root: Cell::new(None),
-            size: Cell::new(0),
-        }
+    pub(crate) fn new(owner: Owner, top_position: usize) -> Self {
+        ClusterTree { owner: Cell::new(owner), top_position, root: UnsafeCell::new(None), size: Cell::new(0) }
+    }
+
+    /// Says which table this is the tree of. It must not be attached yet.
+    pub(crate) fn set_table(&self, table: &'static Table) {
+        self.owner.set(Owner::new(table));
     }
 
     /// The slot of the ref in the parent.
     pub(crate) fn top_position(&self) -> usize {
-        self.top_position.get()
+        self.top_position
     }
 
-    /// `get_owning_table()`
-    pub(crate) fn owner(&self) -> Option<&Table> {
-        // SAFETY: the table is null or alive.
-        unsafe { self.owner.get().as_ref() }
+    pub(crate) fn owner(&self) -> Owner {
+        self.owner.get()
     }
 
     /// `*get_owning_table()`
-    fn table(&self) -> &Table {
-        self.owner().expect("the tree is that of a table")
+    pub(crate) fn table(&self) -> &'static Table {
+        self.owner().table().expect("the tree is that of a table")
     }
 
     /// `get_table_ref()`
     pub(crate) fn table_ref(&self) -> TableRef {
         self.table().own_ref()
-    }
-
-    /// `get_alloc()`
-    pub(crate) fn allocator(&self) -> *const u8 {
-        self.alloc.get()
     }
 
     /// The number of objects.
@@ -175,7 +117,18 @@ impl ClusterTree {
 
     /// `get(ObjKey)`. Throws if there is no such object.
     pub(crate) fn get(&self, key: i64) -> Obj {
-        cluster_tree_get(self, key) // Throws
+        let Some(object) = self.find(key) else {
+            let args = [Printable::int(key), Printable::bytes(get_name(self.table()))];
+            throw_format(Class::KeyNotFound, code::KeyNotFound, c"No object with key '%1' in '%2'", &args)
+        };
+        object
+    }
+
+    /// The value that an object has in a column. Throws if there is no such object or column.
+    pub(crate) fn value(&self, key: i64, col: i64) -> Mixed<'_> {
+        let object = self.get(key); // Throws
+        // SAFETY: the data is in the file, where it stays while the tree does not change.
+        unsafe { object.value(col).outliving() } // Throws
     }
 
     /// `try_get(ObjKey)`: where the object is.
@@ -198,8 +151,7 @@ impl ClusterTree {
     /// `get(size_t ndx)`: the object with this index. Throws if there are not that many.
     pub(crate) fn get_at(&self, ndx: usize) -> Obj {
         let (key, state) = self.state_at(ndx); // Throws
-        // SAFETY: this is the place of the object.
-        unsafe { Obj::new(self.table_ref(), state.mem(), key, state.index) } // Throws
+        Obj::new(self.table_ref(), state.mem(), key, state.index) // Throws
     }
 
     /// `get_ndx(ObjKey)`: the index of the object with this key.
@@ -211,94 +163,30 @@ impl ClusterTree {
     /// `try_get_obj(ObjKey)`
     pub(crate) fn find(&self, key: i64) -> Option<Obj> {
         let state = self.state(key)?;
-        // SAFETY: the tree is valid, and this is the place of the object.
-        Some(unsafe { Obj::new(self.table_ref(), state.mem(), key, state.index) })
+        Some(Obj::new(self.table_ref(), state.mem(), key, state.index))
     }
 
     // --- The root -----------------------------------------------------------------
 
-    fn root_or_none(&self) -> Option<Node<'_>> {
-        // SAFETY: the tree owns the root, which is alive until the tree gets another one.
-        self.root.get().map(|root| Node::of(unsafe { root.as_ref() }))
+    fn root_or_none(&self) -> Option<&Node> {
+        // SAFETY: only `set_root` replaces the root, and nothing uses the old one after that.
+        unsafe { &*self.root.get() }.as_deref()
     }
 
-    fn root(&self) -> Node<'_> {
+    fn root(&self) -> &Node {
         self.root_or_none().expect("the tree is attached")
     }
 
-    pub(crate) fn root_node(&self) -> &ClusterNode {
-        self.root().base()
-    }
-
-    /// `m_root = std::move(root)`: deletes the old one.
-    fn set_root(&self, root: Option<NodeBox>) {
-        let old = self.root.replace(root.map(NodeBox::into_raw));
-        // SAFETY: the tree owned the root.
-        drop(old.map(|old| unsafe { NodeBox::from_raw(old) }));
-    }
-
-    /// Where the node with a ref is.
-    ///
-    /// # Safety
-    /// `ref` must be that of a node in the allocator of the tree.
-    unsafe fn mem_of(&self, r#ref: usize) -> MemRef {
-        // SAFETY: same contract.
-        MemRef { addr: unsafe { translate(self.allocator(), r#ref) }, r#ref }
-    }
-
-    /// Allocates an accessor for a node.
-    ///
-    /// # Safety
-    /// `mem` must be a node of the tree. `parent` must be the `ArrayParent` with its ref in the slot `ndx`.
-    unsafe fn new_node_at(&self, mem: MemRef, parent: *mut u8, ndx: usize) -> NodeBox {
-        // SAFETY: same contract. The accessor is of the class for the node.
-        unsafe {
-            let node = if is_inner(mem) { NodeBox::new_inner(self) } else { NodeBox::new_leaf(self) }; // Throws
-            node.node().init(mem);
-            node.node().base().array.set_parent(parent, ndx);
-            node
-        }
-    }
-
-    /// `get_node(parent, ndx)`: allocates an accessor for a node below the root.
-    ///
-    /// # Safety
-    /// `parent` must be an `ArrayParent` with the ref of a node of the tree in the slot `ndx`.
-    unsafe fn new_node(&self, parent: *mut u8, ndx: usize) -> NodeBox {
-        // SAFETY: same contract.
-        unsafe { self.new_node_at(self.mem_of(ref_in_parent(parent, ndx)), parent, ndx) } // Throws
-    }
-
-    /// `create_root_from_parent(parent, ndx)`: an accessor for the root, or `None` if the ref is 0. It is
-    /// the one that the tree had if that is of the right class.
-    ///
-    /// # Safety
-    /// `parent` must be an `ArrayParent` with 0 or the ref of a cluster tree in the slot `ndx`.
-    unsafe fn create_root_from_parent(&self, parent: *mut u8, ndx: usize) -> Option<NodeBox> {
-        // SAFETY: same contract. The tree gives up the root that it owned.
-        unsafe {
-            let r#ref = ref_in_parent(parent, ndx);
-            if r#ref == 0 {
-                return None;
-            }
-            let mem = self.mem_of(r#ref);
-            match self.root_or_none() {
-                Some(root) if root.is_leaf() != is_inner(mem) => {
-                    root.init(mem);
-                    self.root.take().map(|root| NodeBox::from_raw(root))
-                }
-                _ => Some(self.new_node_at(mem, parent, ndx)), // Throws
-            }
-        }
+    /// `m_root = std::move(root)`: deletes the old one, which must not be used after this.
+    fn set_root(&self, root: Option<Node>) {
+        // SAFETY: as in `root_or_none`.
+        unsafe { *self.root.get() = root.map(Box::new) };
     }
 
     /// `replace_root(new_root)`: the new root takes the place of the old one in the parent.
-    fn replace_root(&self, new_root: NodeBox) {
-        let old = &self.root_node().array;
-        let new = &new_root.node().base().array;
-        // SAFETY: the parent has the ref of the root in this slot.
-        unsafe { new.set_parent(old.parent(), old.ndx_in_parent()) };
-        new.update_parent(); // Throws
+    fn replace_root(&self, new_root: Node) {
+        new_root.array.set_parent(self.root().array.parent());
+        new_root.array.update_parent(); // Throws
         self.set_root(Some(new_root));
     }
 
@@ -306,25 +194,20 @@ impl ClusterTree {
     /// there is one.
     pub(crate) fn init_from_parent(&self) -> bool {
         // SAFETY: the top array has 0 or the ref of the tree in its slot.
-        unsafe { self.init_from(self.table().top.as_array_parent()) } // Throws
+        unsafe { self.init_from(self.table().top.place(self.top_position())) } // Throws
     }
 
-    /// Attaches the tree to the ref that `parent` has. Returns whether there is one.
-    ///
-    /// # Safety
-    /// `parent` must be an `ArrayParent` that outlives the tree, with 0 or the ref of a cluster tree in
-    /// the slot of this tree.
-    pub(crate) unsafe fn init_from(&self, parent: *mut u8) -> bool {
-        // SAFETY: same contract.
-        self.set_root(unsafe { self.create_root_from_parent(parent, self.top_position()) }); // Throws
-        self.size.set(self.root_or_none().map_or(0, Node::tree_len));
-        self.root.get().is_some()
+    /// Attaches the tree to the ref in `place`, which is one for such a tree. Returns whether there is one.
+    pub(crate) fn init_from(&self, place: Place) -> bool {
+        let root = (place.child().is_some()).then(|| Node::at_place(self.owner(), 0, place)); // Throws
+        self.size.set(root.as_ref().map_or(0, Node::tree_len));
+        self.set_root(root);
+        self.root_or_none().is_some()
     }
 
     /// `update_from_parent()`: the same for a tree that is attached.
     pub(crate) fn update_from_parent(&self) {
-        // SAFETY: the parent has the ref of the root.
-        unsafe { self.root().update_from_parent() };
+        self.root().update_from_parent();
         self.size.set(self.root().tree_len());
     }
 
@@ -338,59 +221,47 @@ impl ClusterTree {
 
     /// `get_fields_accessor(fallback, mem)`: the array of the cluster at `mem`. That is the root if it
     /// is the only cluster, and else `fallback`, attached to `mem`.
-    ///
-    /// # Safety
-    /// `fallback` must be an array with the allocator of the table. `mem` must be a cluster of this tree.
-    pub(crate) unsafe fn fields_accessor(&self, fallback: ArrayPtr, mem: MemRef) -> *mut u8 {
+    pub(crate) fn fields_accessor<'a>(&'a self, fallback: &'a ArrayCell, mem: MemRef) -> &'a ArrayCell {
         if let Node::Leaf(root) = self.root() {
-            return root.as_ptr();
+            return &root.array;
         }
-        // SAFETY: same contract.
-        unsafe { fallback.init_from_mem(mem) };
-        fallback.0
+        fallback.init_from_mem(mem);
+        fallback
     }
 
-    /// `update_ref_in_parent(ObjKey, ref)`: after the cluster of the object got another ref.
-    ///
-    /// # Safety
-    /// `ref` must be that of the cluster.
-    pub(crate) unsafe fn update_ref_in_parent(&self, key: i64, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.root().update_ref_in_parent(key as u64, r#ref) } // Throws
+    /// `update_ref_in_parent(ObjKey, ref)`: after the cluster of the object, which is not the root, got this ref.
+    pub(crate) fn update_ref_in_parent(&self, key: i64, r#ref: usize) {
+        let Node::Inner(root) = self.root() else { unreachable!("the root has a parent of its own") };
+        root.update_ref_in_parent(key as u64, r#ref) // Throws
     }
 
     /// `insert_fast(ObjKey, const FieldValues&, State&)`: adds an object to the tree alone.
-    pub(crate) fn insert_fast(&self, key: i64, values: &StdVec<FieldValue>, state: &mut State) {
+    pub(crate) fn insert_fast(&self, key: i64, values: &[FieldValue], state: &mut State) {
         let root = self.root();
         let sibling_ref = root.insert(key as u64, values, state); // Throws
         if sibling_ref != 0 {
-            let new_root = NodeBox::new_inner(self); // Throws
-            if let Node::Inner(node) = new_root.node() {
-                node.create(root.depth() + 1); // Throws
-                node.push(root.base().array.node_ref(), 0); // Throws
-                node.push(sibling_ref, state.split_key as u64); // Throws
-                node.update_tree_len(); // Throws
-            }
-            self.replace_root(new_root); // Throws
+            let new_root = Inner::create(self.owner(), root.depth() + 1); // Throws
+            new_root.push(root.array.node_ref(), 0); // Throws
+            new_root.push(sibling_ref, state.split_key as u64); // Throws
+            new_root.update_tree_len(); // Throws
+            self.replace_root(Node::Inner(new_root)); // Throws
         }
         self.size.set(self.len() + 1);
     }
 
     /// `insert(ObjKey, const FieldValues&)`. The values are sorted by the index of their column.
-    pub(crate) fn insert(&self, key: i64, values: &StdVec<FieldValue>) -> Obj {
+    pub(crate) fn insert(&self, key: i64, values: &[FieldValue]) -> Obj {
         let table = self.table();
         let mut state = State::new();
         self.insert_fast(key, values, &mut state); // Throws
         update_indexes(table, key, values); // Throws
         self.bump_versions();
         if let Some(repl) = table.repl() {
-            for value in values.as_slice().iter().filter(|value| value.col_key != table.primary_key_col()) {
-                // SAFETY: the data of a value for a field is readable.
-                unsafe { repl.set(table, value.col_key, key, value.value, value.is_default) } // Throws
+            for value in values.iter().filter(|value| value.col_key != table.primary_key_col()) {
+                repl.set(table, value.col_key, key, value.value, value.is_default) // Throws
             }
         }
-        // SAFETY: this is the place of the object.
-        unsafe { Obj::new(self.table_ref(), state.mem(), key, state.index) } // Throws
+        Obj::new(self.table_ref(), state.mem(), key, state.index) // Throws
     }
 
     /// `erase(ObjKey, CascadeState&)`
@@ -411,10 +282,8 @@ impl ClusterTree {
             if root_len != 1 {
                 break;
             }
-            let new_root = root.new_child(0); // Throws
-            root.array.set(FIRST_CHILD, 0); // Throws
-            // SAFETY: the root has no children any more, and is not used after this.
-            unsafe { root.array.as_ptr().destroy_deep() };
+            let new_root = root.take_first_child(); // Throws
+            root.array.destroy_deep(); // it has no children any more
             self.replace_root(new_root); // Throws
             root_len = self.root().len();
         }
@@ -435,13 +304,8 @@ impl ClusterTree {
                 Step::Next
             }); // Throws
         }
-        // SAFETY: the nodes are not used after this.
-        unsafe { self.root_node().array.as_ptr().destroy_deep() };
-        let new_root = NodeBox::new_leaf(self); // Throws
-        if let Node::Leaf(cluster) = new_root.node() {
-            cluster_create(cluster); // Throws
-        }
-        self.replace_root(new_root); // Throws
+        self.root().array.destroy_deep();
+        self.replace_root(Node::Leaf(Cluster::create(self.owner()))); // Throws
         self.bump_versions();
         self.size.set(0);
     }
@@ -451,21 +315,15 @@ impl ClusterTree {
         self.root().nullify_incoming_links(key as u64) // Throws
     }
 
-    /// `get_leaf(ObjKey, IteratorState&)`: sets `state` to the first object with this key or a greater one.
-    /// Returns whether there is one.
-    fn get_leaf(&self, key: i64, state: &IteratorState) -> bool {
-        state.clear();
+    /// `get_leaf(ObjKey, IteratorState&)`: an accessor for the cluster with the first object that has this key or a greater one,
+    /// and its index there.
+    fn get_leaf(&self, key: i64) -> Option<(Cluster, usize)> {
         match self.root() {
             Node::Leaf(root) => {
-                let leaf = state.leaf();
-                state.key_offset.set(0);
-                // SAFETY: the root is a cluster of the tree.
-                unsafe { leaf.init(root.array.mem()) };
-                leaf.set_offset(0);
-                state.index.set(root.lower_bound_key(key as u64));
-                state.index.get() < leaf.len()
+                let ndx = root.lower_bound_key(key as u64);
+                (ndx < root.len()).then(|| (Cluster::at(self.owner(), 0, root.array.mem()), ndx))
             }
-            Node::Inner(root) => root.get_leaf(key as u64, state),
+            Node::Inner(root) => root.get_leaf(key as u64, 0),
         }
     }
 
@@ -502,10 +360,9 @@ impl ClusterTree {
     /// `for (auto& obj : tree)`: `visit` can change the objects, and end the loop. Throws if it
     /// removes the current one.
     pub(crate) fn for_each_object(&self, mut visit: impl FnMut(&Obj) -> Step) {
-        TreeIterator::with(self, 0, |it| {
-            while it.key() != NULL_KEY && visit(it.object()) == Step::Next {
-                it.advance(); // Throws
-            }
-        }) // Throws
+        let mut it = TreeIterator::new(self, 0); // Throws
+        while it.key() != NULL_KEY && visit(it.object(self)) == Step::Next {
+            it.advance(self); // Throws
+        }
     }
 }

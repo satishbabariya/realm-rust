@@ -1,94 +1,75 @@
-//! Port of `realm/table_ref.cpp`: checked table handles.
+//! `TableRef` (table_ref.cpp): a table, and which use of its accessor is meant.
 //!
-//! A `TableRef` is `{ Table*, instance_version }`. It is valid while the
-//! table's allocator still reports the same instance version (the version is
-//! bumped when the accessor is detached or rebound). Every `table->...` in
-//! realm-core goes through `operator->`, so this unit is on the path of every
-//! trace. When the check fails it throws `InvalidTableRef` with the table's
-//! state ("null" for a null ref).
-//!
-//! `ConstTableRef` and `TableRef` are trivially copyable 16-byte structs, so
-//! they are returned in RAX:RDX.
+//! The accessors of tables are used again for other tables, but never deleted. An accessor counts how often it was detached
+//! (`Table::instance_version`), so a ref is stale once that number is another one.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![forbid(unsafe_code)]
 
-use crate::throw::{Class, throw};
-use crate::table::Table;
 use crate::abi::layout as L;
-use core::ffi::CStr;
-use crate::table::objects::get_state as table_get_state;
-pub use crate::types::TableRef;
+use crate::table::objects::state_name;
+use crate::table::Table;
+use crate::throw::{throw, Class};
 
-/// `Table::get_instance_version()` (inline): `m_alloc.get_instance_version()`,
-/// a relaxed load of the allocator's instance versioning counter.
-///
-/// # Safety
-/// `table` must be a table accessor. It may be detached.
-#[inline]
-unsafe fn get_instance_version(table: *const u8) -> u64 {
-    // SAFETY: same contract. The counter lives as long as the accessor.
-    unsafe { crate::table::Table::from_ptr(table) }.instance_version()
+/// `realm::TableRef` and `realm::ConstTableRef`
+#[derive(Clone, Copy)]
+pub(crate) struct TableRef {
+    table: Option<&'static Table>,
+    version: u64,
 }
+
+impl TableRef {
+    pub(crate) const NULL: TableRef = TableRef { table: None, version: 0 };
+
+    /// `TableRef(table, table->m_alloc.get_instance_version())`: a ref to the table as it is now.
+    pub(crate) fn new(table: &'static Table) -> Self {
+        TableRef { table: Some(table), version: table.instance_version() }
+    }
+
+    pub(crate) fn is_null(&self) -> bool {
+        self.table.is_none()
+    }
+
+    /// `operator bool()`: whether this is not null, and the table still is the one that it was made for.
+    pub(crate) fn is_valid(&self) -> bool {
+        self.table.is_some_and(|table| table.instance_version() == self.version)
+    }
+
+    /// `operator->()`. Throws if this is not [valid](Self::is_valid).
+    pub(crate) fn table(&self) -> &'static Table {
+        match self.table {
+            None => throw_invalid_table_ref(b"null"),
+            // A table that was removed and a ref that expired are the same here. C++ too says what state the accessor has.
+            Some(table) if table.instance_version() != self.version => throw_invalid_table_ref(state_name(table)),
+            Some(table) => table,
+        }
+    }
+
+    /// `unchecked_ptr()`: the accessor, even if this is stale. `None` if it is null.
+    pub(crate) fn unchecked(&self) -> Option<&'static Table> {
+        self.table
+    }
+
+    /// The accessor of a ref that is not null, even if it is stale.
+    pub(crate) fn accessor(&self) -> &'static Table {
+        self.table.expect("the ref is not null")
+    }
+
+    /// Whether both refs have the same accessor.
+    pub(crate) fn same_accessor(&self, other: &TableRef) -> bool {
+        self.table.map(core::ptr::from_ref) == other.table.map(core::ptr::from_ref)
+    }
+}
+
+impl PartialEq for TableRef {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_accessor(other) && self.version == other.version
+    }
+}
+
+impl Eq for TableRef {}
 
 /// `throw InvalidTableRef(cause)`
 #[cold]
-fn throw_invalid_table_ref(cause: &CStr) -> ! {
-    throw(Class::InvalidTableRef, L::ErrorCodes_InvalidTableRef, cause.to_bytes())
-}
-
-/// `ConstTableRef::operator bool() const noexcept`
-///
-/// # Safety
-/// `this` must be a table ref. Its table must be null or an accessor whose memory the
-/// group still holds, even if the accessor is detached.
-pub unsafe fn const_table_ref_bool(this: *const TableRef) -> bool {
-    // SAFETY: same contract.
-    unsafe {
-        let TableRef { table, version } = *this;
-        !table.is_null() && get_instance_version(table) == version
-    }
-}
-
-/// `void ConstTableRef::check() const`
-///
-/// # Safety
-/// `this` must be a table ref. Its table must be null or an accessor whose memory the
-/// group still holds, even if the accessor is detached.
-pub unsafe fn const_table_ref_check(this: *const TableRef) {
-    // SAFETY: same contract. `get_state` returns a static string.
-    unsafe {
-        let TableRef { table, version } = *this;
-        if table.is_null() {
-            throw_invalid_table_ref(c"null");
-        }
-        if get_instance_version(table) != version {
-            // A removed table and an expired ref can't be told apart; the C++
-            // reports the table's state either way.
-            throw_invalid_table_ref(CStr::from_ptr(table_get_state(Table::from_ptr(table)).cast()));
-        }
-    }
-}
-
-/// `const Table* ConstTableRef::operator->() const`
-///
-/// # Safety
-/// `this` must be a table ref. Its table must be null or an accessor whose memory the
-/// group still holds, even if the accessor is detached.
-pub unsafe fn const_table_ref_arrow(this: *const TableRef) -> *const u8 {
-    // SAFETY: same contract.
-    unsafe { table_ref_arrow(this) } // Throws
-}
-
-/// `Table* TableRef::operator->() const`
-///
-/// # Safety
-/// `this` must be a table ref. Its table must be null or an accessor whose memory the
-/// group still holds, even if the accessor is detached.
-pub unsafe fn table_ref_arrow(this: *const TableRef) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe {
-        const_table_ref_check(this); // Throws
-        (*this).table
-    }
+fn throw_invalid_table_ref(cause: &[u8]) -> ! {
+    throw(Class::InvalidTableRef, L::ErrorCodes_InvalidTableRef, cause)
 }

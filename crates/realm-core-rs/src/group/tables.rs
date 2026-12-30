@@ -3,15 +3,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::mem::offset_of;
 
 use super::Group;
-use crate::abi::array::destroy_deep_ref;
 use crate::abi::layout as L;
 use crate::leaf::short_texts::ShortTexts;
 use crate::cluster_tree::ClusterTree;
 use crate::error_codes::code;
-use crate::libstdcxx::LocalVec;
 use crate::obj::Obj;
 use crate::table::columns::{do_insert_root_column, generate_col_key, remove_columns};
 use crate::table::misc::{
@@ -148,8 +145,8 @@ impl Group {
     }
 
     /// The keys of the tables that `filter` accepts by their names.
-    pub(crate) fn table_keys(&self, filter: impl Fn(&[u8]) -> bool) -> LocalVec<u32> {
-        let mut keys = LocalVec::new();
+    pub(crate) fn table_keys(&self, filter: impl Fn(&[u8]) -> bool) -> Vec<u32> {
+        let mut keys = Vec::new();
         self.for_each_table_key(|key| {
             if filter(self.table_name(key)) {
                 keys.push(key); // Throws
@@ -164,7 +161,6 @@ impl Group {
 // ---------------------------------------------------------------------------
 
 /// `TableKeyIterator`. C++ also has a `TableKeys`, which is only one of these.
-#[repr(C)]
 pub struct TableKeyIterator<'a> {
     group: &'a Group,
     pos: usize,
@@ -172,14 +168,6 @@ pub struct TableKeyIterator<'a> {
     /// The key of the table at `index_in_group`, or null if it was not looked up.
     key: u32,
 }
-const _: () = {
-    assert!(size_of::<TableKeyIterator>() == L::TableKeyIterator_SIZE);
-    assert!(offset_of!(TableKeyIterator, group) == L::TableKeyIterator_m_group);
-    assert!(offset_of!(TableKeyIterator, pos) == L::TableKeyIterator_m_pos);
-    assert!(offset_of!(TableKeyIterator, index_in_group) == L::TableKeyIterator_m_index_in_group);
-    assert!(offset_of!(TableKeyIterator, key) == L::TableKeyIterator_m_table_key);
-    assert!(TABLEKEY_NULL == L::TableKey_null_value);
-};
 
 impl<'a> TableKeyIterator<'a> {
     fn new(group: &'a Group) -> Self {
@@ -279,8 +267,7 @@ impl Group {
             );
         }
 
-        // SAFETY: the allocator is that of the group.
-        let table_ref = unsafe { create_empty_table(self.slab_alloc().as_ptr(), key) } as i64; // Throws
+        let table_ref = create_empty_table(self.slab_alloc().alloc_ref(), key) as i64; // Throws
         if ndx == len {
             self.tables.push(table_ref); // Throws
             self.with_names(|names| names.push(Some(name))); // Throws
@@ -297,7 +284,7 @@ impl Group {
         self.num_tables.set(self.num_tables.get() + 1);
 
         let table = self.create_table_accessor(ndx); // Throws
-        do_set_table_type(table, table_type.into()); // Throws
+        do_set_table_type(table, table_type); // Throws
         table
     }
 
@@ -327,7 +314,7 @@ impl Group {
             repl.erase_class(key, get_name(table)); // Throws
         }
 
-        let table_ref = self.tables.get(ndx) as usize;
+        let table_node = self.tables.disown(ndx);
         // The next table with this index gets another key.
         let tag = (1 + (key >> 16)) & 0x7fff;
         self.tables.set_tagged(ndx, tag.into()); // Throws
@@ -336,8 +323,7 @@ impl Group {
         self.num_tables.set(self.num_tables.get() - 1);
 
         table_detach(table, COOKIE_REMOVED);
-        // SAFETY: nothing has the ref of the table any more.
-        unsafe { destroy_deep_ref(table_ref, self.slab_alloc().as_ptr()) };
+        drop(table_node);
         Self::recycle(table); // Throws
     }
 

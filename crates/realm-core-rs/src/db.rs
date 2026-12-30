@@ -34,6 +34,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 use std::sync::{Arc, OnceLock, PoisonError, Weak};
 
+use crate::alloc::AllocRef;
 use crate::error::noexcept;
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
@@ -41,14 +42,13 @@ use crate::cxx::OnDrop;
 use crate::error_codes::code;
 use crate::file::{file_try_remove, rw_lock, try_remove_dir_recursive, File, MapBase};
 use crate::interprocess_condvar::InterprocessCondVar;
-use crate::libstdcxx::{StdString, VecCell};
 use crate::logger::{LogCategory, Logger};
 use crate::mutex::{InterprocessMutex, Mutex};
 use crate::replication::Replication;
 use crate::throw::{Class, throw_foreign};
 use crate::transaction::{Stage, Transaction};
 pub(crate) use crate::types::Printable;
-use crate::unicode::{std_string_dispose};
+use crate::vec_cell::VecCell;
 
 pub(crate) mod async_helper;
 mod commit_helper;
@@ -220,11 +220,6 @@ impl Db {
         self.fake_read_lock().is_some() || !self.info.get().is_null()
     }
 
-    /// Where the pointer to the replication is, which is null for a database without one.
-    pub(crate) fn repl_slot(&self) -> *const *mut u8 {
-        self.replication.as_ptr().cast_const().cast()
-    }
-
     /// `get_replication()`
     pub(crate) fn replication(&self) -> Option<&Replication> {
         // SAFETY: C++ and `open` set it to a replication that exists for longer than the database.
@@ -276,9 +271,9 @@ impl Db {
         DbRef(this.unwrap_or_else(|| throw_bad_weak_ptr()))
     }
 
-    /// The address of the allocator.
-    pub(crate) fn alloc_ptr(&self) -> *const u8 {
-        core::ptr::from_ref(&self.alloc).cast()
+    /// The allocator, for the accessors of nodes in the file.
+    pub(crate) fn alloc_ref(&self) -> AllocRef {
+        self.alloc.alloc_ref()
     }
 }
 
@@ -306,73 +301,6 @@ pub(crate) const LEVEL_DEBUG: i32 = 2;
 pub(crate) const LEVEL_DETAIL: i32 = 3;
 pub(crate) const LEVEL_INFO: i32 = 4;
 pub(crate) const LEVEL_ERROR: i32 = 6;
-
-// ---------------------------------------------------------------------------
-// std::string helpers
-// ---------------------------------------------------------------------------
-
-/// A `std::string` local, destroyed with the scope.
-///
-/// Unlike `CxxObj`, it may be returned by value: a short string points into
-/// itself, so every access first re-points a short string's data pointer at
-/// the object's current address (`addr` is where it was last seen; a heap
-/// pointer never equals a dead stack slot's buffer address).
-pub(crate) struct LocalString {
-    buf: [u64; L::StdString_SIZE / 8],
-    addr: usize,
-    live: bool,
-}
-impl LocalString {
-    /// A string built by `f` into uninitialized storage.
-    ///
-    /// # Safety
-    /// `f` must construct a `std::string` at its argument.
-    pub(crate) unsafe fn with(f: impl FnOnce(*mut u8)) -> Self {
-        let mut s = LocalString { buf: [0; L::StdString_SIZE / 8], addr: 0, live: false };
-        let p: *mut u8 = s.buf.as_mut_ptr().cast();
-        f(p); // Throws
-        s.addr = p as usize;
-        s.live = true;
-        s
-    }
-    #[inline]
-    pub(crate) fn ptr(&mut self) -> *mut u8 {
-        let p: *mut u8 = self.buf.as_mut_ptr().cast();
-        if self.addr != p as usize {
-            let data = p.cast::<usize>();
-            // SAFETY: the pointer to the data is the first field of the string.
-            unsafe {
-                if *data == self.addr + 16 {
-                    *data = p as usize + 16;
-                }
-            }
-            self.addr = p as usize;
-        }
-        p
-    }
-    pub(crate) fn string(&mut self) -> &mut StdString {
-        assert!(self.live);
-        // SAFETY: the string is constructed, and `ptr` repairs it after a move.
-        unsafe { &mut *self.ptr().cast() }
-    }
-    #[inline]
-    pub(crate) fn bytes(&mut self) -> &[u8] {
-        self.string().as_bytes()
-    }
-    /// Destroy now (in place).
-    pub(crate) fn destroy(&mut self) {
-        if self.live {
-            self.live = false;
-            // SAFETY: the string was constructed, and this happens once.
-            unsafe { std_string_dispose(self.ptr()) }
-        }
-    }
-}
-impl Drop for LocalString {
-    fn drop(&mut self) {
-        self.destroy()
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Exceptions

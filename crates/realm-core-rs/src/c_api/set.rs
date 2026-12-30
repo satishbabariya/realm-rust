@@ -71,8 +71,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_set_find(
             put(out_found, false);
             return true;
         }
-        // SAFETY: same contract.
-        let index = unsafe { set.value.find_any(value) }; // Throws
+        let index = set.value.find_any(value); // Throws
         put(out_index, index);
         if let Some(found) = out_found {
             found.write(index < set.value.len()); // Throws

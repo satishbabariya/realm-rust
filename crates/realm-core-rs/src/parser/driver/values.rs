@@ -1,7 +1,6 @@
 //! Expressions for constants.
 
 use super::subexpr::{comparison_type, Subexpr};
-use super::*;
 use crate::expr::value::{Value, TYPE_MIXED, TYPE_NULL, TYPE_TYPE_OF_VALUE};
 use crate::parser::syntax::Quantifier;
 use crate::types::{data_type, Mixed};
@@ -38,20 +37,15 @@ impl Subexpr {
 
     /// `Value<TypeOfValue>`, for the bits of the types.
     pub(super) fn of_type(attributes: i64) -> Self {
-        Self::of_values(ValueKind::TypeOfValue, false, &[Mixed::new(TYPE_OF_VALUE, [attributes as u64, 0])], None)
+        Self::of_values(ValueKind::TypeOfValue, false, &[Mixed::TypeOfValue(attributes)], None)
     }
 
     /// The expression for a constant, or `None` if there is none for this type. Null becomes the null of the type `hint`.
-    ///
-    /// # Safety
-    /// A text in the value must be readable. The expression has a copy of it.
-    pub(super) unsafe fn of_constant(value: &Mixed, hint: i32) -> Option<Self> {
+    /// The expression has a copy of a text in the value.
+    pub(super) fn of_constant(value: &Mixed, hint: i32) -> Option<Self> {
         let value_type = match value.data_type() {
             data_type::STRING | data_type::BINARY => {
-                let text = value.get_string();
-                // SAFETY: same contract.
-                let bytes = unsafe { text.as_bytes() };
-                return Some(Subexpr::new(Value::constant_bytes(value.data_type(), bytes))); // Throws
+                return Some(Subexpr::new(Value::constant_bytes(value.data_type(), value.bytes()))); // Throws
             }
             _ if value.is_null() => match hint {
                 data_type::STRING | data_type::BINARY => return Some(Subexpr::new(Value::constant_bytes(hint, None))),
@@ -73,11 +67,7 @@ impl Subexpr {
     }
 
     /// `ConstantMixedList`, with copies of the values.
-    ///
-    /// # Safety
-    /// A text in the values must be readable.
-    pub(super) unsafe fn of_mixed_list(values: &[Mixed], quantifier: Option<Quantifier>) -> Self {
-        // SAFETY: the caller makes sure that the texts are readable.
-        Subexpr::new(unsafe { Value::constant_mixed_list(values, comparison_type(quantifier)) }) // Throws
+    pub(super) fn of_mixed_list(values: &[Mixed], quantifier: Option<Quantifier>) -> Self {
+        Subexpr::new(Value::constant_mixed_list(values, comparison_type(quantifier))) // Throws
     }
 }

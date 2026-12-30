@@ -28,7 +28,6 @@ use crate::query::q::Query;
 use crate::sort_descriptor::DescriptorOrdering;
 use crate::table::objects::{clear as clear_table, get_class_name};
 use crate::table::Table;
-use crate::table_ref::const_table_ref_bool;
 use crate::table_view::TableView;
 use crate::throw::throw_out_of_bounds;
 use crate::transaction::import::{import_collection, import_table};
@@ -107,8 +106,7 @@ fn index_or_npos(index: Option<usize>) -> usize {
 
 /// Whether the table ref is not null or stale.
 fn is_table(table: &TableRef) -> bool {
-    // SAFETY: the realm keeps the memory of the table accessor.
-    unsafe { const_table_ref_bool(table) }
+    table.is_valid()
 }
 
 // ---------------------------------------------------------------------------
@@ -177,9 +175,9 @@ impl Results {
     fn copy(&self, state: &State) -> Self {
         // Throws
         let copy = State {
-            iterator: state.iterator.as_ref().map(|iterator| iterator.to_box()),
+            iterator: state.iterator.as_ref().map(|iterator| Box::new(iterator.copy())),
             notifier: None,
-            list_indices: state.list_indices.as_ref().map(|indices| indices.iter().copied().collect()),
+            list_indices: state.list_indices.as_ref().map(|indices| indices.to_vec()),
             view: state.view.clone(),
             query: state.query.clone(),
             ..*state
@@ -227,15 +225,14 @@ impl Results {
 
     /// `*m_table`. Throws if the ref is null or stale.
     fn table_ref(&self) -> &Table {
-        // SAFETY: the realm keeps the accessor for as long as this can be used.
-        unsafe { Table::from_ref(&self.table) } // Throws
+        self.table.table() // Throws
     }
 
     pub(crate) fn is_valid(&self) -> bool {
         if let Some(realm) = &self.realm {
             realm.verify_thread(); // Throws
         }
-        if self.table.table.is_null() {
+        if self.table.is_null() {
             self.collection.as_ref().is_none_or(|elements| elements.is_attached())
         } else {
             is_table(&self.table)
@@ -410,20 +407,20 @@ impl Results {
         if state.iterator.is_none() && clusters.len() <= 5 {
             return clusters.get_at(index); // Throws
         }
-        let iterator = state.iterator.get_or_insert_with(|| TreeIterator::boxed(clusters)); // Throws
-        iterator.go(index); // Throws
-        iterator.object().clone() // Throws
+        let iterator = state.iterator.get_or_insert_with(|| Box::new(TreeIterator::new(clusters, 0))); // Throws
+        iterator.go(clusters, index); // Throws
+        iterator.object(clusters).clone() // Throws
     }
 
     /// `get_any(index)`
-    pub(crate) fn get(&self, index: usize) -> Mixed {
+    pub(crate) fn get(&self, index: usize) -> Mixed<'_> {
         let state = &mut *self.state();
         self.validate_read(); // Throws
         self.ensure_up_to_date(state, Evaluate::Normal); // Throws
         match state.mode {
             Mode::Empty => {}
             Mode::Table => {
-                if !self.table.table.is_null() && index < self.table_ref().clusters.len() {
+                if !self.table.is_null() && index < self.table_ref().clusters.len() {
                     let object = self.object_in_table(state, index); // Throws
                     return Mixed::from_link(ObjLink::new(object.key, self.table_ref().key()));
                 }
@@ -522,11 +519,9 @@ impl Results {
             Mode::Collection => match &state.list_indices {
                 Some(indices) => index_or_npos(indices.iter().position(|index| {
                     let element = self.elements().get_any(*index); // Throws
-                    // SAFETY: the data of both values can be read.
-                    unsafe { mixed::compare(value, &element) == 0 }
+                    mixed::compare(value, &element) == 0
                 })),
-                // SAFETY: the data of the value can be read.
-                None => unsafe { self.elements().find_any(*value) }, // Throws
+                None => self.elements().find_any(*value), // Throws
             },
             _ => usize::MAX,
         }
@@ -537,7 +532,7 @@ impl Results {
         if !object.is_valid() {
             throw_stale_accessor(b"Attempting to access an invalid object");
         }
-        if is_table(&self.table) && object.table_ref().table != self.table.table {
+        if is_table(&self.table) && !object.table_ref().same_accessor(&self.table) {
             throw_invalid_argument_fmt(
                 code::ObjectTypeMismatch,
                 c"Object of type '%1' does not match Results type '%2'",
@@ -545,7 +540,7 @@ impl Results {
             )
         }
         let is_null = object.key == NULL_KEY;
-        self.index_of(&if is_null { Mixed::NULL } else { Mixed::new(data_type::LINK, [object.key as u64, 0]) }) // Throws
+        self.index_of(&if is_null { Mixed::Null } else { Mixed::Link(object.key) }) // Throws
     }
 
     /// `clear()`: removes the elements from the realm or the collection.
@@ -680,8 +675,7 @@ impl Results {
         match state.mode {
             Mode::Empty | Mode::Table => Self::of_table(realm, import_table()), // Throws
             Mode::Collection => {
-                // SAFETY: the object of the collection is one of a transaction that is alive.
-                match unsafe { import_collection(transaction.group(), self.elements()) } {
+                match import_collection(transaction.group(), self.elements()) {
                     Some(collection) => Self::of_collection(realm, collection, ordering), // Throws
                     // The collection is gone, so there is nothing of the table.
                     None => Self::of_view(realm, TableView::of_table(import_table()), DescriptorOrdering::new()), // Throws

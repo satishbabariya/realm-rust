@@ -1,42 +1,86 @@
-//! The header-inline helpers of `object-store/c_api/conversion.hpp` and
-//! `c_api/util.hpp` that the collection entry points share:
+//! The values of the C API, and what `object-store/c_api/conversion.hpp` and `c_api/util.hpp` do with them:
 //! `from_capi(realm_value_t)`, `to_capi(Mixed)`, `schema_for_table`,
 //! `report_type_mismatch` and `check_value_assignable`.
-//!
-//! Every C API object that uses them instantiates its own copies (the
-//! oracle emits `schema_for_table` and `report_type_mismatch` as weak
-//! out-of-line functions in each of them), so they are crate-private here:
-//! exporting them would make the crate their first definer and strong
-//! references to them would pull unported objects into a link.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::table::Table;
-use crate::collection_parent::M;
+use crate::abi::decimal::Decimal128;
 use crate::db::p_bytes;
-use crate::decimal128::is_null as decimal_is_null;
+use crate::object_id::ObjectId;
 use crate::object_store::collection::Collection;
 use crate::object_store::object_schema::ObjectSchema;
 use crate::object_store::shared_realm::Realm;
-use crate::table_ref::const_table_ref_arrow;
 use crate::terminate::terminate;
 use crate::error_codes::code;
 use crate::throw::{throw_format, Class};
+use crate::table::aggregates::{mixed_decimal, mixed_double, mixed_float};
 use crate::table::columns::get_link_target as table_get_link_target;
+use crate::types::{bytes_at, Mixed, ObjLink, Timestamp};
+use crate::uuid::Uuid;
 
-/// `realm_value_t`: a 16-byte union, then `realm_value_type_e type` at 0x10.
-/// A C caller initializes only the active member, so the payload and the
-/// tail padding are `MaybeUninit` and `from_capi` reads only the bytes of
-/// the member `type` selects.
+/// `realm_string_t` or `realm_binary_t`
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct RealmBytes {
+    pub(crate) data: *const u8,
+    pub(crate) size: usize,
+}
+
+impl RealmBytes {
+    fn new(bytes: &[u8]) -> Self {
+        RealmBytes { data: bytes.as_ptr(), size: bytes.len() }
+    }
+}
+
+/// `realm_timestamp_t`
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct RealmTimestamp {
+    seconds: i64,
+    nanoseconds: i32,
+}
+
+/// `realm_link_t`
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct RealmLink {
+    pub(crate) target_table: u32,
+    pub(crate) target: i64,
+}
+
+impl From<ObjLink> for RealmLink {
+    fn from(link: ObjLink) -> Self {
+        RealmLink { target_table: link.table, target: link.key }
+    }
+}
+
+/// The union in a `realm_value_t`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) union Payload {
+    integer: i64,
+    boolean: u8,
+    /// A string or a binary.
+    pub(crate) bytes: RealmBytes,
+    timestamp: RealmTimestamp,
+    fnum: f32,
+    dnum: f64,
+    decimal128: [u64; 2],
+    object_id: [u8; 12],
+    uuid: [u8; 16],
+    pub(crate) link: RealmLink,
+}
+
+/// `realm_value_t`. The caller sets only the part of the union for the type.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RealmValue {
-    pub u: core::mem::MaybeUninit<[u64; 2]>,
-    pub ty: u32,
-    pub _pad: core::mem::MaybeUninit<u32>,
+    pub(crate) value: Payload,
+    pub(crate) ty: u32,
 }
-const _: () = assert!(core::mem::size_of::<RealmValue>() == 24 && core::mem::offset_of!(RealmValue, ty) == 0x10);
+const _: () = assert!(size_of::<RealmValue>() == 24 && core::mem::offset_of!(RealmValue, ty) == 0x10);
 
 // realm_value_type_e
 pub(crate) const RLM_TYPE_NULL: u32 = 0;
@@ -54,52 +98,12 @@ pub(crate) const RLM_TYPE_UUID: u32 = 11;
 pub(crate) const RLM_TYPE_LIST: u32 = 12;
 pub(crate) const RLM_TYPE_DICTIONARY: u32 = 13;
 
-// `Mixed::m_type` values (`DataType + 1`, 0 = null).
-const M_NULL: u32 = 0;
-const M_INT: u32 = 1;
-const M_BOOL: u32 = 2;
-const M_STRING: u32 = 3;
-const M_BINARY: u32 = 5;
-const M_TIMESTAMP: u32 = 9;
-const M_FLOAT: u32 = 10;
-const M_DOUBLE: u32 = 11;
-const M_DECIMAL: u32 = 12;
-const M_OBJECT_ID: u32 = 16;
-const M_TYPED_LINK: u32 = 17;
-const M_UUID: u32 = 18;
-const M_LIST: u32 = 20;
-const M_DICTIONARY: u32 = 22;
-
-// `DataType` values (`m_type - 1`) as `to_capi` switches on them.
-const T_INT: u32 = 0;
-const T_BOOL: u32 = 1;
-const T_STRING: u32 = 2;
-const T_BINARY: u32 = 4;
-const T_MIXED: u32 = 6;
-const T_TIMESTAMP: u32 = 8;
-const T_FLOAT: u32 = 9;
-const T_DOUBLE: u32 = 10;
-const T_DECIMAL: u32 = 11;
-const T_LINK: u32 = 12;
-const T_OBJECT_ID: u32 = 15;
-const T_TYPED_LINK: u32 = 16;
-const T_UUID: u32 = 17;
-const T_LIST: u32 = 19;
-const T_DICTIONARY: u32 = 21;
-
-/// `null::is_null_float` bit patterns.
-const NULL_FLOAT_BITS: u32 = 0x7fc0_00aa;
-const NULL_DOUBLE_BITS: u64 = 0x7ff8_0000_0000_00aa;
-/// `TableKey()` / `ObjKey()` values.
-const NULL_TABLE_KEY: u32 = 0x7fff_ffff;
-const NULL_OBJ_KEY: u64 = u64::MAX;
-
 /// `ColKey`: nullable attribute bit, and the column type field.
 const COL_ATTR_NULLABLE: i64 = 0x0400_0000;
 const COL_TYPE_SHIFT: u32 = 16;
 const COL_TYPE_MASK: i64 = 0x3f;
-const COL_TYPE_MIXED: u32 = 6;
-const COL_TYPE_LINK: u32 = 12;
+const COL_TYPE_MIXED: i32 = 6;
+const COL_TYPE_LINK: i32 = 12;
 
 const CONVERSION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/conversion.hpp");
 
@@ -109,155 +113,61 @@ pub(crate) fn conversion_terminate(msg: &core::ffi::CStr, line: i64) -> ! {
     terminate(msg, CONVERSION_HPP, line)
 }
 
-#[inline]
-fn mixed(m_type: u32, w0: u64, w1: u64) -> M {
-    M { m_type, _pad: 0, w: [w0, w1] }
-}
-
-/// `Mixed from_capi(realm_value_t)` (conversion.hpp:121). The `Mixed`
-/// constructors turn a null string/binary, the null float/double bit
-/// patterns, a null `Decimal128` and a link with a null table or object key
-/// into `Mixed()`.
+/// `from_capi(realm_value_t)`. A string or a binary without an address, the floats and decimals that stand for null, and a link
+/// without a table or an object give null.
 ///
 /// # Safety
-///
-/// The member of `v.u` that `v.ty` selects is initialised (the C caller's
-/// contract); a string or binary's data pointer is null or valid for its size.
-pub(crate) unsafe fn from_capi(v: RealmValue) -> M {
-    let p = v.u.as_ptr() as *const u8;
-    // SAFETY: (both readers) `off` + width stays inside the 16-byte payload,
-    // and the caller guarantees the member `v.ty` selects is initialised;
-    // each arm reads only that member's bytes.
-    let u64_at = |off: usize| unsafe { (p.add(off) as *const u64).read_unaligned() };
-    // SAFETY: as above.
-    let u32_at = |off: usize| unsafe { (p.add(off) as *const u32).read_unaligned() as u64 };
-    match v.ty {
-        RLM_TYPE_NULL => M::NULL,
-        RLM_TYPE_INT => mixed(M_INT, u64_at(0), 0),
-        // SAFETY: a bool member initialises byte 0.
-        RLM_TYPE_BOOL => mixed(M_BOOL, unsafe { *p } as u64, 0),
-        // realm_string_t / realm_binary_t { data, size }
-        RLM_TYPE_STRING | RLM_TYPE_BINARY => {
-            let data = u64_at(0);
-            if data == 0 {
-                M::NULL
-            } else {
-                mixed(if v.ty == RLM_TYPE_STRING { M_STRING } else { M_BINARY }, data, u64_at(8))
+/// The part of the union for the type must have a value. The bytes of a string or a binary must be readable, and not
+/// change, during `'a`.
+pub(crate) unsafe fn from_capi<'a>(value: RealmValue) -> Mixed<'a> {
+    let RealmValue { value, ty } = value;
+    // SAFETY: same contract.
+    unsafe {
+        match ty {
+            RLM_TYPE_NULL => Mixed::Null,
+            RLM_TYPE_INT => Mixed::Int(value.integer),
+            RLM_TYPE_BOOL => Mixed::Bool(value.boolean != 0),
+            RLM_TYPE_STRING => Mixed::text(bytes_at(value.bytes.data, value.bytes.size)),
+            RLM_TYPE_BINARY => Mixed::binary(bytes_at(value.bytes.data, value.bytes.size)),
+            RLM_TYPE_TIMESTAMP => {
+                let RealmTimestamp { seconds, nanoseconds } = value.timestamp;
+                Mixed::Timestamp(Timestamp { seconds, nanoseconds })
             }
+            RLM_TYPE_FLOAT => mixed_float(value.fnum),
+            RLM_TYPE_DOUBLE => mixed_double(value.dnum),
+            RLM_TYPE_DECIMAL128 => mixed_decimal(&Decimal128 { w: value.decimal128 }),
+            RLM_TYPE_OBJECT_ID => Mixed::ObjectId(ObjectId(value.object_id)),
+            RLM_TYPE_LINK => Mixed::from_link(ObjLink::new(value.link.target, value.link.target_table)),
+            RLM_TYPE_UUID => Mixed::Uuid(Uuid(value.uuid)),
+            RLM_TYPE_LIST => Mixed::List(None),
+            RLM_TYPE_DICTIONARY => Mixed::Dictionary(None),
+            _ => conversion_terminate(c"Invalid realm_value_t", 152),
         }
-        // Timestamp(seconds, nanoseconds): m_is_null (byte 0x14) false.
-        RLM_TYPE_TIMESTAMP => mixed(M_TIMESTAMP, u64_at(0), u32_at(8)),
-        RLM_TYPE_FLOAT if u32_at(0) as u32 == NULL_FLOAT_BITS => M::NULL,
-        RLM_TYPE_FLOAT => mixed(M_FLOAT, u32_at(0), 0),
-        RLM_TYPE_DOUBLE if u64_at(0) == NULL_DOUBLE_BITS => M::NULL,
-        RLM_TYPE_DOUBLE => mixed(M_DOUBLE, u64_at(0), 0),
-        RLM_TYPE_DECIMAL128 => {
-            let w = [u64_at(0), u64_at(8)];
-            if decimal_is_null(&crate::abi::decimal::Decimal128 { w }) {
-                M::NULL
-            } else {
-                mixed(M_DECIMAL, w[0], w[1])
-            }
-        }
-        // ObjectId(const ObjectIdBytes&): the 12 bytes.
-        RLM_TYPE_OBJECT_ID => mixed(M_OBJECT_ID, u64_at(0), u32_at(8)),
-        // realm_link_t { target_table (u32), target (i64 at 8) }
-        RLM_TYPE_LINK => {
-            let table = u32_at(0) as u32;
-            let key = u64_at(8);
-            if table == NULL_TABLE_KEY || key == NULL_OBJ_KEY {
-                M::NULL
-            } else {
-                mixed(M_TYPED_LINK, key, table as u64)
-            }
-        }
-        RLM_TYPE_UUID => mixed(M_UUID, u64_at(0), u64_at(8)),
-        RLM_TYPE_LIST => mixed(M_LIST, 0, 0),
-        RLM_TYPE_DICTIONARY => mixed(M_DICTIONARY, 0, 0),
-        // SAFETY: the message is NUL-terminated.
-        _ => conversion_terminate(c"Invalid realm_value_t", 152),
     }
 }
 
-/// `realm_value_t to_capi(Mixed)` (conversion.hpp:155). A type with no case
-/// (`Set`, the unused type numbers) leaves `type` unset; it reads as
-/// `RLM_TYPE_NULL` here.
-pub(crate) fn to_capi(m: &M) -> RealmValue {
-    let mut v = CapiOut { u: [0; 2], ty: RLM_TYPE_NULL };
-    if m.m_type != M_NULL {
-        to_capi_fill(m, &mut v);
-    }
-    RealmValue { u: core::mem::MaybeUninit::new(v.u), ty: v.ty, _pad: core::mem::MaybeUninit::new(0) }
-}
-
-/// `to_capi`'s result before it becomes a `RealmValue`.
-struct CapiOut {
-    u: [u64; 2],
-    ty: u32,
-}
-
-fn to_capi_fill(m: &M, v: &mut CapiOut) {
-    let [a, b] = m.w;
-    match m.m_type - 1 {
-        T_INT => {
-            v.ty = RLM_TYPE_INT;
-            v.u[0] = a;
+/// `to_capi(Mixed)`. A set, which C++ gives no type, is null.
+pub(crate) fn to_capi(value: &Mixed) -> RealmValue {
+    let (value, ty) = match *value {
+        Mixed::Null | Mixed::Set(_) | Mixed::TypeOfValue(_) => (Payload { decimal128: [0; 2] }, RLM_TYPE_NULL),
+        Mixed::Int(integer) => (Payload { integer }, RLM_TYPE_INT),
+        Mixed::Bool(value) => (Payload { boolean: value.into() }, RLM_TYPE_BOOL),
+        Mixed::String(text) => (Payload { bytes: RealmBytes::new(text) }, RLM_TYPE_STRING),
+        Mixed::Binary(data) => (Payload { bytes: RealmBytes::new(data) }, RLM_TYPE_BINARY),
+        Mixed::Timestamp(Timestamp { seconds, nanoseconds }) => {
+            (Payload { timestamp: RealmTimestamp { seconds, nanoseconds } }, RLM_TYPE_TIMESTAMP)
         }
-        T_BOOL => {
-            v.ty = RLM_TYPE_BOOL;
-            v.u[0] = a & 0xff;
-        }
-        T_STRING => {
-            v.ty = RLM_TYPE_STRING;
-            v.u = [a, b];
-        }
-        T_BINARY => {
-            v.ty = RLM_TYPE_BINARY;
-            v.u = [a, b];
-        }
-        T_TIMESTAMP => {
-            v.ty = RLM_TYPE_TIMESTAMP;
-            v.u = [a, b & 0xffff_ffff];
-        }
-        T_FLOAT => {
-            v.ty = RLM_TYPE_FLOAT;
-            v.u[0] = a & 0xffff_ffff;
-        }
-        T_DOUBLE => {
-            v.ty = RLM_TYPE_DOUBLE;
-            v.u[0] = a;
-        }
-        T_DECIMAL => {
-            v.ty = RLM_TYPE_DECIMAL128;
-            v.u = [a, b];
-        }
-        // SAFETY: the message is NUL-terminated.
-        T_LINK => conversion_terminate(c"Not implemented yet", 205),
-        T_OBJECT_ID => {
-            v.ty = RLM_TYPE_OBJECT_ID;
-            let mut id = [0u8; 12];
-            id[..8].copy_from_slice(&a.to_le_bytes());
-            id[8..].copy_from_slice(&(b as u32).to_le_bytes());
-            let bytes = crate::object_id::to_bytes(&crate::object_id::ObjectIdV { bytes: id });
-            let mut w = [0u8; 16];
-            w[..12].copy_from_slice(&bytes.bytes);
-            v.u = [u64::from_le_bytes(w[..8].try_into().unwrap()), u64::from_le_bytes(w[8..].try_into().unwrap())];
-        }
-        T_TYPED_LINK => {
-            // realm_link_t { target_table (u32), target (i64 at 8) }
-            v.ty = RLM_TYPE_LINK;
-            v.u = [b & 0xffff_ffff, a];
-        }
-        T_UUID => {
-            v.ty = RLM_TYPE_UUID;
-            v.u = [a, b];
-        }
-        // SAFETY: the message is NUL-terminated.
-        T_MIXED => conversion_terminate(c"Invalid Mixed value type", 227),
-        T_LIST => v.ty = RLM_TYPE_LIST,
-        T_DICTIONARY => v.ty = RLM_TYPE_DICTIONARY,
-        _ => {}
-    }
+        Mixed::Float(fnum) => (Payload { fnum }, RLM_TYPE_FLOAT),
+        Mixed::Double(dnum) => (Payload { dnum }, RLM_TYPE_DOUBLE),
+        Mixed::Decimal(value) => (Payload { decimal128: value.w }, RLM_TYPE_DECIMAL128),
+        Mixed::Link(_) => conversion_terminate(c"Not implemented yet", 205),
+        Mixed::ObjectId(id) => (Payload { object_id: id.0 }, RLM_TYPE_OBJECT_ID),
+        Mixed::TypedLink(link) => (Payload { link: link.into() }, RLM_TYPE_LINK),
+        Mixed::Uuid(id) => (Payload { uuid: id.0 }, RLM_TYPE_UUID),
+        Mixed::List(_) => (Payload { decimal128: [0; 2] }, RLM_TYPE_LIST),
+        Mixed::Dictionary(_) => (Payload { decimal128: [0; 2] }, RLM_TYPE_DICTIONARY),
+    };
+    RealmValue { value, ty }
 }
 
 /// `schema_for_table(realm, key)`: calls `read` with the class of this table. Throws if there is none.
@@ -268,25 +178,16 @@ pub(crate) fn with_class<R>(realm: &Realm, key: u32, read: impl FnOnce(&ObjectSc
 }
 
 /// Throws an exception about a property. The format has the names of the class and the property.
-///
-/// # Safety
-/// `table` must be a [`Table`] of the realm, with the column.
-unsafe fn throw_property_error(realm: &Realm, table: *const u8, col: i64, code: i32, format: &core::ffi::CStr) -> ! {
-    // SAFETY: same contract.
-    let table = unsafe { Table::from_ptr(table) };
+fn throw_property_error(realm: &Realm, table: &Table, col: i64, code: i32, format: &core::ffi::CStr) -> ! {
     let class = with_class(realm, table.key(), |class| class.name.to_vec()); // Throws
     let column = table.column_name(col); // Throws
     throw_format(Class::InvalidArgument, code, format, &[p_bytes(&class), p_bytes(column)])
 }
 
 /// `void report_type_mismatch(const SharedRealm&, const Table&, ColKey)` (util.hpp:48)
-///
-/// # Safety
-/// `table` must be a [`Table`] of the realm, with the column.
 #[cold]
-pub(crate) unsafe fn report_type_mismatch(realm: &Realm, table: *const u8, col: i64) -> ! {
-    // SAFETY: same contract.
-    unsafe { throw_property_error(realm, table, col, code::TypeMismatch, c"Type mismatch for property '%1.%2'.") }
+pub(crate) fn report_type_mismatch(realm: &Realm, table: &Table, col: i64) -> ! {
+    throw_property_error(realm, table, col, code::TypeMismatch, c"Type mismatch for property '%1.%2'.")
 }
 
 /// Why a column cannot have a value.
@@ -296,70 +197,54 @@ enum Mismatch {
     Type,
 }
 
-/// # Safety
-/// `table` must be a [`Table`] with the column.
-unsafe fn find_mismatch(table: *const u8, col: i64, val: &M) -> Option<Mismatch> {
-    if val.m_type == M_NULL {
+fn find_mismatch(table: &Table, col: i64, val: &Mixed) -> Option<Mismatch> {
+    if val.is_null() {
         return (col & COL_ATTR_NULLABLE == 0).then_some(Mismatch::NotNullable);
     }
-    let col_type = ((col >> COL_TYPE_SHIFT) & COL_TYPE_MASK) as u32;
-    let val_type = val.m_type - 1;
-    let is_type_ok = match (val_type, col_type) {
+    let col_type = ((col >> COL_TYPE_SHIFT) & COL_TYPE_MASK) as i32;
+    let is_type_ok = match (val, col_type) {
         (_, COL_TYPE_MIXED) => true,
         // It must link to the table of the column
-        (T_TYPED_LINK, COL_TYPE_LINK) => {
-            // SAFETY: same contract. The reference is to the table that the links go to.
-            let target = unsafe {
-                let target = table_get_link_target(Table::from_ptr(table), col); // Throws
-                Table::from_ptr(const_table_ref_arrow(&target)).key()
-            };
-            target == val.w[1] as u32
+        (Mixed::TypedLink(link), COL_TYPE_LINK) => {
+            let target = table_get_link_target(table, col).table(); // Throws
+            target.key() == link.table
         }
-        _ => val_type == col_type,
+        _ => val.is_type(col_type),
     };
     (!is_type_ok).then_some(Mismatch::Type)
 }
 
 /// `check_value_assignable(const SharedRealm&, const Table&, ColKey, Mixed)` (util.hpp:57): throws if the column cannot
 /// have the value.
-///
-/// # Safety
-/// `table` must be a [`Table`] of the realm, with the column.
-pub(crate) unsafe fn check_value_assignable_in(realm: &Realm, table: *const u8, col: i64, val: &M) {
-    // SAFETY: same contract.
-    unsafe {
-        match find_mismatch(table, col, val) {
-            None => {}
-            Some(Mismatch::Type) => report_type_mismatch(realm, table, col), // Throws
-            Some(Mismatch::NotNullable) => {
-                let format = c"Invalid null value for non-nullable property '%1.%2'.";
-                throw_property_error(realm, table, col, code::PropertyNotNullable, format) // Throws
-            }
+pub(crate) fn check_value_assignable_in(realm: &Realm, table: &Table, col: i64, val: &Mixed) {
+    match find_mismatch(table, col, val) {
+        None => {}
+        Some(Mismatch::Type) => report_type_mismatch(realm, table, col), // Throws
+        Some(Mismatch::NotNullable) => {
+            let format = c"Invalid null value for non-nullable property '%1.%2'.";
+            throw_property_error(realm, table, col, code::PropertyNotNullable, format) // Throws
         }
     }
 }
 
 /// Calls the function with the realm, the table and the column of a collection.
-fn with_column<R>(collection: &Collection, f: impl FnOnce(&Realm, *const u8, i64) -> R) -> R {
+fn with_column<R>(collection: &Collection, f: impl FnOnce(&Realm, &Table, i64) -> R) -> R {
     let table = collection.parent_table_key(); // Throws
     let realm = collection.realm();
     let table = realm.transaction().group().table_ref(table); // Throws
-    // SAFETY: the table is one of the realm.
-    let table = unsafe { Table::from_ref(&table) };
-    f(realm, table.as_ptr(), collection.parent_column_key()) // Throws
+    let table = table.table();
+    f(realm, table, collection.parent_column_key()) // Throws
 }
 
 /// `check_value_assignable(const object_store::Collection&, Mixed)`: throws if the collection cannot have this value.
-pub(crate) fn check_value_assignable(collection: &Collection, val: &M) {
-    // SAFETY: these are the realm, and the table and the column in it.
-    with_column(collection, |realm, table, col| unsafe { check_value_assignable_in(realm, table, col, val) }) // Throws
+pub(crate) fn check_value_assignable(collection: &Collection, val: &Mixed) {
+    with_column(collection, |realm, table, col| check_value_assignable_in(realm, table, col, val)) // Throws
 }
 
 /// Whether the collection can have this value.
-pub(crate) fn is_value_assignable(collection: &Collection, val: &M) -> bool {
+pub(crate) fn is_value_assignable(collection: &Collection, val: &Mixed) -> bool {
     with_column(collection, |realm, table, col| {
-        // SAFETY: as above.
-        let is_assignable = unsafe { find_mismatch(table, col, val) }.is_none(); // Throws
+        let is_assignable = find_mismatch(table, col, val).is_none(); // Throws
         if !is_assignable {
             with_class(realm, collection.parent_table_key(), |_| ()); // Throws if the schema does not have the class
         }

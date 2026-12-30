@@ -34,10 +34,9 @@ use crate::collection::base::CollectionBase;
 use crate::db::Db;
 use crate::group::Group;
 use crate::history::History;
-use crate::libstdcxx::LocalVec;
 use crate::global_key::GlobalKey;
 use crate::logger::{level, LogCategory, Logger};
-use crate::obj::path::get_id;
+use crate::obj::path::id_text;
 use crate::obj::Obj;
 use crate::path_element::Path;
 use crate::table::columns::get_opposite_table;
@@ -47,7 +46,7 @@ use crate::table::objects::{
 use crate::table::{
     col_attrs, col_type, Table, ATTR_COLLECTION, ATTR_DICTIONARY, ATTR_LIST, COLKEY_NULL,
 };
-use crate::to_string::{with_built_string, with_format};
+use crate::to_string::with_format;
 use crate::transact_log::{Arg, StableIndex, TransactLog};
 use crate::types::{data_type, Mixed, Printable};
 
@@ -113,19 +112,8 @@ fn print_column(table: &Table, col_key: i64) -> Printable<'_> {
 }
 
 /// Calls `f` with `value.to_string(max_width_of_value)`.
-///
-/// # Safety
-/// The data of a string or binary in `value` must be readable.
-unsafe fn with_value_text(value: &Mixed, f: impl FnOnce(&[u8])) {
-    // SAFETY: same contract. The function constructs the string.
-    unsafe {
-        with_built_string(
-            |text| {
-                crate::mixed::to_string(text.cast(), value, L::Logger_max_width_of_value);
-            },
-            f,
-        ) // Throws
-    }
+fn with_value_text(value: &Mixed, f: impl FnOnce(&[u8])) {
+    f(&crate::mixed::to_log_text(value, L::Logger_max_width_of_value)) // Throws
 }
 
 /// `coll.get_short_path()` with the name of the column in place of its key.
@@ -152,13 +140,13 @@ fn first_column(path: &Path) -> i64 {
 struct CollectionId {
     table_key: u32,
     object_key: i64,
-    path: LocalVec<StableIndex>,
+    path: Vec<StableIndex>,
 }
 
 impl CollectionId {
     /// `CollectionId()`: no collection.
     const NULL: Self =
-        CollectionId { table_key: L::TableKey_null_value, object_key: NULL_OBJ_KEY, path: LocalVec::new() };
+        CollectionId { table_key: L::TableKey_null_value, object_key: NULL_OBJ_KEY, path: Vec::new() };
 
     /// `CollectionId(collection)`
     fn of(collection: &dyn CollectionBase) -> Self {
@@ -208,13 +196,6 @@ impl Replication {
         }
     }
 
-    /// # Safety
-    /// `this` must be null or a `Replication` that stays alive during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> Option<&'a Replication> {
-        // SAFETY: same contract.
-        unsafe { this.cast::<Replication>().as_ref() }
-    }
-
     /// `initialize(db)`
     pub(crate) fn initialize(&self, db: &Db) {
         self.history.initialize(db);
@@ -253,12 +234,9 @@ impl Replication {
     }
 
     /// `prepare_commit(orig_version)`: adds the changes to the history. Returns the new version.
-    ///
-    /// # Safety
     /// The group of the history must be in a write transaction, and be at this version.
-    pub(crate) unsafe fn prepare_commit(&self, orig_version: u64) -> u64 {
-        // SAFETY: same contract.
-        unsafe { self.history.add_changeset(self.log.borrow().as_bytes(), orig_version) } // Throws
+    pub(crate) fn prepare_commit(&self, orig_version: u64) -> u64 {
+        self.history.add_changeset(self.log.borrow().as_bytes(), orig_version) // Throws
     }
 
     /// Sets the logger, when the database is opened.
@@ -368,8 +346,7 @@ fn link_target(col_key: i64, value: &Mixed) -> Option<i64> {
 /// Calls `f` with the table that the links of the column are to.
 fn with_target_table(table: &Table, col_key: i64, f: impl FnOnce(&Table)) {
     let target = get_opposite_table(table, col_key); // Throws
-    // SAFETY: the group keeps the accessor of the table.
-    f(unsafe { Table::from_ref(&target) }) // Throws
+    f(target.table()) // Throws
 }
 
 impl Replication {
@@ -567,18 +544,8 @@ impl Replication {
                 log(logger, DEBUG, c"Mutating object '%1' with primary key %2", &args);
             } else if table.is_embedded() {
                 let object: Obj = table.clusters.get(key);
-                let log_id = |id: &[u8]| {
-                    log(logger, DEBUG, c"Mutating object '%1' with path '%2'", &[class_name, Printable::bytes(id)]);
-                };
-                // SAFETY: the object is alive. The first function constructs the string.
-                unsafe {
-                    with_built_string(
-                        |id| {
-                            get_id(id.cast(), &object);
-                        },
-                        log_id,
-                    );
-                }
+                let id = id_text(&object); // Throws
+                log(logger, DEBUG, c"Mutating object '%1' with path '%2'", &[class_name, Printable::bytes(&id)]);
             } else {
                 log(logger, DEBUG, c"Mutating anonymous object '%1'[%2]", &[class_name, Printable::ObjKey(key)]);
             }
@@ -606,10 +573,7 @@ impl Replication {
     }
 
     /// `void Replication::set(const Table*, ColKey, ObjKey, Mixed, _impl::Instruction)`
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable.
-    pub(crate) unsafe fn set(
+    pub(crate) fn set(
         &self,
         table: &Table,
         col_key: i64,
@@ -622,12 +586,9 @@ impl Replication {
         }
         let Some(logger) = self.would_log(TRACE) else { return };
         let Some(link) = link_target(col_key, &value) else {
-            // SAFETY: same contract.
-            unsafe {
-                with_value_text(&value, |text| {
-                    log(logger, TRACE, c"   Set '%1' to %2", &[print_column(table, col_key), Printable::bytes(text)]);
-                }); // Throws
-            }
+            with_value_text(&value, |text| {
+                log(logger, TRACE, c"   Set '%1' to %2", &[print_column(table, col_key), Printable::bytes(text)]);
+            }); // Throws
             return;
         };
         // Throws
@@ -664,9 +625,8 @@ impl Replication {
         }
     }
 
-    /// # Safety
-    /// `operation` must be a C string. The data of strings and binaries in the values must be readable.
-    unsafe fn log_operation(
+    /// `operation` must be a C string.
+    fn log_operation(
         &self,
         operation: &CStr,
         collection: &dyn CollectionBase,
@@ -683,12 +643,9 @@ impl Replication {
         let log_at = |position: &[u8]| {
             let position = Printable::bytes(position);
             let Some(link) = link_target(col_key, value) else {
-                // SAFETY: same contract.
-                return unsafe {
-                    with_value_text(value, |text| {
-                        log(logger, TRACE, c"   %1 %2 in %3%4", &[operation, Printable::bytes(text), path, position]);
-                    }) // Throws
-                };
+                return with_value_text(value, |text| {
+                    log(logger, TRACE, c"   %1 %2 in %3%4", &[operation, Printable::bytes(text), path, position]);
+                }) // Throws;
             };
             with_target_table(table, col_key, |target| {
                 let class_name = print_class(target);
@@ -714,28 +671,20 @@ impl Replication {
     }
 
     /// `void Replication::list_insert(const CollectionBase&, size_t, Mixed, size_t)`
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable.
-    pub(crate) unsafe fn list_insert(
+    pub(crate) fn list_insert(
         &self,
         list: &dyn CollectionBase,
         ndx: usize,
         value: Mixed,
     ) {
         self.append_at(list, L::Instruction_CollectionInsert, || list.translate_index(ndx)); // Throws
-        // SAFETY: same contract.
-        unsafe { self.log_operation(c"Insert", list, &value, &Mixed::from_int(ndx as i64)) } // Throws
+        self.log_operation(c"Insert", list, &value, &Mixed::from_int(ndx as i64)) // Throws
     }
 
     /// `void Replication::list_set(const CollectionBase&, size_t, Mixed)`
-    ///
-    /// # Safety
-    /// As for [`Self::list_insert`].
-    pub(crate) unsafe fn list_set(&self, list: &dyn CollectionBase, ndx: usize, value: Mixed) {
+    pub(crate) fn list_set(&self, list: &dyn CollectionBase, ndx: usize, value: Mixed) {
         self.append_at(list, L::Instruction_CollectionSet, || list.translate_index(ndx)); // Throws
-        // SAFETY: same contract.
-        unsafe { self.log_operation(c"Set", list, &value, &Mixed::from_int(ndx as i64)) } // Throws
+        self.log_operation(c"Set", list, &value, &Mixed::from_int(ndx as i64)) // Throws
     }
 
     /// `void Replication::list_erase(const CollectionBase&, size_t)`
@@ -767,12 +716,8 @@ impl Replication {
     }
 
     /// `void Replication::set_insert(const CollectionBase&, size_t, Mixed)`
-    ///
-    /// # Safety
-    /// As for [`Self::list_insert`].
-    pub(crate) unsafe fn set_insert(&self, set: &dyn CollectionBase, ndx: usize, value: Mixed) {
-        // SAFETY: same contract.
-        unsafe { self.list_insert(set, ndx, value) } // Throws
+    pub(crate) fn set_insert(&self, set: &dyn CollectionBase, ndx: usize, value: Mixed) {
+        self.list_insert(set, ndx, value) // Throws
     }
 
     /// `void Replication::set_erase(const CollectionBase&, size_t, Mixed)`
@@ -810,10 +755,7 @@ impl Replication {
     }
 
     /// `void Replication::dictionary_insert(const CollectionBase&, size_t, Mixed, Mixed)`
-    ///
-    /// # Safety
-    /// The data of strings and binaries in `key` and `value` must be readable.
-    pub(crate) unsafe fn dictionary_insert(
+    pub(crate) fn dictionary_insert(
         &self,
         dictionary: &dyn CollectionBase,
         ndx: usize,
@@ -821,15 +763,11 @@ impl Replication {
         value: Mixed,
     ) {
         self.append_at(dictionary, L::Instruction_CollectionInsert, || ndx); // Throws
-        // SAFETY: same contract.
-        unsafe { self.log_operation(c"Insert", dictionary, &value, &key) } // Throws
+        self.log_operation(c"Insert", dictionary, &value, &key) // Throws
     }
 
     /// `void Replication::dictionary_set(const CollectionBase&, size_t, Mixed, Mixed)`
-    ///
-    /// # Safety
-    /// As for [`Self::dictionary_insert`].
-    pub(crate) unsafe fn dictionary_set(
+    pub(crate) fn dictionary_set(
         &self,
         dictionary: &dyn CollectionBase,
         ndx: usize,
@@ -837,15 +775,11 @@ impl Replication {
         value: Mixed,
     ) {
         self.append_at(dictionary, L::Instruction_CollectionSet, || ndx); // Throws
-        // SAFETY: same contract.
-        unsafe { self.log_operation(c"Set", dictionary, &value, &key) } // Throws
+        self.log_operation(c"Set", dictionary, &value, &key) // Throws
     }
 
     /// `void Replication::dictionary_erase(const CollectionBase&, size_t, Mixed)`
-    ///
-    /// # Safety
-    /// The data of a string in `key` must be readable.
-    pub(crate) unsafe fn dictionary_erase(
+    pub(crate) fn dictionary_erase(
         &self,
         dictionary: &dyn CollectionBase,
         ndx: usize,

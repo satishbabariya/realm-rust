@@ -31,10 +31,8 @@ pub(crate) struct ChangesetStream<'a> {
 
 impl<'a> ChangesetStream<'a> {
     /// The changesets that lead from version `begin` to `end`.
-    ///
-    /// # Safety
-    /// The history must have them, and must not change during `'a`.
-    pub(crate) unsafe fn new(history: &'a History, begin: u64, end: u64) -> Self {
+    /// The history must have them, and not change during `'a`.
+    pub(crate) fn new(history: &'a History, begin: u64, end: u64) -> Self {
         let mut stream = ChangesetStream {
             history,
             begin_version: begin,
@@ -51,8 +49,7 @@ impl<'a> ChangesetStream<'a> {
         self.len = self.end_version.wrapping_sub(self.begin_version).min(BUFFERS as u64) as usize;
         self.next = 0;
         if self.len != 0 {
-            // SAFETY: `new` requires the history to have them.
-            unsafe { self.history.get_changesets(self.begin_version, &mut self.changesets[..self.len]) };
+            self.history.get_changesets(self.begin_version, &mut self.changesets[..self.len]);
             self.begin_version = self.begin_version.wrapping_add(self.len as u64);
         }
     }

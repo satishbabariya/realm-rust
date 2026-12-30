@@ -2,7 +2,6 @@
 
 use crate::error::catch;
 use crate::throw::{Class, throw_file_access_error, throw_foreign};
-use core::mem::offset_of;
 use core::ptr::{null, null_mut};
 use std::sync::Arc;
 
@@ -23,7 +22,6 @@ use crate::to_string::format;
 use crate::types::Printable;
 
 /// `SlabAlloc::Config`: how to open a file.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Config {
     /// The 64 bytes of the key, or null.
@@ -31,24 +29,11 @@ pub struct Config {
     pub(crate) is_shared: bool,
     pub(crate) read_only: bool,
     pub(crate) no_create: bool,
-    pub(crate) skip_validate: bool,
     pub(crate) session_initiator: bool,
     pub(crate) clear_file: bool,
     pub(crate) clear_file_on_error: bool,
     pub(crate) disable_sync: bool,
 }
-const _: () = {
-    assert!(size_of::<Config>() == L::SlabAlloc_Config_SIZE);
-    assert!(offset_of!(Config, encryption_key) == L::SlabAlloc_Config_encryption_key);
-    assert!(offset_of!(Config, is_shared) == L::SlabAlloc_Config_is_shared);
-    assert!(offset_of!(Config, read_only) == L::SlabAlloc_Config_read_only);
-    assert!(offset_of!(Config, no_create) == L::SlabAlloc_Config_no_create);
-    assert!(offset_of!(Config, skip_validate) == L::SlabAlloc_Config_skip_validate);
-    assert!(offset_of!(Config, session_initiator) == L::SlabAlloc_Config_session_initiator);
-    assert!(offset_of!(Config, clear_file) == L::SlabAlloc_Config_clear_file);
-    assert!(offset_of!(Config, clear_file_on_error) == L::SlabAlloc_Config_clear_file_on_error);
-    assert!(offset_of!(Config, disable_sync) == L::SlabAlloc_Config_disable_sync);
-};
 
 impl Config {
     pub(crate) const DEFAULT: Self = Config {
@@ -56,7 +41,6 @@ impl Config {
         is_shared: false,
         read_only: false,
         no_create: false,
-        skip_validate: false,
         session_initiator: false,
         clear_file: false,
         clear_file_on_error: false,
@@ -225,7 +209,7 @@ impl SlabAlloc {
 
     /// `attach_empty()`: for new nodes only. Nothing may be attached.
     pub(crate) fn attach_empty(&self) {
-        self.attach_mode.set(AttachMode::OwnedBuffer);
+        self.attach_mode.set(AttachMode::Empty);
         self.data.set(null_mut());
         self.set_baseline(align_to_section(HEADER_SIZE));
         self.set_single_translation(null_mut(), 0); // Throws

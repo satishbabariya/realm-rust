@@ -5,13 +5,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::alloc::AllocRef;
 use core::cell::{Cell, OnceCell};
-use core::mem::{offset_of};
-use core::ptr::{null_mut, NonNull};
+use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use crate::abi::array::{ArrayParent, ParentMethods};
+use crate::array::{ArrayParent, Place};
 use crate::abi::layout as L;
 use crate::btree::{BTree, Element};
 use crate::collection_parent::set_t::Pair;
@@ -19,11 +19,10 @@ use crate::error::attempt;
 use crate::db::p_bytes;
 use crate::dictionary::Dictionary;
 use crate::error_codes::code;
-use crate::libstdcxx::LocalVec;
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
 pub(crate) use crate::obj::UpdateStatus;
-use crate::obj::{build_index, get_alloc as obj_get_alloc, get_target_table, CascadeState, Obj};
+use crate::obj::{CascadeState, Obj};
 use crate::obj_list::ObjList;
 use crate::path_element::{FullPath, Path, PathElement};
 use crate::replication::Replication;
@@ -34,6 +33,7 @@ use crate::to_string::OStream;
 use crate::transact_log::StableIndex;
 use crate::dictionary::json::LinkPrinter;
 use crate::types::{Mixed, ObjLink, TableRef};
+use crate::types::NodeRef;
 
 /// The attribute bit of a `ColKey` for a nullable column.
 const COL_NULLABLE: i64 = 1 << 26;
@@ -54,8 +54,12 @@ impl CollectionType {
     }
 
     /// `Mixed(ref, type)`
-    pub(crate) const fn mixed(self, r#ref: usize) -> Mixed {
-        Mixed::new(self.data_type(), [r#ref as u64, 0])
+    pub(crate) const fn mixed(self, root: Option<NodeRef>) -> Mixed<'static> {
+        match self {
+            CollectionType::List => Mixed::List(root),
+            CollectionType::Set => Mixed::Set(root),
+            CollectionType::Dictionary => Mixed::Dictionary(root),
+        }
     }
 
     /// `throw IllegalOperation(util::format("Not a %1", type))`
@@ -100,17 +104,14 @@ pub(crate) trait CollectionBase {
     fn len(&self) -> usize;
 
     /// `get_any(ndx)`
-    fn get_any(&self, ndx: usize) -> Mixed;
+    fn get_any(&self, ndx: usize) -> Mixed<'_>;
 
     /// `find_any(value)`: the index of the first element that is equal, or `usize::MAX`.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable.
-    unsafe fn find_any(&self, value: Mixed) -> usize;
+    fn find_any(&self, value: Mixed) -> usize;
 
     /// `min()`, `max()`, `sum()` or `avg()`: `None` if the type of the elements does not have that, and null if there
     /// is nothing to compute it from.
-    fn aggregate(&self, kind: Aggregate) -> Option<Mixed>;
+    fn aggregate(&self, kind: Aggregate) -> Option<Mixed<'_>>;
 
     /// `clear()`
     fn clear(&self);
@@ -208,7 +209,7 @@ pub(crate) trait CollectionBase {
     }
 
     /// `get_stable_path()`: as [`short_path`](Self::short_path), with indices that do not change.
-    fn stable_path(&self) -> LocalVec<StableIndex> {
+    fn stable_path(&self) -> Vec<StableIndex> {
         self.state().stable_path() // Throws
     }
 
@@ -253,16 +254,10 @@ pub(crate) trait CollectionBase {
 /// `LstBase`: any list.
 pub(crate) trait ListBase: CollectionBase {
     /// `insert_any(ndx, value)`
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable, and not in the list.
-    unsafe fn insert_any(&self, ndx: usize, value: Mixed);
+    fn insert_any(&self, ndx: usize, value: Mixed);
 
     /// `set_any(ndx, value)`
-    ///
-    /// # Safety
-    /// As for [`insert_any`](Self::insert_any).
-    unsafe fn set_any(&self, ndx: usize, value: Mixed);
+    fn set_any(&self, ndx: usize, value: Mixed);
 
     /// `remove(from, to)`: removes the elements from `from` to before `to`.
     fn remove_range(&self, from: usize, to: usize);
@@ -277,16 +272,10 @@ pub(crate) trait ListBase: CollectionBase {
 /// `SetBase`: any set.
 pub(crate) trait SetBase: CollectionBase {
     /// `insert_any(value)`: the index, and whether the value is new.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable, and not in the set.
-    unsafe fn insert_any(&self, value: Mixed) -> Pair;
+    fn insert_any(&self, value: Mixed) -> Pair;
 
     /// `erase_any(value)`: the index, and whether the value was there.
-    ///
-    /// # Safety
-    /// As for [`insert_any`](Self::insert_any).
-    unsafe fn erase_any(&self, value: Mixed) -> Pair;
+    fn erase_any(&self, value: Mixed) -> Pair;
 }
 
 /// `check_level()`, for a collection at this level that gets another in it.
@@ -306,7 +295,7 @@ pub(crate) trait CollectionParent {
     fn short_path(&self) -> Path;
 
     /// `get_stable_path()`
-    fn stable_path(&self) -> LocalVec<StableIndex>;
+    fn stable_path(&self) -> Vec<StableIndex>;
 
     /// `add_index(path, index)`: adds the element with this index to `path`.
     fn add_index(&self, path: &mut Path, index: u64);
@@ -329,14 +318,14 @@ pub(crate) trait CollectionParent {
     /// `update_content_version()`
     fn update_content_version(&self);
 
-    /// `get_collection_ref(index, type)`
-    fn collection_ref(&self, index: u64, collection_type: CollectionType) -> usize;
+    /// `get_collection_ref(index, type)`: the root of the collection, or `None` if there are no nodes yet.
+    fn collection_ref(&self, index: u64, collection_type: CollectionType) -> Option<NodeRef>;
 
     /// `check_collection_ref(index, type)`: whether the index has a collection of this type.
     fn has_collection(&self, index: u64, collection_type: CollectionType) -> bool;
 
     /// `set_collection_ref(index, ref, type)`
-    fn set_collection_ref(&self, index: u64, r#ref: usize, collection_type: CollectionType);
+    fn set_collection_ref(&self, index: u64, root: Option<NodeRef>, collection_type: CollectionType);
 }
 
 /// Who has a collection.
@@ -351,11 +340,8 @@ enum Owner {
 
 /// `CollectionBaseImpl<Interface>`: the state of every accessor.
 ///
-/// It must stay in place from when it has a tree, because the tree has a pointer to `as_parent`. The allocator is null or
-/// alive.
+/// It must stay in place from when it has a tree, because the tree has a pointer to it.
 pub(crate) struct CollectionBaseImpl {
-    /// What the tree has as its parent.
-    as_parent: ArrayParent,
     kind: CollectionType,
     nullable: bool,
     /// The object of the owner.
@@ -366,36 +352,26 @@ pub(crate) struct CollectionBaseImpl {
     content_version: Cell<u64>,
     last_content_version: Cell<u64>,
     parent_version: Cell<u32>,
-    alloc: *mut u8,
+    /// That of the table, once the owner is known.
+    alloc: Option<AllocRef>,
 }
 
-static COLLECTION_AS_PARENT: ParentMethods = ParentMethods::new(child_ref, update_child_ref);
+/// The owner has the ref of the collection.
+impl ArrayParent for CollectionBaseImpl {
+    fn child_ref(&self, _ndx: usize) -> usize {
+        self.collection_ref().map_or(0, NodeRef::get) // Throws
+    }
 
-/// `get_child_ref(ndx)`
-///
-/// # Safety
-/// `parent` must be the `as_parent` of a [`CollectionBaseImpl`].
-unsafe fn child_ref(parent: *const u8, _ndx: usize) -> usize {
-    // SAFETY: same contract.
-    let state = unsafe { &*parent.sub(offset_of!(CollectionBaseImpl, as_parent)).cast::<CollectionBaseImpl>() };
-    state.collection_ref() // Throws
-}
-
-/// `update_child_ref(ndx, ref)`
-///
-/// # Safety
-/// As for [`child_ref`].
-unsafe fn update_child_ref(parent: *mut u8, _ndx: usize, r#ref: usize) {
-    // SAFETY: same contract.
-    let state = unsafe { &*parent.sub(offset_of!(CollectionBaseImpl, as_parent)).cast::<CollectionBaseImpl>() };
-    state.set_collection_ref(r#ref) // Throws
+    fn update_child_ref(&self, _ndx: usize, r#ref: usize) {
+        // SAFETY: this is the ref of the root of the collection.
+        self.set_collection_ref(unsafe { NodeRef::if_ref(r#ref) }) // Throws
+    }
 }
 
 impl CollectionBaseImpl {
     /// `CollectionBaseImpl(col_key)`: a collection without an owner.
     pub(crate) fn new(kind: CollectionType, col_key: i64) -> Self {
         CollectionBaseImpl {
-            as_parent: ArrayParent::new(&COLLECTION_AS_PARENT),
             kind,
             nullable: col_key & COL_NULLABLE != 0,
             obj: Obj::null(),
@@ -405,7 +381,7 @@ impl CollectionBaseImpl {
             content_version: Cell::new(0),
             last_content_version: Cell::new(0),
             parent_version: Cell::new(0),
-            alloc: null_mut(),
+            alloc: None,
         }
     }
 
@@ -424,14 +400,13 @@ impl CollectionBaseImpl {
         index: u64,
     ) -> Self {
         let obj = parent.object().clone();
-        // SAFETY: same contract.
-        let alloc = unsafe { obj_get_alloc(&obj) }; // Throws
+        let alloc = obj.table().allocator(); // Throws
         CollectionBaseImpl {
             obj,
             index,
             nullable: false,
             owner: Owner::Borrowed(NonNull::from(parent)),
-            alloc,
+            alloc: Some(alloc),
             ..Self::new(kind, parent.col_key())
         }
     }
@@ -456,20 +431,15 @@ impl CollectionBaseImpl {
     pub(crate) fn set_owner(&mut self, owner: &Obj, col_key: i64) {
         self.obj = owner.clone();
         self.owner = Owner::Object;
-        // SAFETY: the object is one that has this column.
-        self.index = unsafe { build_index(owner, col_key) }; // Throws
+        self.index = owner.build_index(col_key); // Throws
         if owner.truthy() {
-            // SAFETY: the object has a table.
-            self.alloc = unsafe { obj_get_alloc(owner) }; // Throws
+            self.alloc = Some(owner.table().allocator()); // Throws
         }
     }
 
     /// `m_alloc = alloc`, for a collection whose owner has no table.
-    ///
-    /// # Safety
-    /// The allocator must outlive the collection.
-    pub(crate) unsafe fn set_allocator(&mut self, alloc: *mut u8) {
-        self.alloc = alloc;
+    pub(crate) fn set_allocator(&mut self, alloc: AllocRef) {
+        self.alloc = Some(alloc);
     }
 
     /// `set_owner(parent, index)`: the collection that is an element of `parent`.
@@ -478,17 +448,20 @@ impl CollectionBaseImpl {
         self.owner = Owner::Shared(parent);
         self.index = index;
         if self.obj.truthy() {
-            // SAFETY: the object has a table.
-            self.alloc = unsafe { obj_get_alloc(&self.obj) }; // Throws
+            self.alloc = Some(self.obj.table().allocator()); // Throws
         }
         // The next access must read the collection.
         self.content_version.set(0);
     }
 
-    /// The `ArrayParent*` of this collection.
-    pub(crate) fn array_parent(&self) -> *mut u8 {
-        let this = core::ptr::from_ref(self).cast::<u8>();
-        this.wrapping_add(offset_of!(CollectionBaseImpl, as_parent)).cast_mut()
+    /// The place of the ref of the collection, for what is in it.
+    ///
+    /// # Safety
+    /// As for [`Place::new`].
+    pub(crate) unsafe fn place(&self) -> Place {
+        let parent: &dyn ArrayParent = self;
+        // SAFETY: same contract.
+        unsafe { Place::new(NonNull::from(parent), 0) }
     }
 
     pub(crate) fn is_nullable(&self) -> bool {
@@ -527,7 +500,7 @@ impl CollectionBaseImpl {
 
     /// `get_stable_path()`: as [`short_path`](Self::short_path), with indices that do not change
     /// when elements move.
-    pub(crate) fn stable_path(&self) -> LocalVec<StableIndex> {
+    pub(crate) fn stable_path(&self) -> Vec<StableIndex> {
         let mut path = self.parent().stable_path(); // Throws
         path.push(StableIndex::from_bits(self.index)); // Throws
         path
@@ -584,17 +557,13 @@ impl CollectionBaseImpl {
     }
 
     /// `get_alloc()`
-    pub(crate) fn allocator(&self) -> *mut u8 {
-        if self.alloc.is_null() {
-            throw(Class::StaleAccessor, code::StaleAccessor, b"Allocator not set");
-        }
-        self.alloc
+    pub(crate) fn allocator(&self) -> AllocRef {
+        self.alloc.unwrap_or_else(|| throw(Class::StaleAccessor, code::StaleAccessor, b"Allocator not set"))
     }
 
     /// The counter of `Allocator::get_content_version()`.
     fn content_counter(&self) -> &AtomicU64 {
-        // SAFETY: a collection with a parent has an allocator, which is alive.
-        unsafe { &*self.allocator().add(L::Allocator_m_content_versioning_counter).cast() }
+        self.alloc.as_ref().expect("a collection with a parent has an allocator").content_version_counter()
     }
 
     /// `get_update_status()`: whether the tree must be read again. The versions are then those of
@@ -640,14 +609,13 @@ impl CollectionBaseImpl {
     /// `get_table_unchecked()`: the table of the owner.
     pub(crate) fn table(&self) -> &Table {
         let table = self.parent().table(); // Throws
-        // SAFETY: the table of the parent is alive as long as the collection is used.
-        unsafe { Table::from_ptr(table.table) }
+        table.accessor()
     }
 
     /// `get_obj().get_target_table(col_key)`: the table that a column of links points to.
     pub(crate) fn target_table(&self) -> TableRef {
         // SAFETY: the object is valid.
-        unsafe { get_target_table(&self.obj, self.col_key) } // Throws
+        self.obj.target_table(self.col_key) // Throws
     }
 
     /// `set_backlink(col_key, link)`: from the target of the link to the owner.
@@ -670,8 +638,7 @@ impl CollectionBaseImpl {
     /// `*get_table()`: the table of the owner. Throws if its accessor is for another table now.
     pub(crate) fn checked_table(&self) -> &Table {
         let table = self.parent().table(); // Throws
-        // SAFETY: the table of the parent is alive as long as the collection is used.
-        unsafe { Table::from_ref(&table) } // Throws
+        table.table() // Throws
     }
 
     /// `get_replication()`
@@ -679,14 +646,14 @@ impl CollectionBaseImpl {
         self.checked_table().repl() // Throws
     }
 
-    /// `get_collection_ref()`
-    pub(crate) fn collection_ref(&self) -> usize {
+    /// `get_collection_ref()`: the root of the collection, or `None` if there are no nodes yet.
+    pub(crate) fn collection_ref(&self) -> Option<NodeRef> {
         self.parent().collection_ref(self.index, self.kind) // Throws
     }
 
     /// `update_child_ref(ndx, ref)`: stores the ref of the collection in its owner.
-    pub(crate) fn set_collection_ref(&self, r#ref: usize) {
-        self.parent().set_collection_ref(self.index, r#ref, self.kind) // Throws
+    pub(crate) fn set_collection_ref(&self, root: Option<NodeRef>) {
+        self.parent().set_collection_ref(self.index, root, self.kind) // Throws
     }
 }
 
@@ -716,22 +683,19 @@ impl<E: Element> TreeCell<E> {
     /// tree if that is allowed.
     ///
     /// # Safety
-    /// The ref must be 0 or that of a tree of this type. The collection must stay in its place from now on.
+    /// The collection must stay in its place from now on.
     pub(crate) unsafe fn init(&self, state: &CollectionBaseImpl, allow_create: bool) -> UpdateStatus {
         let tree = self.0.get_or_init(|| {
-            // SAFETY: the allocator is that of the table, which outlives the accessor. The parent is in the same collection as the tree.
-            unsafe {
-                let tree = BTree::new(state.allocator()); // Throws
-                tree.set_parent(state.array_parent(), 0);
-                tree
-            }
+            let tree = BTree::new(state.allocator()); // Throws
+            // SAFETY: the parent is in the same collection as the tree, and has the ref of a tree of this type.
+            tree.set_parent(unsafe { state.place() });
+            tree
         });
         // If this throws, the tree is detached.
         tree.detach();
         let r#ref = state.collection_ref(); // Throws
-        if r#ref != 0 {
-            // SAFETY: same contract.
-            unsafe { tree.init_from_ref(r#ref) }
+        if let Some(r#ref) = r#ref {
+            tree.init_from_ref(r#ref);
         } else if allow_create {
             tree.create(); // Throws
         } else {

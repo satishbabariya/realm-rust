@@ -7,8 +7,6 @@ use crate::throw::{throw_format, throw_runtime_error, Class as ErrorClass};
 use crate::to_string::format;
 use crate::types::Printable;
 
-/// `type_Geospatial`
-pub(crate) const TYPE_GEOSPATIAL: i32 = 22;
 
 /// `GeoWithinCompare`: whether the points that links lead to are in a region.
 pub(crate) struct GeoWithinCompare {
@@ -53,8 +51,7 @@ impl GeoWithinCompare {
     fn contains(&self, key: i64) -> bool {
         let target = self.link_map.target_table();
         let obj = table_of(&target).clusters.get(key); // Throws
-        // SAFETY: `set_base_table` checked the types of the columns.
-        let point = unsafe { read_point(&obj, self.type_col, self.coords_col) }; // Throws
+        let point = read_point(&obj, self.type_col, self.coords_col); // Throws
         self.region.contains(point)
     }
 }
@@ -112,7 +109,7 @@ impl Expression for GeoWithinCompare {
             || col_type(ty) != i64::from(crate::types::data_type::STRING)
             || is_collection(ty)
         {
-            let desc = text::with_empty_state(core::ptr::null_mut(), |none| self.description(none)); // Throws
+            let desc = self.description(&mut State::new(None)); // Throws
             let fmt = c"Query '%1' links to data in the wrong format for a geoWithin query";
             throw_runtime_error(&format(fmt, &[Printable::bytes(&desc)]));
         }
@@ -139,7 +136,7 @@ impl Expression for GeoWithinCompare {
         let mut desc = state.describe_expression_type(self.comparison).to_vec();
         desc.extend(state.describe_columns(&self.link_map, COLKEY_NULL)); // Throws
         desc.extend_from_slice(b" GEOWITHIN ");
-        desc.extend(crate::ostream::OStream::text_of(|out| self.bounds.print(out))); // Throws
+        desc.extend(crate::ostream::OStream::text_of(|out| crate::printable::Print::print(&self.bounds, out))); // Throws
         desc
     }
 

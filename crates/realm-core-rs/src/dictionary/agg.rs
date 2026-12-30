@@ -37,7 +37,7 @@ impl Dictionary {
 
     /// `do_min()`, `do_max()`, `do_sum()` or `do_avg()`: null if there are no values for it. The
     /// dictionary must be attached.
-    pub(crate) fn aggregate_attached(&self, kind: Aggregate) -> Mixed {
+    pub(crate) fn aggregate_attached(&self, kind: Aggregate) -> Mixed<'_> {
         // Throws
         match kind {
             Aggregate::Min | Aggregate::Max => {
@@ -52,7 +52,7 @@ impl Dictionary {
     }
 
     /// `min()`, `max()`, `sum()` or `avg()`: `None` if the type of the values does not have that.
-    pub(crate) fn aggregate(&self, kind: Aggregate) -> Option<Mixed> {
+    pub(crate) fn aggregate(&self, kind: Aggregate) -> Option<Mixed<'_>> {
         use data_type::{DECIMAL, DOUBLE, FLOAT, INT, TIMESTAMP};
         let has_it = match self.value_type() {
             INT | FLOAT | DOUBLE | DECIMAL | COL_TYPE_MIXED => true,

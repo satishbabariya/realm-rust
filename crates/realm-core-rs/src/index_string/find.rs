@@ -3,10 +3,11 @@
 use std::collections::BTreeSet;
 
 use super::{create_key, matched_part, ClusterColumn, KeyList, List, StringIndex, Value, KEY_LENGTH};
-use crate::abi::array::NodeView;
+use crate::array::NodeView;
 use crate::format::Elements;
 use crate::types::Mixed;
 use crate::unicode::case_map;
+use crate::types::NodeRef;
 
 /// The objects that have a value.
 pub(crate) enum Matches {
@@ -318,10 +319,9 @@ impl StringIndex {
         is_match.then_some(object)
     }
 
-    /// `find_first(value)`: the first object with this value. Text in the value must be readable.
+    /// `find_first(value)`: the first object with this value.
     pub(crate) fn find_first(&self, value: &Mixed) -> Option<i64> {
-        // SAFETY: the value is readable.
-        let value = unsafe { Value::new(*value) };
+        let value = Value(*value);
         let column = self.column.get();
         let mut buffer = [0; 16];
         match find_entry(self.view(), value.index_data(&mut buffer))? {
@@ -331,10 +331,9 @@ impl StringIndex {
         }
     }
 
-    /// `find_all_no_copy(value)`. Text in the value must be readable.
+    /// `find_all_no_copy(value)`.
     pub(crate) fn matches(&self, value: &Mixed) -> Matches {
-        // SAFETY: the value is readable.
-        self.matches_of(&unsafe { Value::new(*value) })
+        self.matches_of(&Value(*value))
     }
 
     /// `find_all_no_copy(value)` for a text.
@@ -369,13 +368,12 @@ impl StringIndex {
     /// The list of a [`Matches::Column`].
     pub(crate) fn key_list(&self, r#ref: usize) -> KeyList {
         // SAFETY: the ref is that of a list of this index.
-        unsafe { KeyList::at(self.root.allocator(), r#ref) }
+        KeyList::at(self.root.allocator(), unsafe { NodeRef::new(r#ref) })
     }
 
-    /// `find_all(value, case_insensitive)`. Text in the value must be readable.
+    /// `find_all(value, case_insensitive)`.
     pub(crate) fn find_all(&self, value: &Mixed, ignore_case: bool) -> Vec<i64> {
-        // SAFETY: the value is readable.
-        let value = unsafe { Value::new(*value) };
+        let value = Value(*value);
         let column = self.column.get();
         if ignore_case && value.is_string() {
             return find_any_case(self.view(), &AnyCase::new(value.string()), &column); // Throws

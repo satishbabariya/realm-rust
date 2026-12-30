@@ -4,8 +4,9 @@ use core::ops::Range;
 
 use super::blob::Blob;
 use super::child::{attach, Accessor, Child};
-use crate::abi::array::{Array, NodeView};
+use crate::array::{Array, NodeView};
 use crate::abi::layout as L;
+use crate::types::NodeRef;
 
 /// The refs of the blobs, or 0 for null.
 pub(crate) struct BigBlobs {
@@ -109,16 +110,14 @@ impl BigBlobs {
     }
 }
 
-// SAFETY: this is what the array asks for.
-unsafe impl Accessor for BigBlobs {
+impl Accessor for BigBlobs {
     fn root(&self) -> &Array {
         &self.array
     }
     fn root_mut(&mut self) -> &mut Array {
         &mut self.array
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.array.init_from_ref(r#ref) }
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.array.init_from_ref(r#ref)
     }
 }

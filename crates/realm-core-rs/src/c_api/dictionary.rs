@@ -14,7 +14,7 @@ use super::handle::{AnyHandle, Content, Handle};
 use super::handles::{RealmHandle, ResultsHandle};
 use super::object::ObjectHandle;
 use super::wrap_err;
-use crate::types::StringData;
+use crate::types::{bytes_at, Mixed};
 use crate::object_store::collection::{Accessor, Dictionary, List};
 use crate::path_element::PathElement;
 use crate::terminate::terminate;
@@ -27,18 +27,24 @@ type ListHandle = CollectionHandle<List>;
 const DICTIONARY_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/dictionary.cpp");
 
 /// `StringData k{key.string.data, key.string.size}`, whatever the type.
-fn key_string(key: &RealmValue) -> StringData {
-    // SAFETY: a `realm_value_t` from C is plain bytes. Its first two words are the string.
-    let w = unsafe { key.u.assume_init() };
-    StringData { data: w[0] as *const u8, size: w[1] as usize }
+///
+/// # Safety
+/// This must be a string, and stay readable during `'a`.
+unsafe fn key_string<'a>(key: &RealmValue) -> Option<&'a [u8]> {
+    // SAFETY: same contract.
+    unsafe { bytes_at(key.value.bytes.data, key.value.bytes.size) }
 }
 
 /// The key, or an exception if it is not a string.
-fn string_key(key: &RealmValue) -> StringData {
+///
+/// # Safety
+/// As for [`key_string`].
+unsafe fn string_key<'a>(key: &RealmValue) -> Option<&'a [u8]> {
     if key.ty != RLM_TYPE_STRING {
         throw_invalid_argument(b"Only string keys are supported in dictionaries");
     }
-    key_string(key)
+    // SAFETY: same contract.
+    unsafe { key_string(key) }
 }
 
 /// `bool realm_dictionary_size(const realm_dictionary_t*, size_t* out_size)`
@@ -96,8 +102,7 @@ pub(crate) extern "C-unwind" fn realm_dictionary_get(
     wrap_err(|| {
         let (key, value) = dict.value.pair(index); // Throws
         if let Some(out) = out_key {
-            let key = MaybeUninit::new([key.data as u64, key.size as u64]);
-            out.write(RealmValue { u: key, ty: RLM_TYPE_STRING, _pad: MaybeUninit::uninit() });
+            out.write(to_capi(&Mixed::text(key)));
         }
         if let Some(out) = out_value {
             out.write(to_capi(&value));
@@ -144,24 +149,16 @@ pub(crate) unsafe extern "C-unwind" fn realm_dictionary_insert_embedded(dict: &D
 }
 
 /// The nested collection at a key.
-///
-/// # Safety
-/// The key must be readable.
-unsafe fn nested<T: Accessor + Content>(dict: &Dictionary, key: StringData) -> Option<Box<CollectionHandle<T>>> {
-    // SAFETY: same contract.
-    let key = unsafe { key.as_bytes().unwrap_or_default() };
-    Some(CollectionHandle::new(PathElement::with_key(key, |element| dict.nested(element)))) // Throws
+fn nested<T: Accessor + Content>(dict: &Dictionary, key: Option<&[u8]>) -> Option<Box<CollectionHandle<T>>> {
+    Some(CollectionHandle::new(PathElement::with_key(key.unwrap_or_default(), |element| dict.nested(element)))) // Throws
 }
 
 /// A new nested collection at a key.
-///
-/// # Safety
-/// The key must be readable.
-unsafe fn insert_nested<T: Accessor + Content>(dict: &Dictionary, key: &RealmValue) -> Option<Box<CollectionHandle<T>>> {
+fn insert_nested<T: Accessor + Content>(dict: &Dictionary, key: &RealmValue) -> Option<Box<CollectionHandle<T>>> {
     // SAFETY: same contract.
     wrap_err(|| unsafe {
         let key = string_key(key); // Throws
-        PathElement::with_key(key.as_bytes().unwrap_or_default(), |element| dict.insert_collection(element, T::KIND)); // Throws
+        PathElement::with_key(key.unwrap_or_default(), |element| dict.insert_collection(element, T::KIND)); // Throws
         nested(dict, key) // Throws
     })
 }
@@ -175,8 +172,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_dictionary_insert_list(
     dict: &DictionaryHandle,
     key: RealmValue,
 ) -> Option<Box<ListHandle>> {
-    // SAFETY: same contract.
-    unsafe { insert_nested(&dict.value, &key) }
+    insert_nested(&dict.value, &key)
 }
 
 /// `realm_dictionary_t* realm_dictionary_insert_dictionary(realm_dictionary_t*, realm_value_t key)`
@@ -188,8 +184,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_dictionary_insert_dictionary(
     dict: &DictionaryHandle,
     key: RealmValue,
 ) -> Option<Box<DictionaryHandle>> {
-    // SAFETY: same contract.
-    unsafe { insert_nested(&dict.value, &key) }
+    insert_nested(&dict.value, &key)
 }
 
 /// `realm_list_t* realm_dictionary_get_list(realm_dictionary_t*, realm_value_t key)`
@@ -228,7 +223,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_dictionary_get_linked_object(dict: 
     // SAFETY: same contract. The object is one of this realm.
     wrap_err(|| unsafe {
         let obj = dict.value.object(string_key(&key)); // Throws
-        if obj.table_ref().table.is_null() {
+        if obj.table_ref().is_null() {
             return None;
         }
         Some(ObjectHandle::for_object(dict.value.realm(), obj)) // Throws

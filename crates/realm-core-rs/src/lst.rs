@@ -87,20 +87,16 @@ pub(crate) trait LstE: Element + 'static {
 
     /// `do_set(ndx, value)`
     ///
-    /// # Safety
-    /// As for [`Tree::set`]. The list must have been created.
-    unsafe fn do_set(list: &Lst<Self>, ndx: usize, value: Self::V) {
-        // SAFETY: same contract.
-        unsafe { list.tree().set(ndx, value) } // Throws
+    /// The list must have been created.
+    fn do_set(list: &Lst<Self>, ndx: usize, value: Self::V<'_>) {
+        list.tree().set(ndx, value) // Throws
     }
 
     /// `do_insert(ndx, value)`
     ///
-    /// # Safety
-    /// As for [`Tree::insert`]. The list must have been created.
-    unsafe fn do_insert(list: &Lst<Self>, ndx: usize, value: Self::V) {
-        // SAFETY: same contract.
-        unsafe { list.tree().insert(ndx, value) } // Throws
+    /// The list must have been created.
+    fn do_insert(list: &Lst<Self>, ndx: usize, value: Self::V<'_>) {
+        list.tree().insert(ndx, value) // Throws
     }
 
     /// `do_remove(ndx)`
@@ -242,50 +238,42 @@ impl<E: LstE> Lst<E> {
     }
 
     /// `do_get(ndx, msg)`
-    fn do_get(&self, ndx: usize, msg: &CStr) -> E::V {
+    fn do_get(&self, ndx: usize, msg: &CStr) -> E::V<'_> {
         validate_index(self, msg, ndx, self.len()); // Throws
         self.tree().get(ndx) // Throws
     }
 
     /// `get(ndx)`
-    pub(crate) fn get(&self, ndx: usize) -> E::V {
+    pub(crate) fn get(&self, ndx: usize) -> E::V<'_> {
         self.do_get(ndx, c"get()") // Throws
     }
 
     /// `get_any(ndx)`
-    fn get_any(&self, ndx: usize) -> M {
+    fn get_any(&self, ndx: usize) -> M<'_> {
         E::to_mixed(self.get(ndx)) // Throws
     }
 
     /// `find_first(value)`: `npos` if the list does not have it.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable.
-    pub(crate) unsafe fn find_first(&self, value: E::V) -> usize {
-        // SAFETY: same contract.
-        self.updated_tree().and_then(|tree| unsafe { tree.find(value) }).unwrap_or(usize::MAX) // Throws
+    pub(crate) fn find_first(&self, value: E::V<'_>) -> usize {
+        self.updated_tree().and_then(|tree| tree.find(value)).unwrap_or(usize::MAX) // Throws
     }
 
     /// `find_any(value)`
-    ///
-    /// # Safety
-    /// As for [`find_first`](Self::find_first).
-    unsafe fn find_any(&self, value: M) -> usize {
-        if value.m_type != 0 && !value.is_type(E::DATA_TYPE) {
+    fn find_any(&self, value: M) -> usize {
+        if !value.is_null() && !value.is_type(E::DATA_TYPE) {
             return usize::MAX;
         }
-        // SAFETY: same contract.
-        unsafe { self.find_first(self.value_of(&value)) } // Throws
+        self.find_first(self.value_of(&value)) // Throws
     }
 
-    fn null_value(&self) -> E::V {
+    fn null_value(&self) -> E::V<'static> {
         E::default_value(self.base().is_nullable())
     }
 
     /// The value for the members that take a `Mixed`.
-    fn value_of(&self, value: &M) -> E::V {
-        if value.m_type == 0 {
-            self.null_value()
+    fn value_of<'a>(&self, value: &M<'a>) -> E::V<'a> {
+        if value.is_null() {
+            E::default_value(self.base().is_nullable())
         } else {
             E::from_mixed(value)
         }
@@ -295,53 +283,41 @@ impl<E: LstE> Lst<E> {
 
 /// Changes. The data of a string or binary value must not be in the list, because it can move.
 impl<E: LstE> Lst<E> {
-    fn check_nullable(&self, value: &E::V) {
+    fn check_nullable(&self, value: &E::V<'_>) {
         if E::is_null(value) && !self.base().is_nullable() {
             throw_not_nullable(self);
         }
     }
 
     /// `set(ndx, value)`: gives the old value.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable.
-    pub(crate) unsafe fn set(&self, ndx: usize, value: E::V) -> E::V {
+    pub(crate) fn set(&self, ndx: usize, value: E::V<'_>) -> E::V<'_> {
         self.check_nullable(&value); // Throws
         let old = self.do_get(ndx, c"set()"); // Throws
-        // SAFETY: same contract. The list has a tree, because it has an element.
-        unsafe {
-            if let Some(replication) = self.base().replication() {
-                replication.list_set(self, ndx, E::to_mixed(value)); // Throws
-            }
-            if !E::eq(&old, &value) {
-                E::do_set(self, ndx, value); // Throws
-                self.base().bump_content_version(); // Throws
-            }
+        if let Some(replication) = self.base().replication() {
+            replication.list_set(self, ndx, E::to_mixed(value)); // Throws
+        }
+        if !E::eq(&old, &value) {
+            E::do_set(self, ndx, value); // Throws
+            self.base().bump_content_version(); // Throws
         }
         old
     }
 
     /// `insert(ndx, value)`
-    ///
-    /// # Safety
-    /// As for [`set`](Self::set).
-    pub(crate) unsafe fn insert(&self, ndx: usize, value: E::V) {
+    pub(crate) fn insert(&self, ndx: usize, value: E::V<'_>) {
         self.check_nullable(&value); // Throws
         let len = self.len(); // Throws
         validate_index(self, c"insert()", ndx, len + 1); // Throws
         self.ensure_created(); // Throws
-        // SAFETY: same contract.
-        unsafe {
-            if let Some(replication) = self.base().replication() {
-                replication.list_insert(self, ndx, E::to_mixed(value)); // Throws
-            }
-            E::do_insert(self, ndx, value); // Throws
+        if let Some(replication) = self.base().replication() {
+            replication.list_insert(self, ndx, E::to_mixed(value)); // Throws
         }
+        E::do_insert(self, ndx, value); // Throws
         self.base().bump_content_version(); // Throws
     }
 
     /// `remove(ndx)`: gives the old value.
-    fn remove(&self, ndx: usize) -> E::V {
+    fn remove(&self, ndx: usize) -> E::V<'_> {
         let old = self.do_get(ndx, c"remove()"); // Throws
         if let Some(replication) = self.base().replication() {
             replication.list_erase(self, ndx); // Throws
@@ -384,8 +360,7 @@ impl<E: LstE> Lst<E> {
         }
         let (from, to) = if to > from { (from, to + 1) } else { (from + 1, to) };
         let tree = self.tree();
-        // SAFETY: a null or default value has no data.
-        unsafe { tree.insert(to, self.null_value()) }; // Throws
+        tree.insert(to, self.null_value()); // Throws
         tree.swap(from, to); // Throws
         tree.erase(from); // Throws
         self.base().bump_content_version(); // Throws
@@ -401,8 +376,7 @@ impl Lst<KeyE> {
     /// `nullify_linklist`: removes the first link to `target`, which the list has. The object of the
     /// list updates the content version.
     pub(crate) fn nullify_link(&self, target: i64) {
-        // SAFETY: a key has no data.
-        let ndx = unsafe { self.find_first(target) }; // Throws
+        let ndx = self.find_first(target); // Throws
         if let Some(replication) = self.base().replication() {
             replication.link_list_nullify(self, ndx); // Throws
         }
@@ -423,8 +397,7 @@ fn list_to_json(list: &dyn CollectionBase, out: &mut OStream, mode: i32, print_l
         if value.is_type(data_type::LINK) || value.is_type(data_type::TYPED_LINK) {
             print_link(out, &value); // Throws
         } else {
-            // SAFETY: the data of the value is in the list.
-            unsafe { mixed_to_json(&value, out, mode) }
+            mixed_to_json(&value, out, mode)
         }
     }
     out.write(b"]"); // Throws
@@ -437,14 +410,13 @@ impl<E: LstE> CollectionBase for Lst<E> {
     fn len(&self) -> usize {
         self.len()
     }
-    fn get_any(&self, ndx: usize) -> M {
+    fn get_any(&self, ndx: usize) -> M<'_> {
         self.get_any(ndx)
     }
-    unsafe fn find_any(&self, value: M) -> usize {
-        // SAFETY: same contract.
-        unsafe { self.find_any(value) }
+    fn find_any(&self, value: M) -> usize {
+        self.find_any(value)
     }
-    fn aggregate(&self, kind: Aggregate) -> Option<M> {
+    fn aggregate(&self, kind: Aggregate) -> Option<M<'_>> {
         agg::aggregate::<E>(self.updated_tree(), kind) // Throws
     }
     fn clear(&self) {
@@ -465,13 +437,11 @@ impl<E: LstE> CollectionBase for Lst<E> {
 }
 
 impl<E: LstE> ListBase for Lst<E> {
-    unsafe fn insert_any(&self, ndx: usize, value: M) {
-        // SAFETY: same contract.
-        unsafe { self.insert(ndx, self.value_of(&value)) }
+    fn insert_any(&self, ndx: usize, value: M) {
+        self.insert(ndx, self.value_of(&value))
     }
-    unsafe fn set_any(&self, ndx: usize, value: M) {
-        // SAFETY: same contract.
-        unsafe { self.set(ndx, self.value_of(&value)) };
+    fn set_any(&self, ndx: usize, value: M) {
+        self.set(ndx, self.value_of(&value));
     }
     fn remove_range(&self, from: usize, to: usize) {
         self.remove_range(from, to)
