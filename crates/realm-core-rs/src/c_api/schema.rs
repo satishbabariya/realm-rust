@@ -16,8 +16,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use super::conversion::{conversion_terminate, schema_for_table, RealmValue};
-use super::handles::{schema_handle_init, schema_handle_ptr, SchemaHandle};
-use super::list::{NewGuard, WrapC};
+use super::handles::{schema_handle_init, schema_handle_ptr, NewGuard, SchemaHandle, WrapC};
 use super::wrap_err;
 use crate::cxx::{operator_new, PendingException};
 use crate::query_engine::throw_length_error;

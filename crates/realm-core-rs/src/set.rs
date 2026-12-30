@@ -61,13 +61,6 @@ impl SetBase {
         SetBase { collection: CollectionBase::new(vptr), tree: Cell::new(null_mut()) }
     }
 
-    /// # Safety
-    /// `this` must point to a set as described above, during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
-        // SAFETY: same contract.
-        unsafe { &*this.cast() }
-    }
-
     pub(crate) fn as_ptr(&self) -> *mut u8 {
         core::ptr::from_ref(self).cast_mut().cast()
     }
@@ -81,24 +74,24 @@ impl SetBase {
         }
     }
 
-    /// The virtual `insert_any(value)`
+    /// The virtual `insert_any(value)`: the index, and whether the value is new.
     ///
     /// # Safety
     /// The data of a string or binary in `value` must be readable, and not in the set.
-    pub(crate) unsafe fn insert_any(&self, value: Mixed) {
+    pub(crate) unsafe fn insert_any(&self, value: Mixed) -> Pair {
         type Insert = unsafe extern "C-unwind" fn(*mut u8, Mixed) -> Pair;
         // SAFETY: same contract. The slot has this signature.
-        unsafe { vtable_fn::<Insert>(self.as_ptr(), L::SetBase_insert_any_VSLOT)(self.as_ptr(), value) }; // Throws
+        unsafe { vtable_fn::<Insert>(self.as_ptr(), L::SetBase_insert_any_VSLOT)(self.as_ptr(), value) } // Throws
     }
 
-    /// The virtual `erase_any(value)`
+    /// The virtual `erase_any(value)`: the index, and whether the value was there.
     ///
     /// # Safety
     /// As for [`insert_any`](Self::insert_any).
-    pub(crate) unsafe fn erase_any(&self, value: Mixed) {
+    pub(crate) unsafe fn erase_any(&self, value: Mixed) -> Pair {
         type Erase = unsafe extern "C-unwind" fn(*mut u8, Mixed) -> Pair;
         // SAFETY: same contract. The slot has this signature.
-        unsafe { vtable_fn::<Erase>(self.as_ptr(), L::SetBase_erase_any_VSLOT)(self.as_ptr(), value) }; // Throws
+        unsafe { vtable_fn::<Erase>(self.as_ptr(), L::SetBase_erase_any_VSLOT)(self.as_ptr(), value) } // Throws
     }
 
     /// `to_json(out, mode, fn)`. `print_link` writes the links.
@@ -635,7 +628,7 @@ impl SetBase {
     fn insert_all(&self, values: &[Mixed]) {
         for value in values {
             // SAFETY: the data of the value is in the other operand.
-            unsafe { self.insert_any(*value) } // Throws
+            unsafe { self.insert_any(*value) }; // Throws
         }
     }
 
@@ -643,7 +636,7 @@ impl SetBase {
     fn erase_all(&self, values: &[Mixed]) {
         for value in values {
             // SAFETY: the data of the value is in the other operand.
-            unsafe { self.erase_any(*value) } // Throws
+            unsafe { self.erase_any(*value) }; // Throws
         }
     }
 }

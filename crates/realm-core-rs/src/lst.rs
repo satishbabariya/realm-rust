@@ -130,6 +130,13 @@ impl ListBase {
         unsafe { vtable_fn::<Remove>(self.as_ptr(), L::LstBase_remove_range_VSLOT)(self.as_ptr(), from, to) } // Throws
     }
 
+    /// The virtual `move(from, to)`
+    pub(crate) fn move_element(&self, from: usize, to: usize) {
+        type Move = unsafe extern "C-unwind" fn(*mut u8, usize, usize);
+        // SAFETY: the slot has this signature.
+        unsafe { vtable_fn::<Move>(self.as_ptr(), L::LstBase_move_VSLOT)(self.as_ptr(), from, to) } // Throws
+    }
+
     /// The virtual `get_data_type()`
     pub(crate) fn data_type(&self) -> i32 {
         type DataType = unsafe extern "C-unwind" fn(*const u8) -> i32;

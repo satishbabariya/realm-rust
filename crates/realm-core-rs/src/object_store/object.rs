@@ -21,6 +21,7 @@ use crate::cxx::{operator_delete, operator_new, StdStringObj};
 use crate::db::{format_into, p_string, sp_add_ref, sp_release};
 use crate::exceptions::{exception_d2, logic_error_c2};
 use crate::obj::Obj;
+use crate::shared_ptr::SharedPtr;
 use crate::serializer::{s_append, s_bytes, s_init_empty, string_reserve};
 use crate::transaction::{group_get_table, TableRef};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
@@ -595,6 +596,44 @@ pub(super) unsafe fn handle_destroy(h: *mut [usize; 2]) {
     unsafe {
         handle_reset(h);
         sp_destroy(h);
+    }
+}
+
+/// `CollectionNotifier::Handle<T>`: the notifier of an accessor. It is unregistered when dropped.
+pub(super) struct NotifierHandle(SharedPtr);
+
+impl NotifierHandle {
+    pub(super) const fn null() -> Self {
+        NotifierHandle(SharedPtr::null())
+    }
+
+    pub(super) fn get(&self) -> *mut u8 {
+        self.0.get()
+    }
+
+    /// The handle as C++ has it.
+    pub(super) fn as_raw(&mut self) -> *mut [usize; 2] {
+        self.0 .0.as_mut_ptr().cast()
+    }
+
+    pub(super) fn reset(&mut self) {
+        // SAFETY: the pointer is null or a notifier.
+        unsafe { handle_reset(self.as_raw()) }
+    }
+
+    /// Replaces the notifier.
+    ///
+    /// # Safety
+    /// `notifier` must be a `CollectionNotifier`.
+    pub(super) unsafe fn set(&mut self, notifier: SharedPtr) {
+        self.reset();
+        self.0 = notifier;
+    }
+}
+
+impl Drop for NotifierHandle {
+    fn drop(&mut self) {
+        self.reset();
     }
 }
 

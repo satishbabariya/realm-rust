@@ -19,6 +19,7 @@ use crate::cxx::PendingException;
 use crate::db::{p_bytes, LocalString, Printable};
 use crate::table_ref::TableRefRepr;
 use crate::decimal128::is_null as decimal_is_null;
+use crate::object_store::collection::Collection;
 use crate::object_store::schema::schema_find_key_const as schema_find_key;
 use crate::object_store::shared_realm::read_group as realm_read_group;
 use crate::table_ref::{const_table_ref_arrow, table_ref_deref};
@@ -104,8 +105,6 @@ const COL_TYPE_LINK: u32 = 12;
 /// `Realm::m_schema` (a `std::vector<ObjectSchema>`: begin, end).
 const REALM_SCHEMA: usize = 0x1b0;
 const REALM_SCHEMA_END: usize = REALM_SCHEMA + 8;
-/// `Collection::m_realm`.
-const COLLECTION_REALM: usize = 0x08;
 
 const CONVERSION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/conversion.hpp\0");
 
@@ -418,38 +417,16 @@ pub(crate) unsafe fn check_value_assignable_in(realm: *mut u8, table: *const u8,
     }
 }
 
-/// `check_value_assignable(const object_store::Collection&, Mixed)`
-/// (util.hpp:86): a copy of the collection's realm, its parent table
-/// through `read_group().get_table(key)`, its column.
-///
-/// # Safety
-///
-/// `coll` points to a live `object_store::Collection`.
-pub(crate) unsafe fn check_value_assignable(coll: *const u8, val: &M) {
-    // SAFETY: the caller guarantees the collection; its realm shared_ptr is at +8 and is
-    // kept alive by the local copy.
+/// `check_value_assignable(const object_store::Collection&, Mixed)`: throws if the collection cannot
+/// have this value.
+pub(crate) fn check_value_assignable(collection: &Collection, val: &M) {
+    let table = collection.parent_table_key(); // Throws
+    let realm = collection.realm().get();
+    // SAFETY: an attached accessor has a live realm, with the table and the column of the collection.
     unsafe {
-        struct Realm([*mut u8; 2]);
-        impl Drop for Realm {
-            fn drop(&mut self) {
-                if !self.0[1].is_null() {
-                    // SAFETY: the local owns the reference added below.
-                    unsafe { crate::db::sp_release(self.0[1]) }
-                }
-            }
-        }
-        let sp = *(coll.add(COLLECTION_REALM) as *const [*mut u8; 2]);
-        if !sp[1].is_null() {
-            crate::db::sp_add_ref(sp[1]);
-        }
-        let realm = Realm(sp);
-        let key = crate::object_store::collection::collection_get_parent_table_key(coll);
-        let g = realm_read_group(realm.0[0]);
-        let t = crate::transaction::group_get_table(g, key);
-        let table_ref = TableRefRepr { table: t.table, version: t.version };
-        let col = crate::object_store::collection::collection_get_parent_column_key(coll);
-        let table = table_ref_deref(&table_ref);
-        check_value_assignable_in(realm.0[0], table, col, val);
-        drop(realm);
+        let table = crate::transaction::group_get_table(realm_read_group(realm), table); // Throws
+        let table_ref = TableRefRepr { table: table.table, version: table.version };
+        let col = collection.parent_column_key(); // Throws
+        check_value_assignable_in(realm, table_ref_deref(&table_ref), col, val) // Throws
     }
 }

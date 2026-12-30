@@ -494,7 +494,7 @@ extern "C-unwind" fn set_insert(
         value = this.handle_link(col_key, value, |_, _| ()); // Throws
     }
     // SAFETY: the data of the value is in the source.
-    unsafe { set.insert_any(value) } // Throws
+    unsafe { set.insert_any(value) }; // Throws
 }
 
 /// `void dictionary_insert(const CollectionBase& source_coll, size_t, Mixed key, Mixed value)`

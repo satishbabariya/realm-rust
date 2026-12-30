@@ -7122,5 +7122,29 @@ of the files that the other wrote. `API_SEEDS=1000 make api-check` runs more; on
   - deleting an object when a property of type mixed in the same leaf has a link or a collection.
     `ArrayMixed` keeps an array of keys that can be shorter than the leaf, and erases or inserts after its end;
   - `realm_dictionary_insert` outside of a write transaction: it frees the old value before it throws.
-- Not covered yet: change notifications. The C API cannot sort plain values or make them distinct, so only
-  the unwind probe covers that.
+- The C API cannot sort plain values or make them distinct, so only the unwind probe covers that.
+
+`handles_probe.cpp` covers what a handle does: copies, comparisons, thread-safe references, `resolve_in`, frozen copies
+and callbacks, with two instances of the same realm and a frozen one. With `automatic_change_notifications` off,
+`realm_refresh` runs the notifiers itself, so the output is the same each time. **It leaves out, for C++ bugs:**
+- `Dictionary::clear` does not bump the content version. Another accessor of the same dictionary keeps the freed arrays,
+  and an insert through it then uses them again (`BPlusTree::create` keeps a root that exists). The file is damaged.
+  The probe makes another change after a clear, and reads the size before an insert.
+- `Dictionary::insert` creates the empty dictionary before it rejects a key such as `a.b`, with the same result.
+- `realm_get_set` for a list of mixed values (or the other way round) gives an accessor of the wrong type.
+- `realm_is_frozen` for a handle that was resolved after its object was deleted reads a null realm.
+- `realm_equals` and `realm_create_thread_safe_reference` for a handle that is not valid: the exception is not caught.
+
+## Lists, sets and dictionaries as ordinary Rust types (milestone 3)
+
+`object_store::{Collection, List, Set, Dictionary}` and their C API handles have no C++ layout any more. No C++ code
+can use them: the unwind probe makes a `Results` where it had a `List`, and the two probes above cover the rest.
+
+- `Kind` replaces the vtable of the accessors. Only `type_name` (for error messages) used it.
+- A handle is `CollectionHandle<T>`: the `WrapC` base with one shared vtable, then the Rust value. The C API still
+  tells handles apart by the vtable pointer of `WrapC`, since other handles are C++ types.
+- **The gate now ignores unused bytes.** `make diff-test` passes `--skip-padding`. With this change exactly two bytes
+  differed, in trace `mixed`: the padding of one array, which holds what the memory had before. The allocations of a
+  handle have other sizes than in C++, so the heap has other old bytes. All other bytes, the free list and the file
+  size must still be the same, and `make determinism-check` still compares all bytes.
+- A `PathElement` can point into itself (short strings), so `results_get_nested` makes it in place.

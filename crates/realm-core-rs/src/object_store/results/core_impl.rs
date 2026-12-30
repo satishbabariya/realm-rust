@@ -2,6 +2,7 @@
 //! and the inline `TableView` / `DescriptorOrdering` members they use.
 
 
+use crate::shared_ptr::SharedPtr;
 use super::*;
 use crate::cxx::{operator_delete, operator_new};
 use crate::db::{sp_add_ref, sp_release};
@@ -898,6 +899,24 @@ unsafe fn collection_head(r: *mut u8, realm: *mut u8, coll: *const u8) -> CtorGu
         table_view_default(r.add(R_TV));
         g.stage = 2;
         g
+    }
+}
+
+/// `Results(realm, collection)`: all elements, in their own order.
+///
+/// # Safety
+/// `r` must be memory for a `Results`, `realm` a live `Realm` and `collection` a collection of it.
+pub(crate) unsafe fn construct_from_collection(r: *mut u8, mut realm: SharedPtr, mut collection: SharedPtr) {
+    // SAFETY: same contract. The two pointers are moved from.
+    unsafe {
+        let collection: *mut u8 = (&raw mut collection).cast();
+        let mut g = collection_head(r, (&raw mut realm).cast(), collection);
+        ordering_default(r.add(R_ORDERING));
+        g.stage = 3;
+        sp_move(r.add(R_COLLECTION), collection);
+        g.stage = 4;
+        init_tail(r, MODE_COLLECTION);
+        core::mem::forget(g);
     }
 }
 

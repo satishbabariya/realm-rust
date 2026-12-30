@@ -513,46 +513,6 @@ impl<const ES: usize> CxxVec<ES> {
         }
     }
 
-    /// `push_back(const T&)` with a non-trivial copy: `construct` copies the
-    /// element into the slot it is given. When the vector is full the new
-    /// storage is allocated first, as `_M_realloc_append` does (it is freed
-    /// again if the copy throws); the old elements are then relocated.
-    ///
-    /// # Safety
-    ///
-    /// The vector is valid: `begin` is null or an `operator new` block of `ES`-byte elements up to `cap`, with `[begin, end)` built.
-    /// `construct` builds an element at the pointer it gets.
-    pub(crate) unsafe fn push_with(&mut self, construct: impl FnOnce(*mut u8)) {
-        // SAFETY: the caller's contract (see `# Safety`).
-        unsafe {
-            if self.end != self.cap {
-                construct(self.end);
-                self.end = self.end.add(ES);
-                return;
-            }
-            let len = self.grow_len(c"vector::_M_realloc_append");
-            let size = self.len();
-            struct G(*mut u8, usize);
-            impl Drop for G {
-                fn drop(&mut self) {
-                    // SAFETY: the guard holds the fresh allocation of that size until it is disarmed.
-                    unsafe { operator_delete(self.0, self.1) }
-                }
-            }
-            let g = G(operator_new(len * ES), len * ES);
-            construct(g.0.add(size * ES));
-            let new_start = g.0;
-            core::mem::forget(g);
-            if size != 0 {
-                core::ptr::copy_nonoverlapping(self.begin, new_start, size * ES);
-            }
-            self.free_storage();
-            self.begin = new_start;
-            self.end = new_start.add((size + 1) * ES);
-            self.cap = new_start.add(len * ES);
-        }
-    }
-
     /// `push_back(v)`
     ///
     /// # Safety

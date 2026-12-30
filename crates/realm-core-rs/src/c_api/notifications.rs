@@ -32,14 +32,14 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use super::conversion::{to_capi, RealmValue};
-use super::list::{NewGuard, WrapC, REALM_SP, VT_ADDRESS_POINT, WRAPC_COOKIE};
-use super::set::Ptr;
+use super::collection::CollectionHandle;
+use super::handles::{NewGuard, Ptr, RealmHandle, WrapC, VT_ADDRESS_POINT, WRAPC_COOKIE};
 use super::wrap_err;
 use crate::array_mixed::Mixed;
 use crate::collection_parent::M;
 use crate::cxx::operator_delete;
 use crate::db::sp_release;
-use crate::object_store::collection::collection_add_notification_callback;
+use crate::object_store::collection::{Collection, Dictionary, List, Set};
 use crate::object_store::collection_change_builder::{
     ccs_copy_construct, ccs_destroy, ccs_move_construct, CCS_SIZE, COLUMNS, DELETIONS, INSERTIONS, MODIFICATIONS,
     MODIFICATIONS_NEW, MOVES, ROOT_WAS_DELETED, WAS_CLEARED,
@@ -48,7 +48,7 @@ use crate::object_store::collection_notifications::{
     notification_token_dtor, notification_token_move_ctor,
 };
 use crate::object_store::dictionary::{
-    change_set_c1_copy, change_set_d1, dictionary_add_key_based_notification_callback, ChangeSet,
+    change_set_c1_copy, change_set_d1, add_key_based_notification_callback, ChangeSet,
 };
 use crate::object_store::index_set::{for_each_range, index_set_count, RawVec, Set as IndexSet};
 use crate::object_store::object::{object_add_notification_callback, OptKeyPathsRepr};
@@ -763,12 +763,13 @@ pub unsafe extern "C" fn realm_rs_ntf_sp_get_deleter(block: *mut u8, ti: *const 
 // ---------------------------------------------------------------------------
 
 /// The accessor a callback is registered with.
-#[derive(Clone, Copy)]
-enum Target {
-    Object,
-    Collection,
-    Results,
-    Dictionary,
+enum Target<'a> {
+    /// The handle of an `Object`.
+    Object(*mut u8),
+    Collection(&'a mut Collection),
+    /// The handle of a `Results`.
+    Results(*mut u8),
+    Dictionary(&'a mut Dictionary),
 }
 
 /// `build_key_path_array(key_path_array)`: an engaged optional moved from
@@ -793,17 +794,14 @@ unsafe fn build_key_path_array(kpa: *mut u8) -> OptKeyPathsRepr {
 /// The shared body of the `realm_*_add_notification_callback` entry points.
 ///
 /// # Safety
-/// `handle` is a live handle of the kind `target` names; `kpa` is null or a
-/// live `realm_key_path_array`; `free` (if set) accepts `userdata`.
+/// A handle in `target` is a live one of its kind; `kpa` is null or a live `realm_key_path_array`; `free` (if set) accepts `userdata`.
 unsafe fn add_callback(
-    handle: *mut u8,
+    target: Target,
     userdata: *mut u8,
     free: Option<FreeFn>,
     kpa: *mut u8,
     on_change: Option<ChangeFn>,
-    target: Target,
 ) -> *mut u8 {
-    let accessor = handle.wrapping_add(size_of::<WrapC>());
     // SAFETY: the caller's contract.
     let mut opt = unsafe { build_key_path_array(kpa) };
     let optp: *mut OptKeyPathsRepr = &mut opt;
@@ -824,7 +822,7 @@ unsafe fn add_callback(
     let free_guard = Defer(|| unsafe { (*cbp).free_userdata() });
     let mut token = MaybeUninit::<[u64; TOKEN_SIZE / 8]>::uninit();
     let tp = token.as_mut_ptr().cast::<u8>();
-    if let Target::Dictionary = target {
+    if let Target::Dictionary(dictionary) = target {
         // UniqueFunction<void(DictionaryChangeSet)>(std::move(cb))
         let imp = NewGuard::alloc(size_of::<CallbackImpl>()).release().cast::<CallbackImpl>();
         core::mem::forget(free_guard);
@@ -846,12 +844,12 @@ unsafe fn add_callback(
                 (*vt.add(1))(f);
             }
         });
-        // SAFETY: `accessor` is the handle's `object_store::Dictionary`.
-        unsafe { dictionary_add_key_based_notification_callback(tp, accessor, fp, optp) };
+        // SAFETY: `tp` receives the token. The callback and the key paths are moved from.
+        unsafe { add_key_based_notification_callback(tp, dictionary, fp, optp) };
     } else {
         // CollectionChangeCallback(std::move(cb)): make_shared<Impl<T>>.
         let (vt_sp, vt_imp) = match target {
-            Target::Object => (&raw const realm_rs_ntf_vt_sp_obj, &raw const realm_rs_ntf_vt_obj),
+            Target::Object(_) => (&raw const realm_rs_ntf_vt_sp_obj, &raw const realm_rs_ntf_vt_obj),
             _ => (&raw const realm_rs_ntf_vt_sp_coll, &raw const realm_rs_ntf_vt_coll),
         };
         let block = NewGuard::alloc(size_of::<ImplBlock>()).release().cast::<ImplBlock>();
@@ -875,13 +873,15 @@ unsafe fn add_callback(
                 sp_release(c);
             }
         });
-        // SAFETY: `accessor` is the handle's wrapped accessor of the kind
-        // `target` names; `tp` receives the token.
+        // SAFETY: a handle is a live one of its kind, and the accessor is after its `WrapC`. `tp`
+        // receives the token. The callback and the key paths are moved from.
         unsafe {
+            let accessor = |handle: *mut u8| handle.add(size_of::<WrapC>());
             match target {
-                Target::Object => object_add_notification_callback(tp, accessor, callp, optp),
-                Target::Results => results_add_notification_callback(tp, accessor, callp, optp),
-                _ => collection_add_notification_callback(tp, accessor, callp, optp),
+                Target::Object(handle) => _ = object_add_notification_callback(tp, accessor(handle), callp, optp),
+                Target::Results(handle) => _ = results_add_notification_callback(tp, accessor(handle), callp, optp),
+                Target::Collection(collection) => collection.add_notification_callback(tp, callp.cast(), optp),
+                Target::Dictionary(_) => unreachable!("it has another type of callback"),
             }
         };
     }
@@ -917,11 +917,11 @@ unsafe fn new_token_handle(token: *mut u8) -> *mut u8 {
 /// `realm_key_path_array_t* realm_create_key_path_array(realm, class_key, num_key_paths, user_key_paths)`
 ///
 /// # Safety
-/// `realm` is a live `realm_t`; `user_key_paths` is null or holds
+/// `user_key_paths` is null or holds
 /// `num_key_paths` C strings.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_create_key_path_array(
-    realm: *const u8,
+pub(crate) unsafe extern "C-unwind" fn realm_create_key_path_array(
+    realm: &RealmHandle,
     object_class_key: u32,
     num_key_paths: usize,
     user_key_paths: *const *const u8,
@@ -929,8 +929,7 @@ pub unsafe extern "C-unwind" fn realm_create_key_path_array(
     wrap_err(|| {
         let mut ret: [*mut u8; 3] = [null_mut(); 3];
         if !user_key_paths.is_null() {
-            // SAFETY: `realm` holds a `shared_ptr<Realm>` after its WrapC.
-            let r = unsafe { *realm.add(REALM_SP).cast::<*mut u8>() };
+            let r = realm.shared().get();
             // SAFETY: the caller's contract; the result is moved into `ret`.
             unsafe { create_key_path_array_key(&mut ret, r, object_class_key, num_key_paths, user_key_paths) };
         }
@@ -964,56 +963,56 @@ pub unsafe extern "C-unwind" fn realm_object_add_notification_callback(
     on_change: Option<ChangeFn>,
 ) -> *mut u8 {
     // SAFETY: the caller's contract.
-    wrap_err(|| Ptr(unsafe { add_callback(obj, userdata, free, key_path_array, on_change, Target::Object) })).0
+    wrap_err(|| Ptr(unsafe { add_callback(Target::Object(obj), userdata, free, key_path_array, on_change) })).0
 }
 
 /// `realm_notification_token_t* realm_list_add_notification_callback(list, userdata, free, key_path_array, on_change)`
 ///
 /// # Safety
-/// `list` is a live `realm_list_t`; `key_path_array` is null or live.
+/// `key_path_array` is null or live.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_list_add_notification_callback(
-    list: *mut u8,
+pub(crate) unsafe extern "C-unwind" fn realm_list_add_notification_callback(
+    list: &mut CollectionHandle<List>,
     userdata: *mut u8,
     free: Option<FreeFn>,
     key_path_array: *mut u8,
     on_change: Option<ChangeFn>,
 ) -> *mut u8 {
     // SAFETY: the caller's contract.
-    wrap_err(|| Ptr(unsafe { add_callback(list, userdata, free, key_path_array, on_change, Target::Collection) }))
+    wrap_err(|| Ptr(unsafe { add_callback(Target::Collection(&mut list.value), userdata, free, key_path_array, on_change) }))
         .0
 }
 
 /// `realm_notification_token_t* realm_set_add_notification_callback(set, userdata, free, key_path_array, on_change)`
 ///
 /// # Safety
-/// `set` is a live `realm_set_t`; `key_path_array` is null or live.
+/// `key_path_array` is null or live.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_set_add_notification_callback(
-    set: *mut u8,
+pub(crate) unsafe extern "C-unwind" fn realm_set_add_notification_callback(
+    set: &mut CollectionHandle<Set>,
     userdata: *mut u8,
     free: Option<FreeFn>,
     key_path_array: *mut u8,
     on_change: Option<ChangeFn>,
 ) -> *mut u8 {
     // SAFETY: the caller's contract.
-    wrap_err(|| Ptr(unsafe { add_callback(set, userdata, free, key_path_array, on_change, Target::Collection) })).0
+    wrap_err(|| Ptr(unsafe { add_callback(Target::Collection(&mut set.value), userdata, free, key_path_array, on_change) })).0
 }
 
 /// `realm_notification_token_t* realm_dictionary_add_notification_callback(dict, userdata, free, key_path_array, on_change)`
 ///
 /// # Safety
-/// `dict` is a live `realm_dictionary_t`; `key_path_array` is null or live.
+/// `key_path_array` is null or live.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_add_notification_callback(
-    dict: *mut u8,
+pub(crate) unsafe extern "C-unwind" fn realm_dictionary_add_notification_callback(
+    dict: &mut CollectionHandle<Dictionary>,
     userdata: *mut u8,
     free: Option<FreeFn>,
     key_path_array: *mut u8,
     on_change: Option<ChangeFn>,
 ) -> *mut u8 {
     // SAFETY: the caller's contract.
-    wrap_err(|| Ptr(unsafe { add_callback(dict, userdata, free, key_path_array, on_change, Target::Dictionary) }))
+    wrap_err(|| Ptr(unsafe { add_callback(Target::Dictionary(&mut dict.value), userdata, free, key_path_array, on_change) }))
         .0
 }
 
@@ -1030,7 +1029,7 @@ pub unsafe extern "C-unwind" fn realm_results_add_notification_callback(
     on_change: Option<ChangeFn>,
 ) -> *mut u8 {
     // SAFETY: the caller's contract.
-    wrap_err(|| Ptr(unsafe { add_callback(results, userdata, free, key_path_array, on_change, Target::Results) }))
+    wrap_err(|| Ptr(unsafe { add_callback(Target::Results(results), userdata, free, key_path_array, on_change) }))
         .0
 }
 

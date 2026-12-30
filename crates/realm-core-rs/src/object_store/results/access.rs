@@ -8,15 +8,14 @@ use super::*;
 use crate::collection_parent::elem::{self, Elem};
 use crate::collection_parent::M;
 use crate::cxx::{operator_delete, PendingException};
-use crate::db::{sp_release, throw_stale_accessor, throw_wrong_transaction_state};
+use crate::db::{throw_stale_accessor, throw_wrong_transaction_state};
 use crate::obj::Obj;
-use crate::object_store::results_notifier::{sp_copy, table_view_move_assign, TvAt, TvBuf};
+use crate::object_store::results_notifier::{table_view_move_assign, TvAt, TvBuf};
 use crate::string_data::StringData;
 use core::sync::atomic::Ordering;
 use crate::cluster_tree::iterator::TreeIterator;
 use crate::dictionary::Dictionary;
 use crate::obj::{is_valid as obj_is_valid};
-use crate::object_store::collection::collection_c2_ptr as collection_ctor_ptr;
 use crate::object_store::shared_realm::{
     audit_context as realm_audit_context, verify_thread as realm_verify_thread,
 };
@@ -34,18 +33,14 @@ use crate::table_view::TableView;
 use crate::terminate::terminate as util_terminate;
 use crate::geospatial::table_get_column_key;
 use crate::mixed::compare as mixed_compare;
+use crate::abi::array::vtable_fn;
+use crate::collection::base::CollectionBase;
+use crate::object_store::collection::{Accessor, Collection, Kind};
+use crate::path_element::PathElement;
+use crate::shared_ptr::SharedPtr;
 use crate::object_store::object_store::object_type_for_table_name;
 use crate::object_store::shared_realm::read_transaction_version as realm_read_transaction_version;
 use crate::table::objects::{get_class_name as table_get_class_name, get_name as table_get_name};
-
-// Some of these symbols are declared elsewhere in the crate with other
-// (ABI-identical) Rust mirrors of the same C++ types.
-extern "C" {
-    #[link_name = "_ZTVN5realm4ListE"]
-    static VT_LIST: u8;
-    #[link_name = "_ZTVN5realm12object_store10DictionaryE"]
-    static VT_DICTIONARY: u8;
-}
 
 /// `VersionID` (returned in two registers).
 pub(crate) use crate::object_store::shared_realm::VersionId;
@@ -59,8 +54,6 @@ pub(crate) const VS_CB_FIND_ANY: usize = 0xa0;
 pub(crate) const VS_CB_GET_PATH_ELEMENT: usize = 0xb8;
 pub(crate) const VS_CB_HAS_CHANGED: usize = 0xc8;
 pub(crate) const VS_CB_IS_ATTACHED: usize = 0xd0;
-pub(crate) const VS_CB_GET_DICTIONARY: usize = 0xe8;
-pub(crate) const VS_CB_GET_LIST: usize = 0xf0;
 /// `ResultsNotifierBase` virtual slots.
 const VS_RN_GET_TABLEVIEW: usize = 0x40;
 const VS_RN_GET_LIST_INDICES: usize = 0x48;
@@ -939,96 +932,26 @@ pub unsafe extern "C-unwind" fn results_get_any(ret: *mut M, r: *mut u8, ndx: us
     }
 }
 
-/// `List{m_realm, m_collection->get_list(path)}` and its dictionary
-/// counterpart, for the element at `actual`.
+/// `get_list(ndx)` or `get_dictionary(ndx)`, for the kind of `T`: the nested collection there.
 ///
 /// # Safety
-///
-/// `ret` is writable storage for the result. `r` points to a live `Results`. `vtable` is the `List` or `Dictionary` vtable for `slot`.
-unsafe fn nested(ret: *mut u8, r: *mut u8, actual: usize, slot: usize, vtable: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        struct Sp([usize; 2]);
-        impl Drop for Sp {
-            fn drop(&mut self) {
-                if self.0[1] != 0 {
-                    // SAFETY: the guard owns this `shared_ptr` copy.
-                    unsafe { sp_release(self.0[1] as *mut u8) }
-                }
-            }
-        }
-        // A key PathElement holds a std::string that may point into itself (SSO):
-        // destroy it where it was built, never move it.
-        struct Path(*mut u8);
-        impl Drop for Path {
-            fn drop(&mut self) {
-                // SAFETY: the guard holds a constructed `PathElement`.
-                unsafe {
-                    let p = self.0;
-                    if rd::<i32>(p, L::PathElement_m_type) == L::PathElement_Type_key {
-                        crate::unicode::std_string_dispose(p);
-                    }
-                }
-            }
-        }
-        let mut realm_tmp = Sp([0, 0]);
-        sp_copy(realm_tmp.0.as_mut_ptr().cast(), r.add(R_REALM));
-        let c = collection(r);
-        let mut storage = core::mem::MaybeUninit::<[u64; L::PathElement_SIZE / 8]>::uninit();
-        let gp: unsafe extern "C-unwind" fn(*mut u8, *const u8, usize) -> *mut u8 = core::mem::transmute(vfn(c, VS_CB_GET_PATH_ELEMENT));
-        gp(storage.as_mut_ptr().cast(), c, actual);
-        let path = Path(storage.as_mut_ptr().cast());
-        let mut got = Sp([0, 0]);
-        let gl: unsafe extern "C-unwind" fn(*mut [usize; 2], *const u8, *const u8) -> *mut [usize; 2] = core::mem::transmute(vfn(c, slot));
-        gl(&mut got.0, c, path.0);
-        let mut arg = Sp(got.0);
-        got.0 = [0, 0];
-        collection_ctor_ptr(ret, &mut realm_tmp.0, &mut arg.0);
-        *f::<*const u8>(ret, 0) = vtable.add(16);
-        drop(arg);
-        drop(got);
-        drop(path);
-        drop(realm_tmp);
-    }
-}
-
-/// `List Results::get_list(size_t)`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results8get_listEm"]
-pub unsafe extern "C-unwind" fn results_get_list(ret: *mut u8, r: *mut u8, ndx: usize) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+/// `r` must be a live `Results` of a collection.
+pub(crate) unsafe fn results_get_nested<T: Accessor>(r: *mut u8, ndx: usize) -> T {
+    // SAFETY: same contract. The slot is that of `get_path_element`, which writes the element.
     unsafe {
         let _l = ResultsLock::new(r);
         results_ensure_up_to_date(r, EVALUATE_NORMAL);
         let actual = results_actual_index(r, ndx);
         if actual < cb_size(collection(r)) {
-            nested(ret, r, actual, VS_CB_GET_LIST, &raw const VT_LIST);
-            return ret;
+            type Get = unsafe extern "C-unwind" fn(*mut PathElement, *const u8, usize) -> *mut PathElement;
+            let c = CollectionBase::from_ptr(collection(r));
+            // An index has nothing to destroy. A key can point into itself, so it stays in place.
+            let mut element = PathElement::index(0);
+            vtable_fn::<Get>(c.as_ptr(), VS_CB_GET_PATH_ELEMENT)(&mut element, c.as_ptr(), actual); // Throws
+            return Collection::nested_in(&*r.add(R_REALM).cast::<SharedPtr>(), c, &element);
         }
-        throw_out_of_bounds_with(b"get_list() on Results", ndx, || cb_size(collection(r)))
-    }
-}
-
-/// `object_store::Dictionary Results::get_dictionary(size_t)`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results14get_dictionaryEm"]
-pub unsafe extern "C-unwind" fn results_get_dictionary(ret: *mut u8, r: *mut u8, ndx: usize) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let _l = ResultsLock::new(r);
-        results_ensure_up_to_date(r, EVALUATE_NORMAL);
-        let actual = results_actual_index(r, ndx);
-        if actual < cb_size(collection(r)) {
-            nested(ret, r, actual, VS_CB_GET_DICTIONARY, &raw const VT_DICTIONARY);
-            return ret;
-        }
-        throw_out_of_bounds_with(b"get_dictionary() on Results", ndx, || cb_size(collection(r)))
+        let what: &[u8] = if T::KIND == Kind::List { b"get_list() on Results" } else { b"get_dictionary() on Results" };
+        throw_out_of_bounds_with(what, ndx, || cb_size(collection(r)))
     }
 }
 

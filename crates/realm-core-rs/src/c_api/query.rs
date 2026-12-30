@@ -27,8 +27,8 @@ use super::conversion::{
 use super::handles::{
     query_handle_init, query_of, results_of, new_results_handle, NewHandle, QueryHandle, ResultsHandle, StackResults,
 };
-use super::list::{coll, construct_wrapper, NewGuard, StackColl, WRAPC_COOKIE};
-use super::set::{throw_tsr_mismatch, Ptr};
+use super::collection::{throw_tsr_mismatch, CollectionHandle};
+use super::handles::{NewGuard, Ptr, WRAPC_COOKIE};
 use super::wrap_err;
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
@@ -38,12 +38,11 @@ use crate::collection_parent::M;
 use crate::cxx::{operator_new, PendingException};
 use crate::db::{p_bytes, p_uint, sp_add_ref, sp_add_ref_lock, sp_weak_add_ref, sp_weak_release, LocalString, SharedPtr};
 use crate::obj::{Obj, ObjLink};
-use crate::object_store::collection::{collection_as_results, collection_c1_copy, collection_is_valid};
-use crate::object_store::list::{list_c1_copy, list_get_query, list_get_table};
+use crate::object_store::collection::{Accessor, Collection, Dictionary, List, Set};
 use crate::object_store::object::{object_c1_move, object_c1_obj, object_d1, object_verify_attached};
 use crate::object_store::results::{
     ordering_default, results_apply_ordering, results_average, results_clear, results_filter, results_freeze,
-    results_get_any, results_get_dictionary, results_get_list, results_get_obj, results_get_query, results_get_table,
+    results_get_any, results_get_nested, results_get_obj, results_get_query, results_get_table,
     results_index_of_mixed, results_index_of_obj, results_is_valid, results_limit, results_max, results_min,
     results_move_c1, results_query_c1, results_size, results_snapshot, results_sum, results_table_view_c1, OptMixed,
 };
@@ -51,7 +50,6 @@ use crate::object_store::schema::{
     rd, vbegin, vend, OS_ALIAS, OS_COMPUTED, OS_PERSISTED, OS_SIZE, OS_TABLE_KEY, PROPERTY_SIZE, P_LINK_ORIGIN, P_NAME,
     P_OBJECT_TYPE, P_PUBLIC_NAME, P_TYPE,
 };
-use crate::object_store::set::{set_get_query, set_get_table};
 use crate::object_store::shared_realm::{read_group, R_SCHEMA};
 use crate::parser::driver::{arguments_verify_ndx, table_query_args, table_query_vec};
 use crate::parser::keypath_mapping::{kpm_add_mapping, kpm_add_table_mapping, kpm_destroy, kpm_init, KPM_SIZE};
@@ -80,8 +78,6 @@ const LINE_FIND_ALL: i64 = 305;
 
 /// `realm_t`: `WrapC`, then its `shared_ptr<Realm>`.
 const REALM_SP: usize = 0x10;
-/// `Collection::m_realm`.
-const COLLECTION_REALM: usize = 0x08;
 /// `Results::m_realm`.
 const RESULTS_REALM: usize = 0x00;
 /// `realm_object`: `WrapC`, the `Object`; `Object::m_obj`.
@@ -108,14 +104,8 @@ extern "C" {
     static TI_TSR: u8;
     #[link_name = "_ZTIN13realm_results21thread_safe_referenceE"]
     static TI_RESULTS_TSR: u8;
-    #[link_name = "_ZTV10realm_list"]
-    static VT_REALM_LIST: u8;
-    #[link_name = "_ZTV16realm_dictionary"]
-    static VT_REALM_DICTIONARY: u8;
     #[link_name = "_ZTV12realm_object"]
     static VT_REALM_OBJECT: u8;
-    #[link_name = "_ZTVN5realm12object_store10DictionaryE"]
-    static VT_DICTIONARY: u8;
     static realm_rs_capi_query_args_vt: [*const u8; 22];
     static realm_rs_capi_null_ordering: [u64; ORDERING_WORDS];
 
@@ -949,22 +939,22 @@ pub unsafe extern "C-unwind" fn realm_query_append_query(
 /// `realm_query_t* realm_query_parse_for_list(const realm_list_t*, ...)`
 ///
 /// # Safety
-/// `list` is a live `realm_list_t`.
+/// `query_string` and `args` as for the parser.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_query_parse_for_list(
-    list: *const u8,
+pub(crate) unsafe extern "C-unwind" fn realm_query_parse_for_list(
+    list: &CollectionHandle<List>,
     query_string: *const c_char,
     num_args: usize,
     args: *const QueryArg,
 ) -> *mut u8 {
-    let c = coll(list);
+    let list = &list.value;
     wrap_err(|| {
-        // SAFETY: `c` is the list's List.
+        // SAFETY: same contract. The query is made in memory for one.
         unsafe {
             Ptr(parse_for(
-                |q| _ = list_get_query(q, c),
-                c.add(COLLECTION_REALM),
-                || list_get_table(c),
+                |q| list.query(q),
+                (&raw const *list.realm()).cast(),
+                || list.table(),
                 query_string,
                 num_args,
                 args,
@@ -977,22 +967,22 @@ pub unsafe extern "C-unwind" fn realm_query_parse_for_list(
 /// `realm_query_t* realm_query_parse_for_set(const realm_set_t*, ...)`
 ///
 /// # Safety
-/// `set` is a live `realm_set_t`.
+/// `query_string` and `args` as for the parser.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_query_parse_for_set(
-    set: *const u8,
+pub(crate) unsafe extern "C-unwind" fn realm_query_parse_for_set(
+    set: &CollectionHandle<Set>,
     query_string: *const c_char,
     num_args: usize,
     args: *const QueryArg,
 ) -> *mut u8 {
-    let c = coll(set);
+    let set = &set.value;
     wrap_err(|| {
-        // SAFETY: `c` is the set's Set.
+        // SAFETY: same contract. The query is made in memory for one.
         unsafe {
             Ptr(parse_for(
-                |q| _ = set_get_query(q, c),
-                c.add(COLLECTION_REALM),
-                || set_get_table(c),
+                |q| set.query(q),
+                (&raw const *set.realm()).cast(),
+                || set.table(),
                 query_string,
                 num_args,
                 args,
@@ -1152,15 +1142,12 @@ pub unsafe extern "C-unwind" fn realm_query_find_all(query: *mut u8) -> *mut u8 
 }
 
 /// `new realm_results_t{collection->as_results()}`
-///
-/// # Safety
-/// `handle` is a live `realm_list_t`, `realm_set_t` or `realm_dictionary_t`.
-unsafe fn collection_to_results(handle: *const u8) -> *mut u8 {
+fn collection_to_results(collection: &Collection) -> *mut u8 {
     wrap_err(|| {
         let g = NewHandle::alloc(size_of::<ResultsHandle>());
         let mut tmp = StackResults::new();
-        // SAFETY: the handle's collection is live; `tmp` is unconstructed.
-        unsafe { collection_as_results(tmp.ptr(), coll(handle)) };
+        // SAFETY: `tmp` is memory for a `Results`.
+        unsafe { collection.as_results(tmp.ptr()) }; // Throws
         tmp.built();
         // SAFETY: `tmp` is live.
         Ptr(unsafe { new_results_handle(g, &mut tmp) })
@@ -1169,33 +1156,21 @@ unsafe fn collection_to_results(handle: *const u8) -> *mut u8 {
 }
 
 /// `realm_results_t* realm_list_to_results(realm_list_t*)`
-///
-/// # Safety
-/// `list` is a live `realm_list_t`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_list_to_results(list: *mut u8) -> *mut u8 {
-    // SAFETY: forwarded caller contract.
-    unsafe { collection_to_results(list) }
+pub(crate) extern "C-unwind" fn realm_list_to_results(list: &CollectionHandle<List>) -> *mut u8 {
+    collection_to_results(&list.value)
 }
 
 /// `realm_results_t* realm_set_to_results(realm_set_t*)`
-///
-/// # Safety
-/// `set` is a live `realm_set_t`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_set_to_results(set: *mut u8) -> *mut u8 {
-    // SAFETY: forwarded caller contract.
-    unsafe { collection_to_results(set) }
+pub(crate) extern "C-unwind" fn realm_set_to_results(set: &CollectionHandle<Set>) -> *mut u8 {
+    collection_to_results(&set.value)
 }
 
 /// `realm_results_t* realm_dictionary_to_results(realm_dictionary_t*)`
-///
-/// # Safety
-/// `dictionary` is a live `realm_dictionary_t`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_to_results(dictionary: *mut u8) -> *mut u8 {
-    // SAFETY: forwarded caller contract.
-    unsafe { collection_to_results(dictionary) }
+pub(crate) extern "C-unwind" fn realm_dictionary_to_results(dictionary: &CollectionHandle<Dictionary>) -> *mut u8 {
+    collection_to_results(&dictionary.value)
 }
 
 /// `realm_results_t* realm_get_backlinks(realm_object_t*, realm_class_key_t,
@@ -1423,50 +1398,16 @@ pub unsafe extern "C-unwind" fn realm_results_get(results: *mut u8, index: usize
     })
 }
 
-/// `results->get_list(index)` / `get_dictionary(index)` into a local; a
-/// valid one is copied into the by-value argument of a new wrapper.
+/// `results->get_list(index)` or `get_dictionary(index)`: null if the nested collection is not valid.
 ///
 /// # Safety
 /// `results` is a live `realm_results_t`.
-unsafe fn nested_collection(results: *mut u8, index: usize, dict: bool) -> *mut u8 {
+unsafe fn nested_collection<T: Accessor>(results: *mut u8, index: usize) -> Option<Box<CollectionHandle<T>>> {
     wrap_err(|| {
-        let r = results_of(results);
-        let mut local = StackColl::new(dict);
-        // SAFETY: the Results is live; `local` is unconstructed.
-        unsafe {
-            if dict {
-                results_get_dictionary(local.ptr(), r, index);
-            } else {
-                results_get_list(local.ptr(), r, index);
-            }
-        }
-        local.live = true;
-        // SAFETY: `local` is a live collection.
-        if !unsafe { collection_is_valid(local.ptr()) } {
-            return Ptr(null_mut());
-        }
-        let g = NewGuard::alloc(0x60);
-        let mut arg = StackColl::new(dict);
-        // SAFETY: `local` is live; `arg` is unconstructed. The inline
-        // Dictionary copy is the Collection copy plus its vptr.
-        unsafe {
-            if dict {
-                collection_c1_copy(arg.ptr(), local.ptr());
-                arg.ptr().cast::<*const u8>().write((&raw const VT_DICTIONARY).add(16));
-            } else {
-                list_c1_copy(arg.ptr(), local.ptr());
-            }
-        }
-        arg.live = true;
-        let p = g.release();
-        let vt = if dict { &raw const VT_REALM_DICTIONARY } else { &raw const VT_REALM_LIST };
-        // SAFETY: `p` is an unconstructed 0x60-byte block and `arg` live.
-        unsafe { construct_wrapper(p, &mut arg, vt) };
-        arg.destroy();
-        local.destroy();
-        Ptr(p)
+        // SAFETY: same contract.
+        let nested: T = unsafe { results_get_nested(results_of(results), index) }; // Throws
+        nested.is_valid().then(|| CollectionHandle::new(nested)) // Throws
     })
-    .0
 }
 
 /// `realm_list_t* realm_results_get_list(realm_results_t*, size_t)`
@@ -1474,9 +1415,12 @@ unsafe fn nested_collection(results: *mut u8, index: usize, dict: bool) -> *mut 
 /// # Safety
 /// `results` is a live `realm_results_t`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_get_list(results: *mut u8, index: usize) -> *mut u8 {
-    // SAFETY: forwarded caller contract.
-    unsafe { nested_collection(results, index, false) }
+pub(crate) unsafe extern "C-unwind" fn realm_results_get_list(
+    results: *mut u8,
+    index: usize,
+) -> Option<Box<CollectionHandle<List>>> {
+    // SAFETY: same contract.
+    unsafe { nested_collection(results, index) }
 }
 
 /// `realm_dictionary_t* realm_results_get_dictionary(realm_results_t*, size_t)`
@@ -1484,9 +1428,12 @@ pub unsafe extern "C-unwind" fn realm_results_get_list(results: *mut u8, index: 
 /// # Safety
 /// `results` is a live `realm_results_t`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_get_dictionary(results: *mut u8, index: usize) -> *mut u8 {
-    // SAFETY: forwarded caller contract.
-    unsafe { nested_collection(results, index, true) }
+pub(crate) unsafe extern "C-unwind" fn realm_results_get_dictionary(
+    results: *mut u8,
+    index: usize,
+) -> Option<Box<CollectionHandle<Dictionary>>> {
+    // SAFETY: same contract.
+    unsafe { nested_collection(results, index) }
 }
 
 /// The shared shape of `realm_results_find` / `find_object`: the
