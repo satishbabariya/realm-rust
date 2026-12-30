@@ -8,37 +8,16 @@
 use core::mem::MaybeUninit;
 
 use super::collection::{from_reference, put, resolve_in, size, CollectionHandle};
-use super::conversion::{check_value_assignable, from_capi, to_capi, RealmValue};
+use super::conversion::{check_value_assignable, from_capi, is_value_assignable, to_capi, RealmValue};
 use super::handles::{RealmHandle, WrapC};
 use super::wrap_err;
-use crate::catch::{catch, catchable};
 use crate::object_store::collection::Set;
 use crate::terminate::terminate;
-use crate::types::Mixed;
 
 /// `realm_set_t`
 type SetHandle = CollectionHandle<Set>;
 
 const SET_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/set.cpp\0");
-
-catchable! {
-    /// `realm::NotNullable`
-    struct NotNullable => realm_rs_capi_set_catch_not_nullable, "_ZTIN5realm11NotNullableE"
-}
-catchable! {
-    /// `realm::PropertyTypeMismatch`
-    struct PropertyTypeMismatch => realm_rs_capi_set_catch_type_mismatch, "_ZTIN5realm20PropertyTypeMismatchE"
-}
-
-/// Whether the set can have this value.
-fn can_have(set: &Set, value: &Mixed) -> bool {
-    let mut mismatch = false;
-    let null = catch::<NotNullable>(
-        || mismatch = catch::<PropertyTypeMismatch>(|| check_value_assignable(set, value), |_| ()),
-        |_| (),
-    ); // Throws
-    !(null || mismatch)
-}
 
 /// `bool realm_set_size(const realm_set_t*, size_t* out_size)`
 #[no_mangle]
@@ -87,7 +66,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_set_find(
         set.value.verify_attached(); // Throws
         // SAFETY: same contract.
         let value = unsafe { from_capi(value) };
-        if !can_have(&set.value, &value) {
+        if !is_value_assignable(&set.value, &value) {
             put(out_index, usize::MAX);
             put(out_found, false);
             return true;
@@ -137,7 +116,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_set_erase(
     // SAFETY: same contract.
     wrap_err(|| unsafe {
         let value = from_capi(value);
-        put(out_erased, can_have(&set.value, &value) && set.value.remove_any(value).ok); // Throws
+        put(out_erased, is_value_assignable(&set.value, &value) && set.value.remove_any(value).ok); // Throws
         true
     })
 }

@@ -7380,3 +7380,6 @@ both without unsafe code). `object_store/object_store.rs` reads and changes a fi
 - Sort and distinct of `Results` by the names of properties are gone: the C API puts them into a query text instead.
 - The unwind probe's section on `c_api/util.cpp` does not log the allocations of handles any more, because those of a schema
   are different now. It still tests what the functions give and the errors.
+- `realm_set_find` and `realm_set_erase` catch the exact classes `NotNullable` and `PropertyTypeMismatch` in C++, so throwing
+  their base class there was a bug that only the random tests of sets found. The check now returns why a column cannot have a
+  value, and nothing is thrown and caught. Before an exception gets a simpler class, look for its `_ZTI` name in the crate.

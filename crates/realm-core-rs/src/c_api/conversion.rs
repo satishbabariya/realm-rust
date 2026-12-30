@@ -311,51 +311,58 @@ pub(crate) unsafe fn report_type_mismatch(realm: *mut u8, table: *const u8, col:
     unsafe { throw_property_error(realm, table, col, code::TypeMismatch, c"Type mismatch for property '%1.%2'.") }
 }
 
-/// # Safety
-/// `realm` must be a live `Realm`, and `table` a [`Table`] of it, with the column.
-#[cold]
-unsafe fn throw_not_nullable(realm: *mut u8, table: *const u8, col: i64) -> ! {
-    let format = c"Invalid null value for non-nullable property '%1.%2'.";
-    // SAFETY: same contract.
-    unsafe { throw_property_error(realm, table, col, code::PropertyNotNullable, format) }
+/// Why a column cannot have a value.
+#[derive(Clone, Copy)]
+enum Mismatch {
+    NotNullable,
+    Type,
 }
 
-/// `check_value_assignable(const SharedRealm&, const Table&, ColKey, Mixed)`
-/// (util.hpp:57): nullability, then the column type (anything goes for
-/// `Mixed`; a typed link into a link column must target its table).
+/// # Safety
+/// `table` must be a [`Table`] with the column.
+unsafe fn find_mismatch(table: *const u8, col: i64, val: &M) -> Option<Mismatch> {
+    if val.m_type == M_NULL {
+        return (col & COL_ATTR_NULLABLE == 0).then_some(Mismatch::NotNullable);
+    }
+    let col_type = ((col >> COL_TYPE_SHIFT) & COL_TYPE_MASK) as u32;
+    let val_type = val.m_type - 1;
+    let is_type_ok = match (val_type, col_type) {
+        (_, COL_TYPE_MIXED) => true,
+        // It must link to the table of the column
+        (T_TYPED_LINK, COL_TYPE_LINK) => {
+            // SAFETY: same contract. The reference is to the table that the links go to.
+            let target = unsafe {
+                let target = table_get_link_target(Table::from_ptr(table), col); // Throws
+                Table::from_ptr(const_table_ref_arrow(&target)).key()
+            };
+            target == val.w[1] as u32
+        }
+        _ => val_type == col_type,
+    };
+    (!is_type_ok).then_some(Mismatch::Type)
+}
+
+/// `check_value_assignable(const SharedRealm&, const Table&, ColKey, Mixed)` (util.hpp:57): throws if the column cannot
+/// have the value.
 ///
 /// # Safety
-///
-/// `realm` points to a live `Realm`; `table` to a live `Table` with column `col`.
+/// `realm` must be a live `Realm`, and `table` a [`Table`] of it, with the column.
 pub(crate) unsafe fn check_value_assignable_in(realm: *mut u8, table: *const u8, col: i64, val: &M) {
-    // SAFETY: the caller guarantees the realm, table and column.
+    // SAFETY: same contract.
     unsafe {
-        if val.m_type == M_NULL {
-            if col & COL_ATTR_NULLABLE != 0 {
-                return;
+        match find_mismatch(table, col, val) {
+            None => {}
+            Some(Mismatch::Type) => report_type_mismatch(realm, table, col), // Throws
+            Some(Mismatch::NotNullable) => {
+                let format = c"Invalid null value for non-nullable property '%1.%2'.";
+                throw_property_error(realm, table, col, code::PropertyNotNullable, format) // Throws
             }
-            throw_not_nullable(realm, table, col);
-        }
-        let col_type = ((col >> COL_TYPE_SHIFT) & COL_TYPE_MASK) as u32;
-        if col_type == COL_TYPE_MIXED {
-            return;
-        }
-        let val_type = val.m_type - 1;
-        if val_type == T_TYPED_LINK && col_type == COL_TYPE_LINK {
-            let target = table_get_link_target(Table::from_ptr(table.cast_mut()), col);
-            let t = const_table_ref_arrow(&target);
-            if *(t.add(L::Table_m_key) as *const u32) != val.w[1] as u32 {
-                report_type_mismatch(realm, table, col);
-            }
-        } else if val_type != col_type {
-            report_type_mismatch(realm, table, col);
         }
     }
 }
 
-/// `check_value_assignable(const object_store::Collection&, Mixed)`: throws if the collection cannot
-/// have this value.
-pub(crate) fn check_value_assignable(collection: &Collection, val: &M) {
+/// Calls the function with the realm, the table and the column of a collection.
+fn with_column<R>(collection: &Collection, f: impl FnOnce(*mut u8, *const u8, i64) -> R) -> R {
     let table = collection.parent_table_key(); // Throws
     let realm = collection.realm().get();
     // SAFETY: an attached accessor has a live realm, with the table and the column of the collection.
@@ -363,6 +370,25 @@ pub(crate) fn check_value_assignable(collection: &Collection, val: &M) {
         let table = crate::transaction::group_get_table(read_group(realm), table); // Throws
         let table_ref = TableRefRepr { table: table.table, version: table.version };
         let col = collection.parent_column_key(); // Throws
-        check_value_assignable_in(realm, table_ref_deref(&table_ref), col, val) // Throws
+        f(realm, table_ref_deref(&table_ref), col) // Throws
     }
+}
+
+/// `check_value_assignable(const object_store::Collection&, Mixed)`: throws if the collection cannot have this value.
+pub(crate) fn check_value_assignable(collection: &Collection, val: &M) {
+    // SAFETY: these are the realm, and the table and the column in it.
+    with_column(collection, |realm, table, col| unsafe { check_value_assignable_in(realm, table, col, val) }) // Throws
+}
+
+/// Whether the collection can have this value.
+pub(crate) fn is_value_assignable(collection: &Collection, val: &M) -> bool {
+    with_column(collection, |realm, table, col| {
+        // SAFETY: as above.
+        let is_assignable = unsafe { find_mismatch(table, col, val) }.is_none(); // Throws
+        if !is_assignable {
+            // SAFETY: as above.
+            unsafe { schema_for_table(realm, Table::from_ptr(table).key()) }; // Throws if the schema does not have the class
+        }
+        is_assignable
+    })
 }
