@@ -22,7 +22,7 @@ use crate::fifo_helper::try_create;
 use crate::file::throw_file_error;
 use crate::libstdcxx::std_hash;
 
-const O_NONBLOCK: i32 = 0x800;
+use libc::O_NONBLOCK;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -32,27 +32,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 // epoll
 // ---------------------------------------------------------------------------
 
-const EPOLL_CLOEXEC: i32 = 0x80000;
-const EPOLL_CTL_ADD: i32 = 1;
-const EPOLL_CTL_DEL: i32 = 2;
-const EPOLLIN: u32 = 1;
+use libc::{epoll_event as EpollEvent, EPOLLIN, EPOLL_CLOEXEC, EPOLL_CTL_ADD, EPOLL_CTL_DEL};
 /// Only when something new was written.
-const EPOLLET: u32 = 1 << 31;
-
-/// `struct epoll_event`
-#[cfg_attr(target_arch = "x86_64", repr(C, packed))]
-#[cfg_attr(not(target_arch = "x86_64"), repr(C))]
-struct EpollEvent {
-    events: u32,
-    data: u64,
-}
-
-extern "C" {
-    fn epoll_create1(flags: i32) -> i32;
-    fn epoll_ctl(epoll: i32, operation: i32, fd: i32, event: Option<&mut EpollEvent>) -> i32;
-    fn epoll_wait(epoll: i32, events: &mut EpollEvent, max: i32, timeout: i32) -> i32;
-    fn atexit(function: extern "C" fn()) -> i32;
-}
+const EPOLLET: u32 = libc::EPOLLET as u32;
+const EPOLLIN_FLAG: u32 = EPOLLIN as u32;
 
 /// Waits for files that have something to read.
 struct Epoll(OwnedFd);
@@ -60,7 +43,7 @@ struct Epoll(OwnedFd);
 impl Epoll {
     fn new() -> io::Result<Self> {
         // SAFETY: the function has no pointers.
-        let fd = unsafe { epoll_create1(EPOLL_CLOEXEC) };
+        let fd = unsafe { libc::epoll_create1(EPOLL_CLOEXEC) };
         if fd == -1 {
             return Err(io::Error::last_os_error());
         }
@@ -69,14 +52,15 @@ impl Epoll {
     }
 
     fn control(&self, operation: i32, fd: BorrowedFd<'_>, event: Option<&mut EpollEvent>) -> io::Result<()> {
+        let event = event.map_or(core::ptr::null_mut(), |event| &raw mut *event);
         // SAFETY: both files are open, and the event is only used in the call.
-        let result = unsafe { epoll_ctl(self.0.as_raw_fd(), operation, fd.as_raw_fd(), event) };
+        let result = unsafe { libc::epoll_ctl(self.0.as_raw_fd(), operation, fd.as_raw_fd(), event) };
         if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
     }
 
     /// From now on, [`wait`](Self::wait) returns `id` for this file.
     fn add(&self, fd: BorrowedFd<'_>, id: u64, flags: u32) -> io::Result<()> {
-        self.control(EPOLL_CTL_ADD, fd, Some(&mut EpollEvent { events: EPOLLIN | flags, data: id }))
+        self.control(EPOLL_CTL_ADD, fd, Some(&mut EpollEvent { events: EPOLLIN_FLAG | flags, u64: id }))
     }
 
     fn remove(&self, fd: BorrowedFd<'_>) -> io::Result<()> {
@@ -86,15 +70,15 @@ impl Epoll {
     /// Waits for one of the files.
     fn wait(&self) -> io::Result<u64> {
         loop {
-            let mut event = EpollEvent { events: 0, data: 0 };
+            let mut event = EpollEvent { events: 0, u64: 0 };
             // SAFETY: there is room for one event.
-            match unsafe { epoll_wait(self.0.as_raw_fd(), &mut event, 1, -1) } {
+            match unsafe { libc::epoll_wait(self.0.as_raw_fd(), &mut event, 1, -1) } {
                 0 => {}
                 -1 => match io::Error::last_os_error() {
                     error if error.kind() == ErrorKind::Interrupted => {}
                     error => return Err(error),
                 },
-                _ => return Ok(event.data),
+                _ => return Ok(event.u64),
             }
         }
     }
@@ -153,7 +137,7 @@ impl Daemon {
         let thread = Builder::new().name("realm-notifier".into()).stack_size(8 << 20).spawn(|| daemon.run())?;
         *lock(&daemon.thread) = Some(thread);
         // SAFETY: the function can be called at any time.
-        unsafe { atexit(stop_daemon) };
+        unsafe { libc::atexit(stop_daemon) };
         *shared = Some(daemon);
         Ok(daemon)
     }

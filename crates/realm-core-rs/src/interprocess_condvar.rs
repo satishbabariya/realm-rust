@@ -15,17 +15,10 @@ use crate::abi::layout as L;
 use crate::mutex::InterprocessLocked;
 use crate::thread::{condvar_destroy_failed, condvar_init_failed};
 
-extern "C" {
-    fn pthread_cond_wait(c: *mut u8, m: *mut u8) -> i32;
-    fn pthread_cond_timedwait(c: *mut u8, m: *mut u8, tp: *const u8) -> i32;
-    fn pthread_cond_broadcast(c: *mut u8) -> i32;
-    fn pthread_cond_init(c: *mut u8, attr: *const u32) -> i32;
-    fn pthread_cond_destroy(c: *mut u8) -> i32;
-}
 
 /// `util::CondVar` in memory that processes share: a `pthread_cond_t`.
 #[repr(transparent)]
-pub(crate) struct SharedCondVar(UnsafeCell<[u64; 6]>);
+pub(crate) struct SharedCondVar(UnsafeCell<libc::pthread_cond_t>);
 const _: () = assert!(size_of::<SharedCondVar>() == L::IpcCondVarShared_SIZE);
 
 impl SharedCondVar {
@@ -35,7 +28,7 @@ impl SharedCondVar {
     /// `this` must be writable, with no condition variable in use there. It must stay in place.
     pub(crate) unsafe fn construct(this: *mut Self) {
         // SAFETY: same contract.
-        let error = unsafe { pthread_cond_init(this.cast(), core::ptr::null()) };
+        let error = unsafe { libc::pthread_cond_init(this.cast(), core::ptr::null()) };
         if error != 0 {
             condvar_init_failed(error); // Throws
         }
@@ -45,7 +38,7 @@ impl SharedCondVar {
     pub(crate) fn destroy(&mut self) {
         // SAFETY: this is initialized. A `pthread_cond_t` of glibc has no resources, so a use after
         // this is an error, but not undefined.
-        let error = unsafe { pthread_cond_destroy(self.0.get().cast()) };
+        let error = unsafe { libc::pthread_cond_destroy(self.0.get()) };
         if error != 0 {
             condvar_destroy_failed(error);
         }
@@ -63,18 +56,15 @@ pub(crate) struct Timespec {
 impl Timespec {
     /// The time now, in microseconds.
     pub(crate) fn now() -> Self {
-        #[repr(C)]
-        struct Timeval {
-            seconds: i64,
-            microseconds: i64,
-        }
-        extern "C" {
-            fn gettimeofday(time: *mut Timeval, zone: *mut u8) -> i32;
-        }
-        let mut time = Timeval { seconds: 0, microseconds: 0 };
+        let mut time = libc::timeval { tv_sec: 0, tv_usec: 0 };
         // SAFETY: `time` is writable, and the zone may be null.
-        unsafe { gettimeofday(&mut time, core::ptr::null_mut()) };
-        Timespec { seconds: time.seconds, nanoseconds: time.microseconds * 1000 }
+        unsafe { libc::gettimeofday(&mut time, core::ptr::null_mut()) };
+        Timespec { seconds: time.tv_sec.into(), nanoseconds: i64::from(time.tv_usec) * 1000 }
+    }
+
+    fn as_timespec(&self) -> libc::timespec {
+        // The values are those of a `timespec` of this system.
+        libc::timespec { tv_sec: self.seconds as libc::time_t, tv_nsec: self.nanoseconds as _ }
     }
 
     /// This many nanoseconds, less than a second, later.
@@ -116,16 +106,17 @@ impl InterprocessCondVar {
         self.shared_part.set(part);
     }
 
-    fn shared_part(&self) -> *mut u8 {
+    fn shared_part(&self) -> *mut libc::pthread_cond_t {
         let part = self.shared_part.get();
         assert!(!part.is_null(), "the condition variable has no shared part");
-        part.cast_mut().cast()
+        // SAFETY: the part is a live condition variable; this only takes the address of its cell.
+        unsafe { (*part).0.get() }
     }
 
     /// `notify_all()`
     pub(crate) fn notify_all(&self) {
         // SAFETY: `set_shared_part` got an initialized condition variable.
-        unsafe { pthread_cond_broadcast(self.shared_part()) };
+        unsafe { libc::pthread_cond_broadcast(self.shared_part()) };
     }
 
     /// `wait(mutex, deadline)`: unlocks the mutex while this thread waits. It can return without a
@@ -133,16 +124,17 @@ impl InterprocessCondVar {
     pub(crate) fn wait(&self, lock: &InterprocessLocked<'_>, deadline: Option<&Timespec>) {
         let condition = self.shared_part();
         let mutex = lock.shared_part().as_ptr();
+        let deadline = deadline.map(Timespec::as_timespec);
         // SAFETY: both are initialized, and this thread has the lock. That is still so after an error.
         unsafe {
             let error = match deadline {
-                None => pthread_cond_wait(condition, mutex),
-                Some(deadline) => pthread_cond_timedwait(condition, mutex, (&raw const *deadline).cast()),
+                None => libc::pthread_cond_wait(condition, mutex.cast()),
+                Some(deadline) => libc::pthread_cond_timedwait(condition, mutex.cast(), &deadline),
             };
-            if error == 0 || (error == L::ETIMEDOUT && deadline.is_some()) {
+            if error == 0 || (error == libc::ETIMEDOUT && deadline.is_some()) {
                 return;
             }
-            crate::thread::condvar_handle_wait_error(condition, error); // Throws
+            crate::thread::condvar_handle_wait_error(condition.cast(), error); // Throws
             // The last owner of the mutex died.
             crate::thread::robust_mutex_mark_as_consistent(mutex);
         }

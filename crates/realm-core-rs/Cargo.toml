@@ -17,3 +17,4 @@ name = "realm_core_rs"
 # ineffective setting this project cannot afford.
 
 [dependencies]
+libc = "0.2"
