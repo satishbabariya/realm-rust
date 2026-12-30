@@ -11,7 +11,6 @@ use crate::libstdcxx::{LocalVec, VecCell};
 use crate::obj::Obj;
 use crate::obj_list::ObjList;
 use crate::query::q::Query;
-use crate::query::q_exec::do_find_all;
 use crate::query::state::{Collect, QueryState};
 use crate::race_detector::RaceDetector;
 use crate::table::columns::get_opposite_column;
@@ -306,8 +305,7 @@ impl TableView {
         let limit = first_limit.map_or(self.limit, |limit| limit.min(self.limit));
         // SAFETY: only the query uses the keys meanwhile. It adds the keys of the objects that match.
         let mut state = QueryState::new(limit, Collect::Keys(unsafe { &mut *self.keys.as_ptr() }));
-        // SAFETY: this is a query.
-        unsafe { do_find_all(query.as_ptr(), &mut state) } // Throws
+        query.do_find_all(&mut state); // Throws
     }
 
     /// `apply_descriptor_ordering(ordering)`

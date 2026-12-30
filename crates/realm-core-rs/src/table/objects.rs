@@ -119,11 +119,6 @@ pub extern "C" fn get_state(t: &Table) -> *const c_char {
     state.as_ptr()
 }
 
-/// `bool Table::is_nullable(ColKey) const`
-pub extern "C" fn is_nullable(_t: *const u8, col_key: i64) -> bool {
-    col_attrs(col_key) & ATTR_NULLABLE != 0
-}
-
 /// `size_t Table::get_index_in_group() const noexcept`
 pub extern "C" fn get_index_in_group(t: &Table) -> usize {
     if t.parent_group().is_some() { t.top.ndx_in_parent() } else { usize::MAX }

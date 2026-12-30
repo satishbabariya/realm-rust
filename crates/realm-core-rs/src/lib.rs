@@ -92,6 +92,7 @@ pub(crate) mod dictionary;
 pub(crate) mod query_engine;
 #[cfg(not(test))]
 pub(crate) mod query_expression;
+pub(crate) mod needles;
 #[cfg(not(test))]
 pub(crate) mod query;
 #[cfg(not(test))]

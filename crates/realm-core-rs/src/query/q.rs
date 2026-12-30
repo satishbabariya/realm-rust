@@ -3,20 +3,14 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::ptr::null_mut;
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
-use super::inline::wr;
-use super::or_node::{orn, or_construct, OR_SIZE};
+use super::nodes::{self, All, Node};
 use super::query_box::SharedOrdering;
 use crate::abi::layout as L;
-use crate::cxx::operator_new;
 use crate::obj_list::ObjList;
-use crate::query_engine::{
-    expression_node_c1, notn, parent_default_construct, pn, set_table as node_set_table, v_clone, v_delete, HeapGuard, NOT_SIZE,
-};
 use crate::table::Table;
-use crate::table_ref::{const_table_ref_bool, table_ref_arrow};
+use crate::table_ref::const_table_ref_bool;
 use crate::table_view::TableView;
 use crate::transaction::import::{import_obj_list, import_table};
 use crate::transaction::Transaction;
@@ -40,9 +34,10 @@ pub(crate) struct Query {
 const _: () = assert!(size_of::<Query>() <= L::Query_SIZE && align_of::<Query>() == 8);
 
 /// `QueryGroup`
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct QueryGroup {
-    root_node: NodeSlot,
+    /// They change as the query runs. C++ copies the query before that, except where it runs in one thread at a time.
+    conditions: Mutex<All>,
     pending_not: bool,
     state: State,
 }
@@ -51,7 +46,7 @@ struct QueryGroup {
 enum State {
     #[default]
     Default,
-    /// The next condition is an alternative.
+    /// The next condition is an alternative. The conditions are only an `OR`.
     OrCondition,
     /// The next condition belongs to the last alternative.
     OrConditionChildren,
@@ -68,48 +63,25 @@ pub(crate) fn qp(q: *const u8) -> *mut Query {
     q.cast_mut().cast()
 }
 
-/// `std::unique_ptr<ParentNode>`
-pub(crate) struct NodeSlot(pub(crate) *mut u8);
-
-impl NodeSlot {
-    pub(crate) fn slot(&mut self) -> *mut *mut u8 {
-        &mut self.0
+impl QueryGroup {
+    /// The conditions. What a run of the query has left in them does not matter for the next one.
+    fn lock(&self) -> MutexGuard<'_, All> {
+        self.conditions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn is_null(&self) -> bool {
-        self.0.is_null()
+    fn conditions(&mut self) -> &mut All {
+        self.conditions.get_mut().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn take(&mut self) -> NodeSlot {
-        core::mem::take(self)
-    }
-
-    /// `node->add_child(std::move(child))`
-    fn add_child(&self, mut child: NodeSlot) {
-        // SAFETY: this has a node, which takes the child.
-        unsafe { super::node::parent_node_add_child(self.0, child.slot()) } // Throws
+    fn alternatives(&mut self) -> &mut Vec<All> {
+        self.conditions().alternatives().expect("the conditions are an `OR`")
     }
 }
 
-impl Default for NodeSlot {
-    fn default() -> Self {
-        NodeSlot(null_mut())
-    }
-}
-
-impl Clone for NodeSlot {
+impl Clone for QueryGroup {
     fn clone(&self) -> Self {
-        // SAFETY: the slot has null or a node.
-        NodeSlot(if self.is_null() { null_mut() } else { unsafe { v_clone(self.0) } }) // Throws
-    }
-}
-
-impl Drop for NodeSlot {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: the slot has a node that it alone owns.
-            unsafe { v_delete(self.0) }
-        }
+        let conditions = Mutex::new(self.lock().clone()); // Throws
+        QueryGroup { conditions, pending_not: self.pending_not, state: self.state }
     }
 }
 
@@ -214,13 +186,9 @@ impl Query {
             if const_table_ref_bool(&base_table) {
                 query.set_table(base_table); // Throws
             }
-            query.add_expression_node(expression); // Throws
+            query.add_node(nodes::expression(expression.replace(core::ptr::null_mut()))); // Throws
         }
         query
-    }
-
-    pub(crate) fn as_ptr(&self) -> *mut u8 {
-        (&raw const *self).cast_mut().cast()
     }
 
     // --- What it searches ------------------------------------------------------------------------------
@@ -253,66 +221,51 @@ impl Query {
         }
         check_table(&table); // Throws
         self.table = table;
-        if self.has_table() && self.has_conditions() {
-            // SAFETY: there is a condition.
-            unsafe { node_set_table(self.root_node(), table) } // Throws
+        if self.has_table() {
+            if let Some(group) = self.groups.first_mut() {
+                group.conditions().set_table(table); // Throws
+            }
         }
     }
 
     // --- Conditions ------------------------------------------------------------------------------------
 
-    /// The node of the first condition, or null.
-    pub(crate) fn root_node(&self) -> *mut u8 {
-        self.groups[0].root_node.0
+    /// The conditions, for a run of the query.
+    pub(super) fn conditions(&self) -> MutexGuard<'_, All> {
+        self.groups[0].lock()
     }
 
     /// `has_conditions()`
     pub(crate) fn has_conditions(&self) -> bool {
-        self.groups.first().is_some_and(|group| !group.root_node.is_null())
+        self.groups.first().is_some_and(|group| !group.lock().is_empty())
     }
 
     fn last_group(&mut self) -> &mut QueryGroup {
         self.groups.last_mut().expect("a query has a group")
     }
 
-    /// `add_node(node)`. The slot must have a node.
-    pub(crate) fn add_node(&mut self, node: NodeSlot) {
+    /// `add_node(node)`
+    pub(crate) fn add_node(&mut self, node: Node) {
+        self.add_all(node.into()); // Throws
+    }
+
+    /// Adds conditions that must all be true.
+    fn add_all(&mut self, mut conditions: All) {
         if self.has_table() {
-            // SAFETY: the slot has a node.
-            unsafe { node_set_table(node.0, self.table) }; // Throws
+            conditions.set_table(self.table); // Throws
         }
         let group = self.last_group();
         match group.state {
-            State::Default if group.root_node.is_null() => group.root_node = node,
-            State::Default => group.root_node.add_child(node), // Throws
+            State::Default => group.conditions().and(conditions),
             State::OrCondition => {
-                let node = core::mem::ManuallyDrop::new(node).0;
-                // SAFETY: the root is an `OrNode`, which takes this node.
-                unsafe { (*orn(group.root_node.0)).conditions.push(&node.expose_provenance().to_ne_bytes()) }; // Throws
+                group.alternatives().push(conditions);
                 group.state = State::OrConditionChildren;
             }
             State::OrConditionChildren => {
-                // SAFETY: the root is an `OrNode` that has a condition.
-                let last = unsafe { (*orn(group.root_node.0)).conditions.end.cast::<*mut u8>().sub(1).read() };
-                let last = core::mem::ManuallyDrop::new(NodeSlot(last));
-                last.add_child(node); // Throws
+                group.alternatives().last_mut().expect("the `OR` has an alternative").and(conditions);
             }
         }
         self.handle_pending_not(); // Throws
-    }
-
-    /// `add_expression_node(expression)`
-    ///
-    /// # Safety
-    /// `expression` must have an `Expression`, which this takes.
-    pub(crate) unsafe fn add_expression_node(&mut self, expression: *mut *mut u8) {
-        // SAFETY: same contract. The constructor does not throw.
-        let node = unsafe {
-            let node = operator_new(L::ExpressionNode_SIZE);
-            expression_node_c1(node, expression);
-            NodeSlot(node)
-        };
-        self.add_node(node); // Throws
     }
 
     /// `group()`
@@ -325,9 +278,10 @@ impl Query {
         if self.groups.len() < 2 {
             return;
         }
-        let ended = self.groups.pop().expect("there are two groups");
-        if !ended.root_node.is_null() {
-            self.add_node(ended.root_node); // Throws
+        let mut ended = self.groups.pop().expect("there are two groups");
+        let conditions = core::mem::take(ended.conditions());
+        if !conditions.is_empty() {
+            self.add_all(conditions); // Throws
         }
         self.handle_pending_not(); // Throws
     }
@@ -345,9 +299,9 @@ impl Query {
         }
         let group = self.last_group();
         group.pending_not = false;
-        let condition = group.root_node.take();
-        if !condition.is_null() {
-            self.add_node(new_not_node(condition)); // Throws
+        let conditions = core::mem::take(group.conditions());
+        if !conditions.is_empty() {
+            self.add_node(nodes::not(conditions)); // Throws
         }
         self.end_group(); // Throws
     }
@@ -355,17 +309,15 @@ impl Query {
     /// `Or()`
     pub(crate) fn or(&mut self) {
         let ndx = self.groups.len() - 1;
-        if self.groups[ndx].state != State::OrConditionChildren {
-            let mut condition = self.groups[ndx].root_node.take();
-            // SAFETY: the memory is for an `OrNode`, which takes the condition.
-            let node = unsafe {
-                let node = operator_new(OR_SIZE);
-                let guard = HeapGuard(node, OR_SIZE);
-                or_construct(node, condition.slot()); // Throws
-                core::mem::forget(guard);
-                NodeSlot(node)
-            };
-            self.add_node(node); // Throws
+        match self.groups[ndx].state {
+            State::Default => {
+                let conditions = core::mem::take(self.groups[ndx].conditions());
+                let alternatives = if conditions.is_empty() { Vec::new() } else { vec![conditions] };
+                self.add_node(nodes::or(alternatives)); // Throws
+            }
+            // The last alternative has no conditions. C++ uses a null pointer then.
+            State::OrCondition => self.groups[ndx].alternatives().push(All::default()),
+            State::OrConditionChildren => {}
         }
         // The group is gone if it was for a `Not()`.
         if let Some(group) = self.groups.get_mut(ndx) {
@@ -375,28 +327,15 @@ impl Query {
 
     /// `and_query(std::move(other))`
     pub(crate) fn and_query(&mut self, other: &mut Query) {
-        let condition = other.groups[0].root_node.take();
-        if condition.is_null() {
+        let conditions = core::mem::take(other.groups[0].conditions());
+        if conditions.is_empty() {
             return;
         }
-        self.add_node(condition); // Throws
+        self.add_all(conditions); // Throws
         if let Some(collection) = other.collection.take() {
             self.collection = Some(collection);
             self.is_collection_first = true;
         }
-    }
-}
-
-/// `NotNode(condition)`
-fn new_not_node(condition: NodeSlot) -> NodeSlot {
-    // SAFETY: the memory is for a `NotNode`, which takes the condition. Nothing here throws once it has the memory.
-    unsafe {
-        let node = operator_new(NOT_SIZE);
-        parent_default_construct(node);
-        (*pn(node)).dt = 50.0;
-        (*notn(node)).condition = core::mem::ManuallyDrop::new(condition).0;
-        wr(node, 0, crate::query_engine::rtti::not_node_vptr());
-        NodeSlot(node)
     }
 }
 
@@ -427,59 +366,4 @@ pub(crate) unsafe fn query_copy_c1(q: *mut u8, source: *const u8) {
 pub(crate) unsafe fn query_c1_expr(q: *mut u8, expression: *mut *mut u8) {
     // SAFETY: same contract.
     unsafe { qp(q).write(Query::of_expression(expression)) } // Throws
-}
-
-/// `add_node(std::move(node))`
-///
-/// # Safety
-/// `q` must be a query, and the slot have a node.
-pub(crate) unsafe fn add_node(q: *mut u8, node: *mut *mut u8) {
-    // SAFETY: same contract. The slot is empty after this.
-    unsafe { (*qp(q)).add_node(NodeSlot(node.replace(null_mut()))) } // Throws
-}
-
-/// `bool(m_table)`
-///
-/// # Safety
-/// `q` must be a query.
-#[inline]
-pub(crate) unsafe fn table_valid(q: *const u8) -> bool {
-    // SAFETY: same contract.
-    unsafe { (*qp(q)).has_table() }
-}
-
-/// `m_table->`, which throws if the ref is null or stale.
-///
-/// # Safety
-/// `q` must be a query.
-#[inline]
-pub(crate) unsafe fn table_arrow(q: *const u8) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { table_ref_arrow(&(*qp(q)).table) } // Throws
-}
-
-/// `m_table.unchecked_ptr()`
-///
-/// # Safety
-/// `q` must be a query.
-#[inline]
-pub(crate) unsafe fn table_ptr(q: *const u8) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { (*qp(q)).table.table }
-}
-
-/// # Safety
-/// `q` must be a query with a group.
-#[inline]
-pub(crate) unsafe fn root_node(q: *const u8) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { (*qp(q)).root_node() }
-}
-
-/// # Safety
-/// `q` must be a query.
-#[inline]
-pub(crate) unsafe fn has_conditions(q: *const u8) -> bool {
-    // SAFETY: same contract.
-    unsafe { (*qp(q)).has_conditions() }
 }

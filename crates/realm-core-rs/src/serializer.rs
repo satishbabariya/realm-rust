@@ -28,6 +28,7 @@ use crate::libstdcxx::{StdString, StdVec};
 use crate::printable::Print;
 use crate::object_id::ObjectIdV;
 use crate::query_expression::link_map::link_map_description;
+use crate::query_engine::CxxVec;
 use crate::query_value::TypeOfValue;
 use crate::table::objects::{find_backlink_origin, get_class_name, get_name};
 use crate::table::{Table, COLKEY_NULL};
@@ -37,7 +38,6 @@ use crate::types::{ObjLink, Printable, TableRef, Timestamp};
 use crate::uuid::UuidV;
 
 pub use crate::array_string_short::StringData;
-pub(crate) use crate::obj::get_any as obj_get_any;
 
 // --- std::string at a raw pointer -------------------------------------------------
 
@@ -98,15 +98,6 @@ pub(crate) unsafe fn s_move_construct(dst: *mut u8, src: *mut u8) {
     unsafe { StdString::move_construct(dst.cast(), src.cast()) }
 }
 
-/// `dst = std::move(src)`.
-///
-/// # Safety
-/// Both must be constructed strings, and not the same one.
-pub(crate) unsafe fn s_move_assign(dst: *mut u8, src: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { string_mut(dst).move_assign(string_mut(src)) }
-}
-
 /// `capacity()`.
 ///
 /// # Safety
@@ -141,15 +132,6 @@ pub(crate) unsafe fn s_append(s: *mut u8, bytes: &[u8]) {
 pub(crate) unsafe fn s_prepend(s: *mut u8, src: &[u8]) {
     // SAFETY: same contract.
     unsafe { string_mut(s) }.prepend(src)
-}
-
-/// `assign(src, n)` / `operator=(string_view)`
-///
-/// # Safety
-/// `s` must be a constructed `std::string`, and `src` not a part of it.
-pub(crate) unsafe fn s_assign(s: *mut u8, src: &[u8]) {
-    // SAFETY: same contract.
-    unsafe { string_mut(s) }.assign(src)
 }
 
 /// Constructs a copy of `text` at `ret`, and returns that.
@@ -576,18 +558,44 @@ pub unsafe fn print_value_type_of_value(ret: *mut u8, attributes: i64) -> *mut u
 pub struct SerialisationState {
     subquery_prefix_list: StdVec<StdString>,
     group: *mut u8,
+    /// The table of the links that a comparison is about. Only the expressions use it.
+    target_table: TableRef,
 }
 const _: () = {
+    assert!(size_of::<SerialisationState>() == L::SerialisationState_SIZE);
+    assert!(offset_of!(SerialisationState, target_table) == L::SerialisationState_target_table);
     assert!(offset_of!(SerialisationState, subquery_prefix_list) == L::SerialisationState_subquery_prefix_list);
     assert!(offset_of!(SerialisationState, group) == L::SerialisationState_group);
 };
 
+impl Drop for SerialisationState {
+    fn drop(&mut self) {
+        for name in self.subquery_prefix_list.as_mut_slice() {
+            // SAFETY: the list has constructed strings, which are not used again.
+            unsafe { crate::unicode::std_string_dispose((&raw mut *name).cast()) };
+        }
+        // SAFETY: the vector has this layout, and no strings any more.
+        unsafe { (*(&raw mut self.subquery_prefix_list).cast::<CxxVec<32>>()).free_storage() }
+    }
+}
+
 impl SerialisationState {
+    /// `SerialisationState(group)`
+    pub(crate) fn new(group: Option<&Group>) -> Self {
+        let group = group.map_or(core::ptr::null_mut(), Group::as_ptr);
+        SerialisationState { subquery_prefix_list: StdVec::EMPTY, group, target_table: TableRef::NULL }
+    }
+
     /// # Safety
     /// `this` must be a live `SerialisationState` that does not change during `'a`.
-    unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
+    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
         // SAFETY: same contract.
         unsafe { &*this.cast() }
+    }
+
+    /// The group of the links in the text, or null.
+    pub(crate) fn group(&self) -> *mut u8 {
+        self.group
     }
 
     /// Appends the name of a column.

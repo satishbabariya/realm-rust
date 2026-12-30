@@ -271,20 +271,6 @@ pub(crate) unsafe fn cmp(a: &Mixed, b: &Mixed) -> Ordering {
 
 // --- export_to_type<T> --------------------------------------------------------
 
-/// The data of a string or a binary, else null. It borrows from the value.
-pub extern "C" fn export_to_string(this: &Mixed) -> StringData {
-    if this.is_type(data_type::STRING) || this.is_type(data_type::BINARY) {
-        this.get_string()
-    } else {
-        StringData::NULL
-    }
-}
-
-/// As [`export_to_string`]. A `BinaryData` has the same layout.
-pub extern "C" fn export_to_binary(this: &Mixed) -> StringData {
-    export_to_string(this)
-}
-
 // --- get<std::optional<T>> ----------------------------------------------------
 // std::optional<T> is `{T payload; bool engaged}`, trivially copyable here; the
 // repr(C) types get the same SysV classification as the C++ ones.

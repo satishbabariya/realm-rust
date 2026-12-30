@@ -83,11 +83,12 @@ impl Best {
 
 /// `QueryStateBase`
 ///
-/// The cluster and the leaf of [`QueryState::set_rows`] stay alive for as long as [`QueryState::match_row`] is called.
 pub(crate) struct QueryState<'a> {
     collect: Collect<'a>,
     match_count: usize,
     limit: usize,
+    /// The number of rows in the cluster.
+    rows: usize,
     /// The offset of the keys in the cluster, and their array if there is one.
     key_offset: u64,
     key_values: *const u8,
@@ -98,7 +99,7 @@ pub(crate) struct QueryState<'a> {
 impl<'a> QueryState<'a> {
     pub(crate) fn new(limit: usize, collect: Collect<'a>) -> Self {
         let (key_values, source) = (core::ptr::null(), core::ptr::null());
-        QueryState { collect, match_count: 0, limit, key_offset: 0, key_values, source }
+        QueryState { collect, match_count: 0, limit, rows: 0, key_offset: 0, key_values, source }
     }
 
     pub(crate) fn match_count(&self) -> usize {
@@ -120,26 +121,25 @@ impl<'a> QueryState<'a> {
     /// The matches are rows of the cluster now. A sum or an extreme needs the leaf with their values.
     ///
     /// # Safety
-    /// As the type says.
+    /// The cluster and the leaf must not change until this gets other ones, or the last call of [`match_row`](Self::match_row).
     pub(crate) unsafe fn set_rows(&mut self, cluster: &Cluster, source: Option<&Leaf<'_>>) {
+        self.rows = cluster.len();
         self.key_offset = cluster.offset();
         self.key_values = cluster.key_array();
         self.source = source.map_or(core::ptr::null(), |leaf| (&raw const *leaf).cast());
     }
 
-    /// A row matches. Returns whether to go on.
-    ///
-    /// # Safety
-    /// It must be a row of the cluster of `set_rows`.
+    /// A row of the cluster matches. Returns whether to go on.
     #[inline]
-    pub(crate) unsafe fn match_row(&mut self, ndx: usize) -> bool {
+    pub(crate) fn match_row(&mut self, ndx: usize) -> bool {
+        assert!(ndx < self.rows);
         let (key_offset, key_values, source) = (self.key_offset, self.key_values, self.source);
         let key = || {
-            // SAFETY: same contract. The array is attached.
+            // SAFETY: the array has a key for each row.
             let key = if key_values.is_null() { ndx as u64 } else { unsafe { crate::array_unsigned::get(key_values.cast_mut(), ndx) } };
             key.wrapping_add(key_offset) as i64
         };
-        // SAFETY: same contract. This is only called for a sum or an extreme, which has a leaf.
+        // SAFETY: this is only called for a sum or an extreme, which has a leaf with a value for each row.
         self.add(key, || unsafe { (*source).get_any(ndx) })
     }
 

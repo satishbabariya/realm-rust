@@ -228,51 +228,6 @@ pub unsafe extern "C" fn find_first_equal(this: *mut u8, value: Timestamp, begin
     unsafe { Timestamps::new(this).find(value, begin, end, |o| o == Some(Ordering::Equal), |null| null) }
 }
 
-/// `find_first<NotEqual>`
-///
-/// # Safety
-/// As for [`find_first_equal`].
-pub unsafe extern "C" fn find_first_not_equal(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
-    // SAFETY: same contract.
-    unsafe { Timestamps::new(this).find(value, begin, end, |o| o != Some(Ordering::Equal), |null| !null) }
-}
-
-/// `find_first<Greater>`
-///
-/// # Safety
-/// As for [`find_first_equal`].
-pub unsafe extern "C" fn find_first_greater(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
-    // SAFETY: same contract.
-    unsafe { Timestamps::new(this).find(value, begin, end, |o| o.is_some_and(Ordering::is_gt), |_| false) }
-}
-
-/// `find_first<Less>`
-///
-/// # Safety
-/// As for [`find_first_equal`].
-pub unsafe extern "C" fn find_first_less(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
-    // SAFETY: same contract.
-    unsafe { Timestamps::new(this).find(value, begin, end, |o| o.is_some_and(Ordering::is_lt), |_| false) }
-}
-
-/// `find_first<GreaterEqual>`
-///
-/// # Safety
-/// As for [`find_first_equal`].
-pub unsafe extern "C" fn find_first_greater_equal(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
-    // SAFETY: same contract.
-    unsafe { Timestamps::new(this).find(value, begin, end, |o| o.is_some_and(Ordering::is_ge), |null| null) }
-}
-
-/// `find_first<LessEqual>`
-///
-/// # Safety
-/// As for [`find_first_equal`].
-pub unsafe extern "C" fn find_first_less_equal(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
-    // SAFETY: same contract.
-    unsafe { Timestamps::new(this).find(value, begin, end, |o| o.is_some_and(Ordering::is_le), |null| null) }
-}
-
 /// `size_t ArrayTimestamp::find_first_in_range(Timestamp from, Timestamp to,
 /// size_t start, size_t end) const`. Nulls are never in range.
 ///

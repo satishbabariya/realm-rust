@@ -7819,6 +7819,25 @@ Now `parser/syntax.rs` has the tree (enums, with ids in place of pointers), `lex
 The strings of a generator found all of this, not the random runs of the query probe. It made 90,000 strings, a third of them valid,
 and compared the description, the count, the results and the error. Some of its strings are now in the query probe.
 
+## The conditions of a query are Rust types
+
+`query/nodes/` replaces `ParentNode`, its derived classes and their function tables. A condition implements the trait `Condition`. A
+`Query` has a group of conditions, and an "or" or a "not" has groups of its own. `query/q_exec.rs` runs them.
+
+- The conditions take turns: the one with the lowest cost looks for matches, and the others test them. The costs and the statistics must
+  be those of C++, because they decide the order in which an aggregate or a limit sees the rows.
+- C++ runs a const `Query` that changes its nodes. Several threads can have the same query, so the group is in a `Mutex`.
+- `IN` compares with the values in the order of a `std::unordered_set`, and the description of the query shows it. `needles.rs` puts new
+  values where libstdc++ puts them. A copy of the set of the text condition inserts them anew, which turns the order around. So the
+  number of copies of a query still counts.
+- The condition for texts without case has zeros in place of a text that is not UTF-8. C++ has an empty string there, but still reads as
+  many bytes as the text has.
+- A query without conditions has no condition to ask for the best one. Every row matches then.
+- An index on a column gives the matches of `==` at once (`All::take_indexed`), but only when that condition has the lowest cost.
+- `ExpressionNode` and the path of a full text search still hold C++ objects: `Expression` and `LinkMap`.
+
+The layouts of the replaced classes are gone from `abi/layout.rs` and from the layout probe.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of

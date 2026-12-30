@@ -2197,8 +2197,9 @@ pub unsafe extern "C-unwind" fn columns_string_fulltext(ret: *mut u8, this: *con
         let qp = q.as_mut_ptr().cast::<u8>();
         qp.cast::<Query>().write(Query::of_table(own));
         let _g = QueryGuard(qp);
-        let r = crate::query::q_build::fulltext_link_map(qp, rd(this, CS_COL), crate::types::StringData { data, size }, lm);
-        query_copy(ret, r);
+        let text = crate::types::StringData { data, size }.as_bytes();
+        (*qp.cast::<Query>()).fulltext_by_path(rd(this, CS_COL), text, crate::query::nodes::Path::copy_of(lm));
+        query_copy(ret, qp);
         ret
     }
 }

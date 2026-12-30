@@ -59,9 +59,6 @@ mod options;
 mod shared;
 pub(crate) mod txn;
 
-pub(crate) use crate::shared_ptr::{
-    sp_add_ref, sp_release,
-};
 use commit_helper::AsyncCommitHelper;
 pub(crate) use options::durability;
 pub(crate) use shared::WriteMonitor;

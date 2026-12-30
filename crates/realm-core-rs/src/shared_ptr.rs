@@ -7,7 +7,6 @@
 use core::mem::offset_of;
 use core::ptr::null_mut;
 use core::sync::atomic::AtomicI32;
-use core::sync::atomic::Ordering::Relaxed;
 
 use crate::abi::vtable::{address_point, si_class_type_info, Slot};
 
@@ -31,15 +30,6 @@ struct Block<T> {
     object: T,
 }
 const _: () = assert!(offset_of!(Block<u64>, use_count) == 8 && offset_of!(Block<u64>, object) == 16);
-
-/// `_Sp_counted_base::_M_add_ref_copy()`
-///
-/// # Safety
-/// `control` must be a control block that is not expired.
-pub(crate) unsafe fn sp_add_ref(control: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { &*control.cast::<Block<()>>() }.use_count.fetch_add(1, Relaxed);
-}
 
 /// `_Sp_counted_base::_M_release()`
 ///

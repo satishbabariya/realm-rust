@@ -18,11 +18,9 @@ use crate::db::txn::TransactionRef;
 use crate::libstdcxx::LocalVec;
 use crate::obj::{table_get_class_name, NULL_KEY};
 use crate::query::q::Query;
-use crate::query::q_exec::get_description_safe;
 use crate::transaction::import::import_collection;
 use crate::table::{table_versions_eq, Table, TableVersion};
 use crate::table_view::{DescriptorOrdering, TableView};
-use crate::to_string::with_built_string;
 use crate::transaction::{Stage, Transaction};
 
 /// `PayloadPolicy::Move`
@@ -39,12 +37,8 @@ impl Query {
     }
 
     /// `get_description_safe()`, if the query has conditions.
-    fn conditions(&self) -> Option<Vec<u8>> {
-        // SAFETY: this is a query. The function constructs the string.
-        let describe = || unsafe {
-            with_built_string(|text| _ = get_description_safe(text.cast(), self.as_ptr()), <[u8]>::to_vec)
-        };
-        self.has_conditions().then(describe)
+    fn conditions_text(&self) -> Option<Vec<u8>> {
+        self.has_conditions().then(|| self.description_safe())
     }
 
     /// `view_owner_obj_key()`: the key of the object that has the collection to which the query is restricted, or the null
@@ -237,7 +231,7 @@ pub(super) fn results_notifier(
         let mut text = b"'".to_vec();
         text.extend(class_name(query.live_table()?)); // Throws
         text.push(b'\'');
-        if let Some(conditions) = query.conditions() {
+        if let Some(conditions) = query.conditions_text() {
             text.extend([b" where \"", &conditions[..], b"\""].concat());
         }
         Some(text)

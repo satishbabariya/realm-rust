@@ -115,16 +115,6 @@ fn load8(data: &[u8], i: usize) -> u64 {
     u64::from_ne_bytes(bytes)
 }
 
-/// `size_t realm::murmur2_or_cityhash(const unsigned char* data, size_t len) noexcept`
-/// — `Murmur2OrCityHash<sizeof(void*)>`, i.e. CityHash64 on 64-bit targets.
-///
-/// # Safety
-/// `data` must be readable for `len` bytes. It may be null if `len` is 0.
-pub unsafe extern "C" fn murmur2_or_cityhash(data: *const u8, len: usize) -> usize {
-    // SAFETY: same contract.
-    hash_bytes(unsafe { StringData { data, size: len }.as_bytes() }.unwrap_or_default())
-}
-
 /// `murmur2_or_cityhash` of `data`.
 pub(crate) fn hash_bytes(data: &[u8]) -> usize {
     if cfg!(target_pointer_width = "64") {

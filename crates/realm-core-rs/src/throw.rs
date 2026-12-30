@@ -58,12 +58,6 @@ pub(crate) fn throw_length_error(message: &[u8]) -> ! {
     throw_foreign(Class::StdLogicError, message)
 }
 
-/// `std::__throw_out_of_range_fmt(...)`. The format is for `util::format`.
-#[cold]
-pub(crate) fn throw_out_of_range(fmt: &CStr, ndx: usize, len: usize) -> ! {
-    throw_foreign(Class::StdOutOfRange, &format(fmt, &[ndx, len].map(|value| Printable::uint(value as u64))))
-}
-
 /// `throw std::runtime_error(message)`
 #[cold]
 pub(crate) fn throw_runtime_error(message: &[u8]) -> ! {

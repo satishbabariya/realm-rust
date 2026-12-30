@@ -17,6 +17,9 @@ pub(crate) fn col_type(ck: i64) -> i32 {
 pub(crate) fn col_attrs(ck: i64) -> u32 {
     ((ck as u64 >> 22) & 0xff) as u32
 }
+pub(crate) fn is_nullable(ck: i64) -> bool {
+    col_attrs(ck) & ATTR_NULLABLE != 0
+}
 pub(crate) const ATTR_INDEXED: u32 = 1;
 pub(crate) const ATTR_NULLABLE: u32 = 16;
 pub(crate) const ATTR_LIST: u32 = 32;
