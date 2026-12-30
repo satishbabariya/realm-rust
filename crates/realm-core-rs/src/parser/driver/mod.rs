@@ -18,7 +18,7 @@ use crate::table::columns::get_parent_group;
 use crate::table::objects::get_class_name;
 use crate::table::Table;
 use crate::throw::{format, throw, throw_foreign, Class};
-use crate::types::{Printable, StringData};
+use crate::types::{Printable};
 
 mod aggregates;
 mod args;

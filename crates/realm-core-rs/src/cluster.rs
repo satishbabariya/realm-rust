@@ -538,8 +538,7 @@ impl Cluster {
 
     /// `do_insert_mixed(ndx, col, value, origin_key)`
     fn insert_mixed(&self, ndx: usize, col_key: i64, value: &Mixed, origin_key: i64) {
-        // SAFETY: the data of a value for a field is readable.
-        unsafe { self.leaf(col_key).mixed_mut().insert(ndx, value) }; // Throws
+        self.leaf(col_key).mixed_mut().insert(ndx, value); // Throws
         if value.is_type(data_type::TYPED_LINK) {
             let fail = |message| throw(Class::IllegalOperation, code::IllegalOperation, message);
             if self.table().is_asymmetric() {
@@ -587,9 +586,7 @@ impl Cluster {
                     let has_data = value.is_type(data_type::STRING) || value.is_type(data_type::BINARY);
                     assert!(value.is_null() || has_data || !matches!(kind, Kind::String | Kind::Binary));
                     let is_nullable = attributes & ATTR_NULLABLE != 0;
-                    // SAFETY: a value with a pointer has one if the class needs that. Its data is
-                    // readable. The bits of any other value are valid for each class.
-                    unsafe { self.leaf(col_key).insert_value(ndx, &value, is_nullable) } // Throws
+                    self.leaf(col_key).insert_value(ndx, &value, is_nullable) // Throws
                 }
                 None => {}
             }

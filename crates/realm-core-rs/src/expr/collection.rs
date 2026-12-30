@@ -67,7 +67,7 @@ impl Storage {
 trait List {
     fn len(&self) -> usize;
     /// `Mixed(list.get(ndx))`
-    fn get(&self, ndx: usize) -> Mixed;
+    fn get(&self, ndx: usize) -> Mixed<'_>;
     /// `op.accumulate(v)` for each `v` that is not null.
     fn accumulate(&self, op: &mut Accumulator);
 }
@@ -77,7 +77,7 @@ impl<E: Element> List for BTree<E> {
         BTree::len(self)
     }
 
-    fn get(&self, ndx: usize) -> Mixed {
+    fn get(&self, ndx: usize) -> Mixed<'_> {
         E::to_mixed(BTree::get(self, ndx)) // Throws
     }
 
@@ -126,7 +126,7 @@ fn with_list<R>(storage: Storage, alloc: *const u8, r#ref: usize, f: impl FnOnce
 /// The ref at `ndx` of the list refs. In `list + list` the second list gets the index of the first one, which can
 /// be past its end: C++ reads behind the values there, and this reads no list.
 fn ref_at(refs: &Values, ndx: usize) -> usize {
-    refs.as_slice().get(ndx).map_or(0, |value| value.w[0] as usize)
+    refs.as_slice().get(ndx).map_or(0, |value| value.payload()[0] as usize)
 }
 
 // --- `aggregate_operations` ---
@@ -174,7 +174,8 @@ pub(crate) struct Accumulator {
     op: AggOp,
     /// How `T` sums, if it does.
     kind: Option<SumKind>,
-    best: Option<Agg>,
+    /// The data is where that of [`Values`] is.
+    best: Option<Agg<'static>>,
     total: Total,
     count: usize,
 }
@@ -189,24 +190,24 @@ impl Accumulator {
         Accumulator { op, kind, best: None, total, count: 0 }
     }
 
-    fn accumulate<E: Element>(&mut self, v: &E::V) {
+    fn accumulate<E: Element>(&mut self, v: &E::V<'_>) {
         self.add(E::agg(v), || E::to_mixed(*v));
     }
 
     /// `op.accumulate(value)` for a value that is not null: `value` is it after `valid_for_agg`, and `mixed` gives
     /// it as a `Mixed`, which `Sum<Mixed>` and `Average<Mixed>` add.
-    pub(crate) fn add(&mut self, value: Option<Agg>, mixed: impl FnOnce() -> Mixed) {
+    pub(crate) fn add<'v>(&mut self, value: Option<Agg<'v>>, mixed: impl FnOnce() -> Mixed<'v>) {
         match self.op {
             AggOp::Min | AggOp::Max => {
                 let Some(value) = value else { return };
                 let order = if self.op == AggOp::Min { core::cmp::Ordering::Less } else { core::cmp::Ordering::Greater };
                 let better = match &self.best {
                     None => true,
-                    // SAFETY: the data of both is in the file or the query, which do not change meanwhile.
-                    Some(best) => unsafe { value.compare(best) == Some(order) },
+                    Some(best) => value.compare(best) == Some(order),
                 };
                 if better {
-                    self.best = Some(value);
+                    // SAFETY: the data stays where it is during the evaluation, as said for the field.
+                    self.best = Some(unsafe { value.outliving() });
                 }
             }
             AggOp::Sum | AggOp::Avg => {
@@ -250,7 +251,7 @@ impl Accumulator {
     }
 
     /// `op.result()`
-    pub(crate) fn result(&self) -> Mixed {
+    pub(crate) fn result(&self) -> Mixed<'_> {
         match (self.op, self.total) {
             (AggOp::Min | AggOp::Max, _) => self.best.map_or(Mixed::NULL, Agg::to_mixed),
             (AggOp::Sum, Total::Int(sum)) => Mixed::from_int(sum),
@@ -582,7 +583,7 @@ impl Collection {
                     ctrl.path_only_unary_keys = false;
                 }
                 for key in links {
-                    let value = base.target().clusters.get(key).value(base.column); // Throws
+                    let value = base.target().clusters.value(key, base.column); // Throws
                     if !value.is_null() {
                         // SAFETY: as in `evaluate_list_mixed`.
                         unsafe { ctrl.get_any(value, 0) }; // Throws
@@ -895,11 +896,11 @@ impl Subexpr for ElementLength {
                     let v = list.get(j); // Throws
                     if mixed {
                         if !v.is_null() && matches!(v.data_type(), dt::STRING | dt::BINARY) {
-                            sizes.push(v.w[1] as i64);
+                            sizes.push(v.payload()[1] as i64);
                         }
                     } else {
                         // The size of a null string or binary is 0.
-                        sizes.push(if v.is_null() { 0 } else { v.w[1] as i64 });
+                        sizes.push(if v.is_null() { 0 } else { v.payload()[1] as i64 });
                     }
                 }
             }); // Throws
@@ -926,7 +927,7 @@ impl CollectionAggregate {
     }
 
     /// `do_dictionary_agg(dict)`
-    fn dictionary_aggregate(&self, dictionary: &Dictionary) -> Mixed {
+    fn dictionary_aggregate<'d>(&self, dictionary: &'d Dictionary) -> Mixed<'d> {
         dictionary.aggregate_attached(self.op.aggregate()) // Throws
     }
 
@@ -963,8 +964,11 @@ impl CollectionAggregate {
                 let table = self.list.get_base_table();
                 let alloc = table_of(&table).allocator().cast_mut();
                 // SAFETY: the ref is that of a dictionary in the file of the base table, whose allocator this is.
-                let value = unsafe { Dictionary::with_ref(alloc, base.column, r#ref, |d| self.dictionary_aggregate(d)) }; // Throws
-                destination.set(0, value);
+                unsafe {
+                    Dictionary::with_ref(alloc, base.column, r#ref, |dictionary| {
+                        destination.set(0, self.dictionary_aggregate(dictionary)) // Throws
+                    })
+                }
             } else {
                 self.set_empty(destination, 0);
             }
@@ -1067,16 +1071,12 @@ impl Subexpr for DictionaryKeys {
 
     fn evaluate(&mut self, index: &mut Index, destination: &mut Values) {
         let set_keys = |dictionary: &Dictionary, by_ref: bool, destination: &mut Values| {
-            let mut keys = Vec::new();
+            destination.init(true, 0);
             // One of a ref alone has no owner to update from.
             if by_ref {
-                dictionary.for_each_string_key_attached(|key| keys.push(key)) // Throws
+                dictionary.for_each_string_key_attached(|key| destination.push(key)) // Throws
             } else {
-                dictionary.for_each_string_key(|key| keys.push(key)) // Throws
-            }
-            destination.init(true, keys.len()); // Throws
-            for (n, key) in keys.into_iter().enumerate() {
-                destination.set(n, key);
+                dictionary.for_each_string_key(|key| destination.push(key)) // Throws
             }
         };
         if self.link_map.has_links() {

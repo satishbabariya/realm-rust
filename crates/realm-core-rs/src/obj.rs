@@ -22,7 +22,7 @@ use crate::group::Group;
 use crate::libstdcxx::StdVec;
 use crate::table::Table;
 use crate::throw::{throw, throw_format, Class};
-use crate::types::{data_type, BinaryData, Mixed, ObjectKeys, StringData, Timestamp};
+use crate::types::{data_type, Mixed, ObjectKeys, Timestamp};
 pub(crate) use crate::table::columns::{
     get_opposite_column as table_get_opposite_column,
 };
@@ -239,7 +239,7 @@ impl Obj {
     }
 
     /// `get_primary_key()`: the key of the object if the table has no column for it.
-    pub(crate) fn primary_key(&self) -> Mixed {
+    pub(crate) fn primary_key(&self) -> Mixed<'_> {
         match self.table().primary_key_col() {
             COL_NULL => mixed_key(self.key),
             col => self.value(col), // Throws
@@ -307,9 +307,8 @@ impl Obj {
 
     /// `build_index(ColKey)`: a [`stable_index`] for the collection in a column.
     ///
-    /// # Safety
     /// The column must be one of the table, with collections or with values of any type.
-    unsafe fn build_index(&self, col: i64) -> u64 {
+    fn build_index(&self, col: i64) -> u64 {
         if col_has(col, ATTR_COLLECTION) {
             return stable_index(col, 0);
         }
@@ -318,9 +317,8 @@ impl Obj {
 
     /// `check_index(StableIndex)`: whether the collection of the index still exists.
     ///
-    /// # Safety
     /// The index must be from [`build_index`](Self::build_index), for an object of this table.
-    unsafe fn check_index(&self, index: u64) -> bool {
+    fn check_index(&self, index: u64) -> bool {
         si_is_collection(index) || self.collection_key(si_index(index)) == si_salt(index) // Throws
     }
 
@@ -381,41 +379,35 @@ pub(crate) fn col_has(c: i64, attr: u64) -> bool {
 }
 
 // Mixed::m_type is DataType + 1.
-pub(crate) const MT_LINK: u32 = 13;
-pub(crate) const MT_OBJECTID: u32 = 16;
-pub(crate) const MT_TYPEDLINK: u32 = 17;
-pub(crate) const MT_UUID: u32 = 18;
-const _: () = assert!(MT_TYPEDLINK == L::Mixed_TYPE_TYPEDLINK && MT_LINK == L::Mixed_TYPE_LINK);
-const _: () = assert!(MT_OBJECTID == L::Mixed_TYPE_OBJECTID && MT_UUID == L::Mixed_TYPE_UUID);
 
 /// `Mixed()`
-pub(crate) const fn mixed_null() -> Mixed {
+pub(crate) const fn mixed_null() -> Mixed<'static> {
     Mixed::NULL
 }
-pub(crate) fn mixed_int(v: i64) -> Mixed {
+pub(crate) fn mixed_int(v: i64) -> Mixed<'static> {
     Mixed::from_int(v)
 }
 /// `Mixed(ObjKey)`: null for a null key.
-pub(crate) fn mixed_key(k: i64) -> Mixed {
+pub(crate) fn mixed_key(k: i64) -> Mixed<'static> {
     if k == NULL_KEY { Mixed::NULL } else { Mixed::new(data_type::LINK, [k as u64, 0]) }
 }
 /// `Mixed(ref, CollectionType)`
-pub(crate) fn mixed_ref(r: usize, t: i32) -> Mixed {
+pub(crate) fn mixed_ref(r: usize, t: i32) -> Mixed<'static> {
     Mixed::new(t, [r as u64, 0])
 }
 /// `Mixed(StringData)`: null for a null string.
-pub(crate) fn mixed_string(s: StringData) -> Mixed {
-    s.into()
+pub(crate) fn mixed_string(s: Option<&[u8]>) -> Mixed<'_> {
+    Mixed::text(s)
 }
 /// `Mixed(Timestamp)`: null for a null timestamp.
-pub(crate) fn mixed_timestamp(t: Timestamp) -> Mixed {
+pub(crate) fn mixed_timestamp(t: Timestamp) -> Mixed<'static> {
     if t.is_null {
         return Mixed::NULL;
     }
     Mixed::new(data_type::TIMESTAMP, [t.seconds as u64, (t.nanoseconds as u32).into()])
 }
 /// `Mixed(Decimal128)`: null for the null decimal.
-pub(crate) fn mixed_decimal(d: Decimal128) -> Mixed {
+pub(crate) fn mixed_decimal(d: Decimal128) -> Mixed<'static> {
     if d.is_null() { Mixed::NULL } else { Mixed::new(data_type::DECIMAL, d.w) }
 }
 

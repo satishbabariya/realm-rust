@@ -416,7 +416,7 @@ impl Results {
     }
 
     /// `get_any(index)`
-    pub(crate) fn get(&self, index: usize) -> Mixed {
+    pub(crate) fn get(&self, index: usize) -> Mixed<'_> {
         let state = &mut *self.state();
         self.validate_read(); // Throws
         self.ensure_up_to_date(state, Evaluate::Normal); // Throws
@@ -522,11 +522,9 @@ impl Results {
             Mode::Collection => match &state.list_indices {
                 Some(indices) => index_or_npos(indices.iter().position(|index| {
                     let element = self.elements().get_any(*index); // Throws
-                    // SAFETY: the data of both values can be read.
-                    unsafe { mixed::compare(value, &element) == 0 }
+                    mixed::compare(value, &element) == 0
                 })),
-                // SAFETY: the data of the value can be read.
-                None => unsafe { self.elements().find_any(*value) }, // Throws
+                None => self.elements().find_any(*value), // Throws
             },
             _ => usize::MAX,
         }

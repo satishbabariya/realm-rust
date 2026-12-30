@@ -18,7 +18,7 @@ use crate::to_string::written_into;
 /// `BacklinkTraverser`: finds the index of the link to `target`, for a collection with an index.
 struct BacklinkTraverser<'a> {
     target: &'a Obj,
-    index: Mixed,
+    index: Mixed<'static>,
 }
 
 impl LinkVisitor for BacklinkTraverser<'_> {
@@ -39,7 +39,8 @@ impl LinkVisitor for BacklinkTraverser<'_> {
         let mut pairs = (0..dictionary.len()).map(|ndx| dictionary.get_pair(ndx)); // Throws
         let is_target = |value: &Mixed| value.is_type(data_type::TYPED_LINK) && value.link() == target;
         if let Some((key, _)) = pairs.find(|(_, value)| is_target(value)) {
-            self.index = key;
+            // SAFETY: the key is in the dictionary of the object, which does not change while the target is looked for.
+            self.index = unsafe { key.outliving() };
         }
     }
     fn link_property(&mut self, _origin: &Obj, _col: i64) {}
@@ -102,8 +103,7 @@ impl Obj {
         if col_has(col, ATTR_LIST) {
             // Throws
             return Lst::<KeyE>::with_owner(owner, col, |list| {
-                // SAFETY: a key has no data to read.
-                let ndx = unsafe { list.find_first(self.key) }; // Throws
+                let ndx = list.find_first(self.key); // Throws
                 let mut path = list.path(); // Throws
                 path.path_from_top.push_index(ndx); // Throws
                 path
@@ -112,12 +112,10 @@ impl Obj {
         if col_has(col, ATTR_DICTIONARY) {
             // Throws
             return Dictionary::with_owner(owner, col, |dictionary| {
-                // SAFETY: a link has no data to read.
-                let ndx = unsafe { dictionary.find_first(Mixed::from_link(self.link())) }; // Throws
+                let ndx = dictionary.find_first(Mixed::from_link(self.link())); // Throws
                 let mut path = dictionary.base().path(); // Throws
                 let key = dictionary.get_key(ndx.unwrap_or(usize::MAX)); // Throws
-                // SAFETY: the key is a string in the dictionary, which does not change.
-                path.path_from_top.push_back_key(unsafe { string_bytes(&key) }); // Throws
+                path.path_from_top.push_back_key(string_bytes(&key)); // Throws
                 path
             });
         }
@@ -143,17 +141,6 @@ impl Obj {
         }
     }
 }
-
-/// `util::FunctionRef<Sig>`: the callable and the function that calls it.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct FnRef<F> {
-    object: *mut u8,
-    call: F,
-}
-type VisitRef = FnRef<unsafe extern "C-unwind" fn(*mut u8, *const Obj, i64, Mixed)>;
-type SetLenRef = FnRef<unsafe extern "C-unwind" fn(*mut u8, usize)>;
-const _: () = assert!(size_of::<VisitRef>() == 16 && size_of::<SetLenRef>() == 16);
 
 /// `std::string Obj::get_id() const`: the class and the key of the top object, then the path.
 ///

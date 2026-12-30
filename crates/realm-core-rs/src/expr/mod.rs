@@ -75,14 +75,12 @@ pub(crate) fn unreachable_code() -> ! {
 
 /// `a < b` (`Mixed::compare`)
 pub(crate) fn less(a: &Mixed, b: &Mixed) -> bool {
-    // SAFETY: a text in a value is in the file or in the expression, which are alive.
-    unsafe { crate::mixed::compare(a, b) < 0 }
+    crate::mixed::compare(a, b) < 0
 }
 
 /// `a == b` (`Mixed::compare`)
 pub(crate) fn equal(a: &Mixed, b: &Mixed) -> bool {
-    // SAFETY: as above.
-    unsafe { crate::mixed::compare(a, b) == 0 }
+    crate::mixed::compare(a, b) == 0
 }
 
 // --- Expressions ------------------------------------------------------------------------------------------------
@@ -177,7 +175,7 @@ pub(crate) trait Subexpr: core::any::Any {
 
     fn evaluate(&mut self, index: &mut Index, destination: &mut Values);
 
-    fn get_mixed(&self) -> Mixed {
+    fn get_mixed(&self) -> Mixed<'_> {
         Mixed::NULL
     }
 

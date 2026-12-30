@@ -75,7 +75,7 @@ impl Driver<'_> {
             let fmt = c"The right hand side of 'geoWithin' must be a geospatial constant value. But the provided type is '%1'";
             throw_fmt(QueryError::Query, fmt, &[type_name(data_type)])
         };
-        let area = parse_area(self.args.bytes(text), ndx); // Throws
+        let area = parse_area(text.unwrap_or_default(), ndx); // Throws
         let Some((area, shape)) = area.and_then(|area| area.shape().map(|shape| (area, shape))) else {
             // The text can itself be like `$0`.
             let fmt = c"The right hand side of 'geoWithin' must be a valid Geospatial value, got '%1'";

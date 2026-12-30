@@ -98,8 +98,7 @@ impl LinksTo {
     fn matches_links(&self, links: &BTree<KeyE>) -> bool {
         if self.is_equal {
             // A list or set of links has no null.
-            // SAFETY: a key has no data elsewhere.
-            self.keys.iter().any(|&key| key != NULL_KEY && unsafe { links.find(key) }.is_some())
+            self.keys.iter().any(|&key| key != NULL_KEY && links.find(key).is_some())
         } else {
             (0..links.len()).any(|ndx| links.get(ndx) != self.keys[0])
         }
@@ -108,12 +107,10 @@ impl LinksTo {
     fn matches_values(&self, values: &BTree<MixE>, table: u32) -> bool {
         let link = |key| if key == NULL_KEY { Mixed::NULL } else { Mixed::from_link(ObjLink { key, table, _pad: 0 }) };
         if self.is_equal {
-            // SAFETY: a link has no data elsewhere.
-            return self.keys.iter().any(|&key| unsafe { values.find(link(key)) }.is_some()); // Throws
+            return self.keys.iter().any(|&key| values.find(link(key)).is_some()); // Throws
         }
         let link = link(self.keys[0]);
-        // SAFETY: the data of the values is in the tree.
-        !values.all(|value| unsafe { compare(&value, &link) } == 0) // Throws
+        !values.all(|value| compare(&value, &link) == 0) // Throws
     }
 }
 

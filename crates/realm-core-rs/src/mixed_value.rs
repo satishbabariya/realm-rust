@@ -3,8 +3,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::slice;
-
 use crate::abi::decimal::Decimal128;
 use crate::object_id::ObjectIdV;
 use crate::types::{data_type, Mixed, ObjLink, Timestamp};
@@ -32,15 +30,9 @@ pub(crate) enum MixedValue<'a> {
 }
 
 impl<'a> MixedValue<'a> {
-    /// # Safety
-    /// The data of a string or a binary must be readable, and not change, during `'a`.
-    pub(crate) unsafe fn of(mixed: &'a Mixed) -> Self {
-        let [a, b] = mixed.w;
-        let bytes = || match b {
-            0 => &[][..],
-            // SAFETY: same contract.
-            _ => unsafe { slice::from_raw_parts(a as *const u8, b as usize) },
-        };
+    pub(crate) fn of(mixed: &Mixed<'a>) -> Self {
+        let [a, b] = mixed.payload();
+        let bytes = || mixed.bytes().unwrap_or_default();
         match mixed.data_type() {
             -1 => MixedValue::Null,
             data_type::INT => MixedValue::Int(a as i64),

@@ -34,7 +34,8 @@ pub(crate) struct Best {
     pub(crate) extreme: Extreme,
     /// The values are those of a column of floats or doubles, where NaN does not count.
     pub(crate) skips_nan: bool,
-    pub(crate) value: Option<Mixed>,
+    /// Its data is in the file, which does not change during the aggregate.
+    pub(crate) value: Option<Mixed<'static>>,
     /// The key of the object with the value.
     pub(crate) key: i64,
 }
@@ -73,8 +74,7 @@ impl Best {
             return false;
         }
         let Some(best) = &self.value else { return true };
-        // SAFETY: the values are those of objects, and nothing changes during an aggregate.
-        let order = unsafe { compare(value, best) };
+        let order = compare(value, best);
         match self.extreme {
             Extreme::Min => order < 0,
             Extreme::Max => order > 0,
@@ -137,12 +137,14 @@ impl<'a> QueryState<'a> {
             Some((_, leaf)) => leaf.get_any(row),
             None => Mixed::NULL,
         };
-        self.add(|| cluster.key(row), value)
+        let is_added = self.collect.add(|| cluster.key(row), value);
+        self.count(is_added)
     }
 
     /// An object matches that is not looked up in a cluster. Returns whether to go on.
     pub(crate) fn match_object(&mut self, key: i64, value: Mixed) -> bool {
-        self.add(|| key, value)
+        let is_added = self.collect.add(|| key, value);
+        self.count(is_added)
     }
 
     /// Counts this many matches, if only their number is kept. Returns whether it is.
@@ -154,25 +156,31 @@ impl<'a> QueryState<'a> {
         is_count
     }
 
+    /// Counts a match if it counts. Returns whether to go on.
+    #[inline]
+    fn count(&mut self, is_counted: bool) -> bool {
+        self.match_count += usize::from(is_counted);
+        !is_counted || self.match_count < self.limit
+    }
+}
+
+impl Collect<'_> {
+    /// Adds a match, if it counts. Returns whether it does.
     #[inline]
     fn add(&mut self, key: impl FnOnce() -> i64, value: Mixed) -> bool {
-        match &mut self.collect {
+        match self {
             Collect::Count => {}
             Collect::Keys(keys) => keys.push(key()),
-            Collect::Sum(total) => {
-                if value.is_null() || !total.add(&value) {
-                    return true;
-                }
-            }
+            Collect::Sum(total) => return !value.is_null() && total.add(&value),
             Collect::Best(best) => {
                 if value.is_null() || !best.is_better(&value) {
-                    return true;
+                    return false;
                 }
-                best.value = Some(value);
+                // SAFETY: the value is that of an object, whose data stays where it is during the aggregate.
+                best.value = Some(unsafe { value.outliving() });
                 best.key = key();
             }
         }
-        self.match_count += 1;
-        self.limit > self.match_count
+        true
     }
 }

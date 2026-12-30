@@ -55,37 +55,23 @@ pub(crate) const RLM_TYPE_LIST: u32 = 12;
 pub(crate) const RLM_TYPE_DICTIONARY: u32 = 13;
 
 // `Mixed::m_type` values (`DataType + 1`, 0 = null).
-const M_NULL: u32 = 0;
-const M_INT: u32 = 1;
-const M_BOOL: u32 = 2;
-const M_STRING: u32 = 3;
-const M_BINARY: u32 = 5;
-const M_TIMESTAMP: u32 = 9;
-const M_FLOAT: u32 = 10;
-const M_DOUBLE: u32 = 11;
-const M_DECIMAL: u32 = 12;
-const M_OBJECT_ID: u32 = 16;
-const M_TYPED_LINK: u32 = 17;
-const M_UUID: u32 = 18;
-const M_LIST: u32 = 20;
-const M_DICTIONARY: u32 = 22;
 
 // `DataType` values (`m_type - 1`) as `to_capi` switches on them.
-const T_INT: u32 = 0;
-const T_BOOL: u32 = 1;
-const T_STRING: u32 = 2;
-const T_BINARY: u32 = 4;
-const T_MIXED: u32 = 6;
-const T_TIMESTAMP: u32 = 8;
-const T_FLOAT: u32 = 9;
-const T_DOUBLE: u32 = 10;
-const T_DECIMAL: u32 = 11;
-const T_LINK: u32 = 12;
-const T_OBJECT_ID: u32 = 15;
-const T_TYPED_LINK: u32 = 16;
-const T_UUID: u32 = 17;
-const T_LIST: u32 = 19;
-const T_DICTIONARY: u32 = 21;
+const T_INT: i32 = 0;
+const T_BOOL: i32 = 1;
+const T_STRING: i32 = 2;
+const T_BINARY: i32 = 4;
+const T_MIXED: i32 = 6;
+const T_TIMESTAMP: i32 = 8;
+const T_FLOAT: i32 = 9;
+const T_DOUBLE: i32 = 10;
+const T_DECIMAL: i32 = 11;
+const T_LINK: i32 = 12;
+const T_OBJECT_ID: i32 = 15;
+const T_TYPED_LINK: i32 = 16;
+const T_UUID: i32 = 17;
+const T_LIST: i32 = 19;
+const T_DICTIONARY: i32 = 21;
 
 /// `null::is_null_float` bit patterns.
 const NULL_FLOAT_BITS: u32 = 0x7fc0_00aa;
@@ -98,8 +84,8 @@ const NULL_OBJ_KEY: u64 = u64::MAX;
 const COL_ATTR_NULLABLE: i64 = 0x0400_0000;
 const COL_TYPE_SHIFT: u32 = 16;
 const COL_TYPE_MASK: i64 = 0x3f;
-const COL_TYPE_MIXED: u32 = 6;
-const COL_TYPE_LINK: u32 = 12;
+const COL_TYPE_MIXED: i32 = 6;
+const COL_TYPE_LINK: i32 = 12;
 
 const CONVERSION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/conversion.hpp");
 
@@ -110,8 +96,8 @@ pub(crate) fn conversion_terminate(msg: &core::ffi::CStr, line: i64) -> ! {
 }
 
 #[inline]
-fn mixed(m_type: u32, w0: u64, w1: u64) -> M {
-    M { m_type, _pad: 0, w: [w0, w1] }
+fn mixed(data_type: i32, w0: u64, w1: u64) -> M<'static> {
+    M::new(data_type, [w0, w1])
 }
 
 /// `Mixed from_capi(realm_value_t)` (conversion.hpp:121). The `Mixed`
@@ -123,7 +109,7 @@ fn mixed(m_type: u32, w0: u64, w1: u64) -> M {
 ///
 /// The member of `v.u` that `v.ty` selects is initialised (the C caller's
 /// contract); a string or binary's data pointer is null or valid for its size.
-pub(crate) unsafe fn from_capi(v: RealmValue) -> M {
+pub(crate) unsafe fn from_capi<'a>(v: RealmValue) -> M<'a> {
     let p = v.u.as_ptr() as *const u8;
     // SAFETY: (both readers) `off` + width stays inside the 16-byte payload,
     // and the caller guarantees the member `v.ty` selects is initialised;
@@ -133,34 +119,32 @@ pub(crate) unsafe fn from_capi(v: RealmValue) -> M {
     let u32_at = |off: usize| unsafe { (p.add(off) as *const u32).read_unaligned() as u64 };
     match v.ty {
         RLM_TYPE_NULL => M::NULL,
-        RLM_TYPE_INT => mixed(M_INT, u64_at(0), 0),
+        RLM_TYPE_INT => mixed(T_INT, u64_at(0), 0),
         // SAFETY: a bool member initialises byte 0.
-        RLM_TYPE_BOOL => mixed(M_BOOL, unsafe { *p } as u64, 0),
+        RLM_TYPE_BOOL => mixed(T_BOOL, unsafe { *p } as u64, 0),
         // realm_string_t / realm_binary_t { data, size }
         RLM_TYPE_STRING | RLM_TYPE_BINARY => {
-            let data = u64_at(0);
-            if data == 0 {
-                M::NULL
-            } else {
-                mixed(if v.ty == RLM_TYPE_STRING { M_STRING } else { M_BINARY }, data, u64_at(8))
-            }
+            let data = u64_at(0) as *const u8;
+            // SAFETY: the caller guarantees that the data is null or readable for its size.
+            let data = (!data.is_null()).then(|| unsafe { core::slice::from_raw_parts(data, u64_at(8) as usize) });
+            if v.ty == RLM_TYPE_STRING { M::text(data) } else { M::binary(data) }
         }
         // Timestamp(seconds, nanoseconds): m_is_null (byte 0x14) false.
-        RLM_TYPE_TIMESTAMP => mixed(M_TIMESTAMP, u64_at(0), u32_at(8)),
+        RLM_TYPE_TIMESTAMP => mixed(T_TIMESTAMP, u64_at(0), u32_at(8)),
         RLM_TYPE_FLOAT if u32_at(0) as u32 == NULL_FLOAT_BITS => M::NULL,
-        RLM_TYPE_FLOAT => mixed(M_FLOAT, u32_at(0), 0),
+        RLM_TYPE_FLOAT => mixed(T_FLOAT, u32_at(0), 0),
         RLM_TYPE_DOUBLE if u64_at(0) == NULL_DOUBLE_BITS => M::NULL,
-        RLM_TYPE_DOUBLE => mixed(M_DOUBLE, u64_at(0), 0),
+        RLM_TYPE_DOUBLE => mixed(T_DOUBLE, u64_at(0), 0),
         RLM_TYPE_DECIMAL128 => {
             let w = [u64_at(0), u64_at(8)];
             if decimal_is_null(&crate::abi::decimal::Decimal128 { w }) {
                 M::NULL
             } else {
-                mixed(M_DECIMAL, w[0], w[1])
+                mixed(T_DECIMAL, w[0], w[1])
             }
         }
         // ObjectId(const ObjectIdBytes&): the 12 bytes.
-        RLM_TYPE_OBJECT_ID => mixed(M_OBJECT_ID, u64_at(0), u32_at(8)),
+        RLM_TYPE_OBJECT_ID => mixed(T_OBJECT_ID, u64_at(0), u32_at(8)),
         // realm_link_t { target_table (u32), target (i64 at 8) }
         RLM_TYPE_LINK => {
             let table = u32_at(0) as u32;
@@ -168,12 +152,12 @@ pub(crate) unsafe fn from_capi(v: RealmValue) -> M {
             if table == NULL_TABLE_KEY || key == NULL_OBJ_KEY {
                 M::NULL
             } else {
-                mixed(M_TYPED_LINK, key, table as u64)
+                mixed(T_TYPED_LINK, key, table as u64)
             }
         }
-        RLM_TYPE_UUID => mixed(M_UUID, u64_at(0), u64_at(8)),
-        RLM_TYPE_LIST => mixed(M_LIST, 0, 0),
-        RLM_TYPE_DICTIONARY => mixed(M_DICTIONARY, 0, 0),
+        RLM_TYPE_UUID => mixed(T_UUID, u64_at(0), u64_at(8)),
+        RLM_TYPE_LIST => mixed(T_LIST, 0, 0),
+        RLM_TYPE_DICTIONARY => mixed(T_DICTIONARY, 0, 0),
         // SAFETY: the message is NUL-terminated.
         _ => conversion_terminate(c"Invalid realm_value_t", 152),
     }
@@ -184,7 +168,7 @@ pub(crate) unsafe fn from_capi(v: RealmValue) -> M {
 /// `RLM_TYPE_NULL` here.
 pub(crate) fn to_capi(m: &M) -> RealmValue {
     let mut v = CapiOut { u: [0; 2], ty: RLM_TYPE_NULL };
-    if m.m_type != M_NULL {
+    if !m.is_null() {
         to_capi_fill(m, &mut v);
     }
     RealmValue { u: core::mem::MaybeUninit::new(v.u), ty: v.ty, _pad: core::mem::MaybeUninit::new(0) }
@@ -197,8 +181,8 @@ struct CapiOut {
 }
 
 fn to_capi_fill(m: &M, v: &mut CapiOut) {
-    let [a, b] = m.w;
-    match m.m_type - 1 {
+    let [a, b] = m.payload();
+    match m.data_type() {
         T_INT => {
             v.ty = RLM_TYPE_INT;
             v.u[0] = a;
@@ -207,13 +191,10 @@ fn to_capi_fill(m: &M, v: &mut CapiOut) {
             v.ty = RLM_TYPE_BOOL;
             v.u[0] = a & 0xff;
         }
-        T_STRING => {
-            v.ty = RLM_TYPE_STRING;
-            v.u = [a, b];
-        }
-        T_BINARY => {
-            v.ty = RLM_TYPE_BINARY;
-            v.u = [a, b];
+        T_STRING | T_BINARY => {
+            let data = m.bytes().unwrap_or_default();
+            v.ty = if m.is_type(T_STRING) { RLM_TYPE_STRING } else { RLM_TYPE_BINARY };
+            v.u = [data.as_ptr() as u64, data.len() as u64];
         }
         T_TIMESTAMP => {
             v.ty = RLM_TYPE_TIMESTAMP;
@@ -299,11 +280,11 @@ enum Mismatch {
 /// # Safety
 /// `table` must be a [`Table`] with the column.
 unsafe fn find_mismatch(table: *const u8, col: i64, val: &M) -> Option<Mismatch> {
-    if val.m_type == M_NULL {
+    if val.is_null() {
         return (col & COL_ATTR_NULLABLE == 0).then_some(Mismatch::NotNullable);
     }
-    let col_type = ((col >> COL_TYPE_SHIFT) & COL_TYPE_MASK) as u32;
-    let val_type = val.m_type - 1;
+    let col_type = ((col >> COL_TYPE_SHIFT) & COL_TYPE_MASK) as i32;
+    let val_type = val.data_type();
     let is_type_ok = match (val_type, col_type) {
         (_, COL_TYPE_MIXED) => true,
         // It must link to the table of the column
@@ -313,7 +294,7 @@ unsafe fn find_mismatch(table: *const u8, col: i64, val: &M) -> Option<Mismatch>
                 let target = table_get_link_target(Table::from_ptr(table), col); // Throws
                 Table::from_ptr(const_table_ref_arrow(&target)).key()
             };
-            target == val.w[1] as u32
+            target == val.payload()[1] as u32
         }
         _ => val_type == col_type,
     };

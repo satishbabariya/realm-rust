@@ -11,7 +11,7 @@ use crate::abi::layout as L;
 use crate::cxx::{CxxObj, StdStringObj};
 use crate::libstdcxx::StdString;
 pub(crate) use crate::ostream::OStream;
-use crate::types::{Printable, StringData};
+use crate::types::{Printable};
 
 /// `format(out, fmt, args...)`: `%N` in the format is the value with that number, from 1, and `%%` is a `%`.
 fn format_to(out: &mut OStream, fmt: &CStr, args: &[Printable]) {
@@ -136,7 +136,7 @@ impl CxxPrintable {
             L::Printable_Type_Double => Printable::Double(f64::from_bits(self.a)),
             // SAFETY: same contract.
             L::Printable_Type_String => unsafe {
-                Printable::text(StringData { data: self.b as *const u8, size: self.a as usize })
+                Printable::bytes(crate::types::bytes_at(self.b as *const u8, self.a as usize).unwrap_or_default())
             },
             _ => Printable::Text(callback),
         }

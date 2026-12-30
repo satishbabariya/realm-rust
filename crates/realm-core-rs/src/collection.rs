@@ -11,18 +11,12 @@ pub(crate) mod unresolved;
 
 use crate::throw::{format, throw_out_of_bounds};
 use core::ffi::CStr;
-use core::mem::offset_of;
 
 use crate::abi::array::LocalArray;
-use crate::abi::layout as L;
 use crate::btree::BTree;
-use crate::group::Group;
-use crate::libstdcxx::{LocalVec, StdVec};
 use crate::lst::key::KeyE;
-use crate::path_element::{Path};
 use crate::table::objects::get_class_name;
 use crate::table::Table;
-pub use crate::types::Mixed;
 use crate::types::Printable;
 use base::CollectionBase;
 use unresolved::is_unresolved;
@@ -80,29 +74,6 @@ pub unsafe fn get_collection_size_from_ref(r#ref: usize, alloc: *const u8) -> us
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Collection
-// ---------------------------------------------------------------------------
-
-/// `Collection::QueryCtrlBlock`: a path into nested collections, and what is found for it.
-#[repr(C)]
-pub struct QueryCtrlBlock {
-    path: Path,
-    /// The values for each time that the end of the path is reached.
-    matches: StdVec<LocalVec<Mixed>>,
-    path_only_unary_keys: bool,
-    alloc: *const u8,
-    group: *const Group,
-}
-const _: () = {
-    assert!(size_of::<QueryCtrlBlock>() == L::QueryCtrlBlock_SIZE);
-    assert!(offset_of!(QueryCtrlBlock, path) == L::QueryCtrlBlock_path);
-    assert!(offset_of!(QueryCtrlBlock, matches) == L::QueryCtrlBlock_matches);
-    assert!(offset_of!(QueryCtrlBlock, path_only_unary_keys) == L::QueryCtrlBlock_path_only_unary_keys);
-    assert!(offset_of!(QueryCtrlBlock, alloc) == L::QueryCtrlBlock_alloc);
-    assert!(offset_of!(QueryCtrlBlock, group) == L::QueryCtrlBlock_group);
-};
 
 // ---------------------------------------------------------------------------
 // CollectionBase

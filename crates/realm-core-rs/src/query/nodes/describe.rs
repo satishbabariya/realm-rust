@@ -4,7 +4,7 @@ use super::{Base, Op};
 use crate::printable::Print;
 use crate::serializer::{describe_column, print_value_binary, print_value_obj_link, print_value_string, SerialisationState};
 use crate::to_string::{with_built_string, OStream};
-use crate::types::{Mixed, StringData};
+use crate::types::{Mixed};
 
 /// The description of a query so far, with the state of the C++ functions that describe the parts of it.
 pub(crate) struct Description<'s> {
@@ -59,14 +59,14 @@ impl<'s> Description<'s> {
 
     /// A text, or null.
     pub(super) fn string(&mut self, text: Option<&[u8]>) {
-        let StringData { data, size } = text.map_or(StringData::NULL, StringData::of);
+        let (data, size) = text.map_or((core::ptr::null(), 0), |text| (text.as_ptr(), text.len()));
         // SAFETY: this constructs the string, from a text that is there.
         unsafe { self.write_value(|out| print_value_string(out, data, size)) } // Throws
     }
 
     /// A binary, or null.
     pub(super) fn binary(&mut self, data: Option<&[u8]>) {
-        let StringData { data, size } = data.map_or(StringData::NULL, StringData::of);
+        let (data, size) = data.map_or((core::ptr::null(), 0), |data| (data.as_ptr(), data.len()));
         // SAFETY: this constructs the string, from data that is there.
         unsafe { self.write_value(|out| print_value_binary(out, data, size)) } // Throws
     }

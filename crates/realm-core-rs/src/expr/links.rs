@@ -4,7 +4,7 @@ use super::*;
 use crate::types::data_type as dt;
 
 /// `Mixed(ObjKey)`: null for the null key.
-pub(crate) fn obj_key_mixed(key: i64) -> Mixed {
+pub(crate) fn obj_key_mixed(key: i64) -> Mixed<'static> {
     if key == NULL_KEY {
         Mixed::NULL
     } else {

@@ -241,13 +241,15 @@ impl LinkMap {
                 }
                 Elem::Key(key) => {
                     assert!(is_dictionary(col));
-                    let key = Mixed::from_text(key);
+                    let key = Mixed::text(Some(key));
                     // SAFETY: the object has this dictionary, and the key is a text of this.
                     let found = unsafe {
-                        Dictionary::with_updated_owner(core::ptr::from_ref(&obj).cast(), col, |dict| dict.try_get(&key))
+                        Dictionary::with_updated_owner(core::ptr::from_ref(&obj).cast(), col, |dict| {
+                            dict.try_get(&key).map(|value| value.int_val())
+                        })
                     }; // Throws
                     if let Some(link) = found {
-                        if !self.map_links_key(column + 1, link.int_val(), f) {
+                        if !self.map_links_key(column + 1, link, f) {
                             return false;
                         }
                     }
@@ -294,8 +296,7 @@ impl LinkMap {
                     (BTree::<StrE>::at(alloc, top.get_ref(0)), BTree::<MixE>::at(alloc, top.get_ref(1)))
                 };
                 let range = if let Elem::Key(k) = &key.index {
-                    // SAFETY: the text of the key is in this.
-                    let Some(ndx) = (unsafe { keys.find(Mixed::from_text(k).get_string()) }) else { return };
+                    let Some(ndx) = keys.find(Mixed::text(Some(k)).bytes()) else { return };
                     ndx..ndx + 1
                 } else {
                     0..values.len()

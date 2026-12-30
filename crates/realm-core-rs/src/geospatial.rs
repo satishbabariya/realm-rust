@@ -25,7 +25,7 @@ use crate::cxx::with_string;
 use crate::error_codes::code;
 use crate::libstdcxx::{CxxBox, LocalVec, Movable, StdString, StdVec};
 use crate::lst::Lst;
-use crate::obj::{get_t_string as obj_get_string, Obj};
+use crate::obj::{Obj};
 use crate::status::Status;
 use crate::printable::Print;
 use crate::to_string::{format_into, with_built_string, with_format, OStream};
@@ -562,21 +562,15 @@ impl Drop for GeoRegion {
 // ---------------------------------------------------------------------------
 
 /// `type_is_valid(str)`: whether the type of an object is `Point`, in any case.
-///
-/// # Safety
-/// The column must be one of strings in the table of the object.
-unsafe fn is_point(obj: &Obj, type_col: i64) -> bool {
-    // SAFETY: same contract. The string is used before the object changes.
-    unsafe { obj_get_string(obj, type_col).as_bytes() }.is_some_and(|r#type| r#type.eq_ignore_ascii_case(b"point"))
+fn is_point(obj: &Obj, type_col: i64) -> bool {
+    obj.value(type_col).bytes().is_some_and(|r#type| r#type.eq_ignore_ascii_case(b"point"))
 }
 
 /// The point in an object, or `None` if it does not have at least two coordinates.
 ///
-/// # Safety
 /// The columns must be one of strings and one of lists of doubles in the table of the object.
-pub(crate) unsafe fn read_point(obj: &Obj, type_col: i64, coords_col: i64) -> Option<GeoPoint> {
-    // SAFETY: same contract.
-    if !unsafe { is_point(obj, type_col) } {
+pub(crate) fn read_point(obj: &Obj, type_col: i64, coords_col: i64) -> Option<GeoPoint> {
+    if !is_point(obj, type_col) {
         return None;
     }
     Lst::<F64>::with_owner(obj, coords_col, |coords| {

@@ -44,39 +44,27 @@ impl Set {
         Query::of_list(table, links.clone_list()) // Throws
     }
 
-    pub(crate) fn get_any(&self, ndx: usize) -> Mixed {
+    pub(crate) fn get_any(&self, ndx: usize) -> Mixed<'_> {
         self.verify_attached();
         self.core().get_any(ndx) // Throws
     }
 
     /// `find_any(value)`: the index, or `usize::MAX`.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable.
-    pub(crate) unsafe fn find_any(&self, value: Mixed) -> usize {
+    pub(crate) fn find_any(&self, value: Mixed) -> usize {
         self.verify_attached();
-        // SAFETY: same contract.
-        unsafe { self.core().find_any(value) } // Throws
+        self.core().find_any(value) // Throws
     }
 
     /// `insert_any(value)`: the index, and whether the value is new.
-    ///
-    /// # Safety
-    /// As for [`find_any`](Self::find_any).
-    pub(crate) unsafe fn insert_any(&self, value: Mixed) -> Pair {
+    pub(crate) fn insert_any(&self, value: Mixed) -> Pair {
         self.verify_in_transaction();
-        // SAFETY: same contract.
-        unsafe { self.elements().insert_any(value) } // Throws
+        self.elements().insert_any(value) // Throws
     }
 
     /// `remove_any(value)`: the index, and whether the value was there.
-    ///
-    /// # Safety
-    /// As for [`find_any`](Self::find_any).
-    pub(crate) unsafe fn remove_any(&self, value: Mixed) -> Pair {
+    pub(crate) fn remove_any(&self, value: Mixed) -> Pair {
         self.verify_in_transaction();
-        // SAFETY: same contract.
-        unsafe { self.elements().erase_any(value) } // Throws
+        self.elements().erase_any(value) // Throws
     }
 
     /// `remove_all()`: removes the elements, but not the objects that links go to.

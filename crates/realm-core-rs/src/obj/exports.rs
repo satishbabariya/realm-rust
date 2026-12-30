@@ -77,32 +77,9 @@ member!(
 member!(
     /// `StableIndex Obj::build_index(ColKey) const`
     build_index(obj, col: i64) -> u64 {
-        // SAFETY: the contract of this function.
-        unsafe { obj.build_index(col) }
+        obj.build_index(col)
     }
 );
-
-/// `get<T>(ColKey)`
-macro_rules! getters {
-    ($($name:ident -> $R:ty = $read:expr;)*) => {$(
-        /// `get<T>(ColKey)`
-        ///
-        /// # Safety
-        /// As for [`get_any`]. The values in the column must be of the type that this returns.
-        pub unsafe fn $name(this: *const Obj, col: i64) -> $R {
-            let read: unsafe fn(&Obj, u32) -> $R = $read;
-            // SAFETY: same contract. The table has the column.
-            unsafe {
-                (*this).table().check_column(col); // Throws
-                read(&*this, col_idx(col)) // Throws
-            }
-        }
-    )*};
-}
-
-getters! {
-        get_t_string -> StringData = Obj::string_field;
-}
 
 member!(
     /// `Mixed Obj::get_any(ColKey) const`

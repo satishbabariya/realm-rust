@@ -92,8 +92,7 @@ impl Obj {
     pub(super) fn replicate_set(&self, col: i64, value: Mixed, is_default: bool) {
         let table = self.table(); // Throws
         if let Some(repl) = table.repl() {
-            // SAFETY: the data of a value is readable.
-            unsafe { repl.set(table, col, self.key, value, is_default) } // Throws
+            repl.set(table, col, self.key, value, is_default) // Throws
         }
     }
 
@@ -109,8 +108,7 @@ impl Obj {
         assert!(!col_has(col, ATTR_COLLECTION));
         self.set_in_index(col, &value); // Throws
         self.table().bump_content_version();
-        // SAFETY: the value is of the type of the column. Its data is readable.
-        self.change_leaf(col_idx(col), |leaf, row| unsafe { leaf.set_value(row, &value) }); // Throws
+        self.change_leaf(col_idx(col), |leaf, row| leaf.set_value(row, &value)); // Throws
         self.replicate_set(col, value, is_default); // Throws
     }
 
@@ -126,7 +124,7 @@ impl Obj {
         if value.is_null() && !col_has(col, ATTR_NULLABLE) {
             self.throw_not_nullable(col);
         }
-        let len = value.w[1] as usize;
+        let len = value.bytes().map_or(0, <[u8]>::len);
         if value.is_type(data_type::STRING) && len > MAX_STRING_LEN {
             throw_logic_error(code::LimitExceeded, b"String too big");
         }
@@ -153,9 +151,8 @@ impl Obj {
         let mut state = CascadeState::new(MODE_STRONG);
         let mut recurse = false;
         let old = self.field(col_idx(col)); // Throws
-        // SAFETY: the data of both values is readable.
-        let is_same = || unsafe { crate::mixed::compare(&value, &old) == 0 };
-        if value.m_type != old.m_type || !is_same() {
+        let is_same = || crate::mixed::compare(&value, &old) == 0;
+        if value.data_type() != old.data_type() || !is_same() {
             recurse = match old.data_type() {
                 data_type::TYPED_LINK => self.remove_backlink(col, old.link(), &mut state), // Throws
                 data_type::DICTIONARY => {
@@ -176,8 +173,7 @@ impl Obj {
             table.bump_content_version();
             self.change_leaf(col_idx(col), |leaf, row| {
                 let values = leaf.mixed_mut();
-                // SAFETY: the data of the value is readable.
-                unsafe { values.set(row, &value) }; // Throws
+                values.set(row, &value); // Throws
                 if value.is_type(data_type::DICTIONARY) || value.is_type(data_type::LIST) {
                     // The nested collection has a key, so that others can see if it is replaced.
                     values.set_key(row, generate_key(0x10)); // Throws
@@ -203,9 +199,13 @@ impl Obj {
             column_type => {
                 // As in C++, a value of another type is read as one of this type. But then it has no
                 // data that it points to.
-                let has_data = |data_type| matches!(data_type, data_type::STRING | data_type::BINARY);
-                assert!(has_data(value.data_type()) || !has_data(column_type as i32));
-                let value = Mixed::new(column_type as i32, value.w);
+                let data_type = column_type as i32;
+                assert!(value.bytes().is_some() || !matches!(data_type, data_type::STRING | data_type::BINARY));
+                let value = match data_type {
+                    data_type::STRING => Mixed::text(value.bytes()),
+                    data_type::BINARY => Mixed::binary(value.bytes()),
+                    _ => Mixed::new(data_type, value.payload()),
+                };
                 self.set_field(col, column_type, value, is_default) // Throws
             }
         }
@@ -232,8 +232,7 @@ impl Obj {
                 if !old.is_type(data_type::INT) {
                     throw_illegal_operation(b"Value not an int");
                 }
-                // SAFETY: an integer has no data.
-                unsafe { values.set(row, &Mixed::from_int(add(old.int_val()))) } // Throws
+                values.set(row, &Mixed::from_int(add(old.int_val()))) // Throws
             }
             Leaf::IntNull(ints) => {
                 let old = ints.get(row).unwrap_or_else(|| throw_illegal_operation(b"No prior value"));
@@ -343,10 +342,8 @@ impl Obj {
 
     /// `set_int(ColKey::Idx, int64_t)`: what the leaf has, without anything else that a setter does.
     ///
-    /// # Safety
-    /// The column must have integers, links, backlinks or collections, and not be a nullable one of integers. The value must be
-    /// good for it.
-    pub(super) unsafe fn set_int(&self, idx: u32, value: i64) {
+    /// The column must have integers, links, backlinks or collections, and not be a nullable one of integers. The value must be good for it.
+    pub(super) fn set_int(&self, idx: u32, value: i64) {
         self.checked_refresh(); // Throws
         self.table().bump_content_version();
         self.change_leaf(idx, |leaf, row| leaf.root_mut().set(row, value)) // Throws
@@ -361,8 +358,7 @@ impl Obj {
     pub(super) unsafe fn set_ref(&self, idx: u32, r#ref: usize, collection_type: CollectionType) {
         self.checked_refresh(); // Throws
         self.table().bump_content_version();
-        // SAFETY: same contract.
-        self.change_leaf(idx, |leaf, row| unsafe { leaf.mixed_mut().set(row, &collection_type.mixed(r#ref)) }) // Throws
+        self.change_leaf(idx, |leaf, row| leaf.mixed_mut().set(row, &collection_type.mixed(r#ref))) // Throws
     }
 
     /// `set_null(ColKey, bool)`
@@ -395,36 +391,26 @@ impl Obj {
 
     /// `get_collection_ref(StableIndex, CollectionType)`. Throws if the index has no such collection.
     ///
-    /// # Safety
     /// The index must be from [`build_index`](Self::build_index), for an object of this table.
-    pub(crate) unsafe fn collection_ref(&self, index: u64, collection_type: CollectionType) -> usize {
-        // SAFETY: same contract.
-        unsafe {
-            if si_is_collection(index) {
-                return self.int_field(si_index(index)) as usize; // Throws
-            }
-            if !self.check_index(index) {
-                throw_stale_accessor(b"This collection is no more");
-            }
-            let value = self.mixed_field(si_index(index)); // Throws
-            if !value.is_type(collection_type.data_type()) {
-                collection_type.throw_not_this();
-            }
-            value.w[0] as usize
+    pub(crate) fn collection_ref(&self, index: u64, collection_type: CollectionType) -> usize {
+        if si_is_collection(index) {
+            return self.int_field(si_index(index)) as usize; // Throws
         }
+        if !self.check_index(index) {
+            throw_stale_accessor(b"This collection is no more");
+        }
+        let value = self.mixed_field(si_index(index)); // Throws
+        if !value.is_type(collection_type.data_type()) {
+            collection_type.throw_not_this();
+        }
+        value.payload()[0] as usize
     }
 
     /// `check_collection_ref(StableIndex, CollectionType)`: whether the index has such a collection.
-    ///
-    /// # Safety
-    /// As for [`collection_ref`](Self::collection_ref).
-    pub(crate) unsafe fn has_collection(&self, index: u64, collection_type: CollectionType) -> bool {
-        // SAFETY: same contract.
-        unsafe {
-            si_is_collection(index)
-                || self.check_index(index)
-                    && self.mixed_field(si_index(index)).is_type(collection_type.data_type())
-        }
+    pub(crate) fn has_collection(&self, index: u64, collection_type: CollectionType) -> bool {
+        si_is_collection(index)
+            || self.check_index(index)
+                && self.mixed_field(si_index(index)).is_type(collection_type.data_type())
     }
 
     /// `set_collection_ref(StableIndex, ref_type, CollectionType)`

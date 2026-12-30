@@ -99,8 +99,7 @@ fn object_slot(key: i64) -> i64 {
 
 impl KeyList {
     fn insert_key(&self, ndx: usize, key: i64) {
-        // SAFETY: a key has no data elsewhere.
-        unsafe { self.insert(ndx, key) } // Throws
+        self.insert(ndx, key) // Throws
     }
 
     /// `insert_to_existing_list_at_lower`: adds a key for `value` to the ones from `lower` on, which have that value.
@@ -475,8 +474,7 @@ impl<'a> Node<'a> {
                 Slot::Object(_) => return remove_slot(), // Throws
                 Slot::List => {
                     let list = List::of_node(self.array, ndx + 1);
-                    // SAFETY: a key has no data elsewhere.
-                    let ndx_in_list = unsafe { list.find(object) }.expect("the index has the entry");
+                    let ndx_in_list = list.find(object).expect("the index has the entry");
                     list.erase(ndx_in_list); // Throws
                     if list.len() == 0 {
                         remove_slot(); // Throws

@@ -7950,6 +7950,21 @@ added to it counts in entries, not bytes; the name is read as `(*entry).d_name`.
 `file_remove`, `file_move`, `file_copy`, `try_make_dir`, `resolve`, ...) take `&[u8]` and give the system the bytes up to
 the first zero, as `c_str()` did. The error texts keep the C++ names of the calls (`stat() failed`), not `libc::`.
 
+## Texts and values have a lifetime
+
+`StringData` and `BinaryData` are `Option<&[u8]>`, where `None` is null, and `Mixed` is `Mixed<'a>`: its text or binary can be read
+during `'a`. It has no C++ layout, and only its own methods see the type number and the two words.
+
+- `Mixed::data_type()` is the `DataType`, or -1 for null. C++ has a number that is one higher in `m_type`, and 0 for null.
+- `Mixed::new` is for values without data elsewhere. A text needs `Mixed::text`, a binary `Mixed::binary`.
+- The value of an object borrows the accessor of the object, although the data is in the file. `ClusterTree::value(key, column)` gives one
+  that borrows the tree. The few places that keep a value for longer (`Mixed::outliving`) are unsafe, and say why the data stays: a sort,
+  an aggregate and the values of an expression all run while nothing changes the file.
+- A value from an accessor with interior mutability (a list, a dictionary) can still be there when the accessor changes. As in C++, the
+  code must not use it after a change of the same node.
+- The conditions between two expressions and those of columns have the same operators (`query::nodes::Op`). A needle that is not UTF-8
+  matches as if it had only zeros, because C++ reads the empty result of its case mapping for the length of the needle.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of

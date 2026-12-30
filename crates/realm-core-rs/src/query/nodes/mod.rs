@@ -87,7 +87,7 @@ impl Base {
     /// The objects that the search index has for a text, whatever its case, or for null.
     fn keys_ignoring_case(&self, text: Option<&[u8]>) -> Vec<i64> {
         let index = self.index().expect("the column has an index"); // Throws
-        index.find_all(&Mixed::of_text(text), true) // Throws
+        index.find_all(&Mixed::text(text), true) // Throws
     }
 
     fn cost(&self) -> f64 {

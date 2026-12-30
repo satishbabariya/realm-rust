@@ -14,38 +14,25 @@ use crate::unicode::Folded;
 
 const TIME: f64 = 10.0;
 
-/// The bytes of a value that has some.
-///
-/// # Safety
-/// The data of a string or binary must be readable, and not change, during `'a`.
-unsafe fn bytes_of<'a>(value: &Mixed) -> Option<&'a [u8]> {
-    // SAFETY: same contract.
-    has_bytes(value).then(|| unsafe { value.get_string().as_bytes() }).flatten()
-}
-
 fn has_bytes(value: &Mixed) -> bool {
     value.is_type(data_type::STRING) || value.is_type(data_type::BINARY)
 }
 
 /// `<column> <operator> <value>`
 struct Compare {
-    /// If this is a string or binary, its bytes are those of the pattern.
-    value: Mixed,
+    /// If this is a string or binary, its bytes are not here, but in the pattern.
+    value: Mixed<'static>,
     pattern: Pattern,
     is_indexed: bool,
     evaluator: Option<Evaluator>,
     leaf: Reader<AnyValues>,
 }
 
-/// # Safety
-/// The data of a string or binary `value` must be readable.
-pub(crate) unsafe fn any_value(op: Op, value: Mixed, column: i64) -> Node {
-    // SAFETY: same contract.
-    let bytes = unsafe { bytes_of(&value) };
-    let value = if has_bytes(&value) && bytes.is_none() { Mixed::NULL } else { value };
+pub(crate) fn any_value(op: Op, value: Mixed, column: i64) -> Node {
+    let bytes = value.bytes();
     let folded = op.ignores_case().then(|| Folded::lossy(bytes.unwrap_or_default()));
     let (evaluator, leaf) = Default::default();
-    Node::new(column, 1.0, Compare { value, pattern: Pattern::new(op, bytes, folded), is_indexed: false, evaluator, leaf })
+    Node::new(column, 1.0, Compare { value: value.with_data_in(b""), pattern: Pattern::new(op, bytes, folded), is_indexed: false, evaluator, leaf })
 }
 
 impl Compare {
@@ -58,23 +45,17 @@ impl Compare {
     }
 
     /// The value, which points to the bytes of the pattern.
-    fn value(&self) -> Mixed {
-        let mut value = self.value;
-        if let Some(bytes) = self.pattern.text() {
-            value.w = [bytes.as_ptr() as u64, bytes.len() as u64];
-        }
-        value
+    fn value(&self) -> Mixed<'_> {
+        self.value.with_data_in(self.pattern.text().unwrap_or_default())
     }
 
     /// Whether the condition is true for a value of the leaf, which has its data as long as this looks at it.
     fn matches(&self, other: Mixed) -> bool {
         let value = self.value();
         let is_comparable = || types_are_comparable(&other, &value);
-        // SAFETY: both have their data.
-        let order = || unsafe { compare(&other, &value) };
+        let order = || compare(&other, &value);
         let are_null = other.is_null() && value.is_null();
-        // SAFETY: as above.
-        let matches_text = || other.m_type == value.m_type && has_bytes(&value) && self.pattern.matches(unsafe { bytes_of(&other) });
+        let matches_text = || other.data_type() == value.data_type() && has_bytes(&value) && self.pattern.matches(other.bytes());
         match self.op() {
             Op::Equal => are_null || is_comparable() && order() == 0,
             Op::NotEqual => !are_null && !(is_comparable() && order() == 0),
@@ -83,7 +64,7 @@ impl Compare {
             Op::GreaterEqual => are_null || is_comparable() && order() >= 0,
             Op::LessEqual => are_null || is_comparable() && order() <= 0,
             Op::EqualIns | Op::NotEqualIns if has_bytes(&value) => {
-                if other.m_type == value.m_type { matches_text() } else { self.op() == Op::NotEqualIns }
+                if other.data_type() == value.data_type() { matches_text() } else { self.op() == Op::NotEqualIns }
             }
             Op::EqualIns => are_null || is_comparable() && order() == 0,
             Op::NotEqualIns => !are_null && !(is_comparable() && order() == 0),
@@ -121,8 +102,7 @@ impl Condition for Compare {
         if self.is_indexed {
             self.evaluator = match text {
                 Some(_) => Some(Evaluator::of_keys(self.keys_ignoring_case(base))), // Throws
-                // SAFETY: the value has its data.
-                None => unsafe { Evaluator::of_value(base, self.value()) }, // Throws
+                None => Evaluator::of_value(base, self.value()), // Throws
             };
             base.time = 0.0;
         } else {
@@ -145,8 +125,7 @@ impl Condition for Compare {
             return evaluator.search(cluster, rows);
         }
         if self.op() == Op::Equal {
-            // SAFETY: the value has its data.
-            return unsafe { self.leaf.find_equal(rows, self.value()) };
+            return self.leaf.find_equal(rows, self.value());
         }
         self.leaf.find(rows, |value| self.matches(value))
     }

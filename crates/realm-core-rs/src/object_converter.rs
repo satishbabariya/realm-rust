@@ -36,8 +36,7 @@ use crate::types::{data_type, Mixed, ObjLink, TableRef};
 
 /// Compares two values of live objects.
 fn compare(a: &Mixed, b: &Mixed) -> i32 {
-    // SAFETY: the strings and binaries of the values here are in live objects.
-    unsafe { crate::mixed::compare(a, b) }
+    crate::mixed::compare(a, b)
 }
 
 /// Makes a new object in a table without a primary key.
@@ -139,20 +138,12 @@ impl Drop for ConverterMap<'_> {
 // InterRealmValueConverter
 
 /// `InterRealmValueConverter::ConversionResult`
-#[repr(C)]
-pub struct ConversionResult {
-    converted_value: Mixed,
+pub struct ConversionResult<'a> {
+    converted_value: Mixed<'a>,
     /// The value is a link to `src_embedded_to_check`, which needs a new object in the destination.
     requires_new_embedded_object: bool,
     src_embedded_to_check: Obj,
 }
-const _: () = {
-    type T = ConversionResult;
-    assert!(size_of::<T>() == L::ConversionResult_SIZE);
-    assert!(offset_of!(T, converted_value) == L::ConversionResult_converted_value);
-    assert!(offset_of!(T, requires_new_embedded_object) == L::ConversionResult_requires_new_embedded_object);
-    assert!(offset_of!(T, src_embedded_to_check) == L::ConversionResult_src_embedded_to_check);
-};
 
 /// `InterRealmValueConverter`: copies the values of one column to a column of another table. The
 /// tables are alive, or their groups still have the accessors.
@@ -252,12 +243,12 @@ impl<'a> ValueConverter<'a> {
     }
 
     /// Converts `src`, for a place without a value.
-    fn convert(&self, src: Mixed, update: Option<&mut bool>) -> ConversionResult {
+    fn convert<'v>(&self, src: Mixed<'v>, update: Option<&mut bool>) -> ConversionResult<'v> {
         self.convert_for(src, Mixed::NULL, update).1 // Throws
     }
 
     /// Converts `src`, for the place of `dst`. The first result is that of [`cmp`](Self::cmp).
-    fn convert_for(&self, src: Mixed, dst: Mixed, update: Option<&mut bool>) -> (i32, ConversionResult) {
+    fn convert_for<'v>(&self, src: Mixed<'v>, dst: Mixed, update: Option<&mut bool>) -> (i32, ConversionResult<'v>) {
         let mut result = ConversionResult {
             converted_value: Mixed::NULL,
             requires_new_embedded_object: false,
@@ -268,11 +259,11 @@ impl<'a> ValueConverter<'a> {
     }
 
     /// `cmp_src_to_dst(src, dst, converted_src_out, did_update_out)`
-    fn convert_and_cmp(
+    fn convert_and_cmp<'v>(
         &self,
-        src: Mixed,
+        src: Mixed<'v>,
         dst: Mixed,
-        mut converted: Option<&mut ConversionResult>,
+        mut converted: Option<&mut ConversionResult<'v>>,
         did_update: Option<&mut bool>,
     ) -> i32 {
         let mut converted_src = Mixed::NULL;
@@ -406,8 +397,7 @@ impl<'a> ValueConverter<'a> {
                 // Lists cannot hold a null link: erase it afterwards.
                 dst_to_erase.push(ndx);
             } else {
-                // SAFETY: the data of the value is in the source.
-                unsafe { dst.set_any(ndx, converted.converted_value) };
+                dst.set_any(ndx, converted.converted_value);
             }
             updated = true;
         }
@@ -420,8 +410,7 @@ impl<'a> ValueConverter<'a> {
             if converted.requires_new_embedded_object {
                 self.track(&converted.src_embedded_to_check, &link_list().create_and_insert(dst_ndx));
             } else if !is_link_to_deleted_object(&converted.converted_value) {
-                // SAFETY: the data of the value is in the source.
-                unsafe { dst.insert_any(dst_ndx, converted.converted_value) };
+                dst.insert_any(dst_ndx, converted.converted_value);
             }
             updated = true;
         }
@@ -475,13 +464,11 @@ impl<'a> ValueConverter<'a> {
         // std::sort: the result is the same for any sort of distinct indices.
         changes.to_delete.sort_unstable();
         for &ndx in changes.to_delete.iter().rev() {
-            // SAFETY: C++ erases by a value that is in the set, too.
-            unsafe { dst.erase_any(dst.get_any(ndx)) }; // Throws
+            dst.erase_any(dst.get_any(ndx)); // Throws
         }
         for &ndx in changes.to_insert.iter() {
             let converted = self.convert(src.get_any(ndx), update_out.as_deref_mut()); // Throws
-            // SAFETY: the data of the value is in the source.
-            unsafe { dst.insert_any(converted.converted_value) }; // Throws
+            dst.insert_any(converted.converted_value); // Throws
         }
         changes.report(update_out);
     }
@@ -532,13 +519,10 @@ impl<'a> ValueConverter<'a> {
         for &ndx in changes.to_insert.iter() {
             let (key, value) = src.get_pair(ndx); // Throws
             let converted = self.convert(value, update_out.as_deref_mut()); // Throws
-            // SAFETY: the data of the key and the value is in the source.
-            unsafe {
-                if converted.requires_new_embedded_object {
-                    self.track(&converted.src_embedded_to_check, &dst.create_and_insert(key)); // Throws
-                } else {
-                    dst.insert(key, converted.converted_value); // Throws
-                }
+            if converted.requires_new_embedded_object {
+                self.track(&converted.src_embedded_to_check, &dst.create_and_insert(key)); // Throws
+            } else {
+                dst.insert(key, converted.converted_value); // Throws
             }
         }
         changes.report(update_out);

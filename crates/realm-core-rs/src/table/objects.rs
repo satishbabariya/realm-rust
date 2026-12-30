@@ -41,8 +41,7 @@ pub(crate) const UPDATE_MODE_ALL: i32 = 2;
 
 /// `Mixed::operator==`
 fn mixed_eq(a: &Mixed, b: &Mixed) -> bool {
-    // SAFETY: strings in values of live objects, and those of the caller, can be read.
-    unsafe { crate::mixed::compare(a, b) == 0 }
+    crate::mixed::compare(a, b) == 0
 }
 
 /// `ObjKey::get_unresolved()`: the key of the tombstone of an object, or the reverse.
@@ -52,12 +51,11 @@ pub(crate) fn unresolved(key: i64) -> i64 {
 
 /// `GlobalKey(primary_key)`
 fn global_key(primary_key: &Mixed) -> GlobalKey {
-    // SAFETY: a string in it is that of a live object, or of the caller.
-    unsafe { GlobalKey::from_mixed(primary_key) } // Throws
+    GlobalKey::from_mixed(primary_key) // Throws
 }
 
 /// `Printable(const Mixed&)`
-pub(crate) fn print_mixed(value: &Mixed) -> Printable<'_> {
+pub(crate) fn print_mixed<'v>(value: &'v Mixed) -> Printable<'v> {
     Printable::Value(value)
 }
 
@@ -236,10 +234,10 @@ fn check_primary_key(t: &Table, primary_key: &Mixed) {
 }
 
 /// `Obj Table::create_object_with_primary_key(const Mixed&, FieldValues&&, UpdateMode, bool*)`
-pub fn create_object_with_primary_key(
+pub fn create_object_with_primary_key<'v>(
     t: &Table,
-    primary_key: &Mixed,
-    field_values: &mut StdVec<FieldValue>,
+    primary_key: &Mixed<'v>,
+    field_values: &mut StdVec<FieldValue<'v>>,
     mode: i32,
     did_create: Option<&mut bool>,
 ) -> Obj {
@@ -333,9 +331,9 @@ pub fn get_object_with_primary_key(t: &Table, primary_key: Mixed) -> Obj {
 }
 
 /// `Mixed Table::get_primary_key(ObjKey) const`
-pub fn get_primary_key(t: &Table, key: i64) -> Mixed {
+pub fn get_primary_key(t: &Table, key: i64) -> Mixed<'_> {
     let tree = if key_unresolved(key) { t.tombstones().expect("the table has tombstones") } else { &t.clusters };
-    tree.get(key).value(t.primary_key_col()) // Throws
+    tree.value(key, t.primary_key_col()) // Throws
 }
 
 // ---------------------------------------------------------------------------

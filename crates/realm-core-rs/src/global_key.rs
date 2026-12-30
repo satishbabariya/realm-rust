@@ -8,7 +8,7 @@
 
 use crate::abi::layout as L;
 use crate::sha_crypto::sha1;
-use crate::types::StringData;
+use crate::types::{data_type, Mixed};
 
 /// A C++ `GlobalKey`. It is returned in RAX (lo) and RDX (hi).
 #[repr(C)]
@@ -21,8 +21,6 @@ const _: () = {
     use core::mem::offset_of;
     assert!(size_of::<GlobalKey>() == L::GlobalKey_SIZE);
     assert!(offset_of!(GlobalKey, lo) == L::GlobalKey_m_lo && offset_of!(GlobalKey, hi) == L::GlobalKey_m_hi);
-    assert!(size_of::<MixedArg>() == L::Mixed_SIZE);
-    assert!(offset_of!(MixedArg, m_type) == L::Mixed_m_type && offset_of!(MixedArg, a) == L::Mixed_string_val);
     assert!(L::ObjectId_SIZE == 12 && L::UUID_SIZE == 16);
 };
 
@@ -44,13 +42,16 @@ impl GlobalKey {
     }
 
     /// `GlobalKey(Mixed pk)`
-    ///
-    /// # Safety
-    /// A string in `pk` must be readable.
-    pub(crate) unsafe fn from_mixed(pk: &crate::types::Mixed) -> GlobalKey {
-        let pk = MixedArg { m_type: pk.m_type as i32, _pad: 0, a: pk.w[0], b: pk.w[1] };
-        // SAFETY: same contract.
-        unsafe { global_key_from_mixed(&pk) } // Throws
+    pub(crate) fn from_mixed(pk: &Mixed) -> GlobalKey {
+        let [a, b] = pk.payload();
+        match pk.data_type() {
+            _ if pk.is_null() => GlobalKey { lo: 0, hi: 1 },
+            data_type::STRING => hashed(pk.bytes().unwrap_or_default()), // Throws
+            data_type::OBJECT_ID => hashed(&pk.payload_bytes()[..L::ObjectId_SIZE]), // Throws
+            data_type::INT => GlobalKey { lo: a, hi: 0 },
+            data_type::UUID => GlobalKey { lo: b, hi: a },
+            _ => GlobalKey::DEFAULT,
+        }
     }
 
     /// `get_local_key(sync_file_id)`: the `ObjKey` that this squeezes into. The file's own id
@@ -63,24 +64,7 @@ impl GlobalKey {
         let d = (hi & 0x3fff_ff00) << 32;
         (a | b | c | d) as i64
     }
-
 }
-
-/// `Mixed`, passed by value in memory (24 bytes, trivially copyable).
-#[repr(C)]
-pub struct MixedArg {
-    m_type: i32,
-    _pad: i32,
-    a: u64,
-    b: u64,
-}
-
-// --- the unit ------------------------------------------------------------------
-
-const TYPE_INT: i32 = 0;
-const TYPE_STRING: i32 = 2;
-const TYPE_OBJECT_ID: i32 = 15;
-const TYPE_UUID: i32 = 17;
 
 /// The first 16 bytes of the SHA-1 digest.
 fn hashed(bytes: &[u8]) -> GlobalKey {
@@ -89,29 +73,4 @@ fn hashed(bytes: &[u8]) -> GlobalKey {
     unsafe { sha1(bytes.as_ptr(), bytes.len(), digest.as_mut_ptr()) }; // Throws
     let (words, _) = digest.as_chunks();
     GlobalKey { lo: u64::from_le_bytes(words[0]), hi: u64::from_le_bytes(words[1]) }
-}
-
-/// # Safety
-/// A string in `pk` must be readable.
-unsafe fn global_key_from_mixed(pk: &MixedArg) -> GlobalKey {
-    // `m_type` is one more than the type, and 0 for null.
-    if pk.m_type == 0 {
-        return GlobalKey { lo: 0, hi: 1 };
-    }
-    match pk.m_type - 1 {
-        TYPE_STRING => {
-            let string = StringData { data: pk.a as *const u8, size: pk.b as usize };
-            // SAFETY: same contract.
-            hashed(unsafe { string.as_bytes() }.unwrap_or_default()) // Throws
-        }
-        TYPE_OBJECT_ID => {
-            let mut id = [0u8; 12];
-            id[..8].copy_from_slice(&pk.a.to_le_bytes());
-            id[8..].copy_from_slice(&(pk.b as u32).to_le_bytes());
-            hashed(&id) // Throws
-        }
-        TYPE_INT => GlobalKey { lo: pk.a, hi: 0 },
-        TYPE_UUID => GlobalKey { lo: pk.b, hi: pk.a },
-        _ => GlobalKey::DEFAULT,
-    }
 }

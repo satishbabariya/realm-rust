@@ -63,15 +63,12 @@ pub(crate) fn string(op: Op, text: Option<&[u8]>, column: i64) -> Node {
 }
 
 /// The values that are not texts or null do not count. Throws if there are no others.
-///
-/// # Safety
-/// The data of a text in `values` must be readable.
-pub(crate) unsafe fn string_in(values: &[Mixed], column: i64) -> Node {
+pub(crate) fn string_in(values: &[Mixed], column: i64) -> Node {
     let mut needles = Needles::default();
     for value in values {
         if value.is_null() || value.is_type(data_type::STRING) {
             // SAFETY: same contract.
-            needles.insert(Text::new(unsafe { value.get_string().as_bytes() }));
+            needles.insert(Text::new(value.bytes()));
         }
     }
     if needles.is_empty() {
@@ -211,8 +208,7 @@ impl Condition for OneOf {
         init_time(base, self.is_enumerated, has_index);
         self.evaluator = None;
         if has_index && self.needles.is_empty() {
-            // SAFETY: the text is there.
-            self.evaluator = unsafe { Evaluator::of_value(base, Mixed::of_text(self.text.as_deref())) }; // Throws
+            self.evaluator = Evaluator::of_value(base, Mixed::text(self.text.as_deref())); // Throws
         }
     }
 

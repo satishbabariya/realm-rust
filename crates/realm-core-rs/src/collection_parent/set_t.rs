@@ -34,11 +34,9 @@ pub(crate) trait SetElem: Element + 'static {
 
     /// `do_insert(ndx, value)`
     ///
-    /// # Safety
-    /// As for [`Tree::insert`]. The set must have been created.
-    unsafe fn do_insert(set: &Set<Self>, ndx: usize, value: Self::V) {
-        // SAFETY: same contract.
-        unsafe { set.tree().insert(ndx, value) } // Throws
+    /// The set must have been created.
+    fn do_insert(set: &Set<Self>, ndx: usize, value: Self::V<'_>) {
+        set.tree().insert(ndx, value) // Throws
     }
 
     /// `do_erase(ndx)`
@@ -154,7 +152,7 @@ impl<E: SetElem> Set<E> {
     }
 
     /// `get(ndx)`
-    pub(crate) fn get(&self, ndx: usize) -> E::V {
+    pub(crate) fn get(&self, ndx: usize) -> E::V<'_> {
         let len = self.len(); // Throws
         if ndx >= len {
             out_of_bounds(self, c"get()", ndx, len)
@@ -164,7 +162,7 @@ impl<E: SetElem> Set<E> {
 
     /// `std::partition_point`: the index of the first element from `first` on that is not in the
     /// front part. `in_front` is true for the elements of that part.
-    pub(crate) fn partition_point(&self, mut first: usize, in_front: impl Fn(&E::V) -> bool) -> usize {
+    pub(crate) fn partition_point(&self, mut first: usize, in_front: impl Fn(&E::V<'_>) -> bool) -> usize {
         let mut len = self.len() - first; // Throws
         while len > 0 {
             let half = len / 2;
@@ -180,23 +178,14 @@ impl<E: SetElem> Set<E> {
     }
 
     /// `find_impl(value)`: the index of the first element that is not less than `value`.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable.
-    unsafe fn lower_bound(&self, value: &E::V) -> usize {
-        // SAFETY: the data of both is readable.
-        self.partition_point(0, |element| unsafe { E::lt(element, value) }) // Throws
+    fn lower_bound(&self, value: &E::V<'_>) -> usize {
+        self.partition_point(0, |element| E::lt(element, value)) // Throws
     }
 
     /// The index of `value`, or where it goes.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable.
-    unsafe fn search(&self, value: &E::V) -> Result<usize, usize> {
-        // SAFETY: same contract.
-        let ndx = unsafe { self.lower_bound(value) }; // Throws
-        // SAFETY: the data of both is readable.
-        if ndx != self.len() && unsafe { E::eq(&self.get(ndx), value) } {
+    fn search(&self, value: &E::V<'_>) -> Result<usize, usize> {
+        let ndx = self.lower_bound(value); // Throws
+        if ndx != self.len() && E::eq(&self.get(ndx), value) {
             Ok(ndx)
         } else {
             Err(ndx)
@@ -204,61 +193,43 @@ impl<E: SetElem> Set<E> {
     }
 
     /// `find(value)`: `npos` if the set does not have it.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable.
-    pub(crate) unsafe fn find(&self, value: E::V) -> usize {
-        // SAFETY: same contract.
-        unsafe { self.search(&value) }.unwrap_or(usize::MAX) // Throws
+    pub(crate) fn find(&self, value: E::V<'_>) -> usize {
+        self.search(&value).unwrap_or(usize::MAX) // Throws
     }
 
     /// `find_any(value)`
     ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable. If it is not null, it must have the
-    /// type of the elements.
-    pub(crate) unsafe fn find_any(&self, value: M) -> usize {
-        if !E::MIXED && value.m_type == 0 && !self.base.is_nullable() {
+    /// If it is not null, it must have the type of the elements.
+    pub(crate) fn find_any(&self, value: M) -> usize {
+        if !E::MIXED && value.is_null() && !self.base.is_nullable() {
             return usize::MAX;
         }
-        // SAFETY: same contract.
-        unsafe { self.find(self.value_of(&value)) } // Throws
+        self.find(self.value_of(&value)) // Throws
     }
 
     /// `insert(value)`: where the value is, and whether it is new.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable, and not in the set.
-    pub(crate) unsafe fn insert(&self, value: E::V) -> Pair {
+    pub(crate) fn insert(&self, value: E::V<'_>) -> Pair {
         self.ensure_created(); // Throws
         if !self.base.is_nullable() && E::is_null(&value) {
             throw_invalid_null(self)
         }
         // Throws
-        // SAFETY: same contract.
-        let ndx = match unsafe { self.search(&value) } {
+        let ndx = match self.search(&value) {
             Ok(ndx) => return Pair { ndx, ok: false },
             Err(ndx) => ndx,
         };
-        // SAFETY: this is a set, which was created. The data of the value is readable.
-        unsafe {
-            if let Some(replication) = self.base.replication() {
-                replication.set_insert(self, ndx, E::to_mixed(value)); // Throws
-            }
-            E::do_insert(self, ndx, value); // Throws
+        if let Some(replication) = self.base.replication() {
+            replication.set_insert(self, ndx, E::to_mixed(value)); // Throws
         }
+        E::do_insert(self, ndx, value); // Throws
         self.base.bump_content_version();
         Pair { ndx, ok: true }
     }
 
     /// `erase(value)`: where the value was, and whether it was there.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable, and not in the set.
-    pub(crate) unsafe fn erase(&self, value: E::V) -> Pair {
+    pub(crate) fn erase(&self, value: E::V<'_>) -> Pair {
         // Throws
-        // SAFETY: same contract.
-        let Ok(ndx) = (unsafe { self.search(&value) }) else { return Pair { ndx: usize::MAX, ok: false } };
+        let Ok(ndx) = self.search(&value) else { return Pair { ndx: usize::MAX, ok: false } };
         if let Some(replication) = self.base.replication() {
             // SAFETY: this is a set. The data of the value is readable.
             replication.set_erase(self, ndx); // Throws
@@ -269,28 +240,18 @@ impl<E: SetElem> Set<E> {
     }
 
     /// Removes the link `value`, which the set has. Its backlink goes in another way.
-    ///
-    /// # Safety
-    /// As for [`erase`](Self::erase).
-    pub(crate) unsafe fn nullify(&self, value: E::V) {
-        // SAFETY: same contract.
-        unsafe {
-            let ndx = self.search(&value).expect("the set has the link"); // Throws
-            if let Some(replication) = self.base.replication() {
-                replication.set_erase(self, ndx); // Throws
-            }
-            self.tree().erase(ndx); // Throws
+    pub(crate) fn nullify(&self, value: E::V<'_>) {
+        let ndx = self.search(&value).expect("the set has the link"); // Throws
+        if let Some(replication) = self.base.replication() {
+            replication.set_erase(self, ndx); // Throws
         }
-    }
-
-    fn null_value(&self) -> E::V {
-        E::default_value(self.base.is_nullable())
+        self.tree().erase(ndx); // Throws
     }
 
     /// The value for `insert_any` and `erase_any`.
-    fn value_of(&self, value: &M) -> E::V {
-        if !E::MIXED && value.m_type == 0 {
-            self.null_value()
+    fn value_of<'a>(&self, value: &M<'a>) -> E::V<'a> {
+        if !E::MIXED && value.is_null() {
+            E::default_value(self.base.is_nullable())
         } else {
             E::from_mixed(value)
         }
@@ -312,21 +273,17 @@ impl<E: SetElem> Set<E> {
 
 /// The members that take or give a `Mixed`.
 impl<E: SetElem> Set<E> {
-    pub(crate) fn get_any(&self, ndx: usize) -> M {
+    pub(crate) fn get_any(&self, ndx: usize) -> M<'_> {
         E::to_mixed(self.get(ndx)) // Throws
     }
-    /// # Safety
-    /// As for [`insert`](Self::insert). If the value is not null, it must have the type of the elements.
-    pub(crate) unsafe fn insert_any(&self, value: M) -> Pair {
-        // SAFETY: same contract.
-        unsafe { self.insert(self.value_of(&value)) } // Throws
+    /// If the value is not null, it must have the type of the elements.
+    pub(crate) fn insert_any(&self, value: M) -> Pair {
+        self.insert(self.value_of(&value)) // Throws
     }
 
-    /// # Safety
-    /// As for [`erase`](Self::erase). If the value is not null, it must have the type of the elements.
-    pub(crate) unsafe fn erase_any(&self, value: M) -> Pair {
-        // SAFETY: same contract.
-        unsafe { self.erase(self.value_of(&value)) } // Throws
+    /// If the value is not null, it must have the type of the elements.
+    pub(crate) fn erase_any(&self, value: M) -> Pair {
+        self.erase(self.value_of(&value)) // Throws
     }
 }
 
@@ -337,14 +294,13 @@ impl<E: SetElem> CollectionBase for Set<E> {
     fn len(&self) -> usize {
         self.len()
     }
-    fn get_any(&self, ndx: usize) -> M {
+    fn get_any(&self, ndx: usize) -> M<'_> {
         self.get_any(ndx)
     }
-    unsafe fn find_any(&self, value: M) -> usize {
-        // SAFETY: same contract.
-        unsafe { self.find_any(value) }
+    fn find_any(&self, value: M) -> usize {
+        self.find_any(value)
     }
-    fn aggregate(&self, kind: Aggregate) -> Option<M> {
+    fn aggregate(&self, kind: Aggregate) -> Option<M<'_>> {
         crate::lst::agg::aggregate::<E>(self.updated_tree(), kind) // Throws
     }
     fn clear(&self) {
@@ -362,12 +318,10 @@ impl<E: SetElem> CollectionBase for Set<E> {
 }
 
 impl<E: SetElem> SetBase for Set<E> {
-    unsafe fn insert_any(&self, value: M) -> Pair {
-        // SAFETY: same contract.
-        unsafe { self.insert_any(value) }
+    fn insert_any(&self, value: M) -> Pair {
+        self.insert_any(value)
     }
-    unsafe fn erase_any(&self, value: M) -> Pair {
-        // SAFETY: same contract.
-        unsafe { self.erase_any(value) }
+    fn erase_any(&self, value: M) -> Pair {
+        self.erase_any(value)
     }
 }

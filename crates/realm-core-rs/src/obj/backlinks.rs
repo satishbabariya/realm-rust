@@ -189,14 +189,12 @@ impl Obj {
 
     /// `nullify_single_link<Mixed>(ColKey, Mixed)`: in a column with values of any type.
     ///
-    /// # Safety
     /// The table must have such a column. If it has a link, it must be this one.
-    pub(super) unsafe fn nullify_mixed(&self, col: i64, link: ObjLink) {
+    pub(super) fn nullify_mixed(&self, col: i64, link: ObjLink) {
         let value = self.field(col_idx(col)); // Throws
         match value.data_type() {
             data_type::TYPED_LINK => {
-                // SAFETY: null has no data.
-                self.change_leaf(col_idx(col), |leaf, row| unsafe { leaf.mixed_mut().set(row, &Mixed::NULL) }); // Throws
+                self.change_leaf(col_idx(col), |leaf, row| leaf.mixed_mut().set(row, &Mixed::NULL)); // Throws
                 self.replicate_nullify(col); // Throws
             }
             data_type::DICTIONARY => {
@@ -230,11 +228,8 @@ impl Obj {
             let keys = other.all_backlinks(col); // Throws
             if col_type(origin_col) == CT_LINK && !col_has(origin_col, ATTR_DICTIONARY | ATTR_SET) {
                 // The links keep their number, so the element for them can move.
-                // SAFETY: both objects are of this table, which has the column.
-                unsafe {
-                    self.set_int(col_idx(col), other.int_field(col_idx(col))); // Throws
-                    other.set_int(col_idx(col), 0); // Throws
-                }
+                self.set_int(col_idx(col), other.int_field(col_idx(col))); // Throws
+                other.set_int(col_idx(col), 0); // Throws
             }
             for key in keys.iter() {
                 let origin = origin_table.clusters.get(*key); // Throws
@@ -299,12 +294,10 @@ impl LinkVisitor for LinkNullifier {
         list.nullify(self.target); // Throws
     }
     fn set_of_links(&mut self, origin: &Obj, col: i64, _set: &LnkSet) {
-        // SAFETY: a key has no data.
-        Set::<KeyE>::with_owner(origin, col, |set| unsafe { set.nullify(self.target.key) }) // Throws
+        Set::<KeyE>::with_owner(origin, col, |set| set.nullify(self.target.key)) // Throws
     }
     fn set_of_mixed(&mut self, origin: &Obj, col: i64, _set: &Set<MixE>) {
-        // SAFETY: a link has no data.
-        Set::<MixE>::with_owner(origin, col, |set| unsafe { set.nullify(self.target.into()) }) // Throws
+        Set::<MixE>::with_owner(origin, col, |set| set.nullify(self.target.into())) // Throws
     }
     fn dictionary(&mut self, _origin: &Obj, _col: i64, dictionary: &Dictionary) {
         dictionary.nullify(self.target); // Throws
@@ -314,8 +307,7 @@ impl LinkVisitor for LinkNullifier {
         origin.replicate_nullify(col); // Throws
     }
     fn mixed_property(&mut self, origin: &Obj, col: i64) {
-        // SAFETY: the table has the column. The caller knows that it has the link.
-        unsafe { origin.nullify_mixed(col, self.target) } // Throws
+        origin.nullify_mixed(col, self.target) // Throws
     }
 }
 
@@ -326,16 +318,10 @@ struct LinkReplacer<'a> {
 }
 
 /// `replace_in_linkset<T>(obj, col, target, replacement)`
-///
-/// # Safety
-/// The data of the values must be readable.
-unsafe fn replace_in_set<E: SetElem>(origin: &Obj, col: i64, old: E::V, new: E::V) {
+fn replace_in_set<E: SetElem>(origin: &Obj, col: i64, old: E::V<'_>, new: E::V<'_>) {
     Set::<E>::with_owner(origin, col, |set| {
-        // SAFETY: same contract.
-        unsafe {
-            set.erase(old); // Throws
-            set.insert(new); // Throws
-        }
+        set.erase(old); // Throws
+        set.insert(new); // Throws
     })
 }
 
@@ -347,12 +333,10 @@ impl LinkVisitor for LinkReplacer<'_> {
         list.replace_link(self.old.link(), self.new.link()); // Throws
     }
     fn set_of_links(&mut self, origin: &Obj, col: i64, _set: &LnkSet) {
-        // SAFETY: a key has no data.
-        unsafe { replace_in_set::<KeyE>(origin, col, self.old.key, self.new.key) } // Throws
+        replace_in_set::<KeyE>(origin, col, self.old.key, self.new.key) // Throws
     }
     fn set_of_mixed(&mut self, origin: &Obj, col: i64, _set: &Set<MixE>) {
-        // SAFETY: a link has no data.
-        unsafe { replace_in_set::<MixE>(origin, col, self.old.link().into(), self.new.link().into()) } // Throws
+        replace_in_set::<MixE>(origin, col, self.old.link().into(), self.new.link().into()) // Throws
     }
     fn dictionary(&mut self, _origin: &Obj, _col: i64, dictionary: &Dictionary) {
         dictionary.replace_link(self.old.link(), self.new.link()); // Throws
@@ -388,26 +372,19 @@ impl LinkVisitor for EmbeddedObjectLinkMigrator<'_> {
         list.set(list.find_first(self.old.key), self.new.key); // Throws
     }
     fn list_of_mixed(&mut self, _origin: &Obj, _col: i64, list: &LstMixed) {
-        // SAFETY: a link has no data.
-        unsafe { list.insert(list.find_first(self.old.link().into()), self.new.link().into()) } // Throws
+        list.insert(list.find_first(self.old.link().into()), self.new.link().into()) // Throws
     }
     fn set_of_links(&mut self, _origin: &Obj, _col: i64, _set: &LnkSet) {
         unreachable_code(1916)
     }
     fn set_of_mixed(&mut self, _origin: &Obj, _col: i64, set: &Set<MixE>) {
-        // SAFETY: a link has no data.
-        unsafe {
-            set.erase(self.old.link().into()); // Throws
-            set.insert(self.new.link().into()); // Throws
-        }
+        set.erase(self.old.link().into()); // Throws
+        set.insert(self.new.link().into()); // Throws
     }
     fn dictionary(&mut self, _origin: &Obj, _col: i64, dictionary: &Dictionary) {
-        // SAFETY: a link has no data. The dictionary has the key, so it does not move.
-        unsafe {
-            let ndx = dictionary.find_first(self.old.link().into()); // Throws
-            let key = dictionary.get_key(ndx.unwrap_or(usize::MAX)); // Throws
-            dictionary.insert(key, self.new.link().into()); // Throws
-        }
+        let ndx = dictionary.find_first(self.old.link().into()); // Throws
+        let key = dictionary.get_key(ndx.unwrap_or(usize::MAX)); // Throws
+        dictionary.insert(key, self.new.link().into()); // Throws
     }
     fn link_property(&mut self, origin: &Obj, col: i64) {
         origin.set_link_key(col, self.new.key, false); // Throws

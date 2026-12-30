@@ -13,25 +13,19 @@ use crate::set::lnk_set::LnkSet;
 use crate::transact_log::StableIndex;
 
 /// The value that an element of a path has in a collection. Throws if there is no such element.
-fn value_at(collection: &dyn CollectionBase, element: &PathElement) -> Mixed {
+fn value_at<'a>(collection: &'a dyn CollectionBase, element: &PathElement) -> Mixed<'a> {
     match collection.as_dictionary() {
-        // SAFETY: the key is in the path, which does not change.
-        Some(dictionary) => unsafe { dictionary.get(&bytes_mixed(element.get_key())) }, // Throws
+        Some(dictionary) => dictionary.get(&Mixed::text(Some(element.get_key()))), // Throws
         None => collection.get_any(element.get_index()),                                // Throws
     }
 }
 
-/// `Mixed(StringData)`, for a string that is not null.
-fn bytes_mixed(string: &[u8]) -> Mixed {
-    StringData { data: string.as_ptr(), size: string.len() }.into()
-}
-
-/// Replaces a collection by the nested one that `value`, its element, is. Returns false if it is
+/// Replaces a collection by the nested one that its element is, which has this type. Returns false if it is
 /// not a collection.
-fn enter(collection: &mut CollectionPtr, element: &PathElement, value: &Mixed) -> bool {
-    let nested = if value.is_type(data_type::LIST) {
+fn enter(collection: &mut CollectionPtr, element: &PathElement, data_type: i32) -> bool {
+    let nested = if data_type == data_type::LIST {
         collection.list_at(element) // Throws
-    } else if value.is_type(data_type::DICTIONARY) {
+    } else if data_type == data_type::DICTIONARY {
         collection.dictionary_at(element) // Throws
     } else {
         return false;
@@ -75,8 +69,8 @@ impl Obj {
         });
         let mut collection = self.collection(col); // Throws
         for element in nested {
-            let value = value_at(&*collection, element); // Throws
-            if !enter(&mut collection, element, &value) {
+            let data_type = value_at(&*collection, element).data_type(); // Throws
+            if !enter(&mut collection, element, data_type) {
                 throw_invalid_argument(code::InvalidArgument, b"Wrong path");
             }
         }
@@ -125,19 +119,18 @@ fn enter_by_index(collection: &mut CollectionPtr, index: u64) -> bool {
         if ndx == usize::MAX {
             return false;
         }
-        let value = dictionary.get_any(ndx); // Throws
+        let data_type = dictionary.get_any(ndx).data_type(); // Throws
         let key = dictionary.get_key(ndx); // Throws
-        // SAFETY: the key is a string in the dictionary. The element has a copy of it.
-        let key = unsafe { string_bytes(&key) };
-        return PathElement::with_copied_key(key, |element| enter(collection, element, &value)); // Throws
+        let key = string_bytes(&key).to_vec();
+        return PathElement::with_key(&key, |element| enter(collection, element, data_type)); // Throws
     }
     let Some(list) = collection.as_list_of_mixed() else { return false };
     let ndx = list.find_index(index); // Throws
     if ndx == usize::MAX {
         return false;
     }
-    let value = list.get(ndx); // Throws
-    enter(collection, &PathElement::index(ndx), &value) // Throws
+    let data_type = list.get(ndx).data_type(); // Throws
+    enter(collection, &PathElement::index(ndx), data_type) // Throws
 }
 
 /// An object as the parent of the collections in its columns. The index is that of a column.
@@ -181,13 +174,11 @@ impl CollectionParent for Obj {
     fn update_content_version(&self) {}
 
     fn collection_ref(&self, index: u64, collection_type: CollectionType) -> usize {
-        // SAFETY: the index is from `build_index`, for a collection of this object.
-        unsafe { self.collection_ref(index, collection_type) } // Throws
+        self.collection_ref(index, collection_type) // Throws
     }
 
     fn has_collection(&self, index: u64, collection_type: CollectionType) -> bool {
-        // SAFETY: the index is from `build_index`, for a collection of this object.
-        unsafe { self.has_collection(index, collection_type) } // Throws
+        self.has_collection(index, collection_type) // Throws
     }
 
     fn set_collection_ref(&self, index: u64, r#ref: usize, collection_type: CollectionType) {

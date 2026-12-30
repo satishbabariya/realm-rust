@@ -33,7 +33,7 @@ pub(super) trait Scalar: Column + 'static {
 
     fn item(value: Self::Value<'_>, nullable: bool) -> Option<Self::Item>;
     /// The value for a search index.
-    fn mixed(_value: Self::Item) -> Mixed {
+    fn mixed(_value: Self::Item) -> Mixed<'static> {
         Mixed::NULL
     }
     fn print(value: Option<Self::Item>, out: &mut Description);
@@ -61,7 +61,7 @@ macro_rules! ints {
             fn item(value: Option<i64>, _nullable: bool) -> Option<i64> {
                 value
             }
-            fn mixed(value: i64) -> Mixed {
+            fn mixed(value: i64) -> Mixed<'static> {
                 Mixed::from_int(value)
             }
             fn print(value: Option<i64>, out: &mut Description) {
@@ -82,7 +82,7 @@ impl Scalar for Bools {
     fn item(value: Option<bool>, _nullable: bool) -> Option<bool> {
         value
     }
-    fn mixed(value: bool) -> Mixed {
+    fn mixed(value: bool) -> Mixed<'static> {
         Mixed::from_bool(value)
     }
     fn print(value: Option<bool>, out: &mut Description) {
@@ -130,7 +130,7 @@ impl Scalar for Timestamps {
     fn item(value: Option<(i64, i32)>, _nullable: bool) -> Option<(i64, i32)> {
         value
     }
-    fn mixed((seconds, nanoseconds): (i64, i32)) -> Mixed {
+    fn mixed((seconds, nanoseconds): (i64, i32)) -> Mixed<'static> {
         Mixed::new(data_type::TIMESTAMP, [seconds as u64, nanoseconds as u32 as u64])
     }
     fn print(value: Option<(i64, i32)>, out: &mut Description) {
@@ -158,12 +158,12 @@ macro_rules! fixed_bytes {
             fn item(value: Option<Fixed<$size>>, _nullable: bool) -> Option<Fixed<$size>> {
                 value
             }
-            fn mixed(value: Fixed<$size>) -> Mixed {
+            fn mixed(value: Fixed<$size>) -> Mixed<'static> {
                 value.into_mixed($data_type)
             }
             fn print(value: Option<Fixed<$size>>, out: &mut Description) {
                 write_optional(value, out, |value, out| {
-                    let [first, second] = value.into_mixed($data_type).w;
+                    let [first, second] = value.into_mixed($data_type).payload();
                     // SAFETY: this constructs the string.
                     unsafe { out.write_value(|text| $print(text, first, second)) } // Throws
                 });
@@ -176,7 +176,7 @@ fixed_bytes! {
     Uuids: 16, data_type::UUID, print_value_uuid;
 }
 
-fn optional_mixed<C: Scalar>(value: Option<C::Item>) -> Mixed {
+fn optional_mixed<C: Scalar>(value: Option<C::Item>) -> Mixed<'static> {
     value.map_or(Mixed::NULL, C::mixed)
 }
 
@@ -217,8 +217,7 @@ impl<C: Scalar> Condition for Compare<C> {
         }
         self.evaluator = None;
         if self.is_indexed {
-            // SAFETY: the value has no data elsewhere.
-            self.evaluator = unsafe { Evaluator::of_value(base, optional_mixed::<C>(self.value)) }; // Throws
+            self.evaluator = Evaluator::of_value(base, optional_mixed::<C>(self.value)); // Throws
             base.time = 0.0;
         }
     }
@@ -359,8 +358,7 @@ impl<C: Listed> Condition for OneOf<C> {
         }
         self.evaluator = None;
         if self.needles.is_empty() && base.has_index() {
-            // SAFETY: the value has no data elsewhere.
-            self.evaluator = unsafe { Evaluator::of_value(base, optional_mixed::<C>(self.value)) }; // Throws
+            self.evaluator = Evaluator::of_value(base, optional_mixed::<C>(self.value)); // Throws
             base.time = 0.0;
         }
     }

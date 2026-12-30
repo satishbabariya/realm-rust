@@ -42,16 +42,11 @@ impl Subexpr {
     }
 
     /// The expression for a constant, or `None` if there is none for this type. Null becomes the null of the type `hint`.
-    ///
-    /// # Safety
-    /// A text in the value must be readable. The expression has a copy of it.
-    pub(super) unsafe fn of_constant(value: &Mixed, hint: i32) -> Option<Self> {
+    /// The expression has a copy of a text in the value.
+    pub(super) fn of_constant(value: &Mixed, hint: i32) -> Option<Self> {
         let value_type = match value.data_type() {
             data_type::STRING | data_type::BINARY => {
-                let text = value.get_string();
-                // SAFETY: same contract.
-                let bytes = unsafe { text.as_bytes() };
-                return Some(Subexpr::new(Value::constant_bytes(value.data_type(), bytes))); // Throws
+                return Some(Subexpr::new(Value::constant_bytes(value.data_type(), value.bytes()))); // Throws
             }
             _ if value.is_null() => match hint {
                 data_type::STRING | data_type::BINARY => return Some(Subexpr::new(Value::constant_bytes(hint, None))),
@@ -73,11 +68,7 @@ impl Subexpr {
     }
 
     /// `ConstantMixedList`, with copies of the values.
-    ///
-    /// # Safety
-    /// A text in the values must be readable.
-    pub(super) unsafe fn of_mixed_list(values: &[Mixed], quantifier: Option<Quantifier>) -> Self {
-        // SAFETY: the caller makes sure that the texts are readable.
-        Subexpr::new(unsafe { Value::constant_mixed_list(values, comparison_type(quantifier)) }) // Throws
+    pub(super) fn of_mixed_list(values: &[Mixed], quantifier: Option<Quantifier>) -> Self {
+        Subexpr::new(Value::constant_mixed_list(values, comparison_type(quantifier))) // Throws
     }
 }

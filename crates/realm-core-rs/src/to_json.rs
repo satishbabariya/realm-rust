@@ -237,11 +237,9 @@ fn write_mixed(out: &mut OStream, value: MixedValue, mode: i32) {
 
 /// `void Mixed::to_json(std::ostream&, JSONOutputMode) const noexcept`
 ///
-/// # Safety
 /// `this` must be a mixed whose string or binary can be read.
-pub unsafe fn mixed_to_json(this: &Mixed, out: &mut OStream, mode: i32) {
-    // SAFETY: same contract.
-    let value = unsafe { MixedValue::of(this) };
+pub fn mixed_to_json(this: &Mixed, out: &mut OStream, mode: i32) {
+    let value = MixedValue::of(this);
     noexcept(|| write_mixed(out, value, mode))
 }
 
@@ -271,7 +269,7 @@ unsafe fn print_link(obj: &Obj, target_table: &TableRef, out: &mut OStream, valu
     // SAFETY: same contract. The target of a link exists.
     unsafe {
         // A link without a table has only the object key.
-        let ObjLink { key: obj_key, table: table_key, .. } = ObjLink::from_payload(value.w);
+        let ObjLink { key: obj_key, table: table_key, .. } = ObjLink::from_payload(value.payload());
         // Without a table for the column, it must be a typed link.
         let is_typed_link = !const_table_ref_bool(target_table);
         let target_table = if is_typed_link {

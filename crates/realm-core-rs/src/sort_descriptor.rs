@@ -28,7 +28,7 @@ use crate::libstdcxx::VecCell;
 use crate::obj::Obj;
 use crate::table::{Table, TableVersion, TableVersions};
 use crate::throw::{throw, Class};
-use crate::types::{Mixed, TableRef};
+use crate::types::{data_type, Mixed, TableRef};
 
 /// `ObjKey()`
 const NULL_KEY: i64 = -1;
@@ -96,9 +96,14 @@ impl ColumnKey {
     }
 
     /// `obj.get_dictionary(col).try_get(key)`
-    fn dictionary_value(&self, obj: &Obj, key: &[u8]) -> Option<Mixed> {
-        // SAFETY: the object is valid, and the key outlives the lookup.
-        unsafe { Dictionary::with_updated_owner(obj, self.col, |dictionary| dictionary.try_get(&Mixed::from_text(key))) }
+    fn dictionary_value<'v>(&self, obj: &'v Obj, key: &[u8]) -> Option<Mixed<'v>> {
+        let key = Mixed::text(Some(key));
+        // SAFETY: the object is valid. The value is in the file, and not in the accessor of the dictionary.
+        unsafe {
+            Dictionary::with_updated_owner(obj, self.col, |dictionary| {
+                dictionary.try_get(&key).map(|value| value.outliving())
+            })
+        }
     }
 
     /// `get_link_target(obj)`
@@ -106,7 +111,7 @@ impl ColumnKey {
         match &self.key {
             None => obj.link_key(self.col), // Throws
             Some(key) if has_attr(self.col, ATTR_DICTIONARY) => match self.dictionary_value(obj, key) {
-                Some(value) if value.m_type == crate::abi::layout::Mixed_TYPE_TYPEDLINK => value.link().key,
+                Some(value) if value.is_type(data_type::TYPED_LINK) => value.link().key,
                 _ => NULL_KEY,
             },
             Some(_) => NULL_KEY,
@@ -114,7 +119,7 @@ impl ColumnKey {
     }
 
     /// `get_value(obj)`
-    fn value(&self, obj: &Obj) -> Mixed {
+    fn value<'v>(&self, obj: &'v Obj) -> Mixed<'v> {
         match &self.key {
             None => obj.value(self.col), // Throws
             Some(key) if has_attr(self.col, ATTR_DICTIONARY) => self.dictionary_value(obj, key).unwrap_or(Mixed::NULL),
@@ -279,7 +284,8 @@ impl Descriptor {
 pub(crate) struct IndexPair {
     pub(crate) key: i64,
     index_in_view: usize,
-    cached_value: Mixed,
+    /// Its data is in the file, which does not change during the sort.
+    cached_value: Mixed<'static>,
 }
 
 impl IndexPair {
@@ -308,8 +314,9 @@ struct SortColumn<'a> {
 /// `BaseDescriptor::Sorter`: the order of index pairs by the columns of a descriptor.
 pub(crate) struct Sorter<'a> {
     columns: Vec<SortColumn<'a>>,
-    /// The values of the objects of each column after the first, by the low byte of their key.
-    cache: Vec<RefCell<Vec<(i64, Mixed)>>>,
+    /// The values of the objects of each column after the first, by the low byte of their key. Their data is in the file, as that
+    /// of [`IndexPair::cached_value`].
+    cache: Vec<RefCell<Vec<(i64, Mixed<'static>)>>>,
 }
 
 fn invalid_sort(message: &[u8]) -> ! {
@@ -384,7 +391,7 @@ impl<'a> Sorter<'a> {
     }
 
     /// The value of column `t` (not the first) of the object `key`, through the cache.
-    fn cached_value(&self, t: usize, key: i64) -> Mixed {
+    fn cached_value(&self, t: usize, key: i64) -> Mixed<'static> {
         let mut cache = self.cache[t - 1].borrow_mut();
         if cache.is_empty() {
             cache.resize(256, (NULL_KEY, Mixed::NULL));
@@ -393,7 +400,8 @@ impl<'a> Sorter<'a> {
         if slot.0 != key {
             let column = &self.columns[t];
             let obj = column.table.clusters.get(key); // Throws
-            *slot = (key, column.column.value(&obj)); // Throws
+            // SAFETY: the data is in the file, as said there.
+            *slot = (key, unsafe { column.column.value(&obj).outliving() }); // Throws
         }
         slot.1
     }
@@ -415,13 +423,11 @@ impl<'a> Sorter<'a> {
                 }
             }
             let c = if t == 0 {
-                // SAFETY: the values are of objects of the view, whose strings are readable.
-                unsafe { crate::mixed::compare(&i.cached_value, &j.cached_value) }
+                crate::mixed::compare(&i.cached_value, &j.cached_value)
             } else {
                 let value_i = self.cached_value(t, key_i); // Throws
                 let value_j = self.cached_value(t, key_j); // Throws
-                // SAFETY: as above.
-                unsafe { crate::mixed::compare(&value_i, &value_j) }
+                crate::mixed::compare(&value_i, &value_j)
             };
             if c != 0 {
                 return if column.ascending { c < 0 } else { c > 0 };
@@ -443,7 +449,8 @@ impl<'a> Sorter<'a> {
                 }
             }
             let obj = column.table.clusters.get(key); // Throws
-            pair.cached_value = column.column.value(&obj); // Throws
+            // SAFETY: the data is in the file, as said for the field.
+            pair.cached_value = unsafe { column.column.value(&obj).outliving() }; // Throws
         }
     }
 }

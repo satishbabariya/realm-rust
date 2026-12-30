@@ -11,13 +11,12 @@
 
 use core::cmp::Ordering;
 
-use super::M;
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::obj::{NULL_DOUBLE, NULL_FLOAT};
-use crate::types::data_type;
+use crate::types::{data_type, Mixed};
 pub(crate) use crate::types::{
-    ObjLink as Link, OptBool, OptF32, OptF64, OptI64, StringData as Str, Timestamp as Ts,
+    ObjLink as Link, OptBool, OptF32, OptF64, OptI64, Timestamp as Ts,
 };
 use crate::{decimal128, mixed};
 
@@ -48,88 +47,89 @@ const _: () = {
     assert!(size_of::<OptOid>() == L::OPTIONAL_OBJECTID_SIZE && size_of::<OptUuid>() == L::OPTIONAL_UUID_SIZE);
 };
 
-/// A `Mixed` with up to 16 bytes of payload.
-fn mixed_of_bytes(data_type: i32, bytes: &[u8]) -> M {
-    let mut payload = [0; 16];
-    payload[..bytes.len()].copy_from_slice(bytes);
-    let payload = u128::from_le_bytes(payload);
-    M::new(data_type, [payload as u64, (payload >> 64) as u64])
-}
-
 /// `Mixed(float)`: the null-float pattern is a null `Mixed`.
-fn mixed_of_float(v: f32) -> M {
+fn mixed_of_float(v: f32) -> Mixed<'static> {
     match v.to_bits() {
-        NULL_FLOAT => M::NULL,
-        bits => M::new(data_type::FLOAT, [bits.into(), 0]),
+        NULL_FLOAT => Mixed::NULL,
+        bits => Mixed::new(data_type::FLOAT, [bits.into(), 0]),
     }
 }
 
 /// `Mixed(double)`, as for a float.
-fn mixed_of_double(v: f64) -> M {
+fn mixed_of_double(v: f64) -> Mixed<'static> {
     if v.to_bits() == NULL_DOUBLE {
-        M::NULL
+        Mixed::NULL
     } else {
-        M::from_double(v)
+        Mixed::from_double(v)
     }
 }
 
 /// `Mixed(Timestamp)`
-fn mixed_of_timestamp(v: Ts) -> M {
+fn mixed_of_timestamp(v: Ts) -> Mixed<'static> {
     if v.is_null {
-        M::NULL
+        Mixed::NULL
     } else {
-        M::new(data_type::TIMESTAMP, [v.seconds as u64, u64::from(v.nanoseconds as u32)])
+        Mixed::new(data_type::TIMESTAMP, [v.seconds as u64, u64::from(v.nanoseconds as u32)])
     }
 }
 
 /// `Mixed(Decimal128)`
-fn mixed_of_decimal(v: Decimal128) -> M {
+fn mixed_of_decimal(v: Decimal128) -> Mixed<'static> {
     if v.is_null() {
-        M::NULL
+        Mixed::NULL
     } else {
-        M::new(data_type::DECIMAL, v.w)
+        Mixed::new(data_type::DECIMAL, v.w)
     }
 }
 
 /// The payload of a `Mixed`, as each type. The release build does not check the type.
-fn first_bytes<const N: usize>(m: &M) -> [u8; N] {
+fn first_bytes<const N: usize>(m: &Mixed) -> [u8; N] {
     *m.payload_bytes().first_chunk().expect("a payload has 16 bytes")
 }
 
-/// An aggregate-ready value: `RemoveOptional<T>` after `valid_for_agg`. The data of a `Mixed` must
-/// be readable to compare it.
+/// An aggregate-ready value: `RemoveOptional<T>` after `valid_for_agg`.
 #[derive(Clone, Copy)]
-pub(crate) enum Agg {
+pub(crate) enum Agg<'a> {
     I(i64),
     F(f32),
     D(f64),
     Dec(Decimal128),
     T(Ts),
     /// A `Mixed` element (`Minimum<Mixed>` compares with `Mixed::compare`).
-    M(M),
+    M(Mixed<'a>),
 }
 
-impl Agg {
+impl<'a> Agg<'a> {
     /// How this compares with a value of the same type.
-    ///
-    /// # Safety
-    /// The data of a string or binary in either must be readable.
-    pub(crate) unsafe fn compare(&self, other: &Agg) -> Option<Ordering> {
+    pub(crate) fn compare(&self, other: &Agg) -> Option<Ordering> {
         match (self, other) {
             (Agg::I(a), Agg::I(b)) => Some(a.cmp(b)),
             (Agg::F(a), Agg::F(b)) => a.partial_cmp(b),
             (Agg::D(a), Agg::D(b)) => a.partial_cmp(b),
             (Agg::Dec(a), Agg::Dec(b)) => Some(decimal128::compare(a, b).cmp(&0)),
             (Agg::T(a), Agg::T(b)) => Some(timestamp_key(a).cmp(&timestamp_key(b))),
-            // SAFETY: same contract.
-            (Agg::M(a), Agg::M(b)) => unsafe { Some(mixed::compare(a, b).cmp(&0)) },
+            (Agg::M(a), Agg::M(b)) => Some(mixed::cmp(a, b)),
             _ => None,
         }
     }
-    /// `Mixed(value)`
-    pub(crate) fn to_mixed(self) -> M {
+    /// # Safety
+    /// As for [`Mixed::outliving`].
+    pub(crate) unsafe fn outliving<'b>(self) -> Agg<'b> {
         match self {
-            Agg::I(v) => M::from_int(v),
+            Agg::I(v) => Agg::I(v),
+            Agg::F(v) => Agg::F(v),
+            Agg::D(v) => Agg::D(v),
+            Agg::Dec(v) => Agg::Dec(v),
+            Agg::T(v) => Agg::T(v),
+            // SAFETY: same contract.
+            Agg::M(v) => Agg::M(unsafe { v.outliving() }),
+        }
+    }
+
+    /// `Mixed(value)`
+    pub(crate) fn to_mixed(self) -> Mixed<'a> {
+        match self {
+            Agg::I(v) => Mixed::from_int(v),
             Agg::F(v) => mixed_of_float(v),
             Agg::D(v) => mixed_of_double(v),
             Agg::Dec(v) => mixed_of_decimal(v),
@@ -152,7 +152,7 @@ pub(crate) enum SumKind {
 }
 
 pub(crate) trait Elem: 'static {
-    type V: Copy;
+    type V<'a>: Copy;
     /// `MinHelper<T>` / `MaxHelper<T>` are the real ones.
     const MINMAX: bool = false;
     /// `SumHelper<T>` / `AverageHelper<T>` are the real ones.
@@ -162,40 +162,29 @@ pub(crate) trait Elem: 'static {
     const MIXED: bool = false;
 
     /// `value_is_null(T)`
-    fn is_null(_v: &Self::V) -> bool {
+    fn is_null(_v: &Self::V<'_>) -> bool {
         false
     }
     /// How `a` compares with `b`. It is `None` if neither is `==` or `<` the other, or the other
     /// way around.
-    ///
-    /// # Safety
-    /// The data of a string or binary, also in a `Mixed`, must be readable.
-    unsafe fn compare(a: &Self::V, b: &Self::V) -> Option<Ordering>;
+    fn compare(a: &Self::V<'_>, b: &Self::V<'_>) -> Option<Ordering>;
     /// `a == b`
-    ///
-    /// # Safety
-    /// As for [`compare`](Self::compare).
-    unsafe fn eq(a: &Self::V, b: &Self::V) -> bool {
-        // SAFETY: same contract.
-        unsafe { Self::compare(a, b) == Some(Ordering::Equal) }
+    fn eq(a: &Self::V<'_>, b: &Self::V<'_>) -> bool {
+        Self::compare(a, b) == Some(Ordering::Equal)
     }
     /// `a < b`
-    ///
-    /// # Safety
-    /// As for [`compare`](Self::compare).
-    unsafe fn lt(a: &Self::V, b: &Self::V) -> bool {
-        // SAFETY: same contract.
-        unsafe { Self::compare(a, b) == Some(Ordering::Less) }
+    fn lt(a: &Self::V<'_>, b: &Self::V<'_>) -> bool {
+        Self::compare(a, b) == Some(Ordering::Less)
     }
     /// `BPlusTree<T>::default_value(nullable)`
-    fn default_value(nullable: bool) -> Self::V;
+    fn default_value<'a>(nullable: bool) -> Self::V<'a>;
     /// `Mixed(T)`
-    fn to_mixed(v: Self::V) -> M;
+    fn to_mixed<'a>(v: Self::V<'a>) -> Mixed<'a>;
     /// `value.get<RemoveOptional<T>>()`, wrapped back into `T` (the release
     /// build does not check the type).
-    fn from_mixed(m: &M) -> Self::V;
+    fn from_mixed<'a>(m: &Mixed<'a>) -> Self::V<'a>;
     /// `valid_for_agg` and the optional's value.
-    fn agg(_v: &Self::V) -> Option<Agg> {
+    fn agg<'a>(_v: &Self::V<'a>) -> Option<Agg<'a>> {
         None
     }
 }
@@ -225,147 +214,147 @@ pub(crate) struct BinE;
 pub(crate) struct MixE;
 
 impl Elem for I64 {
-    type V = i64;
+    type V<'a> = i64;
     const MINMAX: bool = true;
     const SUM: Option<SumKind> = Some(SumKind::Int);
-    unsafe fn compare(a: &i64, b: &i64) -> Option<Ordering> {
+    fn compare(a: &i64, b: &i64) -> Option<Ordering> {
         Some(a.cmp(b))
     }
-    fn default_value(_: bool) -> i64 {
+    fn default_value<'a>(_: bool) -> Self::V<'a> {
         0
     }
-    fn to_mixed(v: i64) -> M {
-        M::from_int(v)
+    fn to_mixed<'a>(v: i64) -> Mixed<'a> {
+        Mixed::from_int(v)
     }
-    fn from_mixed(m: &M) -> i64 {
+    fn from_mixed(m: &Mixed) -> i64 {
         m.int_val()
     }
-    fn agg(v: &i64) -> Option<Agg> {
+    fn agg<'a>(v: &i64) -> Option<Agg<'a>> {
         Some(Agg::I(*v))
     }
 }
 
 impl Elem for Bool {
-    type V = bool;
-    unsafe fn compare(a: &bool, b: &bool) -> Option<Ordering> {
+    type V<'a> = bool;
+    fn compare(a: &bool, b: &bool) -> Option<Ordering> {
         Some(a.cmp(b))
     }
-    fn default_value(_: bool) -> bool {
+    fn default_value<'a>(_: bool) -> Self::V<'a> {
         false
     }
-    fn to_mixed(v: bool) -> M {
-        M::from_bool(v)
+    fn to_mixed<'a>(v: bool) -> Mixed<'a> {
+        Mixed::from_bool(v)
     }
-    fn from_mixed(m: &M) -> bool {
-        m.w[0] as u8 != 0
+    fn from_mixed(m: &Mixed) -> bool {
+        m.payload()[0] as u8 != 0
     }
 }
 
 impl Elem for F32 {
-    type V = f32;
+    type V<'a> = f32;
     const MINMAX: bool = true;
     const SUM: Option<SumKind> = Some(SumKind::Double);
     fn is_null(v: &f32) -> bool {
         v.to_bits() == NULL_FLOAT
     }
-    unsafe fn compare(a: &f32, b: &f32) -> Option<Ordering> {
+    fn compare(a: &f32, b: &f32) -> Option<Ordering> {
         a.partial_cmp(b)
     }
-    fn default_value(_: bool) -> f32 {
+    fn default_value<'a>(_: bool) -> Self::V<'a> {
         0.0
     }
-    fn to_mixed(v: f32) -> M {
+    fn to_mixed<'a>(v: f32) -> Mixed<'a> {
         mixed_of_float(v)
     }
-    fn from_mixed(m: &M) -> f32 {
-        f32::from_bits(m.w[0] as u32)
+    fn from_mixed(m: &Mixed) -> f32 {
+        f32::from_bits(m.payload()[0] as u32)
     }
     /// The null pattern is a NaN too.
-    fn agg(v: &f32) -> Option<Agg> {
+    fn agg<'a>(v: &f32) -> Option<Agg<'a>> {
         (!v.is_nan()).then_some(Agg::F(*v))
     }
 }
 
 impl Elem for F64 {
-    type V = f64;
+    type V<'a> = f64;
     const MINMAX: bool = true;
     const SUM: Option<SumKind> = Some(SumKind::Double);
     fn is_null(v: &f64) -> bool {
         v.to_bits() == NULL_DOUBLE
     }
-    unsafe fn compare(a: &f64, b: &f64) -> Option<Ordering> {
+    fn compare(a: &f64, b: &f64) -> Option<Ordering> {
         a.partial_cmp(b)
     }
-    fn default_value(_: bool) -> f64 {
+    fn default_value<'a>(_: bool) -> Self::V<'a> {
         0.0
     }
-    fn to_mixed(v: f64) -> M {
+    fn to_mixed<'a>(v: f64) -> Mixed<'a> {
         mixed_of_double(v)
     }
-    fn from_mixed(m: &M) -> f64 {
-        f64::from_bits(m.w[0])
+    fn from_mixed(m: &Mixed) -> f64 {
+        f64::from_bits(m.payload()[0])
     }
-    fn agg(v: &f64) -> Option<Agg> {
+    fn agg<'a>(v: &f64) -> Option<Agg<'a>> {
         (!v.is_nan()).then_some(Agg::D(*v))
     }
 }
 
 impl Elem for TsE {
-    type V = Ts;
+    type V<'a> = Ts;
     const MINMAX: bool = true;
     fn is_null(v: &Ts) -> bool {
         v.is_null
     }
-    unsafe fn compare(a: &Ts, b: &Ts) -> Option<Ordering> {
+    fn compare(a: &Ts, b: &Ts) -> Option<Ordering> {
         Some(timestamp_key(a).cmp(&timestamp_key(b)))
     }
-    fn default_value(nullable: bool) -> Ts {
+    fn default_value<'a>(nullable: bool) -> Self::V<'a> {
         // `Timestamp{}` is null; `Timestamp{0, 0}` is the epoch.
         Ts { seconds: 0, nanoseconds: 0, is_null: nullable }
     }
-    fn to_mixed(v: Ts) -> M {
+    fn to_mixed<'a>(v: Ts) -> Mixed<'a> {
         mixed_of_timestamp(v)
     }
-    fn from_mixed(m: &M) -> Ts {
-        let [seconds, rest] = m.w;
+    fn from_mixed(m: &Mixed) -> Ts {
+        let [seconds, rest] = m.payload();
         Ts { seconds: seconds as i64, nanoseconds: rest as i32, is_null: (rest >> 32) as u8 != 0 }
     }
-    fn agg(v: &Ts) -> Option<Agg> {
+    fn agg<'a>(v: &Ts) -> Option<Agg<'a>> {
         (!v.is_null).then_some(Agg::T(*v))
     }
 }
 
 impl Elem for OidE {
-    type V = Oid;
-    unsafe fn compare(a: &Oid, b: &Oid) -> Option<Ordering> {
+    type V<'a> = Oid;
+    fn compare(a: &Oid, b: &Oid) -> Option<Ordering> {
         Some(a.0.cmp(&b.0))
     }
-    fn default_value(_: bool) -> Oid {
+    fn default_value<'a>(_: bool) -> Self::V<'a> {
         Oid([0; 12])
     }
-    fn to_mixed(v: Oid) -> M {
-        mixed_of_bytes(data_type::OBJECT_ID, &v.0)
+    fn to_mixed<'a>(v: Oid) -> Mixed<'a> {
+        Mixed::from_bytes(data_type::OBJECT_ID, &v.0)
     }
-    fn from_mixed(m: &M) -> Oid {
+    fn from_mixed(m: &Mixed) -> Oid {
         Oid(first_bytes(m))
     }
 }
 
 impl Elem for Dec {
-    type V = Decimal128;
+    type V<'a> = Decimal128;
     const MINMAX: bool = true;
     const SUM: Option<SumKind> = Some(SumKind::Decimal);
     fn is_null(v: &Decimal128) -> bool {
         v.is_null()
     }
-    unsafe fn compare(a: &Decimal128, b: &Decimal128) -> Option<Ordering> {
+    fn compare(a: &Decimal128, b: &Decimal128) -> Option<Ordering> {
         if decimal128::eq(a, b) {
             Some(Ordering::Equal)
         } else {
             decimal128::lt(a, b).then_some(Ordering::Less)
         }
     }
-    fn default_value(nullable: bool) -> Decimal128 {
+    fn default_value<'a>(nullable: bool) -> Self::V<'a> {
         // `nullable ? Decimal128(realm::null()) : Decimal128(0)`
         if nullable {
             Decimal128::null()
@@ -373,54 +362,54 @@ impl Elem for Dec {
             Decimal128::from_int(0)
         }
     }
-    fn to_mixed(v: Decimal128) -> M {
+    fn to_mixed<'a>(v: Decimal128) -> Mixed<'a> {
         mixed_of_decimal(v)
     }
-    fn from_mixed(m: &M) -> Decimal128 {
-        Decimal128 { w: m.w }
+    fn from_mixed(m: &Mixed) -> Decimal128 {
+        Decimal128 { w: m.payload() }
     }
     /// Null is a NaN too.
-    fn agg(v: &Decimal128) -> Option<Agg> {
+    fn agg<'a>(v: &Decimal128) -> Option<Agg<'a>> {
         (!v.is_nan()).then_some(Agg::Dec(*v))
     }
 }
 
 impl Elem for UuidE {
-    type V = Uuid;
-    unsafe fn compare(a: &Uuid, b: &Uuid) -> Option<Ordering> {
+    type V<'a> = Uuid;
+    fn compare(a: &Uuid, b: &Uuid) -> Option<Ordering> {
         Some(a.0.cmp(&b.0))
     }
-    fn default_value(_: bool) -> Uuid {
+    fn default_value<'a>(_: bool) -> Self::V<'a> {
         Uuid([0; 16])
     }
-    fn to_mixed(v: Uuid) -> M {
-        mixed_of_bytes(data_type::UUID, &v.0)
+    fn to_mixed<'a>(v: Uuid) -> Mixed<'a> {
+        Mixed::from_bytes(data_type::UUID, &v.0)
     }
-    fn from_mixed(m: &M) -> Uuid {
+    fn from_mixed(m: &Mixed) -> Uuid {
         Uuid(m.payload_bytes())
     }
 }
 
 impl Elem for LinkE {
-    type V = Link;
+    type V<'a> = Link;
     fn is_null(v: &Link) -> bool {
         !v.truthy()
     }
-    unsafe fn compare(a: &Link, b: &Link) -> Option<Ordering> {
+    fn compare(a: &Link, b: &Link) -> Option<Ordering> {
         Some((a.table, a.key).cmp(&(b.table, b.key)))
     }
-    fn default_value(_: bool) -> Link {
+    fn default_value<'a>(_: bool) -> Self::V<'a> {
         Link::NULL
     }
-    fn to_mixed(v: Link) -> M {
+    fn to_mixed<'a>(v: Link) -> Mixed<'a> {
         if v.truthy() {
-            M::new(data_type::TYPED_LINK, v.payload())
+            Mixed::new(data_type::TYPED_LINK, v.payload())
         } else {
-            M::NULL
+            Mixed::NULL
         }
     }
-    fn from_mixed(m: &M) -> Link {
-        Link::new(m.int_val(), m.w[1] as u32)
+    fn from_mixed(m: &Mixed) -> Link {
+        Link::new(m.int_val(), m.payload()[1] as u32)
     }
 }
 
@@ -429,38 +418,37 @@ impl Elem for LinkE {
 macro_rules! optional {
     ($($Opt:ident: $V:ident of $E:ident, $get:expr, $put:expr;)*) => {$(
         impl $Opt {
-            pub(crate) fn unpack(v: $V) -> Option<<$E as Elem>::V> {
+            pub(crate) fn unpack(v: $V) -> Option<<$E as Elem>::V<'static>> {
                 v.engaged.then_some($get(v.v))
             }
-            pub(crate) fn pack(v: Option<<$E as Elem>::V>) -> $V {
+            pub(crate) fn pack(v: Option<<$E as Elem>::V<'static>>) -> $V {
                 $V { v: $put(v.unwrap_or($E::default_value(false))), engaged: v.is_some() }
             }
         }
 
         impl Elem for $Opt {
-            type V = $V;
+            type V<'a> = $V;
             const MINMAX: bool = $E::MINMAX;
             const SUM: Option<SumKind> = $E::SUM;
             fn is_null(v: &$V) -> bool {
                 !v.engaged
             }
-            unsafe fn compare(a: &$V, b: &$V) -> Option<Ordering> {
+            fn compare(a: &$V, b: &$V) -> Option<Ordering> {
                 match (Self::unpack(*a), Self::unpack(*b)) {
-                    // SAFETY: same contract.
-                    (Some(a), Some(b)) => unsafe { $E::compare(&a, &b) },
+                    (Some(a), Some(b)) => $E::compare(&a, &b),
                     (a, b) => Some(a.is_some().cmp(&b.is_some())),
                 }
             }
-            fn default_value(nullable: bool) -> $V {
+            fn default_value<'a>(nullable: bool) -> Self::V<'a> {
                 Self::pack((!nullable).then_some($E::default_value(false)))
             }
-            fn to_mixed(v: $V) -> M {
-                Self::unpack(v).map_or(M::NULL, $E::to_mixed)
+            fn to_mixed<'a>(v: $V) -> Mixed<'a> {
+                Self::unpack(v).map_or(Mixed::NULL, $E::to_mixed)
             }
-            fn from_mixed(m: &M) -> $V {
+            fn from_mixed(m: &Mixed) -> $V {
                 Self::pack(Some($E::from_mixed(m)))
             }
-            fn agg(v: &$V) -> Option<Agg> {
+            fn agg<'a>(v: &$V) -> Option<Agg<'a>> {
                 Self::unpack(*v).and_then(|v| $E::agg(&v))
             }
         }
@@ -475,71 +463,58 @@ optional! {
     OptUuidE: OptUuid of UuidE, |v| v, |v| v;
 }
 
-/// The `""` literal of `BPlusTree<StringData>::default_value(false)`.
-static EMPTY: u8 = 0;
-
-/// Strings and binaries, which both have the layout of `StringData`.
+/// Strings and binaries.
 macro_rules! bytes {
-    ($($E:ident: $data_type:expr;)*) => {$(
+    ($($E:ident: $to_mixed:ident;)*) => {$(
         impl Elem for $E {
-            type V = Str;
-            fn is_null(v: &Str) -> bool {
-                v.is_null()
+            type V<'a> = Option<&'a [u8]>;
+            fn is_null(v: &Option<&[u8]>) -> bool {
+                v.is_none()
             }
             /// Null is smallest, then unsigned bytes, then length.
-            unsafe fn compare(a: &Str, b: &Str) -> Option<Ordering> {
-                // SAFETY: same contract.
-                unsafe { Some(a.as_bytes().cmp(&b.as_bytes())) }
+            fn compare(a: &Option<&[u8]>, b: &Option<&[u8]>) -> Option<Ordering> {
+                Some(a.cmp(b))
             }
-            fn default_value(nullable: bool) -> Str {
-                if nullable {
-                    Str::NULL
-                } else {
-                    Str { data: &raw const EMPTY, size: 0 }
-                }
+            fn default_value<'a>(nullable: bool) -> Self::V<'a> {
+                (!nullable).then_some(b"")
             }
-            fn to_mixed(v: Str) -> M {
-                if v.is_null() {
-                    M::NULL
-                } else {
-                    M::new($data_type, [v.data as u64, v.size as u64])
-                }
+            fn to_mixed<'a>(v: Self::V<'a>) -> Mixed<'a> {
+                Mixed::$to_mixed(v)
             }
-            fn from_mixed(m: &M) -> Str {
-                m.get_string()
+            fn from_mixed<'a>(m: &Mixed<'a>) -> Option<&'a [u8]> {
+                m.bytes()
             }
         }
     )*};
 }
 bytes! {
-    StrE: data_type::STRING;
-    BinE: data_type::BINARY;
+    StrE: text;
+    BinE: binary;
 }
 
 impl Elem for MixE {
-    type V = M;
+    type V<'a> = Mixed<'a>;
     const MINMAX: bool = true;
     const SUM: Option<SumKind> = Some(SumKind::Mixed);
     const MIXED: bool = true;
-    fn is_null(v: &M) -> bool {
+    fn is_null(v: &Mixed) -> bool {
         v.is_null()
     }
-    unsafe fn compare(a: &M, b: &M) -> Option<Ordering> {
-        // SAFETY: same contract.
-        unsafe { Some(mixed::compare(a, b).cmp(&0)) }
+    fn compare(a: &Mixed, b: &Mixed) -> Option<Ordering> {
+        Some(mixed::cmp(a, b))
     }
-    fn default_value(_: bool) -> M {
-        M::NULL
+    fn default_value<'a>(_: bool) -> Self::V<'a> {
+        Mixed::NULL
     }
-    fn to_mixed(v: M) -> M {
+    fn to_mixed<'a>(v: Self::V<'a>) -> Mixed<'a> {
         v
     }
-    fn from_mixed(m: &M) -> M {
+    fn from_mixed<'a>(m: &Mixed<'a>) -> Mixed<'a> {
         *m
     }
     /// `valid_for_agg(Mixed)`: not null, and not a NaN decimal.
-    fn agg(v: &M) -> Option<Agg> {
-        let is_nan = v.is_type(data_type::DECIMAL) && Decimal128 { w: v.w }.is_nan();
+    fn agg<'a>(v: &Self::V<'a>) -> Option<Agg<'a>> {
+        let is_nan = v.is_type(data_type::DECIMAL) && v.decimal_val().is_nan();
         (!v.is_null() && !is_nan).then_some(Agg::M(*v))
     }
 }

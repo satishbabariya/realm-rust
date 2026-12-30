@@ -112,8 +112,7 @@ impl LnkLst {
             return usize::MAX;
         }
         self.update_if_needed(); // Throws
-        // SAFETY: a key has no data.
-        match unsafe { self.list.find_first(key) } {
+        match self.list.find_first(key) {
             usize::MAX => usize::MAX,
             ndx => self.unresolved.to_virtual(ndx),
         }
@@ -145,8 +144,7 @@ impl LnkLst {
     pub(crate) fn set(&self, ndx: usize, key: i64) -> i64 {
         self.check_not_embedded(key); // Throws
         self.update_if_needed(); // Throws
-        // SAFETY: a key has no data.
-        unsafe { self.list.set(self.unresolved.to_real(ndx), key) } // Throws
+        self.list.set(self.unresolved.to_real(ndx), key) // Throws
     }
 
     /// `remove(ndx)`: gives the old key.
@@ -171,8 +169,7 @@ impl LnkLst {
     /// `create_and_insert_linked_object(ndx)`. The index is one in the list with the unresolved links.
     pub(crate) fn create_and_insert(&self, ndx: usize) -> Obj {
         let object = self.create_target(); // Throws
-        // SAFETY: a key has no data.
-        unsafe { self.list.insert(ndx, object.key) }; // Throws
+        self.list.insert(ndx, object.key); // Throws
         object
     }
 
@@ -180,8 +177,7 @@ impl LnkLst {
     /// [`create_and_insert`](Self::create_and_insert).
     pub(crate) fn create_and_set(&self, ndx: usize) -> Obj {
         let object = self.create_target(); // Throws
-        // SAFETY: a key has no data.
-        unsafe { self.list.set(ndx, object.key) }; // Throws
+        self.list.set(ndx, object.key); // Throws
         object
     }
 
@@ -197,19 +193,16 @@ impl LnkLst {
     pub(crate) fn replace_link(&self, old_key: i64, new_key: i64) {
         self.update_if_needed(); // Throws
         let tree = self.list.tree();
-        // SAFETY: a key has no data.
-        unsafe {
-            let ndx = tree.find(old_key).expect("the list has the link"); // Throws
-            if let Some(replication) = self.list.base().replication() {
-                replication.list_set(&self.list, ndx, KeyE::to_mixed(new_key)); // Throws
-            }
-            tree.set(ndx, new_key); // Throws
-            self.list.base().bump_content_version(); // Throws
-            if !is_unresolved(new_key) {
-                check_for_last_unresolved(tree); // Throws
-            } else if !is_unresolved(old_key) {
-                self.list.set_has_unresolved(true);
-            }
+        let ndx = tree.find(old_key).expect("the list has the link"); // Throws
+        if let Some(replication) = self.list.base().replication() {
+            replication.list_set(&self.list, ndx, KeyE::to_mixed(new_key)); // Throws
+        }
+        tree.set(ndx, new_key); // Throws
+        self.list.base().bump_content_version(); // Throws
+        if !is_unresolved(new_key) {
+            check_for_last_unresolved(tree); // Throws
+        } else if !is_unresolved(old_key) {
+            self.list.set_has_unresolved(true);
         }
     }
 }
@@ -232,13 +225,13 @@ impl CollectionBase for LnkLst {
     }
 
     /// A typed link to the target table.
-    fn get_any(&self, ndx: usize) -> Mixed {
+    fn get_any(&self, ndx: usize) -> Mixed<'_> {
         self.update_if_needed(); // Throws
         let key = self.list.get(self.unresolved.to_real(ndx)); // Throws
         Mixed::from_link(ObjLink::new(key, self.with_target_table(Table::key))) // Throws
     }
 
-    unsafe fn find_any(&self, value: Mixed) -> usize {
+    fn find_any(&self, value: Mixed) -> usize {
         if value.is_null() {
             return self.find_first(NULL_KEY); // Throws
         }
@@ -252,7 +245,7 @@ impl CollectionBase for LnkLst {
         usize::MAX
     }
 
-    fn aggregate(&self, kind: Aggregate) -> Option<Mixed> {
+    fn aggregate(&self, kind: Aggregate) -> Option<Mixed<'_>> {
         not_implemented([1214, 1220, 1226, 1232][kind as usize]) // Throws
     }
     fn clear(&self) {
@@ -288,16 +281,14 @@ impl CollectionBase for LnkLst {
 
 /// These update the indices first, and then change the inner list at the real ones.
 impl ListBase for LnkLst {
-    unsafe fn insert_any(&self, ndx: usize, value: Mixed) {
+    fn insert_any(&self, ndx: usize, value: Mixed) {
         self.update_if_needed(); // Throws
-        // SAFETY: same contract.
-        unsafe { self.list.insert(self.unresolved.to_real(ndx), self.list.value_of(&value)) } // Throws
+        self.list.insert(self.unresolved.to_real(ndx), self.list.value_of(&value)) // Throws
     }
 
-    unsafe fn set_any(&self, ndx: usize, value: Mixed) {
+    fn set_any(&self, ndx: usize, value: Mixed) {
         self.update_if_needed(); // Throws
-        // SAFETY: same contract.
-        unsafe { self.list.set(self.unresolved.to_real(ndx), self.list.value_of(&value)) }; // Throws
+        self.list.set(self.unresolved.to_real(ndx), self.list.value_of(&value)); // Throws
     }
 
     fn remove_range(&self, from: usize, to: usize) {

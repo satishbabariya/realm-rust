@@ -33,24 +33,18 @@ impl Dictionary {
             throw(Class::IllegalOperation, code::IllegalOperation, message);
         }
         check_level(self.level); // Throws
-        // SAFETY: a collection without a ref has no data. The key is a string in the element.
-        unsafe { self.insert(Mixed::from_text(element.get_key()), collection_type.mixed(0)) }; // Throws
+        self.insert(Mixed::text(Some(element.get_key())), collection_type.mixed(0)); // Throws
     }
 
     /// `build_index(key)`: the index of the collection with this key.
-    ///
-    /// # Safety
-    /// The data of a string in `key` must be readable.
-    pub(super) unsafe fn index_of(&self, key: &Mixed) -> u64 {
-        // SAFETY: same contract.
-        let ndx = unsafe { self.find_key(key) }.unwrap_or_else(|| noexcept(|| self.len()));
+    pub(super) fn index_of(&self, key: &Mixed) -> u64 {
+        let ndx = self.find_key(key).unwrap_or_else(|| noexcept(|| self.len()));
         let salt = if ndx == self.len() { 0 } else { self.values().key_at(ndx) }; // Throws
         stable_index(salt)
     }
 
     fn index_of_element(&self, element: &PathElement) -> u64 {
-        // SAFETY: the key is a string in the element.
-        unsafe { self.index_of(&Mixed::from_text(element.get_key())) } // Throws
+        self.index_of(&Mixed::text(Some(element.get_key()))) // Throws
     }
 
     /// `get_dictionary(path_elem)`

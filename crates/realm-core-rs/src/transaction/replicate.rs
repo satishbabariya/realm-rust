@@ -92,20 +92,17 @@ fn add_list<'a>(list: &dyn ListBase, repl: &mut CopyReplication<'a>, embedded: O
 fn add_dictionary<'a>(dictionary: &Dictionary, repl: &mut CopyReplication<'a>, embedded: Option<Embedded<'a, '_>>) {
     for ndx in 0..dictionary.len() {
         let (key, value) = dictionary.get_pair(ndx); // Throws
-        // SAFETY: the data of the key is in the dictionary. It is a string if the value is a collection.
-        unsafe {
-            if value.is_type(data_type::LIST) {
-                repl.dictionary_insert(dictionary, key, LIST); // Throws
-                let nested = PathElement::with_key(string_bytes(&key), |key| dictionary.list_at(key)); // Throws
-                add_list(&*nested, repl, None); // Throws
-            } else if value.is_type(data_type::DICTIONARY) {
-                repl.dictionary_insert(dictionary, key, DICTIONARY); // Throws
-                let nested = PathElement::with_key(string_bytes(&key), |key| dictionary.dictionary_at(key)); // Throws
-                add_dictionary(&nested, repl, None); // Throws
-            } else {
-                repl.dictionary_insert(dictionary, key, value); // Throws
-                update(repl, embedded, &value); // Throws
-            }
+        if value.is_type(data_type::LIST) {
+            repl.dictionary_insert(dictionary, key, LIST); // Throws
+            let nested = PathElement::with_key(string_bytes(&key), |key| dictionary.list_at(key)); // Throws
+            add_list(&*nested, repl, None); // Throws
+        } else if value.is_type(data_type::DICTIONARY) {
+            repl.dictionary_insert(dictionary, key, DICTIONARY); // Throws
+            let nested = PathElement::with_key(string_bytes(&key), |key| dictionary.dictionary_at(key)); // Throws
+            add_dictionary(&nested, repl, None); // Throws
+        } else {
+            repl.dictionary_insert(dictionary, key, value); // Throws
+            update(repl, embedded, &value); // Throws
         }
     }
 }

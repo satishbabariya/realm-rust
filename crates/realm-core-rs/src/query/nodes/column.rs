@@ -55,7 +55,7 @@ columns! {
     Uuids: uuids, leaf::Fixed<16> => Option<Fixed<16>>, |leaf, ndx| leaf.get(ndx).map(Fixed);
     Strings: texts, leaf::Texts => Option<&'a [u8]>, |leaf, ndx| leaf.get(ndx);
     Binaries: binaries, leaf::Binaries => Option<&'a [u8]>, |leaf, ndx| leaf.get(ndx);
-    AnyValues: mixed, leaf::MixedValues => Mixed, |leaf, ndx| leaf.get(ndx);
+    AnyValues: mixed, leaf::MixedValues => Mixed<'a>, |leaf, ndx| leaf.get(ndx);
     /// The refs of the collections of a column, which are 0 for the empty ones.
     Refs: array, Array => usize, |leaf, ndx| leaf.get_ref(ndx);
 }
@@ -142,12 +142,8 @@ impl Reader<Links> {
 
 impl Reader<AnyValues> {
     /// The first of these rows with a value that is equal to this one.
-    ///
-    /// # Safety
-    /// The data of a string or binary `value` must be readable.
-    pub(super) unsafe fn find_equal(&self, rows: Range<usize>, value: Mixed) -> Option<usize> {
-        // SAFETY: same contract.
-        if rows.is_empty() { None } else { unsafe { self.leaf().find(&value, rows) } }
+    pub(super) fn find_equal(&self, rows: Range<usize>, value: Mixed) -> Option<usize> {
+        if rows.is_empty() { None } else { self.leaf().find(&value, rows) }
     }
 }
 

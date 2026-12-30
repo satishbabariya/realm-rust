@@ -114,17 +114,11 @@ impl StringIndex {
 
 /// A `Mixed` whose string or binary, if it is one, is readable during `'a`.
 #[derive(Clone, Copy)]
-struct Value<'a>(Mixed, PhantomData<&'a [u8]>);
+struct Value<'a>(Mixed<'a>);
 
 impl<'a> Value<'a> {
-    /// # Safety
-    /// The string or binary must be readable, and not change, during `'a`.
-    unsafe fn new(value: Mixed) -> Self {
-        Value(value, PhantomData)
-    }
-
     fn text(text: Option<&'a [u8]>) -> Self {
-        Value(Mixed::of_text(text), PhantomData)
+        Value(Mixed::text(text))
     }
 
     fn is_string(&self) -> bool {
@@ -137,13 +131,12 @@ impl<'a> Value<'a> {
             return None;
         }
         // SAFETY: the string is readable during `'a`.
-        unsafe { self.0.get_string().as_bytes() }
+        self.0.bytes()
     }
 
     /// `Mixed::compare`
     fn compare(&self, other: &Value) -> i32 {
-        // SAFETY: both values are readable.
-        unsafe { crate::mixed::compare(&self.0, &other.0) }
+        crate::mixed::compare(&self.0, &other.0)
     }
 
     /// `Mixed::get_index_data(buffer)`: the bytes that the index is over. They are those of the string, or are put in `buffer`.
@@ -151,8 +144,7 @@ impl<'a> Value<'a> {
     where
         'a: 'b,
     {
-        // SAFETY: the value is readable. The result is in it or in the buffer.
-        unsafe { crate::mixed::get_index_data(&self.0, buffer).as_bytes() }
+        crate::mixed::get_index_data(&self.0, buffer)
     }
 }
 

@@ -6,10 +6,10 @@ use crate::table::col_index;
 use crate::types::Mixed;
 
 /// `void FieldValues::insert(ColKey, Mixed, bool is_default)`
-pub fn field_values_insert(
-    this: &mut StdVec<FieldValue>,
+pub fn field_values_insert<'a>(
+    this: &mut StdVec<FieldValue<'a>>,
     col_key: i64,
-    value: Mixed,
+    value: Mixed<'a>,
     is_default: u32,
 ) {
     // GCC leaves the upper bits of narrow argument registers undefined.

@@ -34,9 +34,7 @@ impl ClusterColumn {
 
     /// `get_value(key)`. Throws if there is no such object.
     pub(super) fn value(&self, key: i64) -> Value<'_> {
-        let value = self.tree().get(key).value(self.key); // Throws
-        // SAFETY: a string in the table is readable while that does not change.
-        unsafe { Value::new(value) }
+        Value(self.tree().value(key, self.key)) // Throws
     }
 
     /// `get_list(key)`

@@ -50,7 +50,6 @@ mod links;
 pub(crate) mod node;
 
 use core::cell::Cell;
-use core::mem::{offset_of};
 use core::ptr::NonNull;
 
 use inner::FIRST_CHILD;
@@ -85,19 +84,12 @@ pub struct ClusterTree {
 }
 
 /// `FieldValue`: a column, its value, and whether that is the default.
-#[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FieldValue {
+pub struct FieldValue<'a> {
     pub(crate) col_key: i64,
-    pub(crate) value: Mixed,
+    pub(crate) value: Mixed<'a>,
     pub(crate) is_default: bool,
 }
-const _: () = {
-    assert!(size_of::<FieldValue>() == 0x28);
-    assert!(offset_of!(FieldValue, col_key) == 0);
-    assert!(offset_of!(FieldValue, value) == 8);
-    assert!(offset_of!(FieldValue, is_default) == 0x20);
-};
 
 /// Whether a traversal goes on.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -176,6 +168,13 @@ impl ClusterTree {
     /// `get(ObjKey)`. Throws if there is no such object.
     pub(crate) fn get(&self, key: i64) -> Obj {
         cluster_tree_get(self, key) // Throws
+    }
+
+    /// The value that an object has in a column. Throws if there is no such object or column.
+    pub(crate) fn value(&self, key: i64, col: i64) -> Mixed<'_> {
+        let object = self.get(key); // Throws
+        // SAFETY: the data is in the file, where it stays while the tree does not change.
+        unsafe { object.value(col).outliving() } // Throws
     }
 
     /// `try_get(ObjKey)`: where the object is.
@@ -385,8 +384,7 @@ impl ClusterTree {
         self.bump_versions();
         if let Some(repl) = table.repl() {
             for value in values.as_slice().iter().filter(|value| value.col_key != table.primary_key_col()) {
-                // SAFETY: the data of a value for a field is readable.
-                unsafe { repl.set(table, value.col_key, key, value.value, value.is_default) } // Throws
+                repl.set(table, value.col_key, key, value.value, value.is_default) // Throws
             }
         }
         // SAFETY: this is the place of the object.

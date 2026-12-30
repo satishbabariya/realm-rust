@@ -22,7 +22,7 @@ use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::mixed::{compare, data_types_are_comparable};
 use crate::types::data_type as ty;
-use crate::types::{Mixed, StringData};
+use crate::types::Mixed;
 
 const WORDS: usize = 0;
 const INTS: usize = 1;
@@ -211,7 +211,7 @@ impl MixedValues {
     }
 
     /// The data of a text or a binary is in the leaf.
-    pub(crate) fn get(&self, ndx: usize) -> Mixed {
+    pub(crate) fn get(&self, ndx: usize) -> Mixed<'_> {
         let word = self.word(ndx);
         let ndx = word.index();
         let data_type = word.data_type();
@@ -239,13 +239,8 @@ impl MixedValues {
                 NULL_OBJ_KEY => Mixed::NULL,
                 key => value(key, 0),
             },
-            ty::STRING | ty::BINARY => match self.text(ndx) {
-                Some(text) => {
-                    let StringData { data, size } = StringData::of(text);
-                    Mixed::new(data_type, [data as u64, size as u64])
-                }
-                None => Mixed::NULL,
-            },
+            ty::STRING => Mixed::text(self.text(ndx)),
+            ty::BINARY => Mixed::binary(self.text(ndx)),
             ty::OBJECT_ID => id(L::ObjectId_SIZE),
             ty::UUID => id(L::UUID_SIZE),
             ty::TIMESTAMP => {
@@ -268,15 +263,13 @@ impl MixedValues {
     }
 
     /// The word for `value`, which gets a place in a slot if it needs that.
-    ///
-    /// # Safety
-    /// The data of a text or a binary must be readable, and not be in this leaf.
-    unsafe fn store(&mut self, value: &Mixed) -> Word {
+    /// The data of a text or a binary must not be in this leaf.
+    fn store(&mut self, value: &Mixed) -> Word {
         if value.is_null() {
             return Word::NULL;
         }
         let data_type = value.data_type();
-        let [low, high] = value.w;
+        let [low, high] = value.payload();
         let push = |slot: usize, mut array: Child<'_, Array>, values: &[i64]| {
             let ndx = array.len() / values.len();
             values.iter().for_each(|&value| array.push(value)); // Throws
@@ -292,8 +285,7 @@ impl MixedValues {
             ty::INT | ty::DOUBLE | ty::LINK => push(INTS, self.ints_mut(), &[low as i64]), // Throws
             ty::BOOL => Word::inline(data_type, i64::from(low as u8 != 0)),
             ty::FLOAT => push(INTS, self.ints_mut(), &[i64::from(low as u32)]), // Throws
-            // SAFETY: same contract.
-            ty::STRING | ty::BINARY => push_text(self.texts_mut(), unsafe { value.get_string().as_bytes() }), // Throws
+            ty::STRING | ty::BINARY => push_text(self.texts_mut(), value.bytes()), // Throws
             ty::OBJECT_ID => push_text(self.texts_mut(), Some(&value.payload_bytes()[..L::ObjectId_SIZE])), // Throws
             ty::UUID => push_text(self.texts_mut(), Some(&value.payload_bytes()[..L::UUID_SIZE])), // Throws
             ty::TIMESTAMP => push(PAIRS, self.pairs_mut(), &[low as i64, i64::from(high as i32)]), // Throws
@@ -304,25 +296,21 @@ impl MixedValues {
         }
     }
 
-    /// # Safety
     /// As for [`store`](Self::store).
-    pub(crate) unsafe fn push(&mut self, value: &Mixed) {
-        // SAFETY: same contract.
-        let word = unsafe { self.store(value) }; // Throws
+    pub(crate) fn push(&mut self, value: &Mixed) {
+        let word = self.store(value); // Throws
         self.words_mut().push(word.0) // Throws
     }
 
     /// A nested collection in the element goes, with its key, if it gets a value of another type.
     ///
-    /// # Safety
     /// As for [`store`](Self::store).
-    pub(crate) unsafe fn set(&mut self, ndx: usize, value: &Mixed) {
+    pub(crate) fn set(&mut self, ndx: usize, value: &Mixed) {
         let old = self.word(ndx);
         let goes = !value.is_type(old.data_type());
         if !value.is_null() || old != Word::NULL {
             self.remove_payload(ndx, goes || value.is_null()); // Throws
-            // SAFETY: same contract.
-            let word = unsafe { self.store(value) }; // Throws
+            let word = self.store(value); // Throws
             self.words_mut().set(ndx, word.0) // Throws
         }
         if goes {
@@ -334,11 +322,9 @@ impl MixedValues {
         }
     }
 
-    /// # Safety
     /// As for [`store`](Self::store).
-    pub(crate) unsafe fn insert(&mut self, ndx: usize, value: &Mixed) {
-        // SAFETY: same contract.
-        let word = unsafe { self.store(value) }; // Throws
+    pub(crate) fn insert(&mut self, ndx: usize, value: &Mixed) {
+        let word = self.store(value); // Throws
         self.words_mut().insert(ndx, word.0); // Throws
         // There can be fewer keys than elements. C++ makes the array one longer then too, but writes the 0 outside of it, and the
         // last key has what was in the memory before.
@@ -374,8 +360,7 @@ impl MixedValues {
     pub(crate) fn move_to(&mut self, dst: &mut Self, ndx: usize) {
         let (len, old_dst_len) = (self.len(), dst.len());
         for i in ndx..len {
-            // SAFETY: the data is in this leaf, which does not change here.
-            unsafe { dst.push(&self.get(i)) } // Throws
+            dst.push(&self.get(i)) // Throws
         }
         self.change_keys(|keys| {
             dst.ensure_keys(); // Throws
@@ -392,17 +377,13 @@ impl MixedValues {
     }
 
     /// The first element of `range` that is equal to `value`.
-    ///
-    /// # Safety
-    /// The data of a text or a binary must be readable.
-    pub(crate) unsafe fn find(&self, value: &Mixed, mut range: Range<usize>) -> Option<usize> {
+    pub(crate) fn find(&self, value: &Mixed, mut range: Range<usize>) -> Option<usize> {
         if value.is_null() {
             return self.words.find(Word::NULL.0, range);
         }
         range.find(|&ndx| {
             data_types_are_comparable(self.word(ndx).data_type(), value.data_type())
-                // SAFETY: same contract. The data of an element is in the leaf.
-                && unsafe { compare(&self.get(ndx), value) == 0 }
+                && compare(&self.get(ndx), value) == 0
         })
     }
 

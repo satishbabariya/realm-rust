@@ -36,7 +36,6 @@ use crate::to_string::{format_into, written_into, OStream};
 use crate::types::{ObjLink, Printable, TableRef, Timestamp};
 use crate::uuid::UuidV;
 
-pub use crate::types::StringData;
 
 // --- std::string at a raw pointer -------------------------------------------------
 
@@ -47,36 +46,6 @@ pub use crate::types::StringData;
 unsafe fn string_mut<'a>(s: *mut u8) -> &'a mut StdString {
     // SAFETY: same contract.
     unsafe { &mut *s.cast() }
-}
-
-/// `data()`
-///
-/// # Safety
-/// `s` must be a constructed `std::string`.
-#[inline]
-pub(crate) unsafe fn s_ptr(s: *const u8) -> *mut u8 {
-    // SAFETY: same contract. The pointer is the first field.
-    unsafe { s.add(L::StdString_ptr).cast::<*mut u8>().read() }
-}
-
-/// `size()`
-///
-/// # Safety
-/// `s` must be a constructed `std::string`.
-#[inline]
-pub(crate) unsafe fn s_len(s: *const u8) -> usize {
-    // SAFETY: same contract.
-    unsafe { s_bytes(s).len() }
-}
-
-/// The characters.
-///
-/// # Safety
-/// `s` must be a constructed `std::string` that does not change during `'a`.
-#[inline]
-pub(crate) unsafe fn s_bytes<'a>(s: *const u8) -> &'a [u8] {
-    // SAFETY: same contract.
-    unsafe { (*s.cast::<StdString>()).as_bytes() }
 }
 
 /// Constructs a copy of `text` at `ret`, and returns that.
@@ -313,7 +282,7 @@ fn contains_invalids(data: &[u8]) -> bool {
 /// `data` must be null or readable for `size` bytes. Else as for [`return_text`].
 pub unsafe fn print_value_string(ret: *mut u8, data: *const u8, size: usize) -> *mut u8 {
     // SAFETY: same contract.
-    let Some(bytes) = (unsafe { StringData { data, size }.as_bytes() }) else {
+    let Some(bytes) = (unsafe { crate::types::bytes_at(data, size) }) else {
         // SAFETY: same contract.
         return unsafe { return_text(ret, b"NULL") };
     };

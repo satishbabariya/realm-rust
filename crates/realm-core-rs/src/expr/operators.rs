@@ -13,7 +13,7 @@ pub(crate) enum Arithmetic {
 }
 
 impl Arithmetic {
-    fn apply(self, a: &Mixed, b: &Mixed) -> Mixed {
+    fn apply(self, a: &Mixed, b: &Mixed) -> Mixed<'static> {
         match self {
             Arithmetic::Plus => crate::mixed::add(a, b),
             Arithmetic::Minus => crate::mixed::sub(a, b),
@@ -40,20 +40,21 @@ pub(crate) struct Operator {
     right: Box<dyn Subexpr>,
     left_is_const: bool,
     right_is_const: bool,
-    const_value: Mixed,
+    /// Its data is in one of the two operands.
+    const_value: Mixed<'static>,
 }
 
 impl Operator {
     pub(crate) fn new(oper: Arithmetic, left: Box<dyn Subexpr>, right: Box<dyn Subexpr>) -> Self {
         let left_is_const = left.has_single_value();
         let right_is_const = right.has_single_value();
-        let const_value = if left_is_const {
-            left.get_mixed()
-        } else if right_is_const {
-            right.get_mixed()
-        } else {
-            Mixed::NULL
+        let const_value = match (left_is_const, right_is_const) {
+            (true, _) => left.get_mixed(),
+            (_, true) => right.get_mixed(),
+            _ => Mixed::NULL,
         };
+        // SAFETY: the data is that of the operand, which this has.
+        let const_value = unsafe { const_value.outliving() };
         Operator { oper, left, right, left_is_const, right_is_const, const_value }
     }
 
@@ -241,21 +242,21 @@ impl Subexpr for SizeOperator {
                 SizeOf::Int => destination.set(i, *elem),
                 SizeOf::Data => {
                     // `get<StringData>()` and `get<BinaryData>()` are null for a null value.
-                    if elem.is_null() || elem.w[0] == 0 {
+                    if elem.is_null() || elem.payload()[0] == 0 {
                         destination.set_null(i);
                     } else {
-                        destination.set(i, size(elem.w[1]));
+                        destination.set(i, size(elem.payload()[1]));
                     }
                 }
                 SizeOf::Mixed => match elem.data_type() {
                     _ if elem.is_null() => destination.set_null(i),
-                    dt::STRING | dt::BINARY => destination.set(i, size(elem.w[1])),
+                    dt::STRING | dt::BINARY => destination.set(i, size(elem.payload()[1])),
                     dt::LIST => {
-                        let n = nested_size(self.expr.get_base_table(), elem.w[0] as usize, true); // Throws
+                        let n = nested_size(self.expr.get_base_table(), elem.payload()[0] as usize, true); // Throws
                         destination.set(i, size(n as u64));
                     }
                     dt::DICTIONARY => {
-                        let n = nested_size(self.expr.get_base_table(), elem.w[0] as usize, false); // Throws
+                        let n = nested_size(self.expr.get_base_table(), elem.payload()[0] as usize, false); // Throws
                         destination.set(i, size(n as u64));
                     }
                     _ => {}

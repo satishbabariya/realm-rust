@@ -111,8 +111,8 @@ impl Columns {
     }
 
     /// The value of the property of a linked object.
-    fn value_of(&self, key: i64) -> Mixed {
-        self.prop.target().clusters.get(key).value(self.prop.column) // Throws
+    fn value_of(&self, key: i64) -> Mixed<'_> {
+        self.prop.target().clusters.value(key, self.prop.column) // Throws
     }
 
     /// `Columns<T>::evaluate_internal(index, destination)`

@@ -167,7 +167,7 @@ pub(crate) fn value_to_string(value: &Mixed, printer: Printer, state: &State) ->
 
 /// `print_value(val.get<T>())`, where `T` is the type of the value.
 fn print_typed(value: &Mixed, state: &State) -> Vec<u8> {
-    let [a, b] = value.w;
+    let [a, b] = value.payload();
     // SAFETY: as in `value_to_string`.
     unsafe {
         match value.data_type() {

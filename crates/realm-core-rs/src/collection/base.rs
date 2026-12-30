@@ -54,7 +54,7 @@ impl CollectionType {
     }
 
     /// `Mixed(ref, type)`
-    pub(crate) const fn mixed(self, r#ref: usize) -> Mixed {
+    pub(crate) const fn mixed(self, r#ref: usize) -> Mixed<'static> {
         Mixed::new(self.data_type(), [r#ref as u64, 0])
     }
 
@@ -100,17 +100,14 @@ pub(crate) trait CollectionBase {
     fn len(&self) -> usize;
 
     /// `get_any(ndx)`
-    fn get_any(&self, ndx: usize) -> Mixed;
+    fn get_any(&self, ndx: usize) -> Mixed<'_>;
 
     /// `find_any(value)`: the index of the first element that is equal, or `usize::MAX`.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable.
-    unsafe fn find_any(&self, value: Mixed) -> usize;
+    fn find_any(&self, value: Mixed) -> usize;
 
     /// `min()`, `max()`, `sum()` or `avg()`: `None` if the type of the elements does not have that, and null if there
     /// is nothing to compute it from.
-    fn aggregate(&self, kind: Aggregate) -> Option<Mixed>;
+    fn aggregate(&self, kind: Aggregate) -> Option<Mixed<'_>>;
 
     /// `clear()`
     fn clear(&self);
@@ -253,16 +250,10 @@ pub(crate) trait CollectionBase {
 /// `LstBase`: any list.
 pub(crate) trait ListBase: CollectionBase {
     /// `insert_any(ndx, value)`
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable, and not in the list.
-    unsafe fn insert_any(&self, ndx: usize, value: Mixed);
+    fn insert_any(&self, ndx: usize, value: Mixed);
 
     /// `set_any(ndx, value)`
-    ///
-    /// # Safety
-    /// As for [`insert_any`](Self::insert_any).
-    unsafe fn set_any(&self, ndx: usize, value: Mixed);
+    fn set_any(&self, ndx: usize, value: Mixed);
 
     /// `remove(from, to)`: removes the elements from `from` to before `to`.
     fn remove_range(&self, from: usize, to: usize);
@@ -277,16 +268,10 @@ pub(crate) trait ListBase: CollectionBase {
 /// `SetBase`: any set.
 pub(crate) trait SetBase: CollectionBase {
     /// `insert_any(value)`: the index, and whether the value is new.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable, and not in the set.
-    unsafe fn insert_any(&self, value: Mixed) -> Pair;
+    fn insert_any(&self, value: Mixed) -> Pair;
 
     /// `erase_any(value)`: the index, and whether the value was there.
-    ///
-    /// # Safety
-    /// As for [`insert_any`](Self::insert_any).
-    unsafe fn erase_any(&self, value: Mixed) -> Pair;
+    fn erase_any(&self, value: Mixed) -> Pair;
 }
 
 /// `check_level()`, for a collection at this level that gets another in it.

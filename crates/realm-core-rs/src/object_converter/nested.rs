@@ -10,8 +10,7 @@ use crate::types::{data_type, Mixed};
 
 /// Runs `f` with the element of a path for a key of a live dictionary.
 fn with_element<R>(key: &Mixed, f: impl FnOnce(&PathElement) -> R) -> R {
-    // SAFETY: the data of the key is in the dictionary.
-    PathElement::with_key(unsafe { string_bytes(key) }, f) // Throws
+    PathElement::with_key(string_bytes(key), f) // Throws
 }
 
 fn is_link_to_deleted_object(src_value: &Mixed, converted: &Mixed) -> bool {
@@ -59,8 +58,7 @@ pub(crate) fn handle_list_in_mixed(this: &ValueConverter<'_>, src: &LstMixed, ds
             if is_link_to_deleted_object(&src_value, &converted.converted_value) {
                 dst_to_erase.push(ndx);
             } else {
-                // SAFETY: the data of the value is in the source.
-                unsafe { dst.set(ndx, converted.converted_value) };
+                dst.set(ndx, converted.converted_value);
             }
         }
     }
@@ -80,8 +78,7 @@ pub(crate) fn handle_list_in_mixed(this: &ValueConverter<'_>, src: &LstMixed, ds
         } else {
             let converted = this.convert(src_value, None);
             if !is_link_to_deleted_object(&src_value, &converted.converted_value) {
-                // SAFETY: the data of the value is in the source.
-                unsafe { dst.insert(ndx, converted.converted_value) };
+                dst.insert(ndx, converted.converted_value);
             }
         }
     }
@@ -144,8 +141,7 @@ pub fn handle_dictionary_in_mixed(this: &ValueConverter<'_>, src: &Dictionary, d
         } else {
             let mut is_converted = false;
             let converted = this.convert(value, Some(&mut is_converted));
-            // SAFETY: the data of the key and the value is in the source.
-            unsafe { dst.insert(key, if is_converted { converted.converted_value } else { value }) };
+            dst.insert(key, if is_converted { converted.converted_value } else { value });
         }
     }
 }
@@ -194,8 +190,7 @@ pub(crate) fn check_if_list_elements_match(
 
 /// `check_if_dictionary_elements_match`, for the key of a live dictionary.
 fn dictionary_elements_match(this: &ValueConverter<'_>, src: &Dictionary, dst: &Dictionary, key: &Mixed) -> bool {
-    // SAFETY: the data of the key is in the dictionary.
-    let (src_value, dst_value) = unsafe { (src.get(key), dst.get(key)) }; // Throws
+    let (src_value, dst_value) = (src.get(key), dst.get(key)); // Throws
     if compare(&src_value, &dst_value) != 0 {
         return false;
     }

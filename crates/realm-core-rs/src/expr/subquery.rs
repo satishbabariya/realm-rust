@@ -92,8 +92,8 @@ impl Subexpr for SubColumns {
 }
 
 /// `value.get<T>()` after `valid_for_agg`, for a value of a column of `data_type` that is not null.
-fn agg_of(value: &Mixed, data_type: i32) -> Option<Agg> {
-    let [a, b] = value.w;
+fn agg_of<'a>(value: &Mixed<'a>, data_type: i32) -> Option<Agg<'a>> {
+    let [a, b] = value.payload();
     match data_type {
         dt::INT => Some(Agg::I(a as i64)),
         dt::FLOAT => Some(f32::from_bits(a as u32)).filter(|v| !v.is_nan()).map(Agg::F),

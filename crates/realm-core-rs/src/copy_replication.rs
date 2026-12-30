@@ -176,7 +176,7 @@ impl<'a> CopyReplication<'a> {
                 (in_list(parent, col_key), in_list(&destination, destination_col))
             }
             Some(CollectionType::Dictionary) => {
-                let key = Mixed::from(index.get_string());
+                let key = Mixed::text(index.bytes());
                 // SAFETY: the owner is an object. The data of the key is in the source.
                 let in_dictionary = |owner: &Obj, col_key| unsafe {
                     Dictionary::with_updated_owner(owner, col_key, |dictionary| dictionary.get_object(&key))
@@ -193,12 +193,12 @@ impl<'a> CopyReplication<'a> {
     /// `handle_link(col_key, value, create_embedded)`: the link to the same object in the destination.
     /// For an embedded object it is null: `create_embedded` creates that in the current object, and
     /// makes it the current one. It gets the table for the object.
-    fn handle_link(
+    fn handle_link<'v>(
         &mut self,
         col_key: i64,
         value: Mixed,
         create_embedded: impl FnOnce(&mut Self, TableRef),
-    ) -> Mixed {
+    ) -> Mixed<'v> {
         let destination_col = self.destination_column(col_key); // Throws
         let destination_table = self.destination_table(); // Throws
         let source_table = self.source_table();
@@ -216,7 +216,8 @@ impl<'a> CopyReplication<'a> {
         };
         let pk_col = target.primary_key_col();
         if pk_col != COLKEY_NULL {
-            let primary_key = target.clusters.get(value.int_val()).value(pk_col); // Throws
+            let object = target.clusters.get(value.int_val()); // Throws
+            let primary_key = object.value(pk_col); // Throws
             // SAFETY: as above.
             let destination_target = unsafe { Table::from_ref(&destination_target) }; // Throws
             let key = get_objkey_from_primary_key(destination_target, &primary_key); // Throws
@@ -380,8 +381,7 @@ impl<'a> CopyReplication<'a> {
                 return;
             }
         }
-        // SAFETY: the data of the value is in the source.
-        unsafe { list.insert_any(ndx, value) } // Throws
+        list.insert_any(ndx, value) // Throws
     }
 
     /// `void set_insert(const CollectionBase& coll, size_t, Mixed value)`
@@ -398,8 +398,7 @@ impl<'a> CopyReplication<'a> {
             // There are no sets of embedded objects.
             value = self.handle_link(col_key, value, |_, _| ()); // Throws
         }
-        // SAFETY: the data of the value is in the source.
-        unsafe { set.insert_any(value) }; // Throws
+        set.insert_any(value); // Throws
     }
 
     /// `void dictionary_insert(const CollectionBase& source_coll, size_t, Mixed key, Mixed value)`
@@ -434,7 +433,6 @@ impl<'a> CopyReplication<'a> {
                 return;
             }
         }
-        // SAFETY: the data of the key and the value is in the source.
-        unsafe { dictionary.insert(key, value) }; // Throws
+        dictionary.insert(key, value); // Throws
     }
 }

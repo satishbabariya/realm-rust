@@ -1,98 +1,26 @@
 //! `Compare<TCond>`: a condition between two expressions.
 
 use super::*;
-use crate::query::cond::{self, Cond as _};
+use crate::query::nodes::Op;
 
-/// The `TCond` of a `Compare<TCond>`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Condition {
-    Equal,
-    NotEqual,
-    Greater,
-    Less,
-    GreaterEqual,
-    LessEqual,
-    EqualIns,
-    NotEqualIns,
-    BeginsWith,
-    BeginsWithIns,
-    EndsWith,
-    EndsWithIns,
-    Contains,
-    ContainsIns,
-    Like,
-    LikeIns,
-}
-
-impl Condition {
-    /// `TCond()(left, right)`
-    fn test(self, left: &Mixed, right: &Mixed) -> bool {
-        use Condition as C;
-        // SAFETY: the strings and binaries of the values are those of the query or of the file, which are alive
-        // while the query runs.
-        unsafe {
-            match self {
-                C::Equal => cond::Equal::mixed(left, right),
-                C::NotEqual => cond::NotEqual::mixed(left, right),
-                C::Greater => cond::Greater::mixed(left, right),
-                C::Less => cond::Less::mixed(left, right),
-                C::GreaterEqual => cond::GreaterEqual::mixed(left, right),
-                C::LessEqual => cond::LessEqual::mixed(left, right),
-                C::EqualIns => cond::EqualIns::mixed(left, right),
-                C::NotEqualIns => cond::NotEqualIns::mixed(left, right),
-                C::BeginsWith => cond::BeginsWith::mixed(left, right),
-                C::BeginsWithIns => cond::BeginsWithIns::mixed(left, right),
-                C::EndsWith => cond::EndsWith::mixed(left, right),
-                C::EndsWithIns => cond::EndsWithIns::mixed(left, right),
-                C::Contains => cond::Contains::mixed(left, right),
-                C::ContainsIns => cond::ContainsIns::mixed(left, right),
-                C::Like => cond::Like::mixed(left, right),
-                C::LikeIns => cond::LikeIns::mixed(left, right),
-            }
-        }
-    }
-
-    /// `TCond::description()`
-    pub(crate) fn text(self) -> &'static [u8] {
-        use Condition as C;
-        match self {
-            C::Equal => cond::Equal::DESC,
-            C::NotEqual => cond::NotEqual::DESC,
-            C::Greater => cond::Greater::DESC,
-            C::Less => cond::Less::DESC,
-            C::GreaterEqual => cond::GreaterEqual::DESC,
-            C::LessEqual => cond::LessEqual::DESC,
-            C::EqualIns => cond::EqualIns::DESC,
-            C::NotEqualIns => cond::NotEqualIns::DESC,
-            C::BeginsWith => cond::BeginsWith::DESC,
-            C::BeginsWithIns => cond::BeginsWithIns::DESC,
-            C::EndsWith => cond::EndsWith::DESC,
-            C::EndsWithIns => cond::EndsWithIns::DESC,
-            C::Contains => cond::Contains::DESC,
-            C::ContainsIns => cond::ContainsIns::DESC,
-            C::Like => cond::Like::DESC,
-            C::LikeIns => cond::LikeIns::DESC,
-        }
-    }
-
+impl Op {
     /// The string conditions, which have their arguments the other way around.
     fn is_string(self) -> bool {
-        use Condition as C;
         matches!(
             self,
-            C::BeginsWith | C::BeginsWithIns | C::EndsWith | C::EndsWithIns | C::Contains | C::ContainsIns | C::Like | C::LikeIns
+            Op::BeginsWith | Op::BeginsWithIns | Op::EndsWith | Op::EndsWithIns | Op::Contains | Op::ContainsIns | Op::Like | Op::LikeIns
         )
     }
 
     fn is_order(self) -> bool {
-        matches!(self, Condition::Greater | Condition::GreaterEqual | Condition::Less | Condition::LessEqual)
+        matches!(self, Op::Greater | Op::GreaterEqual | Op::Less | Op::LessEqual)
     }
 }
 
 /// `ValueBase::compare<TCond>(left, right, left_cmp_type, right_cmp_type)`: the index of the first match, or
 /// `NPOS`. It sorts the values of a side with more than two from a list, and can change them.
 fn compare_values(
-    cond: Condition,
+    cond: Op,
     left: &mut Values,
     right: &mut Values,
     left_cmp_type: Option<Comparison>,
@@ -107,7 +35,7 @@ fn compare_values(
     if left.from_list && right.from_list && left_cmp_type.is_none() && right_cmp_type.is_none() {
         // Both lists and no ANY, NONE, ALL specified - simple element by element comparison
         if left.len() != right.len() {
-            return if cond == Condition::NotEqual { 0 } else { NPOS };
+            return if cond == Op::NotEqual { 0 } else { NPOS };
         }
         let all = (0..left.len()).all(|i| test(&left.get(i), &right.get(i)));
         return if all { 0 } else { NPOS };
@@ -120,7 +48,7 @@ fn compare_values(
     if left_size > 2 && right_size > 2 {
         left.sort();
         right.sort();
-        if cond == Condition::Equal {
+        if cond == Op::Equal {
             if compare_left != Comparison::None && compare_right == Comparison::Any {
                 // Optimization with O(n) complexity
                 let any = compare_left == Comparison::Any;
@@ -204,7 +132,7 @@ fn compare_values(
 
 /// `Compare<TCond>` (with `CompareBase`)
 pub(crate) struct Compare {
-    cond: Condition,
+    cond: Op,
     left: Box<dyn Subexpr>,
     right: Box<dyn Subexpr>,
     /// Whether a side is a constant, whose values are compared in place.
@@ -230,7 +158,7 @@ fn is_const(side: &dyn Subexpr) -> bool {
 }
 
 impl Compare {
-    pub(crate) fn new(cond: Condition, left: Box<dyn Subexpr>, right: Box<dyn Subexpr>) -> Self {
+    pub(crate) fn new(cond: Op, left: Box<dyn Subexpr>, right: Box<dyn Subexpr>) -> Self {
         let (left_const, right_const) = (is_const(&*left), is_const(&*right));
         // Both can be: `property.@type` is a constant. C++ has an assertion against that only in debug builds.
         Compare {
@@ -299,7 +227,7 @@ impl Expression for Compare {
             return d_t;
         }
         d_t = 10.0;
-        if self.cond != Condition::Equal {
+        if self.cond != Op::Equal {
             return d_t;
         }
         // If the property not being constant has a search index we can speed things up by finding all matches up

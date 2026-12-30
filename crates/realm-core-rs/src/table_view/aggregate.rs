@@ -9,7 +9,7 @@ use crate::table::aggregates::{is_scalar, mixed_decimal, mixed_double, Extreme};
 use crate::table::{
     col_type, COL_TYPE_DECIMAL, COL_TYPE_DOUBLE, COL_TYPE_FLOAT, COL_TYPE_INT, COL_TYPE_MIXED, COL_TYPE_TIMESTAMP,
 };
-use crate::types::{data_type, Mixed, OptMixed};
+use crate::types::{data_type, Mixed};
 
 /// `valid_for_agg(value)`, for a value that is not null. Only a column of floating point numbers has NaNs that
 /// don't count: those in a column of mixed values do.
@@ -33,7 +33,7 @@ impl TableView {
     }
 
     /// Runs `f` with each value of the column that counts, and the key of its object.
-    fn for_each_value(&self, col_key: i64, mut f: impl FnMut(Mixed, i64)) {
+    fn for_each_value<'v>(&'v self, col_key: i64, mut f: impl FnMut(Mixed<'v>, i64)) {
         self.for_each_object(|object| {
             // Throws
             if object.is_null(col_key) {
@@ -41,14 +41,15 @@ impl TableView {
             }
             let value = object.value(col_key); // Throws
             if !value.is_null() && counts(col_type(col_key), &value) {
-                f(value, object.key);
+                // SAFETY: the data is in the file, which does not change while something reads the view.
+                f(unsafe { value.outliving() }, object.key);
             }
         });
     }
 
     /// The smallest or largest value and the key of the first object that has it, if the column is of a type
     /// that has them.
-    fn extreme(&self, col_key: i64, extreme: Extreme) -> Option<(Mixed, i64)> {
+    fn extreme(&self, col_key: i64, extreme: Extreme) -> Option<(Mixed<'_>, i64)> {
         if !matches!(
             col_type(col_key),
             COL_TYPE_INT | COL_TYPE_FLOAT | COL_TYPE_DOUBLE | COL_TYPE_TIMESTAMP | COL_TYPE_DECIMAL | COL_TYPE_MIXED
@@ -57,8 +58,7 @@ impl TableView {
         }
         let mut best = (Mixed::NULL, NULL_KEY);
         self.for_each_value(col_key, |value, key| {
-            // SAFETY: the strings are in the database.
-            let order = unsafe { cmp(&value, &best.0) };
+            let order = cmp(&value, &best.0);
             let is_better = if extreme == Extreme::Max { order.is_gt() } else { order.is_lt() };
             if best.0.is_null() || is_better {
                 best = (value, key);
@@ -82,23 +82,23 @@ impl TableView {
     }
 
     /// `min(column, return_key)` or `max(column, return_key)`
-    fn min_or_max(&self, col_key: i64, extreme: Extreme, return_key: Option<&mut i64>) -> OptMixed {
+    fn min_or_max<'v>(&'v self, col_key: i64, extreme: Extreme, return_key: Option<&mut i64>) -> Option<Mixed<'v>> {
         // Throws
         if !is_scalar(self.table(), col_key) {
-            return None.into();
+            return None;
         }
         let best = self.extreme(col_key, extreme); // Throws
         if let (Some(return_key), Some((_, key))) = (return_key, best) {
             *return_key = key;
         }
-        best.map(|(value, _)| value).into()
+        best.map(|(value, _)| value)
     }
 
     /// `sum(column)`
-    fn sum(&self, col_key: i64) -> OptMixed {
+    fn sum(&self, col_key: i64) -> Option<Mixed<'static>> {
         // Throws
         if !is_scalar(self.table(), col_key) {
-            return None.into();
+            return None;
         }
         // Throws
         let sum = match col_type(col_key) {
@@ -109,16 +109,16 @@ impl TableView {
             }
             COL_TYPE_FLOAT | COL_TYPE_DOUBLE => mixed_double(self.double_sum(col_key).0),
             COL_TYPE_DECIMAL | COL_TYPE_MIXED => mixed_decimal(&self.decimal_sum(col_key).0),
-            _ => return None.into(),
+            _ => return None,
         };
-        Some(sum).into()
+        Some(sum)
     }
 
     /// `avg(column, value_count)`
-    fn average(&self, col_key: i64, value_count: Option<&mut usize>) -> OptMixed {
+    fn average(&self, col_key: i64, value_count: Option<&mut usize>) -> Option<Mixed<'static>> {
         // Throws
         if !is_scalar(self.table(), col_key) {
-            return None.into();
+            return None;
         }
         // Throws
         let (average, count) = match col_type(col_key) {
@@ -130,7 +130,7 @@ impl TableView {
                 let (sum, count) = self.decimal_sum(col_key);
                 (mixed_decimal(&div_usize(&sum, count.max(1))), count)
             }
-            _ => return None.into(),
+            _ => return None,
         };
         if let Some(value_count) = value_count {
             *value_count = count;
@@ -141,22 +141,22 @@ impl TableView {
 }
 
 /// `std::optional<Mixed> TableView::min(ColKey, ObjKey*) const`
-pub fn min(this: &TableView, col_key: i64, return_key: Option<&mut i64>) -> OptMixed {
+pub fn min<'v>(this: &'v TableView, col_key: i64, return_key: Option<&mut i64>) -> Option<Mixed<'v>> {
     this.min_or_max(col_key, Extreme::Min, return_key) // Throws
 }
 
 /// `std::optional<Mixed> TableView::max(ColKey, ObjKey*) const`
-pub fn max(this: &TableView, col_key: i64, return_key: Option<&mut i64>) -> OptMixed {
+pub fn max<'v>(this: &'v TableView, col_key: i64, return_key: Option<&mut i64>) -> Option<Mixed<'v>> {
     this.min_or_max(col_key, Extreme::Max, return_key) // Throws
 }
 
 /// `std::optional<Mixed> TableView::sum(ColKey) const`
-pub fn sum(this: &TableView, col_key: i64) -> OptMixed {
+pub fn sum(this: &TableView, col_key: i64) -> Option<Mixed<'static>> {
     this.sum(col_key) // Throws
 }
 
 /// `std::optional<Mixed> TableView::avg(ColKey, size_t*) const`
-pub fn avg(this: &TableView, col_key: i64, value_count: Option<&mut usize>) -> OptMixed {
+pub fn avg(this: &TableView, col_key: i64, value_count: Option<&mut usize>) -> Option<Mixed<'static>> {
     this.average(col_key, value_count) // Throws
 }
 

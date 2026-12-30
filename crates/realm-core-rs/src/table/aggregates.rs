@@ -7,7 +7,7 @@ use crate::abi::decimal::Decimal128;
 use crate::cluster_tree::Step;
 use crate::decimal128::div_usize;
 use crate::query::state::{Best, Collect, QueryState, Total};
-use crate::types::{data_type, Mixed, OptMixed, Timestamp};
+use crate::types::{data_type, Mixed, Timestamp};
 
 const NULL_FLOAT_BITS: u32 = 0x7fc0_00aa;
 const NULL_DOUBLE_BITS: u64 = 0x7ff8_0000_0000_00aa;
@@ -17,12 +17,12 @@ const NULL_DOUBLE_BITS: u64 = 0x7ff8_0000_0000_00aa;
 // ---------------------------------------------------------------------------
 
 /// `Mixed(double)`
-pub(crate) fn mixed_double(value: f64) -> Mixed {
+pub(crate) fn mixed_double(value: f64) -> Mixed<'static> {
     if value.to_bits() == NULL_DOUBLE_BITS { Mixed::NULL } else { Mixed::from_double(value) }
 }
 
 /// `Mixed(float)`
-pub(crate) fn mixed_float(value: f32) -> Mixed {
+pub(crate) fn mixed_float(value: f32) -> Mixed<'static> {
     if value.to_bits() == NULL_FLOAT_BITS {
         Mixed::NULL
     } else {
@@ -31,12 +31,12 @@ pub(crate) fn mixed_float(value: f32) -> Mixed {
 }
 
 /// `Mixed(Decimal128)`
-pub(crate) fn mixed_decimal(value: &Decimal128) -> Mixed {
+pub(crate) fn mixed_decimal(value: &Decimal128) -> Mixed<'static> {
     if value.is_null() { Mixed::NULL } else { Mixed::new(data_type::DECIMAL, value.w) }
 }
 
 /// `Mixed(Timestamp)`
-pub(crate) fn mixed_timestamp(value: &Timestamp) -> Mixed {
+pub(crate) fn mixed_timestamp(value: &Timestamp) -> Mixed<'static> {
     if value.is_null {
         Mixed::NULL
     } else {
@@ -85,24 +85,23 @@ fn run_sum(t: &Table, col_key: i64, pass: impl Pass) -> Option<(Total, usize)> {
 }
 
 /// `AggregateHelper<Target>::sum(table, target, column)`, where `pass` goes over the target.
-pub(crate) fn helper_sum(t: &Table, col_key: i64, pass: impl Pass) -> OptMixed {
+pub(crate) fn helper_sum(t: &Table, col_key: i64, pass: impl Pass) -> Option<Mixed<'static>> {
     if !is_scalar(t, col_key) {
-        return None.into();
+        return None;
     }
-    let sum = run_sum(t, col_key, pass).map(|(total, _)| match total {
+    run_sum(t, col_key, pass).map(|(total, _)| match total {
         Total::Int(sum) => Mixed::from_int(sum),
         Total::Double(sum) => mixed_double(sum),
         Total::Decimal(sum) => mixed_decimal(&sum),
-    });
-    sum.into()
+    })
 }
 
 /// `AggregateHelper<Target>::avg(table, target, column, value_count)`
-pub(crate) fn helper_avg(t: &Table, col_key: i64, value_count: Option<&mut usize>, pass: impl Pass) -> OptMixed {
+pub(crate) fn helper_avg(t: &Table, col_key: i64, value_count: Option<&mut usize>, pass: impl Pass) -> Option<Mixed<'static>> {
     if !is_scalar(t, col_key) {
-        return None.into();
+        return None;
     }
-    let average = run_sum(t, col_key, pass).map(|(total, count)| {
+    run_sum(t, col_key, pass).map(|(total, count)| {
         if let Some(value_count) = value_count {
             *value_count = count;
         }
@@ -112,8 +111,7 @@ pub(crate) fn helper_avg(t: &Table, col_key: i64, value_count: Option<&mut usize
             Total::Double(sum) => mixed_double(sum / count as f64),
             Total::Decimal(sum) => mixed_decimal(&div_usize(&sum, count)),
         }
-    });
-    average.into()
+    })
 }
 
 /// Which of the values an aggregate looks for.
@@ -124,20 +122,20 @@ pub(crate) enum Extreme {
 }
 
 /// `AggregateHelper<Target>::minmax<QueryState>(table, target, column, return_ndx)`
-pub(crate) fn helper_minmax(
-    t: &Table,
+pub(crate) fn helper_minmax<'t>(
+    t: &'t Table,
     col_key: i64,
     return_ndx: Option<&mut i64>,
     extreme: Extreme,
     pass: impl Pass,
-) -> OptMixed {
+) -> Option<Mixed<'t>> {
     if !is_scalar(t, col_key) {
-        return None.into();
+        return None;
     }
     let skips_nan = match col_type(col_key) {
         COL_TYPE_FLOAT | COL_TYPE_DOUBLE => true,
         COL_TYPE_INT | COL_TYPE_DECIMAL | COL_TYPE_MIXED | COL_TYPE_TIMESTAMP => false,
-        _ => return None.into(),
+        _ => return None,
     };
     let mut state = QueryState::of_values(t, col_key, Collect::Best(Best::new(extreme, skips_nan)));
     pass(&mut state); // Throws
@@ -145,46 +143,25 @@ pub(crate) fn helper_minmax(
     if let Some(return_ndx) = return_ndx {
         *return_ndx = best.key;
     }
-    Some(best.value.unwrap_or(Mixed::NULL)).into()
+    Some(best.value.unwrap_or(Mixed::NULL))
 }
 
 /// `std::optional<Mixed> Table::sum(ColKey) const`
-pub fn sum(t: &Table, col_key: i64) -> OptMixed {
+pub fn sum(t: &Table, col_key: i64) -> Option<Mixed<'static>> {
     helper_sum(t, col_key, |state| aggregate(t, state)) // Throws
 }
 
 /// `std::optional<Mixed> Table::avg(ColKey, size_t*) const`
-pub fn avg(t: &Table, col_key: i64, value_count: Option<&mut usize>) -> OptMixed {
+pub fn avg(t: &Table, col_key: i64, value_count: Option<&mut usize>) -> Option<Mixed<'static>> {
     helper_avg(t, col_key, value_count, |state| aggregate(t, state)) // Throws
 }
 
-/// `std::optional<Mixed> AggregateHelper<Table>::minmax<QueryStateMin>(...)`. The target is the
-/// table.
-pub fn minmax_min(
-    t: &Table,
-    _target: &Table,
-    col_key: i64,
-    return_ndx: Option<&mut i64>,
-) -> OptMixed {
+/// `std::optional<Mixed> Table::min(ColKey, ObjKey*) const`
+pub fn min<'t>(t: &'t Table, col_key: i64, return_ndx: Option<&mut i64>) -> Option<Mixed<'t>> {
     helper_minmax(t, col_key, return_ndx, Extreme::Min, |state| aggregate(t, state)) // Throws
 }
 
-/// `std::optional<Mixed> AggregateHelper<Table>::minmax<QueryStateMax>(...)`
-pub fn minmax_max(
-    t: &Table,
-    _target: &Table,
-    col_key: i64,
-    return_ndx: Option<&mut i64>,
-) -> OptMixed {
-    helper_minmax(t, col_key, return_ndx, Extreme::Max, |state| aggregate(t, state)) // Throws
-}
-
-/// `std::optional<Mixed> Table::min(ColKey, ObjKey*) const`
-pub fn min(t: &Table, col_key: i64, return_ndx: Option<&mut i64>) -> OptMixed {
-    minmax_min(t, t, col_key, return_ndx) // Throws
-}
-
 /// `std::optional<Mixed> Table::max(ColKey, ObjKey*) const`
-pub fn max(t: &Table, col_key: i64, return_ndx: Option<&mut i64>) -> OptMixed {
-    minmax_max(t, t, col_key, return_ndx) // Throws
+pub fn max<'t>(t: &'t Table, col_key: i64, return_ndx: Option<&mut i64>) -> Option<Mixed<'t>> {
+    helper_minmax(t, col_key, return_ndx, Extreme::Max, |state| aggregate(t, state)) // Throws
 }

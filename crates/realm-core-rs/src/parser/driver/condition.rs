@@ -41,7 +41,7 @@ fn throw_not_comparable(left: i32, right: i32) -> ! {
 ///
 /// C++ takes the bits of the value for one of that type. This does so for numbers too, but the bits of a text are an address,
 /// and those of null are what was in the memory before.
-fn limit(limit: &Subexpr, property_type: i32) -> Mixed {
+fn limit(limit: &Subexpr, property_type: i32) -> Mixed<'_> {
     let value = limit.value();
     if value.is_null() {
         crate::throw::throw_invalid_argument(b"'from' or 'to' must not be null");
@@ -177,10 +177,7 @@ impl Driver<'_> {
     }
 
     /// `column op value`
-    ///
-    /// # Safety
-    /// A text in the value must be readable.
-    unsafe fn simple(&self, column: i64, condition: Op, value: Value) -> Query {
+    fn simple(&self, column: i64, condition: Op, value: Value) -> Query {
         self.with(|query| {
             let (condition, value) = match (condition, value) {
                 // The integers have only these two conditions.
@@ -189,8 +186,7 @@ impl Driver<'_> {
                 (Op::LessEqual, Value::Int(value)) => (Op::Less, Value::Int(value + 1)),
                 other => other,
             };
-            // SAFETY: same contract.
-            unsafe { query.add_condition(column, condition, value) }; // Throws
+            query.add_condition(column, condition, value); // Throws
         })
     }
 
@@ -274,10 +270,10 @@ impl Driver<'_> {
     fn with_keys(&self, links: &Subexpr, values: Subexpr) -> Subexpr {
         let (Some(links), Some(constants)) = (links.link_column(), values.values()) else { return values };
         let target = links.target_table(); // Throws
-        let key_of = |value: &Mixed| {
+        let key_of = |value: &Mixed| -> Mixed<'static> {
             let link = match value.data_type() {
                 _ if value.is_null() => return Mixed::NULL,
-                data_type::LINK => return *value,
+                data_type::LINK => return mixed_key(value.int_val()),
                 data_type::TYPED_LINK => value.link(),
                 other => {
                     let fmt = c"Unsupported comparison between '%1' and type '%2'";
@@ -337,8 +333,7 @@ impl Driver<'_> {
             };
             let value = if value.is_null() { Some(Value::Null) } else { Value::of_mixed(left_type, &value) };
             if let Some(value) = value {
-                // SAFETY: a text is in the expression.
-                return unsafe { self.simple(column, condition, value) }; // Throws
+                return self.simple(column, condition, value); // Throws
             }
         }
         if !case_sensitive {
@@ -356,8 +351,7 @@ impl Driver<'_> {
         let values = right.values().filter(|values| !values.is_empty())?;
         let property = left.obj_property().filter(|property| !property.has_links)?;
         let column = property.column.filter(|&column| !is_collection(column) && col_type(column) != TYPE_MIXED)?;
-        // SAFETY: the text of the values is in the expression.
-        Some(self.with(|query| unsafe { query.is_one_of(column, values) })) // Throws
+        Some(self.with(|query| query.is_one_of(column, values))) // Throws
     }
 
     /// `link == key` and `link != key`, for a link of the table.
@@ -398,8 +392,7 @@ impl Driver<'_> {
                 _ => Op::LessEqual,
             };
             if let Some(value) = Value::of_mixed(left_type, &right.value()) {
-                // SAFETY: a text is in the expression.
-                return unsafe { self.simple(column, condition, value) }; // Throws
+                return self.simple(column, condition, value); // Throws
             }
         }
         compare(op, true, left, right) // Throws
@@ -413,7 +406,7 @@ impl Driver<'_> {
         verify_only_string_types(right_type, op.text()); // Throws
 
         if let Some(column) = simple_column(&left, &right) {
-            let text = right.value().get_string();
+            let text = right.value().bytes();
             let value = match right_type {
                 data_type::STRING => Some(Value::Text(text)),
                 data_type::BINARY => Some(Value::Binary(text)),
@@ -431,12 +424,10 @@ impl Driver<'_> {
                 _ => None,
             };
             if let (Some(condition), Some(value)) = (condition, value) {
-                // SAFETY: the text is in the expression.
-                return unsafe { self.simple(column, condition, value) }; // Throws
+                return self.simple(column, condition, value); // Throws
             }
             if op == CompareOp::Text && right_type == data_type::STRING {
-                // SAFETY: the text is in the expression.
-                return self.with(|query| query.fulltext(column, unsafe { text.as_bytes() })); // Throws
+                return self.with(|query| query.fulltext(column, text)); // Throws
             }
         }
         if op == CompareOp::Text && case_sensitive {

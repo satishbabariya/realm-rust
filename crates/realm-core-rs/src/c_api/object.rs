@@ -235,7 +235,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_object_find_with_primary_key(
         let is_possible = if pk.is_null() {
             col & COL_ATTR_NULLABLE != 0
         } else {
-            col_type(col) == COL_TYPE_MIXED || i64::from(pk.m_type) == col_type(col) + 1
+            col_type(col) == COL_TYPE_MIXED || i64::from(pk.data_type()) == col_type(col)
         };
         let key = if is_possible { find_primary_key(table, pk) } else { NULL_OBJ_KEY }; // Throws
         put(out_found, key != NULL_OBJ_KEY);
@@ -529,7 +529,7 @@ pub(super) fn value_by_property_index(object: &Object, index: usize) -> RealmVal
 }
 
 /// Checks all values, and then sets them.
-fn set_values(object: &Object, values: impl Iterator<Item = (i64, Mixed)> + Clone, is_default: bool) {
+fn set_values<'a>(object: &Object, values: impl Iterator<Item = (i64, Mixed<'a>)> + Clone, is_default: bool) {
     object.verify_attached(); // Throws
     let obj = object.obj();
     let table = obj.table(); // Throws
@@ -602,8 +602,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_set_json(object: &ObjectHandle, pro
         }
         // SAFETY: same contract.
         let text = if json.is_null() { &[] } else { unsafe { CStr::from_ptr(json) }.to_bytes() };
-        // SAFETY: the object has the column.
-        unsafe { crate::to_json::insert::obj_set_json(&mut obj, property, text) }; // Throws
+        crate::to_json::insert::obj_set_json(&mut obj, property, text); // Throws
         true
     })
 }

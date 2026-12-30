@@ -37,11 +37,11 @@ pub(crate) enum Arguments<'a> {
 }
 
 /// An argument that is not null and not a list.
-pub(crate) enum Argument {
+pub(crate) enum Argument<'a> {
     Int(i64),
     Bool(bool),
-    String(StringData),
-    Binary(StringData),
+    String(Option<&'a [u8]>),
+    Binary(Option<&'a [u8]>),
     Timestamp(Timestamp),
     Float(f32),
     Double(f64),
@@ -54,7 +54,7 @@ pub(crate) enum Argument {
     Dictionary,
 }
 
-impl Arguments<'_> {
+impl<'a> Arguments<'a> {
     /// # Safety
     /// `args` must have `count` arguments, which stay as they are during `'a`. Each must have `nb_args` values, or one
     /// if it is not a list. What the type of a value says must be initialized, and its text or bytes must be readable.
@@ -64,7 +64,7 @@ impl Arguments<'_> {
     }
 
     /// Throws if there is no such argument.
-    fn argument(&self, ndx: usize) -> &QueryArg {
+    fn argument(&self, ndx: usize) -> &'a QueryArg {
         let Arguments::Given(args) = self else {
             throw_text(QueryError::Argument, b"Attempt to retreive an argument when no arguments were given")
         };
@@ -92,7 +92,7 @@ impl Arguments<'_> {
     }
 
     /// The values of a list.
-    pub(crate) fn list(&self, ndx: usize) -> Vec<Mixed> {
+    pub(crate) fn list(&self, ndx: usize) -> Vec<Mixed<'a>> {
         let argument = self.argument(ndx);
         if argument.nb_args > MIXED_VEC_MAX {
             crate::throw::throw_length_error(b"vector::reserve")
@@ -102,7 +102,7 @@ impl Arguments<'_> {
     }
 
     /// The argument, which must not be null.
-    pub(crate) fn get(&self, ndx: usize) -> Argument {
+    pub(crate) fn get(&self, ndx: usize) -> Argument<'a> {
         // SAFETY: the argument has a value.
         let value = unsafe { &*self.argument(ndx).arg };
         let payload = value.u.as_ptr().cast::<u8>();
@@ -110,7 +110,8 @@ impl Arguments<'_> {
         let u64_at = |offset| unsafe { payload.add(offset).cast::<u64>().read_unaligned() };
         // SAFETY: as above.
         let u32_at = |offset| unsafe { payload.add(offset).cast::<u32>().read_unaligned() };
-        let bytes = || StringData { data: u64_at(0) as *const u8, size: u64_at(8) as usize };
+        // SAFETY: a text or binary can be read as long as the arguments are borrowed.
+        let bytes = || unsafe { crate::types::bytes_at(u64_at(0) as *const u8, u64_at(8) as usize) };
         match value.ty {
             RLM_TYPE_NULL => crate::terminate::terminate(
                 c"Query parser did not call is_argument_null()",
@@ -142,7 +143,7 @@ impl Arguments<'_> {
     }
 }
 
-impl Argument {
+impl<'a> Argument<'a> {
     /// The `DataType`.
     pub(crate) fn data_type(&self) -> i32 {
         match self {
@@ -163,31 +164,22 @@ impl Argument {
     }
 
     /// `mixed_for_argument`. It is null for a collection, and for the null value of the type.
-    pub(crate) fn to_mixed(&self) -> Mixed {
+    pub(crate) fn to_mixed(&self) -> Mixed<'a> {
         match *self {
             Argument::Int(value) => mixed_int(value),
             Argument::Bool(value) => Mixed::from_bool(value),
             Argument::String(value) => mixed_string(value),
-            Argument::Binary(value) if value.data.is_null() => mixed_null(),
-            Argument::Binary(value) => Mixed::new(data_type::BINARY, [value.data as u64, value.size as u64]),
+            Argument::Binary(value) => Mixed::binary(value),
             Argument::Timestamp(value) => mixed_timestamp(value),
             Argument::Float(value) => crate::table::aggregates::mixed_float(value),
             Argument::Double(value) => crate::table::aggregates::mixed_double(value),
             Argument::Decimal(value) => mixed_decimal(value),
             Argument::Link(key) => mixed_key(key),
-            Argument::ObjectId(value) => mixed_of_bytes(data_type::OBJECT_ID, &value),
-            Argument::Uuid(value) => mixed_of_bytes(data_type::UUID, &value),
+            Argument::ObjectId(value) => Mixed::from_bytes(data_type::OBJECT_ID, &value),
+            Argument::Uuid(value) => Mixed::from_bytes(data_type::UUID, &value),
             Argument::List | Argument::Dictionary => mixed_null(),
         }
     }
-}
-
-/// A `Mixed` with an object id or a UUID.
-pub(super) fn mixed_of_bytes(data_type: i32, bytes: &[u8]) -> Mixed {
-    let mut payload = [0; 16];
-    payload[..bytes.len()].copy_from_slice(bytes);
-    let payload = u128::from_le_bytes(payload);
-    Mixed::new(data_type, [payload as u64, (payload >> 64) as u64])
 }
 
 /// `size_t(strtol(text, nullptr, 10))`, for text that has only digits.
@@ -198,7 +190,7 @@ pub(super) fn parse_number(digits: &[u8]) -> usize {
     value as usize
 }
 
-impl Arguments<'_> {
+impl<'a> Arguments<'a> {
     /// `get_arg_for_index(text)`, for text like `$0`.
     pub(super) fn get_path_item(&self, text: &[u8]) -> PathItem {
         let ndx = parse_number(&text[1..]);
@@ -207,13 +199,13 @@ impl Arguments<'_> {
         }
         match self.get(ndx) {
             Argument::Int(index) => PathItem::Index(index as usize),
-            Argument::String(key) => PathItem::Key(self.bytes(key).to_vec()),
+            Argument::String(key) => PathItem::Key(key.unwrap_or_default().to_vec()),
             _ => throw_text(QueryError::Query, b"Invalid index type"),
         }
     }
 
     /// `get_arg_for_key_path(text)`, for text like `$K0`.
-    pub(super) fn get_key_path(&self, text: &[u8]) -> &[u8] {
+    pub(super) fn get_key_path(&self, text: &[u8]) -> &'a [u8] {
         let ndx = parse_number(&text[2..]);
         if self.is_null(ndx) || self.is_list(ndx) {
             let fmt = c"Null or list cannot be used for parameter '%1'";
@@ -224,7 +216,7 @@ impl Arguments<'_> {
             let fmt = c"Invalid index type for '%1'. Expected a string, but found type '%2'";
             throw_fmt(QueryError::Argument, fmt, &[Printable::bytes(text), type_name(argument.data_type())]);
         };
-        self.bytes(path)
+        path.unwrap_or_default()
     }
 
     /// `get_arg_for_coordinate(text)`, for text like `$0`.
@@ -247,11 +239,5 @@ impl Arguments<'_> {
                 throw_fmt(QueryError::Query, fmt, &[type_name(other.data_type()), Printable::bytes(text)])
             }
         }
-    }
-
-    /// The bytes of a string argument. Null has none.
-    pub(super) fn bytes(&self, string: StringData) -> &[u8] {
-        // SAFETY: the text of an argument can be read for as long as the arguments are borrowed.
-        unsafe { string.as_bytes() }.unwrap_or_default()
     }
 }

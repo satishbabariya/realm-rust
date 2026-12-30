@@ -88,7 +88,7 @@ pub(crate) unsafe fn nested_to_json(
 ) {
     // SAFETY: same contract.
     unsafe {
-        let parent = DummyParent::new(table, value.w[0] as usize); // Throws
+        let parent = DummyParent::new(table, value.payload()[0] as usize); // Throws
         if value.is_type(data_type::DICTIONARY) {
             Dictionary::with_parent(&parent, index, |dict| dict.to_json(out, mode, print_link)); // Throws
         } else {

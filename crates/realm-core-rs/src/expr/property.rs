@@ -77,8 +77,8 @@ impl Prop {
 }
 
 /// `Mixed(value.get<T>())`: the payload read as a `T`, which release builds do not check.
-pub(crate) fn reinterpret(value: &Mixed, data_type: i32) -> Mixed {
-    let [a, b] = value.w;
+pub(crate) fn reinterpret<'a>(value: &Mixed<'a>, data_type: i32) -> Mixed<'a> {
+    let [a, b] = value.payload();
     match data_type {
         dt::INT => Mixed::from_int(a as i64),
         dt::BOOL => Mixed::from_bool(a & 0xff != 0),
@@ -86,8 +86,8 @@ pub(crate) fn reinterpret(value: &Mixed, data_type: i32) -> Mixed {
         dt::FLOAT => Mixed::new(dt::FLOAT, [a & 0xffff_ffff, 0]),
         dt::DOUBLE if crate::obj::is_null_double_bits(a) => Mixed::NULL,
         dt::DOUBLE => Mixed::new(dt::DOUBLE, [a, 0]),
-        dt::STRING | dt::BINARY if a == 0 => Mixed::NULL,
-        dt::STRING | dt::BINARY => Mixed::new(data_type, [a, b]),
+        dt::STRING => Mixed::text(value.bytes()),
+        dt::BINARY => Mixed::binary(value.bytes()),
         dt::TIMESTAMP if (b >> 32) as u8 != 0 => Mixed::NULL,
         dt::TIMESTAMP => Mixed::new(dt::TIMESTAMP, [a, b & 0xffff_ffff]),
         dt::OBJECT_ID => Mixed::new(dt::OBJECT_ID, [a, b & 0xffff_ffff]),

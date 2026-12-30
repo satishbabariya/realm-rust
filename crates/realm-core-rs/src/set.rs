@@ -48,8 +48,7 @@ pub(crate) fn set_to_json(set: &dyn CollectionBase, out: &mut OStream, mode: i32
         if value.is_type(data_type::LINK) || value.is_type(data_type::TYPED_LINK) {
             print_link(out, &value); // Throws
         } else {
-            // SAFETY: the data of the value is in the set.
-            unsafe { mixed_to_json(&value, out, mode) }
+            mixed_to_json(&value, out, mode)
         }
     }
     out.write(b"]"); // Throws
@@ -85,8 +84,7 @@ fn resort_range<E: SetElem>(set: &Set<E>, start: usize, end: usize) {
         // The right operand is read first.
         let b = set.get_any(start + b); // Throws
         let a = set.get_any(start + a); // Throws
-        // SAFETY: the data of both is in the set, which does not change yet.
-        unsafe { crate::mixed::compare(&b, &a) > 0 }
+        crate::mixed::compare(&b, &a) > 0
     });
     for i in 0..indices.len() {
         let from = indices[i];
@@ -145,10 +143,9 @@ impl SetElem for KeyE {
     fn check_column_type(col: i64) {
         <Self as LstE>::check_column_type(col) // Throws
     }
-    unsafe fn do_insert(set: &Set<Self>, ndx: usize, target_key: i64) {
+    fn do_insert(set: &Set<Self>, ndx: usize, target_key: i64) {
         set.base.set_backlink(set.link_to(target_key)); // Throws
-        // SAFETY: a key has no data.
-        unsafe { set.tree().insert(ndx, target_key) }; // Throws
+        set.tree().insert(ndx, target_key); // Throws
         if is_unresolved(target_key) {
             set.set_has_unresolved(true);
         }
@@ -170,10 +167,9 @@ impl SetElem for LinkE {
     fn check_column_type(col: i64) {
         <Self as LstE>::check_column_type(col) // Throws
     }
-    unsafe fn do_insert(set: &Set<Self>, ndx: usize, target_link: ObjLink) {
+    fn do_insert(set: &Set<Self>, ndx: usize, target_link: ObjLink) {
         set.base.set_backlink(target_link); // Throws
-        // SAFETY: a link has no data.
-        unsafe { set.tree().insert(ndx, target_link) } // Throws
+        set.tree().insert(ndx, target_link) // Throws
     }
     fn do_erase(set: &Set<Self>, ndx: usize) {
         erase_link(set, ndx, set.get(ndx)) // Throws
@@ -184,14 +180,13 @@ impl SetElem for MixE {
     fn check_column_type(col: i64) {
         check_column_type_mixed(col) // Throws
     }
-    unsafe fn do_insert(set: &Set<Self>, ndx: usize, value: Mixed) {
+    fn do_insert(set: &Set<Self>, ndx: usize, value: Mixed) {
         if value.is_type(data_type::TYPED_LINK) {
             let link = value.link();
             set.base.table().group().validate(link); // Throws
             set.base.set_backlink(link); // Throws
         }
-        // SAFETY: same contract.
-        unsafe { set.tree().insert(ndx, value) } // Throws
+        set.tree().insert(ndx, value) // Throws
     }
     fn do_erase(set: &Set<Self>, ndx: usize) {
         let old = set.get(ndx); // Throws
@@ -216,8 +211,7 @@ impl Set<MixE> {
         for ndx in start..len {
             if has_type(&ndx, data_type::STRING) {
                 let tree: &BTree<MixE> = self.tree();
-                // SAFETY: null has no data.
-                unsafe { tree.insert(first_binary, Mixed::NULL) }; // Throws
+                tree.insert(first_binary, Mixed::NULL); // Throws
                 tree.swap(ndx + 1, first_binary); // Throws
                 tree.erase(ndx + 1); // Throws
                 first_binary += 1;
@@ -228,8 +222,7 @@ impl Set<MixE> {
     /// `migration_resort()`: sorts the strings and the binaries again.
     pub(crate) fn migration_resort(&self) {
         let first_string = self.partition_point(0, |value| {
-            // SAFETY: the data of the value is in the set, and that of the other is a constant.
-            unsafe { MixE::lt(value, &Mixed::from_text(b"")) }
+            MixE::lt(value, &Mixed::text(Some(b"")))
         }); // Throws
         let is_text = |value: &Mixed| value.is_type(data_type::STRING) || value.is_type(data_type::BINARY);
         let end = self.partition_point(first_string, is_text); // Throws

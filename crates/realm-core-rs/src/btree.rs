@@ -32,30 +32,23 @@ pub(crate) trait Element: Elem + Sized {
     const KIND: Kind;
 
     /// The data of a string or binary, also in a `Mixed`, is in the leaf.
-    fn get(leaf: &Leaf, ndx: usize) -> Self::V;
+    fn get(leaf: &Leaf, ndx: usize) -> Self::V<'_>;
 
-    /// # Safety
-    /// The data of a string or binary, also in a `Mixed`, must be readable. It must not be in the leaf.
-    unsafe fn set(leaf: &mut Leaf, ndx: usize, value: Self::V);
+    /// The data of a string or binary, also in a `Mixed`, must not be in the leaf.
+    fn set(leaf: &mut Leaf, ndx: usize, value: Self::V<'_>);
 
-    /// # Safety
     /// As for [`set`](Self::set).
-    unsafe fn insert(leaf: &mut Leaf, ndx: usize, value: Self::V);
+    fn insert(leaf: &mut Leaf, ndx: usize, value: Self::V<'_>);
 
     /// The first element that is equal to `value`.
-    ///
-    /// # Safety
-    /// The data of a string or binary, also in a `Mixed`, must be readable.
-    unsafe fn find(leaf: &Leaf, value: Self::V) -> Option<usize>;
+    fn find(leaf: &Leaf, value: Self::V<'_>) -> Option<usize>;
 
     /// Exchanges two elements of a tree.
     fn swap(tree: &BTree<Self>, first: usize, second: usize) {
         let (a, b) = (tree.get(first), tree.get(second));
-        // SAFETY: only types whose values have no data elsewhere use this.
-        unsafe {
-            tree.set(first, b); // Throws
-            tree.set(second, a); // Throws
-        }
+        // Only types whose values have no data elsewhere use this.
+        tree.set(first, b); // Throws
+        tree.set(second, a); // Throws
     }
 }
 
@@ -416,33 +409,30 @@ impl<E: Element> BTree<E> {
         result.expect("the tree has this element")
     }
 
-    pub(crate) fn get(&self, ndx: usize) -> E::V {
-        self.read(ndx, E::get) // Throws
+    pub(crate) fn get(&self, ndx: usize) -> E::V<'_> {
+        self.read(ndx, |leaf, ndx| {
+            // SAFETY: the data of a value is in the file, not in the accessor. It stays there until the tree changes.
+            E::get(unsafe { &*ptr::from_ref(leaf) }, ndx)
+        }) // Throws
     }
 
-    /// # Safety
-    /// The data of a string or binary, also in a `Mixed`, must be readable. It must not be in the tree.
-    pub(crate) unsafe fn set(&self, ndx: usize, value: E::V) {
+    /// The data of a string or binary, also in a `Mixed`, must not be in the tree.
+    pub(crate) fn set(&self, ndx: usize, value: E::V<'_>) {
         let nodes = &mut *self.nodes.borrow_mut();
         assert!(ndx < nodes.len);
-        // SAFETY: same contract.
-        nodes.access(ndx, &mut |leaf, ndx| unsafe { E::set(leaf, ndx, value) }) // Throws
+        nodes.access(ndx, &mut |leaf, ndx| E::set(leaf, ndx, value)) // Throws
     }
 
-    /// # Safety
     /// As for [`set`](Self::set).
-    pub(crate) unsafe fn insert(&self, ndx: usize, value: E::V) {
+    pub(crate) fn insert(&self, ndx: usize, value: E::V<'_>) {
         let nodes = &mut *self.nodes.borrow_mut();
         assert!(ndx <= nodes.len);
-        // SAFETY: same contract.
-        nodes.insert(ndx, &mut |leaf, ndx| unsafe { E::insert(leaf, ndx, value) }) // Throws
+        nodes.insert(ndx, &mut |leaf, ndx| E::insert(leaf, ndx, value)) // Throws
     }
 
-    /// # Safety
     /// As for [`set`](Self::set).
-    pub(crate) unsafe fn push(&self, value: E::V) {
-        // SAFETY: same contract.
-        unsafe { self.insert(self.len(), value) } // Throws
+    pub(crate) fn push(&self, value: E::V<'_>) {
+        self.insert(self.len(), value) // Throws
     }
 
     pub(crate) fn erase(&self, ndx: usize) {
@@ -460,12 +450,8 @@ impl<E: Element> BTree<E> {
     }
 
     /// The first element that is equal to `value`.
-    ///
-    /// # Safety
-    /// The data of a string or binary, also in a `Mixed`, must be readable.
-    pub(crate) unsafe fn find(&self, value: E::V) -> Option<usize> {
-        // SAFETY: same contract.
-        self.find_in_leaves(|leaf| unsafe { E::find(leaf, value) }) // Throws
+    pub(crate) fn find(&self, value: E::V<'_>) -> Option<usize> {
+        self.find_in_leaves(|leaf| E::find(leaf, value)) // Throws
     }
 
     fn find_in_leaves(&self, find: impl Fn(&Leaf) -> Option<usize>) -> Option<usize> {
@@ -482,7 +468,7 @@ impl<E: Element> BTree<E> {
     }
 
     /// Calls `f` with each element and its index, in order. `f` must not use the tree.
-    pub(crate) fn for_each(&self, mut f: impl FnMut(E::V, usize)) {
+    pub(crate) fn for_each(&self, mut f: impl FnMut(E::V<'_>, usize)) {
         self.traverse(|leaf, start| {
             (0..leaf.len()).for_each(|ndx| f(E::get(leaf, ndx), start + ndx)); // Throws
             Control::GoOn
@@ -490,7 +476,7 @@ impl<E: Element> BTree<E> {
     }
 
     /// Whether `f` is true for all elements. It gets them in order, until it returns `false`, and must not use the tree.
-    pub(crate) fn all(&self, mut f: impl FnMut(E::V) -> bool) -> bool {
+    pub(crate) fn all(&self, mut f: impl FnMut(E::V<'_>) -> bool) -> bool {
         let mut result = true;
         self.traverse(|leaf, _| {
             result = (0..leaf.len()).all(|ndx| f(E::get(leaf, ndx))); // Throws
@@ -500,10 +486,8 @@ impl<E: Element> BTree<E> {
     }
 
     /// Copies of the elements.
-    pub(crate) fn to_vec(&self) -> Vec<E::V> {
-        let mut all = Vec::with_capacity(self.len());
-        self.for_each(|value, _| all.push(value)); // Throws
-        all
+    pub(crate) fn to_vec(&self) -> Vec<E::V<'_>> {
+        (0..self.len()).map(|ndx| self.get(ndx)).collect() // Throws
     }
 }
 

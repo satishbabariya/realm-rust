@@ -1,8 +1,6 @@
 //! `util::Printable`, an argument of `util::format`.
 
 use crate::ostream::OStream;
-#[cfg(not(test))]
-use crate::types::StringData;
 
 /// A value that `out << value` can print.
 pub(crate) trait Print {
@@ -41,16 +39,6 @@ impl<'a> Printable<'a> {
 
     pub const fn bytes(text: &'a [u8]) -> Self {
         Self::Text(text)
-    }
-
-    /// `Printable(std::string_view)`. Null prints nothing.
-    ///
-    /// # Safety
-    /// The string must be readable, and not modified, during `'a`.
-    #[cfg(not(test))]
-    pub(crate) unsafe fn text(text: StringData) -> Self {
-        // SAFETY: same contract.
-        Self::Text(unsafe { text.as_bytes() }.unwrap_or_default())
     }
 
     /// `print(out, quote)`: `quote` puts a text in quotes.

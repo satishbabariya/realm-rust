@@ -22,7 +22,7 @@ use crate::table::aggregates::{self as agg, Extreme};
 use crate::table::misc::get_logger;
 use crate::table::{Table, TableVersion, TableVersions};
 use crate::table_view::{DescriptorOrdering, TableView};
-use crate::types::{Mixed, OptMixed};
+use crate::types::Mixed;
 
 const NULL_KEY: i64 = -1;
 
@@ -64,6 +64,11 @@ impl<'a> RunLogger<'a> {
 
 // --- Runs -----------------------------------------------------------------------------------------------
 
+/// The value of a match for the state, which looks at the values in a column if there is one.
+fn value(object: &Obj, column: Option<i64>) -> Mixed<'_> {
+    column.map_or(Mixed::NULL, |column| object.value(column)) // Throws
+}
+
 impl Query {
     /// `init()`: a run starts, which has the conditions for itself until it ends.
     pub(crate) fn init(&self) -> MutexGuard<'_, All> {
@@ -83,12 +88,11 @@ impl Query {
         let conditions = &mut *self.init(); // Throws
         let clusters = &self.table().clusters;
         let column = state.column();
-        let value = |object: &Obj| column.map_or(Mixed::NULL, |column| object.value(column));
         if let Some(list) = self.list() {
             for ndx in 0..list.len() {
                 let object = list.object(ndx); // Throws
                 let is_match = (column.is_none() || object.is_valid()) && conditions.matches_object(&object); // Throws
-                if is_match && !state.match_object(object.key, value(&object)) {
+                if is_match && !state.match_object(object.key, value(&object, column)) {
                     break;
                 }
             }
@@ -103,7 +107,7 @@ impl Query {
                     state.match_object(key, Mixed::NULL)
                 } else {
                     let object = clusters.get(key); // Throws
-                    !conditions.matches_object(&object) || state.match_object(key, value(&object)) // Throws
+                    !conditions.matches_object(&object) || state.match_object(key, value(&object, column)) // Throws
                 };
                 if !goes_on {
                     break;
@@ -133,17 +137,17 @@ impl Query {
     }
 
     /// `sum(column)`
-    pub(crate) fn sum(&self, column: i64) -> OptMixed {
+    pub(crate) fn sum(&self, column: i64) -> Option<Mixed<'_>> {
         agg::helper_sum(self.table(), column, |state| self.aggregate(state)) // Throws
     }
 
     /// `avg(column)`
-    pub(crate) fn avg(&self, column: i64) -> OptMixed {
+    pub(crate) fn avg(&self, column: i64) -> Option<Mixed<'_>> {
         agg::helper_avg(self.table(), column, None, |state| self.aggregate(state)) // Throws
     }
 
     /// `min(column)` or `max(column)`
-    pub(crate) fn extreme(&self, column: i64, extreme: Extreme) -> OptMixed {
+    pub(crate) fn extreme(&self, column: i64, extreme: Extreme) -> Option<Mixed<'_>> {
         agg::helper_minmax(self.table(), column, None, extreme, |state| self.aggregate(state)) // Throws
     }
 

@@ -78,17 +78,14 @@ impl Backlinks {
         if let Links::None = old {
             return self.0.set(ndx, Links::encode_one(key)); // Throws
         }
-        // SAFETY: a key has no data elsewhere.
-        unsafe {
-            if let Links::One(old_key) = old {
-                // The order decides where the nodes are: the tree, its ref, then the keys.
-                let tree = self.tree(ndx);
-                tree.create(); // Throws
-                self.0.set(ndx, tree.node_ref() as i64); // Throws
-                self.change_tree(ndx, |tree| tree.push(old_key)); // Throws
-            }
-            self.change_tree(ndx, |tree| tree.push(key)) // Throws
+        if let Links::One(old_key) = old {
+            // The order decides where the nodes are: the tree, its ref, then the keys.
+            let tree = self.tree(ndx);
+            tree.create(); // Throws
+            self.0.set(ndx, tree.node_ref() as i64); // Throws
+            self.change_tree(ndx, |tree| tree.push(old_key)); // Throws
         }
+        self.change_tree(ndx, |tree| tree.push(key)) // Throws
     }
 
     /// Returns whether this was the last one.
@@ -106,15 +103,12 @@ impl Backlinks {
         // If one key is left, it goes to the array.
         let last_key = self.change_tree(ndx, |tree| {
             let last_ndx = tree.len() - 1;
-            // SAFETY: a key has no data elsewhere.
-            unsafe {
-                if let Some(ndx) = tree.find(key) {
-                    // The last key takes the place of the removed one.
-                    if ndx != last_ndx {
-                        tree.set(ndx, tree.get(last_ndx)); // Throws
-                    }
-                    tree.erase(last_ndx); // Throws
+            if let Some(ndx) = tree.find(key) {
+                // The last key takes the place of the removed one.
+                if ndx != last_ndx {
+                    tree.set(ndx, tree.get(last_ndx)); // Throws
                 }
+                tree.erase(last_ndx); // Throws
             }
             (last_ndx == 1).then(|| {
                 let last_key = tree.get(0);

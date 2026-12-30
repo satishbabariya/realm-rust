@@ -22,14 +22,13 @@ impl CollectionBase for Dictionary {
     fn len(&self) -> usize {
         self.len()
     }
-    fn get_any(&self, ndx: usize) -> Mixed {
+    fn get_any(&self, ndx: usize) -> Mixed<'_> {
         self.get_any(ndx)
     }
-    unsafe fn find_any(&self, value: Mixed) -> usize {
-        // SAFETY: same contract.
-        unsafe { self.find_first(value) }.unwrap_or(usize::MAX) // Throws
+    fn find_any(&self, value: Mixed) -> usize {
+        self.find_first(value).unwrap_or(usize::MAX) // Throws
     }
-    fn aggregate(&self, kind: Aggregate) -> Option<Mixed> {
+    fn aggregate(&self, kind: Aggregate) -> Option<Mixed<'_>> {
         self.aggregate(kind) // Throws
     }
     fn clear(&self) {
@@ -52,8 +51,7 @@ impl CollectionBase for Dictionary {
     }
     fn with_path_element(&self, ndx: usize, f: &mut dyn FnMut(&PathElement)) {
         let key = self.get_key(ndx); // Throws
-        // SAFETY: the key is in the dictionary. The element has a copy of it.
-        PathElement::with_copied_key(unsafe { string_bytes(&key) }, f) // Throws
+        PathElement::with_copied_key(string_bytes(&key), f) // Throws
     }
     fn clone_as_obj_list(&self) -> Option<Box<dyn ObjList>> {
         (self.value_type() == data_type::LINK).then(|| self.as_obj_list()) // Throws
@@ -107,7 +105,7 @@ impl CollectionParent for Dictionary {
         if !value.is_type(collection_type.data_type()) {
             collection_type.throw_not_this();
         }
-        value.w[0] as usize
+        value.payload()[0] as usize
     }
 
     /// `check_collection_ref(index, type)`
@@ -120,14 +118,12 @@ impl CollectionParent for Dictionary {
     /// `set_collection_ref(index, ref, type)`
     fn set_collection_ref(&self, index: u64, r#ref: usize, collection_type: CollectionType) {
         let Some(ndx) = self.find_key_of(index) else { throw_stale(b"Collection has been deleted") };
-        // SAFETY: the value is a ref, which has no data to read.
-        unsafe { self.values().set(ndx, collection_type.mixed(r#ref)) } // Throws
+        self.values().set(ndx, collection_type.mixed(r#ref)) // Throws
     }
 
     /// `add_index(path, index)`
     fn add_index(&self, path: &mut Path, index: u64) {
         let key = self.key(self.find_key_of(index).unwrap_or(usize::MAX)); // Throws
-        // SAFETY: the key is in the dictionary.
-        path.push_key(unsafe { string_bytes(&key) }); // Throws
+        path.push_key(string_bytes(&key)); // Throws
     }
 }

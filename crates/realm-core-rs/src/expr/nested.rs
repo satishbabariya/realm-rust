@@ -7,7 +7,7 @@ use crate::collection_parent::elem::{MixE, StrE};
 use crate::group::Group;
 use crate::obj::mixed_string;
 use crate::table::Table;
-use crate::types::{data_type as dt, Mixed, ObjLink, StringData};
+use crate::types::{data_type as dt, Mixed, ObjLink};
 
 const COLLECTION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/collection.cpp");
 
@@ -16,7 +16,8 @@ const COLLECTION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/collection.cp
 pub(crate) struct PathSearch {
     pub(crate) path: Vec<Elem>,
     /// The values for each time that the end of the path is reached.
-    pub(crate) matches: Vec<Vec<Mixed>>,
+    /// Their data is in the file, which does not change meanwhile.
+    pub(crate) matches: Vec<Vec<Mixed<'static>>>,
     pub(crate) path_only_unary_keys: bool,
     pub(crate) alloc: *const u8,
     pub(crate) group: *const Group,
@@ -38,6 +39,8 @@ impl PathSearch {
     }
 
     fn push(&mut self, value: Mixed) {
+        // SAFETY: the data is in the file, as said for the matches.
+        let value = unsafe { value.outliving() };
         self.matches.last_mut().expect("the end of the path adds a vector").push(value);
     }
 
@@ -88,7 +91,7 @@ impl PathSearch {
             }
             let range = match &element {
                 Elem::Key(key) => {
-                    let found = keys.find(StringData { data: key.as_ptr(), size: key.len() }); // Throws
+                    let found = keys.find(Some(key)); // Throws
                     let Some(ndx) = found else {
                         return self.key_not_found(key, &keys, index); // Throws
                     };

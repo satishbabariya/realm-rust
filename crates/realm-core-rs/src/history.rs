@@ -18,7 +18,6 @@ use crate::collection_parent::elem::BinE;
 use crate::column_binary::BinaryIterator;
 use crate::db::Db;
 use crate::group::Group;
-use crate::types::StringData;
 
 pub(crate) const SCHEMA_VERSION: i32 = 1;
 
@@ -149,8 +148,7 @@ impl History {
             self.changesets().expect("there is one now").create(); // Throws
         }
         let column = self.changesets().expect("there is one now");
-        // SAFETY: the changeset is readable, and not in the column.
-        unsafe { column.push(StringData::of(changeset)) }; // Throws
+        column.push(Some(changeset)); // Throws
         self.len.set(self.len.get() + 1);
         self.base_version.get().wrapping_add(self.len.get() as u64)
     }
@@ -170,9 +168,8 @@ impl History {
 
     /// `set_oldest_bound_version(version)`: erases the changesets up to that version.
     ///
-    /// # Safety
     /// The group must be in a write transaction, and the history must have this version.
-    pub(crate) unsafe fn set_oldest_bound_version(&self, version: u64) {
+    pub(crate) fn set_oldest_bound_version(&self, version: u64) {
         let len = version.saturating_sub(self.base_version.get());
         if len == 0 {
             return;

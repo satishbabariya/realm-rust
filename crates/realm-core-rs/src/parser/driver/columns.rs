@@ -170,11 +170,9 @@ impl Subexpr {
             // C++ does not check this.
             crate::obj::throw_illegal_operation(b"Column has no fulltext index")
         };
-        let text = text.value().get_string();
+        let text = text.value().bytes();
         let property = column.prop();
         let mut query = Query::of_table(property.link_map.base_table()); // Throws
-        // SAFETY: the text is in its expression, which is alive.
-        let text = unsafe { text.as_bytes() };
         query.fulltext_by_path(property.column, text, Path::of(&property.link_map)); // Throws
         query
     }

@@ -24,7 +24,7 @@ use crate::throw::{Class, throw};
 use crate::abi::layout as L;
 use crate::unicode::{std_string_dispose, std_string_from_bytes, std_string_init_resized};
 use crate::to_string::format;
-use crate::types::Printable;
+use crate::types::{Mixed, Printable};
 
 #[repr(C)]
 pub struct TypeOfValue {
@@ -252,20 +252,6 @@ pub unsafe fn ctor_attributes_c2(this: *mut TypeOfValue, attributes: i64) {
     }
 }
 
-/// `TypeOfValue(const Mixed&)`: null, or `attribute_from(value.get_type())`
-/// where `get_type()` is `DataType(m_type - 1)`.
-///
-/// # Safety
-/// `value` points to a live `Mixed`.
-unsafe fn from_mixed(value: *const u8) -> i64 {
-    // SAFETY: the caller guarantees a live Mixed; m_type is its i32 tag.
-    let m_type = unsafe { *(value.add(L::Mixed_m_type) as *const i32) };
-    if m_type == 0 {
-        return NULL;
-    }
-    attribute_from(m_type - 1)
-}
-
 /// `TypeOfValue(const ColKey&)`: `DataType(col_key.get_type())`, where the
 /// column type is `(unsigned(value) >> 16) & 0x3F`.
 pub(crate) fn from_col_key(col_key: i64) -> i64 {
@@ -327,7 +313,6 @@ pub unsafe fn to_string(out: *mut u8, this: *const TypeOfValue) -> *mut u8 {
 }
 
 /// `TypeOfValue(const Mixed&)`: the attributes of the type of a value.
-pub(crate) fn attributes_of(value: &crate::types::Mixed) -> i64 {
-    // SAFETY: the value is a live `Mixed`.
-    unsafe { from_mixed((value as *const crate::types::Mixed).cast()) }
+pub(crate) fn attributes_of(value: &Mixed) -> i64 {
+    if value.is_null() { NULL } else { attribute_from(value.data_type()) }
 }

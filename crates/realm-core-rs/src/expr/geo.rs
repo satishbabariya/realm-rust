@@ -53,8 +53,7 @@ impl GeoWithinCompare {
     fn contains(&self, key: i64) -> bool {
         let target = self.link_map.target_table();
         let obj = table_of(&target).clusters.get(key); // Throws
-        // SAFETY: `set_base_table` checked the types of the columns.
-        let point = unsafe { read_point(&obj, self.type_col, self.coords_col) }; // Throws
+        let point = read_point(&obj, self.type_col, self.coords_col); // Throws
         self.region.contains(point)
     }
 }
