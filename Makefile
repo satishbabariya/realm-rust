@@ -446,13 +446,13 @@ unwind-check: oracle hybrid
 #
 # The unwind probe reads C++ objects and logs allocations, so it cannot stay as it is
 # when a class gets an ordinary Rust type. These probes know only `realm.h`. They drive
-# objects, lists, sets and dictionaries, and copies, references and callbacks of their
-# handles, at random, the same way in both stacks. Both must print the same outcomes and
+# objects, lists, sets and dictionaries, copies, references and callbacks of their handles,
+# and queries, at random, the same way in both stacks. Both must print the same outcomes and
 # errors, and write the same file but for unused bytes. Then each stack prints all that is
 # in the files of the other, also in those of diff-test.
 # ---------------------------------------------------------------------------
 # Each name is a file `<name>_probe.cpp`.
-API_PROBES := collections handles objects
+API_PROBES := collections handles objects query
 API_SEEDS ?= 200
 
 # $(call api_link,<name of the probe>,<build directory>,<libraries that come first>)
