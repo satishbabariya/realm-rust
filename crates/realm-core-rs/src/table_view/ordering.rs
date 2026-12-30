@@ -6,13 +6,12 @@ use core::ptr::null;
 use super::TableView;
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
-use crate::cxx::{with_object_mut, CxxObj};
+use crate::cxx::{CxxObj};
 use crate::group::Group;
 use crate::libstdcxx::{BitVec, LocalVec, Movable, StdVec, VecCell};
 use crate::path_element::PathElement;
 use crate::sort_descriptor::{
-    columns_descriptor_c2, distinct_d1, filter_d1, ordering_append_distinct, ordering_append_filter,
-    ordering_append_limit, ordering_append_sort, ordering_assign, ordering_collect_dependencies,
+    columns_descriptor_c2, distinct_d1, ordering_append_distinct, ordering_append_sort, ordering_assign, ordering_collect_dependencies,
     ordering_get_versions, ordering_will_apply_distinct, ordering_will_apply_sort, sort_d1, sort_descriptor_c1,
     sort_descriptor_copy_c1, sorter_cache_first_column, sorter_destroy, veck_destroy, vveck_destroy,
     DISTINCT_DESCRIPTOR_VTABLE,
@@ -236,23 +235,6 @@ const _: () = {
 };
 
 impl FilterDescriptor {
-    /// Constructs a copy of this.
-    ///
-    /// # Safety
-    /// `copy` must be writable.
-    unsafe fn copy_to(&self, copy: *mut Self) {
-        const CLONE_FUNCTOR: i32 = 2;
-        let empty = Predicate { functor: MaybeUninit::zeroed(), manager: None, invoker: null() };
-        // SAFETY: same contract. The manager is that of the functor.
-        unsafe {
-            copy.write(FilterDescriptor { vtable: self.vtable, predicate: empty });
-            if let Some(manager) = self.predicate.manager {
-                manager(&raw mut (*copy).predicate, &self.predicate, CLONE_FUNCTOR); // Throws
-                (*copy).predicate.invoker = self.predicate.invoker;
-                (*copy).predicate.manager = Some(manager);
-            }
-        }
-    }
 }
 
 /// Runs `f` with a copy of a `SortDescriptor`, which is what `std::move` makes of one that is passed by value:
@@ -390,31 +372,6 @@ impl TableView {
             self.distinct(descriptor.ptr()); // Throws
         }
         descriptor.destroy();
-    }
-
-    /// `limit(limit)`
-    ///
-    /// # Safety
-    /// `limit` must be a constructed `LimitDescriptor`.
-    pub(super) unsafe fn limit(&self, limit: *mut u8) {
-        // SAFETY: same contract.
-        unsafe { ordering_append_limit(self.ordering.as_ptr(), limit) }; // Throws
-        self.do_sync(); // Throws
-    }
-
-    /// `filter(filter)`
-    pub(super) fn filter(&self, filter: &FilterDescriptor) {
-        // SAFETY: this constructs the copy that `std::move` makes, because the class has no move constructor.
-        unsafe {
-            with_object_mut(
-                |copy| filter.copy_to(copy), // Throws
-                |copy| filter_d1(copy.cast()),
-                |copy: &mut FilterDescriptor| {
-                    ordering_append_filter(self.ordering.as_ptr(), (&raw mut *copy).cast()) // Throws
-                },
-            );
-        }
-        self.do_sync(); // Throws
     }
 
     /// `m_descriptor_ordering.collect_dependencies(m_table)`

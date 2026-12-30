@@ -122,7 +122,6 @@ fn m_of(this: *mut u8) -> *mut u8 {
 /// # Safety
 ///
 /// `this` points to a constructed json exception, not used again.
-#[export_name = "_ZN8nlohmann16json_abi_v3_11_26detail9exceptionD2Ev"]
 pub unsafe extern "C" fn json_exception_d2(this: *mut u8) {
     // SAFETY: the caller guarantees `this` is a constructed exception: the
     // member, then the base, are destroyed.

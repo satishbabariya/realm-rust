@@ -3839,8 +3839,7 @@ pub static TI_BASE_DESCRIPTOR: [Slot; 2] = [
     Slot(TS_BASE_DESCRIPTOR.as_ptr()),
 ];
 macro_rules! si_ti {
-    ($name:ident, $sym:literal, $ts:ident, $base:ident) => {
-        #[export_name = $sym]
+    ($name:ident, $ts:ident, $base:ident) => {
         pub static $name: [Slot; 3] = [
             Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
             Slot($ts.as_ptr()),
@@ -3848,11 +3847,11 @@ macro_rules! si_ti {
         ];
     };
 }
-si_ti!(TI_COLUMNS_DESCRIPTOR, "_ZTIN5realm17ColumnsDescriptorE", TS_COLUMNS_DESCRIPTOR, TI_BASE_DESCRIPTOR);
-si_ti!(TI_DISTINCT_DESCRIPTOR, "_ZTIN5realm18DistinctDescriptorE", TS_DISTINCT_DESCRIPTOR, TI_COLUMNS_DESCRIPTOR);
-si_ti!(TI_SORT_DESCRIPTOR, "_ZTIN5realm14SortDescriptorE", TS_SORT_DESCRIPTOR, TI_COLUMNS_DESCRIPTOR);
-si_ti!(TI_LIMIT_DESCRIPTOR, "_ZTIN5realm15LimitDescriptorE", TS_LIMIT_DESCRIPTOR, TI_BASE_DESCRIPTOR);
-si_ti!(TI_FILTER_DESCRIPTOR, "_ZTIN5realm16FilterDescriptorE", TS_FILTER_DESCRIPTOR, TI_BASE_DESCRIPTOR);
+si_ti!(TI_COLUMNS_DESCRIPTOR, TS_COLUMNS_DESCRIPTOR, TI_BASE_DESCRIPTOR);
+si_ti!(TI_DISTINCT_DESCRIPTOR, TS_DISTINCT_DESCRIPTOR, TI_COLUMNS_DESCRIPTOR);
+si_ti!(TI_SORT_DESCRIPTOR, TS_SORT_DESCRIPTOR, TI_COLUMNS_DESCRIPTOR);
+si_ti!(TI_LIMIT_DESCRIPTOR, TS_LIMIT_DESCRIPTOR, TI_BASE_DESCRIPTOR);
+si_ti!(TI_FILTER_DESCRIPTOR, TS_FILTER_DESCRIPTOR, TI_BASE_DESCRIPTOR);
 
 extern "C" {
     fn __cxa_pure_virtual();
