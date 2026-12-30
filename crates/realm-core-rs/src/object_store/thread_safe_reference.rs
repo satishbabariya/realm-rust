@@ -10,13 +10,13 @@ use std::sync::Arc;
 use super::collection::{Accessor, Collection, Kind};
 use super::object::Object;
 use super::results::access::results_get_type;
+use super::results::expect_collection;
 use super::results::core_impl::{results_collection_c1, results_default_c1, results_query_c1};
 use super::results::rp;
 use super::results_notifier::{Ordering, QueryBox};
 use super::shared_realm::coordinator::RealmCoordinator;
 use super::shared_realm::{Realm, RealmRef, VersionId};
 use crate::catch::{catch, catchable};
-use crate::collection::base::CollectionBase;
 use crate::db::throw_wrong_transaction_state;
 use crate::db::txn::TransactionRef;
 use crate::obj::Obj;
@@ -184,7 +184,7 @@ impl ResultsReference {
         let has_values = unsafe { results_get_type(results) } & !PROPERTY_TYPE_FLAGS != PROPERTY_TYPE_OBJECT; // Throws
         let elements = if has_values {
             // SAFETY: results with such elements have a collection.
-            let collection = unsafe { CollectionBase::from_ptr((*rp(results)).collection.get()) };
+            let collection = unsafe { expect_collection(results) };
             // FIXME (upstream): use the path for nested collections.
             Elements::OfCollection(PropertyOfObject {
                 key: collection.owner_key(),
@@ -238,10 +238,11 @@ impl ResultsReference {
                 let objects = unsafe { &Table::from_ref(&table).clusters };
                 // Without the object, a detached collection of the type of the column makes the results invalid rather
                 // than empty, as for the other kinds of reference.
-                let mut collection = find_object(|| objects.get(*key).collection(*col_key)) // Throws
-                    .unwrap_or_else(|| crate::collection_parent::new_empty_collection(*col_key));
+                let collection = find_object(|| objects.get(*key).collection(*col_key)) // Throws
+                    .or_else(|| crate::collection_parent::new_empty_collection(*col_key))
+                    .expect("the column has collections");
                 // SAFETY: same contract. The arguments are moved from.
-                unsafe { results_collection_c1(results, realm_arg, (&raw mut collection).cast(), ordering.as_mut_ptr()) } // Throws
+                unsafe { results_collection_c1(results, realm_arg, collection, ordering.as_mut_ptr()) } // Throws
             }
             Elements::OfQuery { query, .. } => {
                 let query = query.import(&realm.transaction(), PAYLOAD_POLICY_STAY); // Throws

@@ -60,7 +60,7 @@ mod shared;
 pub(crate) mod txn;
 
 pub(crate) use crate::shared_ptr::{
-    sp_add_ref, sp_add_ref_lock, sp_counts, sp_release, sp_weak_add_ref, sp_weak_release, SharedPtr, WeakPtr, SP_USE,
+    sp_add_ref, sp_add_ref_lock, sp_release, sp_weak_add_ref, sp_weak_release, SharedPtr, WeakPtr,
 };
 use commit_helper::AsyncCommitHelper;
 pub(crate) use options::durability;

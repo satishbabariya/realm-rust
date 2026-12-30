@@ -5,7 +5,6 @@
 use crate::cluster::leaf::Leaf;
 use core::mem::MaybeUninit;
 
-use super::column::LocalList;
 use super::find::{index_string_find_all_prefix, local_key_set, si_find_all_no_copy, FindRes};
 use super::modify::{erase_string, insert_with_offset};
 use super::*;
@@ -148,8 +147,7 @@ pub unsafe extern "C-unwind" fn erase(this: *mut StringIndex, key: i64) {
             }
         } else if column.full_word {
             // This is a list (of strings)
-            let mut list = LocalList::new();
-            erase_list(this, key, column.list(key, &mut list)); // Throws
+            erase_list(this, key, &column.list(key)); // Throws
         } else {
             let value = column.value(key); // Throws
             erase_string(this, key, string_data(value.index_data(&mut buffer))); // Throws

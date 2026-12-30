@@ -37,15 +37,11 @@ fn insert_members(dict: &Dictionary, members: &BTreeMap<String, Json>) {
         PathElement::with_key(key, |key| match value {
             Json::Object(members) => {
                 dict.insert_collection(key, CollectionType::Dictionary); // Throws
-                let nested = dict.dictionary_at(key); // Throws
-                // SAFETY: this is such a dictionary, which `nested` keeps alive.
-                insert_members(unsafe { Dictionary::from_ptr(nested.get()) }, members); // Throws
+                insert_members(&dict.dictionary_at(key), members); // Throws
             }
             Json::Array(elements) => {
                 dict.insert_collection(key, CollectionType::List); // Throws
-                let nested = dict.list_at(key); // Throws
-                // SAFETY: this is such a list, which `nested` keeps alive.
-                add_elements(unsafe { LstMixed::from_ptr(nested.get()) }, elements); // Throws
+                add_elements(&dict.list_at(key), elements); // Throws
             }
             _ => {}
         });
@@ -58,15 +54,11 @@ fn add_elements(list: &LstMixed, elements: &[Json]) {
         match value {
             Json::Object(members) => {
                 list.insert_collection(ndx, CollectionType::Dictionary); // Throws
-                let nested = list.dictionary_at(ndx); // Throws
-                // SAFETY: this is such a dictionary, which `nested` keeps alive.
-                insert_members(unsafe { Dictionary::from_ptr(nested.get()) }, members); // Throws
+                insert_members(&list.dictionary_at(ndx), members); // Throws
             }
             Json::Array(elements) => {
                 list.insert_collection(ndx, CollectionType::List); // Throws
-                let nested = list.list_at(ndx); // Throws
-                // SAFETY: this is such a list, which `nested` keeps alive.
-                add_elements(unsafe { LstMixed::from_ptr(nested.get()) }, elements); // Throws
+                add_elements(&list.list_at(ndx), elements); // Throws
             }
             value => {
                 if let Some(value) = scalar(value) {

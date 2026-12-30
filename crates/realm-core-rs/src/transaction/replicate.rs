@@ -6,14 +6,13 @@
 
 use super::{commit_and_continue_writing, Transaction};
 use crate::cluster_tree::Step;
-use crate::collection::base::CollectionType;
+use crate::collection::base::{CollectionType, ListBase};
 use crate::copy_replication::CopyReplication;
 use crate::dictionary::{string_bytes, Dictionary};
 use crate::error_codes::code::BrokenInvariant;
 use crate::group::Group;
 use crate::libstdcxx::LocalVec;
 use crate::lst::mixed::LstMixed;
-use crate::lst::ListBase;
 use crate::obj::Obj;
 use crate::path_element::PathElement;
 use crate::shared_ptr::SharedPtr;
@@ -73,45 +72,40 @@ fn update<'a>(repl: &mut CopyReplication<'a>, embedded: Option<Embedded<'a, '_>>
 }
 
 /// `add_list_to_repl(list, repl, embedded)`: inserts all elements.
-fn add_list<'a>(list: &ListBase, repl: &mut CopyReplication<'a>, embedded: Option<Embedded<'a, '_>>) {
-    for ndx in 0..list.collection().len() {
-        let value = list.collection().get_any(ndx); // Throws
-        // SAFETY: the data of a value is in the list. A nested collection has the class that the type
-        // of the value says, and is alive until the end of the statement.
-        unsafe {
-            if value.is_type(data_type::LIST) {
-                repl.list_insert(list.collection(), ndx, LIST); // Throws
-                let nested = list.collection().list_at(&PathElement::index(ndx)); // Throws
-                add_list(ListBase::from_ptr(nested.get()), repl, None); // Throws
-            } else if value.is_type(data_type::DICTIONARY) {
-                repl.list_insert(list.collection(), ndx, DICTIONARY); // Throws
-                let nested = list.collection().dictionary_at(&PathElement::index(ndx)); // Throws
-                add_dictionary(Dictionary::from_ptr(nested.get()), repl, None); // Throws
-            } else {
-                repl.list_insert(list.collection(), ndx, value); // Throws
-                update(repl, embedded, &value); // Throws
-            }
+fn add_list<'a>(list: &dyn ListBase, repl: &mut CopyReplication<'a>, embedded: Option<Embedded<'a, '_>>) {
+    for ndx in 0..list.len() {
+        let value = list.get_any(ndx); // Throws
+        if value.is_type(data_type::LIST) {
+            repl.list_insert(list, ndx, LIST); // Throws
+            let nested = list.list_at(&PathElement::index(ndx)); // Throws
+            add_list(nested.as_list().expect("the value is a list"), repl, None); // Throws
+        } else if value.is_type(data_type::DICTIONARY) {
+            repl.list_insert(list, ndx, DICTIONARY); // Throws
+            let nested = list.dictionary_at(&PathElement::index(ndx)); // Throws
+            add_dictionary(nested.as_dictionary().expect("the value is a dictionary"), repl, None); // Throws
+        } else {
+            repl.list_insert(list, ndx, value); // Throws
+            update(repl, embedded, &value); // Throws
         }
     }
 }
 
 /// `add_dictionary_to_repl(dict, repl, embedded)`: inserts all entries.
 fn add_dictionary<'a>(dictionary: &Dictionary, repl: &mut CopyReplication<'a>, embedded: Option<Embedded<'a, '_>>) {
-    let base = dictionary.dictionary_base().collection();
     for ndx in 0..dictionary.len() {
         let (key, value) = dictionary.get_pair(ndx); // Throws
-        // SAFETY: as in `add_list`. The keys are strings if there are nested collections.
+        // SAFETY: the data of the key is in the dictionary. It is a string if the value is a collection.
         unsafe {
             if value.is_type(data_type::LIST) {
-                repl.dictionary_insert(base, key, LIST); // Throws
+                repl.dictionary_insert(dictionary, key, LIST); // Throws
                 let nested = PathElement::with_key(string_bytes(&key), |key| dictionary.list_at(key)); // Throws
-                add_list(ListBase::from_ptr(nested.get()), repl, None); // Throws
+                add_list(&*nested, repl, None); // Throws
             } else if value.is_type(data_type::DICTIONARY) {
-                repl.dictionary_insert(base, key, DICTIONARY); // Throws
+                repl.dictionary_insert(dictionary, key, DICTIONARY); // Throws
                 let nested = PathElement::with_key(string_bytes(&key), |key| dictionary.dictionary_at(key)); // Throws
-                add_dictionary(Dictionary::from_ptr(nested.get()), repl, None); // Throws
+                add_dictionary(&nested, repl, None); // Throws
             } else {
-                repl.dictionary_insert(base, key, value); // Throws
+                repl.dictionary_insert(dictionary, key, value); // Throws
                 update(repl, embedded, &value); // Throws
             }
         }
@@ -127,13 +121,13 @@ fn add_properties<'a>(repl: &mut CopyReplication<'a>, object: &Obj, columns: &[C
         let attrs = col_attrs(col_key);
         if attrs & ATTR_LIST != 0 {
             let list = object.list(col_key); // Throws
-            repl.list_clear(list.collection()); // Throws
-            add_list(&list, repl, embedded); // Throws
+            repl.list_clear(&*list); // Throws
+            add_list(&*list, repl, embedded); // Throws
         } else if attrs & ATTR_SET != 0 {
             let set = object.set(col_key); // Throws
-            for ndx in 0..set.collection.len() {
-                let value = set.collection.get_any(ndx); // Throws
-                repl.set_insert(&set.collection, value); // Throws
+            for ndx in 0..set.len() {
+                let value = set.get_any(ndx); // Throws
+                repl.set_insert(&*set, value); // Throws
             }
         } else if attrs & ATTR_DICTIONARY != 0 {
             // SAFETY: the owner is an object.
@@ -155,10 +149,7 @@ fn add_value<'a>(repl: &mut CopyReplication<'a>, object: &Obj, col_key: i64, emb
     let mut set = |value| unsafe { repl.set(Table::from_ptr(object.table_ref().table), col_key, object.key, value) }; // Throws
     if value.is_type(data_type::LIST) {
         set(LIST);
-        LstMixed::with_owner(object, col_key, |list| {
-            // SAFETY: a list starts with this.
-            add_list(unsafe { ListBase::from_ptr(list.as_ptr()) }, repl, embedded); // Throws
-        });
+        LstMixed::with_owner(object, col_key, |list| add_list(list, repl, embedded)); // Throws
     } else if value.is_type(data_type::DICTIONARY) {
         set(DICTIONARY);
         Dictionary::with_owner(object, col_key, |dictionary| add_dictionary(dictionary, repl, embedded));

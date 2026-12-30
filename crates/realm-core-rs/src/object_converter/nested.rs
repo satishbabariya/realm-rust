@@ -6,22 +6,7 @@ use crate::dictionary::{string_bytes, Dictionary};
 use crate::libstdcxx::LocalVec;
 use crate::lst::mixed::LstMixed;
 use crate::path_element::PathElement;
-use crate::shared_ptr::SharedPtr;
 use crate::types::{data_type, Mixed};
-
-/// The list that `list_at` returned.
-fn list(list: &SharedPtr) -> &LstMixed {
-    assert!(!list.get().is_null());
-    // SAFETY: this is used only for pointers to a `Lst<Mixed>`.
-    unsafe { LstMixed::from_ptr(list.get()) }
-}
-
-/// The dictionary that `dictionary_at` returned.
-fn dictionary(dictionary: &SharedPtr) -> &Dictionary {
-    assert!(!dictionary.get().is_null());
-    // SAFETY: this is used only for pointers to a `Dictionary`.
-    unsafe { Dictionary::from_ptr(dictionary.get()) }
-}
 
 /// Runs `f` with the element of a path for a key of a live dictionary.
 fn with_element<R>(key: &Mixed, f: impl FnOnce(&PathElement) -> R) -> R {
@@ -197,11 +182,11 @@ pub(crate) fn check_if_list_elements_match(
     match nested_type(&src_value) {
         Some(CollectionType::List) => {
             let (src, dst) = (src.list_at(src_ndx), dst.list_at(dst_ndx));
-            lists_match(this, list(&src), list(&dst))
+            lists_match(this, &src, &dst)
         }
         Some(_) => {
             let (src, dst) = (src.dictionary_at(src_ndx), dst.dictionary_at(dst_ndx));
-            dictionaries_match(this, dictionary(&src), dictionary(&dst))
+            dictionaries_match(this, &src, &dst)
         }
         None => true,
     }
@@ -219,12 +204,12 @@ fn dictionary_elements_match(this: &ValueConverter<'_>, src: &Dictionary, dst: &
         Some(CollectionType::List) => {
             let src = with_element(key, |element| src.list_at(element));
             let dst = with_element(key, |element| dst.list_at(element));
-            lists_match(this, list(&src), list(&dst))
+            lists_match(this, &src, &dst)
         }
         Some(_) => {
             let src = with_element(key, |element| src.dictionary_at(element));
             let dst = with_element(key, |element| dst.dictionary_at(element));
-            dictionaries_match(this, dictionary(&src), dictionary(&dst))
+            dictionaries_match(this, &src, &dst)
         }
         None => true,
     }
@@ -244,11 +229,11 @@ pub(crate) fn copy_list_in_mixed(
     match collection_type {
         CollectionType::List => {
             let (src, dst) = (src.list_at(src_ndx), dst.list_at(dst_ndx));
-            handle_list_in_mixed(this, list(&src), list(&dst));
+            handle_list_in_mixed(this, &src, &dst);
         }
         CollectionType::Dictionary => {
             let (src, dst) = (src.dictionary_at(src_ndx), dst.dictionary_at(dst_ndx));
-            handle_dictionary_in_mixed(this, dictionary(&src), dictionary(&dst));
+            handle_dictionary_in_mixed(this, &src, &dst);
         }
         CollectionType::Set => {}
     }
@@ -267,12 +252,12 @@ fn copy_nested_in_dictionary(
         CollectionType::List => {
             let src = with_element(key, |element| src.list_at(element));
             let dst = with_element(key, |element| dst.list_at(element));
-            handle_list_in_mixed(this, list(&src), list(&dst));
+            handle_list_in_mixed(this, &src, &dst);
         }
         CollectionType::Dictionary => {
             let src = with_element(key, |element| src.dictionary_at(element));
             let dst = with_element(key, |element| dst.dictionary_at(element));
-            handle_dictionary_in_mixed(this, dictionary(&src), dictionary(&dst));
+            handle_dictionary_in_mixed(this, &src, &dst);
         }
         CollectionType::Set => {}
     }

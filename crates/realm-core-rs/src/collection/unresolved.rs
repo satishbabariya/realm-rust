@@ -31,11 +31,6 @@ impl Unresolved {
         self.0.clear();
     }
 
-    /// Frees the memory. There are then no indices.
-    pub(crate) fn free(&self) {
-        self.0.free();
-    }
-
     pub(crate) fn copy_from(&self, other: &Self) {
         self.0.copy_from(&other.0); // Throws
     }

@@ -133,7 +133,7 @@ impl<'a> CopyReplication<'a> {
     }
 
     /// `sync(collection)`
-    fn sync_collection(&mut self, collection: &CollectionBase) {
+    fn sync_collection(&mut self, collection: &dyn CollectionBase) {
         let owner = collection.obj();
         // SAFETY: the owner is an object of the source.
         let table = unsafe { Table::from_ptr(owner.table_ref().table) };
@@ -361,16 +361,16 @@ impl<'a> CopyReplication<'a> {
     }
 
     /// `void list_clear(const CollectionBase& coll)`
-    pub(crate) fn list_clear(&mut self, source: &CollectionBase) {
+    pub(crate) fn list_clear(&mut self, source: &dyn CollectionBase) {
         self.sync_collection(source); // Throws
         let destination_col = self.destination_column(source.col_key()); // Throws
-        self.current.destination.list(destination_col).collection().clear(); // Throws
+        self.current.destination.list(destination_col).clear(); // Throws
     }
 
     /// `void list_insert(const CollectionBase& source_coll, size_t idx, Mixed value, size_t)`
     pub(crate) fn list_insert(
         &mut self,
-        source: &CollectionBase,
+        source: &dyn CollectionBase,
         ndx: usize,
         mut value: Mixed,
     ) {
@@ -380,8 +380,7 @@ impl<'a> CopyReplication<'a> {
         let mut path = source.short_path(); // Throws
         path.set_column(destination_col);
         let collection = self.current.destination.collection_at(&path); // Throws
-        // SAFETY: the pointer owns self collection.
-        let list = unsafe { CollectionBase::from_ptr(collection.get()) }.as_list().expect("the collection is a list");
+        let list = collection.as_list().expect("the collection is a list");
         if value.is_link() {
             value = self.handle_link(col_key, value, |this, _| {
                 // The list was cleared first, so there is no old object.
@@ -399,7 +398,7 @@ impl<'a> CopyReplication<'a> {
     /// `void set_insert(const CollectionBase& coll, size_t, Mixed value)`
     pub(crate) fn set_insert(
         &mut self,
-        source: &CollectionBase,
+        source: &dyn CollectionBase,
         mut value: Mixed,
     ) {
         let col_key = source.col_key();
@@ -417,7 +416,7 @@ impl<'a> CopyReplication<'a> {
     /// `void dictionary_insert(const CollectionBase& source_coll, size_t, Mixed key, Mixed value)`
     pub(crate) fn dictionary_insert(
         &mut self,
-        source: &CollectionBase,
+        source: &dyn CollectionBase,
         key: Mixed,
         mut value: Mixed,
     ) {
@@ -427,8 +426,6 @@ impl<'a> CopyReplication<'a> {
         let mut path = source.short_path(); // Throws
         path.set_column(destination_col);
         let collection = self.current.destination.collection_at(&path); // Throws
-        // SAFETY: the pointer owns self collection.
-        let collection = unsafe { CollectionBase::from_ptr(collection.get()) };
         let dictionary = collection.as_dictionary().expect("the collection is a dictionary");
         if value.is_link() {
             value = self.handle_link(col_key, value, |this, target| {

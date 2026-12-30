@@ -1,24 +1,5 @@
-//! collection_parent.cpp: `CollectionParent`'s own members, the
-//! `create_collection<LstBase|SetBase>` factories, and everything those
-//! factories instantiate that collection_parent.cpp.o is the first archive
-//! member to define.
-//!
-//! The factory for sets inlines `Set<T>(ColKey)` for every element type, so
-//! the object is also the first definer of the fifteen `Set<T>` instantiations
-//! whose element is a scalar (`bool`, `int64_t`, `float`, `double`,
-//! `Timestamp`, `ObjectId`, `Decimal128`, `UUID`, `ObjLink`, and the six
-//! `std::optional`s): their vtables and RTTI, every virtual member, the
-//! `_Sp_counted_deleter`s that `clone_collection` builds, and the members the
-//! vtables reach (`CollectionBaseImpl<SetBase>`'s copy constructor,
-//! `get_update_status`, `should_update`). Those are generic over an element
-//! trait (`collection_parent/elem.rs`, `collection_parent/set_t.rs`) and
-//! exported under their C++ names by a table generated from the oracle
-//! object (`collection_parent/exports.rs`). The data objects are copied slot
-//! for slot from the oracle object (`collection_parent/rtti.s`).
-//!
-//! `Set<StringData>`, `Set<BinaryData>`, `Set<Mixed>`, `Set<ObjKey>` and
-//! `LnkSet` are first defined by other members (table, link_translator,
-//! query); the factory only stores their vtables.
+//! What a collection has in common with its parent: the functions that make a collection for a
+//! column, those that check the type of a column, and the keys of nested collections.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -27,92 +8,25 @@ pub(crate) mod elem;
 mod key_generator;
 pub(crate) mod set_t;
 
-use core::mem::{offset_of, ManuallyDrop};
-use core::ptr::null_mut;
+use std::sync::Arc;
 
 pub(crate) use key_generator::generate_key;
 
 use crate::abi::layout as L;
 use crate::bplustree::{NodeFn, TreeRef};
-use crate::collection::base::UniqueCollection;
-use crate::cxx::operator_delete;
-use crate::db::{sp_counts, sp_weak_add_ref, sp_weak_release, SP_USE};
+use crate::collection::base::{CollectionPtr, ListBase, SetBase};
+use crate::dictionary::Dictionary;
 use crate::error_codes::code;
-use crate::libstdcxx::CxxBox;
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
-use crate::lst::{ListBase, Lst, LstE};
+use crate::lst::{Lst, LstE};
+use crate::obj::Obj;
 use crate::path_element::{Path, PathElement};
 use crate::set::lnk_set::LnkSet;
-use crate::set::SetBase;
-use crate::shared_ptr::SharedPtr;
 use crate::throw::{throw, Class};
 use crate::to_string::OStream;
 use set_t::{Set, SetElem};
 pub(crate) use crate::types::Mixed as M;
-
-core::arch::global_asm!(include_str!("collection_parent/rtti.s"), options(att_syntax));
-
-mod exports {
-    use core::mem::MaybeUninit;
-
-    use super::elem::*;
-    use super::set_t::{set_fn, sp_fn, vt_impl, OptBoolArg, Pair, Set, SpVt, Vt};
-    use super::{OptM, SpDeleter, M};
-    use crate::bpt::export;
-    use crate::collection::base::UpdateStatus;
-    use crate::libstdcxx::StdVec;
-    include!("collection_parent/exports.rs");
-}
-
-/// `std::optional<Mixed>` (returned through a hidden pointer).
-#[repr(C)]
-pub(crate) struct OptM {
-    pub m: M,
-    pub e: bool,
-    pub _pad: [u8; 7],
-}
-const _: () = assert!(size_of::<M>() == L::Mixed_SIZE && L::Mixed_m_type == 0);
-const _: () = assert!(size_of::<OptM>() == 32 && offset_of!(OptM, e) == 24);
-
-/// Reads a field of a C++ object that has no Rust type yet.
-///
-/// # Safety
-/// `p + off` must point to a constructed `T`.
-#[inline]
-pub(crate) unsafe fn rd<T: Copy>(p: *const u8, off: usize) -> T {
-    // SAFETY: same contract.
-    unsafe { p.add(off).cast::<T>().read() }
-}
-
-/// Writes a field, as [`rd`] reads one.
-///
-/// # Safety
-/// `p + off` must point to memory for a `T`.
-#[inline]
-pub(crate) unsafe fn wr<T>(p: *mut u8, off: usize, v: T) {
-    // SAFETY: same contract.
-    unsafe { p.add(off).cast::<T>().write(v) }
-}
-
-extern "C" {
-    #[link_name = "_ZTVN5realm16CollectionParentE"]
-    static CP_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVSt19_Sp_counted_deleterIPN5realm7SetBaseESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
-    static SP_SETBASE_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVSt19_Sp_counted_deleterIPN5realm7LstBaseESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
-    static SP_LSTBASE_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVSt19_Sp_counted_deleterIPN5realm10DictionaryESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
-    static SP_DICTIONARY_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTSSt14default_deleteIN5realm7SetBaseEE"]
-    static DD_SETBASE: [u8; 0];
-    #[link_name = "_ZTSSt14default_deleteIN5realm7LstBaseEE"]
-    static DD_LSTBASE: [u8; 0];
-    #[link_name = "_ZTSSt14default_deleteIN5realm10DictionaryEE"]
-    static DD_DICTIONARY: [u8; 0];
-
-    fn strcmp(a: *const u8, b: *const u8) -> i32;
-}
 
 // ---------------------------------------------------------------------------
 // ColKey
@@ -191,25 +105,7 @@ pub unsafe fn ostream_path(os: *mut u8, path: *const u8) -> *mut u8 {
 }
 
 // ---------------------------------------------------------------------------
-// CollectionParent
-
-/// Where the `std::weak_ptr` of `enable_shared_from_this` is in a `CollectionParent`.
-const WEAK_SELF: usize = 8;
-
-/// `CollectionParent::~CollectionParent()`
-///
-/// # Safety
-/// `this` must be a constructed `CollectionParent` that is not used again.
-pub unsafe fn collection_parent_d2(this: *mut u8) {
-    // SAFETY: same contract. The weak pointer has its own reference to the control block.
-    unsafe {
-        wr(this, 0, (&raw const CP_VTABLE).cast::<u8>().add(0x10));
-        let [_, control] = rd::<[*mut u8; 2]>(this, WEAK_SELF);
-        if !control.is_null() {
-            sp_weak_release(control);
-        }
-    }
-}
+// Keys of nested collections
 
 /// The `FunctionRef` trampoline of the lambda in `BPlusTreeMixed::set_key`, which captures the key.
 ///
@@ -240,16 +136,28 @@ pub unsafe extern "C-unwind" fn set_key(tree: *mut u8, index: usize) {
 // ---------------------------------------------------------------------------
 // The collection factories
 
-/// `new Set<T>(col_key)`
-fn new_set<E: SetElem>(col: i64) -> *mut u8 {
-    // SAFETY: this constructs a set of this class.
-    unsafe { CxxBox::construct(|this| Set::<E>::construct(this, col)) }.into_raw().cast() // Throws
+/// Which collection of the class for a column to make.
+enum Make<'a> {
+    /// A detached one. A list or set of links has the keys as numbers.
+    Empty,
+    /// That of an object.
+    Of(&'a Obj, i64),
 }
 
-/// `new LnkSet(col_key)`
-fn new_lnkset(col: i64) -> *mut u8 {
-    // SAFETY: this constructs a set of this class.
-    unsafe { CxxBox::construct(|this| LnkSet::construct(this, col)) }.into_raw().cast() // Throws
+impl Make<'_> {
+    fn list<E: LstE>(&self) -> Lst<E> {
+        match self {
+            Make::Empty => Lst::empty(),
+            Make::Of(owner, col) => Lst::of(owner, *col), // Throws
+        }
+    }
+
+    fn set<E: SetElem>(&self) -> Set<E> {
+        match self {
+            Make::Empty => Set::empty(),
+            Make::Of(owner, col) => Set::of(owner, *col), // Throws
+        }
+    }
 }
 
 fn unsupported_column_type() -> ! {
@@ -259,348 +167,120 @@ fn unsupported_column_type() -> ! {
     unsafe { crate::terminate::terminate(c"Unsupported column type.".as_ptr().cast(), FILE.as_ptr(), 127, &mut empty) }
 }
 
-/// `new Set<T>(col_key)` or `new LnkSet(col_key)`
-fn new_set_for_column(col: i64) -> *mut u8 {
-    use elem::*;
-    let nullable = col & COL_NULLABLE != 0;
-    // Throws
-    match (col_type(col), nullable) {
-        (CT_INT, false) => new_set::<I64>(col),
-        (CT_INT, true) => new_set::<OptI64E>(col),
-        (CT_BOOL, false) => new_set::<Bool>(col),
-        (CT_BOOL, true) => new_set::<OptBoolE>(col),
-        (CT_FLOAT, false) => new_set::<F32>(col),
-        (CT_FLOAT, true) => new_set::<OptF32E>(col),
-        (CT_DOUBLE, false) => new_set::<F64>(col),
-        (CT_DOUBLE, true) => new_set::<OptF64E>(col),
-        (CT_STRING, _) => new_set::<StrE>(col),
-        (CT_BINARY, _) => new_set::<BinE>(col),
-        (CT_TIMESTAMP, _) => new_set::<TsE>(col),
-        (CT_DECIMAL, _) => new_set::<Dec>(col),
-        (CT_OBJECTID, false) => new_set::<OidE>(col),
-        (CT_OBJECTID, true) => new_set::<OptOidE>(col),
-        (CT_UUID, false) => new_set::<UuidE>(col),
-        (CT_UUID, true) => new_set::<OptUuidE>(col),
-        (CT_TYPEDLINK, _) => new_set::<LinkE>(col),
-        (CT_MIXED, _) => new_set::<MixE>(col),
-        (CT_LINK, _) => new_lnkset(col),
-        _ => unsupported_column_type(),
-    }
-}
-
-/// `new Lst<T>(col_key)`
-fn new_lst<E: LstE>(col: i64) -> *mut u8 {
-    // SAFETY: this constructs a list of this class.
-    unsafe { CxxBox::construct(|this| Lst::<E>::construct(this, col)) }.into_raw().cast() // Throws
-}
-
-/// `new Lst<Mixed>(col_key, level)`
-fn new_lst_mixed(col: i64, level: u8) -> *mut u8 {
-    // SAFETY: this constructs a list of this class.
-    unsafe { CxxBox::construct(|this| LstMixed::construct(this, col, level)) }.into_raw().cast() // Throws
-}
-
-/// `new LnkLst(col_key)`
-fn new_lnklst(col: i64) -> *mut u8 {
-    // SAFETY: this constructs a list of this class.
-    unsafe { CxxBox::construct(|this| LnkLst::construct(this, col)) }.into_raw().cast() // Throws
-}
-
-/// `new Lst<T>(col_key)` or `new LnkLst(col_key)`. `level` is that of the parent.
-fn new_lst_for_column(col: i64, level: u8) -> *mut u8 {
-    use elem::*;
-    let nullable = col & COL_NULLABLE != 0;
-    // Throws
-    match (col_type(col), nullable) {
-        (CT_INT, false) => new_lst::<I64>(col),
-        (CT_INT, true) => new_lst::<OptI64E>(col),
-        (CT_BOOL, false) => new_lst::<Bool>(col),
-        (CT_BOOL, true) => new_lst::<OptBoolE>(col),
-        (CT_FLOAT, false) => new_lst::<F32>(col),
-        (CT_FLOAT, true) => new_lst::<OptF32E>(col),
-        (CT_DOUBLE, false) => new_lst::<F64>(col),
-        (CT_DOUBLE, true) => new_lst::<OptF64E>(col),
-        (CT_STRING, _) => new_lst::<StrE>(col),
-        (CT_BINARY, _) => new_lst::<BinE>(col),
-        (CT_TIMESTAMP, _) => new_lst::<TsE>(col),
-        (CT_DECIMAL, _) => new_lst::<Dec>(col),
-        (CT_OBJECTID, false) => new_lst::<OidE>(col),
-        (CT_OBJECTID, true) => new_lst::<OptOidE>(col),
-        (CT_UUID, false) => new_lst::<UuidE>(col),
-        (CT_UUID, true) => new_lst::<OptUuidE>(col),
-        (CT_TYPEDLINK, _) => new_lst::<LinkE>(col),
-        (CT_MIXED, _) => new_lst_mixed(col, level.wrapping_add(1)),
-        (CT_LINK, _) => new_lnklst(col),
-        _ => unsupported_column_type(),
-    }
-}
-
-/// `new Dictionary(col_key, level)`
-fn new_dictionary(col: i64, level: u8) -> *mut u8 {
-    crate::dictionary::Dictionary::new_unique(col, level).cast() // Throws
-}
-
-/// `_Sp_counted_deleter<T*, default_delete<T>, ...>`: the control block of a `shared_ptr` made
-/// from a `unique_ptr`.
-#[repr(C)]
-pub(crate) struct SpDeleter {
-    vptr: *const u8,
-    use_count: i32,
-    weak_count: i32,
-    /// The deleter has no state, and is at the same address.
-    pub(crate) object: *mut u8,
-}
-const _: () = assert!(size_of::<SpDeleter>() == 0x18);
-
-impl SpDeleter {
-    /// `operator delete(this, sizeof *this)`
-    ///
-    /// # Safety
-    /// `this` must be a block from [`new_sp_deleter`] that is not used again.
-    pub(crate) unsafe fn free(this: *mut SpDeleter) {
-        // SAFETY: same contract.
-        unsafe { operator_delete(this.cast(), size_of::<Self>()) }
-    }
-
-    /// `_M_get_deleter(type_info)`: the address of the deleter if that is its type. `name` is the
-    /// name of the type.
-    ///
-    /// # Safety
-    /// `type_info` must be a `std::type_info`, and `name` a C string.
-    pub(crate) unsafe fn get_deleter(&self, type_info: *const u8, name: *const u8) -> *mut u8 {
-        // SAFETY: same contract. The name comes after the vptr. One that starts with `*` is only
-        // compared by address.
-        let equal = unsafe {
-            let other = *type_info.add(8).cast::<*const u8>();
-            other == name || (*other != b'*' && strcmp(other, name) == 0)
-        };
-        if equal {
-            (&raw const self.object).cast_mut().cast()
-        } else {
-            null_mut()
+/// The class of collection for the type of a column. `$make` is a [`Make`], and `$new` puts the
+/// collection in its pointer.
+macro_rules! for_column {
+    ($col:expr, $make:expr, $kind:ident, $new:expr, $mixed:expr, $link:expr) => {{
+        use elem::*;
+        // Throws
+        match (col_type($col), $col & COL_NULLABLE != 0) {
+            (CT_INT, false) => $new($make.$kind::<I64>()),
+            (CT_INT, true) => $new($make.$kind::<OptI64E>()),
+            (CT_BOOL, false) => $new($make.$kind::<Bool>()),
+            (CT_BOOL, true) => $new($make.$kind::<OptBoolE>()),
+            (CT_FLOAT, false) => $new($make.$kind::<F32>()),
+            (CT_FLOAT, true) => $new($make.$kind::<OptF32E>()),
+            (CT_DOUBLE, false) => $new($make.$kind::<F64>()),
+            (CT_DOUBLE, true) => $new($make.$kind::<OptF64E>()),
+            (CT_STRING, _) => $new($make.$kind::<StrE>()),
+            (CT_BINARY, _) => $new($make.$kind::<BinE>()),
+            (CT_TIMESTAMP, _) => $new($make.$kind::<TsE>()),
+            (CT_DECIMAL, _) => $new($make.$kind::<Dec>()),
+            (CT_OBJECTID, false) => $new($make.$kind::<OidE>()),
+            (CT_OBJECTID, true) => $new($make.$kind::<OptOidE>()),
+            (CT_UUID, false) => $new($make.$kind::<UuidE>()),
+            (CT_UUID, true) => $new($make.$kind::<OptUuidE>()),
+            (CT_TYPEDLINK, _) if matches!($make, Make::Empty) => $new($make.$kind::<I64>()),
+            (CT_TYPEDLINK, _) => $new($make.$kind::<LinkE>()),
+            (CT_MIXED, _) => $mixed,
+            (CT_LINK, _) => $link,
+            _ => unsupported_column_type(),
         }
-    }
+    }};
 }
 
-/// A new control block, with one reference, that owns `object`.
-///
-/// # Safety
-/// `vtable` must be that of the `_Sp_counted_deleter` for the class of the object.
-pub(crate) unsafe fn new_sp_deleter(vtable: *const u8, object: *mut u8) -> *mut u8 {
-    // SAFETY: same contract. The block is a plain value.
-    unsafe {
-        let vptr = vtable.add(0x10);
-        let block = SpDeleter { vptr, use_count: 1, weak_count: 1, object };
-        CxxBox::construct(|this: *mut SpDeleter| this.write(block)).into_raw().cast() // Throws
-    }
-}
-
-/// A collection that is deleted if the control block for it cannot be allocated.
-pub(crate) struct Owner {
-    pub(crate) collection: *mut u8,
-    pub(crate) delete: unsafe fn(*mut u8),
-}
-
-impl Drop for Owner {
-    fn drop(&mut self) {
-        // SAFETY: this owns the collection, and the function is for it.
-        unsafe { (self.delete)(self.collection) }
-    }
-}
-
-impl Owner {
-    /// `std::shared_ptr<T>(std::unique_ptr<T>&&)`. `vtable` is that of the control block.
-    pub(crate) fn into_shared(self, vtable: *const [*const u8; 0]) -> [*mut u8; 2] {
-        // SAFETY: each caller passes the vtable for its type of pointer.
-        let control = unsafe { new_sp_deleter(vtable.cast(), self.collection) }; // Throws
-        [ManuallyDrop::new(self).collection, control]
-    }
-}
-
-/// `get_collection_ptr(col_key, level)`: a collection without an owner, or null.
-pub(crate) fn new_collection(col: i64, level: u8) -> SharedPtr {
+/// `get_collection_ptr(col_key)` of `owner`, for a column with collections.
+#[allow(clippy::arc_with_non_send_sync)] // As in C++, one thread at a time uses a collection.
+pub(crate) fn new_collection(owner: &Obj, col: i64) -> CollectionPtr {
+    let make = Make::Of(owner, col);
     // Throws
-    let collection = if col & COL_ATTR_LIST != 0 {
-        let list = Owner { collection: new_lst_for_column(col, level), delete: delete_virtual };
-        list.into_shared(&raw const SP_LSTBASE_VTABLE)
+    if col & COL_ATTR_LIST != 0 {
+        for_column!(
+            col,
+            make,
+            list,
+            |list| -> CollectionPtr { Arc::new(list) },
+            // Not `into_shared`: in C++ this list does not know its `shared_ptr`, because that was made from a pointer to
+            // the base. So a collection in it gets a copy of this list as its parent, and this one can be out of date.
+            Arc::new(LstMixed::of(owner, col)),
+            Arc::new(LnkLst::of(owner, col))
+        )
     } else if col & COL_ATTR_SET != 0 {
-        let set = Owner { collection: new_set_for_column(col), delete: delete_virtual };
-        set.into_shared(&raw const SP_SETBASE_VTABLE)
-    } else if col & COL_ATTR_DICTIONARY != 0 {
-        let dictionary = Owner { collection: new_dictionary(col, level.wrapping_add(1)), delete: delete_dictionary };
-        let shared = dictionary.into_shared(&raw const SP_DICTIONARY_VTABLE);
-        // SAFETY: the dictionary is constructed, and has this base.
-        unsafe { enable_shared_from_this(shared[0].add(L::Dictionary_COLLECTIONPARENT_BASE), shared[1]) };
-        shared
+        for_column!(
+            col,
+            make,
+            set,
+            |set| -> CollectionPtr { Arc::new(set) },
+            Arc::new(make.set::<elem::MixE>()),
+            Arc::new(LnkSet::of(owner, col))
+        )
     } else {
-        [null_mut(); 2]
-    };
-    // SAFETY: the only reference is that of the result.
-    unsafe { SharedPtr::from_raw(collection) }
+        Dictionary::of(owner, col).into_shared()
+    }
 }
 
-/// The detached collection that `ThreadSafeReference` resolves `Results` to when the object of
-/// the collection was deleted (thread_safe_reference.cpp): `Dictionary()`, or `Lst<T>()` or
-/// `Set<T>()` for the type of the column, where links are `int64_t` (`NonObjTypeT`), and only
-/// the nullable scalars of `switch_on_type` are `Optional`. Null for any other column.
-pub(crate) fn new_empty_collection(col: i64) -> SharedPtr {
-    use elem::*;
+/// The detached collection that a thread-safe reference resolves `Results` to when the object of
+/// the collection was deleted, for the type of the column. `None` if the column has no collections.
+#[allow(clippy::arc_with_non_send_sync)] // As in `new_collection`.
+pub(crate) fn new_empty_collection(col: i64) -> Option<CollectionPtr> {
+    let make = Make::Empty;
     if col & COL_ATTR_DICTIONARY != 0 {
-        let dictionary = crate::dictionary::Dictionary::new_empty_unique(); // Throws
-        let owner = Owner { collection: dictionary.cast(), delete: delete_dictionary };
-        let shared = owner.into_shared(&raw const SP_DICTIONARY_VTABLE); // Throws
-        // SAFETY: the dictionary is constructed, and has this base. The only reference is that
-        // of the result.
-        return unsafe {
-            enable_shared_from_this(shared[0].add(L::Dictionary_COLLECTIONPARENT_BASE), shared[1]);
-            SharedPtr::from_raw(shared)
-        };
-    }
-    let list = col & COL_ATTR_LIST != 0;
-    if !list && col & COL_ATTR_SET == 0 {
-        return SharedPtr::null();
-    }
-    macro_rules! of {
-        ($E:ty) => {
-            if list {
-                Lst::<$E>::new_empty_shared()
-            } else {
-                Set::<$E>::new_empty_shared()
-            }
-        };
-    }
-    let nullable = col & COL_NULLABLE != 0;
-    // Throws
-    match (col_type(col), nullable) {
-        (CT_INT, false) | (CT_LINK, _) | (CT_TYPEDLINK, _) => of!(I64),
-        (CT_INT, true) => of!(OptI64E),
-        (CT_BOOL, false) => of!(Bool),
-        (CT_BOOL, true) => of!(OptBoolE),
-        (CT_FLOAT, false) => of!(F32),
-        (CT_FLOAT, true) => of!(OptF32E),
-        (CT_DOUBLE, false) => of!(F64),
-        (CT_DOUBLE, true) => of!(OptF64E),
-        (CT_STRING, _) => of!(StrE),
-        (CT_BINARY, _) => of!(BinE),
-        (CT_TIMESTAMP, _) => of!(TsE),
-        (CT_DECIMAL, _) => of!(Dec),
-        (CT_OBJECTID, false) => of!(OidE),
-        (CT_OBJECTID, true) => of!(OptOidE),
-        (CT_UUID, false) => of!(UuidE),
-        (CT_UUID, true) => of!(OptUuidE),
-        (CT_MIXED, _) if list => LstMixed::new_empty_shared(),
-        (CT_MIXED, _) => Set::<MixE>::new_empty_shared(),
-        _ => unsupported_column_type(),
+        Some(Dictionary::empty().into_shared())
+    } else if col & COL_ATTR_LIST != 0 {
+        Some(for_column!(
+            col,
+            make,
+            list,
+            |list| -> CollectionPtr { Arc::new(list) },
+            LstMixed::empty().into_shared(),
+            Arc::new(make.list::<elem::I64>())
+        ))
+    } else if col & COL_ATTR_SET != 0 {
+        Some(for_column!(
+            col,
+            make,
+            set,
+            |set| -> CollectionPtr { Arc::new(set) },
+            Arc::new(make.set::<elem::MixE>()),
+            Arc::new(make.set::<elem::I64>())
+        ))
+    } else {
+        None
     }
 }
 
-/// `get_listbase_ptr(col_key, 0)`: a list without an owner.
-pub(crate) fn new_list(col: i64) -> UniqueCollection<ListBase> {
-    // SAFETY: this is a new list.
-    unsafe { UniqueCollection::from_raw(new_lst_for_column(col, 0)) } // Throws
+/// `get_listbase_ptr(col_key)` of `owner`
+pub(crate) fn new_list(owner: &Obj, col: i64) -> Box<dyn ListBase> {
+    let make = Make::Of(owner, col);
+    for_column!(
+        col,
+        make,
+        list,
+        |list| -> Box<dyn ListBase> { Box::new(list) },
+        Box::new(LstMixed::of(owner, col)),
+        Box::new(LnkLst::of(owner, col))
+    )
 }
 
-/// `get_setbase_ptr(col_key, 0)`: a set without an owner.
-pub(crate) fn new_set_base(col: i64) -> UniqueCollection<SetBase> {
-    // SAFETY: this is a new set.
-    unsafe { UniqueCollection::from_raw(new_set_for_column(col)) } // Throws
+/// `get_setbase_ptr(col_key)` of `owner`
+pub(crate) fn new_set_base(owner: &Obj, col: i64) -> Box<dyn SetBase> {
+    let make = Make::Of(owner, col);
+    for_column!(
+        col,
+        make,
+        set,
+        |set| -> Box<dyn SetBase> { Box::new(set) },
+        Box::new(make.set::<elem::MixE>()),
+        Box::new(LnkSet::of(owner, col))
+    )
 }
-
-/// `_M_enable_shared_from_this_with`: sets the weak pointer of the parent to itself, if that has
-/// expired.
-///
-/// # Safety
-/// `parent` must be the `CollectionParent` in the object that `control` is the control block of.
-pub(crate) unsafe fn enable_shared_from_this(parent: *mut u8, control: *mut u8) {
-    // SAFETY: same contract. The weak pointer has a reference to its block.
-    unsafe {
-        let [_, old] = rd::<[*mut u8; 2]>(parent, WEAK_SELF);
-        if !old.is_null() && sp_counts(old, SP_USE).load(core::sync::atomic::Ordering::Relaxed) != 0 {
-            return;
-        }
-        sp_weak_add_ref(control);
-        if !old.is_null() {
-            sp_weak_release(old);
-        }
-        wr(parent, WEAK_SELF, [parent, control]);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// _Sp_counted_deleter<SetBase*|LstBase*|Dictionary*>
-
-macro_rules! sp_base {
-    ($dispose:literal, $destroy:literal, $get:literal, $d1:literal, $d0:literal, $dd:ident, $delete:expr) => {
-        crate::bpt::export!($dispose, unsafe fn(this: &SpDeleter) {
-            // SAFETY: the block owns the collection, and C++ calls this once.
-            unsafe {
-                if !this.object.is_null() {
-                    $delete(this.object)
-                }
-            }
-        });
-        crate::bpt::export!($destroy, unsafe fn(this: *mut SpDeleter) {
-            // SAFETY: C++ frees the block once.
-            unsafe { SpDeleter::free(this) }
-        });
-        crate::bpt::export!($get, unsafe fn(this: &SpDeleter, type_info: *const u8) -> *mut u8 {
-            // SAFETY: C++ passes a `std::type_info`. The other name is a string.
-            unsafe { this.get_deleter(type_info, (&raw const $dd).cast()) }
-        });
-        crate::bpt::export!($d1, fn(_this: *mut u8) {});
-        crate::bpt::export!($d0, unsafe fn(this: *mut SpDeleter) {
-            // SAFETY: C++ frees the block once.
-            unsafe { SpDeleter::free(this) }
-        });
-    };
-}
-
-/// `delete collection`, with the virtual destructor.
-///
-/// # Safety
-/// `collection` must be a `CollectionBase` from `operator new` that is not used again.
-unsafe fn delete_virtual(collection: *mut u8) {
-    type Delete = unsafe extern "C-unwind" fn(*mut u8);
-    // SAFETY: same contract. The slot has this signature.
-    unsafe { crate::abi::array::vtable_fn::<Delete>(collection, 8)(collection) }
-}
-
-/// `delete dictionary`
-///
-/// # Safety
-/// As for [`delete_virtual`].
-unsafe fn delete_dictionary(dictionary: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { crate::dictionary::Dictionary::delete(dictionary) }
-}
-
-sp_base!(
-    "_ZNSt19_Sp_counted_deleterIPN5realm7SetBaseESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_disposeEv",
-    "_ZNSt19_Sp_counted_deleterIPN5realm7SetBaseESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_destroyEv",
-    "_ZNSt19_Sp_counted_deleterIPN5realm7SetBaseESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EE14_M_get_deleterERKSt9type_info",
-    "_ZNSt19_Sp_counted_deleterIPN5realm7SetBaseESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev",
-    "_ZNSt19_Sp_counted_deleterIPN5realm7SetBaseESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EED0Ev",
-    DD_SETBASE,
-    delete_virtual
-);
-sp_base!(
-    "_ZNSt19_Sp_counted_deleterIPN5realm7LstBaseESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_disposeEv",
-    "_ZNSt19_Sp_counted_deleterIPN5realm7LstBaseESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_destroyEv",
-    "_ZNSt19_Sp_counted_deleterIPN5realm7LstBaseESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EE14_M_get_deleterERKSt9type_info",
-    "_ZNSt19_Sp_counted_deleterIPN5realm7LstBaseESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev",
-    "_ZNSt19_Sp_counted_deleterIPN5realm7LstBaseESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EED0Ev",
-    DD_LSTBASE,
-    delete_virtual
-);
-sp_base!(
-    "_ZNSt19_Sp_counted_deleterIPN5realm10DictionaryESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_disposeEv",
-    "_ZNSt19_Sp_counted_deleterIPN5realm10DictionaryESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_destroyEv",
-    "_ZNSt19_Sp_counted_deleterIPN5realm10DictionaryESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EE14_M_get_deleterERKSt9type_info",
-    "_ZNSt19_Sp_counted_deleterIPN5realm10DictionaryESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev",
-    "_ZNSt19_Sp_counted_deleterIPN5realm10DictionaryESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EED0Ev",
-    DD_DICTIONARY,
-    delete_dictionary
-);
-
-// ---------------------------------------------------------------------------
-// CollectionBaseImpl<SetBase>

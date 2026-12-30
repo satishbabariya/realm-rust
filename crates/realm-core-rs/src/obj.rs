@@ -50,7 +50,6 @@ pub(crate) mod collections;
 mod exports;
 mod get;
 pub(crate) mod path;
-pub(crate) mod rtti;
 pub(crate) mod set;
 
 pub(crate) use exports::*;

@@ -23,7 +23,7 @@
 use crate::abi::layout as L;
 use crate::cxx::{noexcept, operator_delete, operator_new};
 use crate::logger::{default_logger, set_default_logger, LogCategory, Logger, CAT_REALM};
-use crate::shared_ptr::{InPlaceBlock, SharedPtr};
+use crate::shared_ptr::SharedPtr;
 
 const CLOGGER_SIZE: usize = 0x38;
 const CLOGGER_BLOCK: usize = 0x48;
@@ -105,14 +105,10 @@ fn vptr_of<const N: usize>(vt: *const [*const u8; N]) -> *const u8 {
 #[no_mangle]
 extern "C" fn realm_rs_clogger_sp_nop(_this: *mut u8) {}
 
-/// `_M_get_deleter(type_info)` of the control block.
-///
-/// # Safety
-/// `this` must be such a block, and `type_info` a `std::type_info`.
+/// `_M_get_deleter(type_info)` of the control block: nothing asks for it.
 #[no_mangle]
-unsafe extern "C" fn realm_rs_clogger_sp_get_deleter(this: *mut InPlaceBlock<u64>, type_info: *const u8) -> *mut u64 {
-    // SAFETY: caller contract. The logger is where the block has its object.
-    unsafe { InPlaceBlock::get_deleter(this, type_info) }
+extern "C" fn realm_rs_clogger_sp_get_deleter(_this: *mut u8, _type_info: *const u8) -> *mut u64 {
+    core::ptr::null_mut()
 }
 
 // ---- CLogger ----

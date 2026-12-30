@@ -16,13 +16,12 @@ use core::ptr::null_mut;
 use crate::object_store::results_notifier::{list_results_notifier, results_notifier};
 use crate::object_store::shared_realm::Realm;
 use crate::query::q::query_and_query_move as query_and_query;
-use crate::set::lnk_set::LnkSet;
 use crate::sort_descriptor::DescriptorOrdering;
 use crate::table::objects::clear as table_clear;
 use crate::table_ref::const_table_ref_deref;
 use crate::table_view::TableView;
 use crate::transaction::import::{
-    import_copy_of_collection as transaction_import_copy_of,
+    import_collection,
     import_copy_of_query as tr_import_query, import_copy_of_table_view as tr_import_tv,
 };
 use crate::query::q::{
@@ -30,22 +29,6 @@ use crate::query::q::{
     query_c1_tv as query_ctor_table,
 };
 
-// Some of these symbols are declared elsewhere in the crate with other
-// (ABI-identical) Rust mirrors of the same C++ types.
-extern "C" {
-    fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
-    #[link_name = "_ZTIN5realm14CollectionBaseE"]
-    static TI_COLLECTION_BASE: [usize; 0];
-    #[link_name = "_ZTIN5realm6LnkLstE"]
-    static TI_LNK_LST: [usize; 0];
-    #[link_name = "_ZTIN5realm6LnkSetE"]
-    static TI_LNK_SET: [usize; 0];
-}
-
-/// `CollectionBase::clone_as_obj_list()` (byte offset into the vtable).
-const VS_CB_CLONE_AS_OBJ_LIST: usize = 0xc0;
-/// `CollectionBase::clear()`
-const VS_CB_CLEAR: usize = 0x60;
 /// `PayloadPolicy::Copy` as `import_copy_into_realm` passes it.
 const PAYLOAD_COPY: i32 = 0;
 
@@ -130,11 +113,7 @@ pub unsafe fn results_do_get_query(ret: *mut u8, r: *const u8) -> *mut u8 {
         match mode(r) {
             MODE_TABLE => query_ctor_table(ret, own_ref(r), null_mut()),
             MODE_COLLECTION => {
-                let coll = collection(r);
-                let mut list = UPtr(null_mut());
-                let clone: unsafe extern "C-unwind" fn(*mut *mut u8, *const u8) -> *mut *mut u8 =
-                    core::mem::transmute(vfn(coll, VS_CB_CLONE_AS_OBJ_LIST));
-                clone(&mut list.0, coll);
+                let mut list = UPtr(expect_collection(r).clone_as_obj_list()); // Throws
                 if !list.0.is_null() {
                     query_ctor_obj_list(ret, own_ref(r), &mut list.0);
                 } else {
@@ -219,22 +198,15 @@ pub unsafe fn results_clear(r: *mut u8) {
                 _ => {}
             },
             MODE_COLLECTION => {
-                let coll = collection(r);
-                if !coll.is_null() {
-                    let ti_base = (&raw const TI_COLLECTION_BASE).cast::<u8>();
-                    let list = __dynamic_cast(coll, ti_base, (&raw const TI_LNK_LST).cast(), 0);
-                    if !list.is_null() {
-                        crate::lst::lnk_lst::LnkLst::from_ptr(list).remove_all_target_rows();
-                        return;
-                    }
-                    let set = __dynamic_cast(coll, ti_base, (&raw const TI_LNK_SET).cast(), 0);
-                    if !set.is_null() {
-                        LnkSet::from_ptr(set).remove_all_target_rows();
-                        return;
-                    }
+                let elements = expect_collection(r);
+                // Throws
+                if let Some(list) = elements.as_link_list() {
+                    list.remove_all_target_rows()
+                } else if let Some(set) = elements.as_link_set() {
+                    set.remove_all_target_rows()
+                } else {
+                    elements.clear()
                 }
-                let clear: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(coll, VS_CB_CLEAR));
-                clear(coll);
             }
             _ => {}
         }
@@ -261,11 +233,10 @@ unsafe fn derive(ret: *mut u8, r: *const u8, new_order: *mut u8) {
         ordering_move(pp, new_order);
         let _param = OrderingAt(pp);
         if mode(r) == MODE_COLLECTION {
-            let mut coll = Sp::copy_of(field!(r, collection));
+            let elements = (*rp(r)).collection.clone().expect("the results have a collection");
             let mut realm = Sp::copy_of(field!(r, realm));
-            results_collection_c1(ret, realm.ptr(), coll.ptr(), pp);
+            results_collection_c1(ret, realm.ptr(), elements, pp);
             drop(realm);
-            drop(coll);
         } else {
             let mut q = QueryBuf::uninit();
             let qp = q.as_mut_ptr().cast::<u8>();
@@ -510,21 +481,15 @@ pub unsafe fn results_import_copy_into_realm(ret: *mut u8, r: *mut u8, target: *
                 results_table_c1(ret, realm.ptr(), t);
             }
             MODE_COLLECTION => {
-                let mut coll = Sp([0, 0]);
-                transaction_import_copy_of((&raw mut coll.0).cast(), Realm::from_ptr(target_realm).transaction().shared().get(), collection(r));
-                if coll.0[0] != 0 {
+                if let Some(elements) = import_collection(Realm::from_ptr(target_realm).transaction().group(), expect_collection(r)) {
                     let mut buf = OrderingBuf::uninit();
                     let ordering = copy_ordering(&mut buf, r);
-                    let mut coll_arg = Sp::copy_of(coll.ptr());
                     let mut realm = Sp::copy_of(target.cast());
-                    results_collection_c1(ret, realm.ptr(), coll_arg.ptr(), ordering.0);
+                    results_collection_c1(ret, realm.ptr(), elements, ordering.0);
                     drop(realm);
-                    drop(coll_arg);
                     drop(ordering);
-                    drop(coll);
                 } else {
                     // The collection is gone: an empty selection on the table.
-                    drop(coll);
                     let mut buf = OrderingBuf::uninit();
                     let op = buf.as_mut_ptr().cast::<u8>();
                     ordering_default(op);

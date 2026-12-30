@@ -7612,6 +7612,24 @@ chose through the table is now an `enum` or a trait: the width and kind of an ar
 - A limit does get there (`realm_results_limit` on such a collection). Upstream then leaves `m_list_indices` as it
   was, empty the first time, so the limited results are empty. The port keeps that.
 
+## Collections are `Arc<dyn CollectionBase>`
+
+Lists, sets and dictionaries are Rust structs behind the traits `CollectionBase`, `ListBase`, `SetBase` and `CollectionParent`
+(`collection/base.rs`). `std::shared_ptr` and `std::unique_ptr` to one are both `CollectionPtr = Arc<dyn CollectionBase>`, and
+`collection_parent.rs` has the functions that make one for a column.
+
+- **Results calls the aggregates**, so they are part of the trait, as one function with `Aggregate::{Min, Max, Sum, Avg}`. For a
+  dictionary C++ stops the process there; the port gives no value.
+- `Dictionary` had an adapter object that shows its keys as a collection. It is now the struct `Keys` in
+  `object_store/dictionary.rs`.
+- **The list of a `Mixed` list property is not the parent of the collections in it; a copy of it is.** `weak_from_this` is empty
+  there, because the `shared_ptr` comes from a `unique_ptr` to the base class. The copy writes the ref of a nested collection, and
+  the list itself can read an old one after that. When a nested list then becomes a dictionary, C++ does not free the old nodes, so
+  the commit is larger. Seed 206 of the collections probe with 1200 operations shows it.
+- **`ObjList` still has a table of functions** (`ObjListPart`), because the query code calls it through one.
+- **Deleting an exported name can leave a table of functions that refers to it.** The assembler takes that, and the linker only
+  complains when something needs the table. So after deleting names, link a program and look at every missing one.
+
 ## DescriptorOrdering and its descriptors are Rust types
 
 - No C++ code reads a `DescriptorOrdering`, a descriptor or a `Sorter` any more, so `sort_descriptor.rs` now

@@ -1,169 +1,66 @@
 //! `LnkLst`: a `Lst<ObjKey>` that hides its unresolved links (collection/unresolved.rs).
 
-use core::cell::Cell;
 use core::mem::offset_of;
-use core::ptr::addr_of_mut;
 
-use super::{KeyE, ListBase, Lst};
+use super::{list_to_json, KeyE, Lst, LstE};
 use crate::abi::layout as L;
-use crate::bpt::{export, Tree};
-use crate::collection::base::{CollectionType, UpdateStatus};
+use crate::bpt::Tree;
+use crate::collection::base::{Aggregate, CollectionBase, CollectionBaseImpl, ListBase, UpdateStatus};
 use crate::collection::unresolved::{is_unresolved, Unresolved};
-use crate::collection::base::CollectionBase;
 use crate::collection::{check_for_last_unresolved, out_of_bounds};
 use crate::collection_parent::elem::Elem;
-use crate::cxx::{with_object, PendingException};
+use crate::cxx::PendingException;
 use crate::error_codes::code;
-use crate::libstdcxx::{CxxBox, StdVec};
-use crate::to_string::string_printable;
+use crate::libstdcxx::StdVec;
 use crate::obj::Obj;
+use crate::obj_list::{ObjListClass, ObjListPart};
 use crate::table::objects::{batch_erase_rows, create_linked_object, create_object, get_class_name};
 use crate::table::Table;
+use crate::terminate::terminate;
 use crate::throw::{throw_format_in, Class};
-use crate::to_string::OStream;
-use crate::types::FunctionRef;
+use crate::to_string::{string_printable, OStream};
+use crate::types::{data_type, FunctionRef, Mixed, ObjLink, TableRef};
 
-mod header_inline;
-
-const VPTR: usize = 0x10;
-const OBJ_LIST_VPTR: usize = 0x1d8;
 const NULL_KEY: i64 = -1;
 
-extern "C" {
-    #[link_name = "_ZTVN5realm6LnkLstE"]
-    static VTABLE: [*const u8; 0];
-}
-
-/// A C++ `LnkLst`. A reference to one makes the promises of [`ListBase`].
-#[repr(C)]
+/// `LnkLst`: the accessor for a list of links to one table. It must stay in place, as a [`Lst`].
 pub(crate) struct LnkLst {
-    vptr: Cell<*const u8>,
-    obj_list_vptr: Cell<*const u8>,
+    as_obj_list: ObjListPart<LnkLst>,
     unresolved: Unresolved,
     list: Lst<KeyE>,
 }
-/// Where the `ObjList` base is.
-pub(crate) const OBJ_LIST: usize = offset_of!(LnkLst, obj_list_vptr);
-const _: () = {
-    assert!(size_of::<LnkLst>() == L::LnkLst_SIZE);
-    assert!(offset_of!(LnkLst, unresolved) == L::LnkLst_m_unresolved);
-    assert!(offset_of!(LnkLst, list) == L::LnkLst_m_list);
-};
 
-/// Construction, destruction and the state of the accessor.
+/// Construction and the state of the accessor.
 impl LnkLst {
-    /// # Safety
-    /// `this` must point to a `LnkLst` as described above, during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
-        // SAFETY: same contract.
-        unsafe { &*this.cast() }
-    }
-
-    pub(crate) fn as_ptr(&self) -> *mut u8 {
-        core::ptr::from_ref(self).cast_mut().cast()
-    }
-
-    /// Constructs all but the list.
-    ///
-    /// # Safety
-    /// `this` must be writable.
-    unsafe fn construct_base(this: *mut Self) {
-        // SAFETY: same contract. The vtable has these address points.
-        unsafe {
-            let vtable = (&raw const VTABLE).cast::<u8>();
-            addr_of_mut!((*this).vptr).write(Cell::new(vtable.add(VPTR)));
-            addr_of_mut!((*this).obj_list_vptr).write(Cell::new(vtable.add(OBJ_LIST_VPTR)));
-            addr_of_mut!((*this).unresolved).write(Unresolved::new());
-        }
+    fn from_list(list: Lst<KeyE>) -> Self {
+        LnkLst { as_obj_list: ObjListPart::new(), unresolved: Unresolved::new(), list }
     }
 
     /// `LnkLst()`: a list without an owner.
-    ///
-    /// # Safety
-    /// `this` must be writable. The list must stay in place.
-    pub(crate) unsafe fn construct_empty(this: *mut Self) {
-        // SAFETY: same contract.
-        unsafe {
-            Self::construct_base(this);
-            Lst::construct_empty(addr_of_mut!((*this).list));
-        }
+    pub(crate) fn empty() -> Self {
+        Self::from_list(Lst::empty())
     }
 
-    /// `LnkLst(col_key)`. If this throws, there is nothing to destroy.
-    ///
-    /// # Safety
-    /// As for [`construct_empty`](Self::construct_empty).
-    pub(crate) unsafe fn construct(this: *mut Self, col: i64) {
-        // SAFETY: same contract.
-        unsafe {
-            Self::construct_base(this);
-            Lst::construct(addr_of_mut!((*this).list), col); // Throws
-        }
-    }
-
-    /// `LnkLst(owner, col_key)`. If this throws, there is nothing to destroy.
-    ///
-    /// # Safety
-    /// As for [`construct_empty`](Self::construct_empty).
-    pub(crate) unsafe fn construct_with_owner(this: *mut Self, owner: &Obj, col: i64) {
-        // SAFETY: same contract.
-        unsafe {
-            Self::construct_base(this);
-            Lst::construct_with_owner(addr_of_mut!((*this).list), owner, col); // Throws
-        }
+    /// `LnkLst(owner, col_key)`
+    pub(crate) fn of(owner: &Obj, col: i64) -> Self {
+        Self::from_list(Lst::of(owner, col)) // Throws
     }
 
     /// `LnkLst(const LnkLst& other)`
-    ///
-    /// # Safety
-    /// As for [`construct_empty`](Self::construct_empty).
-    unsafe fn copy_construct(this: *mut Self, other: &Self) {
-        // SAFETY: same contract.
-        unsafe {
-            Self::construct_base(this);
-            (*this).unresolved.copy_from(&other.unresolved); // Throws
-            Lst::copy_construct(addr_of_mut!((*this).list), &other.list);
-        }
-    }
-
-    /// `std::make_unique<LnkLst>(owner, col_key)`, which the caller owns.
-    pub(crate) fn new_unique(owner: &Obj, col: i64) -> *mut Self {
-        // SAFETY: this constructs a list.
-        unsafe { CxxBox::construct(|this| Self::construct_with_owner(this, owner, col)).into_raw() } // Throws
-    }
-
-    /// `std::make_unique<LnkLst>()`, which the caller owns.
-    pub(crate) fn new_unique_empty() -> *mut Self {
-        // SAFETY: this constructs a list.
-        unsafe { CxxBox::construct(|this| Self::construct_empty(this)).into_raw() } // Throws
-    }
-
-    /// `std::make_unique<LnkLst>(*this)`, which the caller owns.
-    pub(crate) fn clone_unique(&self) -> *mut Self {
-        // SAFETY: this constructs a list.
-        unsafe { CxxBox::construct(|this| Self::copy_construct(this, self)).into_raw() } // Throws
-    }
-
-    /// `~LnkLst()`
-    ///
-    /// # Safety
-    /// `this` must point to a list that is not used again.
-    pub(crate) unsafe fn destroy(this: *mut Self) {
-        // SAFETY: same contract.
-        unsafe {
-            Lst::destroy(addr_of_mut!((*this).list));
-            (*this).unresolved.free();
-        }
+    fn copy(&self) -> Self {
+        let copy = Self::from_list(self.list.copy());
+        copy.unresolved.copy_from(&self.unresolved); // Throws
+        copy
     }
 
     /// Runs `f` with `obj.get_linklist(col_key)`.
     pub(crate) fn with_owner<R>(owner: &Obj, col: i64, f: impl FnOnce(&Self) -> R) -> R {
-        // SAFETY: this constructs a list, which stays in place and is destroyed as one.
-        unsafe { with_object(|this| Self::construct_with_owner(this, owner, col), Self::destroy, f) } // Throws
+        let list = Self::of(owner, col); // Throws
+        f(&list) // Throws
     }
 
     /// `&get_obj()`
-    pub(crate) fn obj(&self) -> *const Obj {
+    pub(crate) fn obj(&self) -> &Obj {
         self.list.base().obj()
     }
 
@@ -208,8 +105,7 @@ impl LnkLst {
     pub(crate) fn get(&self, ndx: usize) -> i64 {
         let len = self.len(); // Throws
         if ndx >= len {
-            // SAFETY: this is a collection.
-            unsafe { out_of_bounds(CollectionBase::from_ptr(self.as_ptr()), c"get()".as_ptr(), ndx, len) }
+            out_of_bounds(self, c"get()", ndx, len)
         }
         self.list.tree().get(self.unresolved.to_real(ndx)) // Throws
     }
@@ -244,12 +140,8 @@ impl LnkLst {
             return;
         }
         let pending = PendingException::new(L::Exception_SIZE);
-        // SAFETY: this is a collection. The names are those of a column and a table, which stay
-        // there.
-        let names = unsafe {
-            let property = string_printable(CollectionBase::from_ptr(self.as_ptr()).property_name()); // Throws
-            [string_printable(get_class_name(self.list.base().checked_table())), property] // Throws
-        };
+        let property = string_printable(self.property_name()); // Throws
+        let names = [string_printable(get_class_name(self.list.base().checked_table())), property]; // Throws
         let message = c"Cannot insert an already managed object into list of embedded objects '%1.%2'";
         throw_format_in(pending, Class::IllegalOperation, code::IllegalOperation, message, &names)
     }
@@ -300,7 +192,7 @@ impl LnkLst {
 
     /// `remove_all_target_rows()`
     pub(crate) fn remove_all_target_rows(&self) {
-        if self.list.base().is_attached(CollectionType::List) {
+        if self.list.base().is_attached() {
             self.update_if_needed(); // Throws
             // SAFETY: the tree is one of keys.
             self.with_target_table(|table| unsafe { batch_erase_rows(table, self.list.tree().as_ptr()) }) // Throws
@@ -315,7 +207,7 @@ impl LnkLst {
         unsafe {
             let ndx = tree.find_first(old_key).expect("the list has the link"); // Throws
             if let Some(replication) = self.list.base().replication() {
-                replication.list_set(self.list.as_list().collection(), ndx, KeyE::to_mixed(new_key)); // Throws
+                replication.list_set(&self.list, ndx, KeyE::to_mixed(new_key)); // Throws
             }
             tree.set(ndx, new_key); // Throws
             self.list.base().bump_content_version(); // Throws
@@ -328,10 +220,159 @@ impl LnkLst {
     }
 }
 
-export!("_ZNK5realm6LnkLst7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE",
-    unsafe fn(this: &LnkLst, out: *mut crate::to_string::Ostream, mode: i32, print_link: FunctionRef) {
-        let list: &ListBase = this.list.as_list();
-        // SAFETY: C++ passes a stream, and a function for links.
-        unsafe { list.to_json(OStream::from_raw(out), mode, print_link) } // Throws
+/// `REALM_TERMINATE("Not implemented yet")` at `line` of list.hpp.
+#[cold]
+fn not_implemented(line: i64) -> ! {
+    // `__FILE__` as the oracle was compiled.
+    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/list.hpp\0");
+    // SAFETY: the message and `FILE` end with a NUL, and the list of values is empty.
+    unsafe { terminate(c"Not implemented yet".as_ptr().cast(), FILE.as_ptr(), line, &mut [0, 0]) }
+}
+
+impl CollectionBase for LnkLst {
+    fn state(&self) -> &CollectionBaseImpl {
+        self.list.base()
     }
-);
+
+    fn len(&self) -> usize {
+        self.len()
+    }
+
+    /// A typed link to the target table.
+    fn get_any(&self, ndx: usize) -> Mixed {
+        self.update_if_needed(); // Throws
+        let key = self.list.get(self.unresolved.to_real(ndx)); // Throws
+        Mixed::from_link(ObjLink::new(key, self.with_target_table(Table::key))) // Throws
+    }
+
+    fn sort(&self, _indices: &mut StdVec<usize>, _ascending: bool) {
+        not_implemented(1244)
+    }
+
+    fn distinct(&self, _indices: &mut StdVec<usize>, _order: Option<bool>) {
+        not_implemented(1251)
+    }
+
+    unsafe fn find_any(&self, value: Mixed) -> usize {
+        if value.is_null() {
+            return self.find_first(NULL_KEY); // Throws
+        }
+        if value.is_type(data_type::LINK) {
+            return self.find_first(value.int_val()); // Throws
+        }
+        // Throws
+        if value.is_type(data_type::TYPED_LINK) && value.link().table == self.with_target_table(Table::key) {
+            return self.find_first(value.link().key); // Throws
+        }
+        usize::MAX
+    }
+
+    fn aggregate(&self, kind: Aggregate) -> Option<Mixed> {
+        not_implemented([1214, 1220, 1226, 1232][kind as usize]) // Throws
+    }
+    fn clear(&self) {
+        self.list.clear(); // Throws
+        self.unresolved.clear();
+    }
+
+    fn update_if_needed(&self) -> UpdateStatus {
+        self.update_if_needed()
+    }
+
+    unsafe fn to_json(&self, out: &mut OStream, mode: i32, print_link: FunctionRef) {
+        // SAFETY: same contract.
+        unsafe { list_to_json(&self.list, out, mode, print_link) }
+    }
+
+    /// The indices of the unresolved links are not those of the new content then.
+    fn has_changed(&self) -> bool {
+        self.list.has_changed()
+    }
+
+    fn clone_as_obj_list(&self) -> *mut u8 {
+        self.clone_list().into_obj_list() // Throws
+    }
+
+    fn as_list(&self) -> Option<&dyn ListBase> {
+        Some(self)
+    }
+
+    fn as_link_list(&self) -> Option<&LnkLst> {
+        Some(self)
+    }
+}
+
+/// These update the indices first, and then change the inner list at the real ones.
+impl ListBase for LnkLst {
+    unsafe fn insert_any(&self, ndx: usize, value: Mixed) {
+        self.update_if_needed(); // Throws
+        // SAFETY: same contract.
+        unsafe { self.list.insert(self.unresolved.to_real(ndx), self.list.value_of(&value)) } // Throws
+    }
+
+    unsafe fn set_any(&self, ndx: usize, value: Mixed) {
+        self.update_if_needed(); // Throws
+        // SAFETY: same contract.
+        unsafe { self.list.set(self.unresolved.to_real(ndx), self.list.value_of(&value)) }; // Throws
+    }
+
+    fn remove_range(&self, from: usize, to: usize) {
+        self.update_if_needed(); // Throws
+        self.list.remove_range(self.unresolved.to_real(from), self.unresolved.to_real(to)); // Throws
+        self.update_unresolved(); // Throws
+    }
+
+    fn move_element(&self, from: usize, to: usize) {
+        self.update_if_needed(); // Throws
+        self.list.move_element(self.unresolved.to_real(from), self.unresolved.to_real(to)) // Throws
+    }
+
+    fn data_type(&self) -> i32 {
+        KeyE::DATA_TYPE
+    }
+}
+
+// SAFETY: this is the offset of that part.
+unsafe impl ObjListClass for LnkLst {
+    const OBJ_LIST: usize = offset_of!(LnkLst, as_obj_list);
+
+    fn len(&self) -> usize {
+        self.len()
+    }
+
+    fn target_table(&self) -> TableRef {
+        self.list.base().target_table() // Throws
+    }
+
+    fn key(&self, ndx: usize) -> i64 {
+        self.get(ndx)
+    }
+
+    fn object(&self, ndx: usize) -> Obj {
+        self.object(ndx)
+    }
+
+    fn sync_if_needed(&self) {
+        self.update_if_needed(); // Throws
+    }
+
+    fn add_dependencies(&self, versions: &mut StdVec<[u64; 2]>) {
+        if self.is_attached() {
+            let table = self.obj().table(); // Throws
+            versions.push([table.key().into(), table.content_version()]); // Throws
+        }
+    }
+
+    fn clone_list(&self) -> Self {
+        self.update_if_needed(); // Throws
+        self.copy() // Throws
+    }
+
+    fn owning_obj(&self) -> Obj {
+        self.obj().clone()
+    }
+
+    fn owning_col_key(&self) -> i64 {
+        self.col_key()
+    }
+}

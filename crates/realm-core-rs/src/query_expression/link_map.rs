@@ -6,6 +6,7 @@
 //! query_engine/strings.rs (StringNodeFulltext owns a LinkMap too).
 
 use crate::lst::lnk_lst::LnkLst;
+use crate::obj_list::ObjListClass;
 use crate::bplustree::TreeRef;
 use crate::table::Table;
 use super::*;
@@ -21,13 +22,10 @@ use crate::array_backlink::{
     get_backlink as array_backlink_get_backlink,
     get_backlink_count as array_backlink_get_backlink_count,
 };
-use crate::collection::{update_unresolved, virtual2real_vec as virtual2real};
 use crate::dictionary::Dictionary;
-use crate::exceptions::invalid_argument_c1;
 use crate::lst::key::KeyE;
 use crate::obj::{
-    Obj,
-    build_index as obj_build_index, get_alloc as obj_get_alloc, get_t_key as obj_get_objkey,
+    Obj, get_t_key as obj_get_objkey,
 };
 use crate::obj::collections::{
     get_linkcollection_ptr as obj_get_linkcollection_ptr,
@@ -35,7 +33,6 @@ use crate::obj::collections::{
 use crate::table::columns::get_opposite_column as table_get_opposite_column;
 use crate::table_ref::{const_table_ref_bool, const_table_ref_deref};
 use crate::terminate::terminate as util_terminate;
-use crate::collection::out_of_bounds as collection_out_of_bounds;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 
 /// `PathElement::Type`
@@ -68,28 +65,10 @@ const _: () = assert!(core::mem::size_of::<LinkFn>() == 16);
 
 #[allow(clashing_extern_declarations)]
 extern "C" {
-    #[link_name = "_ZTVN5realm6LnkLstE"]
-    static LNKLST_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm3LstINS_6ObjKeyEEE"]
-    static LST_OBJKEY_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm19ObjCollectionParentE"]
-    static OCP_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTIN5realm15InvalidArgumentE"]
-    static TI_INVALID_ARGUMENT: u8;
 }
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm6LnkLst4sizeEv"]
-    fn lnklst_size(this: *const u8) -> usize;
-    #[link_name = "_ZN5realm15InvalidArgumentD1Ev"]
-    fn invalid_argument_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm3LstINS_6ObjKeyEE4sizeEv"]
-    fn lst_objkey_size(this: *const u8) -> usize;
-    #[link_name = "_ZNK5realm3LstINS_6ObjKeyEE16init_from_parentEb"]
-    fn lst_objkey_init_from_parent(this: *const u8, allow_create: bool) -> u32;
-    #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
-    fn allocator_get_content_version(alloc: *mut u8) -> u64;
 }
 
 // ---------------------------------------------------------------------------
@@ -509,20 +488,6 @@ fn terminate_map_links() -> ! {
     }
 }
 
-/// A `LnkLst` local destroyed on scope exit (`~LnkLst()`: own vptrs, then
-/// `~Lst<ObjKey>` and `~ObjCollectionBase<LstBase>`).
-#[repr(C, align(16))]
-struct LocalLnkLst([u8; L::LnkLst_SIZE]);
-struct LnkLstGuard(*mut u8);
-impl Drop for LnkLstGuard {
-    fn drop(&mut self) {
-        // SAFETY: an `LnkLstGuard` is made only over a built `LnkLst`.
-        unsafe {
-            LnkLst::destroy(self.0.cast());
-        }
-    }
-}
-
 /// `bool LinkMap::map_links(size_t column, ObjKey key, LinkMapFunction) const`
 ///
 /// # Safety
@@ -562,11 +527,8 @@ pub unsafe extern "C-unwind" fn link_map_map_links_key(lm: *const u8, column: us
                     });
                 }
                 PE_NDX => {
-                    let mut l = LocalLnkLst([0; L::LnkLst_SIZE]);
-                    let lp = l.0.as_mut_ptr();
-                    lnklst_c1(lp, obj.ptr(), col);
-                    let _g = LnkLstGuard(lp);
-                    let sz = lnklst_size(lp);
+                    let list = LnkLst::of(&*obj.ptr().cast::<Obj>(), col); // Throws
+                    let sz = list.len();
                     if sz != 0 {
                         let mut ndx: usize = rd(pe, ECK_INDEX);
                         if ndx == NPOS {
@@ -574,7 +536,7 @@ pub unsafe extern "C-unwind" fn link_map_map_links_key(lm: *const u8, column: us
                         } else if ndx >= sz {
                             return true;
                         }
-                        if !link_map_map_links_key(lm, column + 1, lnklst_get(lp, ndx), f) {
+                        if !link_map_map_links_key(lm, column + 1, ObjListClass::key(&list, ndx), f) {
                             return false;
                         }
                     }
@@ -853,179 +815,6 @@ pub unsafe extern "C-unwind" fn link_map_copy_c1(this: *mut u8, other: *const u8
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         link_map_copy(this, other);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// LnkLst
-// ---------------------------------------------------------------------------
-
-fn throw_invalid_argument(msg: &[u8]) -> ! {
-    let pe = crate::cxx::PendingException::new(L::InvalidArgument_SIZE);
-    // SAFETY: the pending exception has room for an `InvalidArgument`, built
-    // from `msg`'s bytes; it is thrown with that type's typeinfo and destructor.
-    unsafe {
-        invalid_argument_c1(pe.ptr(), 0xbb9, msg.len(), msg.as_ptr());
-        pe.throw(&raw const TI_INVALID_ARGUMENT, invalid_argument_d1_c)
-    }
-}
-/// # Safety
-///
-/// `p` points to a live `InvalidArgument`, which is dead afterwards.
-unsafe extern "C" fn invalid_argument_d1_c(p: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        invalid_argument_d1(p)
-    }
-}
-
-/// `LnkLst::LnkLst(const Obj& owner, ColKey col_key)` (with `Lst<ObjKey>`'s
-/// constructor and `set_owner` inlined): every member as the oracle's stores
-/// leave it.
-///
-/// # Safety
-///
-/// `this` is uninitialized storage for a `LnkLst`; `owner` points to a live
-/// `Obj` with the list column `col`.
-pub unsafe extern "C-unwind" fn lnklst_c1(this: *mut u8, owner: *const u8, col: i64) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let vt = (&raw const LNKLST_VTABLE).cast::<u8>();
-        wr::<*const u8>(this, 0, vt.add(0x10));
-        wr::<*const u8>(this, 8, vt.add(0x1d8));
-        core::ptr::write_bytes(this.add(0x10), 0, 0x18);
-        core::ptr::write_bytes(this.add(0x40), 0, 0x10);
-        wr::<u8>(this, 0x50, 0);
-        core::ptr::write_bytes(this.add(0x58), 0, 0x10);
-        wr::<i64>(this, 0x68, -1);
-        wr::<u64>(this, 0x70, 0);
-        core::ptr::write_bytes(this.add(0x78), 0, 0x10);
-        wr::<i64>(this, 0x88, -1);
-        wr::<u32>(this, 0x90, 0);
-        wr::<u8>(this, 0x94, 0);
-        core::ptr::write_bytes(this.add(0x98), 0, 0x10);
-        wr::<u64>(this, 0xa8, 0);
-        wr::<i64>(this, 0xb0, col);
-        core::ptr::write_bytes(this.add(0xb8), 0, 0x10);
-        wr::<u32>(this, 0xc8, 0);
-        wr::<u8>(this, 0xcc, ((col >> 26) & 1) as u8);
-        core::ptr::write_bytes(this.add(0xd0), 0, 0x18);
-        wr::<*const u8>(this, 0x38, (&raw const OCP_VTABLE).cast::<u8>().add(0x10));
-        let lvt = (&raw const LST_OBJKEY_VTABLE).cast::<u8>();
-        wr::<*const u8>(this, 0x28, lvt.add(0x10));
-        wr::<*const u8>(this, 0x30, lvt.add(0x190));
-        // check_column_type<ObjKey>(col_key)
-        let ty = col_type(col);
-        if col & ATTR_LIST == 0 {
-            if ty != 6 {
-                unwind_lnklst(this, || throw_invalid_argument(b"Property not a list"));
-            }
-            if col != i64::MAX {
-                unwind_lnklst(this, || throw_invalid_argument(b"Property not a list or set"));
-            }
-        } else if col != i64::MAX && ty != COL_TYPE_LINK {
-            unwind_lnklst(this, || throw_invalid_argument(b"Property not a list or set"));
-        }
-        // set_owner(owner, col_key)
-        let g = LnkLstGuard(this);
-        wr::<*mut u8>(this, 0xd0, this.add(0x38));
-        core::ptr::copy_nonoverlapping(owner, this.add(0x58), 0x3d);
-        let idx = obj_build_index(owner.cast(), col);
-        wr::<u64>(this, 0xa8, idx);
-        if rd::<u64>(owner, 0) != 0 || rd::<u64>(owner, 8) != 0 {
-            wr::<*mut u8>(this, 0xd8, obj_get_alloc(owner.cast()));
-        }
-        core::mem::forget(g);
-    }
-}
-/// Runs `f` (which throws) with the partly built `LnkLst` destroyed on unwind.
-///
-/// # Safety
-///
-/// `this` points to a partly built `LnkLst` whose bases are built.
-unsafe fn unwind_lnklst(this: *mut u8, f: impl FnOnce()) {
-    struct G(*mut u8);
-    impl Drop for G {
-        fn drop(&mut self) {
-            // SAFETY: `G` is made only over a `LnkLst` whose list and
-            // `ObjCollectionBase` parts are built (the caller's contract).
-            unsafe {
-                LnkLst::destroy(self.0.cast());
-            }
-        }
-    }
-    let g = G(this);
-    f();
-    core::mem::forget(g);
-}
-
-/// `ObjKey LnkLst::get(size_t ndx) const` (inline, emitted out of line):
-/// `ObjCollectionBase::update_if_needed()`, the bounds check against
-/// `size()`, then `m_tree->get(virtual2real(ndx))`.
-///
-/// # Safety
-///
-/// `this` points to a live `LnkLst` (an index past the end throws).
-pub unsafe extern "C-unwind" fn lnklst_get(this: *mut u8, ndx: usize) -> i64 {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        const UNRESOLVED: usize = 0x10;
-        const LIST: usize = 0x28;
-        const CONTENT_VERSION: usize = 0xb8;
-        const STORAGE_VERSION: usize = 0xc8;
-        const PARENT: usize = 0xd0;
-        const ALLOC: usize = 0xd8;
-        const TREE: usize = 0xe0;
-        let list = this.add(LIST);
-        let unres = this.add(UNRESOLVED) as *mut CxxVec<8>;
-        let parent: *mut u8 = rd(this, PARENT);
-        // UpdateStatus: Detached 0, Updated 1, NoChange 2
-        let mut detached = parent.is_null();
-        if !detached {
-            let f: unsafe extern "C-unwind" fn(*mut u8) -> u32 = core::mem::transmute(vfn(parent, 0x50));
-            let st = f(parent);
-            if st == 0 {
-                detached = true;
-            } else {
-                let cv = allocator_get_content_version(rd(this, ALLOC));
-                let g: unsafe extern "C-unwind" fn(*mut u8) -> u32 = core::mem::transmute(vfn(parent, 0x78));
-                let sv = g(parent);
-                let mut reinit = true;
-                if cv == rd::<u64>(this, CONTENT_VERSION) && sv == rd::<u32>(this, STORAGE_VERSION) {
-                    if st == 2 {
-                        let t: *mut u8 = rd(this, TREE);
-                        reinit = t.is_null() || rd::<usize>(t, 8) == 0;
-                    } else if st != 1 {
-                        std::process::abort();
-                    }
-                } else {
-                    wr::<u64>(this, CONTENT_VERSION, cv);
-                    wr::<u32>(this, STORAGE_VERSION, sv);
-                }
-                if reinit {
-                    match lst_objkey_init_from_parent(list, false) {
-                        0 => detached = true,
-                        1 => update_unresolved(&*unres.cast(), rd(this, TREE)),
-                        _ => {}
-                    }
-                }
-            }
-        }
-        if detached {
-            let t: *mut u8 = rd(this, TREE);
-            wr::<*mut u8>(this, TREE, core::ptr::null_mut());
-            if !t.is_null() {
-                let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(t, VS_D0));
-                f(t);
-            }
-            (*unres).end = (*unres).begin;
-        }
-        let cur = lst_objkey_size(list) - (*unres).len();
-        if ndx >= cur {
-            collection_out_of_bounds(&*this.cast(), c"get()".as_ptr(), ndx, cur);
-        }
-        let tree_p: *mut u8 = rd(this, TREE);
-        Tree::<KeyE>::from_ptr(tree_p).get(virtual2real(&*unres.cast(), ndx))
     }
 }
 
