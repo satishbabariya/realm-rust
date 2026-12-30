@@ -7943,6 +7943,13 @@ each target, so an ARM build gets its own layouts. The mutexes and condition var
 `pthread_mutex_t` and `pthread_cond_t`. A trap: `readdir64` gives a `*mut dirent64` now, so an offset from the layout probe
 added to it counts in entries, not bytes; the name is read as `(*entry).d_name`.
 
+## A file is a Rust struct, and paths are byte slices
+
+`File` holds its descriptor, its lock flag, its `EncryptedFile` and a `Vec<u8>` path; `File::new()` and
+`File::open_new(path, mode)` make one, and `Drop` closes it, so it may move. The path functions (`file_exists`,
+`file_remove`, `file_move`, `file_copy`, `try_make_dir`, `resolve`, ...) take `&[u8]` and give the system the bytes up to
+the first zero, as `c_str()` did. The error texts keep the C++ names of the calls (`stat() failed`), not `libc::`.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of

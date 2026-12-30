@@ -582,15 +582,15 @@ pub(crate) fn note_file_path(path: &[u8]) -> Vec<u8> {
 
 /// `void DB::delete_files(const std::string& base_path, bool* did_delete, bool delete_lockfile)`
 pub fn db_delete_files(base_path: &StdString, did_delete: Option<&mut bool>, delete_lockfile: u32) {
-    let deleted = CoreFile::Storage.with_path(base_path, |path| file_try_remove(path)); // Throws
+    let deleted = CoreFile::Storage.with_path(base_path, |path| file_try_remove(path.as_bytes())); // Throws
     if let (true, Some(did_delete)) = (deleted, did_delete) {
         *did_delete = true;
     }
-    CoreFile::Note.with_path(base_path, |path| file_try_remove(path)); // Throws
-    CoreFile::Log.with_path(base_path, |path| file_try_remove(path)); // Throws
-    CoreFile::Management.with_path(base_path, |path| try_remove_dir_recursive(path)); // Throws
+    CoreFile::Note.with_path(base_path, |path| file_try_remove(path.as_bytes())); // Throws
+    CoreFile::Log.with_path(base_path, |path| file_try_remove(path.as_bytes())); // Throws
+    CoreFile::Management.with_path(base_path, |path| try_remove_dir_recursive(path.as_bytes())); // Throws
     if delete_lockfile as u8 != 0 {
-        CoreFile::Lock.with_path(base_path, |path| file_try_remove(path)); // Throws
+        CoreFile::Lock.with_path(base_path, |path| file_try_remove(path.as_bytes())); // Throws
     }
 }
 
@@ -626,19 +626,16 @@ pub(crate) fn call_with_lock(realm_path: &StdString, callback: impl FnOnce(&StdS
 /// `callback` must be valid.
 pub unsafe fn db_call_with_lock(realm_path: &StdString, callback: &CallbackWithLock) -> bool {
     CoreFile::Lock.with_path(realm_path, |lockfile_path| {
-        File::with_new(|lockfile| {
-            lockfile.open(lockfile_path.as_bytes(), L::File_access_ReadWrite, L::File_create_Auto, 0); // Throws
-            let lockfile = &*lockfile;
-            let _close = OnDrop::new(|| lockfile.close());
-            // C++ makes the path for a named pipe also where it needs none.
-            CoreFile::Management.with_path(realm_path, |_| ()); // Throws
-            let is_locked = rw_lock(lockfile, 1, 1); // Throws
-            if is_locked {
-                // SAFETY: same contract.
-                unsafe { (callback.call)(callback.object, realm_path) } // Throws
-            }
-            is_locked
-        })
+        let mut lockfile = File::new();
+        lockfile.open(lockfile_path.as_bytes(), L::File_access_ReadWrite, L::File_create_Auto, 0); // Throws
+        // C++ makes the path for a named pipe also where it needs none.
+        CoreFile::Management.with_path(realm_path, |_| ()); // Throws
+        let is_locked = rw_lock(&lockfile, 1, 1); // Throws
+        if is_locked {
+            // SAFETY: same contract.
+            unsafe { (callback.call)(callback.object, realm_path) } // Throws
+        }
+        is_locked
     })
 }
 

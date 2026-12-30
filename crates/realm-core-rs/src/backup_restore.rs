@@ -13,7 +13,6 @@ use core::ffi::{c_char, CStr};
 use core::mem::MaybeUninit;
 
 use crate::abi::layout as L;
-use crate::cxx::with_string;
 use crate::error::attempt;
 use crate::file::{
     file_copy, file_exists, file_move, file_remove, file_try_remove, get_file_pos, get_free_space,
@@ -82,9 +81,9 @@ impl<'a> BackupHandler<'a> {
     }
 
     /// Calls `f` with the path of the backup of this version.
-    fn with_backup<R>(&self, version: i32, f: impl FnOnce(&StdString) -> R) -> R {
+    fn with_backup<R>(&self, version: i32, f: impl FnOnce(&[u8]) -> R) -> R {
         let name = [&self.prefix(), format!("v{version}.backup.realm").as_bytes()].concat();
-        with_string(&name, |name| f(name)) // Throws
+        f(&name) // Throws
     }
 
     /// The first accepted version that has a backup.
@@ -93,23 +92,22 @@ impl<'a> BackupHandler<'a> {
     }
 
     /// Adds a line to the log, if a new logger logs this level. `fmt` gets the time, the name and the age.
-    fn log(&self, level: i32, fmt: &CStr, name: &StdString, age: Option<f64>) {
+    fn log(&self, level: i32, fmt: &CStr, name: &[u8], age: Option<f64>) {
         let log_path = [self.path.as_bytes(), b".backup-log"].concat();
-        File::with_open(&log_path, L::File_mode_Append, |file| {
-            let time = time_text(); // Throws
-            if LogCategory::Storage.default_level() > level {
-                return;
-            }
-            let age_arg = age.map_or(Printable::Empty, Printable::double);
-            let args = [Printable::bytes(&time), Printable::bytes(name.as_bytes()), age_arg];
-            let args = if age.is_some() { &args[..] } else { &args[..2] };
-            let write = |message: &[u8]| {
-                let line = [level_prefix(level).as_bytes(), message, b"\n"].concat();
-                file.write(get_file_pos(file), &line); // Throws
-            };
-            // SAFETY: this constructs the string.
-            unsafe { with_built_string(|message| format_into(message, fmt, args), write) } // Throws
-        }) // Throws
+        let file = File::open_new(&log_path, L::File_mode_Append); // Throws
+        let time = time_text(); // Throws
+        if LogCategory::Storage.default_level() > level {
+            return;
+        }
+        let age_arg = age.map_or(Printable::Empty, Printable::double);
+        let args = [Printable::bytes(&time), Printable::bytes(name), age_arg];
+        let args = if age.is_some() { &args[..] } else { &args[..2] };
+        let write = |message: &[u8]| {
+            let line = [level_prefix(level).as_bytes(), message, b"\n"].concat();
+            file.write(get_file_pos(&file), &line); // Throws
+        };
+        // SAFETY: this constructs the string.
+        unsafe { with_built_string(|message| format_into(message, fmt, args), write) } // Throws
     }
 
     /// `must_restore_from_backup(current_version)`
@@ -123,7 +121,7 @@ impl<'a> BackupHandler<'a> {
         if let Some(version) = self.accepted_backup() {
             self.with_backup(version, |name| {
                 self.log(L::LogLevel_info, c"%1 : Restoring from backup: %2", name, None); // Throws
-                file_move(name, self.path); // Throws
+                file_move(name, self.path.as_bytes()); // Throws
             });
         }
     }
@@ -157,15 +155,15 @@ impl<'a> BackupHandler<'a> {
     }
 
     /// Copies the file to `name`, if there is no such file and enough space.
-    fn back_up(&self, name: &StdString) {
+    fn back_up(&self, name: &[u8]) {
         // Throws
         if file_exists(name) {
             return;
         }
         let mut insufficient = false;
         _ = attempt(|| {
-            let free = get_free_space(self.path); // Throws
-            if free < get_size_static_path(self.path).wrapping_mul(2) {
+            let free = get_free_space(self.path.as_bytes()); // Throws
+            if free < get_size_static_path(self.path.as_bytes()).wrapping_mul(2) {
                 self.log(L::LogLevel_error, c"%1 : Insufficient free space for backup: %2", name, None); // Throws
                 insufficient = true;
             }
@@ -174,18 +172,17 @@ impl<'a> BackupHandler<'a> {
             return;
         }
         self.log(L::LogLevel_info, c"%1 : Creating backup: %2", name, None); // Throws
-        with_string(&[name.as_bytes(), b".part"].concat(), |part| {
-            let copied = attempt(|| {
-                file_copy(self.path, part, 1); // Throws
-                file_move(part, name); // Throws
-                self.log(L::LogLevel_info, c"%1 : Completed backup: %2", name, None); // Throws
+        let part = &[name, b".part"].concat();
+        let copied = attempt(|| {
+            file_copy(self.path.as_bytes(), part, true); // Throws
+            file_move(part, name); // Throws
+            self.log(L::LogLevel_info, c"%1 : Completed backup: %2", name, None); // Throws
+        });
+        if copied.is_err() {
+            _ = attempt(|| {
+                file_try_remove(part); // Throws
+                file_try_remove(name); // Throws
             });
-            if copied.is_err() {
-                _ = attempt(|| {
-                    file_try_remove(part); // Throws
-                    file_try_remove(name); // Throws
-                });
-            }
-        }) // Throws
+        }
     }
 }
