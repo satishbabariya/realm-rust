@@ -20,7 +20,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::error_codes::code;
-use crate::throw::{Class, throw_format};
+use crate::throw::{Class, throw_foreign, throw_format};
 use super::conversion::{from_capi, to_capi, RealmValue, RLM_TYPE_LINK, RLM_TYPE_NULL};
 use super::conversion::{
     RLM_TYPE_BINARY, RLM_TYPE_BOOL, RLM_TYPE_DECIMAL128, RLM_TYPE_DICTIONARY, RLM_TYPE_DOUBLE, RLM_TYPE_FLOAT,
@@ -99,11 +99,6 @@ extern "C" {
     static realm_rs_capi_null_ordering: [u64; ORDERING_WORDS];
 
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
-}
-
-extern "C-unwind" {
-    #[link_name = "_ZSt19__throw_logic_errorPKc"]
-    fn throw_std_logic_error(msg: *const u8) -> !;
 }
 
 // ---------------------------------------------------------------------------
@@ -246,8 +241,7 @@ unsafe fn lock(w: [*mut u8; 2]) -> SharedPtr {
 /// `p` is unconstructed string storage; `s` is null or NUL-terminated.
 unsafe fn string_from_cstr(p: *mut u8, s: *const c_char) {
     if s.is_null() {
-        // SAFETY: the message is NUL-terminated.
-        unsafe { throw_std_logic_error(c"basic_string: construction from null is not valid".as_ptr().cast()) }
+        throw_foreign(Class::StdLogicError, b"basic_string: construction from null is not valid")
     }
     // SAFETY: caller contract.
     unsafe { std_string_from_bytes(p, CStr::from_ptr(s).to_bytes()) }

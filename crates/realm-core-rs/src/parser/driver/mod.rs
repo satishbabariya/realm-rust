@@ -13,7 +13,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 pub use crate::types::StringView;
-use crate::throw::{Class, format, throw};
+use crate::throw::{Class, format, throw, throw_foreign};
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::cxx::operator_delete;
@@ -78,9 +78,6 @@ pub(crate) const CODE_INVALID_QUERY: i32 = 1009;
 pub(crate) const CODE_SYNTAX: i32 = 3008;
 pub(crate) const CODE_INVALID_QUERY_ARG: i32 = 3015;
 
-extern "C-unwind" {
-    fn __cxa_bad_typeid() -> !;
-}
 extern "C" {
     fn __dynamic_cast(p: *const u8, src: *const u8, dst: *const u8, hint: isize) -> *mut u8;
     fn strtol(s: *const u8, end: *mut *mut u8, base: i32) -> i64;
@@ -692,7 +689,7 @@ pub(crate) unsafe fn type_name_of(p: *const u8) -> *const u8 {
     // SAFETY: the caller's contract; the typeinfo sits before the vtable's first slot.
     unsafe {
         if p.is_null() {
-            __cxa_bad_typeid();
+            throw_foreign(Class::StdException, b"std::bad_typeid");
         }
         let vt: *const u8 = rd(p, 0);
         let ti: *const u8 = rd(vt.sub(8), 0);
