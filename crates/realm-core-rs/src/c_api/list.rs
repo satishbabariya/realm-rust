@@ -144,9 +144,6 @@ struct Refs {
 
 extern "C-unwind" {
     static realm_rs_capi_list_refs: Refs;
-
-    #[link_name = "_ZN5realm19ThreadSafeReference7resolveINS_4ListEEET_RKSt10shared_ptrINS_5RealmEE"]
-    fn tsr_resolve_list(ret: *mut u8, this: *mut u8, realm: *const u8) -> *mut u8;
 }
 
 extern "C" {
@@ -718,7 +715,7 @@ pub unsafe extern "C-unwind" fn realm_list_from_thread_safe_reference(realm: *co
         let mut list = StackColl::new(false);
         // SAFETY: `ltsr` is a realm_list::thread_safe_reference, `realm` a
         // realm_t, `list` unconstructed.
-        unsafe { tsr_resolve_list(list.ptr(), ltsr.wrapping_add(TSR_BASE), realm.wrapping_add(REALM_SP)) };
+        unsafe { crate::object_store::thread_safe_reference::tsr_resolve_list(list.ptr(), &mut *ltsr.wrapping_add(TSR_BASE).cast(), &*realm.wrapping_add(REALM_SP).cast()) };
         list.live = true;
         // SAFETY: `list` is live.
         Ptr(unsafe { new_list_wrapper(&mut list) })

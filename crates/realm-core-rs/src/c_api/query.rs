@@ -123,8 +123,6 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm19ThreadSafeReference7resolveINS_7ResultsEEET_RKSt10shared_ptrINS_5RealmEE"]
-    fn tsr_resolve_results(ret: *mut u8, this: *mut u8, realm: *const u8) -> *mut u8;
     #[link_name = "_ZSt19__throw_logic_errorPKc"]
     fn throw_std_logic_error(msg: *const u8) -> !;
 }
@@ -1801,7 +1799,7 @@ pub unsafe extern "C-unwind" fn realm_results_from_thread_safe_reference(realm: 
         let mut local = StackResults::new();
         // SAFETY: `rtsr` is a realm_results::thread_safe_reference and
         // `realm` a realm_t; `local` receives the returned value.
-        unsafe { tsr_resolve_results(local.ptr(), rtsr.add(TSR_BASE), realm.add(REALM_SP)) };
+        unsafe { crate::object_store::thread_safe_reference::tsr_resolve_results(local.ptr(), &mut *rtsr.add(TSR_BASE).cast(), &*realm.add(REALM_SP).cast()) };
         local.built();
         // SAFETY: `local` is live; `p` is unconstructed.
         let p = new_results_from(|p| unsafe { results_move_c1(p, local.ptr()) });

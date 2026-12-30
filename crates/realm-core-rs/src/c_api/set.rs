@@ -70,9 +70,6 @@ extern "C-unwind" {
     fn realm_rs_capi_set_catch_type_mismatch(f: unsafe extern "C-unwind" fn(*mut u8), d: *mut u8) -> bool;
     fn realm_rs_capi_set_catch_no_such_table(f: unsafe extern "C-unwind" fn(*mut u8), d: *mut u8) -> bool;
     fn realm_rs_capi_set_catch_key_not_found(f: unsafe extern "C-unwind" fn(*mut u8), d: *mut u8) -> bool;
-
-    #[link_name = "_ZN5realm19ThreadSafeReference7resolveINS_12object_store3SetEEET_RKSt10shared_ptrINS_5RealmEE"]
-    fn tsr_resolve_set(ret: *mut u8, this: *mut u8, realm: *const u8) -> *mut u8;
 }
 
 extern "C" {
@@ -395,7 +392,7 @@ pub unsafe extern "C-unwind" fn realm_set_from_thread_safe_reference(realm: *con
             throw_tsr_mismatch();
         }
         let mut set = StackSet::new();
-        tsr_resolve_set(set.ptr(), stsr.add(TSR_BASE), realm.add(REALM_SP));
+        crate::object_store::thread_safe_reference::tsr_resolve_set(set.ptr(), &mut *stsr.add(TSR_BASE).cast(), &*realm.add(REALM_SP).cast());
         set.live = true;
         Ptr(new_wrapper(&mut set))
     })

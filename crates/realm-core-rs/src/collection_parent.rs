@@ -521,6 +521,61 @@ pub(crate) fn new_collection(col: i64, level: u8) -> SharedPtr {
     unsafe { SharedPtr::from_raw(collection) }
 }
 
+/// The detached collection that `ThreadSafeReference` resolves `Results` to when the object of
+/// the collection was deleted (thread_safe_reference.cpp): `Dictionary()`, or `Lst<T>()` or
+/// `Set<T>()` for the type of the column, where links are `int64_t` (`NonObjTypeT`), and only
+/// the nullable scalars of `switch_on_type` are `Optional`. Null for any other column.
+pub(crate) fn new_empty_collection(col: i64) -> SharedPtr {
+    use elem::*;
+    if col & COL_ATTR_DICTIONARY != 0 {
+        let dictionary = crate::dictionary::Dictionary::new_empty_unique(); // Throws
+        let owner = Owner { collection: dictionary.cast(), delete: delete_dictionary };
+        let shared = owner.into_shared(&raw const SP_DICTIONARY_VTABLE); // Throws
+        // SAFETY: the dictionary is constructed, and has this base. The only reference is that
+        // of the result.
+        return unsafe {
+            enable_shared_from_this(shared[0].add(L::Dictionary_COLLECTIONPARENT_BASE), shared[1]);
+            SharedPtr::from_raw(shared)
+        };
+    }
+    let list = col & COL_ATTR_LIST != 0;
+    if !list && col & COL_ATTR_SET == 0 {
+        return SharedPtr::null();
+    }
+    macro_rules! of {
+        ($E:ty) => {
+            if list {
+                Lst::<$E>::new_empty_shared()
+            } else {
+                Set::<$E>::new_empty_shared()
+            }
+        };
+    }
+    let nullable = col & COL_NULLABLE != 0;
+    // Throws
+    match (col_type(col), nullable) {
+        (CT_INT, false) | (CT_LINK, _) | (CT_TYPEDLINK, _) => of!(I64),
+        (CT_INT, true) => of!(OptI64E),
+        (CT_BOOL, false) => of!(Bool),
+        (CT_BOOL, true) => of!(OptBoolE),
+        (CT_FLOAT, false) => of!(F32),
+        (CT_FLOAT, true) => of!(OptF32E),
+        (CT_DOUBLE, false) => of!(F64),
+        (CT_DOUBLE, true) => of!(OptF64E),
+        (CT_STRING, _) => of!(StrE),
+        (CT_BINARY, _) => of!(BinE),
+        (CT_TIMESTAMP, _) => of!(TsE),
+        (CT_DECIMAL, _) => of!(Dec),
+        (CT_OBJECTID, false) => of!(OidE),
+        (CT_OBJECTID, true) => of!(OptOidE),
+        (CT_UUID, false) => of!(UuidE),
+        (CT_UUID, true) => of!(OptUuidE),
+        (CT_MIXED, _) if list => LstMixed::new_empty_shared(),
+        (CT_MIXED, _) => Set::<MixE>::new_empty_shared(),
+        _ => unsupported_column_type(),
+    }
+}
+
 /// `get_listbase_ptr(col_key, 0)`: a list without an owner.
 pub(crate) fn new_list(col: i64) -> UniqueCollection<ListBase> {
     // SAFETY: this is a new list.

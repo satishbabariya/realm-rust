@@ -478,6 +478,16 @@ impl<E: LstE> Lst<E> {
         }
     }
 
+    /// `std::shared_ptr<CollectionBase>(std::make_unique<Lst<T>>())`: a list without a column.
+    pub(crate) fn new_empty_shared() -> crate::shared_ptr::SharedPtr {
+        // SAFETY: this constructs a list of this class, which does not throw.
+        let list = unsafe { CxxBox::construct(|this| Self::construct_empty(this)) }.into_raw(); // Throws
+        let owner = Owner { collection: list.cast(), delete: Self::delete };
+        let shared = owner.into_shared(E::sp_vt().cast()); // Throws
+        // SAFETY: the only reference is that of the result.
+        unsafe { crate::shared_ptr::SharedPtr::from_raw(shared) }
+    }
+
     /// `Lst(obj, col_key)`
     ///
     /// # Safety
