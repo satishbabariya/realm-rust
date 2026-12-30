@@ -73,7 +73,6 @@ const CO_WEAK: usize = 0x08;
 const CO_CONFIG: usize = 0x18;
 const CO_SCHEMA_MUTEX: usize = 0x170;
 const CO_CACHED_SCHEMA: usize = 0x198;
-const CO_CACHED_ENGAGED: usize = 0x1b0;
 const CO_SCHEMA_VERSION: usize = 0x1b8;
 const CO_TV_MIN: usize = 0x1c0;
 const CO_TV_MAX: usize = 0x1c8;
@@ -484,37 +483,6 @@ impl Drop for LocalFunction {
     }
 }
 
-/// An `optional<Schema>` local.
-struct OptSchema(SchemaBuf, bool);
-impl OptSchema {
-    fn none() -> Self {
-        OptSchema(SchemaBuf::uninit(), false)
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.ptr()
-    }
-    /// `reset()`
-    ///
-    /// # Safety
-    ///
-    /// The flag is set only while a `Schema` is constructed here.
-    unsafe fn reset(&mut self) {
-        // SAFETY: the caller guarantees the pointers (see `# Safety`).
-        unsafe {
-            if self.1 {
-                self.1 = false;
-                schema_dtor(self.0.ptr());
-            }
-        }
-    }
-}
-impl Drop for OptSchema {
-    fn drop(&mut self) {
-        // SAFETY: `reset` checks the flag that tracks construction.
-        unsafe { self.reset() }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // std::vector helpers
 // ---------------------------------------------------------------------------
@@ -791,7 +759,7 @@ pub unsafe extern "C-unwind" fn get_coordinator(ret: *mut Sp, path: StringData) 
 ///
 /// # Safety
 ///
-/// `c` is zeroed storage for a `RealmCoordinator`.
+/// `c` must be storage for a `RealmCoordinator`.
 unsafe fn rc_construct(c: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -806,7 +774,7 @@ unsafe fn rc_construct(c: *mut u8) {
         }
         wr(c, 0x70, 0u8);
         wr(c, 0x80, 0u16);
-        wr(c, 0xa0, 0u8);
+        config_schema(c.add(CO_CONFIG)).write(None);
         wr(c, 0xa8, u64::MAX);
         for off in [0xc0usize, 0xc8, 0xe0, 0xe8, 0x100, 0x108] {
             wr(c, off, 0u64);
@@ -819,7 +787,7 @@ unsafe fn rc_construct(c: *mut u8) {
         wr(c, 0x150, u64::MAX);
         wr(c, 0x158, 0x10001u32);
         wr(c, 0x190, 0u64);
-        wr(c, 0x1b0, 0u8);
+        cached_schema(c).write(None);
         for off in [0x1c8usize, 0x1f0, 0x208, 0x2d0] {
             wr(c, off, 0u64);
         }
@@ -895,10 +863,7 @@ unsafe fn rc_destroy(c: *mut u8) {
         if !v[0].is_null() {
             operator_delete(v[0], v[2] as usize - v[0] as usize);
         }
-        if rd::<u8>(c, CO_CACHED_ENGAGED) != 0 {
-            wr(c, CO_CACHED_ENGAGED, 0u8);
-            schema_dtor(c.add(CO_CACHED_SCHEMA));
-        }
+        cached_schema(c).drop_in_place();
         let cb: *mut u8 = rd(c, CO_DB + 8);
         if !cb.is_null() {
             sp_release(cb);
@@ -1035,7 +1000,7 @@ pub unsafe extern "C-unwind" fn set_config(this: *mut u8, config: *const u8) {
         if mode == MODE_READ_ONLY && has_init {
             ia(b"Realms opened in read-only mode do not use an initialization function");
         }
-        let has_schema = rd::<u8>(config, C_SCHEMA_ENGAGED) != 0;
+        let has_schema = (*config_schema(config)).is_some();
         if has_schema && rd::<u64>(config, C_SCHEMA_VERSION) == NOT_VERSIONED {
             ia(b"A schema version must be specified when the schema is specified");
         }
@@ -1155,7 +1120,7 @@ pub unsafe extern "C-unwind" fn do_get_cached_realm(ret: *mut Sp, this: *mut u8,
             if rd::<u64>(realm.get(), R_SCHEMA_VERSION) == NOT_VERSIONED {
                 break;
             }
-            if rd::<u8>(config, C_SCHEMA_ENGAGED) != 0 && !schema_eq(realm.get().add(R_SCHEMA), config.add(C_SCHEMA)) {
+            if (*config_schema(config)).as_ref().is_some_and(|schema| schema != schema_of(realm.get())) {
                 throw_logic_error_fmt(
                     crate::error_codes::code::MismatchedConfig,
                     c"Realm at path '%1' already opened on current thread with different schema.",
@@ -1335,20 +1300,11 @@ pub unsafe extern "C-unwind" fn do_get_realm(
         open_db(this);
 
         // auto schema = std::move(config.schema);
-        let mut schema = OptSchema::none();
-        if rd::<u8>(config, C_SCHEMA_ENGAGED) != 0 {
-            schema_move(schema.ptr(), config.add(C_SCHEMA));
-            schema.1 = true;
-        }
+        let mut schema = (*config_schema(config)).take();
         let mut migration = LocalFunction::empty();
         function_move(migration.ptr(), config.add(C_MIGRATION));
         let mut initialization = LocalFunction::empty();
         function_move(initialization.ptr(), config.add(C_INIT));
-        // config.schema = {};
-        if rd::<u8>(config, C_SCHEMA_ENGAGED) != 0 {
-            wr(config, C_SCHEMA_ENGAGED, 0u8);
-            schema_dtor(config.add(C_SCHEMA));
-        }
 
         let coordinator = shared_from_this(this);
         make_shared_realm(realm, config, version, coordinator);
@@ -1359,34 +1315,19 @@ pub unsafe extern "C-unwind" fn do_get_realm(
             rc_terminate(c"Cannot use Audit interface if Realm Core is built without Sync", 361);
         }
 
-        if cache && version.engaged as u8 != 0 && schema.1 {
-            let mut init = LocalFunction::empty();
-            let mut mig = LocalFunction::empty();
-            let mut tmp = LocalSchema::uninit();
-            let t = tmp.build(|p| schema_move(p, schema.ptr()));
-            crate::object_store::shared_realm::schema::update_schema((*realm)[0], t, 0, mig.ptr().cast(), init.ptr().cast(), 0);
-            drop(tmp);
-            drop(mig);
-            drop(init);
-            schema.reset();
+        if cache && version.engaged as u8 != 0 {
+            if let Some(schema) = schema.take() {
+                update_schema((*realm)[0], schema, 0, &StdFunction::empty(), &StdFunction::empty(), false);
+            }
         }
 
         (*realm_lock).unlock();
-        if schema.1 {
-            let mut init = LocalFunction::empty();
-            function_move(init.ptr(), initialization.ptr());
-            let mut mig = LocalFunction::empty();
-            function_move(mig.ptr(), migration.ptr());
-            let mut tmp = LocalSchema::uninit();
-            let t = tmp.build(|p| schema_move(p, schema.ptr()));
-            crate::object_store::shared_realm::schema::update_schema((*realm)[0], t, rd(config, C_SCHEMA_VERSION), mig.ptr().cast(), init.ptr().cast(), 0);
-            drop(tmp);
-            drop(mig);
-            drop(init);
+        if let Some(schema) = schema {
+            let version = rd(config, C_SCHEMA_VERSION);
+            update_schema((*realm)[0], schema, version, &*migration.ptr().cast(), &*initialization.ptr().cast(), false);
         }
         drop(initialization);
         drop(migration);
-        drop(schema);
     }
 }
 
@@ -1789,66 +1730,66 @@ pub unsafe extern "C-unwind" fn wake_up_notifier_worker(this: *mut u8) {
 // The schema cache
 // ---------------------------------------------------------------------------
 
-/// `bool get_cached_schema(Schema& schema, uint64_t& schema_version, uint64_t& transaction) const noexcept`
+/// `m_cached_schema`, which is an ordinary Rust value in the memory of a C++ class.
 ///
 /// # Safety
+/// `coordinator` must be storage for a `RealmCoordinator`.
+unsafe fn cached_schema(coordinator: *mut u8) -> *mut Option<Schema> {
+    // SAFETY: same contract.
+    unsafe { coordinator.add(CO_CACHED_SCHEMA).cast() }
+}
+
+/// What the realms of a file know about its schema.
+pub(super) struct CachedSchema {
+    pub(super) schema: Schema,
+    pub(super) version: u64,
+    /// The last transaction that is known to have this schema.
+    pub(super) transaction_version: u64,
+}
+
+/// `get_cached_schema(schema, schema_version, transaction)`
 ///
-/// `this` points to a live `RealmCoordinator`. `schema` points to a live `Schema`; `schema_version` and `transaction` are writable.
-pub unsafe extern "C-unwind" fn get_cached_schema(this: *mut u8, schema: *mut u8, schema_version: *mut u64, transaction: *mut u64) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+/// # Safety
+/// `this` must be a `RealmCoordinator`.
+pub(super) unsafe fn get_cached_schema(this: *mut u8) -> Option<CachedSchema> {
+    // SAFETY: same contract. The mutex is for the schema and the versions.
     unsafe {
         let _lock = Guard::new(this.add(CO_SCHEMA_MUTEX));
-        if rd::<u8>(this, CO_CACHED_ENGAGED) == 0 {
-            return false;
-        }
-        schema_copy_assign(schema, this.add(CO_CACHED_SCHEMA));
-        *schema_version = rd(this, CO_SCHEMA_VERSION);
-        *transaction = rd(this, CO_TV_MAX);
-        true
+        (*cached_schema(this)).as_ref().map(|schema| CachedSchema {
+            schema: schema.clone(),
+            version: rd(this, CO_SCHEMA_VERSION),
+            transaction_version: rd(this, CO_TV_MAX),
+        })
     }
 }
 
-/// `void cache_schema(Schema const& new_schema, uint64_t new_schema_version, uint64_t transaction_version)`
+/// `cache_schema(new_schema, new_schema_version, transaction_version)`
 ///
 /// # Safety
-///
-/// `this` points to a live `RealmCoordinator`. `new_schema` points to a live `Schema`.
-pub unsafe extern "C-unwind" fn cache_schema(this: *mut u8, new_schema: *const u8, new_schema_version: u64, transaction_version: u64) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+/// `this` must be a `RealmCoordinator`.
+pub(super) unsafe fn cache_schema(this: *mut u8, new_schema: &Schema, new_schema_version: u64, transaction_version: u64) {
+    // SAFETY: same contract. The mutex is for the schema and the versions.
     unsafe {
         let _lock = Guard::new(this.add(CO_SCHEMA_MUTEX));
-        if transaction_version < rd::<u64>(this, CO_TV_MAX) {
+        if transaction_version < rd::<u64>(this, CO_TV_MAX) || new_schema.is_empty() || new_schema_version == NOT_VERSIONED {
             return;
         }
-        let empty = rd::<*mut u8>(new_schema, 0) == rd::<*mut u8>(new_schema, 8);
-        if empty || new_schema_version == NOT_VERSIONED {
-            return;
-        }
-        if rd::<u8>(this, CO_CACHED_ENGAGED) != 0 {
-            schema_copy_assign(this.add(CO_CACHED_SCHEMA), new_schema);
-        } else {
-            schema_copy(this.add(CO_CACHED_SCHEMA), new_schema);
-            wr(this, CO_CACHED_ENGAGED, 1u8);
-        }
+        *cached_schema(this) = Some(new_schema.clone());
         wr(this, CO_SCHEMA_VERSION, new_schema_version);
         wr(this, CO_TV_MIN, transaction_version);
         wr(this, CO_TV_MAX, transaction_version);
     }
 }
 
-/// `void clear_schema_cache_and_set_schema_version(uint64_t new_schema_version)`
+/// `clear_schema_cache_and_set_schema_version(new_schema_version)`
 ///
 /// # Safety
-///
-/// `this` points to a live `RealmCoordinator`.
-pub unsafe extern "C-unwind" fn clear_schema_cache_and_set_schema_version(this: *mut u8, new_schema_version: u64) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+/// `this` must be a `RealmCoordinator`.
+pub(super) unsafe fn clear_schema_cache_and_set_schema_version(this: *mut u8, new_schema_version: u64) {
+    // SAFETY: same contract. The mutex is for the schema and the versions.
     unsafe {
         let _lock = Guard::new(this.add(CO_SCHEMA_MUTEX));
-        if rd::<u8>(this, CO_CACHED_ENGAGED) != 0 {
-            wr(this, CO_CACHED_ENGAGED, 0u8);
-            schema_dtor(this.add(CO_CACHED_SCHEMA));
-        }
+        *cached_schema(this) = None;
         wr(this, CO_SCHEMA_VERSION, new_schema_version);
     }
 }
@@ -1862,7 +1803,7 @@ pub unsafe extern "C-unwind" fn advance_schema_cache(this: *mut u8, previous: u6
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let _lock = Guard::new(this.add(CO_SCHEMA_MUTEX));
-        if rd::<u8>(this, CO_CACHED_ENGAGED) == 0 {
+        if (*cached_schema(this)).is_none() {
             return;
         }
         let min: u64 = rd(this, CO_TV_MIN);

@@ -9,7 +9,7 @@ use super::access::{is_object_type, results_do_get_type, results_ensure_up_to_da
 use super::ops::results_do_get_query;
 use super::*;
 use crate::db::p_bytes;
-use crate::object_store::schema::string_for_property_type;
+use crate::object_store::object_schema::PropertyType;
 use crate::string_data::StringData;
 use core::mem::MaybeUninit;
 use crate::table_ref::const_table_ref_deref;
@@ -126,7 +126,7 @@ unsafe fn unsupported_operation(col: i64, table: *const u8, operation: &[u8]) ->
     // SAFETY: the caller guarantees the table and column; each StringData is null with
     // size 0 or points to `size` bytes.
     unsafe {
-        let ty = u32::from(crate::object_store::object_schema::from_core_type_col(col));
+        let ty = PropertyType::of_column(col);
         let collection_type: &[u8] = if col & 0x3800_0000 != 0 {
             match table_get_collection_type(table, col) {
                 19 => b"list",
@@ -137,7 +137,7 @@ unsafe fn unsupported_operation(col: i64, table: *const u8, operation: &[u8]) ->
         } else {
             b"property"
         };
-        let column_type = string_for_property_type((ty & !PT_COLLECTION) as u16);
+        let column_type = PropertyType(ty.0 & !(PT_COLLECTION as u16)).name().as_bytes();
         let nullable: &[u8] = if col & 0x400_0000 != 0 { b"?" } else { b"" };
         let class_name = table_get_class_name(Table::from_ptr(table));
         let column_name = Table::from_ptr(table).column_name(col);

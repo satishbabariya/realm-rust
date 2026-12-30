@@ -22,6 +22,7 @@ pub mod results_notifier;
 pub mod set;
 pub mod collection_notifier;
 pub mod deep_change_checker;
+mod deque;
 #[allow(clippy::module_inception)]
 pub mod object_store;
 pub mod weak_realm_notifier;

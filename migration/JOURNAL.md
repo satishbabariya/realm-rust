@@ -7361,6 +7361,29 @@ no table (error 2015).
 internal functions now, or gone if Rust does not call them. The modules in `lib.rs` are `pub(crate)` now. While they were
 `pub`, the compiler took every `pub` function for used, and it did not report one that nothing calls.
 
+## Schemas as ordinary Rust types (milestone 3)
+
+`Schema`, `ObjectSchema`, `Property` and `SchemaChange` are ordinary Rust types (`object_store/{object_schema,schema}.rs`,
+both without unsafe code). `object_store/object_store.rs` reads and changes a file with them. What to know:
+
+- A name (`Name`) keeps a NUL after its bytes, because the C API gives out pointers to the names of the realm's schema. They
+  are valid until the schema changes, as in C++.
+- `Realm`, `RealmConfig` and `RealmCoordinator` still have their C++ layouts, and hold a `Schema` or `Option<Schema>` in the
+  bytes where the C++ class has its vector. Zeroed memory is not `None`: whatever makes such a class must write it.
+- `std::unordered_set<std::string>` decides the order in which `Schema::validate()` and `compare()` treat embedded orphans,
+  and that order reaches the file. `NameSet` has the same order (its test has orders that libstdc++ printed).
+- `std::sort` puts equal names in an order that the error messages show, so `std_sort` sorts them.
+- `realm_schema_t` owns its schema or borrows that of a realm. The handle that a callback gets borrows it, and
+  `realm_clone` of it makes a copy.
+- The schema exceptions of C++ (`SchemaMismatchException` and so on) are `LogicError`s with the same code and message. The C
+  API shows nothing else of them.
+- Sort and distinct of `Results` by the names of properties are gone: the C API puts them into a query text instead.
+- The unwind probe's section on `c_api/util.cpp` does not log the allocations of handles any more, because those of a schema
+  are different now. It still tests what the functions give and the errors.
+- `realm_set_find` and `realm_set_erase` catch the exact classes `NotNullable` and `PropertyTypeMismatch` in C++, so throwing
+  their base class there was a bug that only the random tests of sets found. The check now returns why a column cannot have a
+  value, and nothing is thrown and caught. Before an exception gets a simpler class, look for its `_ZTI` name in the crate.
+
 ## Results exports that nothing links to any more
 
 With the Results and thread-safe reference sections gone from the unwind probe, 58 exports of

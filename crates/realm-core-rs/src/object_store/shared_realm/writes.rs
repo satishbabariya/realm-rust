@@ -9,7 +9,7 @@
 
 use crate::libstdcxx::StdString;
 use super::*;
-use crate::object_store::schema::Dq;
+use crate::object_store::deque::Dq;
 use crate::transaction::{
     async_complete_writes as transaction_async_complete_writes,
     promote_to_async as transaction_promote_to_async, Transaction,
@@ -936,7 +936,6 @@ pub unsafe extern "C-unwind" fn async_cancel_transaction(this: *mut u8, handle: 
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm17begin_transactionEv"]
 pub unsafe extern "C-unwind" fn begin_transaction(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -981,7 +980,6 @@ pub unsafe extern "C-unwind" fn do_begin_transaction(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm18commit_transactionEv"]
 pub unsafe extern "C-unwind" fn commit_transaction(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1020,7 +1018,6 @@ pub unsafe extern "C-unwind" fn commit_transaction(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm18cancel_transactionEv"]
 pub unsafe extern "C-unwind" fn cancel_transaction(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1041,29 +1038,6 @@ pub unsafe extern "C-unwind" fn cancel_transaction(this: *mut u8) {
                 check_pending_write_requests(this);
             }
         }
-    }
-}
-
-/// `void invalidate()`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm10invalidateEv"]
-pub unsafe extern "C-unwind" fn invalidate(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_thread(this);
-        verify_open(this);
-        if rd::<usize>(this, R_SENDING) != 0 {
-            // Kept for compatibility: invalidating while sending notifications is
-            // a no-op.
-            return;
-        }
-        if is_in_transaction(this) {
-            cancel_transaction(this);
-        }
-        do_invalidate(this);
     }
 }
 
@@ -1176,7 +1150,6 @@ pub unsafe extern "C-unwind" fn notify(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm7refreshEv"]
 pub unsafe extern "C-unwind" fn refresh(this: *mut u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {

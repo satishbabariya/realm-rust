@@ -33,11 +33,8 @@ use crate::obj::Obj;
 use crate::object_store::collection::{Accessor, Collection, Dictionary, List, Set};
 use crate::object_store::object::Object;
 use crate::object_store::results::results_table_c1;
-use crate::object_store::schema::{vbegin, OS_PERSISTED, PROPERTY_SIZE, P_COLUMN_KEY};
 use crate::object_store::shared_realm::read_group;
 use crate::object_store::thread_safe_reference::ThreadSafeReference;
-use crate::query::inline::rd;
-use crate::serializer::s_bytes;
 use crate::shared_ptr::SharedPtr;
 use crate::table::columns::get_link_target;
 use crate::table::objects::{
@@ -358,8 +355,8 @@ pub(crate) extern "C-unwind" fn realm_object_create(realm: &RealmHandle, class: 
     wrap_err(|| {
         let table = table_of(realm, class); // Throws
         if get_primary_key_column(table) != NULL_COL_KEY {
-            // SAFETY: the realm of a handle is alive. An `ObjectSchema` starts with its name.
-            let name = unsafe { s_bytes(schema_for_table(realm.realm, class)) }; // Throws
+            // SAFETY: the realm of a handle is alive.
+            let name = &unsafe { schema_for_table(realm.realm, class) }.name; // Throws
             let format = c"'%1' does not have a primary key defined";
             throw_format(Class::LogicError, code::MissingPrimaryKey, format, &[p_bytes(name)]);
         }
@@ -625,16 +622,11 @@ pub(crate) unsafe extern "C-unwind" fn realm_get_values(
 pub(super) fn value_by_property_index(object: &Object, index: usize) -> RealmValue {
     object.verify_attached(); // Throws
     let Some(class) = object.schema() else { crate::group::throw_no_such_table() };
-    // SAFETY: the class is one in the schema of the realm, and it has a vector of properties.
-    let col = unsafe {
-        let properties = class.add(OS_PERSISTED);
-        let count = (rd::<usize>(properties, size_of::<usize>()) - vbegin(properties) as usize) / PROPERTY_SIZE;
-        if index >= count {
-            crate::throw::throw_out_of_bounds(b"realm_get_value_by_property_index()", index, count);
-        }
-        rd(vbegin(properties).add(index * PROPERTY_SIZE), P_COLUMN_KEY)
+    let properties = &class.persisted_properties;
+    let Some(property) = properties.get(index) else {
+        crate::throw::throw_out_of_bounds(b"realm_get_value_by_property_index()", index, properties.len());
     };
-    value_of(object.obj(), col) // Throws
+    value_of(object.obj(), property.column_key) // Throws
 }
 
 /// Checks all values, and then sets them.
