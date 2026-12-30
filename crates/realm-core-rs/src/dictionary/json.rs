@@ -1,36 +1,27 @@
 //! `Dictionary::to_json`. Nested collections are printed through a local `DummyParent` that hands out the ref.
 
-use core::mem::{offset_of, transmute};
+use core::mem::transmute;
 use core::ptr::null_mut;
 
 use super::nested::print_mixed;
-use super::{collection_parent_d2, Dictionary};
+use super::Dictionary;
 use crate::abi::layout as L;
-use crate::collection::base::CollectionParent;
+use crate::collection::base::{CollectionParent, CollectionType, UpdateStatus};
+use crate::libstdcxx::LocalVec;
 use crate::lst::mixed::LstMixed;
 use crate::obj::{ctor_c1 as obj_c1, Obj};
+use crate::path_element::{FullPath, Path};
 use crate::to_json::mixed_to_json;
 use crate::to_string::OStream;
+use crate::transact_log::StableIndex;
 pub use crate::types::FunctionRef;
 use crate::types::{data_type, Mixed, TableRef};
 
-extern "C" {
-    fn realm_rs_dict_vt_dummy_parent() -> *const u8;
-}
-
-/// `DummyParent`: a `CollectionParent` with an object without a key, for `get_table()`, and
-/// the ref of its only collection.
-#[repr(C)]
+/// `DummyParent`: an object without a key, for its table, as the parent of one collection.
 pub(crate) struct DummyParent {
-    parent: CollectionParent,
-    pub(crate) obj: Obj,
-    pub(crate) r#ref: usize,
+    obj: Obj,
+    r#ref: usize,
 }
-const _: () = {
-    assert!(size_of::<DummyParent>() == L::DummyParent_SIZE);
-    assert!(offset_of!(DummyParent, obj) == L::DummyParent_m_obj);
-    assert!(offset_of!(DummyParent, r#ref) == L::DummyParent_m_ref);
-};
 
 impl DummyParent {
     /// `DummyParent(table, ref)`
@@ -39,28 +30,46 @@ impl DummyParent {
     /// `table` must be null or have an accessor, which may be detached.
     pub(crate) unsafe fn new(table: TableRef, r#ref: usize) -> Self {
         let mut obj = Obj::null();
-        // SAFETY: same contract. The function returns the address of the vtable.
-        let vptr = unsafe {
-            obj_c1(&mut obj, table.table, table.version, null_mut(), 0, -1, 0); // Throws
-            realm_rs_dict_vt_dummy_parent().add(0x10)
-        };
-        DummyParent { parent: CollectionParent::new(vptr, 0), obj, r#ref }
-    }
-
-    pub(crate) fn as_parent(&self) -> &CollectionParent {
-        &self.parent
-    }
-
-    pub(crate) fn ptr(&mut self) -> *mut u8 {
-        (&raw mut *self).cast()
+        // SAFETY: same contract.
+        unsafe { obj_c1(&mut obj, table.table, table.version, null_mut(), 0, -1, 0) }; // Throws
+        DummyParent { obj, r#ref }
     }
 }
 
-impl Drop for DummyParent {
-    fn drop(&mut self) {
-        // SAFETY: the parent is constructed.
-        unsafe { collection_parent_d2(self.ptr()) }
+impl CollectionParent for DummyParent {
+    fn path(&self) -> FullPath {
+        FullPath::EMPTY
     }
+    fn short_path(&self) -> Path {
+        Path::EMPTY
+    }
+    fn stable_path(&self) -> LocalVec<StableIndex> {
+        LocalVec::new()
+    }
+    fn add_index(&self, _path: &mut Path, _index: u64) {}
+    fn col_key(&self) -> i64 {
+        L::ColKey_null_value
+    }
+    fn table(&self) -> TableRef {
+        self.obj.table_ref()
+    }
+    fn object(&self) -> &Obj {
+        &self.obj
+    }
+    fn update_if_needed(&self) -> UpdateStatus {
+        UpdateStatus::Updated
+    }
+    fn parent_version(&self) -> u32 {
+        0
+    }
+    fn update_content_version(&self) {}
+    fn collection_ref(&self, _index: u64, _collection_type: CollectionType) -> usize {
+        self.r#ref
+    }
+    fn has_collection(&self, _index: u64, _collection_type: CollectionType) -> bool {
+        true
+    }
+    fn set_collection_ref(&self, _index: u64, _ref: usize, _collection_type: CollectionType) {}
 }
 
 /// Calls a function that takes a `const Mixed&`.
@@ -91,9 +100,9 @@ pub(crate) unsafe fn nested_to_json(
     unsafe {
         let parent = DummyParent::new(table, value.w[0] as usize); // Throws
         if value.is_type(data_type::DICTIONARY) {
-            Dictionary::with_parent(parent.as_parent(), index, |dict| dict.to_json(out, mode, print_link)); // Throws
+            Dictionary::with_parent(&parent, index, |dict| dict.to_json(out, mode, print_link)); // Throws
         } else {
-            LstMixed::with_parent(parent.as_parent(), index, |list| list.to_json(out, mode, print_link)); // Throws
+            LstMixed::with_parent(&parent, index, |list| list.to_json(out, mode, print_link)); // Throws
         }
     }
 }

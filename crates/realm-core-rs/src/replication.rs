@@ -134,7 +134,7 @@ unsafe fn with_value_text(value: &Mixed, f: impl FnOnce(&[u8])) {
 }
 
 /// `coll.get_short_path()` with the name of the column in place of its key.
-fn named_path(collection: &CollectionBase) -> Path {
+fn named_path(collection: &dyn CollectionBase) -> Path {
     let mut path = collection.short_path(); // Throws
     name_first_element(&mut path, collection.table()); // Throws
     path
@@ -167,7 +167,7 @@ impl CollectionId {
         CollectionId { table_key: L::TableKey_null_value, object_key: NULL_OBJ_KEY, path: LocalVec::new() };
 
     /// `CollectionId(collection)`
-    fn of(collection: &CollectionBase) -> Self {
+    fn of(collection: &dyn CollectionBase) -> Self {
         CollectionId {
             table_key: collection.table().key(), // Throws
             object_key: collection.owner_key(),
@@ -332,7 +332,7 @@ impl Replication {
     }
 
     /// `select_collection(coll)`: as [`select_obj`](Self::select_obj).
-    fn select_collection(&self, collection: &CollectionBase) -> bool {
+    fn select_collection(&self, collection: &dyn CollectionBase) -> bool {
         let newly_created =
             self.check_for_newly_created_object(collection.owner_key(), collection.unchecked_table());
         if !self.is_selected_collection(&CollectionId::of(collection)) {
@@ -346,7 +346,7 @@ impl Replication {
     }
 
     /// `select_collection(coll)`, then an instruction with a position in the collection.
-    fn append_at(&self, collection: &CollectionBase, instr: i64, ndx: impl FnOnce() -> usize) {
+    fn append_at(&self, collection: &dyn CollectionBase, instr: i64, ndx: impl FnOnce() -> usize) {
         if self.select_collection(collection) {
             self.append(instr, &[Arg::U(ndx() as u64)]); // Throws
         }
@@ -596,7 +596,7 @@ impl Replication {
     }
 
     /// `void Replication::do_select_collection(const CollectionBase&)`
-    fn do_select_collection(&self, collection: &CollectionBase) {
+    fn do_select_collection(&self, collection: &dyn CollectionBase) {
         if self.select_obj(collection.owner_key(), collection.unchecked_table()) {
             {
                 let path = collection.stable_path(); // Throws
@@ -678,7 +678,7 @@ impl Replication {
     unsafe fn log_operation(
         &self,
         operation: &CStr,
-        collection: &CollectionBase,
+        collection: &dyn CollectionBase,
         value: &Mixed,
         index: &Mixed,
     ) {
@@ -728,7 +728,7 @@ impl Replication {
     /// The data of a string or binary in `value` must be readable.
     pub(crate) unsafe fn list_insert(
         &self,
-        list: &CollectionBase,
+        list: &dyn CollectionBase,
         ndx: usize,
         value: Mixed,
     ) {
@@ -741,14 +741,14 @@ impl Replication {
     ///
     /// # Safety
     /// As for [`Self::list_insert`].
-    pub(crate) unsafe fn list_set(&self, list: &CollectionBase, ndx: usize, value: Mixed) {
+    pub(crate) unsafe fn list_set(&self, list: &dyn CollectionBase, ndx: usize, value: Mixed) {
         self.append_at(list, L::Instruction_CollectionSet, || list.translate_index(ndx)); // Throws
         // SAFETY: same contract.
         unsafe { self.log_operation(c"Set", list, &value, &Mixed::from_int(ndx as i64)) } // Throws
     }
 
     /// `void Replication::list_erase(const CollectionBase&, size_t)`
-    pub(crate) fn list_erase(&self, list: &CollectionBase, ndx: usize) {
+    pub(crate) fn list_erase(&self, list: &dyn CollectionBase, ndx: usize) {
         self.append_at(list, L::Instruction_CollectionErase, || list.translate_index(ndx)); // Throws
         if let Some(logger) = self.would_log(TRACE) {
             let path = named_path(list); // Throws
@@ -759,7 +759,7 @@ impl Replication {
 
     /// `void Replication::list_move(const CollectionBase&, size_t, size_t)`: no instruction if both
     /// positions are the same.
-    pub(crate) fn list_move(&self, list: &CollectionBase, from: usize, to: usize) {
+    pub(crate) fn list_move(&self, list: &dyn CollectionBase, from: usize, to: usize) {
         if self.select_collection(list) {
             let stored_to = list.translate_index(to); // Throws
             let stored_from = list.translate_index(from); // Throws
@@ -779,23 +779,23 @@ impl Replication {
     ///
     /// # Safety
     /// As for [`Self::list_insert`].
-    pub(crate) unsafe fn set_insert(&self, set: &CollectionBase, ndx: usize, value: Mixed) {
+    pub(crate) unsafe fn set_insert(&self, set: &dyn CollectionBase, ndx: usize, value: Mixed) {
         // SAFETY: same contract.
         unsafe { self.list_insert(set, ndx, value) } // Throws
     }
 
     /// `void Replication::set_erase(const CollectionBase&, size_t, Mixed)`
-    pub(crate) fn set_erase(&self, set: &CollectionBase, ndx: usize) {
+    pub(crate) fn set_erase(&self, set: &dyn CollectionBase, ndx: usize) {
         self.list_erase(set, ndx); // Throws
     }
 
     /// `void Replication::set_clear(const CollectionBase&)`
-    pub(crate) fn set_clear(&self, set: &CollectionBase) {
+    pub(crate) fn set_clear(&self, set: &dyn CollectionBase) {
         self.list_clear(set); // Throws
     }
 
     /// `void Replication::list_clear(const CollectionBase&)`
-    pub(crate) fn list_clear(&self, list: &CollectionBase) {
+    pub(crate) fn list_clear(&self, list: &dyn CollectionBase) {
         self.append_at(list, L::Instruction_CollectionClear, || list.len()); // Throws
         if let Some(logger) = self.would_log(TRACE) {
             log(logger, TRACE, c"   Clear '%1'", &[print_path(&named_path(list))]); // Throws
@@ -804,13 +804,13 @@ impl Replication {
 
     /// `void Replication::dictionary_clear(const CollectionBase&)`: the same
     /// code as `list_clear` (the oracle folds the two).
-    pub(crate) fn dictionary_clear(&self, dictionary: &CollectionBase) {
+    pub(crate) fn dictionary_clear(&self, dictionary: &dyn CollectionBase) {
         self.list_clear(dictionary); // Throws
     }
 
     /// `void Replication::link_list_nullify(const Lst<ObjKey>&, size_t)`. The base of a list is at its
     /// start.
-    pub(crate) fn link_list_nullify(&self, list: &CollectionBase, ndx: usize) {
+    pub(crate) fn link_list_nullify(&self, list: &dyn CollectionBase, ndx: usize) {
         self.append_at(list, L::Instruction_CollectionErase, || ndx); // Throws
         if let Some(logger) = self.would_log(TRACE) {
             let args = [print_column(list.table(), list.col_key()), Printable::uint(ndx as u64)];
@@ -824,7 +824,7 @@ impl Replication {
     /// The data of strings and binaries in `key` and `value` must be readable.
     pub(crate) unsafe fn dictionary_insert(
         &self,
-        dictionary: &CollectionBase,
+        dictionary: &dyn CollectionBase,
         ndx: usize,
         key: Mixed,
         value: Mixed,
@@ -840,7 +840,7 @@ impl Replication {
     /// As for [`Self::dictionary_insert`].
     pub(crate) unsafe fn dictionary_set(
         &self,
-        dictionary: &CollectionBase,
+        dictionary: &dyn CollectionBase,
         ndx: usize,
         key: Mixed,
         value: Mixed,
@@ -856,7 +856,7 @@ impl Replication {
     /// The data of a string in `key` must be readable.
     pub(crate) unsafe fn dictionary_erase(
         &self,
-        dictionary: &CollectionBase,
+        dictionary: &dyn CollectionBase,
         ndx: usize,
         key: Mixed,
     ) {

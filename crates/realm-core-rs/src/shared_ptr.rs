@@ -21,11 +21,6 @@ extern "C-unwind" {
 extern "C" {
     #[link_name = "_ZTISt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE"]
     static SP_COUNTED_BASE_TYPE_INFO: u8;
-    #[link_name = "_ZZNSt19_Sp_make_shared_tag5_S_tiEvE5__tag"]
-    static MAKE_SHARED_TAG: [u8; 0];
-    #[link_name = "_ZTSSt19_Sp_make_shared_tag"]
-    static MAKE_SHARED_TAG_NAME: [u8; 0];
-    fn strcmp(a: *const u8, b: *const u8) -> i32;
     #[link_name = "__libc_single_threaded"]
     static SINGLE_THREADED: u8;
 }
@@ -164,28 +159,6 @@ impl<T> InPlaceBlock<T> {
         // SAFETY: same contract.
         unsafe { operator_delete(this.cast(), size_of::<Self>()) }
     }
-
-    /// `_M_get_deleter(type_info)`: the object if that is the type of the tag of `make_shared`, else
-    /// null.
-    ///
-    /// # Safety
-    /// `this` must be such a block, and `type_info` a `std::type_info`.
-    pub(crate) unsafe fn get_deleter(this: *mut Self, type_info: *const u8) -> *mut T {
-        // SAFETY: same contract. The name comes after the vptr. One that starts with `*` is only
-        // compared by address.
-        unsafe {
-            let tag_name = (&raw const MAKE_SHARED_TAG_NAME).cast::<u8>();
-            let is_tag = type_info == (&raw const MAKE_SHARED_TAG).cast() || {
-                let name = *type_info.add(8).cast::<*const u8>();
-                name == tag_name || (*name != b'*' && strcmp(name, tag_name) == 0)
-            };
-            if is_tag {
-                Self::object(this)
-            } else {
-                null_mut()
-            }
-        }
-    }
 }
 
 impl<T: 'static> InPlaceBlock<T> {
@@ -253,16 +226,6 @@ impl SharedPtr {
 
     pub(crate) fn get(&self) -> *mut u8 {
         self.0[0]
-    }
-
-    /// The control block, or null.
-    pub(crate) fn control(&self) -> *mut u8 {
-        self.0[1]
-    }
-
-    /// The same reference as a pointer to `object`, which the block must keep alive.
-    pub(crate) fn with_object(self, object: *mut u8) -> Self {
-        SharedPtr([object, core::mem::ManuallyDrop::new(self).control()])
     }
 
     pub(crate) fn reset(&mut self) {

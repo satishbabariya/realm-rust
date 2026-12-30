@@ -15,14 +15,13 @@ use super::list_notifier::list_notifier;
 use super::object_schema::PropertyType;
 use super::results::core_impl::construct_from_collection as construct_results;
 use super::shared_realm::RealmRef;
-use crate::collection::base::{CollectionBase, CollectionType};
+use crate::collection::base::{CollectionBase, CollectionPtr, CollectionType};
 use crate::db::p_bytes;
 use crate::error_codes::code;
 use crate::obj::{throw_logic_like, Obj};
 use crate::path_element::PathElement;
-use crate::shared_ptr::SharedPtr;
 use crate::throw::{throw_format, Class};
-use crate::transaction::import::import_copy_of_collection;
+use crate::transaction::import::import_collection;
 use crate::types::TableRef;
 
 /// `PropertyType`: the type of the elements is in the lower bits.
@@ -71,9 +70,9 @@ impl Kind {
 /// The fields are dropped in this order. The notifier is first, because it uses the others.
 pub(crate) struct Collection {
     notifier: Option<NotifierHandle>,
-    /// The [`CollectionBase`]. It is null if there was no object to make it for.
-    core: SharedPtr,
-    /// `None` only if `core` is null.
+    /// `None` if there was no object to make it for.
+    core: Option<CollectionPtr>,
+    /// `None` only if `core` is, too.
     realm: Option<RealmRef>,
     /// The `PropertyType`, without the bits for the kind of collection.
     element_type: u16,
@@ -147,7 +146,7 @@ impl Collection {
     const fn empty(kind: Kind) -> Self {
         Collection {
             notifier: None,
-            core: SharedPtr::null(),
+            core: None,
             realm: None,
             element_type: 0,
             embedded: false,
@@ -163,9 +162,9 @@ impl Collection {
     /// `Collection(realm, collection)`
     ///
     /// # Safety
-    /// `core` must have a [`CollectionBase`] of `realm`.
-    pub(crate) unsafe fn new<T: Accessor>(realm: RealmRef, core: SharedPtr) -> T {
-        let mut collection = Collection { core, realm: Some(realm), ..Self::empty(T::KIND) };
+    /// `core` must be a collection of `realm`.
+    pub(crate) unsafe fn new<T: Accessor>(realm: RealmRef, core: CollectionPtr) -> T {
+        let mut collection = Collection { core: Some(core), realm: Some(realm), ..Self::empty(T::KIND) };
         collection.element_type = PropertyType::of_column(collection.core().col_key()).0 & PROPERTY_TYPE_NOT_COLLECTION;
         if collection.is_object() {
             let target = collection.target_table(); // Throws
@@ -188,15 +187,12 @@ impl Collection {
     /// is not there.
     pub(crate) fn freeze<T: Accessor>(this: &T, realm: &RealmRef) -> T {
         let transaction = realm.transaction(); // Throws
-        let mut copy = core::mem::MaybeUninit::uninit();
-        // SAFETY: `import_copy_of_collection` writes a pointer to a collection of that transaction, or null.
+        // SAFETY: the object of an accessor is one of its realm. The copy is a collection of the other one.
         unsafe {
-            import_copy_of_collection(copy.as_mut_ptr(), transaction.shared().get(), this.core().as_ptr()); // Throws
-            let copy = copy.assume_init();
-            if copy.get().is_null() {
-                return Self::detached();
+            match import_collection(transaction.group(), this.core()) {
+                Some(copy) => Self::new(realm.clone(), copy), // Throws
+                None => Self::detached(),
             }
-            Self::new(realm.clone(), copy) // Throws
         }
     }
 }
@@ -207,31 +203,19 @@ impl Collection {
 
 impl Collection {
     /// The collection. Throws if the accessor is detached.
-    pub(super) fn core(&self) -> &CollectionBase {
-        if self.core.get().is_null() {
-            self.throw_not_attached();
-        }
-        // SAFETY: `new` makes sure that this is a collection. The accessor keeps it alive.
-        unsafe { CollectionBase::from_ptr(self.core.get()) }
+    pub(super) fn core(&self) -> &dyn CollectionBase {
+        self.core.as_deref().unwrap_or_else(|| self.throw_not_attached())
     }
 
-    /// The collection as `T`, one of the core classes. Throws if the collection is of another kind: a
-    /// property for any value can have another kind of collection than the caller asked for.
-    ///
-    /// # Safety
-    /// All collections of the kind of this accessor (and, for links, with such elements) must be a `T`.
-    pub(super) unsafe fn core_as<T>(&self) -> &T {
-        let core = self.core();
-        let wanted = self.kind.collection_type();
-        if core.collection_type() as u32 != wanted as u32 {
-            wanted.throw_not_this();
-        }
-        // SAFETY: same contract. The core classes start with the `CollectionBase`.
-        unsafe { &*core.as_ptr().cast() }
+    /// The collection as `cast` gives it, which is for the kind of this accessor. Throws if the collection is of
+    /// another kind: a property for any value can have another kind of collection than the caller asked for.
+    pub(super) fn core_as<'a, T: ?Sized>(&'a self, cast: impl FnOnce(&'a dyn CollectionBase) -> Option<&'a T>) -> &'a T {
+        cast(self.core()).unwrap_or_else(|| self.kind.collection_type().throw_not_this())
     }
 
-    pub(super) fn core_ptr(&self) -> &SharedPtr {
-        &self.core
+    /// As [`core`](Self::core), for another owner of the collection.
+    pub(super) fn core_ptr(&self) -> &CollectionPtr {
+        self.core.as_ref().unwrap_or_else(|| self.throw_not_attached())
     }
 
     pub(crate) const fn kind(&self) -> Kind {
@@ -285,7 +269,7 @@ impl Collection {
 
     #[cold]
     fn throw_not_attached(&self) -> ! {
-        let message = if self.core.get().is_null() {
+        let message = if self.core.is_none() {
             c"%1 was never initialized and is invalid."
         } else {
             c"%1 is no longer valid. Either the parent object was deleted or the containing Realm has been invalidated or closed."
@@ -358,7 +342,7 @@ impl Collection {
     ///
     /// # Safety
     /// `parent` must be a collection of `realm`.
-    pub(super) unsafe fn nested_in<T: Accessor>(realm: &RealmRef, parent: &CollectionBase, element: &PathElement) -> T {
+    pub(super) unsafe fn nested_in<T: Accessor>(realm: &RealmRef, parent: &dyn CollectionBase, element: &PathElement) -> T {
         let core = match T::KIND {
             Kind::Dictionary => parent.dictionary_at(element), // Throws
             Kind::List => parent.list_at(element),             // Throws
@@ -381,7 +365,7 @@ impl Collection {
     pub(crate) unsafe fn as_results(&self, results: *mut u8) {
         self.verify_attached();
         // SAFETY: same contract.
-        unsafe { construct_results(results, self.realm().shared().clone(), self.core.clone()) } // Throws
+        unsafe { construct_results(results, self.realm().shared().clone(), self.core_ptr().clone()) } // Throws
     }
 
     /// `add_notification_callback(callback, key_paths)`

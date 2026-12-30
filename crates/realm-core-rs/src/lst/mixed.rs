@@ -8,74 +8,47 @@
 //!   lists do after.
 //! - `clear` of an empty nested list is still replicated.
 
-use core::cell::Cell;
 use core::ffi::CStr;
-use core::mem::{offset_of, MaybeUninit};
-use core::ptr::{addr_of_mut, null_mut};
+use std::sync::{Arc, Weak};
 
-use super::{agg, cbi_copy_c2, cbi_d2, ListBase, COL_NULL};
+use super::{agg, validate_index, COL_NULL};
 use crate::abi::layout as L;
 use crate::bplustree::TreeRef;
-use crate::bpt::{export, Tree};
-use crate::collection::base::{CollectionBaseImpl, CollectionParent, CollectionType, UpdateStatus};
+use crate::bpt::Tree;
+use crate::collection::base::{
+    Aggregate, check_level, CollectionBase, CollectionBaseImpl, CollectionParent, CollectionPtr, CollectionType, ListBase, TreeCell,
+    UpdateStatus,
+};
 use crate::collection::do_init_from_parent;
 use crate::collection_parent::elem::{Elem, MixE};
-use crate::collection_parent::set_t::{sp_fn, OptBoolArg};
-use crate::collection_parent::{enable_shared_from_this, throw_invalid_column_key, OptM, Owner, SpDeleter};
-use crate::cxx::{noexcept, operator_delete, with_object};
+use crate::collection_parent::throw_invalid_column_key;
+use crate::cxx::noexcept;
 use crate::dictionary::json::element_to_json;
 use crate::dictionary::nested::{salt_of, stable_index};
 use crate::dictionary::Dictionary;
 use crate::error_codes::code;
-use crate::libstdcxx::{CxxBox, LocalVec, StdVec};
+use crate::libstdcxx::{LocalVec, StdVec};
 use crate::obj::{CascadeState, Obj, MODE_ALL, MODE_STRONG};
 use crate::path_element::{FullPath, Path, PathElement};
-use crate::shared_ptr::{InPlaceBlock, SharedPtr};
 use crate::table::columns::remove_recursive;
 use crate::table::Table;
 use crate::throw::{throw, Class};
-use crate::to_string::{OStream, Ostream};
+use crate::to_string::OStream;
+use crate::transact_log::StableIndex;
 use crate::types::{data_type, FunctionRef, Mixed, ObjLink, TableRef};
 
-const VPTR: usize = 0x10;
-const ARRAY_PARENT_VPTR: usize = 0x1d8;
-const COLLECTION_PARENT_VPTR: usize = 0x208;
-
-extern "C" {
-    #[link_name = "_ZTVN5realm3LstINS_5MixedEEE"]
-    static VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVSt19_Sp_counted_deleterIPN5realm3LstINS0_5MixedEEESt14default_deleteIS3_ESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
-    static SP_DELETER_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVSt23_Sp_counted_ptr_inplaceIN5realm3LstINS0_5MixedEEESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
-    static SP_INPLACE_VTABLE: [*const u8; 0];
-}
-
-/// The address point of the vtable at this offset.
-fn vptr(offset: usize) -> *const u8 {
-    (&raw const VTABLE).cast::<u8>().wrapping_add(offset)
-}
-
-/// A C++ `Lst<Mixed>`. A reference to one makes the promises of [`ListBase`].
+/// `Lst<Mixed>`: the accessor for such a list.
 ///
 /// A string or binary value from the list points into the file, so its data is readable until the
-/// list changes.
-#[repr(C)]
+/// list changes. The list must stay in place from when it is used first.
 pub(crate) struct LstMixed {
-    list: ListBase,
-    /// The base that the collections in the list have as their parent.
-    parent: CollectionParent,
-    /// Null, or a `BPlusTreeMixed` that the list owns.
-    tree: Cell<*mut u8>,
+    state: CollectionBaseImpl,
+    tree: TreeCell<MixE>,
+    /// How deep the list is nested.
+    level: u8,
+    /// This list, if an `Arc` has it.
+    weak_self: Weak<LstMixed>,
 }
-/// Where the bases are.
-const ARRAY_PARENT: usize = super::ARRAY_PARENT;
-const COLLECTION_PARENT: usize = offset_of!(LstMixed, parent);
-const _: () = {
-    // The layout is that of a `Dictionary` up to the tree.
-    assert!(COLLECTION_PARENT == L::Dictionary_COLLECTIONPARENT_BASE);
-    assert!(offset_of!(LstMixed, tree) == COLLECTION_PARENT + L::CollectionParent_SIZE);
-    assert!(size_of::<LstMixed>() == L::LstString_SIZE + L::CollectionParent_SIZE);
-};
 
 /// The link in `value`, or the null link if that is not a typed link.
 pub(crate) fn typed_link(value: &Mixed) -> ObjLink {
@@ -99,235 +72,79 @@ pub(crate) fn is_collection(value: &Mixed) -> bool {
     value.is_type(data_type::DICTIONARY) || value.is_type(data_type::LIST)
 }
 
-/// Construction, destruction and the state of the accessor.
+/// Construction and the state of the accessor.
 impl LstMixed {
-    /// # Safety
-    /// `this` must point to a `Lst<Mixed>` as described above, during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
-        // SAFETY: same contract.
-        unsafe { &*this.cast() }
-    }
-
-    /// # Safety
-    /// `parent` must point to the `CollectionParent` base of a `Lst<Mixed>` as described above,
-    /// during `'a`.
-    unsafe fn from_parent<'a>(parent: *const u8) -> &'a Self {
-        // SAFETY: same contract.
-        unsafe { Self::from_ptr(parent.sub(COLLECTION_PARENT)) }
-    }
-
-    pub(crate) fn as_ptr(&self) -> *mut u8 {
-        self.list.as_ptr()
-    }
-
     fn base(&self) -> &CollectionBaseImpl {
-        &self.list.base
+        &self.state
     }
 
-    fn new(base: CollectionBaseImpl, level: u8) -> Self {
-        LstMixed {
-            list: ListBase { vptr: Cell::new(vptr(VPTR)), base },
-            parent: CollectionParent::new(vptr(COLLECTION_PARENT_VPTR), level),
-            tree: Cell::new(null_mut()),
-        }
+    fn from_state(state: CollectionBaseImpl, level: u8) -> Self {
+        LstMixed { state, tree: TreeCell::new(), level, weak_self: Weak::new() }
     }
 
-    /// `Lst(col_key, level)`. If this throws, there is nothing to destroy.
-    ///
-    /// # Safety
-    /// `this` must be writable. The list must stay in place.
-    pub(crate) unsafe fn construct(this: *mut Self, col: i64, level: u8) {
-        // SAFETY: same contract.
-        unsafe { this.write(Self::new(CollectionBaseImpl::new(vptr(ARRAY_PARENT_VPTR), col), level)) }
+    /// `Lst(col_key, level)`
+    pub(crate) fn new(col: i64, level: u8) -> Self {
         if col != COL_NULL && super::col_type(col) != L::DataType_Mixed {
             throw_invalid_column_key();
         }
+        Self::from_state(CollectionBaseImpl::new(CollectionType::List, col), level)
     }
 
-    /// `std::shared_ptr<CollectionBase>(std::make_unique<Lst<Mixed>>())`: a list without a
-    /// column.
-    pub(crate) fn new_empty_shared() -> SharedPtr {
-        let construct = |this: *mut Self| {
-            // SAFETY: `this` is the new block. `Lst()` does not throw.
-            unsafe { this.write(Self::new(CollectionBaseImpl::empty(vptr(ARRAY_PARENT_VPTR)), 0)) }
-        };
-        // SAFETY: the closure constructs a list.
-        let list = unsafe { CxxBox::construct(construct) }.into_raw(); // Throws
-        let owner = Owner { collection: list.cast(), delete: Self::delete };
-        let shared = owner.into_shared(&raw const SP_DELETER_VTABLE); // Throws
-        // SAFETY: the list is constructed, and has this base. The only reference is that of the
-        // result.
-        unsafe {
-            enable_shared_from_this(shared[0].add(COLLECTION_PARENT), shared[1]);
-            SharedPtr::from_raw(shared)
-        }
+    /// `Lst()`: a list without a column.
+    pub(crate) fn empty() -> Self {
+        Self::from_state(CollectionBaseImpl::empty(CollectionType::List), 0)
     }
 
     /// `Lst(owner, col_key)`
-    ///
-    /// # Safety
-    /// As for [`construct`](Self::construct).
-    pub(crate) unsafe fn construct_with_owner(this: *mut Self, owner: &Obj, col: i64) {
-        struct OnUnwind(*mut LstMixed);
-        impl Drop for OnUnwind {
-            fn drop(&mut self) {
-                // SAFETY: the list is constructed.
-                unsafe { LstMixed::destroy(self.0) }
-            }
-        }
-        // SAFETY: same contract.
-        unsafe {
-            Self::construct(this, col, 1); // Throws
-            let constructed = OnUnwind(this);
-            CollectionBaseImpl::set_owner(addr_of_mut!((*this).list.base), owner, col); // Throws
-            core::mem::forget(constructed);
-        }
+    pub(crate) fn of(owner: &Obj, col: i64) -> Self {
+        let mut list = Self::new(col, 1); // Throws
+        list.state.set_owner(owner, col); // Throws
+        list
     }
 
     /// `Lst(const Lst& other)`
-    ///
-    /// # Safety
-    /// As for [`construct`](Self::construct).
-    unsafe fn copy_construct(this: *mut Self, other: &Self) {
-        // SAFETY: same contract.
-        unsafe {
-            cbi_copy_c2(this.cast(), other.as_ptr());
-            (*this).list.set_vptrs(vptr(VPTR), vptr(ARRAY_PARENT_VPTR));
-            let parent = CollectionParent::new(vptr(COLLECTION_PARENT_VPTR), other.parent.level());
-            addr_of_mut!((*this).parent).write(parent);
-            addr_of_mut!((*this).tree).write(Cell::new(null_mut()));
-        }
+    fn copy(&self) -> Self {
+        Self::from_state(self.state.copy(), self.level)
     }
 
-    /// `~Lst()`
-    ///
-    /// # Safety
-    /// `this` must point to a list that is not used again.
-    pub(crate) unsafe fn destroy(this: *mut Self) {
-        // SAFETY: same contract.
-        unsafe {
-            (*this).list.set_vptrs(vptr(VPTR), vptr(ARRAY_PARENT_VPTR));
-            (*this).parent.set_vptr(vptr(COLLECTION_PARENT_VPTR));
-            (*this).reset_tree(null_mut());
-            crate::collection_parent::collection_parent_d2(addr_of_mut!((*this).parent).cast());
-            cbi_d2(this.cast());
-        }
-    }
-
-    /// `delete this`
-    ///
-    /// # Safety
-    /// As for [`destroy`](Self::destroy). The list must be from `operator new`.
-    unsafe fn delete(this: *mut u8) {
-        // SAFETY: same contract.
-        unsafe {
-            Self::destroy(this.cast());
-            operator_delete(this, size_of::<Self>());
-        }
+    /// The list in an `Arc`, which collections in it can have as their parent.
+    pub(crate) fn into_shared(self) -> Arc<Self> {
+        Arc::new_cyclic(|weak| LstMixed { weak_self: weak.clone(), ..self })
     }
 
     /// Runs `f` with `obj.get_list<Mixed>(col_key)`.
     pub(crate) fn with_owner<R>(owner: &Obj, col: i64, f: impl FnOnce(&Self) -> R) -> R {
-        // SAFETY: this constructs a list, which stays in place and is destroyed as one.
-        unsafe { with_object(|this| Self::construct_with_owner(this, owner, col), Self::destroy, f) } // Throws
+        let list = Self::of(owner, col); // Throws
+        f(&list) // Throws
     }
 
     /// Runs `f` with `Lst(parent, index)`: the list that is an element of `parent`.
-    pub(crate) fn with_parent<R>(parent: &CollectionParent, index: u64, f: impl FnOnce(&Self) -> R) -> R {
-        // SAFETY: this constructs a list, which stays in place and is destroyed as one. The parent
-        // outlives it.
-        unsafe {
-            let construct = |this: *mut Self| {
-                let base = CollectionBaseImpl::in_parent(vptr(ARRAY_PARENT_VPTR), parent, index); // Throws
-                this.write(Self::new(base, 0));
-            };
-            with_object(construct, Self::destroy, f) // Throws
-        }
+    pub(crate) fn with_parent<R>(
+        parent: &(dyn CollectionParent + 'static),
+        index: u64,
+        f: impl FnOnce(&Self) -> R,
+    ) -> R {
+        // SAFETY: the parent outlives the list.
+        let state = unsafe { CollectionBaseImpl::in_parent(CollectionType::List, parent, index) }; // Throws
+        let list = Self::from_state(state, 0);
+        f(&list) // Throws
     }
 
-    /// `std::make_shared<Lst<Mixed>>(col_key, level)`, then `set_owner(parent, index())`.
-    ///
-    /// # Safety
-    /// `parent` must be a `shared_ptr<CollectionParent>` that is not null.
-    pub(crate) unsafe fn new_nested(parent: SharedPtr, col: i64, level: u8, index: impl FnOnce() -> u64) -> SharedPtr {
-        let vtable = (&raw const SP_INPLACE_VTABLE).cast();
-        // SAFETY: same contract. The vtable is that of the block, and the list stays in it.
-        unsafe {
-            let list = InPlaceBlock::make_shared(vtable, |this| Self::construct(this, col, level)); // Throws
-            let this = list.get().cast::<Self>();
-            enable_shared_from_this(addr_of_mut!((*this).parent).cast(), list.control());
-            let index = index(); // Throws
-            CollectionBaseImpl::set_owner_parent(addr_of_mut!((*this).list.base), parent, index); // Throws
-            list
-        }
+    /// `std::make_shared<Lst<Mixed>>(col_key, level)`, then `set_owner(parent, index)`.
+    pub(crate) fn new_nested(parent: Arc<dyn CollectionParent>, col: i64, level: u8, index: u64) -> Arc<Self> {
+        let mut list = Self::new(col, level); // Throws
+        list.state.set_owner_parent(parent, index); // Throws
+        list.into_shared()
     }
 
-    /// `std::make_shared<Lst<Mixed>>(owner, col_key)`
-    pub(crate) fn new_shared(owner: &Obj, col: i64) -> SharedPtr {
-        let vtable = (&raw const SP_INPLACE_VTABLE).cast();
-        // SAFETY: the vtable is that of the block, and the list stays in it.
-        unsafe {
-            let list = InPlaceBlock::make_shared(vtable, |this| Self::construct_with_owner(this, owner, col)); // Throws
-            let parent = addr_of_mut!((*list.get().cast::<Self>()).parent);
-            enable_shared_from_this(parent.cast(), list.control());
-            list
-        }
-    }
-
-    /// `clone()`: a new list, which the caller owns.
-    fn clone_unique(&self) -> *mut Self {
-        // SAFETY: this constructs a list. The box has nothing to drop but the block, and that is
-        // for the caller.
-        unsafe { CxxBox::construct(|this| Self::copy_construct(this, self)).into_raw() } // Throws
-    }
-
-    /// `clone_collection()`: a `shared_ptr` made from the `unique_ptr` of `clone()`.
-    fn clone_shared(&self) -> [*mut u8; 2] {
-        let owner = Owner { collection: self.clone_unique().cast(), delete: Self::delete }; // Throws
-        let shared = owner.into_shared(&raw const SP_DELETER_VTABLE); // Throws
-        // SAFETY: the list is constructed, and has this base.
-        unsafe { enable_shared_from_this(shared[0].add(COLLECTION_PARENT), shared[1]) };
-        shared
-    }
-
-    /// A `shared_ptr<CollectionParent>` to this list, or to a copy if no `shared_ptr` owns this one.
-    fn shared_parent(&self) -> SharedPtr {
-        if let Some(shared) = self.parent.shared_from_this() {
-            return shared;
-        }
-        let vtable = (&raw const SP_INPLACE_VTABLE).cast();
-        // SAFETY: the vtable is that of the block, and the list stays in it. The result has the
-        // reference of `copy`.
-        unsafe {
-            let copy = InPlaceBlock::make_shared(vtable, |this| Self::copy_construct(this, self)); // Throws
-            let parent = addr_of_mut!((*copy.get().cast::<Self>()).parent).cast::<u8>();
-            enable_shared_from_this(parent, copy.control());
-            copy.with_object(parent)
-        }
-    }
-
-    fn try_tree(&self) -> Option<Tree<'_, MixE>> {
-        let tree = self.tree.get();
-        // SAFETY: if the tree is not null, it is one of this type.
-        (!tree.is_null()).then(|| unsafe { Tree::from_ptr(tree) })
+    /// This list as a parent, or a copy if no `Arc` has this one.
+    fn shared_parent(&self) -> Arc<dyn CollectionParent> {
+        self.weak_self.upgrade().unwrap_or_else(|| self.copy().into_shared())
     }
 
     /// `*m_tree`
     fn tree(&self) -> Tree<'_, MixE> {
-        self.try_tree().expect("the list has a tree")
-    }
-
-    fn has_attached_tree(&self) -> bool {
-        self.try_tree().is_some_and(|tree| tree.is_attached())
-    }
-
-    /// `m_tree.reset(tree)`
-    fn reset_tree(&self, tree: *mut u8) {
-        let old = self.tree.replace(tree);
-        if !old.is_null() {
-            // SAFETY: the list owned the tree, and does not have it any more.
-            unsafe { TreeRef::from_ptr(old).delete() }
-        }
+        self.tree.get()
     }
 
     /// `update_if_needed()`
@@ -335,17 +152,17 @@ impl LstMixed {
         // Throws
         match self.base().update_status() {
             UpdateStatus::Detached => {
-                self.reset_tree(null_mut());
+                self.tree.reset();
                 UpdateStatus::Detached
             }
-            UpdateStatus::NoChange if self.has_attached_tree() => UpdateStatus::NoChange,
+            UpdateStatus::NoChange if self.tree.is_attached() => UpdateStatus::NoChange,
             _ => self.init_from_parent(false), // Throws
         }
     }
 
     /// `ensure_created()`
     fn ensure_created(&self) {
-        if self.base().should_update() || !self.has_attached_tree() {
+        if self.base().should_update() || !self.tree.is_attached() {
             self.init_from_parent(true); // Throws
         }
     }
@@ -359,17 +176,13 @@ impl LstMixed {
             }
         }
         self.base().update_content_version(); // Throws
-        if self.tree.get().is_null() {
-            self.tree.set(self.base().new_tree::<MixE>()); // Throws
-        }
-        // SAFETY: the tree is one of this type. The ref is 0 or that of such a tree.
-        unsafe {
-            let tree = DetachOnUnwind(TreeRef::from_ptr(self.tree.get()));
-            let r#ref = self.base().collection_ref(CollectionType::List); // Throws
-            let status = do_init_from_parent(TreeRef::from_ptr(self.tree.get()), r#ref, allow_create.into()); // Throws
-            core::mem::forget(tree);
-            status
-        }
+        self.tree.ensure(self.base()); // Throws
+        let tree = DetachOnUnwind(self.tree.tree_ref());
+        let r#ref = self.base().collection_ref(); // Throws
+        // SAFETY: the ref is 0 or that of such a tree.
+        let status = unsafe { do_init_from_parent(self.tree.tree_ref(), r#ref, allow_create) }; // Throws
+        core::mem::forget(tree);
+        status
     }
 
     /// The tree, or `None` if the list is detached.
@@ -393,7 +206,7 @@ impl LstMixed {
 
     /// `do_get(ndx, msg)`
     fn do_get(&self, ndx: usize, msg: &CStr) -> Mixed {
-        self.list.validate_index(msg, ndx, self.len()); // Throws
+        validate_index(self, msg, ndx, self.len()); // Throws
         self.element(ndx) // Throws
     }
 
@@ -425,11 +238,6 @@ impl LstMixed {
         (ndx != usize::MAX).then_some(ndx)
     }
 
-    /// The tree for an aggregate, or null if the list is detached.
-    fn aggregate_tree(&self) -> *mut u8 {
-        self.updated_tree().map_or(null_mut(), Tree::as_ptr) // Throws
-    }
-
     /// Compares two elements. The first is read first.
     fn compare(&self, compare: unsafe fn(&Mixed, &Mixed) -> bool, left: usize, right: usize) -> bool {
         let left = self.element(left); // Throws
@@ -449,10 +257,10 @@ impl LstMixed {
     }
 
     /// `distinct(indices, sort_order)`: one index for each value.
-    fn distinct(&self, indices: &mut StdVec<usize>, order: OptBoolArg) {
+    fn distinct(&self, indices: &mut StdVec<usize>, order: Option<bool>) {
         indices.clear();
-        self.sort(indices, !order.e || order.v != 0); // Throws
-        agg::distinct_tail(indices, order.e, |a, b| self.compare(MixE::eq, a, b)); // Throws
+        self.sort(indices, order.unwrap_or(true)); // Throws
+        agg::distinct_tail(indices, order.is_some(), |a, b| self.compare(MixE::eq, a, b)); // Throws
     }
 
     /// `to_json(out, mode, fn)`. `print_link` writes the links.
@@ -485,7 +293,7 @@ impl LstMixed {
         // SAFETY: same contract. The list has a tree, because it has an element.
         unsafe {
             if let Some(replication) = self.base().replication() {
-                replication.list_set(self.list.collection(), ndx, value); // Throws
+                replication.list_set(self, ndx, value); // Throws
             }
             if value.m_type != old.m_type || !MixE::eq(&value, &old) {
                 self.do_set(ndx, value); // Throws
@@ -503,14 +311,14 @@ impl LstMixed {
     pub(crate) unsafe fn insert(&self, ndx: usize, value: Mixed) {
         self.ensure_created(); // Throws
         let len = self.len(); // Throws
-        self.list.validate_index(c"insert()", ndx, len + 1); // Throws
+        validate_index(self, c"insert()", ndx, len + 1); // Throws
         if value.is_type(data_type::TYPED_LINK) {
             validate_link(self.base().checked_table(), value.link()); // Throws
         }
         // SAFETY: same contract.
         unsafe {
             if let Some(replication) = self.base().replication() {
-                replication.list_insert(self.list.collection(), ndx, value); // Throws
+                replication.list_insert(self, ndx, value); // Throws
             }
             self.do_insert(ndx, value); // Throws
         }
@@ -567,21 +375,11 @@ impl LstMixed {
         }
     }
 
-    fn set_null(&self, ndx: usize) {
-        // SAFETY: null has no data.
-        unsafe { self.set(ndx, Mixed::NULL) }; // Throws
-    }
-
-    fn insert_null(&self, ndx: usize) {
-        // SAFETY: null has no data.
-        unsafe { self.insert(ndx, Mixed::NULL) } // Throws
-    }
-
     /// `remove(ndx)`: gives the old value.
     pub(crate) fn remove(&self, ndx: usize) -> Mixed {
         let old = self.do_get(ndx, c"remove()"); // Throws
         if let Some(replication) = self.base().replication() {
-            replication.list_erase(self.list.collection(), ndx); // Throws
+            replication.list_erase(self, ndx); // Throws
         }
         self.do_remove(ndx); // Throws
         self.base().bump_content_version(); // Throws
@@ -595,27 +393,14 @@ impl LstMixed {
         }
     }
 
-    /// `resize(new_size)`
-    fn resize(&self, new_len: usize) {
-        let len = self.len(); // Throws
-        if new_len == len {
-            return;
-        }
-        for ndx in len..new_len {
-            self.insert_null(ndx); // Throws
-        }
-        self.remove_range(new_len, len); // Throws
-        self.base().bump_both_versions(); // Throws
-    }
-
     /// `clear()`
     pub(crate) fn clear(&self) {
         let len = self.len(); // Throws
         let in_collection_column = self.base().col_key() as u64 & L::ColKey_collection_mask != 0;
         // Throws
         if let Some(replication) = self.base().replication() {
-            if len > 0 || !in_collection_column || self.parent.level() > 1 {
-                replication.list_clear(self.list.collection()); // Throws
+            if len > 0 || !in_collection_column || self.level > 1 {
+                replication.list_clear(self); // Throws
             }
         }
         if len > 0 {
@@ -632,13 +417,13 @@ impl LstMixed {
     /// `move(from, to)`
     fn move_element(&self, from: usize, to: usize) {
         let len = self.len(); // Throws
-        self.list.validate_index(c"move()", from, len); // Throws
-        self.list.validate_index(c"move()", to, len); // Throws
+        validate_index(self, c"move()", from, len); // Throws
+        validate_index(self, c"move()", to, len); // Throws
         if from == to {
             return;
         }
         if let Some(replication) = self.base().replication() {
-            replication.list_move(self.list.collection(), from, to); // Throws
+            replication.list_move(self, from, to); // Throws
         }
         let (from, to) = if to > from { (from, to + 1) } else { (from + 1, to) };
         let tree = self.tree();
@@ -646,21 +431,6 @@ impl LstMixed {
         unsafe { tree.insert(to, Mixed::NULL) }; // Throws
         tree.swap(from, to); // Throws
         tree.erase(from); // Throws
-        self.base().bump_content_version(); // Throws
-    }
-
-    /// `swap(ndx1, ndx2)`
-    fn swap(&self, ndx1: usize, ndx2: usize) {
-        let len = self.len(); // Throws
-        self.list.validate_index(c"swap()", ndx1, len); // Throws
-        self.list.validate_index(c"swap()", ndx2, len); // Throws
-        if ndx1 == ndx2 {
-            return;
-        }
-        if let Some(replication) = self.base().replication() {
-            self.list.swap_repl(replication, ndx1, ndx2); // Throws
-        }
-        self.tree().swap(ndx1, ndx2); // Throws
         self.base().bump_content_version(); // Throws
     }
 }
@@ -679,10 +449,10 @@ impl LstMixed {
         if value.is_type(data_type::TYPED_LINK) {
             self.base().remove_backlink(value.link(), state) // Throws
         } else if value.is_type(data_type::LIST) {
-            Self::with_parent(&self.parent, self.index_of(ndx), |list| list.remove_backlinks(state)) // Throws
+            Self::with_parent(self, self.index_of(ndx), |list| list.remove_backlinks(state)) // Throws
         } else if value.is_type(data_type::DICTIONARY) {
             // Throws
-            Dictionary::with_parent(&self.parent, self.index_of(ndx), |dictionary| dictionary.remove_backlinks(state))
+            Dictionary::with_parent(self, self.index_of(ndx), |dictionary| dictionary.remove_backlinks(state))
         } else {
             false
         }
@@ -700,13 +470,9 @@ impl LstMixed {
         (0..self.len()).any(|ndx| {
             let value = self.tree().get(ndx); // Throws
             if value.is_type(data_type::DICTIONARY) {
-                let dictionary = self.dictionary_at(ndx); // Throws
-                // SAFETY: this is a dictionary, and `dictionary` keeps it alive.
-                in_dictionary(unsafe { Dictionary::from_ptr(dictionary.get()) }) // Throws
+                in_dictionary(&self.dictionary_at(ndx)) // Throws
             } else if value.is_type(data_type::LIST) {
-                let list = self.list_at(ndx); // Throws
-                // SAFETY: this is such a list, and `list` keeps it alive.
-                in_list(unsafe { Self::from_ptr(list.get()) }) // Throws
+                in_list(&self.list_at(ndx)) // Throws
             } else {
                 false
             }
@@ -717,7 +483,7 @@ impl LstMixed {
     pub(crate) fn nullify(&self, link: ObjLink) -> bool {
         if let Some(ndx) = self.find_link(link) {
             if let Some(replication) = self.base().replication() {
-                replication.list_erase(self.list.collection(), ndx); // Throws
+                replication.list_erase(self, ndx); // Throws
             }
             self.tree().erase(ndx); // Throws
             return true;
@@ -749,7 +515,7 @@ impl LstMixed {
             let message = b"Set nested in List<Mixed> is not supported";
             throw(Class::IllegalOperation, code::IllegalOperation, message);
         }
-        self.parent.check_level(); // Throws
+        check_level(self.level); // Throws
     }
 
     /// `insert_collection(ndx, type)`
@@ -772,24 +538,143 @@ impl LstMixed {
     }
 
     /// `get_dictionary(ndx)`
-    pub(crate) fn dictionary_at(&self, ndx: usize) -> SharedPtr {
+    pub(crate) fn dictionary_at(&self, ndx: usize) -> Arc<Dictionary> {
         self.update_if_needed(); // Throws
-        let (parent, level) = (self.shared_parent(), self.parent.level().wrapping_add(1)); // Throws
-        // SAFETY: this is such a pointer.
-        unsafe { Dictionary::new_nested(parent, self.base().col_key(), level, || self.index_of(ndx)) } // Throws
+        let index = self.index_of(ndx); // Throws
+        Dictionary::new_nested(self.shared_parent(), self.base().col_key(), self.level.wrapping_add(1), index) // Throws
     }
 
     /// `get_list(ndx)`
-    pub(crate) fn list_at(&self, ndx: usize) -> SharedPtr {
+    pub(crate) fn list_at(&self, ndx: usize) -> Arc<LstMixed> {
         self.update_if_needed(); // Throws
-        let (parent, level) = (self.shared_parent(), self.parent.level().wrapping_add(1)); // Throws
-        // SAFETY: this is such a pointer.
-        unsafe { Self::new_nested(parent, self.base().col_key(), level, || self.index_of(ndx)) } // Throws
+        let index = self.index_of(ndx); // Throws
+        Self::new_nested(self.shared_parent(), self.base().col_key(), self.level.wrapping_add(1), index) // Throws
     }
 
     /// The element that is the collection with this index.
     fn find_key(&self, index: u64) -> Option<usize> {
         self.tree().find_key(salt_of(index))
+    }
+
+    /// `find_index(index)`
+    pub(crate) fn find_index(&self, index: u64) -> usize {
+        self.update_if_needed(); // Throws
+        self.find_key(index).unwrap_or(usize::MAX)
+    }
+}
+
+impl CollectionBase for LstMixed {
+    fn state(&self) -> &CollectionBaseImpl {
+        &self.state
+    }
+    fn len(&self) -> usize {
+        self.len()
+    }
+    fn get_any(&self, ndx: usize) -> Mixed {
+        self.get(ndx)
+    }
+    fn sort(&self, indices: &mut StdVec<usize>, ascending: bool) {
+        self.sort(indices, ascending)
+    }
+    fn distinct(&self, indices: &mut StdVec<usize>, order: Option<bool>) {
+        self.distinct(indices, order)
+    }
+    unsafe fn find_any(&self, value: Mixed) -> usize {
+        // SAFETY: same contract.
+        unsafe { self.find_first(value) }
+    }
+    fn aggregate(&self, kind: Aggregate) -> Option<Mixed> {
+        agg::aggregate::<MixE>(self.updated_tree(), kind) // Throws
+    }
+    fn clear(&self) {
+        self.clear()
+    }
+    fn update_if_needed(&self) -> UpdateStatus {
+        self.update_if_needed()
+    }
+    unsafe fn to_json(&self, out: &mut OStream, mode: i32, print_link: FunctionRef) {
+        // SAFETY: same contract.
+        unsafe { self.to_json(out, mode, print_link) }
+    }
+    fn insert_collection(&self, element: &PathElement, collection_type: CollectionType) {
+        self.insert_collection(element.get_index(), collection_type) // Throws
+    }
+    fn set_collection(&self, element: &PathElement, collection_type: CollectionType) {
+        self.set_collection(element.get_index(), collection_type) // Throws
+    }
+    fn dictionary_at(&self, element: &PathElement) -> CollectionPtr {
+        self.dictionary_at(element.get_index()) // Throws
+    }
+    fn list_at(&self, element: &PathElement) -> CollectionPtr {
+        self.list_at(element.get_index()) // Throws
+    }
+    fn short_path(&self) -> Path {
+        self.update_if_needed(); // Throws
+        self.base().short_path() // Throws
+    }
+    fn as_list(&self) -> Option<&dyn ListBase> {
+        Some(self)
+    }
+    fn as_list_of_mixed(&self) -> Option<&LstMixed> {
+        Some(self)
+    }
+}
+
+impl ListBase for LstMixed {
+    unsafe fn insert_any(&self, ndx: usize, value: Mixed) {
+        // SAFETY: same contract.
+        unsafe { self.insert(ndx, value) }
+    }
+    unsafe fn set_any(&self, ndx: usize, value: Mixed) {
+        // SAFETY: same contract.
+        unsafe { self.set(ndx, value) };
+    }
+    fn remove_range(&self, from: usize, to: usize) {
+        self.remove_range(from, to)
+    }
+    fn move_element(&self, from: usize, to: usize) {
+        self.move_element(from, to)
+    }
+    fn data_type(&self) -> i32 {
+        L::DataType_Mixed
+    }
+}
+
+impl CollectionParent for LstMixed {
+    fn path(&self) -> FullPath {
+        self.base().path() // Throws
+    }
+
+    fn short_path(&self) -> Path {
+        CollectionBase::short_path(self) // Throws
+    }
+
+    fn stable_path(&self) -> LocalVec<StableIndex> {
+        self.base().stable_path() // Throws
+    }
+
+    fn col_key(&self) -> i64 {
+        self.base().col_key()
+    }
+
+    fn table(&self) -> TableRef {
+        self.base().obj_table()
+    }
+
+    fn object(&self) -> &Obj {
+        self.base().obj()
+    }
+
+    fn update_if_needed(&self) -> UpdateStatus {
+        self.update_if_needed()
+    }
+
+    fn parent_version(&self) -> u32 {
+        self.base().parent_version()
+    }
+
+    fn update_content_version(&self) {
+        self.base().update_content_version()
     }
 
     /// `get_collection_ref(index, type)`
@@ -822,261 +707,4 @@ impl LstMixed {
     fn add_index(&self, path: &mut Path, index: u64) {
         path.push_index(self.find_key(index).unwrap_or(usize::MAX)); // Throws
     }
-
-    /// `find_index(index)`
-    pub(crate) fn find_index(&self, index: u64) -> usize {
-        self.update_if_needed(); // Throws
-        self.find_key(index).unwrap_or(usize::MAX)
-    }
-
-    /// `get_short_path()`
-    fn short_path(&self) -> Path {
-        self.update_if_needed(); // Throws
-        self.base().short_path() // Throws
-    }
 }
-
-// ---------------------------------------------------------------------------
-// Exports
-
-/// Exports the destructors. `this` of a thunk is the base at this offset.
-macro_rules! destructor {
-    ($offset:expr, $destroy:literal, $delete:literal) => {
-        export!($destroy, unsafe fn(this: *mut u8) {
-            // SAFETY: C++ destroys the list once.
-            unsafe { LstMixed::destroy(this.sub($offset).cast()) }
-        });
-        export!($delete, unsafe fn(this: *mut u8) {
-            // SAFETY: C++ deletes the list once, and allocated it.
-            unsafe { LstMixed::delete(this.sub($offset)) }
-        });
-    };
-}
-destructor!(0, "_ZN5realm3LstINS_5MixedEED1Ev", "_ZN5realm3LstINS_5MixedEED0Ev");
-destructor!(ARRAY_PARENT, "_ZThn8_N5realm3LstINS_5MixedEED1Ev", "_ZThn8_N5realm3LstINS_5MixedEED0Ev");
-destructor!(COLLECTION_PARENT, "_ZThn184_N5realm3LstINS_5MixedEED1Ev", "_ZThn184_N5realm3LstINS_5MixedEED0Ev");
-
-// These results are `unique_ptr` and `shared_ptr`, which are returned in memory.
-export!("_ZNK5realm3LstINS_5MixedEE5cloneEv",
-    fn(result: &mut MaybeUninit<*mut LstMixed>, this: &LstMixed) -> *mut u8 {
-        core::ptr::from_mut(result.write(this.clone_unique())).cast()
-    }
-);
-export!("_ZNK5realm3LstINS_5MixedEE16clone_collectionEv",
-    fn(result: &mut MaybeUninit<[*mut u8; 2]>, this: &LstMixed) -> *mut u8 {
-        core::ptr::from_mut(result.write(this.clone_shared())).cast()
-    }
-);
-export!("_ZNK5realm3LstINS_5MixedEE14get_dictionaryERKNS_11PathElementE",
-    fn(result: &mut MaybeUninit<SharedPtr>, this: &LstMixed, element: &PathElement) -> *mut u8 {
-        core::ptr::from_mut(result.write(this.dictionary_at(element.get_index()))).cast()
-    }
-);
-export!("_ZNK5realm3LstINS_5MixedEE8get_listERKNS_11PathElementE",
-    fn(result: &mut MaybeUninit<SharedPtr>, this: &LstMixed, element: &PathElement) -> *mut u8 {
-        core::ptr::from_mut(result.write(this.list_at(element.get_index()))).cast()
-    }
-);
-
-export!("_ZNK5realm3LstINS_5MixedEE4sizeEv", fn(this: &LstMixed) -> usize { this.len() });
-export!("_ZNK5realm3LstINS_5MixedEE7get_anyEm", fn(this: &LstMixed, ndx: usize) -> Mixed { this.get(ndx) });
-export!("_ZNK5realm3LstINS_5MixedEE7is_nullEm", fn(this: &LstMixed, ndx: usize) -> bool { this.get(ndx).is_null() });
-export!("_ZNK5realm3LstINS_5MixedEE13get_data_typeEv", fn(_this: &LstMixed) -> i32 { L::DataType_Mixed });
-export!("_ZNK5realm3LstINS_5MixedEE8find_anyES1_", unsafe fn(this: &LstMixed, value: Mixed) -> usize {
-    // SAFETY: C++ passes a valid value.
-    unsafe { this.find_first(value) }
-});
-
-export!("_ZN5realm3LstINS_5MixedEE7set_anyEmS1_", unsafe fn(this: &LstMixed, ndx: usize, value: Mixed) {
-    // SAFETY: C++ passes a valid value.
-    unsafe { this.set(ndx, value) };
-});
-export!("_ZN5realm3LstINS_5MixedEE10insert_anyEmS1_", unsafe fn(this: &LstMixed, ndx: usize, value: Mixed) {
-    // SAFETY: C++ passes a valid value.
-    unsafe { this.insert(ndx, value) }
-});
-export!("_ZN5realm3LstINS_5MixedEE8set_nullEm", fn(this: &LstMixed, ndx: usize) { this.set_null(ndx) });
-export!("_ZN5realm3LstINS_5MixedEE11insert_nullEm", fn(this: &LstMixed, ndx: usize) { this.insert_null(ndx) });
-export!("_ZN5realm3LstINS_5MixedEE6resizeEm", fn(this: &LstMixed, new_len: usize) { this.resize(new_len) });
-export!("_ZN5realm3LstINS_5MixedEE6removeEmm", fn(this: &LstMixed, from: usize, to: usize) {
-    this.remove_range(from, to)
-});
-export!("_ZN5realm3LstINS_5MixedEE5clearEv", fn(this: &LstMixed) { this.clear() });
-export!("_ZN5realm3LstINS_5MixedEE4moveEmm", fn(this: &LstMixed, from: usize, to: usize) { this.move_element(from, to) });
-export!("_ZN5realm3LstINS_5MixedEE4swapEmm", fn(this: &LstMixed, ndx1: usize, ndx2: usize) { this.swap(ndx1, ndx2) });
-
-export!("_ZN5realm3LstINS_5MixedEE17insert_collectionERKNS_11PathElementENS_14CollectionTypeE",
-    fn(this: &LstMixed, element: &PathElement, collection_type: CollectionType) {
-        this.insert_collection(element.get_index(), collection_type)
-    }
-);
-export!("_ZN5realm3LstINS_5MixedEE14set_collectionERKNS_11PathElementENS_14CollectionTypeE",
-    fn(this: &LstMixed, element: &PathElement, collection_type: CollectionType) {
-        this.set_collection(element.get_index(), collection_type)
-    }
-);
-
-export!("_ZNK5realm3LstINS_5MixedEE3minEPm", fn(this: &LstMixed, ndx: Option<&mut usize>) -> OptM {
-    // SAFETY: the tree is null or of this type.
-    unsafe { agg::min_max::<MixE>(this.aggregate_tree(), ndx, false) }
-});
-export!("_ZNK5realm3LstINS_5MixedEE3maxEPm", fn(this: &LstMixed, ndx: Option<&mut usize>) -> OptM {
-    // SAFETY: the tree is null or of this type.
-    unsafe { agg::min_max::<MixE>(this.aggregate_tree(), ndx, true) }
-});
-export!("_ZNK5realm3LstINS_5MixedEE3sumEPm", fn(this: &LstMixed, count: Option<&mut usize>) -> OptM {
-    // SAFETY: the tree is null or of this type.
-    unsafe { agg::sum::<MixE>(this.aggregate_tree(), count) }
-});
-export!("_ZNK5realm3LstINS_5MixedEE3avgEPm", fn(this: &LstMixed, count: Option<&mut usize>) -> OptM {
-    // SAFETY: the tree is null or of this type.
-    unsafe { agg::avg::<MixE>(this.aggregate_tree(), count) }
-});
-export!("_ZNK5realm3LstINS_5MixedEE4sortERSt6vectorImSaImEEb",
-    fn(this: &LstMixed, indices: &mut StdVec<usize>, ascending: u32) {
-        // GCC leaves the upper bits of narrow argument registers undefined.
-        this.sort(indices, ascending as u8 != 0)
-    }
-);
-export!("_ZNK5realm3LstINS_5MixedEE8distinctERSt6vectorImSaImEESt8optionalIbE",
-    fn(this: &LstMixed, indices: &mut StdVec<usize>, order: OptBoolArg) { this.distinct(indices, order) }
-);
-export!("_ZNK5realm3LstINS_5MixedEE7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKS1_EEE",
-    unsafe fn(this: &LstMixed, out: *mut Ostream, mode: i32, print_link: FunctionRef) {
-        // SAFETY: C++ passes a stream, and a function for links.
-        unsafe { this.to_json(OStream::from_raw(out), mode, print_link) }
-    }
-);
-
-/// Exports a member of `CollectionParent`, and the thunk for calls through that base.
-macro_rules! parent_fn {
-    ($sym:literal, $thunk:literal, fn($this:ident $(, $arg:ident: $T:ty)*) $(-> $R:ty)? $body:block) => {
-        export!($sym, fn($this: &LstMixed $(, $arg: $T)*) $(-> $R)? $body);
-        export!($thunk, unsafe fn(parent: *const u8 $(, $arg: $T)*) $(-> $R)? {
-            // SAFETY: C++ passes this base of a list.
-            let $this = unsafe { LstMixed::from_parent(parent) };
-            $body
-        });
-    };
-}
-parent_fn!(
-    "_ZNK5realm3LstINS_5MixedEE16update_if_neededEv", "_ZThn184_NK5realm3LstINS_5MixedEE16update_if_neededEv",
-    fn(this) -> UpdateStatus { this.update_if_needed() }
-);
-parent_fn!(
-    "_ZNK5realm3LstINS_5MixedEE18get_collection_refENS_11StableIndexENS_14CollectionTypeE",
-    "_ZThn184_NK5realm3LstINS_5MixedEE18get_collection_refENS_11StableIndexENS_14CollectionTypeE",
-    fn(this, index: u64, collection_type: CollectionType) -> usize { this.collection_ref(index, collection_type) }
-);
-parent_fn!(
-    "_ZNK5realm3LstINS_5MixedEE20check_collection_refENS_11StableIndexENS_14CollectionTypeE",
-    "_ZThn184_NK5realm3LstINS_5MixedEE20check_collection_refENS_11StableIndexENS_14CollectionTypeE",
-    fn(this, index: u64, collection_type: CollectionType) -> bool { this.has_collection(index, collection_type) }
-);
-parent_fn!(
-    "_ZN5realm3LstINS_5MixedEE18set_collection_refENS_11StableIndexEmNS_14CollectionTypeE",
-    "_ZThn184_N5realm3LstINS_5MixedEE18set_collection_refENS_11StableIndexEmNS_14CollectionTypeE",
-    fn(this, index: u64, r#ref: usize, collection_type: CollectionType) {
-        this.set_collection_ref(index, r#ref, collection_type)
-    }
-);
-parent_fn!(
-    "_ZNK5realm3LstINS_5MixedEE9add_indexERSt6vectorINS_11PathElementESaIS4_EERKNS_11StableIndexE",
-    "_ZThn184_NK5realm3LstINS_5MixedEE9add_indexERSt6vectorINS_11PathElementESaIS4_EERKNS_11StableIndexE",
-    fn(this, path: &mut Path, index: &u64) { this.add_index(path, *index) }
-);
-parent_fn!(
-    "_ZNK5realm3LstINS_5MixedEE10find_indexERKNS_11StableIndexE",
-    "_ZThn184_NK5realm3LstINS_5MixedEE10find_indexERKNS_11StableIndexE",
-    fn(this, index: &u64) -> usize { this.find_index(*index) }
-);
-parent_fn!(
-    "_ZNK5realm3LstINS_5MixedEE8get_pathEv", "_ZThn184_NK5realm3LstINS_5MixedEE8get_pathEv",
-    fn(this) -> FullPath { this.base().path() }
-);
-parent_fn!(
-    "_ZNK5realm3LstINS_5MixedEE14get_short_pathEv", "_ZThn184_NK5realm3LstINS_5MixedEE14get_short_pathEv",
-    fn(this) -> Path { this.short_path() }
-);
-parent_fn!(
-    "_ZNK5realm3LstINS_5MixedEE15get_stable_pathEv", "_ZThn184_NK5realm3LstINS_5MixedEE15get_stable_pathEv",
-    fn(this) -> LocalVec<u64> { this.base().stable_path() }
-);
-parent_fn!(
-    "_ZNK5realm3LstINS_5MixedEE11get_col_keyEv", "_ZThn184_NK5realm3LstINS_5MixedEE11get_col_keyEv",
-    fn(this) -> i64 { this.base().col_key() }
-);
-parent_fn!(
-    "_ZNK5realm3LstINS_5MixedEE9get_tableEv", "_ZThn184_NK5realm3LstINS_5MixedEE9get_tableEv",
-    fn(this) -> TableRef { this.base().obj_table() }
-);
-parent_fn!(
-    "_ZNK5realm3LstINS_5MixedEE10get_objectEv", "_ZThn184_NK5realm3LstINS_5MixedEE10get_objectEv",
-    fn(this) -> *const Obj { this.base().obj() }
-);
-parent_fn!(
-    "_ZNK5realm3LstINS_5MixedEE14parent_versionEv", "_ZThn184_NK5realm3LstINS_5MixedEE14parent_versionEv",
-    fn(this) -> u32 { this.base().parent_version() }
-);
-parent_fn!(
-    "_ZNK5realm3LstINS_5MixedEE22update_content_versionEv",
-    "_ZThn184_NK5realm3LstINS_5MixedEE22update_content_versionEv",
-    fn(this) { this.base().update_content_version() }
-);
-
-// ---------------------------------------------------------------------------
-// The shared_ptr control blocks
-
-/// Exports a member of the block for a `unique_ptr`: `_Sp_counted_deleter<Lst<Mixed>*, ...>`.
-macro_rules! sp_deleter_fn {
-    ($member:ident, $name:literal) => {
-        sp_fn!(
-            MixE,
-            $member,
-            $name,
-            "_ZTSSt14default_deleteIN5realm3LstINS0_5MixedEEEE"
-        );
-    };
-}
-export!("_ZNSt19_Sp_counted_deleterIPN5realm3LstINS0_5MixedEEESt14default_deleteIS3_ESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_disposeEv",
-    unsafe fn(this: &SpDeleter) {
-        if !this.object.is_null() {
-            // SAFETY: the block owns the list, and C++ calls this once.
-            unsafe { LstMixed::delete(this.object) }
-        }
-    }
-);
-sp_deleter_fn!(destroy, "_ZNSt19_Sp_counted_deleterIPN5realm3LstINS0_5MixedEEESt14default_deleteIS3_ESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_destroyEv");
-sp_deleter_fn!(d1, "_ZNSt19_Sp_counted_deleterIPN5realm3LstINS0_5MixedEEESt14default_deleteIS3_ESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev");
-sp_deleter_fn!(d0, "_ZNSt19_Sp_counted_deleterIPN5realm3LstINS0_5MixedEEESt14default_deleteIS3_ESaIvELN9__gnu_cxx12_Lock_policyE2EED0Ev");
-sp_deleter_fn!(get_deleter, "_ZNSt19_Sp_counted_deleterIPN5realm3LstINS0_5MixedEEESt14default_deleteIS3_ESaIvELN9__gnu_cxx12_Lock_policyE2EE14_M_get_deleterERKSt9type_info");
-
-/// The block of `make_shared<Lst<Mixed>>`.
-type Block = InPlaceBlock<LstMixed>;
-export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm3LstINS0_5MixedEEESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_disposeEv",
-    unsafe fn(this: *mut Block) {
-        // SAFETY: C++ calls this once, when nothing uses the list any more.
-        unsafe { LstMixed::destroy(Block::object(this)) }
-    }
-);
-export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm3LstINS0_5MixedEEESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_destroyEv",
-    unsafe fn(this: *mut Block) {
-        // SAFETY: C++ frees the block once.
-        unsafe { Block::free(this) }
-    }
-);
-export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm3LstINS0_5MixedEEESaIvELN9__gnu_cxx12_Lock_policyE2EED0Ev",
-    unsafe fn(this: *mut Block) {
-        // SAFETY: C++ frees the block once.
-        unsafe { Block::free(this) }
-    }
-);
-export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm3LstINS0_5MixedEEESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev",
-    fn(_this: *mut Block) {}
-);
-export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm3LstINS0_5MixedEEESaIvELN9__gnu_cxx12_Lock_policyE2EE14_M_get_deleterERKSt9type_info",
-    unsafe fn(this: *mut Block, type_info: *const u8) -> *mut LstMixed {
-        // SAFETY: C++ passes such a block and a `std::type_info`.
-        unsafe { Block::get_deleter(this, type_info) }
-    }
-);

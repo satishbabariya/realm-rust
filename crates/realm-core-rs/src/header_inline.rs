@@ -13,16 +13,7 @@ use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 use crate::abi::layout as L;
 use crate::bpt::export;
-use crate::collection::base::CollectionBase;
-use crate::cxx::{operator_delete, PendingException};
-use crate::error_codes::code;
-use crate::throw::{throw_format_in, Class};
-use crate::to_string::string_printable;
-
-// The control blocks of `clone_collection()` of a `LnkLst`, a `LnkSet` and a `Set<ObjKey>`:
-// their vtables, typeinfo and the names of their deleters, generated slot for slot from the oracle's
-// thread_safe_reference.cpp.o by migration/tools/gen_rtti.py.
-core::arch::global_asm!(include_str!("header_inline_rtti.s"), options(att_syntax));
+use crate::cxx::operator_delete;
 
 extern "C" {
     #[link_name = "__libc_single_threaded"]
@@ -38,18 +29,6 @@ const _: () = {
     assert!(L::Array_ARRAYPARENT_BASE == 56 && L::Array_header_size == 8);
 };
 
-// --- set_parent: the parent of the root array ---------------------------------------------------
-
-/// `Array::set_parent(parent, ndx)` on the array at `$array`. Use in an `unsafe` block, for a
-/// valid array and a parent that outlives its use.
-macro_rules! set_parent {
-    ($array:expr, $parent:expr, $ndx:expr) => {
-        ArrayPtr($array).set_parent($parent, $ndx)
-    };
-}
-
-// --- Other members of the leaves -------------------------------------------------------------------
-
 // --- Buffers and streams ---------------------------------------------------------------------------
 
 export!("_ZN5realm5_impl12OutputStreamD1Ev", noexcept fn(_this: *mut u8) {});
@@ -59,14 +38,6 @@ export!("_ZN5realm5_impl12OutputStreamD0Ev", unsafe noexcept fn(this: *mut u8) {
 });
 
 // --- Helpers -----------------------------------------------------------------------------------------
-
-// `SetBase::throw_invalid_null()`
-export!("_ZN5realm7SetBase18throw_invalid_nullEv", fn(this: &CollectionBase) {
-    // The exception is allocated before the message is built.
-    let pending = PendingException::new(L::Exception_SIZE);
-    let name = string_printable(this.property_name()); // Throws
-    throw_format_in(pending, Class::InvalidArgument, code::PropertyNotNullable, c"Set: %1", &[name]) // Throws
-});
 
 export!("_ZN5realm9Allocator19get_content_versionEv", unsafe noexcept fn(this: *const u8) -> u64 {
     // SAFETY: C++ passes an allocator, which has the atomic counter at this offset.

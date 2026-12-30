@@ -8,6 +8,7 @@ use crate::table::Table;
 use super::access::{is_object_type, results_do_get_type, results_ensure_up_to_date, results_validate_read};
 use super::ops::results_do_get_query;
 use super::*;
+use crate::collection::base::Aggregate;
 use crate::db::p_bytes;
 use crate::object_store::object_schema::PropertyType;
 use crate::string_data::StringData;
@@ -47,13 +48,12 @@ enum Agg {
     Avg,
 }
 impl Agg {
-    /// `CollectionBase::min/max/sum/avg(size_t* = nullptr)` vtable offsets.
-    fn collection_slot(self) -> usize {
+    fn of_values(self) -> Aggregate {
         match self {
-            Agg::Min => 0x68,
-            Agg::Max => 0x70,
-            Agg::Sum => 0x78,
-            Agg::Avg => 0x80,
+            Agg::Min => Aggregate::Min,
+            Agg::Max => Aggregate::Max,
+            Agg::Sum => Aggregate::Sum,
+            Agg::Avg => Aggregate::Avg,
         }
     }
     fn name(self) -> &'static [u8] {
@@ -157,12 +157,11 @@ unsafe fn unsupported_operation(col: i64, table: *const u8, operation: &[u8]) ->
 ///
 /// `ret` points to writable `std::optional<Mixed>` storage; `r` points to a live `Results`.
 unsafe fn aggregate(ret: *mut OptMixed, r: *mut u8, col: i64, a: Agg) -> *mut OptMixed {
-    // SAFETY: the caller guarantees both; the Results lock is held throughout and the
-    // collection's vtable slot is the matching aggregate.
+    // SAFETY: the caller guarantees both; the Results lock is held throughout.
     unsafe {
         let _lock = ResultsLock::new(r);
         results_validate_read(r);
-        if !const_table_ref_bool(field!(r, table).cast()) && collection(r).is_null() {
+        if !const_table_ref_bool(field!(r, table).cast()) && collection(r).is_none() {
             (*ret).engaged = 0;
             return ret;
         }
@@ -174,10 +173,8 @@ unsafe fn aggregate(ret: *mut OptMixed, r: *mut u8, col: i64, a: Agg) -> *mut Op
             MODE_QUERY => on_query(rp, field!(r, query), col, a),
             MODE_COLLECTION => {
                 if !is_object_type(results_do_get_type(r)) {
-                    let coll = collection(r);
-                    let agg: unsafe extern "C-unwind" fn(*mut OptMixed, *const u8, *mut usize) -> *mut OptMixed =
-                        core::mem::transmute(vfn(coll, a.collection_slot()));
-                    agg(rp, coll, core::ptr::null_mut());
+                    let value = expect_collection(r).aggregate(a.of_values()); // Throws
+                    rp.cast::<crate::types::OptMixed>().write(value.into());
                 } else {
                     let mut q = MaybeUninit::<[u64; L::Query_SIZE / 8]>::uninit();
                     let qp = q.as_mut_ptr().cast::<u8>();
@@ -210,10 +207,8 @@ unsafe fn aggregate(ret: *mut OptMixed, r: *mut u8, col: i64, a: Agg) -> *mut Op
         // Report the column and table actually aggregated: the collection's own
         // unless it is a link collection.
         if mode(r) == MODE_COLLECTION && !is_object_type(results_do_get_type(r)) {
-            let coll = collection(r);
-            let tr: TableRefRepr = rd(coll_obj(coll), 0);
-            let table = const_table_ref_deref(&tr);
-            unsupported_operation(coll_col_key(coll), table, a.name())
+            let elements = expect_collection(r);
+            unsupported_operation(elements.col_key(), elements.table().as_ptr(), a.name())
         } else {
             unsupported_operation(col, const_table_ref_deref(field!(r, table).cast()), a.name())
         }

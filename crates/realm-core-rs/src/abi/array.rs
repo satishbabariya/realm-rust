@@ -118,13 +118,29 @@ const _: () = {
     assert!(offset_of!(ParentMethods, update_child_ref) == L::ArrayParent_update_child_ref_VSLOT);
 };
 
+impl ParentMethods {
+    /// The functions `get_child_ref(ndx)` and `update_child_ref(ndx, ref)`.
+    pub(crate) const fn new(
+        get_child_ref: unsafe extern "C-unwind" fn(*const u8, usize) -> usize,
+        update_child_ref: unsafe extern "C-unwind" fn(*mut u8, usize, usize),
+    ) -> Self {
+        ParentMethods { _destructors: [0; 2], get_child_ref, update_child_ref }
+    }
+}
+
 /// An `ArrayParent`.
 #[repr(transparent)]
 pub(crate) struct ArrayParent(*const ParentMethods);
 
+impl ArrayParent {
+    /// A parent with these functions, which get the address of this.
+    pub(crate) const fn new(methods: &'static ParentMethods) -> Self {
+        ArrayParent(methods)
+    }
+}
+
 /// An array as the parent of others.
-static ARRAY_AS_PARENT: ParentMethods =
-    ParentMethods { _destructors: [0; 2], get_child_ref: array_get_child_ref, update_child_ref: array_update_child_ref };
+static ARRAY_AS_PARENT: ParentMethods = ParentMethods::new(array_get_child_ref, array_update_child_ref);
 
 /// The ref at `ndx` in the array that `parent` is a part of.
 ///

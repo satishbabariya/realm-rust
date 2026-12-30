@@ -728,15 +728,6 @@ _ZTIN5realm13TimestampNodeINS_9LessEqualEEE:
     .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
     .quad _ZTSN5realm13TimestampNodeINS_9LessEqualEEE
     .quad _ZTIN5realm17TimestampNodeBaseE
-    .section .data.rel.ro._ZTIN5realm14CollectionBaseE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm14CollectionBaseE
-    .type _ZTIN5realm14CollectionBaseE,@object
-    .size _ZTIN5realm14CollectionBaseE,24
-_ZTIN5realm14CollectionBaseE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm14CollectionBaseE
-    .quad _ZTIN5realm10CollectionE
     .section .data.rel.ro._ZTIN5realm14ColumnNodeBaseE,"aw"
     .p2align 3
     .globl _ZTIN5realm14ColumnNodeBaseE
@@ -1196,32 +1187,6 @@ _ZTIN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEEE:
     .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
     .quad _ZTSN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEEE
     .quad _ZTIN5realm14QueryStateBaseE
-    .section .data.rel.ro._ZTIN5realm17ObjCollectionBaseINS_7LstBaseEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm17ObjCollectionBaseINS_7LstBaseEEE
-    .type _ZTIN5realm17ObjCollectionBaseINS_7LstBaseEEE,@object
-    .size _ZTIN5realm17ObjCollectionBaseINS_7LstBaseEEE,56
-_ZTIN5realm17ObjCollectionBaseINS_7LstBaseEEE:
-    .quad _ZTVN10__cxxabiv121__vmi_class_type_infoE+16
-    .quad _ZTSN5realm17ObjCollectionBaseINS_7LstBaseEEE
-    .quad 8589934592
-    .quad _ZTIN5realm7LstBaseE
-    .quad 2
-    .quad _ZTIN5realm7ObjListE
-    .quad 2050
-    .section .data.rel.ro._ZTIN5realm17ObjCollectionBaseINS_7SetBaseEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm17ObjCollectionBaseINS_7SetBaseEEE
-    .type _ZTIN5realm17ObjCollectionBaseINS_7SetBaseEEE,@object
-    .size _ZTIN5realm17ObjCollectionBaseINS_7SetBaseEEE,56
-_ZTIN5realm17ObjCollectionBaseINS_7SetBaseEEE:
-    .quad _ZTVN10__cxxabiv121__vmi_class_type_infoE+16
-    .quad _ZTSN5realm17ObjCollectionBaseINS_7SetBaseEEE
-    .quad 8589934592
-    .quad _ZTIN5realm7SetBaseE
-    .quad 2
-    .quad _ZTIN5realm7ObjListE
-    .quad 4098
     .section .data.rel.ro._ZTIN5realm17TimestampNodeBaseE,"aw"
     .p2align 3
     .globl _ZTIN5realm17TimestampNodeBaseE
@@ -1231,32 +1196,6 @@ _ZTIN5realm17TimestampNodeBaseE:
     .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
     .quad _ZTSN5realm17TimestampNodeBaseE
     .quad _ZTIN5realm10ParentNodeE
-    .section .data.rel.ro._ZTIN5realm18CollectionBaseImplINS_7LstBaseEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm18CollectionBaseImplINS_7LstBaseEEE
-    .type _ZTIN5realm18CollectionBaseImplINS_7LstBaseEEE,@object
-    .size _ZTIN5realm18CollectionBaseImplINS_7LstBaseEEE,56
-_ZTIN5realm18CollectionBaseImplINS_7LstBaseEEE:
-    .quad _ZTVN10__cxxabiv121__vmi_class_type_infoE+16
-    .quad _ZTSN5realm18CollectionBaseImplINS_7LstBaseEEE
-    .quad 8589934592
-    .quad _ZTIN5realm7LstBaseE
-    .quad 2
-    .quad _ZTIN5realm11ArrayParentE
-    .quad 2048
-    .section .data.rel.ro._ZTIN5realm18CollectionBaseImplINS_7SetBaseEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm18CollectionBaseImplINS_7SetBaseEEE
-    .type _ZTIN5realm18CollectionBaseImplINS_7SetBaseEEE,@object
-    .size _ZTIN5realm18CollectionBaseImplINS_7SetBaseEEE,56
-_ZTIN5realm18CollectionBaseImplINS_7SetBaseEEE:
-    .quad _ZTVN10__cxxabiv121__vmi_class_type_infoE+16
-    .quad _ZTSN5realm18CollectionBaseImplINS_7SetBaseEEE
-    .quad 8589934592
-    .quad _ZTIN5realm7SetBaseE
-    .quad 2
-    .quad _ZTIN5realm11ArrayParentE
-    .quad 4096
     .section .data.rel.ro._ZTIN5realm18DescriptorOrderingE,"aw"
     .p2align 3
     .globl _ZTIN5realm18DescriptorOrderingE
@@ -1284,36 +1223,6 @@ _ZTIN5realm18FixedBytesNodeBaseINS_8ObjectIdENS_19ArrayFixedBytesNullIS1_Li12EEE
     .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
     .quad _ZTSN5realm18FixedBytesNodeBaseINS_8ObjectIdENS_19ArrayFixedBytesNullIS1_Li12EEEEE
     .quad _ZTIN5realm10ParentNodeE
-    .section .data.rel.ro._ZTIN5realm19ObjCollectionParentE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm19ObjCollectionParentE
-    .type _ZTIN5realm19ObjCollectionParentE,@object
-    .size _ZTIN5realm19ObjCollectionParentE,56
-_ZTIN5realm19ObjCollectionParentE:
-    .quad _ZTVN10__cxxabiv121__vmi_class_type_infoE+16
-    .quad _ZTSN5realm19ObjCollectionParentE
-    .quad 8589934592
-    .quad _ZTIN5realm3ObjE
-    .quad 8194
-    .quad _ZTIN5realm16CollectionParentE
-    .quad 2
-    .section .data.rel.ro._ZTIN5realm3ObjE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm3ObjE
-    .type _ZTIN5realm3ObjE,@object
-    .size _ZTIN5realm3ObjE,16
-_ZTIN5realm3ObjE:
-    .quad _ZTVN10__cxxabiv117__class_type_infoE+16
-    .quad _ZTSN5realm3ObjE
-    .section .data.rel.ro._ZTIN5realm3SetINS_6ObjKeyEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm3SetINS_6ObjKeyEEE
-    .type _ZTIN5realm3SetINS_6ObjKeyEEE,@object
-    .size _ZTIN5realm3SetINS_6ObjKeyEEE,24
-_ZTIN5realm3SetINS_6ObjKeyEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm3SetINS_6ObjKeyEEE
-    .quad _ZTIN5realm18CollectionBaseImplINS_7SetBaseEEE
     .section .data.rel.ro._ZTIN5realm4util18AtomicRefCountBaseE,"aw"
     .p2align 3
     .globl _ZTIN5realm4util18AtomicRefCountBaseE
@@ -1339,24 +1248,6 @@ _ZTIN5realm5_impl12OutputStreamE:
 _ZTIN5realm5_impl15ArrayWriterBaseE:
     .quad _ZTVN10__cxxabiv117__class_type_infoE+16
     .quad _ZTSN5realm5_impl15ArrayWriterBaseE
-    .section .data.rel.ro._ZTIN5realm6LnkLstE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm6LnkLstE
-    .type _ZTIN5realm6LnkLstE,@object
-    .size _ZTIN5realm6LnkLstE,24
-_ZTIN5realm6LnkLstE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm6LnkLstE
-    .quad _ZTIN5realm17ObjCollectionBaseINS_7LstBaseEEE
-    .section .data.rel.ro._ZTIN5realm6LnkSetE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm6LnkSetE
-    .type _ZTIN5realm6LnkSetE,@object
-    .size _ZTIN5realm6LnkSetE,24
-_ZTIN5realm6LnkSetE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm6LnkSetE
-    .quad _ZTIN5realm17ObjCollectionBaseINS_7SetBaseEEE
     .section .data.rel.ro._ZTIN5realm6OrNodeE,"aw"
     .p2align 3
     .globl _ZTIN5realm6OrNodeE
@@ -1366,24 +1257,6 @@ _ZTIN5realm6OrNodeE:
     .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
     .quad _ZTSN5realm6OrNodeE
     .quad _ZTIN5realm10ParentNodeE
-    .section .data.rel.ro._ZTIN5realm7LstBaseE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm7LstBaseE
-    .type _ZTIN5realm7LstBaseE,@object
-    .size _ZTIN5realm7LstBaseE,24
-_ZTIN5realm7LstBaseE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm7LstBaseE
-    .quad _ZTIN5realm14CollectionBaseE
-    .section .data.rel.ro._ZTIN5realm7SetBaseE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm7SetBaseE
-    .type _ZTIN5realm7SetBaseE,@object
-    .size _ZTIN5realm7SetBaseE,24
-_ZTIN5realm7SetBaseE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm7SetBaseE
-    .quad _ZTIN5realm14CollectionBaseE
     .section .data.rel.ro._ZTIN5realm8BoolNodeINS_11NotEqualInsEEE,"aw"
     .p2align 3
     .globl _ZTIN5realm8BoolNodeINS_11NotEqualInsEEE
@@ -2166,13 +2039,6 @@ _ZTSN5realm13TimestampNodeINS_8NotEqualEEE:
     .size _ZTSN5realm13TimestampNodeINS_9LessEqualEEE,40
 _ZTSN5realm13TimestampNodeINS_9LessEqualEEE:
     .ascii "\116\065\162\145\141\154\155\061\063\124\151\155\145\163\164\141\155\160\116\157\144\145\111\116\123\137\071\114\145\163\163\105\161\165\141\154\105\105\105\000"
-    .section .rodata._ZTSN5realm14CollectionBaseE,"a"
-    .p2align 0
-    .globl _ZTSN5realm14CollectionBaseE
-    .type _ZTSN5realm14CollectionBaseE,@object
-    .size _ZTSN5realm14CollectionBaseE,25
-_ZTSN5realm14CollectionBaseE:
-    .ascii "\116\065\162\145\141\154\155\061\064\103\157\154\154\145\143\164\151\157\156\102\141\163\145\105\000"
     .section .rodata._ZTSN5realm14ColumnNodeBaseE,"a"
     .p2align 0
     .globl _ZTSN5realm14ColumnNodeBaseE
@@ -2530,20 +2396,6 @@ _ZTSN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MaximumEEE:
     .size _ZTSN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEEE,64
 _ZTSN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEEE:
     .ascii "\116\065\162\145\141\154\155\061\066\121\165\145\162\171\123\164\141\164\145\115\151\156\115\141\170\111\154\116\123\137\062\060\141\147\147\162\145\147\141\164\145\137\157\160\145\162\141\164\151\157\156\163\067\115\151\156\151\155\165\155\105\105\105\000"
-    .section .rodata._ZTSN5realm17ObjCollectionBaseINS_7LstBaseEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm17ObjCollectionBaseINS_7LstBaseEEE
-    .type _ZTSN5realm17ObjCollectionBaseINS_7LstBaseEEE,@object
-    .size _ZTSN5realm17ObjCollectionBaseINS_7LstBaseEEE,42
-_ZTSN5realm17ObjCollectionBaseINS_7LstBaseEEE:
-    .ascii "\116\065\162\145\141\154\155\061\067\117\142\152\103\157\154\154\145\143\164\151\157\156\102\141\163\145\111\116\123\137\067\114\163\164\102\141\163\145\105\105\105\000"
-    .section .rodata._ZTSN5realm17ObjCollectionBaseINS_7SetBaseEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm17ObjCollectionBaseINS_7SetBaseEEE
-    .type _ZTSN5realm17ObjCollectionBaseINS_7SetBaseEEE,@object
-    .size _ZTSN5realm17ObjCollectionBaseINS_7SetBaseEEE,42
-_ZTSN5realm17ObjCollectionBaseINS_7SetBaseEEE:
-    .ascii "\116\065\162\145\141\154\155\061\067\117\142\152\103\157\154\154\145\143\164\151\157\156\102\141\163\145\111\116\123\137\067\123\145\164\102\141\163\145\105\105\105\000"
     .section .rodata._ZTSN5realm17TimestampNodeBaseE,"a"
     .p2align 0
     .globl _ZTSN5realm17TimestampNodeBaseE
@@ -2551,20 +2403,6 @@ _ZTSN5realm17ObjCollectionBaseINS_7SetBaseEEE:
     .size _ZTSN5realm17TimestampNodeBaseE,28
 _ZTSN5realm17TimestampNodeBaseE:
     .ascii "\116\065\162\145\141\154\155\061\067\124\151\155\145\163\164\141\155\160\116\157\144\145\102\141\163\145\105\000"
-    .section .rodata._ZTSN5realm18CollectionBaseImplINS_7LstBaseEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm18CollectionBaseImplINS_7LstBaseEEE
-    .type _ZTSN5realm18CollectionBaseImplINS_7LstBaseEEE,@object
-    .size _ZTSN5realm18CollectionBaseImplINS_7LstBaseEEE,43
-_ZTSN5realm18CollectionBaseImplINS_7LstBaseEEE:
-    .ascii "\116\065\162\145\141\154\155\061\070\103\157\154\154\145\143\164\151\157\156\102\141\163\145\111\155\160\154\111\116\123\137\067\114\163\164\102\141\163\145\105\105\105\000"
-    .section .rodata._ZTSN5realm18CollectionBaseImplINS_7SetBaseEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm18CollectionBaseImplINS_7SetBaseEEE
-    .type _ZTSN5realm18CollectionBaseImplINS_7SetBaseEEE,@object
-    .size _ZTSN5realm18CollectionBaseImplINS_7SetBaseEEE,43
-_ZTSN5realm18CollectionBaseImplINS_7SetBaseEEE:
-    .ascii "\116\065\162\145\141\154\155\061\070\103\157\154\154\145\143\164\151\157\156\102\141\163\145\111\155\160\154\111\116\123\137\067\123\145\164\102\141\163\145\105\105\105\000"
     .section .rodata._ZTSN5realm18DescriptorOrderingE,"a"
     .p2align 0
     .globl _ZTSN5realm18DescriptorOrderingE
@@ -2586,27 +2424,6 @@ _ZTSN5realm18FixedBytesNodeBaseINS_4UUIDENS_19ArrayFixedBytesNullIS1_Li16EEEEE:
     .size _ZTSN5realm18FixedBytesNodeBaseINS_8ObjectIdENS_19ArrayFixedBytesNullIS1_Li12EEEEE,79
 _ZTSN5realm18FixedBytesNodeBaseINS_8ObjectIdENS_19ArrayFixedBytesNullIS1_Li12EEEEE:
     .ascii "\116\065\162\145\141\154\155\061\070\106\151\170\145\144\102\171\164\145\163\116\157\144\145\102\141\163\145\111\116\123\137\070\117\142\152\145\143\164\111\144\105\116\123\137\061\071\101\162\162\141\171\106\151\170\145\144\102\171\164\145\163\116\165\154\154\111\123\061\137\114\151\061\062\105\105\105\105\105\000"
-    .section .rodata._ZTSN5realm19ObjCollectionParentE,"a"
-    .p2align 0
-    .globl _ZTSN5realm19ObjCollectionParentE
-    .type _ZTSN5realm19ObjCollectionParentE,@object
-    .size _ZTSN5realm19ObjCollectionParentE,30
-_ZTSN5realm19ObjCollectionParentE:
-    .ascii "\116\065\162\145\141\154\155\061\071\117\142\152\103\157\154\154\145\143\164\151\157\156\120\141\162\145\156\164\105\000"
-    .section .rodata._ZTSN5realm3ObjE,"a"
-    .p2align 0
-    .globl _ZTSN5realm3ObjE
-    .type _ZTSN5realm3ObjE,@object
-    .size _ZTSN5realm3ObjE,13
-_ZTSN5realm3ObjE:
-    .ascii "\116\065\162\145\141\154\155\063\117\142\152\105\000"
-    .section .rodata._ZTSN5realm3SetINS_6ObjKeyEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm3SetINS_6ObjKeyEEE
-    .type _ZTSN5realm3SetINS_6ObjKeyEEE,@object
-    .size _ZTSN5realm3SetINS_6ObjKeyEEE,26
-_ZTSN5realm3SetINS_6ObjKeyEEE:
-    .ascii "\116\065\162\145\141\154\155\063\123\145\164\111\116\123\137\066\117\142\152\113\145\171\105\105\105\000"
     .section .rodata._ZTSN5realm4util18AtomicRefCountBaseE,"a"
     .p2align 0
     .globl _ZTSN5realm4util18AtomicRefCountBaseE
@@ -2628,20 +2445,6 @@ _ZTSN5realm5_impl12OutputStreamE:
     .size _ZTSN5realm5_impl15ArrayWriterBaseE,32
 _ZTSN5realm5_impl15ArrayWriterBaseE:
     .ascii "\116\065\162\145\141\154\155\065\137\151\155\160\154\061\065\101\162\162\141\171\127\162\151\164\145\162\102\141\163\145\105\000"
-    .section .rodata._ZTSN5realm6LnkLstE,"a"
-    .p2align 0
-    .globl _ZTSN5realm6LnkLstE
-    .type _ZTSN5realm6LnkLstE,@object
-    .size _ZTSN5realm6LnkLstE,16
-_ZTSN5realm6LnkLstE:
-    .ascii "\116\065\162\145\141\154\155\066\114\156\153\114\163\164\105\000"
-    .section .rodata._ZTSN5realm6LnkSetE,"a"
-    .p2align 0
-    .globl _ZTSN5realm6LnkSetE
-    .type _ZTSN5realm6LnkSetE,@object
-    .size _ZTSN5realm6LnkSetE,16
-_ZTSN5realm6LnkSetE:
-    .ascii "\116\065\162\145\141\154\155\066\114\156\153\123\145\164\105\000"
     .section .rodata._ZTSN5realm6OrNodeE,"a"
     .p2align 0
     .globl _ZTSN5realm6OrNodeE
@@ -2649,20 +2452,6 @@ _ZTSN5realm6LnkSetE:
     .size _ZTSN5realm6OrNodeE,16
 _ZTSN5realm6OrNodeE:
     .ascii "\116\065\162\145\141\154\155\066\117\162\116\157\144\145\105\000"
-    .section .rodata._ZTSN5realm7LstBaseE,"a"
-    .p2align 0
-    .globl _ZTSN5realm7LstBaseE
-    .type _ZTSN5realm7LstBaseE,@object
-    .size _ZTSN5realm7LstBaseE,17
-_ZTSN5realm7LstBaseE:
-    .ascii "\116\065\162\145\141\154\155\067\114\163\164\102\141\163\145\105\000"
-    .section .rodata._ZTSN5realm7SetBaseE,"a"
-    .p2align 0
-    .globl _ZTSN5realm7SetBaseE
-    .type _ZTSN5realm7SetBaseE,@object
-    .size _ZTSN5realm7SetBaseE,17
-_ZTSN5realm7SetBaseE:
-    .ascii "\116\065\162\145\141\154\155\067\123\145\164\102\141\163\145\105\000"
     .section .rodata._ZTSN5realm8BoolNodeINS_11NotEqualInsEEE,"a"
     .p2align 0
     .globl _ZTSN5realm8BoolNodeINS_11NotEqualInsEEE
@@ -4633,47 +4422,6 @@ _ZTVN5realm13TimestampNodeINS_9LessEqualEEE:
     .quad _ZN5realm13TimestampNodeINS_9LessEqualEE13table_changedEv
     .quad _ZN5realm17TimestampNodeBase15cluster_changedEv
     .quad _ZN5realm10ParentNode20do_consume_conditionERS0_
-    .section .data.rel.ro._ZTVN5realm14CollectionBaseE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm14CollectionBaseE
-    .type _ZTVN5realm14CollectionBaseE,@object
-    .size _ZTVN5realm14CollectionBaseE,280
-_ZTVN5realm14CollectionBaseE:
-    .quad 0
-    .quad _ZTIN5realm14CollectionBaseE
-    .quad 0
-    .quad 0
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm10Collection7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm10Collection17insert_collectionERKNS_11PathElementENS_14CollectionTypeE
-    .quad _ZN5realm10Collection14set_collectionERKNS_11PathElementENS_14CollectionTypeE
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm14CollectionBase16get_path_elementEm
-    .quad _ZNK5realm14CollectionBase17clone_as_obj_listEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm14CollectionBase11is_attachedEv
-    .quad _ZNK5realm14CollectionBase13get_owner_keyEv
-    .quad _ZNK5realm14CollectionBase15translate_indexEm
-    .quad _ZNK5realm14CollectionBase14get_dictionaryERKNS_11PathElementE
-    .quad _ZNK5realm14CollectionBase8get_listERKNS_11PathElementE
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
     .section .data.rel.ro._ZTVN5realm14FixedBytesNodeINS_11NotEqualInsENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEEE,"aw"
     .p2align 3
     .globl _ZTVN5realm14FixedBytesNodeINS_11NotEqualInsENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEEE
@@ -5543,141 +5291,6 @@ _ZTVN5realm15LinksToNodeBaseE:
     .quad _ZN5realm10ParentNode13table_changedEv
     .quad _ZN5realm15LinksToNodeBase15cluster_changedEv
     .quad _ZN5realm10ParentNode20do_consume_conditionERS0_
-    .section .data.rel.ro._ZTVN5realm17ObjCollectionBaseINS_7LstBaseEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm17ObjCollectionBaseINS_7LstBaseEEE
-    .type _ZTVN5realm17ObjCollectionBaseINS_7LstBaseEEE,@object
-    .size _ZTVN5realm17ObjCollectionBaseINS_7LstBaseEEE,552
-_ZTVN5realm17ObjCollectionBaseINS_7LstBaseEEE:
-    .quad 0
-    .quad _ZTIN5realm17ObjCollectionBaseINS_7LstBaseEEE
-    .quad 0
-    .quad 0
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm10Collection7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm10Collection17insert_collectionERKNS_11PathElementENS_14CollectionTypeE
-    .quad _ZN5realm10Collection14set_collectionERKNS_11PathElementENS_14CollectionTypeE
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm14CollectionBase16get_path_elementEm
-    .quad _ZNK5realm17ObjCollectionBaseINS_7LstBaseEE17clone_as_obj_listEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm14CollectionBase11is_attachedEv
-    .quad _ZNK5realm14CollectionBase13get_owner_keyEv
-    .quad _ZNK5realm14CollectionBase15translate_indexEm
-    .quad _ZNK5realm14CollectionBase14get_dictionaryERKNS_11PathElementE
-    .quad _ZNK5realm14CollectionBase8get_listERKNS_11PathElementE
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm17ObjCollectionBaseINS_7LstBaseEE16get_dependenciesERNS_13TableVersionsE
-    .quad _ZNK5realm17ObjCollectionBaseINS_7LstBaseEE14sync_if_neededEv
-    .quad _ZNK5realm17ObjCollectionBaseINS_7LstBaseEE10is_in_syncEv
-    .quad _ZNK5realm17ObjCollectionBaseINS_7LstBaseEE16get_target_tableEv
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm17ObjCollectionBaseINS_7LstBaseEE7matchesERKNS_7ObjListE
-    .quad _ZNK5realm17ObjCollectionBaseINS_7LstBaseEE14get_owning_objEv
-    .quad _ZNK5realm17ObjCollectionBaseINS_7LstBaseEE18get_owning_col_keyEv
-    .quad -8
-    .quad _ZTIN5realm17ObjCollectionBaseINS_7LstBaseEEE
-    .quad 0
-    .quad 0
-    .quad __cxa_pure_virtual
-    .quad _ZThn8_NK5realm17ObjCollectionBaseINS_7LstBaseEE16get_target_tableEv
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad _ZThn8_NK5realm17ObjCollectionBaseINS_7LstBaseEE14sync_if_neededEv
-    .quad _ZThn8_NK5realm17ObjCollectionBaseINS_7LstBaseEE16get_dependenciesERNS_13TableVersionsE
-    .quad _ZThn8_NK5realm17ObjCollectionBaseINS_7LstBaseEE10is_in_syncEv
-    .quad __cxa_pure_virtual
-    .quad _ZThn8_NK5realm17ObjCollectionBaseINS_7LstBaseEE7matchesERKNS_7ObjListE
-    .quad _ZThn8_NK5realm17ObjCollectionBaseINS_7LstBaseEE14get_owning_objEv
-    .quad _ZThn8_NK5realm17ObjCollectionBaseINS_7LstBaseEE18get_owning_col_keyEv
-    .section .data.rel.ro._ZTVN5realm18CollectionBaseImplINS_7LstBaseEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm18CollectionBaseImplINS_7LstBaseEEE
-    .type _ZTVN5realm18CollectionBaseImplINS_7LstBaseEEE,@object
-    .size _ZTVN5realm18CollectionBaseImplINS_7LstBaseEEE,432
-_ZTVN5realm18CollectionBaseImplINS_7LstBaseEEE:
-    .quad 0
-    .quad _ZTIN5realm18CollectionBaseImplINS_7LstBaseEEE
-    .quad 0
-    .quad 0
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm18CollectionBaseImplINS_7LstBaseEE7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE
-    .quad _ZNK5realm18CollectionBaseImplINS_7LstBaseEE19get_collection_typeEv
-    .quad _ZN5realm10Collection17insert_collectionERKNS_11PathElementENS_14CollectionTypeE
-    .quad _ZN5realm10Collection14set_collectionERKNS_11PathElementENS_14CollectionTypeE
-    .quad _ZNK5realm18CollectionBaseImplINS_7LstBaseEE8get_pathEv
-    .quad _ZNK5realm18CollectionBaseImplINS_7LstBaseEE14get_short_pathEv
-    .quad _ZNK5realm18CollectionBaseImplINS_7LstBaseEE15get_stable_pathEv
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm18CollectionBaseImplINS_7LstBaseEE7get_objEv
-    .quad _ZNK5realm18CollectionBaseImplINS_7LstBaseEE11get_col_keyEv
-    .quad _ZNK5realm14CollectionBase16get_path_elementEm
-    .quad _ZNK5realm14CollectionBase17clone_as_obj_listEv
-    .quad _ZNK5realm18CollectionBaseImplINS_7LstBaseEE11has_changedEv
-    .quad _ZNK5realm18CollectionBaseImplINS_7LstBaseEE11is_attachedEv
-    .quad _ZNK5realm14CollectionBase13get_owner_keyEv
-    .quad _ZNK5realm14CollectionBase15translate_indexEm
-    .quad _ZNK5realm14CollectionBase14get_dictionaryERKNS_11PathElementE
-    .quad _ZNK5realm14CollectionBase8get_listERKNS_11PathElementE
-    .quad _ZN5realm18CollectionBaseImplINS_7LstBaseEE9set_ownerERKNS_3ObjENS_6ColKeyE
-    .quad _ZN5realm18CollectionBaseImplINS_7LstBaseEE9set_ownerESt10shared_ptrINS_16CollectionParentEENS_11StableIndexE
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm18CollectionBaseImplINS_7LstBaseEE13get_child_refEm
-    .quad _ZN5realm18CollectionBaseImplINS_7LstBaseEE16update_child_refEmm
-    .quad __cxa_pure_virtual
-    .quad -8
-    .quad _ZTIN5realm18CollectionBaseImplINS_7LstBaseEEE
-    .quad 0
-    .quad 0
-    .quad _ZThn8_NK5realm18CollectionBaseImplINS_7LstBaseEE13get_child_refEm
-    .quad _ZThn8_N5realm18CollectionBaseImplINS_7LstBaseEE16update_child_refEmm
     .section .data.rel.ro._ZTVN5realm18DescriptorOrderingE,"aw"
     .p2align 3
     .globl _ZTVN5realm18DescriptorOrderingE
@@ -5688,85 +5301,6 @@ _ZTVN5realm18DescriptorOrderingE:
     .quad _ZTIN5realm18DescriptorOrderingE
     .quad _ZN5realm18DescriptorOrderingD1Ev
     .quad _ZN5realm18DescriptorOrderingD0Ev
-    .section .data.rel.ro._ZTVN5realm19ObjCollectionParentE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm19ObjCollectionParentE
-    .type _ZTVN5realm19ObjCollectionParentE,@object
-    .size _ZTVN5realm19ObjCollectionParentE,144
-_ZTVN5realm19ObjCollectionParentE:
-    .quad 0
-    .quad _ZTIN5realm19ObjCollectionParentE
-    .quad _ZNK5realm19ObjCollectionParent8get_pathEv
-    .quad _ZNK5realm19ObjCollectionParent14get_short_pathEv
-    .quad _ZNK5realm19ObjCollectionParent11get_col_keyEv
-    .quad _ZNK5realm19ObjCollectionParent15get_stable_pathEv
-    .quad _ZNK5realm19ObjCollectionParent9add_indexERSt6vectorINS_11PathElementESaIS2_EERKNS_11StableIndexE
-    .quad _ZNK5realm19ObjCollectionParent10find_indexERKNS_11StableIndexE
-    .quad _ZNK5realm19ObjCollectionParent9get_tableEv
-    .quad _ZNK5realm19ObjCollectionParent22update_content_versionEv
-    .quad _ZN5realm19ObjCollectionParentD1Ev
-    .quad _ZN5realm19ObjCollectionParentD0Ev
-    .quad _ZNK5realm19ObjCollectionParent16update_if_neededEv
-    .quad _ZNK5realm19ObjCollectionParent10get_objectEv
-    .quad _ZNK5realm19ObjCollectionParent18get_collection_refENS_11StableIndexENS_14CollectionTypeE
-    .quad _ZNK5realm19ObjCollectionParent20check_collection_refENS_11StableIndexENS_14CollectionTypeE
-    .quad _ZN5realm19ObjCollectionParent18set_collection_refENS_11StableIndexEmNS_14CollectionTypeE
-    .quad _ZNK5realm19ObjCollectionParent14parent_versionEv
-    .section .data.rel.ro._ZTVN5realm3SetINS_6ObjKeyEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm3SetINS_6ObjKeyEEE
-    .type _ZTVN5realm3SetINS_6ObjKeyEEE,@object
-    .size _ZTVN5realm3SetINS_6ObjKeyEEE,392
-_ZTVN5realm3SetINS_6ObjKeyEEE:
-    .quad 0
-    .quad _ZTIN5realm3SetINS_6ObjKeyEEE
-    .quad _ZN5realm3SetINS_6ObjKeyEED1Ev
-    .quad _ZN5realm3SetINS_6ObjKeyEED0Ev
-    .quad _ZNK5realm3SetINS_6ObjKeyEE4sizeEv
-    .quad _ZNK5realm3SetINS_6ObjKeyEE7get_anyEm
-    .quad _ZNK5realm18CollectionBaseImplINS_7SetBaseEE7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE
-    .quad _ZNK5realm18CollectionBaseImplINS_7SetBaseEE19get_collection_typeEv
-    .quad _ZN5realm10Collection17insert_collectionERKNS_11PathElementENS_14CollectionTypeE
-    .quad _ZN5realm10Collection14set_collectionERKNS_11PathElementENS_14CollectionTypeE
-    .quad _ZNK5realm18CollectionBaseImplINS_7SetBaseEE8get_pathEv
-    .quad _ZNK5realm18CollectionBaseImplINS_7SetBaseEE14get_short_pathEv
-    .quad _ZNK5realm18CollectionBaseImplINS_7SetBaseEE15get_stable_pathEv
-    .quad _ZNK5realm3SetINS_6ObjKeyEE7is_nullEm
-    .quad _ZN5realm3SetINS_6ObjKeyEE5clearEv
-    .quad _ZNK5realm3SetINS_6ObjKeyEE3minEPm
-    .quad _ZNK5realm3SetINS_6ObjKeyEE3maxEPm
-    .quad _ZNK5realm3SetINS_6ObjKeyEE3sumEPm
-    .quad _ZNK5realm3SetINS_6ObjKeyEE3avgEPm
-    .quad _ZNK5realm3SetINS_6ObjKeyEE16clone_collectionEv
-    .quad _ZNK5realm3SetINS_6ObjKeyEE4sortERSt6vectorImSaImEEb
-    .quad _ZNK5realm3SetINS_6ObjKeyEE8distinctERSt6vectorImSaImEESt8optionalIbE
-    .quad _ZNK5realm3SetINS_6ObjKeyEE8find_anyENS_5MixedE
-    .quad _ZNK5realm18CollectionBaseImplINS_7SetBaseEE7get_objEv
-    .quad _ZNK5realm18CollectionBaseImplINS_7SetBaseEE11get_col_keyEv
-    .quad _ZNK5realm14CollectionBase16get_path_elementEm
-    .quad _ZNK5realm14CollectionBase17clone_as_obj_listEv
-    .quad _ZNK5realm18CollectionBaseImplINS_7SetBaseEE11has_changedEv
-    .quad _ZNK5realm18CollectionBaseImplINS_7SetBaseEE11is_attachedEv
-    .quad _ZNK5realm14CollectionBase13get_owner_keyEv
-    .quad _ZNK5realm14CollectionBase15translate_indexEm
-    .quad _ZNK5realm14CollectionBase14get_dictionaryERKNS_11PathElementE
-    .quad _ZNK5realm14CollectionBase8get_listERKNS_11PathElementE
-    .quad _ZN5realm18CollectionBaseImplINS_7SetBaseEE9set_ownerERKNS_3ObjENS_6ColKeyE
-    .quad _ZN5realm18CollectionBaseImplINS_7SetBaseEE9set_ownerESt10shared_ptrINS_16CollectionParentEENS_11StableIndexE
-    .quad _ZNK5realm3SetINS_6ObjKeyEE5cloneEv
-    .quad _ZN5realm3SetINS_6ObjKeyEE11insert_nullEv
-    .quad _ZN5realm3SetINS_6ObjKeyEE10erase_nullEv
-    .quad _ZN5realm3SetINS_6ObjKeyEE10insert_anyENS_5MixedE
-    .quad _ZN5realm3SetINS_6ObjKeyEE9erase_anyENS_5MixedE
-    .quad _ZNK5realm18CollectionBaseImplINS_7SetBaseEE13get_child_refEm
-    .quad _ZN5realm18CollectionBaseImplINS_7SetBaseEE16update_child_refEmm
-    .quad _ZNK5realm3SetINS_6ObjKeyEE16update_if_neededEv
-    .quad -16
-    .quad _ZTIN5realm3SetINS_6ObjKeyEEE
-    .quad _ZThn16_N5realm3SetINS_6ObjKeyEED1Ev
-    .quad _ZThn16_N5realm3SetINS_6ObjKeyEED0Ev
-    .quad _ZThn16_NK5realm18CollectionBaseImplINS_7SetBaseEE13get_child_refEm
-    .quad _ZThn16_N5realm18CollectionBaseImplINS_7SetBaseEE16update_child_refEmm
     .section .data.rel.ro._ZTVN5realm5_impl12OutputStreamE,"aw"
     .p2align 3
     .globl _ZTVN5realm5_impl12OutputStreamE
@@ -5778,157 +5312,6 @@ _ZTVN5realm5_impl12OutputStreamE:
     .quad _ZN5realm5_impl12OutputStreamD1Ev
     .quad _ZN5realm5_impl12OutputStreamD0Ev
     .quad _ZN5realm5_impl12OutputStream11write_arrayEPKcmj
-    .section .data.rel.ro._ZTVN5realm6LnkLstE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm6LnkLstE
-    .type _ZTVN5realm6LnkLstE,@object
-    .size _ZTVN5realm6LnkLstE,576
-_ZTVN5realm6LnkLstE:
-    .quad 0
-    .quad _ZTIN5realm6LnkLstE
-    .quad _ZN5realm6LnkLstD1Ev
-    .quad _ZN5realm6LnkLstD0Ev
-    .quad _ZNK5realm6LnkLst4sizeEv
-    .quad _ZNK5realm6LnkLst7get_anyEm
-    .quad _ZNK5realm6LnkLst7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE
-    .quad _ZNK5realm6LnkLst19get_collection_typeEv
-    .quad _ZN5realm10Collection17insert_collectionERKNS_11PathElementENS_14CollectionTypeE
-    .quad _ZN5realm10Collection14set_collectionERKNS_11PathElementENS_14CollectionTypeE
-    .quad _ZNK5realm6LnkLst8get_pathEv
-    .quad _ZNK5realm6LnkLst14get_short_pathEv
-    .quad _ZNK5realm6LnkLst15get_stable_pathEv
-    .quad _ZNK5realm6LnkLst7is_nullEm
-    .quad _ZN5realm6LnkLst5clearEv
-    .quad _ZNK5realm6LnkLst3minEPm
-    .quad _ZNK5realm6LnkLst3maxEPm
-    .quad _ZNK5realm6LnkLst3sumEPm
-    .quad _ZNK5realm6LnkLst3avgEPm
-    .quad _ZNK5realm6LnkLst16clone_collectionEv
-    .quad _ZNK5realm6LnkLst4sortERSt6vectorImSaImEEb
-    .quad _ZNK5realm6LnkLst8distinctERSt6vectorImSaImEESt8optionalIbE
-    .quad _ZNK5realm6LnkLst8find_anyENS_5MixedE
-    .quad _ZNK5realm6LnkLst7get_objEv
-    .quad _ZNK5realm6LnkLst11get_col_keyEv
-    .quad _ZNK5realm14CollectionBase16get_path_elementEm
-    .quad _ZNK5realm17ObjCollectionBaseINS_7LstBaseEE17clone_as_obj_listEv
-    .quad _ZNK5realm6LnkLst11has_changedEv
-    .quad _ZNK5realm6LnkLst11is_attachedEv
-    .quad _ZNK5realm14CollectionBase13get_owner_keyEv
-    .quad _ZNK5realm14CollectionBase15translate_indexEm
-    .quad _ZNK5realm14CollectionBase14get_dictionaryERKNS_11PathElementE
-    .quad _ZNK5realm14CollectionBase8get_listERKNS_11PathElementE
-    .quad _ZN5realm6LnkLst9set_ownerERKNS_3ObjENS_6ColKeyE
-    .quad _ZN5realm6LnkLst9set_ownerESt10shared_ptrINS_16CollectionParentEENS_11StableIndexE
-    .quad _ZNK5realm6LnkLst5cloneEv
-    .quad _ZNK5realm6LnkLst13get_data_typeEv
-    .quad _ZN5realm6LnkLst8set_nullEm
-    .quad _ZN5realm6LnkLst7set_anyEmNS_5MixedE
-    .quad _ZN5realm6LnkLst11insert_nullEm
-    .quad _ZN5realm6LnkLst10insert_anyEmNS_5MixedE
-    .quad _ZN5realm6LnkLst6resizeEm
-    .quad _ZN5realm6LnkLst6removeEmm
-    .quad _ZN5realm6LnkLst4moveEmm
-    .quad _ZN5realm6LnkLst4swapEmm
-    .quad _ZNK5realm17ObjCollectionBaseINS_7LstBaseEE16get_dependenciesERNS_13TableVersionsE
-    .quad _ZNK5realm17ObjCollectionBaseINS_7LstBaseEE14sync_if_neededEv
-    .quad _ZNK5realm17ObjCollectionBaseINS_7LstBaseEE10is_in_syncEv
-    .quad _ZNK5realm17ObjCollectionBaseINS_7LstBaseEE16get_target_tableEv
-    .quad _ZNK5realm6LnkLst19do_update_if_neededEv
-    .quad _ZNK5realm6LnkLst16get_mutable_treeEv
-    .quad _ZNK5realm17ObjCollectionBaseINS_7LstBaseEE7matchesERKNS_7ObjListE
-    .quad _ZNK5realm17ObjCollectionBaseINS_7LstBaseEE14get_owning_objEv
-    .quad _ZNK5realm17ObjCollectionBaseINS_7LstBaseEE18get_owning_col_keyEv
-    .quad _ZNK5realm6LnkLst14clone_obj_listEv
-    .quad _ZNK5realm6LnkLst10get_objectEm
-    .quad _ZNK5realm6LnkLst7get_keyEm
-    .quad -8
-    .quad _ZTIN5realm6LnkLstE
-    .quad _ZThn8_N5realm6LnkLstD1Ev
-    .quad _ZThn8_N5realm6LnkLstD0Ev
-    .quad _ZThn8_NK5realm6LnkLst4sizeEv
-    .quad _ZThn8_NK5realm17ObjCollectionBaseINS_7LstBaseEE16get_target_tableEv
-    .quad _ZThn8_NK5realm6LnkLst7get_keyEm
-    .quad _ZThn8_NK5realm6LnkLst10get_objectEm
-    .quad _ZThn8_NK5realm17ObjCollectionBaseINS_7LstBaseEE14sync_if_neededEv
-    .quad _ZThn8_NK5realm17ObjCollectionBaseINS_7LstBaseEE16get_dependenciesERNS_13TableVersionsE
-    .quad _ZThn8_NK5realm17ObjCollectionBaseINS_7LstBaseEE10is_in_syncEv
-    .quad _ZThn8_NK5realm6LnkLst14clone_obj_listEv
-    .quad _ZThn8_NK5realm17ObjCollectionBaseINS_7LstBaseEE7matchesERKNS_7ObjListE
-    .quad _ZThn8_NK5realm17ObjCollectionBaseINS_7LstBaseEE14get_owning_objEv
-    .quad _ZThn8_NK5realm17ObjCollectionBaseINS_7LstBaseEE18get_owning_col_keyEv
-    .section .data.rel.ro._ZTVN5realm6LnkSetE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm6LnkSetE
-    .type _ZTVN5realm6LnkSetE,@object
-    .size _ZTVN5realm6LnkSetE,536
-_ZTVN5realm6LnkSetE:
-    .quad 0
-    .quad _ZTIN5realm6LnkSetE
-    .quad _ZN5realm6LnkSetD1Ev
-    .quad _ZN5realm6LnkSetD0Ev
-    .quad _ZNK5realm6LnkSet4sizeEv
-    .quad _ZNK5realm6LnkSet7get_anyEm
-    .quad _ZNK5realm6LnkSet7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE
-    .quad _ZNK5realm6LnkSet19get_collection_typeEv
-    .quad _ZN5realm10Collection17insert_collectionERKNS_11PathElementENS_14CollectionTypeE
-    .quad _ZN5realm10Collection14set_collectionERKNS_11PathElementENS_14CollectionTypeE
-    .quad _ZNK5realm6LnkSet8get_pathEv
-    .quad _ZNK5realm6LnkSet14get_short_pathEv
-    .quad _ZNK5realm6LnkSet15get_stable_pathEv
-    .quad _ZNK5realm6LnkSet7is_nullEm
-    .quad _ZN5realm6LnkSet5clearEv
-    .quad _ZNK5realm6LnkSet3minEPm
-    .quad _ZNK5realm6LnkSet3maxEPm
-    .quad _ZNK5realm6LnkSet3sumEPm
-    .quad _ZNK5realm6LnkSet3avgEPm
-    .quad _ZNK5realm6LnkSet16clone_collectionEv
-    .quad _ZNK5realm6LnkSet4sortERSt6vectorImSaImEEb
-    .quad _ZNK5realm6LnkSet8distinctERSt6vectorImSaImEESt8optionalIbE
-    .quad _ZNK5realm6LnkSet8find_anyENS_5MixedE
-    .quad _ZNK5realm6LnkSet7get_objEv
-    .quad _ZNK5realm6LnkSet11get_col_keyEv
-    .quad _ZNK5realm14CollectionBase16get_path_elementEm
-    .quad _ZNK5realm17ObjCollectionBaseINS_7SetBaseEE17clone_as_obj_listEv
-    .quad _ZNK5realm6LnkSet11has_changedEv
-    .quad _ZNK5realm6LnkSet11is_attachedEv
-    .quad _ZNK5realm14CollectionBase13get_owner_keyEv
-    .quad _ZNK5realm14CollectionBase15translate_indexEm
-    .quad _ZNK5realm14CollectionBase14get_dictionaryERKNS_11PathElementE
-    .quad _ZNK5realm14CollectionBase8get_listERKNS_11PathElementE
-    .quad _ZN5realm6LnkSet9set_ownerERKNS_3ObjENS_6ColKeyE
-    .quad _ZN5realm6LnkSet9set_ownerESt10shared_ptrINS_16CollectionParentEENS_11StableIndexE
-    .quad _ZNK5realm6LnkSet5cloneEv
-    .quad _ZN5realm6LnkSet11insert_nullEv
-    .quad _ZN5realm6LnkSet10erase_nullEv
-    .quad _ZN5realm6LnkSet10insert_anyENS_5MixedE
-    .quad _ZN5realm6LnkSet9erase_anyENS_5MixedE
-    .quad _ZNK5realm17ObjCollectionBaseINS_7SetBaseEE16get_dependenciesERNS_13TableVersionsE
-    .quad _ZNK5realm17ObjCollectionBaseINS_7SetBaseEE14sync_if_neededEv
-    .quad _ZNK5realm17ObjCollectionBaseINS_7SetBaseEE10is_in_syncEv
-    .quad _ZNK5realm17ObjCollectionBaseINS_7SetBaseEE16get_target_tableEv
-    .quad _ZNK5realm6LnkSet19do_update_if_neededEv
-    .quad _ZNK5realm6LnkSet16get_mutable_treeEv
-    .quad _ZNK5realm17ObjCollectionBaseINS_7SetBaseEE7matchesERKNS_7ObjListE
-    .quad _ZNK5realm17ObjCollectionBaseINS_7SetBaseEE14get_owning_objEv
-    .quad _ZNK5realm17ObjCollectionBaseINS_7SetBaseEE18get_owning_col_keyEv
-    .quad _ZNK5realm6LnkSet14clone_obj_listEv
-    .quad _ZNK5realm6LnkSet10get_objectEm
-    .quad _ZNK5realm6LnkSet7get_keyEm
-    .quad -16
-    .quad _ZTIN5realm6LnkSetE
-    .quad _ZThn16_N5realm6LnkSetD1Ev
-    .quad _ZThn16_N5realm6LnkSetD0Ev
-    .quad _ZThn16_NK5realm6LnkSet4sizeEv
-    .quad _ZThn16_NK5realm17ObjCollectionBaseINS_7SetBaseEE16get_target_tableEv
-    .quad _ZThn16_NK5realm6LnkSet7get_keyEm
-    .quad _ZThn16_NK5realm6LnkSet10get_objectEm
-    .quad _ZThn16_NK5realm17ObjCollectionBaseINS_7SetBaseEE14sync_if_neededEv
-    .quad _ZThn16_NK5realm17ObjCollectionBaseINS_7SetBaseEE16get_dependenciesERNS_13TableVersionsE
-    .quad _ZThn16_NK5realm17ObjCollectionBaseINS_7SetBaseEE10is_in_syncEv
-    .quad _ZThn16_NK5realm6LnkSet14clone_obj_listEv
-    .quad _ZThn16_NK5realm17ObjCollectionBaseINS_7SetBaseEE7matchesERKNS_7ObjListE
-    .quad _ZThn16_NK5realm17ObjCollectionBaseINS_7SetBaseEE14get_owning_objEv
-    .quad _ZThn16_NK5realm17ObjCollectionBaseINS_7SetBaseEE18get_owning_col_keyEv
     .section .data.rel.ro._ZTVN5realm6OrNodeE,"aw"
     .p2align 3
     .globl _ZTVN5realm6OrNodeE

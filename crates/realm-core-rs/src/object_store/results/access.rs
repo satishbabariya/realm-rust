@@ -24,19 +24,10 @@ use crate::libstdcxx::LocalVec;
 use crate::table_view::TableView;
 use crate::terminate::terminate as util_terminate;
 use crate::mixed::compare as mixed_compare;
-use crate::abi::array::vtable_fn;
 use crate::collection::base::CollectionBase;
 use crate::object_store::collection::{Accessor, Collection, Kind};
-use crate::path_element::PathElement;
 use crate::object_store::object_schema::PropertyType;
 use crate::table::objects::get_class_name as table_get_class_name;
-
-/// `CollectionBase` virtual slots (byte offsets into the vtable).
-pub(crate) const VS_CB_SIZE: usize = 0x10;
-pub(crate) const VS_CB_GET_ANY: usize = 0x18;
-pub(crate) const VS_CB_FIND_ANY: usize = 0xa0;
-pub(crate) const VS_CB_GET_PATH_ELEMENT: usize = 0xb8;
-pub(crate) const VS_CB_IS_ATTACHED: usize = 0xd0;
 
 const NPOS: usize = usize::MAX;
 const NULL_KEY: i64 = -1;
@@ -59,30 +50,6 @@ pub(crate) fn unreachable(line: i64) -> ! {
 // Small helpers
 // ---------------------------------------------------------------------------
 
-/// # Safety
-///
-/// `c` points to a live `CollectionBase`.
-#[inline]
-pub(crate) unsafe fn cb_size(c: *const u8) -> usize {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let g: unsafe extern "C-unwind" fn(*const u8) -> usize = core::mem::transmute(vfn(c, VS_CB_SIZE));
-        g(c)
-    }
-}
-/// # Safety
-///
-/// `c` points to a live `CollectionBase`.
-#[inline]
-pub(crate) unsafe fn cb_get_any(c: *const u8, ndx: usize) -> M {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let g: unsafe extern "C-unwind" fn(*mut M, *const u8, usize) -> *mut M = core::mem::transmute(vfn(c, VS_CB_GET_ANY));
-        let mut m = M::NULL;
-        g(&mut m, c, ndx);
-        m
-    }
-}
 /// # Safety
 ///
 /// `tv` points to a live `TableView`.
@@ -184,12 +151,7 @@ pub unsafe fn results_is_valid(r: *const u8) -> bool {
         if !(*rp(r)).table.table.is_null() {
             return const_table_ref_bool(field!(r, table).cast());
         }
-        let c = collection(r);
-        if !c.is_null() {
-            let g: unsafe extern "C-unwind" fn(*const u8) -> bool = core::mem::transmute(vfn(c, VS_CB_IS_ATTACHED));
-            return g(c);
-        }
-        true
+        collection(r).is_none_or(|elements| elements.is_attached())
     }
 }
 
@@ -266,7 +228,7 @@ pub unsafe fn results_do_get_type(r: *const u8) -> u32 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         if mode(r) == MODE_COLLECTION {
-            u32::from(PropertyType::of_column(coll_col_key(collection(r))).0)
+            u32::from(PropertyType::of_column(expect_collection(r).col_key()).0)
         } else {
             PT_OBJECT
         }
@@ -322,17 +284,8 @@ pub unsafe fn results_is_frozen(r: *const u8) -> bool {
 }
 
 /// `m_collection->get_obj().get_table()->get_content_version()`
-///
-/// # Safety
-///
-/// `c` points to a live `CollectionBase`.
-unsafe fn collection_content_version(c: *const u8) -> u64 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let obj = coll_obj(c);
-        let t: TableRefRepr = rd(obj, 0);
-        allocator_get_content_version(crate::table_ref::table_ref_arrow(&t))
-    }
+fn collection_content_version(elements: &dyn CollectionBase) -> u64 {
+    elements.table().content_version() // Throws
 }
 
 /// `ConstTableRef Results::get_table() const`
@@ -348,7 +301,10 @@ pub unsafe fn results_get_table(r: *const u8) -> TableRefRepr {
         match mode(r) {
             MODE_EMPTY | MODE_QUERY => (*rp(r)).query.table,
             MODE_TABLE_VIEW => (*rp(r)).table_view.table_ref(),
-            MODE_COLLECTION => coll_target_table(collection(r)),
+            MODE_COLLECTION => {
+                let elements = expect_collection(r);
+                elements.obj().target_table(elements.col_key()) // Throws
+            },
             _ => (*rp(r)).table,
         }
     }
@@ -452,7 +408,7 @@ unsafe fn ensure_collection(r: *mut u8, eval: u32) {
                 return;
             }
         }
-        let list = CollectionBase::from_ptr(collection(r));
+        let list = expect_collection(r);
         let mut needs_update = list.has_changed();
         if !has_list_indices(r) {
             // m_list_indices = std::vector<size_t>{}
@@ -463,7 +419,7 @@ unsafe fn ensure_collection(r: *mut u8, eval: u32) {
         if !needs_update {
             return;
         }
-        (*rp(r)).last_version = collection_content_version(collection(r));
+        (*rp(r)).last_version = collection_content_version(list);
         if list.len() == 0 {
             (*indices).clear();
         }
@@ -526,7 +482,7 @@ pub unsafe fn results_do_size(r: *mut u8) -> usize {
                 if has_list_indices(r) {
                     (*rp(r)).list_indices.len()
                 } else {
-                    cb_size(collection(r))
+                    expect_collection(r).len()
                 }
             }
             MODE_QUERY => query_count(field!(r, query), field!(r, ordering)),
@@ -619,9 +575,9 @@ pub unsafe fn results_try_get_obj(ret: *mut OptObj, r: *mut u8, row: usize) -> *
                 }
             }
             MODE_COLLECTION => {
-                let c = collection(r);
-                if row < cb_size(c) {
-                    let m = cb_get_any(collection(r), row);
+                let elements = expect_collection(r);
+                if row < elements.len() {
+                    let m = elements.get_any(row);
                     if m.m_type == 0 {
                         o.write(Obj::null());
                     } else if m.m_type == MT_LINK {
@@ -678,10 +634,8 @@ pub unsafe fn results_get_any(ret: *mut M, r: *mut u8, ndx: usize) -> *mut M {
             }
             MODE_COLLECTION => {
                 let actual = results_actual_index(r, ndx);
-                if actual < cb_size(collection(r)) {
-                    let c = collection(r);
-                    let g: unsafe extern "C-unwind" fn(*mut M, *const u8, usize) -> *mut M = core::mem::transmute(vfn(c, VS_CB_GET_ANY));
-                    g(ret, c, actual);
+                if actual < expect_collection(r).len() {
+                    ret.write(expect_collection(r).get_any(actual)); // Throws
                     return ret;
                 }
             }
@@ -714,21 +668,21 @@ pub unsafe fn results_get_any(ret: *mut M, r: *mut u8, ndx: usize) -> *mut M {
 /// # Safety
 /// `r` must be a live `Results` of a collection.
 pub(crate) unsafe fn results_get_nested<T: Accessor>(r: *mut u8, ndx: usize) -> T {
-    // SAFETY: same contract. The slot is that of `get_path_element`, which writes the element.
+    // SAFETY: same contract.
     unsafe {
         let _l = ResultsLock::new(r);
         results_ensure_up_to_date(r, EVALUATE_NORMAL);
         let actual = results_actual_index(r, ndx);
-        if actual < cb_size(collection(r)) {
-            type Get = unsafe extern "C-unwind" fn(*mut PathElement, *const u8, usize) -> *mut PathElement;
-            let c = CollectionBase::from_ptr(collection(r));
-            // An index has nothing to destroy. A key can point into itself, so it stays in place.
-            let mut element = PathElement::index(0);
-            vtable_fn::<Get>(c.as_ptr(), VS_CB_GET_PATH_ELEMENT)(&mut element, c.as_ptr(), actual); // Throws
-            return Collection::nested_in(RealmRef::of(&(*rp(r)).realm), c, &element);
+        if actual < expect_collection(r).len() {
+            let c = expect_collection(r);
+            let mut nested = None;
+            c.with_path_element(actual, &mut |element| {
+                nested = Some(Collection::nested_in(RealmRef::of(&(*rp(r)).realm), c, element)); // Throws
+            });
+            return nested.expect("the function is called");
         }
         let what: &[u8] = if T::KIND == Kind::List { b"get_list() on Results" } else { b"get_dictionary() on Results" };
-        throw_out_of_bounds_with(what, ndx, || cb_size(collection(r)))
+        throw_out_of_bounds_with(what, ndx, || expect_collection(r).len())
     }
 }
 
@@ -767,7 +721,7 @@ pub unsafe fn results_index_of_mixed(r: *mut u8, value: *const M) -> usize {
                     let mut i = 0usize;
                     while i < (*rp(r)).list_indices.len() {
                         let idx = *(*rp(r)).list_indices.begin().cast_const().add(i);
-                        let m = cb_get_any(collection(r), idx);
+                        let m = expect_collection(r).get_any(idx);
                         if mixed_compare(&*value, &m) == 0 {
                             return i;
                         }
@@ -775,9 +729,7 @@ pub unsafe fn results_index_of_mixed(r: *mut u8, value: *const M) -> usize {
                     }
                     return NPOS;
                 }
-                let c = collection(r);
-                let g: unsafe extern "C-unwind" fn(*const u8, M) -> usize = core::mem::transmute(vfn(c, VS_CB_FIND_ANY));
-                return g(c, *v);
+                return expect_collection(r).find_any(*v); // Throws
             }
             MODE_QUERY | MODE_TABLE_VIEW => {
                 if is_link {

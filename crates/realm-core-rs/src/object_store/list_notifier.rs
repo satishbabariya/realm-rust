@@ -3,7 +3,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::ops::Deref;
 use std::sync::Arc;
 
 use super::change_info::TransactionChangeInfo;
@@ -12,47 +11,13 @@ use super::collection_notifier::{NewSource, Notifier, Required, Run, Source, Sta
 use super::object_notifier::id_of;
 use super::results_notifier::Delivery;
 use super::shared_realm::RealmRef;
-use crate::collection::base::CollectionBase;
+use crate::collection::base::{CollectionBase, CollectionPtr};
 use crate::obj::Obj;
-use crate::shared_ptr::SharedPtr;
 use crate::table::Table;
 use crate::to_string::with_ostringstream_str;
-use crate::transaction::import::import_copy_of_collection;
 use crate::transaction::Transaction;
 
-/// A `std::shared_ptr<CollectionBase>` that is not null.
-#[derive(Clone)]
-pub(super) struct CollectionRef(SharedPtr);
-
-impl CollectionRef {
-    /// `None` for null.
-    ///
-    /// # Safety
-    /// `collection` must be null or have a collection, whose transaction is not closed before the pointer is dropped.
-    pub(super) unsafe fn new(collection: SharedPtr) -> Option<Self> {
-        (!collection.get().is_null()).then_some(CollectionRef(collection))
-    }
-
-    /// `transaction.import_copy_of(*this)`
-    pub(super) fn import(&self, transaction: &Transaction) -> Option<Self> {
-        let mut copy = SharedPtr::null();
-        // SAFETY: this has a collection, and so does the copy, if there is one.
-        unsafe {
-            import_copy_of_collection(&mut copy, transaction.as_ptr(), self.as_ptr()); // Throws
-            Self::new(copy)
-        }
-    }
-}
-
-impl Deref for CollectionRef {
-    type Target = CollectionBase;
-    fn deref(&self) -> &CollectionBase {
-        // SAFETY: this has a collection.
-        unsafe { CollectionBase::from_ptr(self.0.get()) }
-    }
-}
-
-impl CollectionBase {
+impl dyn CollectionBase + '_ {
     /// A text with the kind of the collection, its object, and where it is there. Something else can follow.
     pub(super) fn describe(&self, suffix: &str) -> Vec<u8> {
         let mut path = self.short_path(); // Throws
@@ -84,7 +49,7 @@ impl CollectionBase {
 /// `ListNotifier`
 struct ListSource {
     /// `None` if it was deleted.
-    list: Option<CollectionRef>,
+    list: Option<CollectionPtr>,
     /// The last known size of the collection. Used to report that all elements were deleted with the collection.
     prev_size: usize,
     /// Whether the elements are links to objects.
@@ -92,15 +57,14 @@ struct ListSource {
 }
 
 /// The same collection in another transaction, if its object is there.
-fn find_in(transaction: &Transaction, list: &CollectionBase) -> Option<CollectionRef> {
+fn find_in(transaction: &Transaction, list: &dyn CollectionBase) -> Option<CollectionPtr> {
     let obj: Obj = transaction.group().table(list.table().key()).clusters.find(list.owner_key())?; // Throws
     let path: Vec<u64> = list.stable_path().iter().map(|index| index.to_bits()).collect(); // Throws
-    // SAFETY: the pointer has a collection of this transaction, or null.
-    unsafe { CollectionRef::new(obj.collection_by_stable_path(&path)) } // Throws
+    obj.collection_by_stable_path(&path) // Throws
 }
 
 /// A notifier for a collection of an object in `realm`. `has_objects` says if its elements are links to objects.
-pub(crate) fn list_notifier(realm: &RealmRef, list: &CollectionBase, has_objects: bool) -> Arc<Notifier> {
+pub(crate) fn list_notifier(realm: &RealmRef, list: &dyn CollectionBase, has_objects: bool) -> Arc<Notifier> {
     Notifier::new(
         realm,
         |transaction| {
@@ -113,14 +77,14 @@ pub(crate) fn list_notifier(realm: &RealmRef, list: &CollectionBase, has_objects
 }
 
 impl ListSource {
-    fn attached_list(&self) -> Option<&CollectionRef> {
+    fn attached_list(&self) -> Option<&CollectionPtr> {
         self.list.as_ref().filter(|list| list.is_attached()) // Throws
     }
 }
 
 impl Source for ListSource {
     fn reattach(&mut self, transaction: &Transaction) {
-        self.list = self.list.as_ref().and_then(|list| find_in(transaction, list)); // Throws
+        self.list = self.list.as_ref().and_then(|list| find_in(transaction, &**list)); // Throws
     }
 
     fn require<'a>(&'a self, _: &'a Transaction, info: &mut TransactionChangeInfo, _: State) -> Required<'a> {

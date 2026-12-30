@@ -7,14 +7,13 @@
 use core::ptr::null_mut;
 
 use crate::abi::layout as L;
-use crate::collection::base::CollectionBase;
+use crate::collection::base::{CollectionBase, CollectionPtr};
 use crate::group::Group;
 use crate::libstdcxx::CxxBox;
-use crate::lst::lnk_lst::{self, LnkLst};
-use crate::obj_list::{ObjList, ObjListBox};
+use crate::lst::lnk_lst::LnkLst;
+use crate::obj_list::{ObjList, ObjListBox, ObjListClass};
 use crate::obj::{is_valid, Obj};
 use crate::query::q::query_import_c1;
-use crate::shared_ptr::SharedPtr;
 use crate::table::Table;
 use crate::table_view::{table_view_import_c1, TableView};
 use crate::transaction::Transaction;
@@ -63,7 +62,7 @@ pub(crate) unsafe fn import_obj_list(transaction: &Group, original: Option<&ObjL
         // Throws
         let collection = match import_obj(transaction, &original.owning_obj()) {
             Some(obj) => obj.link_collection(original.owning_col_key()),
-            None => LnkLst::new_unique_empty().cast::<u8>().add(lnk_lst::OBJ_LIST),
+            None => LnkLst::empty().into_obj_list(),
         };
         ObjListBox::from_raw(collection)
     }
@@ -99,28 +98,14 @@ pub unsafe fn import_copy_of_table(this: *mut u8, table: *mut u8, version: u64) 
     unsafe { transaction(this).table_ref(key_of(&TableRef { table, version })) } // Throws
 }
 
-/// `CollectionBasePtr Transaction::import_copy_of(const CollectionBase& original)`
+/// `import_copy_of(collection)`: the same collection here, or `None` if its object does not exist.
 ///
 /// # Safety
-/// `this` must be a transaction, and `original` a collection. `ret` must be writable.
-pub unsafe fn import_copy_of_collection(
-    ret: *mut SharedPtr,
-    this: *mut u8,
-    original: *const u8,
-) -> *mut SharedPtr {
-    // SAFETY: same contract. The path is a vector.
-    unsafe {
-        let original = CollectionBase::from_ptr(original);
-        // Throws
-        match import_obj(transaction(this), original.obj_ptr()) {
-            Some(obj) => {
-                let path = original.short_path();
-                ret.write(obj.collection_at(&path));
-            }
-            None => ret.write(SharedPtr::null()),
-        }
-    }
-    ret
+/// The object of the collection must be as described for [`import_obj`].
+pub(crate) unsafe fn import_collection(transaction: &Group, original: &dyn CollectionBase) -> Option<CollectionPtr> {
+    // SAFETY: same contract.
+    let obj = unsafe { import_obj(transaction, &original.obj()) }?; // Throws
+    Some(obj.collection_at(&original.short_path())) // Throws
 }
 
 /// `LinkCollectionPtr Transaction::import_copy_of(const LinkCollectionPtr& original)`

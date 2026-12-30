@@ -2,6 +2,7 @@
 //! and the inline `TableView` / `DescriptorOrdering` members they use.
 
 use crate::shared_ptr::SharedPtr;
+use crate::collection::base::{CollectionBase, CollectionPtr};
 use crate::table_view::TableView;
 use super::*;
 use crate::cxx::{operator_delete, operator_new};
@@ -22,14 +23,11 @@ pub(crate) use crate::sort_descriptor::{
     ordering_copy_c1 as ordering_copy,
 };
 pub(crate) use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool};
-pub(crate) use crate::obj::get_target_table as obj_get_target_table;
 
 // Some of these symbols are declared elsewhere in the crate with other
 // (ABI-identical) Rust mirrors of the same C++ types.
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
-    pub(crate) fn allocator_get_content_version(alloc: *const u8) -> u64;
     #[link_name = "_ZSt20__throw_system_errori"]
     fn throw_system_error(e: i32) -> !;
     #[link_name = "_ZSt28__throw_bad_array_new_lengthv"]
@@ -38,62 +36,6 @@ extern "C-unwind" {
 extern "C" {
     fn pthread_mutex_lock(m: *mut u8) -> i32;
     fn pthread_mutex_unlock(m: *mut u8) -> i32;
-}
-
-/// `CollectionBase` virtual slots (byte offsets into the vtable).
-pub(crate) const VS_CB_GET_OBJ: usize = 0xa8;
-pub(crate) const VS_CB_GET_COL_KEY: usize = 0xb0;
-
-/// # Safety
-///
-/// `obj` points to a live polymorphic object.
-#[inline]
-pub(crate) unsafe fn vfn(obj: *const u8, slot: usize) -> *const u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        *((*(obj as *const *const u8)).add(slot) as *const *const u8)
-    }
-}
-
-/// `collection.get_target_table()` (inline in `collection.hpp`):
-/// `get_obj().get_target_table(get_col_key())`.
-///
-/// # Safety
-///
-/// `coll` points to a live `CollectionBase`.
-pub(crate) unsafe fn coll_target_table(coll: *const u8) -> TableRefRepr {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let get_obj: unsafe extern "C-unwind" fn(*const u8) -> *const u8 = core::mem::transmute(vfn(coll, VS_CB_GET_OBJ));
-        let obj = get_obj(coll);
-        let get_col: unsafe extern "C-unwind" fn(*const u8) -> i64 = core::mem::transmute(vfn(coll, VS_CB_GET_COL_KEY));
-        let col = get_col(coll);
-        obj_get_target_table(obj.cast(), col)
-    }
-}
-/// `collection.get_col_key()`
-///
-/// # Safety
-///
-/// `coll` points to a live `CollectionBase`.
-pub(crate) unsafe fn coll_col_key(coll: *const u8) -> i64 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let get_col: unsafe extern "C-unwind" fn(*const u8) -> i64 = core::mem::transmute(vfn(coll, VS_CB_GET_COL_KEY));
-        get_col(coll)
-    }
-}
-/// `collection.get_obj()`
-///
-/// # Safety
-///
-/// `coll` points to a live `CollectionBase`.
-pub(crate) unsafe fn coll_obj(coll: *const u8) -> *const u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let get_obj: unsafe extern "C-unwind" fn(*const u8) -> *const u8 = core::mem::transmute(vfn(coll, VS_CB_GET_OBJ));
-        get_obj(coll)
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -362,7 +304,7 @@ pub unsafe fn results_default_c1(r: *mut u8) {
         (&raw mut (*t).table).write(TableRefRepr { table: null_mut(), version: 0 });
         table_view_default(field!(r, table_view));
         ordering_default(field!(r, ordering));
-        (&raw mut (*t).collection).write(SharedPtr::null());
+        (&raw mut (*t).collection).write(None);
         (&raw mut (*t).list_indices).write(StdVec::EMPTY);
         (&raw mut (*t).list_indices_engaged).write(false);
         (&raw mut (*t).notifier).write(None);
@@ -393,7 +335,7 @@ pub unsafe fn results_query_c1(r: *mut u8, realm: *mut u8, q: *mut u8, o: *mut u
         g.stage = 2;
         ordering_move(field!(r, ordering), o);
         g.stage = 3;
-        (&raw mut (*t).collection).write(SharedPtr::null());
+        (&raw mut (*t).collection).write(None);
         // init_tail allocates the mutex for a frozen realm and can throw.
         init_tail(r, MODE_QUERY);
         core::mem::forget(g);
@@ -418,7 +360,7 @@ pub unsafe fn results_table_c1(r: *mut u8, realm: *mut u8, table: TableRefRepr) 
         g.stage = 2;
         ordering_default(field!(r, ordering));
         g.stage = 3;
-        (&raw mut (*t).collection).write(SharedPtr::null());
+        (&raw mut (*t).collection).write(None);
         init_tail(r, MODE_TABLE);
         core::mem::forget(g);
     }
@@ -429,8 +371,8 @@ pub unsafe fn results_table_c1(r: *mut u8, realm: *mut u8, table: TableRefRepr) 
 ///
 /// # Safety
 ///
-/// `r` is `Results` storage. `realm` points to a `shared_ptr<Realm>` (moved from). `coll` points to a live `shared_ptr<CollectionBase>`.
-unsafe fn collection_head(r: *mut u8, realm: *mut u8, coll: *const u8) -> CtorGuard {
+/// `r` is `Results` storage. `realm` points to a `shared_ptr<Realm>` (moved from).
+unsafe fn collection_head(r: *mut u8, realm: *mut u8, elements: &dyn CollectionBase) -> CtorGuard {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let t = rp(r);
@@ -438,7 +380,7 @@ unsafe fn collection_head(r: *mut u8, realm: *mut u8, coll: *const u8) -> CtorGu
         let mut g = CtorGuard { r: t, stage: 0 };
         query_default(field!(r, query));
         g.stage = 1;
-        (&raw mut (*t).table).write(coll_target_table((*coll.cast::<SharedPtr>()).0[0]));
+        (&raw mut (*t).table).write(elements.obj().target_table(elements.col_key()));
         table_view_default(field!(r, table_view));
         g.stage = 2;
         g
@@ -448,14 +390,14 @@ unsafe fn collection_head(r: *mut u8, realm: *mut u8, coll: *const u8) -> CtorGu
 /// `Results(realm, collection)`: all elements, in their own order.
 ///
 /// # Safety
-/// `r` must be memory for a `Results`, `realm` a live `Realm` and `collection` a collection of it.
-pub(crate) unsafe fn construct_from_collection(r: *mut u8, mut realm: SharedPtr, collection: SharedPtr) {
+/// `r` must be memory for a `Results`, `realm` a live `Realm` and `elements` a collection of it.
+pub(crate) unsafe fn construct_from_collection(r: *mut u8, mut realm: SharedPtr, elements: CollectionPtr) {
     // SAFETY: same contract. The realm pointer is moved from.
     unsafe {
-        let mut g = collection_head(r, (&raw mut realm).cast(), (&raw const collection).cast());
+        let mut g = collection_head(r, (&raw mut realm).cast(), &*elements);
         ordering_default(field!(r, ordering));
         g.stage = 3;
-        (&raw mut (*rp(r)).collection).write(collection);
+        (&raw mut (*rp(r)).collection).write(Some(elements));
         g.stage = 4;
         init_tail(r, MODE_COLLECTION);
         core::mem::forget(g);
@@ -476,14 +418,14 @@ impl Drop for BodyGuard {
 ///
 /// # Safety
 ///
-/// `r` is `Results` storage. `realm` points to a `shared_ptr<Realm>` (moved from). `coll` points to a `shared_ptr<CollectionBase>` (moved from). `o` points to a `DescriptorOrdering` (moved from).
-pub unsafe fn results_collection_c1(r: *mut u8, realm: *mut u8, coll: *mut u8, o: *mut u8) {
+/// `r` is `Results` storage. `realm` points to a `shared_ptr<Realm>` (moved from). `o` points to a `DescriptorOrdering` (moved from).
+pub unsafe fn results_collection_c1(r: *mut u8, realm: *mut u8, elements: CollectionPtr, o: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let mut g = collection_head(r, realm, coll);
+        let mut g = collection_head(r, realm, &*elements);
         ordering_move(field!(r, ordering), o);
         g.stage = 3;
-        (&raw mut (*rp(r)).collection).write(sp_take(coll));
+        (&raw mut (*rp(r)).collection).write(Some(elements));
         g.stage = 4;
         init_tail(r, MODE_COLLECTION);
         core::mem::forget(g);
@@ -508,7 +450,7 @@ pub unsafe fn results_table_view_c1(r: *mut u8, realm: *mut u8, tv: *mut u8, o: 
         g.stage = 2;
         ordering_move(field!(r, ordering), o);
         g.stage = 3;
-        (&raw mut (*t).collection).write(SharedPtr::null());
+        (&raw mut (*t).collection).write(None);
         init_tail(r, MODE_TABLE_VIEW);
         core::mem::forget(g);
         // m_table = m_table_view.get_parent()
@@ -580,7 +522,7 @@ pub unsafe fn results_move_c1(r: *mut u8, o: *mut u8) {
         (&raw mut (*t).table).write((*src).table);
         table_view_move(field!(r, table_view), field!(o, table_view));
         ordering_move(field!(r, ordering), field!(o, ordering));
-        (&raw mut (*t).collection).write(sp_take(field!(o, collection)));
+        (&raw mut (*t).collection).write((*src).collection.take());
         (&raw mut (*t).list_indices_engaged).write(false);
         (&raw mut (*t).list_indices).write(StdVec::EMPTY);
         if (*src).list_indices_engaged {

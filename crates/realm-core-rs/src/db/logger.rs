@@ -107,12 +107,8 @@ macro_rules! in_place_block {
                 unsafe { crate::shared_ptr::InPlaceBlock::free(this) }
             }
             #[export_name = concat!("_ZN", $name, "14_M_get_deleterERKSt9type_info")]
-            unsafe extern "C" fn get_deleter(
-                this: *mut crate::shared_ptr::InPlaceBlock<$T>,
-                type_info: *const u8,
-            ) -> *mut $T {
-                // SAFETY: C++ passes a block and a `type_info`.
-                unsafe { crate::shared_ptr::InPlaceBlock::get_deleter(this, type_info) }
+            extern "C" fn get_deleter(_this: *mut u8, _type_info: *const u8) -> *mut $T {
+                core::ptr::null_mut() // nothing asks for it
             }
             [
                 Slot::new(core::ptr::null()),

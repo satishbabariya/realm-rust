@@ -7,6 +7,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::collection::base::Aggregate;
 use crate::bplustree::TreeRef;
 use crate::table::Table;
 use super::*;
@@ -1867,12 +1868,11 @@ fn cca_cc(this: *const u8) -> *mut u8 {
 /// `do_dictionary_agg(dict)`: `*dict.do_max()` etc.
 fn do_dictionary_agg(op: AggOp, dict: &Dictionary) -> Mixed {
     match op {
-        AggOp::Max => dict.min_max_attached(None, true),
-        AggOp::Min => dict.min_max_attached(None, false),
-        AggOp::Avg => dict.avg_attached(None),
-        AggOp::Sum => dict.sum_attached(None),
+        AggOp::Max => dict.aggregate_attached(Aggregate::Max),
+        AggOp::Min => dict.aggregate_attached(Aggregate::Min),
+        AggOp::Avg => dict.aggregate_attached(Aggregate::Avg),
+        AggOp::Sum => dict.aggregate_attached(Aggregate::Sum),
     }
-    .unwrap_or(Mixed::NULL)
 }
 /// `set_value_for_empty_dictionary(destination, ndx)`
 ///

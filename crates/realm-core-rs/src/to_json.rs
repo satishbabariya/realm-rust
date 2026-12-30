@@ -9,7 +9,6 @@
 
 use crate::table::Table;
 
-use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::base64;
 use crate::cxx::{noexcept, with_string, StdStringObj};
@@ -377,10 +376,7 @@ unsafe fn column_to_json(obj: &Obj, col_key: i64, out: &mut OStream, mode: i32) 
         let print_link = FunctionRef { obj: (&raw mut link).cast(), call: print_link as *const u8 };
 
         if col_key & COL_ATTR_COLLECTION != 0 {
-            type ToJson = unsafe extern "C-unwind" fn(*const u8, *mut Ostream, i32, FunctionRef);
-            let collection = (*obj).collection(col_key); // Throws
-            let to_json = vtable_fn::<ToJson>(collection.get(), L::CollectionBase_to_json_VSLOT);
-            to_json(collection.get(), out.as_mut_ptr(), mode, print_link); // Throws
+            (*obj).collection(col_key).to_json(out, mode, print_link); // Throws
             return;
         }
         let mut value = Mixed::NULL;

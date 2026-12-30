@@ -38,6 +38,7 @@ use core::mem::offset_of;
 use helpers::{f, rd};
 use crate::abi::layout as L;
 use std::sync::Arc;
+use crate::collection::base::{CollectionBase, CollectionPtr};
 use crate::libstdcxx::StdVec;
 use crate::query::q::Query;
 use crate::shared_ptr::SharedPtr;
@@ -64,7 +65,7 @@ pub(crate) struct Results {
     /// `DescriptorOrdering m_descriptor_ordering`
     pub(crate) ordering: DescriptorOrdering,
     /// `std::shared_ptr<CollectionBase> m_collection`
-    pub(crate) collection: SharedPtr,
+    pub(crate) collection: Option<CollectionPtr>,
     /// `std::optional<std::vector<size_t>> m_list_indices`: the vector is
     /// live while `list_indices_engaged` is set.
     pub(crate) list_indices: StdVec<usize>,
@@ -169,11 +170,17 @@ pub(crate) unsafe fn realm(r: *const u8) -> *mut u8 {
 ///
 /// `r` points to a live `Results`.
 #[inline]
-pub(crate) unsafe fn collection(r: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees `r`.
-    unsafe {
-        (*rp(r)).collection.0[0]
-    }
+pub(crate) unsafe fn collection<'a>(r: *const u8) -> Option<&'a dyn CollectionBase> {
+    // SAFETY: the caller guarantees `r`, which stays alive while the collection is used.
+    unsafe { (*rp(r)).collection.as_deref() }
+}
+/// The collection of `Results` that are in the mode for one.
+///
+/// # Safety
+/// As for [`collection`].
+pub(crate) unsafe fn expect_collection<'a>(r: *const u8) -> &'a dyn CollectionBase {
+    // SAFETY: same contract.
+    unsafe { collection(r) }.expect("the results have a collection")
 }
 /// # Safety
 ///

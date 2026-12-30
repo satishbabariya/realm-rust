@@ -5,14 +5,13 @@ use super::{Dictionary, Keys};
 use crate::abi::array::destroy_deep_ref;
 use crate::cluster::leaf::{Kind, LeafBuf};
 use crate::cluster_tree::{ClusterTree, Step};
-use crate::collection::base::CollectionType;
 use crate::types::{data_type, StringData};
 use crate::array_string;
 
 impl Dictionary {
     /// `migrate()`
     pub(crate) fn migrate(&self) {
-        let old_ref = self.base().collection_ref(CollectionType::Dictionary); // Throws
+        let old_ref = self.base().collection_ref(); // Throws
         if old_ref == 0 {
             return;
         }
@@ -22,7 +21,7 @@ impl Dictionary {
         unsafe {
             let old = ClusterTree::new(core::ptr::null_mut(), alloc, 0);
             assert!(old.init_from(self.base().array_parent()), "the old dictionary is a cluster tree"); // Throws
-            self.base().set_collection_ref(0, CollectionType::Dictionary); // Throws
+            self.base().set_collection_ref(0); // Throws
             self.ensure_created(); // Throws
             self.insert_clusters(&old, alloc); // Throws
             destroy_deep_ref(old_ref, alloc);
