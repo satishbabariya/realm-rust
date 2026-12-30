@@ -7,17 +7,12 @@
 use core::cell::Cell;
 
 use crate::abi::layout as L;
-use crate::abi::vtable::{address_point, name_bytes, si_class_type_info, Slot};
-use crate::array::{
-    query_state_base_dyncast, query_state_base_match_pattern, query_state_find_all_vec_match,
-    query_state_find_all_vec_match_mixed, with_find_all_state,
-};
-use crate::cxx::operator_delete;
 use crate::libstdcxx::{LocalVec, VecCell};
 use crate::obj::Obj;
 use crate::obj_list::ObjList;
 use crate::query::q::Query;
 use crate::query::q_exec::do_find_all;
+use crate::query::state::{Collect, QueryState};
 use crate::race_detector::RaceDetector;
 use crate::table::columns::get_opposite_column;
 use crate::table::objects::batch_erase_objects;
@@ -309,10 +304,10 @@ impl TableView {
         }
         let first_limit = self.ordering.get(0).and_then(|descriptor| descriptor.as_limit());
         let limit = first_limit.map_or(self.limit, |limit| limit.min(self.limit));
-        let vtable = address_point(&QUERY_STATE_FIND_ALL_VEC_VTABLE);
-        // `do_find_all(QueryStateFindAll(keys, limit))`: adds the keys of the objects that match.
-        // SAFETY: this is a query. It adds to the keys only through the state.
-        unsafe { with_find_all_state(vtable, limit, self.keys.as_ptr(), |state| do_find_all(query.as_ptr(), state)) } // Throws
+        // SAFETY: only the query uses the keys meanwhile. It adds the keys of the objects that match.
+        let mut state = QueryState::new(limit, Collect::Keys(unsafe { &mut *self.keys.as_ptr() }));
+        // SAFETY: this is a query.
+        unsafe { do_find_all(query.as_ptr(), &mut state) } // Throws
     }
 
     /// `apply_descriptor_ordering(ordering)`
@@ -387,35 +382,3 @@ impl ObjList for TableView {
         Box::new(self.clone()) // Throws
     }
 }
-
-// --- `QueryStateFindAll<std::vector<ObjKey>>` -------------------------------------------------------------
-
-pub extern "C" fn query_state_find_all_vec_d1(_this: *mut u8) {}
-/// # Safety
-/// `this` must be a `QueryStateFindAll<std::vector<ObjKey>>` from `operator new` that is not used again.
-pub unsafe extern "C" fn query_state_find_all_vec_d0(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { operator_delete(this, L::QueryStateFindAllVec_SIZE) };
-}
-
-extern "C" {
-    #[link_name = "_ZTIN5realm14QueryStateBaseE"]
-    static TI_QUERY_STATE_BASE: u8;
-}
-
-pub static TS_QUERY_STATE_FIND_ALL_VEC: [u8; 59] =
-    name_bytes("N5realm17QueryStateFindAllISt6vectorINS_6ObjKeyESaIS2_EEEE\0");
-pub static TI_QUERY_STATE_FIND_ALL_VEC: [Slot; 3] =
-    si_class_type_info(&TS_QUERY_STATE_FIND_ALL_VEC, &raw const TI_QUERY_STATE_BASE);
-
-/// Offset-to-top, typeinfo, D1, D0, match(size_t, Mixed), match(size_t), match_pattern, dyncast.
-pub static QUERY_STATE_FIND_ALL_VEC_VTABLE: [Slot; 8] = [
-    Slot::new(core::ptr::null()),
-    Slot::new(TI_QUERY_STATE_FIND_ALL_VEC.as_ptr().cast()),
-    Slot::new(query_state_find_all_vec_d1 as *const u8),
-    Slot::new(query_state_find_all_vec_d0 as *const u8),
-    Slot::new(query_state_find_all_vec_match_mixed as *const u8),
-    Slot::new(query_state_find_all_vec_match as *const u8),
-    Slot::new(query_state_base_match_pattern as *const u8),
-    Slot::new(query_state_base_dyncast as *const u8),
-];

@@ -18,9 +18,11 @@ use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::cxx::operator_delete;
 use crate::db::{format_into, p_bytes, p_string, p_uint, Printable};
+use crate::parser::keypath_mapping::KeyPathMapping;
 use crate::query::q::{qp, Query};
 use crate::query::query_box::SharedOrdering;
 use crate::query_engine::{rd, wr, CxxVec, LocalString, StringGuard, TableRef};
+use crate::table::Table;
 use crate::serializer::{s_append, s_bytes, s_ptr};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
@@ -51,14 +53,13 @@ pub(crate) const D_ORDERING: usize = 0x38;
 pub(crate) const D_BASE_TABLE: usize = 0x40;
 pub(crate) const D_ARGS: usize = 0x50;
 pub(crate) const D_MAPPING: usize = 0x58;
-pub(crate) const D_PARSE_NODES: usize = 0xc8;
-pub(crate) const D_SCANNER: usize = 0xe0;
-pub(crate) const D_PARSE_BUFFER: usize = 0xe8;
-pub(crate) const D_ERROR_STRING: usize = 0x108;
-pub(crate) const D_SCAN_BUFFER: usize = 0x128;
-pub(crate) const D_PARSE_ERROR: usize = 0x130;
-pub(crate) const D_SIZE: usize = 0x138;
-const _: () = assert!(D_MAPPING + crate::parser::keypath_mapping::KPM_SIZE == D_PARSE_NODES);
+pub(crate) const D_PARSE_NODES: usize = D_MAPPING + size_of::<KeyPathMapping>();
+pub(crate) const D_SCANNER: usize = D_PARSE_NODES + 0x18;
+pub(crate) const D_PARSE_BUFFER: usize = D_SCANNER + 8;
+pub(crate) const D_ERROR_STRING: usize = D_PARSE_BUFFER + 0x20;
+pub(crate) const D_SCAN_BUFFER: usize = D_ERROR_STRING + 0x20;
+pub(crate) const D_PARSE_ERROR: usize = D_SCAN_BUFFER + 8;
+pub(crate) const D_SIZE: usize = D_PARSE_ERROR + 8;
 
 /// `yy::parser` on the stack.
 const PARSER_SIZE: usize = 0x40;
@@ -228,11 +229,20 @@ pub(crate) unsafe fn query_of_base(q: *mut u8, drv: *const u8) {
 ///
 /// `drv` points to a live `ParserDriver`.
 #[inline]
-pub(crate) unsafe fn drv_args(drv: *const u8) -> *mut u8 {
+pub(crate) unsafe fn drv_args<'a>(drv: *const u8) -> &'a Arguments<'a> {
+    // SAFETY: the caller's contract. The arguments live longer than the driver.
+    unsafe { &*rd::<*const Arguments>(drv, D_ARGS) }
+}
+
+/// `drv->m_mapping`
+///
+/// # Safety
+///
+/// `drv` points to a live `ParserDriver`. Nothing else uses the mapping during `'a`.
+#[inline]
+pub(crate) unsafe fn drv_mapping<'a>(drv: *mut u8) -> &'a mut KeyPathMapping {
     // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        rd(drv, D_ARGS)
-    }
+    unsafe { &mut *drv.add(D_MAPPING).cast() }
 }
 
 // --- exceptions --------------------------------------------------------------
@@ -386,34 +396,17 @@ unsafe fn libc_strchr(s: *const u8, c: u8) -> *const u8 {
 ///
 /// # Safety
 ///
-/// `this` is storage for a `ParserDriver`; `t`/`ver` are a table ref,
-/// `args` points to live `Arguments` and `mapping` to a live `KeyPathMapping`,
-/// both outliving the driver.
-#[export_name = "_ZN5realm12query_parser12ParserDriverC1ENS_8TableRefERNS0_9ArgumentsERKNS0_14KeyPathMappingE"]
-pub unsafe extern "C-unwind" fn parser_driver_c1(this: *mut u8, t: *mut u8, ver: u64, args: *mut u8, mapping: *const u8) {
-    // SAFETY: the caller's contract; the guard destroys the mapping copy if a later step unwinds.
+/// `this` is storage for a `ParserDriver`. `args` lives longer than the driver, and so does the table.
+pub(crate) unsafe fn parser_driver_c1(this: *mut u8, table: TableRef, args: &Arguments, mapping: KeyPathMapping) {
+    // SAFETY: the caller's contract.
     unsafe {
-        core::ptr::write_bytes(this, 0, 0x40);
-        wr(this, D_BASE_TABLE, t);
-        wr(this, D_BASE_TABLE + 8, ver);
-        wr(this, D_ARGS, args);
-        crate::parser::keypath_mapping::kpm_copy(this.add(D_MAPPING), mapping);
-        struct G(*mut u8);
-        impl Drop for G {
-            fn drop(&mut self) {
-                // SAFETY: the guard holds a constructed mapping that nothing else destroys.
-                unsafe { crate::parser::keypath_mapping::kpm_destroy(self.0) }
-            }
-        }
-        let g = G(this.add(D_MAPPING));
-        core::ptr::write_bytes(this.add(D_PARSE_NODES), 0, 0x18);
-        wr::<*mut u8>(this, D_SCANNER, core::ptr::null_mut());
+        core::ptr::write_bytes(this, 0, D_SIZE);
+        wr(this, D_BASE_TABLE, table);
+        wr::<*const Arguments>(this, D_ARGS, args);
+        this.add(D_MAPPING).cast::<KeyPathMapping>().write(mapping);
         std_string_from_bytes(this.add(D_PARSE_BUFFER), b"");
         std_string_from_bytes(this.add(D_ERROR_STRING), b"");
-        wr::<*mut u8>(this, D_SCAN_BUFFER, core::ptr::null_mut());
-        wr::<u8>(this, D_PARSE_ERROR, 0);
         yylex_init(this.add(D_SCANNER).cast());
-        core::mem::forget(g);
     }
 }
 
@@ -422,7 +415,6 @@ pub unsafe extern "C-unwind" fn parser_driver_c1(this: *mut u8, t: *mut u8, ver:
 /// # Safety
 ///
 /// `this` points to a live `ParserDriver` that is not used afterwards.
-#[export_name = "_ZN5realm12query_parser12ParserDriverD1Ev"]
 pub unsafe extern "C-unwind" fn parser_driver_d1(this: *mut u8) {
     // SAFETY: the caller's contract; the parse nodes are owned by the driver.
     unsafe {
@@ -436,7 +428,7 @@ pub unsafe extern "C-unwind" fn parser_driver_d1(this: *mut u8) {
             p = p.add(8);
         }
         v.free_storage();
-        crate::parser::keypath_mapping::kpm_destroy(this.add(D_MAPPING));
+        this.add(D_MAPPING).cast::<KeyPathMapping>().drop_in_place();
         nodes::string_vec_destroy(this.add(D_STATE + L::SerialisationState_subquery_prefix_list));
     }
 }
@@ -480,38 +472,24 @@ pub unsafe extern "C-unwind" fn parser_driver_parse(this: *mut u8, s: *const u8)
 
 // --- Table::query ------------------------------------------------------------
 
-/// `Query Table::query(const std::string&, Arguments&, const KeyPathMapping&) const`
-///
-/// # Safety
-///
-/// `ret` is storage for the returned `Query`, `table` points to a live
-/// `Table`, `s` to a live `std::string`, `args` to live `Arguments` and
-/// `mapping` to a live `KeyPathMapping`.
-pub unsafe extern "C-unwind" fn table_query_args(
-    ret: *mut u8,
-    table: *const u8,
-    s: *const u8,
-    args: *mut u8,
-    mapping: *const u8,
-) -> *mut u8 {
-    // SAFETY: the caller's contract; the bind, ordering, query and driver guards drop in
-    // that order (the reverse of construction), as the C++ locals do.
-    unsafe {
-        struct Drv([u64; D_SIZE / 8], bool);
-        impl Drop for Drv {
-            fn drop(&mut self) {
-                if self.1 {
-                    // SAFETY: armed once the driver is constructed in the buffer.
-                    unsafe { parser_driver_d1(self.0.as_mut_ptr().cast()) }
-                }
+/// `Table::query(text, args, mapping)`
+pub(crate) fn table_query(table: &Table, text: &[u8], args: &Arguments, mapping: KeyPathMapping) -> Query {
+    struct Drv([u64; D_SIZE / 8], bool);
+    impl Drop for Drv {
+        fn drop(&mut self) {
+            if self.1 {
+                // SAFETY: armed once the driver is constructed in the buffer.
+                unsafe { parser_driver_d1(self.0.as_mut_ptr().cast()) }
             }
         }
-        let mut drv = Drv([0; D_SIZE / 8], false);
-        let d: *mut u8 = drv.0.as_mut_ptr().cast();
-        let table = crate::table::Table::from_ptr(table).own_ref();
-        parser_driver_c1(d, table.table, table.version, args, mapping);
+    }
+    let mut drv = Drv([0; D_SIZE / 8], false);
+    let d: *mut u8 = drv.0.as_mut_ptr().cast();
+    // SAFETY: the driver stays in its buffer until the guard destroys it, after the query and what it was made of.
+    unsafe {
+        parser_driver_c1(d, table.own_ref(), args, mapping);
         drv.1 = true;
-        parser_driver_parse(d, s);
+        crate::cxx::with_string(text, |text| parser_driver_parse(d, (&raw const *text).cast())); // Throws
         let result: *mut u8 = rd(d, D_RESULT);
         vf::<unsafe extern "C-unwind" fn(*mut u8)>(result, VS_CANONICALIZE)(result);
         let result: *mut u8 = rd(d, D_RESULT);
@@ -520,137 +498,9 @@ pub unsafe extern "C-unwind" fn table_query_args(
         q.arm();
         let ordering = ordering::descriptor_ordering_node_visit(rd(d, D_ORDERING), d); // Throws
         (*qp(q.p())).ordering = ordering.map(SharedOrdering::new);
-        crate::query::q::query_copy_c1(ret, q.p());
-        ret
+        // C++ copies the query here, and the number of copies can be seen in the order of what a query finds.
+        (*qp(q.p())).clone() // Throws
     }
-}
-
-/// `Query Table::query(const std::string&, const std::vector<MixedArguments::Arg>&) const`
-///
-/// # Safety
-///
-/// `ret` is storage for the returned `Query`, `table` points to a live
-/// `Table`, `s` to a live `std::string` and `arguments` to a live
-/// `std::vector<MixedArguments::Arg>`.
-#[export_name = "_ZNK5realm5Table5queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt6vectorIN5mpark7variantIJNS_5MixedES9_ISC_SaISC_EEEEESaISF_EE"]
-pub unsafe extern "C-unwind" fn table_query_vec(ret: *mut u8, table: *const u8, s: *const u8, arguments: *const CxxVec<32>) -> *mut u8 {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let mut args = MixedArgumentsObj::new();
-        args.construct(arguments);
-        let mut mapping = [0u64; crate::parser::keypath_mapping::KPM_SIZE / 8];
-        let mp: *mut u8 = mapping.as_mut_ptr().cast();
-        crate::parser::keypath_mapping::kpm_init(mp);
-        struct G(*mut u8);
-        impl Drop for G {
-            fn drop(&mut self) {
-                // SAFETY: the guard holds a constructed mapping that nothing else destroys.
-                unsafe { crate::parser::keypath_mapping::kpm_destroy(self.0) }
-            }
-        }
-        let g = G(mp);
-        table_query_args(ret, table, s, args.p(), mp);
-        drop(g);
-        args.destroy();
-        ret
-    }
-}
-
-/// `Query Table::query(const std::string&, const std::vector<Mixed>&, const KeyPathMapping&) const`
-///
-/// # Safety
-///
-/// As for [`table_query_mixed`], and `mapping` points to a live `KeyPathMapping`.
-#[export_name = "_ZNK5realm5Table5queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt6vectorINS_5MixedESaISA_EERKNS_12query_parser14KeyPathMappingE"]
-pub unsafe extern "C-unwind" fn table_query_mixed_mapping(
-    ret: *mut u8,
-    table: *const u8,
-    s: *const u8,
-    arguments: *const CxxVec<24>,
-    mapping: *const u8,
-) -> *mut u8 {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let mut args = MixedArgumentsObj::new();
-        args.construct_from_mixed(arguments);
-        table_query_args(ret, table, s, args.p(), mapping);
-        args.destroy();
-        ret
-    }
-}
-
-/// `Query Table::query(const std::string&, const std::vector<Mixed>&) const`
-///
-/// # Safety
-///
-/// `ret` is storage for the returned `Query`, `table` points to a live
-/// `Table`, `s` to a live `std::string` and `arguments` to a live
-/// `std::vector<Mixed>`.
-#[export_name = "_ZNK5realm5Table5queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt6vectorINS_5MixedESaISA_EE"]
-pub unsafe extern "C-unwind" fn table_query_mixed(ret: *mut u8, table: *const u8, s: *const u8, arguments: *const CxxVec<24>) -> *mut u8 {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let mut args = MixedArgumentsObj::new();
-        args.construct_from_mixed(arguments);
-        let mut mapping = [0u64; crate::parser::keypath_mapping::KPM_SIZE / 8];
-        let mp: *mut u8 = mapping.as_mut_ptr().cast();
-        crate::parser::keypath_mapping::kpm_init(mp);
-        struct G(*mut u8);
-        impl Drop for G {
-            fn drop(&mut self) {
-                // SAFETY: the guard holds a constructed mapping that nothing else destroys.
-                unsafe { crate::parser::keypath_mapping::kpm_destroy(self.0) }
-            }
-        }
-        let g = G(mp);
-        table_query_args(ret, table, s, args.p(), mp);
-        drop(g);
-        args.destroy();
-        ret
-    }
-}
-
-/// `ParserDriver::s_default_args` (`NoArguments`) and
-/// `ParserDriver::s_default_mapping` (`KeyPathMapping`).
-#[export_name = "_ZN5realm12query_parser12ParserDriver14s_default_argsE"]
-static mut S_DEFAULT_ARGS: [u64; 2] = [0; 2];
-#[export_name = "_ZN5realm12query_parser12ParserDriver17s_default_mappingE"]
-static mut S_DEFAULT_MAPPING: [u64; crate::parser::keypath_mapping::KPM_SIZE / 8] = [0; crate::parser::keypath_mapping::KPM_SIZE / 8];
-const _: () = assert!(crate::parser::keypath_mapping::KPM_SIZE == 0x70);
-extern "C" {
-    #[link_name = "_ZTVN5realm12query_parser11NoArgumentsE"]
-    static VT_NO_ARGUMENTS: [*const u8; 0];
-    fn __cxa_atexit(f: unsafe extern "C" fn(*mut u8), obj: *mut u8, dso: *mut u8) -> i32;
-    static __dso_handle: u8;
-}
-
-/// `_GLOBAL__sub_I_driver.cpp`: constructs both statics and registers their
-/// destructors. In the oracle it runs right after realm_coordinator.cpp's
-/// initializer, which calls it (see `coordinator.rs`).
-///
-/// # Safety
-///
-/// Called once, by the static initializer, before any parse.
-pub(crate) unsafe fn init_statics() {
-    // SAFETY: the statics are written once, before anyone reads them.
-    unsafe {
-        let args = (&raw mut S_DEFAULT_ARGS).cast::<u8>();
-        // NoArguments(): Arguments(0)
-        wr::<usize>(args, 8, 0);
-        wr::<*const u8>(args, 0, (&raw const VT_NO_ARGUMENTS).cast::<u8>().add(16));
-        __cxa_atexit(linkage::na_d1, args, (&raw const __dso_handle).cast_mut());
-        let mapping = (&raw mut S_DEFAULT_MAPPING).cast::<u8>();
-        crate::parser::keypath_mapping::kpm_init(mapping);
-        __cxa_atexit(linkage::kpm_d1, mapping, (&raw const __dso_handle).cast_mut());
-    }
-}
-/// `&ParserDriver::s_default_args`
-pub(crate) fn default_args() -> *mut u8 {
-    (&raw mut S_DEFAULT_ARGS).cast()
-}
-/// `&ParserDriver::s_default_mapping`
-pub(crate) fn default_mapping() -> *const u8 {
-    (&raw const S_DEFAULT_MAPPING).cast()
 }
 
 /// `typeid(*p).name()` pointer: the name as `std::type_info::operator==` compares it.

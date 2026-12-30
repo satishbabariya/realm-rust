@@ -15,7 +15,7 @@ _ZTVN5realm10ParentNodeE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad __cxa_pure_virtual
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad __cxa_pure_virtual
     .quad _ZNK5realm10ParentNode8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -40,7 +40,7 @@ _ZTVN5realm19StringNodeEqualBaseE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm19StringNodeEqualBase16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad __cxa_pure_virtual
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -68,7 +68,7 @@ _ZTVN5realm10StringNodeINS_5EqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm19StringNodeEqualBase16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10StringNodeINS_5EqualEE5cloneEv
     .quad _ZNK5realm10StringNodeINS_5EqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -96,7 +96,7 @@ _ZTVN5realm10StringNodeINS_8EqualInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm19StringNodeEqualBase16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10StringNodeINS_8EqualInsEE5cloneEv
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -124,7 +124,7 @@ _ZTVN5realm18StringNodeFulltextE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm19StringNodeEqualBase16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm18StringNodeFulltext5cloneEv
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -152,7 +152,7 @@ _ZTVN5realm14ExpressionNodeE:
     .quad _ZNK5realm14ExpressionNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14ExpressionNode16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14ExpressionNode5cloneEv
     .quad _ZNK5realm14ExpressionNode8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -177,7 +177,7 @@ _ZTVN5realm7NotNodeE:
     .quad _ZNK5realm7NotNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm7NotNode16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm7NotNode5cloneEv
     .quad _ZNK5realm7NotNode8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -202,7 +202,7 @@ _ZTVN5realm9MixedNodeINS_5EqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm9MixedNodeINS_5EqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm9MixedNodeINS_5EqualEE5cloneEv
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -227,7 +227,7 @@ _ZTVN5realm9MixedNodeINS_8EqualInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm9MixedNodeINS_8EqualInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm9MixedNodeINS_8EqualInsEE5cloneEv
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE

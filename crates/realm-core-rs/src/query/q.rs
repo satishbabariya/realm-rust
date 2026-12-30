@@ -219,15 +219,6 @@ impl Query {
         query
     }
 
-    /// # Safety
-    /// `init` must construct a `Query` at its argument.
-    pub(crate) unsafe fn construct(init: impl FnOnce(*mut u8)) -> Self {
-        let mut query = core::mem::MaybeUninit::<Query>::uninit();
-        init(query.as_mut_ptr().cast()); // Throws
-        // SAFETY: same contract.
-        unsafe { query.assume_init() }
-    }
-
     pub(crate) fn as_ptr(&self) -> *mut u8 {
         (&raw const *self).cast_mut().cast()
     }

@@ -33,8 +33,3 @@ pub(crate) const fn si_class_type_info(name: &'static [u8], base: *const u8) -> 
     let vtable = (&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>();
     [Slot(vtable.wrapping_add(16)), Slot(name.as_ptr()), Slot(base)]
 }
-
-/// The bytes of a name, for a static.
-pub(crate) const fn name_bytes<const N: usize>(name: &str) -> [u8; N] {
-    *name.as_bytes().first_chunk().expect("the length is that of the name")
-}

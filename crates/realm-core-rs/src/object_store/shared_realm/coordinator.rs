@@ -25,23 +25,6 @@ use notify::Notifiers;
 const REALM_COORDINATOR_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/impl/realm_coordinator.cpp");
 
 // ---------------------------------------------------------------------------
-// The start of the process
-// ---------------------------------------------------------------------------
-
-type InitFn = extern "C" fn();
-
-/// Allocates what the parser never frees before anything else is allocated, as C++ does: what the process has allocated
-/// so far shows in the unused bytes of files.
-#[used]
-#[link_section = ".init_array"]
-static EARLY_INIT: InitFn = early_init;
-
-extern "C" fn early_init() {
-    // SAFETY: this is called once, before other code of this crate.
-    unsafe { crate::parser::driver::init_statics() }
-}
-
-// ---------------------------------------------------------------------------
 // RealmCoordinator
 // ---------------------------------------------------------------------------
 

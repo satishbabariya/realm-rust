@@ -23,6 +23,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::query::state::QueryState;
 use crate::bpt::{construct_tree, Bpt, Tree};
 use crate::collection_parent::elem::I64;
 use crate::index_string::handle::{Index, Matches};
@@ -77,7 +78,7 @@ pub(crate) struct ParentNode {
     /// `const Cluster* m_cluster`
     pub(crate) cluster: *const u8,
     /// `QueryStateBase* m_state`
-    pub(crate) state: *mut u8,
+    pub(crate) state: *mut QueryState<'static>,
 }
 pub(crate) const PN_SIZE: usize = core::mem::size_of::<ParentNode>();
 const _: () = {
@@ -118,7 +119,6 @@ const _: () = assert!(VS_HAS_SEARCH_INDEX == 0x10 && VS_INIT == 0x20 && VS_FIND_
 const _: () = assert!(VS_CLONE == 0x50 && VS_DESCRIBE == 0x58 && VS_DESCRIBE_CONDITION == 0x60);
 const _: () = assert!(VS_DESCRIBE_EXPRESSION == 0x68 && VS_TABLE_CHANGED == 0x70 && VS_CLUSTER_CHANGED == 0x78);
 const _: () = assert!(VS_SEARCH_INDEX_INIT == 0x90 && VS_FIND_FIRST_LOCAL_IMPL == 0x98);
-const _: () = assert!(L::QueryStateBase_match_VSLOT == 0x18 && L::QueryStateBase_m_source_column == 48);
 
 // IndexEvaluator (and std::optional<IndexEvaluator>: the engaged flag follows)
 /// `realm::IndexEvaluator`: the keys that a search index found for a node.
@@ -954,26 +954,23 @@ pub unsafe extern "C-unwind" fn parent_node_match(this: *mut u8, obj: *const u8)
     }
 }
 
-/// `size_t ParentNode::aggregate_local(QueryStateBase*, size_t start, size_t
-/// end, size_t local_limit, ArrayPayload* source_column)`
+/// `ParentNode::aggregate_local(state, start, end, local_limit)`
 ///
 /// # Safety
 ///
-/// `this` points to a live `ParentNode` whose cluster is set, `st` to a live
-/// `QueryStateBase`, and `start <= end` lie within the cluster.
-#[export_name = "_ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE"]
-pub unsafe extern "C-unwind" fn parent_node_aggregate_local(
+/// `this` points to a live `ParentNode` whose cluster is set, `state` has
+/// its rows, and `start <= end` lie within the cluster.
+pub(crate) unsafe fn parent_node_aggregate_local(
     this: *mut u8,
-    st: *mut u8,
+    state: &mut QueryState,
     start: usize,
     end: usize,
     local_limit: usize,
-    source_column: *mut u8,
 ) -> usize {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
+        let st = (&raw mut *state).cast();
         (*pn(this)).state = st;
-        wr(st, L::QueryStateBase_m_source_column, source_column);
         let mut local_matches = 0usize;
 
         let children = &(*pn(this)).children;
@@ -1015,19 +1012,15 @@ pub unsafe extern "C-unwind" fn parent_node_aggregate_local(
     }
 }
 
-/// `st->match(index)` (the `bool match(size_t)` overload).
+/// `st->match(index)`
 ///
 /// # Safety
 ///
-/// `st` points to a live `QueryStateBase`.
+/// `st` points to a live state, and `index` is one of its rows.
 #[inline]
-pub(crate) unsafe fn state_match(st: *mut u8, index: usize) -> bool {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let f: unsafe extern "C-unwind" fn(*mut u8, usize) -> bool =
-            core::mem::transmute(vfn(st, L::QueryStateBase_match_VSLOT));
-        f(st, index)
-    }
+pub(crate) unsafe fn state_match(st: *mut QueryState, index: usize) -> bool {
+    // SAFETY: the caller's contract. Only the nodes of the query use the state, one after the other.
+    unsafe { (*st).match_row(index) }
 }
 
 /// `size_t ParentNode::find_all_local(size_t start, size_t end)`
@@ -1043,7 +1036,7 @@ pub unsafe extern "C-unwind" fn parent_node_find_all_local(this: *mut u8, mut st
         while start < end {
             start = v_find_first_local(this, start, end);
             if start != NPOS {
-                let st: *mut u8 = (*pn(this)).state;
+                let st = (*pn(this)).state;
                 if !state_match(st, start) {
                     return NPOS;
                 }

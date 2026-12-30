@@ -513,159 +513,6 @@ _ZTIN5realm13MixedNodeBaseE:
     .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
     .quad _ZTSN5realm13MixedNodeBaseE
     .quad _ZTIN5realm10ParentNodeE
-    .section .data.rel.ro._ZTIN5realm13QueryStateMaxINS_10Decimal128EEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateMaxINS_10Decimal128EEE
-    .type _ZTIN5realm13QueryStateMaxINS_10Decimal128EEE,@object
-    .size _ZTIN5realm13QueryStateMaxINS_10Decimal128EEE,24
-_ZTIN5realm13QueryStateMaxINS_10Decimal128EEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateMaxINS_10Decimal128EEE
-    .quad _ZTIN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MaximumEEE
-    .section .data.rel.ro._ZTIN5realm13QueryStateMaxINS_5MixedEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateMaxINS_5MixedEEE
-    .type _ZTIN5realm13QueryStateMaxINS_5MixedEEE,@object
-    .size _ZTIN5realm13QueryStateMaxINS_5MixedEEE,24
-_ZTIN5realm13QueryStateMaxINS_5MixedEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateMaxINS_5MixedEEE
-    .quad _ZTIN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MaximumEEE
-    .section .data.rel.ro._ZTIN5realm13QueryStateMaxINS_9TimestampEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateMaxINS_9TimestampEEE
-    .type _ZTIN5realm13QueryStateMaxINS_9TimestampEEE,@object
-    .size _ZTIN5realm13QueryStateMaxINS_9TimestampEEE,24
-_ZTIN5realm13QueryStateMaxINS_9TimestampEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateMaxINS_9TimestampEEE
-    .quad _ZTIN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MaximumEEE
-    .section .data.rel.ro._ZTIN5realm13QueryStateMaxIdEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateMaxIdEE
-    .type _ZTIN5realm13QueryStateMaxIdEE,@object
-    .size _ZTIN5realm13QueryStateMaxIdEE,24
-_ZTIN5realm13QueryStateMaxIdEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateMaxIdEE
-    .quad _ZTIN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MaximumEEE
-    .section .data.rel.ro._ZTIN5realm13QueryStateMaxIfEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateMaxIfEE
-    .type _ZTIN5realm13QueryStateMaxIfEE,@object
-    .size _ZTIN5realm13QueryStateMaxIfEE,24
-_ZTIN5realm13QueryStateMaxIfEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateMaxIfEE
-    .quad _ZTIN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MaximumEEE
-    .section .data.rel.ro._ZTIN5realm13QueryStateMaxIlEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateMaxIlEE
-    .type _ZTIN5realm13QueryStateMaxIlEE,@object
-    .size _ZTIN5realm13QueryStateMaxIlEE,24
-_ZTIN5realm13QueryStateMaxIlEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateMaxIlEE
-    .quad _ZTIN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MaximumEEE
-    .section .data.rel.ro._ZTIN5realm13QueryStateMinINS_10Decimal128EEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateMinINS_10Decimal128EEE
-    .type _ZTIN5realm13QueryStateMinINS_10Decimal128EEE,@object
-    .size _ZTIN5realm13QueryStateMinINS_10Decimal128EEE,24
-_ZTIN5realm13QueryStateMinINS_10Decimal128EEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateMinINS_10Decimal128EEE
-    .quad _ZTIN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MinimumEEE
-    .section .data.rel.ro._ZTIN5realm13QueryStateMinINS_5MixedEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateMinINS_5MixedEEE
-    .type _ZTIN5realm13QueryStateMinINS_5MixedEEE,@object
-    .size _ZTIN5realm13QueryStateMinINS_5MixedEEE,24
-_ZTIN5realm13QueryStateMinINS_5MixedEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateMinINS_5MixedEEE
-    .quad _ZTIN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MinimumEEE
-    .section .data.rel.ro._ZTIN5realm13QueryStateMinINS_9TimestampEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateMinINS_9TimestampEEE
-    .type _ZTIN5realm13QueryStateMinINS_9TimestampEEE,@object
-    .size _ZTIN5realm13QueryStateMinINS_9TimestampEEE,24
-_ZTIN5realm13QueryStateMinINS_9TimestampEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateMinINS_9TimestampEEE
-    .quad _ZTIN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MinimumEEE
-    .section .data.rel.ro._ZTIN5realm13QueryStateMinIdEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateMinIdEE
-    .type _ZTIN5realm13QueryStateMinIdEE,@object
-    .size _ZTIN5realm13QueryStateMinIdEE,24
-_ZTIN5realm13QueryStateMinIdEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateMinIdEE
-    .quad _ZTIN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MinimumEEE
-    .section .data.rel.ro._ZTIN5realm13QueryStateMinIfEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateMinIfEE
-    .type _ZTIN5realm13QueryStateMinIfEE,@object
-    .size _ZTIN5realm13QueryStateMinIfEE,24
-_ZTIN5realm13QueryStateMinIfEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateMinIfEE
-    .quad _ZTIN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MinimumEEE
-    .section .data.rel.ro._ZTIN5realm13QueryStateMinIlEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateMinIlEE
-    .type _ZTIN5realm13QueryStateMinIlEE,@object
-    .size _ZTIN5realm13QueryStateMinIlEE,24
-_ZTIN5realm13QueryStateMinIlEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateMinIlEE
-    .quad _ZTIN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEEE
-    .section .data.rel.ro._ZTIN5realm13QueryStateSumINS_10Decimal128EEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateSumINS_10Decimal128EEE
-    .type _ZTIN5realm13QueryStateSumINS_10Decimal128EEE,@object
-    .size _ZTIN5realm13QueryStateSumINS_10Decimal128EEE,24
-_ZTIN5realm13QueryStateSumINS_10Decimal128EEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateSumINS_10Decimal128EEE
-    .quad _ZTIN5realm14QueryStateBaseE
-    .section .data.rel.ro._ZTIN5realm13QueryStateSumINS_5MixedEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateSumINS_5MixedEEE
-    .type _ZTIN5realm13QueryStateSumINS_5MixedEEE,@object
-    .size _ZTIN5realm13QueryStateSumINS_5MixedEEE,24
-_ZTIN5realm13QueryStateSumINS_5MixedEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateSumINS_5MixedEEE
-    .quad _ZTIN5realm14QueryStateBaseE
-    .section .data.rel.ro._ZTIN5realm13QueryStateSumIdEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateSumIdEE
-    .type _ZTIN5realm13QueryStateSumIdEE,@object
-    .size _ZTIN5realm13QueryStateSumIdEE,24
-_ZTIN5realm13QueryStateSumIdEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateSumIdEE
-    .quad _ZTIN5realm14QueryStateBaseE
-    .section .data.rel.ro._ZTIN5realm13QueryStateSumIfEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateSumIfEE
-    .type _ZTIN5realm13QueryStateSumIfEE,@object
-    .size _ZTIN5realm13QueryStateSumIfEE,24
-_ZTIN5realm13QueryStateSumIfEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateSumIfEE
-    .quad _ZTIN5realm14QueryStateBaseE
-    .section .data.rel.ro._ZTIN5realm13QueryStateSumIlEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm13QueryStateSumIlEE
-    .type _ZTIN5realm13QueryStateSumIlEE,@object
-    .size _ZTIN5realm13QueryStateSumIlEE,24
-_ZTIN5realm13QueryStateSumIlEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm13QueryStateSumIlEE
-    .quad _ZTIN5realm14QueryStateBaseE
     .section .data.rel.ro._ZTIN5realm13TimestampNodeINS_12GreaterEqualEEE,"aw"
     .p2align 3
     .globl _ZTIN5realm13TimestampNodeINS_12GreaterEqualEEE
@@ -1071,114 +918,6 @@ _ZTIN5realm15LinksToNodeBaseE:
     .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
     .quad _ZTSN5realm15LinksToNodeBaseE
     .quad _ZTIN5realm10ParentNodeE
-    .section .data.rel.ro._ZTIN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MaximumEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MaximumEEE
-    .type _ZTIN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MaximumEEE,@object
-    .size _ZTIN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MaximumEEE,24
-_ZTIN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MaximumEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MaximumEEE
-    .quad _ZTIN5realm14QueryStateBaseE
-    .section .data.rel.ro._ZTIN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MinimumEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MinimumEEE
-    .type _ZTIN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MinimumEEE,@object
-    .size _ZTIN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MinimumEEE,24
-_ZTIN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MinimumEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MinimumEEE
-    .quad _ZTIN5realm14QueryStateBaseE
-    .section .data.rel.ro._ZTIN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MaximumEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MaximumEEE
-    .type _ZTIN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MaximumEEE,@object
-    .size _ZTIN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MaximumEEE,24
-_ZTIN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MaximumEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MaximumEEE
-    .quad _ZTIN5realm14QueryStateBaseE
-    .section .data.rel.ro._ZTIN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MinimumEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MinimumEEE
-    .type _ZTIN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MinimumEEE,@object
-    .size _ZTIN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MinimumEEE,24
-_ZTIN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MinimumEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MinimumEEE
-    .quad _ZTIN5realm14QueryStateBaseE
-    .section .data.rel.ro._ZTIN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MaximumEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MaximumEEE
-    .type _ZTIN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MaximumEEE,@object
-    .size _ZTIN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MaximumEEE,24
-_ZTIN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MaximumEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MaximumEEE
-    .quad _ZTIN5realm14QueryStateBaseE
-    .section .data.rel.ro._ZTIN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MinimumEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MinimumEEE
-    .type _ZTIN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MinimumEEE,@object
-    .size _ZTIN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MinimumEEE,24
-_ZTIN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MinimumEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MinimumEEE
-    .quad _ZTIN5realm14QueryStateBaseE
-    .section .data.rel.ro._ZTIN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MaximumEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MaximumEEE
-    .type _ZTIN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MaximumEEE,@object
-    .size _ZTIN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MaximumEEE,24
-_ZTIN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MaximumEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MaximumEEE
-    .quad _ZTIN5realm14QueryStateBaseE
-    .section .data.rel.ro._ZTIN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MinimumEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MinimumEEE
-    .type _ZTIN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MinimumEEE,@object
-    .size _ZTIN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MinimumEEE,24
-_ZTIN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MinimumEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MinimumEEE
-    .quad _ZTIN5realm14QueryStateBaseE
-    .section .data.rel.ro._ZTIN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MaximumEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MaximumEEE
-    .type _ZTIN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MaximumEEE,@object
-    .size _ZTIN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MaximumEEE,24
-_ZTIN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MaximumEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MaximumEEE
-    .quad _ZTIN5realm14QueryStateBaseE
-    .section .data.rel.ro._ZTIN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MinimumEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MinimumEEE
-    .type _ZTIN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MinimumEEE,@object
-    .size _ZTIN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MinimumEEE,24
-_ZTIN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MinimumEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MinimumEEE
-    .quad _ZTIN5realm14QueryStateBaseE
-    .section .data.rel.ro._ZTIN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MaximumEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MaximumEEE
-    .type _ZTIN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MaximumEEE,@object
-    .size _ZTIN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MaximumEEE,24
-_ZTIN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MaximumEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MaximumEEE
-    .quad _ZTIN5realm14QueryStateBaseE
-    .section .data.rel.ro._ZTIN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEEE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEEE
-    .type _ZTIN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEEE,@object
-    .size _ZTIN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEEE,24
-_ZTIN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEEE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEEE
-    .quad _ZTIN5realm14QueryStateBaseE
     .section .data.rel.ro._ZTIN5realm17TimestampNodeBaseE,"aw"
     .p2align 3
     .globl _ZTIN5realm17TimestampNodeBaseE
@@ -1837,125 +1576,6 @@ _ZTSN5realm11LinksToNodeINS_8NotEqualEEE:
     .size _ZTSN5realm13MixedNodeBaseE,24
 _ZTSN5realm13MixedNodeBaseE:
     .ascii "\116\065\162\145\141\154\155\061\063\115\151\170\145\144\116\157\144\145\102\141\163\145\105\000"
-    .section .rodata._ZTSN5realm13QueryStateMaxINS_10Decimal128EEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateMaxINS_10Decimal128EEE
-    .type _ZTSN5realm13QueryStateMaxINS_10Decimal128EEE,@object
-    .size _ZTSN5realm13QueryStateMaxINS_10Decimal128EEE,42
-_ZTSN5realm13QueryStateMaxINS_10Decimal128EEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\115\141\170\111\116\123\137\061\060\104\145\143\151\155\141\154\061\062\070\105\105\105\000"
-    .section .rodata._ZTSN5realm13QueryStateMaxINS_5MixedEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateMaxINS_5MixedEEE
-    .type _ZTSN5realm13QueryStateMaxINS_5MixedEEE,@object
-    .size _ZTSN5realm13QueryStateMaxINS_5MixedEEE,36
-_ZTSN5realm13QueryStateMaxINS_5MixedEEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\115\141\170\111\116\123\137\065\115\151\170\145\144\105\105\105\000"
-    .section .rodata._ZTSN5realm13QueryStateMaxINS_9TimestampEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateMaxINS_9TimestampEEE
-    .type _ZTSN5realm13QueryStateMaxINS_9TimestampEEE,@object
-    .size _ZTSN5realm13QueryStateMaxINS_9TimestampEEE,40
-_ZTSN5realm13QueryStateMaxINS_9TimestampEEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\115\141\170\111\116\123\137\071\124\151\155\145\163\164\141\155\160\105\105\105\000"
-    .section .rodata._ZTSN5realm13QueryStateMaxIdEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateMaxIdEE
-    .type _ZTSN5realm13QueryStateMaxIdEE,@object
-    .size _ZTSN5realm13QueryStateMaxIdEE,27
-_ZTSN5realm13QueryStateMaxIdEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\115\141\170\111\144\105\105\000"
-    .section .rodata._ZTSN5realm13QueryStateMaxIfEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateMaxIfEE
-    .type _ZTSN5realm13QueryStateMaxIfEE,@object
-    .size _ZTSN5realm13QueryStateMaxIfEE,27
-_ZTSN5realm13QueryStateMaxIfEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\115\141\170\111\146\105\105\000"
-    .section .rodata._ZTSN5realm13QueryStateMaxIlEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateMaxIlEE
-    .type _ZTSN5realm13QueryStateMaxIlEE,@object
-    .size _ZTSN5realm13QueryStateMaxIlEE,27
-_ZTSN5realm13QueryStateMaxIlEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\115\141\170\111\154\105\105\000"
-    .section .rodata._ZTSN5realm13QueryStateMinINS_10Decimal128EEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateMinINS_10Decimal128EEE
-    .type _ZTSN5realm13QueryStateMinINS_10Decimal128EEE,@object
-    .size _ZTSN5realm13QueryStateMinINS_10Decimal128EEE,42
-_ZTSN5realm13QueryStateMinINS_10Decimal128EEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\115\151\156\111\116\123\137\061\060\104\145\143\151\155\141\154\061\062\070\105\105\105\000"
-    .section .rodata._ZTSN5realm13QueryStateMinINS_5MixedEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateMinINS_5MixedEEE
-    .type _ZTSN5realm13QueryStateMinINS_5MixedEEE,@object
-    .size _ZTSN5realm13QueryStateMinINS_5MixedEEE,36
-_ZTSN5realm13QueryStateMinINS_5MixedEEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\115\151\156\111\116\123\137\065\115\151\170\145\144\105\105\105\000"
-    .section .rodata._ZTSN5realm13QueryStateMinINS_9TimestampEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateMinINS_9TimestampEEE
-    .type _ZTSN5realm13QueryStateMinINS_9TimestampEEE,@object
-    .size _ZTSN5realm13QueryStateMinINS_9TimestampEEE,40
-_ZTSN5realm13QueryStateMinINS_9TimestampEEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\115\151\156\111\116\123\137\071\124\151\155\145\163\164\141\155\160\105\105\105\000"
-    .section .rodata._ZTSN5realm13QueryStateMinIdEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateMinIdEE
-    .type _ZTSN5realm13QueryStateMinIdEE,@object
-    .size _ZTSN5realm13QueryStateMinIdEE,27
-_ZTSN5realm13QueryStateMinIdEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\115\151\156\111\144\105\105\000"
-    .section .rodata._ZTSN5realm13QueryStateMinIfEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateMinIfEE
-    .type _ZTSN5realm13QueryStateMinIfEE,@object
-    .size _ZTSN5realm13QueryStateMinIfEE,27
-_ZTSN5realm13QueryStateMinIfEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\115\151\156\111\146\105\105\000"
-    .section .rodata._ZTSN5realm13QueryStateMinIlEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateMinIlEE
-    .type _ZTSN5realm13QueryStateMinIlEE,@object
-    .size _ZTSN5realm13QueryStateMinIlEE,27
-_ZTSN5realm13QueryStateMinIlEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\115\151\156\111\154\105\105\000"
-    .section .rodata._ZTSN5realm13QueryStateSumINS_10Decimal128EEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateSumINS_10Decimal128EEE
-    .type _ZTSN5realm13QueryStateSumINS_10Decimal128EEE,@object
-    .size _ZTSN5realm13QueryStateSumINS_10Decimal128EEE,42
-_ZTSN5realm13QueryStateSumINS_10Decimal128EEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\123\165\155\111\116\123\137\061\060\104\145\143\151\155\141\154\061\062\070\105\105\105\000"
-    .section .rodata._ZTSN5realm13QueryStateSumINS_5MixedEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateSumINS_5MixedEEE
-    .type _ZTSN5realm13QueryStateSumINS_5MixedEEE,@object
-    .size _ZTSN5realm13QueryStateSumINS_5MixedEEE,36
-_ZTSN5realm13QueryStateSumINS_5MixedEEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\123\165\155\111\116\123\137\065\115\151\170\145\144\105\105\105\000"
-    .section .rodata._ZTSN5realm13QueryStateSumIdEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateSumIdEE
-    .type _ZTSN5realm13QueryStateSumIdEE,@object
-    .size _ZTSN5realm13QueryStateSumIdEE,27
-_ZTSN5realm13QueryStateSumIdEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\123\165\155\111\144\105\105\000"
-    .section .rodata._ZTSN5realm13QueryStateSumIfEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateSumIfEE
-    .type _ZTSN5realm13QueryStateSumIfEE,@object
-    .size _ZTSN5realm13QueryStateSumIfEE,27
-_ZTSN5realm13QueryStateSumIfEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\123\165\155\111\146\105\105\000"
-    .section .rodata._ZTSN5realm13QueryStateSumIlEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm13QueryStateSumIlEE
-    .type _ZTSN5realm13QueryStateSumIlEE,@object
-    .size _ZTSN5realm13QueryStateSumIlEE,27
-_ZTSN5realm13QueryStateSumIlEE:
-    .ascii "\116\065\162\145\141\154\155\061\063\121\165\145\162\171\123\164\141\164\145\123\165\155\111\154\105\105\000"
     .section .rodata._ZTSN5realm13TimestampNodeINS_12GreaterEqualEEE,"a"
     .p2align 0
     .globl _ZTSN5realm13TimestampNodeINS_12GreaterEqualEEE
@@ -2271,90 +1891,6 @@ _ZTSN5realm15IntegerNodeBaseINS_12ArrayIntegerEEE:
     .size _ZTSN5realm15LinksToNodeBaseE,26
 _ZTSN5realm15LinksToNodeBaseE:
     .ascii "\116\065\162\145\141\154\155\061\065\114\151\156\153\163\124\157\116\157\144\145\102\141\163\145\105\000"
-    .section .rodata._ZTSN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MaximumEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MaximumEEE
-    .type _ZTSN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MaximumEEE,@object
-    .size _ZTSN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MaximumEEE,79
-_ZTSN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MaximumEEE:
-    .ascii "\116\065\162\145\141\154\155\061\066\121\165\145\162\171\123\164\141\164\145\115\151\156\115\141\170\111\116\123\137\061\060\104\145\143\151\155\141\154\061\062\070\105\116\123\137\062\060\141\147\147\162\145\147\141\164\145\137\157\160\145\162\141\164\151\157\156\163\067\115\141\170\151\155\165\155\105\105\105\000"
-    .section .rodata._ZTSN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MinimumEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MinimumEEE
-    .type _ZTSN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MinimumEEE,@object
-    .size _ZTSN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MinimumEEE,79
-_ZTSN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MinimumEEE:
-    .ascii "\116\065\162\145\141\154\155\061\066\121\165\145\162\171\123\164\141\164\145\115\151\156\115\141\170\111\116\123\137\061\060\104\145\143\151\155\141\154\061\062\070\105\116\123\137\062\060\141\147\147\162\145\147\141\164\145\137\157\160\145\162\141\164\151\157\156\163\067\115\151\156\151\155\165\155\105\105\105\000"
-    .section .rodata._ZTSN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MaximumEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MaximumEEE
-    .type _ZTSN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MaximumEEE,@object
-    .size _ZTSN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MaximumEEE,73
-_ZTSN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MaximumEEE:
-    .ascii "\116\065\162\145\141\154\155\061\066\121\165\145\162\171\123\164\141\164\145\115\151\156\115\141\170\111\116\123\137\065\115\151\170\145\144\105\116\123\137\062\060\141\147\147\162\145\147\141\164\145\137\157\160\145\162\141\164\151\157\156\163\067\115\141\170\151\155\165\155\105\105\105\000"
-    .section .rodata._ZTSN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MinimumEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MinimumEEE
-    .type _ZTSN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MinimumEEE,@object
-    .size _ZTSN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MinimumEEE,73
-_ZTSN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MinimumEEE:
-    .ascii "\116\065\162\145\141\154\155\061\066\121\165\145\162\171\123\164\141\164\145\115\151\156\115\141\170\111\116\123\137\065\115\151\170\145\144\105\116\123\137\062\060\141\147\147\162\145\147\141\164\145\137\157\160\145\162\141\164\151\157\156\163\067\115\151\156\151\155\165\155\105\105\105\000"
-    .section .rodata._ZTSN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MaximumEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MaximumEEE
-    .type _ZTSN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MaximumEEE,@object
-    .size _ZTSN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MaximumEEE,77
-_ZTSN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MaximumEEE:
-    .ascii "\116\065\162\145\141\154\155\061\066\121\165\145\162\171\123\164\141\164\145\115\151\156\115\141\170\111\116\123\137\071\124\151\155\145\163\164\141\155\160\105\116\123\137\062\060\141\147\147\162\145\147\141\164\145\137\157\160\145\162\141\164\151\157\156\163\067\115\141\170\151\155\165\155\105\105\105\000"
-    .section .rodata._ZTSN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MinimumEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MinimumEEE
-    .type _ZTSN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MinimumEEE,@object
-    .size _ZTSN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MinimumEEE,77
-_ZTSN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MinimumEEE:
-    .ascii "\116\065\162\145\141\154\155\061\066\121\165\145\162\171\123\164\141\164\145\115\151\156\115\141\170\111\116\123\137\071\124\151\155\145\163\164\141\155\160\105\116\123\137\062\060\141\147\147\162\145\147\141\164\145\137\157\160\145\162\141\164\151\157\156\163\067\115\151\156\151\155\165\155\105\105\105\000"
-    .section .rodata._ZTSN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MaximumEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MaximumEEE
-    .type _ZTSN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MaximumEEE,@object
-    .size _ZTSN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MaximumEEE,64
-_ZTSN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MaximumEEE:
-    .ascii "\116\065\162\145\141\154\155\061\066\121\165\145\162\171\123\164\141\164\145\115\151\156\115\141\170\111\144\116\123\137\062\060\141\147\147\162\145\147\141\164\145\137\157\160\145\162\141\164\151\157\156\163\067\115\141\170\151\155\165\155\105\105\105\000"
-    .section .rodata._ZTSN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MinimumEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MinimumEEE
-    .type _ZTSN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MinimumEEE,@object
-    .size _ZTSN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MinimumEEE,64
-_ZTSN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MinimumEEE:
-    .ascii "\116\065\162\145\141\154\155\061\066\121\165\145\162\171\123\164\141\164\145\115\151\156\115\141\170\111\144\116\123\137\062\060\141\147\147\162\145\147\141\164\145\137\157\160\145\162\141\164\151\157\156\163\067\115\151\156\151\155\165\155\105\105\105\000"
-    .section .rodata._ZTSN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MaximumEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MaximumEEE
-    .type _ZTSN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MaximumEEE,@object
-    .size _ZTSN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MaximumEEE,64
-_ZTSN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MaximumEEE:
-    .ascii "\116\065\162\145\141\154\155\061\066\121\165\145\162\171\123\164\141\164\145\115\151\156\115\141\170\111\146\116\123\137\062\060\141\147\147\162\145\147\141\164\145\137\157\160\145\162\141\164\151\157\156\163\067\115\141\170\151\155\165\155\105\105\105\000"
-    .section .rodata._ZTSN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MinimumEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MinimumEEE
-    .type _ZTSN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MinimumEEE,@object
-    .size _ZTSN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MinimumEEE,64
-_ZTSN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MinimumEEE:
-    .ascii "\116\065\162\145\141\154\155\061\066\121\165\145\162\171\123\164\141\164\145\115\151\156\115\141\170\111\146\116\123\137\062\060\141\147\147\162\145\147\141\164\145\137\157\160\145\162\141\164\151\157\156\163\067\115\151\156\151\155\165\155\105\105\105\000"
-    .section .rodata._ZTSN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MaximumEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MaximumEEE
-    .type _ZTSN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MaximumEEE,@object
-    .size _ZTSN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MaximumEEE,64
-_ZTSN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MaximumEEE:
-    .ascii "\116\065\162\145\141\154\155\061\066\121\165\145\162\171\123\164\141\164\145\115\151\156\115\141\170\111\154\116\123\137\062\060\141\147\147\162\145\147\141\164\145\137\157\160\145\162\141\164\151\157\156\163\067\115\141\170\151\155\165\155\105\105\105\000"
-    .section .rodata._ZTSN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEEE,"a"
-    .p2align 0
-    .globl _ZTSN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEEE
-    .type _ZTSN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEEE,@object
-    .size _ZTSN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEEE,64
-_ZTSN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEEE:
-    .ascii "\116\065\162\145\141\154\155\061\066\121\165\145\162\171\123\164\141\164\145\115\151\156\115\141\170\111\154\116\123\137\062\060\141\147\147\162\145\147\141\164\145\137\157\160\145\162\141\164\151\157\156\163\067\115\151\156\151\155\165\155\105\105\105\000"
     .section .rodata._ZTSN5realm17TimestampNodeBaseE,"a"
     .p2align 0
     .globl _ZTSN5realm17TimestampNodeBaseE
@@ -2574,7 +2110,7 @@ _ZTVN5realm10BinaryNodeINS_10BeginsWithEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10BinaryNodeINS_10BeginsWithEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10BinaryNodeINS_10BeginsWithEE5cloneEv
     .quad _ZNK5realm10BinaryNodeINS_10BeginsWithEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -2599,7 +2135,7 @@ _ZTVN5realm10BinaryNodeINS_11ContainsInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10BinaryNodeINS_11ContainsInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10BinaryNodeINS_11ContainsInsEE5cloneEv
     .quad _ZNK5realm10BinaryNodeINS_11ContainsInsEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -2624,7 +2160,7 @@ _ZTVN5realm10BinaryNodeINS_11EndsWithInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10BinaryNodeINS_11EndsWithInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10BinaryNodeINS_11EndsWithInsEE5cloneEv
     .quad _ZNK5realm10BinaryNodeINS_11EndsWithInsEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -2649,7 +2185,7 @@ _ZTVN5realm10BinaryNodeINS_11NotEqualInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10BinaryNodeINS_11NotEqualInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10BinaryNodeINS_11NotEqualInsEE5cloneEv
     .quad _ZNK5realm10BinaryNodeINS_11NotEqualInsEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -2674,7 +2210,7 @@ _ZTVN5realm10BinaryNodeINS_12GreaterEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10BinaryNodeINS_12GreaterEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10BinaryNodeINS_12GreaterEqualEE5cloneEv
     .quad _ZNK5realm10BinaryNodeINS_12GreaterEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -2699,7 +2235,7 @@ _ZTVN5realm10BinaryNodeINS_13BeginsWithInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10BinaryNodeINS_13BeginsWithInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10BinaryNodeINS_13BeginsWithInsEE5cloneEv
     .quad _ZNK5realm10BinaryNodeINS_13BeginsWithInsEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -2724,7 +2260,7 @@ _ZTVN5realm10BinaryNodeINS_4LessEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10BinaryNodeINS_4LessEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10BinaryNodeINS_4LessEE5cloneEv
     .quad _ZNK5realm10BinaryNodeINS_4LessEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -2749,7 +2285,7 @@ _ZTVN5realm10BinaryNodeINS_4LikeEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10BinaryNodeINS_4LikeEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10BinaryNodeINS_4LikeEE5cloneEv
     .quad _ZNK5realm10BinaryNodeINS_4LikeEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -2774,7 +2310,7 @@ _ZTVN5realm10BinaryNodeINS_5EqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10BinaryNodeINS_5EqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10BinaryNodeINS_5EqualEE5cloneEv
     .quad _ZNK5realm10BinaryNodeINS_5EqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -2799,7 +2335,7 @@ _ZTVN5realm10BinaryNodeINS_7GreaterEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10BinaryNodeINS_7GreaterEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10BinaryNodeINS_7GreaterEE5cloneEv
     .quad _ZNK5realm10BinaryNodeINS_7GreaterEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -2824,7 +2360,7 @@ _ZTVN5realm10BinaryNodeINS_7LikeInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10BinaryNodeINS_7LikeInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10BinaryNodeINS_7LikeInsEE5cloneEv
     .quad _ZNK5realm10BinaryNodeINS_7LikeInsEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -2849,7 +2385,7 @@ _ZTVN5realm10BinaryNodeINS_8ContainsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10BinaryNodeINS_8ContainsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10BinaryNodeINS_8ContainsEE5cloneEv
     .quad _ZNK5realm10BinaryNodeINS_8ContainsEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -2874,7 +2410,7 @@ _ZTVN5realm10BinaryNodeINS_8EndsWithEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10BinaryNodeINS_8EndsWithEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10BinaryNodeINS_8EndsWithEE5cloneEv
     .quad _ZNK5realm10BinaryNodeINS_8EndsWithEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -2899,7 +2435,7 @@ _ZTVN5realm10BinaryNodeINS_8EqualInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10BinaryNodeINS_8EqualInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10BinaryNodeINS_8EqualInsEE5cloneEv
     .quad _ZNK5realm10BinaryNodeINS_8EqualInsEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -2924,7 +2460,7 @@ _ZTVN5realm10BinaryNodeINS_8NotEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10BinaryNodeINS_8NotEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10BinaryNodeINS_8NotEqualEE5cloneEv
     .quad _ZNK5realm10BinaryNodeINS_8NotEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -2949,7 +2485,7 @@ _ZTVN5realm10BinaryNodeINS_9LessEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10BinaryNodeINS_9LessEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10BinaryNodeINS_9LessEqualEE5cloneEv
     .quad _ZNK5realm10BinaryNodeINS_9LessEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -2974,7 +2510,7 @@ _ZTVN5realm10StringNodeINS_10BeginsWithEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10StringNodeINS_10BeginsWithEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10StringNodeINS_10BeginsWithEE5cloneEv
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3000,7 +2536,7 @@ _ZTVN5realm10StringNodeINS_11ContainsInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10StringNodeINS_11ContainsInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10StringNodeINS_11ContainsInsEE5cloneEv
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3026,7 +2562,7 @@ _ZTVN5realm10StringNodeINS_11EndsWithInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10StringNodeINS_11EndsWithInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10StringNodeINS_11EndsWithInsEE5cloneEv
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3052,7 +2588,7 @@ _ZTVN5realm10StringNodeINS_11NotEqualInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10StringNodeINS_11NotEqualInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10StringNodeINS_11NotEqualInsEE5cloneEv
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3078,7 +2614,7 @@ _ZTVN5realm10StringNodeINS_12GreaterEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10StringNodeINS_12GreaterEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10StringNodeINS_12GreaterEqualEE5cloneEv
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3104,7 +2640,7 @@ _ZTVN5realm10StringNodeINS_13BeginsWithInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10StringNodeINS_13BeginsWithInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10StringNodeINS_13BeginsWithInsEE5cloneEv
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3130,7 +2666,7 @@ _ZTVN5realm10StringNodeINS_4LessEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10StringNodeINS_4LessEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10StringNodeINS_4LessEE5cloneEv
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3156,7 +2692,7 @@ _ZTVN5realm10StringNodeINS_4LikeEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10StringNodeINS_4LikeEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10StringNodeINS_4LikeEE5cloneEv
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3182,7 +2718,7 @@ _ZTVN5realm10StringNodeINS_7GreaterEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10StringNodeINS_7GreaterEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10StringNodeINS_7GreaterEE5cloneEv
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3208,7 +2744,7 @@ _ZTVN5realm10StringNodeINS_7LikeInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10StringNodeINS_7LikeInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10StringNodeINS_7LikeInsEE5cloneEv
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3234,7 +2770,7 @@ _ZTVN5realm10StringNodeINS_8ContainsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10StringNodeINS_8ContainsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10StringNodeINS_8ContainsEE5cloneEv
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3260,7 +2796,7 @@ _ZTVN5realm10StringNodeINS_8EndsWithEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10StringNodeINS_8EndsWithEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10StringNodeINS_8EndsWithEE5cloneEv
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3286,7 +2822,7 @@ _ZTVN5realm10StringNodeINS_8NotEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10StringNodeINS_8NotEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10StringNodeINS_8NotEqualEE5cloneEv
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3312,7 +2848,7 @@ _ZTVN5realm10StringNodeINS_9LessEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm10StringNodeINS_9LessEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm10StringNodeINS_9LessEqualEE5cloneEv
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3338,7 +2874,7 @@ _ZTVN5realm11BetweenNodeINS_12ArrayIntNullEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11BetweenNodeINS_12ArrayIntNullEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11BetweenNodeINS_12ArrayIntNullEE5cloneEv
     .quad _ZNK5realm11BetweenNodeINS_12ArrayIntNullEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3363,7 +2899,7 @@ _ZTVN5realm11BetweenNodeINS_12ArrayIntegerEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11BetweenNodeINS_12ArrayIntegerEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11BetweenNodeINS_12ArrayIntegerEE5cloneEv
     .quad _ZNK5realm11BetweenNodeINS_12ArrayIntegerEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3388,7 +2924,7 @@ _ZTVN5realm11BetweenNodeINS_14ArrayTimestampEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11BetweenNodeINS_14ArrayTimestampEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11BetweenNodeINS_14ArrayTimestampEE5cloneEv
     .quad _ZNK5realm11BetweenNodeINS_14ArrayTimestampEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3413,7 +2949,7 @@ _ZTVN5realm11DecimalNodeINS_11NotEqualInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11DecimalNodeINS_11NotEqualInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11DecimalNodeINS_11NotEqualInsEE5cloneEv
     .quad _ZNK5realm11DecimalNodeINS_11NotEqualInsEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3438,7 +2974,7 @@ _ZTVN5realm11DecimalNodeINS_12GreaterEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11DecimalNodeINS_12GreaterEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11DecimalNodeINS_12GreaterEqualEE5cloneEv
     .quad _ZNK5realm11DecimalNodeINS_12GreaterEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3463,7 +2999,7 @@ _ZTVN5realm11DecimalNodeINS_4LessEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11DecimalNodeINS_4LessEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11DecimalNodeINS_4LessEE5cloneEv
     .quad _ZNK5realm11DecimalNodeINS_4LessEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3488,7 +3024,7 @@ _ZTVN5realm11DecimalNodeINS_5EqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11DecimalNodeINS_5EqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11DecimalNodeINS_5EqualEE5cloneEv
     .quad _ZNK5realm11DecimalNodeINS_5EqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3513,7 +3049,7 @@ _ZTVN5realm11DecimalNodeINS_7GreaterEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11DecimalNodeINS_7GreaterEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11DecimalNodeINS_7GreaterEE5cloneEv
     .quad _ZNK5realm11DecimalNodeINS_7GreaterEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3538,7 +3074,7 @@ _ZTVN5realm11DecimalNodeINS_8EqualInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11DecimalNodeINS_8EqualInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11DecimalNodeINS_8EqualInsEE5cloneEv
     .quad _ZNK5realm11DecimalNodeINS_8EqualInsEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3563,7 +3099,7 @@ _ZTVN5realm11DecimalNodeINS_8NotEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11DecimalNodeINS_8NotEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11DecimalNodeINS_8NotEqualEE5cloneEv
     .quad _ZNK5realm11DecimalNodeINS_8NotEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3588,7 +3124,7 @@ _ZTVN5realm11DecimalNodeINS_9LessEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11DecimalNodeINS_9LessEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11DecimalNodeINS_9LessEqualEE5cloneEv
     .quad _ZNK5realm11DecimalNodeINS_9LessEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3613,7 +3149,7 @@ _ZTVN5realm11IntegerNodeINS_12ArrayIntNullENS_11NotEqualInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntNullENS_11NotEqualInsEE16find_first_localEmm
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntNullENS_11NotEqualInsEE14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11IntegerNodeINS_12ArrayIntNullENS_11NotEqualInsEE5cloneEv
     .quad _ZNK5realm15IntegerNodeBaseINS_12ArrayIntNullEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3638,7 +3174,7 @@ _ZTVN5realm11IntegerNodeINS_12ArrayIntNullENS_12GreaterEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntNullENS_12GreaterEqualEE16find_first_localEmm
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntNullENS_12GreaterEqualEE14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11IntegerNodeINS_12ArrayIntNullENS_12GreaterEqualEE5cloneEv
     .quad _ZNK5realm15IntegerNodeBaseINS_12ArrayIntNullEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3663,7 +3199,7 @@ _ZTVN5realm11IntegerNodeINS_12ArrayIntNullENS_4LessEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntNullENS_4LessEE16find_first_localEmm
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntNullENS_4LessEE14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11IntegerNodeINS_12ArrayIntNullENS_4LessEE5cloneEv
     .quad _ZNK5realm15IntegerNodeBaseINS_12ArrayIntNullEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3688,7 +3224,7 @@ _ZTVN5realm11IntegerNodeINS_12ArrayIntNullENS_5EqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntNullENS_5EqualEE16find_first_localEmm
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntNullENS_5EqualEE14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11IntegerNodeINS_12ArrayIntNullENS_5EqualEE5cloneEv
     .quad _ZNK5realm11IntegerNodeINS_12ArrayIntNullENS_5EqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3713,7 +3249,7 @@ _ZTVN5realm11IntegerNodeINS_12ArrayIntNullENS_7GreaterEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntNullENS_7GreaterEE16find_first_localEmm
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntNullENS_7GreaterEE14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11IntegerNodeINS_12ArrayIntNullENS_7GreaterEE5cloneEv
     .quad _ZNK5realm15IntegerNodeBaseINS_12ArrayIntNullEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3738,7 +3274,7 @@ _ZTVN5realm11IntegerNodeINS_12ArrayIntNullENS_8EqualInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntNullENS_8EqualInsEE16find_first_localEmm
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntNullENS_8EqualInsEE14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11IntegerNodeINS_12ArrayIntNullENS_8EqualInsEE5cloneEv
     .quad _ZNK5realm15IntegerNodeBaseINS_12ArrayIntNullEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3763,7 +3299,7 @@ _ZTVN5realm11IntegerNodeINS_12ArrayIntNullENS_8NotEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntNullENS_8NotEqualEE16find_first_localEmm
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntNullENS_8NotEqualEE14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11IntegerNodeINS_12ArrayIntNullENS_8NotEqualEE5cloneEv
     .quad _ZNK5realm15IntegerNodeBaseINS_12ArrayIntNullEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3788,7 +3324,7 @@ _ZTVN5realm11IntegerNodeINS_12ArrayIntNullENS_9LessEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntNullENS_9LessEqualEE16find_first_localEmm
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntNullENS_9LessEqualEE14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11IntegerNodeINS_12ArrayIntNullENS_9LessEqualEE5cloneEv
     .quad _ZNK5realm15IntegerNodeBaseINS_12ArrayIntNullEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3813,7 +3349,7 @@ _ZTVN5realm11IntegerNodeINS_12ArrayIntegerENS_4LessEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntegerENS_4LessEE16find_first_localEmm
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntegerENS_4LessEE14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11IntegerNodeINS_12ArrayIntegerENS_4LessEE5cloneEv
     .quad _ZNK5realm15IntegerNodeBaseINS_12ArrayIntegerEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3838,7 +3374,7 @@ _ZTVN5realm11IntegerNodeINS_12ArrayIntegerENS_5EqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntegerENS_5EqualEE16find_first_localEmm
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntegerENS_5EqualEE14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11IntegerNodeINS_12ArrayIntegerENS_5EqualEE5cloneEv
     .quad _ZNK5realm11IntegerNodeINS_12ArrayIntegerENS_5EqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3863,7 +3399,7 @@ _ZTVN5realm11IntegerNodeINS_12ArrayIntegerENS_7GreaterEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntegerENS_7GreaterEE16find_first_localEmm
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntegerENS_7GreaterEE14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11IntegerNodeINS_12ArrayIntegerENS_7GreaterEE5cloneEv
     .quad _ZNK5realm15IntegerNodeBaseINS_12ArrayIntegerEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3888,7 +3424,7 @@ _ZTVN5realm11IntegerNodeINS_12ArrayIntegerENS_8NotEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntegerENS_8NotEqualEE16find_first_localEmm
     .quad _ZN5realm11IntegerNodeINS_12ArrayIntegerENS_8NotEqualEE14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11IntegerNodeINS_12ArrayIntegerENS_8NotEqualEE5cloneEv
     .quad _ZNK5realm15IntegerNodeBaseINS_12ArrayIntegerEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3913,7 +3449,7 @@ _ZTVN5realm11LinksToNodeINS_5EqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11LinksToNodeINS_5EqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11LinksToNodeINS_5EqualEE5cloneEv
     .quad _ZNK5realm15LinksToNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3938,7 +3474,7 @@ _ZTVN5realm11LinksToNodeINS_8NotEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm11LinksToNodeINS_8NotEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm11LinksToNodeINS_8NotEqualEE5cloneEv
     .quad _ZNK5realm15LinksToNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3963,7 +3499,7 @@ _ZTVN5realm13MixedNodeBaseE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad __cxa_pure_virtual
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad __cxa_pure_virtual
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -3972,244 +3508,6 @@ _ZTVN5realm13MixedNodeBaseE:
     .quad _ZN5realm10ParentNode13table_changedEv
     .quad _ZN5realm13MixedNodeBase15cluster_changedEv
     .quad _ZN5realm10ParentNode20do_consume_conditionERS0_
-    .section .data.rel.ro._ZTVN5realm13QueryStateMaxINS_10Decimal128EEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateMaxINS_10Decimal128EEE
-    .type _ZTVN5realm13QueryStateMaxINS_10Decimal128EEE,@object
-    .size _ZTVN5realm13QueryStateMaxINS_10Decimal128EEE,64
-_ZTVN5realm13QueryStateMaxINS_10Decimal128EEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateMaxINS_10Decimal128EEE
-    .quad _ZN5realm13QueryStateMaxINS_10Decimal128EED1Ev
-    .quad _ZN5realm13QueryStateMaxINS_10Decimal128EED0Ev
-    .quad _ZN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MaximumEE5matchEmNS_5MixedE
-    .quad _ZN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MaximumEE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
-    .section .data.rel.ro._ZTVN5realm13QueryStateMaxINS_5MixedEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateMaxINS_5MixedEEE
-    .type _ZTVN5realm13QueryStateMaxINS_5MixedEEE,@object
-    .size _ZTVN5realm13QueryStateMaxINS_5MixedEEE,64
-_ZTVN5realm13QueryStateMaxINS_5MixedEEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateMaxINS_5MixedEEE
-    .quad _ZN5realm13QueryStateMaxINS_5MixedEED1Ev
-    .quad _ZN5realm13QueryStateMaxINS_5MixedEED0Ev
-    .quad _ZN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MaximumEE5matchEmS1_
-    .quad _ZN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MaximumEE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
-    .section .data.rel.ro._ZTVN5realm13QueryStateMaxINS_9TimestampEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateMaxINS_9TimestampEEE
-    .type _ZTVN5realm13QueryStateMaxINS_9TimestampEEE,@object
-    .size _ZTVN5realm13QueryStateMaxINS_9TimestampEEE,64
-_ZTVN5realm13QueryStateMaxINS_9TimestampEEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateMaxINS_9TimestampEEE
-    .quad _ZN5realm13QueryStateMaxINS_9TimestampEED1Ev
-    .quad _ZN5realm13QueryStateMaxINS_9TimestampEED0Ev
-    .quad _ZN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MaximumEE5matchEmNS_5MixedE
-    .quad _ZN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MaximumEE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
-    .section .data.rel.ro._ZTVN5realm13QueryStateMaxIdEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateMaxIdEE
-    .type _ZTVN5realm13QueryStateMaxIdEE,@object
-    .size _ZTVN5realm13QueryStateMaxIdEE,64
-_ZTVN5realm13QueryStateMaxIdEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateMaxIdEE
-    .quad _ZN5realm13QueryStateMaxIdED1Ev
-    .quad _ZN5realm13QueryStateMaxIdED0Ev
-    .quad _ZN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MaximumEE5matchEmNS_5MixedE
-    .quad _ZN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MaximumEE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
-    .section .data.rel.ro._ZTVN5realm13QueryStateMaxIfEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateMaxIfEE
-    .type _ZTVN5realm13QueryStateMaxIfEE,@object
-    .size _ZTVN5realm13QueryStateMaxIfEE,64
-_ZTVN5realm13QueryStateMaxIfEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateMaxIfEE
-    .quad _ZN5realm13QueryStateMaxIfED1Ev
-    .quad _ZN5realm13QueryStateMaxIfED0Ev
-    .quad _ZN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MaximumEE5matchEmNS_5MixedE
-    .quad _ZN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MaximumEE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
-    .section .data.rel.ro._ZTVN5realm13QueryStateMaxIlEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateMaxIlEE
-    .type _ZTVN5realm13QueryStateMaxIlEE,@object
-    .size _ZTVN5realm13QueryStateMaxIlEE,64
-_ZTVN5realm13QueryStateMaxIlEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateMaxIlEE
-    .quad _ZN5realm13QueryStateMaxIlED1Ev
-    .quad _ZN5realm13QueryStateMaxIlED0Ev
-    .quad _ZN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MaximumEE5matchEmNS_5MixedE
-    .quad _ZN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MaximumEE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
-    .section .data.rel.ro._ZTVN5realm13QueryStateMinINS_10Decimal128EEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateMinINS_10Decimal128EEE
-    .type _ZTVN5realm13QueryStateMinINS_10Decimal128EEE,@object
-    .size _ZTVN5realm13QueryStateMinINS_10Decimal128EEE,64
-_ZTVN5realm13QueryStateMinINS_10Decimal128EEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateMinINS_10Decimal128EEE
-    .quad _ZN5realm13QueryStateMinINS_10Decimal128EED1Ev
-    .quad _ZN5realm13QueryStateMinINS_10Decimal128EED0Ev
-    .quad _ZN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MinimumEE5matchEmNS_5MixedE
-    .quad _ZN5realm16QueryStateMinMaxINS_10Decimal128ENS_20aggregate_operations7MinimumEE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
-    .section .data.rel.ro._ZTVN5realm13QueryStateMinINS_5MixedEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateMinINS_5MixedEEE
-    .type _ZTVN5realm13QueryStateMinINS_5MixedEEE,@object
-    .size _ZTVN5realm13QueryStateMinINS_5MixedEEE,64
-_ZTVN5realm13QueryStateMinINS_5MixedEEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateMinINS_5MixedEEE
-    .quad _ZN5realm13QueryStateMinINS_5MixedEED1Ev
-    .quad _ZN5realm13QueryStateMinINS_5MixedEED0Ev
-    .quad _ZN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MinimumEE5matchEmS1_
-    .quad _ZN5realm16QueryStateMinMaxINS_5MixedENS_20aggregate_operations7MinimumEE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
-    .section .data.rel.ro._ZTVN5realm13QueryStateMinINS_9TimestampEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateMinINS_9TimestampEEE
-    .type _ZTVN5realm13QueryStateMinINS_9TimestampEEE,@object
-    .size _ZTVN5realm13QueryStateMinINS_9TimestampEEE,64
-_ZTVN5realm13QueryStateMinINS_9TimestampEEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateMinINS_9TimestampEEE
-    .quad _ZN5realm13QueryStateMinINS_9TimestampEED1Ev
-    .quad _ZN5realm13QueryStateMinINS_9TimestampEED0Ev
-    .quad _ZN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MinimumEE5matchEmNS_5MixedE
-    .quad _ZN5realm16QueryStateMinMaxINS_9TimestampENS_20aggregate_operations7MinimumEE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
-    .section .data.rel.ro._ZTVN5realm13QueryStateMinIdEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateMinIdEE
-    .type _ZTVN5realm13QueryStateMinIdEE,@object
-    .size _ZTVN5realm13QueryStateMinIdEE,64
-_ZTVN5realm13QueryStateMinIdEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateMinIdEE
-    .quad _ZN5realm13QueryStateMinIdED1Ev
-    .quad _ZN5realm13QueryStateMinIdED0Ev
-    .quad _ZN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MinimumEE5matchEmNS_5MixedE
-    .quad _ZN5realm16QueryStateMinMaxIdNS_20aggregate_operations7MinimumEE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
-    .section .data.rel.ro._ZTVN5realm13QueryStateMinIfEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateMinIfEE
-    .type _ZTVN5realm13QueryStateMinIfEE,@object
-    .size _ZTVN5realm13QueryStateMinIfEE,64
-_ZTVN5realm13QueryStateMinIfEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateMinIfEE
-    .quad _ZN5realm13QueryStateMinIfED1Ev
-    .quad _ZN5realm13QueryStateMinIfED0Ev
-    .quad _ZN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MinimumEE5matchEmNS_5MixedE
-    .quad _ZN5realm16QueryStateMinMaxIfNS_20aggregate_operations7MinimumEE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
-    .section .data.rel.ro._ZTVN5realm13QueryStateMinIlEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateMinIlEE
-    .type _ZTVN5realm13QueryStateMinIlEE,@object
-    .size _ZTVN5realm13QueryStateMinIlEE,64
-_ZTVN5realm13QueryStateMinIlEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateMinIlEE
-    .quad _ZN5realm13QueryStateMinIlED1Ev
-    .quad _ZN5realm13QueryStateMinIlED0Ev
-    .quad _ZN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEE5matchEmNS_5MixedE
-    .quad _ZN5realm16QueryStateMinMaxIlNS_20aggregate_operations7MinimumEE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
-    .section .data.rel.ro._ZTVN5realm13QueryStateSumINS_10Decimal128EEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateSumINS_10Decimal128EEE
-    .type _ZTVN5realm13QueryStateSumINS_10Decimal128EEE,@object
-    .size _ZTVN5realm13QueryStateSumINS_10Decimal128EEE,64
-_ZTVN5realm13QueryStateSumINS_10Decimal128EEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateSumINS_10Decimal128EEE
-    .quad _ZN5realm13QueryStateSumINS_10Decimal128EED1Ev
-    .quad _ZN5realm13QueryStateSumINS_10Decimal128EED0Ev
-    .quad _ZN5realm13QueryStateSumINS_10Decimal128EE5matchEmNS_5MixedE
-    .quad _ZN5realm13QueryStateSumINS_10Decimal128EE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
-    .section .data.rel.ro._ZTVN5realm13QueryStateSumINS_5MixedEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateSumINS_5MixedEEE
-    .type _ZTVN5realm13QueryStateSumINS_5MixedEEE,@object
-    .size _ZTVN5realm13QueryStateSumINS_5MixedEEE,64
-_ZTVN5realm13QueryStateSumINS_5MixedEEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateSumINS_5MixedEEE
-    .quad _ZN5realm13QueryStateSumINS_5MixedEED1Ev
-    .quad _ZN5realm13QueryStateSumINS_5MixedEED0Ev
-    .quad _ZN5realm13QueryStateSumINS_5MixedEE5matchEmS1_
-    .quad _ZN5realm13QueryStateSumINS_5MixedEE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
-    .section .data.rel.ro._ZTVN5realm13QueryStateSumIdEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateSumIdEE
-    .type _ZTVN5realm13QueryStateSumIdEE,@object
-    .size _ZTVN5realm13QueryStateSumIdEE,64
-_ZTVN5realm13QueryStateSumIdEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateSumIdEE
-    .quad _ZN5realm13QueryStateSumIdED1Ev
-    .quad _ZN5realm13QueryStateSumIdED0Ev
-    .quad _ZN5realm13QueryStateSumIdE5matchEmNS_5MixedE
-    .quad _ZN5realm13QueryStateSumIdE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
-    .section .data.rel.ro._ZTVN5realm13QueryStateSumIfEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateSumIfEE
-    .type _ZTVN5realm13QueryStateSumIfEE,@object
-    .size _ZTVN5realm13QueryStateSumIfEE,64
-_ZTVN5realm13QueryStateSumIfEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateSumIfEE
-    .quad _ZN5realm13QueryStateSumIfED1Ev
-    .quad _ZN5realm13QueryStateSumIfED0Ev
-    .quad _ZN5realm13QueryStateSumIfE5matchEmNS_5MixedE
-    .quad _ZN5realm13QueryStateSumIfE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
-    .section .data.rel.ro._ZTVN5realm13QueryStateSumIlEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm13QueryStateSumIlEE
-    .type _ZTVN5realm13QueryStateSumIlEE,@object
-    .size _ZTVN5realm13QueryStateSumIlEE,64
-_ZTVN5realm13QueryStateSumIlEE:
-    .quad 0
-    .quad _ZTIN5realm13QueryStateSumIlEE
-    .quad _ZN5realm13QueryStateSumIlED1Ev
-    .quad _ZN5realm13QueryStateSumIlED0Ev
-    .quad _ZN5realm13QueryStateSumIlE5matchEmNS_5MixedE
-    .quad _ZN5realm13QueryStateSumIlE5matchEm
-    .quad _ZN5realm14QueryStateBase13match_patternEmm
-    .quad _ZN5realm14QueryStateBase7dyncastEv
     .section .data.rel.ro._ZTVN5realm13TimestampNodeINS_12GreaterEqualEEE,"aw"
     .p2align 3
     .globl _ZTVN5realm13TimestampNodeINS_12GreaterEqualEEE
@@ -4226,7 +3524,7 @@ _ZTVN5realm13TimestampNodeINS_12GreaterEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm13TimestampNodeINS_12GreaterEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm13TimestampNodeINS_12GreaterEqualEE5cloneEv
     .quad _ZNK5realm13TimestampNodeINS_12GreaterEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4251,7 +3549,7 @@ _ZTVN5realm13TimestampNodeINS_4LessEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm13TimestampNodeINS_4LessEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm13TimestampNodeINS_4LessEE5cloneEv
     .quad _ZNK5realm13TimestampNodeINS_4LessEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4276,7 +3574,7 @@ _ZTVN5realm13TimestampNodeINS_5EqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm13TimestampNodeINS_5EqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm13TimestampNodeINS_5EqualEE5cloneEv
     .quad _ZNK5realm13TimestampNodeINS_5EqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4301,7 +3599,7 @@ _ZTVN5realm13TimestampNodeINS_7GreaterEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm13TimestampNodeINS_7GreaterEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm13TimestampNodeINS_7GreaterEE5cloneEv
     .quad _ZNK5realm13TimestampNodeINS_7GreaterEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4326,7 +3624,7 @@ _ZTVN5realm13TimestampNodeINS_8NotEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm13TimestampNodeINS_8NotEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm13TimestampNodeINS_8NotEqualEE5cloneEv
     .quad _ZNK5realm13TimestampNodeINS_8NotEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4351,7 +3649,7 @@ _ZTVN5realm13TimestampNodeINS_9LessEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm13TimestampNodeINS_9LessEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm13TimestampNodeINS_9LessEqualEE5cloneEv
     .quad _ZNK5realm13TimestampNodeINS_9LessEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4376,7 +3674,7 @@ _ZTVN5realm14FixedBytesNodeINS_11NotEqualInsENS_4UUIDENS_19ArrayFixedBytesNullIS
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14FixedBytesNodeINS_11NotEqualInsENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14FixedBytesNodeINS_11NotEqualInsENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE5cloneEv
     .quad _ZNK5realm14FixedBytesNodeINS_11NotEqualInsENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4401,7 +3699,7 @@ _ZTVN5realm14FixedBytesNodeINS_11NotEqualInsENS_8ObjectIdENS_19ArrayFixedBytesNu
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14FixedBytesNodeINS_11NotEqualInsENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14FixedBytesNodeINS_11NotEqualInsENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE5cloneEv
     .quad _ZNK5realm14FixedBytesNodeINS_11NotEqualInsENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4426,7 +3724,7 @@ _ZTVN5realm14FixedBytesNodeINS_12GreaterEqualENS_4UUIDENS_19ArrayFixedBytesNullI
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14FixedBytesNodeINS_12GreaterEqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14FixedBytesNodeINS_12GreaterEqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE5cloneEv
     .quad _ZNK5realm14FixedBytesNodeINS_12GreaterEqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4451,7 +3749,7 @@ _ZTVN5realm14FixedBytesNodeINS_12GreaterEqualENS_8ObjectIdENS_19ArrayFixedBytesN
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14FixedBytesNodeINS_12GreaterEqualENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14FixedBytesNodeINS_12GreaterEqualENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE5cloneEv
     .quad _ZNK5realm14FixedBytesNodeINS_12GreaterEqualENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4476,7 +3774,7 @@ _ZTVN5realm14FixedBytesNodeINS_4LessENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EE
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14FixedBytesNodeINS_4LessENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14FixedBytesNodeINS_4LessENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE5cloneEv
     .quad _ZNK5realm14FixedBytesNodeINS_4LessENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4501,7 +3799,7 @@ _ZTVN5realm14FixedBytesNodeINS_4LessENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14FixedBytesNodeINS_4LessENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14FixedBytesNodeINS_4LessENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE5cloneEv
     .quad _ZNK5realm14FixedBytesNodeINS_4LessENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4526,7 +3824,7 @@ _ZTVN5realm14FixedBytesNodeINS_5EqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16E
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14FixedBytesNodeINS_5EqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14FixedBytesNodeINS_5EqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE5cloneEv
     .quad _ZNK5realm14FixedBytesNodeINS_5EqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4551,7 +3849,7 @@ _ZTVN5realm14FixedBytesNodeINS_5EqualENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_L
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14FixedBytesNodeINS_5EqualENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14FixedBytesNodeINS_5EqualENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE5cloneEv
     .quad _ZNK5realm14FixedBytesNodeINS_5EqualENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4576,7 +3874,7 @@ _ZTVN5realm14FixedBytesNodeINS_7GreaterENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li1
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14FixedBytesNodeINS_7GreaterENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14FixedBytesNodeINS_7GreaterENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE5cloneEv
     .quad _ZNK5realm14FixedBytesNodeINS_7GreaterENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4601,7 +3899,7 @@ _ZTVN5realm14FixedBytesNodeINS_7GreaterENS_8ObjectIdENS_19ArrayFixedBytesNullIS2
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14FixedBytesNodeINS_7GreaterENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14FixedBytesNodeINS_7GreaterENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE5cloneEv
     .quad _ZNK5realm14FixedBytesNodeINS_7GreaterENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4626,7 +3924,7 @@ _ZTVN5realm14FixedBytesNodeINS_8EqualInsENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14FixedBytesNodeINS_8EqualInsENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14FixedBytesNodeINS_8EqualInsENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE5cloneEv
     .quad _ZNK5realm14FixedBytesNodeINS_8EqualInsENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4651,7 +3949,7 @@ _ZTVN5realm14FixedBytesNodeINS_8EqualInsENS_8ObjectIdENS_19ArrayFixedBytesNullIS
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14FixedBytesNodeINS_8EqualInsENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14FixedBytesNodeINS_8EqualInsENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE5cloneEv
     .quad _ZNK5realm14FixedBytesNodeINS_8EqualInsENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4676,7 +3974,7 @@ _ZTVN5realm14FixedBytesNodeINS_8NotEqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14FixedBytesNodeINS_8NotEqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14FixedBytesNodeINS_8NotEqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE5cloneEv
     .quad _ZNK5realm14FixedBytesNodeINS_8NotEqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4701,7 +3999,7 @@ _ZTVN5realm14FixedBytesNodeINS_8NotEqualENS_8ObjectIdENS_19ArrayFixedBytesNullIS
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14FixedBytesNodeINS_8NotEqualENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14FixedBytesNodeINS_8NotEqualENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE5cloneEv
     .quad _ZNK5realm14FixedBytesNodeINS_8NotEqualENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4726,7 +4024,7 @@ _ZTVN5realm14FixedBytesNodeINS_9LessEqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_L
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14FixedBytesNodeINS_9LessEqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14FixedBytesNodeINS_9LessEqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE5cloneEv
     .quad _ZNK5realm14FixedBytesNodeINS_9LessEqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4751,7 +4049,7 @@ _ZTVN5realm14FixedBytesNodeINS_9LessEqualENS_8ObjectIdENS_19ArrayFixedBytesNullI
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm14FixedBytesNodeINS_9LessEqualENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm14FixedBytesNodeINS_9LessEqualENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE5cloneEv
     .quad _ZNK5realm14FixedBytesNodeINS_9LessEqualENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4776,7 +4074,7 @@ _ZTVN5realm14StringNodeBaseE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad __cxa_pure_virtual
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad __cxa_pure_virtual
     .quad _ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4820,7 +4118,7 @@ _ZTVN5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_11NotEqualInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_11NotEqualInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_11NotEqualInsEE5cloneEv
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_11NotEqualInsEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4845,7 +4143,7 @@ _ZTVN5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_12GreaterEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_12GreaterEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_12GreaterEqualEE5cloneEv
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_12GreaterEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4870,7 +4168,7 @@ _ZTVN5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_4LessEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_4LessEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_4LessEE5cloneEv
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_4LessEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4895,7 +4193,7 @@ _ZTVN5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_5EqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_5EqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_5EqualEE5cloneEv
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_5EqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4920,7 +4218,7 @@ _ZTVN5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_7GreaterEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_7GreaterEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_7GreaterEE5cloneEv
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_7GreaterEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4945,7 +4243,7 @@ _ZTVN5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_8EqualInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_8EqualInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_8EqualInsEE5cloneEv
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_8EqualInsEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4970,7 +4268,7 @@ _ZTVN5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_8NotEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_8NotEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_8NotEqualEE5cloneEv
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_8NotEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -4995,7 +4293,7 @@ _ZTVN5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_9LessEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_9LessEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_9LessEqualEE5cloneEv
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIdEENS_9LessEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5020,7 +4318,7 @@ _ZTVN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_11NotEqualInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_11NotEqualInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_11NotEqualInsEE5cloneEv
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_11NotEqualInsEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5045,7 +4343,7 @@ _ZTVN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_12GreaterEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_12GreaterEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_12GreaterEqualEE5cloneEv
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_12GreaterEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5070,7 +4368,7 @@ _ZTVN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_4LessEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_4LessEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_4LessEE5cloneEv
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_4LessEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5095,7 +4393,7 @@ _ZTVN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_5EqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_5EqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_5EqualEE5cloneEv
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_5EqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5120,7 +4418,7 @@ _ZTVN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_7GreaterEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_7GreaterEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_7GreaterEE5cloneEv
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_7GreaterEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5145,7 +4443,7 @@ _ZTVN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_8EqualInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_8EqualInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_8EqualInsEE5cloneEv
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_8EqualInsEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5170,7 +4468,7 @@ _ZTVN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_8NotEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_8NotEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_8NotEqualEE5cloneEv
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_8NotEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5195,7 +4493,7 @@ _ZTVN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_9LessEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_9LessEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_9LessEqualEE5cloneEv
     .quad _ZNK5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_9LessEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5220,7 +4518,7 @@ _ZTVN5realm15LinksToNodeBaseE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad __cxa_pure_virtual
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad __cxa_pure_virtual
     .quad _ZNK5realm15LinksToNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5245,7 +4543,7 @@ _ZTVN5realm6OrNodeE:
     .quad _ZNK5realm6OrNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm6OrNode16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm6OrNode8validateB5cxx11Ev
     .quad _ZNK5realm6OrNode5cloneEv
     .quad _ZNK5realm6OrNode8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5270,7 +4568,7 @@ _ZTVN5realm8BoolNodeINS_11NotEqualInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm8BoolNodeINS_11NotEqualInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm8BoolNodeINS_11NotEqualInsEE5cloneEv
     .quad _ZNK5realm8BoolNodeINS_11NotEqualInsEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5295,7 +4593,7 @@ _ZTVN5realm8BoolNodeINS_12GreaterEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm8BoolNodeINS_12GreaterEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm8BoolNodeINS_12GreaterEqualEE5cloneEv
     .quad _ZNK5realm8BoolNodeINS_12GreaterEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5320,7 +4618,7 @@ _ZTVN5realm8BoolNodeINS_4LessEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm8BoolNodeINS_4LessEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm8BoolNodeINS_4LessEE5cloneEv
     .quad _ZNK5realm8BoolNodeINS_4LessEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5345,7 +4643,7 @@ _ZTVN5realm8BoolNodeINS_5EqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm8BoolNodeINS_5EqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm8BoolNodeINS_5EqualEE5cloneEv
     .quad _ZNK5realm8BoolNodeINS_5EqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5370,7 +4668,7 @@ _ZTVN5realm8BoolNodeINS_7GreaterEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm8BoolNodeINS_7GreaterEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm8BoolNodeINS_7GreaterEE5cloneEv
     .quad _ZNK5realm8BoolNodeINS_7GreaterEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5395,7 +4693,7 @@ _ZTVN5realm8BoolNodeINS_8EqualInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm8BoolNodeINS_8EqualInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm8BoolNodeINS_8EqualInsEE5cloneEv
     .quad _ZNK5realm8BoolNodeINS_8EqualInsEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5420,7 +4718,7 @@ _ZTVN5realm8BoolNodeINS_8NotEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm8BoolNodeINS_8NotEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm8BoolNodeINS_8NotEqualEE5cloneEv
     .quad _ZNK5realm8BoolNodeINS_8NotEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5445,7 +4743,7 @@ _ZTVN5realm8BoolNodeINS_9LessEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm8BoolNodeINS_9LessEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm8BoolNodeINS_9LessEqualEE5cloneEv
     .quad _ZNK5realm8BoolNodeINS_9LessEqualEE8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5470,7 +4768,7 @@ _ZTVN5realm9MixedNodeINS_10BeginsWithEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm9MixedNodeINS_10BeginsWithEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm9MixedNodeINS_10BeginsWithEE5cloneEv
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5495,7 +4793,7 @@ _ZTVN5realm9MixedNodeINS_11ContainsInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm9MixedNodeINS_11ContainsInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm9MixedNodeINS_11ContainsInsEE5cloneEv
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5520,7 +4818,7 @@ _ZTVN5realm9MixedNodeINS_11EndsWithInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm9MixedNodeINS_11EndsWithInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm9MixedNodeINS_11EndsWithInsEE5cloneEv
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5545,7 +4843,7 @@ _ZTVN5realm9MixedNodeINS_11NotEqualInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm9MixedNodeINS_11NotEqualInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm9MixedNodeINS_11NotEqualInsEE5cloneEv
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5570,7 +4868,7 @@ _ZTVN5realm9MixedNodeINS_12GreaterEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm9MixedNodeINS_12GreaterEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm9MixedNodeINS_12GreaterEqualEE5cloneEv
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5595,7 +4893,7 @@ _ZTVN5realm9MixedNodeINS_13BeginsWithInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm9MixedNodeINS_13BeginsWithInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm9MixedNodeINS_13BeginsWithInsEE5cloneEv
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5620,7 +4918,7 @@ _ZTVN5realm9MixedNodeINS_4LessEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm9MixedNodeINS_4LessEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm9MixedNodeINS_4LessEE5cloneEv
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5645,7 +4943,7 @@ _ZTVN5realm9MixedNodeINS_4LikeEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm9MixedNodeINS_4LikeEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm9MixedNodeINS_4LikeEE5cloneEv
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5670,7 +4968,7 @@ _ZTVN5realm9MixedNodeINS_7GreaterEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm9MixedNodeINS_7GreaterEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm9MixedNodeINS_7GreaterEE5cloneEv
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5695,7 +4993,7 @@ _ZTVN5realm9MixedNodeINS_7LikeInsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm9MixedNodeINS_7LikeInsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm9MixedNodeINS_7LikeInsEE5cloneEv
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5720,7 +5018,7 @@ _ZTVN5realm9MixedNodeINS_8ContainsEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm9MixedNodeINS_8ContainsEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm9MixedNodeINS_8ContainsEE5cloneEv
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5745,7 +5043,7 @@ _ZTVN5realm9MixedNodeINS_8EndsWithEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm9MixedNodeINS_8EndsWithEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm9MixedNodeINS_8EndsWithEE5cloneEv
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5770,7 +5068,7 @@ _ZTVN5realm9MixedNodeINS_8NotEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm9MixedNodeINS_8NotEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm9MixedNodeINS_8NotEqualEE5cloneEv
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE
@@ -5795,7 +5093,7 @@ _ZTVN5realm9MixedNodeINS_9LessEqualEEE:
     .quad _ZNK5realm10ParentNode20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
     .quad _ZN5realm9MixedNodeINS_9LessEqualEE16find_first_localEmm
     .quad _ZN5realm10ParentNode14find_all_localEmm
-    .quad _ZN5realm10ParentNode15aggregate_localEPNS_14QueryStateBaseEmmmPNS_12ArrayPayloadE
+    .quad 0
     .quad _ZN5realm10ParentNode8validateB5cxx11Ev
     .quad _ZNK5realm9MixedNodeINS_9LessEqualEE5cloneEv
     .quad _ZNK5realm13MixedNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE

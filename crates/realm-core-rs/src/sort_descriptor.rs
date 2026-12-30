@@ -526,10 +526,6 @@ impl<T> Locked<T> {
         self.borrow()
     }
 
-    fn take(&self) -> Vec<T> {
-        core::mem::take(&mut *self.borrow())
-    }
-
     fn replace(&self, value: Vec<T>) -> Vec<T> {
         core::mem::replace(&mut *self.borrow(), value)
     }

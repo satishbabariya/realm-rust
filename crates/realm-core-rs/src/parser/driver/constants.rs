@@ -628,42 +628,29 @@ pub unsafe extern "C-unwind" fn constant_node_visit(ret: *mut *mut u8, this: *mu
             };
             let args = drv_args(drv);
             let comp: u16 = rd(this, CN_COMP);
-            if (comp >> 8) & 1 != 0 && !a_is_list(args, arg_no) {
+            if (comp >> 8) & 1 != 0 && !args.is_list(arg_no) {
                 throw_fmt(
                     QErr::Query,
                     c"ANY/ALL/NONE are only allowed on arguments which contain a list but '%1' is not a list.",
                     || [p_str(ep)],
                 );
             }
-            if a_is_list(args, arg_no) {
-                let mut list = CxxVec::<24>::new();
-                a_list(&mut list, args, arg_no);
-                struct VG(CxxVec<24>);
-                impl Drop for VG {
-                    fn drop(&mut self) {
-                        // SAFETY: the vector's elements are `Mixed`s with no destructor.
-                        unsafe { self.0.free_storage() }
-                    }
+            if args.is_list(arg_no) {
+                let mut list = args.list(arg_no); // Throws
+                for value in list.iter_mut().filter(|value| !m_is_null(value)) {
+                    convert_if_needed(value, hint, this);
                 }
-                let mut list = VG(list);
-                let n = list.0.len();
-                for i in 0..n {
-                    let m = &mut *(list.0.begin.add(i * 24) as *mut Mixed);
-                    if !m_is_null(m) {
-                        convert_if_needed(m, hint, this);
-                    }
-                }
-                constant_node_copy_list_of_args(ret, this, (&raw mut list.0).cast());
+                constant_node_copy_list_of_args(ret, this, &list);
                 return ret;
             }
-            if a_is_null(args, arg_no) {
+            if args.is_null(arg_no) {
                 let mut t = LocalString::new();
                 format_into(t.ptr(), c"argument '%1' which is NULL", &[p_str(ep)]);
                 let tg = StringGuard(t.ptr());
                 crate::serializer::s_move_assign(ep, t.ptr());
                 drop(tg);
             } else {
-                value = a_mixed(args, arg_no);
+                value = args.get(arg_no).to_mixed();
                 let mut t = LocalString::new();
                 if m_is_null(&value) {
                     format_into(t.ptr(), c"argument %1 of type null", &[p_str(ep)]);
@@ -800,14 +787,12 @@ unsafe fn group_get_table(g: *mut u8, name: &[u8]) -> TableRef {
 ///
 /// `ret` is writable, `this` points to a live `ConstantNode` and `args` to a
 /// live `std::vector<Mixed>`.
-pub unsafe extern "C-unwind" fn constant_node_copy_list_of_args(ret: *mut *mut u8, this: *mut u8, args: *mut u8) -> *mut *mut u8 {
+pub(crate) unsafe fn constant_node_copy_list_of_args(ret: *mut *mut u8, this: *mut u8, args: &[Mixed]) -> *mut *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let v = &*(args as *const CxxVec<24>);
-        let n = v.len();
-        let p = cml_new(n, (&raw const VT_CONSTANT_MIXED_LIST).cast::<u8>().add(16));
-        for i in 0..n {
-            cml_set(p, i, v.begin.add(i * 24));
+        let p = cml_new(args.len(), (&raw const VT_CONSTANT_MIXED_LIST).cast::<u8>().add(16));
+        for (i, value) in args.iter().enumerate() {
+            cml_set(p, i, (&raw const *value).cast());
         }
         let comp: u16 = rd(this, CN_COMP);
         if (comp >> 8) & 1 != 0 {
