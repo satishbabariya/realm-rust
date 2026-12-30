@@ -15,15 +15,16 @@
 use crate::table::Table;
 use crate::abi::layout as L;
 use crate::collection_parent::M;
-use crate::cxx::PendingException;
-use crate::db::{p_bytes, LocalString, Printable};
+use crate::db::p_bytes;
 use crate::table_ref::TableRefRepr;
 use crate::decimal128::is_null as decimal_is_null;
 use crate::object_store::collection::Collection;
-use crate::object_store::schema::schema_find_key_const as schema_find_key;
-use crate::object_store::shared_realm::read_group as realm_read_group;
+use crate::object_store::object_schema::ObjectSchema;
+use crate::object_store::shared_realm::{read_group, schema_of};
 use crate::table_ref::{const_table_ref_arrow, table_ref_deref};
 use crate::terminate::terminate;
+use crate::error_codes::code;
+use crate::throw::{throw_format, Class};
 use crate::table::columns::get_link_target as table_get_link_target;
 
 /// `realm_value_t`: a 16-byte union, then `realm_value_type_e type` at 0x10.
@@ -101,10 +102,6 @@ const COL_TYPE_SHIFT: u32 = 16;
 const COL_TYPE_MASK: i64 = 0x3f;
 const COL_TYPE_MIXED: u32 = 6;
 const COL_TYPE_LINK: u32 = 12;
-
-/// `Realm::m_schema` (a `std::vector<ObjectSchema>`: begin, end).
-const REALM_SCHEMA: usize = 0x1b0;
-const REALM_SCHEMA_END: usize = REALM_SCHEMA + 8;
 
 const CONVERSION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/conversion.hpp\0");
 
@@ -280,108 +277,47 @@ fn to_capi_fill(m: &M, v: &mut CapiOut) {
 ///
 /// # Safety
 ///
-/// `realm` points to a live `Realm`.
-pub(crate) unsafe fn schema_for_table(realm: *mut u8, key: u32) -> *const u8 {
-    // SAFETY: the caller guarantees the realm; its schema vector is at REALM_SCHEMA.
-    unsafe {
-        let g = realm_read_group(realm);
-        let _ = crate::transaction::group_get_table(g, key);
-        let it = schema_find_key(realm.add(REALM_SCHEMA), key);
-        if it == *(realm.add(REALM_SCHEMA_END) as *const *const u8) {
-            crate::group::throw_no_such_table();
-        }
-        it
-    }
+/// `realm` must be a live `Realm`, whose schema does not change during `'a`.
+pub(crate) unsafe fn schema_for_table<'a>(realm: *mut u8, key: u32) -> &'a ObjectSchema {
+    // SAFETY: same contract.
+    let schema = unsafe {
+        let _ = crate::transaction::group_get_table(read_group(realm), key); // Throws
+        schema_of(realm)
+    };
+    schema.find_table(key).unwrap_or_else(|| crate::group::throw_no_such_table())
 }
 
-/// `throw E{schema.name, table.get_column_name(col_key)}` for `NotNullable`
-/// and `PropertyTypeMismatch` (`InvalidArgument(code, util::format(fmt,
-/// object_type, property_name))` plus the vtable). The exception is
-/// allocated after `schema_for_table` and before the column name is read.
+/// Throws an exception about a property. The format has the names of the class and the property.
 ///
 /// # Safety
-///
-/// `realm` points to a live `Realm`; `table` to a live `Table` with column
-/// `col`; `vtable`, `ti` and `d1` belong to one InvalidArgument subclass of
-/// `Exception_SIZE` bytes.
-unsafe fn throw_property_error(
-    realm: *mut u8,
-    table: *const u8,
-    col: i64,
-    code: i32,
-    fmt: &core::ffi::CStr,
-    vtable: *const u8,
-    ti: *const u8,
-    d1: unsafe extern "C" fn(*mut u8),
-) -> ! {
-    // SAFETY: the caller guarantees all pointers; the exception buffer is fresh.
-    unsafe {
-        let schema = schema_for_table(realm, *(table.add(L::Table_m_key) as *const u32));
-        let pe = PendingException::new(L::Exception_SIZE);
-        let column = Table::from_ptr(table).column_name(col);
-        let mut args = [p_bytes(crate::serializer::s_bytes(schema)), core::mem::zeroed::<Printable>()];
-        crate::to_string::printable_ctor_c1((&raw mut args[1]).cast(), column.data, column.size);
-        {
-            let mut msg = LocalString::format(fmt, &args);
-            let m = msg.bytes();
-            crate::exceptions::invalid_argument_c1(pe.ptr(), code, m.len(), m.as_ptr());
-            *(pe.ptr() as *mut *const u8) = vtable.wrapping_add(16);
-        }
-        pe.throw(ti, d1)
-    }
+/// `realm` must be a live `Realm`, and `table` a [`Table`] of it, with the column.
+unsafe fn throw_property_error(realm: *mut u8, table: *const u8, col: i64, code: i32, format: &core::ffi::CStr) -> ! {
+    // SAFETY: same contract.
+    let table = unsafe { Table::from_ptr(table) };
+    // SAFETY: same contract.
+    let class = unsafe { schema_for_table(realm, table.key()) }; // Throws
+    // SAFETY: the name is one in the table, which does not change here.
+    let column = unsafe { table.column_name(col).as_bytes() }.unwrap_or_default(); // Throws
+    throw_format(Class::InvalidArgument, code, format, &[p_bytes(&class.name), p_bytes(column)])
 }
 
-/// `void report_type_mismatch(const SharedRealm&, const Table&, ColKey)`
-/// (util.hpp:48): `throw PropertyTypeMismatch{schema.name, column name}`.
+/// `void report_type_mismatch(const SharedRealm&, const Table&, ColKey)` (util.hpp:48)
 ///
 /// # Safety
-///
-/// `realm` points to a live `Realm`; `table` to a live `Table` with column `col`.
+/// `realm` must be a live `Realm`, and `table` a [`Table`] of it, with the column.
 #[cold]
 pub(crate) unsafe fn report_type_mismatch(realm: *mut u8, table: *const u8, col: i64) -> ! {
-    use crate::exceptions::PropertyTypeMismatch as T;
-    /// # Safety
-    /// `p` points to a live `PropertyTypeMismatch`.
-    unsafe extern "C" fn d1(p: *mut u8) {
-        // SAFETY: same contract.
-        unsafe { T::d1(p) }
-    }
-    // SAFETY: the caller guarantees the realm, table and column.
-    unsafe { throw_property_error(
-        realm,
-        table,
-        col,
-        crate::error_codes::code::TypeMismatch,
-        c"Type mismatch for property '%1.%2'.",
-        T::VTABLE.as_ptr().cast(),
-        T::TI.as_ptr().cast(),
-        d1,
-    ) }
+    // SAFETY: same contract.
+    unsafe { throw_property_error(realm, table, col, code::TypeMismatch, c"Type mismatch for property '%1.%2'.") }
 }
 
 /// # Safety
-///
-/// `realm` points to a live `Realm`; `table` to a live `Table` with column `col`.
+/// `realm` must be a live `Realm`, and `table` a [`Table`] of it, with the column.
 #[cold]
 unsafe fn throw_not_nullable(realm: *mut u8, table: *const u8, col: i64) -> ! {
-    use crate::exceptions::NotNullable as T;
-    /// # Safety
-    /// `p` points to a live `NotNullable`.
-    unsafe extern "C" fn d1(p: *mut u8) {
-        // SAFETY: same contract.
-        unsafe { T::d1(p) }
-    }
-    // SAFETY: the caller guarantees the realm, table and column.
-    unsafe { throw_property_error(
-        realm,
-        table,
-        col,
-        crate::error_codes::code::PropertyNotNullable,
-        c"Invalid null value for non-nullable property '%1.%2'.",
-        T::VTABLE.as_ptr().cast(),
-        T::TI.as_ptr().cast(),
-        d1,
-    ) }
+    let format = c"Invalid null value for non-nullable property '%1.%2'.";
+    // SAFETY: same contract.
+    unsafe { throw_property_error(realm, table, col, code::PropertyNotNullable, format) }
 }
 
 /// `check_value_assignable(const SharedRealm&, const Table&, ColKey, Mixed)`
@@ -424,7 +360,7 @@ pub(crate) fn check_value_assignable(collection: &Collection, val: &M) {
     let realm = collection.realm().get();
     // SAFETY: an attached accessor has a live realm, with the table and the column of the collection.
     unsafe {
-        let table = crate::transaction::group_get_table(realm_read_group(realm), table); // Throws
+        let table = crate::transaction::group_get_table(read_group(realm), table); // Throws
         let table_ref = TableRefRepr { table: table.table, version: table.version };
         let col = collection.parent_column_key(); // Throws
         check_value_assignable_in(realm, table_ref_deref(&table_ref), col, val) // Throws

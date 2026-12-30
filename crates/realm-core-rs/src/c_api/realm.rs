@@ -25,11 +25,15 @@
 use super::handles::{realm_handle_init, RealmHandle};
 use super::collection::throw_tsr_mismatch;
 use super::wrap_err;
-use crate::cxx::{operator_delete, operator_new, PendingException};
+use crate::cxx::{operator_delete, operator_new};
 use crate::db::{sp_add_ref, sp_add_ref_lock, sp_release, sp_weak_add_ref, sp_weak_release};
-use crate::object_store::object_store::{table_for_object_type, StringData as OsStringData};
+use crate::object_store::object_store::find_table;
+use crate::object_store::schema::Schema;
+use crate::error_codes::code;
+use crate::group::Group;
+use crate::throw::{throw, Class};
 use crate::object_store::shared_realm::{
-    self as R, writes as W, OptVersionId, R_BINDING, R_SCHEMA,
+    self as R, writes as W, OptVersionId, R_BINDING,
 };
 use core::ffi::c_void;
 use core::mem::{offset_of, size_of};
@@ -503,12 +507,10 @@ callback_impl_dtors! {
 /// # Safety
 /// `this` is a live implementation of that lambda; `schema` a live `Schema`.
 #[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_rlm_fn_schema_call(this: *mut u8, schema: *const u8) {
+unsafe extern "C-unwind" fn realm_rs_rlm_fn_schema_call(this: *mut u8, schema: *const Schema) {
     let p = this.cast::<CallbackImpl>();
-    // SAFETY: plain allocation.
-    let h = unsafe { operator_new(size_of::<super::handles::SchemaHandle>()) };
-    // SAFETY: `h` is a fresh handle block; the schema outlives the call.
-    unsafe { super::handles::schema_handle_init(h, null_mut(), schema) };
+    // SAFETY: the schema outlives the call.
+    let h = Box::into_raw(Box::new(unsafe { super::schema::SchemaHandle::borrowed(schema) })).cast();
     // SAFETY: the callback is a `realm_on_schema_change_func_t`.
     unsafe {
         let f: unsafe extern "C-unwind" fn(*mut c_void, *const u8) = core::mem::transmute((*p).callback);
@@ -1400,6 +1402,7 @@ pub unsafe extern "C-unwind" fn realm_convert_with_path(realm: *const u8, path: 
 pub(super) unsafe fn default_config(c: *mut u8) {
     // SAFETY: caller contract.
     unsafe {
+        R::config_schema(c).write(None);
         for s in [R::C_PATH, R::C_FIFO] {
             c.add(s).cast::<*mut u8>().write(c.add(s + 16));
         }
@@ -1822,54 +1825,24 @@ pub unsafe extern "C-unwind" fn realm_remove_table(realm: *mut u8, table_name: *
         unsafe { table_deleted.write(false) };
     }
     wrap_err(|| {
-        let size = if table_name.is_null() {
-            0
-        } else {
-            // SAFETY: a non-null name is NUL-terminated.
-            unsafe { strlen(table_name) }
-        };
-        let name = OsStringData { data: table_name, size };
-        // SAFETY: the handle's Realm is live.
-        let table = unsafe { table_for_object_type(R::read_group(realm_ptr(realm)), name) };
-        let tref = crate::table_ref::TableRefRepr { table: table.table, version: table.version };
-        // SAFETY: a plain TableRef check.
-        if unsafe { crate::table_ref::const_table_ref_bool(&tref) } {
-            // SAFETY: the Realm is live; its schema vector is at R_SCHEMA.
-            unsafe {
-                let r = realm_ptr(realm);
-                let schema = r.add(R_SCHEMA);
-                let end = *(schema.add(8) as *const *const u8);
-                if crate::object_store::schema::schema_find_name_const(schema, table_name, size) != end {
-                    throw_schema_table();
-                }
-                let g = R::read_group(r);
-                let t = crate::table_ref::table_ref_arrow(&tref);
-                let key = *(t.add(crate::abi::layout::Table_m_key) as *const u32);
-                crate::group::Group::at(g).remove_table(key);
-                table_deleted.write(true);
+        // SAFETY: a non-null name is NUL-terminated.
+        let name = if table_name.is_null() { &[][..] } else { unsafe { core::ffi::CStr::from_ptr(table_name.cast()) }.to_bytes() };
+        // SAFETY: same contract.
+        let realm = unsafe { realm_ptr(realm) };
+        // SAFETY: the realm of a handle is alive.
+        let group = unsafe { Group::at(R::read_group(realm)) }; // Throws
+        if let Some(table) = find_table(group, name) {
+            // SAFETY: as above.
+            if unsafe { R::schema_of(realm) }.find(name).is_some() {
+                let message = b"Attempt to remove a table that is currently part of the schema";
+                throw(Class::LogicError, code::InvalidSchemaChange, message);
             }
+            group.remove_table(table.key()); // Throws
+            // SAFETY: same contract.
+            unsafe { table_deleted.write(true) };
         }
         true
     })
-}
-
-/// `throw LogicError(ErrorCodes::InvalidSchemaChange, "Attempt to remove a table that is currently part of the schema")`
-///
-/// # Safety
-/// Throws a C++ exception; the caller's frames are unwind-safe.
-unsafe fn throw_schema_table() -> ! {
-    use crate::exceptions::LogicError as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        // SAFETY: called by the C++ runtime on the thrown LogicError.
-        unsafe { T::d1(p) }
-    }
-    let pe = PendingException::new(crate::abi::layout::Exception_SIZE);
-    let msg = b"Attempt to remove a table that is currently part of the schema";
-    // SAFETY: `pe` is fresh exception storage of LogicError's size.
-    unsafe {
-        crate::exceptions::logic_error_c1(pe.ptr(), crate::error_codes::code::InvalidSchemaChange, msg.len(), msg.as_ptr());
-        pe.throw(T::TI.as_ptr().cast(), d1)
-    }
 }
 
 /// `realm_t* realm_from_thread_safe_reference(realm_thread_safe_reference_t*, realm_scheduler_t*)`:

@@ -54,16 +54,6 @@ const _: () = {
     assert!(offset_of!(Spec, num_public_columns) == L::Spec_m_num_public_columns);
 };
 
-/// The `Spec` of a table.
-///
-/// # Safety
-/// `table` must be a constructed `Table` that stays alive during `'a`, when its spec does not
-/// change.
-pub(crate) unsafe fn spec_of<'a>(table: *const u8) -> &'a Spec {
-    // SAFETY: same contract.
-    unsafe { &*table.add(L::Table_m_spec).cast() }
-}
-
 /// The `Spec` of a table, to change it.
 ///
 /// # Safety

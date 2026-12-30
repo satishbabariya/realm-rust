@@ -99,11 +99,7 @@ pub(super) unsafe fn config_move(this: *mut u8, other: *mut u8) {
         string_move(this.add(C_FIFO), other.add(C_FIFO));
         wr(this, C_IN_MEMORY, rd::<u16>(other, C_IN_MEMORY));
         wr(this, C_SUBSET, rd::<u8>(other, C_SUBSET));
-        wr(this, C_SCHEMA_ENGAGED, 0u8);
-        if rd::<u8>(other, C_SCHEMA_ENGAGED) != 0 {
-            schema_move(this.add(C_SCHEMA), other.add(C_SCHEMA));
-            wr(this, C_SCHEMA_ENGAGED, 1u8);
-        }
+        config_schema(this).write((*config_schema(other)).take());
         wr(this, C_SCHEMA_VERSION, rd::<u64>(other, C_SCHEMA_VERSION));
         function_move(this.add(C_MIGRATION), other.add(C_MIGRATION));
         function_move(this.add(C_INIT), other.add(C_INIT));
@@ -198,9 +194,8 @@ pub(super) unsafe fn config_copy(this: *mut u8, other: *const u8) {
                     if n >= 5 {
                         function_destroy(t.add(C_MIGRATION));
                     }
-                    if n >= 4 && rd::<u8>(t, C_SCHEMA_ENGAGED) != 0 {
-                        wr(t, C_SCHEMA_ENGAGED, 0u8);
-                        schema_dtor(t.add(C_SCHEMA));
+                    if n >= 4 {
+                        config_schema(t).drop_in_place();
                     }
                     if n >= 3 {
                         std_string_dispose(t.add(C_FIFO));
@@ -239,11 +234,7 @@ pub(super) unsafe fn config_copy(this: *mut u8, other: *const u8) {
         built.1 = 3;
         wr(this, C_IN_MEMORY, rd::<u16>(other, C_IN_MEMORY));
         wr(this, C_SUBSET, rd::<u8>(other, C_SUBSET));
-        wr(this, C_SCHEMA_ENGAGED, 0u8);
-        if rd::<u8>(other, C_SCHEMA_ENGAGED) != 0 {
-            schema_copy(this.add(C_SCHEMA), other.add(C_SCHEMA));
-            wr(this, C_SCHEMA_ENGAGED, 1u8);
-        }
+        config_schema(this).write((*config_schema(other)).clone());
         built.1 = 4;
         wr(this, C_SCHEMA_VERSION, rd::<u64>(other, C_SCHEMA_VERSION));
         function_copy(this.add(C_MIGRATION), other.add(C_MIGRATION));
@@ -293,10 +284,7 @@ pub(super) unsafe fn config_destroy(this: *mut u8) {
         function_destroy(this.add(C_COMPACT));
         function_destroy(this.add(C_INIT));
         function_destroy(this.add(C_MIGRATION));
-        if rd::<u8>(this, C_SCHEMA_ENGAGED) != 0 {
-            wr(this, C_SCHEMA_ENGAGED, 0u8);
-            schema_dtor(this.add(C_SCHEMA));
-        }
+        config_schema(this).drop_in_place();
         std_string_dispose(this.add(C_FIFO));
         let v: [*mut u8; 3] = rd(this, C_ENC_KEY);
         if !v[0].is_null() {
@@ -431,19 +419,7 @@ pub(super) unsafe fn config_copy_assign(this: *mut u8, other: *const u8) {
         wr(this, C_IN_MEMORY, rd::<u8>(other, C_IN_MEMORY));
         wr(this, C_MODE, rd::<u8>(other, C_MODE));
         wr(this, C_SUBSET, rd::<u8>(other, C_SUBSET));
-        // std::optional<Schema>
-        let other_engaged = rd::<u8>(other, C_SCHEMA_ENGAGED) != 0;
-        if rd::<u8>(this, C_SCHEMA_ENGAGED) != 0 {
-            if other_engaged {
-                schema_copy_assign(this.add(C_SCHEMA), other.add(C_SCHEMA));
-            } else {
-                wr(this, C_SCHEMA_ENGAGED, 0u8);
-                schema_dtor(this.add(C_SCHEMA));
-            }
-        } else if other_engaged {
-            schema_copy(this.add(C_SCHEMA), other.add(C_SCHEMA));
-            wr(this, C_SCHEMA_ENGAGED, 1u8);
-        }
+        *config_schema(this) = (*config_schema(other)).clone();
         wr(this, C_SCHEMA_VERSION, rd::<u64>(other, C_SCHEMA_VERSION));
         function_assign(this.add(C_MIGRATION), other.add(C_MIGRATION));
         function_assign(this.add(C_INIT), other.add(C_INIT));

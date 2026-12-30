@@ -1062,30 +1062,6 @@ unsafe fn bv_fill_append(bv: *mut u8, n: usize, x: bool) {
         bv_set_finish(bv, size + n);
     }
 }
-/// `std::vector<bool>::reserve(n)`
-///
-/// # Safety
-///
-/// `bv` points to a live `std::vector<bool>`.
-pub(crate) unsafe fn bv_reserve(bv: *mut u8, n: usize) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let max = (isize::MAX as usize - 63) & !63;
-        if n > max {
-            throw_length_error(b"vector::reserve\0");
-        }
-        if bv_capacity(bv) < n {
-            let size = bv_size(bv);
-            let q = bv_allocate(n);
-            bv_copy_aligned(bv_words(bv), size, q);
-            bv_deallocate(bv);
-            *fld::<*mut u64>(bv, BV_START) = q;
-            *fld::<u32>(bv, BV_START + 8) = 0;
-            bv_set_finish(bv, size);
-            *fld::<*mut u64>(bv, BV_EOS) = q.add(n.div_ceil(64));
-        }
-    }
-}
 /// `std::vector<bool>` copy constructor into the uninitialized `dst`.
 ///
 /// # Safety
@@ -1242,52 +1218,6 @@ pub(crate) unsafe fn veck_emplace_back(v: *mut u8, col: i64, index: Option<&[u8]
         }
         vfree(v);
         vset(v, nb, nb.add((n + 1) * ECK), nb.add(len * ECK));
-    }
-}
-
-/// `std::__do_uninit_copy<const ExtendedColumnKey*, ExtendedColumnKey*>`
-///
-/// # Safety
-///
-/// `[first, last)` is a range of live `ExtendedColumnKey`s, and `result`
-/// is uninitialized storage for as many, not overlapping it.
-pub unsafe extern "C-unwind" fn eck_do_uninit_copy(first: *const u8, last: *const u8, result: *mut u8) -> *mut u8 {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let mut g = Partial { start: result, cur: result, vec: false, buf: core::ptr::null_mut(), bytes: 0 };
-        let mut s = first;
-        while s != last {
-            eck_copy(g.cur, s);
-            s = s.add(ECK);
-            g.cur = g.cur.add(ECK);
-        }
-        let end = g.cur;
-        core::mem::forget(g);
-        end
-    }
-}
-
-/// `std::vector<std::vector<ExtendedColumnKey>>::reserve(n)`
-///
-/// # Safety
-///
-/// `v` points to a live `std::vector<std::vector<ExtendedColumnKey>>`.
-pub unsafe extern "C-unwind" fn vveck_reserve(v: *mut u8, n: usize) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        if n > isize::MAX as usize / VEC {
-            throw_length_error(b"vector::reserve\0");
-        }
-        let cap = (vcap(v) as usize - vbegin(v) as usize) / VEC;
-        if cap < n {
-            let size = vlen(v, VEC);
-            let nb = operator_new(n * VEC);
-            if size != 0 {
-                core::ptr::copy_nonoverlapping(vbegin(v), nb, size * VEC);
-            }
-            vfree(v);
-            vset(v, nb, nb.add(size * VEC), nb.add(n * VEC));
-        }
     }
 }
 
@@ -1614,16 +1544,6 @@ pub unsafe extern "C" fn columns_descriptor_c2(this: *mut u8, keys: *mut u8) {
     unsafe {
         *(this as *mut *const u8) = (&raw const COLUMNS_DESCRIPTOR_VTABLE).cast::<Slot>().add(2).cast();
         vmove(column_keys(this), keys);
-    }
-}
-
-/// # Safety
-///
-/// As for `columns_descriptor_c2`.
-pub unsafe extern "C" fn columns_descriptor_c1(this: *mut u8, keys: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        columns_descriptor_c2(this, keys)
     }
 }
 

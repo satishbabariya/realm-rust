@@ -12,7 +12,7 @@ use core::ops::{Deref, DerefMut};
 use super::collection_notifier::{Callback, NotificationToken, NotifierHandle, RealmRef};
 use super::deep_change_checker::KeyPathArray;
 use super::list_notifier::list_notifier;
-use super::object_schema::from_core_type_col;
+use super::object_schema::PropertyType;
 use super::results::core_impl::construct_from_collection as construct_results;
 use super::shared_realm::coordinator::notify::register_notifier;
 use super::shared_realm::{
@@ -177,7 +177,7 @@ impl Collection {
     /// `realm` must be a live `Realm`, and `core` a [`CollectionBase`] of it.
     pub(crate) unsafe fn new<T: Accessor>(realm: SharedPtr, core: SharedPtr) -> T {
         let mut collection = Collection { core, realm, ..Self::empty(T::KIND) };
-        collection.element_type = from_core_type_col(collection.core().col_key()) & PROPERTY_TYPE_NOT_COLLECTION;
+        collection.element_type = PropertyType::of_column(collection.core().col_key()).0 & PROPERTY_TYPE_NOT_COLLECTION;
         if collection.is_object() {
             let target = collection.target_table(); // Throws
             // SAFETY: the target of a link column is a table of the same realm.
