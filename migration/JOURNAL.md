@@ -7339,3 +7339,10 @@ The query probe now opens a second realm of the same file (`other`). It resolves
 there half of the time, and it passes a realm through a reference at the start.
 It found one more crash of the C++ code: `>=` the smallest integer, or `<=` the largest, parses to TRUEPREDICATE, and
 `Query::Or()` crashes when that is the first operand of an OR. The generator makes those `>` and `<`.
+
+## Results exports that nothing links to any more
+
+With the Results and thread-safe reference sections gone from the unwind probe, 58 exports of
+`object_store/results/*`, `object_store/thread_safe_reference.rs`, `sort_descriptor.rs` and `table_view.rs` had no
+reference left (same check as before, now with the six C API probes). 34 functions went, 24 that Rust calls stay
+unexported, and 21 items that this left unused went too, with their imports.

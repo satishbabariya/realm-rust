@@ -3678,78 +3678,7 @@ pub unsafe extern "C-unwind" fn ordering_get_min_limit(this: *const u8) -> OptSi
     }
 }
 
-/// `util::Optional<size_t> DescriptorOrdering::remove_all_limits()`
-///
-/// # Safety
-///
-/// `this` points to a live `DescriptorOrdering`.
-#[export_name = "_ZN5realm18DescriptorOrdering17remove_all_limitsEv"]
-pub unsafe extern "C-unwind" fn ordering_remove_all_limits(this: *mut u8) -> OptSize {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let v = descriptors(this);
-        let mut min_limit = usize::MAX;
-        let mut it = vbegin(v);
-        while it != vend(v) {
-            let d = *(it as *const *mut u8);
-            let get_type: unsafe extern "C-unwind" fn(*const u8) -> i32 = vptr_fn(d, VS_GET_TYPE);
-            if get_type(d) == DT_LIMIT {
-                let l = *fld::<usize>(d, L::LimitDescriptor_m_limit);
-                if l < min_limit {
-                    min_limit = l;
-                }
-                // m_descriptors.erase(it): move-assign the tail down, destroy the last
-                let end = vend(v);
-                let mut p = it;
-                while p.add(8) != end {
-                    let src = *(p.add(8) as *const *mut u8);
-                    *(p.add(8) as *mut *mut u8) = core::ptr::null_mut();
-                    let old = *(p as *const *mut u8);
-                    *(p as *mut *mut u8) = src;
-                    delete_descriptor(old);
-                    p = p.add(8);
-                }
-                let last = end.sub(8);
-                *fld::<*mut u8>(v, 8) = last;
-                delete_descriptor(*(last as *const *mut u8));
-            } else {
-                it = it.add(8);
-            }
-        }
-        if min_limit == usize::MAX {
-            OptSize { value: 0, engaged: 0 }
-        } else {
-            OptSize { value: min_limit, engaged: 1 }
-        }
-    }
-}
 
-/// `bool DescriptorOrdering::will_limit_to_zero() const`
-///
-/// # Safety
-///
-/// `this` points to a live `DescriptorOrdering`.
-#[export_name = "_ZNK5realm18DescriptorOrdering18will_limit_to_zeroEv"]
-pub unsafe extern "C-unwind" fn ordering_will_limit_to_zero(this: *const u8) -> bool {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let v = descriptors(this);
-        let mut p = vbegin(v);
-        while p != vend(v) {
-            let d = *(p as *const *const u8);
-            let is_valid: unsafe extern "C-unwind" fn(*const u8) -> bool = vptr_fn(d, 16);
-            if !is_valid(d) {
-                assert_failed(SORT_DESCRIPTOR_CPP, 594, b"Assertion failed: desc.get()->is_valid()\0");
-            }
-            let get_type: unsafe extern "C-unwind" fn(*const u8) -> i32 = vptr_fn(d, VS_GET_TYPE);
-            if get_type(d) == DT_LIMIT && *fld::<usize>(d, L::LimitDescriptor_m_limit) == 0 {
-                return true;
-            }
-            p = p.add(8);
-        }
-        false
-    }
-}
 
 /// `std::string DescriptorOrdering::get_description(ConstTableRef) const`
 ///

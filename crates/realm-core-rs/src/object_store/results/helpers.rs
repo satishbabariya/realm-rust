@@ -29,12 +29,8 @@ const _: () = assert!(TV_SIZE == 0x180 && TV_KEY_VALUES_FLAG == 0x170 && TV_RACE
 
 /// The virtual deleting destructor.
 const VS_D0: usize = 0x8;
-/// The most elements of a vector of words.
-const VEC8_MAX: usize = 0x0fff_ffff_ffff_ffff;
 
 extern "C-unwind" {
-    #[link_name = "_ZSt20__throw_length_errorPKc"]
-    fn throw_length_error(what: *const u8) -> !;
     #[link_name = "_ZSt28__throw_bad_array_new_lengthv"]
     fn throw_bad_array_new_length() -> !;
 }
@@ -240,56 +236,7 @@ pub(crate) unsafe fn v_copy_assign(dst: *mut u8, src: *const u8, max_bytes: usiz
     }
 }
 
-/// `vector<T>::_M_default_append(n)` for an 8-byte `T` whose default value
-/// is all bytes `fill` (`size_t`: 0, `ObjKey`: 0xff).
-///
-/// # Safety
-///
-/// `v` points to a valid `std::vector` of 8-byte elements. `what` is the length-error message.
-unsafe fn v_default_append(v: *mut u8, n: usize, fill: u8, what: &'static core::ffi::CStr) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if n == 0 {
-            return;
-        }
-        let (b, e, c) = (v_begin(v), v_end(v), v_cap(v));
-        let size = (e as usize - b as usize) / 8;
-        if (c as usize - e as usize) / 8 >= n {
-            core::ptr::write_bytes(e, fill, n * 8);
-            *f::<*mut u8>(v, 8) = e.add(n * 8);
-            return;
-        }
-        if VEC8_MAX - size < n {
-            throw_length_error(what.as_ptr().cast());
-        }
-        let mut len = size + size.max(n);
-        if len < size || len > VEC8_MAX {
-            len = VEC8_MAX;
-        }
-        let p = operator_new(len * 8);
-        core::ptr::write_bytes(p.add(size * 8), fill, n * 8);
-        if size != 0 {
-            core::ptr::copy_nonoverlapping(b, p, size * 8);
-        }
-        if !b.is_null() {
-            operator_delete(b, c as usize - b as usize);
-        }
-        v_set(v, p, p.add((size + n) * 8), p.add(len * 8));
-    }
-}
 
-/// `std::vector<unsigned long>::_M_default_append(unsigned long)`
-///
-/// # Safety
-///
-/// `this` points to a valid `std::vector<unsigned long>`.
-#[export_name = "_ZNSt6vectorImSaImEE17_M_default_appendEm"]
-pub unsafe extern "C-unwind" fn vector_ulong_default_append(this: *mut u8, n: usize) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        v_default_append(this, n, 0, c"vector::_M_default_append")
-    }
-}
 
 // ---------------------------------------------------------------------------
 // std::optional<std::vector<size_t>>
@@ -324,7 +271,6 @@ pub(crate) unsafe fn opt_reset(o: *mut u8) {
 /// # Safety
 ///
 /// `this` and `other` point to live `std::optional<std::vector<size_t>>`s.
-#[export_name = "_ZNSt22_Optional_payload_baseISt6vectorImSaImEEE14_M_move_assignEOS3_"]
 pub unsafe extern "C-unwind" fn optional_vec_move_assign(this: *mut u8, other: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {

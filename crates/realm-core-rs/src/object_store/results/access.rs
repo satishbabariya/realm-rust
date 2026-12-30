@@ -14,15 +14,13 @@ use crate::object_store::results::helpers::{opt_reset, table_view_move_assign, T
 use crate::string_data::StringData;
 use core::sync::atomic::Ordering;
 use crate::cluster_tree::iterator::TreeIterator;
-use crate::dictionary::Dictionary;
 use crate::obj::{is_valid as obj_is_valid};
 use crate::object_store::shared_realm::{
     audit_context as realm_audit_context, verify_thread as realm_verify_thread,
 };
 pub(crate) use crate::object_store::shared_realm::is_in_transaction as realm_is_in_transaction;
-pub(crate) use crate::query::q::query_and_query_move as query_and_query;
 use crate::query::q_exec::{
-    count_ordering as query_count, find as query_find, find_all_ordering as query_find_all_ordering,
+    count_ordering as query_count, find_all_ordering as query_find_all_ordering,
     sync_view_if_needed as query_sync_view_if_needed,
 };
 pub(crate) use crate::sort_descriptor::ordering_will_apply_sort;
@@ -32,7 +30,6 @@ use crate::table_ref::const_table_ref_deref;
 use crate::libstdcxx::LocalVec;
 use crate::table_view::{DescriptorOrdering, TableView};
 use crate::terminate::terminate as util_terminate;
-use crate::geospatial::table_get_column_key;
 use crate::mixed::compare as mixed_compare;
 use crate::abi::array::vtable_fn;
 use crate::collection::base::CollectionBase;
@@ -238,7 +235,6 @@ pub unsafe extern "C-unwind" fn results_validate_read(r: *const u8) {
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results14validate_writeEv"]
 pub unsafe extern "C-unwind" fn results_validate_write(r: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -255,7 +251,6 @@ pub unsafe extern "C-unwind" fn results_validate_write(r: *const u8) {
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results12actual_indexEm"]
 pub unsafe extern "C-unwind" fn results_actual_index(r: *const u8, ndx: usize) -> usize {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -290,7 +285,6 @@ pub(crate) unsafe fn list_index(r: *const u8, ndx: usize) -> usize {
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results11do_get_typeEv"]
 pub unsafe extern "C-unwind" fn results_do_get_type(r: *const u8) -> u32 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -322,26 +316,12 @@ pub unsafe extern "C-unwind" fn results_get_type(r: *const u8) -> u32 {
     }
 }
 
-/// `Results::Mode Results::get_mode() const noexcept`
-///
-/// # Safety
-///
-/// `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results8get_modeEv"]
-pub unsafe extern "C-unwind" fn results_get_mode(r: *const u8) -> u32 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let _l = ResultsLock::new(r);
-        mode(r)
-    }
-}
 
 /// `StringData Results::get_object_type() const noexcept`
 ///
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results15get_object_typeEv"]
 pub unsafe extern "C-unwind" fn results_get_object_type(r: *const u8) -> StringData {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -358,7 +338,6 @@ pub unsafe extern "C-unwind" fn results_get_object_type(r: *const u8) -> StringD
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results17get_object_schemaEv"]
 pub unsafe extern "C-unwind" fn results_get_object_schema(r: *const u8) -> *const u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -375,18 +354,6 @@ pub unsafe extern "C-unwind" fn results_get_object_schema(r: *const u8) -> *cons
     }
 }
 
-/// `const DescriptorOrdering& Results::get_ordering() const`
-///
-/// # Safety
-///
-/// `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results12get_orderingEv"]
-pub unsafe extern "C-unwind" fn results_get_ordering(r: *const u8) -> *const u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        r.add(R_ORDERING)
-    }
-}
 
 /// `bool Results::is_in_table_order() const`
 ///
@@ -405,18 +372,6 @@ pub unsafe extern "C-unwind" fn results_is_in_table_order(r: *const u8) -> bool 
     }
 }
 
-/// `ColKey Results::key(StringData) const`
-///
-/// # Safety
-///
-/// `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results3keyENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn results_key(r: *const u8, name: StringData) -> i64 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        table_get_column_key(const_table_ref_arrow(r.add(R_TABLE).cast()), name)
-    }
-}
 
 /// `bool Results::is_frozen() const`
 ///
@@ -669,7 +624,6 @@ unsafe fn ensure_query(r: *mut u8, eval: u32) {
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results7do_sizeEv"]
 pub unsafe extern "C-unwind" fn results_do_size(r: *mut u8) -> usize {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -717,7 +671,6 @@ pub unsafe extern "C-unwind" fn results_size(r: *mut u8) -> usize {
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results24evaluate_query_if_neededEb"]
 pub unsafe extern "C-unwind" fn results_evaluate_query_if_needed(r: *mut u8, wants_notifications: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -737,7 +690,6 @@ pub unsafe extern "C-unwind" fn results_evaluate_query_if_needed(r: *mut u8, wan
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `this` points to a live `Results`. `table` points to a live `Table`.
-#[export_name = "_ZN5realm7Results15IteratorWrapper3getERKNS_5TableEm"]
 pub unsafe extern "C-unwind" fn iterator_wrapper_get(ret: *mut Obj, this: *mut u8, table: *const u8, ndx: usize) -> *mut Obj {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -768,7 +720,6 @@ pub(crate) struct OptObj {
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results7try_getINS_3ObjEEESt8optionalIT_Em"]
 pub unsafe extern "C-unwind" fn results_try_get_obj(ret: *mut OptObj, r: *mut u8, row: usize) -> *mut OptObj {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -902,34 +853,7 @@ pub(crate) unsafe fn results_get_nested<T: Accessor>(r: *mut u8, ndx: usize) -> 
     }
 }
 
-/// `std::pair<StringData, Mixed>`
-#[repr(C)]
-pub(crate) struct StrMixed {
-    key: StringData,
-    value: M,
-}
 
-/// `std::pair<StringData, Mixed> Results::get_dictionary_element(size_t)`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results22get_dictionary_elementEm"]
-pub unsafe extern "C-unwind" fn results_get_dictionary_element(ret: *mut StrMixed, r: *mut u8, ndx: usize) -> *mut StrMixed {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let _l = ResultsLock::new(r);
-        let dict = Dictionary::from_ptr(collection(r));
-        results_ensure_up_to_date(r, EVALUATE_NORMAL);
-        let actual = results_actual_index(r, ndx);
-        if actual < dict.len() {
-            let (key, value) = dict.get_pair(ndx);
-            ret.write(StrMixed { key: key.get_string(), value });
-            return ret;
-        }
-        throw_out_of_bounds_with(b"get_dictionary_element() on Results", ndx, || dict.len())
-    }
-}
 
 // ---------------------------------------------------------------------------
 // index_of
@@ -1040,57 +964,6 @@ unsafe fn throw_object_type_mismatch(theirs: StringData, ours: StringData) -> ! 
     }
 }
 
-/// `size_t Results::index_of(Query&&)`
-///
-/// # Safety
-///
-/// `r` points to a live `Results`. `q` points to a live `Query` (moved from).
-#[export_name = "_ZN5realm7Results8index_ofEONS_5QueryE"]
-pub unsafe extern "C-unwind" fn results_index_of_query(r: *mut u8, q: *mut u8) -> usize {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if ordering_will_apply_sort(r.add(R_ORDERING)) {
-            let mut buf = ResultsBuf::new();
-            super::ops::results_filter(buf.ptr(), r, q);
-            let filtered = ResultsAt(buf.ptr());
-            let mut first = core::mem::MaybeUninit::<OptObj>::uninit();
-            results_first_obj(first.as_mut_ptr(), filtered.0);
-            let first = first.assume_init();
-            let res = if first.e { results_index_of_obj(r, first.obj.as_ptr()) } else { NPOS };
-            drop(filtered);
-            return res;
-        }
-        let mut base = core::mem::MaybeUninit::<[u64; L::Query_SIZE / 8]>::uninit();
-        super::ops::results_get_query(base.as_mut_ptr().cast(), r);
-        struct Q(*mut u8);
-        impl Drop for Q {
-            fn drop(&mut self) {
-                // SAFETY: the guard holds the constructed base query.
-                unsafe { query_d1(self.0) }
-            }
-        }
-        let base = Q(base.as_mut_ptr().cast());
-        let mut query = core::mem::MaybeUninit::<[u64; L::Query_SIZE / 8]>::uninit();
-        // `and_query` on the temporary returns `Query&`, which is then copied.
-        let joined = query_and_query(base.0, q);
-        query_copy(query.as_mut_ptr().cast(), joined);
-        let query = Q(query.as_mut_ptr().cast());
-        drop(base);
-        let mut v = [0usize; 3];
-        query_sync_view_if_needed((&raw mut v).cast(), query.0);
-        vec_free(&mut v);
-        let row = query_find(query.0);
-        let res = if row != NULL_KEY {
-            let t = const_table_ref_arrow(r.add(R_TABLE).cast());
-            let o = Table::from_ptr(t).clusters.get(row);
-            results_index_of_obj(r, &o)
-        } else {
-            NPOS
-        };
-        drop(query);
-        res
-    }
-}
 
 // ---------------------------------------------------------------------------
 // The typed element access templates
@@ -1274,35 +1147,5 @@ pub unsafe extern "C-unwind" fn results_get_obj(ret: *mut Obj, r: *mut u8, ndx: 
             return ret;
         }
         throw_out_of_bounds_with(b"get() on Results", ndx, || results_do_size(r))
-    }
-}
-/// `util::Optional<Obj> Results::first<Obj>()`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results5firstINS_3ObjEEESt8optionalIT_Ev"]
-pub unsafe extern "C-unwind" fn results_first_obj(ret: *mut OptObj, r: *mut u8) -> *mut OptObj {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let _l = ResultsLock::new(r);
-        results_try_get_obj(ret, r, 0)
-    }
-}
-/// `util::Optional<Obj> Results::last<Obj>()`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results4lastINS_3ObjEEESt8optionalIT_Ev"]
-pub unsafe extern "C-unwind" fn results_last_obj(ret: *mut OptObj, r: *mut u8) -> *mut OptObj {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let _l = ResultsLock::new(r);
-        results_validate_read(r);
-        if mode(r) == MODE_QUERY {
-            results_ensure_up_to_date(r, EVALUATE_NORMAL);
-        }
-        results_try_get_obj(ret, r, results_do_size(r).wrapping_sub(1))
     }
 }

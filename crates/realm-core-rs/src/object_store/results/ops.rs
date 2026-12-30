@@ -30,7 +30,6 @@ use crate::object_store::shared_realm::{
     R_COORD, can_deliver_notifications as realm_can_deliver_notifications, transaction as realm_transaction,
 };
 use crate::query::q::query_and_query_move as query_and_query;
-use crate::query::q_exec::find_all as query_find_all;
 use crate::set::lnk_set::LnkSet;
 use crate::sort_descriptor::ordering_will_apply_limit;
 use crate::table::objects::clear as table_clear;
@@ -58,10 +57,6 @@ extern "C" {
     static TI_LNK_SET: [usize; 0];
     #[link_name = "_ZTVN5realm15LimitDescriptorE"]
     static VT_LIMIT_DESCRIPTOR: [usize; 0];
-    #[link_name = "_ZTVN5realm18DistinctDescriptorE"]
-    static VT_DISTINCT_DESCRIPTOR: [usize; 0];
-    #[link_name = "_ZTVN5realm16FilterDescriptorE"]
-    static VT_FILTER_DESCRIPTOR: [usize; 0];
 }
 
 /// `CollectionBase::clone_as_obj_list()` (byte offset into the vtable).
@@ -148,7 +143,6 @@ unsafe fn own_ref(r: *const u8) -> TableRefRepr {
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results12do_get_queryEv"]
 pub unsafe extern "C-unwind" fn results_do_get_query(ret: *mut u8, r: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -213,35 +207,6 @@ pub unsafe extern "C-unwind" fn results_get_query(ret: *mut u8, r: *const u8) ->
     }
 }
 
-/// `TableView Results::get_tableview()`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results13get_tableviewEv"]
-pub unsafe extern "C-unwind" fn results_get_tableview(ret: *mut u8, r: *mut u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let _lock = ResultsLock::new(r);
-        results_validate_read(r);
-        results_ensure_up_to_date(r, EVALUATE_NORMAL);
-        match mode(r) {
-            MODE_QUERY | MODE_TABLE_VIEW => table_view_copy(ret, r.add(R_TV)),
-            m => {
-                let mut q = QueryBuf::uninit();
-                let qp = q.as_mut_ptr().cast::<u8>();
-                if m == MODE_TABLE {
-                    query_ctor_table(qp, own_ref(r), null_mut());
-                } else {
-                    results_do_get_query(qp, r);
-                }
-                let q = QueryAt(qp);
-                query_find_all(ret, q.0, usize::MAX);
-            }
-        }
-        ret
-    }
-}
 
 /// `void Results::clear()`
 ///
@@ -356,7 +321,6 @@ unsafe fn copy_ordering(buf: &mut OrderingBuf, r: *const u8) -> OrderingAt {
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`. `sort` points to a live object of its C++ type.
-#[export_name = "_ZNK5realm7Results4sortEONS_14SortDescriptorE"]
 pub unsafe extern "C-unwind" fn results_sort(ret: *mut u8, r: *const u8, sort: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -408,97 +372,8 @@ pub unsafe extern "C-unwind" fn results_apply_ordering(ret: *mut u8, r: *mut u8,
     }
 }
 
-/// `Results Results::distinct(DistinctDescriptor&&) const`: the ordering is
-/// built before the lock is taken.
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `r` points to a live `Results`. `uniqueness` points to a live object of its C++ type.
-#[export_name = "_ZNK5realm7Results8distinctEONS_18DistinctDescriptorE"]
-pub unsafe extern "C-unwind" fn results_distinct(ret: *mut u8, r: *const u8, uniqueness: *mut u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut buf = OrderingBuf::uninit();
-        let new_order = copy_ordering(&mut buf, r);
-        {
-            // The by-value DistinctDescriptor parameter, moved from `uniqueness`.
-            let mut param = [0usize; L::DistinctDescriptor_SIZE / 8];
-            let pp = param.as_mut_ptr().cast::<u8>();
-            let keys = L::ColumnsDescriptor_m_column_keys;
-            *f::<*const u8>(pp, 0) = (&raw const VT_DISTINCT_DESCRIPTOR).cast::<u8>().wrapping_add(16);
-            *f::<[usize; 3]>(pp, keys) = rd(uniqueness, keys);
-            *f::<[usize; 3]>(uniqueness, keys) = [0; 3];
-            struct Param(*mut u8);
-            impl Drop for Param {
-                fn drop(&mut self) {
-                    // SAFETY: the guard is armed only while it owns what it releases.
-                    unsafe { vveck_destroy(self.0.add(L::ColumnsDescriptor_m_column_keys)) }
-                }
-            }
-            let p = Param(pp);
-            crate::sort_descriptor::ordering_append_distinct(new_order.0, p.0);
-        }
-        let _lock = ResultsLock::new(r);
-        derive(ret, r, new_order.0);
-        ret
-    }
-}
 
-/// `std::function`'s destructor: `_M_manager(functor, functor, __destroy_functor)`.
-///
-/// # Safety
-///
-/// `fun` points to a live object of its C++ type.
-unsafe fn std_function_destroy(fun: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let manager: usize = rd(fun, 16);
-        if manager != 0 {
-            let m: unsafe extern "C-unwind" fn(*mut u8, *const u8, i32) -> bool = core::mem::transmute(manager);
-            m(fun, fun, 3);
-        }
-    }
-}
 
-/// `Results Results::filter_by_method(std::function<bool(const Obj&)>&&) const`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `r` points to a live `Results`. `predicate` points to a live object of its C++ type.
-#[export_name = "_ZNK5realm7Results16filter_by_methodEOSt8functionIFbRKNS_3ObjEEE"]
-pub unsafe extern "C-unwind" fn results_filter_by_method(ret: *mut u8, r: *const u8, predicate: *mut u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut buf = OrderingBuf::uninit();
-        let new_order = copy_ordering(&mut buf, r);
-        {
-            // FilterDescriptor(std::move(predicate)): the function's move
-            // constructor copies the invoker, and takes the rest only from a
-            // non-empty source, which it then empties.
-            let mut param = [0usize; L::FilterDescriptor_SIZE / 8];
-            let pp = param.as_mut_ptr().cast::<u8>();
-            let fun = pp.add(L::FilterDescriptor_m_predicate);
-            *f::<*const u8>(pp, 0) = (&raw const VT_FILTER_DESCRIPTOR).cast::<u8>().wrapping_add(16);
-            *f::<usize>(fun, 24) = rd(predicate, 24);
-            if rd::<usize>(predicate, 16) != 0 {
-                *f::<[usize; 3]>(fun, 0) = rd(predicate, 0);
-                *f::<[usize; 2]>(predicate, 16) = [0, 0];
-            }
-            struct Param(*mut u8);
-            impl Drop for Param {
-                fn drop(&mut self) {
-                    // SAFETY: the guard is armed only while it owns what it releases.
-                    unsafe { std_function_destroy(self.0.add(L::FilterDescriptor_m_predicate)) }
-                }
-            }
-            let p = Param(pp);
-            crate::sort_descriptor::ordering_append_filter(new_order.0, p.0);
-        }
-        let _lock = ResultsLock::new(r);
-        derive(ret, r, new_order.0);
-        ret
-    }
-}
 
 /// `Results Results::filter(Query&&) const`:
 /// `Results(m_realm, get_query().and_query(std::move(q)), m_descriptor_ordering)`,
@@ -544,7 +419,6 @@ pub unsafe extern "C-unwind" fn results_filter(ret: *mut u8, r: *const u8, q: *m
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `fmt` points to a live object of its C++ type. `a` points to a live object of its C++ type. `b` points to a live object of its C++ type.
-#[export_name = "_ZN5realm4util6formatIJRNS_10StringDataENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEEEES9_PKcDpOT_"]
 pub unsafe extern "C-unwind" fn util_format_sd_string(ret: *mut u8, fmt: *const u8, a: *const StringData, b: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -894,102 +768,7 @@ pub unsafe extern "C-unwind" fn results_sort_keypaths(ret: *mut u8, r: *const u8
     }
 }
 
-/// `distinct({std::move(column_keys)})` / `distinct(DistinctDescriptor({{ColKey()}}))`.
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `r` points to a live `Results`.
-unsafe fn distinct_by(ret: *mut u8, r: *const u8, keys: &mut KeysVec) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut kp = KeysVec(keys.0);
-        keys.0 = [0; 3];
-        let mut dd = [0usize; L::DistinctDescriptor_SIZE / 8];
-        let dp = dd.as_mut_ptr().cast::<u8>();
-        crate::sort_descriptor::columns_descriptor_c1(dp, kp.0.as_mut_ptr().cast());
-        *f::<*const u8>(dp, 0) = (&raw const VT_DISTINCT_DESCRIPTOR).cast::<u8>().wrapping_add(16);
-        struct Dd(*mut u8);
-        impl Drop for Dd {
-            fn drop(&mut self) {
-                // SAFETY: the guard is armed only while it owns what it releases.
-                unsafe { vveck_destroy(self.0.add(L::ColumnsDescriptor_m_column_keys)) }
-            }
-        }
-        let d = Dd(dp);
-        results_distinct(ret, r, d.0);
-        drop(d);
-        drop(kp);
-    }
-}
 
-/// `Results Results::distinct(std::vector<std::string> const&) const`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `r` points to a live `Results`. `keypaths` points to a live object of its C++ type.
-#[export_name = "_ZNK5realm7Results8distinctERKSt6vectorINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESaIS7_EE"]
-pub unsafe extern "C-unwind" fn results_distinct_keypaths(ret: *mut u8, r: *const u8, keypaths: *const [usize; 3]) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        const S: usize = L::StdString_SIZE;
-        let (b, e) = ((*keypaths)[0], (*keypaths)[1]);
-        if b == e {
-            results_copy_c1(ret, r);
-            return ret;
-        }
-        let count = (e - b) / S;
-        let ty = results_get_type(r);
-        if !is_object_type(ty) {
-            check_self_keypath(count, b as *const u8, ty);
-            // {{ColKey()}}: the initializer list's inner vector, copied into the
-            // outer vector.
-            let eck = L::ExtendedColumnKey_SIZE;
-            let mut tmp = [0u64; L::ExtendedColumnKey_SIZE / 8];
-            crate::sort_descriptor::eck_construct(tmp.as_mut_ptr().cast(), i64::MAX, None);
-            let buf = operator_new(eck);
-            crate::sort_descriptor::eck_do_uninit_copy(tmp.as_ptr().cast(), tmp.as_ptr().cast::<u8>().add(eck), buf);
-            let mut inner = [buf as usize, buf as usize + eck, buf as usize + eck];
-            let ip = inner.as_mut_ptr().cast::<u8>();
-            struct Inner(*mut u8);
-            impl Drop for Inner {
-                fn drop(&mut self) {
-                    // SAFETY: the guard is armed only while it owns what it releases.
-                    unsafe { veck_destroy(self.0) }
-                }
-            }
-            let inner_g = Inner(ip);
-            let mut keys = KeysVec([0; 3]);
-            let outer = operator_new(L::StdVector_SIZE);
-            keys.0 = [outer as usize, outer as usize, outer as usize + L::StdVector_SIZE];
-            {
-                let nb = operator_new(eck);
-                crate::sort_descriptor::eck_do_uninit_copy(buf, buf.add(eck), nb);
-                *(outer as *mut [usize; 3]) = [nb as usize, nb as usize + eck, nb as usize + eck];
-                keys.0[1] = outer as usize + L::StdVector_SIZE;
-            }
-            // The initializer list's backing vector lives to the end of the full
-            // expression, so it is freed only after distinct() returns.
-            distinct_by(ret, r, &mut keys);
-            drop(inner_g);
-            return ret;
-        }
-        let mut keys = KeysVec([0; 3]);
-        vveck_reserve(keys.0.as_mut_ptr().cast(), count);
-        let realm = realm(r);
-        let mut p = b;
-        while p != e {
-            let path = s_bytes(p as *const u8);
-            let schema = realm.add(REALM_SCHEMA);
-            let os = results_get_object_schema(r);
-            let mut v = [0usize; 3];
-            parse_keypath(v.as_mut_ptr().cast(), StringData { data: path.as_ptr(), size: path.len() }, schema, os);
-            keys_push(keys.0.as_mut_ptr().cast(), v);
-            p += S;
-        }
-        distinct_by(ret, r, &mut keys);
-        ret
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Snapshots
@@ -1061,7 +840,6 @@ pub unsafe extern "C-unwind" fn results_snapshot(ret: *mut u8, r: *const u8) -> 
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results13prepare_asyncENS_4util10TaggedBoolINS_11ForCallbackEEE"]
 pub unsafe extern "C-unwind" fn results_prepare_async(r: *mut u8, force: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1131,7 +909,6 @@ pub(crate) unsafe fn results_add_notification_callback(
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`. `target` points to a live object of its C++ type.
-#[export_name = "_ZN5realm7Results22import_copy_into_realmERKSt10shared_ptrINS_5RealmEE"]
 pub unsafe extern "C-unwind" fn results_import_copy_into_realm(ret: *mut u8, r: *mut u8, target: *const [usize; 2]) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
