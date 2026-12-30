@@ -42,37 +42,10 @@ pub(crate) fn with_format<R>(fmt: &CStr, args: &[Printable], f: impl FnOnce(&[u8
     f(&format(fmt, args)) // Throws
 }
 
-/// `util::format(fmt, args...)` as a `std::string`.
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place.
-pub(crate) unsafe fn format_into(ret: *mut StdString, fmt: &CStr, args: &[Printable]) {
-    // SAFETY: same contract.
-    unsafe { StdString::construct_from(ret, &format(fmt, args)) } // Throws
-}
-
-/// `std::stringstream out; write(out); return out.str();`
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place.
-pub(crate) unsafe fn written_into(ret: *mut StdString, write: impl FnOnce(&mut OStream)) {
-    // SAFETY: same contract.
-    unsafe { StdString::construct_from(ret, &OStream::text_of(write)) } // Throws
-}
-
 /// Calls `f` with the string that `construct` makes.
 ///
 /// # Safety
 /// `construct` must construct a `std::string` at its argument.
-pub(crate) unsafe fn with_built_string<R>(construct: impl FnOnce(*mut StdString), f: impl FnOnce(&[u8]) -> R) -> R {
-    // SAFETY: same contract.
-    unsafe { with_built(construct, |string| f(string.as_bytes())) } // Throws
-}
-
-/// As [`with_built_string`], for an `f` that needs the string object.
-///
-/// # Safety
-/// As for [`with_built_string`].
 pub(crate) unsafe fn with_built<R>(construct: impl FnOnce(*mut StdString), f: impl FnOnce(&mut StdString) -> R) -> R {
     let mut string = StdStringObj::new();
     // SAFETY: same contract. The string stays in place.
@@ -122,7 +95,7 @@ impl CxxPrintable {
             stream.constructed(|stream| ostringstream_dtor(stream));
             let print = core::mem::transmute::<usize, Print>(self.b as usize);
             print(stream.ptr().add(L::StdOstringstream_ostream), self.a as *const u8); // Throws
-            with_built_string(|text| ostringstream_str(text.cast(), stream.ptr()), <[u8]>::to_vec) // Throws
+            with_built(|text| ostringstream_str(text.cast(), stream.ptr()), |text| text.as_bytes().to_vec()) // Throws
         }
     }
 
@@ -164,7 +137,7 @@ pub unsafe extern "C-unwind" fn format_for_cxx(
         };
         let texts: Vec<_> = values.iter().map(text).collect();
         let args: Vec<_> = values.iter().zip(&texts).map(|(value, text)| value.printable(text)).collect();
-        format_into(ret.cast(), CStr::from_ptr(fmt), &args); // Throws
+        StdString::construct_from(ret.cast(), &format(CStr::from_ptr(fmt), &args)); // Throws
     }
     ret
 }

@@ -10,7 +10,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::ffi::{c_char, CStr};
-use core::mem::MaybeUninit;
 
 use crate::abi::layout as L;
 use crate::error::attempt;
@@ -20,8 +19,8 @@ use crate::file::{
 };
 use crate::libstdcxx::StdString;
 use crate::logger::{level_prefix, LogCategory};
-use crate::time::util_gmtime;
-use crate::to_string::{format_into, with_built_string};
+use crate::time::gmtime;
+use crate::to_string::format;
 use crate::types::Printable;
 use crate::utilities::Tm;
 
@@ -46,12 +45,9 @@ fn now() -> i64 {
 /// The current time as text.
 fn time_text() -> Vec<u8> {
     let mut text = [0u8; 100];
-    let mut tm = MaybeUninit::uninit();
-    // SAFETY: `util_gmtime` writes the time, and the buffer has this size.
-    let len = unsafe {
-        util_gmtime(tm.as_mut_ptr(), now()); // Throws
-        strftime(text.as_mut_ptr(), text.len(), c"%c".as_ptr(), tm.as_ptr())
-    };
+    let tm = gmtime(now()); // Throws
+    // SAFETY: the buffer has this size.
+    let len = unsafe { strftime(text.as_mut_ptr(), text.len(), c"%c".as_ptr(), &tm) };
     text[..len].to_vec()
 }
 
@@ -106,8 +102,7 @@ impl<'a> BackupHandler<'a> {
             let line = [level_prefix(level).as_bytes(), message, b"\n"].concat();
             file.write(get_file_pos(&file), &line); // Throws
         };
-        // SAFETY: this constructs the string.
-        unsafe { with_built_string(|message| format_into(message, fmt, args), write) } // Throws
+        write(&format(fmt, args)); // Throws
     }
 
     /// `must_restore_from_backup(current_version)`

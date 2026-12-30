@@ -1,84 +1,21 @@
-//! Port of `realm/util/serializer.cpp`: the text forms used by query
-//! descriptions (`util::serializer::print_value<T>`, the
-//! `SerialisationState` column/variable naming helpers) and
-//! `Timestamp::to_string(std::array<char, 32>&)`.
-//!
-//! Nothing here reaches the file, but `Mixed::to_string` and the replication
-//! log text are built from `print_value`, and the heap is shared with the
-//! code that does (JOURNAL: oracle heap leak). So every `std::string` is
-//! grown the way the inlined libstdc++ code grows it. Where the C++ inlines a
-//! libstdc++ member (`reserve`, `append`, `insert`, `push_back`), the
-//! out-of-line member of the same `basic_string<char>` instantiation is
-//! called: both run `_M_create`'s capacity rule, so the allocation sizes and
-//! their order match. Temporaries that the C++ only moves between are built
-//! in place: a move never allocates or frees.
+//! Port of `realm/util/serializer.cpp`: the text forms used by query descriptions (`util::serializer::print_value<T>`,
+//! the names of columns and variables of a `SerialisationState`) and `Timestamp::to_string`.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![forbid(unsafe_code)]
 
 use core::ffi::CStr;
-use core::mem::offset_of;
-use core::sync::atomic::{AtomicPtr, Ordering};
 use std::io::Write;
 
 use crate::abi::layout as L;
-use crate::cxx::{operator_delete, operator_new, with_object, with_string, StdStringObj};
 use crate::group::Group;
-use crate::libstdcxx::{StdString, StdVec};
-use crate::printable::Print;
 use crate::object_id::ObjectIdV;
-use crate::query_engine::CxxVec;
-use crate::query_value::TypeOfValue;
+use crate::printable::Print;
 use crate::table::objects::{find_backlink_origin, get_class_name, get_name};
 use crate::table::{Table, COLKEY_NULL};
 use crate::throw::{throw, Class};
-use crate::to_string::{format_into, written_into, OStream};
-use crate::types::{ObjLink, Printable, TableRef, Timestamp};
+use crate::to_string::OStream;
+use crate::types::{ObjLink, TableRef, Timestamp};
 use crate::uuid::UuidV;
-
-
-// --- std::string at a raw pointer -------------------------------------------------
-
-/// The string at `s`.
-///
-/// # Safety
-/// `s` must be a constructed `std::string` that nothing else uses during `'a`.
-unsafe fn string_mut<'a>(s: *mut u8) -> &'a mut StdString {
-    // SAFETY: same contract.
-    unsafe { &mut *s.cast() }
-}
-
-/// Constructs a copy of `text` at `ret`, and returns that.
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place.
-unsafe fn return_text(ret: *mut u8, text: &[u8]) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { StdString::construct_from(ret.cast(), text) }; // Throws
-    ret
-}
-
-/// Lets `build` change an empty local string, and then moves that to `ret`.
-///
-/// # Safety
-/// As for [`return_text`].
-unsafe fn return_built(ret: *mut u8, build: impl FnOnce(&mut StdString)) -> *mut u8 {
-    with_string(b"", |text| {
-        build(text); // Throws
-        // SAFETY: same contract. Both strings stay in place.
-        unsafe { StdString::move_construct(ret.cast(), text) }
-    });
-    ret
-}
-
-/// Runs `f` with the string that `build` returns.
-///
-/// # Safety
-/// `build` must construct a `std::string` at its argument.
-unsafe fn with_result<R>(build: impl FnOnce(*mut u8), f: impl FnOnce(&StdString) -> R) -> R {
-    // SAFETY: same contract.
-    unsafe { with_object(|text: *mut StdString| build(text.cast()), |text| StdString::destroy(text), f) } // Throws
-}
 
 // --- Timestamp::to_string ------------------------------------------------------
 
@@ -165,106 +102,48 @@ pub(crate) fn timestamp_text<'a>(timestamp: &Timestamp, buffer: &'a mut [u8; 32]
 // --- print_value ---------------------------------------------------------------
 
 /// `print_value<BinaryData>`
-///
-/// # Safety
-/// As for [`print_value_string`].
-pub unsafe fn print_value_binary(ret: *mut u8, data: *const u8, size: usize) -> *mut u8 {
-    // SAFETY: same contract. The format uses one value.
-    unsafe {
-        if data.is_null() {
-            return return_text(ret, b"NULL");
-        }
-        let print = |text| {
-            print_value_string(text, data, size); // Throws
-        };
-        with_result(print, |text| {
-            let values = [text_printable(text)];
-            format_into(ret.cast(), c"binary(%1)", &values); // Throws
-        });
-        ret
+pub(crate) fn print_value_binary(data: Option<&[u8]>) -> Vec<u8> {
+    match data {
+        None => b"NULL".to_vec(),
+        Some(_) => [b"binary(", &*print_value_string(data), b")"].concat(),
     }
 }
 
 /// `print_value<bool>`
-///
-/// # Safety
-/// As for [`return_text`].
-pub unsafe fn print_value_bool(ret: *mut u8, b: i32) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { return_text(ret, if b as u8 != 0 { b"true" } else { b"false" }) }
+pub(crate) fn print_value_bool(value: bool) -> &'static [u8] {
+    if value { b"true" } else { b"false" }
 }
 
-/// `print_with_nan_check<T>`: `"nan"` / `"-nan"`, else a `std::stringstream`
-/// with `setprecision(max_digits10)` (9 for float, 17 for double).
-///
-/// # Safety
-/// As for [`return_text`].
-unsafe fn print_with_nan_check(ret: *mut u8, val: f64, precision: usize) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe {
-        if val.is_nan() {
-            return return_text(ret, if val.is_sign_negative() { b"-nan" } else { b"nan" });
-        }
-        written_into(ret.cast(), |out| {
-            out.set_precision(precision);
-            out.double(val); // Throws
-        });
+/// `print_with_nan_check<T>`: a NaN with its sign, else the number with so many digits.
+fn print_with_nan_check(value: f64, precision: usize) -> Vec<u8> {
+    if value.is_nan() {
+        return if value.is_sign_negative() { b"-nan".to_vec() } else { b"nan".to_vec() };
     }
-    ret
+    OStream::text_of(|out| {
+        out.set_precision(precision);
+        out.double(value);
+    })
 }
 
 /// `print_value<float>`
-///
-/// # Safety
-/// As for [`return_text`].
-pub unsafe fn print_value_float(ret: *mut u8, val: f32) -> *mut u8 {
-    // SAFETY: same contract. A NaN keeps its sign when it is made a double.
-    unsafe { print_with_nan_check(ret, f64::from(val), 9) } // Throws
+pub(crate) fn print_value_float(value: f32) -> Vec<u8> {
+    // A NaN keeps its sign when it is made a double.
+    print_with_nan_check(f64::from(value), 9)
 }
 
 /// `print_value<double>`
-///
-/// # Safety
-/// As for [`return_text`].
-pub unsafe fn print_value_double(ret: *mut u8, val: f64) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { print_with_nan_check(ret, val, 17) } // Throws
+pub(crate) fn print_value_double(value: f64) -> Vec<u8> {
+    print_with_nan_check(value, 17)
 }
 
-/// The function-local `static const std::string whitelist` of
-/// `contains_invalids`: constructed (`operator new(31)`) on the first call and
-/// destroyed at exit, as the guarded C++ static is. Only its block matters.
-fn whitelist() -> &'static [u8] {
-    const TEXT: &[u8] = b" {|}~:;<=>?@!#$%&()*+,-./[]^_`";
-    static BLOCK: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
-    static INIT: std::sync::Once = std::sync::Once::new();
-    // SAFETY: `atexit` has this signature, and takes any function.
-    unsafe extern "C" {
-        safe fn atexit(f: extern "C" fn()) -> i32;
-    }
-    extern "C" fn free() {
-        let block = BLOCK.swap(core::ptr::null_mut(), Ordering::AcqRel);
-        if !block.is_null() {
-            // SAFETY: the block is from `operator new` with this size, and is taken once.
-            unsafe { operator_delete(block, TEXT.len() + 1) };
-        }
-    }
-    INIT.call_once(|| {
-        // SAFETY: any size can be asked for.
-        BLOCK.store(unsafe { operator_new(TEXT.len() + 1) }, Ordering::Release);
-        atexit(free);
-    });
-    TEXT
-}
-
-/// `static bool contains_invalids(StringData)`
+/// `contains_invalids(data)`
 fn contains_invalids(data: &[u8]) -> bool {
-    let whitelist = whitelist();
+    const WHITELIST: &[u8] = b" {|}~:;<=>?@!#$%&()*+,-./[]^_`";
     let mut rest = data.iter();
     while let Some(&c) = rest.next() {
         let len = crate::unicode::sequence_length(i32::from(c as i8));
         let is_valid = if len == 1 {
-            c.is_ascii_alphanumeric() || whitelist.contains(&c)
+            c.is_ascii_alphanumeric() || WHITELIST.contains(&c)
         } else {
             (1..len).all(|_| rest.next().is_some_and(|c| c & 0x80 != 0))
         };
@@ -277,149 +156,48 @@ fn contains_invalids(data: &[u8]) -> bool {
 
 /// `print_value<StringData>`: `"text"`, or `B64"..."` when the text holds
 /// anything outside alphanumerics, the whitelist and well-formed UTF-8.
-///
-/// # Safety
-/// `data` must be null or readable for `size` bytes. Else as for [`return_text`].
-pub unsafe fn print_value_string(ret: *mut u8, data: *const u8, size: usize) -> *mut u8 {
-    // SAFETY: same contract.
-    let Some(bytes) = (unsafe { crate::types::bytes_at(data, size) }) else {
-        // SAFETY: same contract.
-        return unsafe { return_text(ret, b"NULL") };
-    };
-    let print = |out: &mut StdString| {
-        if !contains_invalids(bytes) {
-            out.reserve(size + 2);
-            out.push(b'"');
-            out.append(bytes);
-            out.push(b'"');
-            return;
-        }
-        let encode = |text: *mut u8| {
-            // SAFETY: the storage is that of a local string.
-            let text = unsafe { StdString::construct_resized(text.cast(), 4 * size.div_ceil(3)) };
-            crate::base64::encode(bytes, text);
-        };
-        // SAFETY: `encode` constructs a string.
-        unsafe {
-            with_result(encode, |encoded| {
-                with_string(b"", |quoted| {
-                    quoted.reserve(4 + encoded.as_bytes().len());
-                    quoted.append(b"B64\"");
-                    quoted.append(encoded.as_bytes());
-                    quoted.append(b"\"");
-                    out.move_assign(quoted);
-                });
-            });
-        }
-    };
-    // SAFETY: same contract.
-    unsafe { return_built(ret, print) } // Throws
-}
-
-/// `print_value<Timestamp>`: `"NULL"` or `T<seconds>:<nanoseconds>`. The words are those of the
-/// `Timestamp`.
-///
-/// # Safety
-/// As for [`return_text`].
-pub unsafe fn print_value_timestamp(ret: *mut u8, w0: u64, w1: u64) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe {
-        if (w1 >> 32) as u8 != 0 {
-            return return_text(ret, b"NULL");
-        }
-        written_into(ret.cast(), |out| {
-            out.write(b"T").long(w0 as i64).write(b":").long(i64::from(w1 as i32)); // Throws
-        });
+pub(crate) fn print_value_string(data: Option<&[u8]>) -> Vec<u8> {
+    let Some(bytes) = data else { return b"NULL".to_vec() };
+    if !contains_invalids(bytes) {
+        return [b"\"", bytes, b"\""].concat();
     }
-    ret
+    let mut encoded = vec![0; 4 * bytes.len().div_ceil(3)];
+    crate::base64::encode(bytes, &mut encoded);
+    [b"B64\"", &*encoded, b"\""].concat()
 }
 
-/// `prefix + print() + suffix`
-///
-/// # Safety
-/// `print` must construct a `std::string` at `ret`, which must stay in place.
-unsafe fn print_between(ret: *mut u8, prefix: &[u8], print: impl FnOnce(), suffix: &[u8]) -> *mut u8 {
-    print(); // Throws
-    // SAFETY: same contract.
-    let text = unsafe { string_mut(ret) };
-    text.prepend(prefix);
-    text.append(suffix);
-    ret
+/// `print_value<Timestamp>` of one that is not null: `T<seconds>:<nanoseconds>`
+pub(crate) fn print_value_timestamp((seconds, nanoseconds): (i64, i32)) -> Vec<u8> {
+    format!("T{seconds}:{nanoseconds}").into_bytes()
 }
 
-/// `print_value<ObjectId>`: `"oid(" + oid.to_string() + ")"`. The words are those of the
-/// `ObjectId`.
-///
-/// # Safety
-/// As for [`return_text`].
-pub unsafe fn print_value_object_id(ret: *mut u8, w0: u64, w1: u64) -> *mut u8 {
-    let words = [w0.to_ne_bytes(), w1.to_ne_bytes()];
-    let id = ObjectIdV { bytes: core::array::from_fn(|i| words.as_flattened()[i]) };
-    let print = || {
-        // SAFETY: same contract.
-        unsafe { crate::object_id::to_string(ret, &id) };
-    };
-    // SAFETY: same contract. `print` constructs the string.
-    unsafe { print_between(ret, b"oid(", print, b")") }
+/// `print_value<ObjectId>`
+pub(crate) fn print_value_object_id(id: &ObjectIdV) -> Vec<u8> {
+    [b"oid(", &id.format()[..], b")"].concat()
 }
 
-/// `print_value<ObjKey>`: `"NULL"` or `O<value>`, through a `std::stringstream`.
-///
-/// # Safety
-/// As for [`return_text`].
-pub unsafe fn print_value_obj_key(ret: *mut u8, key: i64) -> *mut u8 {
-    let print = |out: &mut OStream| {
-        if key == L::ObjKey_null_value {
-            out.write(b"NULL"); // Throws
-        } else {
-            out.write(b"O").long(key); // Throws
-        }
-    };
-    // SAFETY: same contract.
-    unsafe { written_into(ret.cast(), print) }; // Throws
-    ret
+/// `print_value<ObjKey>`: `"NULL"` or `O<value>`
+pub(crate) fn print_value_obj_key(key: i64) -> Vec<u8> {
+    if key == L::ObjKey_null_value { b"NULL".to_vec() } else { format!("O{key}").into_bytes() }
 }
 
 /// `print_value(ObjLink, Group*)`: `"NULL"`; `obj("<table>",<pk>)` when the
 /// target table has a primary key and the object exists; else `L<table>:<key>`.
-///
-/// # Safety
-/// `group` must be null or a live `Group`. Else as for [`return_text`].
-pub unsafe fn print_value_obj_link(
-    ret: *mut u8,
-    obj_key: i64,
-    table_key: u64,
-    group: *mut u8,
-) -> *mut u8 {
-    let link = ObjLink::new(obj_key, table_key as u32);
-    // SAFETY: same contract.
-    unsafe {
-        if !link.truthy() {
-            return return_text(ret, b"NULL");
-        }
-        let table = Group::from_ptr(group).map(|group| group.attached_table(link.table)); // Throws
-        let with_key = table.filter(|table| table.primary_key_col() != COLKEY_NULL);
-        if let Some((table, object)) = with_key.and_then(|table| Some((table, table.clusters.find(link.key)?))) {
-            let primary_key = object.value(table.primary_key_col()); // Throws
-            written_into(ret.cast(), |out| {
-                out.write(b"obj("); // Throws
-                let name = get_name(table);
-                let print = |text| {
-                    print_value_string(text, name.as_ptr(), name.len()); // Throws
-                };
-                with_result(print, |name| {
-                    out.write(name.as_bytes()).write(b","); // Throws
-                    primary_key.print(out); // Throws
-                    out.put(b')'); // Throws
-                });
-            });
-        } else {
-            written_into(ret.cast(), |out| {
-                out.write(b"L").ulong(u64::from(link.table)).write(b":").long(link.key); // Throws
-            });
-        }
+pub(crate) fn print_value_obj_link(link: ObjLink, group: Option<&Group>) -> Vec<u8> {
+    if !link.truthy() {
+        return b"NULL".to_vec();
     }
-    ret
+    let table = group.map(|group| group.attached_table(link.table)); // Throws
+    let with_key = table.filter(|table| table.primary_key_col() != COLKEY_NULL);
+    let Some((table, object)) = with_key.and_then(|table| Some((table, table.clusters.find(link.key)?))) else {
+        return format!("L{}:{}", link.table, link.key).into_bytes();
+    };
+    let primary_key = object.value(table.primary_key_col()); // Throws
+    OStream::text_of(|out| {
+        out.write(b"obj(").write(&print_value_string(Some(get_name(table)))).write(b",");
+        primary_key.print(out); // Throws
+        out.put(b')');
+    })
 }
 
 /// `throw StaleAccessor("Stale transaction")`
@@ -428,328 +206,118 @@ pub(crate) fn throw_stale_accessor() -> ! {
     throw(Class::StaleAccessor, crate::error_codes::code::StaleAccessor, b"Stale transaction")
 }
 
-/// `print_value<UUID>`: `"uuid(" + uuid.to_string() + ")"`. The words are those of the `UUID`.
-///
-/// # Safety
-/// As for [`return_text`].
-pub unsafe fn print_value_uuid(ret: *mut u8, w0: u64, w1: u64) -> *mut u8 {
-    let words = [w0.to_ne_bytes(), w1.to_ne_bytes()];
-    let uuid = UuidV { bytes: core::array::from_fn(|i| words.as_flattened()[i]) };
-    let print = || {
-        // SAFETY: same contract.
-        unsafe { crate::uuid::to_string(ret, &uuid) };
-    };
-    // SAFETY: same contract. `print` constructs the string.
-    unsafe { print_between(ret, b"uuid(", print, b")") }
+/// `print_value<UUID>`
+pub(crate) fn print_value_uuid(uuid: &UuidV) -> Vec<u8> {
+    [b"uuid(", &uuid.format()[..], b")"].concat()
 }
 
-/// `print_value<TypeOfValue>`: `'"' + type.to_string() + '"'`.
-///
-/// # Safety
-/// As for [`return_text`].
-pub unsafe fn print_value_type_of_value(ret: *mut u8, attributes: i64) -> *mut u8 {
-    let print = || {
-        // SAFETY: same contract.
-        unsafe { crate::query_value::to_string(ret, &TypeOfValue { m_attributes: attributes }) };
-    };
-    // SAFETY: same contract. `print` constructs the string.
-    unsafe { print_between(ret, b"\"", print, b"\"") }
-}
-
-/// `std::vector<std::string>::push_back(s)`, which grows to `size + max(size, 1)`.
-///
-/// # Safety
-/// `v` must be a live `std::vector<std::string>`.
-unsafe fn string_vec_push(v: &mut crate::query_engine::CxxVec<32>, s: &[u8]) {
-    use crate::cxx::{operator_delete, operator_new};
-    // SAFETY: same contract. The new buffer has room for `len` strings. The new element is built first (freed by
-    // the guard if it throws), then the old strings are moved over and the old buffer freed.
-    unsafe {
-        if v.end != v.cap {
-            StdString::construct_from(v.end.cast(), s); // Throws
-            v.end = v.end.add(32);
-            return;
-        }
-        const MAX: usize = isize::MAX as usize / 32;
-        let n = v.len();
-        if n == MAX {
-            crate::throw::throw_length_error(b"vector::_M_realloc_insert");
-        }
-        let len = (n + n.max(1)).min(MAX);
-        let buffer = operator_new(len * 32); // Throws
-        struct Guard(*mut u8, usize);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                // SAFETY: the buffer is from `operator new`, with this size.
-                unsafe { operator_delete(self.0, self.1) }
-            }
-        }
-        let guard = Guard(buffer, len * 32);
-        StdString::construct_from(buffer.add(n * 32).cast(), s); // Throws
-        core::mem::forget(guard);
-        for i in 0..n {
-            StdString::move_construct(buffer.add(i * 32).cast(), v.begin.add(i * 32).cast());
-        }
-        v.free_storage();
-        v.begin = buffer;
-        v.end = buffer.add((n + 1) * 32);
-        v.cap = buffer.add(len * 32);
-    }
+/// `print_value<TypeOfValue>`: the names of the types, in quotes.
+pub(crate) fn print_value_type_of_value(attributes: i64) -> Vec<u8> {
+    [b"\"", &*crate::query_value::type_names(attributes), b"\""].concat()
 }
 
 // --- SerialisationState ---------------------------------------------------------
 
 /// `realm::util::serializer::SerialisationState`
-#[repr(C)]
-pub struct SerialisationState {
-    subquery_prefix_list: StdVec<StdString>,
-    group: *mut u8,
+pub(crate) struct SerialisationState<'g> {
+    /// The names of the variables of the subqueries that the text is in.
+    prefixes: Vec<Vec<u8>>,
+    /// The group of the links in the text.
+    group: Option<&'g Group>,
     /// The table of the links that a comparison is about. Only the expressions use it.
     target_table: TableRef,
 }
-const _: () = {
-    assert!(size_of::<SerialisationState>() == L::SerialisationState_SIZE);
-    assert!(offset_of!(SerialisationState, target_table) == L::SerialisationState_target_table);
-    assert!(offset_of!(SerialisationState, subquery_prefix_list) == L::SerialisationState_subquery_prefix_list);
-    assert!(offset_of!(SerialisationState, group) == L::SerialisationState_group);
-};
 
-impl Drop for SerialisationState {
-    fn drop(&mut self) {
-        for name in self.subquery_prefix_list.as_mut_slice() {
-            // SAFETY: the list has constructed strings, which are not used again.
-            unsafe { crate::unicode::std_string_dispose((&raw mut *name).cast()) };
-        }
-        // SAFETY: the vector has this layout, and no strings any more.
-        unsafe { (*(&raw mut self.subquery_prefix_list).cast::<CxxVec<32>>()).free_storage() }
-    }
-}
-
-impl SerialisationState {
+impl<'g> SerialisationState<'g> {
     /// `SerialisationState(group)`
-    pub(crate) fn new(group: Option<&Group>) -> Self {
-        let group = group.map_or(core::ptr::null_mut(), Group::as_ptr);
-        SerialisationState { subquery_prefix_list: StdVec::EMPTY, group, target_table: TableRef::NULL }
+    pub(crate) fn new(group: Option<&'g Group>) -> Self {
+        SerialisationState { prefixes: Vec::new(), group, target_table: TableRef::NULL }
     }
 
-    /// `subquery_prefix_list`
-    pub(crate) fn prefixes(&self) -> Vec<&[u8]> {
-        self.subquery_prefix_list.as_slice().iter().map(StdString::as_bytes).collect()
-    }
-
-    /// `subquery_prefix_list.push_back(prefix)`
     pub(crate) fn push_prefix(&mut self, prefix: &[u8]) {
-        let list = (&raw mut self.subquery_prefix_list).cast::<crate::query_engine::CxxVec<32>>();
-        // SAFETY: a `std::vector<std::string>` has the layout of a `CxxVec<32>`.
-        unsafe { string_vec_push(&mut *list, prefix) } // Throws
+        self.prefixes.push(prefix.to_vec());
     }
 
-    /// `subquery_prefix_list.pop_back()`
     pub(crate) fn pop_prefix(&mut self) {
-        let list = (&raw mut self.subquery_prefix_list).cast::<crate::query_engine::CxxVec<32>>();
-        // SAFETY: a `std::vector<std::string>` has the layout of a `CxxVec<32>`. Its last string is constructed,
-        // and is destroyed when it leaves the vector.
-        unsafe {
-            let list = &mut *list;
-            assert!(list.len() > 0, "there is a prefix");
-            list.end = list.end.sub(32);
-            StdString::destroy(list.end.cast());
-        }
+        self.prefixes.pop();
     }
 
-    /// # Safety
-    /// `this` must be a live `SerialisationState` that does not change during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
-        // SAFETY: same contract.
-        unsafe { &*this.cast() }
+    /// The name of the variable of the innermost subquery.
+    pub(crate) fn prefix(&self) -> Option<&[u8]> {
+        self.prefixes.last().map(Vec::as_slice)
     }
 
-    /// The group of the links in the text, or null.
-    pub(crate) fn group(&self) -> *mut u8 {
+    pub(crate) fn group(&self) -> Option<&'g Group> {
         self.group
     }
 
-    /// Appends the name of a column.
-    ///
-    /// # Safety
-    /// The table must be alive.
-    unsafe fn append_column_name(&self, text: &mut StdString, table: &Table, col_key: i64) {
-        // SAFETY: same contract.
-        let build = |name: *mut u8| unsafe { self.column_name(name, table, col_key) }; // Throws
-        // SAFETY: the function constructs the string.
-        unsafe { with_result(build, |name| text.append(name.as_bytes())) }; // Throws
+    pub(crate) fn target_table(&self) -> TableRef {
+        self.target_table
     }
 
-    /// `get_column_name(table, col_key)`
-    ///
-    /// # Safety
-    /// As for [`return_text`].
-    unsafe fn column_name(&self, ret: *mut u8, table: &Table, col_key: i64) {
-        // SAFETY: same contract. An origin is a table of the same group. The format uses two values.
-        unsafe {
-            if crate::obj::col_type(col_key) == u64::from(L::ColType_BackLink) {
-                let origin = find_backlink_origin(table, col_key); // Throws
-                let (origin, origin_col) = origin.get().expect("a backlink column has an origin");
-                let origin = origin.table(); // Throws
-                let class_name = get_class_name(origin);
-                let build = |name: *mut u8| self.column_name(name, origin, origin_col); // Throws
-                with_result(build, |name| {
-                    let values = [Printable::bytes(class_name), text_printable(name)];
-                    format_into(ret.cast(), c"@links.%1.%2", &values); // Throws
-                });
-            } else if col_key == COLKEY_NULL {
-                return_text(ret, b"");
-            } else {
-                let name = table.column_name(col_key);
-                with_string(name, |name| {
-                    escape_whitespace(name);
-                    StdString::move_construct(ret.cast(), name);
-                });
+    pub(crate) fn set_target_table(&mut self, table: TableRef) {
+        self.target_table = table;
+    }
+
+    /// `get_variable_name(table)`: the first of `$x, $y, $z, $a, ..., $w, $xx, ...` that is neither a prefix in use
+    /// nor the name of a column.
+    pub(crate) fn variable_name(&self, table: TableRef) -> Vec<u8> {
+        const START: u8 = b'x';
+        let mut name = vec![b'$', START];
+        loop {
+            // Throws
+            if !self.prefixes.contains(&name) && table.table().column_key(&name) == COLKEY_NULL {
+                return name;
+            }
+            let last = name.last_mut().expect("the name is not empty");
+            *last = if *last == b'z' { b'a' } else { *last + 1 };
+            if *last == START {
+                name.push(START);
             }
         }
     }
+
+    /// `describe_column(table, col_key)`
+    pub(crate) fn describe_column(&self, table: TableRef, col_key: i64) -> Vec<u8> {
+        if table.is_null() || col_key == COLKEY_NULL {
+            return Vec::new();
+        }
+        let mut text = Vec::new();
+        if let Some(prefix) = self.prefix() {
+            text.extend_from_slice(prefix);
+            text.push(b'.');
+        }
+        text.extend(column_name(table.table(), col_key)); // Throws
+        text
+    }
 }
 
-/// `Printable(const std::string&)`: a view of the string.
-fn text_printable(text: &StdString) -> Printable<'_> {
-    Printable::bytes(text.as_bytes())
+/// `SerialisationState::get_column_name(table, col_key)`: a backlink column is
+/// `@links.<origin class>.<origin column>`; otherwise the column name with its whitespace escaped.
+pub(crate) fn column_name(table: &Table, col_key: i64) -> Vec<u8> {
+    if col_key == COLKEY_NULL {
+        return Vec::new();
+    }
+    if crate::obj::col_type(col_key) == u64::from(L::ColType_BackLink) {
+        let origin = find_backlink_origin(table, col_key); // Throws
+        let (origin, origin_col) = origin.get().expect("a backlink column has an origin");
+        let origin = origin.table(); // Throws
+        return [b"@links.", get_class_name(origin), b".", &column_name(origin, origin_col)].concat(); // Throws
+    }
+    escape_whitespace(table.column_name(col_key))
 }
 
 /// Puts a backslash before every whitespace character. Tab, CR and LF also become `t`, `r`, `n`.
-fn escape_whitespace(text: &mut StdString) {
-    let mut from = 0;
-    let is_space = |c: &u8| matches!(c, b' ' | b'\t' | b'\r' | b'\n');
-    while let Some(found) = text.as_bytes().iter().skip(from).position(is_space) {
-        let pos = from + found;
-        let c = &mut text.as_bytes_mut()[pos];
-        *c = match *c {
-            b'\t' => b't',
-            b'\r' => b'r',
-            b'\n' => b'n',
-            space => space,
-        };
-        insert_backslash(text, pos);
-        from = pos + 2;
+fn escape_whitespace(name: &[u8]) -> Vec<u8> {
+    let mut text = Vec::with_capacity(name.len());
+    for &c in name {
+        match c {
+            b' ' => text.extend(b"\\ "),
+            b'\t' => text.extend(b"\\t"),
+            b'\r' => text.extend(b"\\r"),
+            b'\n' => text.extend(b"\\n"),
+            _ => text.push(c),
+        }
     }
-}
-
-/// `text = text.substr(0, pos) + "\\" + text.substr(pos)`. GCC evaluates the right operand of
-/// the outer `+` first; the allocation log shows it (`+tail +head +grow`).
-fn insert_backslash(text: &mut StdString, pos: usize) {
-    let (mut tail, mut head, mut joined) = (StdStringObj::new(), StdStringObj::new(), StdStringObj::new());
-    let (before, after) = text.as_bytes().split_at(pos);
-    // SAFETY: the guards have room for the strings, and stay in place.
-    unsafe {
-        tail.construct(|tail| StdString::construct_from(tail.cast(), after));
-        head.construct(|head| StdString::construct_from(head.cast(), before));
-        head.string().append(b"\\");
-        // operator+(string&&, string&&): insert into the rhs when only it has room.
-        let (head, tail) = (head.string(), tail.string());
-        let size = head.as_bytes().len() + tail.as_bytes().len();
-        let source = if size > head.capacity() && size <= tail.capacity() {
-            tail.prepend(head.as_bytes());
-            tail
-        } else {
-            head.append(tail.as_bytes());
-            head
-        };
-        joined.construct(|joined| StdString::move_construct(joined.cast(), source));
-    }
-    text.move_assign(joined.string());
-}
-
-/// `std::string SerialisationState::get_variable_name(ConstTableRef)`: the
-/// first of `$x, $y, $z, $a, ..., $w, $xx, ...` that is neither a prefix in
-/// use nor a column name.
-///
-/// # Safety
-/// `this` must be a live `SerialisationState`, and `table` a table whose memory is still there.
-/// Else as for [`return_text`].
-pub unsafe fn get_variable_name(ret: *mut u8, this: *mut u8, table: TableRef) -> *mut u8 {
-    const START: u8 = b'x';
-    // SAFETY: same contract.
-    let state = unsafe { SerialisationState::from_ptr(this) };
-    let is_taken = |name: &[u8]| {
-        let is_prefix = state.subquery_prefix_list.as_slice().iter().any(|prefix| prefix.as_bytes() == name);
-        is_prefix || {
-            let table = table.table(); // Throws
-            table.column_key(name) != COLKEY_NULL
-        }
-    };
-    with_string(b"$", |prefix| {
-        let mut last = START;
-        loop {
-            let is_free = with_string(prefix.as_bytes(), |guess| {
-                guess.push(last);
-                let is_free = !is_taken(guess.as_bytes()); // Throws
-                if is_free {
-                    // SAFETY: same contract. Both strings stay in place.
-                    unsafe { StdString::move_construct(ret.cast(), guess) };
-                }
-                is_free
-            });
-            if is_free {
-                break;
-            }
-            last = if last == b'z' { b'a' } else { last + 1 };
-            if last == START {
-                prefix.push(last);
-            }
-        }
-    });
-    ret
-}
-
-/// `std::string SerialisationState::get_column_name(ConstTableRef, ColKey)`:
-/// a backlink column is `@links.<origin class>.<origin column>`; otherwise the
-/// column name with its whitespace escaped.
-///
-/// # Safety
-/// As for [`get_variable_name`].
-pub unsafe fn get_column_name(
-    ret: *mut u8,
-    this: *mut u8,
-    table: TableRef,
-    col_key: i64,
-) -> *mut u8 {
-    // SAFETY: same contract. Without a column, the table is not used.
-    unsafe {
-        if col_key == COLKEY_NULL {
-            return return_text(ret, b"");
-        }
-        SerialisationState::from_ptr(this).column_name(ret, table.table(), col_key); // Throws
-    }
-    ret
-}
-
-/// `std::string SerialisationState::describe_column(ConstTableRef, ColKey)`
-///
-/// # Safety
-/// As for [`get_variable_name`], but `table` can be null.
-pub unsafe fn describe_column(
-    ret: *mut u8,
-    this: *mut u8,
-    table: TableRef,
-    col_key: i64,
-) -> *mut u8 {
-    // SAFETY: same contract.
-    let describe = |desc: &mut StdString| unsafe {
-        if table.is_null() || col_key == COLKEY_NULL {
-            return;
-        }
-        let state = SerialisationState::from_ptr(this);
-        if let Some(prefix) = state.subquery_prefix_list.as_slice().last() {
-            // desc += subquery_prefix_list.back() + value_separator;
-            // GCC 13 `__str_concat`: reserve(lhs + rhs), append both.
-            with_string(b"", |text| {
-                text.reserve(prefix.as_bytes().len() + 1);
-                text.append(prefix.as_bytes());
-                text.append(b".");
-                desc.append(text.as_bytes());
-            });
-        }
-        state.append_column_name(desc, table.table(), col_key); // Throws
-    };
-    // SAFETY: same contract.
-    unsafe { return_built(ret, describe) } // Throws
+    text
 }

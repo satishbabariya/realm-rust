@@ -115,17 +115,6 @@ impl StdString {
         }
     }
 
-    /// `std::string s; s.resize(len);`: a heap buffer has at least double the
-    /// capacity of the local one.
-    ///
-    /// # Safety
-    /// `this` must be writable. The string must stay in place.
-    pub(crate) unsafe fn construct_resized<'a>(this: *mut Self, len: usize) -> &'a mut [u8] {
-        let capacity = len.max(2 * L::StdString_local_capacity);
-        // SAFETY: same contract. The buffer has `len` initialized bytes.
-        unsafe { core::slice::from_raw_parts_mut(Self::construct(this, len, capacity), len) } // Throws
-    }
-
     /// `basic_string(basic_string&&)`: takes a heap buffer, or copies a local one. `src`
     /// is left empty.
     ///
@@ -246,11 +235,6 @@ impl StdString {
     /// `push_back(c)`.
     pub(crate) fn push(&mut self, c: u8) {
         self.append(&[c]); // Throws
-    }
-
-    /// `insert(0, src)`.
-    pub(crate) fn prepend(&mut self, src: &[u8]) {
-        self.replace(0, 0, src); // Throws
     }
 
     /// `assign(src)` or `= string_view`.

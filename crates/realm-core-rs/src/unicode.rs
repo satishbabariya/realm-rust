@@ -80,27 +80,6 @@ pub(crate) fn case_map(text: &[u8], upper: bool) -> Option<Vec<u8>> {
     case_map_into(text, upper, &mut result).then_some(result)
 }
 
-/// `std::string s; s.resize(n);` at `s`. Returns the data pointer. The heap
-/// behaviour matches the C++ on purpose: `Array::do_write_deep` builds nodes in
-/// malloc'd memory at compaction and copies their padding to the file, so the
-/// allocation sequence can reach the bytes.
-///
-/// # Safety
-/// `s` must be writable for a `std::string`, which must stay in place.
-pub(crate) unsafe fn std_string_init_resized(s: *mut u8, n: usize) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { StdString::construct_resized(s.cast(), n) }.as_mut_ptr() // Throws
-}
-
-/// `std::string(const char* p, size_t n)` at `s`.
-///
-/// # Safety
-/// `s` must be writable for a `std::string`, which must stay in place.
-pub(crate) unsafe fn std_string_from_bytes(s: *mut u8, bytes: &[u8]) {
-    // SAFETY: same contract.
-    unsafe { StdString::construct_from(s.cast(), bytes) } // Throws
-}
-
 /// `std::string::~basic_string()`.
 ///
 /// # Safety

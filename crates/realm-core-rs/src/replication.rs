@@ -37,7 +37,7 @@ use crate::history::History;
 use crate::libstdcxx::LocalVec;
 use crate::global_key::GlobalKey;
 use crate::logger::{level, LogCategory, Logger};
-use crate::obj::path::get_id;
+use crate::obj::path::id_text;
 use crate::obj::Obj;
 use crate::path_element::Path;
 use crate::table::columns::get_opposite_table;
@@ -47,7 +47,7 @@ use crate::table::objects::{
 use crate::table::{
     col_attrs, col_type, Table, ATTR_COLLECTION, ATTR_DICTIONARY, ATTR_LIST, COLKEY_NULL,
 };
-use crate::to_string::{with_built_string, with_format};
+use crate::to_string::with_format;
 use crate::transact_log::{Arg, StableIndex, TransactLog};
 use crate::types::{data_type, Mixed, Printable};
 
@@ -114,15 +114,7 @@ fn print_column(table: &Table, col_key: i64) -> Printable<'_> {
 
 /// Calls `f` with `value.to_string(max_width_of_value)`.
 fn with_value_text(value: &Mixed, f: impl FnOnce(&[u8])) {
-    // SAFETY: same contract. The function constructs the string.
-    unsafe {
-        with_built_string(
-            |text| {
-                crate::mixed::to_string(text.cast(), value, L::Logger_max_width_of_value);
-            },
-            f,
-        ) // Throws
-    }
+    f(&crate::mixed::to_log_text(value, L::Logger_max_width_of_value)) // Throws
 }
 
 /// `coll.get_short_path()` with the name of the column in place of its key.
@@ -556,18 +548,8 @@ impl Replication {
                 log(logger, DEBUG, c"Mutating object '%1' with primary key %2", &args);
             } else if table.is_embedded() {
                 let object: Obj = table.clusters.get(key);
-                let log_id = |id: &[u8]| {
-                    log(logger, DEBUG, c"Mutating object '%1' with path '%2'", &[class_name, Printable::bytes(id)]);
-                };
-                // SAFETY: the object is alive. The first function constructs the string.
-                unsafe {
-                    with_built_string(
-                        |id| {
-                            get_id(id.cast(), &object);
-                        },
-                        log_id,
-                    );
-                }
+                let id = id_text(&object); // Throws
+                log(logger, DEBUG, c"Mutating object '%1' with path '%2'", &[class_name, Printable::bytes(&id)]);
             } else {
                 log(logger, DEBUG, c"Mutating anonymous object '%1'[%2]", &[class_name, Printable::ObjKey(key)]);
             }

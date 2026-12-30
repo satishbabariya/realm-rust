@@ -35,22 +35,21 @@
 
 use core::cmp::Ordering;
 use core::ffi::CStr;
-use core::mem::MaybeUninit;
 
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
-use crate::cxx::{with_string, StdStringObj};
 use crate::decimal128 as dec;
-use crate::libstdcxx::StdString;
-use crate::query_value::{ctor_attributes_c1 as type_of_value_ctor, TypeOfValue};
+use crate::query_value::type_of_value;
 use crate::serializer::{
-    print_value_binary, print_value_obj_key, print_value_object_id, print_value_string, print_value_timestamp,
+    print_value_binary, print_value_bool, print_value_obj_key, print_value_object_id, print_value_string, print_value_timestamp,
     print_value_uuid, timestamp_text,
 };
 use crate::table::aggregates::{mixed_decimal, mixed_double, mixed_float};
 use crate::terminate::terminate as util_terminate;
 use crate::printable::Print;
-use crate::to_string::{written_into, OStream};
+use crate::object_id::ObjectIdV;
+use crate::to_string::OStream;
+use crate::uuid::UuidV;
 use crate::types::{data_type, Mixed, Timestamp};
 
 const MIXED: i32 = L::DataType_Mixed;
@@ -73,25 +72,31 @@ fn unsupported(msg: &'static CStr, line: i64) -> ! {
 
 /// The payload as each type has it. The caller checks the type first.
 impl Mixed<'_> {
-    fn bool_val(&self) -> bool {
+    pub(crate) fn bool_val(&self) -> bool {
         self.payload()[0] as u8 != 0
     }
-    fn float_val(&self) -> f32 {
+    pub(crate) fn float_val(&self) -> f32 {
         f32::from_bits(self.payload()[0] as u32)
     }
-    fn double_val(&self) -> f64 {
+    pub(crate) fn double_val(&self) -> f64 {
         f64::from_bits(self.payload()[0])
     }
     pub(crate) fn decimal_val(&self) -> Decimal128 {
         Decimal128 { w: self.payload() }
     }
     /// The seconds and nanoseconds of a timestamp.
-    fn timestamp_val(&self) -> (i64, i32) {
+    pub(crate) fn timestamp_val(&self) -> (i64, i32) {
         (self.int_val(), self.payload()[1] as i32)
     }
     /// The first `N` bytes.
     fn bytes_val<const N: usize>(&self) -> [u8; N] {
         core::array::from_fn(|i| self.payload_bytes()[i])
+    }
+    pub(crate) fn object_id_val(&self) -> ObjectIdV {
+        ObjectIdV { bytes: self.bytes_val() }
+    }
+    pub(crate) fn uuid_val(&self) -> UuidV {
+        UuidV { bytes: self.bytes_val() }
     }
     /// `export_to_type<float>()`: zero for a type that is not converted.
     fn to_f32(self) -> f32 {
@@ -181,16 +186,6 @@ fn compare_long_to_double(lhs: i64, rhs: f64) -> Ordering {
         Ordering::Greater
     } else {
         lhs.cmp(&(rhs as i64))
-    }
-}
-
-/// `TypeOfValue(int64_t)`: the attributes, which must not be 0. Throws if they are.
-fn type_of_value(attributes: i64) -> i64 {
-    let mut value = MaybeUninit::<TypeOfValue>::uninit();
-    // SAFETY: the constructor initializes the value.
-    unsafe {
-        type_of_value_ctor(value.as_mut_ptr(), attributes); // Throws
-        value.assume_init().m_attributes
     }
 }
 
@@ -373,78 +368,33 @@ pub fn get_index_data<'a>(this: &Mixed<'a>, buffer: &'a mut [u8; 16]) -> Option<
 
 // --- operator<< and to_string -----------------------------------------------------
 
-/// `print_value<ObjLink>` (the generic template).
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place.
-unsafe fn print_value_obj_link(ret: *mut u8, m: &Mixed) {
-    let link = m.link();
-    let print = |out: &mut OStream| {
-        out.put(b'{').write(b"TableKey(").ulong(u64::from(link.table)).write(b")").put(b',');
-        out.write(b"ObjKey(").long(link.key).write(b")").put(b'}');
-    };
-    // SAFETY: same contract.
-    unsafe { written_into(ret.cast(), print) } // Throws
-}
-
 /// `out << m`
 fn print_mixed(out: &mut OStream, m: &Mixed) {
-    let [a, b] = m.payload();
-    // `print_value` of the types that have it, which returns a string.
-    // SAFETY: each of these constructs a string at `ret`, from the payload of the
-    // type that it is for.
-    let print_value = |ret: *mut u8| unsafe {
-        match m.data_type() {
-            data_type::STRING => {
-                print_value_string(ret, a as *const u8, b as usize); // Throws
-            }
-            data_type::BINARY => {
-                print_value_binary(ret, a as *const u8, b as usize); // Throws
-            }
-            data_type::TIMESTAMP => {
-                print_value_timestamp(ret, a, b); // Throws
-            }
-            data_type::DECIMAL => {
-                dec::to_string(ret, &m.decimal_val()); // Throws
-            }
-            data_type::OBJECT_ID => {
-                print_value_object_id(ret, a, b); // Throws
-            }
-            data_type::LINK => {
-                print_value_obj_key(ret, m.int_val()); // Throws
-            }
-            data_type::TYPED_LINK => print_value_obj_link(ret, m), // Throws
-            data_type::UUID => {
-                print_value_uuid(ret, a, b); // Throws
-            }
-            _ => StdString::construct_from(ret.cast(), b""),
-        }
-    };
-    let text: &[u8] = match m.data_type() {
-        -1 => b"null",
-        data_type::INT => {
-            out.long(m.int_val()); // Throws
-            return;
-        }
-        data_type::BOOL if m.bool_val() => b"true",
-        data_type::BOOL => b"false",
+    let text = match m.data_type() {
+        -1 => b"null".to_vec(),
+        data_type::INT => m.int_val().to_string().into_bytes(),
+        data_type::BOOL => print_value_bool(m.bool_val()).to_vec(),
         data_type::FLOAT | data_type::DOUBLE => {
-            out.double(m.to_f64()); // Throws
+            out.double(m.to_f64());
             return;
         }
-        data_type::LIST => b"list",
-        data_type::SET => b"set",
-        data_type::DICTIONARY => b"dictionary",
-        MIXED | TYPE_OF_VALUE => return,
-        _ => {
-            let mut text = StdStringObj::new();
-            // SAFETY: the guard has room for the string, and stays in place.
-            unsafe { text.construct(print_value) }; // Throws
-            out.write(text.string().as_bytes()); // Throws
-            return;
+        data_type::STRING => print_value_string(m.bytes()),
+        data_type::BINARY => print_value_binary(m.bytes()),
+        data_type::TIMESTAMP => print_value_timestamp(m.timestamp_val()),
+        data_type::DECIMAL => m.decimal_val().to_text().into(),
+        data_type::OBJECT_ID => print_value_object_id(&m.object_id_val()),
+        data_type::LINK => print_value_obj_key(m.int_val()),
+        data_type::TYPED_LINK => {
+            let link = m.link();
+            format!("{{TableKey({}),ObjKey({})}}", link.table, link.key).into_bytes()
         }
+        data_type::UUID => print_value_uuid(&m.uuid_val()),
+        data_type::LIST => b"list".to_vec(),
+        data_type::SET => b"set".to_vec(),
+        data_type::DICTIONARY => b"dictionary".to_vec(),
+        _ => return,
     };
-    out.write(text); // Throws
+    out.write(&text);
 }
 
 impl Print for Mixed<'_> {
@@ -467,37 +417,20 @@ fn print_hex(out: &mut OStream, data: &[u8], max_size: usize) {
     out.put(b'"'); // Throws
 }
 
-/// `std::string Mixed::to_string(size_t max_size) const noexcept`
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place.
-pub unsafe fn to_string(ret: *mut u8, this: &Mixed, max_size: usize) -> *mut u8 {
-    let string = ret.cast::<StdString>();
-    // SAFETY: same contract.
-    unsafe {
-        match this.data_type() {
-            data_type::STRING => {
-                let data = this.bytes().unwrap_or_default();
-                StdString::construct_from(string, b"\"");
-                with_string(&data[..data.len().min(max_size)], |text| {
-                    if data.len() > max_size {
-                        text.append(b" ...");
-                    }
-                    (*string).append(text.as_bytes());
-                });
-                (*string).append(b"\"");
-            }
-            data_type::BINARY => {
-                let data = this.bytes().unwrap_or_default();
-                written_into(string, |out| print_hex(out, data, max_size));
-            }
-            data_type::TIMESTAMP => {
-                let (seconds, nanoseconds) = this.timestamp_val();
-                let value = Timestamp { seconds, nanoseconds, is_null: false };
-                StdString::construct_from(string, timestamp_text(&value, &mut [0; 32]).to_bytes());
-            }
-            _ => written_into(string, |out| this.print(out)),
+/// `to_string(max_size)`: the value for a line of the log.
+pub(crate) fn to_log_text(value: &Mixed, max_size: usize) -> Vec<u8> {
+    let data = value.bytes().unwrap_or_default();
+    match value.data_type() {
+        data_type::STRING => {
+            let more: &[u8] = if data.len() > max_size { b" ..." } else { b"" };
+            [b"\"", &data[..data.len().min(max_size)], more, b"\""].concat()
         }
+        data_type::BINARY => OStream::text_of(|out| print_hex(out, data, max_size)),
+        data_type::TIMESTAMP => {
+            let (seconds, nanoseconds) = value.timestamp_val();
+            let value = Timestamp { seconds, nanoseconds, is_null: false };
+            timestamp_text(&value, &mut [0; 32]).to_bytes().to_vec()
+        }
+        _ => OStream::text_of(|out| value.print(out)),
     }
-    ret
 }

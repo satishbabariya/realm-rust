@@ -19,7 +19,7 @@ use super::handles::{RealmHandle, ResultsHandle};
 use super::wrap_err;
 use crate::cluster_tree::FieldValue;
 use crate::collection::base::CollectionType;
-use crate::db::{p_bytes, LocalString};
+use crate::db::p_bytes;
 use crate::error_codes::code;
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::obj::Obj;
@@ -446,9 +446,7 @@ pub(crate) extern "C-unwind" fn realm_object_as_link(object: &ObjectHandle) -> R
 pub(crate) extern "C-unwind" fn realm_object_to_string(object: &ObjectHandle) -> Option<NonNull<u8>> {
     wrap_err(|| {
         object.value.verify_attached(); // Throws
-        // SAFETY: the function constructs the string.
-        let mut text = unsafe { LocalString::with(|text| _ = crate::obj::path::to_string(text, object.value.obj())) }; // Throws
-        let bytes = text.bytes();
+        let bytes = crate::obj::path::json_text(object.value.obj()); // Throws
         // SAFETY: the new memory has room for the text and the NUL.
         unsafe {
             let copy = NonNull::new(malloc(bytes.len() + 1).cast::<u8>())?;

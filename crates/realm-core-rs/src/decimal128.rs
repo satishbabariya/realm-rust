@@ -19,7 +19,6 @@ mod tables;
 use core::cmp::Ordering;
 
 use crate::abi::decimal::{Bid128, Decimal128};
-use crate::libstdcxx::StdString;
 use tables::*;
 
 type Flags = u32; // _IDEC_flags
@@ -599,18 +598,6 @@ pub fn add_assign(this: &mut Decimal128, rhs: Decimal128) -> &mut Decimal128 {
 pub fn sub_assign(this: &mut Decimal128, rhs: Decimal128) -> &mut Decimal128 {
     *this = binary(__bid128_sub, this, &rhs);
     this
-}
-
-// --- strings ------------------------------------------------------------------
-
-/// `std::string to_string() const noexcept`.
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place.
-pub unsafe fn to_string(ret: *mut u8, this: &Decimal128) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { StdString::construct_from(ret.cast(), this.to_text().as_bytes()) };
-    ret
 }
 
 // --- narrowing and unpacking --------------------------------------------------

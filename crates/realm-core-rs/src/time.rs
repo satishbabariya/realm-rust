@@ -1,13 +1,9 @@
-//! Port of `upstream/src/realm/util/time.cpp`: `util::localtime` and
-//! `util::gmtime`, the thread-safe wrappers over `localtime_r` / `gmtime_r`
-//! that throw `util::invalid_argument` when the conversion fails.
-//!
-//! Both return `std::tm` (56 bytes) through a hidden return pointer, and the
-//! oracle passes that pointer straight to the `_r` function as its output, so
-//! the result is written in place.
+//! `util::gmtime` (`realm/util/time.cpp`).
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::mem::MaybeUninit;
 
 use crate::abi::layout as L;
 use crate::throw::{throw_foreign, Class};
@@ -19,14 +15,14 @@ extern "C" {
 
 const _: () = assert!(L::StdTm_SIZE == size_of::<Tm>());
 
-/// `std::tm util::gmtime(std::time_t)`.
-///
-/// # Safety
-/// `ret` must be writable.
-pub unsafe fn util_gmtime(ret: *mut Tm, time: i64) -> *mut Tm {
-    // SAFETY: same contract.
-    if unsafe { gmtime_r(&time, ret) }.is_null() {
-        throw_foreign(Class::StdInvalidArgument, b"gmtime_r() failed");
+/// `util::gmtime(time)`: throws if there is no such time.
+pub(crate) fn gmtime(time: i64) -> Tm {
+    let mut tm = MaybeUninit::uninit();
+    // SAFETY: the function writes the time, unless it returns null.
+    unsafe {
+        if gmtime_r(&time, tm.as_mut_ptr()).is_null() {
+            throw_foreign(Class::StdInvalidArgument, b"gmtime_r() failed");
+        }
+        tm.assume_init()
     }
-    ret
 }

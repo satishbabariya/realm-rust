@@ -275,10 +275,6 @@ int main()
     std::printf("pub const ErrorCodes_InvalidName: i32 = %d;\n", int(ErrorCodes::InvalidName));
     std::printf("pub const ErrorCodes_MalformedJson: i32 = %d;\n", int(ErrorCodes::MalformedJson));
 
-    // TableRef / ConstTableRef
-    SZ(TableRef);
-    OFF(ConstTableRef, m_table);
-    OFF(ConstTableRef, m_instance_version);
     std::printf("pub const ErrorCodes_InvalidTableRef: i32 = %d;\n", int(ErrorCodes::InvalidTableRef));
 
     // The constants of Array.
@@ -329,7 +325,6 @@ int main()
     }
     {
         // query_value.cpp
-        SZ(TypeOfValue);
         std::printf("pub const ErrorCodes_InvalidQueryArg: i32 = %d;\n", int(ErrorCodes::InvalidQueryArg));
         std::printf("pub const DataType_List: i32 = %d;\n", int(type_List));
         std::printf("pub const DataType_Dictionary: i32 = %d;\n", int(type_Dictionary));
@@ -409,10 +404,6 @@ int main()
         OFF(FileAttributes, encryption);
         std::printf("pub const File_access_ReadOnly: i32 = %d;\n", int(util::File::access_ReadOnly));
         std::printf("pub const File_access_ReadWrite: i32 = %d;\n", int(util::File::access_ReadWrite));
-        using StatusErrorInfo = Status::ErrorInfo;
-        SZ(StatusErrorInfo);
-        OFF(StatusErrorInfo, m_refs);
-        OFF(StatusErrorInfo, m_reason);
         std::printf("pub const ErrorCodes_SystemError: i32 = %d;\n", int(ErrorCodes::SystemError));
         std::printf("pub const ErrorCodes_AddressSpaceExhausted: i32 = %d;\n", int(ErrorCodes::AddressSpaceExhausted));
         {
@@ -771,12 +762,6 @@ int main()
     }
     {
         // util/serializer.cpp
-        using util::serializer::SerialisationState;
-        SZ(SerialisationState);
-        OFF(SerialisationState, subquery_prefix_list);
-        OFF(SerialisationState, group);
-        OFF(SerialisationState, target_table);
-        std::printf("pub const ConstTableRef_SIZE: usize = %zu;\n", sizeof(ConstTableRef));
         std::printf("pub const ColType_BackLink: u32 = %d;\n", int(col_type_BackLink));
         std::stringstream ss;
         std::ios_base& ios = ss;
@@ -851,8 +836,6 @@ int main()
         using IndexPair = BaseDescriptor::IndexPair;
         using Sorter = BaseDescriptor::Sorter;
         using SortColumn = BaseDescriptor::Sorter::SortColumn;
-        SZ(ExtendedColumnKey);
-        OFF(ExtendedColumnKey, m_index);
         std::printf("pub const PayloadPolicy_Stay: i32 = %d;\n", int(PayloadPolicy::Stay));
         std::printf("pub const PayloadPolicy_Move: i32 = %d;\n", int(PayloadPolicy::Move));
         std::printf("pub const PayloadPolicy_Copy: i32 = %d;\n", int(PayloadPolicy::Copy));

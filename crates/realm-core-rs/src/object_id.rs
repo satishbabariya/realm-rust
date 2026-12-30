@@ -15,7 +15,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::abi::layout as L;
-use crate::unicode::std_string_from_bytes;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -59,17 +58,6 @@ impl ObjectIdV {
         ObjectIdV { bytes }
     }
 
-}
-
-/// `std::string ObjectId::to_string() const` (sret). The C++ returns
-/// `{buffer, 24}`, which heap-allocates exactly 25 bytes.
-///
-/// # Safety
-/// `out` must be writable for a `std::string`.
-pub unsafe fn to_string(out: *mut u8, this: &ObjectIdV) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { std_string_from_bytes(out, &this.format()) };
-    out
 }
 
 /// `ObjectId::ObjectIdBytes ObjectId::to_bytes() const`

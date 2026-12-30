@@ -148,12 +148,12 @@ impl LinkMap {
         }
     }
 
-    /// `description(state)`
-    pub(crate) fn description(&self, state: &mut State) -> Vec<u8> {
+    /// `description(state)`, which does not need the state
+    pub(crate) fn description(&self) -> Vec<u8> {
         let mut s = Vec::new();
         for (i, key) in self.keys.iter().enumerate() {
             if let Some(t) = self.tables.get(i).filter(|t| !t.is_null()) {
-                s.extend(state.column_name(table(t), key.col));
+                s.extend(crate::serializer::column_name(table(t), key.col));
                 if key.has_index() {
                     s.push(b'[');
                     s.extend(key.index.text());

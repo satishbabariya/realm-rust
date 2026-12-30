@@ -40,7 +40,7 @@ impl Condition for Expression {
     }
 
     fn describe(&self, _base: &Base, out: &mut Description) {
-        let text = out.with_state(|state| self.0.description(state)); // Throws
+        let text = self.0.description(out.state()); // Throws
         out.write(&text);
     }
 

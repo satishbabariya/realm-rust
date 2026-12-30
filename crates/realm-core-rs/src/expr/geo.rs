@@ -111,7 +111,7 @@ impl Expression for GeoWithinCompare {
             || col_type(ty) != i64::from(crate::types::data_type::STRING)
             || is_collection(ty)
         {
-            let desc = text::with_empty_state(core::ptr::null_mut(), |none| self.description(none)); // Throws
+            let desc = self.description(&mut State::new(None)); // Throws
             let fmt = c"Query '%1' links to data in the wrong format for a geoWithin query";
             throw_runtime_error(&format(fmt, &[Printable::bytes(&desc)]));
         }

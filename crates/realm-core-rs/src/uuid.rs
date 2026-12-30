@@ -14,7 +14,6 @@ use crate::throw::{Class, format, throw_foreign};
 use crate::abi::layout as L;
 use crate::object_id::hex_digits;
 use crate::types::{Printable};
-use crate::unicode::{std_string_from_bytes};
 
 
 #[repr(C)]
@@ -89,12 +88,3 @@ impl UuidV {
     }
 }
 
-/// `std::string UUID::to_string() const` (heap capacity 36).
-///
-/// # Safety
-/// `out` must be writable for a `std::string`.
-pub unsafe fn to_string(out: *mut u8, this: &UuidV) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { std_string_from_bytes(out, &this.format()) };
-    out
-}

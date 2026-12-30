@@ -28,7 +28,7 @@ use crate::lst::Lst;
 use crate::obj::{Obj};
 use crate::status::Status;
 use crate::printable::Print;
-use crate::to_string::{format_into, with_built_string, with_format, OStream};
+use crate::to_string::{format, OStream};
 use crate::types::{Printable};
 
 // ---------------------------------------------------------------------------
@@ -104,13 +104,13 @@ impl GeoPoint {
         GeoPoint { longitude, latitude, altitude: f64::NAN }
     }
 
-    /// Calls `f` with the coordinates as text, like `[1, 2]`.
-    fn with_text<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
+    /// The coordinates, like `[1, 2]`.
+    fn to_text(&self) -> Vec<u8> {
         let coordinates = [self.longitude, self.latitude, self.altitude].map(Printable::double);
         if self.altitude.is_nan() {
-            with_format(c"[%1, %2]", &coordinates[..2], f) // Throws
+            format(c"[%1, %2]", &coordinates[..2])
         } else {
-            with_format(c"[%1, %2, %3]", &coordinates, f) // Throws
+            format(c"[%1, %2, %3]", &coordinates)
         }
     }
 
@@ -126,28 +126,13 @@ impl GeoPolygon {
     }
 
     /// `polygon_str`
-    ///
-    /// # Safety
-    /// `ret` must be writable for a `std::string`, which must stay in place.
-    unsafe fn to_string(&self, ret: *mut StdString) {
-        with_string(b"", |points| {
-            for (ndx, ring) in self.rings().iter().enumerate() {
-                if ndx != 0 {
-                    points.append(b", "); // Throws
-                }
-                points.append(b"{"); // Throws
-                for (ndx, point) in ring.as_slice().iter().enumerate() {
-                    let separator: &[u8] = if ndx == 0 { b"" } else { b", " };
-                    point.with_text(|point| {
-                        let args = [separator, point].map(Printable::bytes);
-                        with_format(c"%1%2", &args, |text| points.append(text)) // Throws
-                    });
-                }
-                points.append(b"}"); // Throws
-            }
-            // SAFETY: same contract.
-            unsafe { format_into(ret, c"GeoPolygon(%1)", &[Printable::bytes(points.as_bytes())]) } // Throws
-        })
+    fn to_text(&self) -> Vec<u8> {
+        let ring_text = |ring: &Ring| {
+            let points: Vec<_> = ring.as_slice().iter().map(GeoPoint::to_text).collect();
+            [b"{", &*points.join(&b", "[..]), b"}"].concat()
+        };
+        let rings: Vec<_> = self.rings().iter().map(ring_text).collect();
+        [b"GeoPolygon(", &*rings.join(&b", "[..]), b")"].concat()
     }
 }
 
@@ -302,34 +287,23 @@ impl Geospatial {
     }
 
     /// `to_string()`
-    ///
-    /// # Safety
-    /// `ret` must be writable for a `std::string`, which must stay in place.
-    unsafe fn to_string(&self, ret: *mut StdString) {
-        // SAFETY: same contract.
-        unsafe {
-            // Throws
-            match self.visit() {
-                Shape::Invalid => StdString::construct_from(ret, b"NULL"),
-                Shape::Point(point) => {
-                    point.with_text(|point| format_into(ret, c"GeoPoint(%1)", &[Printable::bytes(point)]))
-                }
-                Shape::Box(r#box) => r#box.to_polygon().to_string(ret),
-                Shape::Polygon(polygon) => polygon.to_string(ret),
-                Shape::Circle(circle) => circle.center.with_text(|center| {
-                    let args = [Printable::bytes(center), Printable::double(circle.radius_radians)];
-                    format_into(ret, c"GeoCircle(%1, %2)", &args)
-                }),
+    fn to_text(&self) -> Vec<u8> {
+        // Throws
+        match self.visit() {
+            Shape::Invalid => b"NULL".to_vec(),
+            Shape::Point(point) => [b"GeoPoint(", &*point.to_text(), b")"].concat(),
+            Shape::Box(r#box) => r#box.to_polygon().to_text(),
+            Shape::Polygon(polygon) => polygon.to_text(),
+            Shape::Circle(circle) => {
+                let center = circle.center.to_text();
+                format(c"GeoCircle(%1, %2)", &[Printable::bytes(&center), Printable::double(circle.radius_radians)])
             }
         }
     }
 
     /// `out << *this`
     pub(crate) fn print(&self, out: &mut OStream) {
-        // SAFETY: this constructs the string.
-        unsafe {
-            with_built_string(|string| self.to_string(string), |text| _ = out.write(text)); // Throws
-        }
+        out.write(&self.to_text()); // Throws
     }
 
     /// `get_region()`, which makes the region the first time.

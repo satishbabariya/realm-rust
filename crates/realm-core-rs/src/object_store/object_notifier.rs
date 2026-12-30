@@ -11,18 +11,11 @@ use super::collection_notifier::{NewSource, Notifier, Required, Run, Source, Sta
 use super::object_changeset::ObjectChangeSet;
 use super::results_notifier::Delivery;
 use super::shared_realm::RealmRef;
-use crate::obj::path::get_id;
+use crate::obj::path::id_text;
 use crate::obj::Obj;
 use crate::table::Table;
-use crate::to_string::with_built_string;
 use crate::transaction::Transaction;
 use crate::types::TableRef;
-
-/// `obj.get_id()`: a text with the class and the primary key.
-pub(super) fn id_of(obj: &Obj) -> Vec<u8> {
-    // SAFETY: this constructs the string.
-    unsafe { with_built_string(|id| _ = get_id(id.cast(), obj), <[u8]>::to_vec) } // Throws
-}
 
 /// The table, if it was not removed. The ref must be from this transaction.
 fn valid_table<'a>(table: &TableRef, _: &'a Transaction) -> Option<&'a Table> {
@@ -43,7 +36,7 @@ pub(crate) fn object_notifier(realm: &RealmRef, obj: &Obj) -> Arc<Notifier> {
             source: Box::new(ObjectSource { object: Some((obj.table_ref(), obj.key)) }),
             delivery: Delivery::nothing(),
         },
-        |_| Some(id_of(obj)), // Throws
+        |_| Some(id_text(obj)), // Throws
         c"Creating ObjectNotifier for %1",
     )
 }

@@ -13,6 +13,8 @@ use crate::needles::{Needle, Needles};
 use crate::obj::{is_null_double_bits, is_null_float_bits, NULL_DOUBLE, NULL_FLOAT};
 use crate::query::cond::{Cmp, Fixed};
 use crate::query::state::QueryState;
+use crate::object_id::ObjectIdV;
+use crate::uuid::UuidV;
 use crate::serializer::{print_value_double, print_value_float, print_value_object_id, print_value_uuid};
 use crate::string_data::hash_bytes;
 use crate::throw::throw_invalid_argument;
@@ -101,8 +103,7 @@ macro_rules! floats {
             }
             fn print(value: Option<$item>, out: &mut Description) {
                 let value = value.unwrap_or(<$item>::from_bits($null));
-                // SAFETY: this constructs the string.
-                unsafe { out.write_value(|text| $print(text, value)) } // Throws
+                out.write(&$print(value));
             }
         }
     )*};
@@ -151,7 +152,7 @@ impl Scalar for Decimals {
 }
 
 macro_rules! fixed_bytes {
-    ($($column:ty: $size:literal, $data_type:expr, $print:path;)*) => {$(
+    ($($column:ty: $size:literal, $data_type:expr, $print:path, $value:ident;)*) => {$(
         impl Scalar for $column {
             type Item = Fixed<$size>;
             const CLASS: &'static str = "14FixedBytesNodeINS_";
@@ -163,17 +164,15 @@ macro_rules! fixed_bytes {
             }
             fn print(value: Option<Fixed<$size>>, out: &mut Description) {
                 write_optional(value, out, |value, out| {
-                    let [first, second] = value.into_mixed($data_type).payload();
-                    // SAFETY: this constructs the string.
-                    unsafe { out.write_value(|text| $print(text, first, second)) } // Throws
+                    out.write(&$print(&$value { bytes: value.0 }));
                 });
             }
         }
     )*};
 }
 fixed_bytes! {
-    ObjectIds: 12, data_type::OBJECT_ID, print_value_object_id;
-    Uuids: 16, data_type::UUID, print_value_uuid;
+    ObjectIds: 12, data_type::OBJECT_ID, print_value_object_id, ObjectIdV;
+    Uuids: 16, data_type::UUID, print_value_uuid, UuidV;
 }
 
 fn optional_mixed<C: Scalar>(value: Option<C::Item>) -> Mixed<'static> {

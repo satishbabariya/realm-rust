@@ -130,7 +130,7 @@ impl Subexpr for SubColumnAggregate {
 
     fn description(&self, state: &mut State) -> Vec<u8> {
         // GCC evaluates the description of the column, the last operand, first.
-        let column = text::with_empty_state(state.group(), |empty| self.column.description(empty)); // Throws
+        let column = self.column.description(&mut State::new(state.group())); // Throws
         let mut desc = state.describe_columns(&self.link_map, COLKEY_NULL); // Throws
         desc.extend_from_slice(VALUE_SEPARATOR);
         desc.extend_from_slice(self.op.text());
@@ -195,8 +195,6 @@ fn query_matches(query: &Query, obj: &crate::obj::Obj) -> bool {
 
 /// `m_query.get_description(state)`
 fn query_description(query: &Query, state: &mut State) -> Vec<u8> {
-    // SAFETY: the state is a live `SerialisationState`, which only this uses while it describes.
-    let state = unsafe { &mut *state.as_ptr().cast::<crate::serializer::SerialisationState>() };
     query.describe(state) // Throws
 }
 

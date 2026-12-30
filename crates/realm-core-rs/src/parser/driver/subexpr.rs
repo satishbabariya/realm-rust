@@ -80,7 +80,7 @@ impl Subexpr {
 
     /// `description(state)`
     pub(super) fn description(&self) -> Vec<u8> {
-        expr::text::with_empty_state(core::ptr::null_mut(), |state| self.0.description(state)) // Throws
+        self.0.description(&mut expr::State::new(None)) // Throws
     }
 
     // --- Classes ---

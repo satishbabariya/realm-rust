@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::change_info::TransactionChangeInfo;
 use super::collection_change_builder::CollectionChangeBuilder;
 use super::collection_notifier::{NewSource, Notifier, Required, Run, Source, State};
-use super::object_notifier::id_of;
+use crate::obj::path::id_text;
 use super::results_notifier::Delivery;
 use super::shared_realm::RealmRef;
 use crate::collection::base::{CollectionBase, CollectionPtr};
@@ -23,7 +23,7 @@ impl dyn CollectionBase + '_ {
         let mut path = self.short_path(); // Throws
         path.set_first_key(self.property_name()); // Throws
         OStream::text_of(|out| {
-            out.write(self.collection_type().name()).put(b' ').write(&id_of(&self.obj())); // Throws
+            out.write(self.collection_type().name()).put(b' ').write(&id_text(&self.obj())); // Throws
             path.print(out);
         })
     }

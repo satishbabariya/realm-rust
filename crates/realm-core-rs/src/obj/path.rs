@@ -4,7 +4,6 @@ use super::*;
 use crate::collection_parent::elem::MixE;
 use crate::collection_parent::set_t::Set;
 use crate::dictionary::{string_bytes, Dictionary};
-use crate::libstdcxx::StdString;
 use crate::link_translator::{translate, LinkVisitor};
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
@@ -13,7 +12,7 @@ use crate::path_element::{FullPath, Path};
 use crate::set::lnk_set::LnkSet;
 use crate::to_json::obj_to_json;
 use crate::printable::Print;
-use crate::to_string::written_into;
+use crate::to_string::OStream;
 
 /// `BacklinkTraverser`: finds the index of the link to `target`, for a collection with an index.
 struct BacklinkTraverser<'a> {
@@ -141,46 +140,30 @@ impl Obj {
     }
 }
 
-/// `std::string Obj::get_id() const`: the class and the key of the top object, then the path.
-///
-/// # Safety
-/// The object must be as [`Obj`] says. `ret` must be writable for a string, which stays in place.
-pub unsafe fn get_id(ret: *mut u8, this: *const Obj) -> *mut u8 {
-    // SAFETY: same contract. The names are in tables that do not change. The stream is constructed,
-    // and a `Path` is a vector.
-    unsafe {
-        let this = &*this;
-        // Throws
-        written_into(ret.cast::<StdString>(), |out| {
-            let mut path = this.path(); // Throws
-            let top_table = this.group_table(path.top_table); // Throws
-            let top_table = top_table.table(); // Throws
-            out.string_data(Some(table_get_class_name(top_table))).put(b'['); // Throws
-            if top_table.primary_key_col() != COL_NULL {
-                let primary_key = table_get_primary_key(top_table, path.top_objkey); // Throws
-                primary_key.print(out); // Throws
-            } else {
-                out.write(b"ObjKey(").long(path.top_objkey).write(b")"); // Throws
-            }
-            out.put(b']'); // Throws
-            if let Some(first) = path.path_from_top.as_slice().first() {
-                let col = first.as_column().expect("a path starts with a column");
-                path.path_from_top.set_first_key(top_table.column_name(col)); // Throws
-                path.path_from_top.print(out); // Throws
-            }
-        });
-    }
-    ret
+/// `get_id()`: the class and the key of the top object, then the path.
+pub(crate) fn id_text(obj: &Obj) -> Vec<u8> {
+    // Throws
+    OStream::text_of(|out| {
+        let mut path = obj.path(); // Throws
+        let top_table = obj.group_table(path.top_table); // Throws
+        let top_table = top_table.table(); // Throws
+        out.string_data(Some(table_get_class_name(top_table))).put(b'[');
+        if top_table.primary_key_col() != COL_NULL {
+            let primary_key = table_get_primary_key(top_table, path.top_objkey); // Throws
+            primary_key.print(out); // Throws
+        } else {
+            out.write(b"ObjKey(").long(path.top_objkey).write(b")");
+        }
+        out.put(b']');
+        if let Some(first) = path.path_from_top.as_slice().first() {
+            let col = first.as_column().expect("a path starts with a column");
+            path.path_from_top.set_first_key(top_table.column_name(col)); // Throws
+            path.path_from_top.print(out); // Throws
+        }
+    })
 }
 
-/// `std::string Obj::to_string() const`: the object as JSON.
-///
-/// # Safety
-/// As for [`get_id`].
-pub unsafe fn to_string(ret: *mut u8, this: *const Obj) -> *mut u8 {
-    // SAFETY: same contract. The stream is constructed.
-    unsafe {
-        written_into(ret.cast::<StdString>(), |out| obj_to_json(&*this, out, 0)); // Throws
-    }
-    ret
+/// `to_string()`: the object as JSON.
+pub(crate) fn json_text(obj: &Obj) -> Vec<u8> {
+    OStream::text_of(|out| obj_to_json(obj, out, 0)) // Throws
 }

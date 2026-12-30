@@ -192,7 +192,7 @@ impl LinkColumns {
 
     /// `link_map().description(state)`
     pub(super) fn links_description(&self) -> Vec<u8> {
-        crate::expr::text::with_empty_state(core::ptr::null_mut(), |state| self.link_map().description(state)) // Throws
+        self.link_map().description() // Throws
     }
 
     /// `column<T>(column)`: a property of the linked objects, or `None` if it has no aggregates.
