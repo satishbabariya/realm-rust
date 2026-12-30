@@ -359,7 +359,7 @@ impl SlabAlloc {
 
     /// `get_or_add_xover_mapping(translation, index, offset, size)`: maps the `size` bytes at `offset` in a
     /// section, which it has only in part.
-    fn add_xover_mapping(&self, translation: &RefTranslation, ndx: usize, offset: usize, size: usize) {
+    pub(crate) fn add_xover_mapping(&self, translation: &RefTranslation, ndx: usize, offset: usize, size: usize) {
         let _lock = self.mapping_mutex.lock(); // Throws
         if !translation.xover_mapping_addr.load(Ordering::Relaxed).is_null() {
             return; // Another thread was faster.
@@ -429,22 +429,4 @@ impl SlabAlloc {
 /// The encrypted mapping of a part of the file, or null.
 fn encrypted_mapping_of(mapping: &MapBase) -> *mut u8 {
     mapping.encryption().map_or(null_mut(), |encrypted| (&raw const *encrypted).cast_mut().cast())
-}
-
-// --- C++ names -------------------------------------------------------------------------
-
-/// `void get_or_add_xover_mapping(RefTranslation&, size_t index, size_t offset, size_t size)`
-///
-/// # Safety
-/// `this` must be a `SlabAlloc`, and `translation` the entry at `index` of its table.
-pub(crate) unsafe extern "C-unwind" fn get_or_add_xover_mapping(
-    this: *const u8,
-    translation: *mut RefTranslation,
-    index: usize,
-    offset: usize,
-    size: usize,
-) {
-    // SAFETY: same contract.
-    let (this, translation) = unsafe { (&*this.cast::<SlabAlloc>(), &*translation) };
-    this.add_xover_mapping(translation, index, offset, size) // Throws
 }

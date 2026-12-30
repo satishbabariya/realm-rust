@@ -7,12 +7,8 @@ use super::options::{durability, DbOptions};
 use super::txn::db_release_all_read_locks;
 use super::*;
 use crate::abi::array::ArrayCell;
-use crate::abi::vtable::{name_bytes, si_class_type_info};
 use crate::alloc_slab::{Config, Header, SlabAlloc};
-use crate::backup_restore::{
-    backup_realm_if_needed, cleanup_backups, ctor_c1 as backup_handler_c1, is_accepted_file_format,
-    must_restore_from_backup, restore_from_backup, BackupHandler,
-};
+use crate::backup_restore::{is_accepted_file_format, BackupHandler};
 use crate::catch::{catch, catchable, Caught, FileAccessError, InvalidDatabase};
 use crate::cxx::{operator_new_array, try_catch_all, with_object_mut, with_string};
 use crate::exceptions::{
@@ -21,13 +17,10 @@ use crate::exceptions::{
 };
 use crate::file::{file_move, file_remove, file_sync, get_size, prealloc, resize, rw_unlock, try_make_dir};
 use crate::group::{
-    default_table_writer_write_names, default_table_writer_write_tables, read_only_version_check,
-    target_file_format_version, validate_top_array, DefaultTableWriter, Group, HistoryInfo, HistoryVersion,
-    TI_DEFAULT_TABLE_WRITER,
+    read_only_version_check, target_file_format_version, validate_top_array, Group, HistoryPart, HistoryVersion,
 };
 use crate::interprocess_condvar::SharedCondVar;
 use crate::mutex::RobustMutex;
-use crate::output_stream::OutputStream;
 use crate::replication::history_name;
 use crate::transaction::{close_read_with_lock, commit, upgrade_file_format};
 use crate::utilities::millisleep;
@@ -466,30 +459,26 @@ impl Opening<'_> {
         self.file_format_version = db.alloc.committed_file_format_version();
         self.target_file_format_version = target_file_format_version(self.file_format_version, self.history_type);
 
-        let construct_backup = |this| {
-            let (accepted, to_be_deleted) = (&options.accepted_versions, &options.to_be_deleted);
-            // SAFETY: this constructs the handler.
-            unsafe { backup_handler_c1(this, self.path, accepted, to_be_deleted) }; // Throws
-        };
-        let attach = |backup: &mut BackupHandler| {
+        let backup = BackupHandler::new(self.path);
+        let mut attach = || {
             // Throws
-            if must_restore_from_backup(backup, self.file_format_version) {
+            if backup.must_restore(self.file_format_version) {
                 // SAFETY: nothing uses the file yet.
                 unsafe { db.alloc.detach() };
-                restore_from_backup(backup); // Throws
+                backup.restore(); // Throws
                 return Attempt::Retry;
             }
-            cleanup_backups(backup); // Throws
+            backup.delete_old_backups(); // Throws
 
             // SAFETY: nothing uses the file if this does not succeed.
             let detach = OnDrop::new(|| unsafe { db.alloc.detach() });
             self.validate(); // Throws
             if options.backup_at_file_format_change {
-                backup_realm_if_needed(backup, self.file_format_version, self.target_file_format_version); // Throws
+                backup.back_up_if_needed(self.file_format_version, self.target_file_format_version); // Throws
             }
             let is_accepted = match self.file_format_version {
                 0 => self.top_ref == 0,
-                version => is_accepted_file_format(backup, version),
+                version => is_accepted_file_format(version),
             };
             if !is_accepted {
                 throw_unsupported_file_format_version(self.file_format_version);
@@ -511,8 +500,7 @@ impl Opening<'_> {
             detach.cancel();
             Attempt::Done
         };
-        // SAFETY: the first function constructs the handler.
-        let attempt = unsafe { with_object_mut(construct_backup, BackupHandler::destroy, attach) }; // Throws
+        let attempt = attach(); // Throws
         if let Attempt::Done = attempt {
             // SAFETY: nothing uses the old one, which is null.
             drop(unsafe { db.version_manager.replace(version_manager.take()) });
@@ -765,34 +753,6 @@ pub unsafe fn db_open_in_memory(this: &Db, replication: &Replication, options: &
 // compact / write_copy
 // ---------------------------------------------------------------------------
 
-/// `NoClientFileIdWriter`, a class in `write_copy`: a `DefaultTableWriter` that writes no `sync_file_id`.
-static NO_FILE_ID_WRITER_VTABLE: [Slot; 7] = {
-    const NAME: &str =
-        "*ZN5realm2DB10write_copyESt17basic_string_viewIcSt11char_traitsIcEEPKcE20NoClientFileIdWriter\0";
-    static TS: [u8; NAME.len()] = name_bytes(NAME);
-    static TI: [Slot; 3] = si_class_type_info(&TS, TI_DEFAULT_TABLE_WRITER.as_ptr().cast());
-
-    extern "C-unwind" fn write_history(this: &DefaultTableWriter, out: &mut OutputStream) -> HistoryInfo {
-        this.write_history(out).without_file_id() // Throws
-    }
-    extern "C" fn d1(_this: *mut DefaultTableWriter) {}
-    /// # Safety
-    /// `this` must be from `new`, and is not used again.
-    unsafe extern "C" fn d0(this: *mut DefaultTableWriter) {
-        // SAFETY: same contract.
-        unsafe { crate::cxx::operator_delete(this.cast(), size_of::<DefaultTableWriter>()) }
-    }
-    [
-        Slot::new(null()),
-        Slot::new(TI.as_ptr().cast()),
-        Slot::new(default_table_writer_write_names as *const u8),
-        Slot::new(default_table_writer_write_tables as *const u8),
-        Slot::new(write_history as *const u8),
-        Slot::new(d1 as *const u8),
-        Slot::new(d0 as *const u8),
-    ]
-};
-
 /// `std::unique_ptr<char[]>` with an encryption key.
 struct KeyBuffer(*mut [u8; 64]);
 
@@ -888,7 +848,7 @@ impl Db {
                 let version = info.latest_version_number.get() + u64::from(bump_version_number);
                 // SAFETY: same contract.
                 let write_key = unsafe { write_key.cast::<[u8; 64]>().as_ref() };
-                transaction.group().write_file(file, write_key, version, &DefaultTableWriter::new(true)); // Throws
+                transaction.group().write_file(file, write_key, version, HistoryPart::All); // Throws
                 if info.durability != durability::UNSAFE {
                     file_sync(file); // Throws
                 }
@@ -949,12 +909,9 @@ pub unsafe fn db_write_copy(
         resize(file, 0); // Throws
         let start = Instant::now();
         let version = this.info().latest_version_number.get();
-        // SAFETY: same contract. The vtable has the functions of the class.
-        let (key, writer) = unsafe {
-            let writer = DefaultTableWriter::with_vtable(&NO_FILE_ID_WRITER_VTABLE, true);
-            (output_encryption_key.cast::<[u8; 64]>().as_ref(), writer)
-        };
-        transaction.group().write_file(file, key, version, &writer); // Throws
+        // SAFETY: same contract.
+        let key = unsafe { output_encryption_key.cast::<[u8; 64]>().as_ref() };
+        transaction.group().write_file(file, key, version, HistoryPart::WithoutFileId); // Throws
         if this.logger().is_some() {
             let args = [Printable::bytes(path), start.microseconds_until(Instant::now())];
             this.log(LEVEL_INFO, c"DB written to '%1' in %2 us", &args); // Throws

@@ -442,7 +442,6 @@ pub extern "C" fn set_default_logger(logger: &SharedPtr) {
 
 /// `static std::shared_ptr<Logger>& Logger::get_default_logger() noexcept`: a `StderrLogger`, unless
 /// another one is set.
-#[export_name = "_ZN5realm4util6Logger18get_default_loggerEv"]
 pub extern "C" fn default_logger() -> *mut SharedPtr {
     noexcept(|| {
         DEFAULT_LOGGER.with(|default| {

@@ -1,12 +1,9 @@
 //! `DBOptions`, and the callback for upgrades of the file format.
 
-use core::mem::{offset_of, MaybeUninit};
+use core::mem::MaybeUninit;
 
-use super::{SharedPtr, DBOPTIONS_SYS_TMP_DIR};
-use crate::abi::layout as L;
-use crate::backup_restore::{VersionTime, ACCEPTED_VERSIONS, DELETE_VERSIONS};
-use crate::cxx::OnUnwind;
-use crate::libstdcxx::{LocalVec, StdString, StdVec};
+use super::{sys_tmp_dir, SharedPtr};
+use crate::libstdcxx::StdString;
 
 /// `_Manager_operation`
 const CLONE_FUNCTOR: i32 = 2;
@@ -78,27 +75,9 @@ pub struct DbOptions {
     pub(super) is_immutable: bool,
     pub(super) backup_at_file_format_change: bool,
     pub(super) no_create: bool,
-    pub(super) accepted_versions: StdVec<i32>,
-    pub(super) to_be_deleted: StdVec<VersionTime>,
     pub(super) enable_async_writes: bool,
     pub(super) clear_on_invalid_file: bool,
 }
-const _: () = {
-    assert!(size_of::<DbOptions>() == L::DBOptions_SIZE);
-    assert!(offset_of!(DbOptions, durability) == L::DBOptions_durability);
-    assert!(offset_of!(DbOptions, encryption_key) == L::DBOptions_encryption_key);
-    assert!(offset_of!(DbOptions, allow_file_format_upgrade) == L::DBOptions_allow_file_format_upgrade);
-    assert!(offset_of!(DbOptions, upgrade_callback) == L::DBOptions_upgrade_callback);
-    assert!(offset_of!(DbOptions, logger) == L::DBOptions_logger);
-    assert!(offset_of!(DbOptions, temp_dir) == L::DBOptions_temp_dir);
-    assert!(offset_of!(DbOptions, is_immutable) == L::DBOptions_is_immutable);
-    assert!(offset_of!(DbOptions, backup_at_file_format_change) == L::DBOptions_backup_at_file_format_change);
-    assert!(offset_of!(DbOptions, no_create) == L::DBOptions_no_create);
-    assert!(offset_of!(DbOptions, accepted_versions) == L::DBOptions_accepted_versions);
-    assert!(offset_of!(DbOptions, to_be_deleted) == L::DBOptions_to_be_deleted);
-    assert!(offset_of!(DbOptions, enable_async_writes) == L::DBOptions_enable_async_writes);
-    assert!(offset_of!(DbOptions, clear_on_invalid_file) == L::DBOptions_clear_on_invalid_file);
-};
 
 impl DbOptions {
     /// `DBOptions()`
@@ -106,15 +85,9 @@ impl DbOptions {
     /// # Safety
     /// `this` must be writable. The options must stay in place.
     unsafe fn construct(this: *mut Self) {
-        // SAFETY: same contract. The strings and lists come first, because they allocate.
+        // SAFETY: same contract.
         unsafe {
-            StdString::construct_from(&raw mut (*this).temp_dir, DBOPTIONS_SYS_TMP_DIR.get().as_bytes()); // Throws
-            let temp_dir = OnUnwind::new(&raw mut (*this).temp_dir, |dir| StdString::destroy(dir));
-            let accepted_versions = LocalVec(StdVec::copy_of(ACCEPTED_VERSIONS.get().as_slice())); // Throws
-            let to_be_deleted = StdVec::copy_of(DELETE_VERSIONS.get().as_slice()); // Throws
-            temp_dir.disarm();
-            (&raw mut (*this).accepted_versions).write(accepted_versions.into_inner());
-            (&raw mut (*this).to_be_deleted).write(to_be_deleted);
+            StdString::construct_from(&raw mut (*this).temp_dir, sys_tmp_dir()); // Throws
             (&raw mut (*this).durability).write(durability::FULL);
             (&raw mut (*this).encryption_key).write(core::ptr::null());
             (&raw mut (*this).allow_file_format_upgrade).write(true);
@@ -135,8 +108,6 @@ impl DbOptions {
     unsafe fn destroy(this: *mut Self) {
         // SAFETY: same contract. The last member comes first.
         unsafe {
-            (*this).to_be_deleted.free();
-            (*this).accepted_versions.free();
             StdString::destroy(&raw mut (*this).temp_dir);
             (*this).logger.reset();
             (&raw mut (*this).upgrade_callback).drop_in_place();

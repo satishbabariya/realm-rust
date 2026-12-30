@@ -5,12 +5,11 @@
 
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::{throw_no_such_table, Group};
 use crate::cxx::{operator_delete, OnUnwind};
 use crate::libstdcxx::{CxxBox, VecCell};
-use crate::mutex::Mutex;
 use crate::table::columns::{get_key_direct, init as table_init};
 use crate::table::index::refresh_index_accessors;
 use crate::table::misc::{
@@ -41,11 +40,11 @@ impl TableAccessors {
     }
 
     /// The accessor of the table, if there is one yet.
-    pub(super) fn get(&self, ndx: usize) -> Option<&Table> {
+    pub(super) fn get(&self, ndx: usize) -> Option<&'static Table> {
         if ndx >= self.0.len() {
             return None;
         }
-        // SAFETY: an accessor is complete before it is in its slot, and is not deleted.
+        // SAFETY: an accessor is complete before it is in its slot, and is never deleted.
         unsafe { self.slot(ndx).load(Ordering::Acquire).as_ref() }
     }
 
@@ -63,7 +62,7 @@ impl TableAccessors {
     }
 
     /// The accessors that exist, with their indexes.
-    fn iter(&self) -> impl Iterator<Item = (usize, &Table)> {
+    fn iter(&self) -> impl Iterator<Item = (usize, &'static Table)> + '_ {
         (0..self.len()).filter_map(|ndx| Some((ndx, self.get(ndx)?)))
     }
 
@@ -84,60 +83,39 @@ impl TableAccessors {
 /// a stale `TableRef` to it is likely to be found out.
 struct TableRecycler {
     /// `g_table_recycler_1`: where detached accessors go.
-    incoming: &'static VecCell<*mut Table>,
+    incoming: Vec<&'static Table>,
     /// `g_table_recycler_2`: from where they are taken. It is filled from the other when it is empty, which
     /// reverses the order.
-    outgoing: &'static VecCell<*mut Table>,
-    mutex: &'static Mutex,
+    outgoing: Vec<&'static Table>,
 }
 
-// SAFETY: the vectors are only used with the mutex locked. A detached table belongs to no thread.
+// SAFETY: a detached table belongs to no thread.
 unsafe impl Send for TableRecycler {}
-// SAFETY: as above.
-unsafe impl Sync for TableRecycler {}
 
-static TABLE_RECYCLER: OnceLock<TableRecycler> = OnceLock::new();
+static TABLE_RECYCLER: Mutex<TableRecycler> =
+    Mutex::new(TableRecycler { incoming: Vec::new(), outgoing: Vec::new() });
 
 /// `g_table_recycling_delay`
 const RECYCLING_DELAY: usize = 100;
 
-/// `*new T(value)`, which is not deleted.
-fn new_static<T>(value: T) -> &'static T {
-    // SAFETY: this constructs the object. It has no address yet, so nothing depends on that.
-    unsafe { &*CxxBox::construct(|this: *mut T| this.write(value)).into_raw() }
-}
-
-/// The static initializer of group.cpp.
-pub(super) fn init_table_recycler() {
-    let incoming = new_static(VecCell::new());
-    let outgoing = new_static(VecCell::new());
-    let mutex = new_static(Mutex::new());
-    let _ = TABLE_RECYCLER.set(TableRecycler { incoming, outgoing, mutex });
-}
-
 impl TableRecycler {
-    fn get() -> &'static TableRecycler {
-        TABLE_RECYCLER.get().expect("the static initializers have run")
+    fn get() -> MutexGuard<'static, TableRecycler> {
+        TABLE_RECYCLER.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn put(&self, table: &Table) {
-        let _lock = self.mutex.lock(); // Throws
-        self.incoming.push(table.as_ptr().cast()); // Throws
+    fn put(&mut self, table: &'static Table) {
+        self.incoming.push(table);
     }
 
     /// An accessor to use again, if there are enough.
-    fn take(&self) -> Option<&'static Table> {
-        let _lock = self.mutex.lock(); // Throws
-        if self.outgoing.len() == 0 {
-            while let Some(table) = self.incoming.pop() {
-                self.outgoing.push(table); // Throws
-            }
+    fn take(&mut self) -> Option<&'static Table> {
+        if self.outgoing.is_empty() {
+            self.outgoing.extend(self.incoming.drain(..).rev());
         }
         if self.outgoing.len() + self.incoming.len() <= RECYCLING_DELAY {
             return None;
         }
-        // SAFETY: the tables here are constructed, and are not deleted.
-        let table = unsafe { &*self.outgoing.pop()? };
+        let table = self.outgoing.pop()?;
         fully_detach(table);
         Some(table)
     }
@@ -163,18 +141,18 @@ impl Group {
     }
 
     /// Marks an accessor as detached, and gives it away.
-    fn retire(table: &Table, cookie: u32) {
+    fn retire(table: &'static Table, cookie: u32) {
         table_detach(table, cookie);
         TableRecycler::get().put(table); // Throws
     }
 
     /// The end of [`remove_table_at`](Self::remove_table_at), for an accessor that is detached.
-    pub(super) fn recycle(table: &Table) {
+    pub(super) fn recycle(table: &'static Table) {
         TableRecycler::get().put(table); // Throws
     }
 
     /// `create_table_accessor(ndx)`. Throws if there is no such table.
-    pub(super) fn create_table_accessor(&self, ndx: usize) -> &Table {
+    pub(super) fn create_table_accessor(&self, ndx: usize) -> &'static Table {
         let Some(table_ref) = self.table_node(ndx) else { throw_no_such_table() };
         let alloc = self.slab_alloc().as_ptr();
         // SAFETY: the ref is that of the table at this index. The group outlives the use of its accessors.
@@ -182,7 +160,8 @@ impl Group {
             let (is_writable, is_frozen) = (self.is_writable(), self.is_frozen());
             table_init(table, table_ref, self.as_ptr(), ndx, is_writable.into(), is_frozen.into()) // Throws
         };
-        let table = match TableRecycler::get().take() {
+        let recycled = TableRecycler::get().take();
+        let table = match recycled {
             Some(table) => {
                 // SAFETY: the allocator and the replication outlive the use of the accessor by this group.
                 unsafe { table.revive(self.repl_slot(), alloc, self.is_writable()) };
@@ -205,7 +184,7 @@ impl Group {
     }
 
     /// `do_get_table(ndx)`. Throws if there is no such table.
-    pub(super) fn table_at(&self, ndx: usize) -> &Table {
+    pub(super) fn table_at(&self, ndx: usize) -> &'static Table {
         if let Some(table) = self.accessors.get(ndx) {
             return table;
         }

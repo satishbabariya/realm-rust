@@ -23,9 +23,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::abi::array::{ArrayCell, LocalArray, MemRef};
 use crate::abi::layout as L;
-use crate::abi::vtable::{address_point, class_type_info, name_bytes, si_class_type_info, Slot};
-use crate::alloc::rtti::Vtable;
-use crate::alloc::{get_byte_size_from_header, Allocator, AllocatorMethods, SECTION_SIZE};
+use crate::abi::vtable::{address_point, class_type_info, name_bytes, Slot};
+use crate::alloc::{get_byte_size_from_header, Allocator, AllocatorKind, SECTION_SIZE};
 use crate::char_buffer::CharArray;
 use crate::cxx::{noexcept, operator_delete, try_catch_all, PendingException};
 use crate::file::{file_sync, get_path, prealloc, File};
@@ -275,7 +274,7 @@ impl SlabAlloc {
             };
         }
         init! {
-            base: Allocator::new(&raw const VTABLE_SLAB_ALLOC.methods),
+            base: Allocator::new(AllocatorKind::Slab),
             config: Cell::new(Config::DEFAULT),
             changes: RaceDetector::new(),
             mappings: Member::new(),
@@ -427,7 +426,7 @@ impl SlabAlloc {
     // --- Allocating nodes ---
 
     /// `do_alloc(size)`
-    fn alloc(&self, size: usize) -> MemRef {
+    pub(crate) fn alloc(&self, size: usize) -> MemRef {
         let _section = self.changes.enter(); // Throws
         let names = c"(size, get_file_path_for_assertions())";
         self.check(size < SECTION_SIZE, c"Assertion failed: size < (1 << section_shift)", 205, names, &[size]);
@@ -445,7 +444,7 @@ impl SlabAlloc {
     ///
     /// # Safety
     /// `addr` must be the address of the node at `ref`, which is not used again.
-    unsafe fn free(&self, r#ref: usize, addr: *mut u8) {
+    pub(crate) unsafe fn free(&self, r#ref: usize, addr: *mut u8) {
         let _section = self.changes.enter(); // Throws
         let is_in_file = r#ref < self.baseline();
         // SAFETY: same contract. A node in the file has no capacity in its header.
@@ -702,90 +701,3 @@ fn throw_invalid_free_space() -> ! {
 pub static TS_RETRY: [u8; 25] = name_bytes("N5realm9SlabAlloc5RetryE\0");
 #[export_name = "_ZTIN5realm9SlabAlloc5RetryE"]
 pub static TI_RETRY: [Slot; 2] = class_type_info(&TS_RETRY);
-
-// --- C++ names -------------------------------------------------------------------------
-
-pub static TS_SLAB_ALLOC: [u8; 19] = name_bytes("N5realm9SlabAllocE\0");
-pub static TI_SLAB_ALLOC: [Slot; 3] =
-    si_class_type_info(&TS_SLAB_ALLOC, crate::alloc::rtti::TI_ALLOCATOR.as_ptr().cast());
-pub(crate) static VTABLE_SLAB_ALLOC: Vtable = Vtable {
-    prefix: [Slot::new(core::ptr::null()), Slot::new(TI_SLAB_ALLOC.as_ptr().cast())],
-    methods: AllocatorMethods {
-        destroy: slab_alloc_d1,
-        delete: slab_alloc_d0,
-        verify: slab_alloc_verify,
-        do_alloc,
-        do_realloc,
-        do_free,
-        do_translate,
-        get_or_add_xover_mapping: mapping::get_or_add_xover_mapping,
-    },
-};
-
-/// `SlabAlloc::~SlabAlloc() noexcept`
-///
-/// # Safety
-/// `this` must be a [`SlabAlloc`], as for [`SlabAlloc::destroy`].
-pub unsafe extern "C" fn slab_alloc_d1(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { SlabAlloc::destroy(this.cast()) }
-}
-
-/// The deleting destructor.
-///
-/// # Safety
-/// As for [`slab_alloc_d1`], and `this` must be from `operator new`.
-pub unsafe extern "C" fn slab_alloc_d0(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe {
-        SlabAlloc::destroy(this.cast());
-        operator_delete(this, size_of::<SlabAlloc>());
-    }
-}
-
-/// `void verify() const`: empty without `REALM_DEBUG`.
-pub extern "C" fn slab_alloc_verify(_this: *const u8) {}
-
-/// `MemRef do_alloc(size_t size)`
-///
-/// # Safety
-/// `this` must be a [`SlabAlloc`].
-pub unsafe extern "C-unwind" fn do_alloc(this: *mut u8, size: usize) -> MemRef {
-    // SAFETY: same contract.
-    unsafe { &*this.cast::<SlabAlloc>() }.alloc(size) // Throws
-}
-
-/// `void do_free(ref_type, char* addr)`
-///
-/// # Safety
-/// `this` must be a [`SlabAlloc`]. `addr` must be the address of the node at `ref`, which is not used again.
-pub unsafe extern "C-unwind" fn do_free(this: *mut u8, r#ref: usize, addr: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { (*this.cast::<SlabAlloc>()).free(r#ref, addr) } // Throws
-}
-
-/// `MemRef do_realloc(ref_type, char* addr, size_t old_size, size_t new_size)`
-///
-/// # Safety
-/// As for [`do_free`]. The node must have at least the old size, which is not more than the new one.
-pub unsafe extern "C-unwind" fn do_realloc(
-    this: *mut u8,
-    r#ref: usize,
-    addr: *mut u8,
-    old_size: usize,
-    new_size: usize,
-) -> MemRef {
-    // SAFETY: same contract. The new node is not in the old one.
-    unsafe {
-        let this = &*this.cast::<SlabAlloc>();
-        let new = this.alloc(new_size); // Throws
-        new.addr.copy_from_nonoverlapping(addr, old_size);
-        this.free(r#ref, addr); // Throws
-        new
-    }
-}
-
-/// `char* do_translate(ref_type) const noexcept`: never called, because there is always a table.
-pub extern "C-unwind" fn do_translate(_this: *const u8, _ref: usize) -> *mut u8 {
-    null_mut()
-}

@@ -12,7 +12,6 @@ use core::mem::{offset_of, replace};
 use core::ptr::null_mut;
 
 use crate::abi::layout as L;
-use crate::cxx::OnUnwind;
 
 extern "C" {
     #[link_name = "_ZTCN5realm4util18MemoryOutputStreamE0_So"]
@@ -21,8 +20,6 @@ extern "C" {
     static VT_BASIC_STREAMBUF: [u8; 0];
     #[link_name = "_ZTCN5realm4util17MemoryInputStreamE0_Si"]
     static CV_ISTREAM_IN_MIS: [u8; 0];
-    #[link_name = "_ZTVSo"]
-    static VT_OSTREAM: [u8; 0];
     #[link_name = "_ZTVSt9basic_iosIcSt11char_traitsIcEE"]
     static VT_BASIC_IOS: [u8; 0];
     #[link_name = "_ZNSt6localeD1Ev"]
@@ -34,16 +31,10 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZNSt8ios_baseC2Ev"]
-    fn ios_base_c2(this: *mut u8);
-    #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE4initEPSt15basic_streambufIcS1_E"]
-    fn basic_ios_init(this: *mut u8, sb: *mut u8);
     #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE5imbueERKSt6locale"]
     fn basic_ios_imbue(ret: *mut u8, this: *mut u8, loc: *const u8) -> *mut u8;
     #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE5clearESt12_Ios_Iostate"]
     fn ios_clear(ios: *mut u8, state: i32);
-    #[link_name = "_ZNSt6localeC1Ev"]
-    fn locale_c1(l: *mut u8);
 }
 
 /// `std::locale`: a pointer to a shared implementation.
@@ -83,23 +74,6 @@ const _: () = assert!(offset_of!(Ios, fill_init) == L::BasicIos_M_fill_init);
 const _: () = assert!(offset_of!(Ios, ctype) == L::BasicIos_M_ctype);
 
 impl Ios {
-    /// `basic_ios()`, before `init`. The caller sets the vptr.
-    ///
-    /// # Safety
-    /// `this` must be writable, and the object must stay in place.
-    unsafe fn construct(this: *mut Self) {
-        // SAFETY: same contract.
-        unsafe {
-            ios_base_c2(this.cast());
-            (&raw mut (*this).tie).write(null_mut());
-            (&raw mut (*this).fill).write(0);
-            (&raw mut (*this).fill_init).write(false);
-            (&raw mut (*this).streambuf).write(null_mut());
-            (&raw mut (*this).ctype).write(null_mut());
-            (&raw mut (*this).num_put).write(null_mut());
-            (&raw mut (*this).num_get).write(null_mut());
-        }
-    }
 
     /// `std::ios_base::floatfield` and `std::ios_base::scientific`.
     pub(crate) const FLOATFIELD: u32 = 0x104;
@@ -165,21 +139,6 @@ pub(crate) struct Streambuf {
 const _: () = assert!(size_of::<Streambuf>() == L::MemoryOutputStreambuf_SIZE);
 
 impl Streambuf {
-    /// `basic_streambuf()`: no buffer, and the global locale.
-    ///
-    /// # Safety
-    /// `this` must be writable.
-    pub(crate) unsafe fn construct(this: *mut Self) {
-        // SAFETY: same contract.
-        unsafe {
-            (&raw mut (*this).vptr).write(vtable(&raw const VT_BASIC_STREAMBUF, 16));
-            (&raw mut (*this).get_area).write([null_mut(); 3]);
-            (&raw mut (*this).pbase).write(null_mut());
-            (&raw mut (*this).pptr).write(null_mut());
-            (&raw mut (*this).epptr).write(null_mut());
-            locale_c1((&raw mut (*this).locale).cast());
-        }
-    }
 
     /// `~basic_streambuf()`
     ///
@@ -204,44 +163,7 @@ pub(crate) struct Ostream {
 const _: () = assert!(size_of::<Ostream>() == L::StdOstream_SIZE);
 
 impl Ostream {
-    /// `std::ostream(streambuf)`
-    ///
-    /// # Safety
-    /// `this` must be writable, and the stream must stay in place. The buffer must be constructed,
-    /// and exist as long as the stream uses it.
-    pub(crate) unsafe fn construct(this: *mut Self, streambuf: *mut Streambuf) {
-        // SAFETY: same contract. The virtual base is first.
-        unsafe {
-            let ios = &raw mut (*this).ios;
-            Ios::construct(ios);
-            let on_unwind = OnUnwind::new(this, Self::destroy);
-            (&raw mut (*this).vptr).write(vtable(&raw const VT_OSTREAM, 24));
-            (&raw mut (*ios).vptr).write(vtable(&raw const VT_OSTREAM, 64));
-            basic_ios_init(ios.cast(), streambuf.cast()); // Throws
-            on_unwind.disarm();
-        }
-    }
 
-    /// `~basic_ostream()`
-    ///
-    /// # Safety
-    /// `this` must be constructed, and is not used again.
-    pub(crate) unsafe fn destroy(this: *mut Self) {
-        // SAFETY: same contract.
-        unsafe {
-            (&raw mut (*this).vptr).write(vtable(&raw const VT_OSTREAM, 24));
-            (&raw mut (*this).ios.vptr).write(vtable(&raw const VT_BASIC_IOS, 16));
-            ios_base_d2((&raw mut (*this).ios).cast());
-        }
-    }
-
-    pub(crate) fn ios(&mut self) -> &mut Ios {
-        &mut self.ios
-    }
-
-    pub(crate) fn as_ptr(&mut self) -> *mut u8 {
-        (&raw mut *self).cast()
-    }
 }
 
 /// A C++ `util::MemoryOutputStream`.

@@ -7629,3 +7629,17 @@ Lists, sets and dictionaries are Rust structs behind the traits `CollectionBase`
 - **`ObjList` still has a table of functions** (`ObjListPart`), because the query code calls it through one.
 - **Deleting an exported name can leave a table of functions that refers to it.** The assembler takes that, and the linker only
   complains when something needs the table. So after deleting names, link a program and look at every missing one.
+
+## The group, the allocators and the file writer have no C++ function tables
+
+- **There are three kinds of allocators** and nobody can add one, so `AllocatorKind` (`alloc.rs`) is an enum and `Allocator` matches
+  on it.
+- **What writes nodes is an `ArrayWriter`** (`output_stream.rs`): a stream for a copy of a file, `GroupWriter` for a commit.
+- **A `Group` is always a part of a `Transaction`**, so it has a pointer to it in the place of virtual functions. A write of a whole
+  file takes a `HistoryPart` in the place of the `TableWriter` classes.
+- **A `Group` starts with an `ArrayParent`.** The top array of a table has the group as its parent, and a table finds its group with
+  that pointer. Without it the first commit jumps to an address in the data of the group.
+- **The order in which static objects are made does not matter any more.** `group/startup.rs` copied it from C++, because it changed
+  what the heap returned later, and only unused bytes of the file depend on that.
+- The log of a backup gets one write for each line now. C++ wrote each part of a line on its own; the file has the same text.
+- `utilities.rs` does not ask the processor for SSE and AVX any more, because nothing used the answer.

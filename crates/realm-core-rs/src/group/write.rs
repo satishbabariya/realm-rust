@@ -3,21 +3,14 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::cell::Cell;
-use core::mem::offset_of;
-use core::ptr::null;
-
 use super::{target_file_format_version, DestroyGuard, Group, HistoryVersion, TYPE_HAS_REFS, TYPE_NORMAL};
-use crate::abi::array::{vtable_fn, ArrayCell, LocalArray, HEADER_SIZE};
+use crate::abi::array::{ArrayCell, LocalArray, HEADER_SIZE};
 use crate::abi::layout as L;
-use crate::abi::vtable::{address_point, class_type_info, name_bytes, si_class_type_info, Slot};
 use crate::alloc_slab::{Header, SlabAlloc, StreamingFooter};
-use crate::char_buffer::CharArray;
-use crate::cxx::{operator_delete, with_object, with_object_mut};
+use crate::cxx::with_object;
 use crate::file::{page_size, set_encryption_key, File};
 use crate::file_mapper::round_up_to_page_size;
-use crate::file_stream::FileStreambuf;
-use crate::memory_output_stream::Ostream;
+use crate::file_stream::FileStream;
 use crate::output_stream::OutputStream;
 
 fn tagged(value: u64) -> i64 {
@@ -29,131 +22,49 @@ fn tagged(value: u64) -> i64 {
 // ---------------------------------------------------------------------------
 
 /// `TableWriter::HistoryInfo`
-#[repr(C)]
 #[derive(Default)]
-pub struct HistoryInfo {
+struct HistoryInfo {
     history_ref: usize,
     history_type: i32,
     history_schema_version: i32,
     sync_file_id: u64,
 }
-const _: () = {
-    assert!(size_of::<HistoryInfo>() == L::Group_HistoryInfo_SIZE);
-    assert!(offset_of!(HistoryInfo, sync_file_id) == 16);
-};
 
-impl HistoryInfo {
-    pub(crate) fn without_file_id(self) -> Self {
-        HistoryInfo { sync_file_id: 0, ..self }
-    }
+/// What to write of the history of a group.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HistoryPart {
+    None,
+    All,
+    /// All but the number of this client. C++ has the class `NoClientFileIdWriter` for this.
+    WithoutFileId,
 }
 
-/// `Group::TableWriter`: writes the parts of a group. A derived class says what it writes.
-#[repr(C)]
-pub struct TableWriter {
-    vptr: *const u8,
-    group: Cell<*const Group>,
-}
-const _: () = assert!(offset_of!(TableWriter, group) == L::Group_TableWriter_m_group);
-
-impl TableWriter {
-    fn as_ptr(&self) -> *const u8 {
-        (&raw const *self).cast()
-    }
-
-    /// `write_names(out)`, which is virtual. Returns the ref of what it wrote. So do the next two.
-    fn write_names(&self, out: &mut OutputStream) -> usize {
-        type Write = extern "C-unwind" fn(&TableWriter, &mut OutputStream) -> usize;
-        // SAFETY: a writer has a vtable with this function.
-        unsafe { vtable_fn::<Write>(self.as_ptr(), L::TableWriter_write_names_VSLOT)(self, out) } // Throws
-    }
-
-    /// `write_tables(out)`, which is virtual.
-    fn write_tables(&self, out: &mut OutputStream) -> usize {
-        type Write = extern "C-unwind" fn(&TableWriter, &mut OutputStream) -> usize;
-        // SAFETY: as above.
-        unsafe { vtable_fn::<Write>(self.as_ptr(), L::TableWriter_write_tables_VSLOT)(self, out) } // Throws
-    }
-
-    /// `write_history(out)`, which is virtual.
-    fn write_history(&self, out: &mut OutputStream) -> HistoryInfo {
-        type Write = extern "C-unwind" fn(&TableWriter, &mut OutputStream) -> HistoryInfo;
-        // SAFETY: as above.
-        unsafe { vtable_fn::<Write>(self.as_ptr(), L::TableWriter_write_history_VSLOT)(self, out) } // Throws
-    }
-}
-
-/// `Group::DefaultTableWriter`, or a class with the same members that derives from it.
-#[repr(C)]
-pub struct DefaultTableWriter {
-    base: TableWriter,
-    should_write_history: bool,
-}
-const _: () = {
-    assert!(size_of::<DefaultTableWriter>() == L::Group_DefaultTableWriter_SIZE);
-    assert!(
-        offset_of!(DefaultTableWriter, should_write_history) == L::Group_DefaultTableWriter_m_should_write_history
-    );
-};
-
-impl DefaultTableWriter {
-    pub(crate) fn new(should_write_history: bool) -> Self {
-        // SAFETY: the vtable is that of the class.
-        unsafe { Self::with_vtable(&VTABLE_DEFAULT_TABLE_WRITER, should_write_history) }
-    }
-
-    /// # Safety
-    /// The vtable must have the functions of this class, or others with the same parameters.
-    pub(crate) unsafe fn with_vtable(vtable: &'static [Slot; 7], should_write_history: bool) -> Self {
-        let base = TableWriter { vptr: address_point(vtable), group: Cell::new(null()) };
-        DefaultTableWriter { base, should_write_history }
-    }
-
-    /// The group that is written.
-    fn group(&self) -> &Group {
-        // SAFETY: a group sets this before it uses the writer.
-        unsafe { self.base.group.get().as_ref() }.expect("the writer has a group")
-    }
-
-    /// `write_history(out)`: nothing for a group without a history, or if the history is not wanted.
-    pub(crate) fn write_history(&self, out: &mut OutputStream) -> HistoryInfo {
-        let group = self.group();
+impl Group {
+    /// `DefaultTableWriter::write_history(out)`: nothing for a group without a history, or if the history is not
+    /// wanted.
+    fn write_history(&self, out: &OutputStream, part: HistoryPart) -> HistoryInfo {
         let mut info = HistoryInfo::default();
-        let history_ref = group.history_ref();
+        let history_ref = self.history_ref();
         if history_ref != 0 {
-            let HistoryVersion { history_type, history_schema_version, .. } = HistoryVersion::of(group.top());
-            if !self.should_write_history || history_type == 0 {
+            let HistoryVersion { history_type, history_schema_version, .. } = HistoryVersion::of(self.top());
+            if part == HistoryPart::None || history_type == 0 {
                 return info;
             }
             info.history_type = history_type;
             info.history_schema_version = history_schema_version;
             // SAFETY: the history is a tree of nodes in the allocator of the group.
             info.history_ref = unsafe {
-                let history = LocalArray::new(group.slab_alloc().as_ptr());
+                let history = LocalArray::new(self.slab_alloc().as_ptr());
                 history.init_from_ref(history_ref);
                 history.write_all(out, true) // Throws
             };
         }
-        info.sync_file_id = group.sync_file_id();
+        if part != HistoryPart::WithoutFileId {
+            info.sync_file_id = self.sync_file_id();
+        }
         info
     }
 }
-
-pub static TS_TABLE_WRITER: [u8; 28] = name_bytes("N5realm5Group11TableWriterE\0");
-pub static TI_TABLE_WRITER: [Slot; 2] = class_type_info(&TS_TABLE_WRITER);
-
-pub static TS_DEFAULT_TABLE_WRITER: [u8; 35] = name_bytes("N5realm5Group18DefaultTableWriterE\0");
-pub static TI_DEFAULT_TABLE_WRITER: [Slot; 3] =
-    si_class_type_info(&TS_DEFAULT_TABLE_WRITER, TI_TABLE_WRITER.as_ptr().cast());
-pub static VTABLE_DEFAULT_TABLE_WRITER: [Slot; 7] = [
-    Slot::new(null()),
-    Slot::new(TI_DEFAULT_TABLE_WRITER.as_ptr().cast()),
-    Slot::new(default_table_writer_write_names as *const u8),
-    Slot::new(default_table_writer_write_tables as *const u8),
-    Slot::new(default_table_writer_write_history as *const u8),
-    Slot::new(default_table_writer_d1 as *const u8),
-    Slot::new(default_table_writer_d0 as *const u8),
-];
 
 // ---------------------------------------------------------------------------
 // Writing
@@ -161,16 +72,17 @@ pub static VTABLE_DEFAULT_TABLE_WRITER: [Slot; 7] = [
 
 /// `Array array(alloc); array.create(type); array.write(out, true)`, and frees the node at the end of the
 /// scope that the guard is in.
-fn write_empty_list(list: &ArrayCell, out: &mut OutputStream) -> usize {
+fn write_empty_list(list: &ArrayCell, out: &OutputStream) -> usize {
     // SAFETY: the caller made the node, which has nothing below it.
     unsafe { list.write_all(out, true) } // Throws
 }
 
 /// Writes all but the header and the footer. Returns the ref of the top array, and the size of the file up
 /// to its end.
-fn write_nodes(out: &mut OutputStream, writer: &TableWriter, version: u64) -> (usize, usize) {
-    let names_ref = writer.write_names(out); // Throws
-    let tables_ref = writer.write_tables(out); // Throws
+fn write_nodes(out: &OutputStream, group: &Group, version: u64, part: HistoryPart) -> (usize, usize) {
+    // SAFETY: the arrays of an attached group are trees of nodes.
+    let (names_ref, tables_ref) =
+        unsafe { (group.table_names().write_all(out, true), group.tables().write_all(out, true)) }; // Throws
 
     let write_top = |alloc: &SlabAlloc| {
         alloc.attach_empty(); // Throws
@@ -186,7 +98,7 @@ fn write_nodes(out: &mut OutputStream, writer: &TableWriter, version: u64) -> (u
         let mut top_len = 3;
 
         if version != 0 {
-            let history = writer.write_history(out); // Throws
+            let history = group.write_history(out, part); // Throws
 
             // The free list: the positions, sizes and versions of the free chunks.
             let lists = [new_array(), new_array(), new_array()];
@@ -227,65 +139,38 @@ fn write_nodes(out: &mut OutputStream, writer: &TableWriter, version: u64) -> (u
     unsafe { with_object(|alloc| SlabAlloc::construct(alloc), |alloc| SlabAlloc::destroy(alloc), write_top) } // Throws
 }
 
-/// `Group::write(out, file_format_version, table_writer, no_top_array, pad_for_encryption, version)`
-///
-/// # Safety
-/// `out` must be a constructed `std::ostream`.
-unsafe fn write_stream(
-    out: *mut u8,
-    file_format_version: i32,
-    writer: &TableWriter,
-    no_top_array: bool,
-    pad_for_encryption: bool,
-    version: u64,
-) {
-    // SAFETY: same contract.
-    let mut out = unsafe { OutputStream::new(out) };
-    let file_format_version = match file_format_version {
-        _ if no_top_array => 0,
-        0 => target_file_format_version(0, 0),
-        version => version,
-    };
-    out.write(Header::streaming(file_format_version).as_bytes()); // Throws
-
-    let (top_ref, file_size) =
-        if no_top_array { (0, size_of::<Header>()) } else { write_nodes(&mut out, writer, version) }; // Throws
-
-    if pad_for_encryption {
-        let size = file_size + size_of::<StreamingFooter>();
-        let padding_size = round_up_to_page_size(size) - size;
-        if padding_size != 0 {
-            let padding = CharArray::zeroed(padding_size); // Throws
-            // SAFETY: the array has this size.
-            out.write(unsafe { core::slice::from_raw_parts(padding.as_ptr(), padding_size) }); // Throws
-        }
-    }
-
-    // `StreamingFooter`
-    let mut footer = [0; size_of::<StreamingFooter>()];
-    footer[..8].copy_from_slice(&(top_ref as u64).to_ne_bytes());
-    footer[8..].copy_from_slice(&L::SlabAlloc_footer_magic_cookie.to_ne_bytes());
-    out.write(&footer); // Throws
+/// The bytes from here to the end of the last page, if the footer of the file is to be at that end.
+fn padding_before_footer(file_size: usize) -> usize {
+    let size = file_size + size_of::<StreamingFooter>();
+    round_up_to_page_size(size) - size
 }
 
 impl Group {
-    /// `write(out, pad, version, writer)`
-    ///
-    /// # Safety
-    /// `out` must be a constructed `std::ostream`.
-    unsafe fn write(&self, out: *mut u8, pad: bool, version: u64, writer: &TableWriter) {
-        writer.group.set(self);
-        let no_top_array = !self.top().is_attached();
-        // SAFETY: same contract.
-        unsafe { write_stream(out, self.file_format_version(), writer, no_top_array, pad, version) } // Throws
+    /// `write(out, pad_for_encryption, version, writer)`. Without a version, only the tables are written.
+    fn write(&self, out: &OutputStream, pad_for_encryption: bool, version: u64, part: HistoryPart) {
+        let has_top_array = self.top().is_attached();
+        let file_format_version = match self.file_format_version() {
+            _ if !has_top_array => 0,
+            0 => target_file_format_version(0, 0),
+            version => version,
+        };
+        out.write(Header::streaming(file_format_version).as_bytes()); // Throws
+
+        let (top_ref, file_size) =
+            if has_top_array { write_nodes(out, self, version, part) } else { (0, size_of::<Header>()) }; // Throws
+        if pad_for_encryption {
+            out.write(&vec![0; padding_before_footer(file_size)]); // Throws
+        }
+
+        // `StreamingFooter`
+        let mut footer = [0; size_of::<StreamingFooter>()];
+        footer[..8].copy_from_slice(&(top_ref as u64).to_ne_bytes());
+        footer[8..].copy_from_slice(&L::SlabAlloc_footer_magic_cookie.to_ne_bytes());
+        out.write(&footer); // Throws
     }
 
     /// `write(file, encryption_key, version, writer)`
-    pub(crate) fn write_file(&self, file: &File, key: Option<&[u8; 64]>, version: u64, writer: &DefaultTableWriter) {
-        self.write_file_with(file, key, version, &writer.base) // Throws
-    }
-
-    fn write_file_with(&self, file: &File, key: Option<&[u8; 64]>, version: u64, writer: &TableWriter) {
+    pub(crate) fn write_file(&self, file: &File, key: Option<&[u8; 64]>, version: u64, part: HistoryPart) {
         /// The largest buffer: 1/256 of the data, at most this.
         const MAX_BUFFER_SIZE: usize = 64 * 1024 * 1024;
         set_encryption_key(file, key); // Throws
@@ -294,63 +179,17 @@ impl Group {
         while buffer_size < min_size {
             buffer_size <<= 1;
         }
-        // SAFETY: this constructs the buffer and then the stream, which are used only here.
-        unsafe {
-            let construct = |streambuf| FileStreambuf::construct(streambuf, file, buffer_size); // Throws
-            with_object_mut(construct, |streambuf| FileStreambuf::destroy(streambuf), |streambuf| {
-                let streambuf = &raw mut *streambuf;
-                let construct = |out| Ostream::construct(out, streambuf.cast());
-                with_object_mut(construct, |out| Ostream::destroy(out), |out| {
-                    out.ios().set_exceptions(L::IosBase_failbit_badbit);
-                    self.write(out.as_ptr(), key.is_some(), version, writer); // Throws
-                    (*streambuf).flush(); // Throws
-                });
-            });
-        }
+        let out = OutputStream::new(FileStream::new(file, buffer_size));
+        self.write(&out, key.is_some(), version, part); // Throws
+        out.flush(); // Throws
     }
 
     /// `write(path, encryption_key, version, write_history)`: makes a new file.
     pub(crate) fn write_path(&self, path: &[u8], key: Option<&[u8; 64]>, version: u64, write_history: bool) {
+        let part = if write_history { HistoryPart::All } else { HistoryPart::None };
         File::with_new(|file| {
             file.open(path, L::File_access_ReadWrite, L::File_create_Must, 0); // Throws
-            self.write_file(file, key, version, &DefaultTableWriter::new(write_history)); // Throws
+            self.write_file(file, key, version, part); // Throws
         });
     }
-
-}
-
-// ---------------------------------------------------------------------------
-// C++ names
-// ---------------------------------------------------------------------------
-
-/// `ref_type Group::DefaultTableWriter::write_names(_impl::OutputStream&)`
-pub extern "C-unwind" fn default_table_writer_write_names(this: &DefaultTableWriter, out: &mut OutputStream) -> usize {
-    // SAFETY: the array of an attached group is a tree of nodes.
-    unsafe { this.group().table_names().write_all(out, true) } // Throws
-}
-
-/// `ref_type Group::DefaultTableWriter::write_tables(_impl::OutputStream&)`
-pub extern "C-unwind" fn default_table_writer_write_tables(this: &DefaultTableWriter, out: &mut OutputStream) -> usize {
-    // SAFETY: as above.
-    unsafe { this.group().tables().write_all(out, true) } // Throws
-}
-
-/// `HistoryInfo Group::DefaultTableWriter::write_history(_impl::OutputStream&)`
-pub extern "C-unwind" fn default_table_writer_write_history(
-    this: &DefaultTableWriter,
-    out: &mut OutputStream,
-) -> HistoryInfo {
-    this.write_history(out) // Throws
-}
-
-/// `~DefaultTableWriter()`: nothing to do.
-pub extern "C" fn default_table_writer_d1(_this: *mut DefaultTableWriter) {}
-
-/// The deleting destructor.
-///
-/// # Safety
-/// `this` must be from `new`, and is not used again.
-pub unsafe extern "C" fn default_table_writer_d0(this: *mut DefaultTableWriter) {
-    // SAFETY: same contract.
-    unsafe { operator_delete(this.cast(), size_of::<DefaultTableWriter>()) }
 }

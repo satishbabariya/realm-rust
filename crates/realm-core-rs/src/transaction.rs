@@ -6,9 +6,6 @@
 //! `advance_read` and the other functions that take an observer, and the
 //! `log_stage` map (`statics`).
 //!
-//! transaction.o was the only definer of the `Transaction` vtable, RTTI and the
-//! inline virtuals `is_frozen` / `get_repl`; all are defined here.
-//!
 //! Release build: `REALM_ASSERT` compiles to nothing; `REALM_UNREACHABLE`
 //! calls `util::terminate`.
 
@@ -16,12 +13,12 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::{Cell, OnceCell};
+use core::ffi::CStr;
 use core::mem::offset_of;
 use core::ptr::{null, null_mut};
 
 use crate::abi::array::{ArrayCell, LocalArray};
 use crate::abi::layout as L;
-use crate::abi::vtable::{address_point, name_bytes, si_class_type_info, Slot};
 use crate::catch::{catch, ExceptionPtr, StdException};
 use crate::cxx::{noexcept, operator_delete, OnUnwind};
 use crate::db::async_helper::{db_async_end_write, db_async_sync_to_disk};
@@ -34,7 +31,7 @@ use crate::db::{
     ReadLockInfo, SharedPtr, TransactionRef, VersionId, LEVEL_ERROR, LEVEL_INFO, LEVEL_TRACE,
 };
 use crate::group_writer::committer::GroupCommitter;
-use crate::group::{fake_target_file_format, group_get_child_ref, group_update_child_ref, Group, TI_GROUP};
+use crate::group::{fake_target_file_format, Group};
 use crate::history::History;
 use crate::libstdcxx::StdVec;
 use crate::mutex::{Condition, Locked, Mutex};
@@ -50,9 +47,6 @@ pub(crate) mod advance_read;
 pub(crate) mod import;
 pub(crate) mod observe;
 pub(crate) mod replicate;
-mod statics;
-
-pub(crate) use statics::init_statics;
 
 /// `IndexType::General`
 const INDEX_TYPE_GENERAL: i32 = 1;
@@ -70,6 +64,15 @@ pub(crate) enum Stage {
 }
 
 impl Stage {
+    /// The name in the log.
+    fn name(self) -> &'static CStr {
+        match self {
+            Stage::Ready => c"",
+            Stage::Reading => c"read",
+            Stage::Writing => c"write",
+            Stage::Frozen => c"frozen",
+        }
+    }
 }
 
 /// `Transaction::AsyncState`: what the transaction does with the write lock for asynchronous writes.
@@ -135,55 +138,6 @@ pub struct Transaction {
     /// The number of the transaction in log messages.
     log_id: u32,
 }
-const _: () = {
-    assert!(size_of::<Transaction>() == L::Transaction_SIZE && offset_of!(Transaction, group) == 0);
-    assert!(offset_of!(Transaction, db) == L::Transaction_db);
-    assert!(offset_of!(Transaction, history_read) == L::Transaction_m_history_read);
-    assert!(offset_of!(Transaction, history) == L::Transaction_m_history);
-    assert!(offset_of!(Transaction, read_lock) == L::Transaction_m_read_lock);
-    assert!(
-        offset_of!(Transaction, oldest_version_not_persisted) == L::Transaction_m_oldest_version_not_persisted
-    );
-    assert!(offset_of!(Transaction, commit_exception) == L::Transaction_m_commit_exception);
-    assert!(offset_of!(Transaction, async_commit_has_failed) == L::Transaction_m_async_commit_has_failed);
-    assert!(offset_of!(Transaction, async_mutex) == L::Transaction_m_async_mutex);
-    assert!(offset_of!(Transaction, async_condition) == L::Transaction_m_async_cv);
-    assert!(offset_of!(Transaction, async_stage) == L::Transaction_m_async_stage);
-    assert!(offset_of!(Transaction, request_time) == L::Transaction_m_request_time_point);
-    assert!(offset_of!(Transaction, waiting_for_write_lock) == L::Transaction_m_waiting_for_write_lock);
-    assert!(offset_of!(Transaction, waiting_for_sync) == L::Transaction_m_waiting_for_sync);
-    assert!(offset_of!(Transaction, stage) == L::Transaction_m_transact_stage);
-    assert!(offset_of!(Transaction, log_id) == L::Transaction_m_log_id);
-};
-
-// --- vtable / RTTI ---------------------------------------------------------------
-
-pub static TRANSACTION_TYPEINFO_NAME: [u8; 22] = name_bytes("N5realm11TransactionE\0");
-
-pub static TRANSACTION_TYPEINFO: [Slot; 3] =
-    si_class_type_info(&TRANSACTION_TYPEINFO_NAME, TI_GROUP.as_ptr().cast());
-
-pub static TRANSACTION_VTABLE: [Slot; 8] = [
-    Slot::new(core::ptr::null()),
-    Slot::new(TRANSACTION_TYPEINFO.as_ptr().cast()),
-    Slot::new(transaction_d1 as *const u8),
-    Slot::new(transaction_d0 as *const u8),
-    Slot::new(group_get_child_ref as *const u8),
-    Slot::new(group_update_child_ref as *const u8),
-    Slot::new(transaction_is_frozen as *const u8),
-    Slot::new(transaction_get_repl as *const u8),
-];
-
-/// `bool Transaction::is_frozen() const noexcept` (inline virtual)
-pub extern "C" fn transaction_is_frozen(this: &Transaction) -> bool {
-    this.stage() == Stage::Frozen
-}
-
-/// `Replication* const* Transaction::get_repl() const` (inline virtual):
-/// `db->get_repl()`, the address of `DB::m_replication`. Without a database this is not null either.
-pub extern "C" fn transaction_get_repl(this: &Transaction) -> *mut *mut u8 {
-    this.shared_db().get().wrapping_add(L::DB_m_replication).cast()
-}
 
 // --- construction / destruction --------------------------------------------------
 
@@ -202,8 +156,7 @@ impl Transaction {
     ) {
         // SAFETY: same contract. This writes all fields before it makes a reference.
         let (this, on_unwind) = unsafe {
-            Group::construct(this.cast(), alloc.cast());
-            this.cast::<*const u8>().write(address_point(&TRANSACTION_VTABLE));
+            Group::construct(&raw mut (*this).group, this, alloc.cast());
             (&raw mut (*this).db).write(Cell::new(db.clone()));
             (&raw mut (*this).history_read).write(OnceCell::new());
             (&raw mut (*this).history).write(Cell::new(null()));
@@ -225,12 +178,10 @@ impl Transaction {
         // SAFETY: the read lock keeps the version, and the caller has the write lock if this can write.
         unsafe { this.group.attach_shared(read_lock, stage == Stage::Writing) }; // Throws
         if this.db().logger().is_some() {
-            // SAFETY: the statics exist before `main`.
-            let name = unsafe { statics::log_stage_lookup(stage as i32) }.unwrap_or_default();
             this.trace(
                 c"Start %1 %2: %3 ref %4",
                 &[
-                    Printable::bytes(name.to_bytes()),
+                    Printable::bytes(stage.name().to_bytes()),
                     this.log_id(),
                     Printable::uint(read_lock.version),
                     Printable::uint(read_lock.top_ref),
@@ -250,7 +201,7 @@ impl Transaction {
             (&raw mut (*this).commit_exception).drop_in_place();
             (&raw mut (*this).history_read).drop_in_place();
             (&raw mut (*this).db).drop_in_place();
-            Group::destroy(this.cast());
+            Group::destroy(&raw mut (*this).group);
         }
     }
 
@@ -270,6 +221,16 @@ impl Transaction {
     /// The group that the transaction is.
     pub(crate) fn group(&self) -> &Group {
         &self.group
+    }
+
+    /// `is_frozen()`
+    pub(crate) fn is_frozen(&self) -> bool {
+        self.stage() == Stage::Frozen
+    }
+
+    /// `get_repl()`: where the database has the pointer to its replication. The transaction must not have ended.
+    pub(crate) fn repl_slot(&self) -> *const *mut u8 {
+        self.db().repl_slot()
     }
 
     fn shared_db(&self) -> &SharedPtr {
@@ -360,19 +321,11 @@ impl Transaction {
     }
 }
 
-/// # Safety
-/// `this` must be constructed, and is not used again.
-pub unsafe extern "C" fn transaction_d1(this: *mut Transaction) {
-    // SAFETY: same contract.
-    unsafe { Transaction::destroy(this) }
-}
-
-/// The deleting destructor.
+/// `delete this`
 ///
 /// # Safety
-/// `this` must be constructed, and is not used again.
-/// `this` must be from `new`.
-pub unsafe extern "C" fn transaction_d0(this: *mut Transaction) {
+/// `this` must be constructed and from `new`, and is not used again.
+pub(crate) unsafe fn delete(this: *mut Transaction) {
     // SAFETY: same contract.
     unsafe {
         Transaction::destroy(this);
@@ -702,8 +655,12 @@ pub unsafe fn async_complete_writes(this: &Transaction, when_synchronized: &mut 
             this.async_stage.set(AsyncStage::Syncing);
             this.commit_exception.set(ExceptionPtr::NULL);
             // get a callback on the helper thread, in which to sync to disk
-            // SAFETY: same contract.
-            let mut f = unsafe { statics::new_async_complete_lambda(this, when_synchronized.take()) }; // Throws
+            let when_synchronized = when_synchronized.take();
+            let transaction: *const Transaction = this;
+            let mut f = UniqueFunction::new(move || {
+                // SAFETY: same contract.
+                noexcept(|| unsafe { (*transaction).sync_commits(&when_synchronized) })
+            }); // Throws
             db_async_sync_to_disk(this.db(), &mut f); // Throws
         }
         _ => {}

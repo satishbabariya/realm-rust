@@ -539,7 +539,6 @@ pub unsafe fn format_to(
 /// # Safety
 /// `ret` must be writable for a `std::string`, which must stay in place. The rest is as
 /// for [`format_to`].
-#[export_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
 pub unsafe extern "C-unwind" fn format(
     ret: *mut u8,
     fmt: *const u8,

@@ -644,7 +644,6 @@ pub unsafe fn write_static(fd: i32, pos: i64, data: *const u8, size: usize) {
 ///
 /// # Safety
 /// `data` must be readable for `size` bytes.
-#[export_name = "_ZN5realm4util4File5writeElPKcm"]
 pub unsafe extern "C-unwind" fn file_write(this: &File, pos: i64, data: *const u8, size: usize) {
     this.assert_attached(746);
     if !this.is_encrypted() {
@@ -660,7 +659,6 @@ pub unsafe extern "C-unwind" fn file_write(this: &File, pos: i64, data: *const u
 }
 
 /// `SizeType get_file_pos()`.
-#[export_name = "_ZN5realm4util4File12get_file_posEv"]
 pub extern "C-unwind" fn get_file_pos(this: &File) -> i64 {
     // SAFETY: this only needs a descriptor.
     let pos = unsafe { lseek(this.fd.get(), 0, SEEK_CUR) };
@@ -743,7 +741,6 @@ pub fn prealloc_if_supported(this: &File, offset: i64, size: i64) -> bool {
 }
 
 /// `void seek(SizeType position)`.
-#[export_name = "_ZN5realm4util4File4seekEl"]
 pub extern "C-unwind" fn seek(this: &File, position: i64) {
     this.assert_attached(1029);
     seek_static(this.fd.get(), position) // Throws

@@ -25,18 +25,17 @@
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::CStr;
 use core::mem::offset_of;
-use core::ptr::null;
 
 use crate::abi::array::{destroy_ref, Array, ArrayCell, DestroyDeepGuard, LocalArray};
 use crate::abi::layout as L;
-use crate::abi::vtable::{address_point, name_bytes, si_class_type_info, Slot};
 use crate::alloc_slab::SlabAlloc;
 use crate::array::write_ref;
-use crate::cxx::{operator_delete, OnUnwind};
+use crate::cxx::OnUnwind;
 use crate::db::durability;
 use crate::error_codes::code;
 use crate::file_mapper::round_up_to_page_size;
 use crate::libstdcxx::{CxxBox, LocalVec, Movable, OwnedVec, StdVec, VecCell};
+use crate::output_stream::{ArrayWriter, DUMMY_CHECKSUM};
 use crate::rb_tree::{Cursor, RbTree};
 use crate::throw::Class;
 use crate::top_ref_map::TopRefMap;
@@ -162,100 +161,25 @@ fn add_to_size_map(list: &[FreeSpaceEntry], chunks: &mut ChunkCursor<'_>) {
     }
 }
 
-// --- InMemoryWriter --------------------------------------------------------------------
+// --- Nodes -----------------------------------------------------------------------------
 
-/// Writes a node of `size` bytes, with a checksum in place of its first 4 bytes.
+/// Writes a node, with [`DUMMY_CHECKSUM`] in place of its first 4 bytes.
 ///
 /// # Safety
-/// `data` must be readable and `dest` writable for `size` bytes, which must be at least 4.
-unsafe fn write_node(dest: *mut u8, data: *const u8, size: usize, checksum: u32) {
-    // SAFETY: same contract. The new node is in free space, so it does not overlap the old one.
+/// `dest` must be writable for the size of the node, and not overlap it.
+unsafe fn write_node(dest: *mut u8, node: &[u8]) {
+    let (_, rest) = node.split_at(DUMMY_CHECKSUM.len());
+    // SAFETY: same contract.
     unsafe {
-        dest.cast::<[u8; 4]>().write(checksum.to_ne_bytes());
-        dest.add(4).copy_from_nonoverlapping(data.add(4), size - 4);
+        dest.cast::<[u8; 4]>().write(DUMMY_CHECKSUM);
+        dest.add(DUMMY_CHECKSUM.len()).copy_from_nonoverlapping(rest.as_ptr(), rest.len());
     }
 }
 
-/// `InMemoryWriter`: writes nodes to a file that is only in memory.
-#[repr(C)]
-struct InMemoryWriter {
-    vptr: *const u8,
-    owner: *const GroupWriter<'static>,
-    _alloc: *const SlabAlloc,
-}
-const _: () = assert!(size_of::<InMemoryWriter>() == 24);
-// SAFETY: it has no pointer to itself.
-unsafe impl Movable for InMemoryWriter {}
-
-unsafe extern "C" fn in_memory_writer_d1(_this: *mut InMemoryWriter) {}
-
-/// # Safety
-/// `this` must be from `new`, and is not used again.
-unsafe extern "C" fn in_memory_writer_d0(this: *mut InMemoryWriter) {
-    // SAFETY: same contract.
-    unsafe { operator_delete(this.cast(), size_of::<InMemoryWriter>()) }
-}
-
-/// `ref_type InMemoryWriter::write_array(const char*, size_t, uint32_t)`
-///
-/// # Safety
-/// `data` must be a node of `size` bytes.
-unsafe extern "C-unwind" fn in_memory_writer_write_array(
-    this: &InMemoryWriter,
-    data: *const u8,
-    size: usize,
-    checksum: u32,
-) -> usize {
-    // SAFETY: the owner has this while it writes.
-    let owner = unsafe { &*this.owner };
-    let position = owner.get_free_space(size); // Throws
-    let dest = owner.alloc.translate_memory_pos(position);
-    check(
-        !dest.is_null() && dest.addr() & 7 == 0,
-        c"Assertion failed: dest_addr && (reinterpret_cast<size_t>(dest_addr) & 7) == 0",
-        50,
-    );
-    // SAFETY: same contract. The file has free space there.
-    unsafe { write_node(dest, data, size, checksum) };
-    position
-}
-
-// --- RTTI and vtables (only group_writer.o emits them) -------------------------------------
-
-extern "C" {
-    #[link_name = "_ZTIN5realm5_impl15ArrayWriterBaseE"]
-    static TI_ARRAY_WRITER_BASE: u8;
-}
-
-static TS_GROUP_WRITER: [u8; 22] = name_bytes("N5realm11GroupWriterE\0");
-static TS_IN_MEMORY_WRITER: [u8; 25] = name_bytes("N5realm14InMemoryWriterE\0");
-static TI_GROUP_WRITER: [Slot; 3] = si_class_type_info(&TS_GROUP_WRITER, &raw const TI_ARRAY_WRITER_BASE);
-static TI_IN_MEMORY_WRITER: [Slot; 3] = si_class_type_info(&TS_IN_MEMORY_WRITER, &raw const TI_ARRAY_WRITER_BASE);
-
-/// offset-to-top, typeinfo, D1, D0, `write_array`.
-static GROUP_WRITER_VTABLE: [Slot; 5] = [
-    Slot::new(null()),
-    Slot::new(TI_GROUP_WRITER.as_ptr().cast()),
-    Slot::new(group_writer_d1 as *const u8),
-    Slot::new(group_writer_d0 as *const u8),
-    Slot::new(group_writer_write_array as *const u8),
-];
-static IN_MEMORY_WRITER_VTABLE: [Slot; 5] = [
-    Slot::new(null()),
-    Slot::new(TI_IN_MEMORY_WRITER.as_ptr().cast()),
-    Slot::new(in_memory_writer_d1 as *const u8),
-    Slot::new(in_memory_writer_d0 as *const u8),
-    Slot::new(in_memory_writer_write_array as *const u8),
-];
-const _: () = assert!(L::ArrayWriterBase_write_array_VSLOT == 16);
-
 // --- GroupWriter -----------------------------------------------------------------------
 
-/// `GroupWriter`. The nodes that it writes come back to it through its vtable, so it is changed only
-/// through cells.
-#[repr(C)]
+/// `GroupWriter`. The nodes that it writes come back to it, so it is changed only through cells.
 pub struct GroupWriter<'a> {
-    vptr: *const u8,
     group: &'a Transaction,
     alloc: &'a SlabAlloc,
     durability: u16,
@@ -283,29 +207,6 @@ pub struct GroupWriter<'a> {
     size_map: UnsafeCell<SizeMap>,
     evacuation_progress: VecCell<usize>,
 }
-const _: () = {
-    assert!(size_of::<GroupWriter>() == L::GroupWriter_SIZE);
-    assert!(offset_of!(GroupWriter, group) == L::GroupWriter_m_group);
-    assert!(offset_of!(GroupWriter, alloc) == L::GroupWriter_m_alloc);
-    assert!(offset_of!(GroupWriter, durability) == L::GroupWriter_m_durability);
-    assert!(offset_of!(GroupWriter, window_mgr) == L::GroupWriter_m_window_mgr);
-    assert!(offset_of!(GroupWriter, free_positions) == L::GroupWriter_m_free_positions);
-    assert!(offset_of!(GroupWriter, free_lengths) == L::GroupWriter_m_free_lengths);
-    assert!(offset_of!(GroupWriter, free_versions) == L::GroupWriter_m_free_versions);
-    assert!(offset_of!(GroupWriter, current_version) == L::GroupWriter_m_current_version);
-    assert!(offset_of!(GroupWriter, oldest_reachable_version) == L::GroupWriter_m_oldest_reachable_version);
-    assert!(offset_of!(GroupWriter, top_ref_map) == L::GroupWriter_m_top_ref_map);
-    assert!(offset_of!(GroupWriter, any_new_unreachables) == L::GroupWriter_m_any_new_unreachables);
-    assert!(offset_of!(GroupWriter, free_space_size) == L::GroupWriter_m_free_space_size);
-    assert!(offset_of!(GroupWriter, locked_space_size) == L::GroupWriter_m_locked_space_size);
-    assert!(offset_of!(GroupWriter, evacuation_limit) == L::GroupWriter_m_evacuation_limit);
-    assert!(offset_of!(GroupWriter, backoff) == L::GroupWriter_m_backoff);
-    assert!(offset_of!(GroupWriter, logical_size) == L::GroupWriter_m_logical_size);
-    assert!(offset_of!(GroupWriter, not_free_in_file) == L::GroupWriter_m_not_free_in_file);
-    assert!(offset_of!(GroupWriter, under_evacuation) == L::GroupWriter_m_under_evacuation);
-    assert!(offset_of!(GroupWriter, size_map) == L::GroupWriter_m_size_map);
-    assert!(offset_of!(GroupWriter, evacuation_progress) == L::GroupWriter_m_evacuation_progress);
-};
 
 impl<'a> GroupWriter<'a> {
     /// `GroupWriter(transaction, durability, write_marker)`
@@ -319,7 +220,6 @@ impl<'a> GroupWriter<'a> {
         // something throws.
         unsafe {
             let window_mgr = WriteWindowMgr::new(alloc, durability, write_marker); // Throws
-            (&raw mut (*this).vptr).write(address_point(&GROUP_WRITER_VTABLE));
             (&raw mut (*this).group).write(group);
             (&raw mut (*this).alloc).write(alloc);
             (&raw mut (*this).durability).write(durability);
@@ -957,27 +857,18 @@ impl GroupWriter<'_> {
         let alloc = self.alloc;
         let group = self.group.group();
         let top = group.top();
-        let in_memory_writer = alloc.is_in_memory().then(|| {
-            let vptr = address_point(&IN_MEMORY_WRITER_VTABLE);
-            CxxBox::new(InMemoryWriter { vptr, owner: (&raw const *self).cast(), _alloc: alloc }) // Throws
-        });
-        let writer: *mut u8 = match &in_memory_writer {
-            Some(writer) => (&raw const **writer).cast_mut().cast(),
-            None => (&raw const *self).cast_mut().cast(),
-        };
-
-        // SAFETY: both are writers. The group has valid nodes.
+        // SAFETY: the group has valid nodes.
         unsafe {
-            let names_ref = group.table_names().write_modified(writer, true); // Throws
-            let tables_ref = group.tables().write_modified(writer, true); // Throws
+            let names_ref = group.table_names().write_modified(self, true); // Throws
+            let tables_ref = group.tables().write_modified(self, true); // Throws
             top.set(L::Group_s_table_name_ndx, names_ref as i64); // Throws
             top.set(L::Group_s_table_refs_ndx, tables_ref as i64); // Throws
             if let Some(history_ref) = top.try_get(HISTORY_NDX).filter(|r#ref| *r#ref != 0) {
-                let history_ref = write_ref(history_ref as usize, top.allocator(), writer, true); // Throws
+                let history_ref = write_ref(history_ref as usize, top.allocator(), self, true); // Throws
                 top.set(HISTORY_NDX, history_ref as i64); // Throws
             }
             if top.len() > EVACUATION_NDX {
-                self.write_evacuation_state(writer); // Throws
+                self.write_evacuation_state(); // Throws
             }
         }
 
@@ -1026,15 +917,11 @@ impl GroupWriter<'_> {
             top: top_ref,
             end,
         }); // Throws
-        drop(in_memory_writer);
         top_ref
     }
 
     /// Writes how far the move of data is, or removes that if there is none.
-    ///
-    /// # Safety
-    /// `writer` must be an `ArrayWriterBase`.
-    unsafe fn write_evacuation_state(&self, writer: *mut u8) {
+    fn write_evacuation_state(&self) {
         let top = self.top();
         let state_ref = top.get_ref(EVACUATION_NDX);
         if self.evacuation_limit.get() == 0 && self.backoff.get() == 0 {
@@ -1052,8 +939,8 @@ impl GroupWriter<'_> {
         }
         state.set(1, self.backoff.get()); // Throws
         self.evacuation_progress.iter().for_each(|ndx| state.push(ndx as i64)); // Throws
-        // SAFETY: same contract.
-        let state_ref = unsafe { state.write_modified(writer, false) }; // Throws
+        // SAFETY: the array is attached.
+        let state_ref = unsafe { state.write_modified(self, false) }; // Throws
         top.set(EVACUATION_NDX, state_ref as i64); // Throws
     }
 
@@ -1120,10 +1007,9 @@ impl GroupWriter<'_> {
     /// # Safety
     /// `dest` must be writable for the size of the node.
     unsafe fn write_node_of(array: &ArrayCell, dest: *mut u8) {
-        const DUMMY_CHECKSUM: u32 = 0x4141_4141;
         check(dest.addr() & 7 == 0, c"Assertion failed: is_aligned(dest_addr)", 1373);
         // SAFETY: same contract. The array is attached.
-        unsafe { write_node(dest, array.as_ptr().header(), array.byte_size(), DUMMY_CHECKSUM) }
+        unsafe { write_node(dest, core::slice::from_raw_parts(array.as_ptr().header(), array.byte_size())) }
     }
 
     /// Writes the lists of free space and the top array.
@@ -1193,49 +1079,31 @@ impl GroupWriter<'_> {
     }
 }
 
-// --- C++ names -------------------------------------------------------------------------
-
-/// `~GroupWriter()`
-///
-/// # Safety
-/// `this` must be constructed, and is not used again.
-pub unsafe extern "C" fn group_writer_d1(this: *mut GroupWriter<'_>) {
-    // SAFETY: same contract.
-    unsafe { GroupWriter::destroy(this) }
-}
-
-/// `~GroupWriter()`, then `operator delete`.
-///
-/// # Safety
-/// `this` must be constructed, and is not used again.
-/// The writer must be from `new`.
-pub unsafe extern "C" fn group_writer_d0(this: *mut GroupWriter<'_>) {
-    // SAFETY: same contract.
-    unsafe {
-        GroupWriter::destroy(this);
-        operator_delete(this.cast(), size_of::<GroupWriter>());
+impl ArrayWriter for GroupWriter<'_> {
+    /// Writes a node to free space, in the file or (as `InMemoryWriter` does in C++) in memory.
+    fn write_array(&self, node: &[u8]) -> usize {
+        let size = node.len();
+        let position = self.get_free_space(size); // Throws
+        if self.alloc.is_in_memory() {
+            let dest = self.alloc.translate_memory_pos(position);
+            check(
+                !dest.is_null() && dest.addr() & 7 == 0,
+                c"Assertion failed: dest_addr && (reinterpret_cast<size_t>(dest_addr) & 7) == 0",
+                50,
+            );
+            // SAFETY: the file has free space there.
+            unsafe { write_node(dest, node) };
+            return position;
+        }
+        self.with_windows(|windows| {
+            let window = windows.window(position, size); // Throws
+            let dest = window.translate(position);
+            check(dest.addr() & 7 == 0, c"Assertion failed: is_aligned(dest_addr)", 1355);
+            window.read_barrier(dest, size); // Throws
+            // SAFETY: the window has the space, which is free.
+            unsafe { write_node(dest, node) };
+            window.write_barrier(dest, size);
+        });
+        position
     }
-}
-
-/// `ref_type GroupWriter::write_array(const char*, size_t, uint32_t)`
-///
-/// # Safety
-/// `data` must be a node of `size` bytes.
-pub unsafe extern "C-unwind" fn group_writer_write_array(
-    this: &GroupWriter<'_>,
-    data: *const u8,
-    size: usize,
-    checksum: u32,
-) -> usize {
-    let position = this.get_free_space(size); // Throws
-    this.with_windows(|windows| {
-        let window = windows.window(position, size); // Throws
-        let dest = window.translate(position);
-        check(dest.addr() & 7 == 0, c"Assertion failed: is_aligned(dest_addr)", 1355);
-        window.read_barrier(dest, size); // Throws
-        // SAFETY: same contract. The window has the space, which is free.
-        unsafe { write_node(dest, data, size, checksum) };
-        window.write_barrier(dest, size);
-    });
-    position
 }

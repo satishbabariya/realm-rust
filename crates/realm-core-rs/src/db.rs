@@ -27,11 +27,13 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::{OnceCell, Cell, UnsafeCell};
-use core::ffi::{c_char, CStr};
+use core::ffi::CStr;
 use core::mem::{offset_of, MaybeUninit};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Arc, PoisonError, Weak};
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStrExt;
+use std::sync::{Arc, OnceLock, PoisonError, Weak};
 
 use crate::abi::layout as L;
 use crate::abi::vtable::{address_point, Slot};
@@ -47,7 +49,7 @@ use crate::replication::Replication;
 use crate::serializer::s_bytes;
 use crate::throw::Class;
 use crate::to_string::with_built;
-use crate::transaction::{close as transaction_close, initialize_replication, transaction_d0, Stage, Transaction};
+use crate::transaction::{close as transaction_close, initialize_replication, Stage, Transaction};
 pub(crate) use crate::types::Printable;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
@@ -269,6 +271,11 @@ impl Db {
     /// `is_attached()`
     pub(crate) fn is_attached(&self) -> bool {
         self.fake_read_lock().is_some() || !self.info.get().is_null()
+    }
+
+    /// Where the pointer to the replication is, which is null for a database without one.
+    pub(crate) fn repl_slot(&self) -> *const *mut u8 {
+        self.replication.as_ptr().cast_const().cast()
     }
 
     /// `get_replication()`
@@ -634,7 +641,7 @@ unsafe fn delete_transaction(transaction: *mut Transaction) {
     // SAFETY: same contract. The class has no subclass.
     unsafe {
         transaction_close(&*transaction); // Throws
-        transaction_d0(transaction);
+        crate::transaction::delete(transaction);
     }
 }
 
@@ -883,51 +890,8 @@ pub unsafe fn db_call_with_lock(realm_path: &StdString, callback: &CallbackWithL
     })
 }
 
-// ---------------------------------------------------------------------------
-// Static initialization: `DBOptions::sys_tmp_dir`
-// ---------------------------------------------------------------------------
-
-/// A `std::string` that `init_statics` constructs.
-#[repr(transparent)]
-pub struct StaticString(UnsafeCell<MaybeUninit<StdString>>);
-// SAFETY: `init_statics` runs before there is another thread. After that, the string is only read,
-// until the process exits.
-unsafe impl Sync for StaticString {}
-
-impl StaticString {
-    pub(crate) fn get(&'static self) -> &'static StdString {
-        // SAFETY: the static initializer runs before the code that uses the string.
-        unsafe { &*self.0.get().cast() }
-    }
-}
-
-/// `std::string DBOptions::sys_tmp_dir`
-pub static DBOPTIONS_SYS_TMP_DIR: StaticString = StaticString(UnsafeCell::new(MaybeUninit::zeroed()));
-
-/// `_GLOBAL__sub_I_db.cpp`: `sys_tmp_dir = getenv("TMPDIR") ? getenv("TMPDIR") : ""`
-/// and the destructor's `atexit` registration. Run from group.rs's
-/// init-order hook, at the oracle's position.
-///
-/// # Safety
-/// This must run once, before there is another thread.
-pub(crate) unsafe fn init_statics() {
-    extern "C" {
-        fn getenv(name: *const c_char) -> *const c_char;
-        fn __cxa_atexit(f: unsafe extern "C" fn(*mut u8), arg: *mut u8, dso: *mut u8) -> i32;
-        static __dso_handle: u8;
-    }
-    /// # Safety
-    /// `string` must be constructed, and is not used again.
-    unsafe extern "C" fn destroy(string: *mut u8) {
-        // SAFETY: same contract.
-        unsafe { StdString::destroy(string.cast()) }
-    }
-    let string = DBOPTIONS_SYS_TMP_DIR.0.get().cast::<StdString>();
-    // SAFETY: same contract. The string stays in place, and nothing changes the environment.
-    unsafe {
-        let value = getenv(c"TMPDIR".as_ptr());
-        let value = if value.is_null() { b"" } else { CStr::from_ptr(value).to_bytes() };
-        StdString::construct_from(string, value); // Throws
-        __cxa_atexit(destroy, string.cast(), (&raw const __dso_handle).cast_mut());
-    }
+/// `DBOptions::get_sys_tmp_dir()`: `$TMPDIR`, or nothing.
+pub(crate) fn sys_tmp_dir() -> &'static [u8] {
+    static DIR: OnceLock<OsString> = OnceLock::new();
+    DIR.get_or_init(|| std::env::var_os("TMPDIR").unwrap_or_default()).as_bytes()
 }
