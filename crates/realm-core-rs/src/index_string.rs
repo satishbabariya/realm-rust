@@ -16,11 +16,12 @@ mod find;
 mod fulltext;
 mod modify;
 
+use crate::alloc::AllocRef;
 use core::cell::Cell;
 use core::marker::PhantomData;
 use core::ops::Deref;
 
-use crate::abi::array::{ArrayCell, NodeView};
+use crate::array::{ArrayCell, NodeView};
 use crate::abi::layout as L;
 use crate::btree::BTree;
 use crate::collection_parent::elem::I64;
@@ -46,12 +47,8 @@ pub(crate) struct StringIndex {
 
 impl StringIndex {
     /// A new index without entries. The caller must give it a parent, or free its nodes.
-    ///
-    /// # Safety
-    /// `alloc` must be a valid allocator that outlives the index.
-    pub(crate) unsafe fn create(column: ClusterColumn, alloc: *const u8) -> Box<Self> {
-        // SAFETY: same contract.
-        let root = unsafe { ArrayCell::new(alloc) };
+    pub(crate) fn create(column: ClusterColumn, alloc: AllocRef) -> Box<Self> {
+        let root = ArrayCell::new(alloc);
         modify::create_node(&root, true); // Throws
         Box::new(StringIndex { column: Cell::new(column), root })
     }
@@ -65,7 +62,7 @@ impl StringIndex {
         unsafe {
             let root = ArrayCell::new(parent.allocator());
             root.init_from_ref(parent.get_ref(ndx));
-            root.set_parent(parent.as_array_parent(), ndx);
+            root.set_parent(parent.place(ndx));
             Box::new(StringIndex { column: Cell::new(column), root })
         }
     }
@@ -76,13 +73,12 @@ impl StringIndex {
     /// `parent` must outlive the index, and stay in place. Element `ndx` must be for the ref of this index.
     pub(crate) unsafe fn set_parent(&self, parent: &ArrayCell, ndx: usize) {
         // SAFETY: same contract.
-        unsafe { self.root.set_parent(parent.as_array_parent(), ndx) }
+        self.root.set_parent(unsafe { parent.place(ndx) })
     }
 
     /// `update_from_parent()`: attaches the index to the ref in its parent, which can be another one than before.
     pub(crate) fn update_from_parent(&self) {
-        // SAFETY: the parent is alive, and has the ref of the index.
-        unsafe { self.root.as_ptr().init_from_parent() }
+        self.root.init_from_parent()
     }
 
     /// `refresh_accessor_tree(column)`: [`Self::update_from_parent`], and sets the column.
@@ -200,7 +196,7 @@ impl<'a> List<'a> {
         // SAFETY: the element is the ref of a list in the same allocator. The node stays in place during `'a`.
         unsafe {
             let list = KeyList::at(node.allocator(), node.get_ref(ndx));
-            list.set_parent(node.as_array_parent(), ndx);
+            list.set_parent(node.place(ndx));
             List(list, PhantomData)
         }
     }

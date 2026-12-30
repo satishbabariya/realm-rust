@@ -55,11 +55,6 @@ pub unsafe fn ctor_c1(
 }
 
 member!(
-    /// `Allocator& Obj::get_alloc() const`: the table, which has the allocator at its start.
-    get_alloc(obj) -> *mut u8 { obj.table().as_ptr() }
-);
-
-member!(
     /// `void Obj::checked_update_if_needed() const`
     checked_update_if_needed(obj) { obj.checked_refresh() }
 );

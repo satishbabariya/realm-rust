@@ -1,10 +1,11 @@
 //! `BasicArray` and `BasicArrayNull`: `float` or `double` numbers, side by side. One NaN stands for null.
 
+use crate::alloc::AllocRef;
 use core::marker::PhantomData;
 use core::ops::Range;
 
 use super::child::Accessor;
-use crate::abi::array::Array;
+use crate::array::Array;
 
 /// `f32` or `f64`.
 pub(crate) trait Real: Copy + PartialEq {
@@ -45,11 +46,8 @@ real!(f64, 0x7ff8_0000_0000_00aa);
 pub(crate) struct Reals<T>(Array, PhantomData<T>);
 
 impl<T: Real> Reals<T> {
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        Reals(unsafe { Array::new(alloc) }, PhantomData)
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        Reals(Array::new(alloc), PhantomData)
     }
 
     pub(crate) fn create(&mut self) {

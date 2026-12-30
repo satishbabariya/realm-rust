@@ -1,7 +1,8 @@
 //! `Collection::get_any(QueryCtrlBlock&, Mixed, size_t)`: the values at a path into nested collections and links.
 
+use crate::alloc::AllocRef;
 use super::path::Elem;
-use crate::abi::array::LocalArray;
+use crate::array::LocalArray;
 use crate::btree::BTree;
 use crate::collection_parent::elem::{MixE, StrE};
 use crate::group::Group;
@@ -12,21 +13,27 @@ use crate::types::{data_type as dt, Mixed, ObjLink};
 const COLLECTION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/collection.cpp");
 
 /// `Collection::QueryCtrlBlock`
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct PathSearch {
     pub(crate) path: Vec<Elem>,
     /// The values for each time that the end of the path is reached.
     /// Their data is in the file, which does not change meanwhile.
     pub(crate) matches: Vec<Vec<Mixed<'static>>>,
     pub(crate) path_only_unary_keys: bool,
-    pub(crate) alloc: *const u8,
+    pub(crate) alloc: Option<AllocRef>,
     pub(crate) group: *const Group,
 }
 
 impl PathSearch {
     /// `path_only_unary_keys` starts false: the values are those of a list.
     pub(crate) fn new() -> Self {
-        PathSearch { path_only_unary_keys: false, alloc: core::ptr::null(), group: core::ptr::null(), ..Default::default() }
+        PathSearch {
+            path: Vec::new(),
+            matches: Vec::new(),
+            path_only_unary_keys: false,
+            alloc: None,
+            group: core::ptr::null(),
+        }
     }
 
     /// `Collection::get_any(ctrl, value, index)`: adds the values in `value` for the path from `index`.
@@ -36,6 +43,10 @@ impl PathSearch {
     pub(crate) unsafe fn get_any(&mut self, value: Mixed, index: usize) {
         // SAFETY: same contract.
         unsafe { self.visit(value, index) } // Throws
+    }
+
+    fn allocator(&self) -> AllocRef {
+        self.alloc.expect("a search has an allocator")
     }
 
     fn push(&mut self, value: Mixed) {
@@ -79,12 +90,12 @@ impl PathSearch {
         if r#ref == 0 {
             return;
         }
-        let alloc = self.alloc;
+        let alloc = self.allocator();
         let element = self.path[index].clone();
         // SAFETY: same contract. The dictionary has a tree with the keys and one with the values.
         unsafe {
             let top = LocalArray::new(alloc);
-            top.as_ptr().init_from_ref(r#ref);
+            top.init_from_ref(r#ref);
             let keys = BTree::<StrE>::at(alloc, top.get_ref(0));
             if keys.len() == 0 {
                 return;
@@ -128,7 +139,7 @@ impl PathSearch {
         }
         let element = self.path[index].clone();
         // SAFETY: same contract.
-        let list = unsafe { BTree::<MixE>::at(self.alloc, r#ref) };
+        let list = unsafe { BTree::<MixE>::at(self.allocator(), r#ref) };
         let len = list.len();
         let range = match element {
             Elem::Index(usize::MAX) => len.saturating_sub(1)..len,

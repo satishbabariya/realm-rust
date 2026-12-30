@@ -1,10 +1,11 @@
 //! `ArraySmallBlobs`: the bytes of all elements in one blob.
 
+use crate::alloc::AllocRef;
 use core::ops::Range;
 
 use super::blob::Blob;
 use super::child::{attach, Accessor, Child};
-use crate::abi::array::{Array, NodeView};
+use crate::array::{Array, NodeView};
 use crate::abi::layout as L;
 
 const ENDS: usize = 0;
@@ -29,11 +30,8 @@ impl SmallBlobs {
         SmallBlobs { root, ends, blob: Blob::beside(array), nulls, has_zero }
     }
 
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(super) unsafe fn new(alloc: *const u8, has_zero: bool) -> Self {
-        // SAFETY: same contract.
-        Self::beside(unsafe { &Array::new(alloc) }, has_zero)
+    pub(super) fn new(alloc: AllocRef, has_zero: bool) -> Self {
+        Self::beside(&Array::new(alloc), has_zero)
     }
 
     /// The order in which this makes the nodes decides where they are.

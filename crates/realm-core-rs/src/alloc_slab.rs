@@ -23,7 +23,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::error::noexcept;
-use crate::abi::array::{ArrayCell, LocalArray, MemRef};
+use crate::array::{ArrayCell, LocalArray, MemRef};
 use crate::abi::layout as L;
 use crate::alloc::{get_byte_size_from_header, Allocator, AllocatorKind, SECTION_SIZE};
 use crate::char_buffer::CharArray;
@@ -32,7 +32,7 @@ use crate::db::WriteMonitor;
 use crate::file::{file_sync, prealloc, File};
 use crate::libstdcxx::{LocalVec, Movable, OwnedVec};
 use crate::mutex::Mutex;
-use crate::node::get_capacity_from_header;
+use crate::alloc::AllocRef;
 use crate::race_detector::RaceDetector;
 use crate::rb_tree::{Cursor, RbTree};
 use crate::types::Printable;
@@ -302,6 +302,13 @@ impl SlabAlloc {
         (&raw const *self).cast_mut().cast()
     }
 
+    /// This as the allocator of accessors, which must all be gone before it is.
+    pub(crate) fn alloc_ref(&self) -> AllocRef {
+        // SAFETY: a slab allocator is valid and stays in place. The nodes go away with it, so nothing that has a node is used after
+        // it.
+        unsafe { AllocRef::new(self.as_ptr().cast()) }
+    }
+
     /// `is_attached()`
     pub(crate) fn is_attached(&self) -> bool {
         self.attach_mode.get() != AttachMode::None
@@ -358,14 +365,11 @@ impl SlabAlloc {
     /// # Safety
     /// `top_ref` must be 0 or the ref of an array in the attached file.
     pub(crate) unsafe fn with_top_array<R>(&self, top_ref: usize, f: impl FnOnce(&ArrayCell) -> R) -> R {
-        // SAFETY: same contract.
-        let top = unsafe {
-            let top = LocalArray::new(self.as_ptr());
-            if top_ref != 0 {
-                top.init_from_ref(top_ref); // Throws
-            }
-            top
-        };
+        let top = LocalArray::new(self.alloc_ref());
+        if top_ref != 0 {
+            // SAFETY: same contract.
+            unsafe { top.init_from_ref(top_ref) } // Throws
+        }
         f(&top) // Throws
     }
 
@@ -412,7 +416,7 @@ impl SlabAlloc {
             if is_in_file {
                 get_byte_size_from_header(addr)
             } else {
-                get_capacity_from_header(addr)
+                (*addr.cast::<crate::format::Header>()).capacity()
             }
         };
         if self.free_space.get() == FreeSpace::Invalid {

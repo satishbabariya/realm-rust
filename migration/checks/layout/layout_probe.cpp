@@ -161,79 +161,41 @@ int main()
     std::printf("// Regenerate with `make layout-check LAYOUT_UPDATE=1`.\n\n");
 
     // Node / Array (offsets are from the start of the Array object)
-    SZ(Array);
-    OFF(Array, m_data);
-    OFF(Array, m_ref);
-    OFF(Array, m_alloc);
-    OFF(Array, m_size);
-    OFF(Array, m_parent);
-    OFF(Array, m_ndx_in_parent);
-    OFF(Array, m_missing_parent_update);
-    OFF(Array, m_lbound);
-    OFF(Array, m_ubound);
-    OFF(Array, m_width);
-    OFF(Array, m_is_inner_bptree_node);
-    OFF(Array, m_has_refs);
-    OFF(Array, m_context_flag);
     {
         alignas(Array) static char buf[sizeof(Array)];
         Array* a = reinterpret_cast<Array*>(buf);
         const ArrayParent* ap = a;
-        std::printf("pub const Array_ARRAYPARENT_BASE: usize = %zu;\n",
-                    size_t(reinterpret_cast<const char*>(ap) - reinterpret_cast<const char*>(a)));
     }
 
     // Allocator
-    OFF(Allocator, m_baseline);
     SZ(MemRef);
 
     // Decimal128 / Mixed
     SZ(Decimal128);
-    SZ(Mixed);
-    OFF(Mixed, m_type);
     std::printf("pub const OPTIONAL_BID32_SIZE: usize = %zu;\n", sizeof(std::optional<Decimal128::Bid32>));
     std::printf("pub const OPTIONAL_BID64_SIZE: usize = %zu;\n", sizeof(std::optional<Decimal128::Bid64>));
 
     // function: an Itanium pointer-to-virtual-member holds 1 + that offset.
-    OFF(Allocator, m_is_read_only);
-    SZ(Allocator);
-    OFF(Allocator, m_ref_translation_ptr);
-    OFF(Allocator, m_content_versioning_counter);
-    OFF(Allocator, m_storage_versioning_counter);
-    OFF(Allocator, m_instance_versioning_counter);
     std::printf("pub const Allocator_section_shift: usize = %d;\n", Allocator::section_shift);
     {
         using RefTranslation = Allocator::RefTranslation;
-        SZ(RefTranslation);
-        OFF(RefTranslation, mapping_addr);
-        OFF(RefTranslation, cookie);
-        OFF(RefTranslation, lowest_possible_xover_offset);
-        OFF(RefTranslation, xover_mapping_addr);
-        OFF(RefTranslation, xover_mapping_base);
-        OFF(RefTranslation, encrypted_mapping);
-        OFF(RefTranslation, xover_encrypted_mapping);
     }
     std::printf("pub const Node_initial_capacity: usize = %zu;\n", size_t(Node::initial_capacity));
     std::printf("pub const max_array_size: usize = %zu;\n", size_t(max_array_size));
     std::printf("pub const max_array_payload_aligned: usize = %zu;\n", size_t(max_array_payload_aligned));
     std::printf("pub const ErrorCodes_WrongTransactionState: i32 = %d;\n", int(ErrorCodes::WrongTransactionState));
-    SZ(BinaryData);
     std::printf("pub const NodeHeader_type_Normal: i32 = %d;\n", int(NodeHeader::type_Normal));
     std::printf("pub const NodeHeader_type_HasRefs: i32 = %d;\n", int(NodeHeader::type_HasRefs));
     std::printf("pub const NodeHeader_type_InnerBptreeNode: i32 = %d;\n", int(NodeHeader::type_InnerBptreeNode));
     std::printf("pub const NodeHeader_wtype_Bits: i32 = %d;\n", int(NodeHeader::wtype_Bits));
     std::printf("pub const NodeHeader_wtype_Ignore: i32 = %d;\n", int(NodeHeader::wtype_Ignore));
-    SZ(ArrayBlob);
     std::printf("pub const ArrayBlob_max_binary_size: usize = %zu;\n", size_t(ArrayBlob::max_binary_size));
 
     // ArraySmallBlobs
-    SZ(StringData);
 
     // ArrayDecimal128
     {
         alignas(ArrayDecimal128) static char buf[sizeof(ArrayDecimal128)];
-        std::printf("pub const ArrayDecimal128_ARRAY_BASE: usize = %zu;\n",
-                    base_off(reinterpret_cast<ArrayDecimal128*>(buf)));
     }
 
     // ArrayTimestamp
@@ -241,7 +203,6 @@ int main()
         alignas(ArrayTimestamp) static char buf[sizeof(ArrayTimestamp)];
     }
     // start of its class's _ZTV symbol, read off a constructed object.
-    SZ(ArrayInteger);
     SZ(Timestamp);
     OFF(Timestamp, m_seconds);
     OFF(Timestamp, m_nanoseconds);
@@ -250,7 +211,6 @@ int main()
         auto pmf = &ArrayParent::get_child_ref;
         std::uintptr_t words[2];
         std::memcpy(words, &pmf, sizeof(words));
-        std::printf("pub const ArrayParent_get_child_ref_VSLOT: usize = %zu;\n", size_t(words[0] - 1));
     }
 
     // ArrayFixedBytes<ObjectId, 12> / <UUID, 16> and their Null variants
@@ -259,8 +219,6 @@ int main()
     std::printf("pub const OPTIONAL_OBJECTID_SIZE: usize = %zu;\n", sizeof(std::optional<ObjectId>));
     std::printf("pub const OPTIONAL_UUID_SIZE: usize = %zu;\n", sizeof(std::optional<UUID>));
     std::printf("pub const NodeHeader_wtype_Multiply: i32 = %d;\n", int(NodeHeader::wtype_Multiply));
-    std::printf("pub const Mixed_TYPE_OBJECTID: u32 = %d;\n", int(Mixed(ObjectId()).m_type));
-    std::printf("pub const Mixed_TYPE_UUID: u32 = %d;\n", int(Mixed(UUID()).m_type));
     {
         // The null sentinels array_fixed_bytes.cpp builds at static-init time.
         auto bytes = [](const char* name, const unsigned char* p, size_t n) {
@@ -276,20 +234,12 @@ int main()
     }
 
     // ArrayUnsigned (a Node, not an Array)
-    SZ(Node);
-    SZ(ArrayUnsigned);
-    OFF(ArrayUnsigned, m_width);
-    OFF(ArrayUnsigned, m_ubound);
 
     // ArrayMixed
-    OFF(Mixed, int_val);
-    OFF(Mixed, string_val);
-    OFF(Mixed, link_val);
     {
         auto pmf = &ArrayParent::update_child_ref;
         std::uintptr_t words[2];
         std::memcpy(words, &pmf, sizeof(words));
-        std::printf("pub const ArrayParent_update_child_ref_VSLOT: usize = %zu;\n", size_t(words[0] - 1));
     }
     {
         ArrayMixed am(Allocator::get_default());
@@ -318,19 +268,6 @@ int main()
         auto* cl = reinterpret_cast<Cluster*>(cbuf);
         const ArrayParent* cp = cl;
     }
-    SZ(ClusterNodeState);
-    OFF(ClusterNodeState, mem);
-    OFF(ClusterNodeState, index);
-    SZ(ClusterNodeIteratorState);
-    OFF(ClusterNodeIteratorState, m_key_offset);
-    OFF(ClusterNodeIteratorState, m_current_index);
-    SZ(Obj);
-    OFF(Obj, m_table);
-    OFF(Obj, m_mem);
-    OFF(Obj, m_row_ndx);
-    OFF(Obj, m_storage_version);
-    OFF(Obj, m_version_counter);
-    OFF(Obj, m_valid);
     // Spec (spec.cpp)
     std::printf("pub const col_type_BackLink: i64 = %d;\n", int(col_type_BackLink));
     std::printf("pub const col_type_Link: i64 = %d;\n", int(col_type_Link));
@@ -383,13 +320,10 @@ int main()
             if (buf[k] == 1)
                 engaged = k;
         o->~OptStr();
-        std::printf("pub const OptionalStdString_SIZE: usize = %zu;\n", sizeof(OptStr));
-        std::printf("pub const OptionalStdString_engaged: usize = %zu;\n", engaged);
     }
     {
         // impl/output_stream.cpp
         using _impl::OutputStream;
-        SZ(OutputStream);
         std::ostringstream os;
         OutputStream out(os);
     }
@@ -538,7 +472,6 @@ int main()
     {
         // mixed.cpp: Mixed(const Obj&) reads the object's key and its table's key;
         // compare/hash/get_index_data switch on these DataType values.
-        OFF(Obj, m_key);
         std::printf("pub const ObjKey_null_value: i64 = %lld;\n", (long long)ObjKey().value);
         std::printf("pub const TableKey_null_value: u32 = %u;\n", TableKey::null_value);
         const std::pair<const char*, DataType> types[] = {
@@ -756,12 +689,6 @@ int main()
                 return size_t(raw - 1);
             }
         };
-        std::printf("pub const GlobalKey_SIZE: usize = %zu;\n", sizeof(GlobalKey));
-        GlobalKey k(7, 9);
-        std::uint64_t w[2];
-        std::memcpy(w, &k, 16);
-        std::printf("pub const GlobalKey_m_lo: usize = %d;\npub const GlobalKey_m_hi: usize = %d;\n",
-                    w[0] == 9 ? 0 : 8, w[0] == 7 ? 0 : 8);
     }
     {
         using namespace realm;
@@ -797,15 +724,6 @@ int main()
         // util/uri.cpp: Uri (five strings) and StatusWith<Uri>.
         using realm::util::Uri;
         using SWUri = realm::StatusWith<Uri>;
-        std::printf("pub const Uri_SIZE: usize = %zu;\n", sizeof(Uri));
-        std::printf("pub const Uri_m_scheme: usize = %zu;\n", offsetof(Uri, m_scheme));
-        std::printf("pub const Uri_m_auth: usize = %zu;\n", offsetof(Uri, m_auth));
-        std::printf("pub const Uri_m_path: usize = %zu;\n", offsetof(Uri, m_path));
-        std::printf("pub const Uri_m_query: usize = %zu;\n", offsetof(Uri, m_query));
-        std::printf("pub const Uri_m_frag: usize = %zu;\n", offsetof(Uri, m_frag));
-        std::printf("pub const StatusWithUri_SIZE: usize = %zu;\n", sizeof(SWUri));
-        std::printf("pub const StatusWithUri_m_status: usize = %zu;\n", offsetof(SWUri, m_status));
-        std::printf("pub const StatusWithUri_m_value: usize = %zu;\n", offsetof(SWUri, m_value));
         {
             // std::optional<Uri>: payload at +0, engaged flag after it.
             using OptUri = std::optional<Uri>;
@@ -816,9 +734,6 @@ int main()
             size_t engaged = sizeof(OptUri);
             for (size_t i = sizeof(Uri); i < sizeof(OptUri); ++i)
                 if (obuf[i] == 1) { engaged = i; break; }
-            std::printf("pub const OptionalUri_payload: usize = %zu;\n",
-                        size_t(reinterpret_cast<unsigned char*>(&**opt) - obuf));
-            std::printf("pub const OptionalUri_engaged: usize = %zu;\n", engaged);
             opt->~OptUri();
         }
     }
@@ -834,10 +749,7 @@ int main()
         OFF(PathElement, m_type);
         std::printf("pub const PathElement_Type_column: i32 = %d;\n", int(PathElement::Type::column));
         std::printf("pub const PathElement_Type_key: i32 = %d;\n", int(PathElement::Type::key));
-        OFF(StableIndex, m_is_column);
-        OFF(StableIndex, m_col_index);
         std::printf("pub const ColAttr_Collection: u32 = %d;\n", int(col_attr_Collection));
-        std::printf("pub const Mixed_TYPE_LINK: u32 = %d;\n", int(type_Link) + 1);
         using namespace _impl;
         std::printf("pub const Instruction_InsertGroupLevelTable: i64 = %d;\n", int(instr_InsertGroupLevelTable));
         std::printf("pub const Instruction_EraseGroupLevelTable: i64 = %d;\n", int(instr_EraseGroupLevelTable));
@@ -864,7 +776,6 @@ int main()
         OFF(SerialisationState, subquery_prefix_list);
         OFF(SerialisationState, group);
         OFF(SerialisationState, target_table);
-        SZ(WrappedAllocator);
         std::printf("pub const ConstTableRef_SIZE: usize = %zu;\n", sizeof(ConstTableRef));
         std::printf("pub const ColType_BackLink: u32 = %d;\n", int(col_type_BackLink));
         std::stringstream ss;
@@ -876,11 +787,6 @@ int main()
     {
         {
             // group_writer.cpp (unit 83)
-            std::printf("pub const GroupWriter_FreeSpaceEntry_SIZE: usize = %zu;\n", sizeof(GroupWriter::FreeSpaceEntry));
-            std::printf("pub const GroupWriter_FreeSpaceEntry_ref: usize = %zu;\n", offsetof(GroupWriter::FreeSpaceEntry, ref));
-            std::printf("pub const GroupWriter_FreeSpaceEntry_size: usize = %zu;\n", offsetof(GroupWriter::FreeSpaceEntry, size));
-            std::printf("pub const GroupWriter_FreeSpaceEntry_released_at_version: usize = %zu;\n",
-                        offsetof(GroupWriter::FreeSpaceEntry, released_at_version));
             std::printf("pub const WriteWindowMgr_num_map_windows: usize = %d;\n", WriteWindowMgr::num_map_windows);
             std::printf("pub const FileMapChar_SIZE: usize = %zu;\n", sizeof(util::File::Map<char>));
             std::printf("pub const Group_s_table_name_ndx: usize = %zu;\n", Group::s_table_name_ndx);
@@ -908,35 +814,8 @@ int main()
             std::printf("pub const SlabAlloc_free_space_Invalid: i32 = %d;\n", int(SlabAlloc::free_space_Invalid));
             std::printf("pub const SlabAlloc_minimal_alloc: usize = %d;\n", int(SlabAlloc::minimal_alloc));
             std::printf("pub const SlabAlloc_maximal_alloc: usize = %d;\n", int(SlabAlloc::maximal_alloc));
-            std::printf("pub const SlabAlloc_Config_SIZE: usize = %zu;\n", sizeof(SlabAlloc::Config));
-            std::printf("pub const SlabAlloc_Config_encryption_key: usize = %zu;\n", offsetof(SlabAlloc::Config, encryption_key));
-            std::printf("pub const SlabAlloc_Config_is_shared: usize = %zu;\n", offsetof(SlabAlloc::Config, is_shared));
-            std::printf("pub const SlabAlloc_Config_read_only: usize = %zu;\n", offsetof(SlabAlloc::Config, read_only));
-            std::printf("pub const SlabAlloc_Config_no_create: usize = %zu;\n", offsetof(SlabAlloc::Config, no_create));
-            std::printf("pub const SlabAlloc_Config_skip_validate: usize = %zu;\n", offsetof(SlabAlloc::Config, skip_validate));
-            std::printf("pub const SlabAlloc_Config_session_initiator: usize = %zu;\n", offsetof(SlabAlloc::Config, session_initiator));
-            std::printf("pub const SlabAlloc_Config_clear_file: usize = %zu;\n", offsetof(SlabAlloc::Config, clear_file));
-            std::printf("pub const SlabAlloc_Config_clear_file_on_error: usize = %zu;\n", offsetof(SlabAlloc::Config, clear_file_on_error));
-            std::printf("pub const SlabAlloc_Config_disable_sync: usize = %zu;\n", offsetof(SlabAlloc::Config, disable_sync));
-            std::printf("pub const SlabAlloc_Slab_SIZE: usize = %zu;\n", sizeof(SlabAlloc::Slab));
-            std::printf("pub const SlabAlloc_Slab_ref_end: usize = %zu;\n", offsetof(SlabAlloc::Slab, ref_end));
-            std::printf("pub const SlabAlloc_Slab_addr: usize = %zu;\n", offsetof(SlabAlloc::Slab, addr));
-            std::printf("pub const SlabAlloc_Slab_size: usize = %zu;\n", offsetof(SlabAlloc::Slab, size));
-            std::printf("pub const SlabAlloc_MemBuffer_SIZE: usize = %zu;\n", sizeof(SlabAlloc::MemBuffer));
-            std::printf("pub const SlabAlloc_MemBuffer_addr: usize = %zu;\n", offsetof(SlabAlloc::MemBuffer, addr));
-            std::printf("pub const SlabAlloc_MemBuffer_size: usize = %zu;\n", offsetof(SlabAlloc::MemBuffer, size));
-            std::printf("pub const SlabAlloc_MemBuffer_start_ref: usize = %zu;\n", offsetof(SlabAlloc::MemBuffer, start_ref));
             std::printf("pub const SlabAlloc_FreeBlock_SIZE: usize = %zu;\n", sizeof(SlabAlloc::FreeBlock));
             std::printf("pub const SlabAlloc_BetweenBlocks_SIZE: usize = %zu;\n", sizeof(SlabAlloc::BetweenBlocks));
-            std::printf("pub const SlabAlloc_MapEntry_SIZE: usize = %zu;\n", sizeof(SlabAlloc::MapEntry));
-            std::printf("pub const SlabAlloc_MapEntry_primary_mapping: usize = %zu;\n", offsetof(SlabAlloc::MapEntry, primary_mapping));
-            std::printf("pub const SlabAlloc_MapEntry_lowest_possible_xover_offset: usize = %zu;\n", offsetof(SlabAlloc::MapEntry, lowest_possible_xover_offset));
-            std::printf("pub const SlabAlloc_MapEntry_xover_mapping: usize = %zu;\n", offsetof(SlabAlloc::MapEntry, xover_mapping));
-            std::printf("pub const SlabAlloc_OldMapping_SIZE: usize = %zu;\n", sizeof(SlabAlloc::OldMapping));
-            std::printf("pub const SlabAlloc_OldMapping_mapping: usize = %zu;\n", offsetof(SlabAlloc::OldMapping, mapping));
-            std::printf("pub const SlabAlloc_OldRefTranslation_SIZE: usize = %zu;\n", sizeof(SlabAlloc::OldRefTranslation));
-            std::printf("pub const SlabAlloc_OldRefTranslation_translation_count: usize = %zu;\n", offsetof(SlabAlloc::OldRefTranslation, translation_count));
-            std::printf("pub const SlabAlloc_OldRefTranslation_translations: usize = %zu;\n", offsetof(SlabAlloc::OldRefTranslation, translations));
             std::printf("pub const SlabAlloc_StreamingFooter_SIZE: usize = %zu;\n", sizeof(SlabAlloc::StreamingFooter));
             std::printf("pub const SlabAlloc_footer_magic_cookie: u64 = %llu;\n", (unsigned long long)SlabAlloc::footer_magic_cookie);
             // unit 85: group.cpp
@@ -952,12 +831,9 @@ int main()
             OFF(TableKeyIterator, m_pos);
             OFF(TableKeyIterator, m_index_in_group);
             OFF(TableKeyIterator, m_table_key);
-            OFF(Allocator, m_debug_watch);
-            OFF(WrappedAllocator, m_alloc);
             std::printf("pub const Table_cookie_removed: u64 = %llu;\n", (unsigned long long)Table::cookie_removed);
             std::printf("pub const Table_cookie_transaction_ended: u64 = %llu;\n", (unsigned long long)Table::cookie_transaction_ended);
         }
-        std::printf("pub const Mixed_TYPE_TYPEDLINK: u32 = %d;\n", int(type_TypedLink) + 1);
         std::printf("pub const Table_UpdateMode_all: i32 = %d;\n", int(Table::UpdateMode::all));
         std::printf("pub const IndexType_None: i32 = %d;\n", int(IndexType::None));
         std::printf("pub const CollectionType_List: u32 = %d;\n", int(CollectionType::List));
@@ -1014,25 +890,9 @@ int main()
         {
             // collection.cpp
             using QCB = Collection::QueryCtrlBlock;
-            std::printf("pub const QueryCtrlBlock_SIZE: usize = %zu;\n", sizeof(QCB));
-            std::printf("pub const QueryCtrlBlock_path: usize = %zu;\n", offsetof(QCB, path));
-            std::printf("pub const QueryCtrlBlock_matches: usize = %zu;\n", offsetof(QCB, matches));
-            std::printf("pub const QueryCtrlBlock_path_only_unary_keys: usize = %zu;\n", offsetof(QCB, path_only_unary_keys));
-            std::printf("pub const QueryCtrlBlock_alloc: usize = %zu;\n", offsetof(QCB, alloc));
-            std::printf("pub const QueryCtrlBlock_group: usize = %zu;\n", offsetof(QCB, group));
             std::printf("pub const PathElement_Type_index: i32 = %d;\n", int(PathElement::Type::index));
             std::printf("pub const ColKey_null_value: i64 = %lld;\n", (long long)ColKey::null_value);
         }
-    }
-    {
-        // index_string.cpp
-        SZ(IndexArray);
-        SZ(InternalFindResult);
-        SZ(ClusterColumn);
-        OFF(ClusterColumn, m_cluster_tree);
-        OFF(ClusterColumn, m_column_key);
-        OFF(ClusterColumn, m_tokenize);
-        OFF(ClusterColumn, m_full_word);
     }
     {
         // object_converter.cpp (unit 91)
@@ -1051,10 +911,6 @@ int main()
         OFF(IRVC, m_embedded_converter);
         OFF(IRVC, m_is_embedded_link);
         OFF(IRVC, m_primitive_types_only);
-        SZ(ConversionResult);
-        OFF(ConversionResult, converted_value);
-        OFF(ConversionResult, requires_new_embedded_object);
-        OFF(ConversionResult, src_embedded_to_check);
         using EmbeddedToCheck = EmbeddedObjectConverter::EmbeddedToCheck;
         SZ(EmbeddedToCheck);
         OFF(EmbeddedToCheck, embedded_in_dst);
@@ -1137,9 +993,6 @@ int main()
             };
             alignas(16) static char buf[4096];
         }
-        OFF(InternalFindResult, payload);
-        OFF(InternalFindResult, start_ndx);
-        OFF(InternalFindResult, end_ndx);
     }
     {
         // query.cpp node templates (unit 102). Template names go through

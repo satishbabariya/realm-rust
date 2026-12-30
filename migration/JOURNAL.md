@@ -7965,6 +7965,22 @@ during `'a`. It has no C++ layout, and only its own methods see the type number 
 - The conditions between two expressions and those of columns have the same operators (`query::nodes::Op`). A needle that is not UTF-8
   matches as if it had only zeros, because C++ reads the empty result of its case mapping for the length of the needle.
 
+## Accessors of nodes, and the handle of an allocator
+
+`Node` (`node.rs`) has the memory of one node: it attaches, copies a node of the file before a change, grows and frees. `Array` has the
+elements on top of it, `UnsignedCell` those of the index, and the leaves use `Array`. None of them has a C++ layout.
+
+- `AllocRef` is a handle that can be copied. Making one is the promise that the allocator outlives every accessor that has it, so
+  allocating, constructing an accessor and creating a node are safe. What is unsafe is to say that a number is the ref of a node.
+- `Place` is the parent and the index of the ref there, and `ArrayParent` a trait with two methods: read the ref, and set it. A group, a
+  collection and an array are parents.
+- The table of a file from before tombstones has a shorter top array, but its tree of tombstones reads and sets element 13 of it. C++
+  reads and writes after the last element then, in the room that the node has. `ArrayParent for ArrayCell` does the same.
+- A node that moves while it has no parent sets a flag. The next parent asks for it (`take_missing_parent_update`).
+- `write` with `only_if_modified` looks at the node itself too: one that is in the file keeps its ref.
+- The state of a compaction is written without the nodes below it, because it has none.
+- The assertions on the C++ layout of the allocators, the mappings, the writer and `Obj` are gone, as no C++ object reads them.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of

@@ -6,16 +6,13 @@
 
 use core::mem::offset_of;
 use core::ptr::null_mut;
-use core::sync::atomic::AtomicI32;
+use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 use crate::abi::vtable::{address_point, si_class_type_info, Slot};
 
-extern "C-unwind" {
-    #[link_name = "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE10_M_releaseEv"]
-    fn sp_counted_base_release(control: *mut u8);
-}
-
 extern "C" {
+    #[link_name = "__libc_single_threaded"]
+    static LIBC_SINGLE_THREADED: u8;
     #[link_name = "_ZTISt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE"]
     static SP_COUNTED_BASE_TYPE_INFO: u8;
 }
@@ -31,13 +28,43 @@ struct Block<T> {
 }
 const _: () = assert!(offset_of!(Block<u64>, use_count) == 8 && offset_of!(Block<u64>, object) == 16);
 
-/// `_Sp_counted_base::_M_release()`
+/// `__exchange_and_add_dispatch(count, -1)`: the count before, which a single thread changes without a lock.
+fn decrement(count: &AtomicI32) -> i32 {
+    // SAFETY: the flag is a byte that libc sets before `main`.
+    if unsafe { (&raw const LIBC_SINGLE_THREADED).read() } != 0 {
+        let old = count.load(Ordering::Relaxed);
+        count.store(old - 1, Ordering::Relaxed);
+        old
+    } else {
+        count.fetch_sub(1, Ordering::AcqRel)
+    }
+}
+
+/// `_Sp_counted_base::_M_release()`, as libstdc++ 12 and later has it: the last owner with no weak owners disposes and
+/// destroys at once.
 ///
 /// # Safety
 /// `control` must be a control block, and the caller gives up a shared reference to it.
 pub(crate) unsafe fn sp_release(control: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { sp_counted_base_release(control) }
+    type Method = unsafe extern "C" fn(*mut u8);
+    const UNIQUE: u64 = 1 + (1 << 32);
+    // SAFETY: same contract. The use and weak counts follow the vptr. The slots 2 and 3 are `_M_dispose` and
+    // `_M_destroy`, which run once each.
+    unsafe {
+        let slot = |n: usize| -> Method { *(*control.cast::<*const Method>()).add(n) };
+        if (*control.add(8).cast::<AtomicU64>()).load(Ordering::Acquire) == UNIQUE {
+            control.add(8).cast::<u64>().write(0);
+            slot(2)(control);
+            slot(3)(control);
+            return;
+        }
+        if decrement(&*control.add(8).cast::<AtomicI32>()) == 1 {
+            slot(2)(control);
+            if decrement(&*control.add(12).cast::<AtomicI32>()) == 1 {
+                slot(3)(control);
+            }
+        }
+    }
 }
 
 static BLOCK_TYPE_INFO: [Slot; 3] = si_class_type_info(b"*realm_rust_shared_block\0", &raw const SP_COUNTED_BASE_TYPE_INFO);

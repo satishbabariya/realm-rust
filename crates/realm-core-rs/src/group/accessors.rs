@@ -129,7 +129,7 @@ impl Group {
     /// The key that is stored in the table at an index, or `None` if there is no table.
     pub(super) fn stored_key_at(&self, ndx: usize) -> Option<u32> {
         // SAFETY: the ref is that of a table in the allocator.
-        self.table_node(ndx).map(|table_ref| unsafe { get_key_direct(self.slab_alloc().as_ptr(), table_ref) })
+        self.table_node(ndx).map(|table_ref| unsafe { get_key_direct(self.slab_alloc().alloc_ref(), table_ref) })
     }
 
     /// The key of the table at an index, or `None` if there is no table.
@@ -154,11 +154,11 @@ impl Group {
     /// `create_table_accessor(ndx)`. Throws if there is no such table.
     pub(super) fn create_table_accessor(&self, ndx: usize) -> &'static Table {
         let Some(table_ref) = self.table_node(ndx) else { throw_no_such_table() };
-        let alloc = self.slab_alloc().as_ptr();
+        let alloc = self.slab_alloc().alloc_ref();
         // SAFETY: the ref is that of the table at this index. The group outlives the use of its accessors.
         let init = |table: &Table| unsafe {
             let (is_writable, is_frozen) = (self.is_writable(), self.is_frozen());
-            table_init(table, table_ref, self.as_ptr(), ndx, is_writable.into(), is_frozen.into()) // Throws
+            table_init(table, table_ref, self.place(ndx), is_writable, is_frozen) // Throws
         };
         let recycled = TableRecycler::get().take();
         let table = match recycled {

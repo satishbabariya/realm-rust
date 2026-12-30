@@ -4,6 +4,7 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::alloc::AllocRef;
 use core::ffi::CStr;
 use core::mem::offset_of;
 
@@ -11,7 +12,7 @@ use super::index::refresh_index_accessors;
 use super::objects::{get_class_name, remove_object};
 use super::*;
 use crate::logger::Logger;
-use crate::abi::array::{create_static, DestroyDeepGuard, LocalArray, MemRef, OwnedNode};
+use crate::array::{create_static, DestroyDeepGuard, LocalArray, MemRef, OwnedNode};
 use crate::cluster::{create_empty_cluster, Cluster};
 use crate::cluster_tree::Step;
 use crate::error_codes::code::{IllegalOperation, MigrationFailed};
@@ -43,15 +44,12 @@ pub fn fully_detach(t: &Table) {
 }
 
 /// `static ref_type Table::create_empty_table(Allocator&, TableKey)`
-///
-/// # Safety
-/// `alloc` must be a valid allocator.
-pub unsafe fn create_empty_table(alloc: *const u8, key: u32) -> usize {
-    // SAFETY: same contract. If this unwinds, no one uses the new nodes.
+pub(crate) fn create_empty_table(alloc: AllocRef, key: u32) -> usize {
+    // SAFETY: the nodes are new, and only the array has them. If this unwinds, no one uses the new nodes.
     unsafe {
         let top = LocalArray::new(alloc);
         let guard = DestroyDeepGuard::new(&top);
-        top.as_ptr().create(L::NodeHeader_type_HasRefs, false); // Throws
+        top.create(L::NodeHeader_type_HasRefs, false, 0, 0); // Throws
 
         let push_node = |mem: MemRef| OwnedNode::new(mem.r#ref, alloc).push_to(&top); // Throws
         let empty = |r#type| create_static(r#type, false, L::NodeHeader_wtype_Bits, 0, 0, alloc); // Throws
@@ -101,7 +99,7 @@ impl Table {
     /// Creates the accessor for the tombstones, which is not attached. There must be none yet.
     pub(super) fn new_tombstones(&self) {
         // SAFETY: the table outlives the tree, and is its allocator.
-        let tree = unsafe { ClusterTree::new(self.as_ptr().cast(), self.as_ptr(), TOP_TOMBSTONES) };
+        let tree = unsafe { ClusterTree::new(self.as_ptr().cast(), self.allocator(), TOP_TOMBSTONES) };
         self.tombstones.set(Box::into_raw(Box::new(tree)));
     }
 
@@ -125,8 +123,7 @@ impl Table {
 /// `void Table::update_from_parent() noexcept`
 pub fn update_from_parent(t: &Table) {
     if t.top.is_attached() {
-        // SAFETY: the group has the ref of the table.
-        unsafe { t.top.as_ptr().init_from_parent() }
+        t.top.init_from_parent();
         t.init_spec_from_parent();
         t.clusters.update_from_parent();
         t.init_column_arrays_from_parent();
@@ -145,8 +142,7 @@ pub fn update_from_parent(t: &Table) {
 
 /// `void Table::flush_for_commit()`
 pub fn flush_for_commit(t: &Table) {
-    // SAFETY: the array is valid.
-    let read_only = || unsafe { t.top.as_ptr().is_read_only() };
+    let read_only = || t.top.is_read_only();
     if t.top.is_attached() && t.top.len() > TOP_VERSION && !read_only() {
         let version = t.in_file_version.get() + 1;
         t.in_file_version.set(version);
@@ -169,8 +165,7 @@ pub fn refresh_content_version(t: &Table) {
 
 /// `void Table::refresh_accessor_tree()`
 pub fn refresh_accessor_tree(t: &Table) {
-    // SAFETY: the group has the ref of the table.
-    unsafe { t.top.as_ptr().init_from_parent() }
+    t.top.init_from_parent();
     t.init_spec_from_parent();
     t.clusters.init_from_parent(); // Throws
     t.init_column_arrays_from_parent();

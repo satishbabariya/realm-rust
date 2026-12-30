@@ -5,7 +5,8 @@ use core::ptr::NonNull;
 
 use super::inner::Inner;
 use super::ClusterTree;
-use crate::abi::array::{header_at, MemRef};
+use crate::array::MemRef;
+use crate::format::Header;
 use crate::cluster::{cluster_erase, cluster_get,
     cluster_get_ndx, cluster_insert, cluster_insert_column, cluster_move,
     cluster_nullify_incoming_links, cluster_remove_column, cluster_try_get, cluster_update_from_parent,
@@ -40,7 +41,7 @@ macro_rules! dispatch {
 /// `mem` must be a node.
 pub(super) unsafe fn is_inner(mem: MemRef) -> bool {
     // SAFETY: same contract.
-    unsafe { header_at(mem.addr) }.is_inner_bptree_node()
+    unsafe { &*mem.addr.cast::<Header>() }.is_inner_bptree_node()
 }
 
 impl<'a> Node<'a> {

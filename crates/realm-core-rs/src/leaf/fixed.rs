@@ -1,9 +1,10 @@
 //! `ArrayFixedBytes` and `ArrayFixedBytesNull`: values of `N` bytes, which are those of an `ObjectId` or a `UUID`.
 
+use crate::alloc::AllocRef;
 use core::ops::Range;
 
 use super::child::Accessor;
-use crate::abi::array::Array;
+use crate::array::Array;
 use crate::abi::layout as L;
 use crate::fixed_blocks as blocks;
 
@@ -27,11 +28,8 @@ impl<const N: usize> Fixed<N>
 where
     [u8; N]: FixedBytes,
 {
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        Fixed(unsafe { Array::new(alloc) })
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        Fixed(Array::new(alloc))
     }
 
     pub(crate) fn create(&mut self) {

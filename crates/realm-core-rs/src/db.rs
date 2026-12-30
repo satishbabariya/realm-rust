@@ -34,6 +34,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 use std::sync::{Arc, OnceLock, PoisonError, Weak};
 
+use crate::alloc::AllocRef;
 use crate::error::noexcept;
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
@@ -275,9 +276,9 @@ impl Db {
         DbRef(this.unwrap_or_else(|| throw_bad_weak_ptr()))
     }
 
-    /// The address of the allocator.
-    pub(crate) fn alloc_ptr(&self) -> *const u8 {
-        core::ptr::from_ref(&self.alloc).cast()
+    /// The allocator, for the accessors of nodes in the file.
+    pub(crate) fn alloc_ref(&self) -> AllocRef {
+        self.alloc.alloc_ref()
     }
 }
 

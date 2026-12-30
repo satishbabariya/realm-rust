@@ -124,8 +124,8 @@ fn change_nullability_list<From: Valid, To: Element>(
             }
             // SAFETY: same contract. A value points into the old list, which does not change.
             unsafe {
-                let from_list = BTree::<From>::at(t.as_ptr(), list_ref);
-                let to_list = BTree::<To>::new(t.as_ptr());
+                let from_list = BTree::<From>::at(t.allocator(), list_ref);
+                let to_list = BTree::<To>::new(t.allocator());
                 to_list.create(); // Throws
                 for ndx in 0..from_list.len() {
                     let value = from_list.get(ndx); // Throws

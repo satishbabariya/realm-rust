@@ -1,12 +1,13 @@
 //! `ArrayBinary`: binary values, which can be null.
 
+use crate::alloc::AllocRef;
 use core::mem;
 use core::ops::Range;
 
 use super::big_blobs::BigBlobs;
 use super::child::Accessor;
 use super::small_blobs::SmallBlobs;
-use crate::abi::array::{Array, NodeView};
+use crate::array::{Array, NodeView};
 
 /// The length up to which a value can be in a [`SmallBlobs`]. The leaf changes to [`BigBlobs`] when it gets a longer one, and
 /// never back.
@@ -29,11 +30,8 @@ macro_rules! both {
 }
 
 impl Binaries {
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        Binaries::Small(unsafe { SmallBlobs::new(alloc, false) })
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        Binaries::Small(SmallBlobs::new(alloc, false))
     }
 
     /// The leaf must not have been attached before.
@@ -76,8 +74,7 @@ impl Binaries {
         (0..old.len()).for_each(|ndx| new.push(old.get(ndx))); // Throws
         let parent = old.root().parent();
         old.destroy();
-        // SAFETY: the new leaf takes the place of the old one.
-        unsafe { new.root_mut().set_parent(parent) };
+        new.root_mut().set_parent(parent);
         new.root_mut().update_parent(); // Throws
         *self = Binaries::Big(new);
     }

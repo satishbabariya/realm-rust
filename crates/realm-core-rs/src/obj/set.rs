@@ -4,7 +4,7 @@
 //! change the search index, write the leaf, then tell the replication.
 
 use super::*;
-use crate::abi::array::{stack_array, ArrayPtr};
+use crate::array::{ArrayCell, LocalArray};
 use crate::collection::base::CollectionType;
 use crate::collection_parent::generate_key;
 use crate::dictionary::Dictionary;
@@ -43,34 +43,29 @@ impl Obj {
     pub(super) fn change_leaf<R>(&self, idx: u32, change: impl FnOnce(&mut Leaf, usize) -> R) -> R {
         self.refresh(); // Throws
         let table = self.table(); // Throws
-        // SAFETY: the allocator of the table lives as long as the table.
-        let mut fallback = unsafe { stack_array(table.allocator()) };
+        let fallback = LocalArray::new(table.allocator());
         let mut leaf = self.current_leaf(idx);
         // SAFETY: the arrays stay in place. The memory is that of the cluster of the object, which has a slot for the column.
-        unsafe {
-            let fields = ArrayPtr(self.tree().fields_accessor(fallback.ptr(), self.mem.get()));
-            leaf.set_parent(fields.0.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
-            let result = change(&mut leaf, self.row.get()); // Throws
-            self.sync(fields); // Throws
-            result
-        }
+        let fields = unsafe {
+            let fields = self.tree().fields_accessor(&fallback, self.mem.get());
+            leaf.set_parent(fields.place(idx as usize + 1));
+            fields
+        };
+        let result = change(&mut leaf, self.row.get()); // Throws
+        self.sync(fields); // Throws
+        result
     }
 
-    /// `sync(arr)`: stores the ref that the cluster has now.
-    ///
-    /// # Safety
-    /// `fields` must be the array of the cluster of this object.
-    unsafe fn sync(&self, fields: ArrayPtr) {
-        // SAFETY: same contract.
-        unsafe {
-            let r#ref = fields.r#ref();
-            if fields.0.add(L::Array_m_missing_parent_update).cast::<bool>().read() {
-                self.tree().update_ref_in_parent(self.key, r#ref); // Throws
-            }
-            if self.mem.get().r#ref != r#ref {
-                self.mem.set(fields.get_mem());
-                self.storage_version.set(self.unchecked_table().storage_version());
-            }
+    /// `sync(arr)`: stores the ref that the cluster has now. `fields` must be the array of the cluster of this object.
+    fn sync(&self, fields: &ArrayCell) {
+        let mem = fields.mem();
+        if fields.take_missing_parent_update() {
+            // SAFETY: this is the ref of the cluster.
+            unsafe { self.tree().update_ref_in_parent(self.key, mem.r#ref) } // Throws
+        }
+        if self.mem.get().r#ref != mem.r#ref {
+            self.mem.set(mem);
+            self.storage_version.set(self.unchecked_table().storage_version());
         }
     }
 

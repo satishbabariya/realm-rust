@@ -24,12 +24,11 @@
 
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::CStr;
-use core::mem::offset_of;
 use std::sync::Arc;
 
 use crate::db::WriteMonitor;
 use crate::logger::level;
-use crate::abi::array::{destroy_ref, Array, ArrayCell, DestroyDeepGuard, LocalArray};
+use crate::array::{destroy_ref, ArrayCell, DestroyDeepGuard, LocalArray};
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
 use crate::array::write_ref;
@@ -91,19 +90,12 @@ fn fail(message: &CStr, line: i64, names: &CStr, values: &[Printable]) -> ! {
 // --- Free space ------------------------------------------------------------------------
 
 /// `GroupWriter::FreeSpaceEntry`: a part of the file that is free from a version on.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FreeSpaceEntry {
     r#ref: usize,
     size: usize,
     released_at_version: u64,
 }
-const _: () = {
-    assert!(size_of::<FreeSpaceEntry>() == L::GroupWriter_FreeSpaceEntry_SIZE);
-    assert!(offset_of!(FreeSpaceEntry, r#ref) == L::GroupWriter_FreeSpaceEntry_ref);
-    assert!(offset_of!(FreeSpaceEntry, size) == L::GroupWriter_FreeSpaceEntry_size);
-    assert!(offset_of!(FreeSpaceEntry, released_at_version) == L::GroupWriter_FreeSpaceEntry_released_at_version);
-};
 
 /// A part of the file that can be used now: `std::pair<const size_t, size_t>`.
 #[repr(C)]
@@ -227,7 +219,7 @@ impl<'a> GroupWriter<'a> {
                 &raw mut (*this).free_lengths,
                 &raw mut (*this).free_versions,
             ] {
-                Array::construct(list.cast(), alloc.as_ptr());
+                list.write(ArrayCell::new(alloc.alloc_ref()));
             }
             (&raw mut (*this).current_version).write(Cell::new(0));
             (&raw mut (*this).oldest_reachable_version).write(Cell::new(0));
@@ -265,8 +257,7 @@ impl<'a> GroupWriter<'a> {
 
     /// `Array(m_alloc)`
     fn new_array(&self) -> LocalArray<'a> {
-        // SAFETY: the allocator outlives the array.
-        unsafe { LocalArray::new(self.alloc.as_ptr()) }
+        LocalArray::new(self.alloc.alloc_ref())
     }
 
     /// Calls `f` with the windows. `f` must not use this writer.
@@ -286,7 +277,7 @@ impl<'a> GroupWriter<'a> {
     fn attach_free_list(&self, list: &ArrayCell, ndx: usize, len: impl FnOnce() -> usize) -> bool {
         let top = self.top();
         // SAFETY: the group outlives this.
-        unsafe { list.set_parent(top.as_array_parent(), ndx) };
+        list.set_parent(unsafe { top.place(ndx) });
         let list_ref = top.get_ref(ndx);
         if list_ref != 0 {
             // SAFETY: the group has the ref of a node there.
@@ -294,8 +285,7 @@ impl<'a> GroupWriter<'a> {
             return true;
         }
         list.create(L::NodeHeader_type_Normal, false, len(), 0); // Throws
-        // SAFETY: if the parent does not get the ref, nothing uses the node.
-        let guard = unsafe { DestroyDeepGuard::new(list) };
+        let guard = DestroyDeepGuard::new(list);
         list.update_parent(); // Throws
         guard.release();
         false
@@ -476,7 +466,6 @@ struct FreeList<'a> {
     version: u64,
     is_initialized: Cell<bool>,
 }
-const _: () = assert!(size_of::<FreeList>() == 0x170);
 // SAFETY: an array has no pointer to itself.
 unsafe impl Movable for FreeList<'_> {}
 
@@ -851,8 +840,8 @@ impl GroupWriter<'_> {
         let top = group.top();
         // SAFETY: the group has valid nodes.
         unsafe {
-            let names_ref = group.table_names().write_modified(self, true); // Throws
-            let tables_ref = group.tables().write_modified(self, true); // Throws
+            let names_ref = group.table_names().write(self, true); // Throws
+            let tables_ref = group.tables().write(self, true); // Throws
             top.set(L::Group_s_table_name_ndx, names_ref as i64); // Throws
             top.set(L::Group_s_table_refs_ndx, tables_ref as i64); // Throws
             if let Some(history_ref) = top.try_get(HISTORY_NDX).filter(|r#ref| *r#ref != 0) {
@@ -931,8 +920,7 @@ impl GroupWriter<'_> {
         }
         state.set(1, self.backoff.get()); // Throws
         self.evacuation_progress.iter().for_each(|ndx| state.push(ndx as i64)); // Throws
-        // SAFETY: the array is attached.
-        let state_ref = unsafe { state.write_modified(self, false) }; // Throws
+        let state_ref = if state.is_read_only() { state.node_ref() } else { state.write_shallow(self) }; // Throws
         top.set(EVACUATION_NDX, state_ref as i64); // Throws
     }
 
@@ -942,7 +930,7 @@ impl GroupWriter<'_> {
         let state_ref = top.get_ref(EVACUATION_NDX);
         if state_ref != 0 {
             // SAFETY: only the group has this node, and that forgets it.
-            unsafe { destroy_ref(state_ref, self.alloc.as_ptr()) };
+            unsafe { destroy_ref(state_ref, self.alloc.alloc_ref()) };
             top.set(EVACUATION_NDX, 0); // Throws
         }
     }
@@ -1000,8 +988,8 @@ impl GroupWriter<'_> {
     /// `dest` must be writable for the size of the node.
     unsafe fn write_node_of(array: &ArrayCell, dest: *mut u8) {
         check(dest.addr() & 7 == 0, c"Assertion failed: is_aligned(dest_addr)", 1373);
-        // SAFETY: same contract. The array is attached.
-        unsafe { write_node(dest, core::slice::from_raw_parts(array.as_ptr().header(), array.byte_size())) }
+        // SAFETY: same contract.
+        array.with_bytes(|node| unsafe { write_node(dest, node) })
     }
 
     /// Writes the lists of free space and the top array.

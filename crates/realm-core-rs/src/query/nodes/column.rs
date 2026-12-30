@@ -3,7 +3,7 @@
 use core::marker::PhantomData;
 use core::ops::Range;
 
-use crate::abi::array::Array;
+use crate::array::Array;
 use crate::abi::decimal::Decimal128;
 use crate::cluster::Cluster;
 use crate::leaf::{self, Leaf};

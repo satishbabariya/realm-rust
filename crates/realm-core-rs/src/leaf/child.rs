@@ -2,7 +2,7 @@
 
 use core::ops::{Deref, DerefMut};
 
-use crate::abi::array::Array;
+use crate::array::{Array, Place};
 
 /// What is attached to a node, and maybe to nodes below that.
 ///
@@ -50,7 +50,7 @@ impl<'a, T: Accessor> Child<'a, T> {
     /// `child` for changes: its ref is element `ndx` of `parent`, which gets the new one if the node moves.
     pub(crate) fn new(child: &'a mut T, parent: &'a mut Array, ndx: usize) -> Self {
         // SAFETY: the parent stays in place for as long as this, and `drop` removes it.
-        unsafe { child.root_mut().set_parent((parent.as_parent(), ndx)) };
+        unsafe { child.root_mut().set_parent(parent.place(ndx)) };
         Child(child)
     }
 }
@@ -70,7 +70,6 @@ impl<T: Accessor> DerefMut for Child<'_, T> {
 
 impl<T: Accessor> Drop for Child<'_, T> {
     fn drop(&mut self) {
-        // SAFETY: no parent is fine.
-        unsafe { self.0.root_mut().set_parent((core::ptr::null_mut(), 0)) }
+        self.0.root_mut().set_parent(Place::NONE)
     }
 }

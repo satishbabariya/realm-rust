@@ -20,6 +20,7 @@ mod small_blobs;
 mod texts;
 mod timestamps;
 
+use crate::alloc::AllocRef;
 use core::ptr::NonNull;
 
 pub(crate) use binaries::{binary_in, Binaries};
@@ -35,7 +36,7 @@ pub(crate) use timestamps::Timestamps;
 use backlinks::Backlinks;
 use links::TypedLinks;
 
-use crate::abi::array::Array;
+use crate::array::{Array, Place};
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::cluster_tree::ClusterTree;
@@ -64,15 +65,9 @@ macro_rules! leaf {
 
         impl Leaf {
             /// Not attached.
-            ///
-            /// # Safety
-            /// `alloc` must be a valid allocator that outlives the accessor.
-            pub(crate) unsafe fn new(kind: Kind, alloc: *const u8) -> Self {
-                // SAFETY: same contract.
-                unsafe {
-                    match kind {
-                        $(Kind::$kind => Leaf::$kind($new(alloc)),)*
-                    }
+            pub(crate) fn new(kind: Kind, alloc: AllocRef) -> Self {
+                match kind {
+                    $(Kind::$kind => Leaf::$kind($new(alloc)),)*
                 }
             }
 
@@ -203,23 +198,15 @@ impl Leaf {
         }
     }
 
-    /// # Safety
-    /// As for [`Array::set_parent`], with the ref of a leaf of this kind at the index, or room for one.
-    pub(crate) unsafe fn set_parent(&mut self, parent: *mut u8, ndx: usize) {
-        // SAFETY: same contract.
-        unsafe { self.root_mut().set_parent((parent, ndx)) }
+    /// The ref of the leaf is in this place, which is one for a leaf of this kind.
+    pub(crate) fn set_parent(&mut self, place: Place) {
+        self.root_mut().set_parent(place)
     }
 
     /// Attaches the leaf to the node whose ref the parent has.
-    ///
-    /// # Safety
-    /// There must be a parent.
-    pub(crate) unsafe fn init_from_parent(&mut self) {
-        // SAFETY: same contract. The parent has the ref of a leaf of this kind.
-        unsafe {
-            let r#ref = self.root_mut().as_mut_ptr().get_ref_from_parent();
-            self.init_from_ref(r#ref)
-        }
+    pub(crate) fn init_from_parent(&mut self) {
+        // SAFETY: what is in the place is the ref of a leaf of this kind.
+        unsafe { self.init_from_ref(self.root().parent().child_ref()) }
     }
 
     /// Tells a leaf of texts about its column. The tree of an old dictionary has no table.

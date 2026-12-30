@@ -6,7 +6,7 @@
 use core::mem::offset_of;
 
 use super::Group;
-use crate::abi::array::destroy_deep_ref;
+use crate::array::destroy_deep_ref;
 use crate::abi::layout as L;
 use crate::leaf::short_texts::ShortTexts;
 use crate::cluster_tree::ClusterTree;
@@ -279,8 +279,7 @@ impl Group {
             );
         }
 
-        // SAFETY: the allocator is that of the group.
-        let table_ref = unsafe { create_empty_table(self.slab_alloc().as_ptr(), key) } as i64; // Throws
+        let table_ref = create_empty_table(self.slab_alloc().alloc_ref(), key) as i64; // Throws
         if ndx == len {
             self.tables.push(table_ref); // Throws
             self.with_names(|names| names.push(Some(name))); // Throws
@@ -337,7 +336,7 @@ impl Group {
 
         table_detach(table, COOKIE_REMOVED);
         // SAFETY: nothing has the ref of the table any more.
-        unsafe { destroy_deep_ref(table_ref, self.slab_alloc().as_ptr()) };
+        unsafe { destroy_deep_ref(table_ref, self.slab_alloc().alloc_ref()) };
         Self::recycle(table); // Throws
     }
 

@@ -4,490 +4,84 @@
 //! The format decisions made here:
 //! - **element width**: `bit_width(v)` picks 0/1/2/4/8/16/32/64 bits. Widths are
 //!   signed above 4 bits. An array only widens, either when `insert`/`set`
-//!   meet a value outside `[m_lbound, m_ubound]` or through
-//!   `do_ensure_minimum_width`. Only `truncate(0)` drops the width back to 0.
+//!   meet a value that the width cannot hold or through
+//!   `ensure_minimum_width`. Only `truncate(0)` drops the width back to 0.
 //! - **bit packing**: widths below 8 pack little-endian within each byte.
-//!   Widths of 8 bits and more are native little-endian integers
-//!   (`get_direct`/`set_direct`).
+//!   Widths of 8 bits and more are native little-endian integers.
 //! - **create**: capacity is `max(calc_aligned_byte_size, initial_capacity)`.
 //!   Data is filled only when the fill value is non-zero.
-//! - **write**: `do_write_shallow` writes header and payload with the checksum
-//!   `"AAAA"`. `do_write_deep` writes the children first, then a fresh copy of
-//!   this array holding the new refs. This is the compaction path behind every
-//!   commit.
-//! - **clone**: a leaf is copied byte for byte with capacity set to its byte
-//!   size. An array with refs is rebuilt by `add()`, so its width is
-//!   recomputed.
+//! - **write**: a node is written with the checksum `"AAAA"`. With what is below it, the children
+//!   go first, then a fresh copy of the node with the new refs. This is the compaction path behind
+//!   every commit.
 //!
-//! The element packing itself is safe code in `format.rs`, and access to the C++
-//! object goes through `ArrayPtr` in `abi/array.rs`, which also defines the terms
-//! the safety comments use: *valid*, *attached* and *writable* arrays, *valid*
-//! allocators and refs.
+//! The element packing itself is safe code in `format.rs`, and the memory of the node in `node.rs`.
 //!
+//! - [`Array`] is the accessor of a node with integers or refs.
+//! - [`ArrayCell`] is one that changes through a shared reference.
+//! - [`LocalArray`] is one with a parent that is borrowed.
+//! - [`NodeView`] reads a node that nothing changes.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::throw::throw_runtime_error;
-use crate::output_stream::ArrayWriter;
-use crate::abi::array::{
-    destroy_deep_ref, header_at, read_element, stack_array, ArrayPtr, MemRef,
-    HEADER_SIZE,
-};
+use core::cell::UnsafeCell;
+use core::marker::PhantomData;
+use core::ops::Range;
+use core::ptr::NonNull;
+use core::slice;
+
 use crate::abi::layout as L;
-use crate::format::{self, with_width};
-use crate::node::{allocator_alloc, init_header};
+use crate::alloc::AllocRef;
+pub(crate) use crate::format::HEADER_SIZE;
+use crate::format::{self, with_width, Elements, Header};
+pub(crate) use crate::node::{ArrayParent, Place};
+use crate::node::{new_node, type_flags, Node};
+use crate::output_stream::ArrayWriter;
+use crate::throw::throw_runtime_error;
+pub(crate) use crate::types::MemRef;
 
-pub(crate) use crate::abi::array::alloc_is_read_only;
+// --- Nodes without an accessor -----------------------------------------------
 
-extern "C-unwind" {
-}
-extern "C" {
-}
-
-const TYPE_INNER_BPTREE_NODE: i32 = L::NodeHeader_type_InnerBptreeNode;
-const TYPE_HAS_REFS: i32 = L::NodeHeader_type_HasRefs;
-const NOT_FOUND: usize = usize::MAX;
-
-/// `(is_inner_bptree_node, has_refs)` for a `NodeHeader::Type`.
-const fn type_flags(r#type: i32) -> (bool, bool) {
-    match r#type {
-        TYPE_INNER_BPTREE_NODE => (true, true),
-        TYPE_HAS_REFS => (false, true),
-        _ => (false, false),
-    }
-}
-
-/// The ref in an element of an array with refs. Zero is an empty subtree and an
-/// odd value is a tagged integer: neither is a ref.
+/// The ref that an element of an array of refs is. Zero is an empty subtree and an odd value is a tagged integer: neither
+/// is a ref.
 #[inline]
-const fn as_ref(value: i64) -> Option<usize> {
-    if value != 0 && value & 1 == 0 {
-        Some(value as usize)
-    } else {
-        None
-    }
-}
-
-/// `this` as a handle, for the `const` members.
-#[inline]
-fn arr(this: *const u8) -> ArrayPtr {
-    ArrayPtr(this.cast_mut())
-}
-
-/// `Array::ensure_minimum_width(value)` (inline)
-///
-/// # Safety
-/// Needs an attached array with a valid or null parent.
-#[inline]
-pub(crate) unsafe fn ensure_minimum_width(this: *mut u8, value: i64) {
-    // SAFETY: same contract.
-    unsafe {
-        let (lbound, ubound) = arr(this).bounds();
-        if value < lbound || value > ubound {
-            do_ensure_minimum_width(this, value);
-        }
-    }
-}
-
-/// `Array::get_byte_size()` (inline)
-///
-/// # Safety
-/// Needs an attached array.
-#[inline]
-pub(crate) unsafe fn get_byte_size(this: *const u8) -> usize {
-    // SAFETY: same contract; the header reference ends with this statement.
-    unsafe {
-        let a = arr(this);
-        HEADER_SIZE + a.header_ref().payload_len(a.size(), a.width() as usize)
-    }
-}
-
-/// `get_direct(data, width, ndx)` (REALM_TEMPEX dispatch)
-///
-/// # Safety
-/// The bytes holding element `ndx` of the payload at `data` must be readable.
-#[inline]
-pub(crate) unsafe fn get_direct_w(data: *const u8, width: usize, ndx: usize) -> i64 {
-    // SAFETY: same contract.
-    with_width!(width, W => unsafe { read_element::<W>(data, ndx) })
-}
-
-// --- Array members ----------------------------------------------------------
-
-/// `static size_t Array::bit_width(int64_t)`
-pub fn bit_width(v: i64) -> usize {
-    format::bit_width(v)
-}
-
-/// `void Array::update_width_cache_from_header() noexcept`
-///
-/// # Safety
-/// Needs an attached array.
-pub unsafe fn update_width_cache_from_header(this: *mut u8) {
-    // SAFETY: the width comes from the array's own header.
-    unsafe { arr(this).set_width_cache(arr(this).header_ref().width()) }
-}
-
-/// `void Array::init_from_mem(MemRef) noexcept`
-///
-/// # Safety
-/// Needs a valid array. `mem` must be a node in the array's allocator.
-pub unsafe fn init_from_mem(this: *mut u8, mem: MemRef) {
-    // SAFETY: same contract; the array is attached once `attach_node` returns.
-    unsafe {
-        arr(this).attach_node(mem);
-        update_width_cache_from_header(this);
-    }
-}
-
-/// `void Array::set_type(Type)`
-///
-/// # Safety
-/// Needs an attached array with a valid or null parent.
-pub unsafe fn set_type(this: *mut u8, r#type: i32) {
-    let a = arr(this);
-    let (inner, has_refs) = type_flags(r#type);
-    // SAFETY: the array is writable after `copy_on_write`.
-    unsafe {
-        a.copy_on_write();
-        a.set_type_fields(inner, has_refs);
-        a.header_mut().set_type_flags(inner, has_refs);
-    }
-}
-
-/// `void Array::destroy_children(size_t offset) noexcept`
-///
-/// # Safety
-/// Needs an attached array with refs and at least `offset` elements. Nothing may
-/// use the children from `offset` on, or any node below them, after this call.
-pub unsafe fn destroy_children(this: *mut u8, offset: usize) {
-    // SAFETY: freeing the children does not modify this array's own node.
-    let (elements, alloc) = unsafe { (arr(this).elements(), arr(this).alloc_ptr()) };
-    for r#ref in (offset..elements.len()).filter_map(|i| as_ref(elements.get(i))) {
-        // SAFETY: the elements of an array with refs are valid refs in its own
-        // allocator, and the caller gives up the children.
-        unsafe { destroy_deep_ref(r#ref, alloc) };
-    }
-}
-
-/// `ref_type Array::do_write_shallow(_impl::ArrayWriterBase&) const`
-///
-/// # Safety
-/// Needs an attached array.
-pub(crate) unsafe fn do_write_shallow(this: *const u8, out: &dyn ArrayWriter) -> usize {
-    // SAFETY: the node is readable for its byte size.
-    let node = unsafe { core::slice::from_raw_parts(arr(this).header(), get_byte_size(this)) };
-    out.write_array(node) // Throws
-}
-
-/// `static ref_type Array::write(ref_type, Allocator&, ArrayWriterBase&, bool)` (inline)
-///
-/// # Safety
-/// Needs a valid allocator, and a valid ref in it.
-pub(crate) unsafe fn write_ref(r#ref: usize, alloc: *const u8, out: &dyn ArrayWriter, only_if_modified: bool) -> usize {
-    // SAFETY: same contract. The local array stays in place while its handle is
-    // used.
-    unsafe {
-        if only_if_modified && alloc_is_read_only(alloc, r#ref) {
-            return r#ref;
-        }
-        let mut array = stack_array(alloc);
-        let a = array.ptr();
-        a.init_from_ref(r#ref);
-        if a.has_refs() {
-            do_write_deep(a.0, out, only_if_modified)
-        } else {
-            do_write_shallow(a.0, out)
-        }
-    }
-}
-
-/// `ref_type Array::do_write_deep(_impl::ArrayWriterBase&, bool) const`
-///
-/// # Safety
-/// Needs an attached array with refs, valid in its own allocator.
-pub(crate) unsafe fn do_write_deep(this: *const u8, out: &dyn ArrayWriter, only_if_modified: bool) -> usize {
-    let a = arr(this);
-    // SAFETY: writing does not modify this array. The temporary array stays in
-    // place while its handle is used, and nothing else refers to its node.
-    unsafe {
-        // Temp array for the updated refs, on the default (malloc) allocator.
-        let mut new_array = stack_array(crate::alloc::get_default());
-        let na = new_array.ptr();
-        let r#type = if a.is_inner_bptree_node() { TYPE_INNER_BPTREE_NODE } else { TYPE_HAS_REFS };
-        na.create(r#type, a.context_flag_field());
-
-        // First write out all sub-arrays.
-        for value in a.elements().iter() {
-            let new_value = match as_ref(value) {
-                Some(r#ref) => write_ref(r#ref, a.alloc_ptr(), out, only_if_modified) as i64,
-                None => value,
-            };
-            na.add(new_value);
-        }
-
-        let new_ref = do_write_shallow(na.0, out);
-        // ShallowArrayDestroyGuard: free the temporary.
-        na.destroy();
-        new_ref
-    }
-}
-
-/// `void Array::move(size_t begin, size_t end, size_t dest_begin)`
-///
-/// # Safety
-/// Needs an attached array with a valid or null parent.
-pub unsafe fn move_range(this: *mut u8, begin: usize, end: usize, dest_begin: usize) {
-    let a = arr(this);
-    // SAFETY: the array is writable after `copy_on_write`, and the payload is
-    // borrowed only here.
-    let (width, multiply, payload) = unsafe {
-        a.copy_on_write();
-        (a.width() as usize, a.header_ref().is_multiply(), a.payload_mut())
-    };
-    let bits_per_elem = if multiply { width * 8 } else { width };
-    if bits_per_elem < 8 {
-        format::copy_down(payload, width, begin..end, dest_begin);
-    } else if begin < end {
-        // realm::safe_copy_n is std::copy_n, which copies nothing for a negative
-        // count. That happens: `ArrayMixed::erase` erases from its keys array
-        // even when that array ends before `ndx`, so `begin` is past `end`.
-        let bytes_per_elem = bits_per_elem / 8;
-        payload.copy_within(begin * bytes_per_elem..end * bytes_per_elem, dest_begin * bytes_per_elem);
-    }
-}
-
-/// `void Array::move(Array& dst, size_t ndx)`
-///
-/// # Safety
-/// Needs two different attached arrays with valid or null parents. `this` must
-/// have at least `ndx` elements.
-pub unsafe fn move_to(this: *mut u8, dst: *mut u8, ndx: usize) {
-    let (a, d) = (arr(this), arr(dst));
-    // SAFETY: `alloc` makes `dst` writable, with room for the moved elements. The
-    // arrays have different nodes, so the two borrows do not overlap.
-    unsafe {
-        let dest_begin = d.size();
-        let new_size = dest_begin + (a.size() - ndx);
-        d.copy_on_write();
-        ensure_minimum_width(dst, a.bounds().1);
-        d.alloc(new_size, d.width() as usize);
-
-        let (from, to, width) = (a.elements(), d.payload_mut(), d.width() as usize);
-        for i in ndx..from.len() {
-            format::set_w(to, width, dest_begin + (i - ndx), from.get(i));
-        }
-
-        truncate(this, ndx);
-    }
-}
-
-/// `void Array::set(size_t ndx, int64_t value)`
-///
-/// # Safety
-/// Needs an attached array with a valid or null parent and more than `ndx`
-/// elements.
-pub unsafe fn set(this: *mut u8, ndx: usize, value: i64) {
-    let a = arr(this);
-    // SAFETY: the element is inside the payload, and the array is writable after
-    // `copy_on_write`.
-    unsafe {
-        if get_direct_w(a.data(), a.width() as usize, ndx) == value {
-            return;
-        }
-        a.copy_on_write();
-        ensure_minimum_width(this, value);
-        format::set_w(a.payload_mut(), a.width() as usize, ndx, value);
-    }
-}
-
-/// `void Array::set_as_ref(size_t ndx, ref_type ref)`
-///
-/// # Safety
-/// As for [`set`].
-pub unsafe fn set_as_ref(this: *mut u8, ndx: usize, r#ref: usize) {
-    // SAFETY: same contract.
-    unsafe { set(this, ndx, r#ref as i64) }
-}
-
-/// `void Array::insert(size_t ndx, int_fast64_t value)`
-///
-/// # Safety
-/// Needs an attached array with a valid or null parent.
-pub unsafe fn insert(this: *mut u8, ndx: usize, value: i64) {
-    let a = arr(this);
-    // SAFETY: `alloc` makes the array writable, and the payload is borrowed only
-    // here, after it.
-    let (old_width, old_size, expand, new_width, payload) = unsafe {
-        let (old_width, old_size) = (a.width() as usize, a.size());
-        let (lbound, ubound) = a.bounds();
-        let expand = value < lbound || value > ubound;
-        a.alloc(old_size + 1, if expand { bit_width(value) } else { old_width });
-        (old_width, old_size, expand, a.width() as usize, a.payload_mut())
-    };
-
-    // Move the values above the insertion point (expanding them if needed).
-    // `ndx` can be past the end: ArrayMixed's keys array is only grown up to the
-    // last keyed row (`set_key`), so `ArrayMixed::insert` reaches this with a
-    // larger index. There is nothing to move then.
-    if expand || old_width < 8 {
-        format::widen(payload, old_width, new_width, ndx..old_size, 1);
-    } else if ndx < old_size {
-        // Byte-sized and not expanding: copy_backward.
-        let w = old_width / 8;
-        payload.copy_within(ndx * w..old_size * w, (ndx + 1) * w);
-    }
-
-    format::set_w(payload, new_width, ndx, value);
-
-    // Expand the values below the insertion point.
-    if expand {
-        format::widen(payload, old_width, new_width, 0..ndx, 0);
-    }
-}
-
-/// Set the size of an array that is losing elements.
-///
-/// # Safety
-/// Needs a writable array with at least `new_size` elements.
-unsafe fn shrink(a: ArrayPtr, new_size: usize) {
-    // SAFETY: the array is writable, and each header borrow ends with its
-    // statement.
-    unsafe {
-        a.set_size_field(new_size);
-        a.set_header_size(new_size);
-        // A fully cleared array drops back to width 0.
-        if new_size == 0 {
-            a.header_mut().clear_width();
-            update_width_cache_from_header(a.0);
-        }
-    }
-}
-
-/// `void Array::truncate(size_t new_size)`
-///
-/// # Safety
-/// Needs an attached array with a valid or null parent and at least `new_size`
-/// elements.
-pub unsafe fn truncate(this: *mut u8, new_size: usize) {
-    let a = arr(this);
-    // SAFETY: the array is writable after `copy_on_write`.
-    unsafe {
-        if new_size == a.size() {
-            return;
-        }
-        a.copy_on_write();
-        shrink(a, new_size);
-    }
-}
-
-/// `void Array::truncate_and_destroy_children(size_t new_size)`
-///
-/// # Safety
-/// As for [`truncate`]. Nothing may use the removed children, or any node below
-/// them, after this call.
-pub unsafe fn truncate_and_destroy_children(this: *mut u8, new_size: usize) {
-    let a = arr(this);
-    // SAFETY: the array is writable after `copy_on_write`, and the caller gives up
-    // the removed children.
-    unsafe {
-        if new_size == a.size() {
-            return;
-        }
-        a.copy_on_write();
-        if a.has_refs() {
-            destroy_children(this, new_size);
-        }
-        shrink(a, new_size);
-    }
-}
-
-/// `void Array::do_ensure_minimum_width(int_fast64_t value)`
-///
-/// # Safety
-/// Needs an attached array with a valid or null parent. `value` must not fit the
-/// current width.
-pub unsafe fn do_ensure_minimum_width(this: *mut u8, value: i64) {
-    let a = arr(this);
-    // SAFETY: `alloc` makes the array writable, and the payload is borrowed only
-    // here, after it.
-    let (old_width, new_width, size, payload) = unsafe {
-        let old_width = a.width() as usize;
-        a.alloc(a.size(), bit_width(value));
-        (old_width, a.width() as usize, a.size(), a.payload_mut())
-    };
-    format::widen(payload, old_width, new_width, 0..size, 0);
-}
-
-/// `int64_t Array::sum(size_t start, size_t end) const`. The C++ sums in
-/// SSE lanes and popcounts; the result is the same wrapping sum.
-///
-/// # Safety
-/// Needs an attached array. `end` must be at most its size, or `NOT_FOUND`.
-pub unsafe fn sum(this: *const u8, start: usize, end: usize) -> i64 {
-    // SAFETY: nothing modifies the array during the call.
-    let elements = unsafe { arr(this).elements() };
-    elements.sum(start..if end == NOT_FOUND { elements.len() } else { end })
+fn as_ref(value: i64) -> Option<usize> {
+    (value != 0 && value & 1 == 0).then_some(value as usize)
 }
 
 /// `static size_t Array::calc_aligned_byte_size(size_t size, int width)`. Throws
 /// `std::overflow_error`.
-pub fn calc_aligned_byte_size(size: usize, width: i32) -> usize {
+fn calc_aligned_byte_size(size: usize, width: usize) -> usize {
     let max = usize::MAX & !7usize; // room for upwards 8-byte alignment
-    let (overflow, byte_size) = if width < 8 {
-        let payload = size.div_ceil(8 / width as usize);
-        (payload > max - HEADER_SIZE, HEADER_SIZE.wrapping_add(payload))
-    } else {
-        let bytes_per_elem = width as usize / 8;
-        (
-            size > (max - HEADER_SIZE) / bytes_per_elem,
-            HEADER_SIZE.wrapping_add(size.wrapping_mul(bytes_per_elem)),
-        )
-    };
-    if overflow {
-        throw_byte_size_overflow();
+    let payload = if width < 8 { Some(size.div_ceil(8 / width)) } else { size.checked_mul(width / 8) };
+    match payload {
+        Some(payload) if payload <= max - HEADER_SIZE => (HEADER_SIZE + payload).next_multiple_of(8),
+        _ => throw_runtime_error(b"Byte size overflow"),
     }
-    ((byte_size - 1) | 7) + 1
-}
-
-/// `throw std::overflow_error("Byte size overflow")`
-#[cold]
-fn throw_byte_size_overflow() -> ! {
-    throw_runtime_error(b"Byte size overflow")
 }
 
 /// `static MemRef Array::create(Type, bool context_flag, WidthType, size_t
 /// size, int_fast64_t value, Allocator&)`
-///
-/// # Safety
-/// `alloc` must be a valid allocator.
-pub unsafe fn create(
+pub(crate) fn create_static(
     r#type: i32,
-    context_flag: u32,
+    context_flag: bool,
     width_type: i32,
     size: usize,
     value: i64,
-    alloc: *const u8,
+    alloc: AllocRef,
 ) -> MemRef {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let context_flag: bool = context_flag as u8 != 0;
-    let (inner, has_refs) = type_flags(r#type);
-
-    let mut width = 0;
-    let mut used = HEADER_SIZE;
-    if value != 0 {
-        width = bit_width(value);
-        used = calc_aligned_byte_size(size, width as i32);
-    }
-    let byte_size = used.max(L::Array_initial_capacity);
-    // SAFETY: the new node has `byte_size` bytes, and nothing else refers to it.
-    let (mem, payload) = unsafe {
-        let mem = allocator_alloc(alloc, byte_size);
-        init_header(mem.addr, inner, has_refs, context_flag, width_type, width as i32, size, byte_size);
-        let data = mem.addr.add(HEADER_SIZE);
-        (mem, core::slice::from_raw_parts_mut(data, byte_size - HEADER_SIZE))
+    let (width, used) = if value != 0 {
+        let width = format::bit_width(value);
+        (width, calc_aligned_byte_size(size, width)) // Throws
+    } else {
+        (0, HEADER_SIZE)
     };
+    let mut header = Header::new(width_type, width);
+    let (inner, has_refs) = type_flags(r#type);
+    header.set_type_flags(inner, has_refs);
+    header.set_context_flag(context_flag);
+    header.set_size(size);
+    let (mem, payload) = new_node(alloc, header, used.max(L::Array_initial_capacity)); // Throws
     if value != 0 {
         for i in 0..size {
             format::set_w(payload, width, i, value);
@@ -496,64 +90,924 @@ pub unsafe fn create(
     mem
 }
 
-/// `static int_fast64_t Array::get(const char* header, size_t ndx) noexcept`
+/// `static void Array::destroy(ref_type, Allocator&)`: frees the node, but none below it.
 ///
 /// # Safety
-/// `header` must point to a readable node with more than `ndx` elements.
-pub unsafe fn get_from_header(header: *const u8, ndx: usize) -> i64 {
-    // SAFETY: the element is inside the payload.
-    unsafe { get_direct_w(header.add(HEADER_SIZE), header_at(header).width(), ndx) }
+/// `ref` must be that of a node in `alloc` that is not used again.
+pub(crate) unsafe fn destroy_ref(r#ref: usize, alloc: AllocRef) {
+    // SAFETY: same contract.
+    unsafe { alloc.free(alloc.node(r#ref)) }
 }
 
-/// `size_t Array::lower_bound_int(int64_t) const noexcept`
+/// `static void Array::destroy_deep(ref_type, Allocator&)`: frees the node and those below it.
 ///
 /// # Safety
-/// Needs an attached array.
-pub unsafe fn lower_bound_int(this: *const u8, value: i64) -> usize {
-    // SAFETY: nothing modifies the array during the call.
-    unsafe { arr(this).elements() }.partition_point(|v| v < value)
-}
-
-/// `size_t Array::upper_bound_int(int64_t) const noexcept`
-///
-/// # Safety
-/// Needs an attached array.
-pub unsafe fn upper_bound_int(this: *const u8, value: i64) -> usize {
-    // SAFETY: nothing modifies the array during the call.
-    unsafe { arr(this).elements() }.partition_point(|v| value >= v)
-}
-
-/// `size_t Array::find_first(int64_t value, size_t start, size_t end) const`
-/// → `find_first<Equal>`
-///
-/// # Safety
-/// Needs an attached array. `end` must be at most its size, or `NOT_FOUND`.
-pub unsafe fn find_first(this: *const u8, value: i64, start: usize, end: usize) -> usize {
-    // SAFETY: nothing modifies the array during the call.
-    let elements = unsafe { arr(this).elements() };
-    let end = if end == NOT_FOUND { elements.len() } else { end };
-    elements.find_first(value, start..end).unwrap_or(NOT_FOUND)
-}
-
-/// `void Array::_mem_usage(size_t&) const noexcept`
-///
-/// # Safety
-/// Needs an attached array whose refs, if it has any, are valid in its own
-/// allocator, and a writable `mem`.
-pub unsafe fn mem_usage(this: *const u8, mem: *mut usize) {
-    let a = arr(this);
-    // SAFETY: nothing here modifies a node. Each local array stays in place while
-    // its handle is used.
+/// As for [`destroy_ref`], also for the nodes below.
+pub(crate) unsafe fn destroy_deep_ref(r#ref: usize, alloc: AllocRef) {
+    // SAFETY: same contract. A node of refs owns what they refer to.
     unsafe {
-        *mem += get_byte_size(this);
-        if !a.has_refs() {
+        let mem = alloc.node(r#ref);
+        let node = NodeView::at(mem, alloc);
+        if node.header.has_refs() {
+            for child in node.elements().iter().filter_map(as_ref) {
+                destroy_deep_ref(child, alloc);
+            }
+        }
+        alloc.free(mem);
+    }
+}
+
+/// `static ref_type Array::write(ref_type, Allocator&, ArrayWriterBase&, bool)`: writes the node and those below it.
+/// Returns the ref that it has then, which is the same if `only_if_modified` is set and it is in the file already.
+///
+/// # Safety
+/// `ref` must be that of a node in `alloc`.
+pub(crate) unsafe fn write_ref(r#ref: usize, alloc: AllocRef, out: &dyn ArrayWriter, only_if_modified: bool) -> usize {
+    if only_if_modified && alloc.is_read_only(r#ref) {
+        return r#ref;
+    }
+    // SAFETY: same contract. Writing changes no node.
+    unsafe { NodeView::new(r#ref, alloc) }.write(out, only_if_modified) // Throws
+}
+
+/// A node that nothing changes during `'a`.
+#[derive(Clone, Copy)]
+pub(crate) struct NodeView<'a> {
+    pub(crate) header: &'a Header,
+    pub(crate) payload: &'a [u8],
+    alloc: AllocRef,
+}
+
+impl<'a> NodeView<'a> {
+    /// # Safety
+    /// `ref` must be that of a node in `alloc`. Nothing changes the node, or one below it, during `'a`.
+    #[inline]
+    pub(crate) unsafe fn new(r#ref: usize, alloc: AllocRef) -> Self {
+        // SAFETY: same contract.
+        unsafe { Self::at(alloc.node(r#ref), alloc) }
+    }
+
+    /// # Safety
+    /// As for [`new`](Self::new).
+    #[inline]
+    pub(crate) unsafe fn at(node: MemRef, alloc: AllocRef) -> Self {
+        // SAFETY: same contract. The payload follows the header.
+        unsafe {
+            let header = &*node.addr.cast::<Header>();
+            let len = header.byte_size() - HEADER_SIZE;
+            NodeView { header, payload: slice::from_raw_parts(node.addr.add(HEADER_SIZE), len), alloc }
+        }
+    }
+
+    pub(crate) fn allocator(self) -> AllocRef {
+        self.alloc
+    }
+
+    pub(crate) fn elements(self) -> Elements<'a> {
+        Elements::new(self.payload, self.header.width(), self.header.size())
+    }
+
+    /// As [`Array::child`].
+    pub(crate) fn child(self, ndx: usize) -> Option<NodeView<'a>> {
+        assert!(self.header.has_refs() && ndx < self.header.size());
+        // SAFETY: a node of refs owns what they refer to.
+        as_ref(self.elements().get(ndx)).map(|r#ref| unsafe { NodeView::new(r#ref, self.alloc) })
+    }
+
+    /// The bytes of the node, with the header.
+    fn bytes(self) -> &'a [u8] {
+        // SAFETY: the payload follows the header in the same node.
+        unsafe { slice::from_raw_parts((&raw const *self.header).cast(), HEADER_SIZE + self.payload.len()) }
+    }
+
+    /// Writes the node, and first those below it. Returns the ref that it has then.
+    fn write(self, out: &dyn ArrayWriter, only_if_modified: bool) -> usize {
+        if !self.header.has_refs() {
+            return out.write_array(self.bytes()); // Throws
+        }
+        // A copy with the new refs.
+        let mut copy = Array::new(AllocRef::heap());
+        let is_inner = self.header.is_inner_bptree_node();
+        let r#type = if is_inner { L::NodeHeader_type_InnerBptreeNode } else { L::NodeHeader_type_HasRefs };
+        copy.create(r#type, self.header.context_flag(), 0, 0); // Throws
+        for value in self.elements().iter() {
+            copy.push(match as_ref(value) {
+                // SAFETY: a node of refs owns what they refer to.
+                Some(r#ref) => unsafe { write_ref(r#ref, self.alloc, out, only_if_modified) as i64 }, // Throws
+                None => value,
+            }); // Throws
+        }
+        let r#ref = out.write_array(copy.view().bytes()); // Throws
+        copy.destroy();
+        r#ref
+    }
+
+    /// `_mem_usage(mem)`: the size of the node and of those below it.
+    pub(crate) fn total_size(self) -> usize {
+        let children = (0..if self.header.has_refs() { self.header.size() } else { 0 }).filter_map(|ndx| self.child(ndx));
+        self.header.byte_size() + children.map(Self::total_size).sum::<usize>()
+    }
+}
+
+// --- Array --------------------------------------------------------------------
+
+/// The accessor of a node with integers or refs.
+///
+/// Its allocator is valid, its parent is null or alive, and its node is one of the allocator if it is attached. The methods
+/// panic if it is not attached or an index is out of range.
+pub(crate) struct Array {
+    node: Node,
+    /// The bits of an element, or its bytes if the width type of the node says so.
+    width: u8,
+    is_inner_bptree_node: bool,
+    has_refs: bool,
+    context_flag: bool,
+}
+
+impl Array {
+    /// `Array(alloc)`: not attached.
+    pub(crate) const fn new(alloc: AllocRef) -> Self {
+        let node = Node::new(alloc);
+        Array { node, width: 0, is_inner_bptree_node: false, has_refs: false, context_flag: false }
+    }
+
+    /// `Array(alloc)` with the allocator of this one.
+    pub(crate) fn sibling(&self) -> Self {
+        Self::new(self.allocator())
+    }
+
+    pub(crate) fn allocator(&self) -> AllocRef {
+        self.node.allocator()
+    }
+
+    #[inline]
+    pub(crate) fn is_attached(&self) -> bool {
+        self.node.is_attached()
+    }
+
+    #[inline]
+    pub(crate) fn detach(&mut self) {
+        self.node.detach()
+    }
+
+    // --- The node
+
+    /// `init_from_mem(mem)`
+    ///
+    /// # Safety
+    /// `mem` must be a node in the allocator of the array.
+    #[inline]
+    pub(crate) unsafe fn init_from_mem(&mut self, mem: MemRef) {
+        // SAFETY: same contract.
+        unsafe { self.node.attach(mem) };
+        let header = self.node.header();
+        self.width = header.width() as u8;
+        self.is_inner_bptree_node = header.is_inner_bptree_node();
+        self.has_refs = header.has_refs();
+        self.context_flag = header.context_flag();
+    }
+
+    /// `init_from_ref(ref)`
+    ///
+    /// # Safety
+    /// `ref` must be that of a node in the allocator of the array.
+    #[inline]
+    pub(crate) unsafe fn init_from_ref(&mut self, r#ref: usize) {
+        // SAFETY: same contract.
+        unsafe { self.init_from_mem(self.allocator().node(r#ref)) }
+    }
+
+    /// `init_from_parent()`: attaches the array to the ref that its parent has, which must not be 0.
+    pub(crate) fn init_from_parent(&mut self) {
+        let r#ref = as_ref(self.node.place().child_ref() as i64).expect("the parent has the ref of a node");
+        // SAFETY: what is in this place of the parent is the ref of a node in the allocator.
+        unsafe { self.init_from_ref(r#ref) }
+    }
+
+    /// `create(type, context_flag, length, value)`: attaches the array to a new node.
+    pub(crate) fn create(&mut self, r#type: i32, context_flag: bool, length: usize, value: i64) {
+        let bits = L::NodeHeader_wtype_Bits;
+        let mem = create_static(r#type, context_flag, bits, length, value, self.allocator()); // Throws
+        // SAFETY: this is a new node.
+        unsafe { self.init_from_mem(mem) }
+    }
+
+    /// Attaches the array to a new node without elements, whose width counts what `wtype` says.
+    pub(crate) fn create_empty(&mut self, wtype: i32) {
+        let mem = create_static(L::NodeHeader_type_Normal, false, wtype, 0, 0, self.allocator()); // Throws
+        // SAFETY: this is a new node.
+        unsafe { self.init_from_mem(mem) }
+    }
+
+    /// Attaches the array to a new node for elements of `width` bytes.
+    pub(crate) fn create_wide(&mut self, width: usize) {
+        let header = Header::new(L::NodeHeader_wtype_Multiply, width);
+        let (mem, _) = new_node(self.allocator(), header, L::Node_initial_capacity); // Throws
+        // SAFETY: this is a new node.
+        unsafe { self.init_from_mem(mem) }
+    }
+
+    /// `get_ref()`
+    #[inline]
+    pub(crate) fn node_ref(&self) -> usize {
+        self.node.node_ref()
+    }
+
+    /// `get_mem()`: where the node is.
+    pub(crate) fn mem(&self) -> MemRef {
+        self.node.mem()
+    }
+
+    /// The node, for as long as it does not change.
+    pub(crate) fn view(&self) -> NodeView<'_> {
+        NodeView { header: self.node.header(), payload: self.payload(), alloc: self.allocator() }
+    }
+
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.node.is_read_only()
+    }
+
+    /// `copy_on_write()`
+    pub(crate) fn copy_on_write(&mut self) {
+        self.node.copy_on_write(0) // Throws
+    }
+
+    /// `destroy()`: frees the node, but none below it. Does nothing if the array is not attached.
+    pub(crate) fn destroy(&mut self) {
+        self.node.destroy()
+    }
+
+    /// `destroy_deep()`: frees the node and those below it. Does nothing if the array is not attached.
+    pub(crate) fn destroy_deep(&mut self) {
+        if self.is_attached() {
+            self.destroy_children(0);
+            self.destroy();
+        }
+    }
+
+    /// Where the ref of the array is.
+    pub(crate) fn parent(&self) -> Place {
+        self.node.place()
+    }
+
+    /// `set_parent(parent, ndx_in_parent)`
+    pub(crate) fn set_parent(&mut self, place: Place) {
+        self.node.set_parent(place)
+    }
+
+    /// The place of the child `ndx` of this array.
+    ///
+    /// # Safety
+    /// As for [`Place::new`].
+    pub(crate) unsafe fn place(&mut self, ndx: usize) -> Place {
+        let parent: *mut dyn ArrayParent = (&raw mut *self).cast::<ArrayCell>();
+        // SAFETY: same contract. An `ArrayCell` is an array.
+        unsafe { Place::new(NonNull::new_unchecked(parent), ndx) }
+    }
+
+    /// `update_parent()`: gives the parent the ref of this array.
+    pub(crate) fn update_parent(&mut self) {
+        self.node.update_parent() // Throws
+    }
+
+    // --- Reading
+
+    /// `m_size`
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.node.len()
+    }
+
+    /// `m_width`
+    pub(crate) fn width(&self) -> usize {
+        self.width.into()
+    }
+
+    /// The least and the greatest integer that an element can have at this width.
+    #[inline]
+    pub(crate) fn bounds(&self) -> (i64, i64) {
+        format::bounds_for_width(self.width())
+    }
+
+    #[inline]
+    fn fits(&self, value: i64) -> bool {
+        let (least, greatest) = self.bounds();
+        (least..=greatest).contains(&value)
+    }
+
+    pub(crate) fn context_flag(&self) -> bool {
+        self.context_flag
+    }
+
+    #[inline]
+    pub(crate) fn elements(&self) -> Elements<'_> {
+        Elements::new(self.payload(), self.width(), self.len())
+    }
+
+    /// The bytes of the elements, and those that make them a multiple of 8.
+    #[inline]
+    pub(crate) fn payload(&self) -> &[u8] {
+        self.node.payload(self.width())
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, ndx: usize) -> i64 {
+        assert!(ndx < self.len());
+        with_width!(self.width(), W => {
+            let at = format::locate::<W>(ndx);
+            // SAFETY: these are bytes of an element that the node has. It does not change while they are borrowed.
+            let bytes = unsafe { slice::from_raw_parts(self.node.data().as_ptr().add(at.offset), at.len) };
+            format::get::<W>(bytes, at.index)
+        })
+    }
+
+    /// `get_as_ref`.
+    #[inline]
+    pub(crate) fn get_ref(&self, ndx: usize) -> usize {
+        self.get(ndx) as usize
+    }
+
+    /// The first element of `range` that is `value`.
+    pub(crate) fn find(&self, value: i64, range: Range<usize>) -> Option<usize> {
+        self.elements().find_first(value, range)
+    }
+
+    /// The node whose ref the element is. The caller must replace the element or remove it.
+    pub(crate) fn disown(&mut self, ndx: usize) -> Option<OwnedNode> {
+        assert!(self.has_refs);
+        // SAFETY: an array of refs owns what they refer to.
+        as_ref(self.get(ndx)).map(|r#ref| unsafe { OwnedNode::new(r#ref, self.allocator()) })
+    }
+
+    /// The node whose ref the element is, or `None` if it is 0 or a tagged integer.
+    pub(crate) fn child(&self, ndx: usize) -> Option<NodeView<'_>> {
+        assert!(self.has_refs);
+        // SAFETY: an array of refs owns what they refer to, and does not change while it is borrowed.
+        as_ref(self.get(ndx)).map(|r#ref| unsafe { NodeView::new(r#ref, self.allocator()) })
+    }
+
+    // --- Changing
+
+    /// `alloc(len, width)`: the array gets this length and width. The caller must write the elements then.
+    #[inline]
+    pub(crate) fn alloc(&mut self, len: usize, width: usize) {
+        let payload_len = self.node.header().payload_len(len, width);
+        self.alloc_payload(payload_len, len, width) // Throws
+    }
+
+    /// As [`alloc`](Self::alloc), with room for at least `payload_len` bytes, which must be enough for the elements.
+    pub(crate) fn alloc_payload(&mut self, payload_len: usize, len: usize, width: usize) {
+        self.node.alloc(payload_len, len, width); // Throws
+        self.width = width as u8;
+    }
+
+    /// All bytes of the node, after [`copy_on_write`](Self::copy_on_write). Those that no element uses have what was in the
+    /// memory before.
+    #[inline]
+    pub(crate) fn payload_mut(&mut self) -> &mut [u8] {
+        self.node.payload_mut() // Throws
+    }
+
+    /// Sets the length, which must not need more bytes than the node has.
+    #[inline]
+    pub(crate) fn set_len(&mut self, len: usize) {
+        self.node.set_len(len) // Throws
+    }
+
+    /// `set_type(type)`
+    pub(crate) fn set_type(&mut self, r#type: i32) {
+        let (inner, has_refs) = type_flags(r#type);
+        self.node.header_mut().set_type_flags(inner, has_refs); // Throws
+        (self.is_inner_bptree_node, self.has_refs) = (inner, has_refs);
+    }
+
+    /// `set_context_flag(value)`
+    pub(crate) fn set_context_flag(&mut self, value: bool) {
+        if self.context_flag != value {
+            self.node.header_mut().set_context_flag(value); // Throws
+            self.context_flag = value;
+        }
+    }
+
+    /// `set`. In an array of refs, `value` must be 0, a tagged integer or a valid ref.
+    pub(crate) fn set(&mut self, ndx: usize, value: i64) {
+        if self.get(ndx) == value {
             return;
         }
-        for r#ref in a.elements().iter().filter_map(as_ref) {
-            let mut sub = stack_array(a.alloc_ptr());
-            let s = sub.ptr();
-            s.init_from_ref(r#ref);
-            mem_usage(s.0, mem);
+        self.copy_on_write(); // Throws
+        self.ensure_minimum_width(value); // Throws
+        let width = self.width();
+        format::set_w(self.payload_mut(), width, ndx, value);
+    }
+
+    /// `insert`. The value is as for [`Self::set`].
+    pub(crate) fn insert(&mut self, ndx: usize, value: i64) {
+        let (old_len, old_width) = (self.len(), self.width());
+        assert!(ndx <= old_len);
+        let expand = !self.fits(value);
+        let width = if expand { format::bit_width(value) } else { old_width };
+        self.alloc(old_len + 1, width); // Throws
+        let payload = self.payload_mut();
+
+        // Move the values above the insertion point, and make them wider if needed.
+        if expand || old_width < 8 {
+            format::widen(payload, old_width, width, ndx..old_len, 1);
+        } else {
+            let bytes = old_width / 8;
+            payload.copy_within(ndx * bytes..old_len * bytes, (ndx + 1) * bytes);
         }
+        format::set_w(payload, width, ndx, value);
+        if expand {
+            format::widen(payload, old_width, width, 0..ndx, 0);
+        }
+    }
+
+    /// `add(value)`. The value is as for [`Self::set`].
+    #[inline]
+    pub(crate) fn push(&mut self, value: i64) {
+        self.insert(self.len(), value) // Throws
+    }
+
+    /// `erase`.
+    pub(crate) fn remove(&mut self, ndx: usize) {
+        self.remove_range(ndx..ndx + 1) // Throws
+    }
+
+    /// `erase(begin, end)`
+    pub(crate) fn remove_range(&mut self, range: Range<usize>) {
+        let (len, width) = (self.len(), self.width());
+        assert!(range.start <= range.end && range.end <= len);
+        if range.is_empty() {
+            return;
+        }
+        let bits = if self.node.header().is_multiply() { width * 8 } else { width };
+        let payload = self.payload_mut(); // Throws
+        if bits < 8 {
+            format::copy_down(payload, width, range.end..len, range.start);
+        } else {
+            let bytes = bits / 8;
+            payload.copy_within(range.end * bytes..len * bytes, range.start * bytes);
+        }
+        self.set_len(len - range.len());
+    }
+
+    /// `truncate(len)`: nothing below the array is freed.
+    pub(crate) fn truncate(&mut self, len: usize) {
+        assert!(len <= self.len());
+        if len == self.len() {
+            return;
+        }
+        self.set_len(len); // Throws
+        // A fully cleared array drops back to width 0.
+        if len == 0 {
+            self.node.header_mut().clear_width();
+            self.width = 0;
+        }
+    }
+
+    /// `truncate_and_destroy_children(len)`
+    pub(crate) fn truncate_deep(&mut self, len: usize) {
+        assert!(len <= self.len());
+        if len != self.len() {
+            self.copy_on_write(); // Throws
+            self.destroy_children(len);
+            self.truncate(len); // Throws
+        }
+    }
+
+    /// `void Array::destroy_children(size_t offset) noexcept`. The caller must remove these elements.
+    fn destroy_children(&mut self, offset: usize) {
+        if self.has_refs {
+            for ndx in offset..self.len() {
+                drop(self.disown(ndx));
+            }
+        }
+    }
+
+    /// `move(dst, ndx)`: moves the elements from `ndx` to the end of `dst`.
+    pub(crate) fn move_to(&mut self, dst: &mut Array, ndx: usize) {
+        assert!(ndx <= self.len());
+        let dest_begin = dst.len();
+        dst.copy_on_write(); // Throws
+        dst.ensure_minimum_width(self.bounds().1); // Throws
+        let width = dst.width();
+        dst.alloc(dest_begin + (self.len() - ndx), width); // Throws
+
+        let (from, to) = (self.elements(), dst.payload_mut());
+        for i in ndx..from.len() {
+            format::set_w(to, width, dest_begin + (i - ndx), from.get(i));
+        }
+        self.truncate(ndx); // Throws
+    }
+
+    /// `ensure_minimum_width(value)`: makes the elements wide enough for `value`.
+    pub(crate) fn ensure_minimum_width(&mut self, value: i64) {
+        if self.fits(value) {
+            return;
+        }
+        let (len, old_width, width) = (self.len(), self.width(), format::bit_width(value));
+        self.alloc(len, width); // Throws
+        format::widen(self.payload_mut(), old_width, width, 0..len, 0);
+    }
+}
+
+// --- ArrayCell ------------------------------------------------------------------
+
+/// An [`Array`] that other pointers reach while a shared reference to it exists.
+/// It makes the promises of [`Array`]. No method returns a reference into the array, so it can
+/// change between any two calls.
+#[repr(transparent)]
+pub(crate) struct ArrayCell(UnsafeCell<Array>);
+
+impl ArrayCell {
+    /// An accessor that is not attached.
+    pub(crate) const fn new(alloc: AllocRef) -> Self {
+        ArrayCell(UnsafeCell::new(Array::new(alloc)))
+    }
+
+    /// `Array(alloc)` with the allocator of this one.
+    pub(crate) fn sibling(&self) -> LocalArray<'static> {
+        LocalArray::new(self.allocator())
+    }
+
+    #[inline]
+    fn array(&self) -> &Array {
+        // SAFETY: the callers do nothing that changes the array while they use this.
+        unsafe { &*self.0.get() }
+    }
+
+    /// Runs `change`, which must only use this array through its argument. An array is not its own
+    /// ancestor, so telling its parent of a change does not come back to it.
+    #[inline]
+    fn change<R>(&self, change: impl FnOnce(&mut Array) -> R) -> R {
+        // SAFETY: the array is used in no other way until `change` returns.
+        change(unsafe { &mut *self.0.get() })
+    }
+
+    /// The place of the child `ndx` of this array.
+    ///
+    /// # Safety
+    /// As for [`Place::new`].
+    pub(crate) unsafe fn place(&self, ndx: usize) -> Place {
+        let parent: &dyn ArrayParent = self;
+        // SAFETY: same contract.
+        unsafe { Place::new(NonNull::from(parent), ndx) }
+    }
+
+    pub(crate) fn allocator(&self) -> AllocRef {
+        self.array().allocator()
+    }
+
+    #[inline]
+    pub(crate) fn is_attached(&self) -> bool {
+        self.array().is_attached()
+    }
+
+    #[inline]
+    pub(crate) fn detach(&self) {
+        self.change(Array::detach)
+    }
+
+    /// Where the ref of the array is.
+    pub(crate) fn parent(&self) -> Place {
+        self.array().parent()
+    }
+
+    /// `set_parent(parent, ndx_in_parent)`
+    pub(crate) fn set_parent(&self, place: Place) {
+        self.change(|array| array.set_parent(place))
+    }
+
+    /// As [`Array::init_from_mem`].
+    ///
+    /// # Safety
+    /// `mem` must be a node in the allocator of the array.
+    pub(crate) unsafe fn init_from_mem(&self, mem: MemRef) {
+        // SAFETY: same contract.
+        self.change(|array| unsafe { array.init_from_mem(mem) })
+    }
+
+    /// As [`Array::init_from_ref`].
+    ///
+    /// # Safety
+    /// `ref` must be that of a node in the allocator of the array.
+    pub(crate) unsafe fn init_from_ref(&self, r#ref: usize) {
+        // SAFETY: same contract.
+        self.change(|array| unsafe { array.init_from_ref(r#ref) })
+    }
+
+    /// As [`Array::init_from_parent`].
+    pub(crate) fn init_from_parent(&self) {
+        self.change(Array::init_from_parent)
+    }
+
+    /// As [`Array::create`].
+    pub(crate) fn create(&self, r#type: i32, context_flag: bool, length: usize, value: i64) {
+        self.change(|array| array.create(r#type, context_flag, length, value)) // Throws
+    }
+
+    /// As [`Array::create_empty`].
+    pub(crate) fn create_empty(&self, wtype: i32) {
+        self.change(|array| array.create_empty(wtype)) // Throws
+    }
+
+    /// `m_size`
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.array().len()
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, ndx: usize) -> i64 {
+        self.array().get(ndx)
+    }
+
+    /// The element, if there is one at `ndx`.
+    #[inline]
+    pub(crate) fn try_get(&self, ndx: usize) -> Option<i64> {
+        (ndx < self.len()).then(|| self.get(ndx))
+    }
+
+    /// `get_as_ref`.
+    #[inline]
+    pub(crate) fn get_ref(&self, ndx: usize) -> usize {
+        self.array().get_ref(ndx)
+    }
+
+    /// The integer at `ndx`, or `None` if there is a ref (or 0).
+    #[inline]
+    pub(crate) fn get_tagged(&self, ndx: usize) -> Option<u64> {
+        let value = self.get(ndx) as u64;
+        (value & 1 != 0).then_some(value >> 1)
+    }
+
+    /// [`Array::set`]
+    #[inline]
+    pub(crate) fn set(&self, ndx: usize, value: i64) {
+        self.change(|array| array.set(ndx, value)) // Throws
+    }
+
+    /// Sets a tagged integer.
+    #[inline]
+    pub(crate) fn set_tagged(&self, ndx: usize, value: u64) {
+        self.set(ndx, ((value << 1) | 1) as i64) // Throws
+    }
+
+    /// [`Array::insert`]
+    #[inline]
+    pub(crate) fn insert(&self, ndx: usize, value: i64) {
+        self.change(|array| array.insert(ndx, value)) // Throws
+    }
+
+    /// `add`. The value is as for [`Array::set`].
+    #[inline]
+    pub(crate) fn push(&self, value: i64) {
+        self.insert(self.len(), value) // Throws
+    }
+
+    /// [`Array::remove`]
+    #[inline]
+    pub(crate) fn remove(&self, ndx: usize) {
+        self.change(|array| array.remove(ndx)) // Throws
+    }
+
+    /// `truncate(len)`
+    pub(crate) fn truncate(&self, len: usize) {
+        self.change(|array| array.truncate(len)) // Throws
+    }
+
+    /// As [`Array::truncate_deep`].
+    pub(crate) fn truncate_deep(&self, len: usize) {
+        self.change(|array| array.truncate_deep(len)) // Throws
+    }
+
+    /// `get_ref()`: the ref of the node.
+    pub(crate) fn node_ref(&self) -> usize {
+        self.array().node_ref()
+    }
+
+    /// `get_mem()`: where the node is.
+    pub(crate) fn mem(&self) -> MemRef {
+        self.array().mem()
+    }
+
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.array().is_read_only()
+    }
+
+    /// `find_first(value, begin)`
+    pub(crate) fn find_first(&self, value: i64, begin: usize) -> Option<usize> {
+        assert!(begin <= self.len());
+        self.array().find(value, begin..self.len())
+    }
+
+    /// `get_byte_size()`: the size of the node with its header.
+    pub(crate) fn byte_size(&self) -> usize {
+        HEADER_SIZE + self.array().payload().len()
+    }
+
+    /// The size of the node and of those below it, with their headers.
+    pub(crate) fn total_size(&self) -> usize {
+        self.array().view().total_size()
+    }
+
+    /// Runs `f` with the bytes of the node, which must not change it.
+    pub(crate) fn with_bytes<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
+        f(self.array().view().bytes())
+    }
+
+    /// As [`Array::ensure_minimum_width`].
+    pub(crate) fn ensure_minimum_width(&self, value: i64) {
+        self.change(|array| array.ensure_minimum_width(value)) // Throws
+    }
+
+    /// `upper_bound_int(value)`: the index of the first element that is greater, in a sorted array.
+    pub(crate) fn upper_bound(&self, value: i64) -> usize {
+        self.array().elements().partition_point(|element| element <= value)
+    }
+
+    /// `lower_bound_int(value)`: the index of the first element that is not less, in a sorted array.
+    pub(crate) fn lower_bound(&self, value: i64) -> usize {
+        self.array().elements().partition_point(|element| element < value)
+    }
+
+    /// `sum()`
+    pub(crate) fn sum(&self) -> i64 {
+        self.array().elements().sum(0..self.len())
+    }
+
+    pub(crate) fn has_refs(&self) -> bool {
+        self.array().has_refs
+    }
+
+    /// `is_inner_bptree_node()`
+    pub(crate) fn is_inner(&self) -> bool {
+        self.array().is_inner_bptree_node
+    }
+
+    /// `set_type(type)`
+    pub(crate) fn set_type(&self, r#type: i32) {
+        self.change(|array| array.set_type(r#type)) // Throws
+    }
+
+    /// `set_context_flag(value)`
+    pub(crate) fn set_context_flag(&self, value: bool) {
+        self.change(|array| array.set_context_flag(value)) // Throws
+    }
+
+    /// As [`Array::destroy`].
+    pub(crate) fn destroy(&self) {
+        self.change(Array::destroy)
+    }
+
+    /// As [`Array::destroy_deep`].
+    pub(crate) fn destroy_deep(&self) {
+        self.change(Array::destroy_deep)
+    }
+
+    /// `write(out, deep = true, only_if_modified)`: writes the node and those below it. Returns the ref that it has
+    /// then.
+    pub(crate) fn write(&self, out: &dyn ArrayWriter, only_if_modified: bool) -> usize {
+        if only_if_modified && self.is_read_only() {
+            return self.node_ref();
+        }
+        self.array().view().write(out, only_if_modified) // Throws
+    }
+
+    /// `write(out, deep = false)`: writes just this node, also if it is in the file already.
+    pub(crate) fn write_shallow(&self, out: &dyn ArrayWriter) -> usize {
+        self.with_bytes(|bytes| out.write_array(bytes)) // Throws
+    }
+
+    /// `copy_on_write(min_size)`: if the node is in the file, attaches the array to a copy with room
+    /// for that many bytes.
+    pub(crate) fn copy_on_write(&self, min_size: usize) {
+        self.change(|array| array.node.copy_on_write(min_size)) // Throws
+    }
+
+    /// `ensure_size(min_size)`: moves the node to a larger one if it has no room for that many bytes.
+    pub(crate) fn ensure_size(&self, min_size: usize) {
+        self.change(|array| array.node.ensure_size(min_size)) // Throws
+    }
+
+    /// Whether the node moved when the array had no parent, since the last call of this.
+    pub(crate) fn take_missing_parent_update(&self) -> bool {
+        self.change(|array| array.node.take_missing_parent_update())
+    }
+
+    /// `update_parent()`: gives the parent the ref of this array.
+    pub(crate) fn update_parent(&self) {
+        self.change(Array::update_parent) // Throws
+    }
+}
+
+/// The child can also be in an element after the last one, for which the node has room. It is there until the node moves or
+/// its elements get wider. C++ does this with the tombstones of a table from an old file.
+impl ArrayParent for ArrayCell {
+    fn child_ref(&self, ndx: usize) -> usize {
+        if ndx < self.len() {
+            return self.get_ref(ndx);
+        }
+        self.change(|array| {
+            let width = array.width();
+            format::get_w(array.payload_mut(), width, ndx) as usize
+        })
+    }
+
+    fn update_child_ref(&self, ndx: usize, r#ref: usize) {
+        self.change(|array| {
+            if ndx >= array.len() {
+                array.ensure_minimum_width(r#ref as i64); // Throws
+                let width = array.width();
+                return format::set_w(array.payload_mut(), width, ndx, r#ref as i64); // Throws
+            }
+            array.set(ndx, r#ref as i64) // Throws
+        })
+    }
+}
+
+/// An array with a parent that is borrowed. Dropping it does nothing to its node.
+pub(crate) struct LocalArray<'a>(ArrayCell, PhantomData<&'a ArrayCell>);
+
+impl<'a> LocalArray<'a> {
+    /// `Array array(alloc);`
+    pub(crate) const fn new(alloc: AllocRef) -> Self {
+        LocalArray(ArrayCell::new(alloc), PhantomData)
+    }
+
+    /// The array whose ref is element `ndx` of `parent`, which gets the new one if the node moves.
+    pub(crate) fn attached(parent: &'a ArrayCell, ndx: usize) -> Self {
+        let array = Self::with_parent(parent, ndx);
+        array.init_from_parent();
+        array
+    }
+
+    /// An array with the allocator of `parent`, whose ref is to be at `ndx` in that.
+    pub(crate) fn with_parent(parent: &'a ArrayCell, ndx: usize) -> Self {
+        assert!(parent.array().has_refs);
+        let array = Self::new(parent.allocator());
+        // SAFETY: the parent outlives this, and an array of refs has those of nodes in its allocator.
+        array.set_parent(unsafe { parent.place(ndx) });
+        array
+    }
+}
+
+impl core::ops::Deref for LocalArray<'_> {
+    type Target = ArrayCell;
+    fn deref(&self) -> &ArrayCell {
+        &self.0
+    }
+}
+
+// --- Guards ---------------------------------------------------------------------
+
+/// `DeepArrayDestroyGuard`: destroys the node of an array and all below it, unless released.
+pub(crate) struct DestroyDeepGuard<'a>(&'a ArrayCell);
+
+impl<'a> DestroyDeepGuard<'a> {
+    pub(crate) fn new(array: &'a ArrayCell) -> Self {
+        DestroyDeepGuard(array)
+    }
+
+    pub(crate) fn release(self) {
+        core::mem::forget(self)
+    }
+}
+
+impl Drop for DestroyDeepGuard<'_> {
+    fn drop(&mut self) {
+        self.0.destroy_deep()
+    }
+}
+
+/// A node that no array has yet, as `DeepArrayRefDestroyGuard` holds it.
+pub(crate) struct OwnedNode {
+    r#ref: usize,
+    alloc: AllocRef,
+}
+
+impl OwnedNode {
+    /// # Safety
+    /// `ref` must be that of a node in `alloc` that nothing else uses, nor what is below it.
+    pub(crate) unsafe fn new(r#ref: usize, alloc: AllocRef) -> Self {
+        OwnedNode { r#ref, alloc }
+    }
+
+    /// `parent.add(ref)`: the array then owns the node.
+    pub(crate) fn push_to(self, parent: &ArrayCell) {
+        parent.push(self.r#ref as i64); // Throws
+        self.release();
+    }
+
+    /// Something else owns the node now.
+    pub(crate) fn release(self) {
+        core::mem::forget(self)
+    }
+}
+
+impl Drop for OwnedNode {
+    fn drop(&mut self) {
+        // SAFETY: nothing else uses the node.
+        unsafe { destroy_deep_ref(self.r#ref, self.alloc) }
     }
 }

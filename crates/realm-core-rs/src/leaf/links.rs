@@ -1,7 +1,8 @@
 //! `ArrayTypedLink`: links to objects of any table.
 
+use crate::alloc::AllocRef;
 use super::child::Accessor;
-use crate::abi::array::Array;
+use crate::array::Array;
 use crate::types::ObjLink;
 
 /// Two integers for each link: the key of the table and that of the object, plus one. So the null link has zeros.
@@ -12,11 +13,8 @@ fn encode(link: ObjLink) -> [i64; 2] {
 }
 
 impl TypedLinks {
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        TypedLinks(unsafe { Array::new(alloc) })
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        TypedLinks(Array::new(alloc))
     }
 
     pub(crate) fn create(&mut self) {

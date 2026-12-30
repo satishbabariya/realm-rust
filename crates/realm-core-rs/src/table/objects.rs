@@ -17,7 +17,7 @@ use super::misc::{text, throw_illegal_operation};
 use super::*;
 use crate::btree::BTree;
 use crate::lst::key::KeyE;
-use crate::abi::array::{create_static, destroy_deep_ref, LocalArray};
+use crate::array::{create_static, destroy_deep_ref, ArrayParent, LocalArray};
 use crate::cluster_tree::FieldValue;
 use crate::error_codes::code;
 use crate::global_key::GlobalKey;
@@ -83,7 +83,7 @@ impl Table {
 /// `StringData Table::get_name() const noexcept`
 pub fn get_name(t: &Table) -> &[u8] {
     // SAFETY: a parent of the top array is a group, also after the table is detached.
-    let group = unsafe { Group::from_ptr(t.top.parent()) };
+    let group = unsafe { Group::at_place(t.top.parent()) };
     group.map_or(b"", |group| group.table_name(t.key()))
 }
 
@@ -113,7 +113,7 @@ pub fn get_state(t: &Table) -> *const c_char {
 
 /// `size_t Table::get_index_in_group() const noexcept`
 pub fn get_index_in_group(t: &Table) -> usize {
-    if t.parent_group().is_some() { t.top.ndx_in_parent() } else { usize::MAX }
+    if t.parent_group().is_some() { t.top.parent().ndx() } else { usize::MAX }
 }
 
 /// `ColKey Table::get_primary_key_column() const`
@@ -342,10 +342,7 @@ pub fn get_primary_key(t: &Table, key: i64) -> Mixed<'_> {
 
 /// An accessor of the array in a slot of the collision map, or of the map in the top array.
 fn attached_child(parent: &ArrayCell, ndx: usize) -> LocalArray<'_> {
-    let child = LocalArray::with_parent(parent, ndx);
-    // SAFETY: the callers know that the slot has the ref of an array.
-    unsafe { child.as_ptr().init_from_parent() }
-    child
+    LocalArray::attached(parent, ndx)
 }
 
 /// `ObjKey Table::global_to_local_object_id_hashed(GlobalKey) const`
@@ -387,8 +384,7 @@ pub fn allocate_local_id_after_hash_collision(
 
     let insert_collision = |object_id: GlobalKey, new_local_id: i64| {
         let id_at = |ndx| GlobalKey::new(hi.get(ndx) as u64, lo.get(ndx) as u64);
-        // SAFETY: the array is attached.
-        let mut ndx = unsafe { crate::array::lower_bound_int(hi.as_ptr().0, object_id.hi() as i64) };
+        let mut ndx = hi.lower_bound(object_id.hi() as i64);
         while ndx < hi.len() && id_at(ndx).hi() == object_id.hi() && id_at(ndx).lo() < object_id.lo() {
             ndx += 1;
         }
@@ -408,16 +404,11 @@ pub fn allocate_local_id_after_hash_collision(
 
 /// Gives the table an empty collision map.
 fn create_collision_map(t: &Table) {
-    let create = |node_type| {
-        // SAFETY: the allocator is that of the table.
-        unsafe { create_static(node_type, false, L::NodeHeader_wtype_Bits, 0, 0, t.allocator()) } // Throws
-    };
     let collision_map = LocalArray::with_parent(&t.top, TOP_COLLISION_MAP);
-    let mem = create(L::NodeHeader_type_HasRefs);
-    // SAFETY: the node is new.
-    unsafe { collision_map.as_ptr().init_from_mem(mem) }
+    collision_map.create(L::NodeHeader_type_HasRefs, false, 0, 0); // Throws
     collision_map.update_parent(); // Throws
-    let children = [(); 3].map(|()| create(L::NodeHeader_type_Normal));
+    let normal = L::NodeHeader_type_Normal;
+    let children = [(); 3].map(|()| create_static(normal, false, L::NodeHeader_wtype_Bits, 0, 0, t.allocator())); // Throws
     for child in children {
         collision_map.push(child.r#ref as i64); // Throws
     }
@@ -465,13 +456,10 @@ pub fn ensure_graveyard(t: &Table) {
     while t.top.len() < TOP_TOMBSTONES {
         t.top.push(0); // Throws
     }
-    // SAFETY: the allocator is that of the table. The loop is one short, as in the C++: in a file
-    // from before there were tombstones, this sets the element after the last one. The node has
-    // room for that, and `init_from_parent` reads it again.
-    unsafe {
-        let mem = crate::cluster::create_empty_cluster(t.allocator()); // Throws
-        t.top.as_ptr().set_as_ref(TOP_TOMBSTONES, mem.r#ref); // Throws
-    }
+    // The loop is one short, as in the C++: in a file from before there were tombstones, this sets the element after the
+    // last one. The node has room for that, and `init_from_parent` reads it again.
+    let mem = crate::cluster::create_empty_cluster(t.allocator()); // Throws
+    t.top.update_child_ref(TOP_TOMBSTONES, mem.r#ref); // Throws
     t.new_tombstones();
     let tombstones = t.tombstones().unwrap();
     tombstones.init_from_parent(); // Throws

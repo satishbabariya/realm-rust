@@ -8,7 +8,7 @@ use core::ffi::CStr;
 use core::sync::atomic::{AtomicI32, Ordering};
 
 use super::Group;
-use crate::abi::array::{ArrayCell, LocalArray};
+use crate::array::{ArrayCell, LocalArray};
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
 use crate::btree::BTree;
@@ -168,7 +168,7 @@ impl Group {
     /// `changesets` must not be used after the group is destroyed.
     pub(crate) unsafe fn set_history_parent(&self, changesets: &BTree<BinE>) {
         // SAFETY: same contract.
-        unsafe { changesets.set_parent(self.top.as_array_parent(), HISTORY_NDX) }
+        changesets.set_parent(unsafe { self.top.place(HISTORY_NDX) })
     }
 
     /// `get_history_schema_version()`
@@ -234,13 +234,7 @@ impl Group {
 
     /// `get_history_size(top)`: how much of the file is the history.
     pub(crate) fn history_size_in(top: &ArrayCell) -> usize {
-        with_child(top, HISTORY_NDX, |history| {
-            let mut size = 0;
-            // SAFETY: the array is attached to a tree of nodes.
-            unsafe { crate::array::mem_usage(history.as_ptr().0, &mut size) };
-            size
-        })
-        .unwrap_or_default()
+        with_child(top, HISTORY_NDX, ArrayCell::total_size).unwrap_or_default()
     }
 
     /// `get_used_space()`: how much of the file is not free.

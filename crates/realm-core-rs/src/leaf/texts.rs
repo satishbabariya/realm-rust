@@ -1,5 +1,6 @@
 //! `ArrayString`: texts, which can be null.
 
+use crate::alloc::AllocRef;
 use core::mem;
 use core::ops::Range;
 use core::ptr::NonNull;
@@ -9,8 +10,8 @@ use super::binaries::binary_in;
 use super::child::Accessor;
 use super::short_texts::ShortTexts;
 use super::small_blobs::SmallBlobs;
-use crate::abi::array::{Array, NodeView};
-use crate::spec::{get_enumkeys_ref, Spec};
+use crate::array::{Array, NodeView};
+use crate::spec::{enumkeys_place, Spec};
 
 /// The lengths up to which a value can be in [`Format::Short`] and [`Format::Medium`]. The leaf changes to the next one when it
 /// gets a longer value, and never back.
@@ -34,11 +35,8 @@ pub(crate) struct Texts {
 }
 
 impl Texts {
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        Texts { format: Short(unsafe { ShortTexts::new(alloc, true) }), column: None }
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        Texts { format: Short(ShortTexts::new(alloc, true)), column: None }
     }
 
     /// `set_spec(spec, column)`: what an attached leaf needs in a column of a table with few different values.
@@ -57,13 +55,10 @@ impl Texts {
     /// `destroy()`: frees all nodes. The leaf is as a new one then.
     pub(crate) fn destroy(&mut self) {
         let parent = self.root().parent();
-        // SAFETY: the allocator is that of this. The parent stays the same.
-        unsafe {
-            let new = ShortTexts::new(self.root().allocator(), true);
-            self.root_mut().destroy_deep();
-            self.format = Short(new);
-            self.root_mut().set_parent(parent);
-        }
+        let new = ShortTexts::new(self.root().allocator(), true);
+        self.root_mut().destroy_deep();
+        self.format = Short(new);
+        self.root_mut().set_parent(parent);
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -110,8 +105,7 @@ impl Texts {
             Short(old) => old.root_mut().destroy(),
             Big(_) | Enum(..) => unreachable!("these can have every value"),
         }
-        // SAFETY: the new leaf takes the place of the old one.
-        unsafe { self.root_mut().set_parent(parent) };
+        self.root_mut().set_parent(parent);
         self.root_mut().update_parent(); // Throws
     }
 
@@ -205,11 +199,10 @@ impl Texts {
         let (mut spec, column) = self.column.expect("the leaf has the column of its table");
         // SAFETY: the spec outlives this. It has the ref of a leaf with the values, and is the parent of that.
         unsafe {
-            let mut parent = core::ptr::null_mut();
-            let r#ref = get_enumkeys_ref(spec.as_mut(), column, &mut parent);
+            let place = enumkeys_place(spec.as_mut(), column);
             let mut values = Box::new(Texts::new(self.root().allocator()));
-            values.init_from_ref(r#ref);
-            values.root_mut().set_parent((parent, column));
+            values.init_from_ref(place.child_ref());
+            values.root_mut().set_parent(place);
             values
         }
     }

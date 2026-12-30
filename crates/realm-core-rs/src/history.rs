@@ -12,6 +12,7 @@
 use core::cell::Cell;
 use core::ptr::null;
 
+use crate::alloc::AllocRef;
 use crate::abi::layout as L;
 use crate::btree::BTree;
 use crate::collection_parent::elem::BinE;
@@ -28,7 +29,7 @@ pub(crate) struct History {
     /// Whether the history is that of the version of the group.
     updated: Cell<bool>,
     /// Null or a valid allocator that outlives the history.
-    alloc: Cell<*const u8>,
+    alloc: Cell<Option<AllocRef>>,
     base_version: Cell<u64>,
     len: Cell<usize>,
     changesets: Cell<Option<BTree<BinE>>>,
@@ -39,7 +40,7 @@ impl History {
         History {
             group: Cell::new(null()),
             updated: Cell::new(false),
-            alloc: Cell::new(null()),
+            alloc: Cell::new(None),
             base_version: Cell::new(0),
             len: Cell::new(0),
             changesets: Cell::new(None),
@@ -55,7 +56,7 @@ impl History {
 
     /// `initialize(db)`
     pub(crate) fn initialize(&self, db: &Db) {
-        self.alloc.set(db.alloc_ptr());
+        self.alloc.set(Some(db.alloc_ref()));
         self.base_version.set(0);
         self.len.set(0);
         drop(self.changesets.take());
@@ -85,8 +86,7 @@ impl History {
 
     /// Makes a column whose parent is the group, if there is one.
     fn new_column(&self) {
-        // SAFETY: the allocator outlives this.
-        let column = unsafe { BTree::new(self.alloc.get()) };
+        let column = BTree::new(self.alloc.get().expect("the history is initialized"));
         self.changesets.set(Some(column));
     }
 

@@ -2,6 +2,7 @@
 //! `Columns<Lst<Mixed>>`, `Columns<Dictionary>`), `ColumnListSize<T>`, `DictionarySize`,
 //! `ColumnListElementLength<T>`, `ColumnDictionaryKeys` and `CollectionColumnAggregate<T, Operation>`.
 
+use crate::alloc::AllocRef;
 use super::columns::OwnedLeaf;
 use super::nested::PathSearch;
 use super::operators::{SizeOf, SizeOperator};
@@ -92,7 +93,7 @@ impl<E: Element> List for BTree<E> {
 }
 
 /// Runs `f` with `BPlusTree<StorageType> list(alloc); list.init_from_ref(ref)`.
-fn with_list<R>(storage: Storage, alloc: *const u8, r#ref: usize, f: impl FnOnce(&dyn List) -> R) -> R {
+fn with_list<R>(storage: Storage, alloc: AllocRef, r#ref: usize, f: impl FnOnce(&dyn List) -> R) -> R {
     macro_rules! go {
         ($E:ty) => {
             f(&BTree::<$E>::at(alloc, r#ref))
@@ -296,7 +297,7 @@ impl ListBase {
     }
 
     /// `get_alloc()`: that of the target table.
-    fn alloc(&self) -> *const u8 {
+    fn alloc(&self) -> AllocRef {
         self.target().allocator()
     }
 
@@ -660,7 +661,7 @@ impl Subexpr for Collection {
         let alloc = self.base.alloc();
         let group = table_of(&table).parent_group().map_or(core::ptr::null(), |g| g as *const _);
         if let Of::ListMixed { ctrl, .. } | Of::Dictionary { ctrl, .. } = &mut self.of {
-            ctrl.alloc = alloc;
+            ctrl.alloc = Some(alloc);
             ctrl.group = group;
         }
     }
@@ -962,7 +963,7 @@ impl CollectionAggregate {
             let r#ref = base.leaf_ref(index.row) as usize;
             if r#ref != 0 {
                 let table = self.list.get_base_table();
-                let alloc = table_of(&table).allocator().cast_mut();
+                let alloc = table_of(&table).allocator();
                 // SAFETY: the ref is that of a dictionary in the file of the base table, whose allocator this is.
                 unsafe {
                     Dictionary::with_ref(alloc, base.column, r#ref, |dictionary| {
@@ -1094,7 +1095,7 @@ impl Subexpr for DictionaryKeys {
             let r#ref = self.leaf.get().expect("set_cluster comes before evaluate").array().get(index.row) as usize;
             if r#ref != 0 {
                 let base = self.link_map.base_table();
-                let alloc = table_of(&base).allocator().cast_mut();
+                let alloc = table_of(&base).allocator();
                 // SAFETY: the ref is that of a dictionary with strings for keys in the file of the base table.
                 unsafe { Dictionary::with_ref(alloc, self.column, r#ref, |d| set_keys(d, true, destination)) }; // Throws
             }

@@ -4,7 +4,7 @@ use core::ops::Range;
 
 use super::blob::Blob;
 use super::child::{attach, Accessor, Child};
-use crate::abi::array::{Array, NodeView};
+use crate::array::{Array, NodeView};
 use crate::abi::layout as L;
 
 /// The refs of the blobs, or 0 for null.

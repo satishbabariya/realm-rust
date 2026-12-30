@@ -15,13 +15,14 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::alloc::AllocRef;
 use core::cell::{Cell, OnceCell};
 use core::cmp::Ordering;
 use core::ffi::CStr;
 use std::sync::{Arc, Weak};
 
 use crate::error::noexcept;
-use crate::abi::array::ArrayCell;
+use crate::array::ArrayCell;
 use crate::abi::layout as L;
 use crate::btree::{BTree, Element};
 use crate::collection::base::{CollectionBaseImpl, CollectionParent, CollectionType, UpdateStatus};
@@ -77,26 +78,22 @@ struct Nodes {
 }
 
 impl Nodes {
-    /// # Safety
-    /// `alloc` must be a valid allocator that outlives this.
-    unsafe fn new(alloc: *const u8, key_type: i32) -> Self {
-        // SAFETY: same contract. The array lives as long as the trees, and has these slots when they are used.
-        unsafe {
-            let top = Box::new(ArrayCell::new(alloc));
-            let parent = top.as_array_parent();
-            let values = BTree::new(alloc);
-            values.set_parent(parent, TOP_VALUES);
-            let keys = if key_type == data_type::INT {
-                let keys = BTree::new(alloc);
-                keys.set_parent(parent, TOP_KEYS);
-                Keys::Int(keys)
-            } else {
-                let keys = BTree::new(alloc);
-                keys.set_parent(parent, TOP_KEYS);
-                Keys::Str(keys)
-            };
-            Nodes { top, keys, values }
-        }
+    fn new(alloc: AllocRef, key_type: i32) -> Self {
+        let top = Box::new(ArrayCell::new(alloc));
+        // SAFETY: the array lives as long as the trees, and has these trees below it when they are used.
+        let (keys_place, values_place) = unsafe { (top.place(TOP_KEYS), top.place(TOP_VALUES)) };
+        let values = BTree::new(alloc);
+        values.set_parent(values_place);
+        let keys = if key_type == data_type::INT {
+            let keys = BTree::new(alloc);
+            keys.set_parent(keys_place);
+            Keys::Int(keys)
+        } else {
+            let keys = BTree::new(alloc);
+            keys.set_parent(keys_place);
+            Keys::Str(keys)
+        };
+        Nodes { top, keys, values }
     }
 
     fn detach(&self) {
@@ -116,12 +113,12 @@ impl Nodes {
         // SAFETY: same contract.
         unsafe {
             self.top.init_from_ref(r#ref);
-            match &self.keys {
-                Keys::Str(keys) => keys.init_from_parent(),
-                Keys::Int(keys) => keys.init_from_parent(),
-            };
-            self.values.init_from_parent();
         }
+        match &self.keys {
+            Keys::Str(keys) => keys.init_from_parent(),
+            Keys::Int(keys) => keys.init_from_parent(),
+        };
+        self.values.init_from_parent();
     }
 
     /// Makes a dictionary without entries.
@@ -307,12 +304,11 @@ impl Dictionary {
     /// Runs `f` with `Dictionary(alloc, col_key, ref)`: a dictionary without an owner, for reading.
     ///
     /// # Safety
-    /// `alloc` must be a valid allocator, and `ref` that of a dictionary in it whose keys are strings.
-    pub(crate) unsafe fn with_ref<R>(alloc: *mut u8, col: i64, r#ref: usize, f: impl FnOnce(&Self) -> R) -> R {
+    /// `ref` must be that of a dictionary in the allocator whose keys are strings.
+    pub(crate) unsafe fn with_ref<R>(alloc: AllocRef, col: i64, r#ref: usize, f: impl FnOnce(&Self) -> R) -> R {
         let mut dictionary = Self::from_state(CollectionBaseImpl::new(CollectionType::Dictionary, col), 0);
         dictionary.state.set_owner(&Obj::null(), col);
-        // SAFETY: same contract.
-        unsafe { dictionary.state.set_allocator(alloc) };
+        dictionary.state.set_allocator(alloc);
         let dictionary = &dictionary;
         // SAFETY: same contract.
         unsafe { dictionary.nodes.get_or_init(|| Nodes::new(alloc, data_type::STRING)).init_from_ref(r#ref) };
@@ -403,12 +399,10 @@ impl Dictionary {
             return UpdateStatus::Detached;
         }
         let nodes = self.nodes.get_or_init(|| {
-            // SAFETY: the allocator is that of the table, which outlives the dictionary. The parent is in the dictionary.
-            unsafe {
-                let nodes = Nodes::new(self.base().allocator(), self.key_type.get()); // Throws
-                nodes.top.set_parent(self.base().array_parent(), 0);
-                nodes
-            }
+            let nodes = Nodes::new(self.base().allocator(), self.key_type.get()); // Throws
+            // SAFETY: the parent is in the dictionary, and has its ref.
+            nodes.top.set_parent(unsafe { self.base().place() });
+            nodes
         });
         if r#ref != 0 {
             // SAFETY: this is the ref of a dictionary.
@@ -773,8 +767,7 @@ impl Dictionary {
         }
         let mut state = CascadeState::new(MODE_STRONG);
         let recurse = self.remove_backlinks(&mut state); // Throws
-        // SAFETY: the array is not used again.
-        unsafe { self.top().as_ptr().destroy_deep() };
+        self.top().destroy_deep();
         self.detach();
         self.base().set_collection_ref(0); // Throws
         // C++ does not do this, so that other accessors of the dictionary go on with the freed nodes.

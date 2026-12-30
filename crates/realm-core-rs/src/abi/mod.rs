@@ -9,6 +9,5 @@
 #[allow(non_upper_case_globals, dead_code)]
 pub mod layout;
 
-pub mod array;
 pub mod decimal;
 pub mod vtable;

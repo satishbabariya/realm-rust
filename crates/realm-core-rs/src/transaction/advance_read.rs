@@ -10,7 +10,7 @@
 //! therefore not mirrored: it ends in `REALM_UNREACHABLE()`.
 
 use super::{Stage, Transaction};
-use crate::abi::array::LocalArray;
+use crate::array::LocalArray;
 use crate::db::txn::{db_release_read_lock, ReadLockGuard};
 use crate::db::{throw_wrong_transaction_state, LockType, Printable, ReadLockInfo, VersionId};
 use crate::group::Group;
@@ -58,9 +58,9 @@ impl Transaction {
         self.group().update_allocator_wrappers(writable);
         // SAFETY: the new read lock keeps the version, and the allocator has mapped it.
         unsafe {
-            let top = LocalArray::new(alloc.as_ptr());
+            let top = LocalArray::new(alloc.alloc_ref());
             if top_ref != 0 {
-                top.as_ptr().init_from_ref(top_ref as usize);
+                top.init_from_ref(top_ref as usize);
             }
             history.update_from_ref_and_version(Group::history_ref_in(&top), new_version); // Throws
         }

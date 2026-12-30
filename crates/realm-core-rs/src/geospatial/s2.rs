@@ -7,7 +7,6 @@ use core::mem::{offset_of, MaybeUninit};
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
-use crate::abi::array::vtable_fn;
 use crate::libstdcxx::{CxxBox, StdString, StdVec};
 
 /// `S2Point`, which is a `Vector3<double>`.
@@ -189,6 +188,23 @@ impl S2Polygon {
 /// `std::unique_ptr<S2Region>`: an object of one of the classes here, which it deletes.
 #[repr(transparent)]
 pub(super) struct Region(NonNull<u8>);
+
+/// The function in vtable slot `slot` (a byte offset from the address point) of
+/// the C++ object at `obj`.
+///
+/// # Safety
+/// `obj` must point to a live C++ object with a vptr at offset 0 and a function
+/// in that slot. `F` must be the function pointer type of that function.
+#[inline]
+unsafe fn vtable_fn<F: Copy>(obj: *const u8, slot: usize) -> F {
+    const { assert!(size_of::<F>() == size_of::<*const u8>()) };
+    // SAFETY: the caller guarantees the vptr and the slot, and that the slot
+    // holds an `F`, which is pointer-sized as checked above.
+    unsafe {
+        let vptr = *obj.cast::<*const u8>();
+        *vptr.add(slot).cast::<F>()
+    }
+}
 
 impl Region {
     /// # Safety

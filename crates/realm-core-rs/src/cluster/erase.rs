@@ -1,7 +1,7 @@
 //! Removing objects from a `Cluster`, with the backlinks that their links have.
 
 use super::{cluster_get_ndx, leaf_kind, opposite_table, text, Cluster};
-use crate::abi::array::destroy_deep_ref;
+use crate::array::destroy_deep_ref;
 use crate::btree::{BTree, Element};
 use crate::collection_parent::elem::LinkE;
 use crate::dictionary::Dictionary;

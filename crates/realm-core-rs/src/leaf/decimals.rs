@@ -1,9 +1,10 @@
 //! `ArrayDecimal128`: decimals of 4, 8 or 16 bytes, which can be null.
 
+use crate::alloc::AllocRef;
 use core::ops::Range;
 
 use super::child::Accessor;
-use crate::abi::array::Array;
+use crate::array::Array;
 use crate::abi::decimal::{bid32_eq, Decimal128};
 use crate::abi::layout as L;
 
@@ -12,11 +13,8 @@ use crate::abi::layout as L;
 pub(crate) struct Decimals(Array);
 
 impl Decimals {
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        Decimals(unsafe { Array::new(alloc) })
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        Decimals(Array::new(alloc))
     }
 
     pub(crate) fn create(&mut self) {

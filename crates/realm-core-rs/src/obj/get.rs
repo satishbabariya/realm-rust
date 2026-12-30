@@ -1,8 +1,7 @@
 //! Reading the values of an object.
 
 use super::*;
-use crate::abi::array::NodeView;
-use crate::array::get_from_header;
+use crate::array::NodeView;
 use crate::cluster::leaf_kind;
 use crate::leaf::{binary_in, text_in, Accessor, Leaf};
 
@@ -13,7 +12,8 @@ impl Obj {
     /// The accessor must be up to date, and its table must have a column with this index.
     pub(super) unsafe fn column_ref(&self, idx: u32) -> usize {
         // SAFETY: the memory is that of the cluster of the object.
-        unsafe { get_from_header(self.mem.get().addr, idx as usize + 1) as usize }
+        let cluster = unsafe { NodeView::at(self.mem.get(), self.unchecked_table().allocator()) };
+        cluster.elements().get(idx as usize + 1) as usize
     }
 
     /// The node of the leaf of a column. The accessor must be up to date.

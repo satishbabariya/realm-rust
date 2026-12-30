@@ -18,7 +18,7 @@ use core::mem::offset_of;
 use core::ptr::null;
 
 use crate::error::noexcept;
-use crate::abi::array::{ArrayCell, LocalArray};
+use crate::array::{ArrayCell, LocalArray};
 use crate::abi::layout as L;
 use crate::error::{catch, Class, Error};
 use crate::cxx::OnUnwind;
@@ -801,26 +801,19 @@ struct NodeTree {
 impl NodeTree {
     /// `trv(current_node, level, progress)`: `progress[level]` is the index where to continue in this node.
     /// Returns false if there is work left.
-    ///
-    /// # Safety
-    /// `current` must be attached to a node of the group, and the group must be in a write transaction.
-    unsafe fn traverse(&mut self, current: &ArrayCell, level: usize, progress: &mut StdVec<usize>) -> bool {
+    /// The group must be in a write transaction.
+    fn traverse(&mut self, current: &ArrayCell, level: usize, progress: &mut StdVec<usize>) -> bool {
         if self.work_limit < 0 {
             return false;
         }
-        // SAFETY: same contract.
-        let has_refs = unsafe {
-            let array = current.as_ptr();
-            if array.is_read_only() {
-                let byte_size = crate::array::get_byte_size(array.0);
-                if array.r#ref() + byte_size > self.evac_limit {
-                    array.copy_on_write(); // Throws
-                    self.work_limit -= byte_size as i64;
-                }
+        if current.is_read_only() {
+            let byte_size = current.byte_size();
+            if current.node_ref() + byte_size > self.evac_limit {
+                current.copy_on_write(0); // Throws
+                self.work_limit -= byte_size as i64;
             }
-            array.has_refs()
-        };
-        if has_refs {
+        }
+        if current.has_refs() {
             let len = current.len();
             self.work_limit -= len as i64;
             if progress.len() == level {
@@ -829,13 +822,8 @@ impl NodeTree {
             while let Some(&ndx) = progress.as_slice().get(level).filter(|&&ndx| ndx < len) {
                 let value = current.get(ndx);
                 if value != 0 && value & 1 == 0 {
-                    let child = LocalArray::with_parent(current, ndx);
-                    // SAFETY: the parent has the ref of a node there.
-                    unsafe {
-                        child.as_ptr().init_from_parent();
-                        if !self.traverse(&child, level + 1, progress) {
-                            return false;
-                        }
+                    if !self.traverse(&LocalArray::attached(current, ndx), level + 1, progress) {
+                        return false;
                     }
                 }
                 progress.as_mut_slice()[level] += 1;
@@ -869,8 +857,7 @@ pub unsafe fn cow_outliers(
         (TABLE_REFS_NDX, group.tables(), L::Group_s_hist_ref_ndx),
     ] {
         if progress.as_slice()[0] == ndx {
-            // SAFETY: same contract.
-            if !unsafe { node_tree.traverse(array, 1, progress) } {
+            if !node_tree.traverse(array, 1, progress) {
                 return;
             }
             *progress.as_mut_slice().last_mut().expect("the first number is still there") = next;
@@ -878,13 +865,8 @@ pub unsafe fn cow_outliers(
     }
     let top = group.top();
     if progress.as_slice()[0] == L::Group_s_hist_ref_ndx && top.get(L::Group_s_hist_ref_ndx) != 0 {
-        let history = LocalArray::with_parent(top, L::Group_s_hist_ref_ndx);
-        // SAFETY: same contract. The top array has the ref of the history there.
-        unsafe {
-            history.as_ptr().init_from_parent();
-            if !node_tree.traverse(&history, 1, progress) {
-                return;
-            }
+        if !node_tree.traverse(&LocalArray::attached(top, L::Group_s_hist_ref_ndx), 1, progress) {
+            return;
         }
     }
     progress.clear();

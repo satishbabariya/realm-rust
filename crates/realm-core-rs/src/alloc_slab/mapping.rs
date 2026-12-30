@@ -4,7 +4,7 @@
 //! Other threads read the table without a lock, so a table that is replaced is kept until no transaction
 //! can use it. All else here is protected by the mapping mutex, once more than one thread uses the file.
 
-use core::mem::{offset_of, ManuallyDrop};
+use core::mem::ManuallyDrop;
 use core::ops::Deref;
 use core::ptr::{null_mut, NonNull};
 use core::slice;
@@ -24,21 +24,12 @@ use crate::file::{mapbase_map, mapbase_try_reserve, page_size, MapBase};
 use crate::libstdcxx::{Movable, OwnedVec};
 
 /// `SlabAlloc::MapEntry`: the mappings of a section of the file.
-#[repr(C)]
 pub(super) struct MapEntry {
     pub(super) primary: MapBase,
     lowest_possible_xover_offset: usize,
     /// The mapping of an array that crosses the end of the section.
     xover: MapBase,
 }
-const _: () = {
-    assert!(size_of::<MapEntry>() == L::SlabAlloc_MapEntry_SIZE);
-    assert!(offset_of!(MapEntry, primary) == L::SlabAlloc_MapEntry_primary_mapping);
-    assert!(
-        offset_of!(MapEntry, lowest_possible_xover_offset) == L::SlabAlloc_MapEntry_lowest_possible_xover_offset
-    );
-    assert!(offset_of!(MapEntry, xover) == L::SlabAlloc_MapEntry_xover_mapping);
-};
 // SAFETY: its parts can move.
 unsafe impl Movable for MapEntry {}
 
@@ -56,47 +47,29 @@ impl Drop for MapEntry {
 }
 
 /// `SlabAlloc::OldMapping`: a mapping that transactions can still use.
-#[repr(C)]
 pub(super) struct OldMapping {
     replaced_at_version: u64,
     mapping: MapBase,
 }
-const _: () = {
-    assert!(size_of::<OldMapping>() == L::SlabAlloc_OldMapping_SIZE);
-    assert!(offset_of!(OldMapping, mapping) == L::SlabAlloc_OldMapping_mapping);
-};
 // SAFETY: its parts can move.
 unsafe impl Movable for OldMapping {}
 
 /// `SlabAlloc::OldRefTranslation`: a table that transactions can still use.
-#[repr(C)]
 pub(super) struct OldRefTranslation {
     replaced_at_version: u64,
     /// The number of sections in the table.
     count: usize,
     translations: Option<Translations>,
 }
-const _: () = {
-    assert!(size_of::<OldRefTranslation>() == L::SlabAlloc_OldRefTranslation_SIZE);
-    assert!(offset_of!(OldRefTranslation, count) == L::SlabAlloc_OldRefTranslation_translation_count);
-    assert!(offset_of!(OldRefTranslation, translations) == L::SlabAlloc_OldRefTranslation_translations);
-};
 // SAFETY: its parts can move.
 unsafe impl Movable for OldRefTranslation {}
 
 /// `SlabAlloc::MemBuffer`: a section of a file that is only in memory.
-#[repr(C)]
 pub(super) struct MemBuffer {
     addr: CharArray,
     size: usize,
     start_ref: usize,
 }
-const _: () = {
-    assert!(size_of::<MemBuffer>() == L::SlabAlloc_MemBuffer_SIZE);
-    assert!(offset_of!(MemBuffer, addr) == L::SlabAlloc_MemBuffer_addr);
-    assert!(offset_of!(MemBuffer, size) == L::SlabAlloc_MemBuffer_size);
-    assert!(offset_of!(MemBuffer, start_ref) == L::SlabAlloc_MemBuffer_start_ref);
-};
 // SAFETY: nothing in the buffer points to this.
 unsafe impl Movable for MemBuffer {}
 

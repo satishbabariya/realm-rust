@@ -6,7 +6,6 @@
 
 use crate::throw::{format, throw_runtime_error};
 use core::ffi::CStr;
-use core::mem::offset_of;
 
 use crate::abi::layout as L;
 use crate::collection_parent::elem::MixE;
@@ -38,17 +37,11 @@ struct VTable {
 
 /// A C++ `LinkTranslator`. The vptr is that of a subclass, except during construction. A reference
 /// to one is a promise that the object is valid.
-#[repr(C)]
 pub struct LinkTranslator {
     vptr: *const VTable,
     origin: Obj,
     col: i64,
 }
-const _: () = {
-    assert!(offset_of!(LinkTranslator, origin) == 8);
-    assert!(offset_of!(LinkTranslator, col) == 0x48);
-    assert!(size_of::<LinkTranslator>() == 0x50);
-};
 
 /// What to do with a property that can have links, for each kind of property. `origin` is the object
 /// with the property, and `col` its column.

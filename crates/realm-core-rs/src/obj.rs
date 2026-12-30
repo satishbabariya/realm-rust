@@ -10,9 +10,8 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::Cell;
-use core::mem::offset_of;
 
-use crate::abi::array::MemRef;
+use crate::array::MemRef;
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::cluster_tree::ClusterTree;
@@ -54,7 +53,6 @@ pub(crate) use exports::*;
 /// Whoever makes one promises that its table ref is null, or of a table accessor that the group
 /// still holds, even if the accessor is detached. The memory and the row are those of the object as
 /// long as the storage version is that of the table. The methods throw if the ref is stale.
-#[repr(C)]
 #[derive(Clone)]
 pub struct Obj {
     pub(crate) table: Cell<TableRef>,
@@ -67,14 +65,6 @@ pub struct Obj {
     pub(crate) version_counter: Cell<u32>,
     valid: Cell<bool>,
 }
-const _: () = {
-    assert!(size_of::<Obj>() == L::Obj_SIZE);
-    assert!(offset_of!(Obj, table) == L::Obj_m_table && offset_of!(Obj, key) == L::Obj_m_key);
-    assert!(offset_of!(Obj, mem) == L::Obj_m_mem && offset_of!(Obj, row) == L::Obj_m_row_ndx);
-    assert!(offset_of!(Obj, storage_version) == L::Obj_m_storage_version);
-    assert!(offset_of!(Obj, version_counter) == L::Obj_m_version_counter);
-    assert!(offset_of!(Obj, valid) == L::Obj_m_valid);
-};
 
 impl Obj {
     /// The cluster that had the object at the last check, and the row in it.
@@ -445,15 +435,12 @@ pub(crate) fn si_salt(si: u64) -> i64 {
 }
 
 /// `ClusterNode::State` (32 bytes).
-#[repr(C)]
 pub(crate) struct State {
     pub(crate) split_key: i64,
     pub(crate) mem_addr: *mut u8,
     pub(crate) mem_ref: usize,
     pub(crate) index: usize,
 }
-const _: () = assert!(size_of::<State>() == L::ClusterNodeState_SIZE);
-const _: () = assert!(L::ClusterNodeState_mem == 8 && L::ClusterNodeState_index == 24);
 impl State {
     pub(crate) fn new() -> State {
         State { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: usize::MAX }

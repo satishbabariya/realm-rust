@@ -6,7 +6,7 @@ use core::ptr::null;
 use super::options::{durability, DbOptions};
 use super::txn::db_release_all_read_locks;
 use super::*;
-use crate::abi::array::ArrayCell;
+use crate::array::ArrayCell;
 use crate::alloc_slab::{Config, Header, SlabAlloc};
 use crate::backup_restore::{is_accepted_file_format, BackupHandler};
 use crate::error::{attempt, catch, Class};

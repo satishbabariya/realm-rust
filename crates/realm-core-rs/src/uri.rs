@@ -24,14 +24,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::mem::{offset_of, MaybeUninit};
+use core::mem::MaybeUninit;
 
-use crate::abi::layout as L;
 use crate::libstdcxx::StdString;
 use crate::status::Status;
 
 /// A C++ `Uri`. Each part has its delimiters, so that the whole is the parts in order.
-#[repr(C)]
 pub struct Uri {
     scheme: StdString,
     auth: StdString,
@@ -41,26 +39,12 @@ pub struct Uri {
 }
 
 /// A C++ `StatusWith<Uri>`: `value` is constructed if `engaged` is true.
-#[repr(C)]
 pub struct StatusWithUri {
     status: Status,
     value: MaybeUninit<Uri>,
     engaged: bool,
 }
 
-const _: () = {
-    assert!(size_of::<Uri>() == L::Uri_SIZE);
-    assert!(offset_of!(Uri, scheme) == L::Uri_m_scheme);
-    assert!(offset_of!(Uri, auth) == L::Uri_m_auth);
-    assert!(offset_of!(Uri, path) == L::Uri_m_path);
-    assert!(offset_of!(Uri, query) == L::Uri_m_query);
-    assert!(offset_of!(Uri, frag) == L::Uri_m_frag);
-    assert!(size_of::<StatusWithUri>() == L::StatusWithUri_SIZE);
-    assert!(offset_of!(StatusWithUri, status) == L::StatusWithUri_m_status);
-    assert!(offset_of!(StatusWithUri, value) == L::StatusWithUri_m_value + L::OptionalUri_payload);
-    assert!(offset_of!(StatusWithUri, engaged) == L::StatusWithUri_m_value + L::OptionalUri_engaged);
-    assert!(L::StringView_len_then_ptr);
-};
 
 // SAFETY: `isalnum` has this signature, and any byte is a valid argument.
 unsafe extern "C" {

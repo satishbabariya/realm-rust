@@ -106,7 +106,7 @@ impl Columns {
     }
 
     fn set_mixed_ctrl(&mut self, table: TableRef) {
-        self.search.alloc = self.prop.target().allocator();
+        self.search.alloc = Some(self.prop.target().allocator());
         self.search.group = table_of(&table).parent_group().map_or(core::ptr::null(), |g| g as *const _);
     }
 

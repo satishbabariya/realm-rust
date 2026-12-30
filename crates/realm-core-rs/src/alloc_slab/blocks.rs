@@ -4,7 +4,6 @@
 //! of its neighbours, so that a block that is freed can merge with them. The blocks that are free are in
 //! rings, one for each size.
 
-use core::mem::offset_of;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -24,19 +23,12 @@ const MAXIMAL_SLAB: usize = L::SlabAlloc_maximal_alloc;
 static TOTAL_SLAB_SIZE: AtomicUsize = AtomicUsize::new(0);
 
 /// `SlabAlloc::Slab`: memory for new nodes.
-#[repr(C)]
 pub struct Slab {
     /// The ref after the last one in the slab.
     pub(super) ref_end: usize,
     addr: CharArray,
     size: usize,
 }
-const _: () = {
-    assert!(size_of::<Slab>() == L::SlabAlloc_Slab_SIZE);
-    assert!(offset_of!(Slab, ref_end) == L::SlabAlloc_Slab_ref_end);
-    assert!(offset_of!(Slab, addr) == L::SlabAlloc_Slab_addr);
-    assert!(offset_of!(Slab, size) == L::SlabAlloc_Slab_size);
-};
 // SAFETY: nothing in the slab points to this.
 unsafe impl Movable for Slab {}
 

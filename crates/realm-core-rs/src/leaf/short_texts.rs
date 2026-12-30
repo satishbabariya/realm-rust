@@ -1,9 +1,10 @@
 //! `ArrayStringShort`: texts of at most 63 bytes, in blocks of the same size.
 
+use crate::alloc::AllocRef;
 use core::ops::Range;
 
 use super::child::Accessor;
-use crate::abi::array::{Array, ArrayCell, NodeView};
+use crate::array::{Array, ArrayCell, NodeView};
 use crate::abi::layout as L;
 use crate::short_string::{block_width, decode, encode, widen};
 
@@ -15,11 +16,8 @@ pub(crate) struct ShortTexts {
 }
 
 impl ShortTexts {
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(crate) unsafe fn new(alloc: *const u8, nullable: bool) -> Self {
-        // SAFETY: same contract.
-        ShortTexts { array: unsafe { Array::new(alloc) }, nullable }
+    pub(crate) fn new(alloc: AllocRef, nullable: bool) -> Self {
+        ShortTexts { array: Array::new(alloc), nullable }
     }
 
     /// The array, for code that needs only that.

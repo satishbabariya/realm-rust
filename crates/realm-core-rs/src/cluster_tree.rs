@@ -49,6 +49,7 @@ pub(crate) mod iterator;
 mod links;
 pub(crate) mod node;
 
+use crate::alloc::AllocRef;
 use core::cell::Cell;
 use core::ptr::NonNull;
 
@@ -56,7 +57,7 @@ use inner::FIRST_CHILD;
 use iterator::TreeIterator;
 use node::{is_inner, Node, NodeBox};
 
-use crate::abi::array::{child_ref_in, translate, ArrayPtr, MemRef};
+use crate::array::{ArrayCell, MemRef, Place};
 use crate::cluster::{
     cluster_create, cluster_tree_get, Cluster, ClusterNode, IteratorState,
 };
@@ -75,7 +76,7 @@ use crate::types::{Mixed, TableRef};
 /// is attached if the table is. Objects in it can change while a shared reference exists, so all
 /// of its fields are cells. It must stay in place.
 pub struct ClusterTree {
-    alloc: Cell<*mut u8>,
+    alloc: Cell<AllocRef>,
     owner: Cell<*mut Table>,
     top_position: Cell<usize>,
     /// It owns the root. Null if the tree is not attached.
@@ -98,15 +99,6 @@ pub(crate) enum Step {
     Stop = 1,
 }
 
-/// `parent->get_child_ref(ndx)`
-///
-/// # Safety
-/// `parent` must be an `ArrayParent` with a ref in this slot.
-unsafe fn ref_in_parent(parent: *mut u8, ndx: usize) -> usize {
-    // SAFETY: same contract.
-    unsafe { child_ref_in(parent, ndx) }
-}
-
 impl Drop for ClusterTree {
     fn drop(&mut self) {
         self.set_root(None);
@@ -119,7 +111,7 @@ impl ClusterTree {
     /// # Safety
     /// `alloc` must be a valid allocator. `owner` must be null, or a table with this allocator. Both must
     /// outlive the tree.
-    pub(crate) unsafe fn new(owner: *mut Table, alloc: *mut u8, top_position: usize) -> Self {
+    pub(crate) unsafe fn new(owner: *mut Table, alloc: AllocRef, top_position: usize) -> Self {
         ClusterTree {
             alloc: Cell::new(alloc),
             owner: Cell::new(owner),
@@ -151,7 +143,7 @@ impl ClusterTree {
     }
 
     /// `get_alloc()`
-    pub(crate) fn allocator(&self) -> *const u8 {
+    pub(crate) fn allocator(&self) -> AllocRef {
         self.alloc.get()
     }
 
@@ -242,41 +234,41 @@ impl ClusterTree {
     /// `ref` must be that of a node in the allocator of the tree.
     unsafe fn mem_of(&self, r#ref: usize) -> MemRef {
         // SAFETY: same contract.
-        MemRef { addr: unsafe { translate(self.allocator(), r#ref) }, r#ref }
+        unsafe { self.allocator().node(r#ref) }
     }
 
     /// Allocates an accessor for a node.
     ///
     /// # Safety
-    /// `mem` must be a node of the tree. `parent` must be the `ArrayParent` with its ref in the slot `ndx`.
-    unsafe fn new_node_at(&self, mem: MemRef, parent: *mut u8, ndx: usize) -> NodeBox {
+    /// `mem` must be a node of the tree. Its ref is in `place`.
+    unsafe fn new_node_at(&self, mem: MemRef, place: Place) -> NodeBox {
         // SAFETY: same contract. The accessor is of the class for the node.
         unsafe {
             let node = if is_inner(mem) { NodeBox::new_inner(self) } else { NodeBox::new_leaf(self) }; // Throws
             node.node().init(mem);
-            node.node().base().array.set_parent(parent, ndx);
+            node.node().base().array.set_parent(place);
             node
         }
     }
 
-    /// `get_node(parent, ndx)`: allocates an accessor for a node below the root.
+    /// `get_node(parent, ndx)`: allocates an accessor for the node of the tree whose ref is in `place`.
     ///
     /// # Safety
-    /// `parent` must be an `ArrayParent` with the ref of a node of the tree in the slot `ndx`.
-    unsafe fn new_node(&self, parent: *mut u8, ndx: usize) -> NodeBox {
+    /// The place must have the ref of a node of this tree.
+    unsafe fn new_node(&self, place: Place) -> NodeBox {
         // SAFETY: same contract.
-        unsafe { self.new_node_at(self.mem_of(ref_in_parent(parent, ndx)), parent, ndx) } // Throws
+        unsafe { self.new_node_at(self.mem_of(place.child_ref()), place) } // Throws
     }
 
     /// `create_root_from_parent(parent, ndx)`: an accessor for the root, or `None` if the ref is 0. It is
     /// the one that the tree had if that is of the right class.
     ///
     /// # Safety
-    /// `parent` must be an `ArrayParent` with 0 or the ref of a cluster tree in the slot `ndx`.
-    unsafe fn create_root_from_parent(&self, parent: *mut u8, ndx: usize) -> Option<NodeBox> {
+    /// The place must have 0 or the ref of a cluster tree.
+    unsafe fn create_root_from_parent(&self, place: Place) -> Option<NodeBox> {
         // SAFETY: same contract. The tree gives up the root that it owned.
         unsafe {
-            let r#ref = ref_in_parent(parent, ndx);
+            let r#ref = place.child_ref();
             if r#ref == 0 {
                 return None;
             }
@@ -286,7 +278,7 @@ impl ClusterTree {
                     root.init(mem);
                     self.root.take().map(|root| NodeBox::from_raw(root))
                 }
-                _ => Some(self.new_node_at(mem, parent, ndx)), // Throws
+                _ => Some(self.new_node_at(mem, place)), // Throws
             }
         }
     }
@@ -295,8 +287,7 @@ impl ClusterTree {
     fn replace_root(&self, new_root: NodeBox) {
         let old = &self.root_node().array;
         let new = &new_root.node().base().array;
-        // SAFETY: the parent has the ref of the root in this slot.
-        unsafe { new.set_parent(old.parent(), old.ndx_in_parent()) };
+        new.set_parent(old.parent());
         new.update_parent(); // Throws
         self.set_root(Some(new_root));
     }
@@ -305,17 +296,16 @@ impl ClusterTree {
     /// there is one.
     pub(crate) fn init_from_parent(&self) -> bool {
         // SAFETY: the top array has 0 or the ref of the tree in its slot.
-        unsafe { self.init_from(self.table().top.as_array_parent()) } // Throws
+        unsafe { self.init_from(self.table().top.place(self.top_position())) } // Throws
     }
 
-    /// Attaches the tree to the ref that `parent` has. Returns whether there is one.
+    /// Attaches the tree to the ref in `place`. Returns whether there is one.
     ///
     /// # Safety
-    /// `parent` must be an `ArrayParent` that outlives the tree, with 0 or the ref of a cluster tree in
-    /// the slot of this tree.
-    pub(crate) unsafe fn init_from(&self, parent: *mut u8) -> bool {
+    /// The place must have 0 or the ref of a cluster tree.
+    pub(crate) unsafe fn init_from(&self, place: Place) -> bool {
         // SAFETY: same contract.
-        self.set_root(unsafe { self.create_root_from_parent(parent, self.top_position()) }); // Throws
+        self.set_root(unsafe { self.create_root_from_parent(place) }); // Throws
         self.size.set(self.root_or_none().map_or(0, Node::tree_len));
         self.root.get().is_some()
     }
@@ -339,14 +329,14 @@ impl ClusterTree {
     /// is the only cluster, and else `fallback`, attached to `mem`.
     ///
     /// # Safety
-    /// `fallback` must be an array with the allocator of the table. `mem` must be a cluster of this tree.
-    pub(crate) unsafe fn fields_accessor(&self, fallback: ArrayPtr, mem: MemRef) -> *mut u8 {
+    /// `mem` must be a cluster of this tree, in the allocator of `fallback`.
+    pub(crate) unsafe fn fields_accessor<'a>(&'a self, fallback: &'a ArrayCell, mem: MemRef) -> &'a ArrayCell {
         if let Node::Leaf(root) = self.root() {
-            return root.as_ptr();
+            return &root.array;
         }
         // SAFETY: same contract.
         unsafe { fallback.init_from_mem(mem) };
-        fallback.0
+        fallback
     }
 
     /// `update_ref_in_parent(ObjKey, ref)`: after the cluster of the object got another ref.
@@ -411,8 +401,7 @@ impl ClusterTree {
             }
             let new_root = root.new_child(0); // Throws
             root.array.set(FIRST_CHILD, 0); // Throws
-            // SAFETY: the root has no children any more, and is not used after this.
-            unsafe { root.array.as_ptr().destroy_deep() };
+            root.array.destroy_deep(); // it has no children any more
             self.replace_root(new_root); // Throws
             root_len = self.root().len();
         }
@@ -433,8 +422,7 @@ impl ClusterTree {
                 Step::Next
             }); // Throws
         }
-        // SAFETY: the nodes are not used after this.
-        unsafe { self.root_node().array.as_ptr().destroy_deep() };
+        self.root_node().array.destroy_deep();
         let new_root = NodeBox::new_leaf(self); // Throws
         if let Node::Leaf(cluster) = new_root.node() {
             cluster_create(cluster); // Throws

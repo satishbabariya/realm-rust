@@ -9,13 +9,14 @@
 mod elements;
 mod inner;
 
+use crate::alloc::AllocRef;
 use core::cell::RefCell;
 use core::marker::PhantomData;
 use core::ptr;
 
-use inner::{insert_in_leaf, is_inner, new_cache, Cache, Inner, Split, MAX_LEN};
+use inner::{insert_in_leaf, is_inner, Cache, Inner, Split, MAX_LEN};
 
-use crate::abi::array::{child_ref_in, update_child_ref_in, Array, OwnedNode};
+use crate::array::{Array, OwnedNode, Place};
 use crate::collection_parent::elem::{BinE, Elem, MixE, I64};
 use crate::collection_parent::generate_key;
 use crate::leaf::{Accessor, Kind, Leaf};
@@ -90,9 +91,9 @@ impl Root {
 
 /// A tree without the type of its elements.
 struct Nodes {
-    alloc: *const u8,
-    /// An `ArrayParent` or null, and the index of the ref of this tree there.
-    parent: (*mut u8, usize),
+    alloc: AllocRef,
+    /// Where the ref of this tree is.
+    parent: Place,
     root: Option<Root>,
     cache: Cache,
     len: usize,
@@ -109,8 +110,7 @@ impl Nodes {
     }
 
     fn put_root(&mut self, mut root: Root) {
-        // SAFETY: the parent is null, or valid and in its place for as long as the tree has it.
-        unsafe { root.array_mut().set_parent(self.parent) };
+        root.array_mut().set_parent(self.parent);
         self.root = Some(root);
     }
 
@@ -139,11 +139,7 @@ impl Nodes {
 
     /// Gives the parent the ref of the root.
     fn update_parent(&self) {
-        let (parent, ndx) = self.parent;
-        if !parent.is_null() {
-            // SAFETY: the parent is valid, and has this index.
-            unsafe { update_child_ref_in(parent, ndx, self.root().array().node_ref()) } // Throws
-        }
+        self.parent.update(self.root().array().node_ref()); // Throws
     }
 
     fn create(&mut self) {
@@ -212,8 +208,7 @@ impl Nodes {
                 Root::Inner(inner) => inner.is_compact(),
             };
             let old_ref = root.array().node_ref();
-            // SAFETY: the allocator is that of the tree.
-            let mut new_root = unsafe { Inner::new(self.alloc) };
+            let mut new_root = Inner::new(self.alloc);
             if ndx == usize::MAX && is_compact {
                 new_root.create(split.offset); // Throws
             } else {
@@ -263,8 +258,7 @@ impl Nodes {
             }
             Root::Leaf(mut old) => {
                 let array = old.array();
-                // SAFETY: the allocator is that of the tree.
-                let mut root = unsafe { Inner::new(self.alloc) };
+                let mut root = Inner::new(self.alloc);
                 root.create(MAX_LEN); // Throws
                 for start in (0..array.len()).step_by(MAX_LEN) {
                     let mut part = self.cache.new_leaf();
@@ -296,27 +290,21 @@ pub(crate) struct BTree<E> {
 
 impl<E: Element> BTree<E> {
     /// Not attached.
-    ///
-    /// # Safety
-    /// `alloc` must be a valid allocator that outlives the tree.
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        let cache = unsafe { new_cache(E::KIND, alloc) };
-        let nodes = Nodes { alloc, parent: (ptr::null_mut(), 0), root: None, cache, len: 0 };
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        let cache = Cache::new(E::KIND, alloc);
+        let nodes = Nodes { alloc, parent: Place::NONE, root: None, cache, len: 0 };
         BTree { nodes: RefCell::new(nodes), element: PhantomData }
     }
 
     /// The tree at `ref`.
     ///
     /// # Safety
-    /// As for [`new`](Self::new) and [`init_from_ref`](Self::init_from_ref).
-    pub(crate) unsafe fn at(alloc: *const u8, r#ref: usize) -> Self {
+    /// As for [`init_from_ref`](Self::init_from_ref).
+    pub(crate) unsafe fn at(alloc: AllocRef, r#ref: usize) -> Self {
+        let tree = Self::new(alloc);
         // SAFETY: same contract.
-        unsafe {
-            let tree = Self::new(alloc);
-            tree.init_from_ref(r#ref);
-            tree
-        }
+        unsafe { tree.init_from_ref(r#ref) };
+        tree
     }
 
     /// Attaches the tree to a new root without elements, if it is not attached.
@@ -337,30 +325,22 @@ impl<E: Element> BTree<E> {
         nodes.cache.invalidate();
     }
 
-    /// Attaches the tree to the ref in its parent. Returns `false` if there is none.
-    ///
-    /// # Safety
-    /// The tree must have a parent, and a ref there must be that of a tree of this type.
-    pub(crate) unsafe fn init_from_parent(&self) -> bool {
-        // SAFETY: same contract.
-        unsafe {
-            let (parent, ndx) = self.nodes.borrow().parent;
-            let r#ref = child_ref_in(parent, ndx);
-            if r#ref != 0 {
-                self.init_from_ref(r#ref);
-            }
-            r#ref != 0
+    /// Attaches the tree to the ref in its parent, which it must have. Returns `false` if there is none.
+    pub(crate) fn init_from_parent(&self) -> bool {
+        let parent = self.nodes.borrow().parent;
+        let r#ref = parent.child_ref();
+        if r#ref != 0 {
+            // SAFETY: what is in this place of the parent is the ref of a tree of this type.
+            unsafe { self.init_from_ref(r#ref) }
         }
+        r#ref != 0
     }
 
-    /// # Safety
-    /// `parent` must be null or an `ArrayParent` that stays valid and in place for as long as this has it.
-    pub(crate) unsafe fn set_parent(&self, parent: *mut u8, ndx_in_parent: usize) {
+    pub(crate) fn set_parent(&self, place: Place) {
         let mut nodes = self.nodes.borrow_mut();
-        nodes.parent = (parent, ndx_in_parent);
+        nodes.parent = place;
         if let Some(root) = &mut nodes.root {
-            // SAFETY: same contract.
-            unsafe { root.array_mut().set_parent((parent, ndx_in_parent)) }
+            root.array_mut().set_parent(place);
         }
     }
 

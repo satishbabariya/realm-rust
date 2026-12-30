@@ -1,9 +1,10 @@
 //! The nodes of a [`BTree`](super::BTree) that have other nodes below them.
 
+use crate::alloc::AllocRef;
 use core::ops::Range;
 
 use super::Control;
-use crate::abi::array::{Array, NodeView, OwnedNode};
+use crate::array::{Array, NodeView, OwnedNode, Place};
 use crate::abi::layout as L;
 use crate::array_unsigned::UnsignedCell;
 use crate::leaf::{Accessor, Child, Kind, Leaf};
@@ -29,6 +30,11 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    /// A leaf of this kind.
+    pub(super) fn new(kind: Kind, alloc: AllocRef) -> Self {
+        Cache { leaf: Leaf::new(kind, alloc), range: 0..0 }
+    }
+
     pub(super) fn invalidate(&mut self) {
         self.range = 0..0;
     }
@@ -40,8 +46,7 @@ impl Cache {
 }
 
 fn sibling(leaf: &Leaf) -> Leaf {
-    // SAFETY: the other leaf has this allocator.
-    unsafe { Leaf::new(leaf.kind(), leaf.root().allocator()) }
+    Leaf::new(leaf.kind(), leaf.root().allocator())
 }
 
 /// Inserts one element in a leaf of a tree at `ndx`, or at the end if there are fewer. If the leaf is full, some of the elements go
@@ -115,7 +120,7 @@ unsafe impl Accessor for Inner {
 ///
 /// # Safety
 /// `ref` must be that of a node in the allocator.
-pub(super) unsafe fn is_inner(r#ref: usize, alloc: *const u8) -> bool {
+pub(super) unsafe fn is_inner(r#ref: usize, alloc: AllocRef) -> bool {
     // SAFETY: same contract.
     unsafe { NodeView::new(r#ref, alloc) }.header.is_inner_bptree_node()
 }
@@ -128,17 +133,12 @@ pub(super) enum Below {
 
 impl Inner {
     /// Not attached.
-    ///
-    /// # Safety
-    /// `alloc` must be a valid allocator that outlives the node.
-    pub(super) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        unsafe { Inner { array: Array::new(alloc), offsets: UnsignedCell::new(alloc), start: 0 } }
+    pub(super) fn new(alloc: AllocRef) -> Self {
+        Inner { array: Array::new(alloc), offsets: UnsignedCell::new(alloc), start: 0 }
     }
 
     fn sibling(&self) -> Self {
-        // SAFETY: the other node has this allocator.
-        unsafe { Self::new(self.array.allocator()) }
+        Self::new(self.array.allocator())
     }
 
     /// Attaches this to a new node without children or a length.
@@ -184,11 +184,9 @@ impl Inner {
 
     fn change_offsets(&mut self, change: impl FnOnce(&UnsignedCell)) {
         // SAFETY: the array stays in place during the change, and then the offsets have no parent any more.
-        unsafe {
-            self.offsets.set_parent(self.array.as_parent(), 0);
-            change(&self.offsets); // Throws
-            self.offsets.set_parent(core::ptr::null_mut(), 0);
-        }
+        self.offsets.set_parent(unsafe { self.array.place(0) });
+        change(&self.offsets); // Throws
+        self.offsets.set_parent(Place::NONE);
     }
 
     pub(super) fn push_len(&mut self, len: usize) {
@@ -436,12 +434,11 @@ impl Inner {
         self.extend_child(ndx); // Throws
         // SAFETY: the array stays in place, and the leaves have no parent after this.
         unsafe {
-            let parent = self.array.as_parent();
-            next.set_parent(parent, next_ndx + 1);
-            cache.leaf.set_parent(parent, ndx + 1);
-            next.move_to(&mut cache.leaf, 0); // Throws
-            cache.leaf.set_parent(core::ptr::null_mut(), 0);
+            next.set_parent(self.array.place(next_ndx + 1));
+            cache.leaf.set_parent(self.array.place(ndx + 1));
         }
+        next.move_to(&mut cache.leaf, 0); // Throws
+        cache.leaf.set_parent(Place::NONE);
         cache.invalidate();
         self.remove_child(next_ndx); // Throws
         true
@@ -464,14 +461,13 @@ impl Inner {
         let len = child.tree_len() + next.tree_len();
         // SAFETY: as for two leaves.
         unsafe {
-            let parent = self.array.as_parent();
-            child.array.set_parent((parent, ndx + 1));
-            next.array.set_parent((parent, next_ndx + 1));
-            child.array.remove(child.array.len() - 1); // Throws
-            next.move_children(child, 0, shift as isize); // Throws
-            child.push_len(len); // Throws
-            child.array.set_parent((core::ptr::null_mut(), 0));
+            child.array.set_parent(self.array.place(ndx + 1));
+            next.array.set_parent(self.array.place(next_ndx + 1));
         }
+        child.array.remove(child.array.len() - 1); // Throws
+        next.move_children(child, 0, shift as isize); // Throws
+        child.push_len(len); // Throws
+        child.array.set_parent(Place::NONE);
         self.remove_child(next_ndx); // Throws
         true
     }
@@ -516,11 +512,4 @@ fn untagged(value: i64) -> usize {
     value as usize >> 1
 }
 
-/// A leaf of this kind.
-///
-/// # Safety
-/// As for [`Leaf::new`].
-pub(super) unsafe fn new_cache(kind: Kind, alloc: *const u8) -> Cache {
-    // SAFETY: same contract.
-    Cache { leaf: unsafe { Leaf::new(kind, alloc) }, range: 0..0 }
-}
+

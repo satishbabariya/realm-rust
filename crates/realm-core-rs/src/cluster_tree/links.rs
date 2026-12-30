@@ -3,7 +3,7 @@
 //! link.
 
 use super::{ClusterTree, Step};
-use crate::abi::array::Array;
+use crate::array::Array;
 use crate::btree::BTree;
 use crate::cluster::{cluster_remove_backlinks_keys, cluster_remove_backlinks_links, Cluster};
 use crate::collection_parent::elem::{LinkE, MixE};

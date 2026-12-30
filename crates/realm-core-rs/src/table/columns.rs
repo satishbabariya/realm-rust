@@ -3,12 +3,13 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::alloc::AllocRef;
 use core::ffi::CStr;
 
 use super::index::refresh_index_accessors;
 use super::objects::do_set_primary_key_column;
 use super::*;
-use crate::abi::array::{create_static, destroy_deep_ref, LocalArray};
+use crate::array::{destroy_deep_ref, LocalArray, Place};
 use crate::group::group_ptr;
 use crate::obj::CascadeState;
 use crate::throw::{throw, Class};
@@ -332,11 +333,11 @@ pub fn get_collection_type(_t: *const u8, col_key: i64) -> u32 {
 ///
 /// # Safety
 /// `alloc` must be a valid allocator, and `top_ref` the ref of the top array of a table in it.
-pub unsafe fn get_key_direct(alloc: *mut u8, top_ref: usize) -> u32 {
+pub unsafe fn get_key_direct(alloc: AllocRef, top_ref: usize) -> u32 {
     // SAFETY: same contract.
     let top = unsafe {
         let top = LocalArray::new(alloc);
-        top.as_ptr().init_from_ref(top_ref);
+        top.init_from_ref(top_ref);
         top
     };
     // A table in an old file has no key.
@@ -346,40 +347,28 @@ pub unsafe fn get_key_direct(alloc: *mut u8, top_ref: usize) -> u32 {
 /// `void Table::init(ref_type, ArrayParent*, size_t, bool is_writable, bool is_frozen)`
 ///
 /// # Safety
-/// `top_ref` must be the ref of the top array of a table, in the allocator of `t`. `parent` must
-/// be null, or a group that outlives the table and has that ref at `ndx_in_parent`.
-pub unsafe fn init(
-    t: &Table,
-    top_ref: usize,
-    parent: *mut u8,
-    ndx_in_parent: usize,
-    is_writable: u32,
-    is_frozen: u32,
-) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_writable = is_writable as u8 != 0;
-    t.is_frozen.set(is_frozen as u8 != 0);
+/// `top_ref` must be the ref of the top array of a table, in the allocator of `t`. `place` must
+/// be that of the ref in a group.
+pub(crate) unsafe fn init(t: &Table, top_ref: usize, place: Place, is_writable: bool, is_frozen: bool) {
+    t.is_frozen.set(is_frozen);
     t.alloc.set_read_only(!is_writable);
     let top = &t.top;
+    top.set_parent(place);
     // SAFETY: same contract.
-    unsafe {
-        top.as_ptr().set_parent(parent, ndx_in_parent);
-        top.as_ptr().init_from_ref(top_ref);
-    }
+    unsafe { top.init_from_ref(top_ref) };
     t.init_spec_from_parent();
     // A table in an old file has a shorter top array, and a zero for what it does not have.
     while top.len() <= TOP_PK_COL {
         top.push(0); // Throws
     }
     if top.get_ref(TOP_CLUSTER_TREE) == 0 {
-        // SAFETY: the allocator is that of the table.
-        let mem = unsafe { crate::cluster::create_empty_cluster(top.allocator()) }; // Throws
+        let mem = crate::cluster::create_empty_cluster(top.allocator()); // Throws
         top.set(TOP_CLUSTER_TREE, mem.r#ref as i64); // Throws
     }
     t.clusters.init_from_parent(); // Throws
 
     let key = top.get_tagged(TOP_KEY).unwrap_or_else(|| {
-        let key = ndx_in_parent as u64;
+        let key = place.ndx() as u64;
         top.set_tagged(TOP_KEY, key); // Throws
         key
     });
@@ -416,12 +405,7 @@ impl Table {
             (&self.opposite_table, L::NodeHeader_type_Normal, TABLEKEY_NULL.into()),
             (&self.opposite_column, L::NodeHeader_type_Normal, COLKEY_NULL),
         ] {
-            let width_type = L::NodeHeader_wtype_Bits;
-            // SAFETY: the allocator is that of the table, and the node is new.
-            unsafe {
-                let mem = create_static(node_type, false, width_type, num_columns, value, self.allocator()); // Throws
-                array.as_ptr().init_from_mem(mem);
-            }
+            array.create(node_type, false, num_columns, value); // Throws
             array.update_parent(); // Throws
         }
     }

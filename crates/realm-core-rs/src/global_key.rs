@@ -11,18 +11,11 @@ use crate::sha_crypto::sha1;
 use crate::types::{data_type, Mixed};
 
 /// A C++ `GlobalKey`. It is returned in RAX (lo) and RDX (hi).
-#[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct GlobalKey {
     lo: u64,
     hi: u64,
 }
-const _: () = {
-    use core::mem::offset_of;
-    assert!(size_of::<GlobalKey>() == L::GlobalKey_SIZE);
-    assert!(offset_of!(GlobalKey, lo) == L::GlobalKey_m_lo && offset_of!(GlobalKey, hi) == L::GlobalKey_m_hi);
-    assert!(L::ObjectId_SIZE == 12 && L::UUID_SIZE == 16);
-};
 
 impl GlobalKey {
     /// `GlobalKey()`.

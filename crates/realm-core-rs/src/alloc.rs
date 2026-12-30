@@ -16,18 +16,18 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::throw::throw_bad_alloc;
+use crate::throw::{throw, throw_bad_alloc, Class};
 use core::cell::Cell;
 use core::mem::offset_of;
+use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
-use crate::abi::array::{MemRef, HEADER_SIZE};
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
 use crate::file_mapper::do_encryption_read_barrier;
-use crate::format::Header;
+use crate::format::{Header, HEADER_SIZE};
 use crate::terminate::terminate_with_info;
-use crate::types::Printable;
+use crate::types::{MemRef, Printable};
 
 extern "C" {
     fn malloc(size: usize) -> *mut u8;
@@ -95,16 +95,6 @@ pub(crate) struct Allocator {
     instance_versioning_counter: AtomicU64,
     is_read_only: AtomicBool,
 }
-const _: () = {
-    assert!(size_of::<Allocator>() == L::Allocator_SIZE);
-    assert!(offset_of!(Allocator, baseline) == L::Allocator_m_baseline);
-    assert!(offset_of!(Allocator, debug_watch) == L::Allocator_m_debug_watch);
-    assert!(offset_of!(Allocator, ref_translation_ptr) == L::Allocator_m_ref_translation_ptr);
-    assert!(offset_of!(Allocator, content_versioning_counter) == L::Allocator_m_content_versioning_counter);
-    assert!(offset_of!(Allocator, storage_versioning_counter) == L::Allocator_m_storage_versioning_counter);
-    assert!(offset_of!(Allocator, instance_versioning_counter) == L::Allocator_m_instance_versioning_counter);
-    assert!(offset_of!(Allocator, is_read_only) == L::Allocator_m_is_read_only);
-};
 impl Allocator {
     /// An allocator where all numbers are 0.
     pub(crate) const fn new(kind: AllocatorKind) -> Self {
@@ -265,9 +255,92 @@ fn node_at(addr: *mut u8) -> MemRef {
     MemRef { addr, r#ref: addr as usize }
 }
 
-/// `static Allocator& Allocator::get_default() noexcept`
-pub fn get_default() -> *const u8 {
-    (&raw const DEFAULT_ALLOC).cast()
+// --- AllocRef ----------------------------------------------------------------
+
+/// An allocator, for the accessors of the nodes in it. It is valid for as long as anything has this.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AllocRef(NonNull<Allocator>);
+
+impl AllocRef {
+    /// # Safety
+    /// `alloc` must be a valid allocator. It must stay so until the last accessor that has it is used the last time.
+    pub(crate) unsafe fn new(alloc: *const Allocator) -> Self {
+        AllocRef(NonNull::new(alloc.cast_mut()).expect("an allocator is not null"))
+    }
+
+    /// `Allocator::get_default()`
+    pub(crate) fn heap() -> Self {
+        AllocRef(NonNull::from(&DEFAULT_ALLOC))
+    }
+
+    pub(crate) fn as_ptr(self) -> *const Allocator {
+        self.0.as_ptr()
+    }
+
+    fn get(&self) -> &Allocator {
+        // SAFETY: the allocator is valid.
+        unsafe { self.0.as_ref() }
+    }
+
+    /// The counter of `get_content_version()`.
+    pub(crate) fn content_version_counter(&self) -> &AtomicU64 {
+        &self.get().content_versioning_counter
+    }
+
+    /// `get_instance_version()`
+    pub(crate) fn instance_version(self) -> u64 {
+        self.get().instance_versioning_counter.load(Ordering::Relaxed)
+    }
+
+    /// Whether the node with this ref is in the file, so that it must not change.
+    #[inline]
+    pub(crate) fn is_read_only(self, r#ref: usize) -> bool {
+        r#ref < self.get().baseline.load(Ordering::Relaxed)
+    }
+
+    /// Reading a file does not change it, so there is no new node then.
+    fn assert_writable(self) {
+        if self.get().is_read_only() {
+            let message = b"Trying to modify database while in read transaction";
+            throw(Class::LogicError, L::ErrorCodes_WrongTransactionState, message)
+        }
+    }
+
+    /// `alloc(size)`: a new node of this size, whose bytes are not initialized.
+    pub(crate) fn alloc(self, size: usize) -> MemRef {
+        self.assert_writable(); // Throws
+        // SAFETY: the allocator is valid.
+        unsafe { Allocator::do_alloc(self.as_ptr(), size) } // Throws
+    }
+
+    /// `realloc_(ref, addr, old_size, new_size)`: a node of the new size that starts with the old one.
+    ///
+    /// # Safety
+    /// `node` must be one of the old size that this allocator has, and is not used again.
+    pub(crate) unsafe fn realloc(self, node: MemRef, old_size: usize, new_size: usize) -> MemRef {
+        self.assert_writable(); // Throws
+        // SAFETY: same contract.
+        unsafe { Allocator::do_realloc(self.as_ptr(), node.r#ref, node.addr, old_size, new_size) } // Throws
+    }
+
+    /// `free_(ref, addr)`
+    ///
+    /// # Safety
+    /// `node` must be one that this allocator has, and is not used again.
+    pub(crate) unsafe fn free(self, node: MemRef) {
+        // SAFETY: same contract.
+        unsafe { Allocator::do_free(self.as_ptr(), node.r#ref, node.addr) }
+    }
+
+    /// `translate(ref)`: where the node with this ref is.
+    ///
+    /// # Safety
+    /// The allocator must have a node with this ref.
+    #[inline]
+    pub(crate) unsafe fn node(self, r#ref: usize) -> MemRef {
+        // SAFETY: same contract.
+        MemRef { addr: unsafe { translate(self.as_ptr().cast(), r#ref) }, r#ref }
+    }
 }
 
 // --- ref translation -------------------------------------------------------
@@ -277,7 +350,6 @@ pub fn get_default() -> *const u8 {
 /// An array can cross the end of the section. It then has a mapping of its own, the
 /// cross-over mapping, which another thread can set. `xover_mapping_base` and
 /// `xover_encrypted_mapping` can be read once `xover_mapping_addr` is not null.
-#[repr(C)]
 pub(crate) struct RefTranslation {
     pub(crate) mapping_addr: Cell<*mut u8>,
     cookie: u64,
@@ -288,18 +360,6 @@ pub(crate) struct RefTranslation {
     pub(crate) encrypted_mapping: Cell<*mut u8>,
     pub(crate) xover_encrypted_mapping: Cell<*mut u8>,
 }
-const _: () = {
-    assert!(size_of::<RefTranslation>() == L::RefTranslation_SIZE);
-    assert!(offset_of!(RefTranslation, mapping_addr) == L::RefTranslation_mapping_addr);
-    assert!(offset_of!(RefTranslation, cookie) == L::RefTranslation_cookie);
-    assert!(
-        offset_of!(RefTranslation, lowest_possible_xover_offset) == L::RefTranslation_lowest_possible_xover_offset
-    );
-    assert!(offset_of!(RefTranslation, xover_mapping_addr) == L::RefTranslation_xover_mapping_addr);
-    assert!(offset_of!(RefTranslation, xover_mapping_base) == L::RefTranslation_xover_mapping_base);
-    assert!(offset_of!(RefTranslation, encrypted_mapping) == L::RefTranslation_encrypted_mapping);
-    assert!(offset_of!(RefTranslation, xover_encrypted_mapping) == L::RefTranslation_xover_encrypted_mapping);
-};
 
 impl RefTranslation {
     pub(crate) const fn new(mapping_addr: *mut u8) -> Self {
@@ -453,28 +513,18 @@ pub(crate) struct WrappedAllocator {
     base: Allocator,
     alloc: AtomicPtr<Allocator>,
 }
-const _: () = {
-    assert!(size_of::<WrappedAllocator>() == L::WrappedAllocator_SIZE);
-    assert!(offset_of!(WrappedAllocator, alloc) == L::WrappedAllocator_m_alloc);
-};
+// It is used as an `Allocator`.
+const _: () = assert!(offset_of!(WrappedAllocator, base) == 0);
 
 impl WrappedAllocator {
     /// `WrappedAllocator(Allocator& underlying_allocator)`
-    ///
-    /// # Safety
-    /// `alloc` must be a valid allocator, which outlives this one.
-    pub(crate) unsafe fn new(alloc: *mut u8) -> Self {
-        let alloc: *mut Allocator = alloc.cast();
-        // SAFETY: same contract.
-        let (baseline, translations) = unsafe {
-            ((*alloc).baseline.load(Ordering::Relaxed), (*alloc).ref_translation_ptr.load(Ordering::Relaxed))
-        };
+    pub(crate) fn new(alloc: AllocRef) -> Self {
         let base = Allocator {
-            baseline: AtomicUsize::new(baseline),
-            ref_translation_ptr: AtomicPtr::new(translations),
+            baseline: AtomicUsize::new(alloc.get().baseline.load(Ordering::Relaxed)),
+            ref_translation_ptr: AtomicPtr::new(alloc.get().ref_translation_ptr.load(Ordering::Relaxed)),
             ..Allocator::new(AllocatorKind::Wrapped)
         };
-        WrappedAllocator { base, alloc: AtomicPtr::new(alloc) }
+        WrappedAllocator { base, alloc: AtomicPtr::new(alloc.0.as_ptr()) }
     }
 
     /// The allocator that this wraps.
@@ -483,11 +533,8 @@ impl WrappedAllocator {
     }
 
     /// `switch_underlying_allocator(alloc)`
-    ///
-    /// # Safety
-    /// As for [`new`](Self::new).
-    pub(crate) unsafe fn wrap(&self, alloc: *mut u8) {
-        self.alloc.store(alloc.cast(), Ordering::Relaxed);
+    pub(crate) fn wrap(&self, alloc: AllocRef) {
+        self.alloc.store(alloc.0.as_ptr(), Ordering::Relaxed);
     }
 
     /// `update_from_underlying_allocator(writable)`

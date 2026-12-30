@@ -1,11 +1,12 @@
 //! `ArrayTimestamp`: the seconds, which can be null, and the nanoseconds.
 
+use crate::alloc::AllocRef;
 use core::cmp::Ordering;
 use core::ops::Range;
 
 use super::child::{attach, Accessor, Child};
 use super::ints::NullableInts;
-use crate::abi::array::Array;
+use crate::array::Array;
 use crate::abi::layout as L;
 use crate::types::Timestamp;
 
@@ -19,11 +20,8 @@ pub(crate) struct Timestamps {
 }
 
 impl Timestamps {
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        unsafe { Timestamps { root: Array::new(alloc), seconds: NullableInts::new(alloc), nanoseconds: Array::new(alloc) } }
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        Timestamps { root: Array::new(alloc), seconds: NullableInts::new(alloc), nanoseconds: Array::new(alloc) }
     }
 
     /// The order in which this makes the nodes decides where they are.

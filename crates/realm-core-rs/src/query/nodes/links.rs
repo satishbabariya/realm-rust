@@ -4,7 +4,7 @@ use core::ops::Range;
 
 use super::column::{Links, Reader, Refs};
 use super::{Base, Condition, Description, Node, Op};
-use crate::abi::array::Array;
+use crate::array::Array;
 use crate::btree::{BTree, Element};
 use crate::cluster::Cluster;
 use crate::collection_parent::elem::MixE;
@@ -56,8 +56,7 @@ unsafe fn find_tree<E: Element>(
     rows: Range<usize>,
     is_match: impl Fn(&BTree<E>) -> bool,
 ) -> Option<usize> {
-    // SAFETY: same contract.
-    let tree = unsafe { BTree::new(cluster.table().allocator()) };
+    let tree = BTree::new(cluster.table().allocator());
     refs.find(rows, |r#ref| {
         if r#ref == 0 {
             return false;
@@ -79,8 +78,7 @@ unsafe fn find_dictionary(
     is_match: impl Fn(&BTree<MixE>) -> bool,
 ) -> Option<usize> {
     let alloc = cluster.table().allocator();
-    // SAFETY: same contract.
-    let (mut top, values) = unsafe { (Array::new(alloc), BTree::new(alloc)) };
+    let (mut top, values) = (Array::new(alloc), BTree::new(alloc));
     refs.find(rows, |r#ref| {
         if r#ref == 0 {
             return false;

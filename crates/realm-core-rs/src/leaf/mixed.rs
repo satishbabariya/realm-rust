@@ -12,12 +12,13 @@
 //! There are no gaps in the slots from 1 to 4: when an element goes, the last one of its slot takes its place there, and the word
 //! that refers to that one changes. The file has this order.
 
+use crate::alloc::AllocRef;
 use core::cell::OnceCell;
 use core::ops::Range;
 
 use super::child::{attach, Accessor, Child};
 use super::texts::Texts;
-use crate::abi::array::{Array, OwnedNode};
+use crate::array::{Array, OwnedNode};
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::mixed::{compare, data_types_are_comparable};
@@ -126,16 +127,12 @@ fn slot_mut<'a, T: Accessor>(
 }
 
 fn new_texts(array: &Array) -> Texts {
-    // SAFETY: the allocator of a valid array is valid. All accessors of an allocator go before it.
-    unsafe { Texts::new(array.allocator()) }
+    Texts::new(array.allocator())
 }
 
 impl MixedValues {
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        let (root, words) = unsafe { (Array::new(alloc), Array::new(alloc)) };
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        let (root, words) = (Array::new(alloc), Array::new(alloc));
         MixedValues {
             root,
             words,

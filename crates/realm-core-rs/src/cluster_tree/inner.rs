@@ -6,11 +6,10 @@ use core::ops::Deref;
 
 use super::node::{is_inner, Node, NodeBox, NodeBuf};
 use super::{ClusterTree, FieldValue, Step};
-use crate::abi::array::{translate, MemRef};
+use crate::array::{MemRef, NodeView};
 use crate::abi::layout as L;
-use crate::array::get_from_header;
 use crate::array_unsigned::UnsignedCell;
-use crate::cluster::{cluster_node_size_from_header, Cluster, ClusterNode, IteratorState};
+use crate::cluster::{cluster_node_size, Cluster, ClusterNode, IteratorState};
 use crate::cxx::{operator_delete, operator_new};
 use crate::error_codes::code;
 use crate::libstdcxx::{StdVec};
@@ -132,7 +131,7 @@ impl Inner {
         // SAFETY: same contract. The slot has 0 or the ref of the keys. Like C++, this keeps an old
         // array of keys if there is none now.
         unsafe {
-            self.array.as_ptr().init_from_parent();
+            self.array.init_from_parent();
             let keys = self.array.get_ref(KEYS);
             if keys != 0 {
                 self.keys.init_from_ref(keys);
@@ -200,19 +199,17 @@ impl Inner {
     fn child_mem(&self, ndx: usize) -> MemRef {
         let r#ref = self.child_ref(ndx);
         // SAFETY: the slot has the ref of a node.
-        MemRef { addr: unsafe { translate(self.array.allocator(), r#ref) }, r#ref }
+        unsafe { self.array.allocator().node(r#ref) }
     }
 
     /// The number of objects below the child at `ndx`.
     fn child_tree_len(&self, ndx: usize) -> usize {
-        let mem = self.child_mem(ndx);
-        // SAFETY: this is a node, and the function is the one for its class.
-        unsafe {
-            if is_inner(mem) {
-                get_from_header(mem.addr, TREE_LEN) as usize >> 1
-            } else {
-                cluster_node_size_from_header(self.array.allocator(), mem.addr)
-            }
+        // SAFETY: the child is a node of the tree, and nothing changes it here.
+        let node = unsafe { NodeView::new(self.child_ref(ndx), self.array.allocator()) };
+        if node.header.is_inner_bptree_node() {
+            node.elements().get(TREE_LEN) as usize >> 1
+        } else {
+            cluster_node_size(node)
         }
     }
 
@@ -222,7 +219,7 @@ impl Inner {
         unsafe {
             let child = buffer.attach(self.tree(), offset, self.child_mem(ndx));
             if let Link::Parent = link {
-                child.base().array.set_parent(self.array.as_array_parent(), ndx + FIRST_CHILD);
+                child.base().array.set_parent(self.array.place(ndx + FIRST_CHILD));
             }
             child
         }
@@ -236,7 +233,7 @@ impl Inner {
     /// `m_tree_top.get_node(this, ndx + s_first_node_index)`
     pub(super) fn new_child(&self, ndx: usize) -> NodeBox {
         // SAFETY: the slot has a node of the tree.
-        unsafe { self.tree().new_node(self.array.as_array_parent(), ndx + FIRST_CHILD) } // Throws
+        unsafe { self.tree().new_node(self.array.place(ndx + FIRST_CHILD)) } // Throws
     }
 
     /// `ensure_general_form()`: creates an array for the keys if there is none.
@@ -408,8 +405,7 @@ impl Inner {
         let len = node.erase(child.key, state); // Throws
         self.set_tree_len(self.tree_len().wrapping_sub(1)); // Throws
         if len == 0 {
-            // SAFETY: the node is empty, and is not used after this.
-            unsafe { node.base().array.as_ptr().destroy_deep() };
+            node.base().array.destroy_deep();
             self.remove_child(child.ndx); // Throws
             if child.ndx == 0 && self.keys.len() > 0 {
                 self.adjust_first_child(self.keys.get(0) as i64); // Throws
@@ -438,8 +434,7 @@ impl Inner {
         if let Node::Inner(node) = node {
             node.update_tree_len(); // Throws
         }
-        // SAFETY: the sibling is empty, and is not used after this.
-        unsafe { sibling.base().array.as_ptr().destroy_deep() };
+        sibling.base().array.destroy_deep();
         self.remove_child(sibling_ndx); // Throws
     }
 

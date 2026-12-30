@@ -1,9 +1,10 @@
 //! `ArrayIntNull`: integers that can be null.
 
+use crate::alloc::AllocRef;
 use core::ops::Range;
 
 use super::child::Accessor;
-use crate::abi::array::Array;
+use crate::array::Array;
 use crate::abi::layout as L;
 use crate::format::{bit_width, bounds_for_width};
 
@@ -11,11 +12,8 @@ use crate::format::{bit_width, bounds_for_width};
 pub(crate) struct NullableInts(Array);
 
 impl NullableInts {
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        NullableInts(unsafe { Array::new(alloc) })
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        NullableInts(Array::new(alloc))
     }
 
     pub(crate) fn create(&mut self) {

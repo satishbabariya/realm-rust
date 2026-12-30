@@ -14,12 +14,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::alloc::AllocRef;
 use core::cell::{Cell, UnsafeCell};
 use core::mem::offset_of;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use crate::abi::array::{Array, ArrayCell};
+use crate::array::ArrayCell;
 use crate::abi::layout as L;
 use crate::alloc::WrappedAllocator;
 use crate::cluster_tree::ClusterTree;
@@ -38,8 +39,6 @@ pub(crate) mod migrations;
 pub(crate) mod misc;
 pub(crate) mod nullability;
 pub(crate) mod objects;
-
-core::arch::global_asm!(include_str!("table/rtti.s"), options(att_syntax));
 
 // ---------------------------------------------------------------------------
 // Layout
@@ -156,8 +155,9 @@ impl Table {
     }
 
     /// `m_alloc`, which is at the start of the table.
-    pub(crate) fn allocator(&self) -> *const u8 {
-        (&raw const self.alloc).cast()
+    pub(crate) fn allocator(&self) -> AllocRef {
+        // SAFETY: the table stays in place, and outlives its accessors.
+        unsafe { AllocRef::new((&raw const self.alloc).cast()) }
     }
 
     /// `get_repl()`: the replication of the group, if there is one.
@@ -172,7 +172,7 @@ impl Table {
             return None;
         }
         // SAFETY: a parent of the top array of a table is a group, at its start.
-        unsafe { Group::from_ptr(self.top.parent()) }
+        unsafe { Group::at_place(self.top.parent()) }
     }
 
     /// The group that this must be in.
@@ -199,9 +199,8 @@ impl Table {
     ///
     /// # Safety
     /// As for [`table_c1`].
-    pub(crate) unsafe fn revive(&self, repl: *const *mut u8, alloc: *mut u8, writable: bool) {
-        // SAFETY: same contract.
-        unsafe { self.alloc.wrap(alloc) };
+    pub(crate) unsafe fn revive(&self, repl: *const *mut u8, alloc: AllocRef, writable: bool) {
+        self.alloc.wrap(alloc);
         self.alloc.update_from_wrapped(writable);
         self.repl.set(repl);
         self.own_ref.set(self.new_ref());
@@ -428,15 +427,13 @@ impl Table {
 
     /// Attaches the spec to what the top array has.
     fn init_spec_from_parent(&self) {
-        // SAFETY: the top array is attached and has the ref of the spec.
-        self.with_spec(|spec| unsafe { spec.init_from_parent() })
+        self.with_spec(|spec| spec.init_from_parent())
     }
 
     /// Attaches the arrays with a slot for each column to what the top array has.
     fn init_column_arrays_from_parent(&self) {
         for array in [&self.index_refs, &self.opposite_table, &self.opposite_column] {
-            // SAFETY: the top array is attached and has the ref of the array.
-            unsafe { array.as_ptr().init_from_parent() }
+            array.init_from_parent()
         }
     }
 }
@@ -495,43 +492,30 @@ pub(crate) fn data_type_name(data_type: i32) -> &'static core::ffi::CStr {
 // Construction and destruction
 // ---------------------------------------------------------------------------
 
-/// `Allocator::get_instance_version()`: the relaxed atomic counter.
-///
-/// # Safety
-/// `this` must be a live `Allocator`.
-unsafe fn allocator_get_instance_version(this: *const u8) -> u64 {
-    // SAFETY: same contract. The counter is an aligned `AtomicU64` there.
-    unsafe {
-        (*this.add(crate::abi::layout::Allocator_m_instance_versioning_counter).cast::<core::sync::atomic::AtomicU64>())
-            .load(core::sync::atomic::Ordering::Relaxed)
-    }
-}
-
 /// `Table::Table(Replication* const* repl, Allocator& alloc)`
 ///
 /// # Safety
 /// `t` must be writable for a table, which must stay in place. `repl` and `alloc` must outlive it.
-pub unsafe fn table_c1(t: *mut Table, repl: *const *mut u8, alloc: *mut u8) {
+pub unsafe fn table_c1(t: *mut Table, repl: *const *mut u8, alloc: AllocRef) {
     // SAFETY: same contract. The allocator of the members is the one at the start of the table,
     // and the parent of the arrays its top array.
     unsafe {
         (&raw mut (*t).alloc).write(WrappedAllocator::new(alloc));
-        let own_alloc = (&raw const (*t).alloc).cast::<u8>();
-        Array::construct((&raw mut (*t).top).cast(), own_alloc);
+        let own_alloc = AllocRef::new((&raw const (*t).alloc).cast());
+        (&raw mut (*t).top).write(ArrayCell::new(own_alloc));
         Spec::construct((&raw mut (*t).spec).cast(), own_alloc);
-        (&raw mut (*t).clusters).write(ClusterTree::new(t, t.cast(), TOP_CLUSTER_TREE));
+        (&raw mut (*t).clusters).write(ClusterTree::new(t, own_alloc, TOP_CLUSTER_TREE));
         (&raw mut (*t).tombstones).write(Cell::new(null_mut()));
         (&raw mut (*t).key).write(Cell::new(TABLEKEY_NULL));
 
-        let parent = (*t).top.as_array_parent();
-        (*(*t).spec.get()).set_parent(parent, TOP_SPEC);
+        (*(*t).spec.get()).set_parent((*t).top.place(TOP_SPEC));
         for (array, ndx) in [
             (&raw mut (*t).index_refs, TOP_SEARCH_INDEXES),
             (&raw mut (*t).opposite_table, TOP_OPPOSITE_TABLE),
             (&raw mut (*t).opposite_column, TOP_OPPOSITE_COLUMN),
         ] {
-            Array::construct(array.cast(), own_alloc);
-            (*array).as_ptr().set_parent(parent, ndx);
+            array.write(ArrayCell::new(own_alloc));
+            (*array).set_parent((*t).top.place(ndx));
         }
 
         (&raw mut (*t).index_accessors).write(VecCell::new());
@@ -539,7 +523,7 @@ pub unsafe fn table_c1(t: *mut Table, repl: *const *mut u8, alloc: *mut u8) {
         (&raw mut (*t).repl).write(Cell::new(repl));
         (&raw mut (*t).is_frozen).write(Cell::new(false));
         (&raw mut (*t).has_any_embedded_objects).write(Cell::new(None));
-        let own_ref = TableRef { table: t.cast(), version: allocator_get_instance_version(alloc) };
+        let own_ref = TableRef { table: t.cast(), version: alloc.instance_version() };
         (&raw mut (*t).own_ref).write(Cell::new(own_ref));
         (&raw mut (*t).leaf_ndx2colkey).write(VecCell::new());
         (&raw mut (*t).spec_ndx2leaf_ndx).write(VecCell::new());
@@ -559,9 +543,8 @@ pub unsafe fn table_d1(t: *mut Table) {
     let table = unsafe { &*t };
     if table.top.is_attached() {
         // A table that is not in a group owns its memory.
-        if table.top.parent().is_null() {
-            // SAFETY: the array is attached, and is detached below.
-            unsafe { table.top.as_ptr().destroy_deep() }
+        if table.top.parent().parent().is_none() {
+            table.top.destroy_deep()
         }
         misc::fully_detach(table);
     }

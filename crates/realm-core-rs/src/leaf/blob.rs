@@ -3,7 +3,7 @@
 use core::ops::Range;
 
 use super::child::{attach, Accessor, Child};
-use crate::abi::array::Array;
+use crate::array::Array;
 use crate::abi::layout as L;
 
 /// How many bytes one node can have.

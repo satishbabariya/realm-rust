@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use super::{create_key, matched_part, ClusterColumn, KeyList, List, StringIndex, Value, KEY_LENGTH};
-use crate::abi::array::NodeView;
+use crate::array::NodeView;
 use crate::format::Elements;
 use crate::types::Mixed;
 use crate::unicode::case_map;

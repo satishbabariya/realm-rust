@@ -1,7 +1,8 @@
 //! `ArrayBacklink`: the objects that link to each object.
 
+use crate::alloc::AllocRef;
 use super::child::Accessor;
-use crate::abi::array::Array;
+use crate::array::Array;
 use crate::btree::BTree;
 use crate::collection_parent::elem::I64;
 
@@ -32,11 +33,8 @@ impl Links {
 pub(crate) struct Backlinks(Array);
 
 impl Backlinks {
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        Backlinks(unsafe { Array::new(alloc) })
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        Backlinks(Array::new(alloc))
     }
 
     pub(crate) fn copy_on_write(&mut self) {
@@ -54,21 +52,19 @@ impl Backlinks {
 
     /// An accessor for the tree at the ref in the element, which is attached if that has one.
     fn tree(&self, ndx: usize) -> BTree<I64> {
-        // SAFETY: the array has a valid allocator. An element that is not 0 or a key is the ref of a tree of keys.
-        unsafe {
-            let tree = BTree::new(self.0.allocator());
-            if let Links::Many(r#ref) = self.links(ndx) {
-                tree.init_from_ref(r#ref);
-            }
-            tree
+        let tree = BTree::new(self.0.allocator());
+        if let Links::Many(r#ref) = self.links(ndx) {
+            // SAFETY: an element that is not 0 or a key is the ref of a tree of keys.
+            unsafe { tree.init_from_ref(r#ref) }
         }
+        tree
     }
 
     /// Runs `f` with the tree of the element to change it: a new ref of the root goes to the array.
     fn change_tree<R>(&mut self, ndx: usize, f: impl FnOnce(&BTree<I64>) -> R) -> R {
         let tree = self.tree(ndx);
         // SAFETY: the array outlives the tree, and nothing else uses it until `f` returns.
-        unsafe { tree.set_parent(self.0.as_parent(), ndx) };
+        tree.set_parent(unsafe { self.0.place(ndx) });
         tree.split_if_needed(); // Throws
         f(&tree)
     }

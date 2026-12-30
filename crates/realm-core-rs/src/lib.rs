@@ -159,8 +159,6 @@ pub(crate) mod spec;
 #[cfg(not(test))]
 pub(crate) mod alloc;
 #[cfg(not(test))]
-mod header_inline;
-#[cfg(not(test))]
 pub(crate) mod table_ref;
 #[cfg(not(test))]
 pub(crate) mod obj_list;

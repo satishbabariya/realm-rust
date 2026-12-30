@@ -7,7 +7,7 @@ use core::cmp::{max, min};
 use super::find::{find_end, find_start};
 use super::{create_key, matched_part, ClusterColumn, KeyList, List, StringIndex, Value};
 use super::{KEY_LENGTH, MAX_KEY, MAX_OFFSET};
-use crate::abi::array::{ArrayCell, LocalArray, NodeView};
+use crate::array::{ArrayCell, LocalArray, NodeView};
 use crate::abi::layout as L;
 use crate::db::p_uint;
 use crate::error_codes::code;
