@@ -31,6 +31,7 @@ use core::ffi::{c_char, CStr};
 use core::mem::{offset_of, MaybeUninit};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, PoisonError, Weak};
 
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
@@ -63,11 +64,12 @@ pub(crate) use crate::shared_ptr::{
     sp_add_ref, sp_add_ref_lock, sp_counts, sp_release, sp_weak_add_ref, sp_weak_release, SharedPtr, WeakPtr, SP_USE,
 };
 use commit_helper::AsyncCommitHelper;
-pub(crate) use options::{durability, DbOptions};
+pub(crate) use options::durability;
 use options::UpgradeCallback;
 use shared::{EncryptionMarkerObserver, SharedInfo, VersionManagerBox, SHARED_INFO_VERSION};
 pub(crate) use shared::{LockType, ReadLockInfo};
 pub(crate) use txn::TransactionRef;
+pub(crate) use async_helper::OpenSettings;
 
 const DB_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.cpp\0");
 const DB_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.hpp\0");
@@ -182,9 +184,9 @@ pub struct Db {
     upgrade_callback: UpgradeCallback,
     commit_helper: MemberCell<Option<CxxBox<AsyncCommitHelper>>>,
     logger: MemberCell<SharedPtr>,
-    commit_listener_mutex: Mutex,
-    /// The `CommitListener` objects. Protected by `commit_listener_mutex`.
-    commit_listeners: VecCell<*mut u8>,
+    commit_listeners: std::sync::Mutex<Vec<Weak<dyn CommitListener>>>,
+    /// C++ has larger types for the listeners.
+    _unused: [u64; 4],
     is_sync_agent: Cell<bool>,
     log_id: u32,
 }
@@ -216,8 +218,6 @@ const _: () = {
     assert!(offset_of!(Db, pick_next_writer) == L::DB_m_pick_next_writer);
     assert!(offset_of!(Db, upgrade_callback) == L::DB_m_upgrade_callback);
     assert!(offset_of!(Db, commit_helper) == L::DB_m_commit_helper && offset_of!(Db, logger) == L::DB_m_logger);
-    assert!(offset_of!(Db, commit_listener_mutex) == L::DB_m_commit_listener_mutex);
-    assert!(offset_of!(Db, commit_listeners) == L::DB_m_commit_listeners);
     assert!(offset_of!(Db, is_sync_agent) == L::DB_m_is_sync_agent && offset_of!(Db, log_id) == L::DB_m_log_id);
 };
 
@@ -361,15 +361,6 @@ fn throw_bad_weak_ptr() -> ! {
         exception.ptr().cast::<*const u8>().write((&raw const BAD_WEAK_PTR_VTABLE).cast::<u8>().add(16));
         exception.throw((&raw const BAD_WEAK_PTR_TI).cast(), bad_weak_ptr_d1)
     }
-}
-
-/// `shared_from_this()` for an object with an `enable_shared_from_this` base at its start.
-///
-/// # Safety
-/// `this` must be such an object.
-pub(crate) unsafe fn db_shared_from_this(this: *const u8) -> SharedPtr {
-    // SAFETY: same contract.
-    unsafe { &*this.cast::<WeakPtr>() }.lock().unwrap_or_else(|| throw_bad_weak_ptr())
 }
 
 // ---------------------------------------------------------------------------
@@ -836,28 +827,42 @@ pub extern "C-unwind" fn db_release_sync_agent(this: &Db) {
     }
 }
 
-/// `void DB::add_commit_listener(CommitListener*)`
-///
-/// # Safety
-/// `listener` must be a `CommitListener` until it is removed.
-#[export_name = "_ZN5realm2DB19add_commit_listenerEPNS0_14CommitListenerE"]
-pub unsafe extern "C-unwind" fn db_add_commit_listener(this: &Db, listener: *mut u8) {
-    let _lock = this.commit_listener_mutex.lock(); // Throws
-    this.commit_listeners.push(listener); // Throws
+/// `DB::CommitListener`
+pub(crate) trait CommitListener {
+    /// There is a new version. This must not add or remove listeners.
+    fn on_commit(&self);
 }
 
-/// `void DB::remove_commit_listener(CommitListener*)`
-#[export_name = "_ZN5realm2DB22remove_commit_listenerEPNS0_14CommitListenerE"]
-pub extern "C-unwind" fn db_remove_commit_listener(this: &Db, listener: *mut u8) {
-    let _lock = this.commit_listener_mutex.lock(); // Throws
-    let listeners = &this.commit_listeners;
-    let mut ndx = 0;
-    while let Some(other) = listeners.get(ndx) {
-        if other == listener {
-            listeners.erase(ndx);
-        } else {
-            ndx += 1;
-        }
+impl Db {
+    fn listeners(&self) -> std::sync::MutexGuard<'_, Vec<Weak<dyn CommitListener>>> {
+        self.commit_listeners.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `add_commit_listener(listener)`
+    pub(crate) fn add_commit_listener(&self, listener: Weak<dyn CommitListener>) {
+        self.listeners().push(listener);
+    }
+
+    /// `remove_commit_listener(listener)`: it is not in use after this.
+    pub(crate) fn remove_commit_listener(&self, listener: &Weak<dyn CommitListener>) {
+        self.listeners().retain(|other| !Weak::ptr_eq(other, listener));
+    }
+
+    fn notify_listeners(&self) {
+        self.listeners().iter().filter_map(Weak::upgrade).for_each(|listener: Arc<dyn CommitListener>| listener.on_commit()); // Throws
+    }
+}
+
+/// `DBRef`: a `shared_ptr` that has a `DB`.
+#[repr(transparent)]
+#[derive(Clone)]
+pub(crate) struct DbRef(SharedPtr);
+
+impl core::ops::Deref for DbRef {
+    type Target = Db;
+    fn deref(&self) -> &Db {
+        // SAFETY: the pointer has a database.
+        unsafe { Db::from_ptr(self.0.get()) }
     }
 }
 
@@ -1002,6 +1007,11 @@ pub unsafe extern "C-unwind" fn db_get_core_file(ret: *mut StdString, base_path:
     ret
 }
 
+/// `get_core_file(path, Note)`: the path for the named pipe of the database.
+pub(crate) fn note_file_path(path: &[u8]) -> Vec<u8> {
+    [path, CoreFile::Note.suffix()].concat()
+}
+
 /// `void DB::delete_files(const std::string& base_path, bool* did_delete, bool delete_lockfile)`
 #[export_name = "_ZN5realm2DB12delete_filesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPbb"]
 pub extern "C-unwind" fn db_delete_files(base_path: &StdString, did_delete: Option<&mut bool>, delete_lockfile: u32) {
@@ -1022,6 +1032,24 @@ pub extern "C-unwind" fn db_delete_files(base_path: &StdString, did_delete: Opti
 pub struct CallbackWithLock {
     object: *mut u8,
     call: unsafe extern "C-unwind" fn(*mut u8, &StdString),
+}
+
+/// `call_with_lock(realm_path, callback)`: false if the database is in use.
+pub(crate) fn call_with_lock(realm_path: &StdString, callback: impl FnOnce(&StdString)) -> bool {
+    /// # Safety
+    /// `object` must be an `Option<F>`.
+    unsafe extern "C-unwind" fn call<F: FnOnce(&StdString)>(object: *mut u8, path: &StdString) {
+        // SAFETY: same contract.
+        if let Some(callback) = unsafe { (*object.cast::<Option<F>>()).take() } {
+            callback(path) // Throws
+        }
+    }
+    fn callback_of<F: FnOnce(&StdString)>(callback: &mut Option<F>) -> CallbackWithLock {
+        CallbackWithLock { object: (&raw mut *callback).cast(), call: call::<F> }
+    }
+    let mut callback = Some(callback);
+    // SAFETY: the function belongs to the object, which lives until the end of the call.
+    unsafe { db_call_with_lock(realm_path, &callback_of(&mut callback)) } // Throws
 }
 
 /// `bool DB::call_with_lock(const std::string& realm_path, CallbackWithLock&& callback)`: false if the

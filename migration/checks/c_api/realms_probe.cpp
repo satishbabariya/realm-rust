@@ -1194,9 +1194,139 @@ struct Driver {
         realm_delete_files(file.c_str(), nullptr);
     }
 
+    /// One of several schedulers, with realms of the same file on them.
+    struct SchedulerData {
+        int id;
+        int thread;
+        bool here;
+    };
+
+    Ptr<realm_scheduler_t> random_scheduler(SchedulerData* data)
+    {
+        bool frees = !random.one_in(5), same = !random.one_in(4), delivers = !random.one_in(4), no_thread = random.one_in(8);
+        std::printf("scheduler %d thread %d here %d free %d same %d delivers %d no thread %d", data->id, data->thread, data->here,
+                    frees, same, delivers, no_thread);
+        return own(realm_scheduler_new(
+            data,
+            frees ? [](realm_userdata_t data) { std::printf(" [free %d]", static_cast<SchedulerData*>(data)->id); }
+                  : realm_free_userdata_func_t(nullptr),
+            [](realm_userdata_t data, realm_work_queue_t* work) {
+                std::printf(" [notify %d]", static_cast<SchedulerData*>(data)->id);
+                realm_scheduler_perform_work(work);
+            },
+            no_thread ? realm_scheduler_is_on_thread_func_t(nullptr)
+                      : [](realm_userdata_t data) { return static_cast<SchedulerData*>(data)->here; },
+            same ? [](const realm_userdata_t a, const realm_userdata_t b) {
+                auto x = static_cast<const SchedulerData*>(a), y = static_cast<const SchedulerData*>(b);
+                std::printf(" [same %d %d]", x->id, y->id);
+                return x->thread == y->thread;
+            } : realm_scheduler_is_same_as_func_t(nullptr),
+            delivers ? [](realm_userdata_t) { return true; } : realm_scheduler_can_deliver_notifications_func_t(nullptr)));
+    }
+
+    void run_schedulers()
+    {
+        auto file = path + ".sched";
+        realm_delete_files(file.c_str(), nullptr);
+        auto schema = make_random_schema({{"A", RLM_CLASS_NORMAL, {{"n", RLM_PROPERTY_TYPE_INT}}}});
+        std::deque<SchedulerData> datas;
+        Ptr<realm_scheduler_t> schedulers[4];
+        Ptr<realm_t> opened[4];
+        Ptr<realm_thread_safe_reference_t> reference;
+        auto print_equals = [&](const void* one, auto& all) {
+            std::printf(" equal");
+            for (auto& other : all)
+                std::printf(" %d", other && realm_equals(one, other.get()));
+        };
+        std::printf("schedulers\n");
+        for (int i = 0; i < 100; ++i) {
+            auto& scheduler = schedulers[random.below(4)];
+            auto& realm = opened[random.below(4)];
+            std::printf("  ");
+            switch (random.below(9)) {
+                case 0:
+                case 1:
+                    datas.push_back({int(datas.size()), int(random.below(3)), !random.one_in(6)});
+                    scheduler = random_scheduler(&datas.back());
+                    print_equals(scheduler.get(), schedulers);
+                    break;
+                case 2:
+                    if (!scheduler)
+                        break;
+                    std::printf("clone");
+                    schedulers[random.below(4)] = own(static_cast<realm_scheduler_t*>(realm_clone(scheduler.get())));
+                    print_equals(scheduler.get(), schedulers);
+                    std::printf(" realm %d", realm && realm_equals(scheduler.get(), realm.get()));
+                    break;
+                case 3:
+                    std::printf("release");
+                    scheduler.reset();
+                    break;
+                case 4:
+                case 5: {
+                    if (!scheduler)
+                        break;
+                    bool cached = !random.one_in(3);
+                    std::printf("open cached %d", cached);
+                    auto config = make_config(file.c_str(), RLM_SCHEMA_MODE_AUTOMATIC);
+                    realm_config_set_scheduler(config.get(), scheduler.get());
+                    realm_config_set_cached(config.get(), cached);
+                    realm_config_set_schema(config.get(), schema.get());
+                    realm_config_set_schema_version(config.get(), 0);
+                    auto next = own(realm_open(config.get()));
+                    if (report(bool(next)))
+                        print_equals(next.get(), opened);
+                    realm = std::move(next);
+                    break;
+                }
+                case 6:
+                    // To resolve a reference to a closed realm stops the process.
+                    if (!realm || reference)
+                        break;
+                    std::printf("close");
+                    report(realm_close(realm.get()));
+                    break;
+                case 7: {
+                    if (!realm)
+                        break;
+                    std::printf("use");
+                    bool changed = false;
+                    if (report(realm_begin_write(realm.get())))
+                        report(realm_commit(realm.get()));
+                    report(realm_refresh(realm.get(), &changed));
+                    std::printf(" %d", changed);
+                    break;
+                }
+                default:
+                    if (reference && scheduler) {
+                        std::printf("resolve");
+                        auto next = own(realm_from_thread_safe_reference(reference.get(), scheduler.get()));
+                        reference.reset();
+                        if (report(bool(next)))
+                            print_equals(next.get(), opened);
+                        realm = std::move(next);
+                    }
+                    else if (!reference && realm && !realm_is_closed(realm.get())) {
+                        std::printf("reference");
+                        reference = own(realm_create_thread_safe_reference(realm.get()));
+                        report(bool(reference));
+                    }
+            }
+            std::printf("\n");
+        }
+        reference.reset();
+        for (auto& realm : opened)
+            realm.reset();
+        for (auto& scheduler : schedulers)
+            scheduler.reset();
+        std::printf("\n");
+        realm_delete_files(file.c_str(), nullptr);
+    }
+
     void run(size_t operations)
     {
         check_config();
+        run_schedulers();
         run_automatic();
         for (size_t i = 0; i < operations; ++i)
             step();

@@ -469,14 +469,13 @@ unsafe fn geo_from_string_argument(geo_from_argument: &mut GeoBuf, args: *mut u8
         }
         let _dg = DG(sub_driver);
         let sp = str_val.ptr();
-        crate::object_store::shared_realm::catch_std_exception(
+        crate::catch::catch::<crate::catch::StdException>(
             || {
                 parser_driver_parse(sub_driver, sp);
             },
             |ex| {
-                let what = vf::<unsafe extern "C-unwind" fn(*const u8) -> *const u8>(ex, 0x10)(ex);
                 let mut doctored_err = LocalString::new();
-                std_string_from_bytes(doctored_err.ptr(), core::ffi::CStr::from_ptr(what.cast()).to_bytes());
+                std_string_from_bytes(doctored_err.ptr(), ex.what().to_bytes());
                 let _dg = StringGuard(doctored_err.ptr());
                 let d = s_bytes(doctored_err.ptr());
                 if let Some(loc) = d.windows(PREFIX.len()).position(|w| w == PREFIX) {

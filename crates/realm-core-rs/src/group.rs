@@ -335,6 +335,12 @@ impl Group {
         unsafe { vtable_fn::<Call>(handler, IMPL_CALL)(handler, notification) } // Throws
     }
 
+    /// Sets what is called when the schema of the file has changed. This must not be done while it is called.
+    pub(crate) fn set_schema_change_handler(&self, handler: UniqueFunction) {
+        // SAFETY: the old handler is not in use.
+        drop(unsafe { self.schema_change_handler.replace(handler) });
+    }
+
     fn schema_change_handler(&self) -> &UniqueFunction {
         // SAFETY: the function is constructed. The user of the group must not replace it in a call to it.
         unsafe { &*self.schema_change_handler.get() }

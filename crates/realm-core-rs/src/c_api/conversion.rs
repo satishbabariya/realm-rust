@@ -15,12 +15,11 @@
 use crate::table::Table;
 use crate::collection_parent::M;
 use crate::db::p_bytes;
-use crate::table_ref::TableRefRepr;
 use crate::decimal128::is_null as decimal_is_null;
 use crate::object_store::collection::Collection;
 use crate::object_store::object_schema::ObjectSchema;
-use crate::object_store::shared_realm::{read_group, schema_of};
-use crate::table_ref::{const_table_ref_arrow, table_ref_deref};
+use crate::object_store::shared_realm::Realm;
+use crate::table_ref::const_table_ref_arrow;
 use crate::terminate::terminate;
 use crate::error_codes::code;
 use crate::throw::{throw_format, Class};
@@ -264,42 +263,32 @@ fn to_capi_fill(m: &M, v: &mut CapiOut) {
     }
 }
 
-/// `const ObjectSchema& schema_for_table(const std::shared_ptr<Realm>&, TableKey)`
-/// (util.hpp:34): validate the key through `Group::get_table`, then
-/// `realm->schema().find(key)`, `NoSuchTable` if absent.
-///
-/// # Safety
-///
-/// `realm` must be a live `Realm`, whose schema does not change during `'a`.
-pub(crate) unsafe fn schema_for_table<'a>(realm: *mut u8, key: u32) -> &'a ObjectSchema {
-    // SAFETY: same contract.
-    let schema = unsafe {
-        let _ = crate::transaction::group_get_table(read_group(realm), key); // Throws
-        schema_of(realm)
-    };
-    schema.find_table(key).unwrap_or_else(|| crate::group::throw_no_such_table())
+/// `schema_for_table(realm, key)`: calls `read` with the class of this table. Throws if there is none.
+pub(crate) fn with_class<R>(realm: &Realm, key: u32, read: impl FnOnce(&ObjectSchema) -> R) -> R {
+    let _ = realm.transaction().group().table_ref(key); // Throws
+    let schema = realm.schema();
+    read(schema.find_table(key).unwrap_or_else(|| crate::group::throw_no_such_table()))
 }
 
 /// Throws an exception about a property. The format has the names of the class and the property.
 ///
 /// # Safety
-/// `realm` must be a live `Realm`, and `table` a [`Table`] of it, with the column.
-unsafe fn throw_property_error(realm: *mut u8, table: *const u8, col: i64, code: i32, format: &core::ffi::CStr) -> ! {
+/// `table` must be a [`Table`] of the realm, with the column.
+unsafe fn throw_property_error(realm: &Realm, table: *const u8, col: i64, code: i32, format: &core::ffi::CStr) -> ! {
     // SAFETY: same contract.
     let table = unsafe { Table::from_ptr(table) };
-    // SAFETY: same contract.
-    let class = unsafe { schema_for_table(realm, table.key()) }; // Throws
+    let class = with_class(realm, table.key(), |class| class.name.to_vec()); // Throws
     // SAFETY: the name is one in the table, which does not change here.
     let column = unsafe { table.column_name(col).as_bytes() }.unwrap_or_default(); // Throws
-    throw_format(Class::InvalidArgument, code, format, &[p_bytes(&class.name), p_bytes(column)])
+    throw_format(Class::InvalidArgument, code, format, &[p_bytes(&class), p_bytes(column)])
 }
 
 /// `void report_type_mismatch(const SharedRealm&, const Table&, ColKey)` (util.hpp:48)
 ///
 /// # Safety
-/// `realm` must be a live `Realm`, and `table` a [`Table`] of it, with the column.
+/// `table` must be a [`Table`] of the realm, with the column.
 #[cold]
-pub(crate) unsafe fn report_type_mismatch(realm: *mut u8, table: *const u8, col: i64) -> ! {
+pub(crate) unsafe fn report_type_mismatch(realm: &Realm, table: *const u8, col: i64) -> ! {
     // SAFETY: same contract.
     unsafe { throw_property_error(realm, table, col, code::TypeMismatch, c"Type mismatch for property '%1.%2'.") }
 }
@@ -339,8 +328,8 @@ unsafe fn find_mismatch(table: *const u8, col: i64, val: &M) -> Option<Mismatch>
 /// have the value.
 ///
 /// # Safety
-/// `realm` must be a live `Realm`, and `table` a [`Table`] of it, with the column.
-pub(crate) unsafe fn check_value_assignable_in(realm: *mut u8, table: *const u8, col: i64, val: &M) {
+/// `table` must be a [`Table`] of the realm, with the column.
+pub(crate) unsafe fn check_value_assignable_in(realm: &Realm, table: *const u8, col: i64, val: &M) {
     // SAFETY: same contract.
     unsafe {
         match find_mismatch(table, col, val) {
@@ -355,16 +344,13 @@ pub(crate) unsafe fn check_value_assignable_in(realm: *mut u8, table: *const u8,
 }
 
 /// Calls the function with the realm, the table and the column of a collection.
-fn with_column<R>(collection: &Collection, f: impl FnOnce(*mut u8, *const u8, i64) -> R) -> R {
+fn with_column<R>(collection: &Collection, f: impl FnOnce(&Realm, *const u8, i64) -> R) -> R {
     let table = collection.parent_table_key(); // Throws
-    let realm = collection.realm().get();
-    // SAFETY: an attached accessor has a live realm, with the table and the column of the collection.
-    unsafe {
-        let table = crate::transaction::group_get_table(read_group(realm), table); // Throws
-        let table_ref = TableRefRepr { table: table.table, version: table.version };
-        let col = collection.parent_column_key(); // Throws
-        f(realm, table_ref_deref(&table_ref), col) // Throws
-    }
+    let realm = collection.realm();
+    let table = realm.transaction().group().table_ref(table); // Throws
+    // SAFETY: the table is one of the realm.
+    let table = unsafe { Table::from_ref(&table) };
+    f(realm, table.as_ptr(), collection.parent_column_key()) // Throws
 }
 
 /// `check_value_assignable(const object_store::Collection&, Mixed)`: throws if the collection cannot have this value.
@@ -379,8 +365,7 @@ pub(crate) fn is_value_assignable(collection: &Collection, val: &M) -> bool {
         // SAFETY: as above.
         let is_assignable = unsafe { find_mismatch(table, col, val) }.is_none(); // Throws
         if !is_assignable {
-            // SAFETY: as above.
-            unsafe { schema_for_table(realm, Table::from_ptr(table).key()) }; // Throws if the schema does not have the class
+            with_class(realm, collection.parent_table_key(), |_| ()); // Throws if the schema does not have the class
         }
         is_assignable
     })

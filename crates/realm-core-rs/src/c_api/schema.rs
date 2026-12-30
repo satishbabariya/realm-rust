@@ -9,25 +9,20 @@
 use core::ffi::{c_char, CStr};
 use std::ffi::CString;
 use core::mem::{offset_of, size_of, MaybeUninit};
-use core::ptr::{null, null_mut};
+use std::sync::Arc;
 
 use super::collection::put;
 use super::config::ConfigHandle;
-use super::conversion::{conversion_terminate, schema_for_table, RealmValue};
-use super::handles::{
-    realm_rs_h_wrapc_get_tsr, realm_rs_h_wrapc_is_frozen, RealmHandle, WrapC, TI_WRAPC, WRAPC_COOKIE,
-};
+use super::conversion::{conversion_terminate, with_class, RealmValue};
+use super::handle::{handle_content, handle_equals, Handle};
+use super::handles::RealmHandle;
 use super::wrap_err;
-use crate::abi::vtable::{address_point, si_class_type_info, Slot};
 use crate::db::p_bytes;
 use crate::error_codes::code;
-use crate::group::Group;
 use crate::object_store::object_schema::{ObjectSchema, Property, PropertyType};
 use crate::object_store::object_store::{class_name, schema_version, verify_valid};
 use crate::object_store::schema::Schema;
-use crate::object_store::shared_realm::{self as R, schema_of, RealmConfig, R_SCHEMA_VERSION};
-use crate::query::inline::rd;
-use crate::shared_ptr::SharedPtr;
+use crate::object_store::shared_realm::{Realm, RealmConfig, WeakRealmRef};
 use crate::throw::{throw_format, Class};
 
 // realm_property_type_e
@@ -119,83 +114,39 @@ const _: () = assert!(
 // The handle
 // ---------------------------------------------------------------------------
 
-/// The schema of a handle: its own, or that of a realm or of the caller of a callback.
-enum Source {
-    Owned(Schema),
-    /// The user keeps the owner alive for as long as the handle.
-    Borrowed(*const Schema),
+/// The schema of a handle.
+pub(crate) enum SchemaSource {
+    Owned(Arc<Schema>),
+    /// The one that the realm has now.
+    OfRealm(WeakRealmRef),
 }
 
 /// `realm_schema_t`
-#[repr(C)]
-pub(crate) struct SchemaHandle {
-    base: WrapC,
-    source: Source,
-}
+pub(crate) type SchemaHandle = Handle<SchemaSource>;
 
-static HANDLE_TYPE_INFO: [Slot; 3] = si_class_type_info(b"12realm_schema\0", &raw const TI_WRAPC);
-static HANDLE_VTABLE: [Slot; 8] = [
-    Slot::new(null()),
-    Slot::new((&raw const HANDLE_TYPE_INFO).cast()),
-    Slot::new(handle_drop as *const u8),
-    Slot::new(handle_delete as *const u8),
-    Slot::new(handle_clone as *const u8),
-    Slot::new(realm_rs_h_wrapc_is_frozen as *const u8),
-    Slot::new(handle_equals as *const u8),
-    Slot::new(realm_rs_h_wrapc_get_tsr as *const u8),
-];
+handle_content!(SchemaSource, b"12realm_schema\0", handle_clone, handle_equals::<SchemaSource>);
 
-impl SchemaHandle {
-    fn from_source(source: Source) -> Self {
-        SchemaHandle { base: WrapC { vptr: address_point(&HANDLE_VTABLE), cookie: WRAPC_COOKIE }, source }
-    }
-
-    pub(super) fn new(schema: Schema) -> Box<Self> {
-        Box::new(Self::from_source(Source::Owned(schema)))
-    }
-
-    /// A handle for a schema that something else owns.
-    ///
-    /// # Safety
-    /// The handle must not be used after the schema is gone.
-    pub(super) unsafe fn borrowed(schema: *const Schema) -> Self {
-        Self::from_source(Source::Borrowed(schema))
-    }
-
-    pub(super) fn schema(&self) -> &Schema {
-        match &self.source {
-            Source::Owned(schema) => schema,
-            // SAFETY: the handle is used, so the schema still exists.
-            Source::Borrowed(schema) => unsafe { &**schema },
+impl SchemaSource {
+    /// The schema. It is empty if its realm does not exist any more.
+    pub(super) fn get(&self) -> Arc<Schema> {
+        match self {
+            SchemaSource::Owned(schema) => schema.clone(),
+            SchemaSource::OfRealm(realm) => realm.upgrade().map(|realm| realm.schema()).unwrap_or_default(),
         }
     }
 }
 
-/// The destructor that keeps the memory.
-///
-/// # Safety
-/// `this` must be a handle, which is not used again.
-unsafe extern "C-unwind" fn handle_drop(this: *mut SchemaHandle) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
-extern "C-unwind" fn handle_delete(this: Box<SchemaHandle>) {
-    drop(this);
-}
-
-/// The clone has its own schema.
-extern "C-unwind" fn handle_clone(this: &SchemaHandle) -> Box<SchemaHandle> {
-    SchemaHandle::new(this.schema().clone())
-}
-
-extern "C-unwind" fn handle_equals(this: &SchemaHandle, other: &WrapC) -> bool {
-    if other.vptr != this.base.vptr {
-        return false;
+impl PartialEq for SchemaSource {
+    fn eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
     }
-    // SAFETY: only these handles have this vptr.
-    let other = unsafe { &*(&raw const *other).cast::<SchemaHandle>() };
-    this.schema() == other.schema()
+}
+
+/// The clone has its own schema. It is not that of the realm: the strings of that must stay where they are when the realm
+/// changes it.
+extern "C-unwind" fn handle_clone(this: &SchemaHandle) -> Box<SchemaHandle> {
+    let schema = Schema::clone(&this.value.get());
+    Box::new(Handle::new(SchemaSource::Owned(Arc::new(schema))))
 }
 
 // ---------------------------------------------------------------------------
@@ -325,18 +276,6 @@ fn put_found<T, U>(found: Option<&T>, to_capi: fn(&T) -> U, out_found: Option<&m
     }
 }
 
-/// The schema of the realm of a handle.
-fn realm_schema(realm: &RealmHandle) -> &Schema {
-    // SAFETY: the realm of a handle is alive. The entry points do not change its schema while they read it.
-    unsafe { schema_of(realm.get()) }
-}
-
-/// The class with this key. Throws if there is none.
-fn class_of(realm: &RealmHandle, key: u32) -> &ObjectSchema {
-    // SAFETY: as above.
-    unsafe { schema_for_table(realm.get(), key) } // Throws
-}
-
 fn all_properties(class: &ObjectSchema) -> impl ExactSizeIterator<Item = &Property> {
     let (persisted, computed) = (&class.persisted_properties, &class.computed_properties);
     (0..persisted.len() + computed.len()).map(|at| persisted.get(at).unwrap_or_else(|| &computed[at - persisted.len()]))
@@ -378,22 +317,21 @@ pub(crate) unsafe extern "C-unwind" fn realm_schema_new(
                 ..ObjectSchema::default()
             }
         };
-        Some(SchemaHandle::new(classes.iter().zip(properties).map(class).collect::<Vec<_>>().into()))
+        let schema = classes.iter().zip(properties).map(class).collect::<Vec<_>>().into();
+        Some(Box::new(Handle::new(SchemaSource::Owned(Arc::new(schema)))))
     })
 }
 
 /// `realm_schema_t* realm_get_schema(const realm_t*)`: the handle is valid for as long as the realm.
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_get_schema(realm: &RealmHandle) -> Option<Box<SchemaHandle>> {
-    // SAFETY: the user keeps the realm open.
-    wrap_err(|| Some(Box::new(unsafe { SchemaHandle::borrowed(realm_schema(realm)) })))
+    wrap_err(|| Some(Box::new(Handle::new(SchemaSource::OfRealm(realm.realm().downgrade())))))
 }
 
 /// `uint64_t realm_get_schema_version(const realm_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_get_schema_version(realm: &RealmHandle) -> u64 {
-    // SAFETY: the realm of a handle is alive.
-    unsafe { rd(realm.get(), R_SCHEMA_VERSION) }
+    realm.realm().schema_version()
 }
 
 /// `uint64_t realm_get_persisted_schema_version(const realm_config_t*)`: opens the realm with only the path and the key
@@ -401,20 +339,16 @@ pub(crate) extern "C-unwind" fn realm_get_schema_version(realm: &RealmHandle) ->
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_get_persisted_schema_version(config: &ConfigHandle) -> u64 {
     let RealmConfig { path, encryption_key, .. } = config.config.clone();
-    let mut realm = [null_mut(); 2];
-    // SAFETY: the function makes a `shared_ptr` there.
-    unsafe { R::get_shared_realm(&mut realm, RealmConfig { path, encryption_key, ..RealmConfig::default() }) }; // Throws
-    // SAFETY: the reference is that of `realm`.
-    let realm = unsafe { SharedPtr::from_raw(realm) };
-    // SAFETY: the realm is open.
-    schema_version(unsafe { Group::at(R::read_group(realm.get())) })
+    let realm = Realm::open(RealmConfig { path, encryption_key, ..RealmConfig::default() }); // Throws
+    let transaction = realm.transaction(); // Throws
+    schema_version(transaction.group())
 }
 
 /// `bool realm_schema_validate(const realm_schema_t*, uint64_t validation_mode)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_schema_validate(schema: &SchemaHandle, validation_mode: u64) -> bool {
     wrap_err(|| {
-        verify_valid(&schema.schema().validate(validation_mode)); // Throws
+        verify_valid(&schema.value.get().validate(validation_mode)); // Throws
         true
     })
 }
@@ -423,9 +357,9 @@ pub(crate) extern "C-unwind" fn realm_schema_validate(schema: &SchemaHandle, val
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_update_schema(realm: &RealmHandle, schema: &SchemaHandle) -> bool {
     wrap_err(|| {
-        let schema = schema.schema().clone();
-        // SAFETY: the realm of a handle is alive.
-        unsafe { R::update_schema(realm.get(), schema, 0, None, None, false) }; // Throws
+        let schema = Schema::clone(&schema.value.get());
+        // The user can release the handle in a callback.
+        realm.realm().clone().update_schema(schema, 0, None, None, false); // Throws
         true
     })
 }
@@ -445,8 +379,8 @@ pub(crate) unsafe extern "C-unwind" fn realm_schema_rename_property(
     wrap_err(|| {
         // SAFETY: same contract.
         let [class, old_name, new_name] = [object_type, old_name, new_name].map(|name| unsafe { text(name) }.unwrap_or_default());
-        // SAFETY: the realm of a handle is alive.
-        unsafe { R::rename_property(realm.get(), &mut schema.schema().clone(), class, old_name, new_name) }; // Throws
+        let mut schema = Schema::clone(&schema.value.get());
+        realm.realm().rename_property(&mut schema, class, old_name, new_name); // Throws
         true
     })
 }
@@ -454,7 +388,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_schema_rename_property(
 /// `size_t realm_get_num_classes(const realm_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_get_num_classes(realm: &RealmHandle) -> usize {
-    realm_schema(realm).len()
+    realm.realm().schema().len()
 }
 
 /// `bool realm_get_class_keys(const realm_t*, realm_class_key_t* out_keys, size_t max, size_t* out_n)`
@@ -470,7 +404,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_get_class_keys(
 ) -> bool {
     wrap_err(|| {
         // SAFETY: same contract.
-        unsafe { put_all(realm_schema(realm).iter().map(|class| class.table_key), out_keys, max, out_n) };
+        unsafe { put_all(realm.realm().schema().iter().map(|class| class.table_key), out_keys, max, out_n) };
         true
     })
 }
@@ -487,8 +421,9 @@ pub(crate) unsafe extern "C-unwind" fn realm_find_class(
     out_class_info: Option<&mut MaybeUninit<ClassInfo>>,
 ) -> bool {
     wrap_err(|| {
+        let schema = realm.realm().schema();
         // SAFETY: same contract.
-        let class = unsafe { text(name) }.and_then(|name| realm_schema(realm).find(name));
+        let class = unsafe { text(name) }.and_then(|name| schema.find(name));
         put_found(class, class_to_capi, out_found, out_class_info);
         true
     })
@@ -498,7 +433,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_find_class(
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_get_class(realm: &RealmHandle, key: u32, out_class_info: &mut MaybeUninit<ClassInfo>) -> bool {
     wrap_err(|| {
-        out_class_info.write(class_to_capi(class_of(realm, key))); // Throws
+        out_class_info.write(with_class(realm.realm(), key, class_to_capi)); // Throws
         true
     })
 }
@@ -516,9 +451,10 @@ pub(crate) unsafe extern "C-unwind" fn realm_get_class_properties(
     out_n: Option<&mut MaybeUninit<usize>>,
 ) -> bool {
     wrap_err(|| {
-        let properties = all_properties(class_of(realm, key)); // Throws
-        // SAFETY: same contract.
-        unsafe { put_all(properties.map(property_to_capi), out_properties, max, out_n) };
+        with_class(realm.realm(), key, |class| {
+            // SAFETY: same contract.
+            unsafe { put_all(all_properties(class).map(property_to_capi), out_properties, max, out_n) }
+        }); // Throws
         true
     })
 }
@@ -536,9 +472,10 @@ pub(crate) unsafe extern "C-unwind" fn realm_get_property_keys(
     out_n: Option<&mut MaybeUninit<usize>>,
 ) -> bool {
     wrap_err(|| {
-        let properties = all_properties(class_of(realm, key)); // Throws
-        // SAFETY: same contract.
-        unsafe { put_all(properties.map(|property| property.column_key), out_keys, max, out_n) };
+        with_class(realm.realm(), key, |class| {
+            // SAFETY: same contract.
+            unsafe { put_all(all_properties(class).map(|property| property.column_key), out_keys, max, out_n) }
+        }); // Throws
         true
     })
 }
@@ -565,14 +502,13 @@ pub(crate) extern "C-unwind" fn realm_get_property(
     out_property_info: &mut MaybeUninit<PropertyInfo>,
 ) -> bool {
     wrap_err(|| {
-        let class = class_of(realm, class_key); // Throws
-        let Some(property) = class.properties().find(|property| property.column_key == key) else {
-            // SAFETY: the realm of a handle is alive.
-            let class = class_name(unsafe { Group::at(R::read_group(realm.get())) }, class_key); // Throws
+        let find = |class: &ObjectSchema| class.properties().find(|property| property.column_key == key).map(property_to_capi);
+        let Some(property) = with_class(realm.realm(), class_key, find) else {
+            let class = class_name(realm.realm().transaction().group(), class_key); // Throws
             let format = c"Invalid property for object type: %1";
             throw_format(Class::InvalidColumnKey, code::InvalidProperty, format, &[p_bytes(&class)])
         };
-        out_property_info.write(property_to_capi(property));
+        out_property_info.write(property);
         true
     })
 }
@@ -590,10 +526,11 @@ pub(crate) unsafe extern "C-unwind" fn realm_find_property(
     out_property_info: Option<&mut MaybeUninit<PropertyInfo>>,
 ) -> bool {
     wrap_err(|| {
-        let class = class_of(realm, class_key); // Throws
-        // SAFETY: same contract.
-        let property = unsafe { text(name) }.and_then(|name| class.property(name));
-        put_found(property, property_to_capi, out_found, out_property_info);
+        with_class(realm.realm(), class_key, |class| {
+            // SAFETY: same contract.
+            let property = unsafe { text(name) }.and_then(|name| class.property(name));
+            put_found(property, property_to_capi, out_found, out_property_info);
+        }); // Throws
         true
     })
 }
@@ -611,10 +548,11 @@ pub(crate) unsafe extern "C-unwind" fn realm_find_property_by_public_name(
     out_property_info: Option<&mut MaybeUninit<PropertyInfo>>,
 ) -> bool {
     wrap_err(|| {
-        let class = class_of(realm, class_key); // Throws
-        // SAFETY: same contract.
-        let property = unsafe { text(public_name) }.and_then(|name| class.public_property(name));
-        put_found(property, property_to_capi, out_found, out_property_info);
+        with_class(realm.realm(), class_key, |class| {
+            // SAFETY: same contract.
+            let property = unsafe { text(public_name) }.and_then(|name| class.public_property(name));
+            put_found(property, property_to_capi, out_found, out_property_info);
+        }); // Throws
         true
     })
 }

@@ -160,6 +160,15 @@ pub unsafe extern "C-unwind" fn create_fifo(len: usize, path: *const u8) {
     unsafe { create(StringView { len, data: path }.as_bytes()) } // Throws
 }
 
+/// Makes a named pipe, unless there is one. False if that did not work, and there are other paths to try.
+pub(crate) fn try_create(path: &[u8], has_more_fallbacks: bool) -> bool {
+    // SAFETY: the string has this length, and a NUL after that.
+    crate::cxx::with_string(path, |path| unsafe {
+        let path = path.as_bytes();
+        try_create_fifo(path.len(), path.as_ptr(), has_more_fallbacks.into()) // Throws
+    })
+}
+
 /// `bool try_create_fifo(std::string_view path, bool has_more_fallbacks)`.
 ///
 /// # Safety

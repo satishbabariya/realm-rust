@@ -247,8 +247,7 @@ pub unsafe extern "C-unwind" fn arguments_verify_ndx(this: *const u8, ndx: usize
 
 /// `try { f(); } catch (const std::exception&) {}`: `true` if caught.
 fn catch_std_exception<F: FnOnce()>(f: F) -> bool {
-    // SAFETY: the handler ignores the exception object.
-    unsafe { crate::object_store::shared_realm::catch_std_exception(f, |_| {}) }
+    crate::catch::catch::<crate::catch::StdException>(f, |_| {})
 }
 
 fn mixed_bool(b: bool) -> Mixed {

@@ -22,11 +22,9 @@ use super::deep_change_checker::{find_related_tables, Changes, DeepChangeChecker
 use super::index_set::IndexSet;
 use super::object_changeset::ObjectChangeSet;
 use super::results_notifier::Delivery;
-use super::shared_realm::coordinator::wake_up_notifier_worker;
-use super::shared_realm::{read_transaction_version, transaction, transaction_ref, verify_thread, VersionId, R_COORD};
+use super::shared_realm::{Realm, RealmRef, VersionId};
 use crate::db::txn::TransactionRef;
 use crate::logger::{Logger, CAT_NOTIFICATION};
-use crate::query::inline::rd;
 use crate::shared_ptr::SharedPtr;
 use crate::table::Table;
 use crate::transaction::Transaction;
@@ -38,47 +36,8 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 // ---------------------------------------------------------------------------
-// The realm and the logger
+// The logger
 // ---------------------------------------------------------------------------
-
-/// A `std::shared_ptr<Realm>` that is not null.
-#[derive(Clone)]
-pub(crate) struct RealmRef(SharedPtr);
-
-impl RealmRef {
-    /// # Safety
-    /// `realm` must have a `Realm`, that is not closed.
-    pub(crate) unsafe fn new(realm: SharedPtr) -> Self {
-        RealmRef(realm)
-    }
-
-    fn verify_thread(&self) {
-        // SAFETY: the pointer has a realm.
-        unsafe { verify_thread(self.0.get()) } // Throws
-    }
-
-    /// The transaction, if the realm is not closed.
-    fn transaction(&self) -> Option<TransactionRef> {
-        let mut result = SharedPtr::null();
-        // SAFETY: the pointer has a realm. Its transaction is null or a `Transaction`.
-        unsafe {
-            transaction_ref(&mut result.0, self.0.get());
-            (!result.get().is_null()).then(|| TransactionRef::new(result))
-        }
-    }
-
-    /// `read_transaction_version()`, if there is a read transaction.
-    pub(super) fn read_version(&self) -> Option<VersionId> {
-        // SAFETY: the pointer has a realm.
-        unsafe { (!transaction(self.0.get()).is_null()).then(|| read_transaction_version(self.0.get())) } // Throws
-    }
-
-    /// `Realm::Internal::get_coordinator(realm).wake_up_notifier_worker()`
-    fn wake_up_notifier_worker(&self) {
-        // SAFETY: a realm that is not closed has a coordinator.
-        unsafe { wake_up_notifier_worker(rd(self.0.get(), R_COORD)) } // Throws
-    }
-}
 
 const DEBUG: i32 = 2;
 const TRACE: i32 = 1;
@@ -476,7 +435,7 @@ impl Notifier {
         describe: impl FnOnce(&NotificationLogger) -> Option<Vec<u8>>,
         message: &CStr,
     ) -> Arc<Notifier> {
-        let transaction = realm.transaction().expect("the realm is open");
+        let transaction = realm.current_transaction().expect("the realm has a transaction");
         let logger = NotificationLogger::new(&transaction);
         let description = logger.as_ref().and_then(describe); // Throws
         if let (Some(logger), Some(description)) = (&logger, &description) {
@@ -547,7 +506,7 @@ impl Notifier {
         });
         if callbacks.index == NONE {
             // Don't need to wake up if we're already sending notifications
-            realm.wake_up_notifier_worker(); // Throws
+            realm.coordinator().wake_up_notifier_worker(); // Throws
             self.has_callbacks.store(true, Ordering::SeqCst);
         }
         drop(callbacks);
@@ -583,8 +542,8 @@ impl Notifier {
 
     // --- for the coordinator, which has its mutex locked, except in `run` and `after_advance` ---
 
-    pub(crate) fn is_for_realm(&self, realm: *const u8) -> bool {
-        lock(&self.realm).as_ref().is_some_and(|this| this.0.get().cast_const() == realm)
+    pub(crate) fn is_for_realm(&self, realm: &Realm) -> bool {
+        lock(&self.realm).as_ref().is_some_and(|this| core::ptr::eq(&**this, realm))
     }
 
     pub(crate) fn version(&self) -> VersionId {
@@ -726,7 +685,7 @@ impl Notifier {
 
     /// The results that the worker found, for the transaction of the realm.
     pub(super) fn delivery(&self) -> (&Delivery, Option<TransactionRef>) {
-        (&self.delivery, lock(&self.realm).as_ref().and_then(RealmRef::transaction))
+        (&self.delivery, lock(&self.realm).as_ref().and_then(|realm| realm.current_transaction()))
     }
 }
 

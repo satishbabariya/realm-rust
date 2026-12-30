@@ -74,6 +74,37 @@ catchable! {
     pub(crate) struct FileAccessError: Exception => realm_rs_catch_file_access, "_ZTIN5realm15FileAccessErrorE"
 }
 
+/// Any exception, for [`catch_all`].
+struct AnyException;
+
+core::arch::global_asm!(include_str!("catch_all.s"), options(att_syntax));
+extern "C-unwind" {
+    fn realm_rs_catch_all_with(
+        body: unsafe extern "C-unwind" fn(*mut u8),
+        handler: unsafe extern "C-unwind" fn(*mut u8, *mut u8),
+        data: *mut u8,
+    ) -> bool;
+}
+// SAFETY: the frame catches everything. Nothing reads the object as one of this type.
+unsafe impl Catch for AnyException {
+    const FRAME: Frame = realm_rs_catch_all_with;
+}
+
+/// The exception that a handler of [`catch_all`] handles.
+pub(crate) struct CaughtAny<'a>(&'a Caught<AnyException>);
+
+impl CaughtAny<'_> {
+    /// `throw;`
+    pub(crate) fn rethrow(&self) -> ! {
+        self.0.rethrow() // Throws
+    }
+}
+
+/// `try { body(); } catch (...) { handler(); }`, otherwise like [`catch`].
+pub(crate) fn catch_all(body: impl FnOnce(), handler: impl FnOnce(CaughtAny<'_>)) -> bool {
+    catch::<AnyException>(body, |exception| handler(CaughtAny(exception))) // Throws
+}
+
 /// The exception that a handler of [`catch`] handles.
 pub(crate) struct Caught<E> {
     object: *const u8,

@@ -20,17 +20,6 @@ pub(crate) struct Impl {
     vtable: *const ImplVtable,
 }
 
-impl Impl {
-    /// The base of an object with the vtable that `vptr` points to.
-    ///
-    /// # Safety
-    /// `vptr` must be the address point of a vtable of a subclass of `Impl`, for an object
-    /// that has this base at its start.
-    pub(crate) const unsafe fn new(vptr: *const u8) -> Self {
-        Impl { vtable: vptr.cast() }
-    }
-}
-
 /// What [`UniqueFunction::new`] makes: the base, and the closure to call.
 #[repr(C)]
 struct Closure<F> {
@@ -84,12 +73,6 @@ impl UniqueFunction {
                 function() // Throws
             }
         })
-    }
-
-    /// # Safety
-    /// `object` must be null or a new object from `operator new`, which this owns now.
-    pub(crate) unsafe fn from_raw(object: *mut Impl) -> Self {
-        UniqueFunction(object)
     }
 
     pub(crate) const fn empty() -> Self {

@@ -1063,6 +1063,20 @@ pub unsafe extern "C-unwind" fn db_write_copy(
 // close / ~DB
 // ---------------------------------------------------------------------------
 
+impl Db {
+    /// `compact()`: makes the file as small as possible. False if other transactions prevent it.
+    pub(crate) fn compact(&self) -> bool {
+        // SAFETY: there is no new encryption key.
+        unsafe { db_compact(self, 0, null(), 0) } // Throws
+    }
+
+    /// `write_copy(path, key)`: writes the latest version to a new file.
+    pub(crate) fn write_copy(&self, path: &[u8], key: Option<&[u8; 64]>) {
+        // SAFETY: the path has this length, and the key 64 bytes.
+        unsafe { db_write_copy(self, path.len(), path.as_ptr(), key.map_or(null(), |key| key.as_ptr())) } // Throws
+    }
+}
+
 /// `void DB::close(bool allow_open_read_transactions)`
 ///
 /// # Safety
@@ -1222,7 +1236,7 @@ impl Db {
     pub(super) unsafe fn destroy_members(this: *mut Db) {
         // SAFETY: same contract.
         unsafe {
-            (*this).commit_listeners.free();
+            (&raw mut (*this).commit_listeners).drop_in_place();
             (&raw mut (*this).logger).drop_in_place();
             (&raw mut (*this).commit_helper).drop_in_place();
             (&raw mut (*this).upgrade_callback).drop_in_place();

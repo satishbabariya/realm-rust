@@ -265,12 +265,7 @@ pub unsafe extern "C-unwind" fn db_do_commit(this: &Db, transaction: &Transactio
         unsafe { db_low_level_commit(this, new_version, transaction, 1) }; // Throws
     }
 
-    let _lock = this.commit_listener_mutex.lock(); // Throws
-    for listener in this.commit_listeners.iter() {
-        type OnCommit = unsafe extern "C-unwind" fn(*mut u8, u64);
-        // SAFETY: a listener exists until it is removed. `on_commit` is the third function.
-        unsafe { vtable_fn::<OnCommit>(listener, 0x10)(listener, new_version) } // Throws
-    }
+    this.notify_listeners(); // Throws
     new_version
 }
 
@@ -413,6 +408,9 @@ impl TransactionRef {
         self.0
     }
 
+    pub(crate) fn shared(&self) -> &SharedPtr {
+        &self.0
+    }
 }
 
 impl core::ops::Deref for TransactionRef {

@@ -1,1584 +1,129 @@
-//! Port of `object-store/impl/realm_coordinator.cpp`: `RealmCoordinator`,
-//! the per-path registry behind it (`s_coordinator_mutex`,
-//! `s_coordinators_per_path`), the schema cache, opening the `DB`, handing
-//! out `Realm` instances and the asynchronous notifier machinery
-//! (`notify.rs`).
-//!
-//! `RealmCoordinator` is 0x2d8 bytes (offsets from a member-pointer probe
-//! against the oracle build): vptr (`DB::CommitListener`, 0),
-//! `enable_shared_from_this` weak_ptr (8), `m_config` (0x18, a
-//! `RealmConfig`), `m_db` (0x160), `m_schema_cache_mutex` (0x170),
-//! `m_cached_schema` (0x198, `optional<Schema>`, engaged at 0x1b0),
-//! `m_schema_version` (0x1b8), `m_schema_transaction_version_min` (0x1c0)
-//! and `_max` (0x1c8), `m_realm_mutex` (0x1d0), `m_weak_realm_notifiers`
-//! (0x1f8, `WeakRealmNotifier` is 0x30), `m_notifier_mutex` (0x210),
-//! `m_new_notifiers` (0x238), `m_notifiers` (0x250),
-//! `m_notifier_skip_version` (0x268), `m_running_notifiers_mutex` (0x278),
-//! `m_notifier_transaction` (0x2a0), `m_notifier_handover_transaction`
-//! (0x2b0), `m_notifier` (0x2c0, `unique_ptr<ExternalCommitHelper>`) and
-//! `m_audit_context` (0x2c8). Sync is not compiled in.
-//!
-//! Static initialization. `_GLOBAL__sub_I_realm_coordinator.cpp` allocates
-//! the mutex (40 zeroed bytes) and the map (56 bytes) and never frees them.
-//! In the oracle it is the first initializer after `frame_dummy`; Rust's own
-//! `.init_array` entry runs before every C++ initializer of the hybrid, so it
-//! runs there (the startup heap history reaches files, see `logger.rs`).
+//! `object-store/impl/realm_coordinator.cpp`: a [`RealmCoordinator`] has what all realms of a file share, which are the
+//! database, the settings, the schema and the notifiers.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 pub(crate) mod notify;
-use notify::{notifiers_of, Notifiers};
 
-use crate::cxx::with_string;
-use crate::db::p_bytes;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock, Weak};
+
 use super::*;
-use crate::db::{sp_add_ref_lock, sp_weak_add_ref, sp_weak_release};
-use crate::object_store::hashtable as ht;
-use crate::unicode::std_string_dispose;
-use crate::db::{
-    db_add_commit_listener, db_remove_commit_listener,
-};
+use crate::catch::{catch, catchable};
+use crate::cxx::with_string;
+use crate::db::open::db_close;
+use crate::db::{db_get_version_of_latest_snapshot, p_bytes, CommitListener, DbRef, OpenSettings};
 use crate::file::file_remove;
-use crate::history::make_in_realm_history;
-use crate::logger::default_logger as get_default_logger;
-use crate::object_store::external_commit_helper::{
-    ech_ctor as ech_c1, ech_dtor as ech_d1, ech_notify_others, normalize_dir,
-};
-use crate::object_store::scheduler::scheduler_make_frozen;
-use crate::object_store::shared_realm::schema::copy_schema_from as realm_copy_schema_from;
-use crate::object_store::shared_realm::writes::run_writes as realm_run_writes;
-use crate::object_store::weak_realm_notifier::{
-    weak_realm_notifier_bind_to_scheduler as wrn_bind_to_scheduler,
-    weak_realm_notifier_ctor1 as wrn_c1, weak_realm_notifier_d1 as wrn_d1,
-    weak_realm_notifier_is_cached_for_scheduler as wrn_is_cached_for_scheduler,
-    weak_realm_notifier_notify as wrn_notify,
-};
-use crate::terminate::terminate;
-use crate::transaction::commit as transaction_commit;
-use crate::unique_function::UniqueFunction;
-use crate::db::async_helper::{
-    db_async_request_write_mutex, db_create,
-    db_create_in_memory_repl as db_create_history, db_create_unique_repl as db_create_history_path,
-};
-use crate::db::txn::{db_start_frozen, db_start_read};
-use crate::db::{Db, VersionId};
-use crate::db::open::{db_close, db_compact, db_write_copy};
+use crate::object_store::collection_notifier::lock;
+use crate::object_store::external_commit_helper::{normalize_dir, ExternalCommitHelper};
+use crate::object_store::scheduler::make_frozen;
+use crate::terminate::terminate_at;
+use crate::transaction::commit;
+use notify::Notifiers;
 
-// ---------------------------------------------------------------------------
-// Layout
-// ---------------------------------------------------------------------------
+const REALM_COORDINATOR_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/impl/realm_coordinator.cpp\0");
 
-const CO_WEAK: usize = 0x08;
-const CO_CONFIG: usize = 0x18;
-const CO_SCHEMA_MUTEX: usize = 0x170;
-const CO_CACHED_SCHEMA: usize = 0x198;
-const CO_SCHEMA_VERSION: usize = 0x1b8;
-const CO_TV_MIN: usize = 0x1c0;
-const CO_TV_MAX: usize = 0x1c8;
-const CO_REALM_MUTEX: usize = 0x1d0;
-const CO_WRN: usize = 0x1f8;
-/// An ordinary Rust struct, in the place of what C++ has for its notifiers.
-const CO_NOTIFIERS: usize = 0x210;
-const CO_NOTIFIER: usize = 0x2c0;
-const RC_SIZE: usize = 0x2d8;
-const _: () = assert!(size_of::<Notifiers>() <= CO_NOTIFIER - CO_NOTIFIERS && align_of::<Notifiers>() <= 8);
-const _: () = assert!(CO_AUDIT + 16 == RC_SIZE && CO_CONFIG + CONFIG_SIZE == CO_DB);
-
-/// `std::make_shared<RealmCoordinator>`'s block: the counts, then the object.
-const RC_BLOCK: usize = 16 + RC_SIZE;
-/// `_Sp_counted_ptr_inplace<Realm>`
-const REALM_BLOCK: usize = 16 + REALM_SIZE;
-
-/// `WeakRealmNotifier`: `m_realm` (weak_ptr, 0), `m_realm_key` (0x10),
-/// `m_cache` (0x18), `m_scheduler` (0x20).
-const WRN_KEY: usize = 0x10;
-const WRN_CACHE: usize = 0x18;
-const WRN_SCHED: usize = 0x20;
-const WRN_SIZE: usize = 0x30;
-const WRN_MAX: usize = isize::MAX as usize / WRN_SIZE;
-
-/// `DB`: `m_mutex` (0x10), `m_free_space` (0x240), `m_used_space` (0x250).
-
-/// `s_coordinators_per_path` node: next, `std::string` key (8),
-/// `weak_ptr<RealmCoordinator>` (0x28), cached hash (0x38).
-const N_KEY: usize = 0x08;
-const N_WEAK: usize = 0x28;
-const MUTEX_SIZE: usize = 0x28;
-
-/// `m_config`, which is an ordinary Rust value in the memory of a C++ class.
-///
-/// # Safety
-/// `c` must be storage for a `RealmCoordinator`.
-unsafe fn co_config(c: *const u8) -> *mut RealmConfig {
-    // SAFETY: same contract.
-    unsafe { at(c, CO_CONFIG) }
+catchable! {
+    /// `realm::FileFormatUpgradeRequired`
+    struct FileFormatUpgradeRequired: Exception => realm_rs_catch_upgrade_required, "_ZTIN5realm25FileFormatUpgradeRequiredE"
 }
-
-const RC_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/impl/realm_coordinator.cpp\0");
-
-type Vec3 = [*mut u8; 3];
-
-// ---------------------------------------------------------------------------
-// RTTI and vtables
-// ---------------------------------------------------------------------------
-
-core::arch::global_asm!(include_str!("coordinator_rtti.s"), options(att_syntax));
-
-extern "C" {
-    #[link_name = "_ZTVN5realm5_impl16RealmCoordinatorE"]
-    static RC_VTABLE: [*const u8; 5];
-    #[link_name = "_ZTVSt23_Sp_counted_ptr_inplaceIN5realm5_impl16RealmCoordinatorESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
-    static SP_RC_VTABLE: [*const u8; 7];
-    #[link_name = "_ZTVSt23_Sp_counted_ptr_inplaceIN5realm5RealmESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
-    static SP_REALM_VTABLE: [*const u8; 7];
+catchable! {
+    /// `realm::UnsupportedFileFormatVersion`
+    struct UnsupportedFileFormatVersion: Exception => realm_rs_catch_unsupported_format, "_ZTIN5realm28UnsupportedFileFormatVersionE"
 }
 
 // ---------------------------------------------------------------------------
-// Foreign functions
+// The start of the process
 // ---------------------------------------------------------------------------
 
-#[allow(improper_ctypes, clashing_extern_declarations)]
-extern "C-unwind" {
-    fn pthread_mutex_lock(m: *mut u8) -> i32;
-    fn pthread_mutex_unlock(m: *mut u8) -> i32;
-    #[link_name = "_ZSt20__throw_system_errori"]
-    fn throw_system_error(e: i32) -> !;
-    #[link_name = "_ZSt20__throw_length_errorPKc"]
-    fn throw_length_error(what: *const u8) -> !;
-    #[link_name = "_ZSt19__throw_logic_errorPKc"]
-    fn throw_std_logic_error(what: *const u8) -> !;
-    #[link_name = "_ZSt11_Hash_bytesPKvmm"]
-    fn hash_bytes(p: *const u8, len: usize, seed: usize) -> usize;
-    #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEaSEOS4_"]
-    fn string_move_assign(this: *mut u8, other: *mut u8) -> *mut u8;
-}
+type InitFn = extern "C" fn();
 
-// ---------------------------------------------------------------------------
-// Small helpers
-// ---------------------------------------------------------------------------
-
-/// `std::mutex::lock()`
-///
-/// # Safety
-///
-/// `m` points to a live `std::mutex`.
-#[inline]
-unsafe fn lock(m: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let e = pthread_mutex_lock(m);
-        if e != 0 {
-            throw_system_error(e);
-        }
-    }
-}
-#[inline]
-/// `std::mutex::unlock()`
-///
-/// # Safety
-/// `m` points to a live `std::mutex` held by this thread.
-unsafe fn unlock(m: *mut u8) {
-    // SAFETY: the caller guarantees the mutex.
-    unsafe { pthread_mutex_unlock(m) };
-}
-
-/// `std::lock_guard` / `util::CheckedLockGuard`
-struct Guard(*mut u8);
-impl Guard {
-    /// Locks `m`.
-    ///
-    /// # Safety
-    /// `m` points to a live `std::mutex` that outlives the guard and that this
-    /// thread does not hold.
-    unsafe fn new(m: *mut u8) -> Self {
-        // SAFETY: the caller guarantees the mutex.
-        unsafe { lock(m) };
-        Guard(m)
-    }
-}
-impl Drop for Guard {
-    fn drop(&mut self) {
-        // SAFETY: `new` locked the mutex and the guard still holds it.
-        unsafe { unlock(self.0) }
-    }
-}
-
-/// `std::unique_lock<std::mutex>` / `util::CheckedUniqueLock`: the mutex and
-/// whether it is owned (the layout `do_get_realm` receives).
-#[repr(C)]
-pub struct UniqueLock {
-    m: *mut u8,
-    owns: bool,
-}
-const _: () = assert!(core::mem::size_of::<UniqueLock>() == 16);
-impl UniqueLock {
-    /// Locks `m`.
-    ///
-    /// # Safety
-    /// `m` points to a live `std::mutex` that outlives the guard and that this
-    /// thread does not hold.
-    unsafe fn new(m: *mut u8) -> Self {
-        // SAFETY: the caller guarantees the mutex.
-        unsafe { lock(m) };
-        UniqueLock { m, owns: true }
-    }
-    /// `unlock()`: `EPERM` if the lock is not owned.
-    ///
-    /// # Safety
-    /// `self.m` is null or the live mutex `new` locked.
-    unsafe fn unlock(&mut self) {
-        if !self.owns {
-            // SAFETY: throwing has no pointer arguments.
-            unsafe { throw_system_error(1) };
-        }
-        if !self.m.is_null() {
-            // SAFETY: owned, so this thread holds the mutex.
-            unsafe { unlock(self.m) };
-            self.owns = false;
-        }
-    }
-}
-impl Drop for UniqueLock {
-    fn drop(&mut self) {
-        if self.owns && !self.m.is_null() {
-            // SAFETY: owned, so this thread holds the mutex.
-            unsafe { unlock(self.m) }
-        }
-    }
-}
-
-/// # Safety
-///
-/// `c` points to a live `RealmCoordinator`.
-#[inline]
-unsafe fn db(c: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        rd(c, CO_DB)
-    }
-}
-
-/// `*m_db`
-///
-/// # Safety
-///
-/// `c` points to a live `RealmCoordinator` that has a database.
-unsafe fn database<'a>(c: *const u8) -> &'a Db {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe { Db::from_ptr(db(c)) }
-}
-
-/// `weak_ptr::expired()` for the weak_ptr at `w`.
-///
-/// # Safety
-///
-/// `w` points to a live `weak_ptr`.
-#[inline]
-unsafe fn weak_expired(w: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let cb: *mut u8 = rd(w, 8);
-        cb.is_null() || crate::db::sp_counts(cb, crate::db::SP_USE).load(core::sync::atomic::Ordering::Relaxed) == 0
-    }
-}
-
-/// `weak_ptr::lock()`
-///
-/// # Safety
-///
-/// `w` points to a live `weak_ptr`.
-#[inline]
-unsafe fn weak_lock(w: *const u8) -> Sp {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let cb: *mut u8 = rd(w, 8);
-        if !cb.is_null() && sp_add_ref_lock(cb) {
-            [rd(w, 0), cb]
-        } else {
-            [null_mut(); 2]
-        }
-    }
-}
-
-/// `shared_from_this()` on the coordinator.
-///
-/// # Safety
-///
-/// `c` points to a live `RealmCoordinator`. It is owned by a `shared_ptr`.
-pub(crate) unsafe fn shared_from_this(c: *mut u8) -> SharedPtr {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        db_shared_from_this(c.add(CO_WEAK))
-    }
-}
-
-/// The enable_shared_from_this hookup of `make_shared`: the weak_ptr at `w`
-/// is pointed at `obj` and the block `cb` unless it still owns something.
-///
-/// # Safety
-///
-/// `w` points to the `weak_ptr` of `obj`'s `enable_shared_from_this`; `cb` is the live control block that owns `obj`.
-unsafe fn weak_assign_this(w: *mut u8, obj: *mut u8, cb: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let old: *mut u8 = rd(w, 8);
-        if !old.is_null() && rd::<i32>(old, 8) != 0 {
-            return;
-        }
-        wr(w, 0, obj);
-        sp_weak_add_ref(cb);
-        if !old.is_null() {
-            sp_weak_release(old);
-        }
-        wr(w, 8, cb);
-    }
-}
-
-/// `shared_ptr` copy assignment of `value` (not owned) to `field`.
-///
-/// # Safety
-///
-/// `field` points to a live `shared_ptr`; `value` is a live `[ptr, ctrl]` (not owned).
-unsafe fn sp_copy_assign(field: *mut u8, value: Sp) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        wr(field, 0, value[0]);
-        let old: *mut u8 = rd(field, 8);
-        if old != value[1] {
-            if !value[1].is_null() {
-                sp_add_ref(value[1]);
-            }
-            if !old.is_null() {
-                sp_release(old);
-            }
-            wr(field, 8, value[1]);
-        }
-    }
-}
-
-/// # Safety
-///
-/// `obj` points to a live polymorphic object with a no-argument virtual at byte offset `slot`.
-#[inline]
-unsafe fn vcall0(obj: *mut u8, slot: usize) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vslot(obj, slot));
-        f(obj)
-    }
-}
-
-/// The `std::string` move constructor: the buffer is stolen, or the local
-/// buffer copied (`len + 1` bytes); the source is left empty.
-///
-/// # Safety
-///
-/// `dst` points to uninitialised `std::string` storage; `src` points to a distinct live `std::string`, left empty.
-unsafe fn string_move(dst: *mut u8, src: *mut u8) {
-    // SAFETY: the caller guarantees both strings; the local buffer is at +16.
-    unsafe {
-        let dst_local = dst.add(16);
-        let src_local = src.add(16);
-        wr(dst, 0, dst_local);
-        let p: *mut u8 = rd(src, 0);
-        let len: usize = rd(src, 8);
-        if p == src_local {
-            core::ptr::copy_nonoverlapping(src_local, dst_local, len + 1);
-        } else {
-            wr(dst, 0, p);
-            wr(dst, 16, rd::<usize>(src, 16));
-        }
-        wr(dst, 8, len);
-        wr(src, 0, src_local);
-        wr(src, 8, 0usize);
-        *src_local = 0;
-    }
-}
-
-/// `REALM_TERMINATE(msg)`
-#[cold]
-fn rc_terminate(msg: &core::ffi::CStr, line: i64) -> ! {
-    let mut empty: [usize; 2] = [0, 0];
-    // SAFETY: both strings are NUL-terminated; `empty` is an empty argument list.
-    unsafe { terminate(msg.as_ptr().cast(), RC_CPP.as_ptr(), line, &mut empty) }
-}
-
-// ---------------------------------------------------------------------------
-// std::vector helpers
-// ---------------------------------------------------------------------------
-
-/// # Safety
-///
-/// `v` points to a valid `std::vector` whose elements are `elem` bytes.
-#[inline]
-unsafe fn vlen(v: *const u8, elem: usize) -> usize {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let r: Vec3 = rd(v, 0);
-        (r[1] as usize - r[0] as usize) / elem
-    }
-}
-
-/// `_M_check_len(1, what)` for an element of `elem` bytes.
-fn check_len_one(size: usize, elem: usize, what: &core::ffi::CStr) -> usize {
-    let max = isize::MAX as usize / elem;
-    if size == max {
-        // SAFETY: `what` is NUL-terminated.
-        unsafe { throw_length_error(what.as_ptr().cast()) };
-    }
-    let len = size + size.max(1);
-    if len < size || len > max {
-        max
-    } else {
-        len
-    }
-}
-
-/// `WeakRealmNotifier`'s implicit copy constructor.
-///
-/// # Safety
-///
-/// `dst` is storage for a `WeakRealmNotifier`; `src` points to a live one.
-unsafe fn wrn_copy_construct(dst: *mut u8, src: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let w: Sp = rd(src, 0);
-        wr(dst, 0, w);
-        if !w[1].is_null() {
-            sp_weak_add_ref(w[1]);
-        }
-        wr(dst, WRN_KEY, rd::<*mut u8>(src, WRN_KEY));
-        wr(dst, WRN_CACHE, rd::<u8>(src, WRN_CACHE));
-        wr(dst, WRN_SCHED, sp_copy(src.add(WRN_SCHED)));
-    }
-}
-
-/// `WeakRealmNotifier`'s implicit copy assignment (used by `remove_if`).
-///
-/// # Safety
-///
-/// `dst` and `src` point to live `WeakRealmNotifier`s.
-unsafe fn wrn_copy_assign(dst: *mut u8, src: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        wr(dst, 0, rd::<*mut u8>(src, 0));
-        let cb: *mut u8 = rd(src, 8);
-        if !cb.is_null() {
-            sp_weak_add_ref(cb);
-        }
-        let old: *mut u8 = rd(dst, 8);
-        if !old.is_null() {
-            sp_weak_release(old);
-        }
-        wr(dst, 8, cb);
-        wr(dst, WRN_KEY, rd::<*mut u8>(src, WRN_KEY));
-        wr(dst, WRN_CACHE, rd::<u8>(src, WRN_CACHE));
-        sp_copy_assign(dst.add(WRN_SCHED), rd(src, WRN_SCHED));
-    }
-}
-
-/// `m_weak_realm_notifiers.emplace_back(realm, cache)`
-///
-/// # Safety
-///
-/// `c` points to a live `RealmCoordinator`. `realm` points to a live `shared_ptr<Realm>`.
-unsafe fn wrn_emplace_back(c: *mut u8, realm: *const Sp, cache: bool) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let v = c.add(CO_WRN);
-        let r: Vec3 = rd(v, 0);
-        if r[1] != r[2] {
-            wrn_c1(r[1], realm, cache as u32);
-            wr(v, 8, r[1].add(WRN_SIZE));
-            return;
-        }
-        let size = vlen(v, WRN_SIZE);
-        let _ = WRN_MAX;
-        let len = check_len_one(size, WRN_SIZE, c"vector::_M_realloc_insert");
-        let new_start = if len != 0 { operator_new(len * WRN_SIZE) } else { null_mut() };
-        struct Free(*mut u8, usize);
-        impl Drop for Free {
-            fn drop(&mut self) {
-                // SAFETY: the guard is armed only while it owns what it releases.
-                unsafe { operator_delete(self.0, self.1) }
-            }
-        }
-        let free = Free(new_start, len * WRN_SIZE);
-        wrn_c1(new_start.add(size * WRN_SIZE), realm, cache as u32);
-        core::mem::forget(free);
-        let mut src = r[0];
-        let mut dst = new_start;
-        while src != r[1] {
-            wrn_copy_construct(dst, src);
-            wrn_d1(src);
-            src = src.add(WRN_SIZE);
-            dst = dst.add(WRN_SIZE);
-        }
-        if !r[0].is_null() {
-            operator_delete(r[0], r[2] as usize - r[0] as usize);
-        }
-        wr(v, 0, [new_start, dst.add(WRN_SIZE), new_start.add(len * WRN_SIZE)]);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The registry
-// ---------------------------------------------------------------------------
-
-static mut S_COORDINATOR_MUTEX: *mut u8 = null_mut();
-static mut S_COORDINATORS_PER_PATH: *mut u8 = null_mut();
-
-/// `std::unordered_map<std::string, std::weak_ptr<RealmCoordinator>>`
-struct PathMap;
-impl ht::Kind for PathMap {
-    const NODE_SIZE: usize = 0x40;
-    /// # Safety
-    ///
-    /// `n` is a node of this map with a constructed value (`ht::Kind`'s contract).
-    unsafe fn destroy_value(n: *mut u8) {
-        // SAFETY: the caller guarantees the pointers (see `# Safety`).
-        unsafe {
-            let cb: *mut u8 = rd(n, N_WEAK + 8);
-            if !cb.is_null() {
-                sp_weak_release(cb);
-            }
-            std_string_dispose(n.add(N_KEY));
-        }
-    }
-}
-
-/// `_GLOBAL__sub_I_realm_coordinator.cpp`
-///
-/// # Safety
-///
-/// Runs once, before anything uses the registry.
-unsafe fn init_statics() {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let m = operator_new(MUTEX_SIZE);
-        core::ptr::write_bytes(m, 0, MUTEX_SIZE);
-        S_COORDINATOR_MUTEX = m;
-        let map = operator_new(ht::TABLE_SIZE);
-        ht::init(map);
-        S_COORDINATORS_PER_PATH = map;
-    }
-}
-
-type InitFn = unsafe extern "C" fn(i32, *mut *mut u8, *mut *mut u8);
-
+/// Allocates what the parser never frees before anything else is allocated, as C++ does: what the process has allocated
+/// so far shows in the unused bytes of files.
 #[used]
 #[link_section = ".init_array"]
-static RC_EARLY_INIT: InitFn = rc_early_init;
+static EARLY_INIT: InitFn = early_init;
 
-/// Rust's (early) `.init_array` entry. In the oracle this unit's initializer
-/// is the first one after `frame_dummy` and driver.cpp's comes next; Rust's
-/// entry runs before every C++ initializer of the hybrid, so it runs both,
-/// in that order.
-///
-/// # Safety
-///
-/// Called once, from `.init_array`, before any other code of this crate.
-unsafe extern "C" fn rc_early_init(_argc: i32, _argv: *mut *mut u8, _envp: *mut *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        init_statics();
-        crate::parser::driver::init_statics();
-    }
-}
-
-/// `s_coordinators_per_path[path]`: the weak_ptr's address. The key is
-/// built (`std::string(path)`), hashed, looked up, and moved into a new
-/// node on a miss.
-///
-/// # Safety
-///
-/// The registry is initialized and its mutex is held by this thread. `path` is null with size 0, or a readable byte range.
-unsafe fn map_index(path: StringData) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let h = S_COORDINATORS_PER_PATH;
-        if path.data.is_null() && path.size != 0 {
-            throw_std_logic_error(c"basic_string: construction from null is not valid".as_ptr().cast());
-        }
-        let mut key = LocalString::from_bytes(if path.size == 0 { &[] } else { core::slice::from_raw_parts(path.data, path.size) });
-        let (kp, kl) = {
-            let b = key.bytes();
-            (b.as_ptr(), b.len())
-        };
-        let code = hash_bytes(kp, kl, 0xc70f6907) as u64;
-        let bkt = code as usize % ht::bucket_count(h);
-        let prev = ht::find_before_by::<PathMap>(h, bkt, |n| {
-            rd::<u64>(n, PathMap::N_HASH_OFF) == code
-                && rd::<usize>(n, N_KEY + 8) == kl
-                && (kl == 0 || core::slice::from_raw_parts(rd::<*const u8>(n, N_KEY), kl) == core::slice::from_raw_parts(kp, kl))
-        });
-        let node = if !prev.is_null() {
-            ht::next(prev)
-        } else {
-            let n = operator_new(PathMap::NODE_SIZE_OFF);
-            wr(n, 0, null_mut::<u8>());
-            string_move(n.add(N_KEY), key.ptr());
-            wr(n, N_WEAK, [null_mut::<u8>(); 2]);
-            let scoped = ht::ScopedNode::<PathMap>(n, core::marker::PhantomData);
-            ht::insert_unique_node::<PathMap>(h, bkt, code, n, 1);
-            core::mem::forget(scoped);
-            n
-        };
-        key.destroy();
-        node.add(N_WEAK)
-    }
-}
-
-impl PathMap {
-    const N_HASH_OFF: usize = <PathMap as ht::Kind>::N_HASH;
-    const NODE_SIZE_OFF: usize = <PathMap as ht::Kind>::NODE_SIZE;
-}
-
-/// `static std::shared_ptr<RealmCoordinator> get_coordinator(StringData path)`
-///
-/// # Safety
-///
-/// `ret` is storage for a `shared_ptr<RealmCoordinator>`. `path` is null with size 0, or a readable byte range.
-pub unsafe extern "C-unwind" fn get_coordinator(ret: *mut Sp, path: StringData) -> *mut Sp {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let _lock = Guard::new(S_COORDINATOR_MUTEX);
-        let weak = map_index(path);
-        let c = weak_lock(weak);
-        if !c[0].is_null() {
-            *ret = c;
-            return ret;
-        }
-        // std::make_shared<RealmCoordinator>(Private())
-        let block = operator_new(RC_BLOCK);
-        wr(block, 0, (&raw const SP_RC_VTABLE).cast::<*const u8>().add(2));
-        wr(block, 8, 0x0000_0001_0000_0001u64);
-        let rc = block.add(16);
-        rc_construct(rc);
-        weak_assign_this(rc.add(CO_WEAK), rc, block);
-        // weak_coordinator = coordinator
-        wr(weak, 0, rc);
-        let old: *mut u8 = rd(weak, 8);
-        if old != block {
-            sp_weak_add_ref(block);
-            if !old.is_null() {
-                sp_weak_release(old);
-            }
-            wr(weak, 8, block);
-        }
-        *ret = [rc, block];
-        ret
-    }
+extern "C" fn early_init() {
+    // SAFETY: this is called once, before other code of this crate.
+    unsafe { crate::parser::driver::init_statics() }
 }
 
 // ---------------------------------------------------------------------------
-// Construction / destruction
+// RealmCoordinator
 // ---------------------------------------------------------------------------
 
-/// `RealmCoordinator(Private)`: the member initializers, store by store.
+/// `RealmCoordinator`
 ///
-/// # Safety
-///
-/// `c` must be storage for a `RealmCoordinator`.
-unsafe fn rc_construct(c: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        wr(c, 0, (&raw const RC_VTABLE).cast::<*const u8>().add(2));
-        wr(c, CO_WEAK, [0u64; 2]);
-        co_config(c).write(RealmConfig::default());
-        for off in [0x160usize, 0x170, 0x180] {
-            wr(c, off, [0u64; 2]);
-        }
-        wr(c, 0x190, 0u64);
-        cached_schema(c).write(None);
-        for off in [0x1c8usize, 0x1f0, 0x208, 0x2d0] {
-            wr(c, off, 0u64);
-        }
-        wr(c, CO_SCHEMA_VERSION, [u64::MAX, 0]);
-        for off in [0x1d0usize, 0x1e0, 0x1f8, 0x2c0] {
-            wr(c, off, [0u64; 2]);
-        }
-        c.add(CO_NOTIFIERS).cast::<Notifiers>().write(Notifiers::default());
-    }
+/// The threads of all realms of the file use it, and the thread that waits for new versions uses [`Shared`].
+pub(crate) struct RealmCoordinator {
+    shared: Arc<Shared>,
+    /// Tells all processes, this one too, that there is a new version. There is none if there are no notifications.
+    helper: OnceLock<Arc<ExternalCommitHelper>>,
+    schema_cache: Mutex<SchemaCache>,
 }
 
-
-/// `m_notifier.reset()` / `m_notifier = nullptr`
-///
-/// # Safety
-///
-/// `c` points to a live `RealmCoordinator`.
-unsafe fn notifier_reset(c: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let p: *mut u8 = rd(c, CO_NOTIFIER);
-        wr(c, CO_NOTIFIER, null_mut::<u8>());
-        if !p.is_null() {
-            ech_d1(p);
-            operator_delete(p, 16);
-        }
-    }
+/// What the thread that waits for new versions uses.
+#[derive(Default)]
+struct Shared {
+    notifiers: Notifiers,
+    state: Mutex<State>,
+    /// `None` until the first realm is opened.
+    db: SharedCell<Option<DbRef>>,
 }
 
-/// `~RealmCoordinator()`
-///
-/// # Safety
-///
-/// `c` points to a live `RealmCoordinator`. It is not used again.
-unsafe fn rc_destroy(c: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        {
-            let _lock = Guard::new(S_COORDINATOR_MUTEX);
-            let h = S_COORDINATORS_PER_PATH;
-            let mut n = ht::begin(h);
-            while !n.is_null() {
-                if weak_expired(n.add(N_WEAK)) {
-                    n = ht::erase_node::<PathMap>(h, n);
-                } else {
-                    n = ht::next(n);
+// SAFETY: other threads only use what they can. A realm of another thread is only used through its weak pointer, whose
+// counts are atomic, and its thread drops it. `Scheduler` and `DB` are for all threads. The functions in the settings can
+// be called on all threads, and what notifiers have for the thread of their realm is only used there.
+unsafe impl Send for Shared {}
+// SAFETY: as above.
+unsafe impl Sync for Shared {}
+
+#[derive(Default)]
+struct State {
+    realms: Vec<RegisteredRealm>,
+    /// Those of the first realm.
+    config: RealmConfig,
+}
+
+/// `WeakRealmNotifier`: a realm that is open.
+struct RegisteredRealm {
+    realm: WeakRealmRef,
+    /// Whether others that open the file on the same thread can get this realm.
+    cache: bool,
+    scheduler: Option<Arc<dyn Scheduler>>,
+}
+
+impl RegisteredRealm {
+    fn new(realm: &RealmRef, cache: bool) -> Self {
+        RegisteredRealm { realm: realm.downgrade(), cache, scheduler: realm.scheduler.get() }
+    }
+
+    /// `is_cached_for_scheduler(scheduler)`
+    fn is_cached_for(&self, scheduler: &dyn Scheduler) -> bool {
+        self.cache && self.scheduler.as_ref().is_some_and(|own| own.is_same_as(scheduler)) // Throws
+    }
+
+    /// `notify()`: has the realm look for the new version, on its thread.
+    fn notify(&self) {
+        if let Some(scheduler) = &self.scheduler {
+            let realm = self.realm.clone();
+            scheduler.invoke(Box::new(move || {
+                if let Some(realm) = realm.upgrade() {
+                    realm.notify() // Throws
                 }
-            }
-        }
-        if !db(c).is_null() {
-            db_remove_commit_listener(database(c), c);
-        }
-        notifier_reset(c);
-        notifiers_of(c).release_data();
-        // the members, in reverse order
-        let cb: *mut u8 = rd(c, CO_AUDIT + 8);
-        if !cb.is_null() {
-            sp_release(cb);
-        }
-        if off_is_set(c, CO_NOTIFIER) {
-            notifier_reset(c);
-        }
-        c.add(CO_NOTIFIERS).cast::<Notifiers>().drop_in_place();
-        let v: Vec3 = rd(c, CO_WRN);
-        let mut p = v[0];
-        while p != v[1] {
-            wrn_d1(p);
-            p = p.add(WRN_SIZE);
-        }
-        if !v[0].is_null() {
-            operator_delete(v[0], v[2] as usize - v[0] as usize);
-        }
-        cached_schema(c).drop_in_place();
-        let cb: *mut u8 = rd(c, CO_DB + 8);
-        if !cb.is_null() {
-            sp_release(cb);
-        }
-        co_config(c).drop_in_place();
-        let cb: *mut u8 = rd(c, CO_WEAK + 8);
-        if !cb.is_null() {
-            sp_weak_release(cb);
+            })); // Throws
         }
     }
 }
 
-/// # Safety
-///
-/// `c` points to a live object with a pointer at byte offset `off`.
-#[inline]
-unsafe fn off_is_set(c: *const u8, off: usize) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        !rd::<*mut u8>(c, off).is_null()
-    }
-}
-
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`. It is not used again.
-#[export_name = "_ZN5realm5_impl16RealmCoordinatorD1Ev"]
-pub unsafe extern "C-unwind" fn rc_d1(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        rc_destroy(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`. It was allocated by `operator new` and is not used again.
-#[export_name = "_ZN5realm5_impl16RealmCoordinatorD0Ev"]
-pub unsafe extern "C-unwind" fn rc_d0(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        rc_destroy(this);
-        operator_delete(this, RC_SIZE);
-    }
-}
-
-// --- _Sp_counted_ptr_inplace<RealmCoordinator> ------------------------------------
-
-#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl16RealmCoordinatorESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev"]
-pub extern "C" fn sp_rc_d1(_this: *mut u8) {}
-/// # Safety
-///
-/// `this` points to the control block of a `make_shared<RealmCoordinator>`. It is not used again.
-#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl16RealmCoordinatorESaIvELN9__gnu_cxx12_Lock_policyE2EED0Ev"]
-pub unsafe extern "C" fn sp_rc_d0(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        operator_delete(this, RC_BLOCK);
-    }
-}
-/// `_M_dispose()`: the (virtual) destructor.
-///
-/// # Safety
-///
-/// `this` points to the control block of a `make_shared<RealmCoordinator>`. Its object is not used again.
-#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl16RealmCoordinatorESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_disposeEv"]
-pub unsafe extern "C-unwind" fn sp_rc_dispose(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        vcall0(this.add(16), 0)
-    }
-}
-/// # Safety
-///
-/// `this` points to the control block of a `make_shared<RealmCoordinator>`. It is not used again.
-#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl16RealmCoordinatorESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_destroyEv"]
-pub unsafe extern "C" fn sp_rc_destroy(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        operator_delete(this, RC_BLOCK);
-    }
-}
-/// # Safety
-///
-/// `this` points to the control block of a `make_shared<RealmCoordinator>`. `ti` points to a live `std::type_info`.
-#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl16RealmCoordinatorESaIvELN9__gnu_cxx12_Lock_policyE2EE14_M_get_deleterERKSt9type_info"]
-pub unsafe extern "C" fn sp_rc_get_deleter(this: *mut u8, ti: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        crate::object_store::scheduler::realm_rs_sched_sp_get_deleter(this, ti)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
-
-/// `void set_config(const Realm::Config&)`
-///
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`.
-pub(crate) unsafe fn set_config(this: *mut u8, config: &RealmConfig) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        use crate::error_codes::code::{IllegalCombination, MismatchedConfig};
-        let ia = |msg: &[u8]| -> ! { crate::obj::throw_invalid_argument(IllegalCombination, msg) };
-        let mode = config.schema_mode;
-        let has_migration = config.migration_function.is_some();
-        let has_init = config.initialization_function.is_some();
-        let encrypted = !config.encryption_key.is_empty();
-        if encrypted && config.encryption_key.len() != 64 {
-            super::writes::throw_invalid_encryption_key();
-        }
-        if (mode == MODE_ADDITIVE_DISCOVERED || mode == MODE_ADDITIVE_EXPLICIT) && has_migration {
-            ia(b"Realms opened in Additive-only schema mode do not use a migration function");
-        }
-        if mode == MODE_IMMUTABLE && has_migration {
-            ia(b"Realms opened in immutable mode do not use a migration function");
-        }
-        if mode == MODE_READ_ONLY && has_migration {
-            ia(b"Realms opened in read-only mode do not use a migration function");
-        }
-        if mode == MODE_IMMUTABLE && has_init {
-            ia(b"Realms opened in immutable mode do not use an initialization function");
-        }
-        if mode == MODE_READ_ONLY && has_init {
-            ia(b"Realms opened in read-only mode do not use an initialization function");
-        }
-        let has_schema = config.schema.is_some();
-        if has_schema && config.schema_version == NOT_VERSIONED {
-            ia(b"A schema version must be specified when the schema is specified");
-        }
-        if config.in_memory && encrypted {
-            ia(b"Encryption is not supported for in-memory realms");
-        }
-
-        let v: Vec3 = rd(this, CO_WRN);
-        let mut no_existing_realm = true;
-        let mut p = v[0];
-        while p != v[1] {
-            if !weak_expired(p) {
-                no_existing_realm = false;
-                break;
-            }
-            p = p.add(WRN_SIZE);
-        }
-        let m = &mut *co_config(this);
-        if no_existing_realm {
-            *m = RealmConfig { scheduler: SharedPtr::null(), ..config.clone() };
-            return;
-        }
-        let mismatch = |fmt: &core::ffi::CStr| -> ! {
-            throw_logic_error_fmt(MismatchedConfig, fmt, &[p_bytes(&config.path)])
-        };
-        if (m.schema_mode == MODE_IMMUTABLE) != (mode == MODE_IMMUTABLE) {
-            mismatch(c"Realm at path '%1' already opened with different read permissions.");
-        }
-        if m.in_memory != config.in_memory {
-            mismatch(c"Realm at path '%1' already opened with different inMemory settings.");
-        }
-        if m.encryption_key != config.encryption_key {
-            mismatch(c"Realm at path '%1' already opened with a different encryption key.");
-        }
-        if m.schema_mode != mode {
-            mismatch(c"Realm at path '%1' already opened with a different schema mode.");
-        }
-        {
-            let _lock = Guard::new(this.add(CO_SCHEMA_MUTEX));
-            let sv: u64 = rd(this, CO_SCHEMA_VERSION);
-            if has_schema && sv != NOT_VERSIONED && sv != config.schema_version {
-                mismatch(c"Realm at path '%1' already opened with different schema version.");
-            }
-            m.cache = config.cache;
-        }
-    }
-}
-
-/// `Realm::Config get_config() const` is inline; `get_cached_realm`:
-///
-/// # Safety
-///
-/// `ret` is storage for a `shared_ptr<Realm>`. `this` points to a live `RealmCoordinator`. `scheduler` points to a live `shared_ptr<util::Scheduler>`.
-pub(crate) unsafe fn get_cached_realm(ret: *mut Sp, this: *mut u8, config: &RealmConfig, scheduler: *mut Sp) -> *mut Sp {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if !config.cache {
-            *ret = [null_mut(); 2];
-            return ret;
-        }
-        let _lock = UniqueLock::new(this.add(CO_REALM_MUTEX));
-        let mut sched = owned(sp_copy(scheduler.cast()));
-        do_get_cached_realm(ret, this, config, &mut sched.0);
-        drop(sched);
-        ret
-    }
-}
-
-/// `std::shared_ptr<Realm> do_get_cached_realm(Realm::Config const&, std::shared_ptr<util::Scheduler> = nullptr)`
-///
-/// # Safety
-///
-/// `ret` is storage for a `shared_ptr<Realm>`. `this` points to a live `RealmCoordinator`. `scheduler` points to a live `shared_ptr<util::Scheduler>`.
-pub(crate) unsafe fn do_get_cached_realm(ret: *mut Sp, this: *mut u8, config: &RealmConfig, scheduler: *mut Sp) -> *mut Sp {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        *ret = [null_mut(); 2];
-        if !config.cache {
-            return ret;
-        }
-        if (*scheduler)[0].is_null() {
-            sp_copy_assign(scheduler.cast(), config.scheduler.0);
-        }
-        if (*scheduler)[0].is_null() {
-            return ret;
-        }
-        let v = this.add(CO_WRN);
-        let mut i = 0;
-        while i < vlen(v, WRN_SIZE) {
-            let w = rd::<*mut u8>(v, 0).add(i * WRN_SIZE);
-            i += 1;
-            let cached = {
-                let s = owned(sp_copy(scheduler.cast()));
-                wrn_is_cached_for_scheduler(w, &s.0)
-            };
-            if !cached {
-                continue;
-            }
-            let realm = owned(weak_lock(w));
-            if realm.get().is_null() {
-                continue;
-            }
-            if rd::<u64>(realm.get(), R_SCHEMA_VERSION) == NOT_VERSIONED {
-                break;
-            }
-            if config.schema.as_ref().is_some_and(|schema| schema != schema_of(realm.get())) {
-                throw_logic_error_fmt(
-                    crate::error_codes::code::MismatchedConfig,
-                    c"Realm at path '%1' already opened on current thread with different schema.",
-                    &[p_bytes(&config.path)],
-                );
-            }
-            *ret = realm.0;
-            core::mem::forget(realm);
-            return ret;
-        }
-        ret
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Realms
-// ---------------------------------------------------------------------------
-
-/// `Realm::make_shared_realm(std::move(config), version, coordinator)`:
-/// `make_shared<Realm>`, then `realm = ` the result.
-///
-/// # Safety
-///
-/// `realm` points to a live `shared_ptr<Realm>`.
-unsafe fn make_shared_realm(realm: *mut Sp, config: RealmConfig, version: OptVersionId, coordinator: SharedPtr) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let block = operator_new(REALM_BLOCK);
-        struct Block(*mut u8);
-        impl Drop for Block {
-            fn drop(&mut self) {
-                // SAFETY: the guard is armed only while it owns what it releases.
-                unsafe { operator_delete(self.0, REALM_BLOCK) }
-            }
-        }
-        let guard = Block(block);
-        wr(block, 0, (&raw const SP_REALM_VTABLE).cast::<*const u8>().add(2));
-        wr(block, 8, 0x0000_0001_0000_0001u64);
-        let mut coordinator = coordinator;
-        realm_c1(block.add(16), config, version, &mut coordinator.0);
-        drop(coordinator);
-        core::mem::forget(guard);
-        let r = block.add(16);
-        weak_assign_this(r.add(R_WEAK), r, block);
-        sp_assign(realm.cast(), [r, block]);
-    }
-}
-
-/// `std::shared_ptr<Realm> get_realm(Realm::Config config, util::Optional<VersionID> version)`
-///
-/// # Safety
-///
-/// `ret` is storage for a `shared_ptr<Realm>`. `this` points to a live `RealmCoordinator`.
-pub(crate) unsafe fn get_realm(ret: *mut Sp, this: *mut u8, mut config: RealmConfig, version: OptVersionId) -> *mut Sp {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if config.scheduler.get().is_null() {
-            let mut s: Sp = [null_mut(); 2];
-            if version.engaged as u8 != 0 {
-                scheduler_make_frozen(&mut s, version.version, version.index);
-            } else {
-                scheduler_make_default(&mut s);
-            }
-            config.scheduler = SharedPtr(s);
-        }
-        *ret = [null_mut(); 2];
-        let mut guard = RetGuard(ret);
-        let mut lock = UniqueLock::new(this.add(CO_REALM_MUTEX));
-        set_config(this, &config);
-        let mut cached: Sp = [null_mut(); 2];
-        {
-            let mut none = SharedPtr::null();
-            do_get_cached_realm(&mut cached, this, &config, &mut none.0);
-        }
-        sp_assign(ret.cast(), cached);
-        if !(*ret)[0].is_null() {
-            drop(lock);
-            guard.release();
-            return ret;
-        }
-        do_get_realm(this, config, ret, version, &mut lock, 0);
-        if version.engaged as u8 != 0 {
-            read_group((*ret)[0]);
-        }
-        drop(lock);
-        guard.release();
-        ret
-    }
-}
-
-/// Releases a returned `shared_ptr` if the function exits by an exception.
-struct RetGuard(*mut Sp);
-impl RetGuard {
-    fn release(&mut self) {
-        self.0 = null_mut();
-    }
-}
-impl Drop for RetGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: the guard is armed only while it owns what it releases.
-            unsafe {
-                let cb = (*self.0)[1];
-                if !cb.is_null() {
-                    sp_release(cb);
-                }
-            }
-        }
-    }
-}
-
-/// `std::shared_ptr<Realm> freeze_realm(const Realm& source_realm)`
-///
-/// # Safety
-///
-/// `ret` is storage for a `shared_ptr<Realm>`. `this` points to a live `RealmCoordinator`. `source` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn freeze_realm(ret: *mut Sp, this: *mut u8, source: *const u8) -> *mut Sp {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        *ret = [null_mut(); 2];
-        let mut guard = RetGuard(ret);
-        let lock = UniqueLock::new(this.add(CO_REALM_MUTEX));
-        let version = read_transaction_version(source);
-        let mut sched = SharedPtr::null();
-        scheduler_make_frozen(&mut sched.0, version.version, version.index);
-        let mut cached: Sp = [null_mut(); 2];
-        {
-            let mut s = owned(sp_copy((&raw const sched.0).cast()));
-            do_get_cached_realm(&mut cached, this, config_of(source), &mut s.0);
-        }
-        sp_assign(ret.cast(), cached);
-        if !(*ret)[0].is_null() {
-            drop(sched);
-            drop(lock);
-            guard.release();
-            return ret;
-        }
-        let config = RealmConfig { scheduler: sched.clone(), ..config_of(source).clone() };
-        let cache = config.cache;
-        let coordinator = shared_from_this(this);
-        make_shared_realm(ret, config, OptVersionId { version: version.version, index: version.index, engaged: 1 }, coordinator);
-        realm_copy_schema_from((*ret)[0], source);
-        wrn_emplace_back(this, ret, cache);
-        drop(sched);
-        drop(lock);
-        guard.release();
-        ret
-    }
-}
-
-/// `void do_get_realm(RealmConfig&& config, std::shared_ptr<Realm>& realm,
-/// util::Optional<VersionID> version, util::CheckedUniqueLock& realm_lock,
-/// bool first_time_open = false)`
-///
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`. `realm` points to a live `shared_ptr<Realm>`; `realm_lock` to a lock that owns this coordinator's realm mutex.
-pub(crate) unsafe fn do_get_realm(
-    this: *mut u8,
-    mut config: RealmConfig,
-    realm: *mut Sp,
-    version: OptVersionId,
-    realm_lock: *mut UniqueLock,
-    _first_time_open: u32,
-) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        open_db(this);
-
-        // auto schema = std::move(config.schema);
-        let mut schema = config.schema.take();
-        let migration = config.migration_function.take();
-        let initialization = config.initialization_function.take();
-        let (cache, schema_version) = (config.cache, config.schema_version);
-
-        let coordinator = shared_from_this(this);
-        make_shared_realm(realm, config, version, coordinator);
-        wrn_emplace_back(this, realm, cache);
-
-        if cache && version.engaged as u8 != 0 {
-            if let Some(schema) = schema.take() {
-                update_schema((*realm)[0], schema, 0, None, None, false);
-            }
-        }
-
-        (*realm_lock).unlock();
-        if let Some(schema) = schema {
-            update_schema((*realm)[0], schema, schema_version, migration.as_ref(), initialization.as_ref(), false);
-        }
-    }
-}
-
-/// `void bind_to_context(Realm& realm)`
-///
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`. `realm` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn bind_to_context(this: *mut u8, realm: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let _lock = Guard::new(this.add(CO_REALM_MUTEX));
-        let v: Vec3 = rd(this, CO_WRN);
-        let mut p = v[0];
-        while p != v[1] {
-            if rd::<*mut u8>(p, WRN_KEY) == realm {
-                wrn_bind_to_scheduler(p);
-                return;
-            }
-            p = p.add(WRN_SIZE);
-        }
-        rc_terminate(c"Invalid Realm passed to bind_to_context()", 412);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The DB
-// ---------------------------------------------------------------------------
-
-crate::cxx::try_catch_with!(
-    realm_rs_rc_catch_open_db,
-    "_ZTIN5realm25FileFormatUpgradeRequiredE",
-    "_ZTIN5realm28UnsupportedFileFormatVersionE"
-);
-crate::cxx::try_catch_with!(realm_rs_rc_catch_system_error, "_ZTISt12system_error");
-
-#[allow(improper_ctypes)]
-extern "C-unwind" {
-    fn realm_rs_rc_catch_open_db(
-        f: unsafe extern "C-unwind" fn(*mut u8),
-        h: unsafe extern "C-unwind" fn(*mut u8, *mut u8),
-        d: *mut u8,
-    ) -> bool;
-    fn realm_rs_rc_catch_system_error(
-        f: unsafe extern "C-unwind" fn(*mut u8),
-        h: unsafe extern "C-unwind" fn(*mut u8, *mut u8),
-        d: *mut u8,
-    ) -> bool;
-}
-
-/// `try { f(); } catch (T& e) { h(&e); }` through `frame`.
-///
-/// # Safety
-/// `frame` is one of the catch frames declared above; `h` gets a pointer to
-/// the caught exception, valid only while it runs.
-unsafe fn try_catch_with<F: FnOnce(), H: FnOnce(*mut u8)>(
-    frame: unsafe extern "C-unwind" fn(
-        unsafe extern "C-unwind" fn(*mut u8),
-        unsafe extern "C-unwind" fn(*mut u8, *mut u8),
-        *mut u8,
-    ) -> bool,
-    f: F,
-    h: H,
-) -> bool {
-    struct Data<F, H>(Option<F>, Option<H>);
-    /// Runs the body closure.
-    ///
-    /// # Safety
-    /// `d` points to this call's `Data`.
-    unsafe extern "C-unwind" fn body<F: FnOnce(), H: FnOnce(*mut u8)>(d: *mut u8) {
-        // SAFETY: the frame passes back the `Data` it was given.
-        let d = unsafe { &mut *(d as *mut Data<F, H>) };
-        (d.0.take().unwrap())()
-    }
-    /// Runs the handler closure.
-    ///
-    /// # Safety
-    /// `d` points to this call's `Data`.
-    unsafe extern "C-unwind" fn handler<F: FnOnce(), H: FnOnce(*mut u8)>(d: *mut u8, e: *mut u8) {
-        // SAFETY: the frame passes back the `Data` it was given.
-        let d = unsafe { &mut *(d as *mut Data<F, H>) };
-        (d.1.take().unwrap())(e)
-    }
-    let mut d = Data(Some(f), Some(h));
-    // SAFETY: `frame` calls `body`, then `handler` at most once, with `d`.
-    unsafe { frame(body::<F, H>, handler::<F, H>, (&raw mut d).cast()) }
-}
-
-/// `std::unique_ptr<Replication>` local.
-struct History(*mut u8);
-impl Drop for History {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: the guard is armed only while it owns what it releases.
-            unsafe { vcall0(self.0, 8) }
-        }
-    }
-}
-
-/// `bool open_db()`
-///
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`.
-pub unsafe extern "C-unwind" fn open_db(this: *mut u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if !db(this).is_null() {
-            return false;
-        }
-        let config = &*co_config(this);
-        let mode = config.schema_mode;
-        let immutable = mode == MODE_IMMUTABLE;
-        let schema_mode_reset_file = mode == MODE_SOFT_RESET || mode == MODE_HARD_RESET;
-
-        // The result of the second try, if there was one.
-        let reopened = core::cell::Cell::new(None);
-        try_catch_with(
-            realm_rs_rc_catch_open_db,
-            || {
-                let mut history = History(null_mut());
-                if config.force_sync_history {
-                    rc_terminate(c"Realm was not built with sync enabled", 467);
-                } else if !immutable {
-                    make_in_realm_history(&mut history.0);
-                }
-
-                crate::db::DbOptions::with_new(|options| {
-                    let o: *mut u8 = (&raw mut *options).cast();
-                    wr(o, crate::abi::layout::DBOptions_enable_async_writes, 1u8);
-                    wr(o, crate::abi::layout::DBOptions_durability, config.in_memory as u16);
-                    wr(o, crate::abi::layout::DBOptions_is_immutable, immutable as u8);
-                    sp_copy_assign(o.add(crate::abi::layout::DBOptions_logger), (*get_default_logger()).0);
-                    if !config.fifo_files_fallback_path.is_empty() {
-                        let mut dir = LocalString::with(|p| {
-                            with_string(&config.fifo_files_fallback_path, |dir| normalize_dir(p, (&raw const *dir).cast()));
-                        });
-                        string_move_assign(o.add(crate::abi::layout::DBOptions_temp_dir), dir.ptr());
-                        dir.destroy();
-                    }
-                    wr(o, crate::abi::layout::DBOptions_encryption_key, config.encryption_key_ptr());
-                    wr(
-                        o,
-                        crate::abi::layout::DBOptions_allow_file_format_upgrade,
-                        (!config.disable_format_upgrade && !schema_mode_reset_file) as u8,
-                    );
-                    let mut r: Sp = [null_mut(); 2];
-                    if !history.0.is_null() {
-                        wr(o, crate::abi::layout::DBOptions_backup_at_file_format_change, 1u8);
-                        let mut h = History(core::mem::replace(&mut history.0, null_mut()));
-                        if !config.path.is_empty() {
-                            with_string(&config.path, |path| {
-                                db_create_history_path((&raw mut r).cast(), &mut h.0, path, options)
-                            });
-                        } else {
-                            db_create_history((&raw mut r).cast(), &mut h.0, options);
-                        }
-                        drop(h);
-                    } else {
-                        wr(o, crate::abi::layout::DBOptions_no_create, 1u8);
-                        with_string(&config.path, |path| db_create((&raw mut r).cast(), path, options));
-                    }
-                    sp_assign(this.add(CO_DB), r);
-                    drop(history);
-                });
-            },
-            |_e| {
-                if !schema_mode_reset_file {
-                    cxa_rethrow();
-                }
-                with_string(&config.path, |path| file_remove(path));
-                reopened.set(Some(open_db(this)));
-            },
-        );
-        if let Some(opened) = reopened.get() {
-            return opened;
-        }
-
-        if let Some(should_compact) = &config.should_compact_on_launch_function {
-            let mut free_space: usize = 0;
-            let mut used_space: usize = 0;
-            {
-                let db = database(this);
-                if let Some(tr) = db.try_start_write() {
-                    transaction_commit(&tr);
-                    (free_space, used_space) = db.space();
-                }
-            }
-            if free_space > 0 && should_compact(free_space + used_space, used_space) {
-                db_compact(database(this), 0, null_mut(), 0);
-            }
-        }
-
-        init_external_helpers(this);
-        true
-    }
-}
-
-/// `void init_external_helpers()`
-///
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`.
-pub unsafe extern "C-unwind" fn init_external_helpers(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let config = &*co_config(this);
-        let wants_notifier = config.schema_mode != MODE_IMMUTABLE && config.automatic_change_notifications;
-        if rd::<*mut u8>(this, CO_NOTIFIER).is_null() && wants_notifier {
-            try_catch_with(
-                realm_rs_rc_catch_system_error,
-                || {
-                    let p = operator_new(16);
-                    struct Free(*mut u8);
-                    impl Drop for Free {
-                        fn drop(&mut self) {
-                            // SAFETY: the guard is armed only while it owns what it releases.
-                            unsafe { operator_delete(self.0, 16) }
-                        }
-                    }
-                    let free = Free(p);
-                    ech_c1(p, this, &config.path, &config.fifo_files_fallback_path);
-                    core::mem::forget(free);
-                    let old: *mut u8 = rd(this, CO_NOTIFIER);
-                    wr(this, CO_NOTIFIER, p);
-                    if !old.is_null() {
-                        ech_d1(old);
-                        operator_delete(old, 16);
-                    }
-                },
-                |e| {
-                    use crate::abi::layout as L;
-                    let pe = PendingException::new(L::FileAccessError_SIZE);
-                    let what: unsafe extern "C" fn(*const u8) -> *const core::ffi::c_char = core::mem::transmute(vslot(e, 0x10));
-                    let w = core::ffi::CStr::from_ptr(what(e));
-                    let mut msg = LocalString::format(c"Failed to create ExternalCommitHelper: %1", &[crate::db::p_bytes(w.to_bytes())]);
-                    let path: &[u8] = &config.path;
-                    let code: i32 = rd(e, 0x10);
-                    {
-                        let m = msg.bytes();
-                        crate::exceptions::file_access_error_c1(
-                            pe.ptr(),
-                            crate::error_codes::code::FileOperationFailed,
-                            m.len(),
-                            m.as_ptr(),
-                            path.len(),
-                            path.as_ptr(),
-                            code,
-                        );
-                    }
-                    msg.destroy();
-                    /// The thrown exception's destructor.
-                    ///
-                    /// # Safety
-                    /// `p` points to a constructed `FileAccessError`.
-                    unsafe extern "C" fn d1(p: *mut u8) {
-                        // SAFETY: the caller guarantees the exception.
-                        unsafe { crate::exceptions::FileAccessError::d1(p) }
-                    }
-                    pe.throw(crate::exceptions::FileAccessError::TI.as_ptr().cast(), d1)
-                },
-            );
-        }
-        db_add_commit_listener(database(this), this);
-    }
-}
-
-/// `void close()`
-///
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`.
-pub unsafe extern "C-unwind" fn rc_close(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        db_close(database(this), 0);
-        sp_reset(this.add(CO_DB));
-    }
-}
-
-/// `void delete_and_reopen()`
-///
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`.
-pub unsafe extern "C-unwind" fn delete_and_reopen(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let _lock = Guard::new(this.add(CO_REALM_MUTEX));
-        rc_close(this);
-        with_string(&(*co_config(this)).path, |path| file_remove(path));
-        open_db(this);
-    }
-}
-
-/// `TransactionRef begin_read(VersionID version = {}, bool frozen_transaction = false)`
-///
-/// # Safety
-///
-/// `ret` is storage for a `shared_ptr<Transaction>`. `this` points to a live `RealmCoordinator`.
-pub unsafe extern "C-unwind" fn begin_read(ret: *mut Sp, this: *mut u8, version: u64, index: u64, frozen: u32) -> *mut Sp {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if frozen as u8 != 0 {
-            db_start_frozen(ret.cast(), database(this), VersionId { version, index }).cast()
-        } else {
-            db_start_read(ret.cast(), database(this), VersionId { version, index }).cast()
-        }
-    }
-}
-
-/// `bool compact()`
-///
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`.
-pub unsafe extern "C-unwind" fn compact(this: *mut u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        db_compact(database(this), 0, null_mut(), 0)
-    }
-}
-
-/// `void write_copy(std::string_view path, const char* key)`
-///
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`. `path` points to `path_len` readable bytes; `key` is null or 64 readable bytes.
-pub unsafe extern "C-unwind" fn write_copy(this: *mut u8, path_len: usize, path: *const u8, key: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        db_write_copy(database(this), path_len, path, key)
-    }
-}
-
-/// `bool can_advance(Realm& realm)`
-///
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`. `realm` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn can_advance(this: *mut u8, realm: *mut u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let seen: u64 = rd(realm, R_SCHEMA_TV);
-        seen != db_get_version_of_latest_snapshot(database(this))
-    }
-}
-
-/// `void on_commit(DB::version_type)` (`DB::CommitListener`)
-///
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`.
-#[export_name = "_ZN5realm5_impl16RealmCoordinator9on_commitEm"]
-pub unsafe extern "C-unwind" fn on_commit(this: *mut u8, _version: u64) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let n: *mut u8 = rd(this, CO_NOTIFIER);
-        if !n.is_null() {
-            ech_notify_others(n);
-        }
-    }
-}
-
-/// `void wake_up_notifier_worker()`
-///
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`.
-pub unsafe extern "C-unwind" fn wake_up_notifier_worker(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let n: *mut u8 = rd(this, CO_NOTIFIER);
-        if !n.is_null() {
-            ech_notify_others(n);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The schema cache
-// ---------------------------------------------------------------------------
-
-/// `m_cached_schema`, which is an ordinary Rust value in the memory of a C++ class.
-///
-/// # Safety
-/// `coordinator` must be storage for a `RealmCoordinator`.
-unsafe fn cached_schema(coordinator: *mut u8) -> *mut Option<Schema> {
-    // SAFETY: same contract.
-    unsafe { coordinator.add(CO_CACHED_SCHEMA).cast() }
+#[derive(Default)]
+struct SchemaCache {
+    schema: Option<Schema>,
+    version: Option<u64>,
+    /// The first and the last transaction that is known to have this schema.
+    transaction_versions: (u64, u64),
 }
 
 /// What the realms of a file know about its schema.
@@ -1589,137 +134,357 @@ pub(super) struct CachedSchema {
     pub(super) transaction_version: u64,
 }
 
-/// `get_cached_schema(schema, schema_version, transaction)`
-///
-/// # Safety
-/// `this` must be a `RealmCoordinator`.
-pub(super) unsafe fn get_cached_schema(this: *mut u8) -> Option<CachedSchema> {
-    // SAFETY: same contract. The mutex is for the schema and the versions.
-    unsafe {
-        let _lock = Guard::new(this.add(CO_SCHEMA_MUTEX));
-        (*cached_schema(this)).as_ref().map(|schema| CachedSchema {
+/// `s_coordinators_per_path`
+static COORDINATORS: Mutex<BTreeMap<Vec<u8>, Weak<RealmCoordinator>>> = Mutex::new(BTreeMap::new());
+
+fn throw_mismatched_config(format: &core::ffi::CStr, config: &RealmConfig) -> ! {
+    throw_format(Class::LogicError, code::MismatchedConfig, format, &[p_bytes(&config.path)])
+}
+
+/// Throws if no realm can have these settings.
+fn check_config(config: &RealmConfig) {
+    let refuse_if = |is_wrong: bool, message: &[u8]| {
+        if is_wrong {
+            throw(Class::InvalidArgument, code::IllegalCombination, message)
+        }
+    };
+    let mode = config.schema_mode;
+    let has_migration = config.migration_function.is_some();
+    let has_initialization = config.initialization_function.is_some();
+    let key = config.encryption_key(); // Throws
+    let is_additive = matches!(mode, MODE_ADDITIVE_DISCOVERED | MODE_ADDITIVE_EXPLICIT);
+    refuse_if(is_additive && has_migration, b"Realms opened in Additive-only schema mode do not use a migration function");
+    let is_immutable = mode == MODE_IMMUTABLE;
+    refuse_if(is_immutable && has_migration, b"Realms opened in immutable mode do not use a migration function");
+    let is_read_only = mode == MODE_READ_ONLY;
+    refuse_if(is_read_only && has_migration, b"Realms opened in read-only mode do not use a migration function");
+    refuse_if(is_immutable && has_initialization, b"Realms opened in immutable mode do not use an initialization function");
+    refuse_if(is_read_only && has_initialization, b"Realms opened in read-only mode do not use an initialization function");
+    let lacks_version = config.schema.is_some() && config.schema_version == NOT_VERSIONED;
+    refuse_if(lacks_version, b"A schema version must be specified when the schema is specified");
+    refuse_if(config.in_memory && key.is_some(), b"Encryption is not supported for in-memory realms");
+}
+
+/// The realm that was found for these settings, unless nothing has read its schema yet. Throws if its schema is another
+/// one.
+fn check_cached_realm(realm: &Option<RealmRef>, config: &RealmConfig) -> Option<RealmRef> {
+    let realm = realm.as_ref().filter(|realm| realm.schema_version() != NOT_VERSIONED)?;
+    if config.schema.as_ref().is_some_and(|schema| *schema != *realm.schema()) {
+        throw_mismatched_config(
+            c"Realm at path '%1' already opened on current thread with different schema.",
+            config,
+        );
+    }
+    Some(realm.clone())
+}
+
+impl RealmCoordinator {
+    /// `get_coordinator(path)`: the coordinator of this file.
+    pub(crate) fn for_path(path: &[u8]) -> Arc<Self> {
+        let mut coordinators = lock(&COORDINATORS);
+        if let Some(coordinator) = coordinators.get(path).and_then(Weak::upgrade) {
+            return coordinator;
+        }
+        let coordinator = Arc::new(RealmCoordinator {
+            shared: Arc::default(),
+            helper: OnceLock::new(),
+            schema_cache: Mutex::default(),
+        });
+        coordinators.insert(path.into(), Arc::downgrade(&coordinator));
+        coordinator
+    }
+
+    /// The database. A realm of this coordinator must be open.
+    pub(super) fn db(&self) -> DbRef {
+        self.shared.db()
+    }
+
+    // --- Realms ---
+
+    /// `set_config(config)`: takes the settings of the first realm. Those of the others must fit.
+    fn set_config(&self, state: &mut State, config: &RealmConfig) {
+        check_config(config); // Throws
+        if state.realms.iter().all(|registered| registered.realm.is_expired()) {
+            state.config = RealmConfig { scheduler: None, ..config.clone() };
+            return;
+        }
+        let first = &mut state.config;
+        let refuse_if = |is_different: bool, format| {
+            if is_different {
+                throw_mismatched_config(format, config)
+            }
+        };
+        let (mode, first_mode) = (config.schema_mode, first.schema_mode);
+        refuse_if(
+            (mode == MODE_IMMUTABLE) != (first_mode == MODE_IMMUTABLE),
+            c"Realm at path '%1' already opened with different read permissions.",
+        );
+        refuse_if(
+            first.in_memory != config.in_memory,
+            c"Realm at path '%1' already opened with different inMemory settings.",
+        );
+        refuse_if(
+            first.encryption_key != config.encryption_key,
+            c"Realm at path '%1' already opened with a different encryption key.",
+        );
+        refuse_if(mode != first_mode, c"Realm at path '%1' already opened with a different schema mode.");
+        let version = lock(&self.schema_cache).version;
+        refuse_if(
+            config.schema.is_some() && version.is_some_and(|version| version != config.schema_version),
+            c"Realm at path '%1' already opened with different schema version.",
+        );
+        first.cache = config.cache;
+    }
+
+    /// `do_get_cached_realm(config, scheduler)`: an open realm that these settings can share. The caller must use
+    /// [`check_cached_realm`], and must unlock the state before it drops the result.
+    fn find_cached_realm(state: &State, config: &RealmConfig, scheduler: Option<&dyn Scheduler>) -> Option<RealmRef> {
+        let scheduler = scheduler.filter(|_| config.cache)?;
+        let mut cached = state.realms.iter().filter(|registered| registered.is_cached_for(scheduler)); // Throws
+        cached.find_map(|registered| registered.realm.upgrade())
+    }
+
+    /// `get_cached_realm(config, scheduler)`
+    pub(super) fn cached_realm(&self, config: &RealmConfig, scheduler: &Arc<dyn Scheduler>) -> Option<RealmRef> {
+        let found = Self::find_cached_realm(&lock(&self.shared.state), config, Some(&**scheduler)); // Throws
+        check_cached_realm(&found, config) // Throws
+    }
+
+    /// `get_realm(config, version)`: opens a realm. With a version, it is frozen.
+    pub(crate) fn get_realm(self: &Arc<Self>, mut config: RealmConfig, version: Option<VersionId>) -> RealmRef {
+        let scheduler = config.scheduler.get_or_insert_with(|| version.map_or_else(make_default, |it| make_frozen(it.version)));
+        let scheduler = scheduler.clone();
+        // These are dropped after the state is unlocked, because the destructor of a realm locks it.
+        let (cached, realm);
+        let mut state = lock(&self.shared.state);
+        self.set_config(&mut state, &config); // Throws
+        cached = Self::find_cached_realm(&state, &config, Some(&*scheduler)); // Throws
+        if let Some(cached) = check_cached_realm(&cached, &config) {
+            return cached; // Throws
+        }
+
+        self.open_db(&state.config); // Throws
+        let mut schema = config.schema.take();
+        let migration = config.migration_function.take();
+        let initialization = config.initialization_function.take();
+        let (cache, schema_version) = (config.cache, config.schema_version);
+        realm = Realm::make_shared(config, version, self.clone()); // Throws
+        state.realms.push(RegisteredRealm::new(&realm, cache));
+        if cache && version.is_some() {
+            // Other threads can get this realm when the state is unlocked, so its schema must be complete by then.
+            if let Some(schema) = schema.take() {
+                realm.update_schema(schema, 0, None, None, false); // Throws
+            }
+        }
+        drop(state);
+
+        if let Some(schema) = schema {
+            realm.update_schema(schema, schema_version, migration.as_ref(), initialization.as_ref(), false); // Throws
+        }
+        if version.is_some() {
+            realm.transaction(); // Throws
+        }
+        realm.clone()
+    }
+
+    /// `freeze_realm(source_realm)`: a realm that always has the version that `source` has now.
+    pub(super) fn freeze_realm(self: &Arc<Self>, source: &Realm) -> RealmRef {
+        // These are dropped after the state is unlocked, because the destructor of a realm locks it.
+        let (cached, realm);
+        let mut state = lock(&self.shared.state);
+        let version = source.read_transaction_version(); // Throws
+        let scheduler = make_frozen(version.version);
+        let config = source.config.get();
+        cached = Self::find_cached_realm(&state, &config, Some(&*scheduler));
+        if let Some(cached) = check_cached_realm(&cached, &config) {
+            return cached; // Throws
+        }
+        let cache = config.cache;
+        realm = Realm::make_shared(RealmConfig { scheduler: Some(scheduler), ..config }, Some(version), self.clone()); // Throws
+        realm.copy_schema_from(source);
+        state.realms.push(RegisteredRealm::new(&realm, cache));
+        drop(state);
+        realm.clone()
+    }
+
+    /// `bind_to_context(realm)`: the scheduler of the realm has changed.
+    pub(super) fn bind_to_context(&self, realm: &Realm) {
+        let mut state = lock(&self.shared.state);
+        let Some(registered) = state.realms.iter_mut().find(|registered| registered.realm.is_for(realm)) else {
+            terminate_at(c"Invalid Realm passed to bind_to_context()", REALM_COORDINATOR_CPP, 412)
+        };
+        registered.scheduler = realm.scheduler.get();
+    }
+
+    /// `unregister_realm(realm)`
+    pub(super) fn unregister_realm(&self, realm: &Realm) {
+        let mut state = lock(&self.shared.state);
+        // Normally the thread that waits for new versions does this
+        if !state.config.automatic_change_notifications {
+            self.shared.notifiers.clean_up_dead_notifiers();
+        }
+        state.realms.retain(|registered| !registered.realm.is_expired() && !registered.realm.is_for(realm));
+    }
+
+    // --- The database ---
+
+    /// `open_db()`: opens the database, if it is not open yet. The caller must have locked the state.
+    fn open_db(&self, config: &RealmConfig) {
+        if self.shared.db.with(Option::is_some) {
+            return;
+        }
+        if config.force_sync_history {
+            terminate_at(c"Realm was not built with sync enabled", REALM_COORDINATOR_CPP, 467);
+        }
+        let resets_file = matches!(config.schema_mode, MODE_SOFT_RESET | MODE_HARD_RESET);
+        let fallback_path = &config.fifo_files_fallback_path;
+        let temp_dir = (!fallback_path.is_empty()).then(|| normalize_dir(fallback_path));
+        let settings = OpenSettings {
+            path: &config.path,
+            encryption_key: config.encryption_key(),
+            in_memory: config.in_memory,
+            is_immutable: config.schema_mode == MODE_IMMUTABLE,
+            allow_file_format_upgrade: !config.disable_format_upgrade && !resets_file,
+            temp_dir: temp_dir.as_deref(),
+        };
+        let mut db = None;
+        let mut open = || {
+            catch::<UnsupportedFileFormatVersion>(
+                || db = Some(DbRef::open(&settings)), // Throws
+                |exception| {
+                    if !resets_file {
+                        exception.rethrow() // Throws
+                    }
+                },
+            );
+        };
+        catch::<FileFormatUpgradeRequired>(&mut open, |exception| {
+            if !resets_file {
+                exception.rethrow() // Throws
+            }
+        });
+        let db = db.unwrap_or_else(|| {
+            with_string(&config.path, |path| file_remove(path)); // Throws
+            DbRef::open(&settings) // Throws
+        });
+        self.shared.db.set(Some(db.clone()));
+
+        if let Some(should_compact) = &config.should_compact_on_launch_function {
+            let (mut free_space, mut used_space) = (0, 0);
+            // getting stats requires committing a write transaction beforehand.
+            if let Some(transaction) = db.try_start_write() {
+                commit(&transaction); // Throws
+                (free_space, used_space) = db.space();
+            }
+            if free_space > 0 && should_compact(free_space + used_space, used_space) {
+                db.compact(); // Throws
+            }
+        }
+
+        if config.schema_mode != MODE_IMMUTABLE && config.automatic_change_notifications {
+            // The helper stays when the file is deleted and made again.
+            let listener: Weak<dyn CommitListener> = Arc::downgrade(self.helper.get_or_init(|| {
+                let shared = self.shared.clone();
+                let on_change = Arc::new(move || shared.on_change());
+                Arc::new(ExternalCommitHelper::new(&config.path, fallback_path, on_change)) // Throws
+            })) as _;
+            db.add_commit_listener(listener);
+        }
+    }
+
+    /// `delete_and_reopen()`: deletes the file, and makes a new one.
+    pub(super) fn delete_and_reopen(&self) {
+        let state = lock(&self.shared.state);
+        // If this throws, because other realms still read, the database stays.
+        // SAFETY: only realms use the database, and the one that calls this has ended its transaction.
+        unsafe { db_close(&self.db(), 0) }; // Throws
+        self.shared.db.take();
+        with_string(&state.config.path, |path| file_remove(path)); // Throws
+        self.open_db(&state.config); // Throws
+    }
+
+    /// `begin_read(version, frozen_transaction)`
+    pub(super) fn begin_read(&self, version: VersionId, is_frozen: bool) -> TransactionRef {
+        if is_frozen {
+            self.db().start_frozen(version) // Throws
+        } else {
+            self.db().start_read(version) // Throws
+        }
+    }
+
+    /// `can_advance(realm)`: true if there is a newer version.
+    pub(super) fn can_advance(&self, realm: &Realm) -> bool {
+        realm.schema_transaction_version.get() != db_get_version_of_latest_snapshot(&self.db())
+    }
+
+    /// `wake_up_notifier_worker()`: has the notifiers run on their thread, because there is a new one.
+    pub(crate) fn wake_up_notifier_worker(&self) {
+        if let Some(helper) = self.helper.get() {
+            helper.notify_others() // Throws
+        }
+    }
+
+    // --- The schema ---
+
+    /// `get_cached_schema(schema, schema_version, transaction)`
+    pub(super) fn cached_schema(&self) -> Option<CachedSchema> {
+        let cache = lock(&self.schema_cache);
+        cache.schema.as_ref().map(|schema| CachedSchema {
             schema: schema.clone(),
-            version: rd(this, CO_SCHEMA_VERSION),
-            transaction_version: rd(this, CO_TV_MAX),
+            version: cache.version.unwrap_or(NOT_VERSIONED),
+            transaction_version: cache.transaction_versions.1,
         })
     }
-}
 
-/// `cache_schema(new_schema, new_schema_version, transaction_version)`
-///
-/// # Safety
-/// `this` must be a `RealmCoordinator`.
-pub(super) unsafe fn cache_schema(this: *mut u8, new_schema: &Schema, new_schema_version: u64, transaction_version: u64) {
-    // SAFETY: same contract. The mutex is for the schema and the versions.
-    unsafe {
-        let _lock = Guard::new(this.add(CO_SCHEMA_MUTEX));
-        if transaction_version < rd::<u64>(this, CO_TV_MAX) || new_schema.is_empty() || new_schema_version == NOT_VERSIONED {
+    /// `cache_schema(new_schema, new_schema_version, transaction_version)`
+    pub(super) fn cache_schema(&self, new_schema: &Schema, new_version: u64, transaction_version: u64) {
+        let mut cache = lock(&self.schema_cache);
+        if transaction_version < cache.transaction_versions.1 || new_schema.is_empty() || new_version == NOT_VERSIONED {
             return;
         }
-        *cached_schema(this) = Some(new_schema.clone());
-        wr(this, CO_SCHEMA_VERSION, new_schema_version);
-        wr(this, CO_TV_MIN, transaction_version);
-        wr(this, CO_TV_MAX, transaction_version);
+        *cache = SchemaCache {
+            schema: Some(new_schema.clone()),
+            version: Some(new_version),
+            transaction_versions: (transaction_version, transaction_version),
+        };
+    }
+
+    /// `clear_schema_cache_and_set_schema_version(new_schema_version)`
+    pub(super) fn clear_schema_cache(&self, new_version: u64) {
+        let mut cache = lock(&self.schema_cache);
+        cache.schema = None;
+        cache.version = Some(new_version).filter(|version| *version != NOT_VERSIONED);
+    }
+
+    /// `advance_schema_cache(previous, next)`: the schema has not changed between these transactions.
+    pub(super) fn advance_schema_cache(&self, previous: u64, next: u64) {
+        let mut cache = lock(&self.schema_cache);
+        let (first, last) = cache.transaction_versions;
+        if cache.schema.is_some() && next >= first {
+            cache.transaction_versions = (previous.min(first), next.max(last));
+        }
     }
 }
 
-/// `clear_schema_cache_and_set_schema_version(new_schema_version)`
-///
-/// # Safety
-/// `this` must be a `RealmCoordinator`.
-pub(super) unsafe fn clear_schema_cache_and_set_schema_version(this: *mut u8, new_schema_version: u64) {
-    // SAFETY: same contract. The mutex is for the schema and the versions.
-    unsafe {
-        let _lock = Guard::new(this.add(CO_SCHEMA_MUTEX));
-        *cached_schema(this) = None;
-        wr(this, CO_SCHEMA_VERSION, new_schema_version);
-    }
-}
-
-/// `void advance_schema_cache(uint64_t previous, uint64_t next)`
-///
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`.
-pub unsafe extern "C-unwind" fn advance_schema_cache(this: *mut u8, previous: u64, next: u64) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let _lock = Guard::new(this.add(CO_SCHEMA_MUTEX));
-        if (*cached_schema(this)).is_none() {
-            return;
-        }
-        let min: u64 = rd(this, CO_TV_MIN);
-        if next < min {
-            return;
-        }
-        wr(this, CO_TV_MIN, previous.min(min));
-        wr(this, CO_TV_MAX, next.max(rd::<u64>(this, CO_TV_MAX)));
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Realm registration
-// ---------------------------------------------------------------------------
-
-/// `void unregister_realm(Realm* realm)`
-///
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`. `realm` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn unregister_realm(this: *mut u8, realm: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let _lock = Guard::new(this.add(CO_REALM_MUTEX));
-        if !(*co_config(this)).automatic_change_notifications {
-            notifiers_of(this).clean_up_dead_notifiers();
-        }
-        // remove_if(expired || is_for_realm), then erase
-        let v = this.add(CO_WRN);
-        let r: Vec3 = rd(v, 0);
-        let pred = |p: *const u8| weak_expired(p) || rd::<*mut u8>(p, WRN_KEY) == realm;
-        let mut first = r[0];
-        while first != r[1] && !pred(first) {
-            first = first.add(WRN_SIZE);
-        }
-        if first != r[1] {
-            let mut i = first.add(WRN_SIZE);
-            while i != r[1] {
-                if !pred(i) {
-                    wrn_copy_assign(first, i);
-                    first = first.add(WRN_SIZE);
+impl Drop for RealmCoordinator {
+    fn drop(&mut self) {
+        lock(&COORDINATORS).retain(|_, coordinator| coordinator.strong_count() != 0);
+        noexcept(|| {
+            // After this, no other thread uses what the coordinator has.
+            if let Some(helper) = self.helper.take() {
+                if let Some(db) = self.shared.db.get() {
+                    let listener: Weak<dyn CommitListener> = Arc::downgrade(&helper) as _;
+                    db.remove_commit_listener(&listener);
                 }
-                i = i.add(WRN_SIZE);
             }
-        }
-        if first != r[1] {
-            let mut p = first;
-            while p != r[1] {
-                wrn_d1(p);
-                p = p.add(WRN_SIZE);
-            }
-            wr(v, 8, first);
-        }
+            // The user can still have references to the notifiers. They must not have the database any more.
+            self.shared.notifiers.release_data();
+        });
     }
 }
 
-/// `void async_request_write_mutex(Realm& realm)`
-///
-/// # Safety
-///
-/// `this` points to a live `RealmCoordinator`. `realm` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn async_request_write_mutex(this: *mut u8, realm: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut tr = SharedPtr::null();
-        transaction_ref(&mut tr.0, realm);
-        let realm = db_shared_from_this(realm.add(R_WEAK));
-        // `auto& scheduler = *realm->scheduler(); scheduler.invoke([realm = std::move(realm)] { run_writes(*realm); });`
-        let mut when_acquired = UniqueFunction::once(move || {
-            let scheduler = owned(sp_copy(realm.get().add(R_SCHED)));
-            sched_invoke(scheduler.get(), UniqueFunction::once(move || realm_run_writes(realm.get()))); // Throws
-        });
-        db_async_request_write_mutex(database(this), &tr, &mut when_acquired); // Throws
-        drop(when_acquired);
-        drop(tr);
+impl Shared {
+    fn db(&self) -> DbRef {
+        self.db.get().expect("a realm of the file is open")
     }
 }
