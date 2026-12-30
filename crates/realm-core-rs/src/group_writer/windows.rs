@@ -1,11 +1,11 @@
 //! `WriteWindowMgr`: the parts of the file that a commit has in memory to write to them.
 
-use core::mem::offset_of;
+use std::sync::Arc;
 
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
 use crate::cxx::noexcept;
-use crate::db::durability;
+use crate::db::{durability, WriteMonitor};
 use crate::file::{get_size, File, MapBase};
 use crate::libstdcxx::{CxxBox, Movable, OwnedVec, StdVec};
 
@@ -37,18 +37,14 @@ fn window_size(file: &File, base_ref: usize, alignment: usize, start_ref: usize,
 }
 
 impl MapWindow {
-    /// `MapWindow(alignment, file, start_ref, size, write_marker)`
-    ///
-    /// # Safety
-    /// `write_marker` must be null, or a `WriteMarker` that exists longer than this.
-    unsafe fn new(alignment: usize, file: &File, start_ref: usize, size: usize, write_marker: *mut u8) -> Self {
+    /// `MapWindow(alignment, file, start_ref, size, monitor)`
+    fn new(alignment: usize, file: &File, start_ref: usize, size: usize, monitor: Option<&Arc<WriteMonitor>>) -> Self {
         let base_ref = align_down(start_ref, alignment);
         let window_size = window_size(file, base_ref, alignment, start_ref, size); // Throws
         let mut map = MapBase::new();
         map.map(file, L::File_access_ReadWrite, window_size, base_ref as i64); // Throws
         if let Some(mapping) = map.encryption() {
-            // SAFETY: same contract. The map owns the mapping.
-            unsafe { mapping.set_marker(write_marker) }
+            mapping.set_marker(monitor);
         }
         MapWindow { map, base_ref, alignment }
     }
@@ -116,37 +112,24 @@ impl Drop for MapWindow {
 const MAX_WINDOWS: usize = L::WriteWindowMgr_num_map_windows;
 
 /// `WriteWindowMgr`
-#[repr(C)]
 pub struct WriteWindowMgr<'a> {
     alloc: &'a SlabAlloc,
     durability: u16,
     /// The one that was used last is the first.
     map_windows: OwnedVec<CxxBox<MapWindow>>,
     window_alignment: usize,
-    /// A `WriteMarker` or null.
-    write_marker: *mut u8,
+    monitor: Option<Arc<WriteMonitor>>,
 }
-const _: () = {
-    assert!(size_of::<WriteWindowMgr>() == L::WriteWindowMgr_SIZE);
-    assert!(offset_of!(WriteWindowMgr, alloc) == L::WriteWindowMgr_m_alloc);
-    assert!(offset_of!(WriteWindowMgr, durability) == L::WriteWindowMgr_m_durability);
-    assert!(offset_of!(WriteWindowMgr, map_windows) == L::WriteWindowMgr_m_map_windows);
-    assert!(offset_of!(WriteWindowMgr, window_alignment) == L::WriteWindowMgr_m_window_alignment);
-    assert!(offset_of!(WriteWindowMgr, write_marker) == L::WriteWindowMgr_m_write_marker);
-};
 
 impl<'a> WriteWindowMgr<'a> {
-    /// `WriteWindowMgr(alloc, durability, write_marker)`
-    ///
-    /// # Safety
-    /// `write_marker` must be null, or a `WriteMarker` that exists longer than this.
-    pub(super) unsafe fn new(alloc: &'a SlabAlloc, durability: u16, write_marker: *mut u8) -> Self {
+    /// `WriteWindowMgr(alloc, durability, monitor)`
+    pub(super) fn new(alloc: &'a SlabAlloc, durability: u16, monitor: Option<&Arc<WriteMonitor>>) -> Self {
         let mut map_windows = OwnedVec::new();
         map_windows.reserve(MAX_WINDOWS); // Throws
         // The block is larger than the file, so that one window is enough.
         let bits = usize::BITS - alloc.total_size().leading_zeros();
         let window_alignment = (1 << bits).max(1024 * 1024);
-        WriteWindowMgr { alloc, durability, map_windows, window_alignment, write_marker }
+        WriteWindowMgr { alloc, durability, map_windows, window_alignment, monitor: monitor.cloned() }
     }
 
     fn windows(&self) -> impl Iterator<Item = &MapWindow> {
@@ -181,11 +164,11 @@ impl<'a> WriteWindowMgr<'a> {
                         drop(windows.pop());
                     }
                 }
-                let (alignment, marker) = (self.window_alignment, self.write_marker);
-                // SAFETY: this constructs the window. The marker exists longer than this.
+                let (alignment, monitor) = (self.window_alignment, self.monitor.as_ref());
+                // SAFETY: this constructs the window.
                 let window = unsafe {
                     CxxBox::construct(|new: *mut MapWindow| {
-                        new.write(MapWindow::new(alignment, file, start_ref, size, marker)) // Throws
+                        new.write(MapWindow::new(alignment, file, start_ref, size, monitor)) // Throws
                     })
                 };
                 windows.insert(0, window); // Throws

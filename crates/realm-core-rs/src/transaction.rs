@@ -15,7 +15,7 @@
 use core::cell::{Cell, OnceCell};
 use core::ffi::CStr;
 use core::mem::offset_of;
-use core::ptr::{null, null_mut};
+use core::ptr::null;
 
 use crate::abi::array::{ArrayCell, LocalArray};
 use crate::abi::layout as L;
@@ -619,8 +619,7 @@ pub fn complete_async_commit(this: &Transaction) {
             read_lock.set(this.grab_latest()); // Throws
             let top_ref = read_lock.get().top_ref;
             this.trace(c"Tr %1: Committing ref %2 to disk", &[this.log_id(), Printable::uint(top_ref)]); // Throws
-            // SAFETY: there is no marker.
-            let mut committer = unsafe { GroupCommitter::new(this, durability::FULL, null_mut()) }; // Throws
+            let mut committer = GroupCommitter::new(this, durability::FULL, None); // Throws
             // SAFETY: the transaction has the write lock, and the ref is that of the last commit.
             unsafe { committer.commit(top_ref as usize) }; // Throws
             // Release before the callback, which may request the write mutex again.

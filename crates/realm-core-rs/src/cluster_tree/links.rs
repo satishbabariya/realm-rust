@@ -90,7 +90,7 @@ impl ColumnLinks<'_> {
                     }
                     COL_TYPE_BACKLINK => {
                         // SAFETY: the leaf is of this class and has the object. Its parent is the cluster.
-                        unsafe { nullify_fwd_links(leaf.as_ptr(), ndx, self.state) } // Throws
+                        unsafe { nullify_fwd_links(leaf.as_ptr(), ndx) } // Throws
                     }
                     _ => {
                         let is_mixed = r#type == COL_TYPE_MIXED;

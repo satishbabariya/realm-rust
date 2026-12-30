@@ -1,39 +1,27 @@
 //! `GroupCommitter`: makes a version that is in the file the current one.
 
-use core::mem::offset_of;
+use std::sync::Arc;
 
 use super::windows::WriteWindowMgr;
 use crate::abi::layout as L;
 use crate::alloc_slab::{Header, SlabAlloc};
-use crate::db::durability;
+use crate::db::{durability, WriteMonitor};
 use crate::file::barrier;
 use crate::transaction::Transaction;
 
 /// `GroupCommitter`
-#[repr(C)]
 pub struct GroupCommitter<'a> {
     group: &'a Transaction,
     alloc: &'a SlabAlloc,
     durability: u16,
     window_mgr: WriteWindowMgr<'a>,
 }
-const _: () = {
-    assert!(size_of::<GroupCommitter>() == L::GroupCommitter_SIZE);
-    assert!(offset_of!(GroupCommitter, group) == L::GroupCommitter_m_group);
-    assert!(offset_of!(GroupCommitter, alloc) == L::GroupCommitter_m_alloc);
-    assert!(offset_of!(GroupCommitter, durability) == L::GroupCommitter_m_durability);
-    assert!(offset_of!(GroupCommitter, window_mgr) == L::GroupCommitter_m_window_mgr);
-};
 
 impl<'a> GroupCommitter<'a> {
-    /// `GroupCommitter(transaction, durability, write_marker)`
-    ///
-    /// # Safety
-    /// `write_marker` must be null, or a `WriteMarker` that exists longer than this.
-    pub(crate) unsafe fn new(group: &'a Transaction, durability: u16, write_marker: *mut u8) -> Self {
+    /// `GroupCommitter(transaction, durability, monitor)`
+    pub(crate) fn new(group: &'a Transaction, durability: u16, monitor: Option<&Arc<WriteMonitor>>) -> Self {
         let alloc = group.group().slab_alloc();
-        // SAFETY: same contract.
-        let window_mgr = unsafe { WriteWindowMgr::new(alloc, durability, write_marker) }; // Throws
+        let window_mgr = WriteWindowMgr::new(alloc, durability, monitor); // Throws
         GroupCommitter { group, alloc, durability, window_mgr }
     }
 

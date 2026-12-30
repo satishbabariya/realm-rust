@@ -7658,3 +7658,15 @@ callback of the user, or a database with its number. `LogCategory` (`log_categor
 - **S2 also needs `File::write`, `seek` and `get_file_pos`, `Mutex::init_failed`, `destroy_failed` and `lock_failed`, and
   `util::format`.** Nothing in the crate calls the C++ names, so they look unused.
 - **The function that frees the data of a log callback runs at exit**, through `atexit`, because Rust drops no statics.
+
+## The small function tables: write monitor, tokenizer, commit thread
+
+- **`VersionManager` and its two C++ subclasses are one struct** (`db/shared.rs`), with an optional file mapping. What pages of a file
+  ask before they read or write is a `WriteMonitor`, which holds the manager weakly, as C++ does with its raw pointer.
+- **`tokenizer.rs` is safe Rust** on byte slices, so its unit tests run now. The set of tokens is a `BTreeSet`, in the same order as
+  `std::set<std::string>` (bytes without a sign).
+- **The thread for asynchronous commits is a `std::thread`** and its queue a `VecDeque`. The helper stays in its box, because the
+  thread has a pointer to it; the destructor waits for the thread.
+- **Nothing sets the cascade notification handler of a group** (only tests of realm-core do), so it is deleted, with the list of links
+  to nullify. `array_backlink.rs` still read it at the C++ offset in the group, which has a Rust layout now, so it read another field.
+  Before a layout changes, search for its offsets (`L::Group_m_`) in the whole crate, not only for uses of the type.

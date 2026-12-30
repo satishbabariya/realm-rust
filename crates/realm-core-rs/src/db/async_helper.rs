@@ -77,7 +77,7 @@ pub unsafe fn db_c2(this: *mut Db, options: &DbOptions) {
         SlabAlloc::construct(&raw mut (*this).alloc); // Throws
         (&raw mut (*this).history).write(OnceCell::new());
         (&raw mut (*this).version_manager).write(MemberCell::new(None));
-        (&raw mut (*this).marker_observer).write(MemberCell::new(None));
+        (&raw mut (*this).write_monitor).write(MemberCell::new(None));
         (&raw mut (*this).replication).write(Cell::new(core::ptr::null()));
         (&raw mut (*this).free_space).write(Cell::new(0));
         (&raw mut (*this).locked_space).write(Cell::new(0));

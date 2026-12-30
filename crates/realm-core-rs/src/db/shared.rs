@@ -1,10 +1,8 @@
 //! `DB::SharedInfo` (the memory of the lock file), its `VersionList`, the two version managers
-//! and `EncryptionMarkerObserver`.
+//! and `WriteMonitor`.
 //!
 //! All of these are private to db.cpp. The layouts of `SharedInfo` and `VersionList` are those of
-//! the lock file, which other processes also have in memory. The objects on the heap have the
-//! sizes that db.cpp allocates. Only the marker observer has a vtable, because the encryption
-//! calls it. The version managers are told apart by a [`Kind`] in the place of their vptr.
+//! the lock file, which other processes also have in memory.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -12,16 +10,15 @@
 use core::cell::{Cell, UnsafeCell};
 use core::marker::PhantomData;
 use core::mem::offset_of;
-use core::ops::Deref;
-use core::ptr::{null, NonNull};
+use core::ptr::NonNull;
 use core::sync::atomic::{compiler_fence, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Weak};
 
 use crate::abi::layout as L;
-use crate::abi::vtable::Slot;
 use crate::exceptions::throw_db_bad_version;
 use crate::file::{get_size, prealloc, File, MapBase};
 use crate::interprocess_condvar::{interprocess_condvar_init_shared_part, SharedCondVar};
-use crate::libstdcxx::{CxxBox, Movable, VecCell};
+use crate::libstdcxx::VecCell;
 use crate::mutex::{InterprocessMutex, Mutex, RobustMutex};
 use crate::top_ref_map::TopRefMap;
 
@@ -389,19 +386,11 @@ pub(super) struct CleanedVersions {
 
 // --- VersionManager ---------------------------------------------------------------
 
-/// The class of a [`VersionManager`].
-#[repr(u64)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    File,
-    InMemory,
-}
-
 /// `VersionManager`: the version list, and a copy of the read locks of this `DB` object, so that
-/// most of the locks need no lock of the file. An `InMemoryVersionManager` has no more members.
-#[repr(C)]
+/// most of the locks need no lock of the file.
 pub(super) struct VersionManager {
-    kind: Kind,
+    /// `None` for a database in memory.
+    file_map: Option<LockFileMap>,
     /// The version list mutex of the `DB`.
     mutex: NonNull<InterprocessMutex>,
     local_readers_mutex: Mutex,
@@ -414,32 +403,17 @@ pub(super) struct VersionManager {
     info: Cell<NonNull<SharedInfo>>,
 }
 
-/// `FileVersionManager`: has its own map of the lock file, which grows with the version list.
-#[repr(C)]
-struct FileVersionManager {
-    base: VersionManager,
+/// What a `FileVersionManager` has: its own map of the lock file, which grows with the version list.
+struct LockFileMap {
     file: NonNull<File>,
     /// Protected by `info_mutex`.
-    reader_map: UnsafeCell<MapBase>,
+    map: UnsafeCell<MapBase>,
 }
 
-const _: () = {
-    assert!(size_of::<VersionManager>() == 0x88 && offset_of!(VersionManager, mutex) == 8);
-    assert!(offset_of!(VersionManager, local_readers_mutex) == 16 && offset_of!(VersionManager, local_readers) == 56);
-    assert!(offset_of!(VersionManager, info_mutex) == 80 && offset_of!(VersionManager, local_max_entry) == 120);
-    assert!(offset_of!(VersionManager, info) == 128);
-    assert!(size_of::<FileVersionManager>() == 0xc0 && offset_of!(FileVersionManager, base) == 0);
-    assert!(offset_of!(FileVersionManager, file) == 0x88 && offset_of!(FileVersionManager, reader_map) == 0x90);
-};
-// SAFETY: no field points into the object.
-unsafe impl Movable for VersionManager {}
-// SAFETY: as above.
-unsafe impl Movable for FileVersionManager {}
-
 impl VersionManager {
-    fn new(kind: Kind, mutex: &InterprocessMutex, info: NonNull<SharedInfo>, entries: u32) -> Self {
+    fn new(file_map: Option<LockFileMap>, mutex: &InterprocessMutex, info: NonNull<SharedInfo>, entries: u32) -> Self {
         VersionManager {
-            kind,
+            file_map,
             mutex: mutex.into(),
             local_readers_mutex: Mutex::new(),
             local_readers: VecCell::new(),
@@ -474,51 +448,37 @@ impl Drop for VersionManager {
     }
 }
 
-impl FileVersionManager {
+impl LockFileMap {
     /// Maps the lock file with `entries` in the version list, or its first `size` bytes. The caller
     /// must have `info_mutex`, or the only reference to this.
-    fn remap(&self, size: usize) {
+    fn remap(&self, size: usize) -> NonNull<SharedInfo> {
         // SAFETY: the `DB` owns the file and this. The caller has the lock for the map, and no
         // reference into the old map.
-        let info = unsafe { (*self.reader_map.get()).remap(self.file.as_ref(), L::File_access_ReadWrite, size) }; // Throws
-        self.base.info.set(NonNull::new(info.cast()).expect("a mapped file has an address"));
+        let info = unsafe { (*self.map.get()).remap(self.file.as_ref(), L::File_access_ReadWrite, size) }; // Throws
+        NonNull::new(info.cast()).expect("a mapped file has an address")
     }
 }
 
-/// `std::unique_ptr<VersionManager>`
-#[repr(transparent)]
-pub(super) struct VersionManagerBox(NonNull<VersionManager>);
-const _: () = {
-    assert!(size_of::<Option<VersionManagerBox>>() == 8 && size_of::<Option<CxxBox<SharedInfo>>>() == 8);
-};
-
-impl VersionManagerBox {
-    fn from_file_manager(manager: CxxBox<FileVersionManager>) -> Self {
-        VersionManagerBox(NonNull::new(manager.into_raw().cast()).expect("a box is not null"))
-    }
-
+impl VersionManager {
     /// `std::make_unique<FileVersionManager>(file, mutex)`
     ///
     /// # Safety
     /// `file` and `mutex` must stay in place for longer than this. `file` must be an open lock file
     /// that is initialized, and `mutex` its version list mutex.
-    pub(super) unsafe fn for_file(file: &File, mutex: &InterprocessMutex) -> Self {
-        let manager = CxxBox::new(FileVersionManager {
-            base: VersionManager::new(Kind::File, mutex, NonNull::dangling(), 0),
-            file: file.into(),
-            reader_map: UnsafeCell::new(MapBase::new()),
-        }); // Throws
+    pub(super) unsafe fn for_file(file: &File, mutex: &InterprocessMutex) -> Arc<Self> {
+        let file_map = LockFileMap { file: file.into(), map: UnsafeCell::new(MapBase::new()) };
+        let manager = VersionManager::new(Some(file_map), mutex, NonNull::dangling(), 0);
         let mut size = 0;
         let mut required_size = size_of::<SharedInfo>();
         while size < required_size {
             size = get_size(file) as usize; // Throws
             manager.remap(size); // Throws
             let _lock = mutex.lock(); // Throws
-            let entries = manager.base.info().readers.entries.get();
-            manager.base.local_max_entry.set(entries);
+            let entries = manager.info().readers.entries.get();
+            manager.local_max_entry.set(entries);
             required_size = SharedInfo::size_with(entries);
         }
-        Self::from_file_manager(manager)
+        Arc::new(manager)
     }
 
     /// `std::make_unique<InMemoryVersionManager>(info, mutex)`
@@ -526,27 +486,26 @@ impl VersionManagerBox {
     /// # Safety
     /// `info` and `mutex` must stay in place for longer than this. `mutex` must be the version list
     /// mutex.
-    pub(super) unsafe fn in_memory(info: &SharedInfo, mutex: &InterprocessMutex) -> Self {
-        let manager = VersionManager::new(Kind::InMemory, mutex, info.into(), info.readers.entries.get());
-        let manager = CxxBox::new(manager); // Throws
-        VersionManagerBox(NonNull::new(manager.into_raw()).expect("a box is not null"))
+    pub(super) unsafe fn in_memory(info: &SharedInfo, mutex: &InterprocessMutex) -> Arc<Self> {
+        Arc::new(VersionManager::new(None, mutex, info.into(), info.readers.entries.get()))
     }
 
-    fn as_file(&self) -> Option<&FileVersionManager> {
-        // SAFETY: the kind tells the class of the object.
-        (self.kind == Kind::File).then(|| unsafe { self.0.cast().as_ref() })
+    /// Maps the first `size` bytes of the lock file, if there is one. The locks are as for [`LockFileMap::remap`].
+    fn remap(&self, size: usize) {
+        if let Some(file) = &self.file_map {
+            self.info.set(file.remap(size)); // Throws
+        }
     }
 
     /// `ensure_reader_mapping(required)`: maps all of the entries if the one at `required` is not in
     /// memory. The caller must have both locks of the version list.
     fn ensure_reader_mapping(&self, required: u32) {
-        let Some(this) = self.as_file() else { return };
-        if required < self.local_max_entry.get() {
+        if self.file_map.is_none() || required < self.local_max_entry.get() {
             return;
         }
         let entries = self.versions().head().entries.get();
         if entries > self.local_max_entry.get() {
-            this.remap(SharedInfo::size_with(entries)); // Throws
+            self.remap(SharedInfo::size_with(entries)); // Throws
             self.local_max_entry.set(entries);
         }
     }
@@ -685,148 +644,73 @@ impl VersionManagerBox {
             return;
         }
         // expand_version_list(). C++ writes behind the object if there is no file.
-        let this = self.as_file().expect("the version list of a database without a file is full");
+        let file = self.file_map.as_ref().expect("the version list of a database without a file is full");
         let entries = self.versions().head().entries.get().wrapping_add(32);
         let size = SharedInfo::size_with(entries);
         // SAFETY: the `DB` owns the file and this.
-        prealloc(unsafe { this.file.as_ref() }, size as i64); // Throws
-        this.remap(size); // Throws
+        prealloc(unsafe { file.file.as_ref() }, size as i64); // Throws
+        self.remap(size); // Throws
         self.local_max_entry.set(entries);
         self.versions().reserve(entries);
         self.versions().try_allocate_entry(top_ref, file_size, version);
     }
 }
 
-impl Deref for VersionManagerBox {
-    type Target = VersionManager;
-    fn deref(&self) -> &VersionManager {
-        // SAFETY: this owns a constructed object.
-        unsafe { self.0.as_ref() }
-    }
-}
-
-impl Drop for VersionManagerBox {
-    fn drop(&mut self) {
-        // SAFETY: the kind tells the class with which the object was allocated. This owns it, and is
-        // not used again.
-        unsafe {
-            match self.kind {
-                Kind::File => drop(CxxBox::from_raw(self.0.as_ptr().cast::<FileVersionManager>())),
-                Kind::InMemory => drop(CxxBox::from_raw(self.0.as_ptr())),
-            }
-        }
-    }
-}
-
-// --- EncryptionMarkerObserver ------------------------------------------------------
+// --- WriteMonitor ------------------------------------------------------------------
 
 /// `EncryptionMarkerObserver`, a `WriteMarker` and a `WriteObserver`: tells other processes which
-/// page this one writes, and if they write.
-#[repr(C)]
-pub(super) struct EncryptionMarkerObserver {
-    marker_vptr: *const u8,
-    observer_vptr: *const u8,
-    version_manager: NonNull<VersionManager>,
+/// page of an encrypted file this one writes, and finds out if they write.
+pub(crate) struct WriteMonitor {
+    versions: Weak<VersionManager>,
     last_seen_count: Cell<u64>,
     calls_since_last_writer_observed: Cell<usize>,
 }
-const _: () = {
-    assert!(size_of::<EncryptionMarkerObserver>() == 0x28);
-    assert!(offset_of!(EncryptionMarkerObserver, observer_vptr) == OBSERVER_OFFSET);
-};
-// SAFETY: no field points into the object.
-unsafe impl Movable for EncryptionMarkerObserver {}
 
-/// Where the `WriteObserver` is.
-const OBSERVER_OFFSET: usize = 8;
-
-/// The two parts of the vtable: `WriteMarker` with `mark` and `unmark`, then `WriteObserver` with
-/// `no_concurrent_writer_seen`. The destructors are not virtual, and nothing needs the typeinfo.
-static MARKER_OBSERVER_VTABLE: [Slot; 7] = [
-    Slot::new(null()),
-    Slot::new(null()),
-    Slot::new(mark as *const u8),
-    Slot::new(unmark as *const u8),
-    Slot::new(core::ptr::without_provenance(OBSERVER_OFFSET.wrapping_neg())),
-    Slot::new(null()),
-    Slot::new(no_concurrent_writer_seen as *const u8),
-];
-
-impl EncryptionMarkerObserver {
-    /// `std::make_unique<EncryptionMarkerObserver>(*version_manager)`
-    ///
-    /// # Safety
-    /// The version manager must exist for as long as this is used.
-    pub(super) unsafe fn new(version_manager: &VersionManagerBox) -> CxxBox<Self> {
-        let vtable = MARKER_OBSERVER_VTABLE.as_ptr();
-        CxxBox::new(EncryptionMarkerObserver {
-            marker_vptr: vtable.wrapping_add(2).cast(),
-            observer_vptr: vtable.wrapping_add(6).cast(),
-            version_manager: version_manager.0,
+impl WriteMonitor {
+    pub(super) fn new(versions: &Arc<VersionManager>) -> Arc<Self> {
+        Arc::new(WriteMonitor {
+            versions: Arc::downgrade(versions),
             last_seen_count: Cell::new(0),
             calls_since_last_writer_observed: Cell::new(0),
-        }) // Throws
+        })
     }
 
-    /// The object as a C++ `WriteMarker*`.
-    pub(super) fn as_write_marker(&self) -> *mut u8 {
-        (&raw const *self).cast_mut().cast()
+    /// Runs `f` with the memory of the lock file. `None` if the database is closed.
+    fn with_info<R>(&self, f: impl FnOnce(&SharedInfo) -> R) -> Option<R> {
+        let versions = self.versions.upgrade()?;
+        let _info = versions.info_mutex.lock(); // Throws
+        Some(f(versions.info()))
     }
 
-    /// The object as a C++ `WriteObserver*`.
-    pub(super) fn as_write_observer(&self) -> *mut u8 {
-        (&raw const *self).cast_mut().cast::<u8>().wrapping_add(OBSERVER_OFFSET)
+    /// `mark(pos)`: this process starts to write the page at `pos`.
+    pub(crate) fn mark(&self, pos: u64) {
+        self.with_info(|info| {
+            info.writing_page_offset.store(pos.wrapping_add(1), Ordering::SeqCst);
+            info.write_counter.fetch_add(1, Ordering::SeqCst);
+        });
     }
 
-    /// Runs `f` with the memory of the lock file.
-    fn with_info<R>(&self, f: impl FnOnce(&SharedInfo) -> R) -> R {
-        // SAFETY: `new` got a manager that still exists.
-        let manager = unsafe { self.version_manager.as_ref() };
-        let _info = manager.info_mutex.lock(); // Throws
-        f(manager.info())
+    /// `unmark()`: the page is written.
+    pub(crate) fn unmark(&self) {
+        self.with_info(|info| {
+            info.write_counter.fetch_add(1, Ordering::SeqCst);
+            info.writing_page_offset.store(0, Ordering::SeqCst);
+        });
     }
-}
 
-/// `void mark(uint64_t pos) noexcept`
-///
-/// # Safety
-/// `this` must be a constructed `EncryptionMarkerObserver`.
-unsafe extern "C" fn mark(this: *const EncryptionMarkerObserver, pos: u64) {
-    // SAFETY: same contract.
-    unsafe { &*this }.with_info(|info| {
-        info.writing_page_offset.store(pos.wrapping_add(1), Ordering::SeqCst);
-        info.write_counter.fetch_add(1, Ordering::SeqCst);
-    })
-}
-
-/// `void unmark() noexcept`
-///
-/// # Safety
-/// As for [`mark`].
-unsafe extern "C" fn unmark(this: *const EncryptionMarkerObserver) {
-    // SAFETY: same contract.
-    unsafe { &*this }.with_info(|info| {
-        info.write_counter.fetch_add(1, Ordering::SeqCst);
-        info.writing_page_offset.store(0, Ordering::SeqCst);
-    })
-}
-
-/// `bool no_concurrent_writer_seen()`: true if there were no writes during the last five calls.
-///
-/// # Safety
-/// `observer` must be the `WriteObserver` of a constructed `EncryptionMarkerObserver`.
-unsafe extern "C" fn no_concurrent_writer_seen(observer: *const u8) -> bool {
-    // SAFETY: same contract. The pointer comes from one to the whole object.
-    let this = unsafe { &*observer.sub(OBSERVER_OFFSET).cast::<EncryptionMarkerObserver>() };
-    let (count, is_marked) = this.with_info(|info| {
-        let count = info.write_counter.load(Ordering::SeqCst);
-        (count, info.writing_page_offset.load(Ordering::SeqCst) != 0)
-    });
-    if count != this.last_seen_count.replace(count) || is_marked {
-        this.calls_since_last_writer_observed.set(0);
-        return false;
+    /// `no_concurrent_writer_seen()`: true if there were no writes during the last five calls.
+    pub(crate) fn no_concurrent_writer_seen(&self) -> bool {
+        let seen = self.with_info(|info| {
+            let count = info.write_counter.load(Ordering::SeqCst);
+            (count, info.writing_page_offset.load(Ordering::SeqCst) != 0)
+        });
+        let Some((count, is_marked)) = seen else { return true };
+        if count != self.last_seen_count.replace(count) || is_marked {
+            self.calls_since_last_writer_observed.set(0);
+            return false;
+        }
+        let calls = self.calls_since_last_writer_observed.get() + 1;
+        self.calls_since_last_writer_observed.set(calls);
+        calls >= 5
     }
-    let calls = this.calls_since_last_writer_observed.get() + 1;
-    this.calls_since_last_writer_observed.set(calls);
-    calls >= 5
 }

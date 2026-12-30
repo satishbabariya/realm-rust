@@ -66,7 +66,8 @@ pub(crate) use crate::shared_ptr::{
 use commit_helper::AsyncCommitHelper;
 pub(crate) use options::durability;
 use options::UpgradeCallback;
-use shared::{EncryptionMarkerObserver, SharedInfo, VersionManagerBox, SHARED_INFO_VERSION};
+pub(crate) use shared::WriteMonitor;
+use shared::{SharedInfo, VersionManager, SHARED_INFO_VERSION};
 pub(crate) use shared::{LockType, ReadLockInfo};
 pub(crate) use txn::TransactionRef;
 pub(crate) use async_helper::OpenSettings;
@@ -152,8 +153,8 @@ pub struct Db {
     alloc: SlabAlloc,
     /// The `Replication` that this owns, or null.
     history: OnceCell<Box<Replication>>,
-    version_manager: MemberCell<Option<VersionManagerBox>>,
-    marker_observer: MemberCell<Option<CxxBox<EncryptionMarkerObserver>>>,
+    version_manager: MemberCell<Option<Arc<VersionManager>>>,
+    write_monitor: MemberCell<Option<Arc<WriteMonitor>>>,
     replication: Cell<*const Replication>,
     /// These three are protected by `mutex`.
     free_space: Cell<usize>,
@@ -182,7 +183,7 @@ pub struct Db {
     new_commit_available: InterprocessCondVar,
     pick_next_writer: InterprocessCondVar,
     upgrade_callback: UpgradeCallback,
-    commit_helper: MemberCell<Option<CxxBox<AsyncCommitHelper>>>,
+    commit_helper: MemberCell<Option<Box<AsyncCommitHelper>>>,
     logger: MemberCell<Option<Arc<Logger>>>,
     commit_listeners: std::sync::Mutex<Vec<Weak<dyn CommitListener>>>,
     /// C++ has larger types for the listeners.
@@ -214,18 +215,13 @@ impl Db {
         unsafe { &*info }
     }
 
-    fn version_manager(&self) -> &VersionManagerBox {
+    fn version_manager(&self) -> &Arc<VersionManager> {
         self.version_manager.get().as_ref().expect("the database is open")
     }
 
-    /// The marker observer as a C++ `WriteMarker*`, or null.
-    fn write_marker(&self) -> *mut u8 {
-        self.marker_observer.get().as_ref().map_or(null_mut(), |observer| observer.as_write_marker())
-    }
-
-    /// The marker observer as a C++ `WriteObserver*`, or null.
-    fn write_observer(&self) -> *mut u8 {
-        self.marker_observer.get().as_ref().map_or(null_mut(), |observer| observer.as_write_observer())
+    /// What tells other processes about writes, if this has a file.
+    fn write_monitor(&self) -> Option<&Arc<WriteMonitor>> {
+        self.write_monitor.get().as_ref()
     }
 
     /// `m_fake_read_lock_if_immutable`

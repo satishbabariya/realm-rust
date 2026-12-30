@@ -444,9 +444,9 @@ impl Inner {
     }
 
     /// `nullify_incoming_links(key, state)`
-    pub(super) fn nullify_incoming_links(&self, key: u64, state: &mut CascadeState) {
+    pub(super) fn nullify_incoming_links(&self, key: u64) {
         let child = self.expect_child(key); // Throws
-        self.found_child(&mut NodeBuf::new(), &child, Link::Parent).nullify_incoming_links(child.key, state) // Throws
+        self.found_child(&mut NodeBuf::new(), &child, Link::Parent).nullify_incoming_links(child.key) // Throws
     }
 
     /// `get_leaf(key, state)`: sets `state` to the first object with this key or a greater one. Returns

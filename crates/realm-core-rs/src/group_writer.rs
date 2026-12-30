@@ -25,7 +25,9 @@
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::CStr;
 use core::mem::offset_of;
+use std::sync::Arc;
 
+use crate::db::WriteMonitor;
 use crate::logger::level;
 use crate::abi::array::{destroy_ref, Array, ArrayCell, DestroyDeepGuard, LocalArray};
 use crate::abi::layout as L;
@@ -210,17 +212,17 @@ pub struct GroupWriter<'a> {
 }
 
 impl<'a> GroupWriter<'a> {
-    /// `GroupWriter(transaction, durability, write_marker)`
+    /// `GroupWriter(transaction, durability, monitor)`
     ///
     /// # Safety
     /// `this` must be writable, and the writer must stay in place. The transaction must be in a write
-    /// transaction. `write_marker` must be null, or a `WriteMarker` that exists longer than this.
-    pub(crate) unsafe fn construct(this: *mut Self, group: &'a Transaction, durability: u16, write_marker: *mut u8) {
+    /// transaction.
+    pub(crate) unsafe fn construct(this: *mut Self, group: &'a Transaction, durability: u16, monitor: Option<&Arc<WriteMonitor>>) {
         let alloc = group.group().slab_alloc();
         // SAFETY: same contract. This constructs all fields, and then the guard destroys the writer if
         // something throws.
         unsafe {
-            let window_mgr = WriteWindowMgr::new(alloc, durability, write_marker); // Throws
+            let window_mgr = WriteWindowMgr::new(alloc, durability, monitor); // Throws
             (&raw mut (*this).group).write(group);
             (&raw mut (*this).alloc).write(alloc);
             (&raw mut (*this).durability).write(durability);

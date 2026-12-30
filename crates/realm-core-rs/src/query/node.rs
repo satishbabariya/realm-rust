@@ -1560,7 +1560,7 @@ pub(crate) unsafe fn fb_construct_list<T: FixedLeaf<N>, V: Vt, const N: usize>(t
             it = it.add(1);
         }
         if set.len() == 0 {
-            crate::tokenizer::throw_invalid_argument(b"No arguments to compare to");
+            crate::throw::throw_invalid_argument(b"No arguments to compare to");
         }
         g.disarm();
     }
@@ -2529,7 +2529,7 @@ pub(crate) unsafe fn bt_construct<T: BetweenLeaf, V: Vt>(this: *mut u8, from: T:
         wr(this, 0, V::vt());
         if T::is_null(&from) || T::is_null(&to) {
             let _g = CtorGuard { this, dtor: |p| bt_destroy::<T, V>(p) };
-            crate::tokenizer::throw_invalid_argument(b"'from' or 'to' must not be null");
+            crate::throw::throw_invalid_argument(b"'from' or 'to' must not be null");
         }
     }
 }

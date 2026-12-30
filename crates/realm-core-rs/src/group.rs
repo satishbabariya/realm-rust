@@ -22,7 +22,7 @@ pub(crate) use self::top::{
     fake_target_file_format, read_only_version_check, target_file_format_version, validate_top_array, HistoryVersion,
 };
 pub(crate) use self::write::HistoryPart;
-use crate::abi::array::{create_static, vtable_fn, Array, ArrayCell, ArrayParent, ParentMethods, DestroyDeepGuard};
+use crate::abi::array::{create_static, Array, ArrayCell, ArrayParent, ParentMethods, DestroyDeepGuard};
 use crate::abi::layout as L;
 use crate::alloc_slab::{Header, SlabAlloc};
 use crate::array_string_short::ArrayStringShort;
@@ -59,8 +59,6 @@ pub struct Group {
     num_tables: Cell<i32>,
     attached: Cell<bool>,
     is_writable: Cell<bool>,
-    /// A `UniqueFunction` with a `const CascadeNotification&`.
-    notify_handler: UnsafeCell<UniqueFunction>,
     schema_change_handler: UnsafeCell<UniqueFunction>,
     tables_to_clear: UnsafeCell<RbTree<u32>>,
 }
@@ -115,7 +113,6 @@ impl Group {
             num_tables: Cell::new(0),
             attached: Cell::new(false),
             is_writable: Cell::new(true),
-            notify_handler: UnsafeCell::new(UniqueFunction::empty()),
             schema_change_handler: UnsafeCell::new(UniqueFunction::empty()),
         }
         // SAFETY: same contract. The parent of the arrays is in the same object. C++ leaves the version of
@@ -144,7 +141,6 @@ impl Group {
             let this = &*this;
             RbTree::destroy(this.tables_to_clear.get(), |_| ());
             drop((*this.schema_change_handler.get()).take());
-            drop((*this.notify_handler.get()).take());
             this.accessors.free();
         }
     }
@@ -251,30 +247,6 @@ impl Group {
     /// `set_file_format_version(version)`
     pub(crate) fn set_file_format_version(&self, version: i32) {
         self.file_format_version.set(version);
-    }
-
-    /// The object of `m_notify_handler`, or null.
-    fn notify_handler(&self) -> *mut u8 {
-        // SAFETY: the function is constructed. Nothing changes it while this reads it.
-        unsafe { (*self.notify_handler.get()).as_ptr().cast() }
-    }
-
-    /// `has_cascade_notification_handler()`
-    pub(crate) fn has_cascade_handler(&self) -> bool {
-        !self.notify_handler().is_null()
-    }
-
-    /// `m_notify_handler(notification)`. There must be a handler.
-    ///
-    /// # Safety
-    /// `notification` must be a `CascadeNotification`.
-    pub(crate) unsafe fn call_cascade_handler(&self, notification: *const u8) {
-        type Call = unsafe extern "C-unwind" fn(*mut u8, *const u8);
-        const IMPL_CALL: usize = 0x10;
-        let handler = self.notify_handler();
-        assert!(!handler.is_null());
-        // SAFETY: same contract. The handler is a live `UniqueFunction::Impl`, with its call in this slot.
-        unsafe { vtable_fn::<Call>(handler, IMPL_CALL)(handler, notification) } // Throws
     }
 
     /// Sets what is called when the schema of the file has changed. This must not be done while it is called.

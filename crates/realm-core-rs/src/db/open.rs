@@ -227,7 +227,7 @@ impl Db {
             Config { read_only: true, no_create: true, encryption_key: options.encryption_key, ..Config::DEFAULT };
         // SAFETY: same contract.
         unsafe {
-            let top_ref = self.alloc.attach_file(path, &mut config, null_mut()); // Throws
+            let top_ref = self.alloc.attach_file(path, &mut config, None); // Throws
             let detach = OnDrop::new(|| self.alloc.detach());
             read_only_version_check(&self.alloc, top_ref, path); // Throws
             self.set_fake_read_lock(top_ref, self.alloc.baseline()); // Throws
@@ -390,7 +390,7 @@ impl Opening<'_> {
         {
             let _lock = db.controlmutex.lock(); // Throws
             // SAFETY: the version manager goes away before the file and the mutex.
-            let mut version_manager = Some(unsafe { VersionManagerBox::for_file(file, &db.versionlist_mutex) });
+            let mut version_manager = Some(unsafe { VersionManager::for_file(file, &db.versionlist_mutex) });
             // SAFETY: same contract.
             if let Attempt::Retry = unsafe { self.attach(info, &mut version_manager) } {
                 return Attempt::Retry; // Throws
@@ -433,7 +433,7 @@ impl Opening<'_> {
     /// # Safety
     /// As for [`db_open`]. The control mutex must be locked, and `info` must be the one in the mapped lock
     /// file.
-    unsafe fn attach(&mut self, info: &SharedInfo, version_manager: &mut Option<VersionManagerBox>) -> Attempt {
+    unsafe fn attach(&mut self, info: &SharedInfo, version_manager: &mut Option<Arc<VersionManager>>) -> Attempt {
         let (db, options) = (self.db, self.options);
         let versions = version_manager.as_ref().expect("the caller made it");
         let is_first = info.num_participants.get() == 0;
@@ -448,11 +448,11 @@ impl Opening<'_> {
             clear_file_on_error: options.clear_on_invalid_file,
             disable_sync: matches!(options.durability, durability::MEM_ONLY | durability::UNSAFE),
         };
-        // SAFETY: same contract. The observer goes away with the allocator or later.
+        // SAFETY: same contract. Nothing uses the old monitor.
         unsafe {
-            let observer = EncryptionMarkerObserver::new(versions); // Throws
-            drop(db.marker_observer.replace(Some(observer)));
-            let attach = || self.top_ref = db.alloc.attach_file(self.path, &mut config, db.write_observer()); // Throws
+            let monitor = WriteMonitor::new(versions);
+            drop(db.write_monitor.replace(Some(monitor)));
+            let attach = || self.top_ref = db.alloc.attach_file(self.path, &mut config, db.write_monitor()); // Throws
             if catch::<Retry>(attach, |_| ()) {
                 return Attempt::Retry;
             }
@@ -535,7 +535,7 @@ impl Opening<'_> {
     /// # Safety
     /// The file must be attached, and no other process may use it. `info` and `versions` must be of the
     /// mapped lock file.
-    unsafe fn begin_session(&mut self, info: &SharedInfo, versions: &VersionManagerBox, config: &Config) -> Attempt {
+    unsafe fn begin_session(&mut self, info: &SharedInfo, versions: &VersionManager, config: &Config) -> Attempt {
         let (alloc, top_ref) = (&self.db.alloc, self.top_ref);
         // SAFETY: this is the top ref of the attached file.
         let HistoryVersion { version, history_type, history_schema_version } =
@@ -742,7 +742,7 @@ pub unsafe fn db_open_in_memory(this: &Db, replication: &Replication, options: &
     info.num_participants.set(info.num_participants.get().wrapping_add(1));
     // SAFETY: the version manager goes away before the object and the mutex.
     unsafe {
-        let version_manager = VersionManagerBox::in_memory(info, &this.versionlist_mutex); // Throws
+        let version_manager = VersionManager::in_memory(info, &this.versionlist_mutex); // Throws
         drop(this.version_manager.replace(Some(version_manager)));
     }
     this.file_format_version.set(file_format_version.into());
@@ -873,7 +873,7 @@ impl Db {
                 encryption_key: write_key,
                 ..Config::DEFAULT
             };
-            let top_ref = alloc.attach_file(self.db_path.get(), &mut config, self.write_observer()); // Throws
+            let top_ref = alloc.attach_file(self.db_path.get(), &mut config, self.write_monitor()); // Throws
             alloc.convert_from_streaming_form(top_ref); // Throws
             top_ref
         };
@@ -1103,7 +1103,7 @@ impl Db {
             (&raw mut (*this).file_map).drop_in_place();
             File::destroy((*this).file.get_mut());
             (*this).local_locks_held.free();
-            (&raw mut (*this).marker_observer).drop_in_place();
+            (&raw mut (*this).write_monitor).drop_in_place();
             (&raw mut (*this).version_manager).drop_in_place();
             (&raw mut (*this).history).drop_in_place();
             SlabAlloc::destroy(&raw mut (*this).alloc);
@@ -1174,7 +1174,7 @@ pub unsafe fn db_needs_file_format_upgrade(file: &StdString, key: *const u8, key
         let mut result = false;
         let attach = || {
             // SAFETY: same contract.
-            unsafe { alloc.attach_file(file, &mut config, null_mut()) }; // Throws
+            unsafe { alloc.attach_file(file, &mut config, None) }; // Throws
             let version = alloc.committed_file_format_version();
             result = version != 0 && version < L::Group_g_current_file_format_version;
         };

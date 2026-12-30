@@ -2,6 +2,7 @@
 
 use core::mem::offset_of;
 use core::ptr::{null, null_mut};
+use std::sync::Arc;
 
 use super::header::{
     read_and_validate_header, throw_invalid_database, Header, HEADER_SIZE,
@@ -10,6 +11,7 @@ use super::{align_to_section, AttachMode, FreeSpace, SlabAlloc};
 use crate::abi::layout as L;
 use crate::catch::{catch, FileAccessError, InvalidDatabase};
 use crate::cxx::{OnDrop, PendingException, StdStringObj};
+use crate::db::WriteMonitor;
 use crate::error_codes::code;
 use crate::exceptions::throw_file_access_error;
 use crate::file::{
@@ -93,15 +95,14 @@ fn throw_open_failed(path: &StdString, read_only: bool, (error, errno): (i32, i3
 }
 
 impl SlabAlloc {
-    /// `attach_file(path, config, write_observer)`. Returns the ref of the top array, or 0. This sets
+    /// `attach_file(path, config, monitor)`. Returns the ref of the top array, or 0. This sets
     /// `clear_file` if `clear_file_on_error` is set and there is an error.
     ///
     /// # Safety
-    /// The key must be null or have 64 bytes. `write_observer` must be null, or a `WriteObserver`
-    /// that exists until this is detached. Nothing may be attached.
-    pub(crate) unsafe fn attach_file(&self, path: &StdString, config: &mut Config, write_observer: *mut u8) -> usize {
+    /// The key must be null or have 64 bytes. Nothing may be attached.
+    pub(crate) unsafe fn attach_file(&self, path: &StdString, config: &mut Config, monitor: Option<&Arc<WriteMonitor>>) -> usize {
         self.config.set(*config);
-        self.write_observer.set(write_observer);
+        self.set_write_monitor(monitor.cloned());
         self.set_read_only(config.read_only);
         self.open_file(path, config); // Throws
         let file = self.file();
@@ -114,7 +115,7 @@ impl SlabAlloc {
             throw_invalid_database(b"Realm file too large", path) // Throws
         };
         // SAFETY: the file is open. The same contract for the observer.
-        let read_header = |size| unsafe { read_and_validate_header(file, path, size, write_observer) }; // Throws
+        let read_header = |size| unsafe { read_and_validate_header(file, path, size, monitor) }; // Throws
         if config.clear_file_on_error && config.session_initiator {
             if size == 0 && physical_size != 0 {
                 config.clear_file = true;

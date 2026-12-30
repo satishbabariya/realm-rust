@@ -27,7 +27,7 @@ use crate::group::Group;
 use crate::libstdcxx::StdVec;
 use crate::table::Table;
 use crate::throw::{throw, throw_format, Class};
-use crate::types::{data_type, BinaryData, CascadeLink, Mixed, ObjectKeys, StringData, Timestamp};
+use crate::types::{data_type, BinaryData, Mixed, ObjectKeys, StringData, Timestamp};
 pub(crate) use crate::table::columns::{
     get_opposite_column as table_get_opposite_column,
 };
@@ -490,48 +490,20 @@ impl State {
     }
 }
 
-/// `CascadeState`: the objects to remove and the links to nullify in a cascade.
-#[repr(C)]
+/// `CascadeState`: the objects to remove in a cascade.
 pub struct CascadeState {
     pub(crate) mode: i32,
-    pub(crate) to_be_deleted: StdVec<ObjectKeys>,
-    pub(crate) to_be_nullified: StdVec<CascadeLink>,
-    /// Null, or a live `Group`.
-    pub(crate) group: *mut u8,
+    pub(crate) to_be_deleted: Vec<ObjectKeys>,
+    /// The tables are in a group.
+    pub(crate) has_group: bool,
 }
-const _: () = {
-    assert!(size_of::<CascadeState>() == L::CascadeState_SIZE);
-    assert!(offset_of!(CascadeState, mode) == L::CascadeState_m_mode);
-    assert!(offset_of!(CascadeState, to_be_deleted) == L::CascadeState_m_to_be_deleted);
-    assert!(offset_of!(CascadeState, to_be_nullified) == L::CascadeState_m_to_be_nullified);
-    assert!(offset_of!(CascadeState, group) == L::CascadeState_m_group);
-};
 pub(crate) const MODE_ALL: i32 = L::CascadeState_Mode_All;
 pub(crate) const MODE_STRONG: i32 = L::CascadeState_Mode_Strong;
 /// `Mode::None`
 pub(crate) const MODE_NONE: i32 = 2;
 impl CascadeState {
     pub(crate) fn new(mode: i32) -> CascadeState {
-        Self::with_group(mode, None)
-    }
-    pub(crate) fn with_group(mode: i32, group: Option<&Group>) -> CascadeState {
-        CascadeState {
-            mode,
-            to_be_deleted: StdVec::EMPTY,
-            to_be_nullified: StdVec::EMPTY,
-            group: crate::group::group_ptr(group),
-        }
-    }
-    /// `m_group`
-    pub(crate) fn group(&self) -> Option<&Group> {
-        // SAFETY: the group is live if there is one.
-        unsafe { Group::from_ptr(self.group) }
-    }
-}
-impl Drop for CascadeState {
-    fn drop(&mut self) {
-        self.to_be_nullified.free();
-        self.to_be_deleted.free();
+        CascadeState { mode, to_be_deleted: Vec::new(), has_group: false }
     }
 }
 

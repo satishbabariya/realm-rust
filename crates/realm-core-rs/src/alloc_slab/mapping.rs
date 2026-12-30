@@ -12,10 +12,13 @@ use core::sync::atomic::Ordering;
 
 use super::blocks::Slab;
 use super::{align_to_section, section_index, SlabAlloc};
+use std::sync::{Arc, PoisonError};
+
 use crate::abi::layout as L;
 use crate::alloc::{throw_bad_alloc, RefTranslation, SECTION_SIZE};
 use crate::char_buffer::CharArray;
 use crate::cxx::operator_new_array;
+use crate::db::WriteMonitor;
 use crate::file::{mapbase_map, mapbase_try_reserve, page_size, MapBase};
 use crate::libstdcxx::{Movable, OwnedVec};
 
@@ -259,11 +262,19 @@ impl SlabAlloc {
         }
     }
 
+    /// What the mappings of the file get to find out about writes of other processes.
+    fn write_monitor(&self) -> Option<Arc<WriteMonitor>> {
+        self.write_monitor.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub(super) fn set_write_monitor(&self, monitor: Option<Arc<WriteMonitor>>) {
+        *self.write_monitor.lock().unwrap_or_else(PoisonError::into_inner) = monitor;
+    }
+
     /// Maps `size` bytes of the file at `offset`, for reading.
     fn map(&self, mapping: &mut MapBase, size: usize, offset: usize) {
-        let observer = self.write_observer.get();
-        // SAFETY: `attach_file` requires that the observer exists until the file is detached.
-        unsafe { mapbase_map(mapping, self.file(), L::File_access_ReadOnly, size, offset as i64, observer) } // Throws
+        let monitor = self.write_monitor();
+        mapbase_map(mapping, self.file(), L::File_access_ReadOnly, size, offset as i64, monitor.as_ref()) // Throws
     }
 
     /// The mapping of the section at `start`, of which the file has `size` bytes.
@@ -271,11 +282,10 @@ impl SlabAlloc {
         let mut entry = MapEntry::new();
         let mapping = &mut entry.primary;
         if size < SECTION_SIZE {
-            let observer = self.write_observer.get();
+            let monitor = self.write_monitor();
             let (access, offset) = (L::File_access_ReadOnly, start as i64);
-            // SAFETY: as in `map`.
             let reserved =
-                unsafe { mapbase_try_reserve(mapping, self.file(), access, SECTION_SIZE, offset, observer) }; // Throws
+                mapbase_try_reserve(mapping, self.file(), access, SECTION_SIZE, offset, monitor.as_ref()); // Throws
             if reserved {
                 // The mapping can grow with the file.
                 if !mapping.try_extend_to(size) {

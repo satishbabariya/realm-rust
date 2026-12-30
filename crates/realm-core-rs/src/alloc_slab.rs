@@ -16,10 +16,10 @@
 
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::{c_char, CStr};
-use core::mem::offset_of;
 use core::ops::{Deref, DerefMut};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use crate::abi::array::{ArrayCell, LocalArray, MemRef};
 use crate::abi::layout as L;
@@ -27,6 +27,7 @@ use crate::abi::vtable::{address_point, class_type_info, name_bytes, Slot};
 use crate::alloc::{get_byte_size_from_header, Allocator, AllocatorKind, SECTION_SIZE};
 use crate::char_buffer::CharArray;
 use crate::cxx::{noexcept, operator_delete, try_catch_all, PendingException};
+use crate::db::WriteMonitor;
 use crate::file::{file_sync, get_path, prealloc, File};
 use crate::libstdcxx::{LocalVec, Movable, OwnedVec};
 use crate::mutex::Mutex;
@@ -227,39 +228,13 @@ pub struct SlabAlloc {
     memory: Member<MemBuffer>,
     /// `m_free_read_only`: the parts of the file that this transaction made free, by ref.
     free_in_file: UnsafeCell<RbTree<FilePart>>,
-    write_observer: Cell<*mut u8>,
+    write_monitor: std::sync::Mutex<Option<Arc<WriteMonitor>>>,
     /// The size of the nodes that a commit must write.
     commit_size: Cell<usize>,
     /// The size of a file in memory.
     virtual_file_size: Cell<usize>,
     debug_out: bool,
 }
-const _: () = {
-    assert!(size_of::<SlabAlloc>() == L::SlabAlloc_SIZE);
-    assert!(offset_of!(SlabAlloc, config) == L::SlabAlloc_m_cfg);
-    assert!(offset_of!(SlabAlloc, free_blocks) == L::SlabAlloc_m_block_map);
-    assert!(offset_of!(SlabAlloc, changes) == L::SlabAlloc_m_block_map + L::StdMap_SIZE);
-    assert!(offset_of!(SlabAlloc, mappings) == L::SlabAlloc_m_mappings);
-    assert!(offset_of!(SlabAlloc, translation_table_size) == L::SlabAlloc_m_translation_table_size);
-    assert!(offset_of!(SlabAlloc, mapping_version) == L::SlabAlloc_m_mapping_version);
-    assert!(offset_of!(SlabAlloc, youngest_live_version) == L::SlabAlloc_m_youngest_live_version);
-    assert!(offset_of!(SlabAlloc, mapping_mutex) == L::SlabAlloc_m_mapping_mutex);
-    assert!(offset_of!(SlabAlloc, file) == L::SlabAlloc_m_file);
-    assert!(offset_of!(SlabAlloc, old_mappings) == L::SlabAlloc_m_old_mappings);
-    assert!(offset_of!(SlabAlloc, old_translations) == L::SlabAlloc_m_old_translations);
-    assert!(offset_of!(SlabAlloc, data) == L::SlabAlloc_m_data);
-    assert!(offset_of!(SlabAlloc, initial_section_size) == L::SlabAlloc_m_initial_section_size);
-    assert!(offset_of!(SlabAlloc, section_shifts) == L::SlabAlloc_m_section_shifts);
-    assert!(offset_of!(SlabAlloc, attach_mode) == L::SlabAlloc_m_attach_mode);
-    assert!(offset_of!(SlabAlloc, free_space) == L::SlabAlloc_m_free_space_state);
-    assert!(offset_of!(SlabAlloc, slabs) == L::SlabAlloc_m_slabs);
-    assert!(offset_of!(SlabAlloc, memory) == L::SlabAlloc_m_virtual_file_buffer);
-    assert!(offset_of!(SlabAlloc, free_in_file) == L::SlabAlloc_m_free_read_only);
-    assert!(offset_of!(SlabAlloc, write_observer) == L::SlabAlloc_m_write_observer);
-    assert!(offset_of!(SlabAlloc, commit_size) == L::SlabAlloc_m_commit_size);
-    assert!(offset_of!(SlabAlloc, virtual_file_size) == L::SlabAlloc_m_virtual_file_size);
-    assert!(offset_of!(SlabAlloc, debug_out) == L::SlabAlloc_m_debug_out);
-};
 
 impl SlabAlloc {
     /// `SlabAlloc()`
@@ -291,7 +266,7 @@ impl SlabAlloc {
             free_space: Cell::new(FreeSpace::Clean),
             slabs: Member::new(),
             memory: Member::new(),
-            write_observer: Cell::new(null_mut()),
+            write_monitor: Default::default(),
             commit_size: Cell::new(0),
             virtual_file_size: Cell::new(0),
             debug_out: false,
@@ -316,6 +291,7 @@ impl SlabAlloc {
             if this.is_attached() {
                 this.detach();
             }
+            this.set_write_monitor(None);
             RbTree::destroy(this.free_in_file.get(), |_| ());
             this.memory.free();
             this.slabs.free();
