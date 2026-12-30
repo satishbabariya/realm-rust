@@ -20,7 +20,8 @@
 //   IN inside of an OR, for most types: the C++ code leaves the query of the OR broken, and crashes in the next Or();
 //   a float, double or decimal in an indexed property of any type: setting 1.5 as a double where it is 1.5 as a float
 //   leaves the search index with the float, so it no longer finds the object, and erasing it reads past the end;
-//   a null bound of BETWEEN: the C++ code reads it as a number or a timestamp from memory that is not set.
+//   a null bound of BETWEEN: the C++ code reads it as a number or a timestamp from memory that is not set;
+//   >= the smallest or <= the largest integer: it parses to TRUEPREDICATE, which crashes as the first operand of an OR.
 
 #include "probe.hpp"
 
@@ -252,10 +253,25 @@ struct Generator {
                         op.resize(2);
                     return path + " " + op + " " + value(t, RLM_PROPERTY_TYPE_STRING);
                 }
-                return path + " " + pick(NUMERIC_OPS) + " " + value(t, RLM_PROPERTY_TYPE_MIXED);
+                return numeric(t, path, RLM_PROPERTY_TYPE_MIXED);
             default:
-                return path + " " + pick(NUMERIC_OPS) + " " + value(t, type);
+                return numeric(t, path, type);
         }
+    }
+
+    /// `>= the smallest integer` and `<= the largest` are always true, and parse to TRUEPREDICATE. The C++ code
+    /// crashes when that is the first operand of an OR, so those become `>` and `<`.
+    std::string numeric(Text& t, const std::string& path, realm_property_type_e type)
+    {
+        std::string op = pick(NUMERIC_OPS);
+        std::string v = value(t, type);
+        if (v[0] == '$') {
+            const auto& a = t.args[std::stoul(v.substr(1))][0];
+            if (a.type == RLM_TYPE_INT &&
+                ((op == ">=" && a.integer == INT64_MIN) || (op == "<=" && a.integer == INT64_MAX)))
+                op.resize(1);
+        }
+        return path + " " + op + " " + v;
     }
 
     std::string predicate(Text& t, int depth)
@@ -411,6 +427,8 @@ struct Driver {
     Random random;
     Values values{random};
     Ptr<realm_t> realm;
+    /// A second realm of the same file, behind `realm` until it reads: references are resolved there too.
+    Ptr<realm_t> other;
     realm_class_key_t q = 0, t = 0;
     std::map<std::string, realm_property_info_t> qp, tp;
     std::vector<int64_t> ids;
@@ -723,6 +741,7 @@ struct Driver {
                     Text t;
                     t.s = predicate(t, 1);
                     std::printf("\n  filter %s", t.s.c_str());
+                    print_args(t);
                     std::fflush(stdout);
                     auto args = t.c_args();
                     auto query = own(realm_query_parse_for_results(r.get(), t.s.c_str(), args.size(), args.data()));
@@ -779,7 +798,9 @@ struct Driver {
                 auto tsr = own(realm_create_thread_safe_reference(r.get()));
                 if (!report(bool(tsr)))
                     break;
-                auto resolved = own(realm_results_from_thread_safe_reference(realm.get(), tsr.get()));
+                const bool there = random.one_in(2);
+                std::printf(" in %s", there ? "other" : "same");
+                auto resolved = own(realm_results_from_thread_safe_reference(there ? other.get() : realm.get(), tsr.get()));
                 if (report(bool(resolved)))
                     print_ids(resolved.get());
                 break;
@@ -1100,6 +1121,24 @@ struct Driver {
             check(realm_commit(realm.get()), "realm_commit");
         held.clear();
     }
+
+    /// Opens `other`, and passes a realm through a thread-safe reference.
+    void realm_reference(const char* path)
+    {
+        auto config = make_config(path, RLM_SCHEMA_MODE_AUTOMATIC);
+        other.reset(realm_open(config.get()));
+        check(bool(other), "realm_open other");
+        // The reference resolves to the same realm, which is closed after: a third one.
+        auto third = own(realm_open(config.get()));
+        check(bool(third), "realm_open third");
+        auto tsr = own(realm_create_thread_safe_reference(third.get()));
+        check(bool(tsr), "realm_create_thread_safe_reference of a realm");
+        auto scheduler = make_scheduler();
+        auto again = own(realm_from_thread_safe_reference(tsr.get(), scheduler.get()));
+        check(bool(again), "realm_from_thread_safe_reference");
+        std::printf("realm reference: frozen %d closed %d\n", int(realm_is_frozen(again.get())), int(realm_is_closed(again.get())));
+        check(realm_close(again.get()), "realm_close");
+    }
 };
 
 int run(uint64_t seed, size_t operations, const char* path)
@@ -1126,7 +1165,9 @@ int run(uint64_t seed, size_t operations, const char* path)
     driver.gen.mixed_indexed = driver.qp["mixed"].flags & RLM_PROPERTY_INDEXED;
     driver.load(driver.t, driver.tp);
     std::printf("indexed %03x fulltext %d\n", indexed, fulltext);
+    driver.realm_reference(path);
     driver.run(operations);
+    check(realm_close(driver.other.get()), "realm_close other");
     dump(driver.realm.get());
     check(realm_close(driver.realm.get()), "realm_close");
     return 0;

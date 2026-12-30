@@ -7323,3 +7323,19 @@ objects by value in C++, so they would block giving those classes Rust layouts. 
   `realm_results_from_thread_safe_reference`).
 
 The sections' own helpers (`sd_show`, `sd_try`, `tv_aggregates`, `tv_keys`, `tv_opt`) went with them.
+
+## The last Query, TableView and Results values left the unwind probe, except in `driver_checks`
+
+The unwind probe no longer holds a `Query`, `TableView` or `Results` by value outside `driver_checks`. Cases were removed
+from five sections:
+
+- `transaction_checks`: `import_copy_of` of a query and of a view;
+- `index_checks`: three counts;
+- `to_json_checks`: the `find_all_*` and `get_sorted_view` views and `where(Dictionary)`;
+- `table_checks`: two index counts of a list of strings and the sorted views of a link list;
+- `thread_safe_reference_checks`: the whole section, and the `results_of` helper with it.
+
+The query probe now opens a second realm of the same file (`other`). It resolves the thread-safe references of results
+there half of the time, and it passes a realm through a reference at the start.
+It found one more crash of the C++ code: `>=` the smallest integer, or `<=` the largest, parses to TRUEPREDICATE, and
+`Query::Or()` crashes when that is the first operand of an OR. The generator makes those `>` and `<`.
