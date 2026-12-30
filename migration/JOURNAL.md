@@ -7153,6 +7153,27 @@ bugs:** results of a list of plain values whose object is deleted before the not
 `ListResultsNotifier` reads a list that is null then. There are at most 5 links in a collection, because the notifiers
 follow them four levels deep, and at most 250 operations in a run: with more, one takes minutes in both stacks.
 
+`realms_probe.cpp` covers realms and schemas: up to three realms of one file, all schema modes, schemas that change a
+little each time, migrations with renames, first data, compaction, asynchronous writes, conversions, frozen copies and
+the callbacks for a realm. **It leaves out, for C++ bugs:**
+- `schema_subset_mode` where the file has to be changed. `Schema::copy_keys_from` adds classes and properties to the new
+  schema, and the list of changes then has pointers into the vectors from before.
+- `realm_update_schema` in the two modes that reset the file: the list of changes points into the schema that was replaced.
+- A set or dictionary that becomes nullable, or not any more, and the rename of a collection to a value of the same type.
+  `Table::convert_column` only knows lists and values, so it reads the refs as if they were values.
+- Asynchronous writes after the file was compacted or reset while it was open: the `DB` opens again without its helper
+  thread, and the lock of that is null. Also after a write that is over the limit of versions, which keeps the lock.
+- A schema change that is refused while the realm is over the limit of versions: the cleanup throws in a destructor.
+- An exception in `realm_scheduler_perform_work`, for example because of a schema that does not fit, stops the process.
+- A function for compaction with an immutable realm, and `realm_convert_with_config` with `merge` and no read transaction.
+- What needs the default scheduler, which Linux does not have: `realm_get_persisted_schema_version`, and
+  `realm_convert_with_path` with `merge`.
+- Finding objects by a new primary key in a migration, before the table has it.
+
+The user data of a config is freed in the order of its addresses (`std::map<void*, ...>`), so the probe keeps it in one
+array. A synchronous commit inside the callback of an asynchronous write, while another one waits, is a race in C++.
+`realm_update_schema_advanced` and `realm_find_primary_key_property` are declared in `realm.h` but have no definition.
+
 ## Lists, sets and dictionaries as ordinary Rust types (milestone 3)
 
 `object_store::{Collection, List, Set, Dictionary}` and their C API handles have no C++ layout any more. No C++ code
