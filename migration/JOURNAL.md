@@ -7735,7 +7735,23 @@ Nothing in C++ needs those classes now, because only `realm.h` faces C++.
   a handle is found with `Any`, not with the address of a table.
 - `AnyHandle` keeps the pointer of the user. It is never made from a `&Header`, which would allow access to the header only, so the
   `Cell` that `WrapC` needed is gone.
-- `Results` and `Query` have pointers to themselves and can't move. `ResultsBox` and `QueryBox` own one on the heap, so a handle is
-  an ordinary value. The functions of `realm.h` for results use the safe methods of `ResultsBox`.
 - Trap: a copy of a query is visible. The values of `s IN {..}` are in a hash set, and a copy of it has another order, which the
-  description shows. So the number of copies in C++ must stay (`QueryBox::and`).
+  description shows. So the number of copies in C++ must stay (`Query::and`, `Results::filter`).
+
+## Object lists, queries, table views and results are ordinary Rust types
+
+`ObjList` is a trait. `Query`, `TableView` and `Results` are values that can be moved, cloned and dropped. Their function tables, typeinfo
+and the constructors with C++ names are gone, and so are the `Obj` and `ColKey` slots of `ObjList` in `abi/layout.rs`.
+
+- C++ has a pointer `m_view` in a query, to the collection or the view that it owns. `Query::list` computes it. The view comes first,
+  unless `and_query` or an import gave the query a collection later.
+- `Query` still has room for a query of C++ size, because the query nodes and the parser construct queries in buffers of that size.
+  `qp` and the functions with raw pointers in `query/q.rs` are for them only.
+- What `Results` find is in a `RefCell`, because reading them changes them. Results of a frozen realm are for all threads, so they have
+  a mutex too, and a copy takes it. Nothing may call the user while the `RefCell` is borrowed, so a callback is added after that.
+- `realm_results_filter` takes the conditions out of the query of the user, and `realm_query_find_first` puts the ordering in it. So the
+  query of a handle is in an `RwLock`.
+- C++ sorts and deduplicates plain values in `Results`. Nothing can ask for that through `realm.h`: the parser needs a table, and such
+  results have none. The port does not have that code.
+- Only 200 seeds of the query probe found that `filter` made one copy of the query more than C++ (the order in `s IN {..}`).
+  12 seeds did not.

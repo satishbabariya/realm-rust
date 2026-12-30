@@ -4,19 +4,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::ptr::null_mut;
-
 use crate::abi::layout as L;
 use crate::collection::base::{CollectionBase, CollectionPtr};
 use crate::group::Group;
-use crate::libstdcxx::CxxBox;
 use crate::lst::lnk_lst::LnkLst;
-use crate::obj_list::{ObjList, ObjListBox, ObjListClass};
+use crate::obj_list::ObjList;
 use crate::obj::{is_valid, Obj};
-use crate::query::q::query_import_c1;
 use crate::table::Table;
-use crate::table_view::{table_view_import_c1, TableView};
-use crate::transaction::Transaction;
 use crate::types::TableRef;
 
 /// `table->m_key` of a table of another transaction. Throws if there is no such table any more.
@@ -55,16 +49,12 @@ pub(crate) fn import_table(transaction: &Group, table: &Table) -> TableRef {
 ///
 /// # Safety
 /// The object of the collection must be as described for [`import_obj`].
-pub(crate) unsafe fn import_obj_list(transaction: &Group, original: Option<&ObjList>) -> Option<ObjListBox> {
+pub(crate) unsafe fn import_obj_list(transaction: &Group, original: Option<&dyn ObjList>) -> Option<Box<dyn ObjList>> {
     let original = original?;
-    // SAFETY: same contract. The collections are new.
-    unsafe {
-        // Throws
-        let collection = match import_obj(transaction, &original.owning_obj()) {
-            Some(obj) => obj.link_collection(original.owning_col_key()),
-            None => LnkLst::empty().into_obj_list(),
-        };
-        ObjListBox::from_raw(collection)
+    // SAFETY: same contract.
+    match unsafe { import_obj(transaction, &original.owning_obj()) } {
+        Some(obj) => obj.link_collection(original.owning_col_key()), // Throws
+        None => Some(Box::new(LnkLst::empty())),
     }
 }
 
@@ -89,15 +79,6 @@ pub unsafe fn import_copy_of_obj(ret: *mut Obj, this: *mut u8, original: *const 
     ret
 }
 
-/// `TableRef Transaction::import_copy_of(ConstTableRef original)`
-///
-/// # Safety
-/// `this` must be a transaction. If the ref is valid, its table must be alive.
-pub unsafe fn import_copy_of_table(this: *mut u8, table: *mut u8, version: u64) -> TableRef {
-    // SAFETY: same contract.
-    unsafe { transaction(this).table_ref(key_of(&TableRef { table, version })) } // Throws
-}
-
 /// `import_copy_of(collection)`: the same collection here, or `None` if its object does not exist.
 ///
 /// # Safety
@@ -108,57 +89,3 @@ pub(crate) unsafe fn import_collection(transaction: &Group, original: &dyn Colle
     Some(obj.collection_at(&original.short_path())) // Throws
 }
 
-/// `LinkCollectionPtr Transaction::import_copy_of(const LinkCollectionPtr& original)`
-///
-/// # Safety
-/// `this` must be a transaction, and `original` have null or an `ObjList`. `ret` must be writable.
-pub unsafe fn import_copy_of_obj_list_ptr(
-    ret: *mut *mut u8,
-    this: *mut u8,
-    original: *const *mut u8,
-) -> *mut *mut u8 {
-    // SAFETY: same contract.
-    unsafe {
-        let copy = import_obj_list(transaction(this), ObjList::from_ptr(*original)); // Throws
-        ret.write(copy.map_or(null_mut(), ObjListBox::into_raw));
-    }
-    ret
-}
-
-/// `std::unique_ptr<Query> Transaction::import_copy_of(Query& query, PayloadPolicy policy)`
-///
-/// # Safety
-/// `this` must be a transaction, and `query` a query. `ret` must be writable.
-pub unsafe fn import_copy_of_query(
-    ret: *mut *mut u8,
-    this: *mut u8,
-    query: *mut u8,
-    policy: i32,
-) -> *mut *mut u8 {
-    // SAFETY: same contract. This constructs a query.
-    unsafe {
-        let copy = CxxBox::construct(|copy: *mut [u64; L::Query_SIZE / 8]| {
-            query_import_c1(copy.cast(), query, this, policy); // Throws
-        });
-        ret.write(copy.into_raw().cast());
-    }
-    ret
-}
-
-/// `std::unique_ptr<TableView> Transaction::import_copy_of(TableView& tv, PayloadPolicy policy)`
-///
-/// # Safety
-/// `ret` must be writable.
-pub unsafe fn import_copy_of_table_view(
-    ret: *mut *mut TableView,
-    this: &Transaction,
-    view: &TableView,
-    policy: i32,
-) -> *mut *mut TableView {
-    // SAFETY: same contract. This constructs a view.
-    unsafe {
-        let copy = CxxBox::construct(|copy| table_view_import_c1(copy, view, this, policy)); // Throws
-        ret.write(copy.into_raw());
-    }
-    ret
-}

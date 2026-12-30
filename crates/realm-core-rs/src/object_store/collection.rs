@@ -13,9 +13,10 @@ use super::collection_notifier::{Callback, NotificationToken, NotifierHandle};
 use super::deep_change_checker::KeyPathArray;
 use super::list_notifier::list_notifier;
 use super::object_schema::PropertyType;
-use super::results::core_impl::construct_from_collection as construct_results;
+use super::results::Results;
 use super::shared_realm::RealmRef;
 use crate::collection::base::{CollectionBase, CollectionPtr, CollectionType};
+use crate::sort_descriptor::DescriptorOrdering;
 use crate::db::p_bytes;
 use crate::error_codes::code;
 use crate::obj::Obj;
@@ -356,13 +357,9 @@ impl Collection {
 
 impl Collection {
     /// `as_results()`
-    ///
-    /// # Safety
-    /// `results` must be memory for a `Results`.
-    pub(crate) unsafe fn as_results(&self, results: *mut u8) {
+    pub(crate) fn as_results(&self) -> Results {
         self.verify_attached();
-        // SAFETY: same contract.
-        unsafe { construct_results(results, self.realm().shared().clone(), self.core_ptr().clone()) } // Throws
+        Results::of_collection(self.realm(), self.core_ptr().clone(), DescriptorOrdering::new()) // Throws
     }
 
     /// `add_notification_callback(callback, key_paths)`

@@ -1,24 +1,20 @@
 //! `LnkSet`: a `Set<ObjKey>` that hides its unresolved links (collection/unresolved.rs).
 
 use crate::throw::{format, throw_out_of_bounds};
-use core::mem::offset_of;
-
 use super::set_to_json;
 use crate::collection::base::{Aggregate, CollectionBase, CollectionBaseImpl, SetBase, UpdateStatus};
 use crate::collection::unresolved::{is_unresolved, Unresolved};
 use crate::collection_parent::set_t::{Pair, Set};
-use crate::libstdcxx::StdVec;
 use crate::lst::KeyE;
 use crate::obj::Obj;
-use crate::obj_list::{ObjListClass, ObjListPart};
+use crate::obj_list::ObjList;
 use crate::table::objects::batch_erase_rows;
-use crate::table::Table;
+use crate::table::{Table, TableVersion, TableVersions};
 use crate::to_string::{string_printable, OStream};
-use crate::types::{data_type, FunctionRef, Mixed, ObjLink, TableRef};
+use crate::types::{data_type, FunctionRef, Mixed, ObjLink};
 
 /// `LnkSet`: the accessor for a set of links to one table. It must stay in place, as a [`Set`].
 pub(crate) struct LnkSet {
-    as_obj_list: ObjListPart<LnkSet>,
     unresolved: Unresolved,
     set: Set<KeyE>,
 }
@@ -26,7 +22,7 @@ pub(crate) struct LnkSet {
 /// Construction and the state of the accessor.
 impl LnkSet {
     fn from_set(set: Set<KeyE>) -> Self {
-        LnkSet { as_obj_list: ObjListPart::new(), unresolved: Unresolved::new(), set }
+        LnkSet { unresolved: Unresolved::new(), set }
     }
 
     /// `LnkSet(owner, col_key)`
@@ -203,8 +199,8 @@ impl CollectionBase for LnkSet {
         self.set.has_changed()
     }
 
-    fn clone_as_obj_list(&self) -> *mut u8 {
-        self.clone_list().into_obj_list() // Throws
+    fn clone_as_obj_list(&self) -> Option<Box<dyn ObjList>> {
+        Some(self.clone_list()) // Throws
     }
 
     fn as_set(&self) -> Option<&dyn SetBase> {
@@ -230,16 +226,9 @@ impl SetBase for LnkSet {
     }
 }
 
-// SAFETY: this is the offset of that part.
-unsafe impl ObjListClass for LnkSet {
-    const OBJ_LIST: usize = offset_of!(LnkSet, as_obj_list);
-
+impl ObjList for LnkSet {
     fn len(&self) -> usize {
         self.len()
-    }
-
-    fn target_table(&self) -> TableRef {
-        self.set.base.target_table() // Throws
     }
 
     fn key(&self, ndx: usize) -> i64 {
@@ -254,16 +243,16 @@ unsafe impl ObjListClass for LnkSet {
         self.update_if_needed(); // Throws
     }
 
-    fn add_dependencies(&self, versions: &mut StdVec<[u64; 2]>) {
+    fn add_dependencies(&self, versions: &mut TableVersions) {
         if self.is_attached() {
             let table = self.obj().table(); // Throws
-            versions.push([table.key().into(), table.content_version()]); // Throws
+            versions.push(TableVersion { table: table.key(), content_version: table.content_version() }); // Throws
         }
     }
 
-    fn clone_list(&self) -> Self {
+    fn clone_list(&self) -> Box<dyn ObjList> {
         self.update_if_needed(); // Throws
-        self.copy() // Throws
+        Box::new(self.copy()) // Throws
     }
 
     fn owning_obj(&self) -> Obj {

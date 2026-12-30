@@ -580,7 +580,13 @@ impl<T: Movable> StdVec<T> {
 /// It makes the promises of [`StdVec`]. No method returns a reference into the vector, so it can
 /// change between any two calls.
 #[repr(transparent)]
-pub struct VecCell<T>(UnsafeCell<StdVec<T>>);
+pub struct VecCell<T: Copy>(UnsafeCell<StdVec<T>>);
+
+impl<T: Copy> Drop for VecCell<T> {
+    fn drop(&mut self) {
+        self.free()
+    }
+}
 
 impl<T: Copy> VecCell<T> {
     pub(crate) const fn new() -> Self {
@@ -677,6 +683,14 @@ impl<T: Copy> VecCell<T> {
 
     pub(crate) fn as_ptr(&self) -> *mut StdVec<T> {
         self.0.get()
+    }
+}
+
+impl<T: Copy> Clone for VecCell<T> {
+    fn clone(&self) -> Self {
+        let copy = Self::new();
+        copy.copy_from(self); // Throws
+        copy
     }
 }
 
@@ -815,6 +829,16 @@ impl<T: Movable> LocalVec<T> {
     }
 }
 
+impl<T: Movable> FromIterator<T> for LocalVec<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(values: I) -> Self {
+        let values = values.into_iter();
+        let mut vec = LocalVec::new();
+        vec.reserve(values.size_hint().0); // Throws
+        values.for_each(|value| vec.push(value)); // Throws
+        vec
+    }
+}
+
 impl<T: Movable> Deref for LocalVec<T> {
     type Target = [T];
     fn deref(&self) -> &[T] {
@@ -932,11 +956,6 @@ impl<T> CxxBox<T> {
     /// `object` must be null or a `T` from `new`, which this owns from now on.
     pub(crate) unsafe fn from_raw(object: *mut T) -> Option<Self> {
         NonNull::new(object).map(CxxBox)
-    }
-
-    /// The address of the object, for what changes it through that.
-    pub(crate) fn address(&self) -> *mut T {
-        self.0.as_ptr()
     }
 
     /// The object, for a caller that deletes it.

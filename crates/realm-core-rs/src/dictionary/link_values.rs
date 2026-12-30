@@ -1,37 +1,27 @@
 //! `DictionaryLinkValues`: a dictionary of links as a list of objects, for a query or a view.
 
-use core::mem::offset_of;
-
 use super::Dictionary;
-use crate::libstdcxx::StdVec;
 use crate::obj::Obj;
-use crate::obj_list::{ObjListClass, ObjListPart};
-use crate::types::{data_type, TableRef};
+use crate::obj_list::ObjList;
+use crate::table::{TableVersion, TableVersions};
+use crate::types::data_type;
 
 const NULL_KEY: i64 = -1;
 
 pub(crate) struct DictionaryLinkValues {
-    as_obj_list: ObjListPart<DictionaryLinkValues>,
     source: Dictionary,
 }
 
 impl DictionaryLinkValues {
     /// `DictionaryLinkValues(source)`
     pub(super) fn new(source: &Dictionary) -> Self {
-        DictionaryLinkValues { as_obj_list: ObjListPart::new(), source: source.copy() }
+        DictionaryLinkValues { source: source.copy() }
     }
 }
 
-// SAFETY: this is the offset of that part.
-unsafe impl ObjListClass for DictionaryLinkValues {
-    const OBJ_LIST: usize = offset_of!(DictionaryLinkValues, as_obj_list);
-
+impl ObjList for DictionaryLinkValues {
     fn len(&self) -> usize {
         self.source.len()
-    }
-
-    fn target_table(&self) -> TableRef {
-        self.source.base().target_table() // Throws
     }
 
     /// Null if the value is not a link.
@@ -52,16 +42,16 @@ unsafe impl ObjListClass for DictionaryLinkValues {
         self.source.update_if_needed(); // Throws
     }
 
-    fn add_dependencies(&self, versions: &mut StdVec<[u64; 2]>) {
+    fn add_dependencies(&self, versions: &mut TableVersions) {
         let owner = self.source.base().obj();
         if owner.is_valid() {
             let table = owner.table(); // Throws
-            versions.push([table.key().into(), table.content_version()]); // Throws
+            versions.push(TableVersion { table: table.key(), content_version: table.content_version() }); // Throws
         }
     }
 
-    fn clone_list(&self) -> Self {
-        Self::new(&self.source)
+    fn clone_list(&self) -> Box<dyn ObjList> {
+        Box::new(Self::new(&self.source))
     }
 
     fn owning_obj(&self) -> Obj {

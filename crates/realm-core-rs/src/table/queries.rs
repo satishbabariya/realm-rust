@@ -10,9 +10,6 @@ use crate::abi::decimal::Decimal128;
 use crate::array_fixed_bytes::{object_id, uuid};
 use crate::cluster::leaf::Kind;
 use crate::cluster_tree::Step;
-use crate::cxx::CxxObj;
-use crate::query::q::{query_c1_tv, query_d1};
-use crate::query::{q_build, q_exec};
 use crate::types::{data_type, BinaryData, Mixed, Timestamp};
 pub use crate::types::{OptBool, OptI64};
 
@@ -33,28 +30,6 @@ type ObjectId = Bytes<{ L::ObjectId_SIZE }>;
 type Uuid = Bytes<{ L::UUID_SIZE }>;
 type OptObjectId = OptBytes<{ L::ObjectId_SIZE }>;
 type OptUuid = OptBytes<{ L::UUID_SIZE }>;
-
-/// Runs `f` with `where()`, a query for all objects of the table.
-fn with_query<R>(t: &Table, f: impl FnOnce(*mut u8) -> R) -> R {
-    let mut query = CxxObj::<{ L::Query_SIZE / 8 }>::new();
-    // SAFETY: the query stays in place, because it points into itself.
-    unsafe {
-        query_c1_tv(query.ptr(), t.own_ref(), null_mut()); // Throws
-        query.constructed(|query| query_d1(query));
-    }
-    let result = f(query.ptr()); // Throws
-    query.destroy();
-    result
-}
-
-/// `where().condition().find_all()`
-///
-/// # Safety
-/// As for [`count_where`]. `ret` is writable, and gets the `TableView`.
-unsafe fn find_all_where(ret: *mut u8, t: &Table, condition: impl FnOnce(*mut u8) -> *mut u8) -> *mut u8 {
-    // SAFETY: same contract.
-    with_query(t, |query| unsafe { q_exec::find_all(ret, condition(query), usize::MAX) }) // Throws
-}
 
 // ---------------------------------------------------------------------------
 // find_first
@@ -386,47 +361,6 @@ find_first_export! {
     find_first_string, "17find_first_stringENS_6ColKeyENS_10StringDataE", StringData, same;
     find_first_binary, "17find_first_binaryENS_6ColKeyENS_10BinaryDataE", BinaryData, same;
     find_first_uuid, "15find_first_uuidENS_6ColKeyENS_4UUIDE", Uuid, same;
-}
-
-// ---------------------------------------------------------------------------
-// find_all and sorted views
-// ---------------------------------------------------------------------------
-
-macro_rules! find_all_export {
-    ($($name:ident, $name_const:ident, $symbol:literal, $argument:ty, $condition:expr;)*) => {$(
-        /// `find_all` for this type.
-        ///
-        /// # Safety
-        /// `ret` must be writable, and gets the `TableView`. If the value has a pointer, its data
-        /// must be readable.
-        #[export_name = concat!("_ZNK5realm5Table", $symbol)]
-        pub unsafe extern "C-unwind" fn $name_const(
-            ret: *mut u8,
-            t: &Table,
-            col_key: i64,
-            value: $argument,
-        ) -> *mut u8 {
-            // SAFETY: same contract. The condition returns the query.
-            unsafe { find_all_where(ret, t, |query| $condition(query, col_key, value)) } // Throws
-        }
-
-        /// The same for a table that is not const.
-        ///
-        /// # Safety
-        /// The same.
-        #[export_name = concat!("_ZN5realm5Table", $symbol)]
-        pub unsafe extern "C-unwind" fn $name(ret: *mut u8, t: &Table, col_key: i64, value: $argument) -> *mut u8 {
-            // SAFETY: same contract.
-            unsafe { $name_const(ret, t, col_key, value) } // Throws
-        }
-    )*};
-}
-find_all_export! {
-    find_all_int, find_all_int_c, "12find_all_intENS_6ColKeyEl", i64, q_build::equal_long;
-    find_all_float, find_all_float_c, "14find_all_floatENS_6ColKeyEf", f32, q_build::equal_float;
-    find_all_double, find_all_double_c, "15find_all_doubleENS_6ColKeyEd", f64, q_build::equal_double;
-    find_all_string, find_all_string_c, "15find_all_stringENS_6ColKeyENS_10StringDataE", StringData,
-        |query, col_key, value| q_build::equal_str(query, col_key, value, 1);
 }
 
 // ---------------------------------------------------------------------------

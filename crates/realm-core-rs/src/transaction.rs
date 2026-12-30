@@ -215,10 +215,6 @@ impl Transaction {
         unsafe { this.cast::<Transaction>().as_ref() }.expect("there is a transaction")
     }
 
-    pub(crate) fn as_ptr(&self) -> *mut u8 {
-        (&raw const *self).cast_mut().cast()
-    }
-
     /// The group that the transaction is.
     pub(crate) fn group(&self) -> &Group {
         &self.group

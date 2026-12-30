@@ -16,7 +16,6 @@ use super::object::ObjectHandle;
 use super::wrap_err;
 use crate::array_string_short::StringData;
 use crate::object_store::collection::{Accessor, Dictionary, List};
-use crate::object_store::results::ResultsBox;
 use crate::path_element::PathElement;
 use crate::terminate::terminate;
 use crate::throw::throw_invalid_argument;
@@ -263,8 +262,7 @@ pub(crate) extern "C-unwind" fn realm_dictionary_get_keys(
     out_keys: &mut MaybeUninit<Box<ResultsHandle>>,
 ) -> bool {
     wrap_err(|| {
-        // SAFETY: the function constructs the results.
-        let keys = unsafe { ResultsBox::construct(|keys| dict.value.keys(keys)) }; // Throws
+        let keys = dict.value.keys(); // Throws
         out_size.write(keys.len()); // Throws
         out_keys.write(Handle::new(keys));
         true

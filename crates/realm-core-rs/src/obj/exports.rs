@@ -1,11 +1,9 @@
 //! The members of `Obj` under their C++ names. Those with a Rust name have callers in modules that
 //! still use raw pointers. New code should use the methods.
 
-use crate::cxx::OnUnwind;
 use super::get::OptObjectId;
 use super::*;
 use crate::array_fixed_bytes::Opt;
-use crate::table_view::TableView;
 use crate::uuid::UuidV;
 
 /// `std::optional<ObjectId>` or a `UUID`, which C++ returns in two registers.
@@ -197,28 +195,3 @@ member!(
     /// `bool Obj::is_null(ColKey) const`
     is_null(obj, col: i64) -> bool { obj.is_null(col) }
 );
-
-/// `TableView Obj::get_backlink_view(TableRef src_table, ColKey src_col_key) const`
-///
-/// # Safety
-/// `ret` must be writable for a `TableView`. The object and the table must be as [`Obj`] says, and the table
-/// must have the column.
-pub unsafe fn get_backlink_view(
-    ret: *mut TableView,
-    this: *const Obj,
-    table: *mut u8,
-    version: u64,
-    col: i64,
-) -> *mut TableView {
-    let table = TableRef { table, version };
-    // SAFETY: same contract. The view is destroyed if the function does not return it.
-    unsafe {
-        let tables = [table, (*this).table_ref()];
-        let tables = if tref_bool(&table) { &tables[..] } else { &[] };
-        TableView::construct(ret, table, col, (*this).clone(), None, tables); // Throws
-        let constructed = OnUnwind::new(ret, TableView::destroy);
-        (*ret).do_sync(); // Throws
-        constructed.disarm();
-    }
-    ret
-}

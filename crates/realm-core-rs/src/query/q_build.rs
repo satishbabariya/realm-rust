@@ -988,10 +988,7 @@ pub unsafe extern "C-unwind" fn query_in(q: *mut u8, col: i64, begin: *const Mix
             } else {
                 // Query cond = this->m_table->where();
                 let t = table_arrow(q);
-                let mut cond = [0u64; Q_SIZE / 8];
-                let c = cond.as_mut_ptr().cast::<u8>();
-                query_with_tv(c, crate::table::Table::from_ptr(t).own_ref(), core::ptr::null_mut());
-                let g = QueryGuard(c);
+                let mut cond = Query::of_table(crate::table::Table::from_ptr(t).own_ref());
                 let mut it = begin;
                 while it != end {
                     let m = *it;
@@ -1004,15 +1001,12 @@ pub unsafe extern "C-unwind" fn query_in(q: *mut u8, col: i64, begin: *const Mix
                     };
                     if let Some(v) = v {
                         let tt = crate::table_ref::table_ref_deref((&raw mut (*qp(q)).table).cast());
-                        let mut n = NodeSlot(make_condition_node(tt, col, C::Equal, v));
-                        add_node(c, n.slot());
-                        drop(n);
-                        or(c);
+                        cond.add_node(NodeSlot(make_condition_node(tt, col, C::Equal, v)));
+                        cond.or();
                     }
                     it = it.add(1);
                 }
-                crate::query::q::query_and_query(q, c);
-                drop(g);
+                (*qp(q)).and_query(&mut cond.clone());
                 returned = true;
             }
         });
@@ -1022,9 +1016,7 @@ pub unsafe extern "C-unwind" fn query_in(q: *mut u8, col: i64, begin: *const Mix
         if caught.is_err() {
             // A node built before the throw is gone with its unwinding; a
             // `make_unique` temporary never reached `node`.
-            let old = node.0;
-            node.0 = make_unique_false_expression_node();
-            super::q::delete_node(old);
+            node = NodeSlot(make_unique_false_expression_node());
         }
         add_node(q, node.slot());
         q
