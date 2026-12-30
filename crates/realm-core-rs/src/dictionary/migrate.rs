@@ -3,10 +3,9 @@
 
 use super::{Dictionary, Keys};
 use crate::abi::array::destroy_deep_ref;
-use crate::cluster::leaf::{Kind, LeafBuf};
 use crate::cluster_tree::{ClusterTree, Step};
-use crate::types::{data_type, StringData};
-use crate::array_string;
+use crate::leaf::{Kind, Leaf};
+use crate::types::data_type;
 
 impl Dictionary {
     /// `migrate()`
@@ -36,20 +35,17 @@ impl Dictionary {
         const KEY_COLUMN: i64 = (data_type::STRING as i64) << 16;
         const VALUE_COLUMN: i64 = 1 | (6 as i64) << 16;
         let Keys::Str(keys) = self.keys() else { unreachable!("the keys in an old file are strings") };
-        let (mut key_storage, mut value_storage) = (LeafBuf::new(), LeafBuf::new());
-        // SAFETY: same contract. The leaves have the types of the columns, and stay in place. What a
-        // value points to is in the old tree, which does not change.
+        // SAFETY: same contract. What a key or value points to is in the old tree, which does not change.
         unsafe {
-            let key_leaf = key_storage.construct(Kind::String, alloc);
-            let value_leaf = value_storage.construct(Kind::Mixed, alloc);
+            let (mut key_leaf, mut value_leaf) = (Leaf::new(Kind::String, alloc), Leaf::new(Kind::Mixed, alloc));
             clusters.traverse(|cluster| {
-                cluster.init_leaf(KEY_COLUMN, key_leaf); // Throws
-                cluster.init_leaf(VALUE_COLUMN, value_leaf); // Throws
+                cluster.attach_leaf(KEY_COLUMN, &mut key_leaf); // Throws
+                cluster.attach_leaf(VALUE_COLUMN, &mut value_leaf); // Throws
                 for row in 0..cluster.len() {
-                    let key: StringData = array_string::get(key_leaf.as_ptr(), row);
+                    let key = key_leaf.texts().get(row).into();
                     let ndx = super::lower_bound(keys, key); // Throws
                     keys.insert(ndx, key); // Throws
-                    self.values().insert(ndx, value_leaf.get_mixed(row)); // Throws
+                    self.values().insert(ndx, value_leaf.mixed().get(row)); // Throws
                 }
                 Step::Next
             }); // Throws

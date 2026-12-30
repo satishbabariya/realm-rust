@@ -1111,7 +1111,7 @@ struct Driver {
             "links.@avg.i >= 4.5", "li.@max > 10", "li.@sum == 0", "li.@avg > 3", "li[0] == 0", "li[LAST] > 5",
             "li[FIRST] == 0", "li[SIZE] == 3", "ANY li == 6", "li == ALL {}", "ls ==[c] 'BETA'", "ls.@size == 1",
             "dii['k'] == 5", "dii.@keys == 'k'", "dii.@values == 1", "dii.@size == 1", "dm.n > 5",
-            "dm['s'] == 'str'", "dm.@keys == 'n'", "dm.@type == 'dictionary'", "@links.T.q.v > 0",
+            "dm['s'] == 'str'", "dm.@keys == 'n'", "dm.@type == 'dictionary'", "@links.T.q.v > 0", "@links.T.q != O0", "@links.Q.link == {O0, O1}",
             "@links.T.qs.@count > 1", "link.@links.Q.link.@count > 0", "@links.@count == 0",
             "SUBQUERY(links, $x, $x.i > 6).@count > 0", "SUBQUERY(links, $x, $x.i > 6 && $x.i < 12).@size == 1",
             "TRUEPREDICATE SORT(d DESC) LIMIT(3)", "i > 0 SORT(s ASC, d DESC) DISTINCT(s)",

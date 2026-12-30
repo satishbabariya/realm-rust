@@ -41,22 +41,6 @@ fn arr(this: *const u8) -> ArrayPtr {
 
 // --- ArrayInteger -------------------------------------------------------------------
 
-/// `size_t ArrayInteger::find_first_in_range(int64_t, int64_t, size_t, size_t) const`
-///
-/// # Safety
-/// `this` must be an attached `ArrayInteger` with at least `end` elements.
-pub unsafe extern "C" fn int_find_first_in_range(this: *const u8, from: i64, to: i64, start: usize, end: usize) -> usize {
-    let a = arr(this);
-    // SAFETY: every index is below the array's size.
-    unsafe {
-        let (lbound, ubound) = a.bounds();
-        if ubound < from || lbound > to {
-            return NPOS;
-        }
-        (start..end).find(|&i| (from..=to).contains(&a.get(i))).unwrap_or(NPOS)
-    }
-}
-
 // --- ArrayIntNull -------------------------------------------------------------------
 
 /// A C++ `ArrayIntNull`. It is **attached** when its array is; the array then has
@@ -298,22 +282,6 @@ pub unsafe extern "C" fn find_first(this: *const u8, value: OptI64, start: usize
             NPOS => NPOS,
             ndx => ndx - 1,
         }
-    }
-}
-
-/// `size_t ArrayIntNull::find_first_in_range(int64_t, int64_t, size_t, size_t) const`
-///
-/// # Safety
-/// `this` must be an attached `ArrayIntNull` with at least `end` elements.
-pub unsafe extern "C" fn find_first_in_range(this: *const u8, from: i64, to: i64, start: usize, end: usize) -> usize {
-    let a = NullableInts::new(this);
-    // SAFETY: every index is below the array's size.
-    unsafe {
-        let (lbound, ubound) = a.0.bounds();
-        if ubound < from || lbound > to {
-            return NPOS;
-        }
-        (start..end).find(|&i| a.get(i).is_some_and(|v| (from..=to).contains(&v))).unwrap_or(NPOS)
     }
 }
 

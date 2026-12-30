@@ -3,109 +3,78 @@
 use core::marker::PhantomData;
 use core::ops::Range;
 
+use crate::abi::array::Array;
 use crate::abi::decimal::Decimal128;
-use crate::cluster::leaf::{Kind, Leaf, LeafBuf};
 use crate::cluster::Cluster;
+use crate::leaf::{self, Leaf};
 use crate::query::cond::Fixed;
-use crate::query::leaf::{LBinary, LBoolNull, LDecimal, LDouble, LFloat, LInt, LIntNull, LObjectId, LTimestamp, LUuid, LeafT};
-use crate::types::{Mixed, StringData, Timestamp};
-use crate::{array_integer, array_timestamp};
+use crate::types::{Mixed, Timestamp};
 
-/// The kind of leaf that a cluster has for a column.
+/// How the values in the leaves of a column are read.
 pub(super) trait Column {
-    const KIND: Kind;
+    /// The accessor for this kind of leaf.
+    type Leaf;
     type Value<'a>;
 
-    /// # Safety
-    /// `leaf` must be an attached leaf of this kind with more than `ndx` values, which does not change during `'a`.
-    unsafe fn read<'a>(leaf: *mut u8, ndx: usize) -> Self::Value<'a>;
+    /// Panics if the leaf is of another kind.
+    fn of(leaf: &Leaf) -> &Self::Leaf;
+    fn read(leaf: &Self::Leaf, ndx: usize) -> Self::Value<'_>;
 }
 
 macro_rules! columns {
-    ($($(#[$doc:meta])* $name:ident: $leaf:ty => $value:ty, $of:expr;)*) => {$(
+    ($($(#[$doc:meta])* $name:ident: $of:ident, $Leaf:ty => $value:ty, |$leaf:ident, $ndx:ident| $read:expr;)*) => {$(
         $(#[$doc])*
         pub(super) struct $name;
         impl Column for $name {
-            const KIND: Kind = <$leaf as LeafT>::KIND;
+            type Leaf = $Leaf;
             type Value<'a> = $value;
+            fn of(leaf: &Leaf) -> &$Leaf {
+                leaf.$of()
+            }
             #[inline]
-            unsafe fn read<'a>(leaf: *mut u8, ndx: usize) -> Self::Value<'a> {
-                let of: fn(<$leaf as LeafT>::V) -> $value = $of;
-                // SAFETY: same contract.
-                of(unsafe { <$leaf as LeafT>::get(leaf, ndx) })
+            fn read($leaf: &$Leaf, $ndx: usize) -> Self::Value<'_> {
+                $read
             }
         }
     )*};
 }
 columns! {
-    Ints: LInt => Option<i64>, Some;
-    NullableInts: LIntNull => Option<i64>, |value| value;
-    Bools: LBoolNull => Option<bool>, |value| value;
+    Ints: array, Array => Option<i64>, |leaf, ndx| Some(leaf.get(ndx));
+    NullableInts: nullable_ints, leaf::NullableInts => Option<i64>, |leaf, ndx| leaf.get(ndx);
+    Bools: array, Array => Option<bool>, |leaf, ndx| leaf::bool_of(leaf.get(ndx));
     /// Null is a NaN.
-    Floats: LFloat => f32, |value| value;
+    Floats: floats, leaf::Reals<f32> => f32, |leaf, ndx| leaf.number(ndx);
     /// Null is a NaN.
-    Doubles: LDouble => f64, |value| value;
+    Doubles: doubles, leaf::Reals<f64> => f64, |leaf, ndx| leaf.number(ndx);
     /// Seconds and nanoseconds.
-    Timestamps: LTimestamp => Option<(i64, i32)>, |value| (!value.is_null).then_some((value.seconds, value.nanoseconds));
-    Decimals: LDecimal => Decimal128, |value| value;
-    ObjectIds: LObjectId => Option<Fixed<12>>, |value| value;
-    Uuids: LUuid => Option<Fixed<16>>, |value| value;
-}
-
-pub(super) struct Strings;
-impl Column for Strings {
-    const KIND: Kind = Kind::String;
-    type Value<'a> = Option<&'a [u8]>;
-    unsafe fn read<'a>(leaf: *mut u8, ndx: usize) -> Self::Value<'a> {
-        // SAFETY: same contract. The text is in the leaf.
-        unsafe { crate::array_string::get(leaf, ndx).as_bytes() }
-    }
-}
-
-pub(super) struct Binaries;
-impl Column for Binaries {
-    const KIND: Kind = <LBinary as LeafT>::KIND;
-    type Value<'a> = Option<&'a [u8]>;
-    unsafe fn read<'a>(leaf: *mut u8, ndx: usize) -> Self::Value<'a> {
-        // SAFETY: same contract. The data is in the leaf.
-        unsafe {
-            let StringData { data, size } = LBinary::get(leaf, ndx);
-            StringData { data, size }.as_bytes()
-        }
-    }
-}
-
-pub(super) struct AnyValues;
-impl Column for AnyValues {
-    const KIND: Kind = Kind::Mixed;
-    type Value<'a> = Mixed;
-    unsafe fn read<'a>(leaf: *mut u8, ndx: usize) -> Self::Value<'a> {
-        let mut value = Mixed::NULL;
-        // SAFETY: same contract.
-        unsafe { crate::array_mixed::get(&mut value, leaf, ndx) };
-        value
-    }
+    Timestamps: timestamps, leaf::Timestamps => Option<(i64, i32)>, |leaf, ndx| {
+        leaf.get(ndx).map(|value| (value.seconds, value.nanoseconds))
+    };
+    Decimals: decimals, leaf::Decimals => Decimal128, |leaf, ndx| leaf.get(ndx);
+    ObjectIds: object_ids, leaf::Fixed<12> => Option<Fixed<12>>, |leaf, ndx| leaf.get(ndx).map(Fixed);
+    Uuids: uuids, leaf::Fixed<16> => Option<Fixed<16>>, |leaf, ndx| leaf.get(ndx).map(Fixed);
+    Strings: texts, leaf::Texts => Option<&'a [u8]>, |leaf, ndx| leaf.get(ndx);
+    Binaries: binaries, leaf::Binaries => Option<&'a [u8]>, |leaf, ndx| leaf.get(ndx);
+    AnyValues: mixed, leaf::MixedValues => Mixed, |leaf, ndx| leaf.get(ndx);
+    /// The refs of the collections of a column, which are 0 for the empty ones.
+    Refs: array, Array => usize, |leaf, ndx| leaf.get_ref(ndx);
 }
 
 /// The key of the target of a link, or the null key.
 pub(super) struct Links;
 impl Column for Links {
-    const KIND: Kind = Kind::Key;
+    type Leaf = Array;
     type Value<'a> = i64;
-    unsafe fn read<'a>(leaf: *mut u8, ndx: usize) -> Self::Value<'a> {
-        // SAFETY: same contract. Such a leaf has the keys plus one.
-        unsafe { Leaf::from_ptr(leaf, Kind::Key).base().get(ndx) }.wrapping_sub(1)
+    fn of(leaf: &Leaf) -> &Array {
+        match leaf {
+            // `@links.Table.property == link` compares the link with the encoded backlinks, in C++ too.
+            Leaf::Backlink(backlinks) => backlinks.encoded(),
+            _ => leaf.array(),
+        }
     }
-}
-
-/// The refs of the collections of a column, which are 0 for the empty ones.
-pub(super) struct Refs;
-impl Column for Refs {
-    const KIND: Kind = Kind::Key;
-    type Value<'a> = usize;
-    unsafe fn read<'a>(leaf: *mut u8, ndx: usize) -> Self::Value<'a> {
-        // SAFETY: same contract.
-        unsafe { Leaf::from_ptr(leaf, Kind::Key).base().get_as_ref(ndx) }
+    #[inline]
+    fn read(leaf: &Array, ndx: usize) -> i64 {
+        leaf.get(ndx).wrapping_sub(1)
     }
 }
 
@@ -114,7 +83,7 @@ impl Column for Refs {
 /// The leaf does not change while it is read: a query reads it between [`Reader::attach`] and the end of its run, or of its
 /// check of an object.
 pub(super) struct Reader<C> {
-    leaf: Option<Box<LeafBuf>>,
+    leaf: Option<Box<Leaf>>,
     column: PhantomData<C>,
 }
 
@@ -128,62 +97,46 @@ impl<C: Column> Reader<C> {
     /// Goes to the column in another cluster.
     ///
     /// # Safety
-    /// The column must have leaves of this kind, and the cluster not change as long as this reads the leaf.
+    /// The cluster must not change as long as this reads the leaf.
     pub(super) unsafe fn attach(&mut self, cluster: &Cluster, column: i64) {
-        let buffer = self.leaf.get_or_insert_with(|| Box::new(LeafBuf::new()));
-        **buffer = LeafBuf::new();
-        // SAFETY: same contract. The buffer is in a box, so it stays in place.
-        unsafe {
-            let leaf = buffer.construct(C::KIND, cluster.table().allocator());
-            cluster.init_leaf(column, leaf); // Throws
-        }
+        let leaf = self.leaf.insert(Box::new(cluster.table().new_leaf(column)));
+        cluster.attach_leaf(column, leaf) // Throws
     }
 
-    /// The leaf, which has at least `end` values.
-    fn leaf(&self, end: usize) -> *mut u8 {
-        let buffer = self.leaf.as_ref().expect("the query is at a cluster");
-        let leaf = buffer.leaf().expect("the buffer has a leaf");
-        assert!(end <= leaf.len());
-        leaf.as_ptr()
+    fn leaf(&self) -> &C::Leaf {
+        C::of(self.leaf.as_ref().expect("the query is at a cluster"))
     }
 
     /// The values of these rows.
     #[inline]
     pub(super) fn values(&self, rows: Range<usize>) -> impl Iterator<Item = (usize, C::Value<'_>)> {
-        let leaf = if rows.is_empty() { core::ptr::null_mut() } else { self.leaf(rows.end) };
-        // SAFETY: the leaf has the rows, and is as this type says.
-        rows.map(move |row| (row, unsafe { C::read(leaf, row) }))
+        let leaf = (!rows.is_empty()).then(|| self.leaf());
+        leaf.into_iter().flat_map(move |leaf| rows.clone().map(move |row| (row, C::read(leaf, row))))
     }
 
     /// The first of these rows with a value for which `is_match` is true.
     #[inline]
-    pub(super) fn find(&self, rows: Range<usize>, mut is_match: impl FnMut(C::Value<'_>) -> bool) -> Option<usize> {
-        self.values(rows).find_map(|(row, value)| is_match(value).then_some(row))
+    pub(super) fn find(&self, mut rows: Range<usize>, mut is_match: impl FnMut(C::Value<'_>) -> bool) -> Option<usize> {
+        if rows.is_empty() {
+            return None;
+        }
+        let leaf = self.leaf();
+        rows.find(|&row| is_match(C::read(leaf, row)))
     }
 }
 
 impl Reader<Strings> {
     /// The first of these rows with this text, or null.
     pub(super) fn find_equal(&self, rows: Range<usize>, text: Option<&[u8]>) -> Option<usize> {
-        if rows.is_empty() {
-            return None;
-        }
-        let text = text.map_or(StringData::NULL, StringData::of);
-        // SAFETY: the leaf has the rows, and is as this type says.
-        let row = unsafe { crate::array_string::find_first(self.leaf(rows.end), text, rows.start, rows.end) };
-        (row != usize::MAX).then_some(row)
+        if rows.is_empty() { None } else { self.leaf().find(text, rows) }
     }
 }
 
 impl Reader<Links> {
     /// The first of these rows with a link to this key, or without one for the null key.
     pub(super) fn find_key(&self, rows: Range<usize>, key: i64) -> Option<usize> {
-        if rows.is_empty() {
-            return None;
-        }
-        // SAFETY: the leaf has the rows, and is as this type says. It has the keys plus one.
-        let row = unsafe { Leaf::from_ptr(self.leaf(rows.end), Kind::Key).base().find_first(key.wrapping_add(1), rows.start, rows.end) };
-        (row != usize::MAX).then_some(row)
+        // The leaf has the keys plus one.
+        if rows.is_empty() { None } else { self.leaf().find(key.wrapping_add(1), rows) }
     }
 }
 
@@ -193,12 +146,8 @@ impl Reader<AnyValues> {
     /// # Safety
     /// The data of a string or binary `value` must be readable.
     pub(super) unsafe fn find_equal(&self, rows: Range<usize>, value: Mixed) -> Option<usize> {
-        if rows.is_empty() {
-            return None;
-        }
-        // SAFETY: same contract. The leaf has the rows.
-        let row = unsafe { crate::array_mixed::find_first(self.leaf(rows.end), value, rows.start, rows.end) };
-        (row != usize::MAX).then_some(row)
+        // SAFETY: same contract.
+        if rows.is_empty() { None } else { unsafe { self.leaf().find(&value, rows) } }
     }
 }
 
@@ -206,45 +155,38 @@ impl Reader<AnyValues> {
 pub(super) trait Ranged: Column {
     type Bound: Copy + 'static;
 
-    /// The first of these rows with a value from `from` to `to`, or `usize::MAX`.
-    ///
-    /// # Safety
-    /// `leaf` must be an attached leaf of this kind that has the rows.
-    unsafe fn find_between(leaf: *mut u8, rows: Range<usize>, from: Self::Bound, to: Self::Bound) -> usize;
+    /// The first of these rows with a value from `from` to `to`.
+    fn find_between(leaf: &Self::Leaf, rows: Range<usize>, from: Self::Bound, to: Self::Bound) -> Option<usize>;
 }
 
 impl Ranged for Ints {
     type Bound = i64;
-    unsafe fn find_between(leaf: *mut u8, rows: Range<usize>, from: i64, to: i64) -> usize {
-        // SAFETY: same contract.
-        unsafe { array_integer::int_find_first_in_range(leaf, from, to, rows.start, rows.end) }
+    fn find_between(leaf: &Array, mut rows: Range<usize>, from: i64, to: i64) -> Option<usize> {
+        let (least, greatest) = leaf.bounds();
+        if greatest < from || least > to {
+            return None;
+        }
+        rows.find(|&row| (from..=to).contains(&leaf.get(row)))
     }
 }
 
 impl Ranged for NullableInts {
     type Bound = i64;
-    unsafe fn find_between(leaf: *mut u8, rows: Range<usize>, from: i64, to: i64) -> usize {
-        // SAFETY: same contract.
-        unsafe { array_integer::find_first_in_range(leaf, from, to, rows.start, rows.end) }
+    fn find_between(leaf: &leaf::NullableInts, rows: Range<usize>, from: i64, to: i64) -> Option<usize> {
+        leaf.find_between(from, to, rows)
     }
 }
 
 impl Ranged for Timestamps {
     type Bound = (i64, i32);
-    unsafe fn find_between(leaf: *mut u8, rows: Range<usize>, from: (i64, i32), to: (i64, i32)) -> usize {
+    fn find_between(leaf: &leaf::Timestamps, rows: Range<usize>, from: (i64, i32), to: (i64, i32)) -> Option<usize> {
         let bound = |(seconds, nanoseconds)| Timestamp { seconds, nanoseconds, is_null: false };
-        // SAFETY: same contract.
-        unsafe { array_timestamp::find_first_in_range(leaf, bound(from), bound(to), rows.start, rows.end) }
+        leaf.find_between(bound(from), bound(to), rows)
     }
 }
 
 impl<C: Ranged> Reader<C> {
     pub(super) fn find_between(&self, rows: Range<usize>, from: C::Bound, to: C::Bound) -> Option<usize> {
-        if rows.is_empty() {
-            return None;
-        }
-        // SAFETY: the leaf has the rows, and is as this type says.
-        let row = unsafe { C::find_between(self.leaf(rows.end), rows, from, to) };
-        (row != usize::MAX).then_some(row)
+        if rows.is_empty() { None } else { C::find_between(self.leaf(), rows, from, to) }
     }
 }

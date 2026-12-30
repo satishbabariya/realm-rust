@@ -192,7 +192,6 @@ int main()
     SZ(Mixed);
     OFF(Mixed, m_type);
     OFF(Mixed, decimal_val);
-    std::printf("pub const Mixed_TYPE_DECIMAL: u32 = %d;\n", int(type_Decimal));
     std::printf("pub const OPTIONAL_BID32_SIZE: usize = %zu;\n", sizeof(std::optional<Decimal128::Bid32>));
     std::printf("pub const OPTIONAL_BID64_SIZE: usize = %zu;\n", sizeof(std::optional<Decimal128::Bid64>));
 
@@ -276,8 +275,6 @@ int main()
     std::printf("pub const OPTIONAL_OBJECTID_SIZE: usize = %zu;\n", sizeof(std::optional<ObjectId>));
     std::printf("pub const OPTIONAL_UUID_SIZE: usize = %zu;\n", sizeof(std::optional<UUID>));
     std::printf("pub const NodeHeader_wtype_Multiply: i32 = %d;\n", int(NodeHeader::wtype_Multiply));
-    OFF(Mixed, id_val);
-    OFF(Mixed, uuid_val);
     std::printf("pub const Mixed_TYPE_OBJECTID: u32 = %d;\n", int(Mixed(ObjectId()).m_type));
     std::printf("pub const Mixed_TYPE_UUID: u32 = %d;\n", int(Mixed(UUID()).m_type));
     {
@@ -373,8 +370,6 @@ int main()
         alignas(Cluster) static char cbuf[sizeof(Cluster)];
         auto* cl = reinterpret_cast<Cluster*>(cbuf);
         const ArrayParent* cp = cl;
-        std::printf("pub const Cluster_ARRAYPARENT_BASE: usize = %zu;\n",
-                    size_t(reinterpret_cast<const char*>(cp) - cbuf));
     }
     SZ(ClusterNodeState);
     OFF(ClusterNodeState, mem);

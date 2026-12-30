@@ -4,7 +4,7 @@ use super::path::{ColumnKey, Elem};
 use super::*;
 use crate::bpt::{with_tree, Tree};
 use crate::bplustree::TreeRef;
-use crate::cluster::leaf::{Kind, Leaf, LeafBuf};
+use crate::leaf::Leaf;
 use crate::cluster::Cluster;
 use crate::collection_parent::elem::{MixE, StrE};
 use crate::dictionary::Dictionary;
@@ -25,10 +25,8 @@ pub(crate) struct LinkMap {
     /// The base table, then the target of each link column.
     tables: Vec<TableRef>,
     only_unary_links: bool,
-    /// The leaf of the first link column in the cluster that is searched. It stays in place.
-    leaf: Option<Box<LeafBuf>>,
-    /// The accessor in `leaf`, which `set_cluster` constructed.
-    leaf_accessor: Option<(*mut u8, Kind)>,
+    /// The leaf of the first link column in the cluster that is searched.
+    leaf: Option<Leaf>,
 }
 
 impl Clone for LinkMap {
@@ -40,7 +38,6 @@ impl Clone for LinkMap {
             tables: self.tables.clone(),
             only_unary_links: self.only_unary_links,
             leaf: None,
-            leaf_accessor: None,
         }
     }
 }
@@ -132,28 +129,17 @@ impl LinkMap {
 
     /// `set_cluster(cluster)`
     pub(crate) fn set_cluster(&mut self, cluster: &Cluster) {
-        let alloc = table(&self.base_table()).allocator();
         let col = self.keys[0].col;
-        let kind = match self.link_types[0] {
-            COL_TYPE_LINK if is_list(col) => Kind::Key,
-            COL_TYPE_LINK if is_dictionary(col) => Kind::Int,
-            COL_TYPE_LINK => Kind::Key,
-            COL_TYPE_BACKLINK => Kind::Backlink,
-            _ => unreachable_code(),
-        };
-        let buf = self.leaf.get_or_insert_with(|| Box::new(LeafBuf::new()));
-        // SAFETY: the allocator is the one of the base table, which outlives the query. The buffer is on the heap
-        // and stays there.
-        let leaf = unsafe { buf.construct(kind, alloc) };
-        self.leaf_accessor = Some((leaf.as_ptr(), kind));
-        // SAFETY: the column is one of the table of the cluster.
-        unsafe { cluster.init_leaf(col, leaf) };
+        if !matches!(self.link_types[0], COL_TYPE_LINK | COL_TYPE_BACKLINK) {
+            unreachable_code()
+        }
+        let mut leaf = self.leaf.take().unwrap_or_else(|| table(&self.base_table()).new_leaf(col));
+        cluster.attach_leaf(col, &mut leaf);
+        self.leaf = Some(leaf);
     }
 
-    fn leaf(&self) -> Leaf<'_> {
-        let (leaf, kind) = self.leaf_accessor.expect("the link map has a cluster");
-        // SAFETY: `set_cluster` constructed an accessor of this kind there, in the buffer, which this owns.
-        unsafe { Leaf::from_ptr(leaf, kind) }
+    fn leaf(&self) -> &Leaf {
+        self.leaf.as_ref().expect("the link map has a cluster")
     }
 
     /// `collect_dependencies(tables)`
@@ -300,17 +286,16 @@ impl LinkMap {
         if is_collection(col) {
             let alloc = table(&self.base_table()).allocator();
             if is_dictionary(col) {
-                let ints = leaf.base();
-                // SAFETY: (all of these) the leaf is attached to the cluster, and `row` is one of its rows. The
-                // arrays are made on the stack and attached to the leaf, which outlives them.
+                let r = leaf.array().get_ref(row);
+                if r == 0 {
+                    return;
+                }
+                // SAFETY: (all of these) `r` is the ref of the dictionary of the object, in the file of the allocator.
+                // The arrays are made on the stack and only read.
                 unsafe {
-                    if ints.get(row) == 0 {
-                        return;
-                    }
                     let mut top = crate::abi::array::stack_array(alloc);
                     let top = top.ptr();
-                    top.set_parent(ints.as_array_parent(), row);
-                    top.init_from_parent();
+                    top.init_from_ref(r);
                     let attach = |tree: TreeRef<'_>, slot| {
                         tree.set_parent(top.as_array_parent(), slot);
                         tree.init_from_parent();
@@ -333,8 +318,7 @@ impl LinkMap {
                     });
                 }
             } else {
-                // SAFETY: as above. `ArrayList::get(row)` and `ArrayKey::get_as_ref(row)` both read the array.
-                let r = unsafe { leaf.base().get_as_ref(row) };
+                let r = leaf.array().get_ref(row);
                 if r != 0 {
                     // SAFETY: the ref is that of the list of the object, in the file of the allocator.
                     let attach = |tree: TreeRef<'_>| unsafe { crate::bplustree::base_init_from_ref(tree, r) };
@@ -361,12 +345,13 @@ impl LinkMap {
                 }
             }
         } else if ty == COL_TYPE_LINK {
-            // SAFETY: as above. `ArrayKey::get` is the stored value minus one.
-            let key = unsafe { leaf.base().get(row) }.wrapping_sub(1);
+            // `ArrayKey::get` is the stored value minus one.
+            let key = leaf.array().get(row).wrapping_sub(1);
             self.map_links_key(column + 1, key, f);
         } else if ty == COL_TYPE_BACKLINK {
-            for t in 0..leaf.backlink_count(row) {
-                if !self.map_links_key(column + 1, leaf.backlink(row, t), f) {
+            let backlinks = leaf.backlinks();
+            for t in 0..backlinks.count(row) {
+                if !self.map_links_key(column + 1, backlinks.key(row, t), f) {
                     break;
                 }
             }

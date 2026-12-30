@@ -18,8 +18,7 @@ use crate::logger::{level, LogCategory, Logger};
 use crate::obj::Obj;
 use crate::printable::Printable;
 use crate::serializer::SerialisationState;
-use crate::table::aggregates::{self as agg, AggLeaf, Extreme};
-use crate::cluster::leaf::Leaf;
+use crate::table::aggregates::{self as agg, Extreme};
 use crate::table::misc::get_logger;
 use crate::table::{Table, TableVersion, TableVersions};
 use crate::table_view::{DescriptorOrdering, TableView};
@@ -79,23 +78,28 @@ impl Query {
         self.conditions().matches_object(object) // Throws
     }
 
-    /// Gives the state the objects that match, with their values in a column that has arrays of this type.
-    fn run(&self, state: &mut QueryState, values: Option<(i64, AggLeaf)>) {
+    /// Gives the state the objects that match.
+    fn run(&self, state: &mut QueryState) {
         let conditions = &mut *self.init(); // Throws
         let clusters = &self.table().clusters;
-        let value = |object: &Obj| values.map_or(Mixed::NULL, |(column, _)| object.value(column));
+        let column = state.column();
+        let value = |object: &Obj| column.map_or(Mixed::NULL, |column| object.value(column));
         if let Some(list) = self.list() {
             for ndx in 0..list.len() {
                 let object = list.object(ndx); // Throws
-                let is_match = (values.is_none() || object.is_valid()) && conditions.matches_object(&object); // Throws
+                let is_match = (column.is_none() || object.is_valid()) && conditions.matches_object(&object); // Throws
                 if is_match && !state.match_object(object.key, value(&object)) {
                     break;
                 }
             }
         } else if let Some(found) = conditions.take_indexed() {
-            for ndx in 0..conditions.indexed_len(found) {
+            let len = conditions.indexed_len(found);
+            if column.is_none() && conditions.active() == 0 && state.count_all(len) {
+                return;
+            }
+            for ndx in 0..len {
                 let key = conditions.indexed_key(found, ndx);
-                let goes_on = if values.is_none() && conditions.active() == 0 {
+                let goes_on = if column.is_none() && conditions.active() == 0 {
                     state.match_object(key, Mixed::NULL)
                 } else {
                     let object = clusters.get(key); // Throws
@@ -106,53 +110,41 @@ impl Query {
                 }
             }
         } else {
-            let mut traverse = |leaf: Option<Leaf<'_>>| {
-                // Throws
-                clusters.traverse(|cluster| {
-                    // SAFETY: nothing changes the cluster during the run. The leaf is of the type of the column, and has the
-                    // values of these rows.
-                    unsafe {
-                        conditions.set_cluster(cluster); // Throws
-                        if let (Some(leaf), Some((column, _))) = (leaf, values) {
-                            cluster.init_leaf(column, leaf); // Throws
-                        }
-                        state.set_rows(cluster, leaf.as_ref());
-                        conditions.aggregate(cluster, state); // Throws
-                    }
-                    if state.is_full() { Step::Stop } else { Step::Next }
-                });
-            };
-            match values {
-                Some((_, kind)) => agg::with_leaf(self.table(), kind, |leaf| traverse(Some(leaf))),
-                None => traverse(None),
-            }
+            // Throws
+            clusters.traverse(|cluster| {
+                // SAFETY: nothing changes the cluster during the run.
+                unsafe { conditions.set_cluster(cluster) }; // Throws
+                state.set_cluster(cluster); // Throws
+                conditions.aggregate(cluster, state); // Throws
+                if state.is_full() { Step::Stop } else { Step::Next }
+            });
         }
     }
 
     // --- Aggregates --------------------------------------------------------------------------------------
 
     /// `aggregate<T>(state, column)`
-    fn aggregate(&self, state: &mut QueryState, column: i64, kind: AggLeaf) {
+    fn aggregate(&self, state: &mut QueryState) {
         if self.list().is_none() && !self.has_conditions() {
-            agg::aggregate(self.table(), state, column, kind); // Throws
+            agg::aggregate(self.table(), state); // Throws
         } else {
-            self.run(state, Some((column, kind))); // Throws
+            self.run(state); // Throws
         }
     }
 
     /// `sum(column)`
     pub(crate) fn sum(&self, column: i64) -> OptMixed {
-        agg::helper_sum(self.table(), column, |state, kind| self.aggregate(state, column, kind)) // Throws
+        agg::helper_sum(self.table(), column, |state| self.aggregate(state)) // Throws
     }
 
     /// `avg(column)`
     pub(crate) fn avg(&self, column: i64) -> OptMixed {
-        agg::helper_avg(self.table(), column, None, |state, kind| self.aggregate(state, column, kind)) // Throws
+        agg::helper_avg(self.table(), column, None, |state| self.aggregate(state)) // Throws
     }
 
     /// `min(column)` or `max(column)`
     pub(crate) fn extreme(&self, column: i64, extreme: Extreme) -> OptMixed {
-        agg::helper_minmax(self.table(), column, None, extreme, |state, kind| self.aggregate(state, column, kind)) // Throws
+        agg::helper_minmax(self.table(), column, None, extreme, |state| self.aggregate(state)) // Throws
     }
 
     // --- Finding -----------------------------------------------------------------------------------------
@@ -211,7 +203,7 @@ impl Query {
             return;
         }
         logger.start(self, c"Query find all: '%1', limit = %2", state.limit()); // Throws
-        self.run(state, None); // Throws
+        self.run(state); // Throws
         logger.end(c"Query found: %1, Duration: %2 us", Printable::uint(state.match_count() as u64)); // Throws
     }
 
@@ -283,7 +275,7 @@ impl Query {
     fn count_matches(&self, limit: usize) -> usize {
         // C++ does not look at the limit if there is a list.
         let mut state = QueryState::new(if self.list().is_some() { usize::MAX } else { limit }, Collect::Count);
-        self.run(&mut state, None); // Throws
+        self.run(&mut state); // Throws
         state.match_count()
     }
 

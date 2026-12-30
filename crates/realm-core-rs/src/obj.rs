@@ -2,9 +2,6 @@
 //!
 //! `const` member functions refresh the accessor, so all fields but the key are cells.
 //!
-//! Leaf accessors are built on the Rust stack exactly as the oracle builds them (cluster/leaf.rs),
-//! and the calls that the oracle makes out of line are made in its order.
-//!
 //! The submodules have the getters (get.rs), the C++ names (exports.rs), the setters (set.rs), the
 //! backlinks (backlinks.rs), the collections (collections.rs), the paths (path.rs) and the
 //! comparison of values (compare.rs). The vtables of the local classes are in rtti.rs.
@@ -19,7 +16,6 @@ use core::mem::offset_of;
 use crate::abi::array::MemRef;
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
-use crate::cluster::leaf::{Kind, LeafBuf};
 use crate::cluster_tree::ClusterTree;
 use crate::db::{p_bytes, Printable};
 use crate::error_codes::code;
@@ -305,15 +301,9 @@ impl Obj {
     }
 
     /// The key that a value in a column of `Mixed` has. It is 0 if the value has none.
-    ///
-    /// # Safety
-    /// The table must have a column with this index that has values of any type.
-    unsafe fn collection_key(&self, idx: u32) -> i64 {
+    fn collection_key(&self, idx: u32) -> i64 {
         self.refresh(); // Throws
-        // SAFETY: same contract. The accessor is up to date now.
-        unsafe {
-            self.with_leaf(Kind::Mixed, idx, |leaf, row| crate::array_mixed::get_key(leaf.as_ptr(), row)) // Throws
-        }
+        self.current_leaf(idx).mixed().key(self.row.get()) // Throws
     }
 
     /// `build_index(ColKey)`: a [`stable_index`] for the collection in a column.
@@ -324,8 +314,7 @@ impl Obj {
         if col_has(col, ATTR_COLLECTION) {
             return stable_index(col, 0);
         }
-        // SAFETY: same contract.
-        stable_index(col, unsafe { self.collection_key(col_idx(col)) }) // Throws
+        stable_index(col, self.collection_key(col_idx(col))) // Throws
     }
 
     /// `check_index(StableIndex)`: whether the collection of the index still exists.
@@ -333,8 +322,7 @@ impl Obj {
     /// # Safety
     /// The index must be from [`build_index`](Self::build_index), for an object of this table.
     unsafe fn check_index(&self, index: u64) -> bool {
-        // SAFETY: same contract.
-        si_is_collection(index) || unsafe { self.collection_key(si_index(index)) } == si_salt(index) // Throws
+        si_is_collection(index) || self.collection_key(si_index(index)) == si_salt(index) // Throws
     }
 
     /// `throw NotNullable(class_name, column_name)`

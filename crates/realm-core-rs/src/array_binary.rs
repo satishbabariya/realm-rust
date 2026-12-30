@@ -32,18 +32,13 @@ use crate::abi::layout as L;
 use crate::array_blob::BinaryData;
 use crate::array_blobs_big::{self as big, BigBlobs};
 use crate::array_blobs_small::{self as small, SmallBlobs};
-use crate::types::Mixed;
 
 /// `ArrayBinary::small_blob_max_size`
 const SMALL_BLOB_MAX_SIZE: usize = 64;
 
-/// `type_Binary` (4) + 1, the `Mixed::m_type` of a non-null binary.
-const MIXED_TYPE_BINARY: u32 = 5;
-
 /// The `add_zero_term`/`is_string` argument of the blob leaves: binaries are
 /// stored without a terminator.
 const NO_ZERO_TERM: u32 = 0;
-
 
 /// The C++ object.
 ///
@@ -191,16 +186,6 @@ pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
     }
 }
 
-/// `void ArrayBinary::init_from_parent()`
-///
-/// # Safety
-/// `this` must be constructed and have a parent that holds the ref of a binary
-/// leaf.
-pub unsafe extern "C" fn init_from_parent(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { init_from_ref(this, Leaf::of(this).root().get_ref_from_parent()) }
-}
-
 /// `size_t ArrayBinary::size() const`
 ///
 /// # Safety
@@ -326,26 +311,6 @@ pub unsafe extern "C" fn get_at(this: *const u8, ndx: usize, pos: *mut usize) ->
             Leaf::Big(leaf) => big::get_at(leaf.0 .0, ndx, pos),
         }
     }
-}
-
-/// `Mixed ArrayBinary::get_any(size_t) const override` → `Mixed(get(ndx))`.
-/// `Mixed` is returned through `sret`. As in C++, a null value sets only the
-/// type, and the padding is never written.
-///
-/// # Safety
-/// As for [`get`], and `ret` must be writable.
-pub unsafe extern "C" fn get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
-    // SAFETY: same contract.
-    unsafe {
-        let v = get(this, ndx);
-        if v.is_null() {
-            (*ret).m_type = 0;
-        } else {
-            (*ret).m_type = MIXED_TYPE_BINARY;
-            (*ret).w = [v.data as u64, v.size as u64];
-        }
-    }
-    ret
 }
 
 /// `bool ArrayBinary::is_null(size_t) const`

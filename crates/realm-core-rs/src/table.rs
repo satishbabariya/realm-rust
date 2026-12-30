@@ -36,12 +36,10 @@ use crate::types::TableRef;
 pub(crate) mod aggregates;
 pub(crate) mod columns;
 pub(crate) mod index;
-mod leaf;
 pub(crate) mod migrations;
 pub(crate) mod misc;
 pub(crate) mod nullability;
 pub(crate) mod objects;
-pub(crate) mod queries;
 mod tree;
 
 core::arch::global_asm!(include_str!("table/rtti.s"), options(att_syntax));

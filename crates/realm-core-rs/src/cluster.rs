@@ -3,8 +3,7 @@
 //!
 //! A cluster is an array of refs. Slot 0 has the array of the keys (the general form), or a tagged
 //! number of objects (the compact form, for the keys from 0 to that number). Slot `1 + i` has the
-//! leaf of the column with index `i`. Each access to a leaf constructs an accessor for it on the
-//! stack, as C++ does (see `cluster/leaf.rs`).
+//! leaf of the column with index `i`. Each access to a leaf makes an accessor for it (see `leaf.rs`).
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -16,23 +15,22 @@ pub(crate) mod leaf;
 
 use core::cell::Cell;
 use core::mem::offset_of;
-use core::ops::Deref;
+use core::marker::PhantomData;
+use core::ops::{Deref, DerefMut};
 
 pub(crate) use erase::{cluster_erase, cluster_nullify_incoming_links};
 pub(crate) use erase::{cluster_remove_backlinks_keys, cluster_remove_backlinks_links};
 pub(crate) use field_values::field_values_insert;
-use leaf::{Kind, Leaf, LeafBuf};
 
 use crate::abi::array::{
     construct_array_at, destroy_deep_ref, get_size_from_header, translate, ArrayCell, LocalArray, MemRef,
 };
 use crate::abi::layout as L;
 use crate::array::get_from_header;
+use crate::leaf::{Accessor, Kind, Leaf};
 use crate::array_unsigned::UnsignedCell;
-use crate::bpt::Bpt;
 use crate::cluster_tree::{ClusterTree, FieldValue};
 use crate::cluster_tree::node::{Node, NodeBuf};
-use crate::collection_parent::elem::LinkE;
 use crate::error_codes::code;
 use crate::libstdcxx::StdVec;
 use crate::obj::{Obj, State, NULL_KEY};
@@ -45,7 +43,6 @@ use crate::table::{
 };
 use crate::throw::{throw, throw_format, Class};
 use crate::types::{data_type, Mixed, ObjLink, Printable, StringData};
-use crate::array_mixed;
 
 /// The slot of the first column. The keys come before it.
 const FIRST_COLUMN: usize = 1;
@@ -112,11 +109,6 @@ impl ClusterNode {
         self.keys.is_attached().then_some(&self.keys)
     }
 
-    /// `m_keys.is_attached() ? &m_keys : nullptr`, an `ArrayUnsigned`.
-    pub(crate) fn key_array(&self) -> *const u8 {
-        self.keys().map_or(core::ptr::null(), |keys| (&raw const *keys).cast())
-    }
-
     /// `get_key_value(ndx)`: the key of an object without the offset.
     pub(crate) fn key_value(&self, ndx: usize) -> u64 {
         self.keys().map_or(ndx as u64, |keys| keys.get(ndx))
@@ -148,8 +140,24 @@ impl Deref for Cluster {
     }
 }
 
+/// The accessor of the leaf of a column in a cluster. The array of the cluster gets the new ref if the leaf moves.
+pub(crate) struct ColumnLeaf<'a>(Leaf, PhantomData<&'a Cluster>);
+
+impl Deref for ColumnLeaf<'_> {
+    type Target = Leaf;
+    fn deref(&self) -> &Leaf {
+        &self.0
+    }
+}
+
+impl DerefMut for ColumnLeaf<'_> {
+    fn deref_mut(&mut self) -> &mut Leaf {
+        &mut self.0
+    }
+}
+
 /// The accessor class for the leaf of a column, or `None` if no column has such a type.
-fn leaf_kind(col_key: i64) -> Option<Kind> {
+pub(crate) fn leaf_kind(col_key: i64) -> Option<Kind> {
     let attributes = col_attrs(col_key);
     if attributes & ATTR_COLLECTION != 0 {
         return Some(Kind::Ref);
@@ -172,6 +180,15 @@ fn leaf_kind(col_key: i64) -> Option<Kind> {
         COL_TYPE_BACKLINK => Kind::Backlink,
         _ => return None,
     })
+}
+
+impl Table {
+    /// An accessor for the leaves of a column, which is not attached.
+    pub(crate) fn new_leaf(&self, col_key: i64) -> Leaf {
+        let kind = leaf_kind(col_key).expect("the column has a valid type");
+        // SAFETY: the allocator is that of the table, which outlives the accessors of its clusters.
+        unsafe { Leaf::new(kind, self.allocator()) }
+    }
 }
 
 /// `REALM_UNREACHABLE()` at a line of `cluster.cpp`.
@@ -340,11 +357,6 @@ impl Cluster {
         }
     }
 
-    /// `get_col_key(ndx_in_parent)`: the column of the leaf in a slot.
-    pub(crate) fn column_key(&self, slot: usize) -> i64 {
-        self.table().leaf_ndx2colkey((slot as u32).wrapping_sub(1) as usize)
-    }
-
     /// The accessor class for the leaf of a column. The strings of an enumerated column are integers
     /// there.
     fn stored_kind(&self, col_key: i64) -> Option<Kind> {
@@ -355,30 +367,39 @@ impl Cluster {
         }
     }
 
-    /// Runs `f` with an accessor of the leaf of a column. `kind` is its class.
-    ///
-    /// # Safety
-    /// The table must have the column. `kind` must be that of [`leaf_kind`] or [`Self::stored_kind`].
-    unsafe fn with_leaf_as<R>(&self, kind: Kind, col_key: i64, f: impl FnOnce(Leaf<'_>) -> R) -> R {
+    /// The accessor of the leaf of a column. `kind` is that of [`leaf_kind`] or [`Self::stored_kind`].
+    fn leaf_of_kind(&self, kind: Kind, col_key: i64) -> ColumnLeaf<'_> {
         let col_ndx = col_index(col_key);
-        let mut buffer = LeafBuf::new();
-        // SAFETY: same contract. The cluster outlives the accessor, which stays in place.
-        let leaf = unsafe {
-            let leaf = buffer.construct(kind, self.array.allocator());
-            leaf.set_parent(self.array.as_array_parent(), col_ndx + FIRST_COLUMN);
+        // SAFETY: the table has the column, whose leaf has this format. The result borrows the cluster, so its array outlives
+        // the accessor.
+        unsafe {
+            let mut leaf = Leaf::new(kind, self.array.allocator());
             leaf.set_spec(self.tree(), col_ndx);
+            leaf.set_parent(self.array.as_array_parent(), col_ndx + FIRST_COLUMN);
             leaf.init_from_parent();
-            leaf
-        };
-        f(leaf)
+            ColumnLeaf(leaf, PhantomData)
+        }
     }
 
-    /// Runs `f` with an accessor of the leaf of a column.
-    pub(crate) fn with_leaf<R>(&self, col_key: i64, f: impl FnOnce(Leaf<'_>) -> R) -> R {
+    /// The accessor of the leaf of a column.
+    pub(crate) fn leaf(&self, col_key: i64) -> ColumnLeaf<'_> {
         assert!(self.table().leaf_ndx2colkey(col_index(col_key)) == col_key);
-        let kind = leaf_kind(col_key).expect("the column has a valid type");
-        // SAFETY: the table has the column.
-        unsafe { self.with_leaf_as(kind, col_key, f) }
+        self.leaf_of_kind(leaf_kind(col_key).expect("the column has a valid type"), col_key)
+    }
+
+    /// Attaches `leaf` to the leaf of a column, to read it until the cluster changes. Throws if the table does not have the
+    /// column, and panics if the kind is not the one for it.
+    pub(crate) fn attach_leaf(&self, col_key: i64, leaf: &mut Leaf) {
+        assert!(leaf_kind(col_key) == Some(leaf.kind()));
+        if let Some(table) = self.tree().owner() {
+            table.check_column(col_key); // Throws
+        }
+        let col_ndx = col_index(col_key);
+        // SAFETY: the leaf of the column has the format for the kind.
+        unsafe {
+            leaf.set_spec(self.tree(), col_ndx);
+            leaf.init_from_ref(self.array.get_ref(col_ndx + FIRST_COLUMN));
+        }
     }
 
     /// `init_leaf(ColKey, ArrayPayload*)`: attaches `leaf` to the leaf of a column. Throws if the table
@@ -387,7 +408,7 @@ impl Cluster {
     /// # Safety
     /// `leaf` must be of the class for the column. It is not used after the cluster changes in
     /// another way.
-    pub(crate) unsafe fn init_leaf(&self, col_key: i64, leaf: Leaf<'_>) {
+    pub(crate) unsafe fn init_leaf(&self, col_key: i64, leaf: leaf::Leaf<'_>) {
         if let Some(table) = self.tree().owner() {
             table.check_column(col_key); // Throws
         }
@@ -418,15 +439,10 @@ pub fn cluster_create(this: &Cluster) {
             array.push(0); // Throws
         }
         let kind = this.stored_kind(col_key).unwrap_or_else(|| unreachable_at(193));
-        let mut buffer = LeafBuf::new();
-        // SAFETY: the allocator and the array outlive the accessor, which stays in place.
-        let leaf = unsafe {
-            let leaf = buffer.construct(kind, array.allocator());
-            leaf.create(); // Throws
-            leaf.set_parent(array.as_array_parent(), slot);
-            leaf
-        };
-        leaf.update_parent(); // Throws
+        // SAFETY: the allocator outlives the accessor.
+        let mut leaf = unsafe { Leaf::new(kind, array.allocator()) };
+        leaf.create(); // Throws
+        array.set(slot, leaf.node_ref() as i64); // Throws
     }
     array.ensure_size(array.len() * 8); // Throws
     array.clear_missing_parent_update();
@@ -476,11 +492,10 @@ pub extern "C-unwind" fn cluster_insert_column(this: &Cluster, col_key: i64) {
     let array = &this.array;
     let slot = col_index(col_key) + FIRST_COLUMN;
     let kind = leaf_kind(col_key).unwrap_or_else(|| unreachable_at(649));
-    let mut buffer = LeafBuf::new();
-    // SAFETY: the allocator outlives the accessor, which stays in place.
-    let leaf = unsafe { buffer.construct(kind, array.allocator()) };
+    // SAFETY: the allocator outlives the accessor.
+    let mut leaf = unsafe { Leaf::new(kind, array.allocator()) };
     if kind == Kind::Ref {
-        leaf.array().create(L::NodeHeader_type_HasRefs, false, this.len(), 0); // Throws
+        leaf.array_mut().create(L::NodeHeader_type_HasRefs, false, this.len(), 0); // Throws
     } else {
         leaf.create(); // Throws
         for _ in 0..this.len() {
@@ -493,9 +508,9 @@ pub extern "C-unwind" fn cluster_insert_column(this: &Cluster, col_key: i64) {
         array.push(0); // Throws
     }
     if slot == array.len() {
-        array.push(leaf.get_ref() as i64); // Throws
+        array.push(leaf.node_ref() as i64); // Throws
     } else {
-        array.set(slot, leaf.get_ref() as i64); // Throws
+        array.set(slot, leaf.node_ref() as i64); // Throws
     }
 }
 
@@ -535,47 +550,39 @@ impl Cluster {
     /// `do_insert_key(ndx, col, value, origin_key)`
     fn insert_key(&self, ndx: usize, col_key: i64, value: &Mixed, origin_key: i64) {
         let target_key = if value.is_null() { NULL_KEY } else { value.int_val() };
-        self.with_leaf(col_key, |leaf| {
-            leaf.array().insert(ndx, target_key.wrapping_add(1)); // Throws
-            if target_key != NULL_KEY {
-                let backlink_col = get_opposite_column(self.table(), col_key);
-                let target_table = opposite_table(self.table(), col_key); // Throws
-                target_table.clusters.get(target_key).add_backlink(backlink_col, origin_key); // Throws
-            }
-        })
+        self.leaf(col_key).array_mut().insert(ndx, target_key.wrapping_add(1)); // Throws
+        if target_key != NULL_KEY {
+            let backlink_col = get_opposite_column(self.table(), col_key);
+            let target_table = opposite_table(self.table(), col_key); // Throws
+            target_table.clusters.get(target_key).add_backlink(backlink_col, origin_key); // Throws
+        }
     }
 
     /// `do_insert_mixed(ndx, col, value, origin_key)`
     fn insert_mixed(&self, ndx: usize, col_key: i64, value: &Mixed, origin_key: i64) {
-        self.with_leaf(col_key, |leaf| {
-            assert!(ndx <= leaf.len());
-            // SAFETY: the leaf is of this class. The data of a value for a field is readable.
-            unsafe { array_mixed::insert(leaf.as_ptr(), ndx, *value) }; // Throws
-            if value.is_type(data_type::TYPED_LINK) {
-                let fail = |message| throw(Class::IllegalOperation, code::IllegalOperation, message);
-                if self.table().is_asymmetric() {
-                    fail(b"Object value not supported in asymmetric table");
-                }
-                let target_table = self.group().attached_table(value.link().table); // Throws
-                if target_table.is_asymmetric() {
-                    fail(b"Ephemeral object value not supported");
-                }
-                self.add_backlink(col_key, value.link(), target_table, origin_key); // Throws
+        // SAFETY: the data of a value for a field is readable.
+        unsafe { self.leaf(col_key).mixed_mut().insert(ndx, value) }; // Throws
+        if value.is_type(data_type::TYPED_LINK) {
+            let fail = |message| throw(Class::IllegalOperation, code::IllegalOperation, message);
+            if self.table().is_asymmetric() {
+                fail(b"Object value not supported in asymmetric table");
             }
-        })
+            let target_table = self.group().attached_table(value.link().table); // Throws
+            if target_table.is_asymmetric() {
+                fail(b"Ephemeral object value not supported");
+            }
+            self.add_backlink(col_key, value.link(), target_table, origin_key); // Throws
+        }
     }
 
     /// `do_insert_link(ndx, col, value, origin_key)`
     fn insert_link(&self, ndx: usize, col_key: i64, value: &Mixed, origin_key: i64) {
         let link = if value.is_null() { ObjLink::NULL } else { value.link() };
-        self.with_leaf(col_key, |leaf| {
-            // SAFETY: a link has no data.
-            unsafe { LinkE::insert(leaf, ndx, link) }; // Throws
-            if link.truthy() {
-                let target_table = self.group().attached_table(link.table); // Throws
-                self.add_backlink(col_key, link, target_table, origin_key); // Throws
-            }
-        })
+        self.leaf(col_key).links_mut().insert(ndx, link); // Throws
+        if link.truthy() {
+            let target_table = self.group().attached_table(link.table); // Throws
+            self.add_backlink(col_key, link, target_table, origin_key); // Throws
+        }
     }
 
     /// `insert_row(ndx, key, values)`: adds an object. The columns without a value get the default one.
@@ -604,8 +611,7 @@ impl Cluster {
                     let is_nullable = attributes & ATTR_NULLABLE != 0;
                     // SAFETY: a value with a pointer has one if the class needs that. Its data is
                     // readable. The bits of any other value are valid for each class.
-                    self.with_leaf(col_key, |leaf| unsafe { leaf.insert_value(ndx, &value, is_nullable) })
-                    // Throws
+                    unsafe { self.leaf(col_key).insert_value(ndx, &value, is_nullable) } // Throws
                 }
                 None => {}
             }
@@ -617,13 +623,7 @@ impl Cluster {
     fn move_to(&self, ndx: usize, new_leaf: &Cluster, offset: i64) {
         for col_key in self.table().all_columns() {
             let Some(kind) = self.stored_kind(col_key) else { continue };
-            // SAFETY: the clusters are of the same table, which has the column. The class is the one
-            // for the leaf.
-            unsafe {
-                self.with_leaf_as(kind, col_key, |from| {
-                    new_leaf.with_leaf_as(kind, col_key, |to| from.move_to(to, ndx)) // Throws
-                })
-            }
+            self.leaf_of_kind(kind, col_key).move_to(&mut new_leaf.leaf_of_kind(kind, col_key), ndx) // Throws
         }
         let (Some(keys), Some(new_keys)) = (self.keys(), new_leaf.keys()) else {
             panic!("a cluster in the compact form can't be divided");

@@ -90,6 +90,8 @@ pub(crate) mod cluster;
 pub(crate) mod dictionary;
 #[cfg(not(test))]
 pub(crate) mod query_engine;
+#[cfg(not(test))]
+pub(crate) mod leaf;
 pub(crate) mod needles;
 #[cfg(not(test))]
 pub(crate) mod expr;

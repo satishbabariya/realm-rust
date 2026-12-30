@@ -3,14 +3,13 @@
 //! Each does what C++ does in the same order: update the accessor, check the column and the value,
 //! change the search index, write the leaf, then tell the replication.
 
-use super::get::{column_kind, LinkKey};
 use super::*;
 use crate::abi::array::{stack_array, ArrayPtr};
-use crate::cluster::leaf::Leaf;
 use crate::collection::base::CollectionType;
 use crate::collection_parent::generate_key;
 use crate::dictionary::Dictionary;
 use crate::index_string::handle::Index;
+use crate::leaf::{Accessor, Leaf};
 use crate::lst::mixed::LstMixed;
 use crate::table::columns::remove_recursive;
 use crate::table::objects::{create_linked_object, create_object};
@@ -40,30 +39,18 @@ fn column_type_name(column_type: u64) -> &'static [u8] {
 impl Obj {
     /// Runs `change` with the leaf of a column and the row of the object in it. Then the accessor and
     /// the parents get the ref of the cluster, which is another one if it was in the file.
-    ///
-    /// # Safety
-    /// The table must have a column with this index, and `kind` must be a class that can read and
-    /// write the leaves of the column. `change` must leave the size of the leaf as it is.
-    pub(super) unsafe fn change_leaf<R>(
-        &self,
-        kind: Kind,
-        idx: u32,
-        change: impl FnOnce(Leaf, usize) -> R,
-    ) -> R {
+    /// `change` must leave the size of the leaf as it is.
+    pub(super) fn change_leaf<R>(&self, idx: u32, change: impl FnOnce(&mut Leaf, usize) -> R) -> R {
         self.refresh(); // Throws
         let table = self.table(); // Throws
         // SAFETY: the allocator of the table lives as long as the table.
         let mut fallback = unsafe { stack_array(table.allocator()) };
-        let mut buf = LeafBuf::new();
-        // SAFETY: same contract. The arrays stay in place. The memory is that of the cluster of the
-        // object, which has a slot for the column.
+        let mut leaf = self.current_leaf(idx);
+        // SAFETY: the arrays stay in place. The memory is that of the cluster of the object, which has a slot for the column.
         unsafe {
             let fields = ArrayPtr(self.tree().fields_accessor(fallback.ptr(), self.mem.get()));
-            let leaf = buf.construct(kind, table.allocator());
             leaf.set_parent(fields.0.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
-            leaf.set_spec(&table.clusters, idx as usize);
-            leaf.init_from_parent();
-            let result = change(leaf, self.row.get()); // Throws
+            let result = change(&mut leaf, self.row.get()); // Throws
             self.sync(fields); // Throws
             result
         }
@@ -118,12 +105,12 @@ impl Obj {
 
     /// Stores a value in a column that is not a collection. The value must be null or of the type of
     /// the column, which must not be one of links or of values of any type.
-    fn write_field(&self, col: i64, kind: Kind, value: Mixed, is_default: bool) {
+    fn write_field(&self, col: i64, value: Mixed, is_default: bool) {
         assert!(!col_has(col, ATTR_COLLECTION));
         self.set_in_index(col, &value); // Throws
         self.table().bump_content_version();
-        // SAFETY: the table has the column, whose key says the class. The value is of its type.
-        unsafe { self.change_leaf(kind, col_idx(col), |leaf, row| leaf.set_value(row, &value)) }; // Throws
+        // SAFETY: the value is of the type of the column. Its data is readable.
+        self.change_leaf(col_idx(col), |leaf, row| unsafe { leaf.set_value(row, &value) }); // Throws
         self.replicate_set(col, value, is_default); // Throws
     }
 
@@ -146,8 +133,7 @@ impl Obj {
         if value.is_type(data_type::BINARY) && len > MAX_BINARY_LEN {
             throw_logic_error(code::LimitExceeded, b"Binary too big");
         }
-        let kind = column_kind(col).expect("this type has a class");
-        self.write_field(col, kind, value, is_default); // Throws
+        self.write_field(col, value, is_default); // Throws
     }
 
     /// `set<Mixed>(ColKey, Mixed, bool)`
@@ -166,8 +152,7 @@ impl Obj {
         let table = self.table(); // Throws
         let mut state = CascadeState::new(MODE_STRONG);
         let mut recurse = false;
-        // SAFETY: the accessor is up to date, and the table has the column.
-        let old: Mixed = unsafe { self.current_field(col_idx(col)) }; // Throws
+        let old = self.field(col_idx(col)); // Throws
         // SAFETY: the data of both values is readable.
         let is_same = || unsafe { crate::mixed::compare(&value, &old) == 0 };
         if value.m_type != old.m_type || !is_same() {
@@ -189,16 +174,15 @@ impl Obj {
             let indexed = if value.is_unresolved_link() { Mixed::NULL } else { value };
             self.set_in_index(col, &indexed); // Throws
             table.bump_content_version();
-            // SAFETY: the table has the column.
-            unsafe {
-                self.change_leaf(Kind::Mixed, col_idx(col), |leaf, row| {
-                    leaf.set_mixed(row, value); // Throws
-                    if value.is_type(data_type::DICTIONARY) || value.is_type(data_type::LIST) {
-                        // The nested collection has a key, so that others can see if it is replaced.
-                        leaf.set_key(row, generate_key(0x10)); // Throws
-                    }
-                }) // Throws
-            };
+            self.change_leaf(col_idx(col), |leaf, row| {
+                let values = leaf.mixed_mut();
+                // SAFETY: the data of the value is readable.
+                unsafe { values.set(row, &value) }; // Throws
+                if value.is_type(data_type::DICTIONARY) || value.is_type(data_type::LIST) {
+                    // The nested collection has a key, so that others can see if it is replaced.
+                    values.set_key(row, generate_key(0x10)); // Throws
+                }
+            }); // Throws
         }
         self.replicate_set(col, value, is_default); // Throws
         if recurse {
@@ -215,7 +199,8 @@ impl Obj {
             CT_MIXED => self.set_mixed(col, value, is_default), // Throws
             CT_LINK => self.set_link_key(col, value.int_val(), is_default), // Throws
             CT_TYPEDLINK => self.set_typed_link(col, value.link(), is_default), // Throws
-            column_type if column_kind(col).is_some() => {
+            CT_BACKLINK => {}
+            column_type => {
                 // As in C++, a value of another type is read as one of this type. But then it has no
                 // data that it points to.
                 let has_data = |data_type| matches!(data_type, data_type::STRING | data_type::BINARY);
@@ -223,7 +208,6 @@ impl Obj {
                 let value = Mixed::new(column_type as i32, value.w);
                 self.set_field(col, column_type, value, is_default) // Throws
             }
-            _ => {}
         }
     }
 
@@ -241,30 +225,23 @@ impl Obj {
             }
             new
         };
-        let is_nullable = col_has(col, ATTR_NULLABLE);
         assert!(!col_has(col, ATTR_COLLECTION));
-        // SAFETY: the table has the column, whose key says the class.
-        unsafe {
-            match col_type(col) {
-                CT_MIXED => self.change_leaf(Kind::Mixed, col_idx(col), |leaf, row| {
-                    let old = leaf.get_mixed(row);
-                    if !old.is_type(data_type::INT) {
-                        throw_illegal_operation(b"Value not an int");
-                    }
-                    leaf.set_mixed(row, Mixed::from_int(add(old.int_val()))); // Throws
-                }),
-                CT_INT if is_nullable => self.change_leaf(Kind::IntNull, col_idx(col), |leaf, row| {
-                    let old = leaf.nullable_ints().get(row);
-                    let old = old.unwrap_or_else(|| throw_illegal_operation(b"No prior value"));
-                    leaf.nullable_ints().set(row, Some(add(old))); // Throws
-                }),
-                CT_INT => self.change_leaf(Kind::Int, col_idx(col), |leaf, row| {
-                    let old = leaf.array().get(row);
-                    leaf.array().set(row, add(old)); // Throws
-                }),
-                _ => throw_illegal_operation(b"Property not an int"),
-            } // Throws
-        }
+        self.change_leaf(col_idx(col), |leaf, row| match leaf {
+            Leaf::Mixed(values) => {
+                let old = values.get(row);
+                if !old.is_type(data_type::INT) {
+                    throw_illegal_operation(b"Value not an int");
+                }
+                // SAFETY: an integer has no data.
+                unsafe { values.set(row, &Mixed::from_int(add(old.int_val()))) } // Throws
+            }
+            Leaf::IntNull(ints) => {
+                let old = ints.get(row).unwrap_or_else(|| throw_illegal_operation(b"No prior value"));
+                ints.set(row, Some(add(old))) // Throws
+            }
+            Leaf::Int(ints) => ints.set(row, add(ints.get(row))), // Throws
+            _ => throw_illegal_operation(b"Property not an int"),
+        }); // Throws
         if let Some(repl) = table.repl() {
             repl.add_int(table, col, self.key, value); // Throws
         }
@@ -275,10 +252,8 @@ impl Obj {
         assert!(col_type(col) == CT_LINK && !col_has(col, ATTR_COLLECTION));
         self.refresh(); // Throws
         self.table().bump_content_version();
-        // SAFETY: the table has the column. The leaf has the key plus one, so that 0 is null.
-        unsafe {
-            self.change_leaf(Kind::Key, col_idx(col), |leaf, row| leaf.array().set(row, key.wrapping_add(1))) // Throws
-        }
+        // The leaf has the key plus one, so that 0 is null.
+        self.change_leaf(col_idx(col), |leaf, row| leaf.array_mut().set(row, key.wrapping_add(1))) // Throws
     }
 
     /// `set<ObjKey>(ColKey, ObjKey, bool)`: a link, or none for [`NULL_KEY`].
@@ -298,8 +273,7 @@ impl Obj {
                 throw_illegal_operation_fmt(c"Setting not allowed on embedded object: %1", &[name]);
             }
         }
-        // SAFETY: the accessor is up to date, and the table has the column.
-        let LinkKey(old_key) = unsafe { self.current_field(col_idx(col)) }; // Throws
+        let old_key = self.int_field(col_idx(col)).wrapping_sub(1); // Throws
         let mut state = CascadeState::new(MODE_STRONG);
         let mut recurse = false;
         if target_key != old_key {
@@ -322,21 +296,15 @@ impl Obj {
         assert!(!col_has(col, ATTR_COLLECTION));
         let table = self.table(); // Throws
         table.parent_group().expect("the table is in a group").validate(target); // Throws
-        // SAFETY: the table has the column.
-        let old: ObjLink = unsafe { self.field(col_idx(col)) }; // Throws
+        self.refresh(); // Throws
+        let old = self.current_leaf(col_idx(col)).links().get(self.row.get());
         let mut state = CascadeState::new(if key_unresolved(old.key) { MODE_ALL } else { MODE_STRONG });
         let mut recurse = false;
         if target != old {
             recurse = self.replace_backlink(col, old, target, &mut state); // Throws
             self.refresh(); // Throws
             table.bump_content_version();
-            // SAFETY: the table has the column.
-            unsafe {
-                self.change_leaf(Kind::TypedLink, col_idx(col), |leaf, row| {
-                    leaf.array().set(2 * row, (i64::from(target.table) + 1) & 0x7fff_ffff); // Throws
-                    leaf.array().set(2 * row + 1, target.key.wrapping_add(1)); // Throws
-                }) // Throws
-            }
+            self.change_leaf(col_idx(col), |leaf, row| leaf.links_mut().set(row, target)); // Throws
         }
         self.replicate_set(col, target.into(), is_default); // Throws
         if recurse {
@@ -376,13 +344,12 @@ impl Obj {
     /// `set_int(ColKey::Idx, int64_t)`: what the leaf has, without anything else that a setter does.
     ///
     /// # Safety
-    /// The table must have a column with this index that has integers, links, backlinks or
-    /// collections, and is not a nullable one of integers. The value must be good for it.
+    /// The column must have integers, links, backlinks or collections, and not be a nullable one of integers. The value must be
+    /// good for it.
     pub(super) unsafe fn set_int(&self, idx: u32, value: i64) {
         self.checked_refresh(); // Throws
         self.table().bump_content_version();
-        // SAFETY: same contract. All these leaves are arrays of integers.
-        unsafe { self.change_leaf(Kind::Int, idx, |leaf, row| leaf.array().set(row, value)) } // Throws
+        self.change_leaf(idx, |leaf, row| leaf.root_mut().set(row, value)) // Throws
     }
 
     /// `set_ref(ColKey::Idx, ref_type, CollectionType)`: as [`set_int`](Self::set_int), for a collection as the
@@ -395,9 +362,7 @@ impl Obj {
         self.checked_refresh(); // Throws
         self.table().bump_content_version();
         // SAFETY: same contract.
-        unsafe {
-            self.change_leaf(Kind::Mixed, idx, |leaf, row| leaf.set_mixed(row, collection_type.mixed(r#ref))) // Throws
-        }
+        self.change_leaf(idx, |leaf, row| unsafe { leaf.mixed_mut().set(row, &collection_type.mixed(r#ref)) }) // Throws
     }
 
     /// `set_null(ColKey, bool)`
@@ -411,9 +376,9 @@ impl Obj {
             self.throw_not_nullable(col);
         }
         self.checked_refresh(); // Throws
-        match column_kind(col) {
-            Some(kind) if kind != Kind::TypedLink => self.write_field(col, kind, Mixed::NULL, is_default), // Throws
-            _ => unreachable_code(2366),
+        match col_type(col) {
+            CT_TYPEDLINK | CT_BACKLINK => unreachable_code(2366),
+            _ => self.write_field(col, Mixed::NULL, is_default), // Throws
         }
     }
 

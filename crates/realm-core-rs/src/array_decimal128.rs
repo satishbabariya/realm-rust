@@ -36,7 +36,6 @@ use core::{ptr, slice};
 use crate::abi::array::ArrayPtr;
 use crate::abi::decimal::{bid32_eq, Decimal128};
 use crate::abi::layout as L;
-use crate::types::Mixed;
 
 const ARRAY_BASE: usize = L::ArrayDecimal128_ARRAY_BASE;
 const _: () = assert!(ARRAY_BASE == 8);
@@ -289,26 +288,6 @@ pub unsafe extern "C" fn find_first(this: *mut u8, value: Decimal128, start: usi
         elements.position(|e| decode(e).cxx_eq(&value))
     };
     found.map_or(NPOS, |i| start + i)
-}
-
-/// `Mixed ArrayDecimal128::get_any(size_t) const`: returns a 24-byte `Mixed`
-/// through the hidden sret pointer, which comes before `this`. As in C++, a null
-/// sets only the type, and the padding is never written.
-///
-/// # Safety
-/// As for [`get`], and `ret` must be writable.
-pub unsafe extern "C" fn get_any(ret: *mut Mixed, this: *mut u8, ndx: usize) -> *mut Mixed {
-    // SAFETY: same contract.
-    unsafe {
-        let v = get(this, ndx);
-        if v.is_null() {
-            (*ret).m_type = 0;
-        } else {
-            (*ret).m_type = L::Mixed_TYPE_DECIMAL + 1;
-            (*ret).w = v.w;
-        }
-    }
-    ret
 }
 
 /// `size_t ArrayDecimal128::upgrade_leaf(uint8_t width)` (protected): widen the

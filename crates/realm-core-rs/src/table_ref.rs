@@ -80,16 +80,6 @@ pub unsafe fn const_table_ref_arrow(this: *const TableRef) -> *const u8 {
     unsafe { table_ref_arrow(this) } // Throws
 }
 
-/// `Table& TableRef::operator*() const`
-///
-/// # Safety
-/// `this` must be a table ref. Its table must be null or an accessor whose memory the
-/// group still holds, even if the accessor is detached.
-pub unsafe fn table_ref_deref(this: *const TableRef) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { table_ref_arrow(this) } // Throws
-}
-
 /// `Table* TableRef::operator->() const`
 ///
 /// # Safety

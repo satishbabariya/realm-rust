@@ -5,7 +5,7 @@
 use super::nested::PathSearch;
 use super::property::{impl_property, table_of, Prop};
 use super::*;
-use crate::cluster::leaf::{Kind, Leaf, LeafBuf};
+use crate::leaf::Leaf;
 use crate::types::data_type as dt;
 
 /// How a property is read.
@@ -21,31 +21,24 @@ enum Mode {
 
 const CHUNK_SIZE: usize = 8;
 
-/// A leaf accessor on the heap, which stays in place for the cluster.
+/// The leaf accessor of an expression, attached to the leaf of a column in the cluster that is searched.
 #[derive(Default)]
-pub(crate) struct OwnedLeaf {
-    buffer: Option<Box<LeafBuf>>,
-    accessor: Option<(*mut u8, Kind)>,
-}
+pub(crate) struct OwnedLeaf(Option<Leaf>);
 
 impl OwnedLeaf {
     /// `m_leaf.emplace(alloc); cluster->init_leaf(col, &m_leaf)`
-    pub(crate) fn attach(&mut self, kind: Kind, table: &crate::table::Table, cluster: &Cluster, col: i64) {
-        let buffer = self.buffer.get_or_insert_with(|| Box::new(LeafBuf::new()));
-        // SAFETY: the allocator is the one of the table, which outlives the query. The buffer is on the heap.
-        let leaf = unsafe { buffer.construct(kind, table.allocator()) };
-        self.accessor = Some((leaf.as_ptr(), kind));
-        // SAFETY: the column is one of the table of the cluster.
-        unsafe { cluster.init_leaf(col, leaf) };
+    pub(crate) fn attach(&mut self, table: &crate::table::Table, cluster: &Cluster, col: i64) {
+        let mut leaf = self.0.take().unwrap_or_else(|| table.new_leaf(col));
+        cluster.attach_leaf(col, &mut leaf); // Throws
+        self.0 = Some(leaf);
     }
 
     pub(crate) fn reset(&mut self) {
-        self.accessor = None;
+        self.0 = None;
     }
 
-    pub(crate) fn get(&self) -> Option<Leaf<'_>> {
-        // SAFETY: `attach` constructed an accessor of this kind there, in the buffer, which this owns.
-        self.accessor.map(|(leaf, kind)| unsafe { Leaf::from_ptr(leaf, kind) })
+    pub(crate) fn get(&self) -> Option<&Leaf> {
+        self.0.as_ref()
     }
 }
 
@@ -116,26 +109,6 @@ impl Columns {
     fn set_mixed_ctrl(&mut self, table: TableRef) {
         self.search.alloc = self.prop.target().allocator();
         self.search.group = table_of(&table).parent_group().map_or(core::ptr::null(), |g| g as *const _);
-    }
-
-    fn leaf_kind(&self) -> Kind {
-        let nullable = is_nullable(self.prop.column);
-        match self.data_type {
-            dt::INT if nullable => Kind::IntNull,
-            dt::INT => Kind::Int,
-            dt::BOOL if nullable => Kind::BoolNull,
-            dt::BOOL => Kind::Bool,
-            dt::FLOAT => Kind::Float,
-            dt::DOUBLE => Kind::Double,
-            dt::STRING => Kind::String,
-            dt::BINARY => Kind::Binary,
-            dt::TIMESTAMP => Kind::Timestamp,
-            dt::DECIMAL => Kind::Decimal,
-            dt::OBJECT_ID => Kind::ObjectIdNull,
-            dt::UUID => Kind::UuidNull,
-            super::value::TYPE_MIXED => Kind::Mixed,
-            _ => unreachable_code(),
-        }
     }
 
     /// The value of the property of a linked object.
@@ -264,9 +237,8 @@ impl Subexpr for Columns {
             self.prop.link_map.set_cluster(cluster);
             self.leaf.reset();
         } else {
-            let kind = self.leaf_kind();
             let base = self.prop.link_map.base_table();
-            self.leaf.attach(kind, table_of(&base), cluster, self.prop.column);
+            self.leaf.attach(table_of(&base), cluster, self.prop.column);
         }
     }
 

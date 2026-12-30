@@ -10,7 +10,6 @@ use super::*;
 use crate::abi::decimal::Decimal128;
 use crate::bplustree::base_init_from_ref;
 use crate::bpt::{with_tree, Bpt, Tree};
-use crate::cluster::leaf::Kind;
 use crate::collection_parent::elem::{self as ce, Agg, SumKind};
 use crate::dictionary::Dictionary;
 use crate::libstdcxx::StdVec;
@@ -315,15 +314,15 @@ impl ListBase {
             self.link_map.set_cluster(cluster);
         } else {
             let base = self.link_map.base_table();
-            self.leaf.attach(Kind::Int, table_of(&base), cluster, self.column);
+            self.leaf.attach(table_of(&base), cluster, self.column);
         }
     }
 
     /// The value of the column in a linked object: the ref of its collection.
     fn ref_of(&self, key: i64) -> i64 {
         let obj = self.target().clusters.get(key); // Throws
-        // SAFETY: a collection column holds refs, and is never null.
-        unsafe { obj.int_field(crate::col_key::col_index(self.column) as u32) } // Throws
+        // A collection column holds refs, and is never null.
+        obj.int_field(crate::col_key::col_index(self.column) as u32) // Throws
     }
 
     /// The ref in the leaf of the base table at `row`.
@@ -1057,7 +1056,7 @@ impl Subexpr for DictionaryKeys {
             self.link_map.set_cluster(cluster);
         } else {
             let base = self.link_map.base_table();
-            self.leaf.attach(Kind::Int, table_of(&base), cluster, self.column);
+            self.leaf.attach(table_of(&base), cluster, self.column);
         }
     }
 

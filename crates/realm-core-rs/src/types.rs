@@ -331,6 +331,20 @@ impl Mixed {
     pub(crate) fn of_text(text: Option<&[u8]>) -> Self {
         text.map_or(Mixed::NULL, |text| StringData::of(text).into())
     }
+
+    /// A binary, or null.
+    pub(crate) fn of_binary(bytes: Option<&[u8]>) -> Self {
+        let value = |StringData { data, size }| Mixed::new(data_type::BINARY, [data as u64, size as u64]);
+        bytes.map_or(Mixed::NULL, |bytes| value(StringData::of(bytes)))
+    }
+
+    /// A value whose bytes are `bytes`, at most 16.
+    pub(crate) fn from_bytes(data_type: i32, bytes: &[u8]) -> Self {
+        let mut payload = [0; 16];
+        payload[..bytes.len()].copy_from_slice(bytes);
+        let value = u128::from_le_bytes(payload);
+        Mixed::new(data_type, [value as u64, (value >> 64) as u64])
+    }
 }
 
 impl From<ObjLink> for Mixed {
@@ -387,3 +401,15 @@ const _: () = {
     assert!(size_of::<OptI64>() == 16 && size_of::<OptBool>() == 2);
     assert!(size_of::<OptF32>() == 8 && size_of::<OptF64>() == 16);
 };
+
+impl From<Option<&[u8]>> for StringData {
+    fn from(text: Option<&[u8]>) -> Self {
+        text.map_or(StringData::NULL, StringData::of)
+    }
+}
+
+impl From<Option<&[u8]>> for BinaryData {
+    fn from(bytes: Option<&[u8]>) -> Self {
+        bytes.map_or(BinaryData::NULL, |bytes| BinaryData { data: bytes.as_ptr(), size: bytes.len() })
+    }
+}

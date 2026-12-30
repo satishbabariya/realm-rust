@@ -3,9 +3,6 @@
 
 use super::*;
 
-/// `std::optional<ObjectId>` or a `UUID`, which C++ returns in two registers.
-pub use crate::array_fixed_bytes::R2;
-
 /// An exported member with a Rust name, which takes a raw pointer.
 macro_rules! member {
     ($(#[$doc:meta])* $name:ident($o:ident $(, $arg:ident: $T:ty)*) $(-> $R:ty)? $body:block) => {
