@@ -28,7 +28,8 @@ use super::handles::{
     query_handle_init, query_of, results_of, new_results_handle, NewHandle, QueryHandle, ResultsHandle, StackResults,
 };
 use super::collection::{throw_tsr_mismatch, CollectionHandle};
-use super::handles::Ptr;
+use super::handle::Handle;
+use super::handles::{Ptr, RealmHandle, WrapC};
 use super::object::ObjectHandle;
 use super::wrap_err;
 use crate::abi::decimal::Decimal128;
@@ -50,7 +51,8 @@ use crate::object_store::results::{
     results_move_c1, results_query_c1, results_size, results_snapshot, results_sum, results_table_view_c1, OptMixed,
 };
 use crate::object_store::object_schema::PropertyType;
-use crate::object_store::shared_realm::{read_group, schema_of};
+use crate::object_store::shared_realm::{Realm, RealmRef};
+use crate::object_store::thread_safe_reference::ResultsReference;
 use crate::parser::driver::{arguments_verify_ndx, table_query_args, table_query_vec};
 use crate::parser::keypath_mapping::{kpm_add_mapping, kpm_add_table_mapping, kpm_destroy, kpm_init, KPM_SIZE};
 use crate::query::inline::{ordering_d1, table_view_d1};
@@ -64,7 +66,6 @@ use crate::query_engine::{throw_length_error, CxxVec};
 use crate::serializer::{s_append, s_bytes, s_cap, s_len, s_move_assign, s_move_construct, s_prepend, s_ptr};
 use crate::sort_descriptor::{ordering_append_copy, ordering_assign, ordering_copy_c1, ordering_get_description};
 use crate::table_ref::{const_table_ref_arrow, TableRefRepr};
-use crate::transaction::group_get_table;
 use crate::unicode::std_string_from_bytes;
 use core::ffi::{c_char, CStr};
 use core::mem::{offset_of, size_of};
@@ -80,9 +81,6 @@ const LINE_FIND_ALL: i64 = 305;
 const REALM_SP: usize = 0x10;
 /// `Results::m_realm`.
 const RESULTS_REALM: usize = 0x00;
-/// `realm_results::thread_safe_reference`: `realm_thread_safe_reference`,
-/// then its `ThreadSafeReference` base.
-const TSR_BASE: usize = 0x10;
 /// `DescriptorOrdering::m_descriptors` (a `std::vector<unique_ptr<...>>`).
 const DO_DESCRIPTORS: usize = 0x10;
 /// `std::vector<Mixed>::max_size()`.
@@ -94,10 +92,6 @@ const TABLE_VIEW_WORDS: usize = L::TableView_SIZE / 8;
 const KPM_WORDS: usize = KPM_SIZE / 8;
 
 extern "C" {
-    #[link_name = "_ZTI27realm_thread_safe_reference"]
-    static TI_TSR: u8;
-    #[link_name = "_ZTIN13realm_results21thread_safe_referenceE"]
-    static TI_RESULTS_TSR: u8;
     static realm_rs_capi_query_args_vt: [*const u8; 22];
     static realm_rs_capi_null_ordering: [u64; ORDERING_WORDS];
 
@@ -601,10 +595,10 @@ unsafe extern "C-unwind" fn qa_type(this: *mut Adapter, i: usize) -> i32 {
 /// # Safety
 /// `mapping` is a live `KeyPathMapping` and `realm` a live `Realm`.
 unsafe fn populate_keypath_mapping(mapping: *mut u8, realm: *mut u8) {
-    // SAFETY: same contract. Nothing changes the schema here.
-    for class in unsafe { schema_of(realm) }.iter() {
-        // SAFETY: same contract.
-        let table = LazyCell::new(|| unsafe { group_get_table(read_group(realm), class.table_key) }); // Throws
+    // SAFETY: same contract.
+    let realm = unsafe { Realm::from_ptr(realm) };
+    for class in realm.schema().iter() {
+        let table = LazyCell::new(|| realm.transaction().group().table_ref(class.table_key)); // Throws
         let add = |name: &[u8], native: &[u8]| {
             // SAFETY: same contract. The strings are alive during the call.
             with_string(name, |name| with_string(native, |native| unsafe {
@@ -780,7 +774,7 @@ pub unsafe extern "C-unwind" fn realm_query_parse(
         // SAFETY: `realm` is a realm_t.
         let sp = unsafe { realm.add(REALM_SP).cast::<[*mut u8; 2]>().read() };
         // SAFETY: the realm is live.
-        let t = unsafe { group_get_table(read_group(sp[0]), target_table_key) };
+        let t = unsafe { Realm::from_ptr(sp[0]) }.transaction().group().table_ref(target_table_key);
         let table = TableRefRepr { table: t.table, version: t.version };
         let mut query = StackQuery::new();
         // SAFETY: as above; `query` is unconstructed.
@@ -905,7 +899,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_parse_for_list(
         unsafe {
             Ptr(parse_for(
                 |q| list.query(q),
-                (&raw const *list.realm()).cast(),
+                (&raw const *list.realm().shared()).cast(),
                 || list.table(),
                 query_string,
                 num_args,
@@ -933,7 +927,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_parse_for_set(
         unsafe {
             Ptr(parse_for(
                 |q| set.query(q),
-                (&raw const *set.realm()).cast(),
+                (&raw const *set.realm().shared()).cast(),
                 || set.table(),
                 query_string,
                 num_args,
@@ -1133,13 +1127,12 @@ pub(crate) extern "C-unwind" fn realm_get_backlinks(object: &ObjectHandle, sourc
     wrap_err(|| {
         object.value.verify_attached(); // Throws
         let g = NewHandle::alloc(size_of::<ResultsHandle>());
-        let mut r = object.value.realm().clone();
+        let r = object.value.realm();
         let mut ordering = StackOrdering::new();
         // SAFETY: `ordering` is unconstructed storage.
         unsafe { ordering_default(ordering.p()) };
         ordering.built(d_ordering);
-        // SAFETY: the realm is live.
-        let t = unsafe { group_get_table(read_group(r.get()), source_table_key) };
+        let t = r.transaction().group().table_ref(source_table_key); // Throws
         let mut tv = Local::<TABLE_VIEW_WORDS>::new();
         // SAFETY: the table is one of the group; `tv` is unconstructed.
         unsafe {
@@ -1147,7 +1140,7 @@ pub(crate) extern "C-unwind" fn realm_get_backlinks(object: &ObjectHandle, sourc
         }
         tv.built(d_table_view);
         // SAFETY: `r` is a live shared pointer.
-        let mut realm_arg = unsafe { sp_copy_of(r.0.as_ptr().cast()) };
+        let mut realm_arg = unsafe { sp_copy_of(r.shared().0.as_ptr().cast()) };
         let mut tmp = StackResults::new();
         // SAFETY: the arguments are live; `tmp` is unconstructed.
         unsafe { results_table_view_c1(tmp.ptr(), realm_arg.0.as_mut_ptr().cast(), tv.p(), ordering.p()) };
@@ -1158,7 +1151,6 @@ pub(crate) extern "C-unwind" fn realm_get_backlinks(object: &ObjectHandle, sourc
         // SAFETY: `tmp` is live.
         let p = unsafe { new_results_handle(g, &mut tmp) };
         tmp.destroy();
-        r.reset();
         Ptr(p)
     })
     .0
@@ -1444,7 +1436,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_results_get_object(results: *mut u8
         // SAFETY: caller contract. The object is one of the realm of the results.
         unsafe {
             let results = results_of(results);
-            let realm = sp_copy_of(results.add(RESULTS_REALM));
+            let realm = RealmRef::of(&*results.add(RESULTS_REALM).cast()).clone();
             results_get_obj(&mut obj, results, index); // Throws
             Some(ObjectHandle::for_object(&realm, obj)) // Throws
         }
@@ -1644,27 +1636,13 @@ pub unsafe extern "C-unwind" fn realm_results_average(
 
 /// `realm_results_t* realm_results_from_thread_safe_reference(const realm_t*,
 /// realm_thread_safe_reference_t*)`
-///
-/// # Safety
-/// `realm` is a live `realm_t`; `tsr` null or a live thread-safe reference.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_from_thread_safe_reference(realm: *const u8, tsr: *mut u8) -> *mut u8 {
+pub(crate) extern "C-unwind" fn realm_results_from_thread_safe_reference(realm: &RealmHandle, tsr: Option<&WrapC>) -> *mut u8 {
     wrap_err(|| {
-        let rtsr = if tsr.is_null() {
-            null_mut()
-        } else {
-            // SAFETY: `tsr` is a polymorphic realm_thread_safe_reference;
-            // the typeinfo objects are only passed by address.
-            unsafe { __dynamic_cast(tsr, &raw const TI_TSR, &raw const TI_RESULTS_TSR, 0) }
-        };
-        if rtsr.is_null() {
-            // SAFETY: a plain throw.
-            throw_tsr_mismatch();
-        }
+        let reference: &ResultsReference = tsr.and_then(Handle::value_of).unwrap_or_else(|| throw_tsr_mismatch());
         let mut local = StackResults::new();
-        // SAFETY: `rtsr` is a realm_results::thread_safe_reference and
-        // `realm` a realm_t; `local` receives the returned value.
-        unsafe { crate::object_store::thread_safe_reference::tsr_resolve_results(local.ptr(), &mut *rtsr.add(TSR_BASE).cast(), &*realm.add(REALM_SP).cast()) };
+        // SAFETY: this is memory for `Results`.
+        unsafe { reference.resolve(realm.realm(), local.ptr()) }; // Throws
         local.built();
         // SAFETY: `local` is live; `p` is unconstructed.
         let p = new_results_from(|p| unsafe { results_move_c1(p, local.ptr()) });

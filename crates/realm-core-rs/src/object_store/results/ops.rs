@@ -15,9 +15,7 @@ use crate::object_store::results::helpers::{sp_copy, vdelete};
 use core::mem::MaybeUninit;
 use core::ptr::null_mut;
 use crate::object_store::results_notifier::{list_results_notifier, results_notifier};
-use crate::object_store::shared_realm::{
-    R_COORD, can_deliver_notifications as realm_can_deliver_notifications, transaction as realm_transaction,
-};
+use crate::object_store::shared_realm::Realm;
 use crate::query::q::query_and_query_move as query_and_query;
 use crate::query::q_exec::find_all as query_find_all;
 use crate::set::lnk_set::LnkSet;
@@ -25,7 +23,6 @@ use crate::sort_descriptor::ordering_will_apply_limit;
 use crate::table::objects::clear as table_clear;
 use crate::table_ref::const_table_ref_deref;
 use crate::table_view::TableView;
-use crate::object_store::shared_realm::coordinator::notify::register_notifier as realm_coordinator_register_notifier;
 use crate::transaction::import::{
     import_copy_of_collection as transaction_import_copy_of,
     import_copy_of_query as tr_import_query, import_copy_of_table_view as tr_import_tv,
@@ -540,7 +537,8 @@ pub unsafe extern "C-unwind" fn results_prepare_async(r: *mut u8, force: u32) {
         if notifier(r).is_some() {
             return;
         }
-        if !crate::object_store::shared_realm::verify_notifications_available(realm(r), u32::from(force)) {
+        let realm = Realm::from_ptr(realm(r));
+        if !realm.verify_notifications_available(force) {
             return;
         }
         if policy(r) == POLICY_NEVER {
@@ -555,7 +553,7 @@ pub unsafe extern "C-unwind" fn results_prepare_async(r: *mut u8, force: u32) {
         if !force {
             // No implicit background updates that cannot be delivered, or that
             // would have nothing to run.
-            if !realm_can_deliver_notifications(realm(r)) {
+            if !realm.can_deliver_notifications() {
                 return;
             }
             let o = r.add(R_ORDERING);
@@ -571,7 +569,7 @@ pub unsafe extern "C-unwind" fn results_prepare_async(r: *mut u8, force: u32) {
             list_results_notifier(r) // Throws
         };
         set_notifier(r, Some(NotifierHandle::new(new.clone())));
-        realm_coordinator_register_notifier(rd(realm(r), R_COORD), new); // Throws
+        realm.coordinator().register_notifier(new); // Throws
     }
 }
 
@@ -614,13 +612,13 @@ pub unsafe extern "C-unwind" fn results_import_copy_into_realm(ret: *mut u8, r: 
         let target_realm = (*target)[0] as *mut u8;
         match mode(r) {
             MODE_TABLE => {
-                let t = { let s = table_ref(r); crate::transaction::import::import_copy_of_table(realm_transaction(target_realm), s.table, s.version) };
+                let t = { let s = table_ref(r); crate::transaction::import::import_copy_of_table(Realm::from_ptr(target_realm).transaction().shared().get(), s.table, s.version) };
                 let mut realm = Sp::copy_of(target.cast());
                 results_table_c1(ret, realm.ptr(), t);
             }
             MODE_COLLECTION => {
                 let mut coll = Sp([0, 0]);
-                transaction_import_copy_of((&raw mut coll.0).cast(), realm_transaction(target_realm), collection(r));
+                transaction_import_copy_of((&raw mut coll.0).cast(), Realm::from_ptr(target_realm).transaction().shared().get(), collection(r));
                 if coll.0[0] != 0 {
                     let mut buf = OrderingBuf::uninit();
                     let ordering = copy_ordering(&mut buf, r);
@@ -638,7 +636,7 @@ pub unsafe extern "C-unwind" fn results_import_copy_into_realm(ret: *mut u8, r: 
                     let op = buf.as_mut_ptr().cast::<u8>();
                     ordering_default(op);
                     let ordering = OrderingAt(op);
-                    let t = { let s = table_ref(r); crate::transaction::import::import_copy_of_table(realm_transaction(target_realm), s.table, s.version) };
+                    let t = { let s = table_ref(r); crate::transaction::import::import_copy_of_table(Realm::from_ptr(target_realm).transaction().shared().get(), s.table, s.version) };
                     let mut tv = MaybeUninit::<[u64; L::TableView_SIZE / 8]>::uninit();
                     let tp = tv.as_mut_ptr().cast::<u8>();
                     table_view_from_table(tp, t);
@@ -674,7 +672,7 @@ pub unsafe extern "C-unwind" fn results_import_copy_into_realm(ret: *mut u8, r: 
                     }
                 }
                 let mut imported = QueryPtr(null_mut());
-                tr_import_query(&mut imported.0, realm_transaction(target_realm), r.add(R_QUERY), PAYLOAD_COPY);
+                tr_import_query(&mut imported.0, Realm::from_ptr(target_realm).transaction().shared().get(), r.add(R_QUERY), PAYLOAD_COPY);
                 let mut q = QueryBuf::uninit();
                 let qp = q.as_mut_ptr().cast::<u8>();
                 query_copy(qp, imported.0);
@@ -690,7 +688,7 @@ pub unsafe extern "C-unwind" fn results_import_copy_into_realm(ret: *mut u8, r: 
                 let mut buf = OrderingBuf::uninit();
                 let ordering = copy_ordering(&mut buf, r);
                 let mut imported = UPtr(null_mut());
-                let transaction = crate::transaction::Transaction::from_ptr(realm_transaction(target_realm));
+                let transaction = crate::transaction::Transaction::from_ptr(Realm::from_ptr(target_realm).transaction().shared().get());
                 let view = TableView::from_ptr(r.add(R_TV));
                 tr_import_tv((&raw mut imported.0).cast(), transaction, view, PAYLOAD_COPY);
                 let mut tv = MaybeUninit::<[u64; L::TableView_SIZE / 8]>::uninit();

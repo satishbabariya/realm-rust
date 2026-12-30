@@ -7408,3 +7408,25 @@ both without unsafe code). `object_store/object_store.rs` reads and changes a fi
 - If a realm without a read transaction is notified, C++ reads through a null pointer to find its version. Here it has none,
   so callbacks for a refresh wait.
 - `UniqueFunction::new` and `UniqueFunction::once` make a C++ function object from a closure. No vtables by hand any more.
+
+## The scheduler, the realm and its coordinator as ordinary Rust types (milestone 3)
+
+`Scheduler` is a trait (`object_store/scheduler.rs`), `Realm` a struct behind a `RealmRef` (`object_store/shared_realm.rs`), and
+`RealmCoordinator` a struct in an `Arc` (`shared_realm/coordinator.rs`). References for other threads are Rust structs too. No
+C++ class of the object store that is about a whole realm is left. What to know:
+
+- A `RealmRef` is still a `std::shared_ptr` block, because `Results`, which have their C++ layout, copy the pointer.
+- The thread that waits for new versions owns what it uses (`Shared`), not the coordinator. So the coordinator can be dropped on
+  every thread, also on that one.
+- What several threads read in a frozen realm is in a `SharedCell`, which is a lock around a value that is copied out.
+- A realm is dropped on its own thread: a function for the scheduler moves its `RealmRef` out when it is called. Realms that the
+  coordinator finds are declared before the lock guard, so that no realm is dropped under the lock.
+- The entry points of the C API copy the `RealmRef` before they call something that can call the user, who can release the
+  handle in the callback.
+- `Realm::delete_and_reopen` closes the database first, which throws if other realms still read. The coordinator must keep its
+  database then. The random test of realms found this.
+- `realm_equals(a, b)` for schedulers calls the user's function with the data of `a` first.
+- C++ stops the process if a reference to a closed realm is resolved, so `realms_probe` does not do that. A second
+  `realm_from_thread_safe_reference` of one reference gives an error here, where C++ reads a null pointer.
+- The functions for audits and for sync are gone, because the C API cannot reach them. At the start of the process nothing is made
+  for the coordinators any more, so the unwind probe does not compare the allocations from before `main` now.

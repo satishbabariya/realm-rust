@@ -5,36 +5,28 @@
 
 use core::ffi::{c_char, c_void, CStr};
 use core::mem::MaybeUninit;
-use core::ptr::{null, null_mut};
+use core::ptr::null;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::collection::{put, throw_tsr_mismatch};
 use super::config::ConfigHandle;
 use super::handle::{handle_content, Handle};
-use super::handles::{realm_rs_h_wrapc_clone, RealmHandle};
-use super::schema::SchemaHandle;
+use super::handles::{realm_rs_h_wrapc_clone, RealmHandle, WrapC};
+use super::scheduler::SchedulerHandle;
+use super::schema::{SchemaHandle, SchemaSource};
 use super::wrap_err;
 use crate::callback_registry::Notify;
 use crate::catch::{catch, ExceptionPtr, StdException};
-use crate::cxx::{noexcept, with_string};
+use crate::cxx::noexcept;
 use crate::error_codes::code;
-use crate::group::Group;
 use crate::object_store::binding_context::BindingContext;
 use crate::object_store::object_store::find_table;
 use crate::object_store::schema::Schema;
-use crate::object_store::shared_realm::{self as R, writes as W, OptVersionId, RealmConfig};
-use crate::object_store::thread_safe_reference::{tsr_c1_move, ThreadSafeReference};
-use crate::shared_ptr::{SharedPtr, WeakPtr};
+use crate::object_store::shared_realm::{delete_files, Realm, RealmConfig, RealmRef, VersionId, WeakRealmRef};
+use crate::object_store::thread_safe_reference::RealmReference;
+use crate::shared_ptr::SharedPtr;
 use crate::throw::{throw, Class};
-
-extern "C" {
-    #[link_name = "_ZTI27realm_thread_safe_reference"]
-    static TI_TSR: u8;
-    #[link_name = "_ZTIN12shared_realm21thread_safe_referenceE"]
-    static TI_REALM_TSR: u8;
-
-    fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
-}
 
 extern "C-unwind" {
     #[link_name = "_ZSt19__throw_logic_errorPKc"]
@@ -84,9 +76,10 @@ impl UserCallback<NotifyFn> {
 }
 
 impl UserCallback<SchemaChangeFn> {
-    fn call(&self, schema: &Schema) {
-        // SAFETY: the handle does not leave this function, and the user gave the function together with the data.
-        unsafe { (self.function)(self.userdata, &SchemaHandle::borrowed(schema)) } // Throws
+    fn call(&self, schema: &Arc<Schema>) {
+        let schema = SchemaHandle::new(SchemaSource::Owned(schema.clone()));
+        // SAFETY: the user gave the function together with the data.
+        unsafe { (self.function)(self.userdata, &schema) } // Throws
     }
 }
 
@@ -114,7 +107,7 @@ enum CallbackKind {
 
 /// `realm_callback_token_t` or `realm_refresh_callback_token_t`: removes the callback when it is dropped.
 pub(crate) struct CallbackToken {
-    realm: WeakPtr,
+    realm: WeakRealmRef,
     kind: CallbackKind,
     token: u64,
 }
@@ -126,15 +119,14 @@ handle_content!(CallbackToken, b"20realm_callback_token\0", realm_rs_h_wrapc_clo
 
 impl CallbackToken {
     fn new_handle(realm: &RealmHandle, kind: CallbackKind, token: u64) -> Box<CallbackTokenHandle> {
-        Box::new(Handle::new(CallbackToken { realm: WeakPtr::new(realm.shared()), kind, token }))
+        Box::new(Handle::new(CallbackToken { realm: realm.realm().downgrade(), kind, token }))
     }
 }
 
 impl Drop for CallbackToken {
     fn drop(&mut self) {
-        let Some(realm) = self.realm.lock() else { return };
-        // SAFETY: this is a realm. A closed one has no callbacks.
-        let Some(context) = (unsafe { R::binding_context(realm.get()) }) else { return };
+        // A closed realm has no callbacks.
+        let Some(context) = self.realm.upgrade().and_then(|realm| realm.binding_context()) else { return };
         match self.kind {
             CallbackKind::RealmChanged => context.realm_changed.remove(self.token),
             CallbackKind::Refreshed => context.refreshed.remove(self.token),
@@ -145,8 +137,7 @@ impl Drop for CallbackToken {
 
 /// The callbacks of a realm, to add one.
 fn callbacks(realm: &RealmHandle) -> Rc<BindingContext> {
-    // SAFETY: the handle has a realm.
-    unsafe { R::binding_context_or_new(realm.get()) }
+    realm.realm().binding_context_or_new()
 }
 
 /// `realm_callback_token_t* realm_add_realm_changed_callback(realm_t*, realm_on_realm_change_func_t, realm_userdata_t, realm_free_userdata_func_t)`
@@ -171,7 +162,7 @@ pub(crate) extern "C-unwind" fn realm_add_schema_changed_callback(
     free: Option<FreeFn>,
 ) -> Box<CallbackTokenHandle> {
     let callback = UserCallback { function, userdata, free };
-    let token = callbacks(realm).schema_changed.add(Rc::new(move |schema: &Schema| callback.call(schema)));
+    let token = callbacks(realm).schema_changed.add(Rc::new(move |schema: &Arc<Schema>| callback.call(schema)));
     CallbackToken::new_handle(realm, CallbackKind::SchemaChanged, token)
 }
 
@@ -185,11 +176,9 @@ pub(crate) extern "C-unwind" fn realm_add_realm_refresh_callback(
     free: Option<FreeFn>,
 ) -> Option<Box<CallbackTokenHandle>> {
     let callback = UserCallback { function, userdata, free };
-    // SAFETY: the handle has a realm.
-    let (is_frozen, latest, current) =
-        unsafe { (R::is_frozen(realm.get()), R::latest_snapshot_version(realm.get()), current_version(realm)) };
-    let latest = (!is_frozen && latest.engaged as u8 != 0).then_some(latest.value)?;
-    if latest <= current?.version {
+    let realm_ref = realm.realm();
+    let latest = realm_ref.latest_snapshot_version().filter(|_| !realm_ref.is_frozen())?;
+    if latest <= realm_ref.current_transaction_version()?.version {
         return None;
     }
     let callback: Notify = Rc::new(move || callback.call());
@@ -209,14 +198,6 @@ pub(crate) struct VersionIdC {
     index: u64,
 }
 
-/// The version that the realm reads, if there is one.
-fn current_version(realm: &RealmHandle) -> Option<VersionIdC> {
-    let mut version = OptVersionId { version: 0, index: 0, engaged: 0 };
-    // SAFETY: the handle has a realm.
-    unsafe { R::current_transaction_version(&mut version, realm.get()) };
-    (version.engaged as u8 != 0).then_some(VersionIdC { version: version.version, index: version.index })
-}
-
 /// `bool realm_get_version_id(const realm_t*, bool* out_found, realm_version_id_t* out_version)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_get_version_id(
@@ -225,8 +206,9 @@ pub(crate) extern "C-unwind" fn realm_get_version_id(
     out_version: Option<&mut MaybeUninit<VersionIdC>>,
 ) -> bool {
     wrap_err(|| {
-        let version = current_version(realm);
+        let version = realm.realm().current_transaction_version();
         put(out_found, version.is_some());
+        let version = version.map(|VersionId { version, index }| VersionIdC { version, index });
         put(out_version, version.unwrap_or_default());
         true
     })
@@ -240,8 +222,7 @@ pub(crate) extern "C-unwind" fn realm_get_num_versions(
 ) -> bool {
     wrap_err(|| {
         if out_versions_count.is_some() {
-            // SAFETY: the handle has a realm.
-            put(out_versions_count, unsafe { R::get_number_of_versions(realm.get()) }); // Throws
+            put(out_versions_count, realm.realm().get_number_of_versions()); // Throws
         }
         true
     })
@@ -274,13 +255,7 @@ pub extern "C" fn realm_get_library_version_numbers(
 /// `realm_t* realm_open(const realm_config_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_open(config: &ConfigHandle) -> Option<Box<RealmHandle>> {
-    wrap_err(|| {
-        let mut realm = [null_mut(); 2];
-        // SAFETY: the function makes a `shared_ptr` there.
-        unsafe { R::get_shared_realm(&mut realm, config.config.clone()) }; // Throws
-        // SAFETY: the reference is that of `realm`.
-        Some(Box::new(RealmHandle::new(unsafe { SharedPtr::from_raw(realm) })))
-    })
+    wrap_err(|| Some(Box::new(RealmHandle::new(Realm::open(config.config.clone()))))) // Throws
 }
 
 /// `bool realm_convert_with_config(const realm_t*, const realm_config_t*, bool merge_with_existing)`
@@ -291,8 +266,7 @@ pub(crate) extern "C-unwind" fn realm_convert_with_config(
     merge_with_existing: bool,
 ) -> bool {
     wrap_err(|| {
-        // SAFETY: the handle keeps the realm alive.
-        unsafe { R::convert(realm.get(), &config.config, merge_with_existing) }; // Throws
+        realm.realm().clone().convert(&config.config, merge_with_existing); // Throws
         true
     })
 }
@@ -324,8 +298,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_convert_with_path(
             // SAFETY: same contract.
             config.encryption_key = unsafe { core::slice::from_raw_parts(encryption_key.data, encryption_key.size) }.to_vec();
         }
-        // SAFETY: the handle keeps the realm alive.
-        unsafe { R::convert(realm.get(), &config, merge_with_existing) }; // Throws
+        realm.realm().clone().convert(&config, merge_with_existing); // Throws
         true
     })
 }
@@ -342,17 +315,14 @@ pub(crate) unsafe extern "C-unwind" fn realm_delete_files(path: *const c_char, d
             unsafe { throw_logic_error(c"basic_string: construction from null is not valid".as_ptr().cast()) }
         }
         // SAFETY: same contract.
-        let path = unsafe { CStr::from_ptr(path) }.to_bytes();
-        let did_delete_realm = did_delete_realm.map_or(null_mut(), |out| &raw mut *out);
-        // SAFETY: the pointers are to a string and to the output, or null.
-        with_string(path, |path| unsafe { R::delete_files((&raw const *path).cast(), did_delete_realm) }); // Throws
+        delete_files(unsafe { CStr::from_ptr(path) }.to_bytes(), did_delete_realm); // Throws
         true
     })
 }
 
 /// `realm_t* _realm_from_native_ptr(const void* pshared_ptr, size_t n)`
 #[no_mangle]
-pub(crate) extern "C-unwind" fn _realm_from_native_ptr(pshared_ptr: &SharedPtr, n: usize) -> Box<RealmHandle> {
+pub(crate) extern "C-unwind" fn _realm_from_native_ptr(pshared_ptr: &RealmRef, n: usize) -> Box<RealmHandle> {
     check_native_size(n, LINE_FROM_NATIVE);
     Box::new(RealmHandle::new(pshared_ptr.clone()))
 }
@@ -361,7 +331,7 @@ pub(crate) extern "C-unwind" fn _realm_from_native_ptr(pshared_ptr: &SharedPtr, 
 #[no_mangle]
 pub(crate) extern "C-unwind" fn _realm_get_native_ptr(realm: &RealmHandle, pshared_ptr: &mut SharedPtr, n: usize) {
     check_native_size(n, LINE_GET_NATIVE);
-    pshared_ptr.clone_from(realm.shared());
+    pshared_ptr.clone_from(realm.realm().shared());
 }
 
 /// `REALM_ASSERT_RELEASE(n == sizeof(SharedRealm))`
@@ -382,25 +352,23 @@ fn check_native_size(n: usize, line: i64) {
 /// `bool realm_is_closed(realm_t*)`
 #[no_mangle]
 pub(crate) extern "C" fn realm_is_closed(realm: &RealmHandle) -> bool {
-    // SAFETY: the handle has a realm.
-    unsafe { R::is_closed(realm.get()) }
+    realm.realm().is_closed()
 }
 
 /// `bool realm_is_writable(const realm_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_is_writable(realm: &RealmHandle) -> bool {
-    // SAFETY: the handle has a realm.
-    unsafe { R::is_in_transaction(realm.get()) || R::is_in_async_transaction(realm.get()) }
+    realm.realm().is_in_transaction() || realm.realm().is_in_async_transaction()
 }
 
 macro_rules! realm_call {
-    ($($(#[$doc:meta])* $name:ident => $f:path;)*) => {$(
+    ($($(#[$doc:meta])* $name:ident => $method:ident;)*) => {$(
         $(#[$doc])*
         #[no_mangle]
         pub(crate) extern "C-unwind" fn $name(realm: &RealmHandle) -> bool {
             wrap_err(|| {
-                // SAFETY: the handle has a realm.
-                unsafe { $f(realm.get()) }; // Throws
+                // The user can release the handle in a callback.
+                realm.realm().clone().$method(); // Throws
                 true
             })
         }
@@ -409,15 +377,15 @@ macro_rules! realm_call {
 
 realm_call! {
     /// `bool realm_close(realm_t*)`
-    realm_close => R::close;
+    realm_close => close;
     /// `bool realm_begin_read(realm_t*)`
-    realm_begin_read => R::read_group;
+    realm_begin_read => transaction;
     /// `bool realm_begin_write(realm_t*)`
-    realm_begin_write => W::begin_transaction;
+    realm_begin_write => begin_transaction;
     /// `bool realm_commit(realm_t*)`
-    realm_commit => W::commit_transaction;
+    realm_commit => commit_transaction;
     /// `bool realm_rollback(realm_t*)`
-    realm_rollback => W::cancel_transaction;
+    realm_rollback => cancel_transaction;
 }
 
 /// `bool realm_async_begin_write(realm_t*, realm_async_begin_write_func_t, realm_userdata_t, realm_free_userdata_func_t, bool notify_only, unsigned* transaction_id)`
@@ -432,8 +400,7 @@ pub(crate) extern "C-unwind" fn realm_async_begin_write(
 ) -> bool {
     let callback = UserCallback { function, userdata, free };
     wrap_err(|| {
-        // SAFETY: the handle has a realm.
-        let id = unsafe { W::async_begin_transaction(realm.get(), Box::new(move || callback.call()), notify_only) }; // Throws
+        let id = realm.realm().clone().async_begin_transaction(Box::new(move || callback.call()), notify_only); // Throws
         put(transaction_id, id);
         true
     })
@@ -452,8 +419,7 @@ pub(crate) extern "C-unwind" fn realm_async_commit(
     let callback = UserCallback { function, userdata, free };
     wrap_err(|| {
         let when_completed = Box::new(move |error: &ExceptionPtr| callback.call(error));
-        // SAFETY: the handle has a realm.
-        let id = unsafe { W::async_commit_transaction(realm.get(), when_completed, allow_grouping) }; // Throws
+        let id = realm.realm().clone().async_commit_transaction(when_completed, allow_grouping); // Throws
         put(transaction_id, id);
         true
     })
@@ -467,8 +433,7 @@ pub(crate) extern "C-unwind" fn realm_async_cancel(
     cancelled: Option<&mut MaybeUninit<bool>>,
 ) -> bool {
     wrap_err(|| {
-        // SAFETY: the handle has a realm.
-        put(cancelled, unsafe { W::async_cancel_transaction(realm.get(), token) }); // Throws
+        put(cancelled, realm.realm().clone().async_cancel_transaction(token)); // Throws
         true
     })
 }
@@ -477,8 +442,7 @@ pub(crate) extern "C-unwind" fn realm_async_cancel(
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_refresh(realm: &RealmHandle, did_refresh: Option<&mut MaybeUninit<bool>>) -> bool {
     wrap_err(|| {
-        // SAFETY: the handle has a realm.
-        put(did_refresh, unsafe { W::refresh(realm.get()) }); // Throws
+        put(did_refresh, realm.realm().clone().refresh()); // Throws
         true
     })
 }
@@ -486,21 +450,14 @@ pub(crate) extern "C-unwind" fn realm_refresh(realm: &RealmHandle, did_refresh: 
 /// `realm_t* realm_freeze(const realm_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_freeze(live_realm: &RealmHandle) -> Option<Box<RealmHandle>> {
-    wrap_err(|| {
-        let mut realm = [null_mut(); 2];
-        // SAFETY: the handle keeps the realm alive, and the function makes a `shared_ptr` there.
-        unsafe { R::freeze(&mut realm, live_realm.get()) }; // Throws
-        // SAFETY: the reference is that of `realm`.
-        Some(Box::new(RealmHandle::new(unsafe { SharedPtr::from_raw(realm) })))
-    })
+    wrap_err(|| Some(Box::new(RealmHandle::new(live_realm.realm().freeze())))) // Throws
 }
 
 /// `bool realm_compact(realm_t*, bool* did_compact)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_compact(realm: &RealmHandle, did_compact: Option<&mut MaybeUninit<bool>>) -> bool {
     wrap_err(|| {
-        // SAFETY: the handle has a realm.
-        put(did_compact, unsafe { R::compact(realm.get()) }); // Throws
+        put(did_compact, realm.realm().clone().compact()); // Throws
         true
     })
 }
@@ -520,11 +477,10 @@ pub(crate) unsafe extern "C-unwind" fn realm_remove_table(
     let result = wrap_err(|| {
         // SAFETY: same contract.
         let name = if table_name.is_null() { &[][..] } else { unsafe { CStr::from_ptr(table_name) }.to_bytes() };
-        // SAFETY: the handle has a realm.
-        let group = unsafe { Group::at(R::read_group(realm.get())) }; // Throws
+        let transaction = realm.realm().transaction(); // Throws
+        let group = transaction.group();
         if let Some(table) = find_table(group, name) {
-            // SAFETY: as above.
-            if unsafe { R::schema_of(realm.get()) }.find(name).is_some() {
+            if realm.realm().schema().find(name).is_some() {
                 let message = b"Attempt to remove a table that is currently part of the schema";
                 throw(Class::LogicError, code::InvalidSchemaChange, message);
             }
@@ -540,32 +496,16 @@ pub(crate) unsafe extern "C-unwind" fn realm_remove_table(
 }
 
 /// `realm_t* realm_from_thread_safe_reference(realm_thread_safe_reference_t*, realm_scheduler_t*)`
-///
-/// # Safety
-/// `reference` must be null or a `realm_thread_safe_reference_t`, and `scheduler` null or a `realm_scheduler_t`.
 #[no_mangle]
-pub(crate) unsafe extern "C-unwind" fn realm_from_thread_safe_reference(
-    reference: *mut u8,
-    scheduler: *const u8,
+pub(crate) extern "C-unwind" fn realm_from_thread_safe_reference(
+    reference: Option<&WrapC>,
+    scheduler: Option<&SchedulerHandle>,
 ) -> Option<Box<RealmHandle>> {
     wrap_err(|| {
-        // SAFETY: same contract. The class has virtual functions.
-        let reference = if reference.is_null() { null_mut() } else { unsafe { __dynamic_cast(reference, &TI_TSR, &TI_REALM_TSR, 0) } };
-        if reference.is_null() {
-            throw_tsr_mismatch() // Throws
-        }
-        // SAFETY: same contract. Both classes have their value after the `WrapC`. The reference is moved out, and the
-        // result has its own reference to the realm.
-        let realm = unsafe {
-            let mut scheduler =
-                if scheduler.is_null() { SharedPtr::null() } else { (*scheduler.add(0x10).cast::<SharedPtr>()).clone() };
-            let mut moved = MaybeUninit::uninit();
-            tsr_c1_move(&mut moved, &mut *reference.add(0x10).cast());
-            let mut moved: ThreadSafeReference = moved.assume_init();
-            let mut realm = [null_mut(); 2];
-            R::get_shared_realm_tsr(&mut realm, (&raw mut moved).cast(), &mut scheduler.0); // Throws
-            SharedPtr::from_raw(realm)
-        };
+        let reference: Option<&RealmReference> = reference.and_then(Handle::value_of);
+        // The first call takes the realm out of the reference.
+        let realm = reference.and_then(RealmReference::take).unwrap_or_else(|| throw_tsr_mismatch());
+        let realm = Realm::bind_to_thread(realm, scheduler.map(|scheduler| scheduler.value.clone())); // Throws
         Some(Box::new(RealmHandle::new(realm)))
     })
 }

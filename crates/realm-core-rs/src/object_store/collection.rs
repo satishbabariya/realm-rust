@@ -9,37 +9,26 @@
 
 use core::ops::{Deref, DerefMut};
 
-use super::collection_notifier::{Callback, NotificationToken, NotifierHandle, RealmRef};
+use super::collection_notifier::{Callback, NotificationToken, NotifierHandle};
 use super::deep_change_checker::KeyPathArray;
 use super::list_notifier::list_notifier;
 use super::object_schema::PropertyType;
 use super::results::core_impl::construct_from_collection as construct_results;
-use super::shared_realm::coordinator::notify::register_notifier;
-use super::shared_realm::{
-    audit_context, is_frozen, is_in_transaction, read_group, read_transaction_version, transaction,
-    verify_notifications_available, verify_thread, VersionId, R_COORD, R_TR,
-};
-use crate::abi::array::vtable_fn;
+use super::shared_realm::RealmRef;
 use crate::collection::base::{CollectionBase, CollectionType};
 use crate::db::p_bytes;
 use crate::error_codes::code;
-use crate::group::Group;
-use crate::lst::mixed::typed_link;
 use crate::obj::{throw_logic_like, Obj};
 use crate::path_element::PathElement;
-use crate::query::inline::rd;
 use crate::shared_ptr::SharedPtr;
 use crate::throw::{throw_format, Class};
 use crate::transaction::import::import_copy_of_collection;
-use crate::types::{data_type, Mixed, TableRef};
+use crate::types::TableRef;
 
 /// `PropertyType`: the type of the elements is in the lower bits.
 const PROPERTY_TYPE_OBJECT: u16 = 7;
 const PROPERTY_TYPE_COMPARE_MASK: u16 = 0xfc3f;
 const PROPERTY_TYPE_NOT_COLLECTION: u16 = 0xfc7f;
-
-/// `AuditInterface::record_read`
-const VS_AUDIT_RECORD_READ: usize = 0x18;
 
 /// `throw NotImplemented()`
 #[cold]
@@ -84,8 +73,8 @@ pub(crate) struct Collection {
     notifier: Option<NotifierHandle>,
     /// The [`CollectionBase`]. It is null if there was no object to make it for.
     core: SharedPtr,
-    /// Null only if `core` is.
-    realm: SharedPtr,
+    /// `None` only if `core` is null.
+    realm: Option<RealmRef>,
     /// The `PropertyType`, without the bits for the kind of collection.
     element_type: u16,
     /// Whether the elements are embedded objects.
@@ -159,7 +148,7 @@ impl Collection {
         Collection {
             notifier: None,
             core: SharedPtr::null(),
-            realm: SharedPtr::null(),
+            realm: None,
             element_type: 0,
             embedded: false,
             kind,
@@ -174,9 +163,9 @@ impl Collection {
     /// `Collection(realm, collection)`
     ///
     /// # Safety
-    /// `realm` must be a live `Realm`, and `core` a [`CollectionBase`] of it.
-    pub(crate) unsafe fn new<T: Accessor>(realm: SharedPtr, core: SharedPtr) -> T {
-        let mut collection = Collection { core, realm, ..Self::empty(T::KIND) };
+    /// `core` must have a [`CollectionBase`] of `realm`.
+    pub(crate) unsafe fn new<T: Accessor>(realm: RealmRef, core: SharedPtr) -> T {
+        let mut collection = Collection { core, realm: Some(realm), ..Self::empty(T::KIND) };
         collection.element_type = PropertyType::of_column(collection.core().col_key()).0 & PROPERTY_TYPE_NOT_COLLECTION;
         if collection.is_object() {
             let target = collection.target_table(); // Throws
@@ -189,24 +178,20 @@ impl Collection {
     /// `Collection(realm, obj, col)`
     ///
     /// # Safety
-    /// `realm` must be a live `Realm`, and `obj` an object of it.
-    pub(crate) unsafe fn of_object<T: Accessor>(realm: &SharedPtr, obj: &Obj, col: i64) -> T {
+    /// `obj` must be an object of `realm`.
+    pub(crate) unsafe fn of_object<T: Accessor>(realm: &RealmRef, obj: &Obj, col: i64) -> T {
         // SAFETY: same contract.
         unsafe { Self::new(realm.clone(), obj.collection(col)) } // Throws
     }
 
     /// `freeze(frozen_realm)`: the same collection in another realm, or a detached one if the object
     /// is not there.
-    ///
-    /// # Safety
-    /// `realm` must be a live `Realm`.
-    pub(crate) unsafe fn freeze<T: Accessor>(this: &T, realm: &SharedPtr) -> T {
-        // SAFETY: same contract. `import_copy_of_collection` writes a pointer to a collection of
-        // that realm, or null.
+    pub(crate) fn freeze<T: Accessor>(this: &T, realm: &RealmRef) -> T {
+        let transaction = realm.transaction(); // Throws
+        let mut copy = core::mem::MaybeUninit::uninit();
+        // SAFETY: `import_copy_of_collection` writes a pointer to a collection of that transaction, or null.
         unsafe {
-            let mut copy = core::mem::MaybeUninit::uninit();
-            let tr = transaction(realm.get()); // Throws
-            import_copy_of_collection(copy.as_mut_ptr(), tr, this.core().as_ptr()); // Throws
+            import_copy_of_collection(copy.as_mut_ptr(), transaction.shared().get(), this.core().as_ptr()); // Throws
             let copy = copy.assume_init();
             if copy.get().is_null() {
                 return Self::detached();
@@ -253,8 +238,9 @@ impl Collection {
         self.kind
     }
 
-    pub(crate) fn realm(&self) -> &SharedPtr {
-        &self.realm
+    /// The realm. The accessor must have had an object.
+    pub(crate) fn realm(&self) -> &RealmRef {
+        self.realm.as_ref().unwrap_or_else(|| self.throw_not_attached())
     }
 
     pub(super) fn is_embedded(&self) -> bool {
@@ -274,14 +260,9 @@ impl Collection {
 
     /// `is_valid()`: whether the object still exists, and the realm has a transaction.
     pub(crate) fn is_valid(&self) -> bool {
-        if self.core.get().is_null() {
-            return false;
-        }
-        // SAFETY: the realm is alive if there is a collection.
-        unsafe {
-            verify_thread(self.realm.get()); // Throws
-            !rd::<*mut u8>(self.realm.get(), R_TR).is_null() && self.core().is_attached()
-        }
+        let Some(realm) = &self.realm else { return false };
+        realm.verify_thread(); // Throws
+        realm.has_transaction() && self.core().is_attached()
     }
 
     pub(crate) fn verify_attached(&self) {
@@ -292,8 +273,7 @@ impl Collection {
 
     pub(super) fn verify_in_transaction(&self) {
         self.verify_attached();
-        // SAFETY: an attached accessor has a realm.
-        if !unsafe { is_in_transaction(self.realm.get()) } {
+        if !self.realm().is_in_transaction() {
             throw_format(
                 Class::WrongTransactionState,
                 code::WrongTransactionState,
@@ -314,8 +294,7 @@ impl Collection {
     }
 
     pub(crate) fn is_frozen(&self) -> bool {
-        // SAFETY: the realm is alive if there is one.
-        !self.realm.get().is_null() && unsafe { is_frozen(self.realm.get()) }
+        self.realm.as_ref().is_some_and(|realm| realm.is_frozen())
     }
 
     /// `get_parent_object_key()`
@@ -345,37 +324,10 @@ impl Collection {
     /// Whether both are of the same kind, for the same property of the same object of the same realm.
     pub(crate) fn is_same_as(&self, other: &Self) -> bool {
         self.kind == other.kind
-            && self.realm.get() == other.realm.get()
+            && self.realm.as_deref().map(|realm| &raw const *realm) == other.realm.as_deref().map(|realm| &raw const *realm)
             && self.parent_table_key() == other.parent_table_key()
             && self.parent_column_key() == other.parent_column_key()
             && self.parent_object_key() == other.parent_object_key()
-    }
-
-    /// `record_audit_read(obj)`
-    pub(super) fn record_audit_read(&self, obj: &Obj) {
-        type RecordRead = unsafe extern "C-unwind" fn(*mut u8, VersionId, *const Obj, *const Obj, i64);
-        // SAFETY: the realm is alive. The slot of its audit context has this signature.
-        unsafe {
-            let audit = audit_context(self.realm.get());
-            if audit.is_null() {
-                return;
-            }
-            let version = read_transaction_version(self.realm.get()); // Throws
-            let core = self.core();
-            let record = vtable_fn::<RecordRead>(audit, VS_AUDIT_RECORD_READ);
-            record(audit, version, obj, core.obj_ptr(), core.col_key()) // Throws
-        }
-    }
-
-    /// `record_audit_read(value)`: for a link, a read of its target.
-    pub(super) fn record_audit_read_of(&self, value: &Mixed) {
-        // SAFETY: the realm is alive.
-        unsafe {
-            if value.is_type(data_type::TYPED_LINK) && !audit_context(self.realm.get()).is_null() {
-                let group = Group::at(read_group(self.realm.get())); // Throws
-                self.record_audit_read(&group.object(typed_link(value))); // Throws
-            }
-        }
     }
 }
 
@@ -399,14 +351,14 @@ impl Collection {
     /// `get_list(element)` or `get_dictionary(element)`, for the kind of `T`.
     pub(crate) fn nested<T: Accessor>(&self, element: &PathElement) -> T {
         // SAFETY: the collection is one of this realm.
-        unsafe { Self::nested_in(&self.realm, self.core(), element) } // Throws
+        unsafe { Self::nested_in(self.realm(), self.core(), element) } // Throws
     }
 
     /// The nested collection at this element of `parent`.
     ///
     /// # Safety
-    /// `realm` must be a live `Realm`, and `parent` a collection of it.
-    pub(super) unsafe fn nested_in<T: Accessor>(realm: &SharedPtr, parent: &CollectionBase, element: &PathElement) -> T {
+    /// `parent` must be a collection of `realm`.
+    pub(super) unsafe fn nested_in<T: Accessor>(realm: &RealmRef, parent: &CollectionBase, element: &PathElement) -> T {
         let core = match T::KIND {
             Kind::Dictionary => parent.dictionary_at(element), // Throws
             Kind::List => parent.list_at(element),             // Throws
@@ -429,7 +381,7 @@ impl Collection {
     pub(crate) unsafe fn as_results(&self, results: *mut u8) {
         self.verify_attached();
         // SAFETY: same contract.
-        unsafe { construct_results(results, self.realm.clone(), self.core.clone()) } // Throws
+        unsafe { construct_results(results, self.realm().shared().clone(), self.core.clone()) } // Throws
     }
 
     /// `add_notification_callback(callback, key_paths)`
@@ -439,18 +391,14 @@ impl Collection {
         key_paths: Option<KeyPathArray>,
     ) -> NotificationToken {
         self.verify_attached();
-        // SAFETY: an attached accessor has a realm, which is not closed.
-        unsafe { verify_notifications_available(self.realm.get(), 1) }; // Throws
+        self.realm().verify_notifications_available(true); // Throws
         // Without callbacks the notifier can have missed changes, so there must be a new one.
         let old = self.notifier.take().filter(|handle| handle.notifier().has_callbacks());
         let handle = old.unwrap_or_else(|| {
-            // SAFETY: as above, and a realm that is not closed has a coordinator.
-            unsafe {
-                let realm = RealmRef::new(self.realm.clone());
-                let notifier = list_notifier(&realm, self.core(), self.is_object()); // Throws
-                register_notifier(rd(self.realm.get(), R_COORD), notifier.clone()); // Throws
-                NotifierHandle::new(notifier)
-            }
+            let realm = self.realm();
+            let notifier = list_notifier(realm, self.core(), self.is_object()); // Throws
+            realm.coordinator().register_notifier(notifier.clone()); // Throws
+            NotifierHandle::new(notifier)
         });
         self.notifier.insert(handle).notifier().add_callback(callback, key_paths) // Throws
     }

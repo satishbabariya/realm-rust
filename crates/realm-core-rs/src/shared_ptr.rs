@@ -9,6 +9,7 @@ use core::sync::atomic::AtomicI32;
 use core::sync::atomic::Ordering::{AcqRel, Relaxed};
 
 use crate::abi::array::vtable_fn;
+use crate::abi::vtable::{si_class_type_info, Slot};
 use crate::cxx::operator_delete;
 use crate::libstdcxx::CxxBox;
 
@@ -18,6 +19,8 @@ extern "C-unwind" {
 }
 
 extern "C" {
+    #[link_name = "_ZTISt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE"]
+    static SP_COUNTED_BASE_TYPE_INFO: u8;
     #[link_name = "_ZZNSt19_Sp_make_shared_tag5_S_tiEvE5__tag"]
     static MAKE_SHARED_TAG: [u8; 0];
     #[link_name = "_ZTSSt19_Sp_make_shared_tag"]
@@ -185,6 +188,47 @@ impl<T> InPlaceBlock<T> {
     }
 }
 
+impl<T: 'static> InPlaceBlock<T> {
+    /// The vtable for an object that is an ordinary Rust value. C++ code only uses the block through it.
+    const VTABLE: &'static [Slot; 7] = &[
+        Slot::new(core::ptr::null()),
+        Slot::new((&raw const RUST_BLOCK_TYPE_INFO).cast()),
+        Slot::new(Self::keep as *const u8),
+        Slot::new(Self::destroy as *const u8),
+        Slot::new(Self::dispose as *const u8),
+        Slot::new(Self::destroy as *const u8),
+        Slot::new(Self::no_deleter as *const u8),
+    ];
+
+    /// The destructor of the block, which has nothing to do.
+    extern "C-unwind" fn keep(_this: *mut Self) {}
+
+    /// `_M_dispose()`: there are no shared pointers any more.
+    ///
+    /// # Safety
+    /// `this` must be a block with an object, which is not used again.
+    unsafe extern "C-unwind" fn dispose(this: *mut Self) {
+        // SAFETY: same contract.
+        unsafe { Self::object(this).drop_in_place() }
+    }
+
+    /// `_M_destroy()`: there are no weak pointers any more either.
+    ///
+    /// # Safety
+    /// As for [`free`](Self::free).
+    unsafe extern "C-unwind" fn destroy(this: *mut Self) {
+        // SAFETY: same contract.
+        unsafe { Self::free(this) }
+    }
+
+    /// `_M_get_deleter(type_info)`
+    extern "C-unwind" fn no_deleter(_this: *mut Self, _type_info: *const u8) -> *mut u8 {
+        null_mut()
+    }
+}
+
+static RUST_BLOCK_TYPE_INFO: [Slot; 3] = si_class_type_info(b"*realm_rust_shared_block\0", &raw const SP_COUNTED_BASE_TYPE_INFO);
+
 /// A `std::shared_ptr<T>`: the object, then the control block. It is released when dropped.
 #[repr(transparent)]
 pub(crate) struct SharedPtr(pub(crate) [*mut u8; 2]);
@@ -192,6 +236,12 @@ pub(crate) struct SharedPtr(pub(crate) [*mut u8; 2]);
 impl SharedPtr {
     pub(crate) const fn null() -> Self {
         SharedPtr([null_mut(); 2])
+    }
+
+    /// A new pointer that has `value`.
+    pub(crate) fn new<T: 'static>(value: T) -> Self {
+        // SAFETY: the vtable is for a block with this type.
+        unsafe { InPlaceBlock::<T>::make_shared(InPlaceBlock::<T>::VTABLE.as_ptr().cast(), |this| this.write(value)) } // Throws
     }
 
     /// # Safety
@@ -250,6 +300,11 @@ impl WeakPtr {
         WeakPtr([null_mut(); 2])
     }
 
+    /// The object, which may not exist any more.
+    pub(crate) fn as_ptr(&self) -> *const u8 {
+        self.0[0]
+    }
+
     /// `expired()`: true if the object does not exist any more, or there was none.
     pub(crate) fn is_expired(&self) -> bool {
         let [_, control] = self.0;
@@ -272,6 +327,17 @@ impl WeakPtr {
         // SAFETY: this has a weak reference to the block, so it is alive. If the lock is
         // successful, there is a new shared reference to it.
         (!control.is_null() && unsafe { sp_add_ref_lock(control) }).then(|| SharedPtr([object, control]))
+    }
+}
+
+impl Clone for WeakPtr {
+    fn clone(&self) -> Self {
+        let [_, control] = self.0;
+        if !control.is_null() {
+            // SAFETY: this has a weak reference to the block, so it is alive.
+            unsafe { sp_weak_add_ref(control) }
+        }
+        WeakPtr(self.0)
     }
 }
 

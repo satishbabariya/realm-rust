@@ -15,10 +15,7 @@ use crate::string_data::StringData;
 use crate::cluster_tree::iterator::TreeIterator;
 use crate::dictionary::Dictionary;
 use crate::obj::{is_valid as obj_is_valid};
-use crate::object_store::shared_realm::{
-    audit_context as realm_audit_context, verify_thread as realm_verify_thread,
-};
-pub(crate) use crate::object_store::shared_realm::is_in_transaction as realm_is_in_transaction;
+use crate::object_store::shared_realm::{Realm, RealmRef};
 pub(crate) use crate::query::q::query_and_query_move as query_and_query;
 use crate::query::q_exec::{
     count_ordering as query_count, find as query_find, find_all_ordering as query_find_all_ordering,
@@ -36,13 +33,8 @@ use crate::abi::array::vtable_fn;
 use crate::collection::base::CollectionBase;
 use crate::object_store::collection::{Accessor, Collection, Kind};
 use crate::path_element::PathElement;
-use crate::shared_ptr::SharedPtr;
 use crate::object_store::object_schema::PropertyType;
-use crate::object_store::shared_realm::read_transaction_version as realm_read_transaction_version;
 use crate::table::objects::get_class_name as table_get_class_name;
-
-/// `VersionID` (returned in two registers).
-pub(crate) use crate::object_store::shared_realm::VersionId;
 
 /// `CollectionBase` virtual slots (byte offsets into the vtable).
 pub(crate) const VS_CB_SIZE: usize = 0x10;
@@ -50,8 +42,6 @@ pub(crate) const VS_CB_GET_ANY: usize = 0x18;
 pub(crate) const VS_CB_FIND_ANY: usize = 0xa0;
 pub(crate) const VS_CB_GET_PATH_ELEMENT: usize = 0xb8;
 pub(crate) const VS_CB_IS_ATTACHED: usize = 0xd0;
-/// `AuditInterface::record_query(VersionID, const TableView&)`
-const VS_AUDIT_RECORD_QUERY: usize = 0x10;
 
 const NPOS: usize = usize::MAX;
 const NULL_KEY: i64 = -1;
@@ -202,7 +192,7 @@ pub unsafe extern "C-unwind" fn results_is_valid(r: *const u8) -> bool {
     unsafe {
         let realm = realm(r);
         if !realm.is_null() {
-            realm_verify_thread(realm);
+            Realm::from_ptr(realm).verify_thread(); // Throws
         }
         if rd::<usize>(r, R_TABLE) != 0 {
             return const_table_ref_bool(r.add(R_TABLE).cast());
@@ -240,7 +230,7 @@ pub unsafe extern "C-unwind" fn results_validate_write(r: *const u8) {
     unsafe {
         results_validate_read(r);
         let realm = realm(r);
-        if realm.is_null() || !realm_is_in_transaction(realm) {
+        if realm.is_null() || !Realm::from_ptr(realm).is_in_transaction() {
             throw_wrong_transaction_state(b"Must be in a write transaction");
         }
     }
@@ -383,7 +373,7 @@ pub unsafe extern "C-unwind" fn results_is_frozen(r: *const u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let realm = realm(r);
-        realm.is_null() || realm_is_frozen(realm)
+        realm.is_null() || Realm::from_ptr(realm).is_frozen()
     }
 }
 
@@ -424,24 +414,6 @@ pub unsafe extern "C-unwind" fn results_get_table(r: *const u8) -> TableRefRepr 
 // ---------------------------------------------------------------------------
 // Evaluation
 // ---------------------------------------------------------------------------
-
-/// `audit->record_query(m_realm->read_transaction_version(), m_table_view)`
-/// when the Realm has an audit context.
-///
-/// # Safety
-///
-/// `r` points to a live `Results`.
-unsafe fn record_query(r: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let audit = realm_audit_context(realm(r));
-        if !audit.is_null() {
-            let g: unsafe extern "C-unwind" fn(*mut u8, VersionId, *const u8) = core::mem::transmute(vfn(audit, VS_AUDIT_RECORD_QUERY));
-            let v = realm_read_transaction_version(realm(r));
-            g(audit, v, r.add(R_TV));
-        }
-    }
-}
 
 /// `m_query.sync_view_if_needed()`, the returned versions discarded.
 ///
@@ -494,7 +466,6 @@ pub unsafe extern "C-unwind" fn results_ensure_up_to_date(r: *mut u8, eval: u32)
                 if policy(r) == POLICY_AUTO {
                     TableView::from_ptr(r.add(R_TV)).sync_if_needed();
                 }
-                record_query(r);
             }
             _ => {}
         }
@@ -535,7 +506,7 @@ unsafe fn ensure_collection(r: *mut u8, eval: u32) {
             opt_reset(indices.cast());
             indices.write(new);
             *f::<u8>(r, R_LIST_INDICES_ENGAGED) = 1;
-            if !realm_is_in_transaction(realm(r)) {
+            if !Realm::from_ptr(realm(r)).is_in_transaction() {
                 return;
             }
         }
@@ -577,7 +548,6 @@ unsafe fn ensure_query(r: *mut u8, eval: u32) {
         }
         if take_view_of_notifier(r) {
             set_mode(r, MODE_TABLE_VIEW);
-            record_query(r);
             return;
         }
         sync_view(r);
@@ -588,7 +558,6 @@ unsafe fn ensure_query(r: *mut u8, eval: u32) {
             table_view_move_assign(r.add(R_TV), tmp.0);
         }
         set_mode(r, MODE_TABLE_VIEW);
-        record_query(r);
         if eval != EVALUATE_SNAPSHOT && notifier(r).is_none() {
             super::ops::results_prepare_async(r, 0);
         }
@@ -822,7 +791,7 @@ pub(crate) unsafe fn results_get_nested<T: Accessor>(r: *mut u8, ndx: usize) -> 
             // An index has nothing to destroy. A key can point into itself, so it stays in place.
             let mut element = PathElement::index(0);
             vtable_fn::<Get>(c.as_ptr(), VS_CB_GET_PATH_ELEMENT)(&mut element, c.as_ptr(), actual); // Throws
-            return Collection::nested_in(&*r.add(R_REALM).cast::<SharedPtr>(), c, &element);
+            return Collection::nested_in(RealmRef::of(&*r.add(R_REALM).cast()), c, &element);
         }
         let what: &[u8] = if T::KIND == Kind::List { b"get_list() on Results" } else { b"get_dictionary() on Results" };
         throw_out_of_bounds_with(what, ndx, || cb_size(collection(r)))

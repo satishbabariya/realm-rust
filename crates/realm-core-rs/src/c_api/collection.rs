@@ -10,16 +10,16 @@
 use core::mem::MaybeUninit;
 use core::ptr::null;
 
+use super::handle::{handle_content, Handle};
 use super::handles::{
-    realm_rs_h_wrapc_clone, realm_rs_h_wrapc_equals, realm_rs_h_wrapc_get_tsr, realm_rs_h_wrapc_is_frozen,
-    RealmHandle, WrapC, TI_TSR, TI_WRAPC, WRAPC_COOKIE,
+    realm_rs_h_wrapc_clone, RealmHandle, WrapC, TI_WRAPC, WRAPC_COOKIE,
 };
 use super::wrap_err;
 use crate::abi::vtable::{address_point, si_class_type_info, Slot};
 use crate::catch::{catch, catchable};
 use crate::error_codes::code;
-use crate::object_store::collection::{Accessor, Collection, Kind};
-use crate::object_store::thread_safe_reference::ThreadSafeReference;
+use crate::object_store::collection::{Accessor, Collection};
+use crate::object_store::thread_safe_reference::CollectionReference;
 use crate::throw::{throw, Class};
 
 /// Writes a result to an optional output argument.
@@ -89,48 +89,15 @@ extern "C-unwind" fn handle_equals(this: &CollectionHandle<Collection>, other: &
     this.value.is_same_as(&other.value) // Throws
 }
 
-extern "C-unwind" fn handle_reference(this: &CollectionHandle<Collection>) -> Box<CollectionReference> {
-    let reference = ThreadSafeReference::of_collection(&this.value); // Throws
-    let base = WrapC { vptr: address_point(&REFERENCE_VTABLE), cookie: WRAPC_COOKIE };
-    Box::new(CollectionReference { base, reference, kind: this.value.kind() })
+extern "C-unwind" fn handle_reference(this: &CollectionHandle<Collection>) -> Box<Handle<CollectionReference>> {
+    Box::new(Handle::new(CollectionReference::new(&this.value))) // Throws
 }
 
 // ---------------------------------------------------------------------------
 // Thread-safe references
 // ---------------------------------------------------------------------------
 
-/// The `realm_thread_safe_reference_t` of a collection.
-#[repr(C)]
-struct CollectionReference {
-    base: WrapC,
-    reference: ThreadSafeReference,
-    kind: Kind,
-}
-
-static REFERENCE_TYPE_INFO: [Slot; 3] = si_class_type_info(b"26realm_collection_reference\0", &raw const TI_TSR);
-static REFERENCE_VTABLE: [Slot; 8] = [
-    Slot::new(null()),
-    Slot::new((&raw const REFERENCE_TYPE_INFO).cast()),
-    Slot::new(reference_drop as *const u8),
-    Slot::new(reference_delete as *const u8),
-    Slot::new(realm_rs_h_wrapc_clone as *const u8),
-    Slot::new(realm_rs_h_wrapc_is_frozen as *const u8),
-    Slot::new(realm_rs_h_wrapc_equals as *const u8),
-    Slot::new(realm_rs_h_wrapc_get_tsr as *const u8),
-];
-
-/// The destructor that keeps the memory.
-///
-/// # Safety
-/// `this` must be a reference, which is not used again.
-unsafe extern "C-unwind" fn reference_drop(this: *mut CollectionReference) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
-extern "C-unwind" fn reference_delete(this: Box<CollectionReference>) {
-    drop(this);
-}
+handle_content!(CollectionReference, b"26realm_collection_reference\0", realm_rs_h_wrapc_clone);
 
 /// `throw LogicError{ErrorCodes::IllegalOperation, "Thread safe reference type mismatch"}`
 #[cold]
@@ -144,15 +111,9 @@ pub(super) fn from_reference<T: Accessor>(
     reference: Option<&WrapC>,
 ) -> Option<Box<CollectionHandle<T>>> {
     wrap_err(|| {
-        let of_collection = |reference: &&WrapC| reference.vptr == address_point(&REFERENCE_VTABLE);
-        let Some(reference) = reference.filter(of_collection) else { throw_tsr_mismatch() };
-        // SAFETY: only these references have this vptr.
-        let reference = unsafe { &*(&raw const *reference).cast::<CollectionReference>() };
-        if reference.kind != T::KIND {
-            throw_tsr_mismatch();
-        }
-        // SAFETY: the reference is one to this kind of collection. The realm of a handle is alive.
-        let collection = unsafe { reference.reference.resolve_collection(realm.shared()) }; // Throws
+        let reference: Option<&CollectionReference> = reference.and_then(Handle::value_of);
+        let reference = reference.filter(|reference| reference.kind() == T::KIND).unwrap_or_else(|| throw_tsr_mismatch());
+        let collection = reference.resolve(realm.realm()); // Throws
         Some(CollectionHandle::new(collection))
     })
 }
@@ -187,8 +148,7 @@ pub(super) fn resolve_in<T: Accessor>(
     wrap_err(|| {
         let mut found = None;
         catch_resolve_errors(|| {
-            // SAFETY: the realm of a handle is alive.
-            let frozen = unsafe { Collection::freeze(&from.value, realm.shared()) }; // Throws
+            let frozen = Collection::freeze(&from.value, realm.realm()); // Throws
             if frozen.is_valid() {
                 found = Some(CollectionHandle::new(frozen));
             }

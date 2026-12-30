@@ -14,11 +14,9 @@ use core::ffi::{c_char, CStr};
 use core::mem::{offset_of, MaybeUninit};
 use core::ptr::null;
 
-use crate::abi::vtable::{address_point, Slot};
-use crate::cxx::{operator_delete, operator_new};
 use crate::rb_tree::RbTree;
 use super::Transaction;
-use crate::unique_function::{Impl, UniqueFunction};
+use crate::unique_function::UniqueFunction;
 
 // --- log_stage -------------------------------------------------------------------
 
@@ -99,75 +97,7 @@ pub(super) unsafe fn log_stage_lookup(stage: i32) -> Option<&'static CStr> {
 
 // --- async_complete_writes ---------------------------------------------------------
 
-extern "C" {
-    #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-    pub(super) static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTIN5realm4util14UniqueFunctionIFvvEE4ImplE"]
-    static UF_VOID_IMPL_TI: [u8; 0];
-}
-
-/// The lambda `[this, cb = std::move(when_synchronized)]() noexcept` of
-/// `async_complete_writes`, in a `UniqueFunction<void()>::SpecificImpl`.
-#[repr(C)]
-struct AsyncComplete {
-    base: Impl,
-    transaction: *const Transaction,
-    when_synchronized: UniqueFunction,
-}
-const _: () = {
-    assert!(size_of::<AsyncComplete>() == 0x18);
-    assert!(offset_of!(AsyncComplete, transaction) == 8);
-    assert!(offset_of!(AsyncComplete, when_synchronized) == 0x10);
-};
-
-static ACW_TS: [u8; 102] =
-    *b"N5realm4util14UniqueFunctionIFvvEE12SpecificImplIZNS_11Transaction21async_complete_writesES3_EUlvE_EE\0";
-static ACW_TI: [Slot; 3] = [
-    Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-    Slot(ACW_TS.as_ptr()),
-    Slot((&raw const UF_VOID_IMPL_TI).cast()),
-];
-static ACW_VTABLE: [Slot; 5] = [
-    Slot(null()),
-    Slot(ACW_TI.as_ptr().cast()),
-    Slot(acw_d1 as *const u8),
-    Slot(acw_d0 as *const u8),
-    Slot(acw_call as *const u8),
-];
-
-/// The complete object destructor.
-///
-/// # Safety
-/// `this` must be a live object, which is not used again.
-unsafe extern "C-unwind" fn acw_d1(this: *mut AsyncComplete) {
-    // SAFETY: same contract. Only the function needs a destructor.
-    unsafe { this.drop_in_place() }
-}
-
-/// The deleting destructor.
-///
-/// # Safety
-/// As [`acw_d1`]; `this` must be from `operator new`.
-unsafe extern "C-unwind" fn acw_d0(this: *mut AsyncComplete) {
-    // SAFETY: same contract.
-    unsafe {
-        acw_d1(this);
-        operator_delete(this.cast(), size_of::<AsyncComplete>());
-    }
-}
-
-/// The call operator.
-///
-/// # Safety
-/// `this` must be a live object whose transaction is alive.
-unsafe extern "C-unwind" fn acw_call(this: *mut AsyncComplete) {
-    crate::cxx::noexcept(|| {
-        // SAFETY: same contract.
-        unsafe { (*(*this).transaction).sync_commits(&(*this).when_synchronized) }
-    })
-}
-
-/// `UniqueFunction<void()>(lambda)`: `new SpecificImpl{this, cb}`.
+/// The function that `async_complete_writes` gives to the helper thread.
 ///
 /// # Safety
 /// `transaction` must live until the function is destroyed or called.
@@ -175,10 +105,9 @@ pub(super) unsafe fn new_async_complete_lambda(
     transaction: &Transaction,
     when_synchronized: UniqueFunction,
 ) -> UniqueFunction {
-    // SAFETY: the storage has the size of the object, whose vtable is that of its class.
-    unsafe {
-        let new = operator_new(size_of::<AsyncComplete>()).cast::<AsyncComplete>(); // Throws
-        new.write(AsyncComplete { base: Impl::new(address_point(&ACW_VTABLE)), transaction, when_synchronized });
-        UniqueFunction::from_raw(new.cast())
-    }
+    let transaction: *const Transaction = transaction;
+    UniqueFunction::new(move || {
+        // SAFETY: caller contract.
+        crate::cxx::noexcept(|| unsafe { (*transaction).sync_commits(&when_synchronized) })
+    }) // Throws
 }

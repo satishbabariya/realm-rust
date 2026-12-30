@@ -14,7 +14,7 @@ use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, Ordering};
 use crate::cluster::cluster_d1;
 use crate::cluster_tree::iterator::TreeIterator;
-pub(crate) use crate::object_store::shared_realm::is_frozen as realm_is_frozen;
+use crate::object_store::shared_realm::Realm;
 pub(crate) use crate::query::inline::{ordering_d1, table_view_copy, table_view_d1};
 pub(crate) use crate::query::q::{
     query_c1 as query_default, query_copy_assign, query_copy_c1 as query_copy, query_d1,
@@ -160,7 +160,7 @@ unsafe fn init_mutex(r: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let realm: *const u8 = rd(r, R_REALM);
-        if !realm.is_null() && realm_is_frozen(realm) {
+        if !realm.is_null() && Realm::from_ptr(realm).is_frozen() {
             *f::<*mut u8>(r, R_MUTEX) = new_mutex();
         } else {
             *f::<*mut u8>(r, R_MUTEX) = null_mut();

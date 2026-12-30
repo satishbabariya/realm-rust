@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use super::change_info::TransactionChangeInfo;
 use super::collection_change_builder::CollectionChangeBuilder;
-use super::collection_notifier::{NewSource, Notifier, RealmRef, Required, Run, Source, State};
+use super::collection_notifier::{NewSource, Notifier, Required, Run, Source, State};
 use super::object_notifier::id_of;
 use super::results_notifier::Delivery;
+use super::shared_realm::RealmRef;
 use crate::collection::base::CollectionBase;
 use crate::obj::Obj;
 use crate::shared_ptr::SharedPtr;

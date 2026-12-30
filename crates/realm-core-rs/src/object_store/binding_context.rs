@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::schema::Schema;
 use crate::callback_registry::{Notify, Registry};
@@ -11,7 +12,7 @@ use crate::callback_registry::{Notify, Registry};
 /// The callbacks of a realm. The fields are in the order in which C++ drops them.
 #[derive(Default)]
 pub(crate) struct BindingContext {
-    pub(crate) schema_changed: Registry<Rc<dyn Fn(&Schema)>>,
+    pub(crate) schema_changed: Registry<Rc<dyn Fn(&Arc<Schema>)>>,
     /// Callbacks for the first time that the realm has this version or a later one.
     pub(crate) refreshed: Registry<(u64, Notify)>,
     pub(crate) realm_changed: Registry<Notify>,
@@ -27,7 +28,7 @@ impl BindingContext {
     }
 
     /// `schema_did_change(schema)`
-    pub(crate) fn schema_did_change(&self, schema: &Schema) {
+    pub(crate) fn schema_did_change(&self, schema: &Arc<Schema>) {
         self.schema_changed.for_each(|_, callback| callback(schema)); // Throws
     }
 }

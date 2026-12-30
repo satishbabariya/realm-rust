@@ -1,36 +1,4 @@
-//! Port of `object-store/shared_realm.cpp`: `realm::Realm` (construction and
-//! destruction, the read transaction, schema handling, synchronous and
-//! asynchronous write transactions, notification delivery, `close`,
-//! `delete_files`) and the anonymous `KeyPathResolver` behind
-//! `create_key_path_array`.
-//!
-//! `Realm` is 0x2a8 bytes; the offsets below were taken with an
-//! explicit-instantiation member-pointer probe against the oracle build:
-//! `enable_shared_from_this` weak_ptr (0), `m_coordinator` (0x10),
-//! `m_config` (0x20, a 0x148-byte `RealmConfig`), `m_frozen_version`
-//! (0x168, `optional<VersionID>`), `m_scheduler` (0x180), `m_auto_refresh`
-//! (0x190), `m_transaction` (0x198), `m_schema_version` (0x1a8), `m_schema`
-//! (0x1b0), `m_new_schema` (0x1c8, `optional<Schema>`),
-//! `m_schema_transaction_version` (0x1e8), `m_dynamic_schema` (0x1f0),
-//! `m_is_sending_notifications` (0x1f8), `m_in_migration` (0x200),
-//! `m_async_write_q` (0x208, a `deque<AsyncWriteDesc>`), `m_async_commit_q`
-//! (0x258, a `vector<AsyncCommitDesc>`), `m_async_commit_handle` (0x270),
-//! `m_is_running_async_writes` (0x278), `m_notify_only` (0x280),
-//! `m_is_running_async_commit_completions` (0x288),
-//! `m_async_commit_barrier_requested` (0x290), `m_async_exception_handler`
-//! (0x298) and `m_binding_context` (0x2a0).
-//!
-//! `RealmCoordinator` is in `coordinator.rs` (with the notifier machinery in
-//! `coordinator/notify.rs`); the `coord_*` declarations here link to it.
-//! `RealmConfig`'s copy and move constructors, destructor and copy
-//! assignment are defined in `config.rs`; its move assignment (in
-//! `close()`) is inlined and mirrored here.
-//!
-//! The `catch` clauses that run code inside the handler (`throw;` in
-//! `translate_schema_error`, `std::current_exception()` in the async paths,
-//! the error code test in `delete_files`) go through the frames in
-//! `shared_realm_catch.s`, which GCC 13 produced for
-//! `try { f(d); return false; } catch (T& e) { h(d, &e); return true; }`.
+//! `object-store/shared_realm.cpp`: a [`Realm`] is a file as one thread sees it, in the version of its transaction.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -38,84 +6,31 @@
 pub(crate) mod config;
 pub(crate) mod coordinator;
 mod key_path;
+mod schema;
+mod writes;
+
 pub(crate) use config::{InitializationFunction, MigrationFunction, RealmConfig};
 pub(crate) use key_path::create_key_path_array;
-mod schema;
-pub(crate) use schema::{rename_property, update_schema};
-pub(crate) mod writes;
-use writes::AsyncQueues;
+pub(crate) use writes::{delete_files, throw_invalid_encryption_key};
 
-pub use crate::types::StringData;
-use crate::cxx::{noexcept, operator_delete, operator_new, PendingException};
-use crate::db::{db_shared_from_this, p_uint, sp_add_ref, sp_release, LocalString, Printable, SharedPtr};
-use crate::unique_function::UniqueFunction;
-use core::ptr::null_mut;
+use core::cell::{Cell, OnceCell, RefCell};
+use core::ops::Deref;
 use std::rc::Rc;
-use crate::db::{db_get_number_of_versions, db_get_version_of_latest_snapshot};
-use crate::file::file_exists;
+use std::sync::Arc;
+
+use crate::cxx::noexcept;
+use crate::db::{db_get_number_of_versions, p_uint};
+pub(crate) use crate::db::{TransactionRef, VersionId};
+use crate::error_codes::code;
 use crate::object_store::binding_context::BindingContext;
-use crate::object_store::scheduler::scheduler_make_default;
+use crate::object_store::scheduler::{make_default, Scheduler};
 use crate::object_store::schema::{Schema, SubsetMode};
-use crate::object_store::shared_realm::coordinator::{
-    advance_schema_cache as coord_advance_schema_cache,
-    async_request_write_mutex as coord_async_request_write_mutex, begin_read as coord_begin_read,
-    bind_to_context as coord_bind_to_context, cache_schema as coord_cache_schema,
-    can_advance as coord_can_advance,
-    clear_schema_cache_and_set_schema_version as coord_clear_schema_cache_and_set_schema_version,
-    compact as coord_compact, delete_and_reopen as coord_delete_and_reopen,
-    freeze_realm as coord_freeze_realm,
-    get_cached_realm as coord_get_cached_realm, get_cached_schema as coord_get_cached_schema,
-    unregister_realm as coord_unregister_realm,
-    write_copy as coord_write_copy,
-};
-use crate::transaction::{
-    close as transaction_close, get_commit_size as transaction_get_commit_size,
-    prepare_for_close as transaction_prepare_for_close,
-};
-use crate::object_store::shared_realm::coordinator::notify::{
-    advance_to_latest as coord_advance_to_latest, advance_to_ready as coord_advance_to_ready,
-    commit_write as coord_commit_write, process_available_async as coord_process_available_async,
-    promote_to_write as coord_promote_to_write,
-};
-use crate::db::open::db_needs_file_format_upgrade;
-use crate::group::Group;
-use crate::object_store::shared_realm::coordinator::{
-    get_coordinator as coord_get_coordinator, get_realm as coord_get_realm,
-};
-
-core::arch::global_asm!(include_str!("shared_realm_catch.s"), options(att_syntax));
-
-// ---------------------------------------------------------------------------
-// Layout
-// ---------------------------------------------------------------------------
-
-const R_WEAK: usize = 0x00;
-pub(crate) const R_COORD: usize = 0x10;
-const R_CONFIG: usize = 0x20;
-const R_FROZEN: usize = 0x168;
-const R_FROZEN_ENGAGED: usize = 0x178;
-const R_SCHED: usize = 0x180;
-const R_AUTO_REFRESH: usize = 0x190;
-pub(crate) const R_TR: usize = 0x198;
-pub(crate) const R_SCHEMA_VERSION: usize = 0x1a8;
-const R_SCHEMA: usize = 0x1b0;
-const R_NEW_SCHEMA: usize = 0x1c8;
-const R_SCHEMA_TV: usize = 0x1e8;
-const R_DYNAMIC: usize = 0x1f0;
-const R_SENDING: usize = 0x1f8;
-const R_IN_MIGRATION: usize = 0x200;
-const R_QUEUES: usize = 0x208;
-const R_HANDLE: usize = 0x270;
-const R_RUNNING_WRITES: usize = 0x278;
-const R_NOTIFY_ONLY: usize = 0x280;
-const R_RUNNING_COMPLETIONS: usize = 0x288;
-const R_BARRIER: usize = 0x290;
-const R_BINDING: usize = 0x2a0;
-const REALM_SIZE: usize = 0x2a8;
-const _: () = assert!(R_BINDING + 8 == REALM_SIZE && R_CONFIG + CONFIG_SIZE == R_FROZEN);
-
-/// The memory for a [`RealmConfig`] in a `Realm` or a `RealmCoordinator`.
-const CONFIG_SIZE: usize = 0x148;
+use crate::shared_cell::SharedCell;
+use crate::shared_ptr::{SharedPtr, WeakPtr};
+use crate::throw::{throw, throw_format, Class};
+use crate::transaction::{get_commit_size, prepare_for_close, Stage};
+use coordinator::RealmCoordinator;
+use writes::AsyncQueues;
 
 /// `SchemaMode`
 const MODE_AUTOMATIC: u8 = 0;
@@ -130,1249 +45,417 @@ const MODE_MANUAL: u8 = 7;
 /// `ObjectStore::NotVersioned`
 const NOT_VERSIONED: u64 = u64::MAX;
 
-
-/// `Transaction`: the read lock's version and reader index, the transact
-/// stage, and `Group::m_schema_change_handler`.
-const T_VERSION: usize = 0x220;
-const T_INDEX: usize = 0x228;
-const T_STAGE: usize = 0x2f4;
-const T_DB: usize = 0x200;
-const T_SCHEMA_HANDLER: usize = 0x1c8;
-const STAGE_WRITING: i32 = 2;
-const _: () = assert!(
-    T_VERSION == crate::abi::layout::Transaction_read_lock_version
-        && T_STAGE == crate::abi::layout::Transaction_m_transact_stage
-        && T_DB == crate::abi::layout::Transaction_db
-        && T_SCHEMA_HANDLER == crate::abi::layout::Group_m_schema_change_handler
-);
-
-/// `RealmCoordinator::m_db` and `m_audit_context`.
-const CO_DB: usize = 0x160;
-const CO_AUDIT: usize = 0x2c8;
-
-/// `util::Scheduler` vtable slots.
-const SCHED_INVOKE: usize = 0x10;
-const SCHED_IS_ON_THREAD: usize = 0x18;
-const SCHED_CAN_INVOKE: usize = 0x28;
-/// `AuditInterface` vtable slots.
-const AUDIT_PREPARE_FOR_WRITE: usize = 0x20;
-const AUDIT_RECORD_WRITE: usize = 0x28;
-type Sp = [*mut u8; 2];
-
-const _: () = assert!(core::mem::size_of::<StringData>() == 16);
-
-pub(crate) use crate::db::VersionId;
-
-/// `std::optional<VersionID>` passed in memory.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptVersionId {
-    pub(crate) version: u64,
-    pub(crate) index: u64,
-    pub(crate) engaged: u64,
-}
-const _: () = assert!(core::mem::size_of::<OptVersionId>() == 24);
-
-/// `std::optional<DB::version_type>` returned in `rax:rdx`.
-#[repr(C)]
-pub struct OptVersion {
-    pub(crate) value: u64,
-    pub(crate) engaged: u64,
-}
-const _: () = assert!(core::mem::size_of::<OptVersion>() == 16);
-
-
 // ---------------------------------------------------------------------------
-// Foreign functions
+// References to a realm
 // ---------------------------------------------------------------------------
 
-#[allow(improper_ctypes, clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "__cxa_rethrow"]
-    fn cxa_rethrow() -> !;
+/// `SharedRealm`: a `std::shared_ptr` that has a [`Realm`].
+#[repr(transparent)]
+#[derive(Clone)]
+pub(crate) struct RealmRef(SharedPtr);
+
+impl RealmRef {
+    /// # Safety
+    /// `realm` must have a [`Realm`].
+    pub(crate) unsafe fn of(realm: &SharedPtr) -> &Self {
+        // SAFETY: both types have the same layout.
+        unsafe { &*(&raw const *realm).cast() }
+    }
+
+    pub(crate) fn shared(&self) -> &SharedPtr {
+        &self.0
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakRealmRef {
+        WeakRealmRef(WeakPtr::new(&self.0))
+    }
+}
+
+impl Deref for RealmRef {
+    type Target = Realm;
+    fn deref(&self) -> &Realm {
+        // SAFETY: the pointer has a realm.
+        unsafe { Realm::from_ptr(self.0.get()) }
+    }
+}
+
+/// A `std::weak_ptr` of a [`Realm`].
+#[derive(Clone)]
+pub(crate) struct WeakRealmRef(WeakPtr);
+
+impl WeakRealmRef {
+    pub(crate) fn upgrade(&self) -> Option<RealmRef> {
+        self.0.lock().map(RealmRef)
+    }
+
+    fn is_expired(&self) -> bool {
+        self.0.is_expired()
+    }
+
+    /// True if this is a pointer to `realm`, even if that is being dropped.
+    fn is_for(&self, realm: &Realm) -> bool {
+        core::ptr::eq(self.0.as_ptr().cast(), realm)
+    }
 }
 
 // ---------------------------------------------------------------------------
-// Helpers
+// Realm
 // ---------------------------------------------------------------------------
 
-/// # Safety
+/// `realm::Realm`
 ///
-/// `p + off` is in bounds of the object `p` points to.
-#[inline(always)]
-unsafe fn at<T>(p: *const u8, off: usize) -> *mut T {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        p.add(off) as *mut T
-    }
+/// Only its own thread uses it. Realms that are frozen are an exception: all threads can read them at the same time, which
+/// is why what they read is in [`SharedCell`]s.
+///
+/// The user can drop the last reference to a realm in a callback, so what calls the user has a reference of its own. The
+/// fields are in the order in which C++ drops them.
+pub(crate) struct Realm {
+    binding_context: RefCell<Option<Rc<BindingContext>>>,
+    queues: AsyncQueues,
+    /// The schema in the file, if it has changed, until the coordinator knows it.
+    new_schema: RefCell<Option<Schema>>,
+    schema: SharedCell<Arc<Schema>>,
+    transaction: SharedCell<Option<TransactionRef>>,
+    scheduler: SharedCell<Option<Arc<dyn Scheduler>>>,
+    config: SharedCell<RealmConfig>,
+    /// `None` when the realm is closed.
+    coordinator: SharedCell<Option<Arc<RealmCoordinator>>>,
+    this: OnceCell<WeakRealmRef>,
+
+    frozen_version: Option<VersionId>,
+    auto_refresh: Cell<bool>,
+    schema_version: Cell<u64>,
+    /// The last version that is known to have this schema.
+    schema_transaction_version: Cell<u64>,
+    /// Whether the schema is that of the file, and not one that the user has set.
+    dynamic_schema: Cell<bool>,
+    /// How many functions are running that send notifications.
+    sending_notifications: Cell<usize>,
 }
-/// # Safety
-///
-/// `p` points to a live object with a `T` at byte offset `off`.
-#[inline(always)]
-unsafe fn rd<T: Copy>(p: *const u8, off: usize) -> T {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        *at::<T>(p, off)
-    }
-}
-/// # Safety
-///
-/// `p` points to a live object with a writable `T` at byte offset `off`.
-#[inline(always)]
-unsafe fn wr<T>(p: *mut u8, off: usize, v: T) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        *at::<T>(p, off) = v
-    }
-}
-/// # Safety
-///
-/// `obj` points to a live polymorphic object whose vtable has a slot at byte offset `off`.
-#[inline(always)]
-unsafe fn vslot(obj: *const u8, off: usize) -> *const u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        *((*(obj as *const *const u8)).add(off) as *const *const u8)
+
+/// `class CountGuard`: counts how many of them there are.
+struct CountGuard<'a>(&'a Cell<usize>);
+
+impl<'a> CountGuard<'a> {
+    fn new(count: &'a Cell<usize>) -> Self {
+        count.set(count.get() + 1);
+        CountGuard(count)
     }
 }
 
-/// # Safety
-///
-/// `r` points to a live `Realm`.
-#[inline(always)]
-unsafe fn tr(r: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        rd(r, R_TR)
-    }
-}
-/// # Safety
-///
-/// `r` points to a live `Realm`.
-#[inline(always)]
-unsafe fn coord(r: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        rd(r, R_COORD)
-    }
-}
-/// # Safety
-///
-/// `r` points to a live `Realm`.
-#[inline(always)]
-unsafe fn mode(r: *const u8) -> u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        config_of(r).schema_mode
-    }
-}
-/// # Safety
-///
-/// `r` points to a live `Realm`.
-#[inline(always)]
-unsafe fn subset(r: *const u8) -> SubsetMode {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        config_of(r).schema_subset_mode
-    }
-}
-/// # Safety
-///
-/// `r` points to a live `Realm`.
-#[inline(always)]
-unsafe fn immutable(r: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        mode(r) == MODE_IMMUTABLE
-    }
-}
-/// `bool is_closed() const { return !m_transaction && !m_coordinator; }`
-///
-/// # Safety
-///
-/// `r` points to a live `Realm`.
-#[inline(always)]
-pub(crate) unsafe fn is_closed(r: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        tr(r).is_null() && coord(r).is_null()
-    }
-}
-/// # Safety
-///
-/// `r` points to a live `Realm`.
-#[inline(always)]
-unsafe fn frozen(r: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        rd::<u8>(r, R_FROZEN_ENGAGED) != 0
-    }
-}
-/// `m_schema`, which is an ordinary Rust value in the memory of a C++ class.
-///
-/// # Safety
-/// `realm` must be storage for a `Realm`.
-unsafe fn schema_ptr(realm: *const u8) -> *mut Schema {
-    // SAFETY: same contract.
-    unsafe { at(realm, R_SCHEMA) }
-}
-
-/// The schema of a realm.
-///
-/// # Safety
-/// `realm` must be a live `Realm`, whose schema does not change during `'a`.
-pub(crate) unsafe fn schema_of<'a>(realm: *const u8) -> &'a Schema {
-    // SAFETY: same contract.
-    unsafe { &*schema_ptr(realm) }
-}
-
-/// `m_new_schema`: the schema in the file, until the transaction ends.
-///
-/// # Safety
-/// `realm` must be storage for a `Realm`.
-unsafe fn new_schema_ptr(realm: *const u8) -> *mut Option<Schema> {
-    // SAFETY: same contract.
-    unsafe { at(realm, R_NEW_SCHEMA) }
-}
-
-/// The config of a realm, which is an ordinary Rust value in the memory of a C++ class.
-///
-/// # Safety
-/// `realm` must be storage for a `Realm`.
-unsafe fn config_ptr(realm: *const u8) -> *mut RealmConfig {
-    // SAFETY: same contract.
-    unsafe { at(realm, R_CONFIG) }
-}
-
-/// `config()`
-///
-/// # Safety
-/// `realm` must be a live `Realm`, whose config does not change during `'a`.
-unsafe fn config_of<'a>(realm: *const u8) -> &'a RealmConfig {
-    // SAFETY: same contract.
-    unsafe { &*config_ptr(realm) }
-}
-/// Both fit into the memory of the C++ class, and end before the next member.
-const _: () = assert!(size_of::<Schema>() == 24 && size_of::<Option<Schema>>() == 24);
-/// `transaction().get_version_of_current_transaction().version`
-///
-/// # Safety
-///
-/// `t` points to a live `Transaction`.
-#[inline(always)]
-unsafe fn tr_version(t: *const u8) -> u64 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        rd(t, T_VERSION)
-    }
-}
-/// # Safety
-///
-/// `t` points to a live `Transaction`.
-#[inline(always)]
-unsafe fn tr_version_id(t: *const u8) -> VersionId {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        VersionId { version: rd(t, T_VERSION), index: rd(t, T_INDEX) }
-    }
-}
-/// # Safety
-///
-/// `t` points to a live `Transaction`.
-#[inline(always)]
-unsafe fn tr_stage(t: *const u8) -> i32 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        rd(t, T_STAGE)
-    }
-}
-/// # Safety
-///
-/// `s` points to a live `util::Scheduler`.
-#[inline(always)]
-unsafe fn sched_on_thread(s: *mut u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let f: unsafe extern "C-unwind" fn(*mut u8) -> bool = core::mem::transmute(vslot(s, SCHED_IS_ON_THREAD));
-        f(s)
-    }
-}
-/// # Safety
-///
-/// `s` points to a live `util::Scheduler`.
-#[inline(always)]
-unsafe fn sched_can_invoke(s: *mut u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let f: unsafe extern "C-unwind" fn(*mut u8) -> bool = core::mem::transmute(vslot(s, SCHED_CAN_INVOKE));
-        f(s)
-    }
-}
-/// `m_scheduler->invoke(function)`
-///
-/// # Safety
-/// `s` must be a live `util::Scheduler`.
-unsafe fn sched_invoke(s: *mut u8, mut function: UniqueFunction) {
-    // SAFETY: same contract. The slot has this signature.
-    unsafe {
-        let f: unsafe extern "C-unwind" fn(*mut u8, &mut UniqueFunction) = core::mem::transmute(vslot(s, SCHED_INVOKE));
-        f(s, &mut function); // Throws
+impl Drop for CountGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
     }
 }
 
-/// `shared_ptr` field copy (`[ptr, ctrl]` with the count bumped).
-///
-/// # Safety
-///
-/// `p` points to a live `shared_ptr`.
-#[inline]
-unsafe fn sp_copy(p: *const u8) -> Sp {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let s: Sp = rd(p, 0);
-        if !s[1].is_null() {
-            sp_add_ref(s[1]);
-        }
-        s
-    }
-}
-/// `field = std::move(value)` for a `shared_ptr` member: the new value is
-/// stored, then the old owner released.
-///
-/// # Safety
-///
-/// `field` points to a live `shared_ptr`; `value` is an owned `[ptr, ctrl]` it takes over.
-#[inline]
-unsafe fn sp_assign(field: *mut u8, value: Sp) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let old: Sp = rd(field, 0);
-        wr(field, 0, value);
-        if !old[1].is_null() {
-            sp_release(old[1]);
-        }
-    }
-}
-/// `field = nullptr`
-///
-/// # Safety
-///
-/// `field` points to a live `shared_ptr`.
-#[inline]
-unsafe fn sp_reset(field: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        sp_assign(field, [null_mut(); 2])
-    }
-}
-/// A local `shared_ptr` taken over from a returned `[ptr, ctrl]`.
-#[inline]
-fn owned(s: Sp) -> SharedPtr {
-    SharedPtr(s)
-}
-
-/// `m_binding_context`, which is an ordinary Rust value in the memory of a C++ class.
-///
-/// # Safety
-/// `realm` must be storage for a `Realm`.
-unsafe fn binding_ptr(realm: *const u8) -> *mut Option<Rc<BindingContext>> {
-    // SAFETY: same contract.
-    unsafe { at(realm, R_BINDING) }
-}
-const _: () = assert!(size_of::<Option<Rc<BindingContext>>>() == REALM_SIZE - R_BINDING);
-
-/// The callbacks of a realm, if it ever had any.
-///
-/// # Safety
-/// `realm` must be a live `Realm`.
-pub(crate) unsafe fn binding_context(realm: *const u8) -> Option<Rc<BindingContext>> {
-    // SAFETY: same contract.
-    unsafe { (*binding_ptr(realm)).clone() }
-}
-
-/// The callbacks of a realm, to add one.
-///
-/// # Safety
-/// `realm` must be a live `Realm`.
-pub(crate) unsafe fn binding_context_or_new(realm: *mut u8) -> Rc<BindingContext> {
-    // SAFETY: same contract.
-    unsafe { (*binding_ptr(realm)).get_or_insert_default().clone() }
-}
-
-/// `m_async_write_q` and `m_async_commit_q`, which are an ordinary Rust value in the memory of a C++ class.
-///
-/// # Safety
-/// `realm` must be storage for a `Realm`.
-unsafe fn queues_ptr(realm: *const u8) -> *mut AsyncQueues {
-    // SAFETY: same contract.
-    unsafe { at(realm, R_QUEUES) }
-}
-const _: () = assert!(size_of::<AsyncQueues>() <= R_HANDLE - R_QUEUES);
-
-/// `std::string` view of a member.
-///
-/// # Safety
-///
-/// `s` points to a live `std::string`, readable for `'a`.
-#[inline]
-unsafe fn string_bytes<'a>(s: *const u8) -> &'a [u8] {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        core::slice::from_raw_parts(rd::<*const u8>(s, 0), rd::<usize>(s, 8))
-    }
-}
-
-/// `throw T(util::format(fmt, args...))` for a `LogicError`-derived `T`
-/// whose constructor is `LogicError(code, msg)` (or `InvalidArgument(code,
-/// msg)` when `ia`).
-///
-/// # Safety
-///
-/// `vtable`, `ti` and `d1` are the vtable, typeinfo and destructor of a `LogicError` subclass (an `InvalidArgument` one when `ia`) with no members of its own.
 #[cold]
-unsafe fn throw_formatted(
-    code: i32,
-    fmt: &core::ffi::CStr,
-    args: &[Printable],
-    vtable: *const u8,
-    ti: *const u8,
-    d1: unsafe extern "C" fn(*mut u8),
-    ia: bool,
-) -> ! {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let pe = PendingException::new(crate::abi::layout::Exception_SIZE);
-        let mut msg = LocalString::format(fmt, args);
-        let e = pe.ptr();
-        {
-            let m = msg.bytes();
-            if ia {
-                crate::exceptions::invalid_argument_c1(e, code, m.len(), m.as_ptr());
+fn throw_wrong_transaction_state(message: &[u8]) -> ! {
+    throw(Class::WrongTransactionState, code::WrongTransactionState, message)
+}
+
+impl Realm {
+    /// # Safety
+    /// `realm` must be a `Realm` during `'a`.
+    pub(crate) unsafe fn from_ptr<'a>(realm: *const u8) -> &'a Realm {
+        // SAFETY: same contract.
+        unsafe { &*realm.cast() }
+    }
+
+    /// `make_shared_realm(config, version, coordinator)`
+    fn make_shared(config: RealmConfig, version: Option<VersionId>, coordinator: Arc<RealmCoordinator>) -> RealmRef {
+        let realm = RealmRef(SharedPtr::new(Realm::new(config, version, coordinator))); // Throws
+        let _ = realm.this.set(realm.downgrade());
+        realm
+    }
+
+    /// `Realm(config, version, coordinator)`
+    fn new(config: RealmConfig, frozen_version: Option<VersionId>, coordinator: Arc<RealmCoordinator>) -> Realm {
+        let realm = Realm {
+            binding_context: RefCell::default(),
+            queues: AsyncQueues::default(),
+            new_schema: RefCell::default(),
+            schema: SharedCell::default(),
+            transaction: SharedCell::default(),
+            scheduler: SharedCell::new(config.scheduler.clone()),
+            config: SharedCell::new(config),
+            coordinator: SharedCell::default(),
+            this: OnceCell::new(),
+            frozen_version,
+            auto_refresh: Cell::new(frozen_version.is_none()),
+            schema_version: Cell::new(NOT_VERSIONED),
+            schema_transaction_version: Cell::new(u64::MAX),
+            dynamic_schema: Cell::new(true),
+            sending_notifications: Cell::new(0),
+        };
+        if frozen_version.is_none() {
+            if let Some(cached) = coordinator.cached_schema() {
+                realm.schema.set(Arc::new(cached.schema));
+                realm.schema_version.set(cached.version);
+                realm.schema_transaction_version.set(cached.transaction_version);
             } else {
-                crate::exceptions::logic_error_c1(e, code, m.len(), m.as_ptr());
+                realm.transaction.set(Some(coordinator.begin_read(VersionId::LATEST, false))); // Throws
+                realm.read_schema_from_group_if_needed(); // Throws
+                let transaction_version = realm.schema_transaction_version.get();
+                coordinator.cache_schema(&realm.schema(), realm.schema_version(), transaction_version);
+                realm.transaction.set(None);
             }
         }
-        msg.destroy();
-        *(e as *mut *const u8) = vtable.wrapping_add(16);
-        pe.throw(ti, d1)
+        realm.coordinator.set(Some(coordinator));
+        realm
     }
-}
 
-/// `throw WrongTransactionState(util::format(fmt, args...))`
-#[cold]
-fn throw_wrong_transaction_state_fmt(fmt: &core::ffi::CStr, args: &[Printable]) -> ! {
-    use crate::exceptions::WrongTransactionState as T;
-    /// The thrown exception's destructor.
-    ///
-    /// # Safety
-    /// `p` points to a constructed `WrongTransactionState`.
-    unsafe extern "C" fn d1(p: *mut u8) {
-        // SAFETY: the caller guarantees the exception.
-        unsafe { T::d1(p) }
+    /// `shared_from_this()`
+    fn to_ref(&self) -> RealmRef {
+        self.this.get().and_then(WeakRealmRef::upgrade).expect("the realm is in use")
     }
-    // SAFETY: the vtable, typeinfo and destructor are `WrongTransactionState`'s.
-    unsafe {
-        throw_formatted(
-            crate::error_codes::code::WrongTransactionState,
-            fmt,
-            args,
-            T::VTABLE.as_ptr().cast(),
-            T::TI.as_ptr().cast(),
-            d1,
-            false,
-        )
+
+    /// `get_shared_realm(config)`
+    pub(crate) fn open(config: RealmConfig) -> RealmRef {
+        RealmCoordinator::for_path(&config.path).get_realm(config, None) // Throws
     }
-}
 
-/// `throw LogicError(code, util::format(fmt, args...))`
-#[cold]
-fn throw_logic_error_fmt(code: i32, fmt: &core::ffi::CStr, args: &[Printable]) -> ! {
-    use crate::exceptions::LogicError as T;
-    /// The thrown exception's destructor.
-    ///
-    /// # Safety
-    /// `p` points to a constructed `LogicError`.
-    unsafe extern "C" fn d1(p: *mut u8) {
-        // SAFETY: the caller guarantees the exception.
-        unsafe { T::d1(p) }
+    /// `get_shared_realm(ThreadSafeReference, scheduler)`: a realm that another thread gave to this one.
+    pub(crate) fn bind_to_thread(realm: RealmRef, scheduler: Option<Arc<dyn Scheduler>>) -> RealmRef {
+        let scheduler = scheduler.unwrap_or_else(make_default);
+        let config = realm.config.get();
+        let coordinator = RealmCoordinator::for_path(&config.path);
+        if let Some(cached) = coordinator.cached_realm(&config, &scheduler) {
+            return cached; // Throws
+        }
+        realm.scheduler.set(Some(scheduler));
+        coordinator.bind_to_context(&realm);
+        realm
     }
-    // SAFETY: the vtable, typeinfo and destructor are `LogicError`'s.
-    unsafe { throw_formatted(code, fmt, args, T::VTABLE.as_ptr().cast(), T::TI.as_ptr().cast(), d1, false) }
-}
 
-/// `throw InvalidArgument(util::format(fmt, args...))`
-#[cold]
-fn throw_invalid_argument_fmt(fmt: &core::ffi::CStr, args: &[Printable]) -> ! {
-    crate::obj::throw_invalid_argument_fmt(crate::error_codes::code::InvalidArgument, fmt, args)
-}
+    // --- The settings ---
 
-/// `throw WrongTransactionState(msg)`
-#[cold]
-fn throw_wts(msg: &[u8]) -> ! {
-    crate::db::throw_wrong_transaction_state(msg)
-}
-
-// --- catch clauses ------------------------------------------------------------
-
-type CatchFn = unsafe extern "C-unwind" fn(
-    unsafe extern "C-unwind" fn(*mut u8),
-    unsafe extern "C-unwind" fn(*mut u8, *const u8),
-    *mut u8,
-) -> bool;
-
-#[allow(improper_ctypes)]
-extern "C-unwind" {
-    fn realm_rs_catch_unsupported_schema_change(
-        f: unsafe extern "C-unwind" fn(*mut u8),
-        h: unsafe extern "C-unwind" fn(*mut u8, *const u8),
-        d: *mut u8,
-    ) -> bool;
-    fn realm_rs_catch_std_exception(
-        f: unsafe extern "C-unwind" fn(*mut u8),
-        h: unsafe extern "C-unwind" fn(*mut u8, *const u8),
-        d: *mut u8,
-    ) -> bool;
-    fn realm_rs_catch_file_access_error(
-        f: unsafe extern "C-unwind" fn(*mut u8),
-        h: unsafe extern "C-unwind" fn(*mut u8, *const u8),
-        d: *mut u8,
-    ) -> bool;
-    fn realm_rs_catch_all_with(
-        f: unsafe extern "C-unwind" fn(*mut u8),
-        h: unsafe extern "C-unwind" fn(*mut u8, *const u8),
-        d: *mut u8,
-    ) -> bool;
-}
-
-/// `try { f(); } catch (T& e) { h(&e); }` through one of the frames above;
-/// `h` runs inside the handler, so it may `throw;`. Returns whether the
-/// handler ran.
-///
-/// # Safety
-/// `frame` is one of the catch frames declared above; `h` gets a pointer to
-/// the caught exception, valid only while it runs.
-unsafe fn try_catch<F: FnOnce(), H: FnOnce(*const u8)>(frame: CatchFn, f: F, h: H) -> bool {
-    struct Data<F, H>(Option<F>, Option<H>);
-    /// Runs the body closure.
-    ///
-    /// # Safety
-    /// `d` points to this call's `Data`.
-    unsafe extern "C-unwind" fn body<F: FnOnce(), H: FnOnce(*const u8)>(d: *mut u8) {
-        // SAFETY: the frame passes back the `Data` it was given.
-        let d = unsafe { &mut *(d as *mut Data<F, H>) };
-        (d.0.take().unwrap())()
+    fn mode(&self) -> u8 {
+        self.config.with(|config| config.schema_mode)
     }
-    /// Runs the handler closure.
-    ///
-    /// # Safety
-    /// `d` points to this call's `Data`.
-    unsafe extern "C-unwind" fn handler<F: FnOnce(), H: FnOnce(*const u8)>(d: *mut u8, e: *const u8) {
-        // SAFETY: the frame passes back the `Data` it was given.
-        let d = unsafe { &mut *(d as *mut Data<F, H>) };
-        (d.1.take().unwrap())(e)
+
+    fn subset_mode(&self) -> SubsetMode {
+        self.config.with(|config| config.schema_subset_mode)
     }
-    let mut d = Data(Some(f), Some(h));
-    // SAFETY: `frame` calls `body`, then `handler` at most once, with `d`.
-    unsafe { frame(body::<F, H>, handler::<F, H>, (&raw mut d).cast()) }
-}
 
-/// `try { f(); } catch (UnsupportedSchemaChange& e) { h(&e); }`
-///
-/// # Safety
-/// `h` treats its pointer as the caught exception, valid only while it runs.
-unsafe fn catch_unsupported_schema_change<F: FnOnce(), H: FnOnce(*const u8)>(f: F, h: H) -> bool {
-    // SAFETY: a frame declared above; the caller guarantees `h`.
-    unsafe { try_catch(realm_rs_catch_unsupported_schema_change, f, h) }
-}
-/// `try { f(); } catch (std::exception& e) { h(&e); }`
-///
-/// # Safety
-/// `h` treats its pointer as the caught exception, valid only while it runs.
-pub(crate) unsafe fn catch_std_exception<F: FnOnce(), H: FnOnce(*const u8)>(f: F, h: H) -> bool {
-    // SAFETY: a frame declared above; the caller guarantees `h`.
-    unsafe { try_catch(realm_rs_catch_std_exception, f, h) }
-}
-/// `try { f(); } catch (FileAccessError& e) { h(&e); }`
-///
-/// # Safety
-/// `h` treats its pointer as the caught exception, valid only while it runs.
-unsafe fn catch_file_access_error<F: FnOnce(), H: FnOnce(*const u8)>(f: F, h: H) -> bool {
-    // SAFETY: a frame declared above; the caller guarantees `h`.
-    unsafe { try_catch(realm_rs_catch_file_access_error, f, h) }
-}
-/// `try { f(); } catch (...) { h(e); }`
-///
-/// # Safety
-/// `h` treats its pointer as the caught exception, valid only while it runs.
-unsafe fn catch_all<F: FnOnce(), H: FnOnce(*const u8)>(f: F, h: H) -> bool {
-    // SAFETY: a frame declared above; the caller guarantees `h`.
-    unsafe { try_catch(realm_rs_catch_all_with, f, h) }
-}
+    fn is_immutable(&self) -> bool {
+        self.mode() == MODE_IMMUTABLE
+    }
 
-/// `class CountGuard`: `++count` now, `--count` on scope exit.
-struct CountGuard(*mut usize);
-impl CountGuard {
-    /// # Safety
-    ///
-    /// `count` points to a live counter that outlives the guard.
-    unsafe fn new(count: *mut usize) -> Self {
-        // SAFETY: the caller guarantees the pointers (see `# Safety`).
-        unsafe {
-            *count += 1;
-            CountGuard(count)
+    pub(crate) fn is_frozen(&self) -> bool {
+        self.frozen_version.is_some()
+    }
+
+    pub(crate) fn schema(&self) -> Arc<Schema> {
+        self.schema.get()
+    }
+
+    pub(crate) fn schema_version(&self) -> u64 {
+        self.schema_version.get()
+    }
+
+    /// The callbacks of the realm, if it ever had any.
+    pub(crate) fn binding_context(&self) -> Option<Rc<BindingContext>> {
+        self.binding_context.borrow().clone()
+    }
+
+    /// The callbacks of the realm, to add one.
+    pub(crate) fn binding_context_or_new(&self) -> Rc<BindingContext> {
+        self.binding_context.borrow_mut().get_or_insert_default().clone()
+    }
+
+    /// The coordinator. The realm must be open.
+    pub(crate) fn coordinator(&self) -> Arc<RealmCoordinator> {
+        self.coordinator.get().expect("the realm is open")
+    }
+
+    // --- The transaction ---
+
+    /// `transaction()`, which begins to read if there is none. Throws if the realm is closed.
+    pub(crate) fn transaction(&self) -> TransactionRef {
+        self.verify_open(); // Throws
+        if let Some(transaction) = self.current_transaction() {
+            return transaction;
+        }
+        self.begin_read(self.frozen_version.unwrap_or(VersionId::LATEST)); // Throws
+        self.current_transaction().expect("there is a transaction now")
+    }
+
+    /// `transaction_ref()`: the transaction, if there is one.
+    pub(crate) fn current_transaction(&self) -> Option<TransactionRef> {
+        self.transaction.get()
+    }
+
+    /// `is_in_read_transaction()`
+    pub(crate) fn has_transaction(&self) -> bool {
+        self.transaction.with(Option::is_some)
+    }
+
+    /// `duplicate()`: another transaction with the version of this realm, which must have one.
+    pub(crate) fn duplicate_transaction(&self) -> TransactionRef {
+        let version = self.read_transaction_version(); // Throws
+        self.coordinator().begin_read(version, self.is_frozen()) // Throws
+    }
+
+    /// `begin_read(version)`
+    pub(crate) fn begin_read(&self, version: VersionId) {
+        let transaction = self.coordinator().begin_read(version, self.is_frozen()); // Throws
+        self.transaction.set(Some(transaction.clone()));
+        self.add_schema_change_handler(&transaction);
+        drop(transaction);
+        self.read_schema_from_group_if_needed(); // Throws
+    }
+
+    fn stage(&self) -> Option<Stage> {
+        self.transaction.with(|transaction| transaction.as_ref().map(|transaction| transaction.stage()))
+    }
+
+    pub(crate) fn is_in_transaction(&self) -> bool {
+        self.stage() == Some(Stage::Writing) && !self.is_immutable()
+    }
+
+    pub(crate) fn is_in_async_transaction(&self) -> bool {
+        !self.is_immutable() && self.current_transaction().is_some_and(|transaction| transaction.is_async())
+    }
+
+    // --- Checks ---
+
+    /// `is_closed()`
+    pub(crate) fn is_closed(&self) -> bool {
+        !self.has_transaction() && self.coordinator.with(Option::is_none)
+    }
+
+    pub(crate) fn verify_thread(&self) {
+        let is_on_thread = |scheduler: &Option<Arc<dyn Scheduler>>| scheduler.as_ref().is_none_or(|it| it.is_on_thread());
+        if !self.scheduler.with(is_on_thread) {
+            throw(Class::LogicError, code::WrongThread, b"Realm accessed from incorrect thread.");
         }
     }
-}
-impl Drop for CountGuard {
-    fn drop(&mut self) {
-        // SAFETY: `new`'s contract: the counter outlives the guard.
-        unsafe { *self.0 -= 1 }
+
+    pub(crate) fn verify_open(&self) {
+        if self.is_closed() {
+            throw(Class::LogicError, code::ClosedRealm, b"Cannot access realm that has been closed.");
+        }
     }
-}
 
-/// A closure run on scope exit (`util::make_scope_exit`).
-struct OnExit<F: FnMut()>(F);
-impl<F: FnMut()> Drop for OnExit<F> {
-    fn drop(&mut self) {
-        (self.0)()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Construction and destruction
-// ---------------------------------------------------------------------------
-
-/// `Realm(Config config, util::Optional<VersionID> version,
-/// std::shared_ptr<_impl::RealmCoordinator> coordinator, Private)`
-///
-/// # Safety
-///
-/// `this` is storage for a `Realm`; `coordinator` points to a live `shared_ptr<RealmCoordinator>` it takes.
-unsafe fn realm_c2(this: *mut u8, config: RealmConfig, version: OptVersionId, coordinator: *mut Sp) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        // enable_shared_from_this, m_coordinator
-        wr(this, R_WEAK, [0u64; 2]);
-        wr(this, R_COORD, [0u64; 2]);
-        // m_scheduler(m_config.scheduler)
-        at::<SharedPtr>(this, R_SCHED).write(config.scheduler.clone());
-        config_ptr(this).write(config);
-        wr(this, R_FROZEN, version);
-        wr(this, R_AUTO_REFRESH, 1u8);
-        wr(this, R_TR, [0u64; 2]);
-        schema_ptr(this).write(Schema::default());
-        new_schema_ptr(this).write(None);
-        wr(this, R_SCHEMA_TV, u64::MAX);
-        wr(this, R_DYNAMIC, 1u8);
-        wr(this, R_SENDING, 0usize);
-        wr(this, R_IN_MIGRATION, 0u8);
-        queues_ptr(this).write(AsyncQueues::default());
-        wr(this, R_HANDLE, 0u32);
-        wr(this, R_RUNNING_WRITES, 0usize);
-        wr(this, R_NOTIFY_ONLY, 0u8);
-        wr(this, R_RUNNING_COMPLETIONS, 0usize);
-        wr(this, R_BARRIER, 0u8);
-        binding_ptr(this).write(None);
-
-        // If reading the schema throws, unwinding destroys the members built so far.
-        struct Unwind(*mut u8);
-        impl Drop for Unwind {
-            fn drop(&mut self) {
-                // SAFETY: the guard is armed only while it owns what it releases.
-                unsafe { destroy_members(self.0) }
+    /// `verify_notifications_available(throw_on_error)`
+    pub(crate) fn verify_notifications_available(&self, throw_on_error: bool) -> bool {
+        let message: &[u8] = if self.is_frozen() {
+            b"Notifications are not available on frozen collections since they do not change."
+        } else if self.is_immutable() {
+            b"Cannot create asynchronous query for immutable Realms"
+        } else if throw_on_error {
+            if !self.current_transaction().is_some_and(|transaction| get_commit_size(&transaction) > 0) {
+                return true;
             }
-        }
-        let unwind = Unwind(this);
-        let c = (*coordinator)[0];
-        if version.engaged as u8 != 0 {
-            wr(this, R_AUTO_REFRESH, 0u8);
-        } else if let Some(cached) = coord_get_cached_schema(c) {
-            *schema_ptr(this) = cached.schema;
-            wr(this, R_SCHEMA_VERSION, cached.version);
-            wr(this, R_SCHEMA_TV, cached.transaction_version);
+            b"Cannot create asynchronous query after making changes in a write transaction."
         } else {
-            let mut t: Sp = [null_mut(); 2];
-            coord_begin_read(&mut t, c, u64::MAX, 0, 0);
-            sp_assign(this.add(R_TR), t);
-            schema::read_schema_from_group_if_needed(this);
-            coord_cache_schema(c, schema_of(this), rd(this, R_SCHEMA_VERSION), rd(this, R_SCHEMA_TV));
-            sp_reset(this.add(R_TR));
-        }
-        core::mem::forget(unwind);
-        // m_coordinator = std::move(coordinator);
-        let moved = *coordinator;
-        *coordinator = [null_mut(); 2];
-        sp_assign(this.add(R_COORD), moved);
-    }
-}
-/// # Safety
-///
-/// `this` is storage for a `Realm`; `coordinator` points to a live `shared_ptr<RealmCoordinator>` it takes.
-unsafe fn realm_c1(this: *mut u8, config: RealmConfig, version: OptVersionId, coordinator: *mut Sp) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        realm_c2(this, config, version, coordinator)
-    }
-}
-
-/// `~Realm()` (`noexcept`)
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn realm_d2(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        noexcept(|| {
-            if !tr(this).is_null() {
-                // Wait for potential syncing to finish
-                transaction_prepare_for_close(crate::transaction::Transaction::from_ptr(tr(this)));
-                writes::call_completion_callbacks(this);
-            }
-            if !coord(this).is_null() {
-                coord_unregister_realm(coord(this), this);
-            }
-            destroy_members(this);
-        })
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn realm_d1(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        realm_d2(this)
-    }
-}
-
-/// The members of `Realm`, in reverse order of declaration: the end of
-/// `~Realm()`, and what unwinding a throwing constructor destroys.
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-unsafe fn destroy_members(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        binding_ptr(this).drop_in_place();
-        queues_ptr(this).drop_in_place();
-        new_schema_ptr(this).drop_in_place();
-        schema_ptr(this).drop_in_place();
-        for off in [R_TR, R_SCHED] {
-            let cb: *mut u8 = rd(this, off + 8);
-            if !cb.is_null() {
-                sp_release(cb);
-            }
-        }
-        config_ptr(this).drop_in_place();
-        let cb: *mut u8 = rd(this, R_COORD + 8);
-        if !cb.is_null() {
-            sp_release(cb);
-        }
-        let wcb: *mut u8 = rd(this, R_WEAK + 8);
-        if !wcb.is_null() {
-            crate::db::sp_weak_release(wcb);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Read transaction
-// ---------------------------------------------------------------------------
-
-/// `Group& read_group()`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn read_group(this: *mut u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        transaction(this)
-    }
-}
-
-/// `Transaction& transaction()`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn transaction(this: *mut u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_open(this);
-        if tr(this).is_null() {
-            // begin_read(m_frozen_version.value_or(VersionID{}))
-            let v = if frozen(this) {
-                VersionId { version: rd(this, R_FROZEN), index: rd(this, R_FROZEN + 8) }
-            } else {
-                VersionId { version: u64::MAX, index: 0 }
-            };
-            begin_read(this, v.version, v.index);
-        }
-        tr(this)
-    }
-}
-
-/// `std::shared_ptr<Transaction> transaction_ref()`
-///
-/// # Safety
-///
-/// `ret` is storage for a `shared_ptr<Transaction>`. `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn transaction_ref(ret: *mut Sp, this: *mut u8) -> *mut Sp {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        *ret = sp_copy(this.add(R_TR));
-        ret
-    }
-}
-
-/// `std::shared_ptr<Transaction> duplicate() const`
-///
-/// # Safety
-///
-/// `ret` is storage for a `shared_ptr<Transaction>`. `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn duplicate(ret: *mut Sp, this: *mut u8) -> *mut Sp {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let v = read_transaction_version(this);
-        coord_begin_read(ret, coord(this), v.version, v.index, frozen(this) as u32);
-        ret
-    }
-}
-
-/// `static void Realm::Internal::begin_read(Realm&, VersionID)`
-///
-/// # Safety
-///
-/// `realm` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn internal_begin_read(realm: *mut u8, version: u64, index: u64) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        begin_read(realm, version, index)
-    }
-}
-
-/// `void begin_read(VersionID)`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn begin_read(this: *mut u8, version: u64, index: u64) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut t: Sp = [null_mut(); 2];
-        coord_begin_read(&mut t, coord(this), version, index, frozen(this) as u32);
-        sp_assign(this.add(R_TR), t);
-        schema::add_schema_change_handler(this);
-        schema::read_schema_from_group_if_needed(this);
-    }
-}
-
-/// `static SharedRealm get_shared_realm(Config config)`
-///
-/// # Safety
-///
-/// `ret` is storage for a `shared_ptr<Realm>`.
-pub(crate) unsafe fn get_shared_realm(ret: *mut Sp, config: RealmConfig) -> *mut Sp {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        get_realm_at(ret, config, OptVersionId { version: 0, index: 0, engaged: 0 })
-    }
-}
-
-/// `RealmCoordinator::get_coordinator(config.path)->get_realm(std::move(config), version)`
-///
-/// # Safety
-///
-/// `ret` is storage for a `shared_ptr<Realm>`.
-unsafe fn get_realm_at(ret: *mut Sp, config: RealmConfig, version: OptVersionId) -> *mut Sp {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut c: Sp = [null_mut(); 2];
-        coord_get_coordinator(&mut c, StringData::of(&config.path));
-        let coordinator = owned(c);
-        coord_get_realm(ret, coordinator.get(), config, version);
-        ret
-    }
-}
-
-/// `static SharedRealm get_shared_realm(ThreadSafeReference, std::shared_ptr<util::Scheduler>)`
-///
-/// # Safety
-///
-/// `ret` is storage for a `shared_ptr<Realm>`. `tsr` points to a live `ThreadSafeReference`; `scheduler` to a live `shared_ptr<util::Scheduler>`.
-pub unsafe extern "C-unwind" fn get_shared_realm_tsr(ret: *mut Sp, tsr: *mut u8, scheduler: *mut Sp) -> *mut Sp {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if (*scheduler)[0].is_null() {
-            let mut s: Sp = [null_mut(); 2];
-            scheduler_make_default(&mut s);
-            sp_assign(scheduler.cast(), s);
-        }
-        let null_realm: Sp = [null_mut(); 2];
-        let mut r: Sp = [null_mut(); 2];
-        crate::object_store::thread_safe_reference::tsr_resolve_realm((&raw mut r).cast(), &mut *tsr.cast(), (&raw const null_realm).cast());
-        let mut realm = owned(r);
-        let config = config_of(realm.get());
-        let mut c: Sp = [null_mut(); 2];
-        coord_get_coordinator(&mut c, StringData::of(&config.path));
-        let coordinator = owned(c);
-        {
-            let mut s = sp_copy(scheduler.cast());
-            let mut cached: Sp = [null_mut(); 2];
-            struct SpGuard(*mut Sp);
-            impl Drop for SpGuard {
-                fn drop(&mut self) {
-                    // SAFETY: the guard is armed only while it owns what it releases.
-                    unsafe {
-                        let cb = (*self.0)[1];
-                        if !cb.is_null() {
-                            sp_release(cb);
-                        }
-                    }
-                }
-            }
-            {
-                let _s = SpGuard(&mut s);
-                coord_get_cached_realm(&mut cached, coordinator.get(), config, &mut s);
-            }
-            if !cached[0].is_null() {
-                *ret = cached;
-                return ret;
-            }
-            let cached_owner = owned(cached);
-            drop(cached_owner);
-        }
-        sp_assign(realm.get().add(R_SCHED), sp_copy(scheduler.cast()));
-        coord_bind_to_context(coordinator.get(), realm.get());
-        drop(coordinator);
-        *ret = realm.0;
-        realm.0 = [null_mut(); 2];
-        ret
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Checks and accessors
-// ---------------------------------------------------------------------------
-
-/// `void verify_thread() const`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn verify_thread(this: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let s: *mut u8 = rd(this, R_SCHED);
-        if !s.is_null() && !sched_on_thread(s) {
-            crate::obj::throw_logic_error(crate::error_codes::code::WrongThread, b"Realm accessed from incorrect thread.");
-        }
-    }
-}
-
-/// `void verify_open() const`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn verify_open(this: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if is_closed(this) {
-            crate::obj::throw_logic_error(crate::error_codes::code::ClosedRealm, b"Cannot access realm that has been closed.");
-        }
-    }
-}
-
-/// `bool verify_notifications_available(bool throw_on_error = true) const`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn verify_notifications_available(this: *const u8, throw_on_error: u32) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let throw_on_error = throw_on_error as u8 != 0;
-        if frozen(this) {
-            if throw_on_error {
-                throw_wts(b"Notifications are not available on frozen collections since they do not change.");
-            }
-            return false;
-        }
-        if immutable(this) {
-            if throw_on_error {
-                throw_wts(b"Cannot create asynchronous query for immutable Realms");
-            }
-            return false;
-        }
-        if throw_on_error {
-            let t = tr(this);
-            if !t.is_null() && transaction_get_commit_size(crate::transaction::Transaction::from_ptr(t)) > 0 {
-                throw_wts(b"Cannot create asynchronous query after making changes in a write transaction.");
-            }
-        } else if is_in_transaction(this) {
             // Don't create implicit notifiers inside write transactions even if
             // we could as it wouldn't actually be used
-            return false;
+            return !self.is_in_transaction();
+        };
+        if throw_on_error {
+            throw_wrong_transaction_state(message)
         }
-        true
+        false
     }
-}
 
-/// `VersionID read_transaction_version() const`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn read_transaction_version(this: *const u8) -> VersionId {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_thread(this);
-        verify_open(this);
-        tr_version_id(tr(this))
+    pub(crate) fn can_deliver_notifications(&self) -> bool {
+        let is_automatic = |config: &RealmConfig| config.schema_mode != MODE_IMMUTABLE && config.automatic_change_notifications;
+        self.config.with(is_automatic) && self.scheduler.get().is_some_and(|scheduler| scheduler.can_invoke())
     }
-}
 
-/// `uint_fast64_t get_number_of_versions() const`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn get_number_of_versions(this: *const u8) -> u64 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_open(this);
-        db_get_number_of_versions(rd(coord(this), CO_DB))
-    }
-}
-
-/// `bool is_in_transaction() const noexcept`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn is_in_transaction(this: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        !immutable(this) && !is_closed(this) && !tr(this).is_null() && tr_stage(transaction(this as *mut u8)) == STAGE_WRITING
-    }
-}
-
-/// `bool is_in_async_transaction() const noexcept`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn is_in_async_transaction(this: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        !immutable(this) && !is_closed(this) && !tr(this).is_null() && crate::transaction::Transaction::from_ptr(tr(this)).is_async()
-    }
-}
-
-/// `util::Optional<VersionID> current_transaction_version() const`
-///
-/// # Safety
-///
-/// `ret` is storage for an `optional<VersionID>`. `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn current_transaction_version(ret: *mut OptVersionId, this: *const u8) -> *mut OptVersionId {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        *ret = OptVersionId { version: 0, index: 0, engaged: 0 };
-        let t = tr(this);
-        if !t.is_null() {
-            let v = tr_version_id(t);
-            (*ret).version = v.version;
-            (*ret).index = v.index;
-            *(at::<u8>(ret.cast(), 16)) = 1;
-        } else if frozen(this) {
-            *ret = rd(this, R_FROZEN);
+    fn check_can_create_write_transaction(&self) {
+        self.verify_thread(); // Throws
+        self.verify_open(); // Throws
+        if matches!(self.mode(), MODE_IMMUTABLE | MODE_READ_ONLY) {
+            throw_wrong_transaction_state(b"Can't perform transactions on read-only Realms.");
         }
-        ret
-    }
-}
-
-/// `util::Optional<DB::version_type> latest_snapshot_version() const`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn latest_snapshot_version(this: *const u8) -> OptVersion {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let t = tr(this);
-        if !t.is_null() {
-            OptVersion { value: db_get_version_of_latest_snapshot(rd(t, T_DB)), engaged: 1 }
-        } else {
-            OptVersion { value: 0, engaged: 0 }
+        if self.is_frozen() {
+            throw_wrong_transaction_state(b"Can't perform transactions on a frozen Realm");
+        }
+        let max = self.config.with(|config| config.max_number_of_active_versions);
+        let number = self.get_number_of_versions(); // Throws
+        if number > max {
+            let format = c"Number of active versions (%1) in the Realm exceeded the limit of %2";
+            throw_format(Class::WrongTransactionState, code::WrongTransactionState, format, &[p_uint(number), p_uint(max)]);
         }
     }
-}
 
-/// `bool can_deliver_notifications() const noexcept`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn can_deliver_notifications(this: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if immutable(this) || !config_of(this).automatic_change_notifications {
-            return false;
+    // --- Versions ---
+
+    /// `read_transaction_version()`. The realm must have a transaction, or be closed.
+    pub(crate) fn read_transaction_version(&self) -> VersionId {
+        self.verify_thread(); // Throws
+        self.verify_open(); // Throws
+        self.current_transaction().expect("the realm has a transaction").version_id()
+    }
+
+    /// `current_transaction_version()`: the version that the realm reads, if there is one.
+    pub(crate) fn current_transaction_version(&self) -> Option<VersionId> {
+        self.current_transaction().map(|transaction| transaction.version_id()).or(self.frozen_version)
+    }
+
+    pub(crate) fn get_number_of_versions(&self) -> u64 {
+        self.verify_open(); // Throws
+        db_get_number_of_versions(&self.coordinator().db()) // Throws
+    }
+
+    /// `latest_snapshot_version()`: the version that the last commit made, if this has a transaction.
+    pub(crate) fn latest_snapshot_version(&self) -> Option<u64> {
+        self.current_transaction().map(|transaction| transaction.version_of_latest_snapshot())
+    }
+
+    // --- Freezing, compaction and closing ---
+
+    pub(crate) fn freeze(&self) -> RealmRef {
+        self.transaction(); // Throws. Freezing requires a read transaction
+        self.coordinator().freeze_realm(self) // Throws
+    }
+
+    /// `compact()`: false if other realms prevent it.
+    pub(crate) fn compact(&self) -> bool {
+        self.verify_thread(); // Throws
+        self.verify_open(); // Throws
+        if matches!(self.mode(), MODE_IMMUTABLE | MODE_READ_ONLY) {
+            throw_wrong_transaction_state(b"Can't compact a read-only Realm");
         }
-        let s: *mut u8 = rd(this, R_SCHED);
-        if s.is_null() {
-            return false;
+        if self.is_in_transaction() {
+            throw_wrong_transaction_state(b"Can't compact a Realm within a write transaction");
         }
-        sched_can_invoke(s)
+        self.transaction.set(None);
+        self.coordinator().db().compact() // Throws
     }
-}
 
-/// `bool is_frozen() const`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn is_frozen(this: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        frozen(this)
-    }
-}
-
-/// `SharedRealm freeze()`
-///
-/// # Safety
-///
-/// `ret` is storage for a `shared_ptr<Realm>`. `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn freeze(ret: *mut Sp, this: *mut u8) -> *mut Sp {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        transaction(this); // Freezing requires a read transaction
-        coord_freeze_realm(ret, coord(this), this)
-    }
-}
-
-/// `AuditInterface* audit_context() const noexcept`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn audit_context(this: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let c = coord(this);
-        if c.is_null() {
-            null_mut()
-        } else {
-            rd(c, CO_AUDIT)
-        }
-    }
-}
-
-/// `bool compact()`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn compact(this: *mut u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_thread(this);
-        verify_open(this);
-        let m = mode(this);
-        if m == MODE_IMMUTABLE || m == MODE_READ_ONLY {
-            throw_wts(b"Can't compact a read-only Realm");
-        }
-        if is_in_transaction(this) {
-            throw_wts(b"Can't compact a Realm within a write transaction");
-        }
-        verify_open(this);
-        sp_reset(this.add(R_TR));
-        coord_compact(coord(this))
-    }
-}
-
-/// `void convert(const Config& config, bool merge_into_existing = true)`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub(crate) unsafe fn convert(this: *mut u8, config: &RealmConfig, merge_into_existing: bool) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        writes::convert(this, config, merge_into_existing)
-    }
-}
-
-/// `void close()`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn close(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if is_closed(this) {
+    pub(crate) fn close(&self) {
+        if self.is_closed() {
             return;
         }
-        if !coord(this).is_null() {
-            coord_unregister_realm(coord(this), this);
+        if let Some(coordinator) = self.coordinator.get() {
+            coordinator.unregister_realm(self);
         }
-        writes::do_invalidate(this);
+        self.do_invalidate(); // Throws
         // The destructors of the callbacks call the user, so the realm must not have them any more then.
-        drop((*binding_ptr(this)).take());
-        sp_reset(this.add(R_COORD));
-        sp_reset(this.add(R_SCHED));
-        *config_ptr(this) = RealmConfig::default();
+        let context = self.binding_context.take();
+        drop(context);
+        self.coordinator.set(None);
+        self.scheduler.set(None);
+        self.config.set(RealmConfig::default());
     }
 }
 
-/// `static void delete_files(const std::string& realm_file_path, bool* did_delete_realm = nullptr)`
-///
-/// # Safety
-///
-/// `path` points to a live `std::string`; `did_delete_realm` is null or writable.
-pub unsafe extern "C-unwind" fn delete_files(path: *const u8, did_delete_realm: *mut bool) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        writes::delete_files(path, did_delete_realm)
-    }
-}
-
-/// `[n]`: `Printable(uint64_t)`
-#[inline]
-fn p_u(v: u64) -> Printable<'static> {
-    p_uint(v)
-}
-
-/// `static void check_can_create_write_transaction(const Realm* realm)`
-///
-/// # Safety
-///
-/// `r` points to a live `Realm`.
-unsafe fn check_can_create_write_transaction(r: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_thread(r);
-        verify_open(r);
-        let m = mode(r);
-        if m == MODE_IMMUTABLE || m == MODE_READ_ONLY {
-            throw_wts(b"Can't perform transactions on read-only Realms.");
-        }
-        if frozen(r) {
-            throw_wts(b"Can't perform transactions on a frozen Realm");
-        }
-        let max: u64 = config_of(r).max_number_of_active_versions;
-        if !is_closed(r) && get_number_of_versions(r) > max {
-            throw_wrong_transaction_state_fmt(
-                c"Number of active versions (%1) in the Realm exceeded the limit of %2",
-                &[p_u(get_number_of_versions(r)), p_u(max)],
-            );
-        }
+impl Drop for Realm {
+    fn drop(&mut self) {
+        noexcept(|| {
+            if let Some(transaction) = self.current_transaction() {
+                // Wait for potential syncing to finish
+                prepare_for_close(&transaction);
+                drop(transaction);
+                self.call_completion_callbacks();
+            }
+            if let Some(coordinator) = self.coordinator.get() {
+                coordinator.unregister_realm(self);
+            }
+        });
     }
 }

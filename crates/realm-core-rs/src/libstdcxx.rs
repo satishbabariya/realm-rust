@@ -1033,3 +1033,13 @@ impl<T> Drop for CxxBox<T> {
         }
     }
 }
+
+/// `std::hash<std::string>()(data)`
+pub(crate) fn std_hash(data: &[u8]) -> usize {
+    extern "C" {
+        #[link_name = "_ZSt11_Hash_bytesPKvmm"]
+        fn hash_bytes(p: *const u8, len: usize, seed: usize) -> usize;
+    }
+    // SAFETY: the data has this length.
+    unsafe { hash_bytes(data.as_ptr(), data.len(), 0xc70f6907) }
+}

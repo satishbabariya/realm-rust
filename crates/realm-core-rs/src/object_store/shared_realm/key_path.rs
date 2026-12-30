@@ -2,17 +2,18 @@
 //!
 //! A `*` stands for all properties of a class, so one key path can become more than one here.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![forbid(unsafe_code)]
 
-use super::{schema_of, throw_invalid_argument_fmt, transaction};
+use super::Realm;
 use crate::db::p_bytes;
+use crate::error_codes::code;
 use crate::group::Group;
 use crate::object_store::deep_change_checker::{KeyPath, KeyPathArray};
 use crate::object_store::object_schema::{ObjectSchema, Property, PropertyType};
 use crate::object_store::object_store::find_table;
 use crate::object_store::schema::Schema;
 use crate::table::columns::get_opposite_column;
+use crate::throw::{throw_format, Class};
 
 /// `PropId`: a property in the tree of those that a key path stands for.
 struct Node<'a> {
@@ -70,7 +71,9 @@ impl<'a> Resolver<'a> {
             let (name, rest) = path.split_at(path.iter().position(|c| *c == b'.').unwrap_or(path.len()));
             match class.public_property(name) {
                 Some(property) => (vec![self.node(class, property, true)], rest), // Throws
-                None if is_mandatory => throw_invalid_argument_fmt(
+                None if is_mandatory => throw_format(
+                    Class::InvalidArgument,
+                    code::InvalidArgument,
                     c"Property '%1' in KeyPath '%2' is not a valid property in %3.",
                     &[p_bytes(name), p_bytes(self.full_path), p_bytes(&class.name)],
                 ),
@@ -90,7 +93,9 @@ impl<'a> Resolver<'a> {
             return !node.children.is_empty();
         }
         if node.is_mandatory {
-            throw_invalid_argument_fmt(
+            throw_format(
+                Class::InvalidArgument,
+                code::InvalidArgument,
                 c"Property '%1' in KeyPath '%2' is not a collection of objects or an object reference, so it cannot be used as an intermediate keypath element.",
                 &[p_bytes(&node.property.public_name), p_bytes(self.full_path)],
             );
@@ -101,20 +106,18 @@ impl<'a> Resolver<'a> {
 }
 
 /// `create_key_path_array(table_key, key_paths)`. Throws if a key path does not fit.
-///
-/// # Safety
-/// `realm` must be a `Realm`.
-pub(crate) unsafe fn create_key_path_array(realm: *mut u8, table_key: u32, key_paths: &[&[u8]]) -> KeyPathArray {
+pub(crate) fn create_key_path_array(realm: &Realm, table_key: u32, key_paths: &[&[u8]]) -> KeyPathArray {
     let mut result = KeyPathArray::new();
+    let schema = realm.schema();
     for full_path in key_paths {
-        // SAFETY: same contract. The schema is not changed here. A transaction starts with its group.
-        let (group, schema) = unsafe { (Group::at(transaction(realm)), schema_of(realm)) }; // Throws
-        let resolver = Resolver { group, schema, full_path };
+        let transaction = realm.transaction(); // Throws
+        let resolver = Resolver { group: transaction.group(), schema: &schema, full_path };
         let class = schema.find_table(table_key);
         // Build property tree
         let nodes = class.map_or_else(Vec::new, |class| resolver.resolve_in(class, full_path, true)); // Throws
         if nodes.is_empty() {
-            throw_invalid_argument_fmt(c"'%1' does not resolve in any valid key paths.", &[p_bytes(full_path)]);
+            let format = c"'%1' does not resolve in any valid key paths.";
+            throw_format(Class::InvalidArgument, code::InvalidArgument, format, &[p_bytes(full_path)]);
         }
         // Expand tree into separate lines
         nodes.iter().for_each(|node| node.expand(&mut KeyPath::new(), &mut result));
