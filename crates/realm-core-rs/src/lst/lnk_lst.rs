@@ -245,14 +245,6 @@ impl CollectionBase for LnkLst {
         Mixed::from_link(ObjLink::new(key, self.with_target_table(Table::key))) // Throws
     }
 
-    fn sort(&self, _indices: &mut StdVec<usize>, _ascending: bool) {
-        not_implemented(1244)
-    }
-
-    fn distinct(&self, _indices: &mut StdVec<usize>, _order: Option<bool>) {
-        not_implemented(1251)
-    }
-
     unsafe fn find_any(&self, value: Mixed) -> usize {
         if value.is_null() {
             return self.find_first(NULL_KEY); // Throws

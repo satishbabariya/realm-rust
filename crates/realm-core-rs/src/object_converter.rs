@@ -440,41 +440,37 @@ impl<'a> ValueConverter<'a> {
 
     /// `copy_set(src, dst, update_out)`
     fn copy_set(&self, src: &dyn SetBase, dst: &dyn SetBase, mut update_out: Option<&mut bool>) {
-        let mut sorted_src = LocalVec::<usize>::new();
-        let mut sorted_dst = LocalVec::<usize>::new();
         let mut changes = Changes::new();
-        src.sort(&mut sorted_src.0, true); // Throws
-        dst.sort(&mut sorted_dst.0, true); // Throws
+        // Sets are sorted.
+        let (src_len, dst_len) = (src.len(), dst.len()); // Throws
 
         let mut dst_ndx = 0;
         let mut src_ndx = 0;
-        while src_ndx < sorted_src.len() {
-            if dst_ndx == sorted_dst.len() {
+        while src_ndx < src_len {
+            if dst_ndx == dst_len {
                 // Past the end of dst: every remaining src item is added.
-                sorted_src[src_ndx..].iter().for_each(|&ndx| changes.to_insert.push(ndx)); // Throws
+                (src_ndx..src_len).for_each(|ndx| changes.to_insert.push(ndx)); // Throws
                 break;
             }
-            let ndx_in_src = sorted_src[src_ndx];
-            let src_value = src.get_any(ndx_in_src); // Throws
-            while dst_ndx < sorted_dst.len() {
-                let ndx_in_dst = sorted_dst[dst_ndx];
-                let dst_value = dst.get_any(ndx_in_dst); // Throws
+            let src_value = src.get_any(src_ndx); // Throws
+            while dst_ndx < dst_len {
+                let dst_value = dst.get_any(dst_ndx); // Throws
                 let cmp = self.cmp(src_value, dst_value, update_out.as_deref_mut()); // Throws
                 if cmp > 0 {
-                    changes.to_delete.push(ndx_in_dst); // Throws
+                    changes.to_delete.push(dst_ndx); // Throws
                     dst_ndx += 1;
                     continue;
                 }
                 if cmp == 0 {
                     dst_ndx += 1;
                 } else {
-                    changes.to_insert.push(ndx_in_src); // Throws
+                    changes.to_insert.push(src_ndx); // Throws
                 }
                 src_ndx += 1;
                 break;
             }
         }
-        sorted_dst[dst_ndx..].iter().for_each(|&ndx| changes.to_delete.push(ndx)); // Throws
+        (dst_ndx..dst_len).for_each(|ndx| changes.to_delete.push(ndx)); // Throws
 
         // std::sort: the result is the same for any sort of distinct indices.
         changes.to_delete.sort_unstable();

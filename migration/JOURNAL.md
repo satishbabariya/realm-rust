@@ -7611,6 +7611,8 @@ chose through the table is now an `enum` or a trait: the width and kind of an ar
   table, so `realm_results_sort` and `realm_results_distinct` fail before an ordering exists. Those calls are deleted.
 - A limit does get there (`realm_results_limit` on such a collection). Upstream then leaves `m_list_indices` as it
   was, empty the first time, so the limited results are empty. The port keeps that.
+- The notifier of such results had the same dead branch, so the `sort()` and `distinct()` of all collections are gone. Only the
+  copy of a set to another file used one, and a set is in order already.
 
 ## Collections are `Arc<dyn CollectionBase>`
 

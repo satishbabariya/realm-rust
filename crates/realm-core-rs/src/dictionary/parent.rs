@@ -6,7 +6,7 @@ use crate::collection::base::{
     Aggregate, CollectionBase, CollectionBaseImpl, CollectionParent, CollectionPtr, CollectionType, UpdateStatus,
 };
 use crate::cxx::noexcept;
-use crate::libstdcxx::{LocalVec, StdVec};
+use crate::libstdcxx::LocalVec;
 use crate::obj::Obj;
 use crate::path_element::{FullPath, Path, PathElement};
 use crate::to_string::OStream;
@@ -22,12 +22,6 @@ impl CollectionBase for Dictionary {
     }
     fn get_any(&self, ndx: usize) -> Mixed {
         self.get_any(ndx)
-    }
-    fn sort(&self, indices: &mut StdVec<usize>, ascending: bool) {
-        self.sort(indices, ascending)
-    }
-    fn distinct(&self, indices: &mut StdVec<usize>, order: Option<bool>) {
-        self.distinct(indices, order)
     }
     unsafe fn find_any(&self, value: Mixed) -> usize {
         // SAFETY: same contract.
