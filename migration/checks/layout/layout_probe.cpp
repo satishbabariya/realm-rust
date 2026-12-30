@@ -1836,29 +1836,14 @@ int main()
         std::printf("pub const OptionalCollectionType_List_BITS: u64 = %llu;\n", (unsigned long long)(ow & 0xFFFFFFFFFFull));
     }
     {
-        // table_view.cpp: TableView, the descriptors it applies, and the
-        // Sorter / IndexPair scratch it builds in apply_descriptors().
+        // The descriptors of a table_view.cpp view.
         auto slot = [](auto pmf) {
             std::uintptr_t words[2];
             std::memcpy(words, &pmf, sizeof(words));
             return size_t(words[0] - 1);
         };
-        SZ(TableView);
-        OFF(TableView, m_table);
-        OFF(TableView, m_source_column_key);
-        OFF(TableView, m_linked_obj);
-        OFF(TableView, m_collection_source);
-        OFF(TableView, m_descriptor_ordering);
-        OFF(TableView, m_query);
-        OFF(TableView, m_limit);
-        OFF(TableView, m_last_seen_versions);
-        OFF(TableView, m_key_values);
-        OFF(TableView, m_race_detector);
         OFF(KeyValues, m_attached);
         SZ(Query);
-        OFF(Query, m_table);
-        OFF(Query, m_view);
-        OFF(Query, m_source_table_view);
         SZ(DescriptorOrdering);
         OFF(DescriptorOrdering, m_descriptors);
         using IndexPair = BaseDescriptor::IndexPair;
@@ -1895,12 +1880,6 @@ int main()
         void (BaseDescriptor::*ex_kv)(const Table&, KeyValues&, const BaseDescriptor*) const = &BaseDescriptor::execute;
         std::printf("pub const BaseDescriptor_execute_indexpairs_VSLOT: usize = %zu;\n", slot(ex_ip));
         std::printf("pub const BaseDescriptor_execute_keyvalues_VSLOT: usize = %zu;\n", slot(ex_kv));
-        std::printf("pub const ObjList_size_VSLOT: usize = %zu;\n", slot(&ObjList::size));
-        std::printf("pub const ObjList_get_key_VSLOT: usize = %zu;\n", slot(&ObjList::get_key));
-        std::printf("pub const ObjList_sync_if_needed_VSLOT: usize = %zu;\n", slot(&ObjList::sync_if_needed));
-        std::printf("pub const ObjList_clone_obj_list_VSLOT: usize = %zu;\n", slot(&ObjList::clone_obj_list));
-        std::printf("pub const ObjList_get_owning_obj_VSLOT: usize = %zu;\n", slot(&ObjList::get_owning_obj));
-        std::printf("pub const ObjList_get_owning_col_key_VSLOT: usize = %zu;\n", slot(&ObjList::get_owning_col_key));
         std::printf("pub const DescriptorType_Limit: i32 = %d;\n", int(DescriptorType::Limit));
         std::printf("pub const PayloadPolicy_Stay: i32 = %d;\n", int(PayloadPolicy::Stay));
         std::printf("pub const PayloadPolicy_Move: i32 = %d;\n", int(PayloadPolicy::Move));

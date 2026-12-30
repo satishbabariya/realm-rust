@@ -19,12 +19,11 @@ use crate::query_expression::{
     NewGuard, VALUE_SEPARATOR, VB_CACHE, VB_FIRST, VB_SIZE,
 };
 use crate::obj::Obj;
-use crate::query::q::{query_copy_c1, query_d1};
+use crate::query::q::{qp, query_copy_c1, query_d1};
 use crate::query::q_exec::{
     eval_object as query_eval_object, get_description_state as query_get_description,
     init as query_init,
 };
-use crate::query::q::query_set_table;
 use crate::serializer::get_variable_name as state_get_variable_name;
 
 // ---------------------------------------------------------------------------
@@ -285,7 +284,7 @@ pub(crate) unsafe fn sqc_set_base_table(this: *mut u8, t: TableRef) {
     // SAFETY: the caller's contract; the query is at `SQC_QUERY`.
     unsafe {
         link_map_set_base_table(sqc_lm(this), t);
-        query_set_table(this.add(SQC_QUERY), lm_target_table(sqc_lm(this)));
+        (*qp(this.add(SQC_QUERY))).set_table(lm_target_table(sqc_lm(this)));
     }
 }
 /// # Safety

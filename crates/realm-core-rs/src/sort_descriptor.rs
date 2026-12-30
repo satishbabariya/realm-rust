@@ -572,10 +572,6 @@ impl DescriptorOrdering {
         }
     }
 
-    pub(crate) fn as_ptr(&self) -> *mut u8 {
-        (&raw const *self).cast_mut().cast()
-    }
-
     /// The ordering at `p`.
     ///
     /// # Safety
@@ -585,15 +581,6 @@ impl DescriptorOrdering {
         unsafe { &*p.cast() }
     }
 
-    /// `DescriptorOrdering(DescriptorOrdering&&)`: a new ordering with the descriptors and dependencies
-    /// of this, which is left with none.
-    pub(crate) fn take(&self) -> Self {
-        let ordering = Self::new();
-        ordering.descriptors.replace(self.descriptors.take());
-        ordering.dependencies.replace(self.dependencies.take());
-        ordering
-    }
-
     /// `operator=(const DescriptorOrdering&)`: the descriptors of `other`; the dependencies stay.
     pub(crate) fn assign(&self, other: &DescriptorOrdering) {
         if core::ptr::eq(self, other) {
@@ -601,15 +588,6 @@ impl DescriptorOrdering {
         }
         let copy: Vec<Descriptor> = other.descriptors.borrow().clone(); // Throws
         *self.descriptors.borrow_mut() = copy;
-    }
-
-    /// `operator=(DescriptorOrdering&&)`
-    pub(crate) fn move_assign(&self, other: &DescriptorOrdering) {
-        if core::ptr::eq(self, other) {
-            return;
-        }
-        self.descriptors.replace(other.descriptors.take());
-        self.dependencies.replace(other.dependencies.take());
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -664,12 +642,6 @@ impl DescriptorOrdering {
     pub(crate) fn append_copy(&self, other: &DescriptorOrdering) {
         let copy: Vec<Descriptor> = other.descriptors.borrow().clone(); // Throws
         self.descriptors.borrow_mut().extend(copy);
-    }
-
-    /// `append(DescriptorOrdering&&)`
-    pub(crate) fn append_move(&self, other: &DescriptorOrdering) {
-        let moved = other.descriptors.take();
-        self.descriptors.borrow_mut().extend(moved);
     }
 
     fn any_of_kind(&self, kind: i32) -> bool {

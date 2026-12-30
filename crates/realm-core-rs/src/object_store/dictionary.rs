@@ -16,7 +16,8 @@ use super::collection_change_builder::CollectionChangeSet;
 use super::collection_notifier::{lock, NotificationToken};
 use super::deep_change_checker::KeyPathArray;
 use super::index_set::IndexSet;
-use super::results::core_impl::construct_from_collection;
+use super::results::Results;
+use crate::sort_descriptor::DescriptorOrdering;
 use crate::array_mixed::Mixed;
 use crate::array_string_short::StringData;
 use std::sync::{Arc, Mutex};
@@ -117,16 +118,12 @@ impl Dictionary {
     }
 
     /// `get_keys()`: the keys as `Results`.
-    ///
-    /// # Safety
-    /// `results` must be memory for a `Results`.
-    pub(crate) unsafe fn keys(&self, results: *mut u8) {
+    pub(crate) fn keys(&self) -> Results {
         self.verify_attached();
         self.elements();
         #[allow(clippy::arc_with_non_send_sync)] // One thread at a time uses a collection.
         let keys = Arc::new(Keys(self.core_ptr().clone()));
-        // SAFETY: same contract.
-        unsafe { construct_from_collection(results, self.realm().shared().clone(), keys) } // Throws
+        Results::of_collection(self.realm(), keys, DescriptorOrdering::new()) // Throws
     }
 }
 

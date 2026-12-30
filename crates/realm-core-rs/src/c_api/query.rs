@@ -6,7 +6,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::cell::{LazyCell, RefCell};
+use core::cell::LazyCell;
 use core::ffi::{c_char, CStr};
 use core::mem::{offset_of, size_of, ManuallyDrop, MaybeUninit};
 use core::ptr::null;
@@ -28,19 +28,19 @@ use crate::collection_parent::M;
 use crate::cxx::{operator_new, with_string};
 use crate::db::p_uint;
 use crate::error_codes::code;
-use crate::obj::{get_backlink_view, ObjLink, NULL_KEY};
+use crate::obj::{ObjLink, NULL_KEY};
 use crate::object_store::collection::{Accessor, Collection, Dictionary, List, Set};
 use crate::object_store::object_schema::PropertyType;
-use crate::object_store::results::{results_table_view_c1, ResultsBox};
+use crate::object_store::results::Results;
 use crate::object_store::shared_realm::{Realm, RealmRef, WeakRealmRef};
 use crate::object_store::thread_safe_reference::ResultsReference;
 use crate::parser::driver::{arguments_verify_ndx, table_query_args, table_query_vec};
 use crate::parser::keypath_mapping::{kpm_add_mapping, kpm_add_table_mapping, kpm_destroy, kpm_init, KPM_SIZE};
 use crate::query::q_build::{ObjectIdArg, UuidArg};
-use crate::query::query_box::{QueryBox, SharedOrdering};
+use crate::query::q::Query;
+use crate::query::query_box::SharedOrdering;
 use crate::query_engine::CxxVec;
 use crate::sort_descriptor::DescriptorOrdering;
-use crate::table::Table;
 use crate::table_ref::const_table_ref_arrow;
 use crate::table_view::TableView;
 use crate::throw::{throw, throw_foreign, throw_format, Class};
@@ -458,7 +458,7 @@ unsafe fn parse_and_apply_query(
     query_string: *const c_char,
     num_args: usize,
     args: *const QueryArg,
-) -> QueryBox {
+) -> Query {
     let mut mapping = Mapping::new();
     // SAFETY: the mapping is alive.
     unsafe { populate_keypath_mapping(mapping.ptr(), realm) }; // Throws
@@ -475,7 +475,7 @@ unsafe fn parse_and_apply_query(
     with_string(text, |text| {
         let (text, adapter) = ((&raw mut *text).cast(), (&raw mut adapter).cast());
         // SAFETY: the table, the string, the adapter and the mapping live until the call returns.
-        unsafe { QueryBox::construct(|query| _ = table_query_args(query, table, text, adapter, mapping.ptr())) } // Throws
+        unsafe { Query::construct(|query| _ = table_query_args(query, table, text, adapter, mapping.ptr())) } // Throws
     })
 }
 
@@ -485,7 +485,7 @@ unsafe fn parse_and_apply_query(
 /// # Safety
 /// As for [`parse_and_apply_query`].
 unsafe fn parse_for(
-    existing: QueryBox,
+    existing: Query,
     realm: &RealmRef,
     table: TableRef,
     query_string: *const c_char,
@@ -500,12 +500,12 @@ unsafe fn parse_for(
     Some(new_query_handle(combined, Some(ordering), realm.downgrade()))
 }
 
-fn new_query_handle(query: QueryBox, ordering: Option<SharedOrdering>, realm: WeakRealmRef) -> Box<QueryHandle> {
-    Handle::new(QueryContent { query, realm, ordering, description: RefCell::default() })
+fn new_query_handle(query: Query, ordering: Option<SharedOrdering>, realm: WeakRealmRef) -> Box<QueryHandle> {
+    Handle::new(QueryContent::new(query, ordering, realm))
 }
 
-fn append_parsed_ordering(query: &mut QueryBox, ordering: &DescriptorOrdering) {
-    if let Some(parsed) = query.take_ordering() {
+fn append_parsed_ordering(query: &mut Query, ordering: &DescriptorOrdering) {
+    if let Some(parsed) = query.ordering.take() {
         ordering.append_copy(&parsed);
     }
 }
@@ -541,7 +541,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_parse(
         let table = realm.transaction().group().table_ref(target_table_key); // Throws
         // SAFETY: same contract.
         let mut query = unsafe { parse_and_apply_query(realm, table, query_string, num_args, args) }; // Throws
-        let ordering = query.take_ordering();
+        let ordering = query.ordering.take();
         Some(new_query_handle(query, ordering, realm.downgrade()))
     })
 }
@@ -550,10 +550,10 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_parse(
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_query_get_description(query: &QueryHandle) -> *const c_char {
     let description = wrap_err(|| {
-        let mut text = query.query.description(); // Throws
+        let query_ref = query.query();
+        let mut text = query_ref.description(); // Throws
         if let Some(ordering) = &query.ordering {
-            // SAFETY: the table is that of the query; it throws if stale.
-            let table = unsafe { Table::from_ptr(const_table_ref_arrow(&query.query.table_ref())) };
+            let table = query_ref.table(); // Throws
             text.push(b' ');
             text.extend(ordering.description(table)); // Throws
         }
@@ -579,10 +579,10 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_append_query(
     wrap_err(|| {
         // C++ does not check this, and stops the process.
         let realm = existing_query.realm.upgrade().expect("the realm of the query is open");
-        let table = existing_query.query.table_ref();
+        let table = existing_query.query().table;
         // SAFETY: same contract.
         let mut query = unsafe { parse_and_apply_query(&realm, table, query_string, num_args, args) }; // Throws
-        let combined = existing_query.query.clone().and(&query); // Throws
+        let combined = existing_query.query().clone().and(&query); // Throws
         let ordering = SharedOrdering::new(existing_query.with_ordering(DescriptorOrdering::clone));
         append_parsed_ordering(&mut query, &ordering);
         Some(new_query_handle(combined, Some(ordering), realm.downgrade()))
@@ -601,9 +601,9 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_parse_for_list(
     args: *const QueryArg,
 ) -> Option<Box<QueryHandle>> {
     wrap_err(|| {
-        // SAFETY: same contract. The function constructs the query.
+        // SAFETY: same contract.
         unsafe {
-            let query = QueryBox::construct(|query| list.value.query(query)); // Throws
+            let query = list.value.query(); // Throws
             parse_for(query, list.realm(), list.table(), query_string, num_args, args) // Throws
         }
     })
@@ -621,9 +621,9 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_parse_for_set(
     args: *const QueryArg,
 ) -> Option<Box<QueryHandle>> {
     wrap_err(|| {
-        // SAFETY: same contract. The function constructs the query.
+        // SAFETY: same contract.
         unsafe {
-            let query = QueryBox::construct(|query| set.value.query(query)); // Throws
+            let query = set.value.query(); // Throws
             parse_for(query, set.realm(), set.table(), query_string, num_args, args) // Throws
         }
     })
@@ -648,7 +648,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_parse_for_results(
 }
 
 /// The realm of results from the user.
-fn realm_of(results: &ResultsBox) -> &RealmRef {
+fn realm_of(results: &Results) -> &RealmRef {
     results.realm().unwrap_or_else(|| throw(Class::LogicError, code::InvalidatedObject, b"The Results have no Realm"))
 }
 
@@ -657,7 +657,7 @@ fn realm_of(results: &ResultsBox) -> &RealmRef {
 pub(crate) extern "C-unwind" fn realm_query_count(query: &QueryHandle, out_count: &mut MaybeUninit<usize>) -> bool {
     wrap_err(|| {
         // The copy finds the elements of its collection again.
-        let copy = query.query.clone(); // Throws
+        let copy = query.query().clone(); // Throws
         out_count.write(query.with_ordering(|ordering| copy.count(ordering))); // Throws
         true
     })
@@ -672,15 +672,14 @@ pub(crate) extern "C-unwind" fn realm_query_find_first(
 ) -> bool {
     wrap_err(|| {
         if let Some(ordering) = query.ordering.as_ref().filter(|ordering| !ordering.is_empty()) {
-            query.query.set_ordering(SharedOrdering::new(DescriptorOrdering::clone(ordering)));
+            query.query_mut().ordering = Some(SharedOrdering::new(DescriptorOrdering::clone(ordering)));
         }
-        let key = query.query.find(); // Throws
+        let query = query.query();
+        let key = query.find(); // Throws
         let found = key != NULL_KEY;
         put(out_found, found);
         if let Some(out_value) = out_value.filter(|_| found) {
-            // SAFETY: the table is that of the query; it throws if stale.
-            let table = unsafe { Table::from_ptr(const_table_ref_arrow(&query.query.table_ref())) };
-            out_value.write(to_capi(&Mixed::from_link(ObjLink::new(key, table.key()))));
+            out_value.write(to_capi(&Mixed::from_link(ObjLink::new(key, query.table().key())))); // Throws
         }
         true
     })
@@ -692,18 +691,14 @@ pub(crate) extern "C-unwind" fn realm_query_find_all(query: &QueryHandle) -> Opt
     wrap_err(|| {
         let realm = query.realm.upgrade();
         let realm = realm.unwrap_or_else(|| query_terminate(b"Assertion failed: shared_realm\0", LINE_FIND_ALL));
-        let results = query.with_ordering(|ordering| ResultsBox::of_query(&realm, query.query.clone(), ordering)); // Throws
+        let results = Results::of_query(&realm, query.query().clone(), query.with_ordering(DescriptorOrdering::clone)); // Throws
         Some(Handle::new(results))
     })
 }
 
 /// `new realm_results_t{collection->as_results()}`
 fn collection_to_results(collection: &Collection) -> Option<Box<ResultsHandle>> {
-    wrap_err(|| {
-        // SAFETY: the function constructs the results.
-        let results = unsafe { ResultsBox::construct(|results| collection.as_results(results)) }; // Throws
-        Some(Handle::new(results))
-    })
+    wrap_err(|| Some(Handle::new(collection.as_results()))) // Throws
 }
 
 /// `realm_results_t* realm_list_to_results(realm_list_t*)`
@@ -737,28 +732,9 @@ pub(crate) extern "C-unwind" fn realm_get_backlinks(
         object.value.verify_attached(); // Throws
         let realm = object.value.realm();
         let table = realm.transaction().group().table_ref(source_table_key); // Throws
-        let ordering = DescriptorOrdering::new();
-        let mut realm = realm.shared().clone();
-        let mut view = MaybeUninit::<TableView>::uninit();
-        // SAFETY: the table is one of the realm. The view is constructed in its place, moved from, and destroyed.
-        let results = unsafe {
-            get_backlink_view(view.as_mut_ptr(), object.value.obj(), table.table, table.version, property_key); // Throws
-            let view = ViewAt(view.as_mut_ptr());
-            ResultsBox::construct(|results| {
-                results_table_view_c1(results, (&raw mut realm).cast(), view.0.cast(), ordering.as_ptr()) // Throws
-            })
-        };
-        Some(Handle::new(results))
+        let view = TableView::of_backlinks(table, property_key, object.value.obj().clone()); // Throws
+        Some(Handle::new(Results::of_view(realm, view, DescriptorOrdering::new())))
     })
-}
-
-/// Destroys the view at this address.
-struct ViewAt(*mut TableView);
-impl Drop for ViewAt {
-    fn drop(&mut self) {
-        // SAFETY: this is made for a constructed view, which is not used after this.
-        unsafe { TableView::destroy(self.0) }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -791,13 +767,13 @@ pub(crate) extern "C-unwind" fn realm_results_count(
     })
 }
 
-/// `realm_results_t* realm_results_filter(realm_results_t*, realm_query_t*)`
+/// `realm_results_t* realm_results_filter(realm_results_t*, realm_query_t*)`: the query has no conditions after this.
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_results_filter(
     results: &ResultsHandle,
     query: &QueryHandle,
 ) -> Option<Box<ResultsHandle>> {
-    wrap_err(|| Some(Handle::new(results.filter(&query.query)))) // Throws
+    wrap_err(|| Some(Handle::new(results.filter(&mut query.query_mut())))) // Throws
 }
 
 /// `realm_results_ordering(results, op, ordering)`: with what `TRUEPREDICATE op(ordering)` says.
@@ -814,9 +790,9 @@ unsafe fn results_ordering(results: &ResultsHandle, op: &str, ordering: *const c
         // SAFETY: the table is that of the results; it throws if stale. The function constructs the query.
         let mut query = with_string(&text, |text| unsafe {
             let table = const_table_ref_arrow(&table);
-            QueryBox::construct(|query| _ = table_query_vec(query, table, (&raw mut *text).cast(), &no_args)) // Throws
+            Query::construct(|query| _ = table_query_vec(query, table, (&raw mut *text).cast(), &no_args)) // Throws
         });
-        let ordering = query.take_ordering().expect("the string has an ordering");
+        let ordering = query.ordering.take().expect("the string has an ordering");
         Some(Handle::new(results.apply_ordering(&ordering))) // Throws
     })
 }
@@ -939,7 +915,7 @@ pub(crate) extern "C-unwind" fn realm_results_get_object(results: &ResultsHandle
 pub(crate) extern "C-unwind" fn realm_results_get_query(results: &ResultsHandle) -> Option<Box<QueryHandle>> {
     wrap_err(|| {
         let mut query = results.query(); // Throws
-        let ordering = query.take_ordering();
+        let ordering = query.ordering.take();
         Some(new_query_handle(query, ordering, realm_of(results).downgrade()))
     })
 }

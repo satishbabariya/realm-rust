@@ -5,160 +5,52 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::mem::{replace, MaybeUninit};
-use core::ptr::null_mut;
+use core::mem::replace;
 use std::sync::{Arc, Mutex};
 
 use super::change_info::TransactionChangeInfo;
 use super::collection_change_builder::CollectionChangeBuilder;
 use super::collection_notifier::{lock, NewSource, Notifier, Required, Run, Source, State};
 use super::object_changeset::ObjectChangeSet;
-use super::results::access::results_is_in_table_order;
-use super::results::helpers::table_view_from_query;
-use super::results::ops::results_get_query;
-use super::results::rp;
 use super::shared_realm::RealmRef;
-use crate::abi::layout as L;
 use crate::collection::base::CollectionPtr;
 use crate::db::txn::TransactionRef;
-use crate::libstdcxx::{CxxBox, LocalVec};
-use crate::abi::array::vtable_fn;
-use crate::obj::{table_get_class_name, Obj, NULL_KEY};
-use crate::query::q::{has_conditions, qp, table_valid};
-use crate::query::query_box::QueryBox;
-use crate::query::q_exec::{get_description_safe, sync_view_if_needed};
+use crate::libstdcxx::LocalVec;
+use crate::obj::{table_get_class_name, NULL_KEY};
+use crate::query::q::Query;
+use crate::query::q_exec::get_description_safe;
 use crate::transaction::import::import_collection;
 use crate::table::{table_versions_eq, Table, TableVersion};
-use crate::table_view::{table_view_import_c1, DescriptorOrdering, TableView};
+use crate::table_view::{DescriptorOrdering, TableView};
 use crate::to_string::with_built_string;
-use crate::transaction::import::import_copy_of_query;
 use crate::transaction::{Stage, Transaction};
 
 /// `PayloadPolicy::Move`
 const PAYLOAD_MOVE: i32 = 2;
 
 // ---------------------------------------------------------------------------
-// C++ objects
+// The query
 // ---------------------------------------------------------------------------
 
-impl QueryBox {
-    /// # Safety
-    /// `results` must be a `Results`.
-    unsafe fn of_results(results: *mut u8) -> Self {
-        // SAFETY: same contract.
-        unsafe { Self::construct(|query| _ = results_get_query(query, results)) } // Throws
-    }
-
-    /// `transaction.import_copy_of(*this, policy)`
-    pub(super) fn import(&self, transaction: &Transaction, policy: i32) -> Self {
-        let mut copy = null_mut();
-        // SAFETY: this is a query, and so is the copy.
-        unsafe {
-            import_copy_of_query(&mut copy, transaction.as_ptr(), self.as_ptr(), policy); // Throws
-            QueryBox::from_raw(copy)
-        }
-    }
-
+impl Query {
     /// The table, if it was not removed.
-    fn table(&self) -> Option<&Table> {
-        // SAFETY: this is a query. The memory of a table accessor is kept as long as its group.
-        unsafe { table_valid(self.as_ptr()).then(|| Table::from_ref(&self.table_ref())) }
+    fn live_table(&self) -> Option<&Table> {
+        self.has_table().then(|| self.table())
     }
 
     /// `get_description_safe()`, if the query has conditions.
     fn conditions(&self) -> Option<Vec<u8>> {
-        // SAFETY: this is a query. This constructs the string.
-        unsafe {
-            has_conditions(self.as_ptr()).then(|| {
-                with_built_string(|text| _ = get_description_safe(text.cast(), self.as_ptr()), <[u8]>::to_vec)
-            })
-        }
+        // SAFETY: this is a query. The function constructs the string.
+        let describe = || unsafe {
+            with_built_string(|text| _ = get_description_safe(text.cast(), self.as_ptr()), <[u8]>::to_vec)
+        };
+        self.has_conditions().then(describe)
     }
 
     /// `view_owner_obj_key()`: the key of the object that has the collection to which the query is restricted, or the null
     /// key.
     pub(super) fn view_owner_key(&self) -> i64 {
-        type GetOwningObj = unsafe extern "C-unwind" fn(*mut Obj, *const u8) -> *mut Obj;
-        let mut obj = MaybeUninit::<Obj>::uninit();
-        // SAFETY: this is a query. Its view is null or an `ObjList`, whose virtual function has this signature, and writes
-        // an `Obj`.
-        unsafe {
-            let view: *const u8 = (*qp(self.as_ptr())).view;
-            if view.is_null() {
-                return NULL_KEY;
-            }
-            vtable_fn::<GetOwningObj>(view.cast_mut(), L::ObjList_get_owning_obj_VSLOT)(obj.as_mut_ptr(), view);
-            obj.assume_init().key
-        }
-    }
-
-    /// `sync_view_if_needed()`: the versions of the tables that this uses.
-    fn sync_view_if_needed(&self) -> LocalVec<TableVersion> {
-        let mut versions = LocalVec::new();
-        // SAFETY: this is a query. The vector has no buffer that this replaces.
-        unsafe { sync_view_if_needed((&raw mut versions).cast(), self.as_ptr()) }; // Throws
-        versions
-    }
-}
-
-/// A `std::unique_ptr<TableView>` that is not null. The transaction of the view must be there when it is used.
-pub(super) struct ViewBox(CxxBox<MaybeUninit<TableView>>);
-
-impl ViewBox {
-    /// `TableView(query, size_t(-1))`
-    fn of_query(query: &QueryBox) -> Self {
-        // SAFETY: this constructs a view of the query.
-        ViewBox(unsafe {
-            CxxBox::construct(|this: *mut MaybeUninit<TableView>| {
-                table_view_from_query(this.cast(), query.as_ptr(), usize::MAX) // Throws
-            })
-        })
-    }
-
-    /// `transaction.import_copy_of(*this, PayloadPolicy::Move)`, which takes the keys out of this.
-    pub(super) fn import(&self, transaction: &Transaction) -> Self {
-        // SAFETY: this constructs a view.
-        ViewBox(unsafe {
-            CxxBox::construct(|copy: *mut MaybeUninit<TableView>| {
-                table_view_import_c1(copy.cast(), self, transaction, PAYLOAD_MOVE) // Throws
-            })
-        })
-    }
-
-    fn keys(&self) -> impl Iterator<Item = i64> + '_ {
-        (0..self.len()).map(|ndx| self.key(ndx))
-    }
-}
-
-impl core::ops::Deref for ViewBox {
-    type Target = TableView;
-    fn deref(&self) -> &TableView {
-        // SAFETY: the view is constructed.
-        unsafe { self.0.assume_init_ref() }
-    }
-}
-
-impl Drop for ViewBox {
-    fn drop(&mut self) {
-        // SAFETY: the view is constructed, and not used again.
-        unsafe { TableView::destroy(self.0.as_mut_ptr()) }
-    }
-}
-
-/// A copy of the `DescriptorOrdering` of the `Results`.
-pub(super) struct Ordering(Box<DescriptorOrdering>);
-
-impl Ordering {
-    pub(super) fn copy_of(ordering: &DescriptorOrdering) -> Self {
-        Ordering(Box::new(ordering.clone())) // Throws
-    }
-
-}
-
-impl core::ops::Deref for Ordering {
-    type Target = DescriptorOrdering;
-    fn deref(&self) -> &DescriptorOrdering {
-        &self.0
+        self.list().map_or(NULL_KEY, |list| list.owning_obj().key)
     }
 }
 
@@ -182,7 +74,7 @@ enum Results {
 /// A view with its transaction.
 #[derive(Default)]
 struct ViewInTransaction {
-    view: Option<ViewBox>,
+    view: Option<TableView>,
     /// It is dropped after the view. It stays when the view is taken.
     transaction: Option<TransactionRef>,
 }
@@ -196,9 +88,9 @@ impl ViewInTransaction {
     }
 
     /// Imports a view of `target`, which has the same version.
-    fn set_view(&mut self, view: &ViewBox, target: &Transaction) {
+    fn set_view(&mut self, view: &TableView, target: &Transaction) {
         let transaction = self.transaction.get_or_insert_with(|| target.duplicate()); // Throws
-        self.view = Some(view.import(transaction)); // Throws
+        self.view = Some(TableView::import(view, transaction, PAYLOAD_MOVE)); // Throws
     }
 }
 
@@ -242,7 +134,7 @@ impl Delivery {
     }
 
     /// `do_prepare_handover(transaction)` for a view, which is in this transaction.
-    fn hand_over_view(&self, view: Option<ViewBox>, transaction: &Transaction) {
+    fn hand_over_view(&self, view: Option<TableView>, transaction: &Transaction) {
         let Results::View(ViewDelivery { handover, .. }) = &mut *lock(&self.0) else { return };
         handover.view = None;
         handover.advance_to(transaction); // Throws
@@ -294,7 +186,7 @@ impl Delivery {
 
 impl Notifier {
     /// `get_tableview(out)`: the view that the worker made, if it is for this version of the realm.
-    pub(super) fn take_table_view(&self) -> Option<ViewBox> {
+    pub(super) fn take_table_view(&self) -> Option<TableView> {
         let (delivery, transaction) = self.delivery();
         let Results::View(ViewDelivery { delivered, .. }) = &mut *lock(&delivery.0) else { return None };
         let (view, transaction) = (delivered.view.as_ref()?, transaction?);
@@ -302,7 +194,7 @@ impl Notifier {
         if transaction.stage() != Stage::Reading || version != transaction.version() {
             return None;
         }
-        let result = view.import(&transaction); // Throws
+        let result = TableView::import(view, &transaction, PAYLOAD_MOVE); // Throws
         delivered.view = None;
         Some(result)
     }
@@ -323,38 +215,27 @@ impl Notifier {
 /// `ResultsNotifier`
 struct QuerySource {
     /// The query and the ordering together with the rest.
-    query: QueryBox,
-    ordering: Ordering,
+    query: Query,
+    ordering: DescriptorOrdering,
     target_is_in_table_order: bool,
     /// The view that the query found, until it is handed over.
-    view: Option<ViewBox>,
+    view: Option<TableView>,
     /// The table versions of the last run of the query.
     last_seen_versions: LocalVec<TableVersion>,
     /// The objects of the last view, to compare them with those of the next.
     previous_objs: Vec<i64>,
 }
 
-/// The realm and the ordering of a `Results`.
-///
-/// # Safety
-/// `results` must be a `Results`, during `'a`, whose realm is not closed.
-unsafe fn realm_and_ordering<'a>(results: *const u8) -> (&'a RealmRef, &'a DescriptorOrdering) {
-    // SAFETY: same contract.
-    unsafe { (RealmRef::of(&(*rp(results)).realm), &(*rp(results)).ordering) }
-}
-
-/// `std::make_shared<ResultsNotifier>(results)`
-///
-/// # Safety
-/// `results` must be a `Results` with objects, whose realm is not closed.
-pub(super) unsafe fn results_notifier(results: *mut u8) -> Arc<Notifier> {
-    // SAFETY: same contract.
-    let (realm, ordering) = unsafe { realm_and_ordering(results) };
-    // SAFETY: same contract.
-    let query = unsafe { QueryBox::of_results(results) }; // Throws
+/// `std::make_shared<ResultsNotifier>(results)`: for results with objects, whose realm is not closed.
+pub(super) fn results_notifier(
+    realm: &RealmRef,
+    query: &Query,
+    ordering: &DescriptorOrdering,
+    is_in_table_order: bool,
+) -> Arc<Notifier> {
     let describe = || {
         let mut text = b"'".to_vec();
-        text.extend(class_name(query.table()?)); // Throws
+        text.extend(class_name(query.live_table()?)); // Throws
         text.push(b'\'');
         if let Some(conditions) = query.conditions() {
             text.extend([b" where \"", &conditions[..], b"\""].concat());
@@ -363,10 +244,9 @@ pub(super) unsafe fn results_notifier(results: *mut u8) -> Arc<Notifier> {
     };
     let create = |transaction: &Transaction| {
         let source = QuerySource {
-            query: query.import(transaction, PAYLOAD_MOVE), // Throws
-            ordering: Ordering::copy_of(ordering), // Throws
-            // SAFETY: same contract.
-            target_is_in_table_order: unsafe { results_is_in_table_order(results) }, // Throws
+            query: Query::import(query, transaction, PAYLOAD_MOVE), // Throws
+            ordering: ordering.clone(), // Throws
+            target_is_in_table_order: is_in_table_order,
             view: None,
             last_seen_versions: LocalVec::new(),
             previous_objs: Vec::new(),
@@ -383,9 +263,9 @@ fn class_name(table: &Table) -> Vec<u8> {
 
 impl QuerySource {
     /// `calculate_changes()`
-    fn calculate_changes(&mut self, run: &mut Run<'_>, view: &ViewBox) {
-        let previous = replace(&mut self.previous_objs, view.keys().collect());
-        let Some(table) = self.query.table() else { return };
+    fn calculate_changes(&mut self, run: &mut Run<'_>, view: &TableView) {
+        let previous = replace(&mut self.previous_objs, (0..view.len()).map(|ndx| view.key(ndx)).collect());
+        let Some(table) = self.query.live_table() else { return };
         if !run.state.has_run || !run.state.has_callbacks {
             return;
         }
@@ -404,20 +284,20 @@ impl QuerySource {
 
 impl Source for QuerySource {
     fn reattach(&mut self, transaction: &Transaction) {
-        if self.query.table().is_some() {
-            self.query = self.query.import(transaction, PAYLOAD_MOVE); // Throws
+        if self.query.live_table().is_some() {
+            self.query = Query::import(&self.query, transaction, PAYLOAD_MOVE); // Throws
         }
     }
 
     fn require<'a>(&'a self, _: &'a Transaction, _: &mut TransactionChangeInfo, state: State) -> Required<'a> {
-        let root_table = self.query.table();
+        let root_table = self.query.live_table();
         let needs_objects = root_table.is_some() && state.has_run && state.has_callbacks;
         Required { slot: None, root_table, needs_objects }
     }
 
     fn run(&mut self, _: &Transaction, mut run: Run<'_>) {
         let _logger = run.log_duration(c"ResultsNotifier");
-        let Some(table) = self.query.table() else {
+        let Some(table) = self.query.live_table() else {
             // The table was removed, so report all objects as deleted
             *run.changes = CollectionChangeBuilder::default();
             run.changes.deletions.set(self.previous_objs.len());
@@ -447,7 +327,7 @@ impl Source for QuerySource {
             return;
         }
 
-        let view = ViewBox::of_query(&self.query); // Throws
+        let view = TableView::of_query(&self.query, usize::MAX); // Throws
         // Syncing will be done here
         view.set_ordering(&self.ordering); // Throws
         self.last_seen_versions = new_versions;
@@ -473,15 +353,9 @@ struct ListResultsSource {
     previous_len: usize,
 }
 
-/// `std::make_shared<ListResultsNotifier>(results)`
-///
-/// # Safety
-/// `results` must be a `Results` of a collection of plain values, whose realm is not closed.
-pub(super) unsafe fn list_results_notifier(results: *mut u8) -> Arc<Notifier> {
-    // SAFETY: same contract.
-    let (realm, _) = unsafe { realm_and_ordering(results) };
-    // SAFETY: same contract.
-    let list = unsafe { (*rp(results)).collection.clone() };
+/// `std::make_shared<ListResultsNotifier>(results)`: for results with the plain values of a collection, whose realm is not
+/// closed.
+pub(super) fn list_results_notifier(realm: &RealmRef, list: Option<CollectionPtr>) -> Arc<Notifier> {
     Notifier::new(
         realm,
         |_| {

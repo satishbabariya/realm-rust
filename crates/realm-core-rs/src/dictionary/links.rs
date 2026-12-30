@@ -5,7 +5,7 @@ use super::nested::stable_index;
 use super::{string_bytes, Dictionary};
 use crate::lst::mixed::LstMixed;
 use crate::obj::CascadeState;
-use crate::obj_list::ObjListClass;
+use crate::obj_list::ObjList;
 use crate::path_element::PathElement;
 use crate::types::{data_type, Mixed, ObjLink};
 
@@ -88,8 +88,8 @@ impl Dictionary {
         ) // Throws
     }
 
-    /// The `ObjList` base of a new `DictionaryLinkValues(*this)`, which the caller owns.
-    pub(crate) fn new_obj_list(&self) -> *mut u8 {
-        DictionaryLinkValues::new(self).into_obj_list() // Throws
+    /// `DictionaryLinkValues(*this)`
+    pub(crate) fn as_obj_list(&self) -> Box<dyn ObjList> {
+        Box::new(DictionaryLinkValues::new(self))
     }
 }

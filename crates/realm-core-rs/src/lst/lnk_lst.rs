@@ -1,7 +1,5 @@
 //! `LnkLst`: a `Lst<ObjKey>` that hides its unresolved links (collection/unresolved.rs).
 
-use core::mem::offset_of;
-
 use super::{list_to_json, KeyE, Lst, LstE};
 use crate::abi::layout as L;
 use crate::bpt::Tree;
@@ -12,19 +10,18 @@ use crate::collection_parent::elem::Elem;
 use crate::error_codes::code;
 use crate::libstdcxx::StdVec;
 use crate::obj::Obj;
-use crate::obj_list::{ObjListClass, ObjListPart};
+use crate::obj_list::ObjList;
 use crate::table::objects::{batch_erase_rows, create_linked_object, create_object, get_class_name};
-use crate::table::Table;
+use crate::table::{Table, TableVersion, TableVersions};
 use crate::terminate::terminate;
 use crate::throw::{throw_format, Class};
 use crate::to_string::{string_printable, OStream};
-use crate::types::{data_type, FunctionRef, Mixed, ObjLink, TableRef};
+use crate::types::{data_type, FunctionRef, Mixed, ObjLink};
 
 const NULL_KEY: i64 = -1;
 
 /// `LnkLst`: the accessor for a list of links to one table. It must stay in place, as a [`Lst`].
 pub(crate) struct LnkLst {
-    as_obj_list: ObjListPart<LnkLst>,
     unresolved: Unresolved,
     list: Lst<KeyE>,
 }
@@ -32,7 +29,7 @@ pub(crate) struct LnkLst {
 /// Construction and the state of the accessor.
 impl LnkLst {
     fn from_list(list: Lst<KeyE>) -> Self {
-        LnkLst { as_obj_list: ObjListPart::new(), unresolved: Unresolved::new(), list }
+        LnkLst { unresolved: Unresolved::new(), list }
     }
 
     /// `LnkLst()`: a list without an owner.
@@ -279,8 +276,8 @@ impl CollectionBase for LnkLst {
         self.list.has_changed()
     }
 
-    fn clone_as_obj_list(&self) -> *mut u8 {
-        self.clone_list().into_obj_list() // Throws
+    fn clone_as_obj_list(&self) -> Option<Box<dyn ObjList>> {
+        Some(self.clone_list()) // Throws
     }
 
     fn as_list(&self) -> Option<&dyn ListBase> {
@@ -322,16 +319,9 @@ impl ListBase for LnkLst {
     }
 }
 
-// SAFETY: this is the offset of that part.
-unsafe impl ObjListClass for LnkLst {
-    const OBJ_LIST: usize = offset_of!(LnkLst, as_obj_list);
-
+impl ObjList for LnkLst {
     fn len(&self) -> usize {
         self.len()
-    }
-
-    fn target_table(&self) -> TableRef {
-        self.list.base().target_table() // Throws
     }
 
     fn key(&self, ndx: usize) -> i64 {
@@ -346,16 +336,16 @@ unsafe impl ObjListClass for LnkLst {
         self.update_if_needed(); // Throws
     }
 
-    fn add_dependencies(&self, versions: &mut StdVec<[u64; 2]>) {
+    fn add_dependencies(&self, versions: &mut TableVersions) {
         if self.is_attached() {
             let table = self.obj().table(); // Throws
-            versions.push([table.key().into(), table.content_version()]); // Throws
+            versions.push(TableVersion { table: table.key(), content_version: table.content_version() }); // Throws
         }
     }
 
-    fn clone_list(&self) -> Self {
+    fn clone_list(&self) -> Box<dyn ObjList> {
         self.update_if_needed(); // Throws
-        self.copy() // Throws
+        Box::new(self.copy()) // Throws
     }
 
     fn owning_obj(&self) -> Obj {

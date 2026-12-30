@@ -18,6 +18,8 @@ use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::cxx::operator_delete;
 use crate::db::{format_into, p_bytes, p_string, p_uint, Printable};
+use crate::query::q::{qp, Query};
+use crate::query::query_box::SharedOrdering;
 use crate::query_engine::{rd, wr, CxxVec, LocalString, StringGuard, TableRef};
 use crate::serializer::{s_append, s_bytes, s_ptr};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
@@ -203,7 +205,7 @@ pub(crate) unsafe fn where_(q: *mut u8, drv: *const u8) {
     unsafe {
         let t = crate::table_ref::table_ref_arrow(drv.add(D_BASE_TABLE).cast());
         let own: crate::table_ref::TableRefRepr = crate::table::Table::from_ptr(t).own_ref();
-        crate::query::q::query_c1_tv(q, own, core::ptr::null_mut());
+        qp(q).write(Query::of_table(own));
     }
 }
 
@@ -216,7 +218,7 @@ pub(crate) unsafe fn query_of_base(q: *mut u8, drv: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         let t: crate::table_ref::TableRefRepr = rd(drv, D_BASE_TABLE);
-        crate::query::q::query_c1_tv(q, t, core::ptr::null_mut());
+        qp(q).write(Query::of_table(t));
     }
 }
 
@@ -516,42 +518,10 @@ pub unsafe extern "C-unwind" fn table_query_args(
         let mut q = QueryObj::new();
         vf::<unsafe extern "C-unwind" fn(*mut u8, *mut u8, *mut u8) -> *mut u8>(result, VS_QUERY_VISIT)(q.p(), result, d);
         q.arm();
-        let mut ord = OrderingUPtr(core::ptr::null_mut());
-        ordering::descriptor_ordering_node_visit(&raw mut ord.0, rd(d, D_ORDERING), d);
-        // `bind_ptr<DescriptorOrdering>(unique_ptr&&)`
-        let mut bind = Bind(core::ptr::null_mut());
-        let o = core::mem::replace(&mut ord.0, core::ptr::null_mut());
-        if !o.is_null() {
-            crate::query::q::ordering_bind(o);
-        }
-        bind.0 = o;
-        let qr = crate::query::q::query_set_ordering(q.p(), &raw mut bind.0);
-        crate::query::q::query_copy_c1(ret, qr);
-        // `bind`, `ord`, `q` and `drv` are destroyed in that order, in place.
+        let ordering = ordering::descriptor_ordering_node_visit(rd(d, D_ORDERING), d); // Throws
+        (*qp(q.p())).ordering = ordering.map(SharedOrdering::new);
+        crate::query::q::query_copy_c1(ret, q.p());
         ret
-    }
-}
-
-/// `std::unique_ptr<DescriptorOrdering>`
-struct OrderingUPtr(*mut u8);
-impl Drop for OrderingUPtr {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: the ordering that `visit` returned, which nothing has bound: this is its owner.
-            unsafe { crate::query::q::ordering_bind(self.0) };
-            // SAFETY: as above; the bind above makes this the last owner.
-            unsafe { crate::query::q::ordering_unbind(self.0) };
-        }
-    }
-}
-/// `util::bind_ptr<DescriptorOrdering>`
-struct Bind(*mut u8);
-impl Drop for Bind {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: a non-null pointer is an ordering this guard bound.
-            unsafe { crate::query::q::ordering_unbind(self.0) }
-        }
     }
 }
 

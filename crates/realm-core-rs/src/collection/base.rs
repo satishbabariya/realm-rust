@@ -27,6 +27,7 @@ use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
 pub(crate) use crate::obj::UpdateStatus;
 use crate::obj::{build_index, get_alloc as obj_get_alloc, get_target_table, CascadeState, Obj};
+use crate::obj_list::ObjList;
 use crate::path_element::{FullPath, Path, PathElement};
 use crate::replication::Replication;
 use crate::set::lnk_set::LnkSet;
@@ -155,9 +156,9 @@ pub(crate) trait CollectionBase {
         ndx
     }
 
-    /// `clone_as_obj_list()`: a new `ObjList` that the caller owns, or null if the elements are not links.
-    fn clone_as_obj_list(&self) -> *mut u8 {
-        null_mut()
+    /// `clone_as_obj_list()`: a copy as a list of objects, or `None` if the elements are not links.
+    fn clone_as_obj_list(&self) -> Option<Box<dyn ObjList>> {
+        None
     }
 
     fn as_list(&self) -> Option<&dyn ListBase> {
