@@ -3,10 +3,7 @@
 use super::commit_helper::AsyncCommitHelper;
 use super::options::DbOptions;
 use super::*;
-use crate::abi::vtable::{name_bytes, si_class_type_info};
 use crate::cxx::with_string;
-use crate::shared_ptr::InPlaceBlock;
-use crate::transaction::Transaction;
 use crate::unique_function::UniqueFunction;
 
 // ---------------------------------------------------------------------------
@@ -34,165 +31,70 @@ pub fn db_async_sync_to_disk(this: &Db, f: &mut UniqueFunction) {
     this.async_helper().sync_to_disk(f.take()) // Throws
 }
 
-// --- async_request_write_mutex ----------------------------------------------------
-
-/// `void DB::async_request_write_mutex(TransactionRef& tr, util::UniqueFunction<void()>&& when_acquired)`
-///
-/// # Safety
-/// `transaction` must have a `Transaction` of this database.
-pub unsafe fn db_async_request_write_mutex(
-    this: &Db,
-    transaction: &SharedPtr,
-    when_acquired: &mut UniqueFunction,
-) {
-    // SAFETY: same contract.
-    unsafe { Transaction::from_ptr(transaction.get()) }.request_write_lock(); // Throws
-    let (when_acquired, weak) = (when_acquired.take(), WeakPtr::new(transaction));
-    let function = UniqueFunction::new(move || {
-        if let Some(transaction) = weak.lock().filter(|transaction| !transaction.get().is_null()) {
-            // SAFETY: the pointer keeps the transaction alive.
-            let _lock = unsafe { Transaction::from_ptr(transaction.get()) }.got_write_lock(&when_acquired); // Throws
-
-            // As in C++, the transaction is released while this has the mutex.
-            drop(transaction);
-        }
-    }); // Throws
-    this.async_helper().begin_write(function); // Throws
-}
-
 // ---------------------------------------------------------------------------
 // DB::DB and DB::create
 // ---------------------------------------------------------------------------
 
-/// `DB::DB(Private, const DBOptions& options)`
-///
-/// # Safety
-/// `this` must be writable. The object must stay in place.
-pub unsafe fn db_c2(this: *mut Db, options: &DbOptions) {
-    // SAFETY: same contract. The members are written one by one, because some of them must stay in place.
-    unsafe {
-        (&raw mut (*this).weak_this).write(MemberCell::new(WeakPtr::null()));
-        (&raw mut (*this).mutex).write(Mutex::new());
-        (&raw mut (*this).transaction_count).write(Cell::new(0));
-        SlabAlloc::construct(&raw mut (*this).alloc); // Throws
-        (&raw mut (*this).history).write(OnceCell::new());
-        (&raw mut (*this).version_manager).write(MemberCell::new(None));
-        (&raw mut (*this).write_monitor).write(MemberCell::new(None));
-        (&raw mut (*this).replication).write(Cell::new(core::ptr::null()));
-        (&raw mut (*this).free_space).write(Cell::new(0));
-        (&raw mut (*this).locked_space).write(Cell::new(0));
-        (&raw mut (*this).used_space).write(Cell::new(0));
-        (&raw mut (*this).local_locks_held).write(VecCell::new());
-        (&raw mut (*this).evac_stage).write(AtomicI32::new(0));
-        File::construct((&raw mut (*this).file).cast());
-        (&raw mut (*this).file_map).write(MemberCell::new(MapBase::new()));
-        (&raw mut (*this).in_memory_info).write(MemberCell::new(None));
-        (&raw mut (*this).info).write(Cell::new(core::ptr::null()));
-        (&raw mut (*this).wait_for_change_enabled).write(Cell::new(true));
-        (&raw mut (*this).write_transaction_open).write(Cell::new(false));
-        StdString::construct_from((&raw mut (*this).db_path).cast(), b"");
-        (&raw mut (*this).file_format_version).write(Cell::new(0));
-        (&raw mut (*this).writemutex).write(InterprocessMutex::new());
-        (&raw mut (*this).fake_read_lock_if_immutable).write(MemberCell::new(None));
-        (&raw mut (*this).controlmutex).write(InterprocessMutex::new());
-        (&raw mut (*this).versionlist_mutex).write(InterprocessMutex::new());
-        (&raw mut (*this).new_commit_available).write(InterprocessCondVar::new());
-        (&raw mut (*this).pick_next_writer).write(InterprocessCondVar::new());
-        (&raw mut (*this).upgrade_callback).write(UpgradeCallback::EMPTY);
-        (&raw mut (*this).commit_helper).write(MemberCell::new(None));
-        (&raw mut (*this).logger).write(MemberCell::new(None));
-        (&raw mut (*this).commit_listeners).write(std::sync::Mutex::default());
-        (&raw mut (*this)._unused).write([0; 4]);
-        (&raw mut (*this).is_sync_agent).write(Cell::new(false));
-        (&raw mut (*this).log_id).write((this.addr() >> 4) as u32 & 0xffff);
-
-        let on_unwind = OnUnwind::new(this, |this| Db::destroy_members(this));
-        (*this).upgrade_callback.clone_from(&options.upgrade_callback); // Throws
-        if options.enable_async_writes {
-            let helper = AsyncCommitHelper::new(&*this); // Throws
-            drop((*this).commit_helper.replace(Some(helper)));
+impl Db {
+    /// `DB(Private(), DBOptions())`
+    ///
+    /// # Safety
+    /// `this` must be writable. The object must stay in place.
+    unsafe fn construct(this: *mut Self) {
+        // SAFETY: same contract. The members are written one by one, because some of them must stay in place.
+        unsafe {
+            (&raw mut (*this).weak_this).write(OnceCell::new());
+            (&raw mut (*this).mutex).write(Mutex::new());
+            (&raw mut (*this).transaction_count).write(Cell::new(0));
+            SlabAlloc::construct(&raw mut (*this).alloc); // Throws
+            (&raw mut (*this).history).write(OnceCell::new());
+            (&raw mut (*this).version_manager).write(MemberCell::new(None));
+            (&raw mut (*this).write_monitor).write(MemberCell::new(None));
+            (&raw mut (*this).replication).write(Cell::new(core::ptr::null()));
+            (&raw mut (*this).free_space).write(Cell::new(0));
+            (&raw mut (*this).locked_space).write(Cell::new(0));
+            (&raw mut (*this).used_space).write(Cell::new(0));
+            (&raw mut (*this).local_locks_held).write(VecCell::new());
+            (&raw mut (*this).evac_stage).write(AtomicI32::new(0));
+            File::construct((&raw mut (*this).file).cast());
+            (&raw mut (*this).file_map).write(MemberCell::new(MapBase::new()));
+            (&raw mut (*this).in_memory_info).write(MemberCell::new(None));
+            (&raw mut (*this).info).write(Cell::new(core::ptr::null()));
+            (&raw mut (*this).wait_for_change_enabled).write(Cell::new(true));
+            (&raw mut (*this).write_transaction_open).write(Cell::new(false));
+            StdString::construct_from((&raw mut (*this).db_path).cast(), b"");
+            (&raw mut (*this).file_format_version).write(Cell::new(0));
+            (&raw mut (*this).writemutex).write(InterprocessMutex::new());
+            (&raw mut (*this).fake_read_lock_if_immutable).write(MemberCell::new(None));
+            (&raw mut (*this).controlmutex).write(InterprocessMutex::new());
+            (&raw mut (*this).versionlist_mutex).write(InterprocessMutex::new());
+            (&raw mut (*this).new_commit_available).write(InterprocessCondVar::new());
+            (&raw mut (*this).pick_next_writer).write(InterprocessCondVar::new());
+            (&raw mut (*this).commit_helper).write(MemberCell::new(None));
+            (&raw mut (*this).logger).write(MemberCell::new(None));
+            (&raw mut (*this).commit_listeners).write(std::sync::Mutex::default());
+            (&raw mut (*this).is_sync_agent).write(Cell::new(false));
+            (&raw mut (*this).log_id).write((this.addr() >> 4) as u32 & 0xffff);
         }
-        on_unwind.disarm();
     }
 }
-/// # Safety
-/// As for [`db_c2`].
-pub unsafe fn db_c1(this: *mut Db, options: &DbOptions) {
-    // SAFETY: same contract.
-    unsafe { db_c2(this, options) } // Throws
-}
-
-/// Exports the members of the control block of `std::make_shared<$T>`, and makes its vtable. `$name`
-/// is the mangled name of the class, and `$dispose` destroys the object.
-macro_rules! in_place_block {
-    ($vtable:ident, $T:ty, $name:literal, $dispose:expr) => {
-        #[export_name = concat!("_ZTV", $name)]
-        pub static $vtable: [Slot; 7] = {
-            extern "C" {
-                #[link_name = "_ZTISt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE"]
-                static SP_COUNTED_BASE_TI: [u8; 0];
-            }
-            const NAME: &str = concat!($name, "\0");
-            #[export_name = concat!("_ZTS", $name)]
-            static TS: [u8; NAME.len()] = name_bytes(NAME);
-            #[export_name = concat!("_ZTI", $name)]
-            static TI: [Slot; 3] = si_class_type_info(&TS, (&raw const SP_COUNTED_BASE_TI).cast());
-
-            #[export_name = concat!("_ZN", $name, "D2Ev")]
-            extern "C" fn d2(_this: *mut u8) {}
-            #[export_name = concat!("_ZN", $name, "D1Ev")]
-            extern "C" fn d1(_this: *mut u8) {}
-            #[export_name = concat!("_ZN", $name, "D0Ev")]
-            unsafe extern "C" fn d0(this: *mut crate::shared_ptr::InPlaceBlock<$T>) {
-                // SAFETY: C++ deletes the block once.
-                unsafe { crate::shared_ptr::InPlaceBlock::free(this) }
-            }
-            #[export_name = concat!("_ZN", $name, "10_M_disposeEv")]
-            unsafe extern "C-unwind" fn dispose(this: *mut crate::shared_ptr::InPlaceBlock<$T>) {
-                // SAFETY: the last reference to the object is gone.
-                unsafe { $dispose(crate::shared_ptr::InPlaceBlock::object(this)) }
-            }
-            #[export_name = concat!("_ZN", $name, "10_M_destroyEv")]
-            unsafe extern "C" fn destroy(this: *mut crate::shared_ptr::InPlaceBlock<$T>) {
-                // SAFETY: the last reference to the block is gone.
-                unsafe { crate::shared_ptr::InPlaceBlock::free(this) }
-            }
-            #[export_name = concat!("_ZN", $name, "14_M_get_deleterERKSt9type_info")]
-            extern "C" fn get_deleter(_this: *mut u8, _type_info: *const u8) -> *mut $T {
-                core::ptr::null_mut() // nothing asks for it
-            }
-            [
-                Slot::new(core::ptr::null()),
-                Slot::new(TI.as_ptr().cast()),
-                Slot::new(d1 as *const u8),
-                Slot::new(d0 as *const u8),
-                Slot::new(dispose as *const u8),
-                Slot::new(destroy as *const u8),
-                Slot::new(get_deleter as *const u8),
-            ]
-        };
-    };
-}
-in_place_block!(
-    SP_DB_VTABLE,
-    Db,
-    "St23_Sp_counted_ptr_inplaceIN5realm2DBESaIvELN9__gnu_cxx12_Lock_policyE2EE",
-    |db: *mut Db| open::db_d1(db)
-);
 
 /// `auto db = std::make_shared<DB>(Private(), options); open(*db); return db;`
-fn create(options: &DbOptions, open: impl FnOnce(&Db)) -> SharedPtr {
-    // SAFETY: this constructs the database, and the vtable is that of the control block. Nothing else has a
-    // reference to `weak_this`.
-    unsafe {
-        let shared = InPlaceBlock::make_shared(SP_DB_VTABLE.as_ptr().cast(), |db| db_c1(db, options)); // Throws
-        let db = Db::from_ptr(shared.get());
-        if db.weak_this.get().is_expired() {
-            drop(db.weak_this.replace(WeakPtr::new(&shared)));
-        }
-        open(db); // Throws
-        shared
+fn create(options: &DbOptions, open: impl FnOnce(&Db)) -> DbRef {
+    let mut db = Arc::<Db>::new_uninit();
+    // SAFETY: this constructs the database, which stays in place.
+    let mut db = unsafe {
+        Db::construct(Arc::get_mut(&mut db).expect("there is one reference").as_mut_ptr()); // Throws
+        db.assume_init()
+    };
+    let this = Arc::get_mut(&mut db).expect("there is one reference");
+    if options.enable_async_writes {
+        // SAFETY: the member has no value yet.
+        unsafe { this.commit_helper.replace(Some(AsyncCommitHelper::new(this))) }; // Throws
     }
+    _ = db.weak_this.set(Arc::downgrade(&db));
+    open(&db); // Throws
+    DbRef(db)
 }
 
 /// How [`DbRef::open`] opens a database.
@@ -228,7 +130,7 @@ impl DbRef {
             let options = &*options;
             with_string(path, |file| {
                 // SAFETY: the key has 64 bytes. The database keeps the new history.
-                DbRef(create(options, |db| unsafe {
+                create(options, |db| unsafe {
                     if is_immutable {
                         return open::db_open(db, file, options); // Throws
                     }
@@ -238,17 +140,27 @@ impl DbRef {
                     } else {
                         open::db_open_repl(db, history, file, options) // Throws
                     }
-                }))
+                })
             })
         })
     }
 }
 
 impl TransactionRef {
-    /// Asks for the write lock, for asynchronous writes. When the transaction has it, `when_acquired` is called on another
-    /// thread, unless the transaction is gone.
-    pub(crate) fn request_write_mutex(&self, mut when_acquired: UniqueFunction) {
-        // SAFETY: the transaction belongs to the database.
-        unsafe { db_async_request_write_mutex(self.db(), self.shared(), &mut when_acquired) } // Throws
+    /// `DB::async_request_write_mutex`: asks for the write lock, for asynchronous writes. When the transaction has it,
+    /// `when_acquired` is called on another thread, unless the transaction is gone.
+    pub(crate) fn request_write_mutex(&self, when_acquired: UniqueFunction) {
+        self.request_write_lock(); // Throws
+        let weak = self.downgrade();
+        let function = UniqueFunction::new(move || {
+            if let Some(transaction) = weak.upgrade() {
+                // SAFETY: the thread that asked has a reference too, and locks the mutex before it gives that up.
+                let _lock = unsafe { &*Arc::as_ptr(&transaction) }.got_write_lock(&when_acquired); // Throws
+
+                // As in C++, the transaction is released while this has the mutex, so this thread never closes it.
+                drop(transaction);
+            }
+        }); // Throws
+        self.db().async_helper().begin_write(function); // Throws
     }
 }

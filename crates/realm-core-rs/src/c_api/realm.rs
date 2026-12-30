@@ -310,21 +310,22 @@ pub(crate) unsafe extern "C-unwind" fn realm_delete_files(path: *const c_char, d
 
 /// `realm_t* _realm_from_native_ptr(const void* pshared_ptr, size_t n)`
 #[no_mangle]
-pub(crate) extern "C-unwind" fn _realm_from_native_ptr(pshared_ptr: &RealmRef, n: usize) -> Box<RealmHandle> {
+pub(crate) extern "C-unwind" fn _realm_from_native_ptr(pshared_ptr: &SharedPtr<RealmRef>, n: usize) -> Box<RealmHandle> {
     check_native_size(n, LINE_FROM_NATIVE);
-    Handle::new(pshared_ptr.clone())
+    Handle::new(pshared_ptr.get().clone())
 }
 
-/// `void _realm_get_native_ptr(const realm_t*, void* pshared_ptr, size_t n)`
+/// `void _realm_get_native_ptr(const realm_t*, void* pshared_ptr, size_t n)`: a `std::shared_ptr` that keeps the realm open. C++
+/// can't use the object in it.
 #[no_mangle]
-pub(crate) extern "C-unwind" fn _realm_get_native_ptr(realm: &RealmHandle, pshared_ptr: &mut SharedPtr, n: usize) {
+pub(crate) extern "C-unwind" fn _realm_get_native_ptr(realm: &RealmHandle, pshared_ptr: &mut [*mut u8; 2], n: usize) {
     check_native_size(n, LINE_GET_NATIVE);
-    pshared_ptr.clone_from(realm.realm().shared());
+    SharedPtr::new(realm.realm().clone()).assign_to(pshared_ptr);
 }
 
 /// `REALM_ASSERT_RELEASE(n == sizeof(SharedRealm))`
 fn check_native_size(n: usize, line: i64) {
-    if n != size_of::<SharedPtr>() {
+    if n != size_of::<SharedPtr<RealmRef>>() {
         let mut values = [0usize; 2];
         // SAFETY: the texts are C strings, and there are no values to print.
         unsafe {

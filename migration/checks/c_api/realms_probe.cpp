@@ -1233,6 +1233,7 @@ struct Driver {
         Ptr<realm_scheduler_t> schedulers[4];
         Ptr<realm_t> opened[4];
         Ptr<realm_thread_safe_reference_t> reference;
+        std::shared_ptr<void> natives[2];
         auto print_equals = [&](const void* one, auto& all) {
             std::printf(" equal");
             for (auto& other : all)
@@ -1243,7 +1244,7 @@ struct Driver {
             auto& scheduler = schedulers[random.below(4)];
             auto& realm = opened[random.below(4)];
             std::printf("  ");
-            switch (random.below(9)) {
+            switch (random.below(11)) {
                 case 0:
                 case 1:
                     datas.push_back({int(datas.size()), int(random.below(3)), !random.one_in(6)});
@@ -1297,6 +1298,31 @@ struct Driver {
                     std::printf(" %d", changed);
                     break;
                 }
+                case 8: {
+                    // The pointer that a wrapper gets for its own C++ code keeps the realm.
+                    if (!realm)
+                        break;
+                    auto& native = natives[random.below(2)];
+                    std::printf("native pointer");
+                    _realm_get_native_ptr(realm.get(), &native, sizeof(native));
+                    std::printf(" %d", bool(native));
+                    break;
+                }
+                case 9: {
+                    auto& native = natives[random.below(2)];
+                    if (!native)
+                        break;
+                    std::printf("from native pointer");
+                    if (random.one_in(4)) {
+                        native.reset();
+                        break;
+                    }
+                    auto next = own(_realm_from_native_ptr(&native, sizeof(native)));
+                    print_equals(next.get(), opened);
+                    std::printf(" closed %d", realm_is_closed(next.get()));
+                    realm = std::move(next);
+                    break;
+                }
                 default:
                     if (reference && scheduler) {
                         std::printf("resolve");
@@ -1315,6 +1341,8 @@ struct Driver {
             std::printf("\n");
         }
         reference.reset();
+        for (auto& native : natives)
+            native.reset();
         for (auto& realm : opened)
             realm.reset();
         for (auto& scheduler : schedulers)
