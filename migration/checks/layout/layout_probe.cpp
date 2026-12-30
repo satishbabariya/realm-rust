@@ -791,29 +791,6 @@ int main()
         std::printf("pub const StdVector_finish: usize = %zu;\n", word_at(&v, sizeof v, std::uintptr_t(v.data() + 1)));
         std::printf("pub const StdVector_end_of_storage: usize = %zu;\n",
                     word_at(&v, sizeof v, std::uintptr_t(v.data() + 4)));
-        std::set<std::string> st;
-        size_t hdr = 999;
-        for (size_t o = 0; o + 32 <= sizeof st; o += 8) {
-            std::uintptr_t l, r;
-            std::memcpy(&l, reinterpret_cast<const char*>(&st) + o + 16, 8);
-            std::memcpy(&r, reinterpret_cast<const char*>(&st) + o + 24, 8);
-            if (l == std::uintptr_t(&st) + o && r == l) {
-                hdr = o;
-                break;
-            }
-        }
-        st.insert("x");
-        std::printf("pub const RbTree_header: usize = %zu;\n", hdr);
-        std::printf("pub const RbTree_node_count: usize = %zu;\n",
-                    hdr + 32 + word_at(reinterpret_cast<const char*>(&st) + hdr + 32, sizeof st - hdr - 32, 1));
-        std::_Rb_tree_node_base nb;
-        auto noff = [&](const void* f) { return size_t(static_cast<const char*>(f) - reinterpret_cast<const char*>(&nb)); };
-        std::printf("pub const RbNode_color: usize = %zu;\n", noff(&nb._M_color));
-        std::printf("pub const RbNode_parent: usize = %zu;\n", noff(&nb._M_parent));
-        std::printf("pub const RbNode_left: usize = %zu;\n", noff(&nb._M_left));
-        std::printf("pub const RbNode_right: usize = %zu;\n", noff(&nb._M_right));
-        std::printf("pub const RbNode_red: i32 = %d;\n", int(std::_S_red));
-        std::printf("pub const RbNode_value: usize = %zu;\n", sizeof(std::_Rb_tree_node_base));
         // util/enum.cpp: EnumMapper's two maps and their node types.
         // util/timestamp_formatter.cpp: the formatter and its in-place
         // MemoryOutputStream (ostream vptr, streambuf member, virtual basic_ios).
@@ -905,12 +882,6 @@ int main()
             std::printf("pub const GroupWriter_FreeSpaceEntry_released_at_version: usize = %zu;\n",
                         offsetof(GroupWriter::FreeSpaceEntry, released_at_version));
             std::printf("pub const WriteWindowMgr_num_map_windows: usize = %d;\n", WriteWindowMgr::num_map_windows);
-            SZ(VersionInfo);
-            OFF(VersionInfo, top_ref);
-            OFF(VersionInfo, logical_file_size);
-            OFF(VersionInfo, reachable_blocks);
-            std::printf("pub const RbNodeVersionInfo_SIZE: usize = %zu;\n",
-                        sizeof(std::_Rb_tree_node<std::pair<const uint64_t, VersionInfo>>));
             std::printf("pub const FileMapChar_SIZE: usize = %zu;\n", sizeof(util::File::Map<char>));
             std::printf("pub const Group_s_table_name_ndx: usize = %zu;\n", Group::s_table_name_ndx);
             std::printf("pub const Group_s_table_refs_ndx: usize = %zu;\n", Group::s_table_refs_ndx);
@@ -1062,7 +1033,6 @@ int main()
         OFF(ClusterColumn, m_column_key);
         OFF(ClusterColumn, m_tokenize);
         OFF(ClusterColumn, m_full_word);
-        std::printf("pub const RbTree_SIZE: usize = %zu;\n", sizeof(std::set<int64_t>));
     }
     {
         // object_converter.cpp (unit 91)

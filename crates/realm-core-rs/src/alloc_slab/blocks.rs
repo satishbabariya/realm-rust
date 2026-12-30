@@ -13,7 +13,7 @@ use crate::abi::layout as L;
 use crate::char_buffer::CharArray;
 use crate::cxx::OnDrop;
 use crate::libstdcxx::Movable;
-use crate::rb_tree::{Cursor, RbTree};
+use crate::rb_tree::Cursor;
 use crate::throw::{throw_format, Class};
 use crate::types::Printable;
 
@@ -395,8 +395,8 @@ impl SlabAlloc {
 
     /// `clear_freelists()`
     pub(super) fn clear_free_blocks(&self) {
-        // SAFETY: as in `with_rings`. A ring needs no destructor.
-        unsafe { RbTree::clear(self.free_blocks.get(), |_| ()) }
+        // SAFETY: as in `with_rings`.
+        unsafe { (*self.free_blocks.get()).clear() }
     }
 
     /// `rebuild_freelists_from_slab()`: makes each slab one free block. There must be no nodes in them.

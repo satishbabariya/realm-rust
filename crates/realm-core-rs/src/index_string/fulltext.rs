@@ -2,9 +2,7 @@
 //! full text): `insert`, `set`, `erase`, `erase_list`, the bulk inserts, and
 //! the full-text search.
 
-use core::mem::MaybeUninit;
-
-use super::find::{index_string_find_all_prefix, local_key_set, si_find_all_no_copy, FindRes};
+use super::find::{index_string_find_all_prefix, si_find_all_no_copy, KeySet, FindRes};
 use super::modify::{erase_string, insert_with_offset};
 use super::*;
 use crate::cluster::Cluster;
@@ -263,11 +261,10 @@ pub unsafe fn find_all_fulltext(
         }
         for token in &includes {
             if let Some(prefix) = token.strip_suffix(b"*") {
-                let mut keys = MaybeUninit::uninit();
-                let keys = local_key_set(&mut keys);
+                let mut keys = KeySet::new();
                 let header = index.array.header();
-                index_string_find_all_prefix(index.array.0, keys.as_mut_ptr(), string_data(Some(prefix)), header);
-                intersect(result, keys.tree().len(), keys.tree().iter().copied()); // Throws
+                index_string_find_all_prefix(index.array.0, &mut keys, string_data(Some(prefix)), header);
+                intersect(result, keys.len(), keys.iter().copied()); // Throws
             } else {
                 match find_token(token, &mut found) {
                     FindRes::NotFound => result.clear(),
