@@ -522,7 +522,8 @@ struct Driver {
                 auto dict = own(realm_get_dictionary(obj, p.key));
                 check(bool(dict), "realm_get_dictionary");
                 static const char* const keys[] = {"a", "b", "k1", "key", ""};
-                realm_value_t k = values.of(std::string(keys[random.below(std::size(keys))]));
+                std::string key = keys[random.below(std::size(keys))];
+                realm_value_t k = values.of(key);
                 auto v = value_for(p);
                 size_t index = 0;
                 bool done = false;
@@ -619,6 +620,18 @@ struct Driver {
         }
     }
 
+    /// A random predicate, with its object literals, written as O#<index>;, made O<key>.
+    std::string predicate(Text& t, int depth)
+    {
+        std::string s = gen.predicate(t, depth);
+        for (size_t at; (at = s.find("O#")) != std::string::npos;) {
+            size_t end = s.find(';', at);
+            size_t ndx = std::stoul(s.substr(at + 2, end - at - 2));
+            s.replace(at, end + 1 - at, "O" + std::to_string(keys[ndx % keys.size()]));
+        }
+        return s;
+    }
+
     bool report(bool ok)
     {
         if (!ok)
@@ -681,7 +694,7 @@ struct Driver {
                     break;
                 default: {
                     Text t;
-                    t.s = gen.predicate(t, 1);
+                    t.s = predicate(t, 1);
                     std::printf("\n  filter %s", t.s.c_str());
                     std::fflush(stdout);
                     auto args = t.c_args();
@@ -725,13 +738,7 @@ struct Driver {
             t.s = ts[random.below(std::size(ts))];
         }
         else {
-            t.s = gen.predicate(t, int(random.below(3)));
-            // Object literals are written as O#<index>; and become O<key>.
-            for (size_t at; (at = t.s.find("O#")) != std::string::npos;) {
-                size_t end = t.s.find(';', at);
-                size_t ndx = std::stoul(t.s.substr(at + 2, end - at - 2));
-                t.s.replace(at, end + 1 - at, "O" + std::to_string(keys[ndx % keys.size()]));
-            }
+            t.s = predicate(t, int(random.below(3)));
         }
         if (!on_t)
             t.s += gen.suffix();
@@ -758,7 +765,7 @@ struct Driver {
         // Only for `Q`: the C++ code accepts backlinks of `Q` on `T`, and crashes when it describes them.
         if (!on_t && random.one_in(4)) {
             Text more;
-            more.s = gen.predicate(more, 0);
+            more.s = predicate(more, 0);
             std::printf("\n  and %s", more.s.c_str());
             print_args(more);
             auto margs = more.c_args();
@@ -787,7 +794,7 @@ struct Driver {
         auto list = own(realm_get_list(obj.get(), qp["links"].key));
         check(bool(list), "realm_get_list");
         Text t;
-        t.s = gen.predicate(t, 1) + gen.suffix();
+        t.s = predicate(t, 1) + gen.suffix();
         std::printf("links of %" PRId64 " query %s", ids[ndx], t.s.c_str());
         print_args(t);
         auto args = t.c_args();
@@ -804,7 +811,7 @@ struct Driver {
     void delete_all()
     {
         Text t;
-        t.s = gen.predicate(t, 0);
+        t.s = predicate(t, 0);
         std::printf("delete all %s", t.s.c_str());
         print_args(t);
         auto args = t.c_args();
@@ -852,14 +859,12 @@ struct Driver {
             for (size_t i = 0; i < keys.size(); ++i) {
                 auto obj = q_object(i);
                 realm_value_t v{};
-                if (!report(realm_get_value(obj.get(), p.key, &v)))
-                    continue;
+                check(realm_get_value(obj.get(), p.key, &v), "index check: realm_get_value");
                 realm_query_arg_t arg{1, false, &v};
                 auto query = own(realm_query_parse(realm.get(), q, text.c_str(), 1, &arg));
                 auto all = query ? own(realm_query_find_all(query.get())) : nullptr;
                 size_t count = 0;
-                if (!report(all && realm_results_count(all.get(), &count)))
-                    continue;
+                check(all && realm_results_count(all.get(), &count), "index check: query");
                 bool found = false;
                 for (size_t k = 0; k < count && !found; ++k) {
                     auto o = own(realm_results_get_object(all.get(), k));
@@ -870,6 +875,7 @@ struct Driver {
                     std::printf("index of %s does not find %" PRId64 " by ", name, ids[i]);
                     print_value(v);
                     std::printf("\n");
+                    fail("index check: an object is not found");
                 }
             }
         }

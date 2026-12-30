@@ -7176,5 +7176,6 @@ operations each object must be found by `==` on each indexed column, which shows
     the new value equals the old one (1.5 as a float and as a double), though the index key has the type, so the object
     is no longer found and erasing it reads past the end of the list of keys;
   - a null bound of BETWEEN: it is read as a number or a timestamp from memory that the null value does not set.
-- Same in both stacks, so in the probe: `d IN {1}` with an integer literal matches every object; `realm_query_delete_all`
-  is declared in `realm.h` but has no definition.
+- Known, but left out of the probe: `d IN {1}` with an integer literal matches every object, in both stacks (see the
+  exclusion above). `realm_query_delete_all` is declared in `realm.h` but has no definition, so the probe deletes through
+  `realm_results_delete_all`.
