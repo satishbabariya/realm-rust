@@ -7670,3 +7670,10 @@ callback of the user, or a database with its number. `LogCategory` (`log_categor
 - **Nothing sets the cascade notification handler of a group** (only tests of realm-core do), so it is deleted, with the list of links
   to nullify. `array_backlink.rs` still read it at the C++ offset in the group, which has a Rust layout now, so it read another field.
   Before a layout changes, search for its offsets (`L::Group_m_`) in the whole crate, not only for uses of the type.
+
+## format-compat ignores unused bytes too
+
+`make format-compat` compared upgraded files with every byte, while diff-test and api-check use `--skip-padding`. The two failures
+that it had (4 bytes of `test_backup-olden-and-golden` on GitHub, 2 bytes of `test_upgrade_database_4_22` on one machine) were in the
+padding of a node, which depends on what the heap had there. It uses `--skip-padding` now. `harness/realm_tree.py` with the
+upgraded files shows that a change in any other byte is found.
