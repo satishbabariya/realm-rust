@@ -7,9 +7,9 @@ use crate::array::Array;
 use crate::abi::decimal::Decimal128;
 use crate::cluster::Cluster;
 use crate::leaf::{self, Leaf};
-use crate::query::cond::Fixed;
-use crate::types::{Mixed, Timestamp};
-use crate::types::NodeRef;
+use crate::object_id::ObjectId;
+use crate::types::{Mixed, NodeRef, Timestamp};
+use crate::uuid::Uuid;
 
 /// How the values in the leaves of a column are read.
 pub(super) trait Column {
@@ -47,13 +47,10 @@ columns! {
     Floats: floats, leaf::Reals<f32> => f32, |leaf, ndx| leaf.number(ndx);
     /// Null is a NaN.
     Doubles: doubles, leaf::Reals<f64> => f64, |leaf, ndx| leaf.number(ndx);
-    /// Seconds and nanoseconds.
-    Timestamps: timestamps, leaf::Timestamps => Option<(i64, i32)>, |leaf, ndx| {
-        leaf.get(ndx).map(|value| (value.seconds, value.nanoseconds))
-    };
+    Timestamps: timestamps, leaf::Timestamps => Option<Timestamp>, |leaf, ndx| leaf.get(ndx);
     Decimals: decimals, leaf::Decimals => Decimal128, |leaf, ndx| leaf.get(ndx);
-    ObjectIds: object_ids, leaf::Fixed<12> => Option<Fixed<12>>, |leaf, ndx| leaf.get(ndx).map(Fixed);
-    Uuids: uuids, leaf::Fixed<16> => Option<Fixed<16>>, |leaf, ndx| leaf.get(ndx).map(Fixed);
+    ObjectIds: object_ids, leaf::Fixed<12> => Option<ObjectId>, |leaf, ndx| leaf.get(ndx).map(ObjectId);
+    Uuids: uuids, leaf::Fixed<16> => Option<Uuid>, |leaf, ndx| leaf.get(ndx).map(Uuid);
     Strings: texts, leaf::Texts => Option<&'a [u8]>, |leaf, ndx| leaf.get(ndx);
     Binaries: binaries, leaf::Binaries => Option<&'a [u8]>, |leaf, ndx| leaf.get(ndx);
     AnyValues: mixed, leaf::MixedValues => Mixed<'a>, |leaf, ndx| leaf.get(ndx);
@@ -174,10 +171,9 @@ impl Ranged for NullableInts {
 }
 
 impl Ranged for Timestamps {
-    type Bound = (i64, i32);
-    fn find_between(leaf: &leaf::Timestamps, rows: Range<usize>, from: (i64, i32), to: (i64, i32)) -> Option<usize> {
-        let bound = |(seconds, nanoseconds)| Timestamp { seconds, nanoseconds, is_null: false };
-        leaf.find_between(bound(from), bound(to), rows)
+    type Bound = Timestamp;
+    fn find_between(leaf: &leaf::Timestamps, rows: Range<usize>, from: Timestamp, to: Timestamp) -> Option<usize> {
+        leaf.find_between(from, to, rows)
     }
 }
 

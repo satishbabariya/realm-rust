@@ -38,6 +38,7 @@ pub(crate) mod log_ints;
 pub(crate) mod unsigned_ints;
 mod ostream;
 mod printable;
+#[cfg(not(test))]
 pub(crate) mod types;
 #[cfg(not(test))]
 pub(crate) mod libstdcxx;
@@ -174,8 +175,6 @@ pub(crate) mod collection;
 #[cfg(not(test))]
 pub(crate) mod char_buffer;
 mod json;
-#[cfg(not(test))]
-mod mixed_value;
 #[cfg(not(test))]
 mod path_element;
 mod rb_tree;

@@ -36,7 +36,7 @@ impl LinkVisitor for BacklinkTraverser<'_> {
     fn dictionary(&mut self, _origin: &Obj, _col: i64, dictionary: &Dictionary) {
         let target = self.target.link(); // Throws
         let mut pairs = (0..dictionary.len()).map(|ndx| dictionary.get_pair(ndx)); // Throws
-        let is_target = |value: &Mixed| value.is_type(data_type::TYPED_LINK) && value.link() == target;
+        let is_target = |value: &Mixed| value.as_link() == Some(target);
         if let Some((key, _)) = pairs.find(|(_, value)| is_target(value)) {
             // SAFETY: the key is in the dictionary of the object, which does not change while the target is looked for.
             self.index = unsafe { key.outliving() };

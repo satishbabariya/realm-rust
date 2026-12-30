@@ -11,7 +11,7 @@ use core::mem::MaybeUninit;
 use core::ptr::{null, NonNull};
 
 use super::collection::{catch_resolve_errors, put, throw_tsr_mismatch, CollectionHandle};
-use super::conversion::{
+use super::conversion::{RealmLink, 
     check_value_assignable_in, from_capi, report_type_mismatch, to_capi, with_class, RealmValue,
 };
 use super::handle::{AnyHandle, Content, Handle, OwnedHandle};
@@ -416,18 +416,10 @@ pub(crate) extern "C-unwind" fn realm_object_get_table(object: &ObjectHandle) ->
     object.value.obj().table().key() // Throws
 }
 
-/// `realm_link_t`
-#[repr(C)]
-pub(crate) struct RealmLink {
-    target_table: u32,
-    target: i64,
-}
-
 /// `realm_link_t realm_object_as_link(const realm_object_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_object_as_link(object: &ObjectHandle) -> RealmLink {
-    let link = object.value.obj().link(); // Throws
-    RealmLink { target_table: link.table, target: link.key }
+    object.value.obj().link().into() // Throws
 }
 
 /// `char* realm_object_to_string(realm_object_t*)`: the caller frees the string.

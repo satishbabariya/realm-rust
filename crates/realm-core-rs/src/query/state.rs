@@ -7,7 +7,7 @@ use crate::leaf::Leaf;
 use crate::mixed::{accumulate_numeric_to, compare};
 use crate::table::aggregates::Extreme;
 use crate::table::Table;
-use crate::types::{data_type, Mixed};
+use crate::types::Mixed;
 use crate::vec_cell::VecCell;
 
 const NULL_KEY: i64 = -1;
@@ -65,9 +65,9 @@ impl Best {
 
     /// Whether the value, which is not null, is better than the others.
     fn is_better(&self, value: &Mixed) -> bool {
-        let is_nan = match value.data_type() {
-            data_type::DECIMAL => value.decimal_val().is_nan(),
-            data_type::FLOAT | data_type::DOUBLE => self.skips_nan && value.to_f64().is_nan(),
+        let is_nan = match value {
+            Mixed::Decimal(value) => value.is_nan(),
+            Mixed::Float(_) | Mixed::Double(_) => self.skips_nan && value.to_f64().is_nan(),
             _ => false,
         };
         if is_nan {

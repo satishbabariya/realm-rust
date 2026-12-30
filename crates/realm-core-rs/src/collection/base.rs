@@ -55,7 +55,11 @@ impl CollectionType {
 
     /// `Mixed(ref, type)`
     pub(crate) const fn mixed(self, root: Option<NodeRef>) -> Mixed<'static> {
-        Mixed::collection(self.data_type(), root)
+        match self {
+            CollectionType::List => Mixed::List(root),
+            CollectionType::Set => Mixed::Set(root),
+            CollectionType::Dictionary => Mixed::Dictionary(root),
+        }
     }
 
     /// `throw IllegalOperation(util::format("Not a %1", type))`

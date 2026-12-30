@@ -28,7 +28,7 @@ pub(crate) use decimals::Decimals;
 pub(crate) use fixed::Fixed;
 pub(crate) use ints::NullableInts;
 pub(crate) use mixed::MixedValues;
-pub(crate) use reals::{Real, Reals};
+pub(crate) use reals::Reals;
 pub(crate) use texts::{text_in, Texts};
 pub(crate) use timestamps::Timestamps;
 
@@ -39,8 +39,10 @@ use crate::array::{Array, Place};
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::cluster::Owner;
-use crate::types::{data_type, Mixed, ObjLink, Timestamp};
-use crate::types::NodeRef;
+use crate::object_id::ObjectId;
+use crate::table::aggregates::mixed_decimal;
+use crate::types::{Mixed, NodeRef, ObjLink};
+use crate::uuid::Uuid;
 
 /// The integer for null in a leaf of bools.
 pub(crate) const BOOL_NULL: i64 = 3;
@@ -147,22 +149,6 @@ fn not_nullable<T: Default>(nullable: bool) -> Option<T> {
     (!nullable).then(T::default)
 }
 
-fn timestamp_of(value: &Mixed) -> Option<Timestamp> {
-    let [seconds, rest] = value.payload();
-    // The value can be a null `Timestamp` that is not a null `Mixed`.
-    let is_null = value.is_null() || (rest >> 32) as u8 != 0;
-    (!is_null).then_some(Timestamp { seconds: seconds as i64, nanoseconds: rest as i32, is_null: false })
-}
-
-fn bytes_of<const N: usize>(value: &Mixed) -> Option<[u8; N]> {
-    let bytes = value.payload_bytes();
-    (!value.is_null()).then(|| *bytes.first_chunk().expect("an id has at most 16 bytes"))
-}
-
-fn mixed_of<const N: usize>(data_type: i32, value: Option<[u8; N]>) -> Mixed<'static> {
-    value.map_or(Mixed::NULL, |value| Mixed::from_bytes(data_type, &value))
-}
-
 impl Leaf {
 
     pub(crate) fn len(&self) -> usize {
@@ -225,21 +211,18 @@ impl Leaf {
         if value.is_null() {
             return self.insert_default(ndx, nullable); // Throws
         }
-        let [low, high] = value.payload();
         match self {
-            Leaf::Int(array) => array.insert(ndx, low as i64), // Throws
-            Leaf::IntNull(ints) => ints.insert(ndx, Some(low as i64)), // Throws
-            Leaf::Bool(array) | Leaf::BoolNull(array) => array.insert(ndx, i64::from(low as u8 != 0)), // Throws
-            Leaf::Float(reals) => reals.insert(ndx, Some(f32::from_bits(low as u32))), // Throws
-            Leaf::Double(reals) => reals.insert(ndx, Some(f64::from_bits(low))), // Throws
-            // SAFETY: same contract.
+            Leaf::Int(array) => array.insert(ndx, value.int_val()), // Throws
+            Leaf::IntNull(ints) => ints.insert(ndx, value.as_int()), // Throws
+            Leaf::Bool(array) | Leaf::BoolNull(array) => array.insert(ndx, value.as_bool().map_or(BOOL_NULL, i64::from)), // Throws
+            Leaf::Float(reals) => reals.insert(ndx, value.as_float()), // Throws
+            Leaf::Double(reals) => reals.insert(ndx, value.as_double()), // Throws
             Leaf::String(texts) => texts.insert(ndx, value.bytes()), // Throws
-            // SAFETY: same contract.
             Leaf::Binary(binaries) => binaries.insert(ndx, value.bytes()), // Throws
-            Leaf::Timestamp(timestamps) => timestamps.insert(ndx, timestamp_of(value)), // Throws
-            Leaf::Decimal(decimals) => decimals.insert(ndx, Decimal128 { w: [low, high] }), // Throws
-            Leaf::ObjectId(ids) | Leaf::ObjectIdNull(ids) => ids.insert(ndx, bytes_of(value)), // Throws
-            Leaf::Uuid(ids) | Leaf::UuidNull(ids) => ids.insert(ndx, bytes_of(value)), // Throws
+            Leaf::Timestamp(timestamps) => timestamps.insert(ndx, value.as_timestamp()), // Throws
+            Leaf::Decimal(decimals) => decimals.insert(ndx, value.as_decimal().unwrap_or(Decimal128::null())), // Throws
+            Leaf::ObjectId(ids) | Leaf::ObjectIdNull(ids) => ids.insert(ndx, value.as_object_id().map(|id| id.0)), // Throws
+            Leaf::Uuid(ids) | Leaf::UuidNull(ids) => ids.insert(ndx, value.as_uuid().map(|id| id.0)), // Throws
             Leaf::Backlink(_) | Leaf::Ref(_) => self.root_mut().insert(ndx, 0), // Throws
             Leaf::Mixed(_) | Leaf::Key(_) | Leaf::TypedLink(_) => unreachable!(),
         }
@@ -249,63 +232,46 @@ impl Leaf {
     ///
     /// This must not be a leaf of backlinks or refs.
     pub(crate) fn set_value(&mut self, ndx: usize, value: &Mixed) {
-        let is_null = value.is_null();
-        let [low, high] = value.payload();
         match self {
-            Leaf::Int(array) if !is_null => array.set(ndx, low as i64), // Throws
-            Leaf::IntNull(ints) => ints.set(ndx, (!is_null).then_some(low as i64)), // Throws
-            Leaf::Bool(array) | Leaf::BoolNull(array) => {
-                array.set(ndx, if is_null { BOOL_NULL } else { i64::from(low as u8 != 0) }) // Throws
-            }
-            Leaf::Float(reals) => reals.set(ndx, (!is_null).then(|| f32::from_bits(low as u32))), // Throws
-            Leaf::Double(reals) => reals.set(ndx, (!is_null).then(|| f64::from_bits(low))), // Throws
-            // SAFETY: same contract.
+            Leaf::Int(array) => array.set(ndx, value.as_int().expect("the column has no nulls")), // Throws
+            Leaf::IntNull(ints) => ints.set(ndx, value.as_int()), // Throws
+            Leaf::Bool(array) | Leaf::BoolNull(array) => array.set(ndx, value.as_bool().map_or(BOOL_NULL, i64::from)), // Throws
+            Leaf::Float(reals) => reals.set(ndx, value.as_float()), // Throws
+            Leaf::Double(reals) => reals.set(ndx, value.as_double()), // Throws
             Leaf::String(texts) => texts.set(ndx, value.bytes()), // Throws
-            // SAFETY: same contract.
             Leaf::Binary(binaries) => binaries.set(ndx, value.bytes()), // Throws
-            Leaf::Timestamp(timestamps) => timestamps.set(ndx, timestamp_of(value)), // Throws
-            Leaf::Decimal(decimals) => {
-                decimals.set(ndx, if is_null { Decimal128::null() } else { Decimal128 { w: [low, high] } }) // Throws
-            }
-            Leaf::ObjectId(ids) | Leaf::ObjectIdNull(ids) => ids.set(ndx, bytes_of(value)), // Throws
-            Leaf::Uuid(ids) | Leaf::UuidNull(ids) => ids.set(ndx, bytes_of(value)), // Throws
+            Leaf::Timestamp(timestamps) => timestamps.set(ndx, value.as_timestamp()), // Throws
+            Leaf::Decimal(decimals) => decimals.set(ndx, value.as_decimal().unwrap_or(Decimal128::null())), // Throws
+            Leaf::ObjectId(ids) | Leaf::ObjectIdNull(ids) => ids.set(ndx, value.as_object_id().map(|id| id.0)), // Throws
+            Leaf::Uuid(ids) | Leaf::UuidNull(ids) => ids.set(ndx, value.as_uuid().map(|id| id.0)), // Throws
             _ => unreachable!(),
         }
     }
 
     /// The element. The data of a text or a binary is in the leaf.
     pub(crate) fn get_any(&self, ndx: usize) -> Mixed<'_> {
-        let real = |data_type, bits: Option<u64>| bits.map_or(Mixed::NULL, |bits| Mixed::new(data_type, [bits, 0]));
         match self {
             Leaf::Int(array) => Mixed::from_int(array.get(ndx)),
             Leaf::Backlink(links) => Mixed::from_int(links.root().get(ndx)),
-            Leaf::IntNull(ints) => ints.get(ndx).map_or(Mixed::NULL, Mixed::from_int),
+            Leaf::IntNull(ints) => ints.get(ndx).map_or(Mixed::Null, Mixed::Int),
             Leaf::Bool(array) => Mixed::from_bool(array.get(ndx) != 0),
-            Leaf::BoolNull(array) => bool_of(array.get(ndx)).map_or(Mixed::NULL, Mixed::from_bool),
-            Leaf::Float(reals) => real(data_type::FLOAT, reals.get(ndx).map(Real::bits)),
-            Leaf::Double(reals) => real(data_type::DOUBLE, reals.get(ndx).map(Real::bits)),
+            Leaf::BoolNull(array) => bool_of(array.get(ndx)).map_or(Mixed::Null, Mixed::Bool),
+            Leaf::Float(reals) => reals.get(ndx).map_or(Mixed::Null, Mixed::Float),
+            Leaf::Double(reals) => reals.get(ndx).map_or(Mixed::Null, Mixed::Double),
             Leaf::String(texts) => Mixed::text(texts.get(ndx)),
             Leaf::Binary(binaries) => Mixed::binary(binaries.get(ndx)),
             Leaf::Mixed(values) => values.get(ndx),
-            Leaf::Timestamp(timestamps) => timestamps.get(ndx).map_or(Mixed::NULL, |value| {
-                Mixed::new(data_type::TIMESTAMP, [value.seconds as u64, u64::from(value.nanoseconds as u32)])
-            }),
-            Leaf::Decimal(decimals) => {
-                let value = decimals.get(ndx);
-                if value.is_null() { Mixed::NULL } else { Mixed::new(data_type::DECIMAL, value.w) }
-            }
-            Leaf::ObjectId(ids) => mixed_of(data_type::OBJECT_ID, Some(ids.bytes(ndx))),
-            Leaf::ObjectIdNull(ids) => mixed_of(data_type::OBJECT_ID, ids.get(ndx)),
-            Leaf::Uuid(ids) => mixed_of(data_type::UUID, Some(ids.bytes(ndx))),
-            Leaf::UuidNull(ids) => mixed_of(data_type::UUID, ids.get(ndx)),
+            Leaf::Timestamp(timestamps) => timestamps.get(ndx).map_or(Mixed::Null, Mixed::Timestamp),
+            Leaf::Decimal(decimals) => mixed_decimal(&decimals.get(ndx)),
+            Leaf::ObjectId(ids) => Mixed::ObjectId(ObjectId(ids.bytes(ndx))),
+            Leaf::ObjectIdNull(ids) => ids.get(ndx).map_or(Mixed::Null, |id| Mixed::ObjectId(ObjectId(id))),
+            Leaf::Uuid(ids) => Mixed::Uuid(Uuid(ids.bytes(ndx))),
+            Leaf::UuidNull(ids) => ids.get(ndx).map_or(Mixed::Null, |id| Mixed::Uuid(Uuid(id))),
             Leaf::Key(array) => match array.get(ndx) {
                 0 => Mixed::NULL,
-                key => Mixed::new(data_type::LINK, [(key - 1) as u64, 0]),
+                key => Mixed::Link(key - 1),
             },
-            Leaf::TypedLink(links) => match links.get(ndx) {
-                link if link.truthy() => Mixed::from_link(link),
-                _ => Mixed::NULL,
-            },
+            Leaf::TypedLink(links) => Mixed::from_link(links.get(ndx)),
             Leaf::Ref(_) => unreachable!("no caller asks for these"),
         }
     }
@@ -321,10 +287,7 @@ impl Leaf {
             Leaf::String(texts) => texts.insert(ndx, not_nullable(nullable)), // Throws
             Leaf::Binary(binaries) => binaries.insert(ndx, not_nullable(nullable)), // Throws
             Leaf::Mixed(values) => values.insert(ndx, &Mixed::NULL), // Throws
-            Leaf::Timestamp(timestamps) => {
-                let zero = Timestamp { seconds: 0, nanoseconds: 0, is_null: false };
-                timestamps.insert(ndx, (!nullable).then_some(zero)) // Throws
-            }
+            Leaf::Timestamp(timestamps) => timestamps.insert(ndx, not_nullable(nullable)), // Throws
             Leaf::Decimal(decimals) => {
                 decimals.insert(ndx, if nullable { Decimal128::null() } else { Decimal128::new() }) // Throws
             }

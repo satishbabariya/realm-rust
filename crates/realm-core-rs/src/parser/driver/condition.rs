@@ -10,7 +10,7 @@ use crate::mixed::data_types_are_comparable;
 use crate::obj::{mixed_key, NULL_KEY};
 use crate::parser::syntax::{CompareOp, Comparison, Condition, ConditionId, Expr, ExprId, Quantifier};
 use crate::query::nodes::Op;
-use crate::query::q_build::{timestamp_of, Value};
+use crate::query::q_build::Value;
 use crate::types::{data_type, Mixed, ObjLink, TableRef};
 
 const INT: i32 = data_type::INT;
@@ -268,13 +268,13 @@ impl Driver<'_> {
         let (Some(links), Some(constants)) = (links.link_column(), values.values()) else { return values };
         let target = links.target_table(); // Throws
         let key_of = |value: &Mixed| -> Mixed<'static> {
-            let link = match value.data_type() {
-                _ if value.is_null() => return Mixed::NULL,
-                data_type::LINK => return mixed_key(value.int_val()),
-                data_type::TYPED_LINK => value.link(),
+            let link = match *value {
+                Mixed::Null => return Mixed::Null,
+                Mixed::Link(key) => return mixed_key(key),
+                Mixed::TypedLink(link) => link,
                 other => {
                     let fmt = c"Unsupported comparison between '%1' and type '%2'";
-                    throw_fmt(QueryError::Query, fmt, &[Printable::bytes(&links.links_description()), type_name(other)])
+                    throw_fmt(QueryError::Query, fmt, &[Printable::bytes(&links.links_description()), type_name(other.data_type())])
                 }
             };
             if link.table != target.key() {
@@ -458,7 +458,8 @@ impl Driver<'_> {
                 if data_type == INT {
                     query.between_ints(column, min.int_val(), max.int_val()); // Throws
                 } else {
-                    query.between_timestamps(column, timestamp_of(&min), timestamp_of(&max)); // Throws
+                    let timestamp = |limit: Mixed| limit.as_timestamp().expect("the limit has the type of the column");
+                    query.between_timestamps(column, timestamp(min), timestamp(max)); // Throws
                 }
                 return query;
             }

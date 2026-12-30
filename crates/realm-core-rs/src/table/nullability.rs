@@ -12,7 +12,7 @@ use crate::abi::decimal::Decimal128;
 use crate::btree::{BTree, Element};
 use crate::collection_parent::elem::{self as el};
 use crate::throw::{throw_format, Class};
-use crate::types::{data_type, Mixed};
+use crate::types::Mixed;
 
 /// `throw RuntimeError(BrokenInvariant, ...)`: the new column cannot have the nulls.
 #[cold]
@@ -30,16 +30,6 @@ fn throw_has_nulls(t: &Table, col_key: i64) -> ! {
 // Columns of values
 // ---------------------------------------------------------------------------
 
-/// `default_value(false)`
-fn default_value(col_key: i64) -> Mixed<'static> {
-    match col_type(col_key) {
-        COL_TYPE_STRING | COL_TYPE_BINARY => Mixed::text(Some(b"")),
-        COL_TYPE_DECIMAL => Mixed::new(data_type::DECIMAL, Decimal128::from_int(0).w),
-        // The other values are zero.
-        _ => Mixed::from_int(0),
-    }
-}
-
 /// `void Table::change_nullability<F, T>(ColKey, ColKey, bool)`
 ///
 /// The columns must be in the table and have values of the same type.
@@ -54,7 +44,7 @@ fn change_nullability(t: &Table, key_from: i64, key_to: i64, throw_on_null: bool
                 if throw_on_null {
                     throw_has_nulls(t, key_from);
                 }
-                value = default_value(key_to);
+                value = Mixed::zero(col_type(key_to));
             }
             to.set_value(ndx, &value); // Throws
         }

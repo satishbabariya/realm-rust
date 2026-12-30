@@ -540,10 +540,6 @@ impl Default for Decimal128 {
 
 // --- queries ------------------------------------------------------------------
 
-pub fn is_null(this: &Decimal128) -> bool {
-    this.is_null()
-}
-
 pub fn eq(this: &Decimal128, rhs: &Decimal128) -> bool {
     this.cxx_eq(rhs)
 }

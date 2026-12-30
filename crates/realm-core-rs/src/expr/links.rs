@@ -9,7 +9,7 @@ pub(crate) fn obj_key_mixed(key: i64) -> Mixed<'static> {
     if key == NULL_KEY {
         Mixed::NULL
     } else {
-        Mixed::new(dt::LINK, [key as u64, 0])
+        Mixed::Link(key)
     }
 }
 

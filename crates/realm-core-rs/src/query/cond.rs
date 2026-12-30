@@ -3,8 +3,10 @@
 
 use crate::mixed::{compare, types_are_comparable};
 use crate::query::nodes::Op;
-use crate::types::{Mixed};
+use crate::object_id::ObjectId;
+use crate::types::{Mixed, Timestamp};
 use crate::unicode::Folded;
+use crate::uuid::Uuid;
 
 /// A value type with the C++ comparison operators the functors use.
 pub(crate) trait Cmp {
@@ -35,7 +37,7 @@ macro_rules! cmp_prim {
         }
     )*};
 }
-cmp_prim!(i64, f32, f64, bool);
+cmp_prim!(i64, f32, f64, bool, Timestamp, ObjectId, Uuid);
 impl Cmp for crate::abi::decimal::Decimal128 {
     fn eq(&self, o: &Self) -> bool {
         crate::decimal128::eq(self, o)
@@ -56,35 +58,12 @@ impl Cmp for crate::abi::decimal::Decimal128 {
         crate::decimal128::ge(self, o)
     }
 }
-/// `ObjectId` (12 bytes) and `UUID` (16 bytes): `memcmp` order.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Fixed<const N: usize>(pub(crate) [u8; N]);
-impl<const N: usize> Fixed<N> {
-    /// The value, which must be of the type with this number of bytes.
-    pub(crate) fn of_mixed(value: &Mixed) -> Self {
-        let bytes = value.payload().map(u64::to_ne_bytes);
-        Fixed(core::array::from_fn(|ndx| bytes.as_flattened()[ndx]))
-    }
-
-    pub(crate) fn into_mixed(self, data_type: i32) -> Mixed<'static> {
-        let mut words = [[0; 8]; 2];
-        words.as_flattened_mut()[..N].copy_from_slice(&self.0);
-        Mixed::new(data_type, words.map(u64::from_ne_bytes))
-    }
-}
-impl<const N: usize> Cmp for Fixed<N> {
-    fn eq(&self, o: &Self) -> bool {
-        self.0 == o.0
-    }
-    fn lt(&self, o: &Self) -> bool {
-        self.0 < o.0
-    }
-}
-
 /// The texts or the binaries of two values, if both have one.
 fn both_bytes<'a>(a: &Mixed<'a>, b: &Mixed<'a>) -> Option<(&'a [u8], &'a [u8])> {
-    let have_same_type = a.data_type() == b.data_type();
-    if have_same_type { a.bytes().zip(b.bytes()) } else { None }
+    match (*a, *b) {
+        (Mixed::String(a), Mixed::String(b)) | (Mixed::Binary(a), Mixed::Binary(b)) => Some((a, b)),
+        _ => None,
+    }
 }
 
 impl Op {

@@ -8,52 +8,13 @@ use core::cmp::Ordering;
 
 use crate::abi::decimal::Decimal128;
 use crate::obj::{NULL_DOUBLE, NULL_FLOAT};
-use crate::types::{data_type, Mixed};
+use crate::types::Mixed;
 pub(crate) use crate::types::{ObjLink as Link, Timestamp as Ts};
+use crate::table::aggregates::{mixed_decimal, mixed_double, mixed_float};
 use crate::{decimal128, mixed};
 
 pub(crate) use crate::object_id::ObjectId as Oid;
 pub(crate) use crate::uuid::Uuid;
-
-/// `Mixed(float)`: the null-float pattern is a null `Mixed`.
-fn mixed_of_float(v: f32) -> Mixed<'static> {
-    match v.to_bits() {
-        NULL_FLOAT => Mixed::NULL,
-        bits => Mixed::new(data_type::FLOAT, [bits.into(), 0]),
-    }
-}
-
-/// `Mixed(double)`, as for a float.
-fn mixed_of_double(v: f64) -> Mixed<'static> {
-    if v.to_bits() == NULL_DOUBLE {
-        Mixed::NULL
-    } else {
-        Mixed::from_double(v)
-    }
-}
-
-/// `Mixed(Timestamp)`
-fn mixed_of_timestamp(v: Ts) -> Mixed<'static> {
-    if v.is_null {
-        Mixed::NULL
-    } else {
-        Mixed::new(data_type::TIMESTAMP, [v.seconds as u64, u64::from(v.nanoseconds as u32)])
-    }
-}
-
-/// `Mixed(Decimal128)`
-fn mixed_of_decimal(v: Decimal128) -> Mixed<'static> {
-    if v.is_null() {
-        Mixed::NULL
-    } else {
-        Mixed::new(data_type::DECIMAL, v.w)
-    }
-}
-
-/// The payload of a `Mixed`, as each type. The release build does not check the type.
-fn first_bytes<const N: usize>(m: &Mixed) -> [u8; N] {
-    *m.payload_bytes().first_chunk().expect("a payload has 16 bytes")
-}
 
 /// An aggregate-ready value: `RemoveOptional<T>` after `valid_for_agg`.
 #[derive(Clone, Copy)]
@@ -75,7 +36,7 @@ impl<'a> Agg<'a> {
             (Agg::F(a), Agg::F(b)) => a.partial_cmp(b),
             (Agg::D(a), Agg::D(b)) => a.partial_cmp(b),
             (Agg::Dec(a), Agg::Dec(b)) => Some(decimal128::compare(a, b).cmp(&0)),
-            (Agg::T(a), Agg::T(b)) => Some(timestamp_key(a).cmp(&timestamp_key(b))),
+            (Agg::T(a), Agg::T(b)) => Some(a.cmp(b)),
             (Agg::M(a), Agg::M(b)) => Some(mixed::cmp(a, b)),
             _ => None,
         }
@@ -98,10 +59,10 @@ impl<'a> Agg<'a> {
     pub(crate) fn to_mixed(self) -> Mixed<'a> {
         match self {
             Agg::I(v) => Mixed::from_int(v),
-            Agg::F(v) => mixed_of_float(v),
-            Agg::D(v) => mixed_of_double(v),
-            Agg::Dec(v) => mixed_of_decimal(v),
-            Agg::T(v) => mixed_of_timestamp(v),
+            Agg::F(v) => mixed_float(v),
+            Agg::D(v) => mixed_double(v),
+            Agg::Dec(v) => mixed_decimal(&v),
+            Agg::T(v) => Mixed::Timestamp(v),
             Agg::M(v) => v,
         }
     }
@@ -157,11 +118,6 @@ pub(crate) trait Elem: 'static {
     }
 }
 
-/// The order of `Timestamp`: null first.
-fn timestamp_key(v: &Ts) -> Option<(i64, i32)> {
-    (!v.is_null).then_some((v.seconds, v.nanoseconds))
-}
-
 pub(crate) struct I64;
 pub(crate) struct Bool;
 pub(crate) struct F32;
@@ -214,7 +170,7 @@ impl Elem for Bool {
         Mixed::from_bool(v)
     }
     fn from_mixed(m: &Mixed) -> bool {
-        m.payload()[0] as u8 != 0
+        m.as_bool().unwrap_or_default()
     }
 }
 
@@ -232,10 +188,10 @@ impl Elem for F32 {
         0.0
     }
     fn to_mixed<'a>(v: f32) -> Mixed<'a> {
-        mixed_of_float(v)
+        mixed_float(v)
     }
     fn from_mixed(m: &Mixed) -> f32 {
-        f32::from_bits(m.payload()[0] as u32)
+        m.as_float().unwrap_or_default()
     }
     /// The null pattern is a NaN too.
     fn agg<'a>(v: &f32) -> Option<Agg<'a>> {
@@ -257,38 +213,38 @@ impl Elem for F64 {
         0.0
     }
     fn to_mixed<'a>(v: f64) -> Mixed<'a> {
-        mixed_of_double(v)
+        mixed_double(v)
     }
     fn from_mixed(m: &Mixed) -> f64 {
-        f64::from_bits(m.payload()[0])
+        m.as_double().unwrap_or_default()
     }
     fn agg<'a>(v: &f64) -> Option<Agg<'a>> {
         (!v.is_nan()).then_some(Agg::D(*v))
     }
 }
 
+/// `Timestamp`, which can be null in C++ too.
 impl Elem for TsE {
-    type V<'a> = Ts;
+    type V<'a> = Option<Ts>;
     const MINMAX: bool = true;
-    fn is_null(v: &Ts) -> bool {
-        v.is_null
+    fn is_null(v: &Option<Ts>) -> bool {
+        v.is_none()
     }
-    fn compare(a: &Ts, b: &Ts) -> Option<Ordering> {
-        Some(timestamp_key(a).cmp(&timestamp_key(b)))
+    /// Null is the smallest.
+    fn compare(a: &Option<Ts>, b: &Option<Ts>) -> Option<Ordering> {
+        Some(a.cmp(b))
     }
     fn default_value<'a>(nullable: bool) -> Self::V<'a> {
-        // `Timestamp{}` is null; `Timestamp{0, 0}` is the epoch.
-        Ts { seconds: 0, nanoseconds: 0, is_null: nullable }
+        (!nullable).then(Ts::default)
     }
-    fn to_mixed<'a>(v: Ts) -> Mixed<'a> {
-        mixed_of_timestamp(v)
+    fn to_mixed<'a>(v: Option<Ts>) -> Mixed<'a> {
+        v.map_or(Mixed::Null, Mixed::Timestamp)
     }
-    fn from_mixed(m: &Mixed) -> Ts {
-        let [seconds, rest] = m.payload();
-        Ts { seconds: seconds as i64, nanoseconds: rest as i32, is_null: (rest >> 32) as u8 != 0 }
+    fn from_mixed(m: &Mixed) -> Option<Ts> {
+        m.as_timestamp()
     }
-    fn agg<'a>(v: &Ts) -> Option<Agg<'a>> {
-        (!v.is_null).then_some(Agg::T(*v))
+    fn agg<'a>(v: &Option<Ts>) -> Option<Agg<'a>> {
+        v.map(Agg::T)
     }
 }
 
@@ -301,10 +257,10 @@ impl Elem for OidE {
         Oid([0; 12])
     }
     fn to_mixed<'a>(v: Oid) -> Mixed<'a> {
-        Mixed::from_bytes(data_type::OBJECT_ID, &v.0)
+        Mixed::ObjectId(v)
     }
     fn from_mixed(m: &Mixed) -> Oid {
-        Oid(first_bytes(m))
+        m.as_object_id().unwrap_or(Oid([0; 12]))
     }
 }
 
@@ -331,10 +287,10 @@ impl Elem for Dec {
         }
     }
     fn to_mixed<'a>(v: Decimal128) -> Mixed<'a> {
-        mixed_of_decimal(v)
+        mixed_decimal(&v)
     }
     fn from_mixed(m: &Mixed) -> Decimal128 {
-        Decimal128 { w: m.payload() }
+        m.as_decimal().unwrap_or(Decimal128::null())
     }
     /// Null is a NaN too.
     fn agg<'a>(v: &Decimal128) -> Option<Agg<'a>> {
@@ -351,10 +307,10 @@ impl Elem for UuidE {
         Uuid([0; 16])
     }
     fn to_mixed<'a>(v: Uuid) -> Mixed<'a> {
-        Mixed::from_bytes(data_type::UUID, &v.0)
+        Mixed::Uuid(v)
     }
     fn from_mixed(m: &Mixed) -> Uuid {
-        Uuid(m.payload_bytes())
+        m.as_uuid().unwrap_or(Uuid([0; 16]))
     }
 }
 
@@ -370,14 +326,10 @@ impl Elem for LinkE {
         Link::NULL
     }
     fn to_mixed<'a>(v: Link) -> Mixed<'a> {
-        if v.truthy() {
-            Mixed::new(data_type::TYPED_LINK, v.payload())
-        } else {
-            Mixed::NULL
-        }
+        Mixed::from_link(v)
     }
     fn from_mixed(m: &Mixed) -> Link {
-        Link::new(m.int_val(), m.payload()[1] as u32)
+        m.as_link().unwrap_or(Link::NULL)
     }
 }
 
@@ -472,7 +424,7 @@ impl Elem for MixE {
     }
     /// `valid_for_agg(Mixed)`: not null, and not a NaN decimal.
     fn agg<'a>(v: &Self::V<'a>) -> Option<Agg<'a>> {
-        let is_nan = v.is_type(data_type::DECIMAL) && v.decimal_val().is_nan();
+        let is_nan = v.as_decimal().is_some_and(|v| v.is_nan());
         (!v.is_null() && !is_nan).then_some(Agg::M(*v))
     }
 }

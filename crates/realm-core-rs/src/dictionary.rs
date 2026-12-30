@@ -552,11 +552,9 @@ impl Dictionary {
 
     /// The object that `value` links to, or an object without a table if that is not a typed link.
     pub(super) fn linked_object(&self, value: &Mixed) -> Obj {
-        if !value.is_type(data_type::TYPED_LINK) {
-            return Obj::null();
-        }
+        let Some(link) = value.as_link() else { return Obj::null() };
         let table = self.base().obj_table().table(); // Throws
-        table.group().object(value.link()) // Throws
+        table.group().object(link) // Throws
     }
 
     /// `get_object(key)`
@@ -600,9 +598,9 @@ impl Dictionary {
     /// `value` as it is stored: a link to an object of the target table becomes a typed link. Throws
     /// if there is no such object.
     fn check_link<'a>(&self, table: &Table, value: Mixed<'a>) -> Mixed<'a> {
-        if value.is_type(data_type::TYPED_LINK) {
-            if !value.link().is_unresolved() {
-                validate_link(table, value.link()); // Throws
+        if let Some(link) = value.as_link() {
+            if !link.is_unresolved() {
+                validate_link(table, link); // Throws
             }
             return value;
         }

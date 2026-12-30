@@ -6,18 +6,19 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use super::cond::Fixed;
 use super::nodes::{self, Node, Op, Path};
 use super::q::Query;
 use crate::abi::decimal::Decimal128;
 use crate::col_key::{col_type, is_nullable};
 use crate::error::{catch, Class};
 use crate::obj::{NULL_DOUBLE, NULL_FLOAT};
-use crate::table::aggregates::{mixed_decimal, mixed_double, mixed_float, mixed_timestamp};
+use crate::object_id::ObjectId;
+use crate::table::aggregates::{mixed_decimal, mixed_double, mixed_float};
 use crate::table::columns::get_opposite_table;
 use crate::table::Table;
 use crate::throw::throw;
 use crate::types::{data_type, Mixed, Timestamp};
+use crate::uuid::Uuid;
 
 const ERROR_TYPE_MISMATCH: i32 = 3001;
 /// The type of a column with values of any type.
@@ -35,28 +36,34 @@ pub(crate) enum Value<'a> {
     Binary(Option<&'a [u8]>),
     Timestamp(Timestamp),
     Decimal(Decimal128),
-    ObjectId(Fixed<12>),
-    Uuid(Fixed<16>),
+    ObjectId(ObjectId),
+    Uuid(Uuid),
     Any(Mixed<'a>),
     Null,
 }
 
 impl<'a> Value<'a> {
-    /// The value, which is not null, for a condition about this type. Returns `None` if there are no such conditions.
+    /// The value, which is of this type or null, for a condition about this type. Returns `None` if there are no such
+    /// conditions. As in C++, a null that is not a text counts as zero.
     pub(crate) fn of_mixed(data_type: i32, value: &Mixed<'a>) -> Option<Self> {
-        let [first, _] = value.payload();
-        Some(match data_type {
-            data_type::INT => Value::Int(value.int_val()),
-            data_type::BOOL => Value::Bool(first as u8 != 0),
-            data_type::STRING => Value::Text(value.bytes()),
-            data_type::BINARY => Value::Binary(value.bytes()),
-            data_type::TIMESTAMP => Value::Timestamp(timestamp_of(value)),
-            data_type::FLOAT => Value::Float(f32::from_bits(first as u32)),
-            data_type::DOUBLE => Value::Double(f64::from_bits(first)),
-            data_type::DECIMAL => Value::Decimal(value.decimal_val()),
-            data_type::OBJECT_ID => Value::ObjectId(Fixed::of_mixed(value)),
-            data_type::UUID => Value::Uuid(Fixed::of_mixed(value)),
-            TYPE_MIXED => Value::Any(*value),
+        if data_type == TYPE_MIXED {
+            return Some(Value::Any(*value));
+        }
+        let value = match data_type {
+            data_type::STRING => return Some(Value::Text(value.bytes())),
+            data_type::BINARY => return Some(Value::Binary(value.bytes())),
+            _ if value.is_null() => Mixed::zero(data_type),
+            _ => *value,
+        };
+        Some(match value {
+            Mixed::Int(value) => Value::Int(value),
+            Mixed::Bool(value) => Value::Bool(value),
+            Mixed::Timestamp(value) => Value::Timestamp(value),
+            Mixed::Float(value) => Value::Float(value),
+            Mixed::Double(value) => Value::Double(value),
+            Mixed::Decimal(value) => Value::Decimal(value),
+            Mixed::ObjectId(value) => Value::ObjectId(value),
+            Mixed::Uuid(value) => Value::Uuid(value),
             _ => return None,
         })
     }
@@ -70,19 +77,14 @@ impl<'a> Value<'a> {
             Value::Double(value) => mixed_double(value),
             Value::Text(text) => Mixed::text(text),
             Value::Binary(data) => Mixed::binary(data),
-            Value::Timestamp(value) => mixed_timestamp(&value),
+            Value::Timestamp(value) => Mixed::Timestamp(value),
             Value::Decimal(value) => mixed_decimal(&value),
-            Value::ObjectId(value) => value.into_mixed(data_type::OBJECT_ID),
-            Value::Uuid(value) => value.into_mixed(data_type::UUID),
+            Value::ObjectId(value) => Mixed::ObjectId(value),
+            Value::Uuid(value) => Mixed::Uuid(value),
             Value::Any(value) => value,
             Value::Null => Mixed::NULL,
         }
     }
-}
-
-/// The payload of a timestamp.
-pub(crate) fn timestamp_of(value: &Mixed) -> Timestamp {
-    Timestamp { seconds: value.int_val(), nanoseconds: value.payload()[1] as i32, is_null: false }
 }
 
 #[cold]
@@ -92,14 +94,14 @@ fn throw_type_mismatch() -> ! {
 
 /// The condition `<link> == <key>`, where the value is null or a link.
 fn link_node(table: &Table, op: Op, value: Mixed, column: i64) -> Node {
-    let key = match value.data_type() {
-        data_type::LINK => value.int_val(),
-        data_type::TYPED_LINK => {
+    let key = match value {
+        Mixed::Link(key) => key,
+        Mixed::TypedLink(link) => {
             let target = get_opposite_table(table, column); // Throws
-            if target.table().key() != value.link().table {
+            if target.table().key() != link.table {
                 return nodes::never();
             }
-            value.int_val()
+            link.key
         }
         _ => NULL_KEY,
     };
@@ -117,20 +119,20 @@ fn make_node(table: &Table, column: i64, op: Op, value: Value) -> Node {
         },
         (data_type::INT, Value::Int(value)) if is_simple => nodes::int(op, Some(value), column),
         (data_type::INT, Value::Any(value)) if is_simple => {
-            nodes::int(op, (!value.is_null()).then_some(value.int_val()), column)
+            nodes::int(op, value.as_int(), column)
         }
         (data_type::INT, Value::Null) if is_simple => nodes::int(op, None, column),
 
         (data_type::BOOL, Value::Bool(value)) if is_simple => nodes::bool(op, Some(value), column),
-        (data_type::BOOL, Value::Any(value)) if is_simple => nodes::bool(op, Some(value.payload()[0] as u8 != 0), column),
+        (data_type::BOOL, Value::Any(value)) if is_simple => nodes::bool(op, value.as_bool(), column),
         (data_type::BOOL, Value::Null) if is_simple => nodes::bool(op, None, column),
 
         (data_type::FLOAT, Value::Float(value)) if is_simple => nodes::float(op, value, column),
-        (data_type::FLOAT, Value::Any(value)) if is_simple => nodes::float(op, f32::from_bits(value.payload()[0] as u32), column),
+        (data_type::FLOAT, Value::Any(value)) if is_simple => nodes::float(op, value.as_float().unwrap_or(f32::from_bits(NULL_FLOAT)), column),
         (data_type::FLOAT, Value::Null) if is_simple => nodes::float(op, f32::from_bits(NULL_FLOAT), column),
 
         (data_type::DOUBLE, Value::Double(value)) if is_simple => nodes::double(op, value, column),
-        (data_type::DOUBLE, Value::Any(value)) if is_simple => nodes::double(op, f64::from_bits(value.payload()[0]), column),
+        (data_type::DOUBLE, Value::Any(value)) if is_simple => nodes::double(op, value.as_double().unwrap_or(f64::from_bits(NULL_DOUBLE)), column),
         (data_type::DOUBLE, Value::Null) if is_simple => nodes::double(op, f64::from_bits(NULL_DOUBLE), column),
 
         (data_type::STRING, Value::Text(text)) => nodes::string(op, text, column), // Throws
@@ -140,22 +142,20 @@ fn make_node(table: &Table, column: i64, op: Op, value: Value) -> Node {
         (data_type::BINARY, Value::Any(value)) => nodes::binary(op, value.bytes(), column),
         (data_type::BINARY, Value::Null) => nodes::binary(op, None, column),
 
-        (data_type::TIMESTAMP, Value::Timestamp(value)) if op.is_comparison() => nodes::timestamp(op, value, column),
-        (data_type::TIMESTAMP, Value::Any(value)) if op.is_comparison() => nodes::timestamp(op, timestamp_of(&value), column),
-        (data_type::TIMESTAMP, Value::Null) if op.is_comparison() => {
-            nodes::timestamp(op, Timestamp { seconds: 0, nanoseconds: 0, is_null: true }, column)
-        }
+        (data_type::TIMESTAMP, Value::Timestamp(value)) if op.is_comparison() => nodes::timestamp(op, Some(value), column),
+        (data_type::TIMESTAMP, Value::Any(value)) if op.is_comparison() => nodes::timestamp(op, value.as_timestamp(), column),
+        (data_type::TIMESTAMP, Value::Null) if op.is_comparison() => nodes::timestamp(op, None, column),
 
         (data_type::DECIMAL, Value::Decimal(value)) if is_simple => nodes::decimal(op, value, column),
-        (data_type::DECIMAL, Value::Any(value)) if is_simple => nodes::decimal(op, value.decimal_val(), column),
+        (data_type::DECIMAL, Value::Any(value)) if is_simple => nodes::decimal(op, value.as_decimal().unwrap_or(Decimal128::null()), column),
         (data_type::DECIMAL, Value::Null) if is_simple => nodes::decimal(op, Decimal128::null(), column),
 
         (data_type::OBJECT_ID, Value::ObjectId(value)) if is_simple => nodes::object_id(op, Some(value), column),
-        (data_type::OBJECT_ID, Value::Any(value)) if is_simple => nodes::object_id(op, Some(Fixed::of_mixed(&value)), column),
+        (data_type::OBJECT_ID, Value::Any(value)) if is_simple => nodes::object_id(op, value.as_object_id(), column),
         (data_type::OBJECT_ID, Value::Null) if is_simple => nodes::object_id(op, None, column),
 
         (data_type::UUID, Value::Uuid(value)) if is_simple => nodes::uuid(op, Some(value), column),
-        (data_type::UUID, Value::Any(value)) if is_simple => nodes::uuid(op, Some(Fixed::of_mixed(&value)), column),
+        (data_type::UUID, Value::Any(value)) if is_simple => nodes::uuid(op, value.as_uuid(), column),
         (data_type::UUID, Value::Null) if is_simple => nodes::uuid(op, None, column),
 
         (TYPE_MIXED, value) => nodes::any_value(op, value.into_mixed(), column),

@@ -93,17 +93,14 @@ impl Subexpr for SubColumns {
 
 /// `value.get<T>()` after `valid_for_agg`, for a value of a column of `data_type` that is not null.
 fn agg_of<'a>(value: &Mixed<'a>, data_type: i32) -> Option<Agg<'a>> {
-    let [a, b] = value.payload();
     match data_type {
-        dt::INT => Some(Agg::I(a as i64)),
-        dt::FLOAT => Some(f32::from_bits(a as u32)).filter(|v| !v.is_nan()).map(Agg::F),
-        dt::DOUBLE => Some(f64::from_bits(a)).filter(|v| !v.is_nan()).map(Agg::D),
-        dt::DECIMAL => Some(value.decimal_val()).filter(|v| !v.is_nan()).map(Agg::Dec),
-        dt::TIMESTAMP => {
-            Some(Agg::T(crate::types::Timestamp { seconds: a as i64, nanoseconds: b as i32, is_null: false }))
-        }
+        dt::INT => value.as_int().map(Agg::I),
+        dt::FLOAT => value.as_float().filter(|v| !v.is_nan()).map(Agg::F),
+        dt::DOUBLE => value.as_double().filter(|v| !v.is_nan()).map(Agg::D),
+        dt::DECIMAL => value.as_decimal().filter(|v| !v.is_nan()).map(Agg::Dec),
+        dt::TIMESTAMP => value.as_timestamp().map(Agg::T),
         super::value::TYPE_MIXED => {
-            let is_nan = value.is_type(dt::DECIMAL) && value.decimal_val().is_nan();
+            let is_nan = value.as_decimal().is_some_and(|v| v.is_nan());
             (!is_nan).then_some(Agg::M(*value))
         }
         _ => None,

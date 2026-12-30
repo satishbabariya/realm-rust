@@ -14,7 +14,7 @@ use crate::obj::Obj;
 use crate::obj_list::ObjList;
 use crate::table::columns::{get_opposite_column, get_opposite_table};
 use crate::table::Table;
-use crate::types::{data_type as dt, Mixed, TableRef};
+use crate::types::{Mixed, TableRef};
 
 /// `LinkMap`
 #[derive(Default)]
@@ -294,7 +294,7 @@ impl LinkMap {
                 };
                 for ndx in range {
                     let m = values.get(ndx);
-                    if m.is_type(dt::TYPED_LINK) && !self.map_links_key(column + 1, m.link().key, f) {
+                    if m.as_link().is_some_and(|link| !self.map_links_key(column + 1, link.key, f)) {
                         break;
                     }
                 }

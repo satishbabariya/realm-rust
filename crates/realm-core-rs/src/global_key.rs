@@ -6,9 +6,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::abi::layout as L;
 use crate::sha_crypto::sha1;
-use crate::types::{data_type, Mixed};
+use crate::types::Mixed;
 
 /// A C++ `GlobalKey`. It is returned in RAX (lo) and RDX (hi).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,13 +35,15 @@ impl GlobalKey {
 
     /// `GlobalKey(Mixed pk)`
     pub(crate) fn from_mixed(pk: &Mixed) -> GlobalKey {
-        let [a, b] = pk.payload();
-        match pk.data_type() {
-            _ if pk.is_null() => GlobalKey { lo: 0, hi: 1 },
-            data_type::STRING => hashed(pk.bytes().unwrap_or_default()), // Throws
-            data_type::OBJECT_ID => hashed(&pk.payload_bytes()[..L::ObjectId_SIZE]), // Throws
-            data_type::INT => GlobalKey { lo: a, hi: 0 },
-            data_type::UUID => GlobalKey { lo: b, hi: a },
+        match pk {
+            Mixed::Null => GlobalKey { lo: 0, hi: 1 },
+            Mixed::String(text) => hashed(text), // Throws
+            Mixed::ObjectId(id) => hashed(&id.0), // Throws
+            Mixed::Int(value) => GlobalKey { lo: *value as u64, hi: 0 },
+            Mixed::Uuid(id) => {
+                let (words, _) = id.0.as_chunks();
+                GlobalKey { lo: u64::from_le_bytes(words[1]), hi: u64::from_le_bytes(words[0]) }
+            }
             _ => GlobalKey::DEFAULT,
         }
     }

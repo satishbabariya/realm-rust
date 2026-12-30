@@ -20,7 +20,7 @@ use crate::error_codes::code;
 use crate::group::Group;
 use crate::table::Table;
 use crate::throw::{throw, throw_format, Class};
-use crate::types::{data_type, Mixed, ObjectKeys, Timestamp};
+use crate::types::{data_type, Mixed, ObjectKeys};
 pub(crate) use crate::table::columns::{
     get_opposite_column as table_get_opposite_column,
 };
@@ -248,10 +248,9 @@ impl Obj {
             return Obj::null();
         }
         // For a value that is not a link, this throws because its column has no target.
-        let target = if link.is_type(data_type::TYPED_LINK) {
-            self.group_table(link.link().table) // Throws
-        } else {
-            self.target_table(col) // Throws
+        let target = match link.as_link() {
+            Some(link) => self.group_table(link.table), // Throws
+            None => self.target_table(col),             // Throws
         };
         target.table().clusters.get(link.int_val()) // Throws
     }
@@ -357,33 +356,17 @@ pub(crate) fn col_has(c: i64, attr: u64) -> bool {
     c as u64 & attr != 0
 }
 
-// Mixed::m_type is DataType + 1.
-
-/// `Mixed()`
-pub(crate) const fn mixed_null() -> Mixed<'static> {
-    Mixed::NULL
-}
-pub(crate) fn mixed_int(v: i64) -> Mixed<'static> {
-    Mixed::from_int(v)
-}
 /// `Mixed(ObjKey)`: null for a null key.
 pub(crate) fn mixed_key(k: i64) -> Mixed<'static> {
-    if k == NULL_KEY { Mixed::NULL } else { Mixed::new(data_type::LINK, [k as u64, 0]) }
+    if k == NULL_KEY { Mixed::NULL } else { Mixed::Link(k) }
 }
 /// `Mixed(StringData)`: null for a null string.
 pub(crate) fn mixed_string(s: Option<&[u8]>) -> Mixed<'_> {
     Mixed::text(s)
 }
-/// `Mixed(Timestamp)`: null for a null timestamp.
-pub(crate) fn mixed_timestamp(t: Timestamp) -> Mixed<'static> {
-    if t.is_null {
-        return Mixed::NULL;
-    }
-    Mixed::new(data_type::TIMESTAMP, [t.seconds as u64, (t.nanoseconds as u32).into()])
-}
 /// `Mixed(Decimal128)`: null for the null decimal.
 pub(crate) fn mixed_decimal(d: Decimal128) -> Mixed<'static> {
-    if d.is_null() { Mixed::NULL } else { Mixed::new(data_type::DECIMAL, d.w) }
+    if d.is_null() { Mixed::NULL } else { Mixed::Decimal(d) }
 }
 
 /// The bits of a null in a column of floats.

@@ -236,23 +236,19 @@ impl Subexpr for SizeOperator {
         self.expr.evaluate(index, &mut v); // Throws
         destination.init(v.from_list, v.len());
         for (i, elem) in v.as_slice().iter().enumerate() {
-            let size = |n: u64| Mixed::from_int(n as i64);
+            let size = |n: usize| Mixed::Int(n as i64);
             match self.of {
                 SizeOf::Int => destination.set(i, *elem),
                 SizeOf::Data => {
                     // `get<StringData>()` and `get<BinaryData>()` are null for a null value.
-                    if elem.is_null() || elem.payload()[0] == 0 {
-                        destination.set_null(i);
-                    } else {
-                        destination.set(i, size(elem.payload()[1]));
-                    }
+                    destination.set(i, elem.bytes().map_or(Mixed::Null, |data| size(data.len())));
                 }
                 SizeOf::Mixed => match elem.data_type() {
                     _ if elem.is_null() => destination.set_null(i),
-                    dt::STRING | dt::BINARY => destination.set(i, size(elem.payload()[1])),
+                    dt::STRING | dt::BINARY => destination.set(i, size(elem.bytes().unwrap_or_default().len())),
                     dt::LIST | dt::DICTIONARY => {
                         let n = nested_size(self.expr.get_base_table(), elem); // Throws
-                        destination.set(i, size(n as u64));
+                        destination.set(i, size(n));
                     }
                     _ => {}
                 },
@@ -307,7 +303,7 @@ impl Subexpr for TypeOfValueOperator {
         destination.init(v.from_list, v.len());
         for (i, elem) in v.as_slice().iter().enumerate() {
             let attributes = crate::query_value::attributes_of(elem);
-            destination.set(i, Mixed::new(super::value::TYPE_TYPE_OF_VALUE, [attributes as u64, 0]));
+            destination.set(i, Mixed::TypeOfValue(attributes));
         }
     }
 

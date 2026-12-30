@@ -5,7 +5,7 @@ use crate::abi::decimal::Decimal128;
 use crate::collection_parent::elem::*;
 use crate::leaf::{bool_of, Kind, Leaf, BOOL_NULL};
 use crate::lst::key::KeyE;
-use crate::types::{Mixed, Timestamp};
+use crate::types::Mixed;
 
 /// `$kind` is the kind of leaf. `$get` and `$get_mut` give its accessor, and `$decode` and `$encode` convert between the values here and
 /// the values there.
@@ -40,8 +40,7 @@ elements! {
     OptF64E: Double, doubles, doubles_mut, |v| v, |v| v;
     OptOidE: ObjectIdNull, object_ids, object_ids_mut, |v| v.map(Oid), |v| v.map(|v| v.0);
     OptUuidE: UuidNull, uuids, uuids_mut, |v| v.map(Uuid), |v| v.map(|v| v.0);
-    TsE: Timestamp, timestamps, timestamps_mut,
-        |v| v.unwrap_or(Timestamp { seconds: 0, nanoseconds: 0, is_null: true }), |v| (!v.is_null).then_some(v);
+    TsE: Timestamp, timestamps, timestamps_mut, |v| v, |v| v;
 }
 
 /// Floats and doubles that can not be null. The NaN that stands for null is a value like any other.

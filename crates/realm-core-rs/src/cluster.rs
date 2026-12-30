@@ -455,22 +455,22 @@ impl Cluster {
     /// `do_insert_mixed(ndx, col, value, origin_key)`
     fn insert_mixed(&self, ndx: usize, col_key: i64, value: &Mixed, origin_key: i64) {
         self.leaf(col_key).mixed_mut().insert(ndx, value); // Throws
-        if value.is_type(data_type::TYPED_LINK) {
+        if let Some(link) = value.as_link() {
             let fail = |message| throw(Class::IllegalOperation, code::IllegalOperation, message);
             if self.table().is_asymmetric() {
                 fail(b"Object value not supported in asymmetric table");
             }
-            let target_table = self.group().attached_table(value.link().table); // Throws
+            let target_table = self.group().attached_table(link.table); // Throws
             if target_table.is_asymmetric() {
                 fail(b"Ephemeral object value not supported");
             }
-            self.add_backlink(col_key, value.link(), target_table, origin_key); // Throws
+            self.add_backlink(col_key, link, target_table, origin_key); // Throws
         }
     }
 
     /// `do_insert_link(ndx, col, value, origin_key)`
     fn insert_link(&self, ndx: usize, col_key: i64, value: &Mixed, origin_key: i64) {
-        let link = if value.is_null() { ObjLink::NULL } else { value.link() };
+        let link = value.as_link().unwrap_or(ObjLink::NULL);
         self.leaf(col_key).links_mut().insert(ndx, link); // Throws
         if link.truthy() {
             let target_table = self.group().attached_table(link.table); // Throws

@@ -162,8 +162,6 @@ int main()
     std::printf("pub const ArrayBlob_max_binary_size: usize = %zu;\n", size_t(ArrayBlob::max_binary_size));
 
     // ArrayFixedBytes<ObjectId, 12> / <UUID, 16> and their Null variants
-    SZ(ObjectId);
-    SZ(UUID);
     std::printf("pub const NodeHeader_wtype_Multiply: i32 = %d;\n", int(NodeHeader::wtype_Multiply));
     {
         // The null sentinels array_fixed_bytes.cpp builds at static-init time.
@@ -350,14 +348,9 @@ int main()
         std::printf("pub const LogLevel_error: i32 = %d;\n", int(Logger::Level::error));
         std::printf("pub const File_mode_Append: i32 = %d;\n", int(util::File::mode_Append));
         std::printf("pub const File_mode_Read: i32 = %d;\n", int(util::File::mode_Read));
-        std::printf("pub const UtilFile_SIZE: usize = %zu;\n", sizeof(util::File));
         // util/file.cpp
         {
             using F = util::File;
-            std::printf("pub const File_m_fd: usize = %zu;\n", offsetof(F, m_fd));
-            std::printf("pub const File_m_have_lock: usize = %zu;\n", offsetof(F, m_have_lock));
-            std::printf("pub const File_m_encryption: usize = %zu;\n", offsetof(F, m_encryption));
-            std::printf("pub const File_m_path: usize = %zu;\n", offsetof(F, m_path));
             std::printf("pub const File_create_Auto: i32 = %d;\n", int(F::create_Auto));
             std::printf("pub const File_create_Never: i32 = %d;\n", int(F::create_Never));
             std::printf("pub const File_create_Must: i32 = %d;\n", int(F::create_Must));
@@ -374,15 +367,6 @@ int main()
             std::printf("pub const MapBase_m_fd: usize = %zu;\n", offsetof(MB, m_fd));
             std::printf("pub const MapBase_m_access_mode: usize = %zu;\n", offsetof(MB, m_access_mode));
             std::printf("pub const MapBase_m_encrypted_mapping: usize = %zu;\n", offsetof(MB, m_encrypted_mapping));
-            std::printf("pub const DirScanner_SIZE: usize = %zu;\n", sizeof(util::DirScanner));
-            std::printf("pub const DirScanner_m_dirp: usize = %zu;\n", offsetof(util::DirScanner, m_dirp));
-            std::printf("pub const UniqueID_SIZE: usize = %zu;\n", sizeof(F::UniqueID));
-            std::printf("pub const OptionalUniqueID_SIZE: usize = %zu;\n", sizeof(std::optional<F::UniqueID>));
-            {
-                std::optional<F::UniqueID> o;
-                std::printf("pub const OptionalUniqueID_engaged: usize = %zu;\n",
-                            size_t(reinterpret_cast<char*>(&o) + sizeof(F::UniqueID) - reinterpret_cast<char*>(&o)));
-            }
             std::printf("pub const EncryptedFile_SIZE: usize = %zu;\n", sizeof(util::EncryptedFile));
             std::printf("pub const EncryptedFile_cryptor: usize = %zu;\n", offsetof(util::EncryptedFile, cryptor));
             std::printf("pub const EncryptedFile_fd: usize = %zu;\n", offsetof(util::EncryptedFile, fd));
@@ -398,8 +382,6 @@ int main()
             std::printf("pub const StdVectorBool_SIZE: usize = %zu;\n", sizeof(std::vector<bool>));
             std::printf("pub const ErrorCodes_DecryptionFailed: i32 = %d;\n", int(ErrorCodes::DecryptionFailed));
             std::printf("pub const EncryptedFile_mappings: usize = %zu;\n", offsetof(util::EncryptedFile, mappings));
-            std::printf("pub const FunctionRef_m_obj: usize = %zu;\n", offsetof(F::ForEachHandler, m_obj));
-            std::printf("pub const FunctionRef_m_callback: usize = %zu;\n", offsetof(F::ForEachHandler, m_callback));
             std::printf("pub const S_IFDIR: u32 = %u;\n", unsigned(S_IFDIR));
             std::printf("pub const O_RDONLY: i32 = %d;\n", O_RDONLY);
             std::printf("pub const O_RDWR: i32 = %d;\n", O_RDWR);

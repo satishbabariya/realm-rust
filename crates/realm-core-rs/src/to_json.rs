@@ -14,7 +14,6 @@ use crate::base64;
 use crate::cxx::{with_string, StdStringObj};
 use crate::dictionary::json::nested_to_json;
 use crate::libstdcxx::StdString;
-use crate::mixed_value::MixedValue;
 use crate::obj::Obj;
 use crate::serializer::timestamp_text;
 use crate::table::objects::{
@@ -127,27 +126,27 @@ fn bool_text(value: bool) -> &'static [u8] {
 }
 
 /// `out_mixed_json(out, value)`: null is up to the caller, and other values write nothing.
-fn write_json(out: &mut OStream, value: MixedValue) {
+fn write_json(out: &mut OStream, value: Mixed) {
     match value {
-        MixedValue::Int(value) => {
+        Mixed::Int(value) => {
             out.long(value); // Throws
         }
-        MixedValue::Bool(value) => {
+        Mixed::Bool(value) => {
             out.write(bool_text(value)); // Throws
         }
-        MixedValue::Float(value) => out_floats(out, value.into(), FLOAT_PRECISION), // Throws
-        MixedValue::Double(value) => out_floats(out, value, DOUBLE_PRECISION),      // Throws
-        MixedValue::Null | MixedValue::Link | MixedValue::Collection => {}
+        Mixed::Float(value) => out_floats(out, value.into(), FLOAT_PRECISION), // Throws
+        Mixed::Double(value) => out_floats(out, value, DOUBLE_PRECISION),      // Throws
+        Mixed::Null | Mixed::Link(_) | Mixed::TypeOfValue(_) | Mixed::List(_) | Mixed::Set(_) | Mixed::Dictionary(_) => {}
         quoted => {
             out.write(b"\""); // Throws
             match quoted {
-                MixedValue::String(value) => out_string(out, value),       // Throws
-                MixedValue::Binary(value) => out_binary(out, value),       // Throws
-                MixedValue::Timestamp(value) => out_timestamp(out, &value), // Throws
-                MixedValue::Decimal(value) => out_temporary(out, value.to_text().as_bytes()), // Throws
-                MixedValue::ObjectId(value) => out_temporary(out, &value.format()), // Throws
-                MixedValue::Uuid(value) => out_temporary(out, &value.format()), // Throws
-                MixedValue::TypedLink(link) => out_link(out, link),        // Throws
+                Mixed::String(value) => out_string(out, value),       // Throws
+                Mixed::Binary(value) => out_binary(out, value),       // Throws
+                Mixed::Timestamp(value) => out_timestamp(out, &value), // Throws
+                Mixed::Decimal(value) => out_temporary(out, value.to_text().as_bytes()), // Throws
+                Mixed::ObjectId(value) => out_temporary(out, &value.format()), // Throws
+                Mixed::Uuid(value) => out_temporary(out, &value.format()), // Throws
+                Mixed::TypedLink(link) => out_link(out, link),        // Throws
                 _ => {}
             }
             out.write(b"\""); // Throws
@@ -157,61 +156,61 @@ fn write_json(out: &mut OStream, value: MixedValue) {
 
 /// `Mixed::to_xjson(out)`. A typed link writes its object key as a `Mixed`. That is a link
 /// without a table or a null, which write nothing.
-fn write_xjson(out: &mut OStream, value: MixedValue) {
+fn write_xjson(out: &mut OStream, value: Mixed) {
     match value {
-        MixedValue::Int(value) => {
+        Mixed::Int(value) => {
             out.write(b"{\"$numberLong\": \"").long(value).write(b"\"}"); // Throws
         }
-        MixedValue::Bool(value) => {
+        Mixed::Bool(value) => {
             out.write(bool_text(value)); // Throws
         }
-        MixedValue::Float(value) => {
+        Mixed::Float(value) => {
             out.write(b"{\"$numberDouble\": \""); // Throws
             out_floats(out, value.into(), FLOAT_PRECISION); // Throws
             out.write(b"\"}"); // Throws
         }
-        MixedValue::Double(value) => {
+        Mixed::Double(value) => {
             out.write(b"{\"$numberDouble\": \""); // Throws
             out_floats(out, value, DOUBLE_PRECISION); // Throws
             out.write(b"\"}"); // Throws
         }
-        MixedValue::String(value) => {
+        Mixed::String(value) => {
             out.write(b"\""); // Throws
             out_string(out, value); // Throws
             out.write(b"\""); // Throws
         }
-        MixedValue::Binary(value) => {
+        Mixed::Binary(value) => {
             out.write(b"{\"$binary\": {\"base64\": \""); // Throws
             out_binary(out, value); // Throws
             out.write(b"\", \"subType\": \"00\"}}"); // Throws
         }
-        MixedValue::Timestamp(value) => {
+        Mixed::Timestamp(value) => {
             let millis = value.seconds.wrapping_mul(1000).wrapping_add((value.nanoseconds / 1_000_000).into());
             out.write(b"{\"$date\": {\"$numberLong\": \"").long(millis).write(b"\"}}"); // Throws
         }
-        MixedValue::Decimal(value) => {
+        Mixed::Decimal(value) => {
             out.write(b"{\"$numberDecimal\": \""); // Throws
             out_temporary(out, value.to_text().as_bytes()); // Throws
             out.write(b"\"}"); // Throws
         }
-        MixedValue::ObjectId(value) => {
+        Mixed::ObjectId(value) => {
             out.write(b"{\"$oid\": \""); // Throws
             out_temporary(out, &value.format()); // Throws
             out.write(b"\"}"); // Throws
         }
-        MixedValue::Uuid(value) => {
+        Mixed::Uuid(value) => {
             out.write(b"{\"$binary\": {\"base64\": \""); // Throws
             out_binary(out, &value.0); // Throws
             out.write(b"\", \"subType\": \"04\"}}"); // Throws
         }
-        MixedValue::TypedLink(_) | MixedValue::Null | MixedValue::Link | MixedValue::Collection => {}
+        _ => {}
     }
 }
 
 /// `Mixed::to_xjson_plus(out)`, where a link writes its table too. As in [`write_xjson`], it
 /// has no object key.
-fn write_xjson_plus(out: &mut OStream, value: MixedValue) {
-    if let MixedValue::TypedLink(link) = value {
+fn write_xjson_plus(out: &mut OStream, value: Mixed) {
+    if let Mixed::TypedLink(link) = value {
         out.write(b"{ \"$link\": { \"table\": \""); // Throws
         out_table_key(out, link.table); // Throws
         out.write(b"\", \"key\": ").write(b"}}"); // Throws
@@ -220,9 +219,9 @@ fn write_xjson_plus(out: &mut OStream, value: MixedValue) {
     }
 }
 
-fn write_mixed(out: &mut OStream, value: MixedValue, mode: i32) {
+fn write_mixed(out: &mut OStream, value: Mixed, mode: i32) {
     match (value, mode) {
-        (MixedValue::Null, _) => {
+        (Mixed::Null, _) => {
             out.write(b"null"); // Throws
         }
         (_, MODE_JSON) => write_json(out, value),            // Throws
@@ -236,8 +235,7 @@ fn write_mixed(out: &mut OStream, value: MixedValue, mode: i32) {
 ///
 /// `this` must be a mixed whose string or binary can be read.
 pub fn mixed_to_json(this: &Mixed, out: &mut OStream, mode: i32) {
-    let value = MixedValue::of(this);
-    noexcept(|| write_mixed(out, value, mode))
+    noexcept(|| write_mixed(out, *this, mode))
 }
 
 // ---------------------------------------------------------------------------
@@ -253,8 +251,9 @@ pub fn mixed_to_json(this: &Mixed, out: &mut OStream, mode: i32) {
 ///
 /// `obj` must be valid. `value` must be a link, to that table if there is one.
 fn print_link(obj: &Obj, target_table: &TableRef, out: &mut OStream, value: &Mixed, mode: i32) {
+    let obj_key = value.int_val();
     // A link without a table has only the object key.
-    let ObjLink { key: obj_key, table: table_key, .. } = ObjLink::from_payload(value.payload());
+    let table_key = value.as_link().map_or(0, |link| link.table);
     // Without a table for the column, it must be a typed link.
     let is_typed_link = !target_table.is_valid();
     let target_table = if is_typed_link {

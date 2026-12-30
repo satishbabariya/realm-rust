@@ -3,7 +3,7 @@
 use super::link_map::LinkMap;
 use super::Comparison;
 use crate::serializer as ser;
-use crate::types::{data_type as dt, Mixed, ObjLink};
+use crate::types::{Mixed, ObjLink};
 
 /// `util::serializer::SerialisationState`, which the query owns while it describes itself.
 pub(crate) use ser::SerialisationState as State;
@@ -78,33 +78,29 @@ pub(crate) fn value_to_string(value: &Mixed, printer: Printer, state: &State) ->
                 print_link(value.int_val(), table_key, state)
             }
         }
-        Printer::Mixed if value.is_type(dt::TYPED_LINK) => {
-            let link = value.link();
-            print_link(link.key, link.table, state)
-        }
-        Printer::Mixed => print_mixed(value),
+        Printer::Mixed => match value.as_link() {
+            Some(link) => print_link(link.key, link.table, state),
+            None => print_mixed(value),
+        },
         Printer::Typed => print_typed(value, state),
     }
 }
 
 /// `print_value(val.get<T>())`, where `T` is the type of the value.
 fn print_typed(value: &Mixed, state: &State) -> Vec<u8> {
-    match value.data_type() {
-        dt::INT => value.int_val().to_string().into_bytes(),
-        dt::BOOL => ser::print_value_bool(value.bool_val()).to_vec(),
-        dt::FLOAT => ser::print_value_float(value.float_val()),
-        dt::DOUBLE => ser::print_value_double(value.double_val()),
-        dt::STRING => ser::print_value_string(value.bytes()),
-        dt::BINARY => ser::print_value_binary(value.bytes()),
-        dt::TIMESTAMP => ser::print_value_timestamp(value.timestamp_val()),
-        dt::OBJECT_ID => ser::print_value_object_id(&value.object_id_val()),
-        dt::UUID => ser::print_value_uuid(&value.uuid_val()),
-        dt::DECIMAL => value.decimal_val().to_text().into(),
-        dt::LINK => ser::print_value_obj_key(value.int_val()),
-        dt::TYPED_LINK => {
-            let link = value.link();
-            print_link(link.key, link.table, state)
-        }
+    match *value {
+        Mixed::Int(value) => value.to_string().into_bytes(),
+        Mixed::Bool(value) => ser::print_value_bool(value).to_vec(),
+        Mixed::Float(value) => ser::print_value_float(value),
+        Mixed::Double(value) => ser::print_value_double(value),
+        Mixed::String(text) => ser::print_value_string(Some(text)),
+        Mixed::Binary(data) => ser::print_value_binary(Some(data)),
+        Mixed::Timestamp(value) => ser::print_value_timestamp(value),
+        Mixed::ObjectId(id) => ser::print_value_object_id(&id),
+        Mixed::Uuid(id) => ser::print_value_uuid(&id),
+        Mixed::Decimal(value) => value.to_text().into(),
+        Mixed::Link(key) => ser::print_value_obj_key(key),
+        Mixed::TypedLink(link) => print_link(link.key, link.table, state),
         _ => print_mixed(value),
     }
 }

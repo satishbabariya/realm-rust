@@ -3,8 +3,11 @@
 //! This module needs no C++, so unit tests build it.
 #![deny(clippy::undocumented_unsafe_blocks)]
 
-use core::marker::PhantomData;
 use core::slice;
+
+use crate::abi::decimal::Decimal128;
+use crate::object_id::ObjectId;
+use crate::uuid::Uuid;
 
 #[cfg_attr(test, allow(unused_imports))]
 pub use crate::printable::Printable;
@@ -85,12 +88,11 @@ impl MemRef {
     }
 }
 
-/// `realm::Timestamp`.
-#[derive(Clone, Copy)]
+/// A point in time, from the start of 1970. Both parts have the same sign.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Timestamp {
     pub seconds: i64,
     pub nanoseconds: i32,
-    pub is_null: bool,
 }
 
 /// `realm::DataType::Type`.
@@ -111,111 +113,149 @@ pub mod data_type {
     pub const LIST: i32 = 19;
     pub const SET: i32 = 20;
     pub const DICTIONARY: i32 = 21;
-}
-
-const fn is_collection(data_type: i32) -> bool {
-    matches!(data_type, data_type::LIST | data_type::SET | data_type::DICTIONARY)
+    /// The type of a value in a query.
+    pub const TYPE_OF_VALUE: i32 = 18;
 }
 
 /// A value of any type, or null. The data of a string or a binary is somewhere else, such as in the file or in an argument, and
 /// stays there during `'a`.
 #[derive(Clone, Copy)]
-pub struct Mixed<'a> {
-    /// The data type plus one. 0 is null.
-    m_type: u32,
-    /// The value, or the address and the length of its data.
-    w: [u64; 2],
-    data: PhantomData<&'a [u8]>,
+pub enum Mixed<'a> {
+    Null,
+    Int(i64),
+    Bool(bool),
+    Float(f32),
+    Double(f64),
+    String(&'a [u8]),
+    Binary(&'a [u8]),
+    Timestamp(Timestamp),
+    Decimal(Decimal128),
+    ObjectId(ObjectId),
+    Uuid(Uuid),
+    /// The key of an object of the table that the column links to.
+    Link(i64),
+    TypedLink(ObjLink),
+    /// The type of a value in a query: a bit for each type that it can be.
+    TypeOfValue(i64),
+    /// A nested collection, with its root if it has nodes.
+    List(Option<NodeRef>),
+    Set(Option<NodeRef>),
+    Dictionary(Option<NodeRef>),
+}
+
+/// Methods that give the value if it has this type, and `None` for null and for any other type.
+macro_rules! as_type {
+    ($($name:ident: $variant:ident => $type:ty;)*) => {$(
+        #[inline]
+        pub(crate) const fn $name(&self) -> Option<$type> {
+            match *self {
+                Mixed::$variant(value) => Some(value),
+                _ => None,
+            }
+        }
+    )*};
 }
 
 impl<'a> Mixed<'a> {
-    pub const NULL: Mixed<'static> = Mixed { m_type: 0, w: [0; 2], data: PhantomData };
+    pub const NULL: Mixed<'static> = Mixed::Null;
 
-    /// A value that has no data elsewhere, and no nodes.
-    #[inline]
-    #[track_caller]
-    pub const fn new(data_type: i32, w: [u64; 2]) -> Self {
-        assert!(data_type != data_type::STRING && data_type != data_type::BINARY);
-        assert!(!is_collection(data_type) || w[0] == 0);
-        Mixed { m_type: (data_type + 1) as u32, w, data: PhantomData }
+    as_type! {
+        as_int: Int => i64;
+        as_bool: Bool => bool;
+        as_float: Float => f32;
+        as_double: Double => f64;
+        as_timestamp: Timestamp => Timestamp;
+        as_decimal: Decimal => Decimal128;
+        as_object_id: ObjectId => ObjectId;
+        as_uuid: Uuid => Uuid;
+        as_link: TypedLink => ObjLink;
     }
+
     pub const fn from_int(value: i64) -> Self {
-        Mixed::new(data_type::INT, [value as u64, 0])
+        Mixed::Int(value)
     }
     pub const fn from_bool(value: bool) -> Self {
-        Mixed::new(data_type::BOOL, [value as u64, 0])
-    }
-    pub const fn from_double(value: f64) -> Self {
-        Mixed::new(data_type::DOUBLE, [value.to_bits(), 0])
-    }
-    fn with_data(data_type: i32, data: Option<&'a [u8]>) -> Self {
-        data.map_or(Mixed::NULL, |data| Mixed {
-            m_type: (data_type + 1) as u32,
-            w: [data.as_ptr() as u64, data.len() as u64],
-            data: PhantomData,
-        })
+        Mixed::Bool(value)
     }
     /// A string, or null.
     pub fn text(text: Option<&'a [u8]>) -> Self {
-        Self::with_data(data_type::STRING, text)
+        text.map_or(Mixed::Null, Mixed::String)
     }
     /// A binary, or null.
     pub fn binary(bytes: Option<&'a [u8]>) -> Self {
-        Self::with_data(data_type::BINARY, bytes)
+        bytes.map_or(Mixed::Null, Mixed::Binary)
     }
-    /// `Mixed(ref, type)`: a nested collection, which has no nodes if there is no root.
-    pub(crate) const fn collection(data_type: i32, root: Option<NodeRef>) -> Self {
-        assert!(is_collection(data_type));
-        let r#ref = match root {
-            Some(root) => root.0,
-            None => 0,
-        };
-        Mixed { m_type: (data_type + 1) as u32, w: [r#ref as u64, 0], data: PhantomData }
+    /// The value that a column of this type has if it can not be null: zero, false or empty.
+    pub(crate) fn zero(data_type: i32) -> Self {
+        match data_type {
+            data_type::INT => Mixed::Int(0),
+            data_type::BOOL => Mixed::Bool(false),
+            data_type::STRING => Mixed::String(b""),
+            data_type::BINARY => Mixed::Binary(b""),
+            data_type::TIMESTAMP => Mixed::Timestamp(Timestamp::default()),
+            data_type::FLOAT => Mixed::Float(0.0),
+            data_type::DOUBLE => Mixed::Double(0.0),
+            data_type::DECIMAL => Mixed::Decimal(Decimal128::new()),
+            data_type::OBJECT_ID => Mixed::ObjectId(ObjectId([0; 12])),
+            data_type::UUID => Mixed::Uuid(Uuid([0; 16])),
+            _ => Mixed::Null,
+        }
     }
     /// The root of a nested collection, if it has nodes. A value of any other type has none.
     #[inline]
     pub(crate) fn root(&self) -> Option<NodeRef> {
-        // SAFETY: only `collection` stores a ref, which is that of a node.
-        is_collection(self.data_type()).then(|| unsafe { NodeRef::if_ref(self.w[0] as usize) }).flatten()
+        match *self {
+            Mixed::List(root) | Mixed::Set(root) | Mixed::Dictionary(root) => root,
+            _ => None,
+        }
     }
     /// `get_type()`, or -1 for null.
     pub const fn data_type(&self) -> i32 {
-        self.m_type.wrapping_sub(1) as i32
+        match self {
+            Mixed::Null => -1,
+            Mixed::Int(_) => data_type::INT,
+            Mixed::Bool(_) => data_type::BOOL,
+            Mixed::Float(_) => data_type::FLOAT,
+            Mixed::Double(_) => data_type::DOUBLE,
+            Mixed::String(_) => data_type::STRING,
+            Mixed::Binary(_) => data_type::BINARY,
+            Mixed::Timestamp(_) => data_type::TIMESTAMP,
+            Mixed::Decimal(_) => data_type::DECIMAL,
+            Mixed::ObjectId(_) => data_type::OBJECT_ID,
+            Mixed::Uuid(_) => data_type::UUID,
+            Mixed::Link(_) => data_type::LINK,
+            Mixed::TypedLink(_) => data_type::TYPED_LINK,
+            Mixed::TypeOfValue(_) => data_type::TYPE_OF_VALUE,
+            Mixed::List(_) => data_type::LIST,
+            Mixed::Set(_) => data_type::SET,
+            Mixed::Dictionary(_) => data_type::DICTIONARY,
+        }
     }
 
     #[inline]
     pub const fn is_null(&self) -> bool {
-        self.m_type == 0
+        matches!(self, Mixed::Null)
     }
     /// `is_type(data_type)`.
     #[inline]
     pub const fn is_type(&self, data_type: i32) -> bool {
-        self.m_type == (data_type + 1) as u32
+        self.data_type() == data_type
     }
-    const fn has_data(&self) -> bool {
-        self.is_type(data_type::STRING) || self.is_type(data_type::BINARY)
-    }
-    /// The value as two words. They mean nothing for a string or a binary.
-    #[inline]
-    pub const fn payload(&self) -> [u64; 2] {
-        self.w
-    }
-    /// The integer payload, which is also the object key of a link.
+    /// The integer, or the key of the object of a link. It is 0 for any other type, such as null.
     #[inline]
     pub const fn int_val(&self) -> i64 {
-        self.w[0] as i64
+        match *self {
+            Mixed::Int(value) | Mixed::Link(value) | Mixed::TypeOfValue(value) | Mixed::TypedLink(ObjLink { key: value, .. }) => value,
+            _ => 0,
+        }
     }
     /// `Mixed(ObjLink)`: null unless both keys are set.
     pub const fn from_link(link: ObjLink) -> Self {
-        if link.truthy() {
-            Mixed::new(data_type::TYPED_LINK, link.payload())
-        } else {
-            Mixed::NULL
-        }
+        if link.truthy() { Mixed::TypedLink(link) } else { Mixed::Null }
     }
-    /// `get_link()`, for a typed link.
-    pub const fn link(&self) -> ObjLink {
-        ObjLink::from_payload(self.w)
+    /// The link, for a value that is one with a table.
+    pub(crate) const fn link(&self) -> ObjLink {
+        self.as_link().expect("the value is a typed link")
     }
     /// `is_unresolved_link()`: a link to a tombstone.
     pub const fn is_unresolved_link(&self) -> bool {
@@ -223,39 +263,46 @@ impl<'a> Mixed<'a> {
     }
     /// `is_type(type_Link, type_TypedLink)`
     pub const fn is_link(&self) -> bool {
-        self.is_type(data_type::LINK) || self.is_type(data_type::TYPED_LINK)
-    }
-    /// The payload in memory order.
-    pub fn payload_bytes(&self) -> [u8; 16] {
-        (u128::from(self.w[0]) | u128::from(self.w[1]) << 64).to_le_bytes()
+        matches!(self, Mixed::Link(_) | Mixed::TypedLink(_))
     }
     /// The bytes of a string or a binary. A value of any other type has none.
     #[inline]
     pub fn bytes(&self) -> Option<&'a [u8]> {
-        // SAFETY: the address and the length are those of a slice for `'a`.
-        self.has_data().then(|| unsafe { slice::from_raw_parts(self.w[0] as *const u8, self.w[1] as usize) })
+        match *self {
+            Mixed::String(data) | Mixed::Binary(data) => Some(data),
+            _ => None,
+        }
     }
     /// The same value for any lifetime.
     ///
     /// # Safety
     /// The data of a string or a binary must be readable, and not change, during `'b`.
     pub(crate) unsafe fn outliving<'b>(self) -> Mixed<'b> {
-        Mixed { m_type: self.m_type, w: self.w, data: PhantomData }
+        let data = self.bytes().unwrap_or_default();
+        // SAFETY: same contract.
+        self.with_data_in(unsafe { slice::from_raw_parts(data.as_ptr(), data.len()) })
     }
     /// The same value with its data in `data`, if it has data.
     pub fn with_data_in<'b>(&self, data: &'b [u8]) -> Mixed<'b> {
-        if self.has_data() {
-            Mixed::with_data(self.data_type(), Some(data))
-        } else {
-            Mixed { m_type: self.m_type, w: self.w, data: PhantomData }
+        match *self {
+            Mixed::String(_) => Mixed::String(data),
+            Mixed::Binary(_) => Mixed::Binary(data),
+            Mixed::Null => Mixed::Null,
+            Mixed::Int(value) => Mixed::Int(value),
+            Mixed::Bool(value) => Mixed::Bool(value),
+            Mixed::Float(value) => Mixed::Float(value),
+            Mixed::Double(value) => Mixed::Double(value),
+            Mixed::Timestamp(value) => Mixed::Timestamp(value),
+            Mixed::Decimal(value) => Mixed::Decimal(value),
+            Mixed::ObjectId(value) => Mixed::ObjectId(value),
+            Mixed::Uuid(value) => Mixed::Uuid(value),
+            Mixed::Link(value) => Mixed::Link(value),
+            Mixed::TypedLink(value) => Mixed::TypedLink(value),
+            Mixed::TypeOfValue(value) => Mixed::TypeOfValue(value),
+            Mixed::List(root) => Mixed::List(root),
+            Mixed::Set(root) => Mixed::Set(root),
+            Mixed::Dictionary(root) => Mixed::Dictionary(root),
         }
-    }
-    /// A value whose bytes are `bytes`, at most 16.
-    pub(crate) fn from_bytes(data_type: i32, bytes: &[u8]) -> Self {
-        let mut payload = [0; 16];
-        payload[..bytes.len()].copy_from_slice(bytes);
-        let value = u128::from_le_bytes(payload);
-        Mixed::new(data_type, [value as u64, (value >> 64) as u64])
     }
 }
 
@@ -269,6 +316,7 @@ const _: () = {
     assert!(data_type::LINK == L::DataType_Link && data_type::OBJECT_ID == L::DataType_ObjectId);
     assert!(data_type::TYPED_LINK == L::DataType_TypedLink && data_type::UUID == L::DataType_UUID);
     assert!(data_type::LIST == L::DataType_List && data_type::DICTIONARY == L::DataType_Dictionary);
+    assert!(data_type::SET == L::DataType_Set && data_type::TYPE_OF_VALUE == L::DataType_TypeOfValue);
 };
 
 /// `realm::ObjLink`: an object key and its table's key.
@@ -287,14 +335,6 @@ impl ObjLink {
 
     pub const fn new(key: i64, table: u32) -> ObjLink {
         ObjLink { key, table }
-    }
-    /// The payload of a `Mixed` that holds a link.
-    pub const fn from_payload(w: [u64; 2]) -> ObjLink {
-        ObjLink { key: w[0] as i64, table: w[1] as u32 }
-    }
-    /// The inverse of [`ObjLink::from_payload`].
-    pub const fn payload(&self) -> [u64; 2] {
-        [self.key as u64, self.table as u64]
     }
     /// `explicit operator bool()`: both keys are set.
     pub const fn truthy(&self) -> bool {

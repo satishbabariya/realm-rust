@@ -20,7 +20,7 @@ fn scalar(value: &Json) -> Option<Mixed<'_>> {
         Json::Null => Mixed::NULL,
         Json::Boolean(value) => Mixed::from_bool(*value),
         Json::Integer(value) => Mixed::from_int(*value),
-        Json::Double(value) => Mixed::from_double(*value),
+        Json::Double(value) => Mixed::Double(*value),
         Json::String(text) => Mixed::text(Some(text.as_bytes())),
         Json::Array(_) | Json::Object(_) => return None,
     })

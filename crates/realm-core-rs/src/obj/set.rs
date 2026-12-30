@@ -148,20 +148,20 @@ impl Obj {
         let old = self.field(col_idx(col)); // Throws
         let is_same = || crate::mixed::compare(&value, &old) == 0;
         if value.data_type() != old.data_type() || !is_same() {
-            recurse = match old.data_type() {
-                data_type::TYPED_LINK => self.remove_backlink(col, old.link(), &mut state), // Throws
-                data_type::DICTIONARY => {
+            recurse = match old {
+                Mixed::TypedLink(link) => self.remove_backlink(col, link, &mut state), // Throws
+                Mixed::Dictionary(_) => {
                     Dictionary::with_owner(self, col, |dictionary| dictionary.remove_backlinks(&mut state)) // Throws
                 }
-                data_type::LIST => LstMixed::with_owner(self, col, |list| list.remove_backlinks(&mut state)), // Throws
+                Mixed::List(_) => LstMixed::with_owner(self, col, |list| list.remove_backlinks(&mut state)), // Throws
                 _ => false,
             };
-            if value.is_type(data_type::TYPED_LINK) {
+            if let Some(link) = value.as_link() {
                 if table.is_asymmetric() {
                     throw_illegal_operation(b"Links not allowed in asymmetric tables");
                 }
-                table.parent_group().expect("the table is in a group").validate(value.link()); // Throws
-                self.set_backlink(col, value.link()); // Throws
+                table.parent_group().expect("the table is in a group").validate(link); // Throws
+                self.set_backlink(col, link); // Throws
             }
             let indexed = if value.is_unresolved_link() { Mixed::NULL } else { value };
             self.set_in_index(col, &indexed); // Throws
@@ -189,20 +189,10 @@ impl Obj {
         match col_type(col) {
             CT_MIXED => self.set_mixed(col, value, is_default), // Throws
             CT_LINK => self.set_link_key(col, value.int_val(), is_default), // Throws
-            CT_TYPEDLINK => self.set_typed_link(col, value.link(), is_default), // Throws
+            CT_TYPEDLINK => self.set_typed_link(col, value.as_link().expect("the value is a typed link"), is_default), // Throws
             CT_BACKLINK => {}
-            column_type => {
-                // As in C++, a value of another type is read as one of this type. But then it has no
-                // data that it points to.
-                let data_type = column_type as i32;
-                assert!(value.bytes().is_some() || !matches!(data_type, data_type::STRING | data_type::BINARY));
-                let value = match data_type {
-                    data_type::STRING => Mixed::text(value.bytes()),
-                    data_type::BINARY => Mixed::binary(value.bytes()),
-                    _ => Mixed::new(data_type, value.payload()),
-                };
-                self.set_field(col, column_type, value, is_default) // Throws
-            }
+            // The value has the type of the column.
+            column_type => self.set_field(col, column_type, value, is_default), // Throws
         }
     }
 

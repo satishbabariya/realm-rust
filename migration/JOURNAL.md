@@ -8014,10 +8014,19 @@ the accessors are for. After that, `init_from_ref`, `BTree::at`, `Cluster::at` a
 
 - A number becomes a `NodeRef` only where it is read from a node, or comes from the allocator: `if_ref` in `Place::child`, `child_at`,
   the leaves, and a few places with a ref from a lock file.
-- A nested collection in a `Mixed` is made with `Mixed::collection(type, root)`, and read with `root()`. `Mixed::new` panics for a
-  collection with a ref. `Obj::value` gives such a value for a column of collections too, also for one that is not of `Mixed`.
+- A nested collection in a `Mixed` is made with `CollectionType::mixed(root)`, and read with `root()`. `Obj::value` gives such a value for a column of collections too, also for one that is not of `Mixed`.
 - A table finds its group with `ArrayParent::as_group`, not with a cast of the parent.
 - `DescriptorOrdering` is shared with `Arc`, in place of its own count.
+
+## `Mixed` is an enum
+
+`Mixed` had the layout of the C++ class: a type and two words. It is now an enum with a variant for each type.
+
+- A float or a double is stored as it is, so the bits of a NaN stay the same. `Mixed::Float` and `Mixed::Double` with the NaN for null are
+  not null: `mixed_float` and `mixed_double` turn that NaN into `Mixed::Null`, where C++ does so.
+- There is a variant `TypeOfValue`, because a constant like `'int'` in a query for `@type` goes through the same functions as the values.
+- `Timestamp` is never null. A place that can have none has an `Option<Timestamp>`.
+- `realm_value_t` is a type of its own in `c_api/conversion.rs`, and only that file reads its union.
 
 ## Databases, transactions and realms are in `Arc`
 

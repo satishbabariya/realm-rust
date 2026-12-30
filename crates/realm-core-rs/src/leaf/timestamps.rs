@@ -49,7 +49,7 @@ impl Timestamps {
     #[inline]
     pub(crate) fn get(&self, ndx: usize) -> Option<Timestamp> {
         let seconds = self.seconds.get(ndx)?;
-        Some(Timestamp { seconds, nanoseconds: self.nanoseconds.get(ndx) as i32, is_null: false })
+        Some(Timestamp { seconds, nanoseconds: self.nanoseconds.get(ndx) as i32 })
     }
 
     /// Null leaves the nanoseconds as they are.

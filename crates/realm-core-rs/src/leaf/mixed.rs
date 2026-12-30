@@ -22,9 +22,12 @@ use crate::array::{Array, OwnedNode};
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::mixed::{compare, data_types_are_comparable};
+use crate::obj::mixed_key;
+use crate::object_id::ObjectId;
+use crate::table::aggregates::{mixed_decimal, mixed_double, mixed_float};
 use crate::types::data_type as ty;
-use crate::types::Mixed;
-use crate::types::NodeRef;
+use crate::types::{Mixed, NodeRef, ObjLink, Timestamp};
+use crate::uuid::Uuid;
 
 const WORDS: usize = 0;
 const INTS: usize = 1;
@@ -38,10 +41,6 @@ const NORMAL: i32 = L::NodeHeader_type_Normal;
 const HAS_REFS: i32 = L::NodeHeader_type_HasRefs;
 
 // What a slot has for null, in files where a column got the type `Mixed` later.
-const NULL_FLOAT: u32 = 0x7fc0_00aa;
-const NULL_DOUBLE: u64 = 0x7ff8_0000_0000_00aa;
-const NULL_OBJ_KEY: i64 = -1;
-const NULL_TABLE_KEY: u32 = u32::MAX >> 1;
 
 /// `value << 8 | slot << 5 | type + 1`, or 0 for null. The value is the element itself, for small integers and bools, or where it
 /// is in the slot.
@@ -213,88 +212,75 @@ impl MixedValues {
         let word = self.word(ndx);
         let ndx = word.index();
         let data_type = word.data_type();
-        let value = |low: i64, high: u64| Mixed::new(data_type, [low as u64, high]);
-        let id = |len: usize| {
-            let mut bytes = [0; 16];
-            bytes[..len].copy_from_slice(&self.text(ndx).unwrap_or_default()[..len]);
-            let bits = u128::from_le_bytes(bytes);
-            value(bits as i64, (bits >> 64) as u64)
-        };
+        let id = || self.text(ndx).unwrap_or_default();
         match data_type {
-            _ if word == Word::NULL => Mixed::NULL,
-            ty::INT if word.slot() == 0 => value(word.value(), 0),
-            ty::INT => value(self.ints().get(ndx), 0),
-            ty::BOOL => Mixed::from_bool(word.value() != 0),
-            ty::FLOAT => match self.ints().get(ndx) as u32 {
-                NULL_FLOAT => Mixed::NULL,
-                bits => value(bits.into(), 0),
-            },
-            ty::DOUBLE => match self.ints().get(ndx) {
-                bits if bits as u64 == NULL_DOUBLE => Mixed::NULL,
-                bits => value(bits, 0),
-            },
-            ty::LINK => match self.ints().get(ndx) {
-                NULL_OBJ_KEY => Mixed::NULL,
-                key => value(key, 0),
-            },
+            _ if word == Word::NULL => Mixed::Null,
+            ty::INT if word.slot() == 0 => Mixed::Int(word.value()),
+            ty::INT => Mixed::Int(self.ints().get(ndx)),
+            ty::BOOL => Mixed::Bool(word.value() != 0),
+            ty::FLOAT => mixed_float(f32::from_bits(self.ints().get(ndx) as u32)),
+            ty::DOUBLE => mixed_double(f64::from_bits(self.ints().get(ndx) as u64)),
+            ty::LINK => mixed_key(self.ints().get(ndx)),
             ty::STRING => Mixed::text(self.text(ndx)),
             ty::BINARY => Mixed::binary(self.text(ndx)),
-            ty::OBJECT_ID => id(L::ObjectId_SIZE),
-            ty::UUID => id(L::UUID_SIZE),
+            ty::OBJECT_ID => Mixed::ObjectId(ObjectId(*id().first_chunk().expect("an id has 12 bytes"))),
+            ty::UUID => Mixed::Uuid(Uuid(*id().first_chunk().expect("a UUID has 16 bytes"))),
             ty::TIMESTAMP => {
                 let (seconds, nanoseconds) = self.pair(ndx);
-                value(seconds, u64::from(nanoseconds as u32))
+                Mixed::Timestamp(Timestamp { seconds, nanoseconds: nanoseconds as i32 })
             }
             ty::DECIMAL => {
                 let (low, high) = self.pair(ndx);
-                let decimal = Decimal128 { w: [low as u64, high as u64] };
-                if decimal.is_null() { Mixed::NULL } else { value(low, high as u64) }
+                mixed_decimal(&Decimal128 { w: [low as u64, high as u64] })
             }
             ty::TYPED_LINK => {
                 let (table, key) = self.pair(ndx);
-                let is_null = table as u32 == NULL_TABLE_KEY || key == NULL_OBJ_KEY;
-                if is_null { Mixed::NULL } else { value(key, u64::from(table as u32)) }
+                Mixed::from_link(ObjLink::new(key, table as u32))
             }
             ty::LIST | ty::SET | ty::DICTIONARY => {
                 // SAFETY: the array has refs of nodes.
-                let root = (word.slot() == REFS).then(|| unsafe { NodeRef::if_ref(self.refs().get(ndx) as usize) });
-                Mixed::collection(data_type, root.flatten())
+                let root = (word.slot() == REFS).then(|| unsafe { NodeRef::if_ref(self.refs().get(ndx) as usize) }).flatten();
+                match data_type {
+                    ty::LIST => Mixed::List(root),
+                    ty::SET => Mixed::Set(root),
+                    _ => Mixed::Dictionary(root),
+                }
             }
-            _ => Mixed::NULL,
+            _ => Mixed::Null,
         }
     }
 
     /// The word for `value`, which gets a place in a slot if it needs that.
     /// The data of a text or a binary must not be in this leaf.
     fn store(&mut self, value: &Mixed) -> Word {
-        if value.is_null() {
-            return Word::NULL;
-        }
         let data_type = value.data_type();
-        let [low, high] = value.payload();
         let push = |slot: usize, mut array: Child<'_, Array>, values: &[i64]| {
             let ndx = array.len() / values.len();
             values.iter().for_each(|&value| array.push(value)); // Throws
             Word::indexed(data_type, slot, ndx)
         };
-        let push_text = |mut texts: Child<'_, Texts>, text: Option<&[u8]>| {
+        let push_text = |mut texts: Child<'_, Texts>, text: &[u8]| {
             let ndx = texts.len();
-            texts.push(text); // Throws
+            texts.push(Some(text)); // Throws
             Word::indexed(data_type, TEXTS, ndx)
         };
-        match data_type {
-            ty::INT if i32::try_from(value.int_val()).is_ok() => Word::inline(data_type, value.int_val()),
-            ty::INT | ty::DOUBLE | ty::LINK => push(INTS, self.ints_mut(), &[low as i64]), // Throws
-            ty::BOOL => Word::inline(data_type, i64::from(low as u8 != 0)),
-            ty::FLOAT => push(INTS, self.ints_mut(), &[i64::from(low as u32)]), // Throws
-            ty::STRING | ty::BINARY => push_text(self.texts_mut(), value.bytes()), // Throws
-            ty::OBJECT_ID => push_text(self.texts_mut(), Some(&value.payload_bytes()[..L::ObjectId_SIZE])), // Throws
-            ty::UUID => push_text(self.texts_mut(), Some(&value.payload_bytes()[..L::UUID_SIZE])), // Throws
-            ty::TIMESTAMP => push(PAIRS, self.pairs_mut(), &[low as i64, i64::from(high as i32)]), // Throws
-            ty::DECIMAL => push(PAIRS, self.pairs_mut(), &[low as i64, high as i64]), // Throws
-            // The table is first here, but not in the value.
-            ty::TYPED_LINK => push(PAIRS, self.pairs_mut(), &[i64::from(high as u32), low as i64]), // Throws
-            _ => push(REFS, self.refs_mut(), &[low as i64]), // Throws
+        match *value {
+            Mixed::Null => Word::NULL,
+            Mixed::Int(value) if i32::try_from(value).is_ok() => Word::inline(data_type, value),
+            Mixed::Int(value) | Mixed::Link(value) | Mixed::TypeOfValue(value) => push(INTS, self.ints_mut(), &[value]), // Throws
+            Mixed::Bool(value) => Word::inline(data_type, value.into()),
+            Mixed::Float(value) => push(INTS, self.ints_mut(), &[value.to_bits().into()]), // Throws
+            Mixed::Double(value) => push(INTS, self.ints_mut(), &[value.to_bits() as i64]), // Throws
+            Mixed::String(text) | Mixed::Binary(text) => push_text(self.texts_mut(), text), // Throws
+            Mixed::ObjectId(id) => push_text(self.texts_mut(), &id.0), // Throws
+            Mixed::Uuid(id) => push_text(self.texts_mut(), &id.0), // Throws
+            Mixed::Timestamp(value) => push(PAIRS, self.pairs_mut(), &[value.seconds, value.nanoseconds.into()]), // Throws
+            Mixed::Decimal(value) => push(PAIRS, self.pairs_mut(), &value.w.map(|word| word as i64)), // Throws
+            // The table is first here.
+            Mixed::TypedLink(link) => push(PAIRS, self.pairs_mut(), &[link.table.into(), link.key]), // Throws
+            Mixed::List(root) | Mixed::Set(root) | Mixed::Dictionary(root) => {
+                push(REFS, self.refs_mut(), &[root.map_or(0, |root| root.get() as i64)]) // Throws
+            }
         }
     }
 

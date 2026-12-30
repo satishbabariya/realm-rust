@@ -540,7 +540,7 @@ impl Results {
             )
         }
         let is_null = object.key == NULL_KEY;
-        self.index_of(&if is_null { Mixed::NULL } else { Mixed::new(data_type::LINK, [object.key as u64, 0]) }) // Throws
+        self.index_of(&if is_null { Mixed::Null } else { Mixed::Link(object.key) }) // Throws
     }
 
     /// `clear()`: removes the elements from the realm or the collection.

@@ -237,7 +237,7 @@ impl CollectionBase for LnkLst {
             return self.find_first(value.int_val()); // Throws
         }
         // Throws
-        if value.is_type(data_type::TYPED_LINK) && value.link().table == self.with_target_table(Table::key) {
+        if value.as_link().is_some_and(|link| link.table == self.with_target_table(Table::key)) {
             return self.find_first(value.link().key); // Throws
         }
         usize::MAX

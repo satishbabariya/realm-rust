@@ -8,7 +8,7 @@ use crate::object_id::{hex_digits, parse_hex_digit};
 use crate::types::Printable;
 
 /// `UUID`
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Uuid(pub [u8; 16]);
 
 /// `throw InvalidUUIDString(init)`

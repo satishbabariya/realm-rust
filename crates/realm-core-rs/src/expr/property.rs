@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::table::Table;
-use crate::types::data_type as dt;
 
 /// `ObjPropertyBase`: the links to follow, and the column at their end.
 #[derive(Clone)]
@@ -47,7 +46,7 @@ impl Prop {
     }
 
     /// `find_all(value)`: the objects of the base table that lead to an object with this value. `data_type` is
-    /// the one of `T`, which `value.get<T>()` reads the value as.
+    /// the type of the column, and that of a value that is not null.
     pub(crate) fn find_all(&self, value: Mixed, data_type: i32) -> Vec<i64> {
         if value.is_null() && !is_nullable(self.column) {
             return Vec::new();
@@ -61,7 +60,8 @@ impl Prop {
             }
         } else {
             let index = target.index(crate::obj::col_idx(self.column) as usize).expect("the column has an index");
-            let value = if value.is_null() { Mixed::NULL } else { reinterpret(&value, data_type) };
+            // The caller compares the types first.
+            assert!(value.is_null() || value.is_type(data_type));
             result = index.find_all(&value, false); // Throws
         }
         result.into_iter().flat_map(|key| self.link_map.origin_objkeys(key, 0)).collect()
@@ -73,27 +73,6 @@ impl Prop {
         desc
     }
 
-}
-
-/// `Mixed(value.get<T>())`: the payload read as a `T`, which release builds do not check.
-pub(crate) fn reinterpret<'a>(value: &Mixed<'a>, data_type: i32) -> Mixed<'a> {
-    let [a, b] = value.payload();
-    match data_type {
-        dt::INT => Mixed::from_int(a as i64),
-        dt::BOOL => Mixed::from_bool(a & 0xff != 0),
-        dt::FLOAT if crate::obj::is_null_float_bits(a as u32) => Mixed::NULL,
-        dt::FLOAT => Mixed::new(dt::FLOAT, [a & 0xffff_ffff, 0]),
-        dt::DOUBLE if crate::obj::is_null_double_bits(a) => Mixed::NULL,
-        dt::DOUBLE => Mixed::new(dt::DOUBLE, [a, 0]),
-        dt::STRING => Mixed::text(value.bytes()),
-        dt::BINARY => Mixed::binary(value.bytes()),
-        dt::TIMESTAMP if (b >> 32) as u8 != 0 => Mixed::NULL,
-        dt::TIMESTAMP => Mixed::new(dt::TIMESTAMP, [a, b & 0xffff_ffff]),
-        dt::OBJECT_ID => Mixed::new(dt::OBJECT_ID, [a, b & 0xffff_ffff]),
-        dt::DECIMAL => crate::obj::mixed_decimal(value.decimal_val()),
-        dt::UUID => Mixed::new(dt::UUID, [a, b]),
-        _ => *value,
-    }
 }
 
 /// Implements [`Property`] for a type with a field `prop: Prop`.

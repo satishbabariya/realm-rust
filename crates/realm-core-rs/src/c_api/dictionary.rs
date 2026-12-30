@@ -14,7 +14,7 @@ use super::handle::{AnyHandle, Content, Handle};
 use super::handles::{RealmHandle, ResultsHandle};
 use super::object::ObjectHandle;
 use super::wrap_err;
-use crate::types::Mixed;
+use crate::types::{bytes_at, Mixed};
 use crate::object_store::collection::{Accessor, Dictionary, List};
 use crate::path_element::PathElement;
 use crate::terminate::terminate;
@@ -29,12 +29,10 @@ const DICTIONARY_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/
 /// `StringData k{key.string.data, key.string.size}`, whatever the type.
 ///
 /// # Safety
-/// The key must be readable during `'a`.
+/// This must be a string, and stay readable during `'a`.
 unsafe fn key_string<'a>(key: &RealmValue) -> Option<&'a [u8]> {
-    // SAFETY: a `realm_value_t` from C is plain bytes. Its first two words are the string.
-    let [data, size] = unsafe { key.u.assume_init() };
     // SAFETY: same contract.
-    (data != 0).then(|| unsafe { core::slice::from_raw_parts(data as *const u8, size as usize) })
+    unsafe { bytes_at(key.value.bytes.data, key.value.bytes.size) }
 }
 
 /// The key, or an exception if it is not a string.

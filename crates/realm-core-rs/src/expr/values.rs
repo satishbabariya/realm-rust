@@ -1,5 +1,6 @@
 //! `ValueBase`: the values that an expression gives for one object (or for a run of objects).
 
+use crate::table::aggregates::{mixed_double, mixed_float};
 use crate::types::Mixed;
 
 /// `ValueBase`. The values are `Mixed`s, which can point to text in the file or in the expression that made them.
@@ -126,12 +127,9 @@ impl Values {
 
 /// The float and double nulls are particular NaNs, which a `ValueBase` keeps as null.
 fn normalize(value: Mixed<'_>) -> Mixed<'_> {
-    use crate::types::data_type as dt;
-    if value.is_type(dt::FLOAT) && crate::obj::is_null_float_bits(value.payload()[0] as u32) {
-        return Mixed::NULL;
+    match value {
+        Mixed::Float(value) => mixed_float(value),
+        Mixed::Double(value) => mixed_double(value),
+        _ => value,
     }
-    if value.is_type(dt::DOUBLE) && crate::obj::is_null_double_bits(value.payload()[0]) {
-        return Mixed::NULL;
-    }
-    value
 }

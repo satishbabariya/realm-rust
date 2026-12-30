@@ -142,11 +142,7 @@ fn initial_value(col_key: i64, value: Mixed) -> Mixed {
         COL_TYPE_MIXED => value,
         // `default_value(nullable)`
         _ if value.is_null() && nullable => Mixed::NULL,
-        COL_TYPE_STRING if value.is_null() => Mixed::text(Some(b"")),
-        _ if value.is_null() => Mixed::new(column_type, [0; 2]),
-        COL_TYPE_INT => Mixed::from_int(value.int_val()),
-        // C++ sets only the first byte.
-        COL_TYPE_BOOL => Mixed::from_bool(value.payload()[0] as u8 != 0),
+        _ if value.is_null() => Mixed::zero(column_type),
         _ => value,
     }
 }

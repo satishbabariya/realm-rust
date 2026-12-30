@@ -1,7 +1,6 @@
 //! Expressions for constants.
 
 use super::subexpr::{comparison_type, Subexpr};
-use super::*;
 use crate::expr::value::{Value, TYPE_MIXED, TYPE_NULL, TYPE_TYPE_OF_VALUE};
 use crate::parser::syntax::Quantifier;
 use crate::types::{data_type, Mixed};
@@ -38,7 +37,7 @@ impl Subexpr {
 
     /// `Value<TypeOfValue>`, for the bits of the types.
     pub(super) fn of_type(attributes: i64) -> Self {
-        Self::of_values(ValueKind::TypeOfValue, false, &[Mixed::new(TYPE_OF_VALUE, [attributes as u64, 0])], None)
+        Self::of_values(ValueKind::TypeOfValue, false, &[Mixed::TypeOfValue(attributes)], None)
     }
 
     /// The expression for a constant, or `None` if there is none for this type. Null becomes the null of the type `hint`.

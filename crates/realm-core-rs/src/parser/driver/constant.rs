@@ -9,7 +9,7 @@ use crate::abi::decimal::Decimal128;
 use crate::types::Timestamp;
 use crate::error::catch;
 use crate::mixed::data_types_are_comparable;
-use crate::obj::{mixed_decimal, mixed_key, mixed_timestamp};
+use crate::obj::{mixed_decimal, mixed_key};
 use crate::parser::syntax::{
     parse_double, parse_float, parse_integer, read_float, read_integer, Constant, ConstantType, List,
 };
@@ -88,7 +88,7 @@ fn parse_timestamp(text: &[u8]) -> Mixed<'_> {
     if seconds > 0 && nanoseconds < 0 || seconds < 0 && nanoseconds > 0 {
         throw_text(QueryError::Syntax, b"Invalid timestamp format");
     }
-    mixed_timestamp(Timestamp { seconds, nanoseconds, is_null: false })
+    Mixed::Timestamp(Timestamp { seconds, nanoseconds })
 }
 
 /// The texts of the two numbers in `1:2`.
@@ -107,9 +107,9 @@ impl Constant {
                 Some(number) => mixed_float(parse_float(number)),
                 None => mixed_double(parse_double(text)),
             },
-            ConstantType::Infinity if text.starts_with(b"-") => Mixed::from_double(f64::NEG_INFINITY),
-            ConstantType::Infinity => Mixed::from_double(f64::INFINITY),
-            ConstantType::Nan => Mixed::from_double(f64::from_bits(0x7ff8_0000_0000_0000)),
+            ConstantType::Infinity if text.starts_with(b"-") => Mixed::Double(f64::NEG_INFINITY),
+            ConstantType::Infinity => Mixed::Double(f64::INFINITY),
+            ConstantType::Nan => Mixed::Double(f64::from_bits(0x7ff8_0000_0000_0000)),
             ConstantType::String => Mixed::text(Some(inner(text, 1))),
             ConstantType::Binary => Mixed::binary(Some(inner(text, 1))),
             ConstantType::StringBase64 => {
@@ -122,11 +122,11 @@ impl Constant {
             }
             ConstantType::Timestamp => parse_timestamp(text), // Throws
             ConstantType::Uuid => {
-                Mixed::from_bytes(data_type::UUID, &crate::uuid::Uuid::from_text(inner(text, 5)).0) // Throws
+                Mixed::Uuid(crate::uuid::Uuid::from_text(inner(text, 5))) // Throws
             }
             ConstantType::ObjectId => {
                 let hex = inner(text, 4).try_into().expect("the scanner only accepts 24 digits");
-                Mixed::from_bytes(data_type::OBJECT_ID, &crate::object_id::ObjectId::from_hex(hex).0)
+                Mixed::ObjectId(crate::object_id::ObjectId::from_hex(hex))
             }
             ConstantType::Link => mixed_key(parse_integer(&text[1..])),
             ConstantType::TypedLink => {
@@ -144,10 +144,9 @@ impl Constant {
         let throw_unsupported = |name: &[u8]| {
             throw_fmt(QueryError::Query, c"%1 not supported for %2", &[Printable::bytes(name), type_name(hint)])
         };
-        match value.data_type() {
-            data_type::INT if hint == data_type::DECIMAL => mixed_decimal(Decimal128::from_i64(value.int_val())),
-            data_type::DOUBLE => {
-                let number = f64::from_bits(value.payload()[0]);
+        match value {
+            Mixed::Int(number) if hint == data_type::DECIMAL => mixed_decimal(Decimal128::from_i64(number)),
+            Mixed::Double(number) => {
                 if number.is_infinite() && (!is_numeric(hint) || hint == data_type::INT) {
                     throw_unsupported(b"Infinity");
                 }
@@ -160,8 +159,7 @@ impl Constant {
                     _ => value,
                 }
             }
-            data_type::FLOAT if hint == data_type::INT => {
-                let number = f32::from_bits(value.payload()[0] as u32);
+            Mixed::Float(number) if hint == data_type::INT => {
                 if number.is_infinite() {
                     throw_unsupported(b"Infinity");
                 }
@@ -170,8 +168,7 @@ impl Constant {
                 }
                 if is_integer(number.into()) { Mixed::from_int(number as i64) } else { value }
             }
-            data_type::STRING => {
-                let text = value.bytes().unwrap_or_default();
+            Mixed::String(text) => {
                 let number = match hint {
                     data_type::INT => read_integer(text).map(Mixed::from_int),
                     data_type::FLOAT => read_float(text).map(mixed_float),
@@ -207,7 +204,7 @@ impl Driver<'_> {
                 let fmt = c"ANY/ALL/NONE are only allowed on arguments which contain a list but '%1' is not a list.";
                 throw_fmt(QueryError::Query, fmt, &[Printable::bytes(&constant.text)]);
             }
-            let value = if self.args.is_null(ndx) { None } else { Some(self.args.get(ndx).to_mixed()) };
+            let value = if self.args.is_null(ndx) { None } else { Some(self.args.get(ndx).value) };
             let text = Printable::bytes(&constant.text);
             explanation = match &value {
                 None => format(c"argument '%1' which is NULL", &[text]),
@@ -298,7 +295,7 @@ impl Driver<'_> {
         let type_of = |element| -> Mixed<'static> {
             let constant = self.constant(element, TYPE_OF_VALUE); // Throws
             match constant.values() {
-                Some([value, ..]) if constant.is_type_of_value() => Mixed::new(TYPE_OF_VALUE, value.payload()),
+                Some([value, ..]) if constant.is_type_of_value() => Mixed::TypeOfValue(value.int_val()),
                 _ => {
                     let fmt = c"Invalid constant inside constant list: %1";
                     throw_fmt(QueryError::Query, fmt, &[Printable::bytes(&constant.description())])

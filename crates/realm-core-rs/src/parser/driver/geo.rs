@@ -1,6 +1,6 @@
 //! `GeoWithinNode::visit`: links to places in an area.
 
-use super::args::{parse_number, Argument};
+use super::args::parse_number;
 use super::*;
 use crate::error::catch;
 use crate::geospatial::{GeoPoint, Geospatial};
@@ -70,12 +70,12 @@ impl Driver<'_> {
     /// The shape for an argument, which must have an area.
     fn area_argument(&self, ndx: usize) -> Geospatial {
         let argument = if self.args.is_null(ndx) { None } else { Some(self.args.get(ndx)) };
-        let Some(Argument::String(text)) = argument else {
-            let data_type = argument.map_or(-1, |argument| argument.data_type());
+        let data_type = argument.as_ref().map_or(-1, |argument| argument.data_type);
+        let Some(argument) = argument.filter(|_| data_type == data_type::STRING) else {
             let fmt = c"The right hand side of 'geoWithin' must be a geospatial constant value. But the provided type is '%1'";
             throw_fmt(QueryError::Query, fmt, &[type_name(data_type)])
         };
-        let area = parse_area(text.unwrap_or_default(), ndx); // Throws
+        let area = parse_area(argument.value.bytes().unwrap_or_default(), ndx); // Throws
         let Some((area, shape)) = area.and_then(|area| area.shape().map(|shape| (area, shape))) else {
             // The text can itself be like `$0`.
             let fmt = c"The right hand side of 'geoWithin' must be a valid Geospatial value, got '%1'";

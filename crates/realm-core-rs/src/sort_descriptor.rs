@@ -25,7 +25,7 @@ use crate::group::Group;
 use crate::obj::Obj;
 use crate::table::{Table, TableVersions};
 use crate::throw::{throw, Class};
-use crate::types::{data_type, Mixed, TableRef};
+use crate::types::{Mixed, TableRef};
 use crate::vec_cell::VecCell;
 
 /// `ObjKey()`
@@ -108,10 +108,10 @@ impl ColumnKey {
     fn link_target(&self, obj: &Obj) -> i64 {
         match &self.key {
             None => obj.link_key(self.col), // Throws
-            Some(key) if has_attr(self.col, ATTR_DICTIONARY) => match self.dictionary_value(obj, key) {
-                Some(value) if value.is_type(data_type::TYPED_LINK) => value.link().key,
-                _ => NULL_KEY,
-            },
+            Some(key) if has_attr(self.col, ATTR_DICTIONARY) => {
+                let link = self.dictionary_value(obj, key).and_then(|value| value.as_link());
+                link.map_or(NULL_KEY, |link| link.key)
+            }
             Some(_) => NULL_KEY,
         }
     }

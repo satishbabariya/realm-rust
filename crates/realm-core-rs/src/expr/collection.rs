@@ -127,7 +127,7 @@ fn with_list<R>(storage: Storage, alloc: AllocRef, r#ref: NodeRef, f: impl FnOnc
 /// be past its end: C++ reads behind the values there, and this reads no list.
 fn ref_at(refs: &Values, ndx: usize) -> Option<NodeRef> {
     // SAFETY: these are the refs that `get_lists` read from the column.
-    refs.as_slice().get(ndx).and_then(|value| unsafe { NodeRef::if_ref(value.payload()[0] as usize) })
+    refs.as_slice().get(ndx).and_then(|value| unsafe { NodeRef::if_ref(value.int_val() as usize) })
 }
 
 // --- `aggregate_operations` ---
@@ -597,7 +597,7 @@ impl Collection {
                 let root = unsafe { NodeRef::if_ref(base.leaf_ref(index.row) as usize) };
                 if root.is_some() {
                     // SAFETY: as in `evaluate_list_mixed`.
-                    unsafe { ctrl.get_any(Mixed::collection(dt::DICTIONARY, root), 0) }; // Throws
+                    unsafe { ctrl.get_any(Mixed::Dictionary(root), 0) }; // Throws
                 }
             }
             if !index.set_size(ctrl.matches.len()) {
@@ -892,13 +892,9 @@ impl Subexpr for ElementLength {
             with_list(self.list.storage, alloc, list_ref, |list| {
                 for j in 0..list.len() {
                     let v = list.get(j); // Throws
-                    if mixed {
-                        if !v.is_null() && matches!(v.data_type(), dt::STRING | dt::BINARY) {
-                            sizes.push(v.payload()[1] as i64);
-                        }
-                    } else {
-                        // The size of a null string or binary is 0.
-                        sizes.push(if v.is_null() { 0 } else { v.payload()[1] as i64 });
+                    // The size of a null string or binary is 0. A list of any values has only the sizes of those.
+                    if v.bytes().is_some() || !mixed {
+                        sizes.push(v.bytes().unwrap_or_default().len() as i64);
                     }
                 }
             }); // Throws

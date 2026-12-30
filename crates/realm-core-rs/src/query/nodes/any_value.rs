@@ -139,9 +139,9 @@ impl Condition for Compare {
 
     fn describe(&self, base: &Base, out: &mut Description) {
         let value = self.value();
-        out.condition(base, self.op(), |out| match value.is_type(data_type::TYPED_LINK) {
-            true => out.link(value.link().key, value.link().table), // Throws
-            false => out.mixed(&value),                             // Throws
+        out.condition(base, self.op(), |out| match value.as_link() {
+            Some(link) => out.link(link.key, link.table), // Throws
+            None => out.mixed(&value),                    // Throws
         }); // Throws
     }
 

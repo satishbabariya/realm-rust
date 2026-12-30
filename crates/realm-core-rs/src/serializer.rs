@@ -62,9 +62,6 @@ impl DateText<'_> {
 pub(crate) fn timestamp_text<'a>(timestamp: &Timestamp, buffer: &'a mut [u8; 32]) -> &'a CStr {
     const DAY: i64 = 24 * 60 * 60;
     const EPOCH_JULIAN_DAYS: i64 = 2440588;
-    if timestamp.is_null {
-        return c"null";
-    }
     let (mut seconds, mut nano) = (timestamp.seconds, timestamp.nanoseconds);
     if nano < 0 {
         nano += 1_000_000_000;
@@ -166,8 +163,8 @@ pub(crate) fn print_value_string(data: Option<&[u8]>) -> Vec<u8> {
     [b"B64\"", &*encoded, b"\""].concat()
 }
 
-/// `print_value<Timestamp>` of one that is not null: `T<seconds>:<nanoseconds>`
-pub(crate) fn print_value_timestamp((seconds, nanoseconds): (i64, i32)) -> Vec<u8> {
+/// `print_value<Timestamp>`: `T<seconds>:<nanoseconds>`
+pub(crate) fn print_value_timestamp(Timestamp { seconds, nanoseconds }: Timestamp) -> Vec<u8> {
     format!("T{seconds}:{nanoseconds}").into_bytes()
 }
 

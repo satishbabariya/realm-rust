@@ -8,7 +8,6 @@ use core::cmp::Ordering;
 
 use crate::collection_parent::elem::Elem;
 use crate::collection_parent::M;
-use crate::types::data_type;
 
 pub(crate) struct KeyE;
 
@@ -29,11 +28,7 @@ impl Elem for KeyE {
     }
     /// `Mixed(ObjKey)` is null for a null key, else a `type_Link`.
     fn to_mixed<'a>(v: i64) -> M<'a> {
-        if v != NULL_KEY {
-            M::new(data_type::LINK, [v as u64, 0])
-        } else {
-            M::NULL
-        }
+        if v == NULL_KEY { M::Null } else { M::Link(v) }
     }
     fn from_mixed(m: &M) -> i64 {
         m.int_val()

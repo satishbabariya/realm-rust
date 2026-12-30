@@ -9,14 +9,14 @@ use crate::table::aggregates::{is_scalar, mixed_decimal, mixed_double, Extreme};
 use crate::table::{
     col_type, COL_TYPE_DECIMAL, COL_TYPE_DOUBLE, COL_TYPE_FLOAT, COL_TYPE_INT, COL_TYPE_MIXED, COL_TYPE_TIMESTAMP,
 };
-use crate::types::{data_type, Mixed};
+use crate::types::Mixed;
 
 /// `valid_for_agg(value)`, for a value that is not null. Only a column of floating point numbers has NaNs that
 /// don't count: those in a column of mixed values do.
 fn counts(col_type: i32, value: &Mixed) -> bool {
-    match (col_type, value.data_type()) {
+    match (col_type, value) {
         (COL_TYPE_FLOAT | COL_TYPE_DOUBLE, _) => !value.to_f64().is_nan(),
-        (_, data_type::DECIMAL) => !value.decimal_val().is_nan(),
+        (_, Mixed::Decimal(value)) => !value.is_nan(),
         _ => true,
     }
 }

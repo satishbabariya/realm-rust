@@ -7,7 +7,7 @@ use crate::abi::decimal::Decimal128;
 use crate::cluster_tree::Step;
 use crate::decimal128::div_usize;
 use crate::query::state::{Best, Collect, QueryState, Total};
-use crate::types::{data_type, Mixed, Timestamp};
+use crate::types::Mixed;
 
 const NULL_FLOAT_BITS: u32 = 0x7fc0_00aa;
 const NULL_DOUBLE_BITS: u64 = 0x7ff8_0000_0000_00aa;
@@ -18,7 +18,7 @@ const NULL_DOUBLE_BITS: u64 = 0x7ff8_0000_0000_00aa;
 
 /// `Mixed(double)`
 pub(crate) fn mixed_double(value: f64) -> Mixed<'static> {
-    if value.to_bits() == NULL_DOUBLE_BITS { Mixed::NULL } else { Mixed::from_double(value) }
+    if value.to_bits() == NULL_DOUBLE_BITS { Mixed::NULL } else { Mixed::Double(value) }
 }
 
 /// `Mixed(float)`
@@ -26,22 +26,13 @@ pub(crate) fn mixed_float(value: f32) -> Mixed<'static> {
     if value.to_bits() == NULL_FLOAT_BITS {
         Mixed::NULL
     } else {
-        Mixed::new(data_type::FLOAT, [value.to_bits().into(), 0])
+        Mixed::Float(value)
     }
 }
 
 /// `Mixed(Decimal128)`
 pub(crate) fn mixed_decimal(value: &Decimal128) -> Mixed<'static> {
-    if value.is_null() { Mixed::NULL } else { Mixed::new(data_type::DECIMAL, value.w) }
-}
-
-/// `Mixed(Timestamp)`
-pub(crate) fn mixed_timestamp(value: &Timestamp) -> Mixed<'static> {
-    if value.is_null {
-        Mixed::NULL
-    } else {
-        Mixed::new(data_type::TIMESTAMP, [value.seconds as u64, (value.nanoseconds as u32).into()])
-    }
+    if value.is_null() { Mixed::NULL } else { Mixed::Decimal(*value) }
 }
 
 /// What gives the state the objects that an aggregate goes over.

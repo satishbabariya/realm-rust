@@ -169,7 +169,7 @@ impl CollectionBase for LnkSet {
             return self.find(value.int_val()); // Throws
         }
         // Throws
-        if value.is_type(data_type::TYPED_LINK) && value.link().table == self.with_target_table(Table::key) {
+        if value.as_link().is_some_and(|link| link.table == self.with_target_table(Table::key)) {
             return self.find(value.link().key); // Throws
         }
         usize::MAX

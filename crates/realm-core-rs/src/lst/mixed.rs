@@ -49,11 +49,7 @@ pub(crate) struct LstMixed {
 
 /// The link in `value`, or the null link if that is not a typed link.
 pub(crate) fn typed_link(value: &Mixed) -> ObjLink {
-    if value.is_type(data_type::TYPED_LINK) {
-        value.link()
-    } else {
-        ObjLink::NULL
-    }
+    value.as_link().unwrap_or(ObjLink::NULL)
 }
 
 /// `unresolved_to_null(value)`
