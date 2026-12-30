@@ -29,13 +29,13 @@ use crate::table::objects::{create_object, set_primary_key_column};
 use crate::table::Table;
 use crate::throw::{throw, throw_format, Class};
 use crate::transaction::Transaction;
-use crate::types::{Mixed, StringData};
+use crate::types::Mixed;
 
 /// `NotVersioned`
 pub(super) const NOT_VERSIONED: u64 = u64::MAX;
 
-const METADATA_TABLE: StringData = StringData::of(b"metadata");
-const VERSION_COLUMN: StringData = StringData::of(b"version");
+const METADATA_TABLE: &[u8] = b"metadata";
+const VERSION_COLUMN: &[u8] = b"version";
 const CLASS_PREFIX: &[u8] = b"class_";
 const DEVELOPMENT_MODE_MESSAGE: &[u8] =
     b"\nIf your app is running in development mode, you can delete the realm and restart the app to update your schema.";
@@ -65,18 +65,6 @@ const MODE_NAMES: [&[u8]; 8] = [
 // Tables
 // ---------------------------------------------------------------------------
 
-/// The bytes of a name.
-///
-/// # Safety
-/// `name` must be null, or have `size` bytes that do not change during `'a`.
-unsafe fn bytes<'a>(name: StringData) -> &'a [u8] {
-    if name.is_null() {
-        return &[];
-    }
-    // SAFETY: same contract.
-    unsafe { core::slice::from_raw_parts(name.data, name.size) }
-}
-
 /// `object_type_for_table_name(name)`: the name of the class that a table is for, or nothing.
 pub(crate) fn class_of_table_name(name: &[u8]) -> &[u8] {
     name.strip_prefix(CLASS_PREFIX).unwrap_or_default()
@@ -84,14 +72,11 @@ pub(crate) fn class_of_table_name(name: &[u8]) -> &[u8] {
 
 /// The name of the class that a table is for. It is empty if the table is not for a class.
 pub(crate) fn class_name(group: &Group, table: u32) -> Vec<u8> {
-    // SAFETY: the group does not change before the name is copied.
-    let name = unsafe { bytes(group.table_name(table)) }; // Throws
-    class_of_table_name(name).into()
+    class_of_table_name(group.table_name(table)).into() // Throws
 }
 
 fn column_name(table: &Table, column: i64) -> Vec<u8> {
-    // SAFETY: the table does not change before the name is copied.
-    unsafe { bytes(table.column_name(column)) }.into()
+    table.column_name(column).into()
 }
 
 /// `table_name_for_object_type(object_type)`
@@ -101,7 +86,7 @@ fn table_name(class: &[u8]) -> Vec<u8> {
 
 /// `table_for_object_type(group, object_type)`
 pub(crate) fn find_table<'a>(group: &'a Group, class: &[u8]) -> Option<&'a Table> {
-    group.find_table(StringData::of(&table_name(class)))
+    group.find_table(&table_name(class))
 }
 
 /// As [`find_table`], for a class that must have a table.
@@ -110,7 +95,7 @@ fn table_of<'a>(group: &'a Group, class: &ObjectSchema) -> &'a Table {
 }
 
 fn column_of(table: &Table, property: &Property) -> i64 {
-    table.column_key(StringData::of(&property.name))
+    table.column_key(&property.name)
 }
 
 // ---------------------------------------------------------------------------
@@ -352,7 +337,7 @@ fn add_column(group: &Group, table: &Table, property: &Property) {
     if property.is_primary && column_of(table, property) != NULL_COL_KEY {
         return;
     }
-    let (ty, name) = (property.property_type, StringData::of(&property.name));
+    let (ty, name) = (property.property_type, &property.name);
     if ty.is(PropertyType::OBJECT) {
         let target = find_table(group, &property.object_type).unwrap_or_else(|| throw_no_such_table());
         add_link_column(table, target, name, ty.core_collection_type(), KEY_TYPE); // Throws
@@ -370,14 +355,14 @@ fn add_column(group: &Group, table: &Table, property: &Property) {
 /// `create_table(group, object_schema)`: without the columns, except for that of the primary key.
 fn create_table(group: &Group, class: &ObjectSchema) {
     let name = table_name(&class.name);
-    let name = StringData::of(&name);
+    let name = &name;
     if group.find_table(name).is_some() {
         return;
     }
     if let Some(key) = class.primary_key_property() {
         let table_type = if class.table_type == EMBEDDED { TOP_LEVEL } else { class.table_type };
         let ty = key.property_type;
-        group.add_table_with_primary_key(name, ty.core_type(), StringData::of(&key.name), ty.is_nullable(), table_type);
+        group.add_table_with_primary_key(name, ty.core_type(), &key.name, ty.is_nullable(), table_type);
     } else if class.table_type == EMBEDDED {
         group.add_table(name, EMBEDDED); // Throws
     } else {
@@ -651,7 +636,7 @@ pub(crate) fn rename_property(group: &Group, target_schema: &mut Schema, class: 
     };
     let Some(new) = existing.property(new_name) else {
         // The new name is that of a version between the old one and the new one, so there is nothing more to check.
-        rename_column(table, old.column_key, StringData::of(new_name)); // Throws
+        rename_column(table, old.column_key, new_name); // Throws
         return;
     };
     let (old_type, new_type) = (old.property_type, new.property_type);
@@ -670,7 +655,7 @@ pub(crate) fn rename_property(group: &Group, target_schema: &mut Schema, class: 
         );
     }
     remove_column(table, new.column_key); // Throws
-    rename_column(table, old.column_key, StringData::of(new_name)); // Throws
+    rename_column(table, old.column_key, new_name); // Throws
     if let Some(property) = target.property_mut(new_name) {
         property.column_key = old.column_key;
     }

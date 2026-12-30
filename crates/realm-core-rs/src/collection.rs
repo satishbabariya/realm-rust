@@ -22,7 +22,6 @@ use crate::lst::key::KeyE;
 use crate::path_element::{Path};
 use crate::table::objects::get_class_name;
 use crate::table::Table;
-use crate::to_string::{string_printable};
 pub use crate::types::Mixed;
 use crate::types::Printable;
 use base::CollectionBase;
@@ -122,8 +121,8 @@ pub(crate) fn out_of_bounds(this: &dyn CollectionBase, msg: &CStr, index: usize,
     let args = [
         Printable::bytes(msg.to_bytes()),
         Printable::bytes(type_name),
-        string_printable(class_name),
-        string_printable(property),
+        Printable::bytes(class_name),
+        Printable::bytes(property),
         Printable::Value(&path),
     ];
     throw_out_of_bounds(&format(c"%1 on %2 '%3.%4%5'", &args), index, size) // Throws

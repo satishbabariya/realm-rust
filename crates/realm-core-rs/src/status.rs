@@ -53,7 +53,7 @@ const _: () = assert!(offset_of!(ErrorInfo, reason) == L::StatusErrorInfo_m_reas
 ///
 /// # Safety
 /// `this` must be writable, and `reason` a constructed `std::string`. It is left empty.
-pub unsafe extern "C" fn error_info_c1(this: *mut ErrorInfo, code: i32, reason: *mut u8) {
+pub unsafe fn error_info_c1(this: *mut ErrorInfo, code: i32, reason: *mut u8) {
     // SAFETY: same contract.
     unsafe {
         (&raw mut (*this).refs).write(AtomicU32::new(0));
@@ -158,7 +158,7 @@ impl Drop for Status {
 ///
 /// # Safety
 /// The caller must own a reference to `this`, which it does not use again.
-pub unsafe extern "C" fn error_info_unbind_ptr(this: *mut ErrorInfo) {
+pub unsafe fn error_info_unbind_ptr(this: *mut ErrorInfo) {
     // SAFETY: same contract.
     unsafe {
         if (*this).refs.fetch_sub(1, Ordering::AcqRel) == 1 {

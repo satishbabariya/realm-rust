@@ -251,8 +251,7 @@ pub(super) fn results_notifier(
 }
 
 fn class_name(table: &Table) -> Vec<u8> {
-    // SAFETY: the name is in the group until that changes.
-    unsafe { table_get_class_name(table).as_bytes() }.unwrap_or_default().to_vec() // Throws
+    table_get_class_name(table).to_vec() // Throws
 }
 
 impl QuerySource {

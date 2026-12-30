@@ -21,7 +21,7 @@ use crate::table::{
     col_attrs, col_type, Table, ATTR_DICTIONARY, ATTR_LIST, ATTR_NULLABLE, ATTR_SET, COLKEY_NULL,
 };
 use crate::throw::{throw_format, Class};
-use crate::types::{data_type, Mixed, Printable, StringData};
+use crate::types::{data_type, Mixed, Printable};
 
 /// The release build's `number_of_objects_to_create_before_committing`.
 const OBJECTS_PER_COMMIT: usize = 1000;
@@ -166,21 +166,18 @@ fn add_class(repl: &mut CopyReplication<'_>, table: &Table) {
         repl.add_class(name, table.table_type()); // Throws
         return;
     }
-    // SAFETY: a name of a class or a column is in the file.
-    let printable = |name: StringData| unsafe { Printable::text(name) };
     let pk_col = table.primary_key_col();
     if pk_col == COLKEY_NULL {
-        let class_name = printable(get_class_name(table));
+        let class_name = Printable::bytes(get_class_name(table));
         throw_format(Class::RuntimeError, BrokenInvariant, c"Class '%1' must have a primary key", &[class_name]);
     }
     let pk_name = table.column_name(pk_col);
-    // SAFETY: the name is in the file.
-    if unsafe { pk_name.as_bytes() } != Some(b"_id") {
+    if pk_name != b"_id" {
         throw_format(
             Class::RuntimeError,
             BrokenInvariant,
             c"Primary key of class '%1' must be named '_id'. Current is '%2'",
-            &[printable(get_class_name(table)), printable(pk_name)],
+            &[Printable::bytes(get_class_name(table)), Printable::bytes(pk_name)],
         );
     }
     let nullable = col_attrs(pk_col) & ATTR_NULLABLE != 0;
@@ -194,8 +191,7 @@ fn add_class(repl: &mut CopyReplication<'_>, table: &Table) {
 /// `destination` must be a write transaction. It can be the same one as `source`.
 unsafe fn replicate<'a>(source: &'a Group, destination: &Transaction, repl: &mut CopyReplication<'a>) {
     let commit = || commit_and_continue_writing(destination); // Throws
-    // Only the public tables. SAFETY: the name is in the file.
-    let is_public = |name: StringData| unsafe { name.as_bytes() }.is_some_and(|name| name.starts_with(b"class_"));
+    let is_public = |name: &[u8]| name.starts_with(b"class_"); // only the public tables
     let keys = source.table_keys(is_public); // Throws
     let tables = || keys.iter().map(|&key| source.attached_table(key)); // Throws
 

@@ -47,7 +47,7 @@ fn make_colkey(ndx: usize, column_type: i32, attrs: u32, tag: u32) -> i64 {
 }
 
 /// `Group* Table::get_parent_group() const noexcept`
-pub extern "C" fn get_parent_group(t: &Table) -> *mut u8 {
+pub fn get_parent_group(t: &Table) -> *mut u8 {
     group_ptr(t.parent_group())
 }
 
@@ -101,10 +101,10 @@ fn collection_type(optional: u64) -> Option<u32> {
 }
 
 /// `ColKey Table::add_column(DataType, StringData, bool, std::optional<CollectionType>, DataType)`
-pub extern "C-unwind" fn add_column(
+pub fn add_column(
     t: &Table,
     data_type: i32,
-    name: StringData,
+    name: &[u8],
     nullable: u32,
     collection: u64,
     key_type: i32,
@@ -131,7 +131,7 @@ pub extern "C-unwind" fn add_column(
 pub fn add_link_column(
     t: &Table,
     target: &Table,
-    name: StringData,
+    name: &[u8],
     collection: u64,
     key_type: i32,
 ) -> i64 {
@@ -177,13 +177,13 @@ pub fn do_insert_column(
     t: &Table,
     col_key: i64,
     data_type: i32,
-    name: StringData,
+    name: &[u8],
     target_table: Option<&Table>,
     key_type: i32,
 ) -> i64 {
     let col_key = do_insert_root_column(t, col_key, data_type, name, key_type); // Throws
     if let Some(target) = target_table {
-        let backlink_col_key = do_insert_root_column(target, COLKEY_NULL, COL_TYPE_BACKLINK, EMPTY_NAME, 0); // Throws
+        let backlink_col_key = do_insert_root_column(target, COLKEY_NULL, COL_TYPE_BACKLINK, b"", 0); // Throws
         target.check_column(backlink_col_key); // Throws
         set_opposite_column(t, col_key, target.key(), backlink_col_key); // Throws
         set_opposite_column(target, backlink_col_key, t.key(), col_key); // Throws
@@ -199,7 +199,7 @@ pub fn do_insert_root_column(
     t: &Table,
     col_key: i64,
     column_type: i32,
-    name: StringData,
+    name: &[u8],
     key_type: i32,
 ) -> i64 {
     // The columns for backlinks are after the others.
@@ -285,7 +285,7 @@ pub fn remove_columns(t: &Table) {
 }
 
 /// `void Table::remove_column(ColKey)`
-pub extern "C-unwind" fn remove_column(t: &Table, col_key: i64) {
+pub fn remove_column(t: &Table, col_key: i64) {
     t.check_column(col_key); // Throws
     if let Some(repl) = t.repl() {
         repl.erase_column(t, col_key); // Throws
@@ -301,7 +301,7 @@ pub extern "C-unwind" fn remove_column(t: &Table, col_key: i64) {
 }
 
 /// `void Table::rename_column(ColKey, StringData)`
-pub extern "C-unwind" fn rename_column(t: &Table, col_key: i64, name: StringData) {
+pub fn rename_column(t: &Table, col_key: i64, name: &[u8]) {
     t.check_column(col_key); // Throws
     let spec_ndx = t.colkey2spec_ndx(col_key);
     t.with_spec(|spec| spec.rename_column(spec_ndx, name)); // Throws
@@ -313,7 +313,7 @@ pub extern "C-unwind" fn rename_column(t: &Table, col_key: i64, name: StringData
 }
 
 /// `CollectionType Table::get_collection_type(ColKey) const`
-pub extern "C" fn get_collection_type(_t: *const u8, col_key: i64) -> u32 {
+pub fn get_collection_type(_t: *const u8, col_key: i64) -> u32 {
     let attrs = col_attrs(col_key);
     if attrs & ATTR_LIST != 0 {
         COLL_LIST
@@ -348,7 +348,7 @@ pub unsafe fn get_key_direct(alloc: *mut u8, top_ref: usize) -> u32 {
 /// # Safety
 /// `top_ref` must be the ref of the top array of a table, in the allocator of `t`. `parent` must
 /// be null, or a group that outlives the table and has that ref at `ndx_in_parent`.
-pub unsafe extern "C-unwind" fn init(
+pub unsafe fn init(
     t: &Table,
     top_ref: usize,
     parent: *mut u8,
@@ -469,7 +469,7 @@ impl Table {
 // ---------------------------------------------------------------------------
 
 /// `TableKey Table::get_opposite_table_key(ColKey) const`
-pub extern "C" fn get_opposite_table_key(t: &Table, col_key: i64) -> u32 {
+pub fn get_opposite_table_key(t: &Table, col_key: i64) -> u32 {
     // The object converter asks this for the null key when the target realm lacks a column.
     // C++ reads past the array then, and throws `NoSuchTable` for what it finds. This gives a key
     // that no table has.
@@ -477,7 +477,7 @@ pub extern "C" fn get_opposite_table_key(t: &Table, col_key: i64) -> u32 {
 }
 
 /// `bool Table::links_to_self(ColKey) const`
-pub extern "C" fn links_to_self(t: &Table, col_key: i64) -> bool {
+pub fn links_to_self(t: &Table, col_key: i64) -> bool {
     get_opposite_table_key(t, col_key) == t.key()
 }
 
@@ -490,7 +490,7 @@ pub fn get_opposite_table(t: &Table, col_key: i64) -> TableRef {
 }
 
 /// `ColKey Table::get_opposite_column(ColKey) const`
-pub extern "C" fn get_opposite_column(t: &Table, col_key: i64) -> i64 {
+pub fn get_opposite_column(t: &Table, col_key: i64) -> i64 {
     t.opposite_column.try_get(col_index(col_key)).unwrap_or(COLKEY_NULL)
 }
 
@@ -500,7 +500,7 @@ pub fn get_link_target(t: &Table, col_key: i64) -> TableRef {
 }
 
 /// `ColKey Table::find_backlink_column(ColKey, TableKey) const`
-pub extern "C" fn find_backlink_column(t: &Table, origin_col_key: i64, origin_table: u32) -> i64 {
+pub fn find_backlink_column(t: &Table, origin_col_key: i64, origin_table: u32) -> i64 {
     let is_opposite = |ndx: &usize| {
         t.opposite_column.get(*ndx) == origin_col_key && t.opposite_table.get(*ndx) == table_key_to_int(origin_table)
     };
@@ -516,7 +516,7 @@ pub fn find_or_add_backlink_column(t: &Table, origin_col_key: i64, origin_table:
     if found != COLKEY_NULL {
         return found;
     }
-    let backlink_col_key = do_insert_root_column(t, COLKEY_NULL, COL_TYPE_BACKLINK, EMPTY_NAME, 0); // Throws
+    let backlink_col_key = do_insert_root_column(t, COLKEY_NULL, COL_TYPE_BACKLINK, b"", 0); // Throws
     set_opposite_column(t, backlink_col_key, origin_table, origin_col_key); // Throws
     if let Some(repl) = t.repl() {
         repl.typed_link_change(t.group().table(origin_table), origin_col_key, t.key()); // Throws

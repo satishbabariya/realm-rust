@@ -238,13 +238,13 @@ fn attribute_from(t: i32) -> i64 {
 /// `TypeOfValue::TypeOfValue(int64_t attributes)`
 /// # Safety
 /// `this` points to writable storage for a `TypeOfValue`.
-pub unsafe extern "C-unwind" fn ctor_attributes_c1(this: *mut TypeOfValue, attributes: i64) {
+pub unsafe fn ctor_attributes_c1(this: *mut TypeOfValue, attributes: i64) {
     // SAFETY: same contract.
     unsafe { ctor_attributes_c2(this, attributes) }
 }
 /// # Safety
 /// `this` points to writable storage for a `TypeOfValue`.
-pub unsafe extern "C-unwind" fn ctor_attributes_c2(this: *mut TypeOfValue, attributes: i64) {
+pub unsafe fn ctor_attributes_c2(this: *mut TypeOfValue, attributes: i64) {
     // SAFETY: the caller guarantees `this` is writable.
     unsafe { (*this).m_attributes = attributes };
     if attributes == 0 {
@@ -287,7 +287,7 @@ fn attribute_name_of(att: i64) -> Option<&'static [u8]> {
 /// # Safety
 /// `out` is uninitialised storage for a `std::string`; `this` points to a
 /// live `TypeOfValue`.
-pub unsafe extern "C" fn to_string(out: *mut u8, this: *const TypeOfValue) -> *mut u8 {
+pub unsafe fn to_string(out: *mut u8, this: *const TypeOfValue) -> *mut u8 {
     // SAFETY: the caller guarantees `this` is live.
     let att = unsafe { (*this).m_attributes };
     if let Some(v) = attribute_name_of(att) {

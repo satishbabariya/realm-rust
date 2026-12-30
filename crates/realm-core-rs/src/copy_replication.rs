@@ -33,7 +33,7 @@ use crate::table::{
 };
 use crate::throw::{throw_format, Class};
 use crate::transaction::Transaction;
-use crate::types::{data_type, Mixed, ObjLink, Printable, StringData, TableRef};
+use crate::types::{data_type, Mixed, ObjLink, Printable, TableRef};
 
 const NULL_KEY: i64 = L::ObjKey_null_value;
 
@@ -73,22 +73,12 @@ fn collection_type(col_key: i64) -> Option<CollectionType> {
 
 /// `throw LogicError(ErrorCodes::TypeMismatch, util::format(fmt, names...))`
 #[cold]
-fn throw_type_mismatch(fmt: &CStr, names: &[StringData]) -> ! {
+fn throw_type_mismatch(fmt: &CStr, names: &[&[u8]]) -> ! {
     let mut printables = [Printable::Empty; 2];
     for (printable, name) in printables.iter_mut().zip(names) {
-        // SAFETY: a name of a class or a column is in the file.
-        *printable = unsafe { Printable::text(*name) };
+        *printable = Printable::bytes(name);
     }
     throw_format(Class::LogicError, TypeMismatch, fmt, &printables[..names.len()])
-}
-
-/// `StringData == StringData`: a null string is only equal to another one.
-///
-/// # Safety
-/// The data of both must be readable.
-unsafe fn string_eq(a: StringData, b: StringData) -> bool {
-    // SAFETY: same contract.
-    unsafe { a.as_bytes() == b.as_bytes() }
 }
 
 impl<'a> CopyReplication<'a> {
@@ -120,7 +110,7 @@ impl<'a> CopyReplication<'a> {
     }
 
     /// `m_tr->get_table(name)`
-    fn find_table(&self, name: StringData) -> Option<&'a Table> {
+    fn find_table(&self, name: &[u8]) -> Option<&'a Table> {
         let table = self.destination().table_ref_by_name(name); // Throws
         // SAFETY: the table is null or one of the destination.
         unsafe { table.table.cast::<Table>().as_ref() }
@@ -243,7 +233,7 @@ impl<'a> CopyReplication<'a> {
 /// What `Transaction::replicate` tells about the source. The data of each value is readable.
 impl<'a> CopyReplication<'a> {
     /// `void add_class(TableKey, StringData name, Table::Type table_type)`
-    pub(crate) fn add_class(&mut self, name: StringData, table_type: u8) {
+    pub(crate) fn add_class(&mut self, name: &[u8], table_type: u8) {
         match self.find_table(name) {
             None => {
                 self.destination().add_table(name, table_type); // Throws
@@ -259,9 +249,9 @@ impl<'a> CopyReplication<'a> {
     /// bool nullable, Table::Type table_type)`
     pub(crate) fn add_class_with_primary_key(
         &mut self,
-        name: StringData,
+        name: &[u8],
         pk_type: i32,
-        pk_name: StringData,
+        pk_name: &[u8],
         nullable: bool,
         table_type: u8,
     ) {
@@ -270,8 +260,7 @@ impl<'a> CopyReplication<'a> {
             return;
         };
         let pk_col = existing.primary_key_col();
-        // SAFETY: the name of the column is in the file. The other one is readable.
-        if col_type(pk_col) != pk_type || unsafe { !string_eq(existing.column_name(pk_col), pk_name) } {
+        if col_type(pk_col) != pk_type || existing.column_name(pk_col) != pk_name {
             throw_type_mismatch(c"Incompatible class: %1", &[name]);
         }
     }
@@ -282,7 +271,7 @@ impl<'a> CopyReplication<'a> {
         source: &'a Table,
         col_key: i64,
         data_type: i32,
-        name: StringData,
+        name: &[u8],
         target: Option<&Table>,
     ) {
         self.current.table = Some(source);

@@ -539,12 +539,10 @@ impl Results {
             throw_stale_accessor(b"Attempting to access an invalid object");
         }
         if is_table(&self.table) && object.table_ref().table != self.table.table {
-            // SAFETY: the names are in the group until that changes.
-            let class_name = |table| unsafe { get_class_name(table).as_bytes() }.unwrap_or_default();
             throw_invalid_argument_fmt(
                 code::ObjectTypeMismatch,
                 c"Object of type '%1' does not match Results type '%2'",
-                &[p_bytes(class_name(object.table())), p_bytes(class_name(self.table_ref()))],
+                &[p_bytes(get_class_name(object.table())), p_bytes(get_class_name(self.table_ref()))],
             )
         }
         let is_null = object.key == NULL_KEY;

@@ -66,13 +66,13 @@ impl ObjectIdV {
 ///
 /// # Safety
 /// `out` must be writable for a `std::string`.
-pub unsafe extern "C" fn to_string(out: *mut u8, this: &ObjectIdV) -> *mut u8 {
+pub unsafe fn to_string(out: *mut u8, this: &ObjectIdV) -> *mut u8 {
     // SAFETY: same contract.
     unsafe { std_string_from_bytes(out, &this.format()) };
     out
 }
 
 /// `ObjectId::ObjectIdBytes ObjectId::to_bytes() const`
-pub extern "C" fn to_bytes(this: &ObjectIdV) -> ObjectIdV {
+pub fn to_bytes(this: &ObjectIdV) -> ObjectIdV {
     *this
 }

@@ -149,12 +149,12 @@ pub(crate) fn helper_minmax(
 }
 
 /// `std::optional<Mixed> Table::sum(ColKey) const`
-pub extern "C-unwind" fn sum(t: &Table, col_key: i64) -> OptMixed {
+pub fn sum(t: &Table, col_key: i64) -> OptMixed {
     helper_sum(t, col_key, |state| aggregate(t, state)) // Throws
 }
 
 /// `std::optional<Mixed> Table::avg(ColKey, size_t*) const`
-pub extern "C-unwind" fn avg(t: &Table, col_key: i64, value_count: Option<&mut usize>) -> OptMixed {
+pub fn avg(t: &Table, col_key: i64, value_count: Option<&mut usize>) -> OptMixed {
     helper_avg(t, col_key, value_count, |state| aggregate(t, state)) // Throws
 }
 
@@ -180,11 +180,11 @@ pub fn minmax_max(
 }
 
 /// `std::optional<Mixed> Table::min(ColKey, ObjKey*) const`
-pub extern "C-unwind" fn min(t: &Table, col_key: i64, return_ndx: Option<&mut i64>) -> OptMixed {
+pub fn min(t: &Table, col_key: i64, return_ndx: Option<&mut i64>) -> OptMixed {
     minmax_min(t, t, col_key, return_ndx) // Throws
 }
 
 /// `std::optional<Mixed> Table::max(ColKey, ObjKey*) const`
-pub extern "C-unwind" fn max(t: &Table, col_key: i64, return_ndx: Option<&mut i64>) -> OptMixed {
+pub fn max(t: &Table, col_key: i64, return_ndx: Option<&mut i64>) -> OptMixed {
     minmax_max(t, t, col_key, return_ndx) // Throws
 }

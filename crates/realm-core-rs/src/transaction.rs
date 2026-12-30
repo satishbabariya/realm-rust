@@ -322,7 +322,7 @@ impl Drop for Transaction {
 // --- small members --------------------------------------------------------------
 
 /// `size_t Transaction::get_commit_size() const`
-pub extern "C" fn get_commit_size(this: &Transaction) -> usize {
+pub fn get_commit_size(this: &Transaction) -> usize {
     if this.stage() == Stage::Writing {
         this.group.slab_alloc().commit_size()
     } else {
@@ -331,7 +331,7 @@ pub extern "C" fn get_commit_size(this: &Transaction) -> usize {
 }
 
 /// `void Transaction::close()`
-pub extern "C-unwind" fn close(this: &Transaction) {
+pub fn close(this: &Transaction) {
     if this.stage() == Stage::Writing {
         rollback(this); // Throws
     }
@@ -341,7 +341,7 @@ pub extern "C-unwind" fn close(this: &Transaction) {
 }
 
 /// `DB::version_type Transaction::commit()`
-pub extern "C-unwind" fn commit(this: &Transaction) -> u64 {
+pub fn commit(this: &Transaction) -> u64 {
     let new_version = this.do_commit(true); // Throws
     // The version of the commit stays in `read_lock` for `wait_for_change`, without a lock.
     let lock_after_commit = this.grab_latest(); // Throws

@@ -260,7 +260,7 @@ pub fn try_remove_dir_recursive(path: &StdString) -> bool {
 static PAGE_SIZE: AtomicUsize = AtomicUsize::new(0);
 
 /// `size_t page_size()`: `sysconf(_SC_PAGESIZE)`, once.
-pub extern "C" fn page_size() -> usize {
+pub fn page_size() -> usize {
     let v = PAGE_SIZE.load(Ordering::Acquire);
     if v != 0 {
         return v;
@@ -631,7 +631,7 @@ pub fn get_size(this: &File) -> i64 {
 }
 
 /// `void resize(SizeType size)`.
-pub extern "C-unwind" fn resize(this: &File, size: i64) {
+pub fn resize(this: &File, size: i64) {
     this.assert_attached(828);
     let size = if this.is_encrypted() { data_size_to_encrypted_size(size) } else { size };
     // SAFETY: this only needs a descriptor.
@@ -716,7 +716,7 @@ pub fn rw_lock(this: &File, exclusive: u32, non_blocking: u32) -> bool {
 }
 
 /// `bool lock(bool exclusive, bool non_blocking)`.
-pub extern "C-unwind" fn lock(this: &File, exclusive: u32, non_blocking: u32) -> bool {
+pub fn lock(this: &File, exclusive: u32, non_blocking: u32) -> bool {
     this.assert_attached(1216);
     if this.have_lock.get() {
         assert_failed(c"Assertion failed: !m_have_lock", 1217);
@@ -740,12 +740,12 @@ pub extern "C-unwind" fn lock(this: &File, exclusive: u32, non_blocking: u32) ->
 }
 
 /// `void unlock() noexcept`.
-pub extern "C" fn unlock(this: &File) {
+pub fn unlock(this: &File) {
     noexcept(|| this.release_lock())
 }
 
 /// `void rw_unlock() noexcept`: `unlock()`.
-pub extern "C" fn rw_unlock(this: &File) {
+pub fn rw_unlock(this: &File) {
     unlock(this)
 }
 
@@ -858,7 +858,7 @@ const _: () = {
 ///
 /// # Safety
 /// `ret` must be writable for a `std::string`, which must stay in place.
-pub unsafe extern "C-unwind" fn get_path(ret: *mut StdString, this: &File) -> *mut StdString {
+pub unsafe fn get_path(ret: *mut StdString, this: &File) -> *mut StdString {
     // SAFETY: same contract.
     unsafe { StdString::construct_from(ret, this.path.as_bytes()) }; // Throws
     ret
@@ -882,7 +882,7 @@ fn with_resolved<R>(path: &StdString, base_dir: &StdString, f: impl FnOnce(&mut 
 ///
 /// # Safety
 /// `ret` must be writable for a `std::string`, which must stay in place.
-pub unsafe extern "C-unwind" fn resolve(
+pub unsafe fn resolve(
     ret: *mut StdString,
     path: &StdString,
     base_dir: &StdString,
@@ -936,7 +936,7 @@ pub fn last_write_time(path: &StdString) -> i64 {
 }
 
 /// `static SizeType get_free_space(const std::string& path)`.
-pub extern "C-unwind" fn get_free_space(path: &StdString) -> i64 {
+pub fn get_free_space(path: &StdString) -> i64 {
     // SAFETY: `statvfs` writes the struct when it succeeds.
     match unsafe { stored(|st: *mut Statvfs| statvfs(path.c_str().as_ptr(), st)) } {
         Ok(st) => st.bavail.wrapping_mul(st.bsize) as i64,

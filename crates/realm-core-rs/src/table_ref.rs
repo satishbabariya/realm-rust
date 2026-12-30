@@ -42,7 +42,7 @@ fn throw_invalid_table_ref(cause: &CStr) -> ! {
 /// # Safety
 /// `this` must be a table ref. Its table must be null or an accessor whose memory the
 /// group still holds, even if the accessor is detached.
-pub unsafe extern "C" fn const_table_ref_bool(this: *const TableRef) -> bool {
+pub unsafe fn const_table_ref_bool(this: *const TableRef) -> bool {
     // SAFETY: same contract.
     unsafe {
         let TableRef { table, version } = *this;

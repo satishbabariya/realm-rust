@@ -119,7 +119,7 @@ pub(crate) unsafe fn init_header(
 ///
 /// # Safety
 /// `alloc` must be a valid allocator.
-pub unsafe extern "C-unwind" fn create_node(
+pub unsafe fn create_node(
     size: usize,
     alloc: *const u8,
     context_flag: u32,

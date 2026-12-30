@@ -81,7 +81,7 @@ impl<'a> Driver<'a> {
             None => (names, names),
         };
         let table_name = self.mapping.translate_table_name(table_name); // Throws
-        let origin = self.group().table_ref_by_name(StringData::of(&table_name)); // Throws
+        let origin = self.group().table_ref_by_name(&table_name); // Throws
         let mut column_name = column_name.to_vec();
         let mut column = None;
         if origin != TableRef::NULL {

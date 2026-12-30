@@ -91,7 +91,7 @@ pub(crate) fn like(text: &[u8], pattern: &[u8], alternate: Option<&[u8]>) -> boo
 ///
 /// # Safety
 /// The strings must be readable.
-pub unsafe extern "C" fn matchlike(text: &StringData, pattern: &StringData) -> bool {
+pub unsafe fn matchlike(text: &StringData, pattern: &StringData) -> bool {
     // SAFETY: same contract.
     let (text, pattern) = unsafe { (text.as_bytes(), pattern.as_bytes()) };
     like(text.unwrap_or_default(), pattern.unwrap_or_default(), None)

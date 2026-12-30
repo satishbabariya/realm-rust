@@ -33,7 +33,7 @@ use crate::throw::{throw, throw_format, Class};
 use crate::to_string::OStream;
 use crate::transact_log::StableIndex;
 use crate::dictionary::json::LinkPrinter;
-use crate::types::{Mixed, ObjLink, StringData, TableRef};
+use crate::types::{Mixed, ObjLink, TableRef};
 
 /// The attribute bit of a `ColKey` for a nullable column.
 const COL_NULLABLE: i64 = 1 << 26;
@@ -233,7 +233,7 @@ pub(crate) trait CollectionBase {
     }
 
     /// `get_property_name()`: the name of the column, which stays there.
-    fn property_name(&self) -> StringData {
+    fn property_name(&self) -> &[u8] {
         self.table().column_name(self.col_key()) // Throws
     }
 
@@ -375,7 +375,7 @@ static COLLECTION_AS_PARENT: ParentMethods = ParentMethods::new(child_ref, updat
 ///
 /// # Safety
 /// `parent` must be the `as_parent` of a [`CollectionBaseImpl`].
-unsafe extern "C-unwind" fn child_ref(parent: *const u8, _ndx: usize) -> usize {
+unsafe fn child_ref(parent: *const u8, _ndx: usize) -> usize {
     // SAFETY: same contract.
     let state = unsafe { &*parent.sub(offset_of!(CollectionBaseImpl, as_parent)).cast::<CollectionBaseImpl>() };
     state.collection_ref() // Throws
@@ -385,7 +385,7 @@ unsafe extern "C-unwind" fn child_ref(parent: *const u8, _ndx: usize) -> usize {
 ///
 /// # Safety
 /// As for [`child_ref`].
-unsafe extern "C-unwind" fn update_child_ref(parent: *mut u8, _ndx: usize, r#ref: usize) {
+unsafe fn update_child_ref(parent: *mut u8, _ndx: usize, r#ref: usize) {
     // SAFETY: same contract.
     let state = unsafe { &*parent.sub(offset_of!(CollectionBaseImpl, as_parent)).cast::<CollectionBaseImpl>() };
     state.set_collection_ref(r#ref) // Throws
