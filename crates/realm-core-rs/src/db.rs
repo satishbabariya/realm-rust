@@ -29,7 +29,6 @@
 use core::cell::{OnceCell, Cell, UnsafeCell};
 use core::ffi::CStr;
 use core::mem::{offset_of, MaybeUninit};
-use core::ptr::null_mut;
 use core::sync::atomic::{AtomicI32, Ordering};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
@@ -37,20 +36,19 @@ use std::sync::{Arc, OnceLock, PoisonError, Weak};
 
 use crate::error::noexcept;
 use crate::abi::layout as L;
-use crate::abi::vtable::{address_point, Slot};
 use crate::alloc_slab::SlabAlloc;
-use crate::cxx::{OnDrop, OnUnwind};
+use crate::cxx::OnDrop;
 use crate::error_codes::code;
 use crate::file::{file_try_remove, rw_lock, try_remove_dir_recursive, File, MapBase};
 use crate::interprocess_condvar::InterprocessCondVar;
-use crate::libstdcxx::{CxxBox, Movable, StdString, VecCell};
+use crate::libstdcxx::{CxxBox, StdString, VecCell};
 use crate::logger::{LogCategory, Logger};
 use crate::mutex::{InterprocessMutex, Mutex};
 use crate::replication::Replication;
 use crate::serializer::s_bytes;
 use crate::throw::{Class, throw_foreign};
 use crate::to_string::with_built;
-use crate::transaction::{close as transaction_close, initialize_replication, Stage, Transaction};
+use crate::transaction::{Stage, Transaction};
 pub(crate) use crate::types::Printable;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
@@ -62,11 +60,10 @@ mod shared;
 pub(crate) mod txn;
 
 pub(crate) use crate::shared_ptr::{
-    sp_add_ref, sp_release, SharedPtr, WeakPtr,
+    sp_add_ref, sp_release,
 };
 use commit_helper::AsyncCommitHelper;
 pub(crate) use options::durability;
-use options::UpgradeCallback;
 pub(crate) use shared::WriteMonitor;
 use shared::{SharedInfo, VersionManager, SHARED_INFO_VERSION};
 pub(crate) use shared::{LockType, ReadLockInfo};
@@ -142,67 +139,54 @@ impl<T> MemberCell<T> {
 
 /// `DB`: a database file that is open, or a database in memory.
 ///
-/// The object is made by `std::make_shared`, and C++ functions that are not ported read its fields.
-/// More than one thread uses it, so everything that changes is a cell, and a mutex protects it.
-#[repr(C)]
+/// It must stay in place, so there is only a [`DbRef`] to one. More than one thread uses it, so everything that changes is a
+/// cell, and a mutex protects it. The fields are dropped in this order.
 pub struct Db {
-    /// The base `std::enable_shared_from_this<DB>`.
-    weak_this: MemberCell<WeakPtr>,
-    mutex: Mutex,
-    /// The number of transactions. Protected by `mutex`.
-    transaction_count: Cell<i32>,
-    alloc: SlabAlloc,
-    /// The `Replication` that this owns, or null.
-    history: OnceCell<Box<Replication>>,
-    version_manager: MemberCell<Option<Arc<VersionManager>>>,
-    write_monitor: MemberCell<Option<Arc<WriteMonitor>>>,
-    replication: Cell<*const Replication>,
-    /// These three are protected by `mutex`.
-    free_space: Cell<usize>,
-    locked_space: Cell<usize>,
-    used_space: Cell<usize>,
-    /// The read locks of this object. Protected by `mutex`.
-    local_locks_held: VecCell<ReadLockInfo>,
-    evac_stage: AtomicI32,
-    /// The lock file.
-    file: MemberCell<File>,
-    file_map: MemberCell<MapBase>,
-    in_memory_info: MemberCell<Option<CxxBox<SharedInfo>>>,
-    /// The lock file in memory, or `in_memory_info`. Null if the database is not open.
-    info: Cell<*const SharedInfo>,
-    /// Protected by `controlmutex`.
-    wait_for_change_enabled: Cell<bool>,
-    /// Protected by `mutex`.
-    write_transaction_open: Cell<bool>,
-    db_path: MemberCell<StdString>,
-    file_format_version: Cell<i32>,
-    writemutex: InterprocessMutex,
+    log_id: u32,
+    is_sync_agent: Cell<bool>,
+    commit_listeners: std::sync::Mutex<Vec<Weak<dyn CommitListener>>>,
+    logger: MemberCell<Option<Arc<Logger>>>,
+    commit_helper: MemberCell<Option<Box<AsyncCommitHelper>>>,
+    pick_next_writer: InterprocessCondVar,
+    new_commit_available: InterprocessCondVar,
+    versionlist_mutex: InterprocessMutex,
+    controlmutex: InterprocessMutex,
     /// The only version, if the database is immutable.
     fake_read_lock_if_immutable: MemberCell<Option<CxxBox<ReadLockInfo>>>,
-    controlmutex: InterprocessMutex,
-    versionlist_mutex: InterprocessMutex,
-    new_commit_available: InterprocessCondVar,
-    pick_next_writer: InterprocessCondVar,
-    upgrade_callback: UpgradeCallback,
-    commit_helper: MemberCell<Option<Box<AsyncCommitHelper>>>,
-    logger: MemberCell<Option<Arc<Logger>>>,
-    commit_listeners: std::sync::Mutex<Vec<Weak<dyn CommitListener>>>,
-    /// C++ has larger types for the listeners.
-    _unused: [u64; 4],
-    is_sync_agent: Cell<bool>,
-    log_id: u32,
+    writemutex: InterprocessMutex,
+    file_format_version: Cell<i32>,
+    db_path: MemberCell<StdString>,
+    /// Protected by `mutex`.
+    write_transaction_open: Cell<bool>,
+    /// Protected by `controlmutex`.
+    wait_for_change_enabled: Cell<bool>,
+    /// The lock file in memory, or `in_memory_info`. Null if the database is not open.
+    info: Cell<*const SharedInfo>,
+    in_memory_info: MemberCell<Option<CxxBox<SharedInfo>>>,
+    file_map: MemberCell<MapBase>,
+    /// The lock file.
+    file: MemberCell<File>,
+    evac_stage: AtomicI32,
+    /// The read locks of this object. Protected by `mutex`.
+    local_locks_held: VecCell<ReadLockInfo>,
+    used_space: Cell<usize>,
+    locked_space: Cell<usize>,
+    /// These three are protected by `mutex`.
+    free_space: Cell<usize>,
+    replication: Cell<*const Replication>,
+    write_monitor: MemberCell<Option<Arc<WriteMonitor>>>,
+    version_manager: MemberCell<Option<Arc<VersionManager>>>,
+    /// The `Replication` that this owns, or null.
+    history: OnceCell<Box<Replication>>,
+    alloc: SlabAlloc,
+    /// The number of transactions. Protected by `mutex`.
+    transaction_count: Cell<i32>,
+    mutex: Mutex,
+    /// The base `std::enable_shared_from_this<DB>`.
+    weak_this: OnceCell<Weak<Db>>,
 }
 
 impl Db {
-    /// The `DB` at an address, for files that are not converted yet.
-    ///
-    /// # Safety
-    /// `this` must be a constructed `DB` that exists during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Db {
-        // SAFETY: same contract.
-        unsafe { &*this.cast() }
-    }
-
     /// `m_alloc`, a `SlabAlloc`.
     pub(crate) fn alloc(&self) -> *mut u8 {
         self.alloc.as_ptr()
@@ -289,9 +273,10 @@ impl Db {
         (self.free_space.get(), self.used_space.get())
     }
 
-    /// `shared_from_this()`. Throws if there is no `shared_ptr` any more.
-    pub(crate) fn shared_from_this(&self) -> SharedPtr {
-        self.weak_this.get().lock().unwrap_or_else(|| throw_bad_weak_ptr())
+    /// `shared_from_this()`. Throws if there is no reference any more.
+    pub(crate) fn shared_from_this(&self) -> DbRef {
+        let this = self.weak_this.get().and_then(Weak::upgrade);
+        DbRef(this.unwrap_or_else(|| throw_bad_weak_ptr()))
     }
 
     /// The address of the allocator.
@@ -505,87 +490,16 @@ pub(crate) fn read_lock_check(lock: &ReadLockInfo) {
 // make_transaction_ref
 // ---------------------------------------------------------------------------
 
-/// `_Sp_counted_deleter<Transaction*, TransactionDeleter, std::allocator<void>>`: the control block of
-/// a `TransactionRef`. The class is local to db.cpp, and nothing uses its typeinfo.
-#[repr(C)]
-struct TransactionBlock {
-    vptr: *const u8,
-    use_count: i32,
-    weak_count: i32,
-    transaction: *mut Transaction,
-}
-const _: () = assert!(size_of::<TransactionBlock>() == 0x18 && offset_of!(TransactionBlock, transaction) == 0x10);
-// SAFETY: no field points into the object.
-unsafe impl Movable for TransactionBlock {}
-
-static TRANSACTION_BLOCK_VTABLE: [Slot; 7] = [
-    Slot::new(core::ptr::null()),
-    Slot::new(core::ptr::null()),
-    Slot::new(transaction_block_d1 as *const u8),
-    Slot::new(transaction_block_free as *const u8),
-    Slot::new(transaction_block_dispose as *const u8),
-    Slot::new(transaction_block_free as *const u8),
-    Slot::new(transaction_block_get_deleter as *const u8),
-];
-
-extern "C" fn transaction_block_d1(_this: *mut TransactionBlock) {}
-
-/// The deleting destructor, and `_M_destroy()`.
-///
-/// # Safety
-/// `this` must be from `make_transaction_ref`, and is not used again.
-unsafe extern "C" fn transaction_block_free(this: *mut TransactionBlock) {
-    // SAFETY: same contract.
-    drop(unsafe { CxxBox::from_raw(this) });
-}
-
-/// `_M_dispose()`
-///
-/// # Safety
-/// The last `shared_ptr` to the transaction must be gone.
-unsafe extern "C-unwind" fn transaction_block_dispose(this: *mut TransactionBlock) {
-    // SAFETY: same contract.
-    unsafe { delete_transaction((*this).transaction) } // Throws
-}
-
-extern "C" fn transaction_block_get_deleter(_this: *mut TransactionBlock, _type_info: *const u8) -> *mut u8 {
-    null_mut()
-}
-
-/// `TransactionDeleter(t)`: `t->close(); delete t;`
-///
-/// # Safety
-/// `transaction` must be a `Transaction` from `new`, and is not used again.
-unsafe fn delete_transaction(transaction: *mut Transaction) {
-    // SAFETY: same contract. The class has no subclass.
-    unsafe {
-        transaction_close(&*transaction); // Throws
-        crate::transaction::delete(transaction);
-    }
-}
-
 impl Db {
     /// `make_transaction_ref(shared_from_this(), &m_alloc, lock, stage)`: a new `Transaction`, which owns the
     /// read lock from then on.
     fn make_transaction_ref(&self, lock: &ReadLockInfo, stage: Stage) -> TransactionRef {
-        let db = self.shared_from_this(); // Throws
-        // SAFETY: this constructs the transaction, which copies the pointer to the database. If there
-        // is no memory for the control block, C++ also calls the deleter.
+        let mut transaction = Arc::new_uninit();
+        let this = Arc::get_mut(&mut transaction).expect("there is one reference").as_mut_ptr();
+        // SAFETY: this constructs the transaction, which stays in place. The allocator is that of this database.
         unsafe {
-            let transaction = CxxBox::construct(|this| {
-                Transaction::construct(this, &db, self.alloc(), lock, stage) // Throws
-            })
-            .into_raw();
-            drop(db);
-            let on_unwind = OnUnwind::new(transaction, |transaction| delete_transaction(transaction));
-            let block = CxxBox::new(TransactionBlock {
-                vptr: address_point(&TRANSACTION_BLOCK_VTABLE),
-                use_count: 1,
-                weak_count: 1,
-                transaction,
-            }); // Throws
-            on_unwind.disarm();
-            TransactionRef::new(SharedPtr::from_raw([transaction.cast(), block.into_raw().cast()]))
+            Transaction::construct(this, self.shared_from_this(), self.alloc(), lock, stage); // Throws
+            TransactionRef::new(transaction.assume_init())
         }
     }
 }
@@ -652,45 +566,14 @@ impl Db {
     }
 }
 
-/// `DBRef`: a `shared_ptr` that has a `DB`.
-#[repr(transparent)]
+/// `DBRef`
 #[derive(Clone)]
-pub(crate) struct DbRef(SharedPtr);
+pub(crate) struct DbRef(Arc<Db>);
 
 impl core::ops::Deref for DbRef {
     type Target = Db;
     fn deref(&self) -> &Db {
-        // SAFETY: the pointer has a database.
-        unsafe { Db::from_ptr(self.0.get()) }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// DisableReplication
-// ---------------------------------------------------------------------------
-
-/// `DisableReplication`: the database has no replication while this exists.
-#[repr(C)]
-pub struct DisableReplication {
-    transaction: *const Transaction,
-    owner: SharedPtr,
-    replication: *const Replication,
-    version: u64,
-}
-const _: () = {
-    assert!(offset_of!(DisableReplication, owner) == 8 && offset_of!(DisableReplication, replication) == 24);
-    assert!(offset_of!(DisableReplication, version) == 32 && size_of::<DisableReplication>() == 40);
-};
-
-/// `~DisableReplication()`
-impl Drop for DisableReplication {
-    fn drop(&mut self) {
-        // SAFETY: the contract of `new`, and this owns the database.
-        let (db, transaction) = unsafe { (Db::from_ptr(self.owner.get()), &*self.transaction) };
-        db.replication.set(self.replication);
-        if self.version != transaction.version() {
-            initialize_replication(transaction); // Throws
-        }
+        &self.0
     }
 }
 

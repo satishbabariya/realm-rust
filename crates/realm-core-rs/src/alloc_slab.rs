@@ -237,6 +237,27 @@ pub struct SlabAlloc {
     debug_out: bool,
 }
 
+/// `~SlabAlloc()`: its nodes are not used again.
+impl Drop for SlabAlloc {
+    fn drop(&mut self) {
+        // SAFETY: nothing uses the allocator again. This destroys the last member first, as C++ does.
+        noexcept(|| unsafe {
+            if self.is_attached() {
+                self.detach();
+            }
+            self.set_write_monitor(None);
+            RbTree::destroy(self.free_in_file.get(), |_| ());
+            self.memory.free();
+            self.slabs.free();
+            self.old_translations.free();
+            self.old_mappings.free();
+            File::destroy(self.file.get());
+            self.mappings.free();
+            RbTree::destroy(self.free_blocks.get(), |_| ());
+        })
+    }
+}
+
 impl SlabAlloc {
     /// `SlabAlloc()`
     ///
@@ -278,30 +299,6 @@ impl SlabAlloc {
             File::construct((&raw mut (*this).file).cast());
             RbTree::<FilePart>::construct((&raw mut (*this).free_in_file).cast());
         }
-    }
-
-    /// `~SlabAlloc()`
-    ///
-    /// # Safety
-    /// `this` must be constructed, and is not used again. The same goes for all nodes.
-    pub(crate) unsafe fn destroy(this: *mut Self) {
-        // SAFETY: same contract. This destroys the last member first, as C++ does. What is left needs no
-        // destructor.
-        noexcept(|| unsafe {
-            let this = &*this;
-            if this.is_attached() {
-                this.detach();
-            }
-            this.set_write_monitor(None);
-            RbTree::destroy(this.free_in_file.get(), |_| ());
-            this.memory.free();
-            this.slabs.free();
-            this.old_translations.free();
-            this.old_mappings.free();
-            File::destroy(this.file.get());
-            this.mappings.free();
-            RbTree::destroy(this.free_blocks.get(), |_| ());
-        })
     }
 
     pub(crate) fn as_ptr(&self) -> *mut u8 {

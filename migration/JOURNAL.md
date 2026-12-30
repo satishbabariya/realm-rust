@@ -7741,7 +7741,7 @@ Nothing in C++ needs those classes now, because only `realm.h` faces C++.
 ## Object lists, queries, table views and results are ordinary Rust types
 
 `ObjList` is a trait. `Query`, `TableView` and `Results` are values that can be moved, cloned and dropped. Their function tables, typeinfo
-and the constructors with C++ names are gone, and so are the `Obj` and `ColKey` slots of `ObjList` in `abi/layout.rs`.
+and the constructors with C++ names are gone, and so are their constants in `abi/layout.rs`.
 
 - C++ has a pointer `m_view` in a query, to the collection or the view that it owns. `Query::list` computes it. The view comes first,
   unless `and_query` or an import gave the query a collection later.
@@ -7755,3 +7755,16 @@ and the constructors with C++ names are gone, and so are the `Obj` and `ColKey` 
   results have none. The port does not have that code.
 - Only 200 seeds of the query probe found that `filter` made one copy of the query more than C++ (the order in `s IN {..}`).
   12 seeds did not.
+
+## Databases, transactions and realms are in `Arc`
+
+`DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of
+`std::shared_ptr` with their function tables are gone, except in `shared_ptr.rs`: `_realm_get_native_ptr` still gives the user a
+`std::shared_ptr`. C++ code can only keep it or give it back, because there is no C++ `Realm` behind it.
+
+- These objects must stay in place, so they are constructed in the memory of the `Arc`.
+- The fields of a struct are dropped from the first to the last, and those of C++ the other way around. So the fields of `Db` are in the
+  opposite order. A `Transaction` must start with its `Group`, which goes last in C++, so its `Drop` empties the other fields first.
+- The thread of the asynchronous commits gives up its reference to a transaction while it has the mutex of the transaction, as in C++. So
+  it never has the last one.
+- The callback for upgrades of the file format is gone: `realm.h` cannot set one.

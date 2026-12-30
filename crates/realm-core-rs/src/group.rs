@@ -90,6 +90,19 @@ const _: () = assert!(offset_of!(Group, as_parent) == 0);
 // The class
 // ---------------------------------------------------------------------------
 
+/// `~Group()`: its accessors are not used again.
+impl Drop for Group {
+    fn drop(&mut self) {
+        if self.top.is_attached() {
+            self.detach();
+        }
+        // SAFETY: nothing uses the tree again. The order is that of C++.
+        unsafe { RbTree::destroy(self.tables_to_clear.get(), |_| ()) };
+        drop(self.schema_change_handler.get_mut().take());
+        self.accessors.free();
+    }
+}
+
 impl Group {
     /// `Group(alloc)`: a group that is not attached yet.
     ///
@@ -128,35 +141,6 @@ impl Group {
             let parent = this.top.as_array_parent();
             this.table_names().set_parent(parent, L::Group_s_table_name_ndx);
             this.tables.set_parent(parent, L::Group_s_table_refs_ndx);
-        }
-    }
-
-    /// The destructors of the members.
-    ///
-    /// # Safety
-    /// `this` must be constructed, and is not used again.
-    unsafe fn destroy_members(this: *mut Self) {
-        // SAFETY: same contract. The order is that of C++.
-        unsafe {
-            let this = &*this;
-            RbTree::destroy(this.tables_to_clear.get(), |_| ());
-            drop((*this.schema_change_handler.get()).take());
-            this.accessors.free();
-        }
-    }
-
-    /// `~Group()`
-    ///
-    /// # Safety
-    /// `this` must be constructed, and is not used again. The same goes for its accessors.
-    pub(crate) unsafe fn destroy(this: *mut Self) {
-        // SAFETY: same contract.
-        unsafe {
-            let group = &*this;
-            if group.top.is_attached() {
-                group.detach();
-            }
-            Self::destroy_members(this);
         }
     }
 

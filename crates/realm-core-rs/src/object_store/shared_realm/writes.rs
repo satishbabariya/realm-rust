@@ -505,7 +505,7 @@ impl Realm {
             let destination = Realm::open(config.clone()); // Throws
             destination.begin_transaction(); // Throws
             // SAFETY: the destination can write.
-            unsafe { copy_to(self.transaction().group(), destination.transaction().shared()) }; // Throws
+            unsafe { copy_to(self.transaction().group(), &destination.transaction()) }; // Throws
             destination.commit_transaction(); // Throws
             return;
         }

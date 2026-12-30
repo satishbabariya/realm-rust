@@ -21,7 +21,7 @@ use crate::error::noexcept;
 use crate::abi::array::{ArrayCell, LocalArray};
 use crate::abi::layout as L;
 use crate::error::{catch, Class, Error};
-use crate::cxx::{operator_delete, OnUnwind};
+use crate::cxx::OnUnwind;
 use crate::db::async_helper::{db_async_end_write, db_async_sync_to_disk};
 use crate::db::txn::{
     db_do_begin_possibly_async_write, db_do_commit, db_do_release_read_lock, db_end_write_on_correct_thread,
@@ -29,7 +29,7 @@ use crate::db::txn::{
 };
 use crate::db::{
     db_get_version_of_latest_snapshot, durability, throw_wrong_transaction_state, Db, Instant, LockType, Printable,
-    ReadLockInfo, SharedPtr, TransactionRef, VersionId, LEVEL_ERROR, LEVEL_INFO, LEVEL_TRACE,
+    DbRef, ReadLockInfo, TransactionRef, VersionId, LEVEL_ERROR, LEVEL_INFO, LEVEL_TRACE,
 };
 use crate::group_writer::committer::GroupCommitter;
 use crate::group::{fake_target_file_format, Group};
@@ -110,14 +110,13 @@ impl OptionalReadLock {
 
 /// `Transaction`: a group at one version of a database.
 ///
-/// `DB` makes the objects with `new`, and C++ functions that are not ported read the fields. The thread
-/// of the commit helper uses the part for asynchronous writes, which `async_mutex` protects.
+/// It must stay in place, so there is only a [`TransactionRef`] to one. The thread of the commit helper uses the part for asynchronous writes, which `async_mutex` protects.
 #[repr(C)]
 pub struct Transaction {
     /// The base class.
     group: Group,
     /// The database, or null after the end of the transaction.
-    db: Cell<SharedPtr>,
+    db: Cell<Option<DbRef>>,
     history_read: OnceCell<Box<History>>,
     /// The history in use, or null: that in `history_read`, or the one of the replication.
     history: Cell<*const History>,
@@ -146,11 +145,10 @@ impl Transaction {
     /// `Transaction(db, alloc, read_lock, stage)`: takes over the read lock.
     ///
     /// # Safety
-    /// `this` must be writable, and the object must stay in place. `db` must have a `DB`, whose
-    /// `m_alloc` is `alloc`. For [`Stage::Writing`], this thread must have the write lock.
+    /// `this` must be writable, and the object must stay in place. `alloc` must be that of `db`. For [`Stage::Writing`], this thread must have the write lock.
     pub(crate) unsafe fn construct(
         this: *mut Self,
-        db: &SharedPtr,
+        db: DbRef,
         alloc: *mut u8,
         read_lock: &ReadLockInfo,
         stage: Stage,
@@ -158,7 +156,7 @@ impl Transaction {
         // SAFETY: same contract. This writes all fields before it makes a reference.
         let (this, on_unwind) = unsafe {
             Group::construct(&raw mut (*this).group, this, alloc.cast());
-            (&raw mut (*this).db).write(Cell::new(db.clone()));
+            (&raw mut (*this).db).write(Cell::new(Some(db)));
             (&raw mut (*this).history_read).write(OnceCell::new());
             (&raw mut (*this).history).write(Cell::new(null()));
             (&raw mut (*this).read_lock).write(Cell::new(*read_lock));
@@ -174,7 +172,7 @@ impl Transaction {
             (&raw mut (*this).stage).write(Cell::new(stage));
             // util::gen_log_id(this)
             (&raw mut (*this).log_id).write(((this as usize >> 4) & 0xffff) as u32);
-            (&*this, OnUnwind::new(this, |this| Self::destroy(this)))
+            (&*this, OnUnwind::new(this, |this| Self::destroy_members(this)))
         };
         // SAFETY: the read lock keeps the version, and the caller has the write lock if this can write.
         unsafe { this.group.attach_shared(read_lock, stage == Stage::Writing) }; // Throws
@@ -192,17 +190,17 @@ impl Transaction {
         on_unwind.disarm();
     }
 
-    /// `~Transaction()`: the members in the opposite order, then the group.
+    /// Destroys a transaction that was not started.
     ///
     /// # Safety
     /// `this` must be constructed, and is not used again.
-    unsafe fn destroy(this: *mut Self) {
+    unsafe fn destroy_members(this: *mut Self) {
         // SAFETY: same contract. The other members need no destructor.
         unsafe {
             (&raw mut (*this).commit_exception).drop_in_place();
             (&raw mut (*this).history_read).drop_in_place();
             (&raw mut (*this).db).drop_in_place();
-            Group::destroy(&raw mut (*this).group);
+            (&raw mut (*this).group).drop_in_place();
         }
     }
 
@@ -230,17 +228,10 @@ impl Transaction {
         self.db().repl_slot()
     }
 
-    fn shared_db(&self) -> &SharedPtr {
-        // SAFETY: the pointer changes only at the end of the transaction, where no reference is in use.
-        unsafe { &*self.db.as_ptr() }
-    }
-
     /// `*db`. The transaction must not have ended.
     pub(crate) fn db(&self) -> &Db {
-        let db = self.shared_db().get();
-        assert!(!db.is_null(), "the transaction has ended");
-        // SAFETY: this owns the database.
-        unsafe { Db::from_ptr(db) }
+        // SAFETY: the pointer changes only at the end of the transaction, where no reference is in use.
+        unsafe { &*self.db.as_ptr() }.as_ref().expect("the transaction has ended")
     }
 
     /// `get_transact_stage()`
@@ -318,15 +309,13 @@ impl Transaction {
     }
 }
 
-/// `delete this`
-///
-/// # Safety
-/// `this` must be constructed and from `new`, and is not used again.
-pub(crate) unsafe fn delete(this: *mut Transaction) {
-    // SAFETY: same contract.
-    unsafe {
-        Transaction::destroy(this);
-        operator_delete(this.cast(), size_of::<Transaction>());
+/// `TransactionDeleter(this)`: `close()`, then the members in the opposite order, and the group last.
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        close(self); // Throws
+        self.commit_exception.take();
+        self.history_read.take();
+        self.db.take();
     }
 }
 
@@ -491,16 +480,6 @@ impl Transaction {
         }
         // SAFETY: this or the replication owns the history.
         unsafe { self.history.get().as_ref() }
-    }
-}
-
-/// `void Transaction::initialize_replication()`
-pub fn initialize_replication(this: &Transaction) {
-    if this.stage() == Stage::Writing {
-        if let Some(replication) = this.db().replication() {
-            // SAFETY: the group is in a write transaction.
-            unsafe { replication.initiate_transact(&this.group, false) }
-        }
     }
 }
 
@@ -716,7 +695,7 @@ impl Transaction {
     /// The last part of the end of a transaction.
     fn become_ready(&self) {
         self.stage.set(Stage::Ready);
-        self.db.set(SharedPtr::null());
+        self.db.set(None);
     }
 }
 

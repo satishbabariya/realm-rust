@@ -136,7 +136,7 @@ fn write_nodes(out: &OutputStream, group: &Group, version: u64, part: HistoryPar
         (top_ref, file_size)
     };
     // SAFETY: this constructs the allocator, and nothing uses its nodes afterwards.
-    unsafe { with_object(|alloc| SlabAlloc::construct(alloc), |alloc| SlabAlloc::destroy(alloc), write_top) } // Throws
+    unsafe { with_object(|alloc| SlabAlloc::construct(alloc), |alloc| alloc.drop_in_place(), write_top) } // Throws
 }
 
 /// The bytes from here to the end of the last page, if the footer of the file is to be at that end.

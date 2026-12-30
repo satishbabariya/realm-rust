@@ -1043,47 +1043,14 @@ pub unsafe fn db_close_internal(
 }
 
 /// `DB::~DB() noexcept`
-///
-/// # Safety
-/// `this` must be constructed, and is not used again.
-pub unsafe fn db_d2(this: *mut Db) {
-    // SAFETY: same contract.
-    noexcept(|| unsafe {
-        db_close(&*this, 0); // Throws
-        Db::destroy_members(this);
-    })
-}
-/// # Safety
-/// As for [`db_d2`].
-pub unsafe fn db_d1(this: *mut Db) {
-    // SAFETY: same contract.
-    unsafe { db_d2(this) }
-}
-
-impl Db {
-    /// Destroys the members, the last one first.
-    ///
-    /// # Safety
-    /// They must be constructed, and are not used again.
-    pub(super) unsafe fn destroy_members(this: *mut Db) {
-        // SAFETY: same contract.
-        unsafe {
-            (&raw mut (*this).commit_listeners).drop_in_place();
-            (&raw mut (*this).logger).drop_in_place();
-            (&raw mut (*this).commit_helper).drop_in_place();
-            (&raw mut (*this).upgrade_callback).drop_in_place();
-            (&raw mut (*this).fake_read_lock_if_immutable).drop_in_place();
-            StdString::destroy((*this).db_path.get_mut());
-            (&raw mut (*this).in_memory_info).drop_in_place();
-            (&raw mut (*this).file_map).drop_in_place();
-            File::destroy((*this).file.get_mut());
-            (*this).local_locks_held.free();
-            (&raw mut (*this).write_monitor).drop_in_place();
-            (&raw mut (*this).version_manager).drop_in_place();
-            (&raw mut (*this).history).drop_in_place();
-            SlabAlloc::destroy(&raw mut (*this).alloc);
-            (&raw mut (*this).weak_this).drop_in_place();
-        }
+impl Drop for Db {
+    fn drop(&mut self) {
+        // SAFETY: nothing else has a reference. The path and the file have no destructor of their own.
+        noexcept(|| unsafe {
+            db_close(self, 0); // Throws
+            StdString::destroy(self.db_path.get_mut());
+            File::destroy(self.file.get_mut());
+        })
     }
 }
 
@@ -1128,7 +1095,6 @@ pub fn db_upgrade_file_format(
         check_allowed();
         // SAFETY: the transaction can write.
         unsafe { upgrade_file_format(&transaction, target_file_format_version) }; // Throws
-        this.upgrade_callback.call(file_format_version, target_file_format_version); // Throws
         is_dirty = true;
     }
     group.set_file_format_version(target_file_format_version);
@@ -1160,5 +1126,5 @@ pub unsafe fn db_needs_file_format_upgrade(file: &StdString, key: *const u8, key
         result
     };
     // SAFETY: the first function constructs the allocator.
-    unsafe { with_object_mut(|this| SlabAlloc::construct(this), SlabAlloc::destroy, needs_upgrade) } // Throws
+    unsafe { with_object_mut(|this| SlabAlloc::construct(this), |this| this.drop_in_place(), needs_upgrade) } // Throws
 }
