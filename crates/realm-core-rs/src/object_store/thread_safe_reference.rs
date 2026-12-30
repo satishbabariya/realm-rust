@@ -21,7 +21,7 @@ use crate::collection::base::CollectionBase;
 use crate::cxx::operator_delete;
 use crate::libstdcxx::{CxxBox, StdString};
 use crate::obj::Obj;
-use crate::object_store::collection::{collection_c2_obj, collection_c2_type};
+use crate::object_store::collection::{Accessor, Collection};
 use crate::object_store::object::{object_c2_default, object_c2_type_key};
 use crate::object_store::results::access::results_get_type;
 use crate::object_store::results::core_impl::{results_collection_c1, results_default_c1, results_query_c1};
@@ -51,22 +51,9 @@ catchable! {
     struct BadVersion => realm_rs_tsr_catch_bad_version, "_ZTIN5realm2DB10BadVersionE"
 }
 
-extern "C" {
-    #[link_name = "_ZTVN5realm4ListE"]
-    static VT_LIST: [*const u8; 0];
-    #[link_name = "_ZTVN5realm12object_store3SetE"]
-    static VT_SET: [*const u8; 0];
-    #[link_name = "_ZTVN5realm12object_store10DictionaryE"]
-    static VT_DICTIONARY: [*const u8; 0];
-}
-
 /// `PropertyType::Object`, and the flags that `Results::get_type() != PropertyType::Object` ignores.
 const PROPERTY_TYPE_OBJECT: u32 = 7;
 const PROPERTY_TYPE_FLAGS: u32 = 0x3c0;
-/// The `PropertyType` that the default constructors of `List`, `Set` and `Dictionary` pass.
-const PROPERTY_TYPE_ARRAY: u32 = 0x80;
-const PROPERTY_TYPE_SET: u32 = 0x100;
-const PROPERTY_TYPE_DICTIONARY: u32 = 0x200;
 /// `PayloadPolicy::Stay`
 const PAYLOAD_POLICY_STAY: i32 = 1;
 /// The null `ObjKey`, `TableKey` and `ColKey`.
@@ -76,8 +63,7 @@ const NULL_COL_KEY: i64 = i64::MAX;
 /// `Realm` and `RealmCoordinator` members: `m_coordinator` (a `shared_ptr`), `m_transaction`
 /// and the `weak_ptr` of `enable_shared_from_this`.
 const _: () = assert!(R_COORD == 0x10 && R_TR == 0x198);
-/// `object_store::Collection::m_realm`; `Object::m_realm`, `m_obj` and `m_object_schema`.
-const COLLECTION_REALM: usize = 8;
+/// `Object::m_realm`, `m_obj` and `m_object_schema`.
 const OBJECT_REALM: usize = 0;
 const OBJECT_OBJ: usize = 0x10;
 const OBJECT_SCHEMA: usize = 0x50;
@@ -91,9 +77,7 @@ const OBJECT_SCHEMA_NAME: usize = 0;
 /// Which `PayloadImpl<T>` a payload is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    List,
-    Set,
-    Dictionary,
+    Collection,
     Object,
     Results,
     Realm,
@@ -161,9 +145,7 @@ const _: () = {
     assert!(L::DescriptorOrdering_SIZE == 64);
 };
 
-static LIST: Kind = Kind::List;
-static SET: Kind = Kind::Set;
-static DICTIONARY: Kind = Kind::Dictionary;
+static COLLECTION: Kind = Kind::Collection;
 static OBJECT: Kind = Kind::Object;
 static RESULTS: Kind = Kind::Results;
 static REALM: Kind = Kind::Realm;
@@ -240,7 +222,7 @@ unsafe fn delete_payload(p: *mut Payload) {
     // destroyed in the reverse order of their declaration.
     unsafe {
         let size = match *(*p).kind {
-            Kind::List | Kind::Set | Kind::Dictionary => size_of::<CollectionPayload>(),
+            Kind::Collection => size_of::<CollectionPayload>(),
             Kind::Object => {
                 StdString::destroy(addr_of_mut!((*p.cast::<ObjectPayload>()).object_schema_name));
                 size_of::<ObjectPayload>()
@@ -505,6 +487,13 @@ impl ThreadSafeReference {
     }
 }
 
+impl Drop for ThreadSafeReference {
+    fn drop(&mut self) {
+        // SAFETY: a payload that is not null is one that only this reference owns.
+        unsafe { self.reset(null_mut()) }
+    }
+}
+
 /// `ThreadSafeReference() noexcept`
 #[export_name = "_ZN5realm19ThreadSafeReferenceC2Ev"]
 pub(crate) extern "C" fn tsr_c2_default(this: &mut MaybeUninit<ThreadSafeReference>) {
@@ -543,8 +532,7 @@ pub(crate) extern "C" fn tsr_move_assign<'a>(
 /// nothing.
 #[export_name = "_ZN5realm19ThreadSafeReferenceD2Ev"]
 pub(crate) extern "C" fn tsr_d2(this: &mut ThreadSafeReference) {
-    // SAFETY: a payload that is not null is one that only this reference owns.
-    unsafe { this.reset(null_mut()) }
+    drop(core::mem::replace(this, ThreadSafeReference { payload: null_mut() }));
 }
 /// The D1 name of [`tsr_d2`].
 #[export_name = "_ZN5realm19ThreadSafeReferenceD1Ev"]
@@ -574,56 +562,28 @@ macro_rules! tsr_ctor {
     };
 }
 
-/// `ThreadSafeReference(List|Set|Dictionary const&)`
-///
-/// # Safety
-/// `this` must be writable, and `value` a live `object_store::Collection` of this kind.
-unsafe fn construct_from_collection(this: *mut ThreadSafeReference, kind: &'static Kind, value: *const u8) {
-    // SAFETY: same contract.
-    unsafe {
-        let realm = &*value.add(COLLECTION_REALM).cast::<SharedPtr>();
-        ThreadSafeReference::construct_with(this, realm, || {
-            use crate::object_store::collection::{
-                collection_get_parent_column_key as column_key, collection_get_parent_object_key as object_key,
-                collection_get_parent_table_key as table_key,
-            };
+impl ThreadSafeReference {
+    /// `ThreadSafeReference(List|Set|Dictionary const&)`
+    pub(crate) fn of_collection(collection: &Collection) -> Self {
+        let realm = collection.realm().clone();
+        // SAFETY: an accessor has a live realm, or none, which `verify_thread` does not read.
+        // Nothing else owns the payload.
+        unsafe {
+            verify_thread(realm.get()); // Throws
             // The members are plain values, so nothing needs destruction if a getter throws.
-            new_payload(|p: *mut CollectionPayload| {
+            let payload = new_payload(|p: *mut CollectionPayload| {
                 p.write(CollectionPayload {
-                    head: Payload::new(kind, rd(value, COLLECTION_REALM)),
-                    key: object_key(value),
-                    table_key: table_key(value),
-                    col_key: column_key(value),
+                    head: Payload::new(&COLLECTION, realm.get()),
+                    key: collection.parent_object_key(),
+                    table_key: collection.parent_table_key(),
+                    col_key: collection.parent_column_key(),
                 })
-            })
-        });
+            }); // Throws
+            ThreadSafeReference { payload }
+        }
     }
 }
 
-tsr_ctor!(
-    tsr_c2_list,
-    "_ZN5realm19ThreadSafeReferenceC2INS_4ListEEERKT_",
-    tsr_c1_list,
-    "_ZN5realm19ThreadSafeReferenceC1INS_4ListEEERKT_",
-    "List",
-    |this, value| construct_from_collection(this, &LIST, value)
-);
-tsr_ctor!(
-    tsr_c2_set,
-    "_ZN5realm19ThreadSafeReferenceC2INS_12object_store3SetEEERKT_",
-    tsr_c1_set,
-    "_ZN5realm19ThreadSafeReferenceC1INS_12object_store3SetEEERKT_",
-    "object_store::Set",
-    |this, value| construct_from_collection(this, &SET, value)
-);
-tsr_ctor!(
-    tsr_c2_dictionary,
-    "_ZN5realm19ThreadSafeReferenceC2INS_12object_store10DictionaryEEERKT_",
-    tsr_c1_dictionary,
-    "_ZN5realm19ThreadSafeReferenceC1INS_12object_store10DictionaryEEERKT_",
-    "object_store::Dictionary",
-    |this, value| construct_from_collection(this, &DICTIONARY, value)
-);
 tsr_ctor!(
     tsr_c2_object,
     "_ZN5realm19ThreadSafeReferenceC2INS_6ObjectEEERKT_",
@@ -670,37 +630,26 @@ tsr_ctor!(
 // resolve<T>
 // ---------------------------------------------------------------------------
 
-/// `resolve<List|Set|Dictionary>`: `Collection(r, obj, col)`, or the default collection if the
-/// object is gone.
-///
-/// # Safety
-/// `ret` must be writable. `this` must have a payload of this kind, and `realm` be a
-/// `shared_ptr` to a live `Realm`.
-unsafe fn resolve_collection(
-    ret: *mut u8,
-    this: &ThreadSafeReference,
-    realm: &SharedPtr,
-    vtable: *const [*const u8; 0],
-    property_type: u32,
-) -> *mut u8 {
-    // SAFETY: same contract. The vtable is that of the class whose constructor this inlines.
-    unsafe {
-        let payload = &*this.begin_resolve(realm).cast::<CollectionPayload>();
-        let deleted = catch::<KeyNotFound>(
-            || {
-                let obj = get_object(realm.get(), payload.table_key, payload.key); // Throws
-                let mut realm_arg = realm.clone();
-                collection_c2_obj(ret, (&raw mut realm_arg).cast(), (&raw const obj).cast(), payload.col_key); // Throws
-                ret.cast::<*const u8>().write(vtable.cast::<u8>().add(16));
-            },
-            // The object was deleted after the reference was made.
-            |_| {
-                collection_c2_type(ret, property_type);
-                ret.cast::<*const u8>().write(vtable.cast::<u8>().add(16));
-            },
-        );
-        let _ = deleted;
-        ret
+impl ThreadSafeReference {
+    /// `resolve<List|Set|Dictionary>(realm)`: detached if the object is gone.
+    ///
+    /// # Safety
+    /// The payload must be that of a collection of the kind of `T`. `realm` must be a live `Realm`.
+    pub(crate) unsafe fn resolve_collection<T: Accessor>(&self, realm: &SharedPtr) -> T {
+        // SAFETY: same contract.
+        unsafe {
+            let payload = &*self.begin_resolve(realm).cast::<CollectionPayload>();
+            let mut resolved = None;
+            catch::<KeyNotFound>(
+                || {
+                    let obj = get_object(realm.get(), payload.table_key, payload.key); // Throws
+                    resolved = Some(Collection::of_object(realm, &obj, payload.col_key)); // Throws
+                },
+                // The object was deleted after the reference was made.
+                |_| (),
+            );
+            resolved.unwrap_or_else(Collection::detached)
+        }
     }
 }
 
@@ -720,26 +669,6 @@ macro_rules! tsr_resolve {
     };
 }
 
-tsr_resolve!(
-    tsr_resolve_list,
-    "_ZN5realm19ThreadSafeReference7resolveINS_4ListEEET_RKSt10shared_ptrINS_5RealmEE",
-    "List",
-    |ret, this: &mut ThreadSafeReference, realm| resolve_collection(ret, this, realm, &raw const VT_LIST, PROPERTY_TYPE_ARRAY)
-);
-tsr_resolve!(
-    tsr_resolve_set,
-    "_ZN5realm19ThreadSafeReference7resolveINS_12object_store3SetEEET_RKSt10shared_ptrINS_5RealmEE",
-    "object_store::Set",
-    |ret, this: &mut ThreadSafeReference, realm| resolve_collection(ret, this, realm, &raw const VT_SET, PROPERTY_TYPE_SET)
-);
-tsr_resolve!(
-    tsr_resolve_dictionary,
-    "_ZN5realm19ThreadSafeReference7resolveINS_12object_store10DictionaryEEET_RKSt10shared_ptrINS_5RealmEE",
-    "object_store::Dictionary",
-    |ret, this: &mut ThreadSafeReference, realm| {
-        resolve_collection(ret, this, realm, &raw const VT_DICTIONARY, PROPERTY_TYPE_DICTIONARY)
-    }
-);
 tsr_resolve!(
     tsr_resolve_object,
     "_ZN5realm19ThreadSafeReference7resolveINS_6ObjectEEET_RKSt10shared_ptrINS_5RealmEE",
@@ -879,12 +808,4 @@ macro_rules! tsr_is {
 
 tsr_is!(tsr_is_realm, "_ZNK5realm19ThreadSafeReference2isISt10shared_ptrINS_5RealmEEEEbv", "std::shared_ptr<Realm>", Kind::Realm);
 tsr_is!(tsr_is_results, "_ZNK5realm19ThreadSafeReference2isINS_7ResultsEEEbv", "Results", Kind::Results);
-tsr_is!(tsr_is_list, "_ZNK5realm19ThreadSafeReference2isINS_4ListEEEbv", "List", Kind::List);
-tsr_is!(tsr_is_set, "_ZNK5realm19ThreadSafeReference2isINS_12object_store3SetEEEbv", "object_store::Set", Kind::Set);
-tsr_is!(
-    tsr_is_dictionary,
-    "_ZNK5realm19ThreadSafeReference2isINS_12object_store10DictionaryEEEbv",
-    "object_store::Dictionary",
-    Kind::Dictionary
-);
 tsr_is!(tsr_is_object, "_ZNK5realm19ThreadSafeReference2isINS_6ObjectEEEbv", "Object", Kind::Object);

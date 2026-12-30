@@ -134,13 +134,6 @@ impl<E: SetElem + SpVt> Set<E> {
 
 /// Construction, destruction and the state of the accessor.
 impl<E: SetElem> Set<E> {
-    /// # Safety
-    /// `this` must point to a `Set<E>` as described above, during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
-        // SAFETY: same contract.
-        unsafe { &*this.cast() }
-    }
-
     fn as_ptr(&self) -> *mut u8 {
         self.set.as_ptr()
     }

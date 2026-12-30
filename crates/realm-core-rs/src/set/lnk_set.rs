@@ -10,7 +10,7 @@ use crate::bpt::export;
 use crate::collection::base::CollectionBase;
 use crate::collection::base::UpdateStatus;
 use crate::collection::unresolved::{is_unresolved, Unresolved};
-use crate::collection_parent::set_t::{Pair, Set};
+use crate::collection_parent::set_t::Set;
 use crate::cxx::{operator_delete, with_object, PendingException};
 use crate::db::LocalString;
 use crate::exceptions::{out_of_bounds_c1, OutOfBounds};
@@ -237,29 +237,6 @@ impl LnkSet {
             usize::MAX => usize::MAX,
             ndx => self.base.unresolved.to_virtual(ndx),
         }
-    }
-
-    /// `insert(key)`: where the key is, and whether it is new.
-    pub(crate) fn insert(&self, key: i64) -> Pair {
-        self.update_if_needed(); // Throws
-        // SAFETY: a key has no data.
-        let Pair { ndx, ok } = unsafe { self.set.insert(key) }; // Throws
-        if ok {
-            self.update_unresolved(); // Throws
-        }
-        Pair { ndx: self.base.unresolved.to_virtual(ndx), ok }
-    }
-
-    /// `erase(key)`: where the key was, and whether it was there.
-    pub(crate) fn erase(&self, key: i64) -> Pair {
-        self.update_if_needed(); // Throws
-        // SAFETY: a key has no data.
-        let erased = unsafe { self.set.erase(key) }; // Throws
-        if !erased.ok {
-            return erased;
-        }
-        self.update_unresolved(); // Throws
-        Pair { ndx: self.base.unresolved.to_virtual(erased.ndx), ok: true }
     }
 
     /// `get_object(ndx)`

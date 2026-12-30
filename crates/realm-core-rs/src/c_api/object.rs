@@ -25,11 +25,10 @@ use crate::cluster_tree::FieldValue;
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::table::Table;
 use super::conversion::{check_value_assignable_in, from_capi, report_type_mismatch, schema_for_table, to_capi, RealmValue};
-use super::dictionary::{ResultsWrapper, StackResults};
-use super::list::{
-    construct_wrapper, CollectionWrapper, NewGuard, StackColl, WrapC, VT_ADDRESS_POINT, WRAPC_COOKIE,
+use super::collection::{catch_resolve_errors, throw_tsr_mismatch, CollectionHandle};
+use super::handles::{
+    new_results_handle, NewGuard, NewHandle, Ptr, ResultsHandle, StackResults, WrapC, VT_ADDRESS_POINT, WRAPC_COOKIE,
 };
-use super::set::{catch_resolve_errors, throw_tsr_mismatch, Ptr};
 use super::wrap_err;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
@@ -38,23 +37,18 @@ use crate::collection_parent::M;
 use crate::cxx::PendingException;
 use crate::collection::base::CollectionType;
 use crate::obj::{Obj, TRef};
-use crate::object_store::collection::collection_c1_obj;
+use crate::object_store::collection::{Accessor, Collection, Dictionary, List, Set};
 use crate::object_store::object::{
     object_c1_copy, object_c1_move, object_c1_obj, object_d1, object_freeze, object_verify_attached,
     throw_missing_primary_key,
 };
-use crate::object_store::results::{results_move_c1, results_table_c1};
-use crate::object_store::set::{set_c1_move, set_d2};
+use crate::object_store::results::results_table_c1;
+use crate::shared_ptr::SharedPtr;
 use crate::table_ref::{const_table_ref_arrow, table_ref_arrow, table_ref_deref, TableRefRepr};
 use core::mem::{offset_of, size_of};
 
 /// `sizeof(Object)`.
 const OBJECT_SIZE: usize = 0x68;
-/// `sizeof(object_store::Set)`.
-const SET_SIZE: usize = 0x50;
-/// The wrapped collection's vptr, as an offset from the wrapper vtable's
-/// primary address point.
-const VT_SECONDARY: usize = 0x40;
 /// `realm_object::thread_safe_reference`: `realm_thread_safe_reference`
 /// (vptr, cookie), then its `ThreadSafeReference` base.
 const TSR_BASE: usize = 0x10;
@@ -106,23 +100,9 @@ struct RealmT {
 }
 const _: () = assert!(size_of::<RealmT>() == 0x20 && offset_of!(RealmT, realm) == 0x10);
 
-/// `realm_set`: `WrapC`, then the `object_store::Set`.
-#[repr(C)]
-struct SetWrapper {
-    base: WrapC,
-    set: [usize; SET_SIZE / 8],
-}
-const _: () = assert!(size_of::<SetWrapper>() == 0x60 && offset_of!(SetWrapper, set) == 0x10);
-
 extern "C" {
     #[link_name = "_ZTV12realm_object"]
     static VT_REALM_OBJECT: u8;
-    #[link_name = "_ZTV10realm_list"]
-    static VT_REALM_LIST: u8;
-    #[link_name = "_ZTV16realm_dictionary"]
-    static VT_REALM_DICTIONARY: u8;
-    #[link_name = "_ZTV9realm_set"]
-    static VT_REALM_SET: u8;
     #[link_name = "_ZTI27realm_thread_safe_reference"]
     static TI_TSR: u8;
     #[link_name = "_ZTIN12realm_object21thread_safe_referenceE"]
@@ -134,26 +114,6 @@ extern "C" {
     fn malloc(size: usize) -> *mut core::ffi::c_void;
 }
 
-
-// `vtable for realm_results` is still emitted only by unported c_api
-// objects, so it stays a weak reference read through a data word.
-core::arch::global_asm!(
-    r#"
-    .weak _ZTV13realm_results
-    .section .data.rel.ro.realm_rs_capi_object_refs,"aw"
-    .p2align 3
-    .globl realm_rs_capi_object_refs
-    .hidden realm_rs_capi_object_refs
-realm_rs_capi_object_refs:
-    .quad _ZTV13realm_results
-    .text
-"#,
-    options(att_syntax)
-);
-
-extern "C" {
-    static realm_rs_capi_object_refs: *const u8;
-}
 
 const OBJECT_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/object.cpp\0");
 const NATIVE_COPY_LINE: i64 = 155;
@@ -291,22 +251,6 @@ impl Drop for StackObject {
     }
 }
 
-/// A stack `object_store::Set`, destroyed with the scope once constructed.
-#[repr(C, align(8))]
-struct StackSet {
-    buf: [u8; SET_SIZE],
-    live: bool,
-}
-impl Drop for StackSet {
-    fn drop(&mut self) {
-        if self.live {
-            self.live = false;
-            // SAFETY: `live` says a Set was constructed in `buf`.
-            unsafe { set_d2(self.buf.as_mut_ptr()) }
-        }
-    }
-}
-
 /// The `realm_object` constructor from its by-value argument `arg`: `WrapC`
 /// base, the `Object` move-constructed from `arg`, then the vptr. `arg` is
 /// destroyed by its owner afterwards.
@@ -365,60 +309,16 @@ unsafe fn make_object(object: &mut StackObject, realm: *const [usize; 2], o: *co
     object.live = true;
 }
 
-/// `new realm_list_t{List{object->get_realm(), obj, col}}` (or the
-/// dictionary counterpart): the wrapper, then a copy of the realm pointer
-/// for the by-value argument, then the accessor in place; the accessor is
-/// destroyed before the (moved-from) realm argument.
+/// A new handle for the collection at a property.
 ///
 /// # Safety
 /// `object` is a `realm_object`.
-unsafe fn new_collection(object: *const u8, col: i64, dict: bool) -> *mut u8 {
-    let g = NewGuard::alloc(size_of::<CollectionWrapper>());
-    // SAFETY: `object` is a realm_object.
-    let mut sp = unsafe { SpCopy::new(object_realm(object)) };
-    let mut arg = StackColl::new(dict);
-    // SAFETY: `arg` is unconstructed; `sp` is handed over by value.
-    unsafe { collection_c1_obj(arg.ptr(), sp.ptr(), obj_of(object).cast(), col) };
-    arg.live = true;
-    let p = g.release();
-    let vt = if dict {
-        // SAFETY: only the address of the vtable is taken.
-        unsafe { &VT_REALM_DICTIONARY }
-    } else {
-        // SAFETY: as above.
-        unsafe { &VT_REALM_LIST }
-    };
-    // SAFETY: `p` is unconstructed and `arg` live.
-    unsafe { construct_wrapper(p, &mut arg, (vt as *const u8).cast()) };
-    p
-}
-
-/// `new realm_set_t{object_store::Set{object->get_realm(), obj, col}}`, in
-/// the order of [`new_collection`].
-///
-/// # Safety
-/// `object` is a `realm_object`.
-unsafe fn new_set(object: *const u8, col: i64) -> *mut u8 {
-    let g = NewGuard::alloc(size_of::<SetWrapper>());
-    // SAFETY: `object` is a realm_object.
-    let mut sp = unsafe { SpCopy::new(object_realm(object)) };
-    let mut arg = StackSet { buf: [0; SET_SIZE], live: false };
-    // SAFETY: `arg` is unconstructed; `sp` is handed over by value.
-    unsafe { collection_c1_obj(arg.buf.as_mut_ptr(), sp.ptr(), obj_of(object).cast(), col) };
-    arg.live = true;
-    let p = g.release();
-    let w = p.cast::<SetWrapper>();
-    let dst = p.wrapping_add(offset_of!(SetWrapper, set));
-    // SAFETY: `p` is an unconstructed 0x60-byte block and `arg` live; the
-    // vtable addresses are only stored.
+unsafe fn new_collection<T: Accessor>(object: *const u8, col: i64) -> Option<Box<CollectionHandle<T>>> {
+    // SAFETY: same contract. The object is one of this realm.
     unsafe {
-        (&raw mut (*w).base.cookie).write(WRAPC_COOKIE);
-        set_c1_move(dst, arg.buf.as_mut_ptr());
-        let primary = vptr(&VT_REALM_SET);
-        (&raw mut (*w).base.vptr).write(primary);
-        dst.cast::<*const u8>().write(primary.wrapping_add(VT_SECONDARY));
+        let realm = &*object_realm(object).cast::<SharedPtr>();
+        Some(CollectionHandle::new(Collection::of_object(realm, &*obj_of(object), col))) // Throws
     }
-    p
 }
 
 /// `object->verify_attached()`.
@@ -564,23 +464,15 @@ pub unsafe extern "C-unwind" fn realm_object_find_all(realm: *const u8, key: u32
         let r = realm_sp(realm);
         // SAFETY: `realm` is a realm_t.
         let table = unsafe { get_table(r, key) };
-        let g = NewGuard::alloc(size_of::<ResultsWrapper>());
+        let g = NewHandle::alloc(size_of::<ResultsHandle>());
         // SAFETY: `r` is the realm's shared_ptr.
         let mut sp = unsafe { SpCopy::new(r) };
         let mut arg = StackResults::new();
         // SAFETY: `arg` is unconstructed; `sp` is handed over by value.
         unsafe { results_table_c1(arg.ptr(), sp.ptr().cast(), table) };
-        arg.live = true;
-        let p = g.release();
-        let w = p.cast::<ResultsWrapper>();
-        // SAFETY: `p` is an unconstructed 0x2e0-byte block and `arg` live; the
-        // vtable address is only stored.
-        unsafe {
-            (&raw mut (*w).cookie).write(WRAPC_COOKIE);
-            results_move_c1(p.wrapping_add(offset_of!(ResultsWrapper, results)), arg.ptr());
-            (&raw mut (*w).vptr).write(realm_rs_capi_object_refs.wrapping_add(VT_ADDRESS_POINT));
-        }
-        Ptr(p)
+        arg.built();
+        // SAFETY: `arg` is live.
+        Ptr(unsafe { new_results_handle(g, &mut arg) })
     })
     .0
 }
@@ -1126,16 +1018,15 @@ pub unsafe extern "C-unwind" fn realm_set_embedded(obj: *mut u8, col: i64) -> *m
 /// # Safety
 /// `object` is a `realm_object`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_set_list(object: *mut u8, col: i64) -> *mut u8 {
+pub(crate) unsafe extern "C-unwind" fn realm_set_list(object: *mut u8, col: i64) -> Option<Box<CollectionHandle<List>>> {
     wrap_err(|| {
         // SAFETY: `object` is a realm_object.
         unsafe {
             verify_attached(object);
             (*obj_of(object)).set_collection(col, CollectionType::List);
-            Ptr(new_collection(object, col, false))
+            new_collection(object, col)
         }
     })
-    .0
 }
 
 /// `realm_dictionary_t* realm_set_dictionary(realm_object_t*, realm_property_key_t)`
@@ -1143,16 +1034,15 @@ pub unsafe extern "C-unwind" fn realm_set_list(object: *mut u8, col: i64) -> *mu
 /// # Safety
 /// `object` is a `realm_object`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_set_dictionary(object: *mut u8, col: i64) -> *mut u8 {
+pub(crate) unsafe extern "C-unwind" fn realm_set_dictionary(object: *mut u8, col: i64) -> Option<Box<CollectionHandle<Dictionary>>> {
     wrap_err(|| {
         // SAFETY: `object` is a realm_object.
         unsafe {
             verify_attached(object);
             (*obj_of(object)).set_collection(col, CollectionType::Dictionary);
-            Ptr(new_collection(object, col, true))
+            new_collection(object, col)
         }
     })
-    .0
 }
 
 /// `realm_object_t* realm_get_linked_object(realm_object_t*, realm_property_key_t)`:
@@ -1207,15 +1097,14 @@ unsafe fn check_collection_column(object: *const u8, col: i64, attr: i64) {
 /// # Safety
 /// `object` is a `realm_object`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_get_list(object: *mut u8, key: i64) -> *mut u8 {
+pub(crate) unsafe extern "C-unwind" fn realm_get_list(object: *mut u8, key: i64) -> Option<Box<CollectionHandle<List>>> {
     wrap_err(|| {
         // SAFETY: `object` is a realm_object.
         unsafe {
             check_collection_column(object, key, COL_ATTR_LIST);
-            Ptr(new_collection(object, key, false))
+            new_collection(object, key)
         }
     })
-    .0
 }
 
 /// `realm_set_t* realm_get_set(realm_object_t*, realm_property_key_t)`
@@ -1223,15 +1112,14 @@ pub unsafe extern "C-unwind" fn realm_get_list(object: *mut u8, key: i64) -> *mu
 /// # Safety
 /// `object` is a `realm_object`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_get_set(object: *mut u8, key: i64) -> *mut u8 {
+pub(crate) unsafe extern "C-unwind" fn realm_get_set(object: *mut u8, key: i64) -> Option<Box<CollectionHandle<Set>>> {
     wrap_err(|| {
         // SAFETY: `object` is a realm_object.
         unsafe {
             check_collection_column(object, key, COL_ATTR_SET);
-            Ptr(new_set(object, key))
+            new_collection(object, key)
         }
     })
-    .0
 }
 
 /// `realm_dictionary_t* realm_get_dictionary(realm_object_t*, realm_property_key_t)`
@@ -1239,15 +1127,14 @@ pub unsafe extern "C-unwind" fn realm_get_set(object: *mut u8, key: i64) -> *mut
 /// # Safety
 /// `object` is a `realm_object`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_get_dictionary(object: *mut u8, key: i64) -> *mut u8 {
+pub(crate) unsafe extern "C-unwind" fn realm_get_dictionary(object: *mut u8, key: i64) -> Option<Box<CollectionHandle<Dictionary>>> {
     wrap_err(|| {
         // SAFETY: `object` is a realm_object.
         unsafe {
             check_collection_column(object, key, COL_ATTR_DICTIONARY);
-            Ptr(new_collection(object, key, true))
+            new_collection(object, key)
         }
     })
-    .0
 }
 
 /// `char* realm_object_to_string(realm_object_t*)`: `duplicate_string` of

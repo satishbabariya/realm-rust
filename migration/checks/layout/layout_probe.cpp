@@ -2512,6 +2512,11 @@ int main()
         std::printf("pub const CollectionBase_get_list_VSLOT: usize = %zu;\n", slot(&CollectionBase::get_list));
         std::printf("pub const CollectionBase_get_dictionary_VSLOT: usize = %zu;\n",
                     slot(&CollectionBase::get_dictionary));
+        std::printf("pub const CollectionBase_insert_collection_VSLOT: usize = %zu;\n",
+                    slot(&CollectionBase::insert_collection));
+        std::printf("pub const CollectionBase_set_collection_VSLOT: usize = %zu;\n",
+                    slot(&CollectionBase::set_collection));
+        std::printf("pub const LstBase_move_VSLOT: usize = %zu;\n", slot(&LstBase::move));
     }
     {
         // query_engine.cpp (unit 95)

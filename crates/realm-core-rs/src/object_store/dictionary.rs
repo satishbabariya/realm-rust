@@ -3,10 +3,8 @@
 //! `DictionaryChangeSet`, the key-based change set its key-based
 //! notification callbacks receive.
 //!
-//! `object_store::Dictionary` adds no fields to `object_store::Collection`
-//! (0x50 bytes); `dict()` is the core `realm::Dictionary` that `m_coll_base`
-//! points at (offset 0 of the `CollectionBase` object). The members forward
-//! to the core dictionary, which is ported in `crate::dictionary`.
+//! [`Dictionary`] is an ordinary Rust type, see `collection.rs`. Its methods forward to the core
+//! dictionary, which is ported in `crate::dictionary`.
 //!
 //! The file's two anonymous classes are mirrored with their control blocks:
 //!
@@ -22,48 +20,38 @@
 //!   the previous read transaction, which it then advances.
 //!
 //! Their vtables and typeinfo are local in the oracle object; they are
-//! hand-written below (`realm_rs_osdict_*`) slot for slot. The vtable,
-//! typeinfo and name of `object_store::Dictionary` itself are copied from the
-//! oracle object in `dictionary_rtti.s`.
+//! hand-written below (`realm_rs_osdict_*`) slot for slot.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::table::Table;
-use super::collection::{
-    cb_get_col_key, cb_get_obj, coll, collection_record_audit_read_mixed, collection_record_audit_read_obj, f,
-    set_vptr, verify_attached, verify_in_transaction, COLL,
-};
+pub(crate) use super::collection::Dictionary;
 use super::index_set::{for_each_index, RawVec, Set as IndexSet};
-use super::object::{sp_copy, OptKeyPathsRepr, SpTemp};
+use super::object::{sp_copy, OptKeyPathsRepr};
+use super::results::core_impl::construct_from_collection;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::array_string_short::StringData;
+use core::mem::{offset_of, size_of};
+
 use crate::cxx::{operator_delete, operator_new};
-use crate::db::{sp_add_ref, sp_release};
-use crate::dictionary::{exports as core_exports, Dictionary};
+use crate::db::sp_release;
+use crate::dictionary::Dictionary as CoreDictionary;
 use crate::libstdcxx::LocalVec;
 use crate::obj::Obj;
+use crate::types::data_type;
 use crate::path_element::{FullPath, Path};
-use crate::shared_ptr::SharedPtr;
-use crate::types::OptMixed;
+use crate::shared_ptr::{InPlaceBlock, SharedPtr};
 use crate::table_ref::TableRefRepr;
-use crate::object_store::shared_realm::transaction as realm_transaction;
 use crate::transaction::duplicate as transaction_duplicate;
 use crate::transaction::Transaction;
 use crate::transaction::import::import_copy_of_collection as transaction_import_copy_of;
-use crate::obj::get_target_table as obj_get_target_table;
-
-core::arch::global_asm!(include_str!("dictionary_rtti.s"), options(att_syntax));
 
 // ---------------------------------------------------------------------------
 // Layout
 // ---------------------------------------------------------------------------
 
-/// `PropertyType::Dictionary`, the type of a default-constructed `Dictionary`.
-const PROPERTY_TYPE_DICTIONARY: u32 = 0x200;
-/// `Mixed::m_type` of a string (`type_String + 1`).
-const MIXED_STRING: u32 = 3;
 /// `CollectionType::List`.
 const COLLECTION_TYPE_LIST: u32 = 19;
 
@@ -117,8 +105,6 @@ extern "C-unwind" {
 extern "C" {
     fn strcmp(a: *const u8, b: *const u8) -> i32;
 
-    #[link_name = "_ZTVN5realm12object_store10DictionaryE"]
-    static VT_DICTIONARY: u8;
     #[link_name = "_ZTVN5realm14CollectionBaseE"]
     static VT_COLLECTION_BASE: u8;
     #[link_name = "_ZTIN5realm14CollectionBaseE"]
@@ -279,508 +265,140 @@ realm_rs_osdict_vt_sp_impl_inplace:
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// `dict()`: the core dictionary.
+/// Releases a control block, if there is one.
 ///
 /// # Safety
-///
-/// `this` points to a live `object_store::Dictionary`.
-#[inline]
-unsafe fn dict<'a>(this: *const u8) -> &'a Dictionary {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        Dictionary::from_ptr(coll(this))
-    }
-}
-
-/// `Mixed(StringData)`: a string, or null for a null `StringData`.
-#[inline]
-fn m_str(key: StringData) -> Mixed {
-    if key.data.is_null() {
-        Mixed { m_type: 0, _pad: 0, w: [0; 2] }
-    } else {
-        Mixed { m_type: MIXED_STRING, _pad: 0, w: [key.data as u64, key.size as u64] }
-    }
-}
-
-/// A `Mixed` result buffer (the core functions write only what they set).
-#[inline]
-fn m_null() -> Mixed {
-    Mixed { m_type: 0, _pad: 0, w: [0; 2] }
-}
-
-/// `std::shared_ptr` release of a control block pointer word.
-///
-/// # Safety
-///
-/// `ctrl` is 0 or a `shared_ptr` control block this caller holds a reference to, which it gives up.
-#[inline]
+/// `ctrl` must be 0 or a control block, and the caller gives up a reference to it.
 unsafe fn release(ctrl: usize) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if ctrl != 0 {
-            sp_release(ctrl as *mut u8);
-        }
+    if ctrl != 0 {
+        // SAFETY: same contract.
+        unsafe { sp_release(ctrl as *mut u8) }
     }
 }
 
-/// `std::dynamic_pointer_cast<realm::Dictionary>(sp)` of a `shared_ptr<CollectionBase>`
-/// that stays owned by `sp`: the cast pointer with a new reference, or null.
-///
-/// # Safety
-///
-/// `sp` points to a live `shared_ptr<CollectionBase>`.
-unsafe fn dynamic_dict_copy(sp: *const [usize; 2]) -> [usize; 2] {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let [p, c] = *sp;
-        if p != 0 {
-            let cast = __dynamic_cast(p as *const u8, &raw const TI_COLLECTION_BASE, &raw const TI_DICTIONARY, 0);
-            if !cast.is_null() {
-                if c != 0 {
-                    sp_add_ref(c as *mut u8);
-                }
-                return [cast as usize, c];
-            }
-        }
-        [0, 0]
-    }
-}
-
-/// `Dictionary(...)`'s vptr (`set_vptr` adds the 16-byte offset itself).
-///
-/// # Safety
-///
-/// `this` points to `object_store::Dictionary` storage whose base is built.
-#[inline]
-unsafe fn set_dictionary_vptr(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        set_vptr(this, &raw const VT_DICTIONARY);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Destruction and the virtual members
-// ---------------------------------------------------------------------------
-
-/// # Safety
-///
-/// `this` points to a live `object_store::Dictionary`. It is not used again.
-#[export_name = "_ZN5realm12object_store10DictionaryD2Ev"]
-pub unsafe extern "C-unwind" fn dictionary_d2(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        set_dictionary_vptr(this);
-        super::collection::collection_d2(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `object_store::Dictionary`. It is not used again.
-#[export_name = "_ZN5realm12object_store10DictionaryD1Ev"]
-pub unsafe extern "C-unwind" fn dictionary_d1(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        dictionary_d2(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a heap `object_store::Dictionary`, not used again.
-#[export_name = "_ZN5realm12object_store10DictionaryD0Ev"]
-pub unsafe extern "C-unwind" fn dictionary_d0(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        dictionary_d2(this);
-        operator_delete(this, super::collection::COLLECTION_SIZE);
-    }
-}
-
-/// `const char* type_name() const noexcept` (inline in the header).
-#[export_name = "_ZNK5realm12object_store10Dictionary9type_nameEv"]
-pub extern "C" fn dictionary_type_name(_this: *const u8) -> *const u8 {
-    c"Dictionary".as_ptr().cast()
-}
-
-/// `Mixed get_any(size_t ndx) const final`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZNK5realm12object_store10Dictionary7get_anyEm"]
-pub unsafe extern "C-unwind" fn dictionary_get_any_ndx(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_attached(this);
-        ret.write(dict(this).get_any(ndx));
-        collection_record_audit_read_mixed(this, ret.cast());
-        ret
-    }
-}
-
-/// `size_t find_any(Mixed value) const final`
-///
-/// # Safety
-///
-/// `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZNK5realm12object_store10Dictionary8find_anyENS_5MixedE"]
-pub unsafe extern "C-unwind" fn dictionary_find_any(this: *const u8, value: Mixed) -> usize {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        dict(this).find_first(value).unwrap_or(usize::MAX)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Comparison
-// ---------------------------------------------------------------------------
-
-/// `bool operator==(const Dictionary&) const noexcept`: the core
-/// `CollectionBase::operator==` (same table, owner key and column).
-///
-/// # Safety
-///
-/// `this` points to a live `object_store::Dictionary`. `rgt` points to a live `object_store::Dictionary`.
-#[export_name = "_ZNK5realm12object_store10DictionaryeqERKS1_"]
-pub unsafe extern "C-unwind" fn dictionary_eq(this: *const u8, rgt: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let (l, r) = (dict(this).as_ptr(), dict(rgt).as_ptr());
-        let ro = cb_get_obj(r);
-        let (r_table, r_ver) = (*(ro as *const usize), *(ro.add(8) as *const u64));
-        let lo = cb_get_obj(l);
-        if *(lo.add(8) as *const u64) != r_ver || *(lo as *const usize) != r_table {
-            return false;
-        }
-        let r_key = *(cb_get_obj(r).add(0x10) as *const i64);
-        if *(cb_get_obj(l).add(0x10) as *const i64) != r_key {
-            return false;
-        }
-        let r_col = cb_get_col_key(r);
-        cb_get_col_key(l) == r_col
-    }
-}
-
-/// # Safety
-///
-/// `this` points to a live `object_store::Dictionary`. `rgt` points to a live `object_store::Dictionary`.
-#[export_name = "_ZNK5realm12object_store10DictionaryneERKS1_"]
-pub unsafe extern "C-unwind" fn dictionary_ne(this: *const u8, rgt: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        !dictionary_eq(this, rgt)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Modification
-// ---------------------------------------------------------------------------
-
-/// `Obj insert_embedded(StringData key)`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZN5realm12object_store10Dictionary15insert_embeddedENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn dictionary_insert_embedded(ret: *mut u8, this: *mut u8, key: StringData) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        ret.cast::<Obj>().write(dict(this).create_and_insert(m_str(key)));
-        ret
-    }
-}
-
-/// `std::pair<size_t, bool>`, returned in `rax:rdx`.
+/// `DictionaryKeyAdapter`: the keys of a dictionary as a collection.
 #[repr(C)]
-pub struct IndexInserted {
-    pub index: usize,
-    pub inserted: u64,
+struct KeyAdapter {
+    vptr: *const u8,
+    /// The [`CoreDictionary`].
+    dictionary: SharedPtr,
 }
-const _: () = assert!(core::mem::size_of::<IndexInserted>() == 16);
-
-/// `std::pair<size_t, bool> insert_any(StringData key, Mixed value)`
-///
-/// # Safety
-///
-/// `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZN5realm12object_store10Dictionary10insert_anyENS_10StringDataENS_5MixedE"]
-pub unsafe extern "C-unwind" fn dictionary_insert_any(this: *mut u8, key: StringData, value: Mixed) -> IndexInserted {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let (index, inserted) = dict(this).insert(m_str(key), value);
-        IndexInserted { index, inserted: inserted.into() }
-    }
-}
-
-/// `void erase(StringData key)`
-///
-/// # Safety
-///
-/// `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZN5realm12object_store10Dictionary5eraseENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn dictionary_erase(this: *mut u8, key: StringData) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_in_transaction(this);
-        dict(this).erase(m_str(key))
-    }
-}
-
-/// `bool try_erase(StringData key)`
-///
-/// # Safety
-///
-/// `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZN5realm12object_store10Dictionary9try_eraseENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn dictionary_try_erase(this: *mut u8, key: StringData) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_in_transaction(this);
-        dict(this).try_erase(m_str(key))
-    }
-}
-
-/// `void remove_all()`
-///
-/// # Safety
-///
-/// `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZN5realm12object_store10Dictionary10remove_allEv"]
-pub unsafe extern "C-unwind" fn dictionary_remove_all(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_in_transaction(this);
-        dict(this).clear()
-    }
-}
+const _: () = {
+    assert!(size_of::<KeyAdapter>() == DKA_SIZE && offset_of!(KeyAdapter, dictionary) == DKA_DICT);
+    assert!(size_of::<InPlaceBlock<KeyAdapter>>() == DKA_INPLACE_BLOCK);
+};
 
 // ---------------------------------------------------------------------------
-// Access
+// The accessor
 // ---------------------------------------------------------------------------
 
-/// `Obj get_object(StringData key)`: the core lookup, then the audit read.
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZN5realm12object_store10Dictionary10get_objectENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn dictionary_get_object(ret: *mut u8, this: *mut u8, key: StringData) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        ret.cast::<Obj>().write(dict(this).get_object(&m_str(key)));
-        collection_record_audit_read_obj(this, ret);
-        ret
+impl Dictionary {
+    fn elements(&self) -> &CoreDictionary {
+        // SAFETY: all dictionaries are of this class.
+        unsafe { self.core_as() } // Throws
     }
-}
 
-/// `Obj get_object(StringData key) const` (private; `get<Obj>`):
-/// `dict().get_target_table()->get_object(dict().get(key).get<ObjKey>())`.
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZNK5realm12object_store10Dictionary10get_objectENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn dictionary_get_object_const(ret: *mut u8, this: *const u8, key: StringData) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let d = dict(this);
-        let v = d.get(&m_str(key));
-        let k = v.w[0] as i64;
-        let obj = cb_get_obj(d.as_ptr());
-        let col = cb_get_col_key(d.as_ptr());
-        let target = obj_get_target_table(obj.cast(), col);
-        let t = crate::table_ref::table_ref_arrow(&target);
-        ret.cast::<Obj>().write(Table::from_ptr(t).clusters.get(k));
-        ret
+    /// `find_any(value)`: the index, or `usize::MAX`.
+    ///
+    /// # Safety
+    /// The data of a string or binary in `value` must be readable.
+    pub(crate) unsafe fn find_any(&self, value: Mixed) -> usize {
+        // SAFETY: same contract.
+        unsafe { self.elements().find_first(value) }.unwrap_or(usize::MAX) // Throws
     }
-}
 
-/// `Mixed get_any(StringData key)`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZN5realm12object_store10Dictionary7get_anyENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn dictionary_get_any_key(ret: *mut Mixed, this: *mut u8, key: StringData) -> *mut Mixed {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        ret.write(dict(this).get(&m_str(key)));
-        collection_record_audit_read_mixed(this, ret.cast());
-        ret
+    /// `insert_embedded(key)`: a new object with this key.
+    ///
+    /// # Safety
+    /// The key must be readable.
+    pub(crate) unsafe fn insert_embedded(&self, key: StringData) -> Obj {
+        // SAFETY: same contract.
+        unsafe { self.elements().create_and_insert(key.into()) } // Throws
     }
-}
 
-/// `util::Optional<Mixed> try_get_any(StringData key) const`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZNK5realm12object_store10Dictionary11try_get_anyENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn dictionary_try_get_any(
-    ret: *mut OptMixed,
-    this: *const u8,
-    key: StringData,
-) -> *mut OptMixed {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        ret.write(dict(this).try_get(&m_str(key)).into());
-        if (*ret).engaged {
-            collection_record_audit_read_mixed(this, ret.cast());
+    /// `insert_any(key, value)`: the index, and whether the key is new.
+    ///
+    /// # Safety
+    /// The key and the data of a string or binary in `value` must be readable.
+    pub(crate) unsafe fn insert_any(&self, key: StringData, value: Mixed) -> (usize, bool) {
+        // SAFETY: same contract.
+        unsafe { self.elements().insert(key.into(), value) } // Throws
+    }
+
+    /// `try_erase(key)`: whether it was there.
+    ///
+    /// # Safety
+    /// The key must be readable.
+    pub(crate) unsafe fn try_erase(&self, key: StringData) -> bool {
+        self.verify_in_transaction();
+        // SAFETY: same contract.
+        unsafe { self.elements().try_erase(key.into()) } // Throws
+    }
+
+    pub(crate) fn remove_all(&self) {
+        self.verify_in_transaction();
+        self.elements().clear() // Throws
+    }
+
+    /// `get_object(key)`: the linked object.
+    ///
+    /// # Safety
+    /// The key must be readable.
+    pub(crate) unsafe fn object(&self, key: StringData) -> Obj {
+        // SAFETY: same contract.
+        let obj = unsafe { self.elements().get_object(&key.into()) }; // Throws
+        self.record_audit_read(&obj); // Throws
+        obj
+    }
+
+    /// `try_get_any(key)`
+    ///
+    /// # Safety
+    /// The key must be readable.
+    pub(crate) unsafe fn try_get_any(&self, key: StringData) -> Option<Mixed> {
+        // SAFETY: same contract.
+        let value = unsafe { self.elements().try_get(&key.into()) }; // Throws
+        if let Some(value) = &value {
+            self.record_audit_read_of(value); // Throws
         }
-        ret
+        value
     }
-}
 
-/// `std::pair<StringData, Mixed>`
-#[repr(C)]
-pub struct StringMixed {
-    pub key: StringData,
-    pub value: Mixed,
-}
-const _: () = assert!(core::mem::size_of::<StringMixed>() == 40);
-
-/// `std::pair<StringData, Mixed> get_pair(size_t ndx) const`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZNK5realm12object_store10Dictionary8get_pairEm"]
-pub unsafe extern "C-unwind" fn dictionary_get_pair(ret: *mut StringMixed, this: *const u8, ndx: usize) -> *mut StringMixed {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_attached(this);
-        let pair = <[Mixed; 2]>::from(dict(this).get_pair(ndx));
-        collection_record_audit_read_mixed(this, (&raw const pair[1]).cast());
-        // key.get_string(): the string, or a null StringData for a null key.
-        let key = if pair[0].m_type == 0 {
-            StringData { data: core::ptr::null(), size: 0 }
-        } else {
-            StringData { data: pair[0].w[0] as *const u8, size: pair[0].w[1] as usize }
-        };
-        ret.write(StringMixed { key, value: pair[1] });
-        ret
+    /// `get_pair(ndx)`: the key and the value.
+    pub(crate) fn pair(&self, ndx: usize) -> (StringData, Mixed) {
+        self.verify_attached();
+        let (key, value) = self.elements().get_pair(ndx); // Throws
+        self.record_audit_read_of(&value); // Throws
+        (key.get_string(), value)
     }
-}
 
-/// `bool contains(StringData key) const`
-///
-/// # Safety
-///
-/// `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZNK5realm12object_store10Dictionary8containsENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn dictionary_contains(this: *const u8, key: StringData) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        dict(this).find_key(&m_str(key)).is_some()
+    /// `contains(key)`
+    ///
+    /// # Safety
+    /// The key must be readable.
+    pub(crate) unsafe fn contains(&self, key: StringData) -> bool {
+        // SAFETY: same contract.
+        unsafe { self.elements().find_key(&key.into()) }.is_some() // Throws
     }
-}
 
-/// `Iterator begin() const`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZNK5realm12object_store10Dictionary5beginEv"]
-pub unsafe extern "C-unwind" fn dictionary_begin(ret: *mut core_exports::Iter, this: *const u8) -> *mut core_exports::Iter {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        ret.write(core_exports::Iter::begin(dict(this)));
-        ret
-    }
-}
-
-/// `Iterator end() const`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZNK5realm12object_store10Dictionary3endEv"]
-pub unsafe extern "C-unwind" fn dictionary_end(ret: *mut core_exports::Iter, this: *const u8) -> *mut core_exports::Iter {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        ret.write(core_exports::Iter::end(dict(this)));
-        ret
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Results and freezing
-// ---------------------------------------------------------------------------
-
-/// `Results snapshot() const`: `as_results().snapshot()`.
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZNK5realm12object_store10Dictionary8snapshotEv"]
-pub unsafe extern "C-unwind" fn dictionary_snapshot(ret: *mut u8, this: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        super::collection::collection_snapshot(ret, this)
-    }
-}
-
-/// `Results get_values() const`: `as_results()`.
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZNK5realm12object_store10Dictionary10get_valuesEv"]
-pub unsafe extern "C-unwind" fn dictionary_get_values(ret: *mut u8, this: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        super::collection::collection_as_results(ret, this)
-    }
-}
-
-/// `Results get_keys() const`: a `Results` over a `DictionaryKeyAdapter`
-/// (`make_shared`) of `dynamic_pointer_cast<realm::Dictionary>(m_coll_base)`.
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `object_store::Dictionary`.
-#[export_name = "_ZNK5realm12object_store10Dictionary8get_keysEv"]
-pub unsafe extern "C-unwind" fn dictionary_get_keys(ret: *mut u8, this: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_attached(this);
-        super::collection::results_over(ret, this, |c| {
-            let mut d = SpTemp(dynamic_dict_copy(f(this, COLL)));
-            let block = operator_new(DKA_INPLACE_BLOCK);
-            *(block as *mut *const u8) = (&raw const realm_rs_osdict_vt_sp_dka_inplace).add(16);
-            *(block.add(8) as *mut u64) = SP_COUNTS_ONE;
-            let obj = block.add(0x10);
-            *(obj as *mut *const u8) = (&raw const realm_rs_osdict_vt_dka).add(16);
-            *(obj.add(DKA_DICT) as *mut [usize; 2]) = core::mem::replace(&mut d.0, [0, 0]);
-            *c = [obj as usize, block as usize];
-        })
-    }
-}
-
-/// `Dictionary freeze(const std::shared_ptr<Realm>&) const`: a `Dictionary`
-/// over the frozen realm's copy of the collection, or `Dictionary{}`.
-///
-/// # Safety
-///
-/// `ret` is storage for an `object_store::Dictionary`. `this` points to a live `object_store::Dictionary`. `frozen_realm` points to a live `shared_ptr<Realm>`.
-#[export_name = "_ZNK5realm12object_store10Dictionary6freezeERKSt10shared_ptrINS_5RealmEE"]
-pub unsafe extern "C-unwind" fn dictionary_freeze(ret: *mut u8, this: *const u8, frozen_realm: *const [usize; 2]) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let tr = realm_transaction((*frozen_realm)[0] as *mut u8);
-        let mut frozen = SpTemp([0, 0]);
-        transaction_import_copy_of((&raw mut frozen.0).cast(), tr, dict(this).as_ptr());
-        if frozen.0[0] != 0 {
-            let mut r = SpTemp([0, 0]);
-            sp_copy(&mut r.0, frozen_realm);
-            let mut c = SpTemp(core::mem::replace(&mut frozen.0, [0, 0]));
-            super::collection::collection_c1_ptr(ret, &mut r.0, &mut c.0);
-            set_dictionary_vptr(ret);
-        } else {
-            super::collection::collection_c1_type(ret, PROPERTY_TYPE_DICTIONARY);
-            set_dictionary_vptr(ret);
+    /// `get_keys()`: the keys as `Results`.
+    ///
+    /// # Safety
+    /// `results` must be memory for a `Results`.
+    pub(crate) unsafe fn keys(&self, results: *mut u8) {
+        self.verify_attached();
+        self.elements();
+        // SAFETY: same contract. The vtables are those of the adapter and its control block, whose
+        // other fields are written here.
+        unsafe {
+            let keys = InPlaceBlock::<KeyAdapter>::make_shared(&raw const realm_rs_osdict_vt_sp_dka_inplace, |this| {
+                this.write(KeyAdapter {
+                    vptr: (&raw const realm_rs_osdict_vt_dka).add(16),
+                    dictionary: self.core_ptr().clone(),
+                })
+            }); // Throws
+            construct_from_collection(results, self.realm().clone(), keys) // Throws
         }
-        ret
     }
 }
 
@@ -794,10 +412,10 @@ pub unsafe extern "C-unwind" fn dictionary_freeze(ret: *mut u8, this: *const u8,
 ///
 /// `this` points to a live `DictionaryKeyAdapter`.
 #[inline]
-unsafe fn dka_dict<'a>(this: *const u8) -> &'a Dictionary {
+unsafe fn dka_dict<'a>(this: *const u8) -> &'a CoreDictionary {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        Dictionary::from_ptr(*(this.add(DKA_DICT) as *const *mut u8))
+        CoreDictionary::from_ptr(*(this.add(DKA_DICT) as *const *mut u8))
     }
 }
 
@@ -1063,7 +681,7 @@ pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_has_changed(this: *const u8)
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_set_owner_obj(this: *mut u8, obj: *const u8, ck: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        Dictionary::set_owner(dka_dict(this).as_ptr().cast(), &*obj.cast(), ck)
+        CoreDictionary::set_owner(dka_dict(this).as_ptr().cast(), &*obj.cast(), ck)
     }
 }
 /// # Safety
@@ -1073,7 +691,7 @@ pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_set_owner_obj(this: *mut u8,
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_set_owner_parent(this: *mut u8, parent: *mut [*mut u8; 2], index: u64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        Dictionary::set_owner_parent(dka_dict(this).as_ptr().cast(), SharedPtr::from_raw(core::mem::replace(&mut *parent, [core::ptr::null_mut(); 2])), index)
+        CoreDictionary::set_owner_parent(dka_dict(this).as_ptr().cast(), SharedPtr::from_raw(core::mem::replace(&mut *parent, [core::ptr::null_mut(); 2])), index)
     }
 }
 
@@ -1376,7 +994,7 @@ pub unsafe extern "C-unwind" fn change_set_add(this: *mut ChangeSet, arr: *mut R
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         (*arr).push(*key);
-        if (*key).m_type == MIXED_STRING {
+        if (*key).is_type(data_type::STRING) {
             let s = strings_emplace_empty(&raw mut (*this).strings);
             crate::mixed::use_buffer(&mut *(*arr).e.sub(1), &mut *s.cast());
         }
@@ -1558,18 +1176,18 @@ unsafe fn handler_call(h: *mut Handler, c: *const u8) {
         strings_reserve(&raw mut (*cs).strings, max_keys);
 
         if max_keys != 0 {
-            let mut key = m_null();
+            let mut key = Mixed::NULL;
             let prev = (*h).prev_dict[0] as *mut u8;
             for_each_index(set(CCS_DELETIONS), |ndx| {
-                key = Dictionary::from_ptr(prev).get_key(ndx);
+                key = CoreDictionary::from_ptr(prev).get_key(ndx);
                 change_set_add(cs, &raw mut (*cs).deletions, &key);
             });
             for_each_index(set(CCS_INSERTIONS), |ndx| {
-                key = Dictionary::from_ptr((*h).dict).get_key(ndx);
+                key = CoreDictionary::from_ptr((*h).dict).get_key(ndx);
                 change_set_add(cs, &raw mut (*cs).insertions, &key);
             });
             for_each_index(set(CCS_MODIFICATIONS_NEW), |ndx| {
-                key = Dictionary::from_ptr((*h).dict).get_key(ndx);
+                key = CoreDictionary::from_ptr((*h).dict).get_key(ndx);
                 change_set_add(cs, &raw mut (*cs).modifications, &key);
             });
         }
@@ -1693,14 +1311,13 @@ unsafe fn key_paths_destroy(kp: *mut OptKeyPathsRepr) {
 ///
 /// # Safety
 ///
-/// `ret` is storage for a `NotificationToken`. `this` points to a live `object_store::Dictionary`. `cb` points to a live `UniqueFunction`, which is moved from. `key_paths` points to a valid `std::optional<KeyPathArray>`.
-#[export_name = "_ZNR5realm12object_store10Dictionary35add_key_based_notification_callbackENS_4util14UniqueFunctionIFvNS_19DictionaryChangeSetEEEESt8optionalISt6vectorIS8_ISt4pairINS_8TableKeyENS_6ColKeyEESaISC_EESaISE_EEE"]
-pub unsafe extern "C-unwind" fn dictionary_add_key_based_notification_callback(
+/// `ret` is storage for a `NotificationToken`. `cb` points to a live `UniqueFunction`, which is moved from. `key_paths` points to a valid `std::optional<KeyPathArray>`.
+pub(crate) unsafe fn add_key_based_notification_callback(
     ret: *mut u8,
-    this: *mut u8,
+    this: &mut Dictionary,
     cb: *mut *mut u8,
     key_paths: *mut OptKeyPathsRepr,
-) -> *mut u8 {
+) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         // The key path array, moved into a local destroyed last.
@@ -1722,7 +1339,7 @@ pub unsafe extern "C-unwind" fn dictionary_add_key_based_notification_callback(
         let _kp_guard = KeyPaths(kpp);
 
         // NotificationHandler(dict(), std::move(cb))
-        let mut h = Handler { dict: dict(this).as_ptr(), prev_rt: [0, 0], prev_dict: [0, 0], cb: *cb };
+        let mut h = Handler { dict: this.elements().as_ptr(), prev_rt: [0, 0], prev_dict: [0, 0], cb: *cb };
         *cb = core::ptr::null_mut();
         struct HandlerGuard(*mut Handler);
         impl Drop for HandlerGuard {
@@ -1755,10 +1372,8 @@ pub unsafe extern "C-unwind" fn dictionary_add_key_based_notification_callback(
         let imp = block.add(0x10);
         *(imp as *mut *const u8) = (&raw const realm_rs_osdict_vt_impl).add(16);
         (imp.add(8) as *mut Handler).write(h);
-        let mut callback = SpTemp([imp as usize, block as usize]);
+        let mut callback = SharedPtr::from_raw([imp, block]);
 
-        super::collection::collection_add_notification_callback(ret, this, &mut callback.0, kpp);
-        drop(callback);
-        ret
+        this.add_notification_callback(ret, &mut callback, kpp);
     }
 }

@@ -23,7 +23,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use super::handles::{realm_handle_init, RealmHandle};
-use super::set::throw_tsr_mismatch;
+use super::collection::throw_tsr_mismatch;
 use super::wrap_err;
 use crate::cxx::{operator_delete, operator_new, PendingException};
 use crate::db::{sp_add_ref, sp_add_ref_lock, sp_release, sp_weak_add_ref, sp_weak_release};

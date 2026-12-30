@@ -235,6 +235,10 @@ determinism-check: oracle
 
 # ---------------------------------------------------------------------------
 # diff-test — the real gate.
+#
+# Every byte that stands for something must be the same. Unused bytes may differ (see
+# compare_realm.py): they are what the memory had before, so they depend on each allocation of
+# the C++ classes, which Rust types do not repeat. compare-check checks this comparison.
 # ---------------------------------------------------------------------------
 diff-test: oracle hybrid
 	@mkdir -p $(OUT)
@@ -247,11 +251,11 @@ diff-test: oracle hybrid
 	    printf "  $(R)FAIL$(N) %s (query output differs)\n" "$$n"; \
 	    diff $(OUT)/$$n.oracle.txt $(OUT)/$$n.hybrid.txt | head -20 || true; \
 	    fail=1; \
-	  elif $(COMPARE) $(OUT)/$$n.oracle.realm $(OUT)/$$n.hybrid.realm --label-a oracle --label-b hybrid >/dev/null 2>&1; then \
+	  elif $(COMPARE) --skip-padding $(OUT)/$$n.oracle.realm $(OUT)/$$n.hybrid.realm --label-a oracle --label-b hybrid >/dev/null 2>&1; then \
 	    printf "  $(G)pass$(N) %s\n" "$$n"; \
 	  else \
 	    printf "  $(R)FAIL$(N) %s\n" "$$n"; \
-	    $(COMPARE) $(OUT)/$$n.oracle.realm $(OUT)/$$n.hybrid.realm --label-a oracle --label-b hybrid || true; \
+	    $(COMPARE) --skip-padding $(OUT)/$$n.oracle.realm $(OUT)/$$n.hybrid.realm --label-a oracle --label-b hybrid || true; \
 	    fail=1; \
 	  fi; \
 	done; \
@@ -441,13 +445,13 @@ unwind-check: oracle hybrid
 # api-check — random operations through the public C API, and files read by the other stack.
 #
 # The unwind probe reads C++ objects and logs allocations, so it cannot stay as it is
-# when a class gets an ordinary Rust type. This probe knows only `realm.h`. It drives
-# lists, sets and dictionaries at random, the same way in both stacks. Both must print
-# the same outcomes and errors, and write the same file but for unused bytes. Then each
+# when a class gets an ordinary Rust type. These probes know only `realm.h`. They drive
+# lists, sets and dictionaries, and copies, references and callbacks of their handles, at
+# random, the same way in both stacks. Both must print the same outcomes and errors, and write the same file but for unused bytes. Then each
 # stack prints all that is in the files of the other, also in those of diff-test.
 # ---------------------------------------------------------------------------
 # Each name is a file `<name>_probe.cpp`.
-API_PROBES := collections
+API_PROBES := collections handles
 API_SEEDS ?= 200
 
 # $(call api_link,<name of the probe>,<build directory>,<libraries that come first>)

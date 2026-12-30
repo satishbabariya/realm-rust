@@ -1,378 +1,108 @@
 //! `object-store/c_api/dictionary.cpp`: the `realm_dictionary_*` entry points.
 //!
-//! A `realm_dictionary` is laid out like a `realm_list` (`WrapC`, then the
-//! 0x50-byte `object_store::Dictionary`), so the wrapper constructors and
-//! the `realm_object` builder are shared with `list.rs`. What differs:
-//!
-//! * Keys are `realm_value_t`s that must be strings; a nested collection is
-//!   addressed by a key `PathElement`, which owns a `std::string`. Its heap
-//!   buffer (keys over 15 bytes) is allocated after the wrapper and freed
-//!   before the wrapper is freed if the accessor throws, as in the oracle.
-//! * `realm_dictionary_get_keys` returns a `realm_results` (`WrapC`, then
-//!   the 0x2d0-byte `Results`), copy-constructed from the named `keys`.
-//!
-//! The wrapper vtables and the `thread_safe_reference` typeinfo are weak
-//! references, as in `list.rs`: the other c_api objects that build these
-//! wrappers (`object.cpp`, `query.cpp`) still define them.
+//! Keys are `realm_value_t`s that must be strings. An output argument can be null, except where the
+//! C++ function writes it without a check.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use core::mem::{size_of, MaybeUninit};
+
+use super::collection::{from_reference, put, resolve_in, size, CollectionHandle};
 use super::conversion::{check_value_assignable, from_capi, to_capi, RealmValue, RLM_TYPE_STRING};
-use super::list::{
-    build_object, coll, construct_wrapper, new_object, CollectionWrapper, NewGuard, StackColl,
-    COLLECTION_TYPE_DICTIONARY, COLLECTION_TYPE_LIST, REALM_SP, VT_ADDRESS_POINT, WRAPC_COOKIE,
+use super::handles::{
+    new_object, new_results_handle, NewHandle, Ptr, RealmHandle, ResultsHandle, StackResults, WrapC,
 };
-use super::set::{catch_resolve_errors, throw_tsr_mismatch, Ptr};
 use super::wrap_err;
-use crate::abi::layout as L;
-use crate::array_mixed::Mixed;
 use crate::array_string_short::StringData;
-use crate::collection_parent::M;
-use crate::types::OptMixed;
-use crate::obj::Obj;
-use crate::object_store::collection::{
-    collection_c1_move, collection_get_dictionary, collection_get_list, collection_insert_collection,
-    collection_is_valid, collection_size, collection_verify_attached,
-};
-use crate::object_store::dictionary::{
-    dictionary_contains, dictionary_find_any, dictionary_freeze, dictionary_get_keys, dictionary_get_object,
-    dictionary_get_pair, dictionary_insert_any, dictionary_insert_embedded, dictionary_remove_all,
-    dictionary_try_erase, dictionary_try_get_any, StringMixed,
-};
-use crate::object_store::results::{results_copy_c1, results_d1, results_move_c1, results_size};
+use crate::object_store::collection::{Accessor, Dictionary, List};
+use crate::object_store::results::{results_copy_c1, results_size};
+use crate::path_element::PathElement;
 use crate::terminate::terminate;
 use crate::tokenizer::throw_invalid_argument;
-use crate::unicode::{std_string_dispose, std_string_from_bytes};
-use core::mem::{offset_of, size_of, MaybeUninit};
 
-/// `sizeof(Results)`.
-const RESULTS_SIZE: usize = 0x2d0;
-/// `realm_dictionary::thread_safe_reference`: `realm_thread_safe_reference`
-/// (vptr, cookie), then its `ThreadSafeReference` base.
-const TSR_BASE: usize = 0x10;
-/// `get_property`'s `REALM_TERMINATE` line in `dictionary.cpp`.
-const GET_PROPERTY_LINE: i64 = 21;
+/// `realm_dictionary_t`
+type DictionaryHandle = CollectionHandle<Dictionary>;
+type ListHandle = CollectionHandle<List>;
+
 const DICTIONARY_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/dictionary.cpp\0");
-const STRING_KEYS_ONLY: &[u8] = b"Only string keys are supported in dictionaries";
-
-/// `realm_results`: `WrapC`, then the `Results` (which has no vptr).
-#[repr(C)]
-pub(super) struct ResultsWrapper {
-    pub(super) vptr: *const u8,
-    pub(super) cookie: u64,
-    pub(super) results: [usize; RESULTS_SIZE / 8],
-}
-const _: () = assert!(size_of::<ResultsWrapper>() == 0x2e0);
-const _: () = assert!(offset_of!(ResultsWrapper, results) == 0x10);
-
-core::arch::global_asm!(
-    r#"
-    .weak _ZTV10realm_list
-    .weak _ZTV16realm_dictionary
-    .weak _ZTV13realm_results
-    .weak _ZTI27realm_thread_safe_reference
-    .weak _ZTIN16realm_dictionary21thread_safe_referenceE
-    .section .data.rel.ro.realm_rs_capi_dict_refs,"aw"
-    .p2align 3
-    .globl realm_rs_capi_dict_refs
-    .hidden realm_rs_capi_dict_refs
-realm_rs_capi_dict_refs:
-    .quad _ZTV10realm_list
-    .quad _ZTV16realm_dictionary
-    .quad _ZTV13realm_results
-    .quad _ZTI27realm_thread_safe_reference
-    .quad _ZTIN16realm_dictionary21thread_safe_referenceE
-    .text
-"#,
-    options(att_syntax)
-);
-
-/// The data words above, by name.
-#[repr(C)]
-struct Refs {
-    vt_realm_list: *const u8,
-    vt_realm_dictionary: *const u8,
-    vt_realm_results: *const u8,
-    ti_tsr: *const u8,
-    ti_dict_tsr: *const u8,
-}
-
-extern "C-unwind" {
-    static realm_rs_capi_dict_refs: Refs;
-
-    #[link_name = "_ZSt19__throw_logic_errorPKc"]
-    fn throw_logic_error(what: *const u8) -> !;
-}
-
-extern "C" {
-    fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
-}
-
-fn refs() -> &'static Refs {
-    // SAFETY: the data words are written once by the linker and never
-    // mutated; reading them is a plain load.
-    unsafe { &realm_rs_capi_dict_refs }
-}
-
-fn to_mixed(m: M) -> Mixed {
-    Mixed { m_type: m.m_type, _pad: m._pad, w: m.w }
-}
-
-fn to_m(m: Mixed) -> M {
-    M { m_type: m.m_type, _pad: m._pad, w: m.w }
-}
 
 /// `StringData k{key.string.data, key.string.size}`, whatever the type.
 fn key_string(key: &RealmValue) -> StringData {
-    // SAFETY: a `realm_value_t` from C is plain bytes; its first two words
-    // are the string member of the union (read even when another member is
-    // active, as the oracle does).
+    // SAFETY: a `realm_value_t` from C is plain bytes. Its first two words are the string.
     let w = unsafe { key.u.assume_init() };
     StringData { data: w[0] as *const u8, size: w[1] as usize }
 }
 
-/// `if (key.type != RLM_TYPE_STRING) throw InvalidArgument{...}`, then the key.
+/// The key, or an exception if it is not a string.
 fn string_key(key: &RealmValue) -> StringData {
     if key.ty != RLM_TYPE_STRING {
-        throw_invalid_argument(STRING_KEYS_ONLY);
+        throw_invalid_argument(b"Only string keys are supported in dictionaries");
     }
     key_string(key)
 }
 
-/// A `PathElement(StringData)` temporary: a key holding a `std::string`. A
-/// short string points into the element itself, so it is built in place
-/// and never moved afterwards; dropping it disposes the string.
-#[repr(C)]
-struct KeyElement {
-    /// The union: `int_val`, or the `std::string` of a key.
-    string: [u64; 4],
-    ty: i32,
-    _pad: u32,
-}
-const _: () = assert!(size_of::<KeyElement>() == L::PathElement_SIZE);
-const _: () = assert!(offset_of!(KeyElement, string) == L::PathElement_string_val);
-const _: () = assert!(offset_of!(KeyElement, ty) == L::PathElement_m_type);
-impl KeyElement {
-    /// An element that owns nothing yet (an index type, so dropping it does
-    /// not dispose a string).
-    fn empty() -> Self {
-        KeyElement { string: [0; 4], ty: L::PathElement_Type_index, _pad: 0 }
-    }
-    /// Build the key string from `k`, as `std::string(k.data(), k.size())`.
-    ///
-    /// # Safety
-    /// `self` holds no string yet and stays where it is until dropped; `k`
-    /// is null with size 0, or `k.size` readable bytes.
-    unsafe fn init(&mut self, k: StringData) {
-        if k.data.is_null() && k.size != 0 {
-            // SAFETY: throws std::logic_error; `self` owns nothing yet.
-            unsafe { throw_logic_error(c"basic_string: construction from null is not valid".as_ptr().cast()) };
-        }
-        let bytes: &[u8] = if k.size == 0 {
-            &[]
-        } else {
-            // SAFETY: `k` points at `k.size` readable bytes.
-            unsafe { core::slice::from_raw_parts(k.data, k.size) }
-        };
-        // SAFETY: `string` is the 32-byte string slot, unconstructed.
-        unsafe { std_string_from_bytes(self.string.as_mut_ptr().cast(), bytes) };
-        self.ty = L::PathElement_Type_key;
-    }
-    fn as_ptr(&self) -> *const u8 {
-        (self as *const Self).cast()
-    }
-}
-impl Drop for KeyElement {
-    fn drop(&mut self) {
-        if self.ty == L::PathElement_Type_key {
-            // SAFETY: a key element holds a string built by `init`.
-            unsafe { std_string_dispose(self.string.as_mut_ptr().cast()) };
-        }
-    }
-}
-
-/// A stack `Results`, destroyed with the scope once constructed.
-#[repr(C, align(8))]
-pub(super) struct StackResults {
-    buf: [u8; RESULTS_SIZE],
-    pub(super) live: bool,
-}
-impl StackResults {
-    pub(super) fn new() -> Self {
-        StackResults { buf: [0; RESULTS_SIZE], live: false }
-    }
-    pub(super) fn ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr()
-    }
-}
-impl Drop for StackResults {
-    fn drop(&mut self) {
-        if self.live {
-            self.live = false;
-            // SAFETY: `live` says a Results was constructed in `buf`.
-            unsafe { results_d1(self.buf.as_mut_ptr()) }
-        }
-    }
-}
-
-/// `new realm_list_t{dict->get_list(k)}` (or the dictionary counterpart):
-/// the wrapper first, then the key element, then the accessor straight into
-/// the by-value argument. The argument is destroyed before the element.
-///
-/// # Safety
-/// `dict` is a `realm_dictionary`; `k` is a readable string.
-unsafe fn new_nested(dict: *const u8, k: StringData, nested_dict: bool) -> *mut u8 {
-    let g = NewGuard::alloc(size_of::<CollectionWrapper>());
-    let mut path = KeyElement::empty();
-    // SAFETY: `path` is fresh and stays in place; `k` is readable.
-    unsafe { path.init(k) };
-    let mut arg = StackColl::new(nested_dict);
-    if nested_dict {
-        // SAFETY: `dict` is a realm_dictionary; `arg` receives the value.
-        unsafe { collection_get_dictionary(arg.ptr(), coll(dict), path.as_ptr()) };
-    } else {
-        // SAFETY: as above.
-        unsafe { collection_get_list(arg.ptr(), coll(dict), path.as_ptr()) };
-    }
-    arg.live = true;
-    let p = g.release();
-    let r = refs();
-    let vt = if nested_dict { r.vt_realm_dictionary } else { r.vt_realm_list };
-    // SAFETY: `p` is unconstructed and `arg` live.
-    unsafe { construct_wrapper(p, &mut arg, vt) };
-    p
-}
-
-/// `new realm_dictionary_t{std::move(d)}` for a named `d`: the wrapper is
-/// allocated, the by-value argument move-constructed from `d`, the base
-/// from the argument, which is then destroyed.
-///
-/// # Safety
-/// `d` holds a live `Dictionary`.
-unsafe fn new_dictionary_wrapper(d: &mut StackColl) -> *mut u8 {
-    let g = NewGuard::alloc(size_of::<CollectionWrapper>());
-    let mut arg = StackColl::new(true);
-    // The inline Dictionary move: the Collection move, plus a vptr that the
-    // wrapper's own vptr store replaces.
-    // SAFETY: `d` is live, `arg` is unconstructed.
-    unsafe { collection_c1_move(arg.ptr(), d.ptr()) };
-    arg.live = true;
-    let p = g.release();
-    // SAFETY: `p` is unconstructed and `arg` live.
-    unsafe { construct_wrapper(p, &mut arg, refs().vt_realm_dictionary) };
-    p
-}
-
 /// `bool realm_dictionary_size(const realm_dictionary_t*, size_t* out_size)`
-///
-/// # Safety
-/// `dict` is a `realm_dictionary`; `out_size` is null or writable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_size(dict: *const u8, out_size: *mut usize) -> bool {
-    wrap_err(|| {
-        // SAFETY: `dict` is a realm_dictionary.
-        let size = unsafe { collection_size(coll(dict)) };
-        if !out_size.is_null() {
-            // SAFETY: non-null out-parameters are writable.
-            unsafe { *out_size = size };
-        }
-        true
-    })
+pub(crate) extern "C-unwind" fn realm_dictionary_size(
+    dict: &DictionaryHandle,
+    out_size: Option<&mut MaybeUninit<usize>>,
+) -> bool {
+    size(&dict.value, out_size)
 }
 
 /// `bool realm_dictionary_get_property(const realm_dictionary_t*, realm_property_info_t*)`:
 /// `REALM_TERMINATE("Not implemented yet.")`.
-///
-/// # Safety
-/// Always terminates.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_get_property(_dict: *const u8, _out: *mut u8) -> bool {
-    let mut none = [0usize; 2];
-    // SAFETY: both strings are NUL-terminated and the list of printables
-    // is empty.
-    unsafe {
-        terminate(c"Not implemented yet.".as_ptr().cast(), DICTIONARY_CPP.as_ptr(), GET_PROPERTY_LINE, &mut none)
-    }
+pub(crate) extern "C-unwind" fn realm_dictionary_get_property(_dict: *const u8, _out: *mut u8) -> bool {
+    // SAFETY: both strings end with a NUL, and there are no values.
+    unsafe { terminate(c"Not implemented yet.".as_ptr().cast(), DICTIONARY_CPP.as_ptr(), 21, &mut [0; 2]) }
 }
 
 /// `bool realm_dictionary_find(const realm_dictionary_t*, realm_value_t key, realm_value_t* out_value, bool* out_found)`:
-/// a non-string key is simply not found (checked before anything can throw).
+/// a key that is not a string is not found.
 ///
 /// # Safety
-/// `dict` is a `realm_dictionary`; the out-parameters are null or writable.
+/// The key must be readable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_find(
-    dict: *const u8,
+pub(crate) unsafe extern "C-unwind" fn realm_dictionary_find(
+    dict: &DictionaryHandle,
     key: RealmValue,
-    out_value: *mut RealmValue,
-    out_found: *mut bool,
+    out_value: Option<&mut MaybeUninit<RealmValue>>,
+    out_found: Option<&mut MaybeUninit<bool>>,
 ) -> bool {
     if key.ty != RLM_TYPE_STRING {
-        if !out_found.is_null() {
-            // SAFETY: non-null out-parameters are writable.
-            unsafe { *out_found = false };
-        }
+        put(out_found, false);
         return true;
     }
     wrap_err(|| {
-        // SAFETY: `dict` is a realm_dictionary.
-        unsafe { collection_verify_attached(coll(dict)) };
-        // Zeroed, not uninitialised: a disengaged result writes only the
-        // flag, and an all-zero `OptMixed` (null Mixed, disengaged) is valid.
-        let mut val = MaybeUninit::<OptMixed>::zeroed();
-        // SAFETY: `dict` is a realm_dictionary; `val` is the sret slot, fully
-        // initialised before the call and only overwritten by it.
-        let val = unsafe {
-            dictionary_try_get_any(val.as_mut_ptr(), coll(dict), key_string(&key));
-            val.assume_init()
-        };
-        let found = val.engaged;
-        if found && !out_value.is_null() {
-            // SAFETY: the value came from the dictionary; the out-parameter
-            // is writable.
-            unsafe { *out_value = to_capi(&to_m(val.v)) };
+        dict.value.verify_attached(); // Throws
+        // SAFETY: same contract.
+        let value = unsafe { dict.value.try_get_any(key_string(&key)) }; // Throws
+        if let (Some(value), Some(out)) = (&value, out_value) {
+            out.write(to_capi(value));
         }
-        if !out_found.is_null() {
-            // SAFETY: non-null out-parameters are writable.
-            unsafe { *out_found = found };
-        }
+        put(out_found, value.is_some());
         true
     })
 }
 
 /// `bool realm_dictionary_get(const realm_dictionary_t*, size_t index, realm_value_t* out_key, realm_value_t* out_value)`
-///
-/// # Safety
-/// `dict` is a `realm_dictionary`; the out-parameters are null or writable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_get(
-    dict: *const u8,
+pub(crate) extern "C-unwind" fn realm_dictionary_get(
+    dict: &DictionaryHandle,
     index: usize,
-    out_key: *mut RealmValue,
-    out_value: *mut RealmValue,
+    out_key: Option<&mut MaybeUninit<RealmValue>>,
+    out_value: Option<&mut MaybeUninit<RealmValue>>,
 ) -> bool {
     wrap_err(|| {
-        let mut pair = MaybeUninit::<StringMixed>::uninit();
-        // SAFETY: `dict` is a realm_dictionary; `pair` is the sret slot.
-        let pair = unsafe {
-            collection_verify_attached(coll(dict));
-            dictionary_get_pair(pair.as_mut_ptr(), coll(dict), index);
-            pair.assume_init()
-        };
-        if !out_key.is_null() {
-            let key = RealmValue {
-                u: MaybeUninit::new([pair.key.data as u64, pair.key.size as u64]),
-                ty: RLM_TYPE_STRING,
-                _pad: MaybeUninit::uninit(),
-            };
-            // SAFETY: non-null out-parameters are writable.
-            unsafe { *out_key = key };
+        let (key, value) = dict.value.pair(index); // Throws
+        if let Some(out) = out_key {
+            let key = MaybeUninit::new([key.data as u64, key.size as u64]);
+            out.write(RealmValue { u: key, ty: RLM_TYPE_STRING, _pad: MaybeUninit::uninit() });
         }
-        if !out_value.is_null() {
-            // SAFETY: the value came from the dictionary; the out-parameter
-            // is writable.
-            unsafe { *out_value = to_capi(&to_m(pair.value)) };
+        if let Some(out) = out_value {
+            out.write(to_capi(&value));
         }
         true
     })
@@ -381,33 +111,23 @@ pub unsafe extern "C-unwind" fn realm_dictionary_get(
 /// `bool realm_dictionary_insert(realm_dictionary_t*, realm_value_t key, realm_value_t value, size_t* out_index, bool* out_inserted)`
 ///
 /// # Safety
-/// `dict` is a `realm_dictionary`; the out-parameters are null or writable.
+/// The key and the data of a string or binary in `value` must be readable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_insert(
-    dict: *mut u8,
+pub(crate) unsafe extern "C-unwind" fn realm_dictionary_insert(
+    dict: &DictionaryHandle,
     key: RealmValue,
     value: RealmValue,
-    out_index: *mut usize,
-    out_inserted: *mut bool,
+    out_index: Option<&mut MaybeUninit<usize>>,
+    out_inserted: Option<&mut MaybeUninit<bool>>,
 ) -> bool {
-    wrap_err(|| {
-        let k = string_key(&key);
-        // SAFETY: `value` is a by-value realm_value_t.
-        let val = unsafe { from_capi(value) };
-        // SAFETY: `dict` is a realm_dictionary.
-        let r = unsafe {
-            check_value_assignable(coll(dict), &val);
-            dictionary_insert_any(coll(dict), k, to_mixed(val))
-        };
-        if !out_index.is_null() {
-            // SAFETY: non-null out-parameters are writable.
-            unsafe { *out_index = r.index };
-        }
-        if !out_inserted.is_null() {
-            // The pair's bool is the low byte of its second word.
-            // SAFETY: as above.
-            unsafe { *out_inserted = r.inserted as u8 != 0 };
-        }
+    // SAFETY: same contract.
+    wrap_err(|| unsafe {
+        let key = string_key(&key); // Throws
+        let value = from_capi(value);
+        check_value_assignable(&dict.value, &value); // Throws
+        let (index, inserted) = dict.value.insert_any(key, value); // Throws
+        put(out_index, index);
+        put(out_inserted, inserted);
         true
     })
 }
@@ -415,189 +135,164 @@ pub unsafe extern "C-unwind" fn realm_dictionary_insert(
 /// `realm_object_t* realm_dictionary_insert_embedded(realm_dictionary_t*, realm_value_t key)`
 ///
 /// # Safety
-/// `dict` is a `realm_dictionary`.
+/// The key must be readable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_insert_embedded(dict: *mut u8, key: RealmValue) -> *mut u8 {
-    wrap_err(|| {
-        let k = string_key(&key);
-        let make = |o: *mut Obj| {
-            // SAFETY: `dict` is a realm_dictionary; `o` is the sret slot for
-            // the returned Obj.
-            unsafe { dictionary_insert_embedded(o.cast(), coll(dict), k) };
-        };
-        // SAFETY: `dict` is a realm_dictionary and `make` fills the Obj.
-        Ptr(unsafe { new_object(dict, make) })
+pub(crate) unsafe extern "C-unwind" fn realm_dictionary_insert_embedded(dict: &DictionaryHandle, key: RealmValue) -> *mut u8 {
+    // SAFETY: same contract. The object is one of this realm.
+    wrap_err(|| unsafe {
+        let obj = dict.value.insert_embedded(string_key(&key)); // Throws
+        Ptr(new_object(dict.value.realm(), &obj)) // Throws
     })
     .0
 }
 
-/// `dict->insert_collection(k, ty)`, then the nested accessor; the first key
-/// element is gone before the wrapper is allocated.
+/// The nested collection at a key.
 ///
 /// # Safety
-/// `dict` is a `realm_dictionary`.
-unsafe fn insert_then_get(dict: *mut u8, key: &RealmValue, nested_dict: bool) -> *mut u8 {
-    wrap_err(|| {
-        let k = string_key(key);
-        let ty = if nested_dict { COLLECTION_TYPE_DICTIONARY } else { COLLECTION_TYPE_LIST };
-        {
-            let mut path = KeyElement::empty();
-            // SAFETY: `path` is fresh and stays in place; `k` is readable.
-            unsafe { path.init(k) };
-            // SAFETY: `dict` is a realm_dictionary, `path` a live element.
-            unsafe { collection_insert_collection(coll(dict), path.as_ptr(), ty) };
-        }
-        // SAFETY: `dict` is a realm_dictionary.
-        Ptr(unsafe { new_nested(dict, k, nested_dict) })
+/// The key must be readable.
+unsafe fn nested<T: Accessor>(dict: &Dictionary, key: StringData) -> Option<Box<CollectionHandle<T>>> {
+    // SAFETY: same contract.
+    let key = unsafe { key.as_bytes().unwrap_or_default() };
+    Some(CollectionHandle::new(PathElement::with_key(key, |element| dict.nested(element)))) // Throws
+}
+
+/// A new nested collection at a key.
+///
+/// # Safety
+/// The key must be readable.
+unsafe fn insert_nested<T: Accessor>(dict: &Dictionary, key: &RealmValue) -> Option<Box<CollectionHandle<T>>> {
+    // SAFETY: same contract.
+    wrap_err(|| unsafe {
+        let key = string_key(key); // Throws
+        PathElement::with_key(key.as_bytes().unwrap_or_default(), |element| dict.insert_collection(element, T::KIND)); // Throws
+        nested(dict, key) // Throws
     })
-    .0
 }
 
 /// `realm_list_t* realm_dictionary_insert_list(realm_dictionary_t*, realm_value_t key)`
 ///
 /// # Safety
-/// `dict` is a `realm_dictionary`.
+/// The key must be readable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_insert_list(dict: *mut u8, key: RealmValue) -> *mut u8 {
-    // SAFETY: forwarded caller contract.
-    unsafe { insert_then_get(dict, &key, false) }
+pub(crate) unsafe extern "C-unwind" fn realm_dictionary_insert_list(
+    dict: &DictionaryHandle,
+    key: RealmValue,
+) -> Option<Box<ListHandle>> {
+    // SAFETY: same contract.
+    unsafe { insert_nested(&dict.value, &key) }
 }
 
 /// `realm_dictionary_t* realm_dictionary_insert_dictionary(realm_dictionary_t*, realm_value_t key)`
 ///
 /// # Safety
-/// `dict` is a `realm_dictionary`.
+/// The key must be readable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_insert_dictionary(dict: *mut u8, key: RealmValue) -> *mut u8 {
-    // SAFETY: forwarded caller contract.
-    unsafe { insert_then_get(dict, &key, true) }
+pub(crate) unsafe extern "C-unwind" fn realm_dictionary_insert_dictionary(
+    dict: &DictionaryHandle,
+    key: RealmValue,
+) -> Option<Box<DictionaryHandle>> {
+    // SAFETY: same contract.
+    unsafe { insert_nested(&dict.value, &key) }
 }
 
 /// `realm_list_t* realm_dictionary_get_list(realm_dictionary_t*, realm_value_t key)`
 ///
 /// # Safety
-/// `dict` is a `realm_dictionary`.
+/// The key must be readable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_get_list(dict: *mut u8, key: RealmValue) -> *mut u8 {
-    wrap_err(|| {
-        let k = string_key(&key);
-        // SAFETY: `dict` is a realm_dictionary.
-        Ptr(unsafe { new_nested(dict, k, false) })
-    })
-    .0
+pub(crate) unsafe extern "C-unwind" fn realm_dictionary_get_list(
+    dict: &DictionaryHandle,
+    key: RealmValue,
+) -> Option<Box<ListHandle>> {
+    // SAFETY: same contract.
+    wrap_err(|| unsafe { nested(&dict.value, string_key(&key)) })
 }
 
 /// `realm_dictionary_t* realm_dictionary_get_dictionary(realm_dictionary_t*, realm_value_t key)`
 ///
 /// # Safety
-/// `dict` is a `realm_dictionary`.
+/// The key must be readable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_get_dictionary(dict: *mut u8, key: RealmValue) -> *mut u8 {
-    wrap_err(|| {
-        let k = string_key(&key);
-        // SAFETY: `dict` is a realm_dictionary.
-        Ptr(unsafe { new_nested(dict, k, true) })
-    })
-    .0
+pub(crate) unsafe extern "C-unwind" fn realm_dictionary_get_dictionary(
+    dict: &DictionaryHandle,
+    key: RealmValue,
+) -> Option<Box<DictionaryHandle>> {
+    // SAFETY: same contract.
+    wrap_err(|| unsafe { nested(&dict.value, string_key(&key)) })
 }
 
-/// `realm_object_t* realm_dictionary_get_linked_object(realm_dictionary_t*, realm_value_t key)`:
-/// the object is fetched first and the wrapper allocated only when it holds
-/// a table (`Obj::operator bool`).
+/// `realm_object_t* realm_dictionary_get_linked_object(realm_dictionary_t*, realm_value_t key)`: null
+/// for a null link.
 ///
 /// # Safety
-/// `dict` is a `realm_dictionary`.
+/// The key must be readable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_get_linked_object(dict: *mut u8, key: RealmValue) -> *mut u8 {
-    wrap_err(|| {
-        let k = string_key(&key);
-        let mut o = MaybeUninit::<Obj>::uninit();
-        // SAFETY: `dict` is a realm_dictionary; `o` is the sret slot.
-        let o = unsafe {
-            dictionary_get_object(o.as_mut_ptr().cast(), coll(dict), k);
-            o.assume_init()
-        };
-        if o.table_ref().table.is_null() {
-            return Ptr(core::ptr::null_mut());
+pub(crate) unsafe extern "C-unwind" fn realm_dictionary_get_linked_object(dict: &DictionaryHandle, key: RealmValue) -> *mut u8 {
+    // SAFETY: same contract. The object is one of this realm.
+    wrap_err(|| unsafe {
+        let obj = dict.value.object(string_key(&key)); // Throws
+        if obj.table_ref().table.is_null() {
+            return Ptr::default();
         }
-        let g = NewGuard::alloc(size_of::<super::list::ObjectWrapper>());
-        // SAFETY: `dict` is a realm_dictionary and `o` a constructed Obj.
-        Ptr(unsafe { build_object(g, dict, &o) })
+        Ptr(new_object(dict.value.realm(), &obj)) // Throws
     })
     .0
 }
 
 /// `bool realm_dictionary_erase(realm_dictionary_t*, realm_value_t key, bool* out_erased)`:
-/// a non-string key erases nothing.
+/// nothing to erase for a key that is not a string.
 ///
 /// # Safety
-/// `dict` is a `realm_dictionary`; `out_erased` is null or writable.
+/// The key must be readable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_erase(dict: *mut u8, key: RealmValue, out_erased: *mut bool) -> bool {
-    wrap_err(|| {
-        let erased = if key.ty == RLM_TYPE_STRING {
-            // SAFETY: `dict` is a realm_dictionary.
-            unsafe { dictionary_try_erase(coll(dict), key_string(&key)) }
-        } else {
-            false
-        };
-        if !out_erased.is_null() {
-            // SAFETY: non-null out-parameters are writable.
-            unsafe { *out_erased = erased };
-        }
+pub(crate) unsafe extern "C-unwind" fn realm_dictionary_erase(
+    dict: &DictionaryHandle,
+    key: RealmValue,
+    out_erased: Option<&mut MaybeUninit<bool>>,
+) -> bool {
+    // SAFETY: same contract.
+    wrap_err(|| unsafe {
+        put(out_erased, key.ty == RLM_TYPE_STRING && dict.value.try_erase(key_string(&key))); // Throws
         true
     })
 }
 
-/// `bool realm_dictionary_get_keys(realm_dictionary_t*, size_t* out_size, realm_results_t** out_keys)`:
-/// both out-parameters are written unchecked. The size is stored before the
-/// wrapper is allocated, the handle before its by-value argument and `keys`
-/// are destroyed.
-///
-/// # Safety
-/// `dict` is a `realm_dictionary`; `out_size` and `out_keys` are writable.
+/// `bool realm_dictionary_get_keys(realm_dictionary_t*, size_t* out_size, realm_results_t** out_keys)`
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_get_keys(
-    dict: *mut u8,
-    out_size: *mut usize,
-    out_keys: *mut *mut u8,
+pub(crate) extern "C-unwind" fn realm_dictionary_get_keys(
+    dict: &DictionaryHandle,
+    out_size: &mut MaybeUninit<usize>,
+    out_keys: &mut MaybeUninit<*mut u8>,
 ) -> bool {
-    wrap_err(|| {
+    // SAFETY: each `Results` is built in memory for one, where it stays.
+    wrap_err(|| unsafe {
         let mut keys = StackResults::new();
-        // SAFETY: `dict` is a realm_dictionary; `keys` is unconstructed.
-        unsafe { dictionary_get_keys(keys.ptr(), coll(dict)) };
-        keys.live = true;
-        // SAFETY: `keys` is live; `out_size` is writable.
-        unsafe { *out_size = results_size(keys.ptr()) };
-        let g = NewGuard::alloc(size_of::<ResultsWrapper>());
-        let mut arg = StackResults::new();
-        // SAFETY: `keys` is live, `arg` unconstructed.
-        unsafe { results_copy_c1(arg.ptr(), keys.ptr()) };
-        arg.live = true;
-        let p = g.release();
-        let w = p.cast::<ResultsWrapper>();
-        // SAFETY: `p` is an unconstructed 0x2e0-byte block and `arg` live;
-        // the vtable address is only stored; `out_keys` is writable.
-        unsafe {
-            (&raw mut (*w).cookie).write(WRAPC_COOKIE);
-            results_move_c1(p.wrapping_add(offset_of!(ResultsWrapper, results)), arg.ptr());
-            (&raw mut (*w).vptr).write(refs().vt_realm_results.wrapping_add(VT_ADDRESS_POINT));
-            *out_keys = p;
-        }
+        dict.value.keys(keys.ptr()); // Throws
+        keys.built();
+        out_size.write(results_size(keys.ptr())); // Throws
+        let handle = NewHandle::alloc(size_of::<ResultsHandle>());
+        let mut copy = StackResults::new();
+        results_copy_c1(copy.ptr(), keys.ptr()); // Throws
+        copy.built();
+        out_keys.write(new_results_handle(handle, &mut copy));
         true
     })
 }
 
 /// `bool realm_dictionary_contains_key(const realm_dictionary_t*, realm_value_t key, bool* found)`:
-/// the key's string member is used whatever its type.
+/// this reads the string of the key whatever its type is.
 ///
 /// # Safety
-/// `dict` is a `realm_dictionary`; `found` is writable.
+/// The key must be readable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_contains_key(dict: *const u8, key: RealmValue, found: *mut bool) -> bool {
-    wrap_err(|| {
-        // SAFETY: `dict` is a realm_dictionary; `found` is writable.
-        unsafe { *found = dictionary_contains(coll(dict), key_string(&key)) };
+pub(crate) unsafe extern "C-unwind" fn realm_dictionary_contains_key(
+    dict: &DictionaryHandle,
+    key: RealmValue,
+    found: &mut MaybeUninit<bool>,
+) -> bool {
+    // SAFETY: same contract.
+    wrap_err(|| unsafe {
+        found.write(dict.value.contains(key_string(&key))); // Throws
         true
     })
 }
@@ -605,113 +300,50 @@ pub unsafe extern "C-unwind" fn realm_dictionary_contains_key(dict: *const u8, k
 /// `bool realm_dictionary_contains_value(const realm_dictionary_t*, realm_value_t value, size_t* index)`
 ///
 /// # Safety
-/// `dict` is a `realm_dictionary`; `index` is writable.
+/// The data of a string or binary in `value` must be readable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_contains_value(
-    dict: *const u8,
+pub(crate) unsafe extern "C-unwind" fn realm_dictionary_contains_value(
+    dict: &DictionaryHandle,
     value: RealmValue,
-    index: *mut usize,
+    index: &mut MaybeUninit<usize>,
 ) -> bool {
-    wrap_err(|| {
-        // SAFETY: `value` is a by-value realm_value_t.
-        let val = unsafe { from_capi(value) };
-        // SAFETY: `dict` is a realm_dictionary; `index` is writable.
-        unsafe { *index = dictionary_find_any(coll(dict), to_mixed(val)) };
+    // SAFETY: same contract.
+    wrap_err(|| unsafe {
+        index.write(dict.value.find_any(from_capi(value))); // Throws
         true
     })
 }
 
-/// `bool realm_dictionary_clear(realm_dictionary_t*)`: `Dictionary::remove_all()`.
-///
-/// # Safety
-/// `dict` is a `realm_dictionary`.
+/// `bool realm_dictionary_clear(realm_dictionary_t*)`
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_clear(dict: *mut u8) -> bool {
+pub(crate) extern "C-unwind" fn realm_dictionary_clear(dict: &DictionaryHandle) -> bool {
     wrap_err(|| {
-        // SAFETY: `dict` is a realm_dictionary.
-        unsafe { dictionary_remove_all(coll(dict)) };
+        dict.value.remove_all(); // Throws
         true
     })
 }
 
 /// `realm_dictionary_t* realm_dictionary_from_thread_safe_reference(const realm_t*, realm_thread_safe_reference_t*)`
-///
-/// # Safety
-/// `realm` is a `realm_t`; `tsr` is null or a `realm_thread_safe_reference`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_from_thread_safe_reference(realm: *const u8, tsr: *mut u8) -> *mut u8 {
-    wrap_err(|| {
-        let r = refs();
-        // dynamic_cast<realm_dictionary::thread_safe_reference*>(tsr); without
-        // the class's typeinfo in the link no such object can exist.
-        let dtsr = if tsr.is_null() || r.ti_dict_tsr.is_null() {
-            core::ptr::null_mut()
-        } else {
-            // SAFETY: `tsr` is a polymorphic realm_thread_safe_reference.
-            unsafe { __dynamic_cast(tsr, r.ti_tsr, r.ti_dict_tsr, 0) }
-        };
-        if dtsr.is_null() {
-            // SAFETY: throws a LogicError; nothing is held yet.
-            throw_tsr_mismatch();
-        }
-        let mut d = StackColl::new(true);
-        // SAFETY: `dtsr` is a realm_dictionary::thread_safe_reference,
-        // `realm` a realm_t, `d` unconstructed.
-        unsafe { crate::object_store::thread_safe_reference::tsr_resolve_dictionary(d.ptr(), &mut *dtsr.wrapping_add(TSR_BASE).cast(), &*realm.wrapping_add(REALM_SP).cast()) };
-        d.live = true;
-        // SAFETY: `d` is live.
-        Ptr(unsafe { new_dictionary_wrapper(&mut d) })
-    })
-    .0
+pub(crate) extern "C-unwind" fn realm_dictionary_from_thread_safe_reference(
+    realm: &RealmHandle,
+    reference: Option<&WrapC>,
+) -> Option<Box<DictionaryHandle>> {
+    from_reference(realm, reference)
 }
 
-/// `bool realm_dictionary_resolve_in(const realm_dictionary_t*, const realm_t*, realm_dictionary_t** resolved)`:
-/// `NoSuchTable` and `KeyNotFound` resolve to null.
-///
-/// # Safety
-/// `from_dict` is a `realm_dictionary`, `target_realm` a `realm_t`,
-/// `resolved` writable.
+/// `bool realm_dictionary_resolve_in(const realm_dictionary_t*, const realm_t*, realm_dictionary_t** resolved)`
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_resolve_in(
-    from_dict: *const u8,
-    target_realm: *const u8,
-    resolved: *mut *mut u8,
+pub(crate) extern "C-unwind" fn realm_dictionary_resolve_in(
+    from_dict: &DictionaryHandle,
+    target_realm: &RealmHandle,
+    resolved: &mut MaybeUninit<Option<Box<DictionaryHandle>>>,
 ) -> bool {
-    wrap_err(|| {
-        let caught = catch_resolve_errors(|| {
-            let mut frozen = StackColl::new(true);
-            let realm = target_realm.wrapping_add(REALM_SP) as *const [usize; 2];
-            // SAFETY: `from_dict` is a realm_dictionary, `realm` the target's
-            // shared_ptr<Realm>, `frozen` unconstructed.
-            unsafe { dictionary_freeze(frozen.ptr(), coll(from_dict), realm) };
-            frozen.live = true;
-            // SAFETY: `frozen` is live.
-            let out = if unsafe { collection_is_valid(frozen.ptr()) } {
-                // SAFETY: `frozen` is live.
-                unsafe { new_dictionary_wrapper(&mut frozen) }
-            } else {
-                core::ptr::null_mut()
-            };
-            // SAFETY: `resolved` is writable.
-            unsafe { *resolved = out };
-        });
-        if caught {
-            // SAFETY: `resolved` is writable.
-            unsafe { *resolved = core::ptr::null_mut() };
-        }
-        true
-    })
+    resolve_in(from_dict, target_realm, resolved)
 }
 
 /// `bool realm_dictionary_is_valid(const realm_dictionary_t*)`
-///
-/// # Safety
-/// `dict` is null or a `realm_dictionary`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_dictionary_is_valid(dict: *const u8) -> bool {
-    if dict.is_null() {
-        return false;
-    }
-    // SAFETY: `dict` is a realm_dictionary.
-    unsafe { collection_is_valid(coll(dict)) }
+pub(crate) extern "C-unwind" fn realm_dictionary_is_valid(dict: Option<&DictionaryHandle>) -> bool {
+    dict.is_some_and(|dict| dict.value.is_valid())
 }

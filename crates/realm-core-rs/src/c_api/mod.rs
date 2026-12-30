@@ -8,6 +8,7 @@ pub mod conversion;
 pub mod error;
 pub mod logging;
 pub mod scheduler;
+pub mod collection;
 pub mod set;
 pub mod list;
 pub mod handles;

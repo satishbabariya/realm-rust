@@ -31,7 +31,7 @@ pub(crate) mod ops;
 pub(crate) use core_impl::*;
 pub(crate) use access::results_size;
 pub(crate) use access::{
-    results_get_any, results_get_dictionary, results_get_list, results_get_obj, results_get_table,
+    results_get_any, results_get_nested, results_get_obj, results_get_table,
     results_index_of_mixed, results_index_of_obj, results_is_frozen, results_is_valid,
 };
 pub(crate) use aggregate::{results_average, results_max, results_min, results_sum, OptMixed};

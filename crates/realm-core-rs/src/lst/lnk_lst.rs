@@ -254,15 +254,6 @@ impl LnkLst {
         throw_format_in(pending, Class::IllegalOperation, code::IllegalOperation, message, &names)
     }
 
-    /// `insert(ndx, key)`
-    pub(crate) fn insert(&self, ndx: usize, key: i64) {
-        self.check_not_embedded(key); // Throws
-        self.update_if_needed(); // Throws
-        // SAFETY: a key has no data.
-        unsafe { self.list.insert(self.unresolved.to_real(ndx), key) }; // Throws
-        self.update_unresolved(); // Throws
-    }
-
     /// `set(ndx, key)`: gives the old key.
     pub(crate) fn set(&self, ndx: usize, key: i64) -> i64 {
         self.check_not_embedded(key); // Throws

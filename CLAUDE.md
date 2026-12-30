@@ -5,7 +5,9 @@
 `upstream/` is a git submodule pinned to realm-core (C++). We are porting it to Rust
 **unit by unit**, and the acceptance criterion is not "the tests pass" — it is
 **byte-identical `.realm` output** between the C++ oracle and the Rust hybrid for
-every trace in `harness/traces/`.
+every trace in `harness/traces/`. Only unused bytes may differ (the padding after the last
+element of an array, and free blocks): they are what the memory had before, so they depend on
+every allocation that the C++ classes made.
 
 Realm's on-disk format is a memory-mapped B+-tree with element-width-packed arrays.
 A port can be behaviourally perfect and still produce an incompatible file (e.g. by
@@ -30,7 +32,7 @@ make doctor              # toolchain + submodule preflight
 make oracle              # build the C++ oracle (slow: 10-20 min cold)
 make hybrid              # build the Rust-hybrid stack
 make determinism-check   # oracle vs oracle, same trace twice — must be byte-identical
-make diff-test           # oracle vs hybrid, every trace — the real gate
+make diff-test           # oracle vs hybrid, every trace — the real gate (unused bytes may differ)
 make compare-check       # the file comparison finds a change in every byte that counts
 make api-check           # random C API operations, and each stack reads the files of the other
 make format-compat       # both stacks open every legacy .realm in migration/corpus/

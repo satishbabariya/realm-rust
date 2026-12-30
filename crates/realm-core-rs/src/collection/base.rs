@@ -135,6 +135,37 @@ impl CollectionBase {
         }
     }
 
+    /// `is_attached()`: whether the object still exists.
+    pub(crate) fn is_attached(&self) -> bool {
+        // SAFETY: the slot has this signature.
+        unsafe { call_virtual!(self, CollectionBase_is_attached_VSLOT; bool) } // Throws
+    }
+
+    /// `insert_collection(element, type)`
+    pub(crate) fn insert_collection(&self, element: &PathElement, collection_type: CollectionType) {
+        // SAFETY: the slot has this signature.
+        unsafe {
+            call_virtual!(self, CollectionBase_insert_collection_VSLOT, element => *const PathElement, collection_type => CollectionType) // Throws
+        }
+    }
+
+    /// `set_collection(element, type)`
+    pub(crate) fn set_collection(&self, element: &PathElement, collection_type: CollectionType) {
+        // SAFETY: the slot has this signature.
+        unsafe {
+            call_virtual!(self, CollectionBase_set_collection_VSLOT, element => *const PathElement, collection_type => CollectionType) // Throws
+        }
+    }
+
+    /// `find_any(value)`: the index of the first element that is equal, or `usize::MAX`.
+    ///
+    /// # Safety
+    /// The data of a string or binary in `value` must be readable.
+    pub(crate) unsafe fn find_any(&self, value: Mixed) -> usize {
+        // SAFETY: same contract. The slot has this signature.
+        unsafe { call_virtual!(self, CollectionBase_find_any_VSLOT, value => Mixed; usize) } // Throws
+    }
+
     /// `clear()`
     pub(crate) fn clear(&self) {
         // SAFETY: the slot has this signature.
