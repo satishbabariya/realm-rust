@@ -680,4 +680,3 @@ pub(crate) fn rename_property(group: &Group, target_schema: &mut Schema, class: 
         set_nullability(table, old.column_key, 1, 0); // Throws
     }
 }
-

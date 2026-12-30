@@ -286,4 +286,3 @@ macro_rules! fixed_leaf {
 }
 fixed_leaf!(LObjectId, Kind::ObjectIdNull, L::ArrayObjectIdNull_SIZE, 12, object_id);
 fixed_leaf!(LUuid, Kind::UuidNull, L::ArrayUUIDNull_SIZE, 16, uuid);
-

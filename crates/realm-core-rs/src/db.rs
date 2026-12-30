@@ -42,7 +42,7 @@ use crate::error_codes::code;
 use crate::file::{file_try_remove, rw_lock, try_remove_dir_recursive, File, MapBase};
 use crate::interprocess_condvar::InterprocessCondVar;
 use crate::libstdcxx::{CxxBox, Movable, StdString, VecCell};
-use crate::logger::{LogCategory, Logger, CAT_TRANSACTION};
+use crate::logger::{Logger, CAT_TRANSACTION};
 use crate::mutex::{InterprocessMutex, Mutex};
 use crate::replication::handle::Replication;
 use crate::serializer::s_bytes;
@@ -421,25 +421,10 @@ pub(crate) unsafe fn would_log(logger: *const u8, cat: *const u8, level: i32) ->
     unsafe { (*logger.cast::<Logger>()).would_log(&*cat.cast(), level) }
 }
 
-/// `Logger::do_log(cat, level, fmt, params...)` (the template): format, then
-/// the virtual `do_log`.
-///
-/// # Safety
-/// `logger` must be a `util::Logger`, and `cat` a `LogCategory`.
-pub(crate) unsafe fn logger_do_log(logger: *mut u8, cat: *const u8, level: i32, fmt: &CStr, values: &[Printable]) {
-    // SAFETY: same contract. This constructs the string.
-    unsafe {
-        with_built(
-            |text| crate::to_string::format_into(text, fmt, values),
-            |text| Logger::log(logger.cast(), &*cat.cast::<LogCategory>(), level, text),
-        ) // Throws
-    }
-}
-
 /// `logger->log(cat, level, fmt, params...)`
 ///
 /// # Safety
-/// As for [`logger_do_log`].
+/// `logger` must be a `util::Logger`, and `cat` a `LogCategory`.
 pub(crate) unsafe fn logger_log_cat(logger: *mut u8, cat: *const u8, level: i32, fmt: &CStr, values: &[Printable]) {
     // SAFETY: same contract.
     unsafe { (*logger.cast::<Logger>()).log_format(&*cat.cast(), level, fmt, values) } // Throws
@@ -700,21 +685,6 @@ impl Db {
 // Simple members
 // ---------------------------------------------------------------------------
 
-/// `size_t DB::get_allocated_size() const`
-#[export_name = "_ZNK5realm2DB18get_allocated_sizeEv"]
-pub extern "C" fn db_get_allocated_size(this: &Db) -> usize {
-    this.alloc.allocated_size()
-}
-
-/// `bool DB::other_writers_waiting_for_lock() const`
-#[export_name = "_ZNK5realm2DB30other_writers_waiting_for_lockEv"]
-pub extern "C" fn db_other_writers_waiting_for_lock(this: &Db) -> bool {
-    let info = this.info();
-    let next_ticket = info.next_ticket.load(Ordering::Relaxed);
-    let next_served = info.next_served.load(Ordering::Relaxed);
-    next_ticket > next_served.wrapping_add(1)
-}
-
 /// `uint_fast64_t DB::get_number_of_versions()`
 #[export_name = "_ZN5realm2DB22get_number_of_versionsEv"]
 pub extern "C" fn db_get_number_of_versions(this: &Db) -> u64 {
@@ -735,8 +705,7 @@ pub struct VersionId {
 }
 
 /// `VersionID DB::get_version_id_of_latest_snapshot()`
-#[export_name = "_ZN5realm2DB33get_version_id_of_latest_snapshotEv"]
-pub extern "C-unwind" fn db_get_version_id_of_latest_snapshot(this: &Db) -> VersionId {
+pub fn db_get_version_id_of_latest_snapshot(this: &Db) -> VersionId {
     if let Some(fake) = this.fake_read_lock() {
         return VersionId { version: fake.version, index: 0 };
     }
@@ -750,54 +719,8 @@ pub extern "C-unwind" fn db_get_version_of_latest_snapshot(this: &Db) -> u64 {
     db_get_version_id_of_latest_snapshot(this).version // Throws
 }
 
-/// `bool DB::has_changed(TransactionRef& tr)`
-///
-/// # Safety
-/// `tr` must have a `Transaction`.
-#[export_name = "_ZN5realm2DB11has_changedERSt10shared_ptrINS_11TransactionEE"]
-pub unsafe extern "C-unwind" fn db_has_changed(this: &Db, tr: &SharedPtr) -> bool {
-    // SAFETY: same contract.
-    this.fake_read_lock().is_none() && unsafe { Transaction::from_ptr(tr.get()) }.version() != db_get_version_of_latest_snapshot(this)
-    // Throws
-}
-
-/// `bool DB::wait_for_change(TransactionRef& tr)`
-///
-/// # Safety
-/// `tr` must have a `Transaction` of this database.
-#[export_name = "_ZN5realm2DB15wait_for_changeERSt10shared_ptrINS_11TransactionEE"]
-pub unsafe extern "C-unwind" fn db_wait_for_change(this: &Db, tr: &SharedPtr) -> bool {
-    let lock = this.controlmutex.lock(); // Throws
-    // SAFETY: same contract.
-    let version = unsafe { Transaction::from_ptr(tr.get()) }.version();
-    let latest_version = &this.info().latest_version_number;
-    while version == latest_version.get() && this.wait_for_change_enabled.get() {
-        this.new_commit_available.wait(&lock, None); // Throws
-    }
-    version != latest_version.get()
-}
-
-/// `void DB::wait_for_change_release()`
-#[export_name = "_ZN5realm2DB23wait_for_change_releaseEv"]
-pub extern "C-unwind" fn db_wait_for_change_release(this: &Db) {
-    if this.fake_read_lock().is_some() {
-        return;
-    }
-    let _lock = this.controlmutex.lock(); // Throws
-    this.wait_for_change_enabled.set(false);
-    this.new_commit_available.notify_all();
-}
-
-/// `void DB::enable_wait_for_change()`
-#[export_name = "_ZN5realm2DB22enable_wait_for_changeEv"]
-pub extern "C-unwind" fn db_enable_wait_for_change(this: &Db) {
-    let _lock = this.controlmutex.lock(); // Throws
-    this.wait_for_change_enabled.set(true);
-}
-
 /// `bool DB::try_claim_sync_agent()`
-#[export_name = "_ZN5realm2DB20try_claim_sync_agentEv"]
-pub extern "C-unwind" fn db_try_claim_sync_agent(this: &Db) -> bool {
+pub fn db_try_claim_sync_agent(this: &Db) -> bool {
     let _lock = this.controlmutex.lock(); // Throws
     let sync_agent_present = &this.info().sync_agent_present;
     if sync_agent_present.get() != 0 {
@@ -883,17 +806,6 @@ const _: () = {
     assert!(offset_of!(DisableReplication, version) == 32 && size_of::<DisableReplication>() == 40);
 };
 
-impl DisableReplication {
-    /// # Safety
-    /// `transaction` must be a `Transaction` for as long as the result exists.
-    unsafe fn new(transaction: &Transaction) -> Self {
-        let owner = transaction.clone_db();
-        let replication = transaction.db().replication.replace(core::ptr::null());
-        transaction.forget_history();
-        DisableReplication { transaction, owner, replication, version: transaction.version() }
-    }
-}
-
 /// `~DisableReplication()`
 impl Drop for DisableReplication {
     fn drop(&mut self) {
@@ -904,40 +816,6 @@ impl Drop for DisableReplication {
             initialize_replication(transaction); // Throws
         }
     }
-}
-
-/// `DisableReplication(Transaction& t)`
-///
-/// # Safety
-/// `this` must be writable. The rest is as for `DisableReplication::new`.
-#[export_name = "_ZN5realm18DisableReplicationC1ERNS_11TransactionE"]
-pub unsafe extern "C" fn disable_replication_c1(this: *mut DisableReplication, t: &Transaction) {
-    // SAFETY: same contract.
-    unsafe { this.write(DisableReplication::new(t)) }
-}
-
-/// # Safety
-/// As for [`disable_replication_c1`].
-#[export_name = "_ZN5realm18DisableReplicationC2ERNS_11TransactionE"]
-pub unsafe extern "C" fn disable_replication_c2(this: *mut DisableReplication, t: &Transaction) {
-    // SAFETY: same contract.
-    unsafe { this.write(DisableReplication::new(t)) }
-}
-
-/// # Safety
-/// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm18DisableReplicationD1Ev"]
-pub unsafe extern "C-unwind" fn disable_replication_d1(this: *mut DisableReplication) {
-    // SAFETY: same contract.
-    noexcept(|| unsafe { this.drop_in_place() })
-}
-
-/// # Safety
-/// As for [`disable_replication_d1`].
-#[export_name = "_ZN5realm18DisableReplicationD2Ev"]
-pub unsafe extern "C-unwind" fn disable_replication_d2(this: *mut DisableReplication) {
-    // SAFETY: same contract.
-    noexcept(|| unsafe { this.drop_in_place() })
 }
 
 // ---------------------------------------------------------------------------

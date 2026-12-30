@@ -35,14 +35,6 @@ pub unsafe extern "C" fn memory_output_streambuf_d1(this: *mut Streambuf) {
 }
 
 /// # Safety
-/// As for [`memory_output_streambuf_d1`].
-#[export_name = "_ZN5realm4util21MemoryOutputStreambufD2Ev"]
-pub unsafe extern "C" fn memory_output_streambuf_d2(this: *mut Streambuf) {
-    // SAFETY: same contract.
-    unsafe { Streambuf::destroy(this) }
-}
-
-/// # Safety
 /// As for [`memory_output_streambuf_d1`], and `this` must be from `new`.
 #[export_name = "_ZN5realm4util21MemoryOutputStreambufD0Ev"]
 pub unsafe extern "C" fn memory_output_streambuf_d0(this: *mut Streambuf) {
@@ -60,14 +52,6 @@ pub unsafe extern "C" fn memory_output_streambuf_d0(this: *mut Streambuf) {
 #[export_name = "_ZN5realm4util20MemoryInputStreambufD1Ev"]
 pub unsafe extern "C" fn memory_input_streambuf_d1(this: *mut Streambuf) {
     // SAFETY: same contract. The members after the base need no destructor.
-    unsafe { Streambuf::destroy(this) }
-}
-
-/// # Safety
-/// As for [`memory_input_streambuf_d1`].
-#[export_name = "_ZN5realm4util20MemoryInputStreambufD2Ev"]
-pub unsafe extern "C" fn memory_input_streambuf_d2(this: *mut Streambuf) {
-    // SAFETY: same contract.
     unsafe { Streambuf::destroy(this) }
 }
 

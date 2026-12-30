@@ -31,7 +31,6 @@ use crate::abi::layout as L;
 use crate::array::{get_from_header, get_two};
 use crate::array_binary::blob_classes::small_rtti;
 use crate::array_blob::{self, BinaryData};
-pub use crate::types::StringData;
 
 const _: () = {
     assert!(L::ArraySmallBlobs_SIZE == 4 * L::Array_SIZE);
@@ -251,7 +250,6 @@ fn stored_size(value: &BinaryData, add_zero_term: bool) -> usize {
 /// # Safety
 /// `this` must be a constructed `ArraySmallBlobs`, and `mem` the root of a
 /// small-blobs leaf that its allocator can translate.
-#[export_name = "_ZN5realm15ArraySmallBlobs13init_from_memENS_6MemRefE"]
 pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
     let leaf = SmallBlobs::new(this);
     // SAFETY: the root of such a leaf holds three valid refs.
@@ -270,7 +268,6 @@ pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
 /// # Safety
 /// `this` must be an attached `ArraySmallBlobs` with a valid or null parent.
 /// `value` is as for [`array_blob::replace`].
-#[export_name = "_ZN5realm15ArraySmallBlobs3addENS_10BinaryDataEb"]
 pub unsafe extern "C-unwind" fn add(this: *mut u8, value: BinaryData, add_zero_term: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let add_zero_term: bool = add_zero_term as u8 != 0;
@@ -289,7 +286,6 @@ pub unsafe extern "C-unwind" fn add(this: *mut u8, value: BinaryData, add_zero_t
 ///
 /// # Safety
 /// As for [`add`], and the leaf must have more than `ndx` elements.
-#[export_name = "_ZN5realm15ArraySmallBlobs3setEmNS_10BinaryDataEb"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: BinaryData, add_zero_term: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let add_zero_term: bool = add_zero_term as u8 != 0;
@@ -309,7 +305,6 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: BinaryData
 ///
 /// # Safety
 /// As for [`add`], and the leaf must have at least `ndx` elements.
-#[export_name = "_ZN5realm15ArraySmallBlobs6insertEmNS_10BinaryDataEb"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: BinaryData, add_zero_term: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let add_zero_term: bool = add_zero_term as u8 != 0;
@@ -332,7 +327,6 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: BinaryD
 /// # Safety
 /// `this` must be an attached `ArraySmallBlobs` with a valid or null parent and
 /// more than `ndx` elements.
-#[export_name = "_ZN5realm15ArraySmallBlobs5eraseEm"]
 pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
     let leaf = SmallBlobs::new(this);
     // SAFETY: the leaf is attached and has element `ndx`.
@@ -353,7 +347,6 @@ pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
 /// # Safety
 /// `header` must be the root node of a small-blobs leaf with more than `ndx`
 /// elements, in memory that `alloc`, a valid allocator, manages.
-#[export_name = "_ZN5realm15ArraySmallBlobs3getEPKcmRNS_9AllocatorE"]
 pub unsafe extern "C" fn get_static(header: *const u8, ndx: usize, alloc: *const u8) -> BinaryData {
     // SAFETY: the root holds the refs of the offsets, the blob and the nulls; the
     // offsets are positions inside the blob.
@@ -383,7 +376,6 @@ pub unsafe extern "C" fn get_static(header: *const u8, ndx: usize, alloc: *const
 ///
 /// # Safety
 /// `alloc` must be a valid allocator. `values` is only compared with null.
-#[export_name = "_ZN5realm15ArraySmallBlobs12create_arrayEmRNS_9AllocatorENS_10BinaryDataE"]
 pub unsafe extern "C-unwind" fn create_array(size: usize, alloc: *const u8, values: BinaryData) -> MemRef {
     let is_null = values.is_null() as i64;
     // SAFETY: `top` is constructed and attached before use and stays in place.
@@ -413,7 +405,6 @@ pub unsafe extern "C-unwind" fn create_array(size: usize, alloc: *const u8, valu
 /// `this` must be an attached `ArraySmallBlobs`. `end` must be `usize::MAX` or at
 /// most its size, and `begin` at most `end`. `value.data` must be null or readable
 /// for `value.size` bytes.
-#[export_name = "_ZNK5realm15ArraySmallBlobs10find_firstENS_10BinaryDataEbmm"]
 pub unsafe extern "C" fn find_first(
     this: *mut u8,
     value: BinaryData,
@@ -449,25 +440,4 @@ pub unsafe extern "C" fn find_first(
         }
     };
     found.unwrap_or(usize::MAX) // not_found
-}
-
-/// `StringData ArraySmallBlobs::get_string_legacy(size_t ndx) const`
-///
-/// # Safety
-/// `this` must be an attached `ArraySmallBlobs` with more than `ndx` elements,
-/// all of them strings. Before file format 10 the root may lack the nulls.
-#[export_name = "_ZNK5realm15ArraySmallBlobs17get_string_legacyEm"]
-pub unsafe extern "C" fn get_string_legacy(this: *mut u8, ndx: usize) -> StringData {
-    let leaf = SmallBlobs::new(this);
-    // SAFETY: the leaf is attached and has element `ndx`. The nulls are only read
-    // when the root has them.
-    unsafe {
-        // In file format versions prior to 10 a true value means that the element is not null
-        if leaf.root.size() == 3 && leaf.nulls.get(ndx) == 0 {
-            return StringData { data: core::ptr::null(), size: 0 };
-        }
-        let r = leaf.range(ndx);
-        // The last byte is the terminator.
-        StringData { data: leaf.blob.data().add(r.start), size: r.len() - 1 }
-    }
 }

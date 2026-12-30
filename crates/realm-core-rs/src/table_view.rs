@@ -45,7 +45,6 @@ mod ordering;
 pub(crate) use aggregate::{avg, max, min, sum};
 use ordering::{Descriptor};
 pub(crate) use ordering::DescriptorOrdering;
-pub(crate) use ordering::{with_sort_descriptor, with_sort_descriptor_copy};
 
 const NULL_KEY: i64 = L::ObjKey_null_value;
 const NULL_COL: i64 = L::ColKey_null_value;
@@ -513,7 +512,6 @@ pub unsafe extern "C-unwind" fn clone_obj_list(ret: *mut *mut TableView, this: &
 }
 
 /// `void TableView::get_dependencies(TableVersions&) const`
-#[export_name = "_ZNK5realm9TableView16get_dependenciesERNS_13TableVersionsE"]
 pub extern "C-unwind" fn get_dependencies(this: &TableView, versions: &mut TableVersions) {
     this.add_dependencies(versions) // Throws
 }
@@ -524,7 +522,6 @@ pub extern "C-unwind" fn is_in_sync(this: &TableView) -> bool {
 }
 
 /// `void TableView::sync_if_needed() const`
-#[export_name = "_ZNK5realm9TableView14sync_if_neededEv"]
 pub extern "C-unwind" fn sync_if_needed(this: &TableView) {
     this.sync_if_needed() // Throws
 }
@@ -559,8 +556,7 @@ export!("_ZN5realm9TableView5clearEv", fn(this: &TableView) {
 ///
 /// # Safety
 /// `this` must be writable, and stay in place.
-#[export_name = "_ZN5realm9TableViewC1ERS0_PNS_11TransactionENS_13PayloadPolicyE"]
-pub unsafe extern "C-unwind" fn table_view_import_c1(
+pub unsafe fn table_view_import_c1(
     this: *mut TableView,
     source: &TableView,
     transaction: &Transaction,
@@ -569,7 +565,6 @@ pub unsafe extern "C-unwind" fn table_view_import_c1(
     // SAFETY: same contract.
     unsafe { TableView::construct_imported(this, source, transaction, policy) } // Throws
 }
-
 
 pub extern "C" fn query_state_find_all_vec_d1(_this: *mut u8) {}
 /// # Safety

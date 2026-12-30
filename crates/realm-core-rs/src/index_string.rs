@@ -115,15 +115,6 @@ const _: () = {
     assert!(offset_of!(InternalFindResult, end_ndx) == L::InternalFindResult_end_ndx);
 };
 
-/// `IntegerColumnIterator`: `{const IntegerColumn* m_tree; size_t m_pos;}`,
-/// passed and returned in two registers.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct ColIter {
-    tree: *const u8,
-    pos: usize,
-}
-
 /// `StringIndex::NodeChange::ChangeType`
 #[repr(i32)]
 #[derive(Clone, Copy, PartialEq)]
@@ -354,9 +345,6 @@ impl KeyList {
         unsafe { self.0.get_ref() }
     }
 
-    fn at(&self, pos: usize) -> ColIter {
-        ColIter { tree: self.0.raw(), pos }
-    }
 }
 
 /// `Array a(alloc);` on the Rust stack.
@@ -602,56 +590,22 @@ impl Drop for LocalIndex {
 // Exports. `this` must be an attached index in all of them.
 // ---------------------------------------------------------------------------
 
-/// `static std::unique_ptr<IndexArray> StringIndex::create_node(Allocator&, bool is_leaf)`
-///
-/// # Safety
-/// `ret` must be writable, and `alloc` an allocator that outlives the array.
-#[export_name = "_ZN5realm11StringIndex11create_nodeERNS_9AllocatorEb"]
-pub unsafe extern "C-unwind" fn create_node(ret: *mut *mut u8, alloc: *const u8, is_leaf: i32) -> *mut *mut u8 {
-    // SAFETY: same contract.
-    unsafe { ret.write(OwnedArray::create_node(alloc, is_leaf as u8 != 0).release().0) }; // Throws
-    ret
-}
-
-/// `StringIndex::key_type StringIndex::get_last_key() const`
-///
-/// # Safety
-/// `this` must be attached and not empty.
-#[export_name = "_ZNK5realm11StringIndex12get_last_keyEv"]
-pub unsafe extern "C-unwind" fn get_last_key(this: *const StringIndex) -> i32 {
-    // SAFETY: same contract.
-    unsafe { (*this).last_key() }
-}
-
 /// `bool StringIndex::is_empty() const`
 ///
 /// # Safety
 /// `this` must be attached.
-#[export_name = "_ZNK5realm11StringIndex8is_emptyEv"]
 pub unsafe extern "C" fn is_empty(this: *const StringIndex) -> bool {
     // SAFETY: same contract.
     unsafe { (*this).is_empty() }
 }
 
-/// `Mixed StringIndex::get(ObjKey) const`
-///
-/// # Safety
-/// `this` must be attached, and `ret` writable.
-#[export_name = "_ZNK5realm11StringIndex3getENS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn get(ret: *mut Mixed, this: *const StringIndex, key: i64) -> *mut Mixed {
-    // SAFETY: same contract.
-    unsafe { column::get_value(ret, &(*this).column, key) } // Throws
-}
-
 /// `void StringIndex::verify() const`, which is empty without REALM_DEBUG.
-#[export_name = "_ZNK5realm11StringIndex6verifyEv"]
 pub extern "C" fn verify(_this: *const StringIndex) {}
 
 /// `void StringIndex::clear()`
 ///
 /// # Safety
 /// `this` must be attached, and no one else may use its nodes.
-#[export_name = "_ZN5realm11StringIndex5clearEv"]
 pub unsafe extern "C-unwind" fn clear(this: *mut StringIndex) {
     // SAFETY: same contract. The first element of the array is the ref of the keys.
     unsafe {
@@ -670,7 +624,6 @@ pub unsafe extern "C-unwind" fn clear(this: *mut StringIndex) {
 ///
 /// # Safety
 /// `this` must be attached.
-#[export_name = "_ZNK5realm11StringIndex20has_duplicate_valuesEv"]
 pub unsafe extern "C" fn has_duplicate_values(this: *const StringIndex) -> bool {
     // SAFETY: same contract. The node is in the allocator of the index.
     unsafe { find::has_duplicate_values((*this).node(), (*this).alloc(), &(*this).column) }

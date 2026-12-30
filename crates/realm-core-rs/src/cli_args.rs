@@ -73,7 +73,6 @@ pub static VTABLE_CLI_PARSE_EXCEPTION: [Slot; 5] = [
 ///
 /// # Safety
 /// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm4util17CliParseExceptionD2Ev"]
 pub unsafe extern "C" fn cli_parse_exception_d2(this: *mut u8) {
     // SAFETY: same contract. The class adds nothing to `std::runtime_error`.
     unsafe { runtime_error_d2(this) }
@@ -83,7 +82,6 @@ pub unsafe extern "C" fn cli_parse_exception_d2(this: *mut u8) {
 ///
 /// # Safety
 /// As for [`cli_parse_exception_d2`].
-#[export_name = "_ZN5realm4util17CliParseExceptionD1Ev"]
 pub unsafe extern "C" fn cli_parse_exception_d1(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { cli_parse_exception_d2(this) }
@@ -93,7 +91,6 @@ pub unsafe extern "C" fn cli_parse_exception_d1(this: *mut u8) {
 ///
 /// # Safety
 /// As for [`cli_parse_exception_d2`], and `this` must come from `operator new`.
-#[export_name = "_ZN5realm4util17CliParseExceptionD0Ev"]
 pub unsafe extern "C" fn cli_parse_exception_d0(this: *mut u8) {
     // SAFETY: same contract.
     unsafe {

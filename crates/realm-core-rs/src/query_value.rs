@@ -151,7 +151,6 @@ fn data_type_name(t: i32) -> &'static [u8] {
     }
 }
 
-
 extern "C" {
     #[link_name = "_ZTIN5realm12query_parser20InvalidQueryArgErrorE"]
     static TYPEINFO_INVALID_QUERY_ARG_ERROR: u8;

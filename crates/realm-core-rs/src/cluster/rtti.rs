@@ -54,9 +54,6 @@ pub(super) fn typed_link_vtable() -> *const u8 {
     unsafe { realm_rs_cl_vt_typed_link() }
 }
 
-/// `~Cluster()`, which does nothing.
-#[export_name = "_ZN5realm7ClusterD2Ev"]
-pub extern "C" fn cluster_d2(_this: *mut u8) {}
 #[export_name = "_ZN5realm7ClusterD1Ev"]
 pub extern "C" fn cluster_d1(_this: *mut u8) {}
 /// `delete this`
@@ -182,9 +179,6 @@ core::arch::global_asm!(
     options(att_syntax)
 );
 
-/// `~ClusterKeyArray()`, which does nothing.
-#[export_name = "_ZN5realm11ClusterNode15ClusterKeyArrayD2Ev"]
-pub extern "C" fn cluster_key_array_d2(_this: *mut u8) {}
 #[export_name = "_ZN5realm11ClusterNode15ClusterKeyArrayD1Ev"]
 pub extern "C" fn cluster_key_array_d1(_this: *mut u8) {}
 /// `delete this`

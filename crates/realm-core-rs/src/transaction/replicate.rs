@@ -225,7 +225,6 @@ fn add_class(repl: &Replication, table: &Table) {
 ///
 /// # Safety
 /// `destination` must be a write transaction. It can be the same one as `source`.
-#[export_name = "_ZNK5realm11Transaction9replicateEPS0_RNS_11ReplicationE"]
 pub unsafe extern "C-unwind" fn replicate(source: &Group, destination: &Transaction, repl: &Replication) {
     let commit = || commit_and_continue_writing(destination); // Throws
     // Only the public tables. SAFETY: the name is in the file.

@@ -1334,7 +1334,7 @@ pub unsafe extern "C-unwind" fn bson_copy_assign(this: *mut u8, v: *const u8) ->
 ///
 /// `this` is writable `Bson` storage holding nothing to destroy; `v` is a
 /// constructed `Bson`.
-pub unsafe extern "C-unwind" fn bson_copy_construct(this: *mut u8, v: *const u8) {
+pub unsafe fn bson_copy_construct(this: *mut u8, v: *const u8) {
     // SAFETY: a null tag makes `this` a constructed (null) `Bson`.
     unsafe {
         set_ty(this, T_NULL);
@@ -1505,4 +1505,36 @@ fn timestamp_eq(a: &Timestamp, b: &Timestamp) -> bool {
 pub unsafe extern "C-unwind" fn bson_ne(this: *const u8, other: *const u8) -> bool {
     // SAFETY: the caller's guarantee.
     !unsafe { bson_eq(this, other) }
+}
+
+macro_rules! holds {
+    ($($name:ident $sym:literal $t:expr;)*) => {$(
+        /// # Safety
+        ///
+        /// `b` points to a constructed `Bson`.
+        #[export_name = $sym]
+        pub unsafe extern "C" fn $name(b: *const u8) -> bool {
+            // SAFETY: the caller's guarantee.
+            unsafe { ty(b) == $t }
+        }
+    )*};
+}
+holds! {
+    holds_null "_ZN5realm4bson17holds_alternativeISt9nullopt_tEEbRKNS0_4BsonE" T_NULL;
+    holds_int32 "_ZN5realm4bson17holds_alternativeIiEEbRKNS0_4BsonE" T_INT32;
+    holds_int64 "_ZN5realm4bson17holds_alternativeIlEEbRKNS0_4BsonE" T_INT64;
+    holds_bool "_ZN5realm4bson17holds_alternativeIbEEbRKNS0_4BsonE" T_BOOL;
+    holds_double "_ZN5realm4bson17holds_alternativeIdEEbRKNS0_4BsonE" T_DOUBLE;
+    holds_string "_ZN5realm4bson17holds_alternativeINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEEEbRKNS0_4BsonE" T_STRING;
+    holds_binary "_ZN5realm4bson17holds_alternativeISt6vectorIcSaIcEEEEbRKNS0_4BsonE" T_BINARY;
+    holds_datetime "_ZN5realm4bson17holds_alternativeINS_9TimestampEEEbRKNS0_4BsonE" T_DATETIME;
+    holds_object_id "_ZN5realm4bson17holds_alternativeINS_8ObjectIdEEEbRKNS0_4BsonE" T_OBJECT_ID;
+    holds_decimal "_ZN5realm4bson17holds_alternativeINS_10Decimal128EEEbRKNS0_4BsonE" T_DECIMAL128;
+    holds_regex "_ZN5realm4bson17holds_alternativeINS0_17RegularExpressionEEEbRKNS0_4BsonE" T_REGEX;
+    holds_min_key "_ZN5realm4bson17holds_alternativeINS0_6MinKeyEEEbRKNS0_4BsonE" T_MIN_KEY;
+    holds_max_key "_ZN5realm4bson17holds_alternativeINS0_6MaxKeyEEEbRKNS0_4BsonE" T_MAX_KEY;
+    holds_document "_ZN5realm4bson17holds_alternativeINS0_12BsonDocumentEEEbRKNS0_4BsonE" T_DOCUMENT;
+    holds_array "_ZN5realm4bson17holds_alternativeINS0_9BsonArrayEEEbRKNS0_4BsonE" T_ARRAY;
+    holds_timestamp "_ZN5realm4bson17holds_alternativeINS0_14MongoTimestampEEEbRKNS0_4BsonE" T_TIMESTAMP;
+    holds_uuid "_ZN5realm4bson17holds_alternativeINS_4UUIDEEEbRKNS0_4BsonE" T_UUID;
 }

@@ -32,7 +32,7 @@ use crate::abi::layout as L;
 use crate::abi::vtable::{address_point, name_bytes, si_class_type_info, Slot};
 use crate::alloc_slab::SlabAlloc;
 use crate::array::write_ref;
-use crate::cxx::{noexcept, operator_delete, OnUnwind};
+use crate::cxx::{operator_delete, OnUnwind};
 use crate::db::durability;
 use crate::error_codes::code;
 use crate::file_mapper::round_up_to_page_size;
@@ -138,9 +138,6 @@ impl ChunkCursor<'_> {
         *self.value().expect("the search found a chunk")
     }
 }
-
-/// `std::multimap<size_t, size_t>::iterator`, which is the address of a node.
-type FreeListElement = *mut u8;
 
 /// Makes one entry of those that are next to each other. The others get the size 0.
 fn merge_adjacent_entries(list: &mut [FreeSpaceEntry]) {
@@ -1198,51 +1195,10 @@ impl GroupWriter<'_> {
 
 // --- C++ names -------------------------------------------------------------------------
 
-/// `GroupWriter(Transaction&, Durability, WriteMarker*)`
-///
-/// # Safety
-/// As for [`GroupWriter::construct`].
-#[export_name = "_ZN5realm11GroupWriterC2ERNS_11TransactionENS_9DBOptions10DurabilityEPNS_4util11WriteMarkerE"]
-pub unsafe extern "C-unwind" fn group_writer_c2<'a>(
-    this: *mut GroupWriter<'a>,
-    group: &'a Transaction,
-    durability: u32,
-    write_marker: *mut u8,
-) {
-    // SAFETY: same contract.
-    unsafe { GroupWriter::construct(this, group, durability as u16, write_marker) } // Throws
-}
-
-/// `GroupWriter(Transaction&, Durability, WriteMarker*)`
-///
-/// # Safety
-/// As for [`GroupWriter::construct`].
-#[export_name = "_ZN5realm11GroupWriterC1ERNS_11TransactionENS_9DBOptions10DurabilityEPNS_4util11WriteMarkerE"]
-pub unsafe extern "C-unwind" fn group_writer_c1<'a>(
-    this: *mut GroupWriter<'a>,
-    group: &'a Transaction,
-    durability: u32,
-    write_marker: *mut u8,
-) {
-    // SAFETY: same contract.
-    unsafe { GroupWriter::construct(this, group, durability as u16, write_marker) } // Throws
-}
-
 /// `~GroupWriter()`
 ///
 /// # Safety
 /// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm11GroupWriterD2Ev"]
-pub unsafe extern "C" fn group_writer_d2(this: *mut GroupWriter<'_>) {
-    // SAFETY: same contract.
-    unsafe { GroupWriter::destroy(this) }
-}
-
-/// `~GroupWriter()`
-///
-/// # Safety
-/// As for [`group_writer_d2`].
-#[export_name = "_ZN5realm11GroupWriterD1Ev"]
 pub unsafe extern "C" fn group_writer_d1(this: *mut GroupWriter<'_>) {
     // SAFETY: same contract.
     unsafe { GroupWriter::destroy(this) }
@@ -1251,8 +1207,8 @@ pub unsafe extern "C" fn group_writer_d1(this: *mut GroupWriter<'_>) {
 /// `~GroupWriter()`, then `operator delete`.
 ///
 /// # Safety
-/// As for [`group_writer_d2`]. The writer must be from `new`.
-#[export_name = "_ZN5realm11GroupWriterD0Ev"]
+/// `this` must be constructed, and is not used again.
+/// The writer must be from `new`.
 pub unsafe extern "C" fn group_writer_d0(this: *mut GroupWriter<'_>) {
     // SAFETY: same contract.
     unsafe {
@@ -1261,120 +1217,10 @@ pub unsafe extern "C" fn group_writer_d0(this: *mut GroupWriter<'_>) {
     }
 }
 
-/// `void GroupWriter::sync_according_to_durability()`
-#[export_name = "_ZN5realm11GroupWriter28sync_according_to_durabilityEv"]
-pub extern "C-unwind" fn group_writer_sync_according_to_durability(this: &GroupWriter<'_>) {
-    this.sync_according_to_durability() // Throws
-}
-
-/// `size_t GroupWriter::get_file_size() const noexcept`
-#[export_name = "_ZNK5realm11GroupWriter13get_file_sizeEv"]
-pub extern "C" fn group_writer_get_file_size(this: &GroupWriter<'_>) -> usize {
-    noexcept(|| this.alloc.file_size())
-}
-
-/// `void GroupWriter::backdate()`
-#[export_name = "_ZN5realm11GroupWriter8backdateEv"]
-pub extern "C-unwind" fn group_writer_backdate(this: &GroupWriter<'_>) {
-    this.backdate() // Throws
-}
-
-/// `void GroupWriter::prepare_evacuation()`
-#[export_name = "_ZN5realm11GroupWriter18prepare_evacuationEv"]
-pub extern "C-unwind" fn group_writer_prepare_evacuation(this: &GroupWriter<'_>) {
-    this.prepare_evacuation() // Throws
-}
-
-/// `static void GroupWriter::merge_adjacent_entries_in_freelist(std::vector<FreeSpaceEntry>&)`
-#[export_name = "_ZN5realm11GroupWriter34merge_adjacent_entries_in_freelistERSt6vectorINS0_14FreeSpaceEntryESaIS2_EE"]
-pub extern "C" fn group_writer_merge_adjacent_entries_in_freelist(list: &mut StdVec<FreeSpaceEntry>) {
-    merge_adjacent_entries(list.as_mut_slice())
-}
-
-/// `static void GroupWriter::move_free_in_file_to_size_map(const std::vector<FreeSpaceEntry>&,
-/// std::multimap<size_t, size_t>&)`
-#[export_name = "_ZN5realm11GroupWriter29move_free_in_file_to_size_mapERKSt6vectorINS0_14FreeSpaceEntryESaIS2_EERSt8multimapImmSt4lessImESaISt4pairIKmmEEE"]
-pub extern "C-unwind" fn group_writer_move_free_in_file_to_size_map(
-    list: &StdVec<FreeSpaceEntry>,
-    size_map: &mut RbTree<Chunk>,
-) {
-    add_to_size_map(list.as_slice(), &mut Cursor::end(size_map)) // Throws
-}
-
-/// `void GroupWriter::read_in_freelist()`
-#[export_name = "_ZN5realm11GroupWriter16read_in_freelistEv"]
-pub extern "C-unwind" fn group_writer_read_in_freelist(this: &GroupWriter<'_>) {
-    this.read_in_freelist() // Throws
-}
-
-/// `size_t GroupWriter::recreate_freelist(size_t reserve_pos)`
-#[export_name = "_ZN5realm11GroupWriter17recreate_freelistEm"]
-pub extern "C-unwind" fn group_writer_recreate_freelist(this: &GroupWriter<'_>, reserve_pos: usize) -> usize {
-    this.recreate_freelist(reserve_pos) // Throws
-}
-
-/// `size_t GroupWriter::get_free_space(size_t size)`
-#[export_name = "_ZN5realm11GroupWriter14get_free_spaceEm"]
-pub extern "C-unwind" fn group_writer_get_free_space(this: &GroupWriter<'_>, size: usize) -> usize {
-    this.get_free_space(size) // Throws
-}
-
-/// `FreeListElement GroupWriter::search_free_space_in_free_list_element(FreeListElement, size_t)`
-///
-/// # Safety
-/// `element` must be that of a chunk in the map of this writer.
-#[export_name = "_ZN5realm11GroupWriter38search_free_space_in_free_list_elementESt17_Rb_tree_iteratorISt4pairIKmmEEm"]
-pub unsafe extern "C-unwind" fn group_writer_search_free_space_in_free_list_element(
-    this: &GroupWriter<'_>,
-    element: FreeListElement,
-    size: usize,
-) -> FreeListElement {
-    // SAFETY: same contract. Nothing else uses the map during this.
-    let mut chunks = unsafe { Cursor::from_iterator(&mut *this.size_map.get(), element) };
-    if !this.search_in_chunk(&mut chunks, size) {
-        chunks.move_to_end();
-    }
-    chunks.as_iterator()
-}
-
-/// `FreeListElement GroupWriter::search_free_space_in_part_of_freelist(size_t)`
-#[export_name = "_ZN5realm11GroupWriter37search_free_space_in_part_of_freelistEm"]
-pub extern "C-unwind" fn group_writer_search_free_space_in_part_of_freelist(
-    this: &GroupWriter<'_>,
-    size: usize,
-) -> FreeListElement {
-    this.with_chunks(|chunks| {
-        this.search_in_chunks(chunks, size); // Throws
-        chunks.as_iterator()
-    })
-}
-
-/// `FreeListElement GroupWriter::reserve_free_space(size_t)`
-#[export_name = "_ZN5realm11GroupWriter18reserve_free_spaceEm"]
-pub extern "C-unwind" fn group_writer_reserve_free_space(this: &GroupWriter<'_>, size: usize) -> FreeListElement {
-    this.with_chunks(|chunks| {
-        this.reserve_free_space(chunks, size); // Throws
-        chunks.as_iterator()
-    })
-}
-
-/// `FreeListElement GroupWriter::extend_free_space(size_t requested_size)`
-#[export_name = "_ZN5realm11GroupWriter17extend_free_spaceEm"]
-pub extern "C-unwind" fn group_writer_extend_free_space(
-    this: &GroupWriter<'_>,
-    requested_size: usize,
-) -> FreeListElement {
-    this.with_chunks(|chunks| {
-        this.extend_free_space(chunks, requested_size); // Throws
-        chunks.as_iterator()
-    })
-}
-
 /// `ref_type GroupWriter::write_array(const char*, size_t, uint32_t)`
 ///
 /// # Safety
 /// `data` must be a node of `size` bytes.
-#[export_name = "_ZN5realm11GroupWriter11write_arrayEPKcmj"]
 pub unsafe extern "C-unwind" fn group_writer_write_array(
     this: &GroupWriter<'_>,
     data: *const u8,
@@ -1392,10 +1238,4 @@ pub unsafe extern "C-unwind" fn group_writer_write_array(
         window.write_barrier(dest, size);
     });
     position
-}
-
-/// `ref_type GroupWriter::write_group()`
-#[export_name = "_ZN5realm11GroupWriter11write_groupEv"]
-pub extern "C-unwind" fn group_writer_write_group(this: &GroupWriter<'_>) -> usize {
-    this.write_group() // Throws
 }

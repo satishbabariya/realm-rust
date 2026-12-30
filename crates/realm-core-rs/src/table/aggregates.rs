@@ -436,8 +436,7 @@ pub extern "C-unwind" fn avg(t: &Table, col_key: i64, value_count: Option<&mut u
 
 /// `std::optional<Mixed> AggregateHelper<Table>::minmax<QueryStateMin>(...)`. The target is the
 /// table.
-#[export_name = "_ZN5realm15AggregateHelperINS_5TableEE6minmaxINS_13QueryStateMinEEESt8optionalINS_5MixedEERKS1_S9_NS_6ColKeyEPNS_6ObjKeyE"]
-pub extern "C-unwind" fn minmax_min(
+pub fn minmax_min(
     t: &Table,
     _target: &Table,
     col_key: i64,
@@ -447,8 +446,7 @@ pub extern "C-unwind" fn minmax_min(
 }
 
 /// `std::optional<Mixed> AggregateHelper<Table>::minmax<QueryStateMax>(...)`
-#[export_name = "_ZN5realm15AggregateHelperINS_5TableEE6minmaxINS_13QueryStateMaxEEESt8optionalINS_5MixedEERKS1_S9_NS_6ColKeyEPNS_6ObjKeyE"]
-pub extern "C-unwind" fn minmax_max(
+pub fn minmax_max(
     t: &Table,
     _target: &Table,
     col_key: i64,

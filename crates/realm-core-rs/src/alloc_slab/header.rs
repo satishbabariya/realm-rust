@@ -293,16 +293,6 @@ impl SlabAlloc {
 
 // --- C++ names -------------------------------------------------------------------------
 
-/// `static void init_streaming_header(Header*, int file_format_version)`
-///
-/// # Safety
-/// `header` must be writable.
-#[export_name = "_ZN5realm9SlabAlloc21init_streaming_headerEPNS0_6HeaderEi"]
-pub unsafe extern "C" fn init_streaming_header(header: *mut Header, file_format_version: i32) {
-    // SAFETY: same contract.
-    unsafe { header.write(Header::streaming(file_format_version)) }
-}
-
 /// `int get_committed_file_format_version() noexcept`
 #[export_name = "_ZN5realm9SlabAlloc33get_committed_file_format_versionEv"]
 pub extern "C" fn get_committed_file_format_version(this: &SlabAlloc) -> i32 {
@@ -333,8 +323,7 @@ pub unsafe extern "C" fn get_top_ref(buffer: *const u8, len: usize) -> usize {
 }
 
 /// `static void throw_header_exception(std::string msg, const Header&, const std::string& path)`
-#[export_name = "_ZN5realm9SlabAlloc22throw_header_exceptionENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_6HeaderERKS6_"]
-pub extern "C-unwind" fn throw_header_exception(message: &mut StdString, header: &Header, path: &StdString) -> ! {
+pub fn throw_header_exception(message: &mut StdString, header: &Header, path: &StdString) -> ! {
     let mut text = FixedText { bytes: [0; 255], len: 0 };
     let Header { top_refs, mnemonic, file_formats, flags, .. } = header;
     let _ = write!(text, " top_ref[0]: {:X}, top_ref[1]: {:X}, mnemonic:", top_refs[0], top_refs[1]);
@@ -356,43 +345,8 @@ pub extern "C-unwind" fn throw_header_exception(message: &mut StdString, header:
 ///
 /// # Safety
 /// `data` must be readable for `size` bytes.
-#[export_name = "_ZN5realm9SlabAlloc15validate_headerEPKcmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn validate_header_of_buffer(data: *const u8, size: usize, path: &StdString) -> usize {
+pub unsafe fn validate_header_of_buffer(data: *const u8, size: usize, path: &StdString) -> usize {
     let footer = data.wrapping_add(size).wrapping_sub(FOOTER_SIZE).cast();
     // SAFETY: same contract.
     unsafe { validate_header(data.cast(), footer, size, path, false) } // Throws
-}
-
-/// `static ref_type validate_header(const Header*, const StreamingFooter*, size_t size, const std::string& path,
-/// bool is_encrypted)`
-///
-/// # Safety
-/// As for [`validate_header`].
-#[export_name = "_ZN5realm9SlabAlloc15validate_headerEPKNS0_6HeaderEPKNS0_15StreamingFooterEmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb"]
-pub unsafe extern "C-unwind" fn validate_header_export(
-    header: *const Header,
-    footer: *const StreamingFooter,
-    size: usize,
-    path: &StdString,
-    is_encrypted: u32,
-) -> usize {
-    // SAFETY: same contract.
-    unsafe { validate_header(header, footer, size, path, is_encrypted as u8 != 0) } // Throws
-}
-
-/// `static ref_type read_and_validate_header(util::File&, const std::string& path, size_t size,
-/// bool session_initiator, util::WriteObserver*)`
-///
-/// # Safety
-/// As for [`read_and_validate_header`].
-#[export_name = "_ZN5realm9SlabAlloc24read_and_validate_headerERNS_4util4FileERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEmbPNS1_13WriteObserverE"]
-pub unsafe extern "C-unwind" fn read_and_validate_header_export(
-    file: &File,
-    path: &StdString,
-    size: usize,
-    _session_initiator: u32,
-    write_observer: *mut u8,
-) -> usize {
-    // SAFETY: same contract.
-    unsafe { read_and_validate_header(file, path, size, write_observer) } // Throws
 }

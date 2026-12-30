@@ -18,9 +18,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::abi::layout as L;
-use crate::cxx::StdStringObj;
 use crate::libstdcxx::StdString;
-use crate::serializer::s_bytes;
 use crate::string_data::like;
 pub use crate::types::StringData;
 pub use crate::types::StringData as StringDataV;
@@ -33,28 +31,8 @@ static LENGTHS: [u8; 256] = [
 ];
 
 /// `size_t realm::sequence_length(char lead)`
-#[export_name = "_ZN5realm15sequence_lengthEc"]
 pub extern "C" fn sequence_length(lead: i32) -> usize {
     LENGTHS[lead as u8 as usize] as usize
-}
-
-/// `uint32_t realm::utf8value(const char* character)`. Like the C++, it does not
-/// check for invalid UTF-8.
-///
-/// # Safety
-/// The bytes that the first one asks for must be readable at `character`, even if the
-/// string ends before.
-#[export_name = "_ZN5realm9utf8valueEPKc"]
-pub unsafe extern "C" fn utf8value(character: *const u8) -> u32 {
-    // SAFETY: same contract.
-    let bytes = unsafe { core::slice::from_raw_parts(character, LENGTHS[*character as usize] as usize) };
-    match bytes {
-        [c] => u32::from(*c),
-        _ => {
-            let first = u32::from(bytes[0]) & (0x3f >> (bytes.len() - 1));
-            bytes[1..].iter().fold(first, |res, b| (res << 6) | (u32::from(*b) & 0x3f))
-        }
-    }
 }
 
 /// `equal_sequence(const char*& begin, const char* end, const char* begin2)`: the
@@ -161,7 +139,6 @@ unsafe fn case_map_string(s: *mut u8, source: StringData, upper: bool) -> bool {
 ///
 /// # Safety
 /// `out` must be writable for the result, and `source` readable.
-#[export_name = "_ZN5realm8case_mapB5cxx11ENS_10StringDataEb"]
 pub unsafe extern "C" fn case_map(out: *mut u8, source: StringData, upper: i32) -> *mut u8 {
     // SAFETY: same contract. The C++ builds a local string and move-constructs the
     // optional from it: a heap buffer is handed over, so building it in place
@@ -178,7 +155,6 @@ pub unsafe extern "C" fn case_map(out: *mut u8, source: StringData, upper: i32) 
 ///
 /// # Safety
 /// `out` must be writable for the result, and `source` readable.
-#[export_name = "_ZN5realm8case_mapB5cxx11ENS_10StringDataEbNS_15IgnoreErrorsTagE"]
 pub unsafe extern "C" fn case_map_ignore_errors(out: *mut u8, source: StringData, upper: i32, _tag: i32) -> *mut u8 {
     // SAFETY: same contract.
     unsafe {
@@ -232,7 +208,6 @@ impl Needle {
 /// # Safety
 /// `haystack` must be readable, and both needles for its size or up to the first byte
 /// where neither equals it.
-#[export_name = "_ZN5realm15equal_case_foldENS_10StringDataEPKcS2_"]
 pub unsafe extern "C" fn equal_case_fold(
     haystack: StringData,
     needle_upper: *const u8,
@@ -250,7 +225,6 @@ pub unsafe extern "C" fn equal_case_fold(
 /// # Safety
 /// `haystack` must be readable, and both needles for `needle_size` or up to a NUL that
 /// is not in `haystack`.
-#[export_name = "_ZN5realm16search_case_foldENS_10StringDataEPKcS2_m"]
 pub unsafe extern "C" fn search_case_fold(
     haystack: StringData,
     needle_upper: *const u8,
@@ -272,7 +246,6 @@ pub unsafe extern "C" fn search_case_fold(
 ///
 /// # Safety
 /// `haystack` must be readable, and both needles for `needle_size`.
-#[export_name = "_ZN5realm12contains_insENS_10StringDataEPKcS2_mRKSt5arrayIhLm256EE"]
 pub unsafe extern "C" fn contains_ins(
     haystack: StringData,
     needle_upper: *const u8,
@@ -306,36 +279,11 @@ pub unsafe extern "C" fn contains_ins(
 ///
 /// # Safety
 /// The strings must be readable.
-#[export_name = "_ZN5realm15string_like_insENS_10StringDataES0_S0_"]
 pub unsafe extern "C" fn string_like_ins3(text: StringData, upper: StringData, lower: StringData) -> bool {
     // SAFETY: same contract.
     let (text, upper, lower) = unsafe { (text.as_bytes(), upper.as_bytes(), lower.as_bytes()) };
     match (text, lower) {
         (Some(text), Some(lower)) => like(text, lower, Some(upper.unwrap_or_default())),
         _ => text.is_none() && lower.is_none(),
-    }
-}
-
-/// `bool realm::string_like_ins(StringData text, StringData pattern) noexcept`
-///
-/// # Safety
-/// The strings must be readable.
-#[export_name = "_ZN5realm15string_like_insENS_10StringDataES0_"]
-pub unsafe extern "C" fn string_like_ins2(text: StringData, pattern: StringData) -> bool {
-    if text.is_null() || pattern.is_null() {
-        return text.is_null() && pattern.is_null();
-    }
-    let mut upper = StdStringObj::new();
-    let mut lower = StdStringObj::new();
-    // SAFETY: same contract. The guards have room for the strings, which stay in place.
-    unsafe {
-        case_map_ignore_errors(upper.ptr(), pattern, 1, 0);
-        upper.constructed(std_string_dispose);
-        case_map_ignore_errors(lower.ptr(), pattern, 0, 0);
-        lower.constructed(std_string_dispose);
-        // The C++ passes `c_str()`, so a pattern ends at its first NUL.
-        let until_nul = |s: &'static [u8]| s.split(|&c| c == 0).next();
-        let text = text.as_bytes().unwrap_or_default();
-        like(text, until_nul(s_bytes(lower.ptr())).unwrap_or_default(), until_nul(s_bytes(upper.ptr())))
     }
 }

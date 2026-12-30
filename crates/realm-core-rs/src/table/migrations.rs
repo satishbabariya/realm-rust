@@ -36,8 +36,7 @@ fn is_set(col_key: i64) -> bool {
 }
 
 /// `void Table::migrate_sets_and_dictionaries()`
-#[export_name = "_ZN5realm5Table29migrate_sets_and_dictionariesEv"]
-pub extern "C-unwind" fn migrate_sets_and_dictionaries(t: &Table) {
+pub fn migrate_sets_and_dictionaries(t: &Table) {
     let is_old = |col_key| {
         col_attrs(col_key) & ATTR_DICTIONARY != 0 || is_set(col_key) && col_type(col_key) == COL_TYPE_MIXED
     };
@@ -52,8 +51,7 @@ pub extern "C-unwind" fn migrate_sets_and_dictionaries(t: &Table) {
 }
 
 /// `void Table::migrate_set_orderings()`
-#[export_name = "_ZN5realm5Table21migrate_set_orderingsEv"]
-pub extern "C-unwind" fn migrate_set_orderings(t: &Table) {
+pub fn migrate_set_orderings(t: &Table) {
     let is_old =
         |col_key| is_set(col_key) && matches!(col_type(col_key), COL_TYPE_MIXED | COL_TYPE_STRING | COL_TYPE_BINARY);
     migrate_columns(t, is_old, |obj, col_key| {

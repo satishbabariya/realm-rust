@@ -91,7 +91,6 @@ const _: () = assert!(L::Query_SIZE == 136 && L::Table_m_own_ref == 0x520);
 
 const MT_DECIMAL: u32 = 12;
 
-
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
     #[link_name = "_ZNK5realm9BPlusTreeINS_5MixedEE3getEm"]
@@ -1528,7 +1527,6 @@ pub unsafe extern "C-unwind" fn columns_collection_evaluate(this: *mut u8, index
         columns_collection_evaluate_mixed(this, index, dest)
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // ColumnListSize<Mixed>

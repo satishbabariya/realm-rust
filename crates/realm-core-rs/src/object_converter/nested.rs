@@ -7,7 +7,7 @@ use crate::libstdcxx::LocalVec;
 use crate::lst::mixed::LstMixed;
 use crate::path_element::PathElement;
 use crate::shared_ptr::SharedPtr;
-use crate::types::{data_type, Mixed, StringData};
+use crate::types::{data_type, Mixed};
 
 /// The list that `list_at` returned.
 fn list(list: &SharedPtr) -> &LstMixed {
@@ -35,8 +35,7 @@ fn is_link_to_deleted_object(src_value: &Mixed, converted: &Mixed) -> bool {
 
 /// `void handle_list_in_mixed(const Lst<Mixed>&, Lst<Mixed>&) const`: makes the second list equal the
 /// first one.
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter20handle_list_in_mixedERKNS_3LstINS_5MixedEEERS4_"]
-pub(crate) extern "C-unwind" fn handle_list_in_mixed(this: &ValueConverter<'_>, src: &LstMixed, dst: &LstMixed) {
+pub(crate) fn handle_list_in_mixed(this: &ValueConverter<'_>, src: &LstMixed, dst: &LstMixed) {
     let matches = |src_ndx, dst_ndx| check_if_list_elements_match(this, src, dst, src_ndx, dst_ndx);
     let dst_size = dst.len(); // Throws
     let src_size = src.len(); // Throws
@@ -109,8 +108,7 @@ pub(crate) extern "C-unwind" fn handle_list_in_mixed(this: &ValueConverter<'_>, 
 
 /// `void handle_dictionary_in_mixed(Dictionary&, Dictionary&) const`: makes the second dictionary
 /// equal the first one.
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter26handle_dictionary_in_mixedERNS_10DictionaryES3_"]
-pub extern "C-unwind" fn handle_dictionary_in_mixed(this: &ValueConverter<'_>, src: &Dictionary, dst: &Dictionary) {
+pub fn handle_dictionary_in_mixed(this: &ValueConverter<'_>, src: &Dictionary, dst: &Dictionary) {
     let mut to_insert = LocalVec::<usize>::new();
     let mut to_delete = LocalVec::<usize>::new();
     let mut src_ndx = 0;
@@ -183,8 +181,7 @@ fn dictionaries_match(this: &ValueConverter<'_>, src: &Dictionary, dst: &Diction
 }
 
 /// `bool check_if_list_elements_match(const Lst<Mixed>&, Lst<Mixed>&, size_t, size_t) const`
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter28check_if_list_elements_matchERKNS_3LstINS_5MixedEEERS4_mm"]
-pub(crate) extern "C-unwind" fn check_if_list_elements_match(
+pub(crate) fn check_if_list_elements_match(
     this: &ValueConverter<'_>,
     src: &LstMixed,
     dst: &LstMixed,
@@ -233,24 +230,9 @@ fn dictionary_elements_match(this: &ValueConverter<'_>, src: &Dictionary, dst: &
     }
 }
 
-/// `bool check_if_dictionary_elements_match(const Dictionary&, const Dictionary&, StringData) const`
-///
-/// # Safety
-/// The key must be readable.
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter34check_if_dictionary_elements_matchERKNS_10DictionaryES4_NS_10StringDataE"]
-pub unsafe extern "C-unwind" fn check_if_dictionary_elements_match(
-    this: &ValueConverter<'_>,
-    src: &Dictionary,
-    dst: &Dictionary,
-    key: StringData,
-) -> bool {
-    dictionary_elements_match(this, src, dst, &key.into()) // Throws
-}
-
 /// `void copy_list_in_mixed(const Lst<Mixed>&, Lst<Mixed>&, size_t, size_t, CollectionType) const`:
 /// copies a collection that is an element of the list.
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter18copy_list_in_mixedERKNS_3LstINS_5MixedEEERS4_mmNS_14CollectionTypeE"]
-pub(crate) extern "C-unwind" fn copy_list_in_mixed(
+pub(crate) fn copy_list_in_mixed(
     this: &ValueConverter<'_>,
     src: &LstMixed,
     dst: &LstMixed,
@@ -294,20 +276,4 @@ fn copy_nested_in_dictionary(
         }
         CollectionType::Set => {}
     }
-}
-
-/// `void copy_dictionary_in_mixed(const Dictionary&, Dictionary&, StringData, CollectionType) const`:
-/// copies a collection that is a value of the dictionary.
-///
-/// # Safety
-/// The key must be readable.
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter24copy_dictionary_in_mixedERKNS_10DictionaryERS2_NS_10StringDataENS_14CollectionTypeE"]
-pub unsafe extern "C-unwind" fn copy_dictionary_in_mixed(
-    this: &ValueConverter<'_>,
-    src: &Dictionary,
-    dst: &Dictionary,
-    key: StringData,
-    collection_type: CollectionType,
-) {
-    copy_nested_in_dictionary(this, src, dst, &key.into(), collection_type) // Throws
 }

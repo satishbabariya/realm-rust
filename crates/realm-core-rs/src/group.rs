@@ -554,45 +554,23 @@ pub(crate) fn group_ptr(group: Option<&Group>) -> *mut u8 {
 // ---------------------------------------------------------------------------
 
 /// `bool Group::is_frozen() const noexcept`
-#[export_name = "_ZNK5realm5Group9is_frozenEv"]
 pub extern "C" fn group_is_frozen(_this: &Group) -> bool {
     false
 }
 
 /// `Replication* const* Group::get_repl() const`
-#[export_name = "_ZNK5realm5Group8get_replEv"]
 pub extern "C" fn group_get_repl(_this: &Group) -> *const *mut u8 {
     &raw const G_DUMMY_REPLICATION
 }
 
 /// `ref_type Group::get_child_ref(size_t child_ndx) const noexcept`
-#[export_name = "_ZNK5realm5Group13get_child_refEm"]
 pub extern "C" fn group_get_child_ref(this: &Group, ndx: usize) -> usize {
     this.tables.get_ref(ndx)
 }
 
 /// `void Group::update_child_ref(size_t child_ndx, ref_type new_ref)`
-#[export_name = "_ZN5realm5Group16update_child_refEmm"]
 pub extern "C-unwind" fn group_update_child_ref(this: &Group, ndx: usize, r#ref: usize) {
     this.tables.set(ndx, r#ref as i64) // Throws
-}
-
-/// `Group::Group(SlabAlloc* alloc) noexcept`
-///
-/// # Safety
-/// As for [`Group::construct`].
-#[export_name = "_ZN5realm5GroupC1EPNS_9SlabAllocE"]
-pub unsafe extern "C" fn group_c1_slab(this: *mut Group, alloc: *const SlabAlloc) {
-    // SAFETY: same contract.
-    unsafe { Group::construct(this, alloc) }
-}
-
-/// # Safety
-/// As for [`group_c1_slab`].
-#[export_name = "_ZN5realm5GroupC2EPNS_9SlabAllocE"]
-pub unsafe extern "C" fn group_c2_slab(this: *mut Group, alloc: *const SlabAlloc) {
-    // SAFETY: same contract.
-    unsafe { Group::construct(this, alloc) }
 }
 
 /// `Group::Group()`: an empty group in memory.
@@ -609,14 +587,6 @@ pub unsafe extern "C-unwind" fn group_c1(this: *mut Group) {
     };
     // SAFETY: same contract.
     unsafe { Group::construct_local(this, open) } // Throws
-}
-
-/// # Safety
-/// As for [`group_c1`].
-#[export_name = "_ZN5realm5GroupC2Ev"]
-pub unsafe extern "C-unwind" fn group_c2(this: *mut Group) {
-    // SAFETY: same contract.
-    unsafe { group_c1(this) } // Throws
 }
 
 /// `explicit Group::Group(const std::string& file_path, const char* encryption_key)`
@@ -637,14 +607,6 @@ pub unsafe extern "C-unwind" fn group_c1_path(this: *mut Group, path: &StdString
     };
     // SAFETY: same contract.
     unsafe { Group::construct_local(this, open) } // Throws
-}
-
-/// # Safety
-/// As for [`group_c1_path`].
-#[export_name = "_ZN5realm5GroupC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc"]
-pub unsafe extern "C-unwind" fn group_c2_path(this: *mut Group, path: &StdString, encryption_key: *const u8) {
-    // SAFETY: same contract.
-    unsafe { group_c1_path(this, path, encryption_key) } // Throws
 }
 
 /// `explicit Group::Group(BinaryData buffer, bool take_ownership)`
@@ -669,14 +631,6 @@ pub unsafe extern "C-unwind" fn group_c1_buffer(this: *mut Group, data: *const u
     unsafe { Group::construct_local(this, open) } // Throws
 }
 
-/// # Safety
-/// As for [`group_c1_buffer`].
-#[export_name = "_ZN5realm5GroupC2ENS_10BinaryDataEb"]
-pub unsafe extern "C-unwind" fn group_c2_buffer(this: *mut Group, data: *const u8, size: usize, take_ownership: u32) {
-    // SAFETY: same contract.
-    unsafe { group_c1_buffer(this, data, size, take_ownership) } // Throws
-}
-
 /// `Group::~Group() noexcept`
 ///
 /// # Safety
@@ -688,16 +642,7 @@ pub unsafe extern "C" fn group_d1(this: *mut Group) {
 }
 
 /// # Safety
-/// As for [`group_d1`].
-#[export_name = "_ZN5realm5GroupD2Ev"]
-pub unsafe extern "C" fn group_d2(this: *mut Group) {
-    // SAFETY: same contract.
-    unsafe { Group::destroy(this) }
-}
-
-/// # Safety
 /// As for [`group_d1`], and `this` must be from `new`.
-#[export_name = "_ZN5realm5GroupD0Ev"]
 pub unsafe extern "C" fn group_d0(this: *mut Group) {
     // SAFETY: same contract.
     unsafe {
@@ -706,107 +651,14 @@ pub unsafe extern "C" fn group_d0(this: *mut Group) {
     }
 }
 
-/// `int Group::get_file_format_version() const noexcept`
-#[export_name = "_ZNK5realm5Group23get_file_format_versionEv"]
-pub extern "C" fn get_file_format_version(this: &Group) -> i32 {
-    this.file_format_version()
-}
-
-/// `void Group::set_file_format_version(int) noexcept`
-#[export_name = "_ZN5realm5Group23set_file_format_versionEi"]
-pub extern "C" fn set_file_format_version(this: &Group, version: i32) {
-    this.set_file_format_version(version)
-}
-
-/// `int Group::get_committed_file_format_version() const noexcept`
-#[export_name = "_ZNK5realm5Group33get_committed_file_format_versionEv"]
-pub extern "C" fn get_committed_file_format_version(this: &Group) -> i32 {
-    this.slab_alloc().committed_file_format_version()
-}
-
 /// `void Group::verify() const`
 #[export_name = "_ZNK5realm5Group6verifyEv"]
 pub extern "C" fn group_verify(_this: &Group) {}
-
-/// `void Group::detach() noexcept`
-#[export_name = "_ZN5realm5Group6detachEv"]
-pub extern "C-unwind" fn group_detach(this: &Group) {
-    this.detach() // Throws
-}
-
-/// `void Group::attach(ref_type, bool writable, bool create_group_when_missing, size_t file_size,
-/// uint_fast64_t version)`
-///
-/// # Safety
-/// As for `Group::attach`.
-#[export_name = "_ZN5realm5Group6attachEmbbmm"]
-pub unsafe extern "C-unwind" fn group_attach(
-    this: &Group,
-    top_ref: usize,
-    writable: u32,
-    create_group_when_missing: u32,
-    file_size: usize,
-    version: u64,
-) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let missing = if create_group_when_missing as u8 != 0 { Missing::Create } else { Missing::Leave };
-    // SAFETY: same contract.
-    unsafe { this.attach(top_ref, writable as u8 != 0, missing, file_size, version) } // Throws
-}
-
-/// `void Group::attach_shared(ref_type new_top_ref, size_t new_file_size, bool writable, VersionID version)`
-///
-/// # Safety
-/// As for [`Group::attach_shared`].
-#[export_name = "_ZN5realm5Group13attach_sharedEmmbNS_9VersionIDE"]
-pub unsafe extern "C-unwind" fn attach_shared(
-    this: &Group,
-    top_ref: usize,
-    file_size: usize,
-    writable: u32,
-    version: u64,
-    _reader_idx: u64,
-) {
-    let lock = ReadLockInfo { version, top_ref: top_ref as u64, file_size: file_size as u64, ..ReadLockInfo::NONE };
-    // SAFETY: same contract.
-    unsafe { this.attach_shared(&lock, writable as u8 != 0) } // Throws
-}
-
-/// `void Group::update_refs(ref_type top_ref) noexcept`
-///
-/// # Safety
-/// As for `Group::update_refs`.
-#[export_name = "_ZN5realm5Group11update_refsEm"]
-pub unsafe extern "C-unwind" fn update_refs(this: &Group, top_ref: usize) {
-    // SAFETY: same contract.
-    unsafe { this.update_refs(top_ref) }
-}
-
-/// `void Group::remap_and_update_refs(ref_type new_top_ref, size_t new_file_size, bool writable)`
-///
-/// # Safety
-/// As for [`Group::remap_and_update_refs`].
-#[export_name = "_ZN5realm5Group21remap_and_update_refsEmmb"]
-pub unsafe extern "C-unwind" fn remap_and_update_refs(this: &Group, top_ref: usize, file_size: usize, writable: u32) {
-    let lock = ReadLockInfo { top_ref: top_ref as u64, file_size: file_size as u64, ..ReadLockInfo::NONE };
-    // SAFETY: same contract.
-    unsafe { this.remap_and_update_refs(&lock, writable as u8 != 0) } // Throws
-}
 
 /// `void Group::create_empty_group()`
 #[export_name = "_ZN5realm5Group18create_empty_groupEv"]
 pub extern "C-unwind" fn create_empty_group(this: &Group) {
     this.create_empty_group() // Throws
-}
-
-/// `void Group::open(ref_type top_ref, const std::string& file_path)`
-///
-/// # Safety
-/// As for `Group::open`.
-#[export_name = "_ZN5realm5Group4openEmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn group_open(this: &Group, top_ref: usize, path: &StdString) {
-    // SAFETY: same contract.
-    unsafe { this.open(top_ref, path) } // Throws
 }
 
 /// `void Group::advance_transact(ref_type new_top_ref, util::InputStream*, bool writable)`

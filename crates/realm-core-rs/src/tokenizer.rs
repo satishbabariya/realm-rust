@@ -183,18 +183,10 @@ pub static DEFAULT_TOKENIZER_VTABLE: [Slot; 6] = [
 #[export_name = "_ZN5realm9TokenizerD2Ev"]
 pub unsafe extern "C" fn tokenizer_d2(_this: *mut Tokenizer) {}
 
-/// As [`tokenizer_d2`].
-///
-/// # Safety
-/// None.
-#[export_name = "_ZN5realm9TokenizerD1Ev"]
-pub unsafe extern "C" fn tokenizer_d1(_this: *mut Tokenizer) {}
-
 /// The deleting destructor.
 ///
 /// # Safety
 /// `this` must be from `operator new`, and is not used again.
-#[export_name = "_ZN5realm9TokenizerD0Ev"]
 pub unsafe extern "C" fn tokenizer_d0(this: *mut Tokenizer) {
     // SAFETY: same contract.
     unsafe { operator_delete(this.cast(), size_of::<Tokenizer>()) }
@@ -204,21 +196,12 @@ pub unsafe extern "C" fn tokenizer_d0(this: *mut Tokenizer) {
 ///
 /// # Safety
 /// None.
-#[export_name = "_ZN5realm16DefaultTokenizerD2Ev"]
-pub unsafe extern "C" fn default_tokenizer_d2(_this: *mut Tokenizer) {}
-
-/// As [`tokenizer_d2`].
-///
-/// # Safety
-/// None.
-#[export_name = "_ZN5realm16DefaultTokenizerD1Ev"]
 pub unsafe extern "C" fn default_tokenizer_d1(_this: *mut Tokenizer) {}
 
 /// The deleting destructor.
 ///
 /// # Safety
 /// As for [`tokenizer_d0`].
-#[export_name = "_ZN5realm16DefaultTokenizerD0Ev"]
 pub unsafe extern "C" fn default_tokenizer_d0(this: *mut Tokenizer) {
     // SAFETY: same contract. A `DefaultTokenizer` has the size of its base.
     unsafe { tokenizer_d0(this) }
@@ -370,7 +353,6 @@ impl TokenBuffer<'_> {
 ///
 /// # Safety
 /// `this` must be a tokenizer with a readable text.
-#[export_name = "_ZN5realm16DefaultTokenizer4nextEv"]
 pub unsafe extern "C" fn default_tokenizer_next(this: *mut Tokenizer) -> bool {
     #[derive(PartialEq)]
     enum State {

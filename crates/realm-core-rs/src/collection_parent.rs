@@ -34,7 +34,7 @@ pub(crate) use key_generator::generate_key;
 
 use crate::abi::layout as L;
 use crate::bplustree::{NodeFn, TreeRef};
-use crate::collection::base::{CollectionBaseImpl, UniqueCollection, UpdateStatus};
+use crate::collection::base::UniqueCollection;
 use crate::cxx::operator_delete;
 use crate::db::{sp_counts, sp_weak_add_ref, sp_weak_release, SP_USE};
 use crate::error_codes::code;
@@ -58,9 +58,8 @@ mod exports {
     use core::mem::MaybeUninit;
 
     use super::elem::*;
-    use super::set_t::{set_fn, sp_fn, vt_impl, Iter, OptBoolArg, Pair, Set, SpVt, Vt};
+    use super::set_t::{set_fn, sp_fn, vt_impl, OptBoolArg, Pair, Set, SpVt, Vt};
     use super::{OptM, SpDeleter, M};
-    use crate::abi_narrow::Narrow;
     use crate::bpt::export;
     use crate::collection::base::UpdateStatus;
     use crate::libstdcxx::StdVec;
@@ -97,10 +96,7 @@ pub(crate) unsafe fn wr<T>(p: *mut u8, off: usize, v: T) {
     unsafe { p.add(off).cast::<T>().write(v) }
 }
 
-
 extern "C" {
-    #[link_name = "_ZTVN5realm18CollectionBaseImplINS_7SetBaseEEE"]
-    static CBI_SET_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm16CollectionParentE"]
     static CP_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVSt19_Sp_counted_deleterIPN5realm7SetBaseESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
@@ -160,14 +156,12 @@ fn check_column_type(col: i64, column_type: i64) {
 }
 
 /// `check_column_type<Mixed>(ColKey)`
-#[export_name = "_ZN5realm17check_column_typeINS_5MixedEEEvNS_6ColKeyE"]
-pub extern "C-unwind" fn check_column_type_mixed(col: i64) {
+pub fn check_column_type_mixed(col: i64) {
     check_column_type(col, CT_MIXED);
 }
 
 /// `check_column_type<ObjKey>(ColKey)`
-#[export_name = "_ZN5realm17check_column_typeINS_6ObjKeyEEEvNS_6ColKeyE"]
-pub extern "C-unwind" fn check_column_type_objkey(col: i64) {
+pub fn check_column_type_objkey(col: i64) {
     let is_list_or_set = col & (COL_ATTR_LIST | COL_ATTR_SET) != 0;
     if col != COL_NULL && !(is_list_or_set && col_type(col) == CT_LINK) {
         throw(Class::InvalidArgument, code::TypeMismatch, b"Property not a list or set");
@@ -232,24 +226,10 @@ pub unsafe extern "C-unwind" fn collection_parent_d2(this: *mut u8) {
     }
 }
 
-/// `void CollectionParent::check_level() const`
-///
-/// # Safety
-/// `this` must be a constructed `CollectionParent`.
-#[export_name = "_ZNK5realm16CollectionParent11check_levelEv"]
-pub unsafe extern "C-unwind" fn check_level(this: *const u8) {
-    const MAX_LEVEL: u8 = 100;
-    // SAFETY: same contract.
-    if unsafe { rd::<u8>(this, L::CollectionParent_m_level) } >= MAX_LEVEL {
-        throw(Class::LogicError, code::LimitExceeded, b"Max nesting level reached");
-    }
-}
-
 /// The `FunctionRef` trampoline of the lambda in `BPlusTreeMixed::set_key`, which captures the key.
 ///
 /// # Safety
 /// `node` must be a leaf of a tree of `Mixed` that has this element.
-#[export_name = "_ZZN5realm4util11FunctionRefIFvPNS_13BPlusTreeNodeEmEEC4IRZNKS_14BPlusTreeMixed7set_keyEmlEUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESC_S3_m"]
 pub unsafe extern "C-unwind" fn set_key_fun(key: &i64, node: *mut u8, ndx: usize) {
     // SAFETY: same contract. The array comes after the node.
     unsafe { crate::array_mixed::set_key(node.add(0x10), ndx, *key) } // Throws
@@ -260,7 +240,6 @@ pub unsafe extern "C-unwind" fn set_key_fun(key: &i64, node: *mut u8, ndx: usize
 ///
 /// # Safety
 /// `tree` must be an attached tree of `Mixed` that has this element.
-#[export_name = "_ZN5realm16CollectionParent7set_keyERNS_14BPlusTreeMixedEm"]
 pub unsafe extern "C-unwind" fn set_key(tree: *mut u8, index: usize) {
     // SAFETY: same contract. The function gets a leaf of this tree.
     unsafe {
@@ -378,19 +357,15 @@ fn new_dictionary(col: i64, level: u8) -> *mut u8 {
 
 /// A `std::unique_ptr` to a collection, in the memory that the caller has for the result.
 type UniqueResult<'a> = &'a mut MaybeUninit<*mut u8>;
-/// The same for a `std::shared_ptr`.
-type SharedResult<'a> = &'a mut MaybeUninit<SharedPtr>;
 
 /// `std::unique_ptr<SetBase> create_collection<SetBase, Set, LnkSet>(ColKey, uint8_t)`
-#[export_name = "_ZN5realm17create_collectionINS_7SetBaseENS_3SetENS_6LnkSetEEESt10unique_ptrIT_St14default_deleteIS5_EENS_6ColKeyEh"]
-pub extern "C-unwind" fn create_collection_set(ret: UniqueResult<'_>, col: i64, _level: u32) -> UniqueResult<'_> {
+pub fn create_collection_set(ret: UniqueResult<'_>, col: i64, _level: u32) -> UniqueResult<'_> {
     ret.write(new_set_for_column(col)); // Throws
     ret
 }
 
 /// `std::unique_ptr<LstBase> create_collection<LstBase, Lst, LnkLst>(ColKey, uint8_t)`
-#[export_name = "_ZN5realm17create_collectionINS_7LstBaseENS_3LstENS_6LnkLstEEESt10unique_ptrIT_St14default_deleteIS5_EENS_6ColKeyEh"]
-pub extern "C-unwind" fn create_collection_lst(ret: UniqueResult<'_>, col: i64, level: u32) -> UniqueResult<'_> {
+pub fn create_collection_lst(ret: UniqueResult<'_>, col: i64, level: u32) -> UniqueResult<'_> {
     // GCC leaves the upper bits of narrow argument registers undefined.
     ret.write(new_lst_for_column(col, level as u8)); // Throws
     ret
@@ -483,15 +458,6 @@ impl Owner {
         let control = unsafe { new_sp_deleter(vtable.cast(), self.collection) }; // Throws
         [ManuallyDrop::new(self).collection, control]
     }
-}
-
-/// `CollectionBasePtr CollectionParent::get_collection_ptr(ColKey, uint8_t)`: null if the column
-/// is not a collection.
-#[export_name = "_ZN5realm16CollectionParent18get_collection_ptrENS_6ColKeyEh"]
-pub extern "C-unwind" fn get_collection_ptr(ret: SharedResult<'_>, col: i64, level: u32) -> SharedResult<'_> {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    ret.write(new_collection(col, level as u8)); // Throws
-    ret
 }
 
 /// `get_collection_ptr(col_key, level)`: a collection without an owner, or null.
@@ -606,7 +572,6 @@ pub(crate) unsafe fn enable_shared_from_this(parent: *mut u8, control: *mut u8) 
 // ---------------------------------------------------------------------------
 // _Sp_counted_deleter<SetBase*|LstBase*|Dictionary*>
 
-
 macro_rules! sp_base {
     ($dispose:literal, $destroy:literal, $get:literal, $d1:literal, $d0:literal, $dd:ident, $delete:expr) => {
         crate::bpt::export!($dispose, unsafe fn(this: &SpDeleter) {
@@ -682,50 +647,3 @@ sp_base!(
 
 // ---------------------------------------------------------------------------
 // CollectionBaseImpl<SetBase>
-
-/// Where the `CollectionBaseImpl` of a set is, after the vptr and the tree.
-const SET_IMPL: usize = L::SetImpl_m_obj_mem - 8;
-
-/// The [`CollectionBaseImpl`] of the `CollectionBaseImpl<SetBase>` at `this`.
-///
-/// # Safety
-/// `this` must be constructed, and stay alive during `'a`.
-unsafe fn set_impl<'a>(this: *const u8) -> &'a CollectionBaseImpl {
-    // SAFETY: same contract.
-    unsafe { &*this.add(SET_IMPL).cast() }
-}
-
-/// `UpdateStatus CollectionBaseImpl<SetBase>::get_update_status() const`
-///
-/// # Safety
-/// `this` must be a constructed set.
-#[export_name = "_ZNK5realm18CollectionBaseImplINS_7SetBaseEE17get_update_statusEv"]
-pub unsafe extern "C-unwind" fn cbi_get_update_status(this: *const u8) -> UpdateStatus {
-    // SAFETY: same contract.
-    unsafe { set_impl(this) }.update_status() // Throws
-}
-
-/// `bool CollectionBaseImpl<SetBase>::should_update() const`
-///
-/// # Safety
-/// `this` must be a constructed set.
-#[export_name = "_ZNK5realm18CollectionBaseImplINS_7SetBaseEE13should_updateEv"]
-pub unsafe extern "C-unwind" fn cbi_should_update(this: *const u8) -> bool {
-    // SAFETY: same contract.
-    unsafe { set_impl(this) }.should_update() // Throws
-}
-
-/// `CollectionBaseImpl<SetBase>::CollectionBaseImpl(const CollectionBaseImpl&)`
-///
-/// # Safety
-/// `this` must be writable, and `other` a constructed set.
-#[export_name = "_ZN5realm18CollectionBaseImplINS_7SetBaseEEC2ERKS2_"]
-pub unsafe extern "C-unwind" fn cbi_set_copy_c2(this: *mut u8, other: *const u8) {
-    // SAFETY: same contract. The vtable has these address points.
-    unsafe {
-        let vtable = (&raw const CBI_SET_VTABLE).cast::<u8>();
-        this.cast::<*const u8>().write(vtable.add(0x10));
-        this.add(L::SetBase_m_tree).cast::<*mut u8>().write(null_mut());
-        CollectionBaseImpl::copy_construct(this.add(SET_IMPL).cast(), set_impl(other), vtable.add(0x168));
-    }
-}

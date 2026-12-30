@@ -46,16 +46,11 @@ const fn word(v: i64) -> Slot {
 // IndexArray : public Array
 // ---------------------------------------------------------------------------
 
-/// `~IndexArray()` — `~Array` and `~Node` are trivial.
-#[export_name = "_ZN5realm10IndexArrayD2Ev"]
-pub extern "C" fn index_array_d2(_this: *mut u8) {}
-#[export_name = "_ZN5realm10IndexArrayD1Ev"]
 pub extern "C" fn index_array_d1(_this: *mut u8) {}
 /// The deleting destructor.
 ///
 /// # Safety
 /// `this` must be from `operator new`, and is not used again.
-#[export_name = "_ZN5realm10IndexArrayD0Ev"]
 pub unsafe extern "C" fn index_array_d0(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { operator_delete(this, L::IndexArray_SIZE) }
@@ -128,8 +123,7 @@ pub static STRING_INDEX_TI: [Slot; 3] = [
 ///
 /// # Safety
 /// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm11StringIndexD2Ev"]
-pub unsafe extern "C-unwind" fn string_index_d2(this: *mut StringIndex) {
+pub unsafe fn string_index_d2(this: *mut StringIndex) {
     // SAFETY: same contract. The index owns its array.
     unsafe {
         (*this).vptr = string_index_vptr();
@@ -140,7 +134,6 @@ pub unsafe extern "C-unwind" fn string_index_d2(this: *mut StringIndex) {
 ///
 /// # Safety
 /// As for [`string_index_d2`].
-#[export_name = "_ZN5realm11StringIndexD1Ev"]
 pub unsafe extern "C-unwind" fn string_index_d1(this: *mut StringIndex) {
     // SAFETY: same contract.
     unsafe { string_index_d2(this) }
@@ -149,7 +142,6 @@ pub unsafe extern "C-unwind" fn string_index_d1(this: *mut StringIndex) {
 ///
 /// # Safety
 /// As for [`string_index_d2`], and `this` must be from `operator new`.
-#[export_name = "_ZN5realm11StringIndexD0Ev"]
 pub unsafe extern "C-unwind" fn string_index_d0(this: *mut StringIndex) {
     // SAFETY: same contract.
     unsafe {

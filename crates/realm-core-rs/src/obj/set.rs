@@ -405,15 +405,6 @@ impl Obj {
         }
     }
 
-    /// `do_set_null<T>(ColKey)`
-    pub(super) fn write_null(&self, col: i64, kind: Kind) {
-        assert!(col_has(col, ATTR_NULLABLE) && column_kind(col) == Some(kind));
-        self.table().check_column(col); // Throws
-        self.table().bump_content_version();
-        // SAFETY: the table has the column, and this is its class.
-        unsafe { self.change_leaf(kind, col_idx(col), |leaf, row| leaf.set_value(row, &Mixed::NULL)) } // Throws
-    }
-
     /// `set_null(ColKey, bool)`
     pub(super) fn set_null(&self, col: i64, is_default: bool) {
         match col_type(col) {

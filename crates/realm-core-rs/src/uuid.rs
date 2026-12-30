@@ -71,7 +71,6 @@ pub static INVALID_UUID_STRING_VTABLE: [Slot; 5] = [
 ///
 /// # Safety
 /// `this` must be an `InvalidUUIDString` that is not used again.
-#[export_name = "_ZN5realm17InvalidUUIDStringD2Ev"]
 pub unsafe extern "C" fn invalid_uuid_string_d2(this: *mut u8) {
     // SAFETY: the object starts with its vptr.
     unsafe {
@@ -84,7 +83,6 @@ pub unsafe extern "C" fn invalid_uuid_string_d2(this: *mut u8) {
 ///
 /// # Safety
 /// As for [`invalid_uuid_string_d2`].
-#[export_name = "_ZN5realm17InvalidUUIDStringD1Ev"]
 pub unsafe extern "C" fn invalid_uuid_string_d1(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { invalid_uuid_string_d2(this) }
@@ -94,7 +92,6 @@ pub unsafe extern "C" fn invalid_uuid_string_d1(this: *mut u8) {
 ///
 /// # Safety
 /// As for [`invalid_uuid_string_d2`], and `this` must come from `operator new`.
-#[export_name = "_ZN5realm17InvalidUUIDStringD0Ev"]
 pub unsafe extern "C" fn invalid_uuid_string_d0(this: *mut u8) {
     // SAFETY: same contract.
     unsafe {
@@ -172,16 +169,6 @@ impl UuidV {
     }
 }
 
-/// `static bool UUID::is_valid_string(StringData str) noexcept`
-///
-/// # Safety
-/// `s` must be null or readable.
-#[export_name = "_ZN5realm4UUID15is_valid_stringENS_10StringDataE"]
-pub unsafe extern "C" fn is_valid_string(s: StringData) -> bool {
-    // SAFETY: same contract.
-    is_valid(unsafe { s.as_bytes() }.unwrap_or_default())
-}
-
 /// `UUID::UUID(StringData init)`: throws if the string is not valid.
 ///
 /// # Safety
@@ -193,14 +180,6 @@ pub unsafe extern "C-unwind" fn ctor_c1(this: *mut UuidV, init: StringData) {
         let init = init.as_bytes().unwrap_or_default();
         this.write(UuidV::parse(init).unwrap_or_else(|| throw_invalid_uuid_string(init)));
     }
-}
-
-/// # Safety
-/// As for [`ctor_c1`].
-#[export_name = "_ZN5realm4UUIDC2ENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn ctor_c2(this: *mut UuidV, init: StringData) {
-    // SAFETY: same contract.
-    unsafe { ctor_c1(this, init) } // Throws
 }
 
 /// `std::string UUID::to_string() const` (heap capacity 36).
@@ -219,7 +198,6 @@ pub unsafe extern "C" fn to_string(out: *mut u8, this: &UuidV) -> *mut u8 {
 ///
 /// # Safety
 /// `out` must be writable for a `std::string`.
-#[export_name = "_ZNK5realm4UUID9to_base64B5cxx11Ev"]
 pub unsafe extern "C" fn to_base64(out: *mut u8, this: &UuidV) -> *mut u8 {
     let mut encoded = [0; 24];
     base64::encode(&this.bytes, &mut encoded);

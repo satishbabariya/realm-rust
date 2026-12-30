@@ -293,44 +293,13 @@ pub unsafe extern "C-unwind" fn iterator_c1(this: *mut TreeIterator, tree: &Clus
     // SAFETY: same contract.
     unsafe { TreeIterator::construct(this, tree, ndx) } // Throws
 }
-/// # Safety
-/// As for [`iterator_c1`].
-#[export_name = "_ZN5realm11ClusterTree8IteratorC2ERKS0_m"]
-pub unsafe extern "C-unwind" fn iterator_c2(this: *mut TreeIterator, tree: &ClusterTree, ndx: usize) {
-    // SAFETY: same contract.
-    unsafe { TreeIterator::construct(this, tree, ndx) } // Throws
-}
-/// `ClusterTree::Iterator::Iterator(const Iterator&)`
-///
-/// # Safety
-/// As for [`TreeIterator::copy_construct`].
-#[export_name = "_ZN5realm11ClusterTree8IteratorC1ERKS1_"]
-pub unsafe extern "C" fn iterator_copy_c1(this: *mut TreeIterator, other: &TreeIterator) {
-    // SAFETY: same contract.
-    unsafe { TreeIterator::copy_construct(this, other) }
-}
-/// # Safety
-/// As for [`iterator_copy_c1`].
-#[export_name = "_ZN5realm11ClusterTree8IteratorC2ERKS1_"]
-pub unsafe extern "C" fn iterator_copy_c2(this: *mut TreeIterator, other: &TreeIterator) {
-    // SAFETY: same contract.
-    unsafe { TreeIterator::copy_construct(this, other) }
-}
 #[export_name = "_ZN5realm11ClusterTree8Iterator12get_positionEv"]
 pub extern "C-unwind" fn iterator_get_position(this: &TreeIterator) -> usize {
     this.position() // Throws
 }
-#[export_name = "_ZNK5realm11ClusterTree8Iterator9load_leafENS_6ObjKeyE"]
-pub extern "C-unwind" fn iterator_load_leaf(this: &TreeIterator, key: i64) -> i64 {
-    this.load_leaf(key) // Throws
-}
 #[export_name = "_ZN5realm11ClusterTree8Iterator2goEm"]
 pub extern "C-unwind" fn iterator_go(this: &TreeIterator, ndx: usize) {
     this.go(ndx) // Throws
-}
-#[export_name = "_ZNK5realm11ClusterTree8Iterator6updateEv"]
-pub extern "C-unwind" fn iterator_update(this: &TreeIterator) -> bool {
-    this.update() // Throws
 }
 #[export_name = "_ZN5realm11ClusterTree8IteratorppEv"]
 pub extern "C-unwind" fn iterator_inc(this: &TreeIterator) -> &TreeIterator {

@@ -374,7 +374,6 @@ pub(crate) fn type_name(t: i32) -> *const u8 {
 
 // --- string_for_op / check_escapes -------------------------------------------
 
-
 pub(crate) fn op_str(op: u8) -> &'static [u8] {
     match op {
         0 => b"=",
@@ -846,4 +845,3 @@ pub(crate) unsafe fn arg_number(s: *const u8, from: usize) -> usize {
         n
     }
 }
-

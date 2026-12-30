@@ -42,7 +42,7 @@ pub static VTABLE_UNSUPPORTED_SCHEMA_CHANGE: [Slot; 5] = [
 /// # Safety
 ///
 /// `this` is storage for an `UnsupportedSchemaChange`.
-pub unsafe extern "C-unwind" fn unsupported_schema_change_ctor(this: *mut u8) {
+pub unsafe fn unsupported_schema_change_ctor(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         logic_error_c2(

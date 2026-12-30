@@ -25,7 +25,7 @@ use crate::bpt::{export, Tree};
 use crate::collection::base::CollectionBase;
 use crate::collection::check_for_last_unresolved;
 use crate::collection_parent::check_column_type_mixed;
-use crate::collection_parent::elem::{BinE, Elem, LinkE, MixE, StrE};
+use crate::collection_parent::elem::{Elem, LinkE, MixE};
 use crate::collection_parent::set_t::{Pair, Set, SetElem};
 use crate::dictionary::json::call_with_mixed;
 use crate::libstdcxx::{LocalVec, StdVec};
@@ -150,9 +150,6 @@ impl SetBase {
     }
 }
 
-export!("_ZN5realm7SetBase12resort_rangeEmm", fn(this: &SetBase, start: usize, end: usize) {
-    this.resort_range(start, end) // Throws
-});
 export!("_ZNK5realm7SetBase11insert_replEPNS_11ReplicationEmNS_5MixedE",
     unsafe fn(this: &SetBase, replication: &Replication, ndx: usize, value: Mixed) {
         // SAFETY: C++ passes a valid value.
@@ -357,14 +354,6 @@ export!("_ZN5realm3SetINS_6ObjKeyEE8do_eraseEm", fn(this: &Set<KeyE>, ndx: usize
 export!("_ZN5realm3SetINS_6ObjKeyEE8do_clearEv", fn(this: &Set<KeyE>) {
     <KeyE as SetElem>::do_clear(this) // Throws
 });
-export!("_ZN5realm3SetINS_6ObjKeyEE7migrateEv", noexcept fn(_this: &Set<KeyE>) {});
-export!("_ZN5realm3SetINS_7ObjLinkEE9do_insertEmS1_", fn(this: &Set<LinkE>, ndx: usize, target_link: ObjLink) {
-    // SAFETY: C++ created the set. A link has no data.
-    unsafe { <LinkE as SetElem>::do_insert(this, ndx, target_link) } // Throws
-});
-export!("_ZN5realm3SetINS_7ObjLinkEE8do_eraseEm", fn(this: &Set<LinkE>, ndx: usize) {
-    <LinkE as SetElem>::do_erase(this, ndx) // Throws
-});
 export!("_ZN5realm3SetINS_5MixedEE9do_insertEmS1_", unsafe fn(this: &Set<MixE>, ndx: usize, value: Mixed) {
     // SAFETY: C++ created the set, and passes a valid value.
     unsafe { <MixE as SetElem>::do_insert(this, ndx, value) } // Throws
@@ -374,18 +363,6 @@ export!("_ZN5realm3SetINS_5MixedEE8do_eraseEm", fn(this: &Set<MixE>, ndx: usize)
 });
 export!("_ZN5realm3SetINS_5MixedEE8do_clearEv", fn(this: &Set<MixE>) {
     <MixE as SetElem>::do_clear(this) // Throws
-});
-export!("_ZN5realm3SetINS_5MixedEE7migrateEv", fn(this: &Set<MixE>) {
-    this.migrate() // Throws
-});
-export!("_ZN5realm3SetINS_5MixedEE16migration_resortEv", fn(this: &Set<MixE>) {
-    this.migration_resort() // Throws
-});
-export!("_ZN5realm3SetINS_10StringDataEE16migration_resortEv", fn(this: &Set<StrE>) {
-    resort_all(this) // Throws
-});
-export!("_ZN5realm3SetINS_10BinaryDataEE16migration_resortEv", fn(this: &Set<BinE>) {
-    resort_all(this) // Throws
 });
 
 // ---------------------------------------------------------------------------

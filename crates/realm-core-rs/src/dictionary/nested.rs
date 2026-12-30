@@ -1,21 +1,18 @@
 //! The collections and the paths in a dictionary. The index of a nested collection is the key that
 //! its element has in the tree of values.
 
-use super::{throw_stale, Dictionary, DictionaryBase};
+use super::{throw_stale, Dictionary};
 use crate::abi::layout as L;
-use crate::array_string;
-use crate::cluster::leaf::{Kind, Leaf, LeafBuf};
 use crate::collection::base::CollectionType;
-use crate::cxx::{noexcept, with_string, PendingException};
+use crate::cxx::{noexcept, PendingException};
 use crate::error_codes::code;
-use crate::libstdcxx::StdString;
 use crate::lst::mixed::LstMixed;
 use crate::path_element::{Path, PathElement};
 use crate::shared_ptr::SharedPtr;
 use crate::throw::{throw, throw_format_in, Class};
 use crate::to_string::Ostream;
-use crate::types::{Mixed, StringData};
-use crate::{array_mixed, mixed};
+use crate::types::Mixed;
+use crate::mixed;
 
 const _: () = assert!(L::StableIndex_m_salt == 4 && L::StableIndex_SIZE == 8);
 
@@ -136,72 +133,4 @@ impl Dictionary {
         self.update_if_needed(); // Throws
         self.find_salt(index).unwrap_or(usize::MAX)
     }
-}
-
-/// A string for a leaf. Its data stays in `string`.
-fn string_data(string: &StdString) -> StringData {
-    let bytes = string.as_bytes();
-    StringData { data: bytes.as_ptr(), size: bytes.len() }
-}
-
-/// `swap_content(fields1, fields2, index1, index2)`: swaps two entries of a dictionary in an old
-/// file, which is a cluster tree. `fields1` and `fields2` are the arrays of their clusters.
-///
-/// # Safety
-/// Both must be such arrays, and the indices less than the sizes of the clusters.
-pub(super) unsafe fn swap_content(this: &DictionaryBase, fields1: *mut u8, fields2: *mut u8, ndx1: usize, ndx2: usize) {
-    const KEYS: usize = 1;
-    const VALUES: usize = 2;
-    /// Attaches `leaf` to a column of a cluster.
-    ///
-    /// # Safety
-    /// As for `swap_content`.
-    unsafe fn attach(leaf: Leaf<'_>, fields: *mut u8, column: usize) {
-        // SAFETY: same contract. An array has this base.
-        unsafe {
-            leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), column);
-            leaf.init_from_parent();
-        }
-    }
-    /// The value, whose data is copied into `buffer`.
-    ///
-    /// # Safety
-    /// `leaf` must be an attached leaf of `Mixed` with this element.
-    unsafe fn value_at(leaf: Leaf<'_>, ndx: usize, buffer: &mut StdString) -> Mixed {
-        let mut value = Mixed::NULL;
-        // SAFETY: same contract. The data is not in `buffer`.
-        unsafe {
-            array_mixed::get(&mut value, leaf.as_ptr(), ndx);
-            mixed::use_buffer(&mut value, buffer);
-        }
-        value
-    }
-    let alloc = this.base.allocator(); // Throws
-    with_string(b"", |buffer1| {
-        with_string(b"", |buffer2| {
-            // SAFETY: same contract. The leaves have the types of the columns. No leaf is used after
-            // another one changes its cluster, and what a value points to is in the buffers.
-            unsafe {
-                let mut storage = LeafBuf::new();
-                let keys = storage.construct(Kind::String, alloc);
-                attach(keys, fields1, KEYS);
-                buffer1.assign(array_string::get(keys.as_ptr(), ndx1).as_bytes().unwrap_or(&[])); // Throws
-                attach(keys, fields2, KEYS);
-                buffer2.assign(array_string::get(keys.as_ptr(), ndx2).as_bytes().unwrap_or(&[])); // Throws
-                array_string::set(keys.as_ptr(), ndx2, string_data(buffer1)); // Throws
-                attach(keys, fields1, KEYS);
-                array_string::set(keys.as_ptr(), ndx1, string_data(buffer2)); // Throws
-
-                let mut storage = LeafBuf::new();
-                let values = storage.construct(Kind::Mixed, alloc);
-                attach(values, fields1, VALUES);
-                let value1 = value_at(values, ndx1, buffer1);
-                attach(values, fields2, VALUES);
-                let value2 = value_at(values, ndx2, buffer2);
-                array_mixed::set(values.as_ptr(), ndx2, value1); // Throws
-                attach(values, fields1, VALUES);
-                array_mixed::set(values.as_ptr(), ndx1, value2); // Throws
-            }
-        })
-    })
 }

@@ -289,14 +289,6 @@ pub(super) struct SizeClass {
     first: Block,
 }
 
-/// `FreeList`: a ring as C++ passes it, with an iterator into the map.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct FreeList {
-    size: i32,
-    it: *mut u8,
-}
-
 /// `pop_freelist_entry(list)`: takes the first block out of the ring. If it is the only one, the ring is
 /// removed. `None` at the end of the map.
 fn pop_block(ring: &mut Cursor<'_, SizeClass>) -> Option<Block> {
@@ -456,158 +448,14 @@ impl SlabAlloc {
 
 // --- C++ names -------------------------------------------------------------------------
 
-/// `SlabAlloc::Slab::~Slab()`
-///
-/// # Safety
-/// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm9SlabAlloc4SlabD1Ev"]
-pub unsafe extern "C" fn slab_d1(this: *mut Slab) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
-/// `SlabAlloc::Slab::~Slab()`
-///
-/// # Safety
-/// As for [`slab_d1`].
-#[export_name = "_ZN5realm9SlabAlloc4SlabD2Ev"]
-pub unsafe extern "C" fn slab_d2(this: *mut Slab) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
 /// `static size_t get_total_slab_size() noexcept`
 #[export_name = "_ZN5realm9SlabAlloc19get_total_slab_sizeEv"]
 pub extern "C" fn get_total_slab_size() -> usize {
     TOTAL_SLAB_SIZE.load(Ordering::SeqCst)
 }
 
-/// `FreeBlock* get_prev_block_if_mergeable(FreeBlock*)`
-#[export_name = "_ZN5realm9SlabAlloc27get_prev_block_if_mergeableEPNS0_9FreeBlockE"]
-pub extern "C" fn get_prev_block_if_mergeable(_this: &SlabAlloc, block: Block) -> Option<Block> {
-    block.free_before()
-}
-
-/// `FreeBlock* get_next_block_if_mergeable(FreeBlock*)`
-#[export_name = "_ZN5realm9SlabAlloc27get_next_block_if_mergeableEPNS0_9FreeBlockE"]
-pub extern "C" fn get_next_block_if_mergeable(_this: &SlabAlloc, block: Block) -> Option<Block> {
-    block.free_after()
-}
-
-/// `FreeList find(int size)`
-#[export_name = "_ZN5realm9SlabAlloc4findEi"]
-pub extern "C" fn find(this: &SlabAlloc, size: i32) -> FreeList {
-    this.with_rings(|mut ring| {
-        seek_size(&mut ring, size);
-        FreeList { size: ring.value().map_or(0, |ring| ring.size), it: ring.as_iterator() }
-    })
-}
-
-/// `FreeList find_larger(FreeList hint, int size)`
-///
-/// # Safety
-/// The iterator must be from [`find`], with no change to the free blocks since.
-#[export_name = "_ZN5realm9SlabAlloc11find_largerENS0_8FreeListEi"]
-pub unsafe extern "C" fn find_larger(this: &SlabAlloc, hint: FreeList, size: i32) -> FreeList {
-    this.with_rings(|ring| {
-        // SAFETY: same contract.
-        let mut ring = unsafe { ring.at_iterator(hint.it) };
-        advance_to_larger(&mut ring, size);
-        // C++ does not change the size of the hint, which only says that there is a ring.
-        FreeList { size: ring.value().map_or(0, |_| hint.size), it: ring.as_iterator() }
-    })
-}
-
-/// `FreeBlock* pop_freelist_entry(FreeList list)`
-///
-/// # Safety
-/// The list must be from [`find`] or [`find_larger`], with no change to the free blocks since.
-#[export_name = "_ZN5realm9SlabAlloc18pop_freelist_entryENS0_8FreeListE"]
-pub unsafe extern "C" fn pop_freelist_entry(this: &SlabAlloc, list: FreeList) -> Option<Block> {
-    // SAFETY: same contract.
-    this.with_rings(|ring| pop_block(&mut unsafe { ring.at_iterator(list.it) }))
-}
-
-/// `void FreeBlock::unlink()`
-#[export_name = "_ZN5realm9SlabAlloc9FreeBlock6unlinkEv"]
-pub extern "C" fn freeblock_unlink(this: Block) {
-    this.unlink()
-}
-
-/// `void remove_freelist_entry(FreeBlock*)`
-#[export_name = "_ZN5realm9SlabAlloc21remove_freelist_entryEPNS0_9FreeBlockE"]
-pub extern "C" fn remove_freelist_entry(this: &SlabAlloc, block: Block) {
-    this.remove_block(block)
-}
-
-/// `void push_freelist_entry(FreeBlock*)`
-#[export_name = "_ZN5realm9SlabAlloc19push_freelist_entryEPNS0_9FreeBlockE"]
-pub extern "C-unwind" fn push_freelist_entry(this: &SlabAlloc, block: Block) {
-    this.push_block(block) // Throws
-}
-
-/// `void mark_freed(FreeBlock*, int size)`
-#[export_name = "_ZN5realm9SlabAlloc10mark_freedEPNS0_9FreeBlockEi"]
-pub extern "C" fn mark_freed(_this: &SlabAlloc, block: Block, _size: i32) {
-    block.mark_freed()
-}
-
-/// `void mark_allocated(FreeBlock*)`
-#[export_name = "_ZN5realm9SlabAlloc14mark_allocatedEPNS0_9FreeBlockE"]
-pub extern "C" fn mark_allocated(_this: &SlabAlloc, block: Block) {
-    block.mark_allocated()
-}
-
-/// `FreeBlock* allocate_block(int size)`
-#[export_name = "_ZN5realm9SlabAlloc14allocate_blockEi"]
-pub extern "C-unwind" fn allocate_block(this: &SlabAlloc, size: i32) -> Block {
-    this.allocate_block(size) // Throws
-}
-
-/// `FreeBlock* slab_to_entry(const Slab&, ref_type ref_start)`
-#[export_name = "_ZN5realm9SlabAlloc13slab_to_entryERKNS0_4SlabEm"]
-pub extern "C" fn slab_to_entry(_this: &SlabAlloc, slab: &Slab, ref_start: usize) -> Block {
-    slab.space().free_block(ref_start)
-}
-
-/// `void clear_freelists()`
-#[export_name = "_ZN5realm9SlabAlloc15clear_freelistsEv"]
-pub extern "C" fn clear_freelists(this: &SlabAlloc) {
-    this.clear_free_blocks()
-}
-
-/// `void rebuild_freelists_from_slab()`
-#[export_name = "_ZN5realm9SlabAlloc27rebuild_freelists_from_slabEv"]
-pub extern "C-unwind" fn rebuild_freelists_from_slab(this: &SlabAlloc) {
-    this.rebuild_free_blocks() // Throws
-}
-
-/// `FreeBlock* break_block(FreeBlock*, int new_size)`
-#[export_name = "_ZN5realm9SlabAlloc11break_blockEPNS0_9FreeBlockEi"]
-pub extern "C" fn break_block(_this: &SlabAlloc, block: Block, new_size: i32) -> Option<Block> {
-    block.split(new_size)
-}
-
-/// `FreeBlock* merge_blocks(FreeBlock* first, FreeBlock* last)`
-#[export_name = "_ZN5realm9SlabAlloc12merge_blocksEPNS0_9FreeBlockES2_"]
-pub extern "C" fn merge_blocks(_this: &SlabAlloc, first: Block, last: Block) -> Block {
-    first.merge(last)
-}
-
 /// `size_t get_allocated_size() const noexcept`
 #[export_name = "_ZNK5realm9SlabAlloc18get_allocated_sizeEv"]
 pub extern "C" fn get_allocated_size(this: &SlabAlloc) -> usize {
     this.allocated_size()
-}
-
-/// `FreeBlock* grow_slab(int size)`
-#[export_name = "_ZN5realm9SlabAlloc9grow_slabEi"]
-pub extern "C-unwind" fn grow_slab(this: &SlabAlloc, size: i32) -> Block {
-    this.grow_slab(size) // Throws
-}
-
-/// `void free_block(ref_type, FreeBlock*)`
-#[export_name = "_ZN5realm9SlabAlloc10free_blockEmPNS0_9FreeBlockE"]
-pub extern "C-unwind" fn free_block(this: &SlabAlloc, r#ref: usize, block: Block) {
-    this.free_block(r#ref, block) // Throws
 }

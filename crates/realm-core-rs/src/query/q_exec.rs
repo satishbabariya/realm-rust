@@ -952,10 +952,7 @@ pub unsafe extern "C-unwind" fn count_ordering(q: *const u8, descriptor: *const 
     }
 }
 
-
-
 // --- descriptions -------------------------------------------------------------------
-
 
 /// `std::string Query::get_description(util::serializer::SerialisationState&) const`
 #[export_name = "_ZNK5realm5Query15get_descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE"]

@@ -388,28 +388,6 @@ impl<'a, T: Movable> Cursor<'a, T> {
         Cursor { tree, node }
     }
 
-    /// The place of a C++ iterator.
-    ///
-    /// # Safety
-    /// `node` must be from [`as_iterator`](Self::as_iterator) or an iterator of C++ into this tree,
-    /// and its value must not have been removed.
-    pub(crate) unsafe fn from_iterator(tree: &'a mut RbTree<T>, node: *mut u8) -> Self {
-        Cursor { tree, node: node.cast() }
-    }
-
-    /// Goes to the place of a C++ iterator.
-    ///
-    /// # Safety
-    /// As for [`from_iterator`](Self::from_iterator).
-    pub(crate) unsafe fn at_iterator(self, node: *mut u8) -> Self {
-        Cursor { node: node.cast(), ..self }
-    }
-
-    /// The C++ iterator for this place.
-    pub(crate) fn as_iterator(&self) -> *mut u8 {
-        self.node.cast()
-    }
-
     /// The tree.
     pub(crate) fn tree(&self) -> &RbTree<T> {
         self.tree

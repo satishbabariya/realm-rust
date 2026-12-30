@@ -1,7 +1,6 @@
 //! Constants: `ConstantNode` (`decode_b64`, `get_value`, `visit`,
 //! `copy_list_of_args`) and `ListNode::visit`.
 
-
 use crate::table::Table;
 use super::cmp::*;
 use super::nodes::*;

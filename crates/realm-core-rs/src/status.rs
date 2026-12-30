@@ -65,7 +65,6 @@ const _: () = assert!(offset_of!(ErrorInfo, reason) == L::StatusErrorInfo_m_reas
 ///
 /// # Safety
 /// `this` must be writable, and `reason` a constructed `std::string`. It is left empty.
-#[export_name = "_ZN5realm6Status9ErrorInfoC1ENS_10ErrorCodes5ErrorEONSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C" fn error_info_c1(this: *mut ErrorInfo, code: i32, reason: *mut u8) {
     // SAFETY: same contract.
     unsafe {
@@ -73,16 +72,6 @@ pub unsafe extern "C" fn error_info_c1(this: *mut ErrorInfo, code: i32, reason: 
         (&raw mut (*this).code).write(code);
         StdString::move_construct(&raw mut (*this).reason, reason.cast());
     }
-}
-
-/// Base-object constructor: identical.
-///
-/// # Safety
-/// As for [`error_info_c1`].
-#[export_name = "_ZN5realm6Status9ErrorInfoC2ENS_10ErrorCodes5ErrorEONSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C" fn error_info_c2(this: *mut ErrorInfo, code: i32, reason: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { error_info_c1(this, code, reason) }
 }
 
 /// `static bind_ptr<ErrorInfo> create(ErrorCodes::Error, std::string&&)`
@@ -182,7 +171,6 @@ impl Drop for Status {
 ///
 /// # Safety
 /// The caller must own a reference to `this`, which it does not use again.
-#[export_name = "_ZNK5realm6Status9ErrorInfo10unbind_ptrEv"]
 pub unsafe extern "C" fn error_info_unbind_ptr(this: *mut ErrorInfo) {
     // SAFETY: same contract.
     unsafe {

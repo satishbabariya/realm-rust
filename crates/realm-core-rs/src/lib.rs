@@ -32,7 +32,6 @@ pub(crate) mod unique_function;
 pub(crate) mod callback_registry;
 pub(crate) mod shared_cell;
 pub(crate) mod abi_narrow;
-pub(crate) mod disable_sync_to_disk;
 pub(crate) mod format;
 pub(crate) mod fixed_blocks;
 pub(crate) mod std_sort;
@@ -198,7 +197,6 @@ pub(crate) mod bplustree;
 pub(crate) mod node;
 #[cfg(not(test))]
 pub(crate) mod spec;
-pub(crate) mod array_with_find;
 #[cfg(not(test))]
 pub(crate) mod alloc;
 #[cfg(not(test))]

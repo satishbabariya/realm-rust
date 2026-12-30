@@ -19,7 +19,7 @@ use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
 use crate::obj::Obj;
 use crate::set::lnk_set::LnkSet;
-use crate::types::{Mixed, Printable};
+use crate::types::Printable;
 
 const COL_ATTR_LIST: i64 = 1 << 27;
 const COL_ATTR_DICTIONARY: i64 = 1 << 28;
@@ -182,11 +182,6 @@ export!("_ZN5realm14LinkTranslatorC2ENS_3ObjENS_6ColKeyE",
         this.write(LinkTranslator { vptr: address_point(&VTABLE).cast(), origin, col });
     }
 );
-export!("_ZN5realm14LinkTranslatorC1ENS_3ObjENS_6ColKeyE",
-    noexcept fn(this: &mut MaybeUninit<LinkTranslator>, origin: Obj, col: i64) {
-        this.write(LinkTranslator { vptr: address_point(&VTABLE).cast(), origin, col });
-    }
-);
 export!("_ZN5realm14LinkTranslator3runEv", unsafe fn(this: *const LinkTranslator) {
     // SAFETY: C++ passes an object of a subclass. The functions can change it in place, so this reads what
     // it needs before.
@@ -194,10 +189,6 @@ export!("_ZN5realm14LinkTranslator3runEv", unsafe fn(this: *const LinkTranslator
         let (vtable, col) = (&*(*this).vptr, (*this).col);
         translate(&(*this).origin, col, &mut Subclass { this, vtable }) // Throws
     }
-});
-// `link_translator.cpp` is where C++ defines this member.
-export!("_ZNK5realm3SetINS_5MixedEE3getEm", fn(this: &Set<MixE>, ndx: usize) -> Mixed {
-    this.get(ndx) // Throws
 });
 
 extern "C" {

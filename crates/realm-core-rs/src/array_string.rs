@@ -237,7 +237,6 @@ pub unsafe extern "C" fn ctor_c2(this: *mut u8, alloc: *const u8) {
 ///
 /// # Safety
 /// As for [`ctor_c2`].
-#[export_name = "_ZN5realm11ArrayStringC1ERNS_9AllocatorE"]
 pub unsafe extern "C" fn ctor_c1(this: *mut u8, alloc: *const u8) {
     // SAFETY: same contract.
     unsafe { ctor_c2(this, alloc) }
@@ -361,7 +360,6 @@ unsafe fn vcall_set_parent(obj: *mut u8, parent: *mut u8, ndx: usize) {
 ///
 /// # Safety
 /// As for [`init_from_mem`]; `ref` must be a string leaf in the allocator.
-#[export_name = "_ZN5realm11ArrayString13init_from_refEm"]
 pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
     // SAFETY: same contract.
     unsafe {
@@ -374,7 +372,6 @@ pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
 ///
 /// # Safety
 /// As for [`init_from_mem`]; the parent must hold the ref of a string leaf.
-#[export_name = "_ZN5realm11ArrayString16init_from_parentEv"]
 pub unsafe extern "C" fn init_from_parent(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { vcall_init_from_ref(this, Leaf::of(this).root().get_ref_from_parent()) }
@@ -384,7 +381,6 @@ pub unsafe extern "C" fn init_from_parent(this: *mut u8) {
 ///
 /// # Safety
 /// `this` must be constructed. Nothing may use its nodes after this call.
-#[export_name = "_ZN5realm11ArrayString7destroyEv"]
 pub unsafe extern "C" fn destroy(this: *mut u8) {
     // SAFETY: same contract; an attached leaf has a valid ref.
     unsafe {
@@ -400,7 +396,6 @@ pub unsafe extern "C" fn destroy(this: *mut u8) {
 ///
 /// # Safety
 /// `this` must be constructed.
-#[export_name = "_ZN5realm11ArrayString6detachEv"]
 pub unsafe extern "C" fn detach(this: *mut u8) {
     let repr = this.cast::<Repr>();
     // SAFETY: same contract. The accessors have trivial destructors, so the old
@@ -432,7 +427,6 @@ pub unsafe extern "C" fn size(this: *const u8) -> usize {
 /// # Safety
 /// `this` must be attached. `value.data` must be null or readable for
 /// `value.size` bytes.
-#[export_name = "_ZN5realm11ArrayString3addENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn add(this: *mut u8, value: StringData) {
     // SAFETY: same contract.
     unsafe {
@@ -512,24 +506,6 @@ pub unsafe extern "C" fn get(this: *const u8, ndx: usize) -> StringData {
     }
 }
 
-/// `StringData ArrayString::get_legacy(size_t) const`
-///
-/// # Safety
-/// As for [`get`].
-#[export_name = "_ZNK5realm11ArrayString10get_legacyEm"]
-pub unsafe extern "C" fn get_legacy(this: *const u8, ndx: usize) -> StringData {
-    // SAFETY: same contract.
-    unsafe {
-        match Leaf::of(this) {
-            Leaf::Medium(leaf) => {
-                let s = small::get_string_legacy(leaf.root.0, ndx);
-                StringData { data: s.data, size: s.size }
-            }
-            _ => get(this, ndx),
-        }
-    }
-}
-
 /// `Mixed ArrayString::get_any(size_t) const override` → `Mixed(get(ndx))`,
 /// returned through `sret`. As in C++, a null sets only the type, and the padding
 /// is never written.
@@ -555,7 +531,6 @@ pub unsafe extern "C" fn get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -
 ///
 /// # Safety
 /// As for [`get`].
-#[export_name = "_ZNK5realm11ArrayString7is_nullEm"]
 pub unsafe extern "C" fn is_null(this: *const u8, ndx: usize) -> bool {
     // SAFETY: same contract; an enum leaf's elements are indexes of its values.
     unsafe {
@@ -628,7 +603,6 @@ pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
 /// # Safety
 /// `this` must be attached. `end` must be `usize::MAX` or at most its size.
 /// `value.data` must be null or readable for `value.size` bytes.
-#[export_name = "_ZNK5realm11ArrayString10find_firstENS_10StringDataEmm"]
 pub unsafe extern "C" fn find_first(this: *const u8, value: StringData, begin: usize, end: usize) -> usize {
     // SAFETY: same contract.
     unsafe {
@@ -667,7 +641,6 @@ fn lower_bound_string(n: usize, is_less: impl Fn(usize) -> bool) -> usize {
 /// # Safety
 /// `this` must be attached. `value.data` must be null or readable for
 /// `value.size` bytes.
-#[export_name = "_ZN5realm11ArrayString11lower_boundENS_10StringDataE"]
 pub unsafe extern "C" fn lower_bound(this: *mut u8, value: StringData) -> usize {
     // SAFETY: every probe is below the leaf's size, and nothing changes the leaf
     // while its strings are compared.
@@ -677,19 +650,6 @@ pub unsafe extern "C" fn lower_bound(this: *mut u8, value: StringData) -> usize 
         }
         let value = value.as_bytes();
         lower_bound_string(size(this), |i| get(this, i).as_bytes() < value)
-    }
-}
-
-/// `ArrayString::Type ArrayString::upgrade_leaf(size_t value_size)`
-///
-/// # Safety
-/// `this` must be attached.
-#[export_name = "_ZN5realm11ArrayString12upgrade_leafEm"]
-pub unsafe extern "C-unwind" fn upgrade_leaf(this: *mut u8, value_size: usize) -> u32 {
-    // SAFETY: same contract; `upgraded_leaf` keeps the type up to date.
-    unsafe {
-        upgraded_leaf(this, value_size);
-        (*this.cast::<Repr>()).r#type
     }
 }
 
@@ -797,7 +757,6 @@ pub mod rtti {
     ///
     /// # Safety
     /// `this` must be a constructed `ArrayString` that is not used again.
-    #[export_name = "_ZN5realm11ArrayStringD2Ev"]
     pub unsafe extern "C" fn dtor_d2(this: *mut u8) {
         let repr = this.cast::<super::Repr>();
         // SAFETY: a constructed object owns its values, if it has any.
@@ -812,14 +771,12 @@ pub mod rtti {
     }
     /// # Safety
     /// As for [`dtor_d2`].
-    #[export_name = "_ZN5realm11ArrayStringD1Ev"]
     pub unsafe extern "C" fn dtor_d1(this: *mut u8) {
         // SAFETY: same contract.
         unsafe { dtor_d2(this) };
     }
     /// # Safety
     /// As for [`dtor_d2`], and `this` must come from `operator new`.
-    #[export_name = "_ZN5realm11ArrayStringD0Ev"]
     pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
         // SAFETY: same contract.
         unsafe {

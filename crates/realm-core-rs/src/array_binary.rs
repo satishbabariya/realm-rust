@@ -146,7 +146,6 @@ pub unsafe extern "C" fn ctor_c2(this: *mut u8, alloc: *const u8) {
 ///
 /// # Safety
 /// As for [`ctor_c2`].
-#[export_name = "_ZN5realm11ArrayBinaryC1ERNS_9AllocatorE"]
 pub unsafe extern "C" fn ctor_c1(this: *mut u8, alloc: *const u8) {
     // SAFETY: same contract.
     unsafe { ctor_c2(this, alloc) }
@@ -189,7 +188,6 @@ pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
 ///
 /// # Safety
 /// `this` must be constructed. `ref` must be a binary leaf in its allocator.
-#[export_name = "_ZN5realm11ArrayBinary13init_from_refEm"]
 pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
     // SAFETY: same contract.
     unsafe {
@@ -203,7 +201,6 @@ pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
 /// # Safety
 /// `this` must be constructed and have a parent that holds the ref of a binary
 /// leaf.
-#[export_name = "_ZN5realm11ArrayBinary16init_from_parentEv"]
 pub unsafe extern "C" fn init_from_parent(this: *mut u8) {
     type InitFromRef = unsafe extern "C" fn(*mut u8, usize);
     // SAFETY: the object starts with its vptr, and this slot has this type in
@@ -227,16 +224,6 @@ pub unsafe extern "C" fn size(this: *const u8) -> usize {
             Leaf::Big(leaf) => leaf.0.size(),
         }
     }
-}
-
-/// `bool ArrayBinary::upgrade_leaf(size_t value_size)`
-///
-/// # Safety
-/// `this` must be attached.
-#[export_name = "_ZN5realm11ArrayBinary12upgrade_leafEm"]
-pub unsafe extern "C-unwind" fn upgrade_leaf(this: *mut u8, value_size: usize) -> bool {
-    // SAFETY: same contract.
-    unsafe { upgraded_leaf(this, value_size).0 }
 }
 
 /// Make the leaf big if a value of `value_size` bytes needs that, and return
@@ -283,7 +270,6 @@ const _: () = assert!(L::ArrayBigBlobs_SIZE.is_multiple_of(8));
 /// # Safety
 /// `this` must be attached. `value.data` must be null or readable for
 /// `value.size` bytes.
-#[export_name = "_ZN5realm11ArrayBinary3addENS_10BinaryDataE"]
 pub unsafe extern "C-unwind" fn add(this: *mut u8, value: BinaryData) {
     // SAFETY: same contract.
     unsafe {
@@ -343,7 +329,6 @@ pub unsafe extern "C" fn get(this: *const u8, ndx: usize) -> BinaryData {
 ///
 /// # Safety
 /// As for [`get`], and `pos` must be valid for reads and writes.
-#[export_name = "_ZNK5realm11ArrayBinary6get_atEmRm"]
 pub unsafe extern "C" fn get_at(this: *const u8, ndx: usize, pos: *mut usize) -> BinaryData {
     // SAFETY: same contract.
     unsafe {
@@ -382,7 +367,6 @@ pub unsafe extern "C" fn get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -
 ///
 /// # Safety
 /// As for [`get`].
-#[export_name = "_ZNK5realm11ArrayBinary7is_nullEm"]
 pub unsafe extern "C" fn is_null(this: *const u8, ndx: usize) -> bool {
     // SAFETY: same contract.
     unsafe {
@@ -448,7 +432,6 @@ pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
 /// # Safety
 /// `this` must be attached. `end` must be `usize::MAX` or at most its size.
 /// `value.data` must be null or readable for `value.size` bytes.
-#[export_name = "_ZNK5realm11ArrayBinary10find_firstENS_10BinaryDataEmm"]
 pub unsafe extern "C" fn find_first(this: *const u8, value: BinaryData, begin: usize, end: usize) -> usize {
     // SAFETY: same contract.
     unsafe {
@@ -590,7 +573,6 @@ pub mod blob_classes {
 
     /// # Safety
     /// `this` must be a constructed `ArrayBinary` that is not used again.
-    #[export_name = "_ZN5realm11ArrayBinaryD2Ev"]
     pub unsafe extern "C" fn dtor_d2(this: *mut u8) {
         // SAFETY: the object starts with its vptr.
         unsafe { (*this.cast::<super::Repr>()).vptr = VTABLE.as_ptr().cast::<u8>().wrapping_add(L::ArrayBinary_VT_PAYLOAD) };
@@ -598,14 +580,12 @@ pub mod blob_classes {
     }
     /// # Safety
     /// As for [`dtor_d2`].
-    #[export_name = "_ZN5realm11ArrayBinaryD1Ev"]
     pub unsafe extern "C" fn dtor_d1(this: *mut u8) {
         // SAFETY: same contract.
         unsafe { dtor_d2(this) };
     }
     /// # Safety
     /// As for [`dtor_d2`], and `this` must come from `operator new`.
-    #[export_name = "_ZN5realm11ArrayBinaryD0Ev"]
     pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
         // SAFETY: same contract.
         unsafe {

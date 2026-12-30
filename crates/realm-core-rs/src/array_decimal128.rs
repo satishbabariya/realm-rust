@@ -262,7 +262,6 @@ pub unsafe extern "C-unwind" fn move_(this: *mut u8, dst_arr: *mut u8, ndx: usiz
 /// # Safety
 /// `this` must be an attached `ArrayDecimal128`. `end` must be `usize::MAX` or at
 /// most its size, and `start` at most `end`.
-#[export_name = "_ZNK5realm15ArrayDecimal12810find_firstENS_10Decimal128Emm"]
 pub unsafe extern "C" fn find_first(this: *mut u8, value: Decimal128, start: usize, end: usize) -> usize {
     let leaf = Decimals::new(this);
     // SAFETY: nothing changes the leaf during the call.
@@ -314,8 +313,7 @@ pub unsafe extern "C" fn get_any(ret: *mut Mixed, this: *mut u8, ndx: usize) -> 
 ///
 /// # Safety
 /// `this` must be an attached `ArrayDecimal128` with a valid or null parent.
-#[export_name = "_ZN5realm15ArrayDecimal12812upgrade_leafEh"]
-pub unsafe extern "C-unwind" fn upgrade_leaf(this: *mut u8, width: u32) -> usize {
+pub unsafe fn upgrade_leaf(this: *mut u8, width: u32) -> usize {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let new_width = usize::from(width as u8);
     let leaf = Decimals::new(this);
@@ -349,7 +347,6 @@ pub unsafe extern "C-unwind" fn upgrade_leaf(this: *mut u8, width: u32) -> usize
 /// # Safety
 /// `this` must be a constructed `ArrayDecimal128`, and `ref` a decimal leaf in its
 /// allocator.
-#[export_name = "_ZN5realm15ArrayDecimal12813init_from_refEm"]
 pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
     // SAFETY: same contract.
     unsafe { Decimals::new(this).0.init_from_ref(r#ref) };
@@ -369,7 +366,6 @@ extern "C" {
 
 /// # Safety
 /// `this` must be a constructed `ArrayDecimal128` that is not used again.
-#[export_name = "_ZN5realm15ArrayDecimal128D2Ev"]
 pub unsafe extern "C" fn dtor_d2(this: *mut u8) {
     // SAFETY: the object starts with its vptr.
     unsafe { this.cast::<*const u8>().write(vtable_address_point()) };
@@ -378,7 +374,6 @@ pub unsafe extern "C" fn dtor_d2(this: *mut u8) {
 
 /// # Safety
 /// As for [`dtor_d2`].
-#[export_name = "_ZN5realm15ArrayDecimal128D1Ev"]
 pub unsafe extern "C" fn dtor_d1(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { dtor_d2(this) };
@@ -386,7 +381,6 @@ pub unsafe extern "C" fn dtor_d1(this: *mut u8) {
 
 /// # Safety
 /// As for [`dtor_d2`], and `this` must come from `operator new`.
-#[export_name = "_ZN5realm15ArrayDecimal128D0Ev"]
 pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
     // SAFETY: same contract.
     unsafe {

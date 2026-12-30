@@ -165,14 +165,7 @@ fn throw_invalid_name(fmt: &CStr, name: StringData) -> ! {
     throw_invalid_argument_fmt(L::ErrorCodes_InvalidName, fmt, &[string_printable(name)])
 }
 
-/// `Spec::~Spec() noexcept {}`: the destructors of the arrays do nothing.
-#[export_name = "_ZN5realm4SpecD1Ev"]
-pub extern "C" fn spec_d1(_this: *mut u8) {}
-#[export_name = "_ZN5realm4SpecD2Ev"]
-pub extern "C" fn spec_d2(_this: *mut u8) {}
-
 /// `void Spec::detach() noexcept`
-#[export_name = "_ZN5realm4Spec6detachEv"]
 pub extern "C" fn spec_detach(this: &mut Spec) {
     this.top.detach();
 }
@@ -181,7 +174,6 @@ pub extern "C" fn spec_detach(this: &mut Spec) {
 ///
 /// # Safety
 /// `ref` must be the ref of a spec, in the allocator of `this`.
-#[export_name = "_ZN5realm4Spec4initEm"]
 pub unsafe extern "C" fn spec_init_ref(this: &mut Spec, r#ref: usize) {
     // SAFETY: same contract.
     unsafe {
@@ -194,7 +186,6 @@ pub unsafe extern "C" fn spec_init_ref(this: &mut Spec, r#ref: usize) {
 ///
 /// # Safety
 /// `mem` must be the node of a spec, in the allocator of `this`.
-#[export_name = "_ZN5realm4Spec4initENS_6MemRefE"]
 pub unsafe extern "C" fn spec_init_mem(this: &mut Spec, mem: MemRef) {
     // SAFETY: same contract. The parent of the other arrays is `top`, whose slots have their refs.
     unsafe {
@@ -218,8 +209,7 @@ pub unsafe extern "C" fn spec_init_mem(this: &mut Spec, mem: MemRef) {
 ///
 /// # Safety
 /// `alloc` must be a valid allocator.
-#[export_name = "_ZN5realm4Spec17create_empty_specERNS_9AllocatorE"]
-pub unsafe extern "C-unwind" fn create_empty_spec(alloc: *const u8) -> MemRef {
+pub unsafe fn create_empty_spec(alloc: *const u8) -> MemRef {
     // SAFETY: same contract. The refs are those of new nodes.
     unsafe {
         let empty = |wtype| create_static(L::NodeHeader_type_Normal, false, wtype, 0, 0, alloc).r#ref as i64; // Throws
@@ -238,8 +228,7 @@ pub unsafe extern "C-unwind" fn create_empty_spec(alloc: *const u8) -> MemRef {
 
 /// `bool Spec::migrate_column_keys()`: rewrites old `col_type_LinkList` (13)
 /// keys as `col_type_Link` with the same index, attributes and tag.
-#[export_name = "_ZN5realm4Spec19migrate_column_keysEv"]
-pub extern "C-unwind" fn migrate_column_keys(this: &mut Spec) -> bool {
+pub fn migrate_column_keys(this: &mut Spec) -> bool {
     const COL_TYPE_LINK_LIST: i64 = 13;
     let mut updated = false;
     for n in 0..this.names.len() {
@@ -257,7 +246,6 @@ pub extern "C-unwind" fn migrate_column_keys(this: &mut Spec) -> bool {
 }
 
 /// `void Spec::insert_column(size_t, ColKey, ColumnType, StringData, int attr)`
-#[export_name = "_ZN5realm4Spec13insert_columnEmNS_6ColKeyENS_10ColumnTypeENS_10StringDataEi"]
 pub extern "C-unwind" fn insert_column(
     this: &mut Spec,
     column_ndx: usize,
@@ -289,13 +277,11 @@ pub extern "C-unwind" fn insert_column(
 }
 
 /// `bool Spec::is_string_enum_type(size_t) const noexcept`
-#[export_name = "_ZNK5realm4Spec19is_string_enum_typeEm"]
 pub extern "C" fn is_string_enum_type(this: &Spec, column_ndx: usize) -> bool {
     this.enumkeys.is_attached() && this.enumkeys.get(column_ndx) != 0
 }
 
 /// `void Spec::erase_column(size_t)`
-#[export_name = "_ZN5realm4Spec12erase_columnEm"]
 pub extern "C-unwind" fn erase_column(this: &mut Spec, column_ndx: usize) {
     if !this.is_backlink(column_ndx) {
         if is_string_enum_type(this, column_ndx) {
@@ -325,8 +311,7 @@ pub extern "C-unwind" fn erase_column(this: &mut Spec, column_ndx: usize) {
 ///
 /// # Safety
 /// `keys_ref` must be a valid ref, which the spec then owns.
-#[export_name = "_ZN5realm4Spec22upgrade_string_to_enumEmm"]
-pub unsafe extern "C-unwind" fn upgrade_string_to_enum(this: &mut Spec, column_ndx: usize, keys_ref: usize) {
+pub unsafe fn upgrade_string_to_enum(this: &mut Spec, column_ndx: usize, keys_ref: usize) {
     if !this.enumkeys.is_attached() {
         // SAFETY: the array has no node yet. Its parent is in the same object.
         unsafe {
@@ -340,24 +325,10 @@ pub unsafe extern "C-unwind" fn upgrade_string_to_enum(this: &mut Spec, column_n
 }
 
 /// `ref_type Spec::get_enumkeys_ref(size_t, ArrayParent*& keys_parent) noexcept`
-#[export_name = "_ZN5realm4Spec16get_enumkeys_refEmRPNS_11ArrayParentE"]
 pub extern "C" fn get_enumkeys_ref(this: &mut Spec, column_ndx: usize, keys_parent: &mut *mut u8) -> usize {
     // SAFETY: the array is valid.
     *keys_parent = unsafe { this.enumkeys.as_mut_ptr().as_array_parent() };
     this.enumkeys.get_ref(column_ndx)
-}
-
-/// `bool Spec::operator==(const Spec&) const noexcept`
-#[export_name = "_ZNK5realm4SpeceqERKS0_"]
-pub extern "C" fn spec_eq(this: &Spec, other: &Spec) -> bool {
-    this.attr.elements().iter().eq(other.attr.elements().iter())
-        && this.names.has_same_strings(&other.names)
-        // The C++ asserts that there are no columns of type Link or TypedLink, and does not
-        // compare those of a type that it does not know.
-        && (0..this.types.len()).all(|i| match this.types.get(i) as i32 {
-            0 | 1 | 2 | 4 | 6 | 8 | 9 | 10 | 11 | 14 | 15 | 17 => this.types.get(i) == other.types.get(i),
-            _ => true,
-        })
 }
 
 /// `ColKey Spec::get_key(size_t) const`
@@ -365,7 +336,3 @@ pub extern "C" fn spec_eq(this: &Spec, other: &Spec) -> bool {
 pub extern "C" fn get_key(this: &Spec, column_ndx: usize) -> i64 {
     this.keys.get(column_ndx)
 }
-
-/// `void Spec::verify() const`: empty unless `REALM_DEBUG`.
-#[export_name = "_ZNK5realm4Spec6verifyEv"]
-pub extern "C" fn verify(_this: *const u8) {}

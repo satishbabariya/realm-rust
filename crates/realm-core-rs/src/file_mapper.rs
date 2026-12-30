@@ -354,25 +354,6 @@ pub extern "C-unwind" fn mmap_export(
     throw_system_error(err, &msg)
 }
 
-/// `std::unique_ptr<EncryptedFileMapping> reserve_mapping(void*, const
-/// FileAttributes&, uint64_t offset)`:
-/// `file.encryption->add_mapping(offset, addr, 0, file.access)`.
-///
-/// # Safety
-/// `ret` must be writable. The rest is as for [`EncryptedFile::add_mapping`].
-#[export_name = "_ZN5realm4util15reserve_mappingEPvRKNS0_14FileAttributesEm"]
-pub unsafe extern "C-unwind" fn reserve_mapping(
-    ret: *mut CxxBox<EncryptedFileMapping>,
-    addr: *mut u8,
-    file: &FileAttributes,
-    offset: u64,
-) -> *mut CxxBox<EncryptedFileMapping> {
-    let encryption = file.encryption.expect("only an encrypted file has mappings");
-    // SAFETY: same contract.
-    unsafe { ret.write(encryption.add_mapping(offset as i64, addr, 0, file.access)) }; // Throws
-    ret
-}
-
 /// `void* mmap_anon(size_t)`.
 #[export_name = "_ZN5realm4util9mmap_anonEm"]
 pub extern "C-unwind" fn mmap_anon(size: usize) -> *mut u8 {
@@ -464,14 +445,4 @@ pub unsafe extern "C-unwind" fn do_encryption_read_barrier(
     // SAFETY: same contract.
     let mapping = unsafe { EncryptedFileMapping::from_ptr(mapping) };
     mapping.read_barrier(addr, size, to_modify as u8 != 0) // Throws
-}
-
-/// `void do_encryption_write_barrier(const void*, size_t, EncryptedFileMapping*)`.
-///
-/// # Safety
-/// `mapping` must be valid, and the `size` bytes at `addr` part of it.
-#[export_name = "_ZN5realm4util27do_encryption_write_barrierEPKvmPNS0_20EncryptedFileMappingE"]
-pub unsafe extern "C-unwind" fn do_encryption_write_barrier(addr: *const u8, size: usize, mapping: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { EncryptedFileMapping::from_ptr(mapping) }.write_barrier(addr, size)
 }

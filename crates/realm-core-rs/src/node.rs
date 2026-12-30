@@ -130,7 +130,6 @@ pub(crate) unsafe fn init_header(
 ///
 /// # Safety
 /// `alloc` must be a valid allocator.
-#[export_name = "_ZN5realm4Node11create_nodeEmRNS_9AllocatorEbNS_10NodeHeader4TypeENS3_9WidthTypeEi"]
 pub unsafe extern "C-unwind" fn create_node(
     size: usize,
     alloc: *const u8,
@@ -251,23 +250,18 @@ pub unsafe extern "C-unwind" fn node_do_copy_on_write(this: *mut u8, minimum_siz
 }
 
 /// `Node::~Node()` D1/D2: trivial.
-#[export_name = "_ZN5realm4NodeD1Ev"]
 pub extern "C" fn node_d1(_this: *mut u8) {}
-#[export_name = "_ZN5realm4NodeD2Ev"]
-pub extern "C" fn node_d2(_this: *mut u8) {}
 
 /// The deleting destructor.
 ///
 /// # Safety
 /// `this` must be a `Node` from `operator new` that is not used again.
-#[export_name = "_ZN5realm4NodeD0Ev"]
 pub unsafe extern "C" fn node_d0(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { operator_delete(this, L::Node_SIZE) }
 }
 
 /// `ArrayPayload::~ArrayPayload()` D1/D2: trivial.
-#[export_name = "_ZN5realm12ArrayPayloadD1Ev"]
 pub extern "C" fn array_payload_d1(_this: *mut u8) {}
 #[export_name = "_ZN5realm12ArrayPayloadD2Ev"]
 pub extern "C" fn array_payload_d2(_this: *mut u8) {}
@@ -277,7 +271,6 @@ pub extern "C" fn array_payload_d2(_this: *mut u8) {}
 /// # Safety
 /// `this` must be an `ArrayPayload`, which is one vptr, from `operator new` that is not
 /// used again.
-#[export_name = "_ZN5realm12ArrayPayloadD0Ev"]
 pub unsafe extern "C" fn array_payload_d0(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { operator_delete(this, 8) }

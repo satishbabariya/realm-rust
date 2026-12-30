@@ -21,11 +21,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::abi::array::{create_static, translate, vtable_fn, ArrayPtr, MemRef};
+use crate::abi::array::{create_static, translate, ArrayPtr, MemRef};
 use crate::abi::layout as L;
 use crate::array::find_first as array_find_first;
-use crate::array_blobs_big::integer_column_add;
-use crate::array_with_find::find_equal as array_with_find_equal;
 use crate::format::{bit_width, bounds_for_width};
 pub use crate::types::OptI64;
 use crate::types::Mixed;
@@ -39,15 +37,6 @@ const NPOS: usize = usize::MAX;
 
 /// `type_Int` (0) + 1, the `Mixed::m_type` of an int.
 const MIXED_TYPE_INT: u32 = 1;
-
-/// `enum { cond_Equal, cond_NotEqual, cond_Greater, cond_Less,
-/// cond_VTABLE_FINDER_COUNT, cond_None, cond_LeftNotNull }`
-const COND_EQUAL: i32 = 0;
-const COND_NOT_EQUAL: i32 = 1;
-const COND_GREATER: i32 = 2;
-const COND_LESS: i32 = 3;
-const COND_NONE: i32 = 5;
-const COND_LEFT_NOT_NULL: i32 = 6;
 
 #[inline]
 fn arr(this: *const u8) -> ArrayPtr {
@@ -99,7 +88,6 @@ pub unsafe extern "C" fn int_get_any_thunk(ret: *mut Mixed, this: *const u8, ndx
 ///
 /// # Safety
 /// `this` must be an attached `ArrayInteger` with at least `end` elements.
-#[export_name = "_ZNK5realm12ArrayInteger19find_first_in_rangeEllmm"]
 pub unsafe extern "C" fn int_find_first_in_range(this: *const u8, from: i64, to: i64, start: usize, end: usize) -> usize {
     let a = arr(this);
     // SAFETY: every index is below the array's size.
@@ -117,7 +105,6 @@ pub unsafe extern "C" fn int_find_first_in_range(this: *const u8, from: i64, to:
 ///
 /// # Safety
 /// `this` must be a constructed `ArrayInteger`, and `ref` a node in its allocator.
-#[export_name = "_ZN5realm12ArrayInteger13init_from_refEm"]
 pub unsafe extern "C" fn int_init_from_ref(this: *mut u8, r#ref: usize) {
     // SAFETY: same contract.
     unsafe { arr(this).init_from_ref(r#ref) };
@@ -264,7 +251,6 @@ pub unsafe extern "C" fn init_from_ref_thunk(this: *mut u8, r#ref: usize) {
 ///
 /// # Safety
 /// As for [`init_from_mem`]; the parent must hold the leaf's ref.
-#[export_name = "_ZN5realm12ArrayIntNull16init_from_parentEv"]
 pub unsafe extern "C" fn init_from_parent(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { init_from_ref(this, arr(this).get_ref_from_parent()) };
@@ -281,7 +267,6 @@ fn next_null_candidate(previous: i64) -> i64 {
 ///
 /// # Safety
 /// `this` must be an attached `ArrayIntNull`.
-#[export_name = "_ZNK5realm12ArrayIntNull18choose_random_nullEl"]
 pub unsafe extern "C" fn choose_random_null(this: *const u8, incoming: i64) -> i64 {
     let local = 0i64;
     let mut candidate = (&raw const local).addr() as i64;
@@ -298,7 +283,6 @@ pub unsafe extern "C" fn choose_random_null(this: *const u8, incoming: i64) -> i
 ///
 /// # Safety
 /// `this` must be an attached `ArrayIntNull`.
-#[export_name = "_ZNK5realm12ArrayIntNull15can_use_as_nullEl"]
 pub unsafe extern "C" fn can_use_as_null(this: *const u8, candidate: i64) -> bool {
     // SAFETY: same contract.
     unsafe { find_first(this, OptI64::some(candidate), 0, NPOS) == NPOS }
@@ -308,8 +292,7 @@ pub unsafe extern "C" fn can_use_as_null(this: *const u8, candidate: i64) -> boo
 ///
 /// # Safety
 /// `this` must be an attached `ArrayIntNull` with a valid or null parent.
-#[export_name = "_ZN5realm12ArrayIntNull18replace_nulls_withEl"]
-pub unsafe extern "C-unwind" fn replace_nulls_with(this: *mut u8, new_null: i64) {
+pub unsafe fn replace_nulls_with(this: *mut u8, new_null: i64) {
     let a = arr(this);
     // SAFETY: element 0 exists, and every other index comes from a search. The
     // size does not change.
@@ -367,86 +350,12 @@ pub unsafe extern "C-unwind" fn avoid_null_collision(this: *mut u8, value: i64) 
     }
 }
 
-/// `void ArrayIntNull::find_all(IntegerColumn*, value_type, size_t col_offset,
-/// size_t begin, size_t end) const`
-///
-/// # Safety
-/// `this` must be an attached `ArrayIntNull`. `end` must be `usize::MAX` or at most
-/// its size. `result` must be an attached `IntegerColumn` that does not hold this
-/// leaf.
-#[export_name = "_ZNK5realm12ArrayIntNull8find_allEPNS_13IntegerColumnESt8optionalIlEmmm"]
-pub unsafe extern "C-unwind" fn find_all(
-    this: *const u8,
-    result: *mut u8,
-    value: OptI64,
-    col_offset: usize,
-    begin: usize,
-    end: usize,
-) {
-    let a = NullableInts::new(this);
-    let value = value.get();
-    // SAFETY: every index is below the array's size.
-    unsafe {
-        let end = if end == NPOS { a.size() } else { end };
-        for i in begin..end {
-            if a.get(i) == value {
-                integer_column_add(result, (col_offset + i) as i64);
-            }
-        }
-    }
-}
-
-/// `bool ArrayIntNull::find(int cond, value_type, size_t, size_t, QueryStateBase*) const`
-/// → `find_impl<cond>`: report each match to the state until it says to stop.
-///
-/// # Safety
-/// `this` must be an attached `ArrayIntNull`. `end` must be `usize::MAX` or at most
-/// its size. `state` must be a live `QueryStateBase`.
-#[export_name = "_ZNK5realm12ArrayIntNull4findEiSt8optionalIlEmmPNS_14QueryStateBaseE"]
-pub unsafe extern "C" fn find(this: *const u8, cond: i32, value: OptI64, start: usize, end: usize, state: *mut u8) -> bool {
-    type Match = unsafe extern "C" fn(*mut u8, usize) -> bool;
-    let a = NullableInts::new(this);
-    let value = value.get();
-    // SAFETY: every index is below the array's size, and the state's slot has this
-    // type in every `QueryStateBase`.
-    unsafe {
-        let end = if end == NPOS { a.size() } else { end };
-        let null = a.null();
-        if cond == COND_EQUAL {
-            if value == Some(null) {
-                // The value equals the null value: it cannot be in the array.
-                return true;
-            }
-            // Fall back to plain Array find, whose indexes are one higher. An
-            // `ArrayWithFind` is a pointer to the array.
-            return array_with_find_equal(&this, value.unwrap_or(null), start + 1, end + 1, usize::MAX, state);
-        }
-        for i in start..end {
-            let v = a.get(i);
-            let hit = match cond {
-                COND_NOT_EQUAL => v != value,
-                // An ordering never matches a null on either side.
-                COND_GREATER => value.is_some() && v > value,
-                COND_LESS => v.is_some() && v < value,
-                COND_NONE => true,
-                COND_LEFT_NOT_NULL => v.is_some(),
-                _ => return false,
-            };
-            if hit && !vtable_fn::<Match>(state, L::QueryStateBase_match_VSLOT)(state, i) {
-                return false; // tell caller to stop aggregating/search
-            }
-        }
-        matches!(cond, COND_NOT_EQUAL | COND_GREATER | COND_LESS | COND_NONE | COND_LEFT_NOT_NULL)
-    }
-}
-
 /// `size_t ArrayIntNull::find_first(value_type, size_t begin, size_t end) const`
 /// → `find_first<Equal>`
 ///
 /// # Safety
 /// `this` must be an attached `ArrayIntNull`. `end` must be `usize::MAX` or at most
 /// its size.
-#[export_name = "_ZNK5realm12ArrayIntNull10find_firstESt8optionalIlEmm"]
 pub unsafe extern "C" fn find_first(this: *const u8, value: OptI64, start: usize, end: usize) -> usize {
     let a = NullableInts::new(this);
     let value = value.get();
@@ -469,7 +378,6 @@ pub unsafe extern "C" fn find_first(this: *const u8, value: OptI64, start: usize
 ///
 /// # Safety
 /// `this` must be an attached `ArrayIntNull` with at least `end` elements.
-#[export_name = "_ZNK5realm12ArrayIntNull19find_first_in_rangeEllmm"]
 pub unsafe extern "C" fn find_first_in_range(this: *const u8, from: i64, to: i64, start: usize, end: usize) -> usize {
     let a = NullableInts::new(this);
     // SAFETY: every index is below the array's size.
@@ -479,29 +387,6 @@ pub unsafe extern "C" fn find_first_in_range(this: *const u8, from: i64, to: i64
             return NPOS;
         }
         (start..end).find(|&i| a.get(i).is_some_and(|v| (from..=to).contains(&v))).unwrap_or(NPOS)
-    }
-}
-
-/// `void ArrayIntNull::get_chunk(size_t, value_type res[8]) const noexcept`. As in
-/// C++, a null changes only the flag of its result.
-///
-/// # Safety
-/// `this` must be an attached `ArrayIntNull` with more than `ndx` elements, and
-/// `res` must point to eight optionals.
-#[export_name = "_ZNK5realm12ArrayIntNull9get_chunkEmPSt8optionalIlE"]
-pub unsafe extern "C" fn get_chunk(this: *const u8, ndx: usize, res: *mut OptI64) {
-    let a = NullableInts::new(this);
-    // SAFETY: same contract.
-    unsafe {
-        let null = a.null();
-        for (i, v) in a.0.get_chunk(ndx + 1).into_iter().enumerate() {
-            let r = res.add(i);
-            if v == null {
-                (*r).engaged = false;
-            } else {
-                *r = OptI64::some(v);
-            }
-        }
     }
 }
 
@@ -603,7 +488,6 @@ pub mod rtti {
     ///
     /// # Safety
     /// `this` must be a constructed `ArrayInteger` that is not used again.
-    #[export_name = "_ZN5realm12ArrayIntegerD2Ev"]
     pub unsafe extern "C" fn dtor_d2(this: *mut u8) {
         let vt = VTABLE.as_ptr().cast::<u8>();
         // SAFETY: each subobject starts with its vptr.
@@ -618,14 +502,12 @@ pub mod rtti {
     }
     /// # Safety
     /// As for [`dtor_d2`].
-    #[export_name = "_ZN5realm12ArrayIntegerD1Ev"]
     pub unsafe extern "C" fn dtor_d1(this: *mut u8) {
         // SAFETY: same contract.
         unsafe { dtor_d2(this) };
     }
     /// # Safety
     /// As for [`dtor_d2`], and `this` must come from `operator new`.
-    #[export_name = "_ZN5realm12ArrayIntegerD0Ev"]
     pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
         // SAFETY: same contract.
         unsafe {

@@ -100,12 +100,3 @@ impl Transaction {
         unsafe { self.internal_advance_read(observer, version_id, history, false) }; // Throws
     }
 }
-
-/// `void Transaction::advance_read<NullInstructionObserver>(NullInstructionObserver*, VersionID)`
-///
-/// `observer` must be null: no caller in the tree passes one (see the module comment).
-#[export_name = "_ZN5realm11Transaction12advance_readINS_5_impl23NullInstructionObserverEEEvPT_NS_9VersionIDE"]
-pub extern "C-unwind" fn advance_read_null_observer(this: &Transaction, observer: *const u8, version_id: VersionId) {
-    assert!(observer.is_null(), "a null observer observes nothing");
-    this.advance_read(None, version_id); // Throws
-}

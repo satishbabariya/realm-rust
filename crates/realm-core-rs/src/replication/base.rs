@@ -194,7 +194,6 @@ impl ReplicationBase {
 }
 
 /// `void Replication::rename_column(const Table*, ColKey, StringData)`
-#[export_name = "_ZN5realm11Replication13rename_columnEPKNS_5TableENS_6ColKeyENS_10StringDataE"]
 pub(crate) extern "C-unwind" fn rename_column(this: &ReplicationBase, table: &Table, col_key: i64, _name: StringData) {
     this.select_table(table); // Throws
     this.append(L::Instruction_RenameColumn, &[Arg::I(col_key)]); // Throws
@@ -202,7 +201,6 @@ pub(crate) extern "C-unwind" fn rename_column(this: &ReplicationBase, table: &Ta
 
 /// `void Replication::typed_link_change(const Table*, ColKey, TableKey)`: the key is encoded as an
 /// `int64_t`.
-#[export_name = "_ZN5realm11Replication17typed_link_changeEPKNS_5TableENS_6ColKeyENS_8TableKeyE"]
 pub(crate) extern "C-unwind" fn typed_link_change(
     this: &ReplicationBase,
     table: &Table,

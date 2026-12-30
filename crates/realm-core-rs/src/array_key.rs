@@ -14,7 +14,3 @@
 /// `void ArrayKeyBase<0>::verify() const` — empty without `REALM_DEBUG`.
 #[export_name = "_ZNK5realm12ArrayKeyBaseILi0EE6verifyEv"]
 pub extern "C" fn verify_0(_this: *const u8) {}
-
-/// `void ArrayKeyBase<1>::verify() const` — empty without `REALM_DEBUG`.
-#[export_name = "_ZNK5realm12ArrayKeyBaseILi1EE6verifyEv"]
-pub extern "C" fn verify_1(_this: *const u8) {}

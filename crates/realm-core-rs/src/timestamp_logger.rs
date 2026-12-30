@@ -101,23 +101,12 @@ pub unsafe extern "C-unwind" fn c1(this: *mut TimestampStderrLogger, config: Con
     unsafe { construct(this, config, level) } // Throws
 }
 
-/// The base object constructor, which is the same.
-///
-/// # Safety
-/// As for [`c1`].
-#[export_name = "_ZN5realm4util21TimestampStderrLoggerC2ENS0_18TimestampFormatter6ConfigENS0_11LogCategory5LevelE"]
-pub unsafe extern "C-unwind" fn c2(this: *mut TimestampStderrLogger, config: Config, level: i32) {
-    // SAFETY: same contract.
-    unsafe { construct(this, config, level) } // Throws
-}
-
 // --- destructors -----------------------------------------------------------------
 
 /// The base object destructor.
 ///
 /// # Safety
 /// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm4util21TimestampStderrLoggerD2Ev"]
 pub unsafe extern "C" fn d2(this: *mut TimestampStderrLogger) {
     // SAFETY: same contract.
     unsafe {
@@ -130,7 +119,6 @@ pub unsafe extern "C" fn d2(this: *mut TimestampStderrLogger) {
 ///
 /// # Safety
 /// As for [`d2`].
-#[export_name = "_ZN5realm4util21TimestampStderrLoggerD1Ev"]
 pub unsafe extern "C" fn d1(this: *mut TimestampStderrLogger) {
     // SAFETY: same contract.
     unsafe { d2(this) }
@@ -140,7 +128,6 @@ pub unsafe extern "C" fn d1(this: *mut TimestampStderrLogger) {
 ///
 /// # Safety
 /// As for [`d2`], and `this` must come from `operator new`.
-#[export_name = "_ZN5realm4util21TimestampStderrLoggerD0Ev"]
 pub unsafe extern "C" fn d0(this: *mut TimestampStderrLogger) {
     // SAFETY: same contract.
     unsafe {
@@ -157,7 +144,6 @@ pub unsafe extern "C" fn d0(this: *mut TimestampStderrLogger) {
 /// # Safety
 /// `this`, `category` and `message` must be constructed, and the format of the logger
 /// must still exist.
-#[export_name = "_ZN5realm4util21TimestampStderrLogger6do_logERKNS0_11LogCategoryENS2_5LevelERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C-unwind" fn do_log(
     this: *mut TimestampStderrLogger,
     category: &LogCategory,

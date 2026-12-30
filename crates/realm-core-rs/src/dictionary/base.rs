@@ -177,10 +177,6 @@ export!("_ZN5realm18CollectionBaseImplINS_14DictionaryBaseEED1Ev", unsafe fn(thi
     // SAFETY: C++ destroys the dictionary once.
     unsafe { DictionaryBase::destroy(this) }
 });
-export!("_ZN5realm18CollectionBaseImplINS_14DictionaryBaseEED2Ev", unsafe fn(this: *mut DictionaryBase) {
-    // SAFETY: C++ destroys the dictionary once.
-    unsafe { DictionaryBase::destroy(this) }
-});
 export!("_ZN5realm18CollectionBaseImplINS_14DictionaryBaseEED0Ev", unsafe fn(this: *mut DictionaryBase) {
     // SAFETY: C++ deletes the dictionary once, and has allocated it.
     unsafe { DictionaryBase::delete(this) }

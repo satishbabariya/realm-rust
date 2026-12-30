@@ -54,7 +54,6 @@ unsafe fn insert_word(this: *mut StringIndex, key: i64, word: &[u8]) {
 ///
 /// # Safety
 /// `this` must be attached, and no one else may use its nodes. `value` must be readable.
-#[export_name = "_ZN5realm11StringIndex6insertENS_6ObjKeyERKNS_5MixedE"]
 pub unsafe extern "C-unwind" fn insert(this: *mut StringIndex, key: i64, value: *const Mixed) {
     // SAFETY: same contract. A string in the database has a byte after it.
     unsafe {
@@ -78,7 +77,6 @@ pub unsafe extern "C-unwind" fn insert(this: *mut StringIndex, key: i64, value: 
 ///
 /// # Safety
 /// As for [`insert`]. The object must have the old value.
-#[export_name = "_ZN5realm11StringIndex3setENS_6ObjKeyERKNS_5MixedE"]
 pub unsafe extern "C-unwind" fn set(this: *mut StringIndex, key: i64, new_value: *const Mixed) {
     // SAFETY: same contract. The sets stay in place. A string in the database has a byte after
     // it.
@@ -133,7 +131,6 @@ pub unsafe extern "C-unwind" fn set(this: *mut StringIndex, key: i64, new_value:
 ///
 /// # Safety
 /// `this` must be attached and have the object's value, and no one else may use its nodes.
-#[export_name = "_ZN5realm11StringIndex5eraseENS_6ObjKeyE"]
 pub unsafe extern "C-unwind" fn erase(this: *mut StringIndex, key: i64) {
     // SAFETY: same contract. The set and the list stay in place. A string in the database has a
     // byte after it.
@@ -164,7 +161,6 @@ pub unsafe extern "C-unwind" fn erase(this: *mut StringIndex, key: i64) {
 ///
 /// # Safety
 /// As for [`erase`]. The index must have the strings of the list.
-#[export_name = "_ZN5realm11StringIndex10erase_listENS_6ObjKeyERKNS_3LstINS_10StringDataEEE"]
 pub unsafe extern "C-unwind" fn erase_list(this: *mut StringIndex, key: i64, list: &Lst<StrE>) {
     let mut strings = LocalVec::<Option<&[u8]>>::new();
     // SAFETY: same contract.
@@ -213,7 +209,6 @@ unsafe fn cluster_keys(keys: *const u8, key_offset: u64, num_values: usize) -> i
 /// # Safety
 /// `this` must be attached, and no one else may use its nodes. `keys` must be null or an attached
 /// array. It and `values` must have `num_values` elements.
-#[export_name = "_ZN5realm11StringIndex11insert_bulkEPKNS_13ArrayUnsignedEmmRNS_12ArrayPayloadE"]
 pub unsafe extern "C-unwind" fn insert_bulk(
     this: *mut StringIndex,
     keys: *const u8,
@@ -240,7 +235,6 @@ pub unsafe extern "C-unwind" fn insert_bulk(
 ///
 /// # Safety
 /// As for [`insert_bulk`]. The elements of `ref_array` must be null or refs of string lists.
-#[export_name = "_ZN5realm11StringIndex16insert_bulk_listEPKNS_13ArrayUnsignedEmmRNS_12ArrayIntegerE"]
 pub unsafe extern "C-unwind" fn insert_bulk_list(
     this: *mut StringIndex,
     keys: *const u8,

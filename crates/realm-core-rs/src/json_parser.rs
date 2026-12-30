@@ -56,23 +56,13 @@ pub extern "C" fn error_category_name(_this: *const u8) -> *const c_char {
 ///
 /// # Safety
 /// `this` must be an `ErrorCategory` that is not used again.
-#[export_name = "_ZN5realm4util10JSONParser13ErrorCategoryD1Ev"]
 pub unsafe extern "C" fn error_category_d1(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { destroy(this, &ERROR_CATEGORY_VTABLE) }
 }
 
 /// # Safety
-/// As for [`error_category_d1`].
-#[export_name = "_ZN5realm4util10JSONParser13ErrorCategoryD2Ev"]
-pub unsafe extern "C" fn error_category_d2_export(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { error_category_d1(this) }
-}
-
-/// # Safety
 /// As for [`error_category_d1`], and `this` must come from `operator new`.
-#[export_name = "_ZN5realm4util10JSONParser13ErrorCategoryD0Ev"]
 pub unsafe extern "C" fn error_category_d0(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { delete(this, &ERROR_CATEGORY_VTABLE) }

@@ -11,7 +11,6 @@
 
 use crate::obj::Obj;
 
-
 /// `std::pair<Obj, bool>`
 #[repr(C)]
 pub struct ObjBool {
@@ -20,4 +19,3 @@ pub struct ObjBool {
 }
 const _: () = assert!(core::mem::size_of::<ObjBool>() == 72);
 const _: () = assert!(core::mem::size_of::<Obj>() == 64);
-

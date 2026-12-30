@@ -8,19 +8,15 @@ use super::leaf::{with_leaf, Leaf, LeafClass};
 use super::objects::{find_primary_key, OptBacklinkOrigin};
 use super::tree::with_tree_at;
 use super::*;
-use crate::abi::array::vtable_fn;
 use crate::abi::decimal::Decimal128;
 use crate::array_fixed_bytes::{object_id, uuid};
 use crate::cluster::leaf::Kind;
 use crate::cluster_tree::Step;
 use crate::collection_parent::elem::StrE;
-use crate::cxx::{CxxObj, OnUnwind};
-use crate::dictionary::Dictionary;
+use crate::cxx::CxxObj;
 use crate::libstdcxx::LocalVec;
-use crate::query::q::{query_c1_list_ptr, query_c1_tv, query_d1};
+use crate::query::q::{query_c1_tv, query_d1};
 use crate::query::{q_build, q_exec};
-use crate::table_view::{with_sort_descriptor_copy, TableView};
-use crate::throw::{throw, Class};
 use crate::types::{data_type, BinaryData, Mixed, Timestamp};
 pub use crate::types::{OptBool, OptF32, OptF64, OptI64};
 
@@ -598,165 +594,6 @@ find_all_export! {
         |query, col_key, value| q_build::equal_str(query, col_key, value, 1);
 }
 
-/// `TableView Table::find_all_bool(ColKey, bool)`
-///
-/// # Safety
-/// `ret` must be writable, and gets the `TableView`.
-#[export_name = "_ZN5realm5Table13find_all_boolENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn find_all_bool(ret: *mut u8, t: &Table, col_key: i64, value: u32) -> *mut u8 {
-    // SAFETY: same contract. The condition returns the query.
-    unsafe { find_all_where(ret, t, |query| q_build::equal_bool(query, col_key, is_true(value).into())) } // Throws
-}
-
-/// `TableView Table::find_all_bool(ColKey, bool) const`: this one calls `find_all<int64_t>`, so it
-/// compares integers.
-///
-/// # Safety
-/// `ret` must be writable, and gets the `TableView`.
-#[export_name = "_ZNK5realm5Table13find_all_boolENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn find_all_bool_c(ret: *mut u8, t: &Table, col_key: i64, value: u32) -> *mut u8 {
-    // SAFETY: same contract. The condition returns the query.
-    unsafe { find_all_where(ret, t, |query| q_build::equal_long(query, col_key, is_true(value).into())) } // Throws
-}
-
-/// `TableView Table::find_all_null(ColKey) const`
-///
-/// # Safety
-/// `ret` must be writable, and gets the `TableView`.
-#[export_name = "_ZNK5realm5Table13find_all_nullENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn find_all_null_c(ret: *mut u8, t: &Table, col_key: i64) -> *mut u8 {
-    // SAFETY: same contract. The condition returns the query.
-    unsafe { find_all_where(ret, t, |query| q_build::equal_null(query, col_key)) } // Throws
-}
-
-/// `TableView Table::find_all_null(ColKey)`
-///
-/// # Safety
-/// `ret` must be writable, and gets the `TableView`.
-#[export_name = "_ZN5realm5Table13find_all_nullENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn find_all_null(ret: *mut u8, t: &Table, col_key: i64) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { find_all_null_c(ret, t, col_key) } // Throws
-}
-
-/// `TableView Table::find_all_binary(ColKey, BinaryData)`, which throws.
-#[export_name = "_ZN5realm5Table15find_all_binaryENS_6ColKeyENS_10BinaryDataE"]
-pub extern "C-unwind" fn find_all_binary(_ret: *mut u8, _t: &Table, _col_key: i64, _value: BinaryData) -> *mut u8 {
-    throw(
-        Class::Exception,
-        crate::error_codes::code::IllegalOperation,
-        b"Table::find_all_binary not supported",
-    )
-}
-
-/// `TableView Table::find_all_binary(ColKey, BinaryData) const`, which throws.
-#[export_name = "_ZNK5realm5Table15find_all_binaryENS_6ColKeyENS_10BinaryDataE"]
-pub extern "C-unwind" fn find_all_binary_c(ret: *mut u8, t: &Table, col_key: i64, value: BinaryData) -> *mut u8 {
-    find_all_binary(ret, t, col_key, value) // Throws
-}
-
-/// `TableView Table::find_all_fulltext(ColKey, StringData) const`
-///
-/// # Safety
-/// `ret` must be writable, and gets the `TableView`. The string must be readable.
-#[export_name = "_ZNK5realm5Table17find_all_fulltextENS_6ColKeyENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn find_all_fulltext(
-    ret: *mut u8,
-    t: &Table,
-    col_key: i64,
-    terms: StringData,
-) -> *mut u8 {
-    // SAFETY: same contract. The condition returns the query.
-    unsafe { find_all_where(ret, t, |query| q_build::fulltext(query, col_key, terms)) } // Throws
-}
-
-/// `TableView view = where().find_all(); sort(view); return view;`
-///
-/// # Safety
-/// `ret` must be writable, and gets the `TableView`.
-unsafe fn sorted_view(ret: *mut u8, t: &Table, sort: impl FnOnce(&TableView)) -> *mut u8 {
-    // SAFETY: same contract. The condition returns the query. Then there is a view.
-    unsafe {
-        find_all_where(ret, t, |query| query); // Throws
-        let constructed = OnUnwind::new(ret.cast::<TableView>(), TableView::destroy);
-        sort(TableView::from_ptr(ret)); // Throws
-        constructed.disarm();
-    }
-    ret
-}
-
-/// `TableView Table::get_sorted_view(ColKey, bool) const`
-///
-/// # Safety
-/// `ret` must be writable, and gets the `TableView`.
-#[export_name = "_ZNK5realm5Table15get_sorted_viewENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn get_sorted_view_col_c(
-    ret: *mut u8,
-    t: &Table,
-    col_key: i64,
-    ascending: u32,
-) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { sorted_view(ret, t, |view| view.sort_by(col_key, is_true(ascending))) } // Throws
-}
-
-/// `TableView Table::get_sorted_view(ColKey, bool)`
-///
-/// # Safety
-/// `ret` must be writable, and gets the `TableView`.
-#[export_name = "_ZN5realm5Table15get_sorted_viewENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn get_sorted_view_col(ret: *mut u8, t: &Table, col_key: i64, ascending: u32) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { get_sorted_view_col_c(ret, t, col_key, ascending) } // Throws
-}
-
-/// `TableView Table::get_sorted_view(SortDescriptor)`
-///
-/// # Safety
-/// `ret` must be writable, and gets the `TableView`. `order` must be a constructed
-/// `SortDescriptor`.
-#[export_name = "_ZN5realm5Table15get_sorted_viewENS_14SortDescriptorE"]
-pub unsafe extern "C-unwind" fn get_sorted_view(ret: *mut u8, t: &Table, order: *mut u8) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { sorted_view(ret, t, |view| with_sort_descriptor_copy(order, |order| view.sort(order))) } // Throws
-}
-
-/// `TableView Table::get_sorted_view(SortDescriptor) const`, which calls the other one.
-///
-/// # Safety
-/// As for [`get_sorted_view`].
-#[export_name = "_ZNK5realm5Table15get_sorted_viewENS_14SortDescriptorE"]
-pub unsafe extern "C-unwind" fn get_sorted_view_c(ret: *mut u8, t: &Table, order: *mut u8) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { with_sort_descriptor_copy(order, |order| get_sorted_view(ret, t, order)) } // Throws
-}
-
-/// `Query Table::where(const Dictionary&) const`
-///
-/// # Safety
-/// `ret` must be writable, and gets the `Query`. `dictionary` must be a constructed `Dictionary`.
-#[export_name = "_ZNK5realm5Table5whereERKNS_10DictionaryE"]
-pub unsafe extern "C-unwind" fn where_dictionary(ret: *mut u8, t: &Table, dictionary: *const u8) -> *mut u8 {
-    /// A `std::unique_ptr<ObjList>`
-    struct ObjList(*mut u8);
-    impl Drop for ObjList {
-        fn drop(&mut self) {
-            type Delete = unsafe extern "C-unwind" fn(*mut u8);
-            if !self.0.is_null() {
-                // SAFETY: this owns the list. The second slot is that of the deleting destructor.
-                unsafe { vtable_fn::<Delete>(self.0, size_of::<usize>())(self.0) }
-            }
-        }
-    }
-    let mut list = ObjList(null_mut());
-    // SAFETY: same contract. The query takes the list.
-    unsafe {
-        list.0 = Dictionary::from_ptr(dictionary).clone_as_obj_list(); // Throws
-        query_c1_list_ptr(ret, t.own_ref(), &mut list.0); // Throws
-    }
-    ret
-}
-
 // ---------------------------------------------------------------------------
 // Enumerated strings
 // ---------------------------------------------------------------------------
@@ -854,13 +691,3 @@ pub extern "C" fn is_list(_t: &Table, col_key: i64) -> bool {
 /// `void Table::verify() const`: empty without `REALM_DEBUG`.
 #[export_name = "_ZNK5realm5Table6verifyEv"]
 pub extern "C" fn verify(_t: &Table) {}
-
-/// `void Table::set_col_key_sequence_number(uint64_t)`
-#[export_name = "_ZN5realm5Table27set_col_key_sequence_numberEm"]
-pub extern "C-unwind" fn set_col_key_sequence_number(t: &Table, seq: u64) {
-    t.top.set_tagged(TOP_COLUMN_KEY, seq); // Throws
-}
-
-/// `static const uint64_t Table::max_num_columns`
-#[export_name = "_ZN5realm5Table15max_num_columnsE"]
-pub static MAX_NUM_COLUMNS: u64 = 0xFFFF;

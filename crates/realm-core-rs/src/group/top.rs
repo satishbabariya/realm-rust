@@ -140,7 +140,6 @@ pub(crate) fn read_only_version_check(alloc: &SlabAlloc, top_ref: usize, path: &
 
 /// `std::optional<int> Group::fake_target_file_format`: the value, then if there is one. A test sets it
 /// before it opens a file.
-#[export_name = "_ZN5realm5Group23fake_target_file_formatE"]
 pub static FAKE_TARGET_FILE_FORMAT: [AtomicI32; 2] = [const { AtomicI32::new(0) }; 2];
 
 /// The file format that a test wants as the newest one.
@@ -315,21 +314,6 @@ pub extern "C-unwind" fn validate_top_array_export(
 #[export_name = "_ZN5realm5Group23read_only_version_checkERNS_9SlabAllocEmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub extern "C-unwind" fn read_only_version_check_export(alloc: &SlabAlloc, top_ref: usize, path: &StdString) -> i32 {
     read_only_version_check(alloc, top_ref, path) // Throws
-}
-
-/// `void _impl::GroupFriend::fake_target_file_format(std::optional<int>) noexcept`: the optional is in one
-/// register, with the value in the lower half.
-#[export_name = "_ZN5realm5_impl11GroupFriend23fake_target_file_formatESt8optionalIiE"]
-pub extern "C" fn group_friend_fake_target_file_format(format: u64) {
-    let [version, is_set] = &FAKE_TARGET_FILE_FORMAT;
-    version.store(format as i32, Ordering::Relaxed);
-    is_set.store(((format >> 32) & 0xff) as i32, Ordering::Relaxed);
-}
-
-/// `static int Group::get_target_file_format_version_for_session(int, int) noexcept`
-#[export_name = "_ZN5realm5Group42get_target_file_format_version_for_sessionEii"]
-pub extern "C" fn get_target_file_format_version_for_session(current: i32, history_type: i32) -> i32 {
-    target_file_format_version(current, history_type)
 }
 
 /// `static void Group::get_version_and_history_info(const Array& top, version_type&, int& history_type,

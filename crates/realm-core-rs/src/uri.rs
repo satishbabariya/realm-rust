@@ -178,16 +178,6 @@ pub unsafe extern "C-unwind" fn uri_c1(this: *mut Uri, len: usize, data: *const 
     unsafe { Uri::construct(this, StringView { len, data }.as_bytes()) }.release(); // Throws
 }
 
-/// Base-object constructor: identical.
-///
-/// # Safety
-/// As for [`uri_c1`].
-#[export_name = "_ZN5realm4util3UriC2ESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn uri_c2(this: *mut Uri, len: usize, data: *const u8) {
-    // SAFETY: same contract.
-    unsafe { uri_c1(this, len, data) } // Throws
-}
-
 /// `Status(ErrorCodes::BadServerUrl, util::format(fmt, uri))`.
 fn bad_url(fmt: &'static core::ffi::CStr, uri: &[u8]) -> Status {
     let mut reason = StdStringObj::new();

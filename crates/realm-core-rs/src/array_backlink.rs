@@ -30,7 +30,7 @@ use crate::abi::layout as L;
 use crate::bplustree::base_size_from_header;
 use crate::cluster::Cluster;
 use crate::int_tree::BTree;
-use crate::obj::{CascadeState};
+use crate::obj::CascadeState;
 use crate::table::columns::{get_opposite_column, get_opposite_table};
 use crate::table_ref::table_ref_deref;
 use crate::types::{CascadeLink, ObjLink};
@@ -72,7 +72,6 @@ fn array(this: *const u8) -> ArrayPtr {
 ///
 /// # Safety
 /// `this` must be an attached `ArrayBacklink` with more than `ndx` elements.
-#[export_name = "_ZN5realm13ArrayBacklink3addEmNS_6ObjKeyE"]
 pub unsafe extern "C-unwind" fn add(this: *mut u8, ndx: usize, key: i64) {
     let a = array(this);
     // SAFETY: an element with an even value is the ref of a tree in the array's
@@ -109,7 +108,6 @@ pub unsafe extern "C-unwind" fn add(this: *mut u8, ndx: usize, key: i64) {
 ///
 /// # Safety
 /// As for [`add`].
-#[export_name = "_ZN5realm13ArrayBacklink6removeEmNS_6ObjKeyE"]
 pub unsafe extern "C-unwind" fn remove(this: *mut u8, ndx: usize, key: i64) -> bool {
     let a = array(this);
     // SAFETY: as in `add`. A tree has at least two elements.
@@ -154,7 +152,6 @@ pub unsafe extern "C-unwind" fn remove(this: *mut u8, ndx: usize, key: i64) -> b
 ///
 /// # Safety
 /// As for [`add`].
-#[export_name = "_ZN5realm13ArrayBacklink5eraseEm"]
 pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
     let a = array(this);
     // SAFETY: only this element refers to the tree.
@@ -170,7 +167,6 @@ pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
 ///
 /// # Safety
 /// As for [`add`].
-#[export_name = "_ZNK5realm13ArrayBacklink18get_backlink_countEm"]
 pub unsafe extern "C" fn get_backlink_count(this: *const u8, ndx: usize) -> usize {
     let a = array(this);
     // SAFETY: the ref is that of a tree in the array's allocator.
@@ -187,8 +183,7 @@ pub unsafe extern "C" fn get_backlink_count(this: *const u8, ndx: usize) -> usiz
 ///
 /// # Safety
 /// As for [`add`], and `index` must be less than the backlink count of `ndx`.
-#[export_name = "_ZNK5realm13ArrayBacklink12get_backlinkEmm"]
-pub unsafe extern "C-unwind" fn get_backlink(this: *const u8, ndx: usize, index: usize) -> i64 {
+pub unsafe fn get_backlink(this: *const u8, ndx: usize, index: usize) -> i64 {
     let a = array(this);
     // SAFETY: as in `add`.
     unsafe {
@@ -203,17 +198,6 @@ pub unsafe extern "C-unwind" fn get_backlink(this: *const u8, ndx: usize, index:
             }
         }
     }
-}
-
-/// `void ArrayBacklink::verify() const`: empty without `REALM_DEBUG`.
-#[export_name = "_ZNK5realm13ArrayBacklink6verifyEv"]
-pub extern "C" fn verify(_this: *const u8) {}
-
-/// `bool ArrayBacklink::verify_backlink(size_t, int64_t)`: `return true` without
-/// `REALM_DEBUG`.
-#[export_name = "_ZN5realm13ArrayBacklink15verify_backlinkEml"]
-pub extern "C" fn verify_backlink(_this: *mut u8, _ndx: usize, _link: i64) -> bool {
-    true
 }
 
 /// Inline `CascadeState::enqueue_for_nullification(Table& src_table, ColKey,
@@ -256,8 +240,7 @@ unsafe fn enqueue_for_nullification(
 /// # Safety
 /// As for [`add`]. The parent of `this` must be a `Cluster` of a live table, and
 /// `state` a valid `CascadeState`.
-#[export_name = "_ZN5realm13ArrayBacklink17nullify_fwd_linksEmRNS_12CascadeStateE"]
-pub(crate) unsafe extern "C-unwind" fn nullify_fwd_links(this: *mut u8, ndx: usize, state: *mut CascadeState) {
+pub(crate) unsafe fn nullify_fwd_links(this: *mut u8, ndx: usize, state: *mut CascadeState) {
     let a = array(this);
     // SAFETY: as in `add`. The table that a backlink column names is live as long as
     // the target table is.

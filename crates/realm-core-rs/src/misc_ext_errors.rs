@@ -48,7 +48,6 @@ pub extern "C" fn misc_ext_name(_this: *const u8) -> *const c_char {
 
 /// # Safety
 /// `this` must be a `MiscExtErrorCategory` that is not used again.
-#[export_name = "_ZN5realm4util20MiscExtErrorCategoryD2Ev"]
 pub unsafe extern "C" fn misc_ext_d2(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { destroy(this, &VTABLE_MISC_EXT) }
@@ -56,7 +55,6 @@ pub unsafe extern "C" fn misc_ext_d2(this: *mut u8) {
 
 /// # Safety
 /// As for [`misc_ext_d2`].
-#[export_name = "_ZN5realm4util20MiscExtErrorCategoryD1Ev"]
 pub unsafe extern "C" fn misc_ext_d1(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { misc_ext_d2(this) }
@@ -64,7 +62,6 @@ pub unsafe extern "C" fn misc_ext_d1(this: *mut u8) {
 
 /// # Safety
 /// As for [`misc_ext_d2`], and `this` must come from `operator new`.
-#[export_name = "_ZN5realm4util20MiscExtErrorCategoryD0Ev"]
 pub unsafe extern "C" fn misc_ext_d0(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { delete(this, &VTABLE_MISC_EXT) }

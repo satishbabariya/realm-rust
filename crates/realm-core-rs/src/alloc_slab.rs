@@ -28,8 +28,8 @@ use crate::alloc::rtti::Vtable;
 use crate::alloc::{get_byte_size_from_header, Allocator, AllocatorMethods, SECTION_SIZE};
 use crate::char_buffer::CharArray;
 use crate::cxx::{noexcept, operator_delete, try_catch_all, PendingException};
-use crate::file::{file_sync, get_path, get_size, prealloc, File};
-use crate::libstdcxx::{LocalVec, Movable, OwnedVec, StdString};
+use crate::file::{file_sync, get_path, prealloc, File};
+use crate::libstdcxx::{LocalVec, Movable, OwnedVec};
 use crate::mutex::Mutex;
 use crate::node::get_capacity_from_header;
 use crate::race_detector::RaceDetector;
@@ -555,15 +555,6 @@ impl SlabAlloc {
 
     // --- The file ---
 
-    /// `get_file_size()`: also if the file is in memory.
-    pub(crate) fn file_size(&self) -> usize {
-        if self.attach_mode.get() == AttachMode::SharedFile {
-            get_size(self.file()) as usize // Throws
-        } else {
-            self.virtual_file_size.get()
-        }
-    }
-
     /// `resize_file(size)`: makes the file larger.
     pub(crate) fn resize_file(&self, size: usize) {
         if self.attach_mode.get() == AttachMode::SharedFile {
@@ -746,16 +737,6 @@ pub unsafe extern "C-unwind" fn slab_alloc_c1(this: *mut SlabAlloc) {
     unsafe { SlabAlloc::construct(this) }
 }
 
-/// `SlabAlloc::SlabAlloc()`
-///
-/// # Safety
-/// As for [`SlabAlloc::construct`].
-#[export_name = "_ZN5realm9SlabAllocC2Ev"]
-pub unsafe extern "C-unwind" fn slab_alloc_c2(this: *mut SlabAlloc) {
-    // SAFETY: same contract.
-    unsafe { SlabAlloc::construct(this) }
-}
-
 /// `SlabAlloc::~SlabAlloc() noexcept`
 ///
 /// # Safety
@@ -766,21 +747,10 @@ pub unsafe extern "C" fn slab_alloc_d1(this: *mut u8) {
     unsafe { SlabAlloc::destroy(this.cast()) }
 }
 
-/// `SlabAlloc::~SlabAlloc() noexcept`
-///
-/// # Safety
-/// As for [`slab_alloc_d1`].
-#[export_name = "_ZN5realm9SlabAllocD2Ev"]
-pub unsafe extern "C" fn slab_alloc_d2(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { SlabAlloc::destroy(this.cast()) }
-}
-
 /// The deleting destructor.
 ///
 /// # Safety
 /// As for [`slab_alloc_d1`], and `this` must be from `operator new`.
-#[export_name = "_ZN5realm9SlabAllocD0Ev"]
 pub unsafe extern "C" fn slab_alloc_d0(this: *mut u8) {
     // SAFETY: same contract.
     unsafe {
@@ -790,14 +760,7 @@ pub unsafe extern "C" fn slab_alloc_d0(this: *mut u8) {
 }
 
 /// `void verify() const`: empty without `REALM_DEBUG`.
-#[export_name = "_ZNK5realm9SlabAlloc6verifyEv"]
 pub extern "C" fn slab_alloc_verify(_this: *const u8) {}
-
-/// `util::File& get_file()`
-#[export_name = "_ZN5realm9SlabAlloc8get_fileEv"]
-pub extern "C" fn get_file(this: &SlabAlloc) -> &File {
-    this.file()
-}
 
 /// `void detach(bool keep_file_attached = false) noexcept`
 ///
@@ -813,7 +776,6 @@ pub unsafe extern "C" fn slab_alloc_detach(this: &SlabAlloc, keep_file_open: u32
 ///
 /// # Safety
 /// `this` must be a [`SlabAlloc`].
-#[export_name = "_ZN5realm9SlabAlloc8do_allocEm"]
 pub unsafe extern "C-unwind" fn do_alloc(this: *mut u8, size: usize) -> MemRef {
     // SAFETY: same contract.
     unsafe { &*this.cast::<SlabAlloc>() }.alloc(size) // Throws
@@ -863,16 +825,6 @@ pub extern "C-unwind" fn consolidate_free_read_only(this: &SlabAlloc) -> usize {
     this.consolidate_free_read_only() // Throws
 }
 
-/// `std::string get_file_path_for_assertions() const`
-///
-/// # Safety
-/// `ret` must be writable.
-#[export_name = "_ZNK5realm9SlabAlloc28get_file_path_for_assertionsB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn get_file_path_for_assertions(ret: *mut StdString, this: &SlabAlloc) -> *mut StdString {
-    // SAFETY: same contract.
-    unsafe { get_path(ret, this.file()) } // Throws
-}
-
 /// `size_t get_total_size() const noexcept`
 #[export_name = "_ZNK5realm9SlabAlloc14get_total_sizeEv"]
 pub extern "C" fn get_total_size(this: &SlabAlloc) -> usize {
@@ -893,12 +845,6 @@ pub unsafe extern "C-unwind" fn reset_free_space_tracking(this: &SlabAlloc) {
 #[export_name = "_ZNK5realm9SlabAlloc18get_free_read_onlyEv"]
 pub extern "C-unwind" fn get_free_read_only(this: &SlabAlloc) -> *const u8 {
     (&raw const *this.free_file_parts()).cast() // Throws
-}
-
-/// `size_t find_section_in_range(size_t start_pos, size_t free_chunk_size, size_t request_size) const noexcept`
-#[export_name = "_ZNK5realm9SlabAlloc21find_section_in_rangeEmmm"]
-pub extern "C" fn find_section_in_range(_this: &SlabAlloc, start: usize, free_size: usize, size: usize) -> usize {
-    SlabAlloc::find_section_in_range(start, free_size, size).unwrap_or(0)
 }
 
 /// `void resize_file(size_t new_file_size)`

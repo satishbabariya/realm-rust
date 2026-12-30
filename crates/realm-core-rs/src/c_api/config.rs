@@ -36,7 +36,6 @@ core::arch::global_asm!(include_str!("config_rtti.s"), options(att_syntax));
 // directives apply to every reference in it.
 core::arch::global_asm!(include_str!("config_weak.s"), options(att_syntax));
 
-
 /// `sizeof(CallbackFailed)`: `RuntimeError` (0x10), then `user_code_error`.
 const CF_SIZE: usize = 0x18;
 const CF_USER_CODE_ERROR: usize = 0x10;

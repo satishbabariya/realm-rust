@@ -526,7 +526,6 @@ unsafe fn table_key_of(table: &TableRefRepr) -> u32 {
 
 // --- KeyPathMapping ----------------------------------------------------------
 
-
 /// `bool KeyPathMapping::add_mapping(ConstTableRef, const std::string& name, std::string alias)`
 ///
 /// # Safety

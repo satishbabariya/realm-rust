@@ -51,7 +51,6 @@ fn make_colkey(ndx: usize, column_type: i32, attrs: u32, tag: u32) -> i64 {
 }
 
 /// `Group* Table::get_parent_group() const noexcept`
-#[export_name = "_ZNK5realm5Table16get_parent_groupEv"]
 pub extern "C" fn get_parent_group(t: &Table) -> *mut u8 {
     group_ptr(t.parent_group())
 }
@@ -72,8 +71,7 @@ impl Table {
 // ---------------------------------------------------------------------------
 
 /// `ColKey Table::generate_col_key(ColumnType, ColumnAttrMask)`
-#[export_name = "_ZN5realm5Table16generate_col_keyENS_10ColumnTypeENS_14ColumnAttrMaskE"]
-pub extern "C-unwind" fn generate_col_key(t: &Table, column_type: i32, attr: u32) -> i64 {
+pub fn generate_col_key(t: &Table, column_type: i32, attr: u32) -> i64 {
     let sequence_number = t.top.get_tagged(TOP_COLUMN_KEY).unwrap_or_default();
     let tag = sequence_number as u32 ^ t.key();
     // The first free index.
@@ -82,8 +80,7 @@ pub extern "C-unwind" fn generate_col_key(t: &Table, column_type: i32, attr: u32
 }
 
 /// `void Table::build_column_mapping()`
-#[export_name = "_ZN5realm5Table20build_column_mappingEv"]
-pub extern "C-unwind" fn build_column_mapping(t: &Table) {
+pub fn build_column_mapping(t: &Table) {
     t.spec_ndx2leaf_ndx.clear();
     t.leaf_ndx2spec_ndx.clear();
     t.leaf_ndx2colkey.clear();
@@ -171,8 +168,7 @@ pub extern "C-unwind" fn add_link_column(
 }
 
 /// `void Table::set_opposite_column(ColKey, TableKey, ColKey)`
-#[export_name = "_ZN5realm5Table19set_opposite_columnENS_6ColKeyENS_8TableKeyES1_"]
-pub extern "C-unwind" fn set_opposite_column(t: &Table, col_key: i64, opposite_table: u32, opposite_column: i64) {
+pub fn set_opposite_column(t: &Table, col_key: i64, opposite_table: u32, opposite_column: i64) {
     t.opposite_table.set(col_index(col_key), table_key_to_int(opposite_table)); // Throws
     t.opposite_column.set(col_index(col_key), opposite_column); // Throws
 }
@@ -183,8 +179,7 @@ fn table_key_to_int(key: u32) -> i64 {
 }
 
 /// `ColKey Table::do_insert_column(ColKey, DataType, StringData, Table*, DataType)`
-#[export_name = "_ZN5realm5Table16do_insert_columnENS_6ColKeyENS_8DataTypeENS_10StringDataEPS0_S2_"]
-pub extern "C-unwind" fn do_insert_column(
+pub fn do_insert_column(
     t: &Table,
     col_key: i64,
     data_type: i32,
@@ -206,8 +201,7 @@ pub extern "C-unwind" fn do_insert_column(
 }
 
 /// `ColKey Table::do_insert_root_column(ColKey, ColumnType, StringData, DataType)`
-#[export_name = "_ZN5realm5Table21do_insert_root_columnENS_6ColKeyENS_10ColumnTypeENS_10StringDataENS_8DataTypeE"]
-pub extern "C-unwind" fn do_insert_root_column(
+pub fn do_insert_root_column(
     t: &Table,
     col_key: i64,
     column_type: i32,
@@ -249,8 +243,7 @@ pub extern "C-unwind" fn do_insert_root_column(
 // ---------------------------------------------------------------------------
 
 /// `void Table::do_erase_root_column(ColKey)`
-#[export_name = "_ZN5realm5Table20do_erase_root_columnENS_6ColKeyE"]
-pub extern "C-unwind" fn do_erase_root_column(t: &Table, col_key: i64) {
+pub fn do_erase_root_column(t: &Table, col_key: i64) {
     let col_ndx = col_index(col_key);
     let index_ref = t.index_refs.get_ref(col_ndx);
     if index_ref != 0 {
@@ -279,8 +272,7 @@ pub extern "C-unwind" fn do_erase_root_column(t: &Table, col_key: i64) {
 }
 
 /// `void Table::erase_root_column(ColKey)`
-#[export_name = "_ZN5realm5Table17erase_root_columnENS_6ColKeyE"]
-pub extern "C-unwind" fn erase_root_column(t: &Table, col_key: i64) {
+pub fn erase_root_column(t: &Table, col_key: i64) {
     if col_type(col_key) == COL_TYPE_LINK {
         let target_table = get_opposite_table(t, col_key); // Throws
         let target_column = get_opposite_column(t, col_key);
@@ -292,8 +284,7 @@ pub extern "C-unwind" fn erase_root_column(t: &Table, col_key: i64) {
 }
 
 /// `void Table::remove_columns()`
-#[export_name = "_ZN5realm5Table14remove_columnsEv"]
-pub extern "C-unwind" fn remove_columns(t: &Table) {
+pub fn remove_columns(t: &Table) {
     for spec_ndx in (0..t.public_column_count()).rev() {
         remove_column(t, t.spec_ndx2colkey(spec_ndx)); // Throws
     }
@@ -330,7 +321,6 @@ pub extern "C-unwind" fn rename_column(t: &Table, col_key: i64, name: StringData
 }
 
 /// `CollectionType Table::get_collection_type(ColKey) const`
-#[export_name = "_ZNK5realm5Table19get_collection_typeENS_6ColKeyE"]
 pub extern "C" fn get_collection_type(_t: *const u8, col_key: i64) -> u32 {
     let attrs = col_attrs(col_key);
     if attrs & ATTR_LIST != 0 {
@@ -350,8 +340,7 @@ pub extern "C" fn get_collection_type(_t: *const u8, col_key: i64) -> u32 {
 ///
 /// # Safety
 /// `alloc` must be a valid allocator, and `top_ref` the ref of the top array of a table in it.
-#[export_name = "_ZN5realm5Table14get_key_directERNS_9AllocatorEm"]
-pub unsafe extern "C-unwind" fn get_key_direct(alloc: *mut u8, top_ref: usize) -> u32 {
+pub unsafe fn get_key_direct(alloc: *mut u8, top_ref: usize) -> u32 {
     // SAFETY: same contract.
     let top = unsafe {
         let top = LocalArray::new(alloc);
@@ -367,7 +356,6 @@ pub unsafe extern "C-unwind" fn get_key_direct(alloc: *mut u8, top_ref: usize) -
 /// # Safety
 /// `top_ref` must be the ref of the top array of a table, in the allocator of `t`. `parent` must
 /// be null, or a group that outlives the table and has that ref at `ndx_in_parent`.
-#[export_name = "_ZN5realm5Table4initEmPNS_11ArrayParentEmbb"]
 pub unsafe extern "C-unwind" fn init(
     t: &Table,
     top_ref: usize,
@@ -497,8 +485,7 @@ fn send_notifications(state: &CascadeState) {
 }
 
 /// `void Table::remove_recursive(CascadeState&)`
-#[export_name = "_ZN5realm5Table16remove_recursiveERNS_12CascadeStateE"]
-pub extern "C-unwind" fn remove_recursive(t: &Table, state: &mut CascadeState) {
+pub fn remove_recursive(t: &Table, state: &mut CascadeState) {
     state.group = get_parent_group(t);
     loop {
         send_notifications(state); // Throws
@@ -524,8 +511,7 @@ pub extern "C-unwind" fn remove_recursive(t: &Table, state: &mut CascadeState) {
 }
 
 /// `void Table::nullify_links(CascadeState&)`
-#[export_name = "_ZN5realm5Table13nullify_linksERNS_12CascadeStateE"]
-pub extern "C-unwind" fn nullify_links(t: &Table, state: &mut CascadeState) {
+pub fn nullify_links(t: &Table, state: &mut CascadeState) {
     // Each step can add objects.
     let mut ndx = 0;
     while let Some(&keys) = state.to_be_deleted.as_slice().get(ndx) {
@@ -549,7 +535,6 @@ impl Table {
 // ---------------------------------------------------------------------------
 
 /// `TableKey Table::get_opposite_table_key(ColKey) const`
-#[export_name = "_ZNK5realm5Table22get_opposite_table_keyENS_6ColKeyE"]
 pub extern "C" fn get_opposite_table_key(t: &Table, col_key: i64) -> u32 {
     // The object converter asks this for the null key when the target realm lacks a column.
     // C++ reads past the array then, and throws `NoSuchTable` for what it finds. This gives a key
@@ -558,14 +543,12 @@ pub extern "C" fn get_opposite_table_key(t: &Table, col_key: i64) -> u32 {
 }
 
 /// `bool Table::links_to_self(ColKey) const`
-#[export_name = "_ZNK5realm5Table13links_to_selfENS_6ColKeyE"]
 pub extern "C" fn links_to_self(t: &Table, col_key: i64) -> bool {
     get_opposite_table_key(t, col_key) == t.key()
 }
 
 /// `TableRef Table::get_opposite_table(ColKey) const`
-#[export_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-pub extern "C-unwind" fn get_opposite_table(t: &Table, col_key: i64) -> TableRef {
+pub fn get_opposite_table(t: &Table, col_key: i64) -> TableRef {
     match get_opposite_table_key(t, col_key) {
         TABLEKEY_NULL => TableRef::NULL,
         key => t.group().table_ref(key), // Throws
@@ -579,13 +562,11 @@ pub extern "C" fn get_opposite_column(t: &Table, col_key: i64) -> i64 {
 }
 
 /// `TableRef Table::get_link_target(ColKey) noexcept`
-#[export_name = "_ZN5realm5Table15get_link_targetENS_6ColKeyE"]
-pub extern "C-unwind" fn get_link_target(t: &Table, col_key: i64) -> TableRef {
+pub fn get_link_target(t: &Table, col_key: i64) -> TableRef {
     get_opposite_table(t, col_key) // Throws
 }
 
 /// `ColKey Table::find_backlink_column(ColKey, TableKey) const`
-#[export_name = "_ZNK5realm5Table20find_backlink_columnENS_6ColKeyENS_8TableKeyE"]
 pub extern "C" fn find_backlink_column(t: &Table, origin_col_key: i64, origin_table: u32) -> i64 {
     let is_opposite = |ndx: &usize| {
         t.opposite_column.get(*ndx) == origin_col_key && t.opposite_table.get(*ndx) == table_key_to_int(origin_table)
@@ -597,8 +578,7 @@ pub extern "C" fn find_backlink_column(t: &Table, origin_col_key: i64, origin_ta
 }
 
 /// `ColKey Table::find_or_add_backlink_column(ColKey, TableKey)`
-#[export_name = "_ZN5realm5Table27find_or_add_backlink_columnENS_6ColKeyENS_8TableKeyE"]
-pub extern "C-unwind" fn find_or_add_backlink_column(t: &Table, origin_col_key: i64, origin_table: u32) -> i64 {
+pub fn find_or_add_backlink_column(t: &Table, origin_col_key: i64, origin_table: u32) -> i64 {
     let found = find_backlink_column(t, origin_col_key, origin_table);
     if found != COLKEY_NULL {
         return found;
@@ -612,8 +592,7 @@ pub extern "C-unwind" fn find_or_add_backlink_column(t: &Table, origin_col_key: 
 }
 
 /// `TableRef _impl::TableFriend::get_opposite_link_table(const Table&, ColKey)`
-#[export_name = "_ZN5realm5_impl11TableFriend23get_opposite_link_tableERKNS_5TableENS_6ColKeyE"]
-pub extern "C-unwind" fn get_opposite_link_table(t: &Table, col_key: i64) -> TableRef {
+pub fn get_opposite_link_table(t: &Table, col_key: i64) -> TableRef {
     if col_key == COLKEY_NULL {
         return TableRef::NULL;
     }

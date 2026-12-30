@@ -138,8 +138,7 @@ impl AppendToFileLogger {
 ///
 /// # Safety
 /// `this` must be such a logger that is not used again.
-#[export_name = "_ZN5realm4util18AppendToFileLoggerD2Ev"]
-pub unsafe extern "C-unwind" fn append_to_file_logger_d2(this: *mut AppendToFileLogger) {
+pub unsafe fn append_to_file_logger_d2(this: *mut AppendToFileLogger) {
     // SAFETY: same contract.
     unsafe {
         (*this).base.base.vptr = address_point(&APPEND_TO_FILE_LOGGER_VTABLE);
@@ -152,7 +151,6 @@ pub unsafe extern "C-unwind" fn append_to_file_logger_d2(this: *mut AppendToFile
 
 /// # Safety
 /// As for [`append_to_file_logger_d2`].
-#[export_name = "_ZN5realm4util18AppendToFileLoggerD1Ev"]
 pub unsafe extern "C-unwind" fn append_to_file_logger_d1(this: *mut AppendToFileLogger) {
     // SAFETY: same contract.
     unsafe { append_to_file_logger_d2(this) }
@@ -160,7 +158,6 @@ pub unsafe extern "C-unwind" fn append_to_file_logger_d1(this: *mut AppendToFile
 
 /// # Safety
 /// As for [`append_to_file_logger_d2`], and `this` must be from `new`.
-#[export_name = "_ZN5realm4util18AppendToFileLoggerD0Ev"]
 pub unsafe extern "C-unwind" fn append_to_file_logger_d0(this: *mut AppendToFileLogger) {
     // SAFETY: same contract.
     unsafe {
@@ -336,18 +333,6 @@ impl BackupHandler {
     }
 }
 
-/// `void BackupHandler::ensure_logger()`
-#[export_name = "_ZN5realm13BackupHandler13ensure_loggerEv"]
-pub extern "C-unwind" fn ensure_logger(this: &mut BackupHandler) {
-    this.ensure_logger() // Throws
-}
-
-/// `void BackupHandler::prep_logging()`
-#[export_name = "_ZN5realm13BackupHandler12prep_loggingEv"]
-pub extern "C-unwind" fn prep_logging(this: &mut BackupHandler) {
-    this.prep_logging() // Throws
-}
-
 /// `static std::string BackupHandler::get_prefix_from_path(const std::string&)`
 ///
 /// # Safety
@@ -368,23 +353,8 @@ pub unsafe extern "C-unwind" fn get_prefix_from_path(ret: *mut StdString, path: 
     ret
 }
 
-/// `BackupHandler(const std::string& path, const VersionList&, const VersionTimeList&)`
-///
 /// # Safety
 /// `this` must be writable, and the handler must stay in place.
-#[export_name = "_ZN5realm13BackupHandlerC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt6vectorIiSaIiEERKS9_ISt4pairIiiESaISF_EE"]
-pub unsafe extern "C-unwind" fn ctor_c2(
-    this: *mut BackupHandler,
-    path: &StdString,
-    accepted: &StdVec<i32>,
-    to_be_deleted: &StdVec<VersionTime>,
-) {
-    // SAFETY: same contract.
-    unsafe { BackupHandler::construct(this, path, accepted, to_be_deleted) } // Throws
-}
-
-/// # Safety
-/// As for [`ctor_c2`].
 #[export_name = "_ZN5realm13BackupHandlerC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt6vectorIiSaIiEERKS9_ISt4pairIiiESaISF_EE"]
 pub unsafe extern "C-unwind" fn ctor_c1(
     this: *mut BackupHandler,
@@ -394,24 +364,6 @@ pub unsafe extern "C-unwind" fn ctor_c1(
 ) {
     // SAFETY: same contract.
     unsafe { BackupHandler::construct(this, path, accepted, to_be_deleted) } // Throws
-}
-
-/// The implicit `~BackupHandler()`.
-///
-/// # Safety
-/// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm13BackupHandlerD2Ev"]
-pub unsafe extern "C" fn backup_handler_d2(this: *mut BackupHandler) {
-    // SAFETY: same contract.
-    unsafe { BackupHandler::destroy(this) }
-}
-
-/// # Safety
-/// As for [`backup_handler_d2`].
-#[export_name = "_ZN5realm13BackupHandlerD1Ev"]
-pub unsafe extern "C" fn backup_handler_d1(this: *mut BackupHandler) {
-    // SAFETY: same contract.
-    unsafe { BackupHandler::destroy(this) }
 }
 
 /// `std::string BackupHandler::get_prefix() const`

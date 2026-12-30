@@ -30,7 +30,7 @@ use crate::cxx::{PendingException, StdStringObj};
 use crate::db::{format_into, p_bytes, p_string};
 use crate::error_category::Message;
 use crate::exceptions::file_access_error_c1 as file_access_error_ctor;
-use crate::file_mapper::{system_error_construct, throw_system_error_temp};
+use crate::file_mapper::throw_system_error_temp;
 use crate::serializer::s_bytes;
 use crate::types::StringView;
 use crate::unicode::std_string_dispose;
@@ -46,26 +46,6 @@ extern "C" {
 }
 
 const _: () = assert!(L::StructStat_st_mode + 4 <= L::StructStat_SIZE);
-
-/// `SystemError(int err_no, std::string_view msg)` (complete object).
-///
-/// # Safety
-/// `this` must be writable for a `SystemError`, and `msg` readable for `len` bytes.
-#[export_name = "_ZN5realm11SystemErrorC1EiSt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn system_error_c1(this: *mut u8, err_no: i32, len: usize, msg: *const u8) {
-    // SAFETY: same contract.
-    unsafe { system_error_construct(this, err_no, StringView { len, data: msg }.as_bytes()) } // Throws
-}
-
-/// Base-object constructor: identical (no virtual bases).
-///
-/// # Safety
-/// As for [`system_error_c1`].
-#[export_name = "_ZN5realm11SystemErrorC2EiSt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn system_error_c2(this: *mut u8, err_no: i32, len: usize, msg: *const u8) {
-    // SAFETY: same contract.
-    unsafe { system_error_c1(this, err_no, len, msg) } // Throws
-}
 
 #[cold]
 fn throw_not_a_fifo(path: &[u8]) -> ! {
