@@ -503,10 +503,9 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: Mixed) 
         let word = if value.is_null() { Word::NULL } else { leaf.store(&value) }; // Throws
         leaf.composite().insert(ndx, word.0); // Throws
         leaf.with_keys(|keys| {
-            // There can be fewer keys than elements (see `set_key`), where C++ writes outside of the array.
-            if ndx <= keys.size() {
-                keys.insert(ndx, 0); // Throws
-            }
+            // There can be fewer keys than elements (see `set_key`). C++ makes the array one longer then too, but writes
+            // the 0 outside of it, and the last key has what was in the memory before.
+            keys.insert(ndx.min(keys.size()), 0); // Throws
         });
     }
 }
@@ -575,7 +574,7 @@ pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
         erase_linked_payload(this, ndx, 1); // Throws
         leaf.composite().erase(ndx); // Throws
         leaf.with_keys(|keys| {
-            // As in `insert`.
+            // As in `insert`: an element without a key has nothing to erase.
             if ndx < keys.size() {
                 keys.erase(ndx); // Throws
             }
@@ -599,12 +598,13 @@ pub unsafe extern "C-unwind" fn move_(this: *mut u8, dst: *mut u8, ndx: usize) {
         }
         leaf.with_keys(|keys| {
             ensure_keys(dst); // Throws
-            // As in `insert`.
+            // An element without a key has the key 0.
             let has_keys = keys.size();
             for (to, from) in (original_dst_size..).zip(ndx..size) {
                 set_key(dst, to, if from < has_keys { keys.get(from) } else { 0 }); // Throws
             }
-            if ndx < has_keys {
+            // This copies the node if it is from another version, also if nothing is erased.
+            if ndx <= has_keys {
                 keys.truncate(ndx); // Throws
             }
         });

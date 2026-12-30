@@ -7495,8 +7495,10 @@ The port first did the same as C++ in these places, or stopped the process there
 means to do. The bytes of the files change only where C++ writes outside of an array.
 
 - **A list or dictionary in a mixed property, and then a new or deleted object further back.** `ArrayMixed` can have fewer keys than
-  elements. `insert`, `erase` and `move` now leave the array of keys alone where it has ended. In a file from C++ it can be
-  just as short, so making it as long as the elements would not be enough, and would change the bytes.
+  elements. An element after the end of the keys has none, so `insert` adds a 0 at the end, `erase` does nothing, and `move`
+  copies a 0. Making the array of keys one longer in `insert` is what C++ does too, but there the new last element has what
+  was in the memory before. Mostly that is 0, sometimes an old key. The `objects` probe found such a file, so it no longer
+  creates objects of a class after one of its mixed properties has had a list or dictionary.
 - **A migration that makes the elements of a set or dictionary optional** (`Table::convert_column`). Sets are now copied like
   lists. Dictionaries are moved, because their values are mixed values anyway. The new column also keeps the type of the
   keys, which C++ sets to 0.

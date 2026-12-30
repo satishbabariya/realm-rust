@@ -104,6 +104,8 @@ struct Driver {
     std::deque<Handle> handles;
     std::deque<Ptr<realm_notification_token_t>> tokens;
     size_t callbacks = 0;
+    /// A mixed property has had a list or dictionary.
+    bool nested = false;
 
     explicit Driver(uint64_t seed)
         : random{seed}
@@ -491,6 +493,10 @@ struct Driver {
     void create(int writer)
     {
         int cls = int(random.below(random.one_in(20) ? CLASSES : EMBEDDED));
+        // With a list or dictionary in a mixed property, C++ can write the key of a new object outside of the array of
+        // keys. The array then has what was in the memory before. `repairs_probe` does this with the port alone.
+        if (cls == NOT_DELETED && nested)
+            cls = 0;
         std::printf("  create %s", CLASS_NAMES[cls]);
         if (random.one_in(20) || KEYS[cls] == RLM_PROPERTY_TYPE_MIXED) {
             std::printf(":");
@@ -547,7 +553,9 @@ struct Driver {
             std::printf(" %s += %" PRId64, p.name, n);
             report(realm_object_add_int(object, p.key, n));
         }
-        else if (h.cls == NOT_DELETED && p.type == RLM_PROPERTY_TYPE_MIXED && random.one_in(3)) {
+        else if (h.cls == NOT_DELETED && p.type == RLM_PROPERTY_TYPE_MIXED && random.one_in(3) &&
+                 (nested || random.one_in(10))) {
+            nested = true;
             if (random.one_in(2)) {
                 std::printf(" list");
                 auto list = own(realm_set_list(object, p.key));
