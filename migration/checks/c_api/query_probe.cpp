@@ -11,6 +11,9 @@
 // column over them; then the results are sorted, made distinct, limited and filtered again through the API. Every
 // 100 operations, each object must be found by the value of each column that has a search index.
 //
+// Fixed queries run once per seed: about 150 over `Q`, and over class `G` geoWithin with circles, boxes and polygons
+// (also invalid rings and holes), public names of properties, and strings that do not parse.
+//
 // Left out, because the C++ code crashes or uses freed memory there (see the JOURNAL, "A random query probe"):
 //   a link compared with an indexed property of any type: the search index asserts;
 //   LIMIT(0) and then a sort or distinct: the sorter reads an empty list of columns;
@@ -77,7 +80,7 @@ const Column T_COLUMNS[] = {
 };
 
 struct Schema {
-    std::vector<realm_property_info_t> q, t;
+    std::vector<realm_property_info_t> q, t, g, loc;
     Ptr<realm_schema_t> schema;
 
     /// `indexed`: a bit for each of the first `INDEXABLE` columns of `Q`. `fulltext`: `T.text` has a full-text index.
@@ -98,10 +101,20 @@ struct Schema {
             int flags = c.flags | (fulltext && std::strcmp(c.name, "text") == 0 ? RLM_PROPERTY_FULLTEXT_INDEXED : 0);
             t.push_back(info(c.name, c.type, c.collection, c.target, flags));
         }
+        // `G` and its embedded `Loc` are only for the fixed geospatial queries. Two properties of `G` have public
+        // names, which the queries use.
+        g.push_back(info("_id", RLM_PROPERTY_TYPE_INT, RLM_COLLECTION_TYPE_NONE, "", RLM_PROPERTY_PRIMARY_KEY));
+        g.push_back(realm_property_info_t{"n", "num", RLM_PROPERTY_TYPE_INT, RLM_COLLECTION_TYPE_NONE, "", "", 0, 0});
+        g.push_back(realm_property_info_t{"loc", "where", RLM_PROPERTY_TYPE_OBJECT, RLM_COLLECTION_TYPE_NONE, "Loc",
+                                          "", 0, RLM_PROPERTY_NULLABLE});
+        loc.push_back(info("type", RLM_PROPERTY_TYPE_STRING, RLM_COLLECTION_TYPE_NONE, "", 0));
+        loc.push_back(info("coordinates", RLM_PROPERTY_TYPE_DOUBLE, RLM_COLLECTION_TYPE_LIST, "", 0));
         const realm_class_info_t classes[] = {{"Q", "_id", q.size(), 0, 0, RLM_CLASS_NORMAL},
-                                              {"T", "_id", t.size(), 0, 0, RLM_CLASS_NORMAL}};
-        const realm_property_info_t* lists[] = {q.data(), t.data()};
-        schema = own(realm_schema_new(classes, 2, lists));
+                                              {"T", "_id", t.size(), 0, 0, RLM_CLASS_NORMAL},
+                                              {"G", "_id", g.size(), 0, 0, RLM_CLASS_NORMAL},
+                                              {"Loc", "", loc.size(), 0, 0, RLM_CLASS_EMBEDDED}};
+        const realm_property_info_t* lists[] = {q.data(), t.data(), g.data(), loc.data()};
+        schema = own(realm_schema_new(classes, 4, lists));
         check(bool(schema), "realm_schema_new");
     }
 };
@@ -1153,12 +1166,135 @@ struct Driver {
         }
     }
 
+    realm_property_key_t property(realm_class_key_t cls, const char* name)
+    {
+        bool found = false;
+        realm_property_info_t info{};
+        check(realm_find_property(realm.get(), cls, name, &found, &info) && found, "realm_find_property");
+        return info.key;
+    }
+
+    /// Objects of `G` with points, and queries of them: shapes as text, rings that are not valid, the public names,
+    /// and strings that do not parse.
+    void geo_queries()
+    {
+        bool found = false;
+        realm_class_info_t info{};
+        check(realm_find_class(realm.get(), "G", &found, &info) && found, "realm_find_class G");
+        const auto g = info.key;
+        check(realm_find_class(realm.get(), "Loc", &found, &info) && found, "realm_find_class Loc");
+        const auto loc_class = info.key;
+        const auto n = property(g, "n"), loc = property(g, "loc");
+        const auto type = property(loc_class, "type"), coordinates = property(loc_class, "coordinates");
+        struct Point {
+            const char* type;
+            std::vector<double> coordinates;
+        };
+        // The last ones are not points: no location, another type, too few or too many coordinates.
+        const Point points[] = {{"Point", {0.5, 0.5}},  {"Point", {10, 10}},   {"Point", {-170, 80}},
+                                {"Point", {0, 0}},      {"Point", {1.5, 1.5}}, {"Point", {179.9, -89.9}},
+                                {"Point", {2.5, 0.5}},  {"", {}},              {"Polygon", {1, 1}},
+                                {"Point", {1}},         {"Point", {1, 1, 7}}};
+        for (size_t i = 0; i < std::size(points); ++i) {
+            auto obj = own(realm_object_create_with_primary_key(realm.get(), g, values.of(int64_t(1000 + i))));
+            check(bool(obj), "realm_object_create_with_primary_key G");
+            check(realm_set_value(obj.get(), n, values.of(int64_t(i)), false), "realm_set_value G.n");
+            if (!*points[i].type)
+                continue;
+            auto embedded = own(realm_set_embedded(obj.get(), loc));
+            check(bool(embedded), "realm_set_embedded");
+            check(realm_set_value(embedded.get(), type, values.of(std::string(points[i].type)), false),
+                  "realm_set_value Loc.type");
+            auto list = own(realm_get_list(embedded.get(), coordinates));
+            check(bool(list), "realm_get_list Loc.coordinates");
+            for (size_t k = 0; k < points[i].coordinates.size(); ++k) {
+                realm_value_t v{};
+                v.type = RLM_TYPE_DOUBLE;
+                v.dnum = points[i].coordinates[k];
+                check(realm_list_insert(list.get(), k, v), "realm_list_insert");
+            }
+        }
+        static const char* const queries[] = {
+            "where GEOWITHIN geoCircle([0.5, 0.5], 0.01)",
+            "loc GEOWITHIN geoCircle([0, 0], 0.5) && num > 0",
+            "loc GEOWITHIN geoCircle([-170.0, 80.0], 3.14159)",
+            "loc GEOWITHIN geoCircle([0, 0], -1)",
+            "loc GEOWITHIN geoCircle([200, 0], 0.1)",
+            "loc GEOWITHIN geoCircle([0, 95], 0.1)",
+            "loc GEOWITHIN geoBox([0, 0], [2, 2])",
+            "loc GEOWITHIN geoBox([2, 2], [0, 0])",
+            "loc GEOWITHIN geoBox([-180.0, -90.0], [180.0, 90.0])",
+            "loc GEOWITHIN geoBox([-180, -90], [180, 90])",
+            "where GEOWITHIN geoBox([0.2, 0.2], [3, 1])",
+            "loc GEOWITHIN geoPolygon({[0, 0], [3, 0], [3, 3], [0, 3], [0, 0]})",
+            "loc GEOWITHIN geoPolygon({[0, 0], [3, 0], [3, 3], [0, 3], [0, 0]}, {[0.25, 0.25], [0.75, 0.25], "
+            "[0.75, 0.75], [0.25, 0.75], [0.25, 0.25]})",
+            "loc GEOWITHIN geoPolygon({[-1.0, -1.0], [3, -1.0], [3, 3], [-1.0, 3], [-1.0, -1.0]}, {[1, 1], [2, 1], [2, 2], "
+            "[1, 2], [1, 1]}, {[2.2, 0.2], [2.8, 0.2], [2.8, 0.8], [2.2, 0.8], [2.2, 0.2]})",
+            "loc GEOWITHIN geoPolygon({[0, 0], [3, 0], [3, 3], [0, 3]})",
+            "loc GEOWITHIN geoPolygon({[0, 0], [3, 0], [0, 0]})",
+            "loc GEOWITHIN geoPolygon({[0, 0], [3, 0], [3, 0], [3, 3], [0, 3], [0, 0]})",
+            "loc GEOWITHIN geoPolygon({[0, 0], [3, 3], [3, 0], [0, 3], [0, 0]})",
+            "loc GEOWITHIN geoPolygon({[0, 0], [3, 0], [3, 3], [0, 3], [0, 0]}, {[5, 5], [6, 5], [6, 6], [5, 5]})",
+            "loc GEOWITHIN geoPolygon({[0, 0], [3, 0], [3, 3], [0, 3], [0, 0]}, {[0, 0], [3, 0], [3, 3], [0, 3], "
+            "[0, 0]})",
+            "loc GEOWITHIN geoPolygon({[0, 0], [200, 0], [3, 3], [0, 0]})",
+            "loc GEOWITHIN geoPolygon({})",
+            "NOT loc GEOWITHIN geoBox([0, 0], [2, 2])",
+            "loc GEOWITHIN geoBox([0, 0], [2, 2]) || num == 9",
+            "num GEOWITHIN geoBox([0, 0], [2, 2])",
+            "loc.type GEOWITHIN geoBox([0, 0], [2, 2])",
+            "loc GEOWITHIN geoBox([0, 0])",
+            "loc GEOWITHIN geoSphere([0, 0], 1)",
+            "loc GEOWITHIN $0",
+            "loc.coordinates.@count == 2 SORT(num DESC)",
+            "where.type == 'Point' && num BETWEEN {1, 4}",
+            "@links.G.loc.num > 0",
+            "nope GEOWITHIN geoBox([0, 0], [2, 2])",
+            // Strings that do not parse, or that the parser turns away.
+            "", " ", "num ==", "num == 'unterminated", "(num > 1", "num > 1)", "num > 1 &&", "&& num > 1",
+            "num > 1 SORT(", "num > 1 SORT(num)", "num > 1 LIMIT(-1)", "num > 1 LIMIT(x)", "num > 1 DISTINCT()",
+            "num == $", "num == $x", "num == 1 2", "num === 1", "num => 1", "num == 1e", "num == 0x", "num == 1.2.3",
+            "\"num\" == 1", "num == 'a\\'", "num == '\\u00'", "num == \"\\x\"", "@", "@links", "$0",
+            "num == T1:", "num == 2020-01-01@", "num == B64\"", "num == oid(1)", "num == uuid(1)", "{1, 2} == num",
+            "SUBQUERY(", "SUBQUERY(loc, $x, $x.type == 'Point').@count > 0", "TRUEPREDICATE &&", "ANY ALL num == 1",
+            "num IN {", "num BETWEEN {1, 2, 3}", "num.@sum.@count > 1", "\t num\n == \r 1", "num == -", "num == +1",
+            "num == 1 // comment"};
+        for (auto text : queries) {
+            std::printf("geo %s", text);
+            std::fflush(stdout);
+            auto query = own(realm_query_parse(realm.get(), g, text, 0, nullptr));
+            if (report(bool(query))) {
+                std::printf("\n  description %s", realm_query_get_description(query.get()));
+                size_t count = 0;
+                std::printf("\n  count");
+                if (report(realm_query_count(query.get(), &count)))
+                    std::printf(" %zu", count);
+                auto results = own(realm_query_find_all(query.get()));
+                if (report(bool(results))) {
+                    std::printf("\n  found");
+                    size_t size = 0;
+                    if (report(realm_results_count(results.get(), &size))) {
+                        for (size_t i = 0; i < size; ++i) {
+                            realm_value_t v{};
+                            auto obj = own(realm_results_get_object(results.get(), i));
+                            if (report(bool(obj)) && report(realm_get_value(obj.get(), n, &v)))
+                                std::printf(" %" PRId64, v.integer);
+                        }
+                    }
+                }
+            }
+            std::printf("\n");
+        }
+    }
+
     void run(size_t operations)
     {
         check(realm_begin_write(realm.get()), "realm_begin_write");
         for (size_t n = 20 + random.below(200); n > 0; --n)
             random.one_in(4) ? create_t() : create_q();
         fixed_queries();
+        geo_queries();
         bool writing = true;
         for (size_t i = 0; i < operations; ++i) {
             if (i % 100 == 99)
