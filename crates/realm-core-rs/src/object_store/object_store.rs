@@ -14,13 +14,13 @@ use super::object_schema::{
     object_type_name, Errors, ObjectSchema, Property, PropertyType, EMBEDDED, NULL_COL_KEY, TOP_LEVEL,
 };
 use super::schema::{ChangeKind, IndexType, Schema, SchemaChange};
+use std::sync::Arc;
 use crate::db::{p_bytes, p_int, p_uint, LEVEL_DEBUG};
 use crate::error_codes::code;
 use crate::group::throw_no_such_table;
 use crate::group::Group;
 use crate::libstdcxx::StdVec;
 use crate::logger::Logger;
-use crate::shared_ptr::SharedPtr;
 use crate::table::columns::{add_column as table_add_column, add_link_column, get_opposite_table_key, remove_column, rename_column};
 use crate::table::index::{add_search_index, remove_search_index, search_index_type};
 use crate::table::misc::set_table_type;
@@ -523,14 +523,13 @@ impl Drop for MigrationTimer {
     }
 }
 
-/// The logger of the database, which can be null. It has its own reference, because the user can close the realm in the
+/// The logger of the database, which it can be without. It has its own reference, because the user can close the realm in the
 /// migration function.
-struct MigrationLogger(SharedPtr);
+struct MigrationLogger(Option<Arc<Logger>>);
 
 impl MigrationLogger {
     fn log(&self, format: &CStr, values: &[crate::types::Printable]) {
-        // SAFETY: the pointer is null or has a logger.
-        if let Some(logger) = unsafe { self.0.get().cast::<Logger>().as_ref() } {
+        if let Some(logger) = &self.0 {
             logger.log_format(logger.category(), LEVEL_DEBUG, format, values);
         }
     }

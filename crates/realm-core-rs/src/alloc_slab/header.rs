@@ -4,11 +4,13 @@ use core::ffi::CStr;
 use core::fmt::Write;
 use core::mem::offset_of;
 use core::ptr::null;
+use std::sync::Arc;
 
 use super::SlabAlloc;
 use crate::abi::layout as L;
 use crate::catch::{catch, StdException};
 use crate::cxx::with_string;
+use crate::db::WriteMonitor;
 use crate::exceptions::{invalid_database_construct, throw_new, DecryptionFailed, FileError, InvalidDatabase};
 use crate::file::{mapbase_map, page_size, File, MapBase};
 use crate::libstdcxx::StdString;
@@ -186,34 +188,30 @@ unsafe fn validate_header(
 
 impl File {
     /// A new map of a part of the file, for reading. Its pages are decrypted.
-    ///
-    /// # Safety
-    /// `write_observer` must be null, or a `WriteObserver` that exists longer than the map.
-    unsafe fn map_part(&self, offset: usize, size: usize, write_observer: *mut u8) -> MapBase {
+    fn map_part(&self, offset: usize, size: usize, monitor: Option<&Arc<WriteMonitor>>) -> MapBase {
         let mut map = MapBase::new();
-        // SAFETY: same contract.
-        unsafe { mapbase_map(&mut map, self, L::File_access_ReadOnly, size, offset as i64, write_observer) }; // Throws
+        mapbase_map(&mut map, self, L::File_access_ReadOnly, size, offset as i64, monitor); // Throws
         map
     }
 }
 
-/// `read_and_validate_header(file, path, size, session_initiator, write_observer)`: throws
+/// `read_and_validate_header(file, path, size, session_initiator, monitor)`: throws
 /// `InvalidDatabase` if the file is not a database. Returns the top ref.
 ///
 /// # Safety
-/// The file must be open and have this size. `write_observer` must be null or a `WriteObserver`.
+/// The file must be open and have this size.
 pub(super) unsafe fn read_and_validate_header(
     file: &File,
     path: &StdString,
     size: usize,
-    write_observer: *mut u8,
+    monitor: Option<&Arc<WriteMonitor>>,
 ) -> usize {
     let mut top_ref = 0;
     let read = || {
         // SAFETY: same contract. The maps end in here. The header is in the first one, and the footer in the
         // second one if there is a footer.
         unsafe {
-            let map = file.map_part(0, HEADER_SIZE, write_observer); // Throws
+            let map = file.map_part(0, HEADER_SIZE, monitor); // Throws
             map.read_barrier(); // Throws
             let header = map.addr().cast::<Header>();
             let mut footer_map = MapBase::new();
@@ -221,7 +219,7 @@ pub(super) unsafe fn read_and_validate_header(
             if (*header).is_streaming() && size >= FOOTER_SIZE + HEADER_SIZE {
                 let footer_ref = size - FOOTER_SIZE;
                 let offset = footer_ref % page_size();
-                footer_map = file.map_part(footer_ref - offset, FOOTER_SIZE + offset, write_observer); // Throws
+                footer_map = file.map_part(footer_ref - offset, FOOTER_SIZE + offset, monitor); // Throws
                 footer_map.read_barrier_at(offset, FOOTER_SIZE); // Throws
                 footer = footer_map.addr().wrapping_add(offset).cast();
             }

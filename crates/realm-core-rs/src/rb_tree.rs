@@ -13,7 +13,7 @@ use core::ptr::null_mut;
 
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new};
-use crate::libstdcxx::{Movable, StdString};
+use crate::libstdcxx::{Movable};
 
 extern "C" {
     #[link_name = "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_"]
@@ -120,28 +120,6 @@ impl<T> RbTree<T> {
         }
     }
 
-    /// The value for which `order` returns `Equal`. `order` compares a value with the key.
-    pub(crate) fn find(&self, order: impl Fn(&T) -> Ordering) -> Option<&T> {
-        // SAFETY: the value is in the tree, which is borrowed.
-        self.find_value(order).map(|value| unsafe { &*value })
-    }
-
-    fn find_value(&self, order: impl Fn(&T) -> Ordering) -> Option<*mut T> {
-        let mut node = self.header.parent;
-        while !node.is_null() {
-            // SAFETY: all nodes but the header have a value.
-            unsafe {
-                let current = node.cast::<Node<T>>();
-                node = match order(&(*current).value) {
-                    Ordering::Less => (*node).right,
-                    Ordering::Greater => (*node).left,
-                    Ordering::Equal => return Some(&raw mut (*current).value),
-                };
-            }
-        }
-        None
-    }
-
     pub(crate) fn len(&self) -> usize {
         self.count
     }
@@ -226,74 +204,6 @@ impl<T> RbTree<T> {
                     &raw mut (*node.cast::<Node<T>>()).value
                 }
                 Err(value) => value,
-            }
-        }
-    }
-
-    /// `_M_emplace_unique`: a new node gets the value that `init` writes. It is freed again
-    /// if the tree has an equal value.
-    ///
-    /// # Safety
-    /// `this` must be constructed. `init` must construct a value, and `destroy_value` must
-    /// be its destructor.
-    pub(crate) unsafe fn emplace_unique(
-        this: *mut Self,
-        order: impl Fn(&T, &T) -> Ordering,
-        init: impl FnOnce(*mut T),
-        destroy_value: unsafe fn(*mut T),
-    ) {
-        // SAFETY: same contract. The new node has a value.
-        unsafe {
-            let node = new_node(init); // Throws
-            match Self::place(this, |value| order(value, &(*node.cast::<Node<T>>()).value)) {
-                Ok(place) => Self::link(this, node, place),
-                Err(_) => drop_node(node, destroy_value),
-            }
-        }
-    }
-
-    /// The copy constructor. The copy has the same shape. If this unwinds, the copy is a
-    /// tree with some of the nodes.
-    ///
-    /// # Safety
-    /// `this` must be constructed and empty. `copy` must construct a value.
-    pub(crate) unsafe fn copy_from(this: *mut Self, src: &Self, copy: unsafe fn(*mut T, &T)) {
-        /// `_M_copy`: a node, then its right subtree by recursion, then on to the left child.
-        ///
-        /// # Safety
-        /// `src` must be null or a node, and `link` the null link to a child of `parent`.
-        unsafe fn copy_subtree<T>(
-            mut src: *const NodeBase,
-            mut parent: *mut NodeBase,
-            mut link: *mut *mut NodeBase,
-            copy: unsafe fn(*mut T, &T),
-        ) {
-            while !src.is_null() {
-                // SAFETY: same contract. The new node has null links.
-                unsafe {
-                    let node = new_node(|value| copy(value, &(*src.cast::<Node<T>>()).value)); // Throws
-                    node.write(NodeBase { color: (*src).color, parent, left: null_mut(), right: null_mut() });
-                    link.write(node);
-                    copy_subtree((*src).right, node, &raw mut (*node).right, copy);
-                    (parent, link, src) = (node, &raw mut (*node).left, (*src).left);
-                }
-            }
-        }
-        // SAFETY: same contract. A tree with nodes has a first and a last one.
-        unsafe {
-            let header = &raw mut (*this).header;
-            copy_subtree(src.header.parent, header, &raw mut (*header).parent, copy);
-            let root = (*header).parent;
-            if !root.is_null() {
-                let (mut first, mut last) = (root, root);
-                while !(*first).left.is_null() {
-                    first = (*first).left;
-                }
-                while !(*last).right.is_null() {
-                    last = (*last).right;
-                }
-                ((*header).left, (*header).right) = (first, last);
-                (*this).count = src.count;
             }
         }
     }
@@ -466,56 +376,6 @@ impl<'a, T: Movable> Cursor<'a, T> {
     }
 }
 
-/// `std::set<std::string>`.
-pub type StringSet = RbTree<StdString>;
-
-fn string_order(a: &StdString, b: &StdString) -> Ordering {
-    a.as_bytes().cmp(b.as_bytes())
-}
-
-impl StringSet {
-    pub(crate) fn contains(&self, value: &[u8]) -> bool {
-        self.find(|s| s.as_bytes().cmp(value)).is_some()
-    }
-
-    /// `insert(const std::string&)`: copies the string when the set does not have it.
-    ///
-    /// # Safety
-    /// `this` must be constructed.
-    pub(crate) unsafe fn insert(this: *mut Self, value: &[u8]) {
-        // SAFETY: same contract. The node stays in place.
-        unsafe {
-            Self::emplace(this, |s| s.as_bytes().cmp(value), |s| StdString::construct_from(s, value)); // Throws
-        }
-    }
-
-    /// `emplace(value)`: makes the string before it looks for it.
-    ///
-    /// # Safety
-    /// `this` must be constructed.
-    pub(crate) unsafe fn emplace_string(this: *mut Self, value: &[u8]) {
-        // SAFETY: same contract. The node stays in place.
-        unsafe {
-            Self::emplace_unique(this, string_order, |s| StdString::construct_from(s, value), StdString::destroy);
-        }
-    }
-
-    /// The copy constructor, as [`copy_from`](Self::copy_from).
-    ///
-    /// # Safety
-    /// `this` must be constructed and empty.
-    pub(crate) unsafe fn copy_strings(this: *mut Self, src: &Self) {
-        /// # Safety
-        /// `this` must be writable, and stay in place.
-        unsafe fn copy(this: *mut StdString, src: &StdString) {
-            // SAFETY: same contract.
-            unsafe { StdString::construct_from(this, src.as_bytes()) } // Throws
-        }
-        // SAFETY: same contract. The nodes stay in place.
-        unsafe { Self::copy_from(this, src, copy) } // Throws
-    }
-}
-
 /// Destroys a tree when dropped: a local variable, or a result that is not complete.
 pub(crate) struct TreeGuard<T> {
     tree: *mut RbTree<T>,
@@ -555,10 +415,6 @@ impl<T> TreeGuard<T> {
         unsafe { &*self.tree }
     }
 
-    /// Leaves the tree to its owner.
-    pub(crate) fn release(self) {
-        core::mem::forget(self);
-    }
 }
 
 impl<T> Drop for TreeGuard<T> {

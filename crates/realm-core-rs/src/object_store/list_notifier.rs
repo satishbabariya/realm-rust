@@ -18,8 +18,8 @@ use crate::to_string::with_ostringstream_str;
 use crate::transaction::Transaction;
 
 impl dyn CollectionBase + '_ {
-    /// A text with the kind of the collection, its object, and where it is there. Something else can follow.
-    pub(super) fn describe(&self, suffix: &str) -> Vec<u8> {
+    /// A text with the kind of the collection, its object, and where it is there.
+    pub(super) fn describe(&self) -> Vec<u8> {
         let mut path = self.short_path(); // Throws
         // SAFETY: the name is in the file until that changes.
         path.set_first_key(unsafe { self.property_name().as_bytes() }.unwrap_or_default()); // Throws
@@ -27,7 +27,6 @@ impl dyn CollectionBase + '_ {
             |out| {
                 out.write(self.collection_type().name()).put(b' ').write(&id_of(&self.obj())); // Throws
                 path.write_to(out); // Throws
-                out.write(suffix.as_bytes()); // Throws
             },
             |text| text.as_bytes().to_vec(),
         ) // Throws
@@ -71,7 +70,7 @@ pub(crate) fn list_notifier(realm: &RealmRef, list: &dyn CollectionBase, has_obj
             let source = ListSource { prev_size: list.len(), list: find_in(transaction, list), has_objects }; // Throws
             NewSource { source: Box::new(source), delivery: Delivery::nothing() }
         },
-        |logger| logger.is_debugging().then(|| list.describe("")), // Throws
+        |logger| logger.is_debugging().then(|| list.describe()), // Throws
         c"Creating CollectionNotifier for %1",
     )
 }

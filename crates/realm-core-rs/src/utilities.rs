@@ -1,55 +1,10 @@
-//! Port of `realm/utilities.cpp`: CPU feature detection (`sse_support`,
-//! `avx_support`, `cpuid_init`) and `platform_timegm`.
+//! Port of `realm/utilities.cpp`: `platform_timegm` and `millisleep`.
 //!
-//! Nothing here writes to the file. `cpuid_init` runs when a Group is
-//! constructed, and the flags it sets choose between the SSE and scalar paths
-//! in `ArrayWithFind`, which give the same answers. `platform_timegm` converts
-//! timestamp literals in RQL, and the harness judges it by query stdout
-//! (trace `queries_ts`).
+//! `platform_timegm` converts timestamp literals in RQL. The detection of CPU features is gone, because the
+//! searches in arrays have only one version here.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
-use core::sync::atomic::{AtomicI8, Ordering};
-
-/// `signed char realm::sse_support = -1;` (written by `cpuid_init`, read inline
-/// by `sseavx<N>()` in C++ headers).
-pub static SSE_SUPPORT: AtomicI8 = AtomicI8::new(-1);
-
-/// `signed char realm::avx_support = -1;`
-pub static AVX_SUPPORT: AtomicI8 = AtomicI8::new(-1);
-
-/// `void realm::cpuid_init()`. The oracle is built with GCC, so the
-/// `!defined __clang__ && defined __GNUC__` AVX branch is compiled in.
-pub extern "C" fn cpuid_init() {
-    let has = {
-        let features = core::arch::x86_64::__cpuid(1).ecx;
-        move |bit: u32| features & (1 << bit) != 0
-    };
-    let sse = if has(20) {
-        1 // SSE 4.2
-    } else if has(0) {
-        0 // SSE 3
-    } else {
-        -2
-    };
-    // Threads can race here, but they all store the same values.
-    SSE_SUPPORT.store(sse, Ordering::Relaxed);
-
-    let os_uses_xsave_xrstore = has(27);
-    let cpu_avx_support = has(28);
-    // The OS must also save the YMM registers.
-    let avx = os_uses_xsave_xrstore && cpu_avx_support && {
-        let mask: u32;
-        // SAFETY: the OS has enabled `xgetbv`, and register 0 always exists.
-        unsafe {
-            core::arch::asm!("xgetbv", in("ecx") 0, out("eax") mask, out("edx") _, options(nomem, nostack));
-        }
-        mask & 0x6 != 0
-    };
-    // 1 is reserved for AVX2
-    AVX_SUPPORT.store(if avx { 0 } else { -1 }, Ordering::Relaxed);
-}
 
 #[repr(C)]
 struct Timespec {

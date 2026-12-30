@@ -22,7 +22,6 @@ use crate::array_string_short::StringData;
 use std::sync::{Arc, Mutex};
 
 use crate::dictionary::Dictionary as CoreDictionary;
-use crate::libstdcxx::StdVec;
 use crate::obj::Obj;
 use crate::collection::base::{
     Aggregate, CollectionBase, CollectionBaseImpl, CollectionPtr, CollectionType, UpdateStatus,
@@ -172,15 +171,6 @@ impl CollectionBase for Keys {
     unsafe fn find_any(&self, value: Mixed) -> usize {
         // SAFETY: same contract.
         unsafe { self.dictionary().find_key(&value) }.unwrap_or(usize::MAX)
-    }
-
-    fn sort(&self, indices: &mut StdVec<usize>, ascending: bool) {
-        self.dictionary().sort_keys(indices, ascending) // Throws
-    }
-
-    /// The keys are distinct already.
-    fn distinct(&self, indices: &mut StdVec<usize>, _order: Option<bool>) {
-        self.dictionary().align_indices(indices) // Throws
     }
 
     /// C++ stops the process here.

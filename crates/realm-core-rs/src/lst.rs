@@ -27,7 +27,6 @@ use crate::collection_parent::M;
 use crate::cxx::PendingException;
 use crate::dictionary::json::call_with_mixed;
 use crate::error_codes::code;
-use crate::libstdcxx::StdVec;
 use crate::obj::Obj;
 use crate::path_element::FullPath;
 use crate::throw::{throw, throw_format_in, Class};
@@ -302,33 +301,6 @@ impl<E: LstE> Lst<E> {
         }
     }
 
-    /// Compares two elements. The second is read first, as in C++.
-    fn compare(&self, compare: unsafe fn(&E::V, &E::V) -> bool, left: usize, right: usize) -> bool {
-        let right = self.tree().get(right); // Throws
-        let left = self.tree().get(left); // Throws
-        // SAFETY: the data of both is in the list, which does not change here.
-        unsafe { compare(&left, &right) }
-    }
-
-    /// `sort(indices, ascending)`: the indices in the order of their elements.
-    fn sort(&self, indices: &mut StdVec<usize>, ascending: bool) {
-        self.update_if_needed(); // Throws
-        // Throws
-        agg::do_sort(indices, self.len(), |a, b| {
-            // The right operand is read first.
-            let b_value = self.tree().get(b); // Throws
-            let a_value = self.tree().get(a); // Throws
-            // SAFETY: the data of both is in the list, which does not change here.
-            unsafe { if ascending { E::lt(&a_value, &b_value) } else { E::lt(&b_value, &a_value) } }
-        });
-    }
-
-    /// `distinct(indices, sort_order)`: one index for each value.
-    fn distinct(&self, indices: &mut StdVec<usize>, order: Option<bool>) {
-        indices.clear();
-        self.sort(indices, order.unwrap_or(true)); // Throws
-        agg::distinct_tail(indices, order.is_some(), |a, b| self.compare(E::eq, a, b)); // Throws
-    }
 }
 
 /// Changes. The data of a string or binary value must not be in the list, because it can move.
@@ -482,12 +454,6 @@ impl<E: LstE> CollectionBase for Lst<E> {
     }
     fn get_any(&self, ndx: usize) -> M {
         self.get_any(ndx)
-    }
-    fn sort(&self, indices: &mut StdVec<usize>, ascending: bool) {
-        self.sort(indices, ascending)
-    }
-    fn distinct(&self, indices: &mut StdVec<usize>, order: Option<bool>) {
-        self.distinct(indices, order)
     }
     unsafe fn find_any(&self, value: M) -> usize {
         // SAFETY: same contract.

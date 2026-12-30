@@ -77,14 +77,14 @@ impl Table {
         self.parent_group().map_or(0, Group::sync_file_id)
     }
 
-    /// Whether removing an object can remove others, or has to be told to a handler.
+    /// Whether removing an object can remove others.
     fn removal_cascades(&self) -> bool {
-        has_any_embedded_objects(self) || self.parent_group().is_some_and(Group::has_cascade_handler)
+        has_any_embedded_objects(self)
     }
 
     /// The state of a cascade that starts in this table.
     fn cascade(&self, mode: i32) -> CascadeState {
-        CascadeState::with_group(mode, self.parent_group())
+        CascadeState { has_group: self.parent_group().is_some(), ..CascadeState::new(mode) }
     }
 }
 
@@ -546,12 +546,12 @@ pub extern "C-unwind" fn remove_object(t: &Table, key: i64) {
     if t.removal_cascades() {
         let mut state = t.cascade(MODE_STRONG);
         state.to_be_deleted.push(ObjectKeys { table: t.key(), object: key }); // Throws
-        t.clusters.nullify_incoming_links(key, &mut state); // Throws
+        t.clusters.nullify_incoming_links(key); // Throws
         remove_recursive(t, &mut state); // Throws
     } else {
         let mut state = t.cascade(MODE_NONE);
         if t.parent_group().is_some() {
-            t.clusters.nullify_incoming_links(key, &mut state); // Throws
+            t.clusters.nullify_incoming_links(key); // Throws
         }
         t.clusters.erase(key, &mut state); // Throws
     }
@@ -566,14 +566,14 @@ pub fn batch_erase_objects(t: &Table, keys: &mut StdVec<i64>) {
             state.to_be_deleted.push(ObjectKeys { table: t.key(), object: *key }); // Throws
         }
         if may_have_incoming_links {
-            nullify_links(t, &mut state); // Throws
+            nullify_links(t, &state); // Throws
         }
         remove_recursive(t, &mut state); // Throws
     } else {
         let mut state = t.cascade(MODE_NONE);
         for key in keys.as_slice() {
             if may_have_incoming_links {
-                t.clusters.nullify_incoming_links(*key, &mut state); // Throws
+                t.clusters.nullify_incoming_links(*key); // Throws
             }
             t.clusters.erase(*key, &mut state); // Throws
         }

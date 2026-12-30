@@ -9,7 +9,7 @@ use core::mem::size_of;
 
 use crate::abi::layout as L;
 use crate::thread::{
-    mutex_destroy_failed, mutex_init_as_process_shared, mutex_lock_failed, robust_mutex_is_valid,
+    mutex_destroy_failed, mutex_init_as_process_shared, robust_mutex_is_valid,
     robust_mutex_low_level_lock, robust_mutex_mark_as_consistent, robust_mutex_try_low_level_lock,
 };
 
@@ -53,16 +53,6 @@ impl Mutex {
         if error != 0 {
             // SAFETY: this only throws.
             unsafe { throw_system_error(error) }
-        }
-        Locked(self)
-    }
-
-    /// `util::Mutex::lock()`: terminates if that fails.
-    pub(crate) fn lock_or_terminate(&self) -> Locked<'_> {
-        // SAFETY: the mutex is initialized.
-        let error = unsafe { pthread_mutex_lock(self.as_ptr()) };
-        if error != 0 {
-            mutex_lock_failed(error);
         }
         Locked(self)
     }

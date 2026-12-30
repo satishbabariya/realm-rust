@@ -63,8 +63,6 @@ extern "C-unwind" {
     pub(crate) fn ostream_insert_ulong(out: *mut Ostream, v: u64) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertIlEERSoT_"]
     pub(crate) fn ostream_insert_long(out: *mut Ostream, v: i64) -> *mut Ostream;
-    #[link_name = "_ZSt4endlIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_"]
-    fn ostream_endl(out: *mut Ostream) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertIdEERSoT_"]
     pub(crate) fn ostream_insert_double(out: *mut Ostream, v: f64) -> *mut Ostream;
 
@@ -92,16 +90,6 @@ impl OStream {
     pub(crate) unsafe fn from_raw<'a>(stream: *mut Ostream) -> &'a mut OStream {
         // SAFETY: same contract.
         unsafe { &mut *stream.cast() }
-    }
-
-    /// Runs `f` with `std::cerr`.
-    pub(crate) fn with_cerr<R>(f: impl FnOnce(&mut Self) -> R) -> R {
-        extern "C" {
-            #[link_name = "_ZSt4cerr"]
-            static mut CERR: Ostream;
-        }
-        // SAFETY: as for `with_cout`.
-        f(unsafe { Self::from_raw(&raw mut CERR) })
     }
 
     pub(crate) fn as_mut_ptr(&mut self) -> *mut Ostream {
@@ -161,13 +149,6 @@ impl OStream {
                 }
             }
         }
-        self
-    }
-
-    /// `out << std::endl`.
-    pub(crate) fn endl(&mut self) -> &mut Self {
-        // SAFETY: as in `ios`.
-        unsafe { ostream_endl(self.as_mut_ptr()) }; // Throws
         self
     }
 

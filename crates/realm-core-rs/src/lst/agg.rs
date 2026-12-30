@@ -12,7 +12,6 @@ use crate::collection::base::Aggregate;
 use crate::collection_parent::elem::{Agg, SumKind};
 use crate::collection_parent::M;
 use crate::decimal128;
-use crate::libstdcxx::StdVec;
 
 /// `bptree_min_max<Minimum|Maximum>`: the first value that beats the result so far wins.
 fn min_max<E: Bpt>(tree: Tree<'_, E>, max: bool) -> Option<Agg> {
@@ -127,41 +126,3 @@ fn bptree_sum<E: Bpt>(tree: Tree<'_, E>, kind: SumKind) -> (Total, usize) {
 
 // ---------------------------------------------------------------------------
 // Sorting
-
-/// list.cpp's `do_sort(indices, size, comp)`: the indices `[old_size,
-/// size)` are appended (the vector was reserved, so `push_back` never
-/// reallocates), then `std::sort` with `less`.
-pub(crate) fn do_sort(indices: &mut StdVec<usize>, size: usize, less: impl Fn(usize, usize) -> bool) {
-    indices.reserve(size); // Throws
-    if size < indices.len() {
-        indices.clear();
-    }
-    for ndx in indices.len()..size {
-        indices.push(ndx);
-    }
-    crate::std_sort::sort(indices.as_mut_slice(), |&x, &y| less(x, y)); // Throws
-}
-
-/// The rest of `distinct` after the sort: `min_unique`, `erase`, and the
-/// index-order sort when no order was asked for.
-pub(crate) fn distinct_tail(indices: &mut StdVec<usize>, has_order: bool, eq: impl Fn(usize, usize) -> bool) {
-    if indices.is_empty() {
-        return;
-    }
-    // min_unique(first, last, pred)
-    let entries = indices.as_mut_slice();
-    let mut result = 0;
-    for it in 1..entries.len() {
-        if !eq(entries[result], entries[it]) {
-            result += 1;
-            entries[result] = entries[it];
-        } else if entries[result] > entries[it] {
-            entries[result] = entries[it];
-        }
-    }
-    // indices.erase(dups, end())
-    indices.truncate(result + 1);
-    if !has_order {
-        crate::std_sort::sort(indices.as_mut_slice(), |x, y| x < y);
-    }
-}

@@ -180,7 +180,7 @@ pub extern "C-unwind" fn cluster_erase(this: &Cluster, key_value: u64, state: &m
 }
 
 /// `void Cluster::nullify_incoming_links(RowKey, CascadeState&)`
-pub extern "C-unwind" fn cluster_nullify_incoming_links(this: &Cluster, key_value: u64, state: &mut CascadeState) {
+pub extern "C-unwind" fn cluster_nullify_incoming_links(this: &Cluster, key_value: u64) {
     let ndx = cluster_get_ndx(this, key_value, 0);
     if ndx == usize::MAX {
         let args = [Printable::uint(key_value), text(get_class_name(this.table()))];
@@ -193,7 +193,7 @@ pub extern "C-unwind" fn cluster_nullify_incoming_links(this: &Cluster, key_valu
             // SAFETY: the leaf is of this class and has the object. Its parent is this cluster.
             unsafe {
                 backlinks.array().as_ptr().copy_on_write(); // Throws
-                nullify_fwd_links(backlinks.as_ptr(), ndx, state) // Throws
+                nullify_fwd_links(backlinks.as_ptr(), ndx) // Throws
             }
         })
     }

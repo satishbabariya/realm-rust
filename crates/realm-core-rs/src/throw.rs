@@ -8,7 +8,9 @@ use core::ffi::CStr;
 use crate::abi::layout as L;
 use crate::cxx::PendingException;
 use crate::db::LocalString;
+use crate::error_codes::code;
 use crate::exceptions as e;
+use crate::to_string::with_built_string;
 use crate::types::Printable;
 
 /// An exception class.
@@ -145,4 +147,21 @@ pub(crate) fn throw_out_of_bounds(message: &[u8], ndx: usize, len: usize) -> ! {
         e::out_of_bounds_c1(pending.ptr(), message.len(), message.as_ptr(), ndx, len); // Throws
         pending.throw(e::OutOfBounds::TI.as_ptr().cast(), e::OutOfBounds::d1)
     }
+}
+
+/// `throw InvalidArgument(message)`.
+#[cold]
+pub(crate) fn throw_invalid_argument(message: &[u8]) -> ! {
+    throw(Class::InvalidArgument, code::InvalidArgument, message)
+}
+
+/// `throw InvalidArgument(message)`, where `build` makes the message.
+///
+/// # Safety
+/// `build` must construct a `std::string` at its argument.
+#[cold]
+pub(crate) unsafe fn throw_invalid_argument_built(build: impl FnOnce(*mut u8)) -> ! {
+    // SAFETY: same contract.
+    let message = unsafe { with_built_string(|string| build(string.cast()), |message| message.to_vec()) }; // Throws
+    throw_invalid_argument(&message)
 }

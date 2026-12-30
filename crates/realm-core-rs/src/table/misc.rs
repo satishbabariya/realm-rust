@@ -10,6 +10,7 @@ use core::mem::offset_of;
 use super::index::refresh_index_accessors;
 use super::objects::{get_class_name, remove_object};
 use super::*;
+use crate::logger::Logger;
 use crate::abi::array::{create_static, DestroyDeepGuard, LocalArray, MemRef, OwnedNode};
 use crate::cluster::{create_empty_cluster, Cluster};
 use crate::cluster::leaf::{Kind, Leaf, LeafBuf};
@@ -80,8 +81,8 @@ pub unsafe fn create_empty_table(alloc: *const u8, key: u32) -> usize {
 }
 
 /// `util::Logger* Table::get_logger() const noexcept`
-pub extern "C" fn get_logger(t: &Table) -> *mut u8 {
-    t.repl().and_then(Replication::logger).map_or(null_mut(), |logger| core::ptr::from_ref(logger).cast_mut().cast())
+pub(crate) fn get_logger(t: &Table) -> Option<&Logger> {
+    t.repl().and_then(Replication::logger)
 }
 
 impl Table {

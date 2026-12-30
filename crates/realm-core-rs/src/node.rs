@@ -55,7 +55,7 @@ pub(crate) unsafe fn allocator_alloc(alloc: *const u8, size: usize) -> MemRef {
         if (*alloc).is_read_only() {
             throw_wrong_transaction_state();
         }
-        ((*Allocator::methods(alloc)).do_alloc)(alloc.cast_mut().cast(), size) // Throws
+        Allocator::do_alloc(alloc, size) // Throws
     }
 }
 
@@ -72,7 +72,7 @@ unsafe fn allocator_realloc(alloc: *const u8, r#ref: usize, addr: *mut u8, old: 
         if (*alloc).is_read_only() {
             throw_wrong_transaction_state();
         }
-        ((*Allocator::methods(alloc)).do_realloc)(alloc.cast_mut().cast(), r#ref, addr, old, new) // Throws
+        Allocator::do_realloc(alloc, r#ref, addr, old, new) // Throws
     }
 }
 

@@ -508,13 +508,10 @@ impl Source for QuerySource {
 /// `ListResultsNotifier`
 struct ListResultsSource {
     list: Option<CollectionPtr>,
-    /// True is ascending.
-    sort_order: Option<bool>,
-    distinct: bool,
     /// The indices of the results in the collection, until they are handed over.
     indices: Option<LocalVec<usize>>,
-    /// Those of the last run.
-    previous_indices: Vec<usize>,
+    /// How many there were in the last run.
+    previous_len: usize,
 }
 
 /// `std::make_shared<ListResultsNotifier>(results)`
@@ -523,52 +520,18 @@ struct ListResultsSource {
 /// `results` must be a `Results` of a collection of plain values, whose realm is not closed.
 pub(super) unsafe fn list_results_notifier(results: *mut u8) -> Arc<Notifier> {
     // SAFETY: same contract.
-    let (realm, ordering) = unsafe { realm_and_ordering(results) };
+    let (realm, _) = unsafe { realm_and_ordering(results) };
     // SAFETY: same contract.
     let list = unsafe { (*rp(results)).collection.clone() };
-    let (sort_order, distinct) = ordering.sort_and_distinct();
-    let suffix = match sort_order {
-        Some(true) => " sorted ascending",
-        Some(false) => " sorted descending",
-        None => "",
-    };
     Notifier::new(
         realm,
         |_| {
-            let (indices, previous_indices) = Default::default();
-            let source = ListResultsSource { list: list.clone(), sort_order, distinct, indices, previous_indices };
+            let source = ListResultsSource { list: list.clone(), indices: None, previous_len: 0 };
             NewSource { source: Box::new(source), delivery: Delivery::of_indices() }
         },
-        |_| list.as_ref().map(|list| list.describe(suffix)), // Throws
+        |_| list.as_ref().map(|list| list.describe()), // Throws
         c"Creating ListResultsNotifier for %1",
     )
-}
-
-impl ListResultsSource {
-    /// `calculate_changes()`
-    fn calculate_changes(&mut self, run: &mut Run<'_>, indices: &[usize]) {
-        let previous = replace(&mut self.previous_indices, indices.to_vec());
-        // Unsorted lists can just forward the changeset directly from the transaction log parsing, but sorted lists need
-        // to perform diffing
-        let is_ordered = self.sort_order.is_some() || self.distinct;
-        if !run.state.has_run || !run.state.has_callbacks || !is_ordered {
-            return;
-        }
-        let changes = core::mem::take(run.changes);
-        let CollectionChangeBuilder { insertions, deletions, modifications, .. } = &changes;
-        // An element that was deleted is not in the new results.
-        const DELETED: i64 = -1;
-        let previous = previous.into_iter().map(|index| match deletions.contains(index) {
-            true => DELETED,
-            false => insertions.shift(deletions.unshift(index)) as i64,
-        });
-        *run.changes = CollectionChangeBuilder::calculate(
-            previous,
-            indices.iter().map(|index| *index as i64),
-            |index| modifications.contains(index as usize),
-            false,
-        );
-    }
 }
 
 impl Source for ListResultsSource {
@@ -589,8 +552,7 @@ impl Source for ListResultsSource {
         let Some(list) = self.list.as_ref().filter(|list| list.is_attached()) else {
             // The list was deleted, so report all of the rows being removed
             *run.changes = CollectionChangeBuilder::default();
-            run.changes.deletions.set(self.previous_indices.len());
-            self.previous_indices.clear();
+            run.changes.deletions.set(replace(&mut self.previous_len, 0));
             run.report_deletion();
             return;
         };
@@ -602,13 +564,10 @@ impl Source for ListResultsSource {
         let _logger = run.log_duration(c"ListResultsNotifier");
 
         let mut indices = LocalVec::new();
-        match (self.distinct, self.sort_order) {
-            (true, order) => list.distinct(&mut indices.0, order),            // Throws
-            (false, Some(ascending)) => list.sort(&mut indices.0, ascending), // Throws
-            (false, None) => (0..list.len()).for_each(|index| indices.push(index)),
-        }
+        // Values that are not objects cannot be sorted or made distinct: see `ensure_collection`.
+        (0..list.len()).for_each(|index| indices.push(index));
         list.add_nested_modifications(run.changes); // Throws
-        self.calculate_changes(&mut run, &indices);
+        self.previous_len = indices.len();
         self.indices = Some(indices);
     }
 

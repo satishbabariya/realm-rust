@@ -1,10 +1,6 @@
 //! Port of `realm/group.cpp`: `Group`, the root of the nodes of a Realm. It has the names and the refs of
 //! the tables, and the accessors of the tables that are in use.
 //!
-//! group.o is the first member of its archive with a copy of some inline C++ functions and class objects
-//! that later members have too. What a link would take from there has to be defined here: the class objects
-//! of the memory streams, and those of `Group` and `TableWriter`.
-//!
 //! The assertions are those of a release build. `verify()` is empty.
 
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -12,50 +8,44 @@
 
 mod accessors;
 mod memory_streams;
-mod startup;
 mod tables;
 mod top;
 mod write;
 
 use core::cell::{Cell, UnsafeCell};
 use core::mem::offset_of;
-use core::ptr::{null, null_mut};
+use core::ptr::null_mut;
 
 use self::accessors::TableAccessors;
 pub(crate) use self::tables::throw_no_such_table;
 pub(crate) use self::top::{
     fake_target_file_format, read_only_version_check, target_file_format_version, validate_top_array, HistoryVersion,
 };
-pub(crate) use self::write::{
-    default_table_writer_write_names, default_table_writer_write_tables, DefaultTableWriter, HistoryInfo,
-    TI_DEFAULT_TABLE_WRITER,
-};
-use crate::abi::array::{create_static, vtable_fn, Array, ArrayCell, DestroyDeepGuard};
+pub(crate) use self::write::HistoryPart;
+use crate::abi::array::{create_static, Array, ArrayCell, ArrayParent, ParentMethods, DestroyDeepGuard};
 use crate::abi::layout as L;
-use crate::abi::vtable::{address_point, name_bytes, si_class_type_info, Slot};
-use crate::alloc_slab::{slab_alloc_d0, Header, SlabAlloc};
+use crate::alloc_slab::{Header, SlabAlloc};
 use crate::array_string_short::ArrayStringShort;
-use crate::cxx::operator_delete;
 use crate::db::ReadLockInfo;
 use crate::mutex::Mutex;
 use crate::rb_tree::RbTree;
 use crate::replication::Replication;
 use crate::serializer::throw_stale_accessor;
-use crate::table::G_DUMMY_REPLICATION;
 use crate::transact_log::parser::{has_schema_change, BlockStream};
+use crate::transaction::Transaction;
 use crate::unique_function::UniqueFunction;
 
 /// `NodeHeader::type_Normal` and `type_HasRefs`
 const TYPE_NORMAL: i32 = 0;
 const TYPE_HAS_REFS: i32 = 2;
 
-/// A C++ `Group`. A reference to one is a promise that it is constructed and stays in its place. Other
-/// pointers reach it at the same time, so all that changes is in a cell. A `Transaction` starts with one.
+/// `Group`: the part of a `Transaction` that knows the tables. A reference to one is a promise that it is
+/// constructed and stays in its place. Other pointers reach it at the same time, so all that changes is in a cell.
 #[repr(C)]
 pub struct Group {
-    vptr: Cell<*const u8>,
-    /// The allocator that the group owns, or null.
-    local_alloc: Cell<*mut SlabAlloc>,
+    /// The parent of the top arrays of the tables. It is at the start, so a table gets its group from it.
+    as_parent: ArrayParent,
+    transaction: *const Transaction,
     alloc: Cell<*const SlabAlloc>,
     file_format_version: Cell<i32>,
     /// `m_top`. If it is attached, so are the next two.
@@ -69,68 +59,44 @@ pub struct Group {
     num_tables: Cell<i32>,
     attached: Cell<bool>,
     is_writable: Cell<bool>,
-    /// A `UniqueFunction` with a `const CascadeNotification&`.
-    notify_handler: UnsafeCell<UniqueFunction>,
     schema_change_handler: UnsafeCell<UniqueFunction>,
     tables_to_clear: UnsafeCell<RbTree<u32>>,
 }
-const _: () = {
-    assert!(size_of::<Group>() == L::Group_SIZE);
-    assert!(offset_of!(Group, local_alloc) == L::Group_m_local_alloc);
-    assert!(offset_of!(Group, alloc) == L::Group_m_alloc);
-    assert!(offset_of!(Group, file_format_version) == L::Group_m_file_format_version);
-    assert!(offset_of!(Group, top) == L::Group_m_top);
-    assert!(offset_of!(Group, tables) == L::Group_m_tables);
-    assert!(offset_of!(Group, table_names) == L::Group_m_table_names);
-    assert!(offset_of!(Group, last_seen_mapping_version) == L::Group_m_last_seen_mapping_version);
-    assert!(offset_of!(Group, accessors) == L::Group_m_table_accessors);
-    assert!(offset_of!(Group, accessor_mutex) == L::Group_m_accessor_mutex);
-    assert!(offset_of!(Group, num_tables) == L::Group_m_num_tables);
-    assert!(offset_of!(Group, attached) == L::Group_m_attached);
-    assert!(offset_of!(Group, is_writable) == L::Group_m_is_writable);
-    assert!(offset_of!(Group, notify_handler) == L::Group_m_notify_handler);
-    assert!(offset_of!(Group, schema_change_handler) == L::Group_m_schema_change_handler);
-    assert!(offset_of!(Group, tables_to_clear) == L::Group_m_tables_to_clear);
-};
+
+/// A group as the parent of its tables. Their refs are in `tables`.
+static GROUP_AS_PARENT: ParentMethods = ParentMethods::new(table_ref, update_table_ref);
+
+/// The ref of the table `ndx`.
+///
+/// # Safety
+/// `parent` must be at the start of an attached [`Group`].
+unsafe extern "C-unwind" fn table_ref(parent: *const u8, ndx: usize) -> usize {
+    // SAFETY: same contract.
+    unsafe { &*parent.cast::<Group>() }.tables.get_ref(ndx)
+}
+
+/// Sets the ref of the table `ndx`.
+///
+/// # Safety
+/// As for [`table_ref`].
+unsafe extern "C-unwind" fn update_table_ref(parent: *mut u8, ndx: usize, r#ref: usize) {
+    // SAFETY: same contract.
+    unsafe { &*parent.cast::<Group>() }.tables.set(ndx, r#ref as i64) // Throws
+}
+
+const _: () = assert!(offset_of!(Group, as_parent) == 0);
 
 // ---------------------------------------------------------------------------
 // The class
 // ---------------------------------------------------------------------------
 
-extern "C" {
-    #[link_name = "_ZTIN5realm11ArrayParentE"]
-    static TI_ARRAY_PARENT: [u8; 0];
-}
-
-pub static TS_GROUP: [u8; 15] = name_bytes("N5realm5GroupE\0");
-pub static TI_GROUP: [Slot; 3] = si_class_type_info(&TS_GROUP, (&raw const TI_ARRAY_PARENT).cast());
-pub static VTABLE_GROUP: [Slot; 8] = [
-    Slot::new(null()),
-    Slot::new(TI_GROUP.as_ptr().cast()),
-    Slot::new(group_d1 as *const u8),
-    Slot::new(group_d0 as *const u8),
-    Slot::new(group_get_child_ref as *const u8),
-    Slot::new(group_update_child_ref as *const u8),
-    Slot::new(group_is_frozen as *const u8),
-    Slot::new(group_get_repl as *const u8),
-];
-
 impl Group {
     /// `Group(alloc)`: a group that is not attached yet.
     ///
     /// # Safety
-    /// `this` must be writable, and the group must stay in place. `alloc` must outlive it.
-    pub(crate) unsafe fn construct(this: *mut Self, alloc: *const SlabAlloc) {
-        // SAFETY: same contract.
-        unsafe { Self::construct_members(this, null_mut(), alloc) }
-    }
-
-    /// The initializers of the members.
-    ///
-    /// # Safety
-    /// As for [`construct`](Self::construct). `local_alloc` must be null or a `new SlabAlloc`, which the
-    /// group then owns.
-    unsafe fn construct_members(this: *mut Self, local_alloc: *mut SlabAlloc, alloc: *const SlabAlloc) {
+    /// `this` must be writable, and the group must stay in place. `alloc` must outlive it. The group must
+    /// be a part of `transaction`.
+    pub(crate) unsafe fn construct(this: *mut Self, transaction: *const Transaction, alloc: *const SlabAlloc) {
         macro_rules! init {
             ($($field:ident: $value:expr,)*) => {
                 // SAFETY: same contract.
@@ -138,8 +104,8 @@ impl Group {
             };
         }
         init! {
-            vptr: Cell::new(address_point(&VTABLE_GROUP)),
-            local_alloc: Cell::new(local_alloc),
+            as_parent: ArrayParent::new(&GROUP_AS_PARENT),
+            transaction: transaction,
             alloc: Cell::new(alloc),
             last_seen_mapping_version: Cell::new(0),
             accessors: TableAccessors::new(),
@@ -147,7 +113,6 @@ impl Group {
             num_tables: Cell::new(0),
             attached: Cell::new(false),
             is_writable: Cell::new(true),
-            notify_handler: UnsafeCell::new(UniqueFunction::empty()),
             schema_change_handler: UnsafeCell::new(UniqueFunction::empty()),
         }
         // SAFETY: same contract. The parent of the arrays is in the same object. C++ leaves the version of
@@ -176,12 +141,7 @@ impl Group {
             let this = &*this;
             RbTree::destroy(this.tables_to_clear.get(), |_| ());
             drop((*this.schema_change_handler.get()).take());
-            drop((*this.notify_handler.get()).take());
             this.accessors.free();
-            let local_alloc = this.local_alloc.get();
-            if !local_alloc.is_null() {
-                slab_alloc_d0(local_alloc.cast());
-            }
         }
     }
 
@@ -193,13 +153,8 @@ impl Group {
         // SAFETY: same contract.
         unsafe {
             let group = &*this;
-            // A derived class is destroyed before this.
-            group.vptr.set(address_point(&VTABLE_GROUP));
             if group.top.is_attached() {
                 group.detach();
-                if !group.local_alloc.get().is_null() {
-                    group.slab_alloc().detach();
-                }
             }
             Self::destroy_members(this);
         }
@@ -262,17 +217,20 @@ impl Group {
         self.is_writable.get()
     }
 
-    /// `is_frozen()`, which is virtual.
-    fn is_frozen(&self) -> bool {
-        // SAFETY: the group has a vtable with this function.
-        unsafe { vtable_fn::<extern "C" fn(&Group) -> bool>(self.as_ptr(), L::Group_is_frozen_VSLOT)(self) }
+    /// The transaction that this is a part of.
+    fn transaction(&self) -> &Transaction {
+        // SAFETY: `construct` has this contract. Nothing uses the group after the transaction is destroyed.
+        unsafe { &*self.transaction }
     }
 
-    /// `get_repl()`, which is virtual: where the pointer to the replication is.
+    /// `is_frozen()`
+    fn is_frozen(&self) -> bool {
+        self.transaction().is_frozen()
+    }
+
+    /// `get_repl()`: where the pointer to the replication is.
     fn repl_slot(&self) -> *const *mut u8 {
-        type GetRepl = extern "C" fn(&Group) -> *const *mut u8;
-        // SAFETY: the group has a vtable with this function.
-        unsafe { vtable_fn::<GetRepl>(self.as_ptr(), L::Group_get_repl_VSLOT)(self) }
+        self.transaction().repl_slot()
     }
 
     /// The replication, if there is one.
@@ -289,30 +247,6 @@ impl Group {
     /// `set_file_format_version(version)`
     pub(crate) fn set_file_format_version(&self, version: i32) {
         self.file_format_version.set(version);
-    }
-
-    /// The object of `m_notify_handler`, or null.
-    fn notify_handler(&self) -> *mut u8 {
-        // SAFETY: the function is constructed. Nothing changes it while this reads it.
-        unsafe { (*self.notify_handler.get()).as_ptr().cast() }
-    }
-
-    /// `has_cascade_notification_handler()`
-    pub(crate) fn has_cascade_handler(&self) -> bool {
-        !self.notify_handler().is_null()
-    }
-
-    /// `m_notify_handler(notification)`. There must be a handler.
-    ///
-    /// # Safety
-    /// `notification` must be a `CascadeNotification`.
-    pub(crate) unsafe fn call_cascade_handler(&self, notification: *const u8) {
-        type Call = unsafe extern "C-unwind" fn(*mut u8, *const u8);
-        const IMPL_CALL: usize = 0x10;
-        let handler = self.notify_handler();
-        assert!(!handler.is_null());
-        // SAFETY: same contract. The handler is a live `UniqueFunction::Impl`, with its call in this slot.
-        unsafe { vtable_fn::<Call>(handler, IMPL_CALL)(handler, notification) } // Throws
     }
 
     /// Sets what is called when the schema of the file has changed. This must not be done while it is called.
@@ -501,47 +435,4 @@ impl Group {
 /// `group`, or null.
 pub(crate) fn group_ptr(group: Option<&Group>) -> *mut u8 {
     group.map_or(null_mut(), Group::as_ptr)
-}
-
-// ---------------------------------------------------------------------------
-// C++ names
-// ---------------------------------------------------------------------------
-
-/// `bool Group::is_frozen() const noexcept`
-pub extern "C" fn group_is_frozen(_this: &Group) -> bool {
-    false
-}
-
-/// `Replication* const* Group::get_repl() const`
-pub extern "C" fn group_get_repl(_this: &Group) -> *const *mut u8 {
-    &raw const G_DUMMY_REPLICATION
-}
-
-/// `ref_type Group::get_child_ref(size_t child_ndx) const noexcept`
-pub extern "C" fn group_get_child_ref(this: &Group, ndx: usize) -> usize {
-    this.tables.get_ref(ndx)
-}
-
-/// `void Group::update_child_ref(size_t child_ndx, ref_type new_ref)`
-pub extern "C-unwind" fn group_update_child_ref(this: &Group, ndx: usize, r#ref: usize) {
-    this.tables.set(ndx, r#ref as i64) // Throws
-}
-
-/// `Group::~Group() noexcept`
-///
-/// # Safety
-/// As for [`Group::destroy`].
-pub unsafe extern "C" fn group_d1(this: *mut Group) {
-    // SAFETY: same contract.
-    unsafe { Group::destroy(this) }
-}
-
-/// # Safety
-/// As for [`group_d1`], and `this` must be from `new`.
-pub unsafe extern "C" fn group_d0(this: *mut Group) {
-    // SAFETY: same contract.
-    unsafe {
-        Group::destroy(this);
-        operator_delete(this.cast(), size_of::<Group>());
-    }
 }

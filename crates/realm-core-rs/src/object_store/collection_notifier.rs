@@ -24,8 +24,7 @@ use super::object_changeset::ObjectChangeSet;
 use super::results_notifier::Delivery;
 use super::shared_realm::{Realm, RealmRef, VersionId};
 use crate::db::txn::TransactionRef;
-use crate::logger::{Logger, CAT_NOTIFICATION};
-use crate::shared_ptr::SharedPtr;
+use crate::logger::{level, LogCategory, Logger};
 use crate::table::Table;
 use crate::transaction::Transaction;
 use crate::types::Printable;
@@ -39,25 +38,21 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 // The logger
 // ---------------------------------------------------------------------------
 
-const DEBUG: i32 = 2;
-const TRACE: i32 = 1;
+const DEBUG: i32 = level::DEBUG;
+const TRACE: i32 = level::TRACE;
 
 /// The logger of the database, if it logs messages about notifications.
-pub(super) struct NotificationLogger(SharedPtr);
+pub(super) struct NotificationLogger(Arc<Logger>);
 
 impl NotificationLogger {
     fn new(transaction: &Transaction) -> Option<Self> {
         let logger = transaction.db().shared_logger();
         // We only have logging at debug and trace levels
-        transaction
-            .db()
-            .logger()
-            .is_some_and(|logger| logger.would_log(CAT_NOTIFICATION.get(), DEBUG))
-            .then_some(NotificationLogger(logger))
+        logger.filter(|logger| logger.would_log(LogCategory::Notification, DEBUG)).map(NotificationLogger)
     }
 
     fn log(&self, level: i32, format: &CStr, args: &[Printable]) {
-        self.log_format(CAT_NOTIFICATION.get(), level, format, args) // Throws
+        self.log_format(LogCategory::Notification, level, format, args) // Throws
     }
 
     /// Whether messages without a category are logged at the debug level.
@@ -69,8 +64,7 @@ impl NotificationLogger {
 impl Deref for NotificationLogger {
     type Target = Logger;
     fn deref(&self) -> &Logger {
-        // SAFETY: the pointer has a logger.
-        unsafe { &*self.0.get().cast() }
+        &self.0
     }
 }
 

@@ -30,10 +30,9 @@ use crate::abi::layout as L;
 use crate::bplustree::base_size_from_header;
 use crate::cluster::Cluster;
 use crate::int_tree::BTree;
-use crate::obj::CascadeState;
 use crate::table::columns::{get_opposite_column, get_opposite_table};
 use crate::table_ref::table_ref_deref;
-use crate::types::{CascadeLink, ObjLink};
+use crate::types::ObjLink;
 
 /// What an element of the array says about an object's incoming links.
 #[derive(Clone, Copy)]
@@ -200,47 +199,11 @@ pub unsafe fn get_backlink(this: *const u8, ndx: usize, index: usize) -> i64 {
     }
 }
 
-/// Inline `CascadeState::enqueue_for_nullification(Table& src_table, ColKey,
-/// ObjKey origin_key, ObjLink target_link)`.
+/// `void ArrayBacklink::nullify_fwd_links(size_t ndx, CascadeState&)`
 ///
 /// # Safety
-/// `state` must be a valid `CascadeState`, and `src_table` a live table with the
-/// link column `src_col_key`.
-unsafe fn enqueue_for_nullification(
-    state: *mut CascadeState,
-    src_table: *mut u8,
-    src_col_key: i64,
-    origin_key: i64,
-    target: ObjLink,
-) {
-    // SAFETY: a group that is not null is live, and `m_to_be_nullified` is a
-    // `std::vector<CascadeState::Link>`.
-    unsafe {
-        let group = (*state).group;
-        // `std::function::operator bool` of the notification handler.
-        if !group.is_null() && !(*group.add(L::Group_m_notify_handler_impl).cast::<*const u8>()).is_null() {
-            (*state).to_be_nullified.push(CascadeLink {
-                origin_table: Table::from_ptr(src_table).key(),
-                _pad: 0,
-                origin_col_key: src_col_key,
-                origin_key,
-                old_target_link: target,
-            }); // Throws
-            return;
-        }
-        // `if (Obj obj = src_table.try_get_object(origin_key)) std::move(obj).nullify_link(...)`
-        if let Some(obj) = Table::from_ptr(src_table).clusters.find(origin_key) {
-            obj.nullify_link(src_col_key, target); // Throws
-        }
-    }
-}
-
-/// `void ArrayBacklink::nullify_fwd_links(size_t ndx, CascadeState& state)`
-///
-/// # Safety
-/// As for [`add`]. The parent of `this` must be a `Cluster` of a live table, and
-/// `state` a valid `CascadeState`.
-pub(crate) unsafe fn nullify_fwd_links(this: *mut u8, ndx: usize, state: *mut CascadeState) {
+/// As for [`add`]. The parent of `this` must be a `Cluster` of a live table.
+pub(crate) unsafe fn nullify_fwd_links(this: *mut u8, ndx: usize) {
     let a = array(this);
     // SAFETY: as in `add`. The table that a backlink column names is live as long as
     // the target table is.
@@ -259,7 +222,9 @@ pub(crate) unsafe fn nullify_fwd_links(this: *mut u8, ndx: usize, state: *mut Ca
         let source_table = get_opposite_table(target_table, target_col_key); // Throws
         let src_col_key = get_opposite_column(target_table, target_col_key);
         let nullify = |origin_key| {
-            enqueue_for_nullification(state, table_ref_deref(&source_table), src_col_key, origin_key, target); // Throws
+            if let Some(obj) = Table::from_ptr(table_ref_deref(&source_table)).clusters.find(origin_key) {
+                obj.nullify_link(src_col_key, target); // Throws
+            }
         };
 
         match backlinks {

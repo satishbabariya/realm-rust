@@ -27,7 +27,7 @@ use crate::dictionary::json::element_to_json;
 use crate::dictionary::nested::{salt_of, stable_index};
 use crate::dictionary::Dictionary;
 use crate::error_codes::code;
-use crate::libstdcxx::{LocalVec, StdVec};
+use crate::libstdcxx::LocalVec;
 use crate::obj::{CascadeState, Obj, MODE_ALL, MODE_STRONG};
 use crate::path_element::{FullPath, Path, PathElement};
 use crate::table::columns::remove_recursive;
@@ -236,31 +236,6 @@ impl LstMixed {
         // SAFETY: a link has no data.
         let ndx = unsafe { self.find_first(Mixed::from_link(link)) }; // Throws
         (ndx != usize::MAX).then_some(ndx)
-    }
-
-    /// Compares two elements. The first is read first.
-    fn compare(&self, compare: unsafe fn(&Mixed, &Mixed) -> bool, left: usize, right: usize) -> bool {
-        let left = self.element(left); // Throws
-        let right = self.element(right); // Throws
-        // SAFETY: the data of both is in the list, which does not change here.
-        unsafe { compare(&left, &right) }
-    }
-
-    /// `sort(indices, ascending)`: the indices in the order of their elements.
-    fn sort(&self, indices: &mut StdVec<usize>, ascending: bool) {
-        self.update_if_needed(); // Throws
-        // Throws
-        agg::do_sort(indices, self.len(), |a, b| {
-            let (left, right) = if ascending { (a, b) } else { (b, a) };
-            self.compare(MixE::lt, left, right)
-        });
-    }
-
-    /// `distinct(indices, sort_order)`: one index for each value.
-    fn distinct(&self, indices: &mut StdVec<usize>, order: Option<bool>) {
-        indices.clear();
-        self.sort(indices, order.unwrap_or(true)); // Throws
-        agg::distinct_tail(indices, order.is_some(), |a, b| self.compare(MixE::eq, a, b)); // Throws
     }
 
     /// `to_json(out, mode, fn)`. `print_link` writes the links.
@@ -572,12 +547,6 @@ impl CollectionBase for LstMixed {
     }
     fn get_any(&self, ndx: usize) -> Mixed {
         self.get(ndx)
-    }
-    fn sort(&self, indices: &mut StdVec<usize>, ascending: bool) {
-        self.sort(indices, ascending)
-    }
-    fn distinct(&self, indices: &mut StdVec<usize>, order: Option<bool>) {
-        self.distinct(indices, order)
     }
     unsafe fn find_any(&self, value: Mixed) -> usize {
         // SAFETY: same contract.

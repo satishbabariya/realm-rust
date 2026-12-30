@@ -44,11 +44,13 @@ use core::ffi::{c_char, CStr};
 use core::mem::offset_of;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use crate::abi::layout as L;
 use crate::abi::vtable::{si_class_type_info, Slot};
 use crate::basic_system_errors::make_error_code as make_basic_error_code;
 use crate::cxx::{noexcept, operator_delete, try_catch_all, with_object_mut, with_string, OnUnwind, StdStringObj};
+use crate::db::WriteMonitor;
 use crate::encrypted_file_mapping::{
     data_size_to_encrypted_size, encrypted_size_to_data_size, EncryptedFile, EncryptedFileMapping,
 };
@@ -1123,14 +1125,10 @@ impl MapBase {
         true
     }
 
-    /// Lets an encrypted mapping tell `observer` about writes.
-    ///
-    /// # Safety
-    /// `observer` must be null, or a `WriteObserver` that outlives the mapping.
-    unsafe fn set_observer(&mut self, observer: *mut u8) {
-        if let (false, Some(mapping)) = (observer.is_null(), &self.encrypted_mapping) {
-            // SAFETY: same contract.
-            unsafe { mapping.set_observer(observer) }
+    /// Lets an encrypted mapping find out about writes of others.
+    fn set_observer(&self, monitor: Option<&Arc<WriteMonitor>>) {
+        if let Some(mapping) = &self.encrypted_mapping {
+            mapping.set_observer(monitor);
         }
     }
 
@@ -1211,38 +1209,30 @@ impl Drop for MapBase {
 }
 
 /// `void map(const File&, AccessMode, size_t size, SizeType offset, WriteObserver*)`.
-///
-/// # Safety
-/// `observer` must be null, or a `WriteObserver` that outlives the mapping.
-pub unsafe fn mapbase_map(
+pub fn mapbase_map(
     this: &mut MapBase,
     file: &File,
     access: i32,
     size: usize,
     offset: i64,
-    observer: *mut u8,
+    observer: Option<&Arc<WriteMonitor>>,
 ) {
     this.map(file, access, size, offset); // Throws
-    // SAFETY: same contract.
-    unsafe { this.set_observer(observer) }
+    this.set_observer(observer)
 }
 
 /// `bool try_reserve(const File&, AccessMode, size_t size, SizeType offset, WriteObserver*)`.
-///
-/// # Safety
-/// `observer` must be null, or a `WriteObserver` that outlives the mapping.
-pub unsafe fn mapbase_try_reserve(
+pub fn mapbase_try_reserve(
     this: &mut MapBase,
     file: &File,
     access: i32,
     size: usize,
     offset: i64,
-    observer: *mut u8,
+    observer: Option<&Arc<WriteMonitor>>,
 ) -> bool {
     let reserved = this.try_reserve(file, access, size, offset); // Throws
     if reserved {
-        // SAFETY: same contract.
-        unsafe { this.set_observer(observer) }
+        this.set_observer(observer)
     }
     reserved
 }

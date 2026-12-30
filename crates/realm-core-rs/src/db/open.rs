@@ -7,12 +7,8 @@ use super::options::{durability, DbOptions};
 use super::txn::db_release_all_read_locks;
 use super::*;
 use crate::abi::array::ArrayCell;
-use crate::abi::vtable::{name_bytes, si_class_type_info};
 use crate::alloc_slab::{Config, Header, SlabAlloc};
-use crate::backup_restore::{
-    backup_realm_if_needed, cleanup_backups, ctor_c1 as backup_handler_c1, is_accepted_file_format,
-    must_restore_from_backup, restore_from_backup, BackupHandler,
-};
+use crate::backup_restore::{is_accepted_file_format, BackupHandler};
 use crate::catch::{catch, catchable, Caught, FileAccessError, InvalidDatabase};
 use crate::cxx::{operator_new_array, try_catch_all, with_object_mut, with_string};
 use crate::exceptions::{
@@ -21,13 +17,10 @@ use crate::exceptions::{
 };
 use crate::file::{file_move, file_remove, file_sync, get_size, prealloc, resize, rw_unlock, try_make_dir};
 use crate::group::{
-    default_table_writer_write_names, default_table_writer_write_tables, read_only_version_check,
-    target_file_format_version, validate_top_array, DefaultTableWriter, Group, HistoryInfo, HistoryVersion,
-    TI_DEFAULT_TABLE_WRITER,
+    read_only_version_check, target_file_format_version, validate_top_array, Group, HistoryPart, HistoryVersion,
 };
 use crate::interprocess_condvar::SharedCondVar;
 use crate::mutex::RobustMutex;
-use crate::output_stream::OutputStream;
 use crate::replication::history_name;
 use crate::transaction::{close_read_with_lock, commit, upgrade_file_format};
 use crate::utilities::millisleep;
@@ -172,7 +165,7 @@ pub unsafe fn db_open(this: &Db, path: &StdString, options: &DbOptions) {
         this.db_path.get_mut().copy_assign(path); // Throws
         this.init_logger(options); // Throws
         if let Some(replication) = this.replication() {
-            replication.set_logger(this.logger.get().get().cast());
+            replication.set_logger(this.logger.get().clone());
         }
         this.log(LEVEL_DETAIL, c"Open file: %1", &[Printable::bytes(path.as_bytes())]); // Throws
         if options.is_immutable {
@@ -218,9 +211,10 @@ impl Db {
     /// # Safety
     /// Nothing else may use the logger.
     unsafe fn init_logger(&self, options: &DbOptions) {
-        if !options.logger.get().is_null() {
+        if let Some(logger) = &options.logger {
+            let logger = Logger::for_database(logger, self.log_id);
             // SAFETY: same contract.
-            unsafe { self.set_logger_part(&options.logger) } // Throws
+            drop(unsafe { self.logger.replace(Some(logger)) });
         }
     }
 
@@ -233,7 +227,7 @@ impl Db {
             Config { read_only: true, no_create: true, encryption_key: options.encryption_key, ..Config::DEFAULT };
         // SAFETY: same contract.
         unsafe {
-            let top_ref = self.alloc.attach_file(path, &mut config, null_mut()); // Throws
+            let top_ref = self.alloc.attach_file(path, &mut config, None); // Throws
             let detach = OnDrop::new(|| self.alloc.detach());
             read_only_version_check(&self.alloc, top_ref, path); // Throws
             self.set_fake_read_lock(top_ref, self.alloc.baseline()); // Throws
@@ -396,7 +390,7 @@ impl Opening<'_> {
         {
             let _lock = db.controlmutex.lock(); // Throws
             // SAFETY: the version manager goes away before the file and the mutex.
-            let mut version_manager = Some(unsafe { VersionManagerBox::for_file(file, &db.versionlist_mutex) });
+            let mut version_manager = Some(unsafe { VersionManager::for_file(file, &db.versionlist_mutex) });
             // SAFETY: same contract.
             if let Attempt::Retry = unsafe { self.attach(info, &mut version_manager) } {
                 return Attempt::Retry; // Throws
@@ -439,7 +433,7 @@ impl Opening<'_> {
     /// # Safety
     /// As for [`db_open`]. The control mutex must be locked, and `info` must be the one in the mapped lock
     /// file.
-    unsafe fn attach(&mut self, info: &SharedInfo, version_manager: &mut Option<VersionManagerBox>) -> Attempt {
+    unsafe fn attach(&mut self, info: &SharedInfo, version_manager: &mut Option<Arc<VersionManager>>) -> Attempt {
         let (db, options) = (self.db, self.options);
         let versions = version_manager.as_ref().expect("the caller made it");
         let is_first = info.num_participants.get() == 0;
@@ -454,11 +448,11 @@ impl Opening<'_> {
             clear_file_on_error: options.clear_on_invalid_file,
             disable_sync: matches!(options.durability, durability::MEM_ONLY | durability::UNSAFE),
         };
-        // SAFETY: same contract. The observer goes away with the allocator or later.
+        // SAFETY: same contract. Nothing uses the old monitor.
         unsafe {
-            let observer = EncryptionMarkerObserver::new(versions); // Throws
-            drop(db.marker_observer.replace(Some(observer)));
-            let attach = || self.top_ref = db.alloc.attach_file(self.path, &mut config, db.write_observer()); // Throws
+            let monitor = WriteMonitor::new(versions);
+            drop(db.write_monitor.replace(Some(monitor)));
+            let attach = || self.top_ref = db.alloc.attach_file(self.path, &mut config, db.write_monitor()); // Throws
             if catch::<Retry>(attach, |_| ()) {
                 return Attempt::Retry;
             }
@@ -466,30 +460,26 @@ impl Opening<'_> {
         self.file_format_version = db.alloc.committed_file_format_version();
         self.target_file_format_version = target_file_format_version(self.file_format_version, self.history_type);
 
-        let construct_backup = |this| {
-            let (accepted, to_be_deleted) = (&options.accepted_versions, &options.to_be_deleted);
-            // SAFETY: this constructs the handler.
-            unsafe { backup_handler_c1(this, self.path, accepted, to_be_deleted) }; // Throws
-        };
-        let attach = |backup: &mut BackupHandler| {
+        let backup = BackupHandler::new(self.path);
+        let mut attach = || {
             // Throws
-            if must_restore_from_backup(backup, self.file_format_version) {
+            if backup.must_restore(self.file_format_version) {
                 // SAFETY: nothing uses the file yet.
                 unsafe { db.alloc.detach() };
-                restore_from_backup(backup); // Throws
+                backup.restore(); // Throws
                 return Attempt::Retry;
             }
-            cleanup_backups(backup); // Throws
+            backup.delete_old_backups(); // Throws
 
             // SAFETY: nothing uses the file if this does not succeed.
             let detach = OnDrop::new(|| unsafe { db.alloc.detach() });
             self.validate(); // Throws
             if options.backup_at_file_format_change {
-                backup_realm_if_needed(backup, self.file_format_version, self.target_file_format_version); // Throws
+                backup.back_up_if_needed(self.file_format_version, self.target_file_format_version); // Throws
             }
             let is_accepted = match self.file_format_version {
                 0 => self.top_ref == 0,
-                version => is_accepted_file_format(backup, version),
+                version => is_accepted_file_format(version),
             };
             if !is_accepted {
                 throw_unsupported_file_format_version(self.file_format_version);
@@ -511,8 +501,7 @@ impl Opening<'_> {
             detach.cancel();
             Attempt::Done
         };
-        // SAFETY: the first function constructs the handler.
-        let attempt = unsafe { with_object_mut(construct_backup, BackupHandler::destroy, attach) }; // Throws
+        let attempt = attach(); // Throws
         if let Attempt::Done = attempt {
             // SAFETY: nothing uses the old one, which is null.
             drop(unsafe { db.version_manager.replace(version_manager.take()) });
@@ -546,7 +535,7 @@ impl Opening<'_> {
     /// # Safety
     /// The file must be attached, and no other process may use it. `info` and `versions` must be of the
     /// mapped lock file.
-    unsafe fn begin_session(&mut self, info: &SharedInfo, versions: &VersionManagerBox, config: &Config) -> Attempt {
+    unsafe fn begin_session(&mut self, info: &SharedInfo, versions: &VersionManager, config: &Config) -> Attempt {
         let (alloc, top_ref) = (&self.db.alloc, self.top_ref);
         // SAFETY: this is the top ref of the attached file.
         let HistoryVersion { version, history_type, history_schema_version } =
@@ -724,7 +713,7 @@ pub unsafe fn db_open_in_memory(this: &Db, replication: &Replication, options: &
     // SAFETY: same contract. The logger exists for as long as the database.
     unsafe {
         this.init_logger(options); // Throws
-        replication.set_logger(this.logger.get().get().cast());
+        replication.set_logger(this.logger.get().clone());
     }
     this.log(LEVEL_DETAIL, c"Open memory-only realm", &[]); // Throws
 
@@ -753,7 +742,7 @@ pub unsafe fn db_open_in_memory(this: &Db, replication: &Replication, options: &
     info.num_participants.set(info.num_participants.get().wrapping_add(1));
     // SAFETY: the version manager goes away before the object and the mutex.
     unsafe {
-        let version_manager = VersionManagerBox::in_memory(info, &this.versionlist_mutex); // Throws
+        let version_manager = VersionManager::in_memory(info, &this.versionlist_mutex); // Throws
         drop(this.version_manager.replace(Some(version_manager)));
     }
     this.file_format_version.set(file_format_version.into());
@@ -764,34 +753,6 @@ pub unsafe fn db_open_in_memory(this: &Db, replication: &Replication, options: &
 // ---------------------------------------------------------------------------
 // compact / write_copy
 // ---------------------------------------------------------------------------
-
-/// `NoClientFileIdWriter`, a class in `write_copy`: a `DefaultTableWriter` that writes no `sync_file_id`.
-static NO_FILE_ID_WRITER_VTABLE: [Slot; 7] = {
-    const NAME: &str =
-        "*ZN5realm2DB10write_copyESt17basic_string_viewIcSt11char_traitsIcEEPKcE20NoClientFileIdWriter\0";
-    static TS: [u8; NAME.len()] = name_bytes(NAME);
-    static TI: [Slot; 3] = si_class_type_info(&TS, TI_DEFAULT_TABLE_WRITER.as_ptr().cast());
-
-    extern "C-unwind" fn write_history(this: &DefaultTableWriter, out: &mut OutputStream) -> HistoryInfo {
-        this.write_history(out).without_file_id() // Throws
-    }
-    extern "C" fn d1(_this: *mut DefaultTableWriter) {}
-    /// # Safety
-    /// `this` must be from `new`, and is not used again.
-    unsafe extern "C" fn d0(this: *mut DefaultTableWriter) {
-        // SAFETY: same contract.
-        unsafe { crate::cxx::operator_delete(this.cast(), size_of::<DefaultTableWriter>()) }
-    }
-    [
-        Slot::new(null()),
-        Slot::new(TI.as_ptr().cast()),
-        Slot::new(default_table_writer_write_names as *const u8),
-        Slot::new(default_table_writer_write_tables as *const u8),
-        Slot::new(write_history as *const u8),
-        Slot::new(d1 as *const u8),
-        Slot::new(d0 as *const u8),
-    ]
-};
 
 /// `std::unique_ptr<char[]>` with an encryption key.
 struct KeyBuffer(*mut [u8; 64]);
@@ -888,7 +849,7 @@ impl Db {
                 let version = info.latest_version_number.get() + u64::from(bump_version_number);
                 // SAFETY: same contract.
                 let write_key = unsafe { write_key.cast::<[u8; 64]>().as_ref() };
-                transaction.group().write_file(file, write_key, version, &DefaultTableWriter::new(true)); // Throws
+                transaction.group().write_file(file, write_key, version, HistoryPart::All); // Throws
                 if info.durability != durability::UNSAFE {
                     file_sync(file); // Throws
                 }
@@ -912,7 +873,7 @@ impl Db {
                 encryption_key: write_key,
                 ..Config::DEFAULT
             };
-            let top_ref = alloc.attach_file(self.db_path.get(), &mut config, self.write_observer()); // Throws
+            let top_ref = alloc.attach_file(self.db_path.get(), &mut config, self.write_monitor()); // Throws
             alloc.convert_from_streaming_form(top_ref); // Throws
             top_ref
         };
@@ -949,12 +910,9 @@ pub unsafe fn db_write_copy(
         resize(file, 0); // Throws
         let start = Instant::now();
         let version = this.info().latest_version_number.get();
-        // SAFETY: same contract. The vtable has the functions of the class.
-        let (key, writer) = unsafe {
-            let writer = DefaultTableWriter::with_vtable(&NO_FILE_ID_WRITER_VTABLE, true);
-            (output_encryption_key.cast::<[u8; 64]>().as_ref(), writer)
-        };
-        transaction.group().write_file(file, key, version, &writer); // Throws
+        // SAFETY: same contract.
+        let key = unsafe { output_encryption_key.cast::<[u8; 64]>().as_ref() };
+        transaction.group().write_file(file, key, version, HistoryPart::WithoutFileId); // Throws
         if this.logger().is_some() {
             let args = [Printable::bytes(path), start.microseconds_until(Instant::now())];
             this.log(LEVEL_INFO, c"DB written to '%1' in %2 us", &args); // Throws
@@ -1145,7 +1103,7 @@ impl Db {
             (&raw mut (*this).file_map).drop_in_place();
             File::destroy((*this).file.get_mut());
             (*this).local_locks_held.free();
-            (&raw mut (*this).marker_observer).drop_in_place();
+            (&raw mut (*this).write_monitor).drop_in_place();
             (&raw mut (*this).version_manager).drop_in_place();
             (&raw mut (*this).history).drop_in_place();
             SlabAlloc::destroy(&raw mut (*this).alloc);
@@ -1216,7 +1174,7 @@ pub unsafe fn db_needs_file_format_upgrade(file: &StdString, key: *const u8, key
         let mut result = false;
         let attach = || {
             // SAFETY: same contract.
-            unsafe { alloc.attach_file(file, &mut config, null_mut()) }; // Throws
+            unsafe { alloc.attach_file(file, &mut config, None) }; // Throws
             let version = alloc.committed_file_format_version();
             result = version != 0 && version < L::Group_g_current_file_format_version;
         };

@@ -10,10 +10,8 @@ use super::objects::do_set_primary_key_column;
 use super::*;
 use crate::abi::array::{create_static, destroy_deep_ref, LocalArray};
 use crate::group::group_ptr;
-use crate::libstdcxx::LocalVec;
 use crate::obj::CascadeState;
 use crate::throw::{throw, Class};
-use crate::types::ObjectKeys;
 
 // `CollectionType`
 pub(crate) const COLL_LIST: u32 = 19;
@@ -435,87 +433,29 @@ impl Table {
 // Cascades
 // ---------------------------------------------------------------------------
 
-/// `Group::CascadeNotification::link`
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct NotificationLink {
-    origin_table: u32,
-    origin_col_key: i64,
-    origin_key: i64,
-    old_target_key: i64,
-}
-
-/// `Group::CascadeNotification`
-#[repr(C)]
-struct CascadeNotification {
-    rows: LocalVec<ObjectKeys>,
-    links: LocalVec<NotificationLink>,
-}
-const _: () = {
-    assert!(size_of::<NotificationLink>() == 32);
-    assert!(size_of::<CascadeNotification>() == 48);
-};
-
-/// `CascadeState::send_notifications()`
-fn send_notifications(state: &CascadeState) {
-    let Some(group) = state.group().filter(|group| group.has_cascade_handler()) else { return };
-    let mut notification = CascadeNotification { rows: LocalVec::new(), links: LocalVec::new() };
-    for keys in state.to_be_deleted.as_slice() {
-        notification.rows.push(*keys); // Throws
-    }
-    for link in state.to_be_nullified.as_slice() {
-        // Throws
-        notification.links.push(NotificationLink {
-            origin_table: link.origin_table,
-            origin_col_key: link.origin_col_key,
-            origin_key: link.origin_key,
-            old_target_key: link.old_target_link.key,
-        });
-    }
-    // SAFETY: the struct has the layout of the C++ one.
-    unsafe { group.call_cascade_handler((&raw const notification).cast()) } // Throws
-    // The members are destroyed in the reverse order.
-    let CascadeNotification { rows, links } = notification;
-    drop(links);
-    drop(rows);
-}
-
 /// `void Table::remove_recursive(CascadeState&)`
 pub fn remove_recursive(t: &Table, state: &mut CascadeState) {
-    state.group = get_parent_group(t);
+    state.has_group = t.parent_group().is_some();
     loop {
-        send_notifications(state); // Throws
-
-        for link in state.to_be_nullified.as_slice() {
-            let origin_table = t.group().table(link.origin_table); // Throws
-            if let Some(obj) = origin_table.clusters.find(link.origin_key) {
-                obj.nullify_link(link.origin_col_key, link.old_target_link); // Throws
-            }
-        }
-        state.to_be_nullified.clear();
-
-        let to_delete = LocalVec(core::mem::replace(&mut state.to_be_deleted, StdVec::EMPTY));
+        let to_delete = core::mem::take(&mut state.to_be_deleted);
         for keys in to_delete.iter() {
             t.this_or_other(keys.table).clusters.erase(keys.object, state); // Throws
         }
         nullify_links(t, state); // Throws
         drop(to_delete);
-        if state.to_be_deleted.is_empty() && state.to_be_nullified.is_empty() {
+        if state.to_be_deleted.is_empty() {
             break;
         }
     }
 }
 
 /// `void Table::nullify_links(CascadeState&)`
-pub fn nullify_links(t: &Table, state: &mut CascadeState) {
-    // Each step can add objects.
-    let mut ndx = 0;
-    while let Some(&keys) = state.to_be_deleted.as_slice().get(ndx) {
+pub fn nullify_links(t: &Table, state: &CascadeState) {
+    for keys in &state.to_be_deleted {
         let table = t.this_or_other(keys.table); // Throws
         if table.table_type() != TYPE_TOP_LEVEL_ASYMMETRIC {
-            table.clusters.nullify_incoming_links(keys.object, state); // Throws
+            table.clusters.nullify_incoming_links(keys.object); // Throws
         }
-        ndx += 1;
     }
 }
 

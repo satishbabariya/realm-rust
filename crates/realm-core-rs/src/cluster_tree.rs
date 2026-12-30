@@ -435,7 +435,7 @@ impl ClusterTree {
     pub(crate) fn clear(&self, state: &mut CascadeState) {
         let table = self.table();
         clear_indexes(table); // Throws
-        if state.group().is_some() {
+        if state.has_group {
             links::remove_all_links(self, state); // Throws
         }
         if let Some(repl) = table.repl() {
@@ -458,8 +458,8 @@ impl ClusterTree {
     }
 
     /// `nullify_incoming_links(ObjKey, CascadeState&)`
-    pub(crate) fn nullify_incoming_links(&self, key: i64, state: &mut CascadeState) {
-        self.root().nullify_incoming_links(key as u64, state) // Throws
+    pub(crate) fn nullify_incoming_links(&self, key: i64) {
+        self.root().nullify_incoming_links(key as u64) // Throws
     }
 
     /// `get_leaf(ObjKey, IteratorState&)`: sets `state` to the first object with this key or a greater one.

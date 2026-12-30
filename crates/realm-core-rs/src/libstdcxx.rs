@@ -417,21 +417,6 @@ impl<T: Movable> StdVec<T> {
         }
     }
 
-    /// A copy of `values`, in a buffer of that size.
-    pub(crate) fn copy_of(values: &[T]) -> Self
-    where
-        T: Copy,
-    {
-        if values.is_empty() {
-            return Self::EMPTY;
-        }
-        let mut copy = Self::with_capacity(values.len()); // Throws
-        // SAFETY: the new buffer has room for the values.
-        unsafe { copy.begin.copy_from_nonoverlapping(values.as_ptr(), values.len()) };
-        copy.end = copy.cap;
-        copy
-    }
-
     /// Moves the elements to the buffer of `grown`, which is empty, then frees the old one.
     fn move_to(&mut self, mut grown: Self) {
         let len = self.len();

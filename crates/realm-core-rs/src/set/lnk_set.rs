@@ -162,29 +162,6 @@ impl LnkSet {
         self.update_unresolved(); // Throws
         Pair { ndx: self.unresolved.to_virtual(ndx), ok }
     }
-
-    /// `sort(indices, ascending)`, without the unresolved links.
-    fn sort_virtual(&self, indices: &mut StdVec<usize>, ascending: bool) {
-        self.update_if_needed(); // Throws
-        // The inner set only fills the indices, so the real input indices do not matter.
-        self.set.sort(indices, ascending); // Throws
-        let unresolved = &self.unresolved;
-        if unresolved.len() != 0 {
-            let slice = indices.as_mut_slice();
-            let mut kept = 0;
-            for i in 0..slice.len() {
-                // The first real index of a virtual one is never unresolved.
-                if unresolved.to_real(unresolved.to_virtual(slice[i])) == slice[i] {
-                    slice[kept] = slice[i];
-                    kept += 1;
-                }
-            }
-            indices.truncate(kept);
-        }
-        for ndx in indices.as_mut_slice() {
-            *ndx = unresolved.to_virtual(*ndx);
-        }
-    }
 }
 
 impl CollectionBase for LnkSet {
@@ -201,15 +178,6 @@ impl CollectionBase for LnkSet {
         self.update_if_needed(); // Throws
         let key = self.set.get(self.unresolved.to_real(ndx)); // Throws
         Mixed::from_link(ObjLink::new(key, self.with_target_table(Table::key))) // Throws
-    }
-
-    fn sort(&self, indices: &mut StdVec<usize>, ascending: bool) {
-        self.sort_virtual(indices, ascending)
-    }
-
-    /// A set has no duplicates, so this only sorts.
-    fn distinct(&self, indices: &mut StdVec<usize>, order: Option<bool>) {
-        self.sort_virtual(indices, order.unwrap_or(true)) // Throws
     }
 
     unsafe fn find_any(&self, value: Mixed) -> usize {

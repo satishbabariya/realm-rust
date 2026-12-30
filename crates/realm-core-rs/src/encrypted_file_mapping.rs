@@ -32,15 +32,16 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::cell::{Cell, UnsafeCell};
+use core::cell::{Cell, OnceCell, UnsafeCell};
 use core::mem::{offset_of, size_of, ManuallyDrop};
 use core::ptr::null_mut;
+use std::sync::Arc;
 
-use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::backtrace;
 use crate::char_buffer::CharArray;
 use crate::cxx::{noexcept, OnUnwind, PendingException};
+use crate::db::WriteMonitor;
 use crate::exceptions::{construct_file_error, throw_new, DecryptionFailed, FileError};
 use crate::file::{get_size_static_fd, read_static, write_static};
 use crate::libstdcxx::{BitVec, CxxBox, StdString, StdVec, VecCell};
@@ -334,13 +335,10 @@ impl AESCryptor {
     /// good or the data in the file stops changing, for at most 5 seconds.
     ///
     /// # Safety
-    /// `dst` must be writable for a page, and `observer` null or a `WriteObserver`.
-    unsafe fn read(&mut self, fd: i32, pos: i64, dst: *mut u8, observer: *mut u8) -> ReadResult {
-        let no_concurrent_writer_seen = || {
-            // SAFETY: same contract. This is the first virtual function.
-            unsafe { vtable_fn::<unsafe extern "C-unwind" fn(*mut u8) -> bool>(observer, 0)(observer) } // Throws
-        };
-        if observer.is_null() || no_concurrent_writer_seen() {
+    /// `dst` must be writable for a page.
+    unsafe fn read(&mut self, fd: i32, pos: i64, dst: *mut u8, observer: Option<&WriteMonitor>) -> ReadResult {
+        let no_concurrent_writer_seen = || observer.is_none_or(WriteMonitor::no_concurrent_writer_seen); // Throws
+        if no_concurrent_writer_seen() {
             // SAFETY: same contract.
             return unsafe { self.attempt_read(fd, pos, dst, false).0 }; // Throws
         }
@@ -430,8 +428,8 @@ impl AESCryptor {
     /// Encrypts a page with the next IV, and writes the IVs and then the page.
     ///
     /// # Safety
-    /// `src` must be readable for a page, and `marker` null or a `WriteMarker`.
-    unsafe fn write(&mut self, fd: i32, pos: i64, src: *const u8, marker: *mut u8) {
+    /// `src` must be readable for a page.
+    unsafe fn write(&mut self, fd: i32, pos: i64, src: *const u8, marker: Option<&WriteMonitor>) {
         let mut table = *self.get_iv_table(fd, pos, false);
         table.previous = table.current;
         loop {
@@ -447,17 +445,16 @@ impl AESCryptor {
         let ndx = page_index(pos);
         self.iv_buffer.as_mut_slice()[ndx] = table;
 
-        // SAFETY: same contract. The marker has the virtual functions `mark` and `unmark`. The table
-        // and the buffer have these sizes.
+        if let Some(marker) = marker {
+            marker.mark(pos as u64); // Throws
+        }
+        // SAFETY: the table and the buffer have these sizes.
         unsafe {
-            if !marker.is_null() {
-                vtable_fn::<unsafe extern "C-unwind" fn(*mut u8, u64)>(marker, 0)(marker, pos as u64); // Throws
-            }
             write_static(fd, iv_table_pos(pos), (&raw const table).cast(), IVT); // Throws
             write_static(fd, data_pos_to_file_pos(pos), self.rw_buffer.as_ptr(), PAGE); // Throws
-            if !marker.is_null() {
-                vtable_fn::<unsafe extern "C-unwind" fn(*mut u8)>(marker, 8)(marker); // Throws
-            }
+        }
+        if let Some(marker) = marker {
+            marker.unmark(); // Throws
         }
         self.iv_buffer_cache.as_mut_slice()[ndx] = table;
     }
@@ -564,8 +561,7 @@ impl EncryptedFile {
         // SAFETY: same contract. This constructs the mapping.
         let mapping = unsafe {
             CxxBox::construct(|this: *mut EncryptedFileMapping| {
-                let null = null_mut();
-                this.write(EncryptedFileMapping::new(self, file_offset, addr, size, access, null, null)) // Throws
+                this.write(EncryptedFileMapping::new(self, file_offset, addr, size, access)) // Throws
             })
         };
         let access = self.lock(); // Throws
@@ -595,7 +591,6 @@ impl<'a> Access<'a> {
 
 /// `EncryptedFileMapping`: decrypted pages of a file in memory. The fields are cells because the
 /// other mappings of the file change the states of common pages.
-#[repr(C)]
 pub struct EncryptedFileMapping {
     /// The file, which exists longer than this.
     file: *const EncryptedFile,
@@ -604,22 +599,11 @@ pub struct EncryptedFileMapping {
     /// For each page the bits of its state.
     page_state: VecCell<u8>,
     access: i32,
-    /// A `WriteObserver` or null.
-    observer: Cell<*mut u8>,
-    /// A `WriteMarker` or null.
-    marker: Cell<*mut u8>,
+    /// Finds out about writes of others.
+    observer: OnceCell<Arc<WriteMonitor>>,
+    /// Tells others about writes.
+    marker: OnceCell<Arc<WriteMonitor>>,
 }
-
-const _: () = {
-    assert!(size_of::<EncryptedFileMapping>() == L::EncryptedFileMapping_SIZE);
-    assert!(offset_of!(EncryptedFileMapping, file) == L::EncryptedFileMapping_m_file);
-    assert!(offset_of!(EncryptedFileMapping, addr) == L::EncryptedFileMapping_m_addr);
-    assert!(offset_of!(EncryptedFileMapping, first_page) == L::EncryptedFileMapping_m_first_page);
-    assert!(offset_of!(EncryptedFileMapping, page_state) == L::EncryptedFileMapping_m_page_state);
-    assert!(offset_of!(EncryptedFileMapping, access) == L::EncryptedFileMapping_m_access);
-    assert!(offset_of!(EncryptedFileMapping, observer) == L::EncryptedFileMapping_m_observer);
-    assert!(offset_of!(EncryptedFileMapping, marker) == L::EncryptedFileMapping_m_marker);
-};
 
 /// `~EncryptedFileMapping()`: writes the changed pages.
 impl Drop for EncryptedFileMapping {
@@ -641,16 +625,13 @@ impl Drop for EncryptedFileMapping {
 
 impl EncryptedFileMapping {
     /// # Safety
-    /// `observer` and `marker` must be null or objects of their classes, which exist longer than
-    /// this. The rest is as for [`EncryptedFile::add_mapping`].
+    /// As for [`EncryptedFile::add_mapping`].
     unsafe fn new(
         file: &EncryptedFile,
         file_offset: i64,
         addr: *mut u8,
         size: usize,
         access: i32,
-        observer: *mut u8,
-        marker: *mut u8,
     ) -> Self {
         // If this fails, the pages have no states to flush, and only the vector is freed.
         let this = ManuallyDrop::new(EncryptedFileMapping {
@@ -659,8 +640,8 @@ impl EncryptedFileMapping {
             first_page: Cell::new(0),
             page_state: VecCell::new(),
             access,
-            observer: Cell::new(observer),
-            marker: Cell::new(marker),
+            observer: OnceCell::new(),
+            marker: OnceCell::new(),
         });
         // SAFETY: the vector stays in place until this is disarmed. The rest is the contract.
         unsafe {
@@ -686,18 +667,18 @@ impl EncryptedFileMapping {
         unsafe { &*self.file }
     }
 
-    /// # Safety
-    /// `observer` must be null, or a `WriteObserver` that exists longer than this.
-    pub(crate) unsafe fn set_observer(&self, observer: *mut u8) {
-        self.observer.set(observer);
+    /// `set_observer(observer)`. A mapping gets at most one.
+    pub(crate) fn set_observer(&self, monitor: Option<&Arc<WriteMonitor>>) {
+        if let Some(monitor) = monitor {
+            let _ = self.observer.set(monitor.clone());
+        }
     }
 
-    /// `set_marker(marker)`
-    ///
-    /// # Safety
-    /// `marker` must be null, or a `WriteMarker` that exists longer than this.
-    pub(crate) unsafe fn set_marker(&self, marker: *mut u8) {
-        self.marker.set(marker);
+    /// `set_marker(marker)`. A mapping gets at most one.
+    pub(crate) fn set_marker(&self, monitor: Option<&Arc<WriteMonitor>>) {
+        if let Some(monitor) = monitor {
+            let _ = self.marker.set(monitor.clone());
+        }
     }
 
     fn has_state(&self, page: usize, bits: u8) -> bool {
@@ -805,7 +786,7 @@ impl EncryptedFileMapping {
         assert!(page < self.page_state.len());
         // SAFETY: this has the page.
         let result = unsafe {
-            access.cryptor.read(fd, self.page_pos(page), self.page_addr(page), self.observer.get()) // Throws
+            access.cryptor.read(fd, self.page_pos(page), self.page_addr(page), self.observer.get().map(|observer| &**observer)) // Throws
         };
         let problem: &[u8] = match result {
             ReadResult::Failed => self.throw_decryption_error(
@@ -851,7 +832,7 @@ impl EncryptedFileMapping {
     fn do_flush(&self, access: &mut Access) {
         for page in 0..self.page_state.len() {
             if self.has_state(page, DIRTY) {
-                let (src, marker) = (self.page_addr(page), self.marker.get());
+                let (src, marker) = (self.page_addr(page), self.marker.get().map(|marker| &**marker));
                 // SAFETY: this has the page.
                 noexcept(|| unsafe { access.cryptor.write(access.file.fd, self.page_pos(page), src, marker) });
                 self.change_state(page, DIRTY, 0);

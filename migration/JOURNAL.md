@@ -7611,6 +7611,8 @@ chose through the table is now an `enum` or a trait: the width and kind of an ar
   table, so `realm_results_sort` and `realm_results_distinct` fail before an ordering exists. Those calls are deleted.
 - A limit does get there (`realm_results_limit` on such a collection). Upstream then leaves `m_list_indices` as it
   was, empty the first time, so the limited results are empty. The port keeps that.
+- The notifier of such results had the same dead branch, so the `sort()` and `distinct()` of all collections are gone. Only the
+  copy of a set to another file used one, and a set is in order already.
 
 ## Collections are `Arc<dyn CollectionBase>`
 
@@ -7629,3 +7631,49 @@ Lists, sets and dictionaries are Rust structs behind the traits `CollectionBase`
 - **`ObjList` still has a table of functions** (`ObjListPart`), because the query code calls it through one.
 - **Deleting an exported name can leave a table of functions that refers to it.** The assembler takes that, and the linker only
   complains when something needs the table. So after deleting names, link a program and look at every missing one.
+
+## The group, the allocators and the file writer have no C++ function tables
+
+- **There are three kinds of allocators** and nobody can add one, so `AllocatorKind` (`alloc.rs`) is an enum and `Allocator` matches
+  on it.
+- **What writes nodes is an `ArrayWriter`** (`output_stream.rs`): a stream for a copy of a file, `GroupWriter` for a commit.
+- **A `Group` is always a part of a `Transaction`**, so it has a pointer to it in the place of virtual functions. A write of a whole
+  file takes a `HistoryPart` in the place of the `TableWriter` classes.
+- **A `Group` starts with an `ArrayParent`.** The top array of a table has the group as its parent, and a table finds its group with
+  that pointer. Without it the first commit jumps to an address in the data of the group.
+- **The order in which static objects are made does not matter any more.** `group/startup.rs` copied it from C++, because it changed
+  what the heap returned later, and only unused bytes of the file depend on that.
+- The log of a backup gets one write for each line now. C++ wrote each part of a line on its own; the file has the same text.
+- `utilities.rs` does not ask the processor for SSE and AVX any more, because nothing used the answer.
+
+## The logger is a Rust struct, except for S2
+
+`Logger` (`logger.rs`) has its thresholds in an `Arc`, which a logger and everything made from it share, and an `Output`: stderr, a
+callback of the user, or a database with its number. `LogCategory` (`log_category.rs`) is an enum.
+
+- **S2 is still C++ and reads a logger itself.** `base/logging.h` makes a `CategoryLogger` in each file of S2 at its first message.
+  That copies the pointer to the thresholds, reads them, and calls `do_log` through the table of functions.
+  `geospatial/s2_logger.rs` has the objects for this, and only it knows the C++ layout. S2 keeps the logger that was the default
+  one then, also after the default changes. `query_probe.cpp` has polygons with errors that check it.
+- **S2 also needs `File::write`, `seek` and `get_file_pos`, `Mutex::init_failed`, `destroy_failed` and `lock_failed`, and
+  `util::format`.** Nothing in the crate calls the C++ names, so they look unused.
+- **The function that frees the data of a log callback runs at exit**, through `atexit`, because Rust drops no statics.
+
+## The small function tables: write monitor, tokenizer, commit thread
+
+- **`VersionManager` and its two C++ subclasses are one struct** (`db/shared.rs`), with an optional file mapping. What pages of a file
+  ask before they read or write is a `WriteMonitor`, which holds the manager weakly, as C++ does with its raw pointer.
+- **`tokenizer.rs` is safe Rust** on byte slices, so its unit tests run now. The set of tokens is a `BTreeSet`, in the same order as
+  `std::set<std::string>` (bytes without a sign).
+- **The thread for asynchronous commits is a `std::thread`** and its queue a `VecDeque`. The helper stays in its box, because the
+  thread has a pointer to it; the destructor waits for the thread.
+- **Nothing sets the cascade notification handler of a group** (only tests of realm-core do), so it is deleted, with the list of links
+  to nullify. `array_backlink.rs` still read it at the C++ offset in the group, which has a Rust layout now, so it read another field.
+  Before a layout changes, search for its offsets (`L::Group_m_`) in the whole crate, not only for uses of the type.
+
+## format-compat ignores unused bytes too
+
+`make format-compat` compared upgraded files with every byte, while diff-test and api-check use `--skip-padding`. The two failures
+that it had (4 bytes of `test_backup-olden-and-golden` on GitHub, 2 bytes of `test_upgrade_database_4_22` on one machine) were in the
+padding of a node, which depends on what the heap had there. It uses `--skip-padding` now. `harness/realm_tree.py` with the
+upgraded files shows that a change in any other byte is found.
