@@ -11,9 +11,7 @@ use crate::error_codes::code;
 use crate::lst::mixed::LstMixed;
 use crate::path_element::PathElement;
 use crate::throw::{throw, Class};
-use crate::to_string::Ostream;
 use crate::types::Mixed;
-use crate::mixed;
 
 const _: () = assert!(L::StableIndex_m_salt == 4 && L::StableIndex_SIZE == 8);
 
@@ -25,15 +23,6 @@ pub(crate) fn stable_index(salt: i64) -> u64 {
 /// `StableIndex::get_salt()`
 pub(crate) fn salt_of(index: u64) -> i64 {
     i64::from((index >> 32) as i32)
-}
-
-/// `out << value`
-///
-/// # Safety
-/// `out` must be a stream, and `value` point to a `Mixed` whose data is readable.
-pub(super) unsafe extern "C-unwind" fn print_mixed(out: *mut Ostream, value: *const u8) {
-    // SAFETY: same contract.
-    unsafe { mixed::ostream_mixed(out, value.cast()) }; // Throws
 }
 
 impl Dictionary {

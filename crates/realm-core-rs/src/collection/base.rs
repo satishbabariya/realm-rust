@@ -35,7 +35,8 @@ use crate::table::Table;
 use crate::throw::{throw, throw_format, Class};
 use crate::to_string::OStream;
 use crate::transact_log::StableIndex;
-use crate::types::{FunctionRef, Mixed, ObjLink, StringData, TableRef};
+use crate::dictionary::json::LinkPrinter;
+use crate::types::{Mixed, ObjLink, StringData, TableRef};
 
 /// The attribute bit of a `ColKey` for a nullable column.
 const COL_NULLABLE: i64 = 1 << 26;
@@ -121,10 +122,7 @@ pub(crate) trait CollectionBase {
     fn update_if_needed(&self) -> UpdateStatus;
 
     /// `to_json(out, mode, fn)`. `print_link` writes the links.
-    ///
-    /// # Safety
-    /// `print_link` must be a function that takes a `const Mixed&`.
-    unsafe fn to_json(&self, _out: &mut OStream, _mode: i32, _print_link: FunctionRef) {}
+    fn to_json(&self, _out: &mut OStream, _mode: i32, _print_link: LinkPrinter<'_>) {}
 
     /// `insert_collection(element, type)`
     fn insert_collection(&self, _element: &PathElement, _collection_type: CollectionType) {

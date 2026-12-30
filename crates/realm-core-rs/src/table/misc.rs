@@ -245,7 +245,7 @@ pub fn set_table_type(t: &Table, table_type: u32, handle_backlinks: u32) {
         return;
     }
     if old_type == TYPE_TOP_LEVEL_ASYMMETRIC || table_type == TYPE_TOP_LEVEL_ASYMMETRIC {
-        let types = [&old_type, &table_type].map(crate::replication::print_table_type);
+        let types = [old_type, table_type].map(crate::replication::print_table_type);
         let args = [text(get_class_name(t)), types[0], types[1]];
         throw_format(Class::LogicError, MigrationFailed, c"Cannot change '%1' from %2 to %3", &args);
     }

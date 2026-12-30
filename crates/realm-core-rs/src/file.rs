@@ -49,18 +49,17 @@ use std::sync::Arc;
 
 use crate::error::{attempt, noexcept};
 use crate::abi::layout as L;
-use crate::basic_system_errors::make_error_code as make_basic_error_code;
-use crate::cxx::{with_object_mut, with_string, OnUnwind, StdStringObj};
+use crate::cxx::{with_object_mut, with_string, OnUnwind};
 use crate::db::WriteMonitor;
 use crate::encrypted_file_mapping::{
     data_size_to_encrypted_size, encrypted_size_to_data_size, EncryptedFile, EncryptedFileMapping,
 };
 use crate::file_mapper::{
-    construct_message, mmap_export, mmap_fixed, msync_export, munmap_export, throw_system_error, FileAttributes,
+    error_message, mmap_export, mmap_fixed, msync_export, munmap_export, throw_system_error, FileAttributes,
 };
 use crate::libstdcxx::{CxxBox, Movable, StdString};
 use crate::terminate::terminate;
-use crate::to_string::{format_into, with_built};
+use crate::to_string::{format, with_built};
 use crate::types::Printable;
 
 const MAP_FAILED: *mut u8 = !0usize as *mut u8;
@@ -162,29 +161,19 @@ fn stat_fd(fd: i32) -> Result<Stat, i32> {
 
 // --- errors --------------------------------------------------------------------
 
-const FILE_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/util/file.cpp\0");
+const FILE_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/util/file.cpp");
 
 /// `REALM_ASSERT_RELEASE` failure: `util::terminate("Assertion failed: ...",
 /// __FILE__, __LINE__, {})`.
 #[cold]
 fn assert_failed(msg: &CStr, line: i64) -> ! {
-    // SAFETY: both are C strings, and the list is empty.
-    unsafe { terminate(msg.as_ptr().cast(), FILE_CPP.as_ptr(), line, &mut [0; 2]) }
+    terminate(msg, FILE_CPP, line)
 }
 
-/// `format_errno(fmt, err, args...)` into the guard `out`: `%1` is the message of `err`,
-/// and `%2` the first of `args`.
-pub(crate) fn format_errno_into(out: &mut StdStringObj, fmt: &CStr, err: i32, args: &[Printable]) {
-    let code = make_basic_error_code(err);
-    let mut message = StdStringObj::new();
-    // SAFETY: each call constructs the string of a guard that stays in place.
-    unsafe {
-        message.construct(|s| construct_message(s, &code)); // Throws
-        let mut values = [Printable::EMPTY; 4];
-        values[0] = Printable::bytes(message.string().as_bytes());
-        values[1..=args.len()].copy_from_slice(args);
-        out.construct(|s| format_into(s.cast(), fmt, &values[..=args.len()])); // Throws
-    }
+/// `format_errno(fmt, err, args...)`: `%1` is the message of `err`, and `%2` the first of `args`.
+pub(crate) fn format_errno(fmt: &CStr, err: i32, args: &[Printable]) -> Vec<u8> {
+    let message = error_message(err);
+    format(fmt, &[&[Printable::bytes(&message)], args].concat())
 }
 
 /// `throw FileAccessError(code, format_errno(fmt, err, path), path, err)`
@@ -196,17 +185,13 @@ fn throw_path_error(code: i32, fmt: &CStr, err: i32, path: &StdString) -> ! {
 /// Throws a `FileAccessError`. In the format, `%1` is the text for the error, and `%2` the path.
 #[cold]
 pub(crate) fn throw_file_error(code: i32, fmt: &CStr, err: i32, path: &[u8]) -> ! {
-    let mut msg = StdStringObj::new();
-    format_errno_into(&mut msg, fmt, err, &[Printable::bytes(path)]); // Throws
-    throw_file_access_error(code, msg.string().as_bytes(), path, err)
+    throw_file_access_error(code, &format_errno(fmt, err, &[Printable::bytes(path)]), path, err)
 }
 
 /// Throws `OutOfDiskSpace` if that is the error, and else a `SystemError`.
 #[cold]
 fn throw_write_error(fmt: &CStr, err: i32) -> ! {
-    let mut msg = StdStringObj::new();
-    format_errno_into(&mut msg, fmt, err, &[]); // Throws
-    let msg = msg.string().as_bytes();
+    let msg = &format_errno(fmt, err, &[]);
     if err == L::ENOSPC || err == L::EDQUOT {
         throw_out_of_disk_space(msg);
     }
@@ -508,31 +493,25 @@ impl File {
 /// The exceptions of `open_internal`.
 #[cold]
 fn throw_open_error(path: &[u8], err: i32, create: i32) -> ! {
-    fn replace(msg: &mut StdStringObj, fmt: &CStr, path: &[u8]) {
-        let mut new = StdStringObj::new();
-        // SAFETY: the guard stays in place, and gets a string.
-        unsafe { new.construct(|new| format_into(new.cast(), fmt, &[Printable::bytes(path)])) }; // Throws
-        msg.string().move_assign(new.string());
-    }
-    let mut msg = StdStringObj::new();
-    format_errno_into(&mut msg, c"Failed to open file at path '%2': %1", err, &[Printable::bytes(path)]); // Throws
+    let args = [Printable::bytes(path)];
+    let mut msg = format_errno(c"Failed to open file at path '%2': %1", err, &args);
     let code = match err {
         L::EACCES | L::EPERM | L::EROFS | L::ETXTBSY => L::ErrorCodes_PermissionDenied,
         L::ENOENT => {
             if create != L::File_create_Never {
                 let fmt = c"Failed to open file at path '%1': parent directory does not exist";
-                replace(&mut msg, fmt, path); // Throws
+                msg = format(fmt, &args);
             }
             L::ErrorCodes_FileNotFound
         }
-        L::EEXIST => throw_file_access_error(L::ErrorCodes_FileAlreadyExists, msg.string().as_bytes(), path, 0),
+        L::EEXIST => throw_file_access_error(L::ErrorCodes_FileAlreadyExists, &msg, path, 0),
         L::ENOTDIR => {
-            replace(&mut msg, c"Failed to open file at path '%1': parent path is not a directory", path); // Throws
+            msg = format(c"Failed to open file at path '%1': parent path is not a directory", &args);
             L::ErrorCodes_FileOperationFailed
         }
         _ => L::ErrorCodes_FileOperationFailed,
     };
-    throw_file_access_error(code, msg.string().as_bytes(), path, err)
+    throw_file_access_error(code, &msg, path, err)
 }
 
 /// `static size_t read_static(FileDesc, SizeType pos, char*, size_t)`.
@@ -820,15 +799,14 @@ pub fn file_move(old_path: &StdString, new_path: &StdString) {
     }
     let err = errno();
     let old_path = old_path.as_bytes();
-    let mut msg = StdStringObj::new();
     let args = [old_path, new_path.as_bytes()].map(Printable::bytes);
-    format_errno_into(&mut msg, c"Failed to rename file from '%2' to '%3': %1", err, &args); // Throws
+    let msg = format_errno(c"Failed to rename file from '%2' to '%3': %1", err, &args);
     let code = if err == L::ENOENT {
         L::ErrorCodes_FileNotFound
     } else {
         failure_code(err, &[L::EACCES, L::EROFS, L::ETXTBSY, L::EBUSY, L::EPERM, L::EEXIST, L::ENOTEMPTY])
     };
-    throw_file_access_error(code, msg.string().as_bytes(), old_path, err)
+    throw_file_access_error(code, &msg, old_path, err)
 }
 
 /// `static bool copy(const std::string& origin, const std::string& target,

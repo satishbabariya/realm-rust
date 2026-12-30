@@ -26,7 +26,7 @@ use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
 use crate::file_mapper::do_encryption_read_barrier;
 use crate::format::Header;
-use crate::terminate::terminate as util_terminate;
+use crate::terminate::terminate_with_info;
 use crate::types::Printable;
 
 extern "C" {
@@ -401,16 +401,14 @@ const REF_TRANSLATION_COOKIE: u64 = 0x12_3456_7890;
 /// `REALM_TERMINATE` at alloc.hpp:565 (`translate_critical`'s bad cookie).
 #[cold]
 fn bad_translation_entry(cookie: u64, r#ref: usize, idx: usize) -> ! {
-    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/alloc.hpp\0");
+    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/alloc.hpp");
     let args = [
         Printable::uint(cookie),
         Printable::int(REF_TRANSLATION_COOKIE as i64),
         Printable::uint(r#ref as u64),
         Printable::uint(idx as u64),
     ];
-    let mut list = [args.as_ptr() as usize, args.len()];
-    // SAFETY: both strings end with a NUL, and `list` is an `initializer_list` of `args`.
-    unsafe { util_terminate(c"Invalid ref translation entry".as_ptr().cast(), FILE.as_ptr(), 565, &mut list) }
+    terminate_with_info(c"Invalid ref translation entry", FILE, 565, c"", &args)
 }
 
 /// `char* Allocator::translate(ref_type) const noexcept`: `translate_critical`

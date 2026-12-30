@@ -21,7 +21,7 @@ use crate::collection::check_for_last_unresolved;
 use crate::collection_parent::check_column_type_mixed;
 use crate::collection_parent::elem::{Elem, LinkE, MixE};
 use crate::collection_parent::set_t::{Set, SetElem};
-use crate::dictionary::json::call_with_mixed;
+use crate::dictionary::json::LinkPrinter;
 use crate::error_codes::code;
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::lst::{KeyE, LstE};
@@ -30,15 +30,12 @@ use crate::table::columns::{get_opposite_table_key, remove_recursive};
 use crate::to_json::mixed_to_json;
 use crate::throw::{throw_format, Class};
 use crate::to_string::{string_printable, OStream};
-use crate::types::{data_type, FunctionRef, Mixed, ObjLink};
+use crate::types::{data_type, Mixed, ObjLink};
 
 pub(crate) mod lnk_set;
 
 /// `CollectionBaseImpl<SetBase>::to_json(out, mode, fn)`. `print_link` writes the links.
-///
-/// # Safety
-/// `print_link` must be a function that takes a `const Mixed&`.
-pub(crate) unsafe fn set_to_json(set: &dyn CollectionBase, out: &mut OStream, mode: i32, print_link: FunctionRef) {
+pub(crate) fn set_to_json(set: &dyn CollectionBase, out: &mut OStream, mode: i32, print_link: LinkPrinter<'_>) {
     if mode == L::JSONOutputMode_xjson_plus {
         out.write(b"{ \"$set\": "); // Throws
     }
@@ -48,13 +45,11 @@ pub(crate) unsafe fn set_to_json(set: &dyn CollectionBase, out: &mut OStream, mo
             out.write(b","); // Throws
         }
         let value = set.get_any(ndx); // Throws
-        // SAFETY: same contract. The data of the value is in the set.
-        unsafe {
-            if value.is_type(data_type::LINK) || value.is_type(data_type::TYPED_LINK) {
-                call_with_mixed(print_link, &value); // Throws
-            } else {
-                mixed_to_json(&value, out.as_mut_ptr(), mode); // Throws
-            }
+        if value.is_type(data_type::LINK) || value.is_type(data_type::TYPED_LINK) {
+            print_link(out, &value); // Throws
+        } else {
+            // SAFETY: the data of the value is in the set.
+            unsafe { mixed_to_json(&value, out, mode) }
         }
     }
     out.write(b"]"); // Throws

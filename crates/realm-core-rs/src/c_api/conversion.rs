@@ -101,14 +101,12 @@ const COL_TYPE_MASK: i64 = 0x3f;
 const COL_TYPE_MIXED: u32 = 6;
 const COL_TYPE_LINK: u32 = 12;
 
-const CONVERSION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/conversion.hpp\0");
+const CONVERSION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/conversion.hpp");
 
 /// `REALM_TERMINATE(msg)` at `conversion.hpp:line`.
 #[cold]
 pub(crate) fn conversion_terminate(msg: &core::ffi::CStr, line: i64) -> ! {
-    let mut none = [0usize; 2];
-    // SAFETY: both strings have a NUL at the end, and the list is empty.
-    unsafe { terminate(msg.as_ptr().cast(), CONVERSION_HPP.as_ptr(), line, &mut none) }
+    terminate(msg, CONVERSION_HPP, line)
 }
 
 #[inline]

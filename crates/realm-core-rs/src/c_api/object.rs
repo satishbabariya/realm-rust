@@ -339,13 +339,12 @@ pub(crate) extern "C-unwind" fn realm_object_delete(object: &ObjectHandle) -> bo
 
 /// `REALM_ASSERT_RELEASE(n == sizeof(Object))`
 fn check_native_size(size: usize, line: i64) {
-    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/object.cpp\0");
+    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/object.cpp");
     // The size of the C++ class, which the callers have
     const NATIVE_SIZE: usize = 0x68;
     if size != NATIVE_SIZE {
         let message = c"Assertion failed: n == sizeof(Object)";
-        // SAFETY: both strings end with a NUL, and there are no values.
-        unsafe { crate::terminate::terminate(message.as_ptr().cast(), FILE.as_ptr(), line, &mut [0; 2]) }
+        crate::terminate::terminate(message, FILE, line)
     }
 }
 

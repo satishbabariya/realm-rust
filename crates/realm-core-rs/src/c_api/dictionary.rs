@@ -24,7 +24,7 @@ use crate::throw::throw_invalid_argument;
 type DictionaryHandle = CollectionHandle<Dictionary>;
 type ListHandle = CollectionHandle<List>;
 
-const DICTIONARY_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/dictionary.cpp\0");
+const DICTIONARY_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/dictionary.cpp");
 
 /// `StringData k{key.string.data, key.string.size}`, whatever the type.
 fn key_string(key: &RealmValue) -> StringData {
@@ -54,8 +54,7 @@ pub(crate) extern "C-unwind" fn realm_dictionary_size(
 /// `REALM_TERMINATE("Not implemented yet.")`.
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_dictionary_get_property(_dict: *const u8, _out: *mut u8) -> bool {
-    // SAFETY: both strings end with a NUL, and there are no values.
-    unsafe { terminate(c"Not implemented yet.".as_ptr().cast(), DICTIONARY_CPP.as_ptr(), 21, &mut [0; 2]) }
+    terminate(c"Not implemented yet.", DICTIONARY_CPP, 21)
 }
 
 /// `bool realm_dictionary_find(const realm_dictionary_t*, realm_value_t key, realm_value_t* out_value, bool* out_found)`:

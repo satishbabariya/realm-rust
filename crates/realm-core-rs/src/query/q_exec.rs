@@ -592,7 +592,7 @@ pub unsafe extern "C-unwind" fn find(q: *const u8) -> i64 {
         if let Some(logger) = logger {
             let d = micros_since(t1);
             log_debug(logger, c"Query first found: %1, Duration: %2 us", &[
-                crate::table::objects::print_obj_key(&ret),
+                Printable::ObjKey(ret),
                 p_int(d),
             ]);
         }

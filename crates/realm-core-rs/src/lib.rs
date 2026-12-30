@@ -39,6 +39,7 @@ mod col_key;
 pub(crate) mod short_string;
 pub(crate) mod log_ints;
 pub(crate) mod unsigned_ints;
+mod ostream;
 mod printable;
 pub(crate) mod types;
 #[cfg(not(test))]
@@ -116,10 +117,6 @@ pub(crate) mod history;
 pub(crate) mod backup_restore;
 #[cfg(not(test))]
 pub(crate) mod time;
-#[cfg(not(test))]
-pub(crate) mod basic_system_errors;
-#[cfg(not(test))]
-pub(crate) mod memory_stream;
 #[cfg(not(test))]
 pub(crate) mod fifo_helper;
 #[cfg(not(test))]
@@ -207,11 +204,7 @@ pub(crate) mod sort_descriptor;
 pub(crate) mod collection;
 #[cfg(not(test))]
 pub(crate) mod char_buffer;
-#[cfg(not(test))]
-pub(crate) mod error_category;
 mod json;
-#[cfg(not(test))]
-pub(crate) mod memory_output_stream;
 #[cfg(not(test))]
 mod mixed_value;
 #[cfg(not(test))]

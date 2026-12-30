@@ -1,9 +1,7 @@
 //! `Dictionary::to_json`. Nested collections are printed through a local `DummyParent` that hands out the ref.
 
-use core::mem::transmute;
 use core::ptr::null_mut;
 
-use super::nested::print_mixed;
 use super::Dictionary;
 use crate::abi::layout as L;
 use crate::collection::base::{CollectionParent, CollectionType, UpdateStatus};
@@ -12,9 +10,9 @@ use crate::lst::mixed::LstMixed;
 use crate::obj::{ctor_c1 as obj_c1, Obj};
 use crate::path_element::{FullPath, Path};
 use crate::to_json::mixed_to_json;
+use crate::printable::Print;
 use crate::to_string::OStream;
 use crate::transact_log::StableIndex;
-pub use crate::types::FunctionRef;
 use crate::types::{data_type, Mixed, TableRef};
 
 /// `DummyParent`: an object without a key, for its table, as the parent of one collection.
@@ -72,29 +70,21 @@ impl CollectionParent for DummyParent {
     fn set_collection_ref(&self, _index: u64, _ref: usize, _collection_type: CollectionType) {}
 }
 
-/// Calls a function that takes a `const Mixed&`.
-///
-/// # Safety
-/// `f` must be such a function, and `value` what it needs.
-pub(crate) unsafe fn call_with_mixed(f: FunctionRef, value: &Mixed) {
-    type Call = unsafe extern "C-unwind" fn(*mut u8, *const Mixed);
-    // SAFETY: same contract.
-    unsafe { transmute::<*const u8, Call>(f.call)(f.obj, value) } // Throws
-}
+/// Writes a link. It gets the stream from the caller, which is writing to it too.
+pub(crate) type LinkPrinter<'a> = &'a dyn Fn(&mut OStream, &Mixed);
 
 /// Writes the collection in `value`, which is a dictionary or a list. `index` is its stable
 /// index in its parent.
 ///
 /// # Safety
-/// The ref in `value` must be that of a collection of `table`, and `print_link` a function as
-/// for [`call_with_mixed`].
+/// The ref in `value` must be that of a collection of `table`.
 pub(crate) unsafe fn nested_to_json(
     table: TableRef,
     index: u64,
     value: &Mixed,
     out: &mut OStream,
     mode: i32,
-    print_link: FunctionRef,
+    print_link: LinkPrinter<'_>,
 ) {
     // SAFETY: same contract.
     unsafe {
@@ -117,26 +107,23 @@ pub(crate) unsafe fn element_to_json(
     value: &Mixed,
     out: &mut OStream,
     mode: i32,
-    print_link: FunctionRef,
+    print_link: LinkPrinter<'_>,
 ) {
     // SAFETY: same contract.
     unsafe {
         match value.data_type() {
-            data_type::TYPED_LINK => call_with_mixed(print_link, value), // Throws
+            data_type::TYPED_LINK => print_link(out, value), // Throws
             data_type::DICTIONARY | data_type::LIST => {
                 nested_to_json(table, index, value, out, mode, print_link); // Throws
             }
-            _ => mixed_to_json(value, out.as_mut_ptr(), mode),
+            _ => mixed_to_json(value, out, mode),
         }
     }
 }
 
 impl Dictionary {
     /// `to_json(out, mode, fn)`. `print_link` writes the links.
-    ///
-    /// # Safety
-    /// `print_link` must be a function that takes a `const Mixed&`.
-    pub(crate) unsafe fn to_json(&self, out: &mut OStream, mode: i32, print_link: FunctionRef) {
+    pub(crate) fn to_json(&self, out: &mut OStream, mode: i32, print_link: LinkPrinter<'_>) {
         if mode == L::JSONOutputMode_xjson_plus {
             out.write(b"{ \"$dictionary\": "); // Throws
         }
@@ -146,12 +133,10 @@ impl Dictionary {
                 out.write(b","); // Throws
             }
             let key = self.key(ndx); // Throws
-            // SAFETY: the key is in the dictionary.
-            unsafe { print_mixed(out.as_mut_ptr(), (&raw const key).cast()) }; // Throws
+            key.print(out); // Throws
             out.write(b":"); // Throws
             let value = self.value(ndx); // Throws
-            // SAFETY: same contract. The value is from the dictionary, and the table is that of the
-            // owner.
+            // SAFETY: the value is from the dictionary, and the table is that of the owner.
             unsafe { element_to_json(self.base().obj_table(), 0, &value, out, mode, print_link) }; // Throws
         }
         out.write(b"}"); // Throws

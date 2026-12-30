@@ -16,10 +16,9 @@ use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::array_string_short::StringData;
 use crate::array_timestamp::Timestamp;
-use crate::cxx::{operator_delete, operator_new, CxxObj};
-use crate::to_string::{
-    destroy_stringstream, ostream_insert, stringstream_ctor, stringstream_str, Ostream, STRINGSTREAM_WORDS,
-};
+use crate::cxx::{operator_delete, operator_new};
+use crate::printable::Print;
+use crate::to_string::written_into;
 use crate::abi::array::ArrayPtr;
 use crate::query_engine::*;
 use crate::query_engine::strings::{util_format, Printable};
@@ -30,7 +29,6 @@ use crate::unicode::std_string_from_bytes;
 use crate::array_integer::{
     find_first_in_range as int_null_find_first_in_range, int_find_first_in_range,
 };
-use crate::mixed::ostream_mixed;
 use crate::table::objects::is_nullable as table_is_nullable;
 pub(crate) use crate::serializer::describe_column;
 
@@ -39,37 +37,13 @@ pub(crate) trait Vt {
     fn vt() -> *const u8;
 }
 
-extern "C-unwind" {
-    #[link_name = "_ZNSo9_M_insertIlEERSoT_"]
-    fn ostream_insert_long(out: *mut Ostream, v: i64) -> *mut Ostream;
-}
-
-/// `std::stringstream ss; ss << value; return ss.str();` (the generic
-/// `serializer::print_value<T>`).
-///
-/// # Safety
-/// `ret` is storage for a `std::string`; `insert` writes only through the stream it is given.
-pub(crate) unsafe fn stream_to_string(ret: *mut u8, insert: impl FnOnce(*mut Ostream)) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut guard = CxxObj::<STRINGSTREAM_WORDS>::new();
-        let ss = guard.ptr();
-        stringstream_ctor(ss);
-        guard.constructed(destroy_stringstream);
-        insert(ss.add(L::StdStringstream_ostream).cast());
-        stringstream_str(ret, ss);
-        guard.destroy();
-        ret
-    }
-}
 /// # Safety
 /// `ret` is storage for a `std::string`.
 pub unsafe extern "C-unwind" fn print_value_long(ret: *mut u8, v: i64) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        stream_to_string(ret, |os| {
-            ostream_insert_long(os, v);
-        })
+        written_into(ret.cast(), |out| _ = out.long(v));
+        ret
     }
 }
 /// `ss << d` is `ss << d.to_string()`.
@@ -79,13 +53,8 @@ pub unsafe extern "C-unwind" fn print_value_long(ret: *mut u8, v: i64) -> *mut u
 pub unsafe extern "C-unwind" fn print_value_decimal(ret: *mut u8, v: Decimal128) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        stream_to_string(ret, |os| {
-            let mut t = Str::new();
-            crate::decimal128::to_string(t.ptr(), &v);
-            let g = StringGuard(t.ptr());
-            ostream_insert(os, crate::serializer::s_ptr(t.ptr()), crate::serializer::s_len(t.ptr()) as isize);
-            drop(g);
-        })
+        crate::decimal128::to_string(ret, &v);
+        ret
     }
 }
 /// `print_value(Mixed)` (generic: `ss << m`).
@@ -95,9 +64,8 @@ pub unsafe extern "C-unwind" fn print_value_decimal(ret: *mut u8, v: Decimal128)
 pub(crate) unsafe fn print_value_mixed(ret: *mut u8, m: *const Mixed) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        stream_to_string(ret, |os| {
-            ostream_mixed(os, m);
-        })
+        written_into(ret.cast(), |out| (*m).print(out));
+        ret
     }
 }
 

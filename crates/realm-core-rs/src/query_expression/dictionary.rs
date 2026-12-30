@@ -417,7 +417,7 @@ pub unsafe extern "C-unwind" fn columns_dictionary_description(ret: *mut u8, thi
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         let mut b = LocalString::new();
-        to_string_callback(b.ptr(), this.add(CD_PATH), printable_path_fun);
+        path_to_string(b.ptr(), this.add(CD_PATH));
         let gb = StringGuard(b.ptr());
         let mut a = LocalString::new();
         column_list_base_description(a.ptr(), this.add(CC_CLB), state);

@@ -10,7 +10,7 @@
 
 use crate::abi::layout as L;
 use crate::cxx::CxxObj;
-use crate::query_engine::{rd, LocalString};
+use crate::query_engine::rd;
 use crate::query_expression::{print_value_int, MT_NULL, MT_TYPED_LINK};
 use crate::serializer::{
     print_value_binary, print_value_bool, print_value_double, print_value_float, print_value_null,
@@ -18,27 +18,14 @@ use crate::serializer::{
     print_value_type_of_value, print_value_uuid,
 };
 use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool, TableRefRepr};
-use crate::to_string::{
-    destroy_stringstream, ostream_insert, release_stringstream_buf, stringstream_ctor, stringstream_str, Ostream,
-    STRINGSTREAM_WORDS,
-};
+use crate::printable::Print;
+use crate::to_string::written_into;
 use crate::unicode::std_string_from_bytes;
 
 const _: () = assert!(L::Mixed_SIZE == 24 && L::SerialisationState_group == 24);
 const _: () = assert!(L::SerialisationState_target_table == 32);
 
-use crate::geospatial::geospatial_ostream_insert as ostream_insert_geospatial;
 use crate::query_value::{ctor_attributes_c1, TypeOfValue};
-
-/// `os << mixed`.
-///
-/// # Safety
-///
-/// `os` is a live ostream and `m` a constructed `Mixed`.
-unsafe fn ostream_insert_mixed(os: *mut Ostream, m: *const u8) {
-    // SAFETY: the caller's contract.
-    unsafe { crate::mixed::ostream_mixed(os, m.cast()) };
-}
 
 /// What `Value<T>` needs from its element type.
 pub(crate) trait Elem {
@@ -49,28 +36,6 @@ pub(crate) trait Elem {
     /// `ret` is writable `std::string` storage, `v` a non-null `QueryValue`
     /// holding this element type and `state` a live `SerialisationState`.
     unsafe fn print(ret: *mut u8, v: *const u8, state: *mut u8);
-}
-
-/// `print_value<T>(value)`'s generic form: `std::stringstream ss; ss <<
-/// value; return ss.str();`. `insert` writes the value into the ostream;
-/// `before` runs between the stringstream's construction and the insert
-/// (where the argument expression was already evaluated, it is a no-op).
-///
-/// # Safety
-///
-/// `ret` is writable `std::string` storage.
-unsafe fn print_via_stringstream(ret: *mut u8, insert: impl FnOnce(*mut Ostream)) {
-    let mut guard = CxxObj::<STRINGSTREAM_WORDS>::new();
-    let ss = guard.ptr();
-    // SAFETY: `ss` is stringstream-sized storage, constructed before the
-    // guard owns it; the string is read out before the buffer is released.
-    unsafe {
-        stringstream_ctor(ss);
-        guard.constructed(destroy_stringstream);
-        insert(ss.add(L::StdStringstream_ostream).cast());
-        stringstream_str(ret, ss);
-        release_stringstream_buf(ss);
-    }
 }
 
 macro_rules! marker {
@@ -205,27 +170,17 @@ impl Elem for EMixed {
             if rd::<u32>(v, 0) == MT_TYPED_LINK {
                 print_value_obj_link(ret, rd(v, 8), rd::<u32>(v, 16) as u64, rd(state, L::SerialisationState_group));
             } else {
-                print_via_stringstream(ret, |os| {
-                    ostream_insert_mixed(os, v);
-                });
+                written_into(ret.cast(), |out| (*v.cast::<crate::types::Mixed>()).print(out));
             }
         }
     }
 }
 impl Elem for EDecimal {
-    /// `ss << d` is `ss << d.to_string()`: the temporary string is built
-    /// after the stringstream.
     unsafe fn print(ret: *mut u8, v: *const u8, _state: *mut u8) {
         // SAFETY: the trait contract: `v` holds this type, `ret` and `state` are live.
         unsafe {
             let dec: [u64; 2] = rd(v, 8);
-            print_via_stringstream(ret, |os| {
-                let mut s = LocalString::new();
-                crate::decimal128::to_string(s.ptr(), &crate::abi::decimal::Decimal128 { w: dec });
-                let g = crate::query_engine::StringGuard(s.ptr());
-                ostream_insert(os, crate::serializer::s_ptr(s.ptr()), crate::serializer::s_len(s.ptr()) as isize);
-                drop(g);
-            });
+            crate::decimal128::to_string(ret, &crate::abi::decimal::Decimal128 { w: dec });
         }
     }
 }
@@ -241,9 +196,7 @@ impl Elem for EGeospatial {
             let g = copy.ptr();
             super::geo::geospatial_copy(g, src);
             copy.constructed(crate::geospatial::geospatial_destroy);
-            print_via_stringstream(ret, |os| {
-                ostream_insert_geospatial(crate::to_string::OStream::from_raw(os), &*g.cast());
-            });
+            written_into(ret.cast(), |out| (*g.cast::<crate::geospatial::Geospatial>()).print(out));
         }
     }
 }

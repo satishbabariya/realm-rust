@@ -100,7 +100,7 @@ impl<'a> BackupHandler<'a> {
             if LogCategory::Storage.default_level() > level {
                 return;
             }
-            let age_arg = age.map_or(Printable::EMPTY, Printable::double);
+            let age_arg = age.map_or(Printable::Empty, Printable::double);
             let args = [Printable::bytes(&time), Printable::bytes(name.as_bytes()), age_arg];
             let args = if age.is_some() { &args[..] } else { &args[..2] };
             let write = |message: &[u8]| {

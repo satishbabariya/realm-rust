@@ -58,9 +58,8 @@ extern "C" {
 #[cold]
 fn terminate(message: &'static CStr, line: i64) -> ! {
     // `__FILE__` as the oracle was compiled.
-    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/util/thread.cpp\0");
-    // SAFETY: `message` and `FILE` end with a NUL, and the list of values is empty.
-    unsafe { util_terminate(message.as_ptr().cast(), FILE.as_ptr(), line, &mut [0, 0]) }
+    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/util/thread.cpp");
+    util_terminate(message, FILE, line)
 }
 
 /// The shared shape of `{Mutex,CondVar}::{init_failed,attr_init_failed}`.
@@ -76,14 +75,6 @@ fn init_error(err: c_int, what: &[u8]) -> ! {
 #[cold]
 fn throw_not_recoverable() -> ! {
     throw_foreign(Class::StdException, b"Failed to recover consistent state of shared memory")
-}
-
-// --- Thread -----------------------------------------------------------------
-
-/// `bool Thread::get_name(std::string&) noexcept`: compiled without
-/// `REALM_HAVE_PTHREAD_GETNAME`/`_GNU_SOURCE`, so it reports no name.
-pub extern "C" fn thread_get_name(_name: *mut u8) -> bool {
-    false
 }
 
 // --- Mutex ------------------------------------------------------------------

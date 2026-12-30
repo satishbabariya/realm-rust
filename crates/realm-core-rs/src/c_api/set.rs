@@ -18,7 +18,7 @@ use crate::terminate::terminate;
 /// `realm_set_t`
 type SetHandle = CollectionHandle<Set>;
 
-const SET_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/set.cpp\0");
+const SET_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/set.cpp");
 
 /// `bool realm_set_size(const realm_set_t*, size_t* out_size)`
 #[no_mangle]
@@ -30,8 +30,7 @@ pub(crate) extern "C-unwind" fn realm_set_size(set: &SetHandle, out_size: Option
 /// `REALM_TERMINATE("Not implemented yet")`.
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_set_get_property(_set: *const u8, _out: *mut u8) -> bool {
-    // SAFETY: both strings end with a NUL, and there are no values.
-    unsafe { terminate(c"Not implemented yet".as_ptr().cast(), SET_CPP.as_ptr(), 19, &mut [0; 2]) }
+    terminate(c"Not implemented yet", SET_CPP, 19)
 }
 
 /// `bool realm_set_get(const realm_set_t*, size_t index, realm_value_t* out_value)`

@@ -50,7 +50,7 @@ pub(crate) mod windows;
 
 use windows::WriteWindowMgr;
 
-const GROUP_WRITER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/group_writer.cpp\0");
+const GROUP_WRITER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/group_writer.cpp");
 
 const FILE_SIZE_NDX: usize = L::Group_s_file_size_ndx;
 const FREE_POS_NDX: usize = L::Group_s_free_pos_ndx;
@@ -65,9 +65,7 @@ const EVACUATION_NDX: usize = L::Group_s_evacuation_point_ndx;
 /// `REALM_ASSERT_RELEASE(condition)`
 fn check(condition: bool, message: &CStr, line: i64) {
     if !condition {
-        let mut none = [0usize; 2];
-        // SAFETY: the strings end with a NUL.
-        unsafe { crate::terminate::terminate(message.as_ptr().cast(), GROUP_WRITER_CPP.as_ptr(), line, &mut none) }
+        crate::terminate::terminate(message, GROUP_WRITER_CPP, line)
     }
 }
 
@@ -87,10 +85,7 @@ fn check_aligned(value: usize, message: &CStr, line: i64, name: &CStr) {
 
 #[cold]
 fn fail(message: &CStr, line: i64, names: &CStr, values: &[Printable]) -> ! {
-    let (message, names) = (message.as_ptr().cast(), names.as_ptr().cast());
-    let mut list = [values.as_ptr() as usize, values.len()];
-    // SAFETY: the strings end with a NUL, and this is the `initializer_list` of the values.
-    unsafe { crate::terminate::terminate_with_info(message, GROUP_WRITER_CPP.as_ptr(), line, names, &mut list) }
+    crate::terminate::terminate_with_info(message, GROUP_WRITER_CPP, line, names, values)
 }
 
 // --- Free space ------------------------------------------------------------------------

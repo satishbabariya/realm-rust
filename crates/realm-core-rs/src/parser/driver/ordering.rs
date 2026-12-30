@@ -16,7 +16,7 @@ const DN_SORT_DISTINCT: i32 = 1;
 const DN_LIMIT_TYPE: i32 = 2;
 const ATTR_DICTIONARY: i64 = 1 << 28;
 
-const PATH_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/path.hpp\0");
+const PATH_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/path.hpp");
 
 /// `~LinkChain()`: only its column vector owns anything.
 struct LinkChainGuard([u64; 8]);
@@ -69,8 +69,7 @@ pub(crate) unsafe fn descriptor_ordering_node_visit(this: *mut u8, drv: *mut u8)
                 for ndx_in_path in 0..n {
                     let pe = path.begin.add(ndx_in_path * PE_SIZE);
                     if rd::<i32>(pe, PE_TYPE) != L::PathElement_Type_key {
-                        let mut empty = [0usize; 2];
-                        super::cols::util_terminate(c"Assertion failed: is_key()".as_ptr().cast(), PATH_HPP.as_ptr(), 143, &mut empty);
+                        super::cols::util_terminate(c"Assertion failed: is_key()", PATH_HPP, 143);
                     }
                     let mut prop_name = LocalString::new();
                     super::cols::parser_driver_translate(prop_name.ptr(), drv, lc, pe);

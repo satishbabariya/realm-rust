@@ -21,10 +21,8 @@ use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
 use crate::lst::{Lst, LstE};
 use crate::obj::Obj;
-use crate::path_element::{Path, PathElement};
 use crate::set::lnk_set::LnkSet;
 use crate::throw::{throw, Class};
-use crate::to_string::OStream;
 use set_t::{Set, SetElem};
 pub(crate) use crate::types::Mixed as M;
 
@@ -84,26 +82,6 @@ pub fn check_column_type_objkey(col: i64) {
 // ---------------------------------------------------------------------------
 // Path and StablePath
 
-/// `std::ostream& operator<<(std::ostream&, const PathElement&)`
-///
-/// # Safety
-/// `os` must be a `std::ostream` that nothing else uses, and `e` a `PathElement`.
-pub unsafe fn ostream_path_element(os: *mut u8, e: *const u8) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { (*e.cast::<PathElement>()).write_to(OStream::from_raw(os.cast())) } // Throws
-    os
-}
-
-/// `std::ostream& operator<<(std::ostream&, const Path&)`
-///
-/// # Safety
-/// `os` must be a `std::ostream` that nothing else uses, and `path` a `std::vector<PathElement>`.
-pub unsafe fn ostream_path(os: *mut u8, path: *const u8) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { (*path.cast::<Path>()).write_to(OStream::from_raw(os.cast())) } // Throws
-    os
-}
-
 // ---------------------------------------------------------------------------
 // Keys of nested collections
 
@@ -161,10 +139,8 @@ impl Make<'_> {
 }
 
 fn unsupported_column_type() -> ! {
-    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/collection_parent.cpp\0");
-    let mut empty = [0usize; 2];
-    // SAFETY: both are C strings, and there are no values to print.
-    unsafe { crate::terminate::terminate(c"Unsupported column type.".as_ptr().cast(), FILE.as_ptr(), 127, &mut empty) }
+    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/collection_parent.cpp");
+    crate::terminate::terminate(c"Unsupported column type.", FILE, 127)
 }
 
 /// The class of collection for the type of a column. `$make` is a [`Make`], and `$new` puts the

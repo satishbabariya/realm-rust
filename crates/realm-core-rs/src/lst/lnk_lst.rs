@@ -16,7 +16,8 @@ use crate::table::{Table, TableVersion, TableVersions};
 use crate::terminate::terminate;
 use crate::throw::{throw_format, Class};
 use crate::to_string::{string_printable, OStream};
-use crate::types::{data_type, FunctionRef, Mixed, ObjLink};
+use crate::dictionary::json::LinkPrinter;
+use crate::types::{data_type, Mixed, ObjLink};
 
 const NULL_KEY: i64 = -1;
 
@@ -219,9 +220,8 @@ impl LnkLst {
 #[cold]
 fn not_implemented(line: i64) -> ! {
     // `__FILE__` as the oracle was compiled.
-    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/list.hpp\0");
-    // SAFETY: the message and `FILE` end with a NUL, and the list of values is empty.
-    unsafe { terminate(c"Not implemented yet".as_ptr().cast(), FILE.as_ptr(), line, &mut [0, 0]) }
+    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/list.hpp");
+    terminate(c"Not implemented yet", FILE, line)
 }
 
 impl CollectionBase for LnkLst {
@@ -266,9 +266,8 @@ impl CollectionBase for LnkLst {
         self.update_if_needed()
     }
 
-    unsafe fn to_json(&self, out: &mut OStream, mode: i32, print_link: FunctionRef) {
-        // SAFETY: same contract.
-        unsafe { list_to_json(&self.list, out, mode, print_link) }
+    fn to_json(&self, out: &mut OStream, mode: i32, print_link: LinkPrinter<'_>) {
+        list_to_json(&self.list, out, mode, print_link)
     }
 
     /// The indices of the unresolved links are not those of the new content then.

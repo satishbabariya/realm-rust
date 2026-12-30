@@ -12,13 +12,13 @@ use super::{COL_ATTR_SET, M};
 use crate::bpt::{Bpt, Tree};
 use crate::collection::base::{Aggregate, CollectionBase, CollectionBaseImpl, CollectionType, SetBase, TreeCell, UpdateStatus};
 use crate::collection::{do_init_from_parent, out_of_bounds};
+use crate::dictionary::json::LinkPrinter;
 use crate::error_codes::code;
 use crate::lst::{LstE};
 use crate::obj::Obj;
 use crate::set::{set_to_json, throw_invalid_null};
 use crate::throw::{throw, Class};
 use crate::to_string::OStream;
-use crate::types::FunctionRef;
 
 /// `std::pair<size_t, bool>`
 #[derive(Clone, Copy)]
@@ -360,9 +360,8 @@ impl<E: SetElem> CollectionBase for Set<E> {
     fn update_if_needed(&self) -> UpdateStatus {
         self.update_if_needed()
     }
-    unsafe fn to_json(&self, out: &mut OStream, mode: i32, print_link: FunctionRef) {
-        // SAFETY: same contract.
-        unsafe { set_to_json(self, out, mode, print_link) }
+    fn to_json(&self, out: &mut OStream, mode: i32, print_link: LinkPrinter<'_>) {
+        set_to_json(self, out, mode, print_link)
     }
     fn as_set(&self) -> Option<&dyn SetBase> {
         Some(self)

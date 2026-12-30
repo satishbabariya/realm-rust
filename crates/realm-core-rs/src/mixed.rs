@@ -50,7 +50,8 @@ use crate::serializer::{
 };
 use crate::table::aggregates::{mixed_decimal, mixed_double, mixed_float};
 use crate::terminate::terminate as util_terminate;
-use crate::to_string::{ostringstream_str_of, stringstream_str_of, OStream, Ostream};
+use crate::printable::Print;
+use crate::to_string::{written_into, OStream};
 use crate::types::{data_type, Mixed, StringData, Timestamp};
 use crate::uuid::UuidV;
 
@@ -66,9 +67,8 @@ const SORTING_RANK: [i32; 23] = [-1, 1, 0, 2, -1, 3, -1, -1, -1, 4, 1, 1, 1, 8, 
 #[cold]
 fn unsupported(msg: &'static CStr, line: i64) -> ! {
     /// `__FILE__` of mixed.cpp as the oracle was compiled.
-    const MIXED_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/mixed.cpp\0");
-    // SAFETY: both are C strings, and the list of values is empty.
-    unsafe { util_terminate(msg.as_ptr().cast(), MIXED_CPP.as_ptr(), line, &mut [0, 0]) }
+    const MIXED_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/mixed.cpp");
+    util_terminate(msg, MIXED_CPP, line)
 }
 
 // --- the value ------------------------------------------------------------------
@@ -454,7 +454,7 @@ unsafe fn print_value_obj_link(ret: *mut u8, m: &Mixed) {
         out.write(b"ObjKey(").long(link.key).write(b")").put(b'}');
     };
     // SAFETY: same contract.
-    unsafe { stringstream_str_of(ret.cast(), print) } // Throws
+    unsafe { written_into(ret.cast(), print) } // Throws
 }
 
 /// `out << m`
@@ -520,14 +520,11 @@ unsafe fn print_mixed(out: &mut OStream, m: &Mixed) {
     out.write(text); // Throws
 }
 
-/// `std::ostream& operator<<(std::ostream&, const Mixed&)`
-///
-/// # Safety
-/// `out` must be a constructed `std::ostream`, and `m` readable. Else as for [`compare`].
-pub unsafe fn ostream_mixed(out: *mut Ostream, m: *const Mixed) -> *mut Ostream {
-    // SAFETY: same contract.
-    unsafe { print_mixed(OStream::from_raw(out), &*m) }; // Throws
-    out
+impl Print for Mixed {
+    fn print(&self, out: &mut OStream) {
+        // SAFETY: a string in it is that of a live object, or of the caller.
+        unsafe { print_mixed(out, self) } // Throws
+    }
 }
 
 /// A binary as `"01 02 ... "`, with 3 characters for each byte, and at most `max_size` of those.
@@ -566,14 +563,14 @@ pub unsafe extern "C" fn to_string(ret: *mut u8, this: &Mixed, max_size: usize) 
             }
             data_type::BINARY => {
                 let data = this.data_val().unwrap_or_default();
-                ostringstream_str_of(string, |out| print_hex(out, data, max_size));
+                written_into(string, |out| print_hex(out, data, max_size));
             }
             data_type::TIMESTAMP => {
                 let (seconds, nanoseconds) = this.timestamp_val();
                 let value = Timestamp { seconds, nanoseconds, is_null: false };
                 StdString::construct_from(string, timestamp_text(&value, &mut [0; 32]).to_bytes());
             }
-            _ => ostringstream_str_of(string, |out| print_mixed(out, this)),
+            _ => written_into(string, |out| this.print(out)),
         }
     }
     ret

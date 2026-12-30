@@ -543,19 +543,7 @@ unsafe fn value_int_value_to_string(ret: *mut u8, vb: *const u8, i: usize) {
 pub(crate) unsafe fn print_value_int(ret: *mut u8, v: i64) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        use crate::cxx::CxxObj;
-        use crate::to_string::{
-            destroy_stringstream, ostream_insert_long, release_stringstream_buf, stringstream_ctor, stringstream_str,
-            STRINGSTREAM_WORDS,
-        };
-        let mut guard = CxxObj::<STRINGSTREAM_WORDS>::new();
-        let ss = guard.ptr();
-        stringstream_ctor(ss);
-        guard.constructed(destroy_stringstream);
-        ostream_insert_long(ss.add(L::StdStringstream_ostream).cast(), v);
-        stringstream_str(ret, ss);
-        release_stringstream_buf(ss);
-        // ss is destroyed here (or during unwinding).
+        crate::to_string::written_into(ret.cast(), |out| _ = out.long(v));
     }
 }
 

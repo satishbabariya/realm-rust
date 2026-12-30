@@ -47,8 +47,8 @@ const PAYLOAD_ARRAY: usize = 8;
 
 const _: () = assert!(L::Obj_SIZE == 64);
 
-static QUERY_EXPRESSION_CPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/query_expression.cpp\0").as_bytes();
-static QUERY_EXPRESSION_HPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/query_expression.hpp\0").as_bytes();
+const QUERY_EXPRESSION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/query_expression.cpp");
+const QUERY_EXPRESSION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/query_expression.hpp");
 
 /// `util::FunctionRef<bool(ObjKey)>`: the callable's address and the
 /// trampoline, passed by value in two registers.
@@ -409,8 +409,7 @@ pub unsafe extern "C-unwind" fn link_map_set_cluster(lm: *mut u8, cluster: *cons
                 Kind::Backlink
             }
             _ => {
-                let mut list = [0usize; 2];
-                util_terminate(c"Unreachable code".as_ptr().cast(), QUERY_EXPRESSION_HPP.as_ptr(), 0x63e, &mut list)
+                util_terminate(c"Unreachable code", QUERY_EXPRESSION_HPP, 0x63e)
             }
         };
         crate::cluster::Cluster::from_ptr(cluster).init_leaf(lm_col(lm, 0), crate::cluster::leaf::Leaf::from_ptr(leaf, kind));
@@ -427,17 +426,7 @@ fn leaf_array(lm: *const u8) -> ArrayPtr {
 // ---------------------------------------------------------------------------
 
 fn terminate_map_links() -> ! {
-    let mut list = [0usize; 2];
-    // SAFETY: the message and file name are NUL-terminated; `list` is an
-    // empty argument list.
-    unsafe {
-        util_terminate(
-            c"Invalid column type in LinkMap::map_links()".as_ptr().cast(),
-            QUERY_EXPRESSION_CPP.as_ptr(),
-            0x82,
-            &mut list,
-        )
-    }
+    util_terminate(c"Invalid column type in LinkMap::map_links()", QUERY_EXPRESSION_CPP, 0x82)
 }
 
 /// `bool LinkMap::map_links(size_t column, ObjKey key, LinkMapFunction) const`

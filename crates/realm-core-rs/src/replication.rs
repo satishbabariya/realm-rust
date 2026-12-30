@@ -31,7 +31,6 @@ use core::ffi::CStr;
 use std::sync::Arc;
 use crate::abi::layout as L;
 use crate::collection::base::CollectionBase;
-use crate::collection_parent::ostream_path;
 use crate::db::Db;
 use crate::group::Group;
 use crate::history::History;
@@ -43,10 +42,10 @@ use crate::obj::Obj;
 use crate::path_element::Path;
 use crate::table::columns::get_opposite_table;
 use crate::table::objects::{
-    class_name_of, get_class_name, get_index_in_group, get_primary_key, print_mixed, print_obj_key,
+    class_name_of, get_class_name, get_index_in_group, get_primary_key, print_mixed,
 };
 use crate::table::{
-    col_attrs, col_type, table_type_out, Table, ATTR_COLLECTION, ATTR_DICTIONARY, ATTR_LIST, COLKEY_NULL,
+    col_attrs, col_type, Table, ATTR_COLLECTION, ATTR_DICTIONARY, ATTR_LIST, COLKEY_NULL,
 };
 use crate::to_string::{string_printable, with_built_string, with_format};
 use crate::transact_log::{Arg, StableIndex, TransactLog};
@@ -63,19 +62,14 @@ fn log(logger: &Logger, level: i32, fmt: &CStr, args: &[Printable]) {
     logger.log_format(LogCategory::Object, level, fmt, args); // Throws
 }
 
-/// `Printable(const Path&)`
-pub(crate) fn print_path(path: &Path) -> Printable<'_> {
-    // SAFETY: the stream and the path are constructed.
-    Printable::with(path, |out, path| unsafe {
-        ostream_path(out.as_mut_ptr().cast(), core::ptr::from_ref(path).cast()); // Throws
-    })
-}
-
 /// `Printable(const Table::Type&)`
-pub(crate) fn print_table_type(table_type: &u8) -> Printable<'_> {
-    // SAFETY: the stream is constructed.
-    Printable::with(table_type, |out, table_type| unsafe {
-        table_type_out(out.as_mut_ptr(), u32::from(*table_type)); // Throws
+pub(crate) fn print_table_type(table_type: u8) -> Printable<'static> {
+    Printable::bytes(match table_type {
+        0 => b"TopLevel",
+        1 => b"Embedded",
+        2 => b"TopLevelAsymmetric",
+        // The type has two bits.
+        _ => b"Invalid table type: \x03",
     })
 }
 
@@ -386,7 +380,7 @@ impl Replication {
             let name = string_printable(name);
             // Throws
             if table_type == L::Table_Type_Embedded {
-                log(logger, DEBUG, c"Add %1 class '%2'", &[print_table_type(&table_type), name]);
+                log(logger, DEBUG, c"Add %1 class '%2'", &[print_table_type(table_type), name]);
             } else {
                 log(logger, DEBUG, c"Add class '%1'", &[name]);
             }
@@ -409,7 +403,7 @@ impl Replication {
             // SAFETY: the name of a class is readable.
             let class_name = unsafe { class_name_of(name) };
             log(logger, DEBUG, c"Add %1 class '%2' with primary key property '%3' of %4", &[
-                print_table_type(&table_type),
+                print_table_type(table_type),
                 string_printable(class_name),
                 string_printable(pk_name),
                 print_data_type(pk_type),
@@ -537,7 +531,7 @@ impl Replication {
                 let primary_key = get_primary_key(table, key);
                 log(logger, DEBUG, c"Remove object '%1' with primary key %2", &[class_name, print_mixed(&primary_key)]);
             } else {
-                log(logger, DEBUG, c"Remove object '%1'[%2]", &[class_name, print_obj_key(&key)]);
+                log(logger, DEBUG, c"Remove object '%1'[%2]", &[class_name, Printable::ObjKey(key)]);
             }
         }
         self.select_table(table); // Throws
@@ -589,7 +583,7 @@ impl Replication {
                     );
                 }
             } else {
-                log(logger, DEBUG, c"Mutating anonymous object '%1'[%2]", &[class_name, print_obj_key(&key)]);
+                log(logger, DEBUG, c"Mutating anonymous object '%1'[%2]", &[class_name, Printable::ObjKey(key)]);
             }
         }
         newly_created
@@ -650,7 +644,7 @@ impl Replication {
                 log(logger, TRACE, c"   Linking object '%1' with primary key %2 from '%3'", &args);
             } else {
                 // As in C++, self is the key of the object with the link.
-                log(logger, TRACE, c"   Linking object '%1'[%2] from '%3'", &[class_name, print_obj_key(&key), column]);
+                log(logger, TRACE, c"   Linking object '%1'[%2] from '%3'", &[class_name, Printable::ObjKey(key), column]);
             }
         });
     }
@@ -687,7 +681,7 @@ impl Replication {
         let col_key = first_column(&path);
         let table = collection.table(); // Throws
         name_first_element(&mut path, table); // Throws
-        let (operation, path) = (print_cstr(operation), print_path(&path));
+        let (operation, path) = (print_cstr(operation), Printable::Value(&path));
 
         let log_at = |position: &[u8]| {
             let position = Printable::bytes(position);
@@ -709,7 +703,7 @@ impl Replication {
                     let args = [operation, class_name, print_mixed(&primary_key), path, position];
                     log(logger, TRACE, c"   %1 object '%2' with primary key %3 in %4%5", &args);
                 } else {
-                    let args = [operation, class_name, print_obj_key(&link), path, position];
+                    let args = [operation, class_name, Printable::ObjKey(link), path, position];
                     log(logger, TRACE, c"   %1 object '%2'[%3] in %4%5", &args);
                 }
             }); // Throws
@@ -752,7 +746,7 @@ impl Replication {
         self.append_at(list, L::Instruction_CollectionErase, || list.translate_index(ndx)); // Throws
         if let Some(logger) = self.would_log(TRACE) {
             let path = named_path(list); // Throws
-            let args = [print_path(&path), Printable::uint(ndx as u64)];
+            let args = [Printable::Value(&path), Printable::uint(ndx as u64)];
             log(logger, TRACE, c"   Erase '%1' at position %2", &args); // Throws
         }
     }
@@ -770,7 +764,7 @@ impl Replication {
         }
         if let Some(logger) = self.would_log(TRACE) {
             let path = named_path(list); // Throws
-            let args = [Printable::uint(from as u64), Printable::uint(to as u64), print_path(&path)];
+            let args = [Printable::uint(from as u64), Printable::uint(to as u64), Printable::Value(&path)];
             log(logger, TRACE, c"   Move %1 to %2 in '%3'", &args); // Throws
         }
     }
@@ -798,7 +792,7 @@ impl Replication {
     pub(crate) fn list_clear(&self, list: &dyn CollectionBase) {
         self.append_at(list, L::Instruction_CollectionClear, || list.len()); // Throws
         if let Some(logger) = self.would_log(TRACE) {
-            log(logger, TRACE, c"   Clear '%1'", &[print_path(&named_path(list))]); // Throws
+            log(logger, TRACE, c"   Clear '%1'", &[Printable::Value(&named_path(list))]); // Throws
         }
     }
 
@@ -863,7 +857,7 @@ impl Replication {
         self.append_at(dictionary, L::Instruction_CollectionErase, || ndx); // Throws
         if let Some(logger) = self.would_log(TRACE) {
             let path = named_path(dictionary); // Throws
-            let args = [print_mixed(&key), print_path(&path)];
+            let args = [print_mixed(&key), Printable::Value(&path)];
             log(logger, TRACE, c"   Erase %1 from '%2'", &args); // Throws
         }
     }

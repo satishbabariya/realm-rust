@@ -8,18 +8,13 @@ pub(crate) use crate::error::Class;
 
 use crate::error::Error;
 use crate::error_codes::code;
-use crate::to_string::with_format;
+pub(crate) use crate::to_string::format;
 use crate::types::Printable;
 
 /// `throw Class(code, message)`
 #[cold]
 pub(crate) fn throw(class: Class, code: i32, message: &[u8]) -> ! {
     Error::new(class, code, message).throw()
-}
-
-/// `util::format(fmt, args...)`. The format may use no more than `args`.
-pub(crate) fn format(fmt: &CStr, args: &[Printable]) -> Vec<u8> {
-    with_format(fmt, args, <[u8]>::to_vec) // Throws
 }
 
 /// `throw Class(code, util::format(fmt, args...))`. The format may use no more than `args`.

@@ -11,7 +11,8 @@ use crate::obj_list::ObjList;
 use crate::table::objects::batch_erase_rows;
 use crate::table::{Table, TableVersion, TableVersions};
 use crate::to_string::{string_printable, OStream};
-use crate::types::{data_type, FunctionRef, Mixed, ObjLink};
+use crate::dictionary::json::LinkPrinter;
+use crate::types::{data_type, Mixed, ObjLink};
 
 /// `LnkSet`: the accessor for a set of links to one table. It must stay in place, as a [`Set`].
 pub(crate) struct LnkSet {
@@ -189,9 +190,8 @@ impl CollectionBase for LnkSet {
         self.update_if_needed()
     }
 
-    unsafe fn to_json(&self, out: &mut OStream, mode: i32, print_link: FunctionRef) {
-        // SAFETY: same contract.
-        unsafe { set_to_json(&self.set, out, mode, print_link) }
+    fn to_json(&self, out: &mut OStream, mode: i32, print_link: LinkPrinter<'_>) {
+        set_to_json(&self.set, out, mode, print_link)
     }
 
     /// The indices of the unresolved links are not those of the new content then.

@@ -11,13 +11,11 @@ use crate::abi::layout as L;
 use crate::cxx::{operator_new, CxxObj};
 use crate::serializer::{s_append, s_bytes};
 use crate::table_ref::{TableRefRepr};
-use crate::to_string::{
-    destroy_stringstream, stringstream_ctor, stringstream_str, STRINGSTREAM_WORDS,
-};
+use crate::to_string::{format_into, written_into};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
-use crate::collection_parent::ostream_path_element as ostream_insert_path_element;
+use crate::path_element::PathElement;
+use crate::printable::Print;
 use crate::serializer::get_column_name as state_get_column_name_raw;
-use crate::to_string::format as util_format;
 
 const ECK: usize = L::ExtendedColumnKey_SIZE;
 const PE_OFF: usize = L::ExtendedColumnKey_m_index;
@@ -445,12 +443,7 @@ unsafe fn append_index_description(description: *mut u8, this: *const u8) {
         let mut formatted = CxxObj::<STR_WORDS>::new();
         {
             let s = printed.ptr();
-            let printable: [u64; 3] = [
-                L::Printable_Type_String as u64,
-                *fld::<usize>(s, L::StdString_len) as u64,
-                *fld::<*const u8>(s, L::StdString_ptr) as u64,
-            ];
-            util_format(formatted.ptr(), b"[%1]\0".as_ptr(), printable.as_ptr().cast(), 1);
+            format_into(formatted.ptr().cast(), c"[%1]", &[crate::types::Printable::bytes(s_bytes(s))]);
         }
         formatted.constructed(std_string_dispose);
         s_append(description, s_bytes(formatted.ptr()));
@@ -502,12 +495,7 @@ pub unsafe extern "C-unwind" fn eck_get_description_state(
 unsafe fn print_value_path_element(ret: *mut u8, pe: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let mut ss = CxxObj::<STRINGSTREAM_WORDS>::new();
-        stringstream_ctor(ss.ptr());
-        ss.constructed(destroy_stringstream);
-        ostream_insert_path_element(ss.ptr().add(L::StdStringstream_ostream), pe);
-        stringstream_str(ret, ss.ptr());
-        ss.destroy();
+        written_into(ret.cast(), |out| (*pe.cast::<PathElement>()).print(out));
     }
 }
 

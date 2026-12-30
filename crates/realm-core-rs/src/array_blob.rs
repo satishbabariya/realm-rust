@@ -206,16 +206,7 @@ pub unsafe extern "C-unwind" fn blob_replace(
     }
 
     // REALM_UNREACHABLE() calls util::terminate in every build type.
-    let mut empty: [usize; 2] = [0, 0];
-    // SAFETY: both strings end with a zero byte, and the info list is empty.
-    unsafe {
-        crate::terminate::terminate(
-            c"Unreachable code".as_ptr().cast(),
-            c"array_blob.rs".as_ptr().cast(),
-            line!() as i64,
-            &mut empty,
-        )
-    }
+    crate::terminate::terminate(c"Unreachable code", "array_blob.rs", line!() as i64)
 }
 
 /// `ref_type ArrayBlob::replace(size_t begin, size_t end, const char* data,

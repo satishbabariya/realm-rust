@@ -21,7 +21,7 @@ use crate::terminate::terminate;
 type ListHandle = CollectionHandle<List>;
 type DictionaryHandle = CollectionHandle<Dictionary>;
 
-const LIST_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/list.cpp\0");
+const LIST_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/list.cpp");
 
 /// `bool realm_list_size(const realm_list_t*, size_t* out_size)`
 #[no_mangle]
@@ -33,8 +33,7 @@ pub(crate) extern "C-unwind" fn realm_list_size(list: &ListHandle, out_size: Opt
 /// `REALM_TERMINATE("Not implemented yet.")`.
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_list_get_property(_list: *const u8, _out: *mut u8) -> bool {
-    // SAFETY: both strings end with a NUL, and there are no values.
-    unsafe { terminate(c"Not implemented yet.".as_ptr().cast(), LIST_CPP.as_ptr(), 38, &mut [0; 2]) }
+    terminate(c"Not implemented yet.", LIST_CPP, 38)
 }
 
 /// `bool realm_list_get(const realm_list_t*, size_t index, realm_value_t* out_value)`

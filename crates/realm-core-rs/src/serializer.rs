@@ -25,14 +25,14 @@ use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new, with_object, with_string, StdStringObj};
 use crate::group::Group;
 use crate::libstdcxx::{StdString, StdVec};
-use crate::mixed::ostream_mixed;
+use crate::printable::Print;
 use crate::object_id::ObjectIdV;
 use crate::query_expression::link_map::link_map_description;
 use crate::query_value::TypeOfValue;
 use crate::table::objects::{find_backlink_origin, get_class_name, get_name};
 use crate::table::{Table, COLKEY_NULL};
 use crate::throw::{throw, Class};
-use crate::to_string::{format, ostringstream_str_of, stringstream_str_of_outlined, string_printable, OStream};
+use crate::to_string::{format_into, string_printable, written_into, OStream};
 use crate::types::{ObjLink, Printable, TableRef, Timestamp};
 use crate::uuid::UuidV;
 
@@ -310,8 +310,9 @@ pub unsafe fn print_value_binary(ret: *mut u8, data: *const u8, size: usize) -> 
         };
         with_result(print, |text| {
             let values = [text_printable(text)];
-            format(ret, c"binary(%1)".as_ptr().cast(), values.as_ptr(), values.len()) // Throws
-        })
+            format_into(ret.cast(), c"binary(%1)", &values); // Throws
+        });
+        ret
     }
 }
 
@@ -329,14 +330,14 @@ pub unsafe extern "C" fn print_value_bool(ret: *mut u8, b: i32) -> *mut u8 {
 ///
 /// # Safety
 /// As for [`return_text`].
-unsafe fn print_with_nan_check(ret: *mut u8, val: f64, precision: i64) -> *mut u8 {
+unsafe fn print_with_nan_check(ret: *mut u8, val: f64, precision: usize) -> *mut u8 {
     // SAFETY: same contract.
     unsafe {
         if val.is_nan() {
             return return_text(ret, if val.is_sign_negative() { b"-nan" } else { b"nan" });
         }
-        stringstream_str_of_outlined(ret.cast(), |out| {
-            out.ios().set_precision(precision);
+        written_into(ret.cast(), |out| {
+            out.set_precision(precision);
             out.double(val); // Throws
         });
     }
@@ -466,8 +467,8 @@ pub unsafe fn print_value_timestamp(ret: *mut u8, w0: u64, w1: u64) -> *mut u8 {
         if (w1 >> 32) as u8 != 0 {
             return return_text(ret, b"NULL");
         }
-        stringstream_str_of_outlined(ret.cast(), |out| {
-            out.write(b"T").long(w0 as i64).write(b":").int(w1 as i32); // Throws
+        written_into(ret.cast(), |out| {
+            out.write(b"T").long(w0 as i64).write(b":").long(i64::from(w1 as i32)); // Throws
         });
     }
     ret
@@ -515,7 +516,7 @@ pub unsafe fn print_value_obj_key(ret: *mut u8, key: i64) -> *mut u8 {
         }
     };
     // SAFETY: same contract.
-    unsafe { stringstream_str_of_outlined(ret.cast(), print) }; // Throws
+    unsafe { written_into(ret.cast(), print) }; // Throws
     ret
 }
 
@@ -540,7 +541,7 @@ pub unsafe extern "C-unwind" fn print_value_obj_link(
         let with_key = table.filter(|table| table.primary_key_col() != COLKEY_NULL);
         if let Some((table, object)) = with_key.and_then(|table| Some((table, table.clusters.find(link.key)?))) {
             let primary_key = object.value(table.primary_key_col()); // Throws
-            ostringstream_str_of(ret.cast(), |out| {
+            written_into(ret.cast(), |out| {
                 out.write(b"obj("); // Throws
                 let name = get_name(table);
                 let print = |text| {
@@ -548,12 +549,12 @@ pub unsafe extern "C-unwind" fn print_value_obj_link(
                 };
                 with_result(print, |name| {
                     out.write(name.as_bytes()).write(b","); // Throws
-                    ostream_mixed(out.as_mut_ptr(), &primary_key); // Throws
+                    primary_key.print(out); // Throws
                     out.put(b')'); // Throws
                 });
             });
         } else {
-            stringstream_str_of_outlined(ret.cast(), |out| {
+            written_into(ret.cast(), |out| {
                 out.write(b"L").ulong(u64::from(link.table)).write(b":").long(link.key); // Throws
             });
         }
@@ -642,7 +643,7 @@ impl SerialisationState {
                 let build = |name: *mut u8| self.column_name(name, origin, origin_col); // Throws
                 with_result(build, |name| {
                     let values = [string_printable(class_name), text_printable(name)];
-                    format(ret, c"@links.%1.%2".as_ptr().cast(), values.as_ptr(), values.len()); // Throws
+                    format_into(ret.cast(), c"@links.%1.%2", &values); // Throws
                 });
             } else if col_key == COLKEY_NULL {
                 return_text(ret, b"");

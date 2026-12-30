@@ -6,7 +6,7 @@ use std::any::Any;
 use std::sync::{Arc, Mutex, PoisonError};
 
 #[cfg(not(test))]
-use crate::terminate::terminate_at;
+use crate::terminate::terminate;
 
 /// `util::Scheduler`
 ///
@@ -64,9 +64,9 @@ pub(crate) fn make_frozen(version: u64) -> Arc<dyn Scheduler> {
 /// `Scheduler::make_default()`: stops the process, because this platform has none, and the C API cannot set one.
 #[cfg(not(test))]
 pub(crate) fn make_default() -> Arc<dyn Scheduler> {
-    terminate_at(
+    terminate(
         c"No built-in scheduler implementation for this platform. Register your own with Scheduler::set_default_factory()",
-        concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/util/scheduler.cpp\0"),
+        concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/util/scheduler.cpp"),
         142,
     )
 }

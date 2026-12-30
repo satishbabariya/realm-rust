@@ -13,7 +13,6 @@ use crate::query_engine::strings::{eck_destroy, ECK_INDEX, ECK_SIZE};
 use crate::query_expression::NewGuard;
 use crate::query_engine::std_string_from_bytes;
 use crate::serializer::{s_assign, s_len};
-use crate::collection_parent::ostream_path_element;
 use crate::table::columns::get_opposite_column as table_get_opposite_column;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 
@@ -89,23 +88,14 @@ fn sd(b: &[u8]) -> StringData {
     StringData { data: b.as_ptr(), size: b.len() }
 }
 
-/// # Safety
-///
-/// `os` points to a live `std::ostream` and `obj` to a live `PathElement`.
-unsafe extern "C-unwind" fn printable_path_element_fun(os: *mut u8, obj: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        ostream_path_element(os, obj);
-    }
-}
-/// `Printable(const PathElement&)`: a stream callback.
+/// `Printable(const PathElement&)`
 ///
 /// # Safety
 ///
 /// `pe` points to a `PathElement` that is live until the `Printable` is used.
 unsafe fn p_path_element<'a>(pe: *const u8) -> Printable<'a> {
-    // SAFETY: the caller's contract, which is also that of the callback.
-    unsafe { crate::db::p_callback(pe, printable_path_element_fun) }
+    // SAFETY: the caller's contract.
+    Printable::Value(unsafe { &*pe.cast::<crate::path_element::PathElement>() })
 }
 
 /// `PathElement::operator=(const PathElement&)` onto an existing element.
@@ -708,9 +698,8 @@ unsafe fn new_column_dictionary_keys(dict: *const u8) -> *mut u8 {
         wr::<u16>(g.p, L::ColumnDictionaryKeys_m_comparison_type, ct);
         if key_type != T_STRING {
             // REALM_ASSERT(m_key_type == type_String)
-            const QE_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/query_expression.hpp\0");
-            let mut empty = [0usize; 2];
-            util_terminate(c"Assertion failed: m_key_type == type_String".as_ptr().cast(), QE_HPP.as_ptr(), 3460, &mut empty);
+            const QE_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/query_expression.hpp");
+            util_terminate(c"Assertion failed: m_key_type == type_String", QE_HPP, 3460);
         }
         g.release()
     }

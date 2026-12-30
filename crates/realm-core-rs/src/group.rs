@@ -7,7 +7,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 mod accessors;
-mod memory_streams;
 mod tables;
 mod top;
 mod write;

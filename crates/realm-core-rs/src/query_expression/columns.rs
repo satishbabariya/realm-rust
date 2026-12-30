@@ -16,7 +16,6 @@ use crate::cluster::leaf::{construct_at, Kind};
 use crate::query_engine::strings::{link_map_destroy, LM_SIZE};
 use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
 use crate::collection::get_collection_size_from_ref;
-use crate::collection_parent::{ostream_path, ostream_path_element};
 use crate::decimal128::{
     is_nan as decimal_is_nan, is_null as decimal_is_null,
 };
@@ -24,7 +23,8 @@ use crate::dictionary::Dictionary;
 use crate::mixed::{accumulate_numeric_to as mixed_accumulate_numeric_to, compare as mixed_compare};
 use crate::obj::get_int as obj_get_int_idx;
 use crate::query::q::{query_copy_c1 as query_copy, query_d1, Query};
-use crate::to_string::printable_str;
+use crate::path_element::{Path, PathElement};
+use crate::printable::Print;
 use crate::decimal128::div_usize as decimal_div;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 
@@ -1103,46 +1103,24 @@ pub unsafe extern "C-unwind" fn columns_collection_index_thunk(this: *mut u8, pe
     }
 }
 
-/// The `[](std::ostream& os, const void* obj) { os << *static_cast<const
-/// PathElement*>(obj); }` trampoline of `Printable(const PathElement&)`.
+/// `util::to_string(value)`
 ///
 /// # Safety
 ///
-/// `os` points to a live `std::ostream`; `obj` to a live `PathElement`.
-pub unsafe extern "C-unwind" fn printable_path_element_fun(os: *mut u8, obj: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        ostream_path_element(os, obj);
-    }
+/// `ret` is uninitialized storage for a `std::string`.
+pub(crate) unsafe fn to_string_of(ret: *mut u8, value: &dyn Print) {
+    // SAFETY: same contract.
+    unsafe { crate::to_string::written_into(ret.cast(), |out| value.print(out)) }
 }
-/// The same trampoline for `Printable(const std::vector<PathElement>&)`.
+
+/// `util::to_string(path)`
 ///
 /// # Safety
 ///
-/// `os` points to a live `std::ostream`; `obj` to a live
-/// `std::vector<PathElement>`.
-pub unsafe extern "C-unwind" fn printable_path_fun(os: *mut u8, obj: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        ostream_path(os, obj);
-    }
-}
-/// `util::to_string(x)` = `Printable(x).str()` for a callback printable.
-///
-/// # Safety
-///
-/// `ret` is uninitialized storage for a `std::string`; `obj` is valid for
-/// `fun`, a callback that prints it.
-pub(crate) unsafe fn to_string_callback(ret: *mut u8, obj: *const u8, fun: unsafe extern "C-unwind" fn(*mut u8, *const u8)) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let mut p = [0u64; 3];
-        let pp = p.as_mut_ptr().cast::<u8>();
-        wr::<i32>(pp, L::Printable_m_type, L::Printable_Type_Callback);
-        wr::<*const u8>(pp, L::Printable_m_callback_data, obj);
-        wr::<*const u8>(pp, L::Printable_m_callback_fn, fun as *const u8);
-        printable_str(ret, pp.cast());
-    }
+/// `ret` is uninitialized storage for a `std::string`; `path` points to a live `Path`.
+pub(crate) unsafe fn path_to_string(ret: *mut u8, path: *const u8) {
+    // SAFETY: same contract.
+    unsafe { to_string_of(ret, &*path.cast::<Path>()) }
 }
 
 /// `std::string ColumnsCollection<Mixed>::description(SerialisationState&) const`
@@ -1165,7 +1143,7 @@ pub unsafe extern "C-unwind" fn columns_collection_description(ret: *mut u8, thi
             wr::<usize>(pp, 0, rd(this, CC_INDEX));
             wr::<i32>(pp, L::PathElement_m_type, 2);
             let mut t = LocalString::new();
-            to_string_callback(t.ptr(), pp, printable_path_element_fun);
+            to_string_of(t.ptr(), &*pp.cast::<PathElement>());
             let tg = StringGuard(t.ptr());
             s_prepend(t.ptr(), b"[");
             s_append(t.ptr(), b"]");

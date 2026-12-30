@@ -14,7 +14,6 @@ use crate::alloc_slab::SlabAlloc;
 use crate::bplustree::TreeRef;
 use crate::error_codes::code;
 use crate::libstdcxx::StdString;
-use crate::to_string::{OStream};
 use crate::types::Printable;
 
 const TABLE_NAMES_NDX: usize = L::Group_s_table_name_ndx;
@@ -54,14 +53,6 @@ fn with_child<R>(top: &ArrayCell, ndx: usize, f: impl FnOnce(&ArrayCell) -> R) -
 // Checks
 // ---------------------------------------------------------------------------
 
-/// Prints an `std::optional<size_t>`, as `Printable` does.
-fn print_optional(out: &mut OStream, value: &Option<u64>) {
-    match value {
-        Some(value) => out.write(b"some(").ulong(*value).write(b")"), // Throws
-        None => out.write(b"none"),                                   // Throws
-    };
-}
-
 /// `throw InvalidDatabase(util::format(fmt, args...), "")`
 #[cold]
 fn throw_invalid_database(fmt: &CStr, args: &[Printable]) -> ! {
@@ -77,7 +68,7 @@ pub(crate) fn validate_top_array(
     read_lock_version: Option<u64>,
 ) {
     let uint = |value: usize| Printable::uint(value as u64);
-    let read_lock = [&read_lock_file_size, &read_lock_version].map(|value| Printable::with(value, print_optional));
+    let read_lock = [read_lock_file_size, read_lock_version].map(Printable::Optional);
 
     let logical_file_size = Group::logical_file_size_in(top);
     if !matches!(top.len(), 3 | 5 | 7 | 9 | 10 | 11 | 12) {

@@ -7756,6 +7756,23 @@ and the constructors with C++ names are gone, and so are their constants in `abi
 - Only 200 seeds of the query probe found that `filter` made one copy of the query more than C++ (the order in `s IN {..}`).
   12 seeds did not.
 
+## Text is written to a Rust buffer, not to C++ streams
+
+`util::format`, the descriptions of queries and JSON wrote to a `std::ostream`. They write to an `OStream` (ostream.rs) now: a
+`Vec<u8>`, with the precision and `std::scientific` of the stream. `Printable` is an enum, and what has `operator<<` in C++
+implements `Print`.
+
+- A floating point number is as in `printf`: `%.*g`, or `%.*e`. A unit test compares this with `snprintf`, also for halves of the
+  last digit, which both round to even.
+- `Obj::to_json` sets `std::scientific` and never resets it, so a stream keeps it after the first number.
+- In C++ the function that `to_json` calls for a link has a reference to the stream, while the collection writes to it too. In Rust
+  that would be two `&mut` to one stream, so the function gets the stream as an argument (`LinkPrinter`).
+- S2 is still C++ and calls `util::format`, for one message with values that print themselves (`S2LatLng`, when the edges of a
+  polygon cross). Only that function still makes a `std::ostringstream`, for such a value.
+- Every `std::error_category` that realm-core uses has the text of `strerror`. Rust has it too, with the number at the end.
+- `terminate` takes `&CStr` and `&[Printable]`, and is safe to call. C++ reports to `std::cerr`, which also flushes stdout. The
+  port does not flush that.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of

@@ -539,10 +539,8 @@ pub(crate) fn throw_stale_accessor(msg: &[u8]) -> ! {
 /// `REALM_UNREACHABLE()` in obj.cpp.
 #[cold]
 pub(crate) fn unreachable_code(line: i64) -> ! {
-    const OBJ_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/obj.cpp\0");
-    let mut empty = [0usize; 2];
-    // SAFETY: both strings end with a zero.
-    unsafe { crate::terminate::terminate(c"Unreachable code".as_ptr().cast(), OBJ_CPP.as_ptr(), line, &mut empty) }
+    const OBJ_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/obj.cpp");
+    crate::terminate::terminate(c"Unreachable code", OBJ_CPP, line)
 }
 
 /// `p_bytes` re-export for the submodules.
