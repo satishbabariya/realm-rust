@@ -501,7 +501,7 @@ impl Realm {
         self.verify_thread(); // Throws
         self.verify_open(); // Throws
 
-        if merge_into_existing && with_string(&config.path, |path| file_exists(path)) {
+        if merge_into_existing && file_exists(&config.path) {
             let destination = Realm::open(config.clone()); // Throws
             destination.begin_transaction(); // Throws
             // SAFETY: the destination can write.

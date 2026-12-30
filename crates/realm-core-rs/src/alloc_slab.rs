@@ -29,13 +29,12 @@ use crate::alloc::{get_byte_size_from_header, Allocator, AllocatorKind, SECTION_
 use crate::char_buffer::CharArray;
 use crate::error::attempt;
 use crate::db::WriteMonitor;
-use crate::file::{file_sync, get_path, prealloc, File};
+use crate::file::{file_sync, prealloc, File};
 use crate::libstdcxx::{LocalVec, Movable, OwnedVec};
 use crate::mutex::Mutex;
 use crate::node::get_capacity_from_header;
 use crate::race_detector::RaceDetector;
 use crate::rb_tree::{Cursor, RbTree};
-use crate::to_string::with_built_string;
 use crate::types::Printable;
 
 mod attach;
@@ -250,7 +249,7 @@ impl Drop for SlabAlloc {
             self.slabs.free();
             self.old_translations.free();
             self.old_mappings.free();
-            File::destroy(self.file.get());
+            (*self.file.get()).close(); // Its `Drop` finds it closed.
             self.mappings.free();
         })
     }
@@ -294,7 +293,7 @@ impl SlabAlloc {
         // SAFETY: same contract. These stay in place with the allocator.
         unsafe {
             (&raw mut (*this).free_blocks).write(UnsafeCell::new(RbTree::new()));
-            File::construct((&raw mut (*this).file).cast());
+            (&raw mut (*this).file).write(UnsafeCell::new(File::new()));
             (&raw mut (*this).free_in_file).write(UnsafeCell::new(RbTree::new()));
         }
     }
@@ -351,15 +350,7 @@ impl SlabAlloc {
 
     /// Calls `f` with `get_file_path_for_assertions()`.
     pub(crate) fn with_file_path<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
-        // SAFETY: the function constructs the string.
-        unsafe {
-            with_built_string(
-                |path| {
-                    get_path(path, self.file()); // Throws
-                },
-                f,
-            ) // Throws
-        }
+        f(self.file().path())
     }
 
     /// Calls `f` with the top array at `top_ref`. If that is 0, the array is not attached.

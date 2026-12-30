@@ -56,7 +56,7 @@ impl Db {
             (&raw mut (*this).used_space).write(Cell::new(0));
             (&raw mut (*this).local_locks_held).write(VecCell::new());
             (&raw mut (*this).evac_stage).write(AtomicI32::new(0));
-            File::construct((&raw mut (*this).file).cast());
+            (&raw mut (*this).file).write(MemberCell::new(File::new()));
             (&raw mut (*this).file_map).write(MemberCell::new(MapBase::new()));
             (&raw mut (*this).in_memory_info).write(MemberCell::new(None));
             (&raw mut (*this).info).write(Cell::new(core::ptr::null()));

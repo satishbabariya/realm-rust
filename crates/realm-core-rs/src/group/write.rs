@@ -187,9 +187,8 @@ impl Group {
     /// `write(path, encryption_key, version, write_history)`: makes a new file.
     pub(crate) fn write_path(&self, path: &[u8], key: Option<&[u8; 64]>, version: u64, write_history: bool) {
         let part = if write_history { HistoryPart::All } else { HistoryPart::None };
-        File::with_new(|file| {
-            file.open(path, L::File_access_ReadWrite, L::File_create_Must, 0); // Throws
-            self.write_file(file, key, version, part); // Throws
-        });
+        let mut file = File::new();
+        file.open(path, L::File_access_ReadWrite, L::File_create_Must, 0); // Throws
+        self.write_file(&file, key, version, part); // Throws
     }
 }
