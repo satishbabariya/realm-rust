@@ -7148,3 +7148,33 @@ can use them: the unwind probe makes a `Results` where it had a `List`, and the 
   handle have other sizes than in C++, so the heap has other old bytes. All other bytes, the free list and the file
   size must still be the same, and `make determinism-check` still compares all bytes.
 - A `PathElement` can point into itself (short strings), so `results_get_nested` makes it in place.
+
+## A random query probe (milestone 3, query side, tests first)
+
+`migration/checks/c_api/query_probe.cpp` runs random query strings through `realm_query_parse`, with the same command line
+as the collections probe and in the same `make api-check`. Its class `Q` has a column of each type, lists, sets,
+dictionaries and links; class `T` links to `Q`, so `Q` has backlinks. A seed picks which columns of `Q` have a search
+index and whether `T.text` has a full-text index. Each query prints its description, count, first object, the objects
+found, an aggregate of a column; the results are then sorted, made distinct, limited and filtered again through the API,
+and `realm_query_append_query` and `realm_query_parse_for_list` get their turn. Writes come in between. Every 100
+operations each object must be found by `==` on each indexed column, which shows an index that has lost an object.
+
+- **Function arguments are evaluated right to left by GCC.** `Schema(unsigned(setup.next()), setup.one_in(2))` took the
+  second random number for the index bits, so the printed bits were wrong. Evaluate into locals first.
+- **A crash can depend on the path of the file.** The heap differs with its length, so a crash that comes from C++ reading
+  memory it should not read can go away when the same seed runs with another path. Reproduce with the path that
+  `api_check.py` uses.
+- **What the probe leaves out, because the C++ code crashes, asserts or reads memory it has not set** (the port does mostly
+  the same; the hybrid sometimes panics on a Rust bounds check where C++ reads past the end):
+  - a link compared with an indexed property of any type: `Mixed::get_index_data` asserts;
+  - `LIMIT(0)` and then a sort or distinct: the sorter reads an empty list of columns;
+  - `==[c]` and `!=[c]` on an indexed property of any type: `MixedNode<EqualIns>` reads a leaf it has not set up;
+  - a predicate of `Q` appended to a query of `T`: the parser accepts `@links.T.qs` there, and the description crashes;
+  - an integer literal in the list after IN for a column of floats or doubles: it matches every object;
+  - IN inside of an OR, for most types: the query of the OR is left broken, and the next `Query::Or()` crashes;
+  - a float, double or decimal written to an indexed property of any type: `StringIndex::set` keeps the old entry when
+    the new value equals the old one (1.5 as a float and as a double), though the index key has the type, so the object
+    is no longer found and erasing it reads past the end of the list of keys;
+  - a null bound of BETWEEN: it is read as a number or a timestamp from memory that the null value does not set.
+- Same in both stacks, so in the probe: `d IN {1}` with an integer literal matches every object; `realm_query_delete_all`
+  is declared in `realm.h` but has no definition.
