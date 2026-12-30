@@ -20,7 +20,6 @@ use crate::abi::array::{
 use crate::abi::layout as L;
 use crate::array_binary::blob_classes::big_rtti;
 use crate::array_blob::{self, blob_add, blob_create, blob_replace, stack_array_blob, BinaryData};
-use crate::bplustree::{NodeFn, TreeRef};
 
 const NPOS: usize = usize::MAX;
 
@@ -161,7 +160,6 @@ impl BigBlobs {
 /// # Safety
 /// `this` must be an attached `ArrayBigBlobs` with more than `ndx` elements, and
 /// `pos` valid for reads and writes.
-#[export_name = "_ZNK5realm13ArrayBigBlobs6get_atEmRm"]
 pub unsafe extern "C" fn get_at(this: *const u8, ndx: usize, pos: *mut usize) -> BinaryData {
     let a = ArrayPtr(this.cast_mut());
     // SAFETY: a nonzero element is a valid blob ref; the accessor is constructed
@@ -183,7 +181,6 @@ pub unsafe extern "C" fn get_at(this: *const u8, ndx: usize, pos: *mut usize) ->
 /// # Safety
 /// `this` must be an attached `ArrayBigBlobs` with a valid or null parent.
 /// `value.data` must be null or readable for `value.size` bytes.
-#[export_name = "_ZN5realm13ArrayBigBlobs3addENS_10BinaryDataEb"]
 pub unsafe extern "C-unwind" fn add(this: *mut u8, value: BinaryData, add_zero_term: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let add_zero_term: bool = add_zero_term as u8 != 0;
@@ -200,7 +197,6 @@ pub unsafe extern "C-unwind" fn add(this: *mut u8, value: BinaryData, add_zero_t
 /// # Safety
 /// As for [`add`], and the leaf must have more than `ndx` elements. `value` must
 /// not point into the element it replaces.
-#[export_name = "_ZN5realm13ArrayBigBlobs3setEmNS_10BinaryDataEb"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: BinaryData, add_zero_term: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let add_zero_term: bool = add_zero_term as u8 != 0;
@@ -239,7 +235,6 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: BinaryData
 ///
 /// # Safety
 /// As for [`add`], and the leaf must have at least `ndx` elements.
-#[export_name = "_ZN5realm13ArrayBigBlobs6insertEmNS_10BinaryDataEb"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: BinaryData, add_zero_term: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let add_zero_term: bool = add_zero_term as u8 != 0;
@@ -251,101 +246,14 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: BinaryD
     }
 }
 
-/// `size_t ArrayBigBlobs::count(BinaryData, bool, size_t, size_t) const noexcept`
-///
-/// # Safety
-/// As for [`find_first`].
-#[export_name = "_ZNK5realm13ArrayBigBlobs5countENS_10BinaryDataEbmm"]
-pub unsafe extern "C" fn count(this: *const u8, value: BinaryData, is_string: u32, begin: usize, end: usize) -> usize {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_string: bool = is_string as u8 != 0;
-    let leaf = BigBlobs::new(this.cast_mut());
-    // SAFETY: same contract; the search continues after each match.
-    let next = |from| unsafe { leaf.find(value, is_string, from, end) };
-    core::iter::successors(next(begin), |i| next(i + 1)).count()
-}
-
 /// `size_t ArrayBigBlobs::find_first(BinaryData, bool, size_t, size_t) const noexcept`
 ///
 /// # Safety
 /// `this` must be an attached `ArrayBigBlobs`. `end` must be `usize::MAX` or at
 /// most its size. `value.data` must be null or readable for `value.size` bytes.
-#[export_name = "_ZNK5realm13ArrayBigBlobs10find_firstENS_10BinaryDataEbmm"]
 pub unsafe extern "C" fn find_first(this: *const u8, value: BinaryData, is_string: u32, begin: usize, end: usize) -> usize {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let is_string: bool = is_string as u8 != 0;
     // SAFETY: same contract.
     unsafe { BigBlobs::new(this.cast_mut()).find(value, is_string, begin, end) }.unwrap_or(NPOS)
 }
-
-/// The lambda in inline `BPlusTree<int64_t>::insert(size_t, int64_t)`:
-/// `leaf->LeafArray::insert(ndx, value); return leaf->size();`
-///
-/// # Safety
-/// `obj` must point to an `i64`, and `node` to an attached leaf of an integer
-/// B+-tree with at least `ndx` elements.
-unsafe extern "C-unwind" fn insert_int_cb(obj: *mut u8, node: *mut u8, ndx: usize) -> usize {
-    const _: () = assert!(L::BPlusTreeInt_LeafNode_NODE_BASE == 0);
-    // SAFETY: the leaf's array is inside the node object; the rest is the
-    // caller's guarantee.
-    unsafe {
-        let leaf = ArrayPtr(node.add(L::BPlusTreeInt_LeafNode_ARRAY_BASE));
-        leaf.insert(ndx, *obj.cast::<i64>());
-        leaf.size()
-    }
-}
-
-/// `IntegerColumn::add(int64_t)` → inline `BPlusTree<int64_t>::insert(npos, v)`.
-///
-/// # Safety
-/// `result` must be an attached `IntegerColumn`.
-pub(crate) unsafe fn integer_column_add(result: *mut u8, v: i64) {
-    // SAFETY: same contract; `NPOS` means the end.
-    unsafe { integer_column_insert(result, NPOS, v) }
-}
-
-/// Inline `BPlusTree<int64_t>::insert(n, v)`: `bptree_insert(n, FunctionRef)`
-/// then `m_size++`.
-///
-/// # Safety
-/// `result` must be an attached `IntegerColumn`, and `n` at most its size, or
-/// `usize::MAX`.
-pub(crate) unsafe fn integer_column_insert(result: *mut u8, n: usize, mut v: i64) {
-    // SAFETY: same contract. The tree calls the function with its own leaves, while `v` lives.
-    unsafe {
-        let func = NodeFn::from_raw((&raw mut v).cast(), insert_int_cb as *const u8);
-        TreeRef::from_ptr(result).insert_with(n, func); // Throws
-    }
-}
-
-/// `void ArrayBigBlobs::find_all(IntegerColumn& result, BinaryData, bool,
-/// size_t add_offset, size_t begin, size_t end)`
-///
-/// # Safety
-/// As for [`find_first`]. `result` must be an attached `IntegerColumn` that does
-/// not hold this leaf.
-#[export_name = "_ZN5realm13ArrayBigBlobs8find_allERNS_13IntegerColumnENS_10BinaryDataEbmmm"]
-pub unsafe extern "C-unwind" fn find_all(
-    this: *mut u8,
-    result: *mut u8,
-    value: BinaryData,
-    is_string: u32,
-    add_offset: usize,
-    mut begin: usize,
-    end: usize,
-) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_string: bool = is_string as u8 != 0;
-    let leaf = BigBlobs::new(this);
-    // SAFETY: same contract; the search continues after each match.
-    unsafe {
-        while let Some(ndx) = leaf.find(value, is_string, begin, end) {
-            integer_column_add(result, (add_offset + ndx) as i64);
-            begin = ndx + 1;
-        }
-    }
-}
-
-/// `void ArrayBigBlobs::verify() const`: empty without REALM_DEBUG.
-#[export_name = "_ZNK5realm13ArrayBigBlobs6verifyEv"]
-pub extern "C" fn verify(_this: *const u8) {}

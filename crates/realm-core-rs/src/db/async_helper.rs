@@ -21,26 +21,17 @@ impl Db {
     }
 }
 
-/// `void DB::async_begin_write(util::UniqueFunction<void()> fn)`: calls `f` when the helper thread has the
-/// write lock.
-#[export_name = "_ZN5realm2DB17async_begin_writeENS_4util14UniqueFunctionIFvvEEE"]
-pub extern "C-unwind" fn db_async_begin_write(this: &Db, f: &mut UniqueFunction) {
-    this.async_helper().begin_write(f.take()) // Throws
-}
-
 /// `void DB::async_end_write()`
 ///
 /// # Safety
 /// The helper thread or this one must have the write lock.
-#[export_name = "_ZN5realm2DB15async_end_writeEv"]
-pub unsafe extern "C-unwind" fn db_async_end_write(this: &Db) {
+pub unsafe fn db_async_end_write(this: &Db) {
     this.async_helper().end_write() // Throws
 }
 
 /// `void DB::async_sync_to_disk(util::UniqueFunction<void()> fn)`: calls `f` on the helper thread, which must
 /// have the write lock.
-#[export_name = "_ZN5realm2DB18async_sync_to_diskENS_4util14UniqueFunctionIFvvEEE"]
-pub extern "C-unwind" fn db_async_sync_to_disk(this: &Db, f: &mut UniqueFunction) {
+pub fn db_async_sync_to_disk(this: &Db, f: &mut UniqueFunction) {
     this.async_helper().sync_to_disk(f.take()) // Throws
 }
 
@@ -50,8 +41,7 @@ pub extern "C-unwind" fn db_async_sync_to_disk(this: &Db, f: &mut UniqueFunction
 ///
 /// # Safety
 /// `transaction` must have a `Transaction` of this database.
-#[export_name = "_ZN5realm2DB25async_request_write_mutexERSt10shared_ptrINS_11TransactionEEONS_4util14UniqueFunctionIFvvEEE"]
-pub unsafe extern "C-unwind" fn db_async_request_write_mutex(
+pub unsafe fn db_async_request_write_mutex(
     this: &Db,
     transaction: &SharedPtr,
     when_acquired: &mut UniqueFunction,
@@ -75,25 +65,11 @@ pub unsafe extern "C-unwind" fn db_async_request_write_mutex(
 // The logger
 // ---------------------------------------------------------------------------
 
-/// `void DB::set_logger(const std::shared_ptr<util::Logger>& logger) noexcept`
-///
-/// # Safety
-/// Nothing else may use the logger of the database during this.
-#[export_name = "_ZN5realm2DB10set_loggerERKSt10shared_ptrINS_4util6LoggerEE"]
-pub unsafe extern "C-unwind" fn db_set_logger(this: &Db, logger: &SharedPtr) {
-    noexcept(|| {
-        if !logger.get().is_null() {
-            // SAFETY: same contract.
-            unsafe { this.set_logger_part(logger) } // Throws
-        }
-    })
-}
-
 impl Db {
     /// `m_logger = std::make_shared<DBLogger>(logger, m_log_id);`
     ///
     /// # Safety
-    /// As for [`db_set_logger`].
+    /// Nothing else may use the logger of the database during this.
     pub(super) unsafe fn set_logger_part(&self, logger: &SharedPtr) {
         let logger = DbLogger::make_shared(logger, self.log_id); // Throws
         // SAFETY: same contract.
@@ -109,8 +85,7 @@ impl Db {
 ///
 /// # Safety
 /// `this` must be writable. The object must stay in place.
-#[export_name = "_ZN5realm2DBC2ENS0_7PrivateERKNS_9DBOptionsE"]
-pub unsafe extern "C-unwind" fn db_c2(this: *mut Db, options: &DbOptions) {
+pub unsafe fn db_c2(this: *mut Db, options: &DbOptions) {
     // SAFETY: same contract. The members are written one by one, because some of them must stay in place.
     unsafe {
         (&raw mut (*this).weak_this).write(MemberCell::new(WeakPtr::null()));
@@ -159,8 +134,7 @@ pub unsafe extern "C-unwind" fn db_c2(this: *mut Db, options: &DbOptions) {
 }
 /// # Safety
 /// As for [`db_c2`].
-#[export_name = "_ZN5realm2DBC1ENS0_7PrivateERKNS_9DBOptionsE"]
-pub unsafe extern "C-unwind" fn db_c1(this: *mut Db, options: &DbOptions) {
+pub unsafe fn db_c1(this: *mut Db, options: &DbOptions) {
     // SAFETY: same contract.
     unsafe { db_c2(this, options) } // Throws
 }
@@ -264,22 +238,6 @@ pub unsafe extern "C-unwind" fn db_create(
     ret
 }
 
-/// `DBRef DB::create(Replication& repl, const std::string& file, const DBOptions& options)`
-///
-/// # Safety
-/// As for [`db_create`]. `replication` must exist for longer than the database.
-#[export_name = "_ZN5realm2DB6createERNS_11ReplicationERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS_9DBOptionsE"]
-pub unsafe extern "C-unwind" fn db_create_repl(
-    ret: *mut SharedPtr,
-    replication: &Replication,
-    file: &StdString,
-    options: &DbOptions,
-) -> *mut SharedPtr {
-    // SAFETY: same contract. The database is new.
-    unsafe { ret.write(create(options, |db| open::db_open_repl(db, replication, file, options))) }; // Throws
-    ret
-}
-
 impl Db {
     /// `m_history = std::move(replication)`. Returns the replication.
     ///
@@ -314,29 +272,10 @@ pub unsafe extern "C-unwind" fn db_create_unique_repl(
     ret
 }
 
-/// `DBRef DB::create(std::unique_ptr<Replication> repl, const DBOptions& options)`
-///
-/// # Safety
-/// `ret` must be writable, and `replication` must have a `Replication`.
-#[export_name = "_ZN5realm2DB6createESt10unique_ptrINS_11ReplicationESt14default_deleteIS2_EERKNS_9DBOptionsE"]
-pub unsafe extern "C-unwind" fn db_create_in_memory_repl(
-    ret: *mut SharedPtr,
-    replication: &mut *mut u8,
-    options: &DbOptions,
-) -> *mut SharedPtr {
-    // SAFETY: same contract. The database is new.
-    unsafe {
-        ret.write(create(options, |db| {
-            open::db_open_in_memory(db, db.take_history(replication), options) // Throws
-        }))
-    };
-    ret
-}
-
 /// `DBRef DB::create_in_memory(std::unique_ptr<Replication> repl, const std::string& in_memory_path, const DBOptions& options)`
 ///
 /// # Safety
-/// As for [`db_create_in_memory_repl`].
+/// `ret` must be writable, and `replication` must have a `Replication`.
 #[export_name = "_ZN5realm2DB16create_in_memoryESt10unique_ptrINS_11ReplicationESt14default_deleteIS2_EERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS_9DBOptionsE"]
 pub unsafe extern "C-unwind" fn db_create_in_memory(
     ret: *mut SharedPtr,

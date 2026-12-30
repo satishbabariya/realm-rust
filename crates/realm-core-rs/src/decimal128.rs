@@ -626,16 +626,6 @@ pub unsafe extern "C" fn ctor_string(this: &mut MaybeUninit<Decimal128>, init: S
     this.write(unsafe { Decimal128::from_c_str(init.data) });
 }
 
-/// Base-object constructor: identical.
-///
-/// # Safety
-/// As for [`ctor_string`].
-#[export_name = "_ZN5realm10Decimal128C2ENS_10StringDataE"]
-pub unsafe extern "C" fn ctor_string_c2(this: &mut MaybeUninit<Decimal128>, init: StringData) {
-    // SAFETY: same contract.
-    unsafe { ctor_string(this, init) }
-}
-
 /// `static Decimal128 nan(const char* init) noexcept`: a quiet NaN whose payload is
 /// `strtol(init, nullptr, 10)`.
 ///

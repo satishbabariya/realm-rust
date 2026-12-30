@@ -163,7 +163,6 @@ pub unsafe extern "C" fn ctor_base(this: *mut u8, alloc: *const u8) {
 ///
 /// # Safety
 /// As for [`ctor_base`].
-#[export_name = "_ZN5realm14ArrayTimestampC1ERNS_9AllocatorE"]
 pub unsafe extern "C" fn ctor_complete(this: *mut u8, alloc: *const u8) {
     // SAFETY: same contract.
     unsafe { ctor_base(this, alloc) }
@@ -257,7 +256,6 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: Timesta
 /// # Safety
 /// `this` must be an attached `ArrayTimestamp`. `end` must be `usize::MAX` or at
 /// most its size.
-#[export_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_5EqualEEEmNS_9TimestampEmm"]
 pub unsafe extern "C" fn find_first_equal(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
     // SAFETY: same contract.
     unsafe { Timestamps::new(this).find(value, begin, end, |o| o == Some(Ordering::Equal), |null| null) }
@@ -267,7 +265,6 @@ pub unsafe extern "C" fn find_first_equal(this: *mut u8, value: Timestamp, begin
 ///
 /// # Safety
 /// As for [`find_first_equal`].
-#[export_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_8NotEqualEEEmNS_9TimestampEmm"]
 pub unsafe extern "C" fn find_first_not_equal(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
     // SAFETY: same contract.
     unsafe { Timestamps::new(this).find(value, begin, end, |o| o != Some(Ordering::Equal), |null| !null) }
@@ -277,7 +274,6 @@ pub unsafe extern "C" fn find_first_not_equal(this: *mut u8, value: Timestamp, b
 ///
 /// # Safety
 /// As for [`find_first_equal`].
-#[export_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_7GreaterEEEmNS_9TimestampEmm"]
 pub unsafe extern "C" fn find_first_greater(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
     // SAFETY: same contract.
     unsafe { Timestamps::new(this).find(value, begin, end, |o| o.is_some_and(Ordering::is_gt), |_| false) }
@@ -287,7 +283,6 @@ pub unsafe extern "C" fn find_first_greater(this: *mut u8, value: Timestamp, beg
 ///
 /// # Safety
 /// As for [`find_first_equal`].
-#[export_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_4LessEEEmNS_9TimestampEmm"]
 pub unsafe extern "C" fn find_first_less(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
     // SAFETY: same contract.
     unsafe { Timestamps::new(this).find(value, begin, end, |o| o.is_some_and(Ordering::is_lt), |_| false) }
@@ -297,7 +292,6 @@ pub unsafe extern "C" fn find_first_less(this: *mut u8, value: Timestamp, begin:
 ///
 /// # Safety
 /// As for [`find_first_equal`].
-#[export_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_12GreaterEqualEEEmNS_9TimestampEmm"]
 pub unsafe extern "C" fn find_first_greater_equal(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
     // SAFETY: same contract.
     unsafe { Timestamps::new(this).find(value, begin, end, |o| o.is_some_and(Ordering::is_ge), |null| null) }
@@ -307,7 +301,6 @@ pub unsafe extern "C" fn find_first_greater_equal(this: *mut u8, value: Timestam
 ///
 /// # Safety
 /// As for [`find_first_equal`].
-#[export_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_9LessEqualEEEmNS_9TimestampEmm"]
 pub unsafe extern "C" fn find_first_less_equal(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
     // SAFETY: same contract.
     unsafe { Timestamps::new(this).find(value, begin, end, |o| o.is_some_and(Ordering::is_le), |null| null) }
@@ -318,7 +311,6 @@ pub unsafe extern "C" fn find_first_less_equal(this: *mut u8, value: Timestamp, 
 ///
 /// # Safety
 /// `this` must be an attached `ArrayTimestamp` with at least `end` elements.
-#[export_name = "_ZNK5realm14ArrayTimestamp19find_first_in_rangeENS_9TimestampES1_mm"]
 pub unsafe extern "C" fn find_first_in_range(
     this: *mut u8,
     from: Timestamp,

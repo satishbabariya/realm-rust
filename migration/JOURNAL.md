@@ -7438,6 +7438,19 @@ C++ class of the object store that is about a whole realm is left. What to know:
 - The functions for audits and for sync are gone, because the C API cannot reach them. At the start of the process nothing is made
   for the coordinators any more, so the unwind probe does not compare the allocations from before `main` now.
 
+## Storage exports that nothing links to any more
+
+The hybrid has no realm-core C++, so a C++ name is only needed if the unwind probe, `realm.h`, a vtable in an `.s` file, or a
+Rust `extern` block has it. In the storage code about 1,500 names had none of these. Their functions are deleted, or are ordinary
+Rust functions now if Rust calls them. The names of type information (`_ZTI`, `_ZTS`, `_ZTV`) stay: a `catch` compares them.
+
+- A Rust function that is called through a vtable keeps `extern "C-unwind"`. One that is `extern "C"` keeps it too, because that
+  stops the process if something is thrown, as `noexcept` does.
+- `lst/exports.rs`, `bpt/exports.rs` and `collection_parent/exports.rs` are edited by hand from now on. The scripts that made them
+  needed the names in the oracle's object files, and are deleted.
+- Whole features went, because `realm.h` cannot reach them: the switch that turns off fsync, waiting for a change of a `DB`, and
+  sync agents. The Rust API can bring back what it needs from the history of the repository.
+
 ## `driver_checks` moved to the query probe: no Query is held in C++ any more
 
 The unwind probe's `driver_checks` (with `qe_run` and `qe_parse`) was the last code that held a `Query` by value in

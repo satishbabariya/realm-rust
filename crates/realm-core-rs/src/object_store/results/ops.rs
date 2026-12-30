@@ -4,7 +4,6 @@
 //! `prepare_async`, `add_notification_callback`, `import_copy_into_realm`
 //! and `freeze`, plus the key path parser behind `sort`/`distinct` by name.
 
-
 use crate::table::Table;
 use super::access::{is_object_type, results_do_get_type, results_ensure_up_to_date, results_validate_read, results_validate_write};
 use super::*;
@@ -129,7 +128,7 @@ unsafe fn own_ref(r: *const u8) -> TableRefRepr {
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`.
-pub unsafe extern "C-unwind" fn results_do_get_query(ret: *mut u8, r: *const u8) -> *mut u8 {
+pub unsafe fn results_do_get_query(ret: *mut u8, r: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         results_validate_read(r);
@@ -184,7 +183,7 @@ pub unsafe extern "C-unwind" fn results_do_get_query(ret: *mut u8, r: *const u8)
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`.
-pub unsafe extern "C-unwind" fn results_get_query(ret: *mut u8, r: *const u8) -> *mut u8 {
+pub unsafe fn results_get_query(ret: *mut u8, r: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let _lock = ResultsLock::new(r);
@@ -192,13 +191,12 @@ pub unsafe extern "C-unwind" fn results_get_query(ret: *mut u8, r: *const u8) ->
     }
 }
 
-
 /// `void Results::clear()`
 ///
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-pub unsafe extern "C-unwind" fn results_clear(r: *mut u8) {
+pub unsafe fn results_clear(r: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let _lock = ResultsLock::new(r);
@@ -305,7 +303,7 @@ unsafe fn copy_ordering(buf: &mut OrderingBuf, r: *const u8) -> OrderingAt {
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`.
-pub unsafe extern "C-unwind" fn results_limit(ret: *mut u8, r: *const u8, max_count: usize) -> *mut u8 {
+pub unsafe fn results_limit(ret: *mut u8, r: *const u8, max_count: usize) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let _lock = ResultsLock::new(r);
@@ -325,7 +323,7 @@ pub unsafe extern "C-unwind" fn results_limit(ret: *mut u8, r: *const u8, max_co
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`. `ordering` points to a live object of its C++ type.
-pub unsafe extern "C-unwind" fn results_apply_ordering(ret: *mut u8, r: *mut u8, ordering: *mut u8) -> *mut u8 {
+pub unsafe fn results_apply_ordering(ret: *mut u8, r: *mut u8, ordering: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let _lock = ResultsLock::new(r);
@@ -337,9 +335,6 @@ pub unsafe extern "C-unwind" fn results_apply_ordering(ret: *mut u8, r: *mut u8,
     }
 }
 
-
-
-
 /// `Results Results::filter(Query&&) const`:
 /// `Results(m_realm, get_query().and_query(std::move(q)), m_descriptor_ordering)`,
 /// its arguments built right to left.
@@ -347,7 +342,7 @@ pub unsafe extern "C-unwind" fn results_apply_ordering(ret: *mut u8, r: *mut u8,
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`. `q` points to a live `Query`.
-pub unsafe extern "C-unwind" fn results_filter(ret: *mut u8, r: *const u8, q: *mut u8) -> *mut u8 {
+pub unsafe fn results_filter(ret: *mut u8, r: *const u8, q: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         if ordering_will_apply_limit(r.add(R_ORDERING)) {
@@ -379,7 +374,7 @@ pub unsafe extern "C-unwind" fn results_filter(ret: *mut u8, r: *const u8, q: *m
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`.
-pub unsafe extern "C-unwind" fn results_snapshot_rvalue(ret: *mut u8, r: *mut u8) -> *mut u8 {
+pub unsafe fn results_snapshot_rvalue(ret: *mut u8, r: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let _lock = ResultsLock::new(r);
@@ -415,7 +410,7 @@ pub unsafe extern "C-unwind" fn results_snapshot_rvalue(ret: *mut u8, r: *mut u8
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`.
-pub unsafe extern "C-unwind" fn results_snapshot(ret: *mut u8, r: *const u8) -> *mut u8 {
+pub unsafe fn results_snapshot(ret: *mut u8, r: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         results_validate_read(r);
@@ -438,7 +433,7 @@ pub unsafe extern "C-unwind" fn results_snapshot(ret: *mut u8, r: *const u8) -> 
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-pub unsafe extern "C-unwind" fn results_prepare_async(r: *mut u8, force: u32) {
+pub unsafe fn results_prepare_async(r: *mut u8, force: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let force = force as u8 != 0;
@@ -508,7 +503,7 @@ pub(crate) unsafe fn results_add_notification_callback(
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`. `target` points to a live object of its C++ type.
-pub unsafe extern "C-unwind" fn results_import_copy_into_realm(ret: *mut u8, r: *mut u8, target: *const [usize; 2]) -> *mut u8 {
+pub unsafe fn results_import_copy_into_realm(ret: *mut u8, r: *mut u8, target: *const [usize; 2]) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let _lock = ResultsLock::new(r);
@@ -633,7 +628,7 @@ pub unsafe extern "C-unwind" fn results_import_copy_into_realm(ret: *mut u8, r: 
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`. `frozen` points to a live object of its C++ type.
-pub unsafe extern "C-unwind" fn results_freeze(ret: *mut u8, r: *mut u8, frozen: *const [usize; 2]) -> *mut u8 {
+pub unsafe fn results_freeze(ret: *mut u8, r: *mut u8, frozen: *const [usize; 2]) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         results_import_copy_into_realm(ret, r, frozen)

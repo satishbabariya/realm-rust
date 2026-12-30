@@ -274,8 +274,7 @@ pub unsafe extern "C-unwind" fn import_copy_of_obj_list_ptr(
 ///
 /// # Safety
 /// `this` must be a transaction, and `query` a query. `ret` must be writable.
-#[export_name = "_ZN5realm11Transaction14import_copy_ofERNS_5QueryENS_13PayloadPolicyE"]
-pub unsafe extern "C-unwind" fn import_copy_of_query(
+pub unsafe fn import_copy_of_query(
     ret: *mut *mut u8,
     this: *mut u8,
     query: *mut u8,
@@ -295,8 +294,7 @@ pub unsafe extern "C-unwind" fn import_copy_of_query(
 ///
 /// # Safety
 /// `ret` must be writable.
-#[export_name = "_ZN5realm11Transaction14import_copy_ofERNS_9TableViewENS_13PayloadPolicyE"]
-pub unsafe extern "C-unwind" fn import_copy_of_table_view(
+pub unsafe fn import_copy_of_table_view(
     ret: *mut *mut TableView,
     this: &Transaction,
     view: &TableView,

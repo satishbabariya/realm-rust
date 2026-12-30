@@ -181,16 +181,6 @@ pub unsafe extern "C" fn backtrace_d1(this: *mut Backtrace) {
     unsafe { this.drop_in_place() }
 }
 
-/// The base object destructor, which is the same.
-///
-/// # Safety
-/// As for [`backtrace_d1`].
-#[export_name = "_ZN5realm4util9BacktraceD2Ev"]
-pub unsafe extern "C" fn backtrace_d2(this: *mut Backtrace) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
 /// `Backtrace& Backtrace::operator=(Backtrace&&) noexcept`: a swap.
 ///
 /// # Safety
@@ -210,16 +200,6 @@ pub unsafe extern "C" fn backtrace_move_assign(this: *mut Backtrace, other: *mut
 pub unsafe extern "C" fn backtrace_move_c1(this: *mut Backtrace, other: &mut Backtrace) {
     // SAFETY: same contract.
     unsafe { this.write(core::mem::replace(other, Backtrace::EMPTY)) }
-}
-
-/// The base object constructor, which is the same.
-///
-/// # Safety
-/// As for [`backtrace_move_c1`].
-#[export_name = "_ZN5realm4util9BacktraceC2EOS1_"]
-pub unsafe extern "C" fn backtrace_move_c2(this: *mut Backtrace, other: &mut Backtrace) {
-    // SAFETY: same contract.
-    unsafe { backtrace_move_c1(this, other) }
 }
 
 /// `Backtrace& Backtrace::operator=(const Backtrace&) noexcept`.
@@ -242,16 +222,6 @@ pub unsafe extern "C" fn backtrace_copy_assign(this: *mut Backtrace, other: *con
 /// `this` must be writable.
 #[export_name = "_ZN5realm4util9BacktraceC1ERKS1_"]
 pub unsafe extern "C" fn backtrace_copy_c1(this: *mut Backtrace, other: &Backtrace) {
-    // SAFETY: same contract.
-    unsafe { this.write(other.clone()) }
-}
-
-/// The base object constructor, which is the same.
-///
-/// # Safety
-/// As for [`backtrace_copy_c1`].
-#[export_name = "_ZN5realm4util9BacktraceC2ERKS1_"]
-pub unsafe extern "C" fn backtrace_copy_c2(this: *mut Backtrace, other: &Backtrace) {
     // SAFETY: same contract.
     unsafe { this.write(other.clone()) }
 }

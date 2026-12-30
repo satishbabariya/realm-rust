@@ -17,11 +17,10 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::{iter, slice};
+use core::slice;
 
 use crate::abi::array::{construct_array_at, Array, ArrayPtr, HEADER_SIZE};
 use crate::abi::layout as L;
-use crate::array_blobs_big::integer_column_add;
 use crate::short_string::{block_width, decode, encode, widen};
 pub use crate::types::StringData;
 use crate::types::StringView;
@@ -100,10 +99,6 @@ impl ArrayStringShort {
         unsafe { erase(self.0.as_mut_ptr().0, ndx) } // Throws
     }
 
-    /// `compare_string`: whether the strings are the same.
-    pub(crate) fn has_same_strings(&self, other: &Self) -> bool {
-        self.len() == other.len() && (0..self.len()).all(|i| self.get(i) == other.get(i))
-    }
 }
 
 /// The value as the leaf sees it: if it is not nullable, a null counts as "".
@@ -187,20 +182,9 @@ pub(crate) unsafe fn get(this: *const u8, ndx: usize) -> StringData {
 ///
 /// # Safety
 /// As for [`get`].
-#[export_name = "_ZNK5realm16ArrayStringShort7is_nullEm"]
 pub unsafe extern "C" fn is_null(this: *const u8, ndx: usize) -> bool {
     // SAFETY: same contract.
     unsafe { get(this, ndx) }.is_null()
-}
-
-/// `void ArrayStringShort::set_null(size_t)`
-///
-/// # Safety
-/// As for [`set`].
-#[export_name = "_ZN5realm16ArrayStringShort8set_nullEm"]
-pub unsafe extern "C-unwind" fn set_null(this: *mut u8, ndx: usize) {
-    // SAFETY: same contract.
-    unsafe { set(this, ndx, StringData::NULL) };
 }
 
 /// `void ArrayStringShort::set(size_t, StringData)`
@@ -209,7 +193,6 @@ pub unsafe extern "C-unwind" fn set_null(this: *mut u8, ndx: usize) {
 /// `this` must be an attached `ArrayStringShort` with a valid or null parent and
 /// more than `ndx` elements. `value.data` must be null or readable for
 /// `value.size` bytes, which must be less than 64 and outside this leaf.
-#[export_name = "_ZN5realm16ArrayStringShort3setEmNS_10StringDataE"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: StringData) {
     let leaf = ShortStrings::new(this);
     let a = leaf.0;
@@ -247,7 +230,6 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: StringData
 ///
 /// # Safety
 /// As for [`set`], but the leaf must have at least `ndx` elements.
-#[export_name = "_ZN5realm16ArrayStringShort6insertEmNS_10StringDataE"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: StringData) {
     let leaf = ShortStrings::new(this);
     // SAFETY: `alloc` makes the leaf writable with room for one more block.
@@ -268,7 +250,6 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: StringD
 /// # Safety
 /// `this` must be an attached `ArrayStringShort` with a valid or null parent and
 /// more than `ndx` elements.
-#[export_name = "_ZN5realm16ArrayStringShort5eraseEm"]
 pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
     let leaf = ShortStrings::new(this);
     let a = leaf.0;
@@ -285,29 +266,16 @@ pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
 }
 
 /// `size_t ArrayStringShort::calc_byte_len(size_t, size_t) const`: no rounding.
-#[export_name = "_ZNK5realm16ArrayStringShort13calc_byte_lenEmm"]
 pub extern "C" fn calc_byte_len(_this: *const u8, num_items: usize, width: usize) -> usize {
     HEADER_SIZE + num_items.wrapping_mul(width)
 }
 
 /// `size_t ArrayStringShort::calc_item_count(size_t, size_t) const noexcept`
-#[export_name = "_ZNK5realm16ArrayStringShort15calc_item_countEmm"]
 pub extern "C" fn calc_item_count(_this: *const u8, bytes: usize, width: usize) -> usize {
     if width == 0 {
         return usize::MAX; // zero-width gives infinite space
     }
     (bytes - HEADER_SIZE) / width
-}
-
-/// `size_t ArrayStringShort::count(StringData, size_t, size_t) const noexcept`
-///
-/// # Safety
-/// As for [`find_first`].
-#[export_name = "_ZNK5realm16ArrayStringShort5countENS_10StringDataEmm"]
-pub unsafe extern "C" fn count(this: *const u8, value: StringData, begin: usize, end: usize) -> usize {
-    // SAFETY: same contract; the search continues after each match.
-    let next = |from| unsafe { ShortStrings::new(this).find(value, from, end) };
-    iter::successors(next(begin), |i| next(i + 1)).count()
 }
 
 /// `size_t ArrayStringShort::find_first(StringData, size_t, size_t) const noexcept`
@@ -319,44 +287,6 @@ pub unsafe extern "C" fn count(this: *const u8, value: StringData, begin: usize,
 pub unsafe extern "C" fn find_first(this: *const u8, value: StringData, begin: usize, end: usize) -> usize {
     // SAFETY: same contract.
     unsafe { ShortStrings::new(this).find(value, begin, end) }.unwrap_or(NPOS)
-}
-
-/// `void ArrayStringShort::find_all(IntegerColumn&, StringData, size_t add_offset,
-/// size_t begin, size_t end)`
-///
-/// # Safety
-/// As for [`find_first`]. `result` must be an attached `IntegerColumn` that does
-/// not hold this leaf.
-#[export_name = "_ZN5realm16ArrayStringShort8find_allERNS_13IntegerColumnENS_10StringDataEmmm"]
-pub unsafe extern "C-unwind" fn find_all(
-    this: *mut u8,
-    result: *mut u8,
-    value: StringData,
-    add_offset: usize,
-    mut begin: usize,
-    end: usize,
-) {
-    // SAFETY: same contract; the search continues after each match.
-    unsafe {
-        while let Some(ndx) = ShortStrings::new(this).find(value, begin, end) {
-            integer_column_add(result, (add_offset + ndx) as i64); // Throws
-            begin = ndx + 1;
-        }
-    }
-}
-
-/// `bool ArrayStringShort::compare_string(const ArrayStringShort&) const noexcept`
-///
-/// # Safety
-/// `this` and `c` must be attached `ArrayStringShort`s.
-#[export_name = "_ZNK5realm16ArrayStringShort14compare_stringERKS0_"]
-pub unsafe extern "C" fn compare_string(this: *const u8, c: *const u8) -> bool {
-    let (a, b) = (ShortStrings::new(this), ShortStrings::new(c));
-    // SAFETY: every index is below both sizes.
-    unsafe {
-        let n = a.0.size();
-        b.0.size() == n && (0..n).all(|i| a.get(i) == b.get(i))
-    }
 }
 
 // --- RTTI, vtable, destructors (sole definitions: this object) ---------------
@@ -390,14 +320,9 @@ pub mod rtti {
         Slot(v as usize as *const u8)
     }
 
-    /// `~ArrayStringShort()` — empty; `~Array`/`~Node` are trivial.
-    #[export_name = "_ZN5realm16ArrayStringShortD2Ev"]
-    pub extern "C" fn dtor_d2(_this: *mut u8) {}
-    #[export_name = "_ZN5realm16ArrayStringShortD1Ev"]
     pub extern "C" fn dtor_d1(_this: *mut u8) {}
     /// # Safety
     /// `this` must be an `ArrayStringShort` from `operator new`.
-    #[export_name = "_ZN5realm16ArrayStringShortD0Ev"]
     pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
         // SAFETY: same contract; the class has this size.
         unsafe { operator_delete_sized(this, L::ArrayStringShort_SIZE) };

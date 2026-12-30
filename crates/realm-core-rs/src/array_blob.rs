@@ -105,7 +105,6 @@ unsafe fn child_size(a: ArrayPtr, ndx: usize) -> usize {
 ///
 /// # Safety
 /// `this` must be an attached `ArrayBlob` and `pos` valid for reads and writes.
-#[export_name = "_ZNK5realm9ArrayBlob6get_atERm"]
 pub unsafe extern "C" fn get_at(this: *mut u8, pos: *mut usize) -> BinaryData {
     const END: BinaryData = BinaryData { data: &raw const EMPTY as *const u8, size: 0 };
     let a = ArrayPtr(this);
@@ -162,7 +161,6 @@ pub unsafe extern "C" fn get_at(this: *mut u8, pos: *mut usize) -> BinaryData {
 /// `this` must be an attached array of refs to blobs, with the context flag set
 /// and a valid or null parent. `data` must be readable for `data_size` bytes and
 /// must not point into this blob.
-#[export_name = "_ZN5realm5Array12blob_replaceEmmPKcmb"]
 pub unsafe extern "C-unwind" fn blob_replace(
     this: *mut u8,
     begin: usize,
@@ -248,7 +246,6 @@ pub unsafe extern "C-unwind" fn blob_replace(
 /// `this` must be an attached `ArrayBlob` with a valid or null parent, and
 /// `begin <= end` must be inside it. `data` must be readable for `data_size`
 /// bytes, or `data_size` 0, and must stay readable when the node is reallocated.
-#[export_name = "_ZN5realm9ArrayBlob7replaceEmmPKcmb"]
 pub unsafe extern "C-unwind" fn replace(
     this: *mut u8,
     begin: usize,
@@ -323,8 +320,3 @@ pub unsafe extern "C-unwind" fn replace(
         a.r#ref()
     }
 }
-
-/// `void ArrayBlob::verify() const`: its body is `#ifdef REALM_DEBUG`; the
-/// oracle's object is `endbr64; ret`.
-#[export_name = "_ZNK5realm9ArrayBlob6verifyEv"]
-pub extern "C" fn verify(_this: *const u8) {}

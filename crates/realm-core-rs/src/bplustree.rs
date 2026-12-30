@@ -1181,12 +1181,6 @@ impl<'t> TreeRef<'t> {
         node_set_context_flag(self.root(), u32::from(value))
     }
 
-    /// `verify()`
-    pub(crate) fn verify(self) {
-        let root = self.root();
-        (root.vtable().verify)(root) // Throws
-    }
-
     /// `m_root->bptree_access(ndx, func)`
     pub(crate) fn access(self, ndx: usize, func: NodeFn<'_, ()>) {
         let root = self.root();
@@ -1395,25 +1389,6 @@ pub unsafe extern "C-unwind" fn base_d2(this: TreeRef<'_>) {
     drop(this.take_root());
 }
 
-/// # Safety
-/// As for [`base_d2`].
-#[export_name = "_ZN5realm13BPlusTreeBaseD1Ev"]
-pub unsafe extern "C-unwind" fn base_d1(this: TreeRef<'_>) {
-    // SAFETY: same contract.
-    unsafe { base_d2(this) }
-}
-
-/// # Safety
-/// As for [`base_d2`]. The tree must be a block of `operator new` with the size of the base.
-#[export_name = "_ZN5realm13BPlusTreeBaseD0Ev"]
-pub unsafe extern "C-unwind" fn base_d0(this: TreeRef<'_>) {
-    // SAFETY: same contract.
-    unsafe {
-        base_d2(this);
-        operator_delete(this.0.as_ptr().cast(), size_of::<TreeBase>());
-    }
-}
-
 /// `void BPlusTreeBase::create()`
 #[export_name = "_ZN5realm13BPlusTreeBase6createEv"]
 pub extern "C-unwind" fn base_create(this: TreeRef<'_>) {
@@ -1506,27 +1481,11 @@ pub extern "C-unwind" fn base_bptree_erase(this: TreeRef<'_>, ndx: usize, func: 
     }
 }
 
-/// `std::unique_ptr<BPlusTreeNode> BPlusTreeBase::create_root_from_ref(ref_type)`
-///
-/// # Safety
-/// `ref` must be that of a tree of this class in the allocator.
-#[export_name = "_ZN5realm13BPlusTreeBase20create_root_from_refEm"]
-pub unsafe extern "C-unwind" fn base_create_root_from_ref<'a, 't>(
-    ret: &'a mut MaybeUninit<NodeBox<'t>>,
-    this: TreeRef<'t>,
-    r#ref: usize,
-) -> &'a mut MaybeUninit<NodeBox<'t>> {
-    // SAFETY: same contract.
-    ret.write(unsafe { this.create_root_from_ref(r#ref) }); // Throws
-    ret
-}
-
 /// `void BPlusTreeBase::init_from_ref(ref_type)` (inline in bplustree.hpp).
 ///
 /// # Safety
 /// `ref` must be that of a tree of this class in the allocator.
-#[export_name = "_ZN5realm13BPlusTreeBase13init_from_refEm"]
-pub unsafe extern "C-unwind" fn base_init_from_ref(this: TreeRef<'_>, r#ref: usize) {
+pub unsafe fn base_init_from_ref(this: TreeRef<'_>, r#ref: usize) {
     // SAFETY: same contract.
     let new_root = unsafe { this.create_root_from_ref(r#ref) }; // Throws
     this.adopt(new_root.0);
@@ -1539,7 +1498,6 @@ pub unsafe extern "C-unwind" fn base_init_from_ref(this: TreeRef<'_>, r#ref: usi
 ///
 /// # Safety
 /// `header` must be that of a node of a tree.
-#[export_name = "_ZN5realm13BPlusTreeBase16size_from_headerEPKc"]
 pub unsafe extern "C" fn base_size_from_header(header: *const u8) -> usize {
     // SAFETY: same contract. The elements follow the header.
     let elements = unsafe {
@@ -1560,25 +1518,11 @@ pub unsafe extern "C" fn base_size_from_header(header: *const u8) -> usize {
 
 #[export_name = "_ZN5realm13BPlusTreeNodeD2Ev"]
 pub extern "C" fn node_d2(_this: *mut u8) {}
-#[export_name = "_ZN5realm13BPlusTreeNodeD1Ev"]
-pub extern "C" fn node_d1(_this: *mut u8) {}
 
-/// # Safety
-/// `this` must be a block of `operator new` with only the base of a node, and not used again.
-#[export_name = "_ZN5realm13BPlusTreeNodeD0Ev"]
-pub unsafe extern "C" fn node_d0(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { operator_delete(this, size_of::<Node>()) }
-}
-
-#[export_name = "_ZN5realm13ArrayUnsignedD2Ev"]
-pub extern "C" fn array_unsigned_d2(_this: *mut u8) {}
-#[export_name = "_ZN5realm13ArrayUnsignedD1Ev"]
 pub extern "C" fn array_unsigned_d1(_this: *mut u8) {}
 
 /// # Safety
 /// `this` must be a block of `operator new` with the array, and not used again.
-#[export_name = "_ZN5realm13ArrayUnsignedD0Ev"]
 pub unsafe extern "C" fn array_unsigned_d0(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { operator_delete(this, L::ArrayUnsigned_SIZE) }

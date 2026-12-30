@@ -5,11 +5,8 @@ use core::mem::MaybeUninit;
 use super::*;
 use crate::bpt::export;
 use crate::collection::base::{CollectionBase, UniqueCollection};
-use crate::collection_parent::elem::MixE;
-use crate::collection_parent::set_t::Set;
 use crate::collection_parent::{new_collection, new_list, new_set_base};
 use crate::db::SharedPtr;
-use crate::dictionary::json::DummyParent;
 use crate::dictionary::{string_bytes, Dictionary};
 use crate::libstdcxx::StdVec;
 use crate::lst::lnk_lst::{LnkLst, OBJ_LIST};
@@ -169,19 +166,6 @@ fn enter_by_index(collection: &mut SharedPtr, index: u64) -> bool {
     let value = list.get(ndx); // Throws
     enter(collection, &PathElement::index(ndx), &value) // Throws
 }
-
-export!("_ZN5realm3SetINS_5MixedEEC1ENS_6ColKeyEm",
-    unsafe fn(this: *mut Set<MixE>, col: i64, _level: usize) {
-        // SAFETY: C++ passes the memory for the set, which stays in place.
-        unsafe { Set::construct(this, col) } // Throws
-    }
-);
-export!("_ZN5realm11DummyParentC1ENS_8TableRefEm",
-    unsafe fn(this: *mut DummyParent, table: *mut u8, version: u64, r#ref: usize) {
-        // SAFETY: C++ passes the memory for the parent, and a table that is null or of a group.
-        unsafe { this.write(DummyParent::new(TableRef { table, version }, r#ref)) } // Throws
-    }
-);
 
 export!("_ZNK5realm3Obj14get_dictionaryENS_10StringDataE",
     unsafe fn(ret: *mut Dictionary, this: &Obj, name: StringData) -> *mut Dictionary {

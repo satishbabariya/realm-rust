@@ -663,4 +663,3 @@ pub(crate) unsafe fn si_clone<V: Vt>(ret: *mut *mut u8, this: *const u8) -> *mut
         })
     }
 }
-

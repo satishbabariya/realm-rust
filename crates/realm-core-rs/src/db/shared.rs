@@ -164,39 +164,6 @@ impl Drop for SharedInfo {
     }
 }
 
-/// `DB::SharedInfo::SharedInfo(Durability, HistoryType, int)`
-///
-/// # Safety
-/// `this` must be writable for a `SharedInfo`, with nothing in use there.
-#[export_name = "_ZN5realm2DB10SharedInfoC1ENS_9DBOptions10DurabilityENS_11Replication11HistoryTypeEi"]
-pub unsafe extern "C-unwind" fn shared_info_c1(
-    this: *mut u8,
-    durability: i32,
-    history_type: i32,
-    history_schema_version: i32,
-) {
-    // SAFETY: same contract.
-    unsafe {
-        let version = history_schema_version as u16;
-        SharedInfo::construct(this.cast(), durability as u16, history_type as i8, version); // Throws
-    }
-}
-
-/// C2 (no virtual bases, so the same as C1).
-///
-/// # Safety
-/// As for [`shared_info_c1`].
-#[export_name = "_ZN5realm2DB10SharedInfoC2ENS_9DBOptions10DurabilityENS_11Replication11HistoryTypeEi"]
-pub unsafe extern "C-unwind" fn shared_info_c2(
-    this: *mut u8,
-    durability: i32,
-    history_type: i32,
-    history_schema_version: i32,
-) {
-    // SAFETY: same contract.
-    unsafe { shared_info_c1(this, durability, history_type, history_schema_version) } // Throws
-}
-
 // --- VersionList --------------------------------------------------------------
 
 /// The index of no entry.

@@ -69,7 +69,6 @@ struct ZStream {
 }
 const _: () = assert!(size_of::<ZStream>() == L::ZStream_SIZE);
 
-
 impl ZStream {
     /// `z_stream strm = {}`
     const fn zeroed() -> Self {
@@ -435,7 +434,6 @@ impl Arena {
 }
 
 /// `void* CompressMemoryArena::alloc(size_t) noexcept`: 16-byte aligned bump.
-#[export_name = "_ZN5realm4util11compression19CompressMemoryArena5allocEm"]
 pub extern "C" fn arena_alloc(this: &mut Arena, size: usize) -> *mut u8 {
     let start = this.offset.next_multiple_of(16);
     match start.checked_add(size) {
@@ -448,32 +446,21 @@ pub extern "C" fn arena_alloc(this: &mut Arena, size: usize) -> *mut u8 {
 }
 
 /// `void CompressMemoryArena::free(void*) noexcept`: no-op.
-#[export_name = "_ZN5realm4util11compression19CompressMemoryArena4freeEPv"]
 pub extern "C" fn arena_free(_this: *mut Arena, _addr: *mut u8) {}
 
 /// D1 (= D2): `delete[] m_buffer`.
 ///
 /// # Safety
 /// `this` must be constructed, and not used again.
-#[export_name = "_ZN5realm4util11compression19CompressMemoryArenaD1Ev"]
 pub unsafe extern "C" fn arena_d1(this: *mut Arena) {
     // SAFETY: same contract.
     unsafe { this.drop_in_place() }
-}
-
-/// # Safety
-/// As for [`arena_d1`].
-#[export_name = "_ZN5realm4util11compression19CompressMemoryArenaD2Ev"]
-pub unsafe extern "C" fn arena_d2(this: *mut Arena) {
-    // SAFETY: same contract.
-    unsafe { arena_d1(this) }
 }
 
 /// D0: D1, then `operator delete(this, 32)`.
 ///
 /// # Safety
 /// As for [`arena_d1`], and `this` must come from `operator new`.
-#[export_name = "_ZN5realm4util11compression19CompressMemoryArenaD0Ev"]
 pub unsafe extern "C" fn arena_d0(this: *mut Arena) {
     // SAFETY: same contract.
     unsafe {
@@ -514,29 +501,6 @@ pub struct SimpleInputStream {
 
 const _: () = assert!(size_of::<SimpleInputStream>() == L::SimpleInputStream_SIZE);
 const _: () = assert!(offset_of!(SimpleInputStream, data) == L::SimpleInputStream_m_data);
-
-/// `Span<const char> SimpleInputStream::next_block()`: the data, then
-/// `m_data = m_data.last(0)`.
-#[export_name = "_ZN5realm4util17SimpleInputStream10next_blockEv"]
-pub extern "C" fn simple_input_stream_next_block(this: &mut SimpleInputStream) -> Span {
-    let data = this.data;
-    this.data = Span { ptr: data.ptr.wrapping_add(data.len), len: 0 };
-    data
-}
-
-#[export_name = "_ZN5realm4util17SimpleInputStreamD1Ev"]
-pub extern "C" fn simple_input_stream_d1(_this: *mut SimpleInputStream) {}
-
-#[export_name = "_ZN5realm4util17SimpleInputStreamD2Ev"]
-pub extern "C" fn simple_input_stream_d2(_this: *mut SimpleInputStream) {}
-
-/// # Safety
-/// `this` must come from `operator new`, and is not used again.
-#[export_name = "_ZN5realm4util17SimpleInputStreamD0Ev"]
-pub unsafe extern "C" fn simple_input_stream_d0(this: *mut SimpleInputStream) {
-    // SAFETY: same contract.
-    unsafe { operator_delete(this.cast(), size_of::<SimpleInputStream>()) }
-}
 
 // --- header ---------------------------------------------------------------------
 

@@ -68,8 +68,7 @@ impl LeafRepr {
 }
 
 /// `template <> void BPlusTree<int64_t>::split_root()`
-#[export_name = "_ZN5realm9BPlusTreeIlE10split_rootEv"]
-pub extern "C-unwind" fn bptree_int_split_root(this: TreeRef<'_>) {
+pub fn bptree_int_split_root(this: TreeRef<'_>) {
     this.split_root(|leaf, push_leaf| {
         // SAFETY: the leaves of this tree have this class.
         let array = unsafe { &(*leaf.as_ptr().cast::<LeafRepr>()).array };

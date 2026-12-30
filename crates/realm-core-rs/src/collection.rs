@@ -20,7 +20,7 @@ use crate::bplustree::{base_create, base_init_from_ref, TreeRef};
 use crate::bpt::{with_tree, Tree};
 use crate::collection_parent::elem::{MixE, StrE};
 use crate::replication::print_path;
-use crate::cxx::{operator_delete, PendingException};
+use crate::cxx::PendingException;
 use crate::exceptions::{out_of_bounds_c1, OutOfBounds};
 use crate::group::Group;
 use crate::libstdcxx::{LocalVec, StdVec};
@@ -92,7 +92,6 @@ pub unsafe extern "C-unwind" fn update_unresolved(unresolved: &Unresolved, tree:
 ///
 /// # Safety
 /// `tree` must be null or an attached `BPlusTree<ObjKey>`.
-#[export_name = "_ZN5realm5_impl25check_for_last_unresolvedEPNS_9BPlusTreeINS_6ObjKeyEEE"]
 pub unsafe extern "C-unwind" fn check_for_last_unresolved(tree: *mut u8) {
     if tree.is_null() {
         return;
@@ -109,8 +108,7 @@ pub unsafe extern "C-unwind" fn check_for_last_unresolved(tree: *mut u8) {
 ///
 /// # Safety
 /// `alloc` must be a valid allocator, and the ref 0 or that of a collection in it.
-#[export_name = "_ZN5realm5_impl28get_collection_size_from_refEmRNS_9AllocatorE"]
-pub unsafe extern "C-unwind" fn get_collection_size_from_ref(r#ref: usize, alloc: *const u8) -> usize {
+pub unsafe fn get_collection_size_from_ref(r#ref: usize, alloc: *const u8) -> usize {
     if r#ref == 0 {
         return 0;
     }
@@ -137,18 +135,6 @@ pub unsafe extern "C-unwind" fn get_collection_size_from_ref(r#ref: usize, alloc
 /// `Collection::~Collection()`, which does nothing.
 #[export_name = "_ZN5realm10CollectionD2Ev"]
 pub extern "C" fn collection_d2(_this: *mut u8) {}
-/// As [`collection_d2`].
-#[export_name = "_ZN5realm10CollectionD1Ev"]
-pub extern "C" fn collection_d1(_this: *mut u8) {}
-/// `delete this`
-///
-/// # Safety
-/// `this` must be from `new`, and is not used again.
-#[export_name = "_ZN5realm10CollectionD0Ev"]
-pub unsafe extern "C" fn collection_d0(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { operator_delete(this, L::Collection_SIZE) }
-}
 
 /// `Collection::QueryCtrlBlock`: a path into nested collections, and what is found for it.
 #[repr(C)]
@@ -341,7 +327,6 @@ impl Search<'_> {
 ///
 /// # Safety
 /// The allocator and the group in the block must be valid, and `value` must be from the group.
-#[export_name = "_ZN5realm10Collection7get_anyERNS0_14QueryCtrlBlockENS_5MixedEm"]
 pub unsafe extern "C-unwind" fn get_any(ctrl: &mut QueryCtrlBlock, value: Mixed, index: usize) {
     let mut search = Search {
         path: ctrl.path.as_slice(),

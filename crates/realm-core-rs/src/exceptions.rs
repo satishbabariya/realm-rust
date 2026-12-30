@@ -349,7 +349,6 @@ exception_class!(
     exception_d2
 );
 
-
 // --- Status::reason()'s `static const std::string empty` and its guard ---
 //
 // GCC's -fPIC output for the constant-initialized local static: hidden,

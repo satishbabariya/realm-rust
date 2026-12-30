@@ -17,7 +17,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::Cell;
-use core::ffi::{c_char, CStr};
+use core::ffi::CStr;
 use core::marker::PhantomData;
 use core::mem::{offset_of, MaybeUninit};
 use core::ptr::{addr_of_mut, null_mut};
@@ -50,7 +50,6 @@ pub(crate) mod lnk_lst;
 pub(crate) mod misc;
 pub(crate) mod mixed;
 mod rtti;
-pub(crate) mod sorted_view;
 mod specialized;
 
 pub(crate) use key::KeyE;
@@ -225,36 +224,11 @@ impl ListBase {
     }
 }
 
-export!("_ZNK5realm18CollectionBaseImplINS_7LstBaseEE17get_update_statusEv", fn(this: &ListBase) -> UpdateStatus {
-    this.base.update_status() // Throws
-});
-export!("_ZNK5realm18CollectionBaseImplINS_7LstBaseEE13should_updateEv", fn(this: &ListBase) -> bool {
-    this.base.should_update() // Throws
-});
-export!("_ZNK5realm18CollectionBaseImplINS_7LstBaseEE15get_replicationEv", fn(this: &ListBase) -> Option<&Replication> {
-    this.base.replication() // Throws
-});
-export!("_ZNK5realm18CollectionBaseImplINS_7LstBaseEE19get_table_uncheckedEv", fn(this: &ListBase) -> *mut u8 {
-    this.base.table().as_ptr() // Throws
-});
-export!("_ZN5realm18CollectionBaseImplINS_7LstBaseEE20bump_content_versionEv", fn(this: &ListBase) {
-    this.base.bump_content_version(); // Throws
-});
-export!("_ZN5realm18CollectionBaseImplINS_7LstBaseEE18bump_both_versionsEv", fn(this: &ListBase) {
-    this.base.bump_both_versions(); // Throws
-});
-export!("_ZNK5realm7LstBase9swap_replEPNS_11ReplicationEmm",
-    fn(this: &ListBase, replication: &Replication, ndx1: usize, ndx2: usize) {
-        this.swap_repl(replication, ndx1, ndx2); // Throws
-    }
-);
-
 /// `CollectionBaseImpl<LstBase>::CollectionBaseImpl(const CollectionBaseImpl&)`
 ///
 /// # Safety
 /// `this` must be writable, and `other` a constructed list.
-#[export_name = "_ZN5realm18CollectionBaseImplINS_7LstBaseEEC2ERKS2_"]
-pub unsafe extern "C-unwind" fn cbi_copy_c2(this: *mut u8, other: *const u8) {
+pub unsafe fn cbi_copy_c2(this: *mut u8, other: *const u8) {
     let this = this.cast::<ListBase>();
     // SAFETY: same contract. The vtable has these address points.
     unsafe {
@@ -269,8 +243,7 @@ pub unsafe extern "C-unwind" fn cbi_copy_c2(this: *mut u8, other: *const u8) {
 ///
 /// # Safety
 /// `this` must be a constructed list that is not used again.
-#[export_name = "_ZN5realm18CollectionBaseImplINS_7LstBaseEED2Ev"]
-pub unsafe extern "C-unwind" fn cbi_d2(this: *mut u8) {
+pub unsafe fn cbi_d2(this: *mut u8) {
     let list = this.cast::<ListBase>();
     // SAFETY: same contract. Each vptr is that of the class whose destructor runs.
     unsafe {

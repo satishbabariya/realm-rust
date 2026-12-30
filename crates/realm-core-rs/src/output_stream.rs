@@ -100,8 +100,7 @@ impl OutputStream {
 /// # Safety
 /// `this` must be a constructed `OutputStream` whose `std::ostream` is still there.
 /// `data` must be readable for `size` bytes.
-#[export_name = "_ZN5realm5_impl12OutputStream8do_writeEPKcm"]
-pub unsafe extern "C-unwind" fn do_write(this: *mut u8, mut data: *const u8, mut size: usize) {
+pub unsafe fn do_write(this: *mut u8, mut data: *const u8, mut size: usize) {
     // `std::streamsize` is signed, so a larger size takes more than one write.
     const MAX_PUT: usize = isize::MAX as usize;
     // SAFETY: same contract; the writes go through `data` once.
@@ -121,7 +120,6 @@ pub unsafe extern "C-unwind" fn do_write(this: *mut u8, mut data: *const u8, mut
 /// # Safety
 /// `this` must be a constructed `OutputStream` whose `std::ostream` is still there.
 /// `data` must be readable for `size` bytes.
-#[export_name = "_ZN5realm5_impl12OutputStream5writeEPKcm"]
 pub unsafe extern "C-unwind" fn write(this: *mut u8, data: *const u8, size: usize) {
     // SAFETY: same contract.
     unsafe {

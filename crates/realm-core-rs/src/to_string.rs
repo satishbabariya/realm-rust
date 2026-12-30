@@ -423,16 +423,6 @@ pub unsafe extern "C" fn printable_ctor_c1(this: *mut Printable, data: *const u8
     unsafe { this.write(string_printable(StringData { data, size })) }
 }
 
-/// The base object constructor, which is the same.
-///
-/// # Safety
-/// As for [`printable_ctor_c1`].
-#[export_name = "_ZN5realm4util9PrintableC2ENS_10StringDataE"]
-pub unsafe extern "C" fn printable_ctor_c2(this: *mut Printable, data: *const u8, size: usize) {
-    // SAFETY: same contract.
-    unsafe { printable_ctor_c1(this, data, size) }
-}
-
 /// `Printable(StringData)`: null is `<null>`. A `StringData` does not say how long its string lives,
 /// so nothing checks `'a`.
 pub(crate) fn string_printable<'a>(string: StringData) -> Printable<'a> {
@@ -448,8 +438,7 @@ pub(crate) fn string_printable<'a>(string: StringData) -> Printable<'a> {
 /// # Safety
 /// `this` must be a `Printable` whose value still exists, and `out` a constructed
 /// `std::ostream`.
-#[export_name = "_ZNK5realm4util9Printable5printERSob"]
-pub unsafe extern "C-unwind" fn printable_print(this: *const Printable, out: *mut Ostream, quote: i32) {
+pub unsafe fn printable_print(this: *const Printable, out: *mut Ostream, quote: i32) {
     type Print = unsafe extern "C-unwind" fn(*mut Ostream, *const u8);
     let quote = quote as u8 != 0;
     // SAFETY: same contract. A callback takes the stream and its data.
@@ -546,8 +535,7 @@ pub unsafe extern "C-unwind" fn printable_str(ret: *mut u8, this: *const Printab
 /// # Safety
 /// `os` must be a constructed `std::ostream`, `fmt` a C string, and `values` the address
 /// of `len` `Printable`s whose values still exist.
-#[export_name = "_ZN5realm4util6formatERSoPKcSt16initializer_listINS0_9PrintableEE"]
-pub unsafe extern "C-unwind" fn format_to(
+pub unsafe fn format_to(
     os: *mut Ostream,
     fmt: *const u8,
     values: *const Printable,

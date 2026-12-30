@@ -5,7 +5,7 @@ use core::mem::{offset_of, MaybeUninit};
 use super::{SharedPtr, DBOPTIONS_SYS_TMP_DIR};
 use crate::abi::layout as L;
 use crate::backup_restore::{VersionTime, ACCEPTED_VERSIONS, DELETE_VERSIONS};
-use crate::cxx::{noexcept, OnUnwind};
+use crate::cxx::OnUnwind;
 use crate::libstdcxx::{LocalVec, StdString, StdVec};
 
 /// `_Manager_operation`
@@ -148,22 +148,4 @@ impl DbOptions {
         // SAFETY: this constructs the options.
         unsafe { crate::cxx::with_object_mut(|this| Self::construct(this), Self::destroy, f) } // Throws
     }
-}
-
-/// `DBOptions::~DBOptions()`
-///
-/// # Safety
-/// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm9DBOptionsD2Ev"]
-pub unsafe extern "C" fn dboptions_d2(this: *mut DbOptions) {
-    // SAFETY: same contract.
-    noexcept(|| unsafe { DbOptions::destroy(this) })
-}
-
-/// # Safety
-/// As for [`dboptions_d2`].
-#[export_name = "_ZN5realm9DBOptionsD1Ev"]
-pub unsafe extern "C" fn dboptions_d1(this: *mut DbOptions) {
-    // SAFETY: same contract.
-    unsafe { dboptions_d2(this) }
 }

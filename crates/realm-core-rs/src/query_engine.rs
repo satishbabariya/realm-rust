@@ -1893,7 +1893,6 @@ unsafe fn expression_node_copy_construct(this: *mut u8, from: *const u8) {
     }
 }
 
-
 /// `void ExpressionNode::table_changed()`
 ///
 /// # Safety

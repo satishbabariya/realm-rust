@@ -91,8 +91,7 @@ unsafe fn copy_name(s: &mut StdStringObj, name: &[u8]) {
 /// # Safety
 /// `this` must be writable, and the mapper must stay in place. `map` must be an array
 /// that ends with an entry without a name.
-#[export_name = "_ZN5realm5_impl10EnumMapperC2EPKNS_4util9EnumAssocEb"]
-pub unsafe extern "C-unwind" fn enum_mapper_c2(this: *mut EnumMapper, mut map: *const EnumAssoc, ignore_case: i32) {
+pub unsafe fn enum_mapper_c2(this: *mut EnumMapper, mut map: *const EnumAssoc, ignore_case: i32) {
     // SAFETY: same contract. Each new pair has the key that it was looked up with.
     unsafe {
         let value_to_name = &raw mut (*this).value_to_name;

@@ -62,8 +62,7 @@ pub extern "C-unwind" fn db_release_read_lock(this: &Db, lock: &ReadLockInfo) {
 }
 
 /// `void DB::do_release_read_lock(ReadLockInfo&) noexcept`. The caller must have `m_mutex`.
-#[export_name = "_ZN5realm2DB20do_release_read_lockERNS0_12ReadLockInfoE"]
-pub extern "C-unwind" fn db_do_release_read_lock(this: &Db, lock: &ReadLockInfo) {
+pub fn db_do_release_read_lock(this: &Db, lock: &ReadLockInfo) {
     noexcept(|| {
         if this.forget_read_lock(lock.version) {
             this.version_manager().release_read_lock(lock); // Throws
@@ -89,8 +88,7 @@ pub unsafe extern "C-unwind" fn db_grab_read_lock(
 }
 
 /// `void DB::leak_read_lock(ReadLockInfo&) noexcept`
-#[export_name = "_ZN5realm2DB14leak_read_lockERNS0_12ReadLockInfoE"]
-pub extern "C-unwind" fn db_leak_read_lock(this: &Db, lock: &ReadLockInfo) {
+pub fn db_leak_read_lock(this: &Db, lock: &ReadLockInfo) {
     noexcept(|| {
         let _lock = this.mutex.lock(); // Throws
         this.forget_read_lock(lock.version);
@@ -98,8 +96,7 @@ pub extern "C-unwind" fn db_leak_read_lock(this: &Db, lock: &ReadLockInfo) {
 }
 
 /// `void DB::release_all_read_locks() noexcept`
-#[export_name = "_ZN5realm2DB22release_all_read_locksEv"]
-pub extern "C-unwind" fn db_release_all_read_locks(this: &Db) {
+pub fn db_release_all_read_locks(this: &Db) {
     noexcept(|| {
         let _lock = this.mutex.lock(); // Throws
         for lock in this.local_locks_held.iter() {
@@ -140,8 +137,7 @@ impl Drop for ReadLockGuard<'_> {
 // --- Write mutex ------------------------------------------------------------------
 
 /// `bool DB::do_try_begin_write()`
-#[export_name = "_ZN5realm2DB18do_try_begin_writeEv"]
-pub extern "C-unwind" fn db_do_try_begin_write(this: &Db) -> bool {
+pub fn db_do_try_begin_write(this: &Db) -> bool {
     // Throws
     let Some(lock) = this.writemutex.try_lock() else {
         return false;
@@ -154,8 +150,7 @@ pub extern "C-unwind" fn db_do_try_begin_write(this: &Db) -> bool {
 
 /// `void DB::do_begin_write()`: waits for the write lock. Writers get it in the order in which they came,
 /// unless one waits for too long.
-#[export_name = "_ZN5realm2DB14do_begin_writeEv"]
-pub extern "C-unwind" fn db_do_begin_write(this: &Db) {
+pub fn db_do_begin_write(this: &Db) {
     const MAX_WAIT_NANOSECONDS: i64 = 500_000_000;
     this.log_transaction(LEVEL_TRACE, c"acquire writemutex", &[]); // Throws
     let info = this.info();
@@ -183,8 +178,7 @@ pub extern "C-unwind" fn db_do_begin_write(this: &Db) {
 ///
 /// # Safety
 /// This thread must have the write lock.
-#[export_name = "_ZN5realm2DB18finish_begin_writeEv"]
-pub unsafe extern "C-unwind" fn db_finish_begin_write(this: &Db) {
+pub unsafe fn db_finish_begin_write(this: &Db) {
     if this.info().commit_in_critical_phase.load(Ordering::SeqCst) != 0 {
         // SAFETY: same contract.
         unsafe { this.writemutex.unlock() };
@@ -201,8 +195,7 @@ pub unsafe extern "C-unwind" fn db_finish_begin_write(this: &Db) {
 ///
 /// # Safety
 /// This thread must have the write lock.
-#[export_name = "_ZN5realm2DB12do_end_writeEv"]
-pub unsafe extern "C-unwind" fn db_do_end_write(this: &Db) {
+pub unsafe fn db_do_end_write(this: &Db) {
     noexcept(|| {
         this.info().next_served.fetch_add(1, Ordering::Relaxed);
         let _lock = this.mutex.lock(); // Throws
@@ -216,8 +209,7 @@ pub unsafe extern "C-unwind" fn db_do_end_write(this: &Db) {
 }
 
 /// `void DB::do_begin_possibly_async_write()`
-#[export_name = "_ZN5realm2DB29do_begin_possibly_async_writeEv"]
-pub extern "C-unwind" fn db_do_begin_possibly_async_write(this: &Db) {
+pub fn db_do_begin_possibly_async_write(this: &Db) {
     match this.commit_helper() {
         Some(helper) => helper.blocking_begin_write(), // Throws
         None => db_do_begin_write(this),               // Throws
@@ -245,8 +237,7 @@ pub unsafe extern "C-unwind" fn db_end_write_on_correct_thread(this: &Db) {
 ///
 /// # Safety
 /// `transaction` must be a write transaction of this database, which has the write lock.
-#[export_name = "_ZN5realm2DB9do_commitERNS_11TransactionEb"]
-pub unsafe extern "C-unwind" fn db_do_commit(this: &Db, transaction: &Transaction, commit_to_disk: u32) -> u64 {
+pub unsafe fn db_do_commit(this: &Db, transaction: &Transaction, commit_to_disk: u32) -> u64 {
     let (current_version, _) = this.version_manager().latest_snapshot(); // Throws
 
     let group = transaction.group();
@@ -273,8 +264,7 @@ pub unsafe extern "C-unwind" fn db_do_commit(this: &Db, transaction: &Transactio
 ///
 /// # Safety
 /// As for [`db_do_commit`].
-#[export_name = "_ZN5realm2DB16low_level_commitEmRNS_11TransactionEb"]
-pub unsafe extern "C-unwind" fn db_low_level_commit(
+pub unsafe fn db_low_level_commit(
     this: &Db,
     new_version: u64,
     transaction: &Transaction,

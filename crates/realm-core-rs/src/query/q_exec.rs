@@ -941,10 +941,7 @@ pub unsafe extern "C-unwind" fn count_ordering(q: *const u8, descriptor: *const 
     }
 }
 
-
-
 // --- descriptions -------------------------------------------------------------------
-
 
 /// `std::string Query::get_description(util::serializer::SerialisationState&) const`
 ///

@@ -9,8 +9,6 @@ use super::*;
 use crate::array_fixed_bytes::Opt;
 use crate::bpt::export;
 use crate::collection::base::CollectionType;
-use crate::collection_parent::elem::MixE;
-use crate::collection_parent::set_t::Set;
 use crate::table_view::TableView;
 use crate::to_string::string_printable;
 use crate::uuid::UuidV;
@@ -71,30 +69,12 @@ pub unsafe extern "C-unwind" fn ctor_c1(
         this.write(Obj::new(TableRef { table, version }, mem, key, row)) // Throws
     }
 }
-export!("_ZN5realm3ObjC2ENS_8TableRefENS_6MemRefENS_6ObjKeyEm",
-    unsafe fn(this: *mut Obj, table: *mut u8, version: u64, addr: *mut u8, r#ref: usize, key: i64, row: usize) {
-        // SAFETY: C++ passes the memory for the object, and what belongs together.
-        unsafe { ctor_c1(this, table, version, addr, r#ref, key, row) } // Throws
-    }
-);
 
 member!(
     /// `Allocator& Obj::get_alloc() const`: the table, which has the allocator at its start.
     "_ZNK5realm3Obj9get_allocEv", get_alloc(obj) -> *mut u8 { obj.table().as_ptr() }
 );
-export!("_ZNK5realm3Obj10_get_allocEv", noexcept fn(this: &Obj) -> *mut u8 { this.table_ref().table });
-export!("_ZNK5realm3Obj8get_specEv", noexcept fn(this: &Obj) -> *mut u8 {
-    this.unchecked_table().spec_ptr()
-});
-export!("_ZNK5realm3Obj12get_tree_topEv", noexcept fn(this: &Obj) -> *mut u8 { this.tree().as_ptr() });
-member!(
-    /// `Replication* Obj::get_replication() const`: null if there is none.
-    "_ZNK5realm3Obj15get_replicationEv", get_replication(obj) -> *mut u8 {
-        obj.table().repl().map_or(core::ptr::null_mut(), |repl| repl.as_ptr())
-    }
-);
 
-export!("_ZNK5realm3Obj6updateEv", fn(this: &Obj) -> bool { this.update() });
 member!(
     /// `UpdateStatus Obj::update_if_needed() const`
     "_ZNK5realm3Obj16update_if_neededEv", update_if_needed(obj) -> UpdateStatus { obj.try_refresh() }
@@ -107,7 +87,6 @@ member!(
     /// `bool Obj::is_valid() const noexcept`
     "_ZNK5realm3Obj8is_validEv", is_valid(obj) -> bool { obj.is_valid() }
 );
-export!("_ZN5realm3Obj16ensure_writeableEv", fn(this: &Obj) -> bool { this.ensure_writeable() });
 
 /// `void Obj::remove()`
 ///
@@ -126,7 +105,6 @@ member!(
         obj.table().column_key(name)
     }
 );
-export!("_ZNK5realm3Obj13get_table_keyEv", fn(this: &Obj) -> u32 { this.table().key() });
 export!("_ZNK5realm3Obj8get_linkEv", fn(this: &Obj) -> ObjLink { this.link() });
 member!(
     /// `TableRef Obj::get_target_table(ColKey) const`
@@ -134,16 +112,6 @@ member!(
         obj.target_table(col)
     }
 );
-export!("_ZNK5realm3Obj16get_target_tableENS_7ObjLinkE", fn(this: &Obj, link: ObjLink) -> TableRef {
-    this.target_table_of(link)
-});
-export!("_ZNK5realm3Obj22get_primary_key_columnEv", fn(this: &Obj) -> i64 { this.table().primary_key_col() });
-export!("_ZN5realm3Obj15spec_ndx2colkeyEm", fn(this: &Obj, spec_ndx: usize) -> i64 {
-    this.table().spec_ndx2colkey(spec_ndx)
-});
-export!("_ZN5realm3Obj15colkey2spec_ndxENS_6ColKeyE", fn(this: &Obj, col: i64) -> usize {
-    this.table().colkey2spec_ndx(col)
-});
 member!(
     /// `StableIndex Obj::build_index(ColKey) const`
     "_ZNK5realm3Obj11build_indexENS_6ColKeyE", build_index(obj, col: i64) -> u64 {
@@ -156,13 +124,6 @@ member!(
     "_ZNK5realm3Obj11check_indexENS_11StableIndexE", check_index(obj, index: u64) -> bool {
         // SAFETY: the contract of this function.
         unsafe { obj.check_index(index) }
-    }
-);
-member!(
-    /// `ref_type Obj::Internal::get_ref(const Obj&, ColKey)`
-    "_ZN5realm3Obj8Internal7get_refERKS0_NS_6ColKeyE", internal_get_ref(obj, col: i64) -> usize {
-        // SAFETY: the contract of this function.
-        unsafe { obj.int_field(col_idx(col)) as usize }
     }
 );
 
@@ -238,7 +199,6 @@ getters! {
 }
 getters!(@by_col "_ZNK5realm3Obj3getIfEET_NS_6ColKeyE", get_t_float -> f32 = Obj::field);
 getters!(@by_col "_ZNK5realm3Obj3getIdEET_NS_6ColKeyE", get_t_double -> f64 = Obj::field);
-getters!(@by_col "_ZNK5realm3Obj3getINS_7ObjLinkEEET_NS_6ColKeyE", get_t_obj_link -> ObjLink = Obj::field);
 
 /// The value of a nullable column for a `get<T>` that cannot return null.
 fn not_null<T>(value: Option<T>) -> T {
@@ -253,10 +213,6 @@ member!(
         unsafe { obj.int_field(idx) }
     }
 );
-export!("_ZNK5realm3Obj4_getIbEET_NS_6ColKey3IdxE", unsafe fn(this: &Obj, idx: u32) -> bool {
-    // SAFETY: C++ passes the index of a column of this type.
-    unsafe { this.field(idx) } // Throws
-});
 member!(
     /// `int64_t Obj::get<int64_t>(ColKey) const`
     "_ZNK5realm3Obj3getIlEET_NS_6ColKeyE", get_t_int(obj, col: i64) -> i64 {
@@ -277,28 +233,6 @@ member!(
         }
     }
 );
-export!("_ZNK5realm3Obj3getINS_8ObjectIdEEET_NS_6ColKeyE", unsafe fn(this: &Obj, col: i64) -> R2 {
-    this.table().check_column(col); // Throws
-    // SAFETY: C++ passes a column of this type, and the table has it.
-    unsafe { this.field::<OptObjectId>(col_idx(col)) }.value() // Throws
-});
-export!("_ZNK5realm3Obj3getINS_4UUIDEEET_NS_6ColKeyE", unsafe fn(this: &Obj, col: i64) -> R2 {
-    this.table().check_column(col); // Throws
-    // SAFETY: C++ passes a column of this type, and the table has it.
-    let value: Option<UuidV> = unsafe { this.field(col_idx(col)) }; // Throws
-    let [lo, hi] = get::words(value.map_or([0; 16], |value| value.bytes));
-    R2 { lo, hi }
-});
-export!("_ZNK5realm3Obj4_getISt8optionalINS_4UUIDEEEET_NS_6ColKey3IdxE",
-    unsafe fn(ret: *mut Opt<16>, this: &Obj, idx: u32) -> *mut Opt<16> {
-        // SAFETY: C++ passes the index of a column of this type, and memory for the result.
-        unsafe {
-            let value: Option<UuidV> = this.field(idx); // Throws
-            ret.write(value.map(|value| value.bytes).into());
-        }
-        ret
-    }
-);
 member!(
     /// `std::optional<UUID> Obj::get<std::optional<UUID>>(ColKey) const`
     "_ZNK5realm3Obj3getISt8optionalINS_4UUIDEEEET_NS_6ColKeyE", get_t_opt_uuid(obj, col: i64) => Opt<16> {
@@ -309,22 +243,6 @@ member!(
     }
 );
 
-export!("_ZNK5realm3Obj20get_unfiltered_mixedENS_6ColKey3IdxE",
-    unsafe fn(ret: *mut Mixed, this: &Obj, idx: u32) -> *mut Mixed {
-        this.table(); // Throws
-        // SAFETY: C++ passes the index of a column of this type for an accessor that is up to date, and
-        // memory for the result.
-        unsafe { ret.write(this.current_field(idx)) }; // Throws
-        ret
-    }
-);
-export!("_ZNK5realm3Obj4_getINS_5MixedEEET_NS_6ColKey3IdxE",
-    unsafe fn(ret: *mut Mixed, this: &Obj, idx: u32) -> *mut Mixed {
-        // SAFETY: C++ passes the index of a column of this type, and memory for the result.
-        unsafe { ret.write(this.mixed_field(idx)) }; // Throws
-        ret
-    }
-);
 member!(
     /// `Mixed Obj::get<Mixed>(ColKey) const`
     "_ZNK5realm3Obj3getINS_5MixedEEET_NS_6ColKeyE", get_t_mixed(obj, col: i64) => Mixed {
@@ -372,23 +290,6 @@ member!(
     /// `bool Obj::is_null(ColKey) const`
     "_ZNK5realm3Obj7is_nullENS_6ColKeyE", is_null(obj, col: i64) -> bool { obj.is_null(col) }
 );
-
-/// `do_is_null<T>(ColKey::Idx)`, which `is_null` calls for a column of the type.
-macro_rules! do_is_null {
-    ($($sym:literal, $kind:ident;)*) => {$(
-        export!($sym, unsafe fn(this: &Obj, idx: u32) -> bool {
-            this.table(); // Throws
-            // SAFETY: C++ passes the index of a column of this type for an accessor that is up to date.
-            unsafe { this.field_is_null(Kind::$kind, idx) } // Throws
-        });
-    )*};
-}
-do_is_null! {
-    "_ZNK5realm3Obj10do_is_nullINS_10ArrayMixedEEEbNS_6ColKey3IdxE", Mixed;
-    "_ZNK5realm3Obj10do_is_nullINS_11ArrayBinaryEEEbNS_6ColKey3IdxE", Binary;
-    "_ZNK5realm3Obj10do_is_nullINS_11ArrayStringEEEbNS_6ColKey3IdxE", String;
-    "_ZNK5realm3Obj10do_is_nullINS_14ArrayTimestampEEEbNS_6ColKey3IdxE", Timestamp;
-}
 
 /// `Obj& set<T>(ColKey, T, bool)`. The `bool` is a `u32`, because the callers leave the upper bits of its
 /// register undefined.
@@ -442,31 +343,6 @@ export!("_ZN5realm3Obj28create_and_set_linked_objectENS_6ColKeyEb",
         ret.write(this.create_and_set_linked(col, is_default as u8 != 0)) // Throws
     }
 );
-export!("_ZN5realm3Obj7set_intENS_6ColKey3IdxEl", unsafe fn(this: &Obj, idx: u32, value: i64) {
-    // SAFETY: C++ passes the index of a column with integers, and a value that is good for it.
-    unsafe { this.set_int(idx, value) } // Throws
-});
-export!("_ZN5realm3Obj7set_refENS_6ColKey3IdxEmNS_14CollectionTypeE",
-    unsafe fn(this: &Obj, idx: u32, r#ref: usize, collection_type: CollectionType) {
-        // SAFETY: C++ passes the index of a column of `Mixed`, and the ref of such a collection.
-        unsafe { this.set_ref(idx, r#ref, collection_type) } // Throws
-    }
-);
-
-/// `do_set_null<T>(ColKey)`, which `set_null` calls for a column of the type.
-macro_rules! do_set_null {
-    ($($sym:literal, $kind:ident;)*) => {$(
-        export!($sym, fn(this: &Obj, col: i64) { this.write_null(col, Kind::$kind) }); // Throws
-    )*};
-}
-do_set_null! {
-    "_ZN5realm3Obj11do_set_nullINS_12ArrayIntNullEEEvNS_6ColKeyE", IntNull;
-    "_ZN5realm3Obj11do_set_nullINS_13ArrayBoolNullEEEvNS_6ColKeyE", BoolNull;
-    "_ZN5realm3Obj11do_set_nullINS_14ArrayTimestampEEEvNS_6ColKeyE", Timestamp;
-    "_ZN5realm3Obj11do_set_nullINS_14BasicArrayNullIdEEEEvNS_6ColKeyE", Double;
-    "_ZN5realm3Obj11do_set_nullINS_14BasicArrayNullIfEEEEvNS_6ColKeyE", Float;
-    "_ZN5realm3Obj11do_set_nullINS_15ArrayDecimal128EEEvNS_6ColKeyE", Decimal;
-}
 
 export!("_ZNK5realm3Obj18get_collection_refENS_11StableIndexENS_14CollectionTypeE",
     unsafe fn(this: &Obj, index: u64, collection_type: CollectionType) -> usize {
@@ -487,12 +363,6 @@ export!("_ZN5realm3Obj18set_collection_refENS_11StableIndexEmNS_14CollectionType
     }
 );
 
-export!("_ZNK5realm3Obj16get_backlink_cntENS_6ColKeyE", fn(this: &Obj, col: i64) -> usize {
-    this.backlink_count_in(col) // Throws
-});
-export!("_ZNK5realm3Obj12get_backlinkENS_6ColKeyEm", fn(this: &Obj, col: i64, ndx: usize) -> i64 {
-    this.backlink(col, ndx) // Throws
-});
 export!("_ZNK5realm3Obj12get_backlinkERKNS_5TableENS_6ColKeyEm",
     fn(this: &Obj, origin: &Table, origin_col: i64, ndx: usize) -> i64 {
         this.backlink(this.backlink_column_of(origin, origin_col), ndx) // Throws
@@ -504,35 +374,9 @@ export!("_ZNK5realm3Obj18get_backlink_countERKNS_5TableENS_6ColKeyE",
         this.backlink_count_from(origin, origin_col) // Throws
     }
 );
-export!("_ZNK5realm3Obj17get_all_backlinksENS_6ColKeyE",
-    fn(ret: &mut MaybeUninit<StdVec<i64>>, this: &Obj, col: i64) -> *mut StdVec<i64> {
-        ret.write(this.all_backlinks(col).into_inner()) // Throws
-    }
-);
 export!("_ZNK5realm3Obj13has_backlinksEb", fn(this: &Obj, only_strong: u32) -> bool {
     this.has_backlinks(only_strong as u8 != 0) // Throws
 });
-export!("_ZN5realm3Obj12add_backlinkENS_6ColKeyENS_6ObjKeyE", fn(this: &Obj, col: i64, origin_key: i64) {
-    this.add_backlink(col, origin_key) // Throws
-});
-export!("_ZN5realm3Obj19remove_one_backlinkENS_6ColKeyENS_6ObjKeyE",
-    fn(this: &Obj, col: i64, origin_key: i64) -> bool {
-        this.remove_one_backlink(col, origin_key) // Throws
-    }
-);
-export!("_ZNK5realm3Obj12set_backlinkENS_6ColKeyENS_7ObjLinkE", fn(this: &Obj, col: i64, link: ObjLink) {
-    this.set_backlink(col, link) // Throws
-});
-export!("_ZNK5realm3Obj16replace_backlinkENS_6ColKeyENS_7ObjLinkES2_RNS_12CascadeStateE",
-    fn(this: &Obj, col: i64, old: ObjLink, new: ObjLink, state: &mut CascadeState) -> bool {
-        this.replace_backlink(col, old, new, state) // Throws
-    }
-);
-export!("_ZNK5realm3Obj15remove_backlinkENS_6ColKeyENS_7ObjLinkERNS_12CascadeStateE",
-    fn(this: &Obj, col: i64, link: ObjLink, state: &mut CascadeState) -> bool {
-        this.remove_backlink(col, link, state) // Throws
-    }
-);
 /// `TableView Obj::get_backlink_view(TableRef src_table, ColKey src_col_key) const`
 ///
 /// # Safety
@@ -558,42 +402,12 @@ pub unsafe extern "C-unwind" fn get_backlink_view(
     }
     ret
 }
-export!("_ZN5realm3Obj19nullify_single_linkINS_5MixedEEEvNS_6ColKeyET_",
-    unsafe fn(this: &Obj, col: i64, target: Mixed) {
-        // SAFETY: C++ passes a column of `Mixed`, and the link that it has.
-        unsafe { this.nullify_mixed(col, target.link()) } // Throws
-    }
-);
-export!("_ZNO5realm3Obj12nullify_linkENS_6ColKeyENS_7ObjLinkE", fn(this: &Obj, col: i64, link: ObjLink) {
-    this.nullify_link(col, link) // Throws
-});
-export!("_ZN5realm3Obj23assign_pk_and_backlinksERS0_", fn(this: &Obj, other: &Obj) {
-    this.assign_pk_and_backlinks(other) // Throws
-});
-export!("_ZN5realm3Obj49handle_multiple_backlinks_during_schema_migrationEv", fn(this: &Obj) {
-    this.handle_multiple_backlinks_during_schema_migration() // Throws
-});
-
-// obj.cpp is where C++ defines this member.
-export!("_ZNK5realm3SetINS_5MixedEE4findES1_", unsafe fn(this: &Set<MixE>, value: Mixed) -> usize {
-    // SAFETY: C++ passes a valid value.
-    unsafe { this.find(value) } // Throws
-});
-
-// obj.cpp is where C++ first uses this member.
-export!("_ZNK5realm11ClusterTree19get_fields_accessorERNS_5ArrayENS_6MemRefE",
-    unsafe fn(this: &ClusterTree, fallback: *mut u8, addr: *mut u8, r#ref: usize) -> *mut u8 {
-        // SAFETY: C++ passes an array that is not attached, and the memory of a cluster of the tree.
-        unsafe { this.fields_accessor(crate::abi::array::ArrayPtr(fallback), MemRef { addr, r#ref }) }
-    }
-);
 
 /// `template <> NotNullable::NotNullable(const StringData&, const StringData&)`
 ///
 /// # Safety
 /// `this` must be writable for a `NotNullable`. The names must be readable.
-#[export_name = "_ZN5realm11NotNullableC1INS_10StringDataES2_EERKT_RKT0_"]
-pub unsafe extern "C-unwind" fn not_nullable_c1(this: *mut u8, object_type: &StringData, property: &StringData) {
+pub unsafe fn not_nullable_c1(this: *mut u8, object_type: &StringData, property: &StringData) {
     let args = [string_printable(*object_type), string_printable(*property)];
     // SAFETY: same contract. The string stays in place. Its bytes are not used after it is destroyed.
     unsafe {

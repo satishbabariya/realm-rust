@@ -292,4 +292,3 @@ impl Drop for LocalVb {
         }
     }
 }
-

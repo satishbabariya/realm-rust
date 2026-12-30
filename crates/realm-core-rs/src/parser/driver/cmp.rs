@@ -2,7 +2,6 @@
 //! `OperationNode`, `EqualityNode`, `RelationalNode`, `StringOpsNode` and
 //! `BetweenNode`.
 
-
 use crate::table::Table;
 use super::logical::*;
 use super::nodes::*;
@@ -416,7 +415,6 @@ pub(crate) unsafe fn cmp_pair(drv: *mut u8, values: *const CxxVec<8>) -> (UPtr, 
         (left, right)
     }
 }
-
 
 /// `static void verify_only_string_types(DataType type, std::string_view op_string)`
 fn verify_only_string_types(t: i32, op: &[u8]) {

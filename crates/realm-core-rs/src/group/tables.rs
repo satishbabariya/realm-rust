@@ -234,16 +234,6 @@ impl<'a> TableKeyIterator<'a> {
         self.key
     }
 
-    /// `TableKeys::operator[]`
-    fn at(&mut self, pos: usize) -> u32 {
-        if pos < self.pos {
-            *self = Self::new(self.group);
-        }
-        while self.pos < pos {
-            self.advance();
-        }
-        self.key()
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -504,12 +494,6 @@ impl Group {
 // C++ names
 // ---------------------------------------------------------------------------
 
-/// `void TableKeyIterator::load_key()`
-#[export_name = "_ZN5realm16TableKeyIterator8load_keyEv"]
-pub extern "C" fn table_key_iterator_load_key(this: &mut TableKeyIterator<'_>) {
-    this.load_key()
-}
-
 /// `TableKeyIterator& TableKeyIterator::operator++()`
 #[export_name = "_ZN5realm16TableKeyIteratorppEv"]
 pub extern "C" fn table_key_iterator_inc<'a, 'b>(this: &'a mut TableKeyIterator<'b>) -> &'a mut TableKeyIterator<'b> {
@@ -523,22 +507,10 @@ pub extern "C" fn table_key_iterator_deref(this: &mut TableKeyIterator<'_>) -> u
     this.key()
 }
 
-/// `TableKey TableKeys::operator[](size_t p) const`
-#[export_name = "_ZNK5realm9TableKeysixEm"]
-pub extern "C" fn table_keys_index(this: &mut TableKeyIterator<'_>, pos: usize) -> u32 {
-    this.at(pos)
-}
-
 /// `size_t Group::size() const noexcept`
 #[export_name = "_ZNK5realm5Group4sizeEv"]
 pub extern "C" fn group_size(this: &Group) -> usize {
     this.table_count()
-}
-
-/// `void Group::set_size() const noexcept`
-#[export_name = "_ZNK5realm5Group8set_sizeEv"]
-pub extern "C" fn group_set_size(this: &Group) {
-    this.count_tables()
 }
 
 /// `TableKey Group::ndx2key(size_t ndx) const`
@@ -593,24 +565,12 @@ pub extern "C-unwind" fn remove_table_by_key(this: &Group, key: u32) {
     this.remove_table(key) // Throws
 }
 
-/// `void Group::remove_table(size_t table_ndx, TableKey key)`
-#[export_name = "_ZN5realm5Group12remove_tableEmNS_8TableKeyE"]
-pub extern "C-unwind" fn remove_table_at(this: &Group, ndx: usize, key: u32) {
-    this.remove_table_at(ndx, key) // Throws
-}
-
 /// `void Group::rename_table(StringData name, StringData new_name, bool)`
 #[export_name = "_ZN5realm5Group12rename_tableENS_10StringDataES1_b"]
 pub extern "C-unwind" fn rename_table_by_name(this: &Group, name: StringData, new_name: StringData, unique: u32) {
     this.check_attached(); // Throws
     let ndx = this.find_table_ndx(name).unwrap_or_else(|| throw_no_such_table());
     this.rename_table(this.table_key(ndx), new_name, unique as u8 != 0) // Throws
-}
-
-/// `void Group::rename_table(TableKey key, StringData new_name, bool)`
-#[export_name = "_ZN5realm5Group12rename_tableENS_8TableKeyENS_10StringDataEb"]
-pub extern "C-unwind" fn rename_table_by_key(this: &Group, key: u32, new_name: StringData, unique: u32) {
-    this.rename_table(key, new_name, unique as u8 != 0) // Throws
 }
 
 /// `Obj Group::get_object(ObjLink link)`
@@ -624,12 +584,6 @@ pub extern "C-unwind" fn get_object(this: &Group, link: ObjLink) -> Obj {
 pub extern "C-unwind" fn try_get_object(this: &Group, link: ObjLink) -> Obj {
     let table = this.attached_table(link.table); // Throws
     tree_for(table, link).and_then(|tree| tree.find(link.key)).unwrap_or_else(Obj::null)
-}
-
-/// `void Group::validate(ObjLink link) const`
-#[export_name = "_ZNK5realm5Group8validateENS_7ObjLinkE"]
-pub extern "C-unwind" fn validate(this: &Group, link: ObjLink) {
-    this.validate(link) // Throws
 }
 
 /// `void Group::validate_primary_columns()`

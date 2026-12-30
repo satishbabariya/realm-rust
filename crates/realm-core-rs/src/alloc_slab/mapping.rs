@@ -439,24 +439,6 @@ pub extern "C-unwind" fn update_reader_view(this: &SlabAlloc, file_size: usize) 
     this.update_reader_view(file_size) // Throws
 }
 
-/// `void schedule_refresh_of_outdated_encrypted_pages()`
-#[export_name = "_ZN5realm9SlabAlloc44schedule_refresh_of_outdated_encrypted_pagesEv"]
-pub extern "C-unwind" fn schedule_refresh_of_outdated_encrypted_pages(this: &SlabAlloc) {
-    this.refresh_encrypted_pages() // Throws
-}
-
-/// `void extend_fast_mapping_with_slab(char* address)`
-#[export_name = "_ZN5realm9SlabAlloc29extend_fast_mapping_with_slabEPc"]
-pub extern "C-unwind" fn extend_fast_mapping_with_slab(this: &SlabAlloc, address: *mut u8) {
-    this.extend_translations_with_slab(address) // Throws
-}
-
-/// `void rebuild_translations(bool requires_new_translation, size_t old_num_sections)`
-#[export_name = "_ZN5realm9SlabAlloc20rebuild_translationsEbm"]
-pub extern "C-unwind" fn rebuild_translations(this: &SlabAlloc, requires_new: u32, old_num_sections: usize) {
-    this.rebuild_translations(requires_new as u8 != 0, old_num_sections) // Throws
-}
-
 /// `void get_or_add_xover_mapping(RefTranslation&, size_t index, size_t offset, size_t size)`
 ///
 /// # Safety
@@ -473,10 +455,6 @@ pub(crate) unsafe extern "C-unwind" fn get_or_add_xover_mapping(
     let (this, translation) = unsafe { (&*this.cast::<SlabAlloc>(), &*translation) };
     this.add_xover_mapping(translation, index, offset, size) // Throws
 }
-
-/// `void verify_old_translations(uint64_t)`: empty without `REALM_DEBUG`.
-#[export_name = "_ZN5realm9SlabAlloc23verify_old_translationsEm"]
-pub extern "C" fn verify_old_translations(_this: &SlabAlloc, _youngest_live_version: u64) {}
 
 /// `void purge_old_mappings(uint64_t oldest_live_version, uint64_t youngest_live_version)`
 ///

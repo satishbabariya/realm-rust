@@ -147,16 +147,6 @@ pub unsafe extern "C" fn ctor_obj_c1(this: *mut Mixed, obj: &Obj) {
     unsafe { this.write(Mixed::from_link(obj.link())) }
 }
 
-/// The base object constructor, which is the same.
-///
-/// # Safety
-/// As for [`ctor_obj_c1`].
-#[export_name = "_ZN5realm5MixedC2ERKNS_3ObjE"]
-pub unsafe extern "C" fn ctor_obj_c2(this: *mut Mixed, obj: &Obj) {
-    // SAFETY: same contract.
-    unsafe { ctor_obj_c1(this, obj) }
-}
-
 // --- comparability ----------------------------------------------------------
 
 fn is_numeric(t: i32) -> bool {

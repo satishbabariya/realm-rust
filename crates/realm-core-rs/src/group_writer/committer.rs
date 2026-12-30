@@ -6,7 +6,6 @@ use super::windows::WriteWindowMgr;
 use crate::abi::layout as L;
 use crate::alloc_slab::{Header, SlabAlloc};
 use crate::db::durability;
-use crate::disable_sync_to_disk::get_disable_sync_to_disk;
 use crate::file::barrier;
 use crate::transaction::Transaction;
 
@@ -45,7 +44,7 @@ impl<'a> GroupCommitter<'a> {
     /// A file must be attached, for which this thread has the write lock. `new_top_ref` must be from
     /// `GroupWriter::write_group`.
     pub(crate) unsafe fn commit(&mut self, new_top_ref: usize) {
-        let to_disk = !get_disable_sync_to_disk() && self.durability != durability::UNSAFE;
+        let to_disk = self.durability != durability::UNSAFE;
         let file_format = self.group.group().file_format_version() as u8;
         let header;
         let new_flags;
@@ -87,66 +86,4 @@ impl<'a> GroupCommitter<'a> {
             barrier(self.alloc.file()); // Throws
         }
     }
-}
-
-// --- C++ names -------------------------------------------------------------------------
-
-/// `GroupCommitter(Transaction&, Durability, WriteMarker*)`
-///
-/// # Safety
-/// `this` must be writable. `write_marker` must be null, or a `WriteMarker` that exists longer than this.
-#[export_name = "_ZN5realm14GroupCommitterC2ERNS_11TransactionENS_9DBOptions10DurabilityEPNS_4util11WriteMarkerE"]
-pub unsafe extern "C-unwind" fn group_committer_c2<'a>(
-    this: *mut GroupCommitter<'a>,
-    group: &'a Transaction,
-    durability: u32,
-    write_marker: *mut u8,
-) {
-    // SAFETY: same contract.
-    unsafe { this.write(GroupCommitter::new(group, durability as u16, write_marker)) } // Throws
-}
-
-/// `GroupCommitter(Transaction&, Durability, WriteMarker*)`
-///
-/// # Safety
-/// As for [`group_committer_c2`].
-#[export_name = "_ZN5realm14GroupCommitterC1ERNS_11TransactionENS_9DBOptions10DurabilityEPNS_4util11WriteMarkerE"]
-pub unsafe extern "C-unwind" fn group_committer_c1<'a>(
-    this: *mut GroupCommitter<'a>,
-    group: &'a Transaction,
-    durability: u32,
-    write_marker: *mut u8,
-) {
-    // SAFETY: same contract.
-    unsafe { group_committer_c2(this, group, durability, write_marker) } // Throws
-}
-
-/// `~GroupCommitter()`
-///
-/// # Safety
-/// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm14GroupCommitterD2Ev"]
-pub unsafe extern "C" fn group_committer_d2(this: *mut GroupCommitter<'_>) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
-/// `~GroupCommitter()`
-///
-/// # Safety
-/// As for [`group_committer_d2`].
-#[export_name = "_ZN5realm14GroupCommitterD1Ev"]
-pub unsafe extern "C" fn group_committer_d1(this: *mut GroupCommitter<'_>) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
-/// `void GroupCommitter::commit(ref_type new_top_ref)`
-///
-/// # Safety
-/// As for [`GroupCommitter::commit`].
-#[export_name = "_ZN5realm14GroupCommitter6commitEm"]
-pub unsafe extern "C-unwind" fn group_committer_commit(this: &mut GroupCommitter<'_>, new_top_ref: usize) {
-    // SAFETY: same contract.
-    unsafe { this.commit(new_top_ref) } // Throws
 }

@@ -221,7 +221,6 @@ unsafe fn state_get_column_name(ret: *mut u8, state: *mut u8, t: *mut u8, ver: u
     unsafe { state_get_column_name_raw(ret, state, TableRefRepr { table: t, version: ver }, col) }
 }
 
-
 #[repr(transparent)]
 pub struct Slot(*const u8);
 // SAFETY: `Slot` wraps a pointer into a static vtable, which is never written.
@@ -1502,7 +1501,6 @@ pub unsafe extern "C-unwind" fn eck_get_value(ret: *mut MixedV, this: *const u8,
     }
 }
 
-
 // ---- ColumnsDescriptor ----
 
 /// # Safety
@@ -1918,19 +1916,6 @@ pub(crate) unsafe fn sort_descriptor_copy(dst: *mut u8, src: *const u8) {
             bv_copy_aligned(bv_words(ascending(src)), n, q);
         }
         *(dst as *mut *const u8) = (&raw const SORT_DESCRIPTOR_VTABLE).cast::<Slot>().add(2).cast();
-    }
-}
-
-/// `SortDescriptor::SortDescriptor(const SortDescriptor&)` out of line (its
-/// archive definers were list.o and table.o).
-///
-/// # Safety
-///
-/// As for `sort_descriptor_copy`.
-pub unsafe extern "C-unwind" fn sort_descriptor_copy_c1(dst: *mut u8, src: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        sort_descriptor_copy(dst, src)
     }
 }
 
@@ -2459,8 +2444,6 @@ unsafe fn sorter_ctor(this: *mut u8, column_lists: *const u8, asc: *const u8, ro
     }
 }
 
-
-
 /// `Sorter::has_links()`
 ///
 /// # Safety
@@ -2615,7 +2598,6 @@ unsafe fn obj_cache_resize_256(v: *mut u8) {
         vset(v, q, q.add(256 * OC), q.add(256 * OC));
     }
 }
-
 
 /// `void Sorter::cache_first_column(IndexPairs&)`
 ///
@@ -3401,8 +3383,6 @@ pub unsafe extern "C-unwind" fn ordering_get_min_limit(this: *const u8) -> OptSi
         }
     }
 }
-
-
 
 /// `std::string DescriptorOrdering::get_description(ConstTableRef) const`
 ///

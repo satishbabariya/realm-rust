@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new};
-use crate::db::{sp_add_ref};
+use crate::db::sp_add_ref;
 use crate::query::inline::table_view_d1;
 use crate::query::q::{query_copy_c1 as query_copy, query_d1, query_move_assign, query_move_c1 as query_move};
 
@@ -219,8 +219,6 @@ pub(crate) unsafe fn v_copy_assign(dst: *mut u8, src: *const u8, max_bytes: usiz
         }
     }
 }
-
-
 
 // ---------------------------------------------------------------------------
 // std::optional<std::vector<size_t>>

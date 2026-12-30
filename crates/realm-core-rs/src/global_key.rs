@@ -100,13 +100,6 @@ impl GlobalKey {
         (a | b | c | d) as i64
     }
 
-    /// `GlobalKey(ObjKey squeezed, uint64_t sync_file_id)`: the reverse of [`Self::local_key`].
-    pub(crate) fn from_local_key(key: i64, sync_file_id: u64) -> GlobalKey {
-        let key = key as u64;
-        let lo = (key & 0xff) | ((key & 0xff_ffff_0000) >> 8);
-        let hi = ((key & 0xff00) >> 8) | ((key & 0xffff_ff00_0000_0000) >> 32);
-        GlobalKey { lo, hi: if hi == 0 { sync_file_id } else { hi } }
-    }
 }
 
 /// `Mixed`, passed by value in memory (24 bytes, trivially copyable).
@@ -288,20 +281,10 @@ pub unsafe extern "C-unwind" fn global_key_extract(is: *mut u8, key: &mut Global
     is
 }
 
-/// `GlobalKey::GlobalKey(Mixed pk)`.
-///
-/// # Safety
-/// `this` must be writable. A string in `pk` must be readable.
-#[export_name = "_ZN5realm9GlobalKeyC2ENS_5MixedE"]
-pub unsafe extern "C-unwind" fn global_key_from_mixed_c2(this: *mut GlobalKey, pk: MixedArg) {
-    // SAFETY: same contract.
-    unsafe { this.write(global_key_from_mixed(&pk)) } // Throws
-}
-
 /// The complete object constructor, which is the same.
 ///
 /// # Safety
-/// As for [`global_key_from_mixed_c2`].
+/// `this` must be writable. A string in `pk` must be readable.
 #[export_name = "_ZN5realm9GlobalKeyC1ENS_5MixedE"]
 pub unsafe extern "C-unwind" fn global_key_from_mixed_c1(this: *mut GlobalKey, pk: MixedArg) {
     // SAFETY: same contract.

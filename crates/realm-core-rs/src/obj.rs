@@ -229,18 +229,6 @@ impl Obj {
         self.valid.get()
     }
 
-    /// `ensure_writeable()`: copies the cluster of the object if it is in the file. Returns whether
-    /// it was.
-    fn ensure_writeable(&self) -> bool {
-        let table = self.table(); // Throws
-        if !table.is_read_only_ref(self.mem.get().r#ref) {
-            return false;
-        }
-        self.mem.set(self.tree().ensure_writeable(self.key)); // Throws
-        self.storage_version.set(table.storage_version());
-        true
-    }
-
     /// `remove()`
     pub(crate) fn remove(&mut self) {
         table_remove_object(self.table(), self.key); // Throws
@@ -268,15 +256,6 @@ impl Obj {
     pub(crate) fn target_table(&self, col: i64) -> TableRef {
         if self.has_table() {
             table_friend_get_opposite_link_table(self.unchecked_table(), col) // Throws
-        } else {
-            TableRef::NULL
-        }
-    }
-
-    /// `get_target_table(ObjLink)`
-    fn target_table_of(&self, link: ObjLink) -> TableRef {
-        if self.has_table() {
-            self.group_table(link.table) // Throws
         } else {
             TableRef::NULL
         }

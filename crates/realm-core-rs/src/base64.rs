@@ -147,7 +147,6 @@ unsafe fn span_mut<'a>(data: *mut u8, size: usize) -> &'a mut [u8] {
 /// # Safety
 /// The spans must be valid and must not overlap. The second must have room for
 /// `base64_encoded_size(in_len)` characters.
-#[export_name = "_ZN5realm4util13base64_encodeENS0_4SpanIKcLm18446744073709551615EEENS1_IcLm18446744073709551615EEE"]
 pub unsafe extern "C" fn base64_encode(in_ptr: *const u8, in_len: usize, out_ptr: *mut u8, out_len: usize) -> usize {
     // SAFETY: same contract.
     unsafe { encode(span(in_ptr, in_len), span_mut(out_ptr, out_len)) }
@@ -157,7 +156,6 @@ pub unsafe extern "C" fn base64_encode(in_ptr: *const u8, in_len: usize, out_ptr
 ///
 /// # Safety
 /// The spans must be valid and must not overlap.
-#[export_name = "_ZN5realm4util13base64_decodeENS0_4SpanIKcLm18446744073709551615EEENS1_IcLm18446744073709551615EEE"]
 pub unsafe extern "C" fn base64_decode(
     in_ptr: *const u8,
     in_len: usize,
@@ -209,7 +207,6 @@ mod to_vector {
     ///
     /// # Safety
     /// The span must be valid, and `out` writable.
-    #[export_name = "_ZN5realm4util23base64_decode_to_vectorENS0_4SpanIKcLm18446744073709551615EEE"]
     pub unsafe extern "C" fn base64_decode_to_vector(
         out: *mut OptionalVector,
         in_ptr: *const u8,

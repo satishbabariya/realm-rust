@@ -68,24 +68,11 @@ impl ClusterColumn {
     }
 }
 
-/// `DataType ClusterColumn::get_data_type() const`:
-/// `table->get_column_type(m_column_key)`, which is `m_column_key.get_type()`.
-///
-/// # Safety
-/// `this` must be constructed.
-#[export_name = "_ZNK5realm13ClusterColumn13get_data_typeEv"]
-pub unsafe extern "C" fn get_data_type(this: *const ClusterColumn) -> i32 {
-    // SAFETY: same contract.
-    let column_key = unsafe { (*this).column_key };
-    (column_key as u32 >> 16 & 0x3f) as i32
-}
-
 /// `Mixed ClusterColumn::get_value(ObjKey) const`
 ///
 /// # Safety
 /// `ret` must be writable, and `this` a column of an attached table.
-#[export_name = "_ZNK5realm13ClusterColumn9get_valueENS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn get_value(ret: *mut Mixed, this: *const ClusterColumn, key: i64) -> *mut Mixed {
+pub unsafe fn get_value(ret: *mut Mixed, this: *const ClusterColumn, key: i64) -> *mut Mixed {
     // SAFETY: same contract.
     unsafe {
         let obj = (*this).object(key); // Throws
@@ -98,7 +85,6 @@ pub unsafe extern "C-unwind" fn get_value(ret: *mut Mixed, this: *const ClusterC
 ///
 /// # Safety
 /// `ret` must be writable for the list, and `this` a column of an attached table.
-#[export_name = "_ZNK5realm13ClusterColumn8get_listENS_6ObjKeyE"]
 pub unsafe extern "C-unwind" fn get_list(ret: *mut u8, this: *const ClusterColumn, key: i64) -> *mut u8 {
     // SAFETY: same contract.
     unsafe {
@@ -137,8 +123,7 @@ impl ClusterColumn {
 ///
 /// # Safety
 /// `ret` must be writable, and `this` a column of an attached table.
-#[export_name = "_ZNK5realm13ClusterColumn12get_all_keysEv"]
-pub unsafe extern "C-unwind" fn get_all_keys(ret: *mut StdVec<i64>, this: *const ClusterColumn) -> *mut StdVec<i64> {
+pub unsafe fn get_all_keys(ret: *mut StdVec<i64>, this: *const ClusterColumn) -> *mut StdVec<i64> {
     let mut keys = crate::libstdcxx::LocalVec::<i64>::new();
     // SAFETY: same contract.
     unsafe {

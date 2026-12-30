@@ -10,7 +10,6 @@ use super::{align_to_section, AttachMode, FreeSpace, SlabAlloc};
 use crate::abi::layout as L;
 use crate::catch::{catch, FileAccessError, InvalidDatabase};
 use crate::cxx::{with_string, OnDrop, PendingException, StdStringObj};
-use crate::disable_sync_to_disk::get_disable_sync_to_disk;
 use crate::error_codes::code;
 use crate::exceptions::throw_file_access_error;
 use crate::file::{
@@ -65,7 +64,7 @@ impl Config {
 
     /// Whether changes to the file must be on the disk before others depend on them.
     pub(super) fn syncs_to_disk(&self) -> bool {
-        !get_disable_sync_to_disk() && !self.disable_sync
+        !self.disable_sync
     }
 }
 

@@ -98,7 +98,6 @@ pub static NOT_RECOVERABLE_VTABLE: [Slot; 5] = [
 ///
 /// # Safety
 /// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm4util11RobustMutex14NotRecoverableD2Ev"]
 pub unsafe extern "C" fn not_recoverable_d2(this: *mut u8) {
     // SAFETY: same contract. The class adds nothing to `std::exception`.
     unsafe { std_exception_d2(this) }
@@ -108,7 +107,6 @@ pub unsafe extern "C" fn not_recoverable_d2(this: *mut u8) {
 ///
 /// # Safety
 /// As for [`not_recoverable_d2`].
-#[export_name = "_ZN5realm4util11RobustMutex14NotRecoverableD1Ev"]
 pub unsafe extern "C" fn not_recoverable_d1(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { not_recoverable_d2(this) }
@@ -118,7 +116,6 @@ pub unsafe extern "C" fn not_recoverable_d1(this: *mut u8) {
 ///
 /// # Safety
 /// As for [`not_recoverable_d2`], and `this` must come from `operator new`.
-#[export_name = "_ZN5realm4util11RobustMutex14NotRecoverableD0Ev"]
 pub unsafe extern "C" fn not_recoverable_d0(this: *mut u8) {
     // SAFETY: same contract.
     unsafe {
@@ -127,7 +124,6 @@ pub unsafe extern "C" fn not_recoverable_d0(this: *mut u8) {
     }
 }
 
-#[export_name = "_ZNK5realm4util11RobustMutex14NotRecoverable4whatEv"]
 pub extern "C" fn not_recoverable_what(_this: *const u8) -> *const u8 {
     c"Failed to recover consistent state of shared memory".as_ptr().cast()
 }
@@ -286,8 +282,7 @@ pub unsafe extern "C" fn robust_mutex_mark_as_consistent(this: *mut u8) {
 ///
 /// # Safety
 /// `this` must be writable, with no condition variable in use there.
-#[export_name = "_ZN5realm4util7CondVarC2ENS1_18process_shared_tagE"]
-pub unsafe extern "C-unwind" fn condvar_ctor_process_shared(this: *mut u8) {
+pub unsafe fn condvar_ctor_process_shared(this: *mut u8) {
     let mut attr: CondAttr = Default::default();
     let attr = attr.as_mut_ptr();
     // SAFETY: `attr` has room for the attributes.

@@ -240,7 +240,6 @@ pub(crate) unsafe fn vb_dealloc(vb: *mut u8) {
     unsafe { vb_mut(vb) }.dealloc()
 }
 
-
 /// `ValueBase::init(from_link_list, nb_values)`
 ///
 /// # Safety

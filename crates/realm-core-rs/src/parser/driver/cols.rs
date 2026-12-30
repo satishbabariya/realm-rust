@@ -11,7 +11,6 @@
 //! copy constructor copies these members and starts the per-cluster leaf
 //! state empty, which is also what the constructor leaves.
 
-
 use super::cmp::*;
 use super::nodes::*;
 use super::*;

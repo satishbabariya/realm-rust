@@ -1068,4 +1068,3 @@ pub unsafe extern "C-unwind" fn bptree_mixed_c1(p: *mut u8, alloc: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe { crate::bpt::construct_tree::<MixE>(p, alloc) }
 }
-

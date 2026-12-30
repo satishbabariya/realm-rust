@@ -60,60 +60,6 @@ fn find_match(column: &ClusterColumn, value: &Value, list: &KeyList) -> Option<u
     (start != list.len() && column.value(list.get(start)) == *value).then_some(start)
 }
 
-/// `bool SortedListComparator::operator()(int64_t key_value, const Mixed& b)`
-///
-/// # Safety
-/// `this` must be a column of an attached table, and `b` readable.
-#[export_name = "_ZN5realm20SortedListComparatorclElRKNS_5MixedE"]
-pub unsafe extern "C-unwind" fn slc_less_key_value(this: *mut ClusterColumn, key_value: i64, b: *const Mixed) -> bool {
-    // SAFETY: same contract. The comparison puts null first.
-    unsafe { (*this).value(key_value).compare(&Value::new(*b)) < 0 }
-}
-
-/// `bool SortedListComparator::operator()(const Mixed& a, int64_t key_value)`
-///
-/// # Safety
-/// As for [`slc_less_key_value`].
-#[export_name = "_ZN5realm20SortedListComparatorclERKNS_5MixedEl"]
-pub unsafe extern "C-unwind" fn slc_less_value_key(this: *mut ClusterColumn, a: *const Mixed, key_value: i64) -> bool {
-    // SAFETY: same contract. The comparison puts null first.
-    unsafe { Value::new(*a).compare(&(*this).value(key_value)) < 0 }
-}
-
-/// `IntegerColumn::const_iterator SortedListComparator::find_start_of_unsorted(
-/// const Mixed& value, const IntegerColumn& key_values) const`
-///
-/// # Safety
-/// `this` must be a column of an attached table, `value` readable, and `key_values` an
-/// attached tree with keys of its objects.
-#[export_name = "_ZNK5realm20SortedListComparator22find_start_of_unsortedERKNS_5MixedERKNS_13IntegerColumnE"]
-pub unsafe extern "C-unwind" fn find_start_of_unsorted(
-    this: *const ClusterColumn,
-    value: *const Mixed,
-    key_values: *const u8,
-) -> ColIter {
-    // SAFETY: same contract.
-    let (column, value, list) = unsafe { (&*this, Value::new(*value), KeyList::new(key_values)) };
-    list.at(find_start(column, &value, &list)) // Throws
-}
-
-/// `IntegerColumn::const_iterator SortedListComparator::find_end_of_unsorted(
-/// const Mixed& value, const IntegerColumn& key_values, const_iterator begin) const`
-///
-/// # Safety
-/// As for [`find_start_of_unsorted`].
-#[export_name = "_ZNK5realm20SortedListComparator20find_end_of_unsortedERKNS_5MixedERKNS_13IntegerColumnENS_21IntegerColumnIteratorE"]
-pub unsafe extern "C-unwind" fn find_end_of_unsorted(
-    this: *const ClusterColumn,
-    value: *const Mixed,
-    key_values: *const u8,
-    begin: ColIter,
-) -> ColIter {
-    // SAFETY: same contract.
-    let (column, value, list) = unsafe { (&*this, Value::new(*value), KeyList::new(key_values)) };
-    list.at(find_end(column, &value, &list, begin.pos)) // Throws
-}
-
 // ---------------------------------------------------------------------------
 // from_list<method>
 // ---------------------------------------------------------------------------
@@ -171,42 +117,6 @@ fn from_list_full_word(method: Method, result: &mut InternalFindResult, list: &K
         Method::FindAllNoCopy => found_range(result, list, 0, list.len()),
     }
 }
-
-macro_rules! from_list_export {
-    ($name:ident, $sym:literal, $method:expr) => {
-        /// `int64_t IndexArray::from_list<method>(const Mixed&, InternalFindResult&,
-        /// const IntegerColumn&, const ClusterColumn&) const`
-        ///
-        /// # Safety
-        /// As for [`find_start_of_unsorted`]. `result` must be initialized.
-        #[export_name = $sym]
-        pub unsafe extern "C-unwind" fn $name(
-            _this: *const u8,
-            value: *const Mixed,
-            result: *mut InternalFindResult,
-            key_values: *const u8,
-            column: *const ClusterColumn,
-        ) -> i64 {
-            // SAFETY: same contract.
-            unsafe { from_list($method, &Value::new(*value), &mut *result, &KeyList::new(key_values), &*column) }
-        }
-    };
-}
-from_list_export!(
-    from_list_find_first,
-    "_ZNK5realm10IndexArray9from_listILNS_11IndexMethodE0EEElRKNS_5MixedERNS_18InternalFindResultERKNS_13IntegerColumnERKNS_13ClusterColumnE",
-    Method::FindFirst
-);
-from_list_export!(
-    from_list_find_all_nocopy,
-    "_ZNK5realm10IndexArray9from_listILNS_11IndexMethodE1EEElRKNS_5MixedERNS_18InternalFindResultERKNS_13IntegerColumnERKNS_13ClusterColumnE",
-    Method::FindAllNoCopy
-);
-from_list_export!(
-    from_list_count,
-    "_ZNK5realm10IndexArray9from_listILNS_11IndexMethodE3EEElRKNS_5MixedERNS_18InternalFindResultERKNS_13IntegerColumnERKNS_13ClusterColumnE",
-    Method::Count
-);
 
 // ---------------------------------------------------------------------------
 // index_string<method>
@@ -407,30 +317,12 @@ fn push_matches(value: &Value, result: &mut StdVec<i64>, list: &KeyList, column:
     }
 }
 
-/// `void IndexArray::from_list_all(const Mixed&, std::vector<ObjKey>&, const
-/// IntegerColumn& rows, const ClusterColumn&) const`
-///
-/// # Safety
-/// As for [`find_start_of_unsorted`]. `result` must be constructed.
-#[export_name = "_ZNK5realm10IndexArray13from_list_allERKNS_5MixedERSt6vectorINS_6ObjKeyESaIS5_EERKNS_13IntegerColumnERKNS_13ClusterColumnE"]
-pub unsafe extern "C-unwind" fn from_list_all(
-    _this: *const u8,
-    value: *const Mixed,
-    result: *mut StdVec<i64>,
-    rows: *const u8,
-    column: *const ClusterColumn,
-) {
-    // SAFETY: same contract.
-    unsafe { push_matches(&Value::new(*value), &mut *result, &KeyList::new(rows), &*column) } // Throws
-}
-
 /// `void IndexArray::index_string_all(const Mixed&, std::vector<ObjKey>&,
 /// const ClusterColumn&) const`
 ///
 /// # Safety
 /// As for [`index_string_find_all`].
-#[export_name = "_ZNK5realm10IndexArray16index_string_allERKNS_5MixedERSt6vectorINS_6ObjKeyESaIS5_EERKNS_13ClusterColumnE"]
-pub unsafe extern "C-unwind" fn index_string_all(
+pub unsafe fn index_string_all(
     this: *mut u8,
     value: *const Mixed,
     result: *mut StdVec<i64>,
@@ -538,23 +430,6 @@ fn push_matches_ins(upper_value: Option<&[u8]>, result: &mut StdVec<i64>, list: 
     }
 }
 
-/// `void IndexArray::from_list_all_ins(StringData upper_value,
-/// std::vector<ObjKey>&, const IntegerColumn& rows, const ClusterColumn&) const`
-///
-/// # Safety
-/// As for [`from_list_all`]. `upper_value` must be readable, and `rows` not empty.
-#[export_name = "_ZNK5realm10IndexArray17from_list_all_insENS_10StringDataERSt6vectorINS_6ObjKeyESaIS3_EERKNS_13IntegerColumnERKNS_13ClusterColumnE"]
-pub unsafe extern "C-unwind" fn from_list_all_ins(
-    _this: *const u8,
-    upper_value: StringData,
-    result: *mut StdVec<i64>,
-    rows: *const u8,
-    column: *const ClusterColumn,
-) {
-    // SAFETY: same contract.
-    unsafe { push_matches_ins(upper_value.as_bytes(), &mut *result, &KeyList::new(rows), &*column) } // Throws
-}
-
 /// `SearchList::Item`: a node to look in, and for what.
 #[derive(Clone, Copy)]
 struct Item<'a> {
@@ -606,8 +481,7 @@ impl<'a> SearchList<'_, 'a> {
 ///
 /// # Safety
 /// As for [`index_string_find_all`].
-#[export_name = "_ZNK5realm10IndexArray20index_string_all_insENS_10StringDataERSt6vectorINS_6ObjKeyESaIS3_EERKNS_13ClusterColumnE"]
-pub unsafe extern "C-unwind" fn index_string_all_ins(
+pub unsafe fn index_string_all_ins(
     this: *mut u8,
     value: StringData,
     result: *mut StdVec<i64>,
@@ -782,8 +656,7 @@ unsafe fn find_prefix(alloc: *const u8, result: *mut KeySet, prefix: &[u8], mut 
 /// # Safety
 /// `this` must be attached, and `header` that of a node of an index in its allocator.
 /// `result` must be constructed, and `prefix` readable.
-#[export_name = "_ZNK5realm10IndexArray29_index_string_find_all_prefixERSt3setIlSt4lessIlESaIlEENS_10StringDataEPKc"]
-pub unsafe extern "C-unwind" fn index_string_find_all_prefix(
+pub unsafe fn index_string_find_all_prefix(
     this: *const u8,
     result: *mut RbTree<i64>,
     prefix: StringData,
@@ -856,7 +729,6 @@ fn list_has_duplicates(list: &KeyList, column: &ClusterColumn) -> bool {
 ///
 /// # Safety
 /// `this` must be attached, and `value` readable.
-#[export_name = "_ZNK5realm11StringIndex10find_firstERKNS_5MixedE"]
 pub unsafe extern "C-unwind" fn si_find_first(this: *const StringIndex, value: *const Mixed) -> i64 {
     // SAFETY: same contract.
     unsafe { index_string_find_first((*this).array.0, value, &(*this).column) }
@@ -866,7 +738,6 @@ pub unsafe extern "C-unwind" fn si_find_first(this: *const StringIndex, value: *
 ///
 /// # Safety
 /// As for [`si_find_first`]. `result` must be constructed.
-#[export_name = "_ZNK5realm11StringIndex8find_allERSt6vectorINS_6ObjKeyESaIS2_EENS_5MixedEb"]
 pub unsafe extern "C-unwind" fn si_find_all(
     this: *const StringIndex,
     result: *mut StdVec<i64>,
@@ -881,7 +752,6 @@ pub unsafe extern "C-unwind" fn si_find_all(
 ///
 /// # Safety
 /// As for [`si_find_first`]. `result` must be initialized.
-#[export_name = "_ZNK5realm11StringIndex16find_all_no_copyENS_5MixedERNS_18InternalFindResultE"]
 pub unsafe extern "C-unwind" fn si_find_all_no_copy(
     this: *const StringIndex,
     value: Mixed,
@@ -895,7 +765,6 @@ pub unsafe extern "C-unwind" fn si_find_all_no_copy(
 ///
 /// # Safety
 /// As for [`si_find_first`].
-#[export_name = "_ZNK5realm11StringIndex5countERKNS_5MixedE"]
 pub unsafe extern "C-unwind" fn si_count(this: *const StringIndex, value: *const Mixed) -> usize {
     // SAFETY: same contract.
     unsafe { index_string_count((*this).array.0, value, &(*this).column) }

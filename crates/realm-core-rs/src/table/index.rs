@@ -28,8 +28,7 @@ impl Table {
 }
 
 /// `void Table::refresh_index_accessors()`
-#[export_name = "_ZN5realm5Table23refresh_index_accessorsEv"]
-pub extern "C-unwind" fn refresh_index_accessors(t: &Table) {
+pub fn refresh_index_accessors(t: &Table) {
     let num_columns = t.leaf_ndx2colkey.len();
     t.resize_index_accessors(num_columns); // Throws
     for col_ndx in 0..num_columns {
@@ -56,8 +55,7 @@ pub extern "C-unwind" fn refresh_index_accessors(t: &Table) {
 }
 
 /// `void Table::populate_search_index(ColKey)`
-#[export_name = "_ZN5realm5Table21populate_search_indexENS_6ColKeyE"]
-pub extern "C-unwind" fn populate_search_index(t: &Table, col_key: i64) {
+pub fn populate_search_index(t: &Table, col_key: i64) {
     let index = t.index(col_index(col_key)).expect("the column has an index");
     let nullable = col_attrs(col_key) & ATTR_NULLABLE != 0;
     let is_list = col_attrs(col_key) & ATTR_LIST != 0;
@@ -102,8 +100,7 @@ pub extern "C-unwind" fn populate_search_index(t: &Table, col_key: i64) {
 // ---------------------------------------------------------------------------
 
 /// `void Table::erase_from_search_indexes(ObjKey)`
-#[export_name = "_ZN5realm5Table25erase_from_search_indexesENS_6ObjKeyE"]
-pub extern "C-unwind" fn erase_from_search_indexes(t: &Table, key: i64) {
+pub fn erase_from_search_indexes(t: &Table, key: i64) {
     // Tombstones are in no index.
     if !crate::obj::key_unresolved(key) {
         for index in t.indexes() {
@@ -144,7 +141,6 @@ fn initial_value(col_key: i64, value: Mixed) -> Mixed {
 }
 
 /// `void Table::update_indexes(ObjKey, const FieldValues&)`
-#[export_name = "_ZN5realm5Table14update_indexesENS_6ObjKeyERKNS_11FieldValuesE"]
 pub extern "C-unwind" fn update_indexes(t: &Table, key: i64, values: &StdVec<FieldValue>) {
     if crate::obj::key_unresolved(key) {
         return;
@@ -163,8 +159,7 @@ pub extern "C-unwind" fn update_indexes(t: &Table, key: i64, values: &StdVec<Fie
 }
 
 /// `void Table::clear_indexes()`
-#[export_name = "_ZN5realm5Table13clear_indexesEv"]
-pub extern "C-unwind" fn clear_indexes(t: &Table) {
+pub fn clear_indexes(t: &Table) {
     for index in t.indexes() {
         index.clear(); // Throws
     }
@@ -187,8 +182,7 @@ fn supports_index(col_key: i64, index_type: i32) -> bool {
 }
 
 /// `void Table::do_add_search_index(ColKey, IndexType)`
-#[export_name = "_ZN5realm5Table19do_add_search_indexENS_6ColKeyENS_9IndexTypeE"]
-pub extern "C-unwind" fn do_add_search_index(t: &Table, col_key: i64, index_type: i32) {
+pub fn do_add_search_index(t: &Table, col_key: i64, index_type: i32) {
     let col_ndx = col_index(col_key);
     if t.index(col_ndx).is_some() {
         return;
@@ -271,7 +265,6 @@ pub extern "C" fn is_enumerated(t: &Table, col_key: i64) -> bool {
 }
 
 /// `IndexType Table::search_index_type(ColKey) const noexcept`
-#[export_name = "_ZNK5realm5Table17search_index_typeENS_6ColKeyE"]
 pub extern "C" fn search_index_type(t: &Table, col_key: i64) -> i32 {
     if t.index(col_index(col_key)).is_none() {
         INDEX_NONE
@@ -283,8 +276,7 @@ pub extern "C" fn search_index_type(t: &Table, col_key: i64) -> i32 {
 }
 
 /// `SearchIndex* Table::get_search_index(ColKey) const noexcept`
-#[export_name = "_ZNK5realm5Table16get_search_indexENS_6ColKeyE"]
-pub extern "C-unwind" fn get_search_index(t: &Table, col_key: i64) -> *mut u8 {
+pub fn get_search_index(t: &Table, col_key: i64) -> *mut u8 {
     t.check_column(col_key); // Throws
     t.index_accessors.at(col_index(col_key)).cast()
 }

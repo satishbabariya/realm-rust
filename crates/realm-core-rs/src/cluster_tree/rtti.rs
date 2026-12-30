@@ -100,8 +100,6 @@ core::arch::global_asm!(
 /// `~ClusterNodeInner()`, which does nothing.
 #[export_name = "_ZN5realm16ClusterNodeInnerD1Ev"]
 pub extern "C" fn inner_d1(_this: *mut u8) {}
-#[export_name = "_ZN5realm16ClusterNodeInnerD2Ev"]
-pub extern "C" fn inner_d2(_this: *mut u8) {}
 /// `delete this`
 ///
 /// # Safety
@@ -118,13 +116,6 @@ pub unsafe extern "C" fn inner_d0(this: *mut u8) {
 /// `this` must be a tree that is not used again.
 #[export_name = "_ZN5realm11ClusterTreeD1Ev"]
 pub unsafe extern "C" fn tree_d1(this: *mut ClusterTree) {
-    // SAFETY: same contract.
-    unsafe { ClusterTree::destroy(this) }
-}
-/// # Safety
-/// As for [`tree_d1`].
-#[export_name = "_ZN5realm11ClusterTreeD2Ev"]
-pub unsafe extern "C" fn tree_d2(this: *mut ClusterTree) {
     // SAFETY: same contract.
     unsafe { ClusterTree::destroy(this) }
 }

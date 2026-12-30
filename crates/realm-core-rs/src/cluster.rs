@@ -200,12 +200,6 @@ fn text<'a>(name: StringData) -> Printable<'a> {
     unsafe { Printable::text(name) }
 }
 
-/// `ClusterNode::get_owning_table()`
-#[export_name = "_ZNK5realm11ClusterNode16get_owning_tableEv"]
-pub extern "C" fn cluster_node_get_owning_table(this: &ClusterNode) -> *mut u8 {
-    this.table().as_ptr()
-}
-
 /// `void ClusterNode::get(ObjKey, State&) const`: finds an object. Throws if there is none.
 #[export_name = "_ZNK5realm11ClusterNode3getENS_6ObjKeyERNS0_5StateE"]
 pub extern "C-unwind" fn cluster_node_get(this: &ClusterNode, key: i64, state: &mut State) {
@@ -216,8 +210,7 @@ pub extern "C-unwind" fn cluster_node_get(this: &ClusterNode, key: i64, state: &
 }
 
 /// `Obj ClusterTree::get(ObjKey) const`. Throws if there is no such object.
-#[export_name = "_ZNK5realm11ClusterTree3getENS_6ObjKeyE"]
-pub extern "C-unwind" fn cluster_tree_get(tree: &ClusterTree, key: i64) -> Obj {
+pub fn cluster_tree_get(tree: &ClusterTree, key: i64) -> Obj {
     let mut state = State::new();
     cluster_node_get(tree.root_node(), key, &mut state); // Throws
     // SAFETY: this is the place of the object.
@@ -272,28 +265,11 @@ impl IteratorState {
     }
 }
 
-/// `void ClusterNode::IteratorState::clear()`
-#[export_name = "_ZN5realm11ClusterNode13IteratorState5clearEv"]
-pub extern "C" fn iterator_state_clear(this: &IteratorState) {
-    this.clear()
-}
-
-/// `void ClusterNode::IteratorState::init(State&, ObjKey)`
-///
-/// # Safety
-/// As for [`IteratorState::init`].
-#[export_name = "_ZN5realm11ClusterNode13IteratorState4initERNS0_5StateENS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn iterator_state_init(this: &IteratorState, state: &State, key: i64) {
-    // SAFETY: same contract.
-    unsafe { this.init(state, key) }
-}
-
 /// `static MemRef Cluster::create_empty_cluster(Allocator&)`: a cluster without columns.
 ///
 /// # Safety
 /// `alloc` must be a valid allocator.
-#[export_name = "_ZN5realm7Cluster20create_empty_clusterERNS_9AllocatorE"]
-pub unsafe extern "C-unwind" fn create_empty_cluster(alloc: *const u8) -> MemRef {
+pub unsafe fn create_empty_cluster(alloc: *const u8) -> MemRef {
     // SAFETY: same contract.
     let array = unsafe { LocalArray::new(alloc) };
     array.create(L::NodeHeader_type_HasRefs, false, 0, 0); // Throws
@@ -453,8 +429,7 @@ impl Cluster {
 }
 
 /// `void Cluster::create()`: attaches the cluster to a new node with a leaf for each column.
-#[export_name = "_ZN5realm7Cluster6createEv"]
-pub extern "C-unwind" fn cluster_create(this: &Cluster) {
+pub fn cluster_create(this: &Cluster) {
     let array = &this.array;
     array.create(L::NodeHeader_type_HasRefs, false, FIRST_COLUMN, 0); // Throws
     array.set_tagged(0, 0); // Throws
@@ -520,7 +495,6 @@ pub extern "C" fn cluster_update_ref_in_parent(_this: &Cluster, _key: u64, _ref:
 ///
 /// # Safety
 /// `header` must be a cluster in this allocator.
-#[export_name = "_ZN5realm7Cluster21node_size_from_headerERNS_9AllocatorEPKc"]
 pub unsafe extern "C" fn cluster_node_size_from_header(alloc: *const u8, header: *const u8) -> usize {
     // SAFETY: same contract. A slot 0 without a tag has the ref of the keys.
     unsafe {
@@ -557,17 +531,10 @@ pub extern "C" fn cluster_get_last_key_value(this: &Cluster) -> i64 {
 pub extern "C" fn cluster_nb_columns(this: &Cluster) -> usize {
     this.array.len() - FIRST_COLUMN
 }
-#[export_name = "_ZNK5realm7Cluster11get_col_keyEm"]
-pub extern "C" fn cluster_get_col_key(this: &Cluster, ndx_in_parent: usize) -> i64 {
-    this.column_key(ndx_in_parent)
-}
 #[export_name = "_ZN5realm7Cluster19ensure_general_formEv"]
 pub extern "C-unwind" fn cluster_ensure_general_form(this: &Cluster) {
     this.ensure_general_form() // Throws
 }
-/// `void Cluster::verify() const`, which does nothing in a release build.
-#[export_name = "_ZNK5realm7Cluster6verifyEv"]
-pub extern "C" fn cluster_verify(_this: &Cluster) {}
 
 // ---------------------------------------------------------------------------
 // Cluster: columns
@@ -617,15 +584,6 @@ pub extern "C-unwind" fn cluster_remove_column(this: &Cluster, col_key: i64) {
     }
 }
 
-/// `void Cluster::add_leaf(ColKey, ref_type)`
-///
-/// # Safety
-/// `ref` must be that of a leaf for the column, which nothing else owns.
-#[export_name = "_ZN5realm7Cluster8add_leafENS_6ColKeyEm"]
-pub unsafe extern "C-unwind" fn cluster_add_leaf(this: &Cluster, col_key: i64, r#ref: usize) {
-    this.array.insert(col_index(col_key) + FIRST_COLUMN, r#ref as i64); // Throws
-}
-
 /// `void Cluster::init_leaf(ColKey, ArrayPayload*) const`
 ///
 /// # Safety
@@ -641,8 +599,7 @@ pub unsafe extern "C-unwind" fn cluster_init_leaf(this: &Cluster, col_key: i64, 
 ///
 /// # Safety
 /// The table must have the column, with strings that are all in `keys`, a sorted `ArrayString`.
-#[export_name = "_ZN5realm7Cluster22upgrade_string_to_enumENS_6ColKeyERNS_11ArrayStringE"]
-pub unsafe extern "C-unwind" fn cluster_upgrade_string_to_enum(this: &Cluster, col_key: i64, keys: *mut u8) {
+pub unsafe fn cluster_upgrade_string_to_enum(this: &Cluster, col_key: i64, keys: *mut u8) {
     let alloc = this.array.allocator();
     let slot = col_index(col_key) + FIRST_COLUMN;
     let r#ref = this.array.get_ref(slot);
@@ -787,17 +744,6 @@ impl Cluster {
         let args = [Printable::uint(key_value), text(get_name(self.table()))];
         throw_format(Class::KeyAlreadyUsed, code::KeyAlreadyUsed, c"When inserting key '%1' in '%2'", &args)
     }
-}
-
-/// `void Cluster::insert_row(size_t ndx, RowKey, const FieldValues&)`
-#[export_name = "_ZN5realm7Cluster10insert_rowEmNS_11ClusterNode6RowKeyERKNS_11FieldValuesE"]
-pub extern "C-unwind" fn cluster_insert_row(
-    this: &Cluster,
-    ndx: usize,
-    key_value: u64,
-    values: &StdVec<FieldValue>,
-) {
-    this.insert_row(ndx, key_value, values) // Throws
 }
 
 /// `void Cluster::move(size_t ndx, ClusterNode* new_node, int64_t offset)`

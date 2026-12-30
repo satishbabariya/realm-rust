@@ -1,7 +1,6 @@
 //! Geospatial: `GeospatialNode` (constructors, `add_point_to_loop`,
 //! `add_loop_to_polygon`, `visit`) and `GeoWithinNode::visit`.
 
-
 use super::cmp::*;
 use super::nodes::*;
 use super::*;

@@ -99,27 +99,10 @@ pub(crate) fn like(text: &[u8], pattern: &[u8], alternate: Option<&[u8]>) -> boo
 ///
 /// # Safety
 /// The strings must be readable.
-#[export_name = "_ZN5realm10StringData9matchlikeERKS0_S2_"]
 pub unsafe extern "C" fn matchlike(text: &StringData, pattern: &StringData) -> bool {
     // SAFETY: same contract.
     let (text, pattern) = unsafe { (text.as_bytes(), pattern.as_bytes()) };
     like(text.unwrap_or_default(), pattern.unwrap_or_default(), None)
-}
-
-/// `bool StringData::matchlike_ins(const StringData& text, const StringData& pattern_upper,
-///                                 const StringData& pattern_lower) noexcept`
-///
-/// # Safety
-/// The strings must be readable.
-#[export_name = "_ZN5realm10StringData13matchlike_insERKS0_S2_S2_"]
-pub unsafe extern "C" fn matchlike_ins(
-    text: &StringData,
-    pattern_upper: &StringData,
-    pattern_lower: &StringData,
-) -> bool {
-    // SAFETY: same contract.
-    let (text, upper, lower) = unsafe { (text.as_bytes(), pattern_upper.as_bytes(), pattern_lower.as_bytes()) };
-    like(text.unwrap_or_default(), upper.unwrap_or_default(), Some(lower.unwrap_or_default()))
 }
 
 // --- hashes ---------------------------------------------------------------------
@@ -145,30 +128,9 @@ fn load8(data: &[u8], i: usize) -> u64 {
 ///
 /// # Safety
 /// `data` must be readable for `len` bytes. It may be null if `len` is 0.
-#[export_name = "_ZN5realm19murmur2_or_cityhashEPKhm"]
 pub unsafe extern "C" fn murmur2_or_cityhash(data: *const u8, len: usize) -> usize {
     // SAFETY: same contract.
     hash_bytes(unsafe { StringData { data, size: len }.as_bytes() }.unwrap_or_default())
-}
-
-/// `uint_least32_t realm::murmur2_32(const unsigned char* data, size_t len) noexcept`.
-///
-/// # Safety
-/// As for [`murmur2_or_cityhash`].
-#[export_name = "_ZN5realm10murmur2_32EPKhm"]
-pub unsafe extern "C" fn murmur2_32(data: *const u8, len: usize) -> u32 {
-    // SAFETY: same contract.
-    murmur(unsafe { StringData { data, size: len }.as_bytes() }.unwrap_or_default())
-}
-
-/// `uint_least64_t realm::cityhash_64(const unsigned char* data, size_t len) noexcept`.
-///
-/// # Safety
-/// As for [`murmur2_or_cityhash`].
-#[export_name = "_ZN5realm11cityhash_64EPKhm"]
-pub unsafe extern "C" fn cityhash_64(data: *const u8, len: usize) -> u64 {
-    // SAFETY: same contract.
-    cityhash(unsafe { StringData { data, size: len }.as_bytes() }.unwrap_or_default())
 }
 
 /// `murmur2_or_cityhash` of `data`.

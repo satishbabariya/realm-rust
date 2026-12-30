@@ -173,7 +173,6 @@ impl Drop for OwnedHistory {
 }
 
 /// `bool History::no_pending_local_changes(version_type) const`
-#[export_name = "_ZNK5realm5_impl7History24no_pending_local_changesEm"]
 pub extern "C" fn default_no_pending_local_changes(_this: *const u8, _version: u64) -> bool {
     true
 }

@@ -870,7 +870,6 @@ fixed_bytes! {
     ///
     /// # Safety
     /// As for [`get`].
-    #[export_name = "_ZNK5realm19ArrayFixedBytesNullINS_8ObjectIdELi12EE3getEm"]
     pub unsafe extern "C" fn null_get(this: *const u8, ndx: usize) -> R2 {
         // SAFETY: nothing changes the leaf during the call.
         let Some(value) = (unsafe { blocks::get::<N>(leaf(this).payload(), ndx) }) else {
@@ -880,17 +879,6 @@ fixed_bytes! {
         R2 { lo: r.lo, hi: r.hi | (1u64 << 32) }
     }
 
-    /// `static constexpr std::optional<ObjectId> default_value(bool nullable)`
-    #[export_name = "_ZN5realm19ArrayFixedBytesNullINS_8ObjectIdELi12EE13default_valueEb"]
-    pub extern "C" fn null_default_value(nullable: u32) -> R2 {
-        // GCC leaves the upper bits of narrow argument registers undefined.
-        let nullable: bool = nullable as u8 != 0;
-        if nullable {
-            R2 { lo: 0, hi: 0 }
-        } else {
-            R2 { lo: 0, hi: 1u64 << 32 }
-        }
-    }
 }
 
 fixed_bytes! {
@@ -905,25 +893,12 @@ fixed_bytes! {
     ///
     /// # Safety
     /// As for [`get`], and `ret` must be writable.
-    #[export_name = "_ZNK5realm19ArrayFixedBytesNullINS_4UUIDELi16EE3getEm"]
     pub unsafe extern "C" fn null_get(ret: *mut Opt<N>, this: *const u8, ndx: usize) -> *mut Opt<N> {
         // SAFETY: nothing changes the leaf during the call.
         unsafe { Opt::write(ret, blocks::get(leaf(this).payload(), ndx)) };
         ret
     }
 
-    /// `static constexpr std::optional<UUID> default_value(bool nullable)`
-    ///
-    /// # Safety
-    /// `ret` must be writable.
-    #[export_name = "_ZN5realm19ArrayFixedBytesNullINS_4UUIDELi16EE13default_valueEb"]
-    pub unsafe extern "C" fn null_default_value(ret: *mut Opt<N>, nullable: u32) -> *mut Opt<N> {
-        // GCC leaves the upper bits of narrow argument registers undefined.
-        let nullable: bool = nullable as u8 != 0;
-        // SAFETY: same contract.
-        unsafe { Opt::write(ret, (!nullable).then_some([0; N])) };
-        ret
-    }
 }
 
 const _: () = assert!(core::mem::size_of::<[Slot; 24]>() == 0xc0);

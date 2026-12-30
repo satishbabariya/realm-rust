@@ -4,7 +4,7 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::ffi::{c_char, CStr};
+use core::ffi::c_char;
 
 use super::columns::{
     get_opposite_column, get_opposite_table_key, nullify_links, remove_recursive, terminate, throw_illegal,
@@ -72,26 +72,6 @@ pub(crate) fn print_obj_key(key: &i64) -> Printable<'_> {
     })
 }
 
-/// `void Logger::do_log<StringData, Mixed&, ObjKey&>(const LogCategory&, Level, const char*, ...)`
-///
-/// # Safety
-/// `logger` and `category` must be live, `fmt` a string that ends with a zero, and the arguments
-/// readable.
-#[export_name = "_ZN5realm4util6Logger6do_logIJNS_10StringDataERNS_5MixedERNS_6ObjKeyEEEEvRKNS0_11LogCategoryENS8_5LevelEPKcDpOT_"]
-pub unsafe extern "C-unwind" fn logger_do_log_sd_mixed_key(
-    logger: *mut u8,
-    category: *const u8,
-    level: i32,
-    fmt: *const c_char,
-    a: &StringData,
-    b: &Mixed,
-    c: &i64,
-) {
-    let args = [text(*a), print_mixed(b), print_obj_key(c)];
-    // SAFETY: same contract.
-    unsafe { crate::db::logger_do_log(logger, category, level, CStr::from_ptr(fmt), &args) } // Throws
-}
-
 impl Table {
     /// `get_sync_file_id()`
     fn sync_file_id(&self) -> u64 {
@@ -139,7 +119,6 @@ pub(crate) unsafe fn class_name_of(name: StringData) -> StringData {
 }
 
 /// `const char* Table::get_state() const noexcept`
-#[export_name = "_ZNK5realm5Table9get_stateEv"]
 pub extern "C" fn get_state(t: &Table) -> *const c_char {
     let state = match t.cookie.load(Ordering::Relaxed) {
         COOKIE_CREATED => c"created",
@@ -160,7 +139,6 @@ pub extern "C" fn is_nullable(_t: *const u8, col_key: i64) -> bool {
 }
 
 /// `size_t Table::get_index_in_group() const noexcept`
-#[export_name = "_ZNK5realm5Table18get_index_in_groupEv"]
 pub extern "C" fn get_index_in_group(t: &Table) -> usize {
     if t.parent_group().is_some() { t.top.ndx_in_parent() } else { usize::MAX }
 }
@@ -172,23 +150,20 @@ pub extern "C" fn get_primary_key_column(t: &Table) -> i64 {
 }
 
 /// `uint64_t Table::allocate_sequence_number()`
-#[export_name = "_ZN5realm5Table24allocate_sequence_numberEv"]
-pub extern "C-unwind" fn allocate_sequence_number(t: &Table) -> u64 {
+pub fn allocate_sequence_number(t: &Table) -> u64 {
     let sequence_number = t.top.get_tagged(TOP_SEQUENCE_NUMBER).unwrap_or_default();
     t.top.set_tagged(TOP_SEQUENCE_NUMBER, sequence_number + 1); // Throws
     sequence_number
 }
 
 /// `GlobalKey Table::allocate_object_id_squeezed()`
-#[export_name = "_ZN5realm5Table27allocate_object_id_squeezedEv"]
-pub extern "C-unwind" fn allocate_object_id_squeezed(t: &Table) -> GlobalKey {
+pub fn allocate_object_id_squeezed(t: &Table) -> GlobalKey {
     let peer_id = t.sync_file_id();
     GlobalKey::new(peer_id, allocate_sequence_number(t)) // Throws
 }
 
 /// `ObjKey Table::get_next_valid_key()`
-#[export_name = "_ZN5realm5Table18get_next_valid_keyEv"]
-pub extern "C-unwind" fn get_next_valid_key(t: &Table) -> i64 {
+pub fn get_next_valid_key(t: &Table) -> i64 {
     loop {
         let key = allocate_sequence_number(t) as i64; // Throws
         if !t.clusters.contains(key) {
@@ -198,7 +173,6 @@ pub extern "C-unwind" fn get_next_valid_key(t: &Table) -> i64 {
 }
 
 /// `bool Table::has_any_embedded_objects()`
-#[export_name = "_ZN5realm5Table24has_any_embedded_objectsEv"]
 pub extern "C-unwind" fn has_any_embedded_objects(t: &Table) -> bool {
     let [value, is_known] = &t.has_any_embedded_objects;
     if !is_known.get() {
@@ -252,7 +226,6 @@ pub extern "C-unwind" fn create_object(t: &Table, key: i64, values: &StdVec<Fiel
 }
 
 /// `Obj Table::create_linked_object()`
-#[export_name = "_ZN5realm5Table20create_linked_objectEv"]
 pub extern "C-unwind" fn create_linked_object(t: &Table) -> Obj {
     let object_id = allocate_object_id_squeezed(t); // Throws
     let key = object_id.local_key(t.sync_file_id());
@@ -371,8 +344,7 @@ fn replace_tombstone(t: &Table, tombstone_key: i64, obj: &mut Obj) {
 // ---------------------------------------------------------------------------
 
 /// `ObjKey Table::find_primary_key(Mixed) const`
-#[export_name = "_ZNK5realm5Table16find_primary_keyENS_5MixedE"]
-pub extern "C-unwind" fn find_primary_key(t: &Table, primary_key: Mixed) -> i64 {
+pub fn find_primary_key(t: &Table, primary_key: Mixed) -> i64 {
     let primary_key_col = t.primary_key_col();
     if let Some(index) = t.index(col_index(primary_key_col)) {
         return index.find_first(&primary_key).unwrap_or(NULL_KEY);
@@ -394,15 +366,6 @@ pub extern "C-unwind" fn get_objkey_from_primary_key(t: &Table, primary_key: &Mi
     get_or_create_tombstone(t, object_key, t.primary_key_col(), *primary_key).key // Throws
 }
 
-/// `GlobalKey Table::get_object_id(ObjKey) const`
-#[export_name = "_ZNK5realm5Table13get_object_idENS_6ObjKeyE"]
-pub extern "C-unwind" fn get_object_id(t: &Table, key: i64) -> GlobalKey {
-    match t.primary_key_col() {
-        COLKEY_NULL => GlobalKey::from_local_key(key, t.sync_file_id()),
-        primary_key_col => global_key(&t.clusters.get(key).value(primary_key_col)), // Throws
-    }
-}
-
 /// `Obj Table::get_object_with_primary_key(Mixed) const`
 #[export_name = "_ZNK5realm5Table27get_object_with_primary_keyENS_5MixedE"]
 pub extern "C-unwind" fn get_object_with_primary_key(t: &Table, primary_key: Mixed) -> Obj {
@@ -411,8 +374,7 @@ pub extern "C-unwind" fn get_object_with_primary_key(t: &Table, primary_key: Mix
 }
 
 /// `Mixed Table::get_primary_key(ObjKey) const`
-#[export_name = "_ZNK5realm5Table15get_primary_keyENS_6ObjKeyE"]
-pub extern "C-unwind" fn get_primary_key(t: &Table, key: i64) -> Mixed {
+pub fn get_primary_key(t: &Table, key: i64) -> Mixed {
     let tree = if key_unresolved(key) { t.tombstones().expect("the table has tombstones") } else { &t.clusters };
     tree.get(key).value(t.primary_key_col()) // Throws
 }
@@ -430,8 +392,7 @@ fn attached_child(parent: &ArrayCell, ndx: usize) -> LocalArray<'_> {
 }
 
 /// `ObjKey Table::global_to_local_object_id_hashed(GlobalKey) const`
-#[export_name = "_ZNK5realm5Table32global_to_local_object_id_hashedENS_9GlobalKeyE"]
-pub extern "C-unwind" fn global_to_local_object_id_hashed(t: &Table, object_id: GlobalKey) -> i64 {
+pub fn global_to_local_object_id_hashed(t: &Table, object_id: GlobalKey) -> i64 {
     find_collision(t, object_id).unwrap_or((object_id.lo() & 0x3fff_ffff_ffff_ffff) as i64)
 }
 
@@ -453,8 +414,7 @@ fn find_collision(t: &Table, object_id: GlobalKey) -> Option<i64> {
 }
 
 /// `ObjKey Table::allocate_local_id_after_hash_collision(GlobalKey, GlobalKey, ObjKey)`
-#[export_name = "_ZN5realm5Table38allocate_local_id_after_hash_collisionENS_9GlobalKeyES1_NS_6ObjKeyE"]
-pub extern "C-unwind" fn allocate_local_id_after_hash_collision(
+pub fn allocate_local_id_after_hash_collision(
     t: &Table,
     incoming_id: GlobalKey,
     colliding_id: GlobalKey,
@@ -507,8 +467,7 @@ fn create_collision_map(t: &Table) {
 }
 
 /// `void Table::free_local_id_after_hash_collision(ObjKey)`
-#[export_name = "_ZN5realm5Table34free_local_id_after_hash_collisionENS_6ObjKeyE"]
-pub extern "C-unwind" fn free_local_id_after_hash_collision(t: &Table, key: i64) {
+pub fn free_local_id_after_hash_collision(t: &Table, key: i64) {
     if t.top.get_ref(TOP_COLLISION_MAP) == 0 {
         return;
     }
@@ -528,8 +487,7 @@ pub extern "C-unwind" fn free_local_id_after_hash_collision(t: &Table, key: i64)
 }
 
 /// `void Table::free_collision_table()`
-#[export_name = "_ZN5realm5Table20free_collision_tableEv"]
-pub extern "C-unwind" fn free_collision_table(t: &Table) {
+pub fn free_collision_table(t: &Table) {
     let collision_map_ref = t.top.get_ref(TOP_COLLISION_MAP);
     if collision_map_ref != 0 {
         // SAFETY: the top array owns the map, and does not have it after this.
@@ -543,8 +501,7 @@ pub extern "C-unwind" fn free_collision_table(t: &Table) {
 // ---------------------------------------------------------------------------
 
 /// `void Table::ensure_graveyard()`
-#[export_name = "_ZN5realm5Table16ensure_graveyardEv"]
-pub extern "C-unwind" fn ensure_graveyard(t: &Table) {
+pub fn ensure_graveyard(t: &Table) {
     if t.tombstones().is_some() {
         return;
     }
@@ -567,8 +524,7 @@ pub extern "C-unwind" fn ensure_graveyard(t: &Table) {
 }
 
 /// `Obj Table::get_or_create_tombstone(ObjKey, ColKey, Mixed)`
-#[export_name = "_ZN5realm5Table23get_or_create_tombstoneENS_6ObjKeyENS_6ColKeyENS_5MixedE"]
-pub extern "C-unwind" fn get_or_create_tombstone(t: &Table, key: i64, pk_col: i64, pk_val: Mixed) -> Obj {
+pub fn get_or_create_tombstone(t: &Table, key: i64, pk_col: i64, pk_val: Mixed) -> Obj {
     let tombstone_key = unresolved(key);
     ensure_graveyard(t); // Throws
     let tombstones = t.tombstones().unwrap();
@@ -640,8 +596,7 @@ pub extern "C-unwind" fn invalidate_object(t: &Table, key: i64) -> i64 {
 }
 
 /// `void Table::batch_erase_objects(std::vector<ObjKey>&)`
-#[export_name = "_ZN5realm5Table19batch_erase_objectsERSt6vectorINS_6ObjKeyESaIS2_EE"]
-pub extern "C-unwind" fn batch_erase_objects(t: &Table, keys: &mut StdVec<i64>) {
+pub fn batch_erase_objects(t: &Table, keys: &mut StdVec<i64>) {
     let may_have_incoming_links = t.parent_group().is_some() && t.table_type() != TYPE_TOP_LEVEL_ASYMMETRIC;
     if t.removal_cascades() {
         let mut state = t.cascade(MODE_STRONG);
@@ -668,8 +623,7 @@ pub extern "C-unwind" fn batch_erase_objects(t: &Table, keys: &mut StdVec<i64>) 
 ///
 /// # Safety
 /// `keys` must be an attached `BPlusTree<ObjKey>`.
-#[export_name = "_ZN5realm5Table16batch_erase_rowsERKNS_9BPlusTreeINS_6ObjKeyEEE"]
-pub unsafe extern "C-unwind" fn batch_erase_rows(t: &Table, keys: *const u8) {
+pub unsafe fn batch_erase_rows(t: &Table, keys: *const u8) {
     // SAFETY: same contract.
     let keys = unsafe { Tree::<KeyE>::from_ptr(keys) };
     let num_keys = keys.len();
@@ -748,8 +702,7 @@ pub unsafe extern "C-unwind" fn end(ret: *mut u8, t: &Table) -> *mut u8 {
 // ---------------------------------------------------------------------------
 
 /// `void Table::do_set_primary_key_column(ColKey)`
-#[export_name = "_ZN5realm5Table25do_set_primary_key_columnENS_6ColKeyE"]
-pub extern "C-unwind" fn do_set_primary_key_column(t: &Table, col_key: i64) {
+pub fn do_set_primary_key_column(t: &Table, col_key: i64) {
     if col_key != COLKEY_NULL && t.column_attr(col_key) & ATTR_FULLTEXT_INDEXED != 0 {
         throw_fulltext_primary_key();
     }
@@ -788,8 +741,7 @@ pub extern "C-unwind" fn set_primary_key_column(t: &Table, col_key: i64) {
 }
 
 /// `bool Table::contains_unique_values(ColKey) const`
-#[export_name = "_ZNK5realm5Table22contains_unique_valuesENS_6ColKeyE"]
-pub extern "C-unwind" fn contains_unique_values(t: &Table, col_key: i64) -> bool {
+pub fn contains_unique_values(t: &Table, col_key: i64) -> bool {
     use crate::cxx::CxxObj;
     use crate::query::{inline::table_view_d1, q::query_c1_tv, q::query_d1, q_exec::find_all};
 
@@ -815,8 +767,7 @@ pub extern "C-unwind" fn contains_unique_values(t: &Table, col_key: i64) -> bool
 }
 
 /// `void Table::validate_column_is_unique(ColKey) const`
-#[export_name = "_ZNK5realm5Table25validate_column_is_uniqueENS_6ColKeyE"]
-pub extern "C-unwind" fn validate_column_is_unique(t: &Table, col_key: i64) {
+pub fn validate_column_is_unique(t: &Table, col_key: i64) {
     if !contains_unique_values(t, col_key) {
         throw_format(
             Class::MigrationFailed,
@@ -828,8 +779,7 @@ pub extern "C-unwind" fn validate_column_is_unique(t: &Table, col_key: i64) {
 }
 
 /// `void Table::validate_primary_column()`
-#[export_name = "_ZN5realm5Table23validate_primary_columnEv"]
-pub extern "C-unwind" fn validate_primary_column(t: &Table) {
+pub fn validate_primary_column(t: &Table) {
     let col_key = t.primary_key_col();
     if col_key != COLKEY_NULL {
         validate_column_is_unique(t, col_key); // Throws
@@ -863,8 +813,7 @@ impl OptBacklinkOrigin {
 }
 
 /// `std::optional<BacklinkOrigin> Table::find_backlink_origin(ColKey) const noexcept`
-#[export_name = "_ZNK5realm5Table20find_backlink_originENS_6ColKeyE"]
-pub extern "C-unwind" fn find_backlink_origin(t: &Table, backlink_col: i64) -> OptBacklinkOrigin {
+pub fn find_backlink_origin(t: &Table, backlink_col: i64) -> OptBacklinkOrigin {
     let origin_table_key = get_opposite_table_key(t, backlink_col);
     let origin_col_key = get_opposite_column(t, backlink_col);
     if origin_table_key == t.key() {

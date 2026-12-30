@@ -28,7 +28,6 @@ use crate::cxx::PendingException;
 use crate::exceptions::exception_c1;
 use crate::libstdcxx::StdVec;
 use crate::log_ints::{encode_i64, encode_u64, Encoded, MAX_BYTES};
-use crate::types::StringData;
 
 extern "C" {
     #[link_name = "_ZTIN5realm9ExceptionE"]
@@ -155,7 +154,6 @@ impl TransactLogEncoder {
 }
 
 /// `bool TransactLogEncoder::select_table(TableKey)`.
-#[export_name = "_ZN5realm5_impl18TransactLogEncoder12select_tableENS_8TableKeyE"]
 pub extern "C-unwind" fn select_table(this: &mut TransactLogEncoder, key: u32) -> bool {
     let levels = 0;
     this.append_instr(L::Instruction_SelectTable, &[Arg::U(levels), Arg::U(u64::from(key))]); // Throws
@@ -220,7 +218,6 @@ const _: () = {
 };
 
 /// `bool TransactLogEncoder::select_collection(ColKey, ObjKey, const StablePath&)`.
-#[export_name = "_ZN5realm5_impl18TransactLogEncoder17select_collectionENS_6ColKeyENS_6ObjKeyERKNS_10StablePathE"]
 pub(crate) extern "C-unwind" fn select_collection(
     this: &mut TransactLogEncoder,
     col_key: i64,
@@ -238,19 +235,6 @@ pub(crate) extern "C-unwind" fn select_collection(
         }
     }
     true
-}
-
-/// `void TransactLogEncoder::encode_string(StringData)`: the size as a
-/// `size_t`, then the bytes.
-///
-/// # Safety
-/// `string` must be readable.
-#[export_name = "_ZN5realm5_impl18TransactLogEncoder13encode_stringENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn encode_string(this: &mut TransactLogEncoder, string: StringData) {
-    // SAFETY: same contract.
-    let bytes = unsafe { string.as_bytes() }.unwrap_or_default();
-    let size = Arg::U(bytes.len() as u64).encode();
-    this.append(MAX_BYTES + bytes.len(), [size.as_ref(), bytes]); // Throws
 }
 
 /// `[[noreturn]] void TransactLogParser::parser_error() const`:

@@ -17,7 +17,6 @@ use crate::table_view::{avg as tv_avg, max as tv_max, min as tv_min, sum as tv_s
 use crate::table::columns::get_collection_type as table_get_collection_type;
 use crate::table::objects::get_class_name as table_get_class_name;
 
-
 /// `std::optional<Mixed>`: the 24-byte `Mixed` (type word first, 0 = null),
 /// then the engaged flag.
 #[repr(C)]
@@ -247,7 +246,7 @@ pub unsafe extern "C-unwind" fn results_min(ret: *mut OptMixed, r: *mut u8, col:
 /// # Safety
 ///
 /// As [`aggregate`].
-pub unsafe extern "C-unwind" fn results_sum(ret: *mut OptMixed, r: *mut u8, col: i64) -> *mut OptMixed {
+pub unsafe fn results_sum(ret: *mut OptMixed, r: *mut u8, col: i64) -> *mut OptMixed {
     // SAFETY: same contract.
     unsafe {
         aggregate(ret, r, col, Agg::Sum)
@@ -262,11 +261,3 @@ pub unsafe extern "C-unwind" fn results_average(ret: *mut OptMixed, r: *mut u8, 
         aggregate(ret, r, col, Agg::Avg)
     }
 }
-
-// ---------------------------------------------------------------------------
-// Out-of-line members whose archive definer was results.o
-// ---------------------------------------------------------------------------
-
-
-
-
