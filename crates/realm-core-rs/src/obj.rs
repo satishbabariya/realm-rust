@@ -2,7 +2,7 @@
 //!
 //! `const` member functions refresh the accessor, so all fields but the key are cells.
 //!
-//! The submodules have the getters (get.rs), the C++ names (exports.rs), the setters (set.rs), the
+//! The submodules have the getters (get.rs), the setters (set.rs), the
 //! backlinks (backlinks.rs), the collections (collections.rs), the paths (path.rs) and the
 //! comparison of values (compare.rs). The vtables of the local classes are in rtti.rs.
 
@@ -10,27 +10,24 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::Cell;
-use core::mem::offset_of;
 
-use crate::abi::array::MemRef;
+use crate::array::MemRef;
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::cluster_tree::ClusterTree;
 use crate::db::{p_bytes, Printable};
 use crate::error_codes::code;
 use crate::group::Group;
-use crate::libstdcxx::StdVec;
 use crate::table::Table;
 use crate::throw::{throw, throw_format, Class};
-use crate::types::{data_type, BinaryData, Mixed, ObjectKeys, StringData, Timestamp};
+use crate::types::{data_type, Mixed, ObjectKeys};
 pub(crate) use crate::table::columns::{
     get_opposite_column as table_get_opposite_column,
 };
 pub(crate) use crate::table::objects::get_primary_key as table_get_primary_key;
 use crate::table::objects::{remove_object as table_remove_object,
 };
-pub(crate) use crate::table_ref::const_table_ref_bool as tref_bool;
-pub use crate::types::{ObjLink, TableRef};
+pub(crate) use crate::types::{ObjLink, TableRef};
 pub(crate) use crate::table::columns::{
     get_collection_type as table_get_collection_type,
     get_opposite_table as table_get_opposite_table,
@@ -42,19 +39,16 @@ pub(crate) use crate::table::objects::{
 
 pub(crate) mod backlinks;
 pub(crate) mod collections;
-mod exports;
 mod get;
 pub(crate) mod path;
 pub(crate) mod set;
 
-pub(crate) use exports::*;
 
 /// `class Obj`: an object of a table.
 ///
 /// Whoever makes one promises that its table ref is null, or of a table accessor that the group
 /// still holds, even if the accessor is detached. The memory and the row are those of the object as
 /// long as the storage version is that of the table. The methods throw if the ref is stale.
-#[repr(C)]
 #[derive(Clone)]
 pub struct Obj {
     pub(crate) table: Cell<TableRef>,
@@ -67,14 +61,6 @@ pub struct Obj {
     pub(crate) version_counter: Cell<u32>,
     valid: Cell<bool>,
 }
-const _: () = {
-    assert!(size_of::<Obj>() == L::Obj_SIZE);
-    assert!(offset_of!(Obj, table) == L::Obj_m_table && offset_of!(Obj, key) == L::Obj_m_key);
-    assert!(offset_of!(Obj, mem) == L::Obj_m_mem && offset_of!(Obj, row) == L::Obj_m_row_ndx);
-    assert!(offset_of!(Obj, storage_version) == L::Obj_m_storage_version);
-    assert!(offset_of!(Obj, version_counter) == L::Obj_m_version_counter);
-    assert!(offset_of!(Obj, valid) == L::Obj_m_valid);
-};
 
 impl Obj {
     /// The cluster that had the object at the last check, and the row in it.
@@ -100,7 +86,7 @@ impl Obj {
         Obj {
             table: Cell::new(TableRef::NULL),
             key: NULL_KEY,
-            mem: Cell::new(MemRef { addr: core::ptr::null_mut(), r#ref: 0 }),
+            mem: Cell::new(MemRef::NULL),
             row: Cell::new(usize::MAX),
             storage_version: Cell::new(u64::MAX),
             version_counter: Cell::new(0),
@@ -110,10 +96,8 @@ impl Obj {
 
     /// `Obj(table, mem, key, row)`. Throws if the ref is stale.
     ///
-    /// # Safety
-    /// `table` must be as this type says. `mem` must be the cluster of the table that has the object
-    /// in `row`, or the object must not be read.
-    pub(crate) unsafe fn new(table: TableRef, mem: MemRef, key: i64, row: usize) -> Obj {
+    /// `mem` must be the cluster of the table that has the object in `row`, or null if the object is not read.
+    pub(crate) fn new(table: TableRef, mem: MemRef, key: i64, row: usize) -> Obj {
         let obj = Obj {
             table: Cell::new(table),
             key,
@@ -129,7 +113,7 @@ impl Obj {
 
     /// `explicit operator bool()`: whether there is a table.
     pub(crate) fn truthy(&self) -> bool {
-        !self.table.get().table.is_null()
+        !self.table.get().is_null()
     }
 
     /// `m_table`
@@ -139,21 +123,18 @@ impl Obj {
 
     /// Whether the table ref is not stale.
     fn has_table(&self) -> bool {
-        // SAFETY: the ref is as this type says.
-        unsafe { tref_bool(&self.table.get()) }
+        self.table.get().is_valid()
     }
 
     /// `*m_table`. Throws if the ref is null or stale.
     pub(crate) fn table(&self) -> &Table {
-        // SAFETY: the group keeps the accessor for as long as this can be used.
-        unsafe { Table::from_ref(&self.table.get()) } // Throws
+        self.table.get().table() // Throws
     }
 
     /// `m_table.unchecked_ptr()`: the table, even if it is detached.
     pub(crate) fn unchecked_table(&self) -> &Table {
         assert!(self.truthy());
-        // SAFETY: as in `table`.
-        unsafe { Table::from_ptr(self.table.get().table) }
+        self.table.get().accessor()
     }
 
     /// `get_tree_top()`: the tree that has the object.
@@ -178,7 +159,7 @@ impl Obj {
 
     /// Changes the place of the object. Returns whether it is another one.
     fn move_to(&self, mem: MemRef, row: usize) -> bool {
-        let moved = self.mem.get().addr != mem.addr || self.row.get() != row;
+        let moved = self.mem.get().addr() != mem.addr() || self.row.get() != row;
         if moved {
             self.mem.set(mem);
             self.row.set(row);
@@ -209,7 +190,7 @@ impl Obj {
     }
 
     /// `checked_update_if_needed()`. Throws if the object does not exist any more.
-    fn checked_refresh(&self) {
+    pub(crate) fn checked_refresh(&self) {
         if self.try_refresh() == UpdateStatus::Detached {
             self.table(); // Throws
             self.tree().get(self.key); // Throws
@@ -239,7 +220,7 @@ impl Obj {
     }
 
     /// `get_primary_key()`: the key of the object if the table has no column for it.
-    pub(crate) fn primary_key(&self) -> Mixed {
+    pub(crate) fn primary_key(&self) -> Mixed<'_> {
         match self.table().primary_key_col() {
             COL_NULL => mixed_key(self.key),
             col => self.value(col), // Throws
@@ -267,13 +248,11 @@ impl Obj {
             return Obj::null();
         }
         // For a value that is not a link, this throws because its column has no target.
-        let target = if link.is_type(data_type::TYPED_LINK) {
-            self.group_table(link.link().table) // Throws
-        } else {
-            self.target_table(col) // Throws
+        let target = match link.as_link() {
+            Some(link) => self.group_table(link.table), // Throws
+            None => self.target_table(col),             // Throws
         };
-        // SAFETY: the table is one of the group.
-        unsafe { Table::from_ref(&target) }.clusters.get(link.int_val()) // Throws
+        target.table().clusters.get(link.int_val()) // Throws
     }
 
     /// `get_linked_object(ColKey)`: an object without a table if there is no link.
@@ -292,8 +271,7 @@ impl Obj {
             if self.backlink_count_in(col) == 1 {
                 let key = self.backlink(col, 0); // Throws
                 let origin = table_get_opposite_table(table, col); // Throws
-                // SAFETY: the table is one of the group.
-                return unsafe { Table::from_ref(&origin) }.clusters.get(key); // Throws
+                return origin.table().clusters.get(key); // Throws
             }
         }
         Obj::null()
@@ -307,9 +285,8 @@ impl Obj {
 
     /// `build_index(ColKey)`: a [`stable_index`] for the collection in a column.
     ///
-    /// # Safety
     /// The column must be one of the table, with collections or with values of any type.
-    unsafe fn build_index(&self, col: i64) -> u64 {
+    pub(crate) fn build_index(&self, col: i64) -> u64 {
         if col_has(col, ATTR_COLLECTION) {
             return stable_index(col, 0);
         }
@@ -318,9 +295,8 @@ impl Obj {
 
     /// `check_index(StableIndex)`: whether the collection of the index still exists.
     ///
-    /// # Safety
     /// The index must be from [`build_index`](Self::build_index), for an object of this table.
-    unsafe fn check_index(&self, index: u64) -> bool {
+    fn check_index(&self, index: u64) -> bool {
         si_is_collection(index) || self.collection_key(si_index(index)) == si_salt(index) // Throws
     }
 
@@ -380,43 +356,17 @@ pub(crate) fn col_has(c: i64, attr: u64) -> bool {
     c as u64 & attr != 0
 }
 
-// Mixed::m_type is DataType + 1.
-pub(crate) const MT_LINK: u32 = 13;
-pub(crate) const MT_OBJECTID: u32 = 16;
-pub(crate) const MT_TYPEDLINK: u32 = 17;
-pub(crate) const MT_UUID: u32 = 18;
-const _: () = assert!(MT_TYPEDLINK == L::Mixed_TYPE_TYPEDLINK && MT_LINK == L::Mixed_TYPE_LINK);
-const _: () = assert!(MT_OBJECTID == L::Mixed_TYPE_OBJECTID && MT_UUID == L::Mixed_TYPE_UUID);
-
-/// `Mixed()`
-pub(crate) const fn mixed_null() -> Mixed {
-    Mixed::NULL
-}
-pub(crate) fn mixed_int(v: i64) -> Mixed {
-    Mixed::from_int(v)
-}
 /// `Mixed(ObjKey)`: null for a null key.
-pub(crate) fn mixed_key(k: i64) -> Mixed {
-    if k == NULL_KEY { Mixed::NULL } else { Mixed::new(data_type::LINK, [k as u64, 0]) }
-}
-/// `Mixed(ref, CollectionType)`
-pub(crate) fn mixed_ref(r: usize, t: i32) -> Mixed {
-    Mixed::new(t, [r as u64, 0])
+pub(crate) fn mixed_key(k: i64) -> Mixed<'static> {
+    if k == NULL_KEY { Mixed::NULL } else { Mixed::Link(k) }
 }
 /// `Mixed(StringData)`: null for a null string.
-pub(crate) fn mixed_string(s: StringData) -> Mixed {
-    s.into()
-}
-/// `Mixed(Timestamp)`: null for a null timestamp.
-pub(crate) fn mixed_timestamp(t: Timestamp) -> Mixed {
-    if t.is_null {
-        return Mixed::NULL;
-    }
-    Mixed::new(data_type::TIMESTAMP, [t.seconds as u64, (t.nanoseconds as u32).into()])
+pub(crate) fn mixed_string(s: Option<&[u8]>) -> Mixed<'_> {
+    Mixed::text(s)
 }
 /// `Mixed(Decimal128)`: null for the null decimal.
-pub(crate) fn mixed_decimal(d: Decimal128) -> Mixed {
-    if d.is_null() { Mixed::NULL } else { Mixed::new(data_type::DECIMAL, d.w) }
+pub(crate) fn mixed_decimal(d: Decimal128) -> Mixed<'static> {
+    if d.is_null() { Mixed::NULL } else { Mixed::Decimal(d) }
 }
 
 /// The bits of a null in a column of floats.
@@ -453,24 +403,20 @@ pub(crate) fn si_salt(si: u64) -> i64 {
 }
 
 /// `ClusterNode::State` (32 bytes).
-#[repr(C)]
 pub(crate) struct State {
     pub(crate) split_key: i64,
-    pub(crate) mem_addr: *mut u8,
-    pub(crate) mem_ref: usize,
+    pub(crate) mem: MemRef,
     pub(crate) index: usize,
 }
-const _: () = assert!(size_of::<State>() == L::ClusterNodeState_SIZE);
-const _: () = assert!(L::ClusterNodeState_mem == 8 && L::ClusterNodeState_index == 24);
 impl State {
     pub(crate) fn new() -> State {
-        State { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: usize::MAX }
+        State { split_key: 0, mem: MemRef::NULL, index: usize::MAX }
     }
     pub(crate) fn mem(&self) -> MemRef {
-        MemRef { addr: self.mem_addr, r#ref: self.mem_ref }
+        self.mem
     }
     pub(crate) fn set_mem(&mut self, mem: MemRef) {
-        (self.mem_addr, self.mem_ref) = (mem.addr, mem.r#ref);
+        self.mem = mem;
     }
 }
 

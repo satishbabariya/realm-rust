@@ -1,12 +1,15 @@
 //! The nodes of a [`BTree`](super::BTree) that have other nodes below them.
 
+use crate::alloc::AllocRef;
 use core::ops::Range;
 
 use super::Control;
-use crate::abi::array::{Array, NodeView, OwnedNode};
+use crate::array::{Array, OwnedNode, Place};
 use crate::abi::layout as L;
-use crate::array_unsigned::UnsignedCell;
+use crate::array_unsigned::ArrayUnsigned;
 use crate::leaf::{Accessor, Child, Kind, Leaf};
+use crate::array::header_of;
+use crate::types::NodeRef;
 
 /// How many elements a leaf has at most, and how many children an inner node.
 pub(super) const MAX_LEN: usize = 1000;
@@ -29,6 +32,11 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    /// A leaf of this kind.
+    pub(super) fn new(kind: Kind, alloc: AllocRef) -> Self {
+        Cache { leaf: Leaf::new(kind, alloc), range: 0..0 }
+    }
+
     pub(super) fn invalidate(&mut self) {
         self.range = 0..0;
     }
@@ -40,8 +48,7 @@ impl Cache {
 }
 
 fn sibling(leaf: &Leaf) -> Leaf {
-    // SAFETY: the other leaf has this allocator.
-    unsafe { Leaf::new(leaf.kind(), leaf.root().allocator()) }
+    Leaf::new(leaf.kind(), leaf.root().allocator())
 }
 
 /// Inserts one element in a leaf of a tree at `ndx`, or at the end if there are fewer. If the leaf is full, some of the elements go
@@ -85,39 +92,31 @@ pub(super) fn insert_in_leaf(
 pub(super) struct Inner {
     array: Array,
     /// Attached in the general form.
-    offsets: UnsignedCell,
+    offsets: ArrayUnsigned,
     /// The index in the tree of the first element.
     start: usize,
 }
 
-// SAFETY: this asks for what the function says.
-unsafe impl Accessor for Inner {
+impl Accessor for Inner {
     fn root(&self) -> &Array {
         &self.array
     }
     fn root_mut(&mut self) -> &mut Array {
         &mut self.array
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract. The first element is a tagged integer or the ref of the offsets.
-        unsafe {
-            self.array.init_from_ref(r#ref);
-            if self.array.get(0) & 1 != 0 {
-                self.offsets.detach();
-            } else {
-                self.offsets.init_from_ref(self.array.get_ref(0));
-            }
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.array.init_from_ref(r#ref);
+        // The first element is a tagged integer or the ref of the offsets.
+        match self.array.node_at(0) {
+            None => self.offsets.detach(),
+            Some(offsets) => self.offsets.init_from_ref(offsets),
         }
     }
 }
 
 /// Whether the node is an inner one of a tree, and not a leaf.
-///
-/// # Safety
-/// `ref` must be that of a node in the allocator.
-pub(super) unsafe fn is_inner(r#ref: usize, alloc: *const u8) -> bool {
-    // SAFETY: same contract.
-    unsafe { NodeView::new(r#ref, alloc) }.header.is_inner_bptree_node()
+pub(super) fn is_inner(r#ref: NodeRef, alloc: AllocRef) -> bool {
+    header_of(r#ref, alloc).is_inner_bptree_node()
 }
 
 /// A child of an inner node. A leaf is the one in the [`Cache`].
@@ -128,17 +127,12 @@ pub(super) enum Below {
 
 impl Inner {
     /// Not attached.
-    ///
-    /// # Safety
-    /// `alloc` must be a valid allocator that outlives the node.
-    pub(super) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        unsafe { Inner { array: Array::new(alloc), offsets: UnsignedCell::new(alloc), start: 0 } }
+    pub(super) fn new(alloc: AllocRef) -> Self {
+        Inner { array: Array::new(alloc), offsets: ArrayUnsigned::new(alloc), start: 0 }
     }
 
     fn sibling(&self) -> Self {
-        // SAFETY: the other node has this allocator.
-        unsafe { Self::new(self.array.allocator()) }
+        Self::new(self.array.allocator())
     }
 
     /// Attaches this to a new node without children or a length.
@@ -164,8 +158,8 @@ impl Inner {
         !self.offsets.is_attached()
     }
 
-    fn child_ref(&self, ndx: usize) -> usize {
-        self.array.get_ref(ndx + 1)
+    fn child_ref(&self, ndx: usize) -> NodeRef {
+        self.array.child_at(ndx + 1)
     }
 
     /// Where the child starts in this node.
@@ -182,13 +176,11 @@ impl Inner {
         if self.is_compact() { ndx / self.elements_per_child() } else { self.offsets.upper_bound(ndx as u64) }
     }
 
-    fn change_offsets(&mut self, change: impl FnOnce(&UnsignedCell)) {
+    fn change_offsets(&mut self, change: impl FnOnce(&mut ArrayUnsigned)) {
         // SAFETY: the array stays in place during the change, and then the offsets have no parent any more.
-        unsafe {
-            self.offsets.set_parent(self.array.as_parent(), 0);
-            change(&self.offsets); // Throws
-            self.offsets.set_parent(core::ptr::null_mut(), 0);
-        }
+        self.offsets.set_parent(unsafe { self.array.place(0) });
+        change(&mut self.offsets); // Throws
+        self.offsets.set_parent(Place::NONE);
     }
 
     pub(super) fn push_len(&mut self, len: usize) {
@@ -209,7 +201,7 @@ impl Inner {
     }
 
     /// The ref of the first child, which this node does not have then.
-    pub(super) fn take_first_child(&mut self) -> usize {
+    pub(super) fn take_first_child(&mut self) -> NodeRef {
         let first = self.child_ref(0);
         self.array.set(1, 0); // Throws
         first
@@ -244,7 +236,7 @@ impl Inner {
     /// Moves the children from `ndx` to the end of `to`. They start `shift` later there. Only for the general form.
     fn move_children(&mut self, to: &mut Inner, ndx: usize, shift: isize) {
         for ndx in ndx..self.len() {
-            to.push_child(self.child_ref(ndx), self.offset(ndx).wrapping_add_signed(shift)); // Throws
+            to.push_child(self.child_ref(ndx).get(), self.offset(ndx).wrapping_add_signed(shift)); // Throws
         }
         self.array.truncate(ndx + 1); // Throws
         if ndx > 0 {
@@ -255,18 +247,15 @@ impl Inner {
     /// Attaches an accessor to the child. If it is a leaf, that is the cached one. The result has no parent, so it can not change.
     fn child(&self, cache: &mut Cache, ndx: usize) -> Below {
         let (r#ref, start) = (self.child_ref(ndx), self.start + self.offset(ndx));
-        // SAFETY: all children are nodes of the tree.
-        unsafe {
-            if is_inner(r#ref, self.array.allocator()) {
-                let mut child = self.sibling();
-                child.init_from_ref(r#ref);
-                child.start = start;
-                Below::Inner(child)
-            } else {
-                cache.leaf.init_from_ref(r#ref);
-                cache.range = start..start + cache.leaf.len();
-                Below::Leaf
-            }
+        if is_inner(r#ref, self.array.allocator()) {
+            let mut child = self.sibling();
+            child.init_from_ref(r#ref);
+            child.start = start;
+            Below::Inner(child)
+        } else {
+            cache.leaf.init_from_ref(r#ref);
+            cache.range = start..start + cache.leaf.len();
+            Below::Leaf
         }
     }
 
@@ -428,20 +417,18 @@ impl Inner {
     fn merge_leaves(&mut self, cache: &mut Cache, ndx: usize) -> bool {
         let next_ndx = ndx + 1;
         let mut next = cache.new_leaf();
-        // SAFETY: the child after a leaf is a leaf of the same tree.
-        unsafe { next.init_from_ref(self.child_ref(next_ndx)) };
+        next.init_from_ref(self.child_ref(next_ndx));
         if !Self::can_merge(cache.leaf.len() + next.len()) {
             return false;
         }
         self.extend_child(ndx); // Throws
         // SAFETY: the array stays in place, and the leaves have no parent after this.
         unsafe {
-            let parent = self.array.as_parent();
-            next.set_parent(parent, next_ndx + 1);
-            cache.leaf.set_parent(parent, ndx + 1);
-            next.move_to(&mut cache.leaf, 0); // Throws
-            cache.leaf.set_parent(core::ptr::null_mut(), 0);
+            next.set_parent(self.array.place(next_ndx + 1));
+            cache.leaf.set_parent(self.array.place(ndx + 1));
         }
+        next.move_to(&mut cache.leaf, 0); // Throws
+        cache.leaf.set_parent(Place::NONE);
         cache.invalidate();
         self.remove_child(next_ndx); // Throws
         true
@@ -451,8 +438,7 @@ impl Inner {
     fn merge_inner(&mut self, child: &mut Inner, ndx: usize) -> bool {
         let next_ndx = ndx + 1;
         let mut next = self.sibling();
-        // SAFETY: the child after an inner node is one too.
-        unsafe { next.init_from_ref(self.child_ref(next_ndx)) };
+        next.init_from_ref(self.child_ref(next_ndx));
         if !Self::can_merge(child.len() + next.len()) {
             return false;
         }
@@ -464,14 +450,13 @@ impl Inner {
         let len = child.tree_len() + next.tree_len();
         // SAFETY: as for two leaves.
         unsafe {
-            let parent = self.array.as_parent();
-            child.array.set_parent((parent, ndx + 1));
-            next.array.set_parent((parent, next_ndx + 1));
-            child.array.remove(child.array.len() - 1); // Throws
-            next.move_children(child, 0, shift as isize); // Throws
-            child.push_len(len); // Throws
-            child.array.set_parent((core::ptr::null_mut(), 0));
+            child.array.set_parent(self.array.place(ndx + 1));
+            next.array.set_parent(self.array.place(next_ndx + 1));
         }
+        child.array.remove(child.array.len() - 1); // Throws
+        next.move_children(child, 0, shift as isize); // Throws
+        child.push_len(len); // Throws
+        child.array.set_parent(Place::NONE);
         self.remove_child(next_ndx); // Throws
         true
     }
@@ -496,7 +481,7 @@ impl Inner {
             part.create(per_child); // Throws
             let part_len = (children.len() * per_child).min(rest);
             for ndx in children {
-                part.push_child(self.child_ref(ndx), 0); // Throws
+                part.push_child(self.child_ref(ndx).get(), 0); // Throws
             }
             rest -= part_len;
             part.push_len(part_len); // Throws
@@ -516,11 +501,4 @@ fn untagged(value: i64) -> usize {
     value as usize >> 1
 }
 
-/// A leaf of this kind.
-///
-/// # Safety
-/// As for [`Leaf::new`].
-pub(super) unsafe fn new_cache(kind: Kind, alloc: *const u8) -> Cache {
-    // SAFETY: same contract.
-    Cache { leaf: unsafe { Leaf::new(kind, alloc) }, range: 0..0 }
-}
+

@@ -22,7 +22,7 @@ use crate::object_store::deep_change_checker::KeyPathArray;
 use crate::object_store::dictionary::DictionaryChangeSet;
 use crate::object_store::index_set::{IndexSet, Range};
 use crate::object_store::shared_realm::create_key_path_array;
-use crate::types::{Mixed, StringData};
+use crate::types::{Mixed};
 
 // ---------------------------------------------------------------------------
 // The handles
@@ -365,7 +365,7 @@ pub(crate) extern "C" fn realm_dictionary_get_changes(
 unsafe fn copy_keys(keys: &[Vec<u8>], out: *mut RealmValue, size: Option<&mut usize>) {
     let Some(size) = size.filter(|_| !out.is_null()) else { return };
     let keys = if *size < keys.len() { &[] } else { keys };
-    let values = keys.iter().map(|key| to_capi(&Mixed::from(StringData::of(key))));
+    let values = keys.iter().map(|key| to_capi(&Mixed::text(Some(key))));
     // SAFETY: same contract.
     *size = unsafe { copy_to(out, keys.len(), values) };
 }

@@ -17,10 +17,9 @@ impl StringIndex {
         self.insert_entry(object, Value::text(Some(word)), Some(word)) // Throws
     }
 
-    /// `insert(object, value)`. Text in the value must be readable.
+    /// `insert(object, value)`.
     pub(crate) fn insert(&self, object: i64, value: &Mixed) {
-        // SAFETY: the value is readable.
-        self.insert_value(object, unsafe { Value::new(*value) }) // Throws
+        self.insert_value(object, Value(*value)) // Throws
     }
 
     fn insert_value(&self, object: i64, value: Value) {
@@ -35,11 +34,9 @@ impl StringIndex {
         }
     }
 
-    /// `set(object, new_value)`: replaces the entries of an object that still has the old value. Text in the new one must be
-    /// readable.
+    /// `set(object, new_value)`: replaces the entries of an object that still has the old value.
     pub(crate) fn set(&self, object: i64, new_value: &Mixed) {
-        // SAFETY: the value is readable.
-        let new_value = unsafe { Value::new(*new_value) };
+        let new_value = Value(*new_value);
         let column = self.column.get();
         let old_value = column.value(object); // Throws
         if column.tokenize {
@@ -83,7 +80,7 @@ impl StringIndex {
     /// `erase_list(object, list)`: removes the entries of a list, which the index must have.
     pub(crate) fn erase_list(&self, object: i64, list: &Lst<StrE>) {
         // SAFETY: the strings are in the list, which does not change here.
-        let mut strings: Vec<_> = (0..list.len()).map(|ndx| unsafe { list.get(ndx).as_bytes() }).collect(); // Throws
+        let mut strings: Vec<_> = (0..list.len()).map(|ndx| list.get(ndx)).collect(); // Throws
         strings.sort_unstable();
         strings.dedup();
         for string in strings {
@@ -100,12 +97,11 @@ impl StringIndex {
                 self.insert(object, &leaf.get_any(row)); // Throws
                 continue;
             };
-            let r#ref = refs.get_ref(row);
-            if r#ref != 0 {
-                // SAFETY: a column of lists that has an index is one of strings.
-                let strings = unsafe { BTree::<StrE>::at(refs.allocator(), r#ref) };
+            if let Some(r#ref) = refs.node_at(row) {
+                // A column of lists that has an index is one of strings.
+                let strings = BTree::<StrE>::at(refs.allocator(), r#ref);
                 // SAFETY: the strings are in the list, which does not change here.
-                strings.for_each(|string, _| self.insert_value(object, Value::text(unsafe { string.as_bytes() }))); // Throws
+                strings.for_each(|string, _| self.insert_value(object, Value::text(string))); // Throws
             }
         }
     }

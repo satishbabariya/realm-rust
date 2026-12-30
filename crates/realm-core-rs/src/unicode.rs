@@ -4,23 +4,11 @@
 //!
 //! Nothing here writes to the file. The query paths are judged through the
 //! `query` verb's stdout (trace `queries_case`).
-//!
-//! ABI notes (x86-64 SysV, GCC):
-//! * `StringData` (16 bytes, two INTEGER eightbytes) is passed by value in two
-//!   registers. `StringData` below has that layout.
-//! * `case_map` returns `util::Optional<std::string>` (40 bytes) or `std::string`
-//!   (32 bytes) through a hidden sret pointer passed first. rax returns it too.
-//! * `char` and `bool` parameters are taken as `i32` and truncated. GCC does not
-//!   promise to extend sub-int arguments, but rustc's `u8`/`bool` parameters
-//!   assume that it does.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::libstdcxx::StdString;
 use crate::string_data::like;
-pub use crate::types::StringData;
-pub use crate::types::StringData as StringDataV;
 
 static LENGTHS: [u8; 256] = [
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
@@ -91,159 +79,8 @@ pub(crate) fn case_map(text: &[u8], upper: bool) -> Option<Vec<u8>> {
     case_map_into(text, upper, &mut result).then_some(result)
 }
 
-/// `std::string s; s.resize(n);` at `s`. Returns the data pointer. The heap
-/// behaviour matches the C++ on purpose: `Array::do_write_deep` builds nodes in
-/// malloc'd memory at compaction and copies their padding to the file, so the
-/// allocation sequence can reach the bytes.
-///
-/// # Safety
-/// `s` must be writable for a `std::string`, which must stay in place.
-pub(crate) unsafe fn std_string_init_resized(s: *mut u8, n: usize) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { StdString::construct_resized(s.cast(), n) }.as_mut_ptr() // Throws
-}
-
-/// `std::string(const char* p, size_t n)` at `s`.
-///
-/// # Safety
-/// `s` must be writable for a `std::string`, which must stay in place.
-pub(crate) unsafe fn std_string_from_bytes(s: *mut u8, bytes: &[u8]) {
-    // SAFETY: same contract.
-    unsafe { StdString::construct_from(s.cast(), bytes) } // Throws
-}
-
-/// `std::string::~basic_string()`.
-///
-/// # Safety
-/// `s` must be a constructed `std::string` that is not used again.
-pub(crate) unsafe fn std_string_dispose(s: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { StdString::destroy(s.cast()) }
-}
-
-/// The body of `case_map(source, upper)` building its `std::string result`
-/// at `s`. On failure the string is destroyed (as the C++ local is) and
-/// false is returned; `s` is then uninitialized again.
-///
-/// # Safety
-/// `s` must be writable for a `std::string`, and `source` readable.
-unsafe fn case_map_string(s: *mut u8, source: StringData, upper: bool) -> bool {
-    let s = s.cast::<StdString>();
-    // SAFETY: same contract. The string is not used after it is destroyed.
-    unsafe {
-        let result = StdString::construct_resized(s, source.size);
-        let ok = case_map_into(source.as_bytes().unwrap_or_default(), upper, result);
-        if !ok {
-            StdString::destroy(s);
-        }
-        ok
-    }
-}
-
-/// `std::string realm::case_map(StringData source, bool upper, IgnoreErrorsTag)`
-/// — `case_map(source, upper).value_or("")`.
-///
-/// # Safety
-/// `out` must be writable for the result, and `source` readable.
-pub unsafe fn case_map_ignore_errors(out: *mut u8, source: StringData, upper: i32, _tag: i32) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe {
-        if !case_map_string(out, source, upper as u8 != 0) {
-            std_string_from_bytes(out, b"");
-        }
-    }
-    out
-}
-
-/// A needle in both cases. The strings have the same length, but if they are malformed
-/// UTF-8 they are both empty, and shorter than the needle's size.
-#[derive(Clone, Copy)]
-struct Needle {
-    upper: *const u8,
-    lower: *const u8,
-}
-
-impl Needle {
-    /// `equal_case_fold`.
-    ///
-    /// # Safety
-    /// Both strings must be readable up to the first byte where neither equals
-    /// `haystack`, or for its length.
-    unsafe fn equals(self, haystack: &[u8]) -> bool {
-        // Fast byte-wise pass first...
-        for (i, &c) in haystack.iter().enumerate() {
-            // SAFETY: same contract. The bytes before `i` were equal.
-            if unsafe { *self.lower.add(i) != c && *self.upper.add(i) != c } {
-                return false;
-            }
-        }
-        // SAFETY: the loop has read all of it.
-        let [upper, lower] =
-            [self.upper, self.lower].map(|s| unsafe { core::slice::from_raw_parts(s, haystack.len()) });
-        // ...then one whole UTF-8 character at a time.
-        let mut i = 0;
-        while i != haystack.len() {
-            let rest = &haystack[i..];
-            match equal_sequence(rest, &lower[i..]).or_else(|| equal_sequence(rest, &upper[i..])) {
-                Some(len) => i += len,
-                None => return false,
-            }
-        }
-        true
-    }
-}
-
-/// `bool realm::equal_case_fold(StringData haystack, const char* needle_upper, const char* needle_lower)`
-///
-/// # Safety
-/// `haystack` must be readable, and both needles for its size or up to the first byte
-/// where neither equals it.
-pub unsafe fn equal_case_fold(
-    haystack: StringData,
-    needle_upper: *const u8,
-    needle_lower: *const u8,
-) -> bool {
-    let needle = Needle { upper: needle_upper, lower: needle_lower };
-    // SAFETY: same contract.
-    unsafe { needle.equals(haystack.as_bytes().unwrap_or_default()) }
-}
-
-/// `size_t realm::search_case_fold(StringData haystack, const char* needle_upper,
-///                                 const char* needle_lower, size_t needle_size)`:
-/// the size of `haystack` if it is not found.
-///
-/// # Safety
-/// `haystack` must be readable, and both needles for `needle_size` or up to a NUL that
-/// is not in `haystack`.
-pub unsafe fn search_case_fold(
-    haystack: StringData,
-    needle_upper: *const u8,
-    needle_lower: *const u8,
-    needle_size: usize,
-) -> usize {
-    let needle = Needle { upper: needle_upper, lower: needle_lower };
-    // SAFETY: same contract.
-    let bytes = unsafe { haystack.as_bytes() }.unwrap_or_default();
-    let candidates = 0..(bytes.len() + 1).saturating_sub(needle_size);
-    // SAFETY: same contract.
-    let mut found = candidates.filter(|&i| unsafe { needle.equals(&bytes[i..i + needle_size]) });
-    found.next().unwrap_or(haystack.size)
-}
-
-/// `bool realm::string_like_ins(StringData text, StringData upper, StringData lower) noexcept`
-///
-/// # Safety
-/// The strings must be readable.
-pub unsafe fn string_like_ins3(text: StringData, upper: StringData, lower: StringData) -> bool {
-    // SAFETY: same contract.
-    let (text, upper, lower) = unsafe { (text.as_bytes(), upper.as_bytes(), lower.as_bytes()) };
-    match (text, lower) {
-        (Some(text), Some(lower)) => like(text, lower, Some(upper.unwrap_or_default())),
-        _ => text.is_none() && lower.is_none(),
-    }
-}
 /// A text in upper and in lower case, for comparisons that ignore the case. Both have the length of the text.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct Folded {
     upper: Box<[u8]>,
     lower: Box<[u8]>,
@@ -283,9 +120,20 @@ impl Folded {
     /// Whether `text`, which must have the same length, is equal.
     pub(crate) fn equals(&self, text: &[u8]) -> bool {
         assert!(text.len() == self.len());
-        let needle = Needle { upper: self.upper.as_ptr(), lower: self.lower.as_ptr() };
-        // SAFETY: both have as many bytes as the text.
-        unsafe { needle.equals(text) }
+        // Fast byte-wise pass first...
+        if text.iter().zip(&self.lower).zip(&self.upper).any(|((c, lower), upper)| lower != c && upper != c) {
+            return false;
+        }
+        // ...then one whole UTF-8 character at a time.
+        let mut i = 0;
+        while i != text.len() {
+            let rest = &text[i..];
+            match equal_sequence(rest, &self.lower[i..]).or_else(|| equal_sequence(rest, &self.upper[i..])) {
+                Some(len) => i += len,
+                None => return false,
+            }
+        }
+        true
     }
 
     pub(crate) fn skip_table(&self) -> SkipTable {

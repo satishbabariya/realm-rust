@@ -16,11 +16,12 @@ mod find;
 mod fulltext;
 mod modify;
 
+use crate::alloc::AllocRef;
 use core::cell::Cell;
 use core::marker::PhantomData;
 use core::ops::Deref;
 
-use crate::abi::array::{ArrayCell, NodeView};
+use crate::array::{ArrayCell, NodeView};
 use crate::abi::layout as L;
 use crate::btree::BTree;
 use crate::collection_parent::elem::I64;
@@ -46,43 +47,28 @@ pub(crate) struct StringIndex {
 
 impl StringIndex {
     /// A new index without entries. The caller must give it a parent, or free its nodes.
-    ///
-    /// # Safety
-    /// `alloc` must be a valid allocator that outlives the index.
-    pub(crate) unsafe fn create(column: ClusterColumn, alloc: *const u8) -> Box<Self> {
-        // SAFETY: same contract.
-        let root = unsafe { ArrayCell::new(alloc) };
+    pub(crate) fn create(column: ClusterColumn, alloc: AllocRef) -> Self {
+        let root = ArrayCell::new(alloc);
         modify::create_node(&root, true); // Throws
-        Box::new(StringIndex { column: Cell::new(column), root })
+        StringIndex { column: Cell::new(column), root }
     }
 
     /// The index whose ref is element `ndx` of `parent`.
-    ///
-    /// # Safety
-    /// The element must be the ref of an index over the column. `parent` must outlive the index, and stay in place.
-    pub(crate) unsafe fn attach(column: ClusterColumn, parent: &ArrayCell, ndx: usize) -> Box<Self> {
-        // SAFETY: same contract.
-        unsafe {
-            let root = ArrayCell::new(parent.allocator());
-            root.init_from_ref(parent.get_ref(ndx));
-            root.set_parent(parent.as_array_parent(), ndx);
-            Box::new(StringIndex { column: Cell::new(column), root })
-        }
+    pub(crate) fn attach(column: ClusterColumn, parent: &'static ArrayCell, ndx: usize) -> Self {
+        let root = ArrayCell::new(parent.allocator());
+        root.set_parent(parent.static_place(ndx));
+        root.init_from_parent();
+        StringIndex { column: Cell::new(column), root }
     }
 
     /// `set_parent(parent, ndx_in_parent)`
-    ///
-    /// # Safety
-    /// `parent` must outlive the index, and stay in place. Element `ndx` must be for the ref of this index.
-    pub(crate) unsafe fn set_parent(&self, parent: &ArrayCell, ndx: usize) {
-        // SAFETY: same contract.
-        unsafe { self.root.set_parent(parent.as_array_parent(), ndx) }
+    pub(crate) fn set_parent(&self, parent: &'static ArrayCell, ndx: usize) {
+        self.root.set_parent(parent.static_place(ndx))
     }
 
     /// `update_from_parent()`: attaches the index to the ref in its parent, which can be another one than before.
     pub(crate) fn update_from_parent(&self) {
-        // SAFETY: the parent is alive, and has the ref of the index.
-        unsafe { self.root.as_ptr().init_from_parent() }
+        self.root.init_from_parent()
     }
 
     /// `refresh_accessor_tree(column)`: [`Self::update_from_parent`], and sets the column.
@@ -104,7 +90,7 @@ impl StringIndex {
     /// The root for a read.
     fn view(&self) -> NodeView<'_> {
         // SAFETY: nothing changes the index of a table while something reads it.
-        unsafe { NodeView::new(self.root.node_ref(), self.root.allocator()) }
+        unsafe { NodeView::at(self.root.mem(), self.root.allocator()) }
     }
 }
 
@@ -114,17 +100,11 @@ impl StringIndex {
 
 /// A `Mixed` whose string or binary, if it is one, is readable during `'a`.
 #[derive(Clone, Copy)]
-struct Value<'a>(Mixed, PhantomData<&'a [u8]>);
+struct Value<'a>(Mixed<'a>);
 
 impl<'a> Value<'a> {
-    /// # Safety
-    /// The string or binary must be readable, and not change, during `'a`.
-    unsafe fn new(value: Mixed) -> Self {
-        Value(value, PhantomData)
-    }
-
     fn text(text: Option<&'a [u8]>) -> Self {
-        Value(Mixed::of_text(text), PhantomData)
+        Value(Mixed::text(text))
     }
 
     fn is_string(&self) -> bool {
@@ -137,13 +117,12 @@ impl<'a> Value<'a> {
             return None;
         }
         // SAFETY: the string is readable during `'a`.
-        unsafe { self.0.get_string().as_bytes() }
+        self.0.bytes()
     }
 
     /// `Mixed::compare`
     fn compare(&self, other: &Value) -> i32 {
-        // SAFETY: both values are readable.
-        unsafe { crate::mixed::compare(&self.0, &other.0) }
+        crate::mixed::compare(&self.0, &other.0)
     }
 
     /// `Mixed::get_index_data(buffer)`: the bytes that the index is over. They are those of the string, or are put in `buffer`.
@@ -151,8 +130,7 @@ impl<'a> Value<'a> {
     where
         'a: 'b,
     {
-        // SAFETY: the value is readable. The result is in it or in the buffer.
-        unsafe { crate::mixed::get_index_data(&self.0, buffer).as_bytes() }
+        crate::mixed::get_index_data(&self.0, buffer)
     }
 }
 
@@ -198,17 +176,15 @@ struct List<'a>(KeyList, PhantomData<&'a ()>);
 impl<'a> List<'a> {
     /// For a read.
     fn of_view(node: NodeView<'a>, ndx: usize) -> Self {
-        let r#ref = node.elements().get(ndx) as usize;
-        // SAFETY: the element is the ref of a list in the same allocator, which does not change during `'a`.
-        List(unsafe { KeyList::at(node.allocator(), r#ref) }, PhantomData)
+        List(KeyList::at(node.allocator(), node.child_at(ndx)), PhantomData)
     }
 
     /// For changes. The node gets the new ref.
     fn of_node(node: &'a ArrayCell, ndx: usize) -> Self {
         // SAFETY: the element is the ref of a list in the same allocator. The node stays in place during `'a`.
         unsafe {
-            let list = KeyList::at(node.allocator(), node.get_ref(ndx));
-            list.set_parent(node.as_array_parent(), ndx);
+            let list = KeyList::at(node.allocator(), node.child_at(ndx));
+            list.set_parent(node.place(ndx));
             List(list, PhantomData)
         }
     }

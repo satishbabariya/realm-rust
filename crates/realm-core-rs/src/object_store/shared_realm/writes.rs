@@ -502,8 +502,7 @@ impl Realm {
         if merge_into_existing && file_exists(&config.path) {
             let destination = Realm::open(config.clone()); // Throws
             destination.begin_transaction(); // Throws
-            // SAFETY: the destination can write.
-            unsafe { copy_to(self.transaction().group(), &destination.transaction()) }; // Throws
+            copy_to(self.transaction().group(), &destination.transaction()); // Throws
             destination.commit_transaction(); // Throws
             return;
         }

@@ -17,9 +17,7 @@ use super::schema::{ChangeKind, IndexType, Schema, SchemaChange};
 use std::sync::Arc;
 use crate::db::{p_bytes, p_int, p_uint, LEVEL_DEBUG};
 use crate::error_codes::code;
-use crate::group::throw_no_such_table;
 use crate::group::Group;
-use crate::libstdcxx::StdVec;
 use crate::logger::Logger;
 use crate::table::columns::{add_column as table_add_column, add_link_column, get_opposite_table_key, remove_column, rename_column};
 use crate::table::index::{add_search_index, remove_search_index, search_index_type};
@@ -27,6 +25,7 @@ use crate::table::misc::set_table_type;
 use crate::table::nullability::set_nullability;
 use crate::table::objects::{create_object, set_primary_key_column};
 use crate::table::Table;
+use crate::table_ref::TableRef;
 use crate::throw::{throw, throw_format, Class};
 use crate::transaction::Transaction;
 use crate::types::Mixed;
@@ -89,9 +88,9 @@ pub(crate) fn find_table<'a>(group: &'a Group, class: &[u8]) -> Option<&'a Table
     group.find_table(&table_name(class))
 }
 
-/// As [`find_table`], for a class that must have a table.
-fn table_of<'a>(group: &'a Group, class: &ObjectSchema) -> &'a Table {
-    find_table(group, &class.name).unwrap_or_else(|| throw_no_such_table())
+/// `*table_for_object_type(group, object_type)`. Throws `InvalidTableRef` if the class has no table.
+fn table_of<'a>(group: &'a Group, class: &[u8]) -> &'a Table {
+    find_table(group, class).unwrap_or_else(|| TableRef::NULL.table())
 }
 
 fn column_of(table: &Table, property: &Property) -> i64 {
@@ -106,8 +105,8 @@ fn column_of(table: &Table, property: &Property) -> i64 {
 fn create_metadata_table(group: &Group) {
     let table = group.get_or_add_table(METADATA_TABLE, TOP_LEVEL); // Throws
     if table.public_column_count() == 0 {
-        table_add_column(table, PropertyType::INT.core_type(), VERSION_COLUMN, 0, 0, KEY_TYPE); // Throws
-        create_object(table, -1, &StdVec::EMPTY); // Throws
+        table_add_column(table, PropertyType::INT.core_type(), VERSION_COLUMN, false, None, KEY_TYPE); // Throws
+        create_object(table, -1, &[]); // Throws
         write_version(table, NOT_VERSIONED);
     }
 }
@@ -339,12 +338,11 @@ fn add_column(group: &Group, table: &Table, property: &Property) {
     }
     let (ty, name) = (property.property_type, &property.name);
     if ty.is(PropertyType::OBJECT) {
-        let target = find_table(group, &property.object_type).unwrap_or_else(|| throw_no_such_table());
+        let target = table_of(group, &property.object_type);
         add_link_column(table, target, name, ty.core_collection_type(), KEY_TYPE); // Throws
         return;
     }
-    let nullable = u32::from(ty.is_nullable());
-    let column = table_add_column(table, ty.core_type(), name, nullable, ty.core_collection_type(), KEY_TYPE); // Throws
+    let column = table_add_column(table, ty.core_type(), name, ty.is_nullable(), ty.core_collection_type(), KEY_TYPE); // Throws
     if property.requires_index() {
         add_search_index(table, column, IndexType::General as i32); // Throws
     } else if property.is_fulltext_indexed {
@@ -372,7 +370,7 @@ fn create_table(group: &Group, class: &ObjectSchema) {
 
 /// `add_initial_columns(group, object_schema)`
 fn add_initial_columns(group: &Group, class: &ObjectSchema) {
-    let table = table_of(group, class);
+    let table = table_of(group, &class.name);
     class.persisted_properties.iter().for_each(|property| add_column(group, table, property)); // Throws
 }
 
@@ -394,9 +392,9 @@ fn create_initial_tables(group: &Group, changes: &[SchemaChange]) {
     for change in changes {
         let class = change.class;
         match change.kind {
-            ChangeKind::ChangeTableType { new, .. } => set_table_type(table_of(group, class), new.into(), 0), // Throws
-            ChangeKind::RemoveProperty(property) => remove_column(table_of(group, class), property.column_key), // Throws
-            ChangeKind::ChangePrimaryKey(property) => set_primary_key(table_of(group, class), property), // Throws
+            ChangeKind::ChangeTableType { new, .. } => set_table_type(table_of(group, &class.name), new, false), // Throws
+            ChangeKind::RemoveProperty(property) => remove_column(table_of(group, &class.name), property.column_key), // Throws
+            ChangeKind::ChangePrimaryKey(property) => set_primary_key(table_of(group, &class.name), property), // Throws
             _ => apply_before_migration(group, change), // Throws
         }
     }
@@ -405,13 +403,13 @@ fn create_initial_tables(group: &Group, changes: &[SchemaChange]) {
 /// `apply_pre_migration_changes`, for one change.
 fn apply_before_migration(group: &Group, change: &SchemaChange) {
     let class = change.class;
-    let table = || table_of(group, class);
+    let table = || table_of(group, &class.name);
     match change.kind {
         ChangeKind::AddTable => create_table(group, class),
         ChangeKind::AddInitialProperties => add_initial_columns(group, class),
         ChangeKind::AddProperty(property) => add_column(group, table(), property),
         ChangeKind::MakePropertyNullable(property) => {
-            set_nullability(table(), property.column_key, 1, 0);
+            set_nullability(table(), property.column_key, true, false);
         }
         ChangeKind::MakePropertyRequired(property) => make_property_required(group, table(), property),
         // The new one is set after the migration.
@@ -429,7 +427,7 @@ fn apply_before_migration(group: &Group, change: &SchemaChange) {
 /// `apply_additive_changes(group, changes, true)`
 fn apply_additive_changes(group: &Group, changes: &[SchemaChange]) {
     for change in changes {
-        let table = || table_of(group, change.class);
+        let table = || table_of(group, &change.class.name);
         match change.kind {
             ChangeKind::AddTable => create_table(group, change.class),
             ChangeKind::AddInitialProperties => add_initial_columns(group, change.class),
@@ -445,7 +443,7 @@ fn apply_additive_changes(group: &Group, changes: &[SchemaChange]) {
 fn apply_non_migration_changes(group: &Group, changes: &[SchemaChange]) {
     let mut errors = Errors::default();
     for change in changes {
-        let table = || table_of(group, change.class);
+        let table = || table_of(group, &change.class.name);
         match change.kind {
             ChangeKind::AddTable => create_table(group, change.class),
             ChangeKind::AddInitialProperties => add_initial_columns(group, change.class),
@@ -467,7 +465,7 @@ fn apply_post_migration_changes(
 ) {
     for change in changes {
         let class = change.class;
-        let table = || table_of(group, class);
+        let table = || table_of(group, &class.name);
         match change.kind {
             ChangeKind::RemoveProperty(property) => {
                 if let Some(schema) = initial_schema.filter(|schema| !schema.is_empty()) {
@@ -487,7 +485,7 @@ fn apply_post_migration_changes(
             ChangeKind::AddInitialProperties if initial_schema.is_some() => add_initial_columns(group, class),
             ChangeKind::AddIndex(property, _) => add_search_index(table(), property.column_key, IndexType::General as i32),
             ChangeKind::RemoveIndex(property) => remove_search_index(table(), property.column_key),
-            ChangeKind::ChangeTableType { new, .. } => set_table_type(table(), new.into(), handle_backlinks.into()),
+            ChangeKind::ChangeTableType { new, .. } => set_table_type(table(), new, handle_backlinks),
             ChangeKind::ChangePropertyType { new, .. } if new.is_primary => set_primary_key(table(), Some(new)),
             _ => {}
         }
@@ -661,6 +659,6 @@ pub(crate) fn rename_property(group: &Group, target_schema: &mut Schema, class: 
     }
     // Update the nullability, because the old column stays
     if new_type.is_nullable() && !old_type.is_nullable() {
-        set_nullability(table, old.column_key, 1, 0); // Throws
+        set_nullability(table, old.column_key, true, false); // Throws
     }
 }

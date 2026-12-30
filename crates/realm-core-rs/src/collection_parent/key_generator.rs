@@ -12,13 +12,11 @@ const N: usize = 624;
 const M: usize = 397;
 
 /// `std::mt19937`
-#[repr(C)]
 pub struct MersenneTwister {
     x: [u64; N],
     /// The index of the next number in `x`, or `N` if they are all used.
     p: usize,
 }
-const _: () = assert!(size_of::<MersenneTwister>() == 0x1388);
 
 impl MersenneTwister {
     const fn new(seed: u64) -> Self {

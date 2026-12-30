@@ -3,7 +3,7 @@
 use super::Dictionary;
 use crate::obj::Obj;
 use crate::obj_list::ObjList;
-use crate::table::{TableVersion, TableVersions};
+use crate::table::TableVersions;
 use crate::types::data_type;
 
 const NULL_KEY: i64 = -1;
@@ -46,7 +46,7 @@ impl ObjList for DictionaryLinkValues {
         let owner = self.source.base().obj();
         if owner.is_valid() {
             let table = owner.table(); // Throws
-            versions.push(TableVersion { table: table.key(), content_version: table.content_version() }); // Throws
+            versions.push(table.content_version()); // Throws
         }
     }
 

@@ -2,13 +2,14 @@
 
 use super::*;
 use crate::types::data_type as dt;
+use crate::types::NodeRef;
 
 /// `Mixed(ObjKey)`: null for the null key.
-pub(crate) fn obj_key_mixed(key: i64) -> Mixed {
+pub(crate) fn obj_key_mixed(key: i64) -> Mixed<'static> {
     if key == NULL_KEY {
         Mixed::NULL
     } else {
-        Mixed::new(dt::LINK, [key as u64, 0])
+        Mixed::Link(key)
     }
 }
 
@@ -73,8 +74,7 @@ impl Subexpr for LinkCount {
         let links = self.link_map.links(index.row); // Throws
         destination.init(true, links.len());
         let target = self.link_map.target_table();
-        // SAFETY: the target table of a link map that has links is alive while the query runs.
-        let table = unsafe { crate::table::Table::from_ptr(target.table) };
+        let table = target.accessor();
         let col = self.column_key;
         for (i, key) in links.into_iter().enumerate() {
             let obj = table.clusters.get(key); // Throws
@@ -86,7 +86,7 @@ impl Subexpr for LinkCount {
                 1 // A backlink column with one value
             } else {
                 // SAFETY: the value is the ref of a collection or backlink list in the file of the table.
-                unsafe { crate::collection::get_collection_size_from_ref(val as usize, table.allocator()) }
+                crate::collection::get_collection_size_from_ref(unsafe { NodeRef::if_ref(val as usize) }, table.allocator())
             };
             destination.set(i, Mixed::from_int(size as i64));
         }
@@ -155,8 +155,7 @@ impl Subexpr for BacklinkCount {
             // while it does.
             let key = unsafe { cluster.as_ref() }.key(index.row);
             let base = self.link_map.base_table();
-            // SAFETY: the base table is alive while the query runs.
-            let table = unsafe { crate::table::Table::from_ptr(base.table) };
+            let table = base.accessor();
             table.clusters.get(key).backlink_count() // Throws
         };
         set_count(destination, count);

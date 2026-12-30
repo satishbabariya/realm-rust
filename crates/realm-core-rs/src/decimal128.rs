@@ -19,7 +19,6 @@ mod tables;
 use core::cmp::Ordering;
 
 use crate::abi::decimal::{Bid128, Decimal128};
-use crate::libstdcxx::StdString;
 use tables::*;
 
 type Flags = u32; // _IDEC_flags
@@ -88,27 +87,6 @@ fn coefficient_high(d: &Decimal128) -> u64 {
 #[inline(always)]
 fn coefficient_low(d: &Decimal128) -> u64 {
     d.w[0]
-}
-
-/// `__bid_IDEC_glbround`, the BID library's rounding mode: a `_Thread_local`
-/// `unsigned` (always 0, round-to-nearest, as nothing sets it). Read through
-/// the initial-exec TLS model; the oracle uses general-dynamic, which the
-/// linker relaxes for an executable. Rust has no stable way to name a
-/// foreign thread-local, hence the asm.
-#[inline(always)]
-fn bid_glbround() -> u32 {
-    let v: u32;
-    // SAFETY: this only reads the variable, which every thread has.
-    unsafe {
-        core::arch::asm!(
-            "mov {p}, qword ptr [rip + __bid_IDEC_glbround@GOTTPOFF]",
-            "mov {v:e}, dword ptr fs:[{p}]",
-            p = out(reg) _,
-            v = out(reg) v,
-            options(nostack, readonly, preserves_flags),
-        );
-    }
-    v
 }
 
 // --- realm_binary64_to_bid128 ------------------------------------------------
@@ -289,7 +267,7 @@ fn binary64_to_bid128(x: f64, pfpsf: &mut Flags) -> Decimal128 {
     // Provisional results, rounded with the round-sticky words.
     let mut c_prov_hi = z[5];
     let mut c_prov_lo = z[4];
-    let ix = ((bid_glbround() << 2) as usize) + (((s & 1) << 1) as usize) + (c_prov_lo & 1) as usize;
+    let ix = (((s & 1) << 1) as usize) + (c_prov_lo & 1) as usize;
     let rb = BID_ROUNDBOUND_128[ix];
     if rb[1] < z[3] || (rb[1] == z[3] && rb[0] < z[2]) {
         c_prov_lo = c_prov_lo.wrapping_add(1);
@@ -427,14 +405,11 @@ impl Decimal128 {
         res.into()
     }
 
-    /// The number that is the text at `text`.
-    ///
-    /// # Safety
-    /// `text` must be a C string.
-    pub unsafe fn from_c_str(text: *const u8) -> Self {
+    /// The number that is the text `text`.
+    pub fn from_c_str(text: &core::ffi::CStr) -> Self {
         let mut res = BidUint128::ZERO;
-        // SAFETY: same contract.
-        unsafe { __bid128_from_string(&mut res, text, &mut 0) };
+        // SAFETY: this is a C string.
+        unsafe { __bid128_from_string(&mut res, text.as_ptr().cast(), &mut 0) };
         res.into()
     }
 
@@ -544,10 +519,6 @@ impl Default for Decimal128 {
 
 // --- queries ------------------------------------------------------------------
 
-pub fn is_null(this: &Decimal128) -> bool {
-    this.is_null()
-}
-
 pub fn eq(this: &Decimal128, rhs: &Decimal128) -> bool {
     this.cxx_eq(rhs)
 }
@@ -599,18 +570,6 @@ pub fn add_assign(this: &mut Decimal128, rhs: Decimal128) -> &mut Decimal128 {
 pub fn sub_assign(this: &mut Decimal128, rhs: Decimal128) -> &mut Decimal128 {
     *this = binary(__bid128_sub, this, &rhs);
     this
-}
-
-// --- strings ------------------------------------------------------------------
-
-/// `std::string to_string() const noexcept`.
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place.
-pub unsafe fn to_string(ret: *mut u8, this: &Decimal128) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { StdString::construct_from(ret.cast(), this.to_text().as_bytes()) };
-    ret
 }
 
 // --- narrowing and unpacking --------------------------------------------------

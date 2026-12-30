@@ -5,7 +5,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::error::attempt;
-use core::ffi::c_char;
 
 use super::columns::{
     get_opposite_column, get_opposite_table_key, nullify_links, remove_recursive, terminate,
@@ -17,11 +16,10 @@ use super::misc::{text, throw_illegal_operation};
 use super::*;
 use crate::btree::BTree;
 use crate::lst::key::KeyE;
-use crate::abi::array::{create_static, destroy_deep_ref, LocalArray};
+use crate::array::{create_static, ArrayParent, LocalArray};
 use crate::cluster_tree::FieldValue;
 use crate::error_codes::code;
 use crate::global_key::GlobalKey;
-use crate::libstdcxx::LocalVec;
 use crate::obj::{key_unresolved, CascadeState, Obj, MODE_NONE, MODE_STRONG, NULL_KEY};
 use crate::throw::{throw_format, Class};
 use crate::types::{Mixed, ObjectKeys, Printable};
@@ -32,8 +30,6 @@ const COLLISION_MAP_HI: usize = 1;
 const COLLISION_MAP_LOCAL_ID: usize = 2;
 
 // `UpdateMode`
-pub(crate) const UPDATE_MODE_NEVER: i32 = 0;
-pub(crate) const UPDATE_MODE_ALL: i32 = 2;
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -41,8 +37,7 @@ pub(crate) const UPDATE_MODE_ALL: i32 = 2;
 
 /// `Mixed::operator==`
 fn mixed_eq(a: &Mixed, b: &Mixed) -> bool {
-    // SAFETY: strings in values of live objects, and those of the caller, can be read.
-    unsafe { crate::mixed::compare(a, b) == 0 }
+    crate::mixed::compare(a, b) == 0
 }
 
 /// `ObjKey::get_unresolved()`: the key of the tombstone of an object, or the reverse.
@@ -52,12 +47,11 @@ pub(crate) fn unresolved(key: i64) -> i64 {
 
 /// `GlobalKey(primary_key)`
 fn global_key(primary_key: &Mixed) -> GlobalKey {
-    // SAFETY: a string in it is that of a live object, or of the caller.
-    unsafe { GlobalKey::from_mixed(primary_key) } // Throws
+    GlobalKey::from_mixed(primary_key) // Throws
 }
 
 /// `Printable(const Mixed&)`
-pub(crate) fn print_mixed(value: &Mixed) -> Printable<'_> {
+pub(crate) fn print_mixed<'v>(value: &'v Mixed) -> Printable<'v> {
     Printable::Value(value)
 }
 
@@ -84,9 +78,7 @@ impl Table {
 
 /// `StringData Table::get_name() const noexcept`
 pub fn get_name(t: &Table) -> &[u8] {
-    // SAFETY: a parent of the top array is a group, also after the table is detached.
-    let group = unsafe { Group::from_ptr(t.top.parent()) };
-    group.map_or(b"", |group| group.table_name(t.key()))
+    t.last_group().map_or(b"", |group| group.table_name(t.key()))
 }
 
 /// `StringData Table::get_class_name() const noexcept`
@@ -100,22 +92,20 @@ pub(crate) fn class_name_of(name: &[u8]) -> &[u8] {
 }
 
 /// `const char* Table::get_state() const noexcept`
-pub fn get_state(t: &Table) -> *const c_char {
-    let state = match t.cookie.load(Ordering::Relaxed) {
-        COOKIE_CREATED => c"created",
-        COOKIE_TRANSACTION_ENDED => c"transaction_ended",
-        COOKIE_INITIALIZED => c"initialised",
-        COOKIE_REMOVED => c"removed",
-        COOKIE_VOID => c"void",
-        COOKIE_DELETED => c"deleted",
-        _ => c"",
-    };
-    state.as_ptr()
+pub(crate) fn state_name(t: &Table) -> &'static [u8] {
+    match t.cookie.load(Ordering::Relaxed) {
+        COOKIE_CREATED => b"created",
+        COOKIE_TRANSACTION_ENDED => b"transaction_ended",
+        COOKIE_INITIALIZED => b"initialised",
+        COOKIE_REMOVED => b"removed",
+        COOKIE_VOID => b"void",
+        _ => b"",
+    }
 }
 
 /// `size_t Table::get_index_in_group() const noexcept`
 pub fn get_index_in_group(t: &Table) -> usize {
-    if t.parent_group().is_some() { t.top.ndx_in_parent() } else { usize::MAX }
+    if t.parent_group().is_some() { t.top.parent().ndx() } else { usize::MAX }
 }
 
 /// `ColKey Table::get_primary_key_column() const`
@@ -179,7 +169,7 @@ fn check_can_create_without_primary_key(t: &Table) {
 }
 
 /// `Obj Table::create_object(ObjKey, const FieldValues&)`
-pub fn create_object(t: &Table, key: i64, values: &StdVec<FieldValue>) -> Obj {
+pub fn create_object(t: &Table, key: i64, values: &[FieldValue]) -> Obj {
     check_can_create_without_primary_key(t); // Throws
     if key != NULL_KEY {
         return t.clusters.insert(key, values); // Throws
@@ -204,7 +194,7 @@ pub fn create_linked_object(t: &Table) -> Obj {
     if let Some(repl) = t.repl() {
         repl.create_linked_object(t, key); // Throws
     }
-    t.clusters.insert(key, &StdVec::EMPTY) // Throws
+    t.clusters.insert(key, &[]) // Throws
 }
 
 /// `throw ObjectAlreadyExists(class_name, primary_key)`
@@ -235,12 +225,11 @@ fn check_primary_key(t: &Table, primary_key: &Mixed) {
     }
 }
 
-/// `Obj Table::create_object_with_primary_key(const Mixed&, FieldValues&&, UpdateMode, bool*)`
+/// `Obj Table::create_object_with_primary_key(const Mixed&, FieldValues&&, UpdateMode, bool*)`, for no other
+/// values. An object that exists is not an error.
 pub fn create_object_with_primary_key(
     t: &Table,
     primary_key: &Mixed,
-    field_values: &mut StdVec<FieldValue>,
-    mode: i32,
     did_create: Option<&mut bool>,
 ) -> Obj {
     check_primary_key(t, primary_key); // Throws
@@ -251,16 +240,7 @@ pub fn create_object_with_primary_key(
     let primary_key_col = t.primary_key_col();
     let index = t.index(col_index(primary_key_col)).expect("a primary key has an index");
     if let Some(key) = index.find_first(primary_key) {
-        if mode == UPDATE_MODE_NEVER {
-            throw_object_already_exists(get_class_name(t), primary_key);
-        }
-        let obj = t.clusters.get(key); // Throws
-        for field in field_values.as_slice() {
-            if mode == UPDATE_MODE_ALL || !mixed_eq(&obj.value(field.col_key), &field.value) {
-                obj.set_value(field.col_key, field.value, field.is_default); // Throws
-            }
-        }
-        return obj;
+        return t.clusters.get(key); // Throws
     }
 
     let tombstone_key = t.tombstones().and_then(|tombstones| {
@@ -275,8 +255,8 @@ pub fn create_object_with_primary_key(
         repl.create_object_with_primary_key(t, key, *primary_key); // Throws
     }
     *did_create = true;
-    crate::cluster::field_values_insert(field_values, primary_key_col, *primary_key, 0); // Throws
-    let mut obj = t.clusters.insert(key, field_values); // Throws
+    let primary_key = FieldValue { col_key: primary_key_col, value: *primary_key, is_default: false };
+    let mut obj = t.clusters.insert(key, &[primary_key]); // Throws
 
     if let Some(tombstone_key) = tombstone_key {
         if let Some(repl) = repl {
@@ -333,9 +313,9 @@ pub fn get_object_with_primary_key(t: &Table, primary_key: Mixed) -> Obj {
 }
 
 /// `Mixed Table::get_primary_key(ObjKey) const`
-pub fn get_primary_key(t: &Table, key: i64) -> Mixed {
+pub fn get_primary_key(t: &Table, key: i64) -> Mixed<'_> {
     let tree = if key_unresolved(key) { t.tombstones().expect("the table has tombstones") } else { &t.clusters };
-    tree.get(key).value(t.primary_key_col()) // Throws
+    tree.value(key, t.primary_key_col()) // Throws
 }
 
 // ---------------------------------------------------------------------------
@@ -344,10 +324,7 @@ pub fn get_primary_key(t: &Table, key: i64) -> Mixed {
 
 /// An accessor of the array in a slot of the collision map, or of the map in the top array.
 fn attached_child(parent: &ArrayCell, ndx: usize) -> LocalArray<'_> {
-    let child = LocalArray::with_parent(parent, ndx);
-    // SAFETY: the callers know that the slot has the ref of an array.
-    unsafe { child.as_ptr().init_from_parent() }
-    child
+    LocalArray::attached(parent, ndx)
 }
 
 /// `ObjKey Table::global_to_local_object_id_hashed(GlobalKey) const`
@@ -360,7 +337,7 @@ fn find_collision(t: &Table, object_id: GlobalKey) -> Option<i64> {
     if t.top.get_ref(TOP_COLLISION_MAP) == 0 {
         return None;
     }
-    let collision_map = attached_child(&t.top, TOP_COLLISION_MAP);
+    let collision_map = attached_child(t.top, TOP_COLLISION_MAP);
     let hi = attached_child(&collision_map, COLLISION_MAP_HI);
     // The map is sorted by the high half, then by the low half.
     let first = hi.find_first(object_id.hi() as i64, 0)?;
@@ -382,15 +359,14 @@ pub fn allocate_local_id_after_hash_collision(
     if t.top.get_ref(TOP_COLLISION_MAP) == 0 {
         create_collision_map(t); // Throws
     }
-    let collision_map = attached_child(&t.top, TOP_COLLISION_MAP);
+    let collision_map = attached_child(t.top, TOP_COLLISION_MAP);
     let hi = attached_child(&collision_map, COLLISION_MAP_HI);
     let lo = attached_child(&collision_map, COLLISION_MAP_LO);
     let local_id = attached_child(&collision_map, COLLISION_MAP_LOCAL_ID);
 
     let insert_collision = |object_id: GlobalKey, new_local_id: i64| {
         let id_at = |ndx| GlobalKey::new(hi.get(ndx) as u64, lo.get(ndx) as u64);
-        // SAFETY: the array is attached.
-        let mut ndx = unsafe { crate::array::lower_bound_int(hi.as_ptr().0, object_id.hi() as i64) };
+        let mut ndx = hi.lower_bound(object_id.hi() as i64);
         while ndx < hi.len() && id_at(ndx).hi() == object_id.hi() && id_at(ndx).lo() < object_id.lo() {
             ndx += 1;
         }
@@ -410,18 +386,13 @@ pub fn allocate_local_id_after_hash_collision(
 
 /// Gives the table an empty collision map.
 fn create_collision_map(t: &Table) {
-    let create = |node_type| {
-        // SAFETY: the allocator is that of the table.
-        unsafe { create_static(node_type, false, L::NodeHeader_wtype_Bits, 0, 0, t.allocator()) } // Throws
-    };
-    let collision_map = LocalArray::with_parent(&t.top, TOP_COLLISION_MAP);
-    let mem = create(L::NodeHeader_type_HasRefs);
-    // SAFETY: the node is new.
-    unsafe { collision_map.as_ptr().init_from_mem(mem) }
+    let collision_map = LocalArray::with_parent(t.top, TOP_COLLISION_MAP);
+    collision_map.create(L::NodeHeader_type_HasRefs, false, 0, 0); // Throws
     collision_map.update_parent(); // Throws
-    let children = [(); 3].map(|()| create(L::NodeHeader_type_Normal));
+    let normal = L::NodeHeader_type_Normal;
+    let children = [(); 3].map(|()| create_static(normal, false, L::NodeHeader_wtype_Bits, 0, 0, t.allocator())); // Throws
     for child in children {
-        collision_map.push(child.r#ref as i64); // Throws
+        collision_map.push(child.node_ref() as i64); // Throws
     }
 }
 
@@ -431,7 +402,7 @@ pub fn free_local_id_after_hash_collision(t: &Table, key: i64) {
         return;
     }
     let key = if key_unresolved(key) { unresolved(key) } else { key };
-    let collision_map = attached_child(&t.top, TOP_COLLISION_MAP);
+    let collision_map = attached_child(t.top, TOP_COLLISION_MAP);
     let local_id = attached_child(&collision_map, COLLISION_MAP_LOCAL_ID);
     if let Some(ndx) = local_id.find_first(key, 0) {
         let hi = attached_child(&collision_map, COLLISION_MAP_HI);
@@ -447,10 +418,8 @@ pub fn free_local_id_after_hash_collision(t: &Table, key: i64) {
 
 /// `void Table::free_collision_table()`
 pub fn free_collision_table(t: &Table) {
-    let collision_map_ref = t.top.get_ref(TOP_COLLISION_MAP);
-    if collision_map_ref != 0 {
-        // SAFETY: the top array owns the map, and does not have it after this.
-        unsafe { destroy_deep_ref(collision_map_ref, t.allocator()) }
+    if let Some(collision_map) = t.top.disown(TOP_COLLISION_MAP) {
+        drop(collision_map);
         t.top.set(TOP_COLLISION_MAP, 0); // Throws
     }
 }
@@ -467,14 +436,11 @@ pub fn ensure_graveyard(t: &Table) {
     while t.top.len() < TOP_TOMBSTONES {
         t.top.push(0); // Throws
     }
-    // SAFETY: the allocator is that of the table. The loop is one short, as in the C++: in a file
-    // from before there were tombstones, this sets the element after the last one. The node has
-    // room for that, and `init_from_parent` reads it again.
-    unsafe {
-        let mem = crate::cluster::create_empty_cluster(t.allocator()); // Throws
-        t.top.as_ptr().set_as_ref(TOP_TOMBSTONES, mem.r#ref); // Throws
-    }
-    t.new_tombstones();
+    // The loop is one short, as in the C++: in a file from before there were tombstones, this sets the element after the
+    // last one. The node has room for that, and `init_from_parent` reads it again.
+    let mem = crate::cluster::create_empty_cluster(t.allocator()); // Throws
+    t.top.update_child_ref(TOP_TOMBSTONES, mem.node_ref()); // Throws
+    t.has_tombstones.set(true);
     let tombstones = t.tombstones().unwrap();
     tombstones.init_from_parent(); // Throws
     for col_key in t.leaf_ndx2colkey.iter().filter(|col_key| *col_key != COLKEY_NULL) {
@@ -504,9 +470,9 @@ pub fn get_or_create_tombstone(t: &Table, key: i64, pk_col: i64, pk_val: Mixed) 
             [text(get_class_name(t)), print_mixed(&pk_val), Printable::ObjKey(tombstone_key)]
         }); // Throws
     }
-    let mut values = LocalVec::new();
+    let mut values = Vec::new();
     values.push(FieldValue { col_key: pk_col, value: pk_val, is_default: false }); // Throws
-    tombstones.insert(tombstone_key, &values.0) // Throws
+    tombstones.insert(tombstone_key, &values) // Throws
 }
 
 // ---------------------------------------------------------------------------
@@ -530,11 +496,11 @@ pub fn remove_object(t: &Table, key: i64) {
 }
 
 /// `void Table::batch_erase_objects(std::vector<ObjKey>&)`
-pub fn batch_erase_objects(t: &Table, keys: &mut StdVec<i64>) {
+pub fn batch_erase_objects(t: &Table, keys: &[i64]) {
     let may_have_incoming_links = t.parent_group().is_some() && t.table_type() != TYPE_TOP_LEVEL_ASYMMETRIC;
     if t.removal_cascades() {
         let mut state = t.cascade(MODE_STRONG);
-        for key in keys.as_slice() {
+        for key in keys {
             state.to_be_deleted.push(ObjectKeys { table: t.key(), object: *key }); // Throws
         }
         if may_have_incoming_links {
@@ -543,39 +509,28 @@ pub fn batch_erase_objects(t: &Table, keys: &mut StdVec<i64>) {
         remove_recursive(t, &mut state); // Throws
     } else {
         let mut state = t.cascade(MODE_NONE);
-        for key in keys.as_slice() {
+        for key in keys {
             if may_have_incoming_links {
                 t.clusters.nullify_incoming_links(*key); // Throws
             }
             t.clusters.erase(*key, &mut state); // Throws
         }
     }
-    keys.clear();
 }
 
 /// `Table::batch_erase_rows(keys)`: removes these objects, if they are there.
 pub(crate) fn batch_erase_rows(t: &Table, keys: &BTree<KeyE>) {
     let num_keys = keys.len();
-    let mut valid_keys = LocalVec::new();
-    valid_keys.reserve(num_keys); // Throws
+    let mut valid_keys = Vec::with_capacity(num_keys); // Throws
     for ndx in 0..num_keys {
         let key = keys.get(ndx); // Throws
         if key != NULL_KEY && t.clusters.contains(key) {
             valid_keys.push(key); // Throws
         }
     }
-    let sorted = valid_keys.0.as_mut_slice();
-    sorted.sort_unstable();
-    // keys.erase(std::unique(keys.begin(), keys.end()), keys.end())
-    let mut num_unique = 0;
-    for ndx in 0..sorted.len() {
-        if ndx == 0 || sorted[ndx] != sorted[num_unique - 1] {
-            sorted[num_unique] = sorted[ndx];
-            num_unique += 1;
-        }
-    }
-    valid_keys.0.truncate(num_unique);
-    batch_erase_objects(t, &mut valid_keys.0); // Throws
+    valid_keys.sort_unstable();
+    valid_keys.dedup();
+    batch_erase_objects(t, &valid_keys); // Throws
 }
 
 /// `void Table::clear()`
@@ -659,40 +614,15 @@ pub fn validate_primary_column(t: &Table) {
 // Backlinks
 // ---------------------------------------------------------------------------
 
-/// `std::optional<BacklinkOrigin>`: a table and its column. They mean nothing unless `engaged`.
-#[repr(C)]
-pub struct OptBacklinkOrigin {
-    table: TableRef,
-    col_key: i64,
-    engaged: bool,
-}
-const _: () = assert!(size_of::<OptBacklinkOrigin>() == 32);
-
-impl OptBacklinkOrigin {
-    pub(super) const NONE: Self = OptBacklinkOrigin { table: TableRef::NULL, col_key: 0, engaged: false };
-
-    /// The table and the column, if there is one.
-    pub(crate) fn get(&self) -> Option<(TableRef, i64)> {
-        self.engaged.then_some((self.table, self.col_key))
-    }
-
-    pub(super) const fn some(table: TableRef, col_key: i64) -> Self {
-        OptBacklinkOrigin { table, col_key, engaged: true }
-    }
-}
-
 /// `std::optional<BacklinkOrigin> Table::find_backlink_origin(ColKey) const noexcept`
-pub fn find_backlink_origin(t: &Table, backlink_col: i64) -> OptBacklinkOrigin {
+pub fn find_backlink_origin(t: &Table, backlink_col: i64) -> Option<(TableRef, i64)> {
     let origin_table_key = get_opposite_table_key(t, backlink_col);
     let origin_col_key = get_opposite_column(t, backlink_col);
     if origin_table_key == t.key() {
-        return OptBacklinkOrigin::some(t.own_ref(), origin_col_key);
+        return Some((t.own_ref(), origin_col_key));
     }
-    let Some(group) = t.parent_group() else { return OptBacklinkOrigin::NONE };
-    let mut origin_table = TableRef::NULL;
-    if attempt(|| origin_table = group.table_ref(origin_table_key)).is_err() {
-        return OptBacklinkOrigin::NONE;
-    }
-    OptBacklinkOrigin::some(origin_table, origin_col_key)
+    let group = t.parent_group()?;
+    let origin_table = attempt(|| group.table_ref(origin_table_key)).ok()?;
+    Some((origin_table, origin_col_key))
 }
 

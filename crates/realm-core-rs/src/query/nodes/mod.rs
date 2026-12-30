@@ -14,7 +14,6 @@ use core::ops::Range;
 
 use super::state::QueryState;
 use crate::cluster::Cluster;
-use crate::cluster_tree::node::NodeBuf;
 use crate::col_key::col_index;
 use crate::index_string::StringIndex;
 use crate::obj::Obj;
@@ -68,8 +67,7 @@ impl Base {
 
     /// `m_table->`. Throws if the ref is null or stale.
     pub(crate) fn table(&self) -> &Table {
-        // SAFETY: the group keeps the accessor for as long as the query can be used.
-        unsafe { Table::from_ref(&self.table) } // Throws
+        self.table.table() // Throws
     }
 
     /// Whether the column has a search index that finds values.
@@ -78,7 +76,7 @@ impl Base {
     }
 
     /// The search index of the column, if it has one.
-    fn index(&self) -> Option<&StringIndex> {
+    fn index(&self) -> Option<std::sync::Arc<StringIndex>> {
         let table = self.table(); // Throws
         table.check_column(self.column); // Throws
         table.index(col_index(self.column))
@@ -87,7 +85,7 @@ impl Base {
     /// The objects that the search index has for a text, whatever its case, or for null.
     fn keys_ignoring_case(&self, text: Option<&[u8]>) -> Vec<i64> {
         let index = self.index().expect("the column has an index"); // Throws
-        index.find_all(&Mixed::of_text(text), true) // Throws
+        index.find_all(&Mixed::text(text), true) // Throws
     }
 
     fn cost(&self) -> f64 {
@@ -110,9 +108,8 @@ pub(crate) trait Condition: Any {
 
     /// `cluster_changed()`
     ///
-    /// # Safety
     /// The cluster must be of the table, and not change until this gets another one or the last call that looks at rows.
-    unsafe fn set_cluster(&mut self, base: &Base, cluster: &Cluster);
+    fn set_cluster(&mut self, base: &Base, cluster: &Cluster);
 
     /// `find_first_local(rows)`: the first of these rows of the cluster that matches.
     fn find_first(&mut self, base: &Base, cluster: &Cluster, rows: Range<usize>) -> Option<usize>;
@@ -233,7 +230,7 @@ impl All {
     /// `set_table(table)`
     pub(crate) fn set_table(&mut self, table: TableRef) {
         // The nodes after one that has the table have it too.
-        let count = self.nodes.iter().position(|node| node.base.table.table == table.table).unwrap_or(self.nodes.len());
+        let count = self.nodes.iter().position(|node| node.base.table.same_accessor(&table)).unwrap_or(self.nodes.len());
         self.nodes[..count].iter_mut().for_each(|node| node.base.table = table);
         for node in self.nodes[..count].iter_mut().rev() {
             node.condition.set_table(&node.base); // Throws
@@ -251,13 +248,9 @@ impl All {
     }
 
     /// `set_cluster(cluster)`
-    ///
-    /// # Safety
-    /// As for [`Condition::set_cluster`].
-    pub(crate) unsafe fn set_cluster(&mut self, cluster: &Cluster) {
+    pub(crate) fn set_cluster(&mut self, cluster: &Cluster) {
         for node in self.nodes.iter_mut().rev() {
-            // SAFETY: same contract.
-            unsafe { node.condition.set_cluster(&node.base, cluster) }; // Throws
+            node.condition.set_cluster(&node.base, cluster); // Throws
         }
     }
 
@@ -288,18 +281,14 @@ impl All {
     /// `match(obj)`
     fn matches(&mut self, object: &Obj) -> bool {
         let table = object.table_ref();
-        // SAFETY: the object has a table.
-        let table = unsafe { Table::from_ref(&table) }; // Throws
-        let mut buffer = NodeBuf::new();
-        let cluster = buffer.cluster(&table.clusters, 0);
+        let table = table.table(); // Throws
         let (mem, row) = object.place();
-        // SAFETY: this is the cluster of the object, which does not change here.
-        unsafe {
-            cluster.init(mem);
-            cluster.set_offset((object.key as u64).wrapping_sub(cluster.key_value(row)));
-            self.set_cluster(cluster); // Throws
-        }
-        self.find_first(cluster, row..row + 1).is_some()
+        let cluster = {
+            let cluster = Cluster::with_object(table.clusters.owner(), mem, row, object.key);
+            self.set_cluster(&cluster); // Throws
+            cluster
+        };
+        self.find_first(&cluster, row..row + 1).is_some()
     }
 
     // --- The scheduler -----------------------------------------------------------------------------------

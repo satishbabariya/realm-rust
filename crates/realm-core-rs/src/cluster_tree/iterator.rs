@@ -1,33 +1,27 @@
 //! `ClusterTree::Iterator`
 
-use core::cell::{Cell, UnsafeCell};
-use core::mem::{MaybeUninit};
-
 use super::ClusterTree;
-use crate::cluster::{Cluster, IteratorState};
+use crate::cluster::{Cluster, Owner};
 use crate::error_codes::code;
-use crate::obj::{Obj, State, NULL_KEY};
+use crate::obj::{Obj, NULL_KEY};
 use crate::throw::{throw, throw_out_of_bounds, Class};
 
-/// A C++ `ClusterTree::Iterator`: a position among the objects of a table, which stays valid when others
-/// are inserted or removed.
+/// `ClusterTree::Iterator`: a position among the objects of a table, which stays valid when others are inserted or removed.
 ///
-/// A reference to one is a promise that it is constructed, and that its tree is alive and attached. Most
-/// of its members are `mutable` in C++, so all are cells. It must stay in place, because the state has a
-/// pointer to the leaf.
-#[repr(C)]
+/// The methods get the tree each time, which must be the one that this was made for.
 pub struct TreeIterator {
-    tree: *const ClusterTree,
     /// The version of the table when `leaf` was attached.
-    storage_version: Cell<u64>,
+    storage_version: u64,
+    /// The cluster with the object. It is not attached until it is needed.
     leaf: Cluster,
-    state: IteratorState,
-    instance_version: Cell<u64>,
-    key: Cell<i64>,
-    leaf_invalid: Cell<bool>,
-    position: Cell<usize>,
-    leaf_start_pos: Cell<usize>,
-    obj: UnsafeCell<Obj>,
+    /// The index of the object there.
+    index: usize,
+    instance_version: u64,
+    key: i64,
+    leaf_invalid: bool,
+    position: usize,
+    leaf_start_pos: usize,
+    obj: Obj,
 }
 
 /// `throw StaleAccessor(message)`
@@ -37,216 +31,154 @@ fn throw_stale(message: &[u8]) -> ! {
 }
 
 impl TreeIterator {
-
-    /// Constructs the members. `ndx` is the position.
-    ///
-    /// # Safety
-    /// `this` must be writable, and the iterator must stay in place. The tree must outlive it.
-    unsafe fn construct_at<'a>(this: *mut Self, tree: &ClusterTree, position: usize) -> &'a Self {
-        // SAFETY: same contract. This writes each member once.
-        unsafe {
-            (&raw mut (*this).tree).write(tree);
-            (&raw mut (*this).storage_version).write(Cell::new(u64::MAX));
-            Cluster::construct(&raw mut (*this).leaf, 0, tree);
-            (&raw mut (*this).state).write(IteratorState::new(&raw const (*this).leaf));
-            (&raw mut (*this).instance_version).write(Cell::new(tree.table().instance_version()));
-            (&raw mut (*this).key).write(Cell::new(NULL_KEY));
-            (&raw mut (*this).leaf_invalid).write(Cell::new(false));
-            (&raw mut (*this).position).write(Cell::new(position));
-            (&raw mut (*this).leaf_start_pos).write(Cell::new(usize::MAX));
-            (&raw mut (*this).obj).write(UnsafeCell::new(Obj::null()));
-            &*this
+    fn at(owner: Owner, position: usize) -> Self {
+        TreeIterator {
+            storage_version: u64::MAX,
+            leaf: Cluster::new(owner, 0),
+            index: usize::MAX,
+            instance_version: owner.table().expect("the tree is that of a table").instance_version(),
+            key: NULL_KEY,
+            leaf_invalid: false,
+            position,
+            leaf_start_pos: usize::MAX,
+            obj: Obj::null(),
         }
     }
 
     /// `Iterator(tree, ndx)`. An index that is too large is the end.
-    ///
-    /// # Safety
-    /// As for [`Self::construct_at`].
-    pub(crate) unsafe fn construct(this: *mut Self, tree: &ClusterTree, ndx: usize) {
-        // SAFETY: same contract.
-        let this = unsafe { Self::construct_at(this, tree, ndx) };
+    pub(crate) fn new(tree: &ClusterTree, ndx: usize) -> Self {
+        let mut this = Self::at(tree.owner(), ndx);
         if ndx >= tree.len() {
-            this.position.set(tree.len());
-            this.leaf_invalid.set(true);
+            this.position = tree.len();
+            this.leaf_invalid = true;
         } else if ndx == 0 {
-            this.key.set(this.load_leaf(0)); // Throws
-            this.leaf_start_pos.set(0);
+            this.key = this.load_leaf(tree, 0); // Throws
+            this.leaf_start_pos = 0;
         } else {
-            this.seek(ndx); // Throws
+            this.seek(tree, ndx); // Throws
         }
+        this
     }
 
-    /// `Iterator(const Iterator&)`
-    ///
-    /// # Safety
-    /// As for [`Self::construct_at`], with the tree of `other`.
-    pub(crate) unsafe fn copy_construct(this: *mut Self, other: &Self) {
-        // SAFETY: same contract.
-        let this = unsafe { Self::construct_at(this, other.tree(), other.position.get()) };
-        this.key.set(other.key.get());
-        this.leaf_invalid.set(other.leaf_invalid.get());
-        this.leaf_start_pos.set(this.position.get().wrapping_sub(this.state.index.get()));
-    }
-
-    /// `Iterator(tree, 0)`, at an address of its own, because it must stay in place.
-    pub(crate) fn boxed(tree: &ClusterTree) -> Box<Self> {
-        let mut this = Box::new_uninit();
-        // SAFETY: the box stays in place. The constructor has written it if it returns.
-        unsafe {
-            Self::construct(this.as_mut_ptr(), tree, 0); // Throws
-            this.assume_init()
-        }
-    }
-
-    /// A copy at an address of its own.
-    pub(crate) fn to_box(&self) -> Box<Self> {
-        let mut copy = Box::new_uninit();
-        // SAFETY: as above. The tree is that of this, which is alive.
-        unsafe {
-            Self::copy_construct(copy.as_mut_ptr(), self); // Throws
-            copy.assume_init()
-        }
-    }
-
-    /// Runs `f` with a local iterator. Its destructor does nothing.
-    pub(crate) fn with<R>(tree: &ClusterTree, ndx: usize, f: impl FnOnce(&Self) -> R) -> R {
-        let mut storage = MaybeUninit::uninit();
-        // SAFETY: the storage stays in place. The constructor has written it if it returns.
-        let this = unsafe {
-            Self::construct(storage.as_mut_ptr(), tree, ndx); // Throws
-            storage.assume_init_ref()
-        };
-        f(this) // Throws
-    }
-
-    fn tree(&self) -> &ClusterTree {
-        // SAFETY: the tree is alive.
-        unsafe { &*self.tree }
+    /// `Iterator(const Iterator&)`: a copy that attaches its own leaf when it needs it.
+    pub(crate) fn copy(&self) -> Self {
+        let mut this = Self::at(self.leaf.owner(), self.position);
+        this.key = self.key;
+        this.leaf_invalid = self.leaf_invalid;
+        this.leaf_start_pos = self.position.wrapping_sub(this.index);
+        this
     }
 
     /// The key of the object, or [`NULL_KEY`] at the end.
     pub(crate) fn key(&self) -> i64 {
-        self.key.get()
+        self.key
     }
 
     /// `m_tree.get_storage_version(m_instance_version)`. Throws if the table is not the same any more.
-    fn current_storage_version(&self) -> u64 {
-        let table = self.tree().table();
-        if table.instance_version() != self.instance_version.get() {
+    fn current_storage_version(&self, tree: &ClusterTree) -> u64 {
+        let table = tree.table();
+        if table.instance_version() != self.instance_version {
             throw_stale(b"Stale accessor version");
         }
         table.storage_version()
     }
 
     /// Whether the leaf must be attached again before it is used.
-    fn is_leaf_stale(&self) -> bool {
-        self.leaf_invalid.get() || self.storage_version.get() != self.current_storage_version() // Throws
+    fn is_leaf_stale(&self, tree: &ClusterTree) -> bool {
+        self.leaf_invalid || self.storage_version != self.current_storage_version(tree) // Throws
     }
 
     /// `load_leaf(key)`: attaches the leaf to the cluster with the first object that has this key or a
     /// greater one. Returns its key.
-    fn load_leaf(&self, key: i64) -> i64 {
-        self.storage_version.set(self.current_storage_version()); // Throws
-        if !self.tree().get_leaf(key, &self.state) {
-            return NULL_KEY;
-        }
-        self.leaf_start_pos.set(self.position.get().wrapping_sub(self.state.index.get()));
-        self.leaf.key(self.state.index.get())
+    fn load_leaf(&mut self, tree: &ClusterTree, key: i64) -> i64 {
+        self.storage_version = self.current_storage_version(tree); // Throws
+        let Some((leaf, index)) = tree.get_leaf(key) else { return NULL_KEY };
+        self.leaf = leaf;
+        self.index = index;
+        self.leaf_start_pos = self.position.wrapping_sub(index);
+        self.leaf.key(index)
     }
 
     /// Attaches the leaf to the cluster with the object at `ndx`, and sets the key.
-    fn seek(&self, ndx: usize) {
-        let (key, state): (i64, State) = self.tree().state_at(ndx); // Throws
-        self.key.set(key);
-        // SAFETY: this is the place of the object.
-        unsafe { self.state.init(&state, key) };
-        self.leaf_start_pos.set(ndx.wrapping_sub(state.index));
+    fn seek(&mut self, tree: &ClusterTree, ndx: usize) {
+        let (key, state) = tree.state_at(ndx); // Throws
+        self.key = key;
+        self.index = state.index;
+        self.leaf = Cluster::with_object(tree.owner(), state.mem(), state.index, key);
+        self.leaf_start_pos = ndx.wrapping_sub(state.index);
     }
 
     /// Goes to another object in the leaf.
-    fn set_index(&self, index: usize) {
-        self.state.index.set(index);
-        self.key.set(self.leaf.key(index));
+    fn set_index(&mut self, index: usize) {
+        self.index = index;
+        self.key = self.leaf.key(index);
     }
 
     /// `go(ndx)`. Throws if there are not that many objects.
-    pub(crate) fn go(&self, ndx: usize) {
-        let len = self.tree().len();
-        if ndx >= len {
-            throw_out_of_bounds(b"go() on Iterator", ndx, len);
+    pub(crate) fn go(&mut self, tree: &ClusterTree, ndx: usize) {
+        if ndx >= tree.len() {
+            throw_out_of_bounds(b"go() on Iterator", ndx, tree.len());
         }
-        self.position.set(ndx);
+        self.position = ndx;
         // Throws
-        if !self.is_leaf_stale() {
-            let start = self.leaf_start_pos.get();
+        if !self.is_leaf_stale(tree) {
+            let start = self.leaf_start_pos;
             if ndx >= start && ndx < start.wrapping_add(self.leaf.len()) {
                 return self.set_index(ndx - start);
             }
         }
-        self.seek(ndx); // Throws
-        self.leaf_invalid.set(false);
+        self.seek(tree, ndx); // Throws
+        self.leaf_invalid = false;
     }
 
     /// `update()`: attaches the leaf again if that is necessary, and returns whether it was. Throws if the
     /// object is removed.
-    fn update(&self) -> bool {
+    fn update(&mut self, tree: &ClusterTree) -> bool {
         // Throws
-        if !self.is_leaf_stale() {
+        if !self.is_leaf_stale(tree) {
             return false;
         }
-        let key = self.load_leaf(self.key()); // Throws
-        self.leaf_invalid.set(key == NULL_KEY || key != self.key());
-        if self.leaf_invalid.get() {
+        let key = self.load_leaf(tree, self.key); // Throws
+        self.leaf_invalid = key == NULL_KEY || key != self.key;
+        if self.leaf_invalid {
             throw_stale(b"Stale iterator");
         }
         true
     }
 
     /// If the object is removed, goes to the next one and returns `true`.
-    fn skip_removed(&self) -> bool {
+    fn skip_removed(&mut self, tree: &ClusterTree) -> bool {
         // Throws
-        if !self.is_leaf_stale() {
+        if !self.is_leaf_stale(tree) {
             return false;
         }
-        let key = self.load_leaf(self.key()); // Throws
-        key != self.key.replace(key)
+        let key = self.load_leaf(tree, self.key); // Throws
+        key != core::mem::replace(&mut self.key, key)
     }
 
     /// `++it`
-    pub(crate) fn advance(&self) {
+    pub(crate) fn advance(&mut self, tree: &ClusterTree) {
         // Throws
-        if self.skip_removed() {
-            self.leaf_invalid.set(self.key() == NULL_KEY);
+        if self.skip_removed(tree) {
+            self.leaf_invalid = self.key == NULL_KEY;
             return;
         }
-        let index = self.state.index.get().wrapping_add(1);
-        self.state.index.set(index);
-        self.position.set(self.position.get().wrapping_add(1));
-        if index == self.leaf.len() {
-            self.key.set(self.load_leaf(self.key().wrapping_add(1))); // Throws
-            self.leaf_invalid.set(self.key() == NULL_KEY);
+        self.index = self.index.wrapping_add(1);
+        self.position = self.position.wrapping_add(1);
+        if self.index == self.leaf.len() {
+            self.key = self.load_leaf(tree, self.key.wrapping_add(1)); // Throws
+            self.leaf_invalid = self.key == NULL_KEY;
         } else {
-            self.set_index(index);
+            self.set_index(self.index);
         }
     }
 
-    /// `*it`. Throws if the object is removed. The result is used only until the next call for this
-    /// iterator.
-    pub(crate) fn object(&self) -> &Obj {
-        // SAFETY: nothing uses the old object. The new one is at this position.
-        unsafe {
-            // Throws
-            if self.update() || self.key() != (*self.obj.get()).key {
-                let mem = self.leaf.array.mem();
-                let obj = Obj::new(self.tree().table_ref(), mem, self.key(), self.state.index.get()); // Throws
-                self.obj.get().write(obj);
-            }
-            &*self.obj.get()
+    /// `*it`. Throws if the object is removed.
+    pub(crate) fn object(&mut self, tree: &ClusterTree) -> &Obj {
+        // Throws
+        if self.update(tree) || self.key != self.obj.key {
+            self.obj = Obj::new(tree.table_ref(), self.leaf.array.mem(), self.key, self.index); // Throws
         }
+        &self.obj
     }
 }
-
-// ---------------------------------------------------------------------------
-// The C++ names
-// ---------------------------------------------------------------------------

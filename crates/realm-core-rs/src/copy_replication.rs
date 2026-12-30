@@ -19,7 +19,6 @@ use crate::collection::base::{CollectionBase, CollectionType};
 use crate::dictionary::Dictionary;
 use crate::error_codes::code::TypeMismatch;
 use crate::group::Group;
-use crate::libstdcxx::LocalVec;
 use crate::lst::lnk_lst::LnkLst;
 use crate::obj::Obj;
 use crate::table::columns::{add_column, add_link_column, get_opposite_table};
@@ -55,12 +54,6 @@ pub(crate) struct CopyReplication<'a> {
     /// The table of the destination for each one of the source that was used.
     tables: HashMap<*const Table, &'a Table>,
 }
-
-/// The value of a `std::optional<CollectionType>` for a column: the type, then whether there is one.
-fn optional_collection_type(collection: Option<CollectionType>) -> u64 {
-    collection.map_or(0, |collection| 1 << 32 | collection as u64)
-}
-const _: () = assert!(L::OptionalCollectionType_List_BITS == 1 << 32 | L::CollectionType_List as u64);
 
 fn collection_type(col_key: i64) -> Option<CollectionType> {
     match col_attrs(col_key) {
@@ -112,8 +105,7 @@ impl<'a> CopyReplication<'a> {
     /// `m_tr->get_table(name)`
     fn find_table(&self, name: &[u8]) -> Option<&'a Table> {
         let table = self.destination().table_ref_by_name(name); // Throws
-        // SAFETY: the table is null or one of the destination.
-        unsafe { table.table.cast::<Table>().as_ref() }
+        table.unchecked()
     }
 
     /// `get_colkey_in_destination_realm(col_key)`: the key of the column with the same name.
@@ -125,8 +117,7 @@ impl<'a> CopyReplication<'a> {
     /// `sync(collection)`
     fn sync_collection(&mut self, collection: &dyn CollectionBase) {
         let owner = collection.obj();
-        // SAFETY: the owner is an object of the source.
-        let table = unsafe { Table::from_ptr(owner.table_ref().table) };
+        let table = owner.table_ref().accessor();
         self.sync(table, owner.key); // Throws
     }
 
@@ -155,8 +146,7 @@ impl<'a> CopyReplication<'a> {
         let mut is_top = true;
         object.traverse_parents(|parent, col_key, index| {
             if is_top {
-                // SAFETY: the parent is an object of the source.
-                self.sync(unsafe { Table::from_ptr(parent.table_ref().table) }, parent.key); // Throws
+                self.sync(parent.table_ref().accessor(), parent.key); // Throws
                 is_top = false;
             }
             self.enter(parent, col_key, index); // Throws
@@ -176,49 +166,42 @@ impl<'a> CopyReplication<'a> {
                 (in_list(parent, col_key), in_list(&destination, destination_col))
             }
             Some(CollectionType::Dictionary) => {
-                let key = Mixed::from(index.get_string());
-                // SAFETY: the owner is an object. The data of the key is in the source.
-                let in_dictionary = |owner: &Obj, col_key| unsafe {
-                    Dictionary::with_updated_owner(owner, col_key, |dictionary| dictionary.get_object(&key))
-                };
+                let key = Mixed::text(index.bytes());
+                let in_dictionary = |owner: &Obj, col_key| Dictionary::with_updated_owner(owner, col_key, |dictionary| dictionary.get_object(&key));
                 (in_dictionary(parent, col_key), in_dictionary(&destination, destination_col))
             }
             _ => (parent.linked(col_key), destination.linked(destination_col)),
         };
-        // SAFETY: the table is null or one of the source.
-        let table = unsafe { source.table_ref().table.cast::<Table>().as_ref() };
+        let table = source.table_ref().unchecked();
         self.current = State { table, key: source.key, destination };
     }
 
     /// `handle_link(col_key, value, create_embedded)`: the link to the same object in the destination.
     /// For an embedded object it is null: `create_embedded` creates that in the current object, and
     /// makes it the current one. It gets the table for the object.
-    fn handle_link(
+    fn handle_link<'v>(
         &mut self,
         col_key: i64,
         value: Mixed,
         create_embedded: impl FnOnce(&mut Self, TableRef),
-    ) -> Mixed {
+    ) -> Mixed<'v> {
         let destination_col = self.destination_column(col_key); // Throws
         let destination_table = self.destination_table(); // Throws
         let source_table = self.source_table();
-        // SAFETY: the tables are those of the source and the destination.
-        let (target, destination_target) = unsafe {
-            if value.is_type(data_type::TYPED_LINK) {
-                let group = source_table.parent_group().expect("the table is in a group");
-                let target = Table::from_ref(&group.table_ref(value.link().table)); // Throws
-                (target, self.destination().table_ref_by_name(get_name(target))) // Throws
-            } else {
-                let target = get_opposite_table(source_table, col_key); // Throws
-                let destination_target = get_opposite_table(destination_table, destination_col); // Throws
-                (Table::from_ref(&target), destination_target) // Throws
-            }
+        let (target, destination_target) = if value.is_type(data_type::TYPED_LINK) {
+            let group = source_table.parent_group().expect("the table is in a group");
+            let target = group.table_ref(value.link().table).table(); // Throws
+            (target, self.destination().table_ref_by_name(get_name(target))) // Throws
+        } else {
+            let target = get_opposite_table(source_table, col_key); // Throws
+            let destination_target = get_opposite_table(destination_table, destination_col); // Throws
+            (target.table(), destination_target) // Throws
         };
         let pk_col = target.primary_key_col();
         if pk_col != COLKEY_NULL {
-            let primary_key = target.clusters.get(value.int_val()).value(pk_col); // Throws
-            // SAFETY: as above.
-            let destination_target = unsafe { Table::from_ref(&destination_target) }; // Throws
+            let object = target.clusters.get(value.int_val()); // Throws
+            let primary_key = object.value(pk_col); // Throws
+            let destination_target = destination_target.table(); // Throws
             let key = get_objkey_from_primary_key(destination_target, &primary_key); // Throws
             return Mixed::from_link(ObjLink::new(key, destination_target.key()));
         }
@@ -284,17 +267,15 @@ impl<'a> CopyReplication<'a> {
             return;
         }
         let collection = collection_type(col_key);
-        let optional_collection = optional_collection_type(collection);
         if let Some(target) = target {
             let target = self.destination().table_ref_by_name(get_name(target)); // Throws
-            // SAFETY: the table is one of the destination.
-            let target = unsafe { Table::from_ref(&target) }; // Throws
-            add_link_column(table, target, name, optional_collection, data_type::STRING); // Throws
+            let target = target.table(); // Throws
+            add_link_column(table, target, name, collection, data_type::STRING); // Throws
             return;
         }
-        let nullable = u32::from(col_attrs(col_key) & ATTR_NULLABLE != 0);
+        let nullable = col_attrs(col_key) & ATTR_NULLABLE != 0;
         let key_type = source.dictionary_key_type(col_key);
-        let new_col_key = add_column(table, data_type, name, nullable, optional_collection, key_type); // Throws
+        let new_col_key = add_column(table, data_type, name, nullable, collection, key_type); // Throws
         if collection.is_none() {
             let index_type = search_index_type(source, col_key);
             if index_type != L::IndexType_None {
@@ -312,12 +293,9 @@ impl<'a> CopyReplication<'a> {
     ) {
         (self.current.table, self.current.key) = (Some(source), key);
         let table = self.destination_table(); // Throws
-        let mut values = LocalVec::new();
         self.current.destination = table_create_object_with_primary_key(
             table,
             &primary_key,
-            &mut values.0,
-            L::Table_UpdateMode_all,
             None,
         ); // Throws
     }
@@ -338,8 +316,7 @@ impl<'a> CopyReplication<'a> {
                 let object = &mut this.current.destination;
                 *object = match object.link_key(destination_col) {
                     NULL_KEY => object.create_and_set_linked(destination_col, false),
-                    // SAFETY: the table is one of the destination.
-                    key => unsafe { Table::from_ref(&target) }.clusters.get(key),
+                    key => target.table().clusters.get(key),
                 }; // Throws
             }); // Throws
             if value.is_null() {
@@ -380,8 +357,7 @@ impl<'a> CopyReplication<'a> {
                 return;
             }
         }
-        // SAFETY: the data of the value is in the source.
-        unsafe { list.insert_any(ndx, value) } // Throws
+        list.insert_any(ndx, value) // Throws
     }
 
     /// `void set_insert(const CollectionBase& coll, size_t, Mixed value)`
@@ -398,8 +374,7 @@ impl<'a> CopyReplication<'a> {
             // There are no sets of embedded objects.
             value = self.handle_link(col_key, value, |_, _| ()); // Throws
         }
-        // SAFETY: the data of the value is in the source.
-        unsafe { set.insert_any(value) }; // Throws
+        set.insert_any(value); // Throws
     }
 
     /// `void dictionary_insert(const CollectionBase& source_coll, size_t, Mixed key, Mixed value)`
@@ -419,22 +394,18 @@ impl<'a> CopyReplication<'a> {
         if value.is_link() {
             value = self.handle_link(col_key, value, |this, target| {
                 // The key can have an embedded object already.
-                // SAFETY: the data of the key is in the source. The table is one of the destination.
-                this.current.destination = unsafe {
-                    let existing = dictionary.find_key(&key).map(|ndx| dictionary.get_any(ndx)); // Throws
-                    match existing {
-                        Some(link) if link.is_type(data_type::LINK) => {
-                            Table::from_ref(&target).clusters.get(link.int_val()) // Throws
-                        }
-                        _ => dictionary.create_and_insert(key), // Throws
+                let existing = dictionary.find_key(&key).map(|ndx| dictionary.get_any(ndx)); // Throws
+                this.current.destination = match existing {
+                    Some(link) if link.is_type(data_type::LINK) => {
+                        target.table().clusters.get(link.int_val()) // Throws
                     }
+                    _ => dictionary.create_and_insert(key), // Throws
                 };
             }); // Throws
             if value.is_null() {
                 return;
             }
         }
-        // SAFETY: the data of the key and the value is in the source.
-        unsafe { dictionary.insert(key, value) }; // Throws
+        dictionary.insert(key, value); // Throws
     }
 }

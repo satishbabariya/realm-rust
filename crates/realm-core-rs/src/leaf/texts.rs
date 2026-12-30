@@ -1,16 +1,18 @@
 //! `ArrayString`: texts, which can be null.
 
+use crate::alloc::AllocRef;
 use core::mem;
 use core::ops::Range;
-use core::ptr::NonNull;
 
 use super::big_blobs::BigBlobs;
 use super::binaries::binary_in;
 use super::child::Accessor;
 use super::short_texts::ShortTexts;
 use super::small_blobs::SmallBlobs;
-use crate::abi::array::{Array, NodeView};
-use crate::spec::{get_enumkeys_ref, Spec};
+use crate::array::{Array, NodeView};
+use crate::table::Table;
+use crate::array::header_of;
+use crate::types::NodeRef;
 
 /// The lengths up to which a value can be in [`Format::Short`] and [`Format::Medium`]. The leaf changes to the next one when it
 /// gets a longer value, and never back.
@@ -29,24 +31,18 @@ use Format::{Big, Enum, Medium, Short};
 
 pub(crate) struct Texts {
     format: Format,
-    /// The spec of the table and the index of the column, for [`Format::Enum`].
-    column: Option<(NonNull<Spec>, usize)>,
+    /// The table and the index of the column in its spec, for [`Format::Enum`].
+    column: Option<(&'static Table, usize)>,
 }
 
 impl Texts {
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        Texts { format: Short(unsafe { ShortTexts::new(alloc, true) }), column: None }
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        Texts { format: Short(ShortTexts::new(alloc, true)), column: None }
     }
 
     /// `set_spec(spec, column)`: what an attached leaf needs in a column of a table with few different values.
-    ///
-    /// # Safety
-    /// `spec` must be that of the table, and outlive this.
-    pub(crate) unsafe fn set_column(&mut self, spec: NonNull<Spec>, column: usize) {
-        self.column = Some((spec, column));
+    pub(crate) fn set_column(&mut self, table: &'static Table, column: usize) {
+        self.column = Some((table, column));
     }
 
     pub(crate) fn create(&mut self) {
@@ -57,13 +53,10 @@ impl Texts {
     /// `destroy()`: frees all nodes. The leaf is as a new one then.
     pub(crate) fn destroy(&mut self) {
         let parent = self.root().parent();
-        // SAFETY: the allocator is that of this. The parent stays the same.
-        unsafe {
-            let new = ShortTexts::new(self.root().allocator(), true);
-            self.root_mut().destroy_deep();
-            self.format = Short(new);
-            self.root_mut().set_parent(parent);
-        }
+        let new = ShortTexts::new(self.root().allocator(), true);
+        self.root_mut().destroy_deep();
+        self.format = Short(new);
+        self.root_mut().set_parent(parent);
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -110,8 +103,7 @@ impl Texts {
             Short(old) => old.root_mut().destroy(),
             Big(_) | Enum(..) => unreachable!("these can have every value"),
         }
-        // SAFETY: the new leaf takes the place of the old one.
-        unsafe { self.root_mut().set_parent(parent) };
+        self.root_mut().set_parent(parent);
         self.root_mut().update_parent(); // Throws
     }
 
@@ -202,21 +194,16 @@ impl Texts {
 
     /// The values that the column has.
     fn values(&self) -> Box<Texts> {
-        let (mut spec, column) = self.column.expect("the leaf has the column of its table");
-        // SAFETY: the spec outlives this. It has the ref of a leaf with the values, and is the parent of that.
-        unsafe {
-            let mut parent = core::ptr::null_mut();
-            let r#ref = get_enumkeys_ref(spec.as_mut(), column, &mut parent);
-            let mut values = Box::new(Texts::new(self.root().allocator()));
-            values.init_from_ref(r#ref);
-            values.root_mut().set_parent((parent, column));
-            values
-        }
+        let (table, column) = self.column.expect("the leaf has the column of its table");
+        let place = table.enum_values_place(column);
+        let mut values = Box::new(Texts::new(self.root().allocator()));
+        values.init_from_ref(place.child().expect("the column has a leaf of values"));
+        values.root_mut().set_parent(place);
+        values
     }
 }
 
-// SAFETY: the header says what the node is.
-unsafe impl Accessor for Texts {
+impl Accessor for Texts {
     fn root(&self) -> &Array {
         match &self.format {
             Short(texts) => texts.root(),
@@ -233,35 +220,32 @@ unsafe impl Accessor for Texts {
             Enum(indexes, _) => indexes,
         }
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
         let root = self.root();
         let (alloc, parent) = (root.allocator(), root.parent());
-        // SAFETY: same contract. The parent stays the same.
-        unsafe {
-            let header = NodeView::new(r#ref, alloc).header;
-            match (&mut self.format, header.has_refs(), header.context_flag()) {
-                (Short(texts), false, _) if header.is_multiply() => return texts.init_from_ref(r#ref),
-                (Medium(blobs), true, false) => return blobs.init_from_ref(r#ref),
-                (Big(blobs), true, true) => return blobs.init_from_ref(r#ref),
-                _ => {}
-            }
-            self.format = if !header.has_refs() && header.is_multiply() {
-                Short(ShortTexts::new(alloc, true))
-            } else if !header.has_refs() {
-                Enum(Array::new(alloc), self.values())
-            } else if header.context_flag() {
-                Big(BigBlobs::beside(self.root(), true))
-            } else {
-                Medium(SmallBlobs::beside(self.root(), true))
-            };
-            match &mut self.format {
-                Short(texts) => texts.init_from_ref(r#ref),
-                Medium(blobs) => blobs.init_from_ref(r#ref),
-                Big(blobs) => blobs.init_from_ref(r#ref),
-                Enum(indexes, _) => indexes.init_from_ref(r#ref),
-            }
-            self.root_mut().set_parent(parent);
+        let header = header_of(r#ref, alloc);
+        match (&mut self.format, header.has_refs(), header.context_flag()) {
+            (Short(texts), false, _) if header.is_multiply() => return texts.init_from_ref(r#ref),
+            (Medium(blobs), true, false) => return blobs.init_from_ref(r#ref),
+            (Big(blobs), true, true) => return blobs.init_from_ref(r#ref),
+            _ => {}
         }
+        self.format = if !header.has_refs() && header.is_multiply() {
+            Short(ShortTexts::new(alloc, true))
+        } else if !header.has_refs() {
+            Enum(Array::new(alloc), self.values())
+        } else if header.context_flag() {
+            Big(BigBlobs::beside(self.root(), true))
+        } else {
+            Medium(SmallBlobs::beside(self.root(), true))
+        };
+        match &mut self.format {
+            Short(texts) => texts.init_from_ref(r#ref),
+            Medium(blobs) => blobs.init_from_ref(r#ref),
+            Big(blobs) => blobs.init_from_ref(r#ref),
+            Enum(indexes, _) => indexes.init_from_ref(r#ref),
+        }
+        self.root_mut().set_parent(parent);
     }
 }
 

@@ -32,8 +32,7 @@ impl Path {
     /// The table at the end.
     pub(crate) fn target(&self) -> &Table {
         let target = self.0.target_table();
-        // SAFETY: the path has a table, which the group has.
-        unsafe { Table::from_ref(&target) } // Throws
+        target.table() // Throws
     }
 
     /// The objects that have such links to one of these.
@@ -78,7 +77,7 @@ impl Condition for Fulltext {
         self.evaluator = Some(Evaluator::of_keys(keys));
     }
 
-    unsafe fn set_cluster(&mut self, _base: &Base, _cluster: &Cluster) {}
+    fn set_cluster(&mut self, _base: &Base, _cluster: &Cluster) {}
 
     fn find_first(&mut self, _base: &Base, cluster: &Cluster, rows: Range<usize>) -> Option<usize> {
         self.evaluator.as_mut().and_then(|evaluator| evaluator.search(cluster, rows))

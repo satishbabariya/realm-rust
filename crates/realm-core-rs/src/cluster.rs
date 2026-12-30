@@ -8,31 +8,22 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-mod dump;
 mod erase;
-mod field_values;
 
-use core::cell::Cell;
-use core::mem::offset_of;
+use crate::alloc::AllocRef;
+use core::cell::{Cell, UnsafeCell};
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 
-pub(crate) use erase::{cluster_erase, cluster_nullify_incoming_links};
 pub(crate) use erase::{cluster_remove_backlinks_keys, cluster_remove_backlinks_links};
-pub(crate) use field_values::field_values_insert;
 
-use crate::abi::array::{
-    construct_array_at, destroy_deep_ref, get_size_from_header, translate, ArrayCell, LocalArray, MemRef,
-};
+use crate::array::{ArrayCell, LocalArray, MemRef, NodeView, Place};
 use crate::abi::layout as L;
-use crate::array::get_from_header;
 use crate::leaf::{Accessor, Kind, Leaf};
-use crate::array_unsigned::UnsignedCell;
-use crate::cluster_tree::{ClusterTree, FieldValue};
-use crate::cluster_tree::node::{Node, NodeBuf};
+use crate::array_unsigned::ArrayUnsigned;
+use crate::cluster_tree::FieldValue;
 use crate::error_codes::code;
-use crate::libstdcxx::StdVec;
-use crate::obj::{Obj, State, NULL_KEY};
+use crate::obj::{State, NULL_KEY};
 use crate::table::columns::{find_or_add_backlink_column, get_opposite_column, get_opposite_table};
 use crate::table::objects::get_name;
 use crate::table::{
@@ -42,70 +33,92 @@ use crate::table::{
 };
 use crate::throw::{throw, throw_format, Class};
 use crate::types::{data_type, Mixed, ObjLink, Printable};
+use crate::types::NodeRef;
 
 /// The slot of the first column. The keys come before it.
 const FIRST_COLUMN: usize = 1;
 /// The most objects in a cluster (`cluster_node_size`).
 const MAX_OBJECTS: usize = 256;
 
-/// `ClusterNode`, the base class of the nodes of a `ClusterTree`.
+/// The table of a tree and its allocator, for the accessors of the nodes.
+#[derive(Clone, Copy)]
+pub(crate) struct Owner {
+    /// `None` for a tree in an old dictionary.
+    table: Option<&'static Table>,
+    alloc: AllocRef,
+}
+
+impl Owner {
+    pub(crate) fn new(table: &'static Table) -> Self {
+        Owner { table: Some(table), alloc: table.allocator() }
+    }
+
+    pub(crate) fn without_table(alloc: AllocRef) -> Self {
+        Owner { table: None, alloc }
+    }
+
+    pub(crate) fn alloc(self) -> AllocRef {
+        self.alloc
+    }
+
+    /// `get_owning_table()`
+    pub(crate) fn table(self) -> Option<&'static Table> {
+        self.table
+    }
+}
+
+/// `ClusterNode`, what the accessors of all nodes of a `ClusterTree` have.
 ///
-/// A reference to one is a promise that it is constructed, that its tree and the table of that are
-/// alive, and that it is attached to a node of the tree, unless a function says otherwise. All
-/// fields are cells, because other pointers reach the node while a shared reference exists. It must
-/// stay in place, because the array of the keys has a pointer to its parent.
-#[repr(C)]
-pub struct ClusterNode {
+/// The fields can change while a shared reference exists. A method that reads the node needs one that is attached.
+pub(crate) struct ClusterNode {
     pub(crate) array: ArrayCell,
-    tree_top: Cell<*const ClusterTree>,
-    /// `m_keys`. It is not attached in the compact form.
-    pub(crate) keys: UnsignedCell,
+    owner: Owner,
+    /// `m_keys`. It is not attached in the compact form, and has a parent only during [`Self::change_keys`].
+    keys: UnsafeCell<ArrayUnsigned>,
     offset: Cell<u64>,
-    /// Whether this is a [`Cluster`].
-    is_leaf: bool,
 }
 
 impl ClusterNode {
-    pub(crate) fn as_ptr(&self) -> *mut u8 {
-        (&raw const *self).cast_mut().cast()
-    }
-
     /// `ClusterNode(offset, tree.get_alloc(), tree)`, which is not attached.
-    ///
-    /// # Safety
-    /// `this` must be writable, and stay in place from now on. The tree must outlive it.
-    pub(crate) unsafe fn construct(this: *mut Self, is_leaf: bool, offset: u64, tree: &ClusterTree) {
-        // SAFETY: same contract.
-        unsafe {
-            construct_array_at(this.cast(), tree.allocator());
-            (&raw mut (*this).is_leaf).write(is_leaf);
-            (&raw mut (*this).tree_top).write(Cell::new(tree));
-            (&raw mut (*this).keys).write(UnsignedCell::new(tree.allocator()));
-            (&raw mut (*this).offset).write(Cell::new(offset));
-            (*this).keys.set_parent((*this).array.as_array_parent(), 0);
+    pub(crate) fn new(owner: Owner, offset: u64) -> Self {
+        ClusterNode {
+            array: ArrayCell::new(owner.alloc),
+            owner,
+            keys: UnsafeCell::new(ArrayUnsigned::new(owner.alloc)),
+            offset: Cell::new(offset),
         }
     }
 
-    /// Whether this is a [`Cluster`].
-    pub(crate) fn is_leaf(&self) -> bool {
-        self.is_leaf
-    }
-
-    /// `m_tree_top`
-    pub(crate) fn tree(&self) -> &ClusterTree {
-        // SAFETY: the tree is alive.
-        unsafe { &*self.tree_top.get() }
+    pub(crate) fn owner(&self) -> Owner {
+        self.owner
     }
 
     /// `*get_owning_table()`
     pub(crate) fn table(&self) -> &Table {
-        self.tree().owner().expect("the tree is that of a table")
+        self.owner.table().expect("the tree is that of a table")
     }
 
     /// The array of the keys, which are relative to the offset of this node. `None` in the compact
-    /// form.
-    pub(crate) fn keys(&self) -> Option<&UnsignedCell> {
-        self.keys.is_attached().then_some(&self.keys)
+    /// form. It must not be used after a change of the keys.
+    pub(crate) fn keys(&self) -> Option<&ArrayUnsigned> {
+        // SAFETY: the callers do nothing that changes the keys while they use this.
+        Some(unsafe { &*self.keys.get() }).filter(|keys| keys.is_attached())
+    }
+
+    /// Runs `change`, which must use the keys only through its argument. The node gets the new ref if they move.
+    pub(crate) fn change_keys<R>(&self, change: impl FnOnce(&mut ArrayUnsigned) -> R) -> R {
+        // SAFETY: the keys are used in no other way until `change` returns. The node stays in place until then, and after that
+        // the keys have no parent any more.
+        let (keys, place) = unsafe { (&mut *self.keys.get(), self.array.place(0)) };
+        keys.set_parent(place);
+        let result = change(keys); // Throws
+        keys.set_parent(Place::NONE);
+        result
+    }
+
+    /// Attaches the array of the keys.
+    pub(crate) fn attach_keys_at(&self, r#ref: NodeRef) {
+        self.change_keys(|keys| keys.init_from_ref(r#ref))
     }
 
     /// `get_key_value(ndx)`: the key of an object without the offset.
@@ -128,9 +141,8 @@ impl ClusterNode {
     }
 }
 
-/// `Cluster`, a leaf of a [`ClusterTree`]. It has no fields of its own.
-#[repr(transparent)]
-pub struct Cluster(ClusterNode);
+/// `Cluster`, a leaf of a [`ClusterTree`](crate::cluster_tree::ClusterTree). It has no fields of its own.
+pub(crate) struct Cluster(ClusterNode);
 
 impl Deref for Cluster {
     type Target = ClusterNode;
@@ -185,8 +197,7 @@ impl Table {
     /// An accessor for the leaves of a column, which is not attached.
     pub(crate) fn new_leaf(&self, col_key: i64) -> Leaf {
         let kind = leaf_kind(col_key).expect("the column has a valid type");
-        // SAFETY: the allocator is that of the table, which outlives the accessors of its clusters.
-        unsafe { Leaf::new(kind, self.allocator()) }
+        Leaf::new(kind, self.allocator())
     }
 }
 
@@ -202,77 +213,9 @@ fn text(name: &[u8]) -> Printable<'_> {
     Printable::bytes(name)
 }
 
-/// `void ClusterNode::get(ObjKey, State&) const`: finds an object. Throws if there is none.
-pub fn cluster_node_get(this: &ClusterNode, key: i64, state: &mut State) {
-    if key == NULL_KEY || !Node::of(this).try_get(key as u64, state) {
-        let args = [Printable::int(key), text(get_name(this.table()))];
-        throw_format(Class::KeyNotFound, code::KeyNotFound, c"No object with key '%1' in '%2'", &args);
-    }
-}
-
-/// `Obj ClusterTree::get(ObjKey) const`. Throws if there is no such object.
-pub fn cluster_tree_get(tree: &ClusterTree, key: i64) -> Obj {
-    let mut state = State::new();
-    cluster_node_get(tree.root_node(), key, &mut state); // Throws
-    // SAFETY: this is the place of the object.
-    unsafe { Obj::new(tree.table_ref(), state.mem(), key, state.index) } // Throws
-}
-
-/// `ClusterNode::IteratorState`: a position in the cluster that an iterator is at.
-#[repr(C)]
-pub struct IteratorState {
-    /// The accessor in the same iterator. It may be detached.
-    leaf: *const Cluster,
-    pub(crate) key_offset: Cell<i64>,
-    pub(crate) index: Cell<usize>,
-}
-const _: () = {
-    assert!(size_of::<IteratorState>() == L::ClusterNodeIteratorState_SIZE);
-    assert!(offset_of!(IteratorState, key_offset) == L::ClusterNodeIteratorState_m_key_offset);
-    assert!(offset_of!(IteratorState, index) == L::ClusterNodeIteratorState_m_current_index);
-};
-
-impl IteratorState {
-    /// # Safety
-    /// `leaf` must be a constructed cluster that outlives this.
-    pub(crate) unsafe fn new(leaf: *const Cluster) -> Self {
-        IteratorState { leaf, key_offset: Cell::new(0), index: Cell::new(0) }
-    }
-
-    /// `m_current_leaf`
-    pub(crate) fn leaf(&self) -> &Cluster {
-        // SAFETY: the cluster outlives this.
-        unsafe { &*self.leaf }
-    }
-
-    /// `clear()`
-    pub(crate) fn clear(&self) {
-        self.leaf().array.detach();
-        self.key_offset.set(0);
-        self.index.set(usize::MAX);
-    }
-
-    /// `init(state, key)`
-    ///
-    /// # Safety
-    /// `state` must be the place of the object with this key, in the tree of the cluster.
-    pub(crate) unsafe fn init(&self, state: &State, key: i64) {
-        let leaf = self.leaf();
-        // SAFETY: same contract.
-        unsafe { leaf.init(state.mem()) };
-        self.index.set(state.index);
-        self.key_offset.set(key.wrapping_sub(leaf.key_value(state.index) as i64));
-        leaf.set_offset(self.key_offset.get() as u64);
-    }
-}
-
 /// `static MemRef Cluster::create_empty_cluster(Allocator&)`: a cluster without columns.
-///
-/// # Safety
-/// `alloc` must be a valid allocator.
-pub unsafe fn create_empty_cluster(alloc: *const u8) -> MemRef {
-    // SAFETY: same contract.
-    let array = unsafe { LocalArray::new(alloc) };
+pub(crate) fn create_empty_cluster(alloc: AllocRef) -> MemRef {
+    let array = LocalArray::new(alloc);
     array.create(L::NodeHeader_type_HasRefs, false, 0, 0); // Throws
     array.push(1); // Throws. A tagged zero.
     array.mem()
@@ -283,35 +226,39 @@ pub unsafe fn create_empty_cluster(alloc: *const u8) -> MemRef {
 // ---------------------------------------------------------------------------
 
 impl Cluster {
-    /// # Safety
-    /// `this` must be a cluster that keeps the promises of [`ClusterNode`] during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
-        // SAFETY: same contract.
-        unsafe { &*this.cast() }
-    }
-
     /// `Cluster(offset, tree.get_alloc(), tree)`, which is not attached.
-    ///
-    /// # Safety
-    /// As for [`ClusterNode::construct`].
-    pub(crate) unsafe fn construct(this: *mut Self, offset: u64, tree: &ClusterTree) {
-        // SAFETY: same contract.
-        unsafe { ClusterNode::construct(this.cast(), true, offset, tree) }
+    pub(crate) fn new(owner: Owner, offset: u64) -> Self {
+        Cluster(ClusterNode::new(owner, offset))
     }
 
-    /// `init(mem)`: attaches the cluster to a node.
-    ///
-    /// # Safety
-    /// `mem` must be a leaf of the tree of this cluster.
-    pub(crate) unsafe fn init(&self, mem: MemRef) {
-        // SAFETY: same contract. A slot 0 without a tag has the ref of the keys.
-        unsafe {
-            self.array.init_from_mem(mem);
-            match self.array.get_tagged(0) {
-                Some(_) => self.keys.detach(),
-                None => self.keys.init_from_ref(self.array.get_ref(0)),
-            }
+    /// An accessor without a parent for the cluster at `mem`, which must be a leaf of a tree of this owner.
+    pub(crate) fn at(owner: Owner, offset: u64, mem: MemRef) -> Self {
+        let this = Self::new(owner, offset);
+        this.array.init_from_mem(mem);
+        this.attach_keys();
+        this
+    }
+
+    /// An accessor for the cluster at `mem`, whose object at `ndx` has this key.
+    pub(crate) fn with_object(owner: Owner, mem: MemRef, ndx: usize, key: i64) -> Self {
+        let this = Self::at(owner, 0, mem);
+        this.set_offset((key as u64).wrapping_sub(this.key_value(ndx)));
+        this
+    }
+
+    /// Attaches the keys to what the node has, if there are any.
+    fn attach_keys(&self) {
+        // A slot 0 without a tag has the ref of the keys.
+        if self.array.get_tagged(0).is_none() {
+            self.attach_keys_at(self.array.child_at(0));
         }
+    }
+
+    /// `update_from_parent()`: attaches the cluster to the node that the parent has now. Like C++, this keeps an old array of
+    /// keys if there is none now.
+    pub(crate) fn update_from_parent(&self) {
+        self.array.init_from_parent();
+        self.attach_keys();
     }
 
     /// The number of objects in the compact form.
@@ -324,7 +271,7 @@ impl Cluster {
         if !self.array.is_attached() {
             return 0;
         }
-        self.keys().map_or_else(|| self.compact_len(), UnsignedCell::len)
+        self.keys().map_or_else(|| self.compact_len(), ArrayUnsigned::len)
     }
 
     /// `lower_bound_key(RowKey)`: the index of the first object whose [`key_value`] is not less.
@@ -347,11 +294,13 @@ impl Cluster {
     pub(crate) fn ensure_general_form(&self) {
         if self.keys().is_none() {
             let len = self.compact_len();
-            self.keys.create(len, 255); // Throws
-            self.keys.update_parent(); // Throws
-            for ndx in 0..len {
-                self.keys.set(ndx, ndx as u64); // Throws
-            }
+            self.change_keys(|keys| {
+                keys.create(len, 255); // Throws
+                keys.update_parent(); // Throws
+                for ndx in 0..len {
+                    keys.set(ndx, ndx as u64); // Throws
+                }
+            });
         }
     }
 
@@ -370,13 +319,12 @@ impl Cluster {
         let col_ndx = col_index(col_key);
         // SAFETY: the table has the column, whose leaf has this format. The result borrows the cluster, so its array outlives
         // the accessor.
-        unsafe {
-            let mut leaf = Leaf::new(kind, self.array.allocator());
-            leaf.set_spec(self.tree(), col_ndx);
-            leaf.set_parent(self.array.as_array_parent(), col_ndx + FIRST_COLUMN);
-            leaf.init_from_parent();
-            ColumnLeaf(leaf, PhantomData)
-        }
+        let place = unsafe { self.array.place(col_ndx + FIRST_COLUMN) };
+        let mut leaf = Leaf::new(kind, self.array.allocator());
+        leaf.set_spec(self.owner(), col_ndx);
+        leaf.set_parent(place);
+        leaf.init_from_parent();
+        ColumnLeaf(leaf, PhantomData)
     }
 
     /// The accessor of the leaf of a column.
@@ -389,75 +337,46 @@ impl Cluster {
     /// column, and panics if the kind is not the one for it.
     pub(crate) fn attach_leaf(&self, col_key: i64, leaf: &mut Leaf) {
         assert!(leaf_kind(col_key) == Some(leaf.kind()));
-        if let Some(table) = self.tree().owner() {
+        if let Some(table) = self.owner().table() {
             table.check_column(col_key); // Throws
         }
         let col_ndx = col_index(col_key);
-        // SAFETY: the leaf of the column has the format for the kind.
-        unsafe {
-            leaf.set_spec(self.tree(), col_ndx);
-            leaf.init_from_ref(self.array.get_ref(col_ndx + FIRST_COLUMN));
-        }
+        leaf.set_spec(self.owner(), col_ndx);
+        leaf.init_from_ref(self.array.child_at(col_ndx + FIRST_COLUMN));
     }
 
     /// The group of the table.
     fn group(&self) -> &crate::group::Group {
         self.table().parent_group().expect("the table is in a group")
     }
-}
 
-/// `void Cluster::create()`: attaches the cluster to a new node with a leaf for each column.
-pub fn cluster_create(this: &Cluster) {
-    let array = &this.array;
-    array.create(L::NodeHeader_type_HasRefs, false, FIRST_COLUMN, 0); // Throws
-    array.set_tagged(0, 0); // Throws
-    for col_key in this.table().all_columns() {
-        let slot = col_index(col_key) + FIRST_COLUMN;
-        while array.len() <= slot {
-            array.push(0); // Throws
+    /// `create()`: a new node with a leaf for each column.
+    pub(crate) fn create(owner: Owner) -> Self {
+        let this = Self::new(owner, 0);
+        let array = &this.array;
+        array.create(L::NodeHeader_type_HasRefs, false, FIRST_COLUMN, 0); // Throws
+        array.set_tagged(0, 0); // Throws
+        for col_key in this.table().all_columns() {
+            let slot = col_index(col_key) + FIRST_COLUMN;
+            while array.len() <= slot {
+                array.push(0); // Throws
+            }
+            let kind = this.stored_kind(col_key).unwrap_or_else(|| unreachable_at(193));
+            let mut leaf = Leaf::new(kind, array.allocator());
+            leaf.create(); // Throws
+            array.set(slot, leaf.node_ref() as i64); // Throws
         }
-        let kind = this.stored_kind(col_key).unwrap_or_else(|| unreachable_at(193));
-        // SAFETY: the allocator outlives the accessor.
-        let mut leaf = unsafe { Leaf::new(kind, array.allocator()) };
-        leaf.create(); // Throws
-        array.set(slot, leaf.node_ref() as i64); // Throws
-    }
-    array.ensure_size(array.len() * 8); // Throws
-    array.clear_missing_parent_update();
-}
-
-/// `void Cluster::update_from_parent() noexcept`
-///
-/// # Safety
-/// The parent must hold the ref of a leaf of the tree.
-pub unsafe fn cluster_update_from_parent(this: &Cluster) {
-    // SAFETY: same contract. A slot 0 without a tag has the ref of the keys.
-    unsafe {
-        this.array.as_ptr().init_from_parent();
-        if this.array.get_tagged(0).is_none() {
-            this.keys.init_from_ref(this.array.get_ref(0));
-        }
+        array.ensure_size(array.len() * 8); // Throws
+        array.take_missing_parent_update();
+        this
     }
 }
 
-/// `void Cluster::update_ref_in_parent(RowKey, ref_type)`, which only an inner node has.
-pub fn cluster_update_ref_in_parent(_this: &Cluster, _key: u64, _ref: usize) {
-    unreachable_at(239)
-}
-
-/// `static size_t Cluster::node_size_from_header(Allocator&, const char*)`: the number of objects.
-///
-/// # Safety
-/// `header` must be a cluster in this allocator.
-pub unsafe fn cluster_node_size_from_header(alloc: *const u8, header: *const u8) -> usize {
-    // SAFETY: same contract. A slot 0 without a tag has the ref of the keys.
-    unsafe {
-        let first = get_from_header(header, 0);
-        if first & 1 != 0 {
-            (first >> 1) as usize
-        } else {
-            get_size_from_header(translate(alloc, first as usize))
-        }
+/// `static size_t Cluster::node_size_from_header(Allocator&, const char*)`: the number of objects of a cluster.
+pub(crate) fn cluster_node_size(node: NodeView<'_>) -> usize {
+    match node.child(0) {
+        Some(keys) => keys.header.size(),
+        None => (node.elements().get(0) >> 1) as usize,
     }
 }
 
@@ -465,46 +384,44 @@ pub unsafe fn cluster_node_size_from_header(alloc: *const u8, header: *const u8)
 // Cluster: columns
 // ---------------------------------------------------------------------------
 
-/// `void Cluster::insert_column(ColKey)`: adds a leaf with a default value for each object.
-pub fn cluster_insert_column(this: &Cluster, col_key: i64) {
-    let array = &this.array;
-    let slot = col_index(col_key) + FIRST_COLUMN;
-    let kind = leaf_kind(col_key).unwrap_or_else(|| unreachable_at(649));
-    // SAFETY: the allocator outlives the accessor.
-    let mut leaf = unsafe { Leaf::new(kind, array.allocator()) };
-    if kind == Kind::Ref {
-        leaf.array_mut().create(L::NodeHeader_type_HasRefs, false, this.len(), 0); // Throws
-    } else {
-        leaf.create(); // Throws
-        for _ in 0..this.len() {
-            leaf.add_default(col_attrs(col_key) & ATTR_NULLABLE != 0); // Throws
+impl Cluster {
+    /// `void Cluster::insert_column(ColKey)`: adds a leaf with a default value for each object.
+    pub(crate) fn insert_column(&self, col_key: i64) {
+        let array = &self.array;
+        let slot = col_index(col_key) + FIRST_COLUMN;
+        let kind = leaf_kind(col_key).unwrap_or_else(|| unreachable_at(649));
+        let mut leaf = Leaf::new(kind, array.allocator());
+        if kind == Kind::Ref {
+            leaf.array_mut().create(L::NodeHeader_type_HasRefs, false, self.len(), 0); // Throws
+        } else {
+            leaf.create(); // Throws
+            for _ in 0..self.len() {
+                leaf.add_default(col_attrs(col_key) & ATTR_NULLABLE != 0); // Throws
+            }
+        }
+        // C++ does not do self for a collection, so it writes outside of the node there if a column before self one has no
+        // place yet.
+        while array.len() < slot {
+            array.push(0); // Throws
+        }
+        if slot == array.len() {
+            array.push(leaf.node_ref() as i64); // Throws
+        } else {
+            array.set(slot, leaf.node_ref() as i64); // Throws
         }
     }
-    // C++ does not do this for a collection, so it writes outside of the node there if a column before this one has no
-    // place yet.
-    while array.len() < slot {
-        array.push(0); // Throws
-    }
-    if slot == array.len() {
-        array.push(leaf.node_ref() as i64); // Throws
-    } else {
-        array.set(slot, leaf.node_ref() as i64); // Throws
-    }
-}
 
-/// `void Cluster::remove_column(ColKey)`
-pub fn cluster_remove_column(this: &Cluster, col_key: i64) {
-    let array = &this.array;
-    let slot = col_index(col_key) + FIRST_COLUMN;
-    let r#ref = array.get_ref(slot);
-    if r#ref != 0 {
-        // SAFETY: the leaf is not used after this. Its ref is replaced below.
-        unsafe { destroy_deep_ref(r#ref, array.allocator()) };
-    }
-    if slot == array.len() - 1 {
-        array.remove(slot); // Throws
-    } else {
-        array.set(slot, 0); // Throws
+    /// `void Cluster::remove_column(ColKey)`
+    pub(crate) fn remove_column(&self, col_key: i64) {
+        let array = &self.array;
+        let slot = col_index(col_key) + FIRST_COLUMN;
+        // This frees the leaf, whose ref is replaced below.
+        drop(array.disown(slot));
+        if slot == array.len() - 1 {
+            array.remove(slot); // Throws
+        } else {
+            array.set(slot, 0); // Throws
+        }
     }
 }
 
@@ -514,8 +431,7 @@ pub fn cluster_remove_column(this: &Cluster, col_key: i64) {
 
 /// `*table.get_opposite_table(col)`
 fn opposite_table(table: &Table, col_key: i64) -> &Table {
-    // SAFETY: the target of a link column is a table of the same group, which keeps it alive.
-    unsafe { Table::from_ref(&get_opposite_table(table, col_key)) } // Throws
+    get_opposite_table(table, col_key).table() // Throws
 }
 
 impl Cluster {
@@ -538,24 +454,23 @@ impl Cluster {
 
     /// `do_insert_mixed(ndx, col, value, origin_key)`
     fn insert_mixed(&self, ndx: usize, col_key: i64, value: &Mixed, origin_key: i64) {
-        // SAFETY: the data of a value for a field is readable.
-        unsafe { self.leaf(col_key).mixed_mut().insert(ndx, value) }; // Throws
-        if value.is_type(data_type::TYPED_LINK) {
+        self.leaf(col_key).mixed_mut().insert(ndx, value); // Throws
+        if let Some(link) = value.as_link() {
             let fail = |message| throw(Class::IllegalOperation, code::IllegalOperation, message);
             if self.table().is_asymmetric() {
                 fail(b"Object value not supported in asymmetric table");
             }
-            let target_table = self.group().attached_table(value.link().table); // Throws
+            let target_table = self.group().attached_table(link.table); // Throws
             if target_table.is_asymmetric() {
                 fail(b"Ephemeral object value not supported");
             }
-            self.add_backlink(col_key, value.link(), target_table, origin_key); // Throws
+            self.add_backlink(col_key, link, target_table, origin_key); // Throws
         }
     }
 
     /// `do_insert_link(ndx, col, value, origin_key)`
     fn insert_link(&self, ndx: usize, col_key: i64, value: &Mixed, origin_key: i64) {
-        let link = if value.is_null() { ObjLink::NULL } else { value.link() };
+        let link = value.as_link().unwrap_or(ObjLink::NULL);
         self.leaf(col_key).links_mut().insert(ndx, link); // Throws
         if link.truthy() {
             let target_table = self.group().attached_table(link.table); // Throws
@@ -564,14 +479,14 @@ impl Cluster {
     }
 
     /// `insert_row(ndx, key, values)`: adds an object. The columns without a value get the default one.
-    fn insert_row(&self, ndx: usize, key_value: u64, values: &StdVec<FieldValue>) {
+    fn insert_row(&self, ndx: usize, key_value: u64, values: &[FieldValue]) {
         self.array.copy_on_write(self.array.len() * 8); // Throws
         match self.keys() {
-            Some(keys) => keys.insert(ndx, key_value), // Throws
+            Some(_) => self.change_keys(|keys| keys.insert(ndx, key_value)), // Throws
             None => self.array.set_tagged(0, self.compact_len() as u64 + 1), // Throws
         }
         let origin_key = key_value.wrapping_add(self.offset()) as i64;
-        let mut values = values.as_slice().iter().peekable();
+        let mut values = values.iter().peekable();
         for col_key in self.table().all_columns() {
             let attributes = col_attrs(col_key);
             let is_same_column = |value: &&FieldValue| col_index(value.col_key) == col_index(col_key);
@@ -587,9 +502,7 @@ impl Cluster {
                     let has_data = value.is_type(data_type::STRING) || value.is_type(data_type::BINARY);
                     assert!(value.is_null() || has_data || !matches!(kind, Kind::String | Kind::Binary));
                     let is_nullable = attributes & ATTR_NULLABLE != 0;
-                    // SAFETY: a value with a pointer has one if the class needs that. Its data is
-                    // readable. The bits of any other value are valid for each class.
-                    unsafe { self.leaf(col_key).insert_value(ndx, &value, is_nullable) } // Throws
+                    self.leaf(col_key).insert_value(ndx, &value, is_nullable) // Throws
                 }
                 None => {}
             }
@@ -598,18 +511,20 @@ impl Cluster {
 
     /// `move(ndx, new_leaf, offset)`: moves the objects from `ndx` on to the end of `new_leaf`, and
     /// subtracts `offset` from their keys. Both must have an array of keys.
-    fn move_to(&self, ndx: usize, new_leaf: &Cluster, offset: i64) {
+    pub(crate) fn move_to(&self, ndx: usize, new_leaf: &Cluster, offset: i64) {
         for col_key in self.table().all_columns() {
             let Some(kind) = self.stored_kind(col_key) else { continue };
             self.leaf_of_kind(kind, col_key).move_to(&mut new_leaf.leaf_of_kind(kind, col_key), ndx) // Throws
         }
-        let (Some(keys), Some(new_keys)) = (self.keys(), new_leaf.keys()) else {
+        let (Some(keys), true) = (self.keys(), new_leaf.keys().is_some()) else {
             panic!("a cluster in the compact form can't be divided");
         };
-        for ndx in ndx..keys.len() {
-            new_keys.push(keys.get(ndx).wrapping_sub(offset as u64)); // Throws
-        }
-        keys.truncate(ndx); // Throws
+        new_leaf.change_keys(|new_keys| {
+            for ndx in ndx..keys.len() {
+                new_keys.push(keys.get(ndx).wrapping_sub(offset as u64)); // Throws
+            }
+        });
+        self.change_keys(|keys| keys.truncate(ndx)); // Throws
     }
 
     /// `throw KeyAlreadyUsed(...)`
@@ -618,78 +533,67 @@ impl Cluster {
         let args = [Printable::uint(key_value), text(get_name(self.table()))];
         throw_format(Class::KeyAlreadyUsed, code::KeyAlreadyUsed, c"When inserting key '%1' in '%2'", &args)
     }
-}
 
-/// `void Cluster::move(size_t ndx, ClusterNode* new_node, int64_t offset)`
-pub fn cluster_move(this: &Cluster, ndx: usize, new_leaf: &Cluster, offset: i64) {
-    this.move_to(ndx, new_leaf, offset) // Throws
-}
+    /// `ref_type Cluster::insert(RowKey, const FieldValues&, State&)`: adds an object. If the cluster is
+    /// full, this divides it and returns the ref of the new one.
+    pub(crate) fn insert(&self, key_value: u64, values: &[FieldValue], state: &mut State) -> usize {
+        let len = self.len();
+        let ndx = self.lower_bound_key(key_value);
+        let next_key_value = (ndx < len).then(|| self.key_value(ndx));
+        if next_key_value == Some(key_value) {
+            self.throw_key_already_used(key_value);
+        }
+        if len < MAX_OBJECTS {
+            if key_value > len as u64 {
+                self.ensure_general_form(); // Throws
+            }
+            self.insert_row(ndx, key_value, values); // Throws
+            state.set_mem(self.array.mem());
+            state.index = ndx;
+            return 0;
+        }
+        let new_leaf = Cluster::create(self.owner()); // Throws
+        match next_key_value {
+            None => {
+                new_leaf.insert_row(0, 0, values); // Throws
+                state.split_key = key_value as i64;
+                state.set_mem(new_leaf.array.mem());
+                state.index = 0;
+            }
+            Some(split_key) => {
+                new_leaf.ensure_general_form(); // Throws
+                self.move_to(ndx, &new_leaf, split_key as i64); // Throws
+                self.insert_row(ndx, key_value, values); // Throws
+                state.set_mem(self.array.mem());
+                state.split_key = split_key as i64;
+                state.index = ndx;
+            }
+        }
+        new_leaf.array.node_ref()
+    }
 
-/// `ref_type Cluster::insert(RowKey, const FieldValues&, State&)`: adds an object. If the cluster is
-/// full, this divides it and returns the ref of the new one.
-pub fn cluster_insert(
-    this: &Cluster,
-    key_value: u64,
-    values: &StdVec<FieldValue>,
-    state: &mut State,
-) -> usize {
-    let len = this.len();
-    let ndx = this.lower_bound_key(key_value);
-    let next_key_value = (ndx < len).then(|| this.key_value(ndx));
-    if next_key_value == Some(key_value) {
-        this.throw_key_already_used(key_value);
-    }
-    if len < MAX_OBJECTS {
-        if key_value > len as u64 {
-            this.ensure_general_form(); // Throws
-        }
-        this.insert_row(ndx, key_value, values); // Throws
-        state.set_mem(this.array.mem());
-        state.index = ndx;
-        return 0;
-    }
-    let mut buffer = NodeBuf::new();
-    let new_leaf = buffer.cluster(this.tree(), 0);
-    cluster_create(new_leaf); // Throws
-    match next_key_value {
-        None => {
-            new_leaf.insert_row(0, 0, values); // Throws
-            state.split_key = key_value as i64;
-            state.set_mem(new_leaf.array.mem());
-            state.index = 0;
-        }
-        Some(split_key) => {
-            new_leaf.ensure_general_form(); // Throws
-            this.move_to(ndx, new_leaf, split_key as i64); // Throws
-            this.insert_row(ndx, key_value, values); // Throws
-            state.set_mem(this.array.mem());
-            state.split_key = split_key as i64;
+    /// `bool Cluster::try_get(RowKey, State&) const noexcept`
+    pub(crate) fn try_get(&self, key_value: u64, state: &mut State) -> bool {
+        state.set_mem(self.array.mem());
+        let ndx = self.lower_bound_key(key_value);
+        let found = ndx < self.len() && self.key_value(ndx) == key_value;
+        if found || self.keys().is_some() {
             state.index = ndx;
         }
+        found
     }
-    new_leaf.array.node_ref()
-}
 
-/// `bool Cluster::try_get(RowKey, State&) const noexcept`
-pub fn cluster_try_get(this: &Cluster, key_value: u64, state: &mut State) -> bool {
-    state.set_mem(this.array.mem());
-    let ndx = this.lower_bound_key(key_value);
-    let found = ndx < this.len() && this.key_value(ndx) == key_value;
-    if found || this.keys().is_some() {
+    /// `ObjKey Cluster::get(size_t, State&) const`
+    pub(crate) fn get(&self, ndx: usize, state: &mut State) -> i64 {
         state.index = ndx;
+        state.set_mem(self.array.mem());
+        self.key(ndx)
     }
-    found
+
+    /// `size_t Cluster::get_ndx(RowKey, size_t ndx) const noexcept`: the index in the tree of an object.
+    /// `ndx` is that of the first object here.
+    pub(crate) fn get_ndx(&self, key_value: u64, ndx: usize) -> usize {
+        self.find(key_value).map_or(usize::MAX, |found| found.wrapping_add(ndx))
+    }
 }
 
-/// `ObjKey Cluster::get(size_t, State&) const`
-pub fn cluster_get(this: &Cluster, ndx: usize, state: &mut State) -> i64 {
-    state.index = ndx;
-    state.set_mem(this.array.mem());
-    this.key(ndx)
-}
-
-/// `size_t Cluster::get_ndx(RowKey, size_t ndx) const noexcept`: the index in the tree of an object.
-/// `ndx` is that of the first object here.
-pub fn cluster_get_ndx(this: &Cluster, key_value: u64, ndx: usize) -> usize {
-    this.find(key_value).map_or(usize::MAX, |found| found.wrapping_add(ndx))
-}

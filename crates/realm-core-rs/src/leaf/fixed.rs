@@ -1,11 +1,13 @@
 //! `ArrayFixedBytes` and `ArrayFixedBytesNull`: values of `N` bytes, which are those of an `ObjectId` or a `UUID`.
 
+use crate::alloc::AllocRef;
 use core::ops::Range;
 
 use super::child::Accessor;
-use crate::abi::array::Array;
+use crate::array::Array;
 use crate::abi::layout as L;
 use crate::fixed_blocks as blocks;
+use crate::types::NodeRef;
 
 pub(crate) trait FixedBytes {
     /// The bytes that null has in the file.
@@ -27,11 +29,8 @@ impl<const N: usize> Fixed<N>
 where
     [u8; N]: FixedBytes,
 {
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        Fixed(unsafe { Array::new(alloc) })
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        Fixed(Array::new(alloc))
     }
 
     pub(crate) fn create(&mut self) {
@@ -101,15 +100,14 @@ where
 }
 
 // SAFETY: this is what the array asks for.
-unsafe impl<const N: usize> Accessor for Fixed<N> {
+impl<const N: usize> Accessor for Fixed<N> {
     fn root(&self) -> &Array {
         &self.0
     }
     fn root_mut(&mut self) -> &mut Array {
         &mut self.0
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.0.init_from_ref(r#ref) }
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.0.init_from_ref(r#ref)
     }
 }

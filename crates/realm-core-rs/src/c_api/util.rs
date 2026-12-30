@@ -5,7 +5,6 @@
 
 use super::handle::{AnyHandle, OwnedHandle};
 use super::wrap_err;
-use crate::alloc::c_free;
 
 /// `void realm_free(void* buffer)`
 ///
@@ -14,7 +13,7 @@ use crate::alloc::c_free;
 #[no_mangle]
 pub unsafe extern "C" fn realm_free(buffer: *mut u8) {
     // SAFETY: same contract.
-    unsafe { c_free(buffer) }
+    unsafe { libc::free(buffer.cast()) }
 }
 
 /// `void realm_release(void* ptr)`

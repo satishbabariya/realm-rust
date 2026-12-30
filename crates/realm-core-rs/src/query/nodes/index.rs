@@ -39,10 +39,7 @@ impl Evaluator {
     }
 
     /// The objects with this value in the column, or `None` if the column has no index.
-    ///
-    /// # Safety
-    /// The data of a string or binary `value` must be readable.
-    pub(super) unsafe fn of_value(base: &Base, value: Mixed) -> Option<Self> {
+    pub(super) fn of_value(base: &Base, value: Mixed) -> Option<Self> {
         let index = base.index()?;
         let (keys, range) = match index.matches(&value) {
             Matches::None => (Keys::None, 0..0),

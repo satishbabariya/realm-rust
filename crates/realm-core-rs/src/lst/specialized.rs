@@ -10,7 +10,7 @@ use crate::obj::{CascadeState, MODE_ALL, MODE_STRONG};
 use crate::table::columns::{get_opposite_column, get_opposite_table_key, remove_recursive};
 use crate::table::index::get_search_index;
 use crate::table::Table;
-use crate::types::{ObjLink, ObjectKeys, StringData};
+use crate::types::{ObjLink, ObjectKeys};
 
 /// `ObjKey::is_unresolved()`
 fn is_unresolved(key: i64) -> bool {
@@ -30,7 +30,7 @@ fn cascade_mode(target_key: i64) -> i32 {
 // Lst<StringData>
 
 impl Lst<StrE> {
-    fn string_index(&self) -> Option<&StringIndex> {
+    fn string_index(&self) -> Option<std::sync::Arc<StringIndex>> {
         get_search_index(self.base().table(), self.base().col_key()) // Throws
     }
 
@@ -40,13 +40,12 @@ impl Lst<StrE> {
         let mut count = 0;
         // Throws
         self.tree().all(|value| {
-            // SAFETY: the data of the strings is in the tree.
-            count += usize::from(unsafe { StrE::eq(&value, &old) });
+            count += usize::from(StrE::eq(&value, &old));
             count <= 1
         });
         if count == 1 {
             // SAFETY: as above.
-            index.remove_entry(self.base().owner_key(), unsafe { old.as_bytes() }); // Throws
+            index.remove_entry(self.base().owner_key(), old); // Throws
         }
     }
 }
@@ -54,29 +53,26 @@ impl Lst<StrE> {
 impl LstE for StrE {
     const DATA_TYPE: i32 = L::DataType_String;
 
-    unsafe fn do_set(list: &Lst<Self>, ndx: usize, value: StringData) {
+    fn do_set(list: &Lst<Self>, ndx: usize, value: Option<&[u8]>) {
         if let Some(index) = list.string_index() {
-            // SAFETY: same contract.
-            index.check_text(unsafe { value.as_bytes() }); // Throws
-            list.remove_from_index(index, ndx); // Throws
+            index.check_text(value); // Throws
+            list.remove_from_index(&index, ndx); // Throws
             index.insert(list.base().owner_key(), &StrE::to_mixed(value)); // Throws
         }
-        // SAFETY: same contract.
-        unsafe { list.tree().set(ndx, value) } // Throws
+        list.tree().set(ndx, value) // Throws
     }
 
-    unsafe fn do_insert(list: &Lst<Self>, ndx: usize, value: StringData) {
+    fn do_insert(list: &Lst<Self>, ndx: usize, value: Option<&[u8]>) {
         if let Some(index) = list.string_index() {
             // Inserting a value that is already there changes nothing.
             index.insert(list.base().owner_key(), &StrE::to_mixed(value)); // Throws
         }
-        // SAFETY: same contract.
-        unsafe { list.tree().insert(ndx, value) } // Throws
+        list.tree().insert(ndx, value) // Throws
     }
 
     fn do_remove(list: &Lst<Self>, ndx: usize) {
         if let Some(index) = list.string_index() {
-            list.remove_from_index(index, ndx); // Throws
+            list.remove_from_index(&index, ndx); // Throws
         }
         list.tree().erase(ndx); // Throws
     }
@@ -132,14 +128,13 @@ impl LstE for KeyE {
         crate::collection_parent::check_column_type_objkey(col); // Throws
     }
 
-    unsafe fn do_set(list: &Lst<Self>, ndx: usize, target_key: i64) {
+    fn do_set(list: &Lst<Self>, ndx: usize, target_key: i64) {
         let new_link = list.link_to(target_key); // Throws
         let old_key = list.get(ndx); // Throws
         let old_link = ObjLink::new(old_key, new_link.table);
         let mut state = CascadeState::new(MODE_STRONG);
         let recurse = list.base().replace_backlink(old_link, new_link, &mut state); // Throws
-        // SAFETY: a key has no data.
-        unsafe { list.tree().set(ndx, target_key) }; // Throws
+        list.tree().set(ndx, target_key); // Throws
         if recurse {
             remove_recursive(list.base().table(), &mut state); // Throws
         }
@@ -151,10 +146,9 @@ impl LstE for KeyE {
         }
     }
 
-    unsafe fn do_insert(list: &Lst<Self>, ndx: usize, target_key: i64) {
+    fn do_insert(list: &Lst<Self>, ndx: usize, target_key: i64) {
         list.base().set_backlink(list.link_to(target_key)); // Throws
-        // SAFETY: a key has no data.
-        unsafe { list.tree().insert(ndx, target_key) }; // Throws
+        list.tree().insert(ndx, target_key); // Throws
         if is_unresolved(target_key) {
             list.set_has_unresolved(true);
         }
@@ -176,16 +170,14 @@ impl LstE for KeyE {
     fn do_clear(list: &Lst<Self>) {
         const NULL_KEY: i64 = -1;
         let target_table = list.base().target_table(); // Throws
-        // SAFETY: the target table is alive as long as the list is used.
-        let target_table = unsafe { Table::from_ref(&target_table) }; // Throws
+        let target_table = target_table.table(); // Throws
         let len = list.len(); // Throws
         if target_table.table_type() == L::Table_Type_Embedded {
             list.clear_embedded(target_table, len); // Throws
             return;
         }
         for ndx in (0..len).rev() {
-            // SAFETY: a key has no data.
-            unsafe { Self::do_set(list, ndx, NULL_KEY) }; // Throws
+            Self::do_set(list, ndx, NULL_KEY); // Throws
             list.tree().erase(ndx); // Throws
         }
         list.set_has_unresolved(false);
@@ -203,21 +195,19 @@ impl LstE for KeyE {
 impl LstE for LinkE {
     const DATA_TYPE: i32 = L::DataType_TypedLink;
 
-    unsafe fn do_set(list: &Lst<Self>, ndx: usize, target_link: ObjLink) {
+    fn do_set(list: &Lst<Self>, ndx: usize, target_link: ObjLink) {
         let old_link = list.get(ndx); // Throws
         let mut state = CascadeState::new(cascade_mode(old_link.key));
         let recurse = list.base().replace_backlink(old_link, target_link, &mut state); // Throws
-        // SAFETY: a link has no data.
-        unsafe { list.tree().set(ndx, target_link) }; // Throws
+        list.tree().set(ndx, target_link); // Throws
         if recurse {
             remove_recursive(list.base().table(), &mut state); // Throws
         }
     }
 
-    unsafe fn do_insert(list: &Lst<Self>, ndx: usize, target_link: ObjLink) {
+    fn do_insert(list: &Lst<Self>, ndx: usize, target_link: ObjLink) {
         list.base().set_backlink(target_link); // Throws
-        // SAFETY: a link has no data.
-        unsafe { list.tree().insert(ndx, target_link) } // Throws
+        list.tree().insert(ndx, target_link) // Throws
     }
 
     fn do_remove(list: &Lst<Self>, ndx: usize) {

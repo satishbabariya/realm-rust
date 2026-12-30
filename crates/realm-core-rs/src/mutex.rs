@@ -18,7 +18,6 @@ use crate::thread::{
 /// A `pthread_mutex_t`. `std::mutex` and `util::Mutex` have no other member.
 #[repr(C)]
 pub(crate) struct Mutex(UnsafeCell<libc::pthread_mutex_t>);
-const _: () = assert!(size_of::<Mutex>() == L::StdMutex_SIZE);
 // SAFETY: a mutex is made for use from more than one thread.
 unsafe impl Sync for Mutex {}
 
@@ -109,7 +108,6 @@ impl Condition {
 /// ended without unlocking it.
 #[repr(transparent)]
 pub(crate) struct RobustMutex(Mutex);
-const _: () = assert!(size_of::<RobustMutex>() == L::IpcMutexShared_SIZE);
 
 impl RobustMutex {
     /// `RobustMutex()`

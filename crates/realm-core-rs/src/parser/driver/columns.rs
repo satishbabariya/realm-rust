@@ -170,11 +170,9 @@ impl Subexpr {
             // C++ does not check this.
             crate::obj::throw_illegal_operation(b"Column has no fulltext index")
         };
-        let text = text.value().get_string();
+        let text = text.value().bytes();
         let property = column.prop();
         let mut query = Query::of_table(property.link_map.base_table()); // Throws
-        // SAFETY: the text is in its expression, which is alive.
-        let text = unsafe { text.as_bytes() };
         query.fulltext_by_path(property.column, text, Path::of(&property.link_map)); // Throws
         query
     }
@@ -183,8 +181,7 @@ impl Subexpr {
 impl LinkColumns {
     /// The table that the last link leads to.
     pub(super) fn target_table(&self) -> &Table {
-        // SAFETY: the tables of a link map are alive while a query is made.
-        unsafe { Table::from_ref(&self.link_map().target_table()) } // Throws
+        self.link_map().target_table().table() // Throws
     }
 
     /// The column, if there is only one link.
@@ -195,7 +192,7 @@ impl LinkColumns {
 
     /// `link_map().description(state)`
     pub(super) fn links_description(&self) -> Vec<u8> {
-        crate::expr::text::with_empty_state(core::ptr::null_mut(), |state| self.link_map().description(state)) // Throws
+        self.link_map().description() // Throws
     }
 
     /// `column<T>(column)`: a property of the linked objects, or `None` if it has no aggregates.

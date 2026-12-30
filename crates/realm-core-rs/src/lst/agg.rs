@@ -14,27 +14,26 @@ use crate::collection_parent::M;
 use crate::decimal128;
 
 /// `bptree_min_max<Minimum|Maximum>`: the first value that beats the result so far wins.
-fn min_max<E: Element>(tree: &BTree<E>, max: bool) -> Option<Agg> {
+fn min_max<E: Element>(tree: &BTree<E>, max: bool) -> Option<Agg<'_>> {
     let order = if max { Ordering::Greater } else { Ordering::Less };
     let mut best: Option<Agg> = None;
-    let visit = |value, _| {
-        let Some(value) = E::agg(&value) else { return };
+    for ndx in 0..tree.len() {
+        // Throws
+        let Some(value) = E::agg(&tree.get(ndx)) else { continue };
         let better = match &best {
             None => true,
-            // SAFETY: the data of both is in the tree, which does not change.
-            Some(best) => unsafe { value.compare(best) == Some(order) },
+            Some(best) => value.compare(best) == Some(order),
         };
         if better {
             best = Some(value);
         }
-    };
-    tree.for_each(visit); // Throws
+    }
     best
 }
 
 /// `min()`, `max()`, `sum()` or `avg()` of the values in a tree, which is `None` if the collection is
 /// detached. The result is `None` if the type does not have that, and null if there are no values.
-pub(crate) fn aggregate<E: Element>(tree: Option<&BTree<E>>, kind: Aggregate) -> Option<M> {
+pub(crate) fn aggregate<E: Element>(tree: Option<&BTree<E>>, kind: Aggregate) -> Option<M<'_>> {
     if matches!(kind, Aggregate::Min | Aggregate::Max) {
         let best = |tree| min_max::<E>(tree, kind == Aggregate::Max); // Throws
         return E::MINMAX.then(|| tree.and_then(best).map_or(M::NULL, Agg::to_mixed));
@@ -86,7 +85,7 @@ impl Total {
         }
     }
 
-    pub(crate) fn to_mixed(&self) -> M {
+    pub(crate) fn to_mixed(&self) -> M<'static> {
         match self {
             Total::Int(sum) => M::from_int(*sum),
             Total::Double(sum) => Agg::D(*sum).to_mixed(),
@@ -95,7 +94,7 @@ impl Total {
     }
 
     /// The sum divided by `count`, or zero.
-    pub(crate) fn average(&self, count: usize) -> M {
+    pub(crate) fn average(&self, count: usize) -> M<'static> {
         match self {
             Total::Int(_) | Total::Double(_) if count == 0 => Agg::D(0.0).to_mixed(),
             Total::Int(sum) => Agg::D(*sum as f64 / count as f64).to_mixed(),
@@ -110,15 +109,14 @@ impl Total {
 fn bptree_sum<E: Element>(tree: &BTree<E>, kind: SumKind) -> (Total, usize) {
     let mut total = Total::zero(kind);
     let mut count = 0;
-    let visit = |value, _| {
+    tree.for_each(|value, _| {
         let counts = if kind == SumKind::Mixed {
             total.add_mixed(&E::to_mixed(value))
         } else {
             E::agg(&value).is_some_and(|value| total.add(value))
         };
         count += usize::from(counts);
-    };
-    tree.for_each(visit); // Throws
+    }); // Throws
     (total, count)
 }
 

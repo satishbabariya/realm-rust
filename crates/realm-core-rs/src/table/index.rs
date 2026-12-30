@@ -11,6 +11,8 @@ use crate::error_codes::code::InvalidProperty;
 use crate::index_string::{ClusterColumn, StringIndex};
 use crate::throw::{throw, Class};
 use crate::types::Mixed;
+use std::sync::Arc;
+use core::cell::UnsafeCell;
 
 // `IndexType`
 pub(crate) const INDEX_NONE: i32 = 0;
@@ -20,8 +22,43 @@ pub(crate) const INDEX_FULLTEXT: i32 = 2;
 impl Table {
     /// `ClusterColumn(&m_clusters, col_key, type)`
     fn index_column(&self, col_key: i64, fulltext: bool) -> ClusterColumn {
-        // SAFETY: the tree is that of this table, which owns the indexes.
-        unsafe { ClusterColumn::new(&self.clusters, col_key, fulltext) }
+        ClusterColumn::new(self.own_ref().accessor(), col_key, fulltext)
+    }
+}
+
+/// `m_index_accessors`: the search index of each column that has one. Who uses an index has a share of it.
+pub(super) struct IndexAccessors(UnsafeCell<Vec<Option<Arc<StringIndex>>>>);
+
+impl IndexAccessors {
+    pub(super) const fn new() -> Self {
+        IndexAccessors(UnsafeCell::new(Vec::new()))
+    }
+
+    fn list(&self) -> &[Option<Arc<StringIndex>>] {
+        // SAFETY: the callers only copy from it, and that does not change it.
+        unsafe { &*self.0.get() }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.list().len()
+    }
+
+    /// The index of this column, which there must be.
+    pub(super) fn get(&self, col_ndx: usize) -> Option<Arc<StringIndex>> {
+        self.list()[col_ndx].clone()
+    }
+
+    pub(super) fn set(&self, col_ndx: usize, index: Option<StringIndex>) {
+        // SAFETY: the list is not used in another way meanwhile. The old index goes after that.
+        let old = core::mem::replace(unsafe { &mut (&mut *self.0.get())[col_ndx] }, index.map(Arc::new));
+        drop(old);
+    }
+
+    /// The indexes of the columns from `len` on go.
+    pub(super) fn resize(&self, len: usize) {
+        (len..self.len()).for_each(|col_ndx| self.set(col_ndx, None));
+        // SAFETY: the list is not used in another way meanwhile.
+        unsafe { (*self.0.get()).resize(len, None) } // Throws
     }
 }
 
@@ -32,8 +69,7 @@ pub fn refresh_index_accessors(t: &Table) {
     for col_ndx in 0..num_columns {
         let index_ref = t.index_refs.get_ref(col_ndx);
         if index_ref == 0 {
-            // SAFETY: null is always valid, and the column has no index.
-            unsafe { t.set_index(col_ndx, None) }
+            t.index_accessors.set(col_ndx, None);
             continue;
         }
         let col_key = t.leaf_ndx2colkey(col_ndx);
@@ -42,8 +78,7 @@ pub fn refresh_index_accessors(t: &Table) {
         if let Some(index) = t.index(col_ndx) {
             index.refresh(column);
         } else {
-            // SAFETY: the array of refs has that of the index, and stays in the table. There is no old index.
-            unsafe { t.set_index(col_ndx, Some(StringIndex::attach(column, &t.index_refs, col_ndx))) } // Throws
+            t.index_accessors.set(col_ndx, Some(StringIndex::attach(column, t.index_refs, col_ndx))); // Throws
         }
     }
 }
@@ -107,23 +142,18 @@ fn initial_value(col_key: i64, value: Mixed) -> Mixed {
         COL_TYPE_MIXED => value,
         // `default_value(nullable)`
         _ if value.is_null() && nullable => Mixed::NULL,
-        COL_TYPE_STRING if value.is_null() => Mixed::from_text(b""),
-        _ if value.is_null() => Mixed::new(column_type, [0; 2]),
-        COL_TYPE_INT => Mixed::from_int(value.int_val()),
-        // C++ sets only the first byte.
-        COL_TYPE_BOOL => Mixed::from_bool(value.w[0] as u8 != 0),
-        COL_TYPE_STRING if value.get_string().is_null() => Mixed::NULL,
+        _ if value.is_null() => Mixed::zero(column_type),
         _ => value,
     }
 }
 
 /// `void Table::update_indexes(ObjKey, const FieldValues&)`
-pub fn update_indexes(t: &Table, key: i64, values: &StdVec<FieldValue>) {
+pub fn update_indexes(t: &Table, key: i64, values: &[FieldValue]) {
     if crate::obj::key_unresolved(key) {
         return;
     }
     // The values are in the order of their columns.
-    let mut values = values.as_slice().iter().peekable();
+    let mut values = values.iter().peekable();
     for col_ndx in 0..t.index_accessors.len() {
         let field = values.next_if(|field| col_index(field.col_key) == col_ndx);
         let Some(index) = t.index(col_ndx) else { continue };
@@ -168,14 +198,10 @@ pub fn do_add_search_index(t: &Table, col_key: i64, index_type: i32) {
         throw_illegal_operation(c"Index not supported for this property: %1", &[text(t.column_name(col_key))]);
     }
     let column = t.index_column(col_key, index_type == INDEX_FULLTEXT);
-    // SAFETY: the table owns the new index. The array of refs gets its ref, and is in the table.
-    let index_ref = unsafe {
-        let index = StringIndex::create(column, t.allocator()); // Throws
-        index.set_parent(&t.index_refs, col_ndx);
-        let index_ref = index.node_ref();
-        t.set_index(col_ndx, Some(index));
-        index_ref
-    };
+    let index = StringIndex::create(column, t.allocator()); // Throws
+    index.set_parent(t.index_refs, col_ndx);
+    let index_ref = index.node_ref();
+    t.index_accessors.set(col_ndx, Some(index));
     t.index_refs.set(col_ndx, index_ref as i64); // Throws
     populate_search_index(t, col_key); // Throws
 }
@@ -223,8 +249,7 @@ pub fn remove_search_index(t: &Table, col_key: i64) {
     let col_ndx = col_index(col_key);
     let Some(index) = t.index(col_ndx) else { return };
     index.destroy();
-    // SAFETY: null is always valid. The nodes of the old index are gone.
-    unsafe { t.set_index(col_ndx, None) }
+    t.index_accessors.set(col_ndx, None);
     t.index_refs.set(col_ndx, 0); // Throws
     t.set_column_attr(col_key, t.column_attr(col_key) & !(ATTR_INDEXED | ATTR_FULLTEXT_INDEXED)); // Throws
 }
@@ -259,7 +284,7 @@ impl Table {
 }
 
 /// `Table::get_search_index(ColKey)`. Throws if the table does not have the column.
-pub(crate) fn get_search_index(t: &Table, col_key: i64) -> Option<&StringIndex> {
+pub(crate) fn get_search_index(t: &Table, col_key: i64) -> Option<Arc<StringIndex>> {
     t.check_column(col_key); // Throws
     t.index(col_index(col_key))
 }

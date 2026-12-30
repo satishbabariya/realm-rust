@@ -2,7 +2,7 @@
 
 use super::path::{ColumnKey, Elem};
 use super::*;
-use crate::abi::array::Array;
+use crate::array::Array;
 use crate::btree::BTree;
 use crate::cluster::Cluster;
 use crate::collection_parent::elem::{MixE, StrE};
@@ -14,7 +14,7 @@ use crate::obj::Obj;
 use crate::obj_list::ObjList;
 use crate::table::columns::{get_opposite_column, get_opposite_table};
 use crate::table::Table;
-use crate::types::{data_type as dt, Mixed, TableRef};
+use crate::types::{Mixed, TableRef};
 
 /// `LinkMap`
 #[derive(Default)]
@@ -44,8 +44,7 @@ impl Clone for LinkMap {
 
 /// A table of a link map. Its tables are alive while the query is used, so the ref is not checked.
 fn table(t: &TableRef) -> &Table {
-    // SAFETY: the tables of a link map are tables of the group of the query, which is alive while it is used.
-    unsafe { Table::from_ptr(t.table) }
+    t.accessor()
 }
 
 impl LinkMap {
@@ -149,12 +148,12 @@ impl LinkMap {
         }
     }
 
-    /// `description(state)`
-    pub(crate) fn description(&self, state: &mut State) -> Vec<u8> {
+    /// `description(state)`, which does not need the state
+    pub(crate) fn description(&self) -> Vec<u8> {
         let mut s = Vec::new();
         for (i, key) in self.keys.iter().enumerate() {
-            if let Some(t) = self.tables.get(i).filter(|t| !t.table.is_null()) {
-                s.extend(state.column_name(table(t), key.col));
+            if let Some(t) = self.tables.get(i).filter(|t| !t.is_null()) {
+                s.extend(crate::serializer::column_name(table(t), key.col));
                 if key.has_index() {
                     s.push(b'[');
                     s.extend(key.index.text());
@@ -241,13 +240,12 @@ impl LinkMap {
                 }
                 Elem::Key(key) => {
                     assert!(is_dictionary(col));
-                    let key = Mixed::from_text(key);
-                    // SAFETY: the object has this dictionary, and the key is a text of this.
-                    let found = unsafe {
-                        Dictionary::with_updated_owner(core::ptr::from_ref(&obj).cast(), col, |dict| dict.try_get(&key))
-                    }; // Throws
+                    let key = Mixed::text(Some(key));
+                    let found = Dictionary::with_updated_owner(&obj, col, |dict| {
+                        dict.try_get(&key).map(|value| value.int_val())
+                    }); // Throws
                     if let Some(link) = found {
-                        if !self.map_links_key(column + 1, link.int_val(), f) {
+                        if !self.map_links_key(column + 1, link, f) {
                             return false;
                         }
                     }
@@ -281,34 +279,27 @@ impl LinkMap {
         let col = key.col;
         let leaf = self.leaf();
         if is_collection(col) {
-            let r#ref = leaf.array().get_ref(row);
-            if r#ref == 0 {
-                return;
-            }
+            let Some(r#ref) = leaf.array().node_at(row) else { return };
             let alloc = leaf.array().allocator();
             if is_dictionary(col) {
-                // SAFETY: the ref is that of the dictionary of the object, which has a tree of keys and one of values.
-                let (keys, values) = unsafe {
-                    let mut top = Array::new(alloc);
-                    top.init_from_ref(r#ref);
-                    (BTree::<StrE>::at(alloc, top.get_ref(0)), BTree::<MixE>::at(alloc, top.get_ref(1)))
-                };
+                let mut top = Array::new(alloc);
+                top.init_from_ref(r#ref);
+                let keys = BTree::<StrE>::at(alloc, top.child_at(0));
+                let values = BTree::<MixE>::at(alloc, top.child_at(1));
                 let range = if let Elem::Key(k) = &key.index {
-                    // SAFETY: the text of the key is in this.
-                    let Some(ndx) = (unsafe { keys.find(Mixed::from_text(k).get_string()) }) else { return };
+                    let Some(ndx) = keys.find(Mixed::text(Some(k)).bytes()) else { return };
                     ndx..ndx + 1
                 } else {
                     0..values.len()
                 };
                 for ndx in range {
                     let m = values.get(ndx);
-                    if m.is_type(dt::TYPED_LINK) && !self.map_links_key(column + 1, m.link().key, f) {
+                    if m.as_link().is_some_and(|link| !self.map_links_key(column + 1, link.key, f)) {
                         break;
                     }
                 }
             } else {
-                // SAFETY: the ref is that of the list or set of the object.
-                let links = unsafe { BTree::<KeyE>::at(alloc, r#ref) };
+                let links = BTree::<KeyE>::at(alloc, r#ref);
                 let size = links.len();
                 let range = match key.index {
                     Elem::Index(NPOS) => size.saturating_sub(1)..size,

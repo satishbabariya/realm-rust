@@ -147,14 +147,10 @@ pub(super) fn advance_observed(transaction: &Transaction, info: &mut Transaction
 }
 
 /// `parse(transaction, info, begin, end)`: adds the changes between two versions, which the history must have.
-///
-/// # Safety
-/// The history must have these versions.
-pub(super) unsafe fn parse(transaction: &Transaction, info: &mut TransactionChangeInfo, begin: u64, end: u64) {
+pub(super) fn parse(transaction: &Transaction, info: &mut TransactionChangeInfo, begin: u64, end: u64) {
     if !info.is_empty() {
         let mut observer = TransactLogObserver::new(info);
         let mut parse = |input: &mut dyn BlockStream<'_>| parse_transact_log(input, &mut observer);
-        // SAFETY: same contract.
-        unsafe { transaction.parse_history(&mut parse, begin, end) } // Throws
+        transaction.parse_history(&mut parse, begin, end) // Throws
     }
 }

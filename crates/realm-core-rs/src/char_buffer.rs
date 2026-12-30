@@ -20,20 +20,6 @@ pub struct CharArray(*mut u8);
 impl CharArray {
     pub(crate) const NULL: CharArray = CharArray(ptr::null_mut());
 
-    /// `new char[size]`: the bytes are not initialized.
-    pub(crate) fn uninit(size: usize) -> Self {
-        // SAFETY: any size is valid.
-        CharArray(unsafe { operator_new_array(size) }) // Throws
-    }
-
-    /// The array at an address, or null.
-    ///
-    /// # Safety
-    /// `array` must be null or from `new char[]`, and this owns it from now on.
-    pub(crate) unsafe fn from_raw(array: *mut u8) -> Self {
-        CharArray(array)
-    }
-
     /// `new char[size]()`
     pub(crate) fn zeroed(size: usize) -> Self {
         // SAFETY: the array has `size` bytes.

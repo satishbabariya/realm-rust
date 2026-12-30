@@ -16,9 +16,7 @@ use crate::db::p_bytes;
 use crate::error_codes::code;
 use crate::group::throw_no_such_table;
 use crate::obj::Obj;
-use crate::table::Table;
 use crate::throw::{throw_format, Class};
-use crate::transaction::group_get_table;
 use crate::transaction::import::import_obj;
 
 /// `TableKey()`
@@ -60,9 +58,8 @@ impl Object {
 
     /// `Object(realm, obj)`
     ///
-    /// # Safety
     /// `obj` must be an object of `realm`, or one without a table.
-    pub(crate) unsafe fn new(realm: &RealmRef, obj: Obj) -> Self {
+    pub(crate) fn new(realm: &RealmRef, obj: Obj) -> Self {
         let class = if obj.truthy() { obj.table().key() } else { NULL_TABLE_KEY }; // Throws
         Object { notifier: None, realm: Some(realm.clone()), obj, class }
     }
@@ -72,22 +69,16 @@ impl Object {
         let schema = realm.schema();
         let class = schema.find(class_name).unwrap_or_else(|| throw_no_such_table());
         let transaction = realm.transaction(); // Throws
-        // SAFETY: the table and its objects are those of the realm.
-        unsafe {
-            let table = group_get_table(transaction.group().as_ptr(), class.table_key); // Throws
-            Self::new(realm, Table::from_ref(&table).clusters.get(key)) // Throws
-        }
+        let table = transaction.group().table_ref(class.table_key); // Throws
+        Self::new(realm, table.table().clusters.get(key)) // Throws
     }
 
     /// `freeze(frozen_realm)`: the same object in another realm, or an object without a table if it is
     /// not there.
     pub(crate) fn freeze(&self, realm: &RealmRef) -> Self {
         let transaction = realm.transaction(); // Throws
-        // SAFETY: the object is one of a transaction that is alive, and the copy is one of this transaction.
-        unsafe {
-            let copy = import_obj(transaction.group(), &self.obj); // Throws
-            Self::new(realm, copy.unwrap_or(Obj::null())) // Throws
-        }
+        let copy = import_obj(transaction.group(), &self.obj); // Throws
+        Self::new(realm, copy.unwrap_or(Obj::null())) // Throws
     }
 
     /// The realm. The accessor must have had an object.

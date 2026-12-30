@@ -5,8 +5,8 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::btree::BTree;
-use crate::libstdcxx::VecCell;
 use crate::lst::key::KeyE;
+use crate::vec_cell::VecCell;
 
 /// `ObjKey::is_unresolved()`
 pub(crate) fn is_unresolved(key: i64) -> bool {
@@ -14,7 +14,7 @@ pub(crate) fn is_unresolved(key: i64) -> bool {
 }
 
 /// `ObjCollectionBase::m_unresolved`: the real indices of the unresolved links, in order.
-#[repr(transparent)]
+#[derive(Clone)]
 pub struct Unresolved(VecCell<usize>);
 
 impl Unresolved {
@@ -28,10 +28,6 @@ impl Unresolved {
 
     pub(crate) fn clear(&self) {
         self.0.clear();
-    }
-
-    pub(crate) fn copy_from(&self, other: &Self) {
-        self.0.copy_from(&other.0); // Throws
     }
 
     /// `_impl::update_unresolved(m_unresolved, tree)`: finds the links again.

@@ -7,7 +7,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::mem::offset_of;
 
 pub(crate) mod parser;
 
@@ -79,7 +78,6 @@ impl TransactLog {
 }
 
 /// A C++ `StableIndex`.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct StableIndex {
     is_column: bool,
@@ -139,12 +137,6 @@ impl PartialEq for StableIndex {
     }
 }
 
-const _: () = {
-    assert!(size_of::<StableIndex>() == L::StableIndex_SIZE);
-    assert!(offset_of!(StableIndex, is_column) == L::StableIndex_m_is_column);
-    assert!(offset_of!(StableIndex, col_index) == L::StableIndex_m_col_index);
-    assert!(offset_of!(StableIndex, salt) == L::StableIndex_m_salt);
-};
 
 /// `TransactLogParser::parser_error()`
 fn parser_error() -> ! {

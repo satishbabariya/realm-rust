@@ -38,11 +38,12 @@ pub(crate) mod log_ints;
 pub(crate) mod unsigned_ints;
 mod ostream;
 mod printable;
+#[cfg(not(test))]
 pub(crate) mod types;
 #[cfg(not(test))]
 pub(crate) mod libstdcxx;
 pub(crate) mod string_data;
-pub(crate) mod utilities;
+mod vec_cell;
 pub(crate) mod base64;
 #[cfg(not(test))]
 pub(crate) mod unicode;
@@ -87,7 +88,6 @@ pub(crate) mod cluster;
 #[cfg(not(test))]
 pub(crate) mod dictionary;
 #[cfg(not(test))]
-pub(crate) mod query_engine;
 #[cfg(not(test))]
 pub(crate) mod leaf;
 pub(crate) mod needles;
@@ -159,8 +159,6 @@ pub(crate) mod spec;
 #[cfg(not(test))]
 pub(crate) mod alloc;
 #[cfg(not(test))]
-mod header_inline;
-#[cfg(not(test))]
 pub(crate) mod table_ref;
 #[cfg(not(test))]
 pub(crate) mod obj_list;
@@ -178,14 +176,11 @@ pub(crate) mod collection;
 pub(crate) mod char_buffer;
 mod json;
 #[cfg(not(test))]
-mod mixed_value;
-#[cfg(not(test))]
 mod path_element;
 mod rb_tree;
 #[cfg(not(test))]
 mod shared_ptr;
 #[cfg(not(test))]
-pub(crate) mod uri;
 #[cfg(not(test))]
 pub(crate) mod file;
 #[cfg(not(test))]

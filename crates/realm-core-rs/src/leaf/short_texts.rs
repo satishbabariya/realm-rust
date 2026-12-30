@@ -1,11 +1,13 @@
 //! `ArrayStringShort`: texts of at most 63 bytes, in blocks of the same size.
 
+use crate::alloc::AllocRef;
 use core::ops::Range;
 
 use super::child::Accessor;
-use crate::abi::array::{Array, ArrayCell, NodeView};
+use crate::array::{Array, ArrayCell, NodeView};
 use crate::abi::layout as L;
 use crate::short_string::{block_width, decode, encode, widen};
+use crate::types::NodeRef;
 
 /// The width of the array is that of a block in bytes. At width 0, every element is the default.
 pub(crate) struct ShortTexts {
@@ -15,11 +17,8 @@ pub(crate) struct ShortTexts {
 }
 
 impl ShortTexts {
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(crate) unsafe fn new(alloc: *const u8, nullable: bool) -> Self {
-        // SAFETY: same contract.
-        ShortTexts { array: unsafe { Array::new(alloc) }, nullable }
+    pub(crate) fn new(alloc: AllocRef, nullable: bool) -> Self {
+        ShortTexts { array: Array::new(alloc), nullable }
     }
 
     /// The array, for code that needs only that.
@@ -117,16 +116,14 @@ impl ShortTexts {
     }
 }
 
-// SAFETY: this is what the array asks for.
-unsafe impl Accessor for ShortTexts {
+impl Accessor for ShortTexts {
     fn root(&self) -> &Array {
         &self.array
     }
     fn root_mut(&mut self) -> &mut Array {
         &mut self.array
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.array.init_from_ref(r#ref) }
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.array.init_from_ref(r#ref)
     }
 }

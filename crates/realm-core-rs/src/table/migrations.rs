@@ -8,13 +8,12 @@ use crate::cluster_tree::Step;
 use crate::collection_parent::elem::{BinE, MixE, StrE};
 use crate::collection_parent::set_t::Set;
 use crate::dictionary::Dictionary;
-use crate::libstdcxx::LocalVec;
 use crate::obj::Obj;
 use crate::set::resort_all;
 
 /// Runs `migrate` with each object and each of the columns that `is_old` picks.
 fn migrate_columns(t: &Table, is_old: impl Fn(i64) -> bool, migrate: impl Fn(&Obj, i64)) {
-    let mut col_keys = LocalVec::new();
+    let mut col_keys = Vec::new();
     for col_key in (0..t.public_column_count()).map(|spec_ndx| t.spec_ndx2colkey(spec_ndx)) {
         if is_old(col_key) {
             col_keys.push(col_key); // Throws
@@ -44,8 +43,7 @@ pub fn migrate_sets_and_dictionaries(t: &Table) {
         if is_set(col_key) {
             Set::<MixE>::with_owner(obj, col_key, Set::<MixE>::migrate); // Throws
         } else {
-            // SAFETY: the object is constructed, and the column has dictionaries.
-            unsafe { Dictionary::with_updated_owner(obj, col_key, Dictionary::migrate) }; // Throws
+            Dictionary::with_updated_owner(obj, col_key, Dictionary::migrate); // Throws
         }
     });
 }

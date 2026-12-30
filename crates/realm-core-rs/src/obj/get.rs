@@ -1,19 +1,17 @@
 //! Reading the values of an object.
 
 use super::*;
-use crate::abi::array::NodeView;
-use crate::array::get_from_header;
+use crate::array::NodeView;
 use crate::cluster::leaf_kind;
 use crate::leaf::{binary_in, text_in, Accessor, Leaf};
+use crate::types::NodeRef;
 
 impl Obj {
-    /// The ref in the slot of a column.
-    ///
-    /// # Safety
-    /// The accessor must be up to date, and its table must have a column with this index.
-    pub(super) unsafe fn column_ref(&self, idx: u32) -> usize {
-        // SAFETY: the memory is that of the cluster of the object.
-        unsafe { get_from_header(self.mem.get().addr, idx as usize + 1) as usize }
+    /// The leaf of a column. The accessor must be up to date.
+    pub(super) fn column_ref(&self, idx: u32) -> NodeRef {
+        // SAFETY: the memory is that of the cluster of the object, which does not change here.
+        let cluster = unsafe { NodeView::at(self.mem.get(), self.unchecked_table().allocator()) };
+        cluster.child_at(idx as usize + 1)
     }
 
     /// The node of the leaf of a column. The accessor must be up to date.
@@ -26,20 +24,18 @@ impl Obj {
     pub(super) fn current_leaf(&self, idx: u32) -> Leaf {
         let table = self.unchecked_table();
         let kind = leaf_kind(table.leaf_ndx2colkey(idx as usize)).expect("the column has a valid type");
-        // SAFETY: the memory is that of a cluster of the table, whose leaf for the column has this format. The allocator is
-        // that of the table, which outlives the use of the object.
-        unsafe {
-            let mut leaf = Leaf::new(kind, table.allocator());
-            leaf.set_spec(&table.clusters, idx as usize);
-            leaf.init_from_ref(self.column_ref(idx)); // Throws
-            leaf
-        }
+        let mut leaf = Leaf::new(kind, table.allocator());
+        leaf.set_spec(table.clusters.owner(), idx as usize);
+        leaf.init_from_ref(self.column_ref(idx)); // Throws
+        leaf
     }
 
     /// What the leaf of a column has. A text or binary value points into it.
-    pub(super) fn field(&self, idx: u32) -> Mixed {
+    pub(super) fn field(&self, idx: u32) -> Mixed<'_> {
         self.refresh(); // Throws
-        self.current_leaf(idx).get_any(self.row.get()) // Throws
+        let leaf = self.current_leaf(idx); // Throws
+        // SAFETY: the data is in the file, not in the accessor of the leaf.
+        unsafe { leaf.get_any(self.row.get()).outliving() }
     }
 
     /// `_get<int64_t>(ColKey::Idx)`: an integer, or the ref of a collection.
@@ -48,24 +44,30 @@ impl Obj {
         self.leaf_node(idx).elements().get(self.row.get())
     }
 
+    /// The root of the collection, for a column of collections.
+    pub(super) fn root_field(&self, idx: u32) -> Option<NodeRef> {
+        // SAFETY: such a column has refs.
+        unsafe { NodeRef::if_ref(self.int_field(idx) as usize) } // Throws
+    }
+
     /// `_get<StringData>(ColKey::Idx)`, for a column of strings
-    pub(super) fn string_field(&self, idx: u32) -> StringData {
+    pub(super) fn string_field(&self, idx: u32) -> Option<&[u8]> {
         self.refresh(); // Throws
         let table = self.table(); // Throws
         if table.is_string_enum(table.leaf_ndx2spec_ndx(idx as usize)) {
-            return self.current_leaf(idx).texts().get(self.row.get()).into();
+            return self.field(idx).bytes(); // Throws
         }
-        text_in(self.leaf_node(idx), self.row.get()).into()
+        text_in(self.leaf_node(idx), self.row.get())
     }
 
     /// `_get<BinaryData>(ColKey::Idx)`, for a column of binaries
-    pub(super) fn binary_field(&self, idx: u32) -> BinaryData {
+    pub(super) fn binary_field(&self, idx: u32) -> Option<&[u8]> {
         self.refresh(); // Throws
-        binary_in(self.leaf_node(idx), self.row.get()).into()
+        binary_in(self.leaf_node(idx), self.row.get())
     }
 
     /// `_get<Mixed>(ColKey::Idx)`, for a column with values of any type: null for a link to a tombstone
-    pub(super) fn mixed_field(&self, idx: u32) -> Mixed {
+    pub(super) fn mixed_field(&self, idx: u32) -> Mixed<'_> {
         let value = self.field(idx); // Throws
         if value.is_unresolved_link() { Mixed::NULL } else { value }
     }
@@ -84,19 +86,19 @@ impl Obj {
     }
 
     /// `get_any(ColKey)`. It throws if the object is not valid, or has no such column.
-    pub(crate) fn value(&self, col: i64) -> Mixed {
+    pub(crate) fn value(&self, col: i64) -> Mixed<'_> {
         let table = self.table(); // Throws
         table.check_column(col); // Throws
         let idx = col_idx(col);
         if col_has(col, ATTR_COLLECTION) {
-            let collection = self.int_field(idx) as usize; // Throws
-            return mixed_ref(collection, table_get_collection_type(table.as_ptr(), col) as i32);
+            let root = self.root_field(idx); // Throws
+            return table_get_collection_type(col).mixed(root);
         }
         // All of them throw as `refresh`.
         match col_type(col) {
             CT_INT if !col_has(col, ATTR_NULLABLE) => Mixed::from_int(self.int_field(idx)),
-            CT_STRING => self.string_field(idx).into(),
-            CT_BINARY => mixed_binary(self.binary_field(idx)),
+            CT_STRING => Mixed::text(self.string_field(idx)),
+            CT_BINARY => Mixed::binary(self.binary_field(idx)),
             CT_MIXED => self.mixed_field(idx),
             CT_LINK => mixed_key(self.link_field(idx)),
             CT_INT | CT_BOOL | CT_FLOAT | CT_DOUBLE | CT_TIMESTAMP | CT_DECIMAL | CT_OBJECTID | CT_UUID => self.field(idx),
@@ -120,11 +122,4 @@ impl Obj {
             leaf => leaf.get_any(row).is_null(),
         }
     }
-}
-
-pub(super) fn mixed_binary(value: BinaryData) -> Mixed {
-    if value.is_null() {
-        return Mixed::NULL;
-    }
-    Mixed::new(data_type::BINARY, [value.data as u64, value.size as u64])
 }

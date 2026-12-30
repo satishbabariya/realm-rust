@@ -17,26 +17,9 @@
 
 #[cfg(not(test))]
 use crate::libstdcxx::LocalVec;
-pub use crate::types::StringData;
 
 #[cfg(test)]
 type LocalVec<T> = Vec<T>;
-
-impl StringData {
-    /// The string's bytes, or `None` for null. Their order is that of
-    /// `operator<(StringData, StringData)`: null first, then `memcmp`, then the
-    /// shorter one.
-    ///
-    /// # Safety
-    /// `data` must be null or readable for `size` bytes, and not modified, during
-    /// `'a`.
-    #[inline]
-    pub unsafe fn as_bytes<'a>(self) -> Option<&'a [u8]> {
-        // SAFETY: the pointer is not null; the rest is the caller's guarantee.
-        (!self.is_null()).then(|| unsafe { core::slice::from_raw_parts(self.data, self.size) })
-    }
-
-}
 
 /// `matchlike<has_alternate_pattern>` from the anonymous namespace: `*` matches any
 /// bytes and `?` one character. `alternate` is the pattern in the other case.
@@ -85,16 +68,6 @@ pub(crate) fn like(text: &[u8], pattern: &[u8], alternate: Option<&[u8]>) -> boo
         p1 = *t;
         p2 = p;
     }
-}
-
-/// `bool StringData::matchlike(const StringData& text, const StringData& pattern) noexcept`
-///
-/// # Safety
-/// The strings must be readable.
-pub unsafe fn matchlike(text: &StringData, pattern: &StringData) -> bool {
-    // SAFETY: same contract.
-    let (text, pattern) = unsafe { (text.as_bytes(), pattern.as_bytes()) };
-    like(text.unwrap_or_default(), pattern.unwrap_or_default(), None)
 }
 
 // --- hashes ---------------------------------------------------------------------

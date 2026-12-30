@@ -2,6 +2,7 @@
 //! `Columns<Lst<Mixed>>`, `Columns<Dictionary>`), `ColumnListSize<T>`, `DictionarySize`,
 //! `ColumnListElementLength<T>`, `ColumnDictionaryKeys` and `CollectionColumnAggregate<T, Operation>`.
 
+use crate::alloc::AllocRef;
 use super::columns::OwnedLeaf;
 use super::nested::PathSearch;
 use super::operators::{SizeOf, SizeOperator};
@@ -13,6 +14,7 @@ use crate::collection_parent::elem::{self as ce, Agg, SumKind};
 use crate::dictionary::Dictionary;
 use crate::table::Table;
 use crate::types::data_type as dt;
+use crate::types::NodeRef;
 
 /// The element type of the `BPlusTree<StorageType>` of a list: `util::Optional<T>` for a nullable column of
 /// `ObjectId`, `Int`, `Bool` and `UUID`.
@@ -67,7 +69,7 @@ impl Storage {
 trait List {
     fn len(&self) -> usize;
     /// `Mixed(list.get(ndx))`
-    fn get(&self, ndx: usize) -> Mixed;
+    fn get(&self, ndx: usize) -> Mixed<'_>;
     /// `op.accumulate(v)` for each `v` that is not null.
     fn accumulate(&self, op: &mut Accumulator);
 }
@@ -77,7 +79,7 @@ impl<E: Element> List for BTree<E> {
         BTree::len(self)
     }
 
-    fn get(&self, ndx: usize) -> Mixed {
+    fn get(&self, ndx: usize) -> Mixed<'_> {
         E::to_mixed(BTree::get(self, ndx)) // Throws
     }
 
@@ -92,15 +94,13 @@ impl<E: Element> List for BTree<E> {
 }
 
 /// Runs `f` with `BPlusTree<StorageType> list(alloc); list.init_from_ref(ref)`.
-fn with_list<R>(storage: Storage, alloc: *const u8, r#ref: usize, f: impl FnOnce(&dyn List) -> R) -> R {
+fn with_list<R>(storage: Storage, alloc: AllocRef, r#ref: NodeRef, f: impl FnOnce(&dyn List) -> R) -> R {
     macro_rules! go {
         ($E:ty) => {
             f(&BTree::<$E>::at(alloc, r#ref))
         };
     }
-    // SAFETY: the allocator is that of the table with the column, and the ref that of a list of the storage type
-    // of the column in its file.
-    unsafe {
+    {
         match storage {
             Storage::Int => go!(ce::I64),
             Storage::OptInt => go!(ce::OptI64E),
@@ -125,8 +125,9 @@ fn with_list<R>(storage: Storage, alloc: *const u8, r#ref: usize, f: impl FnOnce
 
 /// The ref at `ndx` of the list refs. In `list + list` the second list gets the index of the first one, which can
 /// be past its end: C++ reads behind the values there, and this reads no list.
-fn ref_at(refs: &Values, ndx: usize) -> usize {
-    refs.as_slice().get(ndx).map_or(0, |value| value.w[0] as usize)
+fn ref_at(refs: &Values, ndx: usize) -> Option<NodeRef> {
+    // SAFETY: these are the refs that `get_lists` read from the column.
+    refs.as_slice().get(ndx).and_then(|value| unsafe { NodeRef::if_ref(value.int_val() as usize) })
 }
 
 // --- `aggregate_operations` ---
@@ -174,7 +175,8 @@ pub(crate) struct Accumulator {
     op: AggOp,
     /// How `T` sums, if it does.
     kind: Option<SumKind>,
-    best: Option<Agg>,
+    /// The data is where that of [`Values`] is.
+    best: Option<Agg<'static>>,
     total: Total,
     count: usize,
 }
@@ -189,24 +191,24 @@ impl Accumulator {
         Accumulator { op, kind, best: None, total, count: 0 }
     }
 
-    fn accumulate<E: Element>(&mut self, v: &E::V) {
+    fn accumulate<E: Element>(&mut self, v: &E::V<'_>) {
         self.add(E::agg(v), || E::to_mixed(*v));
     }
 
     /// `op.accumulate(value)` for a value that is not null: `value` is it after `valid_for_agg`, and `mixed` gives
     /// it as a `Mixed`, which `Sum<Mixed>` and `Average<Mixed>` add.
-    pub(crate) fn add(&mut self, value: Option<Agg>, mixed: impl FnOnce() -> Mixed) {
+    pub(crate) fn add<'v>(&mut self, value: Option<Agg<'v>>, mixed: impl FnOnce() -> Mixed<'v>) {
         match self.op {
             AggOp::Min | AggOp::Max => {
                 let Some(value) = value else { return };
                 let order = if self.op == AggOp::Min { core::cmp::Ordering::Less } else { core::cmp::Ordering::Greater };
                 let better = match &self.best {
                     None => true,
-                    // SAFETY: the data of both is in the file or the query, which do not change meanwhile.
-                    Some(best) => unsafe { value.compare(best) == Some(order) },
+                    Some(best) => value.compare(best) == Some(order),
                 };
                 if better {
-                    self.best = Some(value);
+                    // SAFETY: the data stays where it is during the evaluation, as said for the field.
+                    self.best = Some(unsafe { value.outliving() });
                 }
             }
             AggOp::Sum | AggOp::Avg => {
@@ -250,7 +252,7 @@ impl Accumulator {
     }
 
     /// `op.result()`
-    pub(crate) fn result(&self) -> Mixed {
+    pub(crate) fn result(&self) -> Mixed<'_> {
         match (self.op, self.total) {
             (AggOp::Min | AggOp::Max, _) => self.best.map_or(Mixed::NULL, Agg::to_mixed),
             (AggOp::Sum, Total::Int(sum)) => Mixed::from_int(sum),
@@ -295,7 +297,7 @@ impl ListBase {
     }
 
     /// `get_alloc()`: that of the target table.
-    fn alloc(&self) -> *const u8 {
+    fn alloc(&self) -> AllocRef {
         self.target().allocator()
     }
 
@@ -318,9 +320,14 @@ impl ListBase {
         obj.int_field(crate::col_key::col_index(self.column) as u32) // Throws
     }
 
+    /// The leaf of the base table, which has the refs of the collections.
+    fn leaf(&self) -> &crate::array::Array {
+        self.leaf.get().expect("set_cluster comes before evaluate").array()
+    }
+
     /// The ref in the leaf of the base table at `row`.
     fn leaf_ref(&self, row: usize) -> i64 {
-        self.leaf.get().expect("set_cluster comes before evaluate").array().get(row)
+        self.leaf().get(row)
     }
 
     /// `get_lists(index, destination)`: the refs of the collections of `row`.
@@ -510,10 +517,7 @@ impl Collection {
                 return;
             }
         }
-        let list_ref = ref_at(&self.list_refs, index.next_sub());
-        if list_ref == 0 {
-            return;
-        }
+        let Some(list_ref) = ref_at(&self.list_refs, index.next_sub()) else { return };
         let element = self.index;
         with_list(self.storage, self.base.alloc(), list_ref, |list| {
             let size = list.len();
@@ -552,7 +556,7 @@ impl Collection {
                 self.evaluate_lists(&mut sub_index, &mut values); // Throws
                 let Of::ListMixed { ctrl, .. } = &mut self.of else { unreachable_code() };
                 for value in values.as_slice() {
-                    // SAFETY: the allocator and the group are those of the tables, and the value is from them.
+                    // SAFETY: the value is from the lists, which do not change during the search.
                     unsafe { ctrl.get_any(*value, 1) }; // Throws
                 }
                 if !sub_index.more() {
@@ -582,17 +586,18 @@ impl Collection {
                     ctrl.path_only_unary_keys = false;
                 }
                 for key in links {
-                    let value = base.target().clusters.get(key).value(base.column); // Throws
+                    let value = base.target().clusters.value(key, base.column); // Throws
                     if !value.is_null() {
                         // SAFETY: as in `evaluate_list_mixed`.
                         unsafe { ctrl.get_any(value, 0) }; // Throws
                     }
                 }
             } else {
-                let r#ref = base.leaf_ref(index.row) as u64;
-                if r#ref != 0 {
+                // SAFETY: a column of dictionaries has refs.
+                let root = unsafe { NodeRef::if_ref(base.leaf_ref(index.row) as usize) };
+                if root.is_some() {
                     // SAFETY: as in `evaluate_list_mixed`.
-                    unsafe { ctrl.get_any(Mixed::new(dt::DICTIONARY, [r#ref, 0]), 0) }; // Throws
+                    unsafe { ctrl.get_any(Mixed::Dictionary(root), 0) }; // Throws
                 }
             }
             if !index.set_size(ctrl.matches.len()) {
@@ -656,11 +661,9 @@ impl Subexpr for Collection {
 
     fn set_base_table(&mut self, table: TableRef) {
         self.base.link_map.set_base_table(table);
-        let alloc = self.base.alloc();
-        let group = table_of(&table).parent_group().map_or(core::ptr::null(), |g| g as *const _);
+        let target = self.base.target().own_ref();
         if let Of::ListMixed { ctrl, .. } | Of::Dictionary { ctrl, .. } = &mut self.of {
-            ctrl.alloc = alloc;
-            ctrl.group = group;
+            ctrl.table = Some(target);
         }
     }
 
@@ -835,9 +838,8 @@ impl Subexpr for ListSize {
         for i in 0..list_refs.len() {
             let list_ref = ref_at(&list_refs, i);
             let size = if self.dictionary {
-                // SAFETY: the ref is 0 or that of a dictionary in the file of the target table.
-                unsafe { crate::collection::get_collection_size_from_ref(list_ref, alloc) }
-            } else if list_ref != 0 {
+                crate::collection::get_collection_size_from_ref(list_ref, alloc)
+            } else if let Some(list_ref) = list_ref {
                 with_list(self.list.storage, alloc, list_ref, |list| list.len()) // Throws
             } else {
                 0
@@ -886,20 +888,13 @@ impl Subexpr for ElementLength {
         let mixed = self.list.storage == Storage::Mixed;
         let mut sizes = Vec::new();
         for i in 0..list_refs.len() {
-            let list_ref = ref_at(&list_refs, i);
-            if list_ref == 0 {
-                continue;
-            }
+            let Some(list_ref) = ref_at(&list_refs, i) else { continue };
             with_list(self.list.storage, alloc, list_ref, |list| {
                 for j in 0..list.len() {
                     let v = list.get(j); // Throws
-                    if mixed {
-                        if !v.is_null() && matches!(v.data_type(), dt::STRING | dt::BINARY) {
-                            sizes.push(v.w[1] as i64);
-                        }
-                    } else {
-                        // The size of a null string or binary is 0.
-                        sizes.push(if v.is_null() { 0 } else { v.w[1] as i64 });
+                    // The size of a null string or binary is 0. A list of any values has only the sizes of those.
+                    if v.bytes().is_some() || !mixed {
+                        sizes.push(v.bytes().unwrap_or_default().len() as i64);
                     }
                 }
             }); // Throws
@@ -926,7 +921,7 @@ impl CollectionAggregate {
     }
 
     /// `do_dictionary_agg(dict)`
-    fn dictionary_aggregate(&self, dictionary: &Dictionary) -> Mixed {
+    fn dictionary_aggregate<'d>(&self, dictionary: &'d Dictionary) -> Mixed<'d> {
         dictionary.aggregate_attached(self.op.aggregate()) // Throws
     }
 
@@ -958,13 +953,12 @@ impl CollectionAggregate {
                 }); // Throws
             }
         } else {
-            let r#ref = base.leaf_ref(index.row) as usize;
-            if r#ref != 0 {
+            if let Some(r#ref) = base.leaf().node_at(index.row) {
                 let table = self.list.get_base_table();
-                let alloc = table_of(&table).allocator().cast_mut();
-                // SAFETY: the ref is that of a dictionary in the file of the base table, whose allocator this is.
-                let value = unsafe { Dictionary::with_ref(alloc, base.column, r#ref, |d| self.dictionary_aggregate(d)) }; // Throws
-                destination.set(0, value);
+                let alloc = table_of(&table).allocator();
+                Dictionary::with_ref(alloc, base.column, r#ref, |dictionary| {
+                    destination.set(0, self.dictionary_aggregate(dictionary)) // Throws
+                })
             } else {
                 self.set_empty(destination, 0);
             }
@@ -1002,7 +996,7 @@ impl Subexpr for CollectionAggregate {
         for i in 0..list_refs.len() {
             let list_ref = ref_at(&list_refs, i);
             let mut op = Accumulator::new(self.op, sum_kind(self.list.data_type()));
-            if list_ref != 0 {
+            if let Some(list_ref) = list_ref {
                 with_list(self.list.storage, alloc, list_ref, |list| list.accumulate(&mut op)); // Throws
             }
             if op.is_null() {
@@ -1067,16 +1061,12 @@ impl Subexpr for DictionaryKeys {
 
     fn evaluate(&mut self, index: &mut Index, destination: &mut Values) {
         let set_keys = |dictionary: &Dictionary, by_ref: bool, destination: &mut Values| {
-            let mut keys = Vec::new();
+            destination.init(true, 0);
             // One of a ref alone has no owner to update from.
             if by_ref {
-                dictionary.for_each_string_key_attached(|key| keys.push(key)) // Throws
+                dictionary.for_each_string_key_attached(|key| destination.push(key)) // Throws
             } else {
-                dictionary.for_each_string_key(|key| keys.push(key)) // Throws
-            }
-            destination.init(true, keys.len()); // Throws
-            for (n, key) in keys.into_iter().enumerate() {
-                destination.set(n, key);
+                dictionary.for_each_string_key(|key| destination.push(key)) // Throws
             }
         };
         if self.link_map.has_links() {
@@ -1091,12 +1081,11 @@ impl Subexpr for DictionaryKeys {
             let obj = table_of(&target).clusters.get(self.links[index.next_sub()]); // Throws
             Dictionary::with_owner(&obj, self.column, |d| set_keys(d, false, destination)); // Throws
         } else {
-            let r#ref = self.leaf.get().expect("set_cluster comes before evaluate").array().get(index.row) as usize;
-            if r#ref != 0 {
+            let leaf = self.leaf.get().expect("set_cluster comes before evaluate");
+            if let Some(r#ref) = leaf.array().node_at(index.row) {
                 let base = self.link_map.base_table();
-                let alloc = table_of(&base).allocator().cast_mut();
-                // SAFETY: the ref is that of a dictionary with strings for keys in the file of the base table.
-                unsafe { Dictionary::with_ref(alloc, self.column, r#ref, |d| set_keys(d, true, destination)) }; // Throws
+                let alloc = table_of(&base).allocator();
+                Dictionary::with_ref(alloc, self.column, r#ref, |d| set_keys(d, true, destination)); // Throws
             }
         }
     }

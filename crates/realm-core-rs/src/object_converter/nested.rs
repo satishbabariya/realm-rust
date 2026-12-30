@@ -3,15 +3,13 @@
 use super::{compare, nested_type, ValueConverter};
 use crate::collection::base::CollectionType;
 use crate::dictionary::{string_bytes, Dictionary};
-use crate::libstdcxx::LocalVec;
 use crate::lst::mixed::LstMixed;
 use crate::path_element::PathElement;
 use crate::types::{data_type, Mixed};
 
 /// Runs `f` with the element of a path for a key of a live dictionary.
 fn with_element<R>(key: &Mixed, f: impl FnOnce(&PathElement) -> R) -> R {
-    // SAFETY: the data of the key is in the dictionary.
-    PathElement::with_key(unsafe { string_bytes(key) }, f) // Throws
+    PathElement::with_key(string_bytes(key), f) // Throws
 }
 
 fn is_link_to_deleted_object(src_value: &Mixed, converted: &Mixed) -> bool {
@@ -40,7 +38,7 @@ pub(crate) fn handle_list_in_mixed(this: &ValueConverter<'_>, src: &LstMixed, ds
 
     // Replace the differing elements.
     let common_end = src_end.min(dst_end);
-    let mut dst_to_erase = LocalVec::<usize>::new();
+    let mut dst_to_erase = Vec::<usize>::new();
     for ndx in start..common_end {
         let src_value = src.get(ndx); // Throws
         let dst_value = dst.get(ndx); // Throws
@@ -59,8 +57,7 @@ pub(crate) fn handle_list_in_mixed(this: &ValueConverter<'_>, src: &LstMixed, ds
             if is_link_to_deleted_object(&src_value, &converted.converted_value) {
                 dst_to_erase.push(ndx);
             } else {
-                // SAFETY: the data of the value is in the source.
-                unsafe { dst.set(ndx, converted.converted_value) };
+                dst.set(ndx, converted.converted_value);
             }
         }
     }
@@ -80,8 +77,7 @@ pub(crate) fn handle_list_in_mixed(this: &ValueConverter<'_>, src: &LstMixed, ds
         } else {
             let converted = this.convert(src_value, None);
             if !is_link_to_deleted_object(&src_value, &converted.converted_value) {
-                // SAFETY: the data of the value is in the source.
-                unsafe { dst.insert(ndx, converted.converted_value) };
+                dst.insert(ndx, converted.converted_value);
             }
         }
     }
@@ -94,8 +90,8 @@ pub(crate) fn handle_list_in_mixed(this: &ValueConverter<'_>, src: &LstMixed, ds
 /// `void handle_dictionary_in_mixed(Dictionary&, Dictionary&) const`: makes the second dictionary
 /// equal the first one.
 pub fn handle_dictionary_in_mixed(this: &ValueConverter<'_>, src: &Dictionary, dst: &Dictionary) {
-    let mut to_insert = LocalVec::<usize>::new();
-    let mut to_delete = LocalVec::<usize>::new();
+    let mut to_insert = Vec::<usize>::new();
+    let mut to_delete = Vec::<usize>::new();
     let mut src_ndx = 0;
     let mut dst_ndx = 0;
     while src_ndx < src.len() && dst_ndx < dst.len() {
@@ -144,8 +140,7 @@ pub fn handle_dictionary_in_mixed(this: &ValueConverter<'_>, src: &Dictionary, d
         } else {
             let mut is_converted = false;
             let converted = this.convert(value, Some(&mut is_converted));
-            // SAFETY: the data of the key and the value is in the source.
-            unsafe { dst.insert(key, if is_converted { converted.converted_value } else { value }) };
+            dst.insert(key, if is_converted { converted.converted_value } else { value });
         }
     }
 }
@@ -194,8 +189,7 @@ pub(crate) fn check_if_list_elements_match(
 
 /// `check_if_dictionary_elements_match`, for the key of a live dictionary.
 fn dictionary_elements_match(this: &ValueConverter<'_>, src: &Dictionary, dst: &Dictionary, key: &Mixed) -> bool {
-    // SAFETY: the data of the key is in the dictionary.
-    let (src_value, dst_value) = unsafe { (src.get(key), dst.get(key)) }; // Throws
+    let (src_value, dst_value) = (src.get(key), dst.get(key)); // Throws
     if compare(&src_value, &dst_value) != 0 {
         return false;
     }

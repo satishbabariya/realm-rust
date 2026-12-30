@@ -97,16 +97,10 @@ impl Transaction {
     }
 
     /// `parse_history(observer, begin, end)`: the observer gets the changes between the two versions.
-    ///
-    /// # Safety
     /// The history must have these versions.
-    pub(crate) unsafe fn parse_history(&self, observer: Observer<'_>, begin: u64, end: u64) {
+    pub(crate) fn parse_history(&self, observer: Observer<'_>, begin: u64, end: u64) {
         let history = self.history().expect("the transaction has a history"); // Throws
-        // SAFETY: same contract. The group of the history is this one.
-        let mut changes = unsafe {
-            history.ensure_updated(self.version()); // Throws
-            ChangesetStream::new(history, begin, end)
-        };
-        observer(&mut changes); // Throws
+        history.ensure_updated(self.version()); // Throws
+        observer(&mut ChangesetStream::new(history, begin, end)); // Throws
     }
 }

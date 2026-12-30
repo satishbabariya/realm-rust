@@ -15,13 +15,13 @@ use crate::path_element::PathElement;
 use crate::types::Mixed;
 
 /// A value that is no container.
-fn scalar(value: &Json) -> Option<Mixed> {
+fn scalar(value: &Json) -> Option<Mixed<'_>> {
     Some(match value {
         Json::Null => Mixed::NULL,
         Json::Boolean(value) => Mixed::from_bool(*value),
         Json::Integer(value) => Mixed::from_int(*value),
-        Json::Double(value) => Mixed::from_double(*value),
-        Json::String(text) => Mixed::from_text(text.as_bytes()),
+        Json::Double(value) => Mixed::Double(*value),
+        Json::String(text) => Mixed::text(Some(text.as_bytes())),
         Json::Array(_) | Json::Object(_) => return None,
     })
 }
@@ -30,8 +30,7 @@ fn insert_members(dict: &Dictionary, members: &BTreeMap<String, Json>) {
     for (key, value) in members {
         let key = key.as_bytes();
         if let Some(value) = scalar(value) {
-            // SAFETY: the document has the data of both.
-            unsafe { dict.insert(Mixed::from_text(key), value) }; // Throws
+            dict.insert(Mixed::text(Some(key)), value); // Throws
             continue;
         }
         PathElement::with_key(key, |key| match value {
@@ -62,8 +61,7 @@ fn add_elements(list: &LstMixed, elements: &[Json]) {
             }
             value => {
                 if let Some(value) = scalar(value) {
-                    // SAFETY: the document has the data of the value.
-                    unsafe { list.insert(ndx, value) }; // Throws
+                    list.insert(ndx, value); // Throws
                 }
             }
         }
@@ -72,9 +70,8 @@ fn add_elements(list: &LstMixed, elements: &[Json]) {
 
 /// `Obj& Obj::set_json(ColKey col_key, StringData json)`
 ///
-/// # Safety
 /// The column must be one of the table of the object.
-pub(crate) unsafe fn obj_set_json(obj: &mut Obj, col: i64, json: &[u8]) {
+pub(crate) fn obj_set_json(obj: &mut Obj, col: i64, json: &[u8]) {
     let Some(document) = Json::parse(json) else {
         throw_invalid_argument(L::ErrorCodes_MalformedJson, b"Illegal json");
     };

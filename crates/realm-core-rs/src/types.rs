@@ -1,97 +1,98 @@
 //! Small C++ value types that many units pass around, defined once.
 //!
-//! Each one is trivially copyable in C++. `#[repr(C)]` gives the same calling
-//! convention here: 16-byte types travel in two registers, `Mixed` in memory. They
-//! hold borrowed or unowned pointers: having one says nothing about whether the
-//! pointer may be read. This module needs no C++, so unit tests build it.
-#![forbid(unsafe_code)]
+//! This module needs no C++, so unit tests build it.
+#![deny(clippy::undocumented_unsafe_blocks)]
+
+use core::slice;
+
+use crate::abi::decimal::Decimal128;
+use crate::object_id::ObjectId;
+use crate::uuid::Uuid;
 
 #[cfg_attr(test, allow(unused_imports))]
 pub use crate::printable::Printable;
 
-/// `realm::StringData`. A null `data` is `realm::null()`, which differs from `""`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct StringData {
-    pub data: *const u8,
-    pub size: usize,
+/// The bytes of a `realm::StringData` or `realm::BinaryData`, or `None` for null, whose address is null.
+///
+/// # Safety
+/// `data` must be null or readable for `size` bytes, which must not change during `'a`.
+#[inline]
+pub unsafe fn bytes_at<'a>(data: *const u8, size: usize) -> Option<&'a [u8]> {
+    // SAFETY: the pointer is not null; the rest is the same contract.
+    (!data.is_null()).then(|| unsafe { slice::from_raw_parts(data, size) })
 }
 
-/// `realm::BinaryData`. A null `data` is null, as in [`StringData`].
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct BinaryData {
-    pub data: *const u8,
-    pub size: usize,
-}
+#[cfg(not(test))]
+pub(crate) use crate::table_ref::TableRef;
 
-impl StringData {
-    pub const NULL: StringData = StringData { data: core::ptr::null(), size: 0 };
+/// The ref of a node.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NodeRef(usize);
 
-    /// The address and the length of `bytes`.
-    pub const fn of(bytes: &[u8]) -> StringData {
-        StringData { data: bytes.as_ptr(), size: bytes.len() }
+impl NodeRef {
+    /// # Safety
+    /// `ref` must be that of a node of the kind of each accessor that gets this, in its allocator. The node must be there when they
+    /// use it.
+    #[inline]
+    pub(crate) unsafe fn new(r#ref: usize) -> Self {
+        assert!(r#ref != 0 && r#ref & 1 == 0, "a ref is an even number");
+        NodeRef(r#ref)
+    }
+
+    /// The same for a number that says that there is no node if it is 0 or odd.
+    ///
+    /// # Safety
+    /// As for [`new`](Self::new).
+    #[inline]
+    pub(crate) unsafe fn if_ref(number: usize) -> Option<Self> {
+        (number != 0 && number & 1 == 0).then_some(NodeRef(number))
     }
 
     #[inline]
-    pub fn is_null(self) -> bool {
-        self.data.is_null()
+    pub(crate) fn get(self) -> usize {
+        self.0
     }
 }
 
-impl BinaryData {
-    pub const NULL: BinaryData = BinaryData { data: core::ptr::null(), size: 0 };
+/// `realm::MemRef`: the address and the ref of a node, or null.
+#[derive(Clone, Copy)]
+pub(crate) struct MemRef {
+    addr: *mut u8,
+    r#ref: usize,
+}
 
-    pub fn is_null(&self) -> bool {
-        self.data.is_null()
+impl MemRef {
+    pub(crate) const NULL: Self = MemRef { addr: core::ptr::null_mut(), r#ref: 0 };
+
+    /// # Safety
+    /// This must be a node of the kind of each accessor that gets it, in its allocator. The node must be there when they use it.
+    #[inline]
+    pub(crate) unsafe fn new(addr: *mut u8, r#ref: usize) -> Self {
+        MemRef { addr, r#ref }
+    }
+
+    #[inline]
+    pub(crate) fn addr(self) -> *mut u8 {
+        self.addr
+    }
+
+    #[inline]
+    pub(crate) fn node_ref(self) -> usize {
+        self.r#ref
+    }
+
+    /// The ref of the node, which there must be.
+    pub(crate) fn node(self) -> NodeRef {
+        // SAFETY: this is what `new` asks for.
+        unsafe { NodeRef::new(self.r#ref) }
     }
 }
 
-/// `realm::TableRef` and `realm::ConstTableRef`: the table and the allocator's
-/// instance version when the ref was made. The ref is stale once they differ.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct TableRef {
-    pub table: *mut u8,
-    pub version: u64,
-}
-
-impl TableRef {
-    pub const NULL: TableRef = TableRef { table: core::ptr::null_mut(), version: 0 };
-}
-
-/// `realm::MemRef`: a node's address and its ref in the file.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MemRef {
-    pub addr: *mut u8,
-    pub r#ref: usize,
-}
-
-/// `std::string_view`, whose libstdc++ layout puts the length first.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct StringView {
-    pub len: usize,
-    pub data: *const u8,
-}
-
-/// `realm::Timestamp`.
-#[repr(C)]
-#[derive(Clone, Copy)]
+/// A point in time, from the start of 1970. Both parts have the same sign.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Timestamp {
     pub seconds: i64,
     pub nanoseconds: i32,
-    pub is_null: bool,
-}
-
-/// `realm::util::FunctionRef<Sig>`: a borrowed callable and the function that
-/// calls it. The signature is erased, so only a caller that knows it may use `call`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct FunctionRef {
-    pub obj: *mut u8,
-    pub call: *const u8,
 }
 
 /// `realm::DataType::Type`.
@@ -112,89 +113,195 @@ pub mod data_type {
     pub const LIST: i32 = 19;
     pub const SET: i32 = 20;
     pub const DICTIONARY: i32 = 21;
+    /// The type of a value in a query.
+    pub const TYPE_OF_VALUE: i32 = 18;
 }
 
-/// `realm::Mixed`: the data type plus one (0 is null), then a 16-byte payload.
-///
-/// `_pad` is real C++ padding. It is a field so that copies keep it, because a
-/// `Mixed` can be copied into memory that reaches the file.
-#[repr(C)]
+/// A value of any type, or null. The data of a string or a binary is somewhere else, such as in the file or in an argument, and
+/// stays there during `'a`.
 #[derive(Clone, Copy)]
-pub struct Mixed {
-    pub m_type: u32,
-    pub _pad: u32,
-    pub w: [u64; 2],
+pub enum Mixed<'a> {
+    Null,
+    Int(i64),
+    Bool(bool),
+    Float(f32),
+    Double(f64),
+    String(&'a [u8]),
+    Binary(&'a [u8]),
+    Timestamp(Timestamp),
+    Decimal(Decimal128),
+    ObjectId(ObjectId),
+    Uuid(Uuid),
+    /// The key of an object of the table that the column links to.
+    Link(i64),
+    TypedLink(ObjLink),
+    /// The type of a value in a query: a bit for each type that it can be.
+    TypeOfValue(i64),
+    /// A nested collection, with its root if it has nodes.
+    List(Option<NodeRef>),
+    Set(Option<NodeRef>),
+    Dictionary(Option<NodeRef>),
 }
 
-impl Mixed {
-    pub const NULL: Mixed = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
+/// Methods that give the value if it has this type, and `None` for null and for any other type.
+macro_rules! as_type {
+    ($($name:ident: $variant:ident => $type:ty;)*) => {$(
+        #[inline]
+        pub(crate) const fn $name(&self) -> Option<$type> {
+            match *self {
+                Mixed::$variant(value) => Some(value),
+                _ => None,
+            }
+        }
+    )*};
+}
 
-    pub const fn new(data_type: i32, w: [u64; 2]) -> Mixed {
-        Mixed { m_type: (data_type + 1) as u32, _pad: 0, w }
+impl<'a> Mixed<'a> {
+    pub const NULL: Mixed<'static> = Mixed::Null;
+
+    as_type! {
+        as_int: Int => i64;
+        as_bool: Bool => bool;
+        as_float: Float => f32;
+        as_double: Double => f64;
+        as_timestamp: Timestamp => Timestamp;
+        as_decimal: Decimal => Decimal128;
+        as_object_id: ObjectId => ObjectId;
+        as_uuid: Uuid => Uuid;
+        as_link: TypedLink => ObjLink;
     }
-    pub const fn from_int(value: i64) -> Mixed {
-        Mixed::new(data_type::INT, [value as u64, 0])
+
+    pub const fn from_int(value: i64) -> Self {
+        Mixed::Int(value)
     }
-    pub const fn from_bool(value: bool) -> Mixed {
-        Mixed::new(data_type::BOOL, [value as u64, 0])
+    pub const fn from_bool(value: bool) -> Self {
+        Mixed::Bool(value)
     }
-    pub const fn from_double(value: f64) -> Mixed {
-        Mixed::new(data_type::DOUBLE, [value.to_bits(), 0])
+    /// A string, or null.
+    pub fn text(text: Option<&'a [u8]>) -> Self {
+        text.map_or(Mixed::Null, Mixed::String)
     }
-    /// It points to `value`, but does not borrow it.
-    pub fn from_text(value: &[u8]) -> Mixed {
-        Mixed::new(data_type::STRING, [value.as_ptr() as u64, value.len() as u64])
+    /// A binary, or null.
+    pub fn binary(bytes: Option<&'a [u8]>) -> Self {
+        bytes.map_or(Mixed::Null, Mixed::Binary)
+    }
+    /// The value that a column of this type has if it can not be null: zero, false or empty.
+    pub(crate) fn zero(data_type: i32) -> Self {
+        match data_type {
+            data_type::INT => Mixed::Int(0),
+            data_type::BOOL => Mixed::Bool(false),
+            data_type::STRING => Mixed::String(b""),
+            data_type::BINARY => Mixed::Binary(b""),
+            data_type::TIMESTAMP => Mixed::Timestamp(Timestamp::default()),
+            data_type::FLOAT => Mixed::Float(0.0),
+            data_type::DOUBLE => Mixed::Double(0.0),
+            data_type::DECIMAL => Mixed::Decimal(Decimal128::new()),
+            data_type::OBJECT_ID => Mixed::ObjectId(ObjectId([0; 12])),
+            data_type::UUID => Mixed::Uuid(Uuid([0; 16])),
+            _ => Mixed::Null,
+        }
+    }
+    /// The root of a nested collection, if it has nodes. A value of any other type has none.
+    #[inline]
+    pub(crate) fn root(&self) -> Option<NodeRef> {
+        match *self {
+            Mixed::List(root) | Mixed::Set(root) | Mixed::Dictionary(root) => root,
+            _ => None,
+        }
     }
     /// `get_type()`, or -1 for null.
     pub const fn data_type(&self) -> i32 {
-        self.m_type.wrapping_sub(1) as i32
+        match self {
+            Mixed::Null => -1,
+            Mixed::Int(_) => data_type::INT,
+            Mixed::Bool(_) => data_type::BOOL,
+            Mixed::Float(_) => data_type::FLOAT,
+            Mixed::Double(_) => data_type::DOUBLE,
+            Mixed::String(_) => data_type::STRING,
+            Mixed::Binary(_) => data_type::BINARY,
+            Mixed::Timestamp(_) => data_type::TIMESTAMP,
+            Mixed::Decimal(_) => data_type::DECIMAL,
+            Mixed::ObjectId(_) => data_type::OBJECT_ID,
+            Mixed::Uuid(_) => data_type::UUID,
+            Mixed::Link(_) => data_type::LINK,
+            Mixed::TypedLink(_) => data_type::TYPED_LINK,
+            Mixed::TypeOfValue(_) => data_type::TYPE_OF_VALUE,
+            Mixed::List(_) => data_type::LIST,
+            Mixed::Set(_) => data_type::SET,
+            Mixed::Dictionary(_) => data_type::DICTIONARY,
+        }
     }
 
     #[inline]
     pub const fn is_null(&self) -> bool {
-        self.m_type == 0
+        matches!(self, Mixed::Null)
     }
     /// `is_type(data_type)`.
     #[inline]
     pub const fn is_type(&self, data_type: i32) -> bool {
-        self.m_type == (data_type + 1) as u32
+        self.data_type() == data_type
     }
-    /// The integer payload, which is also the object key of a link.
+    /// The integer, or the key of the object of a link. It is 0 for any other type, such as null.
     #[inline]
     pub const fn int_val(&self) -> i64 {
-        self.w[0] as i64
-    }
-    /// `Mixed(ObjLink)`: null unless both keys are set.
-    pub const fn from_link(link: ObjLink) -> Mixed {
-        if link.truthy() {
-            Mixed::new(data_type::TYPED_LINK, link.payload())
-        } else {
-            Mixed::NULL
+        match *self {
+            Mixed::Int(value) | Mixed::Link(value) | Mixed::TypeOfValue(value) | Mixed::TypedLink(ObjLink { key: value, .. }) => value,
+            _ => 0,
         }
     }
-    /// `get_link()`, for a typed link.
-    pub const fn link(&self) -> ObjLink {
-        ObjLink::from_payload(self.w)
+    /// `Mixed(ObjLink)`: null unless both keys are set.
+    pub const fn from_link(link: ObjLink) -> Self {
+        if link.truthy() { Mixed::TypedLink(link) } else { Mixed::Null }
+    }
+    /// The link, for a value that is one with a table.
+    pub(crate) const fn link(&self) -> ObjLink {
+        self.as_link().expect("the value is a typed link")
     }
     /// `is_unresolved_link()`: a link to a tombstone.
     pub const fn is_unresolved_link(&self) -> bool {
-        (self.is_type(data_type::TYPED_LINK) || self.is_type(data_type::LINK)) && self.int_val() <= -2
+        self.is_link() && self.int_val() <= -2
     }
     /// `is_type(type_Link, type_TypedLink)`
     pub const fn is_link(&self) -> bool {
-        self.is_type(data_type::LINK) || self.is_type(data_type::TYPED_LINK)
+        matches!(self, Mixed::Link(_) | Mixed::TypedLink(_))
     }
-    /// The payload in memory order.
-    pub fn payload_bytes(&self) -> [u8; 16] {
-        (u128::from(self.w[0]) | u128::from(self.w[1]) << 64).to_le_bytes()
-    }
-    /// `get_string()`. A null value gives a null string.
+    /// The bytes of a string or a binary. A value of any other type has none.
     #[inline]
-    pub const fn get_string(&self) -> StringData {
-        if self.is_null() {
-            StringData { data: core::ptr::null(), size: 0 }
-        } else {
-            StringData { data: self.w[0] as *const u8, size: self.w[1] as usize }
+    pub fn bytes(&self) -> Option<&'a [u8]> {
+        match *self {
+            Mixed::String(data) | Mixed::Binary(data) => Some(data),
+            _ => None,
+        }
+    }
+    /// The same value for any lifetime.
+    ///
+    /// # Safety
+    /// The data of a string or a binary must be readable, and not change, during `'b`.
+    pub(crate) unsafe fn outliving<'b>(self) -> Mixed<'b> {
+        let data = self.bytes().unwrap_or_default();
+        // SAFETY: same contract.
+        self.with_data_in(unsafe { slice::from_raw_parts(data.as_ptr(), data.len()) })
+    }
+    /// The same value with its data in `data`, if it has data.
+    pub fn with_data_in<'b>(&self, data: &'b [u8]) -> Mixed<'b> {
+        match *self {
+            Mixed::String(_) => Mixed::String(data),
+            Mixed::Binary(_) => Mixed::Binary(data),
+            Mixed::Null => Mixed::Null,
+            Mixed::Int(value) => Mixed::Int(value),
+            Mixed::Bool(value) => Mixed::Bool(value),
+            Mixed::Float(value) => Mixed::Float(value),
+            Mixed::Double(value) => Mixed::Double(value),
+            Mixed::Timestamp(value) => Mixed::Timestamp(value),
+            Mixed::Decimal(value) => Mixed::Decimal(value),
+            Mixed::ObjectId(value) => Mixed::ObjectId(value),
+            Mixed::Uuid(value) => Mixed::Uuid(value),
+            Mixed::Link(value) => Mixed::Link(value),
+            Mixed::TypedLink(value) => Mixed::TypedLink(value),
+            Mixed::TypeOfValue(value) => Mixed::TypeOfValue(value),
+            Mixed::List(root) => Mixed::List(root),
+            Mixed::Set(root) => Mixed::Set(root),
+            Mixed::Dictionary(root) => Mixed::Dictionary(root),
         }
     }
 }
@@ -202,12 +309,6 @@ impl Mixed {
 #[cfg(not(test))]
 const _: () = {
     use crate::abi::layout as L;
-    use core::mem::{offset_of, size_of};
-    assert!(size_of::<StringData>() == L::StringData_SIZE);
-    assert!(size_of::<BinaryData>() == L::BinaryData_SIZE);
-    assert!(size_of::<MemRef>() == L::MemRef_SIZE);
-    assert!(size_of::<Mixed>() == L::Mixed_SIZE && L::Mixed_m_type == 0);
-    assert!(offset_of!(Mixed, w) == L::Mixed_int_val);
     assert!(data_type::INT == L::DataType_Int && data_type::BOOL == L::DataType_Bool);
     assert!(data_type::STRING == L::DataType_String && data_type::BINARY == L::DataType_Binary);
     assert!(data_type::TIMESTAMP == L::DataType_Timestamp && data_type::FLOAT == L::DataType_Float);
@@ -215,27 +316,14 @@ const _: () = {
     assert!(data_type::LINK == L::DataType_Link && data_type::OBJECT_ID == L::DataType_ObjectId);
     assert!(data_type::TYPED_LINK == L::DataType_TypedLink && data_type::UUID == L::DataType_UUID);
     assert!(data_type::LIST == L::DataType_List && data_type::DICTIONARY == L::DataType_Dictionary);
-    assert!(L::Mixed_string_val == 8 && L::Mixed_link_val == 8);
-    assert!(size_of::<FunctionRef>() == 16);
-    assert!(size_of::<StringView>() == 16 && L::StringView_len_then_ptr);
-    assert!(size_of::<Timestamp>() == L::Timestamp_SIZE);
-    assert!(offset_of!(Timestamp, seconds) == L::Timestamp_m_seconds);
-    assert!(offset_of!(Timestamp, nanoseconds) == L::Timestamp_m_nanoseconds);
-    assert!(offset_of!(Timestamp, is_null) == L::Timestamp_m_is_null);
-    assert!(size_of::<TableRef>() == L::TableRef_SIZE && L::ConstTableRef_SIZE == L::TableRef_SIZE);
-    assert!(offset_of!(TableRef, table) == L::ConstTableRef_m_table);
-    assert!(offset_of!(TableRef, version) == L::ConstTableRef_m_instance_version);
+    assert!(data_type::SET == L::DataType_Set && data_type::TYPE_OF_VALUE == L::DataType_TypeOfValue);
 };
 
-/// `realm::ObjLink`: an object key and its table's key. C++ passes it in two
-/// registers and leaves the 4 bytes after the table key unspecified; `_pad` keeps
-/// them, so a link copied into a [`Mixed`] and back is unchanged.
-#[repr(C)]
-#[derive(Clone, Copy)]
+/// `realm::ObjLink`: an object key and its table's key.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ObjLink {
     pub key: i64,
     pub table: u32,
-    pub _pad: u32,
 }
 
 impl ObjLink {
@@ -246,15 +334,7 @@ impl ObjLink {
     pub const NULL: ObjLink = ObjLink::new(Self::NULL_KEY, Self::NULL_TABLE);
 
     pub const fn new(key: i64, table: u32) -> ObjLink {
-        ObjLink { key, table, _pad: 0 }
-    }
-    /// The payload of a `Mixed` that holds a link.
-    pub const fn from_payload(w: [u64; 2]) -> ObjLink {
-        ObjLink { key: w[0] as i64, table: w[1] as u32, _pad: (w[1] >> 32) as u32 }
-    }
-    /// The inverse of [`ObjLink::from_payload`].
-    pub const fn payload(&self) -> [u64; 2] {
-        [self.key as u64, self.table as u64 | ((self._pad as u64) << 32)]
+        ObjLink { key, table }
     }
     /// `explicit operator bool()`: both keys are set.
     pub const fn truthy(&self) -> bool {
@@ -266,140 +346,16 @@ impl ObjLink {
     }
 }
 
-/// `ObjLink::operator==`: the two keys, not the padding.
-impl PartialEq for ObjLink {
-    fn eq(&self, other: &Self) -> bool {
-        self.key == other.key && self.table == other.table
-    }
-}
-impl Eq for ObjLink {}
-
 /// `std::pair<TableKey, ObjKey>`: an object of any table.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ObjectKeys {
     pub table: u32,
     pub object: i64,
 }
-const _: () = assert!(size_of::<ObjectKeys>() == 16);
 
-/// `CascadeState::Link`: a link that must be nullified once the cascade is done.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct CascadeLink {
-    pub origin_table: u32,
-    pub _pad: u32,
-    pub origin_col_key: i64,
-    pub origin_key: i64,
-    pub old_target_link: ObjLink,
-}
-
-/// `std::optional<int64_t>`. In each of these, `v` means nothing unless `engaged`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptI64 {
-    pub v: i64,
-    pub engaged: bool,
-}
-
-impl OptI64 {
-}
-
-impl From<StringData> for Mixed {
-    /// `Mixed(StringData)`: null for a null string.
-    fn from(string: StringData) -> Self {
-        if string.data.is_null() {
-            Mixed::NULL
-        } else {
-            Mixed::new(data_type::STRING, [string.data as u64, string.size as u64])
-        }
-    }
-}
-
-impl Mixed {
-    /// A text, or null.
-    pub(crate) fn of_text(text: Option<&[u8]>) -> Self {
-        text.map_or(Mixed::NULL, |text| StringData::of(text).into())
-    }
-
-    /// A binary, or null.
-    pub(crate) fn of_binary(bytes: Option<&[u8]>) -> Self {
-        let value = |StringData { data, size }| Mixed::new(data_type::BINARY, [data as u64, size as u64]);
-        bytes.map_or(Mixed::NULL, |bytes| value(StringData::of(bytes)))
-    }
-
-    /// A value whose bytes are `bytes`, at most 16.
-    pub(crate) fn from_bytes(data_type: i32, bytes: &[u8]) -> Self {
-        let mut payload = [0; 16];
-        payload[..bytes.len()].copy_from_slice(bytes);
-        let value = u128::from_le_bytes(payload);
-        Mixed::new(data_type, [value as u64, (value >> 64) as u64])
-    }
-}
-
-impl From<ObjLink> for Mixed {
+impl From<ObjLink> for Mixed<'_> {
     /// `Mixed(ObjLink)`: null for a null link.
     fn from(link: ObjLink) -> Self {
         Mixed::from_link(link)
-    }
-}
-
-/// `std::optional<Mixed>`
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptMixed {
-    pub v: Mixed,
-    pub engaged: bool,
-}
-const _: () = assert!(size_of::<OptMixed>() == 32);
-
-impl From<Option<Mixed>> for OptMixed {
-    fn from(value: Option<Mixed>) -> Self {
-        OptMixed { v: value.unwrap_or(Mixed::NULL), engaged: value.is_some() }
-    }
-}
-
-/// `std::optional<bool>`. The payload is a `u8`: while disengaged, C++ leaves it
-/// unspecified, and a `bool` other than 0 or 1 is undefined behavior in Rust.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptBool {
-    pub v: u8,
-    pub engaged: bool,
-}
-
-/// `std::optional<float>`
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptF32 {
-    pub v: f32,
-    pub engaged: bool,
-}
-
-/// `std::optional<double>`
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptF64 {
-    pub v: f64,
-    pub engaged: bool,
-}
-
-const _: () = {
-    use core::mem::{offset_of, size_of};
-    assert!(size_of::<ObjLink>() == 16 && offset_of!(ObjLink, table) == 8);
-    assert!(size_of::<CascadeLink>() == 40 && offset_of!(CascadeLink, old_target_link) == 24);
-    assert!(size_of::<OptI64>() == 16 && size_of::<OptBool>() == 2);
-    assert!(size_of::<OptF32>() == 8 && size_of::<OptF64>() == 16);
-};
-
-impl From<Option<&[u8]>> for StringData {
-    fn from(text: Option<&[u8]>) -> Self {
-        text.map_or(StringData::NULL, StringData::of)
-    }
-}
-
-impl From<Option<&[u8]>> for BinaryData {
-    fn from(bytes: Option<&[u8]>) -> Self {
-        bytes.map_or(BinaryData::NULL, |bytes| BinaryData { data: bytes.as_ptr(), size: bytes.len() })
     }
 }

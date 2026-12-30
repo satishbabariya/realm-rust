@@ -143,7 +143,8 @@ impl StdStringObj {
     /// place after this call.
     pub(crate) unsafe fn construct(&mut self, build: impl FnOnce(*mut u8)) {
         build(self.ptr()); // Throws
-        self.constructed(crate::unicode::std_string_dispose);
+        // SAFETY: the string is constructed, and the guard does this once.
+        self.constructed(|string| unsafe { StdString::destroy(string.cast()) });
     }
 
     /// The string. Panics if there is none.

@@ -1,11 +1,9 @@
 //! `Table` (table.cpp): the table accessor.
 //!
-//! A [`Table`] is built in place by `Group` (group.rs) through the
-//! `Table(Replication* const*, Allocator&)` constructor:
+//! A group makes a [`Table`] when something uses the table, and gives it back when it is detached. Another group can use it
+//! then, but it is never deleted.
 //!
-//! Every member function the hybrid reaches is here, in the oracle's order of
-//! out-of-line calls and allocations. The submodules split the class by
-//! concern: columns.rs (schema changes), index.rs (search indexes),
+//! The submodules split the class by concern: columns.rs (schema changes), index.rs (search indexes),
 //! objects.rs (object creation and removal, primary keys, hashing), agg.rs
 //! (aggregates), nullability.rs (`set_nullability` / `convert_column`),
 //! migrate.rs (file format upgrades), json.rs (`schema_to_json`) and
@@ -14,22 +12,25 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::alloc::AllocRef;
+use std::sync::Arc;
+use index::IndexAccessors;
 use core::cell::{Cell, UnsafeCell};
-use core::mem::offset_of;
-use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use crate::abi::array::{Array, ArrayCell};
+use crate::array::ArrayCell;
 use crate::abi::layout as L;
 use crate::alloc::WrappedAllocator;
+use crate::array::Place;
+use crate::cluster::Owner;
 use crate::cluster_tree::ClusterTree;
 use crate::cxx::OnDrop;
 use crate::group::Group;
 use crate::index_string::StringIndex;
-use crate::libstdcxx::{StdVec, VecCell};
 use crate::replication::Replication;
 use crate::spec::Spec;
-use crate::types::TableRef;
+use crate::table_ref::TableRef;
+use crate::vec_cell::VecCell;
 
 pub(crate) mod aggregates;
 pub(crate) mod columns;
@@ -39,38 +40,37 @@ pub(crate) mod misc;
 pub(crate) mod nullability;
 pub(crate) mod objects;
 
-core::arch::global_asm!(include_str!("table/rtti.s"), options(att_syntax));
-
 // ---------------------------------------------------------------------------
 // Layout
 // ---------------------------------------------------------------------------
 
-/// `Table`, which a group owns.
+/// `Table`: the accessor of a table.
 ///
-/// A reference to one is a promise that it is constructed and stays alive, and if it is attached
-/// (its `top` is), that so are its group, its trees and its other arrays. The methods panic or
-/// throw if it is not. C++ reaches a table through many pointers at once, so all of its fields are
-/// cells, and nothing here keeps a reference to what is in one of them while other code runs.
+/// It is never deleted, and stays in place. The methods panic or throw if it is not attached (its `top` is not). If it is, so
+/// are its trees and its other arrays, and its group is alive. Everybody has a shared reference, so what changes is in cells,
+/// and nothing here keeps a reference to what is in one of them while other code runs.
 ///
 /// Only one thread at a time uses a table, except for a frozen one, which does not change.
-#[repr(C)]
 pub struct Table {
-    alloc: WrappedAllocator,
-    pub(crate) top: ArrayCell,
+    alloc: &'static WrappedAllocator,
+    pub(crate) top: &'static ArrayCell,
     spec: UnsafeCell<Spec>,
     pub(crate) clusters: ClusterTree,
-    /// Null if the table never had a tombstone. The table owns the tree.
-    tombstones: Cell<*mut ClusterTree>,
+    /// It is only used if `has_tombstones` is set.
+    tombstones: ClusterTree,
+    /// Whether the table ever had a tombstone.
+    has_tombstones: Cell<bool>,
     key: Cell<u32>,
     /// The refs of the search indexes. The slots of this array and the next two are those of the
     /// columns, by the index in their key.
-    index_refs: ArrayCell,
+    index_refs: &'static ArrayCell,
     opposite_table: ArrayCell,
     opposite_column: ArrayCell,
     /// The accessors of `index_refs`, null for a column without index. The table owns them.
-    index_accessors: VecCell<*mut StringIndex>,
+    index_accessors: IndexAccessors,
     primary_key_col: Cell<i64>,
-    repl: Cell<*const *mut u8>,
+    /// Whether changes of the table are not replicated for now.
+    is_replication_disabled: Cell<bool>,
     is_frozen: Cell<bool>,
     /// `None` if it is not known.
     has_any_embedded_objects: Cell<Option<bool>>,
@@ -82,8 +82,6 @@ pub struct Table {
     in_file_version: Cell<u64>,
     cookie: AtomicU32,
 }
-// The table is used as its allocator.
-const _: () = assert!(offset_of!(Table, alloc) == 0);
 
 // `m_top` slots.
 pub(crate) const TOP_SPEC: usize = 0;
@@ -108,7 +106,6 @@ pub(crate) const COOKIE_TRANSACTION_ENDED: u32 = 0xcafe;
 pub(crate) const COOKIE_INITIALIZED: u32 = 0xbeef;
 pub(crate) const COOKIE_REMOVED: u32 = 0xbabe;
 pub(crate) const COOKIE_VOID: u32 = 0x5678;
-pub(crate) const COOKIE_DELETED: u32 = 0xdead;
 const _: () = assert!(L::Table_cookie_removed == COOKIE_REMOVED as u64 && L::Table_cookie_transaction_ended == COOKIE_TRANSACTION_ENDED as u64);
 
 pub(crate) use crate::col_key::*;
@@ -133,37 +130,17 @@ pub(crate) const COL_TYPE_UUID: i32 = 17;
 // ---------------------------------------------------------------------------
 
 impl Table {
-    /// # Safety
-    /// `this` must be a table that keeps the promises of [`Table`] during `'a`.
-    #[inline]
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Table {
-        // SAFETY: same contract.
-        unsafe { &*this.cast() }
-    }
-
-    /// `*table_ref`. Throws if the table is not the one that the ref was for.
-    ///
-    /// # Safety
-    /// If it is, it must stay alive during `'a`.
-    pub(crate) unsafe fn from_ref<'a>(table: &TableRef) -> &'a Table {
-        // SAFETY: same contract.
-        unsafe { Self::from_ptr(crate::table_ref::const_table_ref_arrow(table)) } // Throws
-    }
-
-    #[inline]
-    pub(crate) fn as_ptr(&self) -> *mut u8 {
-        (&raw const *self).cast_mut().cast()
-    }
-
-    /// `m_alloc`, which is at the start of the table.
-    pub(crate) fn allocator(&self) -> *const u8 {
-        (&raw const self.alloc).cast()
+    /// `m_alloc`
+    pub(crate) fn allocator(&self) -> AllocRef {
+        AllocRef::of_wrapped(self.alloc)
     }
 
     /// `get_repl()`: the replication of the group, if there is one.
     pub(crate) fn repl(&self) -> Option<&Replication> {
-        // SAFETY: the pointer is to a member of the group, or to `g_dummy_replication`.
-        unsafe { Replication::from_ptr(*self.repl.get()) }
+        if self.is_replication_disabled.get() {
+            return None;
+        }
+        self.parent_group()?.repl()
     }
 
     /// `get_parent_group()`: `None` if this is not attached, or not in a group.
@@ -171,8 +148,12 @@ impl Table {
         if !self.top.is_attached() {
             return None;
         }
-        // SAFETY: a parent of the top array of a table is a group, at its start.
-        unsafe { Group::from_ptr(self.top.parent()) }
+        self.last_group()
+    }
+
+    /// The group that this is or was in: a detached table still knows it.
+    pub(crate) fn last_group(&self) -> Option<&Group> {
+        self.top.parent_group()
     }
 
     /// The group that this must be in.
@@ -187,7 +168,7 @@ impl Table {
 
     /// `TableRef(this, m_alloc.get_instance_version())`: a ref to the table as it is now.
     pub(crate) fn new_ref(&self) -> TableRef {
-        TableRef { table: self.as_ptr(), version: self.instance_version() }
+        TableRef::new(self.own_ref().accessor())
     }
 
     /// `update_allocator_wrapper(writable)`: takes over the state of the allocator of the group.
@@ -196,14 +177,9 @@ impl Table {
     }
 
     /// `revive(repl, alloc, writable)`: makes this ready for `init`, after `fully_detach`.
-    ///
-    /// # Safety
-    /// As for [`table_c1`].
-    pub(crate) unsafe fn revive(&self, repl: *const *mut u8, alloc: *mut u8, writable: bool) {
-        // SAFETY: same contract.
-        unsafe { self.alloc.wrap(alloc) };
+    pub(crate) fn revive(&self, alloc: AllocRef, writable: bool) {
+        self.alloc.wrap(alloc);
         self.alloc.update_from_wrapped(writable);
-        self.repl.set(repl);
         self.own_ref.set(self.new_ref());
         self.bump_content_version();
         self.bump_storage_version();
@@ -211,8 +187,8 @@ impl Table {
 
     /// Runs `f` while the table has no replication, as with a `DisableReplication`.
     pub(crate) fn without_replication<R>(&self, f: impl FnOnce() -> R) -> R {
-        let repl = self.repl.replace((&raw const G_DUMMY_REPLICATION).cast());
-        let _restore = OnDrop::new(|| self.repl.set(repl));
+        let before = self.is_replication_disabled.replace(true);
+        let _restore = OnDrop::new(|| self.is_replication_disabled.set(before));
         f() // Throws
     }
 
@@ -239,44 +215,17 @@ impl Table {
 
     /// The tombstones, if the table ever had one.
     pub(crate) fn tombstones(&self) -> Option<&ClusterTree> {
-        // SAFETY: the table owns the tree.
-        unsafe { self.tombstones.get().as_ref() }
+        self.has_tombstones.get().then_some(&self.tombstones)
     }
 
     /// The search index of the column with this index in its key.
-    pub(crate) fn index(&self, col_ndx: usize) -> Option<&StringIndex> {
-        // SAFETY: the table owns the index.
-        unsafe { self.index_accessors.at(col_ndx).as_ref() }
+    pub(crate) fn index(&self, col_ndx: usize) -> Option<Arc<StringIndex>> {
+        self.index_accessors.get(col_ndx)
     }
 
     /// The search indexes of all columns.
-    fn indexes(&self) -> impl Iterator<Item = &StringIndex> {
-        // SAFETY: as in `index`.
-        self.index_accessors.iter().filter_map(|index| unsafe { index.as_ref() })
-    }
-
-    /// Replaces the search index of a column, and deletes the old one.
-    ///
-    /// # Safety
-    /// The old index must not be used again.
-    unsafe fn set_index(&self, col_ndx: usize, index: Option<Box<StringIndex>>) {
-        let old = self.index_accessors.replace(col_ndx, index.map_or(null_mut(), Box::into_raw));
-        if !old.is_null() {
-            // SAFETY: the table owned the index, and no longer has it.
-            drop(unsafe { Box::from_raw(old) });
-        }
-    }
-
-    /// Deletes all search indexes.
-    ///
-    /// # Safety
-    /// They must not be used again.
-    unsafe fn delete_indexes(&self) {
-        for col_ndx in 0..self.index_accessors.len() {
-            // SAFETY: same contract.
-            unsafe { self.set_index(col_ndx, None) }
-        }
-        self.index_accessors.clear();
+    fn indexes(&self) -> impl Iterator<Item = Arc<StringIndex>> + '_ {
+        (0..self.index_accessors.len()).filter_map(|col_ndx| self.index(col_ndx))
     }
 
     /// `leaf_ndx2colkey(ColKey::Idx)`
@@ -396,9 +345,9 @@ impl Table {
         self.with_spec(|spec| crate::spec::is_string_enum_type(spec, spec_ndx))
     }
 
-    /// `&m_spec`
-    pub(crate) fn spec_ptr(&self) -> *mut u8 {
-        self.spec.get().cast()
+    /// The place of the ref of all values that an enumerated column has.
+    pub(crate) fn enum_values_place(&self, spec_ndx: usize) -> Place {
+        self.with_spec(|spec| spec.enum_values_place(spec_ndx))
     }
 
     /// `get_instance_version()`: it changes when a ref to the table becomes stale.
@@ -428,15 +377,13 @@ impl Table {
 
     /// Attaches the spec to what the top array has.
     fn init_spec_from_parent(&self) {
-        // SAFETY: the top array is attached and has the ref of the spec.
-        self.with_spec(|spec| unsafe { spec.init_from_parent() })
+        self.with_spec(|spec| spec.init_from_parent())
     }
 
     /// Attaches the arrays with a slot for each column to what the top array has.
     fn init_column_arrays_from_parent(&self) {
-        for array in [&self.index_refs, &self.opposite_table, &self.opposite_column] {
-            // SAFETY: the top array is attached and has the ref of the array.
-            unsafe { array.as_ptr().init_from_parent() }
+        for array in [self.index_refs, &self.opposite_table, &self.opposite_column] {
+            array.init_from_parent()
         }
     }
 }
@@ -445,28 +392,8 @@ impl Table {
 // Statics, free functions
 // ---------------------------------------------------------------------------
 
-/// `Replication* Table::g_dummy_replication`
-pub static mut G_DUMMY_REPLICATION: *mut u8 = core::ptr::null_mut();
-
-/// The version of a table at some time: `std::pair<TableKey, uint64_t>`. The rest of the first word is not
-/// written, as in C++.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct TableVersion {
-    pub table: u32,
-    pub content_version: u64,
-}
-const _: () = assert!(size_of::<TableVersion>() == 16 && offset_of!(TableVersion, content_version) == 8);
-
-/// `TableVersions`: the versions of the tables that something depends on.
-pub type TableVersions = StdVec<TableVersion>;
-
-/// `bool TableVersions::operator==(const TableVersions&) const`: a vector of
-/// `{TableKey, uint64_t}`; only the versions are compared.
-pub fn table_versions_eq(this: &TableVersions, other: &TableVersions) -> bool {
-    let (this, other) = (this.as_slice(), other.as_slice());
-    this.iter().map(|table| table.content_version).eq(other.iter().map(|table| table.content_version))
-}
+/// `TableVersions`: the versions of the contents of the tables that something depends on.
+pub type TableVersions = Vec<u64>;
 
 /// `get_data_type_name(data_type)`
 pub(crate) fn data_type_name(data_type: i32) -> &'static core::ffi::CStr {
@@ -495,99 +422,52 @@ pub(crate) fn data_type_name(data_type: i32) -> &'static core::ffi::CStr {
 // Construction and destruction
 // ---------------------------------------------------------------------------
 
-/// `Allocator::get_instance_version()`: the relaxed atomic counter.
-///
-/// # Safety
-/// `this` must be a live `Allocator`.
-unsafe fn allocator_get_instance_version(this: *const u8) -> u64 {
-    // SAFETY: same contract. The counter is an aligned `AtomicU64` there.
-    unsafe {
-        (*this.add(crate::abi::layout::Allocator_m_instance_versioning_counter).cast::<core::sync::atomic::AtomicU64>())
-            .load(core::sync::atomic::Ordering::Relaxed)
-    }
+/// A value that is never deleted, as part of a table that is not.
+fn forever<T>(value: T) -> &'static T {
+    Box::leak(Box::new(value))
 }
 
-/// `Table::Table(Replication* const* repl, Allocator& alloc)`
-///
-/// # Safety
-/// `t` must be writable for a table, which must stay in place. `repl` and `alloc` must outlive it.
-pub unsafe fn table_c1(t: *mut Table, repl: *const *mut u8, alloc: *mut u8) {
-    // SAFETY: same contract. The allocator of the members is the one at the start of the table,
-    // and the parent of the arrays its top array.
-    unsafe {
-        (&raw mut (*t).alloc).write(WrappedAllocator::new(alloc));
-        let own_alloc = (&raw const (*t).alloc).cast::<u8>();
-        Array::construct((&raw mut (*t).top).cast(), own_alloc);
-        Spec::construct((&raw mut (*t).spec).cast(), own_alloc);
-        (&raw mut (*t).clusters).write(ClusterTree::new(t, t.cast(), TOP_CLUSTER_TREE));
-        (&raw mut (*t).tombstones).write(Cell::new(null_mut()));
-        (&raw mut (*t).key).write(Cell::new(TABLEKEY_NULL));
-
-        let parent = (*t).top.as_array_parent();
-        (*(*t).spec.get()).set_parent(parent, TOP_SPEC);
-        for (array, ndx) in [
-            (&raw mut (*t).index_refs, TOP_SEARCH_INDEXES),
-            (&raw mut (*t).opposite_table, TOP_OPPOSITE_TABLE),
-            (&raw mut (*t).opposite_column, TOP_OPPOSITE_COLUMN),
-        ] {
-            Array::construct(array.cast(), own_alloc);
-            (*array).as_ptr().set_parent(parent, ndx);
-        }
-
-        (&raw mut (*t).index_accessors).write(VecCell::new());
-        (&raw mut (*t).primary_key_col).write(Cell::new(COLKEY_NULL));
-        (&raw mut (*t).repl).write(Cell::new(repl));
-        (&raw mut (*t).is_frozen).write(Cell::new(false));
-        (&raw mut (*t).has_any_embedded_objects).write(Cell::new(None));
-        let own_ref = TableRef { table: t.cast(), version: allocator_get_instance_version(alloc) };
-        (&raw mut (*t).own_ref).write(Cell::new(own_ref));
-        (&raw mut (*t).leaf_ndx2colkey).write(VecCell::new());
-        (&raw mut (*t).spec_ndx2leaf_ndx).write(VecCell::new());
-        (&raw mut (*t).leaf_ndx2spec_ndx).write(VecCell::new());
-        (&raw mut (*t).table_type).write(Cell::new(TYPE_TOP_LEVEL));
-        (&raw mut (*t).in_file_version).write(Cell::new(0));
-        (&raw mut (*t).cookie).write(AtomicU32::new(COOKIE_CREATED));
-    }
-}
-
-/// `Table::~Table()`
-///
-/// # Safety
-/// `t` must be constructed, and is not used again.
-pub unsafe fn table_d1(t: *mut Table) {
-    // SAFETY: same contract.
-    let table = unsafe { &*t };
-    if table.top.is_attached() {
-        // A table that is not in a group owns its memory.
-        if table.top.parent().is_null() {
-            // SAFETY: the array is attached, and is detached below.
-            unsafe { table.top.as_ptr().destroy_deep() }
-        }
-        misc::fully_detach(table);
-    }
-    table.cookie.store(COOKIE_DELETED, Ordering::Relaxed);
-    // SAFETY: same contract.
-    unsafe { destroy_members(table) }
-}
-
-/// The destructors of the members that have something to do.
-///
-/// # Safety
-/// The table is not used again.
-unsafe fn destroy_members(table: &Table) {
-    table.leaf_ndx2spec_ndx.free();
-    table.spec_ndx2leaf_ndx.free();
-    table.leaf_ndx2colkey.free();
-    // SAFETY: same contract.
-    unsafe { table.delete_indexes() }
-    table.index_accessors.free();
-    let tombstones = table.tombstones.get();
-    // SAFETY: the table owns both trees.
-    unsafe {
-        if !tombstones.is_null() {
-            drop(Box::from_raw(tombstones));
-        }
-        core::ptr::drop_in_place((&raw const table.clusters).cast_mut());
+impl Table {
+    /// `Table(repl, alloc)`: a table that is not attached.
+    pub(crate) fn new(alloc: AllocRef) -> &'static Table {
+        let own_alloc = forever(WrappedAllocator::new(alloc));
+        let alloc = AllocRef::of_wrapped(own_alloc);
+        let top = forever(ArrayCell::new(alloc));
+        let array = |ndx| {
+            let array = ArrayCell::new(alloc);
+            array.set_parent(top.static_place(ndx));
+            array
+        };
+        let mut spec = Spec::new(alloc);
+        spec.set_parent(top.static_place(TOP_SPEC));
+        let table = forever(Table {
+            alloc: own_alloc,
+            top,
+            spec: UnsafeCell::new(spec),
+            clusters: ClusterTree::new(Owner::without_table(alloc), TOP_CLUSTER_TREE),
+            tombstones: ClusterTree::new(Owner::without_table(alloc), TOP_TOMBSTONES),
+            has_tombstones: Cell::new(false),
+            key: Cell::new(TABLEKEY_NULL),
+            index_refs: forever(array(TOP_SEARCH_INDEXES)),
+            opposite_table: array(TOP_OPPOSITE_TABLE),
+            opposite_column: array(TOP_OPPOSITE_COLUMN),
+            index_accessors: IndexAccessors::new(),
+            primary_key_col: Cell::new(COLKEY_NULL),
+            is_replication_disabled: Cell::new(false),
+            is_frozen: Cell::new(false),
+            has_any_embedded_objects: Cell::new(None),
+            own_ref: Cell::new(TableRef::NULL),
+            leaf_ndx2colkey: VecCell::new(),
+            spec_ndx2leaf_ndx: VecCell::new(),
+            leaf_ndx2spec_ndx: VecCell::new(),
+            table_type: Cell::new(TYPE_TOP_LEVEL),
+            in_file_version: Cell::new(0),
+            cookie: AtomicU32::new(COOKIE_CREATED),
+        });
+        table.clusters.set_table(table);
+        table.tombstones.set_table(table);
+        table.own_ref.set(TableRef::new(table));
+        table
     }
 }
 

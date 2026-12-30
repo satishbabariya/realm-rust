@@ -11,7 +11,7 @@ use crate::abi::layout as L;
 use crate::cxx::{CxxObj, StdStringObj};
 use crate::libstdcxx::StdString;
 pub(crate) use crate::ostream::OStream;
-use crate::types::{Printable, StringData};
+use crate::types::{Printable};
 
 /// `format(out, fmt, args...)`: `%N` in the format is the value with that number, from 1, and `%%` is a `%`.
 fn format_to(out: &mut OStream, fmt: &CStr, args: &[Printable]) {
@@ -42,37 +42,10 @@ pub(crate) fn with_format<R>(fmt: &CStr, args: &[Printable], f: impl FnOnce(&[u8
     f(&format(fmt, args)) // Throws
 }
 
-/// `util::format(fmt, args...)` as a `std::string`.
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place.
-pub(crate) unsafe fn format_into(ret: *mut StdString, fmt: &CStr, args: &[Printable]) {
-    // SAFETY: same contract.
-    unsafe { StdString::construct_from(ret, &format(fmt, args)) } // Throws
-}
-
-/// `std::stringstream out; write(out); return out.str();`
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place.
-pub(crate) unsafe fn written_into(ret: *mut StdString, write: impl FnOnce(&mut OStream)) {
-    // SAFETY: same contract.
-    unsafe { StdString::construct_from(ret, &OStream::text_of(write)) } // Throws
-}
-
 /// Calls `f` with the string that `construct` makes.
 ///
 /// # Safety
 /// `construct` must construct a `std::string` at its argument.
-pub(crate) unsafe fn with_built_string<R>(construct: impl FnOnce(*mut StdString), f: impl FnOnce(&[u8]) -> R) -> R {
-    // SAFETY: same contract.
-    unsafe { with_built(construct, |string| f(string.as_bytes())) } // Throws
-}
-
-/// As [`with_built_string`], for an `f` that needs the string object.
-///
-/// # Safety
-/// As for [`with_built_string`].
 pub(crate) unsafe fn with_built<R>(construct: impl FnOnce(*mut StdString), f: impl FnOnce(&mut StdString) -> R) -> R {
     let mut string = StdStringObj::new();
     // SAFETY: same contract. The string stays in place.
@@ -99,12 +72,42 @@ const _: () = {
     assert!(core::mem::offset_of!(CxxPrintable, b) == L::Printable_m_callback_fn);
 };
 
+// A C++ function gets the address of the `std::string` that it returns as its first argument on x86-64, but in x8 on ARM.
+// A string must not move, so it can't be the result of a Rust function. These move the arguments.
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(
+    ".text",
+    ".p2align 2",
+    ".globl realm_rs_ostringstream_str",
+    ".hidden realm_rs_ostringstream_str",
+    ".type realm_rs_ostringstream_str, %function",
+    "realm_rs_ostringstream_str:",
+    "mov x8, x0",
+    "mov x0, x1",
+    "b _ZNKSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEE3strEv",
+    ".size realm_rs_ostringstream_str, .-realm_rs_ostringstream_str",
+    ".globl _ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE",
+    ".type _ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE, %function",
+    "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE:",
+    "mov x3, x2",
+    "mov x2, x1",
+    "mov x1, x0",
+    "mov x0, x8",
+    "b {format}",
+    ".size _ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE, .-_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE",
+    format = sym format_for_cxx,
+);
+
 extern "C-unwind" {
     #[link_name = "_ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEEC1Ev"]
     fn ostringstream_ctor(this: *mut u8);
     #[link_name = "_ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEED1Ev"]
     fn ostringstream_dtor(this: *mut u8);
-    #[link_name = "_ZNKSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEE3strEv"]
+    #[cfg_attr(
+        not(target_arch = "aarch64"),
+        link_name = "_ZNKSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEE3strEv"
+    )]
+    #[cfg_attr(target_arch = "aarch64", link_name = "realm_rs_ostringstream_str")]
     fn ostringstream_str(ret: *mut u8, this: *const u8);
 }
 
@@ -122,7 +125,7 @@ impl CxxPrintable {
             stream.constructed(|stream| ostringstream_dtor(stream));
             let print = core::mem::transmute::<usize, Print>(self.b as usize);
             print(stream.ptr().add(L::StdOstringstream_ostream), self.a as *const u8); // Throws
-            with_built_string(|text| ostringstream_str(text.cast(), stream.ptr()), <[u8]>::to_vec) // Throws
+            with_built(|text| ostringstream_str(text.cast(), stream.ptr()), |text| text.as_bytes().to_vec()) // Throws
         }
     }
 
@@ -136,7 +139,7 @@ impl CxxPrintable {
             L::Printable_Type_Double => Printable::Double(f64::from_bits(self.a)),
             // SAFETY: same contract.
             L::Printable_Type_String => unsafe {
-                Printable::text(StringData { data: self.b as *const u8, size: self.a as usize })
+                Printable::bytes(crate::types::bytes_at(self.b as *const u8, self.a as usize).unwrap_or_default())
             },
             _ => Printable::Text(callback),
         }
@@ -148,7 +151,10 @@ impl CxxPrintable {
 /// # Safety
 /// `ret` must be writable for a `std::string`, which must stay in place. `fmt` must be a C string, and `values` the
 /// address of `len` values that still exist.
-#[export_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
+#[cfg_attr(
+    not(target_arch = "aarch64"),
+    export_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"
+)]
 pub unsafe extern "C-unwind" fn format_for_cxx(
     ret: *mut u8,
     fmt: *const c_char,
@@ -164,7 +170,7 @@ pub unsafe extern "C-unwind" fn format_for_cxx(
         };
         let texts: Vec<_> = values.iter().map(text).collect();
         let args: Vec<_> = values.iter().zip(&texts).map(|(value, text)| value.printable(text)).collect();
-        format_into(ret.cast(), CStr::from_ptr(fmt), &args); // Throws
+        StdString::construct_from(ret.cast(), &format(CStr::from_ptr(fmt), &args)); // Throws
     }
     ret
 }

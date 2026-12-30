@@ -19,7 +19,6 @@ use super::index_set::IndexSet;
 use super::results::Results;
 use crate::sort_descriptor::DescriptorOrdering;
 use crate::types::Mixed;
-use crate::types::StringData;
 use std::sync::{Arc, Mutex};
 
 use crate::dictionary::Dictionary as CoreDictionary;
@@ -29,7 +28,6 @@ use crate::collection::base::{
 };
 use crate::transaction::import::import_collection;
 use crate::db::txn::TransactionRef;
-use crate::table::columns::get_parent_group;
 use crate::transaction::Transaction;
 
 // ---------------------------------------------------------------------------
@@ -42,40 +40,24 @@ impl Dictionary {
     }
 
     /// `find_any(value)`: the index, or `usize::MAX`.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable.
-    pub(crate) unsafe fn find_any(&self, value: Mixed) -> usize {
-        // SAFETY: same contract.
-        unsafe { self.elements().find_first(value) }.unwrap_or(usize::MAX) // Throws
+    pub(crate) fn find_any(&self, value: Mixed) -> usize {
+        self.elements().find_first(value).unwrap_or(usize::MAX) // Throws
     }
 
     /// `insert_embedded(key)`: a new object with this key.
-    ///
-    /// # Safety
-    /// The key must be readable.
-    pub(crate) unsafe fn insert_embedded(&self, key: StringData) -> Obj {
-        // SAFETY: same contract.
-        unsafe { self.elements().create_and_insert(key.into()) } // Throws
+    pub(crate) fn insert_embedded(&self, key: Option<&[u8]>) -> Obj {
+        self.elements().create_and_insert(Mixed::text(key)) // Throws
     }
 
     /// `insert_any(key, value)`: the index, and whether the key is new.
-    ///
-    /// # Safety
-    /// The key and the data of a string or binary in `value` must be readable.
-    pub(crate) unsafe fn insert_any(&self, key: StringData, value: Mixed) -> (usize, bool) {
-        // SAFETY: same contract.
-        unsafe { self.elements().insert(key.into(), value) } // Throws
+    pub(crate) fn insert_any(&self, key: Option<&[u8]>, value: Mixed) -> (usize, bool) {
+        self.elements().insert(Mixed::text(key), value) // Throws
     }
 
     /// `try_erase(key)`: whether it was there.
-    ///
-    /// # Safety
-    /// The key must be readable.
-    pub(crate) unsafe fn try_erase(&self, key: StringData) -> bool {
+    pub(crate) fn try_erase(&self, key: Option<&[u8]>) -> bool {
         self.verify_in_transaction();
-        // SAFETY: same contract.
-        unsafe { self.elements().try_erase(key.into()) } // Throws
+        self.elements().try_erase(Mixed::text(key)) // Throws
     }
 
     pub(crate) fn remove_all(&self) {
@@ -84,37 +66,25 @@ impl Dictionary {
     }
 
     /// `get_object(key)`: the linked object.
-    ///
-    /// # Safety
-    /// The key must be readable.
-    pub(crate) unsafe fn object(&self, key: StringData) -> Obj {
-        // SAFETY: same contract.
-        unsafe { self.elements().get_object(&key.into()) } // Throws
+    pub(crate) fn object(&self, key: Option<&[u8]>) -> Obj {
+        self.elements().get_object(&Mixed::text(key)) // Throws
     }
 
     /// `try_get_any(key)`
-    ///
-    /// # Safety
-    /// The key must be readable.
-    pub(crate) unsafe fn try_get_any(&self, key: StringData) -> Option<Mixed> {
-        // SAFETY: same contract.
-        unsafe { self.elements().try_get(&key.into()) } // Throws
+    pub(crate) fn try_get_any(&self, key: Option<&[u8]>) -> Option<Mixed<'_>> {
+        self.elements().try_get(&Mixed::text(key)) // Throws
     }
 
     /// `get_pair(ndx)`: the key and the value.
-    pub(crate) fn pair(&self, ndx: usize) -> (StringData, Mixed) {
+    pub(crate) fn pair(&self, ndx: usize) -> (Option<&[u8]>, Mixed<'_>) {
         self.verify_attached();
         let (key, value) = self.elements().get_pair(ndx); // Throws
-        (key.get_string(), value)
+        (key.bytes(), value)
     }
 
     /// `contains(key)`
-    ///
-    /// # Safety
-    /// The key must be readable.
-    pub(crate) unsafe fn contains(&self, key: StringData) -> bool {
-        // SAFETY: same contract.
-        unsafe { self.elements().find_key(&key.into()) }.is_some() // Throws
+    pub(crate) fn contains(&self, key: Option<&[u8]>) -> bool {
+        self.elements().find_key(&Mixed::text(key)).is_some() // Throws
     }
 
     /// `get_keys()`: the keys as `Results`.
@@ -161,17 +131,16 @@ impl CollectionBase for Keys {
         self.dictionary().len() // Throws
     }
 
-    fn get_any(&self, ndx: usize) -> Mixed {
+    fn get_any(&self, ndx: usize) -> Mixed<'_> {
         self.dictionary().get_key(ndx) // Throws
     }
 
-    unsafe fn find_any(&self, value: Mixed) -> usize {
-        // SAFETY: same contract.
-        unsafe { self.dictionary().find_key(&value) }.unwrap_or(usize::MAX)
+    fn find_any(&self, value: Mixed) -> usize {
+        self.dictionary().find_key(&value).unwrap_or(usize::MAX)
     }
 
     /// C++ stops the process here.
-    fn aggregate(&self, _kind: Aggregate) -> Option<Mixed> {
+    fn aggregate(&self, _kind: Aggregate) -> Option<Mixed<'_>> {
         None
     }
 
@@ -222,14 +191,13 @@ unsafe impl Send for Versions {}
 fn keys_at(dictionary: Option<&dyn CollectionBase>, indices: &IndexSet) -> Vec<Vec<u8>> {
     let Some(dictionary) = dictionary.and_then(|core| core.as_dictionary()) else { return Vec::new() };
     // SAFETY: the key is in the file, and copied before that can change.
-    let key = |ndx| unsafe { dictionary.get_key(ndx).get_string().as_bytes() }.unwrap_or_default().to_vec(); // Throws
+    let key = |ndx| dictionary.get_key(ndx).bytes().unwrap_or_default().to_vec(); // Throws
     indices.iter().map(key).collect()
 }
 
 /// The transaction that the collection belongs to.
 fn transaction_of(collection: &dyn CollectionBase) -> &Transaction {
-    // SAFETY: the group of an attached collection is a transaction.
-    unsafe { Transaction::from_ptr(get_parent_group(collection.table())) } // Throws
+    collection.table().group().transaction() // Throws
 }
 
 impl Dictionary {
@@ -242,8 +210,7 @@ impl Dictionary {
         self.elements(); // Throws
         let dictionary = self.core_ptr().clone();
         let transaction = transaction_of(&*dictionary).duplicate(); // Throws
-        // SAFETY: the object of an accessor is one of its realm.
-        let copy = unsafe { import_collection(transaction.group(), &*dictionary) }; // Throws
+        let copy = import_collection(transaction.group(), &*dictionary); // Throws
         let previous = Previous { dictionary: copy, transaction };
         let versions = Mutex::new(Versions { current: dictionary, previous: Some(previous) });
 

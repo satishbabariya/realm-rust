@@ -115,26 +115,6 @@ pub(crate) fn decode(input: &[u8], out: &mut [u8]) -> Option<usize> {
     Some(written)
 }
 
-#[cfg(not(test))]
-
-#[cfg(not(test))]
-mod to_vector {
-    use crate::abi::layout as L;
-
-    /// `std::optional<std::vector<char>>`
-    #[repr(C)]
-    pub struct OptionalVector {
-        begin: *mut u8,
-        end: *mut u8,
-        end_of_storage: *mut u8,
-        engaged: bool,
-    }
-    const _: () = assert!(size_of::<OptionalVector>() == L::OptionalVectorChar_SIZE);
-    const _: () = assert!(core::mem::offset_of!(OptionalVector, engaged) == L::OptionalVectorChar_engaged);
-    const _: () = assert!(L::VectorChar_begin_end_cap);
-
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

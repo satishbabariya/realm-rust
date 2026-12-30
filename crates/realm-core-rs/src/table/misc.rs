@@ -4,19 +4,17 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::alloc::AllocRef;
 use core::ffi::CStr;
-use core::mem::offset_of;
 
 use super::index::refresh_index_accessors;
 use super::objects::{get_class_name, remove_object};
 use super::*;
 use crate::logger::Logger;
-use crate::abi::array::{create_static, DestroyDeepGuard, LocalArray, MemRef, OwnedNode};
+use crate::array::{create_static, DestroyDeepGuard, LocalArray, MemRef, OwnedNode};
 use crate::cluster::{create_empty_cluster, Cluster};
 use crate::cluster_tree::Step;
 use crate::error_codes::code::{IllegalOperation, MigrationFailed};
-use crate::libstdcxx::LocalVec;
-use crate::path_element::PathElement;
 use crate::throw::{throw_format, Class};
 use crate::types::Printable;
 
@@ -32,28 +30,23 @@ pub fn detach(t: &Table, cookie: u32) {
 
 /// `void Table::fully_detach() noexcept`
 pub fn fully_detach(t: &Table) {
-    t.with_spec(|spec| crate::spec::spec_detach(spec));
+    t.with_spec(crate::spec::spec_detach);
     t.top.detach();
     t.index_refs.detach();
     t.opposite_table.detach();
     t.opposite_column.detach();
-    // m_index_accessors.clear()
-    // SAFETY: a table that is not attached has no use for them.
-    unsafe { t.delete_indexes() }
+    t.index_accessors.resize(0);
 }
 
 /// `static ref_type Table::create_empty_table(Allocator&, TableKey)`
-///
-/// # Safety
-/// `alloc` must be a valid allocator.
-pub unsafe fn create_empty_table(alloc: *const u8, key: u32) -> usize {
-    // SAFETY: same contract. If this unwinds, no one uses the new nodes.
+pub(crate) fn create_empty_table(alloc: AllocRef, key: u32) -> usize {
+    // SAFETY: the nodes are new, and only the array has them. If this unwinds, no one uses the new nodes.
     unsafe {
         let top = LocalArray::new(alloc);
         let guard = DestroyDeepGuard::new(&top);
-        top.as_ptr().create(L::NodeHeader_type_HasRefs, false); // Throws
+        top.create(L::NodeHeader_type_HasRefs, false, 0, 0); // Throws
 
-        let push_node = |mem: MemRef| OwnedNode::new(mem.r#ref, alloc).push_to(&top); // Throws
+        let push_node = |mem: MemRef| OwnedNode::new(mem.node(), alloc).push_to(&top); // Throws
         let empty = |r#type| create_static(r#type, false, L::NodeHeader_wtype_Bits, 0, 0, alloc); // Throws
         let push_tagged = |value: u64| top.push(((value << 1) | 1) as i64); // Throws
 
@@ -98,26 +91,12 @@ impl Table {
         self.primary_key_col.set(self.top_tagged(TOP_PK_COL).map_or(COLKEY_NULL, |col_key| col_key as i64));
     }
 
-    /// Creates the accessor for the tombstones, which is not attached. There must be none yet.
-    pub(super) fn new_tombstones(&self) {
-        // SAFETY: the table outlives the tree, and is its allocator.
-        let tree = unsafe { ClusterTree::new(self.as_ptr().cast(), self.as_ptr(), TOP_TOMBSTONES) };
-        self.tombstones.set(Box::into_raw(Box::new(tree)));
-    }
-
-    /// Creates or deletes the tree of tombstones, as the top array has one or not.
+    /// The table has tombstones if its top array has a tree of them.
     pub(super) fn init_tombstones_from_parent(&self) {
-        if self.top.len() > TOP_TOMBSTONES && self.top.get_ref(TOP_TOMBSTONES) != 0 {
-            if self.tombstones.get().is_null() {
-                self.new_tombstones();
-            }
-            self.tombstones().unwrap().init_from_parent(); // Throws
-        } else {
-            let old = self.tombstones.replace(null_mut());
-            if !old.is_null() {
-                // SAFETY: the table owned the tree, and no longer has it.
-                drop(unsafe { Box::from_raw(old) })
-            }
+        let has_tombstones = self.top.len() > TOP_TOMBSTONES && self.top.get_ref(TOP_TOMBSTONES) != 0;
+        self.has_tombstones.set(has_tombstones);
+        if has_tombstones {
+            self.tombstones.init_from_parent(); // Throws
         }
     }
 }
@@ -125,8 +104,7 @@ impl Table {
 /// `void Table::update_from_parent() noexcept`
 pub fn update_from_parent(t: &Table) {
     if t.top.is_attached() {
-        // SAFETY: the group has the ref of the table.
-        unsafe { t.top.as_ptr().init_from_parent() }
+        t.top.init_from_parent();
         t.init_spec_from_parent();
         t.clusters.update_from_parent();
         t.init_column_arrays_from_parent();
@@ -145,8 +123,7 @@ pub fn update_from_parent(t: &Table) {
 
 /// `void Table::flush_for_commit()`
 pub fn flush_for_commit(t: &Table) {
-    // SAFETY: the array is valid.
-    let read_only = || unsafe { t.top.as_ptr().is_read_only() };
+    let read_only = || t.top.is_read_only();
     if t.top.is_attached() && t.top.len() > TOP_VERSION && !read_only() {
         let version = t.in_file_version.get() + 1;
         t.in_file_version.set(version);
@@ -169,8 +146,7 @@ pub fn refresh_content_version(t: &Table) {
 
 /// `void Table::refresh_accessor_tree()`
 pub fn refresh_accessor_tree(t: &Table) {
-    // SAFETY: the group has the ref of the table.
-    unsafe { t.top.as_ptr().init_from_parent() }
+    t.top.init_from_parent();
     t.init_spec_from_parent();
     t.clusters.init_from_parent(); // Throws
     t.init_column_arrays_from_parent();
@@ -191,7 +167,7 @@ pub fn is_cross_table_link_target(t: &Table) -> bool {
 
 /// `void Table::migrate_col_keys()`
 pub fn migrate_col_keys(t: &Table) {
-    if t.with_spec(|spec| crate::spec::migrate_column_keys(spec)) {
+    if t.with_spec(crate::spec::migrate_column_keys) {
         columns::build_column_mapping(t); // Throws
     }
     const COL_TYPE_LINK_LIST: i32 = 13;
@@ -209,9 +185,7 @@ pub fn migrate_col_keys(t: &Table) {
 // ---------------------------------------------------------------------------
 
 /// `void Table::do_set_table_type(Type)`
-pub fn do_set_table_type(t: &Table, table_type: u32) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let table_type = table_type as u8;
+pub fn do_set_table_type(t: &Table, table_type: u8) {
     while t.top.len() <= TOP_FLAGS {
         t.top.push(0); // Throws
     }
@@ -232,9 +206,7 @@ pub(super) fn throw_illegal_operation(fmt: &CStr, names: &[Printable]) -> ! {
 }
 
 /// `void Table::set_table_type(Type, bool)`
-pub fn set_table_type(t: &Table, table_type: u32, handle_backlinks: u32) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let table_type = table_type as u8;
+pub fn set_table_type(t: &Table, table_type: u8, handle_backlinks: bool) {
     let old_type = t.table_type.get();
     if table_type == old_type {
         return;
@@ -244,7 +216,7 @@ pub fn set_table_type(t: &Table, table_type: u32, handle_backlinks: u32) {
         let args = [text(get_class_name(t)), types[0], types[1]];
         throw_format(Class::LogicError, MigrationFailed, c"Cannot change '%1' from %2 to %3", &args);
     }
-    set_embedded(t, (table_type == TYPE_EMBEDDED).into(), handle_backlinks); // Throws
+    set_embedded(t, table_type == TYPE_EMBEDDED, handle_backlinks); // Throws
 }
 
 /// How many links an object has to it.
@@ -271,8 +243,7 @@ fn count_incoming_links(t: &Table, cluster: &Cluster, counts: &mut [LinkCount]) 
             let source_col = columns::get_opposite_column(t, col_key);
             if col_type(source_col) == COL_TYPE_MIXED {
                 let source = columns::get_opposite_table(t, col_key); // Throws
-                // SAFETY: the ref is that of a table of the same group.
-                let source = unsafe { Table::from_ptr(source.table) };
+                let source = source.accessor();
                 // GCC evaluates the arguments right to left.
                 let source_name = source.column_name(source_col);
                 let source_class = get_class_name(source);
@@ -286,26 +257,25 @@ fn count_incoming_links(t: &Table, cluster: &Cluster, counts: &mut [LinkCount]) 
 }
 
 /// `void Table::set_embedded(bool, bool)`
-pub fn set_embedded(t: &Table, embedded: u32, handle_backlinks: u32) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let handle_backlinks = handle_backlinks as u8 != 0;
-    if embedded as u8 == 0 {
-        return do_set_table_type(t, TYPE_TOP_LEVEL.into()); // Throws
+pub fn set_embedded(t: &Table, embedded: bool, handle_backlinks: bool) {
+    if !embedded {
+        return do_set_table_type(t, TYPE_TOP_LEVEL); // Throws
     }
     let fail = |fmt| throw_illegal_operation(fmt, &[text(get_class_name(t))]);
     if t.primary_key_col.get() != COLKEY_NULL {
         fail(c"Cannot change '%1' to embedded when using a primary key.");
     }
     if t.clusters.len() == 0 {
-        return do_set_table_type(t, TYPE_EMBEDDED.into()); // Throws
+        return do_set_table_type(t, TYPE_EMBEDDED); // Throws
     }
 
-    let mut counts = LocalVec::new();
+    let mut counts = Vec::new();
     // The objects that cannot be embedded as they are.
-    let mut orphans = LocalVec::new();
-    let mut multiple = LocalVec::new();
+    let mut orphans = Vec::new();
+    let mut multiple = Vec::new();
     t.clusters.traverse(|cluster| {
-        counts.0.assign(cluster.len(), LinkCount::None); // Throws
+        counts.clear();
+        counts.resize(cluster.len(), LinkCount::None);
         count_incoming_links(t, cluster, &mut counts); // Throws
         for (ndx, count) in counts.iter().enumerate() {
             match count {
@@ -332,21 +302,5 @@ pub fn set_embedded(t: &Table, embedded: u32, handle_backlinks: u32) {
         obj.handle_multiple_backlinks_during_schema_migration(); // Throws
         obj.remove(); // Throws
     }
-    do_set_table_type(t, TYPE_EMBEDDED.into()); // Throws
+    do_set_table_type(t, TYPE_EMBEDDED); // Throws
 }
-
-// ---------------------------------------------------------------------------
-// Equality, LinkChain
-// ---------------------------------------------------------------------------
-
-/// `ExtendedColumnKey`: a column, and an index in its collections. It is only used by reference,
-/// because the index can be a string, which must stay in place.
-#[repr(C)]
-struct ExtendedColumnKey {
-    col_key: i64,
-    index: PathElement,
-}
-const _: () = {
-    assert!(size_of::<ExtendedColumnKey>() == L::ExtendedColumnKey_SIZE);
-    assert!(offset_of!(ExtendedColumnKey, index) == L::ExtendedColumnKey_m_index);
-};

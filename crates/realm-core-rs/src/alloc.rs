@@ -16,62 +16,39 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::throw::throw_bad_alloc;
+use crate::throw::{throw, throw_bad_alloc, Class};
 use core::cell::Cell;
 use core::mem::offset_of;
+use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
-use crate::abi::array::{MemRef, HEADER_SIZE};
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
 use crate::file_mapper::do_encryption_read_barrier;
-use crate::format::Header;
+use crate::format::{Header, HEADER_SIZE};
 use crate::terminate::terminate_with_info;
-use crate::types::Printable;
+use crate::types::{MemRef, NodeRef, Printable};
 
-extern "C" {
-    fn malloc(size: usize) -> *mut u8;
-    fn realloc(p: *mut u8, size: usize) -> *mut u8;
-    fn free(p: *mut u8);
-}
-
-/// libc `free`, for callers outside this module.
+/// Decrypts the node at `addr` if it is encrypted.
 ///
 /// # Safety
-/// `p` must be null or from `malloc`, and is not used again.
-pub(crate) unsafe fn c_free(p: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { free(p) }
-}
-
-/// `util::encryption_read_barrier(addr, size, mapping)` (inline): only an
-/// encrypted mapping needs the out-of-line call.
-///
-/// # Safety
-/// `mapping` must be null, or the `EncryptedFileMapping` that `size` bytes at `addr` are
-/// part of.
+/// `mapping` must be null, or the `EncryptedFileMapping` that the node is in. The allocator must have the node.
 #[inline]
-unsafe fn encryption_read_barrier(addr: *const u8, size: usize, mapping: *mut u8) {
-    if !mapping.is_null() {
-        // SAFETY: same contract.
-        unsafe { do_encryption_read_barrier(addr, size, mapping, 0) }; // Throws
+unsafe fn read_node(addr: *mut u8, mapping: *mut u8) -> *mut u8 {
+    // SAFETY: same contract. The header is readable after the first barrier.
+    unsafe {
+        if !mapping.is_null() {
+            do_encryption_read_barrier(addr, HEADER_SIZE, mapping, false); // Throws
+            do_encryption_read_barrier(addr, (*addr.cast::<Header>()).byte_size(), mapping, false); // Throws
+        }
     }
-}
-
-/// `NodeHeader::get_byte_size_from_header(const char*)`
-///
-/// # Safety
-/// `h` must point to a readable node header.
-#[inline]
-pub(crate) unsafe fn get_byte_size_from_header(h: *const u8) -> usize {
-    // SAFETY: same contract.
-    unsafe { &*h.cast::<Header>() }.byte_size()
+    addr
 }
 
 // --- Allocator ----------------------------------------------------------------
 
 /// The class of an `Allocator`, which says what it is the first part of.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(crate) enum AllocatorKind {
     /// Just an [`Allocator`]. A node is from `malloc`, and its ref is its address.
     Default,
@@ -95,16 +72,6 @@ pub(crate) struct Allocator {
     instance_versioning_counter: AtomicU64,
     is_read_only: AtomicBool,
 }
-const _: () = {
-    assert!(size_of::<Allocator>() == L::Allocator_SIZE);
-    assert!(offset_of!(Allocator, baseline) == L::Allocator_m_baseline);
-    assert!(offset_of!(Allocator, debug_watch) == L::Allocator_m_debug_watch);
-    assert!(offset_of!(Allocator, ref_translation_ptr) == L::Allocator_m_ref_translation_ptr);
-    assert!(offset_of!(Allocator, content_versioning_counter) == L::Allocator_m_content_versioning_counter);
-    assert!(offset_of!(Allocator, storage_versioning_counter) == L::Allocator_m_storage_versioning_counter);
-    assert!(offset_of!(Allocator, instance_versioning_counter) == L::Allocator_m_instance_versioning_counter);
-    assert!(offset_of!(Allocator, is_read_only) == L::Allocator_m_is_read_only);
-};
 impl Allocator {
     /// An allocator where all numbers are 0.
     pub(crate) const fn new(kind: AllocatorKind) -> Self {
@@ -138,118 +105,6 @@ impl Allocator {
     pub(crate) fn is_read_only(&self) -> bool {
         self.is_read_only.load(Ordering::Relaxed)
     }
-
-    /// `do_alloc(size)`: a new node of this size.
-    ///
-    /// # Safety
-    /// `this` must be a valid allocator. So it must for the next four functions.
-    pub(crate) unsafe fn do_alloc(this: *const Self, size: usize) -> MemRef {
-        // SAFETY: same contract. The kind says what the allocator is a part of.
-        unsafe {
-            match (*this).kind {
-                AllocatorKind::Default => node_at(malloc(size)), // Throws
-                AllocatorKind::Slab => (*this.cast::<SlabAlloc>()).alloc(size), // Throws
-                AllocatorKind::Wrapped => {
-                    let this = &*this.cast::<WrappedAllocator>();
-                    let node = Self::do_alloc(this.wrapped(), size); // Throws
-                    this.sync_with_wrapped();
-                    node
-                }
-            }
-        }
-    }
-
-    /// `do_realloc(ref, addr, old_size, new_size)`: a node of the new size that starts with the old one.
-    ///
-    /// # Safety
-    /// The allocator must have a node of the old size with this ref and address, which is not used again.
-    pub(crate) unsafe fn do_realloc(
-        this: *const Self,
-        r#ref: usize,
-        addr: *mut u8,
-        old_size: usize,
-        new_size: usize,
-    ) -> MemRef {
-        // SAFETY: same contract. A new node of a slab allocator is not in the old one.
-        unsafe {
-            match (*this).kind {
-                AllocatorKind::Default => node_at(realloc(addr, new_size)), // Throws
-                AllocatorKind::Slab => {
-                    let this = &*this.cast::<SlabAlloc>();
-                    let new = this.alloc(new_size); // Throws
-                    new.addr.copy_from_nonoverlapping(addr, old_size);
-                    this.free(r#ref, addr); // Throws
-                    new
-                }
-                AllocatorKind::Wrapped => {
-                    let this = &*this.cast::<WrappedAllocator>();
-                    let node = Self::do_realloc(this.wrapped(), r#ref, addr, old_size, new_size); // Throws
-                    this.sync_with_wrapped();
-                    node
-                }
-            }
-        }
-    }
-
-    /// `do_free(ref, addr)`
-    ///
-    /// # Safety
-    /// The allocator must have a node with this ref and address, which is not used again.
-    pub(crate) unsafe fn do_free(this: *const Self, r#ref: usize, addr: *mut u8) {
-        // SAFETY: same contract.
-        unsafe {
-            match (*this).kind {
-                AllocatorKind::Default => free(addr),
-                AllocatorKind::Slab => (*this.cast::<SlabAlloc>()).free(r#ref, addr), // Throws
-                AllocatorKind::Wrapped => {
-                    Self::do_free((*this.cast::<WrappedAllocator>()).wrapped(), r#ref, addr) // Throws
-                }
-            }
-        }
-    }
-
-    /// `do_translate(ref)`: the address of a node of an allocator that has no table of mappings.
-    ///
-    /// # Safety
-    /// The allocator must have a node with this ref.
-    unsafe fn do_translate(this: *const Self, r#ref: usize) -> *mut u8 {
-        // SAFETY: same contract.
-        unsafe {
-            match (*this).kind {
-                AllocatorKind::Default => r#ref as *mut u8,
-                AllocatorKind::Slab => core::ptr::null_mut(), // it always has a table
-                AllocatorKind::Wrapped => {
-                    translate((*this.cast::<WrappedAllocator>()).wrapped().cast(), r#ref) // Throws
-                }
-            }
-        }
-    }
-
-    /// `get_or_add_xover_mapping(translation, index, offset, size)`
-    ///
-    /// # Safety
-    /// `translation` must be the entry at `index` of the table of the allocator.
-    unsafe fn add_xover_mapping(
-        this: *const Self,
-        translation: *const RefTranslation,
-        index: usize,
-        offset: usize,
-        size: usize,
-    ) {
-        // SAFETY: same contract.
-        unsafe {
-            match (*this).kind {
-                AllocatorKind::Default => (), // it has no table
-                AllocatorKind::Slab => {
-                    (*this.cast::<SlabAlloc>()).add_xover_mapping(&*translation, index, offset, size) // Throws
-                }
-                AllocatorKind::Wrapped => {
-                    let wrapped = (*this.cast::<WrappedAllocator>()).wrapped();
-                    Self::add_xover_mapping(wrapped, translation, index, offset, size) // Throws
-                }
-            }
-        }
-    }
 }
 
 // --- DefaultAllocator ------------------------------------------------------
@@ -262,12 +117,212 @@ fn node_at(addr: *mut u8) -> MemRef {
     if addr.is_null() {
         throw_bad_alloc();
     }
-    MemRef { addr, r#ref: addr as usize }
+    // SAFETY: this is the new node. Its ref is its address.
+    unsafe { MemRef::new(addr, addr as usize) }
 }
 
-/// `static Allocator& Allocator::get_default() noexcept`
-pub fn get_default() -> *const u8 {
-    (&raw const DEFAULT_ALLOC).cast()
+// --- AllocRef ----------------------------------------------------------------
+
+/// What an [`Allocator`] is the first part of.
+enum Whole<'a> {
+    Default,
+    Slab(&'a SlabAlloc),
+    Wrapped(&'a WrappedAllocator),
+}
+
+/// An allocator, for the accessors of the nodes in it. It is valid for as long as anything has this.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AllocRef(NonNull<Allocator>);
+
+impl AllocRef {
+    /// # Safety
+    /// `alloc` must be a valid allocator. It must stay so until the last accessor that has it is used the last time.
+    pub(crate) unsafe fn new(alloc: *const Allocator) -> Self {
+        AllocRef(NonNull::new(alloc.cast_mut()).expect("an allocator is not null"))
+    }
+
+    /// The handle of an allocator that is never deleted.
+    pub(crate) fn of_wrapped(alloc: &'static WrappedAllocator) -> Self {
+        AllocRef(NonNull::from(alloc).cast())
+    }
+
+    /// `Allocator::get_default()`
+    pub(crate) fn heap() -> Self {
+        AllocRef(NonNull::from(&DEFAULT_ALLOC))
+    }
+
+    /// The whole allocator.
+    fn whole(&self) -> Whole<'_> {
+        // SAFETY: the allocator is valid, and the kind says what it is a part of.
+        unsafe {
+            match self.get().kind {
+                AllocatorKind::Default => Whole::Default,
+                AllocatorKind::Slab => Whole::Slab(self.0.cast().as_ref()),
+                AllocatorKind::Wrapped => Whole::Wrapped(self.0.cast().as_ref()),
+            }
+        }
+    }
+
+    fn get(&self) -> &Allocator {
+        // SAFETY: the allocator is valid.
+        unsafe { self.0.as_ref() }
+    }
+
+    /// The counter of `get_content_version()`.
+    pub(crate) fn content_version_counter(&self) -> &AtomicU64 {
+        &self.get().content_versioning_counter
+    }
+
+    /// Whether the node with this ref is in the file, so that it must not change.
+    #[inline]
+    pub(crate) fn is_read_only(self, r#ref: usize) -> bool {
+        r#ref < self.get().baseline.load(Ordering::Relaxed)
+    }
+
+    /// Reading a file does not change it, so there is no new node then.
+    fn assert_writable(self) {
+        if self.get().is_read_only() {
+            let message = b"Trying to modify database while in read transaction";
+            throw(Class::LogicError, L::ErrorCodes_WrongTransactionState, message)
+        }
+    }
+
+    /// `alloc(size)`: a new node of this size, whose bytes are not initialized.
+    pub(crate) fn alloc(self, size: usize) -> MemRef {
+        self.assert_writable(); // Throws
+        self.do_alloc(size) // Throws
+    }
+
+    /// `do_alloc(size)`
+    fn do_alloc(self, size: usize) -> MemRef {
+        match self.whole() {
+            // SAFETY: `malloc` gives null or memory.
+            Whole::Default => node_at(unsafe { libc::malloc(size) }.cast()), // Throws
+            Whole::Slab(alloc) => alloc.alloc(size),           // Throws
+            Whole::Wrapped(alloc) => {
+                let node = alloc.wrapped().do_alloc(size); // Throws
+                alloc.sync_with_wrapped();
+                node
+            }
+        }
+    }
+
+    /// `realloc_(ref, addr, old_size, new_size)`: a node of the new size that starts with the old one.
+    ///
+    /// # Safety
+    /// `node` must be one of the old size that this allocator has, and is not used again.
+    pub(crate) unsafe fn realloc(self, node: MemRef, old_size: usize, new_size: usize) -> MemRef {
+        self.assert_writable(); // Throws
+        let owner = if let Whole::Wrapped(alloc) = self.whole() { alloc.wrapped() } else { self };
+        let new = match owner.whole() {
+            // SAFETY: same contract. The node is from `malloc`.
+            Whole::Default => node_at(unsafe { libc::realloc(node.addr().cast(), new_size) }.cast()), // Throws
+            Whole::Slab(alloc) => {
+                let new = alloc.alloc(new_size); // Throws
+                // SAFETY: same contract. The new node is not in the old one.
+                unsafe {
+                    new.addr().copy_from_nonoverlapping(node.addr(), old_size);
+                    alloc.free(node); // Throws
+                }
+                new
+            }
+            Whole::Wrapped(_) => unreachable!("a wrapper wraps no other wrapper"),
+        };
+        if let Whole::Wrapped(alloc) = self.whole() {
+            alloc.sync_with_wrapped();
+        }
+        new
+    }
+
+    /// `free_(ref, addr)`
+    ///
+    /// # Safety
+    /// `node` must be one that this allocator has, and is not used again.
+    pub(crate) unsafe fn free(self, node: MemRef) {
+        // SAFETY: same contract. A node of the default allocator is from `malloc`.
+        unsafe {
+            match self.whole() {
+                Whole::Default => libc::free(node.addr().cast()),
+                Whole::Slab(alloc) => alloc.free(node), // Throws
+                Whole::Wrapped(alloc) => alloc.wrapped().free(node), // Throws
+            }
+        }
+    }
+
+    /// `translate(ref)`: where the node with this ref is.
+    #[inline]
+    pub(crate) fn node(self, node: NodeRef) -> MemRef {
+        // SAFETY: this is where the node is.
+        unsafe { MemRef::new(self.translate(node), node.get()) }
+    }
+
+    /// The address of a node.
+    fn translate(self, node: NodeRef) -> *mut u8 {
+        let translations = self.get().ref_translation_ptr.load(Ordering::Acquire);
+        if translations.is_null() {
+            return match self.whole() {
+                Whole::Default => node.get() as *mut u8,
+                Whole::Slab(_) => unreachable!("a slab allocator with nodes has translations"),
+                Whole::Wrapped(alloc) => alloc.wrapped().translate(node), // Throws
+            };
+        }
+        let (idx, offset) = split_ref(node.get());
+        // SAFETY: a node is in a mapped section, which has a translation. Another thread can only change its cells.
+        let translation = unsafe { &*translations.add(idx) };
+        if translation.cookie != REF_TRANSLATION_COOKIE {
+            bad_translation_entry(translation.cookie, node.get(), idx);
+        }
+        if offset < translation.lowest_possible_xover_offset.load(Ordering::Relaxed) {
+            // SAFETY: the mapping has the node.
+            return unsafe { read_node(translation.mapping_addr.get().add(offset), translation.encrypted_mapping.get()) }; // Throws
+        }
+        self.translate_less_critical(translation, idx, offset) // Throws
+    }
+
+    /// `translate_less_critical(translation, ref)`: the node can cross the end of the section.
+    fn translate_less_critical(self, translation: &RefTranslation, idx: usize, offset: usize) -> *mut u8 {
+        // SAFETY: the node starts in this section, and its header does not cross the end.
+        let (addr, size) = unsafe {
+            let addr = translation.mapping_addr.get().add(offset);
+            let mapping = translation.encrypted_mapping.get();
+            if !mapping.is_null() {
+                do_encryption_read_barrier(addr, HEADER_SIZE, mapping, false); // Throws
+            }
+            (addr, (*addr.cast::<Header>()).byte_size())
+        };
+        let crosses_mapping = offset + size > SECTION_SIZE;
+
+        // Move the limit on use of the existing primary mapping. Another thread may
+        // move it concurrently; only ever raise it.
+        let new_limit = if crosses_mapping { offset } else { offset + size };
+        translation.lowest_possible_xover_offset.fetch_max(new_limit, Ordering::Relaxed);
+        if !crosses_mapping {
+            // SAFETY: the mapping has the whole node.
+            return unsafe { read_node(addr, translation.encrypted_mapping.get()) }; // Throws
+        }
+
+        // A cross-over mapping is needed: use the established one, or establish it
+        // (this synchronizes on a mutex inside the slab allocator).
+        let mut xover_addr = translation.xover_mapping_addr.load(Ordering::Acquire);
+        if xover_addr.is_null() {
+            self.add_xover_mapping(translation, idx, offset, size); // Throws
+            xover_addr = translation.xover_mapping_addr.load(Ordering::Relaxed);
+        }
+        // SAFETY: that mapping has the whole node, from its base in the section.
+        unsafe {
+            let addr = xover_addr.add(offset - translation.xover_mapping_base.get());
+            read_node(addr, translation.xover_encrypted_mapping.get()) // Throws
+        }
+    }
+
+    /// `get_or_add_xover_mapping(translation, index, offset, size)`
+    fn add_xover_mapping(self, translation: &RefTranslation, idx: usize, offset: usize, size: usize) {
+        match self.whole() {
+            Whole::Default => (), // it has no translations
+            Whole::Slab(alloc) => alloc.add_xover_mapping(translation, idx, offset, size), // Throws
+            Whole::Wrapped(alloc) => alloc.wrapped().add_xover_mapping(translation, idx, offset, size), // Throws
+        }
+    }
 }
 
 // --- ref translation -------------------------------------------------------
@@ -277,7 +332,6 @@ pub fn get_default() -> *const u8 {
 /// An array can cross the end of the section. It then has a mapping of its own, the
 /// cross-over mapping, which another thread can set. `xover_mapping_base` and
 /// `xover_encrypted_mapping` can be read once `xover_mapping_addr` is not null.
-#[repr(C)]
 pub(crate) struct RefTranslation {
     pub(crate) mapping_addr: Cell<*mut u8>,
     cookie: u64,
@@ -288,18 +342,6 @@ pub(crate) struct RefTranslation {
     pub(crate) encrypted_mapping: Cell<*mut u8>,
     pub(crate) xover_encrypted_mapping: Cell<*mut u8>,
 }
-const _: () = {
-    assert!(size_of::<RefTranslation>() == L::RefTranslation_SIZE);
-    assert!(offset_of!(RefTranslation, mapping_addr) == L::RefTranslation_mapping_addr);
-    assert!(offset_of!(RefTranslation, cookie) == L::RefTranslation_cookie);
-    assert!(
-        offset_of!(RefTranslation, lowest_possible_xover_offset) == L::RefTranslation_lowest_possible_xover_offset
-    );
-    assert!(offset_of!(RefTranslation, xover_mapping_addr) == L::RefTranslation_xover_mapping_addr);
-    assert!(offset_of!(RefTranslation, xover_mapping_base) == L::RefTranslation_xover_mapping_base);
-    assert!(offset_of!(RefTranslation, encrypted_mapping) == L::RefTranslation_encrypted_mapping);
-    assert!(offset_of!(RefTranslation, xover_encrypted_mapping) == L::RefTranslation_xover_encrypted_mapping);
-};
 
 impl RefTranslation {
     pub(crate) const fn new(mapping_addr: *mut u8) -> Self {
@@ -336,66 +378,6 @@ fn split_ref(r#ref: usize) -> (usize, usize) {
     (r#ref / SECTION_SIZE, r#ref % SECTION_SIZE)
 }
 
-/// Decrypts the node at `addr` if it is encrypted, and returns its size in bytes.
-///
-/// # Safety
-/// `addr` must be a node in `mapping`, or in no encrypted mapping if that is null.
-unsafe fn read_node(addr: *const u8, mapping: *mut u8) -> usize {
-    // SAFETY: same contract. The header is readable after the first barrier.
-    unsafe {
-        encryption_read_barrier(addr, HEADER_SIZE, mapping); // Throws
-        get_byte_size_from_header(addr)
-    }
-}
-
-/// `char* Allocator::translate_less_critical(RefTranslation*, ref_type) const noexcept`
-///
-/// # Safety
-/// `this` must be a valid allocator with those translations, and `ref` a valid ref.
-pub(crate) unsafe fn translate_less_critical(
-    this: *const u8,
-    ref_translation_ptr: *mut RefTranslation,
-    r#ref: usize,
-) -> *mut u8 {
-    let (idx, offset) = split_ref(r#ref);
-    // SAFETY: a valid ref is in a mapped section, at a node that starts there. No
-    // reference to the whole entry is made, because another thread may write to it.
-    let (txl, addr, mapping, size) = unsafe {
-        let txl = ref_translation_ptr.add(idx);
-        let addr = (*txl).mapping_addr.get().add(offset);
-        let mapping = (*txl).encrypted_mapping.get();
-        (txl, addr, mapping, read_node(addr, mapping)) // Throws
-    };
-    let crosses_mapping = offset + size > SECTION_SIZE;
-
-    // Move the limit on use of the existing primary mapping. Another thread may
-    // move it concurrently; only ever raise it.
-    let new_limit = if crosses_mapping { offset } else { offset + size };
-    // SAFETY: as above, and the field is atomic.
-    unsafe { &(*txl).lowest_possible_xover_offset }.fetch_max(new_limit, Ordering::Relaxed);
-    if !crosses_mapping {
-        // Array fits inside the primary mapping.
-        // SAFETY: as above.
-        unsafe { encryption_read_barrier(addr, size, mapping) }; // Throws
-        return addr;
-    }
-
-    // A cross-over mapping is needed: use the established one, or establish it
-    // (the virtual call synchronizes on a mutex inside the slab allocator).
-    // SAFETY: as above. The mapping has the whole array, from its base in the section.
-    unsafe {
-        let xover = &(*txl).xover_mapping_addr;
-        let mut xover_addr = xover.load(Ordering::Acquire);
-        if xover_addr.is_null() {
-            Allocator::add_xover_mapping(this.cast(), txl, idx, offset, size); // Throws
-            xover_addr = xover.load(Ordering::Relaxed);
-        }
-        let addr = xover_addr.add(offset - (*txl).xover_mapping_base.get());
-        encryption_read_barrier(addr, size, (*txl).xover_encrypted_mapping.get()); // Throws
-        addr
-    }
-}
-
 const REF_TRANSLATION_COOKIE: u64 = 0x12_3456_7890;
 
 /// `REALM_TERMINATE` at alloc.hpp:565 (`translate_critical`'s bad cookie).
@@ -411,40 +393,6 @@ fn bad_translation_entry(cookie: u64, r#ref: usize, idx: usize) -> ! {
     terminate_with_info(c"Invalid ref translation entry", FILE, 565, c"", &args)
 }
 
-/// `char* Allocator::translate(ref_type) const noexcept`: `translate_critical`
-/// through `m_ref_translation_ptr`, else the virtual `do_translate`. (Header inline;
-/// query.o was its last out-of-line emitter.)
-///
-/// # Safety
-/// `this` must be a valid allocator, and `ref` a valid ref in it.
-pub unsafe fn translate(this: *const u8, r#ref: usize) -> *mut u8 {
-    let alloc = this.cast::<Allocator>();
-    let (idx, offset) = split_ref(r#ref);
-    // SAFETY: same contract. A valid ref is in a mapped section, at a node that starts
-    // there. No reference to the whole entry is made, because another thread may write
-    // to it.
-    unsafe {
-        let ptr = (*alloc).ref_translation_ptr.load(Ordering::Acquire);
-        if ptr.is_null() {
-            return Allocator::do_translate(alloc, r#ref); // Throws
-        }
-        let txl = ptr.add(idx);
-        let cookie = (*txl).cookie;
-        if cookie != REF_TRANSLATION_COOKIE {
-            bad_translation_entry(cookie, r#ref, idx);
-        }
-        let limit = &(*txl).lowest_possible_xover_offset;
-        if offset < limit.load(Ordering::Relaxed) {
-            let addr = (*txl).mapping_addr.get().add(offset);
-            let mapping = (*txl).encrypted_mapping.get();
-            let size = read_node(addr, mapping); // Throws
-            encryption_read_barrier(addr, size, mapping); // Throws
-            return addr;
-        }
-        translate_less_critical(this, ptr, r#ref) // Throws
-    }
-}
-
 // --- WrappedAllocator --------------------------------------------------------
 
 /// A `WrappedAllocator`, which forwards to another allocator.
@@ -453,47 +401,34 @@ pub(crate) struct WrappedAllocator {
     base: Allocator,
     alloc: AtomicPtr<Allocator>,
 }
-const _: () = {
-    assert!(size_of::<WrappedAllocator>() == L::WrappedAllocator_SIZE);
-    assert!(offset_of!(WrappedAllocator, alloc) == L::WrappedAllocator_m_alloc);
-};
+// It is used as an `Allocator`.
+const _: () = assert!(offset_of!(WrappedAllocator, base) == 0);
 
 impl WrappedAllocator {
     /// `WrappedAllocator(Allocator& underlying_allocator)`
-    ///
-    /// # Safety
-    /// `alloc` must be a valid allocator, which outlives this one.
-    pub(crate) unsafe fn new(alloc: *mut u8) -> Self {
-        let alloc: *mut Allocator = alloc.cast();
-        // SAFETY: same contract.
-        let (baseline, translations) = unsafe {
-            ((*alloc).baseline.load(Ordering::Relaxed), (*alloc).ref_translation_ptr.load(Ordering::Relaxed))
-        };
+    pub(crate) fn new(alloc: AllocRef) -> Self {
         let base = Allocator {
-            baseline: AtomicUsize::new(baseline),
-            ref_translation_ptr: AtomicPtr::new(translations),
+            baseline: AtomicUsize::new(alloc.get().baseline.load(Ordering::Relaxed)),
+            ref_translation_ptr: AtomicPtr::new(alloc.get().ref_translation_ptr.load(Ordering::Relaxed)),
             ..Allocator::new(AllocatorKind::Wrapped)
         };
-        WrappedAllocator { base, alloc: AtomicPtr::new(alloc) }
+        WrappedAllocator { base, alloc: AtomicPtr::new(alloc.0.as_ptr()) }
     }
 
     /// The allocator that this wraps.
-    fn wrapped(&self) -> *mut Allocator {
-        self.alloc.load(Ordering::Relaxed)
+    fn wrapped(&self) -> AllocRef {
+        AllocRef(NonNull::new(self.alloc.load(Ordering::Relaxed)).expect("there is a wrapped allocator"))
     }
 
     /// `switch_underlying_allocator(alloc)`
-    ///
-    /// # Safety
-    /// As for [`new`](Self::new).
-    pub(crate) unsafe fn wrap(&self, alloc: *mut u8) {
-        self.alloc.store(alloc.cast(), Ordering::Relaxed);
+    pub(crate) fn wrap(&self, alloc: AllocRef) {
+        self.alloc.store(alloc.0.as_ptr(), Ordering::Relaxed);
     }
 
     /// `update_from_underlying_allocator(writable)`
     pub(crate) fn update_from_wrapped(&self, writable: bool) {
-        // SAFETY: the wrapped allocator is valid.
-        let alloc = unsafe { &*self.wrapped() };
+        let alloc = self.wrapped();
+        let alloc = alloc.get();
         self.base.baseline.store(alloc.baseline.load(Ordering::Relaxed), Ordering::Relaxed);
         self.base.debug_watch.store(0, Ordering::Relaxed);
         let translations = alloc.ref_translation_ptr.load(Ordering::Relaxed);
@@ -532,8 +467,8 @@ impl WrappedAllocator {
 
     /// After an allocation, when the wrapped allocator can have mapped more of the file.
     fn sync_with_wrapped(&self) {
-        // SAFETY: the wrapped allocator is valid.
-        let alloc = unsafe { &*self.wrapped() };
+        let alloc = self.wrapped();
+        let alloc = alloc.get();
         self.bump_storage_version();
         self.base.baseline.store(alloc.baseline.load(Ordering::Relaxed), Ordering::Relaxed);
         let translations = alloc.ref_translation_ptr.load(Ordering::Relaxed);

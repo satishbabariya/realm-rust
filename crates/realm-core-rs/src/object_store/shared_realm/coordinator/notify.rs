@@ -131,8 +131,7 @@ impl Shared {
                 (old_version != version.version).then(|| {
                     let mut info = TransactionChangeInfo::default();
                     let slot = notifier.add_required_change_info(&mut info); // Throws
-                    // SAFETY: the notifier and `newest` have these versions.
-                    unsafe { transact_log::parse(&newest, &mut info, old_version, version.version) }; // Throws
+                    transact_log::parse(&newest, &mut info, old_version, version.version); // Throws
                     (info, slot)
                 })
             })
@@ -302,7 +301,7 @@ impl RealmCoordinator {
             // Need to acquire this lock before committing or another process could perform a write and notify us before
             // we get the chance to set the skip version
             let mut state = lock(&self.shared.notifiers.state);
-            commit_and_continue_as_read(&transaction, commit_to_disk.into()); // Throws
+            commit_and_continue_as_read(&transaction, commit_to_disk); // Throws
 
             // Don't need to check `new` because those don't skip versions
             let mut of_realm = state.notifiers.iter().filter(|notifier| notifier.is_for_realm(realm));

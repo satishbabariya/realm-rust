@@ -19,7 +19,7 @@ use crate::obj::{
 use crate::set::lnk_set::LnkSet;
 use crate::table::columns::{get_opposite_column, get_opposite_table_key};
 use crate::table::Table;
-use crate::types::{data_type, ObjLink};
+use crate::types::ObjLink;
 
 /// The columns that lead from an object to a value, each with its table.
 pub(crate) type KeyPath = Vec<(u32, i64)>;
@@ -168,7 +168,7 @@ fn any_link(table: &Table, obj: &Obj, col: i64, f: &mut dyn FnMut(ObjLink, Optio
         Dictionary::with_owner(obj, col, |dictionary| {
             (0..dictionary.len()).any(|i| {
                 let value = dictionary.value(i);
-                check(value.is_type(data_type::TYPED_LINK).then(|| value.link()))
+                check(value.as_link())
             })
         })
     } else if col_type(col) != CT_MIXED {
@@ -177,19 +177,19 @@ fn any_link(table: &Table, obj: &Obj, col: i64, f: &mut dyn FnMut(ObjLink, Optio
         LstMixed::with_owner(obj, col, |list| {
             (0..list.len()).any(|i| {
                 let value = list.get(i);
-                check(value.is_type(data_type::TYPED_LINK).then(|| value.link()))
+                check(value.as_link())
             })
         })
     } else if col_has(col, ATTR_SET) {
         Set::<MixE>::with_owner(obj, col, |set| {
             (0..set.len()).any(|i| {
                 let value = set.get(i);
-                check(value.is_type(data_type::TYPED_LINK).then(|| value.link()))
+                check(value.as_link())
             })
         })
     } else {
         let value = obj.value(col);
-        check(value.is_type(data_type::TYPED_LINK).then(|| value.link()))
+        check(value.as_link())
     }
 }
 

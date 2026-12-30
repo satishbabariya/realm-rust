@@ -11,12 +11,14 @@ use crate::cluster::Cluster;
 use crate::col_key::is_nullable;
 use crate::needles::{Needle, Needles};
 use crate::obj::{is_null_double_bits, is_null_float_bits, NULL_DOUBLE, NULL_FLOAT};
-use crate::query::cond::{Cmp, Fixed};
+use crate::query::cond::Cmp;
 use crate::query::state::QueryState;
-use crate::serializer::{print_value_double, print_value_float, print_value_object_id, print_value_uuid};
+use crate::object_id::ObjectId;
+use crate::uuid::Uuid;
+use crate::serializer::{print_value_double, print_value_float, print_value_object_id, print_value_timestamp, print_value_uuid};
 use crate::string_data::hash_bytes;
 use crate::throw::throw_invalid_argument;
-use crate::types::{data_type, Mixed, Timestamp};
+use crate::types::{Mixed, Timestamp};
 
 const INT_TIME: f64 = 0.25;
 
@@ -33,7 +35,7 @@ pub(super) trait Scalar: Column + 'static {
 
     fn item(value: Self::Value<'_>, nullable: bool) -> Option<Self::Item>;
     /// The value for a search index.
-    fn mixed(_value: Self::Item) -> Mixed {
+    fn mixed(_value: Self::Item) -> Mixed<'static> {
         Mixed::NULL
     }
     fn print(value: Option<Self::Item>, out: &mut Description);
@@ -61,7 +63,7 @@ macro_rules! ints {
             fn item(value: Option<i64>, _nullable: bool) -> Option<i64> {
                 value
             }
-            fn mixed(value: i64) -> Mixed {
+            fn mixed(value: i64) -> Mixed<'static> {
                 Mixed::from_int(value)
             }
             fn print(value: Option<i64>, out: &mut Description) {
@@ -82,7 +84,7 @@ impl Scalar for Bools {
     fn item(value: Option<bool>, _nullable: bool) -> Option<bool> {
         value
     }
-    fn mixed(value: bool) -> Mixed {
+    fn mixed(value: bool) -> Mixed<'static> {
         Mixed::from_bool(value)
     }
     fn print(value: Option<bool>, out: &mut Description) {
@@ -101,8 +103,7 @@ macro_rules! floats {
             }
             fn print(value: Option<$item>, out: &mut Description) {
                 let value = value.unwrap_or(<$item>::from_bits($null));
-                // SAFETY: this constructs the string.
-                unsafe { out.write_value(|text| $print(text, value)) } // Throws
+                out.write(&$print(value));
             }
         }
     )*};
@@ -112,29 +113,19 @@ floats! {
     Doubles: f64, "15FloatDoubleNodeINS_10BasicArrayIdEENS_", is_null_double_bits, NULL_DOUBLE, print_value_double;
 }
 
-impl Cmp for (i64, i32) {
-    fn eq(&self, other: &Self) -> bool {
-        self == other
-    }
-    fn lt(&self, other: &Self) -> bool {
-        self < other
-    }
-}
-
 impl Scalar for Timestamps {
-    /// Seconds and nanoseconds.
-    type Item = (i64, i32);
+    type Item = Timestamp;
     const CLASS: &'static str = "13TimestampNodeINS_";
     const TIME: f64 = 2.0;
     const IS_INDEXED: bool = true;
-    fn item(value: Option<(i64, i32)>, _nullable: bool) -> Option<(i64, i32)> {
+    fn item(value: Option<Timestamp>, _nullable: bool) -> Option<Timestamp> {
         value
     }
-    fn mixed((seconds, nanoseconds): (i64, i32)) -> Mixed {
-        Mixed::new(data_type::TIMESTAMP, [seconds as u64, nanoseconds as u32 as u64])
+    fn mixed(value: Timestamp) -> Mixed<'static> {
+        Mixed::Timestamp(value)
     }
-    fn print(value: Option<(i64, i32)>, out: &mut Description) {
-        write_optional(value, out, |(seconds, nanoseconds), out| out.write(format!("T{seconds}:{nanoseconds}").as_bytes()));
+    fn print(value: Option<Timestamp>, out: &mut Description) {
+        write_optional(value, out, |value, out| out.write(&print_value_timestamp(value)));
     }
 }
 
@@ -151,32 +142,30 @@ impl Scalar for Decimals {
 }
 
 macro_rules! fixed_bytes {
-    ($($column:ty: $size:literal, $data_type:expr, $print:path;)*) => {$(
+    ($($column:ty: $value:ident, $print:path;)*) => {$(
         impl Scalar for $column {
-            type Item = Fixed<$size>;
+            type Item = $value;
             const CLASS: &'static str = "14FixedBytesNodeINS_";
-            fn item(value: Option<Fixed<$size>>, _nullable: bool) -> Option<Fixed<$size>> {
+            fn item(value: Option<$value>, _nullable: bool) -> Option<$value> {
                 value
             }
-            fn mixed(value: Fixed<$size>) -> Mixed {
-                value.into_mixed($data_type)
+            fn mixed(value: $value) -> Mixed<'static> {
+                Mixed::$value(value)
             }
-            fn print(value: Option<Fixed<$size>>, out: &mut Description) {
+            fn print(value: Option<$value>, out: &mut Description) {
                 write_optional(value, out, |value, out| {
-                    let [first, second] = value.into_mixed($data_type).w;
-                    // SAFETY: this constructs the string.
-                    unsafe { out.write_value(|text| $print(text, first, second)) } // Throws
+                    out.write(&$print(&value));
                 });
             }
         }
     )*};
 }
 fixed_bytes! {
-    ObjectIds: 12, data_type::OBJECT_ID, print_value_object_id;
-    Uuids: 16, data_type::UUID, print_value_uuid;
+    ObjectIds: ObjectId, print_value_object_id;
+    Uuids: Uuid, print_value_uuid;
 }
 
-fn optional_mixed<C: Scalar>(value: Option<C::Item>) -> Mixed {
+fn optional_mixed<C: Scalar>(value: Option<C::Item>) -> Mixed<'static> {
     value.map_or(Mixed::NULL, C::mixed)
 }
 
@@ -217,15 +206,13 @@ impl<C: Scalar> Condition for Compare<C> {
         }
         self.evaluator = None;
         if self.is_indexed {
-            // SAFETY: the value has no data elsewhere.
-            self.evaluator = unsafe { Evaluator::of_value(base, optional_mixed::<C>(self.value)) }; // Throws
+            self.evaluator = Evaluator::of_value(base, optional_mixed::<C>(self.value)); // Throws
             base.time = 0.0;
         }
     }
 
-    unsafe fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
-        // SAFETY: same contract. The column has this type.
-        unsafe { self.leaf.attach(cluster, base.column) } // Throws
+    fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
+        self.leaf.attach(cluster, base.column) // Throws
     }
 
     fn find_first(&mut self, _base: &Base, cluster: &Cluster, rows: Range<usize>) -> Option<usize> {
@@ -263,7 +250,13 @@ impl<C: Scalar> Condition for Compare<C> {
 
 // --- One of several values --------------------------------------------------------------------------------
 
-impl<const N: usize> Needle for Fixed<N> {
+impl Needle for ObjectId {
+    fn hash(&self) -> usize {
+        hash_bytes(&self.0)
+    }
+}
+
+impl Needle for Uuid {
     fn hash(&self) -> usize {
         hash_bytes(&self.0)
     }
@@ -279,11 +272,10 @@ trait Listed: Scalar<Item: Needle> {
 
 /// The integer that is equal to an `int` or a `double`.
 fn integer_of(value: &Mixed) -> Option<i64> {
-    match value.data_type() {
-        data_type::INT => Some(value.int_val()),
-        data_type::DOUBLE => {
+    match *value {
+        Mixed::Int(value) => Some(value),
+        Mixed::Double(value) => {
             const LIMIT: f64 = 9_223_372_036_854_775_808.0;
-            let value = value.to_f64();
             ((-LIMIT..LIMIT).contains(&value) && value.trunc() == value).then_some(value as i64)
         }
         _ => None,
@@ -305,12 +297,12 @@ impl Listed for NullableInts {
 }
 
 macro_rules! listed_bytes {
-    ($($column:ty: $data_type:path;)*) => {$(
+    ($($column:ty: $type:ident;)*) => {$(
         impl Listed for $column {
             fn of_mixed(value: &Mixed) -> Option<Option<Self::Item>> {
-                match value.data_type() {
-                    _ if value.is_null() => Some(None),
-                    $data_type => Some(Some(Fixed::of_mixed(value))),
+                match *value {
+                    Mixed::Null => Some(None),
+                    Mixed::$type(value) => Some(Some(value)),
                     _ => None,
                 }
             }
@@ -318,8 +310,8 @@ macro_rules! listed_bytes {
     )*};
 }
 listed_bytes! {
-    ObjectIds: data_type::OBJECT_ID;
-    Uuids: data_type::UUID;
+    ObjectIds: ObjectId;
+    Uuids: Uuid;
 }
 
 /// `<column> == <value>` or `<column> IN {<value>, ..}`
@@ -359,15 +351,13 @@ impl<C: Listed> Condition for OneOf<C> {
         }
         self.evaluator = None;
         if self.needles.is_empty() && base.has_index() {
-            // SAFETY: the value has no data elsewhere.
-            self.evaluator = unsafe { Evaluator::of_value(base, optional_mixed::<C>(self.value)) }; // Throws
+            self.evaluator = Evaluator::of_value(base, optional_mixed::<C>(self.value)); // Throws
             base.time = 0.0;
         }
     }
 
-    unsafe fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
-        // SAFETY: same contract. The column has this type.
-        unsafe { self.leaf.attach(cluster, base.column) } // Throws
+    fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
+        self.leaf.attach(cluster, base.column) // Throws
     }
 
     fn find_first(&mut self, _base: &Base, cluster: &Cluster, rows: Range<usize>) -> Option<usize> {
@@ -442,9 +432,8 @@ impl<C: Ranged<Bound = <C as Scalar>::Item> + Scalar> Condition for Between<C> {
         base.time = INT_TIME;
     }
 
-    unsafe fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
-        // SAFETY: same contract. The column has this type.
-        unsafe { self.leaf.attach(cluster, base.column) } // Throws
+    fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
+        self.leaf.attach(cluster, base.column) // Throws
     }
 
     fn find_first(&mut self, _base: &Base, _cluster: &Cluster, rows: Range<usize>) -> Option<usize> {
@@ -506,18 +495,11 @@ pub(crate) fn double(op: Op, value: f64, column: i64) -> Node {
     Compare::<Doubles>::node(op, Doubles::item(value, is_nullable(column)), column)
 }
 
-fn optional_timestamp(value: Timestamp) -> Option<(i64, i32)> {
-    (!value.is_null).then_some((value.seconds, value.nanoseconds))
-}
-
-pub(crate) fn timestamp(op: Op, value: Timestamp, column: i64) -> Node {
-    Compare::<Timestamps>::node(op, optional_timestamp(value), column)
+pub(crate) fn timestamp(op: Op, value: Option<Timestamp>, column: i64) -> Node {
+    Compare::<Timestamps>::node(op, value, column)
 }
 
 pub(crate) fn timestamp_between(from: Timestamp, to: Timestamp, column: i64) -> Node {
-    let (Some(from), Some(to)) = (optional_timestamp(from), optional_timestamp(to)) else {
-        throw_invalid_argument(b"'from' or 'to' must not be null")
-    };
     between::<Timestamps>(from, to, column)
 }
 
@@ -536,7 +518,7 @@ fn fixed_bytes_in<C: Listed>(values: &[Mixed], column: i64) -> Node {
     }
 }
 
-pub(crate) fn object_id(op: Op, value: Option<Fixed<12>>, column: i64) -> Node {
+pub(crate) fn object_id(op: Op, value: Option<ObjectId>, column: i64) -> Node {
     fixed_bytes::<ObjectIds>(op, value, column)
 }
 
@@ -545,7 +527,7 @@ pub(crate) fn object_id_in(values: &[Mixed], column: i64) -> Node {
     fixed_bytes_in::<ObjectIds>(values, column)
 }
 
-pub(crate) fn uuid(op: Op, value: Option<Fixed<16>>, column: i64) -> Node {
+pub(crate) fn uuid(op: Op, value: Option<Uuid>, column: i64) -> Node {
     fixed_bytes::<Uuids>(op, value, column)
 }
 

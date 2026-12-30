@@ -1,42 +1,31 @@
-//! Port of `realm/object_id.cpp`: `ObjectId` parsing, formatting, generation
-//! and hashing.
-//!
-//! `ObjectId` is `{ std::array<uint8_t, 12> m_bytes; }`: 12 bytes, trivially
-//! copyable, so the x86-64 SysV ABI returns it in RAX:RDX (two INTEGER
-//! eightbytes). `ObjectIdV` below has that layout, as does
-//! `std::array<uint8_t, 12>` (`to_bytes`). `Timestamp` (16 bytes) is passed and
-//! returned in two registers too.
-//!
-//! `g_gen_state` (random machine id, process id and sequence start, from
-//! `std::random_device`) is built lazily on first use rather than by a static
-//! initializer. It is random either way, and only `gen()` reads it.
+//! `ObjectId` (`realm/object_id.cpp`).
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::abi::layout as L;
-use crate::unicode::std_string_from_bytes;
+/// `ObjectId`
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ObjectId(pub [u8; 12]);
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct ObjectIdV {
-    pub bytes: [u8; 12],
-}
-const _: () = assert!(core::mem::size_of::<ObjectIdV>() == L::ObjectId_SIZE);
-
-impl ObjectIdV {
+impl ObjectId {
     /// The digits of `to_string()`.
     pub(crate) fn format(&self) -> [u8; 24] {
         let mut digits = [0; 24];
-        for (digits, &byte) in digits.chunks_exact_mut(2).zip(&self.bytes) {
+        for (digits, &byte) in digits.as_chunks_mut::<2>().0.iter_mut().zip(&self.0) {
             digits.copy_from_slice(&hex_digits(byte));
         }
         digits
     }
-}
 
-extern "C" {
-    fn strtol(s: *const u8, end: *mut *mut u8, base: i32) -> i64;
+    /// `ObjectId(text)`, where a digit that is not valid counts as 0.
+    pub(crate) fn from_hex(hex: &[u8; 24]) -> ObjectId {
+        let value = |digit| parse_hex_digit(digit).unwrap_or(0);
+        let mut bytes = [0; 12];
+        for (byte, &[high, low]) in bytes.iter_mut().zip(hex.as_chunks::<2>().0) {
+            *byte = value(high) << 4 | value(low);
+        }
+        ObjectId(bytes)
+    }
 }
 
 /// The two lower case hex digits of `byte`.
@@ -45,34 +34,7 @@ pub(crate) fn hex_digits(byte: u8) -> [u8; 2] {
     [byte >> 4, byte & 0xf].map(|digit| DIGITS[usize::from(digit)])
 }
 
-impl ObjectIdV {
-    /// `ObjectId::ObjectId(StringData init) noexcept`. Each byte comes from `strtol`
-    /// on a NUL-terminated pair of characters. Calling libc's strtol directly keeps
-    /// its behaviour on input the (compiled-out) assert would have rejected.
-    pub(crate) fn from_hex(hex: &[u8; 24]) -> ObjectIdV {
-        let mut bytes = [0; 12];
-        for (byte, digits) in bytes.iter_mut().zip(hex.chunks_exact(2)) {
-            let digits = [digits[0], digits[1], 0];
-            // SAFETY: `digits` ends with a NUL.
-            *byte = unsafe { strtol(digits.as_ptr(), core::ptr::null_mut(), 16) } as u8;
-        }
-        ObjectIdV { bytes }
-    }
-
-}
-
-/// `std::string ObjectId::to_string() const` (sret). The C++ returns
-/// `{buffer, 24}`, which heap-allocates exactly 25 bytes.
-///
-/// # Safety
-/// `out` must be writable for a `std::string`.
-pub unsafe fn to_string(out: *mut u8, this: &ObjectIdV) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { std_string_from_bytes(out, &this.format()) };
-    out
-}
-
-/// `ObjectId::ObjectIdBytes ObjectId::to_bytes() const`
-pub fn to_bytes(this: &ObjectIdV) -> ObjectIdV {
-    *this
+/// The value of a hex digit.
+pub(crate) fn parse_hex_digit(digit: u8) -> Option<u8> {
+    char::from(digit).to_digit(16).map(|value| value as u8)
 }

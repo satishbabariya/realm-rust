@@ -1,22 +1,21 @@
 //! `ArrayDecimal128`: decimals of 4, 8 or 16 bytes, which can be null.
 
+use crate::alloc::AllocRef;
 use core::ops::Range;
 
 use super::child::Accessor;
-use crate::abi::array::Array;
+use crate::array::Array;
 use crate::abi::decimal::{bid32_eq, Decimal128};
 use crate::abi::layout as L;
+use crate::types::NodeRef;
 
 /// The width of the array is that of an element in bytes. At width 0 every element is zero if the context flag is set, and null
 /// if it is not.
 pub(crate) struct Decimals(Array);
 
 impl Decimals {
-    /// # Safety
-    /// As for [`Array::new`].
-    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        Decimals(unsafe { Array::new(alloc) })
+    pub(crate) fn new(alloc: AllocRef) -> Self {
+        Decimals(Array::new(alloc))
     }
 
     pub(crate) fn create(&mut self) {
@@ -186,16 +185,14 @@ fn encode(value: &Decimal128, bytes: &mut [u8]) {
     }
 }
 
-// SAFETY: this is what the array asks for.
-unsafe impl Accessor for Decimals {
+impl Accessor for Decimals {
     fn root(&self) -> &Array {
         &self.0
     }
     fn root_mut(&mut self) -> &mut Array {
         &mut self.0
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.0.init_from_ref(r#ref) }
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.0.init_from_ref(r#ref)
     }
 }
