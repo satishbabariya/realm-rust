@@ -30,7 +30,7 @@ impl Obj {
         // that of the table, which outlives the use of the object.
         unsafe {
             let mut leaf = Leaf::new(kind, table.allocator());
-            leaf.set_spec(&table.clusters, idx as usize);
+            leaf.set_spec(table.clusters.owner(), idx as usize);
             leaf.init_from_ref(self.column_ref(idx)); // Throws
             leaf
         }

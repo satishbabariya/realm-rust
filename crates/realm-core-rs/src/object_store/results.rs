@@ -177,7 +177,7 @@ impl Results {
     fn copy(&self, state: &State) -> Self {
         // Throws
         let copy = State {
-            iterator: state.iterator.as_ref().map(|iterator| iterator.to_box()),
+            iterator: state.iterator.as_ref().map(|iterator| Box::new(iterator.copy())),
             notifier: None,
             list_indices: state.list_indices.as_ref().map(|indices| indices.iter().copied().collect()),
             view: state.view.clone(),
@@ -410,9 +410,9 @@ impl Results {
         if state.iterator.is_none() && clusters.len() <= 5 {
             return clusters.get_at(index); // Throws
         }
-        let iterator = state.iterator.get_or_insert_with(|| TreeIterator::boxed(clusters)); // Throws
-        iterator.go(index); // Throws
-        iterator.object().clone() // Throws
+        let iterator = state.iterator.get_or_insert_with(|| Box::new(TreeIterator::new(clusters, 0))); // Throws
+        iterator.go(clusters, index); // Throws
+        iterator.object(clusters).clone() // Throws
     }
 
     /// `get_any(index)`

@@ -19,7 +19,7 @@ use crate::types::{data_type, Mixed, ObjLink};
 
 /// `remove_all_links(state)`
 pub(super) fn remove_all_links(tree: &ClusterTree, state: &mut CascadeState) {
-    let table = tree.owner().expect("the tree is that of a table");
+    let table = tree.table();
     tree.traverse(|cluster| {
         for col_key in table.all_columns() {
             let mut links = ColumnLinks { table, cluster, col_key, state };

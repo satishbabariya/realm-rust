@@ -1,6 +1,6 @@
 //! Removing objects from a `Cluster`, with the backlinks that their links have.
 
-use super::{cluster_get_ndx, leaf_kind, opposite_table, text, Cluster};
+use super::{leaf_kind, opposite_table, text, Cluster};
 use crate::array::destroy_deep_ref;
 use crate::btree::{BTree, Element};
 use crate::collection_parent::elem::LinkE;
@@ -142,56 +142,56 @@ impl Cluster {
         }
         refs.erase(ndx); // Throws
     }
-}
 
-/// `size_t Cluster::erase(RowKey, CascadeState&)`: removes an object, and returns how many are left.
-pub fn cluster_erase(this: &Cluster, key_value: u64, state: &mut CascadeState) -> usize {
-    let ndx = cluster_get_ndx(this, key_value, 0);
-    if ndx == usize::MAX {
-        let args = [Printable::uint(key_value), Printable::uint(this.offset()), text(get_name(this.table()))];
-        let format = c"When erasing key '%1' (offset '%2') in '%3'";
-        throw_format(Class::KeyNotFound, code::KeyNotFound, format, &args);
-    }
-    let mut backlink_columns = LocalVec::new();
-    for col_key in this.table().all_columns() {
-        match leaf_kind(col_key) {
-            Some(Kind::Ref) => this.erase_collection(ndx, col_key, state), // Throws
-            Some(Kind::Mixed) => this.erase_mixed(ndx, col_key, state), // Throws
-            Some(Kind::Key) => this.erase_key(ndx, col_key, state), // Throws
-            // The backlinks are needed until all links from this object are removed.
-            Some(Kind::Backlink) if state.mode != MODE_NONE => backlink_columns.push(col_key), // Throws
-            Some(_) => this.erase_value(ndx, col_key), // Throws
-            None => {}
+    /// `size_t Cluster::erase(RowKey, CascadeState&)`: removes an object, and returns how many are left.
+    pub(crate) fn erase(&self, key_value: u64, state: &mut CascadeState) -> usize {
+        let ndx = self.get_ndx(key_value, 0);
+        if ndx == usize::MAX {
+            let args = [Printable::uint(key_value), Printable::uint(self.offset()), text(get_name(self.table()))];
+            let format = c"When erasing key '%1' (offset '%2') in '%3'";
+            throw_format(Class::KeyNotFound, code::KeyNotFound, format, &args);
         }
-    }
-    for col_key in backlink_columns.iter() {
-        this.erase_value(ndx, *col_key); // Throws
-    }
-    if this.keys().is_none() {
-        let last = this.compact_len() - 1;
-        if ndx == last {
-            this.array.set_tagged(0, last as u64); // Throws
-            return this.len();
+        let mut backlink_columns = LocalVec::new();
+        for col_key in self.table().all_columns() {
+            match leaf_kind(col_key) {
+                Some(Kind::Ref) => self.erase_collection(ndx, col_key, state), // Throws
+                Some(Kind::Mixed) => self.erase_mixed(ndx, col_key, state), // Throws
+                Some(Kind::Key) => self.erase_key(ndx, col_key, state), // Throws
+                // The backlinks are needed until all links from self object are removed.
+                Some(Kind::Backlink) if state.mode != MODE_NONE => backlink_columns.push(col_key), // Throws
+                Some(_) => self.erase_value(ndx, col_key), // Throws
+                None => {}
+            }
         }
-        this.ensure_general_form(); // Throws
+        for col_key in backlink_columns.iter() {
+            self.erase_value(ndx, *col_key); // Throws
+        }
+        if self.keys().is_none() {
+            let last = self.compact_len() - 1;
+            if ndx == last {
+                self.array.set_tagged(0, last as u64); // Throws
+                return self.len();
+            }
+            self.ensure_general_form(); // Throws
+        }
+        self.change_keys(|keys| keys.remove(ndx)); // Throws
+        self.len()
     }
-    this.keys.remove(ndx); // Throws
-    this.len()
-}
 
-/// `void Cluster::nullify_incoming_links(RowKey, CascadeState&)`
-pub fn cluster_nullify_incoming_links(this: &Cluster, key_value: u64) {
-    let ndx = cluster_get_ndx(this, key_value, 0);
-    if ndx == usize::MAX {
-        let args = [Printable::uint(key_value), text(get_class_name(this.table()))];
-        let format = c"Key '%1' not found in '%2' when nullifying incoming links";
-        throw_format(Class::KeyNotFound, code::KeyNotFound, format, &args);
-    }
-    for col_key in this.table().all_columns().filter(|col_key| col_type(*col_key) == COL_TYPE_BACKLINK) {
-        let mut backlinks = this.leaf(col_key);
-        // The nodes of the cluster and the leaf are copied first, so that the changes below find them as they stay.
-        backlinks.backlinks_mut().copy_on_write(); // Throws
-        this.nullify_links_to(&backlinks, ndx, col_key) // Throws
+    /// `void Cluster::nullify_incoming_links(RowKey, CascadeState&)`
+    pub(crate) fn nullify_incoming_links(&self, key_value: u64) {
+        let ndx = self.get_ndx(key_value, 0);
+        if ndx == usize::MAX {
+            let args = [Printable::uint(key_value), text(get_class_name(self.table()))];
+            let format = c"Key '%1' not found in '%2' when nullifying incoming links";
+            throw_format(Class::KeyNotFound, code::KeyNotFound, format, &args);
+        }
+        for col_key in self.table().all_columns().filter(|col_key| col_type(*col_key) == COL_TYPE_BACKLINK) {
+            let mut backlinks = self.leaf(col_key);
+            // The nodes of the cluster and the leaf are copied first, so that the changes below find them as they stay.
+            backlinks.backlinks_mut().copy_on_write(); // Throws
+            self.nullify_links_to(&backlinks, ndx, col_key) // Throws
+        }
     }
 }
 

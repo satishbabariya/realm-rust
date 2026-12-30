@@ -419,7 +419,6 @@ impl Opening<'_> {
             is_shared: true,
             read_only: false,
             no_create: !is_first || options.no_create,
-            skip_validate: !is_first,
             session_initiator: is_first,
             clear_file: is_first && options.durability == durability::MEM_ONLY,
             clear_file_on_error: options.clear_on_invalid_file,

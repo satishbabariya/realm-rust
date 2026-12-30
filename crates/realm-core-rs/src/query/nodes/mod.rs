@@ -14,7 +14,6 @@ use core::ops::Range;
 
 use super::state::QueryState;
 use crate::cluster::Cluster;
-use crate::cluster_tree::node::NodeBuf;
 use crate::col_key::col_index;
 use crate::index_string::StringIndex;
 use crate::obj::Obj;
@@ -290,16 +289,14 @@ impl All {
         let table = object.table_ref();
         // SAFETY: the object has a table.
         let table = unsafe { Table::from_ref(&table) }; // Throws
-        let mut buffer = NodeBuf::new();
-        let cluster = buffer.cluster(&table.clusters, 0);
         let (mem, row) = object.place();
         // SAFETY: this is the cluster of the object, which does not change here.
-        unsafe {
-            cluster.init(mem);
-            cluster.set_offset((object.key as u64).wrapping_sub(cluster.key_value(row)));
-            self.set_cluster(cluster); // Throws
-        }
-        self.find_first(cluster, row..row + 1).is_some()
+        let cluster = unsafe {
+            let cluster = Cluster::with_object(table.clusters.owner(), mem, row, object.key);
+            self.set_cluster(&cluster); // Throws
+            cluster
+        };
+        self.find_first(&cluster, row..row + 1).is_some()
     }
 
     // --- The scheduler -----------------------------------------------------------------------------------

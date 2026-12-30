@@ -43,14 +43,6 @@ pub struct MemRef {
     pub r#ref: usize,
 }
 
-/// `std::string_view`, whose libstdc++ layout puts the length first.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct StringView {
-    pub len: usize,
-    pub data: *const u8,
-}
-
 /// `realm::Timestamp`.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -58,15 +50,6 @@ pub struct Timestamp {
     pub seconds: i64,
     pub nanoseconds: i32,
     pub is_null: bool,
-}
-
-/// `realm::util::FunctionRef<Sig>`: a borrowed callable and the function that
-/// calls it. The signature is erased, so only a caller that knows it may use `call`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct FunctionRef {
-    pub obj: *mut u8,
-    pub call: *const u8,
 }
 
 /// `realm::DataType::Type`.
@@ -227,8 +210,6 @@ const _: () = {
     assert!(data_type::LINK == L::DataType_Link && data_type::OBJECT_ID == L::DataType_ObjectId);
     assert!(data_type::TYPED_LINK == L::DataType_TypedLink && data_type::UUID == L::DataType_UUID);
     assert!(data_type::LIST == L::DataType_List && data_type::DICTIONARY == L::DataType_Dictionary);
-    assert!(size_of::<FunctionRef>() == 16);
-    assert!(size_of::<StringView>() == 16 && L::StringView_len_then_ptr);
     assert!(size_of::<Timestamp>() == L::Timestamp_SIZE);
     assert!(offset_of!(Timestamp, seconds) == L::Timestamp_m_seconds);
     assert!(offset_of!(Timestamp, nanoseconds) == L::Timestamp_m_nanoseconds);
@@ -294,17 +275,6 @@ pub struct ObjectKeys {
 }
 const _: () = assert!(size_of::<ObjectKeys>() == 16);
 
-/// `CascadeState::Link`: a link that must be nullified once the cascade is done.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct CascadeLink {
-    pub origin_table: u32,
-    pub _pad: u32,
-    pub origin_col_key: i64,
-    pub origin_key: i64,
-    pub old_target_link: ObjLink,
-}
-
 /// `std::optional<int64_t>`. In each of these, `v` means nothing unless `engaged`.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -351,7 +321,6 @@ pub struct OptF64 {
 const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(size_of::<ObjLink>() == 16 && offset_of!(ObjLink, table) == 8);
-    assert!(size_of::<CascadeLink>() == 40 && offset_of!(CascadeLink, old_target_link) == 24);
     assert!(size_of::<OptI64>() == 16 && size_of::<OptBool>() == 2);
     assert!(size_of::<OptF32>() == 8 && size_of::<OptF64>() == 16);
 };

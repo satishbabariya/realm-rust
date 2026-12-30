@@ -182,7 +182,7 @@ impl Query {
                 objects.find(|object| conditions.matches_object(object)).map_or(NULL_KEY, |object| object.key) // Throws
             }
             None if conditions.is_empty() => {
-                if clusters.len() == 0 { NULL_KEY } else { TreeIterator::with(clusters, 0, |first| first.object().key) }
+                if clusters.len() == 0 { NULL_KEY } else { TreeIterator::new(clusters, 0).object(clusters).key }
             }
             None => {
                 let mut key = NULL_KEY;

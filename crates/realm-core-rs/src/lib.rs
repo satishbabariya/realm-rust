@@ -183,7 +183,6 @@ mod rb_tree;
 #[cfg(not(test))]
 mod shared_ptr;
 #[cfg(not(test))]
-pub(crate) mod uri;
 #[cfg(not(test))]
 pub(crate) mod file;
 #[cfg(not(test))]

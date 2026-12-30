@@ -1,18 +1,16 @@
-//! `ClusterNodeInner`, a node of a [`ClusterTree`] that has other nodes below it. The class is private
-//! to `cluster_tree.cpp`.
+//! `ClusterNodeInner`, a node of a [`ClusterTree`](super::ClusterTree) that has other nodes below it.
 
 use core::cell::Cell;
 use core::ops::Deref;
 
-use super::node::{is_inner, Node, NodeBox, NodeBuf};
-use super::{ClusterTree, FieldValue, Step};
+use super::node::{Child, Node};
+use super::{FieldValue, Step};
 use crate::array::{MemRef, NodeView};
 use crate::abi::layout as L;
-use crate::array_unsigned::UnsignedCell;
-use crate::cluster::{cluster_node_size, Cluster, ClusterNode, IteratorState};
-use crate::cxx::{operator_delete, operator_new};
+use crate::array_unsigned::ArrayUnsigned;
+use crate::cluster::{cluster_node_size, Cluster, ClusterNode, Owner};
 use crate::error_codes::code;
-use crate::libstdcxx::{StdVec};
+use crate::libstdcxx::StdVec;
 use crate::obj::{CascadeState, State, NULL_KEY};
 use crate::throw::{throw, Class};
 
@@ -29,9 +27,8 @@ const SHIFT_PER_LEVEL: i32 = 8;
 /// `cluster_node_size`: the most children.
 const MAX_LEN: usize = 1 << SHIFT_PER_LEVEL;
 
-/// A reference to one promises what [`ClusterNode`] says.
-#[repr(C)]
-pub struct Inner {
+/// The accessor of a node with other nodes below it.
+pub(crate) struct Inner {
     node: ClusterNode,
     depth: Cell<i32>,
     /// The number of bits of the keys below a child.
@@ -46,7 +43,7 @@ impl Deref for Inner {
 }
 
 /// `ChildInfo`: the child that a key belongs to.
-struct Child {
+struct Found {
     ndx: usize,
     /// The first key that can be below the child.
     offset: u64,
@@ -60,32 +57,31 @@ fn throw_key_not_found(message: &[u8]) -> ! {
     throw(Class::KeyNotFound, code::KeyNotFound, message)
 }
 
-/// Whether an accessor for a child tells this node about a new ref.
-#[derive(Clone, Copy)]
-enum Link {
-    /// It is only read.
-    None,
-    Parent,
-}
-
 impl Inner {
-    /// # Safety
-    /// `this` must be an inner node that keeps the promises of [`ClusterNode`] during `'a`.
-    pub(super) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
-        // SAFETY: same contract.
-        unsafe { &*this.cast() }
+    /// `ClusterNodeInner(alloc, tree)`, which is not attached.
+    fn new(owner: Owner, offset: u64) -> Self {
+        Inner { node: ClusterNode::new(owner, offset), depth: Cell::new(0), shift: Cell::new(0) }
     }
 
-    /// `ClusterNodeInner(alloc, tree)`, which is not attached.
+    /// An accessor without a parent for the node at `mem`.
     ///
     /// # Safety
-    /// As for [`ClusterNode::construct`].
-    pub(super) unsafe fn construct(this: *mut Self, tree: &ClusterTree) {
+    /// `mem` must be an inner node of a tree of this owner.
+    pub(super) unsafe fn at(owner: Owner, offset: u64, mem: MemRef) -> Self {
+        let this = Self::new(owner, offset);
         // SAFETY: same contract.
-        unsafe {
-            ClusterNode::construct(this.cast(), false, 0, tree);
-            (&raw mut (*this).depth).write(Cell::new(0));
-            (&raw mut (*this).shift).write(Cell::new(0));
+        unsafe { this.array.init_from_mem(mem) };
+        this.attach_keys();
+        this.set_depth(this.stored_depth());
+        this
+    }
+
+    /// Attaches the keys to what the node has, if there are any.
+    fn attach_keys(&self) {
+        let keys = self.array.get_ref(KEYS);
+        if keys != 0 {
+            // SAFETY: the slot has 0 or the ref of the keys.
+            unsafe { self.attach_keys_at(keys) }
         }
     }
 
@@ -94,12 +90,14 @@ impl Inner {
         self.shift.set(depth.wrapping_mul(SHIFT_PER_LEVEL));
     }
 
-    /// `create(depth)`: attaches the accessor to a new node without children.
-    pub(super) fn create(&self, depth: i32) {
-        self.array.create(L::NodeHeader_type_InnerBptreeNode, false, FIRST_CHILD, 0); // Throws
-        self.array.set_tagged(DEPTH, depth as u64); // Throws
-        self.array.set_tagged(TREE_LEN, 0); // Throws
-        self.set_depth(depth);
+    /// `create(depth)`: a new node without children.
+    pub(super) fn create(owner: Owner, depth: i32) -> Self {
+        let this = Self::new(owner, 0);
+        this.array.create(L::NodeHeader_type_InnerBptreeNode, false, FIRST_CHILD, 0); // Throws
+        this.array.set_tagged(DEPTH, depth as u64); // Throws
+        this.array.set_tagged(TREE_LEN, 0); // Throws
+        this.set_depth(depth);
+        this
     }
 
     /// The depth in the node.
@@ -107,36 +105,11 @@ impl Inner {
         self.array.get(DEPTH) as i32 >> 1
     }
 
-    /// `init(mem)`: attaches the accessor to a node.
-    ///
-    /// # Safety
-    /// `mem` must be an inner node of the tree.
-    pub(super) unsafe fn init(&self, mem: MemRef) {
-        // SAFETY: same contract. The slot has 0 or the ref of the keys.
-        unsafe {
-            self.array.init_from_mem(mem);
-            match self.array.get_ref(KEYS) {
-                0 => self.keys.detach(),
-                keys => self.keys.init_from_ref(keys),
-            }
-        }
-        self.set_depth(self.stored_depth());
-    }
-
-    /// `update_from_parent()`
-    ///
-    /// # Safety
-    /// There must be a parent, which has an inner node.
-    pub(super) unsafe fn update_from_parent(&self) {
-        // SAFETY: same contract. The slot has 0 or the ref of the keys. Like C++, this keeps an old
-        // array of keys if there is none now.
-        unsafe {
-            self.array.init_from_parent();
-            let keys = self.array.get_ref(KEYS);
-            if keys != 0 {
-                self.keys.init_from_ref(keys);
-            }
-        }
+    /// `update_from_parent()`: attaches the accessor to the node that the parent has now. Like C++, this keeps an old array of
+    /// keys if there is none now.
+    pub(super) fn update_from_parent(&self) {
+        self.array.init_from_parent();
+        self.attach_keys();
         self.depth.set(self.stored_depth());
     }
 
@@ -177,17 +150,17 @@ impl Inner {
     }
 
     /// `find_child(key)`: `None` if the key is less than all here.
-    fn find_child(&self, key: u64) -> Option<Child> {
+    fn find_child(&self, key: u64) -> Option<Found> {
         let ndx = match self.keys() {
             Some(keys) => keys.upper_bound(key).checked_sub(1)?,
             None => self.compact_child(key),
         };
         let offset = self.child_offset(ndx);
-        Some(Child { ndx, offset, key: key.wrapping_sub(offset) })
+        Some(Found { ndx, offset, key: key.wrapping_sub(offset) })
     }
 
     /// [`Self::find_child`], or throws.
-    fn expect_child(&self, key: u64) -> Child {
+    fn expect_child(&self, key: u64) -> Found {
         self.find_child(key).unwrap_or_else(|| throw_key_not_found(b"Child not found in recurse"))
     }
 
@@ -213,51 +186,57 @@ impl Inner {
         }
     }
 
-    /// An accessor in `buffer` for the child at `ndx`.
-    fn child<'b>(&'b self, buffer: &'b mut NodeBuf, ndx: usize, offset: u64, link: Link) -> Node<'b> {
+    /// An accessor for the child at `ndx`, which is only read.
+    fn read_child(&self, ndx: usize, offset: u64) -> Child<'_> {
+        // SAFETY: the slot has a node of the tree.
+        Child::new(self, unsafe { Node::at(self.owner(), offset, self.child_mem(ndx)) })
+    }
+
+    /// An accessor for the child at `ndx`, which gives this node the new ref after a change.
+    fn child(&self, ndx: usize, offset: u64) -> Child<'_> {
+        let child = self.read_child(ndx, offset);
         // SAFETY: the slot has a node of the tree. This outlives the accessor.
-        unsafe {
-            let child = buffer.attach(self.tree(), offset, self.child_mem(ndx));
-            if let Link::Parent = link {
-                child.base().array.set_parent(self.array.place(ndx + FIRST_CHILD));
-            }
-            child
-        }
+        child.array.set_parent(unsafe { self.array.place(ndx + FIRST_CHILD) });
+        child
     }
 
     /// The same for a key that [`Self::find_child`] found, with the offset in the whole tree.
-    fn found_child<'b>(&'b self, buffer: &'b mut NodeBuf, child: &Child, link: Link) -> Node<'b> {
-        self.child(buffer, child.ndx, child.offset.wrapping_add(self.offset()), link)
+    fn found_child(&self, found: &Found) -> Child<'_> {
+        self.child(found.ndx, found.offset.wrapping_add(self.offset()))
     }
 
-    /// `m_tree_top.get_node(this, ndx + s_first_node_index)`
-    pub(super) fn new_child(&self, ndx: usize) -> NodeBox {
+    /// The first child, which this node does not have any more.
+    pub(super) fn take_first_child(&self) -> Node {
         // SAFETY: the slot has a node of the tree.
-        unsafe { self.tree().new_node(self.array.place(ndx + FIRST_CHILD)) } // Throws
+        let child = unsafe { Node::at(self.owner(), 0, self.child_mem(0)) };
+        self.array.set(FIRST_CHILD, 0); // Throws
+        child
     }
 
     /// `ensure_general_form()`: creates an array for the keys if there is none.
     pub(super) fn ensure_general_form(&self) {
         if self.keys().is_none() {
             let len = self.len();
-            self.keys.create(len, self.compact_offset(len.wrapping_sub(1))); // Throws
-            self.keys.update_parent(); // Throws
-            for ndx in 0..len {
-                self.keys.set(ndx, self.compact_offset(ndx)); // Throws
-            }
+            self.change_keys(|keys| {
+                keys.create(len, self.compact_offset(len.wrapping_sub(1))); // Throws
+                keys.update_parent(); // Throws
+                for ndx in 0..len {
+                    keys.set(ndx, self.compact_offset(ndx)); // Throws
+                }
+            });
         }
     }
 
-    /// The keys, after [`Self::ensure_general_form`].
-    fn general_keys(&self) -> &UnsignedCell {
+    /// Changes the keys, after [`Self::ensure_general_form`].
+    fn change_general_keys(&self, change: impl FnOnce(&mut ArrayUnsigned)) {
         self.ensure_general_form(); // Throws
-        &self.keys
+        self.change_keys(change) // Throws
     }
 
     /// `add(ref, key_value)`: adds a child at the end.
     pub(super) fn push(&self, r#ref: usize, key_value: u64) {
         if self.keys().is_some() || key_value != self.compact_offset(self.len()) {
-            self.general_keys().push(key_value); // Throws
+            self.change_general_keys(|keys| keys.push(key_value)); // Throws
         }
         self.array.push(r#ref as i64); // Throws
     }
@@ -266,7 +245,7 @@ impl Inner {
     fn remove_child(&self, ndx: usize) {
         self.ensure_general_form(); // Throws
         self.array.remove(ndx + FIRST_CHILD); // Throws
-        self.keys.remove(ndx); // Throws
+        self.change_keys(|keys| keys.remove(ndx)); // Throws
     }
 
     /// `update_sub_tree_size()`: counts the objects.
@@ -278,29 +257,23 @@ impl Inner {
 
     // --- Objects --------------------------------------------------------------------
 
-    /// `update_ref_in_parent(key, ref)`: sets the ref of the cluster for a key.
-    ///
-    /// # Safety
-    /// `ref` must be that of the cluster.
-    pub(super) unsafe fn update_ref_in_parent(&self, key: u64, r#ref: usize) {
+    /// `update_ref_in_parent(key, ref)`: sets the ref of the cluster for a key, which was in memory before.
+    pub(super) fn update_ref_in_parent(&self, key: u64, r#ref: usize) {
         let Some(child) = self.find_child(key) else {
             throw_key_not_found(b"Child not found in update_ref_in_parent")
         };
         if self.depth() == 1 {
             self.array.set(child.ndx + FIRST_CHILD, r#ref as i64); // Throws
         } else {
-            let mut buffer = NodeBuf::new();
-            // SAFETY: same contract.
-            unsafe { self.found_child(&mut buffer, &child, Link::Parent).update_ref_in_parent(child.key, r#ref) }
-            // Throws
+            let Node::Inner(node) = &*self.found_child(&child) else { unreachable!("the depth is more than 1") };
+            node.update_ref_in_parent(child.key, r#ref) // Throws
         }
     }
 
     /// `insert(key, values, state)`: as [`Node::insert`].
     pub(super) fn insert(&self, key: u64, values: &StdVec<FieldValue>, state: &mut State) -> usize {
         let child = self.expect_child(key); // Throws
-        let mut buffer = NodeBuf::new();
-        let node = self.found_child(&mut buffer, &child, Link::Parent);
+        let node = self.found_child(&child);
         let sibling_ref = node.insert(child.key, values, state); // Throws
         self.set_tree_len(self.tree_len() + 1); // Throws
         if sibling_ref == 0 {
@@ -312,23 +285,21 @@ impl Inner {
         let len = self.len();
         if len < MAX_LEN {
             if self.keys().is_some() || split_key != self.compact_offset(len) {
-                self.general_keys().insert(sibling_ndx, split_key); // Throws
+                self.change_general_keys(|keys| keys.insert(sibling_ndx, split_key)); // Throws
             }
             self.array.insert(sibling_ndx + FIRST_CHILD, sibling_ref as i64); // Throws
             return 0;
         }
 
         // This node is full, so what follows the new child moves to a new node.
-        let mut buffer = NodeBuf::new();
-        let new_node = buffer.inner(self.tree());
-        new_node.create(self.depth()); // Throws
+        let new_node = Inner::create(self.owner(), self.depth()); // Throws
         if sibling_ndx == len {
             new_node.push(sibling_ref, 0); // Throws
             state.split_key = split_key as i64;
         } else {
             let first_key = self.key_value(sibling_ndx) as i64;
             new_node.ensure_general_form(); // Throws
-            self.move_to(sibling_ndx, new_node, first_key); // Throws
+            self.move_to(sibling_ndx, &new_node, first_key); // Throws
             self.push(sibling_ref, split_key); // Throws
             state.split_key = first_key;
         }
@@ -343,20 +314,22 @@ impl Inner {
             new_node.array.push(self.child_ref(ndx) as i64); // Throws
         }
         if let Some(keys) = self.keys() {
-            for ndx in ndx..keys.len() {
-                new_node.keys.push(keys.get(ndx).wrapping_sub(key_adj as u64)); // Throws
-            }
+            new_node.change_keys(|new_keys| {
+                for ndx in ndx..keys.len() {
+                    new_keys.push(keys.get(ndx).wrapping_sub(key_adj as u64)); // Throws
+                }
+            });
         }
         self.array.truncate(ndx + FIRST_CHILD); // Throws
-        if let Some(keys) = self.keys() {
-            keys.truncate(ndx); // Throws
+        if self.keys().is_some() {
+            self.change_keys(|keys| keys.truncate(ndx)); // Throws
         }
     }
 
     /// `try_get(key, state)`: as [`Node::try_get`].
     pub(super) fn try_get(&self, key: u64, state: &mut State) -> bool {
         let Some(child) = self.find_child(key) else { return false };
-        self.found_child(&mut NodeBuf::new(), &child, Link::Parent).try_get(child.key, state)
+        self.found_child(&child).try_get(child.key, state)
     }
 
     /// `get(ndx, state)`: as [`Node::get`].
@@ -365,7 +338,7 @@ impl Inner {
             let child_len = self.child_tree_len(child_ndx);
             if ndx < child_len {
                 let offset = self.child_offset(child_ndx).wrapping_add(self.offset());
-                return self.child(&mut NodeBuf::new(), child_ndx, offset, Link::None).get(ndx, state);
+                return self.read_child(child_ndx, offset).get(ndx, state);
             }
             ndx -= child_len;
         }
@@ -376,51 +349,50 @@ impl Inner {
     pub(super) fn get_ndx(&self, key: u64, ndx: usize) -> usize {
         let Some(child) = self.find_child(key) else { return usize::MAX };
         let ndx = (0..child.ndx).fold(ndx, |ndx, before| ndx.wrapping_add(self.child_tree_len(before)));
-        self.found_child(&mut NodeBuf::new(), &child, Link::None).get_ndx(child.key, ndx)
+        self.read_child(child.ndx, child.offset.wrapping_add(self.offset())).get_ndx(child.key, ndx)
     }
 
     /// `adjust_keys(adj)`: adds `adj` to all keys below this node.
     fn adjust_keys(&self, adj: i64) {
-        self.general_keys().adjust_from(0, adj); // Throws
+        self.change_general_keys(|keys| keys.adjust_from(0, adj)); // Throws
         self.adjust_first_child(adj); // Throws
     }
 
     /// `adjust_keys_first_child(adj)`: the first child must start at 0, so its keys change instead.
     fn adjust_first_child(&self, adj: i64) {
-        match self.child(&mut NodeBuf::new(), 0, 0, Link::Parent) {
+        match &*self.child(0, 0) {
             Node::Inner(child) => child.adjust_keys(adj), // Throws
             Node::Leaf(child) => {
                 child.ensure_general_form(); // Throws
-                child.keys.adjust_from(0, adj); // Throws
+                child.change_keys(|keys| keys.adjust_from(0, adj)); // Throws
             }
         }
-        self.keys.set(0, 0); // Throws
+        self.change_keys(|keys| keys.set(0, 0)); // Throws
     }
 
     /// `erase(key, state)`: as [`Node::erase`].
     pub(super) fn erase(&self, key: u64, state: &mut CascadeState) -> usize {
         let child = self.expect_child(key); // Throws
-        let mut buffer = NodeBuf::new();
-        let node = self.found_child(&mut buffer, &child, Link::Parent);
+        let node = self.found_child(&child);
         let len = node.erase(child.key, state); // Throws
         self.set_tree_len(self.tree_len().wrapping_sub(1)); // Throws
         if len == 0 {
-            node.base().array.destroy_deep();
+            node.array.destroy_deep();
             self.remove_child(child.ndx); // Throws
-            if child.ndx == 0 && self.keys.len() > 0 {
-                self.adjust_first_child(self.keys.get(0) as i64); // Throws
+            let first_key = self.keys().filter(|keys| keys.len() > 0).map(|keys| keys.get(0));
+            if let (0, Some(first_key)) = (child.ndx, first_key) {
+                self.adjust_first_child(first_key as i64); // Throws
             }
         } else if len < MAX_LEN / 2 && child.ndx + 1 < self.len() {
-            self.merge_next(node, len, &child); // Throws
+            self.merge_next(&node, len, &child); // Throws
         }
         self.len()
     }
 
     /// Moves what the sibling after `node` has to `node`, if there is room.
-    fn merge_next(&self, node: Node<'_>, len: usize, child: &Child) {
+    fn merge_next(&self, node: &Node, len: usize, child: &Found) {
         let sibling_ndx = child.ndx + 1;
-        let mut buffer = NodeBuf::new();
-        let sibling = self.child(&mut buffer, sibling_ndx, child.offset, Link::Parent);
+        let sibling = self.child(sibling_ndx, child.offset);
         if sibling.len() + len >= MAX_LEN * 3 / 4 {
             return;
         }
@@ -434,50 +406,36 @@ impl Inner {
         if let Node::Inner(node) = node {
             node.update_tree_len(); // Throws
         }
-        sibling.base().array.destroy_deep();
+        sibling.array.destroy_deep();
         self.remove_child(sibling_ndx); // Throws
     }
 
     /// `nullify_incoming_links(key, state)`
     pub(super) fn nullify_incoming_links(&self, key: u64) {
         let child = self.expect_child(key); // Throws
-        self.found_child(&mut NodeBuf::new(), &child, Link::Parent).nullify_incoming_links(child.key) // Throws
+        self.found_child(&child).nullify_incoming_links(child.key) // Throws
     }
 
-    /// `get_leaf(key, state)`: sets `state` to the first object with this key or a greater one. Returns
-    /// whether there is one.
-    pub(super) fn get_leaf(&self, key: u64, state: &IteratorState) -> bool {
+    /// `get_leaf(key, state)`: the cluster with the first object that has this key or a greater one, and its index there.
+    /// The keys here are relative to `key_offset`.
+    pub(super) fn get_leaf(&self, key: u64, key_offset: u64) -> Option<(Cluster, usize)> {
         let first = match self.keys() {
             Some(keys) => keys.upper_bound(key).saturating_sub(1),
             None => self.compact_child(key),
         };
-        for ndx in first..self.len() {
+        (first..self.len()).find_map(|ndx| {
             let offset = self.child_offset(ndx);
             let key = key.saturating_sub(offset);
-            let outer_offset = state.key_offset.get();
-            state.key_offset.set(outer_offset.wrapping_add_unsigned(offset));
-            let mem = self.child_mem(ndx);
-            // SAFETY: this is a node of the tree, and each accessor is of its class.
-            let found = unsafe {
-                if is_inner(mem) {
-                    let mut buffer = NodeBuf::new();
-                    let child = buffer.inner(self.tree());
-                    child.init(mem);
-                    child.get_leaf(key, state)
-                } else {
-                    let leaf = state.leaf();
-                    leaf.init(mem);
-                    leaf.set_offset(state.key_offset.get() as u64);
-                    state.index.set(leaf.lower_bound_key(key));
-                    state.index.get() < leaf.len()
+            let key_offset = key_offset.wrapping_add(offset);
+            // SAFETY: this is a node of the tree.
+            match unsafe { Node::at(self.owner(), key_offset, self.child_mem(ndx)) } {
+                Node::Inner(child) => child.get_leaf(key, key_offset),
+                Node::Leaf(leaf) => {
+                    let ndx = leaf.lower_bound_key(key);
+                    (ndx < leaf.len()).then_some((leaf, ndx))
                 }
-            };
-            if found {
-                return true;
             }
-            state.key_offset.set(outer_offset);
-        }
-        false
+        })
     }
 
     /// `traverse(func, key_offset)`: calls `visit` for each cluster, which it does not change, until it
@@ -485,7 +443,7 @@ impl Inner {
     pub(super) fn traverse(&self, visit: &mut dyn FnMut(&Cluster) -> Step, key_offset: i64) -> bool {
         for ndx in 0..self.len() {
             let offset = self.child_offset(ndx).wrapping_add_signed(key_offset);
-            let stop = match self.child(&mut NodeBuf::new(), ndx, offset, Link::None) {
+            let stop = match &*self.read_child(ndx, offset) {
                 Node::Leaf(cluster) => visit(cluster) == Step::Stop,                  // Throws
                 Node::Inner(child) => child.traverse(visit, offset as i64), // Throws
             };
@@ -500,7 +458,7 @@ impl Inner {
     pub(super) fn update(&self, visit: &mut dyn FnMut(&Cluster), key_offset: i64) {
         for ndx in 0..self.len() {
             let offset = self.child_offset(ndx).wrapping_add_signed(key_offset);
-            match self.child(&mut NodeBuf::new(), ndx, offset, Link::Parent) {
+            match &*self.child(ndx, offset) {
                 Node::Leaf(cluster) => visit(cluster),                     // Throws
                 Node::Inner(child) => child.update(visit, offset as i64), // Throws
             }
@@ -509,52 +467,13 @@ impl Inner {
 
     // --- Columns --------------------------------------------------------------------
 
-    /// Calls `change` for each child. C++ has them in a `std::shared_ptr`.
-    fn for_each_child(&self, change: impl Fn(Node<'_>)) {
-        for ndx in 0..self.len() {
-            let child = SharedChild::new(self.new_child(ndx)); // Throws
-            change(child.node.node()); // Throws
-        }
-    }
-
     /// `insert_column(col)`
     pub(super) fn insert_column(&self, col_key: i64) {
-        self.for_each_child(|child| child.insert_column(col_key)) // Throws
+        (0..self.len()).for_each(|ndx| self.child(ndx, 0).insert_column(col_key)) // Throws
     }
 
     /// `remove_column(col)`
     pub(super) fn remove_column(&self, col_key: i64) {
-        self.for_each_child(|child| child.remove_column(col_key)) // Throws
-    }
-
-}
-
-/// The size of the control block of a `std::shared_ptr` that was a `std::unique_ptr`.
-const CONTROL_BLOCK_SIZE: usize = 0x18;
-
-struct ControlBlock(*mut u8);
-impl Drop for ControlBlock {
-    fn drop(&mut self) {
-        // SAFETY: the block is from `operator_new` with this size.
-        unsafe { operator_delete(self.0, CONTROL_BLOCK_SIZE) }
+        (0..self.len()).for_each(|ndx| self.child(ndx, 0).remove_column(col_key)) // Throws
     }
 }
-
-/// `std::shared_ptr<ClusterNode>`. It is not shared, so only the allocation of its block and the order
-/// are the same: the node is freed first.
-struct SharedChild {
-    node: NodeBox,
-    _block: ControlBlock,
-}
-
-impl SharedChild {
-    fn new(node: NodeBox) -> Self {
-        // SAFETY: the function has no preconditions.
-        let block = ControlBlock(unsafe { operator_new(CONTROL_BLOCK_SIZE) }); // Throws
-        SharedChild { node, _block: block }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The C++ names
-// ---------------------------------------------------------------------------

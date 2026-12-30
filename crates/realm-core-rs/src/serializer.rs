@@ -264,7 +264,7 @@ fn contains_invalids(data: &[u8]) -> bool {
     while let Some(&c) = rest.next() {
         let len = crate::unicode::sequence_length(i32::from(c as i8));
         let is_valid = if len == 1 {
-            crate::uri::isalnum(i32::from(c)) != 0 || whitelist.contains(&c)
+            c.is_ascii_alphanumeric() || whitelist.contains(&c)
         } else {
             (1..len).all(|_| rest.next().is_some_and(|c| c & 0x80 != 0))
         };

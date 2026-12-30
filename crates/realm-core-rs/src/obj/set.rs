@@ -60,8 +60,7 @@ impl Obj {
     fn sync(&self, fields: &ArrayCell) {
         let mem = fields.mem();
         if fields.take_missing_parent_update() {
-            // SAFETY: this is the ref of the cluster.
-            unsafe { self.tree().update_ref_in_parent(self.key, mem.r#ref) } // Throws
+            self.tree().update_ref_in_parent(self.key, mem.r#ref) // Throws
         }
         if self.mem.get().r#ref != mem.r#ref {
             self.mem.set(mem);

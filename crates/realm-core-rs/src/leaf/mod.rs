@@ -39,7 +39,7 @@ use links::TypedLinks;
 use crate::array::{Array, Place};
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
-use crate::cluster_tree::ClusterTree;
+use crate::cluster::Owner;
 use crate::spec::Spec;
 use crate::types::{data_type, Mixed, ObjLink, Timestamp};
 
@@ -210,13 +210,10 @@ impl Leaf {
     }
 
     /// Tells a leaf of texts about its column. The tree of an old dictionary has no table.
-    ///
-    /// # Safety
-    /// `tree` must be that of the table with this column, and outlive the accessor.
-    pub(crate) unsafe fn set_spec(&mut self, tree: &ClusterTree, col_ndx: usize) {
-        if let (Leaf::String(texts), Some(table)) = (self, tree.owner()) {
+    pub(crate) fn set_spec(&mut self, owner: Owner, col_ndx: usize) {
+        if let (Leaf::String(texts), Some(table)) = (self, owner.table()) {
             let spec = NonNull::new(table.spec_ptr().cast::<Spec>()).expect("a table has a spec");
-            // SAFETY: same contract.
+            // SAFETY: the owner promises that the table is alive while the leaf is used.
             unsafe { texts.set_column(spec, table.leaf_ndx2spec_ndx(col_ndx)) }
         }
     }

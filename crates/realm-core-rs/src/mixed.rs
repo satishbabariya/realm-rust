@@ -42,7 +42,6 @@ use crate::abi::layout as L;
 use crate::cxx::{with_string, StdStringObj};
 use crate::decimal128 as dec;
 use crate::libstdcxx::StdString;
-use crate::object_id::ObjectIdV;
 use crate::query_value::{ctor_attributes_c1 as type_of_value_ctor, TypeOfValue};
 use crate::serializer::{
     print_value_binary, print_value_obj_key, print_value_object_id, print_value_string, print_value_timestamp,
@@ -53,7 +52,6 @@ use crate::terminate::terminate as util_terminate;
 use crate::printable::Print;
 use crate::to_string::{written_into, OStream};
 use crate::types::{data_type, Mixed, Timestamp};
-use crate::uuid::UuidV;
 
 const MIXED: i32 = L::DataType_Mixed;
 const TYPE_OF_VALUE: i32 = L::DataType_TypeOfValue;
@@ -248,26 +246,6 @@ pub(crate) fn cmp(a: &Mixed, b: &Mixed) -> Ordering {
         _ => unsupported(c"Assertion failed: false && \"Compare not supported for this column type\"", 342),
     }
 }
-
-// --- export_to_type<T> --------------------------------------------------------
-
-// --- get<std::optional<T>> ----------------------------------------------------
-// std::optional<T> is `{T payload; bool engaged}`, trivially copyable here; the
-// repr(C) types get the same SysV classification as the C++ ones.
-
-/// `std::optional<ObjectId>`
-#[repr(C)]
-pub struct OptObjectId {
-    v: ObjectIdV,
-    engaged: bool,
-}
-/// `std::optional<UUID>`
-#[repr(C)]
-pub struct OptUuid {
-    v: UuidV,
-    engaged: bool,
-}
-const _: () = assert!(size_of::<OptUuid>() == L::OPTIONAL_UUID_SIZE && size_of::<OptObjectId>() == 13);
 
 // --- arithmetic ---------------------------------------------------------------
 

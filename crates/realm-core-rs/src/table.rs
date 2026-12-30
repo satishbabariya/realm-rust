@@ -23,6 +23,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use crate::array::ArrayCell;
 use crate::abi::layout as L;
 use crate::alloc::WrappedAllocator;
+use crate::cluster::Owner;
 use crate::cluster_tree::ClusterTree;
 use crate::cxx::OnDrop;
 use crate::group::Group;
@@ -504,7 +505,7 @@ pub unsafe fn table_c1(t: *mut Table, repl: *const *mut u8, alloc: AllocRef) {
         let own_alloc = AllocRef::new((&raw const (*t).alloc).cast());
         (&raw mut (*t).top).write(ArrayCell::new(own_alloc));
         Spec::construct((&raw mut (*t).spec).cast(), own_alloc);
-        (&raw mut (*t).clusters).write(ClusterTree::new(t, own_alloc, TOP_CLUSTER_TREE));
+        (&raw mut (*t).clusters).write(ClusterTree::new(Owner::new(t, own_alloc), TOP_CLUSTER_TREE));
         (&raw mut (*t).tombstones).write(Cell::new(null_mut()));
         (&raw mut (*t).key).write(Cell::new(TABLEKEY_NULL));
 

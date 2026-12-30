@@ -4,6 +4,7 @@
 use crate::alloc::AllocRef;
 use super::{Dictionary, Keys};
 use crate::array::destroy_deep_ref;
+use crate::cluster::Owner;
 use crate::cluster_tree::{ClusterTree, Step};
 use crate::leaf::{Kind, Leaf};
 use crate::types::data_type;
@@ -19,7 +20,7 @@ impl Dictionary {
         // SAFETY: the owner has the ref of a cluster tree, which this frees after its last use. The tree has
         // no table. The dictionary outlives the accessor.
         unsafe {
-            let old = ClusterTree::new(core::ptr::null_mut(), alloc, 0);
+            let old = ClusterTree::new(Owner::new(core::ptr::null_mut(), alloc), 0);
             assert!(old.init_from(self.base().place()), "the old dictionary is a cluster tree"); // Throws
             self.base().set_collection_ref(0); // Throws
             self.ensure_created(); // Throws

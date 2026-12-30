@@ -6,18 +6,16 @@
 
 use crate::alloc::AllocRef;
 use core::ffi::CStr;
-use core::mem::offset_of;
 
 use super::index::refresh_index_accessors;
 use super::objects::{get_class_name, remove_object};
 use super::*;
 use crate::logger::Logger;
 use crate::array::{create_static, DestroyDeepGuard, LocalArray, MemRef, OwnedNode};
-use crate::cluster::{create_empty_cluster, Cluster};
+use crate::cluster::{create_empty_cluster, Cluster, Owner};
 use crate::cluster_tree::Step;
 use crate::error_codes::code::{IllegalOperation, MigrationFailed};
 use crate::libstdcxx::LocalVec;
-use crate::path_element::PathElement;
 use crate::throw::{throw_format, Class};
 use crate::types::Printable;
 
@@ -99,7 +97,8 @@ impl Table {
     /// Creates the accessor for the tombstones, which is not attached. There must be none yet.
     pub(super) fn new_tombstones(&self) {
         // SAFETY: the table outlives the tree, and is its allocator.
-        let tree = unsafe { ClusterTree::new(self.as_ptr().cast(), self.allocator(), TOP_TOMBSTONES) };
+        let owner = unsafe { Owner::new(self.as_ptr().cast(), self.allocator()) };
+        let tree = ClusterTree::new(owner, TOP_TOMBSTONES);
         self.tombstones.set(Box::into_raw(Box::new(tree)));
     }
 
@@ -329,19 +328,3 @@ pub fn set_embedded(t: &Table, embedded: u32, handle_backlinks: u32) {
     }
     do_set_table_type(t, TYPE_EMBEDDED.into()); // Throws
 }
-
-// ---------------------------------------------------------------------------
-// Equality, LinkChain
-// ---------------------------------------------------------------------------
-
-/// `ExtendedColumnKey`: a column, and an index in its collections. It is only used by reference,
-/// because the index can be a string, which must stay in place.
-#[repr(C)]
-struct ExtendedColumnKey {
-    col_key: i64,
-    index: PathElement,
-}
-const _: () = {
-    assert!(size_of::<ExtendedColumnKey>() == L::ExtendedColumnKey_SIZE);
-    assert!(offset_of!(ExtendedColumnKey, index) == L::ExtendedColumnKey_m_index);
-};

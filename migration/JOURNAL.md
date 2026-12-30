@@ -7981,6 +7981,18 @@ elements on top of it, `UnsignedCell` those of the index, and the leaves use `Ar
 - The state of a compaction is written without the nodes below it, because it has none.
 - The assertions on the C++ layout of the allocators, the mappings, the writer and `Obj` are gone, as no C++ object reads them.
 
+## Nodes of the tree of clusters
+
+`Cluster` (a leaf) and `Inner` (a node above leaves) both have a `ClusterNode`: the accessor of the node, its keys, its offset, and an
+`Owner` with the table and the allocator. `Node` is an enum of the two. All of them can move, and have no C++ layout.
+
+- C++ gives the array of keys a pointer to its parent, which is why a cluster could not move. Here the keys have a parent only during a
+  change (`change_keys`), as they need it only when their node moves.
+- An `Owner` is a handle like `AllocRef`: making one is the promise that the table and the allocator outlive the nodes.
+- Reading a child of a node is safe, because a node that is attached has only refs of nodes. `Node::at` with a ref from anywhere else is not.
+- An iterator of a tree has the keys of its leaf and the position. It gets the tree with every call, so it has no pointer to it.
+- The functions that print a tree for a debugger are gone, as nothing calls them.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of
@@ -7993,8 +8005,6 @@ elements on top of it, `UnsignedCell` those of the index, and the leaves use `Ar
 - The thread of the asynchronous commits gives up its reference to a transaction while it has the mutex of the transaction, as in C++. So
   it never has the last one.
 - The callback for upgrades of the file format is gone: `realm.h` cannot set one.
-
-  description shows. So the number of copies in C++ must stay (`QueryBox::and`).
 
 ## The parser writes both bytes of a disengaged comparison type
 

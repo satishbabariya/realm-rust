@@ -6,7 +6,7 @@ use core::ops::Range;
 use super::Control;
 use crate::array::{Array, NodeView, OwnedNode, Place};
 use crate::abi::layout as L;
-use crate::array_unsigned::UnsignedCell;
+use crate::array_unsigned::ArrayUnsigned;
 use crate::leaf::{Accessor, Child, Kind, Leaf};
 
 /// How many elements a leaf has at most, and how many children an inner node.
@@ -90,7 +90,7 @@ pub(super) fn insert_in_leaf(
 pub(super) struct Inner {
     array: Array,
     /// Attached in the general form.
-    offsets: UnsignedCell,
+    offsets: ArrayUnsigned,
     /// The index in the tree of the first element.
     start: usize,
 }
@@ -134,7 +134,7 @@ pub(super) enum Below {
 impl Inner {
     /// Not attached.
     pub(super) fn new(alloc: AllocRef) -> Self {
-        Inner { array: Array::new(alloc), offsets: UnsignedCell::new(alloc), start: 0 }
+        Inner { array: Array::new(alloc), offsets: ArrayUnsigned::new(alloc), start: 0 }
     }
 
     fn sibling(&self) -> Self {
@@ -182,10 +182,10 @@ impl Inner {
         if self.is_compact() { ndx / self.elements_per_child() } else { self.offsets.upper_bound(ndx as u64) }
     }
 
-    fn change_offsets(&mut self, change: impl FnOnce(&UnsignedCell)) {
+    fn change_offsets(&mut self, change: impl FnOnce(&mut ArrayUnsigned)) {
         // SAFETY: the array stays in place during the change, and then the offsets have no parent any more.
         self.offsets.set_parent(unsafe { self.array.place(0) });
-        change(&self.offsets); // Throws
+        change(&mut self.offsets); // Throws
         self.offsets.set_parent(Place::NONE);
     }
 

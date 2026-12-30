@@ -26,7 +26,6 @@ use crate::libstdcxx::{Movable, OwnedVec};
 /// `SlabAlloc::MapEntry`: the mappings of a section of the file.
 pub(super) struct MapEntry {
     pub(super) primary: MapBase,
-    lowest_possible_xover_offset: usize,
     /// The mapping of an array that crosses the end of the section.
     xover: MapBase,
 }
@@ -35,7 +34,7 @@ unsafe impl Movable for MapEntry {}
 
 impl MapEntry {
     fn new() -> Self {
-        MapEntry { primary: MapBase::new(), lowest_possible_xover_offset: 0, xover: MapBase::new() }
+        MapEntry { primary: MapBase::new(), xover: MapBase::new() }
     }
 }
 
@@ -49,7 +48,7 @@ impl Drop for MapEntry {
 /// `SlabAlloc::OldMapping`: a mapping that transactions can still use.
 pub(super) struct OldMapping {
     replaced_at_version: u64,
-    mapping: MapBase,
+    _mapping: MapBase,
 }
 // SAFETY: its parts can move.
 unsafe impl Movable for OldMapping {}
@@ -57,9 +56,7 @@ unsafe impl Movable for OldMapping {}
 /// `SlabAlloc::OldRefTranslation`: a table that transactions can still use.
 pub(super) struct OldRefTranslation {
     replaced_at_version: u64,
-    /// The number of sections in the table.
-    count: usize,
-    translations: Option<Translations>,
+    _translations: Option<Translations>,
 }
 // SAFETY: its parts can move.
 unsafe impl Movable for OldRefTranslation {}
@@ -177,13 +174,11 @@ impl SlabAlloc {
         });
         new[size - 1].mapping_addr.set(addr);
         new[size - 1].lowest_possible_xover_offset.store(SECTION_SIZE, Ordering::Relaxed);
-        let count = size - self.slabs.len();
         let replaced_at_version = self.youngest_live_version.get();
         // The new table is in use only when there is a place for the old one.
         self.old_translations.take().emplace_back(|| OldRefTranslation {
             replaced_at_version,
-            count,
-            translations: self.replace_translations(Some(new)),
+            _translations: self.replace_translations(Some(new)),
         }); // Throws
         self.translation_table_size.set(size);
     }
@@ -230,8 +225,7 @@ impl SlabAlloc {
             let replaced_at_version = self.youngest_live_version.get();
             old_translations.push(OldRefTranslation {
                 replaced_at_version,
-                count: old_size - num_slabs,
-                translations,
+                _translations: translations,
             });
         }
     }
@@ -307,7 +301,7 @@ impl SlabAlloc {
             // Throws
             self.old_mappings.take().emplace_back(|| OldMapping {
                 replaced_at_version,
-                mapping: core::mem::replace(last, MapBase::new()),
+                _mapping: core::mem::replace(last, MapBase::new()),
             });
             mappings.pop();
             self.mapping_version.fetch_add(1, Ordering::SeqCst);
