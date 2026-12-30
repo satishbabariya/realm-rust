@@ -509,7 +509,6 @@ pub unsafe extern "C-unwind" fn columns_dictionary_size_thunk(ret: *mut u8, this
 ///
 /// `this` points to a live `Columns<Dictionary>`; `[begin, end)` is a range of
 /// live `PathElement`s.
-#[export_name = "_ZN5realm7ColumnsINS_10DictionaryEE9init_pathEPKNS_11PathElementES5_"]
 pub unsafe extern "C-unwind" fn columns_dictionary_init_path(this: *mut u8, mut begin: *const u8, end: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {

@@ -28,7 +28,6 @@
 #![allow(clashing_extern_declarations)]
 
 use crate::table::{Table, TableVersion, TableVersions};
-use crate::libstdcxx::StdVec;
 use crate::abi::layout as L;
 use crate::cxx::{operator_new, CxxObj, PendingException};
 use crate::serializer::{s_append, s_bytes, s_move_construct, s_prepend};
@@ -40,9 +39,9 @@ use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::collection_parent::ostream_path_element as ostream_insert_path_element;
 use crate::dictionary::Dictionary;
 use crate::exceptions::{
-    invalid_argument_c1 as invalid_argument_ctor, logic_error_c2, out_of_bounds_c1 as out_of_bounds_ctor,
+    invalid_argument_c1 as invalid_argument_ctor, out_of_bounds_c1 as out_of_bounds_ctor,
 };
-use crate::obj::{get_any as obj_get_any_raw, get_t_key, is_valid, Obj};
+use crate::obj::{get_any as obj_get_any_raw, get_t_key, Obj};
 use crate::serializer::get_column_name as state_get_column_name_raw;
 use crate::terminate::{terminate as util_terminate, terminate_with_info};
 use crate::to_string::format as util_format;
@@ -185,12 +184,6 @@ fn grow_len(n: usize, max: usize) -> usize {
 // functions; each passes its arguments through unchanged.
 
 /// # Safety
-/// `obj` is a valid `Obj`.
-unsafe fn obj_is_valid(obj: *const u8) -> bool {
-    // SAFETY: caller contract.
-    unsafe { is_valid(obj.cast::<Obj>()) }
-}
-/// # Safety
 /// `obj` is a valid attached `Obj`; `col` is an `ObjKey` column of it.
 unsafe fn obj_get_obj_key(obj: *const u8, col: i64) -> i64 {
     // SAFETY: caller contract.
@@ -254,17 +247,9 @@ extern "C" {
     static TI_OUT_OF_BOUNDS: u8;
     #[link_name = "_ZN5realm11OutOfBoundsD1Ev"]
     fn out_of_bounds_d1(p: *mut u8);
-    #[link_name = "_ZTIN5realm18SerializationErrorE"]
-    static TI_SERIALIZATION_ERROR: u8;
-    #[link_name = "_ZTVN5realm18SerializationErrorE"]
-    static SERIALIZATION_ERROR_VTABLE: [*const u8; 5];
-    #[link_name = "_ZN5realm18SerializationErrorD1Ev"]
-    fn serialization_error_d1(p: *mut u8);
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZSt25__throw_bad_function_callv"]
-    fn throw_bad_function_call() -> !;
 }
 
 // ---- small helpers ----
@@ -1376,7 +1361,6 @@ pub unsafe extern "C-unwind" fn eck_get_description(ret: *mut u8, this: *const u
 /// `ret` is uninitialized storage for a `std::string`; `this` points to
 /// a live `ExtendedColumnKey`; `t`/`ver` are a live `ConstTableRef`; `state` points
 /// to a live `SerialisationState`.
-#[export_name = "_ZNK5realm17ExtendedColumnKey15get_descriptionB5cxx11ENS_13ConstTableRefERNS_4util10serializer18SerialisationStateE"]
 pub unsafe extern "C-unwind" fn eck_get_description_state(
     ret: *mut u8,
     this: *const u8,
@@ -1536,7 +1520,6 @@ unsafe fn column_keys(this: *const u8) -> *mut u8 {
 ///
 /// `this` is uninitialized storage for a `ColumnsDescriptor`; `keys` points to
 /// a live `std::vector<std::vector<ExtendedColumnKey>>`, which is moved from.
-#[export_name = "_ZN5realm17ColumnsDescriptorC2ESt6vectorIS1_INS_17ExtendedColumnKeyESaIS2_EESaIS4_EE"]
 pub unsafe extern "C" fn columns_descriptor_c2(this: *mut u8, keys: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1895,7 +1878,6 @@ pub unsafe extern "C-unwind" fn sort_descriptor_c2(this: *mut u8, keys: *mut u8,
 /// # Safety
 ///
 /// As for `sort_descriptor_c2`.
-#[export_name = "_ZN5realm14SortDescriptorC1ESt6vectorIS1_INS_17ExtendedColumnKeyESaIS2_EESaIS4_EES1_IbSaIbEE"]
 pub unsafe extern "C-unwind" fn sort_descriptor_c1(this: *mut u8, keys: *mut u8, asc: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1934,19 +1916,6 @@ pub(crate) unsafe fn sort_descriptor_copy(dst: *mut u8, src: *const u8) {
             bv_copy_aligned(bv_words(ascending(src)), n, q);
         }
         *(dst as *mut *const u8) = (&raw const SORT_DESCRIPTOR_VTABLE).cast::<Slot>().add(2).cast();
-    }
-}
-
-/// `SortDescriptor::SortDescriptor(const SortDescriptor&)` out of line (its
-/// archive definers were list.o and table.o).
-///
-/// # Safety
-///
-/// As for `sort_descriptor_copy`.
-pub unsafe extern "C-unwind" fn sort_descriptor_copy_c1(dst: *mut u8, src: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        sort_descriptor_copy(dst, src)
     }
 }
 
@@ -2233,117 +2202,6 @@ pub unsafe extern "C" fn limit_execute(this: *const u8, _table: *const u8, kv: *
                 *fld::<*mut u8>(kv, 8) = p;
             }
         }
-    }
-}
-
-/// `std::string FilterDescriptor::get_description(ConstTableRef) const`
-pub extern "C-unwind" fn filter_get_description(_ret: *mut u8, _this: *const u8, _t: *mut u8, _ver: u64) -> *mut u8 {
-    let msg = b"Serialization of FilterDescriptor is not supported";
-    let pe = PendingException::new(L::Exception_SIZE);
-    // SAFETY: the pending exception has room for a `SerializationError`
-    // (a `LogicError` with that vtable); it is thrown with its typeinfo and
-    // destructor. No argument is read.
-    unsafe {
-        logic_error_c2(pe.ptr(), crate::error_codes::code::SerializationError, msg.len(), msg.as_ptr());
-        *(pe.ptr() as *mut *const u8) = (&raw const SERIALIZATION_ERROR_VTABLE).cast::<*const u8>().add(2).cast();
-        pe.throw(&raw const TI_SERIALIZATION_ERROR, serialization_error_d1)
-    }
-}
-
-/// # Safety
-///
-/// `this` points to a live `FilterDescriptor`.
-#[inline]
-unsafe fn predicate(this: *const u8) -> *mut u8 {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        (this as *mut u8).add(L::FilterDescriptor_m_predicate)
-    }
-}
-
-type FnManager = unsafe extern "C-unwind" fn(dest: *mut u8, src: *const u8, op: i32) -> bool;
-type FnInvoker = unsafe extern "C-unwind" fn(functor: *const u8, obj: *const u8) -> bool;
-
-/// `std::unique_ptr<BaseDescriptor> FilterDescriptor::clone() const`
-///
-/// # Safety
-///
-/// `ret` is uninitialized storage for a `std::unique_ptr`; `this` points to a
-/// live `FilterDescriptor`.
-pub unsafe extern "C-unwind" fn filter_clone(ret: *mut *mut u8, this: *const u8) -> *mut *mut u8 {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let p = operator_new(L::FilterDescriptor_SIZE);
-        struct G(*mut u8);
-        impl Drop for G {
-            fn drop(&mut self) {
-                // SAFETY: the guard holds the fresh allocation of that size until it is disarmed.
-                unsafe { operator_delete(self.0, L::FilterDescriptor_SIZE) }
-            }
-        }
-        let g = G(p);
-        // std::function copy constructor
-        let src = predicate(this);
-        let dst = predicate(p);
-        *fld::<u64>(dst, 16) = 0;
-        *fld::<u64>(dst, 24) = 0;
-        let mgr = *fld::<Option<FnManager>>(src, 16);
-        if let Some(m) = mgr {
-            m(dst, src, 2); // __clone_functor
-            *fld::<u64>(dst, 24) = *fld::<u64>(src, 24);
-            *fld::<Option<FnManager>>(dst, 16) = mgr;
-        }
-        core::mem::forget(g);
-        *(p as *mut *const u8) = (&raw const FILTER_DESCRIPTOR_VTABLE).cast::<Slot>().add(2).cast();
-        *ret = p;
-        ret
-    }
-}
-
-/// `void FilterDescriptor::execute(const Table&, KeyValues&, const BaseDescriptor*) const`
-///
-/// # Safety
-///
-/// `this` points to a live `FilterDescriptor`, `table` to a live `Table` and
-/// `kv` to live `KeyValues` of that table.
-pub unsafe extern "C-unwind" fn filter_execute(this: *const u8, table: *const u8, kv: *mut u8, _next: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        struct Filtered([u64; 4]);
-        impl Drop for Filtered {
-            fn drop(&mut self) {
-                // SAFETY: `Filtered` holds a vector (empty or allocated) of trivially destructible elements.
-                unsafe { vfree(self.0.as_mut_ptr().cast()) }
-            }
-        }
-        let mut filtered = Filtered([0; 4]);
-        let f = filtered.0.as_mut_ptr() as *mut u8;
-        *f.add(L::KeyValues_m_attached) = 1;
-        let sz = vlen(kv, 8);
-        for i in 0..sz {
-            let key = *(vbegin(kv) as *const i64).add(i);
-            let mut obj = [0u64; OBJ_WORDS];
-            let o = obj.as_mut_ptr() as *mut u8;
-            o.cast::<Obj>().write(Table::from_ptr(table).clusters.find(key).unwrap_or(Obj::null()));
-            if obj_is_valid(o) {
-                let fp = predicate(this);
-                let mgr = *fld::<Option<FnManager>>(fp, 16);
-                if mgr.is_none() {
-                    throw_bad_function_call();
-                }
-                let inv = *fld::<FnInvoker>(fp, 24);
-                if inv(fp, o) {
-                    (*f.cast::<StdVec<i64>>()).push(key); // Throws
-                }
-            }
-        }
-        // key_values = std::move(filtered)
-        let mut old = [0u64; 3];
-        let ob = old.as_mut_ptr() as *mut u8;
-        vmove(ob, kv);
-        vmove(kv, f);
-        *kv.add(L::KeyValues_m_attached) = *f.add(L::KeyValues_m_attached);
-        vfree(ob);
     }
 }
 
@@ -2747,7 +2605,6 @@ unsafe fn obj_cache_resize_256(v: *mut u8) {
 ///
 /// `this` points to a live `Sorter`; `v` points to the live `IndexPairs` it
 /// was built for.
-#[export_name = "_ZN5realm14BaseDescriptor6Sorter18cache_first_columnERNS0_10IndexPairsE"]
 pub unsafe extern "C-unwind" fn sorter_cache_first_column(this: *mut u8, v: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3210,7 +3067,6 @@ pub unsafe extern "C-unwind" fn ordering_copy_c2(this: *mut u8, other: *const u8
 /// # Safety
 ///
 /// As for `ordering_copy_c2`.
-#[export_name = "_ZN5realm18DescriptorOrderingC1ERKS0_"]
 pub unsafe extern "C-unwind" fn ordering_copy_c1(this: *mut u8, other: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3223,7 +3079,6 @@ pub unsafe extern "C-unwind" fn ordering_copy_c1(this: *mut u8, other: *const u8
 /// # Safety
 ///
 /// `this` and `rhs` point to live `DescriptorOrdering`s.
-#[export_name = "_ZN5realm18DescriptorOrderingaSERKS0_"]
 pub unsafe extern "C-unwind" fn ordering_assign(this: *mut u8, rhs: *const u8) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3241,7 +3096,6 @@ pub unsafe extern "C-unwind" fn ordering_assign(this: *mut u8, rhs: *const u8) -
 ///
 /// `this` points to a live `DescriptorOrdering`; `sort` to a live
 /// `SortDescriptor`, which is moved from.
-#[export_name = "_ZN5realm18DescriptorOrdering11append_sortENS_14SortDescriptorENS1_9MergeModeE"]
 pub unsafe extern "C-unwind" fn ordering_append_sort(this: *mut u8, sort: *mut u8, mode: i32) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3295,7 +3149,6 @@ pub unsafe extern "C-unwind" fn ordering_append_sort(this: *mut u8, sort: *mut u
 ///
 /// `this` points to a live `DescriptorOrdering`; `distinct` to a live
 /// `DistinctDescriptor`, which is moved from.
-#[export_name = "_ZN5realm18DescriptorOrdering15append_distinctENS_18DistinctDescriptorE"]
 pub unsafe extern "C-unwind" fn ordering_append_distinct(this: *mut u8, distinct: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3325,7 +3178,6 @@ pub unsafe extern "C-unwind" fn ordering_append_distinct(this: *mut u8, distinct
 ///
 /// `this` points to a live `DescriptorOrdering`; `limit` to a live
 /// `LimitDescriptor`.
-#[export_name = "_ZN5realm18DescriptorOrdering12append_limitENS_15LimitDescriptorE"]
 pub unsafe extern "C-unwind" fn ordering_append_limit(this: *mut u8, limit: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3349,44 +3201,12 @@ pub unsafe extern "C-unwind" fn ordering_append_limit(this: *mut u8, limit: *mut
     }
 }
 
-/// `void DescriptorOrdering::append_filter(FilterDescriptor)`
-///
-/// # Safety
-///
-/// `this` points to a live `DescriptorOrdering`; `filter` to a live
-/// `FilterDescriptor`, which is moved from.
-#[export_name = "_ZN5realm18DescriptorOrdering13append_filterENS_16FilterDescriptorE"]
-pub unsafe extern "C-unwind" fn ordering_append_filter(this: *mut u8, filter: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let src = predicate(filter);
-        if (*fld::<u64>(src, 16)) == 0 {
-            return;
-        }
-        let p = operator_new(L::FilterDescriptor_SIZE);
-        *(p as *mut *const u8) = (&raw const FILTER_DESCRIPTOR_VTABLE).cast::<Slot>().add(2).cast();
-        // std::function move constructor: the whole state, then the source is emptied
-        core::ptr::copy_nonoverlapping(src, predicate(p), L::StdFunction_SIZE);
-        core::ptr::write_bytes(src, 0, L::StdFunction_SIZE);
-        struct G(*mut u8);
-        impl Drop for G {
-            fn drop(&mut self) {
-                // SAFETY: the guard owns the built descriptor.
-                unsafe { delete_descriptor(self.0) }
-            }
-        }
-        let g = G(p);
-        descriptors_push(descriptors(this), p);
-        core::mem::forget(g);
-    }
-}
 
 /// `void DescriptorOrdering::append(const DescriptorOrdering&)`
 ///
 /// # Safety
 ///
 /// `this` and `other` point to live `DescriptorOrdering`s.
-#[export_name = "_ZN5realm18DescriptorOrdering6appendERKS0_"]
 pub unsafe extern "C-unwind" fn ordering_append_copy(this: *mut u8, other: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3400,7 +3220,6 @@ pub unsafe extern "C-unwind" fn ordering_append_copy(this: *mut u8, other: *cons
 ///
 /// `this` and `other` point to distinct live `DescriptorOrdering`s; `other` is
 /// moved from.
-#[export_name = "_ZN5realm18DescriptorOrdering6appendEOS0_"]
 pub unsafe extern "C-unwind" fn ordering_append_move(this: *mut u8, other: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3424,7 +3243,6 @@ pub unsafe extern "C-unwind" fn ordering_append_move(this: *mut u8, other: *mut 
 ///
 /// `this` points to a live `DescriptorOrdering` (an index past the end
 /// fails an assertion).
-#[export_name = "_ZNK5realm18DescriptorOrdering8get_typeEm"]
 pub unsafe extern "C-unwind" fn ordering_get_type(this: *const u8, index: usize) -> i32 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3444,7 +3262,6 @@ pub unsafe extern "C-unwind" fn ordering_get_type(this: *const u8, index: usize)
 ///
 /// `this` points to a live `DescriptorOrdering` (an index past the end
 /// throws `OutOfBounds`).
-#[export_name = "_ZNK5realm18DescriptorOrderingixEm"]
 pub unsafe extern "C-unwind" fn ordering_at(this: *const u8, ndx: usize) -> *const u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3490,7 +3307,6 @@ unsafe fn any_of_type(this: *const u8, t: i32, line: i64) -> bool {
 /// # Safety
 ///
 /// `this` points to a live `DescriptorOrdering`.
-#[export_name = "_ZNK5realm18DescriptorOrdering15will_apply_sortEv"]
 pub unsafe extern "C-unwind" fn ordering_will_apply_sort(this: *const u8) -> bool {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3501,7 +3317,6 @@ pub unsafe extern "C-unwind" fn ordering_will_apply_sort(this: *const u8) -> boo
 /// # Safety
 ///
 /// `this` points to a live `DescriptorOrdering`.
-#[export_name = "_ZNK5realm18DescriptorOrdering19will_apply_distinctEv"]
 pub unsafe extern "C-unwind" fn ordering_will_apply_distinct(this: *const u8) -> bool {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3512,7 +3327,6 @@ pub unsafe extern "C-unwind" fn ordering_will_apply_distinct(this: *const u8) ->
 /// # Safety
 ///
 /// `this` points to a live `DescriptorOrdering`.
-#[export_name = "_ZNK5realm18DescriptorOrdering16will_apply_limitEv"]
 pub unsafe extern "C-unwind" fn ordering_will_apply_limit(this: *const u8) -> bool {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3523,7 +3337,6 @@ pub unsafe extern "C-unwind" fn ordering_will_apply_limit(this: *const u8) -> bo
 /// # Safety
 ///
 /// `this` points to a live `DescriptorOrdering`.
-#[export_name = "_ZNK5realm18DescriptorOrdering17will_apply_filterEv"]
 pub unsafe extern "C-unwind" fn ordering_will_apply_filter(this: *const u8) -> bool {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3543,7 +3356,6 @@ pub struct OptSize {
 /// # Safety
 ///
 /// `this` points to a live `DescriptorOrdering`.
-#[export_name = "_ZNK5realm18DescriptorOrdering13get_min_limitEv"]
 pub unsafe extern "C-unwind" fn ordering_get_min_limit(this: *const u8) -> OptSize {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3578,7 +3390,6 @@ pub unsafe extern "C-unwind" fn ordering_get_min_limit(this: *const u8) -> OptSi
 ///
 /// `ret` is uninitialized storage for a `std::string`; `this` points to a
 /// live `DescriptorOrdering`; `t` is null or a live `Table`.
-#[export_name = "_ZNK5realm18DescriptorOrdering15get_descriptionB5cxx11ENS_13ConstTableRefE"]
 pub unsafe extern "C-unwind" fn ordering_get_description(ret: *mut u8, this: *const u8, t: *mut u8, ver: u64) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3610,7 +3421,6 @@ pub unsafe extern "C-unwind" fn ordering_get_description(ret: *mut u8, this: *co
 /// # Safety
 ///
 /// `this` points to a live `DescriptorOrdering`; `table` to a live `Table`.
-#[export_name = "_ZN5realm18DescriptorOrdering20collect_dependenciesEPKNS_5TableE"]
 pub unsafe extern "C-unwind" fn ordering_collect_dependencies(this: *mut u8, table: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3635,7 +3445,6 @@ pub unsafe extern "C-unwind" fn ordering_collect_dependencies(this: *mut u8, tab
 ///
 /// `this` points to a live `DescriptorOrdering`, `group` to a live `Group`
 /// and `versions` to live `TableVersions`.
-#[export_name = "_ZNK5realm18DescriptorOrdering12get_versionsEPKNS_5GroupERNS_13TableVersionsE"]
 pub unsafe extern "C-unwind" fn ordering_get_versions(this: *const u8, group: *const u8, versions: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -3703,18 +3512,6 @@ pub unsafe extern "C" fn limit_is_valid(this: *const u8) -> bool {
 pub extern "C" fn limit_get_type(_this: *const u8) -> i32 {
     DT_LIMIT
 }
-/// # Safety
-///
-/// `this` points to a live `FilterDescriptor`.
-pub unsafe extern "C" fn filter_is_valid(this: *const u8) -> bool {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        *fld::<u64>(predicate(this), 16) != 0
-    }
-}
-pub extern "C" fn filter_get_type(_this: *const u8) -> i32 {
-    DT_FILTER
-}
 
 /// # Safety
 ///
@@ -3774,38 +3571,6 @@ pub unsafe extern "C" fn limit_d0(this: *mut u8) {
         operator_delete(this, L::LimitDescriptor_SIZE);
     }
 }
-/// `~std::function()`: the manager destroys the functor.
-///
-/// # Safety
-///
-/// `f` points to a live `std::function`, which is dead afterwards.
-unsafe fn function_destroy(f: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        if let Some(m) = *fld::<Option<FnManager>>(f, 16) {
-            m(f, f, 3);
-        }
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `FilterDescriptor`, which is dead afterwards.
-pub unsafe extern "C" fn filter_d1(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        function_destroy(predicate(this));
-    }
-}
-/// # Safety
-///
-/// `this` points to a heap-allocated `FilterDescriptor`, which is destroyed and freed.
-pub unsafe extern "C" fn filter_d0(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        function_destroy(predicate(this));
-        operator_delete(this, L::FilterDescriptor_SIZE);
-    }
-}
 
 // ---- RTTI and vtables ----
 
@@ -3825,7 +3590,6 @@ pub static TS_COLUMNS_DESCRIPTOR: [u8; 28] = name_bytes("N5realm17ColumnsDescrip
 pub static TS_DISTINCT_DESCRIPTOR: [u8; 29] = name_bytes("N5realm18DistinctDescriptorE\0");
 pub static TS_SORT_DESCRIPTOR: [u8; 25] = name_bytes("N5realm14SortDescriptorE\0");
 pub static TS_LIMIT_DESCRIPTOR: [u8; 26] = name_bytes("N5realm15LimitDescriptorE\0");
-pub static TS_FILTER_DESCRIPTOR: [u8; 27] = name_bytes("N5realm16FilterDescriptorE\0");
 
 pub static TI_BASE_DESCRIPTOR: [Slot; 2] = [
     Slot((&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
@@ -3844,7 +3608,6 @@ si_ti!(TI_COLUMNS_DESCRIPTOR, TS_COLUMNS_DESCRIPTOR, TI_BASE_DESCRIPTOR);
 si_ti!(TI_DISTINCT_DESCRIPTOR, TS_DISTINCT_DESCRIPTOR, TI_COLUMNS_DESCRIPTOR);
 si_ti!(TI_SORT_DESCRIPTOR, TS_SORT_DESCRIPTOR, TI_COLUMNS_DESCRIPTOR);
 si_ti!(TI_LIMIT_DESCRIPTOR, TS_LIMIT_DESCRIPTOR, TI_BASE_DESCRIPTOR);
-si_ti!(TI_FILTER_DESCRIPTOR, TS_FILTER_DESCRIPTOR, TI_BASE_DESCRIPTOR);
 
 extern "C" {
     fn __cxa_pure_virtual();
@@ -3856,7 +3619,6 @@ macro_rules! f {
     };
 }
 
-#[export_name = "_ZTVN5realm17ColumnsDescriptorE"]
 pub static COLUMNS_DESCRIPTOR_VTABLE: [Slot; 13] = [
     Slot(core::ptr::null()),
     Slot(TI_COLUMNS_DESCRIPTOR.as_ptr().cast()),
@@ -3890,7 +3652,6 @@ pub static DISTINCT_DESCRIPTOR_VTABLE: [Slot; 13] = [
     f!(base_execute_keyvalues),
 ];
 
-#[export_name = "_ZTVN5realm14SortDescriptorE"]
 pub static SORT_DESCRIPTOR_VTABLE: [Slot; 13] = [
     Slot(core::ptr::null()),
     Slot(TI_SORT_DESCRIPTOR.as_ptr().cast()),
@@ -3922,23 +3683,6 @@ pub static LIMIT_DESCRIPTOR_VTABLE: [Slot; 13] = [
     f!(base_sorter),
     f!(base_execute_indexpairs),
     f!(limit_execute),
-];
-
-#[export_name = "_ZTVN5realm16FilterDescriptorE"]
-pub static FILTER_DESCRIPTOR_VTABLE: [Slot; 13] = [
-    Slot(core::ptr::null()),
-    Slot(TI_FILTER_DESCRIPTOR.as_ptr().cast()),
-    f!(filter_d1),
-    f!(filter_d0),
-    f!(filter_is_valid),
-    f!(base_need_indexpair),
-    f!(filter_get_description),
-    f!(filter_clone),
-    f!(filter_get_type),
-    f!(base_collect_dependencies),
-    f!(base_sorter),
-    f!(base_execute_indexpairs),
-    f!(filter_execute),
 ];
 
 /// `std::vector<ExtendedColumnKey>::_M_realloc_insert(pos, ExtendedColumnKey&&)`.

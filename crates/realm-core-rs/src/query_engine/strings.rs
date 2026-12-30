@@ -912,7 +912,6 @@ unsafe fn equal_construct_list(this: *mut u8, col: i64, begin: *const Mixed, end
 /// # Safety
 ///
 /// As for `equal_construct_list`.
-#[export_name = "_ZN5realm10StringNodeINS_5EqualEEC1ENS_6ColKeyEPKNS_5MixedES6_"]
 pub unsafe extern "C-unwind" fn string_node_equal_c1(this: *mut u8, col: i64, begin: *const Mixed, end: *const Mixed) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1594,7 +1593,6 @@ unsafe fn fulltext_construct(this: *mut u8, v: StringData, column: i64, lm: *mut
 /// # Safety
 ///
 /// As for `fulltext_construct`.
-#[export_name = "_ZN5realm18StringNodeFulltextC1ENS_10StringDataENS_6ColKeyESt10unique_ptrINS_7LinkMapESt14default_deleteIS4_EE"]
 pub unsafe extern "C-unwind" fn string_node_fulltext_c1(this: *mut u8, v: StringData, column: i64, lm: *mut *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {

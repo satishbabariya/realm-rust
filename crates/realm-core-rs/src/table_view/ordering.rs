@@ -11,9 +11,8 @@ use crate::group::Group;
 use crate::libstdcxx::{BitVec, LocalVec, Movable, StdVec, VecCell};
 use crate::path_element::PathElement;
 use crate::sort_descriptor::{
-    columns_descriptor_c2, distinct_d1, ordering_append_distinct, ordering_append_sort, ordering_assign, ordering_collect_dependencies,
-    ordering_get_versions, ordering_will_apply_distinct, ordering_will_apply_sort, sort_d1, sort_descriptor_c1,
-    sort_descriptor_copy_c1, sorter_cache_first_column, sorter_destroy, veck_destroy, vveck_destroy,
+    columns_descriptor_c2, distinct_d1, ordering_append_distinct, ordering_assign, ordering_collect_dependencies,
+    ordering_get_versions, ordering_will_apply_distinct, ordering_will_apply_sort, sorter_cache_first_column, sorter_destroy, veck_destroy, vveck_destroy,
     DISTINCT_DESCRIPTOR_VTABLE,
 };
 use crate::table::{Table, TableVersions};
@@ -237,23 +236,6 @@ const _: () = {
 impl FilterDescriptor {
 }
 
-/// Runs `f` with a copy of a `SortDescriptor`, which is what `std::move` makes of one that is passed by value:
-/// the class has no move constructor.
-///
-/// # Safety
-/// `order` must be a constructed `SortDescriptor`.
-pub(crate) unsafe fn with_sort_descriptor_copy<R>(order: *const u8, f: impl FnOnce(*mut u8) -> R) -> R {
-    let mut copy = CxxObj::<{ L::SortDescriptor_SIZE / 8 }>::new();
-    // SAFETY: same contract. The copy stays in place.
-    unsafe {
-        sort_descriptor_copy_c1(copy.ptr(), order); // Throws
-        copy.constructed(|copy| sort_d1(copy));
-    }
-    let result = f(copy.ptr()); // Throws
-    copy.destroy();
-    result
-}
-
 /// `ExtendedColumnKey`
 #[repr(C)]
 struct ExtendedColumnKey {
@@ -300,54 +282,7 @@ impl Drop for ColumnPaths {
     }
 }
 
-/// `std::vector<bool>`, which frees its buffer.
-struct Bits(BitVec);
-
-impl Drop for Bits {
-    fn drop(&mut self) {
-        self.0.free();
-    }
-}
-
-/// Runs `f` with `SortDescriptor({{column}}, {ascending})`.
-pub(crate) fn with_sort_descriptor<R>(column: i64, ascending: bool, f: impl FnOnce(*mut u8) -> R) -> R {
-    // GCC evaluates the last argument first.
-    let mut directions = Bits(BitVec::EMPTY);
-    directions.0.resize(1); // Throws
-    directions.0.set(0, ascending);
-    let mut columns = ColumnPaths::new(column); // Throws
-    let mut order = CxxObj::<{ L::SortDescriptor_SIZE / 8 }>::new();
-    // SAFETY: the vectors are constructed. The descriptor stays in place.
-    unsafe {
-        sort_descriptor_c1(order.ptr(), (&raw mut columns.paths).cast(), (&raw mut directions.0).cast()); // Throws
-        order.constructed(|order| sort_d1(order));
-    }
-    let result = f(order.ptr()); // Throws
-    order.destroy();
-    result
-}
-
 impl TableView {
-    /// `sort(order)`
-    ///
-    /// # Safety
-    /// `order` must be a constructed `SortDescriptor`.
-    pub(crate) unsafe fn sort(&self, order: *const u8) {
-        // SAFETY: same contract.
-        unsafe {
-            with_sort_descriptor_copy(order, |order| {
-                ordering_append_sort(self.ordering.as_ptr(), order, L::SortDescriptor_MergeMode_prepend); // Throws
-            });
-        }
-        self.collect_dependencies(); // Throws
-        self.apply_descriptors(&self.ordering); // Throws
-    }
-
-    /// `sort(column, ascending)`
-    pub(crate) fn sort_by(&self, column: i64, ascending: bool) {
-        // SAFETY: the function gets a descriptor.
-        with_sort_descriptor(column, ascending, |order| unsafe { self.sort(order) }) // Throws
-    }
 
     /// `distinct(columns)`
     ///

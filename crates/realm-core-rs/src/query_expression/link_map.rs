@@ -419,7 +419,6 @@ pub unsafe extern "C-unwind" fn link_map_collect_dependencies(lm: *const u8, tab
 ///
 /// `ret` is uninitialized storage for a `std::string`; `lm` points to a live `LinkMap`;
 /// `state` to a live `SerialisationState`.
-#[export_name = "_ZNK5realm7LinkMap11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE"]
 pub unsafe extern "C-unwind" fn link_map_description(ret: *mut u8, lm: *const u8, state: *mut u8) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -802,7 +801,6 @@ pub(crate) unsafe fn link_map_count_links(lm: *const u8, row: usize) -> usize {
 ///
 /// `ret` is uninitialized storage for a `std::vector<ObjKey>`; `lm` points to
 /// a live `LinkMap`, and `column` is a hop index.
-#[export_name = "_ZNK5realm7LinkMap18get_origin_objkeysENS_6ObjKeyEm"]
 pub unsafe extern "C-unwind" fn link_map_get_origin_objkeys(
     ret: *mut CxxVec<8>,
     lm: *const u8,

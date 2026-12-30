@@ -335,7 +335,6 @@ fn micros_since(t1: i64) -> i64 {
 // --- init / scheduler -----------------------------------------------------------
 
 /// `void Query::init() const`
-#[export_name = "_ZNK5realm5Query4initEv"]
 ///
 /// # Safety
 /// `q` points to a live `Query`.
@@ -411,7 +410,6 @@ pub unsafe extern "C-unwind" fn aggregate_internal(q: *const u8, pn: *mut u8, st
 }
 
 /// `bool Query::eval_object(const Obj&) const`
-#[export_name = "_ZNK5realm5Query11eval_objectERKNS_3ObjE"]
 ///
 /// # Safety
 /// `q` points to a live `Query`; `obj` to a live `Obj`.
@@ -530,7 +528,6 @@ unsafe fn table_deref<'a>(q: *const u8) -> &'a Table {
 }
 
 /// `std::optional<Mixed> Query::sum(ColKey) const`
-#[export_name = "_ZNK5realm5Query3sumENS_6ColKeyE"]
 ///
 /// # Safety
 /// `q` points to a live `Query`; `col` is a column of its table.
@@ -541,7 +538,6 @@ pub unsafe extern "C-unwind" fn sum(q: *const u8, col: i64) -> OptMixed {
     }
 }
 /// `std::optional<Mixed> Query::avg(ColKey, size_t*) const`
-#[export_name = "_ZNK5realm5Query3avgENS_6ColKeyEPm"]
 ///
 /// # Safety
 /// `q` points to a live `Query`; `col` is a column of its table.
@@ -552,7 +548,6 @@ pub unsafe extern "C-unwind" fn avg(q: *const u8, col: i64, value_count: Option<
     }
 }
 /// `std::optional<Mixed> Query::min(ColKey, ObjKey*) const`
-#[export_name = "_ZNK5realm5Query3minENS_6ColKeyEPNS_6ObjKeyE"]
 ///
 /// # Safety
 /// `q` points to a live `Query`; `col` is a column of its table.
@@ -563,7 +558,6 @@ pub unsafe extern "C-unwind" fn min(q: *const u8, col: i64, return_ndx: Option<&
     }
 }
 /// `std::optional<Mixed> Query::max(ColKey, ObjKey*) const`
-#[export_name = "_ZNK5realm5Query3maxENS_6ColKeyEPNS_6ObjKeyE"]
 ///
 /// # Safety
 /// `q` points to a live `Query`; `col` is a column of its table.
@@ -577,7 +571,6 @@ pub unsafe extern "C-unwind" fn max(q: *const u8, col: i64, return_ndx: Option<&
 // --- find -------------------------------------------------------------------------
 
 /// `ObjKey Query::find() const`
-#[export_name = "_ZNK5realm5Query4findEv"]
 ///
 /// # Safety
 /// `q` points to a live `Query`.
@@ -663,7 +656,6 @@ pub unsafe extern "C-unwind" fn find(q: *const u8) -> i64 {
 }
 
 /// `void Query::do_find_all(QueryStateBase&) const`
-#[export_name = "_ZNK5realm5Query11do_find_allERNS_14QueryStateBaseE"]
 ///
 /// # Safety
 /// `q` points to a live `Query`; `st` to a live `QueryStateBase`.
@@ -754,7 +746,6 @@ pub unsafe extern "C-unwind" fn do_find_all(q: *const u8, st: *mut u8) {
 }
 
 /// `TableView Query::find_all(size_t limit) const`
-#[export_name = "_ZNK5realm5Query8find_allEm"]
 ///
 /// # Safety
 /// `ret` is storage for a `TableView`; `q` points to a live `Query`.
@@ -775,7 +766,6 @@ pub unsafe extern "C-unwind" fn find_all(ret: *mut u8, q: *const u8, limit: usiz
 }
 
 /// `TableView Query::find_all(const DescriptorOrdering&) const`
-#[export_name = "_ZNK5realm5Query8find_allERKNS_18DescriptorOrderingE"]
 ///
 /// # Safety
 /// `ret` is storage for a `TableView`; `q` points to a live `Query`; `descriptor` to a live `DescriptorOrdering`.
@@ -918,7 +908,6 @@ pub unsafe extern "C-unwind" fn count(q: *const u8) -> usize {
 }
 
 /// `size_t Query::count(const DescriptorOrdering&) const`
-#[export_name = "_ZNK5realm5Query5countERKNS_18DescriptorOrderingE"]
 ///
 /// # Safety
 /// `q` points to a live `Query`; `descriptor` to a live `DescriptorOrdering`.
@@ -955,7 +944,6 @@ pub unsafe extern "C-unwind" fn count_ordering(q: *const u8, descriptor: *const 
 // --- descriptions -------------------------------------------------------------------
 
 /// `std::string Query::get_description(util::serializer::SerialisationState&) const`
-#[export_name = "_ZNK5realm5Query15get_descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE"]
 ///
 /// # Safety
 /// `ret` is storage for a `std::string`; `q` points to a live `Query`; `state` to a live `util::serializer::SerialisationState`.
@@ -1029,7 +1017,6 @@ impl Drop for SerState {
 }
 
 /// `std::string Query::get_description() const`
-#[export_name = "_ZNK5realm5Query15get_descriptionB5cxx11Ev"]
 ///
 /// # Safety
 /// `ret` is storage for a `std::string`; `q` points to a live `Query`.
@@ -1042,7 +1029,6 @@ pub unsafe extern "C-unwind" fn get_description(ret: *mut u8, q: *const u8) -> *
 }
 
 /// `std::string Query::get_description_safe() const noexcept`
-#[export_name = "_ZNK5realm5Query20get_description_safeB5cxx11Ev"]
 ///
 /// # Safety
 /// `ret` is storage for a `std::string`; `q` points to a live `Query`.
@@ -1086,7 +1072,6 @@ unsafe fn get_link_dependencies(mut node: *const u8, tables: *mut u8) {
 }
 
 /// `void Query::get_outside_versions(TableVersions&) const`
-#[export_name = "_ZNK5realm5Query20get_outside_versionsERNS_13TableVersionsE"]
 ///
 /// # Safety
 /// `q` points to a live `Query`; `versions` to a live `TableVersions`.
@@ -1126,7 +1111,6 @@ pub unsafe extern "C-unwind" fn get_outside_versions(q: *const u8, versions: *mu
 }
 
 /// `TableVersions Query::sync_view_if_needed() const`
-#[export_name = "_ZNK5realm5Query19sync_view_if_neededEv"]
 ///
 /// # Safety
 /// `ret` is storage for a `TableVersions`; `q` points to a live `Query`.

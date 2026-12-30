@@ -328,7 +328,6 @@ pub unsafe extern "C-unwind" fn arguments_mixed_for_argument(this: *mut u8, n: u
 ///
 /// `ret` is storage for the returned `PathElement`, `drv` points to a live
 /// `ParserDriver` and `i` to a live `std::string` naming an argument.
-#[export_name = "_ZN5realm12query_parser12ParserDriver17get_arg_for_indexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C-unwind" fn get_arg_for_index(ret: *mut u8, drv: *mut u8, i: *const u8) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -387,7 +386,6 @@ pub unsafe extern "C-unwind" fn get_arg_for_key_path(ret: *mut u8, drv: *mut u8,
 ///
 /// `drv` points to a live `ParserDriver` and `s` to a live `std::string`
 /// naming an argument.
-#[export_name = "_ZN5realm12query_parser12ParserDriver22get_arg_for_coordinateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C-unwind" fn get_arg_for_coordinate(drv: *mut u8, s: *const u8) -> f64 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {

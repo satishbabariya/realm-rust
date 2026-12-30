@@ -806,7 +806,6 @@ pub unsafe extern "C-unwind" fn size_operator_d0(this: *mut u8) {
 ///
 /// `clb` points to the live `ColumnListBase` subobject of a column list
 /// whose base table is set; `cluster` points to a live `Cluster` of that table.
-#[export_name = "_ZN5realm14ColumnListBase11set_clusterEPKNS_7ClusterE"]
 pub unsafe extern "C-unwind" fn column_list_base_set_cluster(clb: *mut u8, cluster: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -825,7 +824,6 @@ pub unsafe extern "C-unwind" fn column_list_base_set_cluster(clb: *mut u8, clust
 ///
 /// `clb` points to a live `ColumnListBase` subobject whose cluster is set,
 /// `index` is a row of that cluster, and `destination` points to a live `Value<int64_t>`.
-#[export_name = "_ZN5realm14ColumnListBase9get_listsEmRNS_5ValueIlEE"]
 pub unsafe extern "C-unwind" fn column_list_base_get_lists(clb: *mut u8, index: usize, destination: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -2229,7 +2227,6 @@ impl Drop for QueryGuard {
 ///
 /// `ret` is uninitialized storage for a `Query`; `this` points to a live
 /// `Columns<StringData>`; `data` points to `size` readable bytes.
-#[export_name = "_ZNK5realm7ColumnsINS_10StringDataEE8fulltextES1_"]
 pub unsafe extern "C-unwind" fn columns_string_fulltext(ret: *mut u8, this: *const u8, data: *const u8, size: usize) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
