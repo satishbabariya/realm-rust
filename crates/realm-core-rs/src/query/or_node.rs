@@ -80,7 +80,7 @@ pub(crate) unsafe fn or_construct(this: *mut u8, condition: *mut *mut u8) {
         parent_default_construct(this);
         core::ptr::write_bytes(this.add(OR_CONDITIONS), 0, OR_SIZE - OR_CONDITIONS);
         wr(this, 0, or_vt());
-        wr(this, PN_DT, 50.0f64);
+        (*pn(this)).dt = 50.0f64;
         if !(*condition).is_null() {
             let g = CtorGuard { this, dtor: |p| or_members_destroy(p) };
             conditions(this).push(&(*condition as usize).to_ne_bytes());
@@ -226,7 +226,7 @@ unsafe fn reset_caches(this: *mut u8) {
 pub unsafe extern "C-unwind" fn or_node_cluster_changed(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let cluster: *const u8 = rd(this, PN_CLUSTER);
+        let cluster: *const u8 = (*pn(this)).cluster;
         for i in 0..conditions(this).len() {
             set_cluster(cond_at(this, i), cluster);
         }
@@ -380,7 +380,7 @@ pub unsafe extern "C-unwind" fn or_node_validate(ret: *mut u8, this: *mut u8) ->
         let mut s = LocalString::new();
         s_init_empty(s.ptr());
         let gs = StringGuard(s.ptr());
-        let child: *mut u8 = rd(this, PN_CHILD);
+        let child: *mut u8 = (*pn(this)).child;
         if !child.is_null() {
             let mut t = LocalString::new();
             crate::query::node::v_validate(t.ptr(), child);
@@ -555,7 +555,7 @@ unsafe fn consume_condition(this: *mut u8, other: *mut u8, ignore_indexes: bool,
         if cond_col(this) != cond_col(other) {
             return false;
         }
-        if !rd::<*mut u8>(this, PN_CHILD).is_null() || !rd::<*mut u8>(other, PN_CHILD).is_null() {
+        if !(*pn(this)).child.is_null() || !(*pn(other)).child.is_null() {
             return false;
         }
         let (a, b) = (condition_type(this).name, condition_type(other).name);

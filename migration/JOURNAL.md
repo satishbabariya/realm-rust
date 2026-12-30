@@ -7219,3 +7219,11 @@ every offset is asserted with `offset_of!`. `table_view.rs` and `query/inline.rs
   valid `false`.
 - The move constructor used to copy the bytes from `m_groups` to the end in one call. It now copies field by field,
   which writes the same bytes.
+
+## ParentNode with typed fields (milestone 3, query side, step 2)
+
+`realm::ParentNode`, the base of every query node, is a `#[repr(C)]` struct in `query_engine.rs`: `vptr`, `child`,
+`children`, `condition_column_key`, `dd`, `dt`, `probes`, `matches`, `table`, `cluster`, `state`. It is still 112 bytes,
+with every offset asserted against the layout probe. `pn(p)` casts a node pointer of any class to its base fields. The
+`PN_*` byte offsets are gone. The subclasses keep their own offsets for now and get structs next. In `parser/` the
+`PN_*` names stand for the parser's `PathNode` and are not related.
