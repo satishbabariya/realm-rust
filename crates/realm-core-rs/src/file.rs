@@ -56,12 +56,8 @@ use crate::terminate::terminate;
 use crate::to_string::format;
 use crate::types::Printable;
 
-const MAP_FAILED: *mut u8 = !0usize as *mut u8;
+const MAP_FAILED: *mut u8 = libc::MAP_FAILED.cast();
 const SSIZE_MAX: usize = isize::MAX as usize;
-const SEEK_SET: i32 = 0;
-const SEEK_CUR: i32 = 1;
-const SC_PAGESIZE: i32 = 30;
-const PROT_NONE: i32 = 0;
 
 
 // --- the C library's structs ---------------------------------------------------
@@ -140,7 +136,7 @@ pub(crate) fn throw_file_error(code: i32, fmt: &CStr, err: i32, path: &[u8]) -> 
 #[cold]
 fn throw_write_error(fmt: &CStr, err: i32) -> ! {
     let msg = &format_errno(fmt, err, &[]);
-    if err == L::ENOSPC || err == L::EDQUOT {
+    if err == libc::ENOSPC || err == libc::EDQUOT {
         throw_out_of_disk_space(msg);
     }
     throw_system_error(err, msg)
@@ -165,10 +161,10 @@ pub fn try_make_dir(path: &[u8]) -> bool {
         return true;
     }
     let err = errno();
-    if err == L::EEXIST {
+    if err == libc::EEXIST {
         return false;
     }
-    let code = failure_code(err, &[L::EACCES, L::EROFS]);
+    let code = failure_code(err, &[libc::EACCES, libc::EROFS]);
     throw_path_error(code, c"Failed to create directory at '%2': %1", err, path)
 }
 
@@ -179,10 +175,10 @@ pub fn try_remove_dir(path: &[u8]) -> bool {
         return true;
     }
     let err = errno();
-    if err == L::ENOENT {
+    if err == libc::ENOENT {
         return false;
     }
-    let code = failure_code(err, &[L::EACCES, L::EROFS, L::EBUSY, L::EPERM, L::EEXIST, L::ENOTEMPTY]);
+    let code = failure_code(err, &[libc::EACCES, libc::EROFS, libc::EBUSY, libc::EPERM, libc::EEXIST, libc::ENOTEMPTY]);
     throw_path_error(code, c"Failed to remove directory '%2': %1", err, path)
 }
 
@@ -212,7 +208,7 @@ pub extern "C" fn page_size() -> usize {
         return v;
     }
     // SAFETY: `sysconf` takes any name.
-    let v = unsafe { libc::sysconf(SC_PAGESIZE) } as usize;
+    let v = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
     PAGE_SIZE.store(v, Ordering::Release);
     v
 }
@@ -233,11 +229,11 @@ pub struct File {
 fn unlock_fd(fd: i32) {
     loop {
         // SAFETY: this only needs a descriptor, which may be bad.
-        if unsafe { libc::flock(fd, L::LOCK_UN) } == 0 {
+        if unsafe { libc::flock(fd, libc::LOCK_UN) } == 0 {
             return;
         }
         let err = errno();
-        if err != L::EINTR {
+        if err != libc::EINTR {
             throw_system_error(err, b"File::unlock() has failed");
         }
     }
@@ -322,17 +318,17 @@ impl File {
         self.path.clear();
         self.path.extend_from_slice(path);
 
-        let mut open_flags = if access == L::File_access_ReadWrite { L::O_RDWR } else { L::O_RDONLY };
+        let mut open_flags = if access == L::File_access_ReadWrite { libc::O_RDWR } else { libc::O_RDONLY };
         if create == L::File_create_Auto {
-            open_flags |= L::O_CREAT;
+            open_flags |= libc::O_CREAT;
         } else if create == L::File_create_Must {
-            open_flags |= L::O_CREAT | L::O_EXCL;
+            open_flags |= libc::O_CREAT | libc::O_EXCL;
         }
         if flags & L::File_flag_Trunc != 0 {
-            open_flags |= L::O_TRUNC;
+            open_flags |= libc::O_TRUNC;
         }
         if flags & L::File_flag_Append != 0 {
-            open_flags |= L::O_APPEND;
+            open_flags |= libc::O_APPEND;
         }
         let c_path = c_path(&self.path);
         // SAFETY: the path is a C string.
@@ -344,8 +340,8 @@ impl File {
         }
         let err = errno();
         if may_fail
-            && ((err == L::EEXIST && create == L::File_create_Must)
-                || (err == L::ENOENT && create == L::File_create_Never))
+            && ((err == libc::EEXIST && create == L::File_create_Must)
+                || (err == libc::ENOENT && create == L::File_create_Never))
         {
             return false;
         }
@@ -407,16 +403,16 @@ fn throw_open_error(path: &[u8], err: i32, create: i32) -> ! {
     let args = [Printable::bytes(path)];
     let mut msg = format_errno(c"Failed to open file at path '%2': %1", err, &args);
     let code = match err {
-        L::EACCES | L::EPERM | L::EROFS | L::ETXTBSY => L::ErrorCodes_PermissionDenied,
-        L::ENOENT => {
+        libc::EACCES | libc::EPERM | libc::EROFS | libc::ETXTBSY => L::ErrorCodes_PermissionDenied,
+        libc::ENOENT => {
             if create != L::File_create_Never {
                 let fmt = c"Failed to open file at path '%1': parent directory does not exist";
                 msg = format(fmt, &args);
             }
             L::ErrorCodes_FileNotFound
         }
-        L::EEXIST => throw_file_access_error(L::ErrorCodes_FileAlreadyExists, &msg, path, 0),
-        L::ENOTDIR => {
+        libc::EEXIST => throw_file_access_error(L::ErrorCodes_FileAlreadyExists, &msg, path, 0),
+        libc::ENOTDIR => {
             msg = format(c"Failed to open file at path '%1': parent path is not a directory", &args);
             L::ErrorCodes_FileOperationFailed
         }
@@ -513,7 +509,7 @@ pub unsafe extern "C-unwind" fn file_write(this: &File, pos: i64, data: *const u
 #[export_name = "_ZN5realm4util4File12get_file_posEv"]
 pub extern "C-unwind" fn get_file_pos(this: &File) -> i64 {
     // SAFETY: this only needs a descriptor.
-    let pos = unsafe { libc::lseek(this.fd.get(), 0, SEEK_CUR) };
+    let pos = unsafe { libc::lseek(this.fd.get(), 0, libc::SEEK_CUR) };
     if pos < 0 {
         throw_system_error(errno(), b"lseek() failed");
     }
@@ -584,8 +580,8 @@ pub fn prealloc_if_supported(this: &File, offset: i64, size: i64) -> bool {
         // SAFETY: this only needs a descriptor.
         match unsafe { libc::posix_fallocate(this.fd.get(), offset, size) } {
             0 => return true,
-            L::EINTR => {}
-            L::EINVAL | L::EPERM | L::EOPNOTSUPP => return false,
+            libc::EINTR => {}
+            libc::EINVAL | libc::EPERM | libc::EOPNOTSUPP => return false,
             err => throw_write_error(c"posix_fallocate() failed: %1", err),
         }
     }
@@ -601,7 +597,7 @@ pub extern "C-unwind" fn seek(this: &File, position: i64) {
 /// `static void seek_static(FileDesc, SizeType position)`.
 pub fn seek_static(fd: i32, position: i64) {
     // SAFETY: this only needs a descriptor.
-    if unsafe { libc::lseek(fd, position, SEEK_SET) } < 0 {
+    if unsafe { libc::lseek(fd, position, libc::SEEK_SET) } < 0 {
         throw_system_error(errno(), b"lseek() failed");
     }
 }
@@ -631,9 +627,9 @@ pub extern "C-unwind" fn lock(this: &File, exclusive: u32, non_blocking: u32) ->
     if this.have_lock.get() {
         assert_failed(c"Assertion failed: !m_have_lock", 1217);
     }
-    let mut operation = if exclusive as u8 != 0 { L::LOCK_EX } else { L::LOCK_SH };
+    let mut operation = if exclusive as u8 != 0 { libc::LOCK_EX } else { libc::LOCK_SH };
     if non_blocking as u8 != 0 {
-        operation |= L::LOCK_NB;
+        operation |= libc::LOCK_NB;
     }
     loop {
         // SAFETY: this only needs a descriptor.
@@ -642,8 +638,8 @@ pub extern "C-unwind" fn lock(this: &File, exclusive: u32, non_blocking: u32) ->
             return true;
         }
         match errno() {
-            L::EINTR => {}
-            L::EWOULDBLOCK => return false,
+            libc::EINTR => {}
+            libc::EWOULDBLOCK => return false,
             err => throw_system_error(err, b"flock() failed"),
         }
     }
@@ -662,11 +658,11 @@ pub extern "C" fn rw_unlock(this: &File) {
 /// `static bool exists(const std::string& path)`.
 pub fn file_exists(path: &[u8]) -> bool {
     // SAFETY: the path is a C string.
-    if unsafe { libc::access(c_path(path).as_ptr(), L::F_OK) } == 0 {
+    if unsafe { libc::access(c_path(path).as_ptr(), libc::F_OK) } == 0 {
         return true;
     }
     match errno() {
-        L::EACCES | L::ENOENT | L::ENOTDIR => false,
+        libc::EACCES | libc::ENOENT | libc::ENOTDIR => false,
         err => throw_system_error(err, b"access() failed"),
     }
 }
@@ -674,8 +670,8 @@ pub fn file_exists(path: &[u8]) -> bool {
 /// `static bool is_dir(const std::string& path)`.
 pub fn file_is_dir(path: &[u8]) -> bool {
     match stat_path(path) {
-        Ok(st) => st.st_mode & L::S_IFMT == L::S_IFDIR,
-        Err(L::EACCES | L::ENOENT | L::ENOTDIR) => false,
+        Ok(st) => st.st_mode & libc::S_IFMT == libc::S_IFDIR,
+        Err(libc::EACCES | libc::ENOENT | libc::ENOTDIR) => false,
         Err(err) => throw_system_error(err, b"stat() failed"),
     }
 }
@@ -683,7 +679,7 @@ pub fn file_is_dir(path: &[u8]) -> bool {
 /// `static void remove(const std::string& path)`.
 pub fn file_remove(path: &[u8]) {
     if !file_try_remove(path) {
-        throw_path_error(L::ErrorCodes_FileNotFound, c"Failed to delete file at '%2': %1", L::ENOENT, path);
+        throw_path_error(L::ErrorCodes_FileNotFound, c"Failed to delete file at '%2': %1", libc::ENOENT, path);
     }
 }
 
@@ -694,10 +690,10 @@ pub fn file_try_remove(path: &[u8]) -> bool {
         return true;
     }
     let err = errno();
-    if err == L::ENOENT {
+    if err == libc::ENOENT {
         return false;
     }
-    let code = failure_code(err, &[L::EACCES, L::EROFS, L::ETXTBSY, L::EBUSY, L::EPERM]);
+    let code = failure_code(err, &[libc::EACCES, libc::EROFS, libc::ETXTBSY, libc::EBUSY, libc::EPERM]);
     throw_path_error(code, c"Failed to delete file at '%2': %1", err, path)
 }
 
@@ -711,10 +707,10 @@ pub fn file_move(old_path: &[u8], new_path: &[u8]) {
     let err = errno();
     let args = [old_path, new_path].map(Printable::bytes);
     let msg = format_errno(c"Failed to rename file from '%2' to '%3': %1", err, &args);
-    let code = if err == L::ENOENT {
+    let code = if err == libc::ENOENT {
         L::ErrorCodes_FileNotFound
     } else {
-        failure_code(err, &[L::EACCES, L::EROFS, L::ETXTBSY, L::EBUSY, L::EPERM, L::EEXIST, L::ENOTEMPTY])
+        failure_code(err, &[libc::EACCES, libc::EROFS, libc::ETXTBSY, libc::EBUSY, libc::EPERM, libc::EEXIST, libc::ENOTEMPTY])
     };
     throw_file_access_error(code, &msg, old_path, err)
 }
@@ -883,7 +879,7 @@ impl MapBase {
     /// `try_reserve(file, access, size, offset)`: gets memory, but maps nothing yet.
     pub(crate) fn try_reserve(&mut self, file: &File, access: i32, size: usize, offset: i64) -> bool {
         // SAFETY: a new private mapping affects no other memory.
-        let addr = unsafe { libc::mmap(null_mut(), size, PROT_NONE, L::MAP_PRIVATE | L::MAP_ANON, -1, 0) }.cast::<u8>();
+        let addr = unsafe { libc::mmap(null_mut(), size, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0) }.cast::<u8>();
         if addr == MAP_FAILED {
             return false;
         }
@@ -914,10 +910,10 @@ impl MapBase {
         let start = self.addr.wrapping_add(self.size);
         let extension = size.wrapping_sub(self.size);
         if let Some(mapping) = &self.encrypted_mapping {
-            let flags = L::MAP_ANON | L::MAP_PRIVATE | L::MAP_FIXED;
+            let flags = libc::MAP_ANON | libc::MAP_PRIVATE | libc::MAP_FIXED;
             // SAFETY: the pages are reserved for this, and nothing uses them yet.
             unsafe {
-                let addr = libc::mmap(start.cast(), extension, L::PROT_READ | L::PROT_WRITE, flags, -1, 0).cast::<u8>();
+                let addr = libc::mmap(start.cast(), extension, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0).cast::<u8>();
                 if addr == MAP_FAILED {
                     return false;
                 }
@@ -1021,10 +1017,10 @@ impl DirScanner {
         let dirp = unsafe { libc::opendir(c_path.as_ptr()) };
         if dirp.is_null() {
             let err = errno();
-            if !(allow_missing && err == L::ENOENT) {
+            if !(allow_missing && err == libc::ENOENT) {
                 let code = match err {
-                    L::ENOENT => L::ErrorCodes_FileNotFound,
-                    _ => failure_code(err, &[L::EACCES]),
+                    libc::ENOENT => L::ErrorCodes_FileNotFound,
+                    _ => failure_code(err, &[libc::EACCES]),
                 };
                 throw_path_error(code, c"opendir() failed: %1", err, path);
             }
@@ -1044,7 +1040,7 @@ impl DirScanner {
                     *libc::__errno_location() = 0;
                     libc::readdir64(self.dirp)
                 };
-                if !entry.is_null() || errno() != L::EAGAIN {
+                if !entry.is_null() || errno() != libc::EAGAIN {
                     break entry;
                 }
             };
