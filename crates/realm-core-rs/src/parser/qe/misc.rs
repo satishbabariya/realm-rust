@@ -27,14 +27,6 @@ use crate::query::q_exec::{
 use crate::query::q::query_set_table;
 use crate::serializer::get_variable_name as state_get_variable_name;
 
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZSt20__throw_length_errorPKc"]
-    fn throw_length_error(what: *const u8) -> !;
-    #[link_name = "_Znam"]
-    fn operator_new_array(n: usize) -> *mut u8;
-}
-
 // ---------------------------------------------------------------------------
 // Header one-liners
 // ---------------------------------------------------------------------------
@@ -363,7 +355,7 @@ unsafe fn string_vec_push(v: &mut CxxVec<32>, s: &[u8]) {
         const MAX: usize = isize::MAX as usize / 32;
         let n = v.len();
         if n == MAX {
-            throw_length_error(c"vector::_M_realloc_insert".as_ptr().cast());
+            crate::throw::throw_length_error(b"vector::_M_realloc_insert");
         }
         let mut len = n + n.max(1);
         if len < n || len > MAX {
@@ -588,7 +580,7 @@ pub(crate) unsafe fn cbv_new(data: *const u8, n: usize, vp: *const u8) -> *mut u
         wr::<usize>(p, CBV_DATA, 0);
         wr::<usize>(p, CBV_LEN, n);
         if !data.is_null() {
-            let b = operator_new_array(n);
+            let b = crate::cxx::operator_new_array(n);
             core::ptr::write_bytes(b, 0, n);
             wr::<*mut u8>(p, CBV_DATA, b);
             core::ptr::copy_nonoverlapping(data, b, n);
@@ -613,7 +605,7 @@ pub(crate) unsafe fn cml_new(n: usize, vp: *const u8) -> *mut u8 {
         let g = ValueGuard(p, CML_SIZE);
         value_zeroed(p, vp);
         if n > isize::MAX as usize / 32 {
-            throw_length_error(c"cannot create std::vector larger than max_size()".as_ptr().cast());
+            crate::throw::throw_length_error(b"cannot create std::vector larger than max_size()");
         }
         let v = &mut *(p.add(CML_BUF) as *mut CxxVec<32>);
         *v = CxxVec::new();
@@ -672,7 +664,7 @@ pub(crate) unsafe fn cbv_clone(ret: *mut *mut u8, this: *const u8, vp: *const u8
         wr::<usize>(p, CBV_DATA, 0);
         wr::<usize>(p, CBV_LEN, n);
         if !data.is_null() {
-            let b = operator_new_array(n);
+            let b = crate::cxx::operator_new_array(n);
             wr::<*mut u8>(p, CBV_DATA, b);
             core::ptr::copy_nonoverlapping(data, b, n);
             set0(p, MT_BINARY, b as u64, n as u64);
@@ -714,7 +706,7 @@ pub(crate) unsafe fn cml_clone(ret: *mut *mut u8, this: *const u8, vp: *const u8
         let vg = Vg(p);
         let n: usize = rd(p.add(8), VB_SIZE);
         if n > isize::MAX as usize / 32 {
-            throw_length_error(c"cannot create std::vector larger than max_size()".as_ptr().cast());
+            crate::throw::throw_length_error(b"cannot create std::vector larger than max_size()");
         }
         let v = &mut *(p.add(CML_BUF) as *mut CxxVec<32>);
         *v = CxxVec::new();

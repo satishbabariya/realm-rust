@@ -64,13 +64,11 @@ fn find_match(column: &ClusterColumn, value: &Value, list: &KeyList) -> Option<u
 // from_list<method>
 // ---------------------------------------------------------------------------
 
-/// `IndexMethod`. What the functions below return depends on it: the key, a `FindRes` or
-/// the count.
+/// `IndexMethod`. What the functions below return depends on it: the key or a `FindRes`.
 #[derive(Clone, Copy)]
 enum Method {
     FindFirst,
     FindAllNoCopy,
-    Count,
 }
 
 impl Method {
@@ -78,7 +76,6 @@ impl Method {
         match self {
             Method::FindFirst => NULL_KEY,
             Method::FindAllNoCopy => FindRes::NotFound as i64,
-            Method::Count => 0,
         }
     }
 }
@@ -99,7 +96,6 @@ fn from_list(
     let Some(start) = find_match(column, value, list) else { return method.not_found() };
     match method {
         Method::FindFirst => list.get(start),
-        Method::Count => (find_end(column, value, list, start) - start) as i64,
         // Single result if there is no other entry
         Method::FindAllNoCopy if start == list.len() - 1 => {
             result.payload = list.get(start);
@@ -113,7 +109,6 @@ fn from_list(
 fn from_list_full_word(method: Method, result: &mut InternalFindResult, list: &KeyList) -> i64 {
     match method {
         Method::FindFirst => list.get(0),
-        Method::Count => list.len() as i64,
         Method::FindAllNoCopy => found_range(result, list, 0, list.len()),
     }
 }
@@ -205,7 +200,6 @@ unsafe fn index_string(
                 match method {
                     Method::FindFirst => key,
                     Method::FindAllNoCopy => FindRes::Single as i64,
-                    Method::Count => 1,
                 }
             }
             // List of row indices with common prefix up to this point, in sorted order.

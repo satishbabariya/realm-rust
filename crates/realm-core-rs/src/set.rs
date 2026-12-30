@@ -22,14 +22,13 @@ use crate::collection_parent::check_column_type_mixed;
 use crate::collection_parent::elem::{Elem, LinkE, MixE};
 use crate::collection_parent::set_t::{Set, SetElem};
 use crate::dictionary::json::call_with_mixed;
-use crate::cxx::PendingException;
 use crate::error_codes::code;
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::lst::{KeyE, LstE};
 use crate::obj::{CascadeState, MODE_ALL, MODE_STRONG};
 use crate::table::columns::{get_opposite_table_key, remove_recursive};
 use crate::to_json::mixed_to_json;
-use crate::throw::{throw_format_in, Class};
+use crate::throw::{throw_format, Class};
 use crate::to_string::{string_printable, OStream};
 use crate::types::{data_type, FunctionRef, Mixed, ObjLink};
 
@@ -67,10 +66,8 @@ pub(crate) unsafe fn set_to_json(set: &dyn CollectionBase, out: &mut OStream, mo
 /// `throw_invalid_null()`
 #[cold]
 pub(crate) fn throw_invalid_null(set: &dyn CollectionBase) -> ! {
-    // The exception is allocated before the message is built.
-    let pending = PendingException::new(L::Exception_SIZE);
     let name = string_printable(set.property_name()); // Throws
-    throw_format_in(pending, Class::InvalidArgument, code::PropertyNotNullable, c"Set: %1", &[name]) // Throws
+    throw_format(Class::InvalidArgument, code::PropertyNotNullable, c"Set: %1", &[name]) // Throws
 }
 
 /// `set_sorted_indices(len, indices, ascending)`: all indices, in one direction.

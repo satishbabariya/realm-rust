@@ -6,6 +6,7 @@
 //! pointer may be read. This module needs no C++, so unit tests build it.
 #![forbid(unsafe_code)]
 
+#[cfg_attr(test, allow(unused_imports))]
 pub use crate::printable::Printable;
 
 /// `realm::StringData`. A null `data` is `realm::null()`, which differs from `""`.

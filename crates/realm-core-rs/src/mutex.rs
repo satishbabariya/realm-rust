@@ -4,6 +4,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::throw::throw_runtime_error;
 use core::cell::{Cell, UnsafeCell};
 use core::mem::size_of;
 
@@ -44,15 +45,10 @@ impl Mutex {
 
     /// `std::mutex::lock()`: throws `std::system_error` if that fails.
     pub(crate) fn lock(&self) -> Locked<'_> {
-        extern "C-unwind" {
-            #[link_name = "_ZSt20__throw_system_errori"]
-            fn throw_system_error(error: i32) -> !;
-        }
         // SAFETY: the mutex is initialized.
         let error = unsafe { pthread_mutex_lock(self.as_ptr()) };
         if error != 0 {
-            // SAFETY: this only throws.
-            unsafe { throw_system_error(error) }
+            throw_mutex_failed(error)
         }
         Locked(self)
     }
@@ -66,6 +62,12 @@ impl Mutex {
             mutex_destroy_failed(error);
         }
     }
+}
+
+/// `std::__throw_system_error(error)`
+#[cold]
+pub(crate) fn throw_mutex_failed(error: i32) -> ! {
+    throw_runtime_error(std::io::Error::from_raw_os_error(error).to_string().as_bytes())
 }
 
 impl Drop for Locked<'_> {

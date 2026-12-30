@@ -14,19 +14,20 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::throw::{Class, throw_foreign};
 use core::cell::{Cell, UnsafeCell};
-use core::ffi::{c_char, CStr};
+use core::ffi::{CStr};
 use core::ops::{Deref, DerefMut};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use crate::error::noexcept;
 use crate::abi::array::{ArrayCell, LocalArray, MemRef};
 use crate::abi::layout as L;
-use crate::abi::vtable::{address_point, class_type_info, name_bytes, Slot};
 use crate::alloc::{get_byte_size_from_header, Allocator, AllocatorKind, SECTION_SIZE};
 use crate::char_buffer::CharArray;
-use crate::cxx::{noexcept, operator_delete, try_catch_all, PendingException};
+use crate::error::attempt;
 use crate::db::WriteMonitor;
 use crate::file::{file_sync, get_path, prealloc, File};
 use crate::libstdcxx::{LocalVec, Movable, OwnedVec};
@@ -436,7 +437,7 @@ impl SlabAlloc {
         }
         self.free_space.set(FreeSpace::Dirty);
         if is_in_file {
-            if try_catch_all(|| self.free_file_part(r#ref, size)) {
+            if attempt(|| self.free_file_part(r#ref, size)).is_err() {
                 self.free_space.set(FreeSpace::Invalid);
             }
         } else {
@@ -600,80 +601,10 @@ impl SlabAlloc {
     }
 }
 
-// --- Exceptions ------------------------------------------------------------------------
-
-extern "C" {
-    #[link_name = "_ZTVN10__cxxabiv121__vmi_class_type_infoE"]
-    static VMI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTISt9exception"]
-    static STD_EXCEPTION_TI: u8;
-    #[link_name = "_ZNSt9exceptionD2Ev"]
-    fn std_exception_d2(this: *mut u8);
-}
-
-/// The typeinfo of the anonymous class `InvalidFreeSpace`. `std::exception` is a private base of it, so this
-/// has the form for more than one base class.
-#[repr(C)]
-struct InvalidFreeSpaceTypeInfo {
-    vptr: Slot,
-    name: Slot,
-    flags: u32,
-    base_count: u32,
-    base: Slot,
-    offset_flags: isize,
-}
-
-static TI_INVALID_FREE_SPACE: InvalidFreeSpaceTypeInfo = InvalidFreeSpaceTypeInfo {
-    vptr: Slot::new((&raw const VMI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-    name: Slot::new(c"*N12_GLOBAL__N_116InvalidFreeSpaceE".as_ptr().cast()),
-    flags: 0,
-    base_count: 1,
-    base: Slot::new(&raw const STD_EXCEPTION_TI),
-    offset_flags: 0,
-};
-
-static VTABLE_INVALID_FREE_SPACE: [Slot; 5] = [
-    Slot::new(core::ptr::null()),
-    Slot::new((&raw const TI_INVALID_FREE_SPACE).cast()),
-    Slot::new(invalid_free_space_d1 as *const u8),
-    Slot::new(invalid_free_space_d0 as *const u8),
-    Slot::new(invalid_free_space_what as *const u8),
-];
-
-/// # Safety
-/// `this` must be an `InvalidFreeSpace` that is not used again.
-unsafe extern "C" fn invalid_free_space_d1(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { std_exception_d2(this) }
-}
-
-/// # Safety
-/// As for [`invalid_free_space_d1`], and `this` must be from `operator new`.
-unsafe extern "C" fn invalid_free_space_d0(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe {
-        std_exception_d2(this);
-        operator_delete(this, size_of::<*const u8>());
-    }
-}
-
-extern "C" fn invalid_free_space_what(_this: *const u8) -> *const c_char {
-    c"Free space tracking was lost due to out-of-memory. The Realm file must be closed and reopened before \
-      further writes can be performed."
-        .as_ptr()
-}
-
+/// `throw InvalidFreeSpace()`
 #[cold]
 fn throw_invalid_free_space() -> ! {
-    // SAFETY: the class has only its vptr.
-    unsafe {
-        let exception = PendingException::new(size_of::<*const u8>()); // Throws
-        exception.ptr().cast::<*const u8>().write(address_point(&VTABLE_INVALID_FREE_SPACE));
-        exception.throw((&raw const TI_INVALID_FREE_SPACE).cast(), invalid_free_space_d1)
-    }
+    let message = b"Free space tracking was lost due to out-of-memory. The Realm file must be closed and reopened before \
+                    further writes can be performed.";
+    throw_foreign(Class::StdException, message)
 }
-
-/// `SlabAlloc::Retry`
-pub static TS_RETRY: [u8; 25] = name_bytes("N5realm9SlabAlloc5RetryE\0");
-#[export_name = "_ZTIN5realm9SlabAlloc5RetryE"]
-pub static TI_RETRY: [Slot; 2] = class_type_info(&TS_RETRY);

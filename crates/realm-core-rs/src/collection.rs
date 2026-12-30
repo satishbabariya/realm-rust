@@ -9,6 +9,7 @@
 pub(crate) mod base;
 pub(crate) mod unresolved;
 
+use crate::throw::{format, throw_out_of_bounds};
 use core::ffi::CStr;
 use core::mem::offset_of;
 
@@ -18,8 +19,6 @@ use crate::bplustree::{base_create, base_init_from_ref, TreeRef};
 use crate::bpt::{with_tree, Tree};
 use crate::collection_parent::elem::{MixE, StrE};
 use crate::replication::print_path;
-use crate::cxx::PendingException;
-use crate::exceptions::{out_of_bounds_c1, OutOfBounds};
 use crate::group::Group;
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::lst::key::KeyE;
@@ -28,7 +27,7 @@ use crate::path_element::{Path, PathElement};
 use crate::table::objects::get_class_name;
 use crate::table::Table;
 use crate::terminate::terminate;
-use crate::to_string::{string_printable, with_format};
+use crate::to_string::{string_printable};
 pub use crate::types::Mixed;
 use crate::types::{ObjLink, Printable, StringData};
 use base::{CollectionBase, UpdateStatus};
@@ -338,9 +337,6 @@ pub unsafe fn do_init_from_parent(tree: TreeRef<'_>, r: usize, allow_create: boo
 pub(crate) fn out_of_bounds(this: &dyn CollectionBase, msg: &CStr, index: usize, size: usize) -> ! {
     let mut path = this.short_path(); // Throws
     path.erase_first(); // Throws
-    let pending = PendingException::new(L::OutOfBounds_SIZE); // Throws
-
-    // C++ evaluates the arguments from right to left.
     let property = this.property_name(); // Throws
     let obj = this.obj();
     // SAFETY: the table of the object is alive.
@@ -353,11 +349,5 @@ pub(crate) fn out_of_bounds(this: &dyn CollectionBase, msg: &CStr, index: usize,
         string_printable(property),
         print_path(&path),
     ];
-    // Throws
-    with_format(c"%1 on %2 '%3.%4%5'", &args, |message| {
-        // SAFETY: the storage has the size of the class.
-        unsafe { out_of_bounds_c1(pending.ptr(), message.len(), message.as_ptr(), index, size) } // Throws
-    });
-    // SAFETY: the exception is constructed, and this is its class.
-    unsafe { pending.throw(OutOfBounds::TI.as_ptr().cast(), OutOfBounds::d1) }
+    throw_out_of_bounds(&format(c"%1 on %2 '%3.%4%5'", &args), index, size) // Throws
 }

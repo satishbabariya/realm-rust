@@ -18,7 +18,7 @@
 use core::ffi::{c_int, CStr};
 use core::ptr::null_mut;
 
-use crate::util_exception::throw_util_runtime_error;
+use crate::throw::throw_runtime_error;
 
 /// An OpenSSL `EVP_MD`.
 #[repr(C)]
@@ -81,7 +81,7 @@ unsafe fn try_digest(md: *const EvpMd, input: *const u8, n: usize, out: *mut u8)
 unsafe fn message_digest(md: *const EvpMd, input: *const u8, n: usize, out: *mut u8) {
     // SAFETY: same contract.
     if let Err(error) = unsafe { try_digest(md, input, n, out) } {
-        throw_util_runtime_error(error); // Throws
+        throw_runtime_error(error.to_bytes()); // Throws
     }
 }
 

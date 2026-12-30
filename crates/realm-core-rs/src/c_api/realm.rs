@@ -15,10 +15,9 @@ use super::handle::{handle_content, Handle};
 use super::handles::{realm_rs_h_wrapc_clone, RealmHandle, WrapC};
 use super::scheduler::SchedulerHandle;
 use super::schema::{SchemaHandle, SchemaSource};
-use super::wrap_err;
+use super::{user_code, wrap_err};
 use crate::callback_registry::Notify;
-use crate::catch::{catch, ExceptionPtr, StdException};
-use crate::cxx::noexcept;
+use crate::error::{noexcept, Error};
 use crate::error_codes::code;
 use crate::object_store::binding_context::BindingContext;
 use crate::object_store::object_store::find_table;
@@ -26,12 +25,7 @@ use crate::object_store::schema::Schema;
 use crate::object_store::shared_realm::{delete_files, Realm, RealmConfig, RealmRef, VersionId, WeakRealmRef};
 use crate::object_store::thread_safe_reference::RealmReference;
 use crate::shared_ptr::SharedPtr;
-use crate::throw::{throw, Class};
-
-extern "C-unwind" {
-    #[link_name = "_ZSt19__throw_logic_errorPKc"]
-    fn throw_logic_error(what: *const u8) -> !;
-}
+use crate::throw::{throw, throw_foreign, Class};
 
 /// `REALM_ASSERT_RELEASE(n == sizeof(SharedRealm))` lines in realm.cpp.
 const LINE_FROM_NATIVE: i64 = 109;
@@ -71,7 +65,7 @@ impl<F> Drop for UserCallback<F> {
 impl UserCallback<NotifyFn> {
     fn call(&self) {
         // SAFETY: the user gave the function together with the data.
-        unsafe { (self.function)(self.userdata) } // Throws
+        user_code::call(|| unsafe { (self.function)(self.userdata) }) // Throws
     }
 }
 
@@ -79,21 +73,16 @@ impl UserCallback<SchemaChangeFn> {
     fn call(&self, schema: &Arc<Schema>) {
         let schema = SchemaHandle::new(SchemaSource::Owned(schema.clone()));
         // SAFETY: the user gave the function together with the data.
-        unsafe { (self.function)(self.userdata, &schema) } // Throws
+        user_code::call(|| unsafe { (self.function)(self.userdata, &schema) }) // Throws
     }
 }
 
 impl UserCallback<CommitFn> {
-    fn call(&self, error: &ExceptionPtr) {
+    fn call(&self, error: Option<&Error>) {
+        let message = error.map(|error| [error.what(), b"\0"].concat());
+        let text = message.as_ref().map_or(null(), |message| message.as_ptr().cast());
         // SAFETY: the user gave the function together with the data.
-        let call = |message: Option<&CStr>| unsafe {
-            (self.function)(self.userdata, message.is_some(), message.map_or(null(), CStr::as_ptr)) // Throws
-        };
-        if error.is_null() {
-            call(None);
-        } else {
-            catch::<StdException>(|| error.rethrow(), |exception| call(Some(exception.what())));
-        }
+        user_code::call(|| unsafe { (self.function)(self.userdata, error.is_some(), text) }) // Throws
     }
 }
 
@@ -311,8 +300,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_convert_with_path(
 pub(crate) unsafe extern "C-unwind" fn realm_delete_files(path: *const c_char, did_delete_realm: Option<&mut bool>) -> bool {
     wrap_err(|| {
         if path.is_null() {
-            // SAFETY: the text is a C string.
-            unsafe { throw_logic_error(c"basic_string: construction from null is not valid".as_ptr().cast()) }
+            throw_foreign(Class::StdLogicError, b"basic_string: construction from null is not valid")
         }
         // SAFETY: same contract.
         delete_files(unsafe { CStr::from_ptr(path) }.to_bytes(), did_delete_realm); // Throws
@@ -418,7 +406,7 @@ pub(crate) extern "C-unwind" fn realm_async_commit(
 ) -> bool {
     let callback = UserCallback { function, userdata, free };
     wrap_err(|| {
-        let when_completed = Box::new(move |error: &ExceptionPtr| callback.call(error));
+        let when_completed = Box::new(move |error: Option<&Error>| callback.call(error));
         let id = realm.realm().clone().async_commit_transaction(when_completed, allow_grouping); // Throws
         put(transaction_id, id);
         true

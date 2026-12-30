@@ -17,10 +17,11 @@ use core::ffi::CStr;
 use core::mem::offset_of;
 use core::ptr::null;
 
+use crate::error::noexcept;
 use crate::abi::array::{ArrayCell, LocalArray};
 use crate::abi::layout as L;
-use crate::catch::{catch, ExceptionPtr, StdException};
-use crate::cxx::{noexcept, operator_delete, OnUnwind};
+use crate::error::{catch, Class, Error};
+use crate::cxx::{operator_delete, OnUnwind};
 use crate::db::async_helper::{db_async_end_write, db_async_sync_to_disk};
 use crate::db::txn::{
     db_do_begin_possibly_async_write, db_do_commit, db_do_release_read_lock, db_end_write_on_correct_thread,
@@ -124,7 +125,7 @@ pub struct Transaction {
     /// The version of the last commit on disk, if there are commits which are not.
     oldest_version_not_persisted: Cell<OptionalReadLock>,
     /// Why the last asynchronous commit failed.
-    commit_exception: Cell<ExceptionPtr>,
+    commit_exception: Cell<Option<Error>>,
     async_commit_has_failed: Cell<bool>,
     async_mutex: Mutex,
     async_condition: Condition,
@@ -162,7 +163,7 @@ impl Transaction {
             (&raw mut (*this).history).write(Cell::new(null()));
             (&raw mut (*this).read_lock).write(Cell::new(*read_lock));
             (&raw mut (*this).oldest_version_not_persisted).write(Cell::new(OptionalReadLock::NONE));
-            (&raw mut (*this).commit_exception).write(Cell::new(ExceptionPtr::NULL));
+            (&raw mut (*this).commit_exception).write(Cell::new(None));
             (&raw mut (*this).async_commit_has_failed).write(Cell::new(false));
             (&raw mut (*this).async_mutex).write(Mutex::new());
             (&raw mut (*this).async_condition).write(Condition::new());
@@ -391,18 +392,14 @@ pub fn commit_and_continue_as_read(this: &Transaction, commit_to_disk: u32) -> V
     let commit_to_disk = commit_to_disk as u8 != 0;
     let version = this.do_commit(commit_to_disk); // Throws
 
-    let mut index = 0;
-    catch::<StdException>(
-        || index = this.continue_as_read(commit_to_disk), // Throws
-        |e| {
-            let what = Printable::bytes(e.what().to_bytes());
-            let args = [this.log_id(), what];
-            this.db().log_transaction(LEVEL_ERROR, c"Tr %1: Commit failed with exception: \"%2\"", &args); // Throws
-            // Nothing can be read with this transaction any more.
-            this.stage.set(Stage::Ready);
-            e.rethrow();
-        },
-    );
+    // Throws
+    let index = catch(Class::StdException, || this.continue_as_read(commit_to_disk)).unwrap_or_else(|error| {
+        let args = [this.log_id(), Printable::bytes(error.what())];
+        this.db().log_transaction(LEVEL_ERROR, c"Tr %1: Commit failed with exception: \"%2\"", &args); // Throws
+        // Nothing can be read with this transaction any more.
+        this.stage.set(Stage::Ready);
+        error.throw()
+    });
     VersionId { version, index }
 }
 
@@ -546,9 +543,9 @@ impl Transaction {
     }
 
     /// `get_commit_exception()`: moves it out, so that it is null after this.
-    pub(crate) fn take_commit_exception(&self) -> ExceptionPtr {
+    pub(crate) fn take_commit_exception(&self) -> Option<Error> {
         let _lock = self.async_mutex.lock(); // Throws
-        self.commit_exception.replace(ExceptionPtr::NULL)
+        self.commit_exception.take()
     }
 
     /// Sets a flag and waits until another thread clears it.
@@ -614,27 +611,25 @@ pub unsafe fn promote_to_async(this: &Transaction) {
 /// `void Transaction::complete_async_commit()`: writes the commits to the disk.
 pub fn complete_async_commit(this: &Transaction) {
     let read_lock = Cell::new(ReadLockInfo::NONE);
-    catch::<StdException>(
-        || {
-            read_lock.set(this.grab_latest()); // Throws
-            let top_ref = read_lock.get().top_ref;
-            this.trace(c"Tr %1: Committing ref %2 to disk", &[this.log_id(), Printable::uint(top_ref)]); // Throws
-            let mut committer = GroupCommitter::new(this, durability::FULL, None); // Throws
-            // SAFETY: the transaction has the write lock, and the ref is that of the last commit.
-            unsafe { committer.commit(top_ref as usize) }; // Throws
-            // Release before the callback, which may request the write mutex again.
-            db_release_read_lock(this.db(), &read_lock.get());
-            this.release_oldest();
-        },
-        |e| {
-            this.commit_exception.set(ExceptionPtr::current());
-            let args = [this.log_id(), Printable::bytes(e.what().to_bytes())];
-            let message = c"Tr %1: Committing to disk failed with exception: \"%2\"";
-            this.db().log_transaction(LEVEL_ERROR, message, &args); // Throws
-            this.async_commit_has_failed.set(true);
-            db_release_read_lock(this.db(), &read_lock.get());
-        },
-    );
+    let result = catch(Class::StdException, || {
+        read_lock.set(this.grab_latest()); // Throws
+        let top_ref = read_lock.get().top_ref;
+        this.trace(c"Tr %1: Committing ref %2 to disk", &[this.log_id(), Printable::uint(top_ref)]); // Throws
+        let mut committer = GroupCommitter::new(this, durability::FULL, None); // Throws
+        // SAFETY: the transaction has the write lock, and the ref is that of the last commit.
+        unsafe { committer.commit(top_ref as usize) }; // Throws
+        // Release before the callback, which may request the write mutex again.
+        db_release_read_lock(this.db(), &read_lock.get());
+        this.release_oldest();
+    });
+    if let Err(error) = result {
+        let args = [this.log_id(), Printable::bytes(error.what())];
+        let message = c"Tr %1: Committing to disk failed with exception: \"%2\"";
+        this.db().log_transaction(LEVEL_ERROR, message, &args); // Throws
+        this.commit_exception.set(Some(error));
+        this.async_commit_has_failed.set(true);
+        db_release_read_lock(this.db(), &read_lock.get());
+    }
 }
 
 /// `void Transaction::async_complete_writes(util::UniqueFunction<void()> when_synchronized)`
@@ -652,7 +647,7 @@ pub unsafe fn async_complete_writes(this: &Transaction, when_synchronized: &mut 
         }
         AsyncStage::HasCommits => {
             this.async_stage.set(AsyncStage::Syncing);
-            this.commit_exception.set(ExceptionPtr::NULL);
+            this.commit_exception.set(None);
             // get a callback on the helper thread, in which to sync to disk
             let when_synchronized = when_synchronized.take();
             let transaction: *const Transaction = this;

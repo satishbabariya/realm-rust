@@ -17,24 +17,21 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::ffi::CStr;
+use crate::throw::{Class, format, throw, throw_format, throw_runtime_error};
 use core::mem::offset_of;
 use core::ptr::null_mut;
 
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::basic_system_errors::make_error_code as make_basic_error_code;
-use crate::cxx::{PendingException, StdStringObj};
+use crate::cxx::StdStringObj;
 use crate::encrypted_file_mapping::{EncryptedFile, EncryptedFileMapping};
 use crate::error_category::Message;
-use crate::exceptions::{runtime_error_c1, runtime_error_from_status_c1};
 use crate::file::page_size;
 use crate::libstdcxx::CxxBox;
-use crate::status::Status;
-use crate::to_string::{format as util_format, printable_str as printable_to_string};
+use crate::to_string::{printable_str as printable_to_string};
 pub(crate) use crate::types::ErrorCode;
 use crate::types::Printable;
-use crate::unicode::std_string_from_bytes;
 
 const MAP_FAILED: *mut u8 = !0usize as *mut u8;
 
@@ -46,33 +43,6 @@ extern "C" {
     fn system_category() -> *const *const usize;
     #[link_name = "_ZNSt3_V216generic_categoryEv"]
     fn generic_category() -> *const *const usize;
-
-    #[link_name = "_ZTVN5realm11SystemErrorE"]
-    static VTABLE_SYSTEM_ERROR: [*const u8; 0];
-    #[link_name = "_ZTIN5realm11SystemErrorE"]
-    static TYPEINFO_SYSTEM_ERROR: u8;
-    #[link_name = "_ZN5realm11SystemErrorD1Ev"]
-    fn system_error_d1(this: *mut u8);
-    #[link_name = "_ZTVN5realm21AddressSpaceExhaustedE"]
-    static VTABLE_ADDRESS_SPACE_EXHAUSTED: [*const u8; 0];
-    #[link_name = "_ZTIN5realm21AddressSpaceExhaustedE"]
-    static TYPEINFO_ADDRESS_SPACE_EXHAUSTED: u8;
-    #[link_name = "_ZN5realm21AddressSpaceExhaustedD1Ev"]
-    fn address_space_exhausted_d1(this: *mut u8);
-    #[link_name = "_ZTVSt12system_error"]
-    static VTABLE_STD_SYSTEM_ERROR: [*const u8; 0];
-    #[link_name = "_ZTISt12system_error"]
-    static TYPEINFO_STD_SYSTEM_ERROR: u8;
-    #[link_name = "_ZNSt12system_errorD1Ev"]
-    fn std_system_error_d1(this: *mut u8);
-    #[link_name = "_ZTISt13runtime_error"]
-    static TYPEINFO_STD_RUNTIME_ERROR: u8;
-    #[link_name = "_ZNSt13runtime_errorD1Ev"]
-    fn std_runtime_error_d1(this: *mut u8);
-}
-extern "C-unwind" {
-    #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn std_runtime_error_ctor(this: *mut u8, what: *const u8);
 }
 
 /// A C++ `FileAttributes`.
@@ -97,11 +67,6 @@ fn errno() -> i32 {
 
 fn is_mmap_memory_error(err: i32) -> bool {
     err == L::EAGAIN || err == L::EMFILE || err == L::ENOMEM
-}
-
-/// The address point of a class without virtual bases.
-fn vptr(vtable: *const [*const u8; 0]) -> *const u8 {
-    vtable.cast::<u8>().wrapping_add(16)
 }
 
 // --- messages --------------------------------------------------------------------
@@ -143,21 +108,8 @@ fn to_string_uint(v: usize) -> Vec<u8> {
     }
 }
 
-/// `util::format(fmt, {values...})`, as bytes.
-///
-/// # Safety
-/// What the values borrow must still exist.
-pub(crate) unsafe fn format(fmt: &CStr, values: &[Printable]) -> Vec<u8> {
-    // SAFETY: same contract. `format` constructs a string.
-    unsafe {
-        string_bytes(|s| {
-            util_format(s, fmt.as_ptr().cast(), values.as_ptr(), values.len()); // Throws
-        })
-    }
-}
-
 /// `get_errno_msg(prefix, err)`: `prefix + make_basic_system_error_code(err).message()`.
-fn errno_msg(prefix: &[u8], err: i32) -> Vec<u8> {
+pub(crate) fn errno_msg(prefix: &[u8], err: i32) -> Vec<u8> {
     [prefix, &error_message(&make_basic_error_code(err))].concat()
 }
 
@@ -167,86 +119,16 @@ fn errno_msg(prefix: &[u8], err: i32) -> Vec<u8> {
 /// `RuntimeError(ErrorCodes::AddressSpaceExhausted, msg)`.
 #[cold]
 fn throw_address_space_exhausted(msg: Vec<u8>) -> ! {
-    let e = PendingException::new(L::AddressSpaceExhausted_SIZE);
-    // SAFETY: the storage has the size of the exception that is built in it: its base
-    // class, then its own vptr. The typeinfo and destructor are those of its class.
-    unsafe {
-        runtime_error_c1(e.ptr(), L::ErrorCodes_AddressSpaceExhausted, msg.len(), msg.as_ptr()); // Throws
-        drop(msg);
-        e.ptr().cast::<*const u8>().write(vptr(&raw const VTABLE_ADDRESS_SPACE_EXHAUSTED));
-        e.throw(&raw const TYPEINFO_ADDRESS_SPACE_EXHAUSTED, address_space_exhausted_d1)
-    }
-}
-
-/// `SystemError(int err_no, std::string_view msg)` built in place at `e`:
-/// `RuntimeError(make_status(error_code(err_no, generic_category()), msg,
-/// true))`. `make_status` returns `Status(ErrorCodes::SystemError,
-/// format("%1: %2 (%3)", msg, err.message(), err.value()))`; the `Status`
-/// template constructor copies the formatted string (`std::string{
-/// string_view{reason}}`) into `ErrorInfo::create`. The temporaries die at
-/// the end of the full expression, in reverse order: the formatted string,
-/// then the `message()` string. Then the `SystemError` vptr.
-///
-/// # Safety
-/// `e` must be writable for a `SystemError`.
-pub(crate) unsafe fn system_error_construct(e: *mut u8, err_no: i32, msg: &[u8]) {
-    let mut message = StdStringObj::new();
-    let mut text = StdStringObj::new();
-    // SAFETY: same contract. The strings stay in place in their guards, and the format
-    // borrows the first.
-    unsafe {
-        let code = ErrorCode { value: err_no, category: generic_category() };
-        message.construct(|s| construct_message(s, &code)); // Throws
-        let values =
-            [Printable::bytes(msg), Printable::bytes(message.string().as_bytes()), Printable::int(err_no.into())];
-        text.construct(|s| {
-            util_format(s, c"%1: %2 (%3)".as_ptr().cast(), values.as_ptr(), values.len()); // Throws
-        });
-        let mut status = Status::new(L::ErrorCodes_SystemError, text.string().as_bytes()); // Throws
-        text.destroy();
-        message.destroy();
-        runtime_error_from_status_c1(e, &mut status);
-        e.cast::<*const u8>().write(vptr(&raw const VTABLE_SYSTEM_ERROR));
-    }
-}
-
-/// `throw SystemError(err_no, msg)` where `msg` is a temporary `std::string`
-/// of the throw expression: it is destroyed after the exception object is
-/// built, before the throw.
-#[cold]
-pub(crate) fn throw_system_error_temp(err_no: i32, msg: &mut StdStringObj) -> ! {
-    let e = PendingException::new(L::SystemError_SIZE);
-    // SAFETY: the storage has the size of the exception that is built in it, and the
-    // typeinfo and destructor are those of its class.
-    unsafe {
-        system_error_construct(e.ptr(), err_no, msg.string().as_bytes()); // Throws
-        msg.destroy();
-        e.throw(&raw const TYPEINFO_SYSTEM_ERROR, system_error_d1)
-    }
+    throw(Class::AddressSpaceExhausted, L::ErrorCodes_AddressSpaceExhausted, &msg)
 }
 
 /// `throw SystemError(err_no, msg)`.
 #[cold]
 pub(crate) fn throw_system_error(err_no: i32, msg: &[u8]) -> ! {
-    let e = PendingException::new(L::SystemError_SIZE);
-    // SAFETY: as in `throw_system_error_temp`.
-    unsafe {
-        system_error_construct(e.ptr(), err_no, msg); // Throws
-        e.throw(&raw const TYPEINFO_SYSTEM_ERROR, system_error_d1)
-    }
-}
-
-/// `std::runtime_error(what)` at `e`.
-///
-/// # Safety
-/// `e` must be writable for a `std::runtime_error`.
-unsafe fn std_runtime_error_construct(e: *mut u8, what: &[u8]) {
-    let mut s = StdStringObj::new();
-    // SAFETY: same contract. The string stays in place in its guard.
-    unsafe {
-        s.construct(|s| std_string_from_bytes(s, what)); // Throws
-        std_runtime_error_ctor(e, s.ptr()); // Throws
-    }
+    // SAFETY: the function has no requirements.
+    let message = error_message(&ErrorCode { value: err_no, category: unsafe { generic_category() } });
+    let args = [Printable::bytes(msg), Printable::bytes(&message), Printable::int(err_no.into())];
+    throw_format(Class::SystemError, L::ErrorCodes_SystemError, c"%1: %2 (%3)", &args)
 }
 
 /// `throw std::system_error(err, std::system_category(), what)`:
@@ -255,29 +137,7 @@ unsafe fn std_runtime_error_construct(e: *mut u8, what: &[u8]) {
 pub(crate) fn throw_std_system_error(err: i32, what: &[u8]) -> ! {
     // SAFETY: the function has no requirements.
     let code = ErrorCode { value: err, category: unsafe { system_category() } };
-    let text = [what, b": ", &error_message(&code)].concat();
-    let e = PendingException::new(L::StdSystemError_SIZE);
-    // SAFETY: the storage has the size of the exception that is built in it: its base
-    // class, its own vptr, then the code. The typeinfo and destructor are those of its
-    // class.
-    unsafe {
-        std_runtime_error_construct(e.ptr(), &text); // Throws
-        e.ptr().cast::<*const u8>().write(vptr(&raw const VTABLE_STD_SYSTEM_ERROR));
-        e.ptr().add(L::StdSystemError_code).cast::<ErrorCode>().write(code);
-        e.throw(&raw const TYPEINFO_STD_SYSTEM_ERROR, std_system_error_d1)
-    }
-}
-
-/// `throw std::runtime_error(what)`.
-#[cold]
-fn throw_std_runtime_error(what: &[u8]) -> ! {
-    let e = PendingException::new(L::StdRuntimeError_SIZE);
-    // SAFETY: the storage has the size of the exception that is built in it, and the
-    // typeinfo and destructor are those of its class.
-    unsafe {
-        std_runtime_error_construct(e.ptr(), what); // Throws
-        e.throw(&raw const TYPEINFO_STD_RUNTIME_ERROR, std_runtime_error_d1)
-    }
+    throw_runtime_error(&[what, b": ", &error_message(&code)].concat())
 }
 
 // --- mappings --------------------------------------------------------------------
@@ -340,16 +200,12 @@ pub fn mmap_export(
     }
     let err = errno();
     let (size, offset) = (Printable::uint(size as u64), Printable::uint(offset));
-    // SAFETY: `m` exists until the message is made.
-    let msg = unsafe {
-        if is_mmap_memory_error(err) {
-            let m = error_message(&make_basic_error_code(err)); // Throws
-            let values = [Printable::bytes(&m), size, offset];
-            throw_address_space_exhausted(format(c"mmap() failed: %1 (size: %2, offset: %3)", &values));
-        }
-        format(c"mmap() failed (size: %1, offset: %2", &[size, offset]) // Throws
-    };
-    throw_system_error(err, &msg)
+    if is_mmap_memory_error(err) {
+        let message = error_message(&make_basic_error_code(err)); // Throws
+        let values = [Printable::bytes(&message), size, offset];
+        throw_address_space_exhausted(format(c"mmap() failed: %1 (size: %2, offset: %3)", &values));
+    }
+    throw_system_error(err, &format(c"mmap() failed (size: %1, offset: %2", &[size, offset]))
 }
 
 /// `void* mmap_anon(size_t)`.
@@ -388,7 +244,7 @@ pub unsafe fn mmap_fixed(
     if addr != MAP_FAILED && addr != address_request {
         let mut msg = errno_msg(b"mmap() failed: ", errno()); // Throws
         msg.extend_from_slice(b", when mapping an already reserved memory area");
-        throw_std_runtime_error(&msg);
+        throw_runtime_error(&msg);
     }
     addr
 }

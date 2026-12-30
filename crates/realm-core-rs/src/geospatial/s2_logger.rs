@@ -11,7 +11,7 @@ use core::mem::{offset_of, size_of};
 use core::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use crate::cxx::noexcept;
+use crate::error::noexcept;
 use crate::libstdcxx::StdString;
 use crate::logger::{default_logger, LogCategory, Logger, Thresholds};
 

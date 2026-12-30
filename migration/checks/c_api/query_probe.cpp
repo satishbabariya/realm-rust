@@ -1121,6 +1121,11 @@ struct Driver {
             "i == $0", "i == ANY $0", "s ==[c] 5", "i LIKE 'x'", "b > true", "links.i == 'a'", "link == 'str'",
             "ts == 'str'", "oid > oid(5f0f3ebd2d5e5a0e1c3e7a4b)", "i == i", "1 == 1", "'a' == s", "d * 2 > 'x'",
             "i BETWEEN {1}", "ls BETWEEN {1, 2}"};
+        std::printf("no text");
+        report(bool(own(realm_query_parse(realm.get(), q, nullptr, 0, nullptr))));
+        std::printf("no order");
+        auto all = own(realm_object_find_all(realm.get(), q));
+        report(bool(own(realm_results_sort(all.get(), nullptr))));
         for (auto text : queries) {
             std::printf("fixed %s", text);
             std::fflush(stdout);

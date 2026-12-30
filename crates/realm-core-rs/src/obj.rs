@@ -12,6 +12,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::to_string::string_printable;
 use core::cell::Cell;
 use core::mem::offset_of;
 
@@ -20,8 +21,7 @@ use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::cluster::leaf::{Kind, LeafBuf};
 use crate::cluster_tree::ClusterTree;
-use crate::cxx::PendingException;
-use crate::db::{p_bytes, LocalString, Printable};
+use crate::db::{p_bytes, Printable};
 use crate::error_codes::code;
 use crate::group::Group;
 use crate::libstdcxx::StdVec;
@@ -333,16 +333,10 @@ impl Obj {
     /// `throw NotNullable(class_name, column_name)`
     #[cold]
     pub(crate) fn throw_not_nullable(&self, col: i64) -> ! {
-        use crate::exceptions::NotNullable;
-        // SAFETY: the storage has the size of the exception. The names can be read. The type info and
-        // the destructor are those of the class.
-        unsafe {
-            let exception = PendingException::new(L::Exception_SIZE); // Throws
-            let table = self.table(); // Throws
-            let property = table.column_name(col);
-            not_nullable_c1(exception.ptr(), &table_get_class_name(table), &property); // Throws
-            exception.throw(NotNullable::TI.as_ptr().cast(), NotNullable::d1)
-        }
+        let table = self.table(); // Throws
+        let names = [string_printable(table_get_class_name(table)), string_printable(table.column_name(col))];
+        let fmt = c"Invalid null value for non-nullable property '%1.%2'.";
+        throw_format(Class::NotNullable, code::PropertyNotNullable, fmt, &names)
     }
 }
 
@@ -510,33 +504,6 @@ impl CascadeState {
 // ---------------------------------------------------------------------------
 // Exceptions
 // ---------------------------------------------------------------------------
-
-/// `throw E(code, msg)` for a class with this vtable, type info and destructor, whose base is
-/// `InvalidArgument` or `LogicError`.
-///
-/// # Safety
-/// The parts must be those of one class that adds no fields.
-pub(crate) unsafe fn throw_logic_like(
-    code: i32,
-    msg: &[u8],
-    vtable: *const u8,
-    ti: *const u8,
-    d1: unsafe extern "C" fn(*mut u8),
-    is_invalid_argument: bool,
-) -> ! {
-    // SAFETY: same contract. The storage has the size of the class.
-    unsafe {
-        let pe = PendingException::new(L::Exception_SIZE); // Throws
-        let base = if is_invalid_argument {
-            crate::exceptions::invalid_argument_c1
-        } else {
-            crate::exceptions::logic_error_c1
-        };
-        base(pe.ptr(), code, msg.len(), msg.as_ptr()); // Throws
-        pe.ptr().cast::<*const u8>().write(vtable.wrapping_add(16));
-        pe.throw(ti, d1)
-    }
-}
 
 /// `throw InvalidArgument(code, msg)`
 #[cold]

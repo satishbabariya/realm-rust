@@ -1,6 +1,8 @@
 //! Geospatial: `GeospatialNode` (constructors, `add_point_to_loop`,
 //! `add_loop_to_polygon`, `visit`) and `GeoWithinNode::visit`.
 
+use crate::throw::Class;
+use crate::error::catch;
 use super::cmp::*;
 use super::nodes::*;
 use super::*;
@@ -463,30 +465,14 @@ unsafe fn geo_from_string_argument(geo_from_argument: &mut GeoBuf, args: *mut u8
         }
         let _dg = DG(sub_driver);
         let sp = str_val.ptr();
-        crate::catch::catch::<crate::catch::StdException>(
-            || {
-                parser_driver_parse(sub_driver, sp);
-            },
-            |ex| {
-                let mut doctored_err = LocalString::new();
-                std_string_from_bytes(doctored_err.ptr(), ex.what().to_bytes());
-                let _dg = StringGuard(doctored_err.ptr());
-                let d = s_bytes(doctored_err.ptr());
-                if let Some(loc) = d.windows(PREFIX.len()).position(|w| w == PREFIX) {
-                    // doctored_err.erase(prefix_location, simulated_prefix.size())
-                    let n = d.len();
-                    let p = s_ptr(doctored_err.ptr());
-                    core::ptr::copy(p.add(loc + PREFIX.len()), p.add(loc), n - loc - PREFIX.len());
-                    crate::serializer::s_set_len(doctored_err.ptr(), n - PREFIX.len());
-                }
-                let dp = doctored_err.ptr();
-                throw_fmt(
-                    QErr::Query,
-                    c"Invalid syntax in serialized geospatial object at argument %1: '%2'",
-                    || [p_u(arg_no as u64), p_str(dp)],
-                );
-            },
-        );
+        if let Err(error) = catch(Class::StdException, || parser_driver_parse(sub_driver, sp)) {
+            let mut doctored = error.what().to_vec();
+            if let Some(loc) = doctored.windows(PREFIX.len()).position(|w| w == PREFIX) {
+                doctored.drain(loc..loc + PREFIX.len());
+            }
+            let fmt = c"Invalid syntax in serialized geospatial object at argument %1: '%2'";
+            throw_fmt(QErr::Query, fmt, || [p_u(arg_no as u64), p_sv(&doctored)]);
+        }
         let result: *mut u8 = rd(sub_driver, D_RESULT);
         let node = dyn_cast(result, &raw const TI_QUERY_NODE, &raw const TI_GEO_WITHIN_NODE);
         if node.is_null() {

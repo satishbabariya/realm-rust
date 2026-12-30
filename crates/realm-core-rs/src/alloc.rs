@@ -16,6 +16,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::throw::throw_bad_alloc;
 use core::cell::Cell;
 use core::mem::offset_of;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
@@ -23,19 +24,12 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering
 use crate::abi::array::{MemRef, HEADER_SIZE};
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
-use crate::cxx::PendingException;
 use crate::file_mapper::do_encryption_read_barrier;
 use crate::format::Header;
 use crate::terminate::terminate as util_terminate;
 use crate::types::Printable;
 
 extern "C" {
-    #[link_name = "_ZTISt9bad_alloc"]
-    static TYPEINFO_BAD_ALLOC: u8;
-    #[link_name = "_ZTVSt9bad_alloc"]
-    static VTABLE_BAD_ALLOC: [*const u8; 0];
-    #[link_name = "_ZNSt9bad_allocD1Ev"]
-    fn bad_alloc_dtor(this: *mut u8);
     fn malloc(size: usize) -> *mut u8;
     fn realloc(p: *mut u8, size: usize) -> *mut u8;
     fn free(p: *mut u8);
@@ -48,18 +42,6 @@ extern "C" {
 pub(crate) unsafe fn c_free(p: *mut u8) {
     // SAFETY: same contract.
     unsafe { free(p) }
-}
-
-/// `throw std::bad_alloc();`
-#[cold]
-pub(crate) fn throw_bad_alloc() -> ! {
-    // SAFETY: the storage has the size of the exception, which is one vptr. The typeinfo
-    // and destructor are those of its class.
-    unsafe {
-        let e = PendingException::new(size_of::<*const u8>());
-        e.ptr().cast::<*const u8>().write((&raw const VTABLE_BAD_ALLOC).cast::<u8>().wrapping_add(16));
-        e.throw(&raw const TYPEINFO_BAD_ALLOC, bad_alloc_dtor)
-    }
 }
 
 /// `util::encryption_read_barrier(addr, size, mapping)` (inline): only an

@@ -3,7 +3,6 @@
 //! Each does what C++ does in the same order: update the accessor, check the column and the value,
 //! change the search index, write the leaf, then tell the replication.
 
-use super::backlinks::tree_for;
 use super::get::{column_kind, LinkKey};
 use super::*;
 use crate::abi::array::{stack_array, ArrayPtr};
@@ -15,7 +14,6 @@ use crate::index_string::handle::Index;
 use crate::lst::mixed::LstMixed;
 use crate::table::columns::remove_recursive;
 use crate::table::objects::{create_linked_object, create_object};
-use crate::throw::make_and_drop;
 use crate::to_string::string_printable;
 
 /// The largest string and binary that can be stored.
@@ -294,10 +292,7 @@ impl Obj {
         let target = unsafe { Table::from_ref(&target) }; // Throws
         let target_table_key = target.key();
         if target_key != NULL_KEY {
-            if !tree_for(target, target_key).is_some_and(|tree| tree.contains(target_key)) {
-                // C++ makes this exception, but does not throw it.
-                make_and_drop(Class::InvalidArgument, code::KeyNotFound, b"Invalid object key"); // Throws
-            }
+            // C++ makes an exception here if the target does not exist, but does not throw it.
             if target.is_embedded() {
                 let name = string_printable(self.table().column_name(col));
                 throw_illegal_operation_fmt(c"Setting not allowed on embedded object: %1", &[name]);

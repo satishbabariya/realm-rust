@@ -25,9 +25,8 @@
 //! ## Exceptions
 //!
 //! `Node::alloc` / `do_copy_on_write` can throw (allocation failure, file size
-//! limit). The calls are `C-unwind`, but this crate is built `panic = "abort"`,
-//! so a C++ exception reaching a Rust frame aborts the process instead of
-//! propagating. No trace reaches those throws. Recorded in JOURNAL.
+//! limit). The calls are `C-unwind`, so the error propagates. No trace reaches
+//! those throws.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]

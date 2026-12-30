@@ -309,9 +309,9 @@ impl Needles {
             }
             if n > usize::MAX / 16 {
                 if n > usize::MAX / 8 {
-                    throw_bad_array_new_length();
+                    crate::throw::throw_bad_alloc();
                 }
-                throw_bad_alloc();
+                crate::throw::throw_bad_alloc();
             }
             let p = operator_new(n * 8);
             core::ptr::write_bytes(p, 0, n * 8);
@@ -498,7 +498,7 @@ unsafe fn storage_push(storage: *mut CxxVec<8>, n: usize) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         if n > isize::MAX as usize {
-            throw_bad_array_new_length();
+            crate::throw::throw_bad_alloc();
         }
         let arr = operator_new_array(n);
         core::ptr::write_bytes(arr, 0, n);
@@ -900,9 +900,7 @@ unsafe fn equal_construct_list(this: *mut u8, col: i64, begin: *const Mixed, end
         }
         if needles(this).len() == 0 {
             let msg = b"No string arguments in query";
-            let pe = crate::cxx::PendingException::new(L::Exception_SIZE);
-            crate::exceptions::invalid_argument_msg_c1(pe.ptr(), msg.len(), msg.as_ptr());
-            pe.throw(crate::exceptions::InvalidArgument::TI.as_ptr().cast(), crate::exceptions::InvalidArgument::d1);
+            crate::throw::throw_invalid_argument(msg);
         }
         g.disarm();
     }
@@ -1870,20 +1868,6 @@ pub unsafe extern "C" fn string_node_fulltext_d0(this: *mut u8) {
     unsafe {
         fulltext_destroy(this);
         operator_delete(this, FT_SIZE);
-    }
-}
-
-/// `util::format(fmt, {printables...})` from raw `Printable` storage.
-///
-/// # Safety
-///
-/// `ret` is uninitialized storage for a `std::string`; `values` points to `n`
-/// `Printable`s that every `%N` of `fmt` names, and every payload they borrow
-/// stays valid for the call.
-pub(crate) unsafe fn util_format_printables(ret: *mut u8, fmt: &core::ffi::CStr, values: *const u8, n: usize) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        crate::to_string::format(ret, fmt.as_ptr().cast(), values.cast(), n);
     }
 }
 

@@ -36,7 +36,7 @@ use crate::cluster::leaf::{Kind, Leaf};
 use crate::libstdcxx::LocalVec;
 use crate::collection_parent::elem::*;
 use crate::collection_parent::M;
-use crate::cxx::{with_object};
+use crate::cxx::with_object;
 use crate::db::LocalString;
 use crate::types::{data_type, BinaryData};
 use crate::{array_binary, array_decimal128, array_integer, array_mixed, array_string, array_timestamp, mixed};

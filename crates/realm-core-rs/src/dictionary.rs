@@ -21,6 +21,7 @@ use core::ffi::CStr;
 use core::ptr::null_mut;
 use std::sync::{Arc, Weak};
 
+use crate::error::noexcept;
 use crate::abi::array::{Array, ArrayCell};
 use crate::abi::layout as L;
 use crate::bplustree::{base_create, base_init_from_ref, TreeRef};
@@ -28,7 +29,7 @@ use crate::bpt::{with_tree, Bpt, Tree};
 use crate::collection::base::{CollectionBaseImpl, CollectionParent, CollectionType, TreeCell, UpdateStatus};
 use crate::collection::out_of_bounds;
 use crate::collection_parent::elem::{Elem, MixE, StrE, I64};
-use crate::cxx::{noexcept, operator_delete};
+use crate::cxx::operator_delete;
 use crate::error_codes::code;
 use crate::libstdcxx::{CxxBox, StdVec};
 use crate::lst::key::KeyE;

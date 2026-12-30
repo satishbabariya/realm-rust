@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::Dictionary;
 use crate::abi::layout as L;
 use crate::collection::base::{check_level, CollectionType};
-use crate::cxx::noexcept;
+use crate::error::noexcept;
 use crate::error_codes::code;
 use crate::lst::mixed::LstMixed;
 use crate::path_element::PathElement;

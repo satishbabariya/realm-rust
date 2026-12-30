@@ -5,6 +5,8 @@
 //! An "`Arguments`" in the `# Safety` sections is a live object of a class
 //! derived from `query_parser::Arguments`.
 
+use crate::throw::Class;
+use crate::error::catch;
 use super::*;
 use crate::abi::decimal::Decimal128;
 use crate::obj::{mixed_int, mixed_key, mixed_link, mixed_null, mixed_string, mixed_timestamp, ObjLink};
@@ -228,26 +230,18 @@ pub unsafe extern "C-unwind" fn arguments_verify_ndx(this: *const u8, ndx: usize
         if ndx < count {
             return;
         }
-        let mut msg = LocalString::new();
         if count != 0 {
             let s: &[u8] = if count == 1 { b" is" } else { b"s are" };
-            format_into(
-                msg.ptr(),
-                c"Request for argument at index %1 but only %2 argument%3 provided",
-                &[p_u(ndx as u64), p_u(count as u64), p_sv(s)],
-            );
-        } else {
-            format_into(msg.ptr(), c"Request for argument at index %1 but no arguments are provided", &[p_u(ndx as u64)]);
+            let fmt = c"Request for argument at index %1 but only %2 argument%3 provided";
+            throw_fmt(QErr::Arg, fmt, || [p_u(ndx as u64), p_u(count as u64), p_sv(s)]);
         }
-        let g = StringGuard(msg.ptr());
-        let pe = PendingException::new(L::Exception_SIZE);
-        super::throw_with_guard(pe, QErr::Arg, s_bytes(msg.ptr()), g)
+        throw_fmt(QErr::Arg, c"Request for argument at index %1 but no arguments are provided", || [p_u(ndx as u64)])
     }
 }
 
 /// `try { f(); } catch (const std::exception&) {}`: `true` if caught.
 fn catch_std_exception<F: FnOnce()>(f: F) -> bool {
-    crate::catch::catch::<crate::catch::StdException>(f, |_| {})
+    catch(Class::StdException, f).is_err()
 }
 
 fn mixed_bool(b: bool) -> Mixed {

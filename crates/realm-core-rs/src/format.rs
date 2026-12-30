@@ -250,6 +250,7 @@ macro_rules! with_width {
         }
     };
 }
+#[cfg_attr(test, allow(unused_imports))]
 pub(crate) use with_width;
 
 /// `get_direct(data, width, ndx)`

@@ -1,6 +1,8 @@
 //! Constants: `ConstantNode` (`decode_b64`, `get_value`, `visit`,
 //! `copy_list_of_args`) and `ListNode::visit`.
 
+use crate::throw::Class;
+use crate::error::catch;
 use crate::table::Table;
 use super::cmp::*;
 use super::nodes::*;
@@ -18,8 +20,6 @@ use crate::serializer::s_len;
 use core::arch::x86_64::{_mm_cvttsd_si64, _mm_cvttss_si64, _mm_set_sd, _mm_set_ss};
 use crate::query_value::ctor_tags_c1 as type_of_value_from_tags;
 use crate::terminate::terminate_with_info;
-
-core::arch::global_asm!(include_str!("catch.s"), options(att_syntax));
 
 // ConstantNode::Type
 const NUMBER: i32 = 0;
@@ -87,12 +87,6 @@ extern "C" {
     fn __isoc23_sscanf(s: *const u8, fmt: *const u8, ...) -> i32;
     fn strtof(s: *const u8, end: *mut *mut u8) -> f32;
     fn strtod(s: *const u8, end: *mut *mut u8) -> f64;
-
-    fn realm_rs_drv_catch_runtime_error(
-        f: unsafe extern "C-unwind" fn(*mut u8),
-        h: unsafe extern "C-unwind" fn(*mut u8, *const u8),
-        d: *mut u8,
-    ) -> bool;
 }
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
@@ -213,15 +207,8 @@ fn find(b: &[u8], c: u8) -> usize {
 /// `std::string::substr(pos)` with the out-of-range check.
 fn substr_checked(b: &[u8], pos: usize) -> &[u8] {
     if pos > b.len() {
-        // SAFETY: the format takes a C string and two `size_t`s, as passed.
-        unsafe {
-            crate::query_engine::throw_out_of_range_fmt(
-                c"%s: __pos (which is %zu) > this->size() (which is %zu)".as_ptr().cast(),
-                c"basic_string::substr".as_ptr().cast::<u8>(),
-                pos,
-                b.len(),
-            )
-        };
+        let fmt = c"basic_string::substr: __pos (which is %1) > this->size() (which is %2)";
+        crate::throw::throw_out_of_range(fmt, pos, b.len());
     }
     &b[pos..]
 }
@@ -876,64 +863,37 @@ pub unsafe extern "C-unwind" fn list_node_visit(ret: *mut *mut u8, this: *mut u8
             );
         };
         if hint == T_TYPE_OF_VALUE {
-            struct D {
-                ret: *mut *mut u8,
-                elems: *const CxxVec<8>,
-                comp: u16,
-                drv: *mut u8,
-                hint: i32,
-            }
-            /// The `try` body for a type-of-value list.
-            ///
-            /// # Safety
-            ///
-            /// `d` points to the `D` that `list_node_visit` passes.
-            unsafe extern "C-unwind" fn body(d: *mut u8) {
-                // SAFETY: the caller's contract; `D` holds the visit's live arguments.
-                unsafe {
-                    let d = &*(d as *const D);
-                    let mut r = UPtr::new(new_value(&raw const VT_VALUE_TYPE_OF_VALUE, &mixed_null()));
-                    vb_init(r.0.add(VAL_BASE), true, (*d.elems).len());
-                    wr::<u16>(r.0, VAL_CMP, d.comp);
-                    let n = (*d.elems).len();
-                    for ndx in 0..n {
-                        let c: *mut u8 = rd((*d.elems).begin, ndx * 8);
-                        let mut evaluated = UPtr::null();
-                        vf::<unsafe extern "C-unwind" fn(*mut *mut u8, *mut u8, *mut u8, i32) -> *mut *mut u8>(c, VS_EXPR_VISIT)(
-                            evaluated.slot(),
-                            c,
-                            d.drv,
-                            d.hint,
-                        );
-                        let converted = dyn_cast(evaluated.0, &raw const TI_SUBEXPR, &raw const TI_VALUE_TYPE_OF_VALUE);
-                        if !converted.is_null() {
-                            vb_set_mixed(r.0.add(VAL_BASE), ndx, crate::query_expression::vb_at(converted.add(VAL_BASE), 0));
-                        } else {
-                            let mut desc = LocalString::new();
-                            s_description(desc.ptr(), evaluated.0, d.drv.add(D_STATE));
-                            let _dg = StringGuard(desc.ptr());
-                            let dp = desc.ptr();
-                            throw_fmt(QErr::Query, c"Invalid constant inside constant list: %1", || [p_str(dp)]);
-                        }
+            // An error for one of the elements becomes one of the argument.
+            let visit = || {
+                let mut r = UPtr::new(new_value(&raw const VT_VALUE_TYPE_OF_VALUE, &mixed_null()));
+                vb_init(r.0.add(VAL_BASE), true, elems.len());
+                wr::<u16>(r.0, VAL_CMP, comp);
+                for ndx in 0..elems.len() {
+                    let c: *mut u8 = rd(elems.begin, ndx * 8);
+                    let mut evaluated = UPtr::null();
+                    vf::<unsafe extern "C-unwind" fn(*mut *mut u8, *mut u8, *mut u8, i32) -> *mut *mut u8>(c, VS_EXPR_VISIT)(
+                        evaluated.slot(),
+                        c,
+                        drv,
+                        hint,
+                    );
+                    let converted = dyn_cast(evaluated.0, &raw const TI_SUBEXPR, &raw const TI_VALUE_TYPE_OF_VALUE);
+                    if !converted.is_null() {
+                        vb_set_mixed(r.0.add(VAL_BASE), ndx, crate::query_expression::vb_at(converted.add(VAL_BASE), 0));
+                    } else {
+                        let mut desc = LocalString::new();
+                        s_description(desc.ptr(), evaluated.0, drv.add(D_STATE));
+                        let _dg = StringGuard(desc.ptr());
+                        let dp = desc.ptr();
+                        throw_fmt(QErr::Query, c"Invalid constant inside constant list: %1", || [p_str(dp)]);
                     }
-                    *d.ret = r.take();
                 }
+                r.take()
+            };
+            match catch(Class::StdRuntimeError, visit) {
+                Ok(list) => *ret = list,
+                Err(error) => throw_lit(QErr::Arg, error.what()),
             }
-            /// `catch (const std::runtime_error& e)`: rethrows as an `InvalidArgument`.
-            ///
-            /// # Safety
-            ///
-            /// `e` points to a live `std::exception`.
-            unsafe extern "C-unwind" fn handler(_d: *mut u8, e: *const u8) {
-                // SAFETY: the caller's contract; `what()` returns a C string.
-                unsafe {
-                    let what = vf::<unsafe extern "C-unwind" fn(*const u8) -> *const u8>(e, 0x10)(e);
-                    let msg = core::ffi::CStr::from_ptr(what.cast()).to_bytes();
-                    throw_lit(QErr::Arg, msg);
-                }
-            }
-            let mut d = D { ret, elems, comp, drv, hint };
-            realm_rs_drv_catch_runtime_error(body, handler, (&raw mut d).cast());
             return ret;
         }
 

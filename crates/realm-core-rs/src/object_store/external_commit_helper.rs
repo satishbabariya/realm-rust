@@ -15,8 +15,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{Builder, JoinHandle};
 
-use crate::catch::{catch, StdException};
-use crate::cxx::noexcept;
+use crate::error::{attempt, noexcept};
 use crate::db::{note_file_path, sys_tmp_dir, CommitListener};
 use crate::error_codes::code;
 use crate::fifo_helper::try_create;
@@ -162,13 +161,10 @@ impl Daemon {
     /// The thread. An exception ends the process.
     fn run(&self) {
         noexcept(|| {
-            catch::<StdException>(
-                || self.listen(), // Throws
-                |exception| {
-                    eprintln!("uncaught exception in notifier thread: {}", exception.what().to_string_lossy());
-                    exception.rethrow() // Throws
-                },
-            )
+            if let Err(error) = attempt(|| self.listen()) {
+                eprintln!("uncaught exception in notifier thread: {}", String::from_utf8_lossy(error.what()));
+                error.throw() // Throws
+            }
         });
     }
 

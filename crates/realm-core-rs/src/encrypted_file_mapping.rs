@@ -2,10 +2,7 @@
 //! cipher `AESCryptor` (OpenSSL EVP AES-256-CBC + HMAC-SHA224), the shared
 //! per-file state `EncryptedFile`, the per-mapping page-state machine
 //! `EncryptedFileMapping`, the data/file size conversions and
-//! `DecryptionFailed::get_message_with_bt`. `DecryptionFailed`'s constructor
-//! is emitted (as a weak symbol) only by this object, so it is defined here;
-//! its vtable, typeinfo and destructors live with the other exception classes
-//! in `exceptions.rs`.
+//! `DecryptionFailed::get_message_with_bt`.
 //!
 //! File format (unchanged by the port, and why it matters): data is split in
 //! 4096-byte pages; every 64 data pages are preceded by one 4096-byte page of
@@ -32,22 +29,22 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::backtrace::capture;
+use crate::throw::{Class, format, throw_runtime_error};
 use core::cell::{Cell, OnceCell, UnsafeCell};
 use core::mem::{offset_of, size_of, ManuallyDrop};
 use core::ptr::null_mut;
 use std::sync::Arc;
 
+use crate::error::{Error, noexcept};
 use crate::abi::layout as L;
-use crate::backtrace;
 use crate::char_buffer::CharArray;
-use crate::cxx::{noexcept, OnUnwind, PendingException};
+use crate::cxx::OnUnwind;
 use crate::db::WriteMonitor;
-use crate::exceptions::{construct_file_error, throw_new, DecryptionFailed, FileError};
 use crate::file::{get_size_static_fd, read_static, write_static};
-use crate::libstdcxx::{BitVec, CxxBox, StdString, StdVec, VecCell};
+use crate::libstdcxx::{BitVec, CxxBox, StdVec, VecCell};
 use crate::mutex::{Locked, Mutex};
 use crate::sha_crypto::hmac_sha224;
-use crate::to_string::{format_into, with_built_string, with_format, with_stringstream_str, OStream};
 use crate::types::Printable;
 
 const PAGE: usize = 4096; // encryption_page_size
@@ -95,15 +92,9 @@ extern "C" {
     #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
     fn steady_clock_now() -> i64;
 
-    #[link_name = "_ZTISt13runtime_error"]
-    static STD_RUNTIME_ERROR_TI: u8;
-    #[link_name = "_ZNSt13runtime_errorD1Ev"]
-    fn std_runtime_error_d1(this: *mut u8);
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZNSt13runtime_errorC1EPKc"]
-    fn std_runtime_error_c1(this: *mut u8, what: *const u8);
 }
 
 // --- position arithmetic (all in `SizeType` / `size_t`, as the C++) ---------
@@ -242,13 +233,7 @@ impl Drop for AESCryptor {
 /// `throw std::runtime_error("Error occurred in encryption layer")`
 #[cold]
 fn throw_encryption_error() -> ! {
-    let error = PendingException::new(L::StdRuntimeError_SIZE);
-    // SAFETY: the storage has the size of the exception that is built in it, and the typeinfo and
-    // destructor are those of its class.
-    unsafe {
-        std_runtime_error_c1(error.ptr(), c"Error occurred in encryption layer".as_ptr().cast()); // Throws
-        error.throw(&raw const STD_RUNTIME_ERROR_TI, std_runtime_error_d1)
-    }
+    throw_runtime_error(b"Error occurred in encryption layer")
 }
 
 /// Compares in a time that does not depend on the bytes.
@@ -362,7 +347,7 @@ impl AESCryptor {
             if retry_count > 0 && elapsed > 5_000_000_000 {
                 let values = [Printable::int(elapsed / 1_000_000_000), Printable::uint(retry_count as u64)];
                 let fmt = c"unable to decrypt after %1 seconds (retry_count=%2)";
-                with_format(fmt, &values, |message| throw_decryption_failed(|then| then(message))) // Throws
+                throw_decryption_failed(&format(fmt, &values)) // Throws
             }
 
             if retry_count != 0 {
@@ -771,7 +756,7 @@ impl EncryptedFileMapping {
             Printable::uint(get_size_static_fd(self.file().fd) as u64), // Throws
             Printable::bytes(message),
         ];
-        throw_decryption_failed(|then| with_format(c"page %1 in file of size %2 %3", &values, then))
+        throw_decryption_failed(&format(c"page %1 in file of size %2 %3", &values))
     }
 
     /// Makes a page up to date. It needs no data in the file if it will be modified.
@@ -931,49 +916,10 @@ pub extern "C" fn data_size_to_encrypted_size(mut size: i64) -> i64 {
 
 // --- DecryptionFailed --------------------------------------------------------
 
-/// `throw DecryptionFailed(message)`. `with_message` calls its argument with the message, which it
-/// makes after the memory for the exception is allocated.
+/// `throw DecryptionFailed(message)`. The message gets the stack of the caller.
 #[cold]
-fn throw_decryption_failed(with_message: impl FnOnce(&mut dyn FnMut(&[u8]))) -> ! {
-    use DecryptionFailed::{d1, TI};
-    // SAFETY: this constructs the class.
-    unsafe {
-        throw_new::<FileError>(&TI, d1, |this| {
-            with_message(&mut |message| construct_decryption_failed(this, message)) // Throws
-        })
-    }
-}
-
-/// `DecryptionFailed(const std::string& message)`
-///
-/// # Safety
-/// `this` must be writable for the class, and stay in place.
-unsafe fn construct_decryption_failed(this: *mut u8, message: &[u8]) {
-    // SAFETY: same contract. This constructs the string.
-    unsafe {
-        with_built_string(
-            |string| format_with_backtrace(string, message), // Throws
-            |text| {
-                let vtable = &DecryptionFailed::VTABLE;
-                construct_file_error(this, vtable, L::ErrorCodes_DecryptionFailed, text, b"", 0) // Throws
-            },
-        )
-    }
-}
-
-/// Makes a message with the stack of the caller.
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place.
-unsafe fn format_with_backtrace(ret: *mut StdString, message: &[u8]) {
-    let backtrace = backtrace::capture();
-    let print = |out: &mut OStream| {
-        // SAFETY: the stream is constructed.
-        unsafe { backtrace.print(out.as_mut_ptr()) } // Throws
-    };
-    with_stringstream_str(print, |stack| {
-        let values = [Printable::bytes(message), Printable::bytes(stack)];
-        // SAFETY: same contract.
-        unsafe { format_into(ret, c"Decryption failed: %1\n%2\n", &values) } // Throws
-    })
+fn throw_decryption_failed(message: &[u8]) -> ! {
+    let stack = capture().text();
+    let message = format(c"Decryption failed: %1\n%2\n", &[message, &stack].map(Printable::bytes));
+    Error::file(Class::DecryptionFailed, L::ErrorCodes_DecryptionFailed, message, b"", 0).throw()
 }

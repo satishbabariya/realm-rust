@@ -16,20 +16,11 @@ use super::results::rp;
 use super::results_notifier::{Ordering, QueryBox};
 use super::shared_realm::coordinator::RealmCoordinator;
 use super::shared_realm::{Realm, RealmRef, VersionId};
-use crate::catch::{catch, catchable};
+use crate::error::{catch, Class};
 use crate::db::throw_wrong_transaction_state;
 use crate::db::txn::TransactionRef;
 use crate::obj::Obj;
 use crate::table::Table;
-
-catchable! {
-    /// `realm::KeyNotFound`.
-    struct KeyNotFound: Exception => realm_rs_tsr_catch_key_not_found, "_ZTIN5realm11KeyNotFoundE"
-}
-catchable! {
-    /// `realm::DB::BadVersion`.
-    struct BadVersion => realm_rs_tsr_catch_bad_version, "_ZTIN5realm2DB10BadVersionE"
-}
 
 /// `PropertyType::Object`, and the flags that `Results::get_type() != PropertyType::Object` ignores.
 const PROPERTY_TYPE_OBJECT: u32 = 7;
@@ -65,7 +56,7 @@ impl Source {
         // If the reference was made in a write transaction, the version that has the object is that of the commit, which
         // is not known: use the latest. Do the same if the version does not exist any more.
         if !self.created_in_write_transaction {
-            catch::<BadVersion>(|| realm.begin_read(source), |_| ()); // Throws
+            _ = catch(Class::BadVersion, || realm.begin_read(source)); // Throws
         }
         realm.transaction(); // Throws
     }
@@ -73,9 +64,7 @@ impl Source {
 
 /// Calls `find`, which throws if the object was deleted after the reference was made.
 fn find_object<T>(find: impl FnOnce() -> T) -> Option<T> {
-    let mut found = None;
-    catch::<KeyNotFound>(|| found = Some(find()), |_| ()); // Throws
-    found
+    catch(Class::KeyNotFound, find).ok() // Throws
 }
 
 /// `realm.read_group().get_table(table_key)->get_object(key)`

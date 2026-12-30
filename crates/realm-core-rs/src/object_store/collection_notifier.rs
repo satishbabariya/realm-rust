@@ -29,7 +29,7 @@ use crate::table::Table;
 use crate::transaction::Transaction;
 use crate::types::Printable;
 
-/// `mutex.lock()`. A callback can leave with a C++ exception, which does not make the data wrong.
+/// `mutex.lock()`. A callback can leave with an error, which does not make the data wrong.
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

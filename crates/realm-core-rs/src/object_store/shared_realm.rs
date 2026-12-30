@@ -18,7 +18,7 @@ use core::ops::Deref;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::cxx::noexcept;
+use crate::error::noexcept;
 use crate::db::{db_get_number_of_versions, p_uint};
 pub(crate) use crate::db::{TransactionRef, VersionId};
 use crate::error_codes::code;

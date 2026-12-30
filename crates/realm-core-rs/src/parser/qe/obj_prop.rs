@@ -124,9 +124,6 @@ const MT_OBJECT_ID: u32 = 16;
 const MT_UUID: u32 = 18;
 const MT_INT: u32 = 1;
 
-extern "C" {
-}
-
 #[inline]
 fn mixed(t: u32, w0: u64, w1: u64) -> Mixed {
     Mixed { m_type: t, _pad: 0, w: [w0, w1] }

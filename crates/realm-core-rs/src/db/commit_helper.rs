@@ -11,7 +11,7 @@ use std::thread::{Builder, JoinHandle};
 
 use super::txn::{db_do_begin_write, db_do_end_write};
 use super::Db;
-use crate::cxx::noexcept;
+use crate::error::noexcept;
 use crate::mutex::{Condition, Locked, Mutex};
 use crate::unique_function::UniqueFunction;
 

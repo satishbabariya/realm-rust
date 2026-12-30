@@ -29,7 +29,7 @@
 
 use crate::table::{Table, TableVersion, TableVersions};
 use crate::abi::layout as L;
-use crate::cxx::{operator_new, CxxObj, PendingException};
+use crate::cxx::{operator_new, CxxObj};
 use crate::serializer::{s_append, s_bytes, s_move_construct, s_prepend};
 use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool, TableRefRepr};
 use crate::to_string::{
@@ -38,9 +38,6 @@ use crate::to_string::{
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::collection_parent::ostream_path_element as ostream_insert_path_element;
 use crate::dictionary::Dictionary;
-use crate::exceptions::{
-    invalid_argument_c1 as invalid_argument_ctor, out_of_bounds_c1 as out_of_bounds_ctor,
-};
 use crate::obj::{get_any as obj_get_any_raw, get_t_key, Obj};
 use crate::serializer::get_column_name as state_get_column_name_raw;
 use crate::terminate::{terminate as util_terminate, terminate_with_info};
@@ -160,22 +157,10 @@ unsafe fn vfree(v: *mut u8) {
     }
 }
 
-/// `std::__throw_length_error(what)`. The text ends with a NUL.
-#[cold]
-pub(crate) fn throw_length_error(what: &'static [u8]) -> ! {
-    extern "C-unwind" {
-        #[link_name = "_ZSt20__throw_length_errorPKc"]
-        fn throw_length_error_c(what: *const u8) -> !;
-    }
-    assert!(what.ends_with(b"\0"));
-    // SAFETY: the text ends with a NUL.
-    unsafe { throw_length_error_c(what.as_ptr()) }
-}
-
 /// `_M_check_len(1, ...)` for `_M_realloc_insert`: `size + max(size, 1)`, at most `max`.
 fn grow_len(n: usize, max: usize) -> usize {
     if n >= max {
-        throw_length_error(b"vector::_M_realloc_insert\0");
+        crate::throw::throw_length_error(b"vector::_M_realloc_insert");
     }
     (n + n.max(1)).min(max)
 }
@@ -239,17 +224,6 @@ extern "C" {
     static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm18DescriptorOrderingE"]
     static DESCRIPTOR_ORDERING_VTABLE: [*const u8; 4];
-    #[link_name = "_ZTIN5realm15InvalidArgumentE"]
-    static TI_INVALID_ARGUMENT: u8;
-    #[link_name = "_ZN5realm15InvalidArgumentD1Ev"]
-    fn invalid_argument_d1(p: *mut u8);
-    #[link_name = "_ZTIN5realm11OutOfBoundsE"]
-    static TI_OUT_OF_BOUNDS: u8;
-    #[link_name = "_ZN5realm11OutOfBoundsD1Ev"]
-    fn out_of_bounds_d1(p: *mut u8);
-}
-
-extern "C-unwind" {
 }
 
 // ---- small helpers ----
@@ -322,13 +296,7 @@ unsafe fn assert_failed_ex(line: i64, msg: &'static [u8], names: &'static [u8], 
 
 #[cold]
 fn throw_invalid_sort(msg: &[u8]) -> ! {
-    let pe = PendingException::new(L::InvalidArgument_SIZE);
-    // SAFETY: the pending exception has room for an `InvalidArgument`, built
-    // from `msg`'s bytes; it is thrown with that type's typeinfo and destructor.
-    unsafe {
-        invalid_argument_ctor(pe.ptr(), ERR_INVALID_SORT_DESCRIPTOR, msg.len(), msg.as_ptr());
-        pe.throw(&raw const TI_INVALID_ARGUMENT, invalid_argument_d1)
-    }
+    crate::throw::throw(crate::throw::Class::InvalidArgument, ERR_INVALID_SORT_DESCRIPTOR, msg)
 }
 
 // ---- ColKey ----
@@ -565,7 +533,7 @@ pub(crate) unsafe fn veck_copy(dst: *mut u8, src: *const u8) {
     unsafe {
         let n = vlen(src, ECK);
         if n > (isize::MAX as usize) / ECK {
-            throw_length_error(b"cannot create std::vector larger than max_size()\0");
+            crate::throw::throw_length_error(b"cannot create std::vector larger than max_size()");
         }
         let nb = if n == 0 { core::ptr::null_mut() } else { operator_new(n * ECK) };
         vset(dst, nb, nb, nb.add(n * ECK));
@@ -656,7 +624,7 @@ pub(crate) unsafe fn vveck_copy(dst: *mut u8, src: *const u8) {
     unsafe {
         let n = vlen(src, VEC);
         if n > (isize::MAX as usize) / VEC {
-            throw_length_error(b"cannot create std::vector larger than max_size()\0");
+            crate::throw::throw_length_error(b"cannot create std::vector larger than max_size()");
         }
         let nb = if n == 0 { core::ptr::null_mut() } else { operator_new(n * VEC) };
         vset(dst, nb, nb, nb.add(n * VEC));
@@ -783,7 +751,7 @@ unsafe fn vveck_range_insert(v: *mut u8, pos: *mut u8, first: *const u8, last: *
         let size = vlen(v, VEC);
         let max = (isize::MAX as usize) / VEC;
         if max - size < n {
-            throw_length_error(b"vector::_M_range_insert\0");
+            crate::throw::throw_length_error(b"vector::_M_range_insert");
         }
         let mut len = size + size.max(n);
         if len < size || len > max {
@@ -978,7 +946,7 @@ unsafe fn bv_fill(w: *mut u64, first: usize, last: usize, x: bool) {
 fn bv_check_len(size: usize, n: usize, what: &'static [u8]) -> usize {
     let max = (isize::MAX as usize - 63) & !63;
     if max - size < n {
-        throw_length_error(what);
+        crate::throw::throw_length_error(what.strip_suffix(b"\0").unwrap_or(what));
     }
     (size + size.max(n)).min(max)
 }
@@ -1078,7 +1046,7 @@ pub(crate) unsafe fn vveck_push_back_copy(v: *mut u8, x: *const u8) {
         let n = vlen(v, VEC);
         let max = isize::MAX as usize / VEC;
         if n == max {
-            throw_length_error(b"vector::_M_realloc_insert\0");
+            crate::throw::throw_length_error(b"vector::_M_realloc_insert");
         }
         let len = (n + n.max(1)).min(max);
         let nb = operator_new(len * VEC);
@@ -1167,7 +1135,7 @@ pub(crate) unsafe fn veck_emplace_back(v: *mut u8, col: i64, index: Option<&[u8]
         let n = vlen(v, ECK);
         let max = isize::MAX as usize / ECK;
         if n == max {
-            throw_length_error(b"vector::_M_realloc_insert\0");
+            crate::throw::throw_length_error(b"vector::_M_realloc_insert");
         }
         let len = (n + n.max(1)).min(max);
         let nb = operator_new(len * ECK);
@@ -1698,7 +1666,7 @@ pub unsafe extern "C-unwind" fn distinct_sorter(ret: *mut u8, this: *const u8, t
         let n = vlen(ck, VEC);
         let mut asc = BoolVec([0; 5]);
         if n > (isize::MAX as usize - 63) {
-            throw_length_error(b"cannot create std::vector larger than max_size()\0");
+            crate::throw::throw_length_error(b"cannot create std::vector larger than max_size()");
         }
         let q = bv_allocate(n);
         *fld::<*mut u64>(asc.ptr(), BV_START) = q;
@@ -1993,7 +1961,7 @@ unsafe fn ip_reserve_empty(v: *mut u8, n: usize) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         if n > (isize::MAX as usize) / IP {
-            throw_length_error(b"vector::reserve\0");
+            crate::throw::throw_length_error(b"vector::reserve");
         }
         let nb = operator_new(n * IP);
         vset(v, nb, nb, nb.add(n * IP));
@@ -2339,7 +2307,7 @@ unsafe fn sorter_ctor(this: *mut u8, column_lists: *const u8, asc: *const u8, ro
         // m_columns.reserve(column_lists.size())
         let cols = sorter_columns(this);
         if n > (isize::MAX as usize) / SC {
-            throw_length_error(b"vector::reserve\0");
+            crate::throw::throw_length_error(b"vector::reserve");
         }
         let nb = operator_new(n * SC);
         vset(cols, nb, nb, nb.add(n * SC));
@@ -2397,7 +2365,7 @@ unsafe fn sorter_ctor(this: *mut u8, column_lists: *const u8, asc: *const u8, ro
 
             let tk = vend(cols).sub(SC).add(L::SortColumn_translated_keys);
             if translated_size > (isize::MAX as usize) / 8 {
-                throw_length_error(b"vector::_M_default_append\0");
+                crate::throw::throw_length_error(b"vector::_M_default_append");
             }
             if translated_size > 0 {
                 let q = operator_new(translated_size * 8);
@@ -2429,7 +2397,7 @@ unsafe fn sorter_ctor(this: *mut u8, column_lists: *const u8, asc: *const u8, ro
         if add > 0 {
             let cache = sorter_cache(this);
             if add > (isize::MAX as usize) / VEC {
-                throw_length_error(b"vector::_M_default_append\0");
+                crate::throw::throw_length_error(b"vector::_M_default_append");
             }
             let q = operator_new(add * VEC);
             core::ptr::write_bytes(q, 0, add * VEC);
@@ -3263,10 +3231,7 @@ pub unsafe extern "C-unwind" fn ordering_at(this: *const u8, ndx: usize) -> *con
         let v = descriptors(this);
         let n = vlen(v, 8);
         if ndx >= n {
-            let msg = b"DescriptorOrdering[]";
-            let pe = PendingException::new(L::OutOfBounds_SIZE);
-            out_of_bounds_ctor(pe.ptr(), msg.len(), msg.as_ptr(), ndx, n);
-            pe.throw(&raw const TI_OUT_OF_BOUNDS, out_of_bounds_d1);
+            crate::throw::throw_out_of_bounds(b"DescriptorOrdering[]", ndx, n);
         }
         *(vbegin(v) as *const *const u8).add(ndx)
     }

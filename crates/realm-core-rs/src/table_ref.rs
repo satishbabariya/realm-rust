@@ -13,22 +13,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::throw::{Class, throw};
 use crate::table::Table;
 use crate::abi::layout as L;
 use core::ffi::CStr;
-use crate::exceptions::logic_error_c2 as logic_error_ctor;
 use crate::table::objects::get_state as table_get_state;
 pub use crate::types::TableRef;
 pub use crate::types::TableRef as TableRefRepr;
-
-extern "C" {
-    #[link_name = "_ZTIN5realm15InvalidTableRefE"]
-    static TYPEINFO_INVALID_TABLE_REF: u8;
-    #[link_name = "_ZTVN5realm15InvalidTableRefE"]
-    static VTABLE_INVALID_TABLE_REF: [*const u8; 0];
-    #[link_name = "_ZN5realm15InvalidTableRefD1Ev"]
-    fn invalid_table_ref_dtor(this: *mut u8);
-}
 
 /// `Table::get_instance_version()` (inline): `m_alloc.get_instance_version()`,
 /// a relaxed load of the allocator's instance versioning counter.
@@ -44,17 +35,7 @@ unsafe fn get_instance_version(table: *const u8) -> u64 {
 /// `throw InvalidTableRef(cause)`
 #[cold]
 fn throw_invalid_table_ref(cause: &CStr) -> ! {
-    // SAFETY: the storage has the size of the exception that is built in it, and the
-    // typeinfo and destructor are those of its class.
-    unsafe {
-        let pe = crate::cxx::PendingException::new(L::InvalidTableRef_SIZE);
-        let e = pe.ptr();
-        // LogicError(ErrorCodes::InvalidTableRef, std::string_view(cause)), then
-        // the InvalidTableRef vptr. Error paths are untraced by the traces.
-        logic_error_ctor(e, L::ErrorCodes_InvalidTableRef, cause.count_bytes(), cause.as_ptr().cast());
-        e.cast::<*const u8>().write((&raw const VTABLE_INVALID_TABLE_REF).cast::<u8>().wrapping_add(16));
-        pe.throw(&raw const TYPEINFO_INVALID_TABLE_REF, invalid_table_ref_dtor)
-    }
+    throw(Class::InvalidTableRef, L::ErrorCodes_InvalidTableRef, cause.to_bytes())
 }
 
 /// `ConstTableRef::operator bool() const noexcept`

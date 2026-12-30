@@ -7,6 +7,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::throw::throw_db_bad_version;
 use core::cell::{Cell, UnsafeCell};
 use core::marker::PhantomData;
 use core::mem::offset_of;
@@ -15,7 +16,6 @@ use core::sync::atomic::{compiler_fence, AtomicU32, AtomicU64, AtomicU8, Orderin
 use std::sync::{Arc, Weak};
 
 use crate::abi::layout as L;
-use crate::exceptions::throw_db_bad_version;
 use crate::file::{get_size, prealloc, File, MapBase};
 use crate::interprocess_condvar::{interprocess_condvar_init_shared_part, SharedCondVar};
 use crate::libstdcxx::VecCell;

@@ -13,7 +13,8 @@ use super::conversion::{to_capi, RealmValue};
 use super::handle::{handle_clone, handle_content, Content, Handle};
 use super::handles::{realm_rs_h_wrapc_clone, RealmHandle, ResultsHandle};
 use super::object::ObjectHandle;
-use super::wrap_err;
+use super::{user_code, wrap_err};
+use crate::error::noexcept;
 use crate::object_store::collection::{Dictionary, List, Set};
 use crate::object_store::collection_change_builder::{CollectionChangeSet, Move};
 use crate::object_store::collection_notifier::{Callback, NotificationToken};
@@ -92,7 +93,7 @@ impl<T: Content> UserCallback<T> {
     fn call(&self, changes: impl FnOnce() -> T) {
         if let Some(on_change) = self.on_change {
             // SAFETY: the user gave the function together with the data.
-            unsafe { on_change(self.userdata, &Handle::new(changes())) } // Throws
+            user_code::call(|| unsafe { on_change(self.userdata, &Handle::new(changes())) }) // Throws
         }
     }
 }
@@ -101,7 +102,7 @@ impl<T> Drop for UserCallback<T> {
     fn drop(&mut self) {
         if let Some(free) = self.free.filter(|_| !self.userdata.is_null()) {
             // SAFETY: the user gave the function to free this data. It is called once.
-            unsafe { free(self.userdata) }
+            noexcept(|| unsafe { free(self.userdata) })
         }
     }
 }

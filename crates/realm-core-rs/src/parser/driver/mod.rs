@@ -13,9 +13,10 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 pub use crate::types::StringView;
+use crate::throw::{Class, format, throw, throw_foreign};
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
-use crate::cxx::{operator_delete, PendingException};
+use crate::cxx::operator_delete;
 use crate::db::{format_into, p_bytes, p_string, p_uint, Printable};
 use crate::query_engine::{rd, wr, CxxVec, LocalString, StringGuard, TableRef};
 use crate::serializer::{s_append, s_bytes, s_ptr};
@@ -77,9 +78,6 @@ pub(crate) const CODE_INVALID_QUERY: i32 = 1009;
 pub(crate) const CODE_SYNTAX: i32 = 3008;
 pub(crate) const CODE_INVALID_QUERY_ARG: i32 = 3015;
 
-extern "C-unwind" {
-    fn __cxa_bad_typeid() -> !;
-}
 extern "C" {
     fn __dynamic_cast(p: *const u8, src: *const u8, dst: *const u8, hint: isize) -> *mut u8;
     fn strtol(s: *const u8, end: *mut *mut u8, base: i32) -> i64;
@@ -245,98 +243,22 @@ pub(crate) enum QErr {
     Arg,
 }
 
-/// The destructors `__cxa_throw` is given.
-///
-/// # Safety
-///
-/// `p` points to a live exception of that type that is not used afterwards.
-unsafe extern "C" fn syntax_error_d1(p: *mut u8) {
-    // SAFETY: the caller's contract.
-    unsafe { crate::exceptions::SyntaxError::d1(p) }
-}
-/// # Safety
-///
-/// As for [`syntax_error_d1`].
-unsafe extern "C" fn invalid_query_error_d1(p: *mut u8) {
-    // SAFETY: the caller's contract.
-    unsafe { crate::exceptions::InvalidQueryError::d1(p) }
-}
-/// # Safety
-///
-/// As for [`syntax_error_d1`].
-unsafe extern "C" fn invalid_query_arg_error_d1(p: *mut u8) {
-    // SAFETY: the caller's contract.
-    unsafe { crate::exceptions::InvalidQueryArgError::d1(p) }
-}
-
-/// Allocates the exception, builds it from the message, and throws it.
-fn throw_built(kind: QErr, msg: &[u8]) -> ! {
-    let pe = PendingException::new(L::Exception_SIZE);
-    use crate::exceptions::{InvalidQueryArgError as A, InvalidQueryError as Q, SyntaxError as S};
-    let (code, vt, ti, d1): (i32, *const u8, *const u8, unsafe extern "C" fn(*mut u8)) = match kind {
-        QErr::Syntax => (CODE_SYNTAX, S::VTABLE.as_ptr().cast(), S::TI.as_ptr().cast(), syntax_error_d1),
-        QErr::Query => (CODE_INVALID_QUERY, Q::VTABLE.as_ptr().cast(), Q::TI.as_ptr().cast(), invalid_query_error_d1),
-        QErr::Arg => (CODE_INVALID_QUERY_ARG, A::VTABLE.as_ptr().cast(), A::TI.as_ptr().cast(), invalid_query_arg_error_d1),
-    };
-    // SAFETY: `pe` is fresh storage of an `Exception`'s size; it is built as
-    // `InvalidArgument`, given the subclass vptr and thrown with the
-    // subclass typeinfo and destructor.
-    unsafe {
-        crate::exceptions::invalid_argument_c1(pe.ptr(), code, msg.len(), msg.as_ptr());
-        wr(pe.ptr(), 0, vt.add(16));
-        pe.throw(ti, d1)
+/// `throw E("literal")`
+pub(crate) fn throw_lit(kind: QErr, msg: &[u8]) -> ! {
+    match kind {
+        QErr::Syntax => throw(Class::SyntaxError, CODE_SYNTAX, msg),
+        QErr::Query => throw(Class::InvalidQueryError, CODE_INVALID_QUERY, msg),
+        QErr::Arg => throw(Class::InvalidQueryArgError, CODE_INVALID_QUERY_ARG, msg),
     }
 }
 
-/// `throw E("literal")`
-pub(crate) fn throw_lit(kind: QErr, msg: &[u8]) -> ! {
-    throw_built(kind, msg)
-}
-
-/// `throw E(util::format(fmt, values()...))`: the exception is allocated
-/// first, then the arguments and the message are built.
-///
-/// # Safety
-///
-/// Every `Printable` that `values` returns refers to data that is live
-/// until the message is built.
-pub(crate) unsafe fn throw_fmt<'a, const N: usize>(
+/// `throw E(util::format(fmt, values()...))`
+pub(crate) fn throw_fmt<'a, const N: usize>(
     kind: QErr,
     fmt: &core::ffi::CStr,
     values: impl FnOnce() -> [Printable<'a>; N],
 ) -> ! {
-    // SAFETY: the caller's contract; the message string is guarded until the throw.
-    unsafe {
-        let pe = PendingException::new(L::Exception_SIZE);
-        let vals = values();
-        let mut msg = LocalString::new();
-        format_into(msg.ptr(), fmt, &vals);
-        let g = StringGuard(msg.ptr());
-        let pe2 = pe;
-        let code_msg = s_bytes(msg.ptr());
-        // The constructor copies the message; the temporary is freed before the throw.
-        throw_with_guard(pe2, kind, code_msg, g)
-    }
-}
-
-/// # Safety
-///
-/// `msg` borrows the string `g` guards (or outlives it).
-unsafe fn throw_with_guard(pe: PendingException, kind: QErr, msg: &[u8], g: StringGuard) -> ! {
-    use crate::exceptions::{InvalidQueryArgError as A, InvalidQueryError as Q, SyntaxError as S};
-    let (code, vt, ti, d1): (i32, *const u8, *const u8, unsafe extern "C" fn(*mut u8)) = match kind {
-        QErr::Syntax => (CODE_SYNTAX, S::VTABLE.as_ptr().cast(), S::TI.as_ptr().cast(), syntax_error_d1),
-        QErr::Query => (CODE_INVALID_QUERY, Q::VTABLE.as_ptr().cast(), Q::TI.as_ptr().cast(), invalid_query_error_d1),
-        QErr::Arg => (CODE_INVALID_QUERY_ARG, A::VTABLE.as_ptr().cast(), A::TI.as_ptr().cast(), invalid_query_arg_error_d1),
-    };
-    // SAFETY: as in `throw_built`; the caller's contract keeps `msg` live
-    // until the constructor has copied it, before `g` frees it.
-    unsafe {
-        crate::exceptions::invalid_argument_c1(pe.ptr(), code, msg.len(), msg.as_ptr());
-        wr(pe.ptr(), 0, vt.add(16));
-        drop(g);
-        pe.throw(ti, d1)
-    }
+    throw_lit(kind, &format(fmt, &values()))
 }
 
 /// `Printable(std::string_view)` / `Printable(const char*)`
@@ -767,7 +689,7 @@ pub(crate) unsafe fn type_name_of(p: *const u8) -> *const u8 {
     // SAFETY: the caller's contract; the typeinfo sits before the vtable's first slot.
     unsafe {
         if p.is_null() {
-            __cxa_bad_typeid();
+            throw_foreign(Class::StdException, b"std::bad_typeid");
         }
         let vt: *const u8 = rd(p, 0);
         let ti: *const u8 = rd(vt.sub(8), 0);

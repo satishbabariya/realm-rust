@@ -7,11 +7,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::noexcept;
 use crate::table::Table;
 
 use crate::abi::layout as L;
 use crate::base64;
-use crate::cxx::{noexcept, with_string, StdStringObj};
+use crate::cxx::{with_string, StdStringObj};
 use crate::dictionary::json::{call_with_mixed, nested_to_json, FunctionRef};
 use crate::libstdcxx::StdString;
 use crate::memory_output_stream::Ios;

@@ -571,10 +571,6 @@ pub(crate) unsafe fn fd_construct<T: FloatLeaf, V: Vt>(this: *mut u8, v: T::F, c
 // OwnedBinaryData
 // ---------------------------------------------------------------------------
 
-extern "C-unwind" {
-    #[link_name = "_Znam"]
-    fn operator_new_array(n: usize) -> *mut u8;
-}
 extern "C" {
     #[link_name = "_ZdaPv"]
     fn operator_delete_array(p: *mut u8);
@@ -590,7 +586,7 @@ pub(crate) unsafe fn owned_data_construct(p: *mut u8, data: *const u8, size: usi
         wr::<*mut u8>(p, 0, core::ptr::null_mut());
         wr::<usize>(p, 8, size);
         if !data.is_null() {
-            let buf = operator_new_array(size);
+            let buf = crate::cxx::operator_new_array(size);
             wr(p, 0, buf);
             core::ptr::copy_nonoverlapping(data, buf, size);
         }

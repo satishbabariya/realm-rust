@@ -63,14 +63,6 @@ pub(crate) struct LinkFn {
 }
 const _: () = assert!(core::mem::size_of::<LinkFn>() == 16);
 
-#[allow(clashing_extern_declarations)]
-extern "C" {
-}
-
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-}
-
 // ---------------------------------------------------------------------------
 // accessors
 // ---------------------------------------------------------------------------

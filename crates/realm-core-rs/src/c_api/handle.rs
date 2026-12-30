@@ -3,7 +3,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use super::handles::{WrapC, WRAPC_COOKIE};
+use super::handles::{WrapC};
 use crate::abi::vtable::{address_point, Slot};
 
 /// A handle that Rust code makes. The caller has its address. `realm_release()` and the other functions for all
@@ -22,7 +22,7 @@ pub(crate) trait Content: 'static {
 
 impl<T: Content> Handle<T> {
     pub(super) fn new(value: T) -> Self {
-        Handle { base: WrapC { vptr: address_point(T::VTABLE), cookie: WRAPC_COOKIE }, value }
+        Handle { base: WrapC::new(address_point(T::VTABLE)), value }
     }
 
     /// What `handle` has, if it is one of these handles.

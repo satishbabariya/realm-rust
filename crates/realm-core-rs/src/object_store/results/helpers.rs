@@ -3,7 +3,7 @@
 
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
-use crate::cxx::{operator_delete};
+use crate::cxx::operator_delete;
 use crate::db::sp_add_ref;
 
 const OPT_ENGAGED: usize = 0x18;
@@ -16,11 +16,6 @@ const _: () = assert!(TV_SIZE == 0x180 && TV_KEY_VALUES_FLAG == 0x170 && TV_RACE
 
 /// The virtual deleting destructor.
 const VS_D0: usize = 0x8;
-
-extern "C-unwind" {
-}
-extern "C" {
-}
 
 /// Frees the buffer of a `std::vector`, whose elements have no destructor.
 ///
