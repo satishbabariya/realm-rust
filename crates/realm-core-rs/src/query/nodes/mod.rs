@@ -16,8 +16,7 @@ use super::state::QueryState;
 use crate::cluster::Cluster;
 use crate::cluster_tree::node::NodeBuf;
 use crate::col_key::col_index;
-use crate::index_string::handle::Index;
-use crate::libstdcxx::LocalVec;
+use crate::index_string::StringIndex;
 use crate::obj::Obj;
 use crate::table::index::search_index_type;
 use crate::table::Table;
@@ -79,7 +78,7 @@ impl Base {
     }
 
     /// The search index of the column, if it has one.
-    fn index(&self) -> Option<Index<'_>> {
+    fn index(&self) -> Option<&StringIndex> {
         let table = self.table(); // Throws
         table.check_column(self.column); // Throws
         table.index(col_index(self.column))
@@ -87,11 +86,8 @@ impl Base {
 
     /// The objects that the search index has for a text, whatever its case, or for null.
     fn keys_ignoring_case(&self, text: Option<&[u8]>) -> Vec<i64> {
-        let mut keys = LocalVec::new();
         let index = self.index().expect("the column has an index"); // Throws
-        // SAFETY: the text is there.
-        unsafe { index.find_all(&mut keys.0, Mixed::of_text(text), true) }; // Throws
-        keys.to_vec()
+        index.find_all(&Mixed::of_text(text), true) // Throws
     }
 
     fn cost(&self) -> f64 {

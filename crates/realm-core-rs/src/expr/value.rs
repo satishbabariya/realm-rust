@@ -1,6 +1,8 @@
 //! `Value<T>` and the constants that own their text: `ConstantMixedValue`, `ConstantMixedList`,
 //! `ConstantStringValue`, `ConstantBinaryValue`.
 
+use std::sync::Arc;
+
 use super::text::{value_to_string, Printer};
 use super::*;
 use crate::types::data_type as dt;
@@ -14,9 +16,8 @@ pub(crate) struct Value {
     class: Class,
     values: Values,
     comparison: Option<Comparison>,
-    /// The texts that the values point to, in no order: a comparison sorts the values. A copy shares them, so the
-    /// values of the copy point to the same texts, as those of a C++ copy point to the same bytes.
-    buffers: Vec<std::sync::Arc<[u8]>>,
+    /// The texts that the values point to, in no order: a comparison can sort the values. A copy shares them.
+    buffers: Vec<Arc<[u8]>>,
 }
 
 /// The printer of `Value<T>` for a `DataType`.
@@ -89,7 +90,7 @@ impl Value {
     pub(crate) fn constant_bytes(data_type: i32, bytes: Option<&[u8]>) -> Self {
         let mut this = Self::new(data_type);
         if let Some(bytes) = bytes {
-            let buffer: std::sync::Arc<[u8]> = bytes.into();
+            let buffer: Arc<[u8]> = bytes.into();
             this.values.set(0, Mixed::new(data_type, [buffer.as_ptr() as u64, buffer.len() as u64]));
             this.buffers = vec![buffer];
         }
@@ -111,9 +112,9 @@ impl Value {
         }
         let text = value.get_string();
         // SAFETY: the caller makes sure that the text is readable.
-        let bytes: std::sync::Arc<[u8]> = unsafe { text.as_bytes() }.unwrap_or_default().into();
-        self.values.set(i, Mixed::new(value.data_type(), [bytes.as_ptr() as u64, bytes.len() as u64]));
-        self.buffers.push(bytes);
+        let text: Arc<[u8]> = unsafe { text.as_bytes() }.unwrap_or_default().into();
+        self.values.set(i, Mixed::new(value.data_type(), [text.as_ptr() as u64, text.len() as u64]));
+        self.buffers.push(text);
     }
 }
 

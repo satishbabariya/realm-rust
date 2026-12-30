@@ -11,7 +11,6 @@ use crate::abi::decimal::Decimal128;
 use crate::btree::{BTree, Element};
 use crate::collection_parent::elem::{self as ce, Agg, SumKind};
 use crate::dictionary::Dictionary;
-use crate::libstdcxx::StdVec;
 use crate::table::Table;
 use crate::types::data_type as dt;
 
@@ -705,11 +704,7 @@ impl Subexpr for Collection {
         assert!(self.has_search_index());
         let target = self.base.target();
         let index = target.index(crate::obj::col_idx(self.base.column) as usize).expect("the column has an index");
-        let mut keys = StdVec::EMPTY;
-        // SAFETY: a text in the value is that of the query, which is alive.
-        unsafe { index.find_all(&mut keys, value, false) }; // Throws
-        let found = keys.as_slice().to_vec();
-        keys.free();
+        let found = index.find_all(&value, false); // Throws
         found.into_iter().flat_map(|key| self.base.link_map.origin_objkeys(key, 0)).collect()
     }
 

@@ -5,12 +5,10 @@ use std::collections::BTreeSet;
 
 use super::{Base, Condition, Description, Evaluator, Node};
 use crate::cluster::Cluster;
-use crate::index_string::fulltext::find_all_fulltext;
-use crate::libstdcxx::LocalVec;
 use crate::expr::LinkMap;
-use crate::table::index::get_string_index;
+use crate::table::index::get_search_index;
 use crate::table::Table;
-use crate::types::{StringData, TableRef};
+use crate::types::TableRef;
 
 /// A `LinkMap`: the links from an object of the query to the one with the text.
 #[derive(Clone)]
@@ -53,21 +51,13 @@ impl Path {
 
 struct Fulltext {
     path: Path,
-    /// The text, with a NUL after it, or null.
     text: Option<Box<[u8]>>,
     evaluator: Option<Evaluator>,
 }
 
 /// `<path>.<column> FULLTEXT <text>`. The column must have a full-text index.
 pub(crate) fn fulltext(text: Option<&[u8]>, column: i64, path: Path) -> Node {
-    let text = text.map(|text| [text, b"\0"].concat().into());
-    Node::new(column, 10.0, Fulltext { path, text, evaluator: None })
-}
-
-impl Fulltext {
-    fn text(&self) -> Option<&[u8]> {
-        self.text.as_deref().map(|text| &text[..text.len() - 1])
-    }
+    Node::new(column, 10.0, Fulltext { path, text: text.map(Into::into), evaluator: None })
 }
 
 impl Condition for Fulltext {
@@ -82,11 +72,9 @@ impl Condition for Fulltext {
     fn init(&mut self, base: &mut Base, _will_query_ranges: bool) {
         base.time = 0.0;
         self.evaluator = None;
-        let mut matches = LocalVec::new();
-        let index = get_string_index(self.path.target(), base.column); // Throws
-        // SAFETY: the column has a full-text index. There is a NUL after the text.
-        unsafe { find_all_fulltext(index.cast(), &mut matches.0, self.text().map_or(StringData::NULL, StringData::of)) }; // Throws
-        let keys = self.path.origins(&matches).unwrap_or_else(|| matches.to_vec()); // Throws
+        let index = get_search_index(self.path.target(), base.column).expect("the column has a full-text index"); // Throws
+        let matches = index.find_all_fulltext(self.text.as_deref().unwrap_or_default()); // Throws
+        let keys = self.path.origins(&matches).unwrap_or(matches); // Throws
         self.evaluator = Some(Evaluator::of_keys(keys));
     }
 
@@ -107,7 +95,7 @@ impl Condition for Fulltext {
     fn describe(&self, base: &Base, out: &mut Description) {
         out.column(base); // Throws
         out.write(b" FULLTEXT ");
-        out.string(self.text()); // Throws
+        out.string(self.text.as_deref()); // Throws
     }
 
     fn class_name(&self) -> (&'static str, &'static str) {

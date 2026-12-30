@@ -7489,6 +7489,17 @@ two files that are merged into each other. One run in eight prints the log messa
   because C++ has no scheduler to make there; `realm_convert_with_config` works.
 - A merge adds the elements of a list in a mixed property to those that are there, so they double each time.
 
+## The search index as Rust types
+
+`StringIndex` is a root node (`ArrayCell`) and the column that it is for. The virtual `SearchIndex` and the templates for the kinds of
+search are gone: `find.rs` has one function that looks up the entry for a value, and each search does the rest with that entry.
+- All changes go through `Node`, which is one node with the column. The order of the changes is that of C++, because the order in which
+  nodes are allocated decides where they are in the file. So a new key goes in before the node for the rest of the string is made.
+- A node keeps an array of keys in its first slot. A slot is a tagged object key, a list of object keys, or another index.
+  The last two are both refs: the context flag in the header of the node tells which one it is.
+- The keys are signed 32-bit numbers, so a string that starts with a byte from 0x80 comes before the others. A search for all strings
+  with a prefix has to calculate its range in the same way.
+
 ## Where the port no longer damages what C++ damages
 
 The port first did the same as C++ in these places, or stopped the process there with an assertion. Now it does what C++
@@ -7506,9 +7517,20 @@ means to do. The bytes of the files change only where C++ writes outside of an a
   table after such a migration. The gap is now filled for collections too.
 - **`Dictionary::clear` with a second accessor of the dictionary.** C++ does not tell the others that the content changed, so they go on
   with the freed nodes. The port does. And a tree or dictionary that is created never keeps the nodes of an old one.
+- **A string of more than 200 bytes for the index of a list of strings, or a word of that length for a full-text index.** The error
+  that it is too long comes at the last level of the index in C++. The first level then has a key without a slot, so that every
+  later change of the index writes to the wrong slot, or past the end of the array. `Lst::set` has also removed the old string from
+  the index by then. The port checks the length before it changes anything. The `realms` probe found this in 1 of 1,800 runs. It now
+  has only short strings in such a list, because the transaction can go on after the error.
+- **A full-text search for the start of a word, when a word in the index ends with a level** (`helpe*` and the word `help`: a level is for 4
+  bytes). C++ takes the key of the object for the ref of the next level, and reads the memory there. The port finds nothing there.
 - `repairs_probe.cpp` does all this at random. Only the port can run it, so it has its own model of the content. `api-check` then
   checks that no node of the file is used twice or lost, and that C++ reads the same content in it. Without these changes
   each of 20 seeds stopped the process.
+- **Two things in the index of a list of strings are wrong in C++ but damage nothing,** so the port does the same. A string that the
+  list has already is added again if the object is the last one with that string, and only one of the two entries goes away
+  later. And a search for a string also finds an object that only has another string with the same first 4 bytes, if no other
+  object has one. `repairs_probe` avoids both, and also searches for whole words in a full-text index, which have the second problem.
 - **Setting a mixed or decimal property to a value that is equal but not the same** (-0 and 0, or 10 and 1.0e1) changes nothing. That is
   how realm-core works, so the probe has only one form of each value.
 

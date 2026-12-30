@@ -6,7 +6,7 @@ use super::Base;
 use crate::cluster::Cluster;
 use crate::btree::BTree;
 use crate::collection_parent::elem::I64;
-use crate::index_string::handle::Matches;
+use crate::index_string::Matches;
 use crate::types::Mixed;
 
 const NULL_KEY: i64 = -1;
@@ -44,12 +44,10 @@ impl Evaluator {
     /// The data of a string or binary `value` must be readable.
     pub(super) unsafe fn of_value(base: &Base, value: Mixed) -> Option<Self> {
         let index = base.index()?;
-        // SAFETY: same contract.
-        let (keys, range) = match unsafe { index.matches(value) } {
+        let (keys, range) = match index.matches(&value) {
             Matches::None => (Keys::None, 0..0),
             Matches::One(key) => (Keys::One(key), 0..1),
-            // SAFETY: the tree is part of the index, in its allocator.
-            Matches::Column { r#ref, start, end } => (Keys::Tree(unsafe { BTree::at(index.alloc(), r#ref) }), start..end), // Throws
+            Matches::Column { r#ref, start, end } => (Keys::Tree(index.key_list(r#ref)), start..end), // Throws
         };
         Some(Self::new(keys, range))
     }

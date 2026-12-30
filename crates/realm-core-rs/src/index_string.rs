@@ -1,134 +1,110 @@
-//! Port of `upstream/src/realm/index_string.cpp`: the search index over string,
-//! integer, bool, timestamp, ObjectId, UUID and Mixed columns.
+//! The search index over a column of strings, integers, bools, timestamps, ids or `Mixed` (`index_string.cpp`).
 //!
-//! A `StringIndex` is a tree of `IndexArray` nodes. Every node's slot 0 holds
-//! the ref of an array of 4-byte keys (created 32 bits wide); slot `i + 1`
-//! belongs to key `i`. In a leaf a slot is a tagged object key (`key << 1 | 1`),
-//! the ref of an `IntegerColumn` of object keys (a list: the node's context
-//! flag is clear), or the ref of a sub-index for the next 4 bytes of the value
-//! (context flag set). Inner B+-tree nodes hold the last key of each child.
+//! It is a tree of nodes. Element 0 of a node is the ref of an array of 4-byte keys, whose elements have 32 bits from the start.
+//! Element `i + 1` belongs to key `i`. In a leaf it is one of these:
+//! - the key of an object as a tagged integer (`key << 1 | 1`),
+//! - the ref of a list of object keys, whose context flag is not set,
+//! - the ref of an index for the next 4 bytes of the values, whose context flag is set.
 //!
-//! The file bytes come from the order and kind of the `Array` / `BPlusTree`
-//! mutations, so the port follows the C++ statement by statement and calls the
-//! same out-of-line functions (`Array::insert`, `Array::set`,
-//! `Array::lower_bound_int`, `BPlusTreeBase::bptree_insert` ...). Inline C++
-//! (`Array::create`, `Array::erase`, `ensure_minimum_width`, `get_direct`,
-//! `lower_bound<32>`, the `IntegerColumn` methods) is written out, as the
-//! oracle inlines it.
-//!
-//! Heap use follows the oracle too: each `StringIndex` accessor allocates its
-//! `IndexArray` with `new` (112 bytes), result vectors grow by libstdc++'s
-//! `_M_realloc_insert` / `reserve` rules, `std::set<int64_t>` nodes are 40
-//! bytes, and strings come from `case_map` and the tokenizer exactly as the C++
-//! gets them, because recycled heap bytes can reach a compacted file.
-//!
-//! This object was the first in `librealm.a` to emit several weak symbols that
-//! the port needs (`vtable for IndexArray`, `typeinfo for SearchIndex`, the
-//! `IndexArray` destructors), so they are defined here; the other emitters'
-//! copies are identical.
-//!
-//! Deviations (unobservable):
-//! - `IntegerColumn` locals are built as `BPlusTree<int64_t>` (the vtable this
-//!   object would emit for `IntegerColumn` differs only in its typeinfo and
-//!   destructor names, and nothing inspects the dynamic type of a local).
-//! - `std::sort` of `StringData` / `ObjKey` vectors is Rust's in-place unstable
-//!   sort: elements that compare equal are byte-identical strings or equal keys,
-//!   and neither sort allocates.
-//! - `verify()` is empty, as in the release build.
+//! An inner node has the last key of each child.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 mod column;
 mod find;
-pub(crate) mod handle;
-pub(crate) mod fulltext;
+mod fulltext;
 mod modify;
 
+use core::cell::Cell;
 use core::marker::PhantomData;
-use core::mem::{offset_of, ManuallyDrop};
+use core::ops::Deref;
 
-use crate::abi::array::{construct_array_at, header_at, translate, ArrayPtr, HEADER_SIZE};
+use crate::abi::array::{ArrayCell, NodeView};
 use crate::abi::layout as L;
-use crate::array::{ensure_minimum_width, set_type as array_set_type};
 use crate::btree::BTree;
 use crate::collection_parent::elem::I64;
-use crate::cxx::{operator_delete, operator_new};
-use crate::format::{Elements, Header};
-use crate::types::{Mixed, StringData};
+use crate::types::Mixed;
 
-pub use column::ClusterColumn;
+pub(crate) use column::ClusterColumn;
+pub(crate) use find::Matches;
 
-const REALM_MAX_BPNODE_SIZE: usize = 1000;
 /// `StringIndex::s_max_offset`
-const S_MAX_OFFSET: usize = 200;
+const MAX_OFFSET: usize = 200;
 /// `StringIndex::s_index_key_length`
-const S_INDEX_KEY_LENGTH: usize = 4;
+const KEY_LENGTH: usize = 4;
 /// A key takes 31 bits and a sign bit, so an array with room for this value has 32-bit elements.
 const MAX_KEY: i64 = 0x7FFF_FFFF;
 
-const TYPE_NORMAL: i32 = L::NodeHeader_type_Normal;
-const TYPE_INNER_BPTREE_NODE: i32 = L::NodeHeader_type_InnerBptreeNode;
-const TYPE_HAS_REFS: i32 = L::NodeHeader_type_HasRefs;
-
-/// `null_key.value`
-const NULL_KEY: i64 = -1;
-
-// ---------------------------------------------------------------------------
-// ABI types
-// ---------------------------------------------------------------------------
-
-/// `realm::StringIndex`: a `SearchIndex`, then a `std::unique_ptr<IndexArray>` that owns
-/// the root array of its base.
+/// The search index of a column (`StringIndex`), which its table owns.
 ///
-/// Having a reference to one says that it is attached: its array has a node of the index in
-/// the file of its column's table, which stays there while the reference is used.
-pub struct StringIndex {
-    column: ClusterColumn,
-    array: ArrayPtr,
+/// Its root is attached to a node of the index in the file. All values in the index are those of the objects in the column.
+pub(crate) struct StringIndex {
+    column: Cell<ClusterColumn>,
+    root: ArrayCell,
 }
 
-/// `realm::InternalFindResult`
-#[repr(C)]
-#[derive(Default)]
-pub struct InternalFindResult {
-    /// The one key that was found, or the ref of a list of keys.
-    payload: i64,
-    /// Where the result is in that list.
-    start_ndx: usize,
-    end_ndx: usize,
-}
-const _: () = {
-    assert!(size_of::<InternalFindResult>() == L::InternalFindResult_SIZE);
-    assert!(offset_of!(InternalFindResult, payload) == L::InternalFindResult_payload);
-    assert!(offset_of!(InternalFindResult, start_ndx) == L::InternalFindResult_start_ndx);
-    assert!(offset_of!(InternalFindResult, end_ndx) == L::InternalFindResult_end_ndx);
-};
+impl StringIndex {
+    /// A new index without entries. The caller must give it a parent, or free its nodes.
+    ///
+    /// # Safety
+    /// `alloc` must be a valid allocator that outlives the index.
+    pub(crate) unsafe fn create(column: ClusterColumn, alloc: *const u8) -> Box<Self> {
+        // SAFETY: same contract.
+        let root = unsafe { ArrayCell::new(alloc) };
+        modify::create_node(&root, true); // Throws
+        Box::new(StringIndex { column: Cell::new(column), root })
+    }
 
-/// `StringIndex::NodeChange::ChangeType`
-#[repr(i32)]
-#[derive(Clone, Copy, PartialEq)]
-pub enum ChangeType {
-    None,
-    InsertBefore,
-    InsertAfter,
-    Split,
-}
+    /// The index whose ref is element `ndx` of `parent`.
+    ///
+    /// # Safety
+    /// The element must be the ref of an index over the column. `parent` must outlive the index, and stay in place.
+    pub(crate) unsafe fn attach(column: ClusterColumn, parent: &ArrayCell, ndx: usize) -> Box<Self> {
+        // SAFETY: same contract.
+        unsafe {
+            let root = ArrayCell::new(parent.allocator());
+            root.init_from_ref(parent.get_ref(ndx));
+            root.set_parent(parent.as_array_parent(), ndx);
+            Box::new(StringIndex { column: Cell::new(column), root })
+        }
+    }
 
-/// `StringIndex::NodeChange` (24 bytes, returned through a hidden pointer).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct NodeChange {
-    ref1: usize,
-    ref2: usize,
-    ty: ChangeType,
-}
+    /// `set_parent(parent, ndx_in_parent)`
+    ///
+    /// # Safety
+    /// `parent` must outlive the index, and stay in place. Element `ndx` must be for the ref of this index.
+    pub(crate) unsafe fn set_parent(&self, parent: &ArrayCell, ndx: usize) {
+        // SAFETY: same contract.
+        unsafe { self.root.set_parent(parent.as_array_parent(), ndx) }
+    }
 
-impl NodeChange {
-    const NONE: Self = NodeChange { ref1: 0, ref2: 0, ty: ChangeType::None };
+    /// `update_from_parent()`: attaches the index to the ref in its parent, which can be another one than before.
+    pub(crate) fn update_from_parent(&self) {
+        // SAFETY: the parent is alive, and has the ref of the index.
+        unsafe { self.root.as_ptr().init_from_parent() }
+    }
 
-    fn new(ty: ChangeType, ref1: usize, ref2: usize) -> Self {
-        NodeChange { ref1, ref2, ty }
+    /// `refresh_accessor_tree(column)`: [`Self::update_from_parent`], and sets the column.
+    pub(crate) fn refresh(&self, column: ClusterColumn) {
+        self.update_from_parent();
+        self.column.set(column);
+    }
+
+    /// `get_ref()`
+    pub(crate) fn node_ref(&self) -> usize {
+        self.root.node_ref()
+    }
+
+    /// `destroy()`: frees the nodes. The index can then only be dropped.
+    pub(crate) fn destroy(&self) {
+        self.root.destroy_deep()
+    }
+
+    /// The root for a read.
+    fn view(&self) -> NodeView<'_> {
+        // SAFETY: nothing changes the index of a table while something reads it.
+        unsafe { NodeView::new(self.root.node_ref(), self.root.allocator()) }
     }
 }
 
@@ -138,7 +114,6 @@ impl NodeChange {
 
 /// A `Mixed` whose string or binary, if it is one, is readable during `'a`.
 #[derive(Clone, Copy)]
-#[repr(transparent)]
 struct Value<'a>(Mixed, PhantomData<&'a [u8]>);
 
 impl<'a> Value<'a> {
@@ -148,15 +123,8 @@ impl<'a> Value<'a> {
         Value(value, PhantomData)
     }
 
-    fn from_string(string: Option<&'a [u8]>) -> Self {
-        let value = match string {
-            Some(s) => {
-                let w = [s.as_ptr() as u64, s.len() as u64];
-                Mixed { m_type: (L::DataType_String + 1) as u32, _pad: 0, w }
-            }
-            None => Mixed::NULL,
-        };
-        Value(value, PhantomData)
+    fn text(text: Option<&'a [u8]>) -> Self {
+        Value(Mixed::of_text(text), PhantomData)
     }
 
     fn is_string(&self) -> bool {
@@ -178,8 +146,7 @@ impl<'a> Value<'a> {
         unsafe { crate::mixed::compare(&self.0, &other.0) }
     }
 
-    /// `Mixed::get_index_data(buffer)`: the bytes that the index is over. They are those of
-    /// the string, or are put in `buffer`.
+    /// `Mixed::get_index_data(buffer)`: the bytes that the index is over. They are those of the string, or are put in `buffer`.
     fn index_data<'b>(&self, buffer: &'b mut [u8; 16]) -> Option<&'b [u8]>
     where
         'a: 'b,
@@ -195,16 +162,12 @@ impl PartialEq for Value<'_> {
     }
 }
 
-fn string_data(string: Option<&[u8]>) -> StringData {
-    string.map_or(StringData::NULL, |s| StringData { data: s.as_ptr(), size: s.len() })
-}
-
-/// `StringIndex::create_key(StringData, size_t offset)`: up to 4 bytes from `offset`, the
-/// first one most significant. Values are keyed as if an 'X' followed them. Null gives 0.
+/// `StringIndex::create_key(StringData, size_t offset)`: up to 4 bytes from `offset`, the first one most significant. Values are
+/// keyed as if an 'X' followed them. Null gives 0.
 fn create_key(index_data: Option<&[u8]>, offset: usize) -> i32 {
     let Some(rest) = index_data.and_then(|data| data.get(offset..)) else { return 0 };
     let key = rest.first_chunk().copied().unwrap_or_else(|| {
-        let mut key = [0; S_INDEX_KEY_LENGTH];
+        let mut key = [0; KEY_LENGTH];
         key[..rest.len()].copy_from_slice(rest);
         key[rest.len()] = b'X';
         key
@@ -212,353 +175,48 @@ fn create_key(index_data: Option<&[u8]>, offset: usize) -> i32 {
     i32::from_be_bytes(key)
 }
 
-/// `reconstruct_string(offset, key, new_string)`: the prefix of `new_string`
-/// the index has matched so far, through the last key.
-fn reconstruct_string(offset: usize, key: i32, new_string: Option<&[u8]>) -> Option<&[u8]> {
+/// `reconstruct_string(offset, key, new_string)`: what the index has matched of `new_string` so far, through the last key.
+fn matched_part(offset: usize, key: i32, new_string: Option<&[u8]>) -> Option<&[u8]> {
     if key == 0 {
         return None;
     }
     // The last 'X' marks the end of the string.
-    let rest_len = key.to_be_bytes().iter().rposition(|&c| c == b'X').unwrap_or(S_INDEX_KEY_LENGTH);
-    new_string.map(|s| &s[..offset + rest_len])
+    let len = key.to_be_bytes().iter().rposition(|&c| c == b'X').unwrap_or(KEY_LENGTH);
+    new_string.map(|string| &string[..offset + len])
 }
 
 // ---------------------------------------------------------------------------
-// Nodes and lists
+// Lists of object keys
 // ---------------------------------------------------------------------------
 
-/// A node of the index, or its array of keys, which is read without an accessor.
-#[derive(Clone, Copy)]
-struct Node<'a> {
-    header: &'a Header,
-    elements: Elements<'a>,
-}
-
-impl<'a> Node<'a> {
-    /// # Safety
-    /// `header` must be that of a node, which must not change during `'a`.
-    unsafe fn at(header: *const u8) -> Self {
-        // SAFETY: same contract. The elements follow the header.
-        unsafe {
-            let header = header_at(header);
-            let (size, width) = (header.size(), header.width());
-            let payload = (&raw const *header).cast::<u8>().add(HEADER_SIZE);
-            let payload = core::slice::from_raw_parts(payload, header.payload_len(size, width));
-            Node { header, elements: Elements::new(payload, width, size) }
-        }
-    }
-
-    /// # Safety
-    /// `ref` must be that of a node of `alloc`, which must not change during `'a`.
-    unsafe fn from_ref(alloc: *const u8, r#ref: usize) -> Self {
-        // SAFETY: same contract.
-        unsafe { Self::at(translate(alloc, r#ref)) }
-    }
-
-    /// Where a key is in this node.
-    ///
-    /// # Safety
-    /// This must be a node of an index in `alloc`, which must not change during `'a`.
-    unsafe fn keys(&self, alloc: *const u8) -> Elements<'a> {
-        // SAFETY: same contract. The first element is the ref of the keys.
-        unsafe { Self::from_ref(alloc, self.elements.get(0) as usize).elements }
-    }
-
-    fn is_inner(&self) -> bool {
-        self.header.is_inner_bptree_node()
-    }
-}
-
-/// What the index has for a key.
-enum Entry<'a> {
-    /// The key of the one object.
-    Object(i64),
-    /// The ref of a sorted list of object keys.
-    List(usize),
-    /// An index for the next bytes of the values.
-    Index(Node<'a>),
-}
-
-impl<'a> Entry<'a> {
-    /// # Safety
-    /// `slot` must be an element of a leaf of an index in `alloc`, which must not change
-    /// during `'a`.
-    unsafe fn new(alloc: *const u8, slot: i64) -> Self {
-        // The lowest bit is set for an object key.
-        if slot & 1 != 0 {
-            return Entry::Object((slot as u64 >> 1) as i64);
-        }
-        let r#ref = slot as usize;
-        // SAFETY: same contract. Without the bit it is a ref.
-        let node = unsafe { Node::from_ref(alloc, r#ref) };
-        if node.header.context_flag() {
-            Entry::Index(node)
-        } else {
-            Entry::List(r#ref)
-        }
-    }
-}
-
-/// The slot for one object key.
-fn object_slot(key: i64) -> i64 {
-    (key << 1) | 1
-}
-
-/// A list of object keys, which is attached.
+/// A list of object keys. They are in order of the values that the objects have, and then of the keys.
 type KeyList = BTree<I64>;
 
-/// `Array a(alloc);` on the Rust stack.
-macro_rules! local_array {
-    ($name:ident, $alloc:expr) => {
-        let mut $name = crate::abi::array::stack_array($alloc);
-        let $name = $name.ptr();
-    };
-}
-pub(crate) use local_array;
+/// A [`KeyList`] whose ref is in a node that stays in place during `'a`.
+struct List<'a>(KeyList, PhantomData<&'a ()>);
 
-/// `get_child(parent, child_ref_ndx, child)`
-///
-/// # Safety
-/// `parent` must be an attached array that outlives `child`, with a ref at `child_ref_ndx`.
-/// `child` must be constructed.
-unsafe fn get_child(parent: ArrayPtr, child_ref_ndx: usize, child: ArrayPtr) {
-    // SAFETY: same contract.
-    unsafe {
-        child.init_from_ref(parent.get_as_ref(child_ref_ndx));
-        child.set_parent(parent.as_array_parent(), child_ref_ndx);
-    }
-}
-
-/// `Array::back()`
-///
-/// # Safety
-/// `array` must be attached, and not empty.
-unsafe fn array_back(array: ArrayPtr) -> i64 {
-    // SAFETY: same contract.
-    unsafe { array.get(array.size() - 1) }
-}
-
-// ---------------------------------------------------------------------------
-// StringIndex accessors
-// ---------------------------------------------------------------------------
-
-impl StringIndex {
-    fn alloc(&self) -> *const u8 {
-        // SAFETY: the array is attached.
-        unsafe { self.array.alloc_ptr() }
+impl<'a> List<'a> {
+    /// For a read.
+    fn of_view(node: NodeView<'a>, ndx: usize) -> Self {
+        let r#ref = node.elements().get(ndx) as usize;
+        // SAFETY: the element is the ref of a list in the same allocator, which does not change during `'a`.
+        List(unsafe { KeyList::at(node.allocator(), r#ref) }, PhantomData)
     }
 
-    /// `SearchIndex::get_ref()`
-    fn get_ref(&self) -> usize {
-        // SAFETY: the array is attached.
-        unsafe { self.array.r#ref() }
-    }
-
-    fn is_inner(&self) -> bool {
-        // SAFETY: the array is attached.
-        unsafe { self.array.is_inner_bptree_node() }
-    }
-
-    /// The node, for a read. It must not change while that is used.
-    fn node(&self) -> Node<'_> {
-        // SAFETY: the array is attached.
-        unsafe { Node::at(self.array.header()) }
-    }
-
-    /// `is_empty()`: the first element is the ref of the keys.
-    fn is_empty(&self) -> bool {
-        // SAFETY: the array is attached.
-        unsafe { self.array.size() == 1 }
-    }
-
-    /// `get_last_key()`
-    fn last_key(&self) -> i32 {
-        // SAFETY: the array is attached, and has an array of keys, which is not empty.
+    /// For changes. The node gets the new ref.
+    fn of_node(node: &'a ArrayCell, ndx: usize) -> Self {
+        // SAFETY: the element is the ref of a list in the same allocator. The node stays in place during `'a`.
         unsafe {
-            local_array!(keys, self.alloc());
-            get_child(self.array, 0, keys);
-            array_back(keys) as i32
+            let list = KeyList::at(node.allocator(), node.get_ref(ndx));
+            list.set_parent(node.as_array_parent(), ndx);
+            List(list, PhantomData)
         }
     }
 }
 
-/// `delete array`. A null pointer is ignored.
-///
-/// # Safety
-/// `array` must be null, or from `operator new` and not used again.
-unsafe fn delete_index_array(array: ArrayPtr) {
-    if !array.0.is_null() {
-        // SAFETY: same contract.
-        unsafe { operator_delete(array.0, L::IndexArray_SIZE) }
-    }
-}
-
-/// `delete index`, which deletes its array.
-///
-/// # Safety
-/// `index` must be constructed in memory of its size from `operator new`, and is not used again.
-unsafe fn delete_index(index: *mut StringIndex) {
-    // SAFETY: same contract. The index owns its array.
-    unsafe {
-        delete_index_array((*index).array);
-        operator_delete(index.cast(), size_of::<StringIndex>());
-    }
-}
-
-/// A `std::unique_ptr<IndexArray>`, which is not null.
-struct OwnedArray(ArrayPtr);
-
-impl OwnedArray {
-    /// `std::make_unique<IndexArray>(alloc)`
-    ///
-    /// # Safety
-    /// `alloc` must be an allocator that outlives this.
-    unsafe fn new(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        unsafe {
-            let p = operator_new(L::IndexArray_SIZE); // Throws
-            construct_array_at(p, alloc);
-            OwnedArray(ArrayPtr(p))
-        }
-    }
-
-    /// `StringIndex::create_node(alloc, is_leaf)`
-    ///
-    /// # Safety
-    /// As for [`new`](Self::new).
-    unsafe fn create_node(alloc: *const u8, is_leaf: bool) -> Self {
-        // SAFETY: same contract. The arrays are attached when they are created.
-        unsafe {
-            let top = Self::new(alloc); // Throws
-            top.0.create(if is_leaf { TYPE_HAS_REFS } else { TYPE_INNER_BPTREE_NODE }, false); // Throws
-            // Mark that this is part of index (as opposed to columns under leaves)
-            top.0.set_context_flag(true);
-
-            local_array!(keys, alloc);
-            keys.create(TYPE_NORMAL, false); // Throws
-            ensure_minimum_width(keys.0, MAX_KEY); // Throws
-            top.0.add(keys.r#ref() as i64); // first entry in refs points to offsets
-            top
-        }
-    }
-
-    fn release(self) -> ArrayPtr {
-        ManuallyDrop::new(self).0
-    }
-}
-
-impl Drop for OwnedArray {
-    fn drop(&mut self) {
-        // SAFETY: the array is owned.
-        unsafe { delete_index_array(self.0) }
-    }
-}
-
-/// A `StringIndex` that Rust owns. It has no pointers into itself, so it may move.
-struct LocalIndex(StringIndex);
-
-impl LocalIndex {
-    /// `StringIndex(const ClusterColumn&, std::unique_ptr<IndexArray> root)`
-    fn from_root(column: ClusterColumn, root: OwnedArray) -> Self {
-        let array = root.release();
-        LocalIndex(StringIndex { column, array })
-    }
-
-    /// `StringIndex(const ClusterColumn&, Allocator&)`
-    ///
-    /// # Safety
-    /// `alloc` must be an allocator that outlives this.
-    unsafe fn new_leaf(column: &ClusterColumn, alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        Self::from_root(*column, unsafe { OwnedArray::create_node(alloc, true) }) // Throws
-    }
-
-    /// `StringIndex(inner_node_tag, Allocator&)`. It has no column, and reads no values.
-    ///
-    /// # Safety
-    /// `alloc` must be an allocator that outlives this.
-    unsafe fn new_inner(alloc: *const u8) -> Self {
-        // SAFETY: same contract.
-        Self::from_root(ClusterColumn::NONE, unsafe { OwnedArray::create_node(alloc, false) }) // Throws
-    }
-
-    /// `StringIndex(ref_type, ArrayParent*, size_t ndx_in_parent, const
-    /// ClusterColumn&, Allocator&)`
-    ///
-    /// # Safety
-    /// `ref` must be that of a node of an index in `alloc`, which outlives this. `parent` must
-    /// be null, or an array that outlives this and has the ref at `ndx_in_parent`.
-    unsafe fn attach(
-        r#ref: usize,
-        parent: Option<ArrayPtr>,
-        ndx_in_parent: usize,
-        column: &ClusterColumn,
-        alloc: *const u8,
-    ) -> Self {
-        // SAFETY: same contract.
-        unsafe {
-            let root = OwnedArray::new(alloc); // Throws
-            root.0.init_from_ref(r#ref);
-            let parent = parent.map_or(core::ptr::null_mut(), |parent| parent.as_array_parent());
-            root.0.set_parent(parent, ndx_in_parent);
-            Self::from_root(*column, root)
-        }
-    }
-
-    /// The index in element `ndx` of `parent`.
-    ///
-    /// # Safety
-    /// `parent` must outlive this, and have the ref of a node at `ndx`.
-    unsafe fn child(parent: &StringIndex, ndx: usize) -> Self {
-        // SAFETY: same contract.
-        unsafe {
-            let r#ref = parent.array.get_as_ref(ndx);
-            Self::attach(r#ref, Some(parent.array), ndx, &parent.column, parent.alloc()) // Throws
-        }
-    }
-}
-
-impl core::ops::Deref for LocalIndex {
-    type Target = StringIndex;
-    fn deref(&self) -> &StringIndex {
+impl Deref for List<'_> {
+    type Target = KeyList;
+    fn deref(&self) -> &KeyList {
         &self.0
     }
-}
-
-impl Drop for LocalIndex {
-    fn drop(&mut self) {
-        // SAFETY: the array is owned.
-        unsafe { delete_index_array(self.0.array) }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Exports. `this` must be an attached index in all of them.
-// ---------------------------------------------------------------------------
-
-/// `void StringIndex::clear()`
-///
-/// # Safety
-/// `this` must be attached, and no one else may use its nodes.
-pub unsafe extern "C-unwind" fn clear(this: *mut StringIndex) {
-    // SAFETY: same contract. The first element of the array is the ref of the keys.
-    unsafe {
-        let array = (*this).array;
-        local_array!(keys, (*this).alloc());
-        get_child(array, 0, keys);
-        keys.truncate(0); // Throws
-        ensure_minimum_width(keys.0, MAX_KEY); // Throws
-
-        array.truncate_and_destroy_children(1); // Don't touch the keys
-        array_set_type(array.0, TYPE_HAS_REFS);
-    }
-}
-
-/// `bool StringIndex::has_duplicate_values() const noexcept`
-///
-/// # Safety
-/// `this` must be attached.
-pub unsafe extern "C" fn has_duplicate_values(this: *const StringIndex) -> bool {
-    // SAFETY: same contract. The node is in the allocator of the index.
-    unsafe { find::has_duplicate_values((*this).node(), (*this).alloc(), &(*this).column) }
 }
