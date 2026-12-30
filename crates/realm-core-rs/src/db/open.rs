@@ -336,7 +336,7 @@ impl Opening<'_> {
         // The shared lock tells other processes that the file is in use.
         rw_lock(file, 0, 0); // Throws
         let unlock = OnDrop::new(|| rw_unlock(file));
-        try_make_dir(self.coordination_dir); // Throws
+        try_make_dir(self.coordination_dir.as_bytes()); // Throws
 
         let size = match usize::try_from(get_size(file)) {
             Ok(0) | Err(_) => return Attempt::Retry,
@@ -814,21 +814,22 @@ impl Db {
             return false;
         }
 
-        file_try_remove(tmp_path); // Throws
+        file_try_remove(tmp_path.as_bytes()); // Throws
         {
             let remove = OnDrop::new(|| {
-                file_try_remove(tmp_path); // Throws
+                file_try_remove(tmp_path.as_bytes()); // Throws
             });
-            File::with_new(|file| {
+            {
+                let mut file = File::new();
                 file.open(tmp_path.as_bytes(), L::File_access_ReadWrite, L::File_create_Must, 0); // Throws
                 let version = info.latest_version_number.get() + u64::from(bump_version_number);
                 // SAFETY: same contract.
                 let write_key = unsafe { write_key.cast::<[u8; 64]>().as_ref() };
-                transaction.group().write_file(file, write_key, version, HistoryPart::All); // Throws
+                transaction.group().write_file(&file, write_key, version, HistoryPart::All); // Throws
                 if info.durability != durability::UNSAFE {
-                    file_sync(file); // Throws
+                    file_sync(&file); // Throws
                 }
-            });
+            }
             remove.cancel();
         }
         if bump_version_number {
@@ -840,7 +841,7 @@ impl Db {
         let top_ref = unsafe {
             close_read_with_lock(&transaction); // Throws
             alloc.detach();
-            file_move(tmp_path, self.db_path.get()); // Throws
+            file_move(tmp_path.as_bytes(), self.db_path.get().as_bytes()); // Throws
             let mut config = Config {
                 session_initiator: true,
                 is_shared: true,
@@ -880,19 +881,18 @@ pub unsafe fn db_write_copy(
     // SAFETY: same contract.
     let path = unsafe { core::slice::from_raw_parts(path, path_len) };
     let transaction = this.start_read(VersionId::LATEST); // Throws
-    File::with_new(|file| {
-        file.open(path, L::File_access_ReadWrite, L::File_create_Must, 0); // Throws
-        resize(file, 0); // Throws
-        let start = Instant::now();
-        let version = this.info().latest_version_number.get();
-        // SAFETY: same contract.
-        let key = unsafe { output_encryption_key.cast::<[u8; 64]>().as_ref() };
-        transaction.group().write_file(file, key, version, HistoryPart::WithoutFileId); // Throws
-        if this.logger().is_some() {
-            let args = [Printable::bytes(path), start.microseconds_until(Instant::now())];
-            this.log(LEVEL_INFO, c"DB written to '%1' in %2 us", &args); // Throws
-        }
-    })
+    let mut file = File::new();
+    file.open(path, L::File_access_ReadWrite, L::File_create_Must, 0); // Throws
+    resize(&file, 0); // Throws
+    let start = Instant::now();
+    let version = this.info().latest_version_number.get();
+    // SAFETY: same contract.
+    let key = unsafe { output_encryption_key.cast::<[u8; 64]>().as_ref() };
+    transaction.group().write_file(&file, key, version, HistoryPart::WithoutFileId); // Throws
+    if this.logger().is_some() {
+        let args = [Printable::bytes(path), start.microseconds_until(Instant::now())];
+        this.log(LEVEL_INFO, c"DB written to '%1' in %2 us", &args); // Throws
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1018,7 +1018,7 @@ pub unsafe fn db_close_internal(
         info.num_participants.set(participants);
         if participants == 0 && info.durability == durability::MEM_ONLY && !is_in_memory {
             // The session ends, and the file is only a buffer for it. It does not matter if that fails.
-            _ = attempt(|| with_string(this.db_path.get().as_bytes(), |path| file_remove(path)));
+            _ = attempt(|| file_remove(this.db_path.get().as_bytes()));
         }
         lock.unlock();
     }
@@ -1045,11 +1045,11 @@ pub unsafe fn db_close_internal(
 /// `DB::~DB() noexcept`
 impl Drop for Db {
     fn drop(&mut self) {
-        // SAFETY: nothing else has a reference. The path and the file have no destructor of their own.
+        // SAFETY: nothing else has a reference. The path has no destructor of its own; the file is
+        // dropped with the other fields.
         noexcept(|| unsafe {
             db_close(self, 0); // Throws
             StdString::destroy(self.db_path.get_mut());
-            File::destroy(self.file.get_mut());
         })
     }
 }

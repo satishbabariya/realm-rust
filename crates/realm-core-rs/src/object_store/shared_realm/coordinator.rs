@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock, Weak};
 
 use super::*;
-use crate::cxx::with_string;
 use crate::db::open::db_close;
 use crate::db::{db_get_version_of_latest_snapshot, p_bytes, CommitListener, DbRef, OpenSettings};
 use crate::error::attempt;
@@ -326,7 +325,7 @@ impl RealmCoordinator {
             if !resets_file || !is_format {
                 error.throw() // Throws
             }
-            with_string(&config.path, |path| file_remove(path)); // Throws
+            file_remove(&config.path); // Throws
             DbRef::open(&settings) // Throws
         });
         self.shared.db.set(Some(db.clone()));
@@ -361,7 +360,7 @@ impl RealmCoordinator {
         // SAFETY: only realms use the database, and the one that calls this has ended its transaction.
         unsafe { db_close(&self.db(), 0) }; // Throws
         self.shared.db.take();
-        with_string(&state.config.path, |path| file_remove(path)); // Throws
+        file_remove(&state.config.path); // Throws
         self.open_db(&state.config); // Throws
     }
 
