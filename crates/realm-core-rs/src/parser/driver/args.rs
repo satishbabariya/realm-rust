@@ -11,23 +11,8 @@ use crate::c_api::conversion::{
     RLM_TYPE_FLOAT, RLM_TYPE_INT, RLM_TYPE_LINK, RLM_TYPE_LIST, RLM_TYPE_NULL, RLM_TYPE_OBJECT_ID, RLM_TYPE_STRING,
     RLM_TYPE_TIMESTAMP, RLM_TYPE_UUID,
 };
-use crate::obj::{mixed_int, mixed_key, mixed_null, mixed_string, mixed_timestamp};
-use crate::query::q_build::{ObjectIdArg, UuidArg};
-use crate::types::StringData;
-
-pub(crate) const TYPE_INT: i32 = 0;
-pub(crate) const TYPE_BOOL: i32 = 1;
-pub(crate) const TYPE_STRING: i32 = 2;
-pub(crate) const TYPE_BINARY: i32 = 4;
-pub(crate) const TYPE_TIMESTAMP: i32 = 8;
-pub(crate) const TYPE_FLOAT: i32 = 9;
-pub(crate) const TYPE_DOUBLE: i32 = 10;
-pub(crate) const TYPE_DECIMAL: i32 = 11;
-pub(crate) const TYPE_LINK: i32 = 12;
-pub(crate) const TYPE_OBJECTID: i32 = 15;
-pub(crate) const TYPE_UUID: i32 = 17;
-const TYPE_LIST: i32 = 19;
-const TYPE_DICTIONARY: i32 = 21;
+use crate::obj::{mixed_decimal, mixed_int, mixed_key, mixed_null, mixed_string, mixed_timestamp};
+use crate::types::{data_type, Mixed};
 
 /// `realm_query_arg_t`
 #[repr(C)]
@@ -63,8 +48,8 @@ pub(crate) enum Argument {
     Decimal(Decimal128),
     /// The key of the object. Its table is not used.
     Link(i64),
-    ObjectId(ObjectIdArg),
-    Uuid(UuidArg),
+    ObjectId([u8; 12]),
+    Uuid([u8; 16]),
     List,
     Dictionary,
 }
@@ -81,18 +66,19 @@ impl Arguments<'_> {
     /// Throws if there is no such argument.
     fn argument(&self, ndx: usize) -> &QueryArg {
         let Arguments::Given(args) = self else {
-            throw_lit(QErr::Arg, b"Attempt to retreive an argument when no arguments were given")
+            throw_text(QueryError::Argument, b"Attempt to retreive an argument when no arguments were given")
         };
         if let Some(argument) = args.get(ndx) {
             return argument;
         }
         if args.is_empty() {
             let fmt = c"Request for argument at index %1 but no arguments are provided";
-            throw_fmt(QErr::Arg, fmt, || [p_u(ndx as u64)])
+            throw_fmt(QueryError::Argument, fmt, &[Printable::uint(ndx as u64)])
         }
         let verb: &[u8] = if args.len() == 1 { b" is" } else { b"s are" };
         let fmt = c"Request for argument at index %1 but only %2 argument%3 provided";
-        throw_fmt(QErr::Arg, fmt, || [p_u(ndx as u64), p_u(args.len() as u64), p_sv(verb)])
+        let count = Printable::uint(args.len() as u64);
+        throw_fmt(QueryError::Argument, fmt, &[Printable::uint(ndx as u64), count, Printable::bytes(verb)])
     }
 
     pub(crate) fn is_list(&self, ndx: usize) -> bool {
@@ -146,9 +132,9 @@ impl Arguments<'_> {
             RLM_TYPE_DECIMAL128 => Argument::Decimal(Decimal128 { w: [u64_at(0), u64_at(8)] }),
             RLM_TYPE_LINK => Argument::Link(u64_at(8) as i64),
             // SAFETY: as above.
-            RLM_TYPE_OBJECT_ID => Argument::ObjectId(unsafe { payload.cast::<ObjectIdArg>().read_unaligned() }),
+            RLM_TYPE_OBJECT_ID => Argument::ObjectId(unsafe { payload.cast::<[u8; 12]>().read_unaligned() }),
             // SAFETY: as above.
-            RLM_TYPE_UUID => Argument::Uuid(unsafe { payload.cast::<UuidArg>().read_unaligned() }),
+            RLM_TYPE_UUID => Argument::Uuid(unsafe { payload.cast::<[u8; 16]>().read_unaligned() }),
             RLM_TYPE_LIST => Argument::List,
             RLM_TYPE_DICTIONARY => Argument::Dictionary,
             _ => crate::obj::throw_logic_error(crate::error_codes::code::TypeMismatch, b"Unsupported type"),
@@ -160,19 +146,19 @@ impl Argument {
     /// The `DataType`.
     pub(crate) fn data_type(&self) -> i32 {
         match self {
-            Argument::Int(_) => TYPE_INT,
-            Argument::Bool(_) => TYPE_BOOL,
-            Argument::String(_) => TYPE_STRING,
-            Argument::Binary(_) => TYPE_BINARY,
-            Argument::Timestamp(_) => TYPE_TIMESTAMP,
-            Argument::Float(_) => TYPE_FLOAT,
-            Argument::Double(_) => TYPE_DOUBLE,
-            Argument::Decimal(_) => TYPE_DECIMAL,
-            Argument::Link(_) => TYPE_LINK,
-            Argument::ObjectId(_) => TYPE_OBJECTID,
-            Argument::Uuid(_) => TYPE_UUID,
-            Argument::List => TYPE_LIST,
-            Argument::Dictionary => TYPE_DICTIONARY,
+            Argument::Int(_) => data_type::INT,
+            Argument::Bool(_) => data_type::BOOL,
+            Argument::String(_) => data_type::STRING,
+            Argument::Binary(_) => data_type::BINARY,
+            Argument::Timestamp(_) => data_type::TIMESTAMP,
+            Argument::Float(_) => data_type::FLOAT,
+            Argument::Double(_) => data_type::DOUBLE,
+            Argument::Decimal(_) => data_type::DECIMAL,
+            Argument::Link(_) => data_type::LINK,
+            Argument::ObjectId(_) => data_type::OBJECT_ID,
+            Argument::Uuid(_) => data_type::UUID,
+            Argument::List => data_type::LIST,
+            Argument::Dictionary => data_type::DICTIONARY,
         }
     }
 
@@ -183,114 +169,89 @@ impl Argument {
             Argument::Bool(value) => Mixed::from_bool(value),
             Argument::String(value) => mixed_string(value),
             Argument::Binary(value) if value.data.is_null() => mixed_null(),
-            Argument::Binary(value) => Mixed::new(TYPE_BINARY, [value.data as u64, value.size as u64]),
+            Argument::Binary(value) => Mixed::new(data_type::BINARY, [value.data as u64, value.size as u64]),
             Argument::Timestamp(value) => mixed_timestamp(value),
             Argument::Float(value) => crate::table::aggregates::mixed_float(value),
             Argument::Double(value) => crate::table::aggregates::mixed_double(value),
-            Argument::Decimal(value) => mixed_dec(value),
+            Argument::Decimal(value) => mixed_decimal(value),
             Argument::Link(key) => mixed_key(key),
-            Argument::ObjectId(value) => mixed_objectid(value),
-            Argument::Uuid(value) => mixed_uuid(value),
+            Argument::ObjectId(value) => mixed_of_bytes(data_type::OBJECT_ID, &value),
+            Argument::Uuid(value) => mixed_of_bytes(data_type::UUID, &value),
             Argument::List | Argument::Dictionary => mixed_null(),
         }
     }
 }
 
-pub(crate) fn mixed_objectid(o: ObjectIdArg) -> Mixed {
-    let mut m = Mixed { m_type: (TYPE_OBJECTID + 1) as u32, _pad: 0, w: [0; 2] };
-    // SAFETY: the 12 bytes of an ObjectId fit in the 16-byte payload.
-    unsafe { core::ptr::write_unaligned(m.w.as_mut_ptr().cast::<ObjectIdArg>(), o) };
-    m
+/// A `Mixed` with an object id or a UUID.
+pub(super) fn mixed_of_bytes(data_type: i32, bytes: &[u8]) -> Mixed {
+    let mut payload = [0; 16];
+    payload[..bytes.len()].copy_from_slice(bytes);
+    let payload = u128::from_le_bytes(payload);
+    Mixed::new(data_type, [payload as u64, (payload >> 64) as u64])
 }
-pub(crate) fn mixed_uuid(u: UuidArg) -> Mixed {
-    let mut m = Mixed { m_type: (TYPE_UUID + 1) as u32, _pad: 0, w: [0; 2] };
-    // SAFETY: the 16 bytes of a UUID fill the payload.
-    unsafe { core::ptr::write_unaligned(m.w.as_mut_ptr().cast::<UuidArg>(), u) };
-    m
-}
-pub(crate) fn mixed_dec(d: Decimal128) -> Mixed {
-    crate::query_expression::columns::mixed_decimal(d.w)
-}
-// --- ParserDriver::get_arg_for_* ---------------------------------------------
 
-/// `PathElement ParserDriver::get_arg_for_index(const std::string& i)`
-///
-/// # Safety
-///
-/// `ret` is storage for the returned `PathElement`, `drv` points to a live
-/// `ParserDriver` and `i` to a live `std::string` naming an argument.
-pub unsafe extern "C-unwind" fn get_arg_for_index(ret: *mut u8, drv: *mut u8, i: *const u8) -> *mut u8 {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let n = arg_number(i, 1);
-        let a = drv_args(drv);
-        if a.is_null(n) || a.is_list(n) {
-            throw_lit(QErr::Query, b"Invalid index parameter");
+/// `size_t(strtol(text, nullptr, 10))`, for text that has only digits.
+pub(super) fn parse_number(digits: &[u8]) -> usize {
+    let value = digits.iter().map_while(|&c| char::from(c).to_digit(10)).fold(0i64, |value, digit| {
+        value.saturating_mul(10).saturating_add(digit.into())
+    });
+    value as usize
+}
+
+impl Arguments<'_> {
+    /// `get_arg_for_index(text)`, for text like `$0`.
+    pub(super) fn get_path_item(&self, text: &[u8]) -> PathItem {
+        let ndx = parse_number(&text[1..]);
+        if self.is_null(ndx) || self.is_list(ndx) {
+            throw_text(QueryError::Query, b"Invalid index parameter");
         }
-        match a.get(n) {
-            Argument::Int(index) => {
-                wr(ret, 0, index as usize);
-                wr::<i32>(ret, L::PathElement_m_type, L::PathElement_Type_index);
-            }
-            Argument::String(key) => {
-                std_string_from_bytes(ret, key.as_bytes().unwrap_or_default());
-                wr::<i32>(ret, L::PathElement_m_type, L::PathElement_Type_key);
-            }
-            _ => throw_lit(QErr::Query, b"Invalid index type"),
+        match self.get(ndx) {
+            Argument::Int(index) => PathItem::Index(index as usize),
+            Argument::String(key) => PathItem::Key(self.bytes(key).to_vec()),
+            _ => throw_text(QueryError::Query, b"Invalid index type"),
         }
-        ret
     }
-}
 
-/// `std::string ParserDriver::get_arg_for_key_path(const std::string& i)`
-///
-/// # Safety
-///
-/// `ret` is storage for the returned `std::string`, `drv` points to a live
-/// `ParserDriver` and `i` to a live `std::string` naming an argument.
-pub unsafe extern "C-unwind" fn get_arg_for_key_path(ret: *mut u8, drv: *mut u8, i: *const u8) -> *mut u8 {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let n = arg_number(i, 2);
-        let a = drv_args(drv);
-        if a.is_null(n) || a.is_list(n) {
-            throw_fmt(QErr::Arg, c"Null or list cannot be used for parameter '%1'", || [p_str(i)]);
+    /// `get_arg_for_key_path(text)`, for text like `$K0`.
+    pub(super) fn get_key_path(&self, text: &[u8]) -> &[u8] {
+        let ndx = parse_number(&text[2..]);
+        if self.is_null(ndx) || self.is_list(ndx) {
+            let fmt = c"Null or list cannot be used for parameter '%1'";
+            throw_fmt(QueryError::Argument, fmt, &[Printable::bytes(text)]);
         }
-        let argument = a.get(n);
+        let argument = self.get(ndx);
         let Argument::String(path) = argument else {
-            throw_fmt(QErr::Arg, c"Invalid index type for '%1'. Expected a string, but found type '%2'", || {
-                [p_str(i), p_cstr(type_name(argument.data_type()))]
-            });
+            let fmt = c"Invalid index type for '%1'. Expected a string, but found type '%2'";
+            throw_fmt(QueryError::Argument, fmt, &[Printable::bytes(text), type_name(argument.data_type())]);
         };
-        std_string_from_bytes(ret, path.as_bytes().unwrap_or_default());
-        ret
+        self.bytes(path)
     }
-}
 
-/// `double ParserDriver::get_arg_for_coordinate(const std::string& str)`
-///
-/// # Safety
-///
-/// `drv` points to a live `ParserDriver` and `s` to a live `std::string`
-/// naming an argument.
-pub unsafe extern "C-unwind" fn get_arg_for_coordinate(drv: *mut u8, s: *const u8) -> f64 {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let n = arg_number(s, 1);
-        let a = drv_args(drv);
-        if a.is_null(n) {
-            throw_fmt(QErr::Query, c"NULL cannot be used in coordinate at argument '%1'", || [p_str(s)]);
+    /// `get_arg_for_coordinate(text)`, for text like `$0`.
+    pub(super) fn get_coordinate(&self, text: &[u8]) -> f64 {
+        let ndx = parse_number(&text[1..]);
+        if self.is_null(ndx) {
+            let fmt = c"NULL cannot be used in coordinate at argument '%1'";
+            throw_fmt(QueryError::Query, fmt, &[Printable::bytes(text)]);
         }
-        if a.is_list(n) {
-            throw_fmt(QErr::Query, c"A list cannot be used in a coordinate at argument '%1'", || [p_str(s)]);
+        if self.is_list(ndx) {
+            let fmt = c"A list cannot be used in a coordinate at argument '%1'";
+            throw_fmt(QueryError::Query, fmt, &[Printable::bytes(text)]);
         }
-        match a.get(n) {
+        match self.get(ndx) {
             Argument::Int(value) => value as f64,
             Argument::Double(value) => value,
             Argument::Float(value) => value.into(),
-            other => throw_fmt(QErr::Query, c"Invalid parameter '%1' used in coordinate at argument '%2'", || {
-                [p_cstr(type_name(other.data_type())), p_str(s)]
-            }),
+            other => {
+                let fmt = c"Invalid parameter '%1' used in coordinate at argument '%2'";
+                throw_fmt(QueryError::Query, fmt, &[type_name(other.data_type()), Printable::bytes(text)])
+            }
         }
+    }
+
+    /// The bytes of a string argument. Null has none.
+    pub(super) fn bytes(&self, string: StringData) -> &[u8] {
+        // SAFETY: the text of an argument can be read for as long as the arguments are borrowed.
+        unsafe { string.as_bytes() }.unwrap_or_default()
     }
 }

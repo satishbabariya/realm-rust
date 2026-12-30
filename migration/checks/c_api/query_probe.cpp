@@ -1121,7 +1121,14 @@ struct Driver {
             "@links.T.nope.v > 0", "SUBQUERY(i, $x, $x == 1).@count > 0", "SUBQUERY(links, $x, $y.i > 1).@count > 0",
             "i == $0", "i == ANY $0", "s ==[c] 5", "i LIKE 'x'", "b > true", "links.i == 'a'", "link == 'str'",
             "ts == 'str'", "oid > oid(5f0f3ebd2d5e5a0e1c3e7a4b)", "i == i", "1 == 1", "'a' == s", "d * 2 > 'x'",
-            "i BETWEEN {1}", "ls BETWEEN {1, 2}"};
+            "i BETWEEN {1}", "ls BETWEEN {1, 2}",
+            // Found by comparing 100,000 strings of a generator.
+            "link == {}", "link == ALL {}", "ts < T0:1000000000", "ts > T1:-2", "ts > T-5:0",
+            "ts > 1950-12-31@23:59:59:5", "ts > 1899-01-01@00:00:00", "link == obj('no such class', 1)",
+            "link != obj('a name of a class that is longer than the longest name that a class can have', 1)",
+            "-nan < d", "+infinity > d", "d > ' 7'", "d == '1e3x'", "b == 'x'", "i == 010", "'1.5' < d", "s == 'a\\n'",
+            "mixed > {1, 'a', null}", "NONE {1, 2} == li", "li IN li", "li == ls", "(i + 1) * -2 < d / 4 - i",
+            "s == 'x' SORT(s[0] ASC, )", "i > 0 LIMIT(1) LIMIT($0)", "link.link == NULL", "links.link.@count > 0"};
         std::printf("no text");
         report(bool(own(realm_query_parse(realm.get(), q, nullptr, 0, nullptr))));
         std::printf("no order");

@@ -311,6 +311,12 @@ impl Path {
         unsafe { self.emplace_back(|this| this.write(PathElement::index(ndx))) } // Throws
     }
 
+    /// `push_back(PathElement::AllTag())`
+    pub(crate) fn push_all(&mut self) {
+        // SAFETY: this constructs an element.
+        unsafe { self.emplace_back(|this| this.write(PathElement::ALL)) } // Throws
+    }
+
     /// `emplace_back(key)`
     pub(crate) fn push_key(&mut self, key: &[u8]) {
         // SAFETY: this constructs an element, which moves only by `relocate`.

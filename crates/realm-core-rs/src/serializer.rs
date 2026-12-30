@@ -116,15 +116,6 @@ pub(crate) unsafe fn s_cap(s: *const u8) -> usize {
     unsafe { (*s.cast::<StdString>()).capacity() }
 }
 
-/// `_M_set_length(n)`.
-///
-/// # Safety
-/// As for [`StdString::set_len`]. `s` must be a constructed `std::string`.
-pub(crate) unsafe fn s_set_len(s: *mut u8, n: usize) {
-    // SAFETY: same contract.
-    unsafe { string_mut(s).set_len(n) }
-}
-
 /// `reserve(n)`
 ///
 /// # Safety
@@ -143,15 +134,6 @@ pub(crate) unsafe fn s_append(s: *mut u8, bytes: &[u8]) {
     unsafe { string_mut(s) }.append(bytes)
 }
 
-/// `push_back(c)`
-///
-/// # Safety
-/// `s` must be a constructed `std::string`.
-pub(crate) unsafe fn string_push_back(s: *mut u8, c: u8) {
-    // SAFETY: same contract.
-    unsafe { string_mut(s) }.push(c)
-}
-
 /// `insert(0, src)`
 ///
 /// # Safety
@@ -166,15 +148,6 @@ pub(crate) unsafe fn s_prepend(s: *mut u8, src: &[u8]) {
 /// # Safety
 /// `s` must be a constructed `std::string`, and `src` not a part of it.
 pub(crate) unsafe fn s_assign(s: *mut u8, src: &[u8]) {
-    // SAFETY: same contract.
-    unsafe { string_mut(s) }.assign(src)
-}
-
-/// Copy assignment `s = other`.
-///
-/// # Safety
-/// `s` must be a constructed `std::string`, and `src` not a part of it.
-pub(crate) unsafe fn s_copy_assign(s: *mut u8, src: &[u8]) {
     // SAFETY: same contract.
     unsafe { string_mut(s) }.assign(src)
 }

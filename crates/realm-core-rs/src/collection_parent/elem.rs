@@ -47,7 +47,6 @@ const _: () = {
     assert!(size_of::<Oid>() == L::ObjectId_SIZE && size_of::<Uuid>() == L::UUID_SIZE);
     assert!(size_of::<OptOid>() == L::OPTIONAL_OBJECTID_SIZE && size_of::<OptUuid>() == L::OPTIONAL_UUID_SIZE);
 };
-crate::narrow_identity!(OptI64, OptBool, OptF32, OptF64, Oid, OptOid, Uuid, OptUuid, Link);
 
 /// A `Mixed` with up to 16 bytes of payload.
 fn mixed_of_bytes(data_type: i32, bytes: &[u8]) -> M {

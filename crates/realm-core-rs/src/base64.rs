@@ -43,14 +43,6 @@ const EQUALS: u32 = 64;
 const WHITESPACE: u32 = 65;
 const INVALID: u32 = 66;
 
-/// `std::optional<size_t>`
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct OptionalSize {
-    pub value: usize,
-    pub engaged: bool,
-}
-
 /// Writes the encoded form of `input`, which has `base64_encoded_size` characters, and
 /// returns that size.
 pub(crate) fn encode(input: &[u8], out: &mut [u8]) -> usize {
@@ -121,42 +113,6 @@ pub(crate) fn decode(input: &[u8], out: &mut [u8]) -> Option<usize> {
         _ => return None,
     }
     Some(written)
-}
-
-/// The bytes of a `Span<const char>`.
-///
-/// # Safety
-/// `data` must be readable for `size` bytes, and not modified, during `'a`. It may be
-/// null if `size` is 0.
-unsafe fn span<'a>(data: *const u8, size: usize) -> &'a [u8] {
-    // SAFETY: the pointer is not null; the rest is the caller's guarantee.
-    if data.is_null() { &[] } else { unsafe { core::slice::from_raw_parts(data, size) } }
-}
-
-/// The bytes of a `Span<char>`.
-///
-/// # Safety
-/// As for [`span`], but `data` must be writable and only used through the result.
-unsafe fn span_mut<'a>(data: *mut u8, size: usize) -> &'a mut [u8] {
-    // SAFETY: as in `span`.
-    if data.is_null() { &mut [] } else { unsafe { core::slice::from_raw_parts_mut(data, size) } }
-}
-
-/// `std::optional<size_t> util::base64_decode(Span<const char> input, Span<char> out_buffer) noexcept`
-///
-/// # Safety
-/// The spans must be valid and must not overlap.
-pub unsafe extern "C" fn base64_decode(
-    in_ptr: *const u8,
-    in_len: usize,
-    out_ptr: *mut u8,
-    out_len: usize,
-) -> OptionalSize {
-    // SAFETY: same contract.
-    match unsafe { decode(span(in_ptr, in_len), span_mut(out_ptr, out_len)) } {
-        Some(value) => OptionalSize { value, engaged: true },
-        None => OptionalSize { value: 0, engaged: false },
-    }
 }
 
 #[cfg(not(test))]

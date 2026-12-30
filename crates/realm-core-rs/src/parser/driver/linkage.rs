@@ -13,7 +13,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::cxx::{operator_delete, operator_new};
-use crate::libstdcxx::StdString;
 use crate::query_engine::{std_string_from_bytes, CxxVec, TableRef};
 use crate::query_expression::link_map::link_map_collect_dependencies;
 
@@ -105,14 +104,3 @@ cca_mixed_collect_dependencies!(cca_max, "_ZNK5realm25CollectionColumnAggregateI
 // ---------------------------------------------------------------------------
 // std::string
 // ---------------------------------------------------------------------------
-
-/// `std::string::~basic_string()` (D1): `_M_dispose()`.
-///
-/// # Safety
-///
-/// `this` points to a live `std::string` that is not used afterwards.
-#[export_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEED1Ev"]
-unsafe extern "C" fn string_d1(this: *mut u8) {
-    // SAFETY: the caller's contract.
-    unsafe { StdString::destroy(this.cast()) }
-}

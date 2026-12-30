@@ -287,6 +287,25 @@ impl Geospatial {
         }
     }
 
+    pub(crate) fn of_box(lo: GeoPoint, hi: GeoPoint) -> Self {
+        Self::new(Value { r#box: GeoBox { lo, hi } }, Type::Box)
+    }
+
+    pub(crate) fn of_circle(center: GeoPoint, radius_radians: f64) -> Self {
+        Self::new(Value { circle: GeoCircle { radius_radians, center } }, Type::Circle)
+    }
+
+    pub(crate) fn of_polygon<R: AsRef<[GeoPoint]>>(rings: impl Iterator<Item = R>) -> Self {
+        let mut points = LocalVec::new();
+        for ring in rings {
+            let mut copy = LocalVec::new();
+            ring.as_ref().iter().for_each(|&point| copy.push(point)); // Throws
+            points.push(copy.into_inner()); // Throws
+        }
+        let polygon = core::mem::ManuallyDrop::new(GeoPolygon { points: points.into_inner() });
+        Self::new(Value { polygon }, Type::Polygon)
+    }
+
     /// The value, or `None` if the variant has lost it.
     fn shape(&self) -> Option<Shape<'_>> {
         const POINT: u32 = Type::Point as u32;
@@ -356,7 +375,7 @@ impl Geospatial {
     }
 
     /// `is_valid()`: the reason if there is no region for this value.
-    fn status(&self) -> Status {
+    pub(crate) fn status(&self) -> Status {
         match self.shape() {
             Some(Shape::Box(_) | Shape::Polygon(_) | Shape::Circle(_)) => self.region().status.clone(),
             _ => Status::OK,
@@ -605,15 +624,6 @@ impl Print for Geospatial {
     fn print(&self, out: &mut OStream) {
         Geospatial::print(self, out); // Throws
     }
-}
-/// `Status Geospatial::is_valid() const noexcept`
-///
-/// # Safety
-/// `ret` must be writable.
-pub unsafe fn geospatial_is_valid(ret: *mut Status, this: &Geospatial) -> *mut Status {
-    // SAFETY: same contract.
-    unsafe { ret.write(noexcept(|| this.status())) };
-    ret
 }
 
 /// `GeoRegion::GeoRegion(const Geospatial&)`

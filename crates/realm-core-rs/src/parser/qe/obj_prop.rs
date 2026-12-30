@@ -1010,17 +1010,6 @@ pub(crate) unsafe fn sqs_d1<C: SqsCol>(this: *mut u8) {
         link_map_destroy(lm(this));
     }
 }
-/// # Safety
-///
-/// `this` was allocated by `new` as the `SimpleQuerySupport<T>` of `C` and is
-/// not used afterwards.
-pub(crate) unsafe fn sqs_d0<C: SqsCol>(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        sqs_d1::<C>(this);
-        operator_delete(this, OP_LEAF + C::Leaf::SIZE + 8);
-    }
-}
 /// The deleting destructor of `Columns<T>` (same size as its base, except
 /// for `Columns<Mixed>`).
 ///

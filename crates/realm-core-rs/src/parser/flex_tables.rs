@@ -415,31 +415,22 @@ pub(super) static YY_CHK: [i16; 2280] = [
     441, 441, 441, 441, 441, 441, 441, 441, 441, 441, 441, 441, 441, 441, 441, 441,
     441, 441, 441, 441, 441, 441, 441, 441,
 ];
-pub(super) static YY_RULE_LINENUM: [i16; 73] = [
-    0, 32, 33, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-    48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
-    64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
-    80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
-    96, 97, 98, 99, 100, 101, 102, 104, 106,
-];
-pub(super) const YY_NUM_RULES: i32 = 73;
-pub(super) const YY_END_OF_BUFFER: i32 = 74;
-/// The jam state (`yy_match` stops on it).
-pub(super) const YY_JAM_STATE: i32 = 441;
+/// The state that ends a match.
+pub(super) const YY_JAM_STATE: usize = 441;
 /// States at or past this use `yy_meta` equivalence classes.
-pub(super) const YY_META_STATE: i32 = 442;
+pub(super) const YY_META_STATE: usize = 442;
 
 /// What a rule's action does.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(super) enum Act {
     /// `;`
     Skip,
     /// `return yytext[0];`
     Char,
     /// `return yy::parser::make_X();` (the token number)
-    Tok(i32),
+    Tok(usize),
     /// `return yy::parser::make_X(yytext);` (the token number)
-    Str(i32),
+    Str(usize),
     /// `return yy::parser::make_ID(check_escapes(yytext));`
     Id,
     /// `throw yy::parser::syntax_error("invalid character: " + std::string(yytext));`
@@ -548,4 +539,5 @@ pub(super) static YY_TRANSLATE: [i8; 321] = [
     49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64,
     65,
 ];
-pub(super) const YY_CODE_MAX: i32 = 320;
+/// The number of the token that `Act::Id` returns.
+pub(super) const TOK_ID: usize = 284;

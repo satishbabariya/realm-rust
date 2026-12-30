@@ -753,21 +753,6 @@ pub unsafe extern "C-unwind" fn do_count(q: *const u8, limit: usize) -> usize {
     }
 }
 
-/// `size_t Query::count() const`
-#[export_name = "_ZNK5realm5Query5countEv"]
-///
-/// # Safety
-/// `q` points to a live `Query`.
-pub unsafe extern "C-unwind" fn count(q: *const u8) -> usize {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if !table_valid(q) {
-            return 0;
-        }
-        do_count(q, usize::MAX)
-    }
-}
-
 // --- descriptions -------------------------------------------------------------------
 
 /// `std::string Query::get_description(util::serializer::SerialisationState&) const`

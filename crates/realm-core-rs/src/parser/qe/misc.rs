@@ -731,26 +731,6 @@ pub(crate) unsafe fn cml_clone(ret: *mut *mut u8, this: *const u8, vp: *const u8
 
 const CGV_GEO: usize = 0xe8;
 const CGV_SIZE: usize = 0x128;
-/// `new ConstantGeospatialValue(geo)`
-///
-/// # Safety
-///
-/// `geo` is a constructed `Geospatial` and `vp` `ConstantGeospatialValue`'s vptr.
-pub(crate) unsafe fn cgv_new(geo: *const u8, vp: *const u8) -> *mut u8 {
-    // SAFETY: a fresh `CGV_SIZE` block, freed with the value by its guard if the copy
-    // throws.
-    unsafe {
-        let p = operator_new(CGV_SIZE);
-        let g = ValueGuard(p, CGV_SIZE);
-        value_zeroed(p, vp);
-        super::geo::geospatial_copy(p.add(CGV_GEO), geo);
-        core::mem::forget(g);
-        if crate::geospatial::geospatial_get_type(&*p.add(CGV_GEO).cast()) != 0 {
-            set0(p, MT_GEOSPATIAL, p.add(CGV_GEO) as u64, 0);
-        }
-        p
-    }
-}
 /// # Safety
 ///
 /// `ret` is writable, `this` a live `ConstantGeospatialValue` and `vp` its vptr.

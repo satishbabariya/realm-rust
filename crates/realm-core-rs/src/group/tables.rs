@@ -388,9 +388,3 @@ impl Group {
 // ---------------------------------------------------------------------------
 // C++ names
 // ---------------------------------------------------------------------------
-
-/// `size_t Group::size() const noexcept`
-#[export_name = "_ZNK5realm5Group4sizeEv"]
-pub extern "C" fn group_size(this: &Group) -> usize {
-    this.table_count()
-}

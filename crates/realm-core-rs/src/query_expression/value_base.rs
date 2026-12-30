@@ -346,13 +346,16 @@ pub(crate) unsafe fn vb_assign(dst: *mut u8, src: *const u8) {
 ///
 /// # Safety
 ///
-/// `vb` points to a constructed `ValueBase`, and value `i` holds a payload
+/// `vb` points to a constructed `ValueBase`, and value `i`, if there is one, holds a payload
 /// (it is not a default-constructed null).
 #[inline]
 pub(crate) unsafe fn vb_get_int(vb: *const u8, i: usize) -> i64 {
     // SAFETY: the caller guarantees `vb`.
     let vb = unsafe { vb_ref(vb) };
-    assert!(i < vb.size && !vb.first.is_null());
+    if i >= vb.size {
+        // In `list + list`, the second list gets the index of the first one, which can be too large. C++ reads behind the values.
+        return 0;
+    }
     // SAFETY: value `i` is in range, and the caller guarantees its payload
     // is initialized; the word at offset 8 is aligned.
     unsafe { vb.first.add(i).cast::<u8>().add(8).cast::<i64>().read() }
