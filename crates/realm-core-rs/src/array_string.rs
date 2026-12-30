@@ -36,7 +36,6 @@ use crate::array_blobs_small::{self as small, SmallBlobs};
 use crate::array_string_short::{self as short, StringData};
 use crate::cxx::{operator_delete, operator_new};
 use crate::spec::get_enumkeys_ref as spec_get_enumkeys_ref;
-use crate::types::Mixed;
 
 // `ArrayString::Type`
 const SMALL: u32 = 0;
@@ -48,13 +47,9 @@ const ENUM: u32 = 3;
 const SMALL_STRING_MAX_SIZE: usize = 15;
 const MEDIUM_STRING_MAX_SIZE: usize = 63;
 
-/// `type_String` (2) + 1, the `Mixed::m_type` of a non-null string.
-const MIXED_TYPE_STRING: u32 = 3;
-
 /// The `add_zero_term`/`is_string` argument of the blob leaves: strings are
 /// stored with a terminator.
 const ZERO_TERM: u32 = 1;
-
 
 const NPOS: usize = usize::MAX;
 
@@ -351,15 +346,6 @@ pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
     }
 }
 
-/// `void ArrayString::init_from_parent()`
-///
-/// # Safety
-/// As for [`init_from_mem`]; the parent must hold the ref of a string leaf.
-pub unsafe extern "C" fn init_from_parent(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { init_from_ref(this, Leaf::of(this).root().get_ref_from_parent()) }
-}
-
 /// `void ArrayString::destroy() noexcept`
 ///
 /// # Safety
@@ -497,26 +483,6 @@ pub unsafe extern "C" fn get(this: *const u8, ndx: usize) -> StringData {
             Leaf::Enum(a, values) => get(values, a.get(ndx) as usize),
         }
     }
-}
-
-/// `Mixed ArrayString::get_any(size_t) const override` → `Mixed(get(ndx))`,
-/// returned through `sret`. As in C++, a null sets only the type, and the padding
-/// is never written.
-///
-/// # Safety
-/// As for [`get`], and `ret` must be writable.
-pub unsafe extern "C" fn get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
-    // SAFETY: same contract.
-    unsafe {
-        let v = get(this, ndx);
-        if v.is_null() {
-            (*ret).m_type = 0;
-        } else {
-            (*ret).m_type = MIXED_TYPE_STRING;
-            (*ret).w = [v.data as u64, v.size as u64];
-        }
-    }
-    ret
 }
 
 /// `bool ArrayString::is_null(size_t) const`

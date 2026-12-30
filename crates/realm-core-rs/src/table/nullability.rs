@@ -5,21 +5,15 @@
 
 use super::columns::{do_insert_root_column, erase_root_column, generate_col_key, remove_column};
 use super::index::{do_add_search_index, search_index_type, INDEX_NONE};
-use super::leaf::{with_leaf, Leaf};
 use super::misc::text;
 use super::objects::{do_set_primary_key_column, get_name};
 use super::tree::{with_new_tree, with_tree_at};
 use super::*;
 use crate::abi::decimal::Decimal128;
-use crate::cluster::leaf::Kind;
-use crate::cluster::Cluster;
 use crate::bpt::Bpt;
 use crate::collection_parent::elem::{self as el};
 use crate::throw::{throw_format, Class};
 use crate::types::{data_type, Mixed};
-
-const NULL_FLOAT_BITS: u32 = 0x7fc0_00aa;
-const NULL_DOUBLE_BITS: u64 = 0x7ff8_0000_0000_00aa;
 
 /// `throw RuntimeError(BrokenInvariant, ...)`: the new column cannot have the nulls.
 #[cold]
@@ -37,30 +31,11 @@ fn throw_has_nulls(t: &Table, col_key: i64) -> ! {
 // Columns of values
 // ---------------------------------------------------------------------------
 
-/// Element `ndx` of an attached array, and whether it is null. The numbers are copied as they are, also
-/// when they are null.
-fn get(leaf: Leaf<'_>, ndx: usize) -> (Mixed, bool) {
-    match leaf.kind() {
-        Kind::Float => {
-            let bits = leaf.floats().get(ndx).to_bits();
-            (Mixed::new(data_type::FLOAT, [bits.into(), 0]), bits == NULL_FLOAT_BITS)
-        }
-        Kind::Double => {
-            let bits = leaf.doubles().get(ndx).to_bits();
-            (Mixed::new(data_type::DOUBLE, [bits, 0]), bits == NULL_DOUBLE_BITS)
-        }
-        _ => {
-            let value = leaf.get_any(ndx); // Throws
-            (value, value.is_null())
-        }
-    }
-}
-
 /// `default_value(false)`
-fn default_value(kind: Kind) -> Mixed {
-    match kind {
-        Kind::String | Kind::Binary => Mixed::from_text(c"".to_bytes()),
-        Kind::Decimal => Mixed::new(data_type::DECIMAL, Decimal128::from_int(0).w),
+fn default_value(col_key: i64) -> Mixed {
+    match col_type(col_key) {
+        COL_TYPE_STRING | COL_TYPE_BINARY => Mixed::from_text(c"".to_bytes()),
+        COL_TYPE_DECIMAL => Mixed::new(data_type::DECIMAL, Decimal128::from_int(0).w),
         // The other values are zero.
         _ => Mixed::from_int(0),
     }
@@ -69,34 +44,24 @@ fn default_value(kind: Kind) -> Mixed {
 /// `void Table::change_nullability<F, T>(ColKey, ColKey, bool)`
 ///
 /// # Safety
-/// The columns must be in the table and have arrays of these classes.
-unsafe fn change_nullability(
-    t: &Table,
-    from: Kind,
-    to: Kind,
-    key_from: i64,
-    key_to: i64,
-    throw_on_null: bool,
-) {
+/// The columns must be in the table and have values of the same type.
+unsafe fn change_nullability(t: &Table, key_from: i64, key_to: i64, throw_on_null: bool) {
     let from_nullable = col_attrs(key_from) & ATTR_NULLABLE != 0;
-    let copy = |cluster: &Cluster, from: Leaf<'_>, to: Leaf<'_>| {
-        // SAFETY: same contract. Both arrays have an element for each object.
-        unsafe {
-            cluster.init_leaf(key_from, from); // Throws
-            cluster.init_leaf(key_to, to); // Throws
-            for ndx in 0..cluster.len() {
-                let (value, is_null) = get(from, ndx); // Throws
-                if !(from_nullable && is_null) {
-                    to.set_value(ndx, &value); // Throws
-                } else if throw_on_null {
+    // Throws
+    t.clusters.update(|cluster| {
+        let (from, mut to) = (cluster.leaf(key_from), cluster.leaf(key_to)); // Throws
+        for ndx in 0..cluster.len() {
+            let mut value = from.get_any(ndx); // Throws
+            if from_nullable && value.is_null() {
+                if throw_on_null {
                     throw_has_nulls(t, key_from);
-                } else {
-                    to.set_value(ndx, &default_value(to.kind())); // Throws
                 }
+                value = default_value(key_to);
             }
+            // SAFETY: same contract. The data of the value is in the old leaf.
+            unsafe { to.set_value(ndx, &value) }; // Throws
         }
-    };
-    t.clusters.update(|cluster| with_leaf(t, from, |from| with_leaf(t, to, |to| copy(cluster, from, to)))) // Throws
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -163,13 +128,9 @@ unsafe fn change_nullability_list<From: Valid, To: Bpt>(
         // A set can have the default value already, so it only loses the null.
         (!is_set).then(|| To::default_value(false))
     };
-    // The arrays have the refs of the lists.
-    let copy = |cluster: &Cluster, from: Leaf<'_>, to: Leaf<'_>| {
-        // SAFETY: same contract.
-        unsafe {
-            cluster.init_leaf(key_from, from); // Throws
-            cluster.init_leaf(key_to, to); // Throws
-        }
+    // The leaves have the refs of the lists.
+    t.clusters.update(|cluster| {
+        let (from, mut to) = (cluster.leaf(key_from), cluster.leaf(key_to)); // Throws
         for ndx in 0..cluster.len() {
             let list_ref = from.array().get_ref(ndx);
             if list_ref == 0 {
@@ -184,35 +145,27 @@ unsafe fn change_nullability_list<From: Valid, To: Bpt>(
                                 to_list.push(value); // Throws
                             }
                         }
-                        to.array().set(ndx, to_list.node_ref() as i64); // Throws
+                        to.array_mut().set(ndx, to_list.node_ref() as i64); // Throws
                     })
                 })
             } // Throws
         }
-    };
-    let refs = Kind::Int;
-    t.clusters.update(|cluster| with_leaf(t, refs, |from| with_leaf(t, refs, |to| copy(cluster, from, to)))) // Throws
+    }) // Throws
 }
 
 /// Moves the dictionaries to the new column: their values are `Mixed`, whether they can be null or not.
 /// C++ does with these what it does with sets.
 fn move_dictionaries(t: &Table, key_from: i64, key_to: i64) {
-    let move_refs = |cluster: &Cluster, from: Leaf<'_>, to: Leaf<'_>| {
-        // SAFETY: a column of dictionaries has an array of refs, with an element for each object.
-        unsafe {
-            cluster.init_leaf(key_from, from); // Throws
-            cluster.init_leaf(key_to, to); // Throws
-        }
+    t.clusters.update(|cluster| {
+        let (mut from, mut to) = (cluster.leaf(key_from), cluster.leaf(key_to)); // Throws
         for ndx in 0..cluster.len() {
             let dictionary = from.array().get(ndx);
             if dictionary != 0 {
-                from.array().set(ndx, 0); // Throws
-                to.array().set(ndx, dictionary); // Throws
+                from.array_mut().set(ndx, 0); // Throws
+                to.array_mut().set(ndx, dictionary); // Throws
             }
         }
-    };
-    let refs = Kind::Int;
-    t.clusters.update(|cluster| with_leaf(t, refs, |from| with_leaf(t, refs, |to| move_refs(cluster, from, to)))) // Throws
+    }) // Throws
 }
 
 fn same<T>(value: T) -> T {
@@ -271,25 +224,11 @@ pub unsafe fn convert_column(t: &Table, from: i64, to: i64, throw_on_null: u32) 
         return; // Throws
     }
 
-    let same = |kind| (kind, kind);
-    // The arrays of a column that is not nullable, and of one that is.
-    let (required, optional) = match col_type(from) {
-        COL_TYPE_INT => (Kind::Int, Kind::IntNull),
-        COL_TYPE_FLOAT => same(Kind::Float),
-        COL_TYPE_DOUBLE => same(Kind::Double),
-        COL_TYPE_BOOL => same(Kind::BoolNull),
-        COL_TYPE_STRING => same(Kind::String),
-        COL_TYPE_BINARY => same(Kind::Binary),
-        COL_TYPE_TIMESTAMP => same(Kind::Timestamp),
-        COL_TYPE_OBJECTID => (Kind::ObjectId, Kind::ObjectIdNull),
-        COL_TYPE_DECIMAL => same(Kind::Decimal),
-        COL_TYPE_UUID => (Kind::Uuid, Kind::UuidNull),
+    match col_type(from) {
         COL_TYPE_LINK | COL_TYPE_TYPEDLINK | COL_TYPE_MIXED => unreachable_code(3196),
-        _ => return,
-    };
-    let (from_class, to_class) = if nullable { (optional, required) } else { (required, optional) };
-    // SAFETY: same contract.
-    unsafe { change_nullability(t, from_class, to_class, from, to, throw) } // Throws
+        // SAFETY: same contract.
+        _ => unsafe { change_nullability(t, from, to, throw) }, // Throws
+    }
 }
 
 /// `ColKey Table::set_nullability(ColKey, bool, bool)`

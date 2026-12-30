@@ -124,7 +124,7 @@ pub(crate) trait Condition: Any {
     /// `find_all_local(rows)`: gives the state all rows that match. Returns whether to go on after these.
     fn find_all(&mut self, base: &Base, cluster: &Cluster, mut rows: Range<usize>, state: &mut QueryState) -> bool {
         while let Some(row) = self.find_first(base, cluster, rows.clone()) {
-            if !state.match_row(row) {
+            if !state.match_row(cluster, row) {
                 return false;
             }
             rows.start = row + 1;
@@ -370,7 +370,7 @@ impl All {
             };
             matches += 1;
             let matches_others = (0..self.nodes.len()).all(|other| other == main || self.nodes[other].matches(cluster, row));
-            if matches_others && !state.match_row(row) {
+            if matches_others && !state.match_row(cluster, row) {
                 return None;
             }
             next = row + 1;
@@ -382,7 +382,7 @@ impl All {
     pub(crate) fn aggregate(&mut self, cluster: &Cluster, state: &mut QueryState) {
         let end = cluster.len();
         if self.is_empty() {
-            _ = (0..end).all(|row| state.match_row(row));
+            _ = (0..end).all(|row| state.match_row(cluster, row));
             return;
         }
         let mut start = 0;

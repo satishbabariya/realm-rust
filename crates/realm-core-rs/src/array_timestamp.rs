@@ -227,29 +227,3 @@ pub unsafe extern "C" fn find_first_equal(this: *mut u8, value: Timestamp, begin
     // SAFETY: same contract.
     unsafe { Timestamps::new(this).find(value, begin, end, |o| o == Some(Ordering::Equal), |null| null) }
 }
-
-/// `size_t ArrayTimestamp::find_first_in_range(Timestamp from, Timestamp to,
-/// size_t start, size_t end) const`. Nulls are never in range.
-///
-/// # Safety
-/// `this` must be an attached `ArrayTimestamp` with at least `end` elements.
-pub unsafe extern "C" fn find_first_in_range(
-    this: *mut u8,
-    from: Timestamp,
-    to: Timestamp,
-    start: usize,
-    end: usize,
-) -> usize {
-    let leaf = Timestamps::new(this);
-    // SAFETY: every index is below the leaf's size.
-    unsafe {
-        let (lbound, ubound) = leaf.seconds.0.bounds();
-        if ubound < from.seconds || lbound > to.seconds {
-            return NPOS;
-        }
-        let in_range = |i| {
-            leaf.cmp(i, from).is_some_and(Ordering::is_ge) && leaf.cmp(i, to).is_some_and(Ordering::is_le)
-        };
-        (start..end).find(|&i| in_range(i)).unwrap_or(NPOS)
-    }
-}

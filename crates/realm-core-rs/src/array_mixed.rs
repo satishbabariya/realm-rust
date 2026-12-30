@@ -128,14 +128,6 @@ impl Word {
 }
 
 impl Mixed {
-    /// A value whose bytes are `bytes`, at most 16.
-    fn from_bytes(data_type: i32, bytes: &[u8]) -> Self {
-        let mut payload = [0; 16];
-        payload[..bytes.len()].copy_from_slice(bytes);
-        let v = u128::from_le_bytes(payload);
-        Mixed::new(data_type, [v as u64, (v >> 64) as u64])
-    }
-
     /// `DataType get_type() const` → `DataType(m_type - 1)`
     #[inline]
     fn get_type(&self) -> i32 {

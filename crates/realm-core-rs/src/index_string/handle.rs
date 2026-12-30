@@ -1,6 +1,5 @@
 //! `StringIndex` for the table that owns it.
 
-use crate::cluster::leaf::Leaf;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 
@@ -9,7 +8,9 @@ use super::{fulltext, ClusterColumn, InternalFindResult, OwnedArray, StringIndex
 use crate::abi::array::{construct_array_at, ArrayPtr};
 use crate::abi::layout as L;
 use crate::collection_parent::elem::StrE;
+use crate::cluster::Cluster;
 use crate::cxx::operator_new;
+use crate::leaf::Leaf;
 use crate::libstdcxx::StdVec;
 use crate::lst::Lst;
 use crate::types::{Mixed, StringData};
@@ -227,21 +228,10 @@ impl<'a> Index<'a> {
         unsafe { super::has_duplicate_values(self.0.as_ptr()) }
     }
 
-    /// `insert_bulk`: adds the values of a cluster.
-    ///
-    /// # Safety
-    /// As for [`fulltext::insert_bulk`].
-    pub(crate) unsafe fn insert_bulk(self, keys: *const u8, key_offset: u64, len: usize, values: Leaf<'_>) {
-        // SAFETY: same contract.
-        unsafe { fulltext::insert_bulk(self.0.as_ptr(), keys, key_offset, len, values) } // Throws
-    }
-
-    /// `insert_bulk_list`: adds the strings of the lists of a cluster.
-    ///
-    /// # Safety
-    /// As for [`fulltext::insert_bulk_list`].
-    pub(crate) unsafe fn insert_bulk_list(self, keys: *const u8, key_offset: u64, len: usize, refs: ArrayPtr) {
-        // SAFETY: same contract.
-        unsafe { fulltext::insert_bulk_list(self.0.as_ptr(), keys, key_offset, len, refs) } // Throws
+    /// `insert_bulk` or `insert_bulk_list`: adds the values of a cluster, or the strings of its lists. `leaf` has these values,
+    /// or the refs of the lists.
+    pub(crate) fn insert_cluster(self, cluster: &Cluster, leaf: &Leaf) {
+        // SAFETY: the index is attached. The refs of a column with an index are those of lists of strings.
+        unsafe { fulltext::insert_cluster(self.0.as_ptr(), cluster, leaf) } // Throws
     }
 }

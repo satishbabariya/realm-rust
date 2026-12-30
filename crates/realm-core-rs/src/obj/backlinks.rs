@@ -2,10 +2,10 @@
 //! have such a link. And what changes the links to an object that goes away or gets another key.
 
 use super::*;
-use crate::cluster::leaf::Leaf;
 use crate::collection_parent::elem::MixE;
 use crate::collection_parent::set_t::{Set, SetElem};
 use crate::dictionary::Dictionary;
+use crate::leaf::Leaf;
 use crate::libstdcxx::LocalVec;
 use crate::link_translator::{translate, LinkVisitor};
 use crate::lst::lnk_lst::LnkLst;
@@ -31,20 +31,11 @@ impl Obj {
         assert!(col_type(col) == CT_BACKLINK && table.leaf_ndx2colkey(col_idx(col) as usize) == col);
     }
 
-    /// Runs `read` with the leaf of a backlink column, and the row of the object in it.
-    fn with_backlinks<R>(&self, col: i64, read: impl FnOnce(Leaf, usize) -> R) -> R {
+    /// The leaf of a backlink column.
+    fn backlinks(&self, col: i64) -> Leaf {
         self.check_backlink_column(col);
         self.refresh(); // Throws
-        // SAFETY: the accessor is up to date, and the table has the column. This is its class.
-        unsafe { self.with_leaf(Kind::Backlink, col_idx(col), read) } // Throws
-    }
-
-    /// As [`with_backlinks`](Self::with_backlinks), for a change.
-    fn change_backlinks<R>(&self, col: i64, change: impl FnOnce(Leaf, usize) -> R) -> R {
-        self.check_backlink_column(col);
-        self.table().bump_content_version(); // Throws
-        // SAFETY: the table has the column, and this is its class.
-        unsafe { self.change_leaf(Kind::Backlink, col_idx(col), change) } // Throws
+        self.current_leaf(col_idx(col)) // Throws
     }
 
     /// `get_backlink_cnt(ColKey)`: there are none for a null key.
@@ -52,13 +43,13 @@ impl Obj {
         if col == COL_NULL {
             return 0;
         }
-        self.with_backlinks(col, |leaf, row| leaf.backlink_count(row)) // Throws
+        self.backlinks(col).backlinks().count(self.row.get()) // Throws
     }
 
     /// `get_backlink(ColKey, size_t)`. Panics if there are fewer backlinks.
     pub(crate) fn backlink(&self, col: i64, ndx: usize) -> i64 {
         self.table().check_column(col); // Throws
-        self.with_backlinks(col, |leaf, row| leaf.backlink(row, ndx)) // Throws
+        self.backlinks(col).backlinks().key(self.row.get(), ndx) // Throws
     }
 
     /// The backlink column for a column of links, or a null key if it can have no link to this table.
@@ -89,13 +80,11 @@ impl Obj {
     pub(crate) fn all_backlinks(&self, col: i64) -> LocalVec<i64> {
         self.checked_refresh(); // Throws
         self.table().check_column(col); // Throws
-        self.with_backlinks(col, |leaf, row| {
-            let count = leaf.backlink_count(row);
-            let mut keys = LocalVec::new();
-            keys.reserve(count); // Throws
-            (0..count).for_each(|ndx| keys.push(leaf.backlink(row, ndx))); // Throws
-            keys
-        }) // Throws
+        let origin_keys = self.backlinks(col).backlinks().keys(self.row.get()); // Throws
+        let mut keys = LocalVec::new();
+        keys.reserve(origin_keys.len()); // Throws
+        origin_keys.into_iter().for_each(|key| keys.push(key)); // Throws
+        keys
     }
 
     /// `has_backlinks(only_strong_links)`: only an embedded object has strong links to it.
@@ -107,12 +96,16 @@ impl Obj {
 
     /// `add_backlink(ColKey, ObjKey)`
     pub(crate) fn add_backlink(&self, col: i64, origin_key: i64) {
-        self.change_backlinks(col, |leaf, row| leaf.add_backlink(row, origin_key)) // Throws
+        self.check_backlink_column(col);
+        self.table().bump_content_version(); // Throws
+        self.change_leaf(col_idx(col), |leaf, row| leaf.backlinks_mut().add(row, origin_key)) // Throws
     }
 
     /// `remove_one_backlink(ColKey, ObjKey)`: whether this was the last backlink in the column.
     pub(crate) fn remove_one_backlink(&self, col: i64, origin_key: i64) -> bool {
-        self.change_backlinks(col, |leaf, row| leaf.remove_backlink(row, origin_key)) // Throws
+        self.check_backlink_column(col);
+        self.table().bump_content_version(); // Throws
+        self.change_leaf(col_idx(col), |leaf, row| leaf.backlinks_mut().remove_link(row, origin_key)) // Throws
     }
 
     /// The backlink column in the table of a target. One is added if there is none.
@@ -199,14 +192,11 @@ impl Obj {
     /// # Safety
     /// The table must have such a column. If it has a link, it must be this one.
     pub(super) unsafe fn nullify_mixed(&self, col: i64, link: ObjLink) {
-        // SAFETY: same contract.
-        let value: Mixed = unsafe { self.field(col_idx(col)) }; // Throws
+        let value = self.field(col_idx(col)); // Throws
         match value.data_type() {
             data_type::TYPED_LINK => {
-                // SAFETY: same contract. Null has no data.
-                unsafe {
-                    self.change_leaf(Kind::Mixed, col_idx(col), |leaf, row| leaf.set_mixed(row, Mixed::NULL)) // Throws
-                };
+                // SAFETY: null has no data.
+                self.change_leaf(col_idx(col), |leaf, row| unsafe { leaf.mixed_mut().set(row, &Mixed::NULL) }); // Throws
                 self.replicate_nullify(col); // Throws
             }
             data_type::DICTIONARY => {
@@ -320,8 +310,7 @@ impl LinkVisitor for LinkNullifier {
         dictionary.nullify(self.target); // Throws
     }
     fn link_property(&mut self, origin: &Obj, col: i64) {
-        // SAFETY: the table has the column, which has links. 0 is the null of the leaf.
-        unsafe { origin.change_leaf(Kind::Key, col_idx(col), |leaf, row| leaf.array().set(row, 0)) }; // Throws
+        origin.change_leaf(col_idx(col), |leaf, row| leaf.array_mut().set(row, 0)); // Throws
         origin.replicate_nullify(col); // Throws
     }
     fn mixed_property(&mut self, origin: &Obj, col: i64) {

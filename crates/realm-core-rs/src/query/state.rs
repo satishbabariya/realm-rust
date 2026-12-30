@@ -2,11 +2,12 @@
 //! `QueryStateSum`, `QueryStateMin` and `QueryStateMax`.
 
 use crate::abi::decimal::Decimal128;
-use crate::cluster::leaf::Leaf;
 use crate::cluster::Cluster;
+use crate::leaf::Leaf;
 use crate::libstdcxx::StdVec;
 use crate::mixed::{accumulate_numeric_to, compare};
 use crate::table::aggregates::Extreme;
+use crate::table::Table;
 use crate::types::{data_type, Mixed};
 
 const NULL_KEY: i64 = -1;
@@ -82,24 +83,28 @@ impl Best {
 }
 
 /// `QueryStateBase`
-///
 pub(crate) struct QueryState<'a> {
     collect: Collect<'a>,
     match_count: usize,
     limit: usize,
-    /// The number of rows in the cluster.
-    rows: usize,
-    /// The offset of the keys in the cluster, and their array if there is one.
-    key_offset: u64,
-    key_values: *const u8,
-    /// The values of the rows, for a sum or an extreme.
-    source: *const Leaf<'static>,
+    /// For a sum or an extreme, the column with the values, and its leaf in the cluster.
+    source: Option<(i64, Leaf)>,
 }
 
 impl<'a> QueryState<'a> {
+    /// `collect` must not be a sum or an extreme.
     pub(crate) fn new(limit: usize, collect: Collect<'a>) -> Self {
-        let (key_values, source) = (core::ptr::null(), core::ptr::null());
-        QueryState { collect, match_count: 0, limit, rows: 0, key_offset: 0, key_values, source }
+        QueryState { collect, match_count: 0, limit, source: None }
+    }
+
+    /// For a sum or an extreme of the values in a column.
+    pub(crate) fn of_values(table: &Table, column: i64, collect: Collect<'a>) -> Self {
+        QueryState { collect, match_count: 0, limit: usize::MAX, source: Some((column, table.new_leaf(column))) }
+    }
+
+    /// The column of a sum or an extreme.
+    pub(crate) fn column(&self) -> Option<i64> {
+        self.source.as_ref().map(|(column, _)| *column)
     }
 
     pub(crate) fn match_count(&self) -> usize {
@@ -118,49 +123,48 @@ impl<'a> QueryState<'a> {
         (self.collect, self.match_count)
     }
 
-    /// The matches are rows of the cluster now. A sum or an extreme needs the leaf with their values.
-    ///
-    /// # Safety
-    /// The cluster and the leaf must not change until this gets other ones, or the last call of [`match_row`](Self::match_row).
-    pub(crate) unsafe fn set_rows(&mut self, cluster: &Cluster, source: Option<&Leaf<'_>>) {
-        self.rows = cluster.len();
-        self.key_offset = cluster.offset();
-        self.key_values = cluster.key_array();
-        self.source = source.map_or(core::ptr::null(), |leaf| (&raw const *leaf).cast());
+    /// The matches are rows of this cluster now.
+    pub(crate) fn set_cluster(&mut self, cluster: &Cluster) {
+        if let Some((column, leaf)) = &mut self.source {
+            cluster.attach_leaf(*column, leaf); // Throws
+        }
     }
 
     /// A row of the cluster matches. Returns whether to go on.
     #[inline]
-    pub(crate) fn match_row(&mut self, ndx: usize) -> bool {
-        assert!(ndx < self.rows);
-        let (key_offset, key_values, source) = (self.key_offset, self.key_values, self.source);
-        let key = || {
-            // SAFETY: the array has a key for each row.
-            let key = if key_values.is_null() { ndx as u64 } else { unsafe { crate::array_unsigned::get(key_values.cast_mut(), ndx) } };
-            key.wrapping_add(key_offset) as i64
+    pub(crate) fn match_row(&mut self, cluster: &Cluster, row: usize) -> bool {
+        let value = match &self.source {
+            Some((_, leaf)) => leaf.get_any(row),
+            None => Mixed::NULL,
         };
-        // SAFETY: this is only called for a sum or an extreme, which has a leaf with a value for each row.
-        self.add(key, || unsafe { (*source).get_any(ndx) })
+        self.add(|| cluster.key(row), value)
     }
 
     /// An object matches that is not looked up in a cluster. Returns whether to go on.
     pub(crate) fn match_object(&mut self, key: i64, value: Mixed) -> bool {
-        self.add(|| key, || value)
+        self.add(|| key, value)
+    }
+
+    /// Counts this many matches, if only their number is kept. Returns whether it is.
+    pub(crate) fn count_all(&mut self, len: usize) -> bool {
+        let is_count = matches!(self.collect, Collect::Count);
+        if is_count {
+            self.match_count += len.min(self.limit - self.match_count);
+        }
+        is_count
     }
 
     #[inline]
-    fn add(&mut self, key: impl FnOnce() -> i64, value: impl FnOnce() -> Mixed) -> bool {
+    fn add(&mut self, key: impl FnOnce() -> i64, value: Mixed) -> bool {
         match &mut self.collect {
             Collect::Count => {}
             Collect::Keys(keys) => keys.push(key()),
             Collect::Sum(total) => {
-                let value = value();
                 if value.is_null() || !total.add(&value) {
                     return true;
                 }
             }
             Collect::Best(best) => {
-                let value = value();
                 if value.is_null() || !best.is_better(&value) {
                     return true;
                 }

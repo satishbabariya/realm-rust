@@ -521,21 +521,6 @@ pub unsafe extern "C" fn get_from_header(header: *const u8, ndx: usize) -> i64 {
     unsafe { get_direct_w(header.add(HEADER_SIZE), header_at(header).width(), ndx) }
 }
 
-#[repr(C)]
-pub struct PairI64 {
-    pub(crate) first: i64,
-    pub(crate) second: i64,
-}
-
-/// `static std::pair<int64_t, int64_t> Array::get_two(const char* header, size_t ndx) noexcept`
-///
-/// # Safety
-/// `header` must point to a readable node with more than `ndx + 1` elements.
-pub unsafe extern "C" fn get_two(header: *const u8, ndx: usize) -> PairI64 {
-    // SAFETY: both elements are inside the payload.
-    unsafe { PairI64 { first: get_from_header(header, ndx), second: get_from_header(header, ndx + 1) } }
-}
-
 /// `size_t Array::lower_bound_int(int64_t) const noexcept`
 ///
 /// # Safety

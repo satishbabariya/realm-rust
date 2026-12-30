@@ -1,10 +1,9 @@
 //! The members of `Obj` under their C++ names. Those with a Rust name have callers in modules that
 //! still use raw pointers. New code should use the methods.
 
-use super::get::OptObjectId;
 use super::*;
 use crate::array_fixed_bytes::Opt;
-use crate::uuid::UuidV;
+use crate::leaf::Real;
 
 /// `std::optional<ObjectId>` or a `UUID`, which C++ returns in two registers.
 pub use crate::array_fixed_bytes::R2;
@@ -106,71 +105,75 @@ macro_rules! getters {
     )*};
 }
 
-getters! {
-        get_t_opt_int -> OptI64 = |obj, idx| {
-            // SAFETY: the callers know the type of the column.
-            let value: Option<i64> = unsafe { obj.field(idx) };
-            value.map_or(OptI64::NONE, OptI64::some)
-        };
-        get_t_opt_bool -> OptBool = |obj, idx| {
-            // SAFETY: as above.
-            let value: Option<bool> = unsafe { obj.field(idx) };
-            OptBool { v: value.unwrap_or_default().into(), engaged: value.is_some() }
-        };
-        get_t_string -> StringData = Obj::string_field;
-        get_t_binary -> BinaryData = Obj::binary_field;
-        get_t_timestamp -> Timestamp = Obj::field;
-        get_t_decimal -> Decimal128 = Obj::field;
-        get_t_opt_object_id -> R2 = |obj, idx| {
-            // SAFETY: as above.
-            let OptObjectId(value) = unsafe { obj.field(idx) };
-            value
-        };
-        get_t_key -> i64 = Obj::link_field;
+/// A value with a double or a float.
+fn real_bits<T: Real>(value: Mixed) -> u64 {
+    if value.is_null() { T::NULL.bits() } else { value.w[0] }
 }
-getters! { get_t_float -> f32 = Obj::field; }
-getters! { get_t_double -> f64 = Obj::field; }
 
-/// The value of a nullable column for a `get<T>` that cannot return null.
-fn not_null<T>(value: Option<T>) -> T {
-    // C++ has this text for `bool` too.
-    value.unwrap_or_else(|| throw_illegal_operation(b"Obj::get<int64_t> cannot return null")) // Throws
+getters! {
+    get_t_opt_int -> OptI64 = |obj, idx| {
+        let value = obj.field(idx);
+        if value.is_null() { OptI64::NONE } else { OptI64::some(value.int_val()) }
+    };
+    get_t_opt_bool -> OptBool = |obj, idx| {
+        let value = obj.field(idx);
+        OptBool { v: value.w[0] as u8, engaged: !value.is_null() }
+    };
+    get_t_string -> StringData = Obj::string_field;
+    get_t_binary -> BinaryData = Obj::binary_field;
+    get_t_timestamp -> Timestamp = |obj, idx| {
+        let value = obj.field(idx);
+        Timestamp { seconds: value.w[0] as i64, nanoseconds: value.w[1] as i32, is_null: value.is_null() }
+    };
+    get_t_decimal -> Decimal128 = |obj, idx| {
+        let value = obj.field(idx);
+        if value.is_null() { Decimal128::null() } else { Decimal128 { w: value.w } }
+    };
+    get_t_opt_object_id -> R2 = |obj, idx| {
+        let value = obj.field(idx);
+        let [lo, hi] = value.w;
+        R2 { lo, hi: hi | u64::from(!value.is_null()) << 32 }
+    };
+    get_t_key -> i64 = Obj::link_field;
+    get_t_float -> f32 = |obj, idx| f32::from_bits(real_bits::<f32>(obj.field(idx)) as u32);
+    get_t_double -> f64 = |obj, idx| f64::from_bits(real_bits::<f64>(obj.field(idx)));
+}
+
+/// The value of a column for a `get<T>` that cannot return null.
+fn not_null(value: Mixed) -> Mixed {
+    if value.is_null() {
+        // C++ has this text for `bool` too.
+        throw_illegal_operation(b"Obj::get<int64_t> cannot return null") // Throws
+    }
+    value
 }
 
 member!(
     /// `int64_t Obj::_get<int64_t>(ColKey::Idx) const`
     get_int(obj, idx: u32) -> i64 {
-        // SAFETY: the contract of this function.
-        unsafe { obj.int_field(idx) }
+        obj.int_field(idx)
     }
 );
 member!(
     /// `int64_t Obj::get<int64_t>(ColKey) const`
     get_t_int(obj, col: i64) -> i64 {
         obj.table().check_column(col); // Throws
-        // SAFETY: the contract of this function. The table has the column.
-        unsafe {
-            if col_has(col, ATTR_NULLABLE) { not_null(obj.field(col_idx(col))) } else { obj.int_field(col_idx(col)) }
-        }
+        not_null(obj.field(col_idx(col))).int_val()
     }
 );
 member!(
     /// `bool Obj::get<bool>(ColKey) const`
     get_t_bool(obj, col: i64) -> bool {
         obj.table().check_column(col); // Throws
-        // SAFETY: the contract of this function. The table has the column.
-        unsafe {
-            if col_has(col, ATTR_NULLABLE) { not_null(obj.field(col_idx(col))) } else { obj.field(col_idx(col)) }
-        }
+        not_null(obj.field(col_idx(col))).w[0] as u8 != 0
     }
 );
 member!(
     /// `std::optional<UUID> Obj::get<std::optional<UUID>>(ColKey) const`
     get_t_opt_uuid(obj, col: i64) => Opt<16> {
         obj.table().check_column(col); // Throws
-        // SAFETY: the contract of this function. The table has the column.
-        let value: Option<UuidV> = unsafe { obj.field(col_idx(col)) }; // Throws
-        value.map(|value| value.bytes).into()
+        let value = obj.field(col_idx(col)); // Throws
+        (!value.is_null()).then(|| value.payload_bytes()).into()
     }
 );
 
@@ -178,8 +181,7 @@ member!(
     /// `Mixed Obj::get<Mixed>(ColKey) const`
     get_t_mixed(obj, col: i64) => Mixed {
         obj.table().check_column(col); // Throws
-        // SAFETY: the contract of this function. The table has the column.
-        unsafe { obj.mixed_field(col_idx(col)) }
+        obj.mixed_field(col_idx(col))
     }
 );
 

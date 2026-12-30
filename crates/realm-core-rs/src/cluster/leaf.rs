@@ -1,11 +1,5 @@
-//! Leaf column accessors built on the Rust stack, the way `cluster.cpp` builds
-//! `T arr(m_alloc);` for each column type in `do_create`, `do_insert_row`,
-//! `do_insert_column`, `do_move`, `do_erase` and `dump_objects`.
-//!
-//! An accessor has the size of the C++ class, because the query code has them in objects with C++
-//! layouts, but no vtables: [`Leaf`] selects the functions by the [`Kind`]. It is never moved. Composite
-//! leaves (`ArrayString`, `ArrayBinary`, `ArrayMixed`, `ArrayTimestamp`) have constructors and
-//! destructors of their own.
+//! The leaf accessors in a tree of values and in the expressions of a query, which have the size of the C++ class but no vtables:
+//! [`Leaf`] selects the functions by the [`Kind`]. They are never moved. Everything else uses [`crate::leaf`].
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -15,40 +9,13 @@ use core::mem::offset_of;
 use core::ptr;
 
 use crate::abi::array::{construct_array_at, create_static, translate, Array, ArrayCell, ArrayPtr, MemRef};
-use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
-use crate::array_fixed_bytes::{object_id, uuid, Opt};
+use crate::array_fixed_bytes::{object_id, uuid};
 use crate::array_integer::NullableInts;
 use crate::basic_array::BasicArray;
 use crate::cluster_tree::ClusterTree;
-use crate::types::{data_type, BinaryData, Mixed, StringData, Timestamp};
+pub(crate) use crate::leaf::Kind;
 use crate::{array_backlink, array_binary, array_decimal128, array_integer, array_mixed, array_string, array_timestamp};
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Kind {
-    Int,
-    IntNull,
-    BoolNull,
-    Float,
-    Double,
-    String,
-    Binary,
-    Mixed,
-    Timestamp,
-    Decimal,
-    ObjectIdNull,
-    UuidNull,
-    Key,
-    TypedLink,
-    Backlink,
-    Ref,
-    /// A bool that is not null, which a cluster itself reads as [`Kind::BoolNull`].
-    Bool,
-    /// An `ObjectId` that is not null, which a cluster itself reads as [`Kind::ObjectIdNull`].
-    ObjectId,
-    /// A `UUID` that is not null, which a cluster itself reads as [`Kind::UuidNull`].
-    Uuid,
-}
 
 impl Kind {
     /// `sizeof` the class.
@@ -69,44 +36,6 @@ impl Kind {
             | Kind::TypedLink
             | Kind::Backlink => size_of::<PayloadFirst>(),
         }
-    }
-}
-
-/// Storage for one leaf accessor (`ArrayMixed`, 1080 bytes, is the largest).
-#[repr(C, align(16))]
-pub(crate) struct LeafBuf {
-    buf: [u64; 136],
-    /// The class of the accessor in `buf`, if there is one.
-    kind: Option<Kind>,
-}
-const _: () = assert!(L::ArrayMixed_SIZE <= 136 * 8 && L::ArrayString_SIZE <= 136 * 8);
-const _: () = assert!(L::ArrayTimestamp_SIZE <= 136 * 8 && L::ArrayBinary_SIZE <= 136 * 8);
-
-impl LeafBuf {
-    pub(crate) fn new() -> Self {
-        LeafBuf { buf: [0; 136], kind: None }
-    }
-
-    /// `T arr(alloc);`, which is not attached. It replaces an accessor that is there without a
-    /// call of its destructor.
-    ///
-    /// # Safety
-    /// `alloc` must be a valid allocator that outlives the buffer. The buffer must stay in place
-    /// from now on.
-    pub(crate) unsafe fn construct(&mut self, kind: Kind, alloc: *const u8) -> Leaf<'_> {
-        let p = self.buf.as_mut_ptr().cast::<u8>();
-        // SAFETY: same contract. The buffer has room for every class.
-        unsafe {
-            construct_at(p, kind, alloc);
-            self.kind = Some(kind);
-            Leaf::from_ptr(p, kind)
-        }
-    }
-
-    /// The accessor, if there is one.
-    pub(crate) fn leaf(&self) -> Option<Leaf<'_>> {
-        // SAFETY: this is the class of the accessor.
-        self.kind.map(|kind| unsafe { Leaf::from_ptr(self.buf.as_ptr().cast_mut().cast(), kind) })
     }
 }
 
@@ -160,16 +89,6 @@ pub(crate) unsafe fn destroy_at(p: *mut u8, kind: Kind) {
     }
 }
 
-impl Drop for LeafBuf {
-    fn drop(&mut self) {
-        if let Some(kind) = self.kind {
-            // SAFETY: there is an accessor of this class, in the place where it was constructed, and
-            // nothing uses it after this.
-            unsafe { destroy_at(self.buf.as_mut_ptr().cast(), kind) }
-        }
-    }
-}
-
 /// A class with the bases `Array` and `ArrayPayload`, and no members.
 #[repr(C)]
 struct ArrayFirst {
@@ -197,27 +116,7 @@ const _: () = assert!(offset_of!(PayloadFirst, array) == 8);
 pub(crate) struct Leaf<'a> {
     p: *mut u8,
     kind: Kind,
-    accessor: PhantomData<&'a LeafBuf>,
-}
-
-/// The value for null in an `ArrayBoolNull`.
-const BOOL_NULL: i64 = 3;
-static EMPTY: u8 = 0;
-
-fn default_string(nullable: bool) -> StringData {
-    if nullable {
-        StringData::NULL
-    } else {
-        StringData { data: &EMPTY, size: 0 }
-    }
-}
-
-fn default_binary(nullable: bool) -> BinaryData {
-    if nullable {
-        BinaryData::NULL
-    } else {
-        BinaryData { data: &EMPTY, size: 0 }
-    }
+    accessor: PhantomData<&'a ()>,
 }
 
 impl<'a> Leaf<'a> {
@@ -381,22 +280,6 @@ impl<'a> Leaf<'a> {
         }
     }
 
-    /// `arr.init_from_parent()`
-    ///
-    /// # Safety
-    /// There must be a parent.
-    pub(crate) unsafe fn init_from_parent(self) {
-        // SAFETY: same contract. The parent holds a ref to a leaf of this class.
-        unsafe {
-            match self.kind {
-                Kind::IntNull => array_integer::init_from_parent(self.p),
-                Kind::String => array_string::init_from_parent(self.p),
-                Kind::Binary => array_binary::init_from_parent(self.p),
-                _ => self.init_from_ref(self.base().get_ref_from_parent()),
-            }
-        }
-    }
-
     /// `set_spec<T>(arr, col_ndx)`: only `ArrayString` has a spec.
     ///
     /// # Safety
@@ -440,253 +323,6 @@ impl<'a> Leaf<'a> {
         assert!(self.is_attached());
         // SAFETY: the array is valid.
         unsafe { self.base().r#ref() }
-    }
-
-    /// `arr.insert(ndx, value.is_null() ? T::default_value(nullable) : value.get<U>())`
-    /// (`do_insert_row<T>`). A `Kind::Backlink` or `Kind::Ref` leaf gets 0.
-    ///
-    /// # Safety
-    /// A value that is not null must be of the type for this class, which must not be `Mixed`,
-    /// `Key` or `TypedLink`. The data of a string or a binary must be readable.
-    pub(crate) unsafe fn insert_value(self, ndx: usize, value: &Mixed, nullable: bool) {
-        if value.is_null() {
-            return self.insert_default(ndx, nullable); // Throws
-        }
-        assert!(ndx <= self.len());
-        let [a, b] = value.w;
-        // SAFETY: same contract. The accessor is attached and has at least `ndx` elements.
-        unsafe {
-            match self.kind {
-                Kind::Int => self.base().insert(ndx, a as i64), // Throws
-                Kind::IntNull => self.nullable_ints().insert(ndx, Some(a as i64)), // Throws
-                Kind::Bool | Kind::BoolNull => self.base().insert(ndx, i64::from(a as u8 != 0)), // Throws
-                Kind::Float => self.floats().insert(ndx, f32::from_bits(a as u32)), // Throws
-                Kind::Double => self.doubles().insert(ndx, f64::from_bits(a)), // Throws
-                Kind::String => {
-                    array_string::insert(self.p, ndx, StringData { data: a as *const u8, size: b as usize }) // Throws
-                }
-                Kind::Binary => {
-                    array_binary::insert(self.p, ndx, BinaryData { data: a as *const u8, size: b as usize }) // Throws
-                }
-                Kind::Timestamp => {
-                    let is_null = (b >> 32) as u8 != 0;
-                    let value = Timestamp { seconds: a as i64, nanoseconds: b as i32, is_null };
-                    array_timestamp::insert(self.p, ndx, value) // Throws
-                }
-                Kind::Decimal => array_decimal128::insert(self.p, ndx, Decimal128 { w: [a, b] }), // Throws
-                Kind::ObjectId | Kind::ObjectIdNull => {
-                    let bytes = value.payload_bytes().first_chunk::<12>().copied();
-                    object_id::null_insert(self.p, ndx, &Opt::from(bytes)) // Throws
-                }
-                Kind::Uuid | Kind::UuidNull => uuid::null_insert(self.p, ndx, &Opt::from(Some(value.payload_bytes()))), // Throws
-                Kind::Backlink | Kind::Ref => self.base().insert(ndx, 0), // Throws
-                Kind::Mixed | Kind::Key | Kind::TypedLink => unreachable!(),
-            }
-        }
-    }
-
-    /// `arr.set(ndx, value.get<U>())`, or `arr.set_null(ndx)` for null.
-    ///
-    /// # Safety
-    /// As for [`insert_value`](Self::insert_value). This must not be a leaf of backlinks or refs. Null
-    /// must be a value that the class has.
-    pub(crate) unsafe fn set_value(self, ndx: usize, value: &Mixed) {
-        assert!(ndx < self.len());
-        let is_null = value.is_null();
-        let [a, b] = value.w;
-        // SAFETY: same contract. The accessor is attached and has the element.
-        unsafe {
-            match self.kind {
-                Kind::Int if !is_null => self.array().set(ndx, a as i64), // Throws
-                Kind::IntNull => self.nullable_ints().set(ndx, (!is_null).then_some(a as i64)), // Throws
-                Kind::Bool | Kind::BoolNull => {
-                    self.array().set(ndx, if is_null { BOOL_NULL } else { i64::from(a as u8 != 0) }); // Throws
-                }
-                Kind::Float => {
-                    self.floats().set_nullable(ndx, (!is_null).then_some(f32::from_bits(a as u32))); // Throws
-                }
-                Kind::Double => self.doubles().set_nullable(ndx, (!is_null).then_some(f64::from_bits(a))), // Throws
-                Kind::String => {
-                    let text = StringData { data: a as *const u8, size: b as usize };
-                    array_string::set(self.p, ndx, if is_null { StringData::NULL } else { text }) // Throws
-                }
-                Kind::Binary => {
-                    let data = BinaryData { data: a as *const u8, size: b as usize };
-                    array_binary::set(self.p, ndx, if is_null { BinaryData::NULL } else { data }) // Throws
-                }
-                Kind::Timestamp if is_null => self.timestamps().0.set(ndx, None), // Throws
-                Kind::Timestamp => {
-                    let value = Timestamp { seconds: a as i64, nanoseconds: b as i32, is_null: false };
-                    array_timestamp::set(self.p, ndx, value) // Throws
-                }
-                Kind::Decimal => {
-                    let value = if is_null { Decimal128::null() } else { Decimal128 { w: [a, b] } };
-                    array_decimal128::set(self.p, ndx, value) // Throws
-                }
-                Kind::ObjectId | Kind::ObjectIdNull if is_null => object_id::null_set_null(self.p, ndx), // Throws
-                Kind::ObjectId | Kind::ObjectIdNull => {
-                    let bytes = value.payload_bytes();
-                    object_id::set(self.p, ndx, bytes.first_chunk::<12>().expect("there are 16 bytes")) // Throws
-                }
-                Kind::Uuid | Kind::UuidNull if is_null => uuid::null_set_null(self.p, ndx), // Throws
-                Kind::Uuid | Kind::UuidNull => uuid::set(self.p, ndx, &value.payload_bytes()), // Throws
-                Kind::Int | Kind::Mixed | Kind::Key | Kind::TypedLink | Kind::Backlink | Kind::Ref => unreachable!(),
-            }
-        }
-    }
-
-    /// `arr.get_any(ndx)`. A string or a binary value points to its data in the leaf.
-    pub(crate) fn get_any(self, ndx: usize) -> Mixed {
-        assert!(ndx < self.len());
-        let bool_value = |value: i64| Mixed::from_bool(value != 0);
-        let mut value = Mixed::NULL;
-        // SAFETY: the accessor is attached, of this class and has the element.
-        unsafe {
-            match self.kind {
-                Kind::Int | Kind::Backlink => return Mixed::from_int(self.base().get(ndx)),
-                Kind::IntNull => return self.nullable_ints().get(ndx).map_or(Mixed::NULL, Mixed::from_int),
-                Kind::Bool => return bool_value(self.base().get(ndx)),
-                Kind::BoolNull => match self.base().get(ndx) {
-                    BOOL_NULL => {}
-                    element => return bool_value(element),
-                },
-                Kind::Float => {
-                    let number = self.floats().get_nullable(ndx);
-                    return number.map_or(Mixed::NULL, |v| Mixed::new(data_type::FLOAT, [v.to_bits().into(), 0]));
-                }
-                Kind::Double => return self.doubles().get_nullable(ndx).map_or(Mixed::NULL, Mixed::from_double),
-                Kind::Timestamp => {
-                    let (seconds, nanoseconds) = self.timestamps();
-                    if let Some(seconds) = seconds.get(ndx) {
-                        let nanoseconds = nanoseconds.get(ndx) as u32;
-                        return Mixed::new(data_type::TIMESTAMP, [seconds as u64, nanoseconds.into()]);
-                    }
-                }
-                Kind::Key => match self.base().get(ndx) {
-                    0 => {}
-                    key => return Mixed::new(data_type::LINK, [(key - 1) as u64, 0]),
-                },
-                Kind::String => _ = array_string::get_any(&mut value, self.p, ndx),
-                Kind::Binary => _ = array_binary::get_any(&mut value, self.p, ndx),
-                Kind::Mixed => _ = array_mixed::get(&mut value, self.p, ndx),
-                Kind::Decimal => _ = array_decimal128::get_any(&mut value, self.p, ndx),
-                Kind::ObjectId => _ = object_id::get_any(&mut value, self.p, ndx),
-                Kind::ObjectIdNull => _ = object_id::null_get_any(&mut value, self.p, ndx),
-                Kind::Uuid => _ = uuid::get_any(&mut value, self.p, ndx),
-                Kind::UuidNull => _ = uuid::null_get_any(&mut value, self.p, ndx),
-                Kind::TypedLink | Kind::Ref => unreachable!("no caller asks for these"),
-            }
-        }
-        value
-    }
-
-    /// `ArrayMixed::get(ndx)`. The data of a string or a binary is in the leaf.
-    pub(crate) fn get_mixed(self, ndx: usize) -> Mixed {
-        self.check_element(Kind::Mixed, ndx);
-        let mut value = Mixed::NULL;
-        // SAFETY: the accessor is attached, of this class and has the element.
-        unsafe { array_mixed::get(&mut value, self.p, ndx) };
-        value
-    }
-
-    /// `ArrayMixed::set(ndx, value)`
-    ///
-    /// # Safety
-    /// The data of a string or a binary must be readable. A collection must have the ref of one, or 0.
-    pub(crate) unsafe fn set_mixed(self, ndx: usize, value: Mixed) {
-        self.check_element(Kind::Mixed, ndx);
-        // SAFETY: same contract. The rest is as in `get_mixed`.
-        unsafe { array_mixed::set(self.p, ndx, value) } // Throws
-    }
-
-    /// `ArrayMixed::set_key(ndx, key)`: the key of a nested collection.
-    pub(crate) fn set_key(self, ndx: usize, key: i64) {
-        self.check_element(Kind::Mixed, ndx);
-        // SAFETY: as in `get_mixed`.
-        unsafe { array_mixed::set_key(self.p, ndx, key) } // Throws
-    }
-
-    /// `ArrayBacklink::get_backlink_count(ndx)`
-    pub(crate) fn backlink_count(self, ndx: usize) -> usize {
-        self.check_element(Kind::Backlink, ndx);
-        // SAFETY: as in `get_mixed`.
-        unsafe { array_backlink::get_backlink_count(self.p, ndx) }
-    }
-
-    /// `ArrayBacklink::get_backlink(ndx, index)`
-    pub(crate) fn backlink(self, ndx: usize, index: usize) -> i64 {
-        assert!(index < self.backlink_count(ndx));
-        // SAFETY: as in `get_mixed`. There is a backlink at the index.
-        unsafe { array_backlink::get_backlink(self.p, ndx, index) } // Throws
-    }
-
-    /// `ArrayBacklink::add(ndx, key)`
-    pub(crate) fn add_backlink(self, ndx: usize, key: i64) {
-        self.check_element(Kind::Backlink, ndx);
-        // SAFETY: as in `get_mixed`.
-        unsafe { array_backlink::add(self.p, ndx, key) } // Throws
-    }
-
-    /// `ArrayBacklink::remove(ndx, key)`: whether this was the last backlink.
-    pub(crate) fn remove_backlink(self, ndx: usize, key: i64) -> bool {
-        self.check_element(Kind::Backlink, ndx);
-        // SAFETY: as in `get_mixed`.
-        unsafe { array_backlink::remove(self.p, ndx, key) } // Throws
-    }
-
-    /// Panics if the class is another one, or there is no such element.
-    fn check_element(self, kind: Kind, ndx: usize) {
-        assert!(self.kind == kind && ndx < self.len());
-    }
-
-    /// `arr.insert(ndx, T::default_value(nullable))`: null, or zero, false or empty.
-    fn insert_default(self, ndx: usize, nullable: bool) {
-        assert!(ndx <= self.len());
-        // SAFETY: the accessor is attached, of this class and has at least `ndx` elements.
-        unsafe {
-            match self.kind {
-                Kind::Int | Kind::Key | Kind::Backlink | Kind::Ref => self.base().insert(ndx, 0), // Throws
-                Kind::IntNull => self.nullable_ints().insert(ndx, (!nullable).then_some(0)), // Throws
-                Kind::Bool | Kind::BoolNull => self.base().insert(ndx, if nullable { BOOL_NULL } else { 0 }), // Throws
-                Kind::Float => self.floats().insert_nullable(ndx, (!nullable).then_some(0.0)), // Throws
-                Kind::Double => self.doubles().insert_nullable(ndx, (!nullable).then_some(0.0)), // Throws
-                Kind::String => array_string::insert(self.p, ndx, default_string(nullable)), // Throws
-                Kind::Binary => array_binary::insert(self.p, ndx, default_binary(nullable)), // Throws
-                Kind::Mixed => array_mixed::insert(self.p, ndx, Mixed::NULL), // Throws
-                Kind::Timestamp => {
-                    let value = Timestamp { seconds: 0, nanoseconds: 0, is_null: nullable };
-                    array_timestamp::insert(self.p, ndx, value) // Throws
-                }
-                Kind::Decimal => {
-                    let value = if nullable { Decimal128::null() } else { Decimal128::from_int(0) };
-                    array_decimal128::insert(self.p, ndx, value) // Throws
-                }
-                Kind::ObjectId | Kind::ObjectIdNull => {
-                    object_id::null_insert(self.p, ndx, &Opt::from((!nullable).then_some([0; 12]))) // Throws
-                }
-                Kind::Uuid | Kind::UuidNull => {
-                    uuid::null_insert(self.p, ndx, &Opt::from((!nullable).then_some([0; 16]))) // Throws
-                }
-                Kind::TypedLink => {
-                    self.base().insert(2 * ndx, 0); // Throws
-                    self.base().insert(2 * ndx + 1, 0); // Throws
-                }
-            }
-        }
-    }
-
-    /// `arr.add(T::default_value(nullable))` (`do_insert_column<T>`).
-    pub(crate) fn add_default(self, nullable: bool) {
-        let len = self.len();
-        // SAFETY: the accessor is attached and of this class.
-        unsafe {
-            match self.kind {
-                Kind::String => array_string::add(self.p, default_string(nullable)), // Throws
-                Kind::Binary => array_binary::add(self.p, default_binary(nullable)), // Throws
-                Kind::Mixed => array_mixed::add(self.p, Mixed::NULL), // Throws
-                _ => self.insert_default(len, nullable), // Throws
-            }
-        }
     }
 
     /// `values.erase(ndx)` (`do_erase<T>`).

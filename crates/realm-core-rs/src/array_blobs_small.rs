@@ -25,10 +25,9 @@ use core::ops::Range;
 use core::slice;
 
 use crate::abi::array::{
-    construct_array_at, create_static, stack_array, translate, ArrayPtr, MemRef, HEADER_SIZE,
+    construct_array_at, create_static, stack_array, ArrayPtr, MemRef,
 };
 use crate::abi::layout as L;
-use crate::array::{get_from_header, get_two};
 use crate::array_blob::{self, BinaryData};
 
 const _: () = {
@@ -327,35 +326,6 @@ pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
         leaf.offsets.erase(ndx);
         leaf.shift_offsets(ndx, diff);
         leaf.nulls.erase(ndx);
-    }
-}
-
-/// `static BinaryData ArraySmallBlobs::get(const char* header, size_t ndx,
-/// Allocator&) noexcept`: reads the leaf without attaching any accessor.
-///
-/// # Safety
-/// `header` must be the root node of a small-blobs leaf with more than `ndx`
-/// elements, in memory that `alloc`, a valid allocator, manages.
-pub unsafe extern "C" fn get_static(header: *const u8, ndx: usize, alloc: *const u8) -> BinaryData {
-    // SAFETY: the root holds the refs of the offsets, the blob and the nulls; the
-    // offsets are positions inside the blob.
-    unsafe {
-        let nulls_header = translate(alloc, get_from_header(header, 2) as usize);
-        if get_from_header(nulls_header, ndx) != 0 {
-            return BinaryData::NULL;
-        }
-
-        let refs = get_two(header, 0);
-        let offsets_header = translate(alloc, refs.first as usize);
-        let blob_header = translate(alloc, refs.second as usize);
-        let (begin, end) = if ndx != 0 {
-            let p = get_two(offsets_header, ndx - 1);
-            (p.first as usize, p.second as usize)
-        } else {
-            (0, get_from_header(offsets_header, ndx) as usize)
-        };
-        // ArrayBlob::get(header, pos) = get_data_from_header(header) + pos
-        BinaryData { data: blob_header.add(HEADER_SIZE).add(begin), size: end - begin }
     }
 }
 
