@@ -420,8 +420,8 @@ pub(crate) struct ResultsHandle {
     pub(crate) results: [u64; RESULTS_SIZE / 8],
 }
 /// `sizeof(Results)`.
-const RESULTS_SIZE: usize = 0x2d0;
-const _: () = assert!(size_of::<ResultsHandle>() == 0x2e0 && offset_of!(ResultsHandle, results) == 0x10);
+const RESULTS_SIZE: usize = size_of::<crate::object_store::results::Results>();
+const _: () = assert!(RESULTS_SIZE % 8 == 0 && offset_of!(ResultsHandle, results) == 0x10);
 
 /// The handle's `Results`.
 pub(crate) fn results_of(h: *const u8) -> *mut u8 {
@@ -433,7 +433,7 @@ pub(crate) fn results_of(h: *const u8) -> *mut u8 {
 /// `WrapC` base, the `Results` moved in, then the vptr.
 ///
 /// # Safety
-/// `h` is a fresh 0x2e0-byte block and `arg` a live `Results`.
+/// `h` is a fresh `size_of::<ResultsHandle>()`-byte block and `arg` a live `Results`.
 pub(crate) unsafe fn results_handle_init(h: *mut u8, arg: *mut u8) {
     // SAFETY: caller contract.
     unsafe {
@@ -484,7 +484,7 @@ impl Drop for StackResults {
 /// is destroyed with its scope.
 ///
 /// # Safety
-/// `arg` holds a live `Results`; `g` is a 0x2e0-byte allocation.
+/// `arg` holds a live `Results`; `g` is a `size_of::<ResultsHandle>()`-byte allocation.
 pub(crate) unsafe fn new_results_handle(g: NewHandle, arg: &mut StackResults) -> *mut u8 {
     let h = g.release();
     // SAFETY: `h` is unconstructed and `arg` live.
@@ -520,7 +520,7 @@ unsafe extern "C-unwind" fn realm_rs_h_results_d1(this: *mut u8) {
 /// `this` is a heap `realm_results`.
 #[no_mangle]
 unsafe extern "C-unwind" fn realm_rs_h_results_d0(this: *mut u8) {
-    // SAFETY: forwarded caller contract; the 0x2e0-byte block is freed after.
+    // SAFETY: forwarded caller contract; the handle's block is freed after.
     unsafe {
         realm_rs_h_results_d1(this);
         operator_delete(this, size_of::<ResultsHandle>());

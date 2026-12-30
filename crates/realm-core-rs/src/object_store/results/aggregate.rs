@@ -162,7 +162,7 @@ unsafe fn aggregate(ret: *mut OptMixed, r: *mut u8, col: i64, a: Agg) -> *mut Op
     unsafe {
         let _lock = ResultsLock::new(r);
         results_validate_read(r);
-        if !const_table_ref_bool(r.add(R_TABLE).cast()) && collection(r).is_null() {
+        if !const_table_ref_bool(field!(r, table).cast()) && collection(r).is_null() {
             (*ret).engaged = 0;
             return ret;
         }
@@ -170,8 +170,8 @@ unsafe fn aggregate(ret: *mut OptMixed, r: *mut u8, col: i64, a: Agg) -> *mut Op
         let mut res = MaybeUninit::<OptMixed>::uninit();
         let rp = res.as_mut_ptr();
         match mode(r) {
-            MODE_TABLE => on_table(rp, const_table_ref_deref(r.add(R_TABLE).cast()), col, a),
-            MODE_QUERY => on_query(rp, r.add(R_QUERY), col, a),
+            MODE_TABLE => on_table(rp, const_table_ref_deref(field!(r, table).cast()), col, a),
+            MODE_QUERY => on_query(rp, field!(r, query), col, a),
             MODE_COLLECTION => {
                 if !is_object_type(results_do_get_type(r)) {
                     let coll = collection(r);
@@ -193,7 +193,7 @@ unsafe fn aggregate(ret: *mut OptMixed, r: *mut u8, col: i64, a: Agg) -> *mut Op
                     on_query(rp, q.0, col, a);
                 }
             }
-            _ => on_table_view(rp, r.add(R_TV), col, a),
+            _ => on_table_view(rp, field!(r, table_view), col, a),
         }
         // A disengaged result writes only `engaged`.
         if (*rp).engaged != 0 {
@@ -215,7 +215,7 @@ unsafe fn aggregate(ret: *mut OptMixed, r: *mut u8, col: i64, a: Agg) -> *mut Op
             let table = const_table_ref_deref(&tr);
             unsupported_operation(coll_col_key(coll), table, a.name())
         } else {
-            unsupported_operation(col, const_table_ref_deref(r.add(R_TABLE).cast()), a.name())
+            unsupported_operation(col, const_table_ref_deref(field!(r, table).cast()), a.name())
         }
     }
 }

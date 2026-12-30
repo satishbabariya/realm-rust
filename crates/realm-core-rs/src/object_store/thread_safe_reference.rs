@@ -11,7 +11,7 @@ use super::collection::{Accessor, Collection, Kind};
 use super::object::Object;
 use super::results::access::results_get_type;
 use super::results::core_impl::{results_collection_c1, results_default_c1, results_query_c1};
-use super::results::{R_COLLECTION, R_ORDERING, R_REALM};
+use super::results::rp;
 use super::results_notifier::{Ordering, QueryBox};
 use super::shared_realm::coordinator::RealmCoordinator;
 use super::shared_realm::{Realm, RealmRef, VersionId};
@@ -20,9 +20,7 @@ use crate::collection::base::CollectionBase;
 use crate::db::throw_wrong_transaction_state;
 use crate::db::txn::TransactionRef;
 use crate::obj::Obj;
-use crate::shared_ptr::SharedPtr;
 use crate::table::Table;
-use crate::table_view::DescriptorOrdering;
 
 catchable! {
     /// `realm::KeyNotFound`.
@@ -177,16 +175,16 @@ impl ResultsReference {
     /// `results` must be `Results` with a realm.
     pub(crate) unsafe fn new(results: *mut u8) -> Self {
         // SAFETY: same contract. The realm is not changed during this.
-        let realm = unsafe { RealmRef::of(&*results.add(R_REALM).cast()) };
+        let realm = unsafe { RealmRef::of(&(*rp(results)).realm) };
         realm.verify_thread(); // Throws
         let (source, coordinator) = (Source::new(realm), realm.coordinator());
         // SAFETY: same contract.
-        let ordering = Ordering::copy_of(unsafe { &*results.add(R_ORDERING).cast::<DescriptorOrdering>() }); // Throws
+        let ordering = Ordering::copy_of(unsafe { &(*rp(results)).ordering }); // Throws
         // SAFETY: same contract.
         let has_values = unsafe { results_get_type(results) } & !PROPERTY_TYPE_FLAGS != PROPERTY_TYPE_OBJECT; // Throws
         let elements = if has_values {
             // SAFETY: results with such elements have a collection.
-            let collection = unsafe { CollectionBase::from_ptr((*results.add(R_COLLECTION).cast::<SharedPtr>()).get()) };
+            let collection = unsafe { CollectionBase::from_ptr((*rp(results)).collection.get()) };
             // FIXME (upstream): use the path for nested collections.
             Elements::OfCollection(PropertyOfObject {
                 key: collection.owner_key(),

@@ -221,11 +221,14 @@ impl TableView {
     pub(crate) unsafe fn destroy(this: *mut Self) {
         // SAFETY: same contract. Each member is destroyed once, in the reverse order of the declarations.
         unsafe {
-            let view = &*this;
-            view.keys.free();
-            view.seen_versions.free();
-            view.query.reset();
-            ordering_d2(view.ordering.as_ptr());
+            {
+                let view = &*this;
+                view.keys.free();
+                view.seen_versions.free();
+                view.query.reset();
+            }
+            // The destructor writes the vtable, so it gets a pointer that is not from a shared borrow.
+            ordering_d2((&raw mut (*this).ordering).cast());
             core::ptr::drop_in_place(&raw mut (*this).collection);
         }
     }
