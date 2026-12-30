@@ -1878,8 +1878,14 @@ static void alloc_note(char c, size_t n)
     if (g_alloc_log && g_alloc_len + 32 < sizeof g_alloc_buf)
         g_alloc_len += size_t(std::snprintf(g_alloc_buf + g_alloc_len, 32, "%c%zu ", c, n));
 }
+// The next allocation of this size fails, if this is not 0.
+static size_t g_alloc_fail_size = 0;
 void* operator new(size_t n)
 {
+    if (n && n == g_alloc_fail_size) {
+        g_alloc_fail_size = 0;
+        throw std::bad_alloc();
+    }
     void* p = std::malloc(n ? n : 1);
     if (!p)
         throw std::bad_alloc();
@@ -7115,6 +7121,45 @@ static void alloc_slab_checks()
     std::printf("alloc_slab:\n");
     char tmpl[] = "/tmp/unwind_asXXXXXX";
     std::string dir = mkdtemp(tmpl);
+
+    // The translation table can't be allocated when the second slab is added. (C++ reads after the end of
+    // the table if that happens with the first slab, so there is nothing to compare for that one.)
+    {
+        SlabAlloc a;
+        a.attach_empty();
+        a.alloc(64);
+        g_alloc_fail_size = sizeof(size_t) + (a.m_translation_table_size + 1) * sizeof(Allocator::RefTranslation);
+        bool caught = false;
+        try {
+            a.alloc(1 << 20);
+        }
+        catch (const std::bad_alloc&) {
+            caught = true;
+        }
+        g_alloc_fail_size = 0;
+        check(caught, "as table allocation fails");
+        a.reset_free_space_tracking();
+        as_state("reset after failed growth", a);
+        as_churn(a, "churn after failed growth");
+        as_state("all freed after failed growth", a);
+        a.reset_free_space_tracking();
+
+        // The size can be asked for on more than one thread at a time.
+        a.alloc(64);
+        size_t expected = a.get_allocated_size();
+        std::atomic<bool> same{true};
+        auto ask = [&] {
+            for (int i = 0; i < 200000; ++i) {
+                if (a.get_allocated_size() != expected)
+                    same = false;
+            }
+        };
+        std::thread other(ask);
+        ask();
+        other.join();
+        check(same, "as size on two threads");
+        as_state("after two threads", a);
+    }
 
     // Empty attachment: slab growth, free-block lists, fast-mapping tables.
     {

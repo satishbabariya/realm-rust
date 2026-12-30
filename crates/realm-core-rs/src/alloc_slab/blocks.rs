@@ -11,6 +11,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use super::{align_to_section, SlabAlloc};
 use crate::abi::layout as L;
 use crate::char_buffer::CharArray;
+use crate::cxx::OnDrop;
 use crate::libstdcxx::Movable;
 use crate::rb_tree::{Cursor, RbTree};
 use crate::throw::{throw_format, Class};
@@ -49,12 +50,26 @@ impl Slab {
         self.addr.as_ptr()
     }
 
+    /// Where the slab is, which stays valid until the slab is freed.
+    fn space(&self) -> SlabSpace {
+        SlabSpace { ref_end: self.ref_end, addr: self.addr(), size: self.size }
+    }
+}
+
+/// The place of a [`Slab`] that exists.
+struct SlabSpace {
+    ref_end: usize,
+    addr: *mut u8,
+    size: usize,
+}
+
+impl SlabSpace {
     /// `slab_to_entry(slab, ref_start)`: makes the whole slab one free block, and returns it. There must
     /// be no node in the slab.
     fn free_block(&self, ref_start: usize) -> Block {
         let size = self.ref_end.wrapping_sub(ref_start).wrapping_sub(2 * BETWEEN_BLOCKS_SIZE);
         assert!((FREE_BLOCK_SIZE..=self.size - 2 * BETWEEN_BLOCKS_SIZE).contains(&size));
-        let start = self.addr().cast::<BetweenBlocks>();
+        let start = self.addr.cast::<BetweenBlocks>();
         // SAFETY: the slab has at least this size, so all of these are in it. It is not in use.
         unsafe {
             start.write(BetweenBlocks { before: 0, after: size as i32 });
@@ -396,7 +411,7 @@ impl SlabAlloc {
     pub(super) fn rebuild_free_blocks(&self) {
         self.clear_free_blocks();
         let mut ref_start = align_to_section(self.baseline());
-        for slab in self.slabs.take().as_slice() {
+        for slab in self.slabs.values(Slab::space) {
             self.push_block(slab.free_block(ref_start)); // Throws
             ref_start = align_to_section(slab.ref_end);
         }
@@ -415,23 +430,26 @@ impl SlabAlloc {
         };
 
         let _lock = self.mapping_mutex.lock(); // Throws
-        let addr = self.slabs.take().emplace_back(|| Slab::new(ref_end, size)).addr(); // Throws
-        self.extend_translations_with_slab(addr); // Throws
-        let slabs = self.slabs.take();
-        slabs.as_slice()[slabs.len() - 1].free_block(ref_start)
+        self.slabs.emplace_back((ref_end, size), |(ref_end, size)| Slab::new(ref_end, size)); // Throws
+        // Nothing can find a node in a slab that has no translation, so the slab must not stay without one.
+        // C++ keeps it, and can then read after the end of the table.
+        let on_unwind = OnDrop::new(|| drop(self.slabs.pop()));
+        let slab = self.slabs.values(Slab::space).last().expect("a slab was added");
+        self.extend_translations_with_slab(slab.addr); // Throws
+        on_unwind.cancel();
+        slab.free_block(ref_start)
     }
 
     /// `get_allocated_size()`: the size of all slabs.
     pub(crate) fn allocated_size(&self) -> usize {
-        self.slabs.take().as_slice().iter().map(|slab| slab.size).sum()
+        self.slabs.values(|slab| slab.size).sum()
     }
 
     /// Frees all slabs but the first, and that one too if it is larger than the others start.
     pub(super) fn free_extra_slabs(&self) {
-        let mut slabs = self.slabs.take();
-        while slabs.len() > 1 || slabs.as_slice().first().is_some_and(|slab| slab.size > MINIMAL_SLAB) {
+        while self.slabs.len() > 1 || self.slabs.get(0, |slab| slab.size).is_some_and(|size| size > MINIMAL_SLAB) {
             self.translation_table_size.set(self.translation_table_size.get() - 1);
-            slabs.pop();
+            drop(self.slabs.pop());
         }
     }
 }
@@ -549,7 +567,7 @@ pub extern "C-unwind" fn allocate_block(this: &SlabAlloc, size: i32) -> Block {
 /// `FreeBlock* slab_to_entry(const Slab&, ref_type ref_start)`
 #[export_name = "_ZN5realm9SlabAlloc13slab_to_entryERKNS0_4SlabEm"]
 pub extern "C" fn slab_to_entry(_this: &SlabAlloc, slab: &Slab, ref_start: usize) -> Block {
-    slab.free_block(ref_start)
+    slab.space().free_block(ref_start)
 }
 
 /// `void clear_freelists()`
