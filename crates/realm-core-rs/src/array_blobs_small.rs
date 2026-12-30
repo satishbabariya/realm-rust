@@ -25,11 +25,10 @@ use core::ops::Range;
 use core::slice;
 
 use crate::abi::array::{
-    construct_array_at, create_static, stack_array, translate, ArrayPtr, MemRef, ARRAY_VTABLE, HEADER_SIZE,
+    construct_array_at, create_static, stack_array, translate, ArrayPtr, MemRef, HEADER_SIZE,
 };
 use crate::abi::layout as L;
 use crate::array::{get_from_header, get_two};
-use crate::array_binary::blob_classes::small_rtti;
 use crate::array_blob::{self, BinaryData};
 
 const _: () = {
@@ -125,20 +124,10 @@ impl SmallBlobs {
     /// `alloc` must be a valid allocator for as long as the leaf is used.
     pub(crate) unsafe fn construct_at(p: *mut u8, alloc: *const u8) -> Self {
         let leaf = SmallBlobs::new(p);
-        let vt = (&raw const small_rtti::VTABLE).cast::<u8>();
-        let array_vt = (&raw const ARRAY_VTABLE).cast::<u8>();
-        let array = (array_vt.wrapping_add(L::Array_VT_NODE), array_vt.wrapping_add(L::Array_VT_PARENT));
-        let small = (vt.wrapping_add(L::ArraySmallBlobs_VT_NODE), vt.wrapping_add(L::ArraySmallBlobs_VT_PARENT));
-        // SAFETY: the four arrays fill the object, and each gets the vtable of its
-        // class. The parent is the object they are in.
+        // SAFETY: the four arrays fill the object. The parent is the object they are in.
         unsafe {
-            for (a, (node, parent)) in [
-                (leaf.root, small),
-                (leaf.offsets, array),
-                (leaf.blob, array_blob::array_blob_vptrs()),
-                (leaf.nulls, array),
-            ] {
-                construct_array_at(a.0, node, parent, alloc);
+            for a in [leaf.root, leaf.offsets, leaf.blob, leaf.nulls] {
+                construct_array_at(a.0, alloc);
             }
             let parent = leaf.root.as_array_parent();
             leaf.offsets.set_parent(parent, 0);

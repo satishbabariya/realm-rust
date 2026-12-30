@@ -37,7 +37,7 @@ use crate::error_codes::code;
 use crate::libstdcxx::{CxxBox, StdVec};
 use crate::obj::Obj;
 use crate::path_element::FullPath;
-use crate::replication::handle::Replication;
+use crate::replication::Replication;
 use crate::throw::{throw, throw_format_in, Class};
 use crate::to_json::mixed_to_json;
 use crate::to_string::{OStream, Ostream};
@@ -192,9 +192,9 @@ impl ListBase {
     /// `swap_repl(repl, ndx1, ndx2)`: a swap as one or two moves.
     pub(crate) fn swap_repl(&self, replication: &Replication, ndx1: usize, ndx2: usize) {
         let (low, high) = (ndx1.min(ndx2), ndx1.max(ndx2));
-        replication.list_move(self, high, low); // Throws
+        replication.list_move(self.collection(), high, low); // Throws
         if low + 1 != high {
-            replication.list_move(self, low + 1, high); // Throws
+            replication.list_move(self.collection(), low + 1, high); // Throws
         }
     }
 
@@ -747,7 +747,7 @@ impl<E: LstE> Lst<E> {
         // SAFETY: same contract. The list has a tree, because it has an element.
         unsafe {
             if let Some(replication) = self.base().replication() {
-                replication.list_set(&self.list, ndx, E::to_mixed(value)); // Throws
+                replication.list_set(self.list.collection(), ndx, E::to_mixed(value)); // Throws
             }
             if !E::eq(&old, &value) {
                 E::do_set(self, ndx, value); // Throws
@@ -769,7 +769,7 @@ impl<E: LstE> Lst<E> {
         // SAFETY: same contract.
         unsafe {
             if let Some(replication) = self.base().replication() {
-                replication.list_insert(&self.list, ndx, E::to_mixed(value), len); // Throws
+                replication.list_insert(self.list.collection(), ndx, E::to_mixed(value)); // Throws
             }
             E::do_insert(self, ndx, value); // Throws
         }
@@ -780,7 +780,7 @@ impl<E: LstE> Lst<E> {
     fn remove(&self, ndx: usize) -> E::V {
         let old = self.do_get(ndx, c"remove()"); // Throws
         if let Some(replication) = self.base().replication() {
-            replication.list_erase(&self.list, ndx); // Throws
+            replication.list_erase(self.list.collection(), ndx); // Throws
         }
         E::do_remove(self, ndx); // Throws
         self.base().bump_content_version(); // Throws
@@ -801,7 +801,7 @@ impl<E: LstE> Lst<E> {
             return;
         }
         if let Some(replication) = self.base().replication() {
-            replication.list_clear(&self.list); // Throws
+            replication.list_clear(self.list.collection()); // Throws
         }
         E::do_clear(self); // Throws
         self.base().bump_content_version(); // Throws
@@ -839,7 +839,7 @@ impl<E: LstE> Lst<E> {
             return;
         }
         if let Some(replication) = self.base().replication() {
-            replication.list_move(&self.list, from, to); // Throws
+            replication.list_move(self.list.collection(), from, to); // Throws
         }
         let (from, to) = if to > from { (from, to + 1) } else { (from + 1, to) };
         let tree = self.tree();
@@ -878,7 +878,7 @@ impl Lst<KeyE> {
         // SAFETY: a key has no data.
         let ndx = unsafe { self.find_first(target) }; // Throws
         if let Some(replication) = self.base().replication() {
-            replication.link_list_nullify(&self.list, ndx); // Throws
+            replication.link_list_nullify(self.list.collection(), ndx); // Throws
         }
         self.tree().erase(ndx); // Throws
     }

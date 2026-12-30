@@ -36,8 +36,6 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm9BPlusTreeIlE3getEm"]
-    fn int_column_get(this: *const u8, ndx: usize) -> i64;
     #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
     fn allocator_get_content_version(alloc: *const u8) -> u64;
 }
@@ -55,8 +53,6 @@ const VS_OL_GET_OBJECT: usize = L::ObjList_get_key_VSLOT + 8;
 const VS_OL_SYNC_IF_NEEDED: usize = L::ObjList_sync_if_needed_VSLOT;
 const VS_OL_GET_DEPENDENCIES: usize = L::ObjList_sync_if_needed_VSLOT + 8;
 const _: () = assert!(VS_OL_GET_OBJECT == 40 && VS_OL_GET_DEPENDENCIES == 56 && VS_QS_MATCH_MIXED == 16);
-const TABLE_CLUSTERS: usize = L::Table_m_clusters;
-const CLUSTER_TREE_SIZE: usize = 40;
 const CLUSTER_KEYS: usize = L::ClusterNode_m_keys;
 const CLUSTER_OFFSET: usize = 0xb8;
 const NULL_KEY: i64 = -1;
@@ -196,7 +192,7 @@ unsafe fn ie_get(ie: *const u8, ndx: usize) -> i64 {
         }
         let matches: *const u8 = (*iev(ie)).index_matches;
         if !matches.is_null() {
-            int_column_get(matches, ndx)
+            crate::bpt::Tree::<crate::collection_parent::elem::I64>::from_ptr(matches).get(ndx)
         } else if (*iev(ie)).results_end == 1 {
             (*iev(ie)).actual_key
         } else {
@@ -373,7 +369,8 @@ pub unsafe extern "C-unwind" fn find_best_node(_q: *const u8, pn: *mut u8) -> us
     }
 }
 
-/// `void Query::aggregate_internal(ParentNode*, QueryStateBase*, size_t, size_t, ArrayPayload*) const`
+/// `void Query::aggregate_internal(ParentNode*, QueryStateBase*, size_t, size_t, ArrayPayload*) const`. The
+/// source is a [`Leaf`](crate::cluster::leaf::Leaf) or null.
 ///
 /// # Safety
 /// `q` points to a live `Query`; `pn` to its initialized root node; `st` to a live `QueryStateBase`; `source` is null or a live `ArrayPayload`.
@@ -492,13 +489,13 @@ pub(crate) unsafe fn aggregate(q: *const u8, st: *mut u8, col: i64, kind: AggLea
                 }
             } else {
                 let t = table_ptr(q);
-                agg::with_leaf(Table::from_ptr(t), kind, |payload| {
+                agg::with_leaf(Table::from_ptr(t), kind, |leaf| {
                     traverse_clusters(t, |cluster| {
                         let e = crate::cluster::Cluster::from_ptr(cluster).len();
                         set_cluster(pn, cluster);
-                        crate::cluster::Cluster::from_ptr(cluster).init_leaf(col, payload);
+                        crate::cluster::Cluster::from_ptr(cluster).init_leaf(col, leaf);
                         st_set_cluster(st, cluster);
-                        aggregate_internal(q, pn, st, 0, e, payload);
+                        aggregate_internal(q, pn, st, 0, e, (&raw const leaf).cast_mut().cast());
                         false
                     });
                 });
@@ -612,7 +609,7 @@ pub unsafe extern "C-unwind" fn find(q: *const u8) -> i64 {
                 if ol_size(v) > 0 {
                     ret = ol_get_key(v, 0);
                 }
-            } else if rd::<usize>(table_arrow(q).add(TABLE_CLUSTERS), CLUSTER_TREE_SIZE) == 0 {
+            } else if crate::table::Table::from_ptr(table_arrow(q)).clusters.len() == 0 {
                 ret = NULL_KEY;
             } else {
                 ret = TreeIterator::with(&Table::from_ptr(table_ptr(q)).clusters, 0, |it| it.object().key);
@@ -820,7 +817,7 @@ pub unsafe extern "C-unwind" fn do_count(q: *const u8, limit: usize) -> usize {
 
         if !has_conditions(q) {
             let v = view(q);
-            let total = if !v.is_null() { ol_size(v) } else { rd::<usize>(table_arrow(q).add(TABLE_CLUSTERS), CLUSTER_TREE_SIZE) };
+            let total = if !v.is_null() { ol_size(v) } else { crate::table::Table::from_ptr(table_arrow(q)).clusters.len() };
             let cnt_all = total.min(limit);
             if !logger.is_null() {
                 log_debug(logger, c"Query count (no condition): limit = %1 -> result: %2", &[p_int(limit as i64), p_uint(cnt_all as u64)]);
@@ -1085,14 +1082,14 @@ pub unsafe extern "C-unwind" fn get_outside_versions(q: *const u8, versions: *mu
         let t = table_ptr(q);
         let keys = &mut (*qp(q)).table_keys;
         if keys.len() == 0 {
-            keys.push(&rd::<[u8; 4]>(t, L::Table_m_key));
+            keys.push(&crate::table::Table::from_ptr(t).key().to_ne_bytes());
             let root = root_node(q);
             if !root.is_null() {
                 get_link_dependencies(root, (keys as *mut CxxVec<4>).cast());
             }
         }
         let content_version = allocator_get_content_version(t);
-        (*versions.cast::<TableVersions>()).push(TableVersion { table: rd(t, L::Table_m_key), content_version });
+        (*versions.cast::<TableVersions>()).push(TableVersion { table: crate::table::Table::from_ptr(t).key(), content_version });
         let g = table_get_parent_group(Table::from_ptr(t));
         if !g.is_null() {
             let n = keys.len();

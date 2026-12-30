@@ -6,14 +6,13 @@ use core::ptr::NonNull;
 use super::inner::Inner;
 use super::ClusterTree;
 use crate::abi::array::{header_at, MemRef};
-use crate::cluster::{
-    cluster_dump_objects, cluster_ensure_writeable, cluster_erase, cluster_get, cluster_get_last_key_value,
-    cluster_get_ndx, cluster_insert, cluster_insert_column, cluster_move, cluster_nb_columns,
+use crate::cluster::{cluster_erase, cluster_get,
+    cluster_get_ndx, cluster_insert, cluster_insert_column, cluster_move,
     cluster_nullify_incoming_links, cluster_remove_column, cluster_try_get, cluster_update_from_parent,
     cluster_update_ref_in_parent, Cluster, ClusterNode,
 };
 use crate::cxx::{operator_delete, operator_new};
-use crate::libstdcxx::{StdString, StdVec};
+use crate::libstdcxx::{StdVec};
 use crate::obj::{CascadeState, State};
 
 use super::FieldValue;
@@ -103,24 +102,9 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// `get_last_key_value()`
-    pub(super) fn last_key_value(self) -> i64 {
-        dispatch!(self, cluster_get_last_key_value, Inner::last_key_value)
-    }
-
-    /// `nb_columns()`
-    pub(super) fn column_count(self) -> usize {
-        dispatch!(self, cluster_nb_columns, Inner::column_count)
-    }
-
     /// `ensure_general_form()`
     pub(super) fn ensure_general_form(self) {
         dispatch!(self, Cluster::ensure_general_form, Inner::ensure_general_form) // Throws
-    }
-
-    /// `ensure_writeable(key)`
-    pub(super) fn ensure_writeable(self, key: u64) -> MemRef {
-        dispatch!(self, cluster_ensure_writeable, Inner::ensure_writeable, key) // Throws
     }
 
     /// `update_ref_in_parent(key, ref)`, which only an inner node has.
@@ -186,10 +170,6 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// `dump_objects(key_offset, lead)`
-    pub(super) fn dump_objects(self, key_offset: i64, lead: &StdString) {
-        dispatch!(self, cluster_dump_objects, Inner::dump_objects, key_offset, lead) // Throws
-    }
 }
 
 /// Storage for one accessor on the stack. The destructors of both classes do nothing.

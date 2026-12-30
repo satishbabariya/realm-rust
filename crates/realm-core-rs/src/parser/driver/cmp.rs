@@ -576,7 +576,7 @@ unsafe fn handle_typed_links(drv: *mut u8, list: &mut UPtr, expr: &mut UPtr, t: 
         let lm = link_column.add(CL_LINK_MAP);
         let value = dyn_cast_hint(expr.0, &raw const TI_SUBEXPR, &raw const TI_VALUE_BASE, -2);
         let target = crate::query_expression::link_map::lm_target_table(lm);
-        let left_dest_table_key: u32 = rd(crate::query_expression::const_table_ref_arrow((&raw const target).cast()), L::Table_m_key);
+        let left_dest_table_key: u32 = crate::table::Table::from_ptr(crate::query_expression::const_table_ref_arrow((&raw const target).cast())).key();
         let sz = vb_size(value);
         let mut obj_keys = UPtr::new(new_value_obj_key());
         let multi = s_has_multiple_values(expr.0);

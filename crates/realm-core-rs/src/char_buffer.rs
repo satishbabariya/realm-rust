@@ -1,13 +1,10 @@
-//! `util::Buffer<char>` and `util::AppendBuffer<char>` in memory that C++ and Rust
-//! share.
+//! `std::unique_ptr<char[]>`
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::mem::offset_of;
 use core::ptr;
 
-use crate::abi::layout as L;
 use crate::cxx::operator_new_array;
 
 extern "C" {
@@ -60,64 +57,3 @@ impl Drop for CharArray {
         }
     }
 }
-
-/// `util::Buffer<char>`: an initialized array of `capacity` bytes, or null and 0.
-#[repr(C)]
-pub struct Buffer {
-    data: CharArray,
-    capacity: usize,
-}
-
-const _: () = assert!(size_of::<Buffer>() == L::UtilBufferChar_SIZE);
-const _: () = assert!(offset_of!(Buffer, data) == L::UtilBufferChar_m_data);
-const _: () = assert!(offset_of!(Buffer, capacity) == L::UtilBufferChar_m_size);
-
-impl Buffer {
-    pub(crate) const fn new() -> Self {
-        Buffer { data: CharArray::NULL, capacity: 0 }
-    }
-
-    /// `data()`: null if there is no array.
-    pub(crate) fn as_ptr(&self) -> *mut u8 {
-        self.data.as_ptr()
-    }
-
-    pub(crate) fn as_slice(&self) -> &[u8] {
-        if self.data.0.is_null() {
-            return &[];
-        }
-        // SAFETY: the array is initialized and has `capacity` bytes.
-        unsafe { core::slice::from_raw_parts(self.data.0, self.capacity) }
-    }
-
-    pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
-        if self.data.0.is_null() {
-            return &mut [];
-        }
-        // SAFETY: as in `as_slice`.
-        unsafe { core::slice::from_raw_parts_mut(self.data.0, self.capacity) }
-    }
-
-    /// `reserve(used, min_capacity)`: grows by half or more, and keeps `used` bytes.
-    pub(crate) fn reserve(&mut self, used: usize, min_capacity: usize) {
-        if self.capacity >= min_capacity {
-            return;
-        }
-        let capacity = (self.capacity.saturating_mul(3) / 2).max(min_capacity);
-        let mut new = Buffer { data: CharArray::zeroed(capacity), capacity }; // Throws
-        new.as_mut_slice()[..used].copy_from_slice(&self.as_slice()[..used]);
-        *self = new; // frees the old array
-    }
-}
-
-/// `util::AppendBuffer<char>`: the first `size` bytes of a buffer.
-#[repr(C)]
-pub struct AppendBuffer {
-    buffer: Buffer,
-    size: usize,
-}
-
-const _: () = assert!(size_of::<AppendBuffer>() == L::AppendBufferChar_SIZE);
-const _: () = assert!(offset_of!(AppendBuffer, buffer) == L::AppendBufferChar_m_buffer);
-const _: () = assert!(offset_of!(AppendBuffer, size) == L::AppendBufferChar_m_size);
-

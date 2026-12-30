@@ -34,33 +34,13 @@ const _: () = assert!(L::ArrayBlob_SIZE == L::Array_SIZE);
 /// `is_null()` (pointer == nullptr) and the zero size.
 static EMPTY: [u8; 1] = [0];
 
-extern "C" {
-    #[link_name = "_ZTVN5realm9ArrayBlobE"]
-    static ARRAY_BLOB_VTABLE: [*const u8; 0];
-}
-
-/// Address points of `vtable for ArrayBlob`: +16 for the primary (Node) group,
-/// +0x50 for the ArrayParent group, as in `vtable for Array` (oracle object
-/// relocations: 8 primary slots, offset-to-top -56).
-const VT_PRIMARY: usize = 0x10;
-const VT_PARENT: usize = 0x50;
-const _: () = assert!(L::Array_VT_NODE == VT_PRIMARY && L::Array_VT_PARENT == VT_PARENT);
-
-/// The two vptrs `ArrayBlob(Allocator&)` stores: (Node group, ArrayParent group).
-pub(crate) fn array_blob_vptrs() -> (*const u8, *const u8) {
-    let vt = (&raw const ARRAY_BLOB_VTABLE).cast::<u8>();
-    (vt.wrapping_add(VT_PRIMARY), vt.wrapping_add(VT_PARENT))
-}
-
 /// `ArrayBlob blob(alloc);`
 ///
 /// # Safety
 /// `alloc` must be a valid allocator for as long as the array is used.
 pub(crate) unsafe fn stack_array_blob(alloc: *const u8) -> StackArray {
-    let (node, parent) = array_blob_vptrs();
-    // SAFETY: these are the address points of `vtable for ArrayBlob`; the caller
-    // guarantees the allocator.
-    unsafe { StackArray::new(node, parent, alloc) }
+    // SAFETY: same contract.
+    unsafe { StackArray::new(alloc) }
 }
 
 /// `ArrayBlob::create()` (inline): `create_array(0, alloc)` =

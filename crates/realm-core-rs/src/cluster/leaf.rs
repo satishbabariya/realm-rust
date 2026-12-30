@@ -2,24 +2,10 @@
 //! `T arr(m_alloc);` for each column type in `do_create`, `do_insert_row`,
 //! `do_insert_column`, `do_move`, `do_erase` and `dump_objects`.
 //!
-//! Every accessor is placement-constructed with the class's real vtable (the
-//! leaf's own virtuals are reached from out-of-line code: `Node::alloc` calls
-//! `calc_byte_len`, `Array::init_from_parent` calls `init_from_ref`), and is never
-//! moved afterwards. Composite leaves (`ArrayString`, `ArrayBinary`, `ArrayMixed`,
-//! `ArrayTimestamp`) are built by their out-of-line constructors and destroyed by
-//! their destructors; the other destructors only reset vptrs and are not mirrored.
-//!
-//! Vtable address points (from the oracle's stores):
-//! - Array-first payload leaves (`ArrayInteger`, `ArrayIntNull`, `ArrayBoolNull`):
-//!   Array vptr `+0x10`, ArrayParent (at +56) `+0x68`, ArrayPayload (at +0x70) `+0x98`.
-//! - `ArrayRef`: `+0x10`, ArrayParent `+0x50`.
-//! - ArrayPayload-first leaves with a private `Array` at +8 (`ArrayKey`,
-//!   `ArrayTypedLink`, `ArrayBacklink`): `+0x10`, `+0x58`, ArrayParent (at +64) `+0x98`.
-//! - `ArrayDecimal128`: `+0x10`, `+0x60`, `+0xa0`.
-//! - `BasicArray<T>` (Node at 0, ArrayPayload at +56): `+0x10`, `+0x58`. The
-//!   `BasicArrayNull<T>` accessors use the `BasicArray<T>` vtable: the two differ
-//!   only in `get_any`, the destructor and the typeinfo, none of which is reached
-//!   here (`BasicArrayNull`'s vtable is first emitted by cluster.o itself).
+//! An accessor has the size of the C++ class, because the query code has them in objects with C++
+//! layouts, but no vtables: [`Leaf`] selects the functions by the [`Kind`]. It is never moved. Composite
+//! leaves (`ArrayString`, `ArrayBinary`, `ArrayMixed`, `ArrayTimestamp`) have constructors and
+//! destructors of their own.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -35,7 +21,7 @@ use crate::array_fixed_bytes::{object_id, uuid, Opt};
 use crate::array_integer::NullableInts;
 use crate::basic_array::BasicArray;
 use crate::cluster_tree::ClusterTree;
-use crate::types::{BinaryData, Mixed, StringData, Timestamp};
+use crate::types::{data_type, BinaryData, Mixed, StringData, Timestamp};
 use crate::{array_backlink, array_binary, array_decimal128, array_integer, array_mixed, array_string, array_timestamp};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,37 +42,19 @@ pub(crate) enum Kind {
     TypedLink,
     Backlink,
     Ref,
-}
-
-extern "C" {
-    #[link_name = "_ZTVN5realm12ArrayIntNullE"]
-    static ARRAY_INT_NULL_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13ArrayBoolNullE"]
-    static ARRAY_BOOL_NULL_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm8ArrayRefE"]
-    static ARRAY_REF_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm8ArrayKeyE"]
-    static ARRAY_KEY_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13ArrayBacklinkE"]
-    static ARRAY_BACKLINK_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm10BasicArrayIfEE"]
-    static BASIC_ARRAY_FLOAT_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm10BasicArrayIdEE"]
-    static BASIC_ARRAY_DOUBLE_VTABLE: [*const u8; 0];
-}
-// A macro in query/arrays.rs defines them, without a path.
-extern "C-unwind" {
-    #[link_name = "_ZN5realm10ArrayMixedD1Ev"]
-    fn array_mixed_d1(this: *mut u8);
-    #[link_name = "_ZN5realm14ArrayTimestampD1Ev"]
-    fn array_timestamp_d1(this: *mut u8);
+    /// A bool that is not null, which a cluster itself reads as [`Kind::BoolNull`].
+    Bool,
+    /// An `ObjectId` that is not null, which a cluster itself reads as [`Kind::ObjectIdNull`].
+    ObjectId,
+    /// A `UUID` that is not null, which a cluster itself reads as [`Kind::UuidNull`].
+    Uuid,
 }
 
 impl Kind {
     /// `sizeof` the class.
     pub(crate) const fn size(self) -> usize {
         match self {
-            Kind::Int | Kind::IntNull | Kind::BoolNull => size_of::<ArrayFirst>(),
+            Kind::Int | Kind::IntNull | Kind::Bool | Kind::BoolNull => size_of::<ArrayFirst>(),
             Kind::Float | Kind::Double => L::Node_SIZE + size_of::<*const u8>(),
             Kind::String => L::ArrayString_SIZE,
             Kind::Binary => L::ArrayBinary_SIZE,
@@ -94,8 +62,9 @@ impl Kind {
             Kind::Timestamp => L::ArrayTimestamp_SIZE,
             Kind::Ref => L::Array_SIZE,
             Kind::Decimal
+            | Kind::ObjectId
             | Kind::ObjectIdNull
-            | Kind::UuidNull
+            | Kind::Uuid | Kind::UuidNull
             | Kind::Key
             | Kind::TypedLink
             | Kind::Backlink => size_of::<PayloadFirst>(),
@@ -141,32 +110,30 @@ impl LeafBuf {
 /// `p` must be writable, aligned to 8 bytes and have room for the class. `alloc` must be a valid
 /// allocator that outlives the accessor.
 pub(crate) unsafe fn construct_at(p: *mut u8, kind: Kind, alloc: *const u8) {
-    // SAFETY: same contract. The offsets are those of the address points in each vtable.
+    // SAFETY: same contract.
     unsafe {
         match kind {
-            Kind::Int => {
-                let vt = array_integer::rtti::VTABLE.as_ptr().cast::<u8>();
-                let (node, parent) = (L::ArrayInteger_VT_NODE, L::ArrayInteger_VT_PARENT);
-                array_first(p, vt, node, parent, L::ArrayInteger_VT_PAYLOAD, alloc);
+            Kind::Int | Kind::IntNull | Kind::Bool | Kind::BoolNull => {
+                (&raw mut (*p.cast::<ArrayFirst>())._payload_vptr).write(0);
+                construct_array_at(p, alloc);
             }
-            Kind::IntNull => {
-                let vt = (&raw const ARRAY_INT_NULL_VTABLE).cast::<u8>();
-                let (node, parent) = (L::ArrayIntNull_VT_NODE, L::ArrayIntNull_VT_PARENT);
-                array_first(p, vt, node, parent, L::ArrayIntNull_VT_PAYLOAD, alloc);
+            Kind::Ref => construct_array_at(p, alloc),
+            Kind::Float | Kind::Double => {
+                ptr::write_bytes(p, 0, kind.size());
+                p.add(L::Array_m_alloc).cast::<*const u8>().write(alloc);
             }
-            Kind::BoolNull => array_first(p, (&raw const ARRAY_BOOL_NULL_VTABLE).cast(), 0x10, 0x68, 0x98, alloc),
-            Kind::Ref => {
-                let vt = (&raw const ARRAY_REF_VTABLE).cast::<u8>();
-                construct_array_at(p, vt.add(L::ArrayRef_VT_NODE), vt.add(L::ArrayRef_VT_PARENT), alloc);
+            Kind::Key
+            | Kind::Backlink
+            | Kind::TypedLink
+            | Kind::Decimal
+            | Kind::ObjectId
+            | Kind::ObjectIdNull
+            | Kind::Uuid
+            | Kind::UuidNull => {
+                let this = p.cast::<PayloadFirst>();
+                (&raw mut (*this)._payload_vptr).write(0);
+                construct_array_at((&raw mut (*this).array).cast(), alloc);
             }
-            Kind::Float => basic(p, (&raw const BASIC_ARRAY_FLOAT_VTABLE).cast(), alloc),
-            Kind::Double => basic(p, (&raw const BASIC_ARRAY_DOUBLE_VTABLE).cast(), alloc),
-            Kind::Key => payload_first(p, (&raw const ARRAY_KEY_VTABLE).cast(), 0x58, 0x98, alloc),
-            Kind::Backlink => payload_first(p, (&raw const ARRAY_BACKLINK_VTABLE).cast(), 0x58, 0x98, alloc),
-            Kind::TypedLink => payload_first(p, super::typed_link_vtable(), 0x58, 0x98, alloc),
-            Kind::Decimal => payload_first(p, array_decimal128::VTABLE.as_ptr().cast(), 0x60, 0xa0, alloc),
-            Kind::ObjectIdNull => object_id::null_ctor_complete(p, alloc),
-            Kind::UuidNull => uuid::null_ctor_complete(p, alloc),
             Kind::String => array_string::ctor_c1(p, alloc),
             Kind::Binary => array_binary::ctor_c1(p, alloc),
             Kind::Mixed => array_mixed::ctor_complete(p, alloc),
@@ -175,56 +142,24 @@ pub(crate) unsafe fn construct_at(p: *mut u8, kind: Kind, alloc: *const u8) {
     }
 }
 
-/// Constructs the leaf accessor `kind` at `p` as a base of a derived class. `vtable` is the vtable
-/// of that class for this base, which has the layout of the vtable of the accessor.
+/// Destroys the leaf accessor `kind` at `p`. Only strings own something: the values of an enum column.
+/// The strings of an `ArrayMixed` are never in one.
 ///
 /// # Safety
-/// As for [`construct_at`]. The vtable must be right for the class. `kind` must not be a
-/// [`Kind::Ref`], which no class derives from.
-pub(crate) unsafe fn construct_base_at(p: *mut u8, kind: Kind, vtable: *const u8, alloc: *const u8) {
-    // SAFETY: same contract. The offsets are those of the address points in each vtable.
-    unsafe {
-        match kind {
-            Kind::Int | Kind::IntNull | Kind::BoolNull => array_first(p, vtable, 0x10, 0x68, 0x98, alloc),
-            Kind::Float | Kind::Double => basic(p, vtable, alloc),
-            Kind::Key | Kind::TypedLink | Kind::Backlink => payload_first(p, vtable, 0x58, 0x98, alloc),
-            Kind::Decimal | Kind::ObjectIdNull | Kind::UuidNull => payload_first(p, vtable, 0x60, 0xa0, alloc),
-            Kind::Timestamp | Kind::Mixed => {
-                if kind == Kind::Mixed {
-                    array_mixed::ctor_base(p, alloc);
-                } else {
-                    array_timestamp::ctor_base(p, alloc);
-                }
-                let this = p.cast::<PayloadFirst>();
-                (*this).payload_vptr = vtable.add(0x10);
-                (*this).array.set_vptrs(vtable.add(0x58), vtable.add(0x98));
-            }
-            Kind::String | Kind::Binary => {
-                if kind == Kind::String {
-                    array_string::ctor_c2(p, alloc);
-                } else {
-                    array_binary::ctor_c2(p, alloc);
-                }
-                p.cast::<*const u8>().write(vtable.add(0x10));
-            }
-            Kind::Ref => unreachable!("no class derives from ArrayRef"),
-        }
+/// There must be such an accessor, which is not used again.
+pub(crate) unsafe fn destroy_at(p: *mut u8, kind: Kind) {
+    if kind == Kind::String {
+        // SAFETY: same contract.
+        unsafe { array_string::drop_in_place(p) }
     }
 }
 
 impl Drop for LeafBuf {
     fn drop(&mut self) {
-        let p = self.buf.as_mut_ptr().cast::<u8>();
-        // SAFETY: there is an accessor of this class, in the place where it was constructed, and
-        // nothing uses it after this.
-        unsafe {
-            match self.kind {
-                Some(Kind::String) => array_string::rtti::dtor_d1(p),
-                Some(Kind::Binary) => array_binary::blob_classes::dtor_d1(p),
-                Some(Kind::Mixed) => array_mixed_d1(p),
-                Some(Kind::Timestamp) => array_timestamp_d1(p),
-                _ => {}
-            }
+        if let Some(kind) = self.kind {
+            // SAFETY: there is an accessor of this class, in the place where it was constructed, and
+            // nothing uses it after this.
+            unsafe { destroy_at(self.buf.as_mut_ptr().cast(), kind) }
         }
     }
 }
@@ -233,68 +168,21 @@ impl Drop for LeafBuf {
 #[repr(C)]
 struct ArrayFirst {
     array: Array,
-    payload_vptr: *const u8,
+    /// The vptr of `ArrayPayload` in C++.
+    _payload_vptr: usize,
 }
 const _: () = assert!(size_of::<ArrayFirst>() == L::ArrayInteger_SIZE);
-const _: () = assert!(offset_of!(ArrayFirst, payload_vptr) == L::Array_SIZE);
-
-/// Constructs an [`ArrayFirst`] at `p`. `node`, `parent` and `payload` are the offsets in `vtable`
-/// of the address points for `Node`, `ArrayParent` and `ArrayPayload`.
-///
-/// # Safety
-/// As for [`construct_at`]. The offsets must be right for the vtable.
-pub(crate) unsafe fn array_first(
-    p: *mut u8,
-    vtable: *const u8,
-    node: usize,
-    parent: usize,
-    payload: usize,
-    alloc: *const u8,
-) {
-    let this = p.cast::<ArrayFirst>();
-    // SAFETY: same contract.
-    unsafe {
-        construct_array_at((&raw mut (*this).array).cast(), vtable.add(node), vtable.add(parent), alloc);
-        (*this).payload_vptr = vtable.add(payload);
-    }
-}
+const _: () = assert!(offset_of!(ArrayFirst, _payload_vptr) == L::Array_SIZE);
 
 /// A class with the bases `ArrayPayload` and `Array`, and no members.
 #[repr(C)]
 struct PayloadFirst {
-    payload_vptr: *const u8,
+    /// The vptr of `ArrayPayload` in C++.
+    _payload_vptr: usize,
     array: Array,
 }
 const _: () = assert!(size_of::<PayloadFirst>() == L::ArrayKey_SIZE);
 const _: () = assert!(offset_of!(PayloadFirst, array) == 8);
-
-/// Constructs a [`PayloadFirst`] at `p`. `array` and `parent` are the offsets in `vtable` of the
-/// address points for `Node` and `ArrayParent`.
-///
-/// # Safety
-/// As for [`construct_at`]. The offsets must be right for the vtable.
-pub(crate) unsafe fn payload_first(p: *mut u8, vtable: *const u8, array: usize, parent: usize, alloc: *const u8) {
-    let this = p.cast::<PayloadFirst>();
-    // SAFETY: same contract.
-    unsafe {
-        (*this).payload_vptr = vtable.add(0x10);
-        construct_array_at((&raw mut (*this).array).cast(), vtable.add(array), vtable.add(parent), alloc);
-    }
-}
-
-/// Constructs a `BasicArray<T>` at `p`: a `Node`, then an `ArrayPayload`.
-///
-/// # Safety
-/// As for [`construct_at`]. The vtable must be that of the class.
-unsafe fn basic(p: *mut u8, vtable: *const u8, alloc: *const u8) {
-    // SAFETY: same contract. Zero is a valid value for every field.
-    unsafe {
-        ptr::write_bytes(p, 0, L::Node_SIZE + size_of::<*const u8>());
-        p.cast::<*const u8>().write(vtable.add(0x10));
-        p.add(L::Node_SIZE).cast::<*const u8>().write(vtable.add(0x58));
-        p.add(L::Array_m_alloc).cast::<*const u8>().write(alloc);
-    }
-}
 
 /// A leaf accessor of the class for `kind`, which is valid during `'a`, as is its allocator. Its
 /// parent is null or valid, and holds a ref to a leaf of this class. If the accessor is attached,
@@ -345,7 +233,7 @@ impl<'a> Leaf<'a> {
     /// binary leaf that was never attached.
     pub(crate) fn base(self) -> ArrayPtr {
         match self.kind {
-            Kind::Int | Kind::IntNull | Kind::BoolNull | Kind::Ref | Kind::Float | Kind::Double => ArrayPtr(self.p),
+            Kind::Int | Kind::IntNull | Kind::Bool | Kind::BoolNull | Kind::Ref | Kind::Float | Kind::Double => ArrayPtr(self.p),
             // SAFETY: an accessor of this class has this field.
             Kind::String => ArrayPtr(unsafe { self.p.add(L::ArrayString_m_arr).cast::<*mut u8>().read() }),
             // SAFETY: an accessor of this class has this field.
@@ -421,8 +309,8 @@ impl<'a> Leaf<'a> {
                 Kind::Binary => array_binary::size(self.p),
                 Kind::Mixed => ArrayPtr(self.p.add(L::ArrayMixed_m_composite)).size(),
                 Kind::Timestamp => self.timestamps().0.size(),
-                Kind::ObjectIdNull => object_id::size(self.p),
-                Kind::UuidNull => uuid::size(self.p),
+                Kind::ObjectId | Kind::ObjectIdNull => object_id::size(self.p),
+                Kind::Uuid | Kind::UuidNull => uuid::size(self.p),
                 Kind::TypedLink => self.base().size() / 2,
                 _ => self.base().size(),
             }
@@ -510,7 +398,7 @@ impl<'a> Leaf<'a> {
     pub(crate) unsafe fn set_spec(self, tree: &ClusterTree, col_ndx: usize) {
         if self.kind == Kind::String {
             // SAFETY: same contract.
-            unsafe { tree.set_spec(self.p, col_ndx) };
+            unsafe { tree.set_spec(self.p, col_ndx) }; // Throws
         }
     }
 
@@ -520,7 +408,7 @@ impl<'a> Leaf<'a> {
         // SAFETY: the accessor is of this class and has a valid allocator.
         unsafe {
             match self.kind {
-                Kind::Int | Kind::BoolNull | Kind::Key | Kind::TypedLink => self.base().create(normal, false), // Throws
+                Kind::Int | Kind::Bool | Kind::BoolNull | Kind::Key | Kind::TypedLink => self.base().create(normal, false), // Throws
                 Kind::Backlink | Kind::Ref => self.base().create(L::NodeHeader_type_HasRefs, false), // Throws
                 Kind::IntNull => {
                     let mem = array_integer::create_array(normal, 0, 0, self.allocator()); // Throws
@@ -528,7 +416,7 @@ impl<'a> Leaf<'a> {
                 }
                 Kind::Float => self.floats().create(), // Throws
                 Kind::Double => self.doubles().create(), // Throws
-                Kind::Decimal | Kind::ObjectIdNull | Kind::UuidNull => {
+                Kind::Decimal | Kind::ObjectId | Kind::ObjectIdNull | Kind::Uuid | Kind::UuidNull => {
                     let wtype = L::NodeHeader_wtype_Multiply;
                     let mem = create_static(normal, false, wtype, 0, 0, self.allocator()); // Throws
                     self.base().init_from_mem(mem);
@@ -565,7 +453,7 @@ impl<'a> Leaf<'a> {
             match self.kind {
                 Kind::Int => self.base().insert(ndx, a as i64), // Throws
                 Kind::IntNull => self.nullable_ints().insert(ndx, Some(a as i64)), // Throws
-                Kind::BoolNull => self.base().insert(ndx, i64::from(a as u8 != 0)), // Throws
+                Kind::Bool | Kind::BoolNull => self.base().insert(ndx, i64::from(a as u8 != 0)), // Throws
                 Kind::Float => self.floats().insert(ndx, f32::from_bits(a as u32)), // Throws
                 Kind::Double => self.doubles().insert(ndx, f64::from_bits(a)), // Throws
                 Kind::String => {
@@ -580,11 +468,11 @@ impl<'a> Leaf<'a> {
                     array_timestamp::insert(self.p, ndx, value) // Throws
                 }
                 Kind::Decimal => array_decimal128::insert(self.p, ndx, Decimal128 { w: [a, b] }), // Throws
-                Kind::ObjectIdNull => {
+                Kind::ObjectId | Kind::ObjectIdNull => {
                     let bytes = value.payload_bytes().first_chunk::<12>().copied();
                     object_id::null_insert(self.p, ndx, &Opt::from(bytes)) // Throws
                 }
-                Kind::UuidNull => uuid::null_insert(self.p, ndx, &Opt::from(Some(value.payload_bytes()))), // Throws
+                Kind::Uuid | Kind::UuidNull => uuid::null_insert(self.p, ndx, &Opt::from(Some(value.payload_bytes()))), // Throws
                 Kind::Backlink | Kind::Ref => self.base().insert(ndx, 0), // Throws
                 Kind::Mixed | Kind::Key | Kind::TypedLink => unreachable!(),
             }
@@ -605,7 +493,7 @@ impl<'a> Leaf<'a> {
             match self.kind {
                 Kind::Int if !is_null => self.array().set(ndx, a as i64), // Throws
                 Kind::IntNull => self.nullable_ints().set(ndx, (!is_null).then_some(a as i64)), // Throws
-                Kind::BoolNull => {
+                Kind::Bool | Kind::BoolNull => {
                     self.array().set(ndx, if is_null { BOOL_NULL } else { i64::from(a as u8 != 0) }); // Throws
                 }
                 Kind::Float => {
@@ -629,16 +517,61 @@ impl<'a> Leaf<'a> {
                     let value = if is_null { Decimal128::null() } else { Decimal128 { w: [a, b] } };
                     array_decimal128::set(self.p, ndx, value) // Throws
                 }
-                Kind::ObjectIdNull if is_null => object_id::null_set_null(self.p, ndx), // Throws
-                Kind::ObjectIdNull => {
+                Kind::ObjectId | Kind::ObjectIdNull if is_null => object_id::null_set_null(self.p, ndx), // Throws
+                Kind::ObjectId | Kind::ObjectIdNull => {
                     let bytes = value.payload_bytes();
                     object_id::set(self.p, ndx, bytes.first_chunk::<12>().expect("there are 16 bytes")) // Throws
                 }
-                Kind::UuidNull if is_null => uuid::null_set_null(self.p, ndx), // Throws
-                Kind::UuidNull => uuid::set(self.p, ndx, &value.payload_bytes()), // Throws
+                Kind::Uuid | Kind::UuidNull if is_null => uuid::null_set_null(self.p, ndx), // Throws
+                Kind::Uuid | Kind::UuidNull => uuid::set(self.p, ndx, &value.payload_bytes()), // Throws
                 Kind::Int | Kind::Mixed | Kind::Key | Kind::TypedLink | Kind::Backlink | Kind::Ref => unreachable!(),
             }
         }
+    }
+
+    /// `arr.get_any(ndx)`. A string or a binary value points to its data in the leaf.
+    pub(crate) fn get_any(self, ndx: usize) -> Mixed {
+        assert!(ndx < self.len());
+        let bool_value = |value: i64| Mixed::from_bool(value != 0);
+        let mut value = Mixed::NULL;
+        // SAFETY: the accessor is attached, of this class and has the element.
+        unsafe {
+            match self.kind {
+                Kind::Int | Kind::Backlink => return Mixed::from_int(self.base().get(ndx)),
+                Kind::IntNull => return self.nullable_ints().get(ndx).map_or(Mixed::NULL, Mixed::from_int),
+                Kind::Bool => return bool_value(self.base().get(ndx)),
+                Kind::BoolNull => match self.base().get(ndx) {
+                    BOOL_NULL => {}
+                    element => return bool_value(element),
+                },
+                Kind::Float => {
+                    let number = self.floats().get_nullable(ndx);
+                    return number.map_or(Mixed::NULL, |v| Mixed::new(data_type::FLOAT, [v.to_bits().into(), 0]));
+                }
+                Kind::Double => return self.doubles().get_nullable(ndx).map_or(Mixed::NULL, Mixed::from_double),
+                Kind::Timestamp => {
+                    let (seconds, nanoseconds) = self.timestamps();
+                    if let Some(seconds) = seconds.get(ndx) {
+                        let nanoseconds = nanoseconds.get(ndx) as u32;
+                        return Mixed::new(data_type::TIMESTAMP, [seconds as u64, nanoseconds.into()]);
+                    }
+                }
+                Kind::Key => match self.base().get(ndx) {
+                    0 => {}
+                    key => return Mixed::new(data_type::LINK, [(key - 1) as u64, 0]),
+                },
+                Kind::String => _ = array_string::get_any(&mut value, self.p, ndx),
+                Kind::Binary => _ = array_binary::get_any(&mut value, self.p, ndx),
+                Kind::Mixed => _ = array_mixed::get(&mut value, self.p, ndx),
+                Kind::Decimal => _ = array_decimal128::get_any(&mut value, self.p, ndx),
+                Kind::ObjectId => _ = object_id::get_any(&mut value, self.p, ndx),
+                Kind::ObjectIdNull => _ = object_id::null_get_any(&mut value, self.p, ndx),
+                Kind::Uuid => _ = uuid::get_any(&mut value, self.p, ndx),
+                Kind::UuidNull => _ = uuid::null_get_any(&mut value, self.p, ndx),
+                Kind::TypedLink | Kind::Ref => unreachable!("no caller asks for these"),
+            }
+        }
+        value
     }
 
     /// `ArrayMixed::get(ndx)`. The data of a string or a binary is in the leaf.
@@ -708,7 +641,7 @@ impl<'a> Leaf<'a> {
             match self.kind {
                 Kind::Int | Kind::Key | Kind::Backlink | Kind::Ref => self.base().insert(ndx, 0), // Throws
                 Kind::IntNull => self.nullable_ints().insert(ndx, (!nullable).then_some(0)), // Throws
-                Kind::BoolNull => self.base().insert(ndx, if nullable { BOOL_NULL } else { 0 }), // Throws
+                Kind::Bool | Kind::BoolNull => self.base().insert(ndx, if nullable { BOOL_NULL } else { 0 }), // Throws
                 Kind::Float => self.floats().insert_nullable(ndx, (!nullable).then_some(0.0)), // Throws
                 Kind::Double => self.doubles().insert_nullable(ndx, (!nullable).then_some(0.0)), // Throws
                 Kind::String => array_string::insert(self.p, ndx, default_string(nullable)), // Throws
@@ -722,10 +655,10 @@ impl<'a> Leaf<'a> {
                     let value = if nullable { Decimal128::null() } else { Decimal128::from_int(0) };
                     array_decimal128::insert(self.p, ndx, value) // Throws
                 }
-                Kind::ObjectIdNull => {
+                Kind::ObjectId | Kind::ObjectIdNull => {
                     object_id::null_insert(self.p, ndx, &Opt::from((!nullable).then_some([0; 12]))) // Throws
                 }
-                Kind::UuidNull => {
+                Kind::Uuid | Kind::UuidNull => {
                     uuid::null_insert(self.p, ndx, &Opt::from((!nullable).then_some([0; 16]))) // Throws
                 }
                 Kind::TypedLink => {
@@ -756,7 +689,7 @@ impl<'a> Leaf<'a> {
         // SAFETY: the accessor is attached, of this class and has this element.
         unsafe {
             match self.kind {
-                Kind::Int | Kind::BoolNull | Kind::Key | Kind::Ref => self.base().erase(ndx), // Throws
+                Kind::Int | Kind::Bool | Kind::BoolNull | Kind::Key | Kind::Ref => self.base().erase(ndx), // Throws
                 Kind::IntNull => self.base().erase(ndx + 1), // Throws
                 Kind::Float => self.floats().remove(ndx), // Throws
                 Kind::Double => self.doubles().remove(ndx), // Throws
@@ -769,8 +702,8 @@ impl<'a> Leaf<'a> {
                     nanoseconds.erase(ndx); // Throws
                 }
                 Kind::Decimal => array_decimal128::erase(self.p, ndx), // Throws
-                Kind::ObjectIdNull => object_id::erase(self.p, ndx), // Throws
-                Kind::UuidNull => uuid::erase(self.p, ndx), // Throws
+                Kind::ObjectId | Kind::ObjectIdNull => object_id::erase(self.p, ndx), // Throws
+                Kind::Uuid | Kind::UuidNull => uuid::erase(self.p, ndx), // Throws
                 Kind::TypedLink => self.base().erase_range(2 * ndx, 2 * ndx + 2), // Throws
                 Kind::Backlink => array_backlink::erase(self.p, ndx), // Throws
             }
@@ -811,7 +744,7 @@ impl<'a> Leaf<'a> {
         // elements.
         unsafe {
             match self.kind {
-                Kind::Int | Kind::BoolNull | Kind::Key | Kind::Backlink | Kind::Ref => {
+                Kind::Int | Kind::Bool | Kind::BoolNull | Kind::Key | Kind::Backlink | Kind::Ref => {
                     crate::array::move_to(from, to, ndx) // Throws
                 }
                 Kind::TypedLink => crate::array::move_to(from, to, 2 * ndx), // Throws
@@ -827,8 +760,8 @@ impl<'a> Leaf<'a> {
                     crate::array::move_to(from.1 .0, to.1 .0, ndx); // Throws
                 }
                 Kind::Decimal => array_decimal128::move_(self.p, dst.p, ndx), // Throws
-                Kind::ObjectIdNull => object_id::move_(self.p, dst.p, ndx), // Throws
-                Kind::UuidNull => uuid::move_(self.p, dst.p, ndx), // Throws
+                Kind::ObjectId | Kind::ObjectIdNull => object_id::move_(self.p, dst.p, ndx), // Throws
+                Kind::Uuid | Kind::UuidNull => uuid::move_(self.p, dst.p, ndx), // Throws
             }
         }
     }

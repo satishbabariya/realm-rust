@@ -4,7 +4,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use super::columns::terminate;
-use super::leaf::{with_leaf, Leaf, LeafClass};
+use super::leaf::{with_leaf, Leaf};
 use super::misc::{text, throw_illegal_operation};
 use super::*;
 use crate::cluster::leaf::Kind;
@@ -61,38 +61,37 @@ pub fn populate_search_index(t: &Table, col_key: i64) {
     let is_list = col_attrs(col_key) & ATTR_LIST != 0;
     let class = match col_type(col_key) {
         // The array has the refs of the lists.
-        COL_TYPE_STRING if is_list => LeafClass::Cluster(Kind::Int),
-        COL_TYPE_STRING => LeafClass::Cluster(Kind::String),
-        COL_TYPE_INT if nullable => LeafClass::Cluster(Kind::IntNull),
-        COL_TYPE_INT => LeafClass::Cluster(Kind::Int),
-        COL_TYPE_BOOL if nullable => LeafClass::Cluster(Kind::BoolNull),
-        COL_TYPE_BOOL => LeafClass::Bool,
-        COL_TYPE_TIMESTAMP => LeafClass::Cluster(Kind::Timestamp),
-        COL_TYPE_OBJECTID if nullable => LeafClass::Cluster(Kind::ObjectIdNull),
-        COL_TYPE_OBJECTID => LeafClass::ObjectId,
-        COL_TYPE_UUID if nullable => LeafClass::Cluster(Kind::UuidNull),
-        COL_TYPE_UUID => LeafClass::Uuid,
-        COL_TYPE_MIXED => LeafClass::Cluster(Kind::Mixed),
+        COL_TYPE_STRING if is_list => Kind::Int,
+        COL_TYPE_STRING => Kind::String,
+        COL_TYPE_INT if nullable => Kind::IntNull,
+        COL_TYPE_INT => Kind::Int,
+        COL_TYPE_BOOL if nullable => Kind::BoolNull,
+        COL_TYPE_BOOL => Kind::Bool,
+        COL_TYPE_TIMESTAMP => Kind::Timestamp,
+        COL_TYPE_OBJECTID if nullable => Kind::ObjectIdNull,
+        COL_TYPE_OBJECTID => Kind::ObjectId,
+        COL_TYPE_UUID if nullable => Kind::UuidNull,
+        COL_TYPE_UUID => Kind::Uuid,
+        COL_TYPE_MIXED => Kind::Mixed,
         _ => terminate(c"Assertion failed: false && \"Data type does not support search index\"", 763),
     };
-    let insert_clusters = |leaf: &Leaf| {
+    let insert_clusters = |leaf: Leaf<'_>| {
         t.clusters.traverse(|cluster| {
             let (keys, offset, len) = (cluster.key_array(), cluster.offset(), cluster.len());
             // SAFETY: the leaf is of the type of the column. It has the values of the cluster, or
             // for lists the refs, in an `ArrayInteger`.
             unsafe {
-                cluster.init_leaf(col_key, leaf.payload); // Throws
+                cluster.init_leaf(col_key, leaf); // Throws
                 if is_list {
-                    index.insert_bulk_list(keys, offset, len, leaf.object); // Throws
+                    index.insert_bulk_list(keys, offset, len, leaf.base()); // Throws
                 } else {
-                    index.insert_bulk(keys, offset, len, leaf.payload); // Throws
+                    index.insert_bulk(keys, offset, len, leaf); // Throws
                 }
             }
             Step::Next
         }); // Throws
     };
-    // SAFETY: the allocator is that of the table.
-    unsafe { with_leaf(class, t.allocator(), insert_clusters) } // Throws
+    with_leaf(t, class, insert_clusters); // Throws
 }
 
 // ---------------------------------------------------------------------------

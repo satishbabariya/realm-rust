@@ -44,7 +44,6 @@ mod find;
 pub(crate) mod handle;
 pub(crate) mod fulltext;
 mod modify;
-mod rtti;
 
 use core::marker::PhantomData;
 use core::mem::{offset_of, ManuallyDrop};
@@ -52,7 +51,7 @@ use core::mem::{offset_of, ManuallyDrop};
 use crate::abi::array::{construct_array_at, header_at, translate, ArrayPtr, HEADER_SIZE};
 use crate::abi::layout as L;
 use crate::array::{ensure_minimum_width, set_type as array_set_type};
-use crate::cxx::operator_new;
+use crate::cxx::{operator_delete, operator_new};
 use crate::format::{Elements, Header};
 use crate::int_tree::BTree;
 use crate::types::{Mixed, StringData};
@@ -83,20 +82,10 @@ const NULL_KEY: i64 = -1;
 ///
 /// Having a reference to one says that it is attached: its array has a node of the index in
 /// the file of its column's table, which stays there while the reference is used.
-#[repr(C)]
 pub struct StringIndex {
-    vptr: *const u8,
     column: ClusterColumn,
-    root_array: ArrayPtr,
     array: ArrayPtr,
 }
-const _: () = {
-    assert!(size_of::<StringIndex>() == L::StringIndex_SIZE);
-    assert!(offset_of!(StringIndex, column) == L::StringIndex_m_target_column);
-    assert!(offset_of!(StringIndex, root_array) == L::StringIndex_m_root_array);
-    assert!(offset_of!(StringIndex, array) == L::StringIndex_m_array);
-    assert!(L::IndexArray_SIZE == L::Array_SIZE && size_of::<ArrayPtr>() == 8);
-};
 
 /// `realm::InternalFindResult`
 #[repr(C)]
@@ -402,7 +391,7 @@ impl StringIndex {
     /// `SearchIndex::get_ref()`
     fn get_ref(&self) -> usize {
         // SAFETY: the array is attached.
-        unsafe { self.root_array.r#ref() }
+        unsafe { self.array.r#ref() }
     }
 
     fn is_inner(&self) -> bool {
@@ -433,29 +422,26 @@ impl StringIndex {
     }
 }
 
-/// `IndexArray(Allocator&)` placed at `p`.
-///
-/// # Safety
-/// `p` must be writable for an array, and `alloc` an allocator that outlives it.
-unsafe fn construct_index_array(p: *mut u8, alloc: *const u8) {
-    let vtable = rtti::INDEX_ARRAY_VTABLE.as_ptr().cast::<u8>();
-    // SAFETY: same contract. The vptrs are those of the class.
-    unsafe {
-        construct_array_at(p, vtable.wrapping_add(L::Array_VT_NODE), vtable.wrapping_add(L::Array_VT_PARENT), alloc);
-    }
-}
-
-/// `delete array`, with the virtual destructor. A null pointer is ignored.
+/// `delete array`. A null pointer is ignored.
 ///
 /// # Safety
 /// `array` must be null, or from `operator new` and not used again.
 unsafe fn delete_index_array(array: ArrayPtr) {
     if !array.0.is_null() {
-        // SAFETY: same contract. The second virtual function is the deleting destructor.
-        unsafe {
-            let delete: unsafe extern "C" fn(*mut u8) = crate::abi::array::vtable_fn(array.0, 8);
-            delete(array.0);
-        }
+        // SAFETY: same contract.
+        unsafe { operator_delete(array.0, L::IndexArray_SIZE) }
+    }
+}
+
+/// `delete index`, which deletes its array.
+///
+/// # Safety
+/// `index` must be constructed in memory of its size from `operator new`, and is not used again.
+unsafe fn delete_index(index: *mut StringIndex) {
+    // SAFETY: same contract. The index owns its array.
+    unsafe {
+        delete_index_array((*index).array);
+        operator_delete(index.cast(), size_of::<StringIndex>());
     }
 }
 
@@ -471,7 +457,7 @@ impl OwnedArray {
         // SAFETY: same contract.
         unsafe {
             let p = operator_new(L::IndexArray_SIZE); // Throws
-            construct_index_array(p, alloc);
+            construct_array_at(p, alloc);
             OwnedArray(ArrayPtr(p))
         }
     }
@@ -515,7 +501,7 @@ impl LocalIndex {
     /// `StringIndex(const ClusterColumn&, std::unique_ptr<IndexArray> root)`
     fn from_root(column: ClusterColumn, root: OwnedArray) -> Self {
         let array = root.release();
-        LocalIndex(StringIndex { vptr: rtti::string_index_vptr(), column, root_array: array, array })
+        LocalIndex(StringIndex { column, array })
     }
 
     /// `StringIndex(const ClusterColumn&, Allocator&)`
@@ -589,18 +575,6 @@ impl Drop for LocalIndex {
 // ---------------------------------------------------------------------------
 // Exports. `this` must be an attached index in all of them.
 // ---------------------------------------------------------------------------
-
-/// `bool StringIndex::is_empty() const`
-///
-/// # Safety
-/// `this` must be attached.
-pub unsafe extern "C" fn is_empty(this: *const StringIndex) -> bool {
-    // SAFETY: same contract.
-    unsafe { (*this).is_empty() }
-}
-
-/// `void StringIndex::verify() const`, which is empty without REALM_DEBUG.
-pub extern "C" fn verify(_this: *const StringIndex) {}
 
 /// `void StringIndex::clear()`
 ///

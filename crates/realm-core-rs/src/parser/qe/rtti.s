@@ -2403,66 +2403,6 @@ _ZTVN5realm7ColumnsINS_9TimestampEEE:
     .quad -8
     .quad _ZTIN5realm7ColumnsINS_9TimestampEEE
     .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm15ObjPropertyExprINS_9TimestampEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm15ObjPropertyExprINS_9TimestampEEE
-    .type _ZTVN5realm15ObjPropertyExprINS_9TimestampEEE,@object
-    .size _ZTVN5realm15ObjPropertyExprINS_9TimestampEEE,192
-_ZTVN5realm15ObjPropertyExprINS_9TimestampEEE:
-    .quad 0
-    .quad _ZTIN5realm15ObjPropertyExprINS_9TimestampEEE
-    .quad 0
-    .quad 0
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprINS_9TimestampEE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS4_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_9TimestampEE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm15ObjPropertyExprINS_9TimestampEEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm18SimpleQuerySupportINS_9TimestampEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm18SimpleQuerySupportINS_9TimestampEEE
-    .type _ZTVN5realm18SimpleQuerySupportINS_9TimestampEEE,@object
-    .size _ZTVN5realm18SimpleQuerySupportINS_9TimestampEEE,192
-_ZTVN5realm18SimpleQuerySupportINS_9TimestampEEE:
-    .quad 0
-    .quad _ZTIN5realm18SimpleQuerySupportINS_9TimestampEEE
-    .quad _ZN5realm18SimpleQuerySupportINS_9TimestampEED1Ev
-    .quad _ZN5realm18SimpleQuerySupportINS_9TimestampEED0Ev
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprINS_9TimestampEE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm18SimpleQuerySupportINS_9TimestampEE11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS4_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_9TimestampEE8get_typeEv
-    .quad _ZN5realm18SimpleQuerySupportINS_9TimestampEE8evaluateERNS_7Subexpr5IndexERNS_9ValueBaseE
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprINS_9TimestampEE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm18SimpleQuerySupportINS_9TimestampEEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
     .section .data.rel.ro._ZTVN5realm7ColumnsIdEE,"aw"
     .p2align 3
     .globl _ZTVN5realm7ColumnsIdEE
@@ -2492,36 +2432,6 @@ _ZTVN5realm7ColumnsIdEE:
     .quad _ZNK5realm15ObjPropertyExprIdE19get_comparison_typeEv
     .quad -8
     .quad _ZTIN5realm7ColumnsIdEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm15ObjPropertyExprIdEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm15ObjPropertyExprIdEE
-    .type _ZTVN5realm15ObjPropertyExprIdEE,@object
-    .size _ZTVN5realm15ObjPropertyExprIdEE,192
-_ZTVN5realm15ObjPropertyExprIdEE:
-    .quad 0
-    .quad _ZTIN5realm15ObjPropertyExprIdEE
-    .quad 0
-    .quad 0
-    .quad _ZNK5realm15ObjPropertyExprIdE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprIdE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprIdE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprIdE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprIdE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS3_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprIdE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprIdE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprIdE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprIdE8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2IdE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprIdE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm15ObjPropertyExprIdEE
     .quad _ZNK5realm15ObjPropertyBase8has_pathEv
     .section .data.rel.ro._ZTVN5realm7ColumnsIbEE,"aw"
     .p2align 3
@@ -2553,36 +2463,6 @@ _ZTVN5realm7ColumnsIbEE:
     .quad -8
     .quad _ZTIN5realm7ColumnsIbEE
     .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm15ObjPropertyExprIbEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm15ObjPropertyExprIbEE
-    .type _ZTVN5realm15ObjPropertyExprIbEE,@object
-    .size _ZTVN5realm15ObjPropertyExprIbEE,192
-_ZTVN5realm15ObjPropertyExprIbEE:
-    .quad 0
-    .quad _ZTIN5realm15ObjPropertyExprIbEE
-    .quad 0
-    .quad 0
-    .quad _ZNK5realm15ObjPropertyExprIbE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprIbE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprIbE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprIbE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprIbE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS3_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprIbE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprIbE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprIbE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprIbE8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2IbE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprIbE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm15ObjPropertyExprIbEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
     .section .data.rel.ro._ZTVN5realm7ColumnsIfEE,"aw"
     .p2align 3
     .globl _ZTVN5realm7ColumnsIfEE
@@ -2612,36 +2492,6 @@ _ZTVN5realm7ColumnsIfEE:
     .quad _ZNK5realm15ObjPropertyExprIfE19get_comparison_typeEv
     .quad -8
     .quad _ZTIN5realm7ColumnsIfEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm15ObjPropertyExprIfEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm15ObjPropertyExprIfEE
-    .type _ZTVN5realm15ObjPropertyExprIfEE,@object
-    .size _ZTVN5realm15ObjPropertyExprIfEE,192
-_ZTVN5realm15ObjPropertyExprIfEE:
-    .quad 0
-    .quad _ZTIN5realm15ObjPropertyExprIfEE
-    .quad 0
-    .quad 0
-    .quad _ZNK5realm15ObjPropertyExprIfE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprIfE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprIfE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprIfE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprIfE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS3_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprIfE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprIfE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprIfE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprIfE8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2IfE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprIfE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm15ObjPropertyExprIfEE
     .quad _ZNK5realm15ObjPropertyBase8has_pathEv
     .section .data.rel.ro._ZTVN5realm7ColumnsINS_10BinaryDataEEE,"aw"
     .p2align 3
@@ -2673,66 +2523,6 @@ _ZTVN5realm7ColumnsINS_10BinaryDataEEE:
     .quad -8
     .quad _ZTIN5realm7ColumnsINS_10BinaryDataEEE
     .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm15ObjPropertyExprINS_10BinaryDataEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm15ObjPropertyExprINS_10BinaryDataEEE
-    .type _ZTVN5realm15ObjPropertyExprINS_10BinaryDataEEE,@object
-    .size _ZTVN5realm15ObjPropertyExprINS_10BinaryDataEEE,192
-_ZTVN5realm15ObjPropertyExprINS_10BinaryDataEEE:
-    .quad 0
-    .quad _ZTIN5realm15ObjPropertyExprINS_10BinaryDataEEE
-    .quad 0
-    .quad 0
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprINS_10BinaryDataEE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS4_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_10BinaryDataEE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm15ObjPropertyExprINS_10BinaryDataEEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm18SimpleQuerySupportINS_10BinaryDataEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm18SimpleQuerySupportINS_10BinaryDataEEE
-    .type _ZTVN5realm18SimpleQuerySupportINS_10BinaryDataEEE,@object
-    .size _ZTVN5realm18SimpleQuerySupportINS_10BinaryDataEEE,192
-_ZTVN5realm18SimpleQuerySupportINS_10BinaryDataEEE:
-    .quad 0
-    .quad _ZTIN5realm18SimpleQuerySupportINS_10BinaryDataEEE
-    .quad _ZN5realm18SimpleQuerySupportINS_10BinaryDataEED1Ev
-    .quad _ZN5realm18SimpleQuerySupportINS_10BinaryDataEED0Ev
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprINS_10BinaryDataEE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm18SimpleQuerySupportINS_10BinaryDataEE11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS4_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_10BinaryDataEE8get_typeEv
-    .quad _ZN5realm18SimpleQuerySupportINS_10BinaryDataEE8evaluateERNS_7Subexpr5IndexERNS_9ValueBaseE
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10BinaryDataEE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm18SimpleQuerySupportINS_10BinaryDataEEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
     .section .data.rel.ro._ZTVN5realm7ColumnsINS_10Decimal128EEE,"aw"
     .p2align 3
     .globl _ZTVN5realm7ColumnsINS_10Decimal128EEE
@@ -2762,66 +2552,6 @@ _ZTVN5realm7ColumnsINS_10Decimal128EEE:
     .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE19get_comparison_typeEv
     .quad -8
     .quad _ZTIN5realm7ColumnsINS_10Decimal128EEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm15ObjPropertyExprINS_10Decimal128EEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm15ObjPropertyExprINS_10Decimal128EEE
-    .type _ZTVN5realm15ObjPropertyExprINS_10Decimal128EEE,@object
-    .size _ZTVN5realm15ObjPropertyExprINS_10Decimal128EEE,192
-_ZTVN5realm15ObjPropertyExprINS_10Decimal128EEE:
-    .quad 0
-    .quad _ZTIN5realm15ObjPropertyExprINS_10Decimal128EEE
-    .quad 0
-    .quad 0
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprINS_10Decimal128EE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS4_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_10Decimal128EE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm15ObjPropertyExprINS_10Decimal128EEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm18SimpleQuerySupportINS_10Decimal128EEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm18SimpleQuerySupportINS_10Decimal128EEE
-    .type _ZTVN5realm18SimpleQuerySupportINS_10Decimal128EEE,@object
-    .size _ZTVN5realm18SimpleQuerySupportINS_10Decimal128EEE,192
-_ZTVN5realm18SimpleQuerySupportINS_10Decimal128EEE:
-    .quad 0
-    .quad _ZTIN5realm18SimpleQuerySupportINS_10Decimal128EEE
-    .quad _ZN5realm18SimpleQuerySupportINS_10Decimal128EED1Ev
-    .quad _ZN5realm18SimpleQuerySupportINS_10Decimal128EED0Ev
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprINS_10Decimal128EE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm18SimpleQuerySupportINS_10Decimal128EE11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS4_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_10Decimal128EE8get_typeEv
-    .quad _ZN5realm18SimpleQuerySupportINS_10Decimal128EE8evaluateERNS_7Subexpr5IndexERNS_9ValueBaseE
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10Decimal128EE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm18SimpleQuerySupportINS_10Decimal128EEE
     .quad _ZNK5realm15ObjPropertyBase8has_pathEv
     .section .data.rel.ro._ZTVN5realm7ColumnsINS_10StringDataEEE,"aw"
     .p2align 3
@@ -2853,66 +2583,6 @@ _ZTVN5realm7ColumnsINS_10StringDataEEE:
     .quad -8
     .quad _ZTIN5realm7ColumnsINS_10StringDataEEE
     .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm15ObjPropertyExprINS_10StringDataEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm15ObjPropertyExprINS_10StringDataEEE
-    .type _ZTVN5realm15ObjPropertyExprINS_10StringDataEEE,@object
-    .size _ZTVN5realm15ObjPropertyExprINS_10StringDataEEE,192
-_ZTVN5realm15ObjPropertyExprINS_10StringDataEEE:
-    .quad 0
-    .quad _ZTIN5realm15ObjPropertyExprINS_10StringDataEEE
-    .quad 0
-    .quad 0
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprINS_10StringDataEE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS4_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_10StringDataEE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm15ObjPropertyExprINS_10StringDataEEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm18SimpleQuerySupportINS_10StringDataEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm18SimpleQuerySupportINS_10StringDataEEE
-    .type _ZTVN5realm18SimpleQuerySupportINS_10StringDataEEE,@object
-    .size _ZTVN5realm18SimpleQuerySupportINS_10StringDataEEE,192
-_ZTVN5realm18SimpleQuerySupportINS_10StringDataEEE:
-    .quad 0
-    .quad _ZTIN5realm18SimpleQuerySupportINS_10StringDataEEE
-    .quad _ZN5realm18SimpleQuerySupportINS_10StringDataEED1Ev
-    .quad _ZN5realm18SimpleQuerySupportINS_10StringDataEED0Ev
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprINS_10StringDataEE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm18SimpleQuerySupportINS_10StringDataEE11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS4_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_10StringDataEE8get_typeEv
-    .quad _ZN5realm18SimpleQuerySupportINS_10StringDataEE8evaluateERNS_7Subexpr5IndexERNS_9ValueBaseE
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprINS_10StringDataEE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm18SimpleQuerySupportINS_10StringDataEEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
     .section .data.rel.ro._ZTVN5realm7ColumnsINS_8ObjectIdEEE,"aw"
     .p2align 3
     .globl _ZTVN5realm7ColumnsINS_8ObjectIdEEE
@@ -2942,66 +2612,6 @@ _ZTVN5realm7ColumnsINS_8ObjectIdEEE:
     .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE19get_comparison_typeEv
     .quad -8
     .quad _ZTIN5realm7ColumnsINS_8ObjectIdEEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm15ObjPropertyExprINS_8ObjectIdEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm15ObjPropertyExprINS_8ObjectIdEEE
-    .type _ZTVN5realm15ObjPropertyExprINS_8ObjectIdEEE,@object
-    .size _ZTVN5realm15ObjPropertyExprINS_8ObjectIdEEE,192
-_ZTVN5realm15ObjPropertyExprINS_8ObjectIdEEE:
-    .quad 0
-    .quad _ZTIN5realm15ObjPropertyExprINS_8ObjectIdEEE
-    .quad 0
-    .quad 0
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprINS_8ObjectIdEE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS4_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_8ObjectIdEE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm15ObjPropertyExprINS_8ObjectIdEEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm18SimpleQuerySupportINS_8ObjectIdEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm18SimpleQuerySupportINS_8ObjectIdEEE
-    .type _ZTVN5realm18SimpleQuerySupportINS_8ObjectIdEEE,@object
-    .size _ZTVN5realm18SimpleQuerySupportINS_8ObjectIdEEE,192
-_ZTVN5realm18SimpleQuerySupportINS_8ObjectIdEEE:
-    .quad 0
-    .quad _ZTIN5realm18SimpleQuerySupportINS_8ObjectIdEEE
-    .quad _ZN5realm18SimpleQuerySupportINS_8ObjectIdEED1Ev
-    .quad _ZN5realm18SimpleQuerySupportINS_8ObjectIdEED0Ev
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprINS_8ObjectIdEE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm18SimpleQuerySupportINS_8ObjectIdEE11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS4_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_8ObjectIdEE8get_typeEv
-    .quad _ZN5realm18SimpleQuerySupportINS_8ObjectIdEE8evaluateERNS_7Subexpr5IndexERNS_9ValueBaseE
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprINS_8ObjectIdEE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm18SimpleQuerySupportINS_8ObjectIdEEE
     .quad _ZNK5realm15ObjPropertyBase8has_pathEv
     .section .data.rel.ro._ZTVN5realm7ColumnsINS_4UUIDEEE,"aw"
     .p2align 3
@@ -3033,66 +2643,6 @@ _ZTVN5realm7ColumnsINS_4UUIDEEE:
     .quad -8
     .quad _ZTIN5realm7ColumnsINS_4UUIDEEE
     .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm15ObjPropertyExprINS_4UUIDEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm15ObjPropertyExprINS_4UUIDEEE
-    .type _ZTVN5realm15ObjPropertyExprINS_4UUIDEEE,@object
-    .size _ZTVN5realm15ObjPropertyExprINS_4UUIDEEE,192
-_ZTVN5realm15ObjPropertyExprINS_4UUIDEEE:
-    .quad 0
-    .quad _ZTIN5realm15ObjPropertyExprINS_4UUIDEEE
-    .quad 0
-    .quad 0
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprINS_4UUIDEE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS4_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_4UUIDEE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm15ObjPropertyExprINS_4UUIDEEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm18SimpleQuerySupportINS_4UUIDEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm18SimpleQuerySupportINS_4UUIDEEE
-    .type _ZTVN5realm18SimpleQuerySupportINS_4UUIDEEE,@object
-    .size _ZTVN5realm18SimpleQuerySupportINS_4UUIDEEE,192
-_ZTVN5realm18SimpleQuerySupportINS_4UUIDEEE:
-    .quad 0
-    .quad _ZTIN5realm18SimpleQuerySupportINS_4UUIDEEE
-    .quad _ZN5realm18SimpleQuerySupportINS_4UUIDEED1Ev
-    .quad _ZN5realm18SimpleQuerySupportINS_4UUIDEED0Ev
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprINS_4UUIDEE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm18SimpleQuerySupportINS_4UUIDEE11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS4_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_4UUIDEE8get_typeEv
-    .quad _ZN5realm18SimpleQuerySupportINS_4UUIDEE8evaluateERNS_7Subexpr5IndexERNS_9ValueBaseE
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprINS_4UUIDEE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm18SimpleQuerySupportINS_4UUIDEEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
     .section .data.rel.ro._ZTVN5realm7ColumnsIlEE,"aw"
     .p2align 3
     .globl _ZTVN5realm7ColumnsIlEE
@@ -3122,96 +2672,6 @@ _ZTVN5realm7ColumnsIlEE:
     .quad _ZNK5realm15ObjPropertyExprIlE19get_comparison_typeEv
     .quad -8
     .quad _ZTIN5realm7ColumnsIlEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm15ObjPropertyExprIlEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm15ObjPropertyExprIlEE
-    .type _ZTVN5realm15ObjPropertyExprIlEE,@object
-    .size _ZTVN5realm15ObjPropertyExprIlEE,192
-_ZTVN5realm15ObjPropertyExprIlEE:
-    .quad 0
-    .quad _ZTIN5realm15ObjPropertyExprIlEE
-    .quad 0
-    .quad 0
-    .quad _ZNK5realm15ObjPropertyExprIlE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprIlE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprIlE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprIlE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprIlE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS3_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprIlE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprIlE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprIlE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprIlE8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2IlE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprIlE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm15ObjPropertyExprIlEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm15ObjPropertyExprINS_5MixedEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm15ObjPropertyExprINS_5MixedEEE
-    .type _ZTVN5realm15ObjPropertyExprINS_5MixedEEE,@object
-    .size _ZTVN5realm15ObjPropertyExprINS_5MixedEEE,192
-_ZTVN5realm15ObjPropertyExprINS_5MixedEEE:
-    .quad 0
-    .quad _ZTIN5realm15ObjPropertyExprINS_5MixedEEE
-    .quad 0
-    .quad 0
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprINS_5MixedEE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS4_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE8find_allES1_
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_5MixedEE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm15ObjPropertyExprINS_5MixedEEE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
-    .section .data.rel.ro._ZTVN5realm18SimpleQuerySupportINS_5MixedEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm18SimpleQuerySupportINS_5MixedEEE
-    .type _ZTVN5realm18SimpleQuerySupportINS_5MixedEEE,@object
-    .size _ZTVN5realm18SimpleQuerySupportINS_5MixedEEE,192
-_ZTVN5realm18SimpleQuerySupportINS_5MixedEEE:
-    .quad 0
-    .quad _ZTIN5realm18SimpleQuerySupportINS_5MixedEEE
-    .quad _ZN5realm18SimpleQuerySupportINS_5MixedEED1Ev
-    .quad _ZN5realm18SimpleQuerySupportINS_5MixedEED0Ev
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE5cloneEv
-    .quad _ZN5realm15ObjPropertyExprINS_5MixedEE14set_base_tableENS_13ConstTableRefE
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE
-    .quad _ZN5realm18SimpleQuerySupportINS_5MixedEE11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE14get_base_tableEv
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE20collect_dependenciesERSt6vectorINS_8TableKeyESaIS4_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE19has_multiple_valuesEv
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE16has_search_indexEv
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE23has_indexes_in_link_mapEv
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE8find_allES1_
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_5MixedEE8get_typeEv
-    .quad _ZN5realm18SimpleQuerySupportINS_5MixedEE8evaluateERNS_7Subexpr5IndexERNS_9ValueBaseE
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm15ObjPropertyExprINS_5MixedEE19get_comparison_typeEv
-    .quad -8
-    .quad _ZTIN5realm18SimpleQuerySupportINS_5MixedEEE
     .quad _ZNK5realm15ObjPropertyBase8has_pathEv
     .section .data.rel.ro._ZTVN5realm5ValueINS_11TypeOfValueEEE,"aw"
     .p2align 3
@@ -3456,114 +2916,6 @@ _ZTVN5realm13BacklinkCountIlEE:
     .quad _ZN5realm13BacklinkCountIlE8evaluateERNS_7Subexpr5IndexERNS_9ValueBaseE
     .quad _ZNK5realm7Subexpr9get_mixedEv
     .quad _ZNK5realm7Subexpr19get_comparison_typeEv
-    .section .data.rel.ro._ZTVN5realm8Subexpr2INS_9TimestampEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm8Subexpr2INS_9TimestampEEE
-    .type _ZTVN5realm8Subexpr2INS_9TimestampEEE,@object
-    .size _ZTVN5realm8Subexpr2INS_9TimestampEEE,168
-_ZTVN5realm8Subexpr2INS_9TimestampEEE:
-    .quad 0
-    .quad _ZTIN5realm8Subexpr2INS_9TimestampEEE
-    .quad 0
-    .quad 0
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr14set_base_tableENS_13ConstTableRefE
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm7Subexpr14get_base_tableEv
-    .quad _ZNK5realm7Subexpr20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm7Subexpr19has_multiple_valuesEv
-    .quad _ZNK5realm7Subexpr16has_search_indexEv
-    .quad _ZNK5realm7Subexpr23has_indexes_in_link_mapEv
-    .quad _ZNK5realm7Subexpr8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_9TimestampEE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm7Subexpr19get_comparison_typeEv
-    .section .data.rel.ro._ZTVN5realm8Subexpr2IdEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm8Subexpr2IdEE
-    .type _ZTVN5realm8Subexpr2IdEE,@object
-    .size _ZTVN5realm8Subexpr2IdEE,168
-_ZTVN5realm8Subexpr2IdEE:
-    .quad 0
-    .quad _ZTIN5realm8Subexpr2IdEE
-    .quad 0
-    .quad 0
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr14set_base_tableENS_13ConstTableRefE
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm7Subexpr14get_base_tableEv
-    .quad _ZNK5realm7Subexpr20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm7Subexpr19has_multiple_valuesEv
-    .quad _ZNK5realm7Subexpr16has_search_indexEv
-    .quad _ZNK5realm7Subexpr23has_indexes_in_link_mapEv
-    .quad _ZNK5realm7Subexpr8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2IdE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm7Subexpr19get_comparison_typeEv
-    .section .data.rel.ro._ZTVN5realm8Subexpr2IbEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm8Subexpr2IbEE
-    .type _ZTVN5realm8Subexpr2IbEE,@object
-    .size _ZTVN5realm8Subexpr2IbEE,168
-_ZTVN5realm8Subexpr2IbEE:
-    .quad 0
-    .quad _ZTIN5realm8Subexpr2IbEE
-    .quad 0
-    .quad 0
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr14set_base_tableENS_13ConstTableRefE
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm7Subexpr14get_base_tableEv
-    .quad _ZNK5realm7Subexpr20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm7Subexpr19has_multiple_valuesEv
-    .quad _ZNK5realm7Subexpr16has_search_indexEv
-    .quad _ZNK5realm7Subexpr23has_indexes_in_link_mapEv
-    .quad _ZNK5realm7Subexpr8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2IbE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm7Subexpr19get_comparison_typeEv
-    .section .data.rel.ro._ZTVN5realm8Subexpr2IfEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm8Subexpr2IfEE
-    .type _ZTVN5realm8Subexpr2IfEE,@object
-    .size _ZTVN5realm8Subexpr2IfEE,168
-_ZTVN5realm8Subexpr2IfEE:
-    .quad 0
-    .quad _ZTIN5realm8Subexpr2IfEE
-    .quad 0
-    .quad 0
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr14set_base_tableENS_13ConstTableRefE
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm7Subexpr14get_base_tableEv
-    .quad _ZNK5realm7Subexpr20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm7Subexpr19has_multiple_valuesEv
-    .quad _ZNK5realm7Subexpr16has_search_indexEv
-    .quad _ZNK5realm7Subexpr23has_indexes_in_link_mapEv
-    .quad _ZNK5realm7Subexpr8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2IfE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm7Subexpr19get_comparison_typeEv
     .section .data.rel.ro._ZTVN5realm25CollectionColumnAggregateIfNS_20aggregate_operations3SumIfEEEE,"aw"
     .p2align 3
     .globl _ZTVN5realm25CollectionColumnAggregateIfNS_20aggregate_operations3SumIfEEEE
@@ -3672,141 +3024,6 @@ _ZTVN5realm25CollectionColumnAggregateIfNS_20aggregate_operations7AverageIfEEEE:
     .quad _ZN5realm25CollectionColumnAggregateIfNS_20aggregate_operations7AverageIfEEE8evaluateERNS_7Subexpr5IndexERNS_9ValueBaseE
     .quad _ZNK5realm7Subexpr9get_mixedEv
     .quad _ZNK5realm7Subexpr19get_comparison_typeEv
-    .section .data.rel.ro._ZTVN5realm8Subexpr2INS_10BinaryDataEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm8Subexpr2INS_10BinaryDataEEE
-    .type _ZTVN5realm8Subexpr2INS_10BinaryDataEEE,@object
-    .size _ZTVN5realm8Subexpr2INS_10BinaryDataEEE,168
-_ZTVN5realm8Subexpr2INS_10BinaryDataEEE:
-    .quad 0
-    .quad _ZTIN5realm8Subexpr2INS_10BinaryDataEEE
-    .quad 0
-    .quad 0
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr14set_base_tableENS_13ConstTableRefE
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm7Subexpr14get_base_tableEv
-    .quad _ZNK5realm7Subexpr20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm7Subexpr19has_multiple_valuesEv
-    .quad _ZNK5realm7Subexpr16has_search_indexEv
-    .quad _ZNK5realm7Subexpr23has_indexes_in_link_mapEv
-    .quad _ZNK5realm7Subexpr8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_10BinaryDataEE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm7Subexpr19get_comparison_typeEv
-    .section .data.rel.ro._ZTVN5realm8Subexpr2INS_8ObjectIdEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm8Subexpr2INS_8ObjectIdEEE
-    .type _ZTVN5realm8Subexpr2INS_8ObjectIdEEE,@object
-    .size _ZTVN5realm8Subexpr2INS_8ObjectIdEEE,168
-_ZTVN5realm8Subexpr2INS_8ObjectIdEEE:
-    .quad 0
-    .quad _ZTIN5realm8Subexpr2INS_8ObjectIdEEE
-    .quad 0
-    .quad 0
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr14set_base_tableENS_13ConstTableRefE
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm7Subexpr14get_base_tableEv
-    .quad _ZNK5realm7Subexpr20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm7Subexpr19has_multiple_valuesEv
-    .quad _ZNK5realm7Subexpr16has_search_indexEv
-    .quad _ZNK5realm7Subexpr23has_indexes_in_link_mapEv
-    .quad _ZNK5realm7Subexpr8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_8ObjectIdEE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm7Subexpr19get_comparison_typeEv
-    .section .data.rel.ro._ZTVN5realm8Subexpr2INS_4UUIDEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm8Subexpr2INS_4UUIDEEE
-    .type _ZTVN5realm8Subexpr2INS_4UUIDEEE,@object
-    .size _ZTVN5realm8Subexpr2INS_4UUIDEEE,168
-_ZTVN5realm8Subexpr2INS_4UUIDEEE:
-    .quad 0
-    .quad _ZTIN5realm8Subexpr2INS_4UUIDEEE
-    .quad 0
-    .quad 0
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr14set_base_tableENS_13ConstTableRefE
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm7Subexpr14get_base_tableEv
-    .quad _ZNK5realm7Subexpr20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm7Subexpr19has_multiple_valuesEv
-    .quad _ZNK5realm7Subexpr16has_search_indexEv
-    .quad _ZNK5realm7Subexpr23has_indexes_in_link_mapEv
-    .quad _ZNK5realm7Subexpr8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_4UUIDEE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm7Subexpr19get_comparison_typeEv
-    .section .data.rel.ro._ZTVN5realm8Subexpr2INS_10Decimal128EEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm8Subexpr2INS_10Decimal128EEE
-    .type _ZTVN5realm8Subexpr2INS_10Decimal128EEE,@object
-    .size _ZTVN5realm8Subexpr2INS_10Decimal128EEE,168
-_ZTVN5realm8Subexpr2INS_10Decimal128EEE:
-    .quad 0
-    .quad _ZTIN5realm8Subexpr2INS_10Decimal128EEE
-    .quad 0
-    .quad 0
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr14set_base_tableENS_13ConstTableRefE
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm7Subexpr14get_base_tableEv
-    .quad _ZNK5realm7Subexpr20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm7Subexpr19has_multiple_valuesEv
-    .quad _ZNK5realm7Subexpr16has_search_indexEv
-    .quad _ZNK5realm7Subexpr23has_indexes_in_link_mapEv
-    .quad _ZNK5realm7Subexpr8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_10Decimal128EE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm7Subexpr19get_comparison_typeEv
-    .section .data.rel.ro._ZTVN5realm8Subexpr2IlEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm8Subexpr2IlEE
-    .type _ZTVN5realm8Subexpr2IlEE,@object
-    .size _ZTVN5realm8Subexpr2IlEE,168
-_ZTVN5realm8Subexpr2IlEE:
-    .quad 0
-    .quad _ZTIN5realm8Subexpr2IlEE
-    .quad 0
-    .quad 0
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr14set_base_tableENS_13ConstTableRefE
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm7Subexpr14get_base_tableEv
-    .quad _ZNK5realm7Subexpr20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm7Subexpr19has_multiple_valuesEv
-    .quad _ZNK5realm7Subexpr16has_search_indexEv
-    .quad _ZNK5realm7Subexpr23has_indexes_in_link_mapEv
-    .quad _ZNK5realm7Subexpr8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2IlE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm7Subexpr19get_comparison_typeEv
     .section .data.rel.ro._ZTVN5realm25CollectionColumnAggregateIlNS_20aggregate_operations3SumIlEEEE,"aw"
     .p2align 3
     .globl _ZTVN5realm25CollectionColumnAggregateIlNS_20aggregate_operations3SumIlEEEE
@@ -3913,33 +3130,6 @@ _ZTVN5realm25CollectionColumnAggregateIlNS_20aggregate_operations7AverageIlEEEE:
     .quad _ZNK5realm7Subexpr16get_target_tableEv
     .quad _ZNK5realm25CollectionColumnAggregateIlNS_20aggregate_operations7AverageIlEEE8get_typeEv
     .quad _ZN5realm25CollectionColumnAggregateIlNS_20aggregate_operations7AverageIlEEE8evaluateERNS_7Subexpr5IndexERNS_9ValueBaseE
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm7Subexpr19get_comparison_typeEv
-    .section .data.rel.ro._ZTVN5realm8Subexpr2INS_10StringDataEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm8Subexpr2INS_10StringDataEEE
-    .type _ZTVN5realm8Subexpr2INS_10StringDataEEE,@object
-    .size _ZTVN5realm8Subexpr2INS_10StringDataEEE,168
-_ZTVN5realm8Subexpr2INS_10StringDataEEE:
-    .quad 0
-    .quad _ZTIN5realm8Subexpr2INS_10StringDataEEE
-    .quad 0
-    .quad 0
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr14set_base_tableENS_13ConstTableRefE
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm7Subexpr14get_base_tableEv
-    .quad _ZNK5realm7Subexpr20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm7Subexpr19has_multiple_valuesEv
-    .quad _ZNK5realm7Subexpr16has_search_indexEv
-    .quad _ZNK5realm7Subexpr23has_indexes_in_link_mapEv
-    .quad _ZNK5realm7Subexpr8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_10StringDataEE8get_typeEv
-    .quad __cxa_pure_virtual
     .quad _ZNK5realm7Subexpr9get_mixedEv
     .quad _ZNK5realm7Subexpr19get_comparison_typeEv
     .section .data.rel.ro._ZTVN5realm25CollectionColumnAggregateIdNS_20aggregate_operations3SumIdEEEE,"aw"
@@ -8907,15 +8097,6 @@ _ZTIN5realm18SimpleQuerySupportINS_9TimestampEEE:
     .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
     .quad _ZTSN5realm18SimpleQuerySupportINS_9TimestampEEE
     .quad _ZTIN5realm15ObjPropertyExprINS_9TimestampEEE
-    .section .data.rel.ro._ZTVN5realm15ObjPropertyBaseE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm15ObjPropertyBaseE
-    .type _ZTVN5realm15ObjPropertyBaseE,@object
-    .size _ZTVN5realm15ObjPropertyBaseE,24
-_ZTVN5realm15ObjPropertyBaseE:
-    .quad 0
-    .quad _ZTIN5realm15ObjPropertyBaseE
-    .quad _ZNK5realm15ObjPropertyBase8has_pathEv
     .section .data.rel.ro._ZTIN5realm7ColumnsIdEE,"aw"
     .p2align 3
     .globl _ZTIN5realm7ColumnsIdEE

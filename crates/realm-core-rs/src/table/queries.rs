@@ -3,7 +3,7 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use super::leaf::{with_leaf, Leaf, LeafClass};
+use super::leaf::{with_leaf, Leaf};
 use super::objects::find_primary_key;
 use super::*;
 use crate::abi::decimal::Decimal128;
@@ -92,7 +92,7 @@ trait Value: Copy {
     /// # Safety
     /// `leaf` must be an attached array of this kind with `len` elements. If the value has a
     /// pointer, its data must be readable.
-    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize;
+    unsafe fn find_in(&self, leaf: Leaf<'_>, len: usize) -> usize;
 }
 
 /// `Table::find_first<T>(ColKey, T)`
@@ -113,12 +113,12 @@ unsafe fn find_first<T: Value>(t: &Table, col_key: i64, value: T) -> i64 {
         }
     }
     let mut found = NULL_KEY;
-    let mut find_in = |leaf: &Leaf| {
+    let mut find_in = |leaf: Leaf<'_>| {
         t.clusters.traverse(|cluster| {
             // SAFETY: same contract. The array is attached to that of the column, which has an
             // element for each object.
             let ndx = unsafe {
-                cluster.init_leaf(col_key, leaf.payload); // Throws
+                cluster.init_leaf(col_key, leaf); // Throws
                 value.find_in(leaf, cluster.len())
             };
             if ndx == usize::MAX {
@@ -128,8 +128,7 @@ unsafe fn find_first<T: Value>(t: &Table, col_key: i64, value: T) -> i64 {
             Step::Stop
         }) // Throws
     };
-    // SAFETY: the allocator is that of the table.
-    unsafe { with_leaf(LeafClass::Cluster(T::KIND), t.allocator(), &mut find_in) }; // Throws
+    with_leaf(t, T::KIND, &mut find_in); // Throws
     found
 }
 
@@ -138,9 +137,9 @@ impl Value for i64 {
     fn mixed(&self) -> Option<Mixed> {
         Some(Mixed::from_int(*self))
     }
-    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+    unsafe fn find_in(&self, leaf: Leaf<'_>, len: usize) -> usize {
         // SAFETY: same contract.
-        unsafe { crate::array::find_first(leaf.object, *self, 0, len) }
+        unsafe { crate::array::find_first(leaf.as_ptr(), *self, 0, len) }
     }
 }
 
@@ -152,9 +151,9 @@ impl Value for OptI64 {
     fn mixed(&self) -> Option<Mixed> {
         Some(self.get().map_or(Mixed::NULL, Mixed::from_int))
     }
-    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+    unsafe fn find_in(&self, leaf: Leaf<'_>, len: usize) -> usize {
         // SAFETY: same contract.
-        unsafe { crate::array_integer::find_first(leaf.object, *self, 0, len) }
+        unsafe { crate::array_integer::find_first(leaf.as_ptr(), *self, 0, len) }
     }
 }
 
@@ -163,9 +162,9 @@ impl Value for bool {
     fn mixed(&self) -> Option<Mixed> {
         Some(Mixed::from_bool(*self))
     }
-    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+    unsafe fn find_in(&self, leaf: Leaf<'_>, len: usize) -> usize {
         // SAFETY: same contract.
-        unsafe { crate::array::find_first(leaf.object, (*self).into(), 0, len) }
+        unsafe { crate::array::find_first(leaf.as_ptr(), (*self).into(), 0, len) }
     }
 }
 
@@ -177,25 +176,12 @@ impl Value for OptBool {
     fn mixed(&self) -> Option<Mixed> {
         Some(if self.engaged { Mixed::from_bool(self.v != 0) } else { Mixed::NULL })
     }
-    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+    unsafe fn find_in(&self, leaf: Leaf<'_>, len: usize) -> usize {
         /// `ArrayBoolNull::null_value`
         const NULL: i64 = 3;
         // SAFETY: same contract.
-        unsafe { crate::array::find_first(leaf.object, if self.engaged { self.v.into() } else { NULL }, 0, len) }
+        unsafe { crate::array::find_first(leaf.as_ptr(), if self.engaged { self.v.into() } else { NULL }, 0, len) }
     }
-}
-
-/// `BasicArray<T>::find_first`: a NaN is not equal to itself.
-///
-/// # Safety
-/// As for [`Value::find_in`].
-unsafe fn find_number<T: Copy + PartialEq>(leaf: &Leaf, value: T, len: usize) -> usize {
-    if len == 0 {
-        return usize::MAX;
-    }
-    // SAFETY: same contract. Nothing changes the array.
-    let elements = unsafe { core::slice::from_raw_parts(leaf.elements::<T>(), len) };
-    elements.iter().position(|element| *element == value).unwrap_or(usize::MAX)
 }
 
 impl Value for f32 {
@@ -206,9 +192,8 @@ impl Value for f32 {
     fn mixed(&self) -> Option<Mixed> {
         Some(Mixed::new(data_type::FLOAT, [self.to_bits().into(), 0]))
     }
-    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
-        // SAFETY: same contract.
-        unsafe { find_number(leaf, *self, len) }
+    unsafe fn find_in(&self, leaf: Leaf<'_>, len: usize) -> usize {
+        leaf.floats().find(*self, 0, len).unwrap_or(usize::MAX)
     }
 }
 
@@ -220,9 +205,8 @@ impl Value for f64 {
     fn mixed(&self) -> Option<Mixed> {
         Some(Mixed::from_double(*self))
     }
-    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
-        // SAFETY: same contract.
-        unsafe { find_number(leaf, *self, len) }
+    unsafe fn find_in(&self, leaf: Leaf<'_>, len: usize) -> usize {
+        leaf.doubles().find(*self, 0, len).unwrap_or(usize::MAX)
     }
 }
 
@@ -234,9 +218,9 @@ impl Value for Decimal128 {
     fn mixed(&self) -> Option<Mixed> {
         Some(super::aggregates::mixed_decimal(self))
     }
-    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+    unsafe fn find_in(&self, leaf: Leaf<'_>, len: usize) -> usize {
         // SAFETY: same contract.
-        unsafe { crate::array_decimal128::find_first(leaf.object, *self, 0, len) }
+        unsafe { crate::array_decimal128::find_first(leaf.as_ptr(), *self, 0, len) }
     }
 }
 
@@ -247,9 +231,9 @@ macro_rules! fixed_bytes_value {
             fn mixed(&self) -> Option<Mixed> {
                 Some(mixed_bytes($data_type, self))
             }
-            unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+            unsafe fn find_in(&self, leaf: Leaf<'_>, len: usize) -> usize {
                 // SAFETY: same contract.
-                unsafe { $array::find_first(leaf.object, &self.0, 0, len) }
+                unsafe { $array::find_first(leaf.as_ptr(), &self.0, 0, len) }
             }
         }
 
@@ -261,13 +245,13 @@ macro_rules! fixed_bytes_value {
             fn mixed(&self) -> Option<Mixed> {
                 if self.engaged { self.v.mixed() } else { Some(Mixed::NULL) }
             }
-            unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+            unsafe fn find_in(&self, leaf: Leaf<'_>, len: usize) -> usize {
                 // SAFETY: same contract.
                 unsafe {
                     if self.engaged {
                         self.v.find_in(leaf, len)
                     } else {
-                        $array::null_find_first_null(leaf.object, 0, len)
+                        $array::null_find_first_null(leaf.as_ptr(), 0, len)
                     }
                 }
             }
@@ -285,9 +269,9 @@ impl Value for Timestamp {
     fn mixed(&self) -> Option<Mixed> {
         Some(super::aggregates::mixed_timestamp(self))
     }
-    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+    unsafe fn find_in(&self, leaf: Leaf<'_>, len: usize) -> usize {
         // SAFETY: same contract.
-        unsafe { crate::array_timestamp::find_first_equal(leaf.object, *self, 0, len) }
+        unsafe { crate::array_timestamp::find_first_equal(leaf.as_ptr(), *self, 0, len) }
     }
 }
 
@@ -299,9 +283,9 @@ impl Value for StringData {
     fn mixed(&self) -> Option<Mixed> {
         Some(mixed_string(*self))
     }
-    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+    unsafe fn find_in(&self, leaf: Leaf<'_>, len: usize) -> usize {
         // SAFETY: same contract.
-        unsafe { crate::array_string::find_first(leaf.object, *self, 0, len) }
+        unsafe { crate::array_string::find_first(leaf.as_ptr(), *self, 0, len) }
     }
 }
 
@@ -317,9 +301,9 @@ impl Value for BinaryData {
             Mixed::new(data_type::BINARY, [self.data as u64, self.size as u64])
         })
     }
-    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+    unsafe fn find_in(&self, leaf: Leaf<'_>, len: usize) -> usize {
         // SAFETY: same contract.
-        unsafe { crate::array_binary::find_first(leaf.object, *self, 0, len) }
+        unsafe { crate::array_binary::find_first(leaf.as_ptr(), *self, 0, len) }
     }
 }
 
@@ -331,9 +315,9 @@ impl Value for Mixed {
     fn mixed(&self) -> Option<Mixed> {
         Some(*self)
     }
-    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+    unsafe fn find_in(&self, leaf: Leaf<'_>, len: usize) -> usize {
         // SAFETY: same contract.
-        unsafe { crate::array_mixed::find_first(leaf.object, *self, 0, len) } // Throws
+        unsafe { crate::array_mixed::find_first(leaf.as_ptr(), *self, 0, len) } // Throws
     }
 }
 
@@ -348,10 +332,10 @@ impl Value for Key {
     fn mixed(&self) -> Option<Mixed> {
         None
     }
-    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+    unsafe fn find_in(&self, leaf: Leaf<'_>, len: usize) -> usize {
         // The array has the keys plus one, so that null is 0.
         // SAFETY: same contract.
-        unsafe { crate::array::find_first(leaf.array.as_ptr().0, self.0 + 1, 0, len) }
+        unsafe { crate::array::find_first(leaf.base().0, self.0 + 1, 0, len) }
     }
 }
 

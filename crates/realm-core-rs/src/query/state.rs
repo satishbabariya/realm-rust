@@ -6,7 +6,7 @@
 use crate::abi::decimal::Decimal128;
 use crate::array_mixed::Mixed;
 use crate::cxx::operator_delete;
-use crate::query_engine::{rd, vfn, wr};
+use crate::query_engine::{rd, wr};
 
 const QS_MINMAX_KEY: usize = 8;
 const QS_KEY_OFFSET: usize = 16;
@@ -17,8 +17,6 @@ const QS_SOURCE_COLUMN: usize = 48;
 const QS_STATE: usize = 56;
 const _: () = assert!(crate::abi::layout::QueryStateFindFirst_m_state == QS_STATE);
 const _: () = assert!(crate::abi::layout::QueryStateFindFirst_m_source_column == QS_SOURCE_COLUMN);
-/// `ArrayPayload::get_any(size_t)` (`Mixed` m_type is `DataType + 1`, 0 = null)
-const VS_GET_ANY: usize = 0x20;
 
 const T_DECIMAL: u32 = 12;
 
@@ -33,11 +31,8 @@ const NULL_DOUBLE: u64 = 0x7ff8_0000_0000_00aa;
 unsafe fn get_any(this: *mut u8, index: usize) -> Mixed {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let src: *mut u8 = rd(this, QS_SOURCE_COLUMN);
-        let mut m = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-        let f: unsafe extern "C-unwind" fn(*mut Mixed, *const u8, usize) -> *mut Mixed = core::mem::transmute(vfn(src, VS_GET_ANY));
-        f(&mut m, src, index);
-        m
+        let source: *const crate::cluster::leaf::Leaf = rd(this, QS_SOURCE_COLUMN);
+        (*source).get_any(index)
     }
 }
 /// The value a `match` overload sees: `match(index, value)` replaces it with

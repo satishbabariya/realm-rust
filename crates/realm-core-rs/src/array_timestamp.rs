@@ -45,12 +45,6 @@ const _: () = assert!(L::ArrayInteger_SIZE == L::Array_SIZE + 8);
 const NPOS: usize = usize::MAX;
 
 extern "C" {
-    #[link_name = "_ZTVN5realm14ArrayTimestampE"]
-    static ARRAY_TIMESTAMP_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm12ArrayIntNullE"]
-    static ARRAY_INT_NULL_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm12ArrayIntegerE"]
-    static ARRAY_INTEGER_VTABLE: [*const u8; 0];
 }
 
 /// The three arrays of a C++ `ArrayTimestamp`. It is **attached** when all three
@@ -115,43 +109,24 @@ impl Timestamps {
 
 // ---- exported ----
 
-/// `ArrayTimestamp::ArrayTimestamp(Allocator&)`. The inline base/member
-/// constructors set the vptrs (address points measured by the layout probe
-/// from a constructed object; they match the oracle constructor's relocations),
-/// `m_alloc`, and zero the rest; `set_parent(this, 0/1)` points both columns at
-/// this object's `ArrayParent`. Fields the C++ leaves indeterminate (`m_ref`,
-/// bounds) are zero here.
+/// `ArrayTimestamp::ArrayTimestamp(Allocator&)`: both columns have this object as their parent.
+/// The fields that C++ leaves indeterminate are zero.
 ///
 /// # Safety
 /// `this` must be writable for `ArrayTimestamp_SIZE` bytes and aligned to 8.
 /// `alloc` must be a valid allocator for as long as the object is used.
 pub unsafe extern "C" fn ctor_base(this: *mut u8, alloc: *const u8) {
     let leaf = Timestamps::new(this);
-    let ats = (&raw const ARRAY_TIMESTAMP_VTABLE).cast::<u8>();
-    let ain = (&raw const ARRAY_INT_NULL_VTABLE).cast::<u8>();
-    let ai = (&raw const ARRAY_INTEGER_VTABLE).cast::<u8>();
-    let arrays = [
-        (leaf.root, ats, L::ArrayTimestamp_VT_NODE, L::ArrayTimestamp_VT_PARENT),
-        (leaf.seconds.0, ain, L::ArrayIntNull_VT_NODE, L::ArrayIntNull_VT_PARENT),
-        (leaf.nanos, ai, L::ArrayInteger_VT_NODE, L::ArrayInteger_VT_PARENT),
-    ];
-    // The `ArrayPayload` subobject is first in this class and after the array in
-    // its members.
-    let payloads = [
-        (this, ats, L::ArrayTimestamp_VT_PAYLOAD),
-        (leaf.seconds.0 .0.wrapping_add(L::Array_SIZE), ain, L::ArrayIntNull_VT_PAYLOAD),
-        (leaf.nanos.0.wrapping_add(L::Array_SIZE), ai, L::ArrayInteger_VT_PAYLOAD),
-    ];
-    // SAFETY: all subobjects are inside the object, and each gets the vtable of its
-    // class. The parent is the object that the columns are in.
+
+    let arrays = [leaf.root, leaf.seconds.0, leaf.nanos];
+
+    // SAFETY: all subobjects are inside the object. The parent is the object that the columns are in.
     unsafe {
         this.write_bytes(0, L::ArrayTimestamp_SIZE);
-        for (a, vt, node, parent) in arrays {
-            construct_array_at(a.0, vt.wrapping_add(node), vt.wrapping_add(parent), alloc);
+        for a in arrays {
+            construct_array_at(a.0, alloc);
         }
-        for (p, vt, payload) in payloads {
-            p.cast::<*const u8>().write(vt.wrapping_add(payload));
-        }
+
         let parent = leaf.root.as_array_parent();
         leaf.seconds.0.set_parent(parent, 0);
         leaf.nanos.set_parent(parent, 1);

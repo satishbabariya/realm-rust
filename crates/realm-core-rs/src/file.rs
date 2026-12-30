@@ -48,7 +48,6 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use crate::abi::layout as L;
 use crate::abi::vtable::{si_class_type_info, Slot};
 use crate::basic_system_errors::make_error_code as make_basic_error_code;
-use crate::char_buffer::Buffer;
 use crate::cxx::{noexcept, operator_delete, try_catch_all, with_object_mut, with_string, OnUnwind, StdStringObj};
 use crate::encrypted_file_mapping::{
     data_size_to_encrypted_size, encrypted_size_to_data_size, EncryptedFile, EncryptedFileMapping,
@@ -882,12 +881,11 @@ pub fn file_copy(origin: &StdString, target: &StdString, overwrite_existing: u32
             if !did_create && overwrite_existing as u8 == 0 {
                 return false;
             }
-            let mut buffer = Buffer::new();
-            buffer.reserve(0, BUFFER_SIZE); // Throws
+            let mut buffer = vec![0; BUFFER_SIZE];
             let mut pos: i64 = 0;
             loop {
-                let n = origin.read(pos, buffer.as_mut_slice()); // Throws
-                copy.write(pos, &buffer.as_slice()[..n]); // Throws
+                let n = origin.read(pos, &mut buffer); // Throws
+                copy.write(pos, &buffer[..n]); // Throws
                 pos += n as i64;
                 if n < BUFFER_SIZE {
                     return true;

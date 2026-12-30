@@ -131,15 +131,6 @@ pub unsafe extern "C-unwind" fn ordering_d0(this: *mut u8) {
 pub unsafe extern "C-unwind" fn table_check_column(t: *const u8, col: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        if col != i64::MAX {
-            let v = t.add(L::Table_m_leaf_ndx2colkey);
-            let b: *const i64 = rd(v, 0);
-            let n = (rd::<usize>(v, 8) - b as usize) >> 3;
-            let idx = (col as u64 & 0xffff) as usize;
-            if idx < n && *b.add(idx) == col {
-                return;
-            }
-        }
-        crate::collection_parent::throw_invalid_column_key()
+        crate::table::Table::from_ptr(t).check_column(col) // Throws
     }
 }

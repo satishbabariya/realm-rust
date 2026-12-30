@@ -27,7 +27,7 @@
 
 use core::mem::{offset_of, size_of, MaybeUninit};
 
-use crate::abi::array::{header_at, translate, vtable_fn, ArrayPtr, MemRef};
+use crate::abi::array::{header_at, translate, ArrayPtr, MemRef};
 use crate::abi::layout as L;
 use crate::array_blob::BinaryData;
 use crate::array_blobs_big::{self as big, BigBlobs};
@@ -44,8 +44,6 @@ const MIXED_TYPE_BINARY: u32 = 5;
 /// stored without a terminator.
 const NO_ZERO_TERM: u32 = 0;
 
-/// Byte offset of `init_from_ref` in the primary vtable (after D1, D0).
-const VSLOT_INIT_FROM_REF: usize = 16;
 
 /// The C++ object.
 ///
@@ -55,7 +53,8 @@ const VSLOT_INIT_FROM_REF: usize = 16;
 /// `is_big` says. A changing function also needs a valid or null parent.
 #[repr(C)]
 struct Repr {
-    vptr: *const u8,
+    /// The vptr of `ArrayPayload` in C++.
+    _vptr: usize,
     alloc: *const u8,
     arr: *mut u8,
     storage: MaybeUninit<[u64; 56]>,
@@ -130,12 +129,11 @@ unsafe fn construct_leaf(this: *mut u8, is_big: bool) -> Leaf {
 /// `this` must be writable for `ArrayBinary_SIZE` bytes and aligned to 8.
 /// `alloc` must be a valid allocator for as long as the object is used.
 pub unsafe extern "C" fn ctor_c2(this: *mut u8, alloc: *const u8) {
-    let vt = (&raw const blob_classes::VTABLE).cast::<u8>();
     let repr = this.cast::<Repr>();
     // SAFETY: the caller guarantees the memory; the allocator is set before the
     // leaf accessor needs it.
     unsafe {
-        (*repr).vptr = vt.wrapping_add(L::ArrayBinary_VT_PAYLOAD);
+        (*repr)._vptr = 0;
         (*repr).alloc = alloc;
         (*repr).arr = construct_leaf(this, false).root().0;
     }
@@ -193,19 +191,14 @@ pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
     }
 }
 
-/// `void ArrayBinary::init_from_parent()`: `init_from_ref` is a virtual call.
+/// `void ArrayBinary::init_from_parent()`
 ///
 /// # Safety
 /// `this` must be constructed and have a parent that holds the ref of a binary
 /// leaf.
 pub unsafe extern "C" fn init_from_parent(this: *mut u8) {
-    type InitFromRef = unsafe extern "C" fn(*mut u8, usize);
-    // SAFETY: the object starts with its vptr, and this slot has this type in
-    // every `ArrayPayload`.
-    unsafe {
-        let r = Leaf::of(this).root().get_ref_from_parent();
-        vtable_fn::<InitFromRef>(this, VSLOT_INIT_FROM_REF)(this, r);
-    }
+    // SAFETY: same contract.
+    unsafe { init_from_ref(this, Leaf::of(this).root().get_ref_from_parent()) }
 }
 
 /// `size_t ArrayBinary::size() const`
@@ -341,7 +334,6 @@ pub unsafe extern "C" fn get_at(this: *const u8, ndx: usize, pos: *mut usize) ->
 ///
 /// # Safety
 /// As for [`get`], and `ret` must be writable.
-#[export_name = "_ZNK5realm11ArrayBinary7get_anyEm"]
 pub unsafe extern "C" fn get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
     // SAFETY: same contract.
     unsafe {
@@ -430,175 +422,4 @@ pub unsafe extern "C" fn find_first(this: *const u8, value: BinaryData, begin: u
             Leaf::Big(leaf) => big::find_first(leaf.0 .0, value, NO_ZERO_TERM, begin, end),
         }
     }
-}
-
-// --- RTTI, vtables, destructors -------------------------------------------------
-
-pub mod blob_classes {
-    use crate::abi::layout as L;
-
-    pub use crate::abi::vtable::Slot;
-
-    use crate::node::array_payload_d2;
-
-    extern "C" {
-        #[link_name = "_ZdlPvm"]
-        pub fn operator_delete_sized(p: *mut u8, size: usize);
-        #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-        pub static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-        #[link_name = "_ZTIN5realm5ArrayE"]
-        pub static TYPEINFO_ARRAY: u8;
-        #[link_name = "_ZTIN5realm12ArrayPayloadE"]
-        static TYPEINFO_ARRAY_PAYLOAD: u8;
-        #[link_name = "_ZNK5realm4Node13calc_byte_lenEmm"]
-        pub fn node_calc_byte_len_();
-        #[link_name = "_ZNK5realm4Node15calc_item_countEmm"]
-        pub fn node_calc_item_count_();
-        #[link_name = "_ZN5realm5Array16update_child_refEmm"]
-        pub fn array_update_child_ref_();
-        #[link_name = "_ZNK5realm5Array13get_child_refEm"]
-        pub fn array_get_child_ref_();
-        #[link_name = "_ZThn56_NK5realm5Array13get_child_refEm"]
-        pub fn thunk56_get_child_ref_();
-        #[link_name = "_ZThn56_N5realm5Array16update_child_refEmm"]
-        pub fn thunk56_update_child_ref_();
-        #[link_name = "_ZN5realm11ArrayBinary10set_parentEPNS_11ArrayParentEm"]
-        fn set_parent_();
-        #[link_name = "_ZNK5realm12ArrayPayload9need_specEv"]
-        fn need_spec_();
-        #[link_name = "_ZNK5realm12ArrayPayload8set_specEPNS_4SpecEm"]
-        fn set_spec_();
-    }
-
-    pub const fn fp(f: unsafe extern "C" fn()) -> Slot {
-        Slot(f as *const u8)
-    }
-    pub const fn word(v: i64) -> Slot {
-        Slot(v as usize as *const u8)
-    }
-
-    /// `vtable`/typeinfo/destructors of an `Array` subclass that adds no
-    /// virtuals and has a trivial destructor (`ArraySmallBlobs`,
-    /// `ArrayBigBlobs`): 14 slots, as `objdump -r` of the oracle object shows.
-    macro_rules! array_subclass_rtti {
-        (mod $m:ident; name = $name:literal; size = $size:expr;) => {
-            pub mod $m {
-                use super::*;
-
-                #[export_name = concat!("_ZN5realm", $name, "D2Ev")]
-                pub extern "C" fn dtor_d2(_this: *mut u8) {}
-                #[export_name = concat!("_ZN5realm", $name, "D1Ev")]
-                pub extern "C" fn dtor_d1(_this: *mut u8) {}
-                #[export_name = concat!("_ZN5realm", $name, "D0Ev")]
-                /// # Safety
-                /// `this` must be an object of this class from `operator new`.
-                pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
-                    // SAFETY: same contract; the class has this size.
-                    unsafe { operator_delete_sized(this, $size) };
-                }
-                #[export_name = concat!("_ZThn56_N5realm", $name, "D1Ev")]
-                pub extern "C" fn thunk56_d1(_this: *mut u8) {}
-                #[export_name = concat!("_ZThn56_N5realm", $name, "D0Ev")]
-                /// # Safety
-                /// As for `dtor_d0`, with `this` at the `ArrayParent` subobject.
-                pub unsafe extern "C" fn thunk56_d0(this: *mut u8) {
-                    // SAFETY: the subobject is this far into the object.
-                    unsafe { dtor_d0(this.sub(L::Array_ARRAYPARENT_BASE)) };
-                }
-
-                const NAME: &str = concat!("N5realm", $name, "E\0");
-                #[export_name = concat!("_ZTSN5realm", $name, "E")]
-                pub static TYPEINFO_NAME: [u8; NAME.len()] = {
-                    let b = NAME.as_bytes();
-                    let mut a = [0u8; NAME.len()];
-                    let mut i = 0;
-                    while i < b.len() {
-                        a[i] = b[i];
-                        i += 1;
-                    }
-                    a
-                };
-
-                #[export_name = concat!("_ZTIN5realm", $name, "E")]
-                pub static TYPEINFO: [Slot; 3] = [
-                    Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-                    Slot(TYPEINFO_NAME.as_ptr()),
-                    Slot(&raw const TYPEINFO_ARRAY),
-                ];
-
-                #[export_name = concat!("_ZTVN5realm", $name, "E")]
-                pub static VTABLE: [Slot; 14] = [
-                    word(0),
-                    Slot(TYPEINFO.as_ptr().cast()),
-                    Slot(dtor_d1 as *const u8),
-                    Slot(dtor_d0 as *const u8),
-                    fp(node_calc_byte_len_),
-                    fp(node_calc_item_count_),
-                    fp(array_update_child_ref_),
-                    fp(array_get_child_ref_),
-                    word(-(L::Array_ARRAYPARENT_BASE as i64)),
-                    Slot(TYPEINFO.as_ptr().cast()),
-                    Slot(thunk56_d1 as *const u8),
-                    Slot(thunk56_d0 as *const u8),
-                    fp(thunk56_get_child_ref_),
-                    fp(thunk56_update_child_ref_),
-                ];
-            }
-        };
-    }
-
-    array_subclass_rtti! { mod small_rtti; name = "15ArraySmallBlobs"; size = L::ArraySmallBlobs_SIZE; }
-    array_subclass_rtti! { mod big_rtti; name = "13ArrayBigBlobs"; size = L::ArrayBigBlobs_SIZE; }
-
-    const _: () = assert!(L::ArraySmallBlobs_VT_NODE == 0x10 && L::ArraySmallBlobs_VT_PARENT == 0x50);
-    const _: () = assert!(L::ArrayBigBlobs_VT_NODE == 0x10 && L::ArrayBigBlobs_VT_PARENT == 0x50);
-    const _: () = assert!(L::ArrayBigBlobs_SIZE == 0x70 && L::ArraySmallBlobs_SIZE == 0x1c0);
-
-    // ArrayBinary: destructors store ArrayBinary's own primary vptr, then
-    // tail-call ~ArrayPayload (what GCC emitted).
-
-    /// # Safety
-    /// `this` must be a constructed `ArrayBinary` that is not used again.
-    pub unsafe extern "C" fn dtor_d2(this: *mut u8) {
-        // SAFETY: the object starts with its vptr.
-        unsafe { (*this.cast::<super::Repr>()).vptr = VTABLE.as_ptr().cast::<u8>().wrapping_add(L::ArrayBinary_VT_PAYLOAD) };
-        array_payload_d2(this);
-    }
-    /// # Safety
-    /// As for [`dtor_d2`].
-    pub unsafe extern "C" fn dtor_d1(this: *mut u8) {
-        // SAFETY: same contract.
-        unsafe { dtor_d2(this) };
-    }
-    /// # Safety
-    /// As for [`dtor_d2`], and `this` must come from `operator new`.
-    pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
-        // SAFETY: same contract.
-        unsafe {
-            dtor_d2(this);
-            operator_delete_sized(this, L::ArrayBinary_SIZE);
-        }
-    }
-
-    pub static TYPEINFO_NAME: [u8; 22] = *b"N5realm11ArrayBinaryE\0";
-
-    #[export_name = "_ZTIN5realm11ArrayBinaryE"]
-    pub static TYPEINFO: [Slot; 3] = [
-        Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-        Slot(TYPEINFO_NAME.as_ptr()),
-        Slot(&raw const TYPEINFO_ARRAY_PAYLOAD),
-    ];
-
-    pub static VTABLE: [Slot; 9] = [
-        word(0),
-        Slot(TYPEINFO.as_ptr().cast()),
-        Slot(dtor_d1 as *const u8),
-        Slot(dtor_d0 as *const u8),
-        Slot(super::init_from_ref as *const u8),
-        fp(set_parent_),
-        Slot(super::get_any as *const u8),
-        fp(need_spec_),
-        fp(set_spec_),
-    ];
-    const _: () = assert!(L::ArrayBinary_VT_PAYLOAD == 0x10);
 }

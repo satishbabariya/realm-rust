@@ -562,7 +562,6 @@ impl Dictionary {
     /// `m_values.reset(new BPlusTreeMixed(alloc))`
     fn new_values(&self) {
         self.replace_tree(&self.values, self.base().new_tree::<MixE>()); // Throws
-        self.values().make_bplus_tree_mixed();
     }
 
     fn set_tree_parents(&self) {
@@ -936,8 +935,8 @@ impl Dictionary {
                 self.values().insert(ndx, value); // Throws
             }
             match self.base().replication() {
-                Some(replication) if inserted => replication.dictionary_insert(&self.base, ndx, key, value), // Throws
-                Some(replication) => replication.dictionary_set(&self.base, ndx, key, value), // Throws
+                Some(replication) if inserted => replication.dictionary_insert(self.base.collection(), ndx, key, value), // Throws
+                Some(replication) => replication.dictionary_set(self.base.collection(), ndx, key, value), // Throws
                 None => {}
             }
             (ndx, inserted)
@@ -1030,7 +1029,7 @@ impl Dictionary {
         }
         if let Some(replication) = self.base().replication() {
             // SAFETY: same contract.
-            unsafe { replication.dictionary_erase(&self.base, ndx, key) }; // Throws
+            unsafe { replication.dictionary_erase(self.base.collection(), ndx, key) }; // Throws
         }
         self.keys().erase(ndx); // Throws
         self.values().erase(ndx); // Throws
@@ -1044,7 +1043,7 @@ impl Dictionary {
         // Throws
         if let Some(replication) = self.base().replication() {
             if len > 0 || !in_collection_column || self.parent.level() > 1 {
-                replication.dictionary_clear(&self.base); // Throws
+                replication.dictionary_clear(self.base.collection()); // Throws
             }
         }
         if len == 0 {

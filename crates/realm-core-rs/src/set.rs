@@ -121,8 +121,9 @@ impl SetBase {
         }
     }
 
-    /// `resort_range(start, end)`: sorts these elements, with as few swaps as possible.
-    fn resort_range(&self, start: usize, end: usize) {
+    /// `resort_range(start, end)`: sorts these elements, with as few swaps as possible. `swap` swaps two
+    /// elements.
+    fn resort_range(&self, start: usize, end: usize, swap: impl Fn(usize, usize)) {
         let end = end.min(self.collection.len()); // Throws
         if start >= end {
             return;
@@ -136,12 +137,10 @@ impl SetBase {
             // SAFETY: the data of both is in the set, which does not change yet.
             unsafe { crate::mixed::compare(&b, &a) > 0 }
         });
-        // SAFETY: the set has elements, so it has a tree.
-        let tree = unsafe { TreeRef::from_ptr(self.tree.get()) };
         for i in 0..indices.len() {
             let from = indices[i];
             if from != i {
-                tree.swap(i + start, start + from); // Throws
+                swap(i + start, start + from); // Throws
                 let moved = (i..indices.len()).find(|&j| indices[j] == i).expect("the indices are a permutation");
                 indices[moved] = from;
                 indices[i] = i;
@@ -313,11 +312,11 @@ impl Set<MixE> {
         }); // Throws
         let is_text = |value: &Mixed| value.is_type(data_type::STRING) || value.is_type(data_type::BINARY);
         let end = self.partition_point(first_string, is_text); // Throws
-        self.set.resort_range(first_string, end); // Throws
+        self.set.resort_range(first_string, end, |a, b| self.tree().swap(a, b)); // Throws
     }
 }
 
 /// `Set<StringData>::migration_resort()` and that of `Set<BinaryData>`
 pub(crate) fn resort_all<E: SetElem>(set: &Set<E>) {
-    set.set.resort_range(0, set.len()) // Throws
+    set.set.resort_range(0, set.len(), |a, b| set.tree().swap(a, b)) // Throws
 }

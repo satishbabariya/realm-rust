@@ -44,8 +44,6 @@ const _: () = assert!(L::StdString_SIZE == 32);
 const ERROR_INVALID_QUERY: i32 = 1009;
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm10ArrayMixedD1Ev"]
-    fn array_mixed_d1(this: *mut u8);
 }
 extern "C" {
     #[link_name = "_ZdaPv"]
@@ -129,7 +127,7 @@ pub(crate) unsafe fn base_destroy(this: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         if rd::<u8>(this, MB_LEAF_ENGAGED) != 0 {
-            array_mixed_d1(leaf(this));
+            crate::cluster::leaf::destroy_at(leaf(this), crate::cluster::leaf::Kind::Mixed);
         }
         let buf: *mut u8 = rd(this, MB_BUFFER);
         if !buf.is_null() {
@@ -150,11 +148,11 @@ pub(crate) unsafe fn base_cluster_changed(this: *mut u8) {
     unsafe {
         if rd::<u8>(this, MB_LEAF_ENGAGED) != 0 {
             wr::<u8>(this, MB_LEAF_ENGAGED, 0);
-            array_mixed_d1(leaf(this));
+            crate::cluster::leaf::destroy_at(leaf(this), crate::cluster::leaf::Kind::Mixed);
         }
         crate::array_mixed::ctor_complete(leaf(this), table_alloc(table_ptr(this)));
         wr::<u8>(this, MB_LEAF_ENGAGED, 1);
-        crate::cluster::Cluster::from_ptr(cluster_of(this)).init_leaf(cond_col(this), leaf(this));
+        crate::cluster::Cluster::from_ptr(cluster_of(this)).init_leaf(cond_col(this), crate::cluster::leaf::Leaf::from_ptr(leaf(this), crate::cluster::leaf::Kind::Mixed));
     }
 }
 

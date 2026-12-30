@@ -157,7 +157,7 @@ fn enter_by_index(collection: &mut SharedPtr, index: u64) -> bool {
 /// `LinkCollectionPtr Obj::get_linkcollection_ptr(ColKey) const`
 ///
 /// # Safety
-/// As for [`get_listbase_ptr`].
+/// `this` must be a live object, `ret` room for a pointer.
 pub unsafe fn get_linkcollection_ptr(ret: *mut *mut u8, this: *const Obj, col: i64) -> *mut *mut u8 {
     // SAFETY: same contract.
     unsafe { ret.write((*this).link_collection(col)) }; // Throws

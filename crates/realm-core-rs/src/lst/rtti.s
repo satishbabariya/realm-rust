@@ -8,15 +8,6 @@ _ZTIN5realm11DummyParentE:
     .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
     .quad _ZTSN5realm11DummyParentE
     .quad _ZTIN5realm16CollectionParentE
-    .section .data.rel.ro._ZTIN5realm14BPlusTreeMixedE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm14BPlusTreeMixedE
-    .type _ZTIN5realm14BPlusTreeMixedE,@object
-    .size _ZTIN5realm14BPlusTreeMixedE,24
-_ZTIN5realm14BPlusTreeMixedE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm14BPlusTreeMixedE
-    .quad _ZTIN5realm9BPlusTreeINS_5MixedEEE
     .section .data.rel.ro._ZTIN5realm14DictionaryBaseE,"aw"
     .p2align 3
     .globl _ZTIN5realm14DictionaryBaseE
@@ -410,13 +401,6 @@ _ZTISt23_Sp_counted_ptr_inplaceIN5realm3LstINS0_5MixedEEESaIvELN9__gnu_cxx12_Loc
     .size _ZTSN5realm11DummyParentE,22
 _ZTSN5realm11DummyParentE:
     .ascii "\116\065\162\145\141\154\155\061\061\104\165\155\155\171\120\141\162\145\156\164\105\000"
-    .section .rodata._ZTSN5realm14BPlusTreeMixedE,"a"
-    .p2align 0
-    .globl _ZTSN5realm14BPlusTreeMixedE
-    .type _ZTSN5realm14BPlusTreeMixedE,@object
-    .size _ZTSN5realm14BPlusTreeMixedE,25
-_ZTSN5realm14BPlusTreeMixedE:
-    .ascii "\116\065\162\145\141\154\155\061\064\102\120\154\165\163\124\162\145\145\115\151\170\145\144\105\000"
     .section .rodata._ZTSN5realm14DictionaryBaseE,"a"
     .p2align 0
     .globl _ZTSN5realm14DictionaryBaseE
@@ -868,23 +852,6 @@ _ZTVN5realm11DummyParentE:
     .quad _ZNK5realm16CollectionParent20check_collection_refENS_11StableIndexENS_14CollectionTypeE
     .quad _ZN5realm11DummyParent18set_collection_refENS_11StableIndexEmNS_14CollectionTypeE
     .quad _ZNK5realm11DummyParent14parent_versionEv
-    .section .data.rel.ro._ZTVN5realm14BPlusTreeMixedE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm14BPlusTreeMixedE
-    .type _ZTVN5realm14BPlusTreeMixedE,@object
-    .size _ZTVN5realm14BPlusTreeMixedE,88
-_ZTVN5realm14BPlusTreeMixedE:
-    .quad 0
-    .quad _ZTIN5realm14BPlusTreeMixedE
-    .quad _ZN5realm14BPlusTreeMixedD1Ev
-    .quad _ZN5realm14BPlusTreeMixedD0Ev
-    .quad _ZN5realm9BPlusTreeINS_5MixedEE5eraseEm
-    .quad _ZN5realm9BPlusTreeINS_5MixedEE5clearEv
-    .quad _ZN5realm9BPlusTreeINS_5MixedEE4swapEmm
-    .quad _ZN5realm9BPlusTreeINS_5MixedEE16create_leaf_nodeEv
-    .quad _ZN5realm9BPlusTreeINS_5MixedEE14init_leaf_nodeEm
-    .quad _ZN5realm9BPlusTreeINS_5MixedEE10cache_leafENS_6MemRefE
-    .quad _ZN5realm9BPlusTreeINS_5MixedEE12replace_rootESt10unique_ptrINS_13BPlusTreeNodeESt14default_deleteIS4_EE
     .section .data.rel.ro._ZTVN5realm18CollectionBaseImplINS_14DictionaryBaseEEE,"aw"
     .p2align 3
     .globl _ZTVN5realm18CollectionBaseImplINS_14DictionaryBaseEEE

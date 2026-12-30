@@ -2,11 +2,10 @@
 //! to `cluster_tree.cpp`.
 
 use core::cell::Cell;
-use core::mem::offset_of;
 use core::ops::Deref;
 
 use super::node::{is_inner, Node, NodeBox, NodeBuf};
-use super::{rtti, ClusterTree, FieldValue, Step};
+use super::{ClusterTree, FieldValue, Step};
 use crate::abi::array::{translate, MemRef};
 use crate::abi::layout as L;
 use crate::array::get_from_header;
@@ -14,7 +13,7 @@ use crate::array_unsigned::UnsignedCell;
 use crate::cluster::{cluster_node_size_from_header, Cluster, ClusterNode, IteratorState};
 use crate::cxx::{operator_delete, operator_new};
 use crate::error_codes::code;
-use crate::libstdcxx::{StdString, StdVec};
+use crate::libstdcxx::{StdVec};
 use crate::obj::{CascadeState, State, NULL_KEY};
 use crate::throw::{throw, Class};
 
@@ -39,12 +38,6 @@ pub struct Inner {
     /// The number of bits of the keys below a child.
     shift: Cell<i32>,
 }
-// The class is not in a header, so this is from the disassembly.
-const _: () = {
-    assert!(size_of::<Inner>() == 0xc8);
-    assert!(offset_of!(Inner, depth) == 0xc0);
-    assert!(offset_of!(Inner, shift) == 0xc4);
-};
 
 impl Deref for Inner {
     type Target = ClusterNode;
@@ -91,7 +84,7 @@ impl Inner {
     pub(super) unsafe fn construct(this: *mut Self, tree: &ClusterTree) {
         // SAFETY: same contract.
         unsafe {
-            ClusterNode::construct(this.cast(), rtti::inner_vtable(), 0, tree);
+            ClusterNode::construct(this.cast(), false, 0, tree);
             (&raw mut (*this).depth).write(Cell::new(0));
             (&raw mut (*this).shift).write(Cell::new(0));
         }
@@ -287,12 +280,6 @@ impl Inner {
     }
 
     // --- Objects --------------------------------------------------------------------
-
-    /// `ensure_writeable(key)`: copies the cluster for a key if it is in the file.
-    pub(super) fn ensure_writeable(&self, key: u64) -> MemRef {
-        let child = self.expect_child(key); // Throws
-        self.found_child(&mut NodeBuf::new(), &child, Link::Parent).ensure_writeable(child.key) // Throws
-    }
 
     /// `update_ref_in_parent(key, ref)`: sets the ref of the cluster for a key.
     ///
@@ -525,20 +512,7 @@ impl Inner {
         }
     }
 
-    /// `get_last_key_value()`: the greatest key, without the offset of this node.
-    pub(super) fn last_key_value(&self) -> i64 {
-        let ndx = self.len() - 1;
-        let offset = self.child_offset(ndx);
-        let last = self.child(&mut NodeBuf::new(), ndx, offset, Link::None).last_key_value();
-        last.wrapping_add_unsigned(offset)
-    }
-
     // --- Columns --------------------------------------------------------------------
-
-    /// `nb_columns()`
-    pub(super) fn column_count(&self) -> usize {
-        self.child(&mut NodeBuf::new(), 0, 0, Link::None).column_count()
-    }
 
     /// Calls `change` for each child. C++ has them in a `std::shared_ptr`.
     fn for_each_child(&self, change: impl Fn(Node<'_>)) {
@@ -558,10 +532,6 @@ impl Inner {
         self.for_each_child(|child| child.remove_column(col_key)) // Throws
     }
 
-    /// `dump_objects(key_offset, lead)`: prints the node and all below it for a developer.
-    pub(super) fn dump_objects(&self, key_offset: i64, lead: &StdString) {
-        super::dump::dump_inner(self, key_offset, lead) // Throws
-    }
 }
 
 /// The size of the control block of a `std::shared_ptr` that was a `std::unique_ptr`.
@@ -593,103 +563,3 @@ impl SharedChild {
 // ---------------------------------------------------------------------------
 // The C++ names
 // ---------------------------------------------------------------------------
-
-#[export_name = "_ZNK5realm16ClusterNodeInner7is_leafEv"]
-pub extern "C" fn inner_is_leaf(_this: &Inner) -> bool {
-    false
-}
-#[export_name = "_ZNK5realm16ClusterNodeInner18get_sub_tree_depthEv"]
-pub extern "C" fn inner_get_sub_tree_depth(this: &Inner) -> i32 {
-    this.depth()
-}
-#[export_name = "_ZNK5realm16ClusterNodeInner9node_sizeEv"]
-pub extern "C" fn inner_node_size(this: &Inner) -> usize {
-    this.len()
-}
-#[export_name = "_ZNK5realm16ClusterNodeInner13get_tree_sizeEv"]
-pub extern "C" fn inner_get_tree_size(this: &Inner) -> usize {
-    this.tree_len()
-}
-/// # Safety
-/// As for [`Inner::init`].
-#[export_name = "_ZN5realm16ClusterNodeInner4initENS_6MemRefE"]
-pub unsafe extern "C" fn inner_init(this: &Inner, mem: MemRef) {
-    // SAFETY: same contract.
-    unsafe { this.init(mem) }
-}
-/// # Safety
-/// As for [`Inner::update_from_parent`].
-#[export_name = "_ZN5realm16ClusterNodeInner18update_from_parentEv"]
-pub unsafe extern "C" fn inner_update_from_parent(this: &Inner) {
-    // SAFETY: same contract.
-    unsafe { this.update_from_parent() }
-}
-#[export_name = "_ZN5realm16ClusterNodeInner16ensure_writeableENS_11ClusterNode6RowKeyE"]
-pub extern "C-unwind" fn inner_ensure_writeable(this: &Inner, key: u64) -> MemRef {
-    this.ensure_writeable(key) // Throws
-}
-/// # Safety
-/// As for [`Inner::update_ref_in_parent`].
-#[export_name = "_ZN5realm16ClusterNodeInner20update_ref_in_parentENS_11ClusterNode6RowKeyEm"]
-pub unsafe extern "C-unwind" fn inner_update_ref_in_parent(this: &Inner, key: u64, r#ref: usize) {
-    // SAFETY: same contract.
-    unsafe { this.update_ref_in_parent(key, r#ref) } // Throws
-}
-#[export_name = "_ZN5realm16ClusterNodeInner6insertENS_11ClusterNode6RowKeyERKNS_11FieldValuesERNS1_5StateE"]
-pub extern "C-unwind" fn inner_insert(
-    this: &Inner,
-    key: u64,
-    values: &StdVec<FieldValue>,
-    state: &mut State,
-) -> usize {
-    this.insert(key, values, state) // Throws
-}
-#[export_name = "_ZNK5realm16ClusterNodeInner7try_getENS_11ClusterNode6RowKeyERNS1_5StateE"]
-pub extern "C" fn inner_try_get(this: &Inner, key: u64, state: &mut State) -> bool {
-    this.try_get(key, state)
-}
-#[export_name = "_ZNK5realm16ClusterNodeInner3getEmRNS_11ClusterNode5StateE"]
-pub extern "C" fn inner_get(this: &Inner, ndx: usize, state: &mut State) -> i64 {
-    this.get(ndx, state)
-}
-#[export_name = "_ZNK5realm16ClusterNodeInner7get_ndxENS_11ClusterNode6RowKeyEm"]
-pub extern "C" fn inner_get_ndx(this: &Inner, key: u64, ndx: usize) -> usize {
-    this.get_ndx(key, ndx)
-}
-#[export_name = "_ZN5realm16ClusterNodeInner5eraseENS_11ClusterNode6RowKeyERNS_12CascadeStateE"]
-pub extern "C-unwind" fn inner_erase(this: &Inner, key: u64, state: &mut CascadeState) -> usize {
-    this.erase(key, state) // Throws
-}
-#[export_name = "_ZN5realm16ClusterNodeInner22nullify_incoming_linksENS_11ClusterNode6RowKeyERNS_12CascadeStateE"]
-pub extern "C-unwind" fn inner_nullify_incoming_links(this: &Inner, key: u64, state: &mut CascadeState) {
-    this.nullify_incoming_links(key, state) // Throws
-}
-#[export_name = "_ZN5realm16ClusterNodeInner19ensure_general_formEv"]
-pub extern "C-unwind" fn inner_ensure_general_form(this: &Inner) {
-    this.ensure_general_form() // Throws
-}
-#[export_name = "_ZN5realm16ClusterNodeInner13insert_columnENS_6ColKeyE"]
-pub extern "C-unwind" fn inner_insert_column(this: &Inner, col_key: i64) {
-    this.insert_column(col_key) // Throws
-}
-#[export_name = "_ZN5realm16ClusterNodeInner13remove_columnENS_6ColKeyE"]
-pub extern "C-unwind" fn inner_remove_column(this: &Inner, col_key: i64) {
-    this.remove_column(col_key) // Throws
-}
-#[export_name = "_ZNK5realm16ClusterNodeInner10nb_columnsEv"]
-pub extern "C" fn inner_nb_columns(this: &Inner) -> usize {
-    this.column_count()
-}
-#[export_name = "_ZN5realm16ClusterNodeInner4moveEmPNS_11ClusterNodeEl"]
-pub extern "C-unwind" fn inner_move(this: &Inner, ndx: usize, new_node: &Inner, key_adj: i64) {
-    this.move_to(ndx, new_node, key_adj) // Throws
-}
-#[export_name = "_ZNK5realm16ClusterNodeInner18get_last_key_valueEv"]
-pub extern "C" fn inner_get_last_key_value(this: &Inner) -> i64 {
-    this.last_key_value()
-}
-/// `void ClusterNodeInner::dump_objects(int64_t, std::string) const`
-#[export_name = "_ZNK5realm16ClusterNodeInner12dump_objectsElNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub extern "C-unwind" fn inner_dump_objects(this: &Inner, key_offset: i64, lead: &StdString) {
-    this.dump_objects(key_offset, lead) // Throws
-}

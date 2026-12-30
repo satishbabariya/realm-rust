@@ -240,7 +240,7 @@ fn write_mixed(out: &mut OStream, value: MixedValue, mode: i32) {
 /// `void Mixed::to_json(std::ostream&, JSONOutputMode) const noexcept`
 ///
 /// # Safety
-/// As for [`to_xjson`].
+/// `this` must be a mixed whose string or binary can be read, `out` a live stream.
 pub unsafe extern "C" fn mixed_to_json(this: *const Mixed, out: *mut Ostream, mode: i32) {
     // SAFETY: same contract.
     let (value, out) = unsafe { (MixedValue::of(&*this), OStream::from_raw(out)) };
@@ -257,7 +257,7 @@ pub unsafe extern "C" fn mixed_to_json(this: *const Mixed, out: *mut Ostream, mo
 /// `table` must be a constructed `Table`.
 unsafe fn is_embedded(table: *const u8) -> bool {
     // SAFETY: same contract.
-    unsafe { table.add(L::Table_m_table_type).read() == TABLE_TYPE_EMBEDDED }
+    unsafe { crate::table::Table::from_ptr(table).table_type() == TABLE_TYPE_EMBEDDED }
 }
 
 // ---------------------------------------------------------------------------

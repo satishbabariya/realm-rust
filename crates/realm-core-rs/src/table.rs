@@ -29,7 +29,7 @@ use crate::group::Group;
 use crate::index_string::handle::Index;
 use crate::index_string::StringIndex;
 use crate::libstdcxx::{StdVec, VecCell};
-use crate::replication::handle::Replication;
+use crate::replication::Replication;
 use crate::spec::Spec;
 use crate::to_string::{ostream_insert, Ostream};
 pub(crate) use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
@@ -52,7 +52,7 @@ core::arch::global_asm!(include_str!("table/rtti.s"), options(att_syntax));
 // Layout
 // ---------------------------------------------------------------------------
 
-/// A C++ `Table`, which a group owns.
+/// `Table`, which a group owns.
 ///
 /// A reference to one is a promise that it is constructed and stays alive, and if it is attached
 /// (its `top` is), that so are its group, its trees and its other arrays. The methods panic or
@@ -79,8 +79,8 @@ pub struct Table {
     primary_key_col: Cell<i64>,
     repl: Cell<*const *mut u8>,
     is_frozen: Cell<bool>,
-    /// `std::optional<bool>`: the value, then whether there is one.
-    has_any_embedded_objects: [Cell<bool>; 2],
+    /// `None` if it is not known.
+    has_any_embedded_objects: Cell<Option<bool>>,
     own_ref: Cell<TableRef>,
     leaf_ndx2colkey: VecCell<i64>,
     spec_ndx2leaf_ndx: VecCell<u32>,
@@ -89,30 +89,8 @@ pub struct Table {
     in_file_version: Cell<u64>,
     cookie: AtomicU32,
 }
-const _: () = {
-    assert!(size_of::<Table>() == L::Table_SIZE);
-    assert!(offset_of!(Table, alloc) == L::Table_m_alloc);
-    assert!(offset_of!(Table, top) == L::Table_m_top);
-    assert!(offset_of!(Table, spec) == L::Table_m_spec);
-    assert!(offset_of!(Table, clusters) == L::Table_m_clusters);
-    assert!(offset_of!(Table, tombstones) == L::Table_m_tombstones);
-    assert!(offset_of!(Table, key) == L::Table_m_key);
-    assert!(offset_of!(Table, index_refs) == L::Table_m_index_refs);
-    assert!(offset_of!(Table, opposite_table) == L::Table_m_opposite_table);
-    assert!(offset_of!(Table, opposite_column) == L::Table_m_opposite_column);
-    assert!(offset_of!(Table, index_accessors) == L::Table_m_index_accessors);
-    assert!(offset_of!(Table, primary_key_col) == L::Table_m_primary_key_col);
-    assert!(offset_of!(Table, repl) == L::Table_m_repl);
-    assert!(offset_of!(Table, is_frozen) == L::Table_m_is_frozen);
-    assert!(offset_of!(Table, has_any_embedded_objects) == L::Table_m_has_any_embedded_objects);
-    assert!(offset_of!(Table, own_ref) == L::Table_m_own_ref);
-    assert!(offset_of!(Table, leaf_ndx2colkey) == L::Table_m_leaf_ndx2colkey);
-    assert!(offset_of!(Table, spec_ndx2leaf_ndx) == L::Table_m_spec_ndx2leaf_ndx);
-    assert!(offset_of!(Table, leaf_ndx2spec_ndx) == L::Table_m_leaf_ndx2spec_ndx);
-    assert!(offset_of!(Table, table_type) == L::Table_m_table_type);
-    assert!(offset_of!(Table, in_file_version) == L::Table_m_in_file_version_at_transaction_boundary);
-    assert!(offset_of!(Table, cookie) == L::Table_m_cookie);
-};
+// The table is used as its allocator.
+const _: () = assert!(offset_of!(Table, alloc) == 0);
 
 // `m_top` slots.
 pub(crate) const TOP_SPEC: usize = 0;
@@ -395,8 +373,9 @@ impl Table {
 
     /// `check_column(ColKey)`: throws if the table does not have the column.
     pub(crate) fn check_column(&self, col_key: i64) {
-        // SAFETY: the table is valid.
-        unsafe { crate::query::inline::table_check_column(self.as_ptr(), col_key) } // Throws
+        if !self.has_column(col_key) {
+            crate::collection_parent::throw_invalid_column_key() // Throws
+        }
     }
 
     /// `get_storage_version()`: it changes when a node of the table can be at another place.
@@ -437,7 +416,7 @@ impl Table {
     }
 
     fn reset_has_any_embedded_objects(&self) {
-        self.has_any_embedded_objects[1].set(false);
+        self.has_any_embedded_objects.set(None);
     }
 
     /// Attaches the spec to what the top array has.
@@ -543,7 +522,7 @@ pub unsafe fn table_c1(t: *mut Table, repl: *const *mut u8, alloc: *mut u8) {
         let own_alloc = (&raw const (*t).alloc).cast::<u8>();
         Array::construct((&raw mut (*t).top).cast(), own_alloc);
         Spec::construct((&raw mut (*t).spec).cast(), own_alloc);
-        ClusterTree::construct(&raw mut (*t).clusters, t, t.cast(), TOP_CLUSTER_TREE);
+        (&raw mut (*t).clusters).write(ClusterTree::new(t, t.cast(), TOP_CLUSTER_TREE));
         (&raw mut (*t).tombstones).write(Cell::new(null_mut()));
         (&raw mut (*t).key).write(Cell::new(TABLEKEY_NULL));
 
@@ -562,7 +541,7 @@ pub unsafe fn table_c1(t: *mut Table, repl: *const *mut u8, alloc: *mut u8) {
         (&raw mut (*t).primary_key_col).write(Cell::new(COLKEY_NULL));
         (&raw mut (*t).repl).write(Cell::new(repl));
         (&raw mut (*t).is_frozen).write(Cell::new(false));
-        (&raw mut (*t).has_any_embedded_objects).write([const { Cell::new(false) }; 2]);
+        (&raw mut (*t).has_any_embedded_objects).write(Cell::new(None));
         let own_ref = TableRef { table: t.cast(), version: allocator_get_instance_version(alloc) };
         (&raw mut (*t).own_ref).write(Cell::new(own_ref));
         (&raw mut (*t).leaf_ndx2colkey).write(VecCell::new());
@@ -611,9 +590,9 @@ unsafe fn destroy_members(table: &Table) {
     // SAFETY: the table owns both trees.
     unsafe {
         if !tombstones.is_null() {
-            ClusterTree::delete(tombstones);
+            drop(Box::from_raw(tombstones));
         }
-        ClusterTree::destroy((&raw const table.clusters).cast_mut());
+        core::ptr::drop_in_place((&raw const table.clusters).cast_mut());
     }
 }
 

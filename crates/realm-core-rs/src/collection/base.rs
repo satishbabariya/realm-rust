@@ -30,7 +30,7 @@ use crate::lst::ListBase;
 pub(crate) use crate::obj::UpdateStatus;
 use crate::obj::{build_index, get_alloc as obj_get_alloc, get_target_table, CascadeState, Obj};
 use crate::path_element::{FullPath, Path, PathElement};
-use crate::replication::handle::Replication;
+use crate::replication::Replication;
 use crate::shared_ptr::SharedPtr;
 use crate::table::Table;
 use crate::throw::{throw, throw_format, Class};

@@ -361,7 +361,6 @@ impl LstMixed {
         self.base().update_content_version(); // Throws
         if self.tree.get().is_null() {
             self.tree.set(self.base().new_tree::<MixE>()); // Throws
-            self.tree().make_bplus_tree_mixed();
         }
         // SAFETY: the tree is one of this type. The ref is 0 or that of such a tree.
         unsafe {
@@ -486,7 +485,7 @@ impl LstMixed {
         // SAFETY: same contract. The list has a tree, because it has an element.
         unsafe {
             if let Some(replication) = self.base().replication() {
-                replication.list_set(&self.list, ndx, value); // Throws
+                replication.list_set(self.list.collection(), ndx, value); // Throws
             }
             if value.m_type != old.m_type || !MixE::eq(&value, &old) {
                 self.do_set(ndx, value); // Throws
@@ -511,7 +510,7 @@ impl LstMixed {
         // SAFETY: same contract.
         unsafe {
             if let Some(replication) = self.base().replication() {
-                replication.list_insert(&self.list, ndx, value, len); // Throws
+                replication.list_insert(self.list.collection(), ndx, value); // Throws
             }
             self.do_insert(ndx, value); // Throws
         }
@@ -582,7 +581,7 @@ impl LstMixed {
     pub(crate) fn remove(&self, ndx: usize) -> Mixed {
         let old = self.do_get(ndx, c"remove()"); // Throws
         if let Some(replication) = self.base().replication() {
-            replication.list_erase(&self.list, ndx); // Throws
+            replication.list_erase(self.list.collection(), ndx); // Throws
         }
         self.do_remove(ndx); // Throws
         self.base().bump_content_version(); // Throws
@@ -616,7 +615,7 @@ impl LstMixed {
         // Throws
         if let Some(replication) = self.base().replication() {
             if len > 0 || !in_collection_column || self.parent.level() > 1 {
-                replication.list_clear(&self.list); // Throws
+                replication.list_clear(self.list.collection()); // Throws
             }
         }
         if len > 0 {
@@ -639,7 +638,7 @@ impl LstMixed {
             return;
         }
         if let Some(replication) = self.base().replication() {
-            replication.list_move(&self.list, from, to); // Throws
+            replication.list_move(self.list.collection(), from, to); // Throws
         }
         let (from, to) = if to > from { (from, to + 1) } else { (from + 1, to) };
         let tree = self.tree();
@@ -718,7 +717,7 @@ impl LstMixed {
     pub(crate) fn nullify(&self, link: ObjLink) -> bool {
         if let Some(ndx) = self.find_link(link) {
             if let Some(replication) = self.base().replication() {
-                replication.list_erase(&self.list, ndx); // Throws
+                replication.list_erase(self.list.collection(), ndx); // Throws
             }
             self.tree().erase(ndx); // Throws
             return true;

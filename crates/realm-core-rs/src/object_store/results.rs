@@ -122,11 +122,8 @@ pub(crate) const PT_OBJECT: u32 = 7;
 pub(crate) const PT_FLAGS: u32 = 0x3c0;
 pub(crate) const PT_COLLECTION: u32 = 0x380;
 
-/// `sizeof(std::mutex)` and `sizeof(Table::Iterator)`.
+/// `sizeof(std::mutex)`
 const MUTEX_SIZE: usize = 0x28;
-const ITERATOR_SIZE: usize = 0x150;
-/// `Table::Iterator`'s `Cluster` leaf, destroyed before the iterator is freed.
-const ITERATOR_LEAF: usize = 0x10;
 
 /// # Safety
 ///

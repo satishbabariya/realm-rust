@@ -7,30 +7,21 @@
 //! - A link gets the key that the object has in the destination.
 //! - An embedded object is created in its parent. Its properties come right after the link to it, so
 //!   the state of the parent waits on a stack.
-//!
-//! The containers allocate as those of libstdc++, because the sequence of allocations can reach the
-//! file: a map node before the table accessor that it is for, and a stack that doubles its size.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::ffi::CStr;
-use core::mem::offset_of;
-use core::ptr::null;
+use std::collections::HashMap;
 
 use crate::abi::layout as L;
-use crate::abi::vtable::address_point;
 use crate::collection::base::{CollectionBase, CollectionType};
-use crate::cxx::operator_delete;
 use crate::dictionary::Dictionary;
 use crate::error_codes::code::TypeMismatch;
 use crate::group::Group;
-use crate::libstdcxx::{LocalVec, Movable, StdVec};
+use crate::libstdcxx::LocalVec;
 use crate::lst::lnk_lst::LnkLst;
 use crate::obj::Obj;
-use crate::rb_tree::RbTree;
-use crate::replication::base::ReplicationBase;
-use crate::shared_ptr::SharedPtr;
 use crate::table::columns::{add_column, add_link_column, get_opposite_table};
 use crate::table::index::{add_search_index, search_index_type};
 use crate::table::objects::{
@@ -41,14 +32,12 @@ use crate::table::{
     col_attrs, col_type, Table, ATTR_DICTIONARY, ATTR_LIST, ATTR_NULLABLE, ATTR_SET, COLKEY_NULL,
 };
 use crate::throw::{throw_format, Class};
+use crate::transaction::Transaction;
 use crate::types::{data_type, Mixed, ObjLink, Printable, StringData, TableRef};
-
-pub use crate::abi::vtable::Slot;
 
 const NULL_KEY: i64 = L::ObjKey_null_value;
 
 /// `CopyReplication::State`
-#[repr(C)]
 #[derive(Clone)]
 struct State<'a> {
     /// The object in the source.
@@ -58,32 +47,14 @@ struct State<'a> {
     destination: Obj,
 }
 
-// SAFETY: an object does not point into itself.
-unsafe impl Movable for State<'_> {}
-
-/// An entry of `m_table_map`: a table of the source, and that of the destination once it is known.
-type TableEntry<'a> = (*const Table, Option<&'a Table>);
-
-/// A C++ `CopyReplication`. The tables of the source and the destination transaction are alive during
-/// `'a`. It points into itself, so it must stay in place.
-#[repr(C)]
-pub struct CopyReplication<'a> {
-    base: ReplicationBase,
-    transaction: SharedPtr,
+/// `CopyReplication`. The tables of the source and the destination transaction are alive during `'a`.
+pub(crate) struct CopyReplication<'a> {
+    transaction: &'a Transaction,
     current: State<'a>,
-    states: StdVec<State<'a>>,
-    tables: RbTree<TableEntry<'a>>,
+    states: Vec<State<'a>>,
+    /// The table of the destination for each one of the source that was used.
+    tables: HashMap<*const Table, &'a Table>,
 }
-const _: () = {
-    type T = CopyReplication<'static>;
-    assert!(size_of::<T>() == L::CopyReplication_SIZE);
-    assert!(offset_of!(T, transaction) == L::CopyReplication_m_tr);
-    assert!(offset_of!(T, current) == L::CopyReplication_m_tr + 16);
-    assert!(offset_of!(T, states) == L::CopyReplication_m_table_map - L::StdVector_SIZE);
-    assert!(offset_of!(T, tables) == L::CopyReplication_m_table_map);
-    assert!(size_of::<State<'static>>() == 16 + L::Obj_SIZE && offset_of!(State<'static>, destination) == 16);
-    assert!(size_of::<TableEntry<'static>>() == 16);
-};
 
 /// The value of a `std::optional<CollectionType>` for a column: the type, then whether there is one.
 fn optional_collection_type(collection: Option<CollectionType>) -> u64 {
@@ -122,42 +93,14 @@ unsafe fn string_eq(a: StringData, b: StringData) -> bool {
 
 impl<'a> CopyReplication<'a> {
     /// `CopyReplication(transaction)`
-    ///
-    /// # Safety
-    /// `this` must point to memory for the object, where it stays. `transaction` must have a
-    /// `Transaction` that is alive during `'a`.
-    pub(crate) unsafe fn construct(this: *mut Self, transaction: SharedPtr) {
-        // SAFETY: same contract.
-        unsafe {
-            ReplicationBase::construct(&raw mut (*this).base, address_point(&COPY_REPLICATION_VTABLE));
-            (&raw mut (*this).transaction).write(transaction);
-            (&raw mut (*this).current).write(State { table: None, key: NULL_KEY, destination: Obj::null() });
-            (&raw mut (*this).states).write(StdVec::EMPTY);
-            RbTree::construct(&raw mut (*this).tables);
-        }
-    }
-
-    /// `~CopyReplication()`
-    ///
-    /// # Safety
-    /// `this` must be constructed, and is not used again.
-    pub(crate) unsafe fn destroy(this: *mut Self) {
-        /// A table entry has nothing to destroy.
-        unsafe fn nothing(_: *mut TableEntry<'_>) {}
-        // SAFETY: same contract. The members are destroyed once, in the reverse order.
-        unsafe {
-            RbTree::destroy(&raw mut (*this).tables, nothing);
-            (*this).states.free();
-            (&raw mut (*this).transaction).drop_in_place();
-            ReplicationBase::destroy(&raw mut (*this).base);
-        }
+    pub(crate) fn new(transaction: &'a Transaction) -> Self {
+        let current = State { table: None, key: NULL_KEY, destination: Obj::null() };
+        CopyReplication { transaction, current, states: Vec::new(), tables: HashMap::new() }
     }
 
     /// The transaction that gets the copy.
     fn destination(&self) -> &'a Group {
-        // SAFETY: a transaction starts with its group, and is alive during `'a`.
-        let group = unsafe { Group::from_ptr(self.transaction.get()) };
-        group.expect("the destination is a transaction")
+        self.transaction.group()
     }
 
     /// The table of the current object in the source.
@@ -168,20 +111,11 @@ impl<'a> CopyReplication<'a> {
     /// `get_table_in_destination_realm()`: the one with the name of the current table.
     fn destination_table(&mut self) -> &'a Table {
         let source = self.source_table();
-        let key: *const Table = source;
-        // SAFETY: the map is constructed, and stays in place. Nothing else uses it.
-        let entry = unsafe {
-            &mut *RbTree::emplace(&raw mut self.tables, |entry| entry.0.cmp(&key), |new| new.write((key, None)))
-            // Throws
-        };
-        if let Some(table) = entry.1 {
+        if let Some(&table) = self.tables.get(&core::ptr::from_ref(source)) {
             return table;
         }
         let table = self.find_table(get_name(source)).expect("the destination has the table"); // Throws
-        // SAFETY: as above. The entry is still there, because nothing is ever removed.
-        let entry = unsafe { RbTree::emplace(&raw mut self.tables, |entry| entry.0.cmp(&key), |_| unreachable!()) };
-        // SAFETY: as above.
-        unsafe { (*entry).1 = Some(table) };
+        self.tables.insert(source, table);
         table
     }
 
@@ -306,308 +240,215 @@ impl<'a> CopyReplication<'a> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The overrides. The data of each value that they get is readable.
-
-/// `void add_class(TableKey, StringData name, Table::Type table_type)`
-extern "C-unwind" fn add_class(this: &mut CopyReplication<'_>, _key: u32, name: StringData, table_type: u32) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let table_type = table_type as u8;
-    match this.find_table(name) {
-        None => {
-            this.destination().add_table(name, table_type); // Throws
-        }
-        Some(existing) if existing.table_type() != table_type => {
-            throw_type_mismatch(c"Incompatible class: %1", &[name])
-        }
-        Some(_) => (),
-    }
-}
-
-/// `void add_class_with_primary_key(TableKey, StringData name, DataType type, StringData pk_name,
-/// bool nullable, Table::Type table_type)`
-extern "C-unwind" fn add_class_with_primary_key(
-    this: &mut CopyReplication<'_>,
-    _key: u32,
-    name: StringData,
-    pk_type: i32,
-    pk_name: StringData,
-    nullable: u32,
-    table_type: u32,
-) {
-    // As in `add_class`.
-    let (nullable, table_type) = (nullable as u8 != 0, table_type as u8);
-    let Some(existing) = this.find_table(name) else {
-        this.destination().add_table_with_primary_key(name, pk_type, pk_name, nullable, table_type); // Throws
-        return;
-    };
-    let pk_col = existing.primary_key_col();
-    // SAFETY: the name of the column is in the file. The other one is readable.
-    if col_type(pk_col) != pk_type || unsafe { !string_eq(existing.column_name(pk_col), pk_name) } {
-        throw_type_mismatch(c"Incompatible class: %1", &[name]);
-    }
-}
-
-/// `void insert_column(const Table* t, ColKey col_key, DataType type, StringData name, Table* dest)`
-extern "C-unwind" fn insert_column<'a>(
-    this: &mut CopyReplication<'a>,
-    source: &'a Table,
-    col_key: i64,
-    data_type: i32,
-    name: StringData,
-    target: Option<&Table>,
-) {
-    this.current.table = Some(source);
-    let table = this.destination_table(); // Throws
-    let existing = table.column_key(name);
-    if existing != COLKEY_NULL {
-        if (col_type(existing), col_attrs(existing)) != (col_type(col_key), col_attrs(col_key)) {
-            throw_type_mismatch(c"Incompatible property: %1::%2", &[get_name(source), name]);
-        }
-        return;
-    }
-    let collection = collection_type(col_key);
-    let optional_collection = optional_collection_type(collection);
-    if let Some(target) = target {
-        let target = this.destination().table_ref_by_name(get_name(target)); // Throws
-        // SAFETY: the table is one of the destination.
-        let target = unsafe { Table::from_ref(&target) }; // Throws
-        add_link_column(table, target, name, optional_collection, data_type::STRING); // Throws
-        return;
-    }
-    let nullable = u32::from(col_attrs(col_key) & ATTR_NULLABLE != 0);
-    let key_type = source.dictionary_key_type(col_key);
-    let new_col_key = add_column(table, data_type, name, nullable, optional_collection, key_type); // Throws
-    if collection.is_none() {
-        let index_type = search_index_type(source, col_key);
-        if index_type != L::IndexType_None {
-            add_search_index(table, new_col_key, index_type); // Throws
+/// What `Transaction::replicate` tells about the source. The data of each value is readable.
+impl<'a> CopyReplication<'a> {
+    /// `void add_class(TableKey, StringData name, Table::Type table_type)`
+    pub(crate) fn add_class(&mut self, name: StringData, table_type: u8) {
+        match self.find_table(name) {
+            None => {
+                self.destination().add_table(name, table_type); // Throws
+            }
+            Some(existing) if existing.table_type() != table_type => {
+                throw_type_mismatch(c"Incompatible class: %1", &[name])
+            }
+            Some(_) => (),
         }
     }
-}
 
-/// `void create_object_with_primary_key(const Table* t, ObjKey key, Mixed primary_key)`
-extern "C-unwind" fn create_object_with_primary_key<'a>(
-    this: &mut CopyReplication<'a>,
-    source: &'a Table,
-    key: i64,
-    primary_key: Mixed,
-) {
-    (this.current.table, this.current.key) = (Some(source), key);
-    let table = this.destination_table(); // Throws
-    let mut values = LocalVec::new();
-    this.current.destination = table_create_object_with_primary_key(
-        table,
-        &primary_key,
-        &mut values.0,
-        L::Table_UpdateMode_all,
-        None,
-    ); // Throws
-}
+    /// `void add_class_with_primary_key(TableKey, StringData name, DataType type, StringData pk_name,
+    /// bool nullable, Table::Type table_type)`
+    pub(crate) fn add_class_with_primary_key(
+        &mut self,
+        name: StringData,
+        pk_type: i32,
+        pk_name: StringData,
+        nullable: bool,
+        table_type: u8,
+    ) {
+        let Some(existing) = self.find_table(name) else {
+            self.destination().add_table_with_primary_key(name, pk_type, pk_name, nullable, table_type); // Throws
+            return;
+        };
+        let pk_col = existing.primary_key_col();
+        // SAFETY: the name of the column is in the file. The other one is readable.
+        if col_type(pk_col) != pk_type || unsafe { !string_eq(existing.column_name(pk_col), pk_name) } {
+            throw_type_mismatch(c"Incompatible class: %1", &[name]);
+        }
+    }
 
-/// `void set(const Table* t, ColKey col_key, ObjKey key, Mixed value, _impl::Instruction)`
-extern "C-unwind" fn set<'a>(
-    this: &mut CopyReplication<'a>,
-    source: &'a Table,
-    col_key: i64,
-    key: i64,
-    mut value: Mixed,
-    _instruction: i32,
-) {
-    this.sync(source, key); // Throws
-    let destination_col = this.destination_column(col_key); // Throws
-    if value.is_link() {
-        value = this.handle_link(col_key, value, |this, target| {
-            // The object can have an embedded object already.
-            let object = &mut this.current.destination;
-            *object = match object.link_key(destination_col) {
-                NULL_KEY => object.create_and_set_linked(destination_col, false),
-                // SAFETY: the table is one of the destination.
-                key => unsafe { Table::from_ref(&target) }.clusters.get(key),
-            }; // Throws
-        }); // Throws
-        if value.is_null() {
+    /// `void insert_column(const Table* t, ColKey col_key, DataType type, StringData name, Table* dest)`
+    pub(crate) fn insert_column(
+        &mut self,
+        source: &'a Table,
+        col_key: i64,
+        data_type: i32,
+        name: StringData,
+        target: Option<&Table>,
+    ) {
+        self.current.table = Some(source);
+        let table = self.destination_table(); // Throws
+        let existing = table.column_key(name);
+        if existing != COLKEY_NULL {
+            if (col_type(existing), col_attrs(existing)) != (col_type(col_key), col_attrs(col_key)) {
+                throw_type_mismatch(c"Incompatible property: %1::%2", &[get_name(source), name]);
+            }
             return;
         }
-    }
-    this.current.destination.set_value(destination_col, value, false); // Throws
-}
-
-/// `void list_clear(const CollectionBase& coll)`
-extern "C-unwind" fn list_clear(this: &mut CopyReplication<'_>, source: &CollectionBase) {
-    this.sync_collection(source); // Throws
-    let destination_col = this.destination_column(source.col_key()); // Throws
-    this.current.destination.list(destination_col).collection().clear(); // Throws
-}
-
-/// `void list_insert(const CollectionBase& source_coll, size_t idx, Mixed value, size_t)`
-extern "C-unwind" fn list_insert(
-    this: &mut CopyReplication<'_>,
-    source: &CollectionBase,
-    ndx: usize,
-    mut value: Mixed,
-    _prior_len: usize,
-) {
-    let col_key = source.col_key();
-    this.sync_collection(source); // Throws
-    let destination_col = this.destination_column(col_key); // Throws
-    let mut path = source.short_path(); // Throws
-    path.set_column(destination_col);
-    let collection = this.current.destination.collection_at(&path); // Throws
-    // SAFETY: the pointer owns this collection.
-    let list = unsafe { CollectionBase::from_ptr(collection.get()) }.as_list().expect("the collection is a list");
-    if value.is_link() {
-        value = this.handle_link(col_key, value, |this, _| {
-            // The list was cleared first, so there is no old object.
-            let object = &mut this.current.destination;
-            *object = LnkLst::with_owner(object, destination_col, |list| list.create_and_insert(ndx)); // Throws
-        }); // Throws
-        if value.is_null() {
+        let collection = collection_type(col_key);
+        let optional_collection = optional_collection_type(collection);
+        if let Some(target) = target {
+            let target = self.destination().table_ref_by_name(get_name(target)); // Throws
+            // SAFETY: the table is one of the destination.
+            let target = unsafe { Table::from_ref(&target) }; // Throws
+            add_link_column(table, target, name, optional_collection, data_type::STRING); // Throws
             return;
         }
+        let nullable = u32::from(col_attrs(col_key) & ATTR_NULLABLE != 0);
+        let key_type = source.dictionary_key_type(col_key);
+        let new_col_key = add_column(table, data_type, name, nullable, optional_collection, key_type); // Throws
+        if collection.is_none() {
+            let index_type = search_index_type(source, col_key);
+            if index_type != L::IndexType_None {
+                add_search_index(table, new_col_key, index_type); // Throws
+            }
+        }
     }
-    // SAFETY: the data of the value is in the source.
-    unsafe { list.insert_any(ndx, value) } // Throws
-}
 
-/// `void set_insert(const CollectionBase& coll, size_t, Mixed value)`
-extern "C-unwind" fn set_insert(
-    this: &mut CopyReplication<'_>,
-    source: &CollectionBase,
-    _ndx: usize,
-    mut value: Mixed,
-) {
-    let col_key = source.col_key();
-    this.sync_collection(source); // Throws
-    let destination_col = this.destination_column(col_key); // Throws
-    let set = this.current.destination.set(destination_col); // Throws
-    if value.is_link() {
-        // There are no sets of embedded objects.
-        value = this.handle_link(col_key, value, |_, _| ()); // Throws
+    /// `void create_object_with_primary_key(const Table* t, ObjKey key, Mixed primary_key)`
+    pub(crate) fn create_object_with_primary_key(
+        &mut self,
+        source: &'a Table,
+        key: i64,
+        primary_key: Mixed,
+    ) {
+        (self.current.table, self.current.key) = (Some(source), key);
+        let table = self.destination_table(); // Throws
+        let mut values = LocalVec::new();
+        self.current.destination = table_create_object_with_primary_key(
+            table,
+            &primary_key,
+            &mut values.0,
+            L::Table_UpdateMode_all,
+            None,
+        ); // Throws
     }
-    // SAFETY: the data of the value is in the source.
-    unsafe { set.insert_any(value) }; // Throws
-}
 
-/// `void dictionary_insert(const CollectionBase& source_coll, size_t, Mixed key, Mixed value)`
-extern "C-unwind" fn dictionary_insert(
-    this: &mut CopyReplication<'_>,
-    source: &CollectionBase,
-    _ndx: usize,
-    key: Mixed,
-    mut value: Mixed,
-) {
-    let col_key = source.col_key();
-    this.sync_collection(source); // Throws
-    let destination_col = this.destination_column(col_key); // Throws
-    let mut path = source.short_path(); // Throws
-    path.set_column(destination_col);
-    let collection = this.current.destination.collection_at(&path); // Throws
-    // SAFETY: the pointer owns this collection.
-    let collection = unsafe { CollectionBase::from_ptr(collection.get()) };
-    let dictionary = collection.as_dictionary().expect("the collection is a dictionary");
-    if value.is_link() {
-        value = this.handle_link(col_key, value, |this, target| {
-            // The key can have an embedded object already.
-            // SAFETY: the data of the key is in the source. The table is one of the destination.
-            this.current.destination = unsafe {
-                let existing = dictionary.find_key(&key).map(|ndx| dictionary.get_any(ndx)); // Throws
-                match existing {
-                    Some(link) if link.is_type(data_type::LINK) => {
-                        Table::from_ref(&target).clusters.get(link.int_val()) // Throws
+    /// `void set(const Table* t, ColKey col_key, ObjKey key, Mixed value, _impl::Instruction)`
+    pub(crate) fn set(
+        &mut self,
+        source: &'a Table,
+        col_key: i64,
+        key: i64,
+        mut value: Mixed,
+    ) {
+        self.sync(source, key); // Throws
+        let destination_col = self.destination_column(col_key); // Throws
+        if value.is_link() {
+            value = self.handle_link(col_key, value, |this, target| {
+                // The object can have an embedded object already.
+                let object = &mut this.current.destination;
+                *object = match object.link_key(destination_col) {
+                    NULL_KEY => object.create_and_set_linked(destination_col, false),
+                    // SAFETY: the table is one of the destination.
+                    key => unsafe { Table::from_ref(&target) }.clusters.get(key),
+                }; // Throws
+            }); // Throws
+            if value.is_null() {
+                return;
+            }
+        }
+        self.current.destination.set_value(destination_col, value, false); // Throws
+    }
+
+    /// `void list_clear(const CollectionBase& coll)`
+    pub(crate) fn list_clear(&mut self, source: &CollectionBase) {
+        self.sync_collection(source); // Throws
+        let destination_col = self.destination_column(source.col_key()); // Throws
+        self.current.destination.list(destination_col).collection().clear(); // Throws
+    }
+
+    /// `void list_insert(const CollectionBase& source_coll, size_t idx, Mixed value, size_t)`
+    pub(crate) fn list_insert(
+        &mut self,
+        source: &CollectionBase,
+        ndx: usize,
+        mut value: Mixed,
+    ) {
+        let col_key = source.col_key();
+        self.sync_collection(source); // Throws
+        let destination_col = self.destination_column(col_key); // Throws
+        let mut path = source.short_path(); // Throws
+        path.set_column(destination_col);
+        let collection = self.current.destination.collection_at(&path); // Throws
+        // SAFETY: the pointer owns self collection.
+        let list = unsafe { CollectionBase::from_ptr(collection.get()) }.as_list().expect("the collection is a list");
+        if value.is_link() {
+            value = self.handle_link(col_key, value, |this, _| {
+                // The list was cleared first, so there is no old object.
+                let object = &mut this.current.destination;
+                *object = LnkLst::with_owner(object, destination_col, |list| list.create_and_insert(ndx)); // Throws
+            }); // Throws
+            if value.is_null() {
+                return;
+            }
+        }
+        // SAFETY: the data of the value is in the source.
+        unsafe { list.insert_any(ndx, value) } // Throws
+    }
+
+    /// `void set_insert(const CollectionBase& coll, size_t, Mixed value)`
+    pub(crate) fn set_insert(
+        &mut self,
+        source: &CollectionBase,
+        mut value: Mixed,
+    ) {
+        let col_key = source.col_key();
+        self.sync_collection(source); // Throws
+        let destination_col = self.destination_column(col_key); // Throws
+        let set = self.current.destination.set(destination_col); // Throws
+        if value.is_link() {
+            // There are no sets of embedded objects.
+            value = self.handle_link(col_key, value, |_, _| ()); // Throws
+        }
+        // SAFETY: the data of the value is in the source.
+        unsafe { set.insert_any(value) }; // Throws
+    }
+
+    /// `void dictionary_insert(const CollectionBase& source_coll, size_t, Mixed key, Mixed value)`
+    pub(crate) fn dictionary_insert(
+        &mut self,
+        source: &CollectionBase,
+        key: Mixed,
+        mut value: Mixed,
+    ) {
+        let col_key = source.col_key();
+        self.sync_collection(source); // Throws
+        let destination_col = self.destination_column(col_key); // Throws
+        let mut path = source.short_path(); // Throws
+        path.set_column(destination_col);
+        let collection = self.current.destination.collection_at(&path); // Throws
+        // SAFETY: the pointer owns self collection.
+        let collection = unsafe { CollectionBase::from_ptr(collection.get()) };
+        let dictionary = collection.as_dictionary().expect("the collection is a dictionary");
+        if value.is_link() {
+            value = self.handle_link(col_key, value, |this, target| {
+                // The key can have an embedded object already.
+                // SAFETY: the data of the key is in the source. The table is one of the destination.
+                this.current.destination = unsafe {
+                    let existing = dictionary.find_key(&key).map(|ndx| dictionary.get_any(ndx)); // Throws
+                    match existing {
+                        Some(link) if link.is_type(data_type::LINK) => {
+                            Table::from_ref(&target).clusters.get(link.int_val()) // Throws
+                        }
+                        _ => dictionary.create_and_insert(key), // Throws
                     }
-                    _ => dictionary.create_and_insert(key), // Throws
-                }
-            };
-        }); // Throws
-        if value.is_null() {
-            return;
+                };
+            }); // Throws
+            if value.is_null() {
+                return;
+            }
         }
-    }
-    // SAFETY: the data of the key and the value is in the source.
-    unsafe { dictionary.insert(key, value) }; // Throws
-}
-
-// ---------------------------------------------------------------------------
-// The destructors, the vtable and the type info
-
-/// # Safety
-/// `this` must be constructed, and is not used again.
-unsafe extern "C" fn d1(this: *mut CopyReplication<'_>) {
-    // SAFETY: same contract.
-    unsafe { CopyReplication::destroy(this) }
-}
-
-/// # Safety
-/// `this` must be constructed, and is not used again.
-/// The object must be from `operator new`.
-unsafe extern "C" fn d0(this: *mut CopyReplication<'_>) {
-    // SAFETY: same contract.
-    unsafe {
-        CopyReplication::destroy(this);
-        operator_delete(this.cast(), size_of::<CopyReplication<'_>>());
+        // SAFETY: the data of the key and the value is in the source.
+        unsafe { dictionary.insert(key, value) }; // Throws
     }
 }
-
-extern "C" {
-    #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-    static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTIN5realm11ReplicationE"]
-    static TI_REPLICATION: u8;
-}
-
-static TYPEINFO_NAME: [u8; 32] = *b"N5realm5_impl15CopyReplicationE\0";
-
-static TYPEINFO: [Slot; 3] = [
-    Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-    Slot(TYPEINFO_NAME.as_ptr()),
-    Slot(&raw const TI_REPLICATION),
-];
-
-/// The overrides, and what `Replication` has for the other functions.
-static COPY_REPLICATION_VTABLE: [Slot; 41] = {
-    use crate::replication as r;
-    [
-        Slot(null()),
-        Slot(TYPEINFO.as_ptr().cast()),
-        Slot(d1 as *const u8),
-        Slot(d0 as *const u8),
-        Slot(add_class as *const u8),
-        Slot(add_class_with_primary_key as *const u8),
-        Slot(r::erase_class as *const u8),
-        Slot(r::rename_class as *const u8),
-        Slot(insert_column as *const u8),
-        Slot(r::erase_column as *const u8),
-        Slot(r::base::rename_column as *const u8),
-        Slot(r::add_int as *const u8),
-        Slot(set as *const u8),
-        Slot(r::list_set as *const u8),
-        Slot(list_insert as *const u8),
-        Slot(r::list_move as *const u8),
-        Slot(r::list_erase as *const u8),
-        Slot(list_clear as *const u8),
-        Slot(set_insert as *const u8),
-        Slot(r::set_erase as *const u8),
-        Slot(r::set_clear as *const u8),
-        Slot(dictionary_insert as *const u8),
-        Slot(r::dictionary_set as *const u8),
-        Slot(r::dictionary_erase as *const u8),
-        Slot(r::dictionary_clear as *const u8),
-        Slot(r::create_object as *const u8),
-        Slot(create_object_with_primary_key as *const u8),
-        Slot(r::remove_object as *const u8),
-        Slot(r::base::typed_link_change as *const u8),
-        Slot(r::nullify_link as *const u8),
-        Slot(r::link_list_nullify as *const u8),
-        Slot(r::initialize as *const u8),
-        Slot(r::get_history_type as *const u8),
-        Slot(r::get_history_schema_version as *const u8),
-        Slot(r::is_upgradable_history_schema as *const u8),
-        Slot(r::upgrade_history_schema as *const u8),
-        Slot(r::get_history_write as *const u8),
-        Slot(r::create_history_read as *const u8),
-        Slot(r::do_initiate_transact as *const u8),
-        Slot(r::prepare_changeset as *const u8),
-        Slot(r::finalize_changeset as *const u8),
-    ]
-};

@@ -12,7 +12,7 @@ use super::objects::{get_class_name, remove_object};
 use super::*;
 use crate::abi::array::{create_static, DestroyDeepGuard, LocalArray, MemRef, OwnedNode};
 use crate::cluster::{create_empty_cluster, Cluster};
-use crate::cluster::leaf::{Kind, LeafBuf};
+use crate::cluster::leaf::{Kind, Leaf, LeafBuf};
 use crate::cluster_tree::Step;
 use crate::error_codes::code::{IllegalOperation, MigrationFailed};
 use crate::libstdcxx::LocalVec;
@@ -81,7 +81,7 @@ pub unsafe fn create_empty_table(alloc: *const u8, key: u32) -> usize {
 
 /// `util::Logger* Table::get_logger() const noexcept`
 pub extern "C" fn get_logger(t: &Table) -> *mut u8 {
-    t.repl().map_or(null_mut(), Replication::logger)
+    t.repl().and_then(Replication::logger).map_or(null_mut(), |logger| core::ptr::from_ref(logger).cast_mut().cast())
 }
 
 impl Table {
@@ -101,19 +101,25 @@ impl Table {
         self.primary_key_col.set(self.top_tagged(TOP_PK_COL).map_or(COLKEY_NULL, |col_key| col_key as i64));
     }
 
+    /// Creates the accessor for the tombstones, which is not attached. There must be none yet.
+    pub(super) fn new_tombstones(&self) {
+        // SAFETY: the table outlives the tree, and is its allocator.
+        let tree = unsafe { ClusterTree::new(self.as_ptr().cast(), self.as_ptr(), TOP_TOMBSTONES) };
+        self.tombstones.set(Box::into_raw(Box::new(tree)));
+    }
+
     /// Creates or deletes the tree of tombstones, as the top array has one or not.
     pub(super) fn init_tombstones_from_parent(&self) {
         if self.top.len() > TOP_TOMBSTONES && self.top.get_ref(TOP_TOMBSTONES) != 0 {
             if self.tombstones.get().is_null() {
-                // SAFETY: the table owns the tree.
-                self.tombstones.set(unsafe { ClusterTree::new(self.as_ptr().cast(), TOP_TOMBSTONES) }); // Throws
+                self.new_tombstones();
             }
             self.tombstones().unwrap().init_from_parent(); // Throws
         } else {
             let old = self.tombstones.replace(null_mut());
             if !old.is_null() {
                 // SAFETY: the table owned the tree, and no longer has it.
-                unsafe { ClusterTree::delete(old) }
+                drop(unsafe { Box::from_raw(old) })
             }
         }
     }
@@ -255,11 +261,11 @@ enum LinkCount {
 }
 
 /// Counts the links to the objects of a cluster in `counts`. `leaf` is an unattached `ArrayInteger`.
-fn count_incoming_links(t: &Table, cluster: &Cluster, leaf: &ArrayCell, counts: &mut [LinkCount]) {
+fn count_incoming_links(t: &Table, cluster: &Cluster, leaf: Leaf<'_>, counts: &mut [LinkCount]) {
     for col_key in t.backlink_columns() {
-        // SAFETY: the `ArrayPayload` of the leaf follows its `Array`. An array of backlinks has
-        // refs and tagged integers.
-        unsafe { cluster.init_leaf(col_key, leaf.as_ptr().0.add(L::Array_SIZE)) }; // Throws
+        // SAFETY: an array of backlinks has refs and tagged integers.
+        unsafe { cluster.init_leaf(col_key, leaf) }; // Throws
+        let leaf = leaf.array();
         // SAFETY: the array is attached.
         if unsafe { leaf.as_ptr().width() } == 0 {
             continue; // No links from this column
@@ -307,8 +313,8 @@ pub extern "C-unwind" fn set_embedded(t: &Table, embedded: u32, handle_backlinks
     }
 
     let mut buf = LeafBuf::new();
-    // SAFETY: the leaf stays in place, and starts with its `Array`.
-    let leaf = unsafe { &*buf.construct(Kind::Int, t.allocator()).as_ptr().cast::<ArrayCell>() };
+    // SAFETY: the leaf stays in place.
+    let leaf = unsafe { buf.construct(Kind::Int, t.allocator()) };
     let mut counts = LocalVec::new();
     // The objects that cannot be embedded as they are.
     let mut orphans = LocalVec::new();

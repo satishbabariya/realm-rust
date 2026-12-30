@@ -169,7 +169,7 @@ pub unsafe extern "C" fn tokenizer_d0(this: *mut Tokenizer) {
     unsafe { operator_delete(this.cast(), size_of::<Tokenizer>()) }
 }
 
-/// As [`tokenizer_d2`].
+/// The destructor: there is nothing to free.
 ///
 /// # Safety
 /// None.

@@ -7565,6 +7565,23 @@ same code through `realm.h`, and the probe is deleted with all that only it used
   smaller, and stops after an amount of work that depends on the size of all nodes that the commit made, also of those that
   are gone again. A node with too little room thus gives the same file almost always, and another one in about 1 of 200 runs
   of the `storage` probe. The sizes are in a debug message ("Commit of size"), so the probes print the sum.
+
+## Arrays, trees, tables, cluster trees and history without virtual functions
+
+These classes no longer start with a pointer to a C++ table of functions, and the tables and their type names are gone. What C++
+chose through the table is now an `enum` or a trait: the width and kind of an array, the class of a leaf, the parent of an array
+(one table for all), the history of a file.
+
+- **How much room a node gets is part of the file.** An array that grows through a leaf class of C++ does not always ask for the
+  same capacity as one that grows through `Array`: a decimal array always reserves 16 bytes per element. The file is almost always
+  the same with the wrong capacity (see "The probes compare what every commit reserved in memory"), so compare the commit sizes.
+- **An array operation that changes nothing can still copy the node**, because C++ calls `copy_on_write` before it looks. Leaving
+  that out changes the refs of the file.
+- **Allocating a node must also refresh the width that the accessor keeps.** With the table this was one store; now it is easy to
+  forget, and the next read uses the old width.
+- **`File::Streambuf` was still C++.** Its functions came from the S2 objects, whose compiler had made a copy of them. They are
+  Rust now (`file_stream.rs`), so the linker cannot choose the copy in `librealm.a` and take more of it.
+
 ## Results is a Rust struct
 
 - `object_store/results.rs` defines `Results` as a `repr(C)` struct of typed fields (`SharedPtr`, `Query`,

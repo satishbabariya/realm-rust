@@ -13,22 +13,18 @@ mod dump;
 mod erase;
 mod field_values;
 pub(crate) mod leaf;
-mod rtti;
 
 use core::cell::Cell;
 use core::mem::offset_of;
 use core::ops::Deref;
 
-pub(crate) use dump::cluster_dump_objects;
 pub(crate) use erase::{cluster_erase, cluster_nullify_incoming_links};
 pub(crate) use erase::{cluster_remove_backlinks_keys, cluster_remove_backlinks_links};
 pub(crate) use field_values::field_values_insert;
 use leaf::{Kind, Leaf, LeafBuf};
-use rtti::typed_link_vtable;
-pub(crate) use rtti::{cluster_d1, key_array_vptr};
 
 use crate::abi::array::{
-    construct_array_at, destroy_deep_ref, get_size_from_header, translate, vtable_fn, ArrayCell, LocalArray, MemRef,
+    construct_array_at, destroy_deep_ref, get_size_from_header, translate, ArrayCell, LocalArray, MemRef,
 };
 use crate::abi::layout as L;
 use crate::array::get_from_header;
@@ -69,13 +65,9 @@ pub struct ClusterNode {
     /// `m_keys`. It is not attached in the compact form.
     pub(crate) keys: UnsignedCell,
     offset: Cell<u64>,
+    /// Whether this is a [`Cluster`].
+    is_leaf: bool,
 }
-const _: () = {
-    assert!(size_of::<ClusterNode>() == L::ClusterNode_SIZE && size_of::<ClusterNode>() == L::Cluster_SIZE);
-    assert!(offset_of!(ClusterNode, tree_top) == L::ClusterNode_m_tree_top);
-    assert!(offset_of!(ClusterNode, keys) == L::ClusterNode_m_keys);
-    assert!(offset_of!(ClusterNode, offset) == L::ClusterNode_m_offset);
-};
 
 impl ClusterNode {
     pub(crate) fn as_ptr(&self) -> *mut u8 {
@@ -85,16 +77,14 @@ impl ClusterNode {
     /// `ClusterNode(offset, tree.get_alloc(), tree)`, which is not attached.
     ///
     /// # Safety
-    /// `this` must be writable, and stay in place from now on. `vtable` must be that of the class of
-    /// the node. The tree must outlive it.
-    pub(crate) unsafe fn construct(this: *mut Self, vtable: *const u8, offset: u64, tree: &ClusterTree) {
-        const NODE: usize = 0x10;
-        const PARENT: usize = 0xf8;
-        // SAFETY: same contract. The vtable has these address points.
+    /// `this` must be writable, and stay in place from now on. The tree must outlive it.
+    pub(crate) unsafe fn construct(this: *mut Self, is_leaf: bool, offset: u64, tree: &ClusterTree) {
+        // SAFETY: same contract.
         unsafe {
-            construct_array_at(this.cast(), vtable.add(NODE), vtable.add(PARENT), tree.allocator());
+            construct_array_at(this.cast(), tree.allocator());
+            (&raw mut (*this).is_leaf).write(is_leaf);
             (&raw mut (*this).tree_top).write(Cell::new(tree));
-            (&raw mut (*this).keys).write(UnsignedCell::new(key_array_vptr(), tree.allocator()));
+            (&raw mut (*this).keys).write(UnsignedCell::new(tree.allocator()));
             (&raw mut (*this).offset).write(Cell::new(offset));
             (*this).keys.set_parent((*this).array.as_array_parent(), 0);
         }
@@ -102,8 +92,7 @@ impl ClusterNode {
 
     /// Whether this is a [`Cluster`].
     pub(crate) fn is_leaf(&self) -> bool {
-        // SAFETY: a node starts with its vptr.
-        unsafe { *self.as_ptr().cast::<*const u8>() == rtti::cluster_vtable().wrapping_add(0x10) }
+        self.is_leaf
     }
 
     /// `m_tree_top`
@@ -294,7 +283,7 @@ impl Cluster {
     /// As for [`ClusterNode::construct`].
     pub(crate) unsafe fn construct(this: *mut Self, offset: u64, tree: &ClusterTree) {
         // SAFETY: same contract.
-        unsafe { ClusterNode::construct(this.cast(), rtti::cluster_vtable(), offset, tree) }
+        unsafe { ClusterNode::construct(this.cast(), true, offset, tree) }
     }
 
     /// `init(mem)`: attaches the cluster to a node.
@@ -398,26 +387,19 @@ impl Cluster {
     /// does not have the column.
     ///
     /// # Safety
-    /// `leaf` must be a constructed `ArrayPayload` of the class for the column. It is not used after
-    /// the cluster changes in another way.
-    pub(crate) unsafe fn init_leaf(&self, col_key: i64, leaf: *mut u8) {
-        const INIT_FROM_REF: usize = 0x10;
-        const SET_PARENT: usize = 0x18;
-        const NEED_SPEC: usize = 0x28;
+    /// `leaf` must be of the class for the column. It is not used after the cluster changes in
+    /// another way.
+    pub(crate) unsafe fn init_leaf(&self, col_key: i64, leaf: Leaf<'_>) {
         if let Some(table) = self.tree().owner() {
             table.check_column(col_key); // Throws
         }
         let col_ndx = col_index(col_key);
         let slot = col_ndx + FIRST_COLUMN;
-        let r#ref = self.array.get_ref(slot);
-        // SAFETY: same contract. The slots have these signatures.
+        // SAFETY: same contract.
         unsafe {
-            if vtable_fn::<unsafe extern "C" fn(*const u8) -> bool>(leaf, NEED_SPEC)(leaf) {
-                self.tree().set_spec(leaf, col_ndx);
-            }
-            vtable_fn::<unsafe extern "C" fn(*mut u8, usize)>(leaf, INIT_FROM_REF)(leaf, r#ref);
-            let set_parent = vtable_fn::<unsafe extern "C" fn(*mut u8, *mut u8, usize)>(leaf, SET_PARENT);
-            set_parent(leaf, self.array.as_array_parent(), slot);
+            leaf.set_spec(self.tree(), col_ndx);
+            leaf.init_from_ref(self.array.get_ref(slot));
+            leaf.set_parent(self.array.as_array_parent(), slot);
         }
     }
 
@@ -452,21 +434,10 @@ pub fn cluster_create(this: &Cluster) {
     array.clear_missing_parent_update();
 }
 
-/// `void Cluster::init(MemRef)`
-///
-/// # Safety
-/// As for [`Cluster::init`].
-#[export_name = "_ZN5realm7Cluster4initENS_6MemRefE"]
-pub unsafe extern "C" fn cluster_init(this: &Cluster, mem: MemRef) {
-    // SAFETY: same contract.
-    unsafe { this.init(mem) }
-}
-
 /// `void Cluster::update_from_parent() noexcept`
 ///
 /// # Safety
 /// The parent must hold the ref of a leaf of the tree.
-#[export_name = "_ZN5realm7Cluster18update_from_parentEv"]
 pub unsafe extern "C" fn cluster_update_from_parent(this: &Cluster) {
     // SAFETY: same contract. A slot 0 without a tag has the ref of the keys.
     unsafe {
@@ -477,15 +448,7 @@ pub unsafe extern "C" fn cluster_update_from_parent(this: &Cluster) {
     }
 }
 
-/// `MemRef Cluster::ensure_writeable(RowKey)`
-#[export_name = "_ZN5realm7Cluster16ensure_writeableENS_11ClusterNode6RowKeyE"]
-pub extern "C-unwind" fn cluster_ensure_writeable(this: &Cluster, _key: u64) -> MemRef {
-    this.array.copy_on_write(8 * this.array.len()); // Throws
-    this.array.mem()
-}
-
 /// `void Cluster::update_ref_in_parent(RowKey, ref_type)`, which only an inner node has.
-#[export_name = "_ZN5realm7Cluster20update_ref_in_parentENS_11ClusterNode6RowKeyEm"]
 pub extern "C" fn cluster_update_ref_in_parent(_this: &Cluster, _key: u64, _ref: usize) {
     unreachable_at(239)
 }
@@ -506,41 +469,11 @@ pub unsafe extern "C" fn cluster_node_size_from_header(alloc: *const u8, header:
     }
 }
 
-#[export_name = "_ZNK5realm7Cluster7is_leafEv"]
-pub extern "C" fn cluster_is_leaf(_this: &Cluster) -> bool {
-    true
-}
-#[export_name = "_ZNK5realm7Cluster18get_sub_tree_depthEv"]
-pub extern "C" fn cluster_get_sub_tree_depth(_this: &Cluster) -> i32 {
-    0
-}
-#[export_name = "_ZNK5realm7Cluster9node_sizeEv"]
-pub extern "C" fn cluster_node_size(this: &Cluster) -> usize {
-    this.len()
-}
-#[export_name = "_ZNK5realm7Cluster13get_tree_sizeEv"]
-pub extern "C" fn cluster_get_tree_size(this: &Cluster) -> usize {
-    this.len()
-}
-#[export_name = "_ZNK5realm7Cluster18get_last_key_valueEv"]
-pub extern "C" fn cluster_get_last_key_value(this: &Cluster) -> i64 {
-    this.len().checked_sub(1).map_or(-1, |ndx| this.key_value(ndx) as i64)
-}
-#[export_name = "_ZNK5realm7Cluster10nb_columnsEv"]
-pub extern "C" fn cluster_nb_columns(this: &Cluster) -> usize {
-    this.array.len() - FIRST_COLUMN
-}
-#[export_name = "_ZN5realm7Cluster19ensure_general_formEv"]
-pub extern "C-unwind" fn cluster_ensure_general_form(this: &Cluster) {
-    this.ensure_general_form() // Throws
-}
-
 // ---------------------------------------------------------------------------
 // Cluster: columns
 // ---------------------------------------------------------------------------
 
 /// `void Cluster::insert_column(ColKey)`: adds a leaf with a default value for each object.
-#[export_name = "_ZN5realm7Cluster13insert_columnENS_6ColKeyE"]
 pub extern "C-unwind" fn cluster_insert_column(this: &Cluster, col_key: i64) {
     let array = &this.array;
     let slot = col_index(col_key) + FIRST_COLUMN;
@@ -569,7 +502,6 @@ pub extern "C-unwind" fn cluster_insert_column(this: &Cluster, col_key: i64) {
 }
 
 /// `void Cluster::remove_column(ColKey)`
-#[export_name = "_ZN5realm7Cluster13remove_columnENS_6ColKeyE"]
 pub extern "C-unwind" fn cluster_remove_column(this: &Cluster, col_key: i64) {
     let array = &this.array;
     let slot = col_index(col_key) + FIRST_COLUMN;
@@ -713,14 +645,12 @@ impl Cluster {
 }
 
 /// `void Cluster::move(size_t ndx, ClusterNode* new_node, int64_t offset)`
-#[export_name = "_ZN5realm7Cluster4moveEmPNS_11ClusterNodeEl"]
 pub extern "C-unwind" fn cluster_move(this: &Cluster, ndx: usize, new_leaf: &Cluster, offset: i64) {
     this.move_to(ndx, new_leaf, offset) // Throws
 }
 
 /// `ref_type Cluster::insert(RowKey, const FieldValues&, State&)`: adds an object. If the cluster is
 /// full, this divides it and returns the ref of the new one.
-#[export_name = "_ZN5realm7Cluster6insertENS_11ClusterNode6RowKeyERKNS_11FieldValuesERNS1_5StateE"]
 pub extern "C-unwind" fn cluster_insert(
     this: &Cluster,
     key_value: u64,
@@ -765,7 +695,6 @@ pub extern "C-unwind" fn cluster_insert(
 }
 
 /// `bool Cluster::try_get(RowKey, State&) const noexcept`
-#[export_name = "_ZNK5realm7Cluster7try_getENS_11ClusterNode6RowKeyERNS1_5StateE"]
 pub extern "C" fn cluster_try_get(this: &Cluster, key_value: u64, state: &mut State) -> bool {
     state.set_mem(this.array.mem());
     let ndx = this.lower_bound_key(key_value);
@@ -777,7 +706,6 @@ pub extern "C" fn cluster_try_get(this: &Cluster, key_value: u64, state: &mut St
 }
 
 /// `ObjKey Cluster::get(size_t, State&) const`
-#[export_name = "_ZNK5realm7Cluster3getEmRNS_11ClusterNode5StateE"]
 pub extern "C" fn cluster_get(this: &Cluster, ndx: usize, state: &mut State) -> i64 {
     state.index = ndx;
     state.set_mem(this.array.mem());
@@ -786,7 +714,6 @@ pub extern "C" fn cluster_get(this: &Cluster, ndx: usize, state: &mut State) -> 
 
 /// `size_t Cluster::get_ndx(RowKey, size_t ndx) const noexcept`: the index in the tree of an object.
 /// `ndx` is that of the first object here.
-#[export_name = "_ZNK5realm7Cluster7get_ndxENS_11ClusterNode6RowKeyEm"]
 pub extern "C" fn cluster_get_ndx(this: &Cluster, key_value: u64, ndx: usize) -> usize {
     this.find(key_value).map_or(usize::MAX, |found| found.wrapping_add(ndx))
 }

@@ -35,10 +35,9 @@
 
 use core::{ops::Range, slice};
 
-use crate::abi::array::{vtable_fn, ArrayPtr};
+use crate::abi::array::{ArrayPtr};
 use crate::abi::layout as L;
 use crate::fixed_blocks as blocks;
-use crate::node::array_payload_d2;
 use crate::types::Mixed;
 
 const ARRAY_BASE: usize = 8;
@@ -46,7 +45,6 @@ const PARENT_BASE: usize = ARRAY_BASE + L::Array_ARRAYPARENT_BASE;
 const _: () = assert!(PARENT_BASE == 64);
 const _: () = assert!(L::ArrayObjectId_SIZE == 120 && L::ArrayObjectIdNull_SIZE == 120);
 const _: () = assert!(L::ArrayUUID_SIZE == 120 && L::ArrayUUIDNull_SIZE == 120);
-const OBJECT_SIZE: usize = 120;
 
 /// `realm::npos`
 const NPOS: usize = usize::MAX;
@@ -65,14 +63,6 @@ impl R2 {
         let bytes = (u128::from(self.lo) | u128::from(self.hi) << 64).to_le_bytes();
         *bytes.first_chunk().expect("the value has at most 16 bytes")
     }
-}
-
-/// `ArrayFixedBytes<...>::Pos` — `{size_t base_byte; size_t offset;}`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Pos {
-    pub base_byte: usize,
-    pub offset: usize,
 }
 
 /// `std::optional<T>`, for a `T` of `N` bytes. C++ leaves the value of an empty one
@@ -177,65 +167,6 @@ unsafe fn write_mixed<const N: usize>(ret: *mut Mixed, m_type: u32, value: Optio
     }
 }
 
-pub use crate::abi::vtable::Slot;
-
-const fn word(v: i64) -> Slot {
-    Slot(v as usize as *const u8)
-}
-
-/// Copies a `&str` into a NUL-terminated byte array (typeinfo names).
-const fn cstr<const M: usize>(s: &str) -> [u8; M] {
-    let b = s.as_bytes();
-    assert!(b.len() + 1 == M);
-    let mut a = [0u8; M];
-    let mut i = 0;
-    while i < b.len() {
-        a[i] = b[i];
-        i += 1;
-    }
-    a
-}
-
-extern "C" {
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete_sized(p: *mut u8, size: usize);
-
-    #[link_name = "_ZTVN10__cxxabiv121__vmi_class_type_infoE"]
-    static VMI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-    static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTIN5realm12ArrayPayloadE"]
-    static TYPEINFO_ARRAY_PAYLOAD: u8;
-    #[link_name = "_ZTIN5realm5ArrayE"]
-    static TYPEINFO_ARRAY: u8;
-
-    // Inherited virtuals that other objects define; only their addresses go in
-    // the vtables, so they are declared with no signature.
-    #[link_name = "_ZNK5realm12ArrayPayload9need_specEv"]
-    fn need_spec_();
-    #[link_name = "_ZNK5realm12ArrayPayload8set_specEPNS_4SpecEm"]
-    fn set_spec_();
-    #[link_name = "_ZNK5realm4Node15calc_item_countEmm"]
-    fn node_calc_item_count_();
-    #[link_name = "_ZN5realm5Array16update_child_refEmm"]
-    fn array_update_child_ref_();
-    #[link_name = "_ZNK5realm5Array13get_child_refEm"]
-    fn array_get_child_ref_();
-    #[link_name = "_ZThn56_NK5realm5Array13get_child_refEm"]
-    fn thunk56_get_child_ref_();
-    #[link_name = "_ZThn56_N5realm5Array16update_child_refEmm"]
-    fn thunk56_update_child_ref_();
-}
-
-const fn fp(f: unsafe extern "C" fn()) -> Slot {
-    Slot(f as *const u8)
-}
-
-/// Byte offset of `calc_byte_len` from the primary vtable address point
-/// (slot 7: D1, D0, init_from_ref, set_parent, get_any, need_spec, set_spec,
-/// calc_byte_len).
-const CALC_BYTE_LEN_VOFF: usize = 7 * 8;
-
 macro_rules! fixed_bytes {
     (
         mod $m:ident;
@@ -255,11 +186,6 @@ macro_rules! fixed_bytes {
                 Leaf::new(this)
             }
 
-            /// The index of the element at `p`.
-            fn index(p: Pos) -> usize {
-                p.base_byte / blocks::block_len(N) * 8 + p.offset
-            }
-
             // ---------------------------------------------------------------
             // ArrayFixedBytes
             //
@@ -267,103 +193,8 @@ macro_rules! fixed_bytes {
             // this type of value, and a change needs a valid or null parent.
             // ---------------------------------------------------------------
 
-            #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "7get_posEm")]
-            pub extern "C" fn get_pos(ndx: usize) -> Pos {
-                Pos { base_byte: (ndx / 8).wrapping_mul(blocks::block_len(N)), offset: ndx % 8 }
-            }
-
-            #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "19calc_required_bytesEm")]
-            pub extern "C" fn calc_required_bytes(n: usize) -> usize {
-                blocks::payload_len(N, n)
-            }
-
-            /// # Safety
-            /// `p` must be the position of an element in the leaf `this`, which must be writable.
-            /// `v` must point to a value.
-            #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "3Pos9set_valueEPS2_RKS1_")]
-            pub unsafe extern "C" fn pos_set_value(p: *const Pos, this: *mut u8, v: *const [u8; N]) {
-                // SAFETY: same contract.
-                unsafe {
-                    let value = *v;
-                    blocks::set_value(leaf(this).0.payload_mut(), index(*p), &value);
-                }
-            }
-
-            /// # Safety
-            /// `p` must be the position of an element in the leaf `this`, which must be attached.
-            #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "3Pos9get_valueEPKS2_")]
-            pub unsafe extern "C" fn pos_get_value(p: *const Pos, this: *const u8) -> *const [u8; N] {
-                // SAFETY: the value is this far into the payload.
-                unsafe {
-                    let Pos { base_byte, offset } = *p;
-                    leaf(this).0.data().add(base_byte + 1 + offset * N).cast()
-                }
-            }
-
-            /// # Safety
-            /// `p` must be the position of an element in the leaf `this`, which must be writable.
-            #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "3Pos8set_nullEPS2_b")]
-            pub unsafe extern "C" fn pos_set_null(p: *const Pos, this: *mut u8, new_is_null: u32) {
-                // GCC leaves the upper bits of narrow argument registers undefined.
-                let new_is_null: bool = new_is_null as u8 != 0;
-                // SAFETY: same contract.
-                unsafe { blocks::set_null_bit::<N>(leaf(this).0.payload_mut(), index(*p), new_is_null) }
-            }
-
-            /// # Safety
-            /// `p` must be the position of an element in the leaf `this`, which must be attached.
-            #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "3Pos7is_nullEPKS2_")]
-            pub unsafe extern "C" fn pos_is_null(p: *const Pos, this: *const u8) -> bool {
-                // SAFETY: nothing changes the leaf during the call.
-                unsafe { blocks::is_null::<N>(leaf(this).payload(), index(*p)) }
-            }
-
-            /// `static ObjectType default_value(bool)` → `ObjectType()`, all zero.
-            #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "13default_valueEb")]
-            pub extern "C" fn default_value(_nullable: u32) -> R2 {
-                R2 { lo: 0, hi: 0 }
-            }
-
-            /// # Safety
-            /// `this` must be a constructed leaf.
-            #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "6createEv")]
-            pub unsafe extern "C-unwind" fn create(this: *mut u8) {
-                // SAFETY: a constructed leaf holds a valid allocator, and `create_static`
-                // returns a new node in it.
-                unsafe {
-                    let a = leaf(this).0;
-                    let mem = crate::abi::array::create_static(
-                        0, // type_Normal
-                        false,
-                        L::NodeHeader_wtype_Multiply,
-                        0,
-                        0,
-                        a.alloc_ptr(),
-                    ); // Throws
-                    a.init_from_mem(mem);
-                }
-            }
-
-            /// # Safety
-            /// `this` must be a constructed leaf, and `ref` one of its kind in its allocator.
-            #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "13init_from_refEm")]
-            pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
-                // SAFETY: same contract.
-                unsafe { leaf(this).0.init_from_ref(r#ref) };
-            }
-
-            /// # Safety
-            /// `this` must be a constructed leaf. `parent` must be null, or an `ArrayParent`
-            /// that outlives it.
-            #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "10set_parentEPNS_11ArrayParentEm")]
-            pub unsafe extern "C" fn set_parent(this: *mut u8, parent: *mut u8, ndx_in_parent: usize) {
-                // SAFETY: same contract.
-                unsafe { leaf(this).0.set_parent(parent, ndx_in_parent) };
-            }
-
             /// # Safety
             /// `this` must be an attached leaf.
-            #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "4sizeEv")]
             pub unsafe extern "C" fn size(this: *const u8) -> usize {
                 // SAFETY: same contract.
                 unsafe { leaf(this).size() }
@@ -371,7 +202,6 @@ macro_rules! fixed_bytes {
 
             /// # Safety
             /// `this` must be an attached leaf with more than `ndx` elements.
-            #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "7is_nullEm")]
             pub unsafe extern "C" fn is_null(this: *const u8, ndx: usize) -> bool {
                 // SAFETY: nothing changes the leaf during the call.
                 unsafe { leaf(this).0.width() == 0 || blocks::is_null::<N>(leaf(this).payload(), ndx) }
@@ -379,7 +209,6 @@ macro_rules! fixed_bytes {
 
             /// # Safety
             /// `this` must be an attached leaf with more than `ndx` elements.
-            #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "3getEm")]
             pub unsafe extern "C" fn get(this: *const u8, ndx: usize) -> R2 {
                 // SAFETY: nothing changes the leaf during the call.
                 unsafe { pack(&blocks::value::<N>(leaf(this).payload(), ndx)) }
@@ -390,7 +219,6 @@ macro_rules! fixed_bytes {
             ///
             /// # Safety
             /// As for [`get`], and `ret` must be writable.
-            #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "7get_anyEm")]
             pub unsafe extern "C" fn get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
                 // SAFETY: nothing changes the leaf during the call.
                 unsafe {
@@ -401,17 +229,8 @@ macro_rules! fixed_bytes {
             }
 
             /// # Safety
-            /// `this` must be an attached leaf. `value` must point to a value that is not in the leaf.
-            #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "3addERKS1_")]
-            pub unsafe extern "C-unwind" fn add(this: *mut u8, value: *const [u8; N]) {
-                // SAFETY: same contract.
-                unsafe { insert(this, leaf(this).size(), value) };
-            }
-
-            /// # Safety
             /// `this` must be an attached leaf with more than `ndx` elements.
             /// `value` must point to a value that is not in the leaf.
-            #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "3setEmRKS1_")]
             pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: *const [u8; N]) {
                 // SAFETY: `copy_on_write` makes the leaf writable.
                 unsafe {
@@ -425,7 +244,6 @@ macro_rules! fixed_bytes {
             /// # Safety
             /// `this` must be an attached leaf with at least `ndx` elements.
             /// `value` must point to a value that is not in the leaf.
-            #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "6insertEmRKS1_")]
             pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: *const [u8; N]) {
                 // SAFETY: `alloc` makes the leaf writable, with room for one more element.
                 unsafe {
@@ -438,7 +256,6 @@ macro_rules! fixed_bytes {
 
             /// # Safety
             /// `this` must be an attached leaf with more than `ndx` elements.
-            #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "5eraseEm")]
             pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
                 // SAFETY: `copy_on_write` makes the leaf writable.
                 unsafe {
@@ -455,7 +272,6 @@ macro_rules! fixed_bytes {
             /// # Safety
             /// `this` and `dst_arr` must be attached and different leaves, and `this` must
             /// have at least `ndx` elements.
-            #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "4moveERS2_m")]
             pub unsafe extern "C-unwind" fn move_(this: *mut u8, dst_arr: *mut u8, ndx: usize) {
                 // SAFETY: `alloc` makes `dst` writable, with room for the elements. The two
                 // leaves have different nodes.
@@ -469,16 +285,7 @@ macro_rules! fixed_bytes {
             }
 
             /// # Safety
-            /// `this` must be an attached leaf.
-            #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "5clearEv")]
-            pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
-                // SAFETY: same contract.
-                unsafe { truncate(this, 0) }
-            }
-
-            /// # Safety
             /// `this` must be an attached leaf with at least `ndx` elements.
-            #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "8truncateEm")]
             pub unsafe extern "C-unwind" fn truncate(this: *mut u8, ndx: usize) {
                 // SAFETY: same contract.
                 unsafe { leaf(this).0.truncate(blocks::payload_len(N, ndx)) }
@@ -487,7 +294,6 @@ macro_rules! fixed_bytes {
             /// # Safety
             /// `this` must be an attached leaf, and `value` must point to a value.
             /// `end` must be `NPOS` or at most the size.
-            #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "10find_firstERKS1_mm")]
             pub unsafe extern "C" fn find_first(
                 this: *const u8,
                 value: *const [u8; N],
@@ -503,31 +309,6 @@ macro_rules! fixed_bytes {
                 }
             }
 
-            /// `size_t calc_byte_len(size_t num_items, size_t) const override`
-            #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "13calc_byte_lenEmm")]
-            pub extern "C" fn calc_byte_len(_this: *const u8, num_items: usize, _width: usize) -> usize {
-                num_items + crate::abi::array::HEADER_SIZE
-            }
-
-            #[export_name = concat!("_ZThn8_NK5realm15ArrayFixedBytes", $tag, "13calc_byte_lenEmm")]
-            pub extern "C" fn thunk8_calc_byte_len(this: *const u8, num_items: usize, width: usize) -> usize {
-                calc_byte_len(this.wrapping_sub(ARRAY_BASE), num_items, width)
-            }
-
-            /// `bool is_valid_ndx(size_t) const` — a virtual call to
-            /// `calc_byte_len` (GCC guards a devirtualised copy; same result).
-            ///
-            /// # Safety
-            /// `this` must be an attached leaf.
-            #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "12is_valid_ndxEm")]
-            pub unsafe extern "C" fn is_valid_ndx(this: *const u8, ndx: usize) -> bool {
-                // SAFETY: the slot holds a function of this type.
-                unsafe {
-                    let f: unsafe extern "C" fn(*const u8, usize, usize) -> usize = vtable_fn(this, CALC_BYTE_LEN_VOFF);
-                    f(this, ndx, 0) <= leaf(this).0.size()
-                }
-            }
-
             // ---------------------------------------------------------------
             // ArrayFixedBytesNull
             //
@@ -535,34 +316,8 @@ macro_rules! fixed_bytes {
             // ---------------------------------------------------------------
 
             /// # Safety
-            /// `this` must be writable for `OBJECT_SIZE` bytes. `alloc` must be a valid
-            /// allocator that outlives it.
-            #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "C2ERNS_9AllocatorE")]
-            pub unsafe extern "C" fn null_ctor_base(this: *mut u8, alloc: *const u8) {
-                // SAFETY: all of these are inside the object and the vtable.
-                unsafe {
-                    // Fields the C++ leaves indeterminate (m_ref, bounds) are zero here.
-                    this.write_bytes(0, OBJECT_SIZE);
-                    let vt = NULL_VTABLE.as_ptr().cast::<u8>();
-                    this.cast::<*const u8>().write(vt.add(0x10));
-                    this.add(ARRAY_BASE).cast::<*const u8>().write(vt.add(0x60));
-                    this.add(PARENT_BASE).cast::<*const u8>().write(vt.add(0xa0));
-                    this.add(ARRAY_BASE + L::Array_m_alloc).cast::<*const u8>().write(alloc);
-                }
-            }
-
-            /// # Safety
-            /// As for [`null_ctor_base`].
-            #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "C1ERNS_9AllocatorE")]
-            pub unsafe extern "C" fn null_ctor_complete(this: *mut u8, alloc: *const u8) {
-                // SAFETY: same contract.
-                unsafe { null_ctor_base(this, alloc) }
-            }
-
-            /// # Safety
             /// `this` must be an attached leaf with more than `ndx` elements.
             /// `value` must point to a `std::optional` that is not in the leaf.
-            #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "3setEmRKSt8optionalIS1_E")]
             pub unsafe extern "C-unwind" fn null_set(this: *mut u8, ndx: usize, value: *const Opt<N>) {
                 // SAFETY: same contract.
                 unsafe {
@@ -574,18 +329,8 @@ macro_rules! fixed_bytes {
             }
 
             /// # Safety
-            /// `this` must be an attached leaf.
-            /// `value` must point to a `std::optional` that is not in the leaf.
-            #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "3addERKSt8optionalIS1_E")]
-            pub unsafe extern "C-unwind" fn null_add(this: *mut u8, value: *const Opt<N>) {
-                // SAFETY: same contract.
-                unsafe { null_insert(this, leaf(this).size(), value) }
-            }
-
-            /// # Safety
             /// `this` must be an attached leaf with at least `ndx` elements.
             /// `value` must point to a `std::optional` that is not in the leaf.
-            #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "6insertEmRKSt8optionalIS1_E")]
             pub unsafe extern "C-unwind" fn null_insert(this: *mut u8, ndx: usize, value: *const Opt<N>) {
                 // SAFETY: same contract.
                 unsafe {
@@ -599,7 +344,6 @@ macro_rules! fixed_bytes {
 
             /// # Safety
             /// `this` must be an attached leaf with more than `ndx` elements.
-            #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "8set_nullEm")]
             pub unsafe extern "C-unwind" fn null_set_null(this: *mut u8, ndx: usize) {
                 // SAFETY: `copy_on_write` makes the leaf writable.
                 unsafe {
@@ -612,7 +356,6 @@ macro_rules! fixed_bytes {
 
             /// # Safety
             /// As for [`get`], and `ret` must be writable.
-            #[export_name = concat!("_ZNK5realm19ArrayFixedBytesNull", $tag, "7get_anyEm")]
             pub unsafe extern "C" fn null_get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
                 // SAFETY: nothing changes the leaf during the call.
                 unsafe {
@@ -624,7 +367,6 @@ macro_rules! fixed_bytes {
             /// # Safety
             /// `this` must be an attached leaf, and `value` must point to a `std::optional`.
             /// `end` must be `NPOS` or at most the size.
-            #[export_name = concat!("_ZNK5realm19ArrayFixedBytesNull", $tag, "10find_firstERKSt8optionalIS1_Emm")]
             pub unsafe extern "C" fn null_find_first(
                 this: *const u8,
                 value: *const Opt<N>,
@@ -642,215 +384,10 @@ macro_rules! fixed_bytes {
 
             /// # Safety
             /// `this` must be an attached leaf. `end` must be `NPOS` or at most the size.
-            #[export_name = concat!("_ZNK5realm19ArrayFixedBytesNull", $tag, "15find_first_nullEmm")]
             pub unsafe extern "C" fn null_find_first_null(this: *const u8, start: usize, end: usize) -> usize {
                 // SAFETY: nothing changes the leaf during the call.
                 unsafe { blocks::find_null::<N>(leaf(this).payload(), leaf(this).range(start, end)).unwrap_or(NPOS) }
             }
-
-            // ---------------------------------------------------------------
-            // Destructors and thunks. Both classes' destructors store the BASE
-            // class's primary vptr and tail-call ~ArrayPayload (what GCC emitted).
-            // ---------------------------------------------------------------
-
-            /// # Safety
-            /// `this` must be a constructed leaf that is not used again.
-            #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "D2Ev")]
-            pub unsafe extern "C" fn dtor_d2(this: *mut u8) {
-                // SAFETY: the object starts with its vptr.
-                unsafe {
-                    this.cast::<*const u8>().write(VTABLE.as_ptr().cast::<u8>().wrapping_add(16));
-                    array_payload_d2(this);
-                }
-            }
-            /// # Safety
-            /// As for [`dtor_d2`].
-            #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "D1Ev")]
-            pub unsafe extern "C" fn dtor_d1(this: *mut u8) {
-                // SAFETY: same contract.
-                unsafe { dtor_d2(this) }
-            }
-            /// # Safety
-            /// As for [`dtor_d2`], and `this` must come from `operator new`.
-            #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "D0Ev")]
-            pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
-                // SAFETY: same contract.
-                unsafe {
-                    dtor_d1(this);
-                    operator_delete_sized(this, OBJECT_SIZE);
-                }
-            }
-            /// # Safety
-            /// As for [`dtor_d2`].
-            #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "D2Ev")]
-            pub unsafe extern "C" fn null_dtor_d2(this: *mut u8) {
-                // SAFETY: same contract.
-                unsafe { dtor_d2(this) }
-            }
-            /// # Safety
-            /// As for [`dtor_d2`].
-            #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "D1Ev")]
-            pub unsafe extern "C" fn null_dtor_d1(this: *mut u8) {
-                // SAFETY: same contract.
-                unsafe { dtor_d2(this) }
-            }
-            /// # Safety
-            /// As for [`dtor_d0`].
-            #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "D0Ev")]
-            pub unsafe extern "C" fn null_dtor_d0(this: *mut u8) {
-                // SAFETY: same contract.
-                unsafe {
-                    dtor_d2(this);
-                    operator_delete_sized(this, OBJECT_SIZE);
-                }
-            }
-
-            /// # Safety
-            /// As for [`dtor_d1`], with `this` at the `Array` subobject.
-            #[export_name = concat!("_ZThn8_N5realm15ArrayFixedBytes", $tag, "D1Ev")]
-            pub unsafe extern "C" fn thunk8_d1(this: *mut u8) {
-                // SAFETY: the subobject is this far into the object.
-                unsafe { dtor_d1(this.sub(ARRAY_BASE)) }
-            }
-            /// # Safety
-            /// As for [`dtor_d0`], with `this` at the `Array` subobject.
-            #[export_name = concat!("_ZThn8_N5realm15ArrayFixedBytes", $tag, "D0Ev")]
-            pub unsafe extern "C" fn thunk8_d0(this: *mut u8) {
-                // SAFETY: the subobject is this far into the object.
-                unsafe { dtor_d0(this.sub(ARRAY_BASE)) }
-            }
-            /// # Safety
-            /// As for [`dtor_d1`], with `this` at the `ArrayParent` subobject.
-            #[export_name = concat!("_ZThn64_N5realm15ArrayFixedBytes", $tag, "D1Ev")]
-            pub unsafe extern "C" fn thunk64_d1(this: *mut u8) {
-                // SAFETY: the subobject is this far into the object.
-                unsafe { dtor_d1(this.sub(PARENT_BASE)) }
-            }
-            /// # Safety
-            /// As for [`dtor_d0`], with `this` at the `ArrayParent` subobject.
-            #[export_name = concat!("_ZThn64_N5realm15ArrayFixedBytes", $tag, "D0Ev")]
-            pub unsafe extern "C" fn thunk64_d0(this: *mut u8) {
-                // SAFETY: the subobject is this far into the object.
-                unsafe { dtor_d0(this.sub(PARENT_BASE)) }
-            }
-            /// # Safety
-            /// As for [`null_dtor_d1`], with `this` at the `Array` subobject.
-            #[export_name = concat!("_ZThn8_N5realm19ArrayFixedBytesNull", $tag, "D1Ev")]
-            pub unsafe extern "C" fn null_thunk8_d1(this: *mut u8) {
-                // SAFETY: the subobject is this far into the object.
-                unsafe { null_dtor_d1(this.sub(ARRAY_BASE)) }
-            }
-            /// # Safety
-            /// As for [`null_dtor_d0`], with `this` at the `Array` subobject.
-            #[export_name = concat!("_ZThn8_N5realm19ArrayFixedBytesNull", $tag, "D0Ev")]
-            pub unsafe extern "C" fn null_thunk8_d0(this: *mut u8) {
-                // SAFETY: the subobject is this far into the object.
-                unsafe { null_dtor_d0(this.sub(ARRAY_BASE)) }
-            }
-            /// # Safety
-            /// As for [`null_dtor_d1`], with `this` at the `ArrayParent` subobject.
-            #[export_name = concat!("_ZThn64_N5realm19ArrayFixedBytesNull", $tag, "D1Ev")]
-            pub unsafe extern "C" fn null_thunk64_d1(this: *mut u8) {
-                // SAFETY: the subobject is this far into the object.
-                unsafe { null_dtor_d1(this.sub(PARENT_BASE)) }
-            }
-            /// # Safety
-            /// As for [`null_dtor_d0`], with `this` at the `ArrayParent` subobject.
-            #[export_name = concat!("_ZThn64_N5realm19ArrayFixedBytesNull", $tag, "D0Ev")]
-            pub unsafe extern "C" fn null_thunk64_d0(this: *mut u8) {
-                // SAFETY: the subobject is this far into the object.
-                unsafe { null_dtor_d0(this.sub(PARENT_BASE)) }
-            }
-
-            // ---------------------------------------------------------------
-            // typeinfo names, typeinfo, vtables — slot for slot as GCC emitted
-            // them (objdump -r of the oracle object's .data.rel.ro sections).
-            // ---------------------------------------------------------------
-
-            const NAME: &str = concat!("N5realm15ArrayFixedBytes", $tag, "E");
-            const NULL_NAME: &str = concat!("N5realm19ArrayFixedBytesNull", $tag, "E");
-
-            #[export_name = concat!("_ZTSN5realm15ArrayFixedBytes", $tag, "E")]
-            pub static TYPEINFO_NAME: [u8; NAME.len() + 1] = cstr(NAME);
-            #[export_name = concat!("_ZTSN5realm19ArrayFixedBytesNull", $tag, "E")]
-            pub static NULL_TYPEINFO_NAME: [u8; NULL_NAME.len() + 1] = cstr(NULL_NAME);
-
-            /// `__vmi_class_type_info`: ArrayPayload public at 0 (`0x2`), Array
-            /// protected at 8 (`8 << 8`, no public bit).
-            #[export_name = concat!("_ZTIN5realm15ArrayFixedBytes", $tag, "E")]
-            pub static TYPEINFO: [Slot; 7] = [
-                Slot((&raw const VMI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-                Slot(TYPEINFO_NAME.as_ptr()),
-                word(2 << 32), // flags = 0, base_count = 2
-                Slot(&raw const TYPEINFO_ARRAY_PAYLOAD),
-                word(0x2),
-                Slot(&raw const TYPEINFO_ARRAY),
-                word((ARRAY_BASE as i64) << 8),
-            ];
-
-            /// `__si_class_type_info`: single public base at offset 0.
-            #[export_name = concat!("_ZTIN5realm19ArrayFixedBytesNull", $tag, "E")]
-            pub static NULL_TYPEINFO: [Slot; 3] = [
-                Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-                Slot(NULL_TYPEINFO_NAME.as_ptr()),
-                Slot(TYPEINFO.as_ptr().cast()),
-            ];
-
-            #[export_name = concat!("_ZTVN5realm15ArrayFixedBytes", $tag, "E")]
-            pub static VTABLE: [Slot; 24] = [
-                word(0),
-                Slot(TYPEINFO.as_ptr().cast()),
-                Slot(dtor_d1 as *const u8),
-                Slot(dtor_d0 as *const u8),
-                Slot(init_from_ref as *const u8),
-                Slot(set_parent as *const u8),
-                Slot(get_any as *const u8),
-                fp(need_spec_),
-                fp(set_spec_),
-                Slot(calc_byte_len as *const u8),
-                word(-(ARRAY_BASE as i64)),
-                Slot(TYPEINFO.as_ptr().cast()),
-                Slot(thunk8_d1 as *const u8),
-                Slot(thunk8_d0 as *const u8),
-                Slot(thunk8_calc_byte_len as *const u8),
-                fp(node_calc_item_count_),
-                fp(array_update_child_ref_),
-                fp(array_get_child_ref_),
-                word(-(PARENT_BASE as i64)),
-                Slot(TYPEINFO.as_ptr().cast()),
-                Slot(thunk64_d1 as *const u8),
-                Slot(thunk64_d0 as *const u8),
-                fp(thunk56_get_child_ref_),
-                fp(thunk56_update_child_ref_),
-            ];
-
-            #[export_name = concat!("_ZTVN5realm19ArrayFixedBytesNull", $tag, "E")]
-            pub static NULL_VTABLE: [Slot; 24] = [
-                word(0),
-                Slot(NULL_TYPEINFO.as_ptr().cast()),
-                Slot(null_dtor_d1 as *const u8),
-                Slot(null_dtor_d0 as *const u8),
-                Slot(init_from_ref as *const u8),
-                Slot(set_parent as *const u8),
-                Slot(null_get_any as *const u8),
-                fp(need_spec_),
-                fp(set_spec_),
-                Slot(calc_byte_len as *const u8),
-                word(-(ARRAY_BASE as i64)),
-                Slot(NULL_TYPEINFO.as_ptr().cast()),
-                Slot(null_thunk8_d1 as *const u8),
-                Slot(null_thunk8_d0 as *const u8),
-                Slot(thunk8_calc_byte_len as *const u8),
-                fp(node_calc_item_count_),
-                fp(array_update_child_ref_),
-                fp(array_get_child_ref_),
-                word(-(PARENT_BASE as i64)),
-                Slot(NULL_TYPEINFO.as_ptr().cast()),
-                Slot(null_thunk64_d1 as *const u8),
-                Slot(null_thunk64_d0 as *const u8),
-                fp(thunk56_get_child_ref_),
-                fp(thunk56_update_child_ref_),
-            ];
 
             $($extra)*
         }
@@ -901,8 +438,5 @@ fixed_bytes! {
 
 }
 
-const _: () = assert!(core::mem::size_of::<[Slot; 24]>() == 0xc0);
-const _: () = assert!(object_id::TYPEINFO_NAME.len() == 0x2e && object_id::NULL_TYPEINFO_NAME.len() == 0x32);
-const _: () = assert!(uuid::TYPEINFO_NAME.len() == 0x2a && uuid::NULL_TYPEINFO_NAME.len() == 0x2e);
 const _: () = assert!(L::OPTIONAL_OBJECTID_SIZE == 13 && L::OPTIONAL_UUID_SIZE == 17);
 const _: () = assert!(L::ObjectId_SIZE == 12 && L::UUID_SIZE == 16);

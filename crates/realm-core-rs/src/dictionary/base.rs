@@ -40,6 +40,12 @@ const _: () = {
 };
 
 impl DictionaryBase {
+    /// The base class at the start, which has only a vptr.
+    pub(crate) fn collection(&self) -> &CollectionBase {
+        // SAFETY: a constructed dictionary is a `CollectionBase` too, at the same address.
+        unsafe { CollectionBase::from_ptr(core::ptr::from_ref(self).cast()) }
+    }
+
     pub(super) fn new(vptr: *const u8, base: CollectionBaseImpl) -> Self {
         DictionaryBase { vptr: Cell::new(vptr), base }
     }

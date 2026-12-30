@@ -1423,33 +1423,6 @@ _ZTVN5realm7ColumnsINS_4LinkEEE:
     .quad _ZN5realm7ColumnsINS_4LinkEE8evaluateERNS_7Subexpr5IndexERNS_9ValueBaseE
     .quad _ZNK5realm7Subexpr9get_mixedEv
     .quad _ZNK5realm7ColumnsINS_4LinkEE19get_comparison_typeEv
-    .section .data.rel.ro._ZTVN5realm8Subexpr2INS_5MixedEEE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm8Subexpr2INS_5MixedEEE
-    .type _ZTVN5realm8Subexpr2INS_5MixedEEE,@object
-    .size _ZTVN5realm8Subexpr2INS_5MixedEEE,168
-_ZTVN5realm8Subexpr2INS_5MixedEEE:
-    .quad 0
-    .quad _ZTIN5realm8Subexpr2INS_5MixedEEE
-    .quad 0
-    .quad 0
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr14set_base_tableENS_13ConstTableRefE
-    .quad __cxa_pure_virtual
-    .quad _ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE
-    .quad _ZNK5realm7Subexpr14get_base_tableEv
-    .quad _ZNK5realm7Subexpr20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE
-    .quad _ZNK5realm7Subexpr23has_constant_evaluationEv
-    .quad _ZNK5realm7Subexpr16has_single_valueEv
-    .quad _ZNK5realm7Subexpr19has_multiple_valuesEv
-    .quad _ZNK5realm7Subexpr16has_search_indexEv
-    .quad _ZNK5realm7Subexpr23has_indexes_in_link_mapEv
-    .quad _ZNK5realm7Subexpr8find_allENS_5MixedE
-    .quad _ZNK5realm7Subexpr16get_target_tableEv
-    .quad _ZNK5realm8Subexpr2INS_5MixedEE8get_typeEv
-    .quad __cxa_pure_virtual
-    .quad _ZNK5realm7Subexpr9get_mixedEv
-    .quad _ZNK5realm7Subexpr19get_comparison_typeEv
     .section .data.rel.ro._ZTVN5realm9LinkCountE,"aw"
     .p2align 3
     .globl _ZTVN5realm9LinkCountE

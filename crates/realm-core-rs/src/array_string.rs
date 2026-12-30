@@ -27,15 +27,14 @@ use core::mem::{offset_of, size_of, MaybeUninit};
 use core::ptr;
 
 use crate::abi::array::{
-    construct_array_at, create_static, destroy_deep_ref, header_at, translate, vtable_fn, ArrayPtr, MemRef,
-    ARRAY_VTABLE,
+    construct_array_at, create_static, destroy_deep_ref, header_at, translate, ArrayPtr, MemRef,
 };
 use crate::abi::layout as L;
 use crate::array_blob::BinaryData;
 use crate::array_blobs_big::{self as big, BigBlobs};
 use crate::array_blobs_small::{self as small, SmallBlobs};
 use crate::array_string_short::{self as short, StringData};
-use crate::cxx::operator_new;
+use crate::cxx::{operator_delete, operator_new};
 use crate::spec::get_enumkeys_ref as spec_get_enumkeys_ref;
 use crate::types::Mixed;
 
@@ -56,10 +55,6 @@ const MIXED_TYPE_STRING: u32 = 3;
 /// stored with a terminator.
 const ZERO_TERM: u32 = 1;
 
-/// Byte offsets of the slots of the primary vtable (the first is D1).
-const VSLOT_D0: usize = 8;
-const VSLOT_INIT_FROM_REF: usize = 16;
-const VSLOT_SET_PARENT: usize = 24;
 
 const NPOS: usize = usize::MAX;
 
@@ -77,7 +72,8 @@ extern "C" {
 /// or null parent.
 #[repr(C)]
 struct Repr {
-    vptr: *const u8,
+    /// The vptr of `ArrayPayload` in C++.
+    _vptr: usize,
     r#type: u32,
     alloc: *const u8,
     storage: MaybeUninit<[u64; 56]>,
@@ -164,13 +160,10 @@ fn bin_to_string(bin: BinaryData) -> StringData {
 /// `this` must have its allocator set. The accessor in `m_storage` is gone after
 /// this call.
 unsafe fn construct_short(this: *mut Repr, nullable: bool) -> ArrayPtr {
-    let vt = (&raw const short::rtti::VTABLE).cast::<u8>();
-    let (node, parent) =
-        (vt.wrapping_add(L::ArrayStringShort_VT_NODE), vt.wrapping_add(L::ArrayStringShort_VT_PARENT));
     // SAFETY: `storage` has room for the array and its flag and is aligned to 8.
     unsafe {
         let p = (&raw mut (*this).storage).cast::<u8>();
-        construct_array_at(p, node, parent, (*this).alloc);
+        construct_array_at(p, (*this).alloc);
         *p.add(L::ArrayStringShort_m_nullable) = u8::from(nullable);
         ArrayPtr(p)
     }
@@ -181,11 +174,10 @@ unsafe fn construct_short(this: *mut Repr, nullable: bool) -> ArrayPtr {
 /// # Safety
 /// As for [`construct_short`].
 unsafe fn construct_plain(this: *mut Repr) -> ArrayPtr {
-    let vt = (&raw const ARRAY_VTABLE).cast::<u8>();
     // SAFETY: `storage` has room for the array and is aligned to 8.
     unsafe {
         let p = (&raw mut (*this).storage).cast::<u8>();
-        construct_array_at(p, vt.wrapping_add(L::Array_VT_NODE), vt.wrapping_add(L::Array_VT_PARENT), (*this).alloc);
+        construct_array_at(p, (*this).alloc);
         ArrayPtr(p)
     }
 }
@@ -216,12 +208,11 @@ unsafe fn construct_big(this: *mut Repr, nullable: bool) -> BigBlobs {
 /// `this` must be writable for `ArrayString_SIZE` bytes and aligned to 8. `alloc`
 /// must be a valid allocator for as long as the object is used.
 pub unsafe extern "C" fn ctor_c2(this: *mut u8, alloc: *const u8) {
-    let vt = (&raw const rtti::VTABLE).cast::<u8>();
     let repr = this.cast::<Repr>();
     // SAFETY: the caller guarantees the memory; the allocator is set before the
     // leaf accessor needs it.
     unsafe {
-        (*repr).vptr = vt.wrapping_add(L::ArrayString_VT_PAYLOAD);
+        (*repr)._vptr = 0;
         (*repr).r#type = SMALL;
         (*repr).alloc = alloc;
         (*repr).spec = ptr::null_mut();
@@ -311,45 +302,40 @@ unsafe fn load_enum_values(this: *mut Repr) {
         let old = (*this).enum_values;
         (*this).enum_values = fresh;
         if !old.is_null() {
-            vcall_d0(old);
+            delete(old);
         }
         let col_ndx = (*this).col_ndx;
         let mut parent = ptr::null_mut();
         let r = spec_get_enumkeys_ref(&mut *(*this).spec.cast(), col_ndx, &mut parent);
-        vcall_init_from_ref(fresh, r);
-        vcall_set_parent(fresh, parent, col_ndx);
+        init_from_ref(fresh, r);
+        Leaf::of(fresh).root().set_parent(parent, col_ndx);
     }
 }
 
-/// The deleting destructor.
+/// `~ArrayString()`: destroys the values of an enum column.
 ///
 /// # Safety
-/// `obj` must be a constructed `ArrayString` from `operator new` that is not used
-/// again.
-unsafe fn vcall_d0(obj: *mut u8) {
-    type DeletingDtor = unsafe extern "C" fn(*mut u8);
-    // SAFETY: this slot has this type in every `ArrayPayload`.
-    unsafe { vtable_fn::<DeletingDtor>(obj, VSLOT_D0)(obj) }
+/// `this` must be a constructed `ArrayString` that is not used again.
+pub(crate) unsafe fn drop_in_place(this: *mut u8) {
+    // SAFETY: same contract. The object owns its values, if it has any.
+    unsafe {
+        let values = (*this.cast::<Repr>()).enum_values;
+        if !values.is_null() {
+            delete(values);
+        }
+    }
 }
 
-/// `obj->init_from_ref(r)`
+/// `delete obj`
 ///
 /// # Safety
-/// As for [`init_from_ref`].
-unsafe fn vcall_init_from_ref(obj: *mut u8, r: usize) {
-    type InitFromRef = unsafe extern "C" fn(*mut u8, usize);
-    // SAFETY: this slot has this type in every `ArrayPayload`.
-    unsafe { vtable_fn::<InitFromRef>(obj, VSLOT_INIT_FROM_REF)(obj, r) }
-}
-
-/// `obj->set_parent(parent, ndx)`
-///
-/// # Safety
-/// `obj` must be constructed. `parent` must outlive its use of it.
-unsafe fn vcall_set_parent(obj: *mut u8, parent: *mut u8, ndx: usize) {
-    type SetParent = unsafe extern "C" fn(*mut u8, *mut u8, usize);
-    // SAFETY: this slot has this type in every `ArrayPayload`.
-    unsafe { vtable_fn::<SetParent>(obj, VSLOT_SET_PARENT)(obj, parent, ndx) }
+/// As for [`drop_in_place`], and `obj` must come from `operator new`.
+unsafe fn delete(obj: *mut u8) {
+    // SAFETY: same contract.
+    unsafe {
+        drop_in_place(obj);
+        operator_delete(obj, L::ArrayString_SIZE);
+    }
 }
 
 /// `void ArrayString::init_from_ref(ref_type) noexcept override` (inline; this
@@ -365,13 +351,13 @@ pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
     }
 }
 
-/// `void ArrayString::init_from_parent()`: `init_from_ref` is a virtual call.
+/// `void ArrayString::init_from_parent()`
 ///
 /// # Safety
 /// As for [`init_from_mem`]; the parent must hold the ref of a string leaf.
 pub unsafe extern "C" fn init_from_parent(this: *mut u8) {
     // SAFETY: same contract.
-    unsafe { vcall_init_from_ref(this, Leaf::of(this).root().get_ref_from_parent()) }
+    unsafe { init_from_ref(this, Leaf::of(this).root().get_ref_from_parent()) }
 }
 
 /// `void ArrayString::destroy() noexcept`
@@ -401,6 +387,20 @@ pub unsafe extern "C" fn detach(this: *mut u8) {
         Leaf::of(this).root().detach();
         (*repr).arr = construct_short(repr, true).0;
         (*repr).r#type = SMALL;
+    }
+}
+
+/// `void ArrayString::set_spec(Spec*, size_t) const`: what [`init_from_mem`] needs for an enum column.
+///
+/// # Safety
+/// `this` must be constructed, and `spec` be that of the table with this column. It must outlive the
+/// use of the accessor.
+pub(crate) unsafe fn set_spec(this: *mut u8, spec: *mut u8, col_ndx: usize) {
+    let repr = this.cast::<Repr>();
+    // SAFETY: same contract.
+    unsafe {
+        (*repr).spec = spec.cast();
+        (*repr).col_ndx = col_ndx;
     }
 }
 
@@ -505,7 +505,6 @@ pub unsafe extern "C" fn get(this: *const u8, ndx: usize) -> StringData {
 ///
 /// # Safety
 /// As for [`get`], and `ret` must be writable.
-#[export_name = "_ZNK5realm11ArrayString7get_anyEm"]
 pub unsafe extern "C" fn get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
     // SAFETY: same contract.
     unsafe {
@@ -670,91 +669,4 @@ unsafe fn upgraded_leaf(this: *mut u8, value_size: usize) -> Leaf {
         (*repr).r#type = BIG;
         Leaf::Big(leaf)
     }
-}
-
-// --- RTTI, vtable, destructors ------------------------------------------------------
-
-pub mod rtti {
-    use crate::abi::layout as L;
-
-    pub use crate::abi::vtable::Slot;
-
-    use crate::node::array_payload_d2;
-
-    extern "C" {
-        #[link_name = "_ZdlPvm"]
-        fn operator_delete_sized(p: *mut u8, size: usize);
-        #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-        static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-        #[link_name = "_ZTIN5realm12ArrayPayloadE"]
-        static TYPEINFO_ARRAY_PAYLOAD: u8;
-        // Inline virtuals other objects also emit; only addresses go in the vtable.
-        #[link_name = "_ZN5realm11ArrayString10set_parentEPNS_11ArrayParentEm"]
-        fn set_parent_();
-        #[link_name = "_ZNK5realm11ArrayString9need_specEv"]
-        fn need_spec_();
-        #[link_name = "_ZNK5realm11ArrayString8set_specEPNS_4SpecEm"]
-        fn set_spec_();
-    }
-
-    const fn fp(f: unsafe extern "C" fn()) -> Slot {
-        Slot(f as *const u8)
-    }
-
-    /// `~ArrayString()`: store ArrayString's primary vptr, destroy
-    /// `m_string_enum_values` (virtual deleting destructor), then
-    /// `~ArrayPayload` (what GCC emitted). Defined here as well as in the
-    /// objects that emit weak copies, so this strong one is what links.
-    ///
-    /// # Safety
-    /// `this` must be a constructed `ArrayString` that is not used again.
-    pub unsafe extern "C" fn dtor_d2(this: *mut u8) {
-        let repr = this.cast::<super::Repr>();
-        // SAFETY: a constructed object owns its values, if it has any.
-        unsafe {
-            (*repr).vptr = VTABLE.as_ptr().cast::<u8>().wrapping_add(L::ArrayString_VT_PAYLOAD);
-            let values = (*repr).enum_values;
-            if !values.is_null() {
-                super::vcall_d0(values);
-            }
-        }
-        array_payload_d2(this);
-    }
-    /// # Safety
-    /// As for [`dtor_d2`].
-    pub unsafe extern "C" fn dtor_d1(this: *mut u8) {
-        // SAFETY: same contract.
-        unsafe { dtor_d2(this) };
-    }
-    /// # Safety
-    /// As for [`dtor_d2`], and `this` must come from `operator new`.
-    pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
-        // SAFETY: same contract.
-        unsafe {
-            dtor_d2(this);
-            operator_delete_sized(this, L::ArrayString_SIZE);
-        }
-    }
-
-    pub static TYPEINFO_NAME: [u8; 22] = *b"N5realm11ArrayStringE\0";
-
-    #[export_name = "_ZTIN5realm11ArrayStringE"]
-    pub static TYPEINFO: [Slot; 3] = [
-        Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-        Slot(TYPEINFO_NAME.as_ptr()),
-        Slot(&raw const TYPEINFO_ARRAY_PAYLOAD),
-    ];
-
-    pub static VTABLE: [Slot; 9] = [
-        Slot(core::ptr::null()),
-        Slot(TYPEINFO.as_ptr().cast()),
-        Slot(dtor_d1 as *const u8),
-        Slot(dtor_d0 as *const u8),
-        Slot(super::init_from_ref as *const u8),
-        fp(set_parent_),
-        Slot(super::get_any as *const u8),
-        fp(need_spec_),
-        fp(set_spec_),
-    ];
-    const _: () = assert!(L::ArrayString_VT_PAYLOAD == 0x10);
 }

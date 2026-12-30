@@ -1,22 +1,12 @@
 //! `BPlusTreeMixed`: the tree of a collection of `Mixed`. Beside each value it can have a key,
 //! which stays the same when the element moves. Nested collections are found by these keys.
 
-use super::{Tree, LEAF_CACHE};
-use crate::abi::layout as L;
+use super::Tree;
 use crate::array_mixed;
 use crate::collection_parent::elem::MixE;
 use crate::collection_parent::set_key;
 
 impl Tree<'_, MixE> {
-    /// Makes this `BPlusTree<Mixed>` one of the derived class.
-    pub(crate) fn make_bplus_tree_mixed(self) {
-        extern "C" {
-            fn realm_rs_dict_vt_bptree_mixed() -> *const u8;
-        }
-        // SAFETY: the class adds no fields. The vptr is at the start of the tree.
-        unsafe { self.as_ptr().cast::<*const u8>().write(realm_rs_dict_vt_bptree_mixed().add(0x10)) }
-    }
-
     /// `find_key(key)`: the index of the element with this key.
     pub(crate) fn find_key(self, key: i64) -> Option<usize> {
         let mut result = None;
@@ -53,5 +43,3 @@ impl Tree<'_, MixE> {
         unsafe { set_key(self.as_ptr(), ndx) } // Throws
     }
 }
-
-const _: () = assert!(LEAF_CACHE == L::BPlusTreeMixed_m_leaf_cache);

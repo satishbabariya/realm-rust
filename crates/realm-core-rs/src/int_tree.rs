@@ -6,72 +6,27 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::mem::{offset_of, MaybeUninit};
+use core::mem::MaybeUninit;
 
-use crate::abi::array::{construct_array_at, ArrayCell, LocalArray};
+use crate::abi::array::LocalArray;
 use crate::abi::layout as L;
-use crate::bplustree::{base_create, base_destroy, base_init_from_ref, Node, TreeBase, TreeRef};
-use crate::bpt::{self, Tree};
+use crate::bplustree::{base_create, base_destroy, base_init_from_ref, TreeRef};
+use crate::bpt::{self, Bpt, Tree};
 use crate::collection_parent::elem::I64;
 
 const REALM_MAX_BPNODE_SIZE: usize = 1000;
 
-extern "C" {
-    #[link_name = "_ZTVN5realm9BPlusTreeIlEE"]
-    static TREE_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm9BPlusTreeIlE8LeafNodeE"]
-    static LEAF_VTABLE: [*const u8; 0];
-}
-
 /// The memory of a `BPlusTree<int64_t>`. It must not move after construction: the
 /// leaf cache holds the tree's address.
 #[repr(C)]
-pub(crate) struct TreeRepr {
-    base: TreeBase,
-    m_leaf_cache: LeafRepr,
-}
+pub(crate) struct TreeRepr([usize; TREE_WORDS]);
+const TREE_WORDS: usize = <I64 as Bpt>::TREE_SIZE / size_of::<usize>();
 const _: () = assert!(size_of::<TreeRepr>() == L::BPlusTreeInt_SIZE);
-const _: () = assert!(offset_of!(TreeRepr, m_leaf_cache) == L::BPlusTreeInt_m_leaf_cache);
-
-/// `BPlusTree<int64_t>::LeafNode`: a `BPlusTreeLeaf` and an `ArrayInteger`.
-#[repr(C)]
-struct LeafRepr {
-    node: Node,
-    array: ArrayCell,
-    payload_vptr: *const u8,
-}
-const _: () = assert!(offset_of!(LeafRepr, node) == L::BPlusTreeInt_LeafNode_NODE_BASE);
-const _: () = assert!(offset_of!(LeafRepr, array) == L::BPlusTreeInt_LeafNode_ARRAY_BASE);
-const _: () = assert!(offset_of!(LeafRepr, payload_vptr) == L::BPlusTreeInt_LeafNode_PAYLOAD_BASE);
-
-impl LeafRepr {
-    /// `LeafNode(tree)`. Its destructor does nothing.
-    ///
-    /// # Safety
-    /// `this` must point to memory for the leaf. The allocator, which is that of the tree, must
-    /// outlive the leaf.
-    unsafe fn construct(this: *mut Self, tree: TreeRef<'_>, alloc: *const u8) {
-        // SAFETY: same contract. This fills all fields, and the address points are inside the
-        // vtable.
-        unsafe {
-            let vtable = (&raw const LEAF_VTABLE).cast::<u8>();
-            (&raw mut (*this).node).write(Node::new(vtable.add(L::BPlusTreeInt_LeafNode_VT_NODE), tree));
-            construct_array_at(
-                (&raw mut (*this).array).cast(),
-                vtable.add(L::BPlusTreeInt_LeafNode_VT_ARRAY),
-                vtable.add(L::BPlusTreeInt_LeafNode_VT_PARENT),
-                alloc,
-            );
-            (&raw mut (*this).payload_vptr).write(vtable.add(L::BPlusTreeInt_LeafNode_VT_PAYLOAD));
-        }
-    }
-}
 
 /// `template <> void BPlusTree<int64_t>::split_root()`
 pub fn bptree_int_split_root(this: TreeRef<'_>) {
     this.split_root(|leaf, push_leaf| {
-        // SAFETY: the leaves of this tree have this class.
-        let array = unsafe { &(*leaf.as_ptr().cast::<LeafRepr>()).array };
+        let array = leaf.leaf().array();
         let len = array.len();
         for begin in (0..len).step_by(REALM_MAX_BPNODE_SIZE) {
             // SAFETY: the allocator outlives the array.
@@ -129,13 +84,8 @@ impl BTree {
     /// nothing else may use `buf` until then.
     pub(crate) unsafe fn construct(buf: &mut MaybeUninit<TreeRepr>, alloc: *const u8) -> BTree {
         let p = buf.as_mut_ptr();
-        // SAFETY: `buf` has room for the object, this fills all fields, and the address point is
-        // inside the vtable.
-        unsafe {
-            let vptr = (&raw const TREE_VTABLE).cast::<u8>().add(L::BPlusTreeInt_VT);
-            (&raw mut (*p).base).write(TreeBase::new(vptr, alloc));
-            LeafRepr::construct(&raw mut (*p).m_leaf_cache, TreeRef::from_ptr(p.cast()), alloc);
-        }
+        // SAFETY: same contract. `buf` has room for the tree.
+        unsafe { bpt::construct_tree::<I64>(p.cast(), alloc) };
         BTree { p }
     }
 

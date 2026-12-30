@@ -190,7 +190,7 @@ impl Elem for EObjKey {
             let tt = state.add(L::SerialisationState_target_table) as *const TableRefRepr;
             if const_table_ref_bool(tt) {
                 let table = const_table_ref_arrow(tt);
-                let tk: u32 = rd(table, L::Table_m_key);
+                let tk: u32 = crate::table::Table::from_ptr(table).key();
                 print_value_obj_link(ret, key, tk as u64, rd(state, L::SerialisationState_group));
             } else {
                 print_value_obj_key(ret, key);

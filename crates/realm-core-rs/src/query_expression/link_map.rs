@@ -48,11 +48,10 @@ const LEAF_KEY: u32 = 1;
 const LEAF_INT: u32 = 2;
 const LEAF_LIST: u32 = 3;
 const LEAF_BACKLINK: u32 = 4;
-const LEAF_VALUELESS: u32 = u32::MAX;
 /// `ArrayKey`, `ArrayList`, `ArrayBacklink`: the `Array` after the payload vptr.
 const PAYLOAD_ARRAY: usize = 8;
 
-const _: () = assert!(L::Table_m_clusters == 0x360 && L::Table_m_key == 0x398 && L::Obj_SIZE == 64);
+const _: () = assert!(L::Obj_SIZE == 64);
 
 static QUERY_EXPRESSION_CPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/query_expression.cpp\0").as_bytes();
 static QUERY_EXPRESSION_HPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/query_expression.hpp\0").as_bytes();
@@ -69,8 +68,6 @@ const _: () = assert!(core::mem::size_of::<LinkFn>() == 16);
 
 #[allow(clashing_extern_declarations)]
 extern "C" {
-    #[link_name = "_ZTVN5realm9ArrayListE"]
-    static ARRAY_LIST_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm6LnkLstE"]
     static LNKLST_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm3LstINS_6ObjKeyEEE"]
@@ -395,7 +392,7 @@ pub unsafe extern "C-unwind" fn link_map_collect_dependencies(lm: *const u8, tab
         let n = lm_tables(lm).len();
         for i in 0..n {
             let t = arrow(&*lm_table(lm, i));
-            let k: u32 = rd(t, L::Table_m_key);
+            let k: u32 = crate::table::Table::from_ptr(t).key();
             let v = &mut *tables;
             let mut found = false;
             let mut p = v.begin;
@@ -446,20 +443,6 @@ pub unsafe extern "C-unwind" fn link_map_description(ret: *mut u8, lm: *const u8
 // set_cluster
 // ---------------------------------------------------------------------------
 
-/// Destroys the engaged `m_leaf` alternative (`mpark::variant` reset).
-///
-/// # Safety
-///
-/// `lm` points to a live `LinkMap`.
-unsafe fn leaf_reset(lm: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        if rd::<u32>(lm, LM_LEAF_INDEX) != LEAF_VALUELESS {
-            crate::query_engine::strings::link_map_leaf_destroy(lm);
-        }
-    }
-}
-
 /// `void LinkMap::set_cluster(const Cluster*)` (inline, emitted out of line)
 ///
 /// # Safety
@@ -472,42 +455,34 @@ pub unsafe extern "C-unwind" fn link_map_set_cluster(lm: *mut u8, cluster: *cons
         let base = lm_base_table(lm);
         let alloc = arrow(&base); // Table::get_alloc() is the table itself
         let leaf = lm.add(LM_LEAF);
-        let payload = match lm_type(lm, 0) as i64 {
+        let kind = match lm_type(lm, 0) as i64 {
             COL_TYPE_LINK => {
                 let col = lm_col(lm, 0);
                 if col & ATTR_LIST != 0 {
-                    leaf_reset(lm);
                     construct_at(leaf, Kind::Key, alloc);
-                    let vt = (&raw const ARRAY_LIST_VTABLE).cast::<u8>();
-                    wr::<*const u8>(leaf, 0, vt.add(0x10));
-                    wr::<*const u8>(leaf, PAYLOAD_ARRAY, vt.add(0x58));
-                    wr::<*const u8>(leaf, PAYLOAD_ARRAY + L::Array_ARRAYPARENT_BASE, vt.add(0x98));
                     wr::<u32>(lm, LM_LEAF_INDEX, LEAF_LIST);
-                    leaf
+                    Kind::Key
                 } else if col & ATTR_DICTIONARY != 0 {
-                    leaf_reset(lm);
                     construct_at(leaf, Kind::Int, alloc);
                     wr::<u32>(lm, LM_LEAF_INDEX, LEAF_INT);
-                    leaf.add(L::Array_SIZE)
+                    Kind::Int
                 } else {
-                    leaf_reset(lm);
                     construct_at(leaf, Kind::Key, alloc);
                     wr::<u32>(lm, LM_LEAF_INDEX, LEAF_KEY);
-                    leaf
+                    Kind::Key
                 }
             }
             COL_TYPE_BACKLINK => {
-                leaf_reset(lm);
                 construct_at(leaf, Kind::Backlink, alloc);
                 wr::<u32>(lm, LM_LEAF_INDEX, LEAF_BACKLINK);
-                leaf
+                Kind::Backlink
             }
             _ => {
                 let mut list = [0usize; 2];
                 util_terminate(c"Unreachable code".as_ptr().cast(), QUERY_EXPRESSION_HPP.as_ptr(), 0x63e, &mut list)
             }
         };
-        crate::cluster::Cluster::from_ptr(cluster).init_leaf(lm_col(lm, 0), payload);
+        crate::cluster::Cluster::from_ptr(cluster).init_leaf(lm_col(lm, 0), crate::cluster::leaf::Leaf::from_ptr(leaf, kind));
     }
 }
 

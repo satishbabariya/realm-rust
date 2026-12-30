@@ -143,7 +143,7 @@ impl<T: Real> BasicArray<'_, T> {
         // SAFETY: the array is attached.
         unsafe {
             self.0.copy_on_write(); // Throws
-            node_alloc(self.0 .0, old_len + 1, Self::WIDTH); // Throws
+            node_alloc(self.0 .0, (old_len + 1) * Self::WIDTH, old_len + 1, Self::WIDTH); // Throws
         }
         let elements = self.elements_mut();
         elements.copy_within(ndx..old_len, ndx + 1);

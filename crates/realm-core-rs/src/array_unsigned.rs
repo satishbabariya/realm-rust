@@ -90,7 +90,8 @@ impl Unsigned {
     unsafe fn alloc(self, init_size: usize, new_width: u8) {
         // SAFETY: same contract.
         unsafe {
-            node_alloc(self.node.0, init_size, usize::from(new_width)); // Throws
+            let payload_len = self.node.header_ref().payload_len(init_size, new_width.into());
+            node_alloc(self.node.0, payload_len, init_size, new_width.into()); // Throws
             set_width(self.node.0, u32::from(new_width));
         }
     }
@@ -282,7 +283,8 @@ pub unsafe extern "C-unwind" fn truncate(this: *mut u8, ndx: usize) {
 /// [`ArrayPtr`] use its fields.
 #[repr(C)]
 struct ArrayUnsigned {
-    vptr: *const u8,
+    /// The vptr of `Node` in C++.
+    _node_vptr: usize,
     m_data: *mut u8,
     m_ref: usize,
     m_alloc: *const u8,
@@ -319,9 +321,9 @@ impl UnsignedCell {
     ///
     /// # Safety
     /// `alloc` must be a valid allocator that outlives the array.
-    pub(crate) unsafe fn new(vptr: *const u8, alloc: *const u8) -> Self {
+    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
         UnsignedCell(UnsafeCell::new(ArrayUnsigned {
-            vptr,
+            _node_vptr: 0,
             m_data: ptr::null_mut(),
             m_ref: 0,
             m_alloc: alloc,

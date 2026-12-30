@@ -108,7 +108,7 @@ impl Obj {
         let table = self.table(); // Throws
         if let Some(repl) = table.repl() {
             // SAFETY: the data of a value is readable.
-            unsafe { repl.set_or_default(table, col, self.key, value, is_default) } // Throws
+            unsafe { repl.set(table, col, self.key, value, is_default) } // Throws
         }
     }
 

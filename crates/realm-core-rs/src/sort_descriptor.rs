@@ -376,12 +376,7 @@ unsafe fn table_get_object(ret: *mut u8, t: *const u8, key: i64) {
 unsafe fn column_name_string(s: *mut u8, t: *const u8, col: i64) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let leaf_ndx = (col as u64 & 0xFFFF) as usize;
-        let map = *fld::<*const usize>(t, L::Table_m_leaf_ndx2spec_ndx + L::StdVector_start);
-        let spec_ndx = *map.add(leaf_ndx);
-        let count = vlen(t.add(L::Table_m_spec + L::Spec_m_types), 1);
-        let _ = count;
-        let sd = crate::array_string_short::get(t.add(L::Table_m_spec + L::Spec_m_names), spec_ndx);
+        let sd = crate::table::Table::from_ptr(t).column_name(col);
         let bytes: &[u8] = if sd.data.is_null() { &[] } else { core::slice::from_raw_parts(sd.data, sd.size) };
         std_string_from_bytes(s, bytes);
     }
@@ -1578,7 +1573,7 @@ pub unsafe extern "C-unwind" fn columns_descriptor_collect_dependencies(this: *c
                     if !const_table_ref_bool(&target) {
                         return;
                     }
-                    table_keys_push(keys, *fld::<u32>(const_table_ref_arrow(&target), L::Table_m_key));
+                    table_keys_push(keys, crate::table::Table::from_ptr(const_table_ref_arrow(&target)).key());
                     t = target.table;
                 }
             }

@@ -16,7 +16,6 @@
 use crate::table::Table;
 use crate::abi::layout as L;
 use core::ffi::CStr;
-use core::sync::atomic::{AtomicU64, Ordering};
 use crate::exceptions::logic_error_c2 as logic_error_ctor;
 use crate::table::objects::get_state as table_get_state;
 pub use crate::types::TableRef;
@@ -38,11 +37,8 @@ extern "C" {
 /// `table` must be a table accessor. It may be detached.
 #[inline]
 unsafe fn get_instance_version(table: *const u8) -> u64 {
-    // SAFETY: the counter is an atomic member that lives as long as the accessor.
-    unsafe {
-        let alloc = table.add(L::Table_m_alloc);
-        (*alloc.add(L::Allocator_m_instance_versioning_counter).cast::<AtomicU64>()).load(Ordering::Relaxed)
-    }
+    // SAFETY: same contract. The counter lives as long as the accessor.
+    unsafe { crate::table::Table::from_ptr(table) }.instance_version()
 }
 
 /// `throw InvalidTableRef(cause)`

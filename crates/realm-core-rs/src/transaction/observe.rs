@@ -10,15 +10,13 @@
 //!
 //! Release build: `REALM_ASSERT` compiles to nothing.
 
-use core::ptr::null_mut;
 
 use super::advance_read::Observer;
 use super::{acquire_write_lock, Stage, Transaction};
 use crate::cxx::OnDrop;
 use crate::db::{read_lock_check, throw_wrong_transaction_state, Instant, Printable, ReadLockInfo, VersionId};
-use crate::history::handle::HistoryRef;
 use crate::obj::throw_illegal_operation;
-use crate::replication::handle::Replication;
+use crate::replication::Replication;
 use crate::transact_log::parser::ChangesetStream;
 
 impl Transaction {
@@ -47,15 +45,14 @@ impl Transaction {
         let Some(replication) = self.db().replication() else {
             throw_illegal_operation(b"No transaction log when promoting to write")
         };
-        let history = replication.history_write(); // Throws
-        self.history.set(history.map_or(null_mut(), HistoryRef::as_ptr));
-        let history = history.expect("the replication has a history");
+        let history = replication.history_write();
+        self.history.set(history);
         // SAFETY: this is the history of the database, and the transaction has the write lock.
         let history_updated = unsafe { self.internal_advance_read(observer, VersionId::LATEST, history, true) };
         // Throws
         self.group().slab_alloc().init_mapping_management(self.version());
         // SAFETY: the group is in a write transaction from now on.
-        unsafe { replication.initiate_transact(self.as_ptr(), self.version(), history_updated) }; // Throws
+        unsafe { replication.initiate_transact(self.group(), history_updated) };
         // If the group has no top array, create the node structure for an
         // empty group now, to be ready for modifications.
         self.group().create_if_missing(); // Throws

@@ -265,18 +265,6 @@ _ZTISt19_Sp_counted_deleterIPN5realm20DictionaryLinkValuesESt14default_deleteIS1
     .quad _ZTVN10__cxxabiv120__si_class_type_infoE+0x10
     .quad _ZTSSt19_Sp_counted_deleterIPN5realm20DictionaryLinkValuesESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EE
     .quad _ZTISt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE
-    .section .data.rel.ro.realm_rs_dict_dct,"aw"
-    .p2align 3
-realm_rs_dict_dct_vtable:
-    .quad 0
-    .quad realm_rs_dict_dct_ti
-    .quad realm_rs_dict_dct_d1
-    .quad realm_rs_dict_dct_d0
-    .quad realm_rs_dict_dct_get_root
-realm_rs_dict_dct_ti:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad realm_rs_dict_dct_ts
-    .quad _ZTIN5realm11ClusterTreeE
     .section .rodata._ZTSN5realm10DictionaryE,"a"
     .globl _ZTSN5realm10DictionaryE
     .type _ZTSN5realm10DictionaryE,@object

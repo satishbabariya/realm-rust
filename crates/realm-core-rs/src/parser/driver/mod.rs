@@ -205,7 +205,7 @@ pub(crate) unsafe fn where_(q: *mut u8, drv: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         let t = crate::table_ref::table_ref_arrow(drv.add(D_BASE_TABLE).cast());
-        let own: crate::table_ref::TableRefRepr = rd(t, L::Table_m_own_ref);
+        let own: crate::table_ref::TableRefRepr = crate::table::Table::from_ptr(t).own_ref();
         crate::query::q::query_c1_tv(q, own, core::ptr::null_mut());
     }
 }
@@ -585,7 +585,8 @@ pub unsafe extern "C-unwind" fn table_query_args(
         }
         let mut drv = Drv([0; D_SIZE / 8], false);
         let d: *mut u8 = drv.0.as_mut_ptr().cast();
-        parser_driver_c1(d, rd(table, L::Table_m_own_ref), rd(table, L::Table_m_own_ref + 8), args, mapping);
+        let table = crate::table::Table::from_ptr(table).own_ref();
+        parser_driver_c1(d, table.table, table.version, args, mapping);
         drv.1 = true;
         parser_driver_parse(d, s);
         let result: *mut u8 = rd(d, D_RESULT);

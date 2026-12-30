@@ -36,11 +36,11 @@ use core::ptr::{self, NonNull};
 use core::slice;
 
 use crate::abi::array::{
-    construct_array_at, destroy_deep_ref, destroy_ref, header_at, translate, vtable_fn, ArrayCell, LocalArray, MemRef,
+    child_ref_in, construct_array_at, destroy_deep_ref, destroy_ref, header_at, translate, update_child_ref_in, vtable_fn, ArrayCell, LocalArray, MemRef,
     OwnedNode, HEADER_SIZE,
 };
 use crate::abi::layout as L;
-use crate::abi::vtable::address_point;
+use crate::cluster::leaf::{construct_at, Kind, Leaf};
 use crate::array_unsigned::UnsignedCell;
 use crate::cxx::{operator_delete, operator_new};
 use crate::format::Elements;
@@ -123,50 +123,20 @@ pub struct State {
     split_size: usize,
 }
 
-/// The virtual functions of `BPlusTreeNode`. Those that are safe need only a valid node.
-#[repr(C)]
-struct NodeVTable {
-    d1: unsafe extern "C-unwind" fn(NodeRef<'_>),
-    d0: unsafe extern "C-unwind" fn(NodeRef<'_>),
-    is_leaf: extern "C-unwind" fn(NodeRef<'_>) -> bool,
-    is_compact: extern "C-unwind" fn(NodeRef<'_>) -> bool,
-    get_ref: extern "C-unwind" fn(NodeRef<'_>) -> usize,
-    init_from_ref: unsafe extern "C-unwind" fn(NodeRef<'_>, usize),
-    bp_set_parent: unsafe extern "C-unwind" fn(NodeRef<'_>, *mut u8, usize),
-    update_parent: extern "C-unwind" fn(NodeRef<'_>),
-    get_node_size: extern "C-unwind" fn(NodeRef<'_>) -> usize,
-    get_tree_size: extern "C-unwind" fn(NodeRef<'_>) -> usize,
-    bptree_insert: extern "C-unwind" fn(NodeRef<'_>, usize, &mut State, NodeFn<'_, usize>) -> usize,
-    bptree_access: extern "C-unwind" fn(NodeRef<'_>, usize, NodeFn<'_, ()>),
-    bptree_erase: extern "C-unwind" fn(NodeRef<'_>, usize, NodeFn<'_, usize>) -> usize,
-    bptree_traverse: extern "C-unwind" fn(NodeRef<'_>, NodeFn<'_, IteratorControl>) -> bool,
-    move_to: unsafe extern "C-unwind" fn(NodeRef<'_>, NodeRef<'_>, usize, i64),
-    verify: extern "C-unwind" fn(NodeRef<'_>),
-}
-
-const _: () = {
-    assert!(offset_of!(NodeVTable, is_leaf) == L::BPlusTreeNode_is_leaf_VSLOT);
-    assert!(offset_of!(NodeVTable, get_ref) == L::BPlusTreeNode_get_ref_VSLOT);
-    assert!(offset_of!(NodeVTable, bp_set_parent) == L::BPlusTreeNode_bp_set_parent_VSLOT);
-    assert!(offset_of!(NodeVTable, get_node_size) == L::BPlusTreeNode_get_node_size_VSLOT);
-    assert!(offset_of!(NodeVTable, get_tree_size) == L::BPlusTreeNode_get_tree_size_VSLOT);
-    assert!(offset_of!(NodeVTable, bptree_access) == L::BPlusTreeNode_bptree_access_VSLOT);
-    assert!(offset_of!(NodeVTable, bptree_traverse) == L::BPlusTreeNode_bptree_traverse_VSLOT);
-    assert!(offset_of!(NodeVTable, verify) == L::BPlusTreeNode_verify_VSLOT);
-};
-
 /// `realm::BPlusTreeNode`, the base at the start of each node.
 #[repr(C)]
 pub(crate) struct Node {
-    vptr: *const NodeVTable,
+    /// The class of the array of a leaf, or `None` for an inner node.
+    leaf_kind: Option<Kind>,
     m_tree: *mut TreeBase,
 }
-const _: () = assert!(offset_of!(Node, m_tree) == L::BPlusTreeNode_m_tree && size_of::<Node>() == 16);
+const _: () = assert!(offset_of!(Node, m_tree) == L::BPlusTreeNode_m_tree && size_of::<Node>() == LEAF_ARRAY);
+/// The leaf array in a leaf node.
+pub(crate) const LEAF_ARRAY: usize = 16;
 
 impl Node {
-    /// The base of a node of a class with the vptr `vptr`.
-    pub(crate) fn new(vptr: *const u8, tree: TreeRef<'_>) -> Self {
-        Node { vptr: vptr.cast(), m_tree: tree.0.as_ptr() }
+    fn new(leaf_kind: Option<Kind>, tree: TreeRef<'_>) -> Self {
+        Node { leaf_kind, m_tree: tree.0.as_ptr() }
     }
 }
 
@@ -192,9 +162,9 @@ impl<'a> NodeRef<'a> {
         self.0.as_ptr().cast()
     }
 
-    fn vtable(self) -> &'static NodeVTable {
-        // SAFETY: the node is alive, and its vptr is that of its class.
-        unsafe { &*(*self.0.as_ptr()).vptr }
+    fn leaf_kind(self) -> Option<Kind> {
+        // SAFETY: the node is alive.
+        unsafe { (*self.0.as_ptr()).leaf_kind }
     }
 
     fn tree(self) -> TreeRef<'a> {
@@ -202,16 +172,45 @@ impl<'a> NodeRef<'a> {
         unsafe { TreeRef(NonNull::new_unchecked((*self.0.as_ptr()).m_tree), PhantomData) }
     }
 
+    fn parts(self) -> Parts<'a> {
+        // SAFETY: a leaf has an array of its kind behind the base. Each other node is a `BPlusTreeInner`.
+        unsafe {
+            match self.leaf_kind() {
+                Some(kind) => Parts::Leaf(Leaf::from_ptr(self.as_ptr().add(LEAF_ARRAY), kind)),
+                None => Parts::Inner(self.0.cast().as_ref()),
+            }
+        }
+    }
+
+    /// The node as an inner one, or `None` for a leaf.
+    fn inner(self) -> Option<&'a Inner<'a>> {
+        match self.parts() {
+            Parts::Leaf(_) => None,
+            Parts::Inner(inner) => Some(inner),
+        }
+    }
+
+    /// The array of a leaf node.
+    pub(crate) fn leaf(self) -> Leaf<'a> {
+        match self.parts() {
+            Parts::Leaf(leaf) => leaf,
+            Parts::Inner(_) => unreachable!("the node is a leaf"),
+        }
+    }
+
     pub(crate) fn is_leaf(self) -> bool {
-        (self.vtable().is_leaf)(self)
+        self.leaf_kind().is_some()
     }
 
     fn is_compact(self) -> bool {
-        (self.vtable().is_compact)(self)
+        self.inner().is_none_or(|inner| inner.array.get_tagged(0).is_some())
     }
 
     fn node_ref(self) -> usize {
-        (self.vtable().get_ref)(self)
+        match self.parts() {
+            Parts::Leaf(leaf) => leaf.get_ref(),
+            Parts::Inner(inner) => inner.array.node_ref(),
+        }
     }
 
     /// `init_from_ref(ref)`
@@ -220,7 +219,12 @@ impl<'a> NodeRef<'a> {
     /// `ref` must be that of a node of the same kind in the allocator of the tree.
     unsafe fn init_from_ref(self, r#ref: usize) {
         // SAFETY: same contract.
-        unsafe { (self.vtable().init_from_ref)(self, r#ref) }
+        unsafe {
+            match self.parts() {
+                Parts::Leaf(leaf) => leaf.init_from_ref(r#ref),
+                Parts::Inner(inner) => inner.init_from_mem(self.tree().mem(r#ref)),
+            }
+        }
     }
 
     /// `bp_set_parent(parent, ndx_in_parent)`
@@ -229,31 +233,72 @@ impl<'a> NodeRef<'a> {
     /// As for [`ArrayCell::set_parent`].
     unsafe fn set_parent(self, parent: *mut u8, ndx_in_parent: usize) {
         // SAFETY: same contract.
-        unsafe { (self.vtable().bp_set_parent)(self, parent, ndx_in_parent) }
+        unsafe {
+            match self.parts() {
+                Parts::Leaf(leaf) => leaf.set_parent(parent, ndx_in_parent),
+                Parts::Inner(inner) => inner.array.set_parent(parent, ndx_in_parent),
+            }
+        }
     }
 
     fn update_parent(self) {
-        (self.vtable().update_parent)(self) // Throws
+        match self.parts() {
+            Parts::Leaf(leaf) => leaf.update_parent(),          // Throws
+            Parts::Inner(inner) => inner.array.update_parent(), // Throws
+        }
     }
 
     /// `get_node_size()`: the number of elements of a leaf, or of children of an inner node.
     fn len(self) -> usize {
-        (self.vtable().get_node_size)(self)
+        match self.parts() {
+            Parts::Leaf(leaf) => leaf.len(),
+            Parts::Inner(inner) => inner.len(),
+        }
     }
 
     /// `get_tree_size()`: the number of elements in the leaves below.
     fn tree_len(self) -> usize {
-        (self.vtable().get_tree_size)(self)
+        match self.parts() {
+            Parts::Leaf(leaf) => leaf.len(),
+            Parts::Inner(inner) => inner.tree_len(),
+        }
     }
 
-    /// `move(to, ndx, adj)`: moves what is from `ndx` on to the end of `to`.
-    ///
-    /// # Safety
-    /// `to` must be a different node of the same class.
-    unsafe fn move_to(self, to: NodeRef<'_>, ndx: usize, adj: i64) {
-        // SAFETY: same contract.
-        unsafe { (self.vtable().move_to)(self, to, ndx, adj) } // Throws
+    /// Returns the ref of the new sibling if this node was split.
+    fn bptree_insert(self, ndx: usize, state: &mut State, func: NodeFn<'_, usize>) -> usize {
+        match self.inner() {
+            None => leaf_bptree_insert(self, ndx, state, func), // Throws
+            Some(inner) => inner.bptree_insert(ndx, state, func), // Throws
+        }
     }
+
+    fn bptree_access(self, ndx: usize, mut func: NodeFn<'_, ()>) {
+        match self.inner() {
+            None => func.call(self, ndx), // Throws
+            Some(inner) => inner.bptree_access(ndx, func), // Throws
+        }
+    }
+
+    /// Returns the number of elements or children that this has then.
+    fn bptree_erase(self, ndx: usize, mut func: NodeFn<'_, usize>) -> usize {
+        match self.inner() {
+            None => func.call(self, ndx), // Throws
+            Some(inner) => inner.bptree_erase(ndx, func), // Throws
+        }
+    }
+
+    fn bptree_traverse(self, mut func: NodeFn<'_, IteratorControl>) -> bool {
+        match self.inner() {
+            None => func.call(self, 0) == IteratorControl::Stop, // Throws
+            Some(inner) => inner.bptree_traverse(func), // Throws
+        }
+    }
+}
+
+/// What a node has behind its base.
+enum Parts<'a> {
+    Leaf(Leaf<'a>),
+    Inner(&'a Inner<'a>),
 }
 
 /// `std::unique_ptr<BPlusTreeNode>` that is not null. `Option` adds the null.
@@ -271,10 +316,6 @@ impl<'a> NodeBox<'a> {
         NodeBox(unsafe { NodeRef::from_ptr(node) })
     }
 
-    pub(crate) fn as_ref(&self) -> NodeRef<'a> {
-        self.0
-    }
-
     fn into_raw(self) -> NodeRef<'a> {
         ManuallyDrop::new(self).0
     }
@@ -282,8 +323,10 @@ impl<'a> NodeBox<'a> {
 
 impl Drop for NodeBox<'_> {
     fn drop(&mut self) {
-        // SAFETY: this owns the node, and does not use it again.
-        unsafe { (self.0.vtable().d0)(self.0) }
+        let size = self.0.leaf_kind().map_or(IN_SIZE, leaf_node_size);
+        // SAFETY: this owns the node, whose block has this size, and does not use it again. The parts
+        // of a node own nothing: strings in a tree are never those of an enum column.
+        unsafe { operator_delete(self.0.as_ptr(), size) }
     }
 }
 
@@ -321,8 +364,7 @@ pub extern "C" fn node_set_context_flag(this: NodeRef<'_>, value: u32) {
 
 /// `ref_type BPlusTreeLeaf::bptree_insert(size_t ndx, State&, InsertFunc)`: returns the ref of the
 /// new sibling if the leaf was split.
-#[export_name = "_ZN5realm13BPlusTreeLeaf13bptree_insertEmRNS_13BPlusTreeNode5StateENS_4util11FunctionRefIFmPS1_mEEE"]
-pub extern "C-unwind" fn leaf_bptree_insert(
+fn leaf_bptree_insert(
     this: NodeRef<'_>,
     ndx: usize,
     state: &mut State,
@@ -343,8 +385,7 @@ pub extern "C-unwind" fn leaf_bptree_insert(
         func.call(new_leaf.0, 0); // Throws
         state.split_offset = ndx as i64;
     } else {
-        // SAFETY: both are leaves of this tree.
-        unsafe { this.move_to(new_leaf.0, ndx, 0) }; // Throws
+        this.leaf().move_to(new_leaf.0.leaf(), ndx); // Throws
         func.call(this, ndx); // Throws
         state.split_offset = ndx as i64 + 1;
         tree.invalidate_leaf_cache();
@@ -352,34 +393,6 @@ pub extern "C-unwind" fn leaf_bptree_insert(
     state.split_size = len + 1;
 
     new_leaf.0.node_ref()
-}
-
-/// `void BPlusTreeLeaf::bptree_access(size_t ndx, AccessFunc)`
-#[export_name = "_ZN5realm13BPlusTreeLeaf13bptree_accessEmNS_4util11FunctionRefIFvPNS_13BPlusTreeNodeEmEEE"]
-pub extern "C-unwind" fn leaf_bptree_access(this: NodeRef<'_>, ndx: usize, mut func: NodeFn<'_, ()>) {
-    func.call(this, ndx) // Throws
-}
-
-/// `size_t BPlusTreeLeaf::bptree_erase(size_t ndx, EraseFunc)`
-#[export_name = "_ZN5realm13BPlusTreeLeaf12bptree_eraseEmNS_4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEE"]
-pub extern "C-unwind" fn leaf_bptree_erase(this: NodeRef<'_>, ndx: usize, mut func: NodeFn<'_, usize>) -> usize {
-    func.call(this, ndx) // Throws
-}
-
-/// `bool BPlusTreeLeaf::bptree_traverse(TraverseFunc)`
-#[export_name = "_ZN5realm13BPlusTreeLeaf15bptree_traverseENS_4util11FunctionRefIFNS_15IteratorControlEPNS_13BPlusTreeNodeEmEEE"]
-pub extern "C-unwind" fn leaf_bptree_traverse(this: NodeRef<'_>, mut func: NodeFn<'_, IteratorControl>) -> bool {
-    func.call(this, 0) == IteratorControl::Stop // Throws
-}
-
-/// `bool BPlusTreeLeaf::is_leaf() const` (inline; emitted for the vtable).
-extern "C" fn leaf_is_leaf(_this: NodeRef<'_>) -> bool {
-    true
-}
-
-/// `bool BPlusTreeLeaf::is_compact() const`
-extern "C" fn leaf_is_compact(_this: NodeRef<'_>) -> bool {
-    true
 }
 
 // ---------------------------------------------------------------------------
@@ -448,8 +461,7 @@ impl<'t> InnerBox<'t> {
 impl<'t> Deref for InnerBox<'t> {
     type Target = Inner<'t>;
     fn deref(&self) -> &Inner<'t> {
-        // SAFETY: the node is an inner one.
-        unsafe { self.0 .0.as_inner() }
+        self.0 .0.inner().expect("the node is an inner one")
     }
 }
 
@@ -460,40 +472,17 @@ enum Child<'a, 't> {
     Inner(&'a Inner<'t>),
 }
 
-impl<'a> NodeRef<'a> {
-    /// # Safety
-    /// The node must be a `BPlusTreeInner`.
-    unsafe fn as_inner(self) -> &'a Inner<'a> {
-        // SAFETY: same contract. The base is at the start.
-        unsafe { self.0.cast().as_ref() }
-    }
-
-    /// The node as an inner one, or `None` for a leaf.
-    fn inner(self) -> Option<&'a Inner<'a>> {
-        // SAFETY: each node that is not a leaf is a `BPlusTreeInner`.
-        (!self.is_leaf()).then(|| unsafe { self.as_inner() })
-    }
-}
-
 impl<'t> Inner<'t> {
     /// `BPlusTreeInner(BPlusTreeBase* tree)`
     ///
     /// # Safety
     /// `this` must point to memory for the node, where it stays.
     unsafe fn construct(this: *mut Self, tree: TreeRef<'t>) {
-        const VTABLE_ARRAY: usize = 0xa0 - 16;
-        const VTABLE_PARENT: usize = 0xe0 - 16;
-        let vtable = address_point(&rtti::INNER_VTABLE);
         // SAFETY: this fills all fields. The allocator outlives the tree.
         unsafe {
-            (&raw mut (*this).node).write(Node::new(vtable, tree));
-            construct_array_at(
-                (&raw mut (*this).array).cast(),
-                vtable.wrapping_add(VTABLE_ARRAY),
-                vtable.wrapping_add(VTABLE_PARENT),
-                tree.allocator(),
-            );
-            let offsets = UnsignedCell::new(address_point(&rtti::ARRAY_UNSIGNED_VTABLE), tree.allocator());
+            (&raw mut (*this).node).write(Node::new(None, tree));
+            construct_array_at((&raw mut (*this).array).cast(), tree.allocator());
+            let offsets = UnsignedCell::new(tree.allocator());
             (&raw mut (*this).offsets).write(offsets);
             (&raw mut (*this).my_offset).write(Cell::new(0));
             (*this).offsets.set_parent((*this).array.as_array_parent(), 0);
@@ -788,8 +777,8 @@ impl<'t> Inner<'t> {
         }
 
         let new_sibling_ref = match self.child(&mut InnerSlot::new(), child_ndx, child_offset) {
-            Child::Leaf(leaf) => (leaf.vtable().bptree_insert)(leaf, ndx, state, func), // Throws
-            Child::Inner(node) => node.bptree_insert(ndx, state, func),                 // Throws
+            Child::Leaf(leaf) => leaf_bptree_insert(leaf, ndx, state, func), // Throws
+            Child::Inner(node) => node.bptree_insert(ndx, state, func),   // Throws
         };
         if new_sibling_ref != 0 {
             return self.insert_child(child_ndx, new_sibling_ref, state); // Throws
@@ -868,9 +857,9 @@ impl<'t> Inner<'t> {
                     return false;
                 }
                 self.drop_offset_of(sibling_ndx); // Throws
-                // SAFETY: both are leaves of this tree. The sibling only goes away after this.
+                sibling.0.leaf().move_to(leaf.leaf(), 0); // Throws
+                // SAFETY: the sibling is empty. Its accessor only goes away after this.
                 unsafe {
-                    sibling.0.move_to(leaf, 0, 0); // Throws
                     self.tree().invalidate_leaf_cache();
                     self.erase_and_destroy_child(sibling_ndx); // Throws
                 }
@@ -926,96 +915,15 @@ impl<'t> Inner<'t> {
     }
 }
 
-// Virtual members of BPlusTreeInner, as the vtable calls them ---------------------
-
-/// Frees a `BPlusTreeInner`, whose destructor is trivial.
-///
-/// # Safety
-/// `this` must be `OFFSET` bytes into the node, which is not used again.
-unsafe extern "C" fn inner_d0<const OFFSET: usize>(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { operator_delete(this.sub(OFFSET), IN_SIZE) }
-}
-extern "C" fn inner_d1(_this: *mut u8) {}
-extern "C" fn inner_is_leaf(_this: NodeRef<'_>) -> bool {
-    false
-}
-extern "C" fn inner_is_compact(this: &Inner<'_>) -> bool {
-    this.array.get_tagged(0).is_some()
-}
-extern "C" fn inner_get_ref(this: &Inner<'_>) -> usize {
-    this.array.node_ref()
-}
-/// # Safety
-/// `ref` must be that of an inner node in the allocator of the tree.
-unsafe extern "C" fn inner_init_from_ref(this: &Inner<'_>, r#ref: usize) {
-    // SAFETY: same contract.
-    unsafe { this.init_from_mem(this.tree().mem(r#ref)) }
-}
-/// # Safety
-/// As for [`ArrayCell::set_parent`].
-unsafe extern "C" fn inner_bp_set_parent(this: &Inner<'_>, parent: *mut u8, ndx_in_parent: usize) {
-    // SAFETY: same contract.
-    unsafe { this.array.set_parent(parent, ndx_in_parent) }
-}
-extern "C-unwind" fn inner_update_parent(this: &Inner<'_>) {
-    this.array.update_parent() // Throws
-}
-extern "C" fn inner_get_node_size(this: &Inner<'_>) -> usize {
-    this.len()
-}
-extern "C" fn inner_get_tree_size(this: &Inner<'_>) -> usize {
-    this.tree_len()
-}
-extern "C-unwind" fn inner_bptree_insert(
-    this: &Inner<'_>,
-    ndx: usize,
-    state: &mut State,
-    func: NodeFn<'_, usize>,
-) -> usize {
-    this.bptree_insert(ndx, state, func) // Throws
-}
-extern "C-unwind" fn inner_bptree_access(this: &Inner<'_>, ndx: usize, func: NodeFn<'_, ()>) {
-    this.bptree_access(ndx, func) // Throws
-}
-extern "C-unwind" fn inner_bptree_erase(this: &Inner<'_>, ndx: usize, func: NodeFn<'_, usize>) -> usize {
-    this.bptree_erase(ndx, func) // Throws
-}
-extern "C-unwind" fn inner_bptree_traverse(this: &Inner<'_>, func: NodeFn<'_, IteratorControl>) -> bool {
-    this.bptree_traverse(func) // Throws
-}
-extern "C-unwind" fn inner_move(this: &Inner<'_>, to: &Inner<'_>, ndx: usize, adj: i64) {
-    this.move_to(to, ndx, adj) // Throws
-}
-extern "C" fn inner_verify(_this: NodeRef<'_>) {}
-
 // ---------------------------------------------------------------------------
 // BPlusTreeBase
 // ---------------------------------------------------------------------------
 
-/// The virtual functions of `BPlusTreeBase`. Those that are safe need only a valid tree. The
-/// functions that return a `unique_ptr` write it to their first argument.
-#[repr(C)]
-struct TreeVTable {
-    d1: unsafe extern "C-unwind" fn(TreeRef<'_>),
-    d0: unsafe extern "C-unwind" fn(TreeRef<'_>),
-    erase: unsafe extern "C-unwind" fn(TreeRef<'_>, usize),
-    clear: unsafe extern "C-unwind" fn(TreeRef<'_>),
-    swap: unsafe extern "C-unwind" fn(TreeRef<'_>, usize, usize),
-    create_leaf_node: for<'a> extern "C-unwind" fn(&mut MaybeUninit<NodeBox<'a>>, TreeRef<'a>),
-    init_leaf_node: for<'a> unsafe extern "C-unwind" fn(&mut MaybeUninit<NodeBox<'a>>, TreeRef<'a>, usize),
-    cache_leaf: for<'a> unsafe extern "C-unwind" fn(TreeRef<'a>, MemRef) -> NodeRef<'a>,
-    replace_root: for<'a> extern "C-unwind" fn(TreeRef<'a>, &mut Option<NodeBox<'a>>),
-}
-const _: () = {
-    assert!(offset_of!(TreeVTable, erase) == L::BPlusTreeBase_erase_VSLOT);
-    assert!(offset_of!(TreeVTable, swap) == L::BPlusTreeBase_swap_VSLOT);
-};
-
 /// `realm::BPlusTreeBase`, the base at the start of each tree.
 #[repr(C)]
 pub(crate) struct TreeBase {
-    vptr: Cell<*const TreeVTable>,
+    /// The class of the arrays of the leaves.
+    leaf_kind: Kind,
     m_root: Cell<*mut Node>,
     m_alloc: *const u8,
     m_parent: Cell<*mut u8>,
@@ -1036,10 +944,10 @@ const _: () = {
 };
 
 impl TreeBase {
-    /// The base of a tree of a class with the vptr `vptr`, which has no root.
-    pub(crate) fn new(vptr: *const u8, alloc: *const u8) -> Self {
+    /// The base of a tree with no root.
+    fn new(leaf_kind: Kind, alloc: *const u8) -> Self {
         TreeBase {
-            vptr: Cell::new(vptr.cast()),
+            leaf_kind,
             m_root: Cell::new(ptr::null_mut()),
             m_alloc: alloc,
             m_parent: Cell::new(ptr::null_mut()),
@@ -1051,18 +959,42 @@ impl TreeBase {
     }
 }
 
-/// The part of the constructor of a `BPlusTree<T>` before that of its leaf array: the base, and
-/// the `BPlusTreeLeaf` of the leaf cache behind it.
+/// `m_leaf_cache` in a tree.
+pub(crate) const LEAF_CACHE: usize = size_of::<TreeBase>();
+
+/// The size of a leaf node.
+pub(crate) const fn leaf_node_size(kind: Kind) -> usize {
+    LEAF_ARRAY + kind.size()
+}
+
+/// The size of a tree, which ends with its leaf cache.
+pub(crate) const fn tree_size(kind: Kind) -> usize {
+    LEAF_CACHE + leaf_node_size(kind)
+}
+
+/// `LeafNode::LeafNode(BPlusTreeBase* tree)`
 ///
 /// # Safety
-/// `this` must point to memory for the tree, where it stays. `alloc` must be a valid allocator
-/// that outlives it.
-pub(crate) unsafe fn construct_tree_base(this: *mut u8, vptr: *const u8, alloc: *const u8) {
+/// `node` must point to memory for a leaf node of the tree.
+unsafe fn construct_leaf(node: *mut u8, tree: TreeRef<'_>) {
+    let kind = tree.base().leaf_kind;
+    // SAFETY: same contract. The constructors do not throw.
+    unsafe {
+        node.cast::<Node>().write(Node::new(Some(kind), tree));
+        construct_at(node.add(LEAF_ARRAY), kind, tree.allocator());
+    }
+}
+
+/// `BPlusTree<T>(alloc)`, whose leaves have arrays of the class for `kind`.
+///
+/// # Safety
+/// `this` must point to memory of [`tree_size`] for the tree, where it stays. `alloc` must be a valid
+/// allocator that outlives it.
+pub(crate) unsafe fn construct_tree(this: *mut u8, kind: Kind, alloc: *const u8) {
     // SAFETY: same contract.
     unsafe {
-        this.cast::<TreeBase>().write(TreeBase::new(vptr, alloc));
-        let leaf = Node::new(address_point(&rtti::LEAF_VTABLE), TreeRef::from_ptr(this));
-        this.add(size_of::<TreeBase>()).cast::<Node>().write(leaf);
+        this.cast::<TreeBase>().write(TreeBase::new(kind, alloc));
+        construct_leaf(this.add(LEAF_CACHE), TreeRef::from_ptr(this));
     }
 }
 
@@ -1093,9 +1025,10 @@ impl<'t> TreeRef<'t> {
         unsafe { self.0.as_ref() }
     }
 
-    fn vtable(self) -> &'static TreeVTable {
-        // SAFETY: the vptr of a constructed tree is that of its class.
-        unsafe { &*self.base().vptr.get() }
+    /// `m_leaf_cache`
+    pub(crate) fn cached_leaf(self) -> NodeRef<'t> {
+        // SAFETY: the cached leaf is in the tree.
+        unsafe { NodeRef::from_ptr(self.as_ptr().add(LEAF_CACHE)) }
     }
 
     pub(crate) fn allocator(self) -> *const u8 {
@@ -1143,13 +1076,6 @@ impl<'t> TreeRef<'t> {
         self.try_root().is_some()
     }
 
-    /// `swap(ndx1, ndx2)`
-    pub(crate) fn swap(self, ndx1: usize, ndx2: usize) {
-        assert!(ndx1 < self.len() && ndx2 < self.len());
-        // SAFETY: the slot has this signature, and the tree has both elements.
-        unsafe { (self.vtable().swap)(self, ndx1, ndx2) } // Throws
-    }
-
     /// `m_size`
     pub(crate) fn len(self) -> usize {
         self.base().m_size.get()
@@ -1181,15 +1107,13 @@ impl<'t> TreeRef<'t> {
 
     /// `m_root->bptree_access(ndx, func)`
     pub(crate) fn access(self, ndx: usize, func: NodeFn<'_, ()>) {
-        let root = self.root();
-        (root.vtable().bptree_access)(root, ndx, func) // Throws
+        self.root().bptree_access(ndx, func) // Throws
     }
 
     /// `m_root->bptree_traverse(func)`: calls `func` with each leaf and the index of its first
     /// element, until that says to stop. Returns if it did.
     pub(crate) fn traverse(self, func: NodeFn<'_, IteratorControl>) -> bool {
-        let root = self.root();
-        (root.vtable().bptree_traverse)(root, func) // Throws
+        self.root().bptree_traverse(func) // Throws
     }
 
     /// `bptree_insert(ndx, func)`, and the size grows by one.
@@ -1207,7 +1131,6 @@ impl<'t> TreeRef<'t> {
 
     /// `BPlusTree<T>::clear()`. If the root is a leaf, `clear_leaf` gets it and clears it.
     pub(crate) fn clear_with(self, clear_leaf: impl FnOnce(NodeRef<'_>)) {
-        type UpdateChildRef = unsafe extern "C-unwind" fn(*mut u8, usize, usize);
         let root = self.root();
         if root.is_leaf() {
             clear_leaf(root); // Throws
@@ -1217,11 +1140,8 @@ impl<'t> TreeRef<'t> {
             base_create(self); // Throws
             let parent = self.base().m_parent.get();
             if !parent.is_null() {
-                // SAFETY: the parent is alive and has this virtual function.
-                unsafe {
-                    let update = vtable_fn::<UpdateChildRef>(parent, L::ArrayParent_update_child_ref_VSLOT);
-                    update(parent, self.base().m_ndx_in_parent.get(), self.node_ref()); // Throws
-                }
+                // SAFETY: the parent is alive.
+                unsafe { update_child_ref_in(parent, self.base().m_ndx_in_parent.get(), self.node_ref()) }; // Throws
             }
         }
         self.set_len(0);
@@ -1232,8 +1152,11 @@ impl<'t> TreeRef<'t> {
     /// # Safety
     /// The tree must be from `operator new`. It is not used again.
     pub(crate) unsafe fn delete(self) {
-        // SAFETY: same contract.
-        unsafe { (self.vtable().d0)(self) }
+        // SAFETY: same contract. The block has this size.
+        unsafe {
+            base_d2(self);
+            operator_delete(self.as_ptr(), tree_size(self.base().leaf_kind))
+        }
     }
 
     /// `set_parent(parent, ndx_in_parent)`
@@ -1254,12 +1177,9 @@ impl<'t> TreeRef<'t> {
     /// # Safety
     /// The tree must have a parent, and the ref there must be 0 or that of a tree of this class.
     pub(crate) unsafe fn init_from_parent(self) -> bool {
-        type GetChildRef = unsafe extern "C-unwind" fn(*const u8, usize) -> usize;
-        // SAFETY: same contract. The slot has this signature.
+        // SAFETY: same contract.
         unsafe {
-            let parent = self.base().m_parent.get();
-            let get = vtable_fn::<GetChildRef>(parent, L::ArrayParent_get_child_ref_VSLOT);
-            let r#ref = get(parent, self.base().m_ndx_in_parent.get());
+            let r#ref = child_ref_in(self.base().m_parent.get(), self.base().m_ndx_in_parent.get());
             if r#ref == 0 {
                 return false;
             }
@@ -1295,12 +1215,21 @@ impl<'t> TreeRef<'t> {
         end.set(end.get().wrapping_add_signed(diff));
     }
 
+    /// `std::make_unique<LeafNode>(this)`, which is not attached.
+    fn new_leaf(self) -> NodeBox<'t> {
+        // SAFETY: the block has the size of the node.
+        unsafe {
+            let node = operator_new(leaf_node_size(self.base().leaf_kind)); // Throws
+            construct_leaf(node, self);
+            NodeBox::from_ptr(node)
+        }
+    }
+
     /// `create_leaf_node()`: a new, empty leaf.
     fn create_leaf_node(self) -> NodeBox<'t> {
-        let mut leaf = MaybeUninit::uninit();
-        (self.vtable().create_leaf_node)(&mut leaf, self); // Throws
-        // SAFETY: the function writes a `unique_ptr`, which is not null.
-        unsafe { leaf.assume_init() }
+        let node = self.new_leaf(); // Throws
+        node.0.leaf().create(); // Throws
+        node
     }
 
     /// `init_leaf_node(ref)`
@@ -1308,12 +1237,10 @@ impl<'t> TreeRef<'t> {
     /// # Safety
     /// `ref` must be that of a leaf of this tree.
     unsafe fn init_leaf_node(self, r#ref: usize) -> NodeBox<'t> {
-        let mut leaf = MaybeUninit::uninit();
-        // SAFETY: same contract. The function writes a `unique_ptr`, which is not null.
-        unsafe {
-            (self.vtable().init_leaf_node)(&mut leaf, self, r#ref); // Throws
-            leaf.assume_init()
-        }
+        let node = self.new_leaf(); // Throws
+        // SAFETY: same contract.
+        unsafe { node.0.leaf().init_from_ref(r#ref) };
+        node
     }
 
     /// `cache_leaf(mem)`: attaches the cached leaf to `mem`.
@@ -1321,13 +1248,17 @@ impl<'t> TreeRef<'t> {
     /// # Safety
     /// `mem` must be a leaf of this tree.
     unsafe fn cache_leaf(self, mem: MemRef) -> NodeRef<'t> {
+        let node = self.cached_leaf();
         // SAFETY: same contract.
-        unsafe { (self.vtable().cache_leaf)(self, mem) }
+        unsafe { node.leaf().init_from_mem(mem) };
+        node
     }
 
-    /// The virtual `replace_root(root)`.
+    /// `replace_root(root)`
     fn replace_root(self, root: NodeBox<'t>) {
-        (self.vtable().replace_root)(self, &mut Some(root)) // Throws
+        self.adopt(root.0);
+        root.0.update_parent(); // Throws
+        self.put_root(root);
     }
 
     /// `create_root_from_ref(ref)`. It uses the old root again if it can, which leaves the tree
@@ -1376,13 +1307,11 @@ impl<'t> TreeRef<'t> {
     }
 }
 
-/// `BPlusTreeBase::~BPlusTreeBase()` (D1/D2): store the class's own vptr, then
-/// destroy `m_root` (virtual D0).
+/// `BPlusTreeBase::~BPlusTreeBase()`: destroys the root.
 ///
 /// # Safety
 /// The tree must not be used again.
-pub unsafe extern "C-unwind" fn base_d2(this: TreeRef<'_>) {
-    this.base().vptr.set(address_point(&rtti::BASE_VTABLE).cast());
+pub(crate) unsafe fn base_d2(this: TreeRef<'_>) {
     drop(this.take_root());
 }
 
@@ -1420,22 +1349,12 @@ pub unsafe extern "C-unwind" fn base_destroy(this: TreeRef<'_>) {
     this.invalidate_leaf_cache();
 }
 
-/// `void BPlusTreeBase::replace_root(std::unique_ptr<BPlusTreeNode> new_root)`
-pub extern "C-unwind" fn base_replace_root<'t>(this: TreeRef<'t>, new_root: &mut Option<NodeBox<'t>>) {
-    // Maintain parent.
-    if let Some(root) = new_root {
-        this.adopt(root.0);
-        root.0.update_parent(); // Throws
-    }
-    this.put_root(new_root.take().expect("there is a new root"));
-}
-
 /// `void BPlusTreeBase::bptree_insert(size_t n, InsertFunc)`
 pub fn base_bptree_insert(this: TreeRef<'_>, ndx: usize, func: NodeFn<'_, usize>) {
     let root = this.root();
     let ndx = if ndx == root.tree_len() { NPOS } else { ndx };
     let mut state = State::default();
-    let new_sibling_ref = (root.vtable().bptree_insert)(root, ndx, &mut state, func); // Throws
+    let new_sibling_ref = root.bptree_insert(ndx, &mut state, func); // Throws
     if new_sibling_ref == 0 {
         return;
     }
@@ -1457,7 +1376,7 @@ pub fn base_bptree_insert(this: TreeRef<'_>, ndx: usize, func: NodeFn<'_, usize>
 /// `void BPlusTreeBase::bptree_erase(size_t n, EraseFunc)`
 pub fn base_bptree_erase(this: TreeRef<'_>, ndx: usize, func: NodeFn<'_, usize>) {
     let root = this.root();
-    let mut root_size = (root.vtable().bptree_erase)(root, ndx, func); // Throws
+    let mut root_size = root.bptree_erase(ndx, func); // Throws
     while root_size == 1 {
         let Some(node) = this.root().inner() else { break };
         let orig_root_ref = this.node_ref();
@@ -1502,193 +1421,4 @@ pub unsafe extern "C" fn base_size_from_header(header: *const u8) -> usize {
         Elements::new(payload, width, len)
     };
     elements.get(elements.len() - 1) as usize >> 1
-}
-
-// ---------------------------------------------------------------------------
-// BPlusTreeNode destructors, ArrayUnsigned destructors
-// ---------------------------------------------------------------------------
-
-pub extern "C" fn array_unsigned_d1(_this: *mut u8) {}
-
-/// # Safety
-/// `this` must be a block of `operator new` with the array, and not used again.
-pub unsafe extern "C" fn array_unsigned_d0(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { operator_delete(this, L::ArrayUnsigned_SIZE) }
-}
-
-// ---------------------------------------------------------------------------
-// vtables and typeinfo
-// ---------------------------------------------------------------------------
-
-pub mod rtti {
-    use super::*;
-
-    pub use crate::abi::vtable::Slot;
-
-    extern "C" {
-        #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]
-        static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-        #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-        static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-        #[link_name = "_ZTVN10__cxxabiv121__vmi_class_type_infoE"]
-        static VMI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-        #[link_name = "_ZTIN5realm5ArrayE"]
-        static TYPEINFO_ARRAY: u8;
-        #[link_name = "_ZTIN5realm4NodeE"]
-        static TYPEINFO_NODE: u8;
-        #[link_name = "__cxa_pure_virtual"]
-        fn cxa_pure_virtual();
-        #[link_name = "_ZNK5realm4Node13calc_byte_lenEmm"]
-        fn node_calc_byte_len_();
-        #[link_name = "_ZNK5realm4Node15calc_item_countEmm"]
-        fn node_calc_item_count_();
-        #[link_name = "_ZN5realm5Array16update_child_refEmm"]
-        fn array_update_child_ref_();
-        #[link_name = "_ZNK5realm5Array13get_child_refEm"]
-        fn array_get_child_ref_();
-        #[link_name = "_ZThn56_NK5realm5Array13get_child_refEm"]
-        fn thunk56_get_child_ref_();
-        #[link_name = "_ZThn56_N5realm5Array16update_child_refEmm"]
-        fn thunk56_update_child_ref_();
-    }
-
-    const fn fp(f: unsafe extern "C" fn()) -> Slot {
-        Slot(f as *const u8)
-    }
-    const fn word(v: i64) -> Slot {
-        Slot(v as usize as *const u8)
-    }
-    macro_rules! f {
-        ($e:expr) => {
-            Slot($e as *const u8)
-        };
-    }
-    const PURE: Slot = Slot(cxa_pure_virtual as *const u8);
-
-    // typeinfo names
-    pub static TS_NODE: [u8; 24] = *b"N5realm13BPlusTreeNodeE\0";
-    pub static TS_LEAF: [u8; 24] = *b"N5realm13BPlusTreeLeafE\0";
-    pub static TS_BASE: [u8; 24] = *b"N5realm13BPlusTreeBaseE\0";
-    pub static TS_INNER: [u8; 25] = *b"N5realm14BPlusTreeInnerE\0";
-
-    /// ArrayUnsigned's RTTI is COMDAT in only four objects (this one, cluster,
-    /// cluster_tree, query_engine); define it so bplustree.o is not dragged in.
-    pub static TS_ARRAY_UNSIGNED: [u8; 24] = *b"N5realm13ArrayUnsignedE\0";
-    #[export_name = "_ZTIN5realm13ArrayUnsignedE"]
-    pub static TYPEINFO_ARRAY_UNSIGNED: [Slot; 3] = [
-        Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-        Slot(TS_ARRAY_UNSIGNED.as_ptr()),
-        Slot(&raw const TYPEINFO_NODE),
-    ];
-
-    pub static TI_NODE: [Slot; 2] = [
-        Slot((&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-        Slot(TS_NODE.as_ptr()),
-    ];
-    #[export_name = "_ZTIN5realm13BPlusTreeLeafE"]
-    pub static TI_LEAF: [Slot; 3] = [
-        Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-        Slot(TS_LEAF.as_ptr()),
-        Slot(TI_NODE.as_ptr().cast()),
-    ];
-    #[export_name = "_ZTIN5realm13BPlusTreeBaseE"]
-    pub static TI_BASE: [Slot; 2] = [
-        Slot((&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-        Slot(TS_BASE.as_ptr()),
-    ];
-    /// `__vmi_class_type_info`: flags 0, two bases — BPlusTreeNode (public, at
-    /// 0) and Array (private, at 16): `offset << 8 | public(2)`.
-    pub static TI_INNER: [Slot; 7] = [
-        Slot((&raw const VMI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-        Slot(TS_INNER.as_ptr()),
-        word(2 << 32),
-        Slot(TI_NODE.as_ptr().cast()),
-        word(2),
-        Slot(&raw const TYPEINFO_ARRAY),
-        word((IN_ARRAY as i64) << 8),
-    ];
-
-    pub static LEAF_VTABLE: [Slot; 18] = [
-        word(0),
-        Slot(TI_LEAF.as_ptr().cast()),
-        word(0),
-        word(0),
-        f!(leaf_is_leaf),
-        f!(leaf_is_compact),
-        PURE,
-        PURE,
-        PURE,
-        PURE,
-        PURE,
-        PURE,
-        f!(leaf_bptree_insert),
-        f!(leaf_bptree_access),
-        f!(leaf_bptree_erase),
-        f!(leaf_bptree_traverse),
-        PURE,
-        PURE,
-    ];
-
-    pub static BASE_VTABLE: [Slot; 11] = [
-        word(0),
-        Slot(TI_BASE.as_ptr().cast()),
-        word(0),
-        word(0),
-        PURE,
-        PURE,
-        PURE,
-        PURE,
-        PURE,
-        PURE,
-        f!(base_replace_root),
-    ];
-
-    /// Primary (BPlusTreeNode, 16 slots) + Array-in-Inner at +0x90 (offset -16)
-    /// + ArrayParent-in-Inner at +0xd0 (offset -72), as `objdump -r` shows.
-    pub static INNER_VTABLE: [Slot; 32] = [
-        word(0),
-        Slot(TI_INNER.as_ptr().cast()),
-        f!(inner_d1),
-        f!(inner_d0::<0>),
-        f!(inner_is_leaf),
-        f!(inner_is_compact),
-        f!(inner_get_ref),
-        f!(inner_init_from_ref),
-        f!(inner_bp_set_parent),
-        f!(inner_update_parent),
-        f!(inner_get_node_size),
-        f!(inner_get_tree_size),
-        f!(inner_bptree_insert),
-        f!(inner_bptree_access),
-        f!(inner_bptree_erase),
-        f!(inner_bptree_traverse),
-        f!(inner_move),
-        f!(inner_verify),
-        // 0x90: Array subobject
-        word(-(IN_ARRAY as i64)),
-        Slot(TI_INNER.as_ptr().cast()),
-        f!(inner_d1),
-        f!(inner_d0::<IN_ARRAY>),
-        fp(node_calc_byte_len_),
-        fp(node_calc_item_count_),
-        fp(array_update_child_ref_),
-        fp(array_get_child_ref_),
-        // 0xd0: ArrayParent subobject
-        word(-(IN_PARENT as i64)),
-        Slot(TI_INNER.as_ptr().cast()),
-        f!(inner_d1),
-        f!(inner_d0::<IN_PARENT>),
-        fp(thunk56_get_child_ref_),
-        fp(thunk56_update_child_ref_),
-    ];
-
-    pub static ARRAY_UNSIGNED_VTABLE: [Slot; 6] = [
-        word(0),
-        Slot(TYPEINFO_ARRAY_UNSIGNED.as_ptr().cast()),
-        f!(array_unsigned_d1),
-        f!(array_unsigned_d0),
-        fp(node_calc_byte_len_),
-        fp(node_calc_item_count_),
-    ];
 }

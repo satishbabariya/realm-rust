@@ -10,7 +10,6 @@ use crate::libstdcxx::{LocalVec, StdVec};
 use crate::table_view::DescriptorOrdering;
 use core::mem::size_of;
 use core::ptr::null_mut;
-use crate::cluster::cluster_d1;
 use crate::cluster_tree::iterator::TreeIterator;
 use crate::object_store::shared_realm::Realm;
 pub(crate) use crate::query::inline::ordering_d1;
@@ -169,8 +168,7 @@ unsafe fn init_mutex(r: *mut u8) {
 pub(crate) unsafe fn iterator_delete(it: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        cluster_d1(it.add(ITERATOR_LEAF));
-        operator_delete(it, ITERATOR_SIZE);
+        drop(Box::from_raw(it.cast::<TreeIterator>()));
     }
 }
 /// `m_it = std::make_unique<Table::Iterator>(*src)`
@@ -179,11 +177,11 @@ pub(crate) unsafe fn iterator_delete(it: *mut u8) {
 ///
 /// `slot` points to a live `unique_ptr<Table::Iterator>`.
 pub(crate) unsafe fn iterator_assign_copy(slot: *mut u8, src: &TreeIterator) {
-    // SAFETY: the caller guarantees the slot. The new block has the size of an iterator, which stays in it.
+    // SAFETY: the caller guarantees the slot. The iterator stays in its box.
     unsafe {
-        let it = operator_new(ITERATOR_SIZE);
-        TreeIterator::copy_construct(it.cast(), src);
-        iterator_assign(slot, it);
+        let mut it = Box::<TreeIterator>::new_uninit();
+        TreeIterator::copy_construct(it.as_mut_ptr(), src);
+        iterator_assign(slot, Box::into_raw(it).cast());
     }
 }
 /// `unique_ptr<Table::Iterator> = p`: store, then delete the old one.

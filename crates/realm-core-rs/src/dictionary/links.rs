@@ -63,7 +63,7 @@ impl Dictionary {
         // SAFETY: the key is in the dictionary. Null has no data.
         unsafe {
             if let Some(replication) = self.base().replication() {
-                replication.dictionary_set(&self.base, ndx, self.key(ndx), Mixed::NULL); // Throws
+                replication.dictionary_set(self.base.collection(), ndx, self.key(ndx), Mixed::NULL); // Throws
             }
             self.values().set(ndx, Mixed::NULL); // Throws
         }

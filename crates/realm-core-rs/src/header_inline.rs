@@ -11,16 +11,11 @@
 
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
-use crate::abi::array::ArrayPtr;
 use crate::abi::layout as L;
 use crate::bpt::export;
-use crate::char_buffer::Buffer;
 use crate::collection::base::CollectionBase;
-use crate::collection_parent::elem::Elem;
-use crate::collection_parent::M;
 use crate::cxx::{operator_delete, PendingException};
 use crate::error_codes::code;
-use crate::lst::KeyE;
 use crate::throw::{throw_format_in, Class};
 use crate::to_string::string_printable;
 
@@ -30,8 +25,6 @@ use crate::to_string::string_printable;
 core::arch::global_asm!(include_str!("header_inline_rtti.s"), options(att_syntax));
 
 extern "C" {
-    #[link_name = "_ZNSt9exceptionD2Ev"]
-    fn exception_d2(this: *mut u8);
     #[link_name = "__libc_single_threaded"]
     static LIBC_SINGLE_THREADED: u8;
 }
@@ -55,169 +48,14 @@ macro_rules! set_parent {
     };
 }
 
-export!("_ZN5realm11ArrayBinary10set_parentEPNS_11ArrayParentEm",
-    unsafe noexcept fn(this: *mut u8, parent: *mut u8, ndx: usize) {
-        // SAFETY: C++ passes a constructed leaf, whose `m_arr` is its root array, and such a parent.
-        unsafe { set_parent!(this.add(L::ArrayBinary_m_arr).cast::<*mut u8>().read(), parent, ndx) }
-    }
-);
-export!("_ZN5realm11ArrayString10set_parentEPNS_11ArrayParentEm",
-    unsafe noexcept fn(this: *mut u8, parent: *mut u8, ndx: usize) {
-        // SAFETY: as for `ArrayBinary`.
-        unsafe { set_parent!(this.add(L::ArrayString_m_arr).cast::<*mut u8>().read(), parent, ndx) }
-    }
-);
-export!("_ZN5realm12ArrayInteger10set_parentEPNS_11ArrayParentEm",
-    unsafe noexcept fn(this: *mut u8, parent: *mut u8, ndx: usize) {
-        // SAFETY: C++ passes a leaf, which is an array, and such a parent.
-        unsafe { set_parent!(this, parent, ndx) }
-    }
-);
-export!("_ZThn112_N5realm12ArrayInteger10set_parentEPNS_11ArrayParentEm",
-    unsafe noexcept fn(this: *mut u8, parent: *mut u8, ndx: usize) {
-        // SAFETY: C++ passes the `ArrayPayload` of a leaf, and such a parent.
-        unsafe { set_parent!(this.sub(INTEGER_PAYLOAD), parent, ndx) }
-    }
-);
-export!("_ZN5realm12ArrayKeyBaseILi0EE10set_parentEPNS_11ArrayParentEm",
-    unsafe noexcept fn(this: *mut u8, parent: *mut u8, ndx: usize) {
-        // SAFETY: C++ passes a leaf, with its array after the payload, and such a parent.
-        unsafe { set_parent!(this.add(PAYLOAD_ARRAY), parent, ndx) }
-    }
-);
-export!("_ZN5realm15ArrayDecimal12810set_parentEPNS_11ArrayParentEm",
-    unsafe noexcept fn(this: *mut u8, parent: *mut u8, ndx: usize) {
-        // SAFETY: as for `ArrayKeyBase<0>`.
-        unsafe { set_parent!(this.add(PAYLOAD_ARRAY), parent, ndx) }
-    }
-);
-
 // --- Other members of the leaves -------------------------------------------------------------------
 
-export!("_ZNK5realm11ArrayString9need_specEv", noexcept fn(_this: *const u8) -> bool { true });
-export!("_ZNK5realm11ArrayString8set_specEPNS_4SpecEm",
-    unsafe noexcept fn(this: *mut u8, spec: *mut u8, col_ndx: usize) {
-        // SAFETY: C++ passes a leaf. The two fields are `mutable`.
-        unsafe {
-            this.add(L::ArrayString_m_spec).cast::<*mut u8>().write(spec);
-            this.add(L::ArrayString_m_col_ndx).cast::<usize>().write(col_ndx);
-        }
-    }
-);
-export!("_ZNK5realm12ArrayKeyBaseILi0EE7get_anyEm", unsafe fn(this: *const u8, ndx: usize) -> M {
-    // SAFETY: C++ passes an attached leaf and an index in it. The keys are stored as they are.
-    KeyE::to_mixed(unsafe { ArrayPtr(this.add(PAYLOAD_ARRAY).cast_mut()).get(ndx) })
-});
-export!("_ZNK5realm15ArrayDecimal12813calc_byte_lenEmm",
-    noexcept fn(_this: *const u8, num_items: usize, _width: usize) -> usize {
-        num_items * 16 + L::Array_header_size
-    }
-);
-export!("_ZThn8_NK5realm15ArrayDecimal12813calc_byte_lenEmm",
-    noexcept fn(_this: *const u8, num_items: usize, _width: usize) -> usize {
-        num_items * 16 + L::Array_header_size
-    }
-);
-export!("_ZN5realm9ArrayBlobD1Ev", noexcept fn(_this: *mut u8) {});
-export!("_ZN5realm9ArrayBlobD0Ev", unsafe noexcept fn(this: *mut u8) {
-    // SAFETY: C++ deletes the leaf once, and allocated it with this size.
-    unsafe { operator_delete(this, L::ArrayBlob_SIZE) }
-});
-export!("_ZThn56_N5realm9ArrayBlobD1Ev", noexcept fn(_this: *mut u8) {});
-export!("_ZThn56_N5realm9ArrayBlobD0Ev", unsafe noexcept fn(this: *mut u8) {
-    // SAFETY: C++ deletes the leaf of this `ArrayParent` once, and allocated it with this size.
-    unsafe { operator_delete(this.sub(L::Array_ARRAYPARENT_BASE), L::ArrayBlob_SIZE) }
-});
-export!("_ZNK5realm9ArrayBlob13calc_byte_lenEmm", fn(_this: *const u8, for_size: usize, _width: usize) -> usize {
-    L::Array_header_size + for_size
-});
-export!("_ZNK5realm9ArrayBlob15calc_item_countEmm",
-    noexcept fn(_this: *const u8, bytes: usize, _width: usize) -> usize {
-        bytes - L::Array_header_size
-    }
-);
-
 // --- Buffers and streams ---------------------------------------------------------------------------
-
-export!("_ZN5realm4util18BufferSizeOverflowD1Ev", unsafe noexcept fn(this: *mut u8) {
-    // SAFETY: C++ destroys the exception once.
-    unsafe { exception_d2(this) }
-});
-export!("_ZN5realm4util18BufferSizeOverflowD0Ev", unsafe noexcept fn(this: *mut u8) {
-    // SAFETY: C++ deletes the exception once, and allocated it with this size: it is one vptr.
-    unsafe {
-        exception_d2(this);
-        operator_delete(this, 8);
-    }
-});
-export!("_ZNK5realm4util18BufferSizeOverflow4whatEv", noexcept fn(_this: *const u8) -> *const u8 {
-    c"Buffer size overflow".as_ptr().cast()
-});
 
 export!("_ZN5realm5_impl12OutputStreamD1Ev", noexcept fn(_this: *mut u8) {});
 export!("_ZN5realm5_impl12OutputStreamD0Ev", unsafe noexcept fn(this: *mut u8) {
     // SAFETY: C++ deletes the stream once, and allocated it with this size.
     unsafe { operator_delete(this, L::OutputStream_SIZE) }
-});
-
-/// A `TransactLogBufferStream`: a vptr and a buffer.
-#[repr(C)]
-struct LogBufferStream {
-    vptr: *const u8,
-    buffer: Buffer,
-}
-const _: () = {
-    assert!(size_of::<LogBufferStream>() == L::TransactLogBufferStream_SIZE);
-    assert!(core::mem::offset_of!(LogBufferStream, buffer) == L::TransactLogBufferStream_m_buffer);
-};
-
-impl LogBufferStream {
-    /// `m_buffer.data()`: null for an empty buffer that never had an array.
-    fn data(&self) -> *mut u8 {
-        // SAFETY: the buffer starts with its `unique_ptr<char[]>`, which is one pointer.
-        unsafe { core::ptr::from_ref(&self.buffer).cast::<*mut u8>().read() }
-    }
-
-    /// `transact_log_reserve(size, begin, end)`: room for `size` more bytes after `*begin`, which is
-    /// in the buffer. Both pointers are then in the new buffer.
-    fn reserve(&mut self, size: usize, begin: &mut *mut u8, end: &mut *mut u8) {
-        let used = (*begin as usize).wrapping_sub(self.data() as usize);
-        let Some(min_capacity) = used.checked_add(size) else {
-            crate::load_file::throw_buffer_size_overflow()
-        };
-        self.buffer.reserve(used, min_capacity); // Throws
-        let data = self.data();
-        *begin = data.wrapping_add(used);
-        *end = data.wrapping_add(self.buffer.as_slice().len());
-    }
-}
-const _: () = assert!(L::UtilBufferChar_m_data == 0);
-
-export!("_ZN5realm5_impl23TransactLogBufferStream20transact_log_reserveEmPPcS3_",
-    fn(this: &mut LogBufferStream, size: usize, begin: &mut *mut u8, end: &mut *mut u8) {
-        this.reserve(size, begin, end) // Throws
-    }
-);
-export!("_ZN5realm5_impl23TransactLogBufferStream19transact_log_appendEPKcmPPcS5_",
-    unsafe fn(this: &mut LogBufferStream, data: *const u8, size: usize, begin: &mut *mut u8, end: &mut *mut u8) {
-        this.reserve(size, begin, end); // Throws
-        // SAFETY: C++ passes `size` readable bytes, and the buffer now has room for them.
-        unsafe {
-            core::ptr::copy(data, *begin, size);
-            *begin = begin.add(size);
-        }
-    }
-);
-export!("_ZN5realm5_impl23TransactLogBufferStreamD1Ev", unsafe noexcept fn(this: *mut LogBufferStream) {
-    // SAFETY: C++ destroys the stream once.
-    unsafe { core::ptr::drop_in_place(&raw mut (*this).buffer) }
-});
-export!("_ZN5realm5_impl23TransactLogBufferStreamD0Ev", unsafe noexcept fn(this: *mut LogBufferStream) {
-    // SAFETY: C++ deletes the stream once, and allocated it with this size.
-    unsafe {
-        core::ptr::drop_in_place(&raw mut (*this).buffer);
-        operator_delete(this.cast(), L::TransactLogBufferStream_SIZE);
-    }
 });
 
 // --- Helpers -----------------------------------------------------------------------------------------

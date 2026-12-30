@@ -48,7 +48,5 @@ int_leaf!(
     KeyE,
     Key,
     |v| v,
-    |v| v,
-    "_ZTVN5realm9BPlusTreeINS_6ObjKeyEEE",
-    "_ZTVN5realm9BPlusTreeINS_6ObjKeyEE8LeafNodeE"
+    |v| v
 );

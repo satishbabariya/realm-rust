@@ -629,7 +629,7 @@ pub(crate) unsafe fn make_condition_node(t: *const u8, col: i64, c: C, v: V) -> 
                     } else if m.m_type == MT_TYPED_LINK {
                         let target = table_get_link_target(Table::from_ptr(t.cast_mut()), col);
                         let tt = crate::table_ref::const_table_ref_arrow(&target);
-                        if rd::<u32>(tt, L::Table_m_key) != m.w[1] as u32 {
+                        if crate::table::Table::from_ptr(tt).key() != m.w[1] as u32 {
                             // new ExpressionNode(std::make_unique<FalseExpression>())
                             let p = operator_new(L::ExpressionNode_SIZE);
                             let hg = HeapGuard(p, L::ExpressionNode_SIZE);
@@ -1000,7 +1000,7 @@ pub unsafe extern "C-unwind" fn query_in(q: *mut u8, col: i64, begin: *const Mix
                 let t = table_arrow(q);
                 let mut cond = [0u64; Q_SIZE / 8];
                 let c = cond.as_mut_ptr().cast::<u8>();
-                query_with_tv(c, rd(t, L::Table_m_own_ref), core::ptr::null_mut());
+                query_with_tv(c, crate::table::Table::from_ptr(t).own_ref(), core::ptr::null_mut());
                 let g = QueryGuard(c);
                 let mut it = begin;
                 while it != end {

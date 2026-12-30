@@ -11,6 +11,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::query_engine::strings::search_index_find_all;
 use crate::bplustree::TreeRef;
 use crate::table::Table;
 use super::elem::*;
@@ -440,8 +441,7 @@ pub(crate) unsafe fn lst_string_has_search_index(this: *const u8) -> bool {
 /// `ret` is writable vector storage and `this` a live `Columns<Lst<StringData>>`
 /// whose column has a search index.
 pub(crate) unsafe fn lst_string_find_all(ret: *mut CxxVec<8>, this: *const u8, value: Mixed) -> *mut CxxVec<8> {
-    // SAFETY: the caller's contract; `find_all` is slot 0x28 of `StringIndex`'s vtable
-    // with that signature, and `ret` is freed by the guard if a later call throws.
+    // SAFETY: the caller's contract. `ret` is freed by the guard if a later call throws.
     unsafe {
         ret.write(CxxVec::new());
         struct G(*mut CxxVec<8>);
@@ -456,9 +456,7 @@ pub(crate) unsafe fn lst_string_find_all(ret: *mut CxxVec<8>, this: *const u8, v
         let t = lm_target_table(cc_lm(this));
         let index = crate::table::index::get_string_index(Table::from_ptr(arrow(&t)), rd(this, CC_COL));
         // StringIndex::find_all(std::vector<ObjKey>&, Mixed, bool case_insensitive = false)
-        let vt: *const u8 = rd(index, 0);
-        let f: unsafe extern "C-unwind" fn(*const u8, *mut CxxVec<8>, Mixed, bool) = core::mem::transmute(rd::<*const u8>(vt, 0x28));
-        f(index, &mut result.0, value, false);
+        search_index_find_all(index, &mut result.0, value, false);
         for i in 0..result.0.len() {
             let mut ndxs = KeyVec(CxxVec::new());
             link_map_get_origin_objkeys(&mut ndxs.0, cc_lm(this), key_at(&result, i), 0);

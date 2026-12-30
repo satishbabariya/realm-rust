@@ -393,7 +393,7 @@ impl<E: SetElem> Set<E> {
         // SAFETY: this is a set, which was created. The data of the value is readable.
         unsafe {
             if let Some(replication) = self.base.replication() {
-                replication.set_insert(&self.set, ndx, E::to_mixed(value)); // Throws
+                replication.set_insert(&self.set.collection, ndx, E::to_mixed(value)); // Throws
             }
             E::do_insert(self, ndx, value); // Throws
         }
@@ -411,7 +411,7 @@ impl<E: SetElem> Set<E> {
         let Ok(ndx) = (unsafe { self.search(&value) }) else { return Pair { ndx: usize::MAX, ok: false } };
         if let Some(replication) = self.base.replication() {
             // SAFETY: this is a set. The data of the value is readable.
-            unsafe { replication.set_erase(&self.set, ndx, E::to_mixed(value)) } // Throws
+            replication.set_erase(&self.set.collection, ndx); // Throws
         }
         E::do_erase(self, ndx); // Throws
         self.base.bump_content_version();
@@ -427,7 +427,7 @@ impl<E: SetElem> Set<E> {
         unsafe {
             let ndx = self.search(&value).expect("the set has the link"); // Throws
             if let Some(replication) = self.base.replication() {
-                replication.set_erase(&self.set, ndx, E::to_mixed(value)); // Throws
+                replication.set_erase(&self.set.collection, ndx); // Throws
             }
             self.tree().erase(ndx); // Throws
         }
@@ -453,7 +453,7 @@ impl<E: SetElem> Set<E> {
             return;
         }
         if let Some(replication) = self.base.replication() {
-            replication.set_clear(&self.set); // Throws
+            replication.set_clear(&self.set.collection); // Throws
         }
         E::do_clear(self); // Throws
         self.base.bump_content_version();

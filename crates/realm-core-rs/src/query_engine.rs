@@ -23,6 +23,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::bpt::{construct_tree, Bpt, Tree};
+use crate::collection_parent::elem::I64;
+use crate::index_string::handle::{Index, Matches};
 use crate::bplustree::TreeRef;
 use crate::abi::array::ArrayPtr;
 use crate::abi::layout as L;
@@ -214,7 +217,7 @@ const _: () = assert!(L::Expression_collect_dependencies_VSLOT == 0x30 && L::Exp
 const _: () = assert!(L::Expression_clone_VSLOT == 0x48);
 
 // Cluster/Obj/Table offsets used by `ParentNode::match`.
-const _: () = assert!(L::Table_m_clusters == 0x360 && L::Obj_m_key == 0x10 && L::Obj_SIZE == 64);
+const _: () = assert!(L::Obj_m_key == 0x10 && L::Obj_SIZE == 64);
 const OBJ_MEM: usize = 0x18;
 const OBJ_ROW_NDX: usize = 0x28;
 
@@ -316,16 +319,13 @@ pub(crate) unsafe fn cluster_of(node: *const u8) -> *const u8 {
         (*pn(node)).cluster
     }
 }
-/// `Table::get_alloc()`: `m_alloc` is a `WrappedAllocator` embedded at the
-/// start of the table, so the allocator is the table address itself.
+/// `Table::get_alloc()`: a table starts with its allocator.
 #[inline]
 pub(crate) fn table_alloc(table: *const u8) -> *const u8 {
-    table.wrapping_add(L::Table_m_alloc)
+    table
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm9BPlusTreeIlE3getEm"]
-    fn bptree_int_get(this: *const u8, n: usize) -> i64;
     #[link_name = "_ZSt24__throw_out_of_range_fmtPKcz"]
     pub(crate) fn throw_out_of_range_fmt(fmt: *const u8, ...) -> !;
 }
@@ -1228,30 +1228,7 @@ pub(crate) unsafe fn opt_ie_ptr(opt: *mut u8) -> *mut u8 {
 /// `_Sp_counted_ptr<IntegerColumn*>`: vptr, use/weak counts, the pointer.
 const SP_COUNTED_PTR_SIZE: usize = 24;
 
-/// `FindRes`
-const FIND_RES_NOT_FOUND: i32 = 0;
-const FIND_RES_SINGLE: i32 = 1;
-const FIND_RES_COLUMN: i32 = 2;
-
-/// `InternalFindResult`
-#[repr(C)]
-struct InternalFindResult {
-    payload: i64,
-    start_ndx: usize,
-    end_ndx: usize,
-}
-const _: () = assert!(core::mem::size_of::<InternalFindResult>() == L::InternalFindResult_SIZE);
-const _: () = assert!(L::SearchIndex_m_root_array == 0x20 && L::SearchIndex_find_all_no_copy_VSLOT == 0x30);
-const _: () = assert!(L::BPlusTreeInt_SIZE == 0xc8);
-
-extern "C" {
-    fn realm_rs_qe_vt_integer_column() -> *const u8;
-    fn realm_rs_qe_vt_bpt_int_leaf() -> *const u8;
-}
-
-/// `new IntegerColumn(alloc, ref)`: the inline `BPlusTree<int64_t>(alloc)`
-/// constructor with `IntegerColumn`'s vptr, then `init_from_ref(ref)` when the
-/// ref is non-zero.
+/// `new IntegerColumn(alloc, ref)`
 ///
 /// # Safety
 ///
@@ -1260,31 +1237,12 @@ extern "C" {
 unsafe fn new_integer_column(alloc: *const u8, r: usize) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let p = operator_new(L::BPlusTreeInt_SIZE);
-        core::ptr::write_bytes(p, 0, L::BPlusTreeInt_SIZE);
-        wr::<*const u8>(p, L::BPlusTreeBase_m_alloc, alloc);
-        wr::<usize>(p, L::BPlusTreeBase_m_cached_leaf_begin, usize::MAX);
-        wr::<usize>(p, L::BPlusTreeBase_m_cached_leaf_end, usize::MAX);
-        let lv = realm_rs_qe_vt_bpt_int_leaf();
-        let leaf = p.add(L::BPlusTreeInt_m_leaf_cache);
-        wr::<*const u8>(leaf, 0, lv.add(L::BPlusTreeInt_LeafNode_VT_NODE));
-        wr::<*mut u8>(leaf, L::BPlusTreeNode_m_tree, p);
-        crate::abi::array::construct_array_at(
-            leaf.add(L::BPlusTreeInt_LeafNode_ARRAY_BASE),
-            lv.add(L::BPlusTreeInt_LeafNode_VT_ARRAY),
-            lv.add(L::BPlusTreeInt_LeafNode_VT_PARENT),
-            alloc,
-        );
-        wr::<*const u8>(leaf, L::BPlusTreeInt_LeafNode_PAYLOAD_BASE, lv.add(L::BPlusTreeInt_LeafNode_VT_PAYLOAD));
-        wr::<*const u8>(p, 0, realm_rs_qe_vt_integer_column().add(0x10));
+        let guard = HeapGuard(operator_new(I64::TREE_SIZE), I64::TREE_SIZE);
+        construct_tree::<I64>(guard.0, alloc);
         if r != 0 {
-            // A throw here leaks nothing in the oracle either: the
-            // `IntegerColumn` constructor's own cleanup frees the block.
-            let guard = HeapGuard(p, L::BPlusTreeInt_SIZE);
-            bptree_init_from_ref(TreeRef::from_ptr(p), r);
-            core::mem::forget(guard);
+            bptree_init_from_ref(TreeRef::from_ptr(guard.0), r);
         }
-        p
+        core::mem::ManuallyDrop::new(guard).0
     }
 }
 
@@ -1308,12 +1266,10 @@ pub unsafe extern "C-unwind" fn index_evaluator_init(this: *mut u8, index: *mut 
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         (*iev(this)).matching_keys = core::ptr::null();
-        let mut res = InternalFindResult { payload: 0, start_ndx: 0, end_ndx: 0 };
         (*iev(this)).last_start_key = NULL_KEY;
         (*iev(this)).results_start = 0;
-        let f: unsafe extern "C-unwind" fn(*const u8, Mixed, *mut InternalFindResult) -> i32 =
-            core::mem::transmute(vfn(index, L::SearchIndex_find_all_no_copy_VSLOT));
-        let fr = f(index, value, &mut res);
+        let index = Index::from_ptr(index.cast()).expect("the column has an index");
+        let matches = index.matches(value);
 
         // m_index_matches.reset();
         let cb: *mut u8 = (*iev(this)).index_matches_cb;
@@ -1321,15 +1277,13 @@ pub unsafe extern "C-unwind" fn index_evaluator_init(this: *mut u8, index: *mut 
         if !cb.is_null() {
             crate::db::sp_release(cb);
         }
-        match fr {
-            FIND_RES_SINGLE => {
-                (*iev(this)).actual_key = res.payload;
+        match matches {
+            Matches::One(key) => {
+                (*iev(this)).actual_key = key;
                 (*iev(this)).results_end = 1;
             }
-            FIND_RES_COLUMN => {
-                let root: *const u8 = rd(index, L::SearchIndex_m_root_array);
-                let alloc: *const u8 = rd(root, L::Array_m_alloc);
-                let col = new_integer_column(alloc, res.payload as usize);
+            Matches::Column { r#ref, start, end } => {
+                let col = new_integer_column(index.alloc(), r#ref);
                 // m_index_matches.reset(col): a new control block, then the old
                 // one (empty here) is released. If the control block cannot be
                 // allocated, shared_ptr's constructor deletes the column.
@@ -1337,7 +1291,7 @@ pub unsafe extern "C-unwind" fn index_evaluator_init(this: *mut u8, index: *mut 
                 impl Drop for ColGuard {
                     fn drop(&mut self) {
                         // SAFETY: the guard owns the new column until the `shared_ptr` takes it.
-                        unsafe { v_delete(self.0) }
+                        unsafe { TreeRef::from_ptr(self.0).delete() }
                     }
                 }
                 let guard = ColGuard(col);
@@ -1352,14 +1306,13 @@ pub unsafe extern "C-unwind" fn index_evaluator_init(this: *mut u8, index: *mut 
                 if !old.is_null() {
                     crate::db::sp_release(old);
                 }
-                (*iev(this)).results_start = res.start_ndx;
-                (*iev(this)).results_end = res.end_ndx;
-                (*iev(this)).actual_key = bptree_int_get(col, res.start_ndx);
+                (*iev(this)).results_start = start;
+                (*iev(this)).results_end = end;
+                (*iev(this)).actual_key = Tree::<I64>::from_ptr(col).get(start);
             }
-            FIND_RES_NOT_FOUND => {
+            Matches::None => {
                 (*iev(this)).results_end = 0;
             }
-            _ => {}
         }
         (*iev(this)).results_ndx = (*iev(this)).results_start;
     }
@@ -1403,7 +1356,7 @@ unsafe fn ie_get_internal(this: *const u8, ndx: usize) -> i64 {
         }
         let col: *const u8 = (*iev(this)).index_matches;
         if !col.is_null() {
-            return bptree_int_get(col, ndx);
+            return Tree::<I64>::from_ptr(col).get(ndx);
         }
         if (*iev(this)).results_end == 1 {
             return (*iev(this)).actual_key;
@@ -2061,16 +2014,4 @@ pub unsafe extern "C" fn expression_node_d0(this: *mut u8) {
 
 /// `ColumnType` values.
 pub(crate) mod ct {
-    pub(crate) const INT: i64 = 0;
-    pub(crate) const BOOL: i64 = 1;
-    pub(crate) const STRING: i64 = 2;
-    pub(crate) const BINARY: i64 = 4;
-    pub(crate) const MIXED: i64 = 6;
-    pub(crate) const TIMESTAMP: i64 = 8;
-    pub(crate) const FLOAT: i64 = 9;
-    pub(crate) const DOUBLE: i64 = 10;
-    pub(crate) const DECIMAL: i64 = 11;
-    pub(crate) const LINK: i64 = 12;
-    pub(crate) const OBJECT_ID: i64 = 15;
-    pub(crate) const UUID: i64 = 17;
 }

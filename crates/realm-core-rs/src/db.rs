@@ -26,14 +26,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::cell::{Cell, UnsafeCell};
+use core::cell::{OnceCell, Cell, UnsafeCell};
 use core::ffi::{c_char, CStr};
 use core::mem::{offset_of, MaybeUninit};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, PoisonError, Weak};
 
-use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::abi::vtable::{address_point, Slot};
 use crate::alloc_slab::SlabAlloc;
@@ -44,7 +43,7 @@ use crate::interprocess_condvar::InterprocessCondVar;
 use crate::libstdcxx::{CxxBox, Movable, StdString, VecCell};
 use crate::logger::{Logger, CAT_TRANSACTION};
 use crate::mutex::{InterprocessMutex, Mutex};
-use crate::replication::handle::Replication;
+use crate::replication::Replication;
 use crate::serializer::s_bytes;
 use crate::throw::Class;
 use crate::to_string::with_built;
@@ -151,7 +150,7 @@ pub struct Db {
     transaction_count: Cell<i32>,
     alloc: SlabAlloc,
     /// The `Replication` that this owns, or null.
-    history: Cell<*mut u8>,
+    history: OnceCell<Box<Replication>>,
     version_manager: MemberCell<Option<VersionManagerBox>>,
     marker_observer: MemberCell<Option<CxxBox<EncryptionMarkerObserver>>>,
     replication: Cell<*const Replication>,
@@ -323,25 +322,9 @@ impl Db {
         self.weak_this.get().lock().unwrap_or_else(|| throw_bad_weak_ptr())
     }
 
-    /// `m_history = std::move(history)`: deletes the old one.
-    ///
-    /// # Safety
-    /// `history` must be null or a `Replication` from `new`, which this owns now. The old one is not
-    /// used again.
-    unsafe fn set_history(&self, history: *mut u8) {
-        // SAFETY: same contract.
-        unsafe { delete_replication(self.history.replace(history)) }
-    }
-}
-
-/// `delete replication`
-///
-/// # Safety
-/// `replication` must be null or a `Replication` from `new`, and is not used again.
-unsafe fn delete_replication(replication: *mut u8) {
-    if !replication.is_null() {
-        // SAFETY: same contract. The deleting destructor is the second function.
-        unsafe { vtable_fn::<unsafe extern "C-unwind" fn(*mut u8)>(replication, 8)(replication) }
+    /// The address of the allocator.
+    pub(crate) fn alloc_ptr(&self) -> *const u8 {
+        core::ptr::from_ref(&self.alloc).cast()
     }
 }
 

@@ -1,13 +1,16 @@
 //! `StringIndex` for the table that owns it.
 
+use crate::cluster::leaf::Leaf;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 
-use super::{construct_index_array, fulltext, rtti, ClusterColumn, OwnedArray, StringIndex};
-use crate::abi::array::{vtable_fn, ArrayPtr};
+use super::find::FindRes;
+use super::{fulltext, ClusterColumn, InternalFindResult, OwnedArray, StringIndex};
+use crate::abi::array::{construct_array_at, ArrayPtr};
 use crate::abi::layout as L;
 use crate::collection_parent::elem::StrE;
 use crate::cxx::operator_new;
+use crate::libstdcxx::StdVec;
 use crate::lst::Lst;
 use crate::types::{Mixed, StringData};
 
@@ -24,7 +27,7 @@ impl Storage {
         let this = self.0;
         core::mem::forget(self);
         // SAFETY: the storage is that of an index.
-        unsafe { this.write(StringIndex { vptr: rtti::string_index_vptr(), column, root_array: array, array }) };
+        unsafe { this.write(StringIndex { column, array }) };
         this
     }
 }
@@ -33,6 +36,14 @@ impl Drop for Storage {
         // SAFETY: the storage is from `operator new` with this size, and has no index.
         unsafe { crate::cxx::operator_delete(self.0.cast(), size_of::<StringIndex>()) }
     }
+}
+
+/// The objects that have a value.
+pub(crate) enum Matches {
+    None,
+    One(i64),
+    /// Elements `start..end` of the integer tree at `ref`.
+    Column { r#ref: usize, start: usize, end: usize },
 }
 
 /// The `StringIndex` accessor of a column, which a table owns.
@@ -72,7 +83,7 @@ impl<'a> Index<'a> {
         // SAFETY: same contract.
         unsafe {
             let array = operator_new(L::Array_SIZE); // Throws
-            construct_index_array(array, alloc);
+            construct_array_at(array, alloc);
             let array = ArrayPtr(array);
             let this = storage.init(column, array);
             array.init_from_ref(r#ref);
@@ -88,13 +99,13 @@ impl<'a> Index<'a> {
     pub(crate) unsafe fn delete(this: *mut StringIndex) {
         if !this.is_null() {
             // SAFETY: same contract.
-            unsafe { rtti::string_index_d0(this) }
+            unsafe { super::delete_index(this) }
         }
     }
 
     fn root(self) -> ArrayPtr {
         // SAFETY: the index is alive.
-        unsafe { (*self.0.as_ptr()).root_array }
+        unsafe { (*self.0.as_ptr()).array }
     }
 
     /// `get_ref()`
@@ -139,11 +150,8 @@ impl<'a> Index<'a> {
 
     /// `set(ObjKey, const Mixed&)`: replaces the entry of an object.
     pub(crate) fn set(self, key: i64, value: &Mixed) {
-        let this = self.0.as_ptr().cast::<u8>();
-        // SAFETY: the index is attached. This is the slot of the function, with its parameters.
-        unsafe {
-            vtable_fn::<unsafe extern "C-unwind" fn(*mut u8, i64, &Mixed)>(this, 0x18)(this, key, value) // Throws
-        }
+        // SAFETY: the index is attached.
+        unsafe { fulltext::set(self.0.as_ptr(), key, value) } // Throws
     }
 
     /// `erase_string(ObjKey, StringData)`
@@ -180,6 +188,39 @@ impl<'a> Index<'a> {
         (key != super::NULL_KEY).then_some(key)
     }
 
+    /// `find_all(result, value, case_insensitive)`: adds the keys to `result`.
+    ///
+    /// # Safety
+    /// The data of a string or binary `value` must be readable.
+    pub(crate) unsafe fn find_all(self, result: &mut StdVec<i64>, value: Mixed, case_insensitive: bool) {
+        // SAFETY: the index is attached. Same contract for the value.
+        unsafe { super::find::si_find_all(self.0.as_ptr(), result, value, case_insensitive.into()) } // Throws
+    }
+
+    /// `find_all_no_copy(value, result)`
+    ///
+    /// # Safety
+    /// The data of a string or binary `value` must be readable.
+    pub(crate) unsafe fn matches(self, value: Mixed) -> Matches {
+        let mut found = InternalFindResult::default();
+        // SAFETY: the index is attached. Same contract for the value.
+        match unsafe { super::find::si_find_all_no_copy(self.0.as_ptr(), value, &mut found) } {
+            FindRes::NotFound => Matches::None,
+            FindRes::Single => Matches::One(found.payload),
+            FindRes::Column => Matches::Column {
+                r#ref: found.payload as usize,
+                start: found.start_ndx,
+                end: found.end_ndx,
+            },
+        }
+    }
+
+    /// The allocator that has the nodes of the index.
+    pub(crate) fn alloc(self) -> *const u8 {
+        // SAFETY: the array of the index is constructed.
+        unsafe { self.root().alloc_ptr() }
+    }
+
     /// `has_duplicate_values()`
     pub(crate) fn has_duplicate_values(self) -> bool {
         // SAFETY: the index is attached.
@@ -190,7 +231,7 @@ impl<'a> Index<'a> {
     ///
     /// # Safety
     /// As for [`fulltext::insert_bulk`].
-    pub(crate) unsafe fn insert_bulk(self, keys: *const u8, key_offset: u64, len: usize, values: *const u8) {
+    pub(crate) unsafe fn insert_bulk(self, keys: *const u8, key_offset: u64, len: usize, values: Leaf<'_>) {
         // SAFETY: same contract.
         unsafe { fulltext::insert_bulk(self.0.as_ptr(), keys, key_offset, len, values) } // Throws
     }
@@ -199,7 +240,7 @@ impl<'a> Index<'a> {
     ///
     /// # Safety
     /// As for [`fulltext::insert_bulk_list`].
-    pub(crate) unsafe fn insert_bulk_list(self, keys: *const u8, key_offset: u64, len: usize, refs: *mut u8) {
+    pub(crate) unsafe fn insert_bulk_list(self, keys: *const u8, key_offset: u64, len: usize, refs: ArrayPtr) {
         // SAFETY: same contract.
         unsafe { fulltext::insert_bulk_list(self.0.as_ptr(), keys, key_offset, len, refs) } // Throws
     }

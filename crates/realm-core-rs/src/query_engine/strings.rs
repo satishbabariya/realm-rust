@@ -6,11 +6,11 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::index_string::handle::Index;
 use crate::table::Table;
 use super::*;
 use crate::cxx::operator_new_array;
 use crate::unicode::StringDataV;
-use crate::node::array_payload_d2;
 use crate::query::strings::string_node_base_describe as string_node_base_describe_ext;
 use crate::query_expression::link_map::link_map_get_origin_objkeys;
 pub(crate) use crate::table::index::is_enumerated as table_is_enumerated;
@@ -77,7 +77,6 @@ pub(crate) const PE_TYPE: usize = 32;
 pub(crate) const PE_TYPE_KEY: i32 = 1;
 const _: () = assert!(ECK_SIZE == 48 && ECK_INDEX == 8 && L::PathElement_SIZE == 40);
 
-const _: () = assert!(L::SearchIndex_find_all_VSLOT == 0x28);
 
 extern "C-unwind" {
     #[link_name = "_ZNKSt8__detail20_Prime_rehash_policy14_M_need_rehashEmmm"]
@@ -669,7 +668,7 @@ pub(crate) unsafe fn leaf_reset(this: *mut u8) {
     unsafe {
         if rd::<u8>(this, SB_LEAF_ENGAGED) != 0 {
             wr::<u8>(this, SB_LEAF_ENGAGED, 0);
-            crate::array_string::rtti::dtor_d1(leaf(this));
+            crate::array_string::drop_in_place(leaf(this));
         }
     }
 }
@@ -704,7 +703,7 @@ pub(crate) unsafe fn string_base_cluster_changed(this: *mut u8) {
         leaf_reset(this);
         crate::array_string::ctor_c1(leaf(this), alloc);
         wr::<u8>(this, SB_LEAF_ENGAGED, 1);
-        crate::cluster::Cluster::from_ptr(cluster_of(this)).init_leaf(cond_col(this), leaf(this));
+        crate::cluster::Cluster::from_ptr(cluster_of(this)).init_leaf(cond_col(this), crate::cluster::leaf::Leaf::from_ptr(leaf(this), crate::cluster::leaf::Kind::String));
     }
 }
 
@@ -1264,7 +1263,7 @@ pub unsafe extern "C-unwind" fn string_node_equal_ins_describe_condition(ret: *m
     }
 }
 
-/// `index->find_all(result, value, case_insensitive)` (virtual)
+/// `index->find_all(result, value, case_insensitive)` 
 ///
 /// # Safety
 ///
@@ -1273,9 +1272,8 @@ pub unsafe extern "C-unwind" fn string_node_equal_ins_describe_condition(ret: *m
 pub(crate) unsafe fn search_index_find_all(index: *mut u8, result: *mut CxxVec<8>, value: Mixed, case_insensitive: bool) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let f: unsafe extern "C-unwind" fn(*const u8, *mut CxxVec<8>, Mixed, bool) =
-            core::mem::transmute(vfn(index, L::SearchIndex_find_all_VSLOT));
-        f(index, result, value, case_insensitive)
+        let index = Index::from_ptr(index.cast()).expect("the column has an index");
+        index.find_all(&mut *result.cast(), value, case_insensitive)
     }
 }
 
@@ -1473,7 +1471,6 @@ pub(crate) unsafe fn eck_destroy(p: *mut u8) {
 pub(crate) unsafe fn link_map_destroy(p: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        link_map_leaf_destroy(p);
         (*(p.add(LM_TABLES) as *mut CxxVec<16>)).free_storage();
         (*(p.add(LM_TYPES) as *mut CxxVec<4>)).free_storage();
         let keys = &mut *(p.add(LM_KEYS) as *mut CxxVec<ECK_SIZE>);
@@ -1887,24 +1884,6 @@ pub(crate) unsafe fn util_format_printables(ret: *mut u8, fmt: &core::ffi::CStr,
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         crate::to_string::format(ret, fmt.as_ptr().cast(), values.cast(), n);
-    }
-}
-
-/// Destroys `LinkMap::m_leaf`'s engaged alternative.
-///
-/// # Safety
-///
-/// `p` points to a live `LinkMap`.
-pub(crate) unsafe fn link_map_leaf_destroy(p: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        match rd::<u32>(p, LM_LEAF_INDEX) {
-            // ArrayKey, ArrayList, ArrayBacklink: ArrayPayload first.
-            1 | 3 | 4 => array_payload_d2(p.add(LM_LEAF)),
-            // ArrayInteger: ArrayPayload after the Array base.
-            2 => array_payload_d2(p.add(LM_LEAF + L::Array_SIZE)),
-            _ => {}
-        }
     }
 }
 

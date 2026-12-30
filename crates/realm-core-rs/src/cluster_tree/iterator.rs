@@ -1,10 +1,9 @@
 //! `ClusterTree::Iterator`
 
 use core::cell::{Cell, UnsafeCell};
-use core::mem::{offset_of, MaybeUninit};
+use core::mem::{MaybeUninit};
 
 use super::ClusterTree;
-use crate::abi::layout as L;
 use crate::cluster::{Cluster, IteratorState};
 use crate::error_codes::code;
 use crate::obj::{Obj, State, NULL_KEY};
@@ -30,18 +29,6 @@ pub struct TreeIterator {
     leaf_start_pos: Cell<usize>,
     obj: UnsafeCell<Obj>,
 }
-const _: () = {
-    assert!(size_of::<TreeIterator>() == L::ClusterTreeIterator_SIZE);
-    assert!(offset_of!(TreeIterator, storage_version) == L::ClusterTreeIterator_m_storage_version);
-    assert!(offset_of!(TreeIterator, leaf) == L::ClusterTreeIterator_m_leaf);
-    assert!(offset_of!(TreeIterator, state) == L::ClusterTreeIterator_m_state);
-    assert!(offset_of!(TreeIterator, instance_version) == L::ClusterTreeIterator_m_instance_version);
-    assert!(offset_of!(TreeIterator, key) == L::ClusterTreeIterator_m_key);
-    assert!(offset_of!(TreeIterator, leaf_invalid) == L::ClusterTreeIterator_m_leaf_invalid);
-    assert!(offset_of!(TreeIterator, position) == L::ClusterTreeIterator_m_position);
-    assert!(offset_of!(TreeIterator, leaf_start_pos) == L::ClusterTreeIterator_m_leaf_start_pos);
-    assert!(offset_of!(TreeIterator, obj) == L::ClusterTreeIterator_m_obj);
-};
 
 /// `throw StaleAccessor(message)`
 #[cold]
