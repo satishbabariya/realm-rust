@@ -11,8 +11,9 @@ use core::mem::{size_of, MaybeUninit};
 use super::collection::{from_reference, put, resolve_in, size, CollectionHandle};
 use super::conversion::{check_value_assignable, from_capi, to_capi, RealmValue, RLM_TYPE_STRING};
 use super::handles::{
-    new_object, new_results_handle, NewHandle, Ptr, RealmHandle, ResultsHandle, StackResults, WrapC,
+    new_results_handle, NewHandle, RealmHandle, ResultsHandle, StackResults, WrapC,
 };
+use super::object::ObjectHandle;
 use super::wrap_err;
 use crate::array_string_short::StringData;
 use crate::object_store::collection::{Accessor, Dictionary, List};
@@ -137,13 +138,12 @@ pub(crate) unsafe extern "C-unwind" fn realm_dictionary_insert(
 /// # Safety
 /// The key must be readable.
 #[no_mangle]
-pub(crate) unsafe extern "C-unwind" fn realm_dictionary_insert_embedded(dict: &DictionaryHandle, key: RealmValue) -> *mut u8 {
+pub(crate) unsafe extern "C-unwind" fn realm_dictionary_insert_embedded(dict: &DictionaryHandle, key: RealmValue) -> Option<Box<ObjectHandle>> {
     // SAFETY: same contract. The object is one of this realm.
     wrap_err(|| unsafe {
         let obj = dict.value.insert_embedded(string_key(&key)); // Throws
-        Ptr(new_object(dict.value.realm(), &obj)) // Throws
+        Some(ObjectHandle::for_object(dict.value.realm(), obj)) // Throws
     })
-    .0
 }
 
 /// The nested collection at a key.
@@ -227,16 +227,15 @@ pub(crate) unsafe extern "C-unwind" fn realm_dictionary_get_dictionary(
 /// # Safety
 /// The key must be readable.
 #[no_mangle]
-pub(crate) unsafe extern "C-unwind" fn realm_dictionary_get_linked_object(dict: &DictionaryHandle, key: RealmValue) -> *mut u8 {
+pub(crate) unsafe extern "C-unwind" fn realm_dictionary_get_linked_object(dict: &DictionaryHandle, key: RealmValue) -> Option<Box<ObjectHandle>> {
     // SAFETY: same contract. The object is one of this realm.
     wrap_err(|| unsafe {
         let obj = dict.value.object(string_key(&key)); // Throws
         if obj.table_ref().table.is_null() {
-            return Ptr::default();
+            return None;
         }
-        Ptr(new_object(dict.value.realm(), &obj)) // Throws
+        Some(ObjectHandle::for_object(dict.value.realm(), obj)) // Throws
     })
-    .0
 }
 
 /// `bool realm_dictionary_erase(realm_dictionary_t*, realm_value_t key, bool* out_erased)`:

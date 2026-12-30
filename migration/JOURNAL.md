@@ -7135,6 +7135,18 @@ and callbacks, with two instances of the same realm and a frozen one. With `auto
 - `realm_is_frozen` for a handle that was resolved after its object was deleted reads a null realm.
 - `realm_equals` and `realm_create_thread_safe_reference` for a handle that is not valid: the exception is not caught.
 
+`objects_probe.cpp` covers objects: creating, finding, reading, writing, linking and deleting them, and what their
+handles do. **It leaves out, for C++ bugs:**
+- Changing a string, or a mixed value, through a handle outside of a write transaction can free the old value before it
+  throws. That damaged the memory in about 1 of 500 runs.
+- `realm_get_values` for a property with linking objects crashes.
+- A thread-safe reference to an object that was deleted gives a handle without a realm. Later calls do not check that.
+  The Rust `Object` does, and reports an error.
+- A frozen realm keeps its version only once something is read from it.
+- A link in a mixed property to an object that is deleted later damages the memory.
+- `realm_get_linked_object` does not check the type of the property.
+- `realm_list_get_property` and the same for sets and dictionaries stop the process: they are not implemented.
+
 ## Lists, sets and dictionaries as ordinary Rust types (milestone 3)
 
 `object_store::{Collection, List, Set, Dictionary}` and their C API handles have no C++ layout any more. No C++ code
@@ -7148,6 +7160,20 @@ can use them: the unwind probe makes a `Results` where it had a `List`, and the 
   handle have other sizes than in C++, so the heap has other old bytes. All other bytes, the free list and the file
   size must still be the same, and `make determinism-check` still compares all bytes.
 - A `PathElement` can point into itself (short strings), so `results_get_nested` makes it in place.
+
+## Objects as an ordinary Rust type (milestone 3)
+
+`realm::Object`, `realm_object_t` and the references to one have no C++ layout any more.
+
+- **The class is looked up when it is needed.** C++ keeps a pointer into the schema of the realm, which dangles if the
+  schema changes. `Object` keeps the table key. Only an error message, a thread-safe reference and
+  `realm_get_value_by_property_index` need the class.
+- The exception classes of `object.cpp` are gone. The C API shows only the code and the message of an exception, so
+  `LogicError` with the same two is enough. `Object::property_for_name`, `validate_property_for_setter` and
+  `CreatePolicy` are gone too: only the C++ object accessor used them.
+- `_realm_object_from_native_copy` and `_move` take what `_realm_object_get_native_ptr` returned. They cannot take a C++
+  `Object`. They still check the size, which is the same as before (0x68).
+- The unwind probe tests the notifier of an object without the object (`ObjectCallbacks`).
 
 ## A random query probe (milestone 3, query side, tests first)
 

@@ -12266,6 +12266,7 @@ static void index_set_checks()
 }
 
 // ---- object-store/impl/object_notifier.cpp ----------------------------------
+#include <realm/object-store/impl/object_notifier.hpp>
 #include <realm/object-store/object.hpp>
 #include <realm/object-store/impl/realm_coordinator.hpp>
 
@@ -12297,6 +12298,27 @@ static std::string on_changes(const realm::CollectionChangeSet& c)
         s += std::to_string(k & 0xffff) + ":" + std::to_string(n) + " ";
     return s + "}";
 }
+
+/// The notifier of an `Object`, which is a Rust type in the hybrid.
+struct ObjectCallbacks {
+    std::shared_ptr<realm::_impl::ObjectNotifier> notifier;
+
+    ObjectCallbacks(const std::shared_ptr<realm::Realm>& realm, const realm::Obj& obj)
+        : notifier(std::make_shared<realm::_impl::ObjectNotifier>(realm, obj))
+    {
+        realm::_impl::RealmCoordinator::register_notifier(notifier);
+    }
+    ~ObjectCallbacks()
+    {
+        notifier->unregister();
+    }
+    realm::NotificationToken add_notification_callback(realm::CollectionChangeCallback callback,
+                                                       std::optional<realm::KeyPathArray> key_paths = std::nullopt)
+    {
+        uint64_t token = notifier->add_callback(std::move(callback), std::move(key_paths));
+        return realm::NotificationToken(notifier, token);
+    }
+};
 
 static void object_notifier_checks()
 {
@@ -12355,16 +12377,16 @@ static void object_notifier_checks()
             };
         };
         alloc_begin();
-        Object o1(realm, a1);
+        ObjectCallbacks o1(realm, a1);
         NotificationToken t1 = o1.add_notification_callback(cb("o1 all"));
         alloc_end("add callback");
         NotificationToken t1v = o1.add_notification_callback(cb("o1 v"), KeyPathArray{{{ta->get_key(), cv}}});
         util::LogCategory::notification.set_default_level_threshold(util::Logger::Level::debug);
         rec->set_level_threshold(util::Logger::Level::debug);
-        Object o2(realm, a2);
+        ObjectCallbacks o2(realm, a2);
         NotificationToken t2 = o2.add_notification_callback(cb("o2 link.x"),
                                                             KeyPathArray{{{ta->get_key(), cl}, {tb->get_key(), cx}}});
-        Object o3(realm, a3);
+        ObjectCallbacks o3(realm, a3);
         NotificationToken t3 = o3.add_notification_callback(cb("o3 all"));
         std::printf("    created: %s\n", rec->created.c_str());
         log.clear();
@@ -12969,8 +12991,8 @@ static void collection_notifier_checks()
         Results all_p(realm, tp);
         Results sorted_p = Results(realm, tp).sort({{"n", false}});
         Results lst = results_of(realm, as[0], ci);
-        Object obj(realm, as[1]);
-        Object obj_f(realm, as[2]);
+        ObjectCallbacks obj(realm, as[1]);
+        ObjectCallbacks obj_f(realm, as[2]);
 
         util::LogCategory::storage.set_default_level_threshold(util::Logger::Level::trace);
         util::LogCategory::notification.set_default_level_threshold(util::Logger::Level::trace);
@@ -13873,257 +13895,6 @@ extern "C" unsigned int _ZNSt13random_device9_M_getvalEv(void* self)
     using F = unsigned int (*)(void*);
     static F next = reinterpret_cast<F>(dlsym(RTLD_NEXT, "_ZNSt13random_device9_M_getvalEv"));
     return next(self);
-}
-
-// object.cpp: realm::Object construction, copy/move, freeze, the attachment
-// and setter checks, the CreatePolicy constants and the six exception
-// classes the unit defines.
-// Object::property_for_name is private: reach it through the explicit
-// instantiation access rule.
-using ObjectPropForName = const realm::Property& (realm::Object::*)(realm::StringData) const;
-template <ObjectPropForName M>
-struct ObjectPropForNameRob {
-    friend ObjectPropForName object_prop_for_name_ptr() { return M; }
-};
-ObjectPropForName object_prop_for_name_ptr();
-template struct ObjectPropForNameRob<&realm::Object::property_for_name>;
-using ObjectValidateSetter = void (realm::Object::*)(const realm::Property&) const;
-template <ObjectValidateSetter M>
-struct ObjectValidateSetterRob {
-    friend ObjectValidateSetter object_validate_setter_ptr() { return M; }
-};
-ObjectValidateSetter object_validate_setter_ptr();
-template struct ObjectValidateSetterRob<&realm::Object::validate_property_for_setter>;
-using ObjectSchemaMember = const realm::ObjectSchema* realm::Object::*;
-template <ObjectSchemaMember M>
-struct ObjectSchemaMemberRob {
-    friend ObjectSchemaMember object_schema_member_ptr() { return M; }
-};
-ObjectSchemaMember object_schema_member_ptr();
-template struct ObjectSchemaMemberRob<&realm::Object::m_object_schema>;
-
-template <typename E>
-static void object_exc_report(const char* what, const E& e)
-{
-    std::printf("    %s: code %d what \"%s\"\n", what, int(e.code()), e.what());
-}
-
-static void object_print(const char* what, const realm::Object& o)
-{
-    std::printf("    %s: valid %d key %lld schema %s realm %d frozen %d\n", what, int(o.get_obj().is_valid()),
-                (long long)o.get_obj().get_key().value, o.is_valid() ? o.get_object_schema().name.c_str() : "-",
-                int(bool(o.get_realm())), o.get_realm() ? int(o.is_frozen()) : -1);
-}
-
-static void object_checks()
-{
-    using namespace realm;
-    std::printf("object:\n");
-    std::printf("    policies: skip %d%d%d%d force %d%d%d%d all %d%d%d%d modified %d%d%d%d link %d%d%d%d\n",
-                CreatePolicy::Skip.create, CreatePolicy::Skip.copy, CreatePolicy::Skip.update, CreatePolicy::Skip.diff,
-                CreatePolicy::ForceCreate.create, CreatePolicy::ForceCreate.copy, CreatePolicy::ForceCreate.update,
-                CreatePolicy::ForceCreate.diff, CreatePolicy::UpdateAll.create, CreatePolicy::UpdateAll.copy,
-                CreatePolicy::UpdateAll.update, CreatePolicy::UpdateAll.diff, CreatePolicy::UpdateModified.create,
-                CreatePolicy::UpdateModified.copy, CreatePolicy::UpdateModified.update,
-                CreatePolicy::UpdateModified.diff, CreatePolicy::SetLink.create, CreatePolicy::SetLink.copy,
-                CreatePolicy::SetLink.update, CreatePolicy::SetLink.diff);
-
-    // Each exception with short (SSO) and long (heap) arguments; the
-    // InvalidatedObject message grows past its reservation at every length.
-    for (std::string ty : {"A", "Short", "ElevenChars", "FourteenChars!", "ExactlyFifteen!", "TypeWithAName24Chars____",
-                           "AVeryLongObjectTypeNameThatNeedsTheHeap"}) {
-        std::string prop = ty.size() > 10 ? "a_property_name_on_the_heap" : "p";
-        alloc_begin();
-        {
-            InvalidatedObjectException e(ty);
-            object_exc_report("invalidated", e);
-            std::printf("      object_type %s\n", e.object_type.c_str());
-        }
-        alloc_end("invalidated");
-        alloc_begin();
-        {
-            InvalidPropertyException e(ty, prop);
-            object_exc_report("invalid property", e);
-            std::printf("      %s.%s\n", e.object_type.c_str(), e.property_name.c_str());
-            MissingPropertyValueException e2(ty, prop);
-            object_exc_report("missing value", e2);
-            MissingPrimaryKeyException e3(ty);
-            object_exc_report("missing pk", e3);
-            std::printf("      %s\n", e3.object_type.c_str());
-            ReadOnlyPropertyException e4(ty, prop);
-            object_exc_report("read only", e4);
-            ModifyPrimaryKeyException e5(ty, prop);
-            object_exc_report("modify pk", e5);
-            std::printf("      %s.%s\n", e5.object_type.c_str(), e5.property_name.c_str());
-        }
-        alloc_end("format exceptions");
-    }
-    // Thrown and caught through each base: the D0/D1 destructors and typeinfo.
-    alloc_begin();
-    try {
-        throw MissingPropertyValueException("ThrownType", "thrown_property_name_long");
-    }
-    catch (const LogicError& e) {
-        std::printf("    caught as LogicError: %s\n", e.what());
-    }
-    try {
-        throw ReadOnlyPropertyException("T", "p");
-    }
-    catch (const ReadOnlyPropertyException& e) {
-        std::printf("    caught as ReadOnly: %s.%s\n", e.object_type.c_str(), e.property_name.c_str());
-    }
-    {
-        auto* heap = new InvalidPropertyException("HeapType", "heap_property_name_long");
-        std::unique_ptr<Exception> owner(heap);
-        std::printf("    heap: %s\n", owner->what());
-    }
-    alloc_end("throw/catch/delete");
-
-    char tmpl[] = "/tmp/robjXXXXXX";
-    std::string dir = mkdtemp(tmpl);
-    RealmConfig cfg;
-    cfg.path = dir + "/obj.realm";
-    cfg.schema = Schema{
-        {"Person",
-         {{"id", PropertyType::Int, Property::IsPrimary{true}},
-          {"name", PropertyType::String},
-          {"pet", PropertyType::Object | PropertyType::Nullable, "Pet"}}},
-        {"Pet", {{"kind", PropertyType::String}}},
-    };
-    cfg.schema_version = 0;
-    cfg.automatic_change_notifications = false;
-    cfg.scheduler = util::Scheduler::make_dummy();
-    {
-        auto realm = Realm::get_shared_realm(cfg);
-        RealmConfig cfg2 = cfg;
-        cfg2.scheduler = util::Scheduler::make_dummy();
-        auto holder = Realm::get_shared_realm(cfg2);
-        auto& group = realm->read_group();
-        TableRef tp = group.get_table("class_Person");
-        TableRef tq = group.get_table("class_Pet");
-        ColKey cname = tp->get_column_key("name"), cpet = tp->get_column_key("pet");
-        realm->begin_transaction();
-        Obj q1 = tq->create_object().set(tq->get_column_key("kind"), "cat");
-        Obj p1 = tp->create_object_with_primary_key(1).set(cname, "one").set(cpet, q1.get_key());
-        Obj p2 = tp->create_object_with_primary_key(2).set(cname, "two");
-        Obj p3 = tp->create_object_with_primary_key(3).set(cname, "three");
-        realm->commit_transaction();
-        const ObjectSchema& person = *realm->schema().find("Person");
-
-        alloc_begin();
-        Object d;
-        object_print("default", d);
-        Object a(realm, p1);
-        object_print("from obj", a);
-        Object b(realm, "Person", p2.get_key());
-        object_print("by type+key", b);
-        Object c(realm, "Person", size_t(2));
-        object_print("by type+index", c);
-        Object l(realm, ObjLink(tq->get_key(), q1.get_key()));
-        object_print("by link", l);
-        Object s(realm, person, p3, p1, cpet);
-        object_print("schema+parent", s);
-        Object detached(realm, Obj());
-        std::printf("    detached schema null: %d\n", int(detached.*object_schema_member_ptr() == nullptr));
-        alloc_end("constructors");
-        std::printf("    realm use count: %ld\n", realm.use_count());
-
-        // A notifier on `a`: copies drop it, moves carry it, assignment resets.
-        auto cb = [](CollectionChangeSet) {};
-        NotificationToken tok = a.add_notification_callback(cb);
-        alloc_begin();
-        {
-            Object copy(a);
-            object_print("copy", copy);
-            Object moved(std::move(copy));
-            object_print("moved", moved);
-            object_print("moved-from", copy);
-            Object assigned;
-            assigned = a;
-            object_print("copy assigned", assigned);
-            assigned = std::move(moved);
-            object_print("move assigned", assigned);
-            assigned = assigned;
-            object_print("self assigned", assigned);
-        }
-        alloc_end("copy/move");
-        std::printf("    realm use count: %ld\n", realm.use_count());
-        alloc_begin();
-        {
-            Object taker(realm, p3);
-            NotificationToken tok2 = taker.add_notification_callback(cb);
-            Object other(realm, p2);
-            other = std::move(taker);
-            object_print("took notifier", other);
-            Object reset_by_copy(realm, p2);
-            NotificationToken tok3 = reset_by_copy.add_notification_callback(cb);
-            reset_by_copy = b;
-            object_print("reset by copy", reset_by_copy);
-            // A reset handle makes the next callback build a fresh notifier.
-            NotificationToken tok4 = reset_by_copy.add_notification_callback(cb);
-        }
-        alloc_end("notifier handles");
-
-        // freeze: the frozen realm and its import of the object.
-        {
-            auto frozen = realm->freeze();
-            std::printf("    use_count before freeze %ld\n", long(frozen.use_count()));
-            Object f = a.freeze(frozen);
-            std::printf("    use_count after freeze %ld\n", long(frozen.use_count()));
-            object_print("frozen", f);
-            std::printf("    source frozen %d\n", int(a.is_frozen()));
-        }
-
-        // Checks: property lookup, setter validation and attachment.
-        alloc_begin();
-        std::printf("    property name: %s\n", (a.*object_prop_for_name_ptr())("name").name.c_str());
-        for (const char* missing : {"nope", "a_missing_property_with_a_long_name"}) {
-            try {
-                (a.*object_prop_for_name_ptr())(missing);
-            }
-            catch (const InvalidPropertyException& e) {
-                object_exc_report("property_for_name", e);
-            }
-        }
-        alloc_end("property_for_name");
-        alloc_begin();
-        const Property& pk = *person.property_for_name("id");
-        const Property& name = *person.property_for_name("name");
-        try {
-            (a.*object_validate_setter_ptr())(name);
-        }
-        catch (const std::exception& e) {
-            std::printf("    setter outside write: %s\n", e.what());
-        }
-        realm->begin_transaction();
-        (a.*object_validate_setter_ptr())(name);
-        std::printf("    setter in write ok\n");
-        try {
-            (a.*object_validate_setter_ptr())(pk);
-        }
-        catch (const ModifyPrimaryKeyException& e) {
-            object_exc_report("setter on pk", e);
-        }
-        tp->remove_object(p3.get_key());
-        try {
-            s.verify_attached();
-        }
-        catch (const InvalidatedObjectException& e) {
-            object_exc_report("verify_attached", e);
-        }
-        try {
-            (s.*object_validate_setter_ptr())(name);
-        }
-        catch (const InvalidatedObjectException& e) {
-            object_exc_report("setter on deleted", e);
-        }
-        realm->cancel_transaction();
-        alloc_end("checks");
-        a.verify_attached();
-        std::printf("    attached ok\n");
-        tok = {};
-    }
-    util::try_remove_dir_recursive(dir);
 }
 
 // ---- object-store/schema.cpp --------------------------------------------------
@@ -21007,7 +20778,8 @@ static void c_api_config_checks()
 
 // c_api/object.cpp: object lookup and creation, the value getters and
 // setters (validated before any write), embedded objects, links, nested
-// collections, native pointers, resolve_in and thread safe references.
+// collections, resolve_in and thread safe references.
+// The handles are Rust types in the hybrid, so the allocations are not compared.
 static void c_api_object_checks()
 {
     using namespace realm;
@@ -21076,9 +20848,7 @@ static void c_api_object_checks()
     realm_value_t nul{};
     nul.type = RLM_TYPE_NULL;
     auto logged = [&](const std::string& what, bool rc) {
-        g_alloc_log = false;
-        std::printf("  %s: rc %d allocs %zu fnv %016llx\n", what.c_str(), int(rc), g_alloc_len,
-                    (unsigned long long)gw_alloc_fnv());
+        std::printf("  %s: rc %d\n", what.c_str(), int(rc));
         last_error(what.c_str());
     };
     auto obj_str = [](realm_object_t* o) {
@@ -21112,9 +20882,7 @@ static void c_api_object_checks()
             return p;
         };
         auto obj_case = [&](const std::string& what, auto f) {
-            alloc_begin();
             realm_object_t* o = f();
-            g_alloc_log = false;
             logged(what + " " + obj_str(o), o != nullptr);
             keep(o);
             return o;
@@ -21181,9 +20949,7 @@ static void c_api_object_checks()
         }
         obj_case("find no out", [&] { return realm_object_find_with_primary_key(r, tp, I(2), nullptr); });
         for (uint32_t k : {tp, uint32_t(12345)}) {
-            alloc_begin();
             realm_results_t* res = realm_object_find_all(r, k);
-            g_alloc_log = false;
             size_t n = 777;
             if (res)
                 realm_results_count(res, &n);
@@ -21200,7 +20966,6 @@ static void c_api_object_checks()
 
         // Setters.
         auto set = [&](const std::string& what, realm_property_key_t c, realm_value_t v, bool is_default = false) {
-            alloc_begin();
             bool rc = realm_set_value(p1, c, v, is_default);
             logged("set " + what, rc);
         };
@@ -21223,37 +20988,26 @@ static void c_api_object_checks()
         {
             realm_property_key_t ks[3] = {col("i"), col("ni"), col("s")};
             realm_value_t vs[3] = {I(100), I(101), I(102)};
-            alloc_begin();
             bool rc = realm_set_values(p1, 3, ks, vs, false);
             logged("set_values third invalid", rc);
             vs[2] = Sv("ok");
-            alloc_begin();
             rc = realm_set_values(p1, 3, ks, vs, false);
             logged("set_values", rc);
             rc = realm_set_values(p1, 0, nullptr, nullptr, false);
             std::printf("  set_values none: rc %d\n", int(rc));
         }
-        alloc_begin();
         logged("set_json mx", realm_set_json(p1, col("mx2"), "[1, {\"a\": 2}, \"three\"]"));
-        alloc_begin();
         logged("set_json bad", realm_set_json(p1, col("mx2"), "[1, "));
-        alloc_begin();
         logged("set_json null", realm_set_json(p1, col("mx2"), nullptr));
-        alloc_begin();
         logged("set_json int", realm_set_json(p1, col("i"), "1"));
-        alloc_begin();
         logged("add_int", realm_object_add_int(p1, col("i"), 5));
-        alloc_begin();
         logged("add_int ni null", realm_object_add_int(p1, col("ni"), 5));
-        alloc_begin();
         logged("add_int s", realm_object_add_int(p1, col("s"), 5));
 
         // Getters.
         auto get = [&](const std::string& what, realm_object_t* o, realm_property_key_t c) {
             realm_value_t v = I(-7);
-            alloc_begin();
             bool rc = realm_get_value(o, c, &v);
-            g_alloc_log = false;
             logged("get " + what + " = " + val_str(v), rc);
         };
         for (auto n : {"id", "i", "ni", "s", "link", "emb", "mx", "mx2", "lst", "st", "dict"})
@@ -21264,7 +21018,6 @@ static void c_api_object_checks()
             realm_value_t vs[4];
             for (auto& v : vs)
                 v = I(-9);
-            alloc_begin();
             bool rc = realm_get_values(p1, 4, ks, vs);
             logged("get_values with list = " + val_str(vs[0]) + ", " + val_str(vs[1]) + ", " + val_str(vs[2]) + ", " +
                        val_str(vs[3]),
@@ -21293,9 +21046,7 @@ static void c_api_object_checks()
             for (bool want_key : {true, false}) {
                 realm_object_t* parent = nullptr;
                 realm_class_key_t ck = 777;
-                alloc_begin();
                 bool rc = realm_object_get_parent(e2, want_parent ? &parent : nullptr, want_key ? &ck : nullptr);
-                g_alloc_log = false;
                 logged("get_parent " + std::to_string(want_parent) + std::to_string(want_key) + " " +
                            obj_str(parent) + " class " + std::to_string(ck),
                        rc);
@@ -21304,41 +21055,28 @@ static void c_api_object_checks()
         }
 
         // Nested collections.
-        // The handles of collections are Rust types in the hybrid, so their allocations differ.
         auto coll = [&](const std::string& what, void* p) {
-            g_alloc_log = false;
             std::printf("  %s %s\n", what.c_str(), p ? "non-null" : "null");
             last_error(what.c_str());
             keep(p);
             return p;
         };
-        alloc_begin();
         auto* ml = static_cast<realm_list_t*>(coll("set_list mx", realm_set_list(p1, col("mx"))));
         if (ml)
             std::printf("    insert: rc %d\n", int(realm_list_insert(ml, 0, I(3))));
-        alloc_begin();
         coll("get_list mx", realm_get_list(p1, col("mx")));
-        alloc_begin();
         auto* md = static_cast<realm_dictionary_t*>(coll("set_dictionary mx2", realm_set_dictionary(p1, col("mx2"))));
         if (md)
             std::printf("    insert: rc %d\n", int(realm_dictionary_insert(md, Sv("k"), I(4), nullptr, nullptr)));
-        alloc_begin();
         coll("get_dictionary mx2", realm_get_dictionary(p1, col("mx2")));
-        alloc_begin();
         coll("set_list on int", realm_set_list(p1, col("i")));
-        alloc_begin();
         coll("set_dictionary on lst", realm_set_dictionary(p1, col("lst")));
-        alloc_begin();
         auto* gl = static_cast<realm_list_t*>(coll("get_list lst", realm_get_list(p1, col("lst"))));
         if (gl)
             std::printf("    insert: rc %d\n", int(realm_list_insert(gl, 0, I(8))));
-        alloc_begin();
         coll("get_list st", realm_get_list(p1, col("st")));
-        alloc_begin();
         coll("get_list i", realm_get_list(p1, col("i")));
-        alloc_begin();
         coll("get_list bad col", realm_get_list(p1, 0x7fffffffffffffffLL));
-        alloc_begin();
         auto* gs = static_cast<realm_set_t*>(coll("get_set st", realm_get_set(p1, col("st"))));
         if (gs) {
             bool ins = false;
@@ -21348,63 +21086,38 @@ static void c_api_object_checks()
             realm_set_size(gs, &n);
             std::printf("    size %zu frozen %d\n", n, int(realm_is_frozen(gs)));
         }
-        alloc_begin();
         coll("get_set mx2", realm_get_set(p1, col("mx2")));
-        alloc_begin();
         coll("get_set dict", realm_get_set(p1, col("dict")));
-        alloc_begin();
         coll("get_dictionary dict", realm_get_dictionary(p1, col("dict")));
-        alloc_begin();
         coll("get_dictionary s", realm_get_dictionary(p1, col("s")));
-        alloc_begin();
         coll("get_dictionary bad col", realm_get_dictionary(p1, col("s") ^ 0x5));
 
-        // Native pointers.
-        {
-            const void* np = _realm_object_get_native_ptr(p1);
-            std::printf("  native ptr offset %td null %d\n", static_cast<const char*>(np) - reinterpret_cast<char*>(p1),
-                        int(_realm_object_get_native_ptr(nullptr) == nullptr));
-            obj_case("from_native_copy", [&] { return _realm_object_from_native_copy(np, sizeof(Object)); });
-            Object tmp = *static_cast<const Object*>(np);
-            obj_case("from_native_move", [&] { return _realm_object_from_native_move(&tmp, sizeof(Object)); });
-            std::printf("    moved-from valid %d\n", int(tmp.is_valid()));
-        }
-        alloc_begin();
         char* str = realm_object_to_string(p1);
         logged(std::string("to_string ") + (str ? str : "(null)"), str != nullptr);
         realm_free(str);
-        alloc_begin();
         str = realm_object_to_string(b1);
         logged(std::string("to_string B ") + (str ? str : "(null)"), str != nullptr);
         realm_free(str);
 
         // Deletion.
-        alloc_begin();
         logged("delete b1", realm_object_delete(b1));
         std::printf("    valid %d\n", int(realm_object_is_valid(b1)));
-        alloc_begin();
         logged("delete b1 again", realm_object_delete(b1));
         get("i of deleted", b1, col("i"));
-        alloc_begin();
         logged("set on deleted", realm_set_value(b1, col("i"), I(1), false));
         obj_case("get_list on deleted", [&] { return (realm_object_t*)realm_get_list(b1, col("lst")); });
-        alloc_begin();
         str = realm_object_to_string(b1);
         logged("to_string deleted", str != nullptr);
         realm_free(str);
         shared->commit_transaction();
-        alloc_begin();
         logged("set no txn", realm_set_value(p1, col("i"), I(1), false));
-        alloc_begin();
         logged("delete no txn", realm_object_delete(b0));
         obj_case("set_embedded no txn", [&] { return realm_set_embedded(p1, col("emb")); });
 
         // resolve_in and thread safe references.
         auto resolve = [&](const std::string& what, realm_object_t* o, realm_t* target) {
             realm_object_t* res = reinterpret_cast<realm_object_t*>(0x1);
-            alloc_begin();
             bool rc = realm_object_resolve_in(o, target, &res);
-            g_alloc_log = false;
             logged("resolve_in " + what + " " + (res == reinterpret_cast<realm_object_t*>(0x1) ? "untouched" : obj_str(res)), rc);
             if (res != reinterpret_cast<realm_object_t*>(0x1))
                 keep(res);
@@ -21417,7 +21130,6 @@ static void c_api_object_checks()
         realm_t* fr = realm_freeze(r);
         resolve("frozen", p1, fr);
         {
-            alloc_begin();
             realm_thread_safe_reference_t* t = realm_create_thread_safe_reference(p1);
             logged("tsr create", t != nullptr);
             obj_case("from tsr", [&] { return realm_object_from_thread_safe_reference(r2, t); });
@@ -22373,9 +22085,7 @@ static void c_api_query_checks()
         pv("get 0", v);
         rc = realm_results_get(res, 99, &v);
         last_error("get 99");
-        alloc_begin();
         realm_object_t* ro = realm_results_get_object(res, 1);
-        alloc_end("get_object");
         std::printf("    get_object %d\n", ro != nullptr);
         size_t idx = 7;
         alloc_begin();
@@ -22729,9 +22439,9 @@ static void c_api_notifications_checks()
         }
 
         // Handles.
-        auto ro1 = new realm_object_t{Object(shared, a1)};
-        auto ro2 = new realm_object_t{Object(shared, a2)};
-        auto ro3 = new realm_object_t{Object(shared, a3)};
+        auto ro1 = realm_get_object(r, tak, a1.get_key().value);
+        auto ro2 = realm_get_object(r, tak, a2.get_key().value);
+        auto ro3 = realm_get_object(r, tak, a3.get_key().value);
         auto& os = *shared->schema().find("A");
         auto rl = realm_get_list(ro1, ci.value);
         auto rs = realm_get_set(ro1, cset.value);
@@ -22855,9 +22565,10 @@ static void c_api_notifications_checks()
 
         // Adding to a deleted object: the callback is destroyed, its user data freed.
         g_cn_log.clear();
-        auto t_dead = add("object deleted", [&] {
-            return realm_object_add_notification_callback(ro1, const_cast<char*>("dead"), F, nullptr, cn_on_object);
-        });
+        // The exception is another class in the hybrid, so the allocations are not compared.
+        auto t_dead = realm_object_add_notification_callback(ro1, const_cast<char*>("dead"), F, nullptr, cn_on_object);
+        std::printf("  add object deleted: token %d\n", t_dead != nullptr);
+        last_error("object deleted");
         auto t_deadl = add("list deleted", [&] {
             return realm_list_add_notification_callback(rl, const_cast<char*>("deadl"), F, kp_link,
                                                         cn_on_collection);
@@ -22884,7 +22595,7 @@ static void c_api_notifications_checks()
     std::filesystem::remove_all(dir);
 }
 // --- object-store/thread_safe_reference.cpp ---
-// Every kind of reference, made in and out of a write transaction, resolved in
+// References to realms and results, made in and out of a write transaction, resolved in
 // a realm that is outside a read transaction, behind the source, or past a
 // commit that deleted the object (the KeyNotFound fallbacks).
 static void thread_safe_reference_checks()
@@ -22907,8 +22618,8 @@ static void thread_safe_reference_checks()
         }
     };
     auto kinds = [](const char* what, const ThreadSafeReference& t) {
-        std::printf("      %s: valid %d realm %d results %d object %d\n", what, int(bool(t)),
-                    int(t.is<std::shared_ptr<Realm>>()), int(t.is<Results>()), int(t.is<Object>()));
+        std::printf("      %s: valid %d realm %d results %d\n", what, int(bool(t)),
+                    int(t.is<std::shared_ptr<Realm>>()), int(t.is<Results>()));
     };
     auto dump = [](const char* what, Results& r) {
         std::string o;
@@ -22974,7 +22685,6 @@ static void thread_safe_reference_checks()
         }
         src->commit_transaction();
     });
-    auto& os_p = *src->schema().find("P");
 
     report("default", [&] {
         ThreadSafeReference t;
@@ -22983,7 +22693,7 @@ static void thread_safe_reference_checks()
         kinds("moved", m);
     });
     report("move assign", [&] {
-        ThreadSafeReference a(Object(src, os_p, tp->get_object(k1)));
+        ThreadSafeReference a(Results(src, tp->where()));
         ThreadSafeReference b(results_of(src, tp->get_object(k2), col("ints")));
         kinds("a", a);
         kinds("b", b);
@@ -22996,14 +22706,6 @@ static void thread_safe_reference_checks()
     });
 
     // dst is outside a read transaction, so it begins one at the source version.
-    report("object, not in read", [&] {
-        ThreadSafeReference t(Object(src, os_p, tp->get_object(k2)));
-        kinds("made", t);
-        dst->invalidate();
-        Object o = t.resolve<Object>(dst);
-        std::printf("      valid %d n %lld in read %d\n", int(o.is_valid()), (long long)o.get_obj().get<Int>("n"),
-                    int(dst->is_in_read_transaction()));
-    });
     report("results, table query", [&] {
         Results r = Results(src, tp->where().greater(col("n"), 3)).sort({{"n", false}});
         ThreadSafeReference t(r);
@@ -23043,11 +22745,8 @@ static void thread_safe_reference_checks()
         src->begin_transaction();
         Obj o = tp->create_object_with_primary_key(int64_t(9)).set("n", 27);
         o.get_list<Int>(col("ints")).add(int64_t(5));
-        ThreadSafeReference to(Object(src, os_p, o));
         ThreadSafeReference tr(Results(src, tp->where()));
         src->commit_transaction();
-        Object ob = to.resolve<Object>(dst);
-        std::printf("      object valid %d\n", int(ob.is_valid()));
         Results r = tr.resolve<Results>(dst);
         dump("results", r);
     });
@@ -23070,14 +22769,13 @@ static void thread_safe_reference_checks()
         src->begin_transaction();
         tp->get_object(k1).set("n", 1000);
         src->commit_transaction();
-        ThreadSafeReference t(Object(src, os_p, tp->get_object(k1)));
-        Object o = t.resolve<Object>(dst);
-        std::printf("      n %lld\n", (long long)o.get_obj().get<Int>("n"));
+        ThreadSafeReference t(Results(src, tp->where().equal(col("n"), 1000)));
+        Results back = t.resolve<Results>(dst);
+        dump("back", back);
     });
 
     // The object is deleted before the reference is resolved.
     report("deleted", [&] {
-        ThreadSafeReference to(Object(src, os_p, tp->get_object(k2)));
         std::vector<ThreadSafeReference> rs;
         for (const char* n : {"ints", "oints", "strs", "qs", "ml", "iset", "oset", "qset", "ms", "dict"}) {
             auto c = col(n);
@@ -23087,8 +22785,6 @@ static void thread_safe_reference_checks()
         tp->get_object(k2).remove();
         src->commit_transaction();
         dst->refresh();
-        Object o = to.resolve<Object>(dst);
-        std::printf("      object valid %d\n", int(o.is_valid()));
         for (auto& t : rs) {
             Results r = t.resolve<Results>(dst);
             dump("results", r);
@@ -23311,7 +23007,6 @@ int main()
     external_commit_helper_checks();
     collection_change_builder_checks();
     object_store_uuid_checks();
-    object_checks();
     schema_checks();
     object_schema_checks();
     transact_log_handler_checks();

@@ -871,19 +871,14 @@ pub unsafe extern "C-unwind" fn realm_get_property_keys(
 }
 
 /// `bool realm_get_value_by_property_index(const realm_object_t*, size_t prop_index, realm_value_t* out_value)`
-///
-/// # Safety
-/// `object` is a live `realm_object_t` with more than `prop_index`
-/// persisted properties; `out_value` is writable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_get_value_by_property_index(
-    object: *const u8,
+pub(crate) extern "C-unwind" fn realm_get_value_by_property_index(
+    object: &super::object::ObjectHandle,
     prop_index: usize,
-    out_value: *mut RealmValue,
+    out_value: &mut core::mem::MaybeUninit<RealmValue>,
 ) -> bool {
     wrap_err(|| {
-        // SAFETY: caller contract.
-        unsafe { *out_value = super::object::value_by_property_index(object, prop_index) };
+        out_value.write(super::object::value_by_property_index(&object.value, prop_index)); // Throws
         true
     })
 }
