@@ -26,7 +26,6 @@ use crate::abi::array::vtable_fn;
 use crate::obj::{table_get_class_name, Obj, NULL_KEY};
 use crate::query::q::{has_conditions, qp, query_d1, table, table_valid};
 use crate::query::q_exec::{get_description_safe, sync_view_if_needed};
-use crate::sort_descriptor::ordering_copy_c1;
 use crate::table::{table_versions_eq, Table, TableVersion};
 use crate::table_view::{table_view_import_c1, DescriptorOrdering, TableView};
 use crate::to_string::with_built_string;
@@ -170,34 +169,23 @@ impl Drop for ViewBox {
     }
 }
 
-/// A `DescriptorOrdering`, with its descriptors.
-pub(super) struct Ordering(Box<MaybeUninit<DescriptorOrdering>>);
+/// A copy of the `DescriptorOrdering` of the `Results`.
+pub(super) struct Ordering(Box<DescriptorOrdering>);
 
 impl Ordering {
     pub(super) fn copy_of(ordering: &DescriptorOrdering) -> Self {
-        let mut copy = Box::new(MaybeUninit::<DescriptorOrdering>::uninit());
-        // SAFETY: this constructs a copy.
-        unsafe { ordering_copy_c1(copy.as_mut_ptr().cast(), ordering.as_ptr()) }; // Throws
-        Ordering(copy)
+        Ordering(Box::new(ordering.clone())) // Throws
     }
 
     pub(super) fn as_mut_ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
+        self.0.as_ptr()
     }
 }
 
 impl core::ops::Deref for Ordering {
     type Target = DescriptorOrdering;
     fn deref(&self) -> &DescriptorOrdering {
-        // SAFETY: the ordering is constructed.
-        unsafe { self.0.assume_init_ref() }
-    }
-}
-
-impl Drop for Ordering {
-    fn drop(&mut self) {
-        // SAFETY: the ordering is constructed, and not used again.
-        unsafe { crate::query::inline::ordering_d1(self.0.as_mut_ptr().cast()) }
+        &self.0
     }
 }
 
@@ -469,8 +457,7 @@ impl Source for QuerySource {
         }
 
         let mut new_versions = self.query.sync_view_if_needed(); // Throws
-        // SAFETY: the table is alive.
-        unsafe { self.ordering.collect_dependencies(self.query.table_ref()) }; // Throws
+        self.ordering.collect_dependencies(table); // Throws
         self.ordering.add_versions(table.parent_group(), &mut new_versions.0); // Throws
         if run.state.has_run && table_versions_eq(&new_versions.0, &self.last_seen_versions.0) {
             // We've run previously and none of the tables involved in the query changed so we don't need to rerun the

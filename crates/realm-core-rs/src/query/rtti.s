@@ -1257,15 +1257,6 @@ _ZTIN5realm18CollectionBaseImplINS_7SetBaseEEE:
     .quad 2
     .quad _ZTIN5realm11ArrayParentE
     .quad 4096
-    .section .data.rel.ro._ZTIN5realm18DescriptorOrderingE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm18DescriptorOrderingE
-    .type _ZTIN5realm18DescriptorOrderingE,@object
-    .size _ZTIN5realm18DescriptorOrderingE,24
-_ZTIN5realm18DescriptorOrderingE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm18DescriptorOrderingE
-    .quad _ZTIN5realm4util18AtomicRefCountBaseE
     .section .data.rel.ro._ZTIN5realm18FixedBytesNodeBaseINS_4UUIDENS_19ArrayFixedBytesNullIS1_Li16EEEEE,"aw"
     .p2align 3
     .globl _ZTIN5realm18FixedBytesNodeBaseINS_4UUIDENS_19ArrayFixedBytesNullIS1_Li16EEEEE
@@ -2565,13 +2556,6 @@ _ZTSN5realm18CollectionBaseImplINS_7LstBaseEEE:
     .size _ZTSN5realm18CollectionBaseImplINS_7SetBaseEEE,43
 _ZTSN5realm18CollectionBaseImplINS_7SetBaseEEE:
     .ascii "\116\065\162\145\141\154\155\061\070\103\157\154\154\145\143\164\151\157\156\102\141\163\145\111\155\160\154\111\116\123\137\067\123\145\164\102\141\163\145\105\105\105\000"
-    .section .rodata._ZTSN5realm18DescriptorOrderingE,"a"
-    .p2align 0
-    .globl _ZTSN5realm18DescriptorOrderingE
-    .type _ZTSN5realm18DescriptorOrderingE,@object
-    .size _ZTSN5realm18DescriptorOrderingE,29
-_ZTSN5realm18DescriptorOrderingE:
-    .ascii "\116\065\162\145\141\154\155\061\070\104\145\163\143\162\151\160\164\157\162\117\162\144\145\162\151\156\147\105\000"
     .section .rodata._ZTSN5realm18FixedBytesNodeBaseINS_4UUIDENS_19ArrayFixedBytesNullIS1_Li16EEEEE,"a"
     .p2align 0
     .globl _ZTSN5realm18FixedBytesNodeBaseINS_4UUIDENS_19ArrayFixedBytesNullIS1_Li16EEEEE
@@ -5678,16 +5662,6 @@ _ZTVN5realm18CollectionBaseImplINS_7LstBaseEEE:
     .quad 0
     .quad _ZThn8_NK5realm18CollectionBaseImplINS_7LstBaseEE13get_child_refEm
     .quad _ZThn8_N5realm18CollectionBaseImplINS_7LstBaseEE16update_child_refEmm
-    .section .data.rel.ro._ZTVN5realm18DescriptorOrderingE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm18DescriptorOrderingE
-    .type _ZTVN5realm18DescriptorOrderingE,@object
-    .size _ZTVN5realm18DescriptorOrderingE,32
-_ZTVN5realm18DescriptorOrderingE:
-    .quad 0
-    .quad _ZTIN5realm18DescriptorOrderingE
-    .quad _ZN5realm18DescriptorOrderingD1Ev
-    .quad _ZN5realm18DescriptorOrderingD0Ev
     .section .data.rel.ro._ZTVN5realm19ObjCollectionParentE,"aw"
     .p2align 3
     .globl _ZTVN5realm19ObjCollectionParentE

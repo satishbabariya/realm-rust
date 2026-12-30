@@ -17,7 +17,7 @@ use crate::object_store::results_notifier::{list_results_notifier, results_notif
 use crate::object_store::shared_realm::Realm;
 use crate::query::q::query_and_query_move as query_and_query;
 use crate::set::lnk_set::LnkSet;
-use crate::sort_descriptor::ordering_will_apply_limit;
+use crate::sort_descriptor::DescriptorOrdering;
 use crate::table::objects::clear as table_clear;
 use crate::table_ref::const_table_ref_deref;
 use crate::table_view::TableView;
@@ -40,8 +40,6 @@ extern "C" {
     static TI_LNK_LST: [usize; 0];
     #[link_name = "_ZTIN5realm6LnkSetE"]
     static TI_LNK_SET: [usize; 0];
-    #[link_name = "_ZTVN5realm15LimitDescriptorE"]
-    static VT_LIMIT_DESCRIPTOR: [usize; 0];
 }
 
 /// `CollectionBase::clone_as_obj_list()` (byte offset into the vtable).
@@ -52,7 +50,7 @@ const VS_CB_CLEAR: usize = 0x60;
 const PAYLOAD_COPY: i32 = 0;
 
 type QueryBuf = MaybeUninit<[u64; L::Query_SIZE / 8]>;
-type OrderingBuf = MaybeUninit<[u64; L::DescriptorOrdering_SIZE / 8]>;
+type OrderingBuf = MaybeUninit<DescriptorOrdering>;
 
 /// Destroys the `Query` at this address at scope exit.
 struct QueryAt(*mut u8);
@@ -67,7 +65,7 @@ struct OrderingAt(*mut u8);
 impl Drop for OrderingAt {
     fn drop(&mut self) {
         // SAFETY: the guard is armed only while it owns what it releases.
-        unsafe { ordering_d1(self.0) }
+        unsafe { core::ptr::drop_in_place(self.0.cast::<DescriptorOrdering>()) }
     }
 }
 /// A `shared_ptr` temporary, released at scope exit.
@@ -289,9 +287,8 @@ unsafe fn derive(ret: *mut u8, r: *const u8, new_order: *mut u8) {
 unsafe fn copy_ordering(buf: &mut OrderingBuf, r: *const u8) -> OrderingAt {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let p = buf.as_mut_ptr().cast::<u8>();
-        ordering_copy(p, field!(r, ordering));
-        OrderingAt(p)
+        let p = buf.write((*rp(r)).ordering.clone()); // Throws
+        OrderingAt(p.as_ptr())
     }
 }
 
@@ -306,10 +303,7 @@ pub unsafe fn results_limit(ret: *mut u8, r: *const u8, max_count: usize) -> *mu
         let _lock = ResultsLock::new(r);
         let mut buf = OrderingBuf::uninit();
         let new_order = copy_ordering(&mut buf, r);
-        let mut limit = [0usize; L::LimitDescriptor_SIZE / 8];
-        limit[0] = (&raw const VT_LIMIT_DESCRIPTOR).cast::<u8>().wrapping_add(16) as usize;
-        limit[L::LimitDescriptor_m_limit / 8] = max_count;
-        crate::sort_descriptor::ordering_append_limit(new_order.0, limit.as_mut_ptr().cast());
+        DescriptorOrdering::from_ptr(new_order.0).append_limit(max_count);
         derive(ret, r, new_order.0);
         ret
     }
@@ -326,7 +320,7 @@ pub unsafe fn results_apply_ordering(ret: *mut u8, r: *mut u8, ordering: *mut u8
         let _lock = ResultsLock::new(r);
         let mut buf = OrderingBuf::uninit();
         let new_order = copy_ordering(&mut buf, r);
-        crate::sort_descriptor::ordering_append_move(new_order.0, ordering);
+        DescriptorOrdering::from_ptr(new_order.0).append_move(DescriptorOrdering::from_ptr(ordering));
         derive(ret, r, new_order.0);
         ret
     }
@@ -342,7 +336,7 @@ pub unsafe fn results_apply_ordering(ret: *mut u8, r: *mut u8, ordering: *mut u8
 pub unsafe fn results_filter(ret: *mut u8, r: *const u8, q: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        if ordering_will_apply_limit(field!(r, ordering)) {
+        if (*rp(r)).ordering.will_apply_limit() {
             crate::obj::throw_illegal_operation(b"Filtering a Results with a limit is not yet implemented");
         }
         let mut buf = OrderingBuf::uninit();

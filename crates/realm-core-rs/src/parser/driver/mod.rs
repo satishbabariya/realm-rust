@@ -31,7 +31,6 @@ mod constants;
 pub(crate) mod geo;
 mod ordering;
 pub(crate) mod linkage;
-pub(crate) use linkage::string_m_assign;
 
 pub(crate) use args::*;
 use crate::parser::query_bison::{
@@ -615,8 +614,12 @@ pub unsafe extern "C-unwind" fn table_query_args(
 struct OrderingUPtr(*mut u8);
 impl Drop for OrderingUPtr {
     fn drop(&mut self) {
-        // SAFETY: null, or the ordering `visit` returned, owned here.
-        unsafe { vdelete(self.0) }
+        if !self.0.is_null() {
+            // SAFETY: the ordering that `visit` returned, which nothing has bound: this is its owner.
+            unsafe { crate::query::q::ordering_bind(self.0) };
+            // SAFETY: as above; the bind above makes this the last owner.
+            unsafe { crate::query::q::ordering_unbind(self.0) };
+        }
     }
 }
 /// `util::bind_ptr<DescriptorOrdering>`

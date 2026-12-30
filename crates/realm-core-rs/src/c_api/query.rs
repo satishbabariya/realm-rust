@@ -55,7 +55,6 @@ use crate::object_store::shared_realm::{Realm, RealmRef};
 use crate::object_store::thread_safe_reference::ResultsReference;
 use crate::parser::driver::{arguments_verify_ndx, table_query_args, table_query_vec};
 use crate::parser::keypath_mapping::{kpm_add_mapping, kpm_add_table_mapping, kpm_destroy, kpm_init, KPM_SIZE};
-use crate::query::inline::ordering_d1;
 use crate::table_view::table_view_d1;
 use crate::query::q::{
     ordering_bind, ordering_unbind, query_and_query, query_copy_c1, query_d1, query_get_ordering, query_move_c1,
@@ -65,7 +64,7 @@ use crate::query::q_build::{ObjectIdArg, UuidArg};
 use crate::query::q_exec::{count_ordering, find, get_description};
 use crate::query_engine::{throw_length_error, CxxVec};
 use crate::serializer::{s_append, s_bytes, s_cap, s_len, s_move_assign, s_move_construct, s_prepend, s_ptr};
-use crate::sort_descriptor::{ordering_append_copy, ordering_assign, ordering_copy_c1, ordering_get_description};
+use crate::sort_descriptor::DescriptorOrdering;
 use crate::table_ref::{const_table_ref_arrow, TableRefRepr};
 use crate::unicode::std_string_from_bytes;
 use core::ffi::{c_char, CStr};
@@ -82,19 +81,17 @@ const LINE_FIND_ALL: i64 = 305;
 const REALM_SP: usize = 0x10;
 /// `Results::m_realm`.
 const RESULTS_REALM: usize = 0x00;
-/// `DescriptorOrdering::m_descriptors` (a `std::vector<unique_ptr<...>>`).
-const DO_DESCRIPTORS: usize = 0x10;
 /// `std::vector<Mixed>::max_size()`.
 const MIXED_VEC_MAX: usize = isize::MAX as usize / size_of::<M>();
 
 const QUERY_WORDS: usize = L::Query_SIZE / 8;
-const ORDERING_WORDS: usize = L::DescriptorOrdering_SIZE / 8;
+const ORDERING_WORDS: usize = size_of::<DescriptorOrdering>() / 8;
+const _: () = assert!(core::mem::align_of::<DescriptorOrdering>() == 8);
 const TABLE_VIEW_WORDS: usize = core::mem::size_of::<crate::table_view::TableView>() / 8;
 const KPM_WORDS: usize = KPM_SIZE / 8;
 
 extern "C" {
     static realm_rs_capi_query_args_vt: [*const u8; 22];
-    static realm_rs_capi_null_ordering: [u64; ORDERING_WORDS];
 
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
 }
@@ -151,7 +148,7 @@ unsafe fn d_query(p: *mut u8) {
 /// `p` is a live `DescriptorOrdering`.
 unsafe fn d_ordering(p: *mut u8) {
     // SAFETY: caller contract.
-    unsafe { ordering_d1(p) }
+    unsafe { core::ptr::drop_in_place(p.cast::<DescriptorOrdering>()) }
 }
 /// # Safety
 /// `p` is a live `TableView`.
@@ -181,13 +178,10 @@ impl Drop for Bind {
 /// `util::make_bind<DescriptorOrdering>()`: `new DescriptorOrdering()`,
 /// bound once.
 fn make_bind() -> Bind {
-    // SAFETY: a fresh 0x40-byte block is default-constructed, then bound.
-    unsafe {
-        let p = operator_new(L::DescriptorOrdering_SIZE);
-        ordering_default(p);
-        ordering_bind(p);
-        Bind(p)
-    }
+    let p = DescriptorOrdering::new().into_shared();
+    // SAFETY: a shared ordering, with no owner yet.
+    unsafe { ordering_bind(p) };
+    Bind(p)
 }
 
 /// `std::weak_ptr<Realm>`, released at scope exit.
@@ -321,13 +315,6 @@ realm_rs_capi_query_args_vt:
     .quad {is_list}
     .quad {ty}
     .quad _ZN5realm12query_parser9Arguments18mixed_for_argumentEm
-    .section .data.rel.ro.realm_rs_capi_null_ordering,"aw"
-    .p2align 3
-    .globl realm_rs_capi_null_ordering
-    .hidden realm_rs_capi_null_ordering
-realm_rs_capi_null_ordering:
-    .quad _ZTVN5realm18DescriptorOrderingE+16
-    .zero 56
     .text
 "#,
     d1 = sym qa_d1,
@@ -351,7 +338,6 @@ realm_rs_capi_null_ordering:
     ty = sym qa_type,
     options(att_syntax)
 );
-const _: () = assert!(L::DescriptorOrdering_SIZE == 64);
 
 /// `m_args[i]` after `verify_ndx(i)`.
 ///
@@ -672,7 +658,11 @@ unsafe fn handle_ordering(h: *const QueryHandle) -> *const u8 {
     // SAFETY: caller contract.
     let o = unsafe { (*h).ordering };
     if o.is_null() {
-        (&raw const realm_rs_capi_null_ordering).cast()
+        thread_local! {
+            static NULL_ORDERING: DescriptorOrdering = const { DescriptorOrdering::new() };
+        }
+        // The ordering lives as long as the thread, and is never changed.
+        NULL_ORDERING.with(|ordering| ordering.as_ptr().cast_const())
     } else {
         o
     }
@@ -750,7 +740,7 @@ fn append_parsed_ordering(query: &mut StackQuery, ordering_copy: &Bind) {
     unsafe { query_get_ordering(&mut o.0, query.p()) };
     if !o.0.is_null() {
         // SAFETY: both orderings are live.
-        unsafe { ordering_append_copy(ordering_copy.0, o.0) };
+        unsafe { DescriptorOrdering::from_ptr(ordering_copy.0).append_copy(DescriptorOrdering::from_ptr(o.0)) };
     }
 }
 
@@ -813,20 +803,13 @@ pub unsafe extern "C-unwind" fn realm_query_get_description(query: *mut u8) -> *
         if !ordering.is_null() {
             // SAFETY: the Query is live.
             let table: TableRefRepr = unsafe { rd(query_of(query), L::Query_m_table) };
-            // SAFETY: the ordering is live; the result is unconstructed.
-            let mut od = unsafe {
-                LocalString::with(|p| _ = ordering_get_description(p, ordering, table.table, table.version))
-            };
-            // `" " + od` is `od.insert(0, " ")`, moved into a temporary.
-            // SAFETY: `od` is live; the temporary is unconstructed.
-            let mut tmp = unsafe {
-                s_prepend(od.ptr(), b" ");
-                LocalString::with(|p| s_move_construct(p, od.ptr()))
-            };
-            // SAFETY: both strings are live and distinct.
-            unsafe { s_append(desc, tmp.bytes()) };
-            tmp.destroy();
-            od.destroy();
+            // SAFETY: the ordering is live, and so is the table of the Query.
+            let od = unsafe { DescriptorOrdering::from_ptr(ordering).description(crate::table::Table::from_ptr(const_table_ref_arrow(&table))) }; // Throws
+            // SAFETY: `desc` is live.
+            unsafe {
+                s_append(desc, b" ");
+                s_append(desc, &od);
+            }
         }
         // SAFETY: `desc` is live.
         Ptr(unsafe { s_ptr(desc) })
@@ -870,7 +853,7 @@ pub unsafe extern "C-unwind" fn realm_query_append_query(
         tmp.destroy();
         let mut ordering_copy = make_bind();
         // SAFETY: both orderings are live.
-        unsafe { ordering_assign(ordering_copy.0, handle_ordering(ex)) };
+        unsafe { DescriptorOrdering::from_ptr(ordering_copy.0).assign(DescriptorOrdering::from_ptr(handle_ordering(ex))) };
         append_parsed_ordering(&mut query, &ordering_copy);
         // SAFETY: all live.
         let h = unsafe { new_query_handle(&mut combined, &mut ordering_copy, realm.0) };
@@ -1006,11 +989,11 @@ pub unsafe extern "C-unwind" fn realm_query_find_first(
         // SAFETY: `query` is a realm_query.
         let ord = unsafe { handle_ordering(query.cast()) };
         // SAFETY: `ord` is a live DescriptorOrdering.
-        let size = unsafe { rd::<usize>(ord, DO_DESCRIPTORS + 8) - rd::<usize>(ord, DO_DESCRIPTORS) };
+        let size = unsafe { DescriptorOrdering::from_ptr(ord) }.len();
         if size > 0 {
             let ordering = make_bind();
             // SAFETY: both orderings are live.
-            unsafe { ordering_append_copy(ordering.0, ord) };
+            unsafe { DescriptorOrdering::from_ptr(ordering.0).append_copy(DescriptorOrdering::from_ptr(ord)) };
             // The by-value `bind_ptr` argument: a second reference.
             let mut arg = Bind(ordering.0);
             // SAFETY: `arg` holds a live ordering; the query takes it over.
@@ -1068,7 +1051,7 @@ pub unsafe extern "C-unwind" fn realm_query_find_all(query: *mut u8) -> *mut u8 
         query_arg.built(d_query);
         let mut ordering_arg = StackOrdering::new();
         // SAFETY: the ordering is live; the argument is unconstructed.
-        unsafe { ordering_copy_c1(ordering_arg.p(), handle_ordering(h)) };
+        unsafe { ordering_arg.p().cast::<DescriptorOrdering>().write(DescriptorOrdering::from_ptr(handle_ordering(h)).clone()) }; // Throws
         ordering_arg.built(d_ordering);
         let mut tmp = StackResults::new();
         // SAFETY: the arguments are live; `tmp` is unconstructed.

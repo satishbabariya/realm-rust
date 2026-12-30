@@ -11,6 +11,7 @@
 //! same order, and moved-from `unique_ptr` slots stay owned by the caller
 //! until the point where C++ moves them.
 
+use crate::sort_descriptor::DescriptorOrdering;
 use super::inline::{rd, vdtor, vec_free, wr};
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new};
@@ -18,7 +19,7 @@ use crate::query_engine::{parent_default_construct, set_table as node_set_table,
 use crate::table_ref::TableRefRepr;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::libstdcxx::StdString;
-use core::sync::atomic::{AtomicUsize, Ordering};
+
 use crate::table_view::table_view_copy;
 use crate::query_engine::expression_node_c1;
 use crate::transaction::import::{
@@ -248,32 +249,23 @@ impl NodeSlot {
 
 // --- bind_ptr<DescriptorOrdering> --------------------------------------------
 
-/// `bind_ptr` copy: `lock add $1, 8(p)`.
+/// `bind_ptr` copy.
 #[inline]
 ///
 /// # Safety
-/// `p` is null or points to a live `DescriptorOrdering`.
+/// `p` is null or points to a shared `DescriptorOrdering`.
 pub(crate) unsafe fn ordering_bind(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if !p.is_null() {
-            (*(p.add(8) as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
-        }
-    }
+    // SAFETY: same contract.
+    unsafe { DescriptorOrdering::bind(p) }
 }
-/// `bind_ptr` release: `lock sub $1, 8(p)`; the last owner deletes through
-/// the virtual deleting destructor.
+/// `bind_ptr` release: the last owner deletes the ordering.
 #[inline]
 ///
 /// # Safety
-/// `p` is null or points to a live `DescriptorOrdering` whose reference the caller gives up.
+/// `p` is null or points to a shared `DescriptorOrdering` whose reference the caller gives up.
 pub(crate) unsafe fn ordering_unbind(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if !p.is_null() && (*(p.add(8) as *const AtomicUsize)).fetch_sub(1, Ordering::SeqCst) == 1 {
-            vdtor(p, VS_D0);
-        }
-    }
+    // SAFETY: same contract.
+    unsafe { DescriptorOrdering::unbind(p) }
 }
 
 // --- std::vector<QueryGroup> --------------------------------------------------

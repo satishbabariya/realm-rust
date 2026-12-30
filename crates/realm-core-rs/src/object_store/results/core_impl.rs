@@ -12,14 +12,10 @@ use core::mem::size_of;
 use core::ptr::null_mut;
 use crate::cluster_tree::iterator::TreeIterator;
 use crate::object_store::shared_realm::Realm;
-pub(crate) use crate::query::inline::ordering_d1;
 pub(crate) use crate::table_view::{table_view_copy, table_view_d1, table_view_from_table};
 pub(crate) use crate::query::q::{
     query_c1 as query_default, query_copy_c1 as query_copy, query_d1,
     query_move_assign, query_move_c1 as query_move,
-};
-pub(crate) use crate::sort_descriptor::{
-    ordering_copy_c1 as ordering_copy,
 };
 pub(crate) use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool};
 pub(crate) use crate::obj::get_target_table as obj_get_target_table;
@@ -315,7 +311,7 @@ impl Drop for CtorGuard {
                 core::ptr::drop_in_place(&raw mut (*r).collection);
             }
             if self.stage >= 3 {
-                ordering_d1((&raw mut (*r).ordering).cast());
+                core::ptr::drop_in_place(&raw mut (*r).ordering);
             }
             if self.stage >= 2 {
                 table_view_d1((&raw mut (*r).table_view).cast());
@@ -536,7 +532,7 @@ pub unsafe fn results_copy_c1(r: *mut u8, o: *const u8) {
         (&raw mut (*t).table).write(src.table);
         table_view_copy(field!(r, table_view), field!(o, table_view));
         g.stage = 2;
-        ordering_copy(field!(r, ordering), field!(o, ordering));
+        (&raw mut (*t).ordering).write(src.ordering.clone()); // Throws
         g.stage = 3;
         (&raw mut (*t).collection).write(src.collection.clone());
         g.stage = 4;
@@ -617,7 +613,7 @@ pub unsafe fn results_d1(r: *mut u8) {
             drop(LocalVec(core::mem::replace(&mut (*t).list_indices, StdVec::EMPTY)));
         }
         core::ptr::drop_in_place(&raw mut (*t).collection);
-        ordering_d1(field!(r, ordering));
+        core::ptr::drop_in_place(&raw mut (*t).ordering);
         table_view_d1(field!(r, table_view));
         query_d1(field!(r, query));
         core::ptr::drop_in_place(&raw mut (*t).realm);

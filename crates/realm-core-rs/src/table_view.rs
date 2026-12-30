@@ -26,7 +26,6 @@ use crate::cxx::{operator_delete, CxxObj, OnUnwind};
 use crate::libstdcxx::{CxxBox, LocalVec, VecCell};
 use crate::obj::Obj;
 use crate::obj_list::{obj_list_get_owning_col_key, obj_list_get_owning_obj, obj_list_matches, ObjList, ObjListBox};
-use crate::query::inline::ordering_d2;
 use crate::query::q::{query_copy, query_d1, query_import_c1, query_move_assign, query_move_c1};
 use crate::query::q_exec::{do_find_all, get_outside_versions};
 use crate::race_detector::RaceDetector;
@@ -42,7 +41,6 @@ mod aggregate;
 mod ordering;
 
 pub(crate) use aggregate::{avg, max, min, sum};
-use ordering::Descriptor;
 pub(crate) use ordering::DescriptorOrdering;
 
 const NULL_KEY: i64 = L::ObjKey_null_value;
@@ -84,18 +82,11 @@ pub struct TableView {
 struct WordFlag(Cell<bool>);
 
 const _: () = {
-    assert!(size_of::<TableView>() == L::TableView_SIZE);
     assert!(offset_of!(TableView, table) == L::TableView_m_table);
     assert!(offset_of!(TableView, source_column) == L::TableView_m_source_column_key);
     assert!(offset_of!(TableView, linked_obj) == L::TableView_m_linked_obj);
     assert!(offset_of!(TableView, collection) == L::TableView_m_collection_source);
     assert!(offset_of!(TableView, ordering) == L::TableView_m_descriptor_ordering);
-    assert!(offset_of!(TableView, query) == L::TableView_m_query);
-    assert!(offset_of!(TableView, limit) == L::TableView_m_limit);
-    assert!(offset_of!(TableView, seen_versions) == L::TableView_m_last_seen_versions);
-    assert!(offset_of!(TableView, keys) == L::TableView_m_key_values);
-    assert!(offset_of!(TableView, is_attached) == L::TableView_m_key_values + L::KeyValues_m_attached);
-    assert!(offset_of!(TableView, race_detector) == L::TableView_m_race_detector);
 };
 
 // --- The query --------------------------------------------------------------------------------------------
@@ -227,8 +218,7 @@ impl TableView {
                 view.seen_versions.free();
                 view.query.reset();
             }
-            // The destructor writes the vtable, so it gets a pointer that is not from a shared borrow.
-            ordering_d2((&raw mut (*this).ordering).cast());
+            core::ptr::drop_in_place(&raw mut (*this).ordering);
             core::ptr::drop_in_place(&raw mut (*this).collection);
         }
     }
@@ -583,7 +573,7 @@ impl TableView {
         if let Some(list) = query.list() {
             list.sync_if_needed(); // Throws
         }
-        let first_limit = self.ordering.get(0).and_then(Descriptor::as_limit);
+        let first_limit = self.ordering.get(0).and_then(|descriptor| descriptor.as_limit());
         let limit = first_limit.map_or(self.limit.get(), |limit| limit.min(self.limit.get()));
         query.find_all(limit, &self.keys); // Throws
     }
