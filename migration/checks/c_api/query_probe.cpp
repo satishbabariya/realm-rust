@@ -55,6 +55,7 @@ const Column Q_COLUMNS[] = {
     {"bin", RLM_PROPERTY_TYPE_BINARY, RLM_COLLECTION_TYPE_NONE, RLM_PROPERTY_NULLABLE, ""},
     {"link", RLM_PROPERTY_TYPE_OBJECT, RLM_COLLECTION_TYPE_NONE, RLM_PROPERTY_NULLABLE, "Q"},
     {"links", RLM_PROPERTY_TYPE_OBJECT, RLM_COLLECTION_TYPE_LIST, 0, "Q"},
+    {"lset", RLM_PROPERTY_TYPE_OBJECT, RLM_COLLECTION_TYPE_SET, 0, "Q"},
     {"li", RLM_PROPERTY_TYPE_INT, RLM_COLLECTION_TYPE_LIST, 0, ""},
     {"ld", RLM_PROPERTY_TYPE_DOUBLE, RLM_COLLECTION_TYPE_LIST, RLM_PROPERTY_NULLABLE, ""},
     {"ls", RLM_PROPERTY_TYPE_STRING, RLM_COLLECTION_TYPE_LIST, 0, ""},
@@ -709,6 +710,47 @@ struct Driver {
             r = std::move(next);
             print_ids(r.get());
         }
+        switch (random.below(6)) {
+            case 0: {
+                bool valid = false;
+                if (report(realm_results_is_valid(r.get(), &valid)))
+                    std::printf("\n  valid %d", int(valid));
+                break;
+            }
+            case 1: {
+                if (ids.empty())
+                    break;
+                size_t ndx = random.below(ids.size());
+                auto obj = q_object(ndx);
+                size_t at = 0;
+                bool found = false;
+                std::printf("\n  find %" PRId64, ids[ndx]);
+                if (report(realm_results_find_object(r.get(), obj.get(), &at, &found)))
+                    std::printf(" found %d at %zu", int(found), found ? at : 0);
+                break;
+            }
+            case 2: {
+                auto query = own(realm_results_get_query(r.get()));
+                std::printf("\n  query of results");
+                size_t count = 0;
+                if (report(query && realm_query_count(query.get(), &count)))
+                    std::printf(" count %zu description %s", count, realm_query_get_description(query.get()));
+                break;
+            }
+            case 3: {
+                auto frozen = own(realm_freeze(realm.get()));
+                std::printf("\n  frozen");
+                if (!report(bool(frozen)))
+                    break;
+                auto in_frozen = own(realm_results_resolve_in(r.get(), frozen.get()));
+                size_t count = 0;
+                if (report(in_frozen && realm_results_count(in_frozen.get(), &count)))
+                    std::printf(" count %zu frozen %d", count, int(realm_is_frozen(in_frozen.get())));
+                break;
+            }
+            default:
+                break;
+        }
     }
 
     void print_args(const Text& t)
@@ -791,14 +833,33 @@ struct Driver {
             return;
         size_t ndx = random.below(ids.size());
         auto obj = q_object(ndx);
-        auto list = own(realm_get_list(obj.get(), qp["links"].key));
-        check(bool(list), "realm_get_list");
+        if (random.one_in(4)) {
+            // The objects of T that link to this one.
+            auto back = own(realm_get_backlinks(obj.get(), t, tp["q"].key));
+            size_t count = 0;
+            std::printf("backlinks of %" PRId64, ids[ndx]);
+            if (report(back && realm_results_count(back.get(), &count)))
+                std::printf(" count %zu", count);
+            std::printf("\n");
+            return;
+        }
         Text t;
         t.s = predicate(t, 1) + gen.suffix();
-        std::printf("links of %" PRId64 " query %s", ids[ndx], t.s.c_str());
+        const bool of_set = random.one_in(3);
+        std::printf("%s of %" PRId64 " query %s", of_set ? "lset" : "links", ids[ndx], t.s.c_str());
         print_args(t);
         auto args = t.c_args();
-        auto query = own(realm_query_parse_for_list(list.get(), t.s.c_str(), args.size(), args.data()));
+        Ptr<realm_query_t> query;
+        if (of_set) {
+            auto set = own(realm_get_set(obj.get(), qp["lset"].key));
+            check(bool(set), "realm_get_set");
+            query.reset(realm_query_parse_for_set(set.get(), t.s.c_str(), args.size(), args.data()));
+        }
+        else {
+            auto list = own(realm_get_list(obj.get(), qp["links"].key));
+            check(bool(list), "realm_get_list");
+            query.reset(realm_query_parse_for_list(list.get(), t.s.c_str(), args.size(), args.data()));
+        }
         if (report(bool(query))) {
             std::printf("\n  description %s", realm_query_get_description(query.get()));
             auto all = own(realm_query_find_all(query.get()));

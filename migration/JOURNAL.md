@@ -7236,3 +7236,14 @@ that start with `base: ParentNode`. `IndexEvaluator` and `std::optional<IndexEva
 offset is asserted. The `shared_ptr` of `m_index_matches` is two fields (`index_matches`, `index_matches_cb`), because
 the code sets and releases them separately. `OrNode` keeps `m_start`, `m_last` (`StdVec<usize>`) and `m_was_match`
 (`BitVec`) as libstdc++ types. They are allocated as C++ allocates them, so the allocation order does not change.
+
+## The query sections of the unwind probe moved to the C API probe (milestone 3, query side)
+
+The unwind probe's `query_engine`, `query_expression`, `query` and `c_api_query` sections are gone. They built
+`Query` objects and nodes in C++ and logged their allocations, so they would block giving those classes Rust layouts.
+`query_probe.cpp` covers the same ground through `realm.h`, and it now also exercises
+`realm_get_backlinks`, `realm_query_parse_for_set` (a new set of links `lset`), `realm_results_is_valid`,
+`realm_results_find_object`, `realm_results_get_query` and `realm_results_resolve_in` on a frozen realm. Of the
+`realm_*` functions that `c_api_query_checks` called, every one is now called by some C API probe.
+`driver_checks` stays for now, with its helpers `qe_run` and `qe_parse`. Its fixed query strings cover parser errors on
+a schema of its own, and it goes when the parser's types change.
