@@ -32,8 +32,9 @@ make hybrid              # build the Rust-hybrid stack
 make determinism-check   # oracle vs oracle, same trace twice — must be byte-identical
 make diff-test           # oracle vs hybrid, every trace — the real gate
 make compare-check       # the file comparison finds a change in every byte that counts
+make api-check           # random C API operations, and each stack reads the files of the other
 make format-compat       # both stacks open every legacy .realm in migration/corpus/
-make verify              # doctor + build both + determinism + diff-test + format-compat
+make verify              # doctor + build both + determinism + diff-test + api-check + format-compat
 ```
 
 **`make verify` exiting 0 is the only evidence that a unit is ported.**

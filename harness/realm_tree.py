@@ -24,6 +24,7 @@ FOOTER_MAGIC = (0x3034125237E526C8).to_bytes(8, "little")
 NODE_HEADER_SIZE = 8
 
 # Slots of the top array.
+LOGICAL_SIZE = 2
 FREE_POSITIONS = 3
 FREE_SIZES = 4
 
@@ -62,8 +63,11 @@ class Node:
             raise BadFile(f"{name}: width type 3")
         if self.has_refs and width_type:
             raise BadFile(f"{name}: refs with width type {width_type}")
+        self.width_type = width_type
         self.data = data
         self.start = ref + NODE_HEADER_SIZE
+        # The bits of the last byte that are not in use. The first element is in the lowest bits.
+        self.spare_bits = -self.len * self.width % 8 if width_type == 0 else 0
         used = self.start + size
         self.extent = Extent(ref, used, (used + 7) & ~7, name)
         if self.extent.end > len(data):
@@ -83,6 +87,21 @@ class Node:
         return [int.from_bytes(self.data[at : at + size], "little", signed=True) for at in starts]
 
 
+def with_null_of(expected: list[int], actual: list[int]) -> list[int]:
+    """`actual` with the null value of `expected`, if both are nullable integers with an arbitrary one.
+
+    An array of nullable integers has the number that means null in its first element. With a width of 64 bits
+    that is any number that is not in the array, and Realm uses the address of a variable on the stack
+    (`ArrayIntNull::choose_random_null`). So it is different each time.
+    """
+    if not expected or not actual or not all(1 << 40 <= values[0] < 1 << 48 for values in (expected, actual)):
+        return actual
+    # If the new number were already there, a value would become null.
+    if expected[0] != actual[0] and expected[0] in actual:
+        return actual
+    return [expected[0] if value == actual[0] else value for value in actual]
+
+
 class Tree:
     def __init__(self, data: bytes):
         slot = data[23] & 1
@@ -96,11 +115,13 @@ class Tree:
             if not slot:
                 top_ref = int.from_bytes(data[footer : footer + 8], "little")
         self.free: list[tuple[int, int]] = []
+        self.nodes: list[Node] = []
         if top_ref:
             self._add_nodes(data, top_ref)
         elif len(data) > FILE_HEADER_SIZE:
             self.extents.append(Extent(FILE_HEADER_SIZE, FILE_HEADER_SIZE, len(data), "empty file"))
         self.extents.sort()
+        self._add_lost_nodes(data)
         self._check(len(data))
 
     def _add_nodes(self, data: bytes, top_ref: int) -> None:
@@ -112,11 +133,17 @@ class Tree:
                 raise BadFile(f"{name}: the node at {ref} is also {found[ref].extent.name}")
             node = found[ref] = Node(data, ref, name)
             self.extents.append(node.extent)
+            self.nodes.append(node)
             if node.has_refs:
                 # An odd element is a tagged integer.
                 children = [(child, f"{name}[{ndx}]") for ndx, child in enumerate(node.values())]
                 todo.extend((child, name) for child, name in children if child and not child & 1)
         top = found[top_ref].values()
+        # A file can stay bigger than what the last commit uses, which is an odd number like all tagged integers.
+        if len(top) > LOGICAL_SIZE and top[LOGICAL_SIZE] & 1:
+            size = top[LOGICAL_SIZE] >> 1
+            if FILE_HEADER_SIZE <= size < len(data) and not any(extent.name == "footer" for extent in self.extents):
+                self.extents.append(Extent(size, size, len(data), "after the logical end"))
         if len(top) > FREE_SIZES and top[FREE_POSITIONS]:
             if not all(top[slot] in found for slot in (FREE_POSITIONS, FREE_SIZES)):
                 raise BadFile("the free list is not a node")
@@ -126,6 +153,22 @@ class Tree:
             self.free = list(zip(positions, sizes))
             # All of a free block is padding.
             self.extents.extend(Extent(at, at, at + size, "free block") for at, size in self.free)
+
+    def _add_lost_nodes(self, data: bytes) -> None:
+        """Adds the nodes that nothing uses, and that are not free either.
+
+        realm-core forgets to free some, such as when it clears a list of mixed values that had a collection. They are
+        still compared, and the free lists of two files are only the same if both have lost the same nodes.
+        """
+        lost = []
+        for before, after in zip(self.extents, self.extents[1:]):
+            at = before.end
+            while at < after.start:
+                node = Node(data, at, "lost node")
+                self.nodes.append(node)
+                lost.append(node.extent)
+                at = node.extent.end
+        self.extents = sorted(self.extents + lost)
 
     def _check(self, size: int) -> None:
         at = 0
@@ -142,11 +185,40 @@ class Tree:
         return self.extents[bisect_right(self.extents, offset, key=lambda extent: extent.start) - 1]
 
     def without_padding(self, data: bytes) -> bytes:
-        """The file with zeros for the padding and the free blocks."""
+        """The file with zeros for the padding and the free blocks.
+
+        Padding is also the end of the last byte of an array with elements of less than a byte.
+        """
         masked = bytearray(data)
         for extent in self.extents:
             masked[extent.used : extent.end] = bytes(extent.end - extent.used)
+        for node in self.nodes:
+            if node.spare_bits:
+                masked[node.extent.used - 1] &= 0xFF >> node.spare_bits
         return bytes(masked)
+
+
+def comparable(expected: bytes, actual: bytes) -> tuple[bytes, bytes]:
+    """Both files without what may differ: the padding, and the numbers that mean null (see `with_null_of`)."""
+    expected_tree, actual_tree = Tree(expected), Tree(actual)
+    masked = bytearray(actual_tree.without_padding(actual))
+    nodes = {node.extent: node for node in expected_tree.nodes}
+    for node in actual_tree.nodes:
+        other = nodes.get(node.extent)
+        if other and all(n.width == 64 and not n.has_refs and n.width_type == 0 for n in (node, other)):
+            values = with_null_of(other.values(), node.values())
+            masked[node.start : node.extent.used] = b"".join(v.to_bytes(8, "little", signed=True) for v in values)
+    return expected_tree.without_padding(expected), bytes(masked)
+
+
+def null_self_test() -> None:
+    a, b = 0x7FFD6FF22763, 0x7FFEF63F5D6B
+    assert with_null_of([a, 1, a], [b, 1, b]) == [a, 1, a]
+    assert with_null_of([a, 1, a], [b, 1, 2]) == [a, 1, 2]
+    assert with_null_of([a, 1, 2], [b, 1, b]) == [a, 1, a]
+    assert with_null_of([a, 1, b], [b, 1, a]) == [b, 1, a]
+    assert with_null_of([5, 1], [6, 1]) == [6, 1]
+    assert with_null_of([a, 1], [6, 1]) == [6, 1]
 
 
 def self_test(data: bytes) -> tuple[int, int]:
@@ -171,6 +243,7 @@ def self_test(data: bytes) -> tuple[int, int]:
 
 
 def main() -> int:
+    null_self_test()
     for path in sys.argv[1:]:
         data = Path(path).read_bytes()
         try:

@@ -7097,3 +7097,29 @@ that the unit itself can be dropped in its own commit.
 - The C API and the coordinator now call these functions directly instead of their C++ symbols.
   The unwind probe has a section for every kind: made in and out of a write transaction, resolved
   outside a read transaction, behind the source, and after the object was deleted.
+
+## Random operations through the C API (milestone 3, tests first)
+
+`make api-check` drives lists, sets and dictionaries at random with `migration/checks/c_api/collections_probe.cpp`,
+which knows only `realm.h`. It stays valid when a class gets an ordinary Rust type. Each stack also prints the content
+of the files that the other wrote. `API_SEEDS=1000 make api-check` runs more; one seed fails the same way each time.
+
+- **First find: `BPlusTree::find_first` checks the index against the size of the leaf.** `ArrayDecimal128::find_first`
+  returns 0 for the default value if the width is 0, also in an empty leaf. The port took that as found.
+- **Files differ in more than the padding of nodes**, in the oracle too:
+  - `ArrayIntNull` with 64 bits takes the address of a local variable as the number that means null.
+  - An array with elements of 1, 2 or 4 bits leaves old bits after the last element in its last byte.
+  - The file can be bigger than its logical size (slot 2 of the top array), with old bytes there.
+  - `clear` of a list of mixed values that has or had a collection loses the node with the keys: it is neither used nor
+    free. `realm_tree.py` calls that a lost node, and still compares it.
+- **What the probe leaves out, because the C++ code damages memory or aborts** (the port does mostly the same):
+  - aggregates of the keys of a dictionary, and filters of them; a `distinct` after `limit 0` on links;
+  - getting a list or dictionary where the value is something else;
+  - `remove_all` of links to the object that has the collection;
+  - moving a collection inside a list of mixed values: it is freed, but still used;
+  - links in a collection in a collection, when they are reset or erased;
+  - deleting an object when a property of type mixed in the same leaf has a link or a collection.
+    `ArrayMixed` keeps an array of keys that can be shorter than the leaf, and erases or inserts after its end;
+  - `realm_dictionary_insert` outside of a write transaction: it frees the old value before it throws.
+- Not covered yet: change notifications. The C API cannot sort plain values or make them distinct, so only
+  the unwind probe covers that.
