@@ -177,15 +177,6 @@ pub(crate) unsafe fn get(this: *const u8, ndx: usize) -> StringData {
     }
 }
 
-/// `bool ArrayStringShort::is_null(size_t) const`
-///
-/// # Safety
-/// As for [`get`].
-pub unsafe extern "C" fn is_null(this: *const u8, ndx: usize) -> bool {
-    // SAFETY: same contract.
-    unsafe { get(this, ndx) }.is_null()
-}
-
 /// `void ArrayStringShort::set(size_t, StringData)`
 ///
 /// # Safety

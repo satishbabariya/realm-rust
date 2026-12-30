@@ -13,7 +13,6 @@ use crate::abi::layout as L;
 use crate::array_fixed_bytes::{object_id, uuid};
 use crate::array_integer::NullableInts;
 use crate::basic_array::BasicArray;
-use crate::cluster_tree::ClusterTree;
 pub(crate) use crate::leaf::Kind;
 use crate::{array_backlink, array_binary, array_decimal128, array_integer, array_mixed, array_string, array_timestamp};
 
@@ -74,18 +73,6 @@ pub(crate) unsafe fn construct_at(p: *mut u8, kind: Kind, alloc: *const u8) {
             Kind::Mixed => array_mixed::ctor_complete(p, alloc),
             Kind::Timestamp => array_timestamp::ctor_complete(p, alloc),
         }
-    }
-}
-
-/// Destroys the leaf accessor `kind` at `p`. Only strings own something: the values of an enum column.
-/// The strings of an `ArrayMixed` are never in one.
-///
-/// # Safety
-/// There must be such an accessor, which is not used again.
-pub(crate) unsafe fn destroy_at(p: *mut u8, kind: Kind) {
-    if kind == Kind::String {
-        // SAFETY: same contract.
-        unsafe { array_string::drop_in_place(p) }
     }
 }
 
@@ -277,17 +264,6 @@ impl<'a> Leaf<'a> {
                 Kind::Timestamp => array_timestamp::init_from_mem(self.p, mem),
                 _ => self.base().init_from_mem(mem),
             }
-        }
-    }
-
-    /// `set_spec<T>(arr, col_ndx)`: only `ArrayString` has a spec.
-    ///
-    /// # Safety
-    /// `tree` must be that of the table that has this column, and outlive the use of the accessor.
-    pub(crate) unsafe fn set_spec(self, tree: &ClusterTree, col_ndx: usize) {
-        if self.kind == Kind::String {
-            // SAFETY: same contract.
-            unsafe { tree.set_spec(self.p, col_ndx) }; // Throws
         }
     }
 

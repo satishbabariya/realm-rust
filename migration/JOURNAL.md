@@ -7860,6 +7860,8 @@ lines with their function tables). A `Subexpr` gives the values of an object int
   keys (`init_path`). With true, `dm.@values IN {..}` compared one by one and matched every object.
 - `Columns<Dictionary>` is a `ColumnsCollection<Mixed>`: its type is `Mixed` whatever its values are. With the type of the
   values, an argument of another type was refused ("Cannot compare argument $0 ... to a int").
+- A copy of a constant list shares the texts of its values. `Compare` sorts the values in place, so a copy that pointed each value
+  to its own copy of the text by index gave a value the text of another (`links.b == ANY {'true', 'x', false}` after a count).
 - A dictionary that `with_ref` attaches has no owner, so `len()` and `for_each_string_key` see it as empty; `@keys` reads the
   tree of keys of its top array directly, as C++ does.
 
