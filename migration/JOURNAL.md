@@ -7950,6 +7950,13 @@ added to it counts in entries, not bytes; the name is read as `(*entry).d_name`.
 `file_remove`, `file_move`, `file_copy`, `try_make_dir`, `resolve`, ...) take `&[u8]` and give the system the bytes up to
 the first zero, as `c_str()` did. The error texts keep the C++ names of the calls (`stat() failed`), not `libc::`.
 
+## The paths of a database are byte vectors
+
+`DB::m_db_path`, `DBOptions::temp_dir` and the paths of the lock file, the management directory and the compaction file
+are `Vec<u8>`; `DbOptions::new()` replaces its in-place constructor. `call_with_lock` takes a closure. The strings that C++
+builds for named pipes (`lockfile_prefix`, `temp_dir` + name) are not made, since this build has none and the order of
+allocations no longer counts. `attach_file`, `read_only_version_check` and the header checks take the path as `&[u8]`.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of

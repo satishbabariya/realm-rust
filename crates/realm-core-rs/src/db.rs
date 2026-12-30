@@ -46,7 +46,6 @@ use crate::logger::{LogCategory, Logger};
 use crate::mutex::{InterprocessMutex, Mutex};
 use crate::replication::Replication;
 use crate::throw::{Class, throw_foreign};
-use crate::to_string::with_built;
 use crate::transaction::{Stage, Transaction};
 pub(crate) use crate::types::Printable;
 use crate::unicode::{std_string_dispose};
@@ -151,7 +150,7 @@ pub struct Db {
     fake_read_lock_if_immutable: MemberCell<Option<CxxBox<ReadLockInfo>>>,
     writemutex: InterprocessMutex,
     file_format_version: Cell<i32>,
-    db_path: MemberCell<StdString>,
+    db_path: MemberCell<Vec<u8>>,
     /// Protected by `mutex`.
     write_transaction_open: Cell<bool>,
     /// Protected by `controlmutex`.
@@ -310,16 +309,6 @@ pub(crate) const LEVEL_ERROR: i32 = 6;
 // std::string helpers
 // ---------------------------------------------------------------------------
 
-/// `lhs + rhs` (GCC 13 `__str_concat`: reserve the sum, append both) into the
-/// uninitialized `ret`.
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place.
-pub(crate) unsafe fn s_concat(ret: *mut u8, lhs: &[u8], rhs: &[u8]) {
-    // SAFETY: same contract.
-    unsafe { StdString::construct_concat(ret.cast(), lhs, rhs) } // Throws
-}
-
 /// A `std::string` local, destroyed with the scope.
 ///
 /// Unlike `CxxObj`, it may be returned by value: a short string points into
@@ -332,11 +321,6 @@ pub(crate) struct LocalString {
     live: bool,
 }
 impl LocalString {
-    /// `lhs + rhs`
-    pub(crate) fn concat(lhs: &[u8], rhs: &[u8]) -> Self {
-        // SAFETY: this constructs the string.
-        unsafe { Self::with(|p| s_concat(p, lhs, rhs)) } // Throws
-    }
     /// A string built by `f` into uninitialized storage.
     ///
     /// # Safety
@@ -553,25 +537,9 @@ impl CoreFile {
         }
     }
 
-    /// `std::string(get_core_file(base_path, type))`
-    ///
-    /// # Safety
-    /// `ret` must be writable. The string must stay in place.
-    unsafe fn construct_path(self, ret: *mut StdString, base_path: &StdString) {
-        let base_path = base_path.as_bytes();
-        // SAFETY: same contract.
-        unsafe {
-            match self {
-                CoreFile::Storage => StdString::construct_from(ret, base_path), // Throws
-                _ => StdString::construct_concat(ret, base_path, self.suffix()), // Throws
-            }
-        }
-    }
-
-    /// Calls `f` with the path of this file.
-    fn with_path<R>(self, base_path: &StdString, f: impl FnOnce(&StdString) -> R) -> R {
-        // SAFETY: this constructs the string.
-        unsafe { with_built(|path| self.construct_path(path, base_path), |path| f(path)) } // Throws
+    /// `get_core_file(base_path, type)`: the path of this file.
+    fn path(self, base_path: &[u8]) -> Vec<u8> {
+        [base_path, self.suffix()].concat()
     }
 }
 
@@ -581,62 +549,29 @@ pub(crate) fn note_file_path(path: &[u8]) -> Vec<u8> {
 }
 
 /// `void DB::delete_files(const std::string& base_path, bool* did_delete, bool delete_lockfile)`
-pub fn db_delete_files(base_path: &StdString, did_delete: Option<&mut bool>, delete_lockfile: u32) {
-    let deleted = CoreFile::Storage.with_path(base_path, |path| file_try_remove(path.as_bytes())); // Throws
+pub fn db_delete_files(base_path: &[u8], did_delete: Option<&mut bool>, delete_lockfile: bool) {
+    let deleted = file_try_remove(&CoreFile::Storage.path(base_path)); // Throws
     if let (true, Some(did_delete)) = (deleted, did_delete) {
         *did_delete = true;
     }
-    CoreFile::Note.with_path(base_path, |path| file_try_remove(path.as_bytes())); // Throws
-    CoreFile::Log.with_path(base_path, |path| file_try_remove(path.as_bytes())); // Throws
-    CoreFile::Management.with_path(base_path, |path| try_remove_dir_recursive(path.as_bytes())); // Throws
-    if delete_lockfile as u8 != 0 {
-        CoreFile::Lock.with_path(base_path, |path| file_try_remove(path.as_bytes())); // Throws
+    file_try_remove(&CoreFile::Note.path(base_path)); // Throws
+    file_try_remove(&CoreFile::Log.path(base_path)); // Throws
+    try_remove_dir_recursive(&CoreFile::Management.path(base_path)); // Throws
+    if delete_lockfile {
+        file_try_remove(&CoreFile::Lock.path(base_path)); // Throws
     }
 }
 
-/// `util::FunctionRef<void(const std::string&)>`
-#[repr(C)]
-pub struct CallbackWithLock {
-    object: *mut u8,
-    call: unsafe extern "C-unwind" fn(*mut u8, &StdString),
-}
-
-/// `call_with_lock(realm_path, callback)`: false if the database is in use.
-pub(crate) fn call_with_lock(realm_path: &StdString, callback: impl FnOnce(&StdString)) -> bool {
-    /// # Safety
-    /// `object` must be an `Option<F>`.
-    unsafe extern "C-unwind" fn call<F: FnOnce(&StdString)>(object: *mut u8, path: &StdString) {
-        // SAFETY: same contract.
-        if let Some(callback) = unsafe { (*object.cast::<Option<F>>()).take() } {
-            callback(path) // Throws
-        }
+/// `bool DB::call_with_lock(const std::string& realm_path, CallbackWithLock&& callback)`: calls `callback` with the
+/// path while this process has the lock file. False if the database is in use.
+pub(crate) fn call_with_lock(realm_path: &[u8], callback: impl FnOnce(&[u8])) -> bool {
+    let mut lockfile = File::new();
+    lockfile.open(&CoreFile::Lock.path(realm_path), L::File_access_ReadWrite, L::File_create_Auto, 0); // Throws
+    let is_locked = rw_lock(&lockfile, 1, 1); // Throws
+    if is_locked {
+        callback(realm_path); // Throws
     }
-    fn callback_of<F: FnOnce(&StdString)>(callback: &mut Option<F>) -> CallbackWithLock {
-        CallbackWithLock { object: (&raw mut *callback).cast(), call: call::<F> }
-    }
-    let mut callback = Some(callback);
-    // SAFETY: the function belongs to the object, which lives until the end of the call.
-    unsafe { db_call_with_lock(realm_path, &callback_of(&mut callback)) } // Throws
-}
-
-/// `bool DB::call_with_lock(const std::string& realm_path, CallbackWithLock&& callback)`: false if the
-/// database is in use.
-///
-/// # Safety
-/// `callback` must be valid.
-pub unsafe fn db_call_with_lock(realm_path: &StdString, callback: &CallbackWithLock) -> bool {
-    CoreFile::Lock.with_path(realm_path, |lockfile_path| {
-        let mut lockfile = File::new();
-        lockfile.open(lockfile_path.as_bytes(), L::File_access_ReadWrite, L::File_create_Auto, 0); // Throws
-        // C++ makes the path for a named pipe also where it needs none.
-        CoreFile::Management.with_path(realm_path, |_| ()); // Throws
-        let is_locked = rw_lock(&lockfile, 1, 1); // Throws
-        if is_locked {
-            // SAFETY: same contract.
-            unsafe { (callback.call)(callback.object, realm_path) } // Throws
-        }
-        is_locked
-    })
+    is_locked
 }
 
 /// `DBOptions::get_sys_tmp_dir()`: `$TMPDIR`, or nothing.

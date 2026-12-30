@@ -14,7 +14,6 @@ use crate::alloc_slab::SlabAlloc;
 use crate::btree::BTree;
 use crate::collection_parent::elem::BinE;
 use crate::error_codes::code;
-use crate::libstdcxx::StdString;
 use crate::types::Printable;
 
 const TABLE_NAMES_NDX: usize = L::Group_s_table_name_ndx;
@@ -93,13 +92,12 @@ pub(crate) fn validate_top_array(
 
 /// `read_only_version_check(alloc, top_ref, path)`: the format of the attached file. Throws
 /// `FileAccessError` if it can only be opened after an upgrade.
-pub(crate) fn read_only_version_check(alloc: &SlabAlloc, top_ref: usize, path: &StdString) -> i32 {
+pub(crate) fn read_only_version_check(alloc: &SlabAlloc, top_ref: usize, path: &[u8]) -> i32 {
     let version = alloc.committed_file_format_version();
     let is_empty_file = version == 0 && top_ref == 0;
     if is_empty_file || version == L::Group_g_current_file_format_version {
         return version;
     }
-    let path = path.as_bytes();
     let args = [Printable::bytes(path), Printable::int(version.into())];
     let fmt = c"Realm file at path '%1' cannot be opened in read-only mode because it has a file format version (%2) which requires an upgrade";
     throw_file_access_error(code::FileFormatUpgradeRequired, &format(fmt, &args), path, 0)

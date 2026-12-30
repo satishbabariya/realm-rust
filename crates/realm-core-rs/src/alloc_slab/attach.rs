@@ -14,12 +14,11 @@ use crate::abi::layout as L;
 use crate::cxx::OnDrop;
 use crate::db::WriteMonitor;
 use crate::error_codes::code;
-use crate::file::{
+use crate::file::{c_str_bytes, 
     file_sync, format_errno, get_size, page_size, prealloc, resize, set_encryption_key, File,
 };
 use crate::file_mapper::round_up_to_page_size;
 use crate::group::Group;
-use crate::libstdcxx::StdString;
 use crate::to_string::format;
 use crate::types::Printable;
 
@@ -78,8 +77,7 @@ fn throw_retry() -> ! {
 
 /// `throw FileAccessError(..)` for one that says why the file can't be opened.
 #[cold]
-fn throw_open_failed(path: &StdString, read_only: bool, (error, errno): (i32, i32)) -> ! {
-    let path = path.as_bytes();
+fn throw_open_failed(path: &[u8], read_only: bool, (error, errno): (i32, i32)) -> ! {
     let fmt = c"Failed to open Realm file at path '%2': %1";
     let mut message = format_errno(fmt, errno, &[Printable::bytes(path)]);
     if error == code::PermissionDenied {
@@ -96,7 +94,7 @@ impl SlabAlloc {
     ///
     /// # Safety
     /// The key must be null or have 64 bytes. Nothing may be attached.
-    pub(crate) unsafe fn attach_file(&self, path: &StdString, config: &mut Config, monitor: Option<&Arc<WriteMonitor>>) -> usize {
+    pub(crate) unsafe fn attach_file(&self, path: &[u8], config: &mut Config, monitor: Option<&Arc<WriteMonitor>>) -> usize {
         self.config.set(*config);
         self.set_write_monitor(monitor.cloned());
         self.set_read_only(config.read_only);
@@ -163,14 +161,14 @@ impl SlabAlloc {
     }
 
     /// Opens the file. Throws `FileAccessError` if that fails.
-    fn open_file(&self, path: &StdString, config: &Config) {
+    fn open_file(&self, path: &[u8], config: &Config) {
         let access = if config.read_only { L::File_access_ReadOnly } else { L::File_access_ReadWrite };
         let may_create = !config.read_only && !config.no_create;
         let create = if may_create { L::File_create_Auto } else { L::File_create_Never };
         // SAFETY: nothing uses a file that is not open.
         let file: &mut File = unsafe { &mut *self.file.get() };
         // Throws
-        if let Err(error) = catch(Class::FileAccessError, || file.open(path.c_str().to_bytes(), access, create, 0)) {
+        if let Err(error) = catch(Class::FileAccessError, || file.open(c_str_bytes(path), access, create, 0)) {
             throw_open_failed(path, config.read_only, (error.code(), error.errno()))
         }
     }

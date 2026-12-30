@@ -88,14 +88,14 @@ fn random_device_value() -> u32 {
 
 /// `throw IncompatibleLockFile(path, util::format(fmt, args...))`
 #[cold]
-fn throw_lock_file(path: &StdString, fmt: &CStr, args: &[Printable]) -> ! {
-    throw_incompatible_lock_file(path.as_bytes(), &format(fmt, args))
+fn throw_lock_file(path: &[u8], fmt: &CStr, args: &[Printable]) -> ! {
+    throw_incompatible_lock_file(path, &format(fmt, args))
 }
 
 /// `throw IncompatibleHistories(util::format(fmt, args...), path)`
 #[cold]
-fn throw_histories(path: &StdString, fmt: &CStr, args: &[Printable]) -> ! {
-    throw_incompatible_histories(&format(fmt, args), path.as_bytes())
+fn throw_histories(path: &[u8], fmt: &CStr, args: &[Printable]) -> ! {
+    throw_incompatible_histories(&format(fmt, args), path)
 }
 
 // ---------------------------------------------------------------------------
@@ -112,12 +112,11 @@ enum Attempt {
 /// The state of [`db_open`].
 struct Opening<'a> {
     db: &'a Db,
-    path: &'a StdString,
+    path: &'a [u8],
     options: &'a DbOptions,
-    lockfile_path: &'a StdString,
+    lockfile_path: &'a [u8],
     /// The directory for named pipes.
-    coordination_dir: &'a StdString,
-    lockfile_prefix: &'a StdString,
+    coordination_dir: &'a [u8],
     /// What the replication of this process expects.
     history_type: i32,
     history_schema_version: i32,
@@ -136,23 +135,23 @@ struct Opening<'a> {
 /// # Safety
 /// Nothing else may use the database yet, and it must not be open. The encryption key in the options must
 /// be null or have 64 bytes.
-pub unsafe fn db_open(this: &Db, path: &StdString, options: &DbOptions) {
+pub unsafe fn db_open(this: &Db, path: &[u8], options: &DbOptions) {
     // SAFETY: same contract.
     unsafe {
-        this.db_path.get_mut().copy_assign(path); // Throws
+        *this.db_path.get_mut() = path.to_vec();
         this.init_logger(options); // Throws
         if let Some(replication) = this.replication() {
             replication.set_logger(this.logger.get().clone());
         }
-        this.log(LEVEL_DETAIL, c"Open file: %1", &[Printable::bytes(path.as_bytes())]); // Throws
+        this.log(LEVEL_DETAIL, c"Open file: %1", &[Printable::bytes(path)]); // Throws
         if options.is_immutable {
             return this.open_immutable(path, options); // Throws
         }
     }
 
-    CoreFile::Lock.with_path(path, |lockfile_path| {
-        CoreFile::Management.with_path(path, |coordination_dir| {
-            let mut lockfile_prefix = LocalString::concat(coordination_dir.as_bytes(), b"/access_control"); // Throws
+    {
+        {
+            let (lockfile_path, coordination_dir) = (&CoreFile::Lock.path(path), &CoreFile::Management.path(path));
             this.alloc.set_read_only(false);
             let replication = this.replication();
             let mut opening = Opening {
@@ -161,7 +160,6 @@ pub unsafe fn db_open(this: &Db, path: &StdString, options: &DbOptions) {
                 options,
                 lockfile_path,
                 coordination_dir,
-                lockfile_prefix: lockfile_prefix.string(),
                 history_type: replication.map_or(0, |replication| replication.history_type()),
                 history_schema_version: replication.map_or(0, |replication| replication.history_schema_version()),
                 retries_left: Opening::MAX_RETRIES,
@@ -178,8 +176,8 @@ pub unsafe fn db_open(this: &Db, path: &StdString, options: &DbOptions) {
             opening.upgrade(); // Throws
             close.cancel();
             this.alloc.set_read_only(true);
-        })
-    })
+        }
+    }
 }
 
 impl Db {
@@ -199,7 +197,7 @@ impl Db {
     ///
     /// # Safety
     /// As for [`db_open`].
-    unsafe fn open_immutable(&self, path: &StdString, options: &DbOptions) {
+    unsafe fn open_immutable(&self, path: &[u8], options: &DbOptions) {
         let mut config =
             Config { read_only: true, no_create: true, encryption_key: options.encryption_key, ..Config::DEFAULT };
         // SAFETY: same contract.
@@ -237,38 +235,16 @@ impl Db {
     }
 }
 
-/// `set_shared_part(part, lockfile_prefix, name, temp_dir)`: C++ makes the strings also on systems that
-/// need no named pipes.
-///
-/// # Safety
-/// `part` must be initialized until the condition variable is closed.
-unsafe fn set_condvar_part(
-    condvar: &InterprocessCondVar,
-    part: &SharedCondVar,
-    lockfile_prefix: &[u8],
-    name: &[u8],
-    temp_dir: &StdString,
-) {
-    with_string(temp_dir.as_bytes(), |_| {
-        with_string(name, |_| {
-            // SAFETY: same contract.
-            with_string(lockfile_prefix, |_| unsafe { condvar.set_shared_part(part) })
-        })
-    }) // Throws
-}
-
 impl Db {
     /// Sets the shared parts of the two condition variables.
     ///
     /// # Safety
     /// `info` must exist until they are closed.
-    unsafe fn set_condvar_parts(&self, info: &SharedInfo, lockfile_prefix: &[u8], temp_dir: &StdString) {
+    unsafe fn set_condvar_parts(&self, info: &SharedInfo) {
         // SAFETY: same contract.
         unsafe {
-            let (new_commit, pick_writer) = (&info.new_commit_available, &info.pick_next_writer);
-            set_condvar_part(&self.new_commit_available, new_commit, lockfile_prefix, b"new_commit", temp_dir); // Throws
-            set_condvar_part(&self.pick_next_writer, pick_writer, lockfile_prefix, b"pick_writer", temp_dir);
-            // Throws
+            self.new_commit_available.set_shared_part(&info.new_commit_available);
+            self.pick_next_writer.set_shared_part(&info.pick_next_writer);
         }
     }
 }
@@ -306,7 +282,7 @@ impl Opening<'_> {
         // SAFETY: same contract: only this function uses the file and its map.
         let file = unsafe {
             let file = db.file.get_mut();
-            file.open(self.lockfile_path.as_bytes(), L::File_access_ReadWrite, L::File_create_Auto, 0); // Throws
+            file.open(self.lockfile_path, L::File_access_ReadWrite, L::File_create_Auto, 0); // Throws
             db.file.get()
         };
         let close = OnDrop::new(|| file.close());
@@ -336,7 +312,7 @@ impl Opening<'_> {
         // The shared lock tells other processes that the file is in use.
         rw_lock(file, 0, 0); // Throws
         let unlock = OnDrop::new(|| rw_unlock(file));
-        try_make_dir(self.coordination_dir.as_bytes()); // Throws
+        try_make_dir(self.coordination_dir); // Throws
 
         let size = match usize::try_from(get_size(file)) {
             Ok(0) | Err(_) => return Attempt::Retry,
@@ -472,7 +448,7 @@ impl Opening<'_> {
             }
 
             // SAFETY: `close` closes the condition variables before it unmaps the lock file.
-            unsafe { db.set_condvar_parts(info, self.lockfile_prefix.as_bytes(), &options.temp_dir) }; // Throws
+            unsafe { db.set_condvar_parts(info) }; // Throws
             info.num_participants.set(info.num_participants.get().wrapping_add(1));
             db.info.set(info);
             detach.cancel();
@@ -498,7 +474,7 @@ impl Opening<'_> {
         };
         if let Err(error) = catch(Class::InvalidDatabase, validate) {
             if error.path().is_empty() {
-                throw_invalid_database(error.what(), self.path.as_bytes());
+                throw_invalid_database(error.what(), self.path);
             }
             error.throw();
         }
@@ -562,7 +538,7 @@ impl Opening<'_> {
         if let Some(fmt) = mismatch {
             let name = history_name(stored_type);
             throw_histories(self.path, fmt, &[
-                Printable::bytes(self.path.as_bytes()),
+                Printable::bytes(self.path),
                 Printable::bytes(name.to_bytes()),
             ]);
         }
@@ -575,7 +551,7 @@ impl Opening<'_> {
         let needs_history_upgrade = stored < current && has_data;
         let needs_format_upgrade = self.file_format_version < self.target_file_format_version && has_data;
         if !self.options.allow_file_format_upgrade && (needs_history_upgrade || needs_format_upgrade) {
-            throw_file_format_upgrade_required(self.db.db_path.get().as_bytes());
+            throw_file_format_upgrade_required(self.db.db_path.get());
         }
     }
 
@@ -668,7 +644,7 @@ impl Opening<'_> {
 pub unsafe fn db_open_repl(
     this: &Db,
     replication: &Replication,
-    file: &StdString,
+    file: &[u8],
     options: &DbOptions,
 ) {
     replication.initialize(this); // Throws
@@ -704,7 +680,7 @@ pub unsafe fn db_open_in_memory(this: &Db, replication: &Replication, options: &
         let info: &SharedInfo = this.in_memory_info.get().as_ref().expect("the object was just made");
         this.writemutex.set_shared_part(&info.writemutex);
         this.controlmutex.set_shared_part(&info.controlmutex);
-        this.set_condvar_parts(info, b"", &options.temp_dir); // Throws
+        this.set_condvar_parts(info);
         this.versionlist_mutex.set_shared_part(&info.versionlist_mutex);
         info
     };
@@ -767,28 +743,22 @@ pub unsafe fn db_compact(
     let bump_version_number = bump_version_number as u8 != 0;
     let db_path = this.db_path.get();
     // SAFETY: this constructs the string.
-    unsafe {
-        with_built(
-            |path| StdString::construct_concat(path, db_path.as_bytes(), b".tmp_compaction_space"), // Throws
-            |tmp_path| {
-                if !this.is_attached() {
-                    let message = b": compact must be done on an open/attached DB";
-                    let mut message = LocalString::concat(db_path.as_bytes(), message); // Throws
-                    crate::throw::throw(Class::Exception, code::IllegalOperation, message.bytes());
-                }
-                let mut key_buffer = None;
-                let write_key = if has_output_key as u8 != 0 {
-                    output_key
-                } else if let Some(encryption) = this.alloc.file().encryption() {
-                    let buffer = key_buffer.insert(KeyBuffer::new(encryption.key())); // Throws
-                    buffer.0.cast_const().cast()
-                } else {
-                    null()
-                };
-                this.compact_to(tmp_path, bump_version_number, write_key) // Throws
-            },
-        )
+    let tmp_path = &[db_path, &b".tmp_compaction_space"[..]].concat();
+    if !this.is_attached() {
+        let message = [db_path, &b": compact must be done on an open/attached DB"[..]].concat();
+        crate::throw::throw(Class::Exception, code::IllegalOperation, &message);
     }
+    let mut key_buffer = None;
+    let write_key = if has_output_key as u8 != 0 {
+        output_key
+    } else if let Some(encryption) = this.alloc.file().encryption() {
+        let buffer = key_buffer.insert(KeyBuffer::new(encryption.key())); // Throws
+        buffer.0.cast_const().cast()
+    } else {
+        null()
+    };
+    // SAFETY: same contract.
+    unsafe { this.compact_to(tmp_path, bump_version_number, write_key) } // Throws
 }
 
 impl Db {
@@ -797,7 +767,7 @@ impl Db {
     ///
     /// # Safety
     /// The key must be null or have 64 bytes.
-    unsafe fn compact_to(&self, tmp_path: &StdString, bump_version_number: bool, write_key: *const u8) -> bool {
+    unsafe fn compact_to(&self, tmp_path: &[u8], bump_version_number: bool, write_key: *const u8) -> bool {
         let info = self.info();
         let alloc = &self.alloc;
         let _lock = self.controlmutex.lock(); // Throws
@@ -814,14 +784,14 @@ impl Db {
             return false;
         }
 
-        file_try_remove(tmp_path.as_bytes()); // Throws
+        file_try_remove(tmp_path); // Throws
         {
             let remove = OnDrop::new(|| {
-                file_try_remove(tmp_path.as_bytes()); // Throws
+                file_try_remove(tmp_path); // Throws
             });
             {
                 let mut file = File::new();
-                file.open(tmp_path.as_bytes(), L::File_access_ReadWrite, L::File_create_Must, 0); // Throws
+                file.open(tmp_path, L::File_access_ReadWrite, L::File_create_Must, 0); // Throws
                 let version = info.latest_version_number.get() + u64::from(bump_version_number);
                 // SAFETY: same contract.
                 let write_key = unsafe { write_key.cast::<[u8; 64]>().as_ref() };
@@ -841,7 +811,7 @@ impl Db {
         let top_ref = unsafe {
             close_read_with_lock(&transaction); // Throws
             alloc.detach();
-            file_move(tmp_path.as_bytes(), self.db_path.get().as_bytes()); // Throws
+            file_move(tmp_path, self.db_path.get()); // Throws
             let mut config = Config {
                 session_initiator: true,
                 is_shared: true,
@@ -1018,7 +988,7 @@ pub unsafe fn db_close_internal(
         info.num_participants.set(participants);
         if participants == 0 && info.durability == durability::MEM_ONLY && !is_in_memory {
             // The session ends, and the file is only a buffer for it. It does not matter if that fails.
-            _ = attempt(|| file_remove(this.db_path.get().as_bytes()));
+            _ = attempt(|| file_remove(this.db_path.get()));
         }
         lock.unlock();
     }
@@ -1045,11 +1015,9 @@ pub unsafe fn db_close_internal(
 /// `DB::~DB() noexcept`
 impl Drop for Db {
     fn drop(&mut self) {
-        // SAFETY: nothing else has a reference. The path has no destructor of its own; the file is
-        // dropped with the other fields.
+        // SAFETY: nothing else has a reference.
         noexcept(|| unsafe {
             db_close(self, 0); // Throws
-            StdString::destroy(self.db_path.get_mut());
         })
     }
 }
@@ -1077,7 +1045,7 @@ pub fn db_upgrade_file_format(
     let group = transaction.group();
     let check_allowed = || {
         if allow_file_format_upgrade as u8 == 0 {
-            throw_file_format_upgrade_required(this.db_path.get().as_bytes());
+            throw_file_format_upgrade_required(this.db_path.get());
         }
     };
     let mut is_dirty = false;
@@ -1108,7 +1076,7 @@ pub fn db_upgrade_file_format(
 ///
 /// # Safety
 /// `key` must be readable for `key_len` bytes, which is 0 or 64.
-pub unsafe fn db_needs_file_format_upgrade(file: &StdString, key: *const u8, key_len: usize) -> bool {
+pub unsafe fn db_needs_file_format_upgrade(file: &[u8], key: *const u8, key_len: usize) -> bool {
     let encryption_key = if key_len == 0 { null() } else { key };
     let mut config = Config { read_only: true, no_create: true, encryption_key, ..Config::DEFAULT };
     let needs_upgrade = |alloc: &mut SlabAlloc| {
