@@ -348,16 +348,6 @@ unsafe fn wrapper_destroy(this: *mut u8) {
 /// # Safety
 ///
 /// As [`wrapper_destroy`].
-#[export_name = "_ZN15realm_schedulerD2Ev"]
-pub unsafe extern "C" fn realm_scheduler_d2(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe {
-        wrapper_destroy(this)
-    }
-}
-/// # Safety
-///
-/// As [`wrapper_destroy`].
 #[export_name = "_ZN15realm_schedulerD1Ev"]
 pub unsafe extern "C" fn realm_scheduler_d1(this: *mut u8) {
     // SAFETY: same contract.

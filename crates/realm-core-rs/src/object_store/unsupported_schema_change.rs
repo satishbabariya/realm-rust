@@ -29,7 +29,6 @@ extern "C-unwind" {
 }
 
 /// offset-to-top, typeinfo, D1, D0, `what` (inherited).
-#[export_name = "_ZTVN5realm5_impl23UnsupportedSchemaChangeE"]
 pub static VTABLE_UNSUPPORTED_SCHEMA_CHANGE: [Slot; 5] = [
     Slot(core::ptr::null()),
     Slot(&raw const TI_UNSUPPORTED_SCHEMA_CHANGE),
@@ -43,7 +42,6 @@ pub static VTABLE_UNSUPPORTED_SCHEMA_CHANGE: [Slot; 5] = [
 /// # Safety
 ///
 /// `this` is storage for an `UnsupportedSchemaChange`.
-#[export_name = "_ZN5realm5_impl23UnsupportedSchemaChangeC2Ev"]
 pub unsafe extern "C-unwind" fn unsupported_schema_change_ctor(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -56,22 +54,11 @@ pub unsafe extern "C-unwind" fn unsupported_schema_change_ctor(this: *mut u8) {
         *(this as *mut *const u8) = (&raw const VTABLE_UNSUPPORTED_SCHEMA_CHANGE).cast::<u8>().wrapping_add(16);
     }
 }
-/// # Safety
-///
-/// `this` is storage for an `UnsupportedSchemaChange`.
-#[export_name = "_ZN5realm5_impl23UnsupportedSchemaChangeC1Ev"]
-pub unsafe extern "C-unwind" fn unsupported_schema_change_ctor_c1(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        unsupported_schema_change_ctor(this)
-    }
-}
 /// D2 / D1: reset the vptr, then `~logic_error`.
 ///
 /// # Safety
 ///
 /// `this` points to a constructed `UnsupportedSchemaChange`, not used again.
-#[export_name = "_ZN5realm5_impl23UnsupportedSchemaChangeD2Ev"]
 pub unsafe extern "C" fn unsupported_schema_change_d2(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -82,7 +69,6 @@ pub unsafe extern "C" fn unsupported_schema_change_d2(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a constructed `UnsupportedSchemaChange`, not used again.
-#[export_name = "_ZN5realm5_impl23UnsupportedSchemaChangeD1Ev"]
 pub unsafe extern "C" fn unsupported_schema_change_d1(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -94,7 +80,6 @@ pub unsafe extern "C" fn unsupported_schema_change_d1(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a heap `UnsupportedSchemaChange`, not used again.
-#[export_name = "_ZN5realm5_impl23UnsupportedSchemaChangeD0Ev"]
 pub unsafe extern "C" fn unsupported_schema_change_d0(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {

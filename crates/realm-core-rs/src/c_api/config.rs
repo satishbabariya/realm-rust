@@ -222,7 +222,6 @@ unsafe fn libc_strlen(s: *const u8) -> usize {
 /// # Safety
 ///
 /// `this` points to a live `CallbackFailed`, not used again.
-#[export_name = "_ZN5realm5c_api14CallbackFailedD2Ev"]
 pub unsafe extern "C" fn callback_failed_d2(this: *mut u8) {
     // SAFETY: the caller guarantees `this`.
     unsafe {
@@ -306,16 +305,6 @@ unsafe fn config_destroy(this: *mut u8) {
     }
 }
 
-/// # Safety
-///
-/// `this` points to a live `realm_config_t`, not used again.
-#[export_name = "_ZN12realm_configD2Ev"]
-pub unsafe extern "C" fn realm_config_d2(this: *mut u8) {
-    // SAFETY: the caller guarantees `this`.
-    unsafe {
-        config_destroy(this)
-    }
-}
 /// # Safety
 ///
 /// `this` points to a live `realm_config_t`, not used again.
@@ -1143,10 +1132,6 @@ pub unsafe extern "C" fn realm_config_set_automatic_backlink_handling(config: *m
 // symbols this unit had to take over (see config_weak.s). `Array` has no
 // members needing destruction; D0 frees the 0x70-byte object.
 
-/// # Safety
-/// Never called on anything; `Array`'s base destructor does nothing.
-#[export_name = "_ZN5realm5ArrayD2Ev"]
-pub extern "C" fn array_d2(_this: *mut u8) {}
 /// # Safety
 /// As `array_d2`.
 #[export_name = "_ZN5realm5ArrayD1Ev"]

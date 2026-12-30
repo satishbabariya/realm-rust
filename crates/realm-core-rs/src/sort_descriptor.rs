@@ -27,7 +27,6 @@
 
 #![allow(clashing_extern_declarations)]
 
-pub use crate::types::StringData;
 use crate::table::{Table, TableVersion, TableVersions};
 use crate::libstdcxx::StdVec;
 use crate::abi::layout as L;
@@ -229,11 +228,6 @@ unsafe fn state_get_column_name(ret: *mut u8, state: *mut u8, t: *mut u8, ver: u
     unsafe { state_get_column_name_raw(ret, state, TableRefRepr { table: t, version: ver }, col) }
 }
 
-
-/// `BaseDescriptor::IndexPair` as passed by value (40 bytes, in memory).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct IndexPairV([u64; 5]);
 
 #[repr(transparent)]
 pub struct Slot(*const u8);
@@ -1591,21 +1585,6 @@ pub unsafe extern "C-unwind" fn eck_get_value(ret: *mut MixedV, this: *const u8,
         }
         *(ret as *mut u32) = 0;
         ret
-    }
-}
-
-/// `LinkPathPart::LinkPathPart(ColKey, ConstTableRef)`
-///
-/// # Safety
-///
-/// `this` is uninitialized storage for a `LinkPathPart`; `t`/`ver` are a
-/// `ConstTableRef`.
-pub unsafe extern "C-unwind" fn link_path_part_c2(this: *mut u8, col: i64, t: *mut u8, ver: u64) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        *fld::<i64>(this, 0) = col;
-        let r = TableRefRepr { table: t, version: ver };
-        *fld::<u32>(this, 8) = *fld::<u32>(const_table_ref_arrow(&r), L::Table_m_key);
     }
 }
 

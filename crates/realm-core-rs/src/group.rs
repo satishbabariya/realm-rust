@@ -27,7 +27,7 @@ pub(crate) use self::top::{
     fake_target_file_format, read_only_version_check, target_file_format_version, validate_top_array, HistoryVersion,
 };
 pub(crate) use self::write::{
-    default_table_writer_write_names, default_table_writer_write_tables, write_to_mem, DefaultTableWriter, HistoryInfo,
+    default_table_writer_write_names, default_table_writer_write_tables, DefaultTableWriter, HistoryInfo,
     TI_DEFAULT_TABLE_WRITER,
 };
 use crate::abi::array::{create_static, vtable_fn, Array, ArrayCell, DestroyDeepGuard};

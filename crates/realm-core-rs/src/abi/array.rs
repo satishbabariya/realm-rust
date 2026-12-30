@@ -1464,16 +1464,6 @@ impl ArrayPtr {
     }
 }
 
-/// `memmove`, spelled so the call sites read like the C++.
-///
-/// # Safety
-/// `src` must be readable and `dst` writable for `n` bytes. They may overlap.
-#[inline]
-pub unsafe fn memmove(dst: *mut u8, src: *const u8, n: usize) {
-    // SAFETY: same contract.
-    unsafe { ptr::copy(src, dst, n) }
-}
-
 /// A C++ `Array`-derived accessor constructed on the Rust stack, as
 /// `ArrayBlob blob(m_alloc);` / `Array a(m_alloc);` do in C++.
 ///

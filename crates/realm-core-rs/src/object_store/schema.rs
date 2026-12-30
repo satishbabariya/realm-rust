@@ -29,10 +29,9 @@
 
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new, PendingException};
-use crate::db::{format_into, p_bytes, p_string, Printable};
+use crate::db::{format_into, p_string, Printable};
 use crate::object_store::hashtable as ht;
 use crate::serializer::{s_append, s_bytes, s_copy_assign, s_len, s_move_construct, string_reserve};
-use crate::to_string::{ostream_insert, Ostream};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ptr::null_mut;
 use crate::object_store::object_schema::{
@@ -694,26 +693,6 @@ pub(super) unsafe fn object_schema_copy_assign(dst: *mut u8, src: *const u8) {
     }
 }
 
-/// # Safety
-///
-/// `dst` is storage for an `ObjectSchema`; `src` points to a live one.
-#[export_name = "_ZN5realm12ObjectSchemaC2ERKS0_"]
-pub unsafe extern "C-unwind" fn object_schema_c2(dst: *mut u8, src: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        object_schema_copy_construct(dst, src)
-    }
-}
-/// # Safety
-///
-/// `dst` is storage for an `ObjectSchema`; `src` points to a live one.
-#[export_name = "_ZN5realm12ObjectSchemaC1ERKS0_"]
-pub unsafe extern "C-unwind" fn object_schema_c1(dst: *mut u8, src: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        object_schema_copy_construct(dst, src)
-    }
-}
 
 /// # Safety
 ///
@@ -753,17 +732,6 @@ pub(super) unsafe fn prop_type(p: *const u8) -> u16 {
 /// # Safety
 ///
 /// `this` is storage for a `Schema`.
-#[export_name = "_ZN5realm6SchemaC2Ev"]
-pub unsafe extern "C-unwind" fn schema_c2(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        vinit(this)
-    }
-}
-/// # Safety
-///
-/// `this` is storage for a `Schema`.
-#[export_name = "_ZN5realm6SchemaC1Ev"]
 pub unsafe extern "C-unwind" fn schema_c1(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -774,17 +742,6 @@ pub unsafe extern "C-unwind" fn schema_c1(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Schema`. It is not used again.
-#[export_name = "_ZN5realm6SchemaD2Ev"]
-pub unsafe extern "C-unwind" fn schema_d2(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        vector_destroy::<ObjectSchemaElem>(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `Schema`. It is not used again.
-#[export_name = "_ZN5realm6SchemaD1Ev"]
 pub unsafe extern "C-unwind" fn schema_d1(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -795,17 +752,6 @@ pub unsafe extern "C-unwind" fn schema_d1(this: *mut u8) {
 /// # Safety
 ///
 /// `this` is storage for a `Schema`; `other` points to a live one.
-#[export_name = "_ZN5realm6SchemaC2ERKS0_"]
-pub unsafe extern "C-unwind" fn schema_copy_c2(this: *mut u8, other: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        vector_copy_construct::<ObjectSchemaElem>(this, other)
-    }
-}
-/// # Safety
-///
-/// `this` is storage for a `Schema`; `other` points to a live one.
-#[export_name = "_ZN5realm6SchemaC1ERKS0_"]
 pub unsafe extern "C-unwind" fn schema_copy_c1(this: *mut u8, other: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -826,17 +772,6 @@ pub(super) unsafe fn schema_move_construct(this: *mut u8, other: *mut u8) {
 /// # Safety
 ///
 /// `this` is storage for a `Schema`; `other` points to a live one, left empty.
-#[export_name = "_ZN5realm6SchemaC2EOS0_"]
-pub unsafe extern "C-unwind" fn schema_move_c2(this: *mut u8, other: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        schema_move_construct(this, other)
-    }
-}
-/// # Safety
-///
-/// `this` is storage for a `Schema`; `other` points to a live one, left empty.
-#[export_name = "_ZN5realm6SchemaC1EOS0_"]
 pub unsafe extern "C-unwind" fn schema_move_c1(this: *mut u8, other: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -847,7 +782,6 @@ pub unsafe extern "C-unwind" fn schema_move_c1(this: *mut u8, other: *mut u8) {
 /// # Safety
 ///
 /// `this` and `other` point to live `Schema`s.
-#[export_name = "_ZN5realm6SchemaaSERKS0_"]
 pub unsafe extern "C-unwind" fn schema_copy_assign(this: *mut u8, other: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -858,7 +792,6 @@ pub unsafe extern "C-unwind" fn schema_copy_assign(this: *mut u8, other: *const 
 /// # Safety
 ///
 /// `this` and `other` point to live `Schema`s; `other` is left empty.
-#[export_name = "_ZN5realm6SchemaaSEOS0_"]
 pub unsafe extern "C-unwind" fn schema_move_assign(this: *mut u8, other: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -883,17 +816,6 @@ pub(crate) unsafe fn schema_from_vector(this: *mut u8, types: *mut u8) {
 /// # Safety
 ///
 /// `this` is storage for a `Schema`; `types` points to a valid `std::vector<ObjectSchema>`.
-#[export_name = "_ZN5realm6SchemaC2ESt6vectorINS_12ObjectSchemaESaIS2_EE"]
-pub unsafe extern "C-unwind" fn schema_vector_c2(this: *mut u8, types: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        schema_from_vector(this, types)
-    }
-}
-/// # Safety
-///
-/// `this` is storage for a `Schema`; `types` points to a valid `std::vector<ObjectSchema>`.
-#[export_name = "_ZN5realm6SchemaC1ESt6vectorINS_12ObjectSchemaESaIS2_EE"]
 pub unsafe extern "C-unwind" fn schema_vector_c1(this: *mut u8, types: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -901,44 +823,6 @@ pub unsafe extern "C-unwind" fn schema_vector_c1(this: *mut u8, types: *mut u8) 
     }
 }
 
-/// `Schema(std::initializer_list<ObjectSchema> types) : Schema(base(types))`:
-/// the temporary vector copies every element, is moved from, and is
-/// destroyed empty.
-///
-/// # Safety
-///
-/// `this` is storage for a `Schema`; `first` points to `n` constructed `ObjectSchema`s.
-pub(super) unsafe fn schema_from_list(this: *mut u8, first: *const u8, n: usize) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let p = allocate_and_copy::<ObjectSchemaElem>(n, first, first.add(n * OS_SIZE));
-        let mut tmp = [0u64; 3];
-        let t = tmp.as_mut_ptr() as *mut u8;
-        vset(t, p, p.add(n * OS_SIZE), p.add(n * OS_SIZE));
-        schema_from_vector(this, t);
-        vector_destroy::<ObjectSchemaElem>(t);
-    }
-}
-/// # Safety
-///
-/// `this` is storage for a `Schema`; `first` points to `n` constructed `ObjectSchema`s.
-#[export_name = "_ZN5realm6SchemaC2ESt16initializer_listINS_12ObjectSchemaEE"]
-pub unsafe extern "C-unwind" fn schema_list_c2(this: *mut u8, first: *const u8, n: usize) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        schema_from_list(this, first, n)
-    }
-}
-/// # Safety
-///
-/// `this` is storage for a `Schema`; `first` points to `n` constructed `ObjectSchema`s.
-#[export_name = "_ZN5realm6SchemaC1ESt16initializer_listINS_12ObjectSchemaEE"]
-pub unsafe extern "C-unwind" fn schema_list_c1(this: *mut u8, first: *const u8, n: usize) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        schema_from_list(this, first, n)
-    }
-}
 
 /// `sort_schema()`: `std::sort` by name. Each element moves as its bytes; a
 /// local string is marked with a null pointer for the duration (its bytes
@@ -947,7 +831,6 @@ pub unsafe extern "C-unwind" fn schema_list_c1(this: *mut u8, first: *const u8, 
 /// # Safety
 ///
 /// `this` points to a live `Schema`.
-#[export_name = "_ZN5realm6Schema11sort_schemaEv"]
 pub unsafe extern "C-unwind" fn sort_schema(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1045,7 +928,6 @@ pub(super) unsafe fn find_name(this: *const u8, data: *const u8, size: usize) ->
 /// # Safety
 ///
 /// `this` points to a live `Schema`. `data` is null with `size` 0, or `size` readable bytes.
-#[export_name = "_ZN5realm6Schema4findENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn schema_find_name(this: *mut u8, data: *const u8, size: usize) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1055,33 +937,10 @@ pub unsafe extern "C-unwind" fn schema_find_name(this: *mut u8, data: *const u8,
 /// # Safety
 ///
 /// `this` points to a live `Schema`. `data` is null with `size` 0, or `size` readable bytes.
-#[export_name = "_ZNK5realm6Schema4findENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn schema_find_name_const(this: *const u8, data: *const u8, size: usize) -> *const u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         find_name(this, data, size)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `Schema`. `os` points to a live `ObjectSchema`.
-#[export_name = "_ZN5realm6Schema4findERKNS_12ObjectSchemaE"]
-pub unsafe extern "C-unwind" fn schema_find_object(this: *mut u8, os: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let n = os_name(os);
-        find_name(this, n.as_ptr(), n.len())
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `Schema`. `os` points to a live `ObjectSchema`.
-#[export_name = "_ZNK5realm6Schema4findERKNS_12ObjectSchemaE"]
-pub unsafe extern "C-unwind" fn schema_find_object_const(this: *const u8, os: *const u8) -> *const u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let n = os_name(os);
-        find_name(this, n.as_ptr(), n.len())
     }
 }
 
@@ -1113,17 +972,6 @@ pub(super) unsafe fn find_key(this: *const u8, key: u32) -> *mut u8 {
 /// # Safety
 ///
 /// `this` points to a live `Schema`.
-#[export_name = "_ZN5realm6Schema4findENS_8TableKeyE"]
-pub unsafe extern "C-unwind" fn schema_find_key(this: *mut u8, key: u32) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        find_key(this, key)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `Schema`.
-#[export_name = "_ZNK5realm6Schema4findENS_8TableKeyE"]
 pub unsafe extern "C-unwind" fn schema_find_key_const(this: *const u8, key: u32) -> *const u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1138,7 +986,6 @@ pub unsafe extern "C-unwind" fn schema_find_key_const(this: *const u8, key: u32)
 /// # Safety
 ///
 /// `a` and `b` point to live `Schema`s.
-#[export_name = "_ZN5realmeqERKNS_6SchemaES2_"]
 pub unsafe extern "C-unwind" fn schema_eq(a: *const u8, b: *const u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1152,27 +999,6 @@ pub unsafe extern "C-unwind" fn schema_eq(a: *const u8, b: *const u8) -> bool {
             }
         }
         true
-    }
-}
-
-/// # Safety
-///
-/// `a` and `b` point to live `SchemaChange`s.
-#[export_name = "_ZN5realmeqERKNS_12SchemaChangeES2_"]
-pub unsafe extern "C-unwind" fn schema_change_eq(a: *const u8, b: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let kind: u32 = rd(a, 0);
-        if kind != rd::<u32>(b, 0) {
-            return false;
-        }
-        let w = |off: usize| rd::<u64>(a, off) == rd::<u64>(b, off);
-        match kind {
-            ADD_TABLE | REMOVE_TABLE | ADD_INITIAL_PROPERTIES => w(8),
-            CHANGE_TABLE_TYPE | CHANGE_PROPERTY_TYPE => w(8) && w(0x10) && w(0x18),
-            ADD_INDEX => w(8) && w(0x10) && rd::<u32>(a, 0x18) == rd::<u32>(b, 0x18),
-            _ => w(8) && w(0x10),
-        }
     }
 }
 
@@ -1207,35 +1033,6 @@ pub(super) fn string_for_property_type(t: u16) -> &'static [u8] {
         10 => b"object id",
         11 => b"decimal",
         _ => b"",
-    }
-}
-
-/// # Safety
-///
-/// `os` points to a live `std::ostream`; `schema` to a live `Schema`.
-#[export_name = "_ZN5realmlsERSoRKNS_6SchemaE"]
-pub unsafe extern "C-unwind" fn schema_print(os: *mut Ostream, schema: *const u8) -> *mut Ostream {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut o = vbegin(schema);
-        while o != vend(schema) {
-            let name = os_name(o);
-            ostream_insert(os, name.as_ptr(), name.len() as isize);
-            ostream_insert(os, b":\n".as_ptr(), 2);
-            let props = o.add(OS_PERSISTED);
-            let mut p = vbegin(props);
-            while p != vend(props) {
-                let mut line = [0u64; 4];
-                let l = line.as_mut_ptr() as *mut u8;
-                format_into(l, c"\t%1<%2>\n", &[p_string(p.add(P_NAME)), p_bytes(string_for_property_type(prop_type(p)))]);
-                let guard = OnUnwind(|| std_string_dispose(l));
-                ostream_insert(os, crate::serializer::s_ptr(l), s_len(l) as isize);
-                drop(guard);
-                p = p.add(PROPERTY_SIZE);
-            }
-            o = o.add(OS_SIZE);
-        }
-        os
     }
 }
 
@@ -1967,7 +1764,6 @@ pub(super) unsafe fn find_next_duplicate(mut first: *const u8, last: *const u8) 
 /// # Safety
 ///
 /// `this` points to a live `Schema`.
-#[export_name = "_ZNK5realm6Schema8validateENS_20SchemaValidationModeE"]
 pub unsafe extern "C-unwind" fn schema_validate(this: *const u8, mode: i32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -2189,7 +1985,6 @@ pub(super) unsafe fn zip_matching(a: *const u8, b: *const u8, func: &mut dyn FnM
 /// # Safety
 ///
 /// `ret` is storage for a `std::vector<SchemaChange>`. `this` points to a live `Schema`. `target_schema` points to a live `Schema`.
-#[export_name = "_ZNK5realm6Schema7compareERKS0_NS_10SchemaModeEb"]
 pub unsafe extern "C-unwind" fn schema_compare(ret: *mut u8, this: *const u8, target_schema: *const u8, mode: u32, include_table_removals: u32) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -2279,7 +2074,6 @@ pub(super) unsafe fn schema_reserve(v: *mut u8, n: usize) {
 /// # Safety
 ///
 /// `this` points to a live `Schema`. `other` points to a live `Schema`.
-#[export_name = "_ZN5realm6Schema14copy_keys_fromERKS0_NS_16SchemaSubsetModeE"]
 pub unsafe extern "C-unwind" fn schema_copy_keys_from(this: *mut u8, other: *const u8, subset_mode: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {

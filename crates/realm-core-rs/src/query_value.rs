@@ -369,15 +369,6 @@ pub unsafe extern "C-unwind" fn ctor_data_type_c1(this: *mut TypeOfValue, t: *co
     unsafe { (*this).m_attributes = from_data_type(*t) };
 }
 
-/// `bool TypeOfValue::matches(const Mixed& value) const`
-///
-/// # Safety
-/// `this` points to a live `TypeOfValue`; `value` points to a live `Mixed`.
-pub unsafe extern "C-unwind" fn matches(this: *const TypeOfValue, value: *const u8) -> bool {
-    // SAFETY: the caller guarantees both pointers.
-    unsafe { ((*this).m_attributes & from_mixed(value)) != 0 }
-}
-
 fn attribute_name_of(att: i64) -> Option<&'static [u8]> {
     ATTRIBUTE_MAP.iter().find(|&&(_, a)| a == att).map(|&(n, _)| n)
 }

@@ -31,7 +31,7 @@ use crate::table::objects::get_class_name;
 use crate::table::Table;
 use crate::terminate::terminate;
 use crate::to_string::{string_printable, with_format};
-pub use crate::types::{Mixed, TableRef};
+pub use crate::types::Mixed;
 use crate::types::{ObjLink, Printable, StringData};
 use base::{CollectionBase, UpdateStatus};
 use unresolved::{is_unresolved, Unresolved};
