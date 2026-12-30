@@ -453,7 +453,7 @@ unwind-check: oracle hybrid
 # of diff-test.
 # ---------------------------------------------------------------------------
 # Each name is a file `<name>_probe.cpp`.
-API_PROBES := collections handles notifications objects query realms
+API_PROBES := collections documents handles notifications objects query realms storage
 API_SEEDS ?= 200
 
 # $(call api_link,<name of the probe>,<build directory>,<libraries that come first>)

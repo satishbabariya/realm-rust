@@ -18,10 +18,9 @@
 //! * Int `/` traps on `INT64_MIN / -1` in the C++ (SIGFPE), and panics here, which
 //!   aborts. Both end the process.
 //! * Float `+ - * /` keep the payload of a NaN operand as SSE does; see [`Sse`].
-//! * `to_string` on Binary indexes `hex_chars[c >> 4]` with a signed `char`,
-//!   so a byte >= 0x80 reads one of the 8 bytes before the array. In the
-//!   oracle those are the zero bytes that precede `hex_chars` in mixed.o's
-//!   `.rodata` (checked), so a NUL is written; that is reproduced here.
+//! * `to_string` on Binary indexes `hex_chars[c >> 4]` with a signed `char`
+//!   in C++, so for a byte >= 0x80 it reads memory before the array. Here it
+//!   writes the right digit.
 //! * `to_string` builds its result in Rust for the string, binary and
 //!   timestamp cases, so the intermediate `std::string` heap traffic differs.
 //!   It is a logging helper and never runs before the file is written.
@@ -643,15 +642,11 @@ pub unsafe extern "C-unwind" fn ostream_mixed(out: *mut Ostream, m: *const Mixed
 
 /// A binary as `"01 02 ... "`, with 3 characters for each byte, and at most `max_size` of those.
 fn print_hex(out: &mut OStream, data: &[u8], max_size: usize) {
-    let digit = |c: i8| match u8::try_from(c) {
-        Ok(c) => b"0123456789ABCDEF"[usize::from(c)],
-        // The C++ reads one of the zero bytes before its array.
-        Err(_) => 0,
-    };
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
     let shown = &data[..data.len().min(max_size / 3)];
     out.put(b'"'); // Throws
     for &byte in shown {
-        out.put(digit(byte as i8 >> 4)).put(digit((byte & 0xf) as i8)).put(b' '); // Throws
+        out.put(DIGITS[usize::from(byte >> 4)]).put(DIGITS[usize::from(byte & 0xf)]).put(b' '); // Throws
     }
     if shown.len() < data.len() {
         out.write(b"..."); // Throws
