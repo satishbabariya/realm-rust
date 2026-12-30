@@ -6,18 +6,17 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::mem::{size_of, MaybeUninit};
+use core::mem::MaybeUninit;
 
 use super::collection::{from_reference, put, resolve_in, size, CollectionHandle};
 use super::conversion::{check_value_assignable, from_capi, to_capi, RealmValue, RLM_TYPE_STRING};
-use super::handles::{
-    new_results_handle, NewHandle, RealmHandle, ResultsHandle, StackResults, WrapC,
-};
+use super::handle::{AnyHandle, Content, Handle};
+use super::handles::{RealmHandle, ResultsHandle};
 use super::object::ObjectHandle;
 use super::wrap_err;
 use crate::array_string_short::StringData;
 use crate::object_store::collection::{Accessor, Dictionary, List};
-use crate::object_store::results::{results_copy_c1, results_size};
+use crate::object_store::results::ResultsBox;
 use crate::path_element::PathElement;
 use crate::terminate::terminate;
 use crate::throw::throw_invalid_argument;
@@ -150,7 +149,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_dictionary_insert_embedded(dict: &D
 ///
 /// # Safety
 /// The key must be readable.
-unsafe fn nested<T: Accessor>(dict: &Dictionary, key: StringData) -> Option<Box<CollectionHandle<T>>> {
+unsafe fn nested<T: Accessor + Content>(dict: &Dictionary, key: StringData) -> Option<Box<CollectionHandle<T>>> {
     // SAFETY: same contract.
     let key = unsafe { key.as_bytes().unwrap_or_default() };
     Some(CollectionHandle::new(PathElement::with_key(key, |element| dict.nested(element)))) // Throws
@@ -160,7 +159,7 @@ unsafe fn nested<T: Accessor>(dict: &Dictionary, key: StringData) -> Option<Box<
 ///
 /// # Safety
 /// The key must be readable.
-unsafe fn insert_nested<T: Accessor>(dict: &Dictionary, key: &RealmValue) -> Option<Box<CollectionHandle<T>>> {
+unsafe fn insert_nested<T: Accessor + Content>(dict: &Dictionary, key: &RealmValue) -> Option<Box<CollectionHandle<T>>> {
     // SAFETY: same contract.
     wrap_err(|| unsafe {
         let key = string_key(key); // Throws
@@ -261,19 +260,13 @@ pub(crate) unsafe extern "C-unwind" fn realm_dictionary_erase(
 pub(crate) extern "C-unwind" fn realm_dictionary_get_keys(
     dict: &DictionaryHandle,
     out_size: &mut MaybeUninit<usize>,
-    out_keys: &mut MaybeUninit<*mut u8>,
+    out_keys: &mut MaybeUninit<Box<ResultsHandle>>,
 ) -> bool {
-    // SAFETY: each `Results` is built in memory for one, where it stays.
-    wrap_err(|| unsafe {
-        let mut keys = StackResults::new();
-        dict.value.keys(keys.ptr()); // Throws
-        keys.built();
-        out_size.write(results_size(keys.ptr())); // Throws
-        let handle = NewHandle::alloc(size_of::<ResultsHandle>());
-        let mut copy = StackResults::new();
-        results_copy_c1(copy.ptr(), keys.ptr()); // Throws
-        copy.built();
-        out_keys.write(new_results_handle(handle, &mut copy));
+    wrap_err(|| {
+        // SAFETY: the function constructs the results.
+        let keys = unsafe { ResultsBox::construct(|keys| dict.value.keys(keys)) }; // Throws
+        out_size.write(keys.len()); // Throws
+        out_keys.write(Handle::new(keys));
         true
     })
 }
@@ -326,7 +319,7 @@ pub(crate) extern "C-unwind" fn realm_dictionary_clear(dict: &DictionaryHandle) 
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_dictionary_from_thread_safe_reference(
     realm: &RealmHandle,
-    reference: Option<&WrapC>,
+    reference: Option<AnyHandle>,
 ) -> Option<Box<DictionaryHandle>> {
     from_reference(realm, reference)
 }

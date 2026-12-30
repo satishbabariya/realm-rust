@@ -7,19 +7,15 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::ffi::{c_char, c_void, CStr};
-use core::ptr::null;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::conversion::conversion_terminate;
 use super::error::take_user_error;
-use super::handles::{
-    realm_rs_h_wrapc_clone, realm_rs_h_wrapc_equals, realm_rs_h_wrapc_get_tsr, realm_rs_h_wrapc_is_frozen, RealmHandle,
-    WrapC, TI_WRAPC,
-};
+use super::handle::{Content, Handle};
+use super::handles::RealmHandle;
 use super::schema::{SchemaHandle, SchemaSource};
 use super::{user_code, wrap_err};
-use crate::abi::vtable::{address_point, si_class_type_info, Slot};
 use crate::error::{noexcept, Error};
 use crate::object_store::schema::{Schema, SubsetMode};
 use super::scheduler::SchedulerHandle;
@@ -33,27 +29,18 @@ use crate::object_store::shared_realm::{throw_invalid_encryption_key, RealmConfi
 type FreeFn = unsafe extern "C-unwind" fn(*mut c_void);
 
 /// `realm_config_t`
-#[repr(C)]
-pub(crate) struct ConfigHandle {
-    base: WrapC,
+pub(crate) type ConfigHandle = Handle<Config>;
+
+#[derive(Default)]
+pub(crate) struct Config {
     pub(super) config: RealmConfig,
     /// The functions that free the `userdata` of the callbacks, by that `userdata`.
     free_functions: BTreeMap<*mut c_void, FreeFn>,
 }
 
-static HANDLE_TYPE_INFO: [Slot; 3] = si_class_type_info(b"12realm_config\0", &raw const TI_WRAPC);
-static HANDLE_VTABLE: [Slot; 8] = [
-    Slot::new(null()),
-    Slot::new((&raw const HANDLE_TYPE_INFO).cast()),
-    Slot::new(handle_drop as *const u8),
-    Slot::new(handle_delete as *const u8),
-    Slot::new(realm_rs_h_wrapc_clone as *const u8),
-    Slot::new(realm_rs_h_wrapc_is_frozen as *const u8),
-    Slot::new(realm_rs_h_wrapc_equals as *const u8),
-    Slot::new(realm_rs_h_wrapc_get_tsr as *const u8),
-];
+impl Content for Config {}
 
-impl ConfigHandle {
+impl Config {
     /// If two callbacks have the same `userdata`, it is freed once, with the first function.
     fn free_later(&mut self, userdata: *mut c_void, free: Option<FreeFn>) {
         if let Some(free) = free {
@@ -62,7 +49,7 @@ impl ConfigHandle {
     }
 }
 
-impl Drop for ConfigHandle {
+impl Drop for Config {
     fn drop(&mut self) {
         for (&userdata, free) in &self.free_functions {
             // SAFETY: the user gave the function for this `userdata`, and it is called once.
@@ -71,27 +58,10 @@ impl Drop for ConfigHandle {
     }
 }
 
-/// The destructor that keeps the memory.
-///
-/// # Safety
-/// `this` must be a handle, which is not used again.
-unsafe extern "C-unwind" fn handle_drop(this: *mut ConfigHandle) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
-extern "C-unwind" fn handle_delete(this: Box<ConfigHandle>) {
-    drop(this);
-}
-
 /// `realm_config_t* realm_config_new()`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_config_new() -> Box<ConfigHandle> {
-    Box::new(ConfigHandle {
-        base: WrapC::new(address_point(&HANDLE_VTABLE)),
-        config: RealmConfig::default(),
-        free_functions: BTreeMap::new(),
-    })
+    Handle::new(Config::default())
 }
 
 // ---------------------------------------------------------------------------
@@ -165,7 +135,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_config_set_encryption_key(
 /// null if there is none.
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_config_get_schema(config: &ConfigHandle) -> Option<Box<SchemaHandle>> {
-    wrap_err(|| config.config.schema.clone().map(|schema| Box::new(SchemaHandle::new(SchemaSource::Owned(Arc::new(schema))))))
+    wrap_err(|| config.config.schema.clone().map(|schema| SchemaHandle::new(SchemaSource::Owned(Arc::new(schema)))))
 }
 
 /// `void realm_config_set_schema(realm_config_t*, const realm_schema_t*)`

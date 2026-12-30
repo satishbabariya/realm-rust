@@ -9,7 +9,8 @@ use core::mem::MaybeUninit;
 
 use super::collection::{from_reference, put, resolve_in, size, CollectionHandle};
 use super::conversion::{check_value_assignable, from_capi, to_capi, RealmValue};
-use super::handles::{RealmHandle, WrapC};
+use super::handle::{AnyHandle, Content};
+use super::handles::RealmHandle;
 use super::object::ObjectHandle;
 use super::wrap_err;
 use crate::object_store::collection::{Accessor, Dictionary, List};
@@ -113,18 +114,18 @@ pub(crate) unsafe extern "C-unwind" fn realm_list_set(list: &ListHandle, index: 
     })
 }
 
-fn nested<T: Accessor>(list: &List, index: usize) -> Option<Box<CollectionHandle<T>>> {
+fn nested<T: Accessor + Content>(list: &List, index: usize) -> Option<Box<CollectionHandle<T>>> {
     Some(CollectionHandle::new(list.nested(&PathElement::index(index)))) // Throws
 }
 
-fn insert_nested<T: Accessor>(list: &List, index: usize) -> Option<Box<CollectionHandle<T>>> {
+fn insert_nested<T: Accessor + Content>(list: &List, index: usize) -> Option<Box<CollectionHandle<T>>> {
     wrap_err(|| {
         list.insert_collection(&PathElement::index(index), T::KIND); // Throws
         nested(list, index) // Throws
     })
 }
 
-fn set_nested<T: Accessor>(list: &List, index: usize) -> Option<Box<CollectionHandle<T>>> {
+fn set_nested<T: Accessor + Content>(list: &List, index: usize) -> Option<Box<CollectionHandle<T>>> {
     wrap_err(|| {
         list.set_collection(&PathElement::index(index), T::KIND); // Throws
         nested(list, index) // Throws
@@ -239,7 +240,7 @@ pub(crate) extern "C-unwind" fn realm_list_remove_all(list: &ListHandle) -> bool
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_list_from_thread_safe_reference(
     realm: &RealmHandle,
-    reference: Option<&WrapC>,
+    reference: Option<AnyHandle>,
 ) -> Option<Box<ListHandle>> {
     from_reference(realm, reference)
 }

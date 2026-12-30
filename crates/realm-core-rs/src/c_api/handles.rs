@@ -1,551 +1,79 @@
-//! The header-inline handle classes of `c_api/types.hpp`: the `realm_thread_safe_reference` base and
-//! `shared_realm` (`realm_t`). The handles of collections are in `collection.rs`, and those of objects
-//! in `object.rs`.
-//!
-//! The C++ compiler emits these members, vtables and typeinfo as weak (COMDAT) definitions in every
-//! c_api object that uses them. They are weak here too.
-//!
-//! The data comes from `migration/tools/gen_rtti.py` (`handles_rtti.s`); the
-//! functions are Rust, published under their C++ names as weak aliases.
-//! The `WrapC` base members that `realm_thread_safe_reference` inherits
-//! (`clone`, `is_frozen`, `equals`, `get_thread_safe_reference`) are
-//! defined here too, so a reference handle never has a null slot.
-//!
-//! `c_api/query.cpp` (the last c_api unit) was the only definer of
-//! `realm_query`, `realm_results` and its `thread_safe_reference`, and of
-//! `WrapC`'s own vtable and destructors; they are here as well.
+//! The handles of realms, queries and results. Those of collections are in `collection.rs`, and those of objects in
+//! `object.rs`.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::cell::Cell;
-use crate::throw::{Class, throw};
-use crate::error_codes::code;
-use crate::abi::layout as L;
-use crate::abi::vtable::{address_point, si_class_type_info, Slot};
-use crate::cxx::{operator_delete, operator_new};
-use core::mem::{offset_of, size_of};
+use core::cell::RefCell;
 
-core::arch::global_asm!(include_str!("handles_rtti.s"), options(att_syntax));
-
-/// `.weak <C++ name>` + `.set <C++ name>, <Rust name>` for each pair.
-macro_rules! weak_aliases {
-    ($($cxx:literal = $rs:ident;)*) => {
-        core::arch::global_asm!(
-            $(concat!("    .weak ", $cxx, "\n    .set ", $cxx, ", ", stringify!($rs), "\n"),)*
-            options(att_syntax)
-        );
-    };
-}
-
-weak_aliases! {
-    "_ZNK5realm5c_api5WrapC5cloneEv" = realm_rs_h_wrapc_clone;
-    "_ZNK5realm5c_api5WrapC9is_frozenEv" = realm_rs_h_wrapc_is_frozen;
-    "_ZNK5realm5c_api5WrapC6equalsERKS1_" = realm_rs_h_wrapc_equals;
-    "_ZNK5realm5c_api5WrapC25get_thread_safe_referenceEv" = realm_rs_h_wrapc_get_tsr;
-
-}
-
-const WRAPC_COOKIE: u64 = 0xdead_beef_dead_beef;
-/// Offset of a vtable's primary address point (past offset-to-top and RTTI).
-pub(super) const VT_ADDRESS_POINT: usize = 0x10;
-
-/// `class WrapC`: what every handle starts with.
-#[repr(C)]
-pub(crate) struct WrapC {
-    pub(super) vptr: *const u8,
-    /// A `Cell`, because the handle that starts with this can change behind a `&WrapC`. Without it the compiler assumes
-    /// that nothing changes the memory.
-    cookie: Cell<u64>,
-}
-
-impl WrapC {
-    pub(super) fn new(vptr: *const u8) -> Self {
-        WrapC { vptr, cookie: Cell::new(WRAPC_COOKIE) }
-    }
-}
+use super::handle::{AnyHandle, Content, Handle, OwnedHandle};
+use crate::object_store::results::ResultsBox;
+use crate::object_store::shared_realm::{RealmRef, WeakRealmRef};
+use crate::object_store::thread_safe_reference::{RealmReference, ResultsReference};
+use crate::query::query_box::{QueryBox, SharedOrdering};
 
 /// `realm_t`
-#[repr(C)]
-pub(crate) struct RealmHandle {
-    base: WrapC,
-    realm: RealmRef,
-}
-const _: () = assert!(size_of::<RealmHandle>() == 0x20 && offset_of!(RealmHandle, realm) == 0x10);
+pub(crate) type RealmHandle = Handle<RealmRef>;
 
-static REALM_TYPE_INFO: [Slot; 3] = si_class_type_info(b"12shared_realm\0", &raw const TI_WRAPC);
-static REALM_VTABLE: [Slot; 8] = [
-    Slot::new(core::ptr::null()),
-    Slot::new((&raw const REALM_TYPE_INFO).cast()),
-    Slot::new(realm_handle_drop as *const u8),
-    Slot::new(realm_handle_delete as *const u8),
-    Slot::new(realm_handle_clone as *const u8),
-    Slot::new(realm_handle_is_frozen as *const u8),
-    Slot::new(realm_handle_equals as *const u8),
-    Slot::new(realm_handle_get_tsr as *const u8),
-];
-
-impl RealmHandle {
-    pub(crate) fn new(realm: RealmRef) -> Self {
-        RealmHandle { base: WrapC::new(address_point(&REALM_VTABLE)), realm }
-    }
-
+impl Handle<RealmRef> {
     pub(super) fn realm(&self) -> &RealmRef {
-        &self.realm
+        &self.value
     }
 }
 
-/// The destructor that keeps the memory.
-///
-/// # Safety
-/// `this` must be a handle, which is not used again.
-unsafe extern "C-unwind" fn realm_handle_drop(this: *mut RealmHandle) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
+impl Content for RealmRef {
+    fn clone_handle(&self) -> OwnedHandle {
+        Handle::new(self.clone()).into()
+    }
 
-extern "C-unwind" fn realm_handle_delete(this: Box<RealmHandle>) {
-    drop(this);
-}
+    fn is_frozen(&self) -> bool {
+        (**self).is_frozen()
+    }
 
-/// The same realm.
-extern "C-unwind" fn realm_handle_clone(this: &RealmHandle) -> Box<RealmHandle> {
-    Box::new(RealmHandle::new(this.realm.clone()))
-}
+    fn is_same_as(&self, other: AnyHandle) -> bool {
+        other.get().is_some_and(|other: &Self| core::ptr::eq(&**self, &**other))
+    }
 
-extern "C-unwind" fn realm_handle_is_frozen(this: &RealmHandle) -> bool {
-    this.realm.is_frozen()
-}
-
-extern "C-unwind" fn realm_handle_equals(this: &RealmHandle, other: &WrapC) -> bool {
-    // SAFETY: only these handles have this vptr.
-    let other = (other.vptr == this.base.vptr).then(|| unsafe { &*(&raw const *other).cast::<RealmHandle>() });
-    other.is_some_and(|other| core::ptr::eq(&**other.realm(), &**this.realm()))
-}
-
-extern "C-unwind" fn realm_handle_get_tsr(this: &RealmHandle) -> Box<Handle<RealmReference>> {
-    Box::new(Handle::new(RealmReference::new(&this.realm)))
-}
-
-handle_content!(RealmReference, b"15realm_reference\0", realm_rs_h_wrapc_clone);
-handle_content!(ResultsReference, b"23realm_results_reference\0", realm_rs_h_wrapc_clone);
-
-/// A raw pointer that is null by default, for `wrap_err`.
-pub(super) struct Ptr(pub(super) *mut u8);
-impl Default for Ptr {
-    fn default() -> Self {
-        Ptr(core::ptr::null_mut())
+    fn reference(&self) -> OwnedHandle {
+        Handle::new(RealmReference::new(self)).into()
     }
 }
 
-extern "C" {
-    #[link_name = "_ZTIN5realm5c_api5WrapCE"]
-    pub(super) static TI_WRAPC: u8;
+impl Content for RealmReference {}
+
+/// `realm_query_t`
+pub(crate) type QueryHandle = Handle<QueryContent>;
+
+#[derive(Clone)]
+pub(crate) struct QueryContent {
+    pub(super) query: QueryBox,
+    pub(super) realm: WeakRealmRef,
+    pub(super) ordering: Option<SharedOrdering>,
+    /// What `realm_query_get_description()` returned last. It ends with a NUL.
+    pub(super) description: RefCell<Vec<u8>>,
 }
 
-use super::handle::{handle_content, Handle};
-use crate::object_store::shared_realm::RealmRef;
-use crate::object_store::thread_safe_reference::{RealmReference, ResultsReference};
-
-/// The primary address point of vtable `vt`.
-fn vptr(vt: &u8) -> *const u8 {
-    (vt as *const u8).wrapping_add(VT_ADDRESS_POINT)
-}
-
-/// A freshly allocated handle that is freed again (sized delete) if the
-/// expression filling it throws.
-pub(super) struct NewGuard {
-    p: *mut u8,
-    size: usize,
-}
-impl NewGuard {
-    pub(super) fn alloc(size: usize) -> Self {
-        // SAFETY: plain `operator new(size)`; it throws on failure.
-        NewGuard { p: unsafe { operator_new(size) }, size }
-    }
-    pub(super) fn release(self) -> *mut u8 {
-        let p = self.p;
-        core::mem::forget(self);
-        p
-    }
-}
-impl Drop for NewGuard {
-    fn drop(&mut self) {
-        // SAFETY: `p` came from `operator new(size)` and was never handed out.
-        unsafe { operator_delete(self.p, self.size) }
+impl Content for QueryContent {
+    fn clone_handle(&self) -> OwnedHandle {
+        Handle::new(self.clone()).into() // Throws
     }
 }
 
-// ---------------------------------------------------------------------------
-// WrapC base members
-// ---------------------------------------------------------------------------
+/// `realm_results_t`
+pub(crate) type ResultsHandle = Handle<ResultsBox>;
 
-/// `WrapC::clone()`: `throw NotClonable()` (`RuntimeError(NotCloneable, "Not clonable")`).
-#[no_mangle]
-pub(super) extern "C-unwind" fn realm_rs_h_wrapc_clone(_this: *const u8) -> *mut u8 {
-    throw(Class::NotCloneable, code::NotCloneable, b"Not clonable")
-}
+impl Content for ResultsBox {
+    fn clone_handle(&self) -> OwnedHandle {
+        Handle::new(self.clone()).into() // Throws
+    }
 
-/// `WrapC::is_frozen()`: `false`.
-#[no_mangle]
-pub(super) extern "C" fn realm_rs_h_wrapc_is_frozen(_this: *const u8) -> bool {
-    false
-}
+    fn is_frozen(&self) -> bool {
+        ResultsBox::is_frozen(self)
+    }
 
-/// `WrapC::equals(other)`: identity.
-#[no_mangle]
-pub(super) extern "C" fn realm_rs_h_wrapc_equals(this: *const u8, other: *const u8) -> bool {
-    core::ptr::eq(this, other)
-}
-
-/// `WrapC::get_thread_safe_reference()`: `throw LogicError{IllegalOperation, ...}`.
-#[no_mangle]
-pub(super) extern "C-unwind" fn realm_rs_h_wrapc_get_tsr(_this: *const u8) -> *mut u8 {
-    let message = b"Thread safe references cannot be created for this object type";
-    throw(Class::LogicError, code::IllegalOperation, message)
-}
-
-// ---------------------------------------------------------------------------
-// realm_query, realm_results, and the WrapC base destructors
-// ---------------------------------------------------------------------------
-//
-// `c_api/query.cpp` was the only definer of these classes' members and data
-// (and of `WrapC`'s own vtable and destructors); its handles live here with
-// the others, weak like them.
-
-weak_aliases! {
-    "_ZN5realm5c_api5WrapCD1Ev" = realm_rs_h_wrapc_d1;
-    "_ZN5realm5c_api5WrapCD0Ev" = realm_rs_h_wrapc_d0;
-
-    "_ZN11realm_queryD1Ev" = realm_rs_h_query_d1;
-    "_ZN11realm_queryD0Ev" = realm_rs_h_query_d0;
-    "_ZNK11realm_query5cloneEv" = realm_rs_h_query_clone;
-
-    "_ZN13realm_resultsD1Ev" = realm_rs_h_results_d1;
-    "_ZN13realm_resultsD0Ev" = realm_rs_h_results_d0;
-    "_ZNK13realm_results5cloneEv" = realm_rs_h_results_clone;
-    "_ZNK13realm_results9is_frozenEv" = realm_rs_h_results_is_frozen;
-    "_ZNK13realm_results25get_thread_safe_referenceEv" = realm_rs_h_results_get_tsr;
-}
-
-extern "C" {
-    #[link_name = "_ZTV11realm_query"]
-    static VT_REALM_QUERY: u8;
-    #[link_name = "_ZTV13realm_results"]
-    static VT_REALM_RESULTS: u8;
-    #[link_name = "_ZTVN5realm5c_api5WrapCE"]
-    static VT_WRAPC: u8;
-}
-
-/// `~WrapC()`: the cookie store is dead and dropped, as in the oracle.
-#[no_mangle]
-extern "C" fn realm_rs_h_wrapc_d1(_this: *mut u8) {}
-
-/// The deleting destructor of a plain `WrapC`.
-///
-/// # Safety
-/// `this` is a heap `WrapC` of exactly that type.
-#[no_mangle]
-unsafe extern "C" fn realm_rs_h_wrapc_d0(this: *mut u8) {
-    // SAFETY: the caller hands over a 0x10-byte allocation.
-    unsafe { operator_delete(this, size_of::<WrapC>()) }
-}
-
-/// The `WrapC` base of a freshly allocated handle: its own vptr and the
-/// cookie (the derived constructor then replaces the vptr).
-///
-/// # Safety
-/// `h` is a writable handle block.
-pub(crate) unsafe fn wrapc_init(h: *mut u8) {
-    // SAFETY: caller contract; the vtable address is only stored.
-    unsafe { h.cast::<WrapC>().write(WrapC::new(vptr(&VT_WRAPC))) }
-}
-
-/// `realm_query`: `WrapC`, the `Query`, `weak_ptr<Realm>`, the
-/// `bind_ptr<DescriptorOrdering>` and the `std::string` that
-/// `get_description` returns.
-#[repr(C)]
-pub(crate) struct QueryHandle {
-    base: WrapC,
-    pub(crate) query: [u64; L::Query_SIZE / 8],
-    pub(crate) weak_realm: [*mut u8; 2],
-    pub(crate) ordering: *mut u8,
-    pub(crate) description: [u64; L::StdString_SIZE / 8],
-}
-const _: () = assert!(
-    size_of::<QueryHandle>() == 0xd0
-        && offset_of!(QueryHandle, query) == 0x10
-        && offset_of!(QueryHandle, weak_realm) == 0x98
-        && offset_of!(QueryHandle, ordering) == 0xa8
-        && offset_of!(QueryHandle, description) == 0xb0
-);
-
-/// The handle's `Query`.
-pub(crate) fn query_of(h: *const u8) -> *mut u8 {
-    h.wrapping_add(offset_of!(QueryHandle, query)) as *mut u8
-}
-
-/// `explicit realm_query(Query query, bind_ptr<DescriptorOrdering> ordering,
-/// std::weak_ptr<Realm> realm)` in the fresh block `h`: the cookie, the
-/// vptr, the query moved from its argument, the weak pointer copied, the
-/// ordering taken over (its argument left null) and an empty description.
-///
-/// # Safety
-/// `h` is a fresh 0xd0-byte block, `query` a live `Query`, `ordering` a
-/// `bind_ptr` slot and `weak` a live `weak_ptr<Realm>`.
-pub(crate) unsafe fn query_handle_init(h: *mut u8, query: *mut u8, ordering: *mut *mut u8, weak: *const [*mut u8; 2]) {
-    let q = h.cast::<QueryHandle>();
-    // SAFETY: caller contract; each member is written once, in the
-    // constructor's order.
-    unsafe {
-        (&raw mut (*q).base).write(WrapC::new(vptr(&VT_REALM_QUERY)));
-        crate::query::q::query_move_c1(query_of(h), query);
-        let w = *weak;
-        if !w[1].is_null() {
-            crate::db::sp_weak_add_ref(w[1]);
-        }
-        (&raw mut (*q).weak_realm).write(w);
-        (&raw mut (*q).ordering).write(*ordering);
-        *ordering = core::ptr::null_mut();
-        crate::serializer::s_init_empty((&raw mut (*q).description).cast());
+    fn reference(&self) -> OwnedHandle {
+        Handle::new(ResultsReference::new(self)).into() // Throws
     }
 }
 
-/// `~realm_query()`: the vptr, the description, the ordering, the weak
-/// pointer, then the `Query`.
-///
-/// # Safety
-/// `this` is a live `realm_query`, destroyed once.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_query_d1(this: *mut u8) {
-    let q = this.cast::<QueryHandle>();
-    // SAFETY: `this` is live; each member is destroyed once, in reverse
-    // declaration order.
-    unsafe {
-        (&raw mut (*q).base.vptr).write(vptr(&VT_REALM_QUERY));
-        crate::unicode::std_string_dispose((&raw mut (*q).description).cast());
-        crate::query::q::ordering_unbind((*q).ordering);
-        let ctrl = (*q).weak_realm[1];
-        if !ctrl.is_null() {
-            crate::db::sp_weak_release(ctrl);
-        }
-        crate::query::q::query_d1(query_of(this));
-    }
-}
-/// # Safety
-/// `this` is a heap `realm_query`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_query_d0(this: *mut u8) {
-    // SAFETY: forwarded caller contract; the 0xd0-byte block is freed after.
-    unsafe {
-        realm_rs_h_query_d1(this);
-        operator_delete(this, size_of::<QueryHandle>());
-    }
-}
-
-/// `new realm_query{*this}` (the defaulted copy constructor): the cookie is
-/// copied, then the query, the weak pointer, the ordering and the
-/// description (an exact-size copy). The members built so far are destroyed
-/// and the block freed if a copy throws.
-///
-/// # Safety
-/// `this` is a live `realm_query`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_query_clone(this: *const u8) -> *mut u8 {
-    /// Undoes the members copied before the description.
-    struct Partial(*mut QueryHandle);
-    impl Drop for Partial {
-        fn drop(&mut self) {
-            let q = self.0;
-            // SAFETY: the query, weak pointer and ordering of `q` are live.
-            unsafe {
-                crate::query::q::ordering_unbind((*q).ordering);
-                let ctrl = (*q).weak_realm[1];
-                if !ctrl.is_null() {
-                    crate::db::sp_weak_release(ctrl);
-                }
-                crate::query::q::query_d1(query_of(q.cast()));
-            }
-        }
-    }
-    let g = NewGuard::alloc(size_of::<QueryHandle>());
-    let h = g.p.cast::<QueryHandle>();
-    let src = this.cast::<QueryHandle>();
-    // SAFETY: `src` is live; `h` is a fresh 0xd0-byte block.
-    unsafe {
-        (&raw mut (*h).base).write(WrapC::new(vptr(&VT_REALM_QUERY)));
-        crate::query::q::query_copy_c1(query_of(h.cast()), query_of(this));
-    }
-    // SAFETY: as above; the weak count and the ordering's reference count
-    // are raised for the copies.
-    let partial = unsafe {
-        let w = (*src).weak_realm;
-        (&raw mut (*h).weak_realm).write(w);
-        if !w[1].is_null() {
-            crate::db::sp_weak_add_ref(w[1]);
-        }
-        let o = (*src).ordering;
-        crate::query::q::ordering_bind(o);
-        (&raw mut (*h).ordering).write(o);
-        Partial(h)
-    };
-    // SAFETY: the source description is a live string; the copy's slot is
-    // unconstructed.
-    unsafe {
-        let d = crate::serializer::s_bytes((&raw const (*src).description).cast());
-        crate::unicode::std_string_from_bytes((&raw mut (*h).description).cast(), d);
-    }
-    core::mem::forget(partial);
-    g.release()
-}
-
-/// `realm_results`: `WrapC`, then the `Results` base.
-#[repr(C)]
-pub(crate) struct ResultsHandle {
-    base: WrapC,
-    pub(crate) results: [u64; RESULTS_SIZE / 8],
-}
-/// `sizeof(Results)`.
-const RESULTS_SIZE: usize = size_of::<crate::object_store::results::Results>();
-const _: () = assert!(RESULTS_SIZE % 8 == 0 && offset_of!(ResultsHandle, results) == 0x10);
-
-/// The handle's `Results`.
-pub(crate) fn results_of(h: *const u8) -> *mut u8 {
-    h.wrapping_add(offset_of!(ResultsHandle, results)) as *mut u8
-}
-
-/// `explicit realm_results(Results results)` in the fresh block `h`, from
-/// its by-value argument `arg` (which its owner destroys afterwards): the
-/// `WrapC` base, the `Results` moved in, then the vptr.
-///
-/// # Safety
-/// `h` is a fresh `size_of::<ResultsHandle>()`-byte block and `arg` a live `Results`.
-pub(crate) unsafe fn results_handle_init(h: *mut u8, arg: *mut u8) {
-    // SAFETY: caller contract.
-    unsafe {
-        wrapc_init(h);
-        crate::object_store::results::results_move_c1(results_of(h), arg);
-        h.cast::<*const u8>().write(vptr(&VT_REALM_RESULTS));
-    }
-}
-
-/// A stack `Results`, destroyed in place at scope exit once constructed.
-#[repr(C, align(8))]
-pub(crate) struct StackResults {
-    buf: [u8; RESULTS_SIZE],
-    live: bool,
-}
-impl StackResults {
-    pub(crate) fn new() -> Self {
-        StackResults { buf: [0; RESULTS_SIZE], live: false }
-    }
-    /// The storage, for a constructor (then call `built`).
-    pub(crate) fn ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr()
-    }
-    /// A `Results` now lives in the storage.
-    pub(crate) fn built(&mut self) {
-        self.live = true;
-    }
-}
-impl StackResults {
-    /// Destroys the `Results` now, in place (`drop(x)` would move it first,
-    /// breaking its self-pointers).
-    pub(crate) fn destroy(&mut self) {
-        if self.live {
-            self.live = false;
-            // SAFETY: `live` says a Results was constructed in `buf`.
-            unsafe { crate::object_store::results::results_d1(self.buf.as_mut_ptr()) }
-        }
-    }
-}
-impl Drop for StackResults {
-    fn drop(&mut self) {
-        self.destroy()
-    }
-}
-
-/// `new realm_results_t{arg}` for a by-value argument `arg` that the caller
-/// built after allocating `g`: the handle is constructed from it, then `arg`
-/// is destroyed with its scope.
-///
-/// # Safety
-/// `arg` holds a live `Results`; `g` is a `size_of::<ResultsHandle>()`-byte allocation.
-pub(crate) unsafe fn new_results_handle(g: NewHandle, arg: &mut StackResults) -> *mut u8 {
-    let h = g.release();
-    // SAFETY: `h` is unconstructed and `arg` live.
-    unsafe { results_handle_init(h, arg.ptr()) };
-    h
-}
-
-/// A freshly allocated handle block for the other c_api modules: freed
-/// again if the expression that fills it throws.
-pub(crate) struct NewHandle(NewGuard);
-impl NewHandle {
-    pub(crate) fn alloc(size: usize) -> Self {
-        NewHandle(NewGuard::alloc(size))
-    }
-    pub(crate) fn release(self) -> *mut u8 {
-        self.0.release()
-    }
-}
-
-/// `~realm_results()`: the vptr, then `~Results`.
-///
-/// # Safety
-/// `this` is a live `realm_results`, destroyed once.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_results_d1(this: *mut u8) {
-    // SAFETY: `this` is live and destroyed exactly once.
-    unsafe {
-        this.cast::<*const u8>().write(vptr(&VT_REALM_RESULTS));
-        crate::object_store::results::results_d1(results_of(this));
-    }
-}
-/// # Safety
-/// `this` is a heap `realm_results`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_results_d0(this: *mut u8) {
-    // SAFETY: forwarded caller contract; the handle's block is freed after.
-    unsafe {
-        realm_rs_h_results_d1(this);
-        operator_delete(this, size_of::<ResultsHandle>());
-    }
-}
-
-/// `new realm_results{static_cast<const Results&>(*this)}`: the block, then
-/// the by-value copy of the `Results`, which the handle is built from (with
-/// a fresh cookie) and which is then destroyed.
-///
-/// # Safety
-/// `this` is a live `realm_results`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_results_clone(this: *const u8) -> *mut u8 {
-    let g = NewHandle::alloc(size_of::<ResultsHandle>());
-    let mut arg = StackResults::new();
-    // SAFETY: `this` is live; `arg` is unconstructed.
-    unsafe { crate::object_store::results::results_copy_c1(arg.ptr(), results_of(this)) };
-    arg.built();
-    // SAFETY: `arg` is live.
-    unsafe { new_results_handle(g, &mut arg) }
-}
-
-/// `Results::is_frozen()`.
-///
-/// # Safety
-/// `this` is a live `realm_results`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_results_is_frozen(this: *const u8) -> bool {
-    // SAFETY: forwarded caller contract.
-    unsafe { crate::object_store::results::results_is_frozen(results_of(this)) }
-}
-
-/// `new thread_safe_reference{*this}`.
-///
-/// # Safety
-/// `this` is a live `realm_results`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_results_get_tsr(this: *const u8) -> Box<Handle<ResultsReference>> {
-    // SAFETY: these are the results of the handle, which have a realm.
-    Box::new(Handle::new(unsafe { ResultsReference::new(results_of(this)) })) // Throws
-}
+impl Content for ResultsReference {}

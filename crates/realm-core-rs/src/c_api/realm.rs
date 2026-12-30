@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use super::collection::{put, throw_tsr_mismatch};
 use super::config::ConfigHandle;
-use super::handle::{handle_content, Handle};
-use super::handles::{realm_rs_h_wrapc_clone, RealmHandle, WrapC};
+use super::handle::{AnyHandle, Content, Handle};
+use super::handles::RealmHandle;
 use super::scheduler::SchedulerHandle;
 use super::schema::{SchemaHandle, SchemaSource};
 use super::{user_code, wrap_err};
@@ -104,11 +104,11 @@ pub(crate) struct CallbackToken {
 /// A handle of a [`CallbackToken`].
 type CallbackTokenHandle = Handle<CallbackToken>;
 
-handle_content!(CallbackToken, b"20realm_callback_token\0", realm_rs_h_wrapc_clone);
+impl Content for CallbackToken {}
 
 impl CallbackToken {
     fn new_handle(realm: &RealmHandle, kind: CallbackKind, token: u64) -> Box<CallbackTokenHandle> {
-        Box::new(Handle::new(CallbackToken { realm: realm.realm().downgrade(), kind, token }))
+        Handle::new(CallbackToken { realm: realm.realm().downgrade(), kind, token })
     }
 }
 
@@ -244,7 +244,7 @@ pub extern "C" fn realm_get_library_version_numbers(
 /// `realm_t* realm_open(const realm_config_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_open(config: &ConfigHandle) -> Option<Box<RealmHandle>> {
-    wrap_err(|| Some(Box::new(RealmHandle::new(Realm::open(config.config.clone()))))) // Throws
+    wrap_err(|| Some(Handle::new(Realm::open(config.config.clone())))) // Throws
 }
 
 /// `bool realm_convert_with_config(const realm_t*, const realm_config_t*, bool merge_with_existing)`
@@ -312,7 +312,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_delete_files(path: *const c_char, d
 #[no_mangle]
 pub(crate) extern "C-unwind" fn _realm_from_native_ptr(pshared_ptr: &RealmRef, n: usize) -> Box<RealmHandle> {
     check_native_size(n, LINE_FROM_NATIVE);
-    Box::new(RealmHandle::new(pshared_ptr.clone()))
+    Handle::new(pshared_ptr.clone())
 }
 
 /// `void _realm_get_native_ptr(const realm_t*, void* pshared_ptr, size_t n)`
@@ -438,7 +438,7 @@ pub(crate) extern "C-unwind" fn realm_refresh(realm: &RealmHandle, did_refresh: 
 /// `realm_t* realm_freeze(const realm_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_freeze(live_realm: &RealmHandle) -> Option<Box<RealmHandle>> {
-    wrap_err(|| Some(Box::new(RealmHandle::new(live_realm.realm().freeze())))) // Throws
+    wrap_err(|| Some(Handle::new(live_realm.realm().freeze()))) // Throws
 }
 
 /// `bool realm_compact(realm_t*, bool* did_compact)`
@@ -486,14 +486,14 @@ pub(crate) unsafe extern "C-unwind" fn realm_remove_table(
 /// `realm_t* realm_from_thread_safe_reference(realm_thread_safe_reference_t*, realm_scheduler_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_from_thread_safe_reference(
-    reference: Option<&WrapC>,
+    reference: Option<AnyHandle>,
     scheduler: Option<&SchedulerHandle>,
 ) -> Option<Box<RealmHandle>> {
     wrap_err(|| {
-        let reference: Option<&RealmReference> = reference.and_then(Handle::value_of);
+        let reference: Option<&RealmReference> = reference.and_then(AnyHandle::get);
         // The first call takes the realm out of the reference.
         let realm = reference.and_then(RealmReference::take).unwrap_or_else(|| throw_tsr_mismatch());
         let realm = Realm::bind_to_thread(realm, scheduler.map(|scheduler| scheduler.value.clone())); // Throws
-        Some(Box::new(RealmHandle::new(realm)))
+        Some(Handle::new(realm))
     })
 }

@@ -1,21 +1,14 @@
 //! `realm_list_t`, `realm_set_t` and `realm_dictionary_t`: the handles that own an accessor, the
 //! thread-safe references to them, and what their entry points have in common.
-//!
-//! A caller only has the address of a handle. `realm_release()` and the other functions for all
-//! kinds of handles call its virtual functions, so it starts with a vptr as the C++ class did.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::mem::MaybeUninit;
-use core::ptr::null;
 
-use super::handle::{handle_content, Handle};
-use super::handles::{
-    realm_rs_h_wrapc_clone, RealmHandle, WrapC, TI_WRAPC,
-};
+use super::handle::{AnyHandle, Content, Handle, OwnedHandle};
+use super::handles::RealmHandle;
 use super::wrap_err;
-use crate::abi::vtable::{address_point, si_class_type_info, Slot};
 use crate::error::attempt;
 use crate::error_codes::code;
 use crate::object_store::collection::{Accessor, Collection};
@@ -33,71 +26,32 @@ pub(super) fn put<T>(out: Option<&mut MaybeUninit<T>>, value: T) {
 // The handles
 // ---------------------------------------------------------------------------
 
-/// `realm_list_t`, `realm_set_t` or `realm_dictionary_t`. `T` is [`Collection`] itself in the virtual
-/// functions, which all three have in common. The accessors have the same representation.
-#[repr(C)]
-pub(crate) struct CollectionHandle<T> {
-    base: WrapC,
-    pub(super) value: T,
-}
+/// `realm_list_t`, `realm_set_t` or `realm_dictionary_t`
+pub(crate) type CollectionHandle<T> = Handle<T>;
 
-static HANDLE_TYPE_INFO: [Slot; 3] = si_class_type_info(b"16realm_collection\0", &raw const TI_WRAPC);
-static HANDLE_VTABLE: [Slot; 8] = [
-    Slot::new(null()),
-    Slot::new((&raw const HANDLE_TYPE_INFO).cast()),
-    Slot::new(handle_drop as *const u8),
-    Slot::new(handle_delete as *const u8),
-    Slot::new(handle_clone as *const u8),
-    Slot::new(handle_is_frozen as *const u8),
-    Slot::new(handle_equals as *const u8),
-    Slot::new(handle_reference as *const u8),
-];
-
-impl<T: Accessor> CollectionHandle<T> {
-    pub(super) fn new(value: T) -> Box<Self> {
-        Box::new(CollectionHandle { base: WrapC::new(address_point(&HANDLE_VTABLE)), value })
+impl<T: Accessor + Clone + 'static> Content for T {
+    fn clone_handle(&self) -> OwnedHandle {
+        Handle::new(self.clone()).into()
     }
-}
 
-/// The destructor that keeps the memory.
-///
-/// # Safety
-/// `this` must be a handle, which is not used again.
-unsafe extern "C-unwind" fn handle_drop(this: *mut CollectionHandle<Collection>) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
-extern "C-unwind" fn handle_delete(this: Box<CollectionHandle<Collection>>) {
-    drop(this);
-}
-
-extern "C-unwind" fn handle_clone(this: &CollectionHandle<Collection>) -> Box<CollectionHandle<Collection>> {
-    Box::new(CollectionHandle { base: WrapC::new(this.base.vptr), value: this.value.clone() })
-}
-
-extern "C-unwind" fn handle_is_frozen(this: &CollectionHandle<Collection>) -> bool {
-    this.value.is_frozen()
-}
-
-extern "C-unwind" fn handle_equals(this: &CollectionHandle<Collection>, other: &WrapC) -> bool {
-    if other.vptr != this.base.vptr {
-        return false;
+    fn is_frozen(&self) -> bool {
+        Collection::is_frozen(self)
     }
-    // SAFETY: only these handles have this vptr.
-    let other = unsafe { &*(&raw const *other).cast::<CollectionHandle<Collection>>() };
-    this.value.is_same_as(&other.value) // Throws
-}
 
-extern "C-unwind" fn handle_reference(this: &CollectionHandle<Collection>) -> Box<Handle<CollectionReference>> {
-    Box::new(Handle::new(CollectionReference::new(&this.value))) // Throws
+    fn is_same_as(&self, other: AnyHandle) -> bool {
+        other.get().is_some_and(|other: &T| Collection::is_same_as(self, other)) // Throws
+    }
+
+    fn reference(&self) -> OwnedHandle {
+        Handle::new(CollectionReference::new(self)).into() // Throws
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Thread-safe references
 // ---------------------------------------------------------------------------
 
-handle_content!(CollectionReference, b"26realm_collection_reference\0", realm_rs_h_wrapc_clone);
+impl Content for CollectionReference {}
 
 /// `throw LogicError{ErrorCodes::IllegalOperation, "Thread safe reference type mismatch"}`
 #[cold]
@@ -106,12 +60,12 @@ pub(super) fn throw_tsr_mismatch() -> ! {
 }
 
 /// `realm_*_from_thread_safe_reference()`
-pub(super) fn from_reference<T: Accessor>(
+pub(super) fn from_reference<T: Accessor + Content>(
     realm: &RealmHandle,
-    reference: Option<&WrapC>,
+    reference: Option<AnyHandle>,
 ) -> Option<Box<CollectionHandle<T>>> {
     wrap_err(|| {
-        let reference: Option<&CollectionReference> = reference.and_then(Handle::value_of);
+        let reference: Option<&CollectionReference> = reference.and_then(AnyHandle::get);
         let reference = reference.filter(|reference| reference.kind() == T::KIND).unwrap_or_else(|| throw_tsr_mismatch());
         let collection = reference.resolve(realm.realm()); // Throws
         Some(CollectionHandle::new(collection))
@@ -133,7 +87,7 @@ pub(super) fn catch_resolve_errors(f: impl FnOnce()) -> bool {
 }
 
 /// `realm_*_resolve_in()`: the collection in another realm, or null if it is not there.
-pub(super) fn resolve_in<T: Accessor>(
+pub(super) fn resolve_in<T: Accessor + Content>(
     from: &CollectionHandle<T>,
     realm: &RealmHandle,
     resolved: &mut MaybeUninit<Option<Box<CollectionHandle<T>>>>,

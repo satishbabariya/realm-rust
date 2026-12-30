@@ -204,7 +204,6 @@ impl Descriptor {
         }
     }
 
-
     /// `need_indexpair()`: whether this works on index pairs, and not on keys.
     pub(crate) fn needs_index_pairs(&self) -> bool {
         !matches!(self, Descriptor::Limit(_))
@@ -699,7 +698,6 @@ impl DescriptorOrdering {
     pub(crate) fn min_limit(&self) -> Option<usize> {
         self.descriptors.borrow().iter().filter_map(Descriptor::as_limit).min()
     }
-
 
     /// `get_description(table)`: the descriptions, separated by spaces.
     pub(crate) fn description(&self, table: &Table) -> Vec<u8> {

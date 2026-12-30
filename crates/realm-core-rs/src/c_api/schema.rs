@@ -14,7 +14,7 @@ use std::sync::Arc;
 use super::collection::put;
 use super::config::ConfigHandle;
 use super::conversion::{conversion_terminate, with_class, RealmValue};
-use super::handle::{handle_content, handle_equals, Handle};
+use super::handle::{AnyHandle, Content, Handle, OwnedHandle};
 use super::handles::RealmHandle;
 use super::wrap_err;
 use crate::db::p_bytes;
@@ -124,7 +124,18 @@ pub(crate) enum SchemaSource {
 /// `realm_schema_t`
 pub(crate) type SchemaHandle = Handle<SchemaSource>;
 
-handle_content!(SchemaSource, b"12realm_schema\0", handle_clone, handle_equals::<SchemaSource>);
+impl Content for SchemaSource {
+    /// The clone has its own schema. It is not that of the realm: the strings of that must stay where they are when the realm
+    /// changes it.
+    fn clone_handle(&self) -> OwnedHandle {
+        let schema = Schema::clone(&self.get());
+        Handle::new(SchemaSource::Owned(Arc::new(schema))).into()
+    }
+
+    fn is_same_as(&self, other: AnyHandle) -> bool {
+        other.get().is_some_and(|other: &Self| self.get() == other.get())
+    }
+}
 
 impl SchemaSource {
     /// The schema. It is empty if its realm does not exist any more.
@@ -134,19 +145,6 @@ impl SchemaSource {
             SchemaSource::OfRealm(realm) => realm.upgrade().map(|realm| realm.schema()).unwrap_or_default(),
         }
     }
-}
-
-impl PartialEq for SchemaSource {
-    fn eq(&self, other: &Self) -> bool {
-        self.get() == other.get()
-    }
-}
-
-/// The clone has its own schema. It is not that of the realm: the strings of that must stay where they are when the realm
-/// changes it.
-extern "C-unwind" fn handle_clone(this: &SchemaHandle) -> Box<SchemaHandle> {
-    let schema = Schema::clone(&this.value.get());
-    Box::new(Handle::new(SchemaSource::Owned(Arc::new(schema))))
 }
 
 // ---------------------------------------------------------------------------
@@ -318,14 +316,14 @@ pub(crate) unsafe extern "C-unwind" fn realm_schema_new(
             }
         };
         let schema = classes.iter().zip(properties).map(class).collect::<Vec<_>>().into();
-        Some(Box::new(Handle::new(SchemaSource::Owned(Arc::new(schema)))))
+        Some(Handle::new(SchemaSource::Owned(Arc::new(schema))))
     })
 }
 
 /// `realm_schema_t* realm_get_schema(const realm_t*)`: the handle is valid for as long as the realm.
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_get_schema(realm: &RealmHandle) -> Option<Box<SchemaHandle>> {
-    wrap_err(|| Some(Box::new(Handle::new(SchemaSource::OfRealm(realm.realm().downgrade())))))
+    wrap_err(|| Some(Handle::new(SchemaSource::OfRealm(realm.realm().downgrade()))))
 }
 
 /// `uint64_t realm_get_schema_version(const realm_t*)`
