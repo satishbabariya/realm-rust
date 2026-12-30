@@ -26,6 +26,7 @@ use core::cell::{Cell, UnsafeCell};
 use core::ffi::CStr;
 use core::mem::offset_of;
 
+use crate::logger::level;
 use crate::abi::array::{destroy_ref, Array, ArrayCell, DestroyDeepGuard, LocalArray};
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
@@ -415,7 +416,7 @@ impl<'a> GroupWriter<'a> {
     }
 
     fn log_detail(&self, fmt: &CStr, args: &[Printable]) {
-        self.group.db().log(L::Logger_Level_detail, fmt, args); // Throws
+        self.group.db().log(level::DETAIL, fmt, args); // Throws
     }
 
     /// Stops moving data, and does not start again for a while.

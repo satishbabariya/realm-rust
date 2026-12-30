@@ -19,7 +19,7 @@ use crate::file::{
     get_size_static_path, last_write_time, File,
 };
 use crate::libstdcxx::StdString;
-use crate::logger::{level_prefix, CAT_STORAGE};
+use crate::logger::{level_prefix, LogCategory};
 use crate::time::util_gmtime;
 use crate::to_string::{format_into, with_built_string};
 use crate::types::Printable;
@@ -96,14 +96,14 @@ impl<'a> BackupHandler<'a> {
         let log_path = [self.path.as_bytes(), b".backup-log"].concat();
         File::with_open(&log_path, L::File_mode_Append, |file| {
             let time = time_text(); // Throws
-            if CAT_STORAGE.get().default_level_threshold() > level {
+            if LogCategory::Storage.default_level() > level {
                 return;
             }
             let age_arg = age.map_or(Printable::EMPTY, Printable::double);
             let args = [Printable::bytes(&time), Printable::bytes(name.as_bytes()), age_arg];
             let args = if age.is_some() { &args[..] } else { &args[..2] };
             let write = |message: &[u8]| {
-                let line = [level_prefix(level).to_bytes(), message, b"\n"].concat();
+                let line = [level_prefix(level).as_bytes(), message, b"\n"].concat();
                 file.write(get_file_pos(file), &line); // Throws
             };
             // SAFETY: this constructs the string.

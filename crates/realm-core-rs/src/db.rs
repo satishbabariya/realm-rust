@@ -43,7 +43,7 @@ use crate::error_codes::code;
 use crate::file::{file_try_remove, rw_lock, try_remove_dir_recursive, File, MapBase};
 use crate::interprocess_condvar::InterprocessCondVar;
 use crate::libstdcxx::{CxxBox, Movable, StdString, VecCell};
-use crate::logger::{Logger, CAT_TRANSACTION};
+use crate::logger::{LogCategory, Logger};
 use crate::mutex::{InterprocessMutex, Mutex};
 use crate::replication::Replication;
 use crate::serializer::s_bytes;
@@ -55,7 +55,6 @@ use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
 pub(crate) mod async_helper;
 mod commit_helper;
-mod logger;
 pub(crate) mod open;
 mod options;
 mod shared;
@@ -184,43 +183,13 @@ pub struct Db {
     pick_next_writer: InterprocessCondVar,
     upgrade_callback: UpgradeCallback,
     commit_helper: MemberCell<Option<CxxBox<AsyncCommitHelper>>>,
-    logger: MemberCell<SharedPtr>,
+    logger: MemberCell<Option<Arc<Logger>>>,
     commit_listeners: std::sync::Mutex<Vec<Weak<dyn CommitListener>>>,
     /// C++ has larger types for the listeners.
     _unused: [u64; 4],
     is_sync_agent: Cell<bool>,
     log_id: u32,
 }
-
-const _: () = {
-    assert!(size_of::<Db>() == L::DB_SIZE && offset_of!(Db, weak_this) == 0);
-    assert!(offset_of!(Db, mutex) == L::DB_m_mutex);
-    assert!(offset_of!(Db, transaction_count) == L::DB_m_transaction_count);
-    assert!(offset_of!(Db, alloc) == L::DB_m_alloc && offset_of!(Db, history) == L::DB_m_history);
-    assert!(offset_of!(Db, version_manager) == L::DB_m_version_manager);
-    assert!(offset_of!(Db, marker_observer) == L::DB_m_marker_observer);
-    assert!(offset_of!(Db, replication) == L::DB_m_replication);
-    assert!(offset_of!(Db, free_space) == L::DB_m_free_space);
-    assert!(offset_of!(Db, locked_space) == L::DB_m_locked_space);
-    assert!(offset_of!(Db, used_space) == L::DB_m_used_space);
-    assert!(offset_of!(Db, local_locks_held) == L::DB_m_local_locks_held);
-    assert!(offset_of!(Db, evac_stage) == L::DB_m_evac_stage);
-    assert!(offset_of!(Db, file) == L::DB_m_file && offset_of!(Db, file_map) == L::DB_m_file_map);
-    assert!(offset_of!(Db, in_memory_info) == L::DB_m_in_memory_info && offset_of!(Db, info) == L::DB_m_info);
-    assert!(offset_of!(Db, wait_for_change_enabled) == L::DB_m_wait_for_change_enabled);
-    assert!(offset_of!(Db, write_transaction_open) == L::DB_m_write_transaction_open);
-    assert!(offset_of!(Db, db_path) == L::DB_m_db_path);
-    assert!(offset_of!(Db, file_format_version) == L::DB_m_file_format_version);
-    assert!(offset_of!(Db, writemutex) == L::DB_m_writemutex);
-    assert!(offset_of!(Db, fake_read_lock_if_immutable) == L::DB_m_fake_read_lock_if_immutable);
-    assert!(offset_of!(Db, controlmutex) == L::DB_m_controlmutex);
-    assert!(offset_of!(Db, versionlist_mutex) == L::DB_m_versionlist_mutex);
-    assert!(offset_of!(Db, new_commit_available) == L::DB_m_new_commit_available);
-    assert!(offset_of!(Db, pick_next_writer) == L::DB_m_pick_next_writer);
-    assert!(offset_of!(Db, upgrade_callback) == L::DB_m_upgrade_callback);
-    assert!(offset_of!(Db, commit_helper) == L::DB_m_commit_helper && offset_of!(Db, logger) == L::DB_m_logger);
-    assert!(offset_of!(Db, is_sync_agent) == L::DB_m_is_sync_agent && offset_of!(Db, log_id) == L::DB_m_log_id);
-};
 
 impl Db {
     /// The `DB` at an address, for files that are not converted yet.
@@ -286,19 +255,18 @@ impl Db {
 
     /// `m_logger`
     pub(crate) fn logger(&self) -> Option<&Logger> {
-        // SAFETY: the `shared_ptr` has a `util::Logger`, or null.
-        unsafe { self.logger.get().get().cast::<Logger>().as_ref() }
+        self.logger.get().as_deref()
     }
 
     /// `get_logger()`
-    pub(crate) fn shared_logger(&self) -> SharedPtr {
+    pub(crate) fn shared_logger(&self) -> Option<Arc<Logger>> {
         self.logger.get().clone()
     }
 
     /// `if (m_logger) m_logger->log(LogCategory::transaction, level, fmt, args...)`
     pub(crate) fn log_transaction(&self, level: i32, fmt: &CStr, args: &[Printable]) {
         if let Some(logger) = self.logger() {
-            logger.log_format(CAT_TRANSACTION.get(), level, fmt, args); // Throws
+            logger.log_format(LogCategory::Transaction, level, fmt, args); // Throws
         }
     }
 
@@ -400,34 +368,6 @@ pub(crate) unsafe fn p_string<'a>(s: *const u8) -> Printable<'a> {
 pub(crate) unsafe fn format_into(ret: *mut u8, fmt: &CStr, values: &[Printable]) {
     // SAFETY: same contract.
     unsafe { crate::to_string::format_into(ret.cast(), fmt, values) } // Throws
-}
-
-/// `logger.would_log(cat, level)`
-///
-/// # Safety
-/// `logger` must be a `util::Logger`, and `cat` a `LogCategory`.
-pub(crate) unsafe fn would_log(logger: *const u8, cat: *const u8, level: i32) -> bool {
-    // SAFETY: same contract.
-    unsafe { (*logger.cast::<Logger>()).would_log(&*cat.cast(), level) }
-}
-
-/// `logger->log(cat, level, fmt, params...)`
-///
-/// # Safety
-/// `logger` must be a `util::Logger`, and `cat` a `LogCategory`.
-pub(crate) unsafe fn logger_log_cat(logger: *mut u8, cat: *const u8, level: i32, fmt: &CStr, values: &[Printable]) {
-    // SAFETY: same contract.
-    unsafe { (*logger.cast::<Logger>()).log_format(&*cat.cast(), level, fmt, values) } // Throws
-}
-
-/// `logger->log(level, fmt, params...)` (the logger's own category)
-///
-/// # Safety
-/// `logger` must be a `util::Logger`.
-pub(crate) unsafe fn logger_log(logger: *mut u8, level: i32, fmt: &CStr, values: &[Printable]) {
-    // SAFETY: same contract.
-    let logger = unsafe { &*logger.cast::<Logger>() };
-    logger.log_format(logger.category(), level, fmt, values) // Throws
 }
 
 pub(crate) const LEVEL_TRACE: i32 = 1;

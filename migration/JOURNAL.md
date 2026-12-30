@@ -7643,3 +7643,16 @@ Lists, sets and dictionaries are Rust structs behind the traits `CollectionBase`
   what the heap returned later, and only unused bytes of the file depend on that.
 - The log of a backup gets one write for each line now. C++ wrote each part of a line on its own; the file has the same text.
 - `utilities.rs` does not ask the processor for SSE and AVX any more, because nothing used the answer.
+
+## The logger is a Rust struct, except for S2
+
+`Logger` (`logger.rs`) has its thresholds in an `Arc`, which a logger and everything made from it share, and an `Output`: stderr, a
+callback of the user, or a database with its number. `LogCategory` (`log_category.rs`) is an enum.
+
+- **S2 is still C++ and reads a logger itself.** `base/logging.h` makes a `CategoryLogger` in each file of S2 at its first message.
+  That copies the pointer to the thresholds, reads them, and calls `do_log` through the table of functions.
+  `geospatial/s2_logger.rs` has the objects for this, and only it knows the C++ layout. S2 keeps the logger that was the default
+  one then, also after the default changes. `query_probe.cpp` has polygons with errors that check it.
+- **S2 also needs `File::write`, `seek` and `get_file_pos`, `Mutex::init_failed`, `destroy_failed` and `lock_failed`, and
+  `util::format`.** Nothing in the crate calls the C++ names, so they look unused.
+- **The function that frees the data of a log callback runs at exit**, through `atexit`, because Rust drops no statics.

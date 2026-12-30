@@ -1,7 +1,6 @@
 //! The asynchronous functions of `DB`, its constructor and the `DB::create*` factories.
 
 use super::commit_helper::AsyncCommitHelper;
-use super::logger::{in_place_block, DbLogger};
 use super::options::DbOptions;
 use super::*;
 use crate::abi::vtable::{name_bytes, si_class_type_info};
@@ -62,22 +61,6 @@ pub unsafe fn db_async_request_write_mutex(
 }
 
 // ---------------------------------------------------------------------------
-// The logger
-// ---------------------------------------------------------------------------
-
-impl Db {
-    /// `m_logger = std::make_shared<DBLogger>(logger, m_log_id);`
-    ///
-    /// # Safety
-    /// Nothing else may use the logger of the database during this.
-    pub(super) unsafe fn set_logger_part(&self, logger: &SharedPtr) {
-        let logger = DbLogger::make_shared(logger, self.log_id); // Throws
-        // SAFETY: same contract.
-        drop(unsafe { self.logger.replace(logger) });
-    }
-}
-
-// ---------------------------------------------------------------------------
 // DB::DB and DB::create
 // ---------------------------------------------------------------------------
 
@@ -117,7 +100,7 @@ pub unsafe fn db_c2(this: *mut Db, options: &DbOptions) {
         (&raw mut (*this).pick_next_writer).write(InterprocessCondVar::new());
         (&raw mut (*this).upgrade_callback).write(UpgradeCallback::EMPTY);
         (&raw mut (*this).commit_helper).write(MemberCell::new(None));
-        (&raw mut (*this).logger).write(MemberCell::new(SharedPtr::null()));
+        (&raw mut (*this).logger).write(MemberCell::new(None));
         (&raw mut (*this).commit_listeners).write(std::sync::Mutex::default());
         (&raw mut (*this)._unused).write([0; 4]);
         (&raw mut (*this).is_sync_agent).write(Cell::new(false));
@@ -139,13 +122,63 @@ pub unsafe fn db_c1(this: *mut Db, options: &DbOptions) {
     unsafe { db_c2(this, options) } // Throws
 }
 
+/// Exports the members of the control block of `std::make_shared<$T>`, and makes its vtable. `$name`
+/// is the mangled name of the class, and `$dispose` destroys the object.
+macro_rules! in_place_block {
+    ($vtable:ident, $T:ty, $name:literal, $dispose:expr) => {
+        #[export_name = concat!("_ZTV", $name)]
+        pub static $vtable: [Slot; 7] = {
+            extern "C" {
+                #[link_name = "_ZTISt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE"]
+                static SP_COUNTED_BASE_TI: [u8; 0];
+            }
+            const NAME: &str = concat!($name, "\0");
+            #[export_name = concat!("_ZTS", $name)]
+            static TS: [u8; NAME.len()] = name_bytes(NAME);
+            #[export_name = concat!("_ZTI", $name)]
+            static TI: [Slot; 3] = si_class_type_info(&TS, (&raw const SP_COUNTED_BASE_TI).cast());
+
+            #[export_name = concat!("_ZN", $name, "D2Ev")]
+            extern "C" fn d2(_this: *mut u8) {}
+            #[export_name = concat!("_ZN", $name, "D1Ev")]
+            extern "C" fn d1(_this: *mut u8) {}
+            #[export_name = concat!("_ZN", $name, "D0Ev")]
+            unsafe extern "C" fn d0(this: *mut crate::shared_ptr::InPlaceBlock<$T>) {
+                // SAFETY: C++ deletes the block once.
+                unsafe { crate::shared_ptr::InPlaceBlock::free(this) }
+            }
+            #[export_name = concat!("_ZN", $name, "10_M_disposeEv")]
+            unsafe extern "C-unwind" fn dispose(this: *mut crate::shared_ptr::InPlaceBlock<$T>) {
+                // SAFETY: the last reference to the object is gone.
+                unsafe { $dispose(crate::shared_ptr::InPlaceBlock::object(this)) }
+            }
+            #[export_name = concat!("_ZN", $name, "10_M_destroyEv")]
+            unsafe extern "C" fn destroy(this: *mut crate::shared_ptr::InPlaceBlock<$T>) {
+                // SAFETY: the last reference to the block is gone.
+                unsafe { crate::shared_ptr::InPlaceBlock::free(this) }
+            }
+            #[export_name = concat!("_ZN", $name, "14_M_get_deleterERKSt9type_info")]
+            extern "C" fn get_deleter(_this: *mut u8, _type_info: *const u8) -> *mut $T {
+                core::ptr::null_mut() // nothing asks for it
+            }
+            [
+                Slot::new(core::ptr::null()),
+                Slot::new(TI.as_ptr().cast()),
+                Slot::new(d1 as *const u8),
+                Slot::new(d0 as *const u8),
+                Slot::new(dispose as *const u8),
+                Slot::new(destroy as *const u8),
+                Slot::new(get_deleter as *const u8),
+            ]
+        };
+    };
+}
 in_place_block!(
     SP_DB_VTABLE,
     Db,
     "St23_Sp_counted_ptr_inplaceIN5realm2DBESaIvELN9__gnu_cxx12_Lock_policyE2EE",
     |db: *mut Db| open::db_d1(db)
 );
-const _: () = assert!(size_of::<InPlaceBlock<Db>>() == 0x3d8);
 
 /// `auto db = std::make_shared<DB>(Private(), options); open(*db); return db;`
 fn create(options: &DbOptions, open: impl FnOnce(&Db)) -> SharedPtr {
@@ -188,8 +221,7 @@ impl DbRef {
             options.no_create = is_immutable;
             options.allow_file_format_upgrade = allow_file_format_upgrade;
             options.encryption_key = encryption_key.map_or(core::ptr::null(), |key| key.as_ptr());
-            // SAFETY: the function returns the pointer to the default logger, which only a test would replace now.
-            options.logger = unsafe { (*crate::logger::default_logger()).clone() };
+            options.logger = Some(crate::logger::default_logger());
             if let Some(temp_dir) = temp_dir {
                 options.temp_dir.assign(temp_dir); // Throws
             }

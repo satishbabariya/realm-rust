@@ -31,6 +31,14 @@ use crate::util_exception::throw_util_bad_alloc;
 type MutexAttr = [u32; L::PthreadMutexattr_SIZE / 4];
 type CondAttr = [u32; L::PthreadCondattr_SIZE / 4];
 
+/// The number of this thread, as `std::thread::id` prints it.
+pub(crate) fn current_id() -> usize {
+    unsafe extern "C" {
+        safe fn pthread_self() -> usize;
+    }
+    pthread_self()
+}
+
 extern "C" {
     fn pthread_mutexattr_init(attr: *mut u32) -> c_int;
     fn pthread_mutexattr_setpshared(attr: *mut u32, pshared: c_int) -> c_int;
@@ -177,6 +185,7 @@ pub unsafe fn mutex_init_as_process_shared(this: *mut u8, robust_if_available: i
     }
 }
 
+#[export_name = "_ZN5realm4util5Mutex11init_failedEi"]
 pub extern "C-unwind" fn mutex_init_failed(err: c_int) -> ! {
     init_error(err, b"pthread_mutex_init() failed")
 }
@@ -185,6 +194,7 @@ pub fn mutex_attr_init_failed(err: c_int) -> ! {
     init_error(err, b"pthread_mutexattr_init() failed")
 }
 
+#[export_name = "_ZN5realm4util5Mutex14destroy_failedEi"]
 pub extern "C" fn mutex_destroy_failed(err: c_int) -> ! {
     match err {
         L::EBUSY => terminate(c"Destruction of mutex in use", 166),
@@ -192,6 +202,7 @@ pub extern "C" fn mutex_destroy_failed(err: c_int) -> ! {
     }
 }
 
+#[export_name = "_ZN5realm4util5Mutex11lock_failedEi"]
 pub extern "C" fn mutex_lock_failed(err: c_int) -> ! {
     match err {
         L::EDEADLK => terminate(c"pthread_mutex_lock() failed: Recursive locking of mutex (deadlock)", 175),

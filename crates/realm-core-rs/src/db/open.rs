@@ -165,7 +165,7 @@ pub unsafe fn db_open(this: &Db, path: &StdString, options: &DbOptions) {
         this.db_path.get_mut().copy_assign(path); // Throws
         this.init_logger(options); // Throws
         if let Some(replication) = this.replication() {
-            replication.set_logger(this.logger.get().get().cast());
+            replication.set_logger(this.logger.get().clone());
         }
         this.log(LEVEL_DETAIL, c"Open file: %1", &[Printable::bytes(path.as_bytes())]); // Throws
         if options.is_immutable {
@@ -211,9 +211,10 @@ impl Db {
     /// # Safety
     /// Nothing else may use the logger.
     unsafe fn init_logger(&self, options: &DbOptions) {
-        if !options.logger.get().is_null() {
+        if let Some(logger) = &options.logger {
+            let logger = Logger::for_database(logger, self.log_id);
             // SAFETY: same contract.
-            unsafe { self.set_logger_part(&options.logger) } // Throws
+            drop(unsafe { self.logger.replace(Some(logger)) });
         }
     }
 
@@ -712,7 +713,7 @@ pub unsafe fn db_open_in_memory(this: &Db, replication: &Replication, options: &
     // SAFETY: same contract. The logger exists for as long as the database.
     unsafe {
         this.init_logger(options); // Throws
-        replication.set_logger(this.logger.get().get().cast());
+        replication.set_logger(this.logger.get().clone());
     }
     this.log(LEVEL_DETAIL, c"Open memory-only realm", &[]); // Throws
 

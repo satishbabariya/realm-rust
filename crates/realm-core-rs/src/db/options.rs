@@ -2,7 +2,9 @@
 
 use core::mem::MaybeUninit;
 
-use super::{sys_tmp_dir, SharedPtr};
+use super::{sys_tmp_dir};
+use std::sync::Arc;
+use crate::logger::Logger;
 use crate::libstdcxx::StdString;
 
 /// `_Manager_operation`
@@ -70,7 +72,7 @@ pub struct DbOptions {
     pub(super) encryption_key: *const u8,
     pub(super) allow_file_format_upgrade: bool,
     pub(super) upgrade_callback: UpgradeCallback,
-    pub(super) logger: SharedPtr,
+    pub(super) logger: Option<Arc<Logger>>,
     pub(super) temp_dir: StdString,
     pub(super) is_immutable: bool,
     pub(super) backup_at_file_format_change: bool,
@@ -92,7 +94,7 @@ impl DbOptions {
             (&raw mut (*this).encryption_key).write(core::ptr::null());
             (&raw mut (*this).allow_file_format_upgrade).write(true);
             (&raw mut (*this).upgrade_callback).write(UpgradeCallback::EMPTY);
-            (&raw mut (*this).logger).write(SharedPtr::null());
+            (&raw mut (*this).logger).write(None);
             (&raw mut (*this).is_immutable).write(false);
             (&raw mut (*this).backup_at_file_format_change).write(true);
             (&raw mut (*this).no_create).write(false);
@@ -109,7 +111,7 @@ impl DbOptions {
         // SAFETY: same contract. The last member comes first.
         unsafe {
             StdString::destroy(&raw mut (*this).temp_dir);
-            (*this).logger.reset();
+            (*this).logger = None;
             (&raw mut (*this).upgrade_callback).drop_in_place();
         }
     }

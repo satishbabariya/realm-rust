@@ -27,6 +27,7 @@
 //   >= the smallest or <= the largest integer: it parses to TRUEPREDICATE, which crashes as the first operand of an OR.
 
 #include "probe.hpp"
+#include <cstring>
 
 #include <map>
 
@@ -1286,6 +1287,40 @@ struct Driver {
             }
             std::printf("\n");
         }
+        invalid_polygons(g);
+    }
+
+    // Polygons with errors that the geometry library finds, which it also writes to the logger. It keeps the logger that
+    // was the default one when it first wrote a message, so the second callback is not called.
+    void invalid_polygons(realm_class_key_t g)
+    {
+        static const char* const polygons[] = {
+            "{[0, 0], [3, 0], [3, 3], [0, 3], [0, 0]}, {[1, 1], [5, 1], [5, 2], [1, 2], [1, 1]}",
+            "{[0, 0], [3, 0], [3, 3], [0, 3], [0, 0]}, {[1, 1], [2, 1], [1, 2], [1, 1]}, {[1, 1], [2, 1], [2, 0.5], [1, 1]}",
+            "{[0, 0], [3, 0], [1, 1], [3, 3], [1, 1], [0, 3], [0, 0]}",
+            "{[0, 0], [3, 3], [3, 0], [0, 3], [0, 0]}"};
+        static const char* const names[] = {"first", "second"};
+        for (auto name : names) {
+            realm_set_log_callback(
+                [](realm_userdata_t name, const char* category, realm_log_level_e level, const char* message) {
+                    // The messages of the database have its number, unlike these.
+                    if (std::strncmp(message, "DB:", 3) != 0)
+                        std::printf("\n  {%s %s %d %s}", static_cast<const char*>(name), category, int(level), message);
+                },
+                const_cast<char*>(name), nullptr);
+            realm_set_log_level(RLM_LOG_LEVEL_ALL);
+            for (auto polygon : polygons) {
+                std::printf("polygon %s", polygon);
+                auto text = std::string("loc GEOWITHIN geoPolygon(") + polygon + ")";
+                auto query = own(realm_query_parse(realm.get(), g, text.c_str(), 0, nullptr));
+                size_t count = 0;
+                if (report(bool(query)) && report(realm_query_count(query.get(), &count)))
+                    std::printf(" %zu", count);
+                std::printf("\n");
+            }
+        }
+        realm_set_log_callback(nullptr, nullptr, nullptr);
+        realm_set_log_level(RLM_LOG_LEVEL_OFF);
     }
 
     void run(size_t operations)
