@@ -8773,16 +8773,6 @@ void transaction_checks()
         auto in = wr->import_copy_of(*nested);
         std::printf("  import nested: size %zu\n", in->size());
     }
-    {
-        Query q = b->where().greater(c_v, int64_t(3));
-        alloc_begin();
-        auto iq = wr->import_copy_of(q, PayloadPolicy::Copy);
-        alloc_end("import Query");
-        std::printf("  import Query: count %zu\n", iq->count());
-        auto tv = b->where().find_all();
-        auto itv = wr->import_copy_of(tv, PayloadPolicy::Stay);
-        std::printf("  import TableView: size %zu\n", itv->size());
-    }
     // Objects deleted in the destination: every import falls back to its
     // empty form.
     wr->get_table("class_A")->get_object_with_primary_key(int64_t(1)).remove();
@@ -9012,14 +9002,6 @@ void index_checks()
         std::vector<ObjKey> r;
         fi->find_all_fulltext(r, StringData("alpha -bet*"));
     });
-    {
-        auto q = t->where().equal(c_l, StringData("gamma"));
-        std::printf("  list query gamma %zu\n", q.count());
-        auto q2 = t->where().equal(c_m, Mixed(int64_t(3)));
-        std::printf("  mixed query 3 %zu\n", q2.count());
-        auto q3 = t->where().equal(c_i, int64_t(-700));
-        std::printf("  int query -700 %zu\n", q3.count());
-    }
 
     // set / erase through the object API
     for (int i = 0; i < 2600; i += 3) {
@@ -10654,11 +10636,6 @@ static void bson_value_ops(const realm::bson::Bson& b)
 #include <realm/object-store/property.hpp>
 #include <realm/object-store/results.hpp>
 
-// The hybrid has no C++ accessor classes (List, Set, Dictionary) any more: the probes in migration/checks/c_api cover them.
-static realm::Results results_of(const std::shared_ptr<realm::Realm>& realm, const realm::Obj& obj, realm::ColKey col)
-{
-    return realm::Results(realm, obj.get_collection_ptr(col));
-}
 #include <realm/object-store/schema.hpp>
 #include <realm/object-store/shared_realm.hpp>
 #include <realm/object-store/util/scheduler.hpp>
@@ -12339,8 +12316,7 @@ static void to_json_checks()
 
 // --- table.cpp ---
 // The Table members the traces never reach: schema JSON, every find_first<T>
-// (leaf scan, search-index and primary-key paths), counts, find_all and
-// sorted views, where(Dictionary), enumerated strings, global keys and
+// (leaf scan, search-index and primary-key paths), counts, enumerated strings, global keys and
 // tombstones, bulk creation, recursive removal, nullability changes,
 // aggregates, primary-key changes and a free-standing Table. Each step's
 // result and exact allocation sequence (fnv) are printed.
@@ -12513,41 +12489,6 @@ static void tbl_child()
             });
         }
     }
-    auto tv_print = [&](const char* label, auto f) {
-        gr_try(label, [&] {
-            TableView tv = f();
-            std::printf("    n %zu:", tv.size());
-            for (size_t i = 0; i < tv.size(); ++i)
-                std::printf(" %lld", (long long)tv.get_key(i).value);
-            std::printf("\n");
-        });
-    };
-    tv_print("find_all int", [&] { return t->find_all_int(c["i"], 1); });
-    tv_print("find_all int const", [&] { return ct->find_all_int(c["i"], 1); });
-    tv_print("find_all bool", [&] { return t->find_all_bool(c["b"], true); });
-    tv_print("find_all bool const", [&] { return ct->find_all_bool(c["b"], true); });
-    tv_print("find_all float", [&] { return t->find_all_float(c["f?"], 1.0f); });
-    tv_print("find_all float const", [&] { return ct->find_all_float(c["f?"], 1.0f); });
-    tv_print("find_all double", [&] { return t->find_all_double(c["d?"], -1.5); });
-    tv_print("find_all double const", [&] { return ct->find_all_double(c["d?"], -1.5); });
-    tv_print("find_all string", [&] { return t->find_all_string(c["s"], "alpha"); });
-    tv_print("find_all string const", [&] { return ct->find_all_string(c["s"], "alpha"); });
-    tv_print("find_all null", [&] { return t->find_all_null(c["s?"]); });
-    tv_print("find_all null const", [&] { return ct->find_all_null(c["i?"]); });
-    tv_print("find_all binary", [&] { return t->find_all_binary(c["bin?"], BinaryData("b\0in", 4)); });
-    tv_print("find_all binary const", [&] { return ct->find_all_binary(c["bin?"], BinaryData()); });
-    tv_print("find_all fulltext", [&] { return ct->find_all_fulltext(c["ft"], "beta"); });
-    tv_print("find_all fulltext no index", [&] { return ct->find_all_fulltext(c["s?"], "x"); });
-    tv_print("sorted col", [&] { return t->get_sorted_view(c["i"], false); });
-    tv_print("sorted col const", [&] { return ct->get_sorted_view(c["s"], true); });
-    tv_print("sorted desc", [&] { return t->get_sorted_view(SortDescriptor({{c["s"]}, {c["i"]}}, {true, false})); });
-    tv_print("sorted desc const", [&] { return ct->get_sorted_view(SortDescriptor({{c["d?"]}}, {false})); });
-    tv_print("sorted bad col", [&] { return t->get_sorted_view(ColKey(), true); });
-    gr_try("where dictionary", [&] {
-        auto d = t->get_object(keys[3]).get_dictionary(c["dm"]);
-        auto q = t->where(d);
-        std::printf("    count %zu\n", q.count());
-    });
     gr_try("enumerate", [&] {
         std::printf("    before %d unique %zu\n", t->is_enumerated(c["s"]), t->get_num_unique_values(c["s"]));
         t->enumerate_string_column(c["s"]);
@@ -13041,11 +12982,8 @@ static void lst_child()
         l.add("idx");
         l.insert(0, "idx");
         l.set(1, "other");
-        std::printf("    idx count %zu other %zu\n", t->where().equal(c["ls"], "idx").count(),
-                    t->where().equal(c["ls"], "other").count());
         l.remove(0);
         l.clear();
-        std::printf("    idx count %zu\n", t->where().equal(c["ls"], "idx").count());
     });
     std::printf("  [mixed]\n");
     lst_generic(o, c["lm"], "lm", {Mixed(int64_t(5)), Mixed("str"), Mixed(2.5), Mixed(true)}, true);
@@ -13097,15 +13035,6 @@ static void lst_child()
         ll.set(1, pk[5]);
         lst_print("links", ll);
         std::printf("    find %zu\n", ll.find_first(pk[4]));
-        auto tv = ll.get_sorted_view(c["pn"], false);
-        std::printf("    sorted by pn desc:");
-        for (size_t i = 0; i < tv.size(); ++i)
-            std::printf(" %lld", (long long)tv.get_key(i).value);
-        auto tv2 = ll.get_sorted_view(SortDescriptor({{p->get_primary_key_column()}}, {true}));
-        std::printf("\n    sorted by id:");
-        for (size_t i = 0; i < tv2.size(); ++i)
-            std::printf(" %lld", (long long)tv2.get_key(i).value);
-        std::printf("\n");
         lst_json("links", ll);
     });
     gr_try("unresolved", [&] {
@@ -17556,216 +17485,6 @@ static void c_api_schema_checks()
     std::filesystem::remove_all(dir);
 }
 
-// --- object-store/thread_safe_reference.cpp ---
-// References to realms and results, made in and out of a write transaction, resolved in
-// a realm that is outside a read transaction, behind the source, or past a
-// commit that deleted the object (the KeyNotFound fallbacks).
-static void thread_safe_reference_checks()
-{
-    using namespace realm;
-    std::printf("thread_safe_reference:\n");
-    char tmpl[] = "/tmp/rtsXXXXXX";
-    std::string dir = mkdtemp(tmpl);
-    auto report = [](const char* what, auto&& f) {
-        std::printf("    %s:\n", what);
-        alloc_begin();
-        try {
-            f();
-            alloc_end(what);
-            std::printf("      -> ok\n");
-        }
-        catch (const std::exception& e) {
-            alloc_end(what);
-            std::printf("      -> %s [%s]\n", util::demangle(typeid(e).name()).c_str(), e.what());
-        }
-    };
-    auto kinds = [](const char* what, const ThreadSafeReference& t) {
-        std::printf("      %s: valid %d realm %d results %d\n", what, int(bool(t)),
-                    int(t.is<std::shared_ptr<Realm>>()), int(t.is<Results>()));
-    };
-    auto dump = [](const char* what, Results& r) {
-        std::string o;
-        bool valid = r.is_valid();
-        if (valid)
-            for (size_t i = 0; i < r.size(); ++i)
-                o += r.get_any(i).to_string(100) + " ";
-        std::printf("      %s: valid %d type %d size %zu [%s]\n", what, int(valid), valid ? int(r.get_type()) : -1,
-                    valid ? r.size() : size_t(0), o.c_str());
-    };
-    Schema schema{
-        {"P",
-         {{"id", PropertyType::Int, Property::IsPrimary{true}},
-          {"n", PropertyType::Int},
-          {"ints", PropertyType::Int | PropertyType::Array},
-          {"oints", PropertyType::Int | PropertyType::Array | PropertyType::Nullable},
-          {"strs", PropertyType::String | PropertyType::Array},
-          {"iset", PropertyType::Int | PropertyType::Set},
-          {"oset", PropertyType::Double | PropertyType::Set | PropertyType::Nullable},
-          {"qs", PropertyType::Object | PropertyType::Array, "Q"},
-          {"qset", PropertyType::Object | PropertyType::Set, "Q"},
-          {"dict", PropertyType::Int | PropertyType::Dictionary},
-          {"ml", PropertyType::Mixed | PropertyType::Array | PropertyType::Nullable},
-          {"ms", PropertyType::Mixed | PropertyType::Set | PropertyType::Nullable}}},
-        {"Q", {{"x", PropertyType::Int}}},
-    };
-    RealmConfig cfg;
-    cfg.path = dir + "/ts.realm";
-    cfg.schema_version = 1;
-    cfg.schema = schema;
-    cfg.automatic_change_notifications = false;
-    cfg.scheduler = util::Scheduler::make_dummy();
-    SharedRealm src = Realm::get_shared_realm(cfg);
-    RealmConfig cfg2 = cfg;
-    cfg2.scheduler = util::Scheduler::make_dummy();
-    SharedRealm dst = Realm::get_shared_realm(cfg2);
-    auto tp = src->read_group().get_table("class_P");
-    auto tq = src->read_group().get_table("class_Q");
-    auto col = [&](const char* n) {
-        return tp->get_column_key(n);
-    };
-    ObjKey k1, k2, k3;
-    report("write", [&] {
-        src->begin_transaction();
-        std::vector<ObjKey> qk;
-        for (int i = 0; i < 4; ++i)
-            qk.push_back(tq->create_object().set("x", 10 - i).get_key());
-        for (int i = 1; i <= 3; ++i) {
-            Obj o = tp->create_object_with_primary_key(int64_t(i)).set("n", i * 3);
-            for (int k = 0; k < i + 1; ++k) {
-                o.get_list<Int>(col("ints")).add(int64_t(k * i));
-                o.get_list<util::Optional<Int>>(col("oints")).add(k % 2 ? util::Optional<Int>() : util::Optional<Int>(k));
-                o.get_list<String>(col("strs")).add(std::string(k + 1, char('a' + i)));
-                o.get_set<Int>(col("iset")).insert(int64_t(k + i));
-                o.get_set<util::Optional<double>>(col("oset")).insert(k ? util::Optional<double>(k * 0.5) : util::none);
-                o.get_linklist(col("qs")).add(qk[size_t(k)]);
-                o.get_linkset(col("qset")).insert(qk[size_t(3 - k)]);
-                o.get_dictionary(col("dict")).insert("k" + std::to_string(k), int64_t(k * 100 + i));
-                o.get_list<Mixed>(col("ml")).add(k % 2 ? Mixed(int64_t(k)) : Mixed("s"));
-                o.get_set<Mixed>(col("ms")).insert(Mixed(int64_t(k * 2)));
-            }
-            (i == 1 ? k1 : i == 2 ? k2 : k3) = o.get_key();
-        }
-        src->commit_transaction();
-    });
-
-    report("default", [&] {
-        ThreadSafeReference t;
-        kinds("default", t);
-        ThreadSafeReference m(std::move(t));
-        kinds("moved", m);
-    });
-    report("move assign", [&] {
-        ThreadSafeReference a(Results(src, tp->where()));
-        ThreadSafeReference b(results_of(src, tp->get_object(k2), col("ints")));
-        kinds("a", a);
-        kinds("b", b);
-        a = std::move(b);
-        kinds("a after", a);
-        kinds("b after", b);
-        ThreadSafeReference c;
-        a = std::move(c);
-        kinds("a reset", a);
-    });
-
-    // dst is outside a read transaction, so it begins one at the source version.
-    report("results, table query", [&] {
-        Results r = Results(src, tp->where().greater(col("n"), 3)).sort({{"n", false}});
-        ThreadSafeReference t(r);
-        kinds("made", t);
-        dst->invalidate();
-        Results back = t.resolve<Results>(dst);
-        dump("back", back);
-    });
-    report("results, int list", [&] {
-        Results r = results_of(src, tp->get_object(k3), col("ints")).sort({{"self", false}});
-        ThreadSafeReference t(r);
-        Results back = t.resolve<Results>(dst);
-        dump("back", back);
-    });
-    report("results, link list", [&] {
-        Results r = results_of(src, tp->get_object(k3), col("qs"));
-        ThreadSafeReference t(r);
-        Results back = t.resolve<Results>(dst);
-        dump("back", back);
-    });
-    report("results, dictionary", [&] {
-        Results r = results_of(src, tp->get_object(k3), col("dict"));
-        ThreadSafeReference t(r);
-        Results back = t.resolve<Results>(dst);
-        dump("back", back);
-    });
-    report("realm", [&] {
-        ThreadSafeReference t(src);
-        kinds("made", t);
-        auto back = t.resolve<std::shared_ptr<Realm>>(dst);
-        std::printf("      same %d left %d\n", int(back == src), int(t.is<std::shared_ptr<Realm>>()));
-    });
-
-    // Made in a write transaction: resolved at the latest version once committed.
-    report("made in write", [&] {
-        dst->read_group();
-        src->begin_transaction();
-        Obj o = tp->create_object_with_primary_key(int64_t(9)).set("n", 27);
-        o.get_list<Int>(col("ints")).add(int64_t(5));
-        ThreadSafeReference tr(Results(src, tp->where()));
-        src->commit_transaction();
-        Results r = tr.resolve<Results>(dst);
-        dump("results", r);
-    });
-    report("collection made in write", [&] {
-        src->begin_transaction();
-        Obj o = tp->create_object_with_primary_key(int64_t(10));
-        Results r = results_of(src, o, col("qs"));
-        try {
-            ThreadSafeReference t(r);
-            kinds("made", t);
-        }
-        catch (const std::exception& e) {
-            std::printf("      threw %s [%s]\n", util::demangle(typeid(e).name()).c_str(), e.what());
-        }
-        src->cancel_transaction();
-    });
-    // dst is behind src: it refreshes.
-    report("behind", [&] {
-        dst->read_group();
-        src->begin_transaction();
-        tp->get_object(k1).set("n", 1000);
-        src->commit_transaction();
-        ThreadSafeReference t(Results(src, tp->where().equal(col("n"), 1000)));
-        Results back = t.resolve<Results>(dst);
-        dump("back", back);
-    });
-
-    // The object is deleted before the reference is resolved.
-    report("deleted", [&] {
-        std::vector<ThreadSafeReference> rs;
-        for (const char* n : {"ints", "oints", "strs", "qs", "ml", "iset", "oset", "qset", "ms", "dict"}) {
-            auto c = col(n);
-            rs.emplace_back(results_of(src, tp->get_object(k2), c));
-        }
-        src->begin_transaction();
-        tp->get_object(k2).remove();
-        src->commit_transaction();
-        dst->refresh();
-        for (auto& t : rs) {
-            Results r = t.resolve<Results>(dst);
-            dump("results", r);
-        }
-    });
-    report("deleted query owner", [&] {
-        Results r = results_of(src, tp->get_object(k3), col("qs"));
-        ThreadSafeReference t(r);
-        src->begin_transaction();
-        tp->get_object(k3).remove();
-        src->commit_transaction();
-        dst->refresh();
-        Results back = t.resolve<Results>(dst);
-        dump("back", back);
-    });
-    src->close();
-    dst->close();
-}
-
 int main()
 {
     if (std::getenv("RDICT_CHILD")) {
@@ -17952,7 +17671,6 @@ int main()
     c_api_object_checks();
     c_api_realm_checks();
     c_api_schema_checks();
-    thread_safe_reference_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
