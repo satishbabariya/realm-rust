@@ -7488,3 +7488,20 @@ two files that are merged into each other. One run in eight prints the log messa
   index, fails with "Invalid column key". `realm_convert_with_path` with an existing file stops the process on Linux,
   because C++ has no scheduler to make there; `realm_convert_with_config` works.
 - A merge adds the elements of a list in a mixed property to those that are there, so they double each time.
+
+## The query probe covers geoWithin, public names and strings that do not parse
+
+The unwind probe's `keypath_mapping_checks`, `query_flex_checks` and `query_bison_checks` are the last sections that
+reach the parser directly. Before they go, `query_probe` runs fixed queries over a new class `G` (with an embedded
+`Loc` of `type` and `coordinates`) once per seed:
+
+- geoWithin with circles, boxes and polygons with holes, written as text. The C API has no geospatial argument
+  type, so `loc GEOWITHIN $0` only reaches the "no arguments" error. Points that are not points (no location,
+  another type, one or three coordinates) are in the data.
+- Rings that `parse_ring`/`parse_polygon` turn away: not closed, too few distinct vertices, crossing edges, a hole
+  outside the shell, a duplicate edge, a coordinate out of range. The grammar has no sign on an integer inside a
+  shape: `geoBox([-180, -90], ...)` is a syntax error, `[-180.0, -90.0]` parses.
+- `n` and `loc` have the public names `num` and `where`; the description prints the internal names.
+- About 40 strings that do not parse: unterminated strings and escapes, missing operands, bad SORT/LIMIT/DISTINCT,
+  bad literals. `num => 1` parses as `n > 0`, and `@links.G.loc.num > 0` fails with code 2015 and the message
+  "null" in both stacks.
