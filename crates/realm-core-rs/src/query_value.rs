@@ -324,7 +324,6 @@ unsafe fn from_mixed(value: *const u8) -> i64 {
     attribute_from(m_type - 1)
 }
 
-#[export_name = "_ZN5realm11TypeOfValueC1ERKNS_5MixedE"]
 /// # Safety
 /// `this` points to writable storage for a `TypeOfValue`; `value` points to
 /// a live `Mixed`.
@@ -344,7 +343,6 @@ fn from_col_key(col_key: i64) -> i64 {
     attribute_from(col_type)
 }
 
-#[export_name = "_ZN5realm11TypeOfValueC1ERKNS_6ColKeyE"]
 /// # Safety
 /// `this` points to writable storage for a `TypeOfValue`; `col_key` points
 /// to a readable `ColKey`.
@@ -379,7 +377,6 @@ fn attribute_name_of(att: i64) -> Option<&'static [u8]> {
 /// # Safety
 /// `out` is uninitialised storage for a `std::string`; `this` points to a
 /// live `TypeOfValue`.
-#[export_name = "_ZNK5realm11TypeOfValue9to_stringB5cxx11Ev"]
 pub unsafe extern "C" fn to_string(out: *mut u8, this: *const TypeOfValue) -> *mut u8 {
     // SAFETY: the caller guarantees `this` is live.
     let att = unsafe { (*this).m_attributes };

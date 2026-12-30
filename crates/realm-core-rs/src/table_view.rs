@@ -22,7 +22,6 @@ use crate::array::{
     query_state_base_dyncast, query_state_base_match_pattern, query_state_find_all_vec_match,
     query_state_find_all_vec_match_mixed, with_find_all_state,
 };
-use crate::bpt::export;
 use crate::cxx::{operator_delete, CxxObj, OnUnwind};
 use crate::libstdcxx::{CxxBox, LocalVec, VecCell};
 use crate::obj::Obj;
@@ -513,7 +512,6 @@ pub unsafe extern "C-unwind" fn clone_obj_list(ret: *mut *mut TableView, this: &
 }
 
 /// `void TableView::get_dependencies(TableVersions&) const`
-#[export_name = "_ZNK5realm9TableView16get_dependenciesERNS_13TableVersionsE"]
 pub extern "C-unwind" fn get_dependencies(this: &TableView, versions: &mut TableVersions) {
     this.add_dependencies(versions) // Throws
 }
@@ -524,42 +522,14 @@ pub extern "C-unwind" fn is_in_sync(this: &TableView) -> bool {
 }
 
 /// `void TableView::sync_if_needed() const`
-#[export_name = "_ZNK5realm9TableView14sync_if_neededEv"]
 pub extern "C-unwind" fn sync_if_needed(this: &TableView) {
     this.sync_if_needed() // Throws
 }
-
-export!("_ZN5realm9TableView7do_syncEv", fn(this: &TableView) {
-    this.do_sync() // Throws
-});
-export!("_ZN5realm9TableView25apply_descriptor_orderingERKNS_18DescriptorOrderingE",
-    fn(this: &TableView, ordering: &DescriptorOrdering) {
-        this.set_ordering(ordering) // Throws
-    }
-);
-export!("_ZN5realm9TableView4sortENS_14SortDescriptorE", unsafe fn(this: &TableView, order: *mut u8) {
-    // SAFETY: C++ passes a descriptor.
-    unsafe { this.sort(order) } // Throws
-});
-export!("_ZN5realm9TableView4sortENS_6ColKeyEb", fn(this: &TableView, column: i64, ascending: u32) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    this.sort_by(column, ascending as u8 != 0) // Throws
-});
-export!("_ZN5realm9TableView8distinctENS_6ColKeyE", fn(this: &TableView, column: i64) {
-    this.distinct_by(column) // Throws
-});
-export!("_ZNK5realm9TableView17is_in_table_orderEv", fn(this: &TableView) -> bool {
-    this.is_in_table_order() // Throws
-});
-export!("_ZN5realm9TableView5clearEv", fn(this: &TableView) {
-    this.clear() // Throws
-});
 
 /// `TableView::TableView(TableView& src, Transaction* tr, PayloadPolicy)`
 ///
 /// # Safety
 /// `this` must be writable, and stay in place.
-#[export_name = "_ZN5realm9TableViewC1ERS0_PNS_11TransactionENS_13PayloadPolicyE"]
 pub unsafe extern "C-unwind" fn table_view_import_c1(
     this: *mut TableView,
     source: &TableView,

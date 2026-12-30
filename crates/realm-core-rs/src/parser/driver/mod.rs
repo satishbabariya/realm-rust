@@ -394,7 +394,6 @@ pub(crate) fn op_str(op: u8) -> &'static [u8] {
 }
 
 /// `std::string_view string_for_op(CompareType op)`
-#[export_name = "_ZN5realm12query_parser13string_for_opENS0_11CompareTypeE"]
 pub extern "C" fn string_for_op(op: u32) -> StringView {
     let s = op_str(op as u8);
     StringView { len: s.len(), data: s.as_ptr() }
@@ -406,7 +405,6 @@ pub extern "C" fn string_for_op(op: u32) -> StringView {
 ///
 /// `ret` is storage for the returned `std::string` and `s` points to a
 /// NUL-terminated string.
-#[export_name = "_ZN5realm12query_parser13check_escapesB5cxx11EPKc"]
 pub unsafe extern "C-unwind" fn check_escapes(ret: *mut u8, mut s: *const u8) -> *mut u8 {
     // SAFETY: the caller's contract; every `p` is inside `s`, before its NUL.
     unsafe {
@@ -567,7 +565,6 @@ pub unsafe extern "C-unwind" fn parser_driver_parse(this: *mut u8, s: *const u8)
 /// `ret` is storage for the returned `Query`, `table` points to a live
 /// `Table`, `s` to a live `std::string`, `args` to live `Arguments` and
 /// `mapping` to a live `KeyPathMapping`.
-#[export_name = "_ZNK5realm5Table5queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERNS_12query_parser9ArgumentsERKNS9_14KeyPathMappingE"]
 pub unsafe extern "C-unwind" fn table_query_args(
     ret: *mut u8,
     table: *const u8,

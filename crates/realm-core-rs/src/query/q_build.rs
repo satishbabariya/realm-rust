@@ -675,14 +675,13 @@ const _: () = assert!(core::mem::size_of::<ObjectIdArg>() == 12);
 const _: () = assert!(core::mem::size_of::<UuidArg>() == 16);
 
 macro_rules! builders {
-    ($($sym:literal => fn $name:ident($($arg:ident : $ty:ty),*) $body:expr;)*) => {
+    ($(fn $name:ident($($arg:ident : $ty:ty),*) $body:expr;)*) => {
         $(
-            /// The `Query` condition builder named by the export symbol.
+            /// A `Query` condition builder.
             ///
             /// # Safety
             /// `q` points to a live `Query` with its table set; a string or
             /// binary argument is a readable byte range.
-            #[export_name = $sym]
             pub unsafe extern "C-unwind" fn $name(q: *mut u8, col: i64 $(, $arg: <$ty as crate::abi_narrow::Narrow>::Reg)*) -> *mut u8 {
                 $(let $arg = <$ty as crate::abi_narrow::Narrow>::from_reg($arg);)*
                 // SAFETY: the caller guarantees `q` and the arguments (see `# Safety`).
@@ -700,94 +699,90 @@ fn ci(case_sensitive: bool, yes: C, no: C) -> C {
 
 builders! {
     // int64
-    "_ZN5realm5Query5equalENS_6ColKeyEl" => fn equal_long(v: i64) |q, col| add_condition(q, col, C::Equal, V::Int(v));
-    "_ZN5realm5Query9not_equalENS_6ColKeyEl" => fn not_equal_long(v: i64) |q, col| add_condition(q, col, C::NotEqual, V::Int(v));
-    "_ZN5realm5Query7greaterENS_6ColKeyEl" => fn greater_long(v: i64) |q, col| add_condition(q, col, C::Greater, V::Int(v));
-    "_ZN5realm5Query4lessENS_6ColKeyEl" => fn less_long(v: i64) |q, col| add_condition(q, col, C::Less, V::Int(v));
-    "_ZN5realm5Query13greater_equalENS_6ColKeyEl" => fn greater_equal_long(v: i64) |q, col| greater_equal_i64(q, col, v);
-    "_ZN5realm5Query10less_equalENS_6ColKeyEl" => fn less_equal_long(v: i64) |q, col| less_equal_i64(q, col, v);
+    fn equal_long(v: i64) |q, col| add_condition(q, col, C::Equal, V::Int(v));
+    fn not_equal_long(v: i64) |q, col| add_condition(q, col, C::NotEqual, V::Int(v));
+    fn greater_long(v: i64) |q, col| add_condition(q, col, C::Greater, V::Int(v));
+    fn less_long(v: i64) |q, col| add_condition(q, col, C::Less, V::Int(v));
+    fn greater_equal_long(v: i64) |q, col| greater_equal_i64(q, col, v);
+    fn less_equal_long(v: i64) |q, col| less_equal_i64(q, col, v);
     // int
-    "_ZN5realm5Query7greaterENS_6ColKeyEi" => fn greater_int(v: i32) |q, col| add_condition(q, col, C::Greater, V::Int(v as i64));
-    "_ZN5realm5Query4lessENS_6ColKeyEi" => fn less_int(v: i32) |q, col| add_condition(q, col, C::Less, V::Int(v as i64));
-    "_ZN5realm5Query13greater_equalENS_6ColKeyEi" => fn greater_equal_int(v: i32) |q, col| greater_equal_i64(q, col, v as i64);
-    "_ZN5realm5Query10less_equalENS_6ColKeyEi" => fn less_equal_int(v: i32) |q, col| less_equal_i64(q, col, v as i64);
+    fn greater_int(v: i32) |q, col| add_condition(q, col, C::Greater, V::Int(v as i64));
+    fn less_int(v: i32) |q, col| add_condition(q, col, C::Less, V::Int(v as i64));
+    fn greater_equal_int(v: i32) |q, col| greater_equal_i64(q, col, v as i64);
+    fn less_equal_int(v: i32) |q, col| less_equal_i64(q, col, v as i64);
     // bool
-    "_ZN5realm5Query5equalENS_6ColKeyEb" => fn equal_bool(v: bool) |q, col| add_condition(q, col, C::Equal, V::Bool(v));
-    "_ZN5realm5Query9not_equalENS_6ColKeyEb" => fn not_equal_bool(v: bool) |q, col| add_condition(q, col, C::NotEqual, V::Bool(v));
+    fn equal_bool(v: bool) |q, col| add_condition(q, col, C::Equal, V::Bool(v));
+    fn not_equal_bool(v: bool) |q, col| add_condition(q, col, C::NotEqual, V::Bool(v));
     // null
-    "_ZN5realm5Query5equalENS_6ColKeyENS_4nullE" => fn equal_null() |q, col| add_condition(q, col, C::Equal, V::Null);
-    "_ZN5realm5Query9not_equalENS_6ColKeyENS_4nullE" => fn not_equal_null() |q, col| add_condition(q, col, C::NotEqual, V::Null);
+    fn equal_null() |q, col| add_condition(q, col, C::Equal, V::Null);
+    fn not_equal_null() |q, col| add_condition(q, col, C::NotEqual, V::Null);
     // float
-    "_ZN5realm5Query5equalENS_6ColKeyEf" => fn equal_float(v: f32) |q, col| add_condition(q, col, C::Equal, V::Float(v));
-    "_ZN5realm5Query9not_equalENS_6ColKeyEf" => fn not_equal_float(v: f32) |q, col| add_condition(q, col, C::NotEqual, V::Float(v));
-    "_ZN5realm5Query7greaterENS_6ColKeyEf" => fn greater_float(v: f32) |q, col| add_condition(q, col, C::Greater, V::Float(v));
-    "_ZN5realm5Query13greater_equalENS_6ColKeyEf" => fn greater_equal_float(v: f32) |q, col| add_condition(q, col, C::GreaterEqual, V::Float(v));
-    "_ZN5realm5Query10less_equalENS_6ColKeyEf" => fn less_equal_float(v: f32) |q, col| add_condition(q, col, C::LessEqual, V::Float(v));
-    "_ZN5realm5Query4lessENS_6ColKeyEf" => fn less_float(v: f32) |q, col| add_condition(q, col, C::Less, V::Float(v));
+    fn equal_float(v: f32) |q, col| add_condition(q, col, C::Equal, V::Float(v));
+    fn not_equal_float(v: f32) |q, col| add_condition(q, col, C::NotEqual, V::Float(v));
+    fn greater_float(v: f32) |q, col| add_condition(q, col, C::Greater, V::Float(v));
+    fn greater_equal_float(v: f32) |q, col| add_condition(q, col, C::GreaterEqual, V::Float(v));
+    fn less_equal_float(v: f32) |q, col| add_condition(q, col, C::LessEqual, V::Float(v));
+    fn less_float(v: f32) |q, col| add_condition(q, col, C::Less, V::Float(v));
     // double
-    "_ZN5realm5Query5equalENS_6ColKeyEd" => fn equal_double(v: f64) |q, col| add_condition(q, col, C::Equal, V::Double(v));
-    "_ZN5realm5Query9not_equalENS_6ColKeyEd" => fn not_equal_double(v: f64) |q, col| add_condition(q, col, C::NotEqual, V::Double(v));
-    "_ZN5realm5Query7greaterENS_6ColKeyEd" => fn greater_double(v: f64) |q, col| add_condition(q, col, C::Greater, V::Double(v));
-    "_ZN5realm5Query13greater_equalENS_6ColKeyEd" => fn greater_equal_double(v: f64) |q, col| add_condition(q, col, C::GreaterEqual, V::Double(v));
-    "_ZN5realm5Query10less_equalENS_6ColKeyEd" => fn less_equal_double(v: f64) |q, col| add_condition(q, col, C::LessEqual, V::Double(v));
-    "_ZN5realm5Query4lessENS_6ColKeyEd" => fn less_double(v: f64) |q, col| add_condition(q, col, C::Less, V::Double(v));
+    fn equal_double(v: f64) |q, col| add_condition(q, col, C::Equal, V::Double(v));
+    fn not_equal_double(v: f64) |q, col| add_condition(q, col, C::NotEqual, V::Double(v));
+    fn greater_double(v: f64) |q, col| add_condition(q, col, C::Greater, V::Double(v));
+    fn greater_equal_double(v: f64) |q, col| add_condition(q, col, C::GreaterEqual, V::Double(v));
+    fn less_equal_double(v: f64) |q, col| add_condition(q, col, C::LessEqual, V::Double(v));
+    fn less_double(v: f64) |q, col| add_condition(q, col, C::Less, V::Double(v));
     // Timestamp
-    "_ZN5realm5Query5equalENS_6ColKeyENS_9TimestampE" => fn equal_ts(v: Timestamp) |q, col| add_condition(q, col, C::Equal, V::Ts(v));
-    "_ZN5realm5Query9not_equalENS_6ColKeyENS_9TimestampE" => fn not_equal_ts(v: Timestamp) |q, col| add_condition(q, col, C::NotEqual, V::Ts(v));
-    "_ZN5realm5Query7greaterENS_6ColKeyENS_9TimestampE" => fn greater_ts(v: Timestamp) |q, col| add_condition(q, col, C::Greater, V::Ts(v));
-    "_ZN5realm5Query13greater_equalENS_6ColKeyENS_9TimestampE" => fn greater_equal_ts(v: Timestamp) |q, col| add_condition(q, col, C::GreaterEqual, V::Ts(v));
-    "_ZN5realm5Query10less_equalENS_6ColKeyENS_9TimestampE" => fn less_equal_ts(v: Timestamp) |q, col| add_condition(q, col, C::LessEqual, V::Ts(v));
-    "_ZN5realm5Query4lessENS_6ColKeyENS_9TimestampE" => fn less_ts(v: Timestamp) |q, col| add_condition(q, col, C::Less, V::Ts(v));
+    fn equal_ts(v: Timestamp) |q, col| add_condition(q, col, C::Equal, V::Ts(v));
+    fn not_equal_ts(v: Timestamp) |q, col| add_condition(q, col, C::NotEqual, V::Ts(v));
+    fn greater_ts(v: Timestamp) |q, col| add_condition(q, col, C::Greater, V::Ts(v));
+    fn greater_equal_ts(v: Timestamp) |q, col| add_condition(q, col, C::GreaterEqual, V::Ts(v));
+    fn less_equal_ts(v: Timestamp) |q, col| add_condition(q, col, C::LessEqual, V::Ts(v));
+    fn less_ts(v: Timestamp) |q, col| add_condition(q, col, C::Less, V::Ts(v));
     // ObjectId
-    "_ZN5realm5Query5equalENS_6ColKeyENS_8ObjectIdE" => fn equal_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::Equal, V::Oid(v.0));
-    "_ZN5realm5Query9not_equalENS_6ColKeyENS_8ObjectIdE" => fn not_equal_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::NotEqual, V::Oid(v.0));
-    "_ZN5realm5Query7greaterENS_6ColKeyENS_8ObjectIdE" => fn greater_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::Greater, V::Oid(v.0));
-    "_ZN5realm5Query13greater_equalENS_6ColKeyENS_8ObjectIdE" => fn greater_equal_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::GreaterEqual, V::Oid(v.0));
-    "_ZN5realm5Query10less_equalENS_6ColKeyENS_8ObjectIdE" => fn less_equal_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::LessEqual, V::Oid(v.0));
-    "_ZN5realm5Query4lessENS_6ColKeyENS_8ObjectIdE" => fn less_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::Less, V::Oid(v.0));
+    fn equal_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::Equal, V::Oid(v.0));
+    fn not_equal_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::NotEqual, V::Oid(v.0));
+    fn greater_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::Greater, V::Oid(v.0));
+    fn greater_equal_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::GreaterEqual, V::Oid(v.0));
+    fn less_equal_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::LessEqual, V::Oid(v.0));
+    fn less_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::Less, V::Oid(v.0));
     // UUID
-    "_ZN5realm5Query5equalENS_6ColKeyENS_4UUIDE" => fn equal_uuid(v: UuidArg) |q, col| add_condition(q, col, C::Equal, V::Uuid(v.0));
-    "_ZN5realm5Query9not_equalENS_6ColKeyENS_4UUIDE" => fn not_equal_uuid(v: UuidArg) |q, col| add_condition(q, col, C::NotEqual, V::Uuid(v.0));
-    "_ZN5realm5Query7greaterENS_6ColKeyENS_4UUIDE" => fn greater_uuid(v: UuidArg) |q, col| add_condition(q, col, C::Greater, V::Uuid(v.0));
-    "_ZN5realm5Query13greater_equalENS_6ColKeyENS_4UUIDE" => fn greater_equal_uuid(v: UuidArg) |q, col| add_condition(q, col, C::GreaterEqual, V::Uuid(v.0));
-    "_ZN5realm5Query10less_equalENS_6ColKeyENS_4UUIDE" => fn less_equal_uuid(v: UuidArg) |q, col| add_condition(q, col, C::LessEqual, V::Uuid(v.0));
-    "_ZN5realm5Query4lessENS_6ColKeyENS_4UUIDE" => fn less_uuid(v: UuidArg) |q, col| add_condition(q, col, C::Less, V::Uuid(v.0));
+    fn equal_uuid(v: UuidArg) |q, col| add_condition(q, col, C::Equal, V::Uuid(v.0));
+    fn not_equal_uuid(v: UuidArg) |q, col| add_condition(q, col, C::NotEqual, V::Uuid(v.0));
+    fn greater_uuid(v: UuidArg) |q, col| add_condition(q, col, C::Greater, V::Uuid(v.0));
+    fn greater_equal_uuid(v: UuidArg) |q, col| add_condition(q, col, C::GreaterEqual, V::Uuid(v.0));
+    fn less_equal_uuid(v: UuidArg) |q, col| add_condition(q, col, C::LessEqual, V::Uuid(v.0));
+    fn less_uuid(v: UuidArg) |q, col| add_condition(q, col, C::Less, V::Uuid(v.0));
     // Decimal128
-    "_ZN5realm5Query5equalENS_6ColKeyENS_10Decimal128E" => fn equal_dec(v: Decimal128) |q, col| add_condition(q, col, C::Equal, V::Dec(v));
-    "_ZN5realm5Query9not_equalENS_6ColKeyENS_10Decimal128E" => fn not_equal_dec(v: Decimal128) |q, col| add_condition(q, col, C::NotEqual, V::Dec(v));
-    "_ZN5realm5Query7greaterENS_6ColKeyENS_10Decimal128E" => fn greater_dec(v: Decimal128) |q, col| add_condition(q, col, C::Greater, V::Dec(v));
-    "_ZN5realm5Query13greater_equalENS_6ColKeyENS_10Decimal128E" => fn greater_equal_dec(v: Decimal128) |q, col| add_condition(q, col, C::GreaterEqual, V::Dec(v));
-    "_ZN5realm5Query10less_equalENS_6ColKeyENS_10Decimal128E" => fn less_equal_dec(v: Decimal128) |q, col| add_condition(q, col, C::LessEqual, V::Dec(v));
-    "_ZN5realm5Query4lessENS_6ColKeyENS_10Decimal128E" => fn less_dec(v: Decimal128) |q, col| add_condition(q, col, C::Less, V::Dec(v));
+    fn equal_dec(v: Decimal128) |q, col| add_condition(q, col, C::Equal, V::Dec(v));
+    fn not_equal_dec(v: Decimal128) |q, col| add_condition(q, col, C::NotEqual, V::Dec(v));
+    fn greater_dec(v: Decimal128) |q, col| add_condition(q, col, C::Greater, V::Dec(v));
+    fn greater_equal_dec(v: Decimal128) |q, col| add_condition(q, col, C::GreaterEqual, V::Dec(v));
+    fn less_equal_dec(v: Decimal128) |q, col| add_condition(q, col, C::LessEqual, V::Dec(v));
+    fn less_dec(v: Decimal128) |q, col| add_condition(q, col, C::Less, V::Dec(v));
     // Mixed
-    "_ZN5realm5Query5equalENS_6ColKeyENS_5MixedEb" => fn equal_mixed(v: Mixed, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Equal, C::EqualIns), V::Mixed(v));
-    "_ZN5realm5Query9not_equalENS_6ColKeyENS_5MixedEb" => fn not_equal_mixed(v: Mixed, cs: bool) |q, col| add_condition(q, col, ci(cs, C::NotEqual, C::NotEqualIns), V::Mixed(v));
-    "_ZN5realm5Query11begins_withENS_6ColKeyENS_5MixedEb" => fn begins_with_mixed(v: Mixed, cs: bool) |q, col| add_condition(q, col, ci(cs, C::BeginsWith, C::BeginsWithIns), V::Mixed(v));
-    "_ZN5realm5Query9ends_withENS_6ColKeyENS_5MixedEb" => fn ends_with_mixed(v: Mixed, cs: bool) |q, col| add_condition(q, col, ci(cs, C::EndsWith, C::EndsWithIns), V::Mixed(v));
-    "_ZN5realm5Query8containsENS_6ColKeyENS_5MixedEb" => fn contains_mixed(v: Mixed, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Contains, C::ContainsIns), V::Mixed(v));
-    "_ZN5realm5Query4likeENS_6ColKeyENS_5MixedEb" => fn like_mixed(v: Mixed, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Like, C::LikeIns), V::Mixed(v));
-    "_ZN5realm5Query7greaterENS_6ColKeyENS_5MixedE" => fn greater_mixed(v: Mixed) |q, col| add_condition(q, col, C::Greater, V::Mixed(v));
-    "_ZN5realm5Query13greater_equalENS_6ColKeyENS_5MixedE" => fn greater_equal_mixed(v: Mixed) |q, col| add_condition(q, col, C::GreaterEqual, V::Mixed(v));
-    "_ZN5realm5Query10less_equalENS_6ColKeyENS_5MixedE" => fn less_equal_mixed(v: Mixed) |q, col| add_condition(q, col, C::LessEqual, V::Mixed(v));
-    "_ZN5realm5Query4lessENS_6ColKeyENS_5MixedE" => fn less_mixed(v: Mixed) |q, col| add_condition(q, col, C::Less, V::Mixed(v));
+    fn equal_mixed(v: Mixed, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Equal, C::EqualIns), V::Mixed(v));
+    fn not_equal_mixed(v: Mixed, cs: bool) |q, col| add_condition(q, col, ci(cs, C::NotEqual, C::NotEqualIns), V::Mixed(v));
+    fn greater_mixed(v: Mixed) |q, col| add_condition(q, col, C::Greater, V::Mixed(v));
+    fn greater_equal_mixed(v: Mixed) |q, col| add_condition(q, col, C::GreaterEqual, V::Mixed(v));
+    fn less_equal_mixed(v: Mixed) |q, col| add_condition(q, col, C::LessEqual, V::Mixed(v));
+    fn less_mixed(v: Mixed) |q, col| add_condition(q, col, C::Less, V::Mixed(v));
     // StringData
-    "_ZN5realm5Query5equalENS_6ColKeyENS_10StringDataEb" => fn equal_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Equal, C::EqualIns), V::Str(v));
-    "_ZN5realm5Query9not_equalENS_6ColKeyENS_10StringDataEb" => fn not_equal_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::NotEqual, C::NotEqualIns), V::Str(v));
-    "_ZN5realm5Query11begins_withENS_6ColKeyENS_10StringDataEb" => fn begins_with_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::BeginsWith, C::BeginsWithIns), V::Str(v));
-    "_ZN5realm5Query9ends_withENS_6ColKeyENS_10StringDataEb" => fn ends_with_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::EndsWith, C::EndsWithIns), V::Str(v));
-    "_ZN5realm5Query8containsENS_6ColKeyENS_10StringDataEb" => fn contains_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Contains, C::ContainsIns), V::Str(v));
-    "_ZN5realm5Query4likeENS_6ColKeyENS_10StringDataEb" => fn like_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Like, C::LikeIns), V::Str(v));
-    "_ZN5realm5Query7greaterENS_6ColKeyENS_10StringDataE" => fn greater_str(v: StringData) |q, col| add_condition(q, col, C::Greater, V::Str(v));
-    "_ZN5realm5Query13greater_equalENS_6ColKeyENS_10StringDataE" => fn greater_equal_str(v: StringData) |q, col| add_condition(q, col, C::GreaterEqual, V::Str(v));
-    "_ZN5realm5Query4lessENS_6ColKeyENS_10StringDataE" => fn less_str(v: StringData) |q, col| add_condition(q, col, C::Less, V::Str(v));
-    "_ZN5realm5Query10less_equalENS_6ColKeyENS_10StringDataE" => fn less_equal_str(v: StringData) |q, col| add_condition(q, col, C::LessEqual, V::Str(v));
+    fn equal_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Equal, C::EqualIns), V::Str(v));
+    fn not_equal_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::NotEqual, C::NotEqualIns), V::Str(v));
+    fn begins_with_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::BeginsWith, C::BeginsWithIns), V::Str(v));
+    fn ends_with_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::EndsWith, C::EndsWithIns), V::Str(v));
+    fn contains_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Contains, C::ContainsIns), V::Str(v));
+    fn like_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Like, C::LikeIns), V::Str(v));
+    fn greater_str(v: StringData) |q, col| add_condition(q, col, C::Greater, V::Str(v));
+    fn greater_equal_str(v: StringData) |q, col| add_condition(q, col, C::GreaterEqual, V::Str(v));
+    fn less_str(v: StringData) |q, col| add_condition(q, col, C::Less, V::Str(v));
+    fn less_equal_str(v: StringData) |q, col| add_condition(q, col, C::LessEqual, V::Str(v));
     // BinaryData
-    "_ZN5realm5Query5equalENS_6ColKeyENS_10BinaryDataEb" => fn equal_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Equal, C::EqualIns), V::Bin(v));
-    "_ZN5realm5Query9not_equalENS_6ColKeyENS_10BinaryDataEb" => fn not_equal_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::NotEqual, C::NotEqualIns), V::Bin(v));
-    "_ZN5realm5Query11begins_withENS_6ColKeyENS_10BinaryDataEb" => fn begins_with_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::BeginsWith, C::BeginsWithIns), V::Bin(v));
-    "_ZN5realm5Query9ends_withENS_6ColKeyENS_10BinaryDataEb" => fn ends_with_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::EndsWith, C::EndsWithIns), V::Bin(v));
-    "_ZN5realm5Query8containsENS_6ColKeyENS_10BinaryDataEb" => fn contains_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Contains, C::ContainsIns), V::Bin(v));
-    "_ZN5realm5Query4likeENS_6ColKeyENS_10BinaryDataEb" => fn like_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Like, C::LikeIns), V::Bin(v));
+    fn equal_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Equal, C::EqualIns), V::Bin(v));
+    fn not_equal_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::NotEqual, C::NotEqualIns), V::Bin(v));
+    fn begins_with_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::BeginsWith, C::BeginsWithIns), V::Bin(v));
+    fn ends_with_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::EndsWith, C::EndsWithIns), V::Bin(v));
+    fn contains_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Contains, C::ContainsIns), V::Bin(v));
+    fn like_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Like, C::LikeIns), V::Bin(v));
 }
 
 /// `greater_equal(col, int64_t)`: `> value - 1`, nothing for `LLONG_MIN`.

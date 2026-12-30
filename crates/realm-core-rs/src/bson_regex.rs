@@ -70,7 +70,6 @@ fn parse_options(options: &[u8]) -> i32 {
 ///
 /// # Safety
 /// `this` must be writable, and the object must stay in place.
-#[export_name = "_ZN5realm4bson17RegularExpressionC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKS7_"]
 pub unsafe extern "C-unwind" fn regex_c2_str(this: *mut RegularExpression, pattern: &StdString, options: &StdString) {
     // SAFETY: same contract. The guard destroys the constructed pattern if an
     // option is not valid.
@@ -97,7 +96,6 @@ pub unsafe extern "C-unwind" fn regex_c1_str(this: *mut RegularExpression, patte
 ///
 /// # Safety
 /// `this` must be writable, and the object must stay in place.
-#[export_name = "_ZN5realm4bson17RegularExpressionC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS1_6OptionE"]
 pub unsafe extern "C-unwind" fn regex_c2_opt(this: *mut RegularExpression, pattern: &StdString, options: i32) {
     // SAFETY: same contract.
     unsafe {

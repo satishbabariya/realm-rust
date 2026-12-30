@@ -229,7 +229,6 @@ unsafe fn aggregate(ret: *mut OptMixed, r: *mut u8, col: i64, a: Agg) -> *mut Op
 /// # Safety
 ///
 /// As [`aggregate`].
-#[export_name = "_ZN5realm7Results3maxENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn results_max(ret: *mut OptMixed, r: *mut u8, col: i64) -> *mut OptMixed {
     // SAFETY: same contract.
     unsafe {
@@ -239,7 +238,6 @@ pub unsafe extern "C-unwind" fn results_max(ret: *mut OptMixed, r: *mut u8, col:
 /// # Safety
 ///
 /// As [`aggregate`].
-#[export_name = "_ZN5realm7Results3minENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn results_min(ret: *mut OptMixed, r: *mut u8, col: i64) -> *mut OptMixed {
     // SAFETY: same contract.
     unsafe {
@@ -249,7 +247,6 @@ pub unsafe extern "C-unwind" fn results_min(ret: *mut OptMixed, r: *mut u8, col:
 /// # Safety
 ///
 /// As [`aggregate`].
-#[export_name = "_ZN5realm7Results3sumENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn results_sum(ret: *mut OptMixed, r: *mut u8, col: i64) -> *mut OptMixed {
     // SAFETY: same contract.
     unsafe {
@@ -259,7 +256,6 @@ pub unsafe extern "C-unwind" fn results_sum(ret: *mut OptMixed, r: *mut u8, col:
 /// # Safety
 ///
 /// As [`aggregate`].
-#[export_name = "_ZN5realm7Results7averageENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn results_average(ret: *mut OptMixed, r: *mut u8, col: i64) -> *mut OptMixed {
     // SAFETY: same contract.
     unsafe {

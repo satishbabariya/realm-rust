@@ -83,7 +83,6 @@ unsafe fn geo_set_index(geo: *mut u8, ix: u32) {
 /// # Safety
 ///
 /// `this` is storage for a `GeospatialNode`; `p1` and `p2` point to `GeoPoint`s.
-#[export_name = "_ZN5realm12query_parser14GeospatialNodeC1ENS1_3BoxERNS_8GeoPointES4_"]
 pub unsafe extern "C-unwind" fn geospatial_node_c1_box(this: *mut u8, p1: *const u8, p2: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -100,7 +99,6 @@ pub unsafe extern "C-unwind" fn geospatial_node_c1_box(this: *mut u8, p1: *const
 /// # Safety
 ///
 /// `this` is storage for a `GeospatialNode`; `p` points to a `GeoPoint`.
-#[export_name = "_ZN5realm12query_parser14GeospatialNodeC1ENS1_6CircleERNS_8GeoPointEd"]
 pub unsafe extern "C-unwind" fn geospatial_node_c1_circle(this: *mut u8, p: *const u8, radius: f64) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -149,7 +147,6 @@ unsafe fn node_init_points(this: *mut u8, p: *const u8) {
 /// # Safety
 ///
 /// `this` is storage for a `GeospatialNode`; `p` points to a `GeoPoint`.
-#[export_name = "_ZN5realm12query_parser14GeospatialNodeC1ENS1_4LoopERNS_8GeoPointE"]
 pub unsafe extern "C-unwind" fn geospatial_node_c1_loop(this: *mut u8, p: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -162,7 +159,6 @@ pub unsafe extern "C-unwind" fn geospatial_node_c1_loop(this: *mut u8, p: *const
 /// # Safety
 ///
 /// `this` points to a live loop `GeospatialNode` and `p` to a `GeoPoint`.
-#[export_name = "_ZN5realm12query_parser14GeospatialNode17add_point_to_loopERNS_8GeoPointE"]
 pub unsafe extern "C-unwind" fn geospatial_node_add_point_to_loop(this: *mut u8, p: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -178,7 +174,6 @@ pub unsafe extern "C-unwind" fn geospatial_node_add_point_to_loop(this: *mut u8,
 ///
 /// `this` and `node` point to two distinct live `GeospatialNode`s, `node` a
 /// loop node.
-#[export_name = "_ZN5realm12query_parser14GeospatialNode19add_loop_to_polygonEPS1_"]
 pub unsafe extern "C-unwind" fn geospatial_node_add_loop_to_polygon(this: *mut u8, node: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {

@@ -221,7 +221,6 @@ const OBJ_ROW_NDX: usize = 0x28;
 // ColKey bits
 const COL_TYPE_SHIFT: u32 = 16;
 const COL_TYPE_MASK: i64 = 0x3f;
-const ATTR_NULLABLE: i64 = 1 << 26;
 const ATTR_DICTIONARY: i64 = 1 << 28;
 pub(crate) const ATTR_COLLECTION: i64 = 0x3800_0000;
 const NULL_KEY: i64 = -1;
@@ -914,16 +913,6 @@ impl CtorGuard {
 /// # Safety
 ///
 /// As for `parent_copy_construct`.
-#[export_name = "_ZN5realm10ParentNodeC2ERKS0_"]
-pub unsafe extern "C-unwind" fn parent_node_c2(this: *mut u8, from: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        parent_copy_construct(this, from)
-    }
-}
-/// # Safety
-///
-/// As for `parent_copy_construct`.
 pub unsafe extern "C-unwind" fn parent_node_c1(this: *mut u8, from: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -937,7 +926,6 @@ pub unsafe extern "C-unwind" fn parent_node_c1(this: *mut u8, from: *const u8) {
 ///
 /// `this` points to a live `ParentNode` whose cluster is set, and
 /// `start <= end` lie within the cluster.
-#[export_name = "_ZN5realm10ParentNode10find_firstEmm"]
 pub unsafe extern "C-unwind" fn parent_node_find_first(this: *mut u8, mut start: usize, end: usize) -> usize {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -971,7 +959,6 @@ pub unsafe extern "C-unwind" fn parent_node_find_first(this: *mut u8, mut start:
 /// # Safety
 ///
 /// `this` points to a live `ParentNode`; `obj` to a live `Obj` of its table.
-#[export_name = "_ZN5realm10ParentNode5matchERKNS_3ObjE"]
 pub unsafe extern "C-unwind" fn parent_node_match(this: *mut u8, obj: *const u8) -> bool {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1258,7 +1245,6 @@ const _: () = assert!(L::SearchIndex_m_root_array == 0x20 && L::SearchIndex_find
 const _: () = assert!(L::BPlusTreeInt_SIZE == 0xc8);
 
 extern "C" {
-    fn realm_rs_qe_vt_basic_array_null(double: bool) -> *const u8;
     fn realm_rs_qe_vt_integer_column() -> *const u8;
     fn realm_rs_qe_vt_bpt_int_leaf() -> *const u8;
 }
@@ -1318,7 +1304,6 @@ impl Drop for HeapGuard {
 ///
 /// `this` points to a live `IndexEvaluator`; `index` to a live `SearchIndex`;
 /// a string or binary `value` points to live bytes.
-#[export_name = "_ZN5realm14IndexEvaluator4initEPNS_11SearchIndexENS_5MixedE"]
 pub unsafe extern "C-unwind" fn index_evaluator_init(this: *mut u8, index: *mut u8, value: Mixed) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1433,7 +1418,6 @@ unsafe fn ie_get_internal(this: *const u8, ndx: usize) -> i64 {
 ///
 /// `this` points to a live, initialized `IndexEvaluator`; `cluster` to a live
 /// `Cluster`, and `start <= end` lie within it.
-#[export_name = "_ZN5realm14IndexEvaluator15do_search_indexEPKNS_7ClusterEmm"]
 pub unsafe extern "C-unwind" fn index_evaluator_do_search_index(
     this: *mut u8,
     cluster: *const u8,
@@ -1882,7 +1866,6 @@ unsafe fn expression_node_construct(this: *mut u8, expression_slot: *mut *mut u8
 /// # Safety
 ///
 /// As for `expression_node_construct`, with `expr` as the slot.
-#[export_name = "_ZN5realm14ExpressionNodeC1ESt10unique_ptrINS_10ExpressionESt14default_deleteIS2_EE"]
 pub unsafe extern "C-unwind" fn expression_node_c1(this: *mut u8, expr: *mut *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -2090,157 +2073,5 @@ pub(crate) mod ct {
     pub(crate) const DECIMAL: i64 = 11;
     pub(crate) const LINK: i64 = 12;
     pub(crate) const OBJECT_ID: i64 = 15;
-    pub(crate) const TYPED_LINK: i64 = 16;
     pub(crate) const UUID: i64 = 17;
-}
-
-static FILE_NAME: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/query_engine.cpp\0").as_bytes();
-
-/// `REALM_UNREACHABLE()` at query_engine.cpp:586.
-fn unreachable_586() -> ! {
-    let mut list = [0usize, 0usize];
-    // SAFETY: the message and file name are NUL-terminated; `list` is an
-    // empty argument list.
-    unsafe { util_terminate(c"Unreachable code".as_ptr().cast(), FILE_NAME.as_ptr(), 586, &mut list) }
-}
-
-/// `static std::unique_ptr<ArrayPayload>
-/// TwoColumnsNodeBase::update_cached_leaf_pointers_for_column(Allocator&, const ColKey&)`
-///
-/// Returns the `ArrayPayload` subobject of the new leaf (`+0x70` for the
-/// Array-first leaves, `+0x38` for `BasicArrayNull<T>`, `+0` for the rest).
-///
-/// # Safety
-///
-/// `ret` is uninitialized storage for a `std::unique_ptr<ArrayPayload>`;
-/// `alloc` points to a live `Allocator`; `col` to a column key.
-#[export_name = "_ZN5realm18TwoColumnsNodeBase38update_cached_leaf_pointers_for_columnERNS_9AllocatorERKNS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn two_columns_update_cached_leaf_pointers_for_column(
-    ret: *mut *mut u8,
-    alloc: *const u8,
-    col_key: *const i64,
-) -> *mut *mut u8 {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        use crate::cluster::leaf::{construct_at, Kind};
-        let col = *col_key;
-        let (kind, size) = match col_type(col) {
-            ct::INT if col & ATTR_NULLABLE != 0 => (Kind::IntNull, 0x78),
-            ct::INT => (Kind::Int, 0x78),
-            ct::BOOL => (Kind::BoolNull, 0x78),
-            ct::STRING => (Kind::String, L::ArrayString_SIZE),
-            ct::BINARY => (Kind::Binary, L::ArrayBinary_SIZE),
-            ct::MIXED => (Kind::Mixed, L::ArrayMixed_SIZE),
-            ct::TIMESTAMP => (Kind::Timestamp, L::ArrayTimestamp_SIZE),
-            ct::FLOAT => (Kind::Float, 0x40),
-            ct::DOUBLE => (Kind::Double, 0x40),
-            ct::DECIMAL => (Kind::Decimal, 0x78),
-            ct::LINK => (Kind::Key, 0x78),
-            ct::OBJECT_ID => (Kind::ObjectIdNull, 0x78),
-            ct::UUID => (Kind::UuidNull, 0x78),
-            _ => unreachable_586(),
-        };
-        let p = operator_new(size);
-        let hg = HeapGuard(p, size);
-        let payload = match kind {
-            Kind::Float | Kind::Double => {
-                // `BasicArrayNull<T>(alloc)`: Node at 0, ArrayPayload at +0x38,
-                // with `BasicArrayNull<T>`'s own vtable (its `get_any` returns
-                // null for the null sentinel, unlike `BasicArray<T>`'s).
-                let vt = realm_rs_qe_vt_basic_array_null(kind == Kind::Double);
-                core::ptr::write_bytes(p, 0, size);
-                wr::<*const u8>(p, 0, vt.add(0x10));
-                wr::<*const u8>(p, L::Node_SIZE, vt.add(0x58));
-                wr::<*const u8>(p, L::Array_m_alloc, alloc);
-                p.add(L::Node_SIZE)
-            }
-            Kind::Int | Kind::IntNull | Kind::BoolNull => {
-                construct_at(p, kind, alloc);
-                p.add(L::Array_SIZE)
-            }
-            _ => {
-                construct_at(p, kind, alloc);
-                p
-            }
-        };
-        core::mem::forget(hg);
-        *ret = payload;
-        ret
-    }
-}
-
-// ---------------------------------------------------------------------------
-// size_of_list_from_ref
-// ---------------------------------------------------------------------------
-
-extern "C" {
-    fn realm_rs_qe_vt_bpt(ct: i64, nullable: bool) -> *const u8;
-}
-
-/// `size_t size_of_list_from_ref(ref_type, Allocator&, ColumnType, bool is_nullable)`
-///
-/// The C++ builds a `BPlusTree<T>` on the stack for the column type,
-/// `init_from_ref`s it and returns `size()`. Only the tree's vtable matters to
-/// what `init_from_ref` does (`create_root_from_ref` allocates the root through
-/// the virtual `init_leaf_node`, or a `BPlusTreeInner`); the tree's own leaf
-/// cache is never attached on this path, so its destruction is a no-op and
-/// `~BPlusTree` reduces to deleting the root. That is what this port does:
-/// the tree object carries the real `BPlusTree<T>` vptr and base members, and
-/// the root is deleted through its virtual destructor afterwards.
-///
-/// # Safety
-///
-/// `alloc` points to a live `Allocator`; `r` is 0 or the ref of a list of
-/// `col_type` in it.
-#[export_name = "_ZN5realm21size_of_list_from_refEmRNS_9AllocatorENS_10ColumnTypeEb"]
-pub unsafe extern "C-unwind" fn size_of_list_from_ref(r: usize, alloc: *const u8, col_type: i32, is_nullable: u32) -> usize {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        // GCC leaves the upper bits of narrow argument registers undefined.
-        let is_nullable: bool = is_nullable as u8 != 0;
-        let c = col_type as i64;
-        let supported = matches!(
-            c,
-            ct::INT
-                | ct::BOOL
-                | ct::STRING
-                | ct::BINARY
-                | ct::TIMESTAMP
-                | ct::FLOAT
-                | ct::DOUBLE
-                | ct::DECIMAL
-                | ct::OBJECT_ID
-                | ct::UUID
-                | ct::MIXED
-                | ct::LINK
-                | ct::TYPED_LINK
-        );
-        if !supported {
-            let mut list = [0usize, 0usize];
-            util_terminate(c"Unsupported column type.".as_ptr().cast(), FILE_NAME.as_ptr(), 668, &mut list);
-        }
-        let tree_vt = realm_rs_qe_vt_bpt(c, c == ct::INT && is_nullable);
-        let mut tb = StackTree([0u64; 8]);
-        let t = tb.0.as_mut_ptr().cast::<u8>();
-        wr::<*const u8>(t, 0, tree_vt.add(0x10));
-        wr::<*const u8>(t, L::BPlusTreeBase_m_alloc, alloc);
-        wr::<usize>(t, L::BPlusTreeBase_m_cached_leaf_begin, usize::MAX);
-        wr::<usize>(t, L::BPlusTreeBase_m_cached_leaf_end, usize::MAX);
-        bptree_init_from_ref(TreeRef::from_ptr(t), r);
-        rd::<usize>(t, L::BPlusTreeBase_m_size)
-    }
-}
-
-/// The `BPlusTreeBase` part of a stack `BPlusTree<T>`; deletes the root on
-/// scope exit (`~BPlusTreeBase`).
-struct StackTree([u64; 8]);
-const _: () = assert!(L::BPlusTreeBase_m_cached_leaf_end + 8 <= 64 && L::BPlusTreeBase_m_root == 8);
-impl Drop for StackTree {
-    fn drop(&mut self) {
-        let root = self.0[1] as *mut u8;
-        if !root.is_null() {
-            // SAFETY: a non-null root is the tree's own node, deleted through its vtable.
-            unsafe { v_delete(root) }
-        }
-    }
 }

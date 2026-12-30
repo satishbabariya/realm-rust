@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new};
-use crate::db::{sp_add_ref, sp_release};
+use crate::db::{sp_add_ref};
 use crate::query::inline::table_view_d1;
 use crate::query::q::{query_copy_c1 as query_copy, query_d1, query_move_assign, query_move_c1 as query_move};
 
@@ -104,22 +104,6 @@ pub(crate) unsafe fn uptr_assign(slot: *mut u8, p: *mut u8) {
         *f::<*mut u8>(slot, 0) = p;
         if !old.is_null() {
             vdelete(old);
-        }
-    }
-}
-/// `shared_ptr = std::move(tmp)`: the new value is stored, the old control
-/// block released.
-///
-/// # Safety
-///
-/// `slot` points to a live `shared_ptr`; `v` is a `shared_ptr` value whose reference moves into it.
-pub(crate) unsafe fn sp_move_assign(slot: *mut u8, v: [usize; 2]) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let old = *f::<*mut u8>(slot, 8);
-        *f::<[usize; 2]>(slot, 0) = v;
-        if !old.is_null() {
-            sp_release(old);
         }
     }
 }
@@ -263,25 +247,6 @@ pub(crate) unsafe fn opt_reset(o: *mut u8) {
         if opt_engaged(o) {
             *f::<u8>(o, OPT_ENGAGED) = 0;
             vec_free(o);
-        }
-    }
-}
-/// `_Optional_payload_base<std::vector<unsigned long>>::_M_move_assign(&&)`
-///
-/// # Safety
-///
-/// `this` and `other` point to live `std::optional<std::vector<size_t>>`s.
-pub unsafe extern "C-unwind" fn optional_vec_move_assign(this: *mut u8, other: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if opt_engaged(this) && opt_engaged(other) {
-            v_move_assign(this, other);
-        } else if opt_engaged(other) {
-            *f::<[usize; 3]>(this, 0) = rd(other, 0);
-            *f::<[usize; 3]>(other, 0) = [0; 3];
-            *f::<u8>(this, OPT_ENGAGED) = 1;
-        } else {
-            opt_reset(this);
         }
     }
 }

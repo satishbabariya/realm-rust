@@ -548,7 +548,6 @@ pub(crate) unsafe fn query_default(q: *mut u8) {
         construct_then_create(q);
     }
 }
-#[export_name = "_ZN5realm5QueryC1Ev"]
 /// # Safety
 /// `q` is storage for a `Query`.
 pub unsafe extern "C-unwind" fn query_c1(q: *mut u8) {
@@ -572,7 +571,6 @@ pub(crate) unsafe fn query_with_tv(q: *mut u8, t: TableRefRepr, tv: *mut u8) {
         construct_then_create(q);
     }
 }
-#[export_name = "_ZN5realm5QueryC1ENS_13ConstTableRefEPNS_9TableViewE"]
 /// # Safety
 /// `q` is storage for a `Query`; `t` is a valid (possibly null) `ConstTableRef`; `tv` is null or points to a `TableView` that outlives the query.
 pub unsafe extern "C-unwind" fn query_c1_tv(q: *mut u8, t: TableRefRepr, tv: *mut u8) {
@@ -600,7 +598,6 @@ unsafe fn query_with_owned_tv(q: *mut u8, t: TableRefRepr, tv: *mut *mut u8) {
         construct_then_create(q);
     }
 }
-#[export_name = "_ZN5realm5QueryC1ENS_13ConstTableRefESt10unique_ptrINS_9TableViewESt14default_deleteIS3_EE"]
 /// # Safety
 /// `q` is storage for a `Query`; `t` is a valid (possibly null) `ConstTableRef`; `tv` points to a live `std::unique_ptr<TableView>`, moved from.
 pub unsafe extern "C-unwind" fn query_c1_owned_tv(q: *mut u8, t: TableRefRepr, tv: *mut *mut u8) {
@@ -643,7 +640,6 @@ unsafe fn query_with_list(q: *mut u8, t: TableRefRepr, list: *const u8) {
         construct_then_create(q);
     }
 }
-#[export_name = "_ZN5realm5QueryC1ENS_13ConstTableRefERKNS_7ObjListE"]
 /// # Safety
 /// `q` is storage for a `Query`; `t` is a valid (possibly null) `ConstTableRef`; `list` points to a live `ObjList`.
 pub unsafe extern "C-unwind" fn query_c1_list(q: *mut u8, t: TableRefRepr, list: *const u8) {
@@ -669,7 +665,6 @@ unsafe fn query_with_list_ptr(q: *mut u8, t: TableRefRepr, list: *mut *mut u8) {
         construct_then_create(q);
     }
 }
-#[export_name = "_ZN5realm5QueryC1ENS_13ConstTableRefEOSt10unique_ptrINS_7ObjListESt14default_deleteIS3_EE"]
 /// # Safety
 /// `q` is storage for a `Query`; `t` is a valid (possibly null) `ConstTableRef`; `list` points to a live `LinkCollectionPtr`, moved from.
 pub unsafe extern "C-unwind" fn query_c1_list_ptr(q: *mut u8, t: TableRefRepr, list: *mut *mut u8) {
@@ -757,7 +752,6 @@ pub(crate) unsafe fn query_copy(q: *mut u8, src: *const u8) {
         }
     }
 }
-#[export_name = "_ZN5realm5QueryC1ERKS0_"]
 /// # Safety
 /// `q` is storage for a `Query`; `src` points to a live `Query`.
 pub unsafe extern "C-unwind" fn query_copy_c1(q: *mut u8, src: *const u8) {
@@ -793,7 +787,6 @@ pub(crate) unsafe fn query_move(q: *mut u8, src: *mut u8) {
         (*qp(src)).ordering = core::ptr::null_mut();
     }
 }
-#[export_name = "_ZN5realm5QueryC1EOS0_"]
 /// # Safety
 /// `q` is storage for a `Query`; `src` points to a live `Query`, left moved-from.
 pub unsafe extern "C-unwind" fn query_move_c1(q: *mut u8, src: *mut u8) {
@@ -813,72 +806,8 @@ pub unsafe extern "C-unwind" fn query_d1(q: *mut u8) {
     }
 }
 
-/// `Query& Query::operator=(const Query& source)`
-#[export_name = "_ZN5realm5QueryaSERKS0_"]
-///
-/// # Safety
-/// `q` and `src` point to live `Query`s.
-pub unsafe extern "C-unwind" fn query_copy_assign(q: *mut u8, src: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if q as *const u8 == src {
-            return q;
-        }
-        groups_copy_assign(groups(q), groups(src));
-        (*qp(q)).table = (*qp(src)).table;
-        let owned: *const u8 = (*qp(src)).owned_source_table_view;
-        if !owned.is_null() {
-            let p = clone_table_view(owned);
-            let old: *mut u8 = (*qp(q)).owned_source_table_view;
-            (*qp(q)).owned_source_table_view = p;
-            if !old.is_null() {
-                vdtor(old, VS_D0);
-            }
-            (*qp(q)).source_table_view = p;
-            let old: *mut u8 = (*qp(q)).source_collection;
-            (*qp(q)).source_collection = core::ptr::null_mut::<u8>();
-            if !old.is_null() {
-                vdtor(old, VS_D0);
-            }
-        } else {
-            (*qp(q)).source_table_view = (*qp(src)).source_table_view;
-            let old: *mut u8 = (*qp(q)).owned_source_table_view;
-            (*qp(q)).owned_source_table_view = core::ptr::null_mut::<u8>();
-            if !old.is_null() {
-                vdtor(old, VS_D0);
-            }
-            let sc: *const u8 = (*qp(src)).source_collection;
-            let mut tmp: *mut u8 = core::ptr::null_mut();
-            if !sc.is_null() {
-                clone_obj_list(&mut tmp, sc);
-            }
-            let old: *mut u8 = (*qp(q)).source_collection;
-            (*qp(q)).source_collection = tmp;
-            if !old.is_null() {
-                vdtor(old, VS_D0);
-            }
-        }
-        let stv: *mut u8 = (*qp(q)).source_table_view;
-        if !stv.is_null() {
-            (*qp(q)).view = stv;
-        } else {
-            let sc: *mut u8 = (*qp(q)).source_collection;
-            if !sc.is_null() {
-                (*qp(q)).view = sc;
-            }
-        }
-        // m_ordering = source.m_ordering (bind_ptr copy-and-swap).
-        let o = ordering(src);
-        ordering_bind(o);
-        let old = ordering(q);
-        (*qp(q)).ordering = o;
-        ordering_unbind(old);
-        q
-    }
-}
 
 /// `Query& Query::operator=(Query&&) = default`
-#[export_name = "_ZN5realm5QueryaSEOS0_"]
 /// No self-move guard: like libstdc++'s vector move-assign, a self-move
 /// leaves the vectors empty. `ptr::copy` keeps that case defined.
 ///
@@ -935,7 +864,6 @@ pub unsafe extern "C-unwind" fn query_move_assign(q: *mut u8, src: *mut u8) -> *
 }
 
 /// `Query::Query(const Query* source, Transaction* tr, PayloadPolicy policy)`
-#[export_name = "_ZN5realm5QueryC1EPKS0_PNS_11TransactionENS_13PayloadPolicyE"]
 ///
 /// # Safety
 /// `q` is storage for a `Query`; `src` points to a live `Query` of another transaction; `tr` to a live `Transaction`.
@@ -1038,7 +966,6 @@ pub(crate) unsafe fn set_table(q: *mut u8, t: TableRefRepr) {
         }
     }
 }
-#[export_name = "_ZN5realm5Query9set_tableENS_8TableRefE"]
 /// # Safety
 /// `q` points to a live `Query`; `t` is a valid (possibly null) `ConstTableRef`.
 pub unsafe extern "C-unwind" fn query_set_table(q: *mut u8, t: TableRefRepr) {
@@ -1142,7 +1069,6 @@ pub(crate) unsafe fn group(q: *mut u8) -> *mut u8 {
         q
     }
 }
-#[export_name = "_ZN5realm5Query5groupEv"]
 /// # Safety
 /// `q` points to a live `Query`.
 pub unsafe extern "C-unwind" fn query_group(q: *mut u8) -> *mut u8 {
@@ -1176,7 +1102,6 @@ pub(crate) unsafe fn end_group(q: *mut u8) -> *mut u8 {
         q
     }
 }
-#[export_name = "_ZN5realm5Query9end_groupEv"]
 /// # Safety
 /// `q` points to a live `Query`.
 pub unsafe extern "C-unwind" fn query_end_group(q: *mut u8) -> *mut u8 {
@@ -1187,7 +1112,6 @@ pub unsafe extern "C-unwind" fn query_end_group(q: *mut u8) -> *mut u8 {
 }
 
 /// `Query& Query::Not()`
-#[export_name = "_ZN5realm5Query3NotEv"]
 ///
 /// # Safety
 /// `q` points to a live `Query`.
@@ -1269,7 +1193,6 @@ pub(crate) unsafe fn or(q: *mut u8) -> *mut u8 {
         q
     }
 }
-#[export_name = "_ZN5realm5Query2OrEv"]
 /// # Safety
 /// `q` points to a live `Query`.
 pub unsafe extern "C-unwind" fn query_or(q: *mut u8) -> *mut u8 {
@@ -1306,7 +1229,6 @@ pub(crate) unsafe fn and_query_move(this: *mut u8, other: *mut u8) -> *mut u8 {
         this
     }
 }
-#[export_name = "_ZN5realm5Query9and_queryEOS0_"]
 /// # Safety
 /// `this` and `other` point to live `Query`s; `other` is left moved-from.
 pub unsafe extern "C-unwind" fn query_and_query_move(this: *mut u8, other: *mut u8) -> *mut u8 {
@@ -1316,7 +1238,6 @@ pub unsafe extern "C-unwind" fn query_and_query_move(this: *mut u8, other: *mut 
     }
 }
 /// `Query& Query::and_query(const Query& q)`: a copy, then the move overload.
-#[export_name = "_ZN5realm5Query9and_queryERKS0_"]
 ///
 /// # Safety
 /// `this` and `other` point to live `Query`s.
@@ -1336,7 +1257,6 @@ pub unsafe extern "C-unwind" fn query_and_query(this: *mut u8, other: *const u8)
 /// `Query& Query::set_ordering(util::bind_ptr<DescriptorOrdering>)`: the
 /// argument is passed by invisible reference; it is moved into `m_ordering`
 /// and the old ordering released.
-#[export_name = "_ZN5realm5Query12set_orderingENS_4util8bind_ptrINS_18DescriptorOrderingEEE"]
 ///
 /// # Safety
 /// `q` points to a live `Query`; `o` to a live `bind_ptr<DescriptorOrdering>`, moved from.
@@ -1352,7 +1272,6 @@ pub unsafe extern "C-unwind" fn query_set_ordering(q: *mut u8, o: *mut *mut u8) 
     }
 }
 /// `util::bind_ptr<DescriptorOrdering> Query::get_ordering()`: moved out.
-#[export_name = "_ZN5realm5Query12get_orderingEv"]
 ///
 /// # Safety
 /// `ret` is storage for a `bind_ptr<DescriptorOrdering>`; `q` points to a live `Query`.
