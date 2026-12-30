@@ -271,13 +271,12 @@ pub(crate) unsafe fn where_then(ret: *mut u8, drv: *mut u8, f: impl FnOnce(*mut 
 }
 
 macro_rules! simple_query {
-    ($sym:literal, $name:ident, $ty:ty, $eq:path, $ne:path, $gt:path, $lt:path, $ge:path, $le:path) => {
+    ($name:ident, $ty:ty, $eq:path, $ne:path, $gt:path, $lt:path, $ge:path, $le:path) => {
         /// # Safety
         ///
         /// `ret` is storage for the returned `Query`, `drv` points to the
         /// driver, `col` is a column of its base table and `val` a valid
         /// value of the column's type.
-        #[export_name = $sym]
         pub unsafe extern "C-unwind" fn $name(
             ret: *mut u8,
             drv: *mut u8,
@@ -306,11 +305,10 @@ macro_rules! simple_query {
 }
 
 macro_rules! simple_query_cs {
-    ($sym:literal, $name:ident, $ty:ty, $eq:path, $ne:path) => {
+    ($name:ident, $ty:ty, $eq:path, $ne:path) => {
         /// # Safety
         ///
         /// As for the other `simple_query<T>` instantiations.
-        #[export_name = $sym]
         pub unsafe extern "C-unwind" fn $name(
             ret: *mut u8,
             drv: *mut u8,
@@ -355,29 +353,29 @@ cs_true!(not_equal_str_t, b::not_equal_str, crate::array_string_short::StringDat
 cs_true!(equal_mixed_t, b::equal_mixed, Mixed);
 cs_true!(not_equal_mixed_t, b::not_equal_mixed, Mixed);
 
-simple_query!("_ZN5realm12query_parser12ParserDriver12simple_queryIlEENS_5QueryENS0_11CompareTypeENS_6ColKeyET_", simple_query_long, i64,
+simple_query!(simple_query_long, i64,
     b::equal_long, b::not_equal_long, b::greater_long, b::less_long, b::greater_equal_long, b::less_equal_long);
-simple_query!("_ZN5realm12query_parser12ParserDriver12simple_queryIfEENS_5QueryENS0_11CompareTypeENS_6ColKeyET_", simple_query_float, f32,
+simple_query!(simple_query_float, f32,
     b::equal_float, b::not_equal_float, b::greater_float, b::less_float, b::greater_equal_float, b::less_equal_float);
-simple_query!("_ZN5realm12query_parser12ParserDriver12simple_queryIdEENS_5QueryENS0_11CompareTypeENS_6ColKeyET_", simple_query_double, f64,
+simple_query!(simple_query_double, f64,
     b::equal_double, b::not_equal_double, b::greater_double, b::less_double, b::greater_equal_double, b::less_equal_double);
-simple_query!("_ZN5realm12query_parser12ParserDriver12simple_queryINS_9TimestampEEENS_5QueryENS0_11CompareTypeENS_6ColKeyET_", simple_query_ts, crate::array_timestamp::Timestamp,
+simple_query!(simple_query_ts, crate::array_timestamp::Timestamp,
     b::equal_ts, b::not_equal_ts, b::greater_ts, b::less_ts, b::greater_equal_ts, b::less_equal_ts);
-simple_query!("_ZN5realm12query_parser12ParserDriver12simple_queryINS_8ObjectIdEEENS_5QueryENS0_11CompareTypeENS_6ColKeyET_", simple_query_oid, b::ObjectIdArg,
+simple_query!(simple_query_oid, b::ObjectIdArg,
     b::equal_oid, b::not_equal_oid, b::greater_oid, b::less_oid, b::greater_equal_oid, b::less_equal_oid);
-simple_query!("_ZN5realm12query_parser12ParserDriver12simple_queryINS_4UUIDEEENS_5QueryENS0_11CompareTypeENS_6ColKeyET_", simple_query_uuid, b::UuidArg,
+simple_query!(simple_query_uuid, b::UuidArg,
     b::equal_uuid, b::not_equal_uuid, b::greater_uuid, b::less_uuid, b::greater_equal_uuid, b::less_equal_uuid);
-simple_query!("_ZN5realm12query_parser12ParserDriver12simple_queryINS_10Decimal128EEENS_5QueryENS0_11CompareTypeENS_6ColKeyET_", simple_query_dec, crate::abi::decimal::Decimal128,
+simple_query!(simple_query_dec, crate::abi::decimal::Decimal128,
     b::equal_dec, b::not_equal_dec, b::greater_dec, b::less_dec, b::greater_equal_dec, b::less_equal_dec);
-simple_query!("_ZN5realm12query_parser12ParserDriver12simple_queryINS_10StringDataEEENS_5QueryENS0_11CompareTypeENS_6ColKeyET_", simple_query_str, crate::array_string_short::StringData,
+simple_query!(simple_query_str, crate::array_string_short::StringData,
     equal_str_t, not_equal_str_t, b::greater_str, b::less_str, b::greater_equal_str, b::less_equal_str);
-simple_query!("_ZN5realm12query_parser12ParserDriver12simple_queryINS_5MixedEEENS_5QueryENS0_11CompareTypeENS_6ColKeyET_", simple_query_mixed, Mixed,
+simple_query!(simple_query_mixed, Mixed,
     equal_mixed_t, not_equal_mixed_t, b::greater_mixed, b::less_mixed, b::greater_equal_mixed, b::less_equal_mixed);
-simple_query_cs!("_ZN5realm12query_parser12ParserDriver12simple_queryINS_10StringDataEEENS_5QueryENS0_11CompareTypeENS_6ColKeyET_b", simple_query_str_cs, crate::array_string_short::StringData,
+simple_query_cs!(simple_query_str_cs, crate::array_string_short::StringData,
     b::equal_str, b::not_equal_str);
-simple_query_cs!("_ZN5realm12query_parser12ParserDriver12simple_queryINS_10BinaryDataEEENS_5QueryENS0_11CompareTypeENS_6ColKeyET_b", simple_query_bin_cs, crate::array_string_short::StringData,
+simple_query_cs!(simple_query_bin_cs, crate::array_string_short::StringData,
     b::equal_bin, b::not_equal_bin);
-simple_query_cs!("_ZN5realm12query_parser12ParserDriver12simple_queryINS_5MixedEEENS_5QueryENS0_11CompareTypeENS_6ColKeyET_b", simple_query_mixed_cs, Mixed,
+simple_query_cs!(simple_query_mixed_cs, Mixed,
     b::equal_mixed, b::not_equal_mixed);
 
 /// `simple_query<bool>`: `Query::equal/not_equal(ColKey, bool)`; the

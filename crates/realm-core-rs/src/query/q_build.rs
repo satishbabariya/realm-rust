@@ -707,30 +707,6 @@ builders! {
     "_ZN5realm5Query13greater_equalENS_6ColKeyEl" => fn greater_equal_long(v: i64) |q, col| greater_equal_i64(q, col, v);
     "_ZN5realm5Query10less_equalENS_6ColKeyEl" => fn less_equal_long(v: i64) |q, col| less_equal_i64(q, col, v);
     // int
-    "_ZN5realm5Query5equalENS_6ColKeyEi" => fn equal_int(v: i32) |q, col| add_condition(q, col, C::Equal, V::Int(v as i64));
-    "_ZN5realm5Query9not_equalENS_6ColKeyEi" => fn not_equal_int(v: i32) |q, col| add_condition(q, col, C::NotEqual, V::Int(v as i64));
-    "_ZN5realm5Query7betweenENS_6ColKeyEii" => fn between_int(from: i32, to: i32) |q, col| between_long(q, col, from as i64, to as i64);
-    "_ZN5realm5Query7betweenENS_6ColKeyEff" => fn between_float(from: f32, to: f32) |q, col| {
-        group(q);
-        greater_equal_float(q, col, from);
-        less_equal_float(q, col, to);
-        end_group(q);
-        q
-    };
-    "_ZN5realm5Query7betweenENS_6ColKeyEdd" => fn between_double(from: f64, to: f64) |q, col| {
-        group(q);
-        greater_equal_double(q, col, from);
-        less_equal_double(q, col, to);
-        end_group(q);
-        q
-    };
-    "_ZN5realm5Query7betweenENS_6ColKeyENS_10Decimal128ES2_" => fn between_dec(from: Decimal128, to: Decimal128) |q, col| {
-        group(q);
-        greater_equal_dec(q, col, from);
-        less_equal_dec(q, col, to);
-        end_group(q);
-        q
-    };
     "_ZN5realm5Query7greaterENS_6ColKeyEi" => fn greater_int(v: i32) |q, col| add_condition(q, col, C::Greater, V::Int(v as i64));
     "_ZN5realm5Query4lessENS_6ColKeyEi" => fn less_int(v: i32) |q, col| add_condition(q, col, C::Less, V::Int(v as i64));
     "_ZN5realm5Query13greater_equalENS_6ColKeyEi" => fn greater_equal_int(v: i32) |q, col| greater_equal_i64(q, col, v as i64);

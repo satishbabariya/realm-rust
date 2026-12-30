@@ -227,16 +227,13 @@ pub(super) extern "C-unwind" fn realm_rs_h_wrapc_get_tsr(_this: *const u8) -> *m
 
 weak_aliases! {
     "_ZN5realm5c_api5WrapCD1Ev" = realm_rs_h_wrapc_d1;
-    "_ZN5realm5c_api5WrapCD2Ev" = realm_rs_h_wrapc_d1;
     "_ZN5realm5c_api5WrapCD0Ev" = realm_rs_h_wrapc_d0;
 
     "_ZN11realm_queryD1Ev" = realm_rs_h_query_d1;
-    "_ZN11realm_queryD2Ev" = realm_rs_h_query_d1;
     "_ZN11realm_queryD0Ev" = realm_rs_h_query_d0;
     "_ZNK11realm_query5cloneEv" = realm_rs_h_query_clone;
 
     "_ZN13realm_resultsD1Ev" = realm_rs_h_results_d1;
-    "_ZN13realm_resultsD2Ev" = realm_rs_h_results_d1;
     "_ZN13realm_resultsD0Ev" = realm_rs_h_results_d0;
     "_ZNK13realm_results5cloneEv" = realm_rs_h_results_clone;
     "_ZNK13realm_results9is_frozenEv" = realm_rs_h_results_is_frozen;

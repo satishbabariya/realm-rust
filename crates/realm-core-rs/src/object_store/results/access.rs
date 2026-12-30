@@ -304,18 +304,6 @@ pub unsafe extern "C-unwind" fn results_get_type(r: *const u8) -> u32 {
 }
 
 
-/// `const DescriptorOrdering& Results::get_ordering() const`
-///
-/// # Safety
-///
-/// `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results12get_orderingEv"]
-pub unsafe extern "C-unwind" fn results_get_ordering(r: *const u8) -> *const u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        r.add(R_ORDERING)
-    }
-}
 
 /// `bool Results::is_in_table_order() const`
 ///
