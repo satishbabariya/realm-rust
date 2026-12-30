@@ -4,7 +4,7 @@ use core::ops::Range;
 
 use super::blob::Blob;
 use super::child::{attach, Accessor, Child};
-use crate::abi::array::Array;
+use crate::abi::array::{Array, NodeView};
 use crate::abi::layout as L;
 
 /// The refs of the blobs, or 0 for null.
@@ -37,6 +37,27 @@ impl BigBlobs {
 
     pub(super) fn is_null(&self, ndx: usize) -> bool {
         self.array.get(ndx) == 0
+    }
+
+    /// The bytes from `start` to the end of the node that has them, and where the next ones start, which is 0 after the last.
+    pub(super) fn chunk(&self, ndx: usize, start: usize) -> Option<(&[u8], usize)> {
+        let bytes = |node: NodeView<'_>| node.header.size();
+        let blob = self.array.child(ndx)?;
+        if !blob.header.context_flag() {
+            let bytes = &blob.payload[..bytes(blob)];
+            return Some((bytes.get(start..).unwrap_or_default(), 0));
+        }
+        let (count, mut offset) = (blob.header.size(), start);
+        for ndx in 0..count {
+            let part = blob.child(ndx).expect("all parts have a node");
+            let len = bytes(part);
+            if offset < len {
+                let next = if ndx + 1 == count { 0 } else { start + len - offset };
+                return Some((&part.payload[offset..len], next));
+            }
+            offset -= len;
+        }
+        Some((&[], 0))
     }
 
     /// The ref to store for `value`.

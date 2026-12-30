@@ -3,8 +3,7 @@
 
 use super::{KeyE, Lst, LstE};
 use crate::abi::layout as L;
-use crate::bplustree::TreeRef;
-use crate::collection::{check_for_last_unresolved, virtual2real_tree};
+use crate::collection::{check_for_last_unresolved, to_real_index};
 use crate::collection_parent::elem::{Elem, LinkE, StrE};
 use crate::index_string::handle::Index;
 use crate::obj::{CascadeState, MODE_ALL, MODE_STRONG};
@@ -41,16 +40,15 @@ impl Lst<StrE> {
     fn remove_from_index(&self, index: Index<'_>, ndx: usize) {
         let old = self.tree().get(ndx); // Throws
         let mut count = 0;
-        // SAFETY: the closure does not use the tree, and the data of the strings is in the tree.
-        unsafe {
-            // Throws
-            self.tree().for_all(|value| {
-                count += usize::from(StrE::eq(&value, &old));
-                count <= 1
-            });
-            if count == 1 {
-                index.erase_string(self.base().owner_key(), old); // Throws
-            }
+        // Throws
+        self.tree().all(|value| {
+            // SAFETY: the data of the strings is in the tree.
+            count += usize::from(unsafe { StrE::eq(&value, &old) });
+            count <= 1
+        });
+        if count == 1 {
+            // SAFETY: as above.
+            unsafe { index.erase_string(self.base().owner_key(), old) }; // Throws
         }
     }
 }
@@ -102,14 +100,12 @@ impl Lst<KeyE> {
 
     /// `m_tree->set_context_flag(has_unresolved)`
     pub(super) fn set_has_unresolved(&self, has_unresolved: bool) {
-        // SAFETY: the tree is one of this type.
-        unsafe { TreeRef::from_ptr(self.tree().as_ptr()) }.set_context_flag(has_unresolved);
+        self.tree().set_context_flag(has_unresolved);
     }
 
     /// `check_for_last_unresolved(m_tree)`
     fn check_for_last_unresolved(&self) {
-        // SAFETY: the tree is null or of this type.
-        unsafe { check_for_last_unresolved(self.tree_ptr()) } // Throws
+        check_for_last_unresolved(self.tree()) // Throws
     }
 
     /// Clears a list of embedded objects, which are removed with it.
@@ -197,8 +193,7 @@ impl LstE for KeyE {
 
     /// Users do not see the unresolved links.
     fn translate_index(list: &Lst<Self>, ndx: usize) -> usize {
-        // SAFETY: the tree is one of this type.
-        unsafe { virtual2real_tree(list.tree().as_ptr(), ndx) }
+        to_real_index(list.tree(), ndx)
     }
 }
 

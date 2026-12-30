@@ -6,7 +6,7 @@ use super::subexpr::Subexpr;
 use super::values::ValueKind;
 use super::*;
 use crate::abi::decimal::Decimal128;
-use crate::array_timestamp::Timestamp;
+use crate::types::Timestamp;
 use crate::error::catch;
 use crate::mixed::data_types_are_comparable;
 use crate::obj::{mixed_decimal, mixed_key, mixed_timestamp};

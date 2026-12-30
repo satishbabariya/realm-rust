@@ -328,9 +328,19 @@ private:
         else if (expected.kind == Content::Dictionary) {
             auto dict = own(realm_get_dictionary(obj.get(), col));
             check(bool(dict), "realm_get_dictionary");
+            // A clear through one handle, and then an insertion through another that has seen the old content.
+            auto other = own(realm_get_dictionary(obj.get(), col));
+            size_t size = 0;
+            check(realm_dictionary_size(other.get(), &size) && size == expected.dictionary.size(), "size before a clear");
+            if (m_random.one_in(4)) {
+                check(realm_dictionary_clear(dict.get()), "realm_dictionary_clear");
+                expected.dictionary.clear();
+                std::swap(dict, other);
+            }
             Text name = "key" + std::to_string(m_random.below(8));
             check(realm_dictionary_insert(dict.get(), m_values.of(name), v, nullptr, nullptr), "realm_dictionary_insert");
             expected.dictionary[name] = text_of(v);
+            check(realm_dictionary_size(other.get(), &size) && size == expected.dictionary.size(), "size after a change");
         }
     }
 

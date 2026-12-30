@@ -5,7 +5,7 @@
 //! | slot | content |
 //! |---|---|
 //! | 0 | column types (one int per column, dictionary key type in bits 16+) |
-//! | 1 | public column names (`ArrayStringShort`; backlink columns have none) |
+//! | 1 | public column names ([`ShortTexts`]; backlink columns have none) |
 //! | 2 | column attributes |
 //! | 3 | 0 (vacant; once the nested-collections array) |
 //! | 4 | 0, or the enum-keys array (`HasRefs`, one slot per public column) |
@@ -20,11 +20,11 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::ffi::CStr;
-use core::mem::offset_of;
 
 use crate::abi::array::{create_static, destroy_deep_ref, stack_array, translate, Array, MemRef};
 use crate::abi::layout as L;
-use crate::array_string_short::ArrayStringShort;
+use crate::leaf::child::Accessor;
+use crate::leaf::short_texts::ShortTexts;
 use crate::obj::throw_invalid_argument_fmt;
 use crate::to_string::string_printable;
 use crate::types::StringData;
@@ -32,27 +32,22 @@ use crate::types::StringData;
 const ENUM_KEYS_NDX: usize = 4;
 
 /// A C++ `Spec`. A reference to one makes the promises of [`Array`] for each of its arrays.
-#[repr(C)]
 pub struct Spec {
     top: Array,
     types: Array,
-    names: ArrayStringShort,
+    names: ShortTexts,
     attr: Array,
     /// Not attached if no column has enum keys.
     enumkeys: Array,
     keys: Array,
     num_public_columns: usize,
 }
-const _: () = {
-    assert!(size_of::<Spec>() == L::Spec_SIZE);
-    assert!(offset_of!(Spec, top) == L::Spec_m_top);
-    assert!(offset_of!(Spec, types) == L::Spec_m_types);
-    assert!(offset_of!(Spec, names) == L::Spec_m_names);
-    assert!(offset_of!(Spec, attr) == L::Spec_m_attr);
-    assert!(offset_of!(Spec, enumkeys) == L::Spec_m_enumkeys);
-    assert!(offset_of!(Spec, keys) == L::Spec_m_keys);
-    assert!(offset_of!(Spec, num_public_columns) == L::Spec_m_num_public_columns);
-};
+
+/// The bytes of a name.
+fn text<'a>(name: StringData) -> Option<&'a [u8]> {
+    // SAFETY: a caller gives a name that can be read during the call.
+    unsafe { name.as_bytes() }
+}
 
 impl Spec {
     fn is_backlink(&self, column_ndx: usize) -> bool {
@@ -92,17 +87,17 @@ impl Spec {
 
     /// `get_column_name(column_ndx)`
     pub(crate) fn column_name(&self, column_ndx: usize) -> StringData {
-        self.names.get(column_ndx).map_or(StringData::NULL, |name| StringData { data: name.as_ptr(), size: name.len() })
+        self.names.get(column_ndx).map_or(StringData::NULL, StringData::of)
     }
 
     /// `rename_column(column_ndx, name)`
     pub(crate) fn rename_column(&mut self, column_ndx: usize, name: StringData) {
-        self.names.set(column_ndx, name); // Throws
+        self.names.set(column_ndx, text(name)); // Throws
     }
 
     /// `get_column_index(name)`
     pub(crate) fn column_ndx(&self, name: StringData) -> Option<usize> {
-        self.names.find_first(name)
+        self.names.find(text(name), 0..self.names.len())
     }
 
     /// `Spec(alloc)`: detached arrays.
@@ -115,8 +110,8 @@ impl Spec {
         unsafe {
             Array::construct(&raw mut (*this).top, alloc);
             let parent = (*this).top.as_mut_ptr().as_array_parent();
-            ArrayStringShort::construct(&raw mut (*this).names, alloc);
-            (*this).names.0.as_mut_ptr().set_parent(parent, 1);
+            (&raw mut (*this).names).write(ShortTexts::new(alloc, false));
+            (*this).names.root_mut().set_parent((parent, 1));
             for (array, ndx) in [
                 (&raw mut (*this).types, 0),
                 (&raw mut (*this).attr, 2),
@@ -181,7 +176,7 @@ pub unsafe extern "C" fn spec_init_mem(this: &mut Spec, mem: MemRef) {
     unsafe {
         this.top.as_mut_ptr().init_from_mem(mem);
         this.types.as_mut_ptr().init_from_parent();
-        this.names.0.as_mut_ptr().init_from_parent();
+        this.names.root_mut().as_mut_ptr().init_from_parent();
         this.attr.as_mut_ptr().init_from_parent();
         match this.top.get_ref(ENUM_KEYS_NDX) {
             0 => this.enumkeys.detach(),
@@ -247,13 +242,13 @@ pub extern "C-unwind" fn insert_column(
     if name.size > L::Table_max_column_name_length {
         throw_invalid_name(c"Name too long: %1", name);
     }
-    if this.names.find_first(name).is_some() {
+    if this.column_ndx(name).is_some() {
         throw_invalid_name(c"Property name in use: %1", name);
     }
 
     let backlink = i64::from(r#type) == L::col_type_BackLink;
     if !backlink {
-        this.names.insert(column_ndx, name); // Throws
+        this.names.insert(column_ndx, text(name)); // Throws
         this.num_public_columns += 1;
     }
 

@@ -15,23 +15,20 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::cell::Cell;
+use core::cell::{Cell, OnceCell};
 use core::cmp::Ordering;
 use core::ffi::CStr;
-use core::ptr::null_mut;
 use std::sync::{Arc, Weak};
 
 use crate::error::noexcept;
-use crate::abi::array::{Array, ArrayCell};
+use crate::abi::array::ArrayCell;
 use crate::abi::layout as L;
-use crate::bplustree::{base_create, base_init_from_ref, TreeRef};
-use crate::bpt::{with_tree, Bpt, Tree};
-use crate::collection::base::{CollectionBaseImpl, CollectionParent, CollectionType, TreeCell, UpdateStatus};
+use crate::btree::{BTree, Element};
+use crate::collection::base::{CollectionBaseImpl, CollectionParent, CollectionType, UpdateStatus};
 use crate::collection::out_of_bounds;
 use crate::collection_parent::elem::{Elem, MixE, StrE, I64};
-use crate::cxx::operator_delete;
 use crate::error_codes::code;
-use crate::libstdcxx::{CxxBox, StdVec};
+use crate::libstdcxx::StdVec;
 use crate::lst::key::KeyE;
 use crate::lst::mixed::{is_collection, typed_link, unresolved_to_null, validate_link};
 use crate::obj::{checked_update_if_needed, CascadeState, Obj, MODE_STRONG};
@@ -57,48 +54,14 @@ const TYPE_HAS_REFS: i32 = 2;
 const TOP_KEYS: usize = 0;
 const TOP_VALUES: usize = 1;
 
-/// A `std::unique_ptr<Array>`
-struct TopCell(Cell<*mut ArrayCell>);
-
-impl TopCell {
-    const fn new() -> Self {
-        TopCell(Cell::new(null_mut()))
-    }
-
-    fn get(&self) -> Option<&ArrayCell> {
-        // SAFETY: if the array is not null, it is constructed.
-        unsafe { self.0.get().as_ref() }
-    }
-
-    fn reset(&self, top: *mut ArrayCell) {
-        let old = self.0.replace(top);
-        if !old.is_null() {
-            // SAFETY: this owned the array, and does not have it any more. The destructor of an array
-            // does nothing.
-            unsafe { operator_delete(old.cast(), size_of::<Array>()) }
-        }
-    }
-}
-
-impl Drop for TopCell {
-    fn drop(&mut self) {
-        self.reset(null_mut());
-    }
-}
-
 /// `Dictionary`: the accessor for one.
 ///
 /// A string or binary from the dictionary points into the file, so its data is readable until the
 /// dictionary changes. The dictionary must stay in place from when it is used first.
 pub(crate) struct Dictionary {
     state: CollectionBaseImpl,
-    /// The trees are those of the last time that the dictionary was attached. The parent of both is `top`.
-    values: TreeCell<MixE>,
-    str_keys: TreeCell<StrE>,
-    int_keys: TreeCell<I64>,
-    /// Null if the dictionary is not attached.
-    top: TopCell,
-    /// Which of the trees of keys is used.
+    /// The dictionary is attached if this is there and attached.
+    nodes: OnceCell<Nodes>,
     key_type: Cell<i32>,
     /// How deep the dictionary is nested.
     level: u8,
@@ -106,18 +69,85 @@ pub(crate) struct Dictionary {
     weak_self: Weak<Dictionary>,
 }
 
+/// The top array and the two trees, which have it as their parent. They stay in their place.
+struct Nodes {
+    top: Box<ArrayCell>,
+    keys: Keys,
+    values: BTree<MixE>,
+}
+
+impl Nodes {
+    /// # Safety
+    /// `alloc` must be a valid allocator that outlives this.
+    unsafe fn new(alloc: *const u8, key_type: i32) -> Self {
+        // SAFETY: same contract. The array lives as long as the trees, and has these slots when they are used.
+        unsafe {
+            let top = Box::new(ArrayCell::new(alloc));
+            let parent = top.as_array_parent();
+            let values = BTree::new(alloc);
+            values.set_parent(parent, TOP_VALUES);
+            let keys = if key_type == data_type::INT {
+                let keys = BTree::new(alloc);
+                keys.set_parent(parent, TOP_KEYS);
+                Keys::Int(keys)
+            } else {
+                let keys = BTree::new(alloc);
+                keys.set_parent(parent, TOP_KEYS);
+                Keys::Str(keys)
+            };
+            Nodes { top, keys, values }
+        }
+    }
+
+    fn detach(&self) {
+        self.top.detach();
+        self.values.detach();
+        match &self.keys {
+            Keys::Str(keys) => keys.detach(),
+            Keys::Int(keys) => keys.detach(),
+        }
+    }
+
+    /// Attaches the nodes to the dictionary at `ref`.
+    ///
+    /// # Safety
+    /// `ref` must be that of a dictionary with this type of keys in the allocator.
+    unsafe fn init_from_ref(&self, r#ref: usize) {
+        // SAFETY: same contract.
+        unsafe {
+            self.top.init_from_ref(r#ref);
+            match &self.keys {
+                Keys::Str(keys) => keys.init_from_parent(),
+                Keys::Int(keys) => keys.init_from_parent(),
+            };
+            self.values.init_from_parent();
+        }
+    }
+
+    /// Makes a dictionary without entries.
+    fn create(&self) {
+        self.detach();
+        self.top.create(TYPE_HAS_REFS, false, 2, 0); // Throws
+        self.values.create(); // Throws
+        match &self.keys {
+            Keys::Str(keys) => keys.create(), // Throws
+            Keys::Int(keys) => keys.create(), // Throws
+        }
+        self.top.update_parent(); // Throws
+    }
+}
+
 /// The tree of keys.
-#[derive(Clone, Copy)]
-enum Keys<'a> {
-    Str(Tree<'a, StrE>),
-    Int(Tree<'a, I64>),
+enum Keys {
+    Str(BTree<StrE>),
+    Int(BTree<I64>),
 }
 
 /// `std::lower_bound`: the first index whose key is not less than `key`.
 ///
 /// # Safety
 /// The data of a string must be readable.
-unsafe fn lower_bound<E: Bpt>(keys: Tree<'_, E>, key: E::V) -> usize {
+unsafe fn lower_bound<E: Element>(keys: &BTree<E>, key: E::V) -> usize {
     let mut first = 0;
     let mut len = keys.len();
     while len > 0 {
@@ -134,17 +164,15 @@ unsafe fn lower_bound<E: Bpt>(keys: Tree<'_, E>, key: E::V) -> usize {
     first
 }
 
-impl<'a> Keys<'a> {
-    fn tree(self) -> TreeRef<'a> {
-        let tree = match self {
-            Keys::Str(keys) => keys.as_ptr(),
-            Keys::Int(keys) => keys.as_ptr(),
-        };
-        // SAFETY: this is the tree of keys.
-        unsafe { TreeRef::from_ptr(tree) }
+impl Keys {
+    fn len(&self) -> usize {
+        match self {
+            Keys::Str(keys) => keys.len(),
+            Keys::Int(keys) => keys.len(),
+        }
     }
 
-    fn get(self, ndx: usize) -> Mixed {
+    fn get(&self, ndx: usize) -> Mixed {
         // Throws
         match self {
             Keys::Str(keys) => StrE::to_mixed(keys.get(ndx)),
@@ -156,7 +184,7 @@ impl<'a> Keys<'a> {
     ///
     /// # Safety
     /// The data of a string must be readable.
-    unsafe fn lower_bound(self, key: &Mixed) -> usize {
+    unsafe fn lower_bound(&self, key: &Mixed) -> usize {
         // SAFETY: same contract.
         unsafe {
             match self {
@@ -168,7 +196,7 @@ impl<'a> Keys<'a> {
 
     /// # Safety
     /// As for [`lower_bound`](Self::lower_bound). The data must not be in the tree.
-    unsafe fn insert(self, ndx: usize, key: &Mixed) {
+    unsafe fn insert(&self, ndx: usize, key: &Mixed) {
         // SAFETY: same contract.
         unsafe {
             match self {
@@ -178,7 +206,7 @@ impl<'a> Keys<'a> {
         }
     }
 
-    fn erase(self, ndx: usize) {
+    fn erase(&self, ndx: usize) {
         // Throws
         match self {
             Keys::Str(keys) => keys.erase(ndx),
@@ -229,10 +257,7 @@ impl Dictionary {
     fn from_state(state: CollectionBaseImpl, level: u8) -> Self {
         Dictionary {
             state,
-            values: TreeCell::new(),
-            str_keys: TreeCell::new(),
-            int_keys: TreeCell::new(),
-            top: TopCell::new(),
+            nodes: OnceCell::new(),
             key_type: Cell::new(data_type::STRING),
             level,
             weak_self: Weak::new(),
@@ -311,11 +336,8 @@ impl Dictionary {
         // SAFETY: same contract.
         unsafe { dictionary.state.set_allocator(alloc) };
         let dictionary = &dictionary;
-        dictionary.new_top(); // Throws
         // SAFETY: same contract.
-        unsafe { dictionary.top().as_ptr().init_from_ref(r#ref) };
-        dictionary.new_trees(); // Throws
-        dictionary.init_trees_from_parent(); // Throws
+        unsafe { dictionary.nodes.get_or_init(|| Nodes::new(alloc, data_type::STRING)).init_from_ref(r#ref) };
         f(dictionary) // Throws
     }
 
@@ -360,67 +382,32 @@ impl Dictionary {
 
 /// The state of the accessor.
 impl Dictionary {
+    fn nodes(&self) -> &Nodes {
+        self.nodes.get().expect("the dictionary was attached")
+    }
+
     /// `*m_dictionary_top`
     fn top(&self) -> &ArrayCell {
-        self.top.get().expect("the dictionary has a top array")
+        &self.nodes().top
     }
 
-    fn is_top_attached(&self) -> bool {
-        self.top.get().is_some_and(ArrayCell::is_attached)
+    fn is_attached(&self) -> bool {
+        self.nodes.get().is_some_and(|nodes| nodes.top.is_attached())
     }
 
-    /// Detaches the dictionary.
-    fn drop_top(&self) {
-        self.top.reset(null_mut());
-    }
-
-    /// `m_dictionary_top = std::make_unique<Array>(get_alloc())`
-    fn new_top(&self) {
-        let alloc = self.base().allocator(); // Throws
-        // SAFETY: this constructs an array. The allocator is alive as long as the dictionary is used.
-        let top = unsafe { CxxBox::construct(|this: *mut ArrayCell| Array::construct(this.cast(), alloc)) }; // Throws
-        self.top.reset(top.into_raw());
-    }
-
-    /// Makes both trees, with the new top array as their parent.
-    fn new_trees(&self) {
-        // Throws
-        if self.key_type.get() == data_type::INT {
-            self.int_keys.reset();
-            self.int_keys.ensure(self.base());
-        } else {
-            self.str_keys.reset();
-            self.str_keys.ensure(self.base());
-        }
-        self.values.reset();
-        self.values.ensure(self.base());
-        let top = self.top().as_array_parent();
-        // SAFETY: the array lives as long as the trees are used, and has these slots.
-        unsafe {
-            self.keys().tree().set_parent(top, TOP_KEYS);
-            self.values.tree_ref().set_parent(top, TOP_VALUES);
+    fn detach(&self) {
+        if let Some(nodes) = self.nodes.get() {
+            nodes.detach();
         }
     }
 
-    fn init_trees_from_parent(&self) {
-        // SAFETY: the top array has the refs of such trees.
-        unsafe {
-            self.keys().tree().init_from_parent(); // Throws
-            self.values.tree_ref().init_from_parent(); // Throws
-        }
-    }
-
-    fn keys(&self) -> Keys<'_> {
-        match self.key_type.get() {
-            data_type::STRING => Keys::Str(self.str_keys.get()),
-            data_type::INT => Keys::Int(self.int_keys.get()),
-            _ => unreachable!("the keys are strings or integers"),
-        }
+    fn keys(&self) -> &Keys {
+        &self.nodes().keys
     }
 
     /// `*m_values`
-    fn values(&self) -> Tree<'_, MixE> {
-        self.values.get()
+    fn values(&self) -> &BTree<MixE> {
+        &self.nodes().values
     }
 
     /// `init_from_parent(allow_create)`. If this throws, the dictionary is detached.
@@ -428,35 +415,31 @@ impl Dictionary {
         struct DetachOnUnwind<'a>(&'a Dictionary);
         impl Drop for DetachOnUnwind<'_> {
             fn drop(&mut self) {
-                self.0.drop_top();
+                self.0.detach();
             }
         }
         self.base().update_content_version(); // Throws
         let detach = DetachOnUnwind(self);
         let r#ref = self.base().collection_ref(); // Throws
-        if (r#ref != 0 || allow_create) && self.top.get().is_none() {
-            self.new_top(); // Throws
-            // SAFETY: the dictionary outlives its array.
-            unsafe { self.top().set_parent(self.base().array_parent(), 0) };
-            self.new_trees(); // Throws
+        if r#ref == 0 && !allow_create {
+            return UpdateStatus::Detached;
         }
-        let status = if r#ref != 0 {
-            // SAFETY: this is the ref of the top array of a dictionary.
-            unsafe { self.top().as_ptr().init_from_ref(r#ref) };
-            self.init_trees_from_parent(); // Throws
-            UpdateStatus::Updated
-        } else if allow_create {
-            self.top().create(TYPE_HAS_REFS, false, 2, 0); // Throws
-            base_create(self.values.tree_ref()); // Throws
-            base_create(self.keys().tree()); // Throws
-            self.top().update_parent(); // Throws
-            UpdateStatus::Updated
+        let nodes = self.nodes.get_or_init(|| {
+            // SAFETY: the allocator is that of the table, which outlives the dictionary. The parent is in the dictionary.
+            unsafe {
+                let nodes = Nodes::new(self.base().allocator(), self.key_type.get()); // Throws
+                nodes.top.set_parent(self.base().array_parent(), 0);
+                nodes
+            }
+        });
+        if r#ref != 0 {
+            // SAFETY: this is the ref of a dictionary.
+            unsafe { nodes.init_from_ref(r#ref) }
         } else {
-            self.drop_top();
-            UpdateStatus::Detached
-        };
+            nodes.create(); // Throws
+        }
         core::mem::forget(detach);
-        status
+        UpdateStatus::Updated
     }
 
     /// `do_update_if_needed(allow_create)`
@@ -464,10 +447,10 @@ impl Dictionary {
         // Throws
         match self.base().update_status() {
             UpdateStatus::Detached => {
-                self.drop_top();
+                self.detach();
                 UpdateStatus::Detached
             }
-            UpdateStatus::NoChange if self.is_top_attached() => UpdateStatus::NoChange,
+            UpdateStatus::NoChange if self.is_attached() => UpdateStatus::NoChange,
             _ => self.init_from_parent(allow_create), // Throws
         }
     }
@@ -524,38 +507,20 @@ impl Dictionary {
         (self.key(ndx), self.value(ndx)) // Throws
     }
 
-    /// Runs `f` with a tree of its own for one of the two trees, if the dictionary has a value.
-    fn with_new_tree<E: Bpt>(&self, slot: usize, f: impl FnOnce(Tree<'_, E>)) {
+    /// `for_all_keys<StringData>(f)`, for a dictionary whose keys are strings.
+    pub(crate) fn for_each_string_key(&self, f: impl FnMut(Mixed)) {
         // Throws
         if self.update() {
-            let r#ref = self.top().get_ref(slot);
-            // SAFETY: the callers give the class of the tree that is in this slot.
-            unsafe { with_tree(self.base().allocator(), |tree| base_init_from_ref(tree, r#ref), f) }
+            self.for_each_string_key_attached(f); // Throws
         }
-    }
-
-    /// `for_all_keys<StringData>(f)`, for a dictionary whose keys are strings.
-    ///
-    /// # Safety
-    /// `f` must not change the dictionary.
-    pub(crate) unsafe fn for_each_string_key(&self, mut f: impl FnMut(Mixed)) {
-        // SAFETY: same contract.
-        self.with_new_tree::<StrE>(TOP_KEYS, |keys| unsafe { keys.for_each(|key, _| f(StrE::to_mixed(key))) })
     }
 
     /// As [`for_each_string_key`](Self::for_each_string_key), for a dictionary that [`with_ref`](Self::with_ref)
     /// attached: it has no owner to update from.
-    ///
-    /// # Safety
-    /// As for `for_each_string_key`.
-    pub(crate) unsafe fn for_each_string_key_attached(&self, mut f: impl FnMut(Mixed)) {
-        let r#ref = self.top().get_ref(TOP_KEYS);
-        // SAFETY: same contract. The keys of such a dictionary are strings, in the tree of this slot.
-        unsafe {
-            with_tree::<StrE, _>(self.base().allocator(), |tree| base_init_from_ref(tree, r#ref), |keys| {
-                keys.for_each(|key, _| f(StrE::to_mixed(key)))
-            })
-        } // Throws
+    pub(crate) fn for_each_string_key_attached(&self, mut f: impl FnMut(Mixed)) {
+        // SAFETY: this is the tree of keys. It gets an accessor of its own, so `f` can use the dictionary.
+        let keys = unsafe { BTree::<StrE>::at(self.base().allocator(), self.top().get_ref(TOP_KEYS)) }; // Throws
+        keys.for_each(|key, _| f(StrE::to_mixed(key))); // Throws
     }
 
     fn check_index(&self, message: &CStr, ndx: usize) {
@@ -589,7 +554,7 @@ impl Dictionary {
     /// The data of a string or binary in `value` must be readable.
     pub(crate) unsafe fn find_first(&self, value: Mixed) -> Option<usize> {
         // SAFETY: same contract.
-        self.update().then(|| unsafe { self.values().find_first(value) }).flatten() // Throws
+        self.update().then(|| unsafe { self.values().find(value) }).flatten() // Throws
     }
 
     fn find_link(&self, link: ObjLink) -> Option<usize> {
@@ -604,7 +569,7 @@ impl Dictionary {
     /// The data of a string in `key` must be readable. The dictionary must be attached.
     unsafe fn key_slot(&self, key: &Mixed) -> (usize, Mixed) {
         let keys = self.keys();
-        let len = keys.tree().len();
+        let len = keys.len();
         if len == 0 || !key.is_type(self.key_type()) {
             return (len, Mixed::NULL);
         }
@@ -745,7 +710,7 @@ impl Dictionary {
         unsafe { validate_key(&key) }; // Throws
         self.ensure_created(); // Throws
         let value = self.check_link(table, value); // Throws
-        if self.top.get().is_none() {
+        if !self.is_attached() {
             throw_stale(b"Stale dictionary");
         }
         // SAFETY: same contract. The dictionary is attached.
@@ -884,8 +849,10 @@ impl Dictionary {
         let recurse = self.remove_backlinks(&mut state); // Throws
         // SAFETY: the array is not used again.
         unsafe { self.top().as_ptr().destroy_deep() };
-        self.drop_top();
+        self.detach();
         self.base().set_collection_ref(0); // Throws
+        // C++ does not do this, so that other accessors of the dictionary go on with the freed nodes.
+        self.base().bump_content_version(); // Throws
         if recurse {
             remove_recursive(self.base().table(), &mut state); // Throws
         }

@@ -14,8 +14,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::abi::layout as L;
-use crate::bplustree::TreeRef;
-use crate::bpt::Tree;
+use crate::btree::BTree;
 use crate::collection::base::CollectionBase;
 use crate::collection::check_for_last_unresolved;
 use crate::collection_parent::check_column_type_mixed;
@@ -137,8 +136,7 @@ impl Set<KeyE> {
 
     /// `m_tree->set_context_flag(has_unresolved)`
     fn set_has_unresolved(&self, has_unresolved: bool) {
-        // SAFETY: the tree is one of this type.
-        unsafe { TreeRef::from_ptr(self.tree().as_ptr()) }.set_context_flag(has_unresolved);
+        self.tree().set_context_flag(has_unresolved);
     }
 }
 
@@ -158,8 +156,7 @@ impl SetElem for KeyE {
         let old_key = set.get(ndx); // Throws
         erase_link(set, ndx, set.link_to(old_key)); // Throws
         if is_unresolved(old_key) {
-            // SAFETY: the tree is one of keys.
-            unsafe { check_for_last_unresolved(set.tree().as_ptr()) } // Throws
+            check_for_last_unresolved(set.tree()) // Throws
         }
     }
     fn do_clear(set: &Set<Self>) {
@@ -217,7 +214,7 @@ impl Set<MixE> {
         let mut first_binary = start;
         for ndx in start..len {
             if has_type(&ndx, data_type::STRING) {
-                let tree: Tree<'_, MixE> = self.tree();
+                let tree: &BTree<MixE> = self.tree();
                 // SAFETY: null has no data.
                 unsafe { tree.insert(first_binary, Mixed::NULL) }; // Throws
                 tree.swap(ndx + 1, first_binary); // Throws

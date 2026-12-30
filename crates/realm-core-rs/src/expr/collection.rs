@@ -8,8 +8,7 @@ use super::operators::{SizeOf, SizeOperator};
 use super::property::table_of;
 use super::*;
 use crate::abi::decimal::Decimal128;
-use crate::bplustree::base_init_from_ref;
-use crate::bpt::{with_tree, Bpt, Tree};
+use crate::btree::{BTree, Element};
 use crate::collection_parent::elem::{self as ce, Agg, SumKind};
 use crate::dictionary::Dictionary;
 use crate::libstdcxx::StdVec;
@@ -74,26 +73,22 @@ trait List {
     fn accumulate(&self, op: &mut Accumulator);
 }
 
-impl<E: Bpt> List for Tree<'_, E> {
+impl<E: Element> List for BTree<E> {
     fn len(&self) -> usize {
-        Tree::len(*self)
+        BTree::len(self)
     }
 
     fn get(&self, ndx: usize) -> Mixed {
-        E::to_mixed(Tree::get(*self, ndx)) // Throws
+        E::to_mixed(BTree::get(self, ndx)) // Throws
     }
 
     fn accumulate(&self, op: &mut Accumulator) {
-        let size = Tree::len(*self);
-        // `for (unsigned j = 0; j < s; j++)`
-        let mut j: u32 = 0;
-        while (j as usize) < size {
-            let v = Tree::get(*self, j as usize); // Throws
+        // Throws
+        self.for_each(|v, _| {
             if !E::is_null(&v) {
                 op.accumulate::<E>(&v);
             }
-            j = j.wrapping_add(1);
-        }
+        });
     }
 }
 
@@ -101,7 +96,7 @@ impl<E: Bpt> List for Tree<'_, E> {
 fn with_list<R>(storage: Storage, alloc: *const u8, r#ref: usize, f: impl FnOnce(&dyn List) -> R) -> R {
     macro_rules! go {
         ($E:ty) => {
-            with_tree::<$E, R>(alloc, |tree| base_init_from_ref(tree, r#ref), |tree| f(&tree))
+            f(&BTree::<$E>::at(alloc, r#ref))
         };
     }
     // SAFETY: the allocator is that of the table with the column, and the ref that of a list of the storage type
@@ -195,7 +190,7 @@ impl Accumulator {
         Accumulator { op, kind, best: None, total, count: 0 }
     }
 
-    fn accumulate<E: Bpt>(&mut self, v: &E::V) {
+    fn accumulate<E: Element>(&mut self, v: &E::V) {
         self.add(E::agg(v), || E::to_mixed(*v));
     }
 
@@ -321,7 +316,6 @@ impl ListBase {
     /// The value of the column in a linked object: the ref of its collection.
     fn ref_of(&self, key: i64) -> i64 {
         let obj = self.target().clusters.get(key); // Throws
-        // A collection column holds refs, and is never null.
         obj.int_field(crate::col_key::col_index(self.column) as u32) // Throws
     }
 
@@ -1079,14 +1073,12 @@ impl Subexpr for DictionaryKeys {
     fn evaluate(&mut self, index: &mut Index, destination: &mut Values) {
         let set_keys = |dictionary: &Dictionary, by_ref: bool, destination: &mut Values| {
             let mut keys = Vec::new();
-            // SAFETY: this does not change the dictionary. One of a ref alone has no owner to update from.
-            unsafe {
-                if by_ref {
-                    dictionary.for_each_string_key_attached(|key| keys.push(key))
-                } else {
-                    dictionary.for_each_string_key(|key| keys.push(key))
-                }
-            }; // Throws
+            // One of a ref alone has no owner to update from.
+            if by_ref {
+                dictionary.for_each_string_key_attached(|key| keys.push(key)) // Throws
+            } else {
+                dictionary.for_each_string_key(|key| keys.push(key)) // Throws
+            }
             destination.init(true, keys.len()); // Throws
             for (n, key) in keys.into_iter().enumerate() {
                 destination.set(n, key);

@@ -232,7 +232,7 @@ fn is_const(side: &dyn Subexpr) -> bool {
 impl Compare {
     pub(crate) fn new(cond: Condition, left: Box<dyn Subexpr>, right: Box<dyn Subexpr>) -> Self {
         let (left_const, right_const) = (is_const(&*left), is_const(&*right));
-        assert!(!(left_const && right_const));
+        // Both can be: `property.@type` is a constant. C++ has an assertion against that only in debug builds.
         Compare {
             cond,
             left,

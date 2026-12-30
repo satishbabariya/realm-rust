@@ -78,8 +78,7 @@ impl Subexpr for LinkCount {
         let col = self.column_key;
         for (i, key) in links.into_iter().enumerate() {
             let obj = table.clusters.get(key); // Throws
-            // The column is a link, a collection or a backlink column of the target table: its values are integers
-            // or refs, and never null.
+            // The values of a link, collection or backlink column are integers or refs, and never null.
             let val = obj.int_field(crate::col_key::col_index(col) as u32); // Throws
             let size = if col_type(col) == COL_TYPE_LINK && !is_collection(col) {
                 usize::from(val != 0) // A single link

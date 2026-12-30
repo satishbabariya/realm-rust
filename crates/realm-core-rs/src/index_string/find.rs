@@ -82,7 +82,7 @@ impl Method {
 
 /// The result is `list[start..end]`.
 fn found_range(result: &mut InternalFindResult, list: &KeyList, start: usize, end: usize) -> i64 {
-    *result = InternalFindResult { payload: list.get_ref() as i64, start_ndx: start, end_ndx: end };
+    *result = InternalFindResult { payload: list.node_ref() as i64, start_ndx: start, end_ndx: end };
     FindRes::Column as i64
 }
 
@@ -204,8 +204,7 @@ unsafe fn index_string(
             }
             // List of row indices with common prefix up to this point, in sorted order.
             Entry::List(r) => {
-                int_col!(list, alloc, r);
-                let list = KeyList::new(list.raw());
+                let list = KeyList::at(alloc, r);
                 if column.full_word {
                     from_list_full_word(method, result, &list)
                 } else {
@@ -283,7 +282,7 @@ pub unsafe fn index_string_find_all(
 fn push_matches(value: &Value, result: &mut StdVec<i64>, list: &KeyList, column: &ClusterColumn) {
     if column.full_word {
         result.reserve(list.len()); // Throws
-        list.iter().for_each(|key| result.push(key));
+        list.for_each(|key, _| result.push(key));
         return;
     }
     if let Some(start) = find_match(column, value, list) {
@@ -314,8 +313,7 @@ pub unsafe fn index_string_all(
             Some(Entry::Object(key)) if column.full_word || column.value(key) == value => result.push(key), // Throws
             // List of row indices with common prefix up to this point, in sorted order.
             Some(Entry::List(r)) => {
-                int_col!(list, alloc, r);
-                push_matches(&value, result, &KeyList::new(list.raw()), column); // Throws
+                push_matches(&value, result, &KeyList::at(alloc, r), column); // Throws
             }
             _ => {}
         }
@@ -392,14 +390,14 @@ fn push_matches_ins(upper_value: Option<&[u8]>, result: &mut StdVec<i64>, list: 
     if first == column.value(list.get(list.len() - 1)) {
         if has_match(first) {
             result.reserve(result.len() + list.len()); // Throws
-            list.iter().for_each(|key| result.push(key));
+            list.for_each(|key, _| result.push(key));
         }
         return;
     }
 
     // special case for very long strings, where they might have a common prefix and end up in the
     // same subindex column, but still not be identical
-    for key in list.iter() {
+    for key in list.to_vec() {
         if has_match(column.value(key)) {
             result.push(key); // Throws
         }
@@ -501,8 +499,7 @@ pub unsafe fn index_string_all_ins(
             // List of row indices with common prefix up to this point, in sorted order.
             // SAFETY: the list is attached, and stays in place.
             Some(Entry::List(r)) => unsafe {
-                int_col!(list, alloc, r);
-                push_matches_ins(upper_value.as_bytes(), result, &KeyList::new(list.raw()), column); // Throws
+                push_matches_ins(upper_value.as_bytes(), result, &KeyList::at(alloc, r), column); // Throws
             },
             Some(Entry::Index(index)) => {
                 search_list.add_all_for_level(index.header, string_offset + S_INDEX_KEY_LENGTH); // Throws
@@ -555,8 +552,7 @@ unsafe fn insert_all_below(alloc: *const u8, result: *mut KeySet, slot: i64) {
                 }
             }
             Entry::List(r) => {
-                int_col!(list, alloc, r);
-                list.for_all(|key| insert_key(result, key)); // Throws
+                KeyList::at(alloc, r).for_each(|key, _| insert_key(result, key)); // Throws
             }
         }
     }
@@ -664,10 +660,7 @@ pub(super) unsafe fn has_duplicate_values(node: Node, alloc: *const u8, column: 
             match Entry::new(alloc, slot) {
                 Entry::Object(_) => false,
                 Entry::Index(index) => has_duplicate_values(index, alloc, column),
-                Entry::List(r) => {
-                    int_col!(list, alloc, r);
-                    list_has_duplicates(&KeyList::new(list.raw()), column)
-                }
+                Entry::List(r) => list_has_duplicates(&KeyList::at(alloc, r), column),
             }
         }
     })

@@ -728,6 +728,15 @@ impl<'a> NodeView<'a> {
 pub struct ArrayCell(UnsafeCell<Array>);
 
 impl ArrayCell {
+    /// An accessor that is not attached.
+    ///
+    /// # Safety
+    /// `alloc` must be a valid allocator that outlives the accessor.
+    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
+        // SAFETY: same contract.
+        ArrayCell(UnsafeCell::new(unsafe { Array::new(alloc) }))
+    }
+
     /// The handle for the `unsafe` operations.
     #[inline]
     pub(crate) fn as_ptr(&self) -> ArrayPtr {
@@ -965,19 +974,6 @@ impl ArrayCell {
         assert!(self.is_attached() && len <= self.len());
         // SAFETY: the array is attached and has this many elements.
         unsafe { self.as_ptr().truncate(len) } // Throws
-    }
-
-    /// `get_context_flag()`. The array must be attached.
-    pub(crate) fn context_flag(&self) -> bool {
-        assert!(self.is_attached());
-        self.array().m_context_flag
-    }
-
-    /// `set_context_flag(value)`. The array must be attached.
-    pub(crate) fn set_context_flag(&self, value: bool) {
-        assert!(self.is_attached());
-        // SAFETY: the array is attached.
-        unsafe { self.as_ptr().set_context_flag(value) } // Throws
     }
 
     /// `get_mem()`: where the node is. The array must be attached.
@@ -1434,16 +1430,6 @@ impl ArrayPtr {
         unsafe { self.header_mut() }.set_size(value);
     }
 
-    /// `Array::get_context_flag()`
-    ///
-    /// # Safety
-    /// Needs an attached array.
-    #[inline]
-    pub unsafe fn get_context_flag(self) -> bool {
-        // SAFETY: same contract.
-        unsafe { self.context_flag_field() }
-    }
-
     /// `Array::set_context_flag(bool)`
     ///
     /// # Safety
@@ -1575,17 +1561,6 @@ impl ArrayPtr {
     pub unsafe fn init_from_parent(self) {
         // SAFETY: same contract.
         unsafe { self.init_from_ref(self.get_ref_from_parent()) }
-    }
-
-    /// `size_t Array::blob_size() const noexcept`
-    ///
-    /// # Safety
-    /// Needs an attached array. If its context flag is set, its elements must be
-    /// valid refs.
-    #[inline]
-    pub unsafe fn blob_size(self) -> usize {
-        // SAFETY: same contract.
-        unsafe { crate::array::blob_size(self.0) }
     }
 
     /// `void Array::init_from_mem(MemRef) noexcept`

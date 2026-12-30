@@ -1,5 +1,7 @@
 //! `ArrayFixedBytes` and `ArrayFixedBytesNull`: values of `N` bytes, which are those of an `ObjectId` or a `UUID`.
 
+use core::ops::Range;
+
 use super::child::Accessor;
 use crate::abi::array::Array;
 use crate::abi::layout as L;
@@ -86,6 +88,15 @@ where
         dst.0.alloc(blocks::payload_len(N, dst_len + len - ndx), 1); // Throws
         blocks::append::<N>(dst.0.payload_mut(), dst_len, self.0.payload(), ndx..len);
         self.truncate(ndx); // Throws
+    }
+
+    /// The first element of `range` that is `value`.
+    pub(crate) fn find(&self, value: Option<[u8; N]>, mut range: Range<usize>) -> Option<usize> {
+        let payload = self.0.payload();
+        match value {
+            Some(_) => range.find(|&ndx| blocks::get(payload, ndx) == value),
+            None => blocks::find_null::<N>(payload, range),
+        }
     }
 }
 

@@ -31,8 +31,7 @@ impl Dictionary {
             };
             count += usize::from(number.is_some_and(|number| total.add(number)));
         };
-        // SAFETY: the function does not change the tree.
-        unsafe { self.values().for_each(visit) }; // Throws
+        self.values().for_each(visit); // Throws
         (total, count)
     }
 

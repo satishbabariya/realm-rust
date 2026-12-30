@@ -1,15 +1,11 @@
-//! `BPlusTree<ObjKey>` as an element type: the leaf is an
-//! `ArrayKeyNonNullable` (`ArrayKeyBase<0>`: keys stored as they are, unlike
-//! the cluster's `ArrayKey`, which stores `key + 1`). The list reaches
-//! the leaves through `bpt.rs`, as the inline members do.
+//! The keys of objects as elements of a list or set of links. They are stored as they are, unlike in the leaf of a cluster, which has
+//! `key + 1`.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cmp::Ordering;
 
-use crate::bpt::int_leaf;
-use crate::cluster::leaf::{Kind, Leaf};
 use crate::collection_parent::elem::Elem;
 use crate::collection_parent::M;
 use crate::types::data_type;
@@ -43,10 +39,3 @@ impl Elem for KeyE {
         m.int_val()
     }
 }
-
-int_leaf!(
-    KeyE,
-    Key,
-    |v| v,
-    |v| v
-);

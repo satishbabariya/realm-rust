@@ -19,9 +19,9 @@
 use core::ffi::CStr;
 
 use crate::abi::layout as L;
-use crate::bpt::{Bpt, Tree};
+use crate::btree::{BTree, Element};
 use crate::collection::base::{Aggregate, CollectionBase, CollectionBaseImpl, CollectionType, ListBase, TreeCell, UpdateStatus};
-use crate::collection::{do_init_from_parent, out_of_bounds};
+use crate::collection::out_of_bounds;
 use crate::collection_parent::elem::{self as el};
 use crate::collection_parent::M;
 use crate::dictionary::json::LinkPrinter;
@@ -70,7 +70,7 @@ fn throw_not_nullable(list: &dyn CollectionBase) -> ! {
 // The element types
 
 /// An element type of lists, except `Mixed`. The defaults are for a type that needs only the tree.
-pub(crate) trait LstE: Bpt + 'static {
+pub(crate) trait LstE: Element + 'static {
     /// `ColumnTypeTraits<T>::id`, which is also the type of the column.
     const DATA_TYPE: i32;
     /// Whether the column must be nullable, or `None` if both are allowed.
@@ -152,7 +152,7 @@ plain! {
 ///
 /// A string or binary value from the list points into the file, so its data is readable until the
 /// list changes. The list must stay in place from when it is used first.
-pub(crate) struct Lst<E: Bpt> {
+pub(crate) struct Lst<E: Element> {
     state: CollectionBaseImpl,
     tree: TreeCell<E>,
 }
@@ -196,13 +196,8 @@ impl<E: LstE> Lst<E> {
     }
 
     /// `*m_tree`
-    fn tree(&self) -> Tree<'_, E> {
+    fn tree(&self) -> &BTree<E> {
         self.tree.get()
-    }
-
-    /// `m_tree.get()`
-    fn tree_ptr(&self) -> *mut u8 {
-        self.tree.as_ptr()
     }
 
     /// `update_if_needed()`
@@ -210,7 +205,7 @@ impl<E: LstE> Lst<E> {
         // Throws
         match self.base().update_status() {
             UpdateStatus::Detached => {
-                self.tree.reset();
+                self.tree.detach();
                 UpdateStatus::Detached
             }
             UpdateStatus::NoChange if self.tree.is_attached() => UpdateStatus::NoChange,
@@ -227,15 +222,13 @@ impl<E: LstE> Lst<E> {
 
     /// `init_from_parent(allow_create)`
     fn init_from_parent(&self, allow_create: bool) -> UpdateStatus {
-        self.tree.ensure(self.base()); // Throws
         self.base().update_content_version(); // Throws
-        let r#ref = self.base().collection_ref(); // Throws
-        // SAFETY: the ref is 0 or that of a tree of this type.
-        unsafe { do_init_from_parent(self.tree.tree_ref(), r#ref, allow_create) } // Throws
+        // SAFETY: the ref is that of a list of this type, which stays in its place while it is used.
+        unsafe { self.tree.init(self.base(), allow_create) } // Throws
     }
 
     /// The tree, or `None` if the list is detached.
-    fn updated_tree(&self) -> Option<Tree<'_, E>> {
+    fn updated_tree(&self) -> Option<&BTree<E>> {
         // Throws
         (self.update_if_needed() != UpdateStatus::Detached).then(|| self.tree())
     }
@@ -245,7 +238,7 @@ impl<E: LstE> Lst<E> {
 impl<E: LstE> Lst<E> {
     /// `size()`
     pub(crate) fn len(&self) -> usize {
-        self.updated_tree().map_or(0, Tree::len) // Throws
+        self.updated_tree().map_or(0, BTree::len) // Throws
     }
 
     /// `do_get(ndx, msg)`
@@ -270,7 +263,7 @@ impl<E: LstE> Lst<E> {
     /// The data of a string or binary in `value` must be readable.
     pub(crate) unsafe fn find_first(&self, value: E::V) -> usize {
         // SAFETY: same contract.
-        self.updated_tree().and_then(|tree| unsafe { tree.find_first(value) }).unwrap_or(usize::MAX) // Throws
+        self.updated_tree().and_then(|tree| unsafe { tree.find(value) }).unwrap_or(usize::MAX) // Throws
     }
 
     /// `find_any(value)`

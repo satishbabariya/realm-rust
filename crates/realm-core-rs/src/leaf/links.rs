@@ -51,6 +51,18 @@ impl TypedLinks {
     pub(crate) fn move_to(&mut self, dst: &mut Self, ndx: usize) {
         self.0.move_to(&mut dst.0, 2 * ndx) // Throws
     }
+
+    pub(crate) fn find(&self, link: ObjLink) -> Option<usize> {
+        let [table, key] = encode(link);
+        let mut pos = 0;
+        loop {
+            pos = self.0.find(table, pos..self.0.len())?;
+            if pos % 2 == 0 && self.0.get(pos + 1) == key {
+                return Some(pos / 2);
+            }
+            pos += 1;
+        }
+    }
 }
 
 // SAFETY: these are the functions of the array.

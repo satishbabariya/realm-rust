@@ -2,12 +2,12 @@
 
 use super::path::{ColumnKey, Elem};
 use super::*;
-use crate::bpt::{with_tree, Tree};
-use crate::bplustree::TreeRef;
-use crate::leaf::Leaf;
+use crate::abi::array::Array;
+use crate::btree::BTree;
 use crate::cluster::Cluster;
 use crate::collection_parent::elem::{MixE, StrE};
 use crate::dictionary::Dictionary;
+use crate::leaf::Leaf;
 use crate::lst::key::KeyE;
 use crate::lst::lnk_lst::LnkLst;
 use crate::obj::Obj;
@@ -129,13 +129,10 @@ impl LinkMap {
 
     /// `set_cluster(cluster)`
     pub(crate) fn set_cluster(&mut self, cluster: &Cluster) {
+        let base = self.base_table();
         let col = self.keys[0].col;
-        if !matches!(self.link_types[0], COL_TYPE_LINK | COL_TYPE_BACKLINK) {
-            unreachable_code()
-        }
-        let mut leaf = self.leaf.take().unwrap_or_else(|| table(&self.base_table()).new_leaf(col));
-        cluster.attach_leaf(col, &mut leaf);
-        self.leaf = Some(leaf);
+        let leaf = self.leaf.insert(table(&base).new_leaf(col));
+        cluster.attach_leaf(col, leaf);
     }
 
     fn leaf(&self) -> &Leaf {
@@ -284,77 +281,53 @@ impl LinkMap {
         let col = key.col;
         let leaf = self.leaf();
         if is_collection(col) {
-            let alloc = table(&self.base_table()).allocator();
+            let r#ref = leaf.array().get_ref(row);
+            if r#ref == 0 {
+                return;
+            }
+            let alloc = leaf.array().allocator();
             if is_dictionary(col) {
-                let r = leaf.array().get_ref(row);
-                if r == 0 {
-                    return;
-                }
-                // SAFETY: (all of these) `r` is the ref of the dictionary of the object, in the file of the allocator.
-                // The arrays are made on the stack and only read.
-                unsafe {
-                    let mut top = crate::abi::array::stack_array(alloc);
-                    let top = top.ptr();
-                    top.init_from_ref(r);
-                    let attach = |tree: TreeRef<'_>, slot| {
-                        tree.set_parent(top.as_array_parent(), slot);
-                        tree.init_from_parent();
-                    };
-                    with_tree(alloc, |values| attach(values, 1), |values: Tree<'_, MixE>| {
-                        let range = if let Elem::Key(k) = &key.index {
-                            let k = Mixed::from_text(k).get_string();
-                            let find = |keys: Tree<'_, StrE>| keys.find_first(k);
-                            let Some(ndx) = with_tree(alloc, |keys| attach(keys, 0), find) else { return };
-                            ndx..ndx + 1
-                        } else {
-                            0..values.len()
-                        };
-                        for ndx in range {
-                            let m = values.get(ndx);
-                            if m.is_type(dt::TYPED_LINK) && !self.map_links_key(column + 1, m.link().key, f) {
-                                break;
-                            }
-                        }
-                    });
+                // SAFETY: the ref is that of the dictionary of the object, which has a tree of keys and one of values.
+                let (keys, values) = unsafe {
+                    let mut top = Array::new(alloc);
+                    top.init_from_ref(r#ref);
+                    (BTree::<StrE>::at(alloc, top.get_ref(0)), BTree::<MixE>::at(alloc, top.get_ref(1)))
+                };
+                let range = if let Elem::Key(k) = &key.index {
+                    // SAFETY: the text of the key is in this.
+                    let Some(ndx) = (unsafe { keys.find(Mixed::from_text(k).get_string()) }) else { return };
+                    ndx..ndx + 1
+                } else {
+                    0..values.len()
+                };
+                for ndx in range {
+                    let m = values.get(ndx);
+                    if m.is_type(dt::TYPED_LINK) && !self.map_links_key(column + 1, m.link().key, f) {
+                        break;
+                    }
                 }
             } else {
-                let r = leaf.array().get_ref(row);
-                if r != 0 {
-                    // SAFETY: the ref is that of the list of the object, in the file of the allocator.
-                    let attach = |tree: TreeRef<'_>| unsafe { crate::bplustree::base_init_from_ref(tree, r) };
-                    // SAFETY: the allocator is alive.
-                    unsafe { with_tree(alloc, attach, |links: Tree<'_, KeyE>| {
-                        let size = links.len();
-                        let (mut start, mut end) = (0, size);
-                        if let Elem::Index(ndx) = key.index {
-                            start = ndx;
-                            if start == NPOS {
-                                start = size.wrapping_sub(1);
-                            } else if start < size {
-                                end = start + 1;
-                            }
-                        }
-                        let mut t = start;
-                        while t < end {
-                            if !self.map_links_key(column + 1, links.get(t), f) {
-                                break;
-                            }
-                            t += 1;
-                        }
-                    }) };
+                // SAFETY: the ref is that of the list or set of the object.
+                let links = unsafe { BTree::<KeyE>::at(alloc, r#ref) };
+                let size = links.len();
+                let range = match key.index {
+                    Elem::Index(NPOS) => size.saturating_sub(1)..size,
+                    Elem::Index(ndx) if ndx < size => ndx..ndx + 1,
+                    Elem::Index(_) => 0..0,
+                    _ => 0..size,
+                };
+                for ndx in range {
+                    if !self.map_links_key(column + 1, links.get(ndx), f) {
+                        break;
+                    }
                 }
             }
         } else if ty == COL_TYPE_LINK {
-            // `ArrayKey::get` is the stored value minus one.
+            // The stored value is one more than the key.
             let key = leaf.array().get(row).wrapping_sub(1);
             self.map_links_key(column + 1, key, f);
         } else if ty == COL_TYPE_BACKLINK {
-            let backlinks = leaf.backlinks();
-            for t in 0..backlinks.count(row) {
-                if !self.map_links_key(column + 1, backlinks.key(row, t), f) {
-                    break;
-                }
-            }
+            leaf.backlinks().keys(row).iter().all(|&key| self.map_links_key(column + 1, key, f));
         } else {
             terminate_map_links()
         }

@@ -24,8 +24,6 @@ mod panic_abort;
 #[cfg(not(test))]
 mod cxx;
 #[cfg(not(test))]
-pub(crate) mod basic_array;
-#[cfg(not(test))]
 pub(crate) mod unique_function;
 pub(crate) mod callback_registry;
 pub(crate) mod shared_cell;
@@ -104,7 +102,7 @@ pub(crate) mod obj;
 #[cfg(not(test))]
 pub(crate) mod collection_parent;
 #[cfg(not(test))]
-pub(crate) mod bpt;
+pub(crate) mod btree;
 #[cfg(not(test))]
 pub(crate) mod thread;
 #[cfg(not(test))]
@@ -153,35 +151,7 @@ pub(crate) mod logger;
 #[cfg(not(test))]
 pub(crate) mod abi;
 #[cfg(not(test))]
-pub(crate) mod array_decimal128;
-#[cfg(not(test))]
-pub(crate) mod array_blob;
-#[cfg(not(test))]
-pub(crate) mod array_blobs_small;
-#[cfg(not(test))]
-pub(crate) mod array_timestamp;
-#[cfg(not(test))]
 pub(crate) mod array_unsigned;
-#[cfg(not(test))]
-pub(crate) mod array_fixed_bytes;
-#[cfg(not(test))]
-pub(crate) mod array_mixed;
-#[cfg(not(test))]
-pub(crate) mod array_blobs_big;
-#[cfg(not(test))]
-pub(crate) mod array_binary;
-#[cfg(not(test))]
-pub(crate) mod array_string_short;
-#[cfg(not(test))]
-pub(crate) mod array_string;
-#[cfg(not(test))]
-pub(crate) mod array_integer;
-#[cfg(not(test))]
-pub(crate) mod array_backlink;
-#[cfg(not(test))]
-pub(crate) mod int_tree;
-#[cfg(not(test))]
-pub(crate) mod bplustree;
 #[cfg(not(test))]
 pub(crate) mod node;
 #[cfg(not(test))]

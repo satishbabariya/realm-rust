@@ -22,7 +22,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use crate::abi::array::{Array, ArrayCell};
 use crate::abi::layout as L;
 use crate::alloc::WrappedAllocator;
-use crate::array_string_short::StringData;
+use crate::types::StringData;
 use crate::cluster_tree::ClusterTree;
 use crate::cxx::OnDrop;
 use crate::group::Group;
@@ -40,7 +40,6 @@ pub(crate) mod migrations;
 pub(crate) mod misc;
 pub(crate) mod nullability;
 pub(crate) mod objects;
-mod tree;
 
 core::arch::global_asm!(include_str!("table/rtti.s"), options(att_syntax));
 

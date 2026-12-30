@@ -23,18 +23,8 @@ unsafe fn lower_bound_int(array: ArrayPtr, value: i64) -> usize {
 }
 
 impl KeyList {
-    /// # Safety
-    /// No one else may use the nodes of the list. `ndx` must not be more than its length.
-    unsafe fn insert(&self, ndx: usize, key: i64) {
-        // SAFETY: same contract.
-        unsafe { self.0.insert(ndx, key) } // Throws
-    }
-
     /// Inserts a key for `value` in the group of keys from `lower`, which have that value.
-    ///
-    /// # Safety
-    /// As for [`insert`](Self::insert).
-    unsafe fn insert_duplicate(&self, column: &ClusterColumn, key: i64, value: &Value, lower: usize) {
+    fn insert_duplicate(&self, column: &ClusterColumn, key: i64, value: &Value, lower: usize) {
         // At this point there exists duplicates of this value, we need to
         // insert value beside it's duplicates so that rows are also sorted
         // in ascending order.
@@ -60,26 +50,18 @@ impl KeyList {
             }
             ndx
         };
-        // SAFETY: same contract. The position is in the group or at its end.
+        // SAFETY: a key has no data elsewhere.
         unsafe { self.insert(ndx, key) } // Throws
     }
 
     /// Inserts a key for `value`, in order of the values and then of the keys.
-    ///
-    /// # Safety
-    /// As for [`insert`](Self::insert).
-    unsafe fn insert_sorted(&self, column: &ClusterColumn, key: i64, value: &Value) {
+    fn insert_sorted(&self, column: &ClusterColumn, key: i64, value: &Value) {
         let lower = find_start(column, value, self);
-        // SAFETY: same contract. The position is in the list or at its end. For the end the C++
-        // gives `npos`.
-        unsafe {
-            if lower == self.len() {
-                self.insert(usize::MAX, key); // Throws
-            } else if column.value(self.get(lower)) != *value {
-                self.insert(lower, key); // Throws
-            } else {
-                self.insert_duplicate(column, key, value, lower); // Throws
-            }
+        if lower == self.len() || column.value(self.get(lower)) != *value {
+            // SAFETY: a key has no data elsewhere.
+            unsafe { self.insert(lower, key) } // Throws
+        } else {
+            self.insert_duplicate(column, key, value, lower) // Throws
         }
     }
 }
@@ -570,9 +552,8 @@ impl StringIndex {
         let suboffset = offset + S_INDEX_KEY_LENGTH;
         // SAFETY: same contract. The list is attached, and stays in place.
         unsafe {
-            int_col!(tree, self.alloc(), r#ref); // Throws
-            tree.set_parent(self.array.as_array_parent(), slot_ndx);
-            let list = KeyList::new(tree.raw());
+            let list = KeyList::at(self.alloc(), r#ref);
+            list.set_parent(self.array.as_array_parent(), slot_ndx);
 
             // If we found the value in this list, add the duplicate to the list.
             if column.full_word {
@@ -604,7 +585,7 @@ impl StringIndex {
                 list.insert_sorted(column, obj_key, &value); // Throws
             } else {
                 let mut subindex = LocalIndex::new_leaf(column, self.alloc()); // Throws
-                insert_row_list(&mut subindex.0, list.get_ref(), suboffset, string_data(old_index_data)); // Throws
+                insert_row_list(&mut subindex.0, list.node_ref(), suboffset, string_data(old_index_data)); // Throws
                 subindex.insert_at(obj_key, index_data, &value, suboffset); // Throws
                 self.array.set(slot_ndx, subindex.get_ref() as i64); // Throws
             }
@@ -675,12 +656,11 @@ impl StringIndex {
                     }
                 }
                 Entry::List(r) => {
-                    int_col!(list, self.alloc(), r); // Throws
+                    let list = KeyList::at(self.alloc(), r);
                     list.set_parent(array.as_array_parent(), slot_ndx);
-                    let ndx_in_list = list.find_first(obj_key).unwrap_or(usize::MAX);
-                    let size = list.size(); // Slow
+                    let ndx_in_list = list.find(obj_key).expect("the index has the entry");
                     list.erase(ndx_in_list); // Throws
-                    if size == 1 {
+                    if list.len() == 0 {
                         erase_slot(); // Throws
                         list.destroy();
                     }

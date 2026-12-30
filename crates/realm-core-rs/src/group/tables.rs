@@ -8,7 +8,7 @@ use core::mem::offset_of;
 use super::Group;
 use crate::abi::array::destroy_deep_ref;
 use crate::abi::layout as L;
-use crate::array_string_short::ArrayStringShort;
+use crate::leaf::short_texts::ShortTexts;
 use crate::cluster_tree::ClusterTree;
 use crate::error_codes::code;
 use crate::libstdcxx::LocalVec;
@@ -45,6 +45,12 @@ fn key_ndx(key: u32) -> usize {
 // Finding tables
 // ---------------------------------------------------------------------------
 
+/// The bytes of a name.
+fn text<'a>(name: StringData) -> Option<&'a [u8]> {
+    // SAFETY: a caller gives a name that can be read during the call.
+    unsafe { name.as_bytes() }
+}
+
 impl Group {
     /// The ref of the table at an index, or `None` if the slot is free.
     pub(super) fn table_node(&self, ndx: usize) -> Option<usize> {
@@ -53,7 +59,7 @@ impl Group {
     }
 
     /// Runs `f`, which must not use the names in another way.
-    fn with_names<R>(&self, f: impl FnOnce(&mut ArrayStringShort) -> R) -> R {
+    fn with_names<R>(&self, f: impl FnOnce(&mut ShortTexts) -> R) -> R {
         // SAFETY: the array is constructed, and used in no other way until `f` returns. A change also
         // changes its parent, which is another array.
         f(unsafe { &mut *self.table_names.get() }) // Throws
@@ -62,7 +68,7 @@ impl Group {
     /// `find_table_index(name)`: the index of the table with this name.
     fn find_table_ndx(&self, name: StringData) -> Option<usize> {
         // A group for an empty file is attached, but has no arrays.
-        if self.table_names().is_attached() { self.with_names(|names| names.find_first(name)) } else { None }
+        if self.table_names().is_attached() { self.with_names(|names| names.find(text(name), 0..names.len())) } else { None }
     }
 
     /// `check_table_name_uniqueness(name)`
@@ -279,11 +285,11 @@ impl Group {
         let table_ref = unsafe { create_empty_table(self.slab_alloc().as_ptr(), key) } as i64; // Throws
         if ndx == len {
             self.tables.push(table_ref); // Throws
-            self.with_names(|names| names.insert(names.len(), name)); // Throws
+            self.with_names(|names| names.push(text(name))); // Throws
             self.accessors.push_empty(); // Throws
         } else {
             self.tables.set(ndx, table_ref); // Throws
-            self.with_names(|names| names.set(ndx, name)); // Throws
+            self.with_names(|names| names.set(ndx, text(name))); // Throws
         }
         if do_repl {
             if let Some(repl) = self.repl() {
@@ -327,7 +333,7 @@ impl Group {
         // The next table with this index gets another key.
         let tag = (1 + (key >> 16)) & 0x7fff;
         self.tables.set_tagged(ndx, tag.into()); // Throws
-        self.with_names(|names| names.set(ndx, StringData::NULL)); // Throws
+        self.with_names(|names| names.set(ndx, None)); // Throws
         self.accessors.set(ndx, None);
         self.num_tables.set(self.num_tables.get() - 1);
 

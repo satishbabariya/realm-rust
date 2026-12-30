@@ -12,12 +12,40 @@
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 use crate::abi::layout as L;
-use crate::bpt::export;
 use crate::cxx::operator_delete;
 
 extern "C" {
     #[link_name = "__libc_single_threaded"]
     static LIBC_SINGLE_THREADED: u8;
+}
+
+/// A function with the C++ name `$sym`.
+macro_rules! export {
+    ($sym:literal, fn($($arg:ident: $T:ty),*) $(-> $R:ty)? $body:block) => {
+        const _: () = {
+            #[export_name = $sym]
+            extern "C-unwind" fn f($($arg: $T),*) $(-> $R)? $body
+        };
+    };
+    ($sym:literal, noexcept fn($($arg:ident: $T:ty),*) $(-> $R:ty)? $body:block) => {
+        const _: () = {
+            #[export_name = $sym]
+            extern "C" fn f($($arg: $T),*) $(-> $R)? $body
+        };
+    };
+    // One that needs more than its types say. The body relies on what the C++ callers guarantee.
+    ($sym:literal, unsafe fn($($arg:ident: $T:ty),*) $(-> $R:ty)? $body:block) => {
+        const _: () = {
+            #[export_name = $sym]
+            unsafe extern "C-unwind" fn f($($arg: $T),*) $(-> $R)? $body
+        };
+    };
+    ($sym:literal, unsafe noexcept fn($($arg:ident: $T:ty),*) $(-> $R:ty)? $body:block) => {
+        const _: () = {
+            #[export_name = $sym]
+            unsafe extern "C" fn f($($arg: $T),*) $(-> $R)? $body
+        };
+    };
 }
 
 /// Where `ArrayInteger` has its `ArrayPayload`, and the others their `Array`.

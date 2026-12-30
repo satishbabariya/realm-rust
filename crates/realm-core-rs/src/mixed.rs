@@ -413,20 +413,6 @@ pub extern "C" fn get_index_data(this: &Mixed, buffer: &mut [u8; 16]) -> StringD
     }
 }
 
-/// `void Mixed::use_buffer(std::string&) noexcept`: copies a string or a binary to `buf`, and
-/// points to that.
-///
-/// # Safety
-/// As for [`compare`]. The data must not be in `buf`.
-pub unsafe extern "C" fn use_buffer(this: &mut Mixed, buf: &mut StdString) {
-    if this.is_type(data_type::STRING) || this.is_type(data_type::BINARY) {
-        // SAFETY: same contract.
-        let data = unsafe { this.data_val() }.unwrap_or_default();
-        with_string(data, |copy| buf.move_assign(copy));
-        this.w = [buf.as_bytes().as_ptr() as u64, buf.as_bytes().len() as u64];
-    }
-}
-
 // --- operator<< and to_string -----------------------------------------------------
 
 /// `print_value<ObjLink>` (the generic template).

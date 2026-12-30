@@ -31,7 +31,7 @@
 use crate::throw::throw_runtime_error;
 use crate::output_stream::ArrayWriter;
 use crate::abi::array::{
-    destroy_deep_ref, get_size_from_header, header_at, read_element, stack_array, translate, ArrayPtr, MemRef,
+    destroy_deep_ref, header_at, read_element, stack_array, ArrayPtr, MemRef,
     HEADER_SIZE,
 };
 use crate::abi::layout as L;
@@ -309,22 +309,6 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: i64) {
 pub unsafe extern "C-unwind" fn set_as_ref(this: *mut u8, ndx: usize, r#ref: usize) {
     // SAFETY: same contract.
     unsafe { set(this, ndx, r#ref as i64) }
-}
-
-/// `size_t Array::blob_size() const noexcept`
-///
-/// # Safety
-/// Needs an attached array. If its context flag is set, its elements must be
-/// valid refs.
-pub unsafe extern "C" fn blob_size(this: *const u8) -> usize {
-    let a = arr(this);
-    // SAFETY: nothing here modifies a node.
-    unsafe {
-        if !a.context_flag_field() {
-            return a.size();
-        }
-        a.elements().iter().map(|r| get_size_from_header(translate(a.alloc_ptr(), r as usize))).sum()
-    }
 }
 
 /// `void Array::insert(size_t ndx, int_fast64_t value)`
