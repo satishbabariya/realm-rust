@@ -159,7 +159,6 @@ impl Drop for BaseGuard {
 ///
 /// `this` is writable `CompareBase` storage; `left` and `right` hold live
 /// expressions, which are moved from.
-#[export_name = "_ZN5realm11CompareBaseC2ESt10unique_ptrINS_7SubexprESt14default_deleteIS2_EES5_"]
 pub unsafe extern "C-unwind" fn compare_base_c2(this: *mut u8, left: *mut *mut u8, right: *mut *mut u8) {
     // SAFETY: the caller's contract; every member is written before the
     // guard can destroy the object.
@@ -177,7 +176,6 @@ pub unsafe extern "C-unwind" fn compare_base_c2(this: *mut u8, left: *mut *mut u
 /// # Safety
 ///
 /// As [`compare_base_c2`].
-#[export_name = "_ZN5realm11CompareBaseC1ESt10unique_ptrINS_7SubexprESt14default_deleteIS2_EES5_"]
 pub unsafe extern "C-unwind" fn compare_base_c1(this: *mut u8, left: *mut *mut u8, right: *mut *mut u8) {
     // SAFETY: the same contract.
     unsafe { compare_base_c2(this, left, right) }
@@ -189,7 +187,6 @@ pub unsafe extern "C-unwind" fn compare_base_c1(this: *mut u8, left: *mut *mut u
 /// # Safety
 ///
 /// `this` is writable `CompareBase` storage and `other` a live one.
-#[export_name = "_ZN5realm11CompareBaseC2ERKS0_"]
 pub unsafe extern "C-unwind" fn compare_base_copy_c2(this: *mut u8, other: *const u8) {
     /// Deletes the cloned left operand if the right clone throws.
     struct Left(*mut u8);
@@ -214,14 +211,6 @@ pub unsafe extern "C-unwind" fn compare_base_copy_c2(this: *mut u8, other: *cons
         init_const_values(cb(this));
         core::mem::forget(g);
     }
-}
-/// # Safety
-///
-/// As [`compare_base_copy_c2`].
-#[export_name = "_ZN5realm11CompareBaseC1ERKS0_"]
-pub unsafe extern "C-unwind" fn compare_base_copy_c1(this: *mut u8, other: *const u8) {
-    // SAFETY: the same contract.
-    unsafe { compare_base_copy_c2(this, other) }
 }
 
 /// `~CompareBase()`: `m_matches`, then `m_right`, then `m_left`.
@@ -306,7 +295,6 @@ pub unsafe extern "C-unwind" fn compare_base_collect_dependencies(this: *const u
 /// # Safety
 ///
 /// `this` is a live `CompareBase` whose matches are set, with its cluster.
-#[export_name = "_ZNK5realm11CompareBase23find_first_with_matchesEmm"]
 pub unsafe extern "C-unwind" fn compare_base_find_first_with_matches(this: *mut u8, start: usize, end: usize) -> usize {
     // SAFETY: the caller's contract.
     let c = unsafe { cb(this) };
@@ -902,14 +890,3 @@ pub(crate) unsafe fn print_value_string_by_value(ret: *mut u8, arg: *mut u8) {
     }
 }
 
-/// # Safety
-///
-/// As [`print_value_string_by_value`].
-#[export_name = "_ZN5realm4util10serializer11print_valueINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEEES8_T_"]
-pub unsafe extern "C-unwind" fn print_value_std_string(ret: *mut u8, arg: *mut u8) -> *mut u8 {
-    // SAFETY: the same contract.
-    unsafe {
-        print_value_string_by_value(ret, arg);
-        ret
-    }
-}

@@ -912,16 +912,6 @@ unsafe fn equal_construct_list(this: *mut u8, col: i64, begin: *const Mixed, end
 /// # Safety
 ///
 /// As for `equal_construct_list`.
-#[export_name = "_ZN5realm10StringNodeINS_5EqualEEC2ENS_6ColKeyEPKNS_5MixedES6_"]
-pub unsafe extern "C-unwind" fn string_node_equal_c2(this: *mut u8, col: i64, begin: *const Mixed, end: *const Mixed) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        equal_construct_list(this, col, begin, end)
-    }
-}
-/// # Safety
-///
-/// As for `equal_construct_list`.
 #[export_name = "_ZN5realm10StringNodeINS_5EqualEEC1ENS_6ColKeyEPKNS_5MixedES6_"]
 pub unsafe extern "C-unwind" fn string_node_equal_c1(this: *mut u8, col: i64, begin: *const Mixed, end: *const Mixed) {
     // SAFETY: the caller's contract (see `# Safety`).
@@ -1172,16 +1162,6 @@ unsafe fn string_node_base_describe(ret: *mut u8, this: *const u8, state: *mut u
 /// # Safety
 ///
 /// `this` points to a live `StringNode<Equal>`, which is dead afterwards.
-#[export_name = "_ZN5realm10StringNodeINS_5EqualEED2Ev"]
-pub unsafe extern "C" fn string_node_equal_d2(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        equal_destroy(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `StringNode<Equal>`, which is dead afterwards.
 #[export_name = "_ZN5realm10StringNodeINS_5EqualEED1Ev"]
 pub unsafe extern "C" fn string_node_equal_d1(this: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
@@ -1357,16 +1337,6 @@ pub unsafe extern "C-unwind" fn string_node_equal_ins_find_first_local_impl(this
     }
 }
 
-/// # Safety
-///
-/// `this` points to a live `StringNode<EqualIns>`, which is dead afterwards.
-#[export_name = "_ZN5realm10StringNodeINS_8EqualInsEED2Ev"]
-pub unsafe extern "C" fn string_node_equal_ins_d2(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        ins_destroy(this)
-    }
-}
 /// # Safety
 ///
 /// `this` points to a live `StringNode<EqualIns>`, which is dead afterwards.
@@ -1624,16 +1594,6 @@ unsafe fn fulltext_construct(this: *mut u8, v: StringData, column: i64, lm: *mut
 /// # Safety
 ///
 /// As for `fulltext_construct`.
-#[export_name = "_ZN5realm18StringNodeFulltextC2ENS_10StringDataENS_6ColKeyESt10unique_ptrINS_7LinkMapESt14default_deleteIS4_EE"]
-pub unsafe extern "C-unwind" fn string_node_fulltext_c2(this: *mut u8, v: StringData, column: i64, lm: *mut *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        fulltext_construct(this, v, column, lm)
-    }
-}
-/// # Safety
-///
-/// As for `fulltext_construct`.
 #[export_name = "_ZN5realm18StringNodeFulltextC1ENS_10StringDataENS_6ColKeyESt10unique_ptrINS_7LinkMapESt14default_deleteIS4_EE"]
 pub unsafe extern "C-unwind" fn string_node_fulltext_c1(this: *mut u8, v: StringData, column: i64, lm: *mut *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
@@ -1670,26 +1630,6 @@ unsafe fn fulltext_copy_construct(this: *mut u8, other: *const u8) {
     }
 }
 
-/// # Safety
-///
-/// As for `fulltext_copy_construct`.
-#[export_name = "_ZN5realm18StringNodeFulltextC2ERKS0_"]
-pub unsafe extern "C-unwind" fn string_node_fulltext_copy_c2(this: *mut u8, other: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        fulltext_copy_construct(this, other)
-    }
-}
-/// # Safety
-///
-/// As for `fulltext_copy_construct`.
-#[export_name = "_ZN5realm18StringNodeFulltextC1ERKS0_"]
-pub unsafe extern "C-unwind" fn string_node_fulltext_copy_c1(this: *mut u8, other: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        fulltext_copy_construct(this, other)
-    }
-}
 
 /// `std::unique_ptr<ParentNode> StringNodeFulltext::clone() const`
 ///
@@ -1917,16 +1857,6 @@ impl Drop for KeySet {
     }
 }
 
-/// # Safety
-///
-/// `this` points to a live `StringNodeFulltext`, which is dead afterwards.
-#[export_name = "_ZN5realm18StringNodeFulltextD2Ev"]
-pub unsafe extern "C" fn string_node_fulltext_d2(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        fulltext_destroy(this)
-    }
-}
 /// # Safety
 ///
 /// `this` points to a live `StringNodeFulltext`, which is dead afterwards.

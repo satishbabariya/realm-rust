@@ -881,19 +881,6 @@ pub unsafe extern "C-unwind" fn x40(ret: *mut u8, this: *const u8, state: *mut u
     }
 }
 
-/// `void realm::ColumnsCollection<realm::ObjectId>::evaluate<std::optional<realm::ObjectId> >(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm17ColumnsCollectionINS_8ObjectIdEE8evaluateISt8optionalIS1_EEEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x41(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::evaluate_storage::<crate::collection_parent::elem::OptOidE>(this, index, dest)
-    }
-}
 
 /// `realm::Value<realm::Geospatial>::description[abi:cxx11](realm::util::serializer::SerialisationState&) const`
 ///
@@ -909,19 +896,6 @@ pub unsafe extern "C-unwind" fn x42(ret: *mut u8, this: *const u8, state: *mut u
     }
 }
 
-/// `void realm::ColumnsCollection<realm::UUID>::evaluate<std::optional<realm::UUID> >(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm17ColumnsCollectionINS_4UUIDEE8evaluateISt8optionalIS1_EEEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x43(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::evaluate_storage::<crate::collection_parent::elem::OptUuidE>(this, index, dest)
-    }
-}
 
 /// `realm::Columns<realm::Lst<realm::Mixed> >::clone() const`
 ///
@@ -937,33 +911,7 @@ pub unsafe extern "C-unwind" fn x44(ret: *mut *mut u8, this: *const u8) -> *mut 
     }
 }
 
-/// `void realm::Columns<long>::evaluate_internal<realm::ArrayIntNull>(unsigned long, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm7ColumnsIlE17evaluate_internalINS_12ArrayIntNullEEEvmRNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x45(this: *mut u8, index: usize, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::col_evaluate_internal::<EInt, obj_prop::LIntNull>(this, index, dest)
-    }
-}
 
-/// `void realm::ColumnsCollection<realm::ObjectId>::evaluate<realm::ObjectId>(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm17ColumnsCollectionINS_8ObjectIdEE8evaluateIS1_EEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x46(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::evaluate_storage::<crate::collection_parent::elem::OidE>(this, index, dest)
-    }
-}
 
 /// `realm::Value<realm::Mixed>::description[abi:cxx11](realm::util::serializer::SerialisationState&) const`
 ///
@@ -1203,33 +1151,7 @@ pub unsafe extern "C-unwind" fn x63(ret: *mut *mut u8, this: *mut u8) -> *mut *m
     }
 }
 
-/// `void realm::Columns<bool>::evaluate_internal<realm::ArrayBoolNull>(unsigned long, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm7ColumnsIbE17evaluate_internalINS_13ArrayBoolNullEEEvmRNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x64(this: *mut u8, index: usize, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::col_evaluate_internal::<EBool, obj_prop::LBoolNull>(this, index, dest)
-    }
-}
 
-/// `void realm::ColumnsCollection<realm::Timestamp>::evaluate<realm::Timestamp>(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm17ColumnsCollectionINS_9TimestampEE8evaluateIS1_EEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x65(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::evaluate_storage::<crate::collection_parent::elem::TsE>(this, index, dest)
-    }
-}
 
 /// `realm::Value<realm::Decimal128>::description[abi:cxx11](realm::util::serializer::SerialisationState&) const`
 ///
@@ -1273,19 +1195,6 @@ pub unsafe extern "C-unwind" fn x68(this: *mut u8, index: *mut u8, dest: *mut u8
     }
 }
 
-/// `void realm::ColumnListSize<realm::Timestamp>::evaluate<realm::Timestamp>(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm14ColumnListSizeINS_9TimestampEE8evaluateIS1_EEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x69(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::list_size_storage::<crate::collection_parent::elem::TsE>(this, index, dest)
-    }
-}
 
 /// `realm::Columns<bool>::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
@@ -1301,19 +1210,6 @@ pub unsafe extern "C-unwind" fn x70(this: *mut u8, index: *mut u8, dest: *mut u8
     }
 }
 
-/// `void realm::ColumnsCollection<realm::UUID>::evaluate<realm::UUID>(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm17ColumnsCollectionINS_4UUIDEE8evaluateIS1_EEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x71(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::evaluate_storage::<crate::collection_parent::elem::UuidE>(this, index, dest)
-    }
-}
 
 /// `realm::SimpleQuerySupport<realm::ObjectId>::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
@@ -1329,61 +1225,9 @@ pub unsafe extern "C-unwind" fn x72(this: *mut u8, index: *mut u8, dest: *mut u8
     }
 }
 
-/// `void realm::ColumnsCollection<long>::evaluate<std::optional<long> >(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm17ColumnsCollectionIlE8evaluateISt8optionalIlEEEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x73(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::evaluate_storage::<crate::collection_parent::elem::OptI64E>(this, index, dest)
-    }
-}
 
-/// `void realm::Columns<double>::evaluate_internal<realm::BasicArray<double> >(unsigned long, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm7ColumnsIdE17evaluate_internalINS_10BasicArrayIdEEEEvmRNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x74(this: *mut u8, index: usize, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::col_evaluate_internal::<EDouble, obj_prop::LDouble>(this, index, dest)
-    }
-}
 
-/// `realm::Columns<realm::Mixed>::Columns(realm::Columns<realm::Mixed> const&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm7ColumnsINS_5MixedEEC1ERKS2_"]
-pub unsafe extern "C-unwind" fn x75(p: *mut u8, other: *const u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::cm_copy(p, other, vp(&raw const VT21))
-    }
-}
 
-/// `void realm::Columns<float>::evaluate_internal<realm::BasicArray<float> >(unsigned long, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm7ColumnsIfE17evaluate_internalINS_10BasicArrayIfEEEEvmRNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x76(this: *mut u8, index: usize, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::col_evaluate_internal::<EFloat, obj_prop::LFloat>(this, index, dest)
-    }
-}
 
 /// `realm::Columns<realm::Lst<realm::Mixed> >::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
@@ -1441,19 +1285,6 @@ pub unsafe extern "C-unwind" fn x80(this: *mut u8, index: *mut u8, dest: *mut u8
     }
 }
 
-/// `void realm::Columns<long>::evaluate_internal<realm::ArrayInteger>(unsigned long, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm7ColumnsIlE17evaluate_internalINS_12ArrayIntegerEEEvmRNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x81(this: *mut u8, index: usize, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::col_evaluate_internal::<EInt, obj_prop::LInt>(this, index, dest)
-    }
-}
 
 /// `realm::SubColumnAggregate<realm::Decimal128, realm::aggregate_operations::Sum<realm::Decimal128> >::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
@@ -1525,19 +1356,6 @@ pub unsafe extern "C-unwind" fn x86(this: *mut u8, index: *mut u8, dest: *mut u8
     }
 }
 
-/// `void realm::ColumnsCollection<realm::StringData>::evaluate<realm::StringData>(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm17ColumnsCollectionINS_10StringDataEE8evaluateIS1_EEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x87(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::evaluate_storage::<crate::collection_parent::elem::StrE>(this, index, dest)
-    }
-}
 
 /// `realm::SubColumnAggregate<realm::Mixed, realm::aggregate_operations::Average<realm::Mixed> >::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
@@ -1553,19 +1371,6 @@ pub unsafe extern "C-unwind" fn x88(this: *mut u8, index: *mut u8, dest: *mut u8
     }
 }
 
-/// `void realm::ColumnsCollection<realm::BinaryData>::evaluate<realm::BinaryData>(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm17ColumnsCollectionINS_10BinaryDataEE8evaluateIS1_EEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x89(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::evaluate_storage::<crate::collection_parent::elem::BinE>(this, index, dest)
-    }
-}
 
 /// `realm::SubColumnAggregate<long, realm::aggregate_operations::Minimum<long> >::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
@@ -1637,19 +1442,6 @@ pub unsafe extern "C-unwind" fn x94(this: *mut u8, index: *mut u8, dest: *mut u8
     }
 }
 
-/// `void realm::ColumnListSize<long>::evaluate<long>(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm14ColumnListSizeIlE8evaluateIlEEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x95(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::list_size_storage::<crate::collection_parent::elem::I64>(this, index, dest)
-    }
-}
 
 /// `realm::SubColumnAggregate<realm::Mixed, realm::aggregate_operations::Sum<realm::Mixed> >::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
@@ -1665,117 +1457,13 @@ pub unsafe extern "C-unwind" fn x96(this: *mut u8, index: *mut u8, dest: *mut u8
     }
 }
 
-/// `void realm::ColumnListSize<realm::ObjectId>::evaluate<std::optional<realm::ObjectId> >(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm14ColumnListSizeINS_8ObjectIdEE8evaluateISt8optionalIS1_EEEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x97(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::list_size_storage::<crate::collection_parent::elem::OptOidE>(this, index, dest)
-    }
-}
 
-/// `void realm::ColumnListSize<realm::ObjectId>::evaluate<realm::ObjectId>(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm14ColumnListSizeINS_8ObjectIdEE8evaluateIS1_EEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x98(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::list_size_storage::<crate::collection_parent::elem::OidE>(this, index, dest)
-    }
-}
 
-/// `void realm::ColumnListSize<realm::UUID>::evaluate<std::optional<realm::UUID> >(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm14ColumnListSizeINS_4UUIDEE8evaluateISt8optionalIS1_EEEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x99(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::list_size_storage::<crate::collection_parent::elem::OptUuidE>(this, index, dest)
-    }
-}
 
-/// `void realm::ColumnListSize<realm::UUID>::evaluate<realm::UUID>(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm14ColumnListSizeINS_4UUIDEE8evaluateIS1_EEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x100(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::list_size_storage::<crate::collection_parent::elem::UuidE>(this, index, dest)
-    }
-}
 
-/// `void realm::ColumnListSize<realm::Decimal128>::evaluate<realm::Decimal128>(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm14ColumnListSizeINS_10Decimal128EE8evaluateIS1_EEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x101(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::list_size_storage::<crate::collection_parent::elem::Dec>(this, index, dest)
-    }
-}
 
-/// `void realm::ColumnListSize<long>::evaluate<std::optional<long> >(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm14ColumnListSizeIlE8evaluateISt8optionalIlEEEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x102(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::list_size_storage::<crate::collection_parent::elem::OptI64E>(this, index, dest)
-    }
-}
 
-/// `void realm::ColumnListSize<bool>::evaluate<std::optional<bool> >(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm14ColumnListSizeIbE8evaluateISt8optionalIbEEEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x103(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::list_size_storage::<crate::collection_parent::elem::OptBoolE>(this, index, dest)
-    }
-}
 
-/// `void realm::ColumnListSize<bool>::evaluate<bool>(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm14ColumnListSizeIbE8evaluateIbEEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x104(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::list_size_storage::<crate::collection_parent::elem::Bool>(this, index, dest)
-    }
-}
 
 /// `realm::ColumnsCollection<realm::BinaryData>::get_element_length()`
 ///
@@ -1861,33 +1549,7 @@ pub unsafe extern "C-unwind" fn x110(ret: *mut CxxVec<8>, this: *const u8, value
     }
 }
 
-/// `void realm::ColumnListSize<realm::StringData>::evaluate<realm::StringData>(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm14ColumnListSizeINS_10StringDataEE8evaluateIS1_EEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x111(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::list_size_storage::<crate::collection_parent::elem::StrE>(this, index, dest)
-    }
-}
 
-/// `void realm::ColumnsCollection<realm::Decimal128>::evaluate<realm::Decimal128>(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm17ColumnsCollectionINS_10Decimal128EE8evaluateIS1_EEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x112(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::evaluate_storage::<crate::collection_parent::elem::Dec>(this, index, dest)
-    }
-}
 
 /// `realm::SimpleQuerySupport<realm::Decimal128>::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
@@ -1931,19 +1593,6 @@ pub unsafe extern "C-unwind" fn x115(this: *mut u8, index: *mut u8, dest: *mut u
     }
 }
 
-/// `void realm::ColumnListSize<realm::BinaryData>::evaluate<realm::BinaryData>(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm14ColumnListSizeINS_10BinaryDataEE8evaluateIS1_EEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x116(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::list_size_storage::<crate::collection_parent::elem::BinE>(this, index, dest)
-    }
-}
 
 /// `realm::SubColumnAggregate<double, realm::aggregate_operations::Average<double> >::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
@@ -2281,33 +1930,7 @@ pub unsafe extern "C-unwind" fn x140(ret: *mut CxxVec<8>, this: *const u8, value
     }
 }
 
-/// `void realm::ColumnListSize<float>::evaluate<float>(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm14ColumnListSizeIfE8evaluateIfEEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x141(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::list_size_storage::<crate::collection_parent::elem::F32>(this, index, dest)
-    }
-}
 
-/// `void realm::ColumnListSize<double>::evaluate<double>(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm14ColumnListSizeIdE8evaluateIdEEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x142(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        coll::list_size_storage::<crate::collection_parent::elem::F64>(this, index, dest)
-    }
-}
 
 /// `realm::ObjPropertyExpr<realm::Mixed>::find_all(realm::Mixed) const`
 ///
@@ -3779,19 +3402,6 @@ pub unsafe extern "C-unwind" fn x247(ret: *mut u8, this: *const u8, state: *mut 
     }
 }
 
-/// `realm::ConstantStringValue::ConstantStringValue(realm::StringData const&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm19ConstantStringValueC1ERKNS_10StringDataE"]
-pub unsafe extern "C-unwind" fn x248(this: *mut u8, sd: *const [usize; 2]) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        misc::csv_construct(this, sd, vp(&raw const VT50))
-    }
-}
 
 /// `realm::TypeOfValueOperator<realm::Mixed>::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
@@ -5585,19 +5195,6 @@ pub unsafe extern "C-unwind" fn x376(ret: *mut *mut u8, this: *const u8) -> *mut
     }
 }
 
-/// `std::unique_ptr<realm::Subexpr, std::default_delete<realm::Subexpr> > realm::make_subexpr<realm::Value<realm::TypeOfValue>, realm::Value<realm::TypeOfValue> const&>(realm::Value<realm::TypeOfValue> const&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm12make_subexprINS_5ValueINS_11TypeOfValueEEEJRKS3_EEESt10unique_ptrINS_7SubexprESt14default_deleteIS7_EEDpOT0_"]
-pub unsafe extern "C-unwind" fn x377(ret: *mut *mut u8, this: *const u8) -> *mut *mut u8 {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        value::clone(ret, this, vp(&raw const VT92))
-    }
-}
 
 /// `realm::Value<realm::StringData>::clone() const`
 ///
@@ -6145,19 +5742,6 @@ pub unsafe extern "C-unwind" fn x416(ret: *mut u8, this: *const u8, state: *mut 
     }
 }
 
-/// `realm::SimpleQuerySupport<realm::Timestamp>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_9TimestampEED2Ev"]
-pub unsafe extern "C-unwind" fn x417(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d1::<ETimestamp>(this)
-    }
-}
 
 /// `realm::SubColumnAggregate<realm::Timestamp, realm::aggregate_operations::Minimum<realm::Timestamp> >::clone() const`
 ///
@@ -6537,19 +6121,6 @@ pub unsafe extern "C-unwind" fn x444(ret: *mut *mut u8, this: *const u8) -> *mut
     }
 }
 
-/// `realm::SimpleQuerySupport<realm::Mixed>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_5MixedEED2Ev"]
-pub unsafe extern "C-unwind" fn x445(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d1::<EMixed>(this)
-    }
-}
 
 /// `realm::SimpleQuerySupport<realm::Mixed>::~SimpleQuerySupport()`
 ///
@@ -9547,19 +9118,6 @@ pub unsafe extern "C-unwind" fn x659(this: *mut u8) {
     }
 }
 
-/// `realm::SimpleQuerySupport<realm::Decimal128>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_10Decimal128EED2Ev"]
-pub unsafe extern "C-unwind" fn x660(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d1::<EDecimal>(this)
-    }
-}
 
 /// `realm::Columns<double>::~Columns()`
 ///
@@ -19583,7 +19141,6 @@ pub extern "C-unwind" fn x1400(_this: *const u8) -> TableRef {
 ///
 /// The C++ member's own contract: every pointer argument points to a live
 /// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm9Allocator20get_instance_versionEv"]
 pub unsafe extern "C-unwind" fn x1401(this: *mut u8) -> u64 {
     // SAFETY: the caller's contract; the class's vtable is the one passed.
     unsafe {

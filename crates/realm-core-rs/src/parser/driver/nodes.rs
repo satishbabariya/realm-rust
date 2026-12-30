@@ -450,19 +450,3 @@ pub extern "C" fn parser_node_d2(t: *mut u8) {
 pub extern "C" fn query_node_d2(t: *mut u8) {
     query_node_d1(t)
 }
-#[export_name = "_ZN5realm12query_parser14DescriptorNodeD2Ev"]
-/// # Safety
-///
-/// As for [`descriptor_node_d1`].
-pub unsafe extern "C" fn descriptor_node_d2(t: *mut u8) {
-    // SAFETY: the caller's contract.
-    unsafe { descriptor_node_d1(t) }
-}
-#[export_name = "_ZN5realm12query_parser22DescriptorOrderingNodeD2Ev"]
-/// # Safety
-///
-/// As for [`desc_ordering_node_d1`].
-pub unsafe extern "C" fn desc_ordering_node_d2(t: *mut u8) {
-    // SAFETY: the caller's contract.
-    unsafe { desc_ordering_node_d1(t) }
-}

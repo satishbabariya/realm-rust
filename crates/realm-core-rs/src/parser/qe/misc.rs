@@ -125,7 +125,6 @@ unsafe fn has_links(lm: *const u8) -> bool {
 ///
 /// `obj` is the lambda's capture (`size_t*` then `const Table**`), both live,
 /// and `key` an object of that table.
-#[export_name = "_ZZN5realm4util11FunctionRefIFbNS_6ObjKeyEEEC4IZNKS_7LinkMap19count_all_backlinksEmEUlS2_E_EEOT_ENUlPvS2_E_4_FUNESA_S2_"]
 pub unsafe extern "C-unwind" fn count_all_backlinks_fun(obj: *mut u8, key: i64) -> bool {
     // SAFETY: the caller's contract.
     unsafe {

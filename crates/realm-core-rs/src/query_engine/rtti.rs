@@ -195,9 +195,6 @@ extern "C" fn realm_rs_qe_vt_bpt(c: i64, nullable_int: u32) -> *const u8 {
 // std::_Sp_counted_ptr<IntegerColumn*, _S_atomic>
 // ---------------------------------------------------------------------------
 
-/// `~_Sp_counted_ptr()` (D2 and D1): trivial.
-#[export_name = "_ZNSt15_Sp_counted_ptrIPN5realm13IntegerColumnELN9__gnu_cxx12_Lock_policyE2EED2Ev"]
-pub extern "C" fn sp_counted_ptr_integer_column_d2(_this: *mut u8) {}
 #[export_name = "_ZNSt15_Sp_counted_ptrIPN5realm13IntegerColumnELN9__gnu_cxx12_Lock_policyE2EED1Ev"]
 pub extern "C" fn sp_counted_ptr_integer_column_d1(_this: *mut u8) {}
 /// # Safety

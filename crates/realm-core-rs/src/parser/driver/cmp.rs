@@ -417,19 +417,6 @@ pub(crate) unsafe fn cmp_pair(drv: *mut u8, values: *const CxxVec<8>) -> (UPtr, 
     }
 }
 
-/// # Safety
-///
-/// `ret` is writable; `this` and `values` as for [`cmp_pair`].
-#[export_name = "_ZN5realm12query_parser12ParserDriver3cmpERKSt6vectorIPNS0_14ExpressionNodeESaIS4_EE"]
-pub unsafe extern "C-unwind" fn parser_driver_cmp(ret: *mut [*mut u8; 2], this: *mut u8, values: *const CxxVec<8>) -> *mut [*mut u8; 2] {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let (mut left, mut right) = cmp_pair(this, values);
-        (*ret)[0] = left.take();
-        (*ret)[1] = right.take();
-        ret
-    }
-}
 
 /// `static void verify_only_string_types(DataType type, std::string_view op_string)`
 fn verify_only_string_types(t: i32, op: &[u8]) {

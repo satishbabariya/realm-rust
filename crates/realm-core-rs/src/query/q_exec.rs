@@ -48,7 +48,6 @@ const QS_LIMIT: usize = 40;
 const VS_QS_MATCH_MIXED: usize = L::QueryStateBase_match_mixed_VSLOT;
 const VS_INDEX_BASED_KEYS: usize = L::ParentNode_index_based_keys_VSLOT;
 const VS_AGGREGATE_LOCAL: usize = L::ParentNode_aggregate_local_VSLOT;
-const VS_VALIDATE: usize = L::ParentNode_validate_VSLOT;
 const VS_OL_SIZE: usize = L::ObjList_size_VSLOT;
 const VS_OL_GET_KEY: usize = L::ObjList_get_key_VSLOT;
 const VS_OL_GET_OBJECT: usize = L::ObjList_get_key_VSLOT + 8;
@@ -354,7 +353,6 @@ pub unsafe extern "C-unwind" fn init(q: *const u8) {
 }
 
 /// `size_t Query::find_best_node(ParentNode*) const`: `std::min_element` by cost.
-#[export_name = "_ZNK5realm5Query14find_best_nodeEPNS_10ParentNodeE"]
 ///
 /// # Safety
 /// `pn` points to a live `ParentNode` with at least one child.
@@ -376,7 +374,6 @@ pub unsafe extern "C-unwind" fn find_best_node(_q: *const u8, pn: *mut u8) -> us
 }
 
 /// `void Query::aggregate_internal(ParentNode*, QueryStateBase*, size_t, size_t, ArrayPayload*) const`
-#[export_name = "_ZNK5realm5Query18aggregate_internalEPNS_10ParentNodeEPNS_14QueryStateBaseEmmPNS_12ArrayPayloadE"]
 ///
 /// # Safety
 /// `q` points to a live `Query`; `pn` to its initialized root node; `st` to a live `QueryStateBase`; `source` is null or a live `ArrayPayload`.
@@ -835,7 +832,6 @@ pub unsafe extern "C-unwind" fn find_all_ordering(ret: *mut u8, q: *const u8, de
 // --- count ------------------------------------------------------------------------
 
 /// `size_t Query::do_count(size_t limit) const`
-#[export_name = "_ZNK5realm5Query8do_countEm"]
 ///
 /// # Safety
 /// `q` points to a live `Query`.
@@ -978,78 +974,10 @@ pub unsafe extern "C-unwind" fn count_ordering(q: *const u8, descriptor: *const 
     }
 }
 
-/// `size_t Query::remove() const`
-#[export_name = "_ZNK5realm5Query6removeEv"]
-///
-/// # Safety
-/// `q` points to a live `Query`.
-pub unsafe extern "C-unwind" fn remove(q: *const u8) -> usize {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut tv = [0u64; L::TableView_SIZE / 8];
-        let tvp: *mut u8 = tv.as_mut_ptr().cast();
-        find_all(tvp, q, usize::MAX);
-        let g = TvRet(tvp);
-        let rows = TableView::from_ptr(tvp).len();
-        TableView::from_ptr(tvp).clear();
-        drop(g);
-        rows
-    }
-}
 
-/// `size_t Query::find_internal(size_t start, size_t end) const`
-#[export_name = "_ZNK5realm5Query13find_internalEmm"]
-///
-/// # Safety
-/// `q` points to a live, initialized `Query`.
-pub unsafe extern "C-unwind" fn find_internal(q: *const u8, start: usize, mut end: usize) -> usize {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let tsize = || rd::<usize>(table_ptr(q).add(TABLE_CLUSTERS), CLUSTER_TREE_SIZE);
-        if end == usize::MAX {
-            end = tsize();
-        }
-        if start == end {
-            return NPOS;
-        }
-        let root = root_node(q);
-        let r = if !root.is_null() { crate::query_engine::parent_node_find_first(root, start, end) } else { start };
-        if r == tsize() {
-            NPOS
-        } else {
-            r
-        }
-    }
-}
 
 // --- descriptions -------------------------------------------------------------------
 
-/// `std::string Query::validate() const`
-#[export_name = "_ZNK5realm5Query8validateB5cxx11Ev"]
-///
-/// # Safety
-/// `ret` is storage for a `std::string`; `q` points to a live `Query`.
-pub unsafe extern "C-unwind" fn validate(ret: *mut u8, q: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if (*groups(q)).len() == 0 {
-            std_string_from_bytes(ret, b"");
-            return ret;
-        }
-        let err = (&raw mut (*qp(q)).error_code).cast::<u8>();
-        if s_len(err) != 0 {
-            std_string_from_bytes(ret, s_bytes(err));
-            return ret;
-        }
-        let root = root_node(q);
-        if root.is_null() {
-            std_string_from_bytes(ret, b"Syntax error");
-            return ret;
-        }
-        let f: unsafe extern "C-unwind" fn(*mut u8, *const u8) -> *mut u8 = core::mem::transmute(vslot(root, VS_VALIDATE));
-        f(ret, root)
-    }
-}
 
 /// `std::string Query::get_description(util::serializer::SerialisationState&) const`
 #[export_name = "_ZNK5realm5Query15get_descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE"]

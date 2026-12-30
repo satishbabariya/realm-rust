@@ -94,16 +94,6 @@ pub unsafe extern "C-unwind" fn geospatial_node_c1_box(this: *mut u8, p1: *const
         geo_set_index(geo, IX_BOX);
     }
 }
-/// # Safety
-///
-/// As for [`geospatial_node_c1_box`].
-#[export_name = "_ZN5realm12query_parser14GeospatialNodeC2ENS1_3BoxERNS_8GeoPointES4_"]
-pub unsafe extern "C-unwind" fn geospatial_node_c2_box(this: *mut u8, p1: *const u8, p2: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        geospatial_node_c1_box(this, p1, p2)
-    }
-}
 
 /// `GeospatialNode(Circle, GeoPoint& p, double radius)`: `Geospatial{GeoCircle{radius, p}}`.
 ///
@@ -119,16 +109,6 @@ pub unsafe extern "C-unwind" fn geospatial_node_c1_circle(this: *mut u8, p: *con
         wr::<f64>(geo, L::GeoCircle_radius_radians, radius);
         core::ptr::copy_nonoverlapping(p, geo.add(L::GeoCircle_center), GP_SIZE);
         geo_set_index(geo, IX_CIRCLE);
-    }
-}
-/// # Safety
-///
-/// As for [`geospatial_node_c1_circle`].
-#[export_name = "_ZN5realm12query_parser14GeospatialNodeC2ENS1_6CircleERNS_8GeoPointEd"]
-pub unsafe extern "C-unwind" fn geospatial_node_c2_circle(this: *mut u8, p: *const u8, radius: f64) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        geospatial_node_c1_circle(this, p, radius)
     }
 }
 
@@ -169,38 +149,8 @@ unsafe fn node_init_points(this: *mut u8, p: *const u8) {
 /// # Safety
 ///
 /// `this` is storage for a `GeospatialNode`; `p` points to a `GeoPoint`.
-#[export_name = "_ZN5realm12query_parser14GeospatialNodeC1ENS1_7PolygonERNS_8GeoPointE"]
-pub unsafe extern "C-unwind" fn geospatial_node_c1_polygon(this: *mut u8, p: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        node_init_points(this, p)
-    }
-}
-/// # Safety
-///
-/// `this` is storage for a `GeospatialNode`; `p` points to a `GeoPoint`.
-#[export_name = "_ZN5realm12query_parser14GeospatialNodeC2ENS1_7PolygonERNS_8GeoPointE"]
-pub unsafe extern "C-unwind" fn geospatial_node_c2_polygon(this: *mut u8, p: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        node_init_points(this, p)
-    }
-}
-/// # Safety
-///
-/// `this` is storage for a `GeospatialNode`; `p` points to a `GeoPoint`.
 #[export_name = "_ZN5realm12query_parser14GeospatialNodeC1ENS1_4LoopERNS_8GeoPointE"]
 pub unsafe extern "C-unwind" fn geospatial_node_c1_loop(this: *mut u8, p: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        node_init_points(this, p)
-    }
-}
-/// # Safety
-///
-/// `this` is storage for a `GeospatialNode`; `p` points to a `GeoPoint`.
-#[export_name = "_ZN5realm12query_parser14GeospatialNodeC2ENS1_4LoopERNS_8GeoPointE"]
-pub unsafe extern "C-unwind" fn geospatial_node_c2_loop(this: *mut u8, p: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         node_init_points(this, p)

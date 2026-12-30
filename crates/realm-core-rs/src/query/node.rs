@@ -62,7 +62,6 @@ pub(crate) unsafe fn stream_to_string(ret: *mut u8, insert: impl FnOnce(*mut Ost
         ret
     }
 }
-#[export_name = "_ZN5realm4util10serializer11print_valueIlEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 /// # Safety
 /// `ret` is storage for a `std::string`.
 pub unsafe extern "C-unwind" fn print_value_long(ret: *mut u8, v: i64) -> *mut u8 {
@@ -74,7 +73,6 @@ pub unsafe extern "C-unwind" fn print_value_long(ret: *mut u8, v: i64) -> *mut u
     }
 }
 /// `ss << d` is `ss << d.to_string()`.
-#[export_name = "_ZN5realm4util10serializer11print_valueINS_10Decimal128EEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 ///
 /// # Safety
 /// `ret` is storage for a `std::string`.
@@ -179,15 +177,6 @@ pub(crate) unsafe fn describe_col(ret: *mut u8, this: *const u8, state: *mut u8)
 // ParentNode: header-inline members emitted out of line
 // ---------------------------------------------------------------------------
 
-#[export_name = "_ZN5realm10ParentNodeD2Ev"]
-/// # Safety
-/// `this` points to a live `ParentNode`, not used again.
-pub unsafe extern "C-unwind" fn parent_node_d2(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        parent_destroy(this)
-    }
-}
 #[export_name = "_ZN5realm10ParentNode4initEb"]
 /// # Safety
 /// `this` points to a live `ParentNode` with its table set.
@@ -199,27 +188,8 @@ pub unsafe extern "C-unwind" fn parent_node_init(this: *mut u8, will_query_range
         parent_init(this, will_query_ranges)
     }
 }
-#[export_name = "_ZN5realm10ParentNode9set_tableENS_13ConstTableRefE"]
-/// # Safety
-/// `this` points to a live `ParentNode` (and its children); `table` refers to a live `Table`.
-pub unsafe extern "C-unwind" fn parent_node_set_table(this: *mut u8, table: TableRef) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        set_table(this, table)
-    }
-}
-#[export_name = "_ZN5realm10ParentNode11set_clusterEPKNS_7ClusterE"]
-/// # Safety
-/// `this` points to a live `ParentNode` (and its children) with its table set; `cluster` to a live `Cluster` of that table.
-pub unsafe extern "C-unwind" fn parent_node_set_cluster(this: *mut u8, cluster: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        set_cluster(this, cluster)
-    }
-}
 /// `void add_child(std::unique_ptr<ParentNode> child)` (the argument is a
 /// temporary the caller owns and destroys).
-#[export_name = "_ZN5realm10ParentNode9add_childESt10unique_ptrIS0_St14default_deleteIS0_EE"]
 ///
 /// # Safety
 /// `this` points to a live `ParentNode`; `child` to a live `std::unique_ptr<ParentNode>`, moved from.
@@ -237,15 +207,6 @@ pub unsafe extern "C-unwind" fn parent_node_add_child(this: *mut u8, child: *mut
         // m_child = std::move(child): the old m_child is null here.
         (*pn(cur)).child = *child;
         *child = core::ptr::null_mut();
-    }
-}
-#[export_name = "_ZN5realm10ParentNode15gather_childrenERSt6vectorIPS0_SaIS2_EE"]
-/// # Safety
-/// `this` points to a live `ParentNode`; `v` to a valid `std::vector<ParentNode*>`.
-pub unsafe extern "C-unwind" fn parent_node_gather_children(this: *mut u8, v: *mut CxxVec<8>) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        gather_children(this, &mut *v)
     }
 }
 #[export_name = "_ZNK5realm10ParentNode8describeB5cxx11ERNS_4util10serializer18SerialisationStateE"]
@@ -633,24 +594,6 @@ pub(crate) unsafe fn owned_data_construct(p: *mut u8, data: *const u8, size: usi
             wr(p, 0, buf);
             core::ptr::copy_nonoverlapping(data, buf, size);
         }
-    }
-}
-#[export_name = "_ZN5realm9OwnedDataC2EPKcm"]
-/// # Safety
-/// `p`/`this` is storage for an `OwnedData`; `data` is null or `size` readable bytes.
-pub unsafe extern "C-unwind" fn owned_data_c2(this: *mut u8, data: *const u8, size: usize) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        owned_data_construct(this, data, size)
-    }
-}
-#[export_name = "_ZN5realm9OwnedDataC1EPKcm"]
-/// # Safety
-/// `p`/`this` is storage for an `OwnedData`; `data` is null or `size` readable bytes.
-pub unsafe extern "C-unwind" fn owned_data_c1(this: *mut u8, data: *const u8, size: usize) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        owned_data_construct(this, data, size)
     }
 }
 /// # Safety
@@ -2038,16 +1981,6 @@ unsafe fn in_destroy<T: IntLeaf, V: Vt, const EQ: bool>(this: *mut u8) {
         }
         in_leaf::<T>(this).reset();
         parent_destroy(this);
-    }
-}
-/// `~IntegerNodeBase()` (D2 only: the class is abstract).
-///
-/// # Safety
-/// `this` points to a live `IntegerNodeBase` of this leaf type, not used again.
-pub(crate) unsafe fn in_base_d2<T: IntLeaf, V: Vt>(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        in_destroy::<T, V, false>(this)
     }
 }
 /// # Safety

@@ -98,7 +98,6 @@ unsafe fn lt_members_destroy(this: *mut u8) {
 /// # Safety
 ///
 /// `this` is storage for a `LinksToNodeBase`.
-#[export_name = "_ZN5realm15LinksToNodeBaseC2ENS_6ColKeyENS_6ObjKeyE"]
 pub unsafe extern "C-unwind" fn links_to_node_base_c2(this: *mut u8, col: i64, key: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {

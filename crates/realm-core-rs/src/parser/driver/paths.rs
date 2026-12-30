@@ -307,7 +307,6 @@ unsafe fn group_get_table_by_name(g: *mut u8, name: &[u8]) -> TableRef {
 /// # Safety
 ///
 /// `this` points to a live `PathNode` and `drv` to a live `ParserDriver`.
-#[export_name = "_ZN5realm12query_parser8PathNode11resolve_argEPNS0_12ParserDriverE"]
 pub unsafe extern "C-unwind" fn path_node_resolve_arg(this: *mut u8, drv: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -350,7 +349,6 @@ pub unsafe extern "C-unwind" fn path_node_resolve_arg(this: *mut u8, drv: *mut u
 ///
 /// `ret` is 0x40 writable bytes for the returned `LinkChain`, `this` points
 /// to a live `PathNode` and `drv` to a live `ParserDriver` with its base table set.
-#[export_name = "_ZN5realm12query_parser8PathNode5visitEPNS0_12ParserDriverESt8optionalINS_24ExpressionComparisonTypeEE"]
 pub unsafe extern "C-unwind" fn path_node_visit(ret: *mut u8, this: *mut u8, drv: *mut u8, comp_type: u16) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -414,7 +412,6 @@ pub unsafe extern "C-unwind" fn path_node_visit(ret: *mut u8, this: *mut u8, drv
 ///
 /// `ret` is writable, `this` points to a live `ParserDriver`, `lc` to a live
 /// `LinkChain` and `path` to a live `Path`.
-#[export_name = "_ZN5realm12query_parser12ParserDriver6columnERNS_9LinkChainEPNS0_8PathNodeE"]
 pub unsafe extern "C-unwind" fn parser_driver_column(ret: *mut *mut u8, this: *mut u8, lc: *mut u8, path: *mut u8) -> *mut *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -457,7 +454,6 @@ pub unsafe extern "C-unwind" fn parser_driver_column(ret: *mut *mut u8, this: *m
 ///
 /// `this` points to a live `ParserDriver` and `lc` to a live `LinkChain`;
 /// the two names point to `t_len` and `c_len` readable bytes.
-#[export_name = "_ZN5realm12query_parser12ParserDriver8backlinkERNS_9LinkChainESt17basic_string_viewIcSt11char_traitsIcEES7_"]
 pub unsafe extern "C-unwind" fn parser_driver_backlink(
     this: *mut u8,
     lc: *mut u8,

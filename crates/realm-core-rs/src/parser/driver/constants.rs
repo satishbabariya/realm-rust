@@ -330,7 +330,6 @@ fn string_to(str: &[u8], hint: i32) -> Option<Mixed> {
 ///
 /// `this` points to a live `ConstantNode`. Its text has the `B64"..."` form (at least
 /// 5 bytes).
-#[export_name = "_ZN5realm12query_parser12ConstantNode10decode_b64Ev"]
 pub unsafe extern "C-unwind" fn constant_node_decode_b64(this: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -377,7 +376,6 @@ fn get_timestamp_if_valid(seconds: i64, nanoseconds: i32) -> Mixed {
 /// # Safety
 ///
 /// `this` points to a live `ConstantNode`.
-#[export_name = "_ZN5realm12query_parser12ConstantNode9get_valueEv"]
 pub unsafe extern "C-unwind" fn constant_node_get_value(this: *mut u8) -> Mixed {
     // SAFETY: the caller's contract; the parser builds each text in the form its type expects.
     unsafe {
@@ -838,7 +836,6 @@ unsafe fn group_get_table(g: *mut u8, name: &[u8]) -> TableRef {
 ///
 /// `ret` is writable, `this` points to a live `ConstantNode` and `args` to a
 /// live `std::vector<Mixed>`.
-#[export_name = "_ZN5realm12query_parser12ConstantNode17copy_list_of_argsERSt6vectorINS_5MixedESaIS3_EE"]
 pub unsafe extern "C-unwind" fn constant_node_copy_list_of_args(ret: *mut *mut u8, this: *mut u8, args: *mut u8) -> *mut *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {

@@ -221,7 +221,6 @@ pub(crate) unsafe fn a_mixed(a: *mut u8, n: usize) -> Mixed {
 /// # Safety
 ///
 /// `this` points to an `Arguments`.
-#[export_name = "_ZNK5realm12query_parser9Arguments10verify_ndxEm"]
 pub unsafe extern "C-unwind" fn arguments_verify_ndx(this: *const u8, ndx: usize) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -362,7 +361,6 @@ pub unsafe extern "C-unwind" fn get_arg_for_index(ret: *mut u8, drv: *mut u8, i:
 ///
 /// `ret` is storage for the returned `std::string`, `drv` points to a live
 /// `ParserDriver` and `i` to a live `std::string` naming an argument.
-#[export_name = "_ZN5realm12query_parser12ParserDriver20get_arg_for_key_pathERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C-unwind" fn get_arg_for_key_path(ret: *mut u8, drv: *mut u8, i: *const u8) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {

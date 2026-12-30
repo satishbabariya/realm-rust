@@ -104,7 +104,6 @@ unsafe extern "C" fn lc_d(lc: *mut u8) {
 /// `ret` is storage for the returned pointer, `this` points to a live
 /// `DescriptorOrderingNode` and `drv` to a live `ParserDriver` with its base
 /// table set.
-#[export_name = "_ZN5realm12query_parser22DescriptorOrderingNode5visitEPNS0_12ParserDriverE"]
 pub unsafe extern "C-unwind" fn descriptor_ordering_node_visit(ret: *mut *mut u8, this: *mut u8, drv: *mut u8) -> *mut *mut u8 {
     // SAFETY: the caller's contract. Each `Local` is armed only once its object is
     // constructed in it (a zeroed vector or link chain counts as constructed).

@@ -467,7 +467,6 @@ unsafe fn leaf_reset(lm: *mut u8) {
 ///
 /// `lm` points to a live `LinkMap` whose base table is set; `cluster`
 /// points to a live `Cluster` of that table.
-#[export_name = "_ZN5realm7LinkMap11set_clusterEPKNS_7ClusterE"]
 pub unsafe extern "C-unwind" fn link_map_set_cluster(lm: *mut u8, cluster: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -556,7 +555,6 @@ impl Drop for LnkLstGuard {
 ///
 /// `lm` points to a live `LinkMap`, `column` is a hop index, `key` an
 /// object of that hop's table, and `f` a valid callback.
-#[export_name = "_ZNK5realm7LinkMap9map_linksEmNS_6ObjKeyENS_4util11FunctionRefIFbS1_EEE"]
 pub unsafe extern "C-unwind" fn link_map_map_links_key(lm: *const u8, column: usize, key: i64, f: LinkFn) -> bool {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -725,7 +723,6 @@ pub unsafe extern "C-unwind" fn link_map_map_links_row(lm: *const u8, column: us
 /// # Safety
 ///
 /// `obj` points to the caller's live `std::vector<ObjKey>`.
-#[export_name = "_ZZN5realm4util11FunctionRefIFbNS_6ObjKeyEEEC4IZNKS_7LinkMap9get_linksEmRSt6vectorIS2_SaIS2_EEEUlS2_E_EEOT_ENUlPvS2_E_4_FUNESE_S2_"]
 pub unsafe extern "C-unwind" fn get_links_fun(obj: *mut u8, key: i64) -> bool {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -740,7 +737,6 @@ pub unsafe extern "C-unwind" fn get_links_fun(obj: *mut u8, key: i64) -> bool {
 /// # Safety
 ///
 /// `obj` points to the caller's live `usize` counter.
-#[export_name = "_ZZN5realm4util11FunctionRefIFbNS_6ObjKeyEEEC4IZNKS_7LinkMap11count_linksEmEUlS2_E_EEOT_ENUlPvS2_E_4_FUNESA_S2_"]
 pub unsafe extern "C-unwind" fn count_links_fun(obj: *mut u8, _key: i64) -> bool {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -756,7 +752,6 @@ pub unsafe extern "C-unwind" fn count_links_fun(obj: *mut u8, _key: i64) -> bool
 ///
 /// `ret` is uninitialized storage for a `std::vector<ObjKey>`; `lm` points to
 /// a live `LinkMap` whose cluster is set, and `index` is a row of it.
-#[export_name = "_ZNK5realm7LinkMap9get_linksEm"]
 pub unsafe extern "C-unwind" fn link_map_get_links(ret: *mut CxxVec<8>, lm: *const u8, index: usize) -> *mut CxxVec<8> {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -881,7 +876,6 @@ pub unsafe extern "C-unwind" fn link_map_get_origin_objkeys(
 ///
 /// `this` is uninitialized storage for a `LinkMap`; `other` points to a live
 /// one.
-#[export_name = "_ZN5realm7LinkMapC1ERKS0_"]
 pub unsafe extern "C-unwind" fn link_map_copy_c1(this: *mut u8, other: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -920,7 +914,6 @@ unsafe extern "C" fn invalid_argument_d1_c(p: *mut u8) {
 ///
 /// `this` is uninitialized storage for a `LnkLst`; `owner` points to a live
 /// `Obj` with the list column `col`.
-#[export_name = "_ZN5realm6LnkLstC1ERKNS_3ObjENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn lnklst_c1(this: *mut u8, owner: *const u8, col: i64) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1000,7 +993,6 @@ unsafe fn unwind_lnklst(this: *mut u8, f: impl FnOnce()) {
 /// # Safety
 ///
 /// `this` points to a live `LnkLst` (an index past the end throws).
-#[export_name = "_ZNK5realm6LnkLst3getEm"]
 pub unsafe extern "C-unwind" fn lnklst_get(this: *mut u8, ndx: usize) -> i64 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1074,20 +1066,8 @@ pub unsafe extern "C-unwind" fn lnklst_get(this: *mut u8, ndx: usize) -> i64 {
 ///
 /// `p` is uninitialized storage for a `BPlusTree<Mixed>`; `alloc` points to
 /// a live `Allocator`.
-#[export_name = "_ZN5realm9BPlusTreeINS_5MixedEEC1ERNS_9AllocatorE"]
 pub unsafe extern "C-unwind" fn bptree_mixed_c1(p: *mut u8, alloc: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe { crate::bpt::construct_tree::<MixE>(p, alloc) }
 }
 
-/// `BPlusTree<StringData>::BPlusTree(Allocator&)`
-///
-/// # Safety
-///
-/// `p` is uninitialized storage for a `BPlusTree<StringData>`; `alloc` points
-/// to a live `Allocator`.
-#[export_name = "_ZN5realm9BPlusTreeINS_10StringDataEEC1ERNS_9AllocatorE"]
-pub unsafe extern "C-unwind" fn bptree_string_c1(p: *mut u8, alloc: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe { crate::bpt::construct_tree::<StrE>(p, alloc) }
-}

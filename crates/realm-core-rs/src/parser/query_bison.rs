@@ -747,7 +747,6 @@ unsafe fn st_clear(p: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `syntax_error`.
-#[export_name = "_ZN2yy6parser12syntax_errorD2Ev"]
 pub unsafe extern "C" fn syntax_error_d2(this: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -806,7 +805,6 @@ fn throw_syntax_error(msg: &[u8]) -> ! {
 ///
 /// `this` points to a live `yy::parser`, `drv` points to a live `ParserDriver`
 /// and `scanner` points to a live scanner.
-#[export_name = "_ZN2yy6parserC2ERN5realm12query_parser12ParserDriverEPv"]
 pub unsafe extern "C-unwind" fn parser_c2(this: *mut u8, drv: *mut u8, scanner: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -844,7 +842,6 @@ pub unsafe extern "C-unwind" fn parser_c1(this: *mut u8, drv: *mut u8, scanner: 
 /// # Safety
 ///
 /// `this` points to a live `yy::parser`.
-#[export_name = "_ZN2yy6parserD2Ev"]
 pub unsafe extern "C" fn parser_d2(this: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -953,146 +950,12 @@ pub unsafe extern "C" fn set_debug_level(this: *mut u8, l: i32) {
 
 // by_state / stack_symbol_type members (out-of-line copies)
 
-/// # Safety
-///
-/// `this` points to a live `by_state`.
-#[export_name = "_ZN2yy6parser8by_stateC2Ev"]
-pub unsafe extern "C" fn by_state_c2(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        wr::<u8>(this, 0, 0)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `by_state`.
-#[export_name = "_ZN2yy6parser8by_stateC1Ev"]
-pub unsafe extern "C" fn by_state_c1(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        wr::<u8>(this, 0, 0)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `by_state` and `that` points to a live symbol.
-#[export_name = "_ZN2yy6parser8by_stateC2ERKS0_"]
-pub unsafe extern "C" fn by_state_copy_c2(this: *mut u8, that: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        wr::<u8>(this, 0, rd(that, 0))
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `by_state` and `that` points to a live symbol.
-#[export_name = "_ZN2yy6parser8by_stateC1ERKS0_"]
-pub unsafe extern "C" fn by_state_copy_c1(this: *mut u8, that: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        wr::<u8>(this, 0, rd(that, 0))
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `by_state`.
-#[export_name = "_ZN2yy6parser8by_state5clearEv"]
-pub unsafe extern "C" fn by_state_clear(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        wr::<u8>(this, 0, 0)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `by_state` and `that` points to a live symbol.
-#[export_name = "_ZN2yy6parser8by_state4moveERS0_"]
-pub unsafe extern "C" fn by_state_move(this: *mut u8, that: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        wr::<u8>(this, 0, rd(that, 0));
-        wr::<u8>(that, 0, 0);
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `by_state`.
-#[export_name = "_ZN2yy6parser8by_stateC2Eh"]
-pub unsafe extern "C" fn by_state_state_c2(this: *mut u8, s: u32) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        wr::<u8>(this, 0, s as u8)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `by_state`.
-#[export_name = "_ZN2yy6parser8by_stateC1Eh"]
-pub unsafe extern "C" fn by_state_state_c1(this: *mut u8, s: u32) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        wr::<u8>(this, 0, s as u8)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `by_state`.
-#[export_name = "_ZNK2yy6parser8by_state4kindEv"]
-pub unsafe extern "C" fn by_state_kind(this: *const u8) -> i32 {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        ss_kind(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `stack_symbol_type`.
-#[export_name = "_ZN2yy6parser17stack_symbol_typeC2Ev"]
-pub unsafe extern "C" fn stack_symbol_type_c2(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        ss_init(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `stack_symbol_type`.
-#[export_name = "_ZN2yy6parser17stack_symbol_typeC1Ev"]
-pub unsafe extern "C" fn stack_symbol_type_c1(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        ss_init(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `stack_symbol_type` and `that` points to a live
-/// symbol.
-#[export_name = "_ZN2yy6parser17stack_symbol_typeC2EOS1_"]
-pub unsafe extern "C" fn stack_symbol_type_move_c2(this: *mut u8, that: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        ss_move_construct(this, that)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `stack_symbol_type` and `that` points to a live
-/// symbol.
-#[export_name = "_ZN2yy6parser17stack_symbol_typeC1EOS1_"]
-pub unsafe extern "C" fn stack_symbol_type_move_c1(this: *mut u8, that: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        ss_move_construct(this, that)
-    }
-}
 /// `stack_symbol_type(state_type s, symbol_type&& that)`
 ///
 /// # Safety
 ///
 /// `this` points to a live `stack_symbol_type` and `that` points to a live
 /// symbol.
-#[export_name = "_ZN2yy6parser17stack_symbol_typeC2EhONS0_11symbol_typeE"]
 pub unsafe extern "C" fn stack_symbol_type_sym_c2(this: *mut u8, s: u32, that: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1103,50 +966,7 @@ pub unsafe extern "C" fn stack_symbol_type_sym_c2(this: *mut u8, s: u32, that: *
         wr::<i32>(that, SYM_KIND, SYM_YYEMPTY);
     }
 }
-/// # Safety
-///
-/// `this` points to a live `stack_symbol_type` and `that` points to a live
-/// symbol.
-#[export_name = "_ZN2yy6parser17stack_symbol_typeC1EhONS0_11symbol_typeE"]
-pub unsafe extern "C" fn stack_symbol_type_sym_c1(this: *mut u8, s: u32, that: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        stack_symbol_type_sym_c2(this, s, that)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `basic_symbol`.
-#[export_name = "_ZN2yy6parser12basic_symbolINS0_7by_kindEE5clearEv"]
-pub unsafe extern "C" fn basic_symbol_by_kind_clear(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        la_clear(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `basic_symbol`.
-#[export_name = "_ZN2yy6parser12basic_symbolINS0_8by_stateEE5clearEv"]
-pub unsafe extern "C" fn basic_symbol_by_state_clear(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        ss_clear(this)
-    }
-}
 
-/// `stack::push(stack_symbol_type&&)`
-///
-/// # Safety
-///
-/// `stack` points to a live parser stack and `t` points to a live symbol.
-#[export_name = "_ZN2yy6parser5stackINS0_17stack_symbol_typeESt6vectorIS2_SaIS2_EEE4pushEOS2_"]
-pub unsafe extern "C-unwind" fn stack_push_export(stack: *mut u8, t: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        st_push(stack.sub(P_STACK), t)
-    }
-}
 
 /// `parser::yypush_(const char* m, stack_symbol_type&& sym)`
 ///
@@ -1154,7 +974,6 @@ pub unsafe extern "C-unwind" fn stack_push_export(stack: *mut u8, t: *mut u8) {
 ///
 /// `this` points to a live `yy::parser`, `m` points to a live `std::string` and
 /// `sym` points to a live symbol.
-#[export_name = "_ZN2yy6parser7yypush_EPKcONS0_17stack_symbol_typeE"]
 pub unsafe extern "C-unwind" fn yypush_ss(this: *mut u8, m: *const c_char, sym: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1171,7 +990,6 @@ pub unsafe extern "C-unwind" fn yypush_ss(this: *mut u8, m: *const c_char, sym: 
 ///
 /// `this` points to a live `yy::parser`, `m` points to a live `std::string` and
 /// `sym` points to a live symbol.
-#[export_name = "_ZN2yy6parser7yypush_EPKchONS0_11symbol_typeE"]
 pub unsafe extern "C-unwind" fn yypush_sym(this: *mut u8, m: *const c_char, s: u32, sym: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1333,7 +1151,6 @@ pub unsafe extern "C-unwind" fn symbol_name(ret: *mut u8, k: i32) -> *mut u8 {
 ///
 /// `this` points to a live `context`, `parser` points to a live `yy::parser`
 /// and `la` points to a live lookahead symbol.
-#[export_name = "_ZN2yy6parser7contextC2ERKS0_RKNS0_11symbol_typeE"]
 pub unsafe extern "C" fn context_c2(this: *mut u8, parser: *const u8, la: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -2454,7 +2271,6 @@ unsafe fn path_node_destroy_members(p: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `PathNode`.
-#[export_name = "_ZN5realm12query_parser8PathNodeD2Ev"]
 pub unsafe extern "C" fn path_node_d2(this: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -2489,7 +2305,6 @@ pub unsafe extern "C" fn path_node_d0(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `PostOpNode`.
-#[export_name = "_ZN5realm12query_parser10PostOpNodeD2Ev"]
 pub unsafe extern "C" fn post_op_node_d2(this: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {

@@ -64,7 +64,6 @@ fn list_array(this: *mut u8) -> ArrayPtr {
 /// # Safety
 ///
 /// `this` points to a live `LinksToNodeBase` whose leaf is set; `i` is a row of it.
-#[export_name = "_ZN5realm15LinksToNodeBase7get_refEm"]
 pub unsafe extern "C-unwind" fn links_to_node_base_get_ref(this: *mut u8, i: usize) -> usize {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {

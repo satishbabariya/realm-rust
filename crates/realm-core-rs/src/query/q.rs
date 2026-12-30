@@ -548,15 +548,6 @@ pub(crate) unsafe fn query_default(q: *mut u8) {
         construct_then_create(q);
     }
 }
-#[export_name = "_ZN5realm5QueryC2Ev"]
-/// # Safety
-/// `q` is storage for a `Query`.
-pub unsafe extern "C-unwind" fn query_c2(q: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        query_default(q)
-    }
-}
 #[export_name = "_ZN5realm5QueryC1Ev"]
 /// # Safety
 /// `q` is storage for a `Query`.
@@ -579,15 +570,6 @@ pub(crate) unsafe fn query_with_tv(q: *mut u8, t: TableRefRepr, tv: *mut u8) {
         (*qp(q)).view = tv;
         (*qp(q)).source_table_view = tv;
         construct_then_create(q);
-    }
-}
-#[export_name = "_ZN5realm5QueryC2ENS_13ConstTableRefEPNS_9TableViewE"]
-/// # Safety
-/// `q` is storage for a `Query`; `t` is a valid (possibly null) `ConstTableRef`; `tv` is null or points to a `TableView` that outlives the query.
-pub unsafe extern "C-unwind" fn query_c2_tv(q: *mut u8, t: TableRefRepr, tv: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        query_with_tv(q, t, tv)
     }
 }
 #[export_name = "_ZN5realm5QueryC1ENS_13ConstTableRefEPNS_9TableViewE"]
@@ -616,15 +598,6 @@ unsafe fn query_with_owned_tv(q: *mut u8, t: TableRefRepr, tv: *mut *mut u8) {
         *tv = core::ptr::null_mut();
         (*qp(q)).owned_source_table_view = p;
         construct_then_create(q);
-    }
-}
-#[export_name = "_ZN5realm5QueryC2ENS_13ConstTableRefESt10unique_ptrINS_9TableViewESt14default_deleteIS3_EE"]
-/// # Safety
-/// `q` is storage for a `Query`; `t` is a valid (possibly null) `ConstTableRef`; `tv` points to a live `std::unique_ptr<TableView>`, moved from.
-pub unsafe extern "C-unwind" fn query_c2_owned_tv(q: *mut u8, t: TableRefRepr, tv: *mut *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        query_with_owned_tv(q, t, tv)
     }
 }
 #[export_name = "_ZN5realm5QueryC1ENS_13ConstTableRefESt10unique_ptrINS_9TableViewESt14default_deleteIS3_EE"]
@@ -670,15 +643,6 @@ unsafe fn query_with_list(q: *mut u8, t: TableRefRepr, list: *const u8) {
         construct_then_create(q);
     }
 }
-#[export_name = "_ZN5realm5QueryC2ENS_13ConstTableRefERKNS_7ObjListE"]
-/// # Safety
-/// `q` is storage for a `Query`; `t` is a valid (possibly null) `ConstTableRef`; `list` points to a live `ObjList`.
-pub unsafe extern "C-unwind" fn query_c2_list(q: *mut u8, t: TableRefRepr, list: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        query_with_list(q, t, list)
-    }
-}
 #[export_name = "_ZN5realm5QueryC1ENS_13ConstTableRefERKNS_7ObjListE"]
 /// # Safety
 /// `q` is storage for a `Query`; `t` is a valid (possibly null) `ConstTableRef`; `list` points to a live `ObjList`.
@@ -703,15 +667,6 @@ unsafe fn query_with_list_ptr(q: *mut u8, t: TableRefRepr, list: *mut *mut u8) {
         (*qp(q)).source_collection = p;
         (*qp(q)).view = p;
         construct_then_create(q);
-    }
-}
-#[export_name = "_ZN5realm5QueryC2ENS_13ConstTableRefEOSt10unique_ptrINS_7ObjListESt14default_deleteIS3_EE"]
-/// # Safety
-/// `q` is storage for a `Query`; `t` is a valid (possibly null) `ConstTableRef`; `list` points to a live `LinkCollectionPtr`, moved from.
-pub unsafe extern "C-unwind" fn query_c2_list_ptr(q: *mut u8, t: TableRefRepr, list: *mut *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        query_with_list_ptr(q, t, list)
     }
 }
 #[export_name = "_ZN5realm5QueryC1ENS_13ConstTableRefEOSt10unique_ptrINS_7ObjListESt14default_deleteIS3_EE"]
@@ -802,15 +757,6 @@ pub(crate) unsafe fn query_copy(q: *mut u8, src: *const u8) {
         }
     }
 }
-#[export_name = "_ZN5realm5QueryC2ERKS0_"]
-/// # Safety
-/// `q` is storage for a `Query`; `src` points to a live `Query`.
-pub unsafe extern "C-unwind" fn query_copy_c2(q: *mut u8, src: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        query_copy(q, src)
-    }
-}
 #[export_name = "_ZN5realm5QueryC1ERKS0_"]
 /// # Safety
 /// `q` is storage for a `Query`; `src` points to a live `Query`.
@@ -847,15 +793,6 @@ pub(crate) unsafe fn query_move(q: *mut u8, src: *mut u8) {
         (*qp(src)).ordering = core::ptr::null_mut();
     }
 }
-#[export_name = "_ZN5realm5QueryC2EOS0_"]
-/// # Safety
-/// `q` is storage for a `Query`; `src` points to a live `Query`, left moved-from.
-pub unsafe extern "C-unwind" fn query_move_c2(q: *mut u8, src: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        query_move(q, src)
-    }
-}
 #[export_name = "_ZN5realm5QueryC1EOS0_"]
 /// # Safety
 /// `q` is storage for a `Query`; `src` points to a live `Query`, left moved-from.
@@ -866,15 +803,6 @@ pub unsafe extern "C-unwind" fn query_move_c1(q: *mut u8, src: *mut u8) {
     }
 }
 
-#[export_name = "_ZN5realm5QueryD2Ev"]
-/// # Safety
-/// `q` points to a live `Query`, not used again.
-pub unsafe extern "C-unwind" fn query_d2(q: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        query_destroy(q)
-    }
-}
 #[export_name = "_ZN5realm5QueryD1Ev"]
 /// # Safety
 /// `q` points to a live `Query`, not used again.
@@ -1017,15 +945,6 @@ pub unsafe extern "C-unwind" fn query_import_c1(q: *mut u8, src: *const u8, tr: 
         query_import(q, src, tr, policy)
     }
 }
-#[export_name = "_ZN5realm5QueryC2EPKS0_PNS_11TransactionENS_13PayloadPolicyE"]
-/// # Safety
-/// `q` is storage for a `Query`; `src` points to a live `Query` of another transaction; `tr` to a live `Transaction`.
-pub unsafe extern "C-unwind" fn query_import_c2(q: *mut u8, src: *const u8, tr: *mut u8, policy: i32) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        query_import(q, src, tr, policy)
-    }
-}
 /// # Safety
 /// `q` is storage for a `Query`; `src` points to a live `Query` of another transaction; `tr` to a live `Transaction`.
 unsafe fn query_import(q: *mut u8, src: *const u8, tr: *mut u8, policy: i32) {
@@ -1083,15 +1002,6 @@ unsafe fn query_with_expression(q: *mut u8, expr: *mut *mut u8) {
         }
         add_expression_node(q, expr);
         g.disarm();
-    }
-}
-#[export_name = "_ZN5realm5QueryC2ESt10unique_ptrINS_10ExpressionESt14default_deleteIS2_EE"]
-/// # Safety
-/// `q` is storage for a `Query`; `expr` points to a live `std::unique_ptr<Expression>`, moved from.
-pub unsafe extern "C-unwind" fn query_c2_expr(q: *mut u8, expr: *mut *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        query_with_expression(q, expr)
     }
 }
 #[export_name = "_ZN5realm5QueryC1ESt10unique_ptrINS_10ExpressionESt14default_deleteIS2_EE"]
@@ -1204,15 +1114,6 @@ pub(crate) unsafe fn add_node(q: *mut u8, node: *mut *mut u8) {
             }
         }
         handle_pending_not(q);
-    }
-}
-#[export_name = "_ZN5realm5Query8add_nodeESt10unique_ptrINS_10ParentNodeESt14default_deleteIS2_EE"]
-/// # Safety
-/// `q` points to a live `Query`; `node` to a live `std::unique_ptr<ParentNode>`, moved from.
-pub unsafe extern "C-unwind" fn query_add_node(q: *mut u8, node: *mut *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        add_node(q, node)
     }
 }
 
@@ -1341,15 +1242,6 @@ pub(crate) unsafe fn handle_pending_not(q: *mut u8) {
         }
     }
 }
-#[export_name = "_ZN5realm5Query18handle_pending_notEv"]
-/// # Safety
-/// `q` points to a live `Query`.
-pub unsafe extern "C-unwind" fn query_handle_pending_not(q: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        handle_pending_not(q)
-    }
-}
 
 /// `Query& Query::Or()`
 ///
@@ -1473,25 +1365,3 @@ pub unsafe extern "C-unwind" fn query_get_ordering(ret: *mut *mut u8, q: *mut u8
     }
 }
 
-/// `void Query::create()` (exported for out-of-line callers)
-#[export_name = "_ZN5realm5Query6createEv"]
-///
-/// # Safety
-/// `q` points to a live `Query`.
-pub unsafe extern "C-unwind" fn query_create(q: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        create(q)
-    }
-}
-/// `void Query::add_expression_node(std::unique_ptr<Expression>)`
-#[export_name = "_ZN5realm5Query19add_expression_nodeESt10unique_ptrINS_10ExpressionESt14default_deleteIS2_EE"]
-///
-/// # Safety
-/// `q` points to a live `Query`; `expr` to a live `std::unique_ptr<Expression>`, moved from.
-pub unsafe extern "C-unwind" fn query_add_expression_node(q: *mut u8, expr: *mut *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        add_expression_node(q, expr)
-    }
-}

@@ -145,37 +145,6 @@ unsafe fn v_clear_leaf_state(this: *mut u8) {
 
 /// # Safety
 ///
-/// `this` is storage for a `StringNodeBase`. `v` is null with size 0, or a readable byte range.
-#[export_name = "_ZN5realm14StringNodeBaseC2ENS_10StringDataENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn string_node_base_c2(this: *mut u8, v: StringData, column: i64) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        sb_construct(this, v, column)
-    }
-}
-/// # Safety
-///
-/// `this` is storage for a `StringNodeBase`; `from` points to a live one.
-#[export_name = "_ZN5realm14StringNodeBaseC2ERKS0_"]
-pub unsafe extern "C-unwind" fn string_node_base_copy_c2(this: *mut u8, from: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        sb_copy_construct(this, from)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `StringNodeBase`, not used again.
-#[export_name = "_ZN5realm14StringNodeBaseD2Ev"]
-pub unsafe extern "C-unwind" fn string_node_base_d2(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        wr(this, 0, base_vt());
-        sb_members_destroy(this)
-    }
-}
-/// # Safety
-///
 /// `this` points to a live `StringNodeBase` with a cluster set.
 #[export_name = "_ZN5realm14StringNodeBase15cluster_changedEv"]
 pub unsafe extern "C-unwind" fn string_node_base_cluster_changed(this: *mut u8) {
@@ -289,7 +258,6 @@ unsafe fn malformed_utf8_message(ret: *mut u8, v: StringData) {
 /// # Safety
 ///
 /// `ret` is storage for a `std::string`; `fmt` is a NUL-terminated format; `v`'s bytes are readable.
-#[export_name = "_ZN5realm4util6formatIJRNS_10StringDataEEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcDpOT_"]
 pub unsafe extern "C-unwind" fn util_format_string_data(ret: *mut u8, fmt: *const u8, v: &StringData) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -696,24 +664,3 @@ pub(crate) unsafe fn si_clone<V: Vt>(ret: *mut *mut u8, this: *const u8) -> *mut
     }
 }
 
-/// `StringNode<NotEqual>`'s vtable.
-pub(crate) struct VtStrNotEqual;
-impl Vt for VtStrNotEqual {
-    fn vt() -> *const u8 {
-        extern "C" {
-            #[link_name = "_ZTVN5realm10StringNodeINS_8NotEqualEEE"]
-            static V: [usize; 0];
-        }
-        (&raw const V).cast::<u8>().wrapping_add(16)
-    }
-}
-/// # Safety
-///
-/// `this` is storage for a `StringNode<NotEqual>`. `v` is null with size 0, or a readable byte range.
-#[export_name = "_ZN5realm10StringNodeINS_8NotEqualEEC1ENS_10StringDataENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn string_node_not_equal_c1(this: *mut u8, v: StringData, column: i64) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        sn_construct::<NotEqual, VtStrNotEqual>(this, v, column)
-    }
-}

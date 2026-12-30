@@ -554,25 +554,21 @@ impl TableView {
 // --- C++ names -------------------------------------------------------------------------------------------
 
 /// `size_t TableView::size() const`
-#[export_name = "_ZNK5realm9TableView4sizeEv"]
 pub extern "C" fn size(this: &TableView) -> usize {
     this.len()
 }
 
 /// `ObjKey TableView::get_key(size_t) const`
-#[export_name = "_ZNK5realm9TableView7get_keyEm"]
 pub extern "C" fn get_key(this: &TableView, ndx: usize) -> i64 {
     this.key(ndx)
 }
 
 /// `TableRef TableView::get_target_table() const`
-#[export_name = "_ZNK5realm9TableView16get_target_tableEv"]
 pub extern "C" fn get_target_table(this: &TableView) -> TableRef {
     this.table.get()
 }
 
 /// `Obj TableView::get_object(size_t) const noexcept`
-#[export_name = "_ZNK5realm9TableView10get_objectEm"]
 pub extern "C-unwind" fn get_object(this: &TableView, ndx: usize) -> Obj {
     this.find(this.key(ndx)).unwrap_or(Obj::null()) // Throws
 }
@@ -581,7 +577,6 @@ pub extern "C-unwind" fn get_object(this: &TableView, ndx: usize) -> Obj {
 ///
 /// # Safety
 /// `ret` must be writable. It gets a `unique_ptr`.
-#[export_name = "_ZNK5realm9TableView14clone_obj_listEv"]
 pub unsafe extern "C-unwind" fn clone_obj_list(ret: *mut *mut TableView, this: &TableView) -> *mut *mut TableView {
     // SAFETY: same contract. This constructs a view.
     unsafe { ret.write(this.clone_to_box().into_raw()) }; // Throws
@@ -683,26 +678,10 @@ pub unsafe extern "C-unwind" fn table_view_import_c1(
     unsafe { TableView::construct_imported(this, source, transaction, policy) } // Throws
 }
 
-/// # Safety
-/// As for [`table_view_import_c1`].
-#[export_name = "_ZN5realm9TableViewC2ERS0_PNS_11TransactionENS_13PayloadPolicyE"]
-pub unsafe extern "C-unwind" fn table_view_import_c2(
-    this: *mut TableView,
-    source: &TableView,
-    transaction: &Transaction,
-    policy: i32,
-) {
-    // SAFETY: same contract.
-    unsafe { TableView::construct_imported(this, source, transaction, policy) } // Throws
-}
 
-#[export_name = "_ZN5realm17QueryStateFindAllISt6vectorINS_6ObjKeyESaIS2_EEED1Ev"]
 pub extern "C" fn query_state_find_all_vec_d1(_this: *mut u8) {}
-#[export_name = "_ZN5realm17QueryStateFindAllISt6vectorINS_6ObjKeyESaIS2_EEED2Ev"]
-pub extern "C" fn query_state_find_all_vec_d2(_this: *mut u8) {}
 /// # Safety
 /// `this` must be a `QueryStateFindAll<std::vector<ObjKey>>` from `operator new` that is not used again.
-#[export_name = "_ZN5realm17QueryStateFindAllISt6vectorINS_6ObjKeyESaIS2_EEED0Ev"]
 pub unsafe extern "C" fn query_state_find_all_vec_d0(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { operator_delete(this, L::QueryStateFindAllVec_SIZE) };
@@ -717,9 +696,7 @@ extern "C" {
     static TI_QUERY_STATE_BASE: u8;
 }
 
-#[export_name = "_ZTSN5realm9TableViewE"]
 pub static TS_TABLE_VIEW: [u8; 19] = name_bytes("N5realm9TableViewE\0");
-#[export_name = "_ZTIN5realm9TableViewE"]
 pub static TI_TABLE_VIEW: [Slot; 3] = si_class_type_info(&TS_TABLE_VIEW, &raw const TI_OBJ_LIST);
 
 /// Offset-to-top, typeinfo, D1, D0, size, get_target_table, get_key, get_object, sync_if_needed,
@@ -743,15 +720,12 @@ pub static TABLE_VIEW_VTABLE: [Slot; 15] = [
     Slot::new(obj_list_get_owning_col_key as *const u8),
 ];
 
-#[export_name = "_ZTSN5realm17QueryStateFindAllISt6vectorINS_6ObjKeyESaIS2_EEEE"]
 pub static TS_QUERY_STATE_FIND_ALL_VEC: [u8; 59] =
     name_bytes("N5realm17QueryStateFindAllISt6vectorINS_6ObjKeyESaIS2_EEEE\0");
-#[export_name = "_ZTIN5realm17QueryStateFindAllISt6vectorINS_6ObjKeyESaIS2_EEEE"]
 pub static TI_QUERY_STATE_FIND_ALL_VEC: [Slot; 3] =
     si_class_type_info(&TS_QUERY_STATE_FIND_ALL_VEC, &raw const TI_QUERY_STATE_BASE);
 
 /// Offset-to-top, typeinfo, D1, D0, match(size_t, Mixed), match(size_t), match_pattern, dyncast.
-#[export_name = "_ZTVN5realm17QueryStateFindAllISt6vectorINS_6ObjKeyESaIS2_EEEE"]
 pub static QUERY_STATE_FIND_ALL_VEC_VTABLE: [Slot; 8] = [
     Slot::new(core::ptr::null()),
     Slot::new(TI_QUERY_STATE_FIND_ALL_VEC.as_ptr().cast()),

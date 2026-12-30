@@ -140,17 +140,6 @@ unsafe fn or_members_destroy(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `OrNode`, not used again.
-#[export_name = "_ZN5realm6OrNodeD2Ev"]
-pub unsafe extern "C-unwind" fn or_node_d2(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        wr(this, 0, or_vt());
-        or_members_destroy(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `OrNode`, not used again.
 #[export_name = "_ZN5realm6OrNodeD1Ev"]
 pub unsafe extern "C-unwind" fn or_node_d1(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -600,7 +589,6 @@ unsafe fn consume_condition(this: *mut u8, other: *mut u8, ignore_indexes: bool,
 /// # Safety
 ///
 /// `this` points to a live `OrNode`.
-#[export_name = "_ZN5realm6OrNode18combine_conditionsEb"]
 pub unsafe extern "C-unwind" fn or_node_combine_conditions(this: *mut u8, ignore_indexes: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {

@@ -83,9 +83,6 @@ no_args_accessor!(na_is_null, "_ZN5realm12query_parser11NoArguments16is_argument
 no_args_accessor!(na_is_list, "_ZN5realm12query_parser11NoArguments16is_argument_listEm");
 no_args_accessor!(na_type, "_ZN5realm12query_parser11NoArguments17type_for_argumentEm");
 
-/// `NoArguments::~NoArguments()` (D2 and D1): trivial.
-#[export_name = "_ZN5realm12query_parser11NoArgumentsD2Ev"]
-extern "C" fn na_d2(_this: *mut u8) {}
 #[export_name = "_ZN5realm12query_parser11NoArgumentsD1Ev"]
 pub(crate) extern "C" fn na_d1(_this: *mut u8) {}
 /// # Safety
@@ -176,20 +173,9 @@ _ZTVN5mpark18bad_variant_accessE:
 "#
 );
 
-/// `KeyPathMapping::~KeyPathMapping()` (D2 and D1, implicit)
-///
-/// # Safety
-///
-/// `this` points to a live `KeyPathMapping` that is not used afterwards.
-#[export_name = "_ZN5realm12query_parser14KeyPathMappingD2Ev"]
-unsafe extern "C" fn kpm_d2(this: *mut u8) {
-    // SAFETY: the caller's contract.
-    unsafe { crate::parser::keypath_mapping::kpm_destroy(this) }
-}
 /// # Safety
 ///
 /// As for [`kpm_d2`].
-#[export_name = "_ZN5realm12query_parser14KeyPathMappingD1Ev"]
 pub(crate) unsafe extern "C" fn kpm_d1(this: *mut u8) {
     // SAFETY: the caller's contract.
     unsafe { crate::parser::keypath_mapping::kpm_destroy(this) }
@@ -218,19 +204,6 @@ unsafe fn bva_set_vptr(this: *mut u8) {
     unsafe { *(this as *mut *const u8) = (&raw const BAD_VARIANT_ACCESS_VT).cast::<u8>().add(16) }
 }
 
-/// `bad_variant_access::~bad_variant_access()` (D2 and D1)
-///
-/// # Safety
-///
-/// `this` points to a live `bad_variant_access` that is not used afterwards.
-#[export_name = "_ZN5mpark18bad_variant_accessD2Ev"]
-unsafe extern "C" fn bva_d2(this: *mut u8) {
-    // SAFETY: the caller's contract.
-    unsafe {
-        bva_set_vptr(this);
-        std_exception_d2(this)
-    }
-}
 /// # Safety
 ///
 /// As for [`bva_d2`].
@@ -323,8 +296,6 @@ unsafe extern "C-unwind" fn fe_clone(ret: *mut *mut u8, _this: *const u8) -> *mu
     }
     ret
 }
-#[export_name = "_ZN5realm15FalseExpressionD2Ev"]
-extern "C" fn fe_d2(_this: *mut u8) {}
 #[export_name = "_ZN5realm15FalseExpressionD1Ev"]
 extern "C" fn fe_d1(_this: *mut u8) {}
 /// # Safety
@@ -379,7 +350,6 @@ unsafe extern "C" fn string_d1(this: *mut u8) {
 /// # Safety
 ///
 /// `this` and `src` point to live `std::string`s.
-#[export_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_assignERKS4_"]
 pub(crate) unsafe extern "C-unwind" fn string_m_assign(this: *mut u8, src: *const u8) {
     if this.cast_const() == src {
         return;

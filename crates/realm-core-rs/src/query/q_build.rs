@@ -1092,34 +1092,4 @@ fn make_unique_false_expression_node() -> *mut u8 {
     p
 }
 
-/// `Query& Query::links_to(ColKey, ObjKey)`
-#[export_name = "_ZN5realm5Query8links_toENS_6ColKeyENS_6ObjKeyE"]
-///
-/// # Safety
-/// `q` points to a live `Query` with its table set.
-pub unsafe extern "C-unwind" fn links_to_key(q: *mut u8, col: i64, key: i64) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut n = NodeSlot(links_to_key_node(C::Equal, col, key));
-        add_node(q, n.slot());
-        q
-    }
-}
-/// `Query& Query::links_to(ColKey, ObjLink)`: `add_condition<Equal>(col, Mixed(link))`.
-#[export_name = "_ZN5realm5Query8links_toENS_6ColKeyENS_7ObjLinkE"]
-///
-/// # Safety
-/// `q` points to a live `Query` with its table set.
-pub unsafe extern "C-unwind" fn links_to_link(q: *mut u8, col: i64, obj_key: i64, table_key: u64) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let tk = table_key as u32;
-        let m = if tk != u32::MAX >> 1 && obj_key != NULL_KEY {
-            Mixed { m_type: MT_TYPED_LINK, _pad: 0, w: [obj_key as u64, tk as u64] }
-        } else {
-            MIXED_NULL
-        };
-        add_condition(q, col, C::Equal, V::Mixed(m))
-    }
-}
 crate::narrow_identity!(ObjectIdArg, UuidArg);

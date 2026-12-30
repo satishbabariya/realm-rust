@@ -924,7 +924,6 @@ pub unsafe extern "C-unwind" fn parent_node_c2(this: *mut u8, from: *const u8) {
 /// # Safety
 ///
 /// As for `parent_copy_construct`.
-#[export_name = "_ZN5realm10ParentNodeC1ERKS0_"]
 pub unsafe extern "C-unwind" fn parent_node_c1(this: *mut u8, from: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1387,7 +1386,6 @@ pub unsafe extern "C-unwind" fn index_evaluator_init(this: *mut u8, index: *mut 
 ///
 /// `this` points to a live `IndexEvaluator`; `storage_raw` to a
 /// `std::vector<ObjKey>` that outlives it.
-#[export_name = "_ZN5realm14IndexEvaluator4initEPSt6vectorINS_6ObjKeyESaIS2_EE"]
 pub unsafe extern "C-unwind" fn index_evaluator_init_storage(this: *mut u8, storage_raw: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1497,7 +1495,6 @@ unsafe fn not_condition(this: *const u8) -> *mut u8 {
 /// # Safety
 ///
 /// `this` points to a live `NotNode` whose cluster is set; `rowndx` is a row of it.
-#[export_name = "_ZN5realm7NotNode11evaluate_atEm"]
 pub unsafe extern "C-unwind" fn not_node_evaluate_at(this: *mut u8, rowndx: usize) -> bool {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1510,7 +1507,6 @@ pub unsafe extern "C-unwind" fn not_node_evaluate_at(this: *mut u8, rowndx: usiz
 /// # Safety
 ///
 /// `this` points to a live `NotNode`.
-#[export_name = "_ZN5realm7NotNode12update_knownEmmm"]
 pub unsafe extern "C-unwind" fn not_node_update_known(this: *mut u8, start: usize, end: usize, first: usize) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1526,7 +1522,6 @@ pub unsafe extern "C-unwind" fn not_node_update_known(this: *mut u8, start: usiz
 ///
 /// `this` points to a live `NotNode` whose cluster is set, and `start <= end` lie within
 /// the cluster.
-#[export_name = "_ZN5realm7NotNode15find_first_loopEmm"]
 pub unsafe extern "C-unwind" fn not_node_find_first_loop(this: *mut u8, start: usize, end: usize) -> usize {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1556,7 +1551,6 @@ unsafe fn known(this: *const u8) -> (usize, usize, usize) {
 ///
 /// `this` points to a live `NotNode` whose cluster is set, and `start <= end` lie within
 /// the cluster.
-#[export_name = "_ZN5realm7NotNode23find_first_covers_knownEmm"]
 pub unsafe extern "C-unwind" fn not_node_find_first_covers_known(this: *mut u8, start: usize, end: usize) -> usize {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1581,7 +1575,6 @@ pub unsafe extern "C-unwind" fn not_node_find_first_covers_known(this: *mut u8, 
 ///
 /// `this` points to a live `NotNode` whose cluster is set, and `start <= end` lie within
 /// the cluster.
-#[export_name = "_ZN5realm7NotNode27find_first_covered_by_knownEmm"]
 pub unsafe extern "C-unwind" fn not_node_find_first_covered_by_known(this: *mut u8, start: usize, end: usize) -> usize {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1603,7 +1596,6 @@ pub unsafe extern "C-unwind" fn not_node_find_first_covered_by_known(this: *mut 
 ///
 /// `this` points to a live `NotNode` whose cluster is set, and `start <= end` lie within
 /// the cluster.
-#[export_name = "_ZN5realm7NotNode24find_first_overlap_lowerEmm"]
 pub unsafe extern "C-unwind" fn not_node_find_first_overlap_lower(this: *mut u8, start: usize, end: usize) -> usize {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1627,7 +1619,6 @@ pub unsafe extern "C-unwind" fn not_node_find_first_overlap_lower(this: *mut u8,
 ///
 /// `this` points to a live `NotNode` whose cluster is set, and `start <= end` lie within
 /// the cluster.
-#[export_name = "_ZN5realm7NotNode24find_first_overlap_upperEmm"]
 pub unsafe extern "C-unwind" fn not_node_find_first_overlap_upper(this: *mut u8, start: usize, end: usize) -> usize {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1655,7 +1646,6 @@ pub unsafe extern "C-unwind" fn not_node_find_first_overlap_upper(this: *mut u8,
 ///
 /// `this` points to a live `NotNode` whose cluster is set, and `start <= end` lie within
 /// the cluster.
-#[export_name = "_ZN5realm7NotNode21find_first_no_overlapEmm"]
 pub unsafe extern "C-unwind" fn not_node_find_first_no_overlap(this: *mut u8, start: usize, end: usize) -> usize {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1840,16 +1830,6 @@ unsafe fn not_node_destroy(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `NotNode`, which is dead afterwards.
-#[export_name = "_ZN5realm7NotNodeD2Ev"]
-pub unsafe extern "C" fn not_node_d2(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        not_node_destroy(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `NotNode`, which is dead afterwards.
 #[export_name = "_ZN5realm7NotNodeD1Ev"]
 pub unsafe extern "C" fn not_node_d1(this: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
@@ -1899,19 +1879,6 @@ unsafe fn expression_node_construct(this: *mut u8, expression_slot: *mut *mut u8
     }
 }
 
-/// `ExpressionNode::ExpressionNode(std::unique_ptr<Expression>)`: the
-/// `unique_ptr` is passed by invisible reference and moved from.
-///
-/// # Safety
-///
-/// As for `expression_node_construct`, with `expr` as the slot.
-#[export_name = "_ZN5realm14ExpressionNodeC2ESt10unique_ptrINS_10ExpressionESt14default_deleteIS2_EE"]
-pub unsafe extern "C-unwind" fn expression_node_c2(this: *mut u8, expr: *mut *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        expression_node_construct(this, expr)
-    }
-}
 /// # Safety
 ///
 /// As for `expression_node_construct`, with `expr` as the slot.
@@ -1943,26 +1910,6 @@ unsafe fn expression_node_copy_construct(this: *mut u8, from: *const u8) {
     }
 }
 
-/// # Safety
-///
-/// As for `expression_node_copy_construct`.
-#[export_name = "_ZN5realm14ExpressionNodeC2ERKS0_"]
-pub unsafe extern "C-unwind" fn expression_node_copy_c2(this: *mut u8, from: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        expression_node_copy_construct(this, from)
-    }
-}
-/// # Safety
-///
-/// As for `expression_node_copy_construct`.
-#[export_name = "_ZN5realm14ExpressionNodeC1ERKS0_"]
-pub unsafe extern "C-unwind" fn expression_node_copy_c1(this: *mut u8, from: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        expression_node_copy_construct(this, from)
-    }
-}
 
 /// `void ExpressionNode::table_changed()`
 ///
@@ -2103,16 +2050,6 @@ unsafe fn expression_node_destroy(this: *mut u8) {
     }
 }
 
-/// # Safety
-///
-/// `this` points to a live `ExpressionNode`, which is dead afterwards.
-#[export_name = "_ZN5realm14ExpressionNodeD2Ev"]
-pub unsafe extern "C" fn expression_node_d2(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        expression_node_destroy(this)
-    }
-}
 /// # Safety
 ///
 /// `this` points to a live `ExpressionNode`, which is dead afterwards.

@@ -174,34 +174,12 @@ impl Vt for Vt24 {
         (&raw const V).cast::<u8>().wrapping_add(16)
     }
 }
-/// `realm::IntegerNodeBase<realm::ArrayInteger>`
-pub(crate) struct Vt25;
-impl Vt for Vt25 {
-    fn vt() -> *const u8 {
-        extern "C" {
-            #[link_name = "_ZTVN5realm15IntegerNodeBaseINS_12ArrayIntegerEEE"]
-            static V: [usize; 0];
-        }
-        (&raw const V).cast::<u8>().wrapping_add(16)
-    }
-}
 /// `realm::IntegerNode<realm::ArrayIntNull, realm::NotEqual>`
 pub(crate) struct Vt26;
 impl Vt for Vt26 {
     fn vt() -> *const u8 {
         extern "C" {
             #[link_name = "_ZTVN5realm11IntegerNodeINS_12ArrayIntNullENS_8NotEqualEEE"]
-            static V: [usize; 0];
-        }
-        (&raw const V).cast::<u8>().wrapping_add(16)
-    }
-}
-/// `realm::IntegerNodeBase<realm::ArrayIntNull>`
-pub(crate) struct Vt27;
-impl Vt for Vt27 {
-    fn vt() -> *const u8 {
-        extern "C" {
-            #[link_name = "_ZTVN5realm15IntegerNodeBaseINS_12ArrayIntNullEEE"]
             static V: [usize; 0];
         }
         (&raw const V).cast::<u8>().wrapping_add(16)
@@ -273,17 +251,6 @@ impl Vt for Vt35 {
         (&raw const V).cast::<u8>().wrapping_add(16)
     }
 }
-/// `realm::FixedBytesNodeBase<realm::ObjectId, realm::ArrayFixedBytesNull<realm::ObjectId, 12> >`
-pub(crate) struct Vt36;
-impl Vt for Vt36 {
-    fn vt() -> *const u8 {
-        extern "C" {
-            #[link_name = "_ZTVN5realm18FixedBytesNodeBaseINS_8ObjectIdENS_19ArrayFixedBytesNullIS1_Li12EEEEE"]
-            static V: [usize; 0];
-        }
-        (&raw const V).cast::<u8>().wrapping_add(16)
-    }
-}
 /// `realm::LinksToNode<realm::NotEqual>`
 pub(crate) struct Vt37;
 impl Vt for Vt37 {
@@ -323,17 +290,6 @@ impl Vt for Vt42 {
     fn vt() -> *const u8 {
         extern "C" {
             #[link_name = "_ZTVN5realm14FixedBytesNodeINS_8NotEqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEEE"]
-            static V: [usize; 0];
-        }
-        (&raw const V).cast::<u8>().wrapping_add(16)
-    }
-}
-/// `realm::FixedBytesNodeBase<realm::UUID, realm::ArrayFixedBytesNull<realm::UUID, 16> >`
-pub(crate) struct Vt43;
-impl Vt for Vt43 {
-    fn vt() -> *const u8 {
-        extern "C" {
-            #[link_name = "_ZTVN5realm18FixedBytesNodeBaseINS_4UUIDENS_19ArrayFixedBytesNullIS1_Li16EEEEE"]
             static V: [usize; 0];
         }
         (&raw const V).cast::<u8>().wrapping_add(16)
@@ -4707,24 +4663,6 @@ pub unsafe extern "C-unwind" fn x_371(this: *mut u8) {
         bt_d1::<LIntNull, Vt73>(this)
     }
 }
-#[export_name = "_ZN5realm15IntegerNodeBaseINS_12ArrayIntegerEED2Ev"]
-/// # Safety
-/// `this` points to a live node of the class the symbol names, not used again (for `D0`, allocated with `operator new`).
-pub unsafe extern "C-unwind" fn x_372(this: *mut u8) {
-    // SAFETY: the caller guarantees `this` and the other pointers (see `# Safety`).
-    unsafe {
-        in_base_d2::<LInt, Vt25>(this)
-    }
-}
-#[export_name = "_ZN5realm15IntegerNodeBaseINS_12ArrayIntNullEED2Ev"]
-/// # Safety
-/// `this` points to a live node of the class the symbol names, not used again (for `D0`, allocated with `operator new`).
-pub unsafe extern "C-unwind" fn x_373(this: *mut u8) {
-    // SAFETY: the caller guarantees `this` and the other pointers (see `# Safety`).
-    unsafe {
-        in_base_d2::<LIntNull, Vt27>(this)
-    }
-}
 #[export_name = "_ZN5realm11IntegerNodeINS_12ArrayIntNullENS_8EqualInsEED1Ev"]
 /// # Safety
 /// `this` points to a live node of the class the symbol names, not used again (for `D0`, allocated with `operator new`).
@@ -5481,15 +5419,6 @@ pub unsafe extern "C-unwind" fn x_457(this: *mut u8) {
         fd_d1::<LDouble, Vt79>(this)
     }
 }
-#[export_name = "_ZN5realm18FixedBytesNodeBaseINS_8ObjectIdENS_19ArrayFixedBytesNullIS1_Li12EEEED2Ev"]
-/// # Safety
-/// `this` points to a live node of the class the symbol names, not used again (for `D0`, allocated with `operator new`).
-pub unsafe extern "C-unwind" fn x_458(this: *mut u8) {
-    // SAFETY: the caller guarantees `this` and the other pointers (see `# Safety`).
-    unsafe {
-        fb_d1::<LObjectId, Vt36, 12, false>(this)
-    }
-}
 #[export_name = "_ZN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_8EqualInsEED1Ev"]
 /// # Safety
 /// `this` points to a live node of the class the symbol names, not used again (for `D0`, allocated with `operator new`).
@@ -5533,15 +5462,6 @@ pub unsafe extern "C-unwind" fn x_463(this: *mut u8) {
     // SAFETY: the caller guarantees `this` and the other pointers (see `# Safety`).
     unsafe {
         fb_d1::<LUuid, Vt90, 16, false>(this)
-    }
-}
-#[export_name = "_ZN5realm18FixedBytesNodeBaseINS_4UUIDENS_19ArrayFixedBytesNullIS1_Li16EEEED2Ev"]
-/// # Safety
-/// `this` points to a live node of the class the symbol names, not used again (for `D0`, allocated with `operator new`).
-pub unsafe extern "C-unwind" fn x_464(this: *mut u8) {
-    // SAFETY: the caller guarantees `this` and the other pointers (see `# Safety`).
-    unsafe {
-        fb_d1::<LUuid, Vt43, 16, false>(this)
     }
 }
 #[export_name = "_ZN5realm11DecimalNodeINS_5EqualEED1Ev"]
