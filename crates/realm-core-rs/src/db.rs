@@ -45,7 +45,6 @@ use crate::libstdcxx::{CxxBox, StdString, VecCell};
 use crate::logger::{LogCategory, Logger};
 use crate::mutex::{InterprocessMutex, Mutex};
 use crate::replication::Replication;
-use crate::serializer::s_bytes;
 use crate::throw::{Class, throw_foreign};
 use crate::to_string::with_built;
 use crate::transaction::{Stage, Transaction};
@@ -299,21 +298,6 @@ pub(crate) fn p_int(v: i64) -> Printable<'static> {
 }
 pub(crate) fn p_bytes(s: &[u8]) -> Printable<'_> {
     Printable::bytes(s)
-}
-/// # Safety
-/// `s` must be a `std::string` that does not change before it is printed.
-pub(crate) unsafe fn p_string<'a>(s: *const u8) -> Printable<'a> {
-    // SAFETY: same contract.
-    p_bytes(unsafe { s_bytes(s) })
-}
-
-/// `util::format(fmt, {values...})` into the uninitialized string `ret`.
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place.
-pub(crate) unsafe fn format_into(ret: *mut u8, fmt: &CStr, values: &[Printable]) {
-    // SAFETY: same contract.
-    unsafe { crate::to_string::format_into(ret.cast(), fmt, values) } // Throws
 }
 
 pub(crate) const LEVEL_TRACE: i32 = 1;

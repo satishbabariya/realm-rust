@@ -548,10 +548,6 @@ pub extern "C" fn is_null(this: &Decimal128) -> bool {
     this.is_null()
 }
 
-pub extern "C" fn is_nan(this: &Decimal128) -> bool {
-    this.is_nan()
-}
-
 pub extern "C" fn eq(this: &Decimal128, rhs: &Decimal128) -> bool {
     this.cxx_eq(rhs)
 }

@@ -1,7 +1,7 @@
 //! The conditions of a query: `QueryNode::visit` for all of its classes.
 
 use super::aggregates::aggregate;
-use super::subexpr::{compare, operation, true_or_false, ExprClass, Subexpr};
+use super::subexpr::{compare, operation, true_or_false, Subexpr};
 use super::values::ValueKind;
 use super::*;
 use crate::col_key::col_type;
@@ -67,15 +67,15 @@ fn throw_for<const N: usize>(error: QueryError, fmt: &CStr, expressions: [&Subex
 }
 
 fn verify_conditions(left: &Subexpr, right: &Subexpr) {
-    if left.is(ExprClass::ColumnListBase) && right.is(ExprClass::ColumnListBase) {
+    if left.is_column_list() && right.is_column_list() {
         let fmt = c"Ordered comparison between two primitive lists is not implemented yet ('%1' and '%2')";
         throw_for(QueryError::Query, fmt, [left, right]);
     }
-    if left.is(ExprClass::ValueOfType) && right.is(ExprClass::ValueOfType) {
+    if left.is_type_of_value() && right.is_type_of_value() {
         let fmt = c"Comparison between two constants is not supported ('%1' and '%2')";
         throw_for(QueryError::Query, fmt, [left, right]);
     }
-    if left.is(ExprClass::ColumnsLink) && left.has_multiple_values() && is_null(right) {
+    if left.is_columns(crate::expr::ColumnsOf::Link) && left.has_multiple_values() && is_null(right) {
         throw_for(QueryError::Query, c"Cannot compare linklist ('%1') with NULL", [left]);
     }
 }
@@ -281,11 +281,11 @@ impl Driver<'_> {
                 data_type::TYPED_LINK => value.link(),
                 other => {
                     let fmt = c"Unsupported comparison between '%1' and type '%2'";
-                    throw_fmt(QueryError::Query, fmt, &[Printable::bytes(&links.description()), type_name(other)])
+                    throw_fmt(QueryError::Query, fmt, &[Printable::bytes(&links.links_description()), type_name(other)])
                 }
             };
             if link.table != target.key() {
-                let (links, object) = (links.description(), describe_link(link, self.group())); // Throws
+                let (links, object) = (links.links_description(), describe_link(link, self.group())); // Throws
                 let fmt = c"The relationship '%1' which links to type '%2' cannot be compared to an argument of type %3";
                 let values = [Printable::bytes(&links), class_name(target), Printable::bytes(&object)];
                 throw_fmt(QueryError::Argument, fmt, &values)
@@ -349,7 +349,7 @@ impl Driver<'_> {
 
     /// `property IN list`, for a property of the table.
     fn in_list(&self, op: CompareOp, left: &Subexpr, right: &Subexpr) -> Option<Query> {
-        let is_list = right.is(ExprClass::ConstantMixedList) && is_any(right.quantifier());
+        let is_list = right.is_constant_mixed_list() && is_any(right.quantifier());
         if op == CompareOp::NotEqual || !is_list {
             return None;
         }
@@ -453,7 +453,7 @@ impl Driver<'_> {
         let Some([min, max]) = limits else {
             throw_text(QueryError::Query, b"Operator 'BETWEEN' requires list with 2 elements.")
         };
-        let is_list = self.expr(property, INT).is(ExprClass::ColumnListBase); // Throws
+        let is_list = self.expr(property, INT).is_column_list(); // Throws
         if is_list && self.tree.quantifier(property) != Some(Quantifier::All) {
             let message = b"Only 'ALL' supported for operator 'BETWEEN' when applied to lists.";
             throw_text(QueryError::Query, message);

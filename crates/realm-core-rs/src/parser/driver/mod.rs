@@ -1,7 +1,7 @@
 //! `realm/parser/driver.cpp`: makes a `Query` of the syntax tree of a query string.
 //!
-//! The expressions of a query are still objects of C++ layout (`parser/qe`). [`subexpr`], [`columns`] and [`values`]
-//! make and read them, and the other modules only use the safe functions of those.
+//! The expressions of a query are the types of [`crate::expr`]. [`subexpr`], [`columns`] and [`values`] make them, and
+//! the other modules use those.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -26,7 +26,6 @@ mod columns;
 mod condition;
 mod constant;
 mod geo;
-pub(crate) mod linkage;
 mod link_chain;
 mod ordering;
 mod property;

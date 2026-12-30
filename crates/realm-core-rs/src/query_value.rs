@@ -266,14 +266,6 @@ unsafe fn from_mixed(value: *const u8) -> i64 {
     attribute_from(m_type - 1)
 }
 
-/// # Safety
-/// `this` points to writable storage for a `TypeOfValue`; `value` points to
-/// a live `Mixed`.
-pub unsafe extern "C-unwind" fn ctor_mixed_c1(this: *mut TypeOfValue, value: *const u8) {
-    // SAFETY: the caller guarantees both pointers.
-    unsafe { (*this).m_attributes = from_mixed(value) };
-}
-
 /// `TypeOfValue(const ColKey&)`: `DataType(col_key.get_type())`, where the
 /// column type is `(unsigned(value) >> 16) & 0x3F`.
 pub(crate) fn from_col_key(col_key: i64) -> i64 {
@@ -332,4 +324,10 @@ pub unsafe extern "C" fn to_string(out: *mut u8, this: *const TypeOfValue) -> *m
         unsafe { std_string_from_bytes(out, &s) };
     }
     out
+}
+
+/// `TypeOfValue(const Mixed&)`: the attributes of the type of a value.
+pub(crate) fn attributes_of(value: &crate::types::Mixed) -> i64 {
+    // SAFETY: the value is a live `Mixed`.
+    unsafe { from_mixed((value as *const crate::types::Mixed).cast()) }
 }

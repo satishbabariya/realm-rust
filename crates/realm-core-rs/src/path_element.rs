@@ -128,16 +128,6 @@ impl PathElement {
         (self.element_type == L::PathElement_Type_key).then(|| self.get_key())
     }
 
-    /// The index, if this is one.
-    pub(crate) fn as_index(&self) -> Option<usize> {
-        (self.element_type == L::PathElement_Type_index).then(|| self.get_index())
-    }
-
-    /// Whether this is for all elements.
-    pub(crate) fn is_all(&self) -> bool {
-        self.element_type == L::PathElement_Type_all
-    }
-
     /// `operator=(const PathElement&)`
     fn copy_assign(&mut self, other: &PathElement) {
         let Some(key) = other.as_key() else {
@@ -309,12 +299,6 @@ impl Path {
     pub(crate) fn push_index(&mut self, ndx: usize) {
         // SAFETY: this constructs an element.
         unsafe { self.emplace_back(|this| this.write(PathElement::index(ndx))) } // Throws
-    }
-
-    /// `push_back(PathElement::AllTag())`
-    pub(crate) fn push_all(&mut self) {
-        // SAFETY: this constructs an element.
-        unsafe { self.emplace_back(|this| this.write(PathElement::ALL)) } // Throws
     }
 
     /// `emplace_back(key)`

@@ -19,7 +19,6 @@ use crate::abi::layout as L;
 use core::ffi::CStr;
 use crate::table::objects::get_state as table_get_state;
 pub use crate::types::TableRef;
-pub use crate::types::TableRef as TableRefRepr;
 
 /// `Table::get_instance_version()` (inline): `m_alloc.get_instance_version()`,
 /// a relaxed load of the allocator's instance versioning counter.
@@ -69,16 +68,6 @@ pub unsafe fn const_table_ref_check(this: *const TableRef) {
             throw_invalid_table_ref(CStr::from_ptr(table_get_state(Table::from_ptr(table)).cast()));
         }
     }
-}
-
-/// `const Table& ConstTableRef::operator*() const`
-///
-/// # Safety
-/// `this` must be a table ref. Its table must be null or an accessor whose memory the
-/// group still holds, even if the accessor is detached.
-pub unsafe fn const_table_ref_deref(this: *const TableRef) -> *const u8 {
-    // SAFETY: same contract.
-    unsafe { table_ref_arrow(this) } // Throws
 }
 
 /// `const Table* ConstTableRef::operator->() const`

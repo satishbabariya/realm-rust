@@ -15,7 +15,5 @@ mod grammar;
 #[cfg(not(test))]
 pub(crate) mod keypath_mapping;
 mod lexer;
-#[cfg(not(test))]
-pub(crate) mod qe;
 #[cfg_attr(test, allow(dead_code))]
 mod syntax;

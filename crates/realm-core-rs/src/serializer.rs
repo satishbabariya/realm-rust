@@ -27,7 +27,6 @@ use crate::group::Group;
 use crate::libstdcxx::{StdString, StdVec};
 use crate::printable::Print;
 use crate::object_id::ObjectIdV;
-use crate::query_expression::link_map::link_map_description;
 use crate::query_engine::CxxVec;
 use crate::query_value::TypeOfValue;
 use crate::table::objects::{find_backlink_origin, get_class_name, get_name};
@@ -78,60 +77,6 @@ pub(crate) unsafe fn s_len(s: *const u8) -> usize {
 pub(crate) unsafe fn s_bytes<'a>(s: *const u8) -> &'a [u8] {
     // SAFETY: same contract.
     unsafe { (*s.cast::<StdString>()).as_bytes() }
-}
-
-/// `std::string s;` / `std::string s("")`: empty, local buffer.
-///
-/// # Safety
-/// `s` must be writable. The string must stay in place.
-pub(crate) unsafe fn s_init_empty(s: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { StdString::construct_from(s.cast(), b"") }
-}
-
-/// `std::string(std::string&& src)` into the uninitialized `dst`.
-///
-/// # Safety
-/// As for [`StdString::move_construct`].
-pub(crate) unsafe fn s_move_construct(dst: *mut u8, src: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { StdString::move_construct(dst.cast(), src.cast()) }
-}
-
-/// `capacity()`.
-///
-/// # Safety
-/// `s` must be a constructed `std::string`.
-pub(crate) unsafe fn s_cap(s: *const u8) -> usize {
-    // SAFETY: same contract.
-    unsafe { (*s.cast::<StdString>()).capacity() }
-}
-
-/// `reserve(n)`
-///
-/// # Safety
-/// `s` must be a constructed `std::string`.
-pub(crate) unsafe fn string_reserve(s: *mut u8, n: usize) {
-    // SAFETY: same contract.
-    unsafe { string_mut(s) }.reserve(n)
-}
-
-/// `append(bytes)`
-///
-/// # Safety
-/// `s` must be a constructed `std::string`, and `bytes` not a part of it.
-pub(crate) unsafe fn s_append(s: *mut u8, bytes: &[u8]) {
-    // SAFETY: same contract.
-    unsafe { string_mut(s) }.append(bytes)
-}
-
-/// `insert(0, src)`
-///
-/// # Safety
-/// `s` must be a constructed `std::string`, and `src` not a part of it.
-pub(crate) unsafe fn s_prepend(s: *mut u8, src: &[u8]) {
-    // SAFETY: same contract.
-    unsafe { string_mut(s) }.prepend(src)
 }
 
 /// Constructs a copy of `text` at `ret`, and returns that.
@@ -315,15 +260,6 @@ pub unsafe fn print_value_float(ret: *mut u8, val: f32) -> *mut u8 {
 pub unsafe fn print_value_double(ret: *mut u8, val: f64) -> *mut u8 {
     // SAFETY: same contract.
     unsafe { print_with_nan_check(ret, val, 17) } // Throws
-}
-
-/// `print_value<realm::null>`
-///
-/// # Safety
-/// As for [`return_text`].
-pub unsafe extern "C" fn print_value_null(ret: *mut u8) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { return_text(ret, b"NULL") }
 }
 
 /// The function-local `static const std::string whitelist` of
@@ -551,6 +487,47 @@ pub unsafe fn print_value_type_of_value(ret: *mut u8, attributes: i64) -> *mut u
     unsafe { print_between(ret, b"\"", print, b"\"") }
 }
 
+/// `std::vector<std::string>::push_back(s)`, which grows to `size + max(size, 1)`.
+///
+/// # Safety
+/// `v` must be a live `std::vector<std::string>`.
+unsafe fn string_vec_push(v: &mut crate::query_engine::CxxVec<32>, s: &[u8]) {
+    use crate::cxx::{operator_delete, operator_new};
+    // SAFETY: same contract. The new buffer has room for `len` strings. The new element is built first (freed by
+    // the guard if it throws), then the old strings are moved over and the old buffer freed.
+    unsafe {
+        if v.end != v.cap {
+            StdString::construct_from(v.end.cast(), s); // Throws
+            v.end = v.end.add(32);
+            return;
+        }
+        const MAX: usize = isize::MAX as usize / 32;
+        let n = v.len();
+        if n == MAX {
+            crate::throw::throw_length_error(b"vector::_M_realloc_insert");
+        }
+        let len = (n + n.max(1)).min(MAX);
+        let buffer = operator_new(len * 32); // Throws
+        struct Guard(*mut u8, usize);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                // SAFETY: the buffer is from `operator new`, with this size.
+                unsafe { operator_delete(self.0, self.1) }
+            }
+        }
+        let guard = Guard(buffer, len * 32);
+        StdString::construct_from(buffer.add(n * 32).cast(), s); // Throws
+        core::mem::forget(guard);
+        for i in 0..n {
+            StdString::move_construct(buffer.add(i * 32).cast(), v.begin.add(i * 32).cast());
+        }
+        v.free_storage();
+        v.begin = buffer;
+        v.end = buffer.add((n + 1) * 32);
+        v.cap = buffer.add(len * 32);
+    }
+}
+
 // --- SerialisationState ---------------------------------------------------------
 
 /// `realm::util::serializer::SerialisationState`
@@ -584,6 +561,31 @@ impl SerialisationState {
     pub(crate) fn new(group: Option<&Group>) -> Self {
         let group = group.map_or(core::ptr::null_mut(), Group::as_ptr);
         SerialisationState { subquery_prefix_list: StdVec::EMPTY, group, target_table: TableRef::NULL }
+    }
+
+    /// `subquery_prefix_list`
+    pub(crate) fn prefixes(&self) -> Vec<&[u8]> {
+        self.subquery_prefix_list.as_slice().iter().map(StdString::as_bytes).collect()
+    }
+
+    /// `subquery_prefix_list.push_back(prefix)`
+    pub(crate) fn push_prefix(&mut self, prefix: &[u8]) {
+        let list = (&raw mut self.subquery_prefix_list).cast::<crate::query_engine::CxxVec<32>>();
+        // SAFETY: a `std::vector<std::string>` has the layout of a `CxxVec<32>`.
+        unsafe { string_vec_push(&mut *list, prefix) } // Throws
+    }
+
+    /// `subquery_prefix_list.pop_back()`
+    pub(crate) fn pop_prefix(&mut self) {
+        let list = (&raw mut self.subquery_prefix_list).cast::<crate::query_engine::CxxVec<32>>();
+        // SAFETY: a `std::vector<std::string>` has the layout of a `CxxVec<32>`. Its last string is constructed,
+        // and is destroyed when it leaves the vector.
+        unsafe {
+            let list = &mut *list;
+            assert!(list.len() > 0, "there is a prefix");
+            list.end = list.end.sub(32);
+            StdString::destroy(list.end.cast());
+        }
     }
 
     /// # Safety
@@ -782,75 +784,4 @@ pub unsafe fn describe_column(
     };
     // SAFETY: same contract.
     unsafe { return_built(ret, describe) } // Throws
-}
-
-/// The start of a C++ `LinkMap`.
-#[repr(C)]
-struct LinkMapHead {
-    /// Each is an `ExtendedColumnKey`, which is not used here.
-    link_column_keys: StdVec<u8>,
-    link_types: StdVec<i32>,
-    tables: StdVec<TableRef>,
-}
-const _: () = assert!(offset_of!(LinkMapHead, link_column_keys) == L::LinkMap_m_link_column_keys);
-const _: () = assert!(offset_of!(LinkMapHead, link_types) == L::LinkMap_m_link_types);
-const _: () = assert!(offset_of!(LinkMapHead, tables) == L::LinkMap_m_tables);
-
-/// `std::string SerialisationState::describe_columns(const LinkMap&, ColKey)`
-///
-/// # Safety
-/// `this` must be a live `SerialisationState`, and `link_map` a live `LinkMap` with a table. Else
-/// as for [`return_text`].
-pub unsafe fn describe_columns(
-    ret: *mut u8,
-    this: *mut u8,
-    link_map: *const u8,
-    target_col_key: i64,
-) -> *mut u8 {
-    // SAFETY: same contract.
-    let describe = |desc: &mut StdString| unsafe {
-        let state = SerialisationState::from_ptr(this);
-        let links = &*link_map.cast::<LinkMapHead>();
-        let separate = |desc: &mut StdString| {
-            if !desc.as_bytes().is_empty() {
-                desc.append(b".");
-            }
-        };
-        if let Some(prefix) = state.subquery_prefix_list.as_slice().last() {
-            desc.append(prefix.as_bytes());
-        }
-        if !links.link_column_keys.is_empty() {
-            separate(desc);
-            let build = |text| {
-                link_map_description(text, link_map, this); // Throws
-            };
-            with_result(build, |text| desc.append(text.as_bytes())); // Throws
-        }
-        let target = links.tables.as_slice().last().expect("a link map has a base table");
-        if !target.table.is_null() && target_col_key != COLKEY_NULL {
-            separate(desc);
-            state.append_column_name(desc, Table::from_ref(target), target_col_key); // Throws
-        }
-    };
-    // SAFETY: same contract.
-    unsafe { return_built(ret, describe) } // Throws
-}
-
-/// `std::string SerialisationState::describe_expression_type(std::optional<ExpressionComparisonType>)`.
-/// The low byte of `opt` is the value, and the next one is set if there is a value.
-///
-/// # Safety
-/// As for [`return_text`].
-pub unsafe extern "C" fn describe_expression_type(ret: *mut u8, _this: *mut u8, opt: u32) -> *mut u8 {
-    const _: () = assert!(L::OptionalExpressionComparisonType_SIZE == 2);
-    let [value, engaged, ..] = opt.to_le_bytes();
-    let text: &[u8] = match value {
-        _ if engaged == 0 => b"",
-        L::ExpressionComparisonType_Any => b"ANY ",
-        L::ExpressionComparisonType_All => b"ALL ",
-        L::ExpressionComparisonType_None => b"NONE ",
-        _ => b"",
-    };
-    // SAFETY: same contract.
-    unsafe { return_text(ret, text) }
 }

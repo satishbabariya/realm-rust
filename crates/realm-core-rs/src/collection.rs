@@ -16,23 +16,18 @@ use core::mem::offset_of;
 use crate::abi::array::LocalArray;
 use crate::abi::layout as L;
 use crate::bplustree::{base_create, base_init_from_ref, TreeRef};
-use crate::bpt::{with_tree, Tree};
-use crate::collection_parent::elem::{MixE, StrE};
+use crate::bpt::{Tree};
 use crate::group::Group;
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::lst::key::KeyE;
-use crate::obj::mixed_string;
-use crate::path_element::{Path, PathElement};
+use crate::path_element::{Path};
 use crate::table::objects::get_class_name;
 use crate::table::Table;
-use crate::terminate::terminate;
 use crate::to_string::{string_printable};
 pub use crate::types::Mixed;
-use crate::types::{ObjLink, Printable, StringData};
+use crate::types::{Printable};
 use base::{CollectionBase, UpdateStatus};
 use unresolved::{is_unresolved};
-
-const COLLECTION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/collection.cpp");
 
 // ---------------------------------------------------------------------------
 // _impl helpers
@@ -123,189 +118,6 @@ const _: () = {
     assert!(offset_of!(QueryCtrlBlock, alloc) == L::QueryCtrlBlock_alloc);
     assert!(offset_of!(QueryCtrlBlock, group) == L::QueryCtrlBlock_group);
 };
-
-/// The parts of a [`QueryCtrlBlock`] that a search uses.
-struct Search<'a> {
-    path: &'a [PathElement],
-    matches: &'a mut StdVec<LocalVec<Mixed>>,
-    path_only_unary_keys: &'a mut bool,
-    alloc: *const u8,
-    group: *const Group,
-}
-
-impl Search<'_> {
-    /// Adds a value for the end of the path.
-    fn push(&mut self, value: Mixed) {
-        let matches = self.matches.as_mut_slice().last_mut().expect("the end of the path adds a vector");
-        matches.push(value); // Throws
-    }
-
-    /// Goes on with `value` for the path after `index`.
-    ///
-    /// # Safety
-    /// As for [`visit`](Self::visit).
-    unsafe fn found(&mut self, value: Mixed, index: usize) {
-        if index + 1 == self.path.len() {
-            self.push(value); // Throws
-        } else {
-            // SAFETY: same contract.
-            unsafe { self.visit(value, index + 1) } // Throws
-        }
-    }
-
-    /// Adds the values in `value` for the path from `index`.
-    ///
-    /// # Safety
-    /// The allocator and the group must be valid, and `value` must be from the group.
-    unsafe fn visit(&mut self, value: Mixed, index: usize) {
-        let end_of_path = index + 1 == self.path.len();
-        if end_of_path {
-            self.matches.push(LocalVec::new()); // Throws
-        }
-        let path = self.path;
-        let element = &path[index];
-        // SAFETY: same contract. The type says what the value has.
-        unsafe {
-            match (value.data_type(), element.as_key()) {
-                (L::DataType_Dictionary, Some(_)) => self.visit_dictionary(value.int_val() as usize, index),
-                (L::DataType_Dictionary, None) if element.is_all() => {
-                    self.visit_dictionary(value.int_val() as usize, index)
-                }
-                (L::DataType_List, None) if element.is_all() || element.as_index().is_some() => {
-                    self.visit_list(value.int_val() as usize, index)
-                }
-                (L::DataType_TypedLink, Some(name)) => self.visit_object(value.link(), name, index),
-                _ => {}
-            }
-        } // Throws
-    }
-
-    /// # Safety
-    /// As for [`visit`](Self::visit), and the ref must be 0 or that of a dictionary.
-    unsafe fn visit_dictionary(&mut self, r#ref: usize, index: usize) {
-        if r#ref == 0 {
-            return;
-        }
-        let (alloc, path) = (self.alloc, self.path);
-        // SAFETY: same contract. The dictionary has a tree with the keys and one with the values. The
-        // functions for the keys use only their arguments.
-        unsafe {
-            let top = LocalArray::new(alloc);
-            top.as_ptr().init_from_ref(r#ref);
-            let attach = |tree: TreeRef<'_>, ndx| {
-                tree.set_parent(top.as_array_parent(), ndx);
-                tree.init_from_parent(); // Throws
-            };
-            let search = |keys: Tree<'_, StrE>| {
-                if keys.len() == 0 {
-                    return;
-                }
-                let range = match path[index].as_key() {
-                    None => 0..keys.len(),
-                    Some(key) => {
-                        let found = keys.find_first(StringData { data: key.as_ptr(), size: key.len() }); // Throws
-                        let Some(ndx) = found else {
-                            return self.key_not_found(key, keys, index); // Throws
-                        };
-                        ndx..ndx + 1
-                    }
-                };
-                let visit = |values: Tree<'_, MixE>| {
-                    for ndx in range {
-                        self.found(values.get(ndx), index); // Throws
-                    }
-                };
-                with_tree(alloc, |tree| attach(tree, 1), visit) // Throws
-            };
-            with_tree(alloc, |tree| attach(tree, 0), search) // Throws
-        }
-    }
-
-    /// The dictionary does not have `key`, which can also ask for all of its keys.
-    fn key_not_found(&mut self, key: &[u8], keys: Tree<'_, StrE>, index: usize) {
-        let end_of_path = index + 1 == self.path.len();
-        if key == b"@keys" {
-            *self.path_only_unary_keys = false;
-            if !end_of_path {
-                let message = c"Assertion failed: end_of_path";
-                terminate(message, COLLECTION_CPP, 166)
-            }
-            // SAFETY: the function uses only its argument.
-            unsafe {
-                keys.for_all(|key| {
-                    self.push(mixed_string(key)); // Throws
-                    true
-                })
-            }
-        } else if end_of_path {
-            self.push(Mixed::NULL); // Throws
-        }
-    }
-
-    /// # Safety
-    /// As for [`visit`](Self::visit), and the ref must be 0 or that of a list.
-    unsafe fn visit_list(&mut self, r#ref: usize, index: usize) {
-        if r#ref == 0 {
-            return;
-        }
-        let (alloc, path) = (self.alloc, self.path);
-        let visit = |list: Tree<'_, MixE>| {
-            let len = list.len();
-            let range = match path[index].as_index() {
-                None => 0..len,
-                Some(usize::MAX) => len.saturating_sub(1)..len,
-                Some(ndx) if ndx < len => ndx..ndx + 1,
-                Some(_) => 0..0,
-            };
-            for ndx in range {
-                // SAFETY: same contract. The value is from the group.
-                unsafe { self.found(list.get(ndx), index) } // Throws
-            }
-        };
-        // SAFETY: same contract.
-        unsafe { with_tree(alloc, |tree| base_init_from_ref(tree, r#ref), visit) } // Throws
-    }
-
-    /// # Safety
-    /// As for [`visit`](Self::visit).
-    unsafe fn visit_object(&mut self, link: ObjLink, name: &[u8], index: usize) {
-        // SAFETY: same contract.
-        let obj = unsafe { (*self.group).object(link) }; // Throws
-        let table_ref = obj.table_ref();
-        // SAFETY: the table lives as long as the group.
-        let table = unsafe { Table::from_ref(&table_ref) }; // Throws
-        let col = table.column_key(StringData { data: name.as_ptr(), size: name.len() });
-        if col == L::ColKey_null_value {
-            return;
-        }
-        let mut value = obj.value(col); // Throws
-        if value.is_type(L::DataType_Link) && index + 1 != self.path.len() {
-            let target = obj.target_table(col); // Throws
-            // SAFETY: as above.
-            let table = unsafe { Table::from_ref(&target) }.key(); // Throws
-            value = Mixed::from_link(ObjLink { table, key: value.int_val(), _pad: 0 });
-        }
-        // SAFETY: same contract. The value is from the group.
-        unsafe { self.found(value, index) } // Throws
-    }
-}
-
-/// `static void Collection::get_any(QueryCtrlBlock&, Mixed, size_t)`: adds the values in `value` for
-/// the path from `index`, which it must have.
-///
-/// # Safety
-/// The allocator and the group in the block must be valid, and `value` must be from the group.
-pub unsafe extern "C-unwind" fn get_any(ctrl: &mut QueryCtrlBlock, value: Mixed, index: usize) {
-    let mut search = Search {
-        path: ctrl.path.as_slice(),
-        matches: &mut ctrl.matches,
-        path_only_unary_keys: &mut ctrl.path_only_unary_keys,
-        alloc: ctrl.alloc,
-        group: ctrl.group,
-    };
-    // SAFETY: same contract.
-    unsafe { search.visit(value, index) } // Throws
-}
 
 // ---------------------------------------------------------------------------
 // CollectionBase

@@ -54,14 +54,6 @@ enum State {
 
 const TABLE_TYPE_ASYMMETRIC: u8 = 2;
 /// `Expression::get_base_table()`: between `collect_dependencies` and `description`.
-const VS_EXPR_GET_BASE_TABLE: usize = L::Expression_collect_dependencies_VSLOT + 8;
-const _: () = assert!(VS_EXPR_GET_BASE_TABLE + 8 == L::Expression_description_VSLOT);
-
-/// The `Query` at this address.
-#[inline]
-pub(crate) fn qp(q: *const u8) -> *mut Query {
-    q.cast_mut().cast()
-}
 
 impl QueryGroup {
     /// The conditions. What a run of the query has left in them does not matter for the next one.
@@ -174,20 +166,14 @@ impl Query {
     }
 
     /// `Query(std::unique_ptr<Expression>)`
-    ///
-    /// # Safety
-    /// `expression` must have an `Expression`, which this takes.
-    pub(crate) unsafe fn of_expression(expression: *mut *mut u8) -> Self {
-        type GetBaseTable = unsafe extern "C-unwind" fn(*const u8) -> TableRef;
+    pub(crate) fn of_expression(expression: Box<dyn crate::expr::Expression>) -> Self {
         let mut query = Self::default();
-        // SAFETY: same contract. The slot has this signature.
-        unsafe {
-            let base_table = crate::abi::array::vtable_fn::<GetBaseTable>(*expression, VS_EXPR_GET_BASE_TABLE)(*expression);
-            if const_table_ref_bool(&base_table) {
-                query.set_table(base_table); // Throws
-            }
-            query.add_node(nodes::expression(expression.replace(core::ptr::null_mut()))); // Throws
+        let base_table = expression.get_base_table();
+        // SAFETY: the ref is as this type says.
+        if unsafe { const_table_ref_bool(&base_table) } {
+            query.set_table(base_table); // Throws
         }
+        query.add_node(nodes::expression(expression)); // Throws
         query
     }
 
@@ -341,29 +327,3 @@ impl Query {
 
 // --- For code that has a query in C++ memory ------------------------------------------------------------
 
-/// `~Query()`
-///
-/// # Safety
-/// `q` must be a query, which is not used again.
-pub(crate) unsafe fn query_d1(q: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { core::ptr::drop_in_place(qp(q)) }
-}
-
-/// `Query(const Query&)`
-///
-/// # Safety
-/// `q` must be writable for a query, and `source` a query.
-pub(crate) unsafe fn query_copy_c1(q: *mut u8, source: *const u8) {
-    // SAFETY: same contract.
-    unsafe { qp(q).write((*qp(source)).clone()) } // Throws
-}
-
-/// `Query(std::unique_ptr<Expression>)`
-///
-/// # Safety
-/// `q` must be writable for a query. `expression` must have an `Expression`, which this takes.
-pub(crate) unsafe fn query_c1_expr(q: *mut u8, expression: *mut *mut u8) {
-    // SAFETY: same contract.
-    unsafe { qp(q).write(Query::of_expression(expression)) } // Throws
-}

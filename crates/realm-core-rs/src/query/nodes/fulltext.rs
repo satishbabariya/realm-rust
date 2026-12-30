@@ -5,81 +5,49 @@ use std::collections::BTreeSet;
 
 use super::{Base, Condition, Description, Evaluator, Node};
 use crate::cluster::Cluster;
-use crate::cxx::operator_new;
 use crate::index_string::fulltext::find_all_fulltext;
 use crate::libstdcxx::LocalVec;
-use crate::query_engine::strings::{link_map_copy, link_map_default, link_map_delete, link_map_target_table, LM_SIZE};
-use crate::query_expression::link_map::{link_map_get_origin_objkeys, link_map_set_base_table, lm_keys};
+use crate::expr::LinkMap;
 use crate::table::index::get_string_index;
 use crate::table::Table;
 use crate::types::{StringData, TableRef};
 
 /// A `LinkMap`: the links from an object of the query to the one with the text.
-pub(crate) struct Path(*mut u8);
+#[derive(Clone)]
+pub(crate) struct Path(LinkMap);
 
 impl Path {
     /// No links: the column is in the table of the query.
     pub(crate) fn new() -> Self {
-        // SAFETY: this constructs the path in a block of its size.
-        unsafe {
-            let path = operator_new(LM_SIZE);
-            link_map_default(path);
-            Path(path)
-        }
+        Path(LinkMap::empty())
     }
 
-    /// A copy of a path.
-    ///
-    /// # Safety
-    /// `path` must be a `LinkMap`.
-    pub(crate) unsafe fn copy_of(path: *const u8) -> Self {
-        // SAFETY: this constructs the path in a block of its size.
-        unsafe {
-            let copy = operator_new(LM_SIZE);
-            link_map_copy(copy, path);
-            Path(copy)
-        }
+    /// The links of an expression.
+    pub(crate) fn of(links: &LinkMap) -> Self {
+        Path(links.clone())
     }
 
     fn set_table(&mut self, table: TableRef) {
-        // SAFETY: this owns the path. The group has the table.
-        unsafe { link_map_set_base_table(self.0, table) } // Throws
+        self.0.set_base_table(table); // Throws
     }
 
     /// The table at the end.
     pub(crate) fn target(&self) -> &Table {
+        let target = self.0.target_table();
         // SAFETY: the path has a table, which the group has.
-        unsafe { Table::from_ref(&*link_map_target_table(self.0)) } // Throws
+        unsafe { Table::from_ref(&target) } // Throws
     }
 
     /// The objects that have such links to one of these.
     fn origins(&self, keys: &[i64]) -> Option<Vec<i64>> {
-        // SAFETY: this owns the path.
-        if unsafe { lm_keys(self.0) }.len() == 0 {
+        if !self.0.has_links() {
             return None;
         }
         let mut all = BTreeSet::new();
         for &key in keys {
-            let mut origins = LocalVec::<i64>::new();
-            // SAFETY: as above. The object is one of the target table.
-            unsafe { link_map_get_origin_objkeys((&raw mut origins.0).cast(), self.0, key, 0) }; // Throws
-            all.extend(origins.iter().copied());
+            all.extend(self.0.origin_objkeys(key, 0)); // Throws
         }
         Some(all.into_iter().collect())
-    }
-}
-
-impl Clone for Path {
-    fn clone(&self) -> Self {
-        // SAFETY: this owns the path.
-        unsafe { Path::copy_of(self.0) }
-    }
-}
-
-impl Drop for Path {
-    fn drop(&mut self) {
-        // SAFETY: this owns the path.
-        unsafe { link_map_delete(self.0) }
     }
 }
 
