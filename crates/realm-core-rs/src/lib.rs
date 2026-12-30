@@ -33,6 +33,8 @@ pub(crate) mod callback_registry;
 pub(crate) mod shared_cell;
 pub(crate) mod abi_narrow;
 pub(crate) mod format;
+pub(crate) mod log_category;
+pub(crate) mod tokenizer;
 pub(crate) mod fixed_blocks;
 pub(crate) mod std_sort;
 mod col_key;
@@ -139,8 +141,6 @@ pub(crate) mod column_binary;
 #[cfg(not(test))]
 pub(crate) mod global_key;
 #[cfg(not(test))]
-pub(crate) mod tokenizer;
-#[cfg(not(test))]
 pub(crate) mod exceptions;
 #[cfg(not(test))]
 pub(crate) mod error_codes;
@@ -240,8 +240,6 @@ mod mutex;
 mod race_detector;
 #[cfg(not(test))]
 mod top_ref_map;
-#[cfg(not(test))]
-mod deque;
 
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {

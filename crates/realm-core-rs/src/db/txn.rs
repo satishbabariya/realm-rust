@@ -273,7 +273,7 @@ pub unsafe fn db_low_level_commit(
 
     // SAFETY: same contract. The writer gets the map, of which it leaves an empty one.
     unsafe {
-        with_writer(transaction, durability, this.write_marker(), |out| {
+        with_writer(transaction, durability, this.write_monitor(), |out| {
             out.set_versions(new_version, top_refs.as_mut_ptr(), cleaned.any_new_unreachables);
             out.prepare_evacuation(); // Throws
 
@@ -303,7 +303,7 @@ pub unsafe fn db_low_level_commit(
                 this.evac_stage.store(out.evacuation_stage(), Ordering::SeqCst);
                 out.sync_according_to_durability(); // Throws
                 if matches!(durability, durability::FULL | durability::UNSAFE) && commit_to_disk {
-                    let mut out = GroupCommitter::new(transaction, durability, this.write_marker()); // Throws
+                    let mut out = GroupCommitter::new(transaction, durability, this.write_monitor()); // Throws
                     out.commit(new_top_ref); // Throws
                 }
                 let new_file_size = out.logical_size();
@@ -337,20 +337,20 @@ pub unsafe fn db_low_level_commit(
     }
 }
 
-/// Calls `f` with `GroupWriter(transaction, durability, write_marker)`.
+/// Calls `f` with `GroupWriter(transaction, durability, monitor)`.
 ///
 /// # Safety
-/// `transaction` must be in a write transaction, and `write_marker` null or a `WriteMarker`.
+/// `transaction` must be in a write transaction.
 unsafe fn with_writer<'a>(
     transaction: &'a Transaction,
     durability: u16,
-    write_marker: *mut u8,
+    monitor: Option<&Arc<WriteMonitor>>,
     f: impl FnOnce(&GroupWriter<'a>),
 ) {
     // SAFETY: same contract. This constructs the writer.
     unsafe {
         crate::cxx::with_object(
-            |this| GroupWriter::construct(this, transaction, durability, write_marker), // Throws
+            |this| GroupWriter::construct(this, transaction, durability, monitor), // Throws
             GroupWriter::destroy,
             f,
         ) // Throws

@@ -17,7 +17,7 @@ use std::thread::{Builder, JoinHandle};
 
 use crate::catch::{catch, StdException};
 use crate::cxx::noexcept;
-use crate::db::{note_file_path, CommitListener, DBOPTIONS_SYS_TMP_DIR};
+use crate::db::{note_file_path, sys_tmp_dir, CommitListener};
 use crate::error_codes::code;
 use crate::fifo_helper::try_create;
 use crate::file::throw_file_error;
@@ -263,7 +263,7 @@ impl ExternalCommitHelper {
 
     /// Makes the named pipe if there is none, and returns its path.
     fn create_pipe(path: &[u8], fallback_path: &[u8]) -> Vec<u8> {
-        let fallbacks = [normalize_dir(fallback_path), normalize_dir(DBOPTIONS_SYS_TMP_DIR.get().as_bytes())];
+        let fallbacks = [normalize_dir(fallback_path), normalize_dir(sys_tmp_dir())];
         let fallbacks = fallbacks.iter().filter(|dir| !dir.is_empty()).map(|dir| {
             // The hash is for paths that are too long, or have characters that this file system does not support.
             let name = format!("realm_{}", std_hash(path));

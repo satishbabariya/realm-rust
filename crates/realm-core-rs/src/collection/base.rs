@@ -21,7 +21,7 @@ use crate::cxx::{operator_delete, operator_new, try_catch_all};
 use crate::db::p_bytes;
 use crate::dictionary::Dictionary;
 use crate::error_codes::code;
-use crate::libstdcxx::{LocalVec, StdVec};
+use crate::libstdcxx::LocalVec;
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
 pub(crate) use crate::obj::UpdateStatus;
@@ -101,13 +101,6 @@ pub(crate) trait CollectionBase {
 
     /// `get_any(ndx)`
     fn get_any(&self, ndx: usize) -> Mixed;
-
-    /// `sort(indices, ascending)`: replaces `indices` by the indices of the elements in sorted order.
-    fn sort(&self, indices: &mut StdVec<usize>, ascending: bool);
-
-    /// `distinct(indices, order)`: replaces `indices` by those of the first of each group of equal elements, which are
-    /// sorted if there is an order (true is ascending).
-    fn distinct(&self, indices: &mut StdVec<usize>, order: Option<bool>);
 
     /// `find_any(value)`: the index of the first element that is equal, or `usize::MAX`.
     ///

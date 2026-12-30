@@ -156,8 +156,8 @@ impl<'a> Node<'a> {
     }
 
     /// `nullify_incoming_links(key, state)`
-    pub(super) fn nullify_incoming_links(self, key: u64, state: &mut CascadeState) {
-        dispatch!(self, cluster_nullify_incoming_links, Inner::nullify_incoming_links, key, state) // Throws
+    pub(super) fn nullify_incoming_links(self, key: u64) {
+        dispatch!(self, cluster_nullify_incoming_links, Inner::nullify_incoming_links, key) // Throws
     }
 
     /// `move(ndx, new_node, key_adj)`: moves what is at `ndx` and after it to the end of a node of the same

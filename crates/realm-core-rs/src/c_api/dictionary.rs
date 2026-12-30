@@ -20,7 +20,7 @@ use crate::object_store::collection::{Accessor, Dictionary, List};
 use crate::object_store::results::{results_copy_c1, results_size};
 use crate::path_element::PathElement;
 use crate::terminate::terminate;
-use crate::tokenizer::throw_invalid_argument;
+use crate::throw::throw_invalid_argument;
 
 /// `realm_dictionary_t`
 type DictionaryHandle = CollectionHandle<Dictionary>;

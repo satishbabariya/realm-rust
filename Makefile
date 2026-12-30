@@ -279,6 +279,7 @@ compare-check: oracle
 # ---------------------------------------------------------------------------
 # format-compat — can both stacks still read files written by older realm-core?
 # A port that only round-trips its own output has not preserved the format.
+# As in diff-test, unused bytes of an upgraded file may differ.
 # ---------------------------------------------------------------------------
 corpus:
 	@mkdir -p $(CORPUS)
@@ -318,9 +319,9 @@ format-compat: oracle hybrid
 	  elif ! diff -q $(OUT)/compat/$$n.oracle.txt $(OUT)/compat/$$n.hybrid.txt >/dev/null; then \
 	    printf "  $(R)FAIL$(N) %-44s schema fingerprints differ\n" "$$n"; \
 	    diff $(OUT)/compat/$$n.oracle.txt $(OUT)/compat/$$n.hybrid.txt || true; fail=1; \
-	  elif ! $(COMPARE) $(OUT)/compat/$$n.oracle.realm $(OUT)/compat/$$n.hybrid.realm --label-a oracle --label-b hybrid >/dev/null 2>&1; then \
+	  elif ! $(COMPARE) --skip-padding $(OUT)/compat/$$n.oracle.realm $(OUT)/compat/$$n.hybrid.realm --label-a oracle --label-b hybrid >/dev/null 2>&1; then \
 	    printf "  $(R)FAIL$(N) %-44s upgraded files diverge\n" "$$n"; \
-	    $(COMPARE) $(OUT)/compat/$$n.oracle.realm $(OUT)/compat/$$n.hybrid.realm --label-a oracle --label-b hybrid || true; fail=1; \
+	    $(COMPARE) --skip-padding $(OUT)/compat/$$n.oracle.realm $(OUT)/compat/$$n.hybrid.realm --label-a oracle --label-b hybrid || true; fail=1; \
 	  else \
 	    printf "  $(G)ok$(N)   %s\n" "$$n"; \
 	  fi; \

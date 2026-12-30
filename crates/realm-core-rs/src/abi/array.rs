@@ -38,6 +38,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use super::layout as L;
+use crate::alloc::Allocator;
 use crate::format::{self, Elements, Header};
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
@@ -46,7 +47,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub use crate::format::HEADER_SIZE;
-use crate::output_stream::OutputStream;
+use crate::output_stream::{ArrayWriter, OutputStream};
 pub(crate) use crate::node::node_alloc;
 pub use crate::types::MemRef;
 
@@ -262,18 +263,15 @@ pub(crate) unsafe fn alloc_is_read_only(alloc: *const u8, r#ref: usize) -> bool 
     r#ref < baseline.load(Ordering::Relaxed)
 }
 
-/// `void Allocator::free_(ref_type, const char*) noexcept` (inline): a virtual
-/// call to `do_free`, slot measured by the layout probe.
+/// `void Allocator::free_(ref_type, const char*) noexcept` (inline)
 ///
 /// # Safety
 /// `alloc` must be a valid allocator, and `ref` a node it allocated at `addr`
 /// that nothing uses after this call.
 #[inline]
 pub unsafe fn allocator_free(alloc: *const u8, r#ref: usize, addr: *mut u8) {
-    type DoFree = unsafe extern "C" fn(*const u8, usize, *mut u8);
-    // SAFETY: the slot holds `do_free`, of this signature, in every `Allocator`;
-    // the caller gives up the node.
-    unsafe { vtable_fn::<DoFree>(alloc, L::Allocator_do_free_VSLOT)(alloc, r#ref, addr) }
+    // SAFETY: same contract.
+    unsafe { Allocator::do_free(alloc.cast(), r#ref, addr) }
 }
 
 /// `char* Allocator::translate(ref_type) const noexcept`
@@ -617,15 +615,15 @@ impl ArrayCell {
     /// it, if they are not in the file already. Returns the ref that it has then.
     ///
     /// # Safety
-    /// `out` must be an `ArrayWriterBase`. The array must be attached to a valid tree of nodes.
-    pub(crate) unsafe fn write_modified(&self, out: *mut u8, deep: bool) -> usize {
+    /// The array must be attached to a valid tree of nodes.
+    pub(crate) unsafe fn write_modified(&self, out: &dyn ArrayWriter, deep: bool) -> usize {
         // SAFETY: same contract.
         unsafe {
             let array = self.as_ptr();
             if array.is_read_only() {
                 array.r#ref()
             } else if deep && array.has_refs() {
-                crate::array::do_write_deep(array.0, out, 1) // Throws
+                crate::array::do_write_deep(array.0, out, true) // Throws
             } else {
                 crate::array::do_write_shallow(array.0, out) // Throws
             }
@@ -637,13 +635,12 @@ impl ArrayCell {
     ///
     /// # Safety
     /// The array must be attached to a node, and with `deep` to a valid tree of nodes.
-    pub(crate) unsafe fn write_all(&self, out: &mut OutputStream, deep: bool) -> usize {
-        let out = (&raw mut *out).cast();
-        // SAFETY: same contract. The stream is an `ArrayWriterBase`.
+    pub(crate) unsafe fn write_all(&self, out: &OutputStream, deep: bool) -> usize {
+        // SAFETY: same contract.
         unsafe {
             let array = self.as_ptr();
             if deep && array.has_refs() {
-                crate::array::do_write_deep(array.0, out, 0) // Throws
+                crate::array::do_write_deep(array.0, out, false) // Throws
             } else {
                 crate::array::do_write_shallow(array.0, out) // Throws
             }

@@ -279,14 +279,6 @@ _ZTIN5realm10StringNodeINS_9LessEqualEEE:
     .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
     .quad _ZTSN5realm10StringNodeINS_9LessEqualEEE
     .quad _ZTIN5realm14StringNodeBaseE
-    .section .data.rel.ro._ZTIN5realm11ArrayParentE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm11ArrayParentE
-    .type _ZTIN5realm11ArrayParentE,@object
-    .size _ZTIN5realm11ArrayParentE,16
-_ZTIN5realm11ArrayParentE:
-    .quad _ZTVN10__cxxabiv117__class_type_infoE+16
-    .quad _ZTSN5realm11ArrayParentE
     .section .data.rel.ro._ZTIN5realm11BetweenNodeINS_12ArrayIntNullEEE,"aw"
     .p2align 3
     .globl _ZTIN5realm11BetweenNodeINS_12ArrayIntNullEEE
@@ -1222,23 +1214,6 @@ _ZTIN5realm18FixedBytesNodeBaseINS_8ObjectIdENS_19ArrayFixedBytesNullIS1_Li12EEE
 _ZTIN5realm4util18AtomicRefCountBaseE:
     .quad _ZTVN10__cxxabiv117__class_type_infoE+16
     .quad _ZTSN5realm4util18AtomicRefCountBaseE
-    .section .data.rel.ro._ZTIN5realm5_impl12OutputStreamE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm5_impl12OutputStreamE
-    .type _ZTIN5realm5_impl12OutputStreamE,@object
-    .size _ZTIN5realm5_impl12OutputStreamE,24
-_ZTIN5realm5_impl12OutputStreamE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm5_impl12OutputStreamE
-    .quad _ZTIN5realm5_impl15ArrayWriterBaseE
-    .section .data.rel.ro._ZTIN5realm5_impl15ArrayWriterBaseE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm5_impl15ArrayWriterBaseE
-    .type _ZTIN5realm5_impl15ArrayWriterBaseE,@object
-    .size _ZTIN5realm5_impl15ArrayWriterBaseE,16
-_ZTIN5realm5_impl15ArrayWriterBaseE:
-    .quad _ZTVN10__cxxabiv117__class_type_infoE+16
-    .quad _ZTSN5realm5_impl15ArrayWriterBaseE
     .section .data.rel.ro._ZTIN5realm6OrNodeE,"aw"
     .p2align 3
     .globl _ZTIN5realm6OrNodeE
@@ -1680,13 +1655,6 @@ _ZTSN5realm10StringNodeINS_8NotEqualEEE:
     .size _ZTSN5realm10StringNodeINS_9LessEqualEEE,37
 _ZTSN5realm10StringNodeINS_9LessEqualEEE:
     .ascii "\116\065\162\145\141\154\155\061\060\123\164\162\151\156\147\116\157\144\145\111\116\123\137\071\114\145\163\163\105\161\165\141\154\105\105\105\000"
-    .section .rodata._ZTSN5realm11ArrayParentE,"a"
-    .p2align 0
-    .globl _ZTSN5realm11ArrayParentE
-    .type _ZTSN5realm11ArrayParentE,@object
-    .size _ZTSN5realm11ArrayParentE,22
-_ZTSN5realm11ArrayParentE:
-    .ascii "\116\065\162\145\141\154\155\061\061\101\162\162\141\171\120\141\162\145\156\164\105\000"
     .section .rodata._ZTSN5realm11BetweenNodeINS_12ArrayIntNullEEE,"a"
     .p2align 0
     .globl _ZTSN5realm11BetweenNodeINS_12ArrayIntNullEEE
@@ -2415,20 +2383,6 @@ _ZTSN5realm18FixedBytesNodeBaseINS_8ObjectIdENS_19ArrayFixedBytesNullIS1_Li12EEE
     .size _ZTSN5realm4util18AtomicRefCountBaseE,34
 _ZTSN5realm4util18AtomicRefCountBaseE:
     .ascii "\116\065\162\145\141\154\155\064\165\164\151\154\061\070\101\164\157\155\151\143\122\145\146\103\157\165\156\164\102\141\163\145\105\000"
-    .section .rodata._ZTSN5realm5_impl12OutputStreamE,"a"
-    .p2align 0
-    .globl _ZTSN5realm5_impl12OutputStreamE
-    .type _ZTSN5realm5_impl12OutputStreamE,@object
-    .size _ZTSN5realm5_impl12OutputStreamE,29
-_ZTSN5realm5_impl12OutputStreamE:
-    .ascii "\116\065\162\145\141\154\155\065\137\151\155\160\154\061\062\117\165\164\160\165\164\123\164\162\145\141\155\105\000"
-    .section .rodata._ZTSN5realm5_impl15ArrayWriterBaseE,"a"
-    .p2align 0
-    .globl _ZTSN5realm5_impl15ArrayWriterBaseE
-    .type _ZTSN5realm5_impl15ArrayWriterBaseE,@object
-    .size _ZTSN5realm5_impl15ArrayWriterBaseE,32
-_ZTSN5realm5_impl15ArrayWriterBaseE:
-    .ascii "\116\065\162\145\141\154\155\065\137\151\155\160\154\061\065\101\162\162\141\171\127\162\151\164\145\162\102\141\163\145\105\000"
     .section .rodata._ZTSN5realm6OrNodeE,"a"
     .p2align 0
     .globl _ZTSN5realm6OrNodeE
@@ -5275,17 +5229,6 @@ _ZTVN5realm15LinksToNodeBaseE:
     .quad _ZN5realm10ParentNode13table_changedEv
     .quad _ZN5realm15LinksToNodeBase15cluster_changedEv
     .quad _ZN5realm10ParentNode20do_consume_conditionERS0_
-    .section .data.rel.ro._ZTVN5realm5_impl12OutputStreamE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm5_impl12OutputStreamE
-    .type _ZTVN5realm5_impl12OutputStreamE,@object
-    .size _ZTVN5realm5_impl12OutputStreamE,40
-_ZTVN5realm5_impl12OutputStreamE:
-    .quad 0
-    .quad _ZTIN5realm5_impl12OutputStreamE
-    .quad _ZN5realm5_impl12OutputStreamD1Ev
-    .quad _ZN5realm5_impl12OutputStreamD0Ev
-    .quad _ZN5realm5_impl12OutputStream11write_arrayEPKcmj
     .section .data.rel.ro._ZTVN5realm6OrNodeE,"aw"
     .p2align 3
     .globl _ZTVN5realm6OrNodeE

@@ -1,30 +1,25 @@
 //! `DB::AsyncCommitHelper`: the thread that takes the write lock and writes commits to disk for
 //! asynchronous transactions.
-//!
-//! The class is private to db.cpp, so only the size of its allocation is that of C++.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::{Cell, RefCell};
-use core::mem::size_of;
 use core::ptr::NonNull;
+use std::collections::VecDeque;
+use std::thread::{Builder, JoinHandle};
 
-use super::Db;
 use super::txn::{db_do_begin_write, db_do_end_write};
-use crate::abi::vtable::{address_point, name_bytes, si_class_type_info, Slot};
-use crate::cxx::operator_delete;
-use crate::deque::Deque;
-use crate::libstdcxx::{CxxBox, Movable};
+use super::Db;
+use crate::cxx::noexcept;
 use crate::mutex::{Condition, Locked, Mutex};
 use crate::unique_function::UniqueFunction;
 
 /// Everything but the database, the thread and the condition variables is protected by the mutex.
-#[repr(C)]
 pub(super) struct AsyncCommitHelper {
     /// The `DB` that owns this.
     db: NonNull<Db>,
-    thread: Thread,
+    thread: Cell<Option<JoinHandle<()>>>,
     mutex: Mutex,
     /// Tells the thread that there is something to do.
     cv_worker: Condition,
@@ -33,7 +28,7 @@ pub(super) struct AsyncCommitHelper {
     /// The commit to write to disk.
     pending_sync: Cell<Option<UniqueFunction>>,
     /// The transactions that wait for the write lock.
-    pending_writes: RefCell<Deque<UniqueFunction>>,
+    pending_writes: RefCell<VecDeque<UniqueFunction>>,
     /// The number of callers of `blocking_begin_write` so far, and how many of them got the lock.
     write_lock_claim_ticket: Cell<usize>,
     write_lock_claim_fulfilled: Cell<usize>,
@@ -44,12 +39,7 @@ pub(super) struct AsyncCommitHelper {
     /// The write lock was taken by the thread, so only that can release it.
     owns_write_mutex: Cell<bool>,
     waiting_for_write_mutex: Cell<bool>,
-    /// Makes the size that of the C++ class.
-    _unused: u64,
 }
-const _: () = assert!(size_of::<AsyncCommitHelper>() == 0x108);
-// SAFETY: no field points into the object before the thread starts, which is after `new`.
-unsafe impl Movable for AsyncCommitHelper {}
 
 /// `InterprocessMutex::is_thread_confined`: false only on Apple platforms.
 const INTERPROCESS_MUTEX_IS_THREAD_CONFINED: bool = !cfg!(target_vendor = "apple");
@@ -59,29 +49,23 @@ impl AsyncCommitHelper {
     ///
     /// # Safety
     /// `db` must be a `DB` that exists for longer than this.
-    pub(super) unsafe fn new(db: &Db) -> CxxBox<Self> {
-        // SAFETY: this constructs the object. The queue is allocated after the object.
-        unsafe {
-            CxxBox::construct(|this: *mut Self| {
-                this.write(AsyncCommitHelper {
-                    db: db.into(),
-                    thread: Thread::new(),
-                    mutex: Mutex::new(),
-                    cv_worker: Condition::new(),
-                    cv_callers: Condition::new(),
-                    pending_sync: Cell::new(None),
-                    pending_writes: RefCell::new(Deque::new()), // Throws
-                    write_lock_claim_ticket: Cell::new(0),
-                    write_lock_claim_fulfilled: Cell::new(0),
-                    pending_mx_release: Cell::new(false),
-                    running: Cell::new(false),
-                    has_write_mutex: Cell::new(false),
-                    owns_write_mutex: Cell::new(false),
-                    waiting_for_write_mutex: Cell::new(false),
-                    _unused: 0,
-                })
-            })
-        }
+    pub(super) unsafe fn new(db: &Db) -> Box<Self> {
+        Box::new(AsyncCommitHelper {
+            db: db.into(),
+            thread: Cell::new(None),
+            mutex: Mutex::new(),
+            cv_worker: Condition::new(),
+            cv_callers: Condition::new(),
+            pending_sync: Cell::new(None),
+            pending_writes: RefCell::default(),
+            write_lock_claim_ticket: Cell::new(0),
+            write_lock_claim_fulfilled: Cell::new(0),
+            pending_mx_release: Cell::new(false),
+            running: Cell::new(false),
+            has_write_mutex: Cell::new(false),
+            owns_write_mutex: Cell::new(false),
+            waiting_for_write_mutex: Cell::new(false),
+        })
     }
 
     /// Takes the write lock on this thread.
@@ -106,15 +90,33 @@ impl AsyncCommitHelper {
         if self.running.replace(true) {
             return;
         }
-        // SAFETY: the destructor waits for the end of the thread.
-        unsafe { self.thread.start(self) } // Throws
+        struct Helper(NonNull<AsyncCommitHelper>);
+        // SAFETY: the threads that use the helper lock its mutex.
+        unsafe impl Send for Helper {}
+        impl Helper {
+            /// # Safety
+            /// The helper must exist for `'a`.
+            unsafe fn get<'a>(self) -> &'a AsyncCommitHelper {
+                // SAFETY: same contract.
+                unsafe { self.0.as_ref() }
+            }
+        }
+
+        let helper = Helper(self.into());
+        let main = move || {
+            // SAFETY: the destructor waits for the end of the thread, and the helper stays in its box.
+            let helper = unsafe { helper.get() };
+            noexcept(|| helper.main());
+        };
+        let thread = Builder::new().name("realm-commit".into()).stack_size(8 << 20).spawn(main);
+        self.thread.set(Some(thread.expect("the system can start a thread")));
     }
 
     /// `begin_write(fn)`: calls `f` on the thread when that has the write lock.
     pub(super) fn begin_write(&self, f: UniqueFunction) {
         let _lock = self.mutex.lock(); // Throws
         self.start_thread(); // Throws
-        self.pending_writes.borrow_mut().push(f); // Throws
+        self.pending_writes.borrow_mut().push_back(f);
         self.cv_worker.notify_one();
     }
 
@@ -243,7 +245,7 @@ impl AsyncCommitHelper {
             self.cv_callers.notify_all();
             return lock;
         }
-        let begin = self.pending_writes.borrow_mut().pop().expect("there was a request before the lock");
+        let begin = self.pending_writes.borrow_mut().pop_front().expect("there was a request before the lock");
         drop(lock);
         begin.call(); // Throws
         drop(begin);
@@ -261,124 +263,8 @@ impl Drop for AsyncCommitHelper {
             }
             self.cv_worker.notify_one();
         }
-        self.thread.join(); // Throws
-    }
-}
-
-// --- std::thread ------------------------------------------------------------------
-
-unsafe extern "C" {
-    #[link_name = "_ZSt9terminatev"]
-    safe fn std_terminate() -> !;
-    #[link_name = "_ZNSt6thread6_StateD2Ev"]
-    fn thread_state_d2(this: *mut u8);
-    #[link_name = "_ZTINSt6thread6_StateE"]
-    static THREAD_STATE_TI: [u8; 0];
-}
-extern "C-unwind" {
-    #[link_name = "_ZNSt6thread4joinEv"]
-    fn thread_join(thread: *mut u64);
-    #[link_name = "_ZNSt6thread15_M_start_threadESt10unique_ptrINS_6_StateESt14default_deleteIS1_EEPFvvE"]
-    fn thread_start(thread: *mut u64, state: *mut *mut u8, depend: extern "C" fn());
-}
-
-/// A `std::thread`: its id, which is 0 if there is none.
-#[repr(transparent)]
-struct Thread(Cell<u64>);
-
-impl Thread {
-    const fn new() -> Self {
-        Thread(Cell::new(0))
-    }
-
-    /// `= std::thread([helper] { helper->main(); })`
-    ///
-    /// # Safety
-    /// `helper` must exist, and stay in place, until the thread ends.
-    unsafe fn start(&self, helper: &AsyncCommitHelper) {
-        /// `_M_thread_deps_never_run()`
-        extern "C" fn thread_deps_never_run() {}
-        let mut id = 0;
-        let vptr = address_point(&STATE_VTABLE);
-        let mut state = StatePtr(CxxBox::new(ThreadState { vptr, helper: helper.into() }).into_raw()); // Throws
-        // SAFETY: the state is that of a new thread. The function takes it out of the pointer.
-        unsafe { thread_start(&mut id, (&raw mut state).cast(), thread_deps_never_run) }; // Throws
-        if self.0.replace(id) != 0 {
-            std_terminate();
+        if let Some(thread) = self.thread.take() {
+            thread.join().expect("the thread does not panic");
         }
     }
-
-    fn join(&self) {
-        // SAFETY: the function sets the id to 0.
-        unsafe { thread_join(self.0.as_ptr()) } // Throws
-    }
-}
-
-impl Drop for Thread {
-    fn drop(&mut self) {
-        if self.0.get() != 0 {
-            std_terminate();
-        }
-    }
-}
-
-/// `std::thread::_State_impl<_Invoker<tuple<lambda>>>`: what the thread runs.
-#[repr(C)]
-struct ThreadState {
-    vptr: *const u8,
-    helper: NonNull<AsyncCommitHelper>,
-}
-const _: () = assert!(size_of::<ThreadState>() == 0x10);
-// SAFETY: no field points into the object.
-unsafe impl Movable for ThreadState {}
-
-/// `std::unique_ptr<std::thread::_State>`
-#[repr(transparent)]
-struct StatePtr(*mut ThreadState);
-
-impl Drop for StatePtr {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: this owns the state.
-            unsafe { state_d0(self.0) }
-        }
-    }
-}
-
-const STATE_NAME: &str =
-    "NSt6thread11_State_implINS_8_InvokerISt5tupleIJZN5realm2DB17AsyncCommitHelper12start_threadEvEUlvE_EEEEEE\0";
-static STATE_TS: [u8; STATE_NAME.len()] = name_bytes(STATE_NAME);
-static STATE_TI: [Slot; 3] = si_class_type_info(&STATE_TS, (&raw const THREAD_STATE_TI).cast());
-static STATE_VTABLE: [Slot; 5] = [
-    Slot::new(core::ptr::null()),
-    Slot::new(STATE_TI.as_ptr().cast()),
-    Slot::new(state_d1 as *const u8),
-    Slot::new(state_d0 as *const u8),
-    Slot::new(state_run as *const u8),
-];
-
-/// # Safety
-/// `this` must be constructed, and is not used again.
-unsafe extern "C" fn state_d1(this: *mut ThreadState) {
-    // SAFETY: same contract.
-    unsafe { thread_state_d2(this.cast()) }
-}
-
-/// # Safety
-/// As for [`state_d1`], and `this` must be from `new`.
-unsafe extern "C" fn state_d0(this: *mut ThreadState) {
-    // SAFETY: same contract.
-    unsafe {
-        thread_state_d2(this.cast());
-        operator_delete(this.cast(), size_of::<ThreadState>());
-    }
-}
-
-/// `_M_run()`
-///
-/// # Safety
-/// `this` must be the state of this thread.
-unsafe extern "C-unwind" fn state_run(this: *const ThreadState) {
-    // SAFETY: same contract. The helper exists until the thread ends.
-    unsafe { (*this).helper.as_ref() }.main() // Throws
 }

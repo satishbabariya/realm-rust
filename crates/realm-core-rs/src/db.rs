@@ -27,11 +27,13 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::{OnceCell, Cell, UnsafeCell};
-use core::ffi::{c_char, CStr};
+use core::ffi::CStr;
 use core::mem::{offset_of, MaybeUninit};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Arc, PoisonError, Weak};
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStrExt;
+use std::sync::{Arc, OnceLock, PoisonError, Weak};
 
 use crate::abi::layout as L;
 use crate::abi::vtable::{address_point, Slot};
@@ -41,19 +43,18 @@ use crate::error_codes::code;
 use crate::file::{file_try_remove, rw_lock, try_remove_dir_recursive, File, MapBase};
 use crate::interprocess_condvar::InterprocessCondVar;
 use crate::libstdcxx::{CxxBox, Movable, StdString, VecCell};
-use crate::logger::{Logger, CAT_TRANSACTION};
+use crate::logger::{LogCategory, Logger};
 use crate::mutex::{InterprocessMutex, Mutex};
 use crate::replication::Replication;
 use crate::serializer::s_bytes;
 use crate::throw::Class;
 use crate::to_string::with_built;
-use crate::transaction::{close as transaction_close, initialize_replication, transaction_d0, Stage, Transaction};
+use crate::transaction::{close as transaction_close, initialize_replication, Stage, Transaction};
 pub(crate) use crate::types::Printable;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
 pub(crate) mod async_helper;
 mod commit_helper;
-mod logger;
 pub(crate) mod open;
 mod options;
 mod shared;
@@ -65,7 +66,8 @@ pub(crate) use crate::shared_ptr::{
 use commit_helper::AsyncCommitHelper;
 pub(crate) use options::durability;
 use options::UpgradeCallback;
-use shared::{EncryptionMarkerObserver, SharedInfo, VersionManagerBox, SHARED_INFO_VERSION};
+pub(crate) use shared::WriteMonitor;
+use shared::{SharedInfo, VersionManager, SHARED_INFO_VERSION};
 pub(crate) use shared::{LockType, ReadLockInfo};
 pub(crate) use txn::TransactionRef;
 pub(crate) use async_helper::OpenSettings;
@@ -151,8 +153,8 @@ pub struct Db {
     alloc: SlabAlloc,
     /// The `Replication` that this owns, or null.
     history: OnceCell<Box<Replication>>,
-    version_manager: MemberCell<Option<VersionManagerBox>>,
-    marker_observer: MemberCell<Option<CxxBox<EncryptionMarkerObserver>>>,
+    version_manager: MemberCell<Option<Arc<VersionManager>>>,
+    write_monitor: MemberCell<Option<Arc<WriteMonitor>>>,
     replication: Cell<*const Replication>,
     /// These three are protected by `mutex`.
     free_space: Cell<usize>,
@@ -181,44 +183,14 @@ pub struct Db {
     new_commit_available: InterprocessCondVar,
     pick_next_writer: InterprocessCondVar,
     upgrade_callback: UpgradeCallback,
-    commit_helper: MemberCell<Option<CxxBox<AsyncCommitHelper>>>,
-    logger: MemberCell<SharedPtr>,
+    commit_helper: MemberCell<Option<Box<AsyncCommitHelper>>>,
+    logger: MemberCell<Option<Arc<Logger>>>,
     commit_listeners: std::sync::Mutex<Vec<Weak<dyn CommitListener>>>,
     /// C++ has larger types for the listeners.
     _unused: [u64; 4],
     is_sync_agent: Cell<bool>,
     log_id: u32,
 }
-
-const _: () = {
-    assert!(size_of::<Db>() == L::DB_SIZE && offset_of!(Db, weak_this) == 0);
-    assert!(offset_of!(Db, mutex) == L::DB_m_mutex);
-    assert!(offset_of!(Db, transaction_count) == L::DB_m_transaction_count);
-    assert!(offset_of!(Db, alloc) == L::DB_m_alloc && offset_of!(Db, history) == L::DB_m_history);
-    assert!(offset_of!(Db, version_manager) == L::DB_m_version_manager);
-    assert!(offset_of!(Db, marker_observer) == L::DB_m_marker_observer);
-    assert!(offset_of!(Db, replication) == L::DB_m_replication);
-    assert!(offset_of!(Db, free_space) == L::DB_m_free_space);
-    assert!(offset_of!(Db, locked_space) == L::DB_m_locked_space);
-    assert!(offset_of!(Db, used_space) == L::DB_m_used_space);
-    assert!(offset_of!(Db, local_locks_held) == L::DB_m_local_locks_held);
-    assert!(offset_of!(Db, evac_stage) == L::DB_m_evac_stage);
-    assert!(offset_of!(Db, file) == L::DB_m_file && offset_of!(Db, file_map) == L::DB_m_file_map);
-    assert!(offset_of!(Db, in_memory_info) == L::DB_m_in_memory_info && offset_of!(Db, info) == L::DB_m_info);
-    assert!(offset_of!(Db, wait_for_change_enabled) == L::DB_m_wait_for_change_enabled);
-    assert!(offset_of!(Db, write_transaction_open) == L::DB_m_write_transaction_open);
-    assert!(offset_of!(Db, db_path) == L::DB_m_db_path);
-    assert!(offset_of!(Db, file_format_version) == L::DB_m_file_format_version);
-    assert!(offset_of!(Db, writemutex) == L::DB_m_writemutex);
-    assert!(offset_of!(Db, fake_read_lock_if_immutable) == L::DB_m_fake_read_lock_if_immutable);
-    assert!(offset_of!(Db, controlmutex) == L::DB_m_controlmutex);
-    assert!(offset_of!(Db, versionlist_mutex) == L::DB_m_versionlist_mutex);
-    assert!(offset_of!(Db, new_commit_available) == L::DB_m_new_commit_available);
-    assert!(offset_of!(Db, pick_next_writer) == L::DB_m_pick_next_writer);
-    assert!(offset_of!(Db, upgrade_callback) == L::DB_m_upgrade_callback);
-    assert!(offset_of!(Db, commit_helper) == L::DB_m_commit_helper && offset_of!(Db, logger) == L::DB_m_logger);
-    assert!(offset_of!(Db, is_sync_agent) == L::DB_m_is_sync_agent && offset_of!(Db, log_id) == L::DB_m_log_id);
-};
 
 impl Db {
     /// The `DB` at an address, for files that are not converted yet.
@@ -243,18 +215,13 @@ impl Db {
         unsafe { &*info }
     }
 
-    fn version_manager(&self) -> &VersionManagerBox {
+    fn version_manager(&self) -> &Arc<VersionManager> {
         self.version_manager.get().as_ref().expect("the database is open")
     }
 
-    /// The marker observer as a C++ `WriteMarker*`, or null.
-    fn write_marker(&self) -> *mut u8 {
-        self.marker_observer.get().as_ref().map_or(null_mut(), |observer| observer.as_write_marker())
-    }
-
-    /// The marker observer as a C++ `WriteObserver*`, or null.
-    fn write_observer(&self) -> *mut u8 {
-        self.marker_observer.get().as_ref().map_or(null_mut(), |observer| observer.as_write_observer())
+    /// What tells other processes about writes, if this has a file.
+    fn write_monitor(&self) -> Option<&Arc<WriteMonitor>> {
+        self.write_monitor.get().as_ref()
     }
 
     /// `m_fake_read_lock_if_immutable`
@@ -271,6 +238,11 @@ impl Db {
         self.fake_read_lock().is_some() || !self.info.get().is_null()
     }
 
+    /// Where the pointer to the replication is, which is null for a database without one.
+    pub(crate) fn repl_slot(&self) -> *const *mut u8 {
+        self.replication.as_ptr().cast_const().cast()
+    }
+
     /// `get_replication()`
     pub(crate) fn replication(&self) -> Option<&Replication> {
         // SAFETY: C++ and `open` set it to a replication that exists for longer than the database.
@@ -279,19 +251,18 @@ impl Db {
 
     /// `m_logger`
     pub(crate) fn logger(&self) -> Option<&Logger> {
-        // SAFETY: the `shared_ptr` has a `util::Logger`, or null.
-        unsafe { self.logger.get().get().cast::<Logger>().as_ref() }
+        self.logger.get().as_deref()
     }
 
     /// `get_logger()`
-    pub(crate) fn shared_logger(&self) -> SharedPtr {
+    pub(crate) fn shared_logger(&self) -> Option<Arc<Logger>> {
         self.logger.get().clone()
     }
 
     /// `if (m_logger) m_logger->log(LogCategory::transaction, level, fmt, args...)`
     pub(crate) fn log_transaction(&self, level: i32, fmt: &CStr, args: &[Printable]) {
         if let Some(logger) = self.logger() {
-            logger.log_format(CAT_TRANSACTION.get(), level, fmt, args); // Throws
+            logger.log_format(LogCategory::Transaction, level, fmt, args); // Throws
         }
     }
 
@@ -393,34 +364,6 @@ pub(crate) unsafe fn p_string<'a>(s: *const u8) -> Printable<'a> {
 pub(crate) unsafe fn format_into(ret: *mut u8, fmt: &CStr, values: &[Printable]) {
     // SAFETY: same contract.
     unsafe { crate::to_string::format_into(ret.cast(), fmt, values) } // Throws
-}
-
-/// `logger.would_log(cat, level)`
-///
-/// # Safety
-/// `logger` must be a `util::Logger`, and `cat` a `LogCategory`.
-pub(crate) unsafe fn would_log(logger: *const u8, cat: *const u8, level: i32) -> bool {
-    // SAFETY: same contract.
-    unsafe { (*logger.cast::<Logger>()).would_log(&*cat.cast(), level) }
-}
-
-/// `logger->log(cat, level, fmt, params...)`
-///
-/// # Safety
-/// `logger` must be a `util::Logger`, and `cat` a `LogCategory`.
-pub(crate) unsafe fn logger_log_cat(logger: *mut u8, cat: *const u8, level: i32, fmt: &CStr, values: &[Printable]) {
-    // SAFETY: same contract.
-    unsafe { (*logger.cast::<Logger>()).log_format(&*cat.cast(), level, fmt, values) } // Throws
-}
-
-/// `logger->log(level, fmt, params...)` (the logger's own category)
-///
-/// # Safety
-/// `logger` must be a `util::Logger`.
-pub(crate) unsafe fn logger_log(logger: *mut u8, level: i32, fmt: &CStr, values: &[Printable]) {
-    // SAFETY: same contract.
-    let logger = unsafe { &*logger.cast::<Logger>() };
-    logger.log_format(logger.category(), level, fmt, values) // Throws
 }
 
 pub(crate) const LEVEL_TRACE: i32 = 1;
@@ -634,7 +577,7 @@ unsafe fn delete_transaction(transaction: *mut Transaction) {
     // SAFETY: same contract. The class has no subclass.
     unsafe {
         transaction_close(&*transaction); // Throws
-        transaction_d0(transaction);
+        crate::transaction::delete(transaction);
     }
 }
 
@@ -883,51 +826,8 @@ pub unsafe fn db_call_with_lock(realm_path: &StdString, callback: &CallbackWithL
     })
 }
 
-// ---------------------------------------------------------------------------
-// Static initialization: `DBOptions::sys_tmp_dir`
-// ---------------------------------------------------------------------------
-
-/// A `std::string` that `init_statics` constructs.
-#[repr(transparent)]
-pub struct StaticString(UnsafeCell<MaybeUninit<StdString>>);
-// SAFETY: `init_statics` runs before there is another thread. After that, the string is only read,
-// until the process exits.
-unsafe impl Sync for StaticString {}
-
-impl StaticString {
-    pub(crate) fn get(&'static self) -> &'static StdString {
-        // SAFETY: the static initializer runs before the code that uses the string.
-        unsafe { &*self.0.get().cast() }
-    }
-}
-
-/// `std::string DBOptions::sys_tmp_dir`
-pub static DBOPTIONS_SYS_TMP_DIR: StaticString = StaticString(UnsafeCell::new(MaybeUninit::zeroed()));
-
-/// `_GLOBAL__sub_I_db.cpp`: `sys_tmp_dir = getenv("TMPDIR") ? getenv("TMPDIR") : ""`
-/// and the destructor's `atexit` registration. Run from group.rs's
-/// init-order hook, at the oracle's position.
-///
-/// # Safety
-/// This must run once, before there is another thread.
-pub(crate) unsafe fn init_statics() {
-    extern "C" {
-        fn getenv(name: *const c_char) -> *const c_char;
-        fn __cxa_atexit(f: unsafe extern "C" fn(*mut u8), arg: *mut u8, dso: *mut u8) -> i32;
-        static __dso_handle: u8;
-    }
-    /// # Safety
-    /// `string` must be constructed, and is not used again.
-    unsafe extern "C" fn destroy(string: *mut u8) {
-        // SAFETY: same contract.
-        unsafe { StdString::destroy(string.cast()) }
-    }
-    let string = DBOPTIONS_SYS_TMP_DIR.0.get().cast::<StdString>();
-    // SAFETY: same contract. The string stays in place, and nothing changes the environment.
-    unsafe {
-        let value = getenv(c"TMPDIR".as_ptr());
-        let value = if value.is_null() { b"" } else { CStr::from_ptr(value).to_bytes() };
-        StdString::construct_from(string, value); // Throws
-        __cxa_atexit(destroy, string.cast(), (&raw const __dso_handle).cast_mut());
-    }
+/// `DBOptions::get_sys_tmp_dir()`: `$TMPDIR`, or nothing.
+pub(crate) fn sys_tmp_dir() -> &'static [u8] {
+    static DIR: OnceLock<OsString> = OnceLock::new();
+    DIR.get_or_init(|| std::env::var_os("TMPDIR").unwrap_or_default()).as_bytes()
 }

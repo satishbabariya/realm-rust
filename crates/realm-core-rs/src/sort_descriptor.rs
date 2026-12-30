@@ -204,13 +204,6 @@ impl Descriptor {
         }
     }
 
-    /// `is_ascending(0)` of a sort: the direction of its first column.
-    fn first_direction(&self) -> Option<bool> {
-        match self {
-            Descriptor::Sort { ascending, .. } => ascending.first().copied(),
-            _ => None,
-        }
-    }
 
     /// `need_indexpair()`: whether this works on index pairs, and not on keys.
     pub(crate) fn needs_index_pairs(&self) -> bool {
@@ -707,19 +700,6 @@ impl DescriptorOrdering {
         self.descriptors.borrow().iter().filter_map(Descriptor::as_limit).min()
     }
 
-    /// The direction of the last sort, true for ascending, and whether there is a distinct. This is
-    /// all that matters for a collection of plain values.
-    pub(crate) fn sort_and_distinct(&self) -> (Option<bool>, bool) {
-        let (mut sort_order, mut distinct) = (None, false);
-        for descriptor in self.descriptors.borrow().iter() {
-            match descriptor {
-                Descriptor::Sort { .. } => sort_order = descriptor.first_direction(),
-                Descriptor::Distinct { .. } => distinct = true,
-                Descriptor::Limit(_) => {}
-            }
-        }
-        (sort_order, distinct)
-    }
 
     /// `get_description(table)`: the descriptions, separated by spaces.
     pub(crate) fn description(&self, table: &Table) -> Vec<u8> {

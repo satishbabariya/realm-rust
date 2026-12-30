@@ -31,6 +31,14 @@ use crate::util_exception::throw_util_bad_alloc;
 type MutexAttr = [u32; L::PthreadMutexattr_SIZE / 4];
 type CondAttr = [u32; L::PthreadCondattr_SIZE / 4];
 
+/// The number of this thread, as `std::thread::id` prints it.
+pub(crate) fn current_id() -> usize {
+    unsafe extern "C" {
+        safe fn pthread_self() -> usize;
+    }
+    pthread_self()
+}
+
 extern "C" {
     fn pthread_mutexattr_init(attr: *mut u32) -> c_int;
     fn pthread_mutexattr_setpshared(attr: *mut u32, pshared: c_int) -> c_int;

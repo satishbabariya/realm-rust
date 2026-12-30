@@ -6,6 +6,7 @@
 //! when the query category logs at debug, the `limit = 0` and
 //! "no condition" lines go through `log()` (which checks the level itself).
 
+use crate::logger::{level, LogCategory, Logger};
 use crate::table::Table;
 use super::catch::{catch_exception, exception_what};
 use super::inline::{rd, vslot, wr};
@@ -14,7 +15,7 @@ use super::q::*;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::cluster_tree::Step;
-use crate::db::{logger_log, logger_log_cat, p_bytes, p_int, p_string, p_uint, would_log, LEVEL_DEBUG, Printable};
+use crate::db::{p_bytes, p_int, p_string, p_uint, LEVEL_DEBUG, Printable};
 use crate::obj::{self, Obj};
 use crate::query_engine::{gather_children, set_cluster, v_collect_dependencies, v_describe_expression, CxxVec, LocalVec, NPOS, pn, iev};
 use crate::serializer::{s_append, s_assign, s_bytes, s_len, s_move_assign};
@@ -56,11 +57,6 @@ const CLUSTER_KEYS: usize = L::ClusterNode_m_keys;
 const CLUSTER_OFFSET: usize = 0xb8;
 const NULL_KEY: i64 = -1;
 const MIXED_NULL: Mixed = Mixed { m_type: 0, _pad: 0, w: [0, 0] };
-
-#[inline]
-fn cat_query() -> *const u8 {
-    (&raw const crate::logger::CAT_QUERY).cast()
-}
 
 /// A local `std::string`, always constructed, destroyed on scope exit.
 /// A `std::string` return slot on the stack. Like a C++ temporary, it is
@@ -289,26 +285,29 @@ fn obj_is_valid(o: &Obj) -> bool {
 ///
 /// # Safety
 /// `q` points to a live `Query`.
-unsafe fn logger_of(q: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+unsafe fn logger_of<'a>(q: *const u8) -> Option<&'a Logger> {
+    // SAFETY: the caller guarantees the pointers (see `# Safety`). The table keeps its logger.
     unsafe {
         crate::table::misc::get_logger(Table::from_ptr(table_arrow(q)))
     }
 }
+/// The logger of [`logger_of`], if it logs messages about queries.
+///
 /// # Safety
-/// `logger` points to a live `util::Logger`; `values` match the `%` placeholders in `fmt`.
-unsafe fn log_debug(logger: *mut u8, fmt: &core::ffi::CStr, values: &[Printable]) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        logger_log_cat(logger, cat_query(), LEVEL_DEBUG, fmt, values)
-    }
+/// `q` points to a live `Query`.
+unsafe fn query_logger<'a>(q: *const u8) -> Option<&'a Logger> {
+    // SAFETY: same contract.
+    unsafe { logger_of(q) }.filter(|logger| logger.would_log(LogCategory::Query, LEVEL_DEBUG))
+}
+fn log_debug(logger: &Logger, fmt: &core::ffi::CStr, values: &[Printable]) {
+    logger.log_format(LogCategory::Query, LEVEL_DEBUG, fmt, values)
 }
 /// `logger->log(query, debug, fmt, get_description_safe(), extra...)`: the
 /// description is a temporary that dies after the call.
 ///
 /// # Safety
-/// `q` points to a live `Query`; `logger` to a live `util::Logger`; `fmt` takes the description (and `extra`).
-unsafe fn log_with_description(q: *const u8, logger: *mut u8, fmt: &core::ffi::CStr, extra: Option<Printable>) {
+/// `q` points to a live `Query`; `fmt` takes the description (and `extra`).
+unsafe fn log_with_description(q: *const u8, logger: &Logger, fmt: &core::ffi::CStr, extra: Option<Printable>) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let mut d = Str::new();
@@ -576,13 +575,11 @@ pub unsafe extern "C-unwind" fn find(q: *const u8) -> i64 {
         if !table_valid(q) {
             return ret;
         }
-        let logger = logger_of(q);
-        let mut do_log = false;
         let mut t1 = 0;
-        if !logger.is_null() && would_log(logger, cat_query(), LEVEL_DEBUG) {
+        let logger = query_logger(q);
+        if let Some(logger) = logger {
             log_with_description(q, logger, c"Query find first: '%1'", None);
             t1 = steady_clock_now();
-            do_log = true;
         }
 
         init(q);
@@ -639,7 +636,7 @@ pub unsafe extern "C-unwind" fn find(q: *const u8) -> i64 {
             }
         }
 
-        if do_log {
+        if let Some(logger) = logger {
             let d = micros_since(t1);
             log_debug(logger, c"Query first found: %1, Duration: %2 us", &[
                 crate::table::objects::print_obj_key(&ret),
@@ -657,21 +654,19 @@ pub unsafe extern "C-unwind" fn find(q: *const u8) -> i64 {
 pub unsafe extern "C-unwind" fn do_find_all(q: *const u8, st: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let logger = logger_of(q);
+        let logger = query_logger(q);
         let mut t1 = 0;
-        let mut do_log = false;
 
         if st_limit(st) == 0 {
-            if !logger.is_null() {
+            if let Some(logger) = logger {
                 log_debug(logger, c"Query find all: limit = 0 -> result: 0", &[]);
             }
             return;
         }
 
-        if !logger.is_null() && would_log(logger, cat_query(), LEVEL_DEBUG) {
+        if let Some(logger) = logger {
             log_with_description(q, logger, c"Query find all: '%1', limit = %2", Some(p_int(st_limit(st) as i64)));
             t1 = steady_clock_now();
-            do_log = true;
         }
 
         init(q);
@@ -733,7 +728,7 @@ pub unsafe extern "C-unwind" fn do_find_all(q: *const u8, st: *mut u8) {
             }
         }
 
-        if do_log {
+        if let Some(logger) = logger {
             let d = micros_since(t1);
             log_debug(logger, c"Query found: %1, Duration: %2 us", &[p_uint(st_match_count(st) as u64), p_int(d)]);
         }
@@ -793,12 +788,11 @@ pub unsafe extern "C-unwind" fn find_all_ordering(ret: *mut u8, q: *const u8, de
 pub unsafe extern "C-unwind" fn do_count(q: *const u8, limit: usize) -> usize {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let logger = logger_of(q);
+        let logger = query_logger(q);
         let mut t1 = 0;
-        let mut do_log = false;
 
         if limit == 0 {
-            if !logger.is_null() {
+            if let Some(logger) = logger {
                 log_debug(logger, c"Query count: limit = 0 -> result: 0", &[]);
             }
             return 0;
@@ -808,16 +802,15 @@ pub unsafe extern "C-unwind" fn do_count(q: *const u8, limit: usize) -> usize {
             let v = view(q);
             let total = if !v.is_null() { ol_size(v) } else { crate::table::Table::from_ptr(table_arrow(q)).clusters.len() };
             let cnt_all = total.min(limit);
-            if !logger.is_null() {
+            if let Some(logger) = logger {
                 log_debug(logger, c"Query count (no condition): limit = %1 -> result: %2", &[p_int(limit as i64), p_uint(cnt_all as u64)]);
             }
             return cnt_all;
         }
 
-        if !logger.is_null() && would_log(logger, cat_query(), LEVEL_DEBUG) {
+        if let Some(logger) = logger {
             log_with_description(q, logger, c"Query count: '%1', limit = %2", Some(p_int(limit as i64)));
             t1 = steady_clock_now();
-            do_log = true;
         }
         let mut cnt: usize = 0;
 
@@ -871,7 +864,7 @@ pub unsafe extern "C-unwind" fn do_count(q: *const u8, limit: usize) -> usize {
             }
         }
 
-        if do_log {
+        if let Some(logger) = logger {
             let d = micros_since(t1);
             log_debug(logger, c"Query matches: %1, Duration: %2 us", &[p_uint(cnt as u64), p_int(d)]);
         }
@@ -1019,10 +1012,9 @@ pub unsafe extern "C" fn get_description_safe(ret: *mut u8, q: *const u8) -> *mu
                 get_description(ret, q);
             },
             |e| {
-                let logger = logger_of(q);
-                if !logger.is_null() {
+                if let Some(logger) = logger_of(q) {
                     let what = core::ffi::CStr::from_ptr(exception_what(e).cast());
-                    logger_log(logger, L::LogLevel_warn, c"Query::get_description() failed: '%1'", &[p_bytes(what.to_bytes())]);
+                    logger.log_format(logger.category(), level::WARN, c"Query::get_description() failed: '%1'", &[p_bytes(what.to_bytes())]);
                 }
                 false
             },

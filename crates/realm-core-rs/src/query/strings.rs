@@ -317,7 +317,7 @@ pub(crate) unsafe fn take_case_maps(this: *mut u8, v: StringData, ucase: usize, 
 unsafe fn throw_invalid_argument_utf8(v: StringData) -> ! {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        crate::tokenizer::throw_invalid_argument_built(|m| malformed_utf8_message(m, v))
+        crate::throw::throw_invalid_argument_built(|m| malformed_utf8_message(m, v))
     }
 }
 

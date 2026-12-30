@@ -13,10 +13,9 @@ use crate::bpt::{Bpt, Tree};
 use crate::collection::base::{Aggregate, CollectionBase, CollectionBaseImpl, CollectionType, SetBase, TreeCell, UpdateStatus};
 use crate::collection::{do_init_from_parent, out_of_bounds};
 use crate::error_codes::code;
-use crate::libstdcxx::StdVec;
 use crate::lst::{LstE};
 use crate::obj::Obj;
-use crate::set::{fill_indices, set_to_json, throw_invalid_null};
+use crate::set::{set_to_json, throw_invalid_null};
 use crate::throw::{throw, Class};
 use crate::to_string::OStream;
 use crate::types::FunctionRef;
@@ -336,11 +335,6 @@ impl<E: SetElem> Set<E> {
         // SAFETY: same contract.
         unsafe { self.erase(self.value_of(&value)) } // Throws
     }
-
-    /// `sort(indices, ascending)`: a set is sorted, so these are all indices in one direction.
-    pub(crate) fn sort(&self, indices: &mut StdVec<usize>, ascending: bool) {
-        fill_indices(indices, self.len(), ascending) // Throws
-    }
 }
 
 impl<E: SetElem> CollectionBase for Set<E> {
@@ -352,13 +346,6 @@ impl<E: SetElem> CollectionBase for Set<E> {
     }
     fn get_any(&self, ndx: usize) -> M {
         self.get_any(ndx)
-    }
-    fn sort(&self, indices: &mut StdVec<usize>, ascending: bool) {
-        self.sort(indices, ascending)
-    }
-    /// A set has no duplicates, so this only sorts.
-    fn distinct(&self, indices: &mut StdVec<usize>, order: Option<bool>) {
-        self.sort(indices, order.unwrap_or(true))
     }
     unsafe fn find_any(&self, value: M) -> usize {
         // SAFETY: same contract.

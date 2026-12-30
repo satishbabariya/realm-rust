@@ -12,29 +12,11 @@ use crate::bplustree::TreeRef;
 use crate::bplustree::base_init_from_ref as bptree_base_init_from_ref;
 use crate::bpt::{with_tree, Tree};
 use crate::collection_parent::elem::StrE;
-use crate::cxx::PendingException;
-use crate::exceptions::{self, IllegalOperation};
-use crate::libstdcxx::{LocalVec, StdString, StdVec};
+use crate::error_codes::code;
+use crate::libstdcxx::{LocalVec, StdVec};
 use crate::lst::Lst;
-use crate::rb_tree::{StringSet, TreeGuard};
-use crate::tokenizer::{tokenizer_get_all_tokens, tokenizer_get_search_tokens, SearchTokens, Tokenizer, TokenizerPtr};
-
-type LocalStringSet = MaybeUninit<StringSet>;
-
-/// `tokenizer.reset(text); tokenizer.get_all_tokens()`. Null has no tokens.
-///
-/// # Safety
-/// `storage` must stay in place for as long as the guard. `text` must have a readable byte
-/// after it.
-unsafe fn all_tokens(storage: &mut LocalStringSet, tokenizer: &mut Tokenizer, text: &[u8]) -> TreeGuard<StdString> {
-    // SAFETY: same contract. The set is constructed when the function returns.
-    unsafe {
-        tokenizer.reset(text); // Throws
-        TreeGuard::construct(storage.as_mut_ptr(), StdString::destroy, |out| {
-            tokenizer_get_all_tokens(out, tokenizer); // Throws
-        })
-    }
-}
+use crate::throw::{throw, throw_invalid_argument, Class};
+use crate::tokenizer::{all_tokens, SearchTokens};
 
 /// `Mixed m(word); insert_with_offset(key, m.get_index_data(buffer), m, 0)`
 ///
@@ -59,10 +41,8 @@ pub unsafe extern "C-unwind" fn insert(this: *mut StringIndex, key: i64, value: 
         let string = Value::new(*value);
         if (*this).column.tokenize {
             if let Some(text) = string.string() {
-                let mut words = MaybeUninit::uninit();
-                let words = all_tokens(&mut words, &mut TokenizerPtr::get_instance(), text); // Throws
-                for word in words.tree().iter() {
-                    insert_word(this, key, word.as_bytes()); // Throws
+                for word in all_tokens(text) {
+                    insert_word(this, key, &word); // Throws
                 }
             }
         } else {
@@ -85,21 +65,14 @@ pub unsafe extern "C-unwind" fn set(this: *mut StringIndex, key: i64, new_value:
         let mut buffer = [0; 16];
 
         if (*this).column.tokenize {
-            let mut tokenizer = TokenizerPtr::get_instance(); // Throws
-            // Without a text the set is empty, and that takes no allocation.
-            let mut tokens = |storage, text: Option<&[u8]>| match text {
-                Some(text) => all_tokens(storage, &mut tokenizer, text), // Throws
-                None => TreeGuard::new(storage.as_mut_ptr(), StdString::destroy),
-            };
             let old_string = old_value.index_data(&mut buffer).filter(|s| !s.is_empty());
-            let (mut old_words, mut new_words) = (MaybeUninit::uninit(), MaybeUninit::uninit());
-            let old_words = tokens(&mut old_words, old_string); // Throws
-            let new_words = tokens(&mut new_words, new_string.string()); // Throws
+            let old_words = all_tokens(old_string.unwrap_or_default());
+            let new_words = all_tokens(new_string.string().unwrap_or_default());
 
             // Do a diff, deleting words no longer present and
             // inserting new words
-            let mut old = old_words.tree().iter().map(StdString::as_bytes).peekable();
-            let mut new = new_words.tree().iter().map(StdString::as_bytes).peekable();
+            let mut old = old_words.iter().map(Vec::as_slice).peekable();
+            let mut new = new_words.iter().map(Vec::as_slice).peekable();
             loop {
                 match (old.peek(), new.peek()) {
                     (Some(a), Some(b)) if a == b => {
@@ -140,10 +113,8 @@ pub unsafe extern "C-unwind" fn erase(this: *mut StringIndex, key: i64) {
             // This is a full text index
             let value = column.value(key); // Throws
             let text = value.index_data(&mut buffer).unwrap_or_default();
-            let mut words = MaybeUninit::uninit();
-            let words = all_tokens(&mut words, &mut TokenizerPtr::get_instance(), text); // Throws
-            for word in words.tree().iter() {
-                erase_string(this, key, string_data(Some(word.as_bytes()))); // Throws
+            for word in all_tokens(text) {
+                erase_string(this, key, string_data(Some(&word))); // Throws
             }
         } else if column.full_word {
             // This is a list (of strings)
@@ -297,26 +268,11 @@ fn retain(result: &mut StdVec<i64>, mut keep: impl FnMut(i64) -> bool) {
     result.truncate(len);
 }
 
-/// `throw InvalidArgument("Missing search token")`
-#[cold]
-fn throw_missing_search_token() -> ! {
-    crate::tokenizer::throw_invalid_argument(b"Missing search token")
-}
-
 /// `throw IllegalOperation("Exclude by prefix is not implemented")`
 #[cold]
 fn throw_exclude_by_prefix() -> ! {
-    let exception = PendingException::new(L::Exception_SIZE);
     let message = b"Exclude by prefix is not implemented";
-    let code = crate::error_codes::code::IllegalOperation;
-    // SAFETY: the exception is a `LogicError` with the vptr of the derived class, in storage of
-    // its size.
-    unsafe {
-        exceptions::logic_error_c1(exception.ptr(), code, message.len(), message.as_ptr()); // Throws
-        let vtable = crate::abi::vtable::address_point(&IllegalOperation::VTABLE);
-        exception.ptr().cast::<*const u8>().write(vtable);
-        exception.throw(IllegalOperation::TI.as_ptr().cast(), IllegalOperation::d1)
-    }
+    throw(Class::IllegalOperation, code::IllegalOperation, message)
 }
 
 /// `void StringIndex::find_all_fulltext(std::vector<ObjKey>&, StringData) const`
@@ -339,22 +295,18 @@ pub unsafe fn find_all_fulltext(
         };
         let mut found = InternalFindResult::default();
 
-        let mut tokenizer = TokenizerPtr::get_instance(); // Throws
-        tokenizer.reset(value.as_bytes().unwrap_or_default());
-        let mut tokens = MaybeUninit::<SearchTokens>::uninit();
-        let tokens = tokenizer_get_search_tokens(tokens.as_mut_ptr(), &mut *tokenizer); // Throws
-        let includes = TreeGuard::construct(&raw mut (*tokens).includes, StdString::destroy, |_| {});
-        let excludes = TreeGuard::construct(&raw mut (*tokens).excludes, StdString::destroy, |_| {});
+        let SearchTokens { includes, excludes } = SearchTokens::parse(value.as_bytes().unwrap_or_default())
+            .unwrap_or_else(|message| throw_invalid_argument(message.as_bytes())); // Throws
 
-        if includes.tree().is_empty() {
-            if excludes.tree().is_empty() {
-                throw_missing_search_token();
+        if includes.is_empty() {
+            if excludes.is_empty() {
+                throw_invalid_argument(b"Missing search token");
             }
             let all_keys = index.column.all_keys(); // Throws
             result.free();
             *result = all_keys;
         }
-        for token in includes.tree().iter().map(StdString::as_bytes) {
+        for token in &includes {
             if let Some(prefix) = token.strip_suffix(b"*") {
                 let mut keys = MaybeUninit::uninit();
                 let keys = local_key_set(&mut keys);
@@ -386,7 +338,7 @@ pub unsafe fn find_all_fulltext(
             }
         }
 
-        for token in excludes.tree().iter().map(StdString::as_bytes) {
+        for token in &excludes {
             if token.ends_with(b"*") {
                 throw_exclude_by_prefix();
             }

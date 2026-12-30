@@ -30,8 +30,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::output_stream::ArrayWriter;
 use crate::abi::array::{
-    destroy_deep_ref, get_size_from_header, header_at, read_element, stack_array, translate, vtable_fn, ArrayPtr, MemRef,
+    destroy_deep_ref, get_size_from_header, header_at, read_element, stack_array, translate, ArrayPtr, MemRef,
     HEADER_SIZE,
 };
 use crate::abi::layout as L;
@@ -183,24 +184,18 @@ pub unsafe extern "C" fn destroy_children(this: *mut u8, offset: usize) {
 /// `ref_type Array::do_write_shallow(_impl::ArrayWriterBase&) const`
 ///
 /// # Safety
-/// Needs an attached array and a live C++ `ArrayWriterBase` at `out`.
-pub unsafe fn do_write_shallow(this: *const u8, out: *mut u8) -> usize {
-    type WriteArray = unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, u32) -> usize;
-    const DUMMY_CHECKSUM: u32 = 0x4141_4141; // "AAAA"
-    // SAFETY: the slot has this signature in every `ArrayWriterBase`, and the
-    // node is readable for its byte size.
-    unsafe {
-        let write_array = vtable_fn::<WriteArray>(out, L::ArrayWriterBase_write_array_VSLOT);
-        write_array(out, arr(this).header(), get_byte_size(this), DUMMY_CHECKSUM)
-    }
+/// Needs an attached array.
+pub(crate) unsafe fn do_write_shallow(this: *const u8, out: &dyn ArrayWriter) -> usize {
+    // SAFETY: the node is readable for its byte size.
+    let node = unsafe { core::slice::from_raw_parts(arr(this).header(), get_byte_size(this)) };
+    out.write_array(node) // Throws
 }
 
 /// `static ref_type Array::write(ref_type, Allocator&, ArrayWriterBase&, bool)` (inline)
 ///
 /// # Safety
-/// Needs a valid allocator, a valid ref in it, and a live C++ `ArrayWriterBase` at
-/// `out`.
-pub(crate) unsafe fn write_ref(r#ref: usize, alloc: *const u8, out: *mut u8, only_if_modified: bool) -> usize {
+/// Needs a valid allocator, and a valid ref in it.
+pub(crate) unsafe fn write_ref(r#ref: usize, alloc: *const u8, out: &dyn ArrayWriter, only_if_modified: bool) -> usize {
     // SAFETY: same contract. The local array stays in place while its handle is
     // used.
     unsafe {
@@ -211,7 +206,7 @@ pub(crate) unsafe fn write_ref(r#ref: usize, alloc: *const u8, out: *mut u8, onl
         let a = array.ptr();
         a.init_from_ref(r#ref);
         if a.has_refs() {
-            do_write_deep(a.0, out, only_if_modified as u32)
+            do_write_deep(a.0, out, only_if_modified)
         } else {
             do_write_shallow(a.0, out)
         }
@@ -221,11 +216,8 @@ pub(crate) unsafe fn write_ref(r#ref: usize, alloc: *const u8, out: *mut u8, onl
 /// `ref_type Array::do_write_deep(_impl::ArrayWriterBase&, bool) const`
 ///
 /// # Safety
-/// Needs an attached array with refs, valid in its own allocator, and a live C++
-/// `ArrayWriterBase` at `out`.
-pub unsafe fn do_write_deep(this: *const u8, out: *mut u8, only_if_modified: u32) -> usize {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let only_if_modified: bool = only_if_modified as u8 != 0;
+/// Needs an attached array with refs, valid in its own allocator.
+pub(crate) unsafe fn do_write_deep(this: *const u8, out: &dyn ArrayWriter, only_if_modified: bool) -> usize {
     let a = arr(this);
     // SAFETY: writing does not modify this array. The temporary array stays in
     // place while its handle is used, and nothing else refers to its node.

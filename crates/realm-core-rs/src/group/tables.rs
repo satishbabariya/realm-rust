@@ -95,12 +95,12 @@ impl Group {
     }
 
     /// `get_table_unchecked(TableKey)`. Throws if there is no such table.
-    pub(crate) fn table(&self, key: u32) -> &Table {
+    pub(crate) fn table(&self, key: u32) -> &'static Table {
         self.table_at(self.table_ndx(key)) // Throws
     }
 
     /// `*get_table(TableKey)`. Throws if the group is not attached or there is no such table.
-    pub(crate) fn attached_table(&self, key: u32) -> &Table {
+    pub(crate) fn attached_table(&self, key: u32) -> &'static Table {
         self.check_attached(); // Throws
         self.table(key) // Throws
     }

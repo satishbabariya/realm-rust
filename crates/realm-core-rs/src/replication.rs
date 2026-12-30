@@ -25,9 +25,10 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, RefCell, OnceCell};
 use core::ffi::CStr;
 
+use std::sync::Arc;
 use crate::abi::layout as L;
 use crate::collection::base::CollectionBase;
 use crate::collection_parent::ostream_path;
@@ -36,7 +37,7 @@ use crate::group::Group;
 use crate::history::History;
 use crate::libstdcxx::LocalVec;
 use crate::global_key::GlobalKey;
-use crate::logger::{Logger, CAT_OBJECT};
+use crate::logger::{level, LogCategory, Logger};
 use crate::obj::path::get_id;
 use crate::obj::Obj;
 use crate::path_element::Path;
@@ -52,14 +53,14 @@ use crate::transact_log::{Arg, StableIndex, TransactLog};
 use crate::types::{data_type, Mixed, Printable, StringData};
 
 const NULL_OBJ_KEY: i64 = L::ObjKey_null_value;
-const TRACE: i32 = L::Logger_Level_trace;
-const DEBUG: i32 = L::Logger_Level_debug;
+const TRACE: i32 = level::TRACE;
+const DEBUG: i32 = level::DEBUG;
 
 // --- logging --------------------------------------------------------------------
 
 /// `logger->log(LogCategory::object, level, fmt, args...)`
 fn log(logger: &Logger, level: i32, fmt: &CStr, args: &[Printable]) {
-    logger.log_format(CAT_OBJECT.get(), level, fmt, args); // Throws
+    logger.log_format(LogCategory::Object, level, fmt, args); // Throws
 }
 
 /// `Printable(const Path&)`
@@ -186,8 +187,8 @@ impl PartialEq for CollectionId {
 /// the history in the file.
 pub(crate) struct Replication {
     log: RefCell<TransactLog>,
-    /// Null, or a logger that outlives this.
-    logger: Cell<*const Logger>,
+    /// The logger of the database.
+    logger: OnceCell<Arc<Logger>>,
     /// Only for comparison: the table can be gone.
     selected_table: Cell<*const Table>,
     selected_obj: Cell<i64>,
@@ -204,7 +205,7 @@ impl Replication {
     pub(crate) fn new() -> Self {
         Replication {
             log: RefCell::default(),
-            logger: Cell::new(core::ptr::null()),
+            logger: OnceCell::new(),
             selected_table: Cell::new(core::ptr::null()),
             selected_obj: Cell::new(NULL_OBJ_KEY),
             selected_obj_is_newly_created: Cell::new(false),
@@ -267,18 +268,17 @@ impl Replication {
         unsafe { self.history.add_changeset(self.log.borrow().as_bytes(), orig_version) } // Throws
     }
 
-    /// `set_logger(logger)`
-    ///
-    /// # Safety
-    /// `logger` must be null, or a logger for as long as this is used.
-    pub(crate) unsafe fn set_logger(&self, logger: *const Logger) {
-        self.logger.set(logger);
+    /// Sets the logger, when the database is opened.
+    pub(crate) fn set_logger(&self, logger: Option<Arc<Logger>>) {
+        if let Some(logger) = logger {
+            // A history is used by one database, so it has no other logger.
+            let _ = self.logger.set(logger);
+        }
     }
 
     /// `get_logger()`
     pub(crate) fn logger(&self) -> Option<&Logger> {
-        // SAFETY: the logger outlives this.
-        unsafe { self.logger.get().as_ref() }
+        self.logger.get().map(|logger| &**logger)
     }
 
     /// `would_log(level)`: the logger, if its own category has messages of this level.
@@ -290,7 +290,7 @@ impl Replication {
     /// The format may use no more than the `args`.
     pub(crate) fn log_object<'a, const N: usize>(&self, fmt: &CStr, args: impl FnOnce() -> [Printable<'a>; N]) {
         // `would_log` asks about the category of the logger, and `log` about that of the message.
-        if let Some(logger) = self.would_log(DEBUG).filter(|logger| logger.would_log(CAT_OBJECT.get(), DEBUG)) {
+        if let Some(logger) = self.would_log(DEBUG).filter(|logger| logger.would_log(LogCategory::Object, DEBUG)) {
             log(logger, DEBUG, fmt, &args()); // Throws
         }
     }

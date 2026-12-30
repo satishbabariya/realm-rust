@@ -8,6 +8,9 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 mod s2;
+mod s2_logger;
+
+pub(crate) use self::s2_logger::release_loggers;
 
 use core::cell::UnsafeCell;
 use core::ffi::CStr;
