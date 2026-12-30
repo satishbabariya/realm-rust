@@ -236,11 +236,11 @@ impl<C: Scalar> Condition for Compare<C> {
         with_comparison!(self.op, compare => self.leaf.find(rows, |other| compare(&C::item(other, nullable), &value)), else None)
     }
 
-    fn find_all(&mut self, _base: &Base, _cluster: &Cluster, rows: Range<usize>, state: &mut QueryState) -> bool {
+    fn find_all(&mut self, _base: &Base, cluster: &Cluster, rows: Range<usize>, state: &mut QueryState) -> bool {
         let (value, nullable) = (self.value, self.nullable);
         with_comparison!(self.op, compare => {
             let is_match = |other| compare(&C::item(other, nullable), &value);
-            self.leaf.values(rows).all(|(row, other)| !is_match(other) || state.match_row(row))
+            self.leaf.values(rows).all(|(row, other)| !is_match(other) || state.match_row(cluster, row))
         }, else true)
     }
 
@@ -380,12 +380,12 @@ impl<C: Listed> Condition for OneOf<C> {
         self.leaf.find(rows, |value| super::op::equal(&C::item(value, true), &self.value))
     }
 
-    fn find_all(&mut self, _base: &Base, _cluster: &Cluster, rows: Range<usize>, state: &mut QueryState) -> bool {
+    fn find_all(&mut self, _base: &Base, cluster: &Cluster, rows: Range<usize>, state: &mut QueryState) -> bool {
         let mut values = self.leaf.values(rows).map(|(row, value)| (row, C::item(value, true)));
         if self.needles.is_empty() {
-            values.all(|(row, value)| !super::op::equal(&value, &self.value) || state.match_row(row))
+            values.all(|(row, value)| !super::op::equal(&value, &self.value) || state.match_row(cluster, row))
         } else {
-            values.all(|(row, value)| !self.needles.contains(&value) || state.match_row(row) || C::IGNORES_LIMIT)
+            values.all(|(row, value)| !self.needles.contains(&value) || state.match_row(cluster, row) || C::IGNORES_LIMIT)
         }
     }
 

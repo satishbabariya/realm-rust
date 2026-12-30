@@ -13,7 +13,6 @@ use super::*;
 use crate::logger::Logger;
 use crate::abi::array::{create_static, DestroyDeepGuard, LocalArray, MemRef, OwnedNode};
 use crate::cluster::{create_empty_cluster, Cluster};
-use crate::cluster::leaf::{Kind, Leaf, LeafBuf};
 use crate::cluster_tree::Step;
 use crate::error_codes::code::{IllegalOperation, MigrationFailed};
 use crate::libstdcxx::LocalVec;
@@ -261,22 +260,14 @@ enum LinkCount {
     Multiple,
 }
 
-/// Counts the links to the objects of a cluster in `counts`. `leaf` is an unattached `ArrayInteger`.
-fn count_incoming_links(t: &Table, cluster: &Cluster, leaf: Leaf<'_>, counts: &mut [LinkCount]) {
+/// Counts the links to the objects of a cluster in `counts`.
+fn count_incoming_links(t: &Table, cluster: &Cluster, counts: &mut [LinkCount]) {
     for col_key in t.backlink_columns() {
-        // SAFETY: an array of backlinks has refs and tagged integers.
-        unsafe { cluster.init_leaf(col_key, leaf) }; // Throws
-        let leaf = leaf.array();
-        // SAFETY: the array is attached.
-        if unsafe { leaf.as_ptr().width() } == 0 {
-            continue; // No links from this column
-        }
+        let leaf = cluster.leaf(col_key);
         for ndx in 0..leaf.len() {
-            // 0 for no link, a tagged integer for one, and a ref for more.
-            let count = match leaf.get(ndx) {
+            let count = match leaf.backlinks().count(ndx) {
                 0 => continue,
-                value if value & 1 == 0 => LinkCount::Multiple,
-                _ if counts[ndx] == LinkCount::None => LinkCount::One,
+                1 if counts[ndx] == LinkCount::None => LinkCount::One,
                 _ => LinkCount::Multiple,
             };
             counts[ndx] = count;
@@ -313,16 +304,13 @@ pub extern "C-unwind" fn set_embedded(t: &Table, embedded: u32, handle_backlinks
         return do_set_table_type(t, TYPE_EMBEDDED.into()); // Throws
     }
 
-    let mut buf = LeafBuf::new();
-    // SAFETY: the leaf stays in place.
-    let leaf = unsafe { buf.construct(Kind::Int, t.allocator()) };
     let mut counts = LocalVec::new();
     // The objects that cannot be embedded as they are.
     let mut orphans = LocalVec::new();
     let mut multiple = LocalVec::new();
     t.clusters.traverse(|cluster| {
         counts.0.assign(cluster.len(), LinkCount::None); // Throws
-        count_incoming_links(t, cluster, leaf, &mut counts); // Throws
+        count_incoming_links(t, cluster, &mut counts); // Throws
         for (ndx, count) in counts.iter().enumerate() {
             match count {
                 LinkCount::One => {}

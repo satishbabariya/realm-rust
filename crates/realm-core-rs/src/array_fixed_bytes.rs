@@ -35,10 +35,9 @@
 
 use core::{ops::Range, slice};
 
-use crate::abi::array::{ArrayPtr};
+use crate::abi::array::ArrayPtr;
 use crate::abi::layout as L;
 use crate::fixed_blocks as blocks;
-use crate::types::Mixed;
 
 const ARRAY_BASE: usize = 8;
 const PARENT_BASE: usize = ARRAY_BASE + L::Array_ARRAYPARENT_BASE;
@@ -87,20 +86,6 @@ impl<const N: usize> Opt<N> {
     pub(crate) unsafe fn read(this: *const Self) -> Option<[u8; N]> {
         // SAFETY: the flag is always set, and the value is if the flag says so.
         unsafe { ((*this).engaged != 0).then(|| (*this).value) }
-    }
-
-    /// Store `value`. As in C++, null sets only the flag.
-    ///
-    /// # Safety
-    /// `this` must be writable.
-    unsafe fn write(this: *mut Self, value: Option<[u8; N]>) {
-        // SAFETY: same contract.
-        unsafe {
-            (*this).engaged = u8::from(value.is_some());
-            if let Some(value) = value {
-                (*this).value = value;
-            }
-        }
     }
 }
 
@@ -151,29 +136,12 @@ impl<const N: usize> Leaf<N> {
     }
 }
 
-/// Store `value` as a `Mixed` of type `m_type`. As in C++, null sets only the type,
-/// and the bytes that a value does not use are never written.
-///
-/// # Safety
-/// `ret` must be writable.
-unsafe fn write_mixed<const N: usize>(ret: *mut Mixed, m_type: u32, value: Option<[u8; N]>) {
-    const { assert!(N <= 16 && L::Mixed_id_val == 8 && L::Mixed_uuid_val == 8) };
-    // SAFETY: the value fits in the two words after the type.
-    unsafe {
-        (*ret).m_type = if value.is_some() { m_type } else { 0 };
-        if let Some(value) = value {
-            (&raw mut (*ret).w).cast::<[u8; N]>().write(value);
-        }
-    }
-}
-
 macro_rules! fixed_bytes {
     (
         mod $m:ident;
         N = $n:expr;
         tag = $tag:literal;
         sentinel = $sentinel:expr;
-        mixed_type = $mixed_type:expr;
         $($extra:item)*
     ) => {
         pub mod $m {
@@ -212,20 +180,6 @@ macro_rules! fixed_bytes {
             pub unsafe extern "C" fn get(this: *const u8, ndx: usize) -> R2 {
                 // SAFETY: nothing changes the leaf during the call.
                 unsafe { pack(&blocks::value::<N>(leaf(this).payload(), ndx)) }
-            }
-
-            /// `Mixed get_any(size_t) const override` → `Mixed(get(ndx))`. No null
-            /// check in the base class.
-            ///
-            /// # Safety
-            /// As for [`get`], and `ret` must be writable.
-            pub unsafe extern "C" fn get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
-                // SAFETY: nothing changes the leaf during the call.
-                unsafe {
-                    let value = blocks::value::<N>(leaf(this).payload(), ndx);
-                    write_mixed(ret, $mixed_type, Some(value));
-                    ret
-                }
             }
 
             /// # Safety
@@ -355,16 +309,6 @@ macro_rules! fixed_bytes {
             }
 
             /// # Safety
-            /// As for [`get`], and `ret` must be writable.
-            pub unsafe extern "C" fn null_get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
-                // SAFETY: nothing changes the leaf during the call.
-                unsafe {
-                    write_mixed(ret, $mixed_type, blocks::get::<N>(leaf(this).payload(), ndx));
-                    ret
-                }
-            }
-
-            /// # Safety
             /// `this` must be an attached leaf, and `value` must point to a `std::optional`.
             /// `end` must be `NPOS` or at most the size.
             pub unsafe extern "C" fn null_find_first(
@@ -399,23 +343,6 @@ fixed_bytes! {
     N = 12;
     tag = "INS_8ObjectIdELi12EE";
     sentinel = L::ObjectId_NULL_SENTINEL;
-    mixed_type = L::Mixed_TYPE_OBJECTID;
-
-    /// `std::optional<ObjectId> get(size_t) const noexcept` — 13 bytes in
-    /// rax:rdx; engaged flag is byte 12 (bit 32 of rdx). A disengaged result's
-    /// value bytes are indeterminate in C++; zero here.
-    ///
-    /// # Safety
-    /// As for [`get`].
-    pub unsafe extern "C" fn null_get(this: *const u8, ndx: usize) -> R2 {
-        // SAFETY: nothing changes the leaf during the call.
-        let Some(value) = (unsafe { blocks::get::<N>(leaf(this).payload(), ndx) }) else {
-            return R2 { lo: 0, hi: 0 };
-        };
-        let r = pack(&value);
-        R2 { lo: r.lo, hi: r.hi | (1u64 << 32) }
-    }
-
 }
 
 fixed_bytes! {
@@ -423,19 +350,6 @@ fixed_bytes! {
     N = 16;
     tag = "INS_4UUIDELi16EE";
     sentinel = L::UUID_NULL_SENTINEL;
-    mixed_type = L::Mixed_TYPE_UUID;
-
-    /// `std::optional<UUID> get(size_t) const noexcept` — 17 bytes, returned
-    /// through sret. A disengaged result writes only the flag (byte 16).
-    ///
-    /// # Safety
-    /// As for [`get`], and `ret` must be writable.
-    pub unsafe extern "C" fn null_get(ret: *mut Opt<N>, this: *const u8, ndx: usize) -> *mut Opt<N> {
-        // SAFETY: nothing changes the leaf during the call.
-        unsafe { Opt::write(ret, blocks::get(leaf(this).payload(), ndx)) };
-        ret
-    }
-
 }
 
 const _: () = assert!(L::OPTIONAL_OBJECTID_SIZE == 13 && L::OPTIONAL_UUID_SIZE == 17);

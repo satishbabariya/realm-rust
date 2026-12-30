@@ -2,7 +2,6 @@
 //! full text): `insert`, `set`, `erase`, `erase_list`, the bulk inserts, and
 //! the full-text search.
 
-use crate::cluster::leaf::Leaf;
 use core::mem::MaybeUninit;
 
 use super::find::{index_string_find_all_prefix, local_key_set, si_find_all_no_copy, FindRes};
@@ -11,8 +10,10 @@ use super::*;
 use crate::bplustree::TreeRef;
 use crate::bplustree::base_init_from_ref as bptree_base_init_from_ref;
 use crate::bpt::{with_tree, Tree};
+use crate::cluster::Cluster;
 use crate::collection_parent::elem::StrE;
 use crate::error_codes::code;
+use crate::leaf::Leaf;
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::lst::Lst;
 use crate::throw::{throw, throw_invalid_argument, Class};
@@ -155,69 +156,28 @@ pub unsafe extern "C-unwind" fn erase_list(this: *mut StringIndex, key: i64, lis
 // Bulk inserts
 // ---------------------------------------------------------------------------
 
-/// The keys of the values in a cluster.
+/// `insert_bulk` or `insert_bulk_list`: adds the values of a cluster, or the strings of its lists
 ///
 /// # Safety
-/// `keys` must be null, or an attached `ArrayUnsigned` with `num_values` elements which does not
-/// change while the result is used.
-unsafe fn cluster_keys(keys: *const u8, key_offset: u64, num_values: usize) -> impl Iterator<Item = (usize, i64)> {
-    (0..num_values).map(move |ndx| {
-        let key = if keys.is_null() {
-            ndx as u64
-        } else {
-            // SAFETY: same contract.
-            unsafe { crate::array_unsigned::get(keys.cast_mut(), ndx) }
+/// `this` must be attached, and no one else may use its nodes. `leaf` must have the values, or refs that are null or those of lists
+/// of strings.
+pub(crate) unsafe fn insert_cluster(this: *mut StringIndex, cluster: &Cluster, leaf: &Leaf) {
+    for row in 0..cluster.len() {
+        let key = cluster.key(row);
+        let Leaf::Ref(refs) = leaf else {
+            // SAFETY: same contract. The value is in the leaf.
+            unsafe { insert(this, key, &leaf.get_any(row)) }; // Throws
+            continue;
         };
-        (ndx, key.wrapping_add(key_offset) as i64)
-    })
-}
-
-/// `void StringIndex::insert_bulk(const ArrayUnsigned* keys, uint64_t
-/// key_offset, size_t num_values, ArrayPayload& values)`
-///
-/// # Safety
-/// `this` must be attached, and no one else may use its nodes. `keys` must be null or an attached
-/// array. It and `values` must have `num_values` elements.
-pub(crate) unsafe fn insert_bulk(
-    this: *mut StringIndex,
-    keys: *const u8,
-    key_offset: u64,
-    num_values: usize,
-    values: Leaf<'_>,
-) {
-    // SAFETY: same contract.
-    unsafe {
-        for (ndx, key) in cluster_keys(keys, key_offset, num_values) {
-            insert(this, key, &values.get_any(ndx)); // Throws
+        let r#ref = refs.get_ref(row);
+        if r#ref == 0 {
+            continue;
         }
-    }
-}
-
-/// `void StringIndex::insert_bulk_list(const ArrayUnsigned* keys, uint64_t
-/// key_offset, size_t num_values, ArrayInteger& ref_array)`
-///
-/// # Safety
-/// As for [`insert_bulk`]. The elements of `refs` must be null or refs of string lists.
-pub(crate) unsafe fn insert_bulk_list(
-    this: *mut StringIndex,
-    keys: *const u8,
-    key_offset: u64,
-    num_values: usize,
-    refs: ArrayPtr,
-) {
-    // SAFETY: same contract. The tree has the size of its storage, and stays in place.
-    unsafe {
-        for (ndx, key) in cluster_keys(keys, key_offset, num_values) {
-            let r = refs.get(ndx) as usize;
-            if r == 0 {
-                continue;
-            }
-            let attach = |tree: TreeRef<'_>| bptree_base_init_from_ref(tree, r);
-            with_tree(refs.alloc_ptr(), attach, |strings: Tree<'_, StrE>| {
-                strings.for_all(|string| {
-                    insert(this, key, &Value::from_string(string.as_bytes()).0); // Throws
-                    true
-                })
+        // SAFETY: same contract. The function does not use the tree.
+        unsafe {
+            let attach = |tree: TreeRef<'_>| bptree_base_init_from_ref(tree, r#ref);
+            with_tree(refs.allocator(), attach, |strings: Tree<'_, StrE>| {
+                strings.for_each(|string, _| insert(this, key, &Value::from_string(string.as_bytes()).0)) // Throws
             });
         }
     }

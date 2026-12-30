@@ -5,19 +5,18 @@
 //! The links are collected in vectors with the same allocations as in C++.
 
 use super::{ClusterTree, Step};
-use crate::abi::array::LocalArray;
-use crate::array_backlink::nullify_fwd_links;
+use crate::abi::array::Array;
 use crate::bplustree::TreeRef;
-use crate::bpt::{with_tree, Bpt, Tree};
-use crate::cluster::leaf::Leaf;
+use crate::bpt::{with_tree, Tree};
 use crate::cluster::{cluster_remove_backlinks_keys, cluster_remove_backlinks_links, Cluster};
 use crate::collection_parent::elem::{LinkE, MixE};
+use crate::leaf::Leaf;
 use crate::libstdcxx::LocalVec;
 use crate::lst::key::KeyE;
 use crate::obj::{CascadeState, NULL_KEY};
 use crate::table::columns::{links_to_self, remove_recursive};
 use crate::table::{
-    col_attrs, col_type, Table, ATTR_COLLECTION, ATTR_DICTIONARY, COL_TYPE_BACKLINK, COL_TYPE_LINK, COL_TYPE_MIXED,
+    col_attrs, col_type, Table, ATTR_DICTIONARY, COL_TYPE_BACKLINK, COL_TYPE_LINK, COL_TYPE_MIXED,
     COL_TYPE_TYPEDLINK,
 };
 use crate::types::{data_type, Mixed, ObjLink};
@@ -73,42 +72,34 @@ impl ColumnLinks<'_> {
         if !matches!(r#type, COL_TYPE_LINK | COL_TYPE_TYPEDLINK | COL_TYPE_MIXED | COL_TYPE_BACKLINK) {
             return;
         }
-        self.cluster.with_leaf(self.col_key, |leaf| {
-            for ndx in 0..leaf.len() {
-                if col_attrs(self.col_key) & ATTR_COLLECTION != 0 {
-                    self.remove_from_collection(leaf, ndx); // Throws
-                    continue;
+        let cluster = self.cluster;
+        let leaf = cluster.leaf(self.col_key);
+        for ndx in 0..leaf.len() {
+            match &*leaf {
+                Leaf::Ref(refs) => self.remove_from_collection(refs, ndx), // Throws
+                Leaf::Key(keys) => {
+                    let key = keys.get(ndx).wrapping_sub(1);
+                    if key != NULL_KEY {
+                        let mut keys = LocalVec::new();
+                        keys.push(key); // Throws
+                        self.remove_key_backlinks(ndx, &keys); // Throws
+                    }
                 }
-                match r#type {
-                    COL_TYPE_LINK => {
-                        let key = leaf.array().get(ndx).wrapping_sub(1);
-                        if key != NULL_KEY {
-                            let mut keys = LocalVec::new();
-                            keys.push(key); // Throws
-                            self.remove_key_backlinks(ndx, &keys); // Throws
-                        }
-                    }
-                    COL_TYPE_BACKLINK => {
-                        // SAFETY: the leaf is of this class and has the object. Its parent is the cluster.
-                        unsafe { nullify_fwd_links(leaf.as_ptr(), ndx) } // Throws
-                    }
-                    _ => {
-                        let is_mixed = r#type == COL_TYPE_MIXED;
-                        let value = if is_mixed { leaf.get_mixed(ndx) } else { Mixed::from_link(LinkE::get(leaf, ndx)) };
-                        let mut links = LocalVec::new();
-                        push_link(&mut links, value); // Throws
-                        if !links.is_empty() {
-                            self.remove_backlinks(ndx, &links); // Throws
-                        }
+                Leaf::Backlink(_) => cluster.nullify_links_to(&leaf, ndx, self.col_key), // Throws
+                _ => {
+                    let mut links = LocalVec::new();
+                    push_link(&mut links, leaf.get_any(ndx)); // Throws
+                    if !links.is_empty() {
+                        self.remove_backlinks(ndx, &links); // Throws
                     }
                 }
             }
-        })
+        }
     }
 
     /// The same for a list, set or dictionary, whose ref is in `refs`.
-    fn remove_from_collection(&mut self, refs: Leaf<'_>, ndx: usize) {
-        let r#ref = refs.array().get_ref(ndx);
+    fn remove_from_collection(&mut self, refs: &Array, ndx: usize) {
+        let r#ref = refs.get_ref(ndx);
         if r#ref == 0 {
             return;
         }
@@ -143,19 +134,19 @@ impl ColumnLinks<'_> {
         }
     }
 
-    fn remove_from_dictionary(&mut self, refs: Leaf<'_>, ndx: usize) {
+    fn remove_from_dictionary(&mut self, refs: &Array, ndx: usize) {
         const VALUES: usize = 1;
         let mut links = LocalVec::new();
-        let top = LocalArray::with_parent(refs.array(), ndx);
+        let mut top = refs.sibling();
         // SAFETY: the ref is that of the array of a dictionary, which has the values in this slot. The
         // arrays outlive the tree. The function does not use the tree.
         unsafe {
-            top.as_ptr().init_from_parent();
+            top.init_from_ref(refs.get_ref(ndx));
             let attach = |values: TreeRef<'_>| {
-                values.set_parent(top.as_array_parent(), VALUES);
+                values.set_parent(top.as_parent(), VALUES);
                 values.init_from_parent(); // Throws
             };
-            with_tree(top.allocator(), attach, |values: Tree<'_, MixE>| {
+            with_tree(refs.allocator(), attach, |values: Tree<'_, MixE>| {
                 values.for_each(|value, _| push_link(&mut links, value)); // Throws
                 if !links.is_empty() {
                     self.remove_backlinks(ndx, &links); // Throws

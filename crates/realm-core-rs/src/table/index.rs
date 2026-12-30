@@ -4,10 +4,8 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use super::columns::terminate;
-use super::leaf::{with_leaf, Leaf};
 use super::misc::{text, throw_illegal_operation};
 use super::*;
-use crate::cluster::leaf::Kind;
 use crate::cluster_tree::{FieldValue, Step};
 use crate::error_codes::code::InvalidProperty;
 use crate::index_string::ClusterColumn;
@@ -57,41 +55,25 @@ pub fn refresh_index_accessors(t: &Table) {
 /// `void Table::populate_search_index(ColKey)`
 pub fn populate_search_index(t: &Table, col_key: i64) {
     let index = t.index(col_index(col_key)).expect("the column has an index");
-    let nullable = col_attrs(col_key) & ATTR_NULLABLE != 0;
-    let is_list = col_attrs(col_key) & ATTR_LIST != 0;
-    let class = match col_type(col_key) {
-        // The array has the refs of the lists.
-        COL_TYPE_STRING if is_list => Kind::Int,
-        COL_TYPE_STRING => Kind::String,
-        COL_TYPE_INT if nullable => Kind::IntNull,
-        COL_TYPE_INT => Kind::Int,
-        COL_TYPE_BOOL if nullable => Kind::BoolNull,
-        COL_TYPE_BOOL => Kind::Bool,
-        COL_TYPE_TIMESTAMP => Kind::Timestamp,
-        COL_TYPE_OBJECTID if nullable => Kind::ObjectIdNull,
-        COL_TYPE_OBJECTID => Kind::ObjectId,
-        COL_TYPE_UUID if nullable => Kind::UuidNull,
-        COL_TYPE_UUID => Kind::Uuid,
-        COL_TYPE_MIXED => Kind::Mixed,
-        _ => terminate(c"Assertion failed: false && \"Data type does not support search index\"", 763),
-    };
-    let insert_clusters = |leaf: Leaf<'_>| {
-        t.clusters.traverse(|cluster| {
-            let (keys, offset, len) = (cluster.key_array(), cluster.offset(), cluster.len());
-            // SAFETY: the leaf is of the type of the column. It has the values of the cluster, or
-            // for lists the refs, in an `ArrayInteger`.
-            unsafe {
-                cluster.init_leaf(col_key, leaf); // Throws
-                if is_list {
-                    index.insert_bulk_list(keys, offset, len, leaf.base()); // Throws
-                } else {
-                    index.insert_bulk(keys, offset, len, leaf); // Throws
-                }
-            }
-            Step::Next
-        }); // Throws
-    };
-    with_leaf(t, class, insert_clusters); // Throws
+    if !matches!(
+        col_type(col_key),
+        COL_TYPE_STRING
+            | COL_TYPE_INT
+            | COL_TYPE_BOOL
+            | COL_TYPE_TIMESTAMP
+            | COL_TYPE_OBJECTID
+            | COL_TYPE_UUID
+            | COL_TYPE_MIXED
+    ) {
+        terminate(c"Assertion failed: false && \"Data type does not support search index\"", 763);
+    }
+    let mut leaf = t.new_leaf(col_key);
+    // Throws
+    t.clusters.traverse(|cluster| {
+        cluster.attach_leaf(col_key, &mut leaf); // Throws
+        index.insert_cluster(cluster, &leaf); // Throws
+        Step::Next
+    });
 }
 
 // ---------------------------------------------------------------------------

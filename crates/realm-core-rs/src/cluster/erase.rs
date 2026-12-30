@@ -1,14 +1,13 @@
 //! Removing objects from a `Cluster`, with the backlinks that their links have.
 
-use super::leaf::{Kind, Leaf};
 use super::{cluster_get_ndx, leaf_kind, opposite_table, text, Cluster};
 use crate::abi::array::destroy_deep_ref;
-use crate::array_backlink::nullify_fwd_links;
 use crate::bplustree::{base_init_from_ref, TreeRef};
 use crate::bpt::{with_tree, Bpt, Tree};
 use crate::collection_parent::elem::LinkE;
 use crate::dictionary::Dictionary;
 use crate::error_codes::code;
+use crate::leaf::{Kind, Leaf};
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::lst::key::KeyE;
 use crate::lst::mixed::LstMixed;
@@ -23,6 +22,23 @@ use crate::throw::{throw_format, Class};
 use crate::types::{data_type, ObjLink, Printable};
 
 impl Cluster {
+    /// `nullify_fwd_links(ndx, state)`: removes the links to the object at `ndx` that `leaf`, which has the backlinks in this
+    /// column, knows about.
+    pub(crate) fn nullify_links_to(&self, leaf: &Leaf, ndx: usize, col_key: i64) {
+        let origin_keys = leaf.backlinks().keys(ndx);
+        if origin_keys.is_empty() {
+            return;
+        }
+        let target = ObjLink::new(self.key(ndx), self.table().key());
+        let origin_table = opposite_table(self.table(), col_key); // Throws
+        let origin_col = get_opposite_column(self.table(), col_key);
+        for origin_key in origin_keys {
+            if let Some(object) = origin_table.clusters.find(origin_key) {
+                object.nullify_link(origin_col, target); // Throws
+            }
+        }
+    }
+
     /// The object at `ndx`.
     fn object(&self, ndx: usize) -> Obj {
         // SAFETY: this is the cluster of the object. The table outlives the use of it.
@@ -38,44 +54,41 @@ impl Cluster {
 
     /// `do_erase<T>(ndx, col)`
     fn erase_value(&self, ndx: usize, col_key: i64) {
-        self.with_leaf(col_key, |leaf| {
-            if leaf.kind() == Kind::TypedLink {
-                let link = LinkE::get(leaf, ndx);
-                if link.truthy() {
-                    self.remove_typed_backlink(ndx, col_key, link); // Throws
-                }
+        let mut leaf = self.leaf(col_key);
+        if let Leaf::TypedLink(links) = &*leaf {
+            let link = links.get(ndx);
+            if link.truthy() {
+                self.remove_typed_backlink(ndx, col_key, link); // Throws
             }
-            leaf.erase(ndx); // Throws
-        })
+        }
+        leaf.erase(ndx) // Throws
     }
 
     /// `do_erase_mixed(ndx, col, state)`
     fn erase_mixed(&self, ndx: usize, col_key: i64, state: &mut CascadeState) {
-        self.with_leaf(col_key, |leaf| {
-            let value = leaf.get_mixed(ndx);
-            match value.data_type() {
-                data_type::TYPED_LINK => {
-                    self.object(ndx).remove_backlink(col_key, value.link(), state); // Throws
-                }
-                data_type::LIST => self.clear_list_of_mixed(ndx, col_key, state), // Throws
-                data_type::DICTIONARY => self.clear_dictionary(ndx, col_key, state), // Throws
-                _ => {}
+        let mut leaf = self.leaf(col_key);
+        let value = leaf.mixed().get(ndx);
+        match value.data_type() {
+            data_type::TYPED_LINK => {
+                self.object(ndx).remove_backlink(col_key, value.link(), state); // Throws
             }
-            leaf.erase(ndx); // Throws
-        })
+            data_type::LIST => self.clear_list_of_mixed(ndx, col_key, state), // Throws
+            data_type::DICTIONARY => self.clear_dictionary(ndx, col_key, state), // Throws
+            _ => {}
+        }
+        leaf.erase(ndx) // Throws
     }
 
     /// `do_erase_key(ndx, col, state)`
     fn erase_key(&self, ndx: usize, col_key: i64, state: &mut CascadeState) {
-        self.with_leaf(col_key, |leaf| {
-            let key = leaf.array().get(ndx).wrapping_sub(1);
-            if key != NULL_KEY {
-                let mut keys = LocalVec::new();
-                keys.push(key); // Throws
-                cluster_remove_backlinks_keys(self.table(), self.key(ndx), col_key, &keys.0, state); // Throws
-            }
-            leaf.erase(ndx); // Throws
-        })
+        let mut leaf = self.leaf(col_key);
+        let key = leaf.array().get(ndx).wrapping_sub(1);
+        if key != NULL_KEY {
+            let mut keys = LocalVec::new();
+            keys.push(key); // Throws
+            cluster_remove_backlinks_keys(self.table(), self.key(ndx), col_key, &keys.0, state); // Throws
+        }
+        leaf.erase(ndx) // Throws
     }
 
     /// Removes the backlinks of the links in a dictionary.
@@ -103,8 +116,9 @@ impl Cluster {
         unsafe { with_tree(self.array.allocator(), attach, f) } // Throws
     }
 
-    /// Removes a collection, whose ref is in `refs`, with the backlinks of its links.
-    fn erase_collection(&self, refs: Leaf<'_>, ndx: usize, col_key: i64, state: &mut CascadeState) {
+    /// Removes a collection with the backlinks of its links.
+    fn erase_collection(&self, ndx: usize, col_key: i64, state: &mut CascadeState) {
+        let mut refs = self.leaf(col_key);
         let r#ref = refs.array().get_ref(ndx);
         if r#ref != 0 {
             let r#type = col_type(col_key);
@@ -153,9 +167,7 @@ pub extern "C-unwind" fn cluster_erase(this: &Cluster, key_value: u64, state: &m
     let mut backlink_columns = LocalVec::new();
     for col_key in this.table().all_columns() {
         match leaf_kind(col_key) {
-            Some(Kind::Ref) => {
-                this.with_leaf(col_key, |refs| this.erase_collection(refs, ndx, col_key, state)); // Throws
-            }
+            Some(Kind::Ref) => this.erase_collection(ndx, col_key, state), // Throws
             Some(Kind::Mixed) => this.erase_mixed(ndx, col_key, state), // Throws
             Some(Kind::Key) => this.erase_key(ndx, col_key, state), // Throws
             // The backlinks are needed until all links from this object are removed.
@@ -188,14 +200,10 @@ pub extern "C-unwind" fn cluster_nullify_incoming_links(this: &Cluster, key_valu
         throw_format(Class::KeyNotFound, code::KeyNotFound, format, &args);
     }
     for col_key in this.table().all_columns().filter(|col_key| col_type(*col_key) == COL_TYPE_BACKLINK) {
-        this.with_leaf(col_key, |backlinks| {
-            assert!(ndx < backlinks.len());
-            // SAFETY: the leaf is of this class and has the object. Its parent is this cluster.
-            unsafe {
-                backlinks.array().as_ptr().copy_on_write(); // Throws
-                nullify_fwd_links(backlinks.as_ptr(), ndx) // Throws
-            }
-        })
+        let mut backlinks = this.leaf(col_key);
+        // The nodes of the cluster and the leaf are copied first, so that the changes below find them as they stay.
+        backlinks.backlinks_mut().copy_on_write(); // Throws
+        this.nullify_links_to(&backlinks, ndx, col_key) // Throws
     }
 }
 

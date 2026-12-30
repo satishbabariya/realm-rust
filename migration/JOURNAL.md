@@ -7792,8 +7792,8 @@ API: `Arguments::Given`, a slice of `realm_query_arg_t`, and `NotAllowed`, for t
 
 - `Collect` says what happens with a match: count it, keep its key, add its value or keep the best value. One `match` does what the
   virtual functions `match(size_t)` and `match(size_t, Mixed)` did, so the type information of the templates is gone.
-- The state knows the rows of the cluster (`set_rows`) and the leaf of the column that an aggregate reads. A node gives it only the
-  index of a row.
+- The state owns the leaf of the column that an aggregate reads, and attaches it to each cluster (`set_cluster`). A node gives it only
+  the cluster and the index of a row.
 - `aggregate_local` of a node has one implementation, so it is a plain function and its place in the function tables is empty.
 
 ## The query parser is a syntax tree, a scanner, a grammar and a driver in Rust
@@ -7837,6 +7837,28 @@ and compared the description, the count, the results and the error. Some of its 
 - `ExpressionNode` and the path of a full text search still hold C++ objects: `Expression` and `LinkMap`.
 
 The layouts of the replaced classes are gone from `abi/layout.rs` and from the layout probe.
+
+## The leaves of a cluster are Rust types
+
+`leaf/` replaces the C++ leaf classes (`ArrayString`, `ArrayBinary`, `ArrayMixed`, `ArrayTimestamp` and so on) for clusters, objects,
+tables, indexes and query conditions. `Leaf` is an enum with one variant for each `Kind` of column. It owns its accessors, which have no
+C++ layout and can be moved. The trees of values (`bpt.rs`, `bplustree.rs`) still use the old copies in `cluster/leaf.rs` and
+`array_*.rs`.
+
+- `Cluster::leaf(column)` gives a leaf to change, with its parent. `Cluster::attach_leaf(column, &mut leaf)` attaches one to read, and
+  panics if the leaf is not of the kind for the column.
+- A text or binary leaf reads the format of its node each time that it is attached: small (offsets), medium or big. A change of the
+  format makes the new node before it frees the old one, as in C++. The order of these calls decides where nodes are in the file.
+- The array of nulls of small blobs starts with an element width of 1, not 0. `create` in C++ gives it a value to say so. With width 0,
+  the first null makes the array grow, and all refs after it differ.
+- `ArrayMixed::clear` leaves the slots for texts, pairs and refs that were not read since the leaf was attached. They stay in the file,
+  and the port leaves them too.
+- Decimals: `erase` in C++ copies one element too many, from after the end. The port does not.
+- `ArrayMixed` in C++ can write a collection key past the end of the array of keys, if this array is too short. The port adds the
+  missing elements first.
+- `@links.Table.property == link` compares the key with an encoded backlink (`key * 2 + 1`, or a ref), because C++ reads the leaf with
+  the class for links. The port does the same. The query strings of the generator found this, and the query probe has it now.
+- A condition with an index counts its matches without reading their keys, if no other condition is left. C++ does it too.
 
 ## Databases, transactions and realms are in `Arc`
 
