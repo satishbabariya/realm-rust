@@ -51,7 +51,7 @@ const LEAF_BACKLINK: u32 = 4;
 /// `ArrayKey`, `ArrayList`, `ArrayBacklink`: the `Array` after the payload vptr.
 const PAYLOAD_ARRAY: usize = 8;
 
-const _: () = assert!(L::Table_m_clusters == 0x360 && L::Table_m_key == 0x398 && L::Obj_SIZE == 64);
+const _: () = assert!(L::Obj_SIZE == 64);
 
 static QUERY_EXPRESSION_CPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/query_expression.cpp\0").as_bytes();
 static QUERY_EXPRESSION_HPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/query_expression.hpp\0").as_bytes();
@@ -392,7 +392,7 @@ pub unsafe extern "C-unwind" fn link_map_collect_dependencies(lm: *const u8, tab
         let n = lm_tables(lm).len();
         for i in 0..n {
             let t = arrow(&*lm_table(lm, i));
-            let k: u32 = rd(t, L::Table_m_key);
+            let k: u32 = crate::table::Table::from_ptr(t).key();
             let v = &mut *tables;
             let mut found = false;
             let mut p = v.begin;

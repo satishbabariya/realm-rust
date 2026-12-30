@@ -101,19 +101,25 @@ impl Table {
         self.primary_key_col.set(self.top_tagged(TOP_PK_COL).map_or(COLKEY_NULL, |col_key| col_key as i64));
     }
 
+    /// Creates the accessor for the tombstones, which is not attached. There must be none yet.
+    pub(super) fn new_tombstones(&self) {
+        // SAFETY: the table outlives the tree, and is its allocator.
+        let tree = unsafe { ClusterTree::new(self.as_ptr().cast(), self.as_ptr(), TOP_TOMBSTONES) };
+        self.tombstones.set(Box::into_raw(Box::new(tree)));
+    }
+
     /// Creates or deletes the tree of tombstones, as the top array has one or not.
     pub(super) fn init_tombstones_from_parent(&self) {
         if self.top.len() > TOP_TOMBSTONES && self.top.get_ref(TOP_TOMBSTONES) != 0 {
             if self.tombstones.get().is_null() {
-                // SAFETY: the table owns the tree.
-                self.tombstones.set(unsafe { ClusterTree::new(self.as_ptr().cast(), TOP_TOMBSTONES) }); // Throws
+                self.new_tombstones();
             }
             self.tombstones().unwrap().init_from_parent(); // Throws
         } else {
             let old = self.tombstones.replace(null_mut());
             if !old.is_null() {
                 // SAFETY: the table owned the tree, and no longer has it.
-                unsafe { ClusterTree::delete(old) }
+                drop(unsafe { Box::from_raw(old) })
             }
         }
     }

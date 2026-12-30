@@ -516,7 +516,7 @@ impl QueryGuard {
 pub(crate) unsafe fn create(q: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        if table_valid(q) && rd::<u8>(table_arrow(q), L::Table_m_table_type) == TABLE_TYPE_ASYMMETRIC {
+        if table_valid(q) && crate::table::Table::from_ptr(table_arrow(q)).table_type() == TABLE_TYPE_ASYMMETRIC {
             crate::obj::throw_illegal_operation(b"Query on ephemeral objects not allowed");
         }
         groups_emplace_back(q);
@@ -954,7 +954,7 @@ pub(crate) unsafe fn set_table(q: *mut u8, t: TableRefRepr) {
             return;
         }
         let tp = crate::table_ref::table_ref_arrow(&t);
-        if rd::<u8>(tp, L::Table_m_table_type) == TABLE_TYPE_ASYMMETRIC {
+        if crate::table::Table::from_ptr(tp).table_type() == TABLE_TYPE_ASYMMETRIC {
             crate::obj::throw_illegal_operation(b"Query on ephemeral objects not allowed");
         }
         (*qp(q)).table = t;

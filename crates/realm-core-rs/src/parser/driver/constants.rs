@@ -750,7 +750,7 @@ pub unsafe extern "C-unwind" fn constant_node_visit(ret: *mut *mut u8, this: *mu
             }
             let t = crate::query_expression::const_table_ref_arrow((&raw const table).cast());
             let obj_key = crate::table::objects::find_primary_key(Table::from_ptr(t), value);
-            let table_key: u32 = rd(t, L::Table_m_key);
+            let table_key: u32 = crate::table::Table::from_ptr(t).key();
             value = mixed_link(ObjLink::new(obj_key, table_key));
         }
 

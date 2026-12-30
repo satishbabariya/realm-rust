@@ -257,7 +257,7 @@ pub unsafe extern "C" fn mixed_to_json(this: *const Mixed, out: *mut Ostream, mo
 /// `table` must be a constructed `Table`.
 unsafe fn is_embedded(table: *const u8) -> bool {
     // SAFETY: same contract.
-    unsafe { table.add(L::Table_m_table_type).read() == TABLE_TYPE_EMBEDDED }
+    unsafe { crate::table::Table::from_ptr(table).table_type() == TABLE_TYPE_EMBEDDED }
 }
 
 // ---------------------------------------------------------------------------

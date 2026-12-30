@@ -520,7 +520,7 @@ unsafe fn table_key_of(table: &TableRefRepr) -> u32 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         let t = table_ref_arrow(table);
-        *(t.add(L::Table_m_key) as *const u32)
+        crate::table::Table::from_ptr(t).key()
     }
 }
 

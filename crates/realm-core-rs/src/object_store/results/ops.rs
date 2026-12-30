@@ -112,7 +112,7 @@ impl Drop for UPtr {
 unsafe fn own_ref(r: *const u8) -> TableRefRepr {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        rd(const_table_ref_arrow(r.add(R_TABLE).cast()), L::Table_m_own_ref)
+        crate::table::Table::from_ptr(const_table_ref_arrow(r.add(R_TABLE).cast())).own_ref()
     }
 }
 

@@ -169,20 +169,19 @@ pub fn get_next_valid_key(t: &Table) -> i64 {
 
 /// `bool Table::has_any_embedded_objects()`
 pub extern "C-unwind" fn has_any_embedded_objects(t: &Table) -> bool {
-    let [value, is_known] = &t.has_any_embedded_objects;
-    if !is_known.get() {
-        let links_to_embedded = |col_key: i64| {
-            if col_key == COLKEY_NULL || col_type(col_key) != COL_TYPE_LINK {
-                return false;
-            }
-            let target = get_opposite_table_key(t, col_key);
-            target != TABLEKEY_NULL && t.group().table(target).table_type() == TYPE_EMBEDDED // Throws
-        };
-        value.set(false);
-        is_known.set(true);
-        value.set(t.leaf_ndx2colkey.iter().any(links_to_embedded)); // Throws
+    if let Some(known) = t.has_any_embedded_objects.get() {
+        return known;
     }
-    value.get()
+    let links_to_embedded = |col_key: i64| {
+        if col_key == COLKEY_NULL || col_type(col_key) != COL_TYPE_LINK {
+            return false;
+        }
+        let target = get_opposite_table_key(t, col_key);
+        target != TABLEKEY_NULL && t.group().table(target).table_type() == TYPE_EMBEDDED // Throws
+    };
+    let result = t.leaf_ndx2colkey.iter().any(links_to_embedded); // Throws
+    t.has_any_embedded_objects.set(Some(result));
+    result
 }
 
 // ---------------------------------------------------------------------------
@@ -502,8 +501,8 @@ pub fn ensure_graveyard(t: &Table) {
     unsafe {
         let mem = crate::cluster::create_empty_cluster(t.allocator()); // Throws
         t.top.as_ptr().set_as_ref(TOP_TOMBSTONES, mem.r#ref); // Throws
-        t.tombstones.set(ClusterTree::new(t.as_ptr().cast(), TOP_TOMBSTONES)); // Throws
     }
+    t.new_tombstones();
     let tombstones = t.tombstones().unwrap();
     tombstones.init_from_parent(); // Throws
     for col_key in t.leaf_ndx2colkey.iter().filter(|col_key| *col_key != COLKEY_NULL) {

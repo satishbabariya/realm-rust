@@ -106,7 +106,7 @@ unsafe fn tv_key(tv: *const u8, ndx: usize) -> i64 {
 unsafe fn table_size(t: *const u8) -> usize {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        rd(t, L::Table_m_clusters + L::ClusterTree_m_size)
+        crate::table::Table::from_ptr(t).clusters.len()
     }
 }
 /// # Safety
@@ -116,7 +116,7 @@ unsafe fn table_size(t: *const u8) -> usize {
 unsafe fn table_key_of(t: *const u8) -> u32 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        rd(t, L::Table_m_key)
+        crate::table::Table::from_ptr(t).key()
     }
 }
 /// `Mixed(ObjLink(table, key))`: null unless both halves are set.

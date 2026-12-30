@@ -217,7 +217,7 @@ const _: () = assert!(L::Expression_collect_dependencies_VSLOT == 0x30 && L::Exp
 const _: () = assert!(L::Expression_clone_VSLOT == 0x48);
 
 // Cluster/Obj/Table offsets used by `ParentNode::match`.
-const _: () = assert!(L::Table_m_clusters == 0x360 && L::Obj_m_key == 0x10 && L::Obj_SIZE == 64);
+const _: () = assert!(L::Obj_m_key == 0x10 && L::Obj_SIZE == 64);
 const OBJ_MEM: usize = 0x18;
 const OBJ_ROW_NDX: usize = 0x28;
 
@@ -319,11 +319,10 @@ pub(crate) unsafe fn cluster_of(node: *const u8) -> *const u8 {
         (*pn(node)).cluster
     }
 }
-/// `Table::get_alloc()`: `m_alloc` is a `WrappedAllocator` embedded at the
-/// start of the table, so the allocator is the table address itself.
+/// `Table::get_alloc()`: a table starts with its allocator.
 #[inline]
 pub(crate) fn table_alloc(table: *const u8) -> *const u8 {
-    table.wrapping_add(L::Table_m_alloc)
+    table
 }
 
 extern "C-unwind" {

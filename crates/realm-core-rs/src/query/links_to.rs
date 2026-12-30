@@ -180,7 +180,7 @@ pub unsafe extern "C-unwind" fn links_to_node_base_describe(ret: *mut u8, this: 
         let g = table_get_parent_group(Table::from_ptr(const_table_ref_arrow((&raw mut (*pn(this)).table).cast())));
         let opp = table_get_opposite_table(Table::from_ptr(const_table_ref_arrow((&raw mut (*pn(this)).table).cast())), cond_col(this));
         let target = crate::table_ref::table_ref_arrow((&raw const opp).cast());
-        let target_key = rd::<u32>(target, L::Table_m_key);
+        let target_key = crate::table::Table::from_ptr(target).key();
         for i in 0..n {
             let key: i64 = rd(keys.begin, i * 8);
             if i != 0 {

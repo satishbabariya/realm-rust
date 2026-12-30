@@ -44,27 +44,23 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 mod dump;
-mod exports;
 mod inner;
 pub(crate) mod iterator;
 mod links;
 pub(crate) mod node;
-mod rtti;
 
 use core::cell::Cell;
-use core::mem::{offset_of, MaybeUninit};
+use core::mem::{offset_of};
 use core::ptr::NonNull;
 
 use inner::FIRST_CHILD;
 use iterator::TreeIterator;
 use node::{is_inner, Node, NodeBox};
 
-use crate::abi::array::{child_ref_in, translate, vtable_fn, ArrayPtr, MemRef};
-use crate::abi::layout as L;
+use crate::abi::array::{child_ref_in, translate, ArrayPtr, MemRef};
 use crate::cluster::{
     cluster_create, cluster_tree_get, Cluster, ClusterNode, IteratorState,
 };
-use crate::cxx::{operator_delete, operator_new};
 use crate::error_codes::code;
 use crate::libstdcxx::StdVec;
 use crate::obj::{key_unresolved, CascadeState, Obj, State, NULL_KEY};
@@ -74,14 +70,12 @@ use crate::table::Table;
 use crate::throw::{throw, Class};
 use crate::types::{Mixed, TableRef};
 
-/// A C++ `ClusterTree`: the objects of a table, or its tombstones.
+/// `ClusterTree`: the objects of a table, or its tombstones.
 ///
 /// A reference to one is a promise that it is constructed, that its table is alive, and that it
 /// is attached if the table is. Objects in it can change while a shared reference exists, so all
 /// of its fields are cells. It must stay in place.
-#[repr(C)]
 pub struct ClusterTree {
-    vptr: Cell<*const u8>,
     alloc: Cell<*mut u8>,
     owner: Cell<*mut Table>,
     top_position: Cell<usize>,
@@ -89,14 +83,6 @@ pub struct ClusterTree {
     root: Cell<Option<NonNull<ClusterNode>>>,
     size: Cell<usize>,
 }
-const _: () = {
-    assert!(size_of::<ClusterTree>() == L::ClusterTree_SIZE);
-    assert!(offset_of!(ClusterTree, alloc) == 0x08);
-    assert!(offset_of!(ClusterTree, owner) == L::ClusterTree_m_owner);
-    assert!(offset_of!(ClusterTree, top_position) == L::ClusterTree_m_top_position_for_cluster_tree);
-    assert!(offset_of!(ClusterTree, root) == L::ClusterTree_m_root);
-    assert!(offset_of!(ClusterTree, size) == L::ClusterTree_m_size);
-};
 
 /// `FieldValue`: a column, its value, and whether that is the default.
 #[repr(C)]
@@ -129,59 +115,25 @@ unsafe fn ref_in_parent(parent: *mut u8, ndx: usize) -> usize {
     unsafe { child_ref_in(parent, ndx) }
 }
 
-/// The storage for a `std::unique_ptr<ClusterNode>` that a function returns.
-type ReturnedRoot = MaybeUninit<Option<NodeBox>>;
+impl Drop for ClusterTree {
+    fn drop(&mut self) {
+        self.set_root(None);
+    }
+}
 
 impl ClusterTree {
-    /// `ClusterTree(owner, alloc, top_position)`
+    /// `ClusterTree(owner, alloc, top_position)`: not attached.
     ///
     /// # Safety
-    /// `this` must be writable. `alloc` must be a valid allocator. `owner` must be null, or a table with
-    /// this allocator. Both must outlive the tree.
-    pub(crate) unsafe fn construct(this: *mut Self, owner: *mut Table, alloc: *mut u8, top_position: usize) {
-        let tree = ClusterTree {
-            vptr: Cell::new(rtti::cluster_tree_vptr()),
+    /// `alloc` must be a valid allocator. `owner` must be null, or a table with this allocator. Both must
+    /// outlive the tree.
+    pub(crate) unsafe fn new(owner: *mut Table, alloc: *mut u8, top_position: usize) -> Self {
+        ClusterTree {
             alloc: Cell::new(alloc),
             owner: Cell::new(owner),
             top_position: Cell::new(top_position),
             root: Cell::new(None),
             size: Cell::new(0),
-        };
-        // SAFETY: same contract.
-        unsafe { this.write(tree) }
-    }
-
-    /// `~ClusterTree()`
-    ///
-    /// # Safety
-    /// `this` must be a tree that is not used again.
-    pub(crate) unsafe fn destroy(this: *mut Self) {
-        // SAFETY: same contract.
-        unsafe { &*this }.set_root(None)
-    }
-
-    /// `std::make_unique<ClusterTree>(owner, alloc, top_position)`. The table is its own allocator.
-    ///
-    /// # Safety
-    /// `owner` must be a table that outlives the tree. The caller then owns the tree.
-    pub(crate) unsafe fn new(owner: *mut Table, top_position: usize) -> *mut Self {
-        // SAFETY: same contract. The storage has the size of a tree.
-        unsafe {
-            let this = operator_new(size_of::<Self>()).cast::<Self>(); // Throws
-            Self::construct(this, owner, owner.cast(), top_position);
-            this
-        }
-    }
-
-    /// `delete this`
-    ///
-    /// # Safety
-    /// `this` must be from [`Self::new`], and is not used again.
-    pub(crate) unsafe fn delete(this: *mut Self) {
-        // SAFETY: same contract.
-        unsafe {
-            Self::destroy(this);
-            operator_delete(this.cast(), size_of::<Self>());
         }
     }
 
@@ -333,7 +285,7 @@ impl ClusterTree {
     ///
     /// # Safety
     /// `parent` must be an `ArrayParent` with 0 or the ref of a cluster tree in the slot `ndx`.
-    pub(crate) unsafe fn create_root_from_parent(&self, parent: *mut u8, ndx: usize) -> Option<NodeBox> {
+    unsafe fn create_root_from_parent(&self, parent: *mut u8, ndx: usize) -> Option<NodeBox> {
         // SAFETY: same contract. The tree gives up the root that it owned.
         unsafe {
             let r#ref = ref_in_parent(parent, ndx);
@@ -361,17 +313,21 @@ impl ClusterTree {
         self.set_root(Some(new_root));
     }
 
-    /// `init_from_parent()`: attaches the tree to the ref in its parent. Returns whether there is one.
+    /// `init_from_parent()`: attaches the tree to the ref in the top array of its table. Returns whether
+    /// there is one.
     pub(crate) fn init_from_parent(&self) -> bool {
-        type GetRootFromParent = unsafe extern "C-unwind" fn(&mut ReturnedRoot, &ClusterTree) -> *mut ReturnedRoot;
-        let mut root = ReturnedRoot::uninit();
-        // SAFETY: the slot has this signature. The function writes the result.
-        let root = unsafe {
-            let slot = L::ClusterTree_get_root_from_parent_VSLOT;
-            vtable_fn::<GetRootFromParent>(self.as_ptr(), slot)(&mut root, self); // Throws
-            root.assume_init()
-        };
-        self.set_root(root);
+        // SAFETY: the top array has 0 or the ref of the tree in its slot.
+        unsafe { self.init_from(self.table().top.as_array_parent()) } // Throws
+    }
+
+    /// Attaches the tree to the ref that `parent` has. Returns whether there is one.
+    ///
+    /// # Safety
+    /// `parent` must be an `ArrayParent` that outlives the tree, with 0 or the ref of a cluster tree in
+    /// the slot of this tree.
+    pub(crate) unsafe fn init_from(&self, parent: *mut u8) -> bool {
+        // SAFETY: same contract.
+        self.set_root(unsafe { self.create_root_from_parent(parent, self.top_position()) }); // Throws
         self.size.set(self.root_or_none().map_or(0, Node::tree_len));
         self.root.get().is_some()
     }

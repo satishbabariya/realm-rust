@@ -22,7 +22,7 @@ const PAYLOAD_ARRAY: usize = 8;
 const LT_LIST_ENGAGED: usize = 0x100;
 const _: () = assert!(LT_TARGET_KEYS == 112 && LT_LIST == 136 && LT_LINKLIST == 264 && L::LinksToNodeBase_SIZE == 400);
 const _: () = assert!(LT_LIST + PAYLOAD_ARRAY + L::Array_SIZE == LT_LIST_ENGAGED);
-const _: () = assert!(L::Table_m_key == 0x398 && L::BPlusTreeMixed_SIZE % 8 == 0);
+const _: () = assert!(L::BPlusTreeMixed_SIZE % 8 == 0);
 
 /// # Safety
 ///
@@ -87,7 +87,7 @@ unsafe fn opposite_table_key(this: *mut u8) -> u32 {
         let t = const_table_ref_arrow((&raw mut (*pn(this)).table).cast());
         let opp = table_get_opposite_table(Table::from_ptr(t), cond_col(this));
         let target = crate::table_ref::table_ref_arrow((&raw const opp).cast());
-        rd::<u32>(target, L::Table_m_key)
+        crate::table::Table::from_ptr(target).key()
     }
 }
 

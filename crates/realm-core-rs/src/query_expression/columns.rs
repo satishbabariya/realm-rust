@@ -86,7 +86,7 @@ const _: () = assert!(ELL_LIST == 8 && ELL_SIZE == 624 && CCA_CC == 8 && CCA_KEY
 /// `Columns<StringData>`: the link map and the column key.
 const CS_LM: usize = 0x10;
 const CS_COL: usize = 0xe0;
-const _: () = assert!(L::Query_SIZE == 136 && L::Table_m_own_ref == 0x520);
+const _: () = assert!(L::Query_SIZE == 136);
 
 const MT_DECIMAL: u32 = 12;
 
@@ -2221,7 +2221,7 @@ pub unsafe extern "C-unwind" fn columns_string_fulltext(ret: *mut u8, this: *con
         let lm = this.add(CS_LM);
         let base = lm_base_table(lm);
         let t = arrow(&base);
-        let own: TableRef = rd(t, L::Table_m_own_ref);
+        let own: TableRef = crate::table::Table::from_ptr(t).own_ref();
         let mut q = [0u64; L::Query_SIZE / 8];
         let qp = q.as_mut_ptr().cast::<u8>();
         query_c1(qp, own, core::ptr::null_mut());
