@@ -31,6 +31,7 @@ make oracle              # build the C++ oracle (slow: 10-20 min cold)
 make hybrid              # build the Rust-hybrid stack
 make determinism-check   # oracle vs oracle, same trace twice — must be byte-identical
 make diff-test           # oracle vs hybrid, every trace — the real gate
+make compare-check       # the file comparison finds a change in every byte that counts
 make format-compat       # both stacks open every legacy .realm in migration/corpus/
 make verify              # doctor + build both + determinism + diff-test + format-compat
 ```
