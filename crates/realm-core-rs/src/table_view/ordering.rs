@@ -86,6 +86,20 @@ impl DescriptorOrdering {
         unsafe { ordering_will_apply_distinct(self.as_ptr()) }
     }
 
+    /// The move assignment: the descriptors of this are deleted, and `other` is left without any.
+    pub(super) fn move_assign(&self, other: &DescriptorOrdering) {
+        let old = self.descriptors.take();
+        self.descriptors.move_from(other.descriptors.take());
+        for &descriptor in old.iter() {
+            if !descriptor.is_null() {
+                // SAFETY: this owned the descriptor, which `new` made; nothing else points to it now.
+                unsafe { crate::object_store::results::helpers::vdelete(descriptor.cast_mut()) }
+            }
+        }
+        drop(old);
+        self.dependencies.move_from(other.dependencies.take());
+    }
+
     /// The copy assignment.
     pub(super) fn assign(&self, other: &DescriptorOrdering) {
         // SAFETY: both are valid.

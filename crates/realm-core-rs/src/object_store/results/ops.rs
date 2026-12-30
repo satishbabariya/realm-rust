@@ -48,9 +48,6 @@ extern "C" {
 const VS_CB_CLONE_AS_OBJ_LIST: usize = 0xc0;
 /// `CollectionBase::clear()`
 const VS_CB_CLEAR: usize = 0x60;
-/// `TableView::m_query` (an `optional<Query>`) and its engaged flag.
-const TV_QUERY: usize = L::TableView_m_query;
-const TV_QUERY_ENGAGED: usize = TV_QUERY + L::Query_SIZE;
 /// `PayloadPolicy::Copy` as `import_copy_into_realm` passes it.
 const PAYLOAD_COPY: i32 = 0;
 
@@ -149,20 +146,20 @@ pub unsafe fn results_do_get_query(ret: *mut u8, r: *const u8) -> *mut u8 {
             _ => {
                 if const_table_ref_bool(r.add(R_QUERY + L::Query_m_table).cast()) {
                     query_copy(ret, r.add(R_QUERY));
-                } else if rd::<u8>(r, R_TV + TV_QUERY_ENGAGED) != 0 {
-                    query_copy(ret, r.add(R_TV + TV_QUERY));
+                } else if let Some(query) = TableView::from_ptr(r.add(R_TV)).query_ptr() {
+                    query_copy(ret, query);
                 } else {
                     // Query(m_table, std::make_unique<TableView>(m_table_view))
                     if policy(r) == POLICY_AUTO {
                         TableView::from_ptr(r.add(R_TV)).sync_if_needed();
                     }
-                    let p = operator_new(L::TableView_SIZE);
+                    let p = operator_new(size_of::<TableView>());
                     {
                         struct Raw(*mut u8);
                         impl Drop for Raw {
                             fn drop(&mut self) {
                                 // SAFETY: the guard is armed only while it owns what it releases.
-                                unsafe { operator_delete(self.0, L::TableView_SIZE) }
+                                unsafe { operator_delete(self.0, size_of::<TableView>()) }
                             }
                         }
                         let raw = Raw(p);
@@ -208,7 +205,7 @@ pub unsafe fn results_clear(r: *mut u8) {
                 POLICY_AUTO => TableView::from_ptr(r.add(R_TV)).clear(),
                 POLICY_ASYNC_ONLY | POLICY_NEVER => {
                     // A frozen Results' size() must not change: clear a copy.
-                    let mut tv = MaybeUninit::<[u64; L::TableView_SIZE / 8]>::uninit();
+                    let mut tv = MaybeUninit::<TableView>::uninit();
                     let tp = tv.as_mut_ptr().cast::<u8>();
                     table_view_copy(tp, r.add(R_TV));
                     struct Tv(*mut u8);
@@ -540,7 +537,7 @@ pub unsafe fn results_import_copy_into_realm(ret: *mut u8, r: *mut u8, target: *
                     ordering_default(op);
                     let ordering = OrderingAt(op);
                     let t = { let s = table_ref(r); crate::transaction::import::import_copy_of_table(Realm::from_ptr(target_realm).transaction().shared().get(), s.table, s.version) };
-                    let mut tv = MaybeUninit::<[u64; L::TableView_SIZE / 8]>::uninit();
+                    let mut tv = MaybeUninit::<TableView>::uninit();
                     let tp = tv.as_mut_ptr().cast::<u8>();
                     table_view_from_table(tp, t);
                     struct Tv(*mut u8);
@@ -594,7 +591,7 @@ pub unsafe fn results_import_copy_into_realm(ret: *mut u8, r: *mut u8, target: *
                 let transaction = crate::transaction::Transaction::from_ptr(Realm::from_ptr(target_realm).transaction().shared().get());
                 let view = TableView::from_ptr(r.add(R_TV));
                 tr_import_tv((&raw mut imported.0).cast(), transaction, view, PAYLOAD_COPY);
-                let mut tv = MaybeUninit::<[u64; L::TableView_SIZE / 8]>::uninit();
+                let mut tv = MaybeUninit::<TableView>::uninit();
                 let tp = tv.as_mut_ptr().cast::<u8>();
                 table_view_copy(tp, imported.0);
                 struct Tv(*mut u8);

@@ -2,6 +2,7 @@
 //! and the inline `TableView` / `DescriptorOrdering` members they use.
 
 use crate::shared_ptr::SharedPtr;
+use crate::table_view::TableView;
 use super::*;
 use crate::cxx::{operator_delete, operator_new};
 use crate::db::sp_release;
@@ -9,11 +10,11 @@ use crate::object_store::results::helpers::{
     opt_engaged, opt_reset, sp_copy, table_view_default,
 };
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, Ordering};
 use crate::cluster::cluster_d1;
 use crate::cluster_tree::iterator::TreeIterator;
 use crate::object_store::shared_realm::Realm;
-pub(crate) use crate::query::inline::{ordering_d1, table_view_copy, table_view_d1};
+pub(crate) use crate::query::inline::ordering_d1;
+pub(crate) use crate::table_view::{table_view_copy, table_view_d1, table_view_from_table};
 pub(crate) use crate::query::q::{
     query_c1 as query_default, query_copy_c1 as query_copy, query_d1,
     query_move_assign, query_move_c1 as query_move,
@@ -292,42 +293,6 @@ pub(crate) unsafe fn ordering_move(o: *mut u8, src: *mut u8) {
 // TableView (inline members)
 // ---------------------------------------------------------------------------
 
-const TV_TABLE: usize = L::TableView_m_table;
-const TV_COLLECTION_SOURCE: usize = L::TableView_m_collection_source;
-const TV_ORDERING: usize = L::TableView_m_descriptor_ordering;
-const TV_QUERY: usize = L::TableView_m_query;
-const TV_QUERY_ENGAGED: usize = TV_QUERY + L::Query_SIZE;
-const TV_LIMIT: usize = L::TableView_m_limit;
-const TV_LAST_SEEN: usize = L::TableView_m_last_seen_versions;
-const TV_KEY_VALUES: usize = L::TableView_m_key_values;
-const TV_KEY_VALUES_FLAG: usize = TV_KEY_VALUES + 24;
-const TV_RACE: usize = L::TableView_m_race_detector;
-
-/// `TableView::TableView(ConstTableRef parent)` (inline in table_view.hpp).
-///
-/// # Safety
-///
-/// `t` is writable `TableView` storage (or a live one for assignments).
-pub(crate) unsafe fn table_view_from_table(t: *mut u8, table: TableRefRepr) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        table_view_default(t);
-        *f::<TableRefRepr>(t, TV_TABLE) = table;
-        (*(t.add(TV_RACE) as *const AtomicBool)).store(false, Ordering::SeqCst);
-        // m_key_values.create()
-        *f::<u8>(t, TV_KEY_VALUES_FLAG) = 1;
-        let tr = t.add(TV_TABLE) as *const TableRefRepr;
-        if const_table_ref_bool(tr) {
-            let version = allocator_get_content_version(const_table_ref_arrow(tr));
-            let key: u32 = rd(const_table_ref_arrow(tr), L::Table_m_key);
-            // m_last_seen_versions.emplace_back(key, version) on an empty vector
-            let p = operator_new(16);
-            *f::<u32>(p, 0) = key;
-            *f::<u64>(p, 8) = version;
-            *f::<[*mut u8; 3]>(t, TV_LAST_SEEN) = [p, p.add(16), p.add(16)];
-        }
-    }
-}
 
 /// `TableView(TableView&&)` (inline, noexcept).
 ///
@@ -336,26 +301,7 @@ pub(crate) unsafe fn table_view_from_table(t: *mut u8, table: TableRefRepr) {
 /// `d` points to the live (or, for a constructor, writable) destination member. `s` points to the live source member.
 pub(crate) unsafe fn table_view_move(d: *mut u8, s: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        // ObjList base, m_table, m_source_column_key, m_linked_obj
-        core::ptr::copy_nonoverlapping(s, d, TV_COLLECTION_SOURCE);
-        *f::<*mut u8>(d, TV_COLLECTION_SOURCE) = rd(s, TV_COLLECTION_SOURCE);
-        *f::<*mut u8>(s, TV_COLLECTION_SOURCE) = null_mut();
-        ordering_move(d.add(TV_ORDERING), s.add(TV_ORDERING));
-        *f::<u8>(d, TV_QUERY_ENGAGED) = 0;
-        if rd::<u8>(s, TV_QUERY_ENGAGED) != 0 {
-            query_move(d.add(TV_QUERY), s.add(TV_QUERY));
-            *f::<u8>(d, TV_QUERY_ENGAGED) = 1;
-        }
-        *f::<u64>(d, TV_LIMIT) = rd(s, TV_LIMIT);
-        core::ptr::copy_nonoverlapping(s.add(TV_LAST_SEEN), d.add(TV_LAST_SEEN), 24);
-        core::ptr::write_bytes(s.add(TV_LAST_SEEN), 0, 24);
-        core::ptr::copy_nonoverlapping(s.add(TV_KEY_VALUES), d.add(TV_KEY_VALUES), 24);
-        core::ptr::write_bytes(s.add(TV_KEY_VALUES), 0, 24);
-        *f::<u8>(d, TV_KEY_VALUES_FLAG) = rd(s, TV_KEY_VALUES_FLAG);
-        *f::<u8>(d, TV_RACE) = 0;
-        (*(d.add(TV_RACE) as *const AtomicBool)).store(false, Ordering::SeqCst);
-    }
+    unsafe { TableView::construct_move(d.cast(), &mut *s.cast::<TableView>()) }
 }
 
 // ---------------------------------------------------------------------------
@@ -648,7 +594,7 @@ pub unsafe fn results_table_view_c1(r: *mut u8, realm: *mut u8, tv: *mut u8, o: 
         init_tail(r, MODE_TABLE_VIEW);
         core::mem::forget(g);
         // m_table = m_table_view.get_parent()
-        *f::<[u64; 2]>(r, R_TABLE) = rd(r, R_TV + TV_TABLE);
+        *f::<TableRefRepr>(r, R_TABLE) = TableView::from_ptr(r.add(R_TV)).table_ref();
     }
 }
 
