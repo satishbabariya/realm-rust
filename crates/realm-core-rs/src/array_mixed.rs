@@ -498,11 +498,15 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: Mixed) {
 /// As for [`add`], and the leaf must have at least `ndx` elements.
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: Mixed) {
     let leaf = Leaf::new(this);
-    // SAFETY: same contract. The keys, if any, are as many as the elements.
+    // SAFETY: same contract. The keys are read and changed only where there are any.
     unsafe {
         let word = if value.is_null() { Word::NULL } else { leaf.store(&value) }; // Throws
         leaf.composite().insert(ndx, word.0); // Throws
-        leaf.with_keys(|keys| keys.insert(ndx, 0)); // Throws
+        leaf.with_keys(|keys| {
+            // There can be fewer keys than elements (see `set_key`). C++ makes the array one longer then too, but writes
+            // the 0 outside of it, and the last key has what was in the memory before.
+            keys.insert(ndx.min(keys.size()), 0); // Throws
+        });
     }
 }
 
@@ -565,11 +569,16 @@ pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
 #[export_name = "_ZN5realm10ArrayMixed5eraseEm"]
 pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
     let leaf = Leaf::new(this);
-    // SAFETY: same contract. The keys, if any, are as many as the elements.
+    // SAFETY: same contract. The keys are read and changed only where there are any.
     unsafe {
         erase_linked_payload(this, ndx, 1); // Throws
         leaf.composite().erase(ndx); // Throws
-        leaf.with_keys(|keys| keys.erase(ndx)); // Throws
+        leaf.with_keys(|keys| {
+            // As in `insert`: an element without a key has nothing to erase.
+            if ndx < keys.size() {
+                keys.erase(ndx); // Throws
+            }
+        });
     }
 }
 
@@ -589,10 +598,15 @@ pub unsafe extern "C-unwind" fn move_(this: *mut u8, dst: *mut u8, ndx: usize) {
         }
         leaf.with_keys(|keys| {
             ensure_keys(dst); // Throws
+            // An element without a key has the key 0.
+            let has_keys = keys.size();
             for (to, from) in (original_dst_size..).zip(ndx..size) {
-                set_key(dst, to, keys.get(from)); // Throws
+                set_key(dst, to, if from < has_keys { keys.get(from) } else { 0 }); // Throws
             }
-            keys.truncate(ndx); // Throws
+            // This copies the node if it is from another version, also if nothing is erased.
+            if ndx <= has_keys {
+                keys.truncate(ndx); // Throws
+            }
         });
         for i in (ndx..size).rev() {
             erase_linked_payload(this, i, 0); // Throws

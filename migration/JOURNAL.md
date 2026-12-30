@@ -7489,6 +7489,27 @@ two files that are merged into each other. One run in eight prints the log messa
   because C++ has no scheduler to make there; `realm_convert_with_config` works.
 - A merge adds the elements of a list in a mixed property to those that are there, so they double each time.
 
+## Where the port no longer damages what C++ damages
+
+The port first did the same as C++ in these places, or stopped the process there with an assertion. Now it does what C++
+means to do. The bytes of the files change only where C++ writes outside of an array.
+
+- **A list or dictionary in a mixed property, and then a new or deleted object further back.** `ArrayMixed` can have fewer keys than
+  elements. An element after the end of the keys has none, so `insert` adds a 0 at the end, `erase` does nothing, and `move`
+  copies a 0. Making the array of keys one longer in `insert` is what C++ does too, but there the new last element has what
+  was in the memory before. Mostly that is 0, sometimes an old key. The `objects` probe found such a file, so it no longer
+  creates objects of a class after one of its mixed properties has had a list or dictionary.
+- **A migration that makes the elements of a set or dictionary optional** (`Table::convert_column`). Sets are now copied like
+  lists. Dictionaries are moved, because their values are mixed values anyway. The new column also keeps the type of the
+  keys, which C++ sets to 0.
+- **A new column for a collection after a gap** (`Cluster::insert_column`), such as in the tree for the first tombstone of a
+  table after such a migration. The gap is now filled for collections too.
+- `repairs_probe.cpp` does all this at random. Only the port can run it, so it has its own model of the content. `api-check` then
+  checks that no node of the file is used twice or lost, and that C++ reads the same content in it. Without these changes
+  each of 20 seeds stopped the process.
+- **Setting a mixed or decimal property to a value that is equal but not the same** (-0 and 0, or 10 and 1.0e1) changes nothing. That is
+  how realm-core works, so the probe has only one form of each value.
+
 ## The query probe covers geoWithin, public names and strings that do not parse
 
 The unwind probe's `keypath_mapping_checks`, `query_flex_checks` and `query_bison_checks` are the last sections that

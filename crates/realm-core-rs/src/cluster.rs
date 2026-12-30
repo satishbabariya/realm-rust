@@ -556,9 +556,11 @@ pub extern "C-unwind" fn cluster_insert_column(this: &Cluster, col_key: i64) {
         for _ in 0..this.len() {
             leaf.add_default(col_attrs(col_key) & ATTR_NULLABLE != 0); // Throws
         }
-        while array.len() < slot {
-            array.push(0); // Throws
-        }
+    }
+    // C++ does not do this for a collection, so it writes outside of the node there if a column before this one has no
+    // place yet.
+    while array.len() < slot {
+        array.push(0); // Throws
     }
     if slot == array.len() {
         array.push(leaf.get_ref() as i64); // Throws

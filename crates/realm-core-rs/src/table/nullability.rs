@@ -197,8 +197,11 @@ impl Valid for el::Dec {
 
 /// `void Table::change_nullability_list<F, T>(ColKey, ColKey, bool)`
 ///
+/// This is for sets too. C++ copies those as if they were single values, so that two columns have the
+/// same tree and the file is damaged.
+///
 /// # Safety
-/// The columns must be in the table and have lists of these types.
+/// The columns must be in the table and have lists or sets of these types.
 unsafe fn change_nullability_list<From: Valid, To: Bpt>(
     t: &Table,
     key_from: i64,
@@ -207,14 +210,16 @@ unsafe fn change_nullability_list<From: Valid, To: Bpt>(
     convert: fn(From::V) -> To::V,
 ) {
     let from_nullable = col_attrs(key_from) & ATTR_NULLABLE != 0;
+    let is_set = col_attrs(key_from) & ATTR_SET != 0;
     let convert = |value| {
         if !from_nullable || From::valid(&value) {
-            return convert(value);
+            return Some(convert(value));
         }
         if throw_on_null {
             throw_has_nulls(t, key_from);
         }
-        To::default_value(false)
+        // A set can have the default value already, so it only loses the null.
+        (!is_set).then(|| To::default_value(false))
     };
     // The arrays have the refs of the lists.
     let copy = |cluster: &Cluster, from: &Leaf, to: &Leaf| {
@@ -233,7 +238,9 @@ unsafe fn change_nullability_list<From: Valid, To: Bpt>(
                 with_tree_at::<From, _>(t, list_ref, |from_list| {
                     with_new_tree::<To, _>(t, |to_list| {
                         for ndx in 0..from_list.len() {
-                            to_list.push(convert(from_list.get(ndx))); // Throws
+                            if let Some(value) = convert(from_list.get(ndx)) {
+                                to_list.push(value); // Throws
+                            }
                         }
                         to.array.set(ndx, to_list.node_ref() as i64); // Throws
                     })
@@ -245,6 +252,30 @@ unsafe fn change_nullability_list<From: Valid, To: Bpt>(
     // SAFETY: the allocator is that of the table.
     t.clusters.update(|cluster| unsafe {
         with_leaf(refs, t.allocator(), |from| with_leaf(refs, t.allocator(), |to| copy(cluster, from, to))) // Throws
+    })
+}
+
+/// Moves the dictionaries to the new column: their values are `Mixed`, whether they can be null or not.
+/// C++ does with these what it does with sets.
+fn move_dictionaries(t: &Table, key_from: i64, key_to: i64) {
+    let move_refs = |cluster: &Cluster, from: &Leaf, to: &Leaf| {
+        // SAFETY: a column of dictionaries has an array of refs, with an element for each object.
+        unsafe {
+            cluster.init_leaf(key_from, from.payload); // Throws
+            cluster.init_leaf(key_to, to.payload); // Throws
+        }
+        for ndx in 0..cluster.len() {
+            let dictionary = from.array.get(ndx);
+            if dictionary != 0 {
+                from.array.set(ndx, 0); // Throws
+                to.array.set(ndx, dictionary); // Throws
+            }
+        }
+    };
+    let refs = LeafClass::Cluster(Kind::Int);
+    // SAFETY: the allocator is that of the table.
+    t.clusters.update(|cluster| unsafe {
+        with_leaf(refs, t.allocator(), |from| with_leaf(refs, t.allocator(), |to| move_refs(cluster, from, to))) // Throws
     })
 }
 
@@ -265,8 +296,11 @@ pub unsafe fn convert_column(t: &Table, from: i64, to: i64, throw_on_null: u32) 
     // GCC leaves the upper bits of narrow argument registers undefined.
     let throw = throw_on_null as u8 != 0;
     let nullable = col_attrs(from) & ATTR_NULLABLE != 0;
-    if col_attrs(from) & ATTR_LIST != 0 {
-        // SAFETY: same contract. The lists are of the type of the column.
+    if col_attrs(from) & ATTR_DICTIONARY != 0 {
+        return move_dictionaries(t, from, to); // Throws
+    }
+    if col_attrs(from) & (ATTR_LIST | ATTR_SET) != 0 {
+        // SAFETY: same contract. The lists and sets are of the type of the column.
         unsafe {
             match col_type(from) {
                 COL_TYPE_INT if nullable => {
@@ -341,7 +375,7 @@ pub extern "C-unwind" fn set_nullability(t: &Table, col_key: i64, nullable: u32,
         let new_col = generate_col_key(t, column_type, attr);
         const TEMPORARY: &[u8] = b"__temporary";
         let name = StringData { data: TEMPORARY.as_ptr(), size: TEMPORARY.len() };
-        do_insert_root_column(t, new_col, column_type, name, 0); // Throws
+        do_insert_root_column(t, new_col, column_type, name, t.dictionary_key_type(col_key)); // Throws
 
         /// Removes the new column if the conversion throws.
         struct RemoveColumn<'a>(&'a Table, i64);
