@@ -21,7 +21,7 @@ use crate::table::Table;
 use crate::types::{Printable, StringData};
 
 /// `Logger::Level::debug`
-const LOG_DEBUG: i32 = 5;
+const LOG_DEBUG: i32 = 2;
 
 /// A C++ `Replication` of any class. A reference to one is a promise that it is constructed and that
 /// it outlives the reference.

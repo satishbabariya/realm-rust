@@ -7461,3 +7461,30 @@ list for `==` and IN, and an argument as a list index). Each prints its descript
 They leave out what the C++ code does not survive with a search index: `==[c]` on an indexable column, and a link
 compared with `mixed`. Not moved: key path mappings (the C API builds them from the schema), `query_parser::parse` on
 its own, and the accessors of `NoArguments`, which the C API cannot reach.
+
+## Random operations on large content and on documents
+
+Two more probes know only `realm.h`, so that the storage classes can become ordinary Rust types. `storage_probe.cpp` makes
+tables, lists and texts so large that they need many nodes, and keeps old versions, compacts, copies, encrypts and reopens the
+file while it changes. Every hundredth run (seed 7, 107, ...) has a list of a million numbers and a table of 75,000 objects, for the
+third level of the trees. `documents_probe.cpp` has JSON, nested and embedded values, full text search, migrations, and
+two files that are merged into each other. One run in eight prints the log messages about objects.
+
+- **The port had one mistake that they found:** the messages about tombstones had the level `warn`, not `debug`.
+- **What the probes leave out, because the C++ code damages memory:**
+  - An index of mixed values is not updated if the old value equals the new one but has another type (1 and 1.0). The next
+    erase then looks for a value that is not in the index.
+  - `Obj::set(col, Mixed(list or dictionary))` calls `ArrayMixed::set_key` without `ensure_keys`, so the array of keys ends at
+    that object. `ArrayMixed::insert` and `erase` for an object further back then write outside of it. That is the most
+    likely of these to happen in an app: a list in a mixed property, and later a new object.
+  - `Table::set_nullability` for a set or dictionary (`Table::convert_column` asks only for `is_list()`) reads the refs of the
+    collections as plain values.
+  - A migration that makes a text property full text indexed gives it an index of the other kind
+    (the last `AddIndex` in `object_store.cpp` ignores `op.type`).
+  - `Cluster::insert_column` for a list, set or dictionary does not fill a gap before it, unlike `do_insert_column`. A new
+    tree for tombstones in a table with a gap (after `set_nullability`) then has a write outside of the node.
+  - `Mixed::to_string` of a binary reads before `hex_chars` for a byte from 0x80. The port writes the right digit there.
+- **Also left out:** changing the type of a property together with its index, or whether it can be null together with its
+  index, fails with "Invalid column key". `realm_convert_with_path` with an existing file stops the process on Linux,
+  because C++ has no scheduler to make there; `realm_convert_with_config` works.
+- A merge adds the elements of a list in a mixed property to those that are there, so they double each time.
