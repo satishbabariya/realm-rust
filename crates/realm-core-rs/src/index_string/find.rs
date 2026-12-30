@@ -206,8 +206,10 @@ fn find_prefix(keys: &mut BTreeSet<i64>, prefix: &[u8], mut node: NodeView) {
             (start..end).for_each(|pos| add_all_below(keys, Entry::of(node, pos + 1)));
             return;
         }
-        // The strings are longer than this key, so there is one match at most, and it has an index for the rest.
-        node = child(node, start + 1);
+        // The strings are longer than this key, so there is one match at most, and it has an index for the rest. C++ takes what is
+        // there for an index even if it is an object or a list: then the only string with this key ends with it.
+        let Entry::Index(index) = Entry::of(node, start + 1) else { return };
+        node = index;
         offset += KEY_LENGTH;
     }
 }

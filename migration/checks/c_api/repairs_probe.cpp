@@ -1,7 +1,8 @@
 // Random operations that damage the memory or the file in C++, but not in the port. So only the port runs this, and
 // the probe has its own simple copy of what must be in the realm. It knows only the public C API.
 //
-// There is an indexed list of strings, and some of the strings are too long for the index.
+// There is an indexed list of strings, and some of the strings are too long for the index. A text has a full-text index, and
+// the start of a word that is searched for can go on where a word in the index ends.
 //
 // First there are lists, dictionaries, links and plain values in properties of type mixed, while objects come and go.
 // Then a migration makes the elements of sets and dictionaries optional. After that objects with links to them are
@@ -99,6 +100,8 @@ std::vector<Property> properties(bool nullable)
     for (auto name : MIXED)
         props.push_back({name, RLM_PROPERTY_TYPE_MIXED, RLM_COLLECTION_TYPE_NONE, RLM_PROPERTY_NULLABLE, ""});
     props.push_back({"tags", RLM_PROPERTY_TYPE_STRING, RLM_COLLECTION_TYPE_LIST, nullable | RLM_PROPERTY_INDEXED, ""});
+    props.push_back({"words", RLM_PROPERTY_TYPE_STRING, RLM_COLLECTION_TYPE_NONE,
+                     RLM_PROPERTY_NULLABLE | RLM_PROPERTY_FULLTEXT_INDEXED, ""});
     props.push_back({"link", RLM_PROPERTY_TYPE_OBJECT, RLM_COLLECTION_TYPE_NONE, RLM_PROPERTY_NULLABLE, "C"});
     return props;
 }
@@ -134,6 +137,7 @@ private:
         /// By the name of the property. The elements of a set are in the order that realm gives them.
         std::map<Text, std::vector<Text>> collections;
         realm_object_key_t link = -1;
+        std::vector<Text> words;
     };
 
     Random m_random;
@@ -404,12 +408,47 @@ private:
         at->second.link = target;
     }
 
+    /// The index has a level for each 4 bytes of a word.
+    const std::vector<Text> m_words{"hel", "help", "helpe", "helped", "helper", "helperha", "helperhand", "help1234", "hold"};
+
+    void set_words()
+    {
+        auto at = any_object();
+        auto& words = at->second.words;
+        words.clear();
+        Text text;
+        for (size_t n = m_random.below(4); n > 0; --n) {
+            words.push_back(m_words[m_random.below(m_words.size())]);
+            text += words.back() + " ";
+        }
+        check(realm_set_value(object(at->first).get(), column("words"), m_values.of(text), false), "realm_set_value");
+    }
+
+    /// The number of objects with a word that starts with a text, which the full-text index gives. There is no search for whole
+    /// words, because realm-core also gives the objects with a shorter word if that ends with a level and the rest is the same.
+    void compare_words()
+    {
+        for (auto& searched : m_words) {
+            auto text = "words TEXT '" + searched + "*'";
+            auto query = own(realm_query_parse(m_realm.get(), m_class, text.c_str(), 0, nullptr));
+            size_t count = 0;
+            check(query && realm_query_count(query.get(), &count), "realm_query_count");
+            auto matches = [&](auto& word) {
+                return word.compare(0, searched.size(), searched) == 0;
+            };
+            auto has_word = [&](auto& e) {
+                return std::any_of(e.second.words.begin(), e.second.words.end(), matches);
+            };
+            check(count == size_t(std::count_if(m_objects.begin(), m_objects.end(), has_word)), text.c_str());
+        }
+    }
+
     void write(size_t operations)
     {
         while (operations > 0) {
             check(realm_begin_write(m_realm.get()), "realm_begin_write");
             for (size_t n = 1 + m_random.below(60); n > 0 && operations > 0; --n, --operations) {
-                size_t what = m_random.below(15);
+                size_t what = m_random.below(17);
                 if (m_objects.empty() || what < 3)
                     create();
                 else if (what < 5)
@@ -420,6 +459,8 @@ private:
                     change_collection();
                 else if (what < 14)
                     change_tags();
+                else if (what < 16)
+                    set_words();
                 else
                     set_link();
             }
@@ -524,6 +565,7 @@ private:
     void compare()
     {
         compare_index();
+        compare_words();
         size_t count = 0;
         check(realm_get_num_objects(m_realm.get(), m_class, &count) && count == m_objects.size(), "number of objects");
         for (auto& [key, expected] : m_objects) {

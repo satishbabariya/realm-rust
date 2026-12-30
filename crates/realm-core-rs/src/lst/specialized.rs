@@ -57,7 +57,7 @@ impl LstE for StrE {
     unsafe fn do_set(list: &Lst<Self>, ndx: usize, value: StringData) {
         if let Some(index) = list.string_index() {
             // SAFETY: same contract.
-            index.check_length(unsafe { value.as_bytes() }); // Throws
+            index.check_text(unsafe { value.as_bytes() }); // Throws
             list.remove_from_index(index, ndx); // Throws
             index.insert(list.base().owner_key(), &StrE::to_mixed(value)); // Throws
         }

@@ -7522,13 +7522,15 @@ means to do. The bytes of the files change only where C++ writes outside of an a
   later change of the index writes to the wrong slot, or past the end of the array. `Lst::set` has also removed the old string from
   the index by then. The port checks the length before it changes anything. The `realms` probe found this in 1 of 1,800 runs. It now
   has only short strings in such a list, because the transaction can go on after the error.
+- **A full-text search for the start of a word, when a word in the index ends with a level** (`helpe*` and the word `help`: a level is for 4
+  bytes). C++ takes the key of the object for the ref of the next level, and reads the memory there. The port finds nothing there.
 - `repairs_probe.cpp` does all this at random. Only the port can run it, so it has its own model of the content. `api-check` then
   checks that no node of the file is used twice or lost, and that C++ reads the same content in it. Without these changes
   each of 20 seeds stopped the process.
 - **Two things in the index of a list of strings are wrong in C++ but damage nothing,** so the port does the same. A string that the
   list has already is added again if the object is the last one with that string, and only one of the two entries goes away
   later. And a search for a string also finds an object that only has another string with the same first 4 bytes, if no other
-  object has one. `repairs_probe` avoids both.
+  object has one. `repairs_probe` avoids both, and also searches for whole words in a full-text index, which have the second problem.
 - **Setting a mixed or decimal property to a value that is equal but not the same** (-0 and 0, or 10 and 1.0e1) changes nothing. That is
   how realm-core works, so the probe has only one form of each value.
 

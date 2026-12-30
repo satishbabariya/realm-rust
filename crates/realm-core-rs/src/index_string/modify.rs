@@ -12,6 +12,7 @@ use crate::abi::layout as L;
 use crate::db::p_uint;
 use crate::error_codes::code;
 use crate::throw::{throw_format, Class};
+use crate::tokenizer::all_tokens;
 
 const MAX_BPNODE_SIZE: usize = 1000;
 
@@ -511,6 +512,15 @@ impl StringIndex {
         let len = text.map_or(0, <[u8]>::len);
         if len > MAX_OFFSET && self.column.get().full_word {
             throw_limit_exceeded(len);
+        }
+    }
+
+    /// [`Self::check_length`] of each entry that this text gets.
+    pub(crate) fn check_text(&self, text: Option<&[u8]>) {
+        if self.column.get().tokenize {
+            all_tokens(text.unwrap_or_default()).iter().for_each(|word| self.check_length(Some(word))); // Throws
+        } else {
+            self.check_length(text); // Throws
         }
     }
 
