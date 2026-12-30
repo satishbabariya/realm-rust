@@ -562,7 +562,6 @@ impl Dictionary {
     /// `m_values.reset(new BPlusTreeMixed(alloc))`
     fn new_values(&self) {
         self.replace_tree(&self.values, self.base().new_tree::<MixE>()); // Throws
-        self.values().make_bplus_tree_mixed();
     }
 
     fn set_tree_parents(&self) {

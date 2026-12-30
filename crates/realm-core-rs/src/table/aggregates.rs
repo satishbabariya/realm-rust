@@ -5,7 +5,7 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use super::leaf::LeafClass;
+use super::leaf::Leaf;
 use super::*;
 use crate::abi::array::vtable_fn;
 use crate::abi::decimal::Decimal128;
@@ -101,7 +101,8 @@ struct QueryState<S> {
     key_values: *const u8,
     match_count: usize,
     limit: usize,
-    source_column: *mut u8,
+    /// The [`Leaf`] with the values, or null.
+    source_column: *const Leaf<'static>,
     state: S,
 }
 const _: () = {
@@ -148,7 +149,7 @@ unsafe fn collect<S: Copy>(vtable: *const [*const u8; 0], state: S, leaf: AggLea
         key_values: core::ptr::null(),
         match_count: 0,
         limit: usize::MAX,
-        source_column: null_mut(),
+        source_column: core::ptr::null(),
         state,
     };
     let this = &raw mut query_state;
@@ -185,25 +186,11 @@ impl AggLeaf {
             AggLeaf::Timestamp => Kind::Timestamp,
         }
     }
-
-    /// `leaf.size()`, for an attached array of this type.
-    fn len(self, leaf: &leaf::Leaf) -> usize {
-        // SAFETY: an array of this class has another array at the offset.
-        let inner = |offset| unsafe { &*leaf.object.add(offset).cast::<ArrayCell>() };
-        match self {
-            AggLeaf::Int | AggLeaf::Float | AggLeaf::Double | AggLeaf::Decimal => leaf.array.len(),
-            // The first element is the value that stands for null.
-            AggLeaf::IntNull => leaf.array.len() - 1,
-            AggLeaf::Timestamp => inner(L::ArrayTimestamp_m_seconds).len() - 1,
-            AggLeaf::Mixed => inner(L::ArrayMixed_m_composite).len(),
-        }
-    }
 }
 
-/// `LeafType leaf(table->get_alloc())`: runs `f` with its `ArrayPayload`.
-pub(crate) fn with_leaf(t: &Table, kind: AggLeaf, f: impl FnOnce(*mut u8)) {
-    // SAFETY: the allocator is that of the table.
-    unsafe { leaf::with_leaf(LeafClass::Cluster(kind.kind()), t.allocator(), |leaf| f(leaf.payload)) } // Throws
+/// `LeafType leaf(table->get_alloc())`: runs `f` with it.
+pub(crate) fn with_leaf(t: &Table, kind: AggLeaf, f: impl FnOnce(Leaf<'_>)) {
+    leaf::with_leaf(t, kind.kind(), f) // Throws
 }
 
 /// `template <typename T> void Table::aggregate(QueryStateBase&, ColKey) const`
@@ -214,16 +201,16 @@ pub(crate) fn with_leaf(t: &Table, kind: AggLeaf, f: impl FnOnce(*mut u8)) {
 pub(crate) unsafe fn aggregate(t: &Table, state: *mut u8, col_key: i64, kind: AggLeaf) {
     type Match = unsafe extern "C-unwind" fn(*mut u8, usize) -> bool;
     let state = state.cast::<QueryState<()>>();
-    let match_all = |leaf: &leaf::Leaf, cluster: &Cluster| {
+    let match_all = |leaf: Leaf<'_>, cluster: &Cluster| {
         // SAFETY: same contract. The slot is that of `bool match(size_t)`, which takes the index
         // of an element of the source column.
         unsafe {
-            cluster.init_leaf(col_key, leaf.payload); // Throws
+            cluster.init_leaf(col_key, leaf); // Throws
             (*state).key_offset = cluster.offset();
             (*state).key_values = cluster.key_array();
-            (*state).source_column = leaf.payload;
+            (*state).source_column = (&raw const leaf).cast();
             let r#match = vtable_fn::<Match>(state.cast(), L::QueryStateBase_match_VSLOT);
-            for ndx in 0..kind.len(leaf) {
+            for ndx in 0..leaf.len() {
                 if !r#match(state.cast(), ndx) {
                     break;
                 }
@@ -231,12 +218,9 @@ pub(crate) unsafe fn aggregate(t: &Table, state: *mut u8, col_key: i64, kind: Ag
         }
         Step::Next
     };
-    // SAFETY: the allocator is that of the table.
-    unsafe {
-        leaf::with_leaf(LeafClass::Cluster(kind.kind()), t.allocator(), |leaf| {
-            t.clusters.traverse(|cluster| match_all(leaf, cluster)); // Throws
-        })
-    }
+    with_leaf(t, kind, |leaf| {
+        t.clusters.traverse(|cluster| match_all(leaf, cluster)); // Throws
+    })
 }
 
 macro_rules! aggregate_export {

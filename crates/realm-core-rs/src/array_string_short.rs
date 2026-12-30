@@ -19,7 +19,7 @@
 
 use core::slice;
 
-use crate::abi::array::{construct_array_at, Array, ArrayPtr, HEADER_SIZE};
+use crate::abi::array::{construct_array_at, Array, ArrayPtr};
 use crate::abi::layout as L;
 use crate::short_string::{block_width, decode, encode, widen};
 pub use crate::types::StringData;
@@ -53,10 +53,9 @@ impl ArrayStringShort {
     /// # Safety
     /// `this` must be writable, and `alloc` a valid allocator that outlives the array.
     pub(crate) unsafe fn construct(this: *mut Self, alloc: *const u8) {
-        let vtable = rtti::VTABLE.as_ptr().cast::<u8>();
-        // SAFETY: same contract. The vtable starts as that of `Array`.
+        // SAFETY: same contract.
         unsafe {
-            construct_array_at(this.cast(), vtable.add(L::Array_VT_NODE), vtable.add(L::Array_VT_PARENT), alloc);
+            construct_array_at(this.cast(), alloc);
             *this.cast::<u8>().add(L::ArrayStringShort_m_nullable) = 0;
         }
     }
@@ -265,19 +264,6 @@ pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
     }
 }
 
-/// `size_t ArrayStringShort::calc_byte_len(size_t, size_t) const`: no rounding.
-pub extern "C" fn calc_byte_len(_this: *const u8, num_items: usize, width: usize) -> usize {
-    HEADER_SIZE + num_items.wrapping_mul(width)
-}
-
-/// `size_t ArrayStringShort::calc_item_count(size_t, size_t) const noexcept`
-pub extern "C" fn calc_item_count(_this: *const u8, bytes: usize, width: usize) -> usize {
-    if width == 0 {
-        return usize::MAX; // zero-width gives infinite space
-    }
-    (bytes - HEADER_SIZE) / width
-}
-
 /// `size_t ArrayStringShort::find_first(StringData, size_t, size_t) const noexcept`
 ///
 /// # Safety
@@ -286,76 +272,4 @@ pub extern "C" fn calc_item_count(_this: *const u8, bytes: usize, width: usize) 
 pub unsafe extern "C" fn find_first(this: *const u8, value: StringData, begin: usize, end: usize) -> usize {
     // SAFETY: same contract.
     unsafe { ShortStrings::new(this).find(value, begin, end) }.unwrap_or(NPOS)
-}
-
-// --- RTTI, vtable, destructors (sole definitions: this object) ---------------
-
-pub mod rtti {
-    use crate::abi::layout as L;
-
-    pub use crate::abi::vtable::Slot;
-
-    extern "C" {
-        #[link_name = "_ZdlPvm"]
-        fn operator_delete_sized(p: *mut u8, size: usize);
-        #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-        static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-        #[link_name = "_ZTIN5realm5ArrayE"]
-        static TYPEINFO_ARRAY: u8;
-        #[link_name = "_ZN5realm5Array16update_child_refEmm"]
-        fn array_update_child_ref_();
-        #[link_name = "_ZNK5realm5Array13get_child_refEm"]
-        fn array_get_child_ref_();
-        #[link_name = "_ZThn56_NK5realm5Array13get_child_refEm"]
-        fn thunk56_get_child_ref_();
-        #[link_name = "_ZThn56_N5realm5Array16update_child_refEmm"]
-        fn thunk56_update_child_ref_();
-    }
-
-    const fn fp(f: unsafe extern "C" fn()) -> Slot {
-        Slot(f as *const u8)
-    }
-    const fn word(v: i64) -> Slot {
-        Slot(v as usize as *const u8)
-    }
-
-    pub extern "C" fn dtor_d1(_this: *mut u8) {}
-    /// # Safety
-    /// `this` must be an `ArrayStringShort` from `operator new`.
-    pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
-        // SAFETY: same contract; the class has this size.
-        unsafe { operator_delete_sized(this, L::ArrayStringShort_SIZE) };
-    }
-    pub extern "C" fn thunk56_d1(_this: *mut u8) {}
-    /// # Safety
-    /// As for [`dtor_d0`], with `this` at the `ArrayParent` subobject.
-    pub unsafe extern "C" fn thunk56_d0(this: *mut u8) {
-        // SAFETY: the subobject is this far into the object.
-        unsafe { dtor_d0(this.sub(L::Array_ARRAYPARENT_BASE)) };
-    }
-
-    pub static TYPEINFO_NAME: [u8; 27] = *b"N5realm16ArrayStringShortE\0";
-
-    pub static TYPEINFO: [Slot; 3] = [
-        Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-        Slot(TYPEINFO_NAME.as_ptr()),
-        Slot(&raw const TYPEINFO_ARRAY),
-    ];
-
-    pub static VTABLE: [Slot; 14] = [
-        word(0),
-        Slot(TYPEINFO.as_ptr().cast()),
-        Slot(dtor_d1 as *const u8),
-        Slot(dtor_d0 as *const u8),
-        Slot(super::calc_byte_len as *const u8),
-        Slot(super::calc_item_count as *const u8),
-        fp(array_update_child_ref_),
-        fp(array_get_child_ref_),
-        word(-(L::Array_ARRAYPARENT_BASE as i64)),
-        Slot(TYPEINFO.as_ptr().cast()),
-        Slot(thunk56_d1 as *const u8),
-        Slot(thunk56_d0 as *const u8),
-        fp(thunk56_get_child_ref_),
-        fp(thunk56_update_child_ref_),
-    ];
 }

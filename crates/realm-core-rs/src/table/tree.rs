@@ -5,7 +5,6 @@
 use core::marker::PhantomData;
 
 use super::Table;
-use crate::abi::array::vtable_fn;
 use crate::bplustree::{base_create, base_init_from_ref, TreeRef};
 use crate::bpt::{self, construct_tree, Bpt};
 use crate::cxx::CxxObj;
@@ -15,15 +14,6 @@ const MAX_SIZE: usize = 0x250;
 
 /// A `BPlusTree<E>`, which is attached.
 pub(super) struct Tree<E: Bpt>(*mut u8, PhantomData<E>);
-
-/// The destructor.
-///
-/// # Safety
-/// `tree` must be a constructed tree that is not used again.
-unsafe fn destroy(tree: *mut u8) {
-    // SAFETY: same contract. The first slot is that of the destructor.
-    unsafe { vtable_fn::<unsafe extern "C-unwind" fn(*mut u8)>(tree, 0)(tree) }
-}
 
 /// `BPlusTree<E> tree(alloc)`: attaches the tree with `attach`, and runs `f` with it.
 ///
@@ -35,7 +25,7 @@ unsafe fn with_tree<E: Bpt, R>(t: &Table, attach: impl FnOnce(*mut u8), f: impl 
     // SAFETY: the storage is large enough, and the tree stays in place, because it points into
     // itself. The table is its own allocator.
     unsafe { construct_tree::<E>(tree.ptr(), t.as_ptr()) };
-    tree.constructed(destroy);
+    tree.constructed(bpt::tree_d1);
     attach(tree.ptr()); // Throws
     f(&mut Tree(tree.ptr(), PhantomData))
 }

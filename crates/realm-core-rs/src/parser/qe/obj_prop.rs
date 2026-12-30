@@ -21,7 +21,7 @@ use crate::array_mixed::Mixed;
 use crate::cluster::leaf::{construct_at, Kind};
 use crate::cxx::operator_delete;
 use crate::obj::{self, Obj};
-use crate::query_engine::strings::link_map_destroy;
+use crate::query_engine::strings::{link_map_destroy, search_index_find_all};
 use crate::query_engine::{rd, wr, CxxVec, LocalString, StringGuard, TableRef};
 use crate::query_expression::columns::{
     arrow, describe_type_and_columns, get_links, idx_initialize, idx_next, idx_set_size, key_at, mixed_decimal,
@@ -124,16 +124,7 @@ const MT_OBJECT_ID: u32 = 16;
 const MT_UUID: u32 = 18;
 const MT_INT: u32 = 1;
 
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm10ArrayMixedD1Ev"]
-    fn array_mixed_d1(this: *mut u8);
-    #[link_name = "_ZN5realm14ArrayTimestampD1Ev"]
-    fn array_timestamp_d1(this: *mut u8);
-}
 extern "C" {
-    #[link_name = "_ZTVN5realm9ArrayBoolE"]
-    static ARRAY_BOOL_VTABLE: [*const u8; 0];
 }
 
 #[inline]
@@ -443,22 +434,17 @@ var_col!(EDouble, LDouble, LDouble, false, |m| mixed_double(m.w[0]));
 /// A leaf accessor held in `m_leaf`.
 pub(crate) trait QLeaf {
     const SIZE: usize;
-    /// Offset of the `ArrayPayload` base that `Cluster::init_leaf` takes.
-    const PAYLOAD: usize;
+    const KIND: Kind;
     /// `new (p) Leaf(alloc)`
     ///
     /// # Safety
     ///
     /// `p` is writable storage of `SIZE` bytes, aligned to 8, holding no
     /// live leaf; `alloc` points to the table's live `Allocator`.
-    unsafe fn construct(p: *mut u8, alloc: *const u8);
-    /// `~Leaf()`: only the composite leaves own anything.
-    ///
-    /// # Safety
-    ///
-    /// `p` points to a leaf of this type built by `construct`, which is
-    /// not used afterwards.
-    unsafe fn destroy(_p: *mut u8) {}
+    unsafe fn construct(p: *mut u8, alloc: *const u8) {
+        // SAFETY: the same contract.
+        unsafe { construct_at(p, Self::KIND, alloc) }
+    }
 }
 /// A leaf of `SimpleQuerySupport<T>`: `is_null(i) ? null : Mixed(get(i))`.
 pub(crate) trait SqsLeaf: QLeaf {
@@ -493,126 +479,49 @@ pub(crate) trait ScalarLeaf: QLeaf {
     unsafe fn obj_get(o: *const Obj, c: i64) -> Mixed;
 }
 
-/// `Array` + `ArrayPayload` leaves: Node vptr, ArrayParent vptr, payload vptr.
-///
-/// # Safety
-///
-/// `p` is writable storage for an `Array`-based leaf plus its payload vptr,
-/// `vt` is that leaf's vtable and `alloc` the table's live `Allocator`.
-unsafe fn array_first(p: *mut u8, vt: *const u8, alloc: *const u8) {
-    // SAFETY: the caller's contract; every offset is inside the leaf.
-    unsafe {
-        core::ptr::write_bytes(p, 0, L::Array_SIZE + 8);
-        wr::<*const u8>(p, 0, vt.add(0x10));
-        wr::<*const u8>(p, L::Array_ARRAYPARENT_BASE, vt.add(0x68));
-        wr::<*const u8>(p, L::Array_SIZE, vt.add(0x98));
-        wr::<*const u8>(p, L::Array_m_alloc, alloc);
-    }
-}
-
 macro_rules! kind_leaf {
-    ($name:ident, $kind:expr, $size:expr, $payload:expr) => {
+    ($name:ident, $kind:expr, $size:expr) => {
         pub(crate) struct $name;
         impl QLeaf for $name {
             const SIZE: usize = $size;
-            const PAYLOAD: usize = $payload;
-            unsafe fn construct(p: *mut u8, alloc: *const u8) {
-                // SAFETY: the trait method's contract, which the caller upholds.
-                unsafe {
-                    construct_at(p, $kind, alloc)
-                }
-            }
+            const KIND: Kind = $kind;
         }
     };
 }
-kind_leaf!(LInt, Kind::Int, L::ArrayInteger_SIZE, L::Array_SIZE);
-kind_leaf!(LIntNull, Kind::IntNull, L::ArrayIntNull_SIZE, L::Array_SIZE);
-kind_leaf!(LBoolNull, Kind::BoolNull, L::ArrayBoolNull_SIZE, L::Array_SIZE);
-kind_leaf!(LFloat, Kind::Float, L::BasicArrayFloat_SIZE, L::Node_SIZE);
-kind_leaf!(LDouble, Kind::Double, L::BasicArrayDouble_SIZE, L::Node_SIZE);
-kind_leaf!(LObjectId, Kind::ObjectIdNull, L::ArrayObjectIdNull_SIZE, 0);
-kind_leaf!(LUuid, Kind::UuidNull, L::ArrayUUIDNull_SIZE, 0);
-kind_leaf!(LDecimal, Kind::Decimal, L::ArrayDecimal128_SIZE, 0);
+kind_leaf!(LInt, Kind::Int, L::ArrayInteger_SIZE);
+kind_leaf!(LIntNull, Kind::IntNull, L::ArrayIntNull_SIZE);
+kind_leaf!(LBoolNull, Kind::BoolNull, L::ArrayBoolNull_SIZE);
+kind_leaf!(LFloat, Kind::Float, L::BasicArrayFloat_SIZE);
+kind_leaf!(LDouble, Kind::Double, L::BasicArrayDouble_SIZE);
+kind_leaf!(LObjectId, Kind::ObjectIdNull, L::ArrayObjectIdNull_SIZE);
+kind_leaf!(LUuid, Kind::UuidNull, L::ArrayUUIDNull_SIZE);
+kind_leaf!(LDecimal, Kind::Decimal, L::ArrayDecimal128_SIZE);
 
 /// `ArrayBool`: an `Array` of 1-bit values.
 pub(crate) struct LBool;
 impl QLeaf for LBool {
     const SIZE: usize = L::ArrayBoolNull_SIZE;
-    const PAYLOAD: usize = L::Array_SIZE;
-    unsafe fn construct(p: *mut u8, alloc: *const u8) {
-        // SAFETY: the trait method's contract, which the caller upholds.
-        unsafe {
-            array_first(p, (&raw const ARRAY_BOOL_VTABLE).cast(), alloc)
-        }
-    }
+    const KIND: Kind = Kind::Bool;
 }
 pub(crate) struct LTimestamp;
 impl QLeaf for LTimestamp {
     const SIZE: usize = L::ArrayTimestamp_SIZE;
-    const PAYLOAD: usize = 0;
-    unsafe fn construct(p: *mut u8, alloc: *const u8) {
-        // SAFETY: the trait method's contract, which the caller upholds.
-        unsafe {
-            construct_at(p, Kind::Timestamp, alloc)
-        }
-    }
-    unsafe fn destroy(p: *mut u8) {
-        // SAFETY: the trait method's contract, which the caller upholds.
-        unsafe {
-            array_timestamp_d1(p)
-        }
-    }
+    const KIND: Kind = Kind::Timestamp;
 }
 pub(crate) struct LBinary;
 impl QLeaf for LBinary {
     const SIZE: usize = L::ArrayBinary_SIZE;
-    const PAYLOAD: usize = 0;
-    unsafe fn construct(p: *mut u8, alloc: *const u8) {
-        // SAFETY: the trait method's contract, which the caller upholds.
-        unsafe {
-            construct_at(p, Kind::Binary, alloc)
-        }
-    }
-    unsafe fn destroy(p: *mut u8) {
-        // SAFETY: the trait method's contract, which the caller upholds.
-        unsafe {
-            crate::array_binary::blob_classes::dtor_d1(p)
-        }
-    }
+    const KIND: Kind = Kind::Binary;
 }
 pub(crate) struct LString;
 impl QLeaf for LString {
     const SIZE: usize = L::ArrayString_SIZE;
-    const PAYLOAD: usize = 0;
-    unsafe fn construct(p: *mut u8, alloc: *const u8) {
-        // SAFETY: the trait method's contract, which the caller upholds.
-        unsafe {
-            construct_at(p, Kind::String, alloc)
-        }
-    }
-    unsafe fn destroy(p: *mut u8) {
-        // SAFETY: the trait method's contract, which the caller upholds.
-        unsafe {
-            crate::array_string::rtti::dtor_d1(p)
-        }
-    }
+    const KIND: Kind = Kind::String;
 }
 pub(crate) struct LMixed;
 impl QLeaf for LMixed {
     const SIZE: usize = L::ArrayMixed_SIZE;
-    const PAYLOAD: usize = 0;
-    unsafe fn construct(p: *mut u8, alloc: *const u8) {
-        // SAFETY: the trait method's contract, which the caller upholds.
-        unsafe {
-            construct_at(p, Kind::Mixed, alloc)
-        }
-    }
-    unsafe fn destroy(p: *mut u8) {
-        // SAFETY: the trait method's contract, which the caller upholds.
-        unsafe {
-            array_mixed_d1(p)
-        }
-    }
+    const KIND: Kind = Kind::Mixed;
 }
 
 impl SqsLeaf for LTimestamp {
@@ -963,7 +872,7 @@ pub(crate) unsafe fn set_base_table(this: *mut u8, table: TableRef) {
 /// `ret` is storage for the returned `std::vector<ObjKey>`; `this` points to a live `Columns<T>` of the type `C` names.
 /// and its link map is bound to its base table.
 pub(crate) unsafe fn find_all<C: Col>(ret: *mut CxxVec<8>, this: *const u8, value: Mixed) -> *mut CxxVec<8> {
-    // SAFETY: the caller's contract; slot 5 of the search index vtable is `find_all`.
+    // SAFETY: the caller's contract.
     unsafe {
         ret.write(CxxVec::new());
         let gr = KeyVecGuard(ret);
@@ -985,9 +894,7 @@ pub(crate) unsafe fn find_all<C: Col>(ret: *mut CxxVec<8>, this: *const u8, valu
             let index = crate::table::index::get_search_index(Table::from_ptr(arrow(&t)), c);
             let v = if value.m_type == MT_NULL { mixed_null() } else { C::reinterpret(&value) };
             // virtual void SearchIndex::find_all(std::vector<ObjKey>&, Mixed, bool case_insensitive = false)
-            let vt: *const u8 = rd(index, 0);
-            let f: unsafe extern "C-unwind" fn(*const u8, *mut CxxVec<8>, Mixed, bool) = core::mem::transmute(rd::<*const u8>(vt, 0x28));
-            f(index, &mut result.0, v, false);
+                search_index_find_all(index, &mut result.0, v, false);
         }
         for i in 0..result.0.len() {
             let k = key_at(&result, i);
@@ -1036,7 +943,7 @@ unsafe fn opt_reset<Lf: QLeaf>(this: *mut u8) {
     unsafe {
         if opt_engaged::<Lf>(this) {
             wr::<u8>(this, OP_LEAF + Lf::SIZE, 0);
-            Lf::destroy(this.add(OP_LEAF));
+            crate::cluster::leaf::destroy_at(this.add(OP_LEAF), Lf::KIND);
         }
     }
 }
@@ -1056,7 +963,7 @@ pub(crate) unsafe fn sqs_set_cluster<C: SqsCol>(this: *mut u8, cluster: *const u
             opt_reset::<C::Leaf>(this);
             C::Leaf::construct(this.add(OP_LEAF), alloc);
             wr::<u8>(this, OP_LEAF + C::Leaf::SIZE, 1);
-            crate::cluster::Cluster::from_ptr(cluster).init_leaf(col(this), this.add(OP_LEAF + C::Leaf::PAYLOAD));
+            crate::cluster::Cluster::from_ptr(cluster).init_leaf(col(this), crate::cluster::leaf::Leaf::from_ptr(this.add(OP_LEAF), C::Leaf::KIND));
         }
     }
 }
@@ -1162,8 +1069,8 @@ unsafe fn var_reset<C: VarCol>(this: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         match var_index::<C>(this) {
-            1 => C::A::destroy(this.add(OP_LEAF)),
-            2 => C::B::destroy(this.add(OP_LEAF)),
+            1 => crate::cluster::leaf::destroy_at(this.add(OP_LEAF), C::A::KIND),
+            2 => crate::cluster::leaf::destroy_at(this.add(OP_LEAF), C::B::KIND),
             _ => {}
         }
         wr::<u32>(this, OP_LEAF + C::A::SIZE, 0);
@@ -1185,16 +1092,16 @@ pub(crate) unsafe fn col_set_cluster<C: VarCol>(this: *mut u8, cluster: *const u
         let base = get_base_table(this);
         let alloc = arrow(&base);
         var_reset::<C>(this);
-        let payload = if C::REQ_NULL && col_nullable(col(this)) {
+        let kind = if C::REQ_NULL && col_nullable(col(this)) {
             C::B::construct(this.add(OP_LEAF), alloc);
             wr::<u32>(this, OP_LEAF + C::A::SIZE, 2);
-            C::B::PAYLOAD
+            C::B::KIND
         } else {
             C::A::construct(this.add(OP_LEAF), alloc);
             wr::<u32>(this, OP_LEAF + C::A::SIZE, 1);
-            C::A::PAYLOAD
+            C::A::KIND
         };
-        crate::cluster::Cluster::from_ptr(cluster).init_leaf(col(this), this.add(OP_LEAF + payload));
+        crate::cluster::Cluster::from_ptr(cluster).init_leaf(col(this), crate::cluster::leaf::Leaf::from_ptr(this.add(OP_LEAF), kind));
     }
 }
 

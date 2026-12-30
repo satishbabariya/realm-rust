@@ -347,7 +347,8 @@ impl Obj {
                 Kind::ObjectIdNull => object_id::is_null(leaf.as_ptr(), row),
                 Kind::Decimal => Decimal128::read(leaf, row).is_null(),
                 Kind::UuidNull => uuid::is_null(leaf.as_ptr(), row),
-                Kind::Int | Kind::TypedLink | Kind::Backlink | Kind::Ref => false,
+                Kind::Int | Kind::Bool | Kind::ObjectId | Kind::Uuid => false,
+                Kind::TypedLink | Kind::Backlink | Kind::Ref => false,
             }) // Throws
         }
     }

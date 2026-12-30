@@ -13,19 +13,12 @@ use crate::array_timestamp::Timestamp;
 use crate::cluster::leaf::{construct_at, Kind};
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm14ArrayTimestampD1Ev"]
-    fn array_timestamp_d1(this: *mut u8);
 }
-
-/// `BasicArray<T>`: `Node` (56 bytes), then the `ArrayPayload` vptr
-/// (verified against `FloatDoubleNode::cluster_changed`'s disassembly).
-const BASIC_ARRAY_PAYLOAD: usize = 56;
 
 pub(crate) trait LeafT {
     const KIND: Kind;
     const SIZE: usize;
     /// Offset of the `ArrayPayload` base that `Cluster::init_leaf` takes.
-    const PAYLOAD: usize = 0;
     type V: Copy;
     /// Element `i` of the leaf at `p`.
     ///
@@ -33,13 +26,6 @@ pub(crate) trait LeafT {
     /// `p` points to a constructed, initialized leaf of this type; `i` is
     /// less than its size.
     unsafe fn get(p: *const u8, i: usize) -> Self::V;
-    /// `~LeafType()`: only the composite leaves own anything.
-    ///
-    /// # Safety
-    /// `p` points to a constructed leaf of this type, not used again.
-    unsafe fn destroy(p: *mut u8) {
-        let _ = p;
-    }
 }
 
 /// `std::optional<LeafType>` at `p`.
@@ -73,7 +59,7 @@ impl<T: LeafT> OptLeaf<T> {
         unsafe {
             if self.engaged() {
                 *self.0.add(T::SIZE) = 0;
-                T::destroy(self.0);
+                crate::cluster::leaf::destroy_at(self.0, T::KIND);
             }
         }
     }
@@ -115,7 +101,6 @@ impl<T: LeafT> OptLeaf<T> {
 
 pub(crate) struct LInt;
 impl LeafT for LInt {
-    const PAYLOAD: usize = L::Array_SIZE;
     const KIND: Kind = Kind::Int;
     const SIZE: usize = L::ArrayInteger_SIZE;
     type V = i64;
@@ -130,7 +115,6 @@ impl LeafT for LInt {
 /// `ArrayIntNull`: the null value is element 0, values start at 1.
 pub(crate) struct LIntNull;
 impl LeafT for LIntNull {
-    const PAYLOAD: usize = L::Array_SIZE;
     const KIND: Kind = Kind::IntNull;
     const SIZE: usize = L::ArrayIntNull_SIZE;
     type V = Option<i64>;
@@ -151,7 +135,6 @@ impl LeafT for LIntNull {
 /// `BasicArray<float|double>`: raw values at `m_data`.
 pub(crate) struct LFloat;
 impl LeafT for LFloat {
-    const PAYLOAD: usize = BASIC_ARRAY_PAYLOAD;
     const KIND: Kind = Kind::Float;
     const SIZE: usize = L::BasicArrayFloat_SIZE;
     type V = f32;
@@ -164,7 +147,6 @@ impl LeafT for LFloat {
 }
 pub(crate) struct LDouble;
 impl LeafT for LDouble {
-    const PAYLOAD: usize = BASIC_ARRAY_PAYLOAD;
     const KIND: Kind = Kind::Double;
     const SIZE: usize = L::BasicArrayDouble_SIZE;
     type V = f64;
@@ -188,18 +170,11 @@ impl LeafT for LBinary {
             StringData { data: b.data, size: b.size }
         }
     }
-    unsafe fn destroy(p: *mut u8) {
-        // SAFETY: `LeafT::destroy`'s contract.
-        unsafe {
-            crate::array_binary::blob_classes::dtor_d1(p)
-        }
-    }
 }
 
 /// `ArrayBoolNull`: 3 is null.
 pub(crate) struct LBoolNull;
 impl LeafT for LBoolNull {
-    const PAYLOAD: usize = L::Array_SIZE;
     const KIND: Kind = Kind::BoolNull;
     const SIZE: usize = L::ArrayBoolNull_SIZE;
     type V = Option<bool>;
@@ -233,12 +208,6 @@ impl LeafT for LTimestamp {
                     Timestamp { seconds: s, nanoseconds: ns as i32, is_null: false }
                 }
             }
-        }
-    }
-    unsafe fn destroy(p: *mut u8) {
-        // SAFETY: `LeafT::destroy`'s contract.
-        unsafe {
-            array_timestamp_d1(p)
         }
     }
 }

@@ -59,7 +59,7 @@ use inner::FIRST_CHILD;
 use iterator::TreeIterator;
 use node::{is_inner, Node, NodeBox};
 
-use crate::abi::array::{translate, vtable_fn, ArrayPtr, MemRef};
+use crate::abi::array::{child_ref_in, translate, vtable_fn, ArrayPtr, MemRef};
 use crate::abi::layout as L;
 use crate::cluster::{
     cluster_create, cluster_tree_get, Cluster, ClusterNode, IteratorState,
@@ -125,9 +125,8 @@ pub(crate) enum Step {
 /// # Safety
 /// `parent` must be an `ArrayParent` with a ref in this slot.
 unsafe fn ref_in_parent(parent: *mut u8, ndx: usize) -> usize {
-    type GetChildRef = unsafe extern "C" fn(*mut u8, usize) -> usize;
-    // SAFETY: same contract. The slot has this signature.
-    unsafe { vtable_fn::<GetChildRef>(parent, L::ArrayParent_get_child_ref_VSLOT)(parent, ndx) }
+    // SAFETY: same contract.
+    unsafe { child_ref_in(parent, ndx) }
 }
 
 /// The storage for a `std::unique_ptr<ClusterNode>` that a function returns.
@@ -537,17 +536,15 @@ impl ClusterTree {
         self.root().remove_column(col_key) // Throws
     }
 
-    /// `set_spec(ArrayPayload&, ColKey::Idx)`: tells the accessor of a leaf about the column. The tree of
-    /// an old dictionary has no table.
+    /// `set_spec(ArrayPayload&, ColKey::Idx)`: tells the accessor of a leaf of strings about the column. The
+    /// tree of an old dictionary has no table.
     ///
     /// # Safety
-    /// `leaf` must be a constructed `ArrayPayload` of the class for the column, and the table must have it.
+    /// `leaf` must be a constructed `ArrayString`, and the table must have the column.
     pub(crate) unsafe fn set_spec(&self, leaf: *mut u8, col_ndx: usize) {
-        type SetSpec = unsafe extern "C-unwind" fn(*mut u8, *const u8, usize);
-        const SET_SPEC: usize = 0x30;
         if let Some(table) = self.owner() {
-            // SAFETY: same contract. The slot has this signature.
-            unsafe { vtable_fn::<SetSpec>(leaf, SET_SPEC)(leaf, table.spec_ptr(), table.leaf_ndx2spec_ndx(col_ndx)) }
+            // SAFETY: same contract.
+            unsafe { crate::array_string::set_spec(leaf, table.spec_ptr(), table.leaf_ndx2spec_ndx(col_ndx)) }
         }
     }
 

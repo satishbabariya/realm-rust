@@ -18,7 +18,6 @@ use crate::abi::array::{
     construct_array_at, destroy_deep_ref, header_at, stack_array, translate, ArrayPtr, MemRef, HEADER_SIZE,
 };
 use crate::abi::layout as L;
-use crate::array_binary::blob_classes::big_rtti;
 use crate::array_blob::{self, blob_add, blob_create, blob_replace, stack_array_blob, BinaryData};
 
 const NPOS: usize = usize::MAX;
@@ -39,12 +38,9 @@ impl BigBlobs {
     /// `p` must be writable for `ArrayBigBlobs_SIZE` bytes and aligned to 8.
     /// `alloc` must be a valid allocator for as long as the leaf is used.
     pub(crate) unsafe fn construct_at(p: *mut u8, alloc: *const u8, nullable: bool) -> Self {
-        let vt = (&raw const big_rtti::VTABLE).cast::<u8>();
-        let (node, parent) = (vt.wrapping_add(L::ArrayBigBlobs_VT_NODE), vt.wrapping_add(L::ArrayBigBlobs_VT_PARENT));
-        // SAFETY: the array and the flag are inside the object, and the vptrs are
-        // the class's own.
+        // SAFETY: the array and the flag are inside the object.
         unsafe {
-            construct_array_at(p, node, parent, alloc);
+            construct_array_at(p, alloc);
             *p.add(L::ArrayBigBlobs_m_nullable) = u8::from(nullable);
         }
         BigBlobs::new(p)

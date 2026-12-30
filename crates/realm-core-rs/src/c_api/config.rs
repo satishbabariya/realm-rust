@@ -27,14 +27,6 @@ use super::scheduler::SchedulerHandle;
 use crate::object_store::shared_realm::{throw_invalid_encryption_key, RealmConfig, RealmRef};
 
 core::arch::global_asm!(include_str!("config_rtti.s"), options(att_syntax));
-// The crate references 263 header-inline members (collection templates,
-// `LnkLst`/`LnkSet`, stream buffers, ...) whose first archive definer was
-// config.o, the first member of librealm-ffi-static.a. Strong undefined
-// references would extract config.o again; weak ones never extract a member
-// and bind to the copy in whichever linked object (dictionary.o, list.o,
-// object.o, ...) defines them next. The crate is one codegen unit, so the
-// directives apply to every reference in it.
-core::arch::global_asm!(include_str!("config_weak.s"), options(att_syntax));
 
 /// `sizeof(CallbackFailed)`: `RuntimeError` (0x10), then `user_code_error`.
 const CF_SIZE: usize = 0x18;
@@ -508,24 +500,4 @@ pub(crate) unsafe extern "C-unwind" fn realm_config_set_should_compact_on_launch
 // symbols this unit had to take over (see config_weak.s). `Array` has no
 // members needing destruction; D0 frees the 0x70-byte object.
 
-/// # Safety
-/// As `array_d2`.
-#[export_name = "_ZN5realm5ArrayD1Ev"]
-pub extern "C" fn array_d1(_this: *mut u8) {}
-/// # Safety
-/// `this` must be a heap `Array` allocated with `operator new(sizeof(Array))`.
-#[export_name = "_ZN5realm5ArrayD0Ev"]
-pub unsafe extern "C" fn array_d0(this: *mut u8) {
-    // SAFETY: the caller passes an `Array` of `Array_SIZE` bytes from `operator new`.
-    unsafe { operator_delete(this, crate::abi::layout::Array_SIZE) }
-}
-#[export_name = "_ZThn56_N5realm5ArrayD1Ev"]
-pub extern "C" fn array_thunk56_d1(_this: *mut u8) {}
-/// # Safety
-/// `this` must point at the `ArrayParent` base (+56) of a heap `Array`.
-#[export_name = "_ZThn56_N5realm5ArrayD0Ev"]
-pub unsafe extern "C" fn array_thunk56_d0(this: *mut u8) {
-    // SAFETY: adjusting back from the `ArrayParent` subobject gives the `Array`.
-    unsafe { array_d0(this.sub(crate::abi::layout::Array_ARRAYPARENT_BASE)) }
-}
 const _: () = assert!(crate::abi::layout::Array_ARRAYPARENT_BASE == 56);

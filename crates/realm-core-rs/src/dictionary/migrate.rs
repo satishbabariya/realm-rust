@@ -11,8 +11,8 @@ use crate::cluster_tree::node::NodeBox;
 use crate::cluster_tree::{ClusterTree, Step};
 use crate::collection::base::CollectionType;
 use crate::cxx::{operator_delete, with_object};
-use crate::types::{data_type, Mixed, StringData};
-use crate::{array_mixed, array_string};
+use crate::types::{data_type, StringData};
+use crate::{array_string};
 
 const VPTR: usize = 0x10;
 
@@ -92,18 +92,16 @@ impl Dictionary {
         // SAFETY: same contract. The leaves have the types of the columns, and stay in place. What a
         // value points to is in the old tree, which does not change.
         unsafe {
-            let key_leaf = key_storage.construct(Kind::String, alloc).as_ptr();
-            let value_leaf = value_storage.construct(Kind::Mixed, alloc).as_ptr();
+            let key_leaf = key_storage.construct(Kind::String, alloc);
+            let value_leaf = value_storage.construct(Kind::Mixed, alloc);
             clusters.traverse(|cluster| {
                 cluster.init_leaf(KEY_COLUMN, key_leaf); // Throws
                 cluster.init_leaf(VALUE_COLUMN, value_leaf); // Throws
                 for row in 0..cluster.len() {
-                    let key: StringData = array_string::get(key_leaf, row);
+                    let key: StringData = array_string::get(key_leaf.as_ptr(), row);
                     let ndx = super::lower_bound(keys, key); // Throws
                     keys.insert(ndx, key); // Throws
-                    let mut value = Mixed::NULL;
-                    array_mixed::get(&mut value, value_leaf, row);
-                    self.values().insert(ndx, value); // Throws
+                    self.values().insert(ndx, value_leaf.get_mixed(row)); // Throws
                 }
                 Step::Next
             }); // Throws

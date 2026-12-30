@@ -26,7 +26,6 @@ use crate::abi::layout as L;
 use crate::array::find_first as array_find_first;
 use crate::format::{bit_width, bounds_for_width};
 pub use crate::types::OptI64;
-use crate::types::Mixed;
 
 /// Offset of the `ArrayPayload` subobject (after Array's 112 bytes).
 const PAYLOAD_BASE: usize = 112;
@@ -35,54 +34,12 @@ const _: () = assert!(L::ArrayInteger_SIZE == 120 && L::ArrayIntNull_SIZE == 120
 
 const NPOS: usize = usize::MAX;
 
-/// `type_Int` (0) + 1, the `Mixed::m_type` of an int.
-const MIXED_TYPE_INT: u32 = 1;
-
 #[inline]
 fn arr(this: *const u8) -> ArrayPtr {
     ArrayPtr(this.cast_mut())
 }
 
-/// `new (ret) Mixed(value)`. As in C++, a null sets only the type, and the unused
-/// bytes are never written.
-///
-/// # Safety
-/// `ret` must be writable.
-#[inline]
-unsafe fn write_mixed(ret: *mut Mixed, value: Option<i64>) {
-    // SAFETY: same contract.
-    unsafe {
-        match value {
-            Some(v) => {
-                (*ret).m_type = MIXED_TYPE_INT;
-                (*ret).w[0] = v as u64;
-            }
-            None => (*ret).m_type = 0,
-        }
-    }
-}
-
 // --- ArrayInteger -------------------------------------------------------------------
-
-/// `Mixed ArrayInteger::get_any(size_t) const override` → `Mixed(get(ndx))`
-///
-/// # Safety
-/// `this` must be an attached `ArrayInteger` with more than `ndx` elements, and
-/// `ret` writable.
-#[export_name = "_ZNK5realm12ArrayInteger7get_anyEm"]
-pub unsafe extern "C" fn int_get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
-    // SAFETY: same contract.
-    unsafe { write_mixed(ret, Some(arr(this).get(ndx))) };
-    ret
-}
-
-/// # Safety
-/// As for [`int_get_any`], with `this` at the `ArrayPayload` subobject.
-#[export_name = "_ZThn112_NK5realm12ArrayInteger7get_anyEm"]
-pub unsafe extern "C" fn int_get_any_thunk(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
-    // SAFETY: the subobject is this far into the object.
-    unsafe { int_get_any(ret, this.sub(PAYLOAD_BASE), ndx) }
-}
 
 /// `size_t ArrayInteger::find_first_in_range(int64_t, int64_t, size_t, size_t) const`
 ///
@@ -98,23 +55,6 @@ pub unsafe extern "C" fn int_find_first_in_range(this: *const u8, from: i64, to:
         }
         (start..end).find(|&i| (from..=to).contains(&a.get(i))).unwrap_or(NPOS)
     }
-}
-
-/// `void ArrayInteger::init_from_ref(ref_type) noexcept override` →
-/// `Array::init_from_ref(ref)` (inline; only this object emits it).
-///
-/// # Safety
-/// `this` must be a constructed `ArrayInteger`, and `ref` a node in its allocator.
-pub unsafe extern "C" fn int_init_from_ref(this: *mut u8, r#ref: usize) {
-    // SAFETY: same contract.
-    unsafe { arr(this).init_from_ref(r#ref) };
-}
-
-/// # Safety
-/// As for [`int_init_from_ref`], with `this` at the `ArrayPayload` subobject.
-pub unsafe extern "C" fn int_init_from_ref_thunk(this: *mut u8, r#ref: usize) {
-    // SAFETY: the subobject is this far into the object.
-    unsafe { int_init_from_ref(this.sub(PAYLOAD_BASE), r#ref) };
 }
 
 // --- ArrayIntNull -------------------------------------------------------------------
@@ -227,21 +167,12 @@ pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
 ///
 /// # Safety
 /// As for [`init_from_mem`], with the leaf's ref.
-#[export_name = "_ZN5realm12ArrayIntNull13init_from_refEm"]
 pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
     // SAFETY: same contract.
     unsafe {
         let addr = translate(arr(this).alloc_ptr(), r#ref);
         init_from_mem(this, MemRef { addr, r#ref });
     }
-}
-
-/// # Safety
-/// As for [`init_from_ref`], with `this` at the `ArrayPayload` subobject.
-#[export_name = "_ZThn112_N5realm12ArrayIntNull13init_from_refEm"]
-pub unsafe extern "C" fn init_from_ref_thunk(this: *mut u8, r#ref: usize) {
-    // SAFETY: the subobject is this far into the object.
-    unsafe { init_from_ref(this.sub(PAYLOAD_BASE), r#ref) };
 }
 
 /// `void ArrayIntNull::init_from_parent() noexcept`
@@ -386,26 +317,6 @@ pub unsafe extern "C" fn find_first_in_range(this: *const u8, from: i64, to: i64
     }
 }
 
-/// `Mixed ArrayIntNull::get_any(size_t) const override` → `Mixed(get(ndx))`
-///
-/// # Safety
-/// `this` must be an attached `ArrayIntNull` with more than `ndx` elements, and
-/// `ret` writable.
-#[export_name = "_ZNK5realm12ArrayIntNull7get_anyEm"]
-pub unsafe extern "C" fn get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
-    // SAFETY: same contract.
-    unsafe { write_mixed(ret, NullableInts::new(this).get(ndx)) };
-    ret
-}
-
-/// # Safety
-/// As for [`get_any`], with `this` at the `ArrayPayload` subobject.
-#[export_name = "_ZThn112_NK5realm12ArrayIntNull7get_anyEm"]
-pub unsafe extern "C" fn get_any_thunk(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
-    // SAFETY: the subobject is this far into the object.
-    unsafe { get_any(ret, this.sub(PAYLOAD_BASE), ndx) }
-}
-
 /// `void ArrayIntNull::move(ArrayIntNull& dst, size_t ndx)`
 ///
 /// # Safety
@@ -428,161 +339,4 @@ pub unsafe extern "C-unwind" fn r#move(this: *mut u8, dst: *mut u8, ndx: usize) 
         }
         src.0.truncate(ndx + 1);
     }
-}
-
-// --- ArrayInteger RTTI, vtable, destructors ------------------------------------------
-
-pub mod rtti {
-    use super::PAYLOAD_BASE;
-    use crate::abi::layout as L;
-
-    pub use crate::abi::vtable::Slot;
-
-    use crate::node::array_payload_d2;
-
-    extern "C" {
-        #[link_name = "_ZdlPvm"]
-        fn operator_delete_sized(p: *mut u8, size: usize);
-        #[link_name = "_ZTVN10__cxxabiv121__vmi_class_type_infoE"]
-        static VMI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-        #[link_name = "_ZTIN5realm5ArrayE"]
-        static TYPEINFO_ARRAY: u8;
-        #[link_name = "_ZTIN5realm12ArrayPayloadE"]
-        static TYPEINFO_ARRAY_PAYLOAD: u8;
-        #[link_name = "_ZNK5realm4Node13calc_byte_lenEmm"]
-        fn node_calc_byte_len_();
-        #[link_name = "_ZNK5realm4Node15calc_item_countEmm"]
-        fn node_calc_item_count_();
-        #[link_name = "_ZN5realm5Array16update_child_refEmm"]
-        fn array_update_child_ref_();
-        #[link_name = "_ZNK5realm5Array13get_child_refEm"]
-        fn array_get_child_ref_();
-        #[link_name = "_ZThn56_NK5realm5Array13get_child_refEm"]
-        fn thunk56_get_child_ref_();
-        #[link_name = "_ZThn56_N5realm5Array16update_child_refEmm"]
-        fn thunk56_update_child_ref_();
-        #[link_name = "_ZN5realm12ArrayInteger10set_parentEPNS_11ArrayParentEm"]
-        fn set_parent_();
-        #[link_name = "_ZThn112_N5realm12ArrayInteger10set_parentEPNS_11ArrayParentEm"]
-        fn thunk112_set_parent_();
-        #[link_name = "_ZNK5realm12ArrayPayload9need_specEv"]
-        fn need_spec_();
-        #[link_name = "_ZNK5realm12ArrayPayload8set_specEPNS_4SpecEm"]
-        fn set_spec_();
-    }
-
-    const fn fp(f: unsafe extern "C" fn()) -> Slot {
-        Slot(f as *const u8)
-    }
-    const fn word(v: i64) -> Slot {
-        Slot(v as usize as *const u8)
-    }
-
-    /// `~ArrayInteger()`: store the three vptrs of ArrayInteger, then
-    /// `~ArrayPayload` on the payload subobject (what GCC emitted).
-    ///
-    /// # Safety
-    /// `this` must be a constructed `ArrayInteger` that is not used again.
-    pub unsafe extern "C" fn dtor_d2(this: *mut u8) {
-        let vt = VTABLE.as_ptr().cast::<u8>();
-        // SAFETY: each subobject starts with its vptr.
-        unsafe {
-            this.cast::<*const u8>().write(vt.wrapping_add(L::ArrayInteger_VT_NODE));
-            let parent = this.add(L::Array_ARRAYPARENT_BASE).cast::<*const u8>();
-            parent.write(vt.wrapping_add(L::ArrayInteger_VT_PARENT));
-            let payload = this.add(PAYLOAD_BASE);
-            payload.cast::<*const u8>().write(vt.wrapping_add(L::ArrayInteger_VT_PAYLOAD));
-            array_payload_d2(payload);
-        }
-    }
-    /// # Safety
-    /// As for [`dtor_d2`].
-    pub unsafe extern "C" fn dtor_d1(this: *mut u8) {
-        // SAFETY: same contract.
-        unsafe { dtor_d2(this) };
-    }
-    /// # Safety
-    /// As for [`dtor_d2`], and `this` must come from `operator new`.
-    pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
-        // SAFETY: same contract.
-        unsafe {
-            dtor_d2(this);
-            operator_delete_sized(this, L::ArrayInteger_SIZE);
-        }
-    }
-    /// # Safety
-    /// As for [`dtor_d1`], with `this` at the `ArrayParent` subobject.
-    pub unsafe extern "C" fn thunk56_d1(this: *mut u8) {
-        // SAFETY: the subobject is this far into the object.
-        unsafe { dtor_d1(this.sub(L::Array_ARRAYPARENT_BASE)) };
-    }
-    /// # Safety
-    /// As for [`dtor_d0`], with `this` at the `ArrayParent` subobject.
-    pub unsafe extern "C" fn thunk56_d0(this: *mut u8) {
-        // SAFETY: the subobject is this far into the object.
-        unsafe { dtor_d0(this.sub(L::Array_ARRAYPARENT_BASE)) };
-    }
-    /// # Safety
-    /// As for [`dtor_d1`], with `this` at the `ArrayPayload` subobject.
-    pub unsafe extern "C" fn thunk112_d1(this: *mut u8) {
-        // SAFETY: the subobject is this far into the object.
-        unsafe { dtor_d1(this.sub(PAYLOAD_BASE)) };
-    }
-    /// # Safety
-    /// As for [`dtor_d0`], with `this` at the `ArrayPayload` subobject.
-    pub unsafe extern "C" fn thunk112_d0(this: *mut u8) {
-        // SAFETY: the subobject is this far into the object.
-        unsafe { dtor_d0(this.sub(PAYLOAD_BASE)) };
-    }
-
-    pub static TYPEINFO_NAME: [u8; 23] = *b"N5realm12ArrayIntegerE\0";
-
-    /// `__vmi_class_type_info`: flags 0, 2 bases — Array public at 0 (0x2),
-    /// ArrayPayload public at 112 (`112 << 8 | 0x2`).
-    #[export_name = "_ZTIN5realm12ArrayIntegerE"]
-    pub static TYPEINFO: [Slot; 7] = [
-        Slot((&raw const VMI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-        Slot(TYPEINFO_NAME.as_ptr()),
-        word(2 << 32), // __flags = 0, __base_count = 2
-        Slot(&raw const TYPEINFO_ARRAY),
-        word(0x2),
-        Slot(&raw const TYPEINFO_ARRAY_PAYLOAD),
-        word(((PAYLOAD_BASE as i64) << 8) | 0x2),
-    ];
-
-    #[export_name = "_ZTVN5realm12ArrayIntegerE"]
-    pub static VTABLE: [Slot; 26] = [
-        // primary: ArrayInteger / Array / Node
-        word(0),
-        Slot(TYPEINFO.as_ptr().cast()),
-        Slot(dtor_d1 as *const u8),
-        Slot(dtor_d0 as *const u8),
-        fp(node_calc_byte_len_),
-        fp(node_calc_item_count_),
-        fp(array_update_child_ref_),
-        fp(array_get_child_ref_),
-        Slot(super::int_init_from_ref as *const u8),
-        fp(set_parent_),
-        Slot(super::int_get_any as *const u8),
-        // ArrayParent in Array, at 56
-        word(-(L::Array_ARRAYPARENT_BASE as i64)),
-        Slot(TYPEINFO.as_ptr().cast()),
-        Slot(thunk56_d1 as *const u8),
-        Slot(thunk56_d0 as *const u8),
-        fp(thunk56_get_child_ref_),
-        fp(thunk56_update_child_ref_),
-        // ArrayPayload, at 112
-        word(-(PAYLOAD_BASE as i64)),
-        Slot(TYPEINFO.as_ptr().cast()),
-        Slot(thunk112_d1 as *const u8),
-        Slot(thunk112_d0 as *const u8),
-        Slot(super::int_init_from_ref_thunk as *const u8),
-        fp(thunk112_set_parent_),
-        Slot(super::int_get_any_thunk as *const u8),
-        fp(need_spec_),
-        fp(set_spec_),
-    ];
-    const _: () = assert!(
-        L::ArrayInteger_VT_NODE == 16 && L::ArrayInteger_VT_PARENT == 104 && L::ArrayInteger_VT_PAYLOAD == 152
-    );
 }

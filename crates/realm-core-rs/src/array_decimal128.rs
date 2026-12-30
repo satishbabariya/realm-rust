@@ -37,7 +37,6 @@ use core::{ptr, slice};
 use crate::abi::array::ArrayPtr;
 use crate::abi::decimal::{bid32_eq, Decimal128};
 use crate::abi::layout as L;
-use crate::node::array_payload_d2;
 use crate::types::Mixed;
 
 const ARRAY_BASE: usize = L::ArrayDecimal128_ARRAY_BASE;
@@ -132,6 +131,16 @@ impl Decimals {
     }
 }
 
+/// `Array::alloc(size, width)`. As in C++, the node gets room for `size` elements of 16 bytes, also
+/// if they are smaller now. The size of all new nodes decides what the next commit moves in the file.
+///
+/// # Safety
+/// `array` must be attached to a leaf of this class. The slack in its node is not initialized.
+unsafe fn alloc(array: ArrayPtr, size: usize, width: usize) {
+    // SAFETY: same contract. No element has more than 16 bytes.
+    unsafe { array.alloc_payload(size * size_of::<Decimal128>(), size, width) } // Throws
+}
+
 /// `ArrayDecimal128::get(size_t) const` (inline in the header).
 ///
 /// # Safety
@@ -191,7 +200,7 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: Decimal
             return;
         }
         // Allocate room for the new value
-        a.alloc(old_size + 1, width); // Throws
+        alloc(a, old_size + 1, width); // Throws
         let payload = a.payload_mut();
         // Make gap for new value
         payload.copy_within(ndx * width..old_size * width, (ndx + 1) * width);
@@ -239,7 +248,7 @@ pub unsafe extern "C-unwind" fn move_(this: *mut u8, dst_arr: *mut u8, ndx: usiz
             if width >= dst.width() {
                 upgrade_leaf(dst_arr, width as u32); // Throws
                 let old_size = dst.0.size();
-                dst.0.alloc(old_size + size - ndx, width); // Throws
+                alloc(dst.0, old_size + size - ndx, width); // Throws
                 let moved = src.payload(ndx, size);
                 dst.0.payload_mut()[old_size * width..][..moved.len()].copy_from_slice(moved);
             } else {
@@ -289,7 +298,6 @@ pub unsafe extern "C" fn find_first(this: *mut u8, value: Decimal128, start: usi
 ///
 /// # Safety
 /// As for [`get`], and `ret` must be writable.
-#[export_name = "_ZNK5realm15ArrayDecimal1287get_anyEm"]
 pub unsafe extern "C" fn get_any(ret: *mut Mixed, this: *mut u8, ndx: usize) -> *mut Mixed {
     // SAFETY: same contract.
     unsafe {
@@ -324,7 +332,7 @@ pub unsafe fn upgrade_leaf(this: *mut u8, width: u32) -> usize {
         // What an element of width 0 stands for: either 0 or null.
         let fill = if leaf.0.get_context_flag() { Decimal128::from_int(0) } else { Decimal128::null() };
         // C++ goes from 8 to 16 whatever is asked for, but only 16 is more than 8.
-        leaf.0.alloc(size, new_width); // Throws
+        alloc(leaf.0, size, new_width); // Throws
 
         let payload = leaf.0.payload_mut();
         // Back to front: the wider elements overlap the narrower ones.
@@ -335,178 +343,3 @@ pub unsafe fn upgrade_leaf(this: *mut u8, width: u32) -> usize {
         new_width
     }
 }
-
-/// `void ArrayDecimal128::init_from_ref(ref_type) noexcept override`: inline in
-/// the header, but the vtable needs an out-of-line copy and this TU emitted the
-/// only one.
-///
-/// # Safety
-/// `this` must be a constructed `ArrayDecimal128`, and `ref` a decimal leaf in its
-/// allocator.
-pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
-    // SAFETY: same contract.
-    unsafe { Decimals::new(this).0.init_from_ref(r#ref) };
-}
-
-// ---------------------------------------------------------------------------
-// Destructors and thunks. Mirrors what GCC emitted (read from the oracle's
-// object): the implicit destructor stores the primary vptr and tail-calls
-// ~ArrayPayload; ~Array and ~Node are trivial and inlined away. The deleting
-// destructor then frees sizeof(ArrayDecimal128) = 0x78 bytes.
-// ---------------------------------------------------------------------------
-
-extern "C" {
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete_sized(p: *mut u8, size: usize);
-}
-
-/// # Safety
-/// `this` must be a constructed `ArrayDecimal128` that is not used again.
-pub unsafe extern "C" fn dtor_d2(this: *mut u8) {
-    // SAFETY: the object starts with its vptr.
-    unsafe { this.cast::<*const u8>().write(vtable_address_point()) };
-    array_payload_d2(this);
-}
-
-/// # Safety
-/// As for [`dtor_d2`].
-pub unsafe extern "C" fn dtor_d1(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { dtor_d2(this) };
-}
-
-/// # Safety
-/// As for [`dtor_d2`], and `this` must come from `operator new`.
-pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe {
-        dtor_d1(this);
-        operator_delete_sized(this, L::ArrayDecimal128_SIZE);
-    }
-}
-
-/// # Safety
-/// As for [`dtor_d1`], with `this` at the `Array` subobject.
-pub unsafe extern "C" fn thunk8_d1(this: *mut u8) {
-    // SAFETY: the subobject is this far into the object.
-    unsafe { dtor_d1(this.sub(ARRAY_BASE)) };
-}
-/// # Safety
-/// As for [`dtor_d0`], with `this` at the `Array` subobject.
-pub unsafe extern "C" fn thunk8_d0(this: *mut u8) {
-    // SAFETY: the subobject is this far into the object.
-    unsafe { dtor_d0(this.sub(ARRAY_BASE)) };
-}
-/// # Safety
-/// As for [`dtor_d1`], with `this` at the `ArrayParent` subobject.
-pub unsafe extern "C" fn thunk64_d1(this: *mut u8) {
-    // SAFETY: the subobject is this far into the object.
-    unsafe { dtor_d1(this.sub(PARENT_BASE)) };
-}
-/// # Safety
-/// As for [`dtor_d0`], with `this` at the `ArrayParent` subobject.
-pub unsafe extern "C" fn thunk64_d0(this: *mut u8) {
-    // SAFETY: the subobject is this far into the object.
-    unsafe { dtor_d0(this.sub(PARENT_BASE)) };
-}
-
-// ---------------------------------------------------------------------------
-// vtable, typeinfo, typeinfo name — laid out slot for slot as GCC emitted them
-// (objdump -r of .data.rel.ro._ZTVN5realm15ArrayDecimal128E in the oracle).
-// ---------------------------------------------------------------------------
-
-pub use crate::abi::vtable::Slot;
-
-/// A function symbol whose address goes in a table. Declared with no signature:
-/// only the address is used.
-macro_rules! fn_sym {
-    ($($rust:ident = $sym:literal;)*) => {
-        extern "C" { $( #[link_name = $sym] fn $rust(); )* }
-    };
-}
-fn_sym! {
-    set_parent_ = "_ZN5realm15ArrayDecimal12810set_parentEPNS_11ArrayParentEm";
-    need_spec_ = "_ZNK5realm12ArrayPayload9need_specEv";
-    set_spec_ = "_ZNK5realm12ArrayPayload8set_specEPNS_4SpecEm";
-    calc_byte_len_ = "_ZNK5realm15ArrayDecimal12813calc_byte_lenEmm";
-    thunk8_calc_byte_len_ = "_ZThn8_NK5realm15ArrayDecimal12813calc_byte_lenEmm";
-    node_calc_item_count_ = "_ZNK5realm4Node15calc_item_countEmm";
-    array_update_child_ref_ = "_ZN5realm5Array16update_child_refEmm";
-    array_get_child_ref_ = "_ZNK5realm5Array13get_child_refEm";
-    thunk56_get_child_ref_ = "_ZThn56_NK5realm5Array13get_child_refEm";
-    thunk56_update_child_ref_ = "_ZThn56_N5realm5Array16update_child_refEmm";
-}
-
-extern "C" {
-    #[link_name = "_ZTVN10__cxxabiv121__vmi_class_type_infoE"]
-    static VMI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTIN5realm12ArrayPayloadE"]
-    static TYPEINFO_ARRAY_PAYLOAD: u8;
-    #[link_name = "_ZTIN5realm5ArrayE"]
-    static TYPEINFO_ARRAY: u8;
-}
-
-const fn fp(f: unsafe extern "C" fn()) -> Slot {
-    Slot(f as *const u8)
-}
-const fn word(v: i64) -> Slot {
-    Slot(v as usize as *const u8)
-}
-
-pub static TYPEINFO_NAME: [u8; 26] = *b"N5realm15ArrayDecimal128E\0";
-
-/// `__vmi_class_type_info`: vptr, name, flags:u32, base_count:u32, then
-/// {base typeinfo*, offset_flags} per base. ArrayPayload: public, offset 0
-/// (`0x2`). Array: private, offset 8 (`8 << 8`).
-#[export_name = "_ZTIN5realm15ArrayDecimal128E"]
-pub static TYPEINFO: [Slot; 7] = [
-    Slot((&raw const VMI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-    Slot(TYPEINFO_NAME.as_ptr()),
-    word(2 << 32), // flags = 0, base_count = 2 (little-endian u32 pair)
-    Slot(&raw const TYPEINFO_ARRAY_PAYLOAD),
-    word(0x2),
-    Slot(&raw const TYPEINFO_ARRAY),
-    word((ARRAY_BASE as i64) << 8),
-];
-
-#[export_name = "_ZTVN5realm15ArrayDecimal128E"]
-pub static VTABLE: [Slot; 24] = [
-    // primary: ArrayDecimal128 / ArrayPayload
-    word(0),
-    Slot(TYPEINFO.as_ptr().cast()),
-    Slot(dtor_d1 as *const u8),
-    Slot(dtor_d0 as *const u8),
-    Slot(init_from_ref as *const u8),
-    fp(set_parent_),
-    Slot(get_any as *const u8),
-    fp(need_spec_),
-    fp(set_spec_),
-    fp(calc_byte_len_),
-    // secondary: Array-in-ArrayDecimal128 (offset 8)
-    word(-(ARRAY_BASE as i64)),
-    Slot(TYPEINFO.as_ptr().cast()),
-    Slot(thunk8_d1 as *const u8),
-    Slot(thunk8_d0 as *const u8),
-    fp(thunk8_calc_byte_len_),
-    fp(node_calc_item_count_),
-    fp(array_update_child_ref_),
-    fp(array_get_child_ref_),
-    // secondary: ArrayParent-in-Array-in-ArrayDecimal128 (offset 64)
-    word(-(PARENT_BASE as i64)),
-    Slot(TYPEINFO.as_ptr().cast()),
-    Slot(thunk64_d1 as *const u8),
-    Slot(thunk64_d0 as *const u8),
-    fp(thunk56_get_child_ref_),
-    fp(thunk56_update_child_ref_),
-];
-
-/// `vtable for ArrayDecimal128 + 16`, the primary address point.
-#[inline]
-fn vtable_address_point() -> *const u8 {
-    VTABLE.as_ptr().cast::<u8>().wrapping_add(16)
-}
-
-// Section sizes in the oracle object: vtable 0xc0, typeinfo 0x38, name 0x1a.
-const _: () = assert!(core::mem::size_of::<[Slot; 24]>() == 0xc0);
-const _: () = assert!(core::mem::size_of::<[Slot; 7]>() == 0x38);
-const _: () = assert!(core::mem::size_of::<[u8; 26]>() == 0x1a);

@@ -1,5 +1,5 @@
 //! Members that list.o has a copy of, and that the archive needs from no other object:
-//! `DummyParent`, the block of `make_shared<Dictionary>`, the destructors of `BPlusTreeMixed`, and a
+//! `DummyParent`, the block of `make_shared<Dictionary>`, and a
 //! few of libstdc++.
 
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -107,25 +107,3 @@ export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm10DictionaryESaIvELN9__gnu_cxx12_
 export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm10DictionaryESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev",
     noexcept fn(_this: *mut u8) {}
 );
-
-// ---------------------------------------------------------------------------
-// BPlusTreeMixed
-
-extern "C" {
-    /// The destructor of the base class.
-    #[link_name = "_ZN5realm9BPlusTreeINS_5MixedEED1Ev"]
-    fn bptree_mixed_base_d1(this: *mut u8);
-}
-
-export!("_ZN5realm14BPlusTreeMixedD1Ev", unsafe noexcept fn(this: *mut u8) {
-    // SAFETY: C++ destroys the tree once.
-    unsafe { bptree_mixed_base_d1(this) }
-});
-export!("_ZN5realm14BPlusTreeMixedD0Ev", unsafe noexcept fn(this: *mut u8) {
-    // SAFETY: C++ destroys the tree once, and has allocated it.
-    unsafe {
-        bptree_mixed_base_d1(this);
-        operator_delete(this, L::BPlusTreeMixed_SIZE)
-    }
-});
-

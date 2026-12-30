@@ -21,7 +21,6 @@ use crate::decimal128::{
 };
 use crate::dictionary::Dictionary;
 use crate::mixed::{accumulate_numeric_to as mixed_accumulate_numeric_to, compare as mixed_compare};
-use crate::node::array_payload_d2;
 use crate::obj::get_int as obj_get_int_idx;
 use crate::query::q::{query_copy_c1 as query_copy, query_d1};
 use crate::to_string::printable_str;
@@ -93,10 +92,6 @@ const MT_DECIMAL: u32 = 12;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm9BPlusTreeINS_5MixedEE3getEm"]
-    fn bptree_mixed_get(ret: *mut Mixed, this: *const u8, n: usize) -> *mut Mixed;
-    #[link_name = "_ZN5realm9BPlusTreeINS_5MixedEED1Ev"]
-    fn bptree_mixed_d1(this: *mut u8);
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
 }
@@ -244,11 +239,6 @@ pub(crate) unsafe fn leaf_reset(leaf: *mut u8) {
     unsafe {
         if rd::<u8>(leaf, L::ArrayInteger_SIZE) != 0 {
             wr::<u8>(leaf, L::ArrayInteger_SIZE, 0);
-            let vt = crate::array_integer::rtti::VTABLE.as_ptr().cast::<u8>();
-            wr::<*const u8>(leaf, 0, vt.add(L::ArrayInteger_VT_NODE));
-            wr::<*const u8>(leaf, L::Array_ARRAYPARENT_BASE, vt.add(L::ArrayInteger_VT_PARENT));
-            wr::<*const u8>(leaf, L::Array_SIZE, vt.add(L::ArrayInteger_VT_PAYLOAD));
-            array_payload_d2(leaf.add(L::Array_SIZE));
         }
     }
 }
@@ -268,7 +258,7 @@ pub(crate) unsafe fn emplace_leaf_and_init(leaf: *mut u8, lm: *const u8, cluster
         leaf_reset(leaf);
         construct_at(leaf, Kind::Int, alloc);
         wr::<u8>(leaf, L::ArrayInteger_SIZE, 1);
-        crate::cluster::Cluster::from_ptr(cluster).init_leaf(col, leaf.add(L::Array_SIZE));
+        crate::cluster::Cluster::from_ptr(cluster).init_leaf(col, crate::cluster::leaf::Leaf::from_ptr(leaf, Kind::Int));
     }
 }
 
@@ -1431,7 +1421,7 @@ pub(crate) struct MixedTreeGuard(pub(crate) *mut u8);
 impl Drop for MixedTreeGuard {
     fn drop(&mut self) {
         // SAFETY: a `MixedTreeGuard` is made only over a built `BPlusTree<Mixed>`.
-        unsafe { bptree_mixed_d1(self.0) }
+        unsafe { crate::bpt::tree_d1(self.0) }
     }
 }
 /// `BPlusTree<Mixed> list(alloc); list.init_from_ref(r);` then `f(list)`.
@@ -1468,9 +1458,7 @@ pub(crate) unsafe fn mixed_tree_size(t: *const u8) -> usize {
 pub(crate) unsafe fn mixed_tree_get(t: *const u8, i: usize) -> Mixed {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let mut m = mixed_null();
-        bptree_mixed_get(&mut m, t, i);
-        m
+        crate::bpt::Tree::<crate::collection_parent::elem::MixE>::from_ptr(t).get(i)
     }
 }
 

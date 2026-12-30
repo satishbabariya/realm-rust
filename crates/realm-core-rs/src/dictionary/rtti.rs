@@ -31,7 +31,6 @@ core::arch::global_asm!(
     ret
     .endm
 
-    REALM_RS_DICT_GOT realm_rs_dict_vt_bptree_mixed, _ZTVN5realm14BPlusTreeMixedE
     REALM_RS_DICT_GOT realm_rs_dict_vt_cbi, _ZTVN5realm18CollectionBaseImplINS_14DictionaryBaseEEE
     REALM_RS_DICT_GOT realm_rs_dict_vt_dummy_parent, _ZTVN5realm11DummyParentE
     REALM_RS_DICT_GOT realm_rs_dict_vt_sp_inplace_dictionary, _ZTVSt23_Sp_counted_ptr_inplaceIN5realm10DictionaryESaIvELN9__gnu_cxx12_Lock_policyE2EE

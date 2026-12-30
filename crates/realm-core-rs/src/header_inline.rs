@@ -11,15 +11,11 @@
 
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
-use crate::abi::array::ArrayPtr;
 use crate::abi::layout as L;
 use crate::bpt::export;
 use crate::collection::base::CollectionBase;
-use crate::collection_parent::elem::Elem;
-use crate::collection_parent::M;
 use crate::cxx::{operator_delete, PendingException};
 use crate::error_codes::code;
-use crate::lst::KeyE;
 use crate::throw::{throw_format_in, Class};
 use crate::to_string::string_printable;
 
@@ -52,87 +48,7 @@ macro_rules! set_parent {
     };
 }
 
-export!("_ZN5realm11ArrayBinary10set_parentEPNS_11ArrayParentEm",
-    unsafe noexcept fn(this: *mut u8, parent: *mut u8, ndx: usize) {
-        // SAFETY: C++ passes a constructed leaf, whose `m_arr` is its root array, and such a parent.
-        unsafe { set_parent!(this.add(L::ArrayBinary_m_arr).cast::<*mut u8>().read(), parent, ndx) }
-    }
-);
-export!("_ZN5realm11ArrayString10set_parentEPNS_11ArrayParentEm",
-    unsafe noexcept fn(this: *mut u8, parent: *mut u8, ndx: usize) {
-        // SAFETY: as for `ArrayBinary`.
-        unsafe { set_parent!(this.add(L::ArrayString_m_arr).cast::<*mut u8>().read(), parent, ndx) }
-    }
-);
-export!("_ZN5realm12ArrayInteger10set_parentEPNS_11ArrayParentEm",
-    unsafe noexcept fn(this: *mut u8, parent: *mut u8, ndx: usize) {
-        // SAFETY: C++ passes a leaf, which is an array, and such a parent.
-        unsafe { set_parent!(this, parent, ndx) }
-    }
-);
-export!("_ZThn112_N5realm12ArrayInteger10set_parentEPNS_11ArrayParentEm",
-    unsafe noexcept fn(this: *mut u8, parent: *mut u8, ndx: usize) {
-        // SAFETY: C++ passes the `ArrayPayload` of a leaf, and such a parent.
-        unsafe { set_parent!(this.sub(INTEGER_PAYLOAD), parent, ndx) }
-    }
-);
-export!("_ZN5realm12ArrayKeyBaseILi0EE10set_parentEPNS_11ArrayParentEm",
-    unsafe noexcept fn(this: *mut u8, parent: *mut u8, ndx: usize) {
-        // SAFETY: C++ passes a leaf, with its array after the payload, and such a parent.
-        unsafe { set_parent!(this.add(PAYLOAD_ARRAY), parent, ndx) }
-    }
-);
-export!("_ZN5realm15ArrayDecimal12810set_parentEPNS_11ArrayParentEm",
-    unsafe noexcept fn(this: *mut u8, parent: *mut u8, ndx: usize) {
-        // SAFETY: as for `ArrayKeyBase<0>`.
-        unsafe { set_parent!(this.add(PAYLOAD_ARRAY), parent, ndx) }
-    }
-);
-
 // --- Other members of the leaves -------------------------------------------------------------------
-
-export!("_ZNK5realm11ArrayString9need_specEv", noexcept fn(_this: *const u8) -> bool { true });
-export!("_ZNK5realm11ArrayString8set_specEPNS_4SpecEm",
-    unsafe noexcept fn(this: *mut u8, spec: *mut u8, col_ndx: usize) {
-        // SAFETY: C++ passes a leaf. The two fields are `mutable`.
-        unsafe {
-            this.add(L::ArrayString_m_spec).cast::<*mut u8>().write(spec);
-            this.add(L::ArrayString_m_col_ndx).cast::<usize>().write(col_ndx);
-        }
-    }
-);
-export!("_ZNK5realm12ArrayKeyBaseILi0EE7get_anyEm", unsafe fn(this: *const u8, ndx: usize) -> M {
-    // SAFETY: C++ passes an attached leaf and an index in it. The keys are stored as they are.
-    KeyE::to_mixed(unsafe { ArrayPtr(this.add(PAYLOAD_ARRAY).cast_mut()).get(ndx) })
-});
-export!("_ZNK5realm15ArrayDecimal12813calc_byte_lenEmm",
-    noexcept fn(_this: *const u8, num_items: usize, _width: usize) -> usize {
-        num_items * 16 + L::Array_header_size
-    }
-);
-export!("_ZThn8_NK5realm15ArrayDecimal12813calc_byte_lenEmm",
-    noexcept fn(_this: *const u8, num_items: usize, _width: usize) -> usize {
-        num_items * 16 + L::Array_header_size
-    }
-);
-export!("_ZN5realm9ArrayBlobD1Ev", noexcept fn(_this: *mut u8) {});
-export!("_ZN5realm9ArrayBlobD0Ev", unsafe noexcept fn(this: *mut u8) {
-    // SAFETY: C++ deletes the leaf once, and allocated it with this size.
-    unsafe { operator_delete(this, L::ArrayBlob_SIZE) }
-});
-export!("_ZThn56_N5realm9ArrayBlobD1Ev", noexcept fn(_this: *mut u8) {});
-export!("_ZThn56_N5realm9ArrayBlobD0Ev", unsafe noexcept fn(this: *mut u8) {
-    // SAFETY: C++ deletes the leaf of this `ArrayParent` once, and allocated it with this size.
-    unsafe { operator_delete(this.sub(L::Array_ARRAYPARENT_BASE), L::ArrayBlob_SIZE) }
-});
-export!("_ZNK5realm9ArrayBlob13calc_byte_lenEmm", fn(_this: *const u8, for_size: usize, _width: usize) -> usize {
-    L::Array_header_size + for_size
-});
-export!("_ZNK5realm9ArrayBlob15calc_item_countEmm",
-    noexcept fn(_this: *const u8, bytes: usize, _width: usize) -> usize {
-        bytes - L::Array_header_size
-    }
-);
 
 // --- Buffers and streams ---------------------------------------------------------------------------
 

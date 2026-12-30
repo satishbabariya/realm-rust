@@ -36,8 +36,6 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm9BPlusTreeIlE3getEm"]
-    fn int_column_get(this: *const u8, ndx: usize) -> i64;
     #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
     fn allocator_get_content_version(alloc: *const u8) -> u64;
 }
@@ -196,7 +194,7 @@ unsafe fn ie_get(ie: *const u8, ndx: usize) -> i64 {
         }
         let matches: *const u8 = (*iev(ie)).index_matches;
         if !matches.is_null() {
-            int_column_get(matches, ndx)
+            crate::bpt::Tree::<crate::collection_parent::elem::I64>::from_ptr(matches).get(ndx)
         } else if (*iev(ie)).results_end == 1 {
             (*iev(ie)).actual_key
         } else {
@@ -373,7 +371,8 @@ pub unsafe extern "C-unwind" fn find_best_node(_q: *const u8, pn: *mut u8) -> us
     }
 }
 
-/// `void Query::aggregate_internal(ParentNode*, QueryStateBase*, size_t, size_t, ArrayPayload*) const`
+/// `void Query::aggregate_internal(ParentNode*, QueryStateBase*, size_t, size_t, ArrayPayload*) const`. The
+/// source is a [`Leaf`](crate::cluster::leaf::Leaf) or null.
 ///
 /// # Safety
 /// `q` points to a live `Query`; `pn` to its initialized root node; `st` to a live `QueryStateBase`; `source` is null or a live `ArrayPayload`.
@@ -492,13 +491,13 @@ pub(crate) unsafe fn aggregate(q: *const u8, st: *mut u8, col: i64, kind: AggLea
                 }
             } else {
                 let t = table_ptr(q);
-                agg::with_leaf(Table::from_ptr(t), kind, |payload| {
+                agg::with_leaf(Table::from_ptr(t), kind, |leaf| {
                     traverse_clusters(t, |cluster| {
                         let e = crate::cluster::Cluster::from_ptr(cluster).len();
                         set_cluster(pn, cluster);
-                        crate::cluster::Cluster::from_ptr(cluster).init_leaf(col, payload);
+                        crate::cluster::Cluster::from_ptr(cluster).init_leaf(col, leaf);
                         st_set_cluster(st, cluster);
-                        aggregate_internal(q, pn, st, 0, e, payload);
+                        aggregate_internal(q, pn, st, 0, e, (&raw const leaf).cast_mut().cast());
                         false
                     });
                 });

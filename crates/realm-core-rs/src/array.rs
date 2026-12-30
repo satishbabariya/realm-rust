@@ -19,31 +19,24 @@
 //!   size. An array with refs is rebuilt by `add()`, so its width is
 //!   recomputed.
 //!
-//! The per-width accessors (`get<W>`, `set<W>`, `get_chunk<W>`, and
-//! `find_vtable<cond, W>` for Equal/NotEqual/Greater/Less) are reached through
-//! `Array::m_getter` and `Array::m_vtable`. Those hold Itanium
-//! pointer-to-member-functions (`{fnptr, 0}`) into one static `VTable` per
-//! width, built here at compile time. In C++ they are function-local statics
-//! guarded at runtime.
-//!
 //! The element packing itself is safe code in `format.rs`, and access to the C++
 //! object goes through `ArrayPtr` in `abi/array.rs`, which also defines the terms
 //! the safety comments use: *valid*, *attached* and *writable* arrays, *valid*
 //! allocators and refs.
 //!
-//! Also here: the out-of-line `QueryState*::match` functions plus the vtables
-//! and RTTI of `QueryStateBase`, `QueryStateCount` and `QueryStateFindFirst`.
+//! Also here: the out-of-line `QueryState*::match` functions plus the RTTI of `QueryStateBase` and
+//! the vtable and RTTI of `QueryStateCount`.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::abi::array::{
-    destroy_deep_ref, get_size_from_header, header_at, read_element, stack_array, translate,
-    vtable_fn, write_element, ArrayPtr, MemRef, RawPmf, HEADER_SIZE,
+    destroy_deep_ref, get_size_from_header, header_at, read_element, stack_array, translate, vtable_fn, ArrayPtr, MemRef,
+    HEADER_SIZE,
 };
 use crate::abi::layout as L;
 use crate::cxx::operator_delete;
-use crate::format::{self, bounds_for_width, with_width};
+use crate::format::{self, with_width};
 use crate::libstdcxx::StdVec;
 use crate::node::{allocator_alloc, init_header};
 use core::mem::{offset_of, size_of};
@@ -129,291 +122,6 @@ pub(crate) unsafe fn get_direct_w(data: *const u8, width: usize, ndx: usize) -> 
     with_width!(width, W => unsafe { read_element::<W>(data, ndx) })
 }
 
-// --- per-width VTable -----------------------------------------------------
-
-type Getter = unsafe extern "C" fn(*const u8, usize) -> i64;
-type ChunkGetter = unsafe extern "C" fn(*const u8, usize, *mut [i64; 8]);
-type Setter = unsafe extern "C" fn(*mut u8, usize, i64);
-type Finder = unsafe extern "C" fn(*const u8, i64, usize, usize, usize, *mut u8) -> bool;
-
-/// Itanium pointer-to-member-function to a non-virtual member: `{ptr,
-/// this-adjustment}`. The adjustment is always 0 in these tables.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Pmf<F> {
-    ptr: F,
-    adj: isize,
-}
-
-impl<F> Pmf<F> {
-    const fn new(ptr: F) -> Self {
-        Pmf { ptr, adj: 0 }
-    }
-}
-
-/// `struct Array::VTable`
-#[repr(C)]
-pub struct ArrayVTable {
-    getter: Pmf<Getter>,
-    chunk_getter: Pmf<ChunkGetter>,
-    setter: Pmf<Setter>,
-    finder: [Pmf<Finder>; L::cond_VTABLE_FINDER_COUNT],
-}
-
-impl ArrayVTable {
-    /// The getter as `Array::m_getter` stores it.
-    #[inline]
-    pub(crate) fn raw_getter(&self) -> RawPmf {
-        RawPmf { ptr: self.getter.ptr as *const u8, adj: self.getter.adj }
-    }
-}
-
-const _: () = {
-    assert!(size_of::<ArrayVTable>() == L::ArrayVTable_SIZE);
-    assert!(offset_of!(ArrayVTable, getter) == L::ArrayVTable_getter);
-    assert!(offset_of!(ArrayVTable, chunk_getter) == L::ArrayVTable_chunk_getter);
-    assert!(offset_of!(ArrayVTable, setter) == L::ArrayVTable_setter);
-    assert!(offset_of!(ArrayVTable, finder) == L::ArrayVTable_finder);
-    assert!(size_of::<Pmf<Getter>>() == 16);
-    assert!(L::cond_Equal == 0 && L::cond_NotEqual == 1 && L::cond_Greater == 2 && L::cond_Less == 3);
-};
-
-const COND_EQUAL: usize = L::cond_Equal;
-const COND_NOT_EQUAL: usize = L::cond_NotEqual;
-const COND_GREATER: usize = L::cond_Greater;
-const COND_LESS: usize = L::cond_Less;
-
-/// `Mixed`, passed by value (24 bytes, trivially copyable: on the stack).
-#[repr(C)]
-struct MixedRepr {
-    m_type: i32,
-    _pad: i32,
-    int_val: i64,
-    _rest: i64,
-}
-const _: () = assert!(size_of::<MixedRepr>() == L::Mixed_SIZE);
-
-/// A `QueryStateBase*` that a search reports its matches to.
-#[derive(Clone, Copy)]
-struct StatePtr(*mut u8);
-
-impl StatePtr {
-    /// `QueryStateBase::match(size_t)` (virtual). False stops the search.
-    ///
-    /// # Safety
-    /// Needs a live C++ `QueryStateBase`.
-    #[inline]
-    unsafe fn report(self, index: usize) -> bool {
-        type Match = unsafe extern "C" fn(*mut u8, usize) -> bool;
-        // SAFETY: the slot has this signature in every `QueryStateBase`.
-        unsafe { vtable_fn::<Match>(self.0, L::QueryStateBase_match_VSLOT)(self.0, index) }
-    }
-
-    /// `QueryStateBase::match(size_t, Mixed{int64_t(v)})` (virtual)
-    ///
-    /// # Safety
-    /// Needs a live C++ `QueryStateBase`.
-    #[inline]
-    unsafe fn report_value(self, index: usize, v: i64) -> bool {
-        type MatchMixed = unsafe extern "C" fn(*mut u8, usize, MixedRepr) -> bool;
-        let mixed = MixedRepr { m_type: L::Mixed_TYPE_INT, _pad: 0, int_val: v, _rest: 0 };
-        // SAFETY: the slot has this signature in every `QueryStateBase`.
-        unsafe { vtable_fn::<MatchMixed>(self.0, L::QueryStateBase_match_mixed_VSLOT)(self.0, index, mixed) }
-    }
-
-    /// How many more matches the state wants.
-    ///
-    /// # Safety
-    /// Needs a live C++ `QueryStateBase`.
-    #[inline]
-    unsafe fn remaining(self) -> usize {
-        let state = self.0.cast::<QueryStateBaseRepr>();
-        // SAFETY: every query state starts with `QueryStateBaseRepr`.
-        unsafe { (*state).m_limit.wrapping_sub((*state).m_match_count) }
-    }
-}
-
-/// `ArrayWithFind::find_optimized<cond, bitwidth>()`, reached from
-/// `Array::find_vtable<cond, bitwidth>`.
-///
-/// The C++ scans with SSE or 64-bit word bit hacks, but every path calls
-/// `state->match` once for each matching index, in ascending order, and stops
-/// when it returns false. That is what this scalar loop does.
-/// - Equal/NotEqual (`compare_equality`) always use `match(index)`.
-/// - Greater/Less (`compare_relation`) call `match(index, value)` on the head
-///   and bit-hack paths, and `match(index)` on the tail and SSE paths. Only the
-///   aggregate states read the value, and those read it from
-///   `m_source_column` when it is set, which the one-argument form requires.
-///   So `match(index, value)` behaves the same here on every path.
-/// - `find_all_will_match` calls `match(index)` up to the state's limit.
-///
-/// # Safety
-/// Needs an attached array with elements of `W` bits, which nothing modifies
-/// during the search, and a live `state`. `end` must be at most the array's size,
-/// or `NOT_FOUND`.
-#[inline(always)]
-unsafe fn find_optimized<const C: usize, const W: usize>(
-    this: *const u8,
-    value: i64,
-    start: usize,
-    mut end: usize,
-    baseindex: usize,
-    state: StatePtr,
-) -> bool {
-    // SAFETY: the array is attached.
-    let size = unsafe { arr(this).size() };
-    if end == NOT_FOUND {
-        end = size;
-    }
-    if !(size > start && start < end) {
-        return true;
-    }
-    let (lbound, ubound) = bounds_for_width(W);
-    let can_match = match C {
-        COND_EQUAL => value >= lbound && value <= ubound,
-        COND_NOT_EQUAL => !(value == 0 && ubound == 0 && lbound == 0),
-        COND_GREATER => ubound > value,
-        _ => lbound < value,
-    };
-    if !can_match {
-        return true;
-    }
-    let will_match = match C {
-        COND_EQUAL => value == 0 && ubound == 0 && lbound == 0,
-        COND_NOT_EQUAL => value > ubound || value < lbound,
-        COND_GREATER => lbound > value,
-        _ => ubound < value,
-    };
-    if will_match {
-        // find_all_will_match
-        // SAFETY: the state is live.
-        let process = unsafe { state.remaining() };
-        let end2 = if end - start > process { start + process } else { end };
-        // SAFETY: the state is live.
-        return (start..end2).all(|i| unsafe { state.report(i.wrapping_add(baseindex)) });
-    }
-    // SAFETY: the array is attached, and nothing modifies it during the search.
-    let payload = unsafe { arr(this).elements() }.payload();
-    for i in start..end {
-        let v = format::get::<W>(payload, i);
-        let hit = match C {
-            COND_EQUAL => v == value,
-            COND_NOT_EQUAL => v != value,
-            COND_GREATER => v > value,
-            _ => v < value,
-        };
-        if !hit {
-            continue;
-        }
-        let index = i.wrapping_add(baseindex);
-        // SAFETY: the state is live.
-        let go_on = unsafe {
-            if C == COND_EQUAL || C == COND_NOT_EQUAL {
-                state.report(index)
-            } else {
-                state.report_value(index, v)
-            }
-        };
-        if !go_on {
-            return false;
-        }
-    }
-    true
-}
-
-macro_rules! width_impl {
-    ($w:literal, $vt:ident) => {
-        /// The members of `Array` that are templates on the element width. All of
-        /// them are reached through the `VTABLE` of the array's own width.
-        pub mod $vt {
-            use super::*;
-
-            /// `template <size_t w> int64_t Array::get(size_t) const noexcept`
-            ///
-            /// # Safety
-            /// Needs an attached array of this width with more than `ndx` elements.
-            pub unsafe extern "C" fn get(this: *const u8, ndx: usize) -> i64 {
-                // SAFETY: the element is inside the payload.
-                unsafe { read_element::<$w>(arr(this).data(), ndx) }
-            }
-            /// `template <size_t w> void Array::set(size_t, int64_t)`
-            ///
-            /// # Safety
-            /// Needs a writable array of this width with room for element `ndx`.
-            pub unsafe extern "C" fn set(this: *mut u8, ndx: usize, value: i64) {
-                // SAFETY: the element is inside the payload, which is writable.
-                unsafe { write_element::<$w>(arr(this).data(), ndx, value) }
-            }
-            /// `template <size_t w> void Array::get_chunk(size_t, int64_t[8]) const`
-            ///
-            /// The C++ reads bytes in bulk for widths below 8; the values are the
-            /// same.
-            ///
-            /// # Safety
-            /// Needs an attached array of this width and a writable `res`.
-            pub unsafe extern "C" fn get_chunk(this: *const u8, ndx: usize, res: *mut [i64; 8]) {
-                // SAFETY: same contract; the view ends with this statement.
-                unsafe { *res = arr(this).elements().chunk::<$w>(ndx) }
-            }
-            /// # Safety
-            /// As for `find_optimized`.
-            pub unsafe extern "C" fn find_eq(this: *const u8, v: i64, s: usize, e: usize, b: usize, st: *mut u8) -> bool {
-                // SAFETY: same contract.
-                unsafe { find_optimized::<COND_EQUAL, $w>(this, v, s, e, b, StatePtr(st)) }
-            }
-            /// # Safety
-            /// As for `find_optimized`.
-            pub unsafe extern "C" fn find_ne(this: *const u8, v: i64, s: usize, e: usize, b: usize, st: *mut u8) -> bool {
-                // SAFETY: same contract.
-                unsafe { find_optimized::<COND_NOT_EQUAL, $w>(this, v, s, e, b, StatePtr(st)) }
-            }
-            /// # Safety
-            /// As for `find_optimized`.
-            pub unsafe extern "C" fn find_gt(this: *const u8, v: i64, s: usize, e: usize, b: usize, st: *mut u8) -> bool {
-                // SAFETY: same contract.
-                unsafe { find_optimized::<COND_GREATER, $w>(this, v, s, e, b, StatePtr(st)) }
-            }
-            /// # Safety
-            /// As for `find_optimized`.
-            pub unsafe extern "C" fn find_lt(this: *const u8, v: i64, s: usize, e: usize, b: usize, st: *mut u8) -> bool {
-                // SAFETY: same contract.
-                unsafe { find_optimized::<COND_LESS, $w>(this, v, s, e, b, StatePtr(st)) }
-            }
-
-            /// `Array::VTableForWidth<w>::vtable`
-            pub static VTABLE: ArrayVTable = ArrayVTable {
-                getter: Pmf::new(get),
-                chunk_getter: Pmf::new(get_chunk),
-                setter: Pmf::new(set),
-                finder: [Pmf::new(find_eq), Pmf::new(find_ne), Pmf::new(find_gt), Pmf::new(find_lt)],
-            };
-        }
-    };
-}
-
-width_impl!(0, w0);
-width_impl!(1, w1);
-width_impl!(2, w2);
-width_impl!(4, w4);
-width_impl!(8, w8);
-width_impl!(16, w16);
-width_impl!(32, w32);
-width_impl!(64, w64);
-
-#[inline]
-fn vtable_for_width(width: usize) -> &'static ArrayVTable {
-    match width {
-        0 => &w0::VTABLE,
-        1 => &w1::VTABLE,
-        2 => &w2::VTABLE,
-        4 => &w4::VTABLE,
-        8 => &w8::VTABLE,
-        16 => &w16::VTABLE,
-        32 => &w32::VTABLE,
-        _ => &w64::VTABLE,
-    }
-}
-
 // --- Array members ----------------------------------------------------------
 
 /// `static size_t Array::bit_width(int64_t)`
@@ -426,12 +134,8 @@ pub extern "C" fn bit_width(v: i64) -> usize {
 /// # Safety
 /// Needs an attached array.
 pub unsafe extern "C" fn update_width_cache_from_header(this: *mut u8) {
-    // SAFETY: the width comes from the array's own header, and the vtable is the
-    // one for it.
-    unsafe {
-        let width = arr(this).header_ref().width();
-        arr(this).set_width_cache(width, vtable_for_width(width));
-    }
+    // SAFETY: the width comes from the array's own header.
+    unsafe { arr(this).set_width_cache(arr(this).header_ref().width()) }
 }
 
 /// `void Array::init_from_mem(MemRef) noexcept`
@@ -881,30 +585,10 @@ pub unsafe extern "C" fn upper_bound_int(this: *const u8, value: i64) -> usize {
 /// # Safety
 /// Needs an attached array. `end` must be at most its size, or `NOT_FOUND`.
 pub unsafe extern "C" fn find_first(this: *const u8, value: i64, start: usize, end: usize) -> usize {
-    let a = arr(this);
-    if end.wrapping_sub(start) == 1 {
-        // SAFETY: `start` is below `end`, so the element exists.
-        return if unsafe { a.get(start) } == value { start } else { NOT_FOUND };
-    }
-    let mut state = QueryStateFindFirstRepr {
-        base: QueryStateBaseRepr {
-            vptr: rtti::QUERY_STATE_FIND_FIRST_VTABLE.as_ptr().wrapping_add(2).cast(),
-            m_minmax_key: -1,
-            m_key_offset: 0,
-            m_key_values: core::ptr::null(),
-            m_match_count: 0,
-            m_limit: 1,
-            m_source_column: core::ptr::null_mut(),
-        },
-        m_state: NOT_FOUND,
-    };
-    // SAFETY: the vtable is the one for the array's width, and the state is a
-    // complete `QueryStateFindFirst` that outlives the search.
-    unsafe {
-        let finder = a.vtable().finder[COND_EQUAL];
-        (finder.ptr)(this.offset(finder.adj), value, start, end, 0, (&raw mut state).cast());
-    }
-    state.m_state
+    // SAFETY: nothing modifies the array during the call.
+    let elements = unsafe { arr(this).elements() };
+    let end = if end == NOT_FOUND { elements.len() } else { end };
+    elements.find_first(value, start..end).unwrap_or(NOT_FOUND)
 }
 
 /// `void Array::_mem_usage(size_t&) const noexcept`
@@ -945,13 +629,6 @@ struct QueryStateBaseRepr {
     m_source_column: *mut u8,
 }
 
-/// `realm::QueryStateFindFirst`
-#[repr(C)]
-struct QueryStateFindFirstRepr {
-    base: QueryStateBaseRepr,
-    m_state: usize,
-}
-
 /// `realm::QueryStateFindAll<T>`, with `T& m_keys`.
 #[repr(C)]
 struct QueryStateFindAllRepr<T> {
@@ -967,8 +644,6 @@ const _: () = {
     assert!(offset_of!(QueryStateBaseRepr, m_match_count) == L::QueryStateFindFirst_m_match_count);
     assert!(offset_of!(QueryStateBaseRepr, m_limit) == L::QueryStateFindFirst_m_limit);
     assert!(offset_of!(QueryStateBaseRepr, m_source_column) == L::QueryStateFindFirst_m_source_column);
-    assert!(size_of::<QueryStateFindFirstRepr>() == L::QueryStateFindFirst_SIZE);
-    assert!(offset_of!(QueryStateFindFirstRepr, m_state) == L::QueryStateFindFirst_m_state);
     assert!(size_of::<QueryStateFindAllRepr<u8>>() == L::QueryStateFindAllVec_SIZE);
     assert!(offset_of!(QueryStateFindAllRepr<StdVec<i64>>, m_keys) == L::QueryStateFindAllVec_m_keys);
     assert!(offset_of!(QueryStateFindAllRepr<u8>, m_keys) == L::QueryStateFindAllCol_m_keys);
@@ -1052,24 +727,6 @@ pub unsafe extern "C" fn query_state_count_match_mixed(this: *mut u8, index: usi
     unsafe { query_state_count_match(this, index) }
 }
 
-/// `bool QueryStateFindFirst::match(size_t) noexcept` (and the `Mixed` overload)
-///
-/// # Safety
-/// `this` must be a live `QueryStateFindFirst` that nothing else is using.
-pub unsafe extern "C" fn query_state_find_first_match(this: *mut u8, index: usize) -> bool {
-    // SAFETY: same contract.
-    let state = unsafe { &mut *this.cast::<QueryStateFindFirstRepr>() };
-    state.base.bump();
-    state.m_state = index;
-    false
-}
-/// # Safety
-/// As for [`query_state_find_first_match`].
-pub unsafe extern "C" fn query_state_find_first_match_mixed(this: *mut u8, index: usize) -> bool {
-    // SAFETY: same contract.
-    unsafe { query_state_find_first_match(this, index) }
-}
-
 /// `bool QueryStateFindAll<std::vector<ObjKey>>::match(size_t) noexcept`
 ///
 /// # Safety
@@ -1091,20 +748,13 @@ pub unsafe extern "C" fn query_state_find_all_vec_match_mixed(this: *mut u8, ind
     unsafe { query_state_find_all_vec_match(this, index) }
 }
 
-/// `QueryStateCount` / `QueryStateFindFirst` destructors: trivial; D0 deletes.
+/// The destructors of a `QueryStateCount`: trivial; D0 deletes.
 pub extern "C" fn query_state_count_d1(_this: *mut u8) {}
 /// # Safety
 /// `this` must come from `new QueryStateCount`; nothing may use it afterwards.
 pub unsafe extern "C" fn query_state_count_d0(this: *mut u8) {
     // SAFETY: the object has this size, and the caller gives it up.
     unsafe { operator_delete(this, L::QueryStateCount_SIZE) }
-}
-pub extern "C" fn query_state_find_first_d1(_this: *mut u8) {}
-/// # Safety
-/// `this` must come from `new QueryStateFindFirst`; nothing may use it afterwards.
-pub unsafe extern "C" fn query_state_find_first_d0(this: *mut u8) {
-    // SAFETY: the object has this size, and the caller gives it up.
-    unsafe { operator_delete(this, L::QueryStateFindFirst_SIZE) }
 }
 
 pub(crate) mod rtti {
@@ -1126,7 +776,6 @@ pub(crate) mod rtti {
 
     pub static TS_QUERY_STATE_BASE: [u8; 25] = *b"N5realm14QueryStateBaseE\0";
     pub static TS_QUERY_STATE_COUNT: [u8; 26] = *b"N5realm15QueryStateCountE\0";
-    pub static TS_QUERY_STATE_FIND_FIRST: [u8; 30] = *b"N5realm19QueryStateFindFirstE\0";
 
     #[export_name = "_ZTIN5realm14QueryStateBaseE"]
     pub static TI_QUERY_STATE_BASE: [Slot; 2] = [
@@ -1136,11 +785,6 @@ pub(crate) mod rtti {
     pub static TI_QUERY_STATE_COUNT: [Slot; 3] = [
         Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
         Slot(TS_QUERY_STATE_COUNT.as_ptr()),
-        Slot(TI_QUERY_STATE_BASE.as_ptr().cast()),
-    ];
-    pub static TI_QUERY_STATE_FIND_FIRST: [Slot; 3] = [
-        Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-        Slot(TS_QUERY_STATE_FIND_FIRST.as_ptr()),
         Slot(TI_QUERY_STATE_BASE.as_ptr().cast()),
     ];
 
@@ -1153,16 +797,6 @@ pub(crate) mod rtti {
         f!(super::query_state_count_d0),
         f!(super::query_state_count_match_mixed),
         f!(super::query_state_count_match),
-        f!(super::query_state_base_match_pattern),
-        f!(super::query_state_base_dyncast),
-    ];
-    pub static QUERY_STATE_FIND_FIRST_VTABLE: [Slot; 8] = [
-        NULL,
-        Slot(TI_QUERY_STATE_FIND_FIRST.as_ptr().cast()),
-        f!(super::query_state_find_first_d1),
-        f!(super::query_state_find_first_d0),
-        f!(super::query_state_find_first_match_mixed),
-        f!(super::query_state_find_first_match),
         f!(super::query_state_base_match_pattern),
         f!(super::query_state_base_dyncast),
     ];

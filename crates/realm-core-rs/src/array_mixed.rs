@@ -37,7 +37,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::abi::array::{
-    construct_array_at, destroy_deep_ref, destroy_ref, stack_array, ArrayPtr, MemRef, ARRAY_VTABLE,
+    construct_array_at, destroy_deep_ref, destroy_ref, stack_array, ArrayPtr, MemRef,
 };
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
@@ -148,8 +148,6 @@ fn string_of(bytes: &[u8]) -> StringData {
 }
 
 extern "C" {
-    #[link_name = "_ZTVN5realm10ArrayMixedE"]
-    static ARRAY_MIXED_VTABLE: [*const u8; 0];
 }
 
 /// A C++ `ArrayMixed`.
@@ -386,8 +384,7 @@ impl Leaf {
 // Exported members
 // ---------------------------------------------------------------------------
 
-/// `ArrayMixed::ArrayMixed(Allocator&)`. The inline Array/Node constructors set
-/// the vptrs, `m_alloc` and the default member initialisers. Fields the C++
+/// `ArrayMixed::ArrayMixed(Allocator&)`. Fields the C++
 /// leaves indeterminate (`m_ref`, bounds, ...) are zero here.
 ///
 /// # Safety
@@ -395,23 +392,13 @@ impl Leaf {
 /// be a valid allocator that outlives it.
 pub unsafe extern "C-unwind" fn ctor_base(this: *mut u8, alloc: *const u8) {
     let leaf = Leaf::new(this);
-    // SAFETY: the members are inside the object, and the address points inside the
-    // vtables.
+    // SAFETY: the members are inside the object.
     unsafe {
         this.write_bytes(0, L::ArrayMixed_SIZE);
-        let vtable = (&raw const ARRAY_MIXED_VTABLE).cast::<u8>();
-        this.cast::<*const u8>().write(vtable.add(L::ArrayMixed_VT_PAYLOAD));
-        let (node, parent) = (vtable.add(L::ArrayMixed_VT_NODE), vtable.add(L::ArrayMixed_VT_PARENT));
-        construct_array_at(leaf.base().0, node, parent, alloc);
-
-        let vtable = (&raw const ARRAY_VTABLE).cast::<u8>();
-        for array in [leaf.composite(), leaf.ints(), leaf.int_pairs()] {
-            construct_array_at(array.0, vtable.add(L::Array_VT_NODE), vtable.add(L::Array_VT_PARENT), alloc);
+        for array in [leaf.base(), leaf.composite(), leaf.ints(), leaf.int_pairs(), leaf.refs()] {
+            construct_array_at(array.0, alloc);
         }
         strings::ctor_c1(leaf.strings(), alloc);
-        let vtable = array_ref::VTABLE.as_ptr().cast::<u8>();
-        let (node, parent) = (vtable.add(L::ArrayRef_VT_NODE), vtable.add(L::ArrayRef_VT_PARENT));
-        construct_array_at(leaf.refs().0, node, parent, alloc);
         leaf.composite().set_parent(leaf.as_parent(), PAYLOAD_IDX_TYPE);
     }
 }
@@ -842,91 +829,4 @@ pub unsafe fn erase_linked_payload(this: *mut u8, ndx: usize, free_linked_arrays
             _ => {}
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-// `class ArrayRef : public Array` — its vtable, typeinfo and (trivial)
-// destructors are weak/COMDAT, emitted only by this object and cluster.cpp's.
-// The constructor above references the vtable, and the linker satisfies a lazy
-// symbol from the first archive member that defines it, which is
-// array_mixed.cpp.o. So they are defined here too. A strong definition beats
-// the weak copy in cluster.cpp.o. Layout read from `objdump -r` of the oracle
-// object.
-// ---------------------------------------------------------------------------
-
-pub mod array_ref {
-    use crate::abi::layout as L;
-
-    pub use crate::abi::vtable::Slot;
-
-    extern "C" {
-        #[link_name = "_ZdlPvm"]
-        fn operator_delete_sized(p: *mut u8, size: usize);
-        #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-        static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-        #[link_name = "_ZTIN5realm5ArrayE"]
-        static TYPEINFO_ARRAY: u8;
-        #[link_name = "_ZNK5realm4Node13calc_byte_lenEmm"]
-        fn node_calc_byte_len_();
-        #[link_name = "_ZNK5realm4Node15calc_item_countEmm"]
-        fn node_calc_item_count_();
-        #[link_name = "_ZN5realm5Array16update_child_refEmm"]
-        fn array_update_child_ref_();
-        #[link_name = "_ZNK5realm5Array13get_child_refEm"]
-        fn array_get_child_ref_();
-        #[link_name = "_ZThn56_NK5realm5Array13get_child_refEm"]
-        fn thunk56_get_child_ref_();
-        #[link_name = "_ZThn56_N5realm5Array16update_child_refEmm"]
-        fn thunk56_update_child_ref_();
-    }
-
-    const fn fp(f: unsafe extern "C" fn()) -> Slot {
-        Slot(f as *const u8)
-    }
-    const fn word(v: i64) -> Slot {
-        Slot(v as usize as *const u8)
-    }
-
-    pub extern "C" fn dtor_d1(_this: *mut u8) {}
-    /// # Safety
-    /// `this` must be an `ArrayRef` from `operator new` that is not used again.
-    pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
-        // SAFETY: same contract.
-        unsafe { operator_delete_sized(this, L::ArrayRef_SIZE) };
-    }
-    pub extern "C" fn thunk56_d1(_this: *mut u8) {}
-    /// # Safety
-    /// As for [`dtor_d0`], with `this` at the `ArrayParent` subobject.
-    pub unsafe extern "C" fn thunk56_d0(this: *mut u8) {
-        // SAFETY: the subobject is this far into the object.
-        unsafe { dtor_d0(this.sub(L::Array_ARRAYPARENT_BASE)) };
-    }
-
-    pub static TYPEINFO_NAME: [u8; 18] = *b"N5realm8ArrayRefE\0";
-
-    pub static TYPEINFO: [Slot; 3] = [
-        Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-        Slot(TYPEINFO_NAME.as_ptr()),
-        Slot(&raw const TYPEINFO_ARRAY),
-    ];
-
-    #[export_name = "_ZTVN5realm8ArrayRefE"]
-    pub static VTABLE: [Slot; 14] = [
-        word(0),
-        Slot(TYPEINFO.as_ptr().cast()),
-        Slot(dtor_d1 as *const u8),
-        Slot(dtor_d0 as *const u8),
-        fp(node_calc_byte_len_),
-        fp(node_calc_item_count_),
-        fp(array_update_child_ref_),
-        fp(array_get_child_ref_),
-        word(-(L::Array_ARRAYPARENT_BASE as i64)),
-        Slot(TYPEINFO.as_ptr().cast()),
-        Slot(thunk56_d1 as *const u8),
-        Slot(thunk56_d0 as *const u8),
-        fp(thunk56_get_child_ref_),
-        fp(thunk56_update_child_ref_),
-    ];
-    const _: () = assert!(L::ArrayRef_SIZE == 0x70);
-    const _: () = assert!(L::ArrayRef_VT_NODE == 0x10 && L::ArrayRef_VT_PARENT == 0x50);
 }

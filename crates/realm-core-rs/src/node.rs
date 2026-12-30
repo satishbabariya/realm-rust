@@ -14,7 +14,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::abi::array::{allocator_free, vtable_fn, ArrayPtr, MemRef, HEADER_SIZE};
+use crate::abi::array::{allocator_free, ArrayPtr, MemRef, HEADER_SIZE};
 use crate::abi::layout as L;
 use crate::alloc::Allocator;
 use crate::cxx::PendingException;
@@ -153,24 +153,6 @@ pub unsafe extern "C-unwind" fn create_node(
     }
 }
 
-/// `size_t Node::calc_byte_len(size_t num_items, size_t width) const`
-#[export_name = "_ZNK5realm4Node13calc_byte_lenEmm"]
-pub extern "C" fn calc_byte_len(_this: *const u8, num_items: usize, width: usize) -> usize {
-    let bits = num_items.wrapping_mul(width);
-    let bytes = bits.wrapping_add(7) / 8;
-    bytes.wrapping_add(HEADER_SIZE)
-}
-
-/// `size_t Node::calc_item_count(size_t bytes, size_t width) const noexcept`
-#[export_name = "_ZNK5realm4Node15calc_item_countEmm"]
-pub extern "C" fn calc_item_count(_this: *const u8, bytes: usize, width: usize) -> usize {
-    if width == 0 {
-        return usize::MAX;
-    }
-    let bytes_data = bytes.wrapping_sub(HEADER_SIZE);
-    bytes_data.wrapping_mul(8) / width
-}
-
 /// The new capacity of a node that has `capacity` bytes and needs more: double, but at
 /// most the largest array, or else what it needs rounded up to 8.
 fn grown_capacity(capacity: usize, needed: usize) -> usize {
@@ -182,17 +164,14 @@ fn grown_capacity(capacity: usize, needed: usize) -> usize {
     }
 }
 
-/// `void Node::alloc(size_t init_size, size_t new_width)`
+/// `void Node::alloc(size_t init_size, size_t new_width)`, with room for at least `payload_len` bytes.
 ///
 /// # Safety
-/// `this` must be an attached array. The slack in its node is not initialized.
-pub unsafe fn node_alloc(this: *mut u8, init_size: usize, new_width: usize) {
-    type CalcByteLen = unsafe extern "C-unwind" fn(*const u8, usize, usize) -> usize;
-    const CALC_BYTE_LEN_SLOT: usize = 16;
+/// `this` must be an attached array, and `payload_len` enough for the elements. The slack in its node
+/// is not initialized.
+pub(crate) unsafe fn node_alloc(this: *mut u8, payload_len: usize, init_size: usize, new_width: usize) {
     let a = ArrayPtr(this);
-    // SAFETY: slot 16 of a `Node` is `calc_byte_len`. A subclass override (none exist
-    // today) would be honoured.
-    let needed = unsafe { vtable_fn::<CalcByteLen>(this, CALC_BYTE_LEN_SLOT)(this, init_size, new_width) };
+    let needed = HEADER_SIZE + payload_len;
     if init_size > L::max_array_size {
         // REALM_ASSERT_RELEASE(init_size <= max_array_size)
         std::process::abort();
@@ -245,38 +224,4 @@ pub unsafe fn node_do_copy_on_write(this: *mut u8, minimum_size: usize) {
         a.update_parent(); // Throws
         allocator_free(alloc, old_ref, old);
     }
-}
-
-pub extern "C" fn array_payload_d2(_this: *mut u8) {}
-
-mod rtti {
-    use crate::abi::vtable::Slot;
-
-    extern "C" {
-        #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]
-        static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-        #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-        static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-    }
-
-    pub static TS_NODE_HEADER: [u8; 21] = *b"N5realm10NodeHeaderE\0";
-    pub static TS_NODE: [u8; 14] = *b"N5realm4NodeE\0";
-    pub static TS_ARRAY_PAYLOAD: [u8; 23] = *b"N5realm12ArrayPayloadE\0";
-
-    pub static TI_NODE_HEADER: [Slot; 2] = [
-        Slot((&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-        Slot(TS_NODE_HEADER.as_ptr()),
-    ];
-    #[export_name = "_ZTIN5realm4NodeE"]
-    pub static TI_NODE: [Slot; 3] = [
-        Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-        Slot(TS_NODE.as_ptr()),
-        Slot(TI_NODE_HEADER.as_ptr().cast()),
-    ];
-    #[export_name = "_ZTIN5realm12ArrayPayloadE"]
-    pub static TI_ARRAY_PAYLOAD: [Slot; 2] = [
-        Slot((&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-        Slot(TS_ARRAY_PAYLOAD.as_ptr()),
-    ];
-
 }

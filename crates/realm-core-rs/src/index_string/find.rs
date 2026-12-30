@@ -258,20 +258,6 @@ pub unsafe fn index_string_find_all_no_copy(
     }
 }
 
-/// `size_t IndexArray::index_string_count(const Mixed&, const ClusterColumn&) const`
-///
-/// # Safety
-/// As for [`index_string_find_first`].
-pub unsafe fn index_string_count(
-    this: *mut u8,
-    value: *const Mixed,
-    column: *const ClusterColumn,
-) -> usize {
-    let mut unused = InternalFindResult::default();
-    // SAFETY: same contract.
-    unsafe { index_string(Method::Count, ArrayPtr(this), &Value::new(*value), &mut unused, &*column) as usize }
-}
-
 /// `void IndexArray::index_string_find_all(std::vector<ObjKey>&, const Mixed&,
 /// const ClusterColumn&, bool case_insensitive) const`
 ///
@@ -755,13 +741,4 @@ pub unsafe extern "C-unwind" fn si_find_all_no_copy(
 ) -> FindRes {
     // SAFETY: same contract.
     unsafe { index_string_find_all_no_copy((*this).array.0, &value, &(*this).column, result) }
-}
-
-/// `size_t StringIndex::count(const Mixed&) const`
-///
-/// # Safety
-/// As for [`si_find_first`].
-pub unsafe extern "C-unwind" fn si_count(this: *const StringIndex, value: *const Mixed) -> usize {
-    // SAFETY: same contract.
-    unsafe { index_string_count((*this).array.0, value, &(*this).column) }
 }

@@ -38,7 +38,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use super::layout as L;
-use crate::array::ArrayVTable;
 use crate::format::{self, Elements, Header};
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
@@ -51,15 +50,6 @@ use crate::output_stream::OutputStream;
 pub(crate) use crate::node::node_alloc;
 pub use crate::types::MemRef;
 
-/// Itanium pointer-to-member-function as stored in an object: `{ptr, this
-/// adjustment}`. An odd `ptr` means virtual (vtable byte offset + 1).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct RawPmf {
-    pub(crate) ptr: *const u8,
-    pub(crate) adj: isize,
-}
-
 /// `realm::Array`, as laid out by the C++ compiler. Never built or moved as a value.
 ///
 /// A reference to one is a promise that it is a valid array (see the contracts in the module
@@ -69,8 +59,8 @@ pub(crate) struct RawPmf {
 /// They panic if the array is not attached or an index is out of range.
 #[repr(C)]
 pub struct Array {
-    /// The `Node` subobject's vptr.
-    vptr: *const u8,
+    /// The vptr of `Node` in C++.
+    _node_vptr: usize,
     m_data: *mut u8,
     m_ref: usize,
     /// `Allocator& m_alloc`: a reference member is a pointer in the layout.
@@ -79,10 +69,9 @@ pub struct Array {
     m_parent: *mut u8,
     m_ndx_in_parent: u32,
     m_missing_parent_update: bool,
-    /// The `ArrayParent` subobject's vptr.
-    parent_vptr: *const u8,
-    m_getter: RawPmf,
-    m_vtable: *const ArrayVTable,
+    /// The base class `ArrayParent`.
+    as_parent: ArrayParent,
+    _per_width: [usize; 3],
     m_lbound: i64,
     m_ubound: i64,
     m_width: u8,
@@ -100,9 +89,7 @@ const _: () = {
     assert!(offset_of!(Array, m_parent) == L::Array_m_parent);
     assert!(offset_of!(Array, m_ndx_in_parent) == L::Array_m_ndx_in_parent);
     assert!(offset_of!(Array, m_missing_parent_update) == L::Array_m_missing_parent_update);
-    assert!(offset_of!(Array, parent_vptr) == L::Array_ARRAYPARENT_BASE);
-    assert!(offset_of!(Array, m_getter) == L::Array_m_getter);
-    assert!(offset_of!(Array, m_vtable) == L::Array_m_vtable);
+    assert!(offset_of!(Array, as_parent) == L::Array_ARRAYPARENT_BASE);
     assert!(offset_of!(Array, m_lbound) == L::Array_m_lbound);
     assert!(offset_of!(Array, m_ubound) == L::Array_m_ubound);
     assert!(offset_of!(Array, m_width) == L::Array_m_width);
@@ -118,9 +105,61 @@ pub struct ArrayPtr(pub *mut u8);
 
 const _: () = assert!(size_of::<MemRef>() == L::MemRef_SIZE);
 
-extern "C" {
-    #[link_name = "_ZTVN5realm5ArrayE"]
-    pub(crate) static ARRAY_VTABLE: [*const u8; 0];
+/// The virtual functions of an `ArrayParent`, which has the refs of its children. They take the parent.
+#[repr(C)]
+pub(crate) struct ParentMethods {
+    /// Nothing deletes an object through its `ArrayParent`.
+    _destructors: [usize; 2],
+    get_child_ref: unsafe extern "C-unwind" fn(*const u8, usize) -> usize,
+    update_child_ref: unsafe extern "C-unwind" fn(*mut u8, usize, usize),
+}
+const _: () = {
+    assert!(offset_of!(ParentMethods, get_child_ref) == L::ArrayParent_get_child_ref_VSLOT);
+    assert!(offset_of!(ParentMethods, update_child_ref) == L::ArrayParent_update_child_ref_VSLOT);
+};
+
+/// An `ArrayParent`.
+#[repr(transparent)]
+pub(crate) struct ArrayParent(*const ParentMethods);
+
+/// An array as the parent of others.
+static ARRAY_AS_PARENT: ParentMethods =
+    ParentMethods { _destructors: [0; 2], get_child_ref: array_get_child_ref, update_child_ref: array_update_child_ref };
+
+/// The ref at `ndx` in the array that `parent` is a part of.
+///
+/// # Safety
+/// `parent` must be the `ArrayParent` of an attached array with more than `ndx` elements.
+unsafe extern "C-unwind" fn array_get_child_ref(parent: *const u8, ndx: usize) -> usize {
+    // SAFETY: same contract.
+    unsafe { ArrayPtr(parent.cast_mut().sub(offset_of!(Array, as_parent))).get_as_ref(ndx) }
+}
+
+/// Sets the ref at `ndx`.
+///
+/// # Safety
+/// As for [`array_get_child_ref`]. The parent of the array must be null or alive.
+unsafe extern "C-unwind" fn array_update_child_ref(parent: *mut u8, ndx: usize, r#ref: usize) {
+    // SAFETY: same contract.
+    unsafe { ArrayPtr(parent.sub(offset_of!(Array, as_parent))).set(ndx, r#ref as i64) } // Throws
+}
+
+/// The ref of the child `ndx` of an `ArrayParent`.
+///
+/// # Safety
+/// `parent` must be a live `ArrayParent` with this child.
+pub(crate) unsafe fn child_ref_in(parent: *const u8, ndx: usize) -> usize {
+    // SAFETY: same contract. It starts with its methods.
+    unsafe { ((*(*parent.cast::<ArrayParent>()).0).get_child_ref)(parent, ndx) }
+}
+
+/// Tells an `ArrayParent` that its child `ndx` is at `ref` now.
+///
+/// # Safety
+/// As for [`child_ref_in`], and it must be writable.
+pub(crate) unsafe fn update_child_ref_in(parent: *mut u8, ndx: usize, r#ref: usize) {
+    // SAFETY: same contract. It starts with its methods.
+    unsafe { ((*(*parent.cast::<ArrayParent>()).0).update_child_ref)(parent, ndx, r#ref) } // Throws
 }
 
 /// The function in vtable slot `slot` (a byte offset from the address point) of
@@ -195,19 +234,6 @@ pub(crate) unsafe fn read_element<const W: usize>(data: *const u8, ndx: usize) -
     format::get::<W>(bytes, at.index)
 }
 
-/// Overwrite element `ndx`, of `W` bits, of the payload at `data`.
-///
-/// # Safety
-/// The bytes holding element `ndx` must be readable and writable, and nothing
-/// else may be using them.
-#[inline(always)]
-pub(crate) unsafe fn write_element<const W: usize>(data: *mut u8, ndx: usize, value: i64) {
-    let at = format::locate::<W>(ndx);
-    // SAFETY: `at` covers exactly the bytes that hold the element.
-    let bytes = unsafe { core::slice::from_raw_parts_mut(data.add(at.offset), at.len) };
-    format::set::<W>(bytes, at.index, value);
-}
-
 /// `Allocator::is_read_only(ref)`: `ref < m_baseline.load(relaxed)`.
 ///
 /// # Safety
@@ -278,17 +304,14 @@ pub unsafe fn destroy_deep_ref(r#ref: usize, alloc: *const u8) {
     }
 }
 
-/// `Array a(alloc);` on the Rust stack, with `vtable for Array` address points
-/// measured by the layout probe.
+/// `Array a(alloc);` on the Rust stack.
 ///
 /// # Safety
 /// `alloc` must be a valid allocator for as long as the array is used.
 #[inline]
 pub unsafe fn stack_array(alloc: *const u8) -> StackArray {
-    let vt = (&raw const ARRAY_VTABLE).cast::<u8>();
-    // SAFETY: both address points are inside `vtable for Array`; the caller
-    // guarantees the allocator.
-    unsafe { StackArray::new(vt.add(L::Array_VT_NODE), vt.add(L::Array_VT_PARENT), alloc) }
+    // SAFETY: same contract.
+    unsafe { StackArray::new(alloc) }
 }
 
 /// `static MemRef Array::create(Type, bool, WidthType, size_t, int_fast64_t, Allocator&)`
@@ -309,24 +332,13 @@ pub unsafe fn create_static(
 }
 
 impl Array {
-    /// Makes this the base of an object of a derived class, as its constructor does.
-    ///
-    /// # Safety
-    /// The pointers must be the address points for `Node` and `ArrayParent` in the vtable of a class
-    /// that is derived from the one of this array, and that this is a base of.
-    pub(crate) unsafe fn set_vptrs(&mut self, node: *const u8, parent: *const u8) {
-        self.vptr = node;
-        self.parent_vptr = parent;
-    }
-
     /// `Array(alloc)`: not attached.
     ///
     /// # Safety
     /// `this` must be writable, and `alloc` a valid allocator that outlives the array.
     pub(crate) unsafe fn construct(this: *mut Self, alloc: *const u8) {
-        let vtable = (&raw const ARRAY_VTABLE).cast::<u8>();
-        // SAFETY: same contract. The address points are in the vtable.
-        unsafe { construct_array_at(this.cast(), vtable.add(L::Array_VT_NODE), vtable.add(L::Array_VT_PARENT), alloc) }
+        // SAFETY: same contract.
+        unsafe { construct_array_at(this.cast(), alloc) }
     }
 
     /// The handle for the `unsafe` operations. It must not be used to change the array.
@@ -887,13 +899,6 @@ impl ArrayPtr {
     /// # Safety
     /// Needs an attached array.
     #[inline]
-    pub(crate) unsafe fn vtable(self) -> &'static ArrayVTable {
-        // SAFETY: attaching pointed `m_vtable` at one of the per-width statics.
-        unsafe { &*(*self.repr()).m_vtable }
-    }
-    /// # Safety
-    /// Needs an attached array.
-    #[inline]
     pub(crate) unsafe fn is_inner_bptree_node(self) -> bool {
         // SAFETY: attaching set this field.
         unsafe { (*self.repr()).m_is_inner_bptree_node }
@@ -951,7 +956,7 @@ impl ArrayPtr {
     #[inline]
     pub unsafe fn as_array_parent(self) -> *mut u8 {
         // SAFETY: the subobject is inside the array.
-        unsafe { (&raw mut (*self.repr()).parent_vptr).cast() }
+        unsafe { (&raw mut (*self.repr()).as_parent).cast() }
     }
 
     /// Set the cached type flags, without touching the header.
@@ -970,10 +975,9 @@ impl ArrayPtr {
     /// Set the fields that depend on the element width.
     ///
     /// # Safety
-    /// Needs a valid array whose node stores elements of `width` bits, and
-    /// `vtable` must be the one for that width.
+    /// Needs a valid array whose node stores elements of `width` bits.
     #[inline]
-    pub(crate) unsafe fn set_width_cache(self, width: usize, vtable: &'static ArrayVTable) {
+    pub(crate) unsafe fn set_width_cache(self, width: usize) {
         let (lbound, ubound) = format::bounds_for_width(width);
         let a = self.repr();
         // SAFETY: a valid array has these fields.
@@ -981,8 +985,6 @@ impl ArrayPtr {
             (*a).m_lbound = lbound;
             (*a).m_ubound = ubound;
             (*a).m_width = width as u8;
-            (*a).m_vtable = vtable;
-            (*a).m_getter = vtable.raw_getter();
         }
     }
 
@@ -1166,9 +1168,19 @@ impl ArrayPtr {
     /// Needs an attached array with a valid or null parent.
     #[inline]
     pub unsafe fn alloc(self, init_size: usize, new_width: usize) {
+        // SAFETY: same contract. The header knows how much the elements need.
+        unsafe { self.alloc_payload(self.header_ref().payload_len(init_size, new_width), init_size, new_width) } // Throws
+    }
+
+    /// [`alloc`](Self::alloc) with room for at least `payload_len` bytes. In C++ the class of the array
+    /// computes this (`calc_byte_len`), and all but `ArrayDecimal128` do it like the header.
+    ///
+    /// # Safety
+    /// As for [`alloc`](Self::alloc). `payload_len` must be enough for the elements.
+    pub(crate) unsafe fn alloc_payload(self, payload_len: usize, init_size: usize, new_width: usize) {
         // SAFETY: same contract; `node_alloc` leaves the array attached.
         unsafe {
-            crate::node::node_alloc(self.0, init_size, new_width);
+            crate::node::node_alloc(self.0, payload_len, init_size, new_width); // Throws
             crate::array::update_width_cache_from_header(self.0);
         }
     }
@@ -1184,25 +1196,14 @@ impl ArrayPtr {
         unsafe { crate::array::truncate(self.0, new_size) }
     }
 
-    /// `int64_t Array::get(size_t) const noexcept` — `(this->*m_getter)(ndx)`.
+    /// `int64_t Array::get(size_t) const noexcept`
     ///
     /// # Safety
     /// Needs an attached array with more than `ndx` elements.
     #[inline]
     pub unsafe fn get(self, ndx: usize) -> i64 {
-        type Getter = unsafe extern "C" fn(*mut u8, usize) -> i64;
-        // SAFETY: attaching set `m_getter` to a `Getter` for this object; an odd
-        // `ptr` is a vtable offset + 1, as the Itanium ABI defines.
-        unsafe {
-            let RawPmf { ptr, adj } = (*self.repr()).m_getter;
-            let obj = self.0.offset(adj);
-            let f: Getter = if ptr.addr() & 1 != 0 {
-                vtable_fn(obj, ptr.addr() - 1)
-            } else {
-                core::mem::transmute::<*const u8, Getter>(ptr)
-            };
-            f(obj, ndx)
-        }
+        // SAFETY: the element is inside the payload.
+        unsafe { crate::array::get_direct_w(self.data(), self.width() as usize, ndx) }
     }
 
     /// `ref_type Array::get_as_ref(size_t) const noexcept` (`to_ref` is a cast).
@@ -1256,19 +1257,14 @@ impl ArrayPtr {
         unsafe { self.insert(self.size(), value) }
     }
 
-    /// `Node::get_ref_from_parent()` (inline): a virtual call to
-    /// `ArrayParent::get_child_ref(m_ndx_in_parent)`, slot measured by the probe.
+    /// `Node::get_ref_from_parent()`
     ///
     /// # Safety
     /// Needs a valid array with a live, non-null parent.
     #[inline]
     pub unsafe fn get_ref_from_parent(self) -> usize {
-        type GetChildRef = unsafe extern "C" fn(*const u8, usize) -> usize;
-        // SAFETY: the parent is an `ArrayParent`, whose slot has this signature.
-        unsafe {
-            let parent = self.parent();
-            vtable_fn::<GetChildRef>(parent, L::ArrayParent_get_child_ref_VSLOT)(parent, self.ndx_in_parent())
-        }
+        // SAFETY: same contract.
+        unsafe { child_ref_in(self.parent(), self.ndx_in_parent()) }
     }
 
     /// `Array::init_from_parent()` (inline) → `init_from_ref(get_ref_from_parent())`.
@@ -1388,24 +1384,20 @@ impl ArrayPtr {
         }
     }
 
-    /// `Node::update_parent()` (inline): a virtual call to
-    /// `ArrayParent::update_child_ref`, slot measured by the probe.
+    /// `Node::update_parent()`
     ///
     /// # Safety
     /// Needs a valid array with a live or null parent.
     #[inline]
     pub unsafe fn update_parent(self) {
-        type UpdateChildRef = unsafe extern "C-unwind" fn(*mut u8, usize, usize);
-        // SAFETY: a non-null parent is an `ArrayParent`, whose slot has this
-        // signature.
+        // SAFETY: same contract.
         unsafe {
             let parent = self.parent();
             if parent.is_null() {
                 (*self.repr()).m_missing_parent_update = true;
                 return;
             }
-            let update = vtable_fn::<UpdateChildRef>(parent, L::ArrayParent_update_child_ref_VSLOT);
-            update(parent, self.ndx_in_parent(), self.r#ref());
+            update_child_ref_in(parent, self.ndx_in_parent(), self.r#ref()); // Throws
         }
     }
 
@@ -1464,14 +1456,7 @@ impl ArrayPtr {
     }
 }
 
-/// A C++ `Array`-derived accessor constructed on the Rust stack, as
-/// `ArrayBlob blob(m_alloc);` / `Array a(m_alloc);` do in C++.
-///
-/// The inline constructors (`Node(Allocator&)`, `Array(Allocator&)`) set the two
-/// vptrs, `m_alloc`, and the default member initialisers; everything else is
-/// left indeterminate in C++ and zero here. The destructors are empty and are
-/// not mirrored. `vtable` is the class's `_ZTV` symbol; its address points are
-/// +16 (Node) and +16+8*(slots before the ArrayParent group) — passed in.
+/// `Array a(alloc);` on the Rust stack. The destructor does nothing.
 #[repr(C, align(8))]
 pub struct StackArray {
     buf: [u8; L::Array_SIZE],
@@ -1479,13 +1464,11 @@ pub struct StackArray {
 
 impl StackArray {
     /// # Safety
-    /// The two pointers must be the address points of the `Node` and `ArrayParent`
-    /// parts of an `Array`-derived class's vtable, and `alloc` a valid allocator
-    /// for as long as the array is used.
-    pub unsafe fn new(primary_vptr: *const u8, parent_vptr: *const u8, alloc: *const u8) -> Self {
+    /// `alloc` must be a valid allocator for as long as the array is used.
+    pub unsafe fn new(alloc: *const u8) -> Self {
         let mut s = StackArray { buf: [0; L::Array_SIZE] };
         // SAFETY: the buffer has the size and alignment of an `Array`.
-        unsafe { construct_array_at(s.buf.as_mut_ptr(), primary_vptr, parent_vptr, alloc) };
+        unsafe { construct_array_at(s.buf.as_mut_ptr(), alloc) };
         s
     }
     /// Valid only while `self` is not moved.
@@ -1494,23 +1477,18 @@ impl StackArray {
     }
 }
 
-/// Placement-construct an `Array`-derived accessor at `p`, as the inline
-/// `Array(Allocator&)` constructor does: the two vptrs and `m_alloc`. Fields the
-/// C++ constructor leaves indeterminate are zeroed (nothing reads them before
-/// `init_from_mem`).
+/// `Array(alloc)` at `p`: not attached. The classes derived from `Array` have no functions of their own that a
+/// child or parent of the array calls, so this is their base too.
 ///
 /// # Safety
-/// `p` must be writable for `Array_SIZE` bytes and aligned to 8. The other
-/// arguments are as for [`StackArray::new`].
+/// `p` must be writable for `Array_SIZE` bytes and aligned to 8. `alloc` is as for [`StackArray::new`].
 #[inline]
-pub unsafe fn construct_array_at(p: *mut u8, primary_vptr: *const u8, parent_vptr: *const u8, alloc: *const u8) {
+pub unsafe fn construct_array_at(p: *mut u8, alloc: *const u8) {
     let a = p.cast::<Array>();
-    // SAFETY: the caller guarantees the memory. Zero is a valid value for every
-    // field.
+    // SAFETY: the caller guarantees the memory. Zero is a valid value for the other fields.
     unsafe {
         ptr::write_bytes(a, 0, 1);
-        (*a).vptr = primary_vptr;
-        (*a).parent_vptr = parent_vptr;
+        (*a).as_parent = ArrayParent(&raw const ARRAY_AS_PARENT);
         (*a).m_alloc = alloc;
     }
 }

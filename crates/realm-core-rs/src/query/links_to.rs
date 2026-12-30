@@ -8,7 +8,6 @@ use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new};
 use crate::query_engine::*;
 use crate::serializer::{s_append, s_bytes, s_move_construct};
-use crate::node::array_payload_d2;
 use crate::table::columns::get_parent_group as table_get_parent_group;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 
@@ -28,8 +27,6 @@ const _: () = assert!(L::LinksToEq_SIZE == LT_SIZE);
 extern "C" {
     #[link_name = "_ZTVN5realm15LinksToNodeBaseE"]
     static LINKS_TO_NODE_BASE_VTABLE: [usize; 0];
-    #[link_name = "_ZTVN5realm9ArrayListE"]
-    static ARRAY_LIST_VTABLE: [usize; 0];
 }
 #[inline]
 fn base_vt() -> *const u8 {
@@ -69,14 +66,11 @@ unsafe fn copy_keys(dst: *mut CxxVec<8>, src: &CxxVec<8>) {
 ///
 /// # Safety
 ///
-/// `this` points to a live `LinksToNodeBase`; `off` and `engaged` are one of its optional leaves and that leaf's flag.
-unsafe fn reset_leaf(this: *mut u8, off: usize, engaged: usize) {
+/// `this` points to a live `LinksToNodeBase`; `engaged` is the flag of one of its optional leaves.
+unsafe fn reset_leaf(this: *mut u8, engaged: usize) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        if rd::<u8>(this, engaged) != 0 {
-            wr::<u8>(this, engaged, 0);
-            array_payload_d2(this.add(off));
-        }
+        wr::<u8>(this, engaged, 0);
     }
 }
 /// # Safety
@@ -85,8 +79,8 @@ unsafe fn reset_leaf(this: *mut u8, off: usize, engaged: usize) {
 unsafe fn lt_members_destroy(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        reset_leaf(this, LT_LINKLIST, LT_LINKLIST_ENGAGED);
-        reset_leaf(this, LT_LIST, LT_LIST_ENGAGED);
+        reset_leaf(this, LT_LINKLIST_ENGAGED);
+        reset_leaf(this, LT_LIST_ENGAGED);
         target_keys(this).free_storage();
         parent_destroy(this);
     }
@@ -149,18 +143,18 @@ pub unsafe extern "C-unwind" fn links_to_node_base_cluster_changed(this: *mut u8
     unsafe {
         let alloc = table_alloc(table_ptr(this));
         let leaf = if cond_col(this) & ATTR_COLLECTION != 0 {
-            reset_leaf(this, LT_LINKLIST, LT_LINKLIST_ENGAGED);
-            crate::cluster::leaf::payload_first(this.add(LT_LINKLIST), (&raw const ARRAY_LIST_VTABLE).cast(), 0x58, 0x98, alloc);
+            reset_leaf(this, LT_LINKLIST_ENGAGED);
+            crate::cluster::leaf::construct_at(this.add(LT_LINKLIST), crate::cluster::leaf::Kind::Key, alloc);
             wr::<u8>(this, LT_LINKLIST_ENGAGED, 1);
             this.add(LT_LINKLIST)
         } else {
-            reset_leaf(this, LT_LIST, LT_LIST_ENGAGED);
+            reset_leaf(this, LT_LIST_ENGAGED);
             crate::cluster::leaf::construct_at(this.add(LT_LIST), crate::cluster::leaf::Kind::Key, alloc);
             wr::<u8>(this, LT_LIST_ENGAGED, 1);
             this.add(LT_LIST)
         };
         wr(this, LT_LEAF, leaf);
-        crate::cluster::Cluster::from_ptr(cluster_of(this)).init_leaf(cond_col(this), leaf);
+        crate::cluster::Cluster::from_ptr(cluster_of(this)).init_leaf(cond_col(this), crate::cluster::leaf::Leaf::from_ptr(leaf, crate::cluster::leaf::Kind::Key));
     }
 }
 

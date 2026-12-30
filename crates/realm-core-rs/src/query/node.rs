@@ -322,7 +322,7 @@ pub(crate) unsafe fn leaf_changed<T: LeafT>(this: *mut u8, leaf: OptLeaf<T>) {
     unsafe {
         let alloc = table_alloc(table_ptr(this));
         leaf.emplace(alloc);
-        crate::cluster::Cluster::from_ptr(cluster_of(this)).init_leaf(cond_col(this), leaf.ptr().add(T::PAYLOAD));
+        crate::cluster::Cluster::from_ptr(cluster_of(this)).init_leaf(cond_col(this), crate::cluster::leaf::Leaf::from_ptr(leaf.ptr(), T::KIND));
     }
 }
 

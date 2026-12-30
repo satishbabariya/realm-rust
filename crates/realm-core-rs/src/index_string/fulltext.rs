@@ -2,6 +2,7 @@
 //! full text): `insert`, `set`, `erase`, `erase_list`, the bulk inserts, and
 //! the full-text search.
 
+use crate::cluster::leaf::Leaf;
 use core::mem::MaybeUninit;
 
 use super::column::LocalList;
@@ -9,7 +10,6 @@ use super::find::{index_string_find_all_prefix, local_key_set, si_find_all_no_co
 use super::modify::{erase_string, insert_with_offset};
 use super::*;
 use crate::bplustree::TreeRef;
-use crate::abi::array::vtable_fn;
 use crate::bplustree::base_init_from_ref as bptree_base_init_from_ref;
 use crate::bpt::{with_tree, Tree};
 use crate::collection_parent::elem::StrE;
@@ -209,23 +209,17 @@ unsafe fn cluster_keys(keys: *const u8, key_offset: u64, num_values: usize) -> i
 /// # Safety
 /// `this` must be attached, and no one else may use its nodes. `keys` must be null or an attached
 /// array. It and `values` must have `num_values` elements.
-pub unsafe extern "C-unwind" fn insert_bulk(
+pub(crate) unsafe fn insert_bulk(
     this: *mut StringIndex,
     keys: *const u8,
     key_offset: u64,
     num_values: usize,
-    values: *const u8,
+    values: Leaf<'_>,
 ) {
-    /// `ArrayPayload::get_any(ndx)` (vtable slot 4).
-    const PAYLOAD_GET_ANY: usize = 0x20;
-    // SAFETY: same contract. The function pointer is that of the slot.
+    // SAFETY: same contract.
     unsafe {
-        let get_any: unsafe extern "C-unwind" fn(*mut Mixed, *const u8, usize) -> *mut Mixed =
-            vtable_fn(values, PAYLOAD_GET_ANY);
         for (ndx, key) in cluster_keys(keys, key_offset, num_values) {
-            let mut value = Mixed::NULL;
-            get_any(&mut value, values, ndx);
-            insert(this, key, &value); // Throws
+            insert(this, key, &values.get_any(ndx)); // Throws
         }
     }
 }
@@ -234,15 +228,14 @@ pub unsafe extern "C-unwind" fn insert_bulk(
 /// key_offset, size_t num_values, ArrayInteger& ref_array)`
 ///
 /// # Safety
-/// As for [`insert_bulk`]. The elements of `ref_array` must be null or refs of string lists.
-pub unsafe extern "C-unwind" fn insert_bulk_list(
+/// As for [`insert_bulk`]. The elements of `refs` must be null or refs of string lists.
+pub(crate) unsafe fn insert_bulk_list(
     this: *mut StringIndex,
     keys: *const u8,
     key_offset: u64,
     num_values: usize,
-    ref_array: *mut u8,
+    refs: ArrayPtr,
 ) {
-    let refs = ArrayPtr(ref_array);
     // SAFETY: same contract. The tree has the size of its storage, and stays in place.
     unsafe {
         for (ndx, key) in cluster_keys(keys, key_offset, num_values) {

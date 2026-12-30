@@ -300,10 +300,6 @@ impl<'a> Elements<'a> {
         Elements { payload, width, size }
     }
     #[inline]
-    pub fn payload(&self) -> &'a [u8] {
-        self.payload
-    }
-    #[inline]
     pub fn len(&self) -> usize {
         self.size
     }
@@ -321,10 +317,13 @@ impl<'a> Elements<'a> {
         with_width!(self.width, W => range.fold(0i64, |s, i| s.wrapping_add(get::<W>(self.payload, i))))
     }
 
-    /// `Array::get_chunk`: up to 8 elements from `ndx`, zero past the end.
-    #[inline(always)]
-    pub fn chunk<const W: usize>(&self, ndx: usize) -> [i64; 8] {
-        core::array::from_fn(|i| if i + ndx < self.size { get::<W>(self.payload, ndx + i) } else { 0 })
+    /// The first element in `range` that is `value`. An empty range can start anywhere.
+    pub fn find_first(&self, value: i64, mut range: Range<usize>) -> Option<usize> {
+        let (lbound, ubound) = bounds_for_width(self.width);
+        if value < lbound || value > ubound {
+            return None;
+        }
+        with_width!(self.width, W => range.find(|&i| get::<W>(self.payload, i) == value))
     }
 
     /// The first element for which `go_up` is false (`lower_bound` /

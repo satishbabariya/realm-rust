@@ -361,7 +361,6 @@ impl LstMixed {
         self.base().update_content_version(); // Throws
         if self.tree.get().is_null() {
             self.tree.set(self.base().new_tree::<MixE>()); // Throws
-            self.tree().make_bplus_tree_mixed();
         }
         // SAFETY: the tree is one of this type. The ref is 0 or that of such a tree.
         unsafe {

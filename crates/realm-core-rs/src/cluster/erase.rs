@@ -143,7 +143,6 @@ impl Cluster {
 }
 
 /// `size_t Cluster::erase(RowKey, CascadeState&)`: removes an object, and returns how many are left.
-#[export_name = "_ZN5realm7Cluster5eraseENS_11ClusterNode6RowKeyERNS_12CascadeStateE"]
 pub extern "C-unwind" fn cluster_erase(this: &Cluster, key_value: u64, state: &mut CascadeState) -> usize {
     let ndx = cluster_get_ndx(this, key_value, 0);
     if ndx == usize::MAX {
@@ -181,7 +180,6 @@ pub extern "C-unwind" fn cluster_erase(this: &Cluster, key_value: u64, state: &m
 }
 
 /// `void Cluster::nullify_incoming_links(RowKey, CascadeState&)`
-#[export_name = "_ZN5realm7Cluster22nullify_incoming_linksENS_11ClusterNode6RowKeyERNS_12CascadeStateE"]
 pub extern "C-unwind" fn cluster_nullify_incoming_links(this: &Cluster, key_value: u64, state: &mut CascadeState) {
     let ndx = cluster_get_ndx(this, key_value, 0);
     if ndx == usize::MAX {

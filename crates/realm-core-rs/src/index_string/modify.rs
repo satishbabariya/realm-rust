@@ -664,7 +664,7 @@ impl StringIndex {
                 // Update the ref
                 if node.is_empty() {
                     erase_slot(); // Throws
-                    node.root_array.destroy_deep();
+                    node.array.destroy_deep();
                 } else {
                     let last_key = i64::from(node.last_key());
                     if last_key != keys.get(ndx) {
@@ -681,7 +681,7 @@ impl StringIndex {
                     subindex.delete(obj_key, index_data, offset + S_INDEX_KEY_LENGTH); // Throws
                     if subindex.is_empty() {
                         erase_slot(); // Throws
-                        subindex.root_array.destroy_deep();
+                        subindex.array.destroy_deep();
                     }
                 }
                 Entry::List(r) => {

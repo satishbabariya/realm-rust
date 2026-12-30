@@ -12,7 +12,7 @@ use super::objects::{get_class_name, remove_object};
 use super::*;
 use crate::abi::array::{create_static, DestroyDeepGuard, LocalArray, MemRef, OwnedNode};
 use crate::cluster::{create_empty_cluster, Cluster};
-use crate::cluster::leaf::{Kind, LeafBuf};
+use crate::cluster::leaf::{Kind, Leaf, LeafBuf};
 use crate::cluster_tree::Step;
 use crate::error_codes::code::{IllegalOperation, MigrationFailed};
 use crate::libstdcxx::LocalVec;
@@ -255,11 +255,11 @@ enum LinkCount {
 }
 
 /// Counts the links to the objects of a cluster in `counts`. `leaf` is an unattached `ArrayInteger`.
-fn count_incoming_links(t: &Table, cluster: &Cluster, leaf: &ArrayCell, counts: &mut [LinkCount]) {
+fn count_incoming_links(t: &Table, cluster: &Cluster, leaf: Leaf<'_>, counts: &mut [LinkCount]) {
     for col_key in t.backlink_columns() {
-        // SAFETY: the `ArrayPayload` of the leaf follows its `Array`. An array of backlinks has
-        // refs and tagged integers.
-        unsafe { cluster.init_leaf(col_key, leaf.as_ptr().0.add(L::Array_SIZE)) }; // Throws
+        // SAFETY: an array of backlinks has refs and tagged integers.
+        unsafe { cluster.init_leaf(col_key, leaf) }; // Throws
+        let leaf = leaf.array();
         // SAFETY: the array is attached.
         if unsafe { leaf.as_ptr().width() } == 0 {
             continue; // No links from this column
@@ -307,8 +307,8 @@ pub extern "C-unwind" fn set_embedded(t: &Table, embedded: u32, handle_backlinks
     }
 
     let mut buf = LeafBuf::new();
-    // SAFETY: the leaf stays in place, and starts with its `Array`.
-    let leaf = unsafe { &*buf.construct(Kind::Int, t.allocator()).as_ptr().cast::<ArrayCell>() };
+    // SAFETY: the leaf stays in place.
+    let leaf = unsafe { buf.construct(Kind::Int, t.allocator()) };
     let mut counts = LocalVec::new();
     // The objects that cannot be embedded as they are.
     let mut orphans = LocalVec::new();
