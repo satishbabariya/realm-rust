@@ -31,7 +31,6 @@ use crate::index_string::StringIndex;
 use crate::libstdcxx::{StdVec, VecCell};
 use crate::replication::Replication;
 use crate::spec::Spec;
-pub(crate) use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
 use crate::types::TableRef;
 
 pub(crate) mod aggregates;
@@ -484,6 +483,18 @@ pub(crate) fn data_type_name(data_type: i32) -> &'static core::ffi::CStr {
 // ---------------------------------------------------------------------------
 // Construction and destruction
 // ---------------------------------------------------------------------------
+
+/// `Allocator::get_instance_version()`: the relaxed atomic counter.
+///
+/// # Safety
+/// `this` must be a live `Allocator`.
+unsafe fn allocator_get_instance_version(this: *const u8) -> u64 {
+    // SAFETY: same contract. The counter is an aligned `AtomicU64` there.
+    unsafe {
+        (*this.add(crate::abi::layout::Allocator_m_instance_versioning_counter).cast::<core::sync::atomic::AtomicU64>())
+            .load(core::sync::atomic::Ordering::Relaxed)
+    }
+}
 
 /// `Table::Table(Replication* const* repl, Allocator& alloc)`
 ///

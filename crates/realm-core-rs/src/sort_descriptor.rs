@@ -15,10 +15,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-pub(crate) mod cxx;
-
-pub(crate) use cxx::{eck_get_description_state};
-
 use core::cell::RefCell;
 use core::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};

@@ -303,7 +303,6 @@ pub struct OptI64 {
 }
 
 impl OptI64 {
-    pub const NONE: OptI64 = OptI64 { v: 0, engaged: false };
     pub const fn some(v: i64) -> OptI64 {
         OptI64 { v, engaged: true }
     }

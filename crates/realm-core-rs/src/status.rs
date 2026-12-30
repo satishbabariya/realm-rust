@@ -89,6 +89,11 @@ impl Status {
         self.0.is_null()
     }
 
+    /// `code()`: `ErrorCodes::OK` (0) if this is OK.
+    pub(crate) fn code(&self) -> i32 {
+        self.info().map_or(0, |info| info.code)
+    }
+
     /// `reason()`, or `None` if this is OK.
     pub(crate) fn reason(&self) -> Option<&[u8]> {
         self.info().map(|info| info.reason.as_bytes())

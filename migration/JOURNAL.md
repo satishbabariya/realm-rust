@@ -7834,9 +7834,36 @@ and compared the description, the count, the results and the error. Some of its 
   many bytes as the text has.
 - A query without conditions has no condition to ask for the best one. Every row matches then.
 - An index on a column gives the matches of `==` at once (`All::take_indexed`), but only when that condition has the lowest cost.
-- `ExpressionNode` and the path of a full text search still hold C++ objects: `Expression` and `LinkMap`.
+- `ExpressionNode` and the path of a full text search hold the Rust `Expression` and `LinkMap` of the next section.
 
 The layouts of the replaced classes are gone from `abi/layout.rs` and from the layout probe.
+
+## The expressions of a query are Rust types
+
+`expr/` replaces the C++ objects of `query_expression.hpp` that the parser made (`parser/qe`, `query_expression/`, about 31,000
+lines with their function tables). A `Subexpr` gives the values of an object into `Values`; an `Expression` is what
+`ExpressionNode` asks for the first match. The driver holds a `Box<dyn Subexpr>` and asks it what it is with `class()`,
+`as_property()`, `as_column_list()` and `as_sub_columns()`, or downcasts it, where C++ has `dynamic_cast`.
+
+- Several C++ classes are slices of others: `ColumnListSize`, `ColumnListElementLength` and `CollectionColumnAggregate` copy only
+  the `ColumnsCollection<T>` part of a `Columns<Lst<Mixed>>` or `Columns<Dictionary>`, so their description has no path.
+  `Collection::sliced()` does the same. `ColumnsCollection<Mixed>` is also what a list of `Mixed` and a dictionary are.
+- `Compare` changes its constant operand: it sorts the values, makes them unique, and for an ordered comparison of a list keeps one.
+  So `find_first` takes `&mut self`.
+- `Average` adds in `double` for each element, `Sum<int>` wraps, and `Sum` and `Average` of `Mixed` add in `Decimal128`. A list is
+  walked with a 32-bit index, as in C++.
+- A subquery copies its query twice, as C++ does (argument and member): a copy turns the order of the values of `IN` around.
+- An empty `SerialisationState` for the text of an aggregate of linked objects and of `GEOWITHIN` is built by
+  `text::with_empty_state`; the group stays null there, as in C++.
+- The full-text node and the link maps of the expressions now share `expr::LinkMap`, so no C++ `LinkMap` is left.
+- `QueryCtrlBlock::path_only_unary_keys` starts false, so the values of a path are those of a list unless the path has only
+  keys (`init_path`). With true, `dm.@values IN {..}` compared one by one and matched every object.
+- `Columns<Dictionary>` is a `ColumnsCollection<Mixed>`: its type is `Mixed` whatever its values are. With the type of the
+  values, an argument of another type was refused ("Cannot compare argument $0 ... to a int").
+- A copy of a constant list shares the texts of its values. `Compare` sorts the values in place, so a copy that pointed each value
+  to its own copy of the text by index gave a value the text of another (`links.b == ANY {'true', 'x', false}` after a count).
+- A dictionary that `with_ref` attaches has no owner, so `len()` and `for_each_string_key` see it as empty; `@keys` reads the
+  tree of keys of its top array directly, as C++ does.
 
 ## The leaves of a cluster are Rust types
 

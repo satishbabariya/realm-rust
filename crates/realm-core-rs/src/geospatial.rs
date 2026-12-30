@@ -15,11 +15,10 @@ pub(crate) use self::s2_logger::release_loggers;
 use crate::throw::{Class, throw_foreign};
 use core::cell::UnsafeCell;
 use core::ffi::CStr;
-use core::mem::{offset_of, ManuallyDrop, MaybeUninit};
+use core::mem::{offset_of, ManuallyDrop};
 
 use s2::{PolygonBox, Region, S2Loop, S2Point, S2Polygon};
 
-use crate::error::noexcept;
 use crate::abi::layout as L;
 use crate::collection_parent::elem::F64;
 use crate::cxx::with_string;
@@ -28,10 +27,9 @@ use crate::libstdcxx::{CxxBox, LocalVec, Movable, StdString, StdVec};
 use crate::lst::Lst;
 use crate::obj::{get_t_string as obj_get_string, Obj};
 use crate::status::Status;
-use crate::table::{Table, COLKEY_NULL};
 use crate::printable::Print;
 use crate::to_string::{format_into, with_built_string, with_format, OStream};
-use crate::types::{Printable, StringData};
+use crate::types::{Printable};
 
 // ---------------------------------------------------------------------------
 // The shapes
@@ -181,33 +179,6 @@ impl GeoBox {
         polygon
     }
 
-}
-
-/// A C++ `std::optional<T>`.
-#[repr(C)]
-pub struct Optional<T: Copy> {
-    value: MaybeUninit<T>,
-    engaged: bool,
-}
-
-impl<T: Copy> Optional<T> {
-    fn get(&self) -> Option<T> {
-        // SAFETY: there is a value if the flag is set.
-        self.engaged.then(|| unsafe { self.value.assume_init() })
-    }
-
-    /// # Safety
-    /// `this` must be writable. The bytes of a missing value are not written.
-    unsafe fn write(this: *mut Self, value: Option<T>) -> *mut Self {
-        // SAFETY: same contract.
-        unsafe {
-            (&raw mut (*this).engaged).write(value.is_some());
-            if let Some(value) = value {
-                (&raw mut (*this).value).write(MaybeUninit::new(value));
-            }
-        }
-        this
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -383,6 +354,22 @@ impl Geospatial {
     }
 }
 
+impl Clone for Geospatial {
+    /// `Geospatial(const Geospatial&)`: the shape, without the region.
+    fn clone(&self) -> Self {
+        match self.visit() {
+            Shape::Invalid => Self::from_point(None),
+            Shape::Point(point) => Self::from_point(Some(*point)),
+            Shape::Box(r#box) => Self::of_box(r#box.lo, r#box.hi),
+            Shape::Polygon(polygon) => Self::of_polygon(polygon.rings().iter().map(StdVec::as_slice)), // Throws
+            Shape::Circle(circle) => Self::of_circle(circle.center, circle.radius_radians),
+        }
+    }
+}
+
+impl Geospatial {
+}
+
 impl Drop for Geospatial {
     fn drop(&mut self) {
         *self.region.get_mut() = None;
@@ -525,7 +512,7 @@ fn parse_polygon(polygon: &GeoPolygon, out: &mut S2Polygon) -> Result<(), Status
 
 impl GeoRegion {
     /// `GeoRegion(const Geospatial&)`
-    fn new(geo: &Geospatial) -> Self {
+    pub(crate) fn new(geo: &Geospatial) -> Self {
         let failed = |status| GeoRegion { region: None, status };
         // Throws
         match geo.visit() {
@@ -550,8 +537,13 @@ impl GeoRegion {
         GeoRegion { region: Some(region.into_region()), status }
     }
 
+    /// `get_conversion_status()`
+    pub(crate) fn status(&self) -> &Status {
+        &self.status
+    }
+
     /// `contains(point)`
-    fn contains(&self, point: Option<GeoPoint>) -> bool {
+    pub(crate) fn contains(&self, point: Option<GeoPoint>) -> bool {
         let (Some(point), Some(region), true) = (point, &self.region, self.status.is_ok()) else { return false };
         let place = s2::LatLng::from_degrees(point.latitude, point.longitude);
         place.is_valid() && region.contains(&place.to_point())
@@ -569,13 +561,6 @@ impl Drop for GeoRegion {
 // Links to embedded objects with a point
 // ---------------------------------------------------------------------------
 
-/// The key of the column with this name, or [`COLKEY_NULL`].
-fn column_key(table: &Table, name: &[u8]) -> i64 {
-    table.column_key(StringData { data: name.as_ptr(), size: name.len() })
-}
-const TYPE_COL: &[u8] = b"type";
-const COORDS_COL: &[u8] = b"coordinates";
-
 /// `type_is_valid(str)`: whether the type of an object is `Point`, in any case.
 ///
 /// # Safety
@@ -589,7 +574,7 @@ unsafe fn is_point(obj: &Obj, type_col: i64) -> bool {
 ///
 /// # Safety
 /// The columns must be one of strings and one of lists of doubles in the table of the object.
-unsafe fn read_point(obj: &Obj, type_col: i64, coords_col: i64) -> Option<GeoPoint> {
+pub(crate) unsafe fn read_point(obj: &Obj, type_col: i64, coords_col: i64) -> Option<GeoPoint> {
     // SAFETY: same contract.
     if !unsafe { is_point(obj, type_col) } {
         return None;
@@ -608,76 +593,10 @@ unsafe fn read_point(obj: &Obj, type_col: i64, coords_col: i64) -> Option<GeoPoi
 // The C++ names
 // ---------------------------------------------------------------------------
 
-/// `Geospatial::Type Geospatial::get_type() const noexcept`
-pub extern "C" fn geospatial_get_type(this: &Geospatial) -> u8 {
-    this.index as u8
-}
-/// `~Geospatial()` for callers that have untyped storage.
-///
-/// # Safety
-/// `this` must be a value that is not used again.
-pub(crate) unsafe fn geospatial_destroy(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { this.cast::<Geospatial>().drop_in_place() }
-}
 impl Print for Geospatial {
     fn print(&self, out: &mut OStream) {
         Geospatial::print(self, out); // Throws
     }
-}
-
-/// `GeoRegion::GeoRegion(const Geospatial&)`
-///
-/// # Safety
-/// `this` must be writable.
-pub unsafe fn geo_region_c1(this: *mut GeoRegion, geo: &Geospatial) {
-    // SAFETY: same contract.
-    unsafe { this.write(GeoRegion::new(geo)) } // Throws
-}
-/// `~GeoRegion()`
-///
-/// # Safety
-/// `this` must be a region that is not used again.
-pub unsafe fn geo_region_d1(this: *mut GeoRegion) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-/// `bool GeoRegion::contains(const std::optional<GeoPoint>&) const noexcept`
-pub fn geo_region_contains(this: &GeoRegion, point: &Optional<GeoPoint>) -> bool {
-    noexcept(|| this.contains(point.get()))
-}
-/// `Status GeoRegion::get_conversion_status() const noexcept`
-///
-/// # Safety
-/// `ret` must be writable.
-pub unsafe extern "C" fn geo_region_get_conversion_status(ret: *mut Status, this: &GeoRegion) -> *mut Status {
-    // SAFETY: same contract.
-    unsafe { ret.write(this.status.clone()) };
-    ret
-}
-
-/// `ColKey Table::get_column_key(StringData name) const`
-///
-/// # Safety
-/// `table` must be an attached table, and the name must be readable.
-pub unsafe extern "C" fn table_get_column_key(table: *const u8, name: StringData) -> i64 {
-    // SAFETY: same contract.
-    unsafe { Table::from_ptr(table) }.column_key(name)
-}
-/// `std::optional<GeoPoint> Geospatial::point_from_obj(const Obj&, ColKey type_col, ColKey coords_col)`
-///
-/// # Safety
-/// `ret` must be writable. The columns must be of the types for a point, or null to find them.
-pub unsafe fn geospatial_point_from_obj(
-    ret: *mut Optional<GeoPoint>,
-    obj: &Obj,
-    type_col: i64,
-    coords_col: i64,
-) -> *mut Optional<GeoPoint> {
-    let find = |col, name| if col == COLKEY_NULL { column_key(obj.table(), name) } else { col };
-    let (type_col, coords_col) = (find(type_col, TYPE_COL), find(coords_col, COORDS_COL)); // Throws
-    // SAFETY: same contract.
-    unsafe { Optional::write(ret, read_point(obj, type_col, coords_col)) } // Throws
 }
 
 impl Print for GeoPoint {

@@ -1,9 +1,10 @@
 //! `.@size`, `.@type` and the aggregates like `.@max`.
 
-use super::columns::{link_count, unary};
-use super::subexpr::{vtable, ExprClass, Subexpr};
+use super::columns::link_count;
+use super::subexpr::Subexpr;
 use super::*;
-use crate::abi::array::vtable_fn;
+use crate::expr::operators::{SizeOf, SizeOperator, TypeOfValueOperator};
+use crate::expr::ColumnsOf;
 use crate::parser::syntax::{AggregateOp, PostOp, Property};
 
 /// `TypeOfValue::ObjectLink`
@@ -23,72 +24,55 @@ impl PostOp {
 
 fn size_of(property: Subexpr) -> Option<Subexpr> {
     if let Some(links) = property.link_column() {
-        return Some(link_count(&links)); // Throws
+        return Some(link_count(links)); // Throws
     }
-    if let Some(list) = property.cast(ExprClass::ColumnListBase) {
-        type Size = unsafe extern "C-unwind" fn(*mut [*mut u8; 2], *mut u8) -> *mut [*mut u8; 2];
-        let mut size = [core::ptr::null_mut(); 2];
-        // SAFETY: the object is a `ColumnListBase`. Its function returns a `SizeOperator<Int>`, which is a pointer to
-        // the vtable and its operand. The new operator takes the operand.
-        return Some(unsafe {
-            vtable_fn::<Size>(list, 0)(&mut size, list); // Throws
-            unary(vtable!("_ZTVN5realm12SizeOperatorIlEE"), Subexpr::from_raw(size[1]))
-        });
+    if let Some(list) = property.0.as_column_list() {
+        return Some(Subexpr(list.size())); // Throws
     }
-    let vtable = if property.is(ExprClass::ColumnsString) {
-        vtable!("_ZTVN5realm12SizeOperatorINS_10StringDataEEE")
-    } else if property.is(ExprClass::ColumnsBinary) {
-        vtable!("_ZTVN5realm12SizeOperatorINS_10BinaryDataEEE")
-    } else if property.is(ExprClass::ColumnsMixed) {
-        vtable!("_ZTVN5realm12SizeOperatorINS_5MixedEEE")
+    let of = if property.is_columns(ColumnsOf::String) || property.is_columns(ColumnsOf::Binary) {
+        SizeOf::Data
+    } else if property.is_columns(ColumnsOf::Mixed) {
+        SizeOf::Mixed
     } else {
         return None;
     };
-    // SAFETY: this is the operator for the operand.
-    Some(unsafe { unary(vtable, property) })
+    Some(Subexpr::new(SizeOperator::new(of, property.into_box())))
 }
 
 fn type_of(property: Subexpr) -> Option<Subexpr> {
-    if property.is(ExprClass::ColumnsMixed) || property.is(ExprClass::ColumnsCollectionMixed) {
-        // SAFETY: this is the operator for the operand.
-        return Some(unsafe { unary(vtable!("_ZTVN5realm19TypeOfValueOperatorINS_5MixedEEE"), property) });
+    if property.is_columns(ColumnsOf::Mixed) || property.is_collection_of_mixed() {
+        return Some(Subexpr::new(TypeOfValueOperator::new(property.into_box())));
     }
     if let Some(property) = property.obj_property() {
         let column = property.column.unwrap_or(crate::table::COLKEY_NULL);
         return Some(Subexpr::of_type(crate::query_value::from_col_key(column))); // Throws
     }
-    property.is(ExprClass::ColumnsLink).then(|| Subexpr::of_type(OBJECT_LINK))
+    property.is_columns(ColumnsOf::Link).then(|| Subexpr::of_type(OBJECT_LINK))
 }
 
 /// `AggrNode::aggregate(property)`
 pub(super) fn aggregate(op: AggregateOp, property: &Subexpr) -> Subexpr {
-    // The virtual functions for the aggregates have the order of `AggregateOp`.
-    let (object, slot) = match property.cast(ExprClass::ColumnListBase) {
-        Some(list) => (Some(list), 0x10),
-        None => (property.cast(ExprClass::SubColumnBase), 0),
-    };
-    let result = object.and_then(|object| {
-        // SAFETY: the object has these functions.
-        unsafe { call_for_expression(object, slot + 8 * op as usize) } // Throws
-    });
-    result.unwrap_or_else(|| {
+    let result = if let Some(list) = property.0.as_column_list() {
+        match op {
+            AggregateOp::Max => list.max_of(),
+            AggregateOp::Min => list.min_of(),
+            AggregateOp::Sum => list.sum_of(),
+            AggregateOp::Avg => list.avg_of(),
+        }
+    } else if let Some(sub) = property.0.as_sub_columns() {
+        match op {
+            AggregateOp::Max => sub.max_of(),
+            AggregateOp::Min => sub.min_of(),
+            AggregateOp::Sum => sub.sum_of(),
+            AggregateOp::Avg => sub.avg_of(),
+        }
+    } else {
+        None
+    }; // Throws
+    result.map(Subexpr).unwrap_or_else(|| {
         let fmt = c"Cannot use aggregate '%1' for this type of property";
         throw_fmt(QueryError::Query, fmt, &[Printable::bytes(op.text())])
     })
-}
-
-/// Calls a virtual function that returns a `std::unique_ptr<Subexpr>`, which can be null.
-///
-/// # Safety
-/// The object must have such a function in this place of its vtable.
-pub(super) unsafe fn call_for_expression(object: *mut u8, slot: usize) -> Option<Subexpr> {
-    type Function = unsafe extern "C-unwind" fn(*mut *mut u8, *mut u8) -> *mut *mut u8;
-    let mut expression = core::ptr::null_mut();
-    // SAFETY: same contract.
-    unsafe {
-        vtable_fn::<Function>(object, slot)(&mut expression, object); // Throws
-        (!expression.is_null()).then(|| Subexpr::from_raw(expression))
-    }
 }
 
 impl Driver<'_> {

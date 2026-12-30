@@ -543,6 +543,21 @@ impl Dictionary {
         self.with_new_tree::<StrE>(TOP_KEYS, |keys| unsafe { keys.for_each(|key, _| f(StrE::to_mixed(key))) })
     }
 
+    /// As [`for_each_string_key`](Self::for_each_string_key), for a dictionary that [`with_ref`](Self::with_ref)
+    /// attached: it has no owner to update from.
+    ///
+    /// # Safety
+    /// As for `for_each_string_key`.
+    pub(crate) unsafe fn for_each_string_key_attached(&self, mut f: impl FnMut(Mixed)) {
+        let r#ref = self.top().get_ref(TOP_KEYS);
+        // SAFETY: same contract. The keys of such a dictionary are strings, in the tree of this slot.
+        unsafe {
+            with_tree::<StrE, _>(self.base().allocator(), |tree| base_init_from_ref(tree, r#ref), |keys| {
+                keys.for_each(|key, _| f(StrE::to_mixed(key)))
+            })
+        } // Throws
+    }
+
     fn check_index(&self, message: &CStr, ndx: usize) {
         let len = self.len(); // Throws
         if ndx >= len {

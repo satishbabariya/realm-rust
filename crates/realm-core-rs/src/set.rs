@@ -99,18 +99,6 @@ fn resort_range<E: SetElem>(set: &Set<E>, start: usize, end: usize) {
     }
 }
 
-/// `std::sort(first, last, comp)`.
-///
-/// # Safety
-/// `[first, last)` must be a range of elements that nothing else uses.
-pub(crate) unsafe fn cxx_sort<T: Copy, F: Fn(&T, &T) -> bool>(first: *mut T, last: *mut T, comp: &F) {
-    if first != last {
-        // SAFETY: same contract.
-        let range = unsafe { core::slice::from_raw_parts_mut(first, last.offset_from(first) as usize) };
-        crate::std_sort::sort(range, comp);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The sets with links
 

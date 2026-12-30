@@ -22,19 +22,15 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::mem::MaybeUninit;
-
-use crate::abi::array::{destroy_deep_ref, translate, ArrayPtr};
+use crate::abi::array::{destroy_deep_ref, ArrayPtr};
 use crate::abi::layout as L;
-use crate::bplustree::base_size_from_header;
-use crate::int_tree::BTree;
 
 /// What an element of the array says about an object's incoming links.
 #[derive(Clone, Copy)]
 enum Backlinks {
     None,
-    /// The key of the one object that links here.
-    One(i64),
+    /// One object links here.
+    One,
     /// The ref of a tree with the keys of two or more.
     Many(usize),
 }
@@ -45,7 +41,7 @@ impl Backlinks {
         let value = value as u64;
         match value {
             0 => Backlinks::None,
-            _ if value & 1 != 0 => Backlinks::One((value >> 1) as i64),
+            _ if value & 1 != 0 => Backlinks::One,
             _ => Backlinks::Many(value as usize),
         }
     }
@@ -69,42 +65,5 @@ pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
             destroy_deep_ref(r#ref, a.alloc_ptr());
         }
         a.erase(ndx); // Throws
-    }
-}
-
-/// `size_t ArrayBacklink::get_backlink_count(size_t ndx) const`
-///
-/// # Safety
-/// As for [`add`].
-pub unsafe extern "C" fn get_backlink_count(this: *const u8, ndx: usize) -> usize {
-    let a = array(this);
-    // SAFETY: the ref is that of a tree in the array's allocator.
-    unsafe {
-        match Backlinks::decode(a.get(ndx)) {
-            Backlinks::None => 0,
-            Backlinks::One(_) => 1,
-            Backlinks::Many(r#ref) => base_size_from_header(translate(a.alloc_ptr(), r#ref)),
-        }
-    }
-}
-
-/// `ObjKey ArrayBacklink::get_backlink(size_t ndx, size_t index) const`
-///
-/// # Safety
-/// As for [`add`], and `index` must be less than the backlink count of `ndx`.
-pub unsafe fn get_backlink(this: *const u8, ndx: usize, index: usize) -> i64 {
-    let a = array(this);
-    // SAFETY: as in `add`.
-    unsafe {
-        match Backlinks::decode(a.get(ndx)) {
-            Backlinks::None => unreachable!("no index is less than a count of 0"),
-            Backlinks::One(key) => key,
-            Backlinks::Many(r#ref) => {
-                let mut buf = MaybeUninit::uninit();
-                let list = BTree::construct(&mut buf, a.alloc_ptr());
-                list.init_from_ref(r#ref);
-                list.get(index)
-            }
-        }
     }
 }

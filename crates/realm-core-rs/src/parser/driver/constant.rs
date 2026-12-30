@@ -2,7 +2,7 @@
 
 use super::condition::{describe_link, is_numeric};
 use super::args::{mixed_of_bytes, parse_number};
-use super::subexpr::{ExprClass, Subexpr};
+use super::subexpr::Subexpr;
 use super::values::ValueKind;
 use super::*;
 use crate::abi::decimal::Decimal128;
@@ -313,7 +313,7 @@ impl Driver<'_> {
         let type_of = |element| {
             let constant = self.constant(element, TYPE_OF_VALUE); // Throws
             match constant.values() {
-                Some(&[value, ..]) if constant.is(ExprClass::ValueOfType) => value,
+                Some(&[value, ..]) if constant.is_type_of_value() => value,
                 _ => {
                     let fmt = c"Invalid constant inside constant list: %1";
                     throw_fmt(QueryError::Query, fmt, &[Printable::bytes(&constant.description())])

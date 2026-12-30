@@ -4,7 +4,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 pub(crate) mod cond;
-pub(crate) mod leaf;
 pub(crate) mod state;
 pub(crate) mod nodes;
 pub(crate) mod q;

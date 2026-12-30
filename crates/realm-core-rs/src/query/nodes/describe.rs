@@ -25,6 +25,13 @@ impl<'s> Description<'s> {
         self.text.extend_from_slice(text);
     }
 
+    /// Calls `f` with the state, as the expressions have it.
+    pub(crate) fn with_state<R>(&mut self, f: impl FnOnce(&mut crate::expr::State) -> R) -> R {
+        // SAFETY: the state is alive, and only the state of `f` uses it while `f` runs.
+        let mut state = unsafe { crate::expr::State::from_ptr((&raw mut *self.state).cast()) };
+        f(&mut state) // Throws
+    }
+
     /// Writes the string that `construct` constructs. It also gets the state.
     ///
     /// # Safety

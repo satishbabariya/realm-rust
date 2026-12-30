@@ -1,18 +1,14 @@
 //! Properties: `PathNode`, `PropertyNode` and `SubqueryNode`.
 
-use super::aggregates::call_for_expression;
 use super::columns::select;
 use super::link_chain::LinkChain;
-use super::subexpr::{ExprClass, Subexpr};
+use super::subexpr::Subexpr;
 use super::*;
 use crate::col_key::col_type;
 use crate::parser::syntax::{ConditionId, Path, Property, Quantifier};
 use crate::path_element::PathElement;
 use crate::table::columns::get_opposite_column;
 use crate::types::{data_type, TableRef};
-
-/// `ColumnListBase::get_element_length()`
-const GET_ELEMENT_LENGTH: usize = 8;
 
 /// Throws an error whose last value is the item.
 fn throw_for_item(fmt: &CStr, values: &[Printable], item: &PathItem) -> ! {
@@ -188,8 +184,7 @@ impl<'a> Driver<'a> {
         let (mut chain, _) = self.follow(path, quantifier); // Throws
         let Some(PathItem::Key(name)) = path.items.last() else { return None };
         let list = chain.column(name, false)?; // Throws
-        // SAFETY: the object is a `ColumnListBase`, which has this function.
-        list.cast(ExprClass::ColumnListBase).and_then(|list| unsafe { call_for_expression(list, GET_ELEMENT_LENGTH) })
+        list.0.as_column_list().and_then(|list| list.element_length()).map(Subexpr) // Throws
     }
 
     /// `SubqueryNode::visit`

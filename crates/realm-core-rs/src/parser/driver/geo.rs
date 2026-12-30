@@ -1,12 +1,10 @@
 //! `GeoWithinNode::visit`: links to places in an area.
 
-use core::mem::MaybeUninit;
-
 use super::args::{parse_number, Argument};
 use super::*;
 use crate::error::catch;
 use crate::geospatial::{GeoPoint, Geospatial};
-use crate::parser::qe::geo_cmp::columns_link_geo_within;
+use crate::expr::geo::GeoWithinCompare;
 use crate::parser::syntax::{Area, Condition, Point, Property};
 use crate::types::data_type;
 
@@ -64,13 +62,9 @@ impl Driver<'_> {
             Area::Argument(argument) => self.area_argument(parse_number(&argument[1..])), // Throws
             area => area.shape().expect("this is not an argument"),
         };
-        let mut shape = core::mem::ManuallyDrop::new(shape);
-        let mut query = MaybeUninit::<Query>::uninit();
-        // SAFETY: this constructs the query. The shape is moved out.
-        unsafe {
-            columns_link_geo_within(query.as_mut_ptr().cast(), links.0, (&raw mut shape).cast()); // Throws
-            query.assume_init()
-        }
+        // `Columns<Link>::geo_within(bounds)`
+        let compare = GeoWithinCompare::new(links.link_map().clone(), shape, crate::expr::Subexpr::get_comparison_type(links)); // Throws
+        Query::of_expression(Box::new(compare)) // Throws
     }
 
     /// The shape for an argument, which must have an area.

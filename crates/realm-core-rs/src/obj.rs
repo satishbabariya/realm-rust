@@ -31,7 +31,7 @@ pub(crate) use crate::table::objects::get_primary_key as table_get_primary_key;
 use crate::table::objects::{remove_object as table_remove_object,
 };
 pub(crate) use crate::table_ref::const_table_ref_bool as tref_bool;
-pub use crate::types::{ObjLink, OptBool, OptI64, TableRef};
+pub use crate::types::{ObjLink, TableRef};
 pub(crate) use crate::table::columns::{
     get_collection_type as table_get_collection_type,
     get_opposite_table as table_get_opposite_table,

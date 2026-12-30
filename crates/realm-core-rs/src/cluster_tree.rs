@@ -492,18 +492,6 @@ impl ClusterTree {
         self.root().remove_column(col_key) // Throws
     }
 
-    /// `set_spec(ArrayPayload&, ColKey::Idx)`: tells the accessor of a leaf of strings about the column. The
-    /// tree of an old dictionary has no table.
-    ///
-    /// # Safety
-    /// `leaf` must be a constructed `ArrayString`, and the table must have the column.
-    pub(crate) unsafe fn set_spec(&self, leaf: *mut u8, col_ndx: usize) {
-        if let Some(table) = self.owner() {
-            // SAFETY: same contract.
-            unsafe { crate::array_string::set_spec(leaf, table.spec_ptr(), table.leaf_ndx2spec_ndx(col_ndx)) }
-        }
-    }
-
     // --- All clusters -------------------------------------------------------------
 
     /// `traverse(func)`: calls `visit` for each cluster, until it says to stop. Returns whether it did.

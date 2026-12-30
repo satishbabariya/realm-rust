@@ -1128,7 +1128,9 @@ struct Driver {
             "link != obj('a name of a class that is longer than the longest name that a class can have', 1)",
             "-nan < d", "+infinity > d", "d > ' 7'", "d == '1e3x'", "b == 'x'", "i == 010", "'1.5' < d", "s == 'a\\n'",
             "mixed > {1, 'a', null}", "NONE {1, 2} == li", "li IN li", "li == ls", "(i + 1) * -2 < d / 4 - i",
-            "s == 'x' SORT(s[0] ASC, )", "i > 0 LIMIT(1) LIMIT($0)", "link.link == NULL", "links.link.@count > 0"};
+            "s == 'x' SORT(s[0] ASC, )", "i > 0 LIMIT(1) LIMIT($0)", "link.link == NULL", "links.link.@count > 0",
+            // A copy of a query after a run, which has sorted the values of its constant list.
+            "links.b == ANY {'true', 'x', false}", "links.s == ANY {'gamma', 'alpha', 'beta'}"};
         std::printf("no text");
         report(bool(own(realm_query_parse(realm.get(), q, nullptr, 0, nullptr))));
         std::printf("no order");
@@ -1144,6 +1146,11 @@ struct Driver {
                 std::printf("\n  count");
                 if (report(realm_query_count(query.get(), &count)))
                     std::printf(" %zu", count);
+                // `find_all` copies the query, after the count has run it.
+                std::printf("\n  all");
+                auto all = own(realm_query_find_all(query.get()));
+                if (report(bool(all)))
+                    print_ids(all.get());
             }
             std::printf("\n");
         }

@@ -33,17 +33,15 @@ use core::marker::PhantomData;
 use core::mem::{offset_of, ManuallyDrop, MaybeUninit};
 use core::ops::Deref;
 use core::ptr::{self, NonNull};
-use core::slice;
 
 use crate::abi::array::{
     child_ref_in, construct_array_at, destroy_deep_ref, destroy_ref, header_at, translate, update_child_ref_in, vtable_fn, ArrayCell, LocalArray, MemRef,
-    OwnedNode, HEADER_SIZE,
+    OwnedNode,
 };
 use crate::abi::layout as L;
 use crate::cluster::leaf::{construct_at, Kind, Leaf};
 use crate::array_unsigned::UnsignedCell;
 use crate::cxx::{operator_delete, operator_new};
-use crate::format::Elements;
 
 const NPOS: usize = usize::MAX;
 const REALM_MAX_BPNODE_SIZE: usize = 1000;
@@ -1403,22 +1401,4 @@ pub unsafe fn base_init_from_ref(this: TreeRef<'_>, r#ref: usize) {
     this.put_root(new_root);
     this.invalidate_leaf_cache();
     this.set_len(this.root().tree_len());
-}
-
-/// `static size_t BPlusTreeBase::size_from_header(const char*)`
-///
-/// # Safety
-/// `header` must be that of a node of a tree.
-pub unsafe extern "C" fn base_size_from_header(header: *const u8) -> usize {
-    // SAFETY: same contract. The elements follow the header.
-    let elements = unsafe {
-        let node = header_at(header);
-        let (len, width) = (node.size(), node.width());
-        if !node.is_inner_bptree_node() {
-            return len;
-        }
-        let payload = slice::from_raw_parts(header.add(HEADER_SIZE), (len * width).div_ceil(8));
-        Elements::new(payload, width, len)
-    };
-    elements.get(elements.len() - 1) as usize >> 1
 }

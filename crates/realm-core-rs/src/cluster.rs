@@ -402,26 +402,6 @@ impl Cluster {
         }
     }
 
-    /// `init_leaf(ColKey, ArrayPayload*)`: attaches `leaf` to the leaf of a column. Throws if the table
-    /// does not have the column.
-    ///
-    /// # Safety
-    /// `leaf` must be of the class for the column. It is not used after the cluster changes in
-    /// another way.
-    pub(crate) unsafe fn init_leaf(&self, col_key: i64, leaf: leaf::Leaf<'_>) {
-        if let Some(table) = self.tree().owner() {
-            table.check_column(col_key); // Throws
-        }
-        let col_ndx = col_index(col_key);
-        let slot = col_ndx + FIRST_COLUMN;
-        // SAFETY: same contract.
-        unsafe {
-            leaf.set_spec(self.tree(), col_ndx);
-            leaf.init_from_ref(self.array.get_ref(slot));
-            leaf.set_parent(self.array.as_array_parent(), slot);
-        }
-    }
-
     /// The group of the table.
     fn group(&self) -> &crate::group::Group {
         self.table().parent_group().expect("the table is in a group")

@@ -376,20 +376,6 @@ pub unsafe extern "C" fn detach(this: *mut u8) {
     }
 }
 
-/// `void ArrayString::set_spec(Spec*, size_t) const`: what [`init_from_mem`] needs for an enum column.
-///
-/// # Safety
-/// `this` must be constructed, and `spec` be that of the table with this column. It must outlive the
-/// use of the accessor.
-pub(crate) unsafe fn set_spec(this: *mut u8, spec: *mut u8, col_ndx: usize) {
-    let repr = this.cast::<Repr>();
-    // SAFETY: same contract.
-    unsafe {
-        (*repr).spec = spec.cast();
-        (*repr).col_ndx = col_ndx;
-    }
-}
-
 /// `size_t ArrayString::size() const`
 ///
 /// # Safety
@@ -481,22 +467,6 @@ pub unsafe extern "C" fn get(this: *const u8, ndx: usize) -> StringData {
             Leaf::Medium(leaf) => bin_to_string(leaf.get(ndx)),
             Leaf::Big(leaf) => bin_to_string(leaf.get(ndx)),
             Leaf::Enum(a, values) => get(values, a.get(ndx) as usize),
-        }
-    }
-}
-
-/// `bool ArrayString::is_null(size_t) const`
-///
-/// # Safety
-/// As for [`get`].
-pub unsafe extern "C" fn is_null(this: *const u8, ndx: usize) -> bool {
-    // SAFETY: same contract; an enum leaf's elements are indexes of its values.
-    unsafe {
-        match Leaf::of(this) {
-            Leaf::Small(a) => short::is_null(a.0, ndx),
-            Leaf::Medium(leaf) => leaf.is_null(ndx),
-            Leaf::Big(leaf) => leaf.is_null(ndx),
-            Leaf::Enum(a, values) => is_null(values, a.get(ndx) as usize),
         }
     }
 }

@@ -313,20 +313,6 @@ pub unsafe extern "C" fn get_at(this: *const u8, ndx: usize, pos: *mut usize) ->
     }
 }
 
-/// `bool ArrayBinary::is_null(size_t) const`
-///
-/// # Safety
-/// As for [`get`].
-pub unsafe extern "C" fn is_null(this: *const u8, ndx: usize) -> bool {
-    // SAFETY: same contract.
-    unsafe {
-        match Leaf::of(this) {
-            Leaf::Small(leaf) => leaf.is_null(ndx),
-            Leaf::Big(leaf) => leaf.is_null(ndx),
-        }
-    }
-}
-
 /// `void ArrayBinary::erase(size_t)`
 ///
 /// # Safety
