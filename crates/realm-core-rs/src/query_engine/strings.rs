@@ -625,7 +625,7 @@ unsafe fn equal_base_construct(this: *mut u8, v: StringData, column: i64) {
         wr::<usize>(this, SB_LEAF_END, 0);
         (*pn(this)).condition_column_key = column;
         (*pn(this)).dt = 10.0f64;
-        wr::<u8>(ie(this), IE_SIZE, 0);
+        (*oiev(ie(this))).engaged = false;
         wr(this, 0, string_node_equal_base_vptr());
     }
 }

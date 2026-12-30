@@ -9,12 +9,35 @@ use crate::unicode::std_string_from_bytes;
 
 /// `col_type_String`
 const COL_TYPE_STRING: i64 = 2;
-pub(crate) const OR_CONDITIONS: usize = L::OrNode_m_conditions;
-const OR_START: usize = L::OrNode_m_start;
-const OR_LAST: usize = L::OrNode_m_last;
-const OR_WAS_MATCH: usize = L::OrNode_m_was_match;
-pub(crate) const OR_SIZE: usize = L::OrNode_SIZE;
-const _: () = assert!(OR_CONDITIONS == 112 && OR_START == 136 && OR_LAST == 160 && OR_WAS_MATCH == 184 && OR_SIZE == 224);
+/// `realm::OrNode`
+#[repr(C)]
+pub(crate) struct OrNode {
+    pub(crate) base: ParentNode,
+    /// `std::vector<std::unique_ptr<ParentNode>> m_conditions`
+    pub(crate) conditions: CxxVec<8>,
+    /// `std::vector<size_t> m_start`
+    start: StdVec<usize>,
+    /// `std::vector<size_t> m_last`
+    last: StdVec<usize>,
+    /// `std::vector<bool> m_was_match`
+    was_match: BitVec,
+}
+pub(crate) const OR_SIZE: usize = core::mem::size_of::<OrNode>();
+const _: () = {
+    use core::mem::offset_of;
+    assert!(offset_of!(OrNode, conditions) == L::OrNode_m_conditions);
+    assert!(offset_of!(OrNode, start) == L::OrNode_m_start);
+    assert!(offset_of!(OrNode, last) == L::OrNode_m_last);
+    assert!(offset_of!(OrNode, was_match) == L::OrNode_m_was_match);
+    assert!(OR_SIZE == L::OrNode_SIZE);
+};
+/// An `OrNode*` as a pointer to its typed fields.
+#[inline]
+pub(crate) fn orn(p: *const u8) -> *mut OrNode {
+    p.cast_mut().cast()
+}
+/// The bytes after the `ParentNode` base.
+const OR_MEMBERS: usize = core::mem::offset_of!(OrNode, conditions);
 
 extern "C" {
     #[link_name = "_ZTVN5realm6OrNodeE"]
@@ -34,7 +57,7 @@ pub(crate) fn or_vt() -> *const u8 {
 unsafe fn conditions<'a>(this: *mut u8) -> &'a mut CxxVec<8> {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        &mut *this.add(OR_CONDITIONS).cast::<CxxVec<8>>()
+        &mut (*orn(this)).conditions
     }
 }
 /// # Safety
@@ -49,12 +72,13 @@ unsafe fn cond_at(this: *mut u8, i: usize) -> *mut u8 {
 }
 /// # Safety
 ///
-/// `this` points to a live `OrNode`; `off` is one of its `std::vector<size_t>` members, not otherwise borrowed for `'a`.
+/// `this` points to a live `OrNode`, whose `m_start` and `m_last` are not otherwise borrowed for `'a`.
 #[inline]
-unsafe fn words<'a>(this: *mut u8, off: usize) -> &'a mut [usize] {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+unsafe fn starts_and_lasts<'a>(this: *mut u8) -> (&'a mut [usize], &'a mut [usize]) {
+    // SAFETY: the caller guarantees the pointers (see `# Safety`); the two vectors are distinct fields.
     unsafe {
-        (*this.add(off).cast::<StdVec<usize>>()).as_mut_slice()
+        let n = &mut *orn(this);
+        (n.start.as_mut_slice(), n.last.as_mut_slice())
     }
 }
 /// # Safety
@@ -64,7 +88,7 @@ unsafe fn words<'a>(this: *mut u8, off: usize) -> &'a mut [usize] {
 unsafe fn was_match<'a>(this: *mut u8) -> &'a mut BitVec {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        &mut *this.add(OR_WAS_MATCH).cast()
+        &mut (*orn(this)).was_match
     }
 }
 
@@ -78,7 +102,7 @@ pub(crate) unsafe fn or_construct(this: *mut u8, condition: *mut *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         parent_default_construct(this);
-        core::ptr::write_bytes(this.add(OR_CONDITIONS), 0, OR_SIZE - OR_CONDITIONS);
+        core::ptr::write_bytes(this.add(OR_MEMBERS), 0, OR_SIZE - OR_MEMBERS);
         wr(this, 0, or_vt());
         (*pn(this)).dt = 50.0f64;
         if !(*condition).is_null() {
@@ -99,8 +123,8 @@ unsafe fn or_members_destroy(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         was_match(this).free();
-        (*this.add(OR_LAST).cast::<StdVec<usize>>()).free();
-        (*this.add(OR_START).cast::<StdVec<usize>>()).free();
+        (*orn(this)).last.free();
+        (*orn(this)).start.free();
         let c = conditions(this);
         let n = c.len();
         for i in 0..n {
@@ -160,7 +184,7 @@ pub unsafe extern "C-unwind" fn or_node_clone(ret: *mut *mut u8, this: *const u8
         let p = crate::cxx::operator_new(OR_SIZE);
         let hg = HeapGuard(p, OR_SIZE);
         parent_node_c1(p, this);
-        core::ptr::write_bytes(p.add(OR_CONDITIONS), 0, OR_SIZE - OR_CONDITIONS);
+        core::ptr::write_bytes(p.add(OR_MEMBERS), 0, OR_SIZE - OR_MEMBERS);
         wr(p, 0, or_vt());
         let g = CtorGuard { this: p, dtor: |p| or_members_destroy(p) };
         let src = this.cast_mut();
@@ -209,8 +233,8 @@ unsafe fn reset_caches(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let n = conditions(this).len();
-        for off in [OR_START, OR_LAST] {
-            let cache = &mut *this.add(off).cast::<StdVec<usize>>();
+        for cache in [&raw mut (*orn(this)).start, &raw mut (*orn(this)).last] {
+            let cache = &mut *cache;
             cache.clear();
             cache.resize(n, 0); // Throws
         }
@@ -330,8 +354,7 @@ pub unsafe extern "C-unwind" fn or_node_find_first_local(this: *mut u8, start: u
         }
         let mut index = NPOS;
         for c in 0..conditions(this).len() {
-            let m_start = words(this, OR_START);
-            let m_last = words(this, OR_LAST);
+            let (m_start, m_last) = starts_and_lasts(this);
             if start < m_start[c] {
                 m_last[c] = 0;
                 was_match(this).set(c, false);
@@ -348,7 +371,7 @@ pub unsafe extern "C-unwind" fn or_node_find_first_local(this: *mut u8, start: u
             let f = parent_node_find_first(cond_at(this, c), fmax, end);
             // Re-borrow: find_first may not touch these vectors, but keep the
             // accesses fresh.
-            let m_last = words(this, OR_LAST);
+            let (_, m_last) = starts_and_lasts(this);
             was_match(this).set(c, f != NPOS);
             m_last[c] = if f == NPOS { end } else { f };
             if f != NPOS && index > m_last[c] {

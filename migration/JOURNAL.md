@@ -7227,3 +7227,12 @@ every offset is asserted with `offset_of!`. `table_view.rs` and `query/inline.rs
 with every offset asserted against the layout probe. `pn(p)` casts a node pointer of any class to its base fields. The
 `PN_*` byte offsets are gone. The subclasses keep their own offsets for now and get structs next. In `parser/` the
 `PN_*` names stand for the parser's `PathNode` and are not related.
+
+## NOT, OR and expression nodes and the index evaluator with typed fields (milestone 3, query side, step 3)
+
+`NotNode`, `ExpressionNode` (both in `query_engine.rs`) and `OrNode` (`query/or_node.rs`) are `#[repr(C)]` structs
+that start with `base: ParentNode`. `IndexEvaluator` and `std::optional<IndexEvaluator>` (`OptIndexEvaluator`, with the
+`engaged` flag after the 64 bytes) are structs too. `notn`, `exn`, `orn`, `iev` and `oiev` cast the pointers. Every
+offset is asserted. The `shared_ptr` of `m_index_matches` is two fields (`index_matches`, `index_matches_cb`), because
+the code sets and releases them separately. `OrNode` keeps `m_start`, `m_last` (`StdVec<usize>`) and `m_was_match`
+(`BitVec`) as libstdc++ types. They are allocated as C++ allocates them, so the allocation order does not change.
