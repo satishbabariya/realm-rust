@@ -11,6 +11,7 @@
 //! copy constructor copies these members and starts the per-cluster leaf
 //! state empty, which is also what the constructor leaves.
 
+use crate::table::Table;
 use super::cmp::*;
 use super::nodes::*;
 use super::*;
@@ -906,8 +907,9 @@ pub unsafe extern "C-unwind" fn link_aggr_node_visit(ret: *mut *mut u8, this: *m
 pub unsafe extern "C-unwind" fn parser_driver_translate(ret: *mut u8, this: *mut u8, link_chain: *const u8, identifier: *const u8) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let b = s_bytes(identifier);
-        crate::parser::keypath_mapping::kpm_translate_link_chain(ret, this.add(D_MAPPING), link_chain, b.len(), b.as_ptr());
+        let table = rd(link_chain, LCH_CURRENT);
+        let name = drv_mapping(this).translate(Table::from_ref(&table), s_bytes(identifier)); // Throws
+        std_string_from_bytes(ret, &name);
         ret
     }
 }

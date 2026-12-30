@@ -70,12 +70,10 @@ const SYM_YYEOF: i32 = 0;
 const SYM_YYERROR: i32 = 1;
 const SYM_YYUNDEF: i32 = 2;
 
-/// `ParserDriver`
-const DRV_RESULT: usize = 0x30;
-const DRV_ORDERING: usize = 0x38;
-const DRV_STORE: usize = 0xc8;
-const DRV_ERROR_STRING: usize = 0x108;
-const DRV_PARSE_ERROR: usize = 0x130;
+use crate::parser::driver::{
+    D_ERROR_STRING as DRV_ERROR_STRING, D_ORDERING as DRV_ORDERING, D_PARSE_ERROR as DRV_PARSE_ERROR,
+    D_PARSE_NODES as DRV_STORE, D_RESULT as DRV_RESULT,
+};
 
 const STR: usize = L::StdString_SIZE;
 const PE_SIZE: usize = L::PathElement_SIZE;

@@ -7773,6 +7773,29 @@ implements `Print`.
 - `terminate` takes `&CStr` and `&[Printable]`, and is safe to call. C++ reports to `std::cerr`, which also flushes stdout. The
   port does not flush that.
 
+## The arguments and the name mappings of a query are Rust types
+
+`Arguments` had a virtual function for each type, and three classes. Only two kinds are left, because all queries come from the C
+API: `Arguments::Given`, a slice of `realm_query_arg_t`, and `NotAllowed`, for the text of a shape that is itself an argument.
+`KeyPathMapping` has two `HashMap`s in place of the copy of `std::unordered_map` (`object_store/hashtable.rs`, which is gone).
+
+- The type of an argument is looked at late: a value with an unknown type is an error only where the query uses it.
+- An argument can never be a geospatial value or a typed link: `realm_value_t` has no shape, and the table of a link is dropped.
+- Loops of names (`Substitution loop detected`) cannot be made with `realm.h`: the schema is not valid if a public name is also the
+  name of a property.
+- `ParserDriver` is still a block of raw memory. The scanner and the parser had their own copies of its offsets; they use the ones
+  of `driver/mod.rs` now.
+
+## What a query does with its matches is one Rust type
+
+`QueryState` in `query/state.rs` replaces the C++ base class `QueryStateBase` and its derived classes with their function tables.
+
+- `Collect` says what happens with a match: count it, keep its key, add its value or keep the best value. One `match` does what the
+  virtual functions `match(size_t)` and `match(size_t, Mixed)` did, so the type information of the templates is gone.
+- The state knows the rows of the cluster (`set_rows`) and the leaf of the column that an aggregate reads. A node gives it only the
+  index of a row.
+- `aggregate_local` of a node has one implementation, so it is a plain function and its place in the function tables is empty.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of

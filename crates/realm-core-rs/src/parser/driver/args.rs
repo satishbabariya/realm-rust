@@ -1,40 +1,19 @@
-//! `query_parser::Arguments`, the anonymous `MixedArguments`, and
-//! `ParserDriver::get_arg_for_*`.
-
+//! The arguments of a query, and `ParserDriver::get_arg_for_*`.
 //!
-//! An "`Arguments`" in the `# Safety` sections is a live object of a class
-//! derived from `query_parser::Arguments`.
+//! C++ has a class `Arguments` with a virtual function for each type. The C API is the only one that gives arguments, so
+//! [`Arguments`] reads them from the array of its user.
 
-use crate::throw::Class;
-use crate::error::catch;
 use super::*;
 use crate::abi::decimal::Decimal128;
-use crate::obj::{mixed_int, mixed_key, mixed_link, mixed_null, mixed_string, mixed_timestamp, ObjLink};
+use crate::array_timestamp::Timestamp;
+use crate::c_api::conversion::{
+    from_capi, RealmValue, RLM_TYPE_BINARY, RLM_TYPE_BOOL, RLM_TYPE_DECIMAL128, RLM_TYPE_DICTIONARY, RLM_TYPE_DOUBLE,
+    RLM_TYPE_FLOAT, RLM_TYPE_INT, RLM_TYPE_LINK, RLM_TYPE_LIST, RLM_TYPE_NULL, RLM_TYPE_OBJECT_ID, RLM_TYPE_STRING,
+    RLM_TYPE_TIMESTAMP, RLM_TYPE_UUID,
+};
+use crate::obj::{mixed_int, mixed_key, mixed_null, mixed_string, mixed_timestamp};
 use crate::query::q_build::{ObjectIdArg, UuidArg};
-use crate::libstdcxx::StdVec;
-use crate::string_data::StringData;
-
-// `Arguments` virtual slots (from the vptr).
-pub(crate) const A_BOOL: usize = 0x10;
-pub(crate) const A_LONG: usize = 0x18;
-pub(crate) const A_FLOAT: usize = 0x20;
-pub(crate) const A_DOUBLE: usize = 0x28;
-pub(crate) const A_STRING: usize = 0x30;
-pub(crate) const A_BINARY: usize = 0x38;
-pub(crate) const A_TIMESTAMP: usize = 0x40;
-pub(crate) const A_OBJECT_INDEX: usize = 0x48;
-pub(crate) const A_OBJECTID: usize = 0x50;
-pub(crate) const A_DECIMAL: usize = 0x58;
-pub(crate) const A_UUID: usize = 0x60;
-pub(crate) const A_OBJLINK: usize = 0x68;
-pub(crate) const A_GEOSPATIAL: usize = 0x70;
-pub(crate) const A_LIST: usize = 0x78;
-pub(crate) const A_IS_NULL: usize = 0x80;
-pub(crate) const A_IS_LIST: usize = 0x88;
-pub(crate) const A_TYPE: usize = 0x90;
-pub(crate) const A_MIXED: usize = 0x98;
-/// `Arguments::m_count`
-const A_COUNT: usize = 8;
+use crate::types::StringData;
 
 pub(crate) const TYPE_INT: i32 = 0;
 pub(crate) const TYPE_BOOL: i32 = 1;
@@ -46,214 +25,177 @@ pub(crate) const TYPE_DOUBLE: i32 = 10;
 pub(crate) const TYPE_DECIMAL: i32 = 11;
 pub(crate) const TYPE_LINK: i32 = 12;
 pub(crate) const TYPE_OBJECTID: i32 = 15;
-pub(crate) const TYPE_TYPEDLINK: i32 = 16;
 pub(crate) const TYPE_UUID: i32 = 17;
+const TYPE_LIST: i32 = 19;
+const TYPE_DICTIONARY: i32 = 21;
 
-// Typed virtual calls on an `Arguments&`.
-/// # Safety
-///
-/// `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_bool(a: *mut u8, n: usize) -> bool {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, usize) -> bool>(a, A_BOOL)(a, n)
-    }
+/// `realm_query_arg_t`
+#[repr(C)]
+pub struct QueryArg {
+    nb_args: usize,
+    is_list: bool,
+    arg: *const RealmValue,
 }
-/// # Safety
+const _: () = assert!(size_of::<QueryArg>() == 0x18 && core::mem::offset_of!(QueryArg, arg) == 0x10);
+
+/// `std::vector<Mixed>::max_size()`.
+const MIXED_VEC_MAX: usize = isize::MAX as usize / size_of::<Mixed>();
+
+/// What a query string can use as `$0`, `$1`, ...
 ///
-/// `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_long(a: *mut u8, n: usize) -> i64 {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, usize) -> i64>(a, A_LONG)(a, n)
-    }
-}
-/// # Safety
-///
-/// `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_float(a: *mut u8, n: usize) -> f32 {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, usize) -> f32>(a, A_FLOAT)(a, n)
-    }
-}
-/// # Safety
-///
-/// `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_double(a: *mut u8, n: usize) -> f64 {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, usize) -> f64>(a, A_DOUBLE)(a, n)
-    }
-}
-/// # Safety
-///
-/// `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_string(a: *mut u8, n: usize) -> StringData {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, usize) -> StringData>(a, A_STRING)(a, n)
-    }
-}
-/// # Safety
-///
-/// `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_binary(a: *mut u8, n: usize) -> StringData {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, usize) -> StringData>(a, A_BINARY)(a, n)
-    }
-}
-/// # Safety
-///
-/// `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_timestamp(a: *mut u8, n: usize) -> crate::array_timestamp::Timestamp {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, usize) -> crate::array_timestamp::Timestamp>(a, A_TIMESTAMP)(a, n)
-    }
-}
-/// # Safety
-///
-/// `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_object_index(a: *mut u8, n: usize) -> i64 {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, usize) -> i64>(a, A_OBJECT_INDEX)(a, n)
-    }
-}
-/// # Safety
-///
-/// `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_objectid(a: *mut u8, n: usize) -> ObjectIdArg {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, usize) -> ObjectIdArg>(a, A_OBJECTID)(a, n)
-    }
-}
-/// # Safety
-///
-/// `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_decimal(a: *mut u8, n: usize) -> Decimal128 {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, usize) -> Decimal128>(a, A_DECIMAL)(a, n)
-    }
-}
-/// # Safety
-///
-/// `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_uuid(a: *mut u8, n: usize) -> UuidArg {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, usize) -> UuidArg>(a, A_UUID)(a, n)
-    }
-}
-/// # Safety
-///
-/// `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_objlink(a: *mut u8, n: usize) -> ObjLink {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, usize) -> ObjLink>(a, A_OBJLINK)(a, n)
-    }
-}
-/// `Geospatial geospatial_for_argument(n)` into `ret` (uninitialized).
-///
-/// # Safety
-///
-/// `ret` is storage for the returned value; `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_geospatial(ret: *mut u8, a: *mut u8, n: usize) {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) -> *mut u8>(a, A_GEOSPATIAL)(ret, a, n);
-    }
-}
-/// `std::vector<Mixed> list_for_argument(n)` into `ret` (uninitialized).
-///
-/// # Safety
-///
-/// `ret` is storage for the returned value; `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_list(ret: *mut CxxVec<24>, a: *mut u8, n: usize) {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut CxxVec<24>, *mut u8, usize) -> *mut CxxVec<24>>(a, A_LIST)(ret, a, n);
-    }
-}
-/// # Safety
-///
-/// `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_is_null(a: *mut u8, n: usize) -> bool {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, usize) -> bool>(a, A_IS_NULL)(a, n)
-    }
-}
-/// # Safety
-///
-/// `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_is_list(a: *mut u8, n: usize) -> bool {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, usize) -> bool>(a, A_IS_LIST)(a, n)
-    }
-}
-/// # Safety
-///
-/// `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_type(a: *mut u8, n: usize) -> i32 {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, usize) -> i32>(a, A_TYPE)(a, n)
-    }
-}
-/// # Safety
-///
-/// `a` is an `Arguments` and `n` an argument index (the callee checks it).
-pub(crate) unsafe fn a_mixed(a: *mut u8, n: usize) -> Mixed {
-    // SAFETY: the caller's contract; the slot holds the method of this signature.
-    unsafe {
-        vf::<unsafe extern "C-unwind" fn(*mut u8, usize) -> Mixed>(a, A_MIXED)(a, n)
-    }
+/// Every value in them can be read (see [`Arguments::from_raw`]).
+#[derive(Clone, Copy)]
+pub(crate) enum Arguments<'a> {
+    /// The string cannot have arguments (`NoArguments`).
+    NotAllowed,
+    Given(&'a [QueryArg]),
 }
 
-/// `void Arguments::verify_ndx(size_t ndx) const`: the message is built
-/// before the exception is allocated.
-///
-/// # Safety
-///
-/// `this` points to an `Arguments`.
-pub unsafe extern "C-unwind" fn arguments_verify_ndx(this: *const u8, ndx: usize) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let count: usize = rd(this, A_COUNT);
-        if ndx < count {
-            return;
+/// An argument that is not null and not a list.
+pub(crate) enum Argument {
+    Int(i64),
+    Bool(bool),
+    String(StringData),
+    Binary(StringData),
+    Timestamp(Timestamp),
+    Float(f32),
+    Double(f64),
+    Decimal(Decimal128),
+    /// The key of the object. Its table is not used.
+    Link(i64),
+    ObjectId(ObjectIdArg),
+    Uuid(UuidArg),
+    List,
+    Dictionary,
+}
+
+impl Arguments<'_> {
+    /// # Safety
+    /// `args` must have `count` arguments, which stay as they are during `'a`. Each must have `nb_args` values, or one
+    /// if it is not a list. What the type of a value says must be initialized, and its text or bytes must be readable.
+    pub(crate) unsafe fn from_raw(args: *const QueryArg, count: usize) -> Self {
+        // SAFETY: same contract.
+        Arguments::Given(if count == 0 { &[] } else { unsafe { core::slice::from_raw_parts(args, count) } })
+    }
+
+    /// Throws if there is no such argument.
+    fn argument(&self, ndx: usize) -> &QueryArg {
+        let Arguments::Given(args) = self else {
+            throw_lit(QErr::Arg, b"Attempt to retreive an argument when no arguments were given")
+        };
+        if let Some(argument) = args.get(ndx) {
+            return argument;
         }
-        if count != 0 {
-            let s: &[u8] = if count == 1 { b" is" } else { b"s are" };
-            let fmt = c"Request for argument at index %1 but only %2 argument%3 provided";
-            throw_fmt(QErr::Arg, fmt, || [p_u(ndx as u64), p_u(count as u64), p_sv(s)]);
+        if args.is_empty() {
+            let fmt = c"Request for argument at index %1 but no arguments are provided";
+            throw_fmt(QErr::Arg, fmt, || [p_u(ndx as u64)])
         }
-        throw_fmt(QErr::Arg, c"Request for argument at index %1 but no arguments are provided", || [p_u(ndx as u64)])
+        let verb: &[u8] = if args.len() == 1 { b" is" } else { b"s are" };
+        let fmt = c"Request for argument at index %1 but only %2 argument%3 provided";
+        throw_fmt(QErr::Arg, fmt, || [p_u(ndx as u64), p_u(args.len() as u64), p_sv(verb)])
+    }
+
+    pub(crate) fn is_list(&self, ndx: usize) -> bool {
+        self.argument(ndx).is_list
+    }
+
+    pub(crate) fn is_null(&self, ndx: usize) -> bool {
+        let argument = self.argument(ndx);
+        // SAFETY: an argument that is not a list has a value.
+        !argument.is_list && unsafe { (*argument.arg).ty } == RLM_TYPE_NULL
+    }
+
+    /// The values of a list.
+    pub(crate) fn list(&self, ndx: usize) -> Vec<Mixed> {
+        let argument = self.argument(ndx);
+        if argument.nb_args > MIXED_VEC_MAX {
+            crate::throw::throw_length_error(b"vector::reserve")
+        }
+        // SAFETY: a list has `nb_args` values.
+        (0..argument.nb_args).map(|i| unsafe { from_capi(argument.arg.add(i).read()) }).collect()
+    }
+
+    /// The argument, which must not be null.
+    pub(crate) fn get(&self, ndx: usize) -> Argument {
+        // SAFETY: the argument has a value.
+        let value = unsafe { &*self.argument(ndx).arg };
+        let payload = value.u.as_ptr().cast::<u8>();
+        // SAFETY: (all readers) the type says that the bytes that are read are initialized. They are in the payload.
+        let u64_at = |offset| unsafe { payload.add(offset).cast::<u64>().read_unaligned() };
+        // SAFETY: as above.
+        let u32_at = |offset| unsafe { payload.add(offset).cast::<u32>().read_unaligned() };
+        let bytes = || StringData { data: u64_at(0) as *const u8, size: u64_at(8) as usize };
+        match value.ty {
+            RLM_TYPE_NULL => crate::terminate::terminate(
+                c"Query parser did not call is_argument_null()",
+                concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/query.cpp"),
+                146,
+            ),
+            RLM_TYPE_INT => Argument::Int(u64_at(0) as i64),
+            // SAFETY: as above.
+            RLM_TYPE_BOOL => Argument::Bool(unsafe { *payload } != 0),
+            RLM_TYPE_STRING => Argument::String(bytes()),
+            RLM_TYPE_BINARY => Argument::Binary(bytes()),
+            RLM_TYPE_TIMESTAMP => Argument::Timestamp(Timestamp {
+                seconds: u64_at(0) as i64,
+                nanoseconds: u32_at(8) as i32,
+                is_null: false,
+            }),
+            RLM_TYPE_FLOAT => Argument::Float(f32::from_bits(u32_at(0))),
+            RLM_TYPE_DOUBLE => Argument::Double(f64::from_bits(u64_at(0))),
+            RLM_TYPE_DECIMAL128 => Argument::Decimal(Decimal128 { w: [u64_at(0), u64_at(8)] }),
+            RLM_TYPE_LINK => Argument::Link(u64_at(8) as i64),
+            // SAFETY: as above.
+            RLM_TYPE_OBJECT_ID => Argument::ObjectId(unsafe { payload.cast::<ObjectIdArg>().read_unaligned() }),
+            // SAFETY: as above.
+            RLM_TYPE_UUID => Argument::Uuid(unsafe { payload.cast::<UuidArg>().read_unaligned() }),
+            RLM_TYPE_LIST => Argument::List,
+            RLM_TYPE_DICTIONARY => Argument::Dictionary,
+            _ => crate::obj::throw_logic_error(crate::error_codes::code::TypeMismatch, b"Unsupported type"),
+        }
     }
 }
 
-/// `try { f(); } catch (const std::exception&) {}`: `true` if caught.
-fn catch_std_exception<F: FnOnce()>(f: F) -> bool {
-    catch(Class::StdException, f).is_err()
-}
+impl Argument {
+    /// The `DataType`.
+    pub(crate) fn data_type(&self) -> i32 {
+        match self {
+            Argument::Int(_) => TYPE_INT,
+            Argument::Bool(_) => TYPE_BOOL,
+            Argument::String(_) => TYPE_STRING,
+            Argument::Binary(_) => TYPE_BINARY,
+            Argument::Timestamp(_) => TYPE_TIMESTAMP,
+            Argument::Float(_) => TYPE_FLOAT,
+            Argument::Double(_) => TYPE_DOUBLE,
+            Argument::Decimal(_) => TYPE_DECIMAL,
+            Argument::Link(_) => TYPE_LINK,
+            Argument::ObjectId(_) => TYPE_OBJECTID,
+            Argument::Uuid(_) => TYPE_UUID,
+            Argument::List => TYPE_LIST,
+            Argument::Dictionary => TYPE_DICTIONARY,
+        }
+    }
 
-fn mixed_bool(b: bool) -> Mixed {
-    Mixed { m_type: (TYPE_BOOL + 1) as u32, _pad: 0, w: [b as u64, 0] }
-}
-fn mixed_binary(s: StringData) -> Mixed {
-    if s.data.is_null() {
-        mixed_null()
-    } else {
-        Mixed { m_type: (TYPE_BINARY + 1) as u32, _pad: 0, w: [s.data as u64, s.size as u64] }
+    /// `mixed_for_argument`. It is null for a collection, and for the null value of the type.
+    pub(crate) fn to_mixed(&self) -> Mixed {
+        match *self {
+            Argument::Int(value) => mixed_int(value),
+            Argument::Bool(value) => Mixed::from_bool(value),
+            Argument::String(value) => mixed_string(value),
+            Argument::Binary(value) if value.data.is_null() => mixed_null(),
+            Argument::Binary(value) => Mixed::new(TYPE_BINARY, [value.data as u64, value.size as u64]),
+            Argument::Timestamp(value) => mixed_timestamp(value),
+            Argument::Float(value) => crate::table::aggregates::mixed_float(value),
+            Argument::Double(value) => crate::table::aggregates::mixed_double(value),
+            Argument::Decimal(value) => mixed_dec(value),
+            Argument::Link(key) => mixed_key(key),
+            Argument::ObjectId(value) => mixed_objectid(value),
+            Argument::Uuid(value) => mixed_uuid(value),
+            Argument::List | Argument::Dictionary => mixed_null(),
+        }
     }
 }
+
 pub(crate) fn mixed_objectid(o: ObjectIdArg) -> Mixed {
     let mut m = Mixed { m_type: (TYPE_OBJECTID + 1) as u32, _pad: 0, w: [0; 2] };
     // SAFETY: the 12 bytes of an ObjectId fit in the 16-byte payload.
@@ -269,51 +211,6 @@ pub(crate) fn mixed_uuid(u: UuidArg) -> Mixed {
 pub(crate) fn mixed_dec(d: Decimal128) -> Mixed {
     crate::query_expression::columns::mixed_decimal(d.w)
 }
-fn st(s: crate::string_data::StringData) -> crate::array_string_short::StringData {
-    crate::array_string_short::StringData { data: s.data, size: s.size }
-}
-
-/// `Mixed Arguments::mixed_for_argument(size_t arg_no)`
-///
-/// # Safety
-///
-/// `this` points to an `Arguments`.
-#[export_name = "_ZN5realm12query_parser9Arguments18mixed_for_argumentEm"]
-pub unsafe extern "C-unwind" fn arguments_mixed_for_argument(this: *mut u8, n: usize) -> Mixed {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        match a_type(this, n) {
-            TYPE_INT => mixed_int(a_long(this, n)),
-            TYPE_STRING => mixed_string(st(a_string(this, n))),
-            TYPE_BINARY => mixed_binary(a_binary(this, n)),
-            TYPE_BOOL => mixed_bool(a_bool(this, n)),
-            TYPE_FLOAT => crate::table::aggregates::mixed_float(a_float(this, n)),
-            TYPE_DOUBLE => crate::table::aggregates::mixed_double(a_double(this, n)),
-            TYPE_TIMESTAMP => {
-                let mut r = mixed_null();
-                let rp = &raw mut r;
-                if !catch_std_exception(|| *rp = mixed_timestamp(a_timestamp(this, n))) {
-                    return r;
-                }
-                mixed_objectid(a_objectid(this, n))
-            }
-            TYPE_OBJECTID => {
-                let mut r = mixed_null();
-                let rp = &raw mut r;
-                if !catch_std_exception(|| *rp = mixed_objectid(a_objectid(this, n))) {
-                    return r;
-                }
-                mixed_timestamp(a_timestamp(this, n))
-            }
-            TYPE_DECIMAL => mixed_dec(a_decimal(this, n)),
-            TYPE_UUID => mixed_uuid(a_uuid(this, n)),
-            TYPE_LINK => mixed_key(a_object_index(this, n)),
-            TYPE_TYPEDLINK => mixed_link(a_objlink(this, n)),
-            _ => mixed_null(),
-        }
-    }
-}
-
 // --- ParserDriver::get_arg_for_* ---------------------------------------------
 
 /// `PathElement ParserDriver::get_arg_for_index(const std::string& i)`
@@ -327,18 +224,16 @@ pub unsafe extern "C-unwind" fn get_arg_for_index(ret: *mut u8, drv: *mut u8, i:
     unsafe {
         let n = arg_number(i, 1);
         let a = drv_args(drv);
-        if a_is_null(a, n) || a_is_list(a, n) {
+        if a.is_null(n) || a.is_list(n) {
             throw_lit(QErr::Query, b"Invalid index parameter");
         }
-        match a_type(a, n) {
-            TYPE_INT => {
-                wr(ret, 0, a_long(a, n) as usize);
+        match a.get(n) {
+            Argument::Int(index) => {
+                wr(ret, 0, index as usize);
                 wr::<i32>(ret, L::PathElement_m_type, L::PathElement_Type_index);
             }
-            TYPE_STRING => {
-                let s = a_string(a, n);
-                let b: &[u8] = if s.size == 0 { b"" } else { core::slice::from_raw_parts(s.data, s.size) };
-                std_string_from_bytes(ret, b);
+            Argument::String(key) => {
+                std_string_from_bytes(ret, key.as_bytes().unwrap_or_default());
                 wr::<i32>(ret, L::PathElement_m_type, L::PathElement_Type_key);
             }
             _ => throw_lit(QErr::Query, b"Invalid index type"),
@@ -358,18 +253,16 @@ pub unsafe extern "C-unwind" fn get_arg_for_key_path(ret: *mut u8, drv: *mut u8,
     unsafe {
         let n = arg_number(i, 2);
         let a = drv_args(drv);
-        if a_is_null(a, n) || a_is_list(a, n) {
+        if a.is_null(n) || a.is_list(n) {
             throw_fmt(QErr::Arg, c"Null or list cannot be used for parameter '%1'", || [p_str(i)]);
         }
-        let t = a_type(a, n);
-        if t != TYPE_STRING {
+        let argument = a.get(n);
+        let Argument::String(path) = argument else {
             throw_fmt(QErr::Arg, c"Invalid index type for '%1'. Expected a string, but found type '%2'", || {
-                [p_str(i), p_cstr(type_name(t))]
+                [p_str(i), p_cstr(type_name(argument.data_type()))]
             });
-        }
-        let s = a_string(a, n);
-        let b: &[u8] = if s.size == 0 { b"" } else { core::slice::from_raw_parts(s.data, s.size) };
-        std_string_from_bytes(ret, b);
+        };
+        std_string_from_bytes(ret, path.as_bytes().unwrap_or_default());
         ret
     }
 }
@@ -385,513 +278,19 @@ pub unsafe extern "C-unwind" fn get_arg_for_coordinate(drv: *mut u8, s: *const u
     unsafe {
         let n = arg_number(s, 1);
         let a = drv_args(drv);
-        if a_is_null(a, n) {
+        if a.is_null(n) {
             throw_fmt(QErr::Query, c"NULL cannot be used in coordinate at argument '%1'", || [p_str(s)]);
         }
-        if a_is_list(a, n) {
+        if a.is_list(n) {
             throw_fmt(QErr::Query, c"A list cannot be used in a coordinate at argument '%1'", || [p_str(s)]);
         }
-        let t = a_type(a, n);
-        match t {
-            TYPE_INT => a_long(a, n) as f64,
-            TYPE_DOUBLE => a_double(a, n),
-            TYPE_FLOAT => a_float(a, n) as f64,
-            _ => throw_fmt(QErr::Query, c"Invalid parameter '%1' used in coordinate at argument '%2'", || {
-                [p_cstr(type_name(t)), p_str(s)]
+        match a.get(n) {
+            Argument::Int(value) => value as f64,
+            Argument::Double(value) => value,
+            Argument::Float(value) => value.into(),
+            other => throw_fmt(QErr::Query, c"Invalid parameter '%1' used in coordinate at argument '%2'", || {
+                [p_cstr(type_name(other.data_type())), p_str(s)]
             }),
         }
-    }
-}
-
-// --- MixedArguments ----------------------------------------------------------
-
-/// `MixedArguments::Arg`, `mpark::variant<Mixed, std::vector<Mixed>>`: 24
-/// bytes of storage, then the index (`u32::MAX` when valueless).
-#[repr(C)]
-pub(crate) struct Arg {
-    value: ArgValue,
-    index: u32,
-}
-#[repr(C)]
-union ArgValue {
-    mixed: Mixed,
-    list: core::mem::ManuallyDrop<StdVec<Mixed>>,
-}
-const ARG_VALUELESS: u32 = u32::MAX;
-const _: () = {
-    assert!(core::mem::size_of::<Arg>() == 0x20 && core::mem::align_of::<Arg>() == 8);
-    assert!(core::mem::offset_of!(Arg, value) == 0 && core::mem::offset_of!(Arg, index) == 0x18);
-    assert!(core::mem::size_of::<ArgValue>() == 24);
-};
-// SAFETY: an `Arg` holds a `Mixed` (plain data) or a vector's three
-// pointers into its own heap block; no part points into the `Arg` itself.
-unsafe impl crate::libstdcxx::Movable for Arg {}
-
-impl Arg {
-    /// The `Mixed` alternative, or `None` for a list or a valueless variant.
-    fn mixed(&self) -> Option<Mixed> {
-        if self.index == 0 {
-            // SAFETY: index 0 is the `Mixed` alternative. (Not read otherwise:
-            // a valueless variant's storage may be uninitialized.)
-            Some(unsafe { self.value.mixed })
-        } else {
-            None
-        }
-    }
-    /// The list alternative (any index other than 0 and valueless, as
-    /// `mpark::variant`'s destructor treats it).
-    fn list(&self) -> Option<&StdVec<Mixed>> {
-        // SAFETY: every other index is the vector alternative.
-        (self.index != 0 && self.index != ARG_VALUELESS).then(|| unsafe { &*self.value.list })
-    }
-    /// The variant's copy constructor; a list is copied with a buffer of
-    /// exactly its size.
-    fn copy(&self) -> Arg {
-        match (self.mixed(), self.list()) {
-            (Some(m), _) => Arg { value: ArgValue { mixed: m }, index: 0 },
-            (None, Some(l)) => {
-                Arg { value: ArgValue { list: core::mem::ManuallyDrop::new(mixed_vec_copy(l)) }, index: 1 } // Throws
-            }
-            _ => Arg { value: ArgValue { mixed: mixed_null() }, index: ARG_VALUELESS },
-        }
-    }
-    /// `~variant()`: frees a list's buffer.
-    fn destroy(&mut self) {
-        if self.list().is_some() {
-            // SAFETY: the list alternative is held, and is not used again.
-            unsafe { core::mem::ManuallyDrop::take(&mut self.value.list) }.free();
-            self.index = ARG_VALUELESS;
-        }
-    }
-}
-
-/// `std::vector<Mixed>(src)`: a buffer of exactly `src.len()` elements.
-fn mixed_vec_copy(src: &StdVec<Mixed>) -> StdVec<Mixed> {
-    let mut v = StdVec::EMPTY;
-    v.reserve(src.len()); // Throws
-    for m in src.as_slice() {
-        v.push(*m);
-    }
-    v
-}
-
-/// `std::vector<Arg>(src)`: each variant copy-constructed in turn; the
-/// built ones are destroyed if a copy throws.
-fn args_copy(src: &StdVec<Arg>) -> StdVec<Arg> {
-    struct G(StdVec<Arg>);
-    impl Drop for G {
-        fn drop(&mut self) {
-            args_destroy(&mut self.0);
-        }
-    }
-    let mut g = G(StdVec::EMPTY);
-    g.0.reserve(src.len()); // Throws
-    for a in src.as_slice() {
-        g.0.emplace_back(|| a.copy()); // Throws
-    }
-    core::mem::replace(&mut g.0, StdVec::EMPTY)
-}
-
-/// `~vector<Arg>()`
-fn args_destroy(v: &mut StdVec<Arg>) {
-    for a in v.as_mut_slice() {
-        a.destroy();
-    }
-    v.free();
-}
-
-/// The anonymous `MixedArguments` (driver.cpp): `Arguments` plus `m_args`.
-#[repr(C)]
-struct MixedArguments {
-    vptr: *const u8,
-    count: usize,
-    args: StdVec<Arg>,
-}
-const MA_SIZE: usize = core::mem::size_of::<MixedArguments>();
-const _: () = {
-    assert!(core::mem::offset_of!(MixedArguments, vptr) == 0);
-    assert!(core::mem::offset_of!(MixedArguments, count) == A_COUNT);
-    assert!(core::mem::offset_of!(MixedArguments, args) == 0x10);
-    assert!(MA_SIZE == 0x28);
-};
-impl MixedArguments {
-    /// A new object over `args`, with the vptr set.
-    fn new(args: StdVec<Arg>) -> Self {
-        // SAFETY: only the address of the vtable is taken.
-        let vptr = unsafe { realm_rs_mixed_arguments_vt.as_ptr().add(2) }.cast();
-        MixedArguments { vptr, count: args.len(), args }
-    }
-    /// `m_args.at(n)` after `verify_ndx(n)`.
-    fn arg(&self, n: usize) -> &Arg {
-        &self.args.as_slice()[n]
-    }
-}
-
-core::arch::global_asm!(
-    r#"
-    .section .rodata.realm_rs_mixed_arguments_ts,"a"
-    .p2align 4
-realm_rs_mixed_arguments_ts:
-    .asciz "*N12_GLOBAL__N_114MixedArgumentsE"
-    .section .data.rel.ro.realm_rs_mixed_arguments_ti,"aw"
-    .p2align 3
-realm_rs_mixed_arguments_ti:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad realm_rs_mixed_arguments_ts
-    .quad _ZTIN5realm12query_parser9ArgumentsE
-    .section .data.rel.ro.realm_rs_mixed_arguments_vt,"aw"
-    .p2align 3
-    .globl realm_rs_mixed_arguments_vt
-    .hidden realm_rs_mixed_arguments_vt
-realm_rs_mixed_arguments_vt:
-    .quad 0
-    .quad realm_rs_mixed_arguments_ti
-    .quad realm_rs_ma_d1
-    .quad realm_rs_ma_d0
-    .quad realm_rs_ma_bool
-    .quad realm_rs_ma_long
-    .quad realm_rs_ma_float
-    .quad realm_rs_ma_double
-    .quad realm_rs_ma_string
-    .quad realm_rs_ma_binary
-    .quad realm_rs_ma_timestamp
-    .quad realm_rs_ma_object_index
-    .quad realm_rs_ma_objectid
-    .quad realm_rs_ma_decimal
-    .quad realm_rs_ma_uuid
-    .quad realm_rs_ma_objlink
-    .quad realm_rs_ma_geospatial
-    .quad realm_rs_ma_list
-    .quad realm_rs_ma_is_null
-    .quad realm_rs_ma_is_list
-    .quad realm_rs_ma_type
-    .quad realm_rs_ma_mixed
-    .text
-"#,
-    options(att_syntax)
-);
-extern "C" {
-    static realm_rs_mixed_arguments_vt: [*const u8; 22];
-}
-
-/// The `MixedArguments` at `this`.
-///
-/// # Safety
-///
-/// `this` points to a live `MixedArguments` that nothing mutates while the
-/// reference is used.
-unsafe fn ma<'a>(this: *const u8) -> &'a MixedArguments {
-    // SAFETY: the caller's contract.
-    unsafe { &*this.cast::<MixedArguments>() }
-}
-
-/// `MixedArguments` on the stack.
-pub(crate) struct MixedArgumentsObj(Option<MixedArguments>);
-impl MixedArgumentsObj {
-    pub(crate) fn new() -> Self {
-        MixedArgumentsObj(None)
-    }
-    /// The `Arguments&` to pass on. Panics before construction.
-    pub(crate) fn p(&mut self) -> *mut u8 {
-        let a: &mut MixedArguments = self.0.as_mut().expect("constructed");
-        (a as *mut MixedArguments).cast()
-    }
-    /// `MixedArguments(const std::vector<Arg>& args)`
-    ///
-    /// # Safety
-    ///
-    /// `args` points to a live `std::vector<MixedArguments::Arg>`.
-    pub(crate) unsafe fn construct(&mut self, args: *const CxxVec<{ core::mem::size_of::<Arg>() }>) {
-        // SAFETY: the caller's contract; `Arg` is the element's layout.
-        let src = unsafe { &*args.cast::<StdVec<Arg>>() };
-        self.0 = Some(MixedArguments::new(args_copy(src))); // Throws
-    }
-    /// `MixedArguments(const std::vector<Mixed>& args)`: `m_args` reserved,
-    /// then each Mixed pushed as an `Arg`.
-    ///
-    /// # Safety
-    ///
-    /// `args` points to a live `std::vector<Mixed>`.
-    pub(crate) unsafe fn construct_from_mixed(&mut self, args: *const CxxVec<24>) {
-        // SAFETY: the caller's contract.
-        let src = unsafe { &*args.cast::<StdVec<Mixed>>() };
-        let mut v = StdVec::<Arg>::EMPTY;
-        v.reserve(src.len()); // Throws
-        for m in src.as_slice() {
-            v.push(Arg { value: ArgValue { mixed: *m }, index: 0 });
-        }
-        self.0 = Some(MixedArguments::new(v));
-    }
-    pub(crate) fn destroy(&mut self) {
-        if let Some(mut a) = self.0.take() {
-            args_destroy(&mut a.args);
-        }
-    }
-}
-impl Drop for MixedArgumentsObj {
-    fn drop(&mut self) {
-        self.destroy()
-    }
-}
-
-/// `~MixedArguments()` (D1)
-///
-/// # Safety
-///
-/// `this` points to a live `MixedArguments` that is not used afterwards.
-#[no_mangle]
-unsafe extern "C" fn realm_rs_ma_d1(this: *mut u8) {
-    // SAFETY: the caller's contract.
-    args_destroy(unsafe { &mut (*this.cast::<MixedArguments>()).args });
-}
-/// `~MixedArguments()` (D0)
-///
-/// # Safety
-///
-/// As for [`realm_rs_ma_d1`], and `this` was allocated by `new`.
-#[no_mangle]
-unsafe extern "C" fn realm_rs_ma_d0(this: *mut u8) {
-    // SAFETY: the caller's contract.
-    unsafe {
-        realm_rs_ma_d1(this);
-        operator_delete(this, MA_SIZE);
-    }
-}
-
-/// # Safety
-///
-/// `this` points to a live `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_is_list(this: *mut u8, n: usize) -> bool {
-    // SAFETY: the caller's contract; `verify_ndx` throws for a bad index.
-    unsafe {
-        arguments_verify_ndx(this, n);
-        ma(this).arg(n).index == 1
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_is_null(this: *mut u8, n: usize) -> bool {
-    // SAFETY: the caller's contract; `verify_ndx` throws for a bad index.
-    let a = unsafe {
-        arguments_verify_ndx(this, n);
-        ma(this).arg(n)
-    };
-    match a.mixed() {
-        _ if a.index == ARG_VALUELESS => super::linkage::throw_bad_variant_access(),
-        Some(m) => m.m_type == 0,
-        None => false,
-    }
-}
-/// # Safety
-///
-/// `ret` is storage for the returned vector; `this` points to a live
-/// `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_list(ret: *mut CxxVec<24>, this: *mut u8, n: usize) -> *mut CxxVec<24> {
-    // SAFETY: the caller's contract; `verify_ndx` throws for a bad index.
-    let a = unsafe {
-        arguments_verify_ndx(this, n);
-        ma(this).arg(n)
-    };
-    if a.index != 1 {
-        super::linkage::throw_bad_variant_access();
-    }
-    let v = mixed_vec_copy(a.list().expect("index 1 is the list")); // Throws
-    // SAFETY: `ret` is storage for the returned vector.
-    unsafe { ret.cast::<StdVec<Mixed>>().write(v) };
-    ret
-}
-/// # Safety
-///
-/// `this` points to a live `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_mixed(this: *mut u8, n: usize) -> Mixed {
-    // SAFETY: the caller's contract; the payload is read as the type asked for, as
-    // `Mixed::get<T>()` does.
-    unsafe {
-        arguments_verify_ndx(this, n);
-        // `is_argument_list(n)` (devirtualized and inlined)
-        arguments_verify_ndx(this, n);
-        let a = ma(this).arg(n);
-        match a.index {
-            ARG_VALUELESS => super::linkage::throw_bad_variant_access(),
-            1 => throw_fmt(QErr::Arg, c"Request for scalar argument at index %1 but a list was provided", || {
-                [p_u(n as u64)]
-            }),
-            // An index other than 0 does not occur; C++ reads the storage as a `Mixed`.
-            _ => a.mixed().unwrap_or_else(|| core::ptr::read_unaligned((a as *const Arg).cast::<Mixed>())),
-        }
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_type(this: *mut u8, n: usize) -> i32 {
-    // SAFETY: the caller's contract; the payload is read as the type asked for, as
-    // `Mixed::get<T>()` does.
-    unsafe {
-        realm_rs_ma_mixed(this, n).m_type as i32 - 1
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_bool(this: *mut u8, n: usize) -> bool {
-    // SAFETY: the caller's contract; the payload is read as the type asked for, as
-    // `Mixed::get<T>()` does.
-    unsafe {
-        (realm_rs_ma_mixed(this, n).w[0] as u8) != 0
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_long(this: *mut u8, n: usize) -> i64 {
-    // SAFETY: the caller's contract; the payload is read as the type asked for, as
-    // `Mixed::get<T>()` does.
-    unsafe {
-        realm_rs_ma_mixed(this, n).w[0] as i64
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_float(this: *mut u8, n: usize) -> f32 {
-    // SAFETY: the caller's contract; the payload is read as the type asked for, as
-    // `Mixed::get<T>()` does.
-    unsafe {
-        f32::from_bits(realm_rs_ma_mixed(this, n).w[0] as u32)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_double(this: *mut u8, n: usize) -> f64 {
-    // SAFETY: the caller's contract; the payload is read as the type asked for, as
-    // `Mixed::get<T>()` does.
-    unsafe {
-        f64::from_bits(realm_rs_ma_mixed(this, n).w[0])
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_string(this: *mut u8, n: usize) -> StringData {
-    // SAFETY: the caller's contract; the payload is read as the type asked for, as
-    // `Mixed::get<T>()` does.
-    unsafe {
-        let m = realm_rs_ma_mixed(this, n);
-        StringData { data: m.w[0] as *const u8, size: m.w[1] as usize }
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_binary(this: *mut u8, n: usize) -> StringData {
-    // SAFETY: the caller's contract; the payload is read as the type asked for, as
-    // `Mixed::get<T>()` does.
-    unsafe {
-        realm_rs_ma_string(this, n)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_timestamp(this: *mut u8, n: usize) -> crate::array_timestamp::Timestamp {
-    // SAFETY: the caller's contract; the payload is read as the type asked for, as
-    // `Mixed::get<T>()` does.
-    unsafe {
-        let m = realm_rs_ma_mixed(this, n);
-        core::ptr::read_unaligned(m.w.as_ptr().cast())
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_object_index(this: *mut u8, n: usize) -> i64 {
-    // SAFETY: the caller's contract; the payload is read as the type asked for, as
-    // `Mixed::get<T>()` does.
-    unsafe {
-        realm_rs_ma_mixed(this, n).w[0] as i64
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_objectid(this: *mut u8, n: usize) -> ObjectIdArg {
-    // SAFETY: the caller's contract; the payload is read as the type asked for, as
-    // `Mixed::get<T>()` does.
-    unsafe {
-        let m = realm_rs_ma_mixed(this, n);
-        core::ptr::read_unaligned(m.w.as_ptr().cast())
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_decimal(this: *mut u8, n: usize) -> Decimal128 {
-    // SAFETY: the caller's contract; the payload is read as the type asked for, as
-    // `Mixed::get<T>()` does.
-    unsafe {
-        let m = realm_rs_ma_mixed(this, n);
-        Decimal128 { w: m.w }
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_uuid(this: *mut u8, n: usize) -> UuidArg {
-    // SAFETY: the caller's contract; the payload is read as the type asked for, as
-    // `Mixed::get<T>()` does.
-    unsafe {
-        let m = realm_rs_ma_mixed(this, n);
-        core::ptr::read_unaligned(m.w.as_ptr().cast())
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_objlink(this: *mut u8, n: usize) -> ObjLink {
-    // SAFETY: the caller's contract; the payload is read as the type asked for, as
-    // `Mixed::get<T>()` does.
-    unsafe {
-        let m = realm_rs_ma_mixed(this, n);
-        core::ptr::read_unaligned(m.w.as_ptr().cast())
-    }
-}
-/// # Safety
-///
-/// `ret` is storage for the returned `Geospatial`; `this` points to a live
-/// `MixedArguments`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_ma_geospatial(ret: *mut u8, this: *mut u8, n: usize) -> *mut u8 {
-    // SAFETY: the caller's contract; the payload is read as the type asked for, as
-    // `Mixed::get<T>()` does.
-    unsafe {
-        let m = realm_rs_ma_mixed(this, n);
-        if m.m_type != 23 {
-            // `REALM_UNREACHABLE()` in `Mixed::get<Geospatial>()`
-            use crate::terminate::terminate as util_terminate;
-            const MIXED_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/mixed.hpp");
-            util_terminate(c"Unreachable code", MIXED_HPP, 815);
-        }
-        crate::parser::qe::geo::geospatial_copy(ret, m.w[0] as *const u8);
-        ret
     }
 }

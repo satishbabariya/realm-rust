@@ -3,144 +3,19 @@
 //! otherwise pull a ported object (`query.o`, `query_expression.o`,
 //! `exceptions.o`, `query_bison.o`) back in for them.
 //!
-//! - `NoArguments` (query_parser.hpp): every accessor throws `NoArgsError`;
-//!   `ParserDriver::s_default_args` is one.
 //! - `FalseExpression` (query_expression.hpp): its vtable is `query.o`'s
 //!   (query/rtti.s), its members were driver.o's.
 //! - `Expression::collect_dependencies` and
 //!   `CollectionColumnAggregate<Mixed, *>::collect_dependencies`.
-//! - `mpark::bad_variant_access` and `mpark::throw_bad_variant_access()`.
-//! - `KeyPathMapping::~KeyPathMapping()` (implicit; registered for
-//!   `ParserDriver::s_default_mapping`).
-//! - `std::string`'s `~basic_string()` (D1) and `_M_assign`, as GCC 13's
-//!   libstdc++ headers inline them (the crate calls both).
+//! - `std::string`'s `~basic_string()` (D1).
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::throw::{Class, throw, throw_foreign};
 use crate::cxx::{operator_delete, operator_new};
 use crate::libstdcxx::StdString;
 use crate::query_engine::{std_string_from_bytes, CxxVec, TableRef};
 use crate::query_expression::link_map::link_map_collect_dependencies;
-
-const NO_ARGUMENTS_SIZE: usize = 0x10;
-const NO_ARGS_MSG: &[u8] = b"Attempt to retreive an argument when no arguments were given";
-const _: () = assert!(NO_ARGS_MSG.len() == 0x3c);
-
-// ---------------------------------------------------------------------------
-// NoArguments
-// ---------------------------------------------------------------------------
-
-/// `throw NoArgsError()`
-#[cold]
-fn throw_no_args() -> ! {
-    throw(Class::InvalidQueryArgError, super::CODE_INVALID_QUERY_ARG, NO_ARGS_MSG)
-}
-
-macro_rules! no_args_accessor {
-    ($name:ident, $sym:literal) => {
-        #[export_name = $sym]
-        extern "C-unwind" fn $name() -> ! {
-            throw_no_args()
-        }
-    };
-}
-
-no_args_accessor!(na_bool, "_ZN5realm12query_parser11NoArguments17bool_for_argumentEm");
-no_args_accessor!(na_long, "_ZN5realm12query_parser11NoArguments17long_for_argumentEm");
-no_args_accessor!(na_float, "_ZN5realm12query_parser11NoArguments18float_for_argumentEm");
-no_args_accessor!(na_double, "_ZN5realm12query_parser11NoArguments19double_for_argumentEm");
-no_args_accessor!(na_string, "_ZN5realm12query_parser11NoArguments19string_for_argumentEm");
-no_args_accessor!(na_binary, "_ZN5realm12query_parser11NoArguments19binary_for_argumentEm");
-no_args_accessor!(na_timestamp, "_ZN5realm12query_parser11NoArguments22timestamp_for_argumentEm");
-no_args_accessor!(na_object_index, "_ZN5realm12query_parser11NoArguments25object_index_for_argumentEm");
-no_args_accessor!(na_objectid, "_ZN5realm12query_parser11NoArguments21objectid_for_argumentEm");
-no_args_accessor!(na_decimal, "_ZN5realm12query_parser11NoArguments23decimal128_for_argumentEm");
-no_args_accessor!(na_uuid, "_ZN5realm12query_parser11NoArguments17uuid_for_argumentEm");
-no_args_accessor!(na_objlink, "_ZN5realm12query_parser11NoArguments20objlink_for_argumentEm");
-no_args_accessor!(na_geospatial, "_ZN5realm12query_parser11NoArguments23geospatial_for_argumentEm");
-no_args_accessor!(na_list, "_ZN5realm12query_parser11NoArguments17list_for_argumentEm");
-no_args_accessor!(na_is_null, "_ZN5realm12query_parser11NoArguments16is_argument_nullEm");
-no_args_accessor!(na_is_list, "_ZN5realm12query_parser11NoArguments16is_argument_listEm");
-no_args_accessor!(na_type, "_ZN5realm12query_parser11NoArguments17type_for_argumentEm");
-
-#[export_name = "_ZN5realm12query_parser11NoArgumentsD1Ev"]
-pub(crate) extern "C" fn na_d1(_this: *mut u8) {}
-/// # Safety
-///
-/// `this` was allocated by `new` as a `NoArguments` and is not used
-/// afterwards.
-#[export_name = "_ZN5realm12query_parser11NoArgumentsD0Ev"]
-unsafe extern "C" fn na_d0(this: *mut u8) {
-    // SAFETY: the caller's contract.
-    unsafe { operator_delete(this, NO_ARGUMENTS_SIZE) }
-}
-
-core::arch::global_asm!(
-    r#"
-    .section .rodata._ZTSN5realm12query_parser11NoArgumentsE,"a"
-    .p2align 4
-    .globl _ZTSN5realm12query_parser11NoArgumentsE
-    .type _ZTSN5realm12query_parser11NoArgumentsE,@object
-_ZTSN5realm12query_parser11NoArgumentsE:
-    .asciz "N5realm12query_parser11NoArgumentsE"
-    .size _ZTSN5realm12query_parser11NoArgumentsE,36
-    .section .data.rel.ro._ZTIN5realm12query_parser11NoArgumentsE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm12query_parser11NoArgumentsE
-    .type _ZTIN5realm12query_parser11NoArgumentsE,@object
-_ZTIN5realm12query_parser11NoArgumentsE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm12query_parser11NoArgumentsE
-    .quad _ZTIN5realm12query_parser9ArgumentsE
-    .size _ZTIN5realm12query_parser11NoArgumentsE,24
-    .section .data.rel.ro._ZTVN5realm12query_parser11NoArgumentsE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm12query_parser11NoArgumentsE
-    .type _ZTVN5realm12query_parser11NoArgumentsE,@object
-_ZTVN5realm12query_parser11NoArgumentsE:
-    .quad 0
-    .quad _ZTIN5realm12query_parser11NoArgumentsE
-    .quad _ZN5realm12query_parser11NoArgumentsD1Ev
-    .quad _ZN5realm12query_parser11NoArgumentsD0Ev
-    .quad _ZN5realm12query_parser11NoArguments17bool_for_argumentEm
-    .quad _ZN5realm12query_parser11NoArguments17long_for_argumentEm
-    .quad _ZN5realm12query_parser11NoArguments18float_for_argumentEm
-    .quad _ZN5realm12query_parser11NoArguments19double_for_argumentEm
-    .quad _ZN5realm12query_parser11NoArguments19string_for_argumentEm
-    .quad _ZN5realm12query_parser11NoArguments19binary_for_argumentEm
-    .quad _ZN5realm12query_parser11NoArguments22timestamp_for_argumentEm
-    .quad _ZN5realm12query_parser11NoArguments25object_index_for_argumentEm
-    .quad _ZN5realm12query_parser11NoArguments21objectid_for_argumentEm
-    .quad _ZN5realm12query_parser11NoArguments23decimal128_for_argumentEm
-    .quad _ZN5realm12query_parser11NoArguments17uuid_for_argumentEm
-    .quad _ZN5realm12query_parser11NoArguments20objlink_for_argumentEm
-    .quad _ZN5realm12query_parser11NoArguments23geospatial_for_argumentEm
-    .quad _ZN5realm12query_parser11NoArguments17list_for_argumentEm
-    .quad _ZN5realm12query_parser11NoArguments16is_argument_nullEm
-    .quad _ZN5realm12query_parser11NoArguments16is_argument_listEm
-    .quad _ZN5realm12query_parser11NoArguments17type_for_argumentEm
-    .quad _ZN5realm12query_parser9Arguments18mixed_for_argumentEm
-    .size _ZTVN5realm12query_parser11NoArgumentsE,176
-
-    .text
-"#
-);
-
-/// # Safety
-///
-/// As for [`kpm_d2`].
-pub(crate) unsafe extern "C" fn kpm_d1(this: *mut u8) {
-    // SAFETY: the caller's contract.
-    unsafe { crate::parser::keypath_mapping::kpm_destroy(this) }
-}
-
-/// `[[noreturn]] void mpark::throw_bad_variant_access()`
-#[cold]
-pub(crate) fn throw_bad_variant_access() -> ! {
-    throw_foreign(Class::StdException, b"bad_variant_access")
-}
 
 // ---------------------------------------------------------------------------
 // Expression / FalseExpression / CollectionColumnAggregate<Mixed, *>
@@ -240,19 +115,4 @@ cca_mixed_collect_dependencies!(cca_max, "_ZNK5realm25CollectionColumnAggregateI
 unsafe extern "C" fn string_d1(this: *mut u8) {
     // SAFETY: the caller's contract.
     unsafe { StdString::destroy(this.cast()) }
-}
-
-/// `void std::string::_M_assign(const std::string&)`: `_M_create(n, cap)`
-/// (at least doubling) when the buffer is too small, then copy.
-///
-/// # Safety
-///
-/// `this` and `src` point to live `std::string`s.
-pub(crate) unsafe extern "C-unwind" fn string_m_assign(this: *mut u8, src: *const u8) {
-    if this.cast_const() == src {
-        return;
-    }
-    // SAFETY: the caller's contract; the two strings are distinct.
-    let (dst, src) = unsafe { (&mut *this.cast::<StdString>(), &*src.cast::<StdString>()) };
-    dst.copy_assign(src) // Throws
 }

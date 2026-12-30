@@ -89,7 +89,7 @@ const SYM_VALUE_SIZE: usize = 32;
 const SYM_TYPEID: usize = 0x30;
 
 /// `ParserDriver::parse_buffer` (a `std::string`): data and size.
-const DRIVER_PARSE_BUFFER: usize = 0xe8;
+use crate::parser::driver::D_PARSE_BUFFER as DRIVER_PARSE_BUFFER;
 
 const YY_BUF_SIZE: i32 = 16384;
 const YY_READ_BUF_SIZE: i32 = 8192;

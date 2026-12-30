@@ -7,6 +7,7 @@
 //! ([`Cond`]) and the instantiation's vtable ([`Vt`]); the exported symbols
 //! are generated (`exports.rs`).
 
+use super::state::QueryState;
 use crate::table::Table;
 use super::cond::{Cmp, Cond, Fixed};
 use super::hset::{HKey, HSet, OptFixed, OptI64};
@@ -1759,8 +1760,8 @@ pub(crate) trait IntLeaf: LeafT {
     ///
     /// # Safety
     /// `leaf` points to an initialized leaf of this type; `start..end` is
-    /// within it; `st` points to a live `QueryStateBase`.
-    unsafe fn find<C: Cond>(leaf: *const u8, v: Self::CV, start: usize, end: usize, st: *mut u8);
+    /// within it; `st` points to a live `QueryState`.
+    unsafe fn find<C: Cond>(leaf: *const u8, v: Self::CV, start: usize, end: usize, st: *mut QueryState);
 }
 impl IntLeaf for LInt {
     type CV = i64;
@@ -1805,7 +1806,7 @@ impl IntLeaf for LInt {
             NPOS
         }
     }
-    unsafe fn find<C: Cond>(leaf: *const u8, v: i64, start: usize, end: usize, st: *mut u8) {
+    unsafe fn find<C: Cond>(leaf: *const u8, v: i64, start: usize, end: usize, st: *mut QueryState) {
         // SAFETY: the trait method's contract (see its `# Safety`).
         unsafe {
             let a = ArrayPtr(leaf.cast_mut());
@@ -1898,7 +1899,7 @@ impl IntLeaf for LIntNull {
             found
         }
     }
-    unsafe fn find<C: Cond>(leaf: *const u8, v: OptI64, start: usize, end: usize, st: *mut u8) {
+    unsafe fn find<C: Cond>(leaf: *const u8, v: OptI64, start: usize, end: usize, st: *mut QueryState) {
         // SAFETY: the trait method's contract (see its `# Safety`).
         unsafe {
             int_null_find_impl::<C>(leaf, v, start, end, |i| state_match(st, i));
@@ -2210,7 +2211,7 @@ pub(crate) unsafe fn in_eq_find_all_local<T: IntLeaf>(this: *mut u8, start: usiz
         if rd::<usize>(this, T::NB_NEEDLES) != 0 {
             let set = in_needles::<T>(this);
             let leaf = in_leaf::<T>(this).ptr();
-            let st: *mut u8 = (*pn(this)).state;
+            let st = (*pn(this)).state;
             for i in start..end {
                 if haystack_hit(set, &T::key(leaf, i)) {
                     state_match(st, i);

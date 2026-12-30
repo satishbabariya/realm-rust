@@ -422,8 +422,8 @@ pub unsafe extern "C-unwind" fn parser_driver_column(ret: *mut *mut u8, this: *m
         let cur: *mut u8 = rd(path, PN_CUR);
         wr(path, PN_CUR, cur.add(PE_SIZE));
         let mut identifier = LocalString::new();
-        let ib = s_bytes(cur);
-        crate::parser::keypath_mapping::kpm_translate_link_chain(identifier.ptr(), this.add(D_MAPPING), lc, ib.len(), ib.as_ptr());
+        let name = drv_mapping(this).translate(Table::from_ref(&lc_current(lc)), s_bytes(cur)); // Throws
+        std_string_from_bytes(identifier.ptr(), &name);
         let _ig = StringGuard(identifier.ptr());
         let mut col = core::ptr::null_mut();
         link_chain_column(&mut col, lc, identifier.ptr(), !at_end(path) as u32);
@@ -453,37 +453,23 @@ pub unsafe extern "C-unwind" fn parser_driver_backlink(
 ) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let mapping = this.add(D_MAPPING);
-        let mut table_name = LocalString::new();
-        crate::parser::keypath_mapping::kpm_translate_table_name(table_name.ptr(), mapping, t_len, t_ptr);
-        let _tg = StringGuard(table_name.ptr());
+        let mapping = drv_mapping(this);
+        let table_name = mapping.translate_table_name(core::slice::from_raw_parts(t_ptr, t_len)); // Throws
         let bt = base_table(this);
         let grp = crate::table::columns::get_parent_group(Table::from_ptr(arrow(&bt)));
-        let origin_table = group_get_table_by_name(grp, s_bytes(table_name.ptr()));
+        let origin_table = group_get_table_by_name(grp, &table_name);
         let mut column_name = LocalString::new();
         std_string_from_bytes(column_name.ptr(), core::slice::from_raw_parts(c_ptr, c_len));
         let _cg = StringGuard(column_name.ptr());
         let mut origin_column = L::ColKey_null_value;
         if crate::table_ref::const_table_ref_bool((&raw const origin_table).cast()) {
-            let mut t = LocalString::new();
-            let cb = s_bytes(column_name.ptr());
-            crate::parser::keypath_mapping::kpm_translate(
-                t.ptr(),
-                mapping,
-                origin_table.table,
-                origin_table.version,
-                cb.len(),
-                cb.as_ptr(),
-            );
-            let tg = StringGuard(t.ptr());
-            crate::serializer::s_move_assign(column_name.ptr(), t.ptr());
-            drop(tg);
+            let name = mapping.translate(Table::from_ref(&origin_table), s_bytes(column_name.ptr())); // Throws
+            s_assign(column_name.ptr(), &name);
             origin_column = table_get_column_key(arrow(&origin_table), sd_of(column_name.ptr()));
         }
         if origin_column == L::ColKey_null_value {
             // Group::table_name_to_class_name(table_name)
-            let tn = s_bytes(table_name.ptr());
-            let origin_table_name = if tn.starts_with(b"class_") { &tn[6..] } else { tn };
+            let origin_table_name = table_name.strip_prefix(b"class_").unwrap_or(&table_name);
             let cur = lc_current(lc);
             let current_table_name = class_name(&cur);
             let cn = column_name.ptr();
@@ -765,12 +751,7 @@ pub unsafe extern "C-unwind" fn subquery_node_visit(ret: *mut *mut u8, this: *mu
         let previous_table: TableRef = rd(drv, D_BASE_TABLE);
         let cur_t = lc_current(lc);
         wr(drv, D_BASE_TABLE, cur_t);
-        let did_add = {
-            let mut empty = LocalString::new();
-            std_string_from_bytes(empty.ptr(), b"");
-            let _eg = StringGuard(empty.ptr());
-            crate::parser::keypath_mapping::kpm_add_mapping(drv.add(D_MAPPING), cur_t.table, cur_t.version, var, empty.ptr())
-        };
+        let did_add = drv_mapping(drv).add_property(Table::from_ref(&cur_t), s_bytes(var), b"");
         if !did_add {
             throw_fmt(
                 QErr::Query,
@@ -783,7 +764,7 @@ pub unsafe extern "C-unwind" fn subquery_node_visit(ret: *mut *mut u8, this: *mu
         vf::<unsafe extern "C-unwind" fn(*mut u8, *mut u8, *mut u8) -> *mut u8>(sq, VS_QUERY_VISIT)(sub.p(), sq, drv);
         sub.arm();
         let bt: TableRef = rd(drv, D_BASE_TABLE);
-        crate::parser::keypath_mapping::kpm_remove_mapping(drv.add(D_MAPPING), bt.table, bt.version, var);
+        drv_mapping(drv).remove_property(Table::from_ref(&bt), s_bytes(var));
         wr(drv, D_BASE_TABLE, previous_table);
 
         // return lc.subquery(sub): the Query is passed by value.

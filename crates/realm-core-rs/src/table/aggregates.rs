@@ -1,59 +1,18 @@
 //! `Table::aggregate<T>` and `AggregateHelper<Table>` (sum, avg, min, max).
-//!
-//! `QueryStateSum<T>`, `QueryStateMin<T>` and `QueryStateMax<T>` are C++ classes. Their `match`
-//! takes one element of an array, and is called through the vtable.
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use super::leaf::Leaf;
 use super::*;
-use crate::abi::array::vtable_fn;
 use crate::abi::decimal::Decimal128;
 use crate::cluster::leaf::Kind;
-use crate::cluster::Cluster;
 use crate::cluster_tree::Step;
 use crate::decimal128::div_usize;
+use crate::query::state::{Best, Collect, QueryState, Total};
 use crate::types::{data_type, Mixed, OptMixed, Timestamp};
 
 const NULL_FLOAT_BITS: u32 = 0x7fc0_00aa;
 const NULL_DOUBLE_BITS: u64 = 0x7ff8_0000_0000_00aa;
-
-extern "C" {
-    #[link_name = "_ZTVN5realm13QueryStateSumIlEE"]
-    static QS_SUM_INT: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13QueryStateSumIfEE"]
-    static QS_SUM_FLOAT: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13QueryStateSumIdEE"]
-    static QS_SUM_DOUBLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13QueryStateSumINS_10Decimal128EEE"]
-    static QS_SUM_DECIMAL: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13QueryStateSumINS_5MixedEEE"]
-    static QS_SUM_MIXED: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13QueryStateMinIlEE"]
-    static QS_MIN_INT: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13QueryStateMinIfEE"]
-    static QS_MIN_FLOAT: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13QueryStateMinIdEE"]
-    static QS_MIN_DOUBLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13QueryStateMinINS_10Decimal128EEE"]
-    static QS_MIN_DECIMAL: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13QueryStateMinINS_9TimestampEEE"]
-    static QS_MIN_TIMESTAMP: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13QueryStateMinINS_5MixedEEE"]
-    static QS_MIN_MIXED: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13QueryStateMaxIlEE"]
-    static QS_MAX_INT: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13QueryStateMaxIfEE"]
-    static QS_MAX_FLOAT: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13QueryStateMaxIdEE"]
-    static QS_MAX_DOUBLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13QueryStateMaxINS_10Decimal128EEE"]
-    static QS_MAX_DECIMAL: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13QueryStateMaxINS_9TimestampEEE"]
-    static QS_MAX_TIMESTAMP: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13QueryStateMaxINS_5MixedEEE"]
-    static QS_MAX_MIXED: [*const u8; 0];
-}
 
 // ---------------------------------------------------------------------------
 // Values
@@ -87,76 +46,9 @@ pub(crate) fn mixed_timestamp(value: &Timestamp) -> Mixed {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Query states
-// ---------------------------------------------------------------------------
-
-/// `QueryStateBase`, and the `m_state` of a derived class. C++ changes it through the pointer
-/// that `match` gets.
-#[repr(C)]
-struct QueryState<S> {
-    vptr: *const u8,
-    minmax_key: i64,
-    key_offset: u64,
-    key_values: *const u8,
-    match_count: usize,
-    limit: usize,
-    /// The [`Leaf`] with the values, or null.
-    source_column: *const Leaf<'static>,
-    state: S,
-}
-const _: () = {
-    assert!(offset_of!(QueryState<u64>, minmax_key) == L::QueryStateFindFirst_m_minmax_key);
-    assert!(offset_of!(QueryState<u64>, key_offset) == L::QueryStateFindFirst_m_key_offset);
-    assert!(offset_of!(QueryState<u64>, key_values) == L::QueryStateFindFirst_m_key_values);
-    assert!(offset_of!(QueryState<u64>, match_count) == L::QueryStateFindFirst_m_match_count);
-    assert!(offset_of!(QueryState<u64>, limit) == L::QueryStateFindFirst_m_limit);
-    assert!(offset_of!(QueryState<u64>, source_column) == L::QueryStateFindFirst_m_source_column);
-    assert!(offset_of!(QueryState<u64>, state) == L::QueryStateFindFirst_m_state);
-    assert!(offset_of!(QueryState<Decimal128>, state) == L::QueryStateFindFirst_m_state);
-};
-
-/// `aggregate_operations::Sum<T>`
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Sum<T> {
-    result: T,
-    count: usize,
-}
-
-/// `aggregate_operations::Minimum<T>` or `Maximum<T>`, which is a `util::Optional<T>`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Best<T> {
-    value: T,
-    engaged: bool,
-}
-
-/// The values that an aggregate goes over: calls `match` of the state at the pointer with each,
-/// from arrays of this type.
-pub(crate) trait Pass: FnOnce(*mut u8, AggLeaf) {}
-impl<F: FnOnce(*mut u8, AggLeaf)> Pass for F {}
-
-/// Constructs a state, runs `pass` with it, and gives its `m_state` and `m_minmax_key`.
-///
-/// # Safety
-/// `vtable` must be that of the class with an `m_state` like `state`.
-unsafe fn collect<S: Copy>(vtable: *const [*const u8; 0], state: S, leaf: AggLeaf, pass: impl Pass) -> (S, i64) {
-    let mut query_state = QueryState {
-        vptr: vtable.cast::<u8>().wrapping_add(L::QueryStateFindFirst_VT),
-        minmax_key: -1,
-        key_offset: 0,
-        key_values: core::ptr::null(),
-        match_count: 0,
-        limit: usize::MAX,
-        source_column: core::ptr::null(),
-        state,
-    };
-    let this = &raw mut query_state;
-    pass(this.cast(), leaf); // Throws
-    // SAFETY: the state is here. It is read through the pointer that C++ had.
-    unsafe { ((*this).state, (*this).minmax_key) }
-}
+/// The values that an aggregate goes over: gives each to the state, from arrays of this type.
+pub(crate) trait Pass: FnOnce(&mut QueryState, AggLeaf) {}
+impl<F: FnOnce(&mut QueryState, AggLeaf)> Pass for F {}
 
 // ---------------------------------------------------------------------------
 // aggregate<T>
@@ -193,69 +85,25 @@ pub(crate) fn with_leaf(t: &Table, kind: AggLeaf, f: impl FnOnce(Leaf<'_>)) {
     leaf::with_leaf(t, kind.kind(), f) // Throws
 }
 
-/// `template <typename T> void Table::aggregate(QueryStateBase&, ColKey) const`
-///
-/// # Safety
-/// `state` must be a constructed `QueryStateBase` for the values of the column, and `kind` the
-/// type of its arrays.
-pub(crate) unsafe fn aggregate(t: &Table, state: *mut u8, col_key: i64, kind: AggLeaf) {
-    type Match = unsafe extern "C-unwind" fn(*mut u8, usize) -> bool;
-    let state = state.cast::<QueryState<()>>();
-    let match_all = |leaf: Leaf<'_>, cluster: &Cluster| {
-        // SAFETY: same contract. The slot is that of `bool match(size_t)`, which takes the index
-        // of an element of the source column.
-        unsafe {
-            cluster.init_leaf(col_key, leaf); // Throws
-            (*state).key_offset = cluster.offset();
-            (*state).key_values = cluster.key_array();
-            (*state).source_column = (&raw const leaf).cast();
-            let r#match = vtable_fn::<Match>(state.cast(), L::QueryStateBase_match_VSLOT);
-            for ndx in 0..leaf.len() {
-                if !r#match(state.cast(), ndx) {
-                    break;
-                }
-            }
-        }
-        Step::Next
-    };
+/// `Table::aggregate<T>(state, col_key)`, where `kind` is the type of the arrays of the column.
+pub(crate) fn aggregate(t: &Table, state: &mut QueryState, col_key: i64, kind: AggLeaf) {
     with_leaf(t, kind, |leaf| {
-        t.clusters.traverse(|cluster| match_all(leaf, cluster)); // Throws
+        // Throws
+        t.clusters.traverse(|cluster| {
+            // SAFETY: the leaf is of the type of the column. It has the values of these rows, and both stay as they are here.
+            unsafe {
+                cluster.init_leaf(col_key, leaf); // Throws
+                state.set_rows(cluster, Some(&leaf));
+                _ = (0..leaf.len()).all(|ndx| state.match_row(ndx));
+            }
+            Step::Next
+        });
     })
 }
-
-macro_rules! aggregate_export {
-    ($name:ident, $type:literal, $kind:expr) => {
-        /// `aggregate<T>`
-        ///
-        /// # Safety
-        /// `state` must be a constructed `QueryStateBase` for values of this type, which must be
-        /// that of the column.
-        #[export_name = concat!("_ZNK5realm5Table9aggregateI", $type, "EEvRNS_14QueryStateBaseENS_6ColKeyE")]
-        pub unsafe extern "C-unwind" fn $name(t: &Table, state: *mut u8, col_key: i64) {
-            // SAFETY: same contract.
-            unsafe { aggregate(t, state, col_key, $kind) } // Throws
-        }
-    };
-}
-aggregate_export!(aggregate_int, "l", AggLeaf::Int);
-aggregate_export!(aggregate_opt_int, "St8optionalIlE", AggLeaf::IntNull);
-aggregate_export!(aggregate_float, "f", AggLeaf::Float);
-aggregate_export!(aggregate_double, "d", AggLeaf::Double);
-aggregate_export!(aggregate_decimal, "NS_10Decimal128E", AggLeaf::Decimal);
-aggregate_export!(aggregate_mixed, "NS_5MixedE", AggLeaf::Mixed);
-aggregate_export!(aggregate_timestamp, "NS_9TimestampE", AggLeaf::Timestamp);
 
 // ---------------------------------------------------------------------------
 // AggregateHelper
 // ---------------------------------------------------------------------------
-
-/// The result of a sum.
-#[derive(Clone, Copy)]
-enum Total {
-    Int(i64),
-    Double(f64),
-    Decimal(Decimal128),
-}
 
 fn is_nullable(col_key: i64) -> bool {
     col_attrs(col_key) & ATTR_NULLABLE != 0
@@ -267,31 +115,34 @@ pub(crate) fn is_scalar(t: &Table, col_key: i64) -> bool {
     col_attrs(col_key) & ATTR_COLLECTION == 0
 }
 
-/// `QueryStateSum<T> state; aggregate<T>(state, column)`: the sum and the number of values in it,
-/// if the column is of a type that has a sum.
+/// The type of the arrays of a column that has aggregates.
+fn agg_leaf(col_key: i64) -> Option<AggLeaf> {
+    Some(match col_type(col_key) {
+        COL_TYPE_INT if is_nullable(col_key) => AggLeaf::IntNull,
+        COL_TYPE_INT => AggLeaf::Int,
+        COL_TYPE_FLOAT => AggLeaf::Float,
+        COL_TYPE_DOUBLE => AggLeaf::Double,
+        COL_TYPE_DECIMAL => AggLeaf::Decimal,
+        COL_TYPE_MIXED => AggLeaf::Mixed,
+        COL_TYPE_TIMESTAMP => AggLeaf::Timestamp,
+        _ => return None,
+    })
+}
+
+/// The sum and the number of values in it, if the column is of a type that has a sum.
 fn run_sum(col_key: i64, pass: impl Pass) -> Option<(Total, usize)> {
-    // SAFETY: each class has a sum of this type.
-    unsafe {
-        let double = |vtable, leaf, pass| {
-            let (sum, _) = collect(vtable, Sum { result: 0.0, count: 0 }, leaf, pass); // Throws
-            (Total::Double(sum.result), sum.count)
-        };
-        let decimal = |vtable, leaf, pass| {
-            let (sum, _) = collect(vtable, Sum { result: Decimal128::new(), count: 0 }, leaf, pass); // Throws
-            (Total::Decimal(sum.result), sum.count)
-        };
-        Some(match col_type(col_key) {
-            COL_TYPE_INT => {
-                let leaf = if is_nullable(col_key) { AggLeaf::IntNull } else { AggLeaf::Int };
-                let (sum, _) = collect(&raw const QS_SUM_INT, Sum { result: 0, count: 0 }, leaf, pass); // Throws
-                (Total::Int(sum.result), sum.count)
-            }
-            COL_TYPE_FLOAT => double(&raw const QS_SUM_FLOAT, AggLeaf::Float, pass),
-            COL_TYPE_DOUBLE => double(&raw const QS_SUM_DOUBLE, AggLeaf::Double, pass),
-            COL_TYPE_DECIMAL => decimal(&raw const QS_SUM_DECIMAL, AggLeaf::Decimal, pass),
-            COL_TYPE_MIXED => decimal(&raw const QS_SUM_MIXED, AggLeaf::Mixed, pass),
-            _ => return None,
-        })
+    let leaf = agg_leaf(col_key)?;
+    let zero = match leaf {
+        AggLeaf::Int | AggLeaf::IntNull => Total::Int(0),
+        AggLeaf::Float | AggLeaf::Double => Total::Double(0.0),
+        AggLeaf::Decimal | AggLeaf::Mixed => Total::Decimal(Decimal128::new()),
+        AggLeaf::Timestamp => return None,
+    };
+    let mut state = QueryState::new(usize::MAX, Collect::Sum(zero));
+    pass(&mut state, leaf); // Throws
+    match state.into_collected() {
+        (Collect::Sum(total), count) => Some((total, count)),
+        _ => unreachable!("the state is of a sum"),
     }
 }
 
@@ -342,68 +193,23 @@ pub(crate) fn helper_minmax(
     extreme: Extreme,
     pass: impl Pass,
 ) -> OptMixed {
-    /// Runs `pass` with a state of this class.
-    ///
-    /// # Safety
-    /// As for [`collect`].
-    unsafe fn run<T: Copy>(
-        vtable: *const [*const u8; 0],
-        zero: T,
-        leaf: AggLeaf,
-        pass: impl Pass,
-        to_mixed: fn(&T) -> Mixed,
-    ) -> (Mixed, i64) {
-        // SAFETY: same contract.
-        let (best, key) = unsafe { collect(vtable, Best { value: zero, engaged: false }, leaf, pass) }; // Throws
-        (if best.engaged { to_mixed(&best.value) } else { Mixed::NULL }, key)
-    }
-
     if !is_scalar(t, col_key) {
         return None.into();
     }
-    let pick = |min, max| if extreme == Extreme::Max { max } else { min };
-    // SAFETY: each class has an optional value of this type.
-    let (best, key) = unsafe {
-        match col_type(col_key) {
-            COL_TYPE_INT => {
-                let leaf = if is_nullable(col_key) { AggLeaf::IntNull } else { AggLeaf::Int };
-                let vtable = pick(&raw const QS_MIN_INT, &raw const QS_MAX_INT);
-                run(vtable, 0, leaf, pass, |value| Mixed::from_int(*value)) // Throws
-            }
-            COL_TYPE_FLOAT => {
-                let vtable = pick(&raw const QS_MIN_FLOAT, &raw const QS_MAX_FLOAT);
-                run(vtable, 0.0, AggLeaf::Float, pass, |value| mixed_float(*value)) // Throws
-            }
-            COL_TYPE_DOUBLE => {
-                let vtable = pick(&raw const QS_MIN_DOUBLE, &raw const QS_MAX_DOUBLE);
-                run(vtable, 0.0, AggLeaf::Double, pass, |value| mixed_double(*value)) // Throws
-            }
-            COL_TYPE_DECIMAL => {
-                let vtable = pick(&raw const QS_MIN_DECIMAL, &raw const QS_MAX_DECIMAL);
-                run(vtable, Decimal128 { w: [0; 2] }, AggLeaf::Decimal, pass, mixed_decimal) // Throws
-            }
-            COL_TYPE_TIMESTAMP => {
-                let vtable = pick(&raw const QS_MIN_TIMESTAMP, &raw const QS_MAX_TIMESTAMP);
-                let zero = Timestamp { seconds: 0, nanoseconds: 0, is_null: false };
-                run(vtable, zero, AggLeaf::Timestamp, pass, mixed_timestamp) // Throws
-            }
-            COL_TYPE_MIXED => {
-                let vtable = pick(&raw const QS_MIN_MIXED, &raw const QS_MAX_MIXED);
-                run(vtable, Mixed::NULL, AggLeaf::Mixed, pass, |value| *value) // Throws
-            }
-            _ => return None.into(),
-        }
-    };
+    let Some(leaf) = agg_leaf(col_key) else { return None.into() };
+    let skips_nan = matches!(leaf, AggLeaf::Float | AggLeaf::Double);
+    let mut state = QueryState::new(usize::MAX, Collect::Best(Best::new(extreme, skips_nan)));
+    pass(&mut state, leaf); // Throws
+    let (Collect::Best(best), _) = state.into_collected() else { unreachable!("the state is of an extreme") };
     if let Some(return_ndx) = return_ndx {
-        *return_ndx = key;
+        *return_ndx = best.key;
     }
-    Some(best).into()
+    Some(best.value.unwrap_or(Mixed::NULL)).into()
 }
 
 /// A pass over the objects of a table.
 fn over_table(t: &Table, col_key: i64) -> impl Pass + '_ {
-    // SAFETY: the helpers make the state and the type of the array from that of the column.
-    move |state, leaf| unsafe { aggregate(t, state, col_key, leaf) } // Throws
+    move |state: &mut QueryState, leaf| aggregate(t, state, col_key, leaf) // Throws
 }
 
 /// `std::optional<Mixed> Table::sum(ColKey) const`

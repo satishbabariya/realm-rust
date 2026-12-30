@@ -9,15 +9,16 @@
 use crate::logger::{level, LogCategory, Logger};
 use crate::table::Table;
 use crate::error::{catch, Class};
-use super::inline::{rd, vslot, wr};
+use super::inline::vslot;
 use crate::libstdcxx;
 use super::q::*;
+use super::state::{Collect, QueryState};
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::cluster_tree::Step;
 use crate::db::{p_bytes, p_int, p_string, p_uint, LEVEL_DEBUG, Printable};
 use crate::obj::{self, Obj};
-use crate::query_engine::{gather_children, set_cluster, v_collect_dependencies, v_describe_expression, CxxVec, LocalVec, NPOS, pn, iev};
+use crate::query_engine::{gather_children, parent_node_aggregate_local, set_cluster, v_collect_dependencies, v_describe_expression, CxxVec, LocalVec, NPOS, pn, iev};
 use crate::serializer::{s_append, s_assign, s_bytes, s_len, s_move_assign};
 use crate::table::aggregates::{self as agg, AggLeaf, Extreme};
 use crate::types::OptMixed;
@@ -37,16 +38,7 @@ extern "C" {
 extern "C-unwind" {
 }
 
-const QS_KEY_OFFSET: usize = 16;
-const QS_KEY_VALUES: usize = 24;
-const QS_MATCH_COUNT: usize = 32;
-const QS_LIMIT: usize = 40;
-const VS_QS_MATCH_MIXED: usize = L::QueryStateBase_match_mixed_VSLOT;
 const VS_INDEX_BASED_KEYS: usize = L::ParentNode_index_based_keys_VSLOT;
-const VS_AGGREGATE_LOCAL: usize = L::ParentNode_aggregate_local_VSLOT;
-const _: () = assert!(VS_QS_MATCH_MIXED == 16);
-const CLUSTER_KEYS: usize = L::ClusterNode_m_keys;
-const CLUSTER_OFFSET: usize = 0xb8;
 const NULL_KEY: i64 = -1;
 const MIXED_NULL: Mixed = Mixed { m_type: 0, _pad: 0, w: [0, 0] };
 
@@ -125,16 +117,6 @@ unsafe fn index_based_keys(n: *mut u8) -> *const u8 {
         f(n)
     }
 }
-/// # Safety
-/// `n` points to a live, initialized `ParentNode` with its cluster set; `st` to a live `QueryStateBase`; `source` is null or a live `ArrayPayload`; `start..end` is within the leaf.
-unsafe fn aggregate_local(n: *mut u8, st: *mut u8, start: usize, end: usize, local_limit: usize, source: *mut u8) -> usize {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize, usize, usize, *mut u8) -> usize =
-            core::mem::transmute(vslot(n, VS_AGGREGATE_LOCAL));
-        f(n, st, start, end, local_limit, source)
-    }
-}
 /// `m_children[best] = m_children.back(); m_children.pop_back();`
 ///
 /// # Safety
@@ -183,47 +165,6 @@ unsafe fn ie_get(ie: *const u8, ndx: usize) -> i64 {
         } else {
             NULL_KEY
         }
-    }
-}
-
-/// # Safety
-/// `st` points to a live `QueryStateBase`; `m`'s string or binary payload, if any, is readable.
-unsafe fn st_match_mixed(st: *mut u8, i: usize, m: Mixed) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let f: unsafe extern "C-unwind" fn(*mut u8, usize, Mixed) -> bool = core::mem::transmute(vslot(st, VS_QS_MATCH_MIXED));
-        f(st, i, m)
-    }
-}
-/// `st.m_key_offset = cluster->get_offset(); st.m_key_values = cluster->get_key_array();`
-///
-/// # Safety
-/// `st` points to a live `QueryStateBase`; `cluster` to a live `Cluster`.
-unsafe fn st_set_cluster(st: *mut u8, cluster: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        wr::<u64>(st, QS_KEY_OFFSET, rd(cluster, CLUSTER_OFFSET));
-        let keys = cluster.add(CLUSTER_KEYS);
-        let attached = crate::abi::array::ArrayPtr(keys.cast_mut()).is_attached();
-        wr::<*const u8>(st, QS_KEY_VALUES, if attached { keys } else { core::ptr::null() });
-    }
-}
-#[inline]
-/// # Safety
-/// `st` points to a live `QueryStateBase`.
-unsafe fn st_limit(st: *const u8) -> usize {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        rd(st, QS_LIMIT)
-    }
-}
-#[inline]
-/// # Safety
-/// `st` points to a live `QueryStateBase`.
-unsafe fn st_match_count(st: *const u8) -> usize {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        rd(st, QS_MATCH_COUNT)
     }
 }
 
@@ -327,12 +268,11 @@ pub unsafe extern "C-unwind" fn find_best_node(_q: *const u8, pn: *mut u8) -> us
     }
 }
 
-/// `void Query::aggregate_internal(ParentNode*, QueryStateBase*, size_t, size_t, ArrayPayload*) const`. The
-/// source is a [`Leaf`](crate::cluster::leaf::Leaf) or null.
+/// `Query::aggregate_internal(pn, st, start, end)`
 ///
 /// # Safety
-/// `q` points to a live `Query`; `pn` to its initialized root node; `st` to a live `QueryStateBase`; `source` is null or a live `ArrayPayload`.
-pub unsafe extern "C-unwind" fn aggregate_internal(q: *const u8, pn: *mut u8, st: *mut u8, mut start: usize, end: usize, source: *mut u8) {
+/// `q` points to a live `Query`; `pn` to its initialized root node; `st` has its rows, which `start` and `end` are in.
+unsafe fn aggregate_internal(q: *const u8, pn: *mut u8, st: &mut QueryState, mut start: usize, end: usize) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         const FINDLOCALS: usize = 64;
@@ -340,7 +280,7 @@ pub unsafe extern "C-unwind" fn aggregate_internal(q: *const u8, pn: *mut u8, st
         const PROBE_MATCHES: usize = 4;
         while start < end {
             let best = find_best_node(q, pn);
-            start = aggregate_local(child(pn, best), st, start, end, FINDLOCALS, source);
+            start = parent_node_aggregate_local(child(pn, best), st, start, end, FINDLOCALS);
             let current_cost = cost(child(pn, best));
             let mut c = 0;
             while c < (*children(pn)).len() && start < end {
@@ -356,7 +296,7 @@ pub unsafe extern "C-unwind" fn aggregate_internal(q: *const u8, pn: *mut u8, st
                         } else {
                             start + max_d
                         };
-                        start = aggregate_local(child(pn, c), st, start, td, PROBE_MATCHES, source);
+                        start = parent_node_aggregate_local(child(pn, c), st, start, td, PROBE_MATCHES);
                     }
                 }
                 c += 1;
@@ -417,11 +357,11 @@ unsafe fn obj_get_as_mixed(o: &Obj, col: i64, kind: AggLeaf) -> Mixed {
     }
 }
 
-/// `template <typename T> void Query::aggregate(QueryStateBase&, ColKey) const`
+/// `Query::aggregate<T>(st, col)`
 ///
 /// # Safety
-/// `q` points to a live `Query`; `st` to a live `QueryStateBase` of the type `kind` names; `col` is a column of the query's table.
-pub(crate) unsafe fn aggregate(q: *const u8, st: *mut u8, col: i64, kind: AggLeaf) {
+/// `q` points to a live `Query`; `kind` is the type of the column; `col` is a column of the query's table.
+pub(crate) unsafe fn aggregate(q: *const u8, st: &mut QueryState, col: i64, kind: AggLeaf) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         if !has_conditions(q) && (*qp(q)).list().is_none() {
@@ -441,19 +381,18 @@ pub(crate) unsafe fn aggregate(q: *const u8, st: *mut u8, col: i64, kind: AggLea
                 for i in 0..num_keys {
                     let o = Table::from_ptr(table_arrow(q)).clusters.get(ie_get(keys, i));
                     if (*children(pn)).len() == 0 || eval_object(q, &o) {
-                        wr::<i64>(st, QS_KEY_OFFSET, o.key);
-                        st_match_mixed(st, 0, obj_get_as_mixed(&o, col, kind));
+                        st.match_object(o.key, obj_get_as_mixed(&o, col, kind));
                     }
                 }
             } else {
                 let t = table_ptr(q);
                 agg::with_leaf(Table::from_ptr(t), kind, |leaf| {
                     traverse_clusters(t, |cluster| {
-                        let e = crate::cluster::Cluster::from_ptr(cluster).len();
                         set_cluster(pn, cluster);
-                        crate::cluster::Cluster::from_ptr(cluster).init_leaf(col, leaf);
-                        st_set_cluster(st, cluster);
-                        aggregate_internal(q, pn, st, 0, e, (&raw const leaf).cast_mut().cast());
+                        let cluster = crate::cluster::Cluster::from_ptr(cluster);
+                        cluster.init_leaf(col, leaf);
+                        st.set_rows(cluster, Some(&leaf));
+                        aggregate_internal(q, pn, st, 0, cluster.len());
                         false
                     });
                 });
@@ -463,8 +402,7 @@ pub(crate) unsafe fn aggregate(q: *const u8, st: *mut u8, col: i64, kind: AggLea
             for i in 0..v.len() {
                 let o = v.object(i);
                 if obj_is_valid(&o) && eval_object(q, &o) {
-                    wr::<i64>(st, QS_KEY_OFFSET, o.key);
-                    st_match_mixed(st, 0, obj_get_as_mixed(&o, col, kind));
+                    st.match_object(o.key, obj_get_as_mixed(&o, col, kind));
                 }
             }
         }
@@ -600,17 +538,17 @@ pub unsafe extern "C-unwind" fn find(q: *const u8) -> i64 {
     }
 }
 
-/// `void Query::do_find_all(QueryStateBase&) const`
+/// `Query::do_find_all(st)`
 ///
 /// # Safety
-/// `q` points to a live `Query`; `st` to a live `QueryStateBase`.
-pub unsafe extern "C-unwind" fn do_find_all(q: *const u8, st: *mut u8) {
+/// `q` points to a live `Query`.
+pub(crate) unsafe fn do_find_all(q: *const u8, st: &mut QueryState) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let logger = query_logger(q);
         let mut t1 = 0;
 
-        if st_limit(st) == 0 {
+        if st.limit() == 0 {
             if let Some(logger) = logger {
                 log_debug(logger, c"Query find all: limit = 0 -> result: 0", &[]);
             }
@@ -618,7 +556,7 @@ pub unsafe extern "C-unwind" fn do_find_all(q: *const u8, st: *mut u8) {
         }
 
         if let Some(logger) = logger {
-            log_with_description(q, logger, c"Query find all: '%1', limit = %2", Some(p_int(st_limit(st) as i64)));
+            log_with_description(q, logger, c"Query find all: '%1', limit = %2", Some(p_int(st.limit() as i64)));
             t1 = steady_clock_now();
         }
 
@@ -630,22 +568,16 @@ pub unsafe extern "C-unwind" fn do_find_all(q: *const u8, st: *mut u8) {
             for t in 0..sz {
                 let o = v.object(t);
                 if eval_object(q, &o) {
-                    wr::<i64>(st, QS_KEY_OFFSET, o.key);
-                    if !st_match_mixed(st, 0, MIXED_NULL) {
+                    if !st.match_object(o.key, MIXED_NULL) {
                         break;
                     }
                 }
             }
         } else if !has_cond {
             traverse_clusters(table_arrow(q), |cluster| {
-                let sz = crate::cluster::Cluster::from_ptr(cluster).len();
-                st_set_cluster(st, cluster);
-                for i in 0..sz {
-                    if !st_match_mixed(st, i, MIXED_NULL) {
-                        return true;
-                    }
-                }
-                false
+                let cluster = crate::cluster::Cluster::from_ptr(cluster);
+                st.set_rows(cluster, None);
+                (0..cluster.len()).any(|i| !st.match_row(i))
             });
         } else {
             let pn = root_node(q);
@@ -657,32 +589,31 @@ pub unsafe extern "C-unwind" fn do_find_all(q: *const u8, st: *mut u8) {
                 let num_keys = ie_size(keys);
                 for i in 0..num_keys {
                     let key = ie_get(keys, i);
-                    wr::<i64>(st, QS_KEY_OFFSET, key);
                     if (*children(pn)).len() == 0 {
-                        if !st_match_mixed(st, 0, MIXED_NULL) {
+                        if !st.match_object(key, MIXED_NULL) {
                             break;
                         }
                     } else {
                         let o = Table::from_ptr(table_arrow(q)).clusters.get(key);
-                        if eval_object(q, &o) && !st_match_mixed(st, 0, MIXED_NULL) {
+                        if eval_object(q, &o) && !st.match_object(key, MIXED_NULL) {
                             break;
                         }
                     }
                 }
             } else {
                 traverse_clusters(table_arrow(q), |cluster| {
-                    let e = crate::cluster::Cluster::from_ptr(cluster).len();
                     set_cluster(pn, cluster);
-                    st_set_cluster(st, cluster);
-                    aggregate_internal(q, pn, st, 0, e, core::ptr::null_mut());
-                    st_match_count(st) == st_limit(st)
+                    let cluster = crate::cluster::Cluster::from_ptr(cluster);
+                    st.set_rows(cluster, None);
+                    aggregate_internal(q, pn, st, 0, cluster.len());
+                    st.is_full()
                 });
             }
         }
 
         if let Some(logger) = logger {
             let d = micros_since(t1);
-            log_debug(logger, c"Query found: %1, Duration: %2 us", &[p_uint(st_match_count(st) as u64), p_int(d)]);
+            log_debug(logger, c"Query found: %1, Duration: %2 us", &[p_uint(st.match_count() as u64), p_int(d)]);
         }
     }
 }
@@ -802,20 +733,15 @@ pub unsafe extern "C-unwind" fn do_count(q: *const u8, limit: usize) -> usize {
                     cnt = limit.min(ie_size(keys));
                 }
             } else {
-                // QueryStateCount st(limit)
-                let mut st = [0u64; L::QueryStateCount_SIZE / 8];
-                let stp: *mut u8 = st.as_mut_ptr().cast();
-                wr(stp, 0, (&raw const crate::array::rtti::QUERY_STATE_COUNT_VTABLE).cast::<u8>().add(16));
-                wr::<i64>(stp, 8, -1);
-                wr::<usize>(stp, QS_LIMIT, limit);
+                let mut st = QueryState::new(limit, Collect::Count);
                 traverse_clusters(table_arrow(q), |cluster| {
-                    let e = crate::cluster::Cluster::from_ptr(cluster).len();
                     set_cluster(pn, cluster);
-                    st_set_cluster(stp, cluster);
-                    aggregate_internal(q, pn, stp, 0, e, core::ptr::null_mut());
-                    st_match_count(stp) == st_limit(stp)
+                    let cluster = crate::cluster::Cluster::from_ptr(cluster);
+                    st.set_rows(cluster, None);
+                    aggregate_internal(q, pn, &mut st, 0, cluster.len());
+                    st.is_full()
                 });
-                cnt = st_match_count(stp);
+                cnt = st.match_count();
             }
         }
 

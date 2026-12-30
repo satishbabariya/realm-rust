@@ -16,7 +16,6 @@ const GEO_REGION: usize = L::Geospatial_m_region;
 const IX_BOX: u32 = 2;
 const IX_POLYGON: u32 = 3;
 const IX_CIRCLE: u32 = 4;
-const T_GEOSPATIAL: i32 = 22;
 const _: () = assert!(GN_GEO + GEO_SIZE == 0x60 && GEO_INDEX == 48 && GEO_REGION == 56);
 
 const DRIVER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/parser/driver.cpp");
@@ -343,16 +342,14 @@ pub unsafe extern "C-unwind" fn geo_within_node_visit(ret: *mut u8, this: *mut u
             strtol(s_ptr(s.ptr()), core::ptr::null_mut(), 10) as usize
         };
         let args = drv_args(drv);
-        let right_type = if a_is_null(args, arg_no) { -1 } else { a_type(args, arg_no) };
+        let right = (!args.is_null(arg_no)).then(|| args.get(arg_no));
 
         let mut geo_from_argument = GeoBuf::new();
-        if right_type == T_GEOSPATIAL {
-            a_geospatial(geo_from_argument.p(), args, arg_no);
-            geo_from_argument.1 = true;
-        } else if right_type == T_STRING {
+        if let Some(Argument::String(text)) = right {
             geo_from_argument.set_default();
-            geo_from_string_argument(&mut geo_from_argument, args, arg_no);
+            geo_from_string_argument(&mut geo_from_argument, text.as_bytes().unwrap_or_default(), arg_no);
         } else {
+            let right_type = right.map_or(-1, |right| right.data_type());
             throw_fmt(
                 QErr::Query,
                 c"The right hand side of 'geoWithin' must be a geospatial constant value. But the provided type is '%1'",
@@ -409,40 +406,18 @@ fn assert3(line: i64, msg: &core::ffi::CStr, l: u64, r: u64, chars: bool) -> ! {
 ///
 /// # Safety
 ///
-/// `args` points to a live `Arguments` whose argument `arg_no` is a string.
-unsafe fn geo_from_string_argument(geo_from_argument: &mut GeoBuf, args: *mut u8, arg_no: usize) {
+/// `geo_from_argument` is constructed.
+unsafe fn geo_from_string_argument(geo_from_argument: &mut GeoBuf, text: &[u8], arg_no: usize) {
     // SAFETY: the caller's contract; the sub-driver is destroyed by its guard on every path.
     unsafe {
-        let sd = a_string(args, arg_no);
-        let mut str_val = LocalString::new();
-        let bytes = if sd.data.is_null() { &[][..] } else { core::slice::from_raw_parts(sd.data, sd.size) };
-        std_string_from_bytes(str_val.ptr(), bytes);
-        let _sg = StringGuard(str_val.ptr());
         const PREFIX: &[u8] = b"simulated GEOWITHIN ";
-        let mut simulated_prefix = LocalString::new();
-        std_string_from_bytes(simulated_prefix.ptr(), PREFIX);
-        let _pg = StringGuard(simulated_prefix.ptr());
-        {
-            // str_val = simulated_prefix + str_val
-            let mut t = LocalString::new();
-            std_string_from_bytes(t.ptr(), PREFIX);
-            let tg = StringGuard(t.ptr());
-            s_append(t.ptr(), s_bytes(str_val.ptr()));
-            crate::serializer::s_move_assign(str_val.ptr(), t.ptr());
-            drop(tg);
-        }
+        let text = [PREFIX, text].concat();
 
         #[repr(C, align(8))]
         struct Drv([u8; D_SIZE]);
         let mut sub = Drv([0; D_SIZE]);
         let sub_driver = sub.0.as_mut_ptr();
-        parser_driver_c1(
-            sub_driver,
-            core::ptr::null_mut(),
-            0,
-            default_args(),
-            default_mapping(),
-        );
+        parser_driver_c1(sub_driver, TableRef::NULL, &Arguments::NotAllowed, KeyPathMapping::default());
         struct DG(*mut u8);
         impl Drop for DG {
             fn drop(&mut self) {
@@ -451,8 +426,8 @@ unsafe fn geo_from_string_argument(geo_from_argument: &mut GeoBuf, args: *mut u8
             }
         }
         let _dg = DG(sub_driver);
-        let sp = str_val.ptr();
-        if let Err(error) = catch(Class::StdException, || parser_driver_parse(sub_driver, sp)) {
+        let parse = || crate::cxx::with_string(&text, |text| parser_driver_parse(sub_driver, (&raw const *text).cast()));
+        if let Err(error) = catch(Class::StdException, parse) {
             let mut doctored = error.what().to_vec();
             if let Some(loc) = doctored.windows(PREFIX.len()).position(|w| w == PREFIX) {
                 doctored.drain(loc..loc + PREFIX.len());

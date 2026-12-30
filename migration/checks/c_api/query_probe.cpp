@@ -24,7 +24,8 @@
 //   a float, double or decimal in an indexed property of any type: setting 1.5 as a double where it is 1.5 as a float
 //   leaves the search index with the float, so it no longer finds the object, and erasing it reads past the end;
 //   a null bound of BETWEEN: the C++ code reads it as a number or a timestamp from memory that is not set;
-//   >= the smallest or <= the largest integer: it parses to TRUEPREDICATE, which crashes as the first operand of an OR.
+//   >= the smallest or <= the largest integer: it parses to TRUEPREDICATE, which crashes as the first operand of an OR;
+//   an empty string for `$K0`: the C++ code reads the last element of an empty path.
 
 #include "probe.hpp"
 #include <cstring>
@@ -1149,11 +1150,6 @@ struct Driver {
         a[2].integer = 2;
         const realm_query_arg_t string_arg{1, false, &a[0]};
         const realm_query_arg_t list_arg{2, true, &a[1]};
-        struct WithArgs {
-            const char* text;
-            size_t n;
-            realm_query_arg_t args[2];
-        };
         const WithArgs with_args[] = {
             {"i > $0", 1, {string_arg, {}}},
             {"i == $3", 1, {string_arg, {}}},
@@ -1161,10 +1157,68 @@ struct Driver {
             {"i IN $0", 1, {list_arg, {}}},
             {"li[$1] > 0 && s != $0", 2, {string_arg, {1, false, &a[1]}}},
         };
-        for (auto& w : with_args) {
+        run_with_args(q, with_args, std::size(with_args));
+
+        // An argument of each type, where the parser looks at the type: compared, as an index, as a key path, as a
+        // coordinate, as a shape, and as a list. The last value has no type that exists.
+        realm_value_t values[] = {{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}};
+        for (size_t i = 0; i < std::size(values); ++i)
+            values[i].type = i <= RLM_TYPE_UUID ? realm_value_type_e(i) : RLM_TYPE_STRING;
+        values[RLM_TYPE_INT].integer = 1;
+        values[RLM_TYPE_BOOL].boolean = true;
+        values[RLM_TYPE_STRING].string = {"i", 1};
+        values[RLM_TYPE_BINARY].binary = {reinterpret_cast<const uint8_t*>("xyz"), 3};
+        values[RLM_TYPE_TIMESTAMP].timestamp = {1600000000, 5};
+        values[RLM_TYPE_FLOAT].fnum = 1.5f;
+        values[RLM_TYPE_DOUBLE].dnum = 0.5;
+        values[RLM_TYPE_DECIMAL128].decimal128 = {{12, 0x3040000000000000}};
+        values[RLM_TYPE_LINK].link = {q, 1};
+        values[12].string = {"geoCircle([0.5, 0.5], 0.01)", 27};
+        values[13].string = {"geoBox([0, 0], [2, 2]) x", 24};
+        values[14].string = {nullptr, 0};
+        values[15].string = {"links.i", 7};
+        values[16].type = realm_value_type_e(99);
+        std::vector<WithArgs> typed;
+        for (auto& v : values) {
+            for (const char* text : {"dm.@values == $0", "li[$0] > 0", "dm[$0] == 1"})
+                typed.push_back({text, 1, {{1, false, &v}, {}}});
+            // C++ does not survive an empty key path.
+            if (v.type != RLM_TYPE_STRING || v.string.size != 0)
+                typed.push_back({"$K0 > 0", 1, {{1, false, &v}, {}}});
+        }
+        typed.push_back({"li[$0] > 0", 1, {list_arg, {}}});
+        typed.push_back({"$K0 > 0", 1, {list_arg, {}}});
+        typed.push_back({"$K1 > 0", 1, {list_arg, {}}});
+        typed.push_back({"i IN $0", 1, {{0, true, &a[1]}, {}}});
+        typed.push_back({"dm.@values IN $0", 1, {{std::size(values) - 1, true, values}, {}}});
+        typed.push_back({"ANY $0 == i", 1, {string_arg, {}}});
+        typed.push_back({"ALL $0 == i", 1, {list_arg, {}}});
+        run_with_args(q, typed.data(), typed.size());
+        typed.clear();
+        for (auto& v : values) {
+            for (const char* text : {"loc GEOWITHIN $0", "loc GEOWITHIN geoCircle([$0, 0], 1.0)"})
+                typed.push_back({text, 1, {{1, false, &v}, {}}});
+        }
+        typed.push_back({"loc GEOWITHIN geoCircle([$0, 0], 1.0)", 1, {list_arg, {}}});
+        bool found = false;
+        realm_class_info_t info{};
+        check(realm_find_class(realm.get(), "G", &found, &info) && found, "realm_find_class G");
+        run_with_args(info.key, typed.data(), typed.size());
+    }
+
+    struct WithArgs {
+        const char* text;
+        size_t n;
+        realm_query_arg_t args[2];
+    };
+
+    void run_with_args(realm_class_key_t cls, const WithArgs* with_args, size_t n)
+    {
+        for (size_t i = 0; i < n; ++i) {
+            const auto& w = with_args[i];
             std::printf("fixed %s", w.text);
             std::fflush(stdout);
-            auto query = own(realm_query_parse(realm.get(), q, w.text, w.n, w.args));
+            auto query = own(realm_query_parse(realm.get(), cls, w.text, w.n, w.args));
             size_t count = 0;
             if (report(query && realm_query_count(query.get(), &count)))
                 std::printf(" description %s count %zu", realm_query_get_description(query.get()), count);

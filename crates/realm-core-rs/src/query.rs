@@ -12,7 +12,7 @@ pub(crate) mod mixed_node;
 pub(crate) mod or_node;
 pub(crate) mod strings;
 mod exports;
-mod state;
+pub(crate) mod state;
 pub(crate) mod inline;
 pub(crate) mod q;
 pub(crate) mod q_build;

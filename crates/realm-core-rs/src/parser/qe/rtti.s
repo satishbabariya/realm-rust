@@ -7112,13 +7112,6 @@ _ZTSN5realm9OverloadsINS_6ObjKeyEiEE:
     .size _ZTSN5realm9OverloadsINS_4nullES1_EE,33
 _ZTSN5realm9OverloadsINS_4nullES1_EE:
     .ascii "\116\065\162\145\141\154\155\071\117\166\145\162\154\157\141\144\163\111\116\123\137\064\156\165\154\154\105\123\061\137\105\105\000"
-    .section .rodata._ZTSN5realm12query_parser9ArgumentsE,"a"
-    .p2align 0
-    .globl _ZTSN5realm12query_parser9ArgumentsE
-    .type _ZTSN5realm12query_parser9ArgumentsE,@object
-    .size _ZTSN5realm12query_parser9ArgumentsE,33
-_ZTSN5realm12query_parser9ArgumentsE:
-    .ascii "\116\065\162\145\141\154\155\061\062\161\165\145\162\171\137\160\141\162\163\145\162\071\101\162\147\165\155\145\156\164\163\105\000"
     .section .rodata._ZTSN5realm12query_parser8ListNodeE,"a"
     .p2align 0
     .globl _ZTSN5realm12query_parser8ListNodeE
@@ -10146,11 +10139,3 @@ _ZTIN5realm9OverloadsINS_4nullEfEE:
 _ZTIN5realm9OverloadsINS_4nullEiEE:
     .quad _ZTVN10__cxxabiv117__class_type_infoE+16
     .quad _ZTSN5realm9OverloadsINS_4nullEiEE
-    .section .data.rel.ro._ZTIN5realm12query_parser9ArgumentsE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm12query_parser9ArgumentsE
-    .type _ZTIN5realm12query_parser9ArgumentsE,@object
-    .size _ZTIN5realm12query_parser9ArgumentsE,16
-_ZTIN5realm12query_parser9ArgumentsE:
-    .quad _ZTVN10__cxxabiv117__class_type_infoE+16
-    .quad _ZTSN5realm12query_parser9ArgumentsE
