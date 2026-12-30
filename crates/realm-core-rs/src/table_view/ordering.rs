@@ -6,7 +6,7 @@ use core::ptr::null;
 use super::TableView;
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
-use crate::cxx::{CxxObj};
+use crate::cxx::CxxObj;
 use crate::group::Group;
 use crate::libstdcxx::{BitVec, LocalVec, Movable, StdVec, VecCell};
 use crate::path_element::PathElement;
@@ -255,9 +255,6 @@ const _: () = {
     assert!(size_of::<FilterDescriptor>() == L::FilterDescriptor_SIZE);
     assert!(offset_of!(FilterDescriptor, predicate) == L::FilterDescriptor_m_predicate);
 };
-
-impl FilterDescriptor {
-}
 
 /// `ExtendedColumnKey`
 #[repr(C)]

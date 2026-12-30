@@ -13,7 +13,9 @@
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -530,12 +532,39 @@ int dump_file(const char* path)
     return 0;
 }
 
+/// What the commits reserved in memory, which a debug message says for each. The size decides how much of the
+/// file the commit moves to make it smaller, so a different one shows up in the file, but only sometimes.
+struct Commits {
+    std::mutex mutex;
+    uint64_t count = 0;
+    uint64_t size = 0;
+
+    static void log(void* userdata, const char*, realm_log_level_e, const char* message)
+    {
+        constexpr std::string_view start = "Commit of size ";
+        const char* found = std::strstr(message, start.data());
+        if (!found)
+            return;
+        auto& commits = *static_cast<Commits*>(userdata);
+        std::lock_guard lock(commits.mutex);
+        ++commits.count;
+        commits.size += std::strtoull(found + start.size(), nullptr, 10);
+    }
+};
+
 /// The `main` of a probe. `run` does the random operations.
 int probe_main(int argc, char** argv, int (*run)(uint64_t seed, size_t operations, const char* path))
 {
     realm_set_log_level(RLM_LOG_LEVEL_OFF);
-    if (argc == 5 && std::strcmp(argv[1], "run") == 0)
-        return run(std::strtoull(argv[2], nullptr, 10), std::strtoull(argv[3], nullptr, 10), argv[4]);
+    if (argc == 5 && std::strcmp(argv[1], "run") == 0) {
+        static Commits commits;
+        realm_set_log_callback(Commits::log, &commits, nullptr);
+        realm_set_log_level_category("Realm.Storage.Transaction", RLM_LOG_LEVEL_DEBUG);
+        const int result = run(std::strtoull(argv[2], nullptr, 10), std::strtoull(argv[3], nullptr, 10), argv[4]);
+        std::lock_guard lock(commits.mutex);
+        std::printf("commits %llu of %llu bytes\n", (unsigned long long)commits.count, (unsigned long long)commits.size);
+        return result;
+    }
     if (argc == 3 && std::strcmp(argv[1], "dump") == 0)
         return dump_file(argv[2]);
     std::fprintf(stderr, "usage: run <seed> <operations> <new.realm>\n"

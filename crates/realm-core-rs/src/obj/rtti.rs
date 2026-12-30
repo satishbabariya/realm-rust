@@ -61,9 +61,7 @@ extern "C" {
 const PAYLOAD: usize = 0x38;
 const _: () = assert!(PAYLOAD == L::Node_SIZE);
 
-#[export_name = "_ZTSN5realm14BasicArrayNullIfEE"]
 pub static BAN_F_TS: [u8; 28] = *b"N5realm14BasicArrayNullIfEE\0";
-#[export_name = "_ZTSN5realm14BasicArrayNullIdEE"]
 pub static BAN_D_TS: [u8; 28] = *b"N5realm14BasicArrayNullIdEE\0";
 
 #[export_name = "_ZTIN5realm14BasicArrayNullIfEE"]

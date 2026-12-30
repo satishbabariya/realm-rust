@@ -1,220 +1,377 @@
-//! Port of `realm/error_codes.cpp`: the `ErrorCodes::Error` <-> name table,
-//! `error_categories`, and the list builders.
-//!
-//! The switch and the name table are transcribed by
-//! `migration/tools/gen_error_codes.py` into `error_codes_tables.rs` (rerun
-//! it if upstream changes). The table keeps the C++'s order, which matters:
-//! `error_string` returns the first row with a matching code, and
-//! `from_string` is `std::lower_bound` with a `strncmp(row, name, size) < 0`
-//! predicate followed by an exact `string_view` comparison.
-//!
-//! The `get_all_*` functions build their `std::vector` with `push_back` /
-//! `emplace_back` growth as libstdc++ inlines it: capacity 1, 2, 4, ...
-//! (`size + max(size, 1)`), the new buffer from `operator new`, the old one
-//! freed with a sized `operator delete`. 160 rows never reach `max_size`, so
-//! the `length_error` path is not mirrored.
+//! The numbers of errors, and which kinds of errors they are.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![forbid(unsafe_code)]
 
-use core::ffi::CStr;
-use core::mem::size_of;
-
-use crate::abi::layout as L;
-use crate::cxx::{operator_delete, operator_new};
-use crate::to_string::{ostream_insert, Ostream};
-use crate::types::StringView;
-
-/// `struct MapElem { const char* name; ErrorCodes::Error code; }`.
-pub(crate) struct MapElem {
-    name: &'static CStr,
-    code: i32,
+/// `ErrorCodes::Error`, which are the numbers of `realm_errno_e`.
+#[allow(non_upper_case_globals, dead_code)]
+pub(crate) mod code {
+    pub const OK: i32 = 0;
+    pub const RuntimeError: i32 = 1000;
+    pub const RangeError: i32 = 1001;
+    pub const BrokenInvariant: i32 = 1002;
+    pub const OutOfMemory: i32 = 1003;
+    pub const OutOfDiskSpace: i32 = 1004;
+    pub const AddressSpaceExhausted: i32 = 1005;
+    pub const MaximumFileSizeExceeded: i32 = 1006;
+    pub const IncompatibleSession: i32 = 1007;
+    pub const IncompatibleLockFile: i32 = 1008;
+    pub const InvalidQuery: i32 = 1009;
+    pub const BadVersion: i32 = 1010;
+    pub const UnsupportedFileFormatVersion: i32 = 1011;
+    pub const MultipleSyncAgents: i32 = 1012;
+    pub const ObjectAlreadyExists: i32 = 1013;
+    pub const NotCloneable: i32 = 1014;
+    pub const BadChangeset: i32 = 1015;
+    pub const SubscriptionFailed: i32 = 1016;
+    pub const FileOperationFailed: i32 = 1017;
+    pub const PermissionDenied: i32 = 1018;
+    pub const FileNotFound: i32 = 1019;
+    pub const FileAlreadyExists: i32 = 1020;
+    pub const InvalidDatabase: i32 = 1021;
+    pub const DecryptionFailed: i32 = 1022;
+    pub const IncompatibleHistories: i32 = 1023;
+    pub const FileFormatUpgradeRequired: i32 = 1024;
+    pub const SchemaVersionMismatch: i32 = 1025;
+    pub const NoSubscriptionForWrite: i32 = 1026;
+    pub const OperationAborted: i32 = 1027;
+    pub const AutoClientResetFailed: i32 = 1028;
+    pub const BadSyncPartitionValue: i32 = 1029;
+    pub const ConnectionClosed: i32 = 1030;
+    pub const InvalidSubscriptionQuery: i32 = 1031;
+    pub const SyncClientResetRequired: i32 = 1032;
+    pub const SyncCompensatingWrite: i32 = 1033;
+    pub const SyncConnectFailed: i32 = 1034;
+    pub const SyncConnectTimeout: i32 = 1035;
+    pub const SyncInvalidSchemaChange: i32 = 1036;
+    pub const SyncPermissionDenied: i32 = 1037;
+    pub const SyncProtocolInvariantFailed: i32 = 1038;
+    pub const SyncProtocolNegotiationFailed: i32 = 1039;
+    pub const SyncServerPermissionsChanged: i32 = 1040;
+    pub const SyncUserMismatch: i32 = 1041;
+    pub const TlsHandshakeFailed: i32 = 1042;
+    pub const WrongSyncType: i32 = 1043;
+    pub const SyncWriteNotAllowed: i32 = 1044;
+    pub const SyncLocalClockBeforeEpoch: i32 = 1045;
+    pub const SyncSchemaMigrationError: i32 = 1046;
+    pub const SystemError: i32 = 1999;
+    pub const LogicError: i32 = 2000;
+    pub const NotSupported: i32 = 2001;
+    pub const BrokenPromise: i32 = 2002;
+    pub const CrossTableLinkTarget: i32 = 2003;
+    pub const KeyAlreadyUsed: i32 = 2004;
+    pub const WrongTransactionState: i32 = 2005;
+    pub const WrongThread: i32 = 2006;
+    pub const IllegalOperation: i32 = 2007;
+    pub const SerializationError: i32 = 2008;
+    pub const StaleAccessor: i32 = 2009;
+    pub const InvalidatedObject: i32 = 2010;
+    pub const ReadOnlyDB: i32 = 2011;
+    pub const DeleteOnOpenRealm: i32 = 2012;
+    pub const MismatchedConfig: i32 = 2013;
+    pub const ClosedRealm: i32 = 2014;
+    pub const InvalidTableRef: i32 = 2015;
+    pub const SchemaValidationFailed: i32 = 2016;
+    pub const SchemaMismatch: i32 = 2017;
+    pub const InvalidSchemaVersion: i32 = 2018;
+    pub const InvalidSchemaChange: i32 = 2019;
+    pub const MigrationFailed: i32 = 2020;
+    pub const TopLevelObject: i32 = 2021;
+    pub const InvalidArgument: i32 = 3000;
+    pub const TypeMismatch: i32 = 3001;
+    pub const PropertyNotNullable: i32 = 3002;
+    pub const ReadOnlyProperty: i32 = 3003;
+    pub const MissingPropertyValue: i32 = 3004;
+    pub const MissingPrimaryKey: i32 = 3005;
+    pub const UnexpectedPrimaryKey: i32 = 3006;
+    pub const ModifyPrimaryKey: i32 = 3007;
+    pub const SyntaxError: i32 = 3008;
+    pub const InvalidProperty: i32 = 3009;
+    pub const InvalidName: i32 = 3010;
+    pub const InvalidDictionaryKey: i32 = 3011;
+    pub const InvalidDictionaryValue: i32 = 3012;
+    pub const InvalidSortDescriptor: i32 = 3013;
+    pub const InvalidEncryptionKey: i32 = 3014;
+    pub const InvalidQueryArg: i32 = 3015;
+    pub const KeyNotFound: i32 = 3016;
+    pub const OutOfBounds: i32 = 3017;
+    pub const LimitExceeded: i32 = 3018;
+    pub const ObjectTypeMismatch: i32 = 3019;
+    pub const NoSuchTable: i32 = 3020;
+    pub const TableNameInUse: i32 = 3021;
+    pub const IllegalCombination: i32 = 3022;
+    pub const BadServerUrl: i32 = 3023;
+    pub const CustomError: i32 = 4000;
+    pub const ClientUserNotFound: i32 = 4100;
+    pub const ClientUserNotLoggedIn: i32 = 4101;
+    pub const ClientRedirectError: i32 = 4103;
+    pub const ClientTooManyRedirects: i32 = 4104;
+    pub const ClientUserAlreadyNamed: i32 = 4105;
+    pub const BadToken: i32 = 4200;
+    pub const MalformedJson: i32 = 4201;
+    pub const MissingJsonKey: i32 = 4202;
+    pub const BadBsonParse: i32 = 4203;
+    pub const MissingAuthReq: i32 = 4300;
+    pub const InvalidSession: i32 = 4301;
+    pub const UserAppDomainMismatch: i32 = 4302;
+    pub const DomainNotAllowed: i32 = 4303;
+    pub const ReadSizeLimitExceeded: i32 = 4304;
+    pub const InvalidParameter: i32 = 4305;
+    pub const MissingParameter: i32 = 4306;
+    pub const TwilioError: i32 = 4307;
+    pub const GCMError: i32 = 4308;
+    pub const HTTPError: i32 = 4309;
+    pub const AWSError: i32 = 4310;
+    pub const MongoDBError: i32 = 4311;
+    pub const ArgumentsNotAllowed: i32 = 4312;
+    pub const FunctionExecutionError: i32 = 4313;
+    pub const NoMatchingRuleFound: i32 = 4314;
+    pub const InternalServerError: i32 = 4315;
+    pub const AuthProviderNotFound: i32 = 4316;
+    pub const AuthProviderAlreadyExists: i32 = 4317;
+    pub const ServiceNotFound: i32 = 4318;
+    pub const ServiceTypeNotFound: i32 = 4319;
+    pub const ServiceAlreadyExists: i32 = 4320;
+    pub const ServiceCommandNotFound: i32 = 4321;
+    pub const ValueNotFound: i32 = 4322;
+    pub const ValueAlreadyExists: i32 = 4323;
+    pub const ValueDuplicateName: i32 = 4324;
+    pub const FunctionNotFound: i32 = 4325;
+    pub const FunctionAlreadyExists: i32 = 4326;
+    pub const FunctionDuplicateName: i32 = 4327;
+    pub const FunctionSyntaxError: i32 = 4328;
+    pub const FunctionInvalid: i32 = 4329;
+    pub const IncomingWebhookNotFound: i32 = 4330;
+    pub const IncomingWebhookAlreadyExists: i32 = 4331;
+    pub const IncomingWebhookDuplicateName: i32 = 4332;
+    pub const RuleNotFound: i32 = 4333;
+    pub const APIKeyNotFound: i32 = 4334;
+    pub const RuleAlreadyExists: i32 = 4335;
+    pub const RuleDuplicateName: i32 = 4336;
+    pub const AuthProviderDuplicateName: i32 = 4337;
+    pub const RestrictedHost: i32 = 4338;
+    pub const APIKeyAlreadyExists: i32 = 4339;
+    pub const IncomingWebhookAuthFailed: i32 = 4340;
+    pub const ExecutionTimeLimitExceeded: i32 = 4341;
+    pub const NotCallable: i32 = 4342;
+    pub const UserAlreadyConfirmed: i32 = 4343;
+    pub const UserNotFound: i32 = 4344;
+    pub const UserDisabled: i32 = 4345;
+    pub const AuthError: i32 = 4346;
+    pub const BadRequest: i32 = 4347;
+    pub const AccountNameInUse: i32 = 4348;
+    pub const InvalidPassword: i32 = 4349;
+    pub const SchemaValidationFailedWrite: i32 = 4350;
+    pub const AppUnknownError: i32 = 4351;
+    pub const MaintenanceInProgress: i32 = 4352;
+    pub const UserpassTokenInvalid: i32 = 4353;
+    pub const InvalidServerResponse: i32 = 4354;
+    pub const AppServerError: i32 = 4355;
+    pub const CallbackFailed: i32 = 1000000;
+    pub const UnknownError: i32 = 2000000;
 }
 
-include!("error_codes_tables.rs");
-
-const _: () = assert!(
-    L::StdVector_start == 0 && L::StdVector_finish == 8 && L::StdVector_end_of_storage == 16 && L::StringView_len_then_ptr
-);
-
-/// `ErrorCodesMap::operator[](ErrorCodes::Error)`: the first row with this
-/// code, or `"unknown"`.
-fn name_of(code: i32) -> &'static CStr {
-    STRING_TO_ERROR_CODE.iter().find(|e| e.code == code).map_or(c"unknown", |e| e.name)
+/// `ErrorCategory::Type` bits.
+#[allow(non_upper_case_globals)]
+mod cat {
+    pub const app_error: u32 = 64;
+    pub const client_error: u32 = 128;
+    pub const custom_error: u32 = 2048;
+    pub const file_access: u32 = 16;
+    pub const http_error: u32 = 1024;
+    pub const invalid_argument: u32 = 8;
+    pub const json_error: u32 = 256;
+    pub const logic_error: u32 = 2;
+    pub const runtime_error: u32 = 4;
+    pub const service_error: u32 = 512;
+    pub const sync_error: u32 = 8192;
+    pub const system_error: u32 = 32;
+    pub const websocket_error: u32 = 4096;
 }
 
-fn view(s: &'static CStr) -> StringView {
-    StringView { len: s.count_bytes(), data: s.as_ptr().cast() }
-}
-
-/// `strncmp(row, name.data(), name.size()) < 0`: a longer row that starts with `name`
-/// is not less.
-fn less(row: &CStr, name: &[u8]) -> bool {
-    // The NUL of `row` ends the comparison: it is less than any other byte of `name`.
-    row.to_bytes_with_nul().iter().zip(name).find(|(a, b)| a != b).is_some_and(|(a, b)| a < b)
-}
-
-/// `std::string_view ErrorCodes::error_string(Error)`.
-#[export_name = "_ZN5realm10ErrorCodes12error_stringENS0_5ErrorE"]
-pub extern "C" fn error_string(code: i32) -> StringView {
-    view(name_of(code))
-}
-
-/// `ErrorCodes::Error ErrorCodes::from_string(std::string_view)`.
-///
-/// # Safety
-/// `data` must be readable for `len` bytes.
-#[export_name = "_ZN5realm10ErrorCodes11from_stringESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C" fn from_string(len: usize, data: *const u8) -> i32 {
-    // SAFETY: same contract.
-    let name = unsafe { StringView { len, data }.as_bytes() };
-    // The table is sorted by name, so this finds what `std::lower_bound` does.
-    let row = STRING_TO_ERROR_CODE.partition_point(|e| less(e.name, name));
-    match STRING_TO_ERROR_CODE.get(row) {
-        Some(e) if e.name.to_bytes() == name => e.code,
-        _ => code::UnknownError,
+/// The categories of an error, as bits of `realm_error_categories`.
+#[allow(non_upper_case_globals)]
+pub(crate) fn error_categories(c: i32) -> u32 {
+    use code::*;
+    match c {
+        OK
+        => 0,
+        AddressSpaceExhausted
+        | BadVersion
+        | BrokenInvariant
+        | CallbackFailed
+        | MaximumFileSizeExceeded
+        | MultipleSyncAgents
+        | NoSubscriptionForWrite
+        | NotCloneable
+        | ObjectAlreadyExists
+        | OutOfDiskSpace
+        | OutOfMemory
+        | RangeError
+        | RuntimeError
+        | SchemaVersionMismatch
+        | UnsupportedFileFormatVersion
+        | OperationAborted
+        => cat::runtime_error,
+        AutoClientResetFailed
+        | BadChangeset
+        | ConnectionClosed
+        | SubscriptionFailed
+        | SyncClientResetRequired
+        | SyncCompensatingWrite
+        | SyncPermissionDenied
+        | SyncProtocolInvariantFailed
+        | SyncServerPermissionsChanged
+        | SyncUserMismatch
+        | SyncWriteNotAllowed
+        | SyncLocalClockBeforeEpoch
+        | SyncSchemaMigrationError
+        => cat::runtime_error | cat::sync_error,
+        SyncConnectFailed
+        | SyncConnectTimeout
+        | SyncProtocolNegotiationFailed
+        | TlsHandshakeFailed
+        => cat::runtime_error | cat::websocket_error | cat::sync_error,
+        DecryptionFailed
+        | DeleteOnOpenRealm
+        | FileAlreadyExists
+        | FileFormatUpgradeRequired
+        | FileNotFound
+        | FileOperationFailed
+        | IncompatibleHistories
+        | IncompatibleLockFile
+        | IncompatibleSession
+        | InvalidDatabase
+        | PermissionDenied
+        => cat::runtime_error | cat::file_access,
+        SystemError
+        => cat::runtime_error | cat::system_error,
+        BrokenPromise
+        | ClosedRealm
+        | CrossTableLinkTarget
+        | IllegalOperation
+        | InvalidSchemaChange
+        | InvalidSchemaVersion
+        | InvalidTableRef
+        | InvalidatedObject
+        | KeyAlreadyUsed
+        | LogicError
+        | MigrationFailed
+        | MismatchedConfig
+        | NotSupported
+        | ReadOnlyDB
+        | SchemaMismatch
+        | SchemaValidationFailed
+        | SerializationError
+        | StaleAccessor
+        | WrongThread
+        | WrongTransactionState
+        => cat::logic_error,
+        BadServerUrl
+        | IllegalCombination
+        | InvalidArgument
+        | InvalidDictionaryKey
+        | InvalidDictionaryValue
+        | InvalidEncryptionKey
+        | InvalidName
+        | InvalidProperty
+        | InvalidQuery
+        | InvalidQueryArg
+        | InvalidSortDescriptor
+        | KeyNotFound
+        | LimitExceeded
+        | MissingPrimaryKey
+        | MissingPropertyValue
+        | ModifyPrimaryKey
+        | NoSuchTable
+        | ObjectTypeMismatch
+        | OutOfBounds
+        | PropertyNotNullable
+        | ReadOnlyProperty
+        | SyntaxError
+        | TableNameInUse
+        | TopLevelObject
+        | TypeMismatch
+        | UnexpectedPrimaryKey
+        => cat::invalid_argument | cat::logic_error,
+        BadSyncPartitionValue
+        | InvalidSubscriptionQuery
+        | SyncInvalidSchemaChange
+        | WrongSyncType
+        => cat::invalid_argument | cat::logic_error | cat::sync_error,
+        CustomError
+        => cat::runtime_error | cat::app_error | cat::custom_error,
+        HTTPError
+        => cat::runtime_error | cat::app_error | cat::http_error,
+        ClientRedirectError
+        | ClientTooManyRedirects
+        => cat::runtime_error | cat::app_error | cat::client_error,
+        ClientUserNotFound
+        | ClientUserNotLoggedIn
+        | ClientUserAlreadyNamed
+        => cat::logic_error | cat::app_error | cat::client_error,
+        BadBsonParse
+        | BadToken
+        | MalformedJson
+        | MissingJsonKey
+        => cat::logic_error | cat::app_error | cat::json_error,
+        APIKeyAlreadyExists
+        | APIKeyNotFound
+        | AWSError
+        | AccountNameInUse
+        | AppServerError
+        | AppUnknownError
+        | ArgumentsNotAllowed
+        | AuthError
+        | AuthProviderAlreadyExists
+        | AuthProviderDuplicateName
+        | AuthProviderNotFound
+        | BadRequest
+        | DomainNotAllowed
+        | ExecutionTimeLimitExceeded
+        | FunctionAlreadyExists
+        | FunctionDuplicateName
+        | FunctionExecutionError
+        | FunctionInvalid
+        | FunctionNotFound
+        | FunctionSyntaxError
+        | GCMError
+        | IncomingWebhookAlreadyExists
+        | IncomingWebhookAuthFailed
+        | IncomingWebhookDuplicateName
+        | IncomingWebhookNotFound
+        | InternalServerError
+        | InvalidParameter
+        | InvalidPassword
+        | InvalidSession
+        | MaintenanceInProgress
+        | MissingAuthReq
+        | MissingParameter
+        | MongoDBError
+        | NoMatchingRuleFound
+        | NotCallable
+        | ReadSizeLimitExceeded
+        | RestrictedHost
+        | RuleAlreadyExists
+        | RuleDuplicateName
+        | RuleNotFound
+        | SchemaValidationFailedWrite
+        | ServiceAlreadyExists
+        | ServiceCommandNotFound
+        | ServiceNotFound
+        | ServiceTypeNotFound
+        | TwilioError
+        | UserAlreadyConfirmed
+        | UserAppDomainMismatch
+        | UserDisabled
+        | UserNotFound
+        | UserpassTokenInvalid
+        | InvalidServerResponse
+        | ValueAlreadyExists
+        | ValueDuplicateName
+        | ValueNotFound
+        => cat::runtime_error | cat::app_error | cat::service_error,
+        UnknownError
+        => 0,
+        _ => 0,
     }
-}
-
-const _: () = {
-    let mut row = 1;
-    while row < STRING_TO_ERROR_CODE.len() {
-        let a = STRING_TO_ERROR_CODE[row - 1].name.to_bytes_with_nul();
-        let b = STRING_TO_ERROR_CODE[row].name.to_bytes_with_nul();
-        let mut i = 0;
-        while a[i] == b[i] {
-            i += 1; // panics if the names are equal
-        }
-        assert!(a[i] < b[i], "the table must be sorted");
-        row += 1;
-    }
-};
-
-/// A `std::vector<T>` that grows as with `push_back` / `emplace_back`. It is freed when
-/// dropped, which happens while a C++ exception (`bad_alloc`) unwinds.
-#[repr(C)]
-struct VecBuilder<T: Copy> {
-    start: *mut T,
-    finish: *mut T,
-    end_of_storage: *mut T,
-}
-
-impl<T: Copy> VecBuilder<T> {
-    fn new() -> Self {
-        let null = core::ptr::null_mut();
-        VecBuilder { start: null, finish: null, end_of_storage: null }
-    }
-
-    fn push(&mut self, value: T) {
-        let VecBuilder { start, finish, end_of_storage } = *self;
-        // SAFETY: the elements are from `start` to `finish`, in an array that ends at
-        // `end_of_storage`. The new array has room for them and for `value`.
-        unsafe {
-            if finish != end_of_storage {
-                finish.write(value);
-                self.finish = finish.add(1);
-                return;
-            }
-            let size = (finish.addr() - start.addr()) / size_of::<T>();
-            let capacity = size + size.max(1);
-            let new_start = operator_new(capacity * size_of::<T>()).cast::<T>(); // Throws
-            new_start.add(size).write(value);
-            if size > 0 {
-                new_start.copy_from_nonoverlapping(start, size);
-            }
-            self.free();
-            self.start = new_start;
-            self.finish = new_start.add(size + 1);
-            self.end_of_storage = new_start.add(capacity);
-        }
-    }
-
-    fn free(&mut self) {
-        if !self.start.is_null() {
-            // SAFETY: the vector owns the array.
-            unsafe { operator_delete(self.start.cast(), self.end_of_storage.addr() - self.start.addr()) };
-        }
-    }
-
-    /// Moves the vector to `ret`.
-    ///
-    /// # Safety
-    /// `ret` must be writable for a `std::vector`.
-    unsafe fn finish(self, ret: *mut u8) -> *mut u8 {
-        // SAFETY: same contract.
-        unsafe { ret.cast::<Self>().write(core::ptr::read(&self)) };
-        core::mem::forget(self);
-        ret
-    }
-}
-
-impl<T: Copy> Drop for VecBuilder<T> {
-    fn drop(&mut self) {
-        self.free();
-    }
-}
-
-/// A vector with `f` of each row, at `ret`.
-///
-/// # Safety
-/// `ret` must be writable for a `std::vector`.
-unsafe fn collect<T: Copy>(ret: *mut u8, f: impl Fn(&MapElem) -> T) -> *mut u8 {
-    let mut v = VecBuilder::new();
-    for e in &STRING_TO_ERROR_CODE {
-        v.push(f(e)); // Throws
-    }
-    // SAFETY: same contract.
-    unsafe { v.finish(ret) }
-}
-
-/// `std::vector<ErrorCodes::Error> ErrorCodes::get_all_codes()` (sret).
-///
-/// # Safety
-/// `ret` must be writable for a `std::vector`.
-#[export_name = "_ZN5realm10ErrorCodes13get_all_codesEv"]
-pub unsafe extern "C-unwind" fn get_all_codes(ret: *mut u8) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { collect(ret, |e| e.code) } // Throws
-}
-
-/// `std::vector<std::string_view> ErrorCodes::get_all_names()` (sret).
-///
-/// # Safety
-/// `ret` must be writable for a `std::vector`.
-#[export_name = "_ZN5realm10ErrorCodes13get_all_namesEv"]
-pub unsafe extern "C-unwind" fn get_all_names(ret: *mut u8) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { collect(ret, |e| view(e.name)) } // Throws
-}
-
-/// `std::pair<std::string_view, ErrorCodes::Error>` (24 bytes).
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct NameCode {
-    name: StringView,
-    code: i32,
-    _pad: u32,
-}
-const _: () = assert!(size_of::<NameCode>() == 24);
-
-/// `std::vector<std::pair<std::string_view, ErrorCodes::Error>>
-/// ErrorCodes::get_error_list()` (sret).
-///
-/// # Safety
-/// `ret` must be writable for a `std::vector`.
-#[export_name = "_ZN5realm10ErrorCodes14get_error_listEv"]
-pub unsafe extern "C-unwind" fn get_error_list(ret: *mut u8) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { collect(ret, |e| NameCode { name: view(e.name), code: e.code, _pad: 0 }) } // Throws
-}
-
-/// `std::ostream& operator<<(std::ostream&, ErrorCodes::Error)`.
-///
-/// # Safety
-/// `out` must be a constructed `std::ostream`.
-#[export_name = "_ZN5realmlsERSoNS_10ErrorCodes5ErrorE"]
-pub unsafe extern "C-unwind" fn insert_error_code(out: *mut Ostream, code: i32) -> *mut Ostream {
-    let s = view(name_of(code));
-    // SAFETY: same contract; `s` is static.
-    unsafe { ostream_insert(out, s.data, s.len as isize) } // Throws
 }

@@ -14,7 +14,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::Cell;
-use core::cmp::Ordering;
 use core::mem::offset_of;
 use core::ptr::null_mut;
 
@@ -31,7 +30,6 @@ use crate::dictionary::json::call_with_mixed;
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::lst::{KeyE, LstE};
 use crate::obj::{CascadeState, MODE_ALL, MODE_STRONG};
-use crate::replication::handle::Replication;
 use crate::table::columns::{get_opposite_table_key, remove_recursive};
 use crate::to_json::mixed_to_json;
 use crate::to_string::{OStream, Ostream};
@@ -131,10 +129,12 @@ impl SetBase {
         }
         let mut indices = LocalVec::new();
         fill_indices(&mut indices.0, end - start, true); // Throws
-        let elements = Seq::Collection(&self.collection);
         crate::std_sort::sort(&mut indices, |&a, &b| {
             // The right operand is read first.
-            elements.compare(start + b, elements, start + a) == Ordering::Greater // Throws
+            let b = self.collection.get_any(start + b); // Throws
+            let a = self.collection.get_any(start + a); // Throws
+            // SAFETY: the data of both is in the set, which does not change yet.
+            unsafe { crate::mixed::compare(&b, &a) > 0 }
         });
         // SAFETY: the set has elements, so it has a tree.
         let tree = unsafe { TreeRef::from_ptr(self.tree.get()) };
@@ -150,21 +150,6 @@ impl SetBase {
     }
 }
 
-export!("_ZNK5realm7SetBase11insert_replEPNS_11ReplicationEmNS_5MixedE",
-    unsafe fn(this: &SetBase, replication: &Replication, ndx: usize, value: Mixed) {
-        // SAFETY: C++ passes a valid value.
-        unsafe { replication.set_insert(this, ndx, value) } // Throws
-    }
-);
-export!("_ZNK5realm7SetBase10erase_replEPNS_11ReplicationEmNS_5MixedE",
-    unsafe fn(this: &SetBase, replication: &Replication, ndx: usize, value: Mixed) {
-        // SAFETY: C++ passes a valid value.
-        unsafe { replication.set_erase(this, ndx, value) } // Throws
-    }
-);
-export!("_ZNK5realm7SetBase10clear_replEPNS_11ReplicationE", fn(this: &SetBase, replication: &Replication) {
-    replication.set_clear(this) // Throws
-});
 export!("_ZNK5realm18CollectionBaseImplINS_7SetBaseEE7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE",
     unsafe fn(this: &SetBase, out: *mut Ostream, mode: i32, print_link: FunctionRef) {
         // SAFETY: C++ passes a stream, and a function for links.
@@ -179,13 +164,6 @@ pub(crate) fn fill_indices(indices: &mut StdVec<usize>, len: usize, ascending: b
         *index = if ascending { i } else { len - 1 - i };
     }
 }
-
-export!("_ZN5realm18set_sorted_indicesEmRSt6vectorImSaImEEb",
-    fn(len: usize, indices: &mut StdVec<usize>, ascending: u32) {
-        // GCC leaves the upper bits of narrow argument registers undefined.
-        fill_indices(indices, len, ascending as u8 != 0) // Throws
-    }
-);
 
 /// `std::sort(first, last, comp)`.
 ///
@@ -343,326 +321,3 @@ impl Set<MixE> {
 pub(crate) fn resort_all<E: SetElem>(set: &Set<E>) {
     set.set.resort_range(0, set.len()) // Throws
 }
-
-export!("_ZN5realm3SetINS_6ObjKeyEE9do_insertEmS1_", fn(this: &Set<KeyE>, ndx: usize, target_key: i64) {
-    // SAFETY: C++ created the set. A key has no data.
-    unsafe { <KeyE as SetElem>::do_insert(this, ndx, target_key) } // Throws
-});
-export!("_ZN5realm3SetINS_6ObjKeyEE8do_eraseEm", fn(this: &Set<KeyE>, ndx: usize) {
-    <KeyE as SetElem>::do_erase(this, ndx) // Throws
-});
-export!("_ZN5realm3SetINS_6ObjKeyEE8do_clearEv", fn(this: &Set<KeyE>) {
-    <KeyE as SetElem>::do_clear(this) // Throws
-});
-export!("_ZN5realm3SetINS_5MixedEE9do_insertEmS1_", unsafe fn(this: &Set<MixE>, ndx: usize, value: Mixed) {
-    // SAFETY: C++ created the set, and passes a valid value.
-    unsafe { <MixE as SetElem>::do_insert(this, ndx, value) } // Throws
-});
-export!("_ZN5realm3SetINS_5MixedEE8do_eraseEm", fn(this: &Set<MixE>, ndx: usize) {
-    <MixE as SetElem>::do_erase(this, ndx) // Throws
-});
-export!("_ZN5realm3SetINS_5MixedEE8do_clearEv", fn(this: &Set<MixE>) {
-    <MixE as SetElem>::do_clear(this) // Throws
-});
-
-// ---------------------------------------------------------------------------
-// The algebra of sets
-
-/// Sorted values: a set, whose elements are read one by one, or a copy of another collection.
-#[derive(Clone, Copy)]
-enum Seq<'a> {
-    Collection(&'a CollectionBase),
-    Values(&'a [Mixed]),
-}
-
-impl Seq<'_> {
-    fn len(self) -> usize {
-        match self {
-            Seq::Collection(collection) => collection.len(), // Throws
-            Seq::Values(values) => values.len(),
-        }
-    }
-
-    fn get(self, ndx: usize) -> Mixed {
-        match self {
-            Seq::Collection(collection) => collection.get_any(ndx), // Throws
-            Seq::Values(values) => values[ndx],
-        }
-    }
-
-    /// Compares an element with one of `other`, which is read second.
-    fn compare(self, ndx: usize, other: Seq<'_>, other_ndx: usize) -> Ordering {
-        let value = self.get(ndx); // Throws
-        let other_value = other.get(other_ndx); // Throws
-        compare(&value, &other_value)
-    }
-}
-
-/// `a.compare(b)`, for values of collections that do not change at the moment.
-fn compare(a: &Mixed, b: &Mixed) -> Ordering {
-    // SAFETY: the data of both is in the collections.
-    unsafe { crate::mixed::compare(a, b) }.cmp(&0)
-}
-
-/// `convert_to_set(rhs)`: the values of a collection, sorted and without duplicates.
-fn convert_to_set(rhs: &CollectionBase) -> LocalVec<Mixed> {
-    let len = rhs.len(); // Throws
-    let mut values = LocalVec::new();
-    values.reserve(len); // Throws
-    for ndx in 0..len {
-        values.push(rhs.get_any(ndx)); // Throws
-    }
-    crate::std_sort::sort(&mut values, |a, b| compare(a, b) == Ordering::Less);
-    // std::unique
-    let mut kept = 0;
-    for ndx in 0..len {
-        let sorted: &mut [Mixed] = &mut values;
-        if kept == 0 || compare(&sorted[kept - 1], &sorted[ndx]) != Ordering::Equal {
-            sorted[kept] = sorted[ndx];
-            kept += 1;
-        }
-    }
-    values.0.truncate(kept);
-    values
-}
-
-/// Runs `f` with the values of the other operand. A set is used as it is.
-fn with_other<R>(rhs: &CollectionBase, f: impl FnOnce(Seq<'_>) -> R) -> R {
-    match rhs.as_set() {
-        Some(set) => f(Seq::Collection(&set.collection)), // Throws
-        None => f(Seq::Values(&convert_to_set(rhs))), // Throws
-    }
-}
-
-/// A sequence with its length, which is read once.
-type Range<'a> = (Seq<'a>, usize);
-
-/// Walks through two sorted ranges at once. `visit` gets each pair that meets, and how they
-/// compare. It ends the walk with false. The result is where the walk ended in both.
-fn walk((a, a_len): Range<'_>, (b, b_len): Range<'_>, mut visit: impl FnMut(Ordering, usize) -> bool) -> [usize; 2] {
-    let (mut i, mut j) = (0, 0);
-    while i != a_len && j != b_len {
-        let order = a.compare(i, b, j); // Throws
-        if !visit(order, i) {
-            break;
-        }
-        i += usize::from(order != Ordering::Greater);
-        j += usize::from(order != Ordering::Less);
-    }
-    [i, j]
-}
-
-/// `std::set_difference`: the values of `a` that are not in `b`.
-fn set_difference(a: Range<'_>, b: Range<'_>) -> LocalVec<Mixed> {
-    let mut difference = LocalVec::new();
-    let [rest, _] = walk(a, b, |order, i| {
-        if order == Ordering::Less {
-            difference.push(a.0.get(i)); // Throws
-        }
-        true
-    }); // Throws
-    for i in rest..a.1 {
-        difference.push(a.0.get(i)); // Throws
-    }
-    difference
-}
-
-/// `std::set_intersection`: the values of `a` that are in `b`.
-fn set_intersection(a: Range<'_>, b: Range<'_>) -> LocalVec<Mixed> {
-    let mut intersection = LocalVec::new();
-    walk(a, b, |order, i| {
-        if order == Ordering::Equal {
-            intersection.push(a.0.get(i)); // Throws
-        }
-        true
-    }); // Throws
-    intersection
-}
-
-/// `std::includes`: whether all values of `b` are in `a`.
-fn includes(a: Range<'_>, b: Range<'_>) -> bool {
-    let [_, end] = walk(a, b, |order, _| order != Ordering::Greater); // Throws
-    end == b.1
-}
-
-/// The set algebra. The order in which the sizes are read is that of the C++, because the first
-/// access to a set allocates its tree.
-impl SetBase {
-    fn elements(&self) -> Seq<'_> {
-        Seq::Collection(&self.collection)
-    }
-
-    /// The elements with their number.
-    fn range(&self) -> Range<'_> {
-        (self.elements(), self.collection.len()) // Throws
-    }
-
-    /// `is_subset_of(rhs)`
-    pub(crate) fn is_subset_of(&self, rhs: &CollectionBase) -> bool {
-        with_other(rhs, |other| includes((other, other.len()), self.range())) // Throws
-    }
-
-    /// `is_strict_subset_of(rhs)`
-    pub(crate) fn is_strict_subset_of(&self, rhs: &CollectionBase) -> bool {
-        // Throws
-        with_other(rhs, |other| {
-            self.collection.len() != other.len() && includes((other, other.len()), self.range())
-        })
-    }
-
-    /// `is_superset_of(rhs)`
-    pub(crate) fn is_superset_of(&self, rhs: &CollectionBase) -> bool {
-        // Throws
-        with_other(rhs, |other| {
-            let other = (other, other.len());
-            includes(self.range(), other)
-        })
-    }
-
-    /// `is_strict_superset_of(rhs)`
-    pub(crate) fn is_strict_superset_of(&self, rhs: &CollectionBase) -> bool {
-        // Throws
-        with_other(rhs, |other| {
-            self.collection.len() != other.len() && {
-                let other = (other, other.len());
-                includes(self.range(), other)
-            }
-        })
-    }
-
-    /// `intersects(rhs)`
-    pub(crate) fn intersects(&self, rhs: &CollectionBase) -> bool {
-        // Throws
-        with_other(rhs, |other| {
-            let other = (other, other.len());
-            let mut found = false;
-            walk(self.range(), other, |order, _| {
-                found = order == Ordering::Equal;
-                !found
-            });
-            found
-        })
-    }
-
-    /// `set_equals(rhs)`
-    pub(crate) fn set_equals(&self, rhs: &CollectionBase) -> bool {
-        // Throws
-        with_other(rhs, |other| {
-            self.collection.len() == other.len() && includes((other, other.len()), self.range())
-        })
-    }
-
-    /// `assign_union(rhs)`
-    pub(crate) fn assign_union(&self, rhs: &CollectionBase) {
-        if self.collection.is_same_as(rhs) {
-            return;
-        }
-        with_other(rhs, |other| {
-            let new = set_difference((other, other.len()), self.range()); // Throws
-            self.insert_all(&new); // Throws
-        })
-    }
-
-    /// `assign_intersection(rhs)`
-    pub(crate) fn assign_intersection(&self, rhs: &CollectionBase) {
-        if self.collection.is_same_as(rhs) {
-            return;
-        }
-        with_other(rhs, |other| {
-            let common = set_intersection((other, other.len()), self.range()); // Throws
-            self.collection.clear(); // Throws
-            self.insert_all(&common); // Throws
-        })
-    }
-
-    /// `assign_difference(rhs)`
-    pub(crate) fn assign_difference(&self, rhs: &CollectionBase) {
-        if self.collection.is_same_as(rhs) {
-            self.collection.clear(); // Throws
-            return;
-        }
-        with_other(rhs, |other| {
-            let common = set_intersection((other, other.len()), self.range()); // Throws
-            self.erase_all(&common); // Throws
-        })
-    }
-
-    /// `assign_symmetric_difference(rhs)`
-    pub(crate) fn assign_symmetric_difference(&self, rhs: &CollectionBase) {
-        if self.collection.is_same_as(rhs) {
-            self.collection.clear(); // Throws
-            return;
-        }
-        with_other(rhs, |other| {
-            let new = set_difference((other, other.len()), self.range()); // Throws
-            let common = set_intersection((other, other.len()), self.range()); // Throws
-            self.erase_all(&common); // Throws
-            self.insert_all(&new); // Throws
-        })
-    }
-
-    /// Inserts values from the other operand.
-    fn insert_all(&self, values: &[Mixed]) {
-        for value in values {
-            // SAFETY: the data of the value is in the other operand.
-            unsafe { self.insert_any(*value) }; // Throws
-        }
-    }
-
-    /// Erases values from the other operand.
-    fn erase_all(&self, values: &[Mixed]) {
-        for value in values {
-            // SAFETY: the data of the value is in the other operand.
-            unsafe { self.erase_any(*value) }; // Throws
-        }
-    }
-}
-
-export!("_ZNK5realm7SetBase12is_subset_ofERKNS_14CollectionBaseE", fn(this: &SetBase, rhs: &CollectionBase) -> bool {
-    this.is_subset_of(rhs) // Throws
-});
-export!("_ZNK5realm7SetBase19is_strict_subset_ofERKNS_14CollectionBaseE",
-    fn(this: &SetBase, rhs: &CollectionBase) -> bool {
-        this.is_strict_subset_of(rhs) // Throws
-    }
-);
-export!("_ZNK5realm7SetBase14is_superset_ofERKNS_14CollectionBaseE",
-    fn(this: &SetBase, rhs: &CollectionBase) -> bool {
-        this.is_superset_of(rhs) // Throws
-    }
-);
-export!("_ZNK5realm7SetBase21is_strict_superset_ofERKNS_14CollectionBaseE",
-    fn(this: &SetBase, rhs: &CollectionBase) -> bool {
-        this.is_strict_superset_of(rhs) // Throws
-    }
-);
-export!("_ZNK5realm7SetBase10intersectsERKNS_14CollectionBaseE",
-    fn(this: &SetBase, rhs: &CollectionBase) -> bool {
-        this.intersects(rhs) // Throws
-    }
-);
-export!("_ZNK5realm7SetBase10set_equalsERKNS_14CollectionBaseE",
-    fn(this: &SetBase, rhs: &CollectionBase) -> bool {
-        this.set_equals(rhs) // Throws
-    }
-);
-export!("_ZN5realm7SetBase12assign_unionERKNS_14CollectionBaseE",
-    fn(this: &SetBase, rhs: &CollectionBase) {
-        this.assign_union(rhs) // Throws
-    }
-);
-export!("_ZN5realm7SetBase19assign_intersectionERKNS_14CollectionBaseE",
-    fn(this: &SetBase, rhs: &CollectionBase) {
-        this.assign_intersection(rhs) // Throws
-    }
-);
-export!("_ZN5realm7SetBase17assign_differenceERKNS_14CollectionBaseE",
-    fn(this: &SetBase, rhs: &CollectionBase) {
-        this.assign_difference(rhs) // Throws
-    }
-);
-export!("_ZN5realm7SetBase27assign_symmetric_differenceERKNS_14CollectionBaseE",
-    fn(this: &SetBase, rhs: &CollectionBase) {
-        this.assign_symmetric_difference(rhs) // Throws
-    }
-);

@@ -1,14 +1,10 @@
 //! The collections of an object.
 
-use core::mem::MaybeUninit;
-
 use super::*;
-use crate::bpt::export;
 use crate::collection::base::{CollectionBase, UniqueCollection};
 use crate::collection_parent::{new_collection, new_list, new_set_base};
 use crate::db::SharedPtr;
 use crate::dictionary::{string_bytes, Dictionary};
-use crate::libstdcxx::StdVec;
 use crate::lst::lnk_lst::{LnkLst, OBJ_LIST};
 use crate::lst::mixed::LstMixed;
 use crate::lst::ListBase;
@@ -114,15 +110,6 @@ impl Obj {
         collection
     }
 
-    /// `get_dictionary_ptr(const Path&)`: null if there is another collection.
-    fn dictionary_at(&self, path: &Path) -> SharedPtr {
-        let collection = self.collection_at(path); // Throws
-        match collection_of(&collection).as_dictionary().map(Dictionary::as_ptr) {
-            Some(dictionary) => collection.with_object(dictionary),
-            None => SharedPtr::null(),
-        }
-    }
-
     /// `get_linkcollection_ptr(ColKey)`: a new `ObjList` that the caller owns, or null if the column
     /// is not a collection.
     pub(crate) fn link_collection(&self, col: i64) -> *mut u8 {
@@ -167,94 +154,11 @@ fn enter_by_index(collection: &mut SharedPtr, index: u64) -> bool {
     enter(collection, &PathElement::index(ndx), &value) // Throws
 }
 
-export!("_ZNK5realm3Obj14get_dictionaryENS_10StringDataE",
-    unsafe fn(ret: *mut Dictionary, this: &Obj, name: StringData) -> *mut Dictionary {
-        // SAFETY: C++ passes the memory for the dictionary.
-        unsafe { get_dictionary(ret, this, this.table().column_key(name)) } // Throws
-    }
-);
-export!("_ZNK5realm3Obj18get_dictionary_ptrENS_6ColKeyE",
-    fn(ret: &mut MaybeUninit<SharedPtr>, this: &Obj, col: i64) -> *mut SharedPtr {
-        ret.write(this.with_dictionary(col, Dictionary::copy_shared)) // Throws
-    }
-);
-export!("_ZNK5realm3Obj18get_dictionary_ptrERKSt6vectorINS_11PathElementESaIS2_EE",
-    fn(ret: &mut MaybeUninit<SharedPtr>, this: &Obj, path: &Path) -> *mut SharedPtr {
-        ret.write(this.dictionary_at(path)) // Throws
-    }
-);
-export!("_ZNK5realm3Obj18get_collection_ptrERKSt6vectorINS_11PathElementESaIS2_EE",
-    fn(ret: &mut MaybeUninit<SharedPtr>, this: &Obj, path: &Path) -> *mut SharedPtr {
-        ret.write(this.collection_at(path)) // Throws
-    }
-);
-
-/// `Dictionary Obj::get_dictionary(ColKey) const`
-///
-/// # Safety
-/// `ret` must be writable for a dictionary, which stays in place.
-#[export_name = "_ZNK5realm3Obj14get_dictionaryENS_6ColKeyE"]
-unsafe extern "C-unwind" fn get_dictionary(ret: *mut Dictionary, this: &Obj, col: i64) -> *mut Dictionary {
-    this.checked_refresh(); // Throws
-    // SAFETY: same contract.
-    unsafe { Dictionary::construct_with_owner(ret, this, col) }; // Throws
-    ret
-}
-
-/// `LstBasePtr Obj::get_listbase_ptr(ColKey) const`
-///
-/// # Safety
-/// The object must be as [`Obj`] says, and `ret` writable. These also hold for the functions below.
-#[export_name = "_ZNK5realm3Obj16get_listbase_ptrENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_listbase_ptr(ret: *mut *mut u8, this: *const Obj, col: i64) -> *mut *mut u8 {
-    // SAFETY: same contract.
-    unsafe { ret.write((*this).list(col).into_raw()) }; // Throws
-    ret
-}
-
-/// `SetBasePtr Obj::get_setbase_ptr(ColKey) const`
-///
-/// # Safety
-/// As for [`get_listbase_ptr`].
-#[export_name = "_ZNK5realm3Obj15get_setbase_ptrENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_setbase_ptr(ret: *mut *mut u8, this: *const Obj, col: i64) -> *mut *mut u8 {
-    // SAFETY: same contract.
-    unsafe { ret.write((*this).set(col).into_raw()) }; // Throws
-    ret
-}
-
-/// `CollectionBasePtr Obj::get_collection_ptr(ColKey) const`
-///
-/// # Safety
-/// As for [`get_listbase_ptr`].
-#[export_name = "_ZNK5realm3Obj18get_collection_ptrENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_collection_ptr(ret: *mut SharedPtr, this: *const Obj, col: i64) -> *mut SharedPtr {
-    // SAFETY: same contract.
-    unsafe { ret.write((*this).collection(col)) }; // Throws
-    ret
-}
-
-/// `CollectionPtr Obj::get_collection_by_stable_path(const StablePath&) const`
-///
-/// # Safety
-/// As for [`get_listbase_ptr`]. `path` must be a vector that is not empty.
-#[export_name = "_ZNK5realm3Obj29get_collection_by_stable_pathERKNS_10StablePathE"]
-pub unsafe extern "C-unwind" fn get_collection_by_stable_path(
-    ret: *mut SharedPtr,
-    this: *const Obj,
-    path: *const StdVec<u64>,
-) -> *mut SharedPtr {
-    // SAFETY: same contract.
-    unsafe { ret.write((*this).collection_by_stable_path((*path).as_slice())) }; // Throws
-    ret
-}
-
 /// `LinkCollectionPtr Obj::get_linkcollection_ptr(ColKey) const`
 ///
 /// # Safety
 /// As for [`get_listbase_ptr`].
-#[export_name = "_ZNK5realm3Obj22get_linkcollection_ptrENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_linkcollection_ptr(ret: *mut *mut u8, this: *const Obj, col: i64) -> *mut *mut u8 {
+pub unsafe fn get_linkcollection_ptr(ret: *mut *mut u8, this: *const Obj, col: i64) -> *mut *mut u8 {
     // SAFETY: same contract.
     unsafe { ret.write((*this).link_collection(col)) }; // Throws
     ret

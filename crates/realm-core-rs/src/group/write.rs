@@ -14,15 +14,11 @@ use crate::abi::vtable::{address_point, class_type_info, name_bytes, si_class_ty
 use crate::alloc_slab::{Header, SlabAlloc, StreamingFooter};
 use crate::char_buffer::CharArray;
 use crate::cxx::{operator_delete, with_object, with_object_mut};
-use crate::error_codes::code;
 use crate::file::{page_size, set_encryption_key, File};
 use crate::file_mapper::round_up_to_page_size;
 use crate::file_stream::FileStreambuf;
-use crate::libstdcxx::StdString;
-use crate::memory_output_stream::{MemoryOutputStream, Ostream};
+use crate::memory_output_stream::Ostream;
 use crate::output_stream::OutputStream;
-use crate::throw::{throw, Class};
-use crate::types::StringData;
 
 fn tagged(value: u64) -> i64 {
     ((value << 1) | 1) as i64
@@ -143,17 +139,12 @@ impl DefaultTableWriter {
     }
 }
 
-#[export_name = "_ZTSN5realm5Group11TableWriterE"]
 pub static TS_TABLE_WRITER: [u8; 28] = name_bytes("N5realm5Group11TableWriterE\0");
-#[export_name = "_ZTIN5realm5Group11TableWriterE"]
 pub static TI_TABLE_WRITER: [Slot; 2] = class_type_info(&TS_TABLE_WRITER);
 
-#[export_name = "_ZTSN5realm5Group18DefaultTableWriterE"]
 pub static TS_DEFAULT_TABLE_WRITER: [u8; 35] = name_bytes("N5realm5Group18DefaultTableWriterE\0");
-#[export_name = "_ZTIN5realm5Group18DefaultTableWriterE"]
 pub static TI_DEFAULT_TABLE_WRITER: [Slot; 3] =
     si_class_type_info(&TS_DEFAULT_TABLE_WRITER, TI_TABLE_WRITER.as_ptr().cast());
-#[export_name = "_ZTVN5realm5Group18DefaultTableWriterE"]
 pub static VTABLE_DEFAULT_TABLE_WRITER: [Slot; 7] = [
     Slot::new(null()),
     Slot::new(TI_DEFAULT_TABLE_WRITER.as_ptr().cast()),
@@ -326,32 +317,6 @@ impl Group {
         });
     }
 
-    /// `write_to_mem()`: the file, and its size.
-    pub(crate) fn write_to_mem(&self) -> (CharArray, usize) {
-        extern "C" {
-            #[link_name = "_ZSt7nothrow"]
-            static NOTHROW: [u8; 0];
-            #[link_name = "_ZnamRKSt9nothrow_t"]
-            fn operator_new_array_nothrow(size: usize, tag: *const [u8; 0]) -> *mut u8;
-        }
-        // The file is never larger than the nodes in the allocator.
-        let max_size = self.slab_alloc().total_size();
-        // SAFETY: the array is from `new char[]`, and has room for the file.
-        unsafe {
-            let buffer = operator_new_array_nothrow(max_size, &raw const NOTHROW);
-            if buffer.is_null() {
-                throw(Class::Exception, code::OutOfMemory, b"Could not allocate memory while dumping to memory");
-            }
-            let buffer = CharArray::from_raw(buffer);
-            let construct = |out| MemoryOutputStream::construct(out);
-            let size = with_object_mut(construct, |out| MemoryOutputStream::destroy(out), |out| {
-                out.set_buffer(buffer.as_ptr(), max_size);
-                self.write(out.as_ostream(), false, 0, &DefaultTableWriter::new(true).base); // Throws
-                out.size()
-            });
-            (buffer, size)
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -388,36 +353,4 @@ pub extern "C" fn default_table_writer_d1(_this: *mut DefaultTableWriter) {}
 pub unsafe extern "C" fn default_table_writer_d0(this: *mut DefaultTableWriter) {
     // SAFETY: same contract.
     unsafe { operator_delete(this.cast(), size_of::<DefaultTableWriter>()) }
-}
-
-/// `void Group::write(std::ostream&, bool pad = false) const`
-///
-/// # Safety
-/// `out` must be a constructed `std::ostream`.
-#[export_name = "_ZNK5realm5Group5writeERSob"]
-pub unsafe extern "C-unwind" fn write_ostream(this: &Group, out: *mut u8, pad: u32) {
-    // SAFETY: same contract.
-    unsafe { this.write(out, pad as u8 != 0, 0, &DefaultTableWriter::new(true).base) } // Throws
-}
-
-/// `void Group::write(const std::string& path, const char* encryption_key, uint64_t version_number, bool
-/// write_history) const`. The key is null or has 64 bytes.
-#[export_name = "_ZNK5realm5Group5writeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcmb"]
-pub extern "C-unwind" fn write_path(
-    this: &Group,
-    path: &StdString,
-    encryption_key: Option<&[u8; 64]>,
-    version: u64,
-    write_history: u32,
-) {
-    this.write_path(path.as_bytes(), encryption_key, version, write_history as u8 != 0) // Throws
-}
-
-/// `BinaryData Group::write_to_mem() const`: the caller owns the array.
-#[export_name = "_ZNK5realm5Group12write_to_memEv"]
-pub extern "C-unwind" fn write_to_mem(this: &Group) -> StringData {
-    let (buffer, size) = this.write_to_mem(); // Throws
-    let data = buffer.as_ptr();
-    core::mem::forget(buffer);
-    StringData { data, size }
 }

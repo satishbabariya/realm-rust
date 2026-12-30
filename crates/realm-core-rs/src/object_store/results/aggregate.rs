@@ -39,11 +39,6 @@ impl OptMixed {
     }
 }
 
-extern "C-unwind" {
-}
-extern "C" {
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Agg {
     Min,

@@ -17,12 +17,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::abi::layout as L;
-use crate::char_buffer::Buffer;
 use crate::cxx::PendingException;
-use crate::file::File;
-use crate::serializer::s_bytes;
-use crate::unicode::std_string_from_bytes;
 
 extern "C" {
     #[link_name = "_ZTVN5realm4util18BufferSizeOverflowE"]
@@ -42,32 +37,4 @@ pub(crate) fn throw_buffer_size_overflow() -> ! {
         pe.ptr().cast::<*const u8>().write((&raw const BUFFER_SIZE_OVERFLOW_VTABLE).cast::<u8>().wrapping_add(16));
         pe.throw(&raw const BUFFER_SIZE_OVERFLOW_TI, buffer_size_overflow_d1)
     }
-}
-
-/// `std::string util::load_file(const std::string& path)`
-///
-/// # Safety
-/// `path` must be a `std::string`, and `ret` writable for one.
-#[export_name = "_ZN5realm4util9load_fileERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn load_file(ret: *mut u8, path: *const u8) -> *mut u8 {
-    // SAFETY: same contract.
-    let path = unsafe { s_bytes(path) };
-    File::with_open(path, L::File_mode_Read, |file| {
-        let mut buffer = Buffer::new();
-        let mut used: usize = 0;
-        loop {
-            // buffer.reserve_extra(used, 256)
-            let Some(min_capacity) = used.checked_add(256) else { throw_buffer_size_overflow() };
-            buffer.reserve(used, min_capacity); // Throws
-            let free = &mut buffer.as_mut_slice()[used..];
-            let n = file.read(used as i64, free); // Throws
-            if n == 0 {
-                break;
-            }
-            used += n;
-        }
-        // SAFETY: the caller provides `ret`.
-        unsafe { std_string_from_bytes(ret, &buffer.as_slice()[..used]) }; // Throws
-    });
-    ret
 }

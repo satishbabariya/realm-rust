@@ -42,7 +42,7 @@ mod aggregate;
 mod ordering;
 
 pub(crate) use aggregate::{avg, max, min, sum};
-use ordering::{Descriptor};
+use ordering::Descriptor;
 pub(crate) use ordering::DescriptorOrdering;
 
 const NULL_KEY: i64 = L::ObjKey_null_value;

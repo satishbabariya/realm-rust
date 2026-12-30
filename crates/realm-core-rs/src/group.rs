@@ -33,18 +33,16 @@ pub(crate) use self::write::{
 use crate::abi::array::{create_static, vtable_fn, Array, ArrayCell, DestroyDeepGuard};
 use crate::abi::layout as L;
 use crate::abi::vtable::{address_point, name_bytes, si_class_type_info, Slot};
-use crate::alloc_slab::{slab_alloc_d0, Config, Header, SlabAlloc};
+use crate::alloc_slab::{slab_alloc_d0, Header, SlabAlloc};
 use crate::array_string_short::ArrayStringShort;
-use crate::compression::InputStream;
-use crate::cxx::{operator_delete, with_string, OnDrop, OnUnwind};
+use crate::cxx::operator_delete;
 use crate::db::ReadLockInfo;
-use crate::libstdcxx::{CxxBox, StdString};
 use crate::mutex::Mutex;
 use crate::rb_tree::RbTree;
 use crate::replication::handle::Replication;
 use crate::serializer::throw_stale_accessor;
 use crate::table::G_DUMMY_REPLICATION;
-use crate::transact_log::parser::{has_schema_change, BlockStream, CxxStream};
+use crate::transact_log::parser::{has_schema_change, BlockStream};
 use crate::unique_function::UniqueFunction;
 
 /// `NodeHeader::type_Normal` and `type_HasRefs`
@@ -104,11 +102,8 @@ extern "C" {
     static TI_ARRAY_PARENT: [u8; 0];
 }
 
-#[export_name = "_ZTSN5realm5GroupE"]
 pub static TS_GROUP: [u8; 15] = name_bytes("N5realm5GroupE\0");
-#[export_name = "_ZTIN5realm5GroupE"]
 pub static TI_GROUP: [Slot; 3] = si_class_type_info(&TS_GROUP, (&raw const TI_ARRAY_PARENT).cast());
-#[export_name = "_ZTVN5realm5GroupE"]
 pub static VTABLE_GROUP: [Slot; 8] = [
     Slot::new(null()),
     Slot::new(TI_GROUP.as_ptr().cast()),
@@ -168,21 +163,6 @@ impl Group {
             let parent = this.top.as_array_parent();
             this.table_names().set_parent(parent, L::Group_s_table_name_ndx);
             this.tables.set_parent(parent, L::Group_s_table_refs_ndx);
-        }
-    }
-
-    /// A constructor for a group with its own allocator. `open` attaches both.
-    ///
-    /// # Safety
-    /// `this` must be writable, and the group must stay in place.
-    unsafe fn construct_local(this: *mut Self, open: impl FnOnce(&Group)) {
-        // SAFETY: same contract. If `open` throws, the members are destroyed.
-        unsafe {
-            let alloc = CxxBox::construct(|alloc| SlabAlloc::construct(alloc)).into_raw(); // Throws
-            Self::construct_members(this, alloc, alloc);
-            let on_unwind = OnUnwind::new(this, Self::destroy_members);
-            open(&*this); // Throws
-            on_unwind.disarm();
         }
     }
 
@@ -401,15 +381,6 @@ impl Group {
         self.resize_accessors(if self.tables.is_attached() { self.tables.len() } else { 0 }); // Throws
     }
 
-    /// Attaches a group to the file or the buffer that its own allocator has.
-    ///
-    /// # Safety
-    /// As for [`attach`](Self::attach).
-    unsafe fn attach_own(&self, top_ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.attach(top_ref, true, Missing::Create, usize::MAX, u64::MAX) } // Throws
-    }
-
     /// `init_from_parent()` for `m_table_names` and `m_tables`.
     ///
     /// # Safety
@@ -525,23 +496,6 @@ impl Group {
         top_guard.release();
     }
 
-    /// `open(top_ref, file_path)`: the end of the constructors for a file and a buffer.
-    ///
-    /// # Safety
-    /// As for [`attach`](Self::attach). No other node of the allocator may be in use.
-    unsafe fn open(&self, top_ref: usize, path: &StdString) {
-        let alloc = self.slab_alloc();
-        // SAFETY: if this throws, the group is not used.
-        let detach = OnDrop::new(|| unsafe { alloc.detach() });
-        let version = read_only_version_check(alloc, top_ref, path); // Throws
-        self.file_format_version.set(if version == 0 { target_file_format_version(version, 0) } else { version });
-        // SAFETY: same contract.
-        unsafe {
-            alloc.reset_free_space_tracking(); // Throws
-            self.attach_own(top_ref); // Throws
-        }
-        detach.cancel();
-    }
 }
 
 /// `group`, or null.
@@ -573,69 +527,10 @@ pub extern "C-unwind" fn group_update_child_ref(this: &Group, ndx: usize, r#ref:
     this.tables.set(ndx, r#ref as i64) // Throws
 }
 
-/// `Group::Group()`: an empty group in memory.
-///
-/// # Safety
-/// `this` must be writable, and the group must stay in place.
-#[export_name = "_ZN5realm5GroupC1Ev"]
-pub unsafe extern "C-unwind" fn group_c1(this: *mut Group) {
-    let open = |group: &Group| {
-        group.slab_alloc().attach_empty(); // Throws
-        group.file_format_version.set(target_file_format_version(0, 0));
-        // SAFETY: there is no top array.
-        unsafe { group.attach_own(0) } // Throws
-    };
-    // SAFETY: same contract.
-    unsafe { Group::construct_local(this, open) } // Throws
-}
-
-/// `explicit Group::Group(const std::string& file_path, const char* encryption_key)`
-///
-/// # Safety
-/// As for [`group_c1`]. The key must be null or have 64 bytes.
-#[export_name = "_ZN5realm5GroupC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc"]
-pub unsafe extern "C-unwind" fn group_c1_path(this: *mut Group, path: &StdString, encryption_key: *const u8) {
-    let open = |group: &Group| {
-        let mut config = Config { encryption_key, read_only: true, no_create: true, ..Config::DEFAULT };
-        // SAFETY: same contract. The allocator is new.
-        unsafe {
-            let top_ref = group.slab_alloc().attach_file(path, &mut config, null_mut()); // Throws
-            // Changes are possible, but are not written to the file.
-            group.slab_alloc().set_read_only(false);
-            group.open(top_ref, path); // Throws
-        }
-    };
-    // SAFETY: same contract.
-    unsafe { Group::construct_local(this, open) } // Throws
-}
-
-/// `explicit Group::Group(BinaryData buffer, bool take_ownership)`
-///
-/// # Safety
-/// As for [`group_c1`]. The buffer must be readable while the group exists. If the group is to own it, it
-/// must be from `new char[]`.
-#[export_name = "_ZN5realm5GroupC1ENS_10BinaryDataEb"]
-pub unsafe extern "C-unwind" fn group_c1_buffer(this: *mut Group, data: *const u8, size: usize, take_ownership: u32) {
-    let open = |group: &Group| {
-        // SAFETY: same contract. The allocator is new.
-        unsafe {
-            let top_ref = group.slab_alloc().attach_buffer(data, size); // Throws
-            with_string(b"", |path| group.open(top_ref, path)); // Throws
-            // GCC leaves the upper bits of narrow argument registers undefined.
-            if take_ownership as u8 != 0 {
-                group.slab_alloc().own_buffer();
-            }
-        }
-    };
-    // SAFETY: same contract.
-    unsafe { Group::construct_local(this, open) } // Throws
-}
-
 /// `Group::~Group() noexcept`
 ///
 /// # Safety
 /// As for [`Group::destroy`].
-#[export_name = "_ZN5realm5GroupD1Ev"]
 pub unsafe extern "C" fn group_d1(this: *mut Group) {
     // SAFETY: same contract.
     unsafe { Group::destroy(this) }
@@ -649,32 +544,4 @@ pub unsafe extern "C" fn group_d0(this: *mut Group) {
         Group::destroy(this);
         operator_delete(this.cast(), size_of::<Group>());
     }
-}
-
-/// `void Group::verify() const`
-#[export_name = "_ZNK5realm5Group6verifyEv"]
-pub extern "C" fn group_verify(_this: &Group) {}
-
-/// `void Group::create_empty_group()`
-#[export_name = "_ZN5realm5Group18create_empty_groupEv"]
-pub extern "C-unwind" fn create_empty_group(this: &Group) {
-    this.create_empty_group() // Throws
-}
-
-/// `void Group::advance_transact(ref_type new_top_ref, util::InputStream*, bool writable)`
-///
-/// # Safety
-/// As for [`Group::advance_transact`]. The stream must be null or valid.
-#[export_name = "_ZN5realm5Group16advance_transactEmPNS_4util11InputStreamEb"]
-pub unsafe extern "C-unwind" fn advance_transact(this: &Group, top_ref: usize, input: InputStream, writable: u32) {
-    let mut stream;
-    let input: Option<&mut dyn BlockStream<'_>> = if input.0.is_null() {
-        None
-    } else {
-        // SAFETY: same contract.
-        stream = unsafe { CxxStream::new(input) };
-        Some(&mut stream)
-    };
-    // SAFETY: same contract.
-    unsafe { this.advance_transact(top_ref as u64, input, writable as u8 != 0) } // Throws
 }

@@ -12,10 +12,8 @@ use crate::group::Group;
 use crate::libstdcxx::CxxBox;
 use crate::lst::lnk_lst::{self, LnkLst};
 use crate::obj_list::{ObjList, ObjListBox};
-use crate::obj::collections::{get_listbase_ptr, get_setbase_ptr};
 use crate::obj::{is_valid, Obj};
 use crate::query::q::query_import_c1;
-use crate::set::lnk_set::LnkSet;
 use crate::shared_ptr::SharedPtr;
 use crate::table::Table;
 use crate::table_view::{table_view_import_c1, TableView};
@@ -84,8 +82,7 @@ unsafe fn transaction<'a>(this: *const u8) -> &'a Group {
 ///
 /// # Safety
 /// `this` must be a transaction, and `original` as described for [`import_obj`]. `ret` must be writable.
-#[export_name = "_ZN5realm11Transaction14import_copy_ofERKNS_3ObjE"]
-pub unsafe extern "C-unwind" fn import_copy_of_obj(ret: *mut Obj, this: *mut u8, original: *const Obj) -> *mut Obj {
+pub unsafe fn import_copy_of_obj(ret: *mut Obj, this: *mut u8, original: *const Obj) -> *mut Obj {
     // SAFETY: same contract.
     unsafe {
         ret.write(import_obj(transaction(this), original).unwrap_or(Obj::null())); // Throws
@@ -97,94 +94,16 @@ pub unsafe extern "C-unwind" fn import_copy_of_obj(ret: *mut Obj, this: *mut u8,
 ///
 /// # Safety
 /// `this` must be a transaction. If the ref is valid, its table must be alive.
-#[export_name = "_ZN5realm11Transaction14import_copy_ofENS_13ConstTableRefE"]
-pub unsafe extern "C-unwind" fn import_copy_of_table(this: *mut u8, table: *mut u8, version: u64) -> TableRef {
+pub unsafe fn import_copy_of_table(this: *mut u8, table: *mut u8, version: u64) -> TableRef {
     // SAFETY: same contract.
     unsafe { transaction(this).table_ref(key_of(&TableRef { table, version })) } // Throws
-}
-
-/// `LnkLst Transaction::import_copy_of(const LnkLst& original)`
-///
-/// # Safety
-/// `this` must be a transaction, and `original` a list. `ret` must be writable.
-#[export_name = "_ZN5realm11Transaction14import_copy_ofERKNS_6LnkLstE"]
-pub unsafe extern "C-unwind" fn import_copy_of_lnklst(
-    ret: *mut LnkLst,
-    this: *mut u8,
-    original: *const u8,
-) -> *mut LnkLst {
-    // SAFETY: same contract. The list stays where the caller wants it.
-    unsafe {
-        let original = LnkLst::from_ptr(original);
-        // Throws
-        match import_obj(transaction(this), original.obj()) {
-            Some(obj) => LnkLst::construct_with_owner(ret, &obj, original.col_key()),
-            None => LnkLst::construct_empty(ret),
-        }
-    }
-    ret
-}
-
-/// Gives `ret` the collection that `get` makes for the column of `original` in the object of this
-/// transaction, or null.
-///
-/// # Safety
-/// `this` must be a transaction, and `original` a collection. `get` must construct a pointer in its
-/// first argument, for the object in the second.
-unsafe fn import_collection(
-    ret: *mut *mut u8,
-    this: *mut u8,
-    original: *const u8,
-    get: unsafe extern "C-unwind" fn(*mut *mut u8, *const Obj, i64) -> *mut *mut u8,
-) -> *mut *mut u8 {
-    // SAFETY: same contract.
-    unsafe {
-        let original = CollectionBase::from_ptr(original);
-        // Throws
-        match import_obj(transaction(this), original.obj_ptr()) {
-            Some(obj) => get(ret, &obj, original.col_key()),
-            None => {
-                ret.write(null_mut());
-                ret
-            }
-        }
-    }
-}
-
-/// `LstBasePtr Transaction::import_copy_of(const LstBase& original)`
-///
-/// # Safety
-/// `this` must be a transaction, and `original` a list. `ret` must be writable.
-#[export_name = "_ZN5realm11Transaction14import_copy_ofERKNS_7LstBaseE"]
-pub unsafe extern "C-unwind" fn import_copy_of_lstbase(
-    ret: *mut *mut u8,
-    this: *mut u8,
-    original: *const u8,
-) -> *mut *mut u8 {
-    // SAFETY: same contract.
-    unsafe { import_collection(ret, this, original, get_listbase_ptr) } // Throws
-}
-
-/// `SetBasePtr Transaction::import_copy_of(const SetBase& original)`
-///
-/// # Safety
-/// `this` must be a transaction, and `original` a set. `ret` must be writable.
-#[export_name = "_ZN5realm11Transaction14import_copy_ofERKNS_7SetBaseE"]
-pub unsafe extern "C-unwind" fn import_copy_of_setbase(
-    ret: *mut *mut u8,
-    this: *mut u8,
-    original: *const u8,
-) -> *mut *mut u8 {
-    // SAFETY: same contract.
-    unsafe { import_collection(ret, this, original, get_setbase_ptr) } // Throws
 }
 
 /// `CollectionBasePtr Transaction::import_copy_of(const CollectionBase& original)`
 ///
 /// # Safety
 /// `this` must be a transaction, and `original` a collection. `ret` must be writable.
-#[export_name = "_ZN5realm11Transaction14import_copy_ofERKNS_14CollectionBaseE"]
-pub unsafe extern "C-unwind" fn import_copy_of_collection(
+pub unsafe fn import_copy_of_collection(
     ret: *mut SharedPtr,
     this: *mut u8,
     original: *const u8,
@@ -204,60 +123,11 @@ pub unsafe extern "C-unwind" fn import_copy_of_collection(
     ret
 }
 
-/// `LnkLstPtr Transaction::import_copy_of(const LnkLstPtr& original)`
-///
-/// # Safety
-/// `this` must be a transaction, and `original` have null or a list. `ret` must be writable.
-#[export_name = "_ZN5realm11Transaction14import_copy_ofERKSt10unique_ptrINS_6LnkLstESt14default_deleteIS2_EE"]
-pub unsafe extern "C-unwind" fn import_copy_of_lnklst_ptr(
-    ret: *mut *mut LnkLst,
-    this: *mut u8,
-    original: *const *const LnkLst,
-) -> *mut *mut LnkLst {
-    // SAFETY: same contract.
-    unsafe {
-        let copy = (*original).as_ref().map(|original| {
-            // Throws
-            match import_obj(transaction(this), original.obj()) {
-                Some(obj) => LnkLst::new_unique(&obj, original.col_key()),
-                None => LnkLst::new_unique_empty(),
-            }
-        });
-        ret.write(copy.unwrap_or(null_mut()));
-    }
-    ret
-}
-
-/// `LnkSetPtr Transaction::import_copy_of(const LnkSetPtr& original)`
-///
-/// # Safety
-/// `this` must be a transaction, and `original` have null or a set. `ret` must be writable.
-#[export_name = "_ZN5realm11Transaction14import_copy_ofERKSt10unique_ptrINS_6LnkSetESt14default_deleteIS2_EE"]
-pub unsafe extern "C-unwind" fn import_copy_of_lnkset_ptr(
-    ret: *mut *mut LnkSet,
-    this: *mut u8,
-    original: *const *const LnkSet,
-) -> *mut *mut LnkSet {
-    // SAFETY: same contract.
-    unsafe {
-        let copy = (*original).as_ref().map(|original| {
-            // Throws
-            match import_obj(transaction(this), original.obj()) {
-                Some(obj) => LnkSet::new_unique(&obj, original.col_key()),
-                None => LnkSet::new_unique_empty(),
-            }
-        });
-        ret.write(copy.unwrap_or(null_mut()));
-    }
-    ret
-}
-
 /// `LinkCollectionPtr Transaction::import_copy_of(const LinkCollectionPtr& original)`
 ///
 /// # Safety
 /// `this` must be a transaction, and `original` have null or an `ObjList`. `ret` must be writable.
-#[export_name = "_ZN5realm11Transaction14import_copy_ofERKSt10unique_ptrINS_7ObjListESt14default_deleteIS2_EE"]
-pub unsafe extern "C-unwind" fn import_copy_of_obj_list_ptr(
+pub unsafe fn import_copy_of_obj_list_ptr(
     ret: *mut *mut u8,
     this: *mut u8,
     original: *const *mut u8,

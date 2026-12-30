@@ -84,12 +84,9 @@ const _: () = {
 };
 
 const APPEND_TO_FILE_LOGGER_NAME: &str = "N5realm4util18AppendToFileLoggerE\0";
-#[export_name = "_ZTSN5realm4util18AppendToFileLoggerE"]
 pub static APPEND_TO_FILE_LOGGER_TS: [u8; APPEND_TO_FILE_LOGGER_NAME.len()] = name_bytes(APPEND_TO_FILE_LOGGER_NAME);
-#[export_name = "_ZTIN5realm4util18AppendToFileLoggerE"]
 pub static APPEND_TO_FILE_LOGGER_TI: [Slot; 3] =
     si_class_type_info(&APPEND_TO_FILE_LOGGER_TS, stream_logger::TI.as_ptr().cast());
-#[export_name = "_ZTVN5realm4util18AppendToFileLoggerE"]
 pub static APPEND_TO_FILE_LOGGER_VTABLE: [Slot; 5] = [
     Slot(core::ptr::null()),
     Slot(APPEND_TO_FILE_LOGGER_TI.as_ptr().cast()),
@@ -337,8 +334,7 @@ impl BackupHandler {
 ///
 /// # Safety
 /// `ret` must be writable for a `std::string`, which must stay in place.
-#[export_name = "_ZN5realm13BackupHandler20get_prefix_from_pathERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn get_prefix_from_path(ret: *mut StdString, path: &StdString) -> *mut StdString {
+pub unsafe fn get_prefix_from_path(ret: *mut StdString, path: &StdString) -> *mut StdString {
     let path = path.as_bytes();
     // SAFETY: same contract.
     unsafe {
@@ -355,7 +351,6 @@ pub unsafe extern "C-unwind" fn get_prefix_from_path(ret: *mut StdString, path: 
 
 /// # Safety
 /// `this` must be writable, and the handler must stay in place.
-#[export_name = "_ZN5realm13BackupHandlerC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt6vectorIiSaIiEERKS9_ISt4pairIiiESaISF_EE"]
 pub unsafe extern "C-unwind" fn ctor_c1(
     this: *mut BackupHandler,
     path: &StdString,
@@ -366,26 +361,13 @@ pub unsafe extern "C-unwind" fn ctor_c1(
     unsafe { BackupHandler::construct(this, path, accepted, to_be_deleted) } // Throws
 }
 
-/// `std::string BackupHandler::get_prefix() const`
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place.
-#[export_name = "_ZNK5realm13BackupHandler10get_prefixB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn get_prefix(ret: *mut StdString, this: &BackupHandler) -> *mut StdString {
-    // SAFETY: same contract.
-    unsafe { StdString::construct_from(ret, this.prefix.as_bytes()) }; // Throws
-    ret
-}
-
 /// `bool BackupHandler::is_accepted_file_format(int) const noexcept`
-#[export_name = "_ZNK5realm13BackupHandler23is_accepted_file_formatEi"]
 pub extern "C" fn is_accepted_file_format(this: &BackupHandler, version: i32) -> bool {
     this.accepted_versions.as_slice().contains(&version)
 }
 
 /// `bool BackupHandler::must_restore_from_backup(int) const`
-#[export_name = "_ZNK5realm13BackupHandler24must_restore_from_backupEi"]
-pub extern "C-unwind" fn must_restore_from_backup(this: &mut BackupHandler, current_version: i32) -> bool {
+pub fn must_restore_from_backup(this: &mut BackupHandler, current_version: i32) -> bool {
     if current_version == 0 || is_accepted_file_format(this, current_version) {
         return false;
     }
@@ -393,8 +375,7 @@ pub extern "C-unwind" fn must_restore_from_backup(this: &mut BackupHandler, curr
 }
 
 /// `void BackupHandler::restore_from_backup()`
-#[export_name = "_ZN5realm13BackupHandler19restore_from_backupEv"]
-pub extern "C-unwind" fn restore_from_backup(this: &mut BackupHandler) {
+pub fn restore_from_backup(this: &mut BackupHandler) {
     // Throws
     if let Some(version) = this.accepted_backup() {
         this.prep_logging(); // Throws
@@ -406,8 +387,7 @@ pub extern "C-unwind" fn restore_from_backup(this: &mut BackupHandler) {
 }
 
 /// `void BackupHandler::cleanup_backups()`: every failure is swallowed.
-#[export_name = "_ZN5realm13BackupHandler15cleanup_backupsEv"]
-pub extern "C-unwind" fn cleanup_backups(this: &mut BackupHandler) {
+pub fn cleanup_backups(this: &mut BackupHandler) {
     let now = now();
     for i in 0..this.delete_versions.len() {
         let [version, max_age] = this.delete_versions.as_slice()[i];
@@ -429,8 +409,7 @@ pub extern "C-unwind" fn cleanup_backups(this: &mut BackupHandler) {
 }
 
 /// `void BackupHandler::backup_realm_if_needed(int current, int target)`
-#[export_name = "_ZN5realm13BackupHandler22backup_realm_if_neededEii"]
-pub extern "C-unwind" fn backup_realm_if_needed(this: &mut BackupHandler, current: i32, target: i32) {
+pub fn backup_realm_if_needed(this: &mut BackupHandler, current: i32, target: i32) {
     if current == 0 || current >= target {
         return;
     }
@@ -511,9 +490,7 @@ impl<T: Copy> StaticVec<T> {
     }
 }
 
-#[export_name = "_ZN5realm13BackupHandler18accepted_versions_E"]
 pub static ACCEPTED_VERSIONS: StaticVec<i32> = StaticVec(UnsafeCell::new(StdVec::EMPTY));
-#[export_name = "_ZN5realm13BackupHandler16delete_versions_E"]
 pub static DELETE_VERSIONS: StaticVec<VersionTime> = StaticVec(UnsafeCell::new(StdVec::EMPTY));
 
 const ACCEPTED: [i32; 7] = [24, 23, 22, 21, 20, 11, 10];

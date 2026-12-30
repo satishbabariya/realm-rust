@@ -170,8 +170,6 @@ pub(crate) mod array_blobs_small;
 #[cfg(not(test))]
 pub(crate) mod array_timestamp;
 #[cfg(not(test))]
-pub(crate) mod array_key;
-#[cfg(not(test))]
 pub(crate) mod array_unsigned;
 #[cfg(not(test))]
 pub(crate) mod array_fixed_bytes;
@@ -216,33 +214,10 @@ pub(crate) mod sort_descriptor;
 #[cfg(not(test))]
 pub(crate) mod collection;
 #[cfg(not(test))]
-pub(crate) mod version;
-#[cfg(not(test))]
-pub(crate) mod misc_ext_errors;
-#[cfg(not(test))]
 pub(crate) mod char_buffer;
 #[cfg(not(test))]
 pub(crate) mod error_category;
-#[cfg(not(test))]
-pub(crate) mod misc_errors;
-#[cfg(not(test))]
-pub(crate) mod random;
-#[cfg(not(test))]
-pub(crate) mod resource_limits;
-#[cfg(not(test))]
-pub(crate) mod cli_args;
-#[cfg(not(test))]
-pub(crate) mod platform_info;
-#[cfg(not(test))]
-pub(crate) mod enum_mapper;
-#[cfg(not(test))]
-pub(crate) mod json_parser;
-#[cfg(not(test))]
-pub(crate) mod bson_regex;
-#[cfg(not(test))]
-pub(crate) mod bson;
-#[cfg(not(test))]
-pub(crate) mod simulated_failure;
+mod json;
 #[cfg(not(test))]
 pub(crate) mod memory_output_stream;
 #[cfg(not(test))]
@@ -254,17 +229,9 @@ mod rb_tree;
 #[cfg(not(test))]
 mod shared_ptr;
 #[cfg(not(test))]
-pub(crate) mod timestamp_formatter;
-#[cfg(not(test))]
 pub(crate) mod uri;
 #[cfg(not(test))]
 pub(crate) mod load_file;
-#[cfg(not(test))]
-pub(crate) mod timestamp_logger;
-#[cfg(not(test))]
-pub(crate) mod chunked_binary;
-#[cfg(not(test))]
-pub(crate) mod compression;
 #[cfg(not(test))]
 pub(crate) mod file;
 #[cfg(not(test))]

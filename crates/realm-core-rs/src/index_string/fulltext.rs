@@ -333,8 +333,7 @@ fn throw_exclude_by_prefix() -> ! {
 /// # Safety
 /// `this` must be an attached full-text index. `result` must be constructed. `value` must be
 /// readable, and have a readable byte after it.
-#[export_name = "_ZNK5realm11StringIndex17find_all_fulltextERSt6vectorINS_6ObjKeyESaIS2_EENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn find_all_fulltext(
+pub unsafe fn find_all_fulltext(
     this: *const StringIndex,
     result: *mut StdVec<i64>,
     value: StringData,

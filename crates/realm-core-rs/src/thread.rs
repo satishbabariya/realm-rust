@@ -74,10 +74,8 @@ fn init_error(err: c_int, what: &[u8]) -> ! {
 
 // --- RobustMutex::NotRecoverable : std::exception ---------------------------
 
-#[export_name = "_ZTSN5realm4util11RobustMutex14NotRecoverableE"]
 pub static TS_NOT_RECOVERABLE: [u8; 43] = *b"N5realm4util11RobustMutex14NotRecoverableE\0";
 
-#[export_name = "_ZTIN5realm4util11RobustMutex14NotRecoverableE"]
 pub static TI_NOT_RECOVERABLE: [Slot; 3] = [
     Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
     Slot(TS_NOT_RECOVERABLE.as_ptr()),
@@ -85,7 +83,6 @@ pub static TI_NOT_RECOVERABLE: [Slot; 3] = [
 ];
 
 /// Layout copied from thread.o: offset-to-top, typeinfo, D1, D0, `what`.
-#[export_name = "_ZTVN5realm4util11RobustMutex14NotRecoverableE"]
 pub static NOT_RECOVERABLE_VTABLE: [Slot; 5] = [
     Slot(core::ptr::null()),
     Slot(TI_NOT_RECOVERABLE.as_ptr().cast()),
@@ -142,14 +139,8 @@ fn throw_not_recoverable() -> ! {
 
 // --- Thread -----------------------------------------------------------------
 
-/// `void Thread::set_name(const std::string&)`: compiled without
-/// `REALM_HAVE_PTHREAD_SETNAME`/`_GNU_SOURCE`, so it ignores the name.
-#[export_name = "_ZN5realm4util6Thread8set_nameERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub extern "C" fn thread_set_name(_name: *const u8) {}
-
 /// `bool Thread::get_name(std::string&) noexcept`: compiled without
 /// `REALM_HAVE_PTHREAD_GETNAME`/`_GNU_SOURCE`, so it reports no name.
-#[export_name = "_ZN5realm4util6Thread8get_nameERNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub extern "C" fn thread_get_name(_name: *mut u8) -> bool {
     false
 }
@@ -161,8 +152,7 @@ pub extern "C" fn thread_get_name(_name: *mut u8) -> bool {
 ///
 /// # Safety
 /// `this` must be writable, with no mutex in use there.
-#[export_name = "_ZN5realm4util5Mutex22init_as_process_sharedEb"]
-pub unsafe extern "C-unwind" fn mutex_init_as_process_shared(this: *mut u8, robust_if_available: i32) {
+pub unsafe fn mutex_init_as_process_shared(this: *mut u8, robust_if_available: i32) {
     let robust = robust_if_available as u8 != 0; // bool arrives in the low byte
     let mut attr: MutexAttr = Default::default();
     let attr = attr.as_mut_ptr();
@@ -192,8 +182,7 @@ pub extern "C-unwind" fn mutex_init_failed(err: c_int) -> ! {
     init_error(err, b"pthread_mutex_init() failed")
 }
 
-#[export_name = "_ZN5realm4util5Mutex16attr_init_failedEi"]
-pub extern "C-unwind" fn mutex_attr_init_failed(err: c_int) -> ! {
+pub fn mutex_attr_init_failed(err: c_int) -> ! {
     init_error(err, b"pthread_mutexattr_init() failed")
 }
 
@@ -221,8 +210,7 @@ pub extern "C" fn mutex_lock_failed(err: c_int) -> ! {
 ///
 /// # Safety
 /// `this` must be an initialized mutex.
-#[export_name = "_ZN5realm4util11RobustMutex14low_level_lockEv"]
-pub unsafe extern "C-unwind" fn robust_mutex_low_level_lock(this: *mut u8) -> bool {
+pub unsafe fn robust_mutex_low_level_lock(this: *mut u8) -> bool {
     // SAFETY: same contract.
     match unsafe { pthread_mutex_lock(this) } {
         0 => true,
@@ -237,8 +225,7 @@ pub unsafe extern "C-unwind" fn robust_mutex_low_level_lock(this: *mut u8) -> bo
 ///
 /// # Safety
 /// `this` must be an initialized mutex.
-#[export_name = "_ZN5realm4util11RobustMutex18try_low_level_lockEv"]
-pub unsafe extern "C-unwind" fn robust_mutex_try_low_level_lock(this: *mut u8) -> c_int {
+pub unsafe fn robust_mutex_try_low_level_lock(this: *mut u8) -> c_int {
     // SAFETY: same contract.
     match unsafe { pthread_mutex_trylock(this) } {
         0 => 1,
@@ -254,7 +241,6 @@ pub unsafe extern "C-unwind" fn robust_mutex_try_low_level_lock(this: *mut u8) -
 ///
 /// # Safety
 /// `this` must be readable and writable for a mutex.
-#[export_name = "_ZN5realm4util11RobustMutex8is_validEv"]
 pub unsafe extern "C" fn robust_mutex_is_valid(this: *mut u8) -> bool {
     // SAFETY: same contract. The lock is ours when it is released.
     unsafe {
@@ -270,7 +256,6 @@ pub unsafe extern "C" fn robust_mutex_is_valid(this: *mut u8) -> bool {
 ///
 /// # Safety
 /// `this` must be an initialized mutex.
-#[export_name = "_ZN5realm4util11RobustMutex18mark_as_consistentEv"]
 pub unsafe extern "C" fn robust_mutex_mark_as_consistent(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { pthread_mutex_consistent(this) };
@@ -307,23 +292,19 @@ pub unsafe fn condvar_ctor_process_shared(this: *mut u8) {
 ///
 /// # Safety
 /// As for [`condvar_ctor_process_shared`].
-#[export_name = "_ZN5realm4util7CondVarC1ENS1_18process_shared_tagE"]
-pub unsafe extern "C-unwind" fn condvar_ctor_process_shared_c1(this: *mut u8) {
+pub unsafe fn condvar_ctor_process_shared_c1(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { condvar_ctor_process_shared(this) } // Throws
 }
 
-#[export_name = "_ZN5realm4util7CondVar11init_failedEi"]
-pub extern "C-unwind" fn condvar_init_failed(err: c_int) -> ! {
+pub fn condvar_init_failed(err: c_int) -> ! {
     init_error(err, b"pthread_cond_init() failed")
 }
 
-#[export_name = "_ZN5realm4util7CondVar16attr_init_failedEi"]
-pub extern "C-unwind" fn condvar_attr_init_failed(err: c_int) -> ! {
+pub fn condvar_attr_init_failed(err: c_int) -> ! {
     init_error(err, b"pthread_condattr_init() failed")
 }
 
-#[export_name = "_ZN5realm4util7CondVar14destroy_failedEi"]
 pub extern "C" fn condvar_destroy_failed(err: c_int) -> ! {
     match err {
         L::EBUSY => terminate(c"Destruction of condition variable in use", 316),
@@ -334,8 +315,7 @@ pub extern "C" fn condvar_destroy_failed(err: c_int) -> ! {
 /// `void CondVar::handle_wait_error(int)`: a dead owner is not an error here
 /// (the caller runs the recovery), an unrecoverable mutex throws, the rest
 /// terminate.
-#[export_name = "_ZN5realm4util7CondVar17handle_wait_errorEi"]
-pub extern "C-unwind" fn condvar_handle_wait_error(_this: *mut u8, err: c_int) {
+pub fn condvar_handle_wait_error(_this: *mut u8, err: c_int) {
     match err {
         L::ENOTRECOVERABLE => throw_not_recoverable(),
         L::EOWNERDEAD => {}

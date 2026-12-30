@@ -32,11 +32,10 @@ pub(crate) use crate::table::columns::{
     get_opposite_column as table_get_opposite_column,
 };
 pub(crate) use crate::table::objects::get_primary_key as table_get_primary_key;
-use crate::table::objects::{
-    invalidate_object as table_invalidate_object, remove_object as table_remove_object,
+use crate::table::objects::{remove_object as table_remove_object,
 };
 pub(crate) use crate::table_ref::const_table_ref_bool as tref_bool;
-pub use crate::types::{ObjLink, OptBool, OptF32, OptF64, OptI64, TableRef};
+pub use crate::types::{ObjLink, OptBool, OptI64, TableRef};
 pub(crate) use crate::table::columns::{
     get_collection_type as table_get_collection_type,
     get_opposite_table as table_get_opposite_table,
@@ -48,7 +47,6 @@ pub(crate) use crate::table::objects::{
 
 pub(crate) mod backlinks;
 pub(crate) mod collections;
-pub(crate) mod compare;
 mod exports;
 mod get;
 pub(crate) mod path;
@@ -87,7 +85,7 @@ const _: () = {
 /// `UpdateStatus`
 #[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UpdateStatus {
+pub enum UpdateStatus {
     /// The object does not exist any more.
     Detached = 0,
     /// It was at another place.
@@ -232,11 +230,6 @@ impl Obj {
     /// `remove()`
     pub(crate) fn remove(&mut self) {
         table_remove_object(self.table(), self.key); // Throws
-    }
-
-    /// `invalidate()`: makes the object a tombstone if there are links to it, and else removes it.
-    fn invalidate(&mut self) {
-        self.key = table_invalidate_object(self.table(), self.key); // Throws
     }
 
     /// `get_link()`

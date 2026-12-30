@@ -1,18 +1,8 @@
 //! Port of `realm/to_json.cpp`.
 //!
-//! Two halves:
-//! - The writers: `Group::to_json`, `Group::schema_to_json`, `Table::to_json`,
-//!   `Obj::to_json` and `Mixed::to_json` / `to_xjson` / `to_xjson_plus`. They
-//!   only write to a `std::ostream`, but the strings they build on the way
-//!   (escaped string pieces, base64 buffers, `to_string()` results) are
-//!   mirrored so the heap sequence matches.
-//! - `Obj::set_json` (in `parse.rs` and `insert.rs`): the C++ parses with
-//!   nlohmann::json and walks the resulting DOM into the object's Mixed
-//!   column. The nlohmann parser, its DOM and its destruction are mirrored
-//!   allocation for allocation.
-//!
-//! Nothing here touches the file format: set_json writes through the
-//! ordinary `Obj::set`, `Dictionary::insert` and `Lst<Mixed>::insert`.
+//! The writers are `Group::to_json`, `Group::schema_to_json`, `Table::to_json`, `Obj::to_json` and
+//! `Mixed::to_json` / `to_xjson` / `to_xjson_plus`. `insert` has `Obj::set_json`, which uses the parser of
+//! [`json`](crate::json).
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -22,16 +12,13 @@ use crate::table::Table;
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::base64;
-use crate::cluster_tree::Step;
 use crate::cxx::{noexcept, with_string, StdStringObj};
 use crate::dictionary::json::{call_with_mixed, nested_to_json, FunctionRef};
-use crate::group::Group;
 use crate::libstdcxx::StdString;
 use crate::memory_output_stream::Ios;
 use crate::mixed_value::MixedValue;
 use crate::obj::{get_any, get_target_table, Obj};
 use crate::serializer::timestamp_text;
-use crate::table::json::schema_to_json as table_schema_to_json;
 use crate::table::objects::{
     get_class_name, get_name, get_primary_key, get_primary_key_column,
 };
@@ -39,9 +26,7 @@ use crate::table_ref::{const_table_ref_bool, table_ref_arrow};
 use crate::to_string::{OStream, Ostream};
 use crate::types::{data_type, Mixed, ObjLink, TableRef, Timestamp};
 
-pub(crate) mod dom;
 pub(crate) mod insert;
-pub(crate) mod parse;
 
 /// `JSONOutputMode`.
 const MODE_JSON: i32 = 0;
@@ -252,34 +237,10 @@ fn write_mixed(out: &mut OStream, value: MixedValue, mode: i32) {
     }
 }
 
-/// `void Mixed::to_xjson(std::ostream&) const noexcept`
-///
-/// # Safety
-/// `this` must be a `Mixed` whose string or binary is readable, and `out` a constructed
-/// `std::ostream`.
-#[export_name = "_ZNK5realm5Mixed8to_xjsonERSo"]
-pub unsafe extern "C" fn to_xjson(this: *const Mixed, out: *mut Ostream) {
-    // SAFETY: same contract.
-    let (value, out) = unsafe { (MixedValue::of(&*this), OStream::from_raw(out)) };
-    noexcept(|| write_xjson(out, value))
-}
-
-/// `void Mixed::to_xjson_plus(std::ostream&) const noexcept`
-///
-/// # Safety
-/// As for [`to_xjson`].
-#[export_name = "_ZNK5realm5Mixed13to_xjson_plusERSo"]
-pub unsafe extern "C" fn to_xjson_plus(this: *const Mixed, out: *mut Ostream) {
-    // SAFETY: same contract.
-    let (value, out) = unsafe { (MixedValue::of(&*this), OStream::from_raw(out)) };
-    noexcept(|| write_xjson_plus(out, value))
-}
-
 /// `void Mixed::to_json(std::ostream&, JSONOutputMode) const noexcept`
 ///
 /// # Safety
 /// As for [`to_xjson`].
-#[export_name = "_ZNK5realm5Mixed7to_jsonERSoNS_14JSONOutputModeE"]
 pub unsafe extern "C" fn mixed_to_json(this: *const Mixed, out: *mut Ostream, mode: i32) {
     // SAFETY: same contract.
     let (value, out) = unsafe { (MixedValue::of(&*this), OStream::from_raw(out)) };
@@ -297,82 +258,6 @@ pub unsafe extern "C" fn mixed_to_json(this: *const Mixed, out: *mut Ostream, mo
 unsafe fn is_embedded(table: *const u8) -> bool {
     // SAFETY: same contract.
     unsafe { table.add(L::Table_m_table_type).read() == TABLE_TYPE_EMBEDDED }
-}
-
-/// `void Group::schema_to_json(std::ostream& out) const`
-///
-/// # Safety
-/// `out` must be a constructed `std::ostream`.
-#[export_name = "_ZNK5realm5Group14schema_to_jsonERSo"]
-pub unsafe extern "C-unwind" fn group_schema_to_json(this: &Group, out: *mut Ostream) {
-    this.check_attached(); // Throws
-    // SAFETY: same contract.
-    let out = unsafe { OStream::from_raw(out) };
-    out.write(b"[").endl(); // Throws
-    let len = this.table_count();
-    for (ndx, key) in this.iter_table_keys().enumerate() {
-        // SAFETY: the stream is constructed.
-        unsafe { table_schema_to_json(this.attached_table(key), out.as_mut_ptr()) }; // Throws
-        if ndx + 1 < len {
-            out.write(b","); // Throws
-        }
-        out.endl(); // Throws
-    }
-    out.write(b"]").endl(); // Throws
-}
-
-/// `void Group::to_json(std::ostream& out, JSONOutputMode output_mode) const`
-///
-/// # Safety
-/// As for [`group_schema_to_json`].
-#[export_name = "_ZNK5realm5Group7to_jsonERSoNS_14JSONOutputModeE"]
-pub unsafe extern "C-unwind" fn group_to_json(this: &Group, out: *mut Ostream, mode: i32) {
-    this.check_attached(); // Throws
-    // SAFETY: same contract.
-    let out = unsafe { OStream::from_raw(out) };
-    out.write(b"{").endl(); // Throws
-    let mut first = true;
-    for key in this.iter_table_keys() {
-        let table = this.attached_table(key); // Throws
-        if table.is_embedded() {
-            continue;
-        }
-        if !first {
-            out.write(b","); // Throws
-        }
-        first = false;
-        // SAFETY: a table has a name, which can be read until the group changes.
-        out.write(b"\"").string_data(unsafe { get_class_name(table).as_bytes() }); // Throws
-        out.write(b"\"").write(b":"); // Throws
-        // SAFETY: the table and the stream are constructed.
-        unsafe { table_to_json(table.as_ptr(), out.as_mut_ptr(), mode) }; // Throws
-        out.endl(); // Throws
-    }
-    out.write(b"}").endl(); // Throws
-}
-
-/// `void Table::to_json(std::ostream& out, JSONOutputMode output_mode) const`: a list of the
-/// objects.
-///
-/// # Safety
-/// `this` must be a constructed `Table`, and `out` a constructed `std::ostream`.
-#[export_name = "_ZNK5realm5Table7to_jsonERSoNS_14JSONOutputModeE"]
-pub unsafe extern "C-unwind" fn table_to_json(this: *const u8, out: *mut Ostream, mode: i32) {
-    // SAFETY: same contract. The objects are valid.
-    unsafe {
-        let out = OStream::from_raw(out);
-        out.write(b"["); // Throws
-        let mut first = true;
-        Table::from_ptr(this).clusters.for_each_object(|obj| {
-            if !first {
-                out.write(b","); // Throws
-            }
-            first = false;
-            obj_to_json(core::ptr::from_ref(obj).cast(), out.as_mut_ptr(), mode); // Throws
-            Step::Next
-        }); // Throws
-        out.write(b"]"); // Throws
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -445,8 +330,7 @@ unsafe extern "C-unwind" fn print_link(link: *mut u8, value: *const Mixed) {
 ///
 /// # Safety
 /// `this` must be a constructed `Obj`, and `out` a constructed `std::ostream`.
-#[export_name = "_ZNK5realm3Obj7to_jsonERSoNS_14JSONOutputModeE"]
-pub unsafe extern "C-unwind" fn obj_to_json(this: *const u8, out: *mut Ostream, mode: i32) {
+pub unsafe fn obj_to_json(this: *const u8, out: *mut Ostream, mode: i32) {
     // SAFETY: same contract. A `TableRef` checks that its table is still there.
     unsafe {
         let obj = &*this.cast::<Obj>();

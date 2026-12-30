@@ -23,14 +23,12 @@ use std::io::Write;
 
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new, with_object, with_string, StdStringObj};
-use crate::geospatial::geospatial_to_string;
 use crate::group::Group;
 use crate::libstdcxx::{StdString, StdVec};
 use crate::mixed::ostream_mixed;
 use crate::object_id::ObjectIdV;
 use crate::query_expression::link_map::link_map_description;
 use crate::query_value::TypeOfValue;
-use crate::table::columns::{get_opposite_column, get_opposite_table};
 use crate::table::objects::{find_backlink_origin, get_class_name, get_name};
 use crate::table::{Table, COLKEY_NULL};
 use crate::throw::{throw, Class};
@@ -143,15 +141,6 @@ pub(crate) unsafe fn string_reserve(s: *mut u8, n: usize) {
 pub(crate) unsafe fn s_append(s: *mut u8, bytes: &[u8]) {
     // SAFETY: same contract.
     unsafe { string_mut(s) }.append(bytes)
-}
-
-/// `resize(n, c)`
-///
-/// # Safety
-/// `s` must be a constructed `std::string`.
-pub(crate) unsafe fn string_resize(s: *mut u8, n: usize, c: u8) {
-    // SAFETY: same contract.
-    unsafe { string_mut(s) }.resize(n, c)
 }
 
 /// `push_back(c)`
@@ -304,20 +293,13 @@ pub(crate) fn timestamp_text<'a>(timestamp: &Timestamp, buffer: &'a mut [u8; 32]
     CStr::from_bytes_until_nul(buffer).unwrap_or_default()
 }
 
-/// `const char* Timestamp::to_string(std::array<char, 32>& buffer) const`
-#[export_name = "_ZNK5realm9Timestamp9to_stringERSt5arrayIcLm32EE"]
-pub extern "C" fn timestamp_to_string(this: &Timestamp, buffer: &mut [u8; 32]) -> *const u8 {
-    timestamp_text(this, buffer).as_ptr().cast()
-}
-
 // --- print_value ---------------------------------------------------------------
 
 /// `print_value<BinaryData>`
 ///
 /// # Safety
 /// As for [`print_value_string`].
-#[export_name = "_ZN5realm4util10serializer11print_valueINS_10BinaryDataEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
-pub unsafe extern "C-unwind" fn print_value_binary(ret: *mut u8, data: *const u8, size: usize) -> *mut u8 {
+pub unsafe fn print_value_binary(ret: *mut u8, data: *const u8, size: usize) -> *mut u8 {
     // SAFETY: same contract. The format uses one value.
     unsafe {
         if data.is_null() {
@@ -337,7 +319,6 @@ pub unsafe extern "C-unwind" fn print_value_binary(ret: *mut u8, data: *const u8
 ///
 /// # Safety
 /// As for [`return_text`].
-#[export_name = "_ZN5realm4util10serializer11print_valueIbEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 pub unsafe extern "C" fn print_value_bool(ret: *mut u8, b: i32) -> *mut u8 {
     // SAFETY: same contract.
     unsafe { return_text(ret, if b as u8 != 0 { b"true" } else { b"false" }) }
@@ -366,8 +347,7 @@ unsafe fn print_with_nan_check(ret: *mut u8, val: f64, precision: i64) -> *mut u
 ///
 /// # Safety
 /// As for [`return_text`].
-#[export_name = "_ZN5realm4util10serializer11print_valueIfEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
-pub unsafe extern "C-unwind" fn print_value_float(ret: *mut u8, val: f32) -> *mut u8 {
+pub unsafe fn print_value_float(ret: *mut u8, val: f32) -> *mut u8 {
     // SAFETY: same contract. A NaN keeps its sign when it is made a double.
     unsafe { print_with_nan_check(ret, f64::from(val), 9) } // Throws
 }
@@ -376,8 +356,7 @@ pub unsafe extern "C-unwind" fn print_value_float(ret: *mut u8, val: f32) -> *mu
 ///
 /// # Safety
 /// As for [`return_text`].
-#[export_name = "_ZN5realm4util10serializer11print_valueIdEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
-pub unsafe extern "C-unwind" fn print_value_double(ret: *mut u8, val: f64) -> *mut u8 {
+pub unsafe fn print_value_double(ret: *mut u8, val: f64) -> *mut u8 {
     // SAFETY: same contract.
     unsafe { print_with_nan_check(ret, val, 17) } // Throws
 }
@@ -386,7 +365,6 @@ pub unsafe extern "C-unwind" fn print_value_double(ret: *mut u8, val: f64) -> *m
 ///
 /// # Safety
 /// As for [`return_text`].
-#[export_name = "_ZN5realm4util10serializer11print_valueINS_4nullEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 pub unsafe extern "C" fn print_value_null(ret: *mut u8) -> *mut u8 {
     // SAFETY: same contract.
     unsafe { return_text(ret, b"NULL") }
@@ -441,8 +419,7 @@ fn contains_invalids(data: &[u8]) -> bool {
 ///
 /// # Safety
 /// `data` must be null or readable for `size` bytes. Else as for [`return_text`].
-#[export_name = "_ZN5realm4util10serializer11print_valueINS_10StringDataEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
-pub unsafe extern "C-unwind" fn print_value_string(ret: *mut u8, data: *const u8, size: usize) -> *mut u8 {
+pub unsafe fn print_value_string(ret: *mut u8, data: *const u8, size: usize) -> *mut u8 {
     // SAFETY: same contract.
     let Some(bytes) = (unsafe { StringData { data, size }.as_bytes() }) else {
         // SAFETY: same contract.
@@ -483,8 +460,7 @@ pub unsafe extern "C-unwind" fn print_value_string(ret: *mut u8, data: *const u8
 ///
 /// # Safety
 /// As for [`return_text`].
-#[export_name = "_ZN5realm4util10serializer11print_valueINS_9TimestampEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
-pub unsafe extern "C-unwind" fn print_value_timestamp(ret: *mut u8, w0: u64, w1: u64) -> *mut u8 {
+pub unsafe fn print_value_timestamp(ret: *mut u8, w0: u64, w1: u64) -> *mut u8 {
     // SAFETY: same contract.
     unsafe {
         if (w1 >> 32) as u8 != 0 {
@@ -515,8 +491,7 @@ unsafe fn print_between(ret: *mut u8, prefix: &[u8], print: impl FnOnce(), suffi
 ///
 /// # Safety
 /// As for [`return_text`].
-#[export_name = "_ZN5realm4util10serializer11print_valueINS_8ObjectIdEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
-pub unsafe extern "C-unwind" fn print_value_object_id(ret: *mut u8, w0: u64, w1: u64) -> *mut u8 {
+pub unsafe fn print_value_object_id(ret: *mut u8, w0: u64, w1: u64) -> *mut u8 {
     let words = [w0.to_ne_bytes(), w1.to_ne_bytes()];
     let id = ObjectIdV { bytes: core::array::from_fn(|i| words.as_flattened()[i]) };
     let print = || {
@@ -531,8 +506,7 @@ pub unsafe extern "C-unwind" fn print_value_object_id(ret: *mut u8, w0: u64, w1:
 ///
 /// # Safety
 /// As for [`return_text`].
-#[export_name = "_ZN5realm4util10serializer11print_valueINS_6ObjKeyEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
-pub unsafe extern "C-unwind" fn print_value_obj_key(ret: *mut u8, key: i64) -> *mut u8 {
+pub unsafe fn print_value_obj_key(ret: *mut u8, key: i64) -> *mut u8 {
     let print = |out: &mut OStream| {
         if key == L::ObjKey_null_value {
             out.write(b"NULL"); // Throws
@@ -550,7 +524,6 @@ pub unsafe extern "C-unwind" fn print_value_obj_key(ret: *mut u8, key: i64) -> *
 ///
 /// # Safety
 /// `group` must be null or a live `Group`. Else as for [`return_text`].
-#[export_name = "_ZN5realm4util10serializer11print_valueB5cxx11ENS_7ObjLinkEPNS_5GroupE"]
 pub unsafe extern "C-unwind" fn print_value_obj_link(
     ret: *mut u8,
     obj_key: i64,
@@ -598,8 +571,7 @@ pub(crate) fn throw_stale_accessor() -> ! {
 ///
 /// # Safety
 /// As for [`return_text`].
-#[export_name = "_ZN5realm4util10serializer11print_valueINS_4UUIDEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
-pub unsafe extern "C-unwind" fn print_value_uuid(ret: *mut u8, w0: u64, w1: u64) -> *mut u8 {
+pub unsafe fn print_value_uuid(ret: *mut u8, w0: u64, w1: u64) -> *mut u8 {
     let words = [w0.to_ne_bytes(), w1.to_ne_bytes()];
     let uuid = UuidV { bytes: core::array::from_fn(|i| words.as_flattened()[i]) };
     let print = || {
@@ -614,25 +586,13 @@ pub unsafe extern "C-unwind" fn print_value_uuid(ret: *mut u8, w0: u64, w1: u64)
 ///
 /// # Safety
 /// As for [`return_text`].
-#[export_name = "_ZN5realm4util10serializer11print_valueINS_11TypeOfValueEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
-pub unsafe extern "C-unwind" fn print_value_type_of_value(ret: *mut u8, attributes: i64) -> *mut u8 {
+pub unsafe fn print_value_type_of_value(ret: *mut u8, attributes: i64) -> *mut u8 {
     let print = || {
         // SAFETY: same contract.
         unsafe { crate::query_value::to_string(ret, &TypeOfValue { m_attributes: attributes }) };
     };
     // SAFETY: same contract. `print` constructs the string.
     unsafe { print_between(ret, b"\"", print, b"\"") }
-}
-
-/// `print_value<const Geospatial&>`: `geo.to_string()`.
-///
-/// # Safety
-/// `geo` must be a live `Geospatial`. Else as for [`return_text`].
-#[export_name = "_ZN5realm4util10serializer11print_valueIRKNS_10GeospatialEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
-pub unsafe extern "C-unwind" fn print_value_geospatial(ret: *mut u8, geo: *const u8) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { geospatial_to_string(ret.cast(), &*geo.cast()) }; // Throws
-    ret
 }
 
 // --- SerialisationState ---------------------------------------------------------
@@ -752,8 +712,7 @@ fn insert_backslash(text: &mut StdString, pos: usize) {
 /// # Safety
 /// `this` must be a live `SerialisationState`, and `table` a table whose memory is still there.
 /// Else as for [`return_text`].
-#[export_name = "_ZN5realm4util10serializer18SerialisationState17get_variable_nameB5cxx11ENS_13ConstTableRefE"]
-pub unsafe extern "C-unwind" fn get_variable_name(ret: *mut u8, this: *mut u8, table: TableRef) -> *mut u8 {
+pub unsafe fn get_variable_name(ret: *mut u8, this: *mut u8, table: TableRef) -> *mut u8 {
     const START: u8 = b'x';
     // SAFETY: same contract.
     let state = unsafe { SerialisationState::from_ptr(this) };
@@ -795,8 +754,7 @@ pub unsafe extern "C-unwind" fn get_variable_name(ret: *mut u8, this: *mut u8, t
 ///
 /// # Safety
 /// As for [`get_variable_name`].
-#[export_name = "_ZN5realm4util10serializer18SerialisationState15get_column_nameB5cxx11ENS_13ConstTableRefENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_column_name(
+pub unsafe fn get_column_name(
     ret: *mut u8,
     this: *mut u8,
     table: TableRef,
@@ -816,8 +774,7 @@ pub unsafe extern "C-unwind" fn get_column_name(
 ///
 /// # Safety
 /// As for [`get_variable_name`], but `table` can be null.
-#[export_name = "_ZN5realm4util10serializer18SerialisationState15describe_columnB5cxx11ENS_13ConstTableRefENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn describe_column(
+pub unsafe fn describe_column(
     ret: *mut u8,
     this: *mut u8,
     table: TableRef,
@@ -845,24 +802,6 @@ pub unsafe extern "C-unwind" fn describe_column(
     unsafe { return_built(ret, describe) } // Throws
 }
 
-/// `std::string SerialisationState::get_backlink_column_name(ConstTableRef, ColKey)`
-///
-/// # Safety
-/// As for [`get_variable_name`].
-#[export_name = "_ZN5realm4util10serializer18SerialisationState24get_backlink_column_nameB5cxx11ENS_13ConstTableRefENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_backlink_column_name(
-    ret: *mut u8,
-    this: *mut u8,
-    from: TableRef,
-    col_key: i64,
-) -> *mut u8 {
-    // SAFETY: same contract. The opposite table is one of the same group.
-    unsafe {
-        let from = Table::from_ref(&from); // Throws
-        get_column_name(ret, this, get_opposite_table(from, col_key), get_opposite_column(from, col_key)) // Throws
-    }
-}
-
 /// The start of a C++ `LinkMap`.
 #[repr(C)]
 struct LinkMapHead {
@@ -880,8 +819,7 @@ const _: () = assert!(offset_of!(LinkMapHead, tables) == L::LinkMap_m_tables);
 /// # Safety
 /// `this` must be a live `SerialisationState`, and `link_map` a live `LinkMap` with a table. Else
 /// as for [`return_text`].
-#[export_name = "_ZN5realm4util10serializer18SerialisationState16describe_columnsB5cxx11ERKNS_7LinkMapENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn describe_columns(
+pub unsafe fn describe_columns(
     ret: *mut u8,
     this: *mut u8,
     link_map: *const u8,
@@ -921,7 +859,6 @@ pub unsafe extern "C-unwind" fn describe_columns(
 ///
 /// # Safety
 /// As for [`return_text`].
-#[export_name = "_ZN5realm4util10serializer18SerialisationState24describe_expression_typeB5cxx11ESt8optionalINS_24ExpressionComparisonTypeEE"]
 pub unsafe extern "C" fn describe_expression_type(ret: *mut u8, _this: *mut u8, opt: u32) -> *mut u8 {
     const _: () = assert!(L::OptionalExpressionComparisonType_SIZE == 2);
     let [value, engaged, ..] = opt.to_le_bytes();

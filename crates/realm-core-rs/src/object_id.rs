@@ -64,7 +64,6 @@ impl ObjectIdV {
 
 /// # Safety
 /// `init` must have 24 readable bytes, and `this` must be writable.
-#[export_name = "_ZN5realm8ObjectIdC1ENS_10StringDataE"]
 pub unsafe extern "C" fn ctor_from_string_c1(this: *mut ObjectIdV, init: StringData) {
     // SAFETY: same contract.
     unsafe { this.write(ObjectIdV::from_hex(&*init.data.cast())) }
@@ -75,7 +74,6 @@ pub unsafe extern "C" fn ctor_from_string_c1(this: *mut ObjectIdV, init: StringD
 ///
 /// # Safety
 /// `out` must be writable for a `std::string`.
-#[export_name = "_ZNK5realm8ObjectId9to_stringB5cxx11Ev"]
 pub unsafe extern "C" fn to_string(out: *mut u8, this: &ObjectIdV) -> *mut u8 {
     // SAFETY: same contract.
     unsafe { std_string_from_bytes(out, &this.format()) };

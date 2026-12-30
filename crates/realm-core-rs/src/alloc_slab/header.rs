@@ -293,35 +293,6 @@ impl SlabAlloc {
 
 // --- C++ names -------------------------------------------------------------------------
 
-/// `int get_committed_file_format_version() noexcept`
-#[export_name = "_ZN5realm9SlabAlloc33get_committed_file_format_versionEv"]
-pub extern "C" fn get_committed_file_format_version(this: &SlabAlloc) -> i32 {
-    crate::cxx::noexcept(|| this.committed_file_format_version())
-}
-
-/// `static bool is_file_on_streaming_form(const Header&)`
-#[export_name = "_ZN5realm9SlabAlloc25is_file_on_streaming_formERKNS0_6HeaderE"]
-pub extern "C" fn is_file_on_streaming_form(header: &Header) -> bool {
-    header.is_streaming()
-}
-
-/// `static ref_type get_top_ref(const char* buffer, size_t len)`
-///
-/// # Safety
-/// `buffer` must be readable for `len` bytes, and start with a valid header.
-#[export_name = "_ZN5realm9SlabAlloc11get_top_refEPKcm"]
-pub unsafe extern "C" fn get_top_ref(buffer: *const u8, len: usize) -> usize {
-    // SAFETY: same contract. A file on streaming form ends with a footer.
-    unsafe {
-        let header = buffer.cast::<Header>().read_unaligned();
-        if header.is_streaming() {
-            let footer = buffer.add(len - FOOTER_SIZE).cast::<StreamingFooter>().read_unaligned();
-            return footer.top_ref as usize;
-        }
-        header.top_refs[header.slot()] as usize
-    }
-}
-
 /// `static void throw_header_exception(std::string msg, const Header&, const std::string& path)`
 pub fn throw_header_exception(message: &mut StdString, header: &Header, path: &StdString) -> ! {
     let mut text = FixedText { bytes: [0; 255], len: 0 };
@@ -339,14 +310,4 @@ pub fn throw_header_exception(message: &mut StdString, header: &Header, path: &S
             invalid_database_construct(this, message, path) // Throws
         })
     }
-}
-
-/// `static ref_type validate_header(const char* data, size_t len, const std::string& path)`
-///
-/// # Safety
-/// `data` must be readable for `size` bytes.
-pub unsafe fn validate_header_of_buffer(data: *const u8, size: usize, path: &StdString) -> usize {
-    let footer = data.wrapping_add(size).wrapping_sub(FOOTER_SIZE).cast();
-    // SAFETY: same contract.
-    unsafe { validate_header(data.cast(), footer, size, path, false) } // Throws
 }

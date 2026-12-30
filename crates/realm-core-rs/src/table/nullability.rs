@@ -357,8 +357,7 @@ pub unsafe fn convert_column(t: &Table, from: i64, to: i64, throw_on_null: u32) 
 }
 
 /// `ColKey Table::set_nullability(ColKey, bool, bool)`
-#[export_name = "_ZN5realm5Table15set_nullabilityENS_6ColKeyEbb"]
-pub extern "C-unwind" fn set_nullability(t: &Table, col_key: i64, nullable: u32, throw_on_null: u32) -> i64 {
+pub fn set_nullability(t: &Table, col_key: i64, nullable: u32, throw_on_null: u32) -> i64 {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let nullable = nullable as u8 != 0;
     let mut attr = col_attrs(col_key);

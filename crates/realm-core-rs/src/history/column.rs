@@ -79,10 +79,8 @@ pub unsafe extern "C-unwind" fn binary_column_d0(this: *mut u8) {
     }
 }
 
-#[export_name = "_ZTSN5realm12BinaryColumnE"]
 pub static BINARY_COLUMN_TYPEINFO_NAME: [u8; 23] = *b"N5realm12BinaryColumnE\0";
 
-#[export_name = "_ZTIN5realm12BinaryColumnE"]
 pub static BINARY_COLUMN_TYPEINFO: [Slot; 3] = {
     extern "C" {
         #[link_name = "_ZTIN5realm9BPlusTreeINS_10BinaryDataEEE"]
@@ -92,7 +90,6 @@ pub static BINARY_COLUMN_TYPEINFO: [Slot; 3] = {
 };
 
 /// The class overrides only the destructor of `BPlusTree<BinaryData>`.
-#[export_name = "_ZTVN5realm12BinaryColumnE"]
 pub static BINARY_COLUMN_VTABLE: [Slot; 11] = {
     extern "C" {
         #[link_name = "_ZN5realm9BPlusTreeINS_10BinaryDataEE5eraseEm"]

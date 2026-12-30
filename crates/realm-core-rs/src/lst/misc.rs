@@ -15,7 +15,7 @@ use crate::libstdcxx::LocalVec;
 use crate::obj::Obj;
 use crate::path_element::{FullPath, Path};
 use crate::shared_ptr::InPlaceBlock;
-use crate::types::{CascadeLink, ObjLink, TableRef};
+use crate::types::TableRef;
 
 // ---------------------------------------------------------------------------
 // DummyParent
@@ -129,28 +129,3 @@ export!("_ZN5realm14BPlusTreeMixedD0Ev", unsafe noexcept fn(this: *mut u8) {
     }
 });
 
-// ---------------------------------------------------------------------------
-// libstdc++
-
-/// `~vector()` of elements without a destructor.
-macro_rules! vector_d1 {
-    ($T:ty, $($sym:literal)*) => {$(
-        export!($sym, unsafe noexcept fn(this: *mut LocalVec<$T>) {
-            // SAFETY: C++ destroys the vector once.
-            unsafe { this.drop_in_place() }
-        });
-    )*};
-}
-vector_d1!(CascadeLink,
-    "_ZNSt6vectorIN5realm12CascadeState4LinkESaIS2_EED1Ev" "_ZNSt6vectorIN5realm12CascadeState4LinkESaIS2_EED2Ev"
-);
-// A pair of a table key and an object key, which has the size of a link.
-vector_d1!(ObjLink,
-    "_ZNSt6vectorISt4pairIN5realm8TableKeyENS1_6ObjKeyEESaIS4_EED1Ev"
-    "_ZNSt6vectorISt4pairIN5realm8TableKeyENS1_6ObjKeyEESaIS4_EED2Ev"
-);
-
-export!("_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE15_M_weak_releaseEv", unsafe noexcept fn(control: *mut u8) {
-    // SAFETY: C++ passes a block that it has a weak reference to.
-    unsafe { crate::db::sp_weak_release(control) }
-});

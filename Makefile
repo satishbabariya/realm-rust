@@ -78,7 +78,7 @@ else
 endif
 
 .PHONY: layout-check compare-check api-check help doctor oracle hybrid harness traces determinism-check diff-test \
-        format-compat verify corpus shim-report clean clean-out rust fault-check unwind-check
+        format-compat verify corpus shim-report clean clean-out rust fault-check
 
 help:
 	@echo "realm-rust migration harness"
@@ -90,7 +90,6 @@ help:
 	@echo "  make diff-test          oracle vs hybrid, every trace — THE GATE"
 	@echo "  make format-compat      both stacks open every legacy realm in migration/corpus/"
 	@echo "  make fault-check        prove the gate can FAIL (build a deliberately wrong stack)"
-	@echo "  make unwind-check       C++ exceptions cross Rust frames; format output is right"
 	@echo "  make api-check          random C API operations; each stack reads the files of the other"
 	@echo "  make verify             everything above, in order"
 	@echo
@@ -401,53 +400,11 @@ layout-check: oracle
 	fi
 
 # ---------------------------------------------------------------------------
-# unwind-check — C++ exceptions must cross the Rust frames of the hybrid.
-#
-# Ported units call C++ that can throw, and some throw C++ exceptions
-# themselves. Built with panic = "abort", the crate aborts the process at the
-# first Rust frame an exception reaches, and no trace can notice: the trace
-# runner never catches. The probe links the crate ahead of the C++ archives,
-# as the hybrid does, and catches each path end to end. A second build against
-# the oracle must print the same thing, which checks error-path texts too.
-# ---------------------------------------------------------------------------
-UNWIND_PROBE := $(MIGRATION)/checks/unwind/unwind_probe.cpp
-
-unwind-check: oracle hybrid
-	@mkdir -p $(BUILD)/unwind
-	@# Built twice: against the oracle and against the hybrid. Both must pass,
-	@# and their stdout must be identical (exception texts of the error paths).
-	@defs=$$(ninja -C $(HYBRID_DIR) -t commands realm-core/src/realm/CMakeFiles/Storage.dir/array.cpp.o </dev/null \
-	         | tail -1 | tr ' ' '\n' | grep '^-D' | tr '\n' ' '); \
-	if [ -z "$$defs" ]; then echo "$(R)unwind-check: could not read the hybrid's compile flags$(N)"; exit 1; fi; \
-	$(CXX) $$defs -I$(UPSTREAM)/src -I$(HYBRID_DIR)/realm-core/src -std=c++20 -O2 -DNDEBUG -w \
-	  $(UNWIND_PROBE) -Wl,--start-group $(RUST_LIB) $(HYBRID_DIR)/realm-core/src/realm/object-store/c_api/librealm-ffi-static.a \
-	  $(HYBRID_DIR)/realm-core/src/realm/object-store/librealm-object-store.a \
-	  $(HYBRID_DIR)/realm-core/src/realm/parser/librealm-parser.a \
-	  $(HYBRID_DIR)/realm-core/src/realm/librealm.a -Wl,--end-group $(LAYOUT_LIBS) -ldl \
-	  -o $(BUILD)/unwind/unwind_probe_hybrid && \
-	$(CXX) $$defs -I$(UPSTREAM)/src -I$(ORACLE_DIR)/realm-core/src -std=c++20 -O2 -DNDEBUG -w \
-	  $(UNWIND_PROBE) -Wl,--start-group $(ORACLE_DIR)/realm-core/src/realm/object-store/c_api/librealm-ffi-static.a \
-	  $(ORACLE_DIR)/realm-core/src/realm/object-store/librealm-object-store.a \
-	  $(ORACLE_DIR)/realm-core/src/realm/parser/librealm-parser.a \
-	  $(ORACLE_DIR)/realm-core/src/realm/librealm.a -Wl,--end-group $(LAYOUT_LIBS) -ldl \
-	  -o $(BUILD)/unwind/unwind_probe_oracle
-	@echo "unwind-check:"
-	@$(BUILD)/unwind/unwind_probe_oracle > $(BUILD)/unwind/oracle.txt
-	@$(BUILD)/unwind/unwind_probe_hybrid > $(BUILD)/unwind/hybrid.txt
-	@cat $(BUILD)/unwind/hybrid.txt
-	@if diff -u $(BUILD)/unwind/oracle.txt $(BUILD)/unwind/hybrid.txt; then \
-	  echo "  $(G)ok$(N)   oracle and hybrid agree"; \
-	else \
-	  echo "$(R)unwind-check: the hybrid's output differs from the oracle's$(N)"; exit 1; \
-	fi
-
-# ---------------------------------------------------------------------------
 # api-check — random operations through the public C API, and files read by the other stack.
 #
-# The unwind probe reads C++ objects and logs allocations, so it cannot stay as it is
-# when a class gets an ordinary Rust type. These probes know only `realm.h`. They drive
+# The probes know only `realm.h`, so they do not care how the classes of a stack look. They drive
 # objects, lists, sets, dictionaries, their callbacks, copies and references of their
-# handles, queries, schemas, migrations and whole realms, at random, the same way in both
+# handles, queries, schemas, migrations, documents, errors, the log and whole realms, at random, the same way in both
 # stacks. Both must print the same outcomes and errors, and write the same file but for
 # unused bytes. Then each stack prints all that is in the files of the other, also in those
 # of diff-test.
@@ -456,7 +413,7 @@ unwind-check: oracle hybrid
 # port runs it. It knows itself what must be in the realm, and the oracle reads the file.
 # ---------------------------------------------------------------------------
 # Each name is a file `<name>_probe.cpp`.
-API_PROBES := collections documents handles notifications objects query realms storage
+API_PROBES := collections documents handles interface notifications objects query realms storage
 API_PORT_ONLY := repairs
 API_SEEDS ?= 200
 
@@ -479,7 +436,7 @@ api-check: oracle hybrid diff-test
 	@python3 $(MIGRATION)/checks/c_api/api_check.py --seeds $(API_SEEDS) --no-aslr "$(NOASLR)" \
 	  --compare $(HARNESS)/compare_realm.py $(BUILD)/api $(OUT) $(API_PROBES) --port-only $(API_PORT_ONLY)
 
-verify: doctor oracle layout-check hybrid unwind-check determinism-check compare-check diff-test api-check format-compat fault-check
+verify: doctor oracle layout-check hybrid determinism-check compare-check diff-test api-check format-compat fault-check
 	@echo
 	@echo "$(G)VERIFY PASSED$(N) — oracle deterministic, hybrid byte-identical, corpus agrees."
 

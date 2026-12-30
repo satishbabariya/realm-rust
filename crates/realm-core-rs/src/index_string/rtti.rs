@@ -55,29 +55,24 @@ pub unsafe extern "C" fn index_array_d0(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { operator_delete(this, L::IndexArray_SIZE) }
 }
-#[export_name = "_ZThn56_N5realm10IndexArrayD1Ev"]
 pub extern "C" fn index_array_thunk56_d1(_this: *mut u8) {}
 /// The deleting destructor, called on the `ArrayParent` base.
 ///
 /// # Safety
 /// `this` must be that base of an array as for [`index_array_d0`].
-#[export_name = "_ZThn56_N5realm10IndexArrayD0Ev"]
 pub unsafe extern "C" fn index_array_thunk56_d0(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { index_array_d0(this.sub(L::Array_ARRAYPARENT_BASE)) }
 }
 
-#[export_name = "_ZTSN5realm10IndexArrayE"]
 pub static INDEX_ARRAY_TS: [u8; 21] = *b"N5realm10IndexArrayE\0";
 
-#[export_name = "_ZTIN5realm10IndexArrayE"]
 pub static INDEX_ARRAY_TI: [Slot; 3] = [
     Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
     Slot(INDEX_ARRAY_TS.as_ptr()),
     Slot(&raw const TYPEINFO_ARRAY),
 ];
 
-#[export_name = "_ZTVN5realm10IndexArrayE"]
 pub static INDEX_ARRAY_VTABLE: [Slot; 14] = [
     word(0),
     Slot(INDEX_ARRAY_TI.as_ptr().cast()),
@@ -100,19 +95,15 @@ const _: () = assert!(L::Array_VT_NODE == 0x10 && L::Array_VT_PARENT == 0x50 && 
 // SearchIndex (abstract) and StringIndex : public SearchIndex
 // ---------------------------------------------------------------------------
 
-#[export_name = "_ZTSN5realm11SearchIndexE"]
 pub static SEARCH_INDEX_TS: [u8; 22] = *b"N5realm11SearchIndexE\0";
 
-#[export_name = "_ZTIN5realm11SearchIndexE"]
 pub static SEARCH_INDEX_TI: [Slot; 2] = [
     Slot((&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
     Slot(SEARCH_INDEX_TS.as_ptr()),
 ];
 
-#[export_name = "_ZTSN5realm11StringIndexE"]
 pub static STRING_INDEX_TS: [u8; 22] = *b"N5realm11StringIndexE\0";
 
-#[export_name = "_ZTIN5realm11StringIndexE"]
 pub static STRING_INDEX_TI: [Slot; 3] = [
     Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
     Slot(STRING_INDEX_TS.as_ptr()),
@@ -150,7 +141,6 @@ pub unsafe extern "C-unwind" fn string_index_d0(this: *mut StringIndex) {
     }
 }
 
-#[export_name = "_ZTVN5realm11StringIndexE"]
 pub static STRING_INDEX_VTABLE: [Slot; 17] = [
     word(0),
     Slot(STRING_INDEX_TI.as_ptr().cast()),

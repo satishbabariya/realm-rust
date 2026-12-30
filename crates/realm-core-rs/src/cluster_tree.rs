@@ -61,10 +61,8 @@ use node::{is_inner, Node, NodeBox};
 
 use crate::abi::array::{translate, vtable_fn, ArrayPtr, MemRef};
 use crate::abi::layout as L;
-use crate::array_string;
-use crate::cluster::leaf::{Kind, LeafBuf};
 use crate::cluster::{
-    cluster_create, cluster_tree_get, cluster_upgrade_string_to_enum, Cluster, ClusterNode, IteratorState,
+    cluster_create, cluster_tree_get, Cluster, ClusterNode, IteratorState,
 };
 use crate::cxx::{operator_delete, operator_new};
 use crate::error_codes::code;
@@ -74,7 +72,7 @@ use crate::table::index::{clear_indexes, erase_from_search_indexes, update_index
 use crate::table::objects::free_local_id_after_hash_collision;
 use crate::table::Table;
 use crate::throw::{throw, Class};
-use crate::types::{Mixed, StringData, TableRef};
+use crate::types::{Mixed, TableRef};
 
 /// A C++ `ClusterTree`: the objects of a table, or its tombstones.
 ///
@@ -120,29 +118,6 @@ const _: () = {
 pub(crate) enum Step {
     Next = 0,
     Stop = 1,
-}
-
-/// `util::FunctionRef<R(Cluster*)>`. Having one is a promise that the callback takes this object and a
-/// cluster.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct FunctionRef<R> {
-    object: *mut u8,
-    callback: unsafe extern "C-unwind" fn(*mut u8, &Cluster) -> R,
-}
-
-impl<R> FunctionRef<R> {
-    fn call(self, cluster: &Cluster) -> R {
-        // SAFETY: the callback takes these.
-        unsafe { (self.callback)(self.object, cluster) } // Throws
-    }
-}
-
-impl FunctionRef<i32> {
-    /// Calls a function that returns an `IteratorControl`.
-    fn step(self, cluster: &Cluster) -> Step {
-        if self.call(cluster) == Step::Stop as i32 { Step::Stop } else { Step::Next } // Throws
-    }
 }
 
 /// `parent->get_child_ref(ndx)`
@@ -576,41 +551,7 @@ impl ClusterTree {
         }
     }
 
-    /// `enumerate_string_column(ColKey)`: replaces the strings by indexes of the unique ones.
-    pub(crate) fn enumerate_string_column(&self, col_key: i64) {
-        let (mut unique_buffer, mut leaf_buffer) = (LeafBuf::new(), LeafBuf::new());
-        // SAFETY: the accessors have the class for a column of strings, and stay in place. The strings are
-        // used before their leaf changes. The spec is not used in another way during the call.
-        unsafe {
-            // It is destroyed last, as in C++.
-            let unique = unique_buffer.construct(Kind::String, self.allocator());
-            let leaf = leaf_buffer.construct(Kind::String, self.allocator()).as_ptr();
-            unique.create(); // Throws
-            let strings = unique.as_ptr();
-            self.traverse(|cluster| {
-                cluster.init_leaf(col_key, leaf); // Throws
-                for ndx in 0..array_string::size(leaf) {
-                    let value: StringData = array_string::get(leaf, ndx);
-                    let pos = array_string::lower_bound(strings, value);
-                    if pos == array_string::size(strings) || !array_string::get(strings, pos).eq(value) {
-                        array_string::insert(strings, pos, value); // Throws
-                    }
-                }
-                Step::Next
-            }); // Throws
-            let table = self.table();
-            let spec = crate::spec::spec_of_mut(table.as_ptr());
-            crate::spec::upgrade_string_to_enum(spec, table.colkey2spec_ndx(col_key), unique.get_ref()); // Throws
-            self.update(|cluster| cluster_upgrade_string_to_enum(cluster, col_key, strings)); // Throws
-        }
-    }
-
     // --- All clusters -------------------------------------------------------------
-
-    /// `dump_objects()`: prints them.
-    pub(crate) fn dump_objects(&self) {
-        crate::cxx::with_string(b"", |lead| self.root().dump_objects(0, lead)) // Throws
-    }
 
     /// `traverse(func)`: calls `visit` for each cluster, until it says to stop. Returns whether it did.
     pub(crate) fn traverse(&self, mut visit: impl FnMut(&Cluster) -> Step) -> bool {

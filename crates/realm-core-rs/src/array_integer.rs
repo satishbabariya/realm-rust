@@ -112,7 +112,6 @@ pub unsafe extern "C" fn int_init_from_ref(this: *mut u8, r#ref: usize) {
 
 /// # Safety
 /// As for [`int_init_from_ref`], with `this` at the `ArrayPayload` subobject.
-#[export_name = "_ZThn112_N5realm12ArrayInteger13init_from_refEm"]
 pub unsafe extern "C" fn int_init_from_ref_thunk(this: *mut u8, r#ref: usize) {
     // SAFETY: the subobject is this far into the object.
     unsafe { int_init_from_ref(this.sub(PAYLOAD_BASE), r#ref) };
@@ -207,7 +206,6 @@ impl NullableInts {
 ///
 /// # Safety
 /// `alloc` must be a valid allocator.
-#[export_name = "_ZN5realm12ArrayIntNull12create_arrayENS_10NodeHeader4TypeEbmRNS_9AllocatorE"]
 pub unsafe extern "C-unwind" fn create_array(r#type: i32, context_flag: u32, size: usize, alloc: *const u8) -> MemRef {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let context_flag: bool = context_flag as u8 != 0;
@@ -220,7 +218,6 @@ pub unsafe extern "C-unwind" fn create_array(r#type: i32, context_flag: u32, siz
 /// # Safety
 /// `this` must be a constructed `ArrayIntNull`, and `mem` a nullable integer leaf
 /// in its allocator.
-#[export_name = "_ZN5realm12ArrayIntNull13init_from_memENS_6MemRefE"]
 pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
     // SAFETY: same contract.
     unsafe { arr(this).init_from_mem(mem) };
@@ -326,8 +323,7 @@ fn null_for_new_width(value: i64) -> Option<i64> {
 ///
 /// # Safety
 /// `this` must be an attached `ArrayIntNull` with a valid or null parent.
-#[export_name = "_ZN5realm12ArrayIntNull20avoid_null_collisionEl"]
-pub unsafe extern "C-unwind" fn avoid_null_collision(this: *mut u8, value: i64) {
+pub unsafe fn avoid_null_collision(this: *mut u8, value: i64) {
     let a = NullableInts::new(this);
     // SAFETY: same contract.
     unsafe {
@@ -415,7 +411,6 @@ pub unsafe extern "C" fn get_any_thunk(ret: *mut Mixed, this: *const u8, ndx: us
 /// # Safety
 /// `this` and `dst` must be attached and different `ArrayIntNull`s with valid or
 /// null parents, and `this` must have at least `ndx` elements.
-#[export_name = "_ZN5realm12ArrayIntNull4moveERS0_m"]
 pub unsafe extern "C-unwind" fn r#move(this: *mut u8, dst: *mut u8, ndx: usize) {
     let (src, to) = (NullableInts::new(this), NullableInts::new(dst));
     // SAFETY: every index is below the size, and the elements are copied before
@@ -517,34 +512,29 @@ pub mod rtti {
     }
     /// # Safety
     /// As for [`dtor_d1`], with `this` at the `ArrayParent` subobject.
-    #[export_name = "_ZThn56_N5realm12ArrayIntegerD1Ev"]
     pub unsafe extern "C" fn thunk56_d1(this: *mut u8) {
         // SAFETY: the subobject is this far into the object.
         unsafe { dtor_d1(this.sub(L::Array_ARRAYPARENT_BASE)) };
     }
     /// # Safety
     /// As for [`dtor_d0`], with `this` at the `ArrayParent` subobject.
-    #[export_name = "_ZThn56_N5realm12ArrayIntegerD0Ev"]
     pub unsafe extern "C" fn thunk56_d0(this: *mut u8) {
         // SAFETY: the subobject is this far into the object.
         unsafe { dtor_d0(this.sub(L::Array_ARRAYPARENT_BASE)) };
     }
     /// # Safety
     /// As for [`dtor_d1`], with `this` at the `ArrayPayload` subobject.
-    #[export_name = "_ZThn112_N5realm12ArrayIntegerD1Ev"]
     pub unsafe extern "C" fn thunk112_d1(this: *mut u8) {
         // SAFETY: the subobject is this far into the object.
         unsafe { dtor_d1(this.sub(PAYLOAD_BASE)) };
     }
     /// # Safety
     /// As for [`dtor_d0`], with `this` at the `ArrayPayload` subobject.
-    #[export_name = "_ZThn112_N5realm12ArrayIntegerD0Ev"]
     pub unsafe extern "C" fn thunk112_d0(this: *mut u8) {
         // SAFETY: the subobject is this far into the object.
         unsafe { dtor_d0(this.sub(PAYLOAD_BASE)) };
     }
 
-    #[export_name = "_ZTSN5realm12ArrayIntegerE"]
     pub static TYPEINFO_NAME: [u8; 23] = *b"N5realm12ArrayIntegerE\0";
 
     /// `__vmi_class_type_info`: flags 0, 2 bases — Array public at 0 (0x2),

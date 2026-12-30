@@ -62,11 +62,6 @@ impl StdString {
         unsafe { CStr::from_ptr(self.ptr.cast()) }
     }
 
-    /// `data()`: the bytes and the NUL after them.
-    pub(crate) fn as_mut_ptr(&mut self) -> *mut u8 {
-        self.ptr
-    }
-
     /// The local buffer, which has room for 15 characters and the NUL.
     ///
     /// # Safety
@@ -931,36 +926,6 @@ impl<T: Movable> Drop for OwnedVec<T> {
         // SAFETY: the elements are constructed, and not used again.
         unsafe { core::ptr::drop_in_place(self.0.as_mut_slice()) };
         self.0.free();
-    }
-}
-
-/// A `std::string` that Rust owns, so it is destroyed when dropped. It must be constructed
-/// where it stays, as part of a [`CxxBox`] for example.
-#[repr(transparent)]
-pub struct OwnedString(StdString);
-
-impl OwnedString {
-    /// `std::string(const char*, size_t)`.
-    ///
-    /// # Safety
-    /// `this` must be writable. The string must stay in place.
-    pub(crate) unsafe fn construct(this: *mut Self, bytes: &[u8]) {
-        // SAFETY: same contract.
-        unsafe { StdString::construct_from(this.cast(), bytes) } // Throws
-    }
-}
-
-impl Deref for OwnedString {
-    type Target = StdString;
-    fn deref(&self) -> &StdString {
-        &self.0
-    }
-}
-
-impl Drop for OwnedString {
-    fn drop(&mut self) {
-        // SAFETY: the string is constructed, and this is its only destruction.
-        unsafe { StdString::destroy(&mut self.0) }
     }
 }
 

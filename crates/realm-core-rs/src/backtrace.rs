@@ -20,7 +20,7 @@
 
 use core::ffi::{c_char, c_void, CStr};
 use core::mem::offset_of;
-use core::ptr::{null, null_mut};
+use core::ptr::null_mut;
 
 use crate::abi::layout as L;
 use crate::cxx::{try_catch_all, CxxObj, StdStringObj};
@@ -92,8 +92,6 @@ impl Drop for Backtrace {
 }
 
 impl Backtrace {
-    const EMPTY: Self = Backtrace { memory: null_mut(), strs: null(), len: 0 };
-
     fn error(text: &'static ErrorText) -> Self {
         Backtrace { memory: null_mut(), strs: text.0.as_ptr(), len: 1 }
     }
@@ -153,7 +151,6 @@ impl Clone for Backtrace {
 
 /// `static Backtrace Backtrace::capture() noexcept`. The result leaves out the
 /// frame of this function, so it is not inlined.
-#[export_name = "_ZN5realm4util9Backtrace7captureEv"]
 #[inline(never)]
 pub extern "C" fn capture() -> Backtrace {
     let mut frames = [null_mut(); MAX_FRAMES];
@@ -169,71 +166,6 @@ pub extern "C" fn capture() -> Backtrace {
         return Backtrace::error(&SYMBOLICATE_ERROR);
     }
     Backtrace { memory: strs.cast(), strs: strs.cast_const().cast(), len: callers.len() }
-}
-
-/// `Backtrace::~Backtrace()`.
-///
-/// # Safety
-/// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm4util9BacktraceD1Ev"]
-pub unsafe extern "C" fn backtrace_d1(this: *mut Backtrace) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
-/// `Backtrace& Backtrace::operator=(Backtrace&&) noexcept`: a swap.
-///
-/// # Safety
-/// Both must be constructed. They can be the same object.
-#[export_name = "_ZN5realm4util9BacktraceaSEOS1_"]
-pub unsafe extern "C" fn backtrace_move_assign(this: *mut Backtrace, other: *mut Backtrace) -> *mut Backtrace {
-    // SAFETY: same contract.
-    unsafe { core::ptr::swap(this, other) };
-    this
-}
-
-/// `Backtrace(Backtrace&&) noexcept`.
-///
-/// # Safety
-/// `this` must be writable, and `other` constructed.
-#[export_name = "_ZN5realm4util9BacktraceC1EOS1_"]
-pub unsafe extern "C" fn backtrace_move_c1(this: *mut Backtrace, other: &mut Backtrace) {
-    // SAFETY: same contract.
-    unsafe { this.write(core::mem::replace(other, Backtrace::EMPTY)) }
-}
-
-/// `Backtrace& Backtrace::operator=(const Backtrace&) noexcept`.
-///
-/// # Safety
-/// Both must be constructed. They can be the same object.
-#[export_name = "_ZN5realm4util9BacktraceaSERKS1_"]
-pub unsafe extern "C" fn backtrace_copy_assign(this: *mut Backtrace, other: *const Backtrace) -> *mut Backtrace {
-    // SAFETY: same contract. The copy is complete before `*this` is dropped.
-    unsafe {
-        let copy = (*other).clone();
-        *this = copy;
-    }
-    this
-}
-
-/// `Backtrace(const Backtrace&) noexcept`.
-///
-/// # Safety
-/// `this` must be writable.
-#[export_name = "_ZN5realm4util9BacktraceC1ERKS1_"]
-pub unsafe extern "C" fn backtrace_copy_c1(this: *mut Backtrace, other: &Backtrace) {
-    // SAFETY: same contract.
-    unsafe { this.write(other.clone()) }
-}
-
-/// `void Backtrace::print(std::ostream&) const`.
-///
-/// # Safety
-/// `out` must be a constructed `std::ostream`.
-#[export_name = "_ZNK5realm4util9Backtrace5printERSo"]
-pub unsafe extern "C-unwind" fn backtrace_print(this: &Backtrace, out: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { this.print(out) } // Throws
 }
 
 // --- detail::ExceptionWithBacktraceBase -------------------------------------------
@@ -294,7 +226,6 @@ impl ExceptionBase {
 ///
 /// # Safety
 /// `this` must be constructed. C++ declares the members that this changes `mutable`.
-#[export_name = "_ZNK5realm4util6detail26ExceptionWithBacktraceBase19materialize_messageEv"]
 pub unsafe extern "C" fn materialize_message(this: *const ExceptionBase) -> *const u8 {
     let this = this.cast_mut();
     // SAFETY: same contract.
