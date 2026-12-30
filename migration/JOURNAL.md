@@ -7635,7 +7635,9 @@ Lists, sets and dictionaries are Rust structs behind the traits `CollectionBase`
 - No C++ code reads a `DescriptorOrdering`, a descriptor or a `Sorter` any more, so `sort_descriptor.rs` now
   holds ordinary Rust types: `Descriptor` is an enum (`Sort`, `Distinct`, `Limit`), a column path is a
   `Vec<ColumnKey>` (a column and, for a dictionary, the key of the value), and the ordering keeps its
-  descriptors and dependencies in `RefCell<Vec<_>>`. The descriptor vtables and RTTI, the
+  descriptors and dependencies in `Mutex<Vec<_>>`. Not a `RefCell`: copies of a frozen `Results` and of
+  query handles read one ordering from several threads at once, as C++ reads a `std::vector`, and the
+  borrow count of a `RefCell` is not atomic. The descriptor vtables and RTTI, the
   `DescriptorOrdering` vtable, RTTI and destructors, the libstdc++ introsort copy and the byte-level
   vectors of descriptors are gone.
 - A `Query` still shares its ordering as `util::bind_ptr` does: `DescriptorOrdering::into_shared` boxes it

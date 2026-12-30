@@ -2,7 +2,7 @@
 //! that holds them, and the `Sorter` that orders the keys of a view by them.
 //!
 //! No C++ code reads these any more, so they are ordinary Rust types: a descriptor is an enum, its
-//! columns are vectors of [`ColumnKey`], and an ordering keeps its descriptors in a `Vec`. The
+//! columns are vectors of [`ColumnKey`], and an ordering keeps its descriptors in a locked `Vec`. The
 //! ordering of a `Query` is shared as in C++ (`util::bind_ptr`): it is boxed and counts its owners.
 //!
 //! The order of a sort does not depend on the algorithm: the `Sorter` compares the index in the
@@ -19,7 +19,9 @@ pub(crate) mod cxx;
 
 pub(crate) use cxx::{bv_push_back, eck_get_description_state, throw_length_error, veck_realloc_insert};
 
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
+use core::sync::atomic::AtomicBool;
+use std::sync::{Mutex, MutexGuard};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::col_key::{ATTR_COLLECTION, ATTR_DICTIONARY, ATTR_LIST};
@@ -512,15 +514,44 @@ pub(crate) fn execute_on_keys(descriptor: &Descriptor, keys: &VecCell<i64>) {
 
 // --- DescriptorOrdering -----------------------------------------------------------------------
 
+/// A vector of an ordering. Reads of a frozen `Results` and of copied query handles can run on several
+/// threads at once, as reads of a `std::vector` can in C++, so the vector is behind a lock and not a
+/// `RefCell`, whose borrow count is not atomic. Nothing calls back into the same ordering while it holds
+/// the lock.
+struct Locked<T>(Mutex<Vec<T>>);
+
+impl<T> Locked<T> {
+    const fn new() -> Self {
+        Locked(Mutex::new(Vec::new()))
+    }
+
+    fn borrow(&self) -> MutexGuard<'_, Vec<T>> {
+        // A panic while the lock was held left the vector whole: each change is one call on it.
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn borrow_mut(&self) -> MutexGuard<'_, Vec<T>> {
+        self.borrow()
+    }
+
+    fn take(&self) -> Vec<T> {
+        core::mem::take(&mut *self.borrow())
+    }
+
+    fn replace(&self, value: Vec<T>) -> Vec<T> {
+        core::mem::replace(&mut *self.borrow(), value)
+    }
+}
+
 /// `DescriptorOrdering`: the descriptors that a view is sorted, made distinct and limited by.
 pub struct DescriptorOrdering {
     /// `util::AtomicRefCountBase`: the owners of a shared ordering, less one.
     ref_count: AtomicUsize,
-    descriptors: RefCell<Vec<Descriptor>>,
+    descriptors: Locked<Descriptor>,
     /// The tables that the links of the columns go to, for the versions a view depends on.
-    dependencies: RefCell<Vec<u32>>,
+    dependencies: Locked<u32>,
     /// Whether this is shared (on the heap, as a `bind_ptr`).
-    shared: Cell<bool>,
+    shared: AtomicBool,
 }
 
 impl Default for DescriptorOrdering {
@@ -533,7 +564,8 @@ impl Clone for DescriptorOrdering {
     /// `DescriptorOrdering(const DescriptorOrdering&)`: the descriptors, but not the dependencies.
     fn clone(&self) -> Self {
         let ordering = Self::new();
-        ordering.descriptors.borrow_mut().extend(self.descriptors.borrow().iter().cloned()); // Throws
+        let copy: Vec<Descriptor> = self.descriptors.borrow().clone(); // Throws
+        ordering.descriptors.replace(copy);
         ordering
     }
 }
@@ -542,9 +574,9 @@ impl DescriptorOrdering {
     pub(crate) const fn new() -> Self {
         DescriptorOrdering {
             ref_count: AtomicUsize::new(0),
-            descriptors: RefCell::new(Vec::new()),
-            dependencies: RefCell::new(Vec::new()),
-            shared: Cell::new(false),
+            descriptors: Locked::new(),
+            dependencies: Locked::new(),
+            shared: AtomicBool::new(false),
         }
     }
 
@@ -723,7 +755,7 @@ impl DescriptorOrdering {
 
     /// `new DescriptorOrdering(...)` for a `bind_ptr`, with no owner yet.
     pub(crate) fn into_shared(self) -> *mut u8 {
-        self.shared.set(true);
+        self.shared.store(true, Ordering::Relaxed);
         Box::into_raw(Box::new(self)).cast()
     }
 
@@ -748,7 +780,7 @@ impl DescriptorOrdering {
         }
         // SAFETY: same contract.
         let ordering = unsafe { Self::from_ptr(p) };
-        assert!(ordering.shared.get());
+        assert!(ordering.shared.load(Ordering::Relaxed));
         if ordering.ref_count.fetch_sub(1, Ordering::SeqCst) == 1 {
             // SAFETY: the last owner had the box that `into_shared` made.
             drop(unsafe { Box::from_raw(p.cast::<DescriptorOrdering>()) });
