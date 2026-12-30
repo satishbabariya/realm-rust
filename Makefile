@@ -451,9 +451,13 @@ unwind-check: oracle hybrid
 # stacks. Both must print the same outcomes and errors, and write the same file but for
 # unused bytes. Then each stack prints all that is in the files of the other, also in those
 # of diff-test.
+#
+# A probe in API_PORT_ONLY does what damages the memory in C++ (see the journal), so only the
+# port runs it. It knows itself what must be in the realm, and the oracle reads the file.
 # ---------------------------------------------------------------------------
 # Each name is a file `<name>_probe.cpp`.
 API_PROBES := collections documents handles notifications objects query realms storage
+API_PORT_ONLY := repairs
 API_SEEDS ?= 200
 
 # $(call api_link,<name of the probe>,<build directory>,<libraries that come first>)
@@ -470,8 +474,10 @@ api-check: oracle hybrid diff-test
 	@mkdir -p $(BUILD)/api
 	@$(foreach p,$(API_PROBES),$(call api_link,$(p),$(ORACLE_DIR),) -o $(BUILD)/api/$(p)-oracle && \
 	  $(call api_link,$(p),$(HYBRID_DIR),$(RUST_LIB)) -Wl,-Map=$(BUILD)/api/$(p)-hybrid.map -o $(BUILD)/api/$(p)-hybrid &&) true
+	@$(foreach p,$(API_PORT_ONLY),$(call api_link,$(p),$(HYBRID_DIR),$(RUST_LIB)) -Wl,-Map=$(BUILD)/api/$(p)-hybrid.map \
+	  -o $(BUILD)/api/$(p)-hybrid &&) true
 	@python3 $(MIGRATION)/checks/c_api/api_check.py --seeds $(API_SEEDS) --no-aslr "$(NOASLR)" \
-	  --compare $(HARNESS)/compare_realm.py $(BUILD)/api $(OUT) $(API_PROBES)
+	  --compare $(HARNESS)/compare_realm.py $(BUILD)/api $(OUT) $(API_PROBES) --port-only $(API_PORT_ONLY)
 
 verify: doctor oracle layout-check hybrid unwind-check determinism-check compare-check diff-test api-check format-compat fault-check
 	@echo

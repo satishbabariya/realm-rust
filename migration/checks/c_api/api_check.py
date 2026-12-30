@@ -16,6 +16,9 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "harness"))
+import realm_tree  # noqa: E402
+
 STACKS = ("oracle", "hybrid")
 OPERATIONS = 1000
 # A few runs are longer, so that the lists get more than one leaf.
@@ -32,12 +35,13 @@ def first_difference(expected: Path, actual: Path) -> str:
 
 
 class Check:
-    def __init__(self, name: str, args: argparse.Namespace):
+    def __init__(self, name: str, args: argparse.Namespace, reader: Check | None = None):
         self.name = name
         self.dir: Path = args.directory
         self.traces: Path = args.traces
         self.no_aslr: list[str] = args.no_aslr.split()
         self.compare: str = args.compare
+        self.reader = reader or self
 
     def probe(self, stack: str, out: Path, *args: object) -> str | None:
         """Runs the probe with its output in `out`. Returns what went wrong."""
@@ -86,6 +90,32 @@ class Check:
             path.unlink()
         return None
 
+    def port_only_seed(self, seed: int) -> str | None:
+        """For a probe with what damages the memory in C++. It checks the content itself.
+
+        Here the file must have no node that is used twice or lost, and the oracle must read the same in it. The oracle
+        has `reader`, because this probe is not built for it.
+        """
+        file = self.dir / f"{self.name}.{seed}.hybrid.realm"
+        texts = [self.dir / f"{self.name}.{seed}.{what}.txt" for what in ("run", "oracle", "hybrid")]
+        operations = LONG_OPERATIONS if seed <= LONG_SEEDS else OPERATIONS
+        if (error := self.probe("hybrid", texts[0], "run", seed, operations, file)) is not None:
+            return error
+        try:
+            tree = realm_tree.Tree(file.read_bytes())
+        except realm_tree.BadFile as exc:
+            return f"{file}: {exc}"
+        if lost := [extent.start for extent in tree.extents if extent.name == "lost node"]:
+            return f"{file}: nothing uses the nodes at {lost}, and they are not free"
+        for stack, probe, text in (("oracle", self.reader, texts[1]), ("hybrid", self, texts[2])):
+            if (error := probe.probe(stack, text, "dump", file)) is not None:
+                return error
+        if texts[1].read_bytes() != texts[2].read_bytes():
+            return f"the oracle reads something else in {file}\n{first_difference(*texts[1:])}"
+        for path in (file, *texts):
+            path.unlink()
+        return None
+
     def trace(self, oracle: Path) -> str | None:
         name = oracle.name.removesuffix(".oracle.realm")
         return self.same_content(name, {"oracle": oracle, "hybrid": self.traces / f"{name}.hybrid.realm"})
@@ -104,6 +134,7 @@ def main() -> int:
     parser.add_argument("directory", type=Path, help="has the probes, and gets the output")
     parser.add_argument("traces", type=Path, help="has the files of diff-test")
     parser.add_argument("probes", nargs="+", help="names: the binaries are <name>-oracle and <name>-hybrid")
+    parser.add_argument("--port-only", nargs="*", default=[], help="names of probes that only the hybrid can run")
     parser.add_argument("--seeds", type=int, required=True)
     parser.add_argument("--no-aslr", default="", help="a command that runs its arguments without ASLR")
     parser.add_argument("--compare", required=True, help="compare_realm.py")
@@ -115,13 +146,15 @@ def main() -> int:
         print("  FAIL there is nothing to compare")
         return 1
     checks = [Check(name, args) for name in args.probes]
+    port_only = [Check(name, args, checks[0]) for name in args.port_only]
     failed = 0
     with ThreadPoolExecutor(os.cpu_count()) as pool:
-        for check in checks:
+        for check in checks + port_only:
             if linked := check.linked_cxx():
                 print(f"  FAIL {check.name}: the hybrid has C++ of realm-core: {' '.join(linked)}")
                 return 1
         runs = [(f"{check.name} seed {seed}", check.seed, seed) for check in checks for seed in seeds]
+        runs += [(f"{check.name} seed {seed}", check.port_only_seed, seed) for check in port_only for seed in seeds]
         # Every probe can print the content of any file, so one is enough here.
         runs += [(f"file {path.name}", checks[0].trace, path) for path in traces]
         for (what, _, _), error in zip(runs, pool.map(lambda run: run[1](run[2]), runs)):
@@ -133,6 +166,8 @@ def main() -> int:
         return 1
     for check in checks:
         print(f"  ok   {check.name}: {len(seeds)} random runs are the same, and each stack reads the files of the other")
+    for check in port_only:
+        print(f"  ok   {check.name}: {len(seeds)} random runs have the right content, and the oracle reads the files")
     print(f"  ok   each stack reads the {len(traces)} files that the other wrote for the traces")
     return 0
 

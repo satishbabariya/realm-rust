@@ -7488,3 +7488,22 @@ two files that are merged into each other. One run in eight prints the log messa
   index, fails with "Invalid column key". `realm_convert_with_path` with an existing file stops the process on Linux,
   because C++ has no scheduler to make there; `realm_convert_with_config` works.
 - A merge adds the elements of a list in a mixed property to those that are there, so they double each time.
+
+## Where the port no longer damages what C++ damages
+
+The port first did the same as C++ in these places, or stopped the process there with an assertion. Now it does what C++
+means to do. The bytes of the files change only where C++ writes outside of an array.
+
+- **A list or dictionary in a mixed property, and then a new or deleted object further back.** `ArrayMixed` can have fewer keys than
+  elements. `insert`, `erase` and `move` now leave the array of keys alone where it has ended. In a file from C++ it can be
+  just as short, so making it as long as the elements would not be enough, and would change the bytes.
+- **A migration that makes the elements of a set or dictionary optional** (`Table::convert_column`). Sets are now copied like
+  lists. Dictionaries are moved, because their values are mixed values anyway. The new column also keeps the type of the
+  keys, which C++ sets to 0.
+- **A new column for a collection after a gap** (`Cluster::insert_column`), such as in the tree for the first tombstone of a
+  table after such a migration. The gap is now filled for collections too.
+- `repairs_probe.cpp` does all this at random. Only the port can run it, so it has its own model of the content. `api-check` then
+  checks that no node of the file is used twice or lost, and that C++ reads the same content in it. Without these changes
+  each of 20 seeds stopped the process.
+- **Setting a mixed or decimal property to a value that is equal but not the same** (-0 and 0, or 10 and 1.0e1) changes nothing. That is
+  how realm-core works, so the probe has only one form of each value.
