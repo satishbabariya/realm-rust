@@ -7768,3 +7768,15 @@ and the constructors with C++ names are gone, and so are their constants in `abi
 - The thread of the asynchronous commits gives up its reference to a transaction while it has the mutex of the transaction, as in C++. So
   it never has the last one.
 - The callback for upgrades of the file format is gone: `realm.h` cannot set one.
+
+  description shows. So the number of copies in C++ must stay (`QueryBox::and`).
+
+## The parser writes both bytes of a disengaged comparison type
+
+- `ListNode::m_comp_type` and `ConstantNode::m_comp_type` are `std::optional<ExpressionComparisonType>`:
+  a value byte and an engaged byte. The bison actions wrote only the engaged byte when there is no
+  comparison type, as C++ does, but the visitors copy the two bytes as one `u16`, which a Rust read of an
+  uninitialized byte makes undefined. Valgrind showed the copy reaching `Value<..>::description` and
+  `Compare<Equal>::find_first` for `mixed.@type IN {'int', 'null'}`; the oracle has no such report.
+  Both bytes are now zero, as for `PropertyNode`. Valgrind on the query probe (seeds 1-4, 7) now reports
+  only the `msync` of pages the oracle reports too.

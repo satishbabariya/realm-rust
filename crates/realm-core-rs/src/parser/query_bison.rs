@@ -1964,7 +1964,8 @@ unsafe fn constant_init(p: *mut u8, t: i32, text: &[u8], comp: Option<u8>) {
                 wr::<u8>(p, 0x50, c);
                 wr::<u8>(p, 0x51, 1);
             }
-            None => wr::<u8>(p, 0x51, 0),
+            // Copies read the two bytes together, so both are written.
+            None => wr::<[u8; 2]>(p, 0x50, [0, 0]),
         }
         wr::<u8>(p, 0x78, 0); // m_target_table: disengaged
     }
@@ -2047,7 +2048,8 @@ unsafe fn create_list(drv: *mut u8, elem: Option<*mut u8>) -> *mut u8 {
         create(drv, LIST_NODE_SIZE, |p| {
             wr(p, 0, tv(&LIST_NODE_TV));
             core::ptr::write_bytes(p.add(8), 0, 0x18);
-            wr::<u8>(p, 0x21, 0);
+            // `m_comp_type` is disengaged. Copies read its two bytes together, so both are written.
+            wr::<[u8; 2]>(p, 0x20, [0, 0]);
             if let Some(e) = elem {
                 struct G(*mut u8);
                 impl Drop for G {
