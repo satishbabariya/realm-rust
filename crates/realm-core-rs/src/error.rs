@@ -62,8 +62,6 @@ pub(crate) enum Class {
     StdRuntimeError,
     /// `UnsupportedSchemaChange`
     UnsupportedSchemaChange,
-    /// `yy::parser::syntax_error`
-    ParserError,
     // Others
     /// `SlabAlloc::Retry`
     Retry,
@@ -79,7 +77,6 @@ impl Class {
             StdException | Retry | Unknown => return None,
             Exception | StdBadAlloc | StdLogicError | StdRuntimeError => StdException,
             StdInvalidArgument | StdOutOfRange | UnsupportedSchemaChange => StdLogicError,
-            ParserError => StdRuntimeError,
             BadVersion | KeyAlreadyUsed | LogicError | RuntimeError | UnsupportedFileFormatVersion => Exception,
             AddressSpaceExhausted | CallbackFailed | FileAccessError | MaximumFileSizeExceeded | NotCloneable
             | ObjectAlreadyExists | OutOfDiskSpace | SystemError => RuntimeError,
@@ -234,7 +231,6 @@ mod tests {
     #[test]
     fn codes_of_the_classes_outside_of_realm() {
         assert_eq!(Class::UnsupportedSchemaChange.code(), code::LogicError);
-        assert_eq!(Class::ParserError.code(), code::RuntimeError);
         assert_eq!(Class::StdException.code(), code::UnknownError);
         assert_eq!(Class::Unknown.code(), code::UnknownError);
     }

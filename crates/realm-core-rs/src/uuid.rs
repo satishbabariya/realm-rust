@@ -13,7 +13,7 @@
 use crate::throw::{Class, format, throw_foreign};
 use crate::abi::layout as L;
 use crate::object_id::hex_digits;
-use crate::types::{Printable, StringData};
+use crate::types::{Printable};
 use crate::unicode::{std_string_from_bytes};
 
 
@@ -74,6 +74,11 @@ impl UuidV {
         Some(UuidV { bytes })
     }
 
+    /// `UUID(text)`. Throws if the text is not valid.
+    pub(crate) fn from_text(text: &[u8]) -> UuidV {
+        UuidV::parse(text).unwrap_or_else(|| throw_invalid_uuid_string(text))
+    }
+
     pub(crate) fn format(&self) -> [u8; SIZE_OF_UUID_STRING] {
         let mut out = *b"00000000-0000-0000-0000-000000000000";
         let positions = out.iter_mut().enumerate().filter(|(i, _)| !is_hyphen_pos(*i));
@@ -81,18 +86,6 @@ impl UuidV {
             *c = digit;
         }
         out
-    }
-}
-
-/// `UUID::UUID(StringData init)`: throws if the string is not valid.
-///
-/// # Safety
-/// `init` must be null or readable, and `this` writable.
-pub unsafe extern "C-unwind" fn ctor_c1(this: *mut UuidV, init: StringData) {
-    // SAFETY: same contract.
-    unsafe {
-        let init = init.as_bytes().unwrap_or_default();
-        this.write(UuidV::parse(init).unwrap_or_else(|| throw_invalid_uuid_string(init)));
     }
 }
 

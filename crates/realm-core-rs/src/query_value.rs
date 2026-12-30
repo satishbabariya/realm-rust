@@ -170,7 +170,7 @@ fn throw_invalid_query_arg_fmt(fmt: &core::ffi::CStr, args: &[&[u8]]) -> ! {
 }
 
 /// `get_single_from(std::string_view)`: case-insensitive (ASCII) lookup.
-fn get_single_from(str_: &[u8]) -> i64 {
+pub(crate) fn get_single_from(str_: &[u8]) -> i64 {
     // std::string lower_str; lower_str.resize(str.size()); std::transform(toLowerAscii)
     // u64 storage: std::string's words need 8-byte alignment.
     let mut lower = [0u64; L::StdString_SIZE / 8];
@@ -236,7 +236,6 @@ fn attribute_from(t: i32) -> i64 {
 }
 
 /// `TypeOfValue::TypeOfValue(int64_t attributes)`
-#[export_name = "_ZN5realm11TypeOfValueC1El"]
 /// # Safety
 /// `this` points to writable storage for a `TypeOfValue`.
 pub unsafe extern "C-unwind" fn ctor_attributes_c1(this: *mut TypeOfValue, attributes: i64) {
@@ -251,26 +250,6 @@ pub unsafe extern "C-unwind" fn ctor_attributes_c2(this: *mut TypeOfValue, attri
     if attributes == 0 {
         throw_invalid_query_arg(b"Invalid value 0 found when converting to TypeOfValue; a type must be specified");
     }
-}
-
-/// `TypeOfValue::TypeOfValue(std::string_view attribute_tags)`. A string_view
-/// is `{size_t len, const char* ptr}`, passed in two registers.
-#[export_name = "_ZN5realm11TypeOfValueC1ESt17basic_string_viewIcSt11char_traitsIcEE"]
-/// # Safety
-/// As [`ctor_tags_c2`].
-pub unsafe extern "C-unwind" fn ctor_tags_c1(this: *mut TypeOfValue, len: usize, ptr: *const u8) {
-    // SAFETY: same contract.
-    unsafe { ctor_tags_c2(this, len, ptr) }
-}
-/// # Safety
-/// `this` points to writable storage for a `TypeOfValue`; `ptr` points to
-/// `len` readable bytes (it may be anything when `len` is 0).
-pub unsafe extern "C-unwind" fn ctor_tags_c2(this: *mut TypeOfValue, len: usize, ptr: *const u8) {
-    // SAFETY: the caller guarantees `len` readable bytes at `ptr`.
-    let s = if len == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(ptr, len) } };
-    let a = get_single_from(s);
-    // SAFETY: the caller guarantees `this` is writable.
-    unsafe { (*this).m_attributes = a };
 }
 
 /// `TypeOfValue(const Mixed&)`: null, or `attribute_from(value.get_type())`
@@ -297,37 +276,13 @@ pub unsafe extern "C-unwind" fn ctor_mixed_c1(this: *mut TypeOfValue, value: *co
 
 /// `TypeOfValue(const ColKey&)`: `DataType(col_key.get_type())`, where the
 /// column type is `(unsigned(value) >> 16) & 0x3F`.
-fn from_col_key(col_key: i64) -> i64 {
+pub(crate) fn from_col_key(col_key: i64) -> i64 {
     let col_type = ((col_key as u64 as u32) >> 16) as i32 & 0x3F;
     if col_type == DT_MIXED || !data_type_is_valid(col_type) {
         // REALM_ASSERT_RELEASE(col_type != col_type_Mixed / data_type.is_valid())
         std::process::abort();
     }
     attribute_from(col_type)
-}
-
-/// # Safety
-/// `this` points to writable storage for a `TypeOfValue`; `col_key` points
-/// to a readable `ColKey`.
-pub unsafe extern "C-unwind" fn ctor_col_key_c1(this: *mut TypeOfValue, col_key: *const i64) {
-    // SAFETY: the caller guarantees both pointers.
-    unsafe { (*this).m_attributes = from_col_key(*col_key) };
-}
-
-fn from_data_type(t: i32) -> i64 {
-    if !data_type_is_valid(t) {
-        std::process::abort(); // REALM_ASSERT_RELEASE(data_type.is_valid())
-    }
-    attribute_from(t)
-}
-
-#[export_name = "_ZN5realm11TypeOfValueC1ERKNS_8DataTypeE"]
-/// # Safety
-/// `this` points to writable storage for a `TypeOfValue`; `t` points to a
-/// readable `DataType`.
-pub unsafe extern "C-unwind" fn ctor_data_type_c1(this: *mut TypeOfValue, t: *const i32) {
-    // SAFETY: the caller guarantees both pointers.
-    unsafe { (*this).m_attributes = from_data_type(*t) };
 }
 
 fn attribute_name_of(att: i64) -> Option<&'static [u8]> {

@@ -15,7 +15,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::abi::layout as L;
-use crate::types::StringData;
 use crate::unicode::std_string_from_bytes;
 
 #[repr(C)]
@@ -50,7 +49,7 @@ impl ObjectIdV {
     /// `ObjectId::ObjectId(StringData init) noexcept`. Each byte comes from `strtol`
     /// on a NUL-terminated pair of characters. Calling libc's strtol directly keeps
     /// its behaviour on input the (compiled-out) assert would have rejected.
-    fn from_hex(hex: &[u8; 24]) -> ObjectIdV {
+    pub(crate) fn from_hex(hex: &[u8; 24]) -> ObjectIdV {
         let mut bytes = [0; 12];
         for (byte, digits) in bytes.iter_mut().zip(hex.chunks_exact(2)) {
             let digits = [digits[0], digits[1], 0];
@@ -60,13 +59,6 @@ impl ObjectIdV {
         ObjectIdV { bytes }
     }
 
-}
-
-/// # Safety
-/// `init` must have 24 readable bytes, and `this` must be writable.
-pub unsafe extern "C" fn ctor_from_string_c1(this: *mut ObjectIdV, init: StringData) {
-    // SAFETY: same contract.
-    unsafe { this.write(ObjectIdV::from_hex(&*init.data.cast())) }
 }
 
 /// `std::string ObjectId::to_string() const` (sret). The C++ returns

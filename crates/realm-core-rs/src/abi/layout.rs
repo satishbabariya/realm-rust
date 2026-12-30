@@ -168,7 +168,6 @@ pub const StdString_ptr: usize = 0;
 pub const StdString_len: usize = 8;
 pub const StdString_local_buf: usize = 16;
 pub const StdString_local_capacity: usize = 15;
-pub const StdString_heap_capacity: usize = 16;
 pub const OptionalStdString_SIZE: usize = 40;
 pub const OptionalStdString_engaged: usize = 32;
 pub const OutputStream_SIZE: usize = 24;

@@ -1595,20 +1595,6 @@ pub unsafe extern "C-unwind" fn x118(this: *mut u8, index: *mut u8, dest: *mut u
     }
 }
 
-/// `realm::SimpleQuerySupport<realm::Mixed>::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_5MixedEE8evaluateERNS_7Subexpr5IndexERNS_9ValueBaseE"]
-pub unsafe extern "C-unwind" fn x119(this: *mut u8, index: *mut u8, dest: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_evaluate::<EMixed>(this, index, dest)
-    }
-}
-
 /// `realm::SubColumnAggregate<float, realm::aggregate_operations::Average<float> >::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
 /// # Safety
@@ -5375,20 +5361,6 @@ pub unsafe extern "C-unwind" fn x392(this: *mut u8) {
     }
 }
 
-/// `realm::SimpleQuerySupport<realm::Timestamp>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_9TimestampEED0Ev"]
-pub unsafe extern "C-unwind" fn x393(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d0::<ETimestamp>(this)
-    }
-}
-
 /// `realm::SubColumns<long>::~SubColumns()`
 ///
 /// # Safety
@@ -5487,20 +5459,6 @@ pub unsafe extern "C-unwind" fn x400(ret: *mut u8, this: *const u8, state: *mut 
     }
 }
 
-/// `realm::SimpleQuerySupport<realm::Timestamp>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_9TimestampEED1Ev"]
-pub unsafe extern "C-unwind" fn x401(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d1::<ETimestamp>(this)
-    }
-}
-
 /// `realm::Columns<realm::Timestamp>::~Columns()`
 ///
 /// # Safety
@@ -5529,20 +5487,6 @@ pub unsafe extern "C-unwind" fn x403(ret: *mut u8, this: *const u8, state: *mut 
     }
 }
 
-/// `realm::ObjPropertyExpr<double>::description[abi:cxx11](realm::util::serializer::SerialisationState&) const`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZNK5realm15ObjPropertyExprIdE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE"]
-pub unsafe extern "C-unwind" fn x404(ret: *mut u8, this: *const u8, state: *mut u8) -> *mut u8 {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::description(ret, this, state)
-    }
-}
-
 /// `realm::Columns<bool>::description[abi:cxx11](realm::util::serializer::SerialisationState&) const`
 ///
 /// # Safety
@@ -5557,20 +5501,6 @@ pub unsafe extern "C-unwind" fn x405(ret: *mut u8, this: *const u8, state: *mut 
     }
 }
 
-/// `realm::ObjPropertyExpr<bool>::description[abi:cxx11](realm::util::serializer::SerialisationState&) const`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZNK5realm15ObjPropertyExprIbE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE"]
-pub unsafe extern "C-unwind" fn x406(ret: *mut u8, this: *const u8, state: *mut u8) -> *mut u8 {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::description(ret, this, state)
-    }
-}
-
 /// `realm::Columns<float>::description[abi:cxx11](realm::util::serializer::SerialisationState&) const`
 ///
 /// # Safety
@@ -5579,20 +5509,6 @@ pub unsafe extern "C-unwind" fn x406(ret: *mut u8, this: *const u8, state: *mut 
 /// object of the type the mangled name gives (`ret` to storage for the result).
 #[export_name = "_ZNK5realm7ColumnsIfE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE"]
 pub unsafe extern "C-unwind" fn x407(ret: *mut u8, this: *const u8, state: *mut u8) -> *mut u8 {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::description(ret, this, state)
-    }
-}
-
-/// `realm::ObjPropertyExpr<float>::description[abi:cxx11](realm::util::serializer::SerialisationState&) const`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZNK5realm15ObjPropertyExprIfE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE"]
-pub unsafe extern "C-unwind" fn x408(ret: *mut u8, this: *const u8, state: *mut u8) -> *mut u8 {
     // SAFETY: the caller's contract; the class's vtable is the one passed.
     unsafe {
         obj_prop::description(ret, this, state)
@@ -5677,34 +5593,6 @@ pub unsafe extern "C-unwind" fn x413(ret: *mut u8, this: *const u8, state: *mut 
 /// object of the type the mangled name gives (`ret` to storage for the result).
 #[export_name = "_ZNK5realm7ColumnsIlE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE"]
 pub unsafe extern "C-unwind" fn x414(ret: *mut u8, this: *const u8, state: *mut u8) -> *mut u8 {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::description(ret, this, state)
-    }
-}
-
-/// `realm::ObjPropertyExpr<long>::description[abi:cxx11](realm::util::serializer::SerialisationState&) const`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZNK5realm15ObjPropertyExprIlE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE"]
-pub unsafe extern "C-unwind" fn x415(ret: *mut u8, this: *const u8, state: *mut u8) -> *mut u8 {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::description(ret, this, state)
-    }
-}
-
-/// `realm::ObjPropertyExpr<realm::Mixed>::description[abi:cxx11](realm::util::serializer::SerialisationState&) const`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZNK5realm15ObjPropertyExprINS_5MixedEE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE"]
-pub unsafe extern "C-unwind" fn x416(ret: *mut u8, this: *const u8, state: *mut u8) -> *mut u8 {
     // SAFETY: the caller's contract; the class's vtable is the one passed.
     unsafe {
         obj_prop::description(ret, this, state)
@@ -5907,20 +5795,6 @@ pub unsafe extern "C-unwind" fn x431(this: *mut u8) {
     }
 }
 
-/// `realm::SimpleQuerySupport<realm::Mixed>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_5MixedEED0Ev"]
-pub unsafe extern "C-unwind" fn x432(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d0::<EMixed>(this)
-    }
-}
-
 /// `realm::SubColumnAggregate<double, realm::aggregate_operations::Average<double> >::clone() const`
 ///
 /// # Safety
@@ -6086,20 +5960,6 @@ pub unsafe extern "C-unwind" fn x444(ret: *mut *mut u8, this: *const u8) -> *mut
     // SAFETY: the caller's contract; the class's vtable is the one passed.
     unsafe {
         sca::sca_clone::<EInt>(ret, this, vp(&raw const VT49), vp(&raw const VT46))
-    }
-}
-
-/// `realm::SimpleQuerySupport<realm::Mixed>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_5MixedEED1Ev"]
-pub unsafe extern "C-unwind" fn x446(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d1::<EMixed>(this)
     }
 }
 
@@ -8357,20 +8217,6 @@ pub unsafe extern "C-unwind" fn x607(this: *mut u8) {
     }
 }
 
-/// `realm::SimpleQuerySupport<realm::StringData>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_10StringDataEED0Ev"]
-pub unsafe extern "C-unwind" fn x608(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d0::<EString>(this)
-    }
-}
-
 /// `realm::SubColumnAggregate<double, realm::aggregate_operations::Average<double> >::~SubColumnAggregate()`
 ///
 /// # Safety
@@ -8609,20 +8455,6 @@ pub unsafe extern "C-unwind" fn x625(ret: *mut *mut u8, this: *const u8) -> *mut
     }
 }
 
-/// `realm::SimpleQuerySupport<realm::StringData>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_10StringDataEED1Ev"]
-pub unsafe extern "C-unwind" fn x626(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d1::<EString>(this)
-    }
-}
-
 /// `realm::Columns<realm::StringData>::~Columns()`
 ///
 /// # Safety
@@ -8665,20 +8497,6 @@ pub unsafe extern "C-unwind" fn x629(this: *mut u8) {
     }
 }
 
-/// `realm::SimpleQuerySupport<realm::BinaryData>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_10BinaryDataEED0Ev"]
-pub unsafe extern "C-unwind" fn x630(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d0::<EBinary>(this)
-    }
-}
-
 /// `realm::Columns<realm::Decimal128>::~Columns()`
 ///
 /// # Safety
@@ -8690,20 +8508,6 @@ pub unsafe extern "C-unwind" fn x631(this: *mut u8) {
     // SAFETY: the caller's contract; the class's vtable is the one passed.
     unsafe {
         obj_prop::sqs_columns_d0::<EDecimal>(this)
-    }
-}
-
-/// `realm::SimpleQuerySupport<realm::Decimal128>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_10Decimal128EED0Ev"]
-pub unsafe extern "C-unwind" fn x632(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d0::<EDecimal>(this)
     }
 }
 
@@ -8721,20 +8525,6 @@ pub unsafe extern "C-unwind" fn x633(this: *mut u8) {
     }
 }
 
-/// `realm::SimpleQuerySupport<realm::ObjectId>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_8ObjectIdEED0Ev"]
-pub unsafe extern "C-unwind" fn x634(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d0::<EObjectId>(this)
-    }
-}
-
 /// `realm::Columns<realm::UUID>::~Columns()`
 ///
 /// # Safety
@@ -8746,20 +8536,6 @@ pub unsafe extern "C-unwind" fn x635(this: *mut u8) {
     // SAFETY: the caller's contract; the class's vtable is the one passed.
     unsafe {
         obj_prop::sqs_columns_d0::<EUuid>(this)
-    }
-}
-
-/// `realm::SimpleQuerySupport<realm::UUID>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_4UUIDEED0Ev"]
-pub unsafe extern "C-unwind" fn x636(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d0::<EUuid>(this)
     }
 }
 
@@ -8973,20 +8749,6 @@ pub unsafe extern "C-unwind" fn x651(this: *mut u8) {
     }
 }
 
-/// `realm::SimpleQuerySupport<realm::BinaryData>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_10BinaryDataEED1Ev"]
-pub unsafe extern "C-unwind" fn x652(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d1::<EBinary>(this)
-    }
-}
-
 /// `realm::Columns<realm::BinaryData>::~Columns()`
 ///
 /// # Safety
@@ -8998,20 +8760,6 @@ pub unsafe extern "C-unwind" fn x653(this: *mut u8) {
     // SAFETY: the caller's contract; the class's vtable is the one passed.
     unsafe {
         obj_prop::sqs_d1::<EBinary>(this)
-    }
-}
-
-/// `realm::SimpleQuerySupport<realm::Decimal128>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_10Decimal128EED1Ev"]
-pub unsafe extern "C-unwind" fn x654(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d1::<EDecimal>(this)
     }
 }
 
@@ -9029,20 +8777,6 @@ pub unsafe extern "C-unwind" fn x655(this: *mut u8) {
     }
 }
 
-/// `realm::SimpleQuerySupport<realm::ObjectId>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_8ObjectIdEED1Ev"]
-pub unsafe extern "C-unwind" fn x656(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d1::<EObjectId>(this)
-    }
-}
-
 /// `realm::Columns<realm::ObjectId>::~Columns()`
 ///
 /// # Safety
@@ -9054,20 +8788,6 @@ pub unsafe extern "C-unwind" fn x657(this: *mut u8) {
     // SAFETY: the caller's contract; the class's vtable is the one passed.
     unsafe {
         obj_prop::sqs_d1::<EObjectId>(this)
-    }
-}
-
-/// `realm::SimpleQuerySupport<realm::UUID>::~SimpleQuerySupport()`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm18SimpleQuerySupportINS_4UUIDEED1Ev"]
-pub unsafe extern "C-unwind" fn x658(this: *mut u8) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::sqs_d1::<EUuid>(this)
     }
 }
 
@@ -11123,20 +10843,6 @@ pub unsafe extern "C-unwind" fn x805(this: *mut u8, table: TableRef) {
 /// object of the type the mangled name gives (`ret` to storage for the result).
 #[export_name = "_ZN5realm15ObjPropertyExprIlE14set_base_tableENS_13ConstTableRefE"]
 pub unsafe extern "C-unwind" fn x806(this: *mut u8, table: TableRef) {
-    // SAFETY: the caller's contract; the class's vtable is the one passed.
-    unsafe {
-        obj_prop::set_base_table(this, table)
-    }
-}
-
-/// `realm::ObjPropertyExpr<realm::Mixed>::set_base_table(realm::ConstTableRef)`
-///
-/// # Safety
-///
-/// The C++ member's own contract: every pointer argument points to a live
-/// object of the type the mangled name gives (`ret` to storage for the result).
-#[export_name = "_ZN5realm15ObjPropertyExprINS_5MixedEE14set_base_tableENS_13ConstTableRefE"]
-pub unsafe extern "C-unwind" fn x807(this: *mut u8, table: TableRef) {
     // SAFETY: the caller's contract; the class's vtable is the one passed.
     unsafe {
         obj_prop::set_base_table(this, table)

@@ -89,6 +89,11 @@ impl Status {
         self.0.is_null()
     }
 
+    /// `reason()`, or `None` if this is OK.
+    pub(crate) fn reason(&self) -> Option<&[u8]> {
+        self.info().map(|info| info.reason.as_bytes())
+    }
+
     /// `Status(code, reason)`.
     pub(crate) fn new(code: i32, reason: &[u8]) -> Self {
         // SAFETY: this constructs the string.

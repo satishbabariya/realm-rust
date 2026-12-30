@@ -440,8 +440,6 @@ int main()
         std::printf("pub const StdString_local_buf: usize = %zu;\n",
                     size_t(shrt.data() - reinterpret_cast<const char*>(&shrt)));
         std::printf("pub const StdString_local_capacity: usize = %zu;\n", std::string().capacity());
-        std::printf("pub const StdString_heap_capacity: usize = %zu;\n",
-                    find_word(&lng, sizeof(lng), lng.capacity()));
         using OptStr = util::Optional<std::string>;
         alignas(OptStr) unsigned char buf[sizeof(OptStr)];
         std::memset(buf, 0, sizeof(buf));

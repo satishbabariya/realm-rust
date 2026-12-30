@@ -271,7 +271,6 @@ unsafe fn push_key(v: &mut CxxVec<8>, k: i64) {
 /// # Safety
 ///
 /// `lm` points to a live `LinkMap`; `table` refers to a live table.
-#[export_name = "_ZN5realm7LinkMap14set_base_tableENS_13ConstTableRefE"]
 pub unsafe extern "C-unwind" fn link_map_set_base_table(lm: *mut u8, mut table: TableRef) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -316,7 +315,6 @@ unsafe fn push_table(v: &mut CxxVec<16>, t: TableRef) {
 ///
 /// `lm` points to a live `LinkMap`; `tables` to a live
 /// `std::vector<TableKey>`.
-#[export_name = "_ZNK5realm7LinkMap20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE"]
 pub unsafe extern "C-unwind" fn link_map_collect_dependencies(lm: *const u8, tables: *mut CxxVec<4>) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -502,7 +500,6 @@ pub unsafe extern "C-unwind" fn link_map_map_links_key(lm: *const u8, column: us
 ///
 /// `lm` points to a live `LinkMap` whose cluster is set, `row` is a row
 /// of it, and `f` a valid callback.
-#[export_name = "_ZNK5realm7LinkMap9map_linksEmmNS_4util11FunctionRefIFbNS_6ObjKeyEEEE"]
 pub unsafe extern "C-unwind" fn link_map_map_links_row(lm: *const u8, column: usize, row: usize, f: LinkFn) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {

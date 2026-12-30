@@ -205,7 +205,7 @@ impl Query {
     ///
     /// # Safety
     /// `expression` must have an `Expression`, which this takes.
-    unsafe fn of_expression(expression: *mut *mut u8) -> Self {
+    pub(crate) unsafe fn of_expression(expression: *mut *mut u8) -> Self {
         type GetBaseTable = unsafe extern "C-unwind" fn(*const u8) -> TableRef;
         let mut query = Self::default();
         // SAFETY: same contract. The slot has this signature.
@@ -427,15 +427,6 @@ pub(crate) unsafe fn query_copy_c1(q: *mut u8, source: *const u8) {
 pub(crate) unsafe fn query_c1_expr(q: *mut u8, expression: *mut *mut u8) {
     // SAFETY: same contract.
     unsafe { qp(q).write(Query::of_expression(expression)) } // Throws
-}
-
-/// `and_query(std::move(other))`
-///
-/// # Safety
-/// Both must be queries, and not the same one.
-pub(crate) unsafe fn query_and_query_move(this: *mut u8, other: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { (*qp(this)).and_query(&mut *qp(other)) } // Throws
 }
 
 /// `add_node(std::move(node))`

@@ -29,7 +29,6 @@ pub(crate) mod basic_array;
 pub(crate) mod unique_function;
 pub(crate) mod callback_registry;
 pub(crate) mod shared_cell;
-pub(crate) mod abi_narrow;
 pub(crate) mod format;
 pub(crate) mod log_category;
 pub(crate) mod tokenizer;
@@ -294,7 +293,6 @@ mod object_store {
     mod schema;
     mod scheduler;
 }
-#[cfg(not(test))]
 pub(crate) mod parser;
 #[cfg(not(test))]
 pub(crate) mod c_api;

@@ -153,6 +153,27 @@ pub(crate) enum V {
     Null,
 }
 
+impl V {
+    /// The payload of `value` as the argument for a property of this type, or `None` if there is none for it.
+    pub(crate) fn of_mixed(data_type: i32, value: &Mixed) -> Option<V> {
+        let [first, second] = value.w;
+        Some(match i64::from(data_type) {
+            COL_INT => V::Int(first as i64),
+            COL_BOOL => V::Bool(first as u8 != 0),
+            COL_STRING => V::Str(value.get_string()),
+            COL_BINARY => V::Bin(value.get_string()),
+            COL_TIMESTAMP => V::Ts(mixed_ts(value)),
+            COL_FLOAT => V::Float(f32::from_bits(first as u32)),
+            COL_DOUBLE => V::Double(f64::from_bits(first)),
+            COL_DECIMAL => V::Dec(Decimal128 { w: [first, second] }),
+            COL_OBJECT_ID => V::Oid(mixed_bytes(value)),
+            COL_UUID => V::Uuid(mixed_bytes(value)),
+            COL_MIXED => V::Mixed(*value),
+            _ => return None,
+        })
+    }
+}
+
 /// `throw_type_mismatch_error()`
 #[cold]
 pub(crate) fn throw_type_mismatch() -> ! {
@@ -254,7 +275,7 @@ fn mixed_sd(m: &Mixed) -> StringData {
     StringData { data: m.w[0] as *const u8, size: m.w[1] as usize }
 }
 /// `Mixed::get<Timestamp>()`: `Timestamp(seconds, nanoseconds)`.
-fn mixed_ts(m: &Mixed) -> Timestamp {
+pub(crate) fn mixed_ts(m: &Mixed) -> Timestamp {
     Timestamp { seconds: m.w[0] as i64, nanoseconds: m.w[1] as u32 as i32, is_null: false }
 }
 fn null_timestamp() -> Timestamp {
@@ -653,157 +674,7 @@ pub(crate) unsafe fn add_condition(q: *mut u8, col: i64, c: C, v: V) -> *mut u8 
     }
 }
 
-// --- exported builders ----------------------------------------------------------
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct ObjectIdArg([u8; 12]);
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct UuidArg([u8; 16]);
-const _: () = assert!(core::mem::size_of::<ObjectIdArg>() == 12);
-const _: () = assert!(core::mem::size_of::<UuidArg>() == 16);
-
-macro_rules! builders {
-    ($(fn $name:ident($($arg:ident : $ty:ty),*) $body:expr;)*) => {
-        $(
-            /// A `Query` condition builder.
-            ///
-            /// # Safety
-            /// `q` points to a live `Query` with its table set; a string or
-            /// binary argument is a readable byte range.
-            pub unsafe extern "C-unwind" fn $name(q: *mut u8, col: i64 $(, $arg: <$ty as crate::abi_narrow::Narrow>::Reg)*) -> *mut u8 {
-                $(let $arg = <$ty as crate::abi_narrow::Narrow>::from_reg($arg);)*
-                // SAFETY: the caller guarantees `q` and the arguments (see `# Safety`).
-                #[allow(unused_unsafe)]
-                unsafe { $body(q, col) }
-            }
-        )*
-    };
-}
-
-#[inline]
-fn ci(case_sensitive: bool, yes: C, no: C) -> C {
-    if case_sensitive { yes } else { no }
-}
-
-builders! {
-    // int64
-    fn equal_long(v: i64) |q, col| add_condition(q, col, C::Equal, V::Int(v));
-    fn not_equal_long(v: i64) |q, col| add_condition(q, col, C::NotEqual, V::Int(v));
-    fn greater_long(v: i64) |q, col| add_condition(q, col, C::Greater, V::Int(v));
-    fn less_long(v: i64) |q, col| add_condition(q, col, C::Less, V::Int(v));
-    fn greater_equal_long(v: i64) |q, col| greater_equal_i64(q, col, v);
-    fn less_equal_long(v: i64) |q, col| less_equal_i64(q, col, v);
-    // int
-    fn greater_int(v: i32) |q, col| add_condition(q, col, C::Greater, V::Int(v as i64));
-    fn less_int(v: i32) |q, col| add_condition(q, col, C::Less, V::Int(v as i64));
-    fn greater_equal_int(v: i32) |q, col| greater_equal_i64(q, col, v as i64);
-    fn less_equal_int(v: i32) |q, col| less_equal_i64(q, col, v as i64);
-    // bool
-    fn equal_bool(v: bool) |q, col| add_condition(q, col, C::Equal, V::Bool(v));
-    fn not_equal_bool(v: bool) |q, col| add_condition(q, col, C::NotEqual, V::Bool(v));
-    // null
-    fn equal_null() |q, col| add_condition(q, col, C::Equal, V::Null);
-    fn not_equal_null() |q, col| add_condition(q, col, C::NotEqual, V::Null);
-    // float
-    fn equal_float(v: f32) |q, col| add_condition(q, col, C::Equal, V::Float(v));
-    fn not_equal_float(v: f32) |q, col| add_condition(q, col, C::NotEqual, V::Float(v));
-    fn greater_float(v: f32) |q, col| add_condition(q, col, C::Greater, V::Float(v));
-    fn greater_equal_float(v: f32) |q, col| add_condition(q, col, C::GreaterEqual, V::Float(v));
-    fn less_equal_float(v: f32) |q, col| add_condition(q, col, C::LessEqual, V::Float(v));
-    fn less_float(v: f32) |q, col| add_condition(q, col, C::Less, V::Float(v));
-    // double
-    fn equal_double(v: f64) |q, col| add_condition(q, col, C::Equal, V::Double(v));
-    fn not_equal_double(v: f64) |q, col| add_condition(q, col, C::NotEqual, V::Double(v));
-    fn greater_double(v: f64) |q, col| add_condition(q, col, C::Greater, V::Double(v));
-    fn greater_equal_double(v: f64) |q, col| add_condition(q, col, C::GreaterEqual, V::Double(v));
-    fn less_equal_double(v: f64) |q, col| add_condition(q, col, C::LessEqual, V::Double(v));
-    fn less_double(v: f64) |q, col| add_condition(q, col, C::Less, V::Double(v));
-    // Timestamp
-    fn equal_ts(v: Timestamp) |q, col| add_condition(q, col, C::Equal, V::Ts(v));
-    fn not_equal_ts(v: Timestamp) |q, col| add_condition(q, col, C::NotEqual, V::Ts(v));
-    fn greater_ts(v: Timestamp) |q, col| add_condition(q, col, C::Greater, V::Ts(v));
-    fn greater_equal_ts(v: Timestamp) |q, col| add_condition(q, col, C::GreaterEqual, V::Ts(v));
-    fn less_equal_ts(v: Timestamp) |q, col| add_condition(q, col, C::LessEqual, V::Ts(v));
-    fn less_ts(v: Timestamp) |q, col| add_condition(q, col, C::Less, V::Ts(v));
-    // ObjectId
-    fn equal_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::Equal, V::Oid(v.0));
-    fn not_equal_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::NotEqual, V::Oid(v.0));
-    fn greater_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::Greater, V::Oid(v.0));
-    fn greater_equal_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::GreaterEqual, V::Oid(v.0));
-    fn less_equal_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::LessEqual, V::Oid(v.0));
-    fn less_oid(v: ObjectIdArg) |q, col| add_condition(q, col, C::Less, V::Oid(v.0));
-    // UUID
-    fn equal_uuid(v: UuidArg) |q, col| add_condition(q, col, C::Equal, V::Uuid(v.0));
-    fn not_equal_uuid(v: UuidArg) |q, col| add_condition(q, col, C::NotEqual, V::Uuid(v.0));
-    fn greater_uuid(v: UuidArg) |q, col| add_condition(q, col, C::Greater, V::Uuid(v.0));
-    fn greater_equal_uuid(v: UuidArg) |q, col| add_condition(q, col, C::GreaterEqual, V::Uuid(v.0));
-    fn less_equal_uuid(v: UuidArg) |q, col| add_condition(q, col, C::LessEqual, V::Uuid(v.0));
-    fn less_uuid(v: UuidArg) |q, col| add_condition(q, col, C::Less, V::Uuid(v.0));
-    // Decimal128
-    fn equal_dec(v: Decimal128) |q, col| add_condition(q, col, C::Equal, V::Dec(v));
-    fn not_equal_dec(v: Decimal128) |q, col| add_condition(q, col, C::NotEqual, V::Dec(v));
-    fn greater_dec(v: Decimal128) |q, col| add_condition(q, col, C::Greater, V::Dec(v));
-    fn greater_equal_dec(v: Decimal128) |q, col| add_condition(q, col, C::GreaterEqual, V::Dec(v));
-    fn less_equal_dec(v: Decimal128) |q, col| add_condition(q, col, C::LessEqual, V::Dec(v));
-    fn less_dec(v: Decimal128) |q, col| add_condition(q, col, C::Less, V::Dec(v));
-    // Mixed
-    fn equal_mixed(v: Mixed, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Equal, C::EqualIns), V::Mixed(v));
-    fn not_equal_mixed(v: Mixed, cs: bool) |q, col| add_condition(q, col, ci(cs, C::NotEqual, C::NotEqualIns), V::Mixed(v));
-    fn greater_mixed(v: Mixed) |q, col| add_condition(q, col, C::Greater, V::Mixed(v));
-    fn greater_equal_mixed(v: Mixed) |q, col| add_condition(q, col, C::GreaterEqual, V::Mixed(v));
-    fn less_equal_mixed(v: Mixed) |q, col| add_condition(q, col, C::LessEqual, V::Mixed(v));
-    fn less_mixed(v: Mixed) |q, col| add_condition(q, col, C::Less, V::Mixed(v));
-    // StringData
-    fn equal_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Equal, C::EqualIns), V::Str(v));
-    fn not_equal_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::NotEqual, C::NotEqualIns), V::Str(v));
-    fn begins_with_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::BeginsWith, C::BeginsWithIns), V::Str(v));
-    fn ends_with_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::EndsWith, C::EndsWithIns), V::Str(v));
-    fn contains_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Contains, C::ContainsIns), V::Str(v));
-    fn like_str(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Like, C::LikeIns), V::Str(v));
-    fn greater_str(v: StringData) |q, col| add_condition(q, col, C::Greater, V::Str(v));
-    fn greater_equal_str(v: StringData) |q, col| add_condition(q, col, C::GreaterEqual, V::Str(v));
-    fn less_str(v: StringData) |q, col| add_condition(q, col, C::Less, V::Str(v));
-    fn less_equal_str(v: StringData) |q, col| add_condition(q, col, C::LessEqual, V::Str(v));
-    // BinaryData
-    fn equal_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Equal, C::EqualIns), V::Bin(v));
-    fn not_equal_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::NotEqual, C::NotEqualIns), V::Bin(v));
-    fn begins_with_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::BeginsWith, C::BeginsWithIns), V::Bin(v));
-    fn ends_with_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::EndsWith, C::EndsWithIns), V::Bin(v));
-    fn contains_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Contains, C::ContainsIns), V::Bin(v));
-    fn like_bin(v: StringData, cs: bool) |q, col| add_condition(q, col, ci(cs, C::Like, C::LikeIns), V::Bin(v));
-}
-
-/// `greater_equal(col, int64_t)`: `> value - 1`, nothing for `LLONG_MIN`.
-///
-/// # Safety
-/// `q` points to a live `Query` with its table set.
-unsafe fn greater_equal_i64(q: *mut u8, col: i64, v: i64) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if v > i64::MIN {
-            add_condition(q, col, C::Greater, V::Int(v - 1));
-        }
-        q
-    }
-}
-/// `less_equal(col, int64_t)`: `< value + 1`, nothing for `LLONG_MAX`.
-///
-/// # Safety
-/// `q` points to a live `Query` with its table set.
-unsafe fn less_equal_i64(q: *mut u8, col: i64, v: i64) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if v < i64::MAX {
-            add_condition(q, col, C::Less, V::Int(v + 1));
-        }
-        q
-    }
-}
-
 /// `Query& Query::between(ColKey, int64_t from, int64_t to)`
-#[export_name = "_ZN5realm5Query7betweenENS_6ColKeyEll"]
 ///
 /// # Safety
 /// `q` points to a live `Query` with its table set.
@@ -821,7 +692,6 @@ pub unsafe extern "C-unwind" fn between_long(q: *mut u8, col: i64, from: i64, to
     }
 }
 /// `Query& Query::between(ColKey, Timestamp from, Timestamp to)`
-#[export_name = "_ZN5realm5Query7betweenENS_6ColKeyENS_9TimestampES2_"]
 ///
 /// # Safety
 /// `q` points to a live `Query` with its table set.
@@ -853,7 +723,6 @@ unsafe fn links_to_vec(q: *mut u8, col: i64, keys: *const CxxVec<8>, equal: bool
         q
     }
 }
-#[export_name = "_ZN5realm5Query8links_toENS_6ColKeyERKSt6vectorINS_6ObjKeyESaIS3_EE"]
 /// # Safety
 /// `q` points to a live `Query` with its table set; `keys` to a live `std::vector<ObjKey>`.
 pub unsafe extern "C-unwind" fn links_to(q: *mut u8, col: i64, keys: *const CxxVec<8>) -> *mut u8 {
@@ -862,7 +731,6 @@ pub unsafe extern "C-unwind" fn links_to(q: *mut u8, col: i64, keys: *const CxxV
         links_to_vec(q, col, keys, true)
     }
 }
-#[export_name = "_ZN5realm5Query12not_links_toENS_6ColKeyERKSt6vectorINS_6ObjKeyESaIS3_EE"]
 /// # Safety
 /// `q` points to a live `Query` with its table set; `keys` to a live `std::vector<ObjKey>`.
 pub unsafe extern "C-unwind" fn not_links_to(q: *mut u8, col: i64, keys: *const CxxVec<8>) -> *mut u8 {
@@ -886,7 +754,6 @@ unsafe fn require_fulltext(index: *const u8) {
 }
 
 /// `Query& Query::fulltext(ColKey, StringData)`
-#[export_name = "_ZN5realm5Query8fulltextENS_6ColKeyENS_10StringDataE"]
 ///
 /// # Safety
 /// `q` points to a live `Query` with its table set; `v` is a readable byte range.
@@ -921,7 +788,6 @@ impl Drop for LinkMapSlot {
 }
 
 /// `Query& Query::fulltext(ColKey, StringData, const LinkMap&)`
-#[export_name = "_ZN5realm5Query8fulltextENS_6ColKeyENS_10StringDataERKNS_7LinkMapE"]
 ///
 /// # Safety
 /// `q` points to a live `Query` with its table set; `v` is a readable byte range; `link_map` points to a live `LinkMap`.
@@ -958,7 +824,6 @@ pub unsafe extern "C-unwind" fn fulltext_link_map(q: *mut u8, col: i64, v: Strin
 }
 
 /// `Query& Query::in(ColKey, const Mixed* begin, const Mixed* end)`
-#[export_name = "_ZN5realm5Query2inENS_6ColKeyEPKNS_5MixedES4_"]
 ///
 /// # Safety
 /// `q` points to a live `Query` with its table set; `begin..end` is a range of live `Mixed`s whose payloads are readable.
@@ -1045,4 +910,3 @@ fn make_unique_false_expression_node() -> *mut u8 {
     p
 }
 
-crate::narrow_identity!(ObjectIdArg, UuidArg);

@@ -17,7 +17,7 @@
 
 pub(crate) mod cxx;
 
-pub(crate) use cxx::{bv_push_back, eck_get_description_state, veck_realloc_insert};
+pub(crate) use cxx::{eck_get_description_state};
 
 use core::cell::RefCell;
 use core::sync::atomic::AtomicBool;
@@ -357,6 +357,10 @@ impl<'a> Sorter<'a> {
             for pair in pairs {
                 let mut key = pair.key;
                 for (column, table) in path[..path.len() - 1].iter().zip(&tables) {
+                    if column.is_collection() {
+                        // C++ lets sets and dictionaries of links pass, and reads their refs as keys.
+                        invalid_sort(b"All but last property must be a link");
+                    }
                     let obj = table.clusters.get(key); // Throws
                     key = column.link_target(&obj); // Throws
                     if key == NULL_KEY || is_unresolved(key) {

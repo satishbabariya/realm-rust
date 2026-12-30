@@ -366,39 +366,3 @@ const _: () = {
     assert!(size_of::<ExtendedColumnKey>() == L::ExtendedColumnKey_SIZE);
     assert!(offset_of!(ExtendedColumnKey, index) == L::ExtendedColumnKey_m_index);
 };
-
-/// `LinkChain`: columns to follow from a table. There is more after these fields.
-#[repr(C)]
-pub struct LinkChain {
-    link_cols: StdVec<ExtendedColumnKey>,
-    current_table: TableRef,
-}
-
-/// `bool LinkChain::add(ColKey)`: whether the column is one with links.
-///
-/// # Safety
-/// `this` must be constructed, and its current table one that has the column.
-pub unsafe fn link_chain_add(this: &mut LinkChain, col_key: i64) -> bool {
-    if !matches!(col_type(col_key), COL_TYPE_LINK | COL_TYPE_BACKLINK) {
-        return false;
-    }
-    // SAFETY: same contract.
-    let table = unsafe { Table::from_ptr(crate::table_ref::const_table_ref_arrow(&this.current_table)) }; // Throws
-    this.current_table = columns::get_opposite_table(table, col_key); // Throws
-
-    // m_link_cols.push_back(ExtendedColumnKey(col_key))
-    let mut link = ExtendedColumnKey { col_key, index: PathElement::ALL };
-    let link_cols = &mut this.link_cols;
-    // SAFETY: the vector is constructed. An element that is not a key can be moved.
-    unsafe {
-        if link_cols.is_full() {
-            let end = link_cols.end();
-            let link = (&raw mut link).cast();
-            crate::sort_descriptor::veck_realloc_insert((&raw mut *link_cols).cast(), end.cast(), link); // Throws
-        } else {
-            link_cols.end().write(link);
-            link_cols.grow_by_one();
-        }
-    }
-    true
-}

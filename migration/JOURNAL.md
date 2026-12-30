@@ -7796,6 +7796,29 @@ API: `Arguments::Given`, a slice of `realm_query_arg_t`, and `NotAllowed`, for t
   index of a row.
 - `aggregate_local` of a node has one implementation, so it is a plain function and its place in the function tables is empty.
 
+## The query parser is a syntax tree, a scanner, a grammar and a driver in Rust
+
+The parser was a copy of what flex and bison generate, with the nodes of the tree and `ParserDriver` as raw memory with function tables.
+Now `parser/syntax.rs` has the tree (enums, with ids in place of pointers), `lexer.rs` and `grammar.rs` run the tables of flex and bison
+(`migration/tools/gen_*_tables.py`), and `driver/` makes the query. Only the expressions that it makes are still C++ objects (`Subexpr`).
+
+- bison accepts texts that a parser written by hand would turn away, and the message of a syntax error has the tokens that it expects.
+  So the tables stay.
+- Numbers go through `std::istream` in C++, which reads the start of a text and ignores the rest. `read_float` does the same.
+- The number of copies of a `Query` can be seen: the order in which `s IN {..}` compares its values is that of a hash set, and a copy
+  turns it around. `Driver::with` makes the copy that C++ makes.
+- `[LAST]`, `[0]` and `[*]` in SORT and DISTINCT: C++ takes the index for a text and reads an address. The error of the port is the one
+  that C++ gives for `[0]`.
+- The release build of C++ has no assertions, so a query like `ts < T0:1000000000`, with too many nanoseconds, is possible. The old
+  copy of the parser stopped the process there.
+- Not as in C++, which reads memory that it does not own: `link != {}`, an empty argument in a list, `list + list` where the second one
+  is shorter, a sort through a set or a dictionary of links, and texts or null as limits of `BETWEEN` for integers and timestamps. These
+  are errors, or give what other queries of the kind give.
+- An empty slice must not come from a null pointer: `Option<&[T]>` is then `None`. That gave wrong results for `link == {}`.
+
+The strings of a generator found all of this, not the random runs of the query probe. It made 90,000 strings, a third of them valid,
+and compared the description, the count, the results and the error. Some of its strings are now in the query probe.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of

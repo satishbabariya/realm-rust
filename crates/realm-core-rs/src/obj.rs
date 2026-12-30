@@ -405,10 +405,6 @@ pub(crate) fn mixed_int(v: i64) -> Mixed {
 pub(crate) fn mixed_key(k: i64) -> Mixed {
     if k == NULL_KEY { Mixed::NULL } else { Mixed::new(data_type::LINK, [k as u64, 0]) }
 }
-/// `Mixed(ObjLink)`: null for a null link.
-pub(crate) fn mixed_link(l: ObjLink) -> Mixed {
-    Mixed::from_link(l)
-}
 /// `Mixed(ref, CollectionType)`
 pub(crate) fn mixed_ref(r: usize, t: i32) -> Mixed {
     Mixed::new(t, [r as u64, 0])

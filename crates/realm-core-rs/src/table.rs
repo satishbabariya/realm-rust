@@ -460,28 +460,27 @@ pub extern "C" fn table_versions_eq(this: &TableVersions, other: &TableVersions)
     this.iter().map(|table| table.content_version).eq(other.iter().map(|table| table.content_version))
 }
 
-/// `const char* get_data_type_name(DataType) noexcept`
-pub extern "C" fn get_data_type_name(t: i32) -> *const u8 {
-    let s: &'static [u8] = match t {
-        0 => b"int\0",
-        1 => b"bool\0",
-        9 => b"float\0",
-        10 => b"double\0",
-        2 => b"string\0",
-        4 => b"binary\0",
-        8 => b"timestamp\0",
-        15 => b"objectId\0",
-        11 => b"decimal128\0",
-        17 => b"uuid\0",
-        6 => b"mixed\0",
-        12 => b"link\0",
-        16 => b"typedLink\0",
-        18 => b"@type\0",
-        22 => b"geospatial\0",
-        -1 => b"null\0",
-        _ => b"unknown\0",
-    };
-    s.as_ptr()
+/// `get_data_type_name(data_type)`
+pub(crate) fn data_type_name(data_type: i32) -> &'static core::ffi::CStr {
+    match data_type {
+        0 => c"int",
+        1 => c"bool",
+        9 => c"float",
+        10 => c"double",
+        2 => c"string",
+        4 => c"binary",
+        8 => c"timestamp",
+        15 => c"objectId",
+        11 => c"decimal128",
+        17 => c"uuid",
+        6 => c"mixed",
+        12 => c"link",
+        16 => c"typedLink",
+        18 => c"@type",
+        22 => c"geospatial",
+        -1 => c"null",
+        _ => c"unknown",
+    }
 }
 
 // ---------------------------------------------------------------------------
