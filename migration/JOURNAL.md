@@ -7725,3 +7725,13 @@ Nothing in C++ needs those classes now, because only `realm.h` faces C++.
   bytes, not 64, and only Rust reads a view.
 - `sort_descriptor/cxx.rs` keeps the `ExtendedColumnKey` and `vector<bool>` of C++ layout that the parser
   nodes and the link chains of query expressions still use.
+
+## The parser writes both bytes of a disengaged comparison type
+
+- `ListNode::m_comp_type` and `ConstantNode::m_comp_type` are `std::optional<ExpressionComparisonType>`:
+  a value byte and an engaged byte. The bison actions wrote only the engaged byte when there is no
+  comparison type, as C++ does, but the visitors copy the two bytes as one `u16`, which a Rust read of an
+  uninitialized byte makes undefined. Valgrind showed the copy reaching `Value<..>::description` and
+  `Compare<Equal>::find_first` for `mixed.@type IN {'int', 'null'}`; the oracle has no such report.
+  Both bytes are now zero, as for `PropertyNode`. Valgrind on the query probe (seeds 1-4, 7) now reports
+  only the `msync` of pages the oracle reports too.
