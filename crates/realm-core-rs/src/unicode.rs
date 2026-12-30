@@ -17,7 +17,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::abi::layout as L;
 use crate::libstdcxx::StdString;
 use crate::string_data::like;
 pub use crate::types::StringData;
@@ -86,6 +85,12 @@ fn case_map_into(source: &[u8], upper: bool, result: &mut [u8]) -> bool {
     true
 }
 
+/// `case_map(text, upper)`: `None` if the text is not valid UTF-8.
+pub(crate) fn case_map(text: &[u8], upper: bool) -> Option<Vec<u8>> {
+    let mut result = vec![0; text.len()];
+    case_map_into(text, upper, &mut result).then_some(result)
+}
+
 /// `std::string s; s.resize(n);` at `s`. Returns the data pointer. The heap
 /// behaviour matches the C++ on purpose: `Array::do_write_deep` builds nodes in
 /// malloc'd memory at compaction and copies their padding to the file, so the
@@ -133,21 +138,6 @@ unsafe fn case_map_string(s: *mut u8, source: StringData, upper: bool) -> bool {
         }
         ok
     }
-}
-
-/// `util::Optional<std::string> realm::case_map(StringData source, bool upper)`
-///
-/// # Safety
-/// `out` must be writable for the result, and `source` readable.
-pub unsafe extern "C" fn case_map(out: *mut u8, source: StringData, upper: i32) -> *mut u8 {
-    // SAFETY: same contract. The C++ builds a local string and move-constructs the
-    // optional from it: a heap buffer is handed over, so building it in place
-    // allocates the same.
-    unsafe {
-        let ok = case_map_string(out, source, upper as u8 != 0);
-        out.add(L::OptionalStdString_engaged).cast::<bool>().write(ok);
-    }
-    out
 }
 
 /// `std::string realm::case_map(StringData source, bool upper, IgnoreErrorsTag)`

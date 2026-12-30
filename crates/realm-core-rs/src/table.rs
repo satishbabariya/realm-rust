@@ -26,7 +26,6 @@ use crate::types::StringData;
 use crate::cluster_tree::ClusterTree;
 use crate::cxx::OnDrop;
 use crate::group::Group;
-use crate::index_string::handle::Index;
 use crate::index_string::StringIndex;
 use crate::libstdcxx::{StdVec, VecCell};
 use crate::replication::Replication;
@@ -249,26 +248,39 @@ impl Table {
     }
 
     /// The search index of the column with this index in its key.
-    pub(crate) fn index(&self, col_ndx: usize) -> Option<Index<'_>> {
+    pub(crate) fn index(&self, col_ndx: usize) -> Option<&StringIndex> {
         // SAFETY: the table owns the index.
-        unsafe { Index::from_ptr(self.index_accessors.at(col_ndx)) }
+        unsafe { self.index_accessors.at(col_ndx).as_ref() }
     }
 
     /// The search indexes of all columns.
-    fn indexes(&self) -> impl Iterator<Item = Index<'_>> {
+    fn indexes(&self) -> impl Iterator<Item = &StringIndex> {
         // SAFETY: as in `index`.
-        self.index_accessors.iter().filter_map(|index| unsafe { Index::from_ptr(index) })
+        self.index_accessors.iter().filter_map(|index| unsafe { index.as_ref() })
     }
 
     /// Replaces the search index of a column, and deletes the old one.
     ///
     /// # Safety
-    /// `index` must be null or a new index of this table, which then owns it. The old one is not
-    /// used again.
-    unsafe fn set_index(&self, col_ndx: usize, index: *mut StringIndex) {
-        let old = self.index_accessors.replace(col_ndx, index);
-        // SAFETY: the table owned the index, and no longer has it.
-        unsafe { Index::delete(old) }
+    /// The old index must not be used again.
+    unsafe fn set_index(&self, col_ndx: usize, index: Option<Box<StringIndex>>) {
+        let old = self.index_accessors.replace(col_ndx, index.map_or(null_mut(), Box::into_raw));
+        if !old.is_null() {
+            // SAFETY: the table owned the index, and no longer has it.
+            drop(unsafe { Box::from_raw(old) });
+        }
+    }
+
+    /// Deletes all search indexes.
+    ///
+    /// # Safety
+    /// They must not be used again.
+    unsafe fn delete_indexes(&self) {
+        for col_ndx in 0..self.index_accessors.len() {
+            // SAFETY: same contract.
+            unsafe { self.set_index(col_ndx, None) }
+        }
+        self.index_accessors.clear();
     }
 
     /// `leaf_ndx2colkey(ColKey::Idx)`
@@ -566,10 +578,8 @@ unsafe fn destroy_members(table: &Table) {
     table.leaf_ndx2spec_ndx.free();
     table.spec_ndx2leaf_ndx.free();
     table.leaf_ndx2colkey.free();
-    for index in table.index_accessors.iter() {
-        // SAFETY: the table owns the index.
-        unsafe { Index::delete(index) }
-    }
+    // SAFETY: same contract.
+    unsafe { table.delete_indexes() }
     table.index_accessors.free();
     let tombstones = table.tombstones.get();
     // SAFETY: the table owns both trees.

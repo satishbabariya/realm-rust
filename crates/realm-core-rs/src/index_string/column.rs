@@ -1,119 +1,57 @@
-//! `ClusterColumn`: the indexed column's values, read through the table's
-//! cluster tree.
-
-use core::mem::{offset_of, MaybeUninit};
+//! `ClusterColumn`: the values of the column that an index is for.
 
 use super::Value;
-use crate::abi::layout as L;
 use crate::cluster_tree::{ClusterTree, Step};
 use crate::collection_parent::elem::StrE;
-use crate::libstdcxx::StdVec;
 use crate::lst::Lst;
-use crate::obj::{get_any as obj_get_any, Obj};
-use crate::types::Mixed;
+use crate::obj::{col_has, ATTR_COLLECTION};
 
-/// `realm::ClusterColumn`. Having a reference to one says that its tree, if it has one, is
-/// that of a table which is attached and has the column.
-#[repr(C)]
+/// Having one says that its tree is that of a table which is attached and has the column.
 #[derive(Clone, Copy)]
-pub struct ClusterColumn {
-    tree: *const u8,
-    column_key: i64,
+pub(crate) struct ClusterColumn {
+    tree: *const ClusterTree,
+    key: i64,
+    /// This is a full-text index: it has the words of the strings.
     pub(super) tokenize: bool,
     /// The index has the complete strings, and values are not read from the column.
     pub(super) full_word: bool,
 }
-const _: () = {
-    assert!(size_of::<ClusterColumn>() == L::ClusterColumn_SIZE);
-    assert!(offset_of!(ClusterColumn, tree) == L::ClusterColumn_m_cluster_tree);
-    assert!(offset_of!(ClusterColumn, column_key) == L::ClusterColumn_m_column_key);
-    assert!(offset_of!(ClusterColumn, tokenize) == L::ClusterColumn_m_tokenize);
-    assert!(offset_of!(ClusterColumn, full_word) == L::ClusterColumn_m_full_word);
-};
 
 impl ClusterColumn {
-    /// No column, for an inner node. Its key counts as that of a collection.
-    pub(super) const NONE: Self = {
-        const COL_ATTR_COLLECTION: i64 = 0x0e << 26; // List | Dictionary | Set
-        let full_word = L::ColKey_null_value & COL_ATTR_COLLECTION != 0;
-        ClusterColumn { tree: core::ptr::null(), column_key: L::ColKey_null_value, tokenize: false, full_word }
-    };
-
     /// `ClusterColumn(tree, column_key, type)`
     ///
     /// # Safety
     /// `tree` must be that of a table that has the column, for as long as the index is used.
-    pub(crate) unsafe fn new(tree: *const u8, column_key: i64, fulltext: bool) -> Self {
-        const COL_ATTR_COLLECTION: i64 = 0x0e << 26; // List | Dictionary | Set
-        let full_word = fulltext | (column_key & COL_ATTR_COLLECTION != 0);
-        ClusterColumn { tree, column_key, tokenize: fulltext, full_word }
+    pub(crate) unsafe fn new(tree: *const ClusterTree, key: i64, tokenize: bool) -> Self {
+        let full_word = tokenize || col_has(key, ATTR_COLLECTION);
+        ClusterColumn { tree, key, tokenize, full_word }
     }
 
-    /// `m_cluster_tree->get(key)`. Throws if there is no such object.
-    fn object(&self, key: i64) -> Obj {
+    fn tree(&self) -> &ClusterTree {
         // SAFETY: the tree is that of an attached table.
-        unsafe { ClusterTree::from_ptr(self.tree) }.get(key) // Throws
+        unsafe { &*self.tree }
     }
 
-    /// `get_value(key)`
+    /// `get_value(key)`. Throws if there is no such object.
     pub(super) fn value(&self, key: i64) -> Value<'_> {
-        let mut value = Mixed::NULL;
-        // SAFETY: the table has the column. A string in it is readable while the table does not
-        // change.
-        unsafe {
-            get_value(&mut value, self, key); // Throws
-            Value::new(value)
-        }
+        let value = self.tree().get(key).value(self.key); // Throws
+        // SAFETY: a string in the table is readable while that does not change.
+        unsafe { Value::new(value) }
     }
-}
 
-/// `Mixed ClusterColumn::get_value(ObjKey) const`
-///
-/// # Safety
-/// `ret` must be writable, and `this` a column of an attached table.
-pub unsafe fn get_value(ret: *mut Mixed, this: *const ClusterColumn, key: i64) -> *mut Mixed {
-    // SAFETY: same contract.
-    unsafe {
-        let obj = (*this).object(key); // Throws
-        obj_get_any(ret, &obj, (*this).column_key) // Throws
-    }
-}
-
-impl ClusterColumn {
     /// `get_list(key)`
     pub(super) fn list(&self, key: i64) -> Lst<StrE> {
-        let obj = self.object(key); // Throws
-        Lst::of(&obj, self.column_key) // Throws
+        let obj = self.tree().get(key); // Throws
+        Lst::of(&obj, self.key) // Throws
     }
 
     /// `get_all_keys()`
-    pub(super) fn all_keys(&self) -> StdVec<i64> {
-        let mut keys = MaybeUninit::uninit();
-        // SAFETY: the function writes its result, which can move.
-        unsafe {
-            get_all_keys(keys.as_mut_ptr(), self); // Throws
-            keys.assume_init()
-        }
-    }
-}
-
-/// `std::vector<ObjKey> ClusterColumn::get_all_keys() const`
-///
-/// # Safety
-/// `ret` must be writable, and `this` a column of an attached table.
-pub unsafe fn get_all_keys(ret: *mut StdVec<i64>, this: *const ClusterColumn) -> *mut StdVec<i64> {
-    let mut keys = crate::libstdcxx::LocalVec::<i64>::new();
-    // SAFETY: same contract.
-    unsafe {
-        let tree = ClusterTree::from_ptr((*this).tree);
-        keys.0.reserve(tree.len()); // Throws
-        tree.traverse(|cluster| {
-            for ndx in 0..cluster.len() {
-                keys.0.push(cluster.key(ndx)); // Throws
-            }
+    pub(super) fn all_keys(&self) -> Vec<i64> {
+        let mut keys = Vec::with_capacity(self.tree().len());
+        self.tree().traverse(|cluster| {
+            keys.extend((0..cluster.len()).map(|ndx| cluster.key(ndx)));
             Step::Next
         }); // Throws
-        ret.write(keys.into_inner());
+        keys
     }
-    ret
 }

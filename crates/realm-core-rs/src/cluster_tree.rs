@@ -142,17 +142,6 @@ impl ClusterTree {
         self.top_position.get()
     }
 
-    pub(crate) fn as_ptr(&self) -> *mut u8 {
-        (&raw const *self).cast_mut().cast()
-    }
-
-    /// # Safety
-    /// `this` must be a tree that keeps the promises of [`ClusterTree`] during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
-        // SAFETY: same contract.
-        unsafe { &*this.cast() }
-    }
-
     /// `get_owning_table()`
     pub(crate) fn owner(&self) -> Option<&Table> {
         // SAFETY: the table is null or alive.

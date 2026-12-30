@@ -1,29 +1,26 @@
-//! Lookups: `IndexArray::index_string*`, the `from_list*` helpers for lists
-//! of object keys, the case-insensitive and prefix searches, and
-//! `SortedListComparator`.
+//! Searches: for a value, for a string in any case, for the start of a string, and for duplicates.
 
-use core::mem::MaybeUninit;
+use std::collections::BTreeSet;
 
-use super::*;
-use crate::libstdcxx::{LocalVec, StdString, StdVec};
-use crate::rb_tree::{RbTree, TreeGuard};
+use super::{create_key, matched_part, ClusterColumn, KeyList, List, StringIndex, Value, KEY_LENGTH};
+use crate::abi::array::NodeView;
+use crate::format::Elements;
+use crate::types::Mixed;
 use crate::unicode::case_map;
 
-/// `FindRes`
-#[repr(i32)]
-#[derive(Clone, Copy, PartialEq)]
-pub enum FindRes {
-    NotFound,
-    Single,
-    Column,
+/// The objects that have a value.
+pub(crate) enum Matches {
+    None,
+    One(i64),
+    /// Elements `start..end` of the integer tree at `ref`.
+    Column { r#ref: usize, start: usize, end: usize },
 }
 
 // ---------------------------------------------------------------------------
-// SortedListComparator, which is `{ const ClusterColumn m_column; }`
+// Lists of object keys (`SortedListComparator`)
 // ---------------------------------------------------------------------------
 
-/// `find_start_of_unsorted`: the first key in the list whose object has `value`, or else the
-/// first one with a greater value.
+/// `find_start_of_unsorted`: the first key in the list whose object has `value`, or else the first one with a greater value.
 pub(super) fn find_start(column: &ClusterColumn, value: &Value, list: &KeyList) -> usize {
     let len = list.len();
     if len >= 2 {
@@ -60,625 +57,17 @@ fn find_match(column: &ClusterColumn, value: &Value, list: &KeyList) -> Option<u
     (start != list.len() && column.value(list.get(start)) == *value).then_some(start)
 }
 
-// ---------------------------------------------------------------------------
-// from_list<method>
-// ---------------------------------------------------------------------------
-
-/// `IndexMethod`. What the functions below return depends on it: the key or a `FindRes`.
-#[derive(Clone, Copy)]
-enum Method {
-    FindFirst,
-    FindAllNoCopy,
-}
-
-impl Method {
-    fn not_found(self) -> i64 {
-        match self {
-            Method::FindFirst => NULL_KEY,
-            Method::FindAllNoCopy => FindRes::NotFound as i64,
-        }
-    }
-}
-
-/// The result is `list[start..end]`.
-fn found_range(result: &mut InternalFindResult, list: &KeyList, start: usize, end: usize) -> i64 {
-    *result = InternalFindResult { payload: list.node_ref() as i64, start_ndx: start, end_ndx: end };
-    FindRes::Column as i64
-}
-
-fn from_list(
-    method: Method,
-    value: &Value,
-    result: &mut InternalFindResult,
-    list: &KeyList,
-    column: &ClusterColumn,
-) -> i64 {
-    let Some(start) = find_match(column, value, list) else { return method.not_found() };
-    match method {
-        Method::FindFirst => list.get(start),
-        // Single result if there is no other entry
-        Method::FindAllNoCopy if start == list.len() - 1 => {
-            result.payload = list.get(start);
-            FindRes::Single as i64
-        }
-        Method::FindAllNoCopy => found_range(result, list, start, find_end(column, value, list, start)),
-    }
-}
-
-/// `from_list_full_word<method>(result_ref, key_values)`
-fn from_list_full_word(method: Method, result: &mut InternalFindResult, list: &KeyList) -> i64 {
-    match method {
-        Method::FindFirst => list.get(0),
-        Method::FindAllNoCopy => found_range(result, list, 0, list.len()),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// index_string<method>
-// ---------------------------------------------------------------------------
-
-/// The entry for a value.
-struct Found<'a> {
-    entry: Entry<'a>,
-    /// The key of the last part of the value, and where that is in the value.
-    key: i32,
-    offset: usize,
-}
-
-/// Looks up a key in `node` and its children. Returns the entry in the leaf.
-///
-/// # Safety
-/// `node` must be a node of an index in `alloc`, which must not change during `'a`.
-unsafe fn find_in_level<'a>(alloc: *const u8, mut node: Node<'a>, key: i32) -> Option<Entry<'a>> {
-    loop {
-        // SAFETY: same contract.
-        let keys = unsafe { node.keys(alloc) };
-        let pos = keys.partition_point(|k| k < i64::from(key));
-        // If key is outside range, we know there can be no match
-        if pos == keys.len() {
-            return None;
-        }
-        let slot = node.elements.get(pos + 1); // first entry in refs points to offsets
-        if !node.is_inner() {
-            // SAFETY: same contract. This is a leaf.
-            return (keys.get(pos) == i64::from(key)).then(|| unsafe { Entry::new(alloc, slot) });
-        }
-        // SAFETY: same contract. The elements of an inner node are refs.
-        node = unsafe { Node::from_ref(alloc, slot as usize) };
-    }
-}
-
-/// Looks up the parts of a value, from one index to the next. The entry is an object or a list.
-///
-/// # Safety
-/// As for [`find_in_level`].
-unsafe fn find_entry<'a>(alloc: *const u8, mut node: Node<'a>, index_data: Option<&[u8]>) -> Option<Found<'a>> {
-    let mut offset = 0;
-    loop {
-        // If the offset exceeds the string length, the key will be 0
-        let key = create_key(index_data, offset);
-        // SAFETY: same contract.
-        match unsafe { find_in_level(alloc, node, key) }? {
-            Entry::Index(index) => {
-                node = index;
-                offset += S_INDEX_KEY_LENGTH;
-            }
-            entry => return Some(Found { entry, key, offset }),
-        }
-    }
-}
-
-/// `int64_t IndexArray::index_string<method>(const Mixed&, InternalFindResult&,
-/// const ClusterColumn&) const`
-///
-/// # Safety
-/// `array` must have a node of an index over `column`.
-unsafe fn index_string(
-    method: Method,
-    array: ArrayPtr,
-    value: &Value,
-    result: &mut InternalFindResult,
-    column: &ClusterColumn,
-) -> i64 {
-    let mut buffer = [0; 16];
-    let index_data = value.index_data(&mut buffer);
-    // SAFETY: same contract. The list is attached, and stays in place.
-    unsafe {
-        let alloc = array.alloc_ptr();
-        let Some(found) = find_entry(alloc, Node::at(array.header()), index_data) else { return method.not_found() };
-        match found.entry {
-            Entry::Object(key) => {
-                let actual = if column.full_word {
-                    Value::from_string(reconstruct_string(found.offset, found.key, index_data))
-                } else {
-                    column.value(key)
-                };
-                if actual != *value {
-                    return method.not_found();
-                }
-                result.payload = key;
-                match method {
-                    Method::FindFirst => key,
-                    Method::FindAllNoCopy => FindRes::Single as i64,
-                }
-            }
-            // List of row indices with common prefix up to this point, in sorted order.
-            Entry::List(r) => {
-                let list = KeyList::at(alloc, r);
-                if column.full_word {
-                    from_list_full_word(method, result, &list)
-                } else {
-                    from_list(method, value, result, &list, column)
-                }
-            }
-            Entry::Index(..) => unreachable!(),
-        }
-    }
-}
-
-/// `ObjKey IndexArray::index_string_find_first(const Mixed&, const ClusterColumn&) const`
-///
-/// # Safety
-/// `this` must have a node of an index over `column`, and `value` must be readable.
-pub unsafe fn index_string_find_first(
-    this: *mut u8,
-    value: *const Mixed,
-    column: *const ClusterColumn,
-) -> i64 {
-    let mut unused = InternalFindResult::default();
-    // SAFETY: same contract.
-    unsafe { index_string(Method::FindFirst, ArrayPtr(this), &Value::new(*value), &mut unused, &*column) }
-}
-
-/// `FindRes IndexArray::index_string_find_all_no_copy(const Mixed&, const
-/// ClusterColumn&, InternalFindResult&) const`
-///
-/// # Safety
-/// As for [`index_string_find_first`]. `result` must be initialized.
-pub unsafe fn index_string_find_all_no_copy(
-    this: *mut u8,
-    value: *const Mixed,
-    column: *const ClusterColumn,
-    result: *mut InternalFindResult,
-) -> FindRes {
-    // SAFETY: same contract.
-    let found =
-        unsafe { index_string(Method::FindAllNoCopy, ArrayPtr(this), &Value::new(*value), &mut *result, &*column) };
-    match found {
-        0 => FindRes::NotFound,
-        1 => FindRes::Single,
-        _ => FindRes::Column,
-    }
-}
-
-/// `void IndexArray::index_string_find_all(std::vector<ObjKey>&, const Mixed&,
-/// const ClusterColumn&, bool case_insensitive) const`
-///
-/// # Safety
-/// As for [`index_string_find_first`]. `result` must be constructed.
-pub unsafe fn index_string_find_all(
-    this: *mut u8,
-    result: *mut StdVec<i64>,
-    value: *const Mixed,
-    column: *const ClusterColumn,
-    case_insensitive: i32,
-) {
-    // SAFETY: same contract.
-    unsafe {
-        let string = Value::new(*value);
-        if case_insensitive as u8 != 0 && string.is_string() {
-            index_string_all_ins(this, string_data(string.string()), result, column); // Throws
-        } else {
-            index_string_all(this, value, result, column); // Throws
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// from_list_all / index_string_all
-// ---------------------------------------------------------------------------
-
-/// `from_list_all`: appends the keys in `list` whose object has `value`.
-fn push_matches(value: &Value, result: &mut StdVec<i64>, list: &KeyList, column: &ClusterColumn) {
-    if column.full_word {
-        result.reserve(list.len()); // Throws
-        list.for_each(|key, _| result.push(key));
-        return;
-    }
-    if let Some(start) = find_match(column, value, list) {
-        let end = find_end(column, value, list, start);
-        result.reserve(result.len() + (end - start)); // Throws
-        (start..end).for_each(|ndx| result.push(list.get(ndx)));
-    }
-}
-
-/// `void IndexArray::index_string_all(const Mixed&, std::vector<ObjKey>&,
-/// const ClusterColumn&) const`
-///
-/// # Safety
-/// As for [`index_string_find_all`].
-pub unsafe fn index_string_all(
-    this: *mut u8,
-    value: *const Mixed,
-    result: *mut StdVec<i64>,
-    column: *const ClusterColumn,
-) {
-    let array = ArrayPtr(this);
-    let mut buffer = [0; 16];
-    // SAFETY: same contract. The list is attached, and stays in place.
-    unsafe {
-        let (value, result, column) = (Value::new(*value), &mut *result, &*column);
-        let alloc = array.alloc_ptr();
-        match find_entry(alloc, Node::at(array.header()), value.index_data(&mut buffer)).map(|found| found.entry) {
-            Some(Entry::Object(key)) if column.full_word || column.value(key) == value => result.push(key), // Throws
-            // List of row indices with common prefix up to this point, in sorted order.
-            Some(Entry::List(r)) => {
-                push_matches(&value, result, &KeyList::at(alloc, r), column); // Throws
-            }
-            _ => {}
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Case-insensitive search
-// ---------------------------------------------------------------------------
-
-/// The members of a `util::Optional<std::string>`.
-#[repr(C)]
-struct OptionalRepr {
-    string: MaybeUninit<StdString>,
-    engaged: bool,
-}
-const _: () = assert!(size_of::<OptionalRepr>() == L::OptionalStdString_SIZE);
-const _: () = assert!(offset_of!(OptionalRepr, engaged) == L::OptionalStdString_engaged);
-
-type OptionalStorage = MaybeUninit<OptionalRepr>;
-
-/// A `util::Optional<std::string>`, destroyed when this is dropped. It stays in the storage
-/// that it was built in.
-struct OptionalString<'a>(&'a mut OptionalRepr);
-
-impl<'a> OptionalString<'a> {
-    /// `case_map(string, upper)`: no string if that is not valid UTF-8.
-    fn case_map(storage: &'a mut OptionalStorage, string: Option<&[u8]>, upper: bool) -> Self {
-        // SAFETY: the function builds the optional in the storage, and the string is readable.
-        unsafe {
-            case_map(storage.as_mut_ptr().cast(), string_data(string), i32::from(upper)); // Throws
-            OptionalString(storage.assume_init_mut())
-        }
-    }
-
-    fn copy(storage: &'a mut OptionalStorage, src: &OptionalString) -> Self {
-        let copy = storage.write(OptionalRepr { string: MaybeUninit::uninit(), engaged: false });
-        if let Some(bytes) = src.as_bytes() {
-            // SAFETY: the storage is writable, and borrowed for as long as the string is used.
-            unsafe { StdString::construct_from(copy.string.as_mut_ptr(), bytes) }; // Throws
-            copy.engaged = true;
-        }
-        OptionalString(copy)
-    }
-
-    fn as_bytes(&self) -> Option<&[u8]> {
-        // SAFETY: there is a string if the optional is engaged.
-        self.0.engaged.then(|| unsafe { self.0.string.assume_init_ref() }.as_bytes())
-    }
-}
-
-impl Drop for OptionalString<'_> {
-    fn drop(&mut self) {
-        if self.0.engaged {
-            // SAFETY: the string is constructed, and not used again.
-            unsafe { StdString::destroy(self.0.string.as_mut_ptr()) }
-        }
-    }
-}
-
-/// `case_map(string, true) == upper_value`
-fn upper_equals(string: Option<&[u8]>, upper_value: Option<&[u8]>) -> bool {
-    let mut storage = MaybeUninit::uninit();
-    let upper = OptionalString::case_map(&mut storage, string, true); // Throws
-    upper.as_bytes().is_some() && upper.as_bytes() == upper_value
-}
-
-/// `from_list_all_ins`: appends the keys in `list` whose object has a string that is
-/// `upper_value` in upper case.
-fn push_matches_ins(upper_value: Option<&[u8]>, result: &mut StdVec<i64>, list: &KeyList, column: &ClusterColumn) {
-    let has_match = |value: Value| value.is_string() && upper_equals(value.string(), upper_value);
-    // optimization for the most common case, where all the strings under a given subindex are equal
-    let first = column.value(list.get(0));
-    if first == column.value(list.get(list.len() - 1)) {
-        if has_match(first) {
-            result.reserve(result.len() + list.len()); // Throws
-            list.for_each(|key, _| result.push(key));
-        }
-        return;
-    }
-
-    // special case for very long strings, where they might have a common prefix and end up in the
-    // same subindex column, but still not be identical
-    for key in list.to_vec() {
-        if has_match(column.value(key)) {
-            result.push(key); // Throws
-        }
-    }
-}
-
-/// `SearchList::Item`: a node to look in, and for what.
-#[derive(Clone, Copy)]
-struct Item<'a> {
-    node: &'a Header,
-    string_offset: usize,
-    key: i32,
-}
-const _: () = assert!(size_of::<Item>() == 24);
-
-/// `SearchList::num_permutations`
-const NUM_PERMUTATIONS: usize = 1 << 4;
-
-/// `generate_key(upper, lower, permutation)`: the bytes of `lower` where the permutation has
-/// a bit, else those of `upper`. The lowest bit is for the lowest byte.
-fn generate_key(upper: i32, lower: i32, permutation: usize) -> i32 {
-    let (upper, lower) = (upper.to_le_bytes(), lower.to_le_bytes());
-    i32::from_le_bytes(core::array::from_fn(|i| if permutation >> i & 1 != 0 { lower[i] } else { upper[i] }))
-}
-
-/// `struct SearchList` (anonymous namespace). The C++ declares `m_items`,
-/// `m_upper_value`, `m_lower_value`, `m_keys_seen` and destroys them in
-/// reverse; Rust drops fields in declaration order, so they are listed
-/// reversed here.
-struct SearchList<'s, 'a> {
-    keys_seen: LocalVec<i32>,
-    lower_value: OptionalString<'s>,
-    upper_value: OptionalString<'s>,
-    items: LocalVec<Item<'a>>,
-}
-
-impl<'a> SearchList<'_, 'a> {
-    /// Adds the keys for all the ways to write the next part of the value.
-    fn add_all_for_level(&mut self, node: &'a Header, string_offset: usize) {
-        self.keys_seen.0.clear();
-        let upper_key = create_key(self.upper_value.as_bytes(), string_offset);
-        let lower_key = create_key(self.lower_value.as_bytes(), string_offset);
-        for permutation in 0..NUM_PERMUTATIONS {
-            let key = generate_key(upper_key, lower_key, permutation);
-            if !self.keys_seen.contains(&key) {
-                self.keys_seen.push(key); // Throws
-                self.items.push(Item { node, string_offset, key }); // Throws
-            }
-        }
-    }
-}
-
-/// `void IndexArray::index_string_all_ins(StringData, std::vector<ObjKey>&,
-/// const ClusterColumn&) const`
-///
-/// # Safety
-/// As for [`index_string_find_all`].
-pub unsafe fn index_string_all_ins(
-    this: *mut u8,
-    value: StringData,
-    result: *mut StdVec<i64>,
-    column: *const ClusterColumn,
-) {
-    let array = ArrayPtr(this);
-    // SAFETY: same contract. The nodes do not change here.
-    let (value, result, column, alloc, top) = unsafe {
-        (value.as_bytes(), &mut *result, &*column, array.alloc_ptr(), Node::at(array.header()))
-    };
-
-    let mut storage: [OptionalStorage; 4] = [const { MaybeUninit::uninit() }; 4];
-    let [upper, lower, upper_copy, lower_copy] = &mut storage;
-    let upper_value = OptionalString::case_map(upper, value, true); // Throws
-    let lower_value = OptionalString::case_map(lower, value, false); // Throws
-
-    // SearchList search_list(upper_value, lower_value);
-    let mut search_list = {
-        let items = LocalVec::new();
-        let upper_value = OptionalString::copy(upper_copy, &upper_value); // Throws
-        let lower_value = OptionalString::copy(lower_copy, &lower_value); // Throws
-        let mut keys_seen = LocalVec::new();
-        keys_seen.0.reserve(NUM_PERMUTATIONS); // Throws
-        SearchList { keys_seen, lower_value, upper_value, items }
-    };
-    search_list.add_all_for_level(top.header, 0); // Throws
-
-    while let Some(Item { node, string_offset, key }) = search_list.items.pop() {
-        // SAFETY: the item has a node of the index.
-        match unsafe { find_in_level(alloc, Node::at((&raw const *node).cast()), key) } {
-            Some(Entry::Object(key)) => {
-                // The buffer is needed when for when this is an integer index.
-                let mut buffer = [0; 16];
-                let value = column.value(key);
-                let mut storage = MaybeUninit::uninit();
-                let upper = OptionalString::case_map(&mut storage, value.index_data(&mut buffer), true); // Throws
-                if upper.as_bytes() == upper_value.as_bytes() {
-                    result.push(key); // Throws
-                }
-            }
-            // List of row indices with common prefix up to this point, in sorted order.
-            // SAFETY: the list is attached, and stays in place.
-            Some(Entry::List(r)) => unsafe {
-                push_matches_ins(upper_value.as_bytes(), result, &KeyList::at(alloc, r), column); // Throws
-            },
-            Some(Entry::Index(index)) => {
-                search_list.add_all_for_level(index.header, string_offset + S_INDEX_KEY_LENGTH); // Throws
-            }
-            None => {}
-        }
-    }
-
-    // sort the result and return a std::vector
-    result.as_mut_slice().sort_unstable();
-}
-
-// ---------------------------------------------------------------------------
-// Prefix search
-// ---------------------------------------------------------------------------
-
-/// `std::set<int64_t>`
-pub(super) type KeySet = RbTree<i64>;
-
-/// `insert(key)`
-///
-/// # Safety
-/// `set` must be constructed.
-unsafe fn insert_key(set: *mut KeySet, key: i64) {
-    // SAFETY: same contract. The value has no destructor.
-    unsafe { KeySet::emplace(set, |other| other.cmp(&key), |new| new.write(key)) }; // Throws
-}
-
-/// A `std::set<int64_t>` that is destroyed when dropped.
-///
-/// # Safety
-/// As for [`TreeGuard::new`].
-pub(super) unsafe fn local_key_set(storage: &mut MaybeUninit<KeySet>) -> TreeGuard<i64> {
-    // SAFETY: same contract. The values have no destructor.
-    unsafe { TreeGuard::new(storage.as_mut_ptr(), |_| {}) }
-}
-
-/// Adds all the keys under an entry, as `get_all_keys_below(result, ref, alloc)` does.
-///
-/// # Safety
-/// `result` must be constructed, and `slot` an element of a leaf of an index in `alloc`.
-unsafe fn insert_all_below(alloc: *const u8, result: *mut KeySet, slot: i64) {
-    // SAFETY: same contract. The list is attached, and stays in place.
-    unsafe {
-        match Entry::new(alloc, slot) {
-            Entry::Object(key) => insert_key(result, key), // Throws
-            Entry::Index(index) => {
-                for slot in index.elements.iter().skip(1) {
-                    insert_all_below(alloc, result, slot); // Throws
-                }
-            }
-            Entry::List(r) => {
-                KeyList::at(alloc, r).for_each(|key, _| insert_key(result, key)); // Throws
-            }
-        }
-    }
-}
-
-/// The lowest and the highest key for a string that has the part of `prefix` from `offset`.
-/// The bytes are signed.
-fn prefix_range(prefix: &[u8], offset: usize) -> (i32, i32) {
-    let part = &prefix[offset..prefix.len().min(offset + S_INDEX_KEY_LENGTH)];
-    let lower = part.iter().fold(0i32, |key, &c| (key << 8).wrapping_add(i32::from(c as i8)));
-    // An empty part has a shift by 32, which does nothing.
-    let shift = (S_INDEX_KEY_LENGTH - part.len()) as u32 * 8;
-    (lower.wrapping_shl(shift), lower.wrapping_add(1).wrapping_shl(shift).wrapping_sub(1))
-}
-
-/// # Safety
-/// `node` must be a node of an index in `alloc`, and `result` constructed.
-unsafe fn find_prefix(alloc: *const u8, result: *mut KeySet, prefix: &[u8], mut node: Node) {
-    let mut offset = 0;
-    loop {
-        // Create 4 byte lower and upper key
-        let (lower, upper) = prefix_range(prefix, offset);
-        let (lower, upper) = (i64::from(lower), i64::from(upper));
-
-        // SAFETY: same contract.
-        let keys = unsafe { node.keys(alloc) };
-        let start = keys.partition_point(|key| key < lower);
-        // If key is outside range, we know there can be no match
-        if start == keys.len() {
-            return;
-        }
-
-        if node.is_inner() {
-            // Go on to the node that is past the end of the key range, or the last node
-            for pos in start..keys.len() {
-                // SAFETY: same contract. The elements of an inner node are refs.
-                unsafe {
-                    let child = Node::from_ref(alloc, node.elements.get(pos + 1) as usize);
-                    find_prefix(alloc, result, prefix, child); // Throws
-                }
-                if keys.get(pos) > upper {
-                    break;
-                }
-            }
-            return;
-        }
-
-        let end = keys.partition_point(|key| key <= upper);
-        if start == end {
-            return;
-        }
-
-        if prefix.len() - offset <= S_INDEX_KEY_LENGTH {
-            // now get all entries from start to end
-            for pos in start..end {
-                // SAFETY: same contract. This is a leaf.
-                unsafe { insert_all_below(alloc, result, node.elements.get(pos + 1)) }; // Throws
-            }
-            return;
-        }
-
-        // When we are not at end of string then we are comparing against the whole key
-        // and we can have at most one match
-        // SAFETY: same contract. The strings are longer, so there is an index for the rest.
-        node = unsafe { Node::from_ref(alloc, node.elements.get(start + 1) as usize) };
-        offset += S_INDEX_KEY_LENGTH;
-    }
-}
-
-/// `void IndexArray::_index_string_find_all_prefix(std::set<int64_t>&,
-/// StringData, const char* header) const`
-///
-/// # Safety
-/// `this` must be attached, and `header` that of a node of an index in its allocator.
-/// `result` must be constructed, and `prefix` readable.
-pub unsafe fn index_string_find_all_prefix(
-    this: *const u8,
-    result: *mut RbTree<i64>,
-    prefix: StringData,
-    header: *const u8,
-) {
-    // SAFETY: same contract.
-    unsafe {
-        let alloc = ArrayPtr(this.cast_mut()).alloc_ptr();
-        find_prefix(alloc, result, prefix.as_bytes().unwrap_or_default(), Node::at(header)); // Throws
-    }
-}
-
-// ---------------------------------------------------------------------------
-// has_duplicate_values
-// ---------------------------------------------------------------------------
-
-/// `bool has_duplicate_values(const Array& node, const ClusterColumn&) noexcept`
-///
-/// # Safety
-/// `node` must be a node of an index over `column` in `alloc`, which does not change.
-pub(super) unsafe fn has_duplicate_values(node: Node, alloc: *const u8, column: &ClusterColumn) -> bool {
-    node.elements.iter().skip(1).any(|slot| {
-        // SAFETY: same contract. The elements of an inner node are refs. The list is attached,
-        // and stays in place.
-        unsafe {
-            if node.is_inner() {
-                return has_duplicate_values(Node::from_ref(alloc, slot as usize), alloc, column);
-            }
-            match Entry::new(alloc, slot) {
-                Entry::Object(_) => false,
-                Entry::Index(index) => has_duplicate_values(index, alloc, column),
-                Entry::List(r) => list_has_duplicates(&KeyList::at(alloc, r), column),
-            }
-        }
-    })
-}
-
-fn list_has_duplicates(list: &KeyList, column: &ClusterColumn) -> bool {
+fn has_duplicates_in_list(list: &KeyList, column: &ClusterColumn) -> bool {
     let len = list.len();
     if len <= 1 {
         return false;
     }
-    // Since the list is kept in sorted order, the first and
-    // last values will be the same only if the whole list is
-    // storing duplicate values.
+    // Since the list is kept in sorted order, the first and last values will be the same only if the whole list is storing
+    // duplicate values.
     if column.value(list.get(0)) == column.value(list.get(len - 1)) {
         return true;
     }
-    // There may also be several short lists combined, so we need to
-    // check each of these individually for duplicates.
+    // There may also be several short lists combined, so we need to check each of these individually for duplicates.
     let mut pos = 0;
     while pos < len {
         let next = find_end(column, &column.value(list.get(pos)), list, pos);
@@ -691,41 +80,326 @@ fn list_has_duplicates(list: &KeyList, column: &ClusterColumn) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// StringIndex lookups (header-inline, emitted out of line for the vtable)
+// Nodes
 // ---------------------------------------------------------------------------
 
-/// `ObjKey StringIndex::find_first(const Mixed&) const`
-///
-/// # Safety
-/// `this` must be attached, and `value` readable.
-pub unsafe extern "C-unwind" fn si_find_first(this: *const StringIndex, value: *const Mixed) -> i64 {
-    // SAFETY: same contract.
-    unsafe { index_string_find_first((*this).array.0, value, &(*this).column) }
+/// What the index has for a key.
+enum Entry<'a> {
+    /// The key of the one object.
+    Object(i64),
+    List(List<'a>),
+    /// An index for the next bytes of the values.
+    Index(NodeView<'a>),
 }
 
-/// `void StringIndex::find_all(std::vector<ObjKey>&, Mixed, bool) const`
-///
-/// # Safety
-/// As for [`si_find_first`]. `result` must be constructed.
-pub unsafe extern "C-unwind" fn si_find_all(
-    this: *const StringIndex,
-    result: *mut StdVec<i64>,
-    value: Mixed,
-    case_insensitive: i32,
-) {
-    // SAFETY: same contract.
-    unsafe { index_string_find_all((*this).array.0, result, &value, &(*this).column, case_insensitive) }
+impl<'a> Entry<'a> {
+    /// Element `ndx` of a leaf.
+    fn of(leaf: NodeView<'a>, ndx: usize) -> Self {
+        match leaf.child(ndx) {
+            // It is a tagged integer.
+            None => Entry::Object((leaf.elements().get(ndx) as u64 >> 1) as i64),
+            Some(node) if node.header.context_flag() => Entry::Index(node),
+            Some(_) => Entry::List(List::of_view(leaf, ndx)),
+        }
+    }
 }
 
-/// `FindRes StringIndex::find_all_no_copy(Mixed, InternalFindResult&) const`
-///
-/// # Safety
-/// As for [`si_find_first`]. `result` must be initialized.
-pub unsafe extern "C-unwind" fn si_find_all_no_copy(
-    this: *const StringIndex,
-    value: Mixed,
-    result: *mut InternalFindResult,
-) -> FindRes {
-    // SAFETY: same contract.
-    unsafe { index_string_find_all_no_copy((*this).array.0, &value, &(*this).column, result) }
+fn keys_of(node: NodeView<'_>) -> Elements<'_> {
+    child(node, 0).elements()
+}
+
+fn child(node: NodeView<'_>, ndx: usize) -> NodeView<'_> {
+    node.child(ndx).expect("the element is the ref of a node")
+}
+
+/// Looks up a key in `node` and its children. Returns the entry in the leaf.
+fn find_in_level(mut node: NodeView<'_>, key: i32) -> Option<Entry<'_>> {
+    let key = i64::from(key);
+    loop {
+        let keys = keys_of(node);
+        let pos = keys.partition_point(|other| other < key);
+        // If key is outside range, we know there can be no match
+        if pos == keys.len() {
+            return None;
+        }
+        if !node.header.is_inner_bptree_node() {
+            return (keys.get(pos) == key).then(|| Entry::of(node, pos + 1));
+        }
+        node = child(node, pos + 1);
+    }
+}
+
+/// The entry for a value.
+enum Found<'a> {
+    /// The key of an object, and what its value has in common with the one that was looked for.
+    Object(i64, Option<&'a [u8]>),
+    List(List<'a>),
+}
+
+/// Looks up the parts of a value, from one index to the next.
+fn find_entry<'a>(mut node: NodeView<'a>, index_data: Option<&'a [u8]>) -> Option<Found<'a>> {
+    let mut offset = 0;
+    loop {
+        // If the offset exceeds the string length, the key will be 0
+        let key = create_key(index_data, offset);
+        match find_in_level(node, key)? {
+            Entry::Index(index) => node = index,
+            Entry::Object(object) => return Some(Found::Object(object, matched_part(offset, key, index_data))),
+            Entry::List(list) => return Some(Found::List(list)),
+        }
+        offset += KEY_LENGTH;
+    }
+}
+
+/// Adds all the keys under an entry (`get_all_keys_below`).
+fn add_all_below(keys: &mut BTreeSet<i64>, entry: Entry) {
+    match entry {
+        Entry::Object(key) => {
+            keys.insert(key);
+        }
+        Entry::Index(index) => (1..index.header.size()).for_each(|ndx| add_all_below(keys, Entry::of(index, ndx))),
+        Entry::List(list) => list.for_each(|key, _| {
+            keys.insert(key);
+        }),
+    }
+}
+
+/// The lowest and the highest key for a string that has the part of `prefix` from `offset`. The bytes are signed.
+fn prefix_range(prefix: &[u8], offset: usize) -> (i32, i32) {
+    let part = &prefix[offset..prefix.len().min(offset + KEY_LENGTH)];
+    let lower = part.iter().fold(0i32, |key, &c| (key << 8).wrapping_add(i32::from(c as i8)));
+    // An empty part has a shift by 32, which does nothing.
+    let shift = (KEY_LENGTH - part.len()) as u32 * 8;
+    (lower.wrapping_shl(shift), lower.wrapping_add(1).wrapping_shl(shift).wrapping_sub(1))
+}
+
+/// Adds the keys for all strings that start with `prefix` (`_index_string_find_all_prefix`).
+fn find_prefix(keys: &mut BTreeSet<i64>, prefix: &[u8], mut node: NodeView) {
+    let mut offset = 0;
+    loop {
+        // Create 4 byte lower and upper key
+        let (lower, upper) = prefix_range(prefix, offset);
+        let (lower, upper) = (i64::from(lower), i64::from(upper));
+        let node_keys = keys_of(node);
+        let start = node_keys.partition_point(|key| key < lower);
+        // If key is outside range, we know there can be no match
+        if start == node_keys.len() {
+            return;
+        }
+
+        if node.header.is_inner_bptree_node() {
+            // Go on to the node that is past the end of the key range, or the last node
+            for pos in start..node_keys.len() {
+                find_prefix(keys, prefix, child(node, pos + 1));
+                if node_keys.get(pos) > upper {
+                    break;
+                }
+            }
+            return;
+        }
+
+        let end = node_keys.partition_point(|key| key <= upper);
+        if start == end {
+            return;
+        }
+        if prefix.len() - offset <= KEY_LENGTH {
+            (start..end).for_each(|pos| add_all_below(keys, Entry::of(node, pos + 1)));
+            return;
+        }
+        // The strings are longer than this key, so there is one match at most, and it has an index for the rest.
+        node = child(node, start + 1);
+        offset += KEY_LENGTH;
+    }
+}
+
+fn has_duplicates(node: NodeView, column: &ClusterColumn) -> bool {
+    (1..node.header.size()).any(|ndx| {
+        if node.header.is_inner_bptree_node() {
+            return has_duplicates(child(node, ndx), column);
+        }
+        match Entry::of(node, ndx) {
+            Entry::Object(_) => false,
+            Entry::Index(index) => has_duplicates(index, column),
+            Entry::List(list) => has_duplicates_in_list(&list, column),
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Searches that ignore the case
+// ---------------------------------------------------------------------------
+
+/// `generate_key(upper, lower, permutation)`: the bytes of `lower` where the permutation has a bit, else those of `upper`. The
+/// lowest bit is for the lowest byte.
+fn generate_key(upper: i32, lower: i32, permutation: usize) -> i32 {
+    let (upper, lower) = (upper.to_le_bytes(), lower.to_le_bytes());
+    i32::from_le_bytes(core::array::from_fn(|i| if permutation >> i & 1 != 0 { lower[i] } else { upper[i] }))
+}
+
+/// A string in both cases, or `None` if it is not valid UTF-8. Null is the same as "".
+struct AnyCase {
+    upper: Option<Vec<u8>>,
+    lower: Option<Vec<u8>>,
+}
+
+impl AnyCase {
+    fn new(text: Option<&[u8]>) -> Self {
+        let text = text.unwrap_or_default();
+        AnyCase { upper: case_map(text, true), lower: case_map(text, false) }
+    }
+
+    /// The keys for all the ways to write the part from `offset`.
+    fn keys(&self, offset: usize) -> Vec<i32> {
+        let upper = create_key(self.upper.as_deref(), offset);
+        let lower = create_key(self.lower.as_deref(), offset);
+        let mut keys = Vec::with_capacity(1 << KEY_LENGTH);
+        for permutation in 0..1 << KEY_LENGTH {
+            let key = generate_key(upper, lower, permutation);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        keys
+    }
+
+    fn is_equal_to(&self, text: Option<&[u8]>) -> bool {
+        case_map(text.unwrap_or_default(), true) == self.upper
+    }
+
+    /// `from_list_all_ins`: adds the keys in `list` whose object has this string.
+    fn find_in_list(&self, found: &mut Vec<i64>, list: &KeyList, column: &ClusterColumn) {
+        let has_match = |value: Value| value.is_string() && self.upper.is_some() && self.is_equal_to(value.string());
+        // optimization for the most common case, where all the strings under a given subindex are equal
+        let first = column.value(list.get(0));
+        if first == column.value(list.get(list.len() - 1)) {
+            if has_match(first) {
+                list.for_each(|key, _| found.push(key));
+            }
+            return;
+        }
+        // Very long strings can have a common prefix and end up in the same list, but still not be identical.
+        found.extend(list.to_vec().into_iter().filter(|key| has_match(column.value(*key))));
+    }
+}
+
+/// `index_string_all_ins`
+fn find_any_case(root: NodeView, text: &AnyCase, column: &ClusterColumn) -> Vec<i64> {
+    let mut found = Vec::new();
+    // The nodes to look in, and for what.
+    let mut items: Vec<_> = text.keys(0).into_iter().map(|key| (root, 0, key)).collect();
+    while let Some((node, offset, key)) = items.pop() {
+        match find_in_level(node, key) {
+            Some(Entry::Object(object)) => {
+                if text.is_equal_to(column.value(object).index_data(&mut [0; 16])) {
+                    found.push(object);
+                }
+            }
+            Some(Entry::List(list)) => text.find_in_list(&mut found, &list, column), // Throws
+            Some(Entry::Index(index)) => {
+                let offset = offset + KEY_LENGTH;
+                items.extend(text.keys(offset).into_iter().map(|key| (index, offset, key)));
+            }
+            None => {}
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
+// ---------------------------------------------------------------------------
+
+impl StringIndex {
+    /// The key of an object with the value, if the only one that can have it does.
+    fn check(&self, object: i64, matched: Option<&[u8]>, value: &Value) -> Option<i64> {
+        let column = self.column.get();
+        let is_match = if column.full_word { Value::text(matched) == *value } else { column.value(object) == *value };
+        is_match.then_some(object)
+    }
+
+    /// `find_first(value)`: the first object with this value. Text in the value must be readable.
+    pub(crate) fn find_first(&self, value: &Mixed) -> Option<i64> {
+        // SAFETY: the value is readable.
+        let value = unsafe { Value::new(*value) };
+        let column = self.column.get();
+        let mut buffer = [0; 16];
+        match find_entry(self.view(), value.index_data(&mut buffer))? {
+            Found::Object(object, matched) => self.check(object, matched, &value),
+            Found::List(list) if column.full_word => Some(list.get(0)),
+            Found::List(list) => find_match(&column, &value, &list).map(|ndx| list.get(ndx)),
+        }
+    }
+
+    /// `find_all_no_copy(value)`. Text in the value must be readable.
+    pub(crate) fn matches(&self, value: &Mixed) -> Matches {
+        // SAFETY: the value is readable.
+        self.matches_of(&unsafe { Value::new(*value) })
+    }
+
+    /// `find_all_no_copy(value)` for a text.
+    pub(super) fn matches_of_text(&self, text: &[u8]) -> Matches {
+        self.matches_of(&Value::text(Some(text)))
+    }
+
+    fn matches_of(&self, value: &Value) -> Matches {
+        let column = self.column.get();
+        let mut buffer = [0; 16];
+        let (list, start, end) = match find_entry(self.view(), value.index_data(&mut buffer)) {
+            None => return Matches::None,
+            Some(Found::Object(object, matched)) => {
+                return self.check(object, matched, value).map_or(Matches::None, Matches::One);
+            }
+            Some(Found::List(list)) if column.full_word => {
+                let len = list.len();
+                (list, 0, len)
+            }
+            Some(Found::List(list)) => {
+                let Some(start) = find_match(&column, value, &list) else { return Matches::None };
+                if start == list.len() - 1 {
+                    return Matches::One(list.get(start));
+                }
+                let end = find_end(&column, value, &list, start);
+                (list, start, end)
+            }
+        };
+        Matches::Column { r#ref: list.node_ref(), start, end }
+    }
+
+    /// The list of a [`Matches::Column`].
+    pub(crate) fn key_list(&self, r#ref: usize) -> KeyList {
+        // SAFETY: the ref is that of a list of this index.
+        unsafe { KeyList::at(self.root.allocator(), r#ref) }
+    }
+
+    /// `find_all(value, case_insensitive)`. Text in the value must be readable.
+    pub(crate) fn find_all(&self, value: &Mixed, ignore_case: bool) -> Vec<i64> {
+        // SAFETY: the value is readable.
+        let value = unsafe { Value::new(*value) };
+        let column = self.column.get();
+        if ignore_case && value.is_string() {
+            return find_any_case(self.view(), &AnyCase::new(value.string()), &column); // Throws
+        }
+        let mut buffer = [0; 16];
+        match find_entry(self.view(), value.index_data(&mut buffer)) {
+            None => Vec::new(),
+            Some(Found::Object(object, _)) if column.full_word => vec![object],
+            Some(Found::Object(object, matched)) => self.check(object, matched, &value).into_iter().collect(),
+            Some(Found::List(list)) if column.full_word => list.to_vec(),
+            Some(Found::List(list)) => {
+                let Some(start) = find_match(&column, &value, &list) else { return Vec::new() };
+                (start..find_end(&column, &value, &list, start)).map(|ndx| list.get(ndx)).collect()
+            }
+        }
+    }
+
+    /// The objects with a string that starts with `prefix`.
+    pub(super) fn find_prefix(&self, prefix: &[u8]) -> BTreeSet<i64> {
+        let mut keys = BTreeSet::new();
+        find_prefix(&mut keys, prefix, self.view());
+        keys
+    }
+
+    /// `has_duplicate_values()`
+    pub(crate) fn has_duplicate_values(&self) -> bool {
+        has_duplicates(self.view(), &self.column.get())
+    }
 }

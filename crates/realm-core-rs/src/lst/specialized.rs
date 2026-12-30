@@ -5,10 +5,10 @@ use super::{KeyE, Lst, LstE};
 use crate::abi::layout as L;
 use crate::collection::{check_for_last_unresolved, to_real_index};
 use crate::collection_parent::elem::{Elem, LinkE, StrE};
-use crate::index_string::handle::Index;
+use crate::index_string::StringIndex;
 use crate::obj::{CascadeState, MODE_ALL, MODE_STRONG};
 use crate::table::columns::{get_opposite_column, get_opposite_table_key, remove_recursive};
-use crate::table::index::get_string_index;
+use crate::table::index::get_search_index;
 use crate::table::Table;
 use crate::types::{ObjLink, ObjectKeys, StringData};
 
@@ -30,14 +30,12 @@ fn cascade_mode(target_key: i64) -> i32 {
 // Lst<StringData>
 
 impl Lst<StrE> {
-    fn string_index(&self) -> Option<Index<'_>> {
-        let index = get_string_index(self.base().table(), self.base().col_key()); // Throws
-        // SAFETY: the table owns the index, which is attached.
-        unsafe { Index::from_ptr(index.cast()) }
+    fn string_index(&self) -> Option<&StringIndex> {
+        get_search_index(self.base().table(), self.base().col_key()) // Throws
     }
 
     /// Removes the element from the index, unless another element has the same value.
-    fn remove_from_index(&self, index: Index<'_>, ndx: usize) {
+    fn remove_from_index(&self, index: &StringIndex, ndx: usize) {
         let old = self.tree().get(ndx); // Throws
         let mut count = 0;
         // Throws
@@ -48,7 +46,7 @@ impl Lst<StrE> {
         });
         if count == 1 {
             // SAFETY: as above.
-            unsafe { index.erase_string(self.base().owner_key(), old) }; // Throws
+            index.remove_entry(self.base().owner_key(), unsafe { old.as_bytes() }); // Throws
         }
     }
 }
@@ -58,6 +56,8 @@ impl LstE for StrE {
 
     unsafe fn do_set(list: &Lst<Self>, ndx: usize, value: StringData) {
         if let Some(index) = list.string_index() {
+            // SAFETY: same contract.
+            index.check_length(unsafe { value.as_bytes() }); // Throws
             list.remove_from_index(index, ndx); // Throws
             index.insert(list.base().owner_key(), &StrE::to_mixed(value)); // Throws
         }

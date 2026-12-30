@@ -56,7 +56,7 @@ impl Table {
     pub(super) fn resize_index_accessors(&self, len: usize) {
         for col_ndx in len..self.index_accessors.len() {
             // SAFETY: null is always valid. The column no longer exists.
-            unsafe { self.set_index(col_ndx, null_mut()) }
+            unsafe { self.set_index(col_ndx, None) }
         }
         self.index_accessors.resize(len, null_mut()); // Throws
     }
@@ -245,7 +245,7 @@ pub fn do_erase_root_column(t: &Table, col_key: i64) {
         unsafe { destroy_deep_ref(index_ref, t.index_refs.allocator()) }
         t.index_refs.set(col_ndx, 0); // Throws
         // SAFETY: null is always valid. The nodes of the old index are gone.
-        unsafe { t.set_index(col_ndx, null_mut()) }
+        unsafe { t.set_index(col_ndx, None) }
     }
     t.opposite_table.set(col_ndx, TABLEKEY_NULL.into()); // Throws
     t.opposite_column.set(col_ndx, COLKEY_NULL); // Throws

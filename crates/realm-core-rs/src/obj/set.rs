@@ -8,7 +8,7 @@ use crate::abi::array::{stack_array, ArrayPtr};
 use crate::collection::base::CollectionType;
 use crate::collection_parent::generate_key;
 use crate::dictionary::Dictionary;
-use crate::index_string::handle::Index;
+use crate::index_string::StringIndex;
 use crate::leaf::{Accessor, Leaf};
 use crate::lst::mixed::LstMixed;
 use crate::table::columns::remove_recursive;
@@ -75,7 +75,7 @@ impl Obj {
     }
 
     /// `m_table->get_search_index(col_key)`. Throws if the table does not have the column.
-    fn search_index(&self, col: i64) -> Option<Index<'_>> {
+    fn search_index(&self, col: i64) -> Option<&StringIndex> {
         let table = self.table(); // Throws
         table.check_column(col); // Throws
         table.index(col_idx(col) as usize)

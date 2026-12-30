@@ -1,179 +1,112 @@
-//! The entry points that pick a path by index kind (plain, list of strings,
-//! full text): `insert`, `set`, `erase`, `erase_list`, the bulk inserts, and
-//! the full-text search.
+//! What depends on the kind of index: that of values, of lists of strings, or of words. And the search for words.
 
-use core::mem::MaybeUninit;
-
-use super::find::{index_string_find_all_prefix, local_key_set, si_find_all_no_copy, FindRes};
-use super::modify::{erase_string, insert_with_offset};
-use super::*;
+use super::{Matches, StringIndex, Value};
+use crate::btree::BTree;
 use crate::cluster::Cluster;
 use crate::collection_parent::elem::StrE;
 use crate::error_codes::code;
 use crate::leaf::Leaf;
-use crate::libstdcxx::{LocalVec, StdVec};
 use crate::lst::Lst;
 use crate::throw::{throw, throw_invalid_argument, Class};
 use crate::tokenizer::{all_tokens, SearchTokens};
+use crate::types::Mixed;
 
-/// `Mixed m(word); insert_with_offset(key, m.get_index_data(buffer), m, 0)`
-///
-/// # Safety
-/// `this` must be attached, and no one else may use its nodes.
-unsafe fn insert_word(this: *mut StringIndex, key: i64, word: &[u8]) {
-    // SAFETY: same contract. The word is its own index data.
-    unsafe { insert_with_offset(this, key, string_data(Some(word)), &Value::from_string(Some(word)).0, 0) } // Throws
-}
+impl StringIndex {
+    fn insert_word(&self, object: i64, word: &[u8]) {
+        // The word is its own index data.
+        self.insert_entry(object, Value::text(Some(word)), Some(word)) // Throws
+    }
 
-// ---------------------------------------------------------------------------
-// insert / set / erase
-// ---------------------------------------------------------------------------
+    /// `insert(object, value)`. Text in the value must be readable.
+    pub(crate) fn insert(&self, object: i64, value: &Mixed) {
+        // SAFETY: the value is readable.
+        self.insert_value(object, unsafe { Value::new(*value) }) // Throws
+    }
 
-/// `void StringIndex::insert(ObjKey, const Mixed&)`
-///
-/// # Safety
-/// `this` must be attached, and no one else may use its nodes. `value` must be readable.
-pub unsafe extern "C-unwind" fn insert(this: *mut StringIndex, key: i64, value: *const Mixed) {
-    // SAFETY: same contract. A string in the database has a byte after it.
-    unsafe {
-        let string = Value::new(*value);
-        if (*this).column.tokenize {
-            if let Some(text) = string.string() {
-                for word in all_tokens(text) {
-                    insert_word(this, key, &word); // Throws
-                }
+    fn insert_value(&self, object: i64, value: Value) {
+        if self.column.get().tokenize {
+            let words = value.string().map(all_tokens).unwrap_or_default();
+            words.iter().for_each(|word| self.check_length(Some(word))); // Throws
+            for word in words {
+                self.insert_word(object, &word); // Throws
             }
         } else {
-            let mut buffer = [0; 16];
-            insert_with_offset(this, key, string_data(string.index_data(&mut buffer)), value, 0); // Throws
+            self.insert_entry(object, value, value.index_data(&mut [0; 16])) // Throws
         }
     }
-}
 
-/// `void StringIndex::set(ObjKey, const Mixed& new_value)`
-///
-/// # Safety
-/// As for [`insert`]. The object must have the old value.
-pub unsafe extern "C-unwind" fn set(this: *mut StringIndex, key: i64, new_value: *const Mixed) {
-    // SAFETY: same contract. The sets stay in place. A string in the database has a byte after
-    // it.
-    unsafe {
-        let new_string = Value::new(*new_value);
-        let old_value = (*this).column.value(key); // Throws
-        let mut buffer = [0; 16];
-
-        if (*this).column.tokenize {
-            let old_string = old_value.index_data(&mut buffer).filter(|s| !s.is_empty());
-            let old_words = all_tokens(old_string.unwrap_or_default());
-            let new_words = all_tokens(new_string.string().unwrap_or_default());
-
-            // Do a diff, deleting words no longer present and
-            // inserting new words
-            let mut old = old_words.iter().map(Vec::as_slice).peekable();
-            let mut new = new_words.iter().map(Vec::as_slice).peekable();
-            loop {
-                match (old.peek(), new.peek()) {
-                    (Some(a), Some(b)) if a == b => {
-                        old.next();
-                        new.next();
-                    }
-                    (Some(a), b) if b.is_none_or(|b| a < b) => {
-                        erase_string(this, key, string_data(Some(a))); // Throws
-                        old.next();
-                    }
-                    (_, Some(b)) => {
-                        insert_word(this, key, b); // Throws
-                        new.next();
-                    }
-                    _ => break,
+    /// `set(object, new_value)`: replaces the entries of an object that still has the old value. Text in the new one must be
+    /// readable.
+    pub(crate) fn set(&self, object: i64, new_value: &Mixed) {
+        // SAFETY: the value is readable.
+        let new_value = unsafe { Value::new(*new_value) };
+        let column = self.column.get();
+        let old_value = column.value(object); // Throws
+        if column.tokenize {
+            let old_words = all_tokens(old_value.index_data(&mut [0; 16]).unwrap_or_default());
+            let new_words = all_tokens(new_value.string().unwrap_or_default());
+            new_words.difference(&old_words).for_each(|word| self.check_length(Some(word))); // Throws
+            // In the order of the words, as the order of the changes decides the bytes in the file.
+            for word in old_words.symmetric_difference(&new_words) {
+                if old_words.contains(word) {
+                    self.remove_entry(object, Some(word)); // Throws
+                } else {
+                    self.insert_word(object, word); // Throws
                 }
             }
-        } else if new_string != old_value {
+        } else if new_value != old_value {
             // We must erase this row first because erase uses find_first which
             // might find the duplicate if we insert before erasing.
-            erase(this, key); // Throws
-            insert_with_offset(this, key, string_data(new_string.index_data(&mut buffer)), new_value, 0); // Throws
+            self.erase(object); // Throws
+            self.insert_value(object, new_value); // Throws
         }
     }
-}
 
-/// `void StringIndex::erase(ObjKey)`
-///
-/// # Safety
-/// `this` must be attached and have the object's value, and no one else may use its nodes.
-pub unsafe extern "C-unwind" fn erase(this: *mut StringIndex, key: i64) {
-    // SAFETY: same contract. The set and the list stay in place. A string in the database has a
-    // byte after it.
-    unsafe {
-        let column = (*this).column;
+    /// `erase(object)`: removes the entries of an object, which must still have the value.
+    pub(crate) fn erase(&self, object: i64) {
+        let column = self.column.get();
+        if column.full_word && !column.tokenize {
+            return self.erase_list(object, &column.list(object)); // Throws
+        }
+        let value = column.value(object); // Throws
         let mut buffer = [0; 16];
+        let index_data = value.index_data(&mut buffer);
         if column.tokenize {
-            // This is a full text index
-            let value = column.value(key); // Throws
-            let text = value.index_data(&mut buffer).unwrap_or_default();
-            for word in all_tokens(text) {
-                erase_string(this, key, string_data(Some(&word))); // Throws
+            for word in all_tokens(index_data.unwrap_or_default()) {
+                self.remove_entry(object, Some(&word)); // Throws
             }
-        } else if column.full_word {
-            // This is a list (of strings)
-            erase_list(this, key, &column.list(key)); // Throws
         } else {
-            let value = column.value(key); // Throws
-            erase_string(this, key, string_data(value.index_data(&mut buffer))); // Throws
+            self.remove_entry(object, index_data); // Throws
         }
     }
-}
 
-/// `void StringIndex::erase_list(ObjKey, const Lst<String>&)`
-///
-/// # Safety
-/// As for [`erase`]. The index must have the strings of the list.
-pub unsafe extern "C-unwind" fn erase_list(this: *mut StringIndex, key: i64, list: &Lst<StrE>) {
-    let mut strings = LocalVec::<Option<&[u8]>>::new();
-    // SAFETY: same contract.
-    unsafe {
-        strings.0.reserve(list.len()); // Throws
-        let mut ndx = 0;
-        while ndx < list.len() {
-            strings.push(list.get(ndx).as_bytes()); // Throws
-            ndx += 1;
-        }
-
-        // std::sort then std::unique: equal elements have equal bytes, and only
-        // the bytes reach erase_string, so neither stability nor which duplicate
-        // survives is observable.
+    /// `erase_list(object, list)`: removes the entries of a list, which the index must have.
+    pub(crate) fn erase_list(&self, object: i64, list: &Lst<StrE>) {
+        // SAFETY: the strings are in the list, which does not change here.
+        let mut strings: Vec<_> = (0..list.len()).map(|ndx| unsafe { list.get(ndx).as_bytes() }).collect(); // Throws
         strings.sort_unstable();
-        for equal in strings.chunk_by(|a, b| a == b) {
-            erase_string(this, key, string_data(equal[0])); // Throws
+        strings.dedup();
+        for string in strings {
+            self.remove_entry(object, string); // Throws
         }
     }
-}
 
-// ---------------------------------------------------------------------------
-// Bulk inserts
-// ---------------------------------------------------------------------------
-
-/// `insert_bulk` or `insert_bulk_list`: adds the values of a cluster, or the strings of its lists
-///
-/// # Safety
-/// `this` must be attached, and no one else may use its nodes. `leaf` must have the values, or refs that are null or those of lists
-/// of strings.
-pub(crate) unsafe fn insert_cluster(this: *mut StringIndex, cluster: &Cluster, leaf: &Leaf) {
-    for row in 0..cluster.len() {
-        let key = cluster.key(row);
-        let Leaf::Ref(refs) = leaf else {
-            // SAFETY: same contract. The value is in the leaf.
-            unsafe { insert(this, key, &leaf.get_any(row)) }; // Throws
-            continue;
-        };
-        let r#ref = refs.get_ref(row);
-        if r#ref == 0 {
-            continue;
-        }
-        // SAFETY: same contract. The strings are in the tree, which does not change.
-        unsafe {
-            let strings = BTree::<StrE>::at(refs.allocator(), r#ref);
-            strings.for_each(|string, _| insert(this, key, &Value::from_string(string.as_bytes()).0)); // Throws
+    /// `insert_bulk` or `insert_bulk_list`: adds the values of a cluster, or the strings of its lists. `leaf` has these values,
+    /// or the refs of the lists.
+    pub(crate) fn insert_cluster(&self, cluster: &Cluster, leaf: &Leaf) {
+        for row in 0..cluster.len() {
+            let object = cluster.key(row);
+            let Leaf::Ref(refs) = leaf else {
+                self.insert(object, &leaf.get_any(row)); // Throws
+                continue;
+            };
+            let r#ref = refs.get_ref(row);
+            if r#ref != 0 {
+                // SAFETY: a column of lists that has an index is one of strings.
+                let strings = unsafe { BTree::<StrE>::at(refs.allocator(), r#ref) };
+                // SAFETY: the strings are in the list, which does not change here.
+                strings.for_each(|string, _| self.insert_value(object, Value::text(unsafe { string.as_bytes() }))); // Throws
+            }
         }
     }
 }
@@ -182,114 +115,68 @@ pub(crate) unsafe fn insert_cluster(this: *mut StringIndex, cluster: &Cluster, l
 // Full-text search
 // ---------------------------------------------------------------------------
 
-/// `intersect(result, keys)`: keeps only the keys that are also in `keys`, which are in
-/// order. If there are none yet, it takes them all. They should be `num_keys`.
-fn intersect(result: &mut StdVec<i64>, num_keys: usize, mut keys: impl Iterator<Item = i64>) {
+/// `intersect(result, keys)`: keeps only the keys that are also in `keys`, which are in order. If there are none yet, it takes
+/// them all.
+fn intersect(result: &mut Vec<i64>, mut keys: impl Iterator<Item = i64>) {
     if result.is_empty() {
-        result.reserve(num_keys); // Throws
-        keys.for_each(|key| result.push(key)); // Throws
+        result.extend(keys);
         return;
     }
     let mut key = keys.next();
-    retain(result, |old| {
-        while key.is_some_and(|key| key < old) {
+    result.retain(|old| {
+        while key.is_some_and(|key| key < *old) {
             key = keys.next(); // ignore new matches
         }
-        key == Some(old)
+        key == Some(*old)
     });
 }
 
 /// Removes the keys that are also in `keys`, which are in order.
-fn subtract(result: &mut StdVec<i64>, mut keys: impl Iterator<Item = i64>) {
+fn subtract(result: &mut Vec<i64>, mut keys: impl Iterator<Item = i64>) {
     let mut key = keys.next();
-    retain(result, |old| {
-        while key.is_some_and(|key| key < old) {
+    result.retain(|old| {
+        while key.is_some_and(|key| key < *old) {
             key = keys.next();
         }
-        key != Some(old)
+        key != Some(*old)
     });
-}
-
-/// Keeps the elements for which `keep` returns true.
-fn retain(result: &mut StdVec<i64>, mut keep: impl FnMut(i64) -> bool) {
-    let mut len = 0;
-    let elements = result.as_mut_slice();
-    for ndx in 0..elements.len() {
-        if keep(elements[ndx]) {
-            elements[len] = elements[ndx];
-            len += 1;
-        }
-    }
-    result.truncate(len);
 }
 
 /// `throw IllegalOperation("Exclude by prefix is not implemented")`
 #[cold]
 fn throw_exclude_by_prefix() -> ! {
-    let message = b"Exclude by prefix is not implemented";
-    throw(Class::IllegalOperation, code::IllegalOperation, message)
+    throw(Class::IllegalOperation, code::IllegalOperation, b"Exclude by prefix is not implemented")
 }
 
-/// `void StringIndex::find_all_fulltext(std::vector<ObjKey>&, StringData) const`
-///
-/// # Safety
-/// `this` must be an attached full-text index. `result` must be constructed. `value` must be
-/// readable, and have a readable byte after it.
-pub unsafe fn find_all_fulltext(
-    this: *const StringIndex,
-    result: *mut StdVec<i64>,
-    value: StringData,
-) {
-    // SAFETY: same contract. The sets stay in place, and are constructed when the function
-    // returns. The lists are attached, and stay in place too.
-    unsafe {
-        let index = &*this;
-        let result = &mut *result;
-        let find_token = |token: &[u8], found: &mut InternalFindResult| {
-            si_find_all_no_copy(index, Value::from_string(Some(token)).0, found)
-        };
-        let mut found = InternalFindResult::default();
-
-        let SearchTokens { includes, excludes } = SearchTokens::parse(value.as_bytes().unwrap_or_default())
-            .unwrap_or_else(|message| throw_invalid_argument(message.as_bytes())); // Throws
-
+impl StringIndex {
+    /// `find_all_fulltext(text)`: the objects that have all the words. This must be a full-text index.
+    pub(crate) fn find_all_fulltext(&self, text: &[u8]) -> Vec<i64> {
+        let SearchTokens { includes, excludes } =
+            SearchTokens::parse(text).unwrap_or_else(|message| throw_invalid_argument(message.as_bytes())); // Throws
+        let mut result = Vec::new();
         if includes.is_empty() {
             if excludes.is_empty() {
                 throw_invalid_argument(b"Missing search token");
             }
-            let all_keys = index.column.all_keys(); // Throws
-            result.free();
-            *result = all_keys;
+            result = self.column.get().all_keys(); // Throws
         }
         for token in &includes {
             if let Some(prefix) = token.strip_suffix(b"*") {
-                let mut keys = MaybeUninit::uninit();
-                let keys = local_key_set(&mut keys);
-                let header = index.array.header();
-                index_string_find_all_prefix(index.array.0, keys.as_mut_ptr(), string_data(Some(prefix)), header);
-                intersect(result, keys.tree().len(), keys.tree().iter().copied()); // Throws
+                intersect(&mut result, self.find_prefix(prefix).into_iter());
             } else {
-                match find_token(token, &mut found) {
-                    FindRes::NotFound => result.clear(),
-                    FindRes::Column => {
-                        // The size is that of the range that was found, but this takes the whole
-                        // column, as in the C++.
-                        let keys = KeyList::at(index.alloc(), found.payload as usize).to_vec();
-                        let num_keys = found.end_ndx.wrapping_sub(found.start_ndx);
-                        intersect(result, num_keys, keys.into_iter()); // Throws
-                    }
-                    FindRes::Single => {
-                        // merge in single res
-                        let keep = result.is_empty() || result.as_slice().binary_search(&found.payload).is_ok();
+                match self.matches_of_text(token) {
+                    Matches::None => result.clear(),
+                    // This takes the whole list, not only the range, as in C++.
+                    Matches::Column { r#ref, .. } => intersect(&mut result, self.key_list(r#ref).to_vec().into_iter()),
+                    Matches::One(key) => {
+                        let keep = result.is_empty() || result.binary_search(&key).is_ok();
                         result.clear();
-                        if keep {
-                            result.push(found.payload); // Throws
-                        }
+                        result.extend(keep.then_some(key));
                     }
                 }
             }
             if result.is_empty() {
-                return;
+                return result;
             }
         }
 
@@ -298,21 +185,21 @@ pub unsafe fn find_all_fulltext(
                 throw_exclude_by_prefix();
             }
             if result.is_empty() {
-                return;
+                break;
             }
-            match find_token(token, &mut found) {
-                FindRes::NotFound => {} // Nothing to exclude
-                FindRes::Column => {
-                    let keys = KeyList::at(index.alloc(), found.payload as usize);
-                    subtract(result, (found.start_ndx..found.end_ndx).map(|ndx| keys.get(ndx)));
+            match self.matches_of_text(token) {
+                Matches::None => {}
+                Matches::Column { r#ref, start, end } => {
+                    let keys = self.key_list(r#ref);
+                    subtract(&mut result, (start..end).map(|ndx| keys.get(ndx)));
                 }
-                FindRes::Single => {
-                    // exclude single res
-                    if let Ok(ndx) = result.as_slice().binary_search(&found.payload) {
-                        result.erase(ndx);
+                Matches::One(key) => {
+                    if let Ok(ndx) = result.binary_search(&key) {
+                        result.remove(ndx);
                     }
                 }
             }
         }
+        result
     }
 }

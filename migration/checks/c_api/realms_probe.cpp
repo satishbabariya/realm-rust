@@ -588,6 +588,9 @@ struct Driver {
         }
         else {
             v = value_for(p);
+            // A string that is too long for the index of a list damages the index in C++.
+            if (v.type == RLM_TYPE_STRING && p.collection_type && (p.flags & RLM_PROPERTY_INDEXED) && v.string.size > 200)
+                v.string.size = 100;
         }
         size_t ndx = 0;
         bool inserted = false;
