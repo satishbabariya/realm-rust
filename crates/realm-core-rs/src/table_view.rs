@@ -165,19 +165,19 @@ impl<'a> Query<'a> {
     /// `m_table`
     fn table_ref(self) -> TableRef {
         // SAFETY: the query is constructed, and has the ref at this offset.
-        unsafe { self.0.add(L::Query_m_table).cast::<TableRef>().read() }
+        unsafe { (*crate::query::q::qp(self.0)).table }
     }
 
     /// `m_view`: the list that the query searches, if it is not the whole table.
     fn list(self) -> Option<&'a ObjList> {
         // SAFETY: the query is constructed. The list is alive for as long as the query has it.
-        unsafe { ObjList::from_ptr(self.0.add(L::Query_m_view).cast::<*const u8>().read()) }
+        unsafe { ObjList::from_ptr((*crate::query::q::qp(self.0)).view) }
     }
 
     /// `m_source_table_view`
     fn source_view(self) -> Option<&'a TableView> {
         // SAFETY: as in `list`.
-        unsafe { self.0.add(L::Query_m_source_table_view).cast::<*const TableView>().read().as_ref() }
+        unsafe { (*crate::query::q::qp(self.0)).source_table_view.cast::<TableView>().as_ref() }
     }
 
     /// `get_outside_versions(versions)`: adds the versions of the tables that the query depends on.

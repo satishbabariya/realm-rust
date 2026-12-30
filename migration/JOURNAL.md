@@ -7205,3 +7205,17 @@ operations each object must be found by `==` on each indexed column, which shows
 - Known, but left out of the probe: `d IN {1}` with an integer literal matches every object, in both stacks (see the
   exclusion above). `realm_query_delete_all` is declared in `realm.h` but has no definition, so the probe deletes through
   `realm_results_delete_all`.
+
+## Query with typed fields (milestone 3, query side, step 1)
+
+`realm::Query` and `realm::QueryGroup` are now `#[repr(C)]` structs in `query/q.rs` with named fields. The size (0x88)
+and layout stay the same as GCC's, so C++ code and the unwind probe that still hold a `Query` by value keep working.
+`qp(q)` turns the `*mut u8` of the C++ calling convention into `*mut Query`. The `Q_*` and `G_*` byte offsets are gone, and
+every offset is asserted with `offset_of!`. `table_view.rs` and `query/inline.rs` read `m_table`, `m_view` and
+`m_source_table_view` through the struct. `object_store/results_notifier.rs` still has its own two offsets, and moves to
+`qp` with the notifier work.
+
+- `m_pending_not` is a `bool` now. The vector of groups is still filled with zero bytes (`emplace_back`), which is a
+  valid `false`.
+- The move constructor used to copy the bytes from `m_groups` to the end in one call. It now copies field by field,
+  which writes the same bytes.

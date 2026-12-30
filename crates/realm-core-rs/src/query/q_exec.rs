@@ -343,7 +343,7 @@ fn micros_since(t1: i64) -> i64 {
 pub unsafe extern "C-unwind" fn init(q: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        const_table_ref_check(q.add(Q_TABLE).cast());
+        const_table_ref_check((&raw mut (*qp(q)).table).cast());
         let root = root_node(q);
         if !root.is_null() {
             crate::query_engine::v_init(root, view(q).is_null());
@@ -550,7 +550,7 @@ query_aggregate_export!(aggregate_timestamp, "_ZNK5realm5Query9aggregateINS_9Tim
 unsafe fn table_deref<'a>(q: *const u8) -> &'a Table {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        Table::from_ptr(const_table_ref_deref(q.add(Q_TABLE).cast()))
+        Table::from_ptr(const_table_ref_deref((&raw mut (*qp(q)).table).cast()))
     }
 }
 
@@ -1036,7 +1036,7 @@ pub unsafe extern "C-unwind" fn validate(ret: *mut u8, q: *const u8) -> *mut u8 
             std_string_from_bytes(ret, b"");
             return ret;
         }
-        let err = q.add(Q_ERROR);
+        let err = (&raw mut (*qp(q)).error_code).cast::<u8>();
         if s_len(err) != 0 {
             std_string_from_bytes(ret, s_bytes(err));
             return ret;
@@ -1194,7 +1194,7 @@ pub unsafe extern "C-unwind" fn get_outside_versions(q: *const u8, versions: *mu
             return;
         }
         let t = table_ptr(q);
-        let keys = &mut *(q.add(Q_TABLE_KEYS) as *mut CxxVec<4>);
+        let keys = &mut (*qp(q)).table_keys;
         if keys.len() == 0 {
             keys.push(&rd::<[u8; 4]>(t, L::Table_m_key));
             let root = root_node(q);
@@ -1208,7 +1208,7 @@ pub unsafe extern "C-unwind" fn get_outside_versions(q: *const u8, versions: *mu
         if !g.is_null() {
             let n = keys.len();
             for i in 1..n {
-                let key = *((*(q.add(Q_TABLE_KEYS) as *const CxxVec<4>)).begin as *const u32).add(i);
+                let key = *((*qp(q)).table_keys.begin as *const u32).add(i);
                 let tr = group_get_table(g, key);
                 let version = allocator_get_content_version(table_ref_arrow(&tr));
                 (*versions.cast::<TableVersions>()).push(TableVersion { table: key, content_version: version });
