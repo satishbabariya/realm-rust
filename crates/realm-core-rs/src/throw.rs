@@ -1,167 +1,145 @@
-//! `throw E(code, message)` for the exception classes that add nothing to `realm::Exception`.
+//! Throws an [`Error`], with a message that is formatted as in C++.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![forbid(unsafe_code)]
 
 use core::ffi::CStr;
 
-use crate::abi::layout as L;
-use crate::cxx::PendingException;
-use crate::db::LocalString;
+pub(crate) use crate::error::Class;
+
+use crate::error::Error;
 use crate::error_codes::code;
-use crate::exceptions as e;
-use crate::to_string::with_built_string;
+use crate::to_string::with_format;
 use crate::types::Printable;
-
-/// An exception class.
-#[derive(Clone, Copy)]
-pub(crate) enum Class {
-    CrossTableLinkTarget,
-    Exception,
-    IllegalOperation,
-    InvalidArgument,
-    InvalidColumnKey,
-    InvalidEncryptionKey,
-    KeyAlreadyUsed,
-    KeyNotFound,
-    LogicError,
-    MaximumFileSizeExceeded,
-    MigrationFailed,
-    NoSuchTable,
-    ObjectAlreadyExists,
-    RuntimeError,
-    StaleAccessor,
-    TableNameInUse,
-    WrongTransactionState,
-}
-
-/// A `Class(ErrorCodes::Error, std::string_view)` constructor.
-type Constructor = unsafe extern "C-unwind" fn(*mut u8, i32, usize, *const u8);
-
-/// What it takes to throw a class: the constructor of its base, and its own vtable, type info
-/// and destructor.
-struct Parts {
-    base: Constructor,
-    vptr: *const u8,
-    type_info: *const u8,
-    destroy: unsafe extern "C" fn(*mut u8),
-}
-
-macro_rules! parts {
-    ($class:ident, $base:ident) => {
-        Parts {
-            base: e::$base,
-            vptr: crate::abi::vtable::address_point(&e::$class::VTABLE),
-            type_info: e::$class::TI.as_ptr().cast(),
-            destroy: e::$class::d1,
-        }
-    };
-}
-
-impl Class {
-    fn parts(self) -> Parts {
-        match self {
-            Class::CrossTableLinkTarget => parts!(CrossTableLinkTarget, logic_error_c1),
-            Class::Exception => parts!(Exception, exception_c1),
-            Class::IllegalOperation => parts!(IllegalOperation, logic_error_c1),
-            Class::InvalidArgument => parts!(InvalidArgument, invalid_argument_c1),
-            Class::InvalidColumnKey => parts!(InvalidColumnKey, invalid_argument_c1),
-            Class::InvalidEncryptionKey => parts!(InvalidEncryptionKey, invalid_argument_c1),
-            Class::KeyAlreadyUsed => parts!(KeyAlreadyUsed, exception_c1),
-            Class::KeyNotFound => parts!(KeyNotFound, logic_error_c1),
-            Class::LogicError => parts!(LogicError, logic_error_c1),
-            Class::MaximumFileSizeExceeded => parts!(MaximumFileSizeExceeded, runtime_error_c1),
-            Class::MigrationFailed => parts!(MigrationFailed, logic_error_c1),
-            Class::NoSuchTable => parts!(NoSuchTable, invalid_argument_c1),
-            Class::ObjectAlreadyExists => parts!(ObjectAlreadyExists, runtime_error_c1),
-            Class::RuntimeError => parts!(RuntimeError, runtime_error_c1),
-            Class::StaleAccessor => parts!(StaleAccessor, logic_error_c1),
-            Class::TableNameInUse => parts!(TableNameInUse, invalid_argument_c1),
-            Class::WrongTransactionState => parts!(WrongTransactionState, logic_error_c1),
-        }
-    }
-}
-
-/// Constructs the exception in `pending` and throws it. `free_message` runs in between.
-fn throw_pending(pending: PendingException, class: Class, code: i32, message: &[u8], free_message: impl FnOnce()) -> ! {
-    let parts = class.parts();
-    // SAFETY: the storage has the size of every class here. The parts are those of the class,
-    // whose base has all of its fields.
-    unsafe {
-        (parts.base)(pending.ptr(), code, message.len(), message.as_ptr()); // Throws
-        free_message();
-        pending.ptr().cast::<*const u8>().write(parts.vptr);
-        pending.throw(parts.type_info, parts.destroy)
-    }
-}
 
 /// `throw Class(code, message)`
 #[cold]
 pub(crate) fn throw(class: Class, code: i32, message: &[u8]) -> ! {
-    throw_pending(PendingException::new(L::Exception_SIZE), class, code, message, || ())
+    Error::new(class, code, message).throw()
 }
 
-/// `Class(code, message);`: an exception that C++ does not throw.
-pub(crate) fn make_and_drop(class: Class, code: i32, message: &[u8]) {
-    let parts = class.parts();
-    let mut storage = [0u64; L::Exception_SIZE / size_of::<u64>()];
-    let exception: *mut u8 = storage.as_mut_ptr().cast();
-    // SAFETY: as in `throw_pending`. The object stays in place until it is destroyed.
-    unsafe {
-        (parts.base)(exception, code, message.len(), message.as_ptr()); // Throws
-        exception.cast::<*const u8>().write(parts.vptr);
-        (parts.destroy)(exception);
-    }
+/// `util::format(fmt, args...)`. The format may use no more than `args`.
+pub(crate) fn format(fmt: &CStr, args: &[Printable]) -> Vec<u8> {
+    with_format(fmt, args, <[u8]>::to_vec) // Throws
 }
 
 /// `throw Class(code, util::format(fmt, args...))`. The format may use no more than `args`.
 #[cold]
 pub(crate) fn throw_format(class: Class, code: i32, fmt: &CStr, args: &[Printable]) -> ! {
-    throw_format_in(PendingException::new(L::Exception_SIZE), class, code, fmt, args)
-}
-
-/// [`throw_format`] in storage that the caller allocated before it evaluated the arguments.
-#[cold]
-pub(crate) fn throw_format_in(
-    pending: PendingException,
-    class: Class,
-    code: i32,
-    fmt: &CStr,
-    args: &[Printable],
-) -> ! {
-    // SAFETY: a `Printable` borrows what it prints. The string stays in place, and its bytes are
-    // not used after it is destroyed.
-    unsafe {
-        let mut message = LocalString::format(fmt, args); // Throws
-        let bytes: *const [u8] = message.bytes();
-        throw_pending(pending, class, code, &*bytes, || message.destroy())
-    }
+    throw(class, code, &format(fmt, args))
 }
 
 /// `throw OutOfBounds(message, ndx, len)`
 #[cold]
 pub(crate) fn throw_out_of_bounds(message: &[u8], ndx: usize, len: usize) -> ! {
-    let pending = PendingException::new(L::OutOfBounds_SIZE); // Throws
-    // SAFETY: the storage has the size of the class, and these are its type info and destructor.
-    unsafe {
-        e::out_of_bounds_c1(pending.ptr(), message.len(), message.as_ptr(), ndx, len); // Throws
-        pending.throw(e::OutOfBounds::TI.as_ptr().cast(), e::OutOfBounds::d1)
-    }
+    let args = [Printable::uint(ndx as u64), Printable::bytes(message), Printable::uint((len as u64).wrapping_sub(1))];
+    let (fmt, args) = match len {
+        0 => (c"Requested index %1 calling %2 when empty", &args[..2]),
+        _ => (c"Requested index %1 calling %2 when max is %3", &args[..]),
+    };
+    throw_format(Class::OutOfBounds, code::OutOfBounds, fmt, args)
 }
 
-/// `throw InvalidArgument(message)`.
+/// `throw InvalidArgument(message)`
 #[cold]
 pub(crate) fn throw_invalid_argument(message: &[u8]) -> ! {
     throw(Class::InvalidArgument, code::InvalidArgument, message)
 }
 
-/// `throw InvalidArgument(message)`, where `build` makes the message.
-///
-/// # Safety
-/// `build` must construct a `std::string` at its argument.
+/// Throws an error of a class that is not a `realm::Exception`.
 #[cold]
-pub(crate) unsafe fn throw_invalid_argument_built(build: impl FnOnce(*mut u8)) -> ! {
-    // SAFETY: same contract.
-    let message = unsafe { with_built_string(|string| build(string.cast()), |message| message.to_vec()) }; // Throws
-    throw_invalid_argument(&message)
+pub(crate) fn throw_foreign(class: Class, message: &[u8]) -> ! {
+    Error::foreign(class, message).throw()
+}
+
+/// `throw std::bad_alloc()`
+#[cold]
+pub(crate) fn throw_bad_alloc() -> ! {
+    throw_foreign(Class::StdBadAlloc, b"std::bad_alloc")
+}
+
+/// `std::__throw_length_error(message)`
+#[cold]
+pub(crate) fn throw_length_error(message: &[u8]) -> ! {
+    throw_foreign(Class::StdLogicError, message)
+}
+
+/// `std::__throw_out_of_range_fmt(...)`. The format is for `util::format`.
+#[cold]
+pub(crate) fn throw_out_of_range(fmt: &CStr, ndx: usize, len: usize) -> ! {
+    throw_foreign(Class::StdOutOfRange, &format(fmt, &[ndx, len].map(|value| Printable::uint(value as u64))))
+}
+
+/// `throw std::runtime_error(message)`
+#[cold]
+pub(crate) fn throw_runtime_error(message: &[u8]) -> ! {
+    throw_foreign(Class::StdRuntimeError, message)
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+
+/// `throw FileAccessError(code, message, path, errno)`
+#[cold]
+pub(crate) fn throw_file_access_error(code: i32, message: &[u8], path: &[u8], errno: i32) -> ! {
+    Error::file(Class::FileAccessError, code, message, path, errno).throw()
+}
+
+/// `throw InvalidDatabase(message, path)`
+#[cold]
+pub(crate) fn throw_invalid_database(message: &[u8], path: &[u8]) -> ! {
+    let message = if path.is_empty() {
+        [b"Failed to memory buffer:", message].concat()
+    } else {
+        format(c"Failed to open Realm file at path '%1': %2", &[path, message].map(Printable::bytes))
+    };
+    Error::file(Class::InvalidDatabase, code::InvalidDatabase, message, path, 0).throw()
+}
+
+/// `throw OutOfDiskSpace(message)`
+#[cold]
+pub(crate) fn throw_out_of_disk_space(message: &[u8]) -> ! {
+    throw(Class::OutOfDiskSpace, code::OutOfDiskSpace, message)
+}
+
+/// `throw IncompatibleLockFile(path, message)`
+#[cold]
+pub(crate) fn throw_incompatible_lock_file(path: &[u8], message: &[u8]) -> ! {
+    let fmt = c"Realm file '%1' is currently open in another process which cannot share access with this \
+                process. This could either be due to the existing process being a different architecture or due \
+                to the existing process using an incompatible version of Realm. If the other process is Realm \
+                Studio, you may need to update it (or update Realm if your Studio version is too new), and if \
+                using an iOS simulator, make sure that you are using a 64-bit simulator. Underlying problem: %2";
+    let message = format(fmt, &[path, message].map(Printable::bytes));
+    Error::file(Class::IncompatibleLockFile, code::IncompatibleLockFile, message, path, 0).throw()
+}
+
+/// `throw IncompatibleHistories(message, path)`
+#[cold]
+pub(crate) fn throw_incompatible_histories(message: &[u8], path: &[u8]) -> ! {
+    let suffix = b" Synchronized Realms cannot be opened in non-sync mode, and vice versa.";
+    let message = [message, suffix].concat();
+    Error::file(Class::IncompatibleHistories, code::IncompatibleHistories, message, path, 0).throw()
+}
+
+/// `throw UnsupportedFileFormatVersion(version)`
+#[cold]
+pub(crate) fn throw_unsupported_file_format_version(version: i32) -> ! {
+    let fmt = c"Database has an unsupported version (%1) and cannot be upgraded";
+    let class = Class::UnsupportedFileFormatVersion;
+    throw_format(class, code::UnsupportedFileFormatVersion, fmt, &[Printable::int(version.into())])
+}
+
+/// `throw FileFormatUpgradeRequired(path)`
+#[cold]
+pub(crate) fn throw_file_format_upgrade_required(path: &[u8]) -> ! {
+    let message = b"Database upgrade required but prohibited.";
+    Error::file(Class::FileFormatUpgradeRequired, code::FileFormatUpgradeRequired, message, path, 0).throw()
+}
+
+/// `throw DB::BadVersion(version)`
+#[cold]
+pub(crate) fn throw_db_bad_version(version: u64) -> ! {
+    let fmt = c"Unable to lock version %1 as it does not exist or has been cleaned up.";
+    throw_format(Class::BadVersion, code::BadVersion, fmt, &[Printable::uint(version)])
 }

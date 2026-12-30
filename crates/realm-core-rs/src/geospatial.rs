@@ -12,15 +12,17 @@ mod s2_logger;
 
 pub(crate) use self::s2_logger::release_loggers;
 
+use crate::throw::{Class, throw_foreign};
 use core::cell::UnsafeCell;
 use core::ffi::CStr;
 use core::mem::{offset_of, ManuallyDrop, MaybeUninit};
 
 use s2::{PolygonBox, Region, S2Loop, S2Point, S2Polygon};
 
+use crate::error::noexcept;
 use crate::abi::layout as L;
 use crate::collection_parent::elem::F64;
-use crate::cxx::{noexcept, with_string};
+use crate::cxx::with_string;
 use crate::error_codes::code;
 use crate::libstdcxx::{CxxBox, LocalVec, Movable, StdString, StdVec};
 use crate::lst::Lst;
@@ -305,12 +307,7 @@ impl Geospatial {
 
     /// The value. Throws `mpark::bad_variant_access` if the variant has lost it.
     fn visit(&self) -> Shape<'_> {
-        extern "C-unwind" {
-            #[link_name = "_ZN5mpark24throw_bad_variant_accessEv"]
-            fn throw_bad_variant_access() -> !;
-        }
-        // SAFETY: this only throws.
-        self.shape().unwrap_or_else(|| unsafe { throw_bad_variant_access() }) // Throws
+        self.shape().unwrap_or_else(|| throw_foreign(Class::StdException, b"bad_variant_access")) // Throws
     }
 
     /// `to_string()`

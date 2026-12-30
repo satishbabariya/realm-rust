@@ -13,7 +13,8 @@ use core::ffi::{c_char, CStr};
 use core::mem::MaybeUninit;
 
 use crate::abi::layout as L;
-use crate::cxx::{try_catch_all, with_string};
+use crate::cxx::with_string;
+use crate::error::attempt;
 use crate::file::{
     file_copy, file_exists, file_move, file_remove, file_try_remove, get_file_pos, get_free_space,
     get_size_static_path, last_write_time, File,
@@ -131,7 +132,7 @@ impl<'a> BackupHandler<'a> {
     pub(crate) fn delete_old_backups(&self) {
         let now = now();
         for version in VERSIONS_TO_DELETE {
-            try_catch_all(|| {
+            _ = attempt(|| {
                 self.with_backup(version, |name| {
                     // Throws
                     if !file_exists(name) {
@@ -162,7 +163,7 @@ impl<'a> BackupHandler<'a> {
             return;
         }
         let mut insufficient = false;
-        try_catch_all(|| {
+        _ = attempt(|| {
             let free = get_free_space(self.path); // Throws
             if free < get_size_static_path(self.path).wrapping_mul(2) {
                 self.log(L::LogLevel_error, c"%1 : Insufficient free space for backup: %2", name, None); // Throws
@@ -174,13 +175,13 @@ impl<'a> BackupHandler<'a> {
         }
         self.log(L::LogLevel_info, c"%1 : Creating backup: %2", name, None); // Throws
         with_string(&[name.as_bytes(), b".part"].concat(), |part| {
-            let failed = try_catch_all(|| {
+            let copied = attempt(|| {
                 file_copy(self.path, part, 1); // Throws
                 file_move(part, name); // Throws
                 self.log(L::LogLevel_info, c"%1 : Completed backup: %2", name, None); // Throws
             });
-            if failed {
-                try_catch_all(|| {
+            if copied.is_err() {
+                _ = attempt(|| {
                     file_try_remove(part); // Throws
                     file_try_remove(name); // Throws
                 });

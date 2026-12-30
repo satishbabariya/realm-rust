@@ -9,7 +9,6 @@ use crate::collection::base::{Aggregate, CollectionBase, CollectionBaseImpl, Lis
 use crate::collection::unresolved::{is_unresolved, Unresolved};
 use crate::collection::{check_for_last_unresolved, out_of_bounds};
 use crate::collection_parent::elem::Elem;
-use crate::cxx::PendingException;
 use crate::error_codes::code;
 use crate::libstdcxx::StdVec;
 use crate::obj::Obj;
@@ -17,7 +16,7 @@ use crate::obj_list::{ObjListClass, ObjListPart};
 use crate::table::objects::{batch_erase_rows, create_linked_object, create_object, get_class_name};
 use crate::table::Table;
 use crate::terminate::terminate;
-use crate::throw::{throw_format_in, Class};
+use crate::throw::{throw_format, Class};
 use crate::to_string::{string_printable, OStream};
 use crate::types::{data_type, FunctionRef, Mixed, ObjLink, TableRef};
 
@@ -139,11 +138,10 @@ impl LnkLst {
         if key == NULL_KEY || !self.with_target_table(|table| table.table_type() == L::Table_Type_Embedded) {
             return;
         }
-        let pending = PendingException::new(L::Exception_SIZE);
         let property = string_printable(self.property_name()); // Throws
         let names = [string_printable(get_class_name(self.list.base().checked_table())), property]; // Throws
         let message = c"Cannot insert an already managed object into list of embedded objects '%1.%2'";
-        throw_format_in(pending, Class::IllegalOperation, code::IllegalOperation, message, &names)
+        throw_format(Class::IllegalOperation, code::IllegalOperation, message, &names)
     }
 
     /// `set(ndx, key)`: gives the old key.

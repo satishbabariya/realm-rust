@@ -8,7 +8,8 @@
 use core::ffi::{c_char, c_void, CStr};
 use std::sync::Once;
 
-use crate::cxx::noexcept;
+use super::user_code;
+use crate::error::noexcept;
 use crate::logger::{default_logger, set_default_level, set_default_logger, LogCategory, Logger};
 
 /// `realm_free_userdata_func_t`
@@ -31,7 +32,7 @@ unsafe impl Sync for UserCallback {}
 impl UserCallback {
     fn call(&self, category: &CStr, level: i32, message: &CStr) {
         // SAFETY: the user promises that the function can be called with the data. The strings live during it.
-        unsafe { (self.callback)(self.userdata, category.as_ptr(), level, message.as_ptr()) } // Throws
+        user_code::call(|| unsafe { (self.callback)(self.userdata, category.as_ptr(), level, message.as_ptr()) }) // Throws
     }
 }
 
@@ -39,7 +40,7 @@ impl Drop for UserCallback {
     fn drop(&mut self) {
         if let Some(free) = self.free.filter(|_| !self.userdata.is_null()) {
             // SAFETY: the user promises that the function can be called with the data, and this does it once.
-            unsafe { free(self.userdata) }
+            noexcept(|| unsafe { free(self.userdata) })
         }
     }
 }

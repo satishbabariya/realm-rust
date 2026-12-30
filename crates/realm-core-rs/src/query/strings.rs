@@ -315,10 +315,12 @@ pub(crate) unsafe fn take_case_maps(this: *mut u8, v: StringData, ucase: usize, 
 ///
 /// `v` is null with size 0, or a readable byte range.
 unsafe fn throw_invalid_argument_utf8(v: StringData) -> ! {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        crate::throw::throw_invalid_argument_built(|m| malformed_utf8_message(m, v))
-    }
+    let build = |message: *mut crate::libstdcxx::StdString| {
+        // SAFETY: the caller guarantees `v`, and there is room for the message.
+        unsafe { malformed_utf8_message(message.cast(), v) } // Throws
+    };
+    // SAFETY: this constructs the string.
+    unsafe { crate::to_string::with_built_string(build, |message| crate::throw::throw_invalid_argument(message)) }
 }
 
 /// # Safety

@@ -8,6 +8,8 @@
 //! spells out the combinations that resolve to a node; everything else throws
 //! after `check_column`, as in the oracle.
 
+use crate::throw::{Class, throw};
+use crate::error::catch;
 use crate::table::Table;
 use super::exports::*;
 use super::inline::{rd, wr};
@@ -31,7 +33,6 @@ use super::hset::OptI64;
 use super::links_to::{links_to_node_base_c2, lt_construct_vt, LT_SIZE};
 use super::mixed_node::{mn_construct, MN_SIZE};
 use super::strings::{sc_construct, si_construct, sn_construct, SC_SIZE, SI_SIZE, SN_SIZE};
-use crate::exceptions::logic_error_c1 as logic_error_ctor;
 use crate::query_engine::expression_node_c1;
 use crate::query_engine::strings::string_node_equal_c1 as string_node_equal_list_c1;
 use crate::query_expression::link_map::link_map_copy_c1 as link_map_copy;
@@ -40,10 +41,6 @@ use crate::query_engine::strings::string_node_fulltext_c1;
 use crate::table::columns::get_link_target as table_get_link_target;
 
 extern "C" {
-    #[link_name = "_ZTIN5realm10LogicErrorE"]
-    static TYPEINFO_LOGIC_ERROR: u8;
-    #[link_name = "_ZN5realm10LogicErrorD1Ev"]
-    fn logic_error_dtor(this: *mut u8);
     #[link_name = "_ZTVN5realm15FalseExpressionE"]
     static FALSE_EXPRESSION_VTABLE: [usize; 0];
 }
@@ -159,14 +156,7 @@ pub(crate) enum V {
 /// `throw_type_mismatch_error()`
 #[cold]
 pub(crate) fn throw_type_mismatch() -> ! {
-    let msg = b"Could not build query";
-    let pe = crate::cxx::PendingException::new(L::LogicError_SIZE);
-    // SAFETY: `pe` is storage for a `LogicError`; `msg` is a readable byte
-    // range; the typeinfo and destructor match the constructed object.
-    unsafe {
-        logic_error_ctor(pe.ptr(), ERROR_TYPE_MISMATCH, msg.len(), msg.as_ptr());
-        pe.throw(&raw const TYPEINFO_LOGIC_ERROR, logic_error_dtor)
-    }
+    throw(Class::LogicError, ERROR_TYPE_MISMATCH, b"Could not build query")
 }
 
 /// `new Node(args...)`: `operator new`, then the constructor; the block is
@@ -978,7 +968,7 @@ pub unsafe extern "C-unwind" fn query_in(q: *mut u8, col: i64, begin: *const Mix
         let ty = col_type(col);
         let mut node = NodeSlot(core::ptr::null_mut());
         let mut returned = false;
-        let caught = crate::cxx::try_catch_invalid_argument(|| {
+        let caught = catch(Class::InvalidArgument, || {
             if begin == end {
                 node.0 = make_unique_false_expression_node();
             } else if ty == COL_UUID {
@@ -1029,7 +1019,7 @@ pub unsafe extern "C-unwind" fn query_in(q: *mut u8, col: i64, begin: *const Mix
         if returned {
             return q;
         }
-        if caught {
+        if caught.is_err() {
             // A node built before the throw is gone with its unwinding; a
             // `make_unique` temporary never reached `node`.
             let old = node.0;

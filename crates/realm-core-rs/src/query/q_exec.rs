@@ -8,7 +8,7 @@
 
 use crate::logger::{level, LogCategory, Logger};
 use crate::table::Table;
-use super::catch::{catch_exception, exception_what};
+use crate::error::{catch, Class};
 use super::inline::{rd, vslot, wr};
 use crate::table_view::{table_view_from_query, TvRet};
 use super::q::*;
@@ -1007,19 +1007,11 @@ pub unsafe extern "C-unwind" fn get_description(ret: *mut u8, q: *const u8) -> *
 pub unsafe extern "C" fn get_description_safe(ret: *mut u8, q: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let caught = catch_exception(
-            || {
-                get_description(ret, q);
-            },
-            |e| {
-                if let Some(logger) = logger_of(q) {
-                    let what = core::ffi::CStr::from_ptr(exception_what(e).cast());
-                    logger.log_format(logger.category(), level::WARN, c"Query::get_description() failed: '%1'", &[p_bytes(what.to_bytes())]);
-                }
-                false
-            },
-        );
-        if caught {
+        if let Err(error) = catch(Class::Exception, || get_description(ret, q)) {
+            if let Some(logger) = logger_of(q) {
+                let args = [p_bytes(error.what())];
+                logger.log_format(logger.category(), level::WARN, c"Query::get_description() failed: '%1'", &args);
+            }
             std_string_from_bytes(ret, b"Unknown Query");
         }
         ret

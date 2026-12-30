@@ -6,11 +6,11 @@
 //! that the index has for them. Strings and values must be readable, and not in a node that
 //! the function changes.
 
+use crate::error_codes::code;
+use crate::throw::{Class, throw_format};
 use super::find::{find_end, find_start};
 use super::*;
-use crate::cxx::PendingException;
-use crate::db::{p_uint, LocalString};
-use crate::exceptions::{logic_error_c1, LogicError};
+use crate::db::{p_uint};
 
 /// `Array::lower_bound_int(value)`: the first index whose element is
 /// `>= value` (the array is sorted).
@@ -414,19 +414,9 @@ impl StringIndex {
 /// length %1 exceeds maximum string length of %2.", len, max))`
 #[cold]
 fn throw_limit_exceeded(len: usize) -> ! {
-    let exception = PendingException::new(L::Exception_SIZE);
-    // SAFETY: the format has two arguments. The exception is constructed in storage of its size.
-    unsafe {
-        let mut message = LocalString::format(
-            c"String of length %1 exceeds maximum string length of %2.",
-            &[p_uint(len as u64), p_uint(S_MAX_OFFSET as u64)],
-        ); // Throws
-        let bytes = message.bytes();
-        let code = crate::error_codes::code::LimitExceeded;
-        logic_error_c1(exception.ptr(), code, bytes.len(), bytes.as_ptr()); // Throws
-        message.destroy();
-        exception.throw(LogicError::TI.as_ptr().cast(), LogicError::d1)
-    }
+    let args = [p_uint(len as u64), p_uint(S_MAX_OFFSET as u64)];
+    let fmt = c"String of length %1 exceeds maximum string length of %2.";
+    throw_format(Class::LogicError, code::LimitExceeded, fmt, &args)
 }
 
 /// A two-element sorted list of object keys (`Array row_list(alloc);

@@ -15,8 +15,8 @@
 //! db.o is the first archive member to emit several comdats (the
 //! `IncompatibleLockFile` / `IncompatibleHistories` / `FileFormatUpgradeRequired`
 //! / `DB::BadVersion` exception classes, the `DBLogger` class, the
-//! `make_shared<DB>` control block, ...): those are defined here or in
-//! `exceptions.rs`.
+//! `make_shared<DB>` control block, ...): the errors are
+//! [`crate::error::Error`] now.
 //!
 //! Release build: `REALM_ASSERT[_3]` compile to nothing; `REALM_ASSERT_RELEASE`
 //! and `REALM_UNREACHABLE` call `util::terminate`. Simulated failures are
@@ -35,10 +35,11 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 use std::sync::{Arc, OnceLock, PoisonError, Weak};
 
+use crate::error::noexcept;
 use crate::abi::layout as L;
 use crate::abi::vtable::{address_point, Slot};
 use crate::alloc_slab::SlabAlloc;
-use crate::cxx::{noexcept, OnDrop, OnUnwind, PendingException};
+use crate::cxx::{OnDrop, OnUnwind};
 use crate::error_codes::code;
 use crate::file::{file_try_remove, rw_lock, try_remove_dir_recursive, File, MapBase};
 use crate::interprocess_condvar::InterprocessCondVar;
@@ -47,7 +48,7 @@ use crate::logger::{LogCategory, Logger};
 use crate::mutex::{InterprocessMutex, Mutex};
 use crate::replication::Replication;
 use crate::serializer::s_bytes;
-use crate::throw::Class;
+use crate::throw::{Class, throw_foreign};
 use crate::to_string::with_built;
 use crate::transaction::{close as transaction_close, initialize_replication, Stage, Transaction};
 pub(crate) use crate::types::Printable;
@@ -301,20 +302,7 @@ impl Db {
 
 #[cold]
 fn throw_bad_weak_ptr() -> ! {
-    extern "C" {
-        #[link_name = "_ZTISt12bad_weak_ptr"]
-        static BAD_WEAK_PTR_TI: [u8; 0];
-        #[link_name = "_ZTVSt12bad_weak_ptr"]
-        static BAD_WEAK_PTR_VTABLE: [*const u8; 0];
-        #[link_name = "_ZNSt12bad_weak_ptrD1Ev"]
-        fn bad_weak_ptr_d1(p: *mut u8);
-    }
-    let exception = PendingException::new(size_of::<*const u8>());
-    // SAFETY: the class has only the vptr.
-    unsafe {
-        exception.ptr().cast::<*const u8>().write((&raw const BAD_WEAK_PTR_VTABLE).cast::<u8>().add(16));
-        exception.throw((&raw const BAD_WEAK_PTR_TI).cast(), bad_weak_ptr_d1)
-    }
+    throw_foreign(Class::StdException, b"bad_weak_ptr")
 }
 
 // ---------------------------------------------------------------------------
@@ -407,11 +395,6 @@ impl LocalString {
     pub(crate) fn concat(lhs: &[u8], rhs: &[u8]) -> Self {
         // SAFETY: this constructs the string.
         unsafe { Self::with(|p| s_concat(p, lhs, rhs)) } // Throws
-    }
-    /// `util::format(fmt, values...)`
-    pub(crate) fn format(fmt: &CStr, values: &[Printable]) -> Self {
-        // SAFETY: this constructs the string.
-        unsafe { Self::with(|p| format_into(p, fmt, values)) } // Throws
     }
     /// A string built by `f` into uninitialized storage.
     ///

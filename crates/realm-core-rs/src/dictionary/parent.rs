@@ -5,7 +5,7 @@ use super::{string_bytes, throw_stale, Dictionary};
 use crate::collection::base::{
     Aggregate, CollectionBase, CollectionBaseImpl, CollectionParent, CollectionPtr, CollectionType, UpdateStatus,
 };
-use crate::cxx::noexcept;
+use crate::error::noexcept;
 use crate::libstdcxx::LocalVec;
 use crate::obj::Obj;
 use crate::path_element::{FullPath, Path, PathElement};

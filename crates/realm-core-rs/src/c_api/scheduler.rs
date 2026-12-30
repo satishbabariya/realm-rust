@@ -9,8 +9,8 @@ use core::ptr::null;
 use std::sync::Arc;
 
 use super::handle::{handle_clone, handle_content, handle_equals, Handle};
-use super::wrap_err;
-use crate::cxx::noexcept;
+use super::{user_code, wrap_err};
+use crate::error::noexcept;
 use crate::object_store::scheduler::{make_default, Scheduler, Work, WorkQueue};
 
 /// `realm_free_userdata_func_t`
@@ -66,7 +66,7 @@ impl Scheduler for UserScheduler {
         if let Some(notify) = self.notify {
             self.queue.push(function);
             // SAFETY: the user gave the function together with the data. The queue lives as long as the scheduler.
-            unsafe { notify(self.userdata, &self.queue) } // Throws
+            user_code::call(|| unsafe { notify(self.userdata, &self.queue) }) // Throws
         }
     }
 

@@ -39,6 +39,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::throw::{throw_file_access_error, throw_out_of_disk_space};
 use core::cell::Cell;
 use core::ffi::{c_char, CStr};
 use core::mem::offset_of;
@@ -46,17 +47,13 @@ use core::ptr::null_mut;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use crate::error::{attempt, noexcept};
 use crate::abi::layout as L;
-use crate::abi::vtable::{si_class_type_info, Slot};
 use crate::basic_system_errors::make_error_code as make_basic_error_code;
-use crate::cxx::{noexcept, operator_delete, try_catch_all, with_object_mut, with_string, OnUnwind, StdStringObj};
+use crate::cxx::{with_object_mut, with_string, OnUnwind, StdStringObj};
 use crate::db::WriteMonitor;
 use crate::encrypted_file_mapping::{
     data_size_to_encrypted_size, encrypted_size_to_data_size, EncryptedFile, EncryptedFileMapping,
-};
-use crate::exceptions::{
-    construct_file_error, exception_what, file_access_error_d2, throw_file_access_error, throw_new,
-    throw_out_of_disk_space, FileAccessError, FileError,
 };
 use crate::file_mapper::{
     construct_message, mmap_export, mmap_fixed, msync_export, munmap_export, throw_system_error, FileAttributes,
@@ -223,45 +220,6 @@ fn failure_code(err: i32, denied: &[i32]) -> i32 {
         L::ErrorCodes_PermissionDenied
     } else {
         L::ErrorCodes_FileOperationFailed
-    }
-}
-
-// --- the anonymous `Exists` class ------------------------------------------------
-
-/// `typeid(Exists).name()`: a local type, so the name starts with `*` (typeinfos compare by
-/// address).
-static EXISTS_TI: [Slot; 3] = si_class_type_info(
-    c"*N5realm4util12_GLOBAL__N_16ExistsE".to_bytes_with_nul(),
-    FileAccessError::TI.as_ptr().cast(),
-);
-
-static EXISTS_VTABLE: [Slot; 5] = [
-    Slot(core::ptr::null()),
-    Slot(EXISTS_TI.as_ptr().cast()),
-    Slot(file_access_error_d2 as *const u8),
-    Slot(exists_d0 as *const u8),
-    Slot(exception_what as *const u8),
-];
-
-/// # Safety
-/// `this` must be an `Exists` from `new` that is not used again.
-unsafe extern "C" fn exists_d0(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe {
-        file_access_error_d2(this);
-        operator_delete(this, L::FileAccessError_SIZE);
-    }
-}
-
-/// `throw Exists(msg, path)`
-#[cold]
-fn throw_exists(msg: &[u8], path: &[u8]) -> ! {
-    let code = L::ErrorCodes_FileAlreadyExists;
-    // SAFETY: this constructs the class, which adds nothing to its base class.
-    unsafe {
-        throw_new::<FileError>(&EXISTS_TI, file_access_error_d2, |this| {
-            construct_file_error(this, &EXISTS_VTABLE, code, msg, path, 0); // Throws
-        })
     }
 }
 
@@ -567,7 +525,7 @@ fn throw_open_error(path: &[u8], err: i32, create: i32) -> ! {
             }
             L::ErrorCodes_FileNotFound
         }
-        L::EEXIST => throw_exists(msg.string().as_bytes(), path),
+        L::EEXIST => throw_file_access_error(L::ErrorCodes_FileAlreadyExists, msg.string().as_bytes(), path, 0),
         L::ENOTDIR => {
             replace(&mut msg, c"Failed to open file at path '%1': parent path is not a directory", path); // Throws
             L::ErrorCodes_FileOperationFailed
@@ -1153,13 +1111,9 @@ impl MapBase {
             return true;
         }
         let offset = self.offset.wrapping_add(self.size as u64);
-        let mut mapped = false;
-        let caught = try_catch_all(|| {
-            // SAFETY: the pages are reserved for this, and nothing uses them yet.
-            let addr = unsafe { mmap_fixed(self.fd, start, extension, self.access_mode, offset) }; // Throws
-            mapped = addr == start;
-        });
-        if caught || !mapped {
+        // SAFETY: the pages are reserved for this, and nothing uses them yet.
+        let mapped = attempt(|| unsafe { mmap_fixed(self.fd, start, extension, self.access_mode, offset) });
+        if !mapped.is_ok_and(|addr| addr == start) {
             return false;
         }
         self.size = size;

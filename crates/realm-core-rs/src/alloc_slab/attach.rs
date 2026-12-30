@@ -1,5 +1,7 @@
 //! Attaching the allocator to a file, a buffer or memory.
 
+use crate::error::catch;
+use crate::throw::{Class, throw_file_access_error, throw_foreign};
 use core::mem::offset_of;
 use core::ptr::{null, null_mut};
 use std::sync::Arc;
@@ -9,11 +11,9 @@ use super::header::{
 };
 use super::{align_to_section, AttachMode, FreeSpace, SlabAlloc};
 use crate::abi::layout as L;
-use crate::catch::{catch, FileAccessError, InvalidDatabase};
-use crate::cxx::{OnDrop, PendingException, StdStringObj};
+use crate::cxx::{OnDrop, StdStringObj};
 use crate::db::WriteMonitor;
 use crate::error_codes::code;
-use crate::exceptions::throw_file_access_error;
 use crate::file::{
     file_sync, format_errno_into, get_size, page_size, prealloc, resize, set_encryption_key, File,
 };
@@ -73,10 +73,7 @@ impl Config {
 /// `throw SlabAlloc::Retry()`
 #[cold]
 fn throw_retry() -> ! {
-    /// The class has no members.
-    unsafe extern "C" fn destroy(_: *mut u8) {}
-    // SAFETY: an object without members needs no constructor.
-    unsafe { PendingException::new(1).throw(super::TI_RETRY.as_ptr().cast(), destroy) }
+    throw_foreign(Class::Retry, b"")
 }
 
 /// `throw FileAccessError(..)` for one that says why the file can't be opened.
@@ -120,7 +117,7 @@ impl SlabAlloc {
             if size == 0 && physical_size != 0 {
                 config.clear_file = true;
             } else if size > 0 {
-                let is_invalid = catch::<InvalidDatabase>(|| _ = read_header(size), |_| ()); // Throws
+                let is_invalid = catch(Class::InvalidDatabase, || read_header(size)).is_err(); // Throws
                 config.clear_file |= is_invalid;
             }
         }
@@ -173,10 +170,10 @@ impl SlabAlloc {
         let create = if may_create { L::File_create_Auto } else { L::File_create_Never };
         // SAFETY: nothing uses a file that is not open.
         let file: &mut File = unsafe { &mut *self.file.get() };
-        catch::<FileAccessError>(
-            || file.open(path.c_str().to_bytes(), access, create, 0), // Throws
-            |e| throw_open_failed(path, config.read_only, e.file_error()),
-        ); // Throws
+        // Throws
+        if let Err(error) = catch(Class::FileAccessError, || file.open(path.c_str().to_bytes(), access, create, 0)) {
+            throw_open_failed(path, config.read_only, (error.code(), error.errno()))
+        }
     }
 
     /// `align_filesize_for_mmap(top_ref, config)`: true if the size of the file changed, so that it

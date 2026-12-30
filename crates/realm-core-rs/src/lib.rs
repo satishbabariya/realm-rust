@@ -26,8 +26,6 @@ mod cxx;
 #[cfg(not(test))]
 pub(crate) mod basic_array;
 #[cfg(not(test))]
-pub(crate) mod catch;
-#[cfg(not(test))]
 pub(crate) mod unique_function;
 pub(crate) mod callback_registry;
 pub(crate) mod shared_cell;
@@ -119,8 +117,6 @@ pub(crate) mod backup_restore;
 #[cfg(not(test))]
 pub(crate) mod time;
 #[cfg(not(test))]
-pub(crate) mod demangle;
-#[cfg(not(test))]
 pub(crate) mod basic_system_errors;
 #[cfg(not(test))]
 pub(crate) mod memory_stream;
@@ -133,16 +129,12 @@ pub(crate) mod terminate;
 #[cfg(not(test))]
 pub(crate) mod backtrace;
 #[cfg(not(test))]
-pub(crate) mod util_exception;
-#[cfg(not(test))]
 pub(crate) mod sha_crypto;
 #[cfg(not(test))]
 pub(crate) mod column_binary;
 #[cfg(not(test))]
 pub(crate) mod global_key;
-#[cfg(not(test))]
-pub(crate) mod exceptions;
-#[cfg(not(test))]
+mod error;
 pub(crate) mod error_codes;
 #[cfg(not(test))]
 mod throw;

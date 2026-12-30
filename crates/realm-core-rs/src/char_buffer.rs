@@ -13,7 +13,7 @@ extern "C" {
 }
 
 /// `std::unique_ptr<char[]>`: null or an array from `operator new[]`, freed when
-/// dropped, also while a C++ exception unwinds.
+/// dropped, also while an error unwinds.
 #[repr(transparent)]
 pub struct CharArray(*mut u8);
 

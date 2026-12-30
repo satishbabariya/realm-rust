@@ -17,7 +17,8 @@ use crate::abi::layout as L;
 use crate::bplustree::TreeRef;
 use crate::bpt::{construct_tree, Bpt, Tree};
 use crate::collection_parent::set_t::Pair;
-use crate::cxx::{operator_delete, operator_new, try_catch_all};
+use crate::cxx::{operator_delete, operator_new};
+use crate::error::attempt;
 use crate::db::p_bytes;
 use crate::dictionary::Dictionary;
 use crate::error_codes::code;
@@ -539,23 +540,22 @@ impl CollectionBaseImpl {
     /// `is_attached()`: whether the owner has a place for the collection. This does not throw.
     pub(crate) fn is_attached(&self) -> bool {
         let Some(parent) = self.try_parent() else { return false };
-        let mut attached = false;
-        try_catch_all(|| {
+        attempt(|| {
             let status = parent.update_if_needed(); // Throws
             if status == UpdateStatus::Updated {
                 // The next access must read the collection.
                 self.content_version.set(0);
             }
-            attached = status != UpdateStatus::Detached && parent.has_collection(self.index, self.kind);
-        });
-        attached
+            status != UpdateStatus::Detached && parent.has_collection(self.index, self.kind)
+        })
+        .unwrap_or(false)
     }
 
     /// `has_changed()`: whether the content is another than at the last call. `update` is the
     /// `update_if_needed()` of the class. This does not throw.
     pub(crate) fn has_changed(&self, update: impl FnOnce()) -> bool {
-        // If the update throws, the answer is no. `try_catch_all` is true if it caught one.
-        !try_catch_all(update) && {
+        // If the update throws, the answer is no.
+        attempt(update).is_ok() && {
             let version = self.content_version.get();
             self.last_content_version.replace(version) != version
         }

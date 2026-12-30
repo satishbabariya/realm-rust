@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
-use crate::cxx::noexcept;
+use crate::error::noexcept;
 use crate::db::{durability, WriteMonitor};
 use crate::file::{get_size, File, MapBase};
 use crate::libstdcxx::{CxxBox, Movable, OwnedVec, StdVec};

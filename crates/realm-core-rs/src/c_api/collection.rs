@@ -12,11 +12,11 @@ use core::ptr::null;
 
 use super::handle::{handle_content, Handle};
 use super::handles::{
-    realm_rs_h_wrapc_clone, RealmHandle, WrapC, TI_WRAPC, WRAPC_COOKIE,
+    realm_rs_h_wrapc_clone, RealmHandle, WrapC, TI_WRAPC,
 };
 use super::wrap_err;
 use crate::abi::vtable::{address_point, si_class_type_info, Slot};
-use crate::catch::{catch, catchable};
+use crate::error::attempt;
 use crate::error_codes::code;
 use crate::object_store::collection::{Accessor, Collection};
 use crate::object_store::thread_safe_reference::CollectionReference;
@@ -55,7 +55,7 @@ static HANDLE_VTABLE: [Slot; 8] = [
 
 impl<T: Accessor> CollectionHandle<T> {
     pub(super) fn new(value: T) -> Box<Self> {
-        Box::new(CollectionHandle { base: WrapC { vptr: address_point(&HANDLE_VTABLE), cookie: WRAPC_COOKIE }, value })
+        Box::new(CollectionHandle { base: WrapC::new(address_point(&HANDLE_VTABLE)), value })
     }
 }
 
@@ -73,7 +73,7 @@ extern "C-unwind" fn handle_delete(this: Box<CollectionHandle<Collection>>) {
 }
 
 extern "C-unwind" fn handle_clone(this: &CollectionHandle<Collection>) -> Box<CollectionHandle<Collection>> {
-    Box::new(CollectionHandle { base: WrapC { ..this.base }, value: this.value.clone() })
+    Box::new(CollectionHandle { base: WrapC::new(this.base.vptr), value: this.value.clone() })
 }
 
 extern "C-unwind" fn handle_is_frozen(this: &CollectionHandle<Collection>) -> bool {
@@ -122,21 +122,14 @@ pub(super) fn from_reference<T: Accessor>(
 // What the entry points have in common
 // ---------------------------------------------------------------------------
 
-catchable! {
-    /// `realm::NoSuchTable`
-    struct NoSuchTable => realm_rs_capi_catch_no_such_table, "_ZTIN5realm11NoSuchTableE"
-}
-catchable! {
-    /// `realm::KeyNotFound`
-    struct KeyNotFound => realm_rs_capi_catch_key_not_found, "_ZTIN5realm11KeyNotFoundE"
-}
-
 /// `try { f(); } catch (NoSuchTable&) {...} catch (KeyNotFound&) {...}`, as in every
 /// `realm_*_resolve_in`: whether `f` threw one of these.
 pub(super) fn catch_resolve_errors(f: impl FnOnce()) -> bool {
-    let mut no_table = false;
-    let no_key = catch::<KeyNotFound>(|| no_table = catch::<NoSuchTable>(f, |_| ()), |_| ());
-    no_key || no_table
+    let Err(error) = attempt(f) else { return false };
+    if !error.is_a(Class::KeyNotFound) && !error.is_a(Class::NoSuchTable) {
+        error.throw() // Throws
+    }
+    true
 }
 
 /// `realm_*_resolve_in()`: the collection in another realm, or null if it is not there.

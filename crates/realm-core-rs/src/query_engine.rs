@@ -325,11 +325,6 @@ pub(crate) fn table_alloc(table: *const u8) -> *const u8 {
     table
 }
 
-extern "C-unwind" {
-    #[link_name = "_ZSt24__throw_out_of_range_fmtPKcz"]
-    pub(crate) fn throw_out_of_range_fmt(fmt: *const u8, ...) -> !;
-}
-
 /// `IndexType::General`
 pub(crate) const INDEX_TYPE_GENERAL: i32 = 1;
 
@@ -539,15 +534,6 @@ pub(crate) unsafe fn gather_children(node: *mut u8, v: &mut CxxVec<8>) {
 // Small libstdc++ containers
 // ---------------------------------------------------------------------------
 
-extern "C-unwind" {
-    #[link_name = "_ZSt20__throw_length_errorPKc"]
-    pub(crate) fn throw_length_error(what: *const u8) -> !;
-    #[link_name = "_ZSt28__throw_bad_array_new_lengthv"]
-    fn throw_bad_array_new_length() -> !;
-    #[link_name = "_ZSt17__throw_bad_allocv"]
-    fn throw_bad_alloc() -> !;
-}
-
 /// A `std::vector<T>` of trivially copyable `T` (`ES` bytes) in C++ memory.
 #[repr(C)]
 pub struct CxxVec<const ES: usize> {
@@ -574,7 +560,7 @@ impl<const ES: usize> CxxVec<ES> {
         let size = self.len();
         if Self::MAX - size < 1 {
             // SAFETY: `what` is a C string.
-            unsafe { throw_length_error(what.as_ptr().cast()) };
+            crate::throw::throw_length_error(what.to_bytes());
         }
         let len = size + core::cmp::max(size, 1);
         if len < size || len > Self::MAX {
@@ -650,7 +636,7 @@ impl<const ES: usize> CxxVec<ES> {
             }
             let size = self.len();
             if Self::MAX - size < n {
-                throw_length_error(c"vector::_M_range_insert".as_ptr().cast());
+                crate::throw::throw_length_error(b"vector::_M_range_insert");
             }
             let mut len = size + core::cmp::max(size, n);
             if len < size || len > Self::MAX {
@@ -755,7 +741,7 @@ impl<const ES: usize> CxxVec<ES> {
         unsafe {
             if n > self.capacity() {
                 if n > Self::MAX {
-                    throw_length_error(c"cannot create std::vector larger than max_size()".as_ptr().cast());
+                    crate::throw::throw_length_error(b"cannot create std::vector larger than max_size()");
                 }
                 let p = if n != 0 { operator_new(n * ES) } else { core::ptr::null_mut() };
                 for i in 0..n {
@@ -776,15 +762,8 @@ impl<const ES: usize> CxxVec<ES> {
 
     pub(crate) fn at(&self, i: usize) -> *mut u8 {
         if i >= self.len() {
-            // SAFETY: the format is a C string whose two `%zu` take the
-            // two `usize` arguments.
-            unsafe {
-                throw_out_of_range_fmt(
-                    c"vector::_M_range_check: __n (which is %zu) >= this->size() (which is %zu)".as_ptr().cast(),
-                    i,
-                    self.len(),
-                );
-            }
+            let fmt = c"vector::_M_range_check: __n (which is %1) >= this->size() (which is %2)";
+            crate::throw::throw_out_of_range(fmt, i, self.len());
         }
         self.begin.wrapping_add(i * ES)
     }

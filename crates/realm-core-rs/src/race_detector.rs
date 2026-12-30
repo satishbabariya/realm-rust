@@ -3,10 +3,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::throw::throw_runtime_error;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::abi::layout as L;
-use crate::cxx::PendingException;
 
 #[repr(transparent)]
 pub(crate) struct RaceDetector(AtomicBool);
@@ -36,21 +35,5 @@ impl Drop for CriticalSection<'_> {
 
 #[cold]
 fn throw_race_detected() -> ! {
-    extern "C-unwind" {
-        #[link_name = "_ZNSt13runtime_errorC1EPKc"]
-        fn runtime_error_c1(this: *mut u8, what: *const u8);
-    }
-    extern "C" {
-        #[link_name = "_ZNSt13runtime_errorD1Ev"]
-        fn runtime_error_d1(this: *mut u8);
-        #[link_name = "_ZTISt13runtime_error"]
-        static RUNTIME_ERROR_TYPE_INFO: u8;
-    }
-    // SAFETY: the storage has the size of the exception that is constructed in it. The type info and the
-    // destructor are those of its class.
-    unsafe {
-        let exception = PendingException::new(L::StdRuntimeError_SIZE);
-        runtime_error_c1(exception.ptr(), c"Race detected - critical section busy on entry".as_ptr().cast()); // Throws
-        exception.throw(&raw const RUNTIME_ERROR_TYPE_INFO, runtime_error_d1)
-    }
+    throw_runtime_error(b"Race detected - critical section busy on entry")
 }

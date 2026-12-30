@@ -24,7 +24,7 @@
 use core::ffi::CStr;
 use core::mem::offset_of;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new, StdStringObj};
@@ -36,12 +36,6 @@ extern "C" {
     fn __cxa_guard_release(g: *mut u64);
     fn __cxa_atexit(f: unsafe extern "C" fn(*mut u8), obj: *mut u8, dso: *mut u8) -> i32;
     static __dso_handle: u8;
-    #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEED1Ev"]
-    fn std_string_d1(s: *mut u8);
-    #[link_name = "_ZZNK5realm6Status6reasonB5cxx11EvE5empty"]
-    static mut REASON_EMPTY: [u64; 4];
-    #[link_name = "_ZGVZNK5realm6Status6reasonB5cxx11EvE5empty"]
-    static mut REASON_EMPTY_GUARD: u64;
 }
 
 /// A C++ `Status::ErrorInfo`.
@@ -129,16 +123,6 @@ impl Status {
         unsafe { self.0.cast::<ErrorInfo>().as_ref() }
     }
 
-    /// `code()`, which is 0 for OK.
-    pub(crate) fn code(&self) -> i32 {
-        self.info().map_or(0, |info| info.code)
-    }
-
-    /// `reason()`
-    pub(crate) fn reason(&self) -> &StdString {
-        let empty = empty_reason();
-        self.info().map_or(empty, |info| &info.reason)
-    }
 }
 
 impl Clone for Status {
@@ -171,21 +155,5 @@ pub unsafe extern "C" fn error_info_unbind_ptr(this: *mut ErrorInfo) {
             StdString::destroy(&raw mut (*this).reason);
             operator_delete(this.cast(), size_of::<ErrorInfo>());
         }
-    }
-}
-
-/// `static const std::string empty` of `Status::reason()`. The first call
-/// registers its destructor.
-fn empty_reason() -> &'static StdString {
-    // SAFETY: the guard makes one thread do the registration. The string is constant until
-    // the process exits.
-    unsafe {
-        let guard = &raw mut REASON_EMPTY_GUARD;
-        let initialized = AtomicU8::from_ptr(guard.cast()).load(Ordering::Acquire) != 0;
-        if !initialized && __cxa_guard_acquire(guard) != 0 {
-            __cxa_atexit(std_string_d1, (&raw mut REASON_EMPTY).cast(), (&raw const __dso_handle).cast_mut());
-            __cxa_guard_release(guard);
-        }
-        &*(&raw const REASON_EMPTY).cast()
     }
 }

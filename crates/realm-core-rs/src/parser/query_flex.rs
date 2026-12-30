@@ -19,13 +19,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::throw::{Class, throw_foreign};
 use super::flex_tables::*;
 use super::keypath_mapping::{string_from_raw, string_move, StrGuard};
-use crate::cxx::PendingException;
 use core::ffi::{c_char, c_void};
 use core::ptr::null_mut;
 use crate::parser::driver::check_escapes;
-use crate::parser::query_bison::syntax_error_d1;
 
 // --- layouts -----------------------------------------------------------------
 
@@ -142,24 +141,9 @@ extern "C" {
     fn __errno_location() -> *mut i32;
     #[link_name = "_ZTINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
     static STRING_TI: u8;
-    #[link_name = "_ZTVN2yy6parser12syntax_errorE"]
-    static SYNTAX_ERROR_TV: u8;
-    #[link_name = "_ZTIN2yy6parser12syntax_errorE"]
-    static SYNTAX_ERROR_TI: u8;
 }
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn runtime_error_c1_string(this: *mut u8, what: *const u8);
-}
-/// # Safety
-///
-/// `this` points to a live `syntax_error`, not used again.
-unsafe extern "C" fn syntax_error_d1_c(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        syntax_error_d1(this)
-    }
 }
 
 const EINTR: i32 = 4;
@@ -732,24 +716,8 @@ const TOK_ID: i32 = 284;
 #[cold]
 unsafe fn throw_invalid_character(text: *const u8) -> ! {
     // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let pe = PendingException::new(16);
-        let mut a = StrGuard::new();
-        string_from_raw(a.p(), text, strlen(text.cast()));
-        a.arm();
-        // insert(0, const char*) = _M_replace(0, 0, s, strlen(s)). Done in Rust:
-        // the out-of-line instantiation lives in query_flex.o, and naming it
-        // would pull that object back into any link that lists the parser archive.
-        crate::serializer::s_prepend(a.p(), b"invalid character: ");
-        let mut b = StrGuard::new();
-        string_move(b.p(), a.p());
-        b.arm();
-        runtime_error_c1_string(pe.ptr(), b.p());
-        *(pe.ptr() as *mut *const u8) = core::ptr::addr_of!(SYNTAX_ERROR_TV).add(16);
-        b.destroy();
-        a.destroy();
-        pe.throw(core::ptr::addr_of!(SYNTAX_ERROR_TI), syntax_error_d1_c)
-    }
+    let text = unsafe { core::ffi::CStr::from_ptr(text.cast()) };
+    throw_foreign(Class::ParserError, &[b"invalid character: ", text.to_bytes()].concat())
 }
 
 // --- buffers -----------------------------------------------------------------

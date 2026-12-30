@@ -4,8 +4,10 @@
 //! `table_changed`, `cluster_changed`, `has_search_index`,
 //! `index_based_keys`, `describe_condition`).
 
+use crate::to_string::string_printable;
+use crate::throw::{Class, throw_format};
 use crate::table::Table;
-use super::strings::{equal_ins, search_index_find_all, util_format_printables};
+use super::strings::{equal_ins, search_index_find_all};
 use super::*;
 use crate::cxx::operator_new_array;
 use crate::unicode::StringDataV;
@@ -43,8 +45,6 @@ const OPT_STRING_ENGAGED: usize = L::StdString_SIZE;
 const _: () = assert!(L::StdString_SIZE == 32);
 const ERROR_INVALID_QUERY: i32 = 1009;
 
-extern "C-unwind" {
-}
 extern "C" {
     #[link_name = "_ZdaPv"]
     fn operator_delete_array(p: *mut u8);
@@ -475,33 +475,7 @@ unsafe fn types_comparable_with_value(this: *mut u8, key: i64) -> bool {
 ///
 /// `s` is a `StringData` whose non-null data points to `size` readable bytes.
 pub(crate) unsafe fn throw_malformed_utf8(s: StringData) -> ! {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let pe = crate::cxx::PendingException::new(L::Exception_SIZE);
-        let mut printable = [0u64; L::Printable_SIZE / 8];
-        crate::to_string::printable_ctor_c1(printable.as_mut_ptr().cast(), s.data, s.size);
-        let mut msg = LocalString::new();
-        util_format_printables(msg.ptr(), c"Malformed UTF-8: %1", printable.as_ptr().cast(), 1);
-        let mg = StringGuard(msg.ptr());
-        crate::exceptions::invalid_argument_c1(
-            pe.ptr(),
-            ERROR_INVALID_QUERY,
-            crate::serializer::s_len(msg.ptr()),
-            crate::serializer::s_ptr(msg.ptr()),
-        );
-        wr(pe.ptr(), 0, crate::exceptions::InvalidQueryError::VTABLE.as_ptr().cast::<u8>().add(16));
-        drop(mg);
-        pe.throw(crate::exceptions::InvalidQueryError::TI.as_ptr().cast(), invalid_query_error_d1)
-    }
-}
-/// # Safety
-///
-/// `p` points to a live `InvalidQueryError`, which is dead afterwards.
-unsafe extern "C" fn invalid_query_error_d1(p: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        crate::exceptions::InvalidQueryError::d1(p)
-    }
+    throw_format(Class::InvalidQueryError, ERROR_INVALID_QUERY, c"Malformed UTF-8: %1", &[string_printable(s)])
 }
 
 /// `EqualIns()(StringData v1, StringData v2)` (the slow version).

@@ -4,6 +4,7 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::attempt;
 use core::ffi::c_char;
 
 use super::columns::{
@@ -18,12 +19,11 @@ use crate::bpt::Tree;
 use crate::lst::key::KeyE;
 use crate::abi::array::{create_static, destroy_deep_ref, LocalArray};
 use crate::cluster_tree::FieldValue;
-use crate::cxx::PendingException;
 use crate::error_codes::code;
 use crate::global_key::GlobalKey;
 use crate::libstdcxx::LocalVec;
 use crate::obj::{key_unresolved, CascadeState, Obj, MODE_NONE, MODE_STRONG, NULL_KEY};
-use crate::throw::{throw_format, throw_format_in, Class};
+use crate::throw::{throw_format, Class};
 use crate::types::{Mixed, ObjectKeys, Printable};
 
 // The slots of the collision map: three arrays with an element for each object in it.
@@ -228,16 +228,10 @@ pub extern "C-unwind" fn create_linked_object(t: &Table) -> Obj {
     t.clusters.insert(key, &StdVec::EMPTY) // Throws
 }
 
-/// `throw ObjectAlreadyExists(class_name, primary_key)`, in storage that the caller allocated
-/// before it evaluated the arguments.
+/// `throw ObjectAlreadyExists(class_name, primary_key)`
 #[cold]
-pub(crate) fn throw_object_already_exists_in(
-    pending: PendingException,
-    class_name: StringData,
-    primary_key: &Mixed,
-) -> ! {
-    throw_format_in(
-        pending,
+pub(crate) fn throw_object_already_exists(class_name: StringData, primary_key: &Mixed) -> ! {
+    throw_format(
         Class::ObjectAlreadyExists,
         code::ObjectAlreadyExists,
         c"Attempting to create an object of type '%1' with an existing primary key value '%2'",
@@ -279,8 +273,7 @@ pub extern "C-unwind" fn create_object_with_primary_key(
     let index = t.index(col_index(primary_key_col)).expect("a primary key has an index");
     if let Some(key) = index.find_first(primary_key) {
         if mode == UPDATE_MODE_NEVER {
-            let pending = PendingException::new(L::Exception_SIZE);
-            throw_object_already_exists_in(pending, get_class_name(t), primary_key);
+            throw_object_already_exists(get_class_name(t), primary_key);
         }
         let obj = t.clusters.get(key); // Throws
         for field in field_values.as_slice() {
@@ -738,7 +731,7 @@ pub fn find_backlink_origin(t: &Table, backlink_col: i64) -> OptBacklinkOrigin {
     }
     let Some(group) = t.parent_group() else { return OptBacklinkOrigin::NONE };
     let mut origin_table = TableRef::NULL;
-    if crate::cxx::try_catch_all(|| origin_table = group.table_ref(origin_table_key)) {
+    if attempt(|| origin_table = group.table_ref(origin_table_key)).is_err() {
         return OptBacklinkOrigin::NONE;
     }
     OptBacklinkOrigin::some(origin_table, origin_col_key)

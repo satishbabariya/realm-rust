@@ -16,10 +16,7 @@
 //! `parse`) copies each string exactly. The two string streams are built with
 //! libstdc++'s constructor; on the normal path their buffer is freed the way
 //! GCC's inlined destructor does it (sized delete) before the library
-//! destructor runs. A failing `uri_percent_decode` mirrors the cold path:
-//! `__cxa_allocate_exception`, `operator+` (reserve, append, append), the
-//! out-of-line `ExceptionWithBacktrace<runtime_error>(std::string&&)`, the
-//! temporary's disposal, then the throw.
+//! destructor runs.
 //!
 //! The REALM_ASSERT in `get_auth` is compiled out in this build; `parse`'s
 //! `REALM_ASSERT_RELEASE(m_value)` (status_with.hpp:100) is kept.

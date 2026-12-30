@@ -24,16 +24,8 @@ impl Slot {
 }
 
 extern "C" {
-    #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]
-    static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
     static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-}
-
-/// The typeinfo of a class without a base class. The name ends with a NUL.
-pub(crate) const fn class_type_info(name: &'static [u8]) -> [Slot; 2] {
-    let vtable = (&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>();
-    [Slot(vtable.wrapping_add(16)), Slot(name.as_ptr())]
 }
 
 /// The typeinfo of a class with one base class. The name ends with a NUL.

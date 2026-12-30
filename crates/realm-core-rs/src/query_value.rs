@@ -20,9 +20,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::throw::{Class, throw};
 use crate::abi::layout as L;
 use crate::unicode::{std_string_dispose, std_string_from_bytes, std_string_init_resized};
-use crate::exceptions::invalid_argument_c2 as invalid_argument_ctor_c2;
 use crate::to_string::format as util_format;
 
 #[repr(C)]
@@ -152,29 +152,12 @@ fn data_type_name(t: i32) -> &'static [u8] {
 }
 
 extern "C" {
-    #[link_name = "_ZTIN5realm12query_parser20InvalidQueryArgErrorE"]
-    static TYPEINFO_INVALID_QUERY_ARG_ERROR: u8;
-    #[link_name = "_ZTVN5realm12query_parser20InvalidQueryArgErrorE"]
-    static VTABLE_INVALID_QUERY_ARG_ERROR: [*const u8; 0];
-    #[link_name = "_ZN5realm12query_parser20InvalidQueryArgErrorD1Ev"]
-    fn invalid_query_arg_error_d1(this: *mut u8);
 }
 
 /// `throw query_parser::InvalidQueryArgError(msg)`.
 #[cold]
 fn throw_invalid_query_arg(msg: &[u8]) -> ! {
-    let pe = crate::cxx::PendingException::new(L::InvalidQueryArgError_SIZE);
-    let e = pe.ptr();
-    // SAFETY: `e` is a fresh exception buffer of InvalidQueryArgError's size;
-    // `msg` is a live slice. The ctor builds the std::invalid_argument base in
-    // place, then the vptr is pointed at the derived vtable's address point
-    // (offset-to-top and typeinfo come first). The typeinfo and destructor
-    // belong to that same class.
-    unsafe {
-        invalid_argument_ctor_c2(e, L::ErrorCodes_InvalidQueryArg, msg.len(), msg.as_ptr());
-        *(e as *mut *const u8) = (&raw const VTABLE_INVALID_QUERY_ARG_ERROR).cast::<u8>().wrapping_add(16);
-        pe.throw(&raw const TYPEINFO_INVALID_QUERY_ARG_ERROR, invalid_query_arg_error_d1)
-    }
+    throw(Class::InvalidQueryArgError, L::ErrorCodes_InvalidQueryArg, msg)
 }
 
 /// `throw InvalidQueryArgError(util::format(fmt, args...))` with StringData

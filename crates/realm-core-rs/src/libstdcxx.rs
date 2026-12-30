@@ -21,11 +21,6 @@ use core::ptr::{null_mut, NonNull};
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new};
 
-extern "C-unwind" {
-    #[link_name = "_ZSt20__throw_length_errorPKc"]
-    fn throw_length_error(what: *const u8) -> !;
-}
-
 /// libstdc++'s `std::__cxx11::basic_string<char>`: the data pointer, the
 /// length, then 16 bytes that hold either the local (SSO) buffer or the heap
 /// capacity. The data is NUL-terminated.
@@ -494,7 +489,7 @@ impl<T: Movable> StdVec<T> {
     pub(crate) fn reserve(&mut self, capacity: usize) {
         if capacity > isize::MAX as usize / size_of::<T>() {
             // SAFETY: the message is a C string.
-            unsafe { throw_length_error(c"vector::reserve".as_ptr().cast()) }
+            crate::throw::throw_length_error(b"vector::reserve")
         }
         if self.capacity() < capacity {
             self.move_to(Self::with_capacity(capacity)); // Throws

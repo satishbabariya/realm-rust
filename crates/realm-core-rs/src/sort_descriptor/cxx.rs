@@ -73,22 +73,10 @@ unsafe fn vfree(v: *mut u8) {
     }
 }
 
-/// `std::__throw_length_error(what)`. The text ends with a NUL.
-#[cold]
-pub(crate) fn throw_length_error(what: &'static [u8]) -> ! {
-    extern "C-unwind" {
-        #[link_name = "_ZSt20__throw_length_errorPKc"]
-        fn throw_length_error_c(what: *const u8) -> !;
-    }
-    assert!(what.ends_with(b"\0"));
-    // SAFETY: the text ends with a NUL.
-    unsafe { throw_length_error_c(what.as_ptr()) }
-}
-
 /// `_M_check_len(1, ...)` for `_M_realloc_insert`: `size + max(size, 1)`, at most `max`.
 fn grow_len(n: usize, max: usize) -> usize {
     if n >= max {
-        throw_length_error(b"vector::_M_realloc_insert\0");
+        crate::throw::throw_length_error(b"vector::_M_realloc_insert");
     }
     (n + n.max(1)).min(max)
 }
@@ -108,9 +96,6 @@ unsafe fn state_get_column_name(ret: *mut u8, state: *mut u8, t: *mut u8, ver: u
 extern "C" {
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
-}
-
-extern "C-unwind" {
 }
 
 // ---- small helpers ----
@@ -352,11 +337,11 @@ unsafe fn bv_fill(w: *mut u64, first: usize, last: usize, x: bool) {
         }
     }
 }
-/// `_M_check_len(n, s)`. `what` is the message of the `length_error`, and ends with a NUL.
+/// `_M_check_len(n, s)`. `what` is the message of the `length_error`.
 fn bv_check_len(size: usize, n: usize, what: &'static [u8]) -> usize {
     let max = (isize::MAX as usize - 63) & !63;
     if max - size < n {
-        throw_length_error(what);
+        crate::throw::throw_length_error(what);
     }
     (size + size.max(n)).min(max)
 }
@@ -408,7 +393,7 @@ unsafe fn bv_fill_append(bv: *mut u8, n: usize, x: bool) {
             bv_set_finish(bv, size + n);
             return;
         }
-        let len = bv_check_len(size, n, b"vector<bool>::_M_fill_insert\0");
+        let len = bv_check_len(size, n, b"vector<bool>::_M_fill_insert");
         let q = bv_allocate(len);
         bv_copy_aligned(bv_words(bv), size, q);
         bv_fill(q, size, size + n, x);

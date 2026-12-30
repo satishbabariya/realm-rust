@@ -15,7 +15,8 @@ use super::{align_to_section, section_index, SlabAlloc};
 use std::sync::{Arc, PoisonError};
 
 use crate::abi::layout as L;
-use crate::alloc::{throw_bad_alloc, RefTranslation, SECTION_SIZE};
+use crate::throw::throw_bad_alloc;
+use crate::alloc::{RefTranslation, SECTION_SIZE};
 use crate::char_buffer::CharArray;
 use crate::cxx::operator_new_array;
 use crate::db::WriteMonitor;

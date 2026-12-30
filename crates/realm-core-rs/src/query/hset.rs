@@ -16,13 +16,6 @@ extern "C" {
     #[link_name = "_ZNKSt8__detail20_Prime_rehash_policy14_M_need_rehashEmmm"]
     fn prime_rehash_policy_need_rehash(this: *const u8, n_bkt: usize, n_elt: usize, n_ins: usize) -> NeedRehash;
 }
-extern "C-unwind" {
-    #[link_name = "_ZSt28__throw_bad_array_new_lengthv"]
-    fn throw_bad_array_new_length() -> !;
-    #[link_name = "_ZSt17__throw_bad_allocv"]
-    fn throw_bad_alloc() -> !;
-}
-
 #[repr(C)]
 struct NeedRehash {
     first: bool,
@@ -306,9 +299,9 @@ impl<K: HKey> HSet<K> {
             }
             if n > usize::MAX / 16 {
                 if n > usize::MAX / 8 {
-                    throw_bad_array_new_length();
+                    crate::throw::throw_bad_alloc();
                 }
-                throw_bad_alloc();
+                crate::throw::throw_bad_alloc();
             }
             let p = operator_new(n * 8);
             core::ptr::write_bytes(p, 0, n * 8);

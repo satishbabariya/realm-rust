@@ -22,11 +22,9 @@
 use core::ffi::{c_int, CStr};
 
 use crate::abi::layout as L;
-use crate::abi::vtable::{address_point, Slot};
-use crate::cxx::{operator_delete, PendingException};
 use crate::file_mapper::throw_std_system_error;
 use crate::terminate::terminate as util_terminate;
-use crate::util_exception::throw_util_bad_alloc;
+use crate::throw::{throw_bad_alloc, throw_foreign, Class};
 
 type MutexAttr = [u32; L::PthreadMutexattr_SIZE / 4];
 type CondAttr = [u32; L::PthreadCondattr_SIZE / 4];
@@ -54,12 +52,6 @@ extern "C" {
     fn pthread_condattr_destroy(attr: *mut u32) -> c_int;
     fn pthread_cond_init(c: *mut u8, attr: *const u32) -> c_int;
 
-    #[link_name = "_ZTISt9exception"]
-    static TYPEINFO_STD_EXCEPTION: u8;
-    #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-    static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-    #[link_name = "_ZNSt9exceptionD2Ev"]
-    fn std_exception_d2(this: *mut u8);
 }
 
 /// `REALM_TERMINATE(message)` at `line` of thread.cpp.
@@ -75,74 +67,15 @@ fn terminate(message: &'static CStr, line: i64) -> ! {
 #[cold]
 fn init_error(err: c_int, what: &[u8]) -> ! {
     if err == L::ENOMEM {
-        throw_util_bad_alloc();
+        throw_bad_alloc();
     }
     throw_std_system_error(err, what)
-}
-
-// --- RobustMutex::NotRecoverable : std::exception ---------------------------
-
-pub static TS_NOT_RECOVERABLE: [u8; 43] = *b"N5realm4util11RobustMutex14NotRecoverableE\0";
-
-pub static TI_NOT_RECOVERABLE: [Slot; 3] = [
-    Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-    Slot(TS_NOT_RECOVERABLE.as_ptr()),
-    Slot(&raw const TYPEINFO_STD_EXCEPTION),
-];
-
-/// Layout copied from thread.o: offset-to-top, typeinfo, D1, D0, `what`.
-pub static NOT_RECOVERABLE_VTABLE: [Slot; 5] = [
-    Slot(core::ptr::null()),
-    Slot(TI_NOT_RECOVERABLE.as_ptr().cast()),
-    Slot(not_recoverable_d1 as *const u8),
-    Slot(not_recoverable_d0 as *const u8),
-    Slot(not_recoverable_what as *const u8),
-];
-
-/// The base object destructor.
-///
-/// # Safety
-/// `this` must be constructed, and is not used again.
-pub unsafe extern "C" fn not_recoverable_d2(this: *mut u8) {
-    // SAFETY: same contract. The class adds nothing to `std::exception`.
-    unsafe { std_exception_d2(this) }
-}
-
-/// The complete object destructor, which is the same.
-///
-/// # Safety
-/// As for [`not_recoverable_d2`].
-pub unsafe extern "C" fn not_recoverable_d1(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { not_recoverable_d2(this) }
-}
-
-/// The deleting destructor.
-///
-/// # Safety
-/// As for [`not_recoverable_d2`], and `this` must come from `operator new`.
-pub unsafe extern "C" fn not_recoverable_d0(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe {
-        not_recoverable_d2(this);
-        operator_delete(this, L::RobustMutexNotRecoverable_SIZE);
-    }
-}
-
-pub extern "C" fn not_recoverable_what(_this: *const u8) -> *const u8 {
-    c"Failed to recover consistent state of shared memory".as_ptr().cast()
 }
 
 /// `throw NotRecoverable();`
 #[cold]
 fn throw_not_recoverable() -> ! {
-    // SAFETY: the storage has the size of the exception, which is one vptr. The typeinfo
-    // and destructor are those of its class.
-    unsafe {
-        let e = PendingException::new(L::RobustMutexNotRecoverable_SIZE);
-        e.ptr().cast::<*const u8>().write(address_point(&NOT_RECOVERABLE_VTABLE));
-        e.throw(TI_NOT_RECOVERABLE.as_ptr().cast(), not_recoverable_d1)
-    }
+    throw_foreign(Class::StdException, b"Failed to recover consistent state of shared memory")
 }
 
 // --- Thread -----------------------------------------------------------------

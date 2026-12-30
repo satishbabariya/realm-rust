@@ -17,7 +17,7 @@
 
 pub(crate) mod cxx;
 
-pub(crate) use cxx::{bv_push_back, eck_get_description_state, throw_length_error, veck_realloc_insert};
+pub(crate) use cxx::{bv_push_back, eck_get_description_state, veck_realloc_insert};
 
 use core::cell::RefCell;
 use core::sync::atomic::AtomicBool;

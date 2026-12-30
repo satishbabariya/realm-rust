@@ -6,7 +6,6 @@ use super::get::OptObjectId;
 use super::*;
 use crate::array_fixed_bytes::Opt;
 use crate::table_view::TableView;
-use crate::to_string::string_printable;
 use crate::uuid::UuidV;
 
 /// `std::optional<ObjectId>` or a `UUID`, which C++ returns in two registers.
@@ -222,21 +221,4 @@ pub unsafe fn get_backlink_view(
         constructed.disarm();
     }
     ret
-}
-
-/// `template <> NotNullable::NotNullable(const StringData&, const StringData&)`
-///
-/// # Safety
-/// `this` must be writable for a `NotNullable`. The names must be readable.
-pub unsafe fn not_nullable_c1(this: *mut u8, object_type: &StringData, property: &StringData) {
-    let args = [string_printable(*object_type), string_printable(*property)];
-    // SAFETY: same contract. The string stays in place. Its bytes are not used after it is destroyed.
-    unsafe {
-        let mut message = LocalString::format(c"Invalid null value for non-nullable property '%1.%2'.", &args); // Throws
-        let bytes = message.bytes();
-        crate::exceptions::invalid_argument_c2(this, code::PropertyNotNullable, bytes.len(), bytes.as_ptr()); // Throws
-        let vptr = crate::abi::vtable::address_point(&crate::exceptions::NotNullable::VTABLE);
-        this.cast::<*const u8>().write(vptr);
-        message.destroy();
-    }
 }

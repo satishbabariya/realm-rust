@@ -12,9 +12,6 @@ use crate::array_string_short::StringData;
 use crate::array_timestamp::Timestamp;
 use crate::cluster::leaf::{construct_at, Kind};
 
-extern "C-unwind" {
-}
-
 pub(crate) trait LeafT {
     const KIND: Kind;
     const SIZE: usize;

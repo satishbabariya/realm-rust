@@ -25,12 +25,8 @@ use core::ptr::null_mut;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_Znam"]
-    fn operator_new_array(n: usize) -> *mut u8;
     #[link_name = "_ZdaPv"]
     fn operator_delete_array(p: *mut u8);
-    #[link_name = "__cxa_throw_bad_array_new_length"]
-    fn throw_bad_array_new_length() -> !;
 }
 
 /// `QueryValue` (a `Mixed`): the type, then a payload that only the
@@ -119,12 +115,12 @@ impl ValueBase {
             if size > VB_PREALLOC {
                 if size > usize::MAX / 2 / QV_SIZE {
                     // SAFETY: throws `std::bad_array_new_length`.
-                    unsafe { throw_bad_array_new_length() };
+                    crate::throw::throw_bad_alloc();
                 }
                 // `new QueryValue[size]`: no cookie, each value made null.
                 // SAFETY: `operator new[]` returns `size` values' worth of
                 // suitably aligned storage (or throws).
-                let p = unsafe { operator_new_array(size * QV_SIZE) }.cast::<QueryValue>();
+                let p = unsafe { crate::cxx::operator_new_array(size * QV_SIZE) }.cast::<QueryValue>();
                 for i in 0..size {
                     // SAFETY: `i < size` values of fresh storage.
                     unsafe { p.add(i).write(QueryValue::NULL) };

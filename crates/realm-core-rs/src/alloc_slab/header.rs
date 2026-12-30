@@ -1,5 +1,7 @@
 //! The header of a file, and the checks of it.
 
+use crate::error::attempt;
+use crate::throw::{Class, format};
 use core::ffi::CStr;
 use core::fmt::Write;
 use core::mem::offset_of;
@@ -8,13 +10,9 @@ use std::sync::Arc;
 
 use super::SlabAlloc;
 use crate::abi::layout as L;
-use crate::catch::{catch, StdException};
-use crate::cxx::with_string;
 use crate::db::WriteMonitor;
-use crate::exceptions::{invalid_database_construct, throw_new, DecryptionFailed, FileError, InvalidDatabase};
 use crate::file::{mapbase_map, page_size, File, MapBase};
 use crate::libstdcxx::StdString;
-use crate::to_string::{format_into, with_built, with_format};
 use crate::types::Printable;
 
 /// `SlabAlloc::Header`: the start of a file.
@@ -100,23 +98,13 @@ impl Write for FixedText {
 /// `throw InvalidDatabase(util::format(fmt, args...), path)`
 #[cold]
 fn throw_invalid_database_format(fmt: &CStr, args: &[Printable], path: &StdString) -> ! {
-    // SAFETY: this constructs the class.
-    unsafe {
-        throw_new::<FileError>(&InvalidDatabase::TI, InvalidDatabase::d1, |this| {
-            with_format(fmt, args, |message| invalid_database_construct(this, message, path)) // Throws
-        })
-    }
+    throw_invalid_database(&format(fmt, args), path)
 }
 
 /// `throw InvalidDatabase(message, path)`
 #[cold]
-pub(super) fn throw_invalid_database(message: &[u8], path: &StdString) -> ! {
-    // SAFETY: this constructs the class.
-    unsafe {
-        throw_new::<FileError>(&InvalidDatabase::TI, InvalidDatabase::d1, |this| {
-            with_string(message, |message| invalid_database_construct(this, message.as_bytes(), path)) // Throws
-        })
-    }
+pub(crate) fn throw_invalid_database(message: &[u8], path: &StdString) -> ! {
+    crate::throw::throw_invalid_database(message, path.as_bytes())
 }
 
 /// `validate_header(header, footer, size, path, is_encrypted)`: throws `InvalidDatabase` if this is not the
@@ -142,9 +130,7 @@ unsafe fn validate_header(
     }
     // SAFETY: same contract.
     let header = unsafe { header.read_unaligned() };
-    let throw = |message: &[u8]| -> ! {
-        with_string(message, |message| throw_header_exception(message, &header, path)) // Throws
-    };
+    let throw = |message: &[u8]| -> ! { throw_header_exception(message, &header, path) };
     if header.mnemonic != MNEMONIC {
         throw(if is_encrypted {
             b"header has invalid mnemonic. The file does not appear to be Realm file."
@@ -175,13 +161,7 @@ unsafe fn validate_header(
     if top_ref >= size as u64 {
         let fmt = c"top ref is outside of the file (size: %1, top_ref: %2). The file has probably been truncated.";
         let args = [size_arg, Printable::uint(top_ref)];
-        // SAFETY: this constructs the string.
-        unsafe {
-            with_built(
-                |message| format_into(message, fmt, &args),
-                |message| throw_header_exception(message, &header, path),
-            )
-        }
+        throw_header_exception(&format(fmt, &args), &header, path)
     }
     top_ref as usize
 }
@@ -227,18 +207,16 @@ pub(super) unsafe fn read_and_validate_header(
             drop(footer_map);
         }
     };
-    // C++ also has a `catch (...)`, but nothing in here throws anything else.
-    catch::<StdException>(read, |e| {
-        let class = e.type_info();
-        if class == InvalidDatabase::TI.as_ptr().cast() {
-            e.rethrow();
+    if let Err(error) = attempt(read) {
+        match error.class() {
+            Class::InvalidDatabase => error.throw(),
+            Class::DecryptionFailed => {
+                let args = [Printable::bytes(error.what())];
+                throw_invalid_database_format(c"Realm file decryption failed (%1)", &args, path)
+            }
+            _ => throw_invalid_database(error.what(), path),
         }
-        let what = e.what().to_bytes();
-        if class == DecryptionFailed::TI.as_ptr().cast() {
-            throw_invalid_database_format(c"Realm file decryption failed (%1)", &[Printable::bytes(what)], path);
-        }
-        throw_invalid_database(what, path)
-    }); // Throws
+    }
     top_ref
 }
 
@@ -292,7 +270,7 @@ impl SlabAlloc {
 // --- C++ names -------------------------------------------------------------------------
 
 /// `static void throw_header_exception(std::string msg, const Header&, const std::string& path)`
-pub fn throw_header_exception(message: &mut StdString, header: &Header, path: &StdString) -> ! {
+pub fn throw_header_exception(message: &[u8], header: &Header, path: &StdString) -> ! {
     let mut text = FixedText { bytes: [0; 255], len: 0 };
     let Header { top_refs, mnemonic, file_formats, flags, .. } = header;
     let _ = write!(text, " top_ref[0]: {:X}, top_ref[1]: {:X}, mnemonic:", top_refs[0], top_refs[1]);
@@ -300,12 +278,5 @@ pub fn throw_header_exception(message: &mut StdString, header: &Header, path: &S
         let _ = write!(text, " {byte:X}");
     });
     let _ = write!(text, ", fmt[0]: {}, fmt[1]: {}, flags: {flags:X}", file_formats[0], file_formats[1]);
-    message.append(&text.bytes[..text.len]); // Throws
-    let message = message.as_bytes();
-    // SAFETY: this constructs the class.
-    unsafe {
-        throw_new::<FileError>(&InvalidDatabase::TI, InvalidDatabase::d1, |this| {
-            invalid_database_construct(this, message, path) // Throws
-        })
-    }
+    throw_invalid_database(&[message, &text.bytes[..text.len]].concat(), path)
 }

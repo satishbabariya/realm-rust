@@ -22,13 +22,6 @@ pub(crate) use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool};
 
 // Some of these symbols are declared elsewhere in the crate with other
 // (ABI-identical) Rust mirrors of the same C++ types.
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZSt20__throw_system_errori"]
-    fn throw_system_error(e: i32) -> !;
-    #[link_name = "_ZSt28__throw_bad_array_new_lengthv"]
-    fn throw_bad_array_new_length() -> !;
-}
 extern "C" {
     fn pthread_mutex_lock(m: *mut u8) -> i32;
     fn pthread_mutex_unlock(m: *mut u8) -> i32;
@@ -54,7 +47,7 @@ impl ResultsLock {
             if !m.is_null() {
                 let e = pthread_mutex_lock(m);
                 if e != 0 {
-                    throw_system_error(e);
+                    crate::mutex::throw_mutex_failed(e);
                 }
             }
             ResultsLock { m }
@@ -222,7 +215,7 @@ pub(crate) unsafe fn vec8_copy(d: *mut u8, s: *const u8) {
             null_mut()
         } else {
             if n > 0x7fff_ffff_ffff_fff8 {
-                throw_bad_array_new_length();
+                crate::throw::throw_bad_alloc();
             }
             operator_new(n)
         };

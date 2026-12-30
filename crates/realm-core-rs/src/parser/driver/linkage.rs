@@ -18,9 +18,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::cxx::{operator_delete, operator_new, PendingException};
+use crate::throw::{Class, throw, throw_foreign};
+use crate::cxx::{operator_delete, operator_new};
 use crate::libstdcxx::StdString;
-use crate::exceptions::NoArgsError;
 use crate::query_engine::{std_string_from_bytes, CxxVec, TableRef};
 use crate::query_expression::link_map::link_map_collect_dependencies;
 
@@ -32,28 +32,10 @@ const _: () = assert!(NO_ARGS_MSG.len() == 0x3c);
 // NoArguments
 // ---------------------------------------------------------------------------
 
-/// The destructor `__cxa_throw` is given for a `NoArgsError`.
-///
-/// # Safety
-///
-/// `p` points to a live `NoArgsError` that is not used afterwards.
-unsafe extern "C" fn no_args_error_d1(p: *mut u8) {
-    // SAFETY: the caller's contract.
-    unsafe { NoArgsError::d1(p) }
-}
-
 /// `throw NoArgsError()`
 #[cold]
 fn throw_no_args() -> ! {
-    let pe = PendingException::new(crate::abi::layout::Exception_SIZE);
-    // SAFETY: `pe` is fresh exception storage of the size of an `Exception`;
-    // it is built as `InvalidArgument`, then given `NoArgsError`'s vptr,
-    // and thrown with the matching typeinfo and destructor.
-    unsafe {
-        crate::exceptions::invalid_argument_c2(pe.ptr(), super::CODE_INVALID_QUERY_ARG, NO_ARGS_MSG.len(), NO_ARGS_MSG.as_ptr());
-        *(pe.ptr() as *mut *const u8) = NoArgsError::VTABLE.as_ptr().cast::<u8>().add(16);
-        pe.throw(NoArgsError::TI.as_ptr().cast(), no_args_error_d1)
-    }
+    throw(Class::InvalidQueryArgError, super::CODE_INVALID_QUERY_ARG, NO_ARGS_MSG)
 }
 
 macro_rules! no_args_accessor {
@@ -142,33 +124,6 @@ _ZTVN5realm12query_parser11NoArgumentsE:
     .quad _ZN5realm12query_parser9Arguments18mixed_for_argumentEm
     .size _ZTVN5realm12query_parser11NoArgumentsE,176
 
-    .section .rodata._ZTSN5mpark18bad_variant_accessE,"a"
-    .p2align 4
-    .globl _ZTSN5mpark18bad_variant_accessE
-    .type _ZTSN5mpark18bad_variant_accessE,@object
-_ZTSN5mpark18bad_variant_accessE:
-    .asciz "N5mpark18bad_variant_accessE"
-    .size _ZTSN5mpark18bad_variant_accessE,29
-    .section .data.rel.ro._ZTIN5mpark18bad_variant_accessE,"aw"
-    .p2align 3
-    .globl _ZTIN5mpark18bad_variant_accessE
-    .type _ZTIN5mpark18bad_variant_accessE,@object
-_ZTIN5mpark18bad_variant_accessE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5mpark18bad_variant_accessE
-    .quad _ZTISt9exception
-    .size _ZTIN5mpark18bad_variant_accessE,24
-    .section .data.rel.ro._ZTVN5mpark18bad_variant_accessE,"aw"
-    .p2align 3
-    .globl _ZTVN5mpark18bad_variant_accessE
-    .type _ZTVN5mpark18bad_variant_accessE,@object
-_ZTVN5mpark18bad_variant_accessE:
-    .quad 0
-    .quad _ZTIN5mpark18bad_variant_accessE
-    .quad _ZN5mpark18bad_variant_accessD1Ev
-    .quad _ZN5mpark18bad_variant_accessD0Ev
-    .quad _ZNK5mpark18bad_variant_access4whatEv
-    .size _ZTVN5mpark18bad_variant_accessE,40
     .text
 "#
 );
@@ -181,67 +136,10 @@ pub(crate) unsafe extern "C" fn kpm_d1(this: *mut u8) {
     unsafe { crate::parser::keypath_mapping::kpm_destroy(this) }
 }
 
-// ---------------------------------------------------------------------------
-// mpark::bad_variant_access
-// ---------------------------------------------------------------------------
-
-extern "C" {
-    #[link_name = "_ZTVN5mpark18bad_variant_accessE"]
-    static BAD_VARIANT_ACCESS_VT: [*const u8; 5];
-    #[link_name = "_ZTIN5mpark18bad_variant_accessE"]
-    static BAD_VARIANT_ACCESS_TI: [*const u8; 3];
-    #[link_name = "_ZNSt9exceptionD2Ev"]
-    fn std_exception_d2(this: *mut u8);
-}
-
-const BAD_VARIANT_ACCESS_SIZE: usize = 8;
-
-/// # Safety
-///
-/// `this` is writable storage of at least 8 bytes, aligned to 8.
-unsafe fn bva_set_vptr(this: *mut u8) {
-    // SAFETY: the caller's contract; the vptr is the first word.
-    unsafe { *(this as *mut *const u8) = (&raw const BAD_VARIANT_ACCESS_VT).cast::<u8>().add(16) }
-}
-
-/// # Safety
-///
-/// As for [`bva_d2`].
-#[export_name = "_ZN5mpark18bad_variant_accessD1Ev"]
-unsafe extern "C" fn bva_d1(this: *mut u8) {
-    // SAFETY: the caller's contract.
-    unsafe {
-        bva_set_vptr(this);
-        std_exception_d2(this)
-    }
-}
-/// # Safety
-///
-/// As for [`bva_d2`], and `this` was allocated by `new`.
-#[export_name = "_ZN5mpark18bad_variant_accessD0Ev"]
-unsafe extern "C" fn bva_d0(this: *mut u8) {
-    // SAFETY: the caller's contract.
-    unsafe {
-        bva_set_vptr(this);
-        std_exception_d2(this);
-        operator_delete(this, BAD_VARIANT_ACCESS_SIZE);
-    }
-}
-/// `const char* bad_variant_access::what() const noexcept`
-#[export_name = "_ZNK5mpark18bad_variant_access4whatEv"]
-extern "C" fn bva_what(_this: *const u8) -> *const u8 {
-    c"bad_variant_access".as_ptr().cast()
-}
 /// `[[noreturn]] void mpark::throw_bad_variant_access()`
-#[export_name = "_ZN5mpark24throw_bad_variant_accessEv"]
-pub(crate) extern "C-unwind" fn throw_bad_variant_access() -> ! {
-    let pe = PendingException::new(BAD_VARIANT_ACCESS_SIZE);
-    // SAFETY: `pe` is fresh exception storage of the object's size; it gets
-    // the vptr and is thrown with the matching typeinfo and destructor.
-    unsafe {
-        bva_set_vptr(pe.ptr());
-        pe.throw((&raw const BAD_VARIANT_ACCESS_TI).cast(), bva_d1)
-    }
+#[cold]
+pub(crate) fn throw_bad_variant_access() -> ! {
+    throw_foreign(Class::StdException, b"bad_variant_access")
 }
 
 // ---------------------------------------------------------------------------

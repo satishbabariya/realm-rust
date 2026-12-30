@@ -4,14 +4,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::throw::{format, throw_runtime_error};
 use core::ffi::CStr;
 use core::mem::offset_of;
 
 use crate::abi::layout as L;
 use crate::collection_parent::elem::MixE;
 use crate::collection_parent::set_t::Set;
-use crate::cxx::PendingException;
-use crate::db::LocalString;
 use crate::dictionary::Dictionary;
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
@@ -120,25 +119,7 @@ pub(crate) fn printable_column_type(col_type: i64) -> Printable<'static> {
 /// `throw std::runtime_error(util::format(fmt, col_type))`
 #[cold]
 fn throw_unhandled(fmt: &CStr, col_type: i64) -> ! {
-    extern "C" {
-        #[link_name = "_ZTISt13runtime_error"]
-        static TYPE_INFO: u8;
-        #[link_name = "_ZNSt13runtime_errorD1Ev"]
-        fn destroy(this: *mut u8);
-    }
-    extern "C-unwind" {
-        #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-        fn construct(this: *mut u8, what: *const u8);
-    }
-    // The exception is allocated before the message is built.
-    let pending = PendingException::new(L::StdRuntimeError_SIZE);
-    // SAFETY: the storage has the size of the exception, which copies the message.
-    unsafe {
-        let mut message = LocalString::format(fmt, &[printable_column_type(col_type)]); // Throws
-        construct(pending.ptr(), message.ptr()); // Throws
-        message.destroy();
-        pending.throw(&raw const TYPE_INFO, destroy)
-    }
+    throw_runtime_error(&format(fmt, &[printable_column_type(col_type)]))
 }
 
 extern "C" {
