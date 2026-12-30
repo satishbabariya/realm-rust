@@ -12,7 +12,8 @@ use crate::obj_list::ObjList;
 use crate::path_element::{FullPath, Path, PathElement};
 use crate::to_string::OStream;
 use crate::transact_log::StableIndex;
-use crate::types::{data_type, FunctionRef, Mixed, TableRef};
+use crate::dictionary::json::LinkPrinter;
+use crate::types::{data_type, Mixed, TableRef};
 
 impl CollectionBase for Dictionary {
     fn state(&self) -> &CollectionBaseImpl {
@@ -37,9 +38,8 @@ impl CollectionBase for Dictionary {
     fn update_if_needed(&self) -> UpdateStatus {
         self.update_if_needed()
     }
-    unsafe fn to_json(&self, out: &mut OStream, mode: i32, print_link: FunctionRef) {
-        // SAFETY: same contract.
-        unsafe { self.to_json(out, mode, print_link) }
+    fn to_json(&self, out: &mut OStream, mode: i32, print_link: LinkPrinter<'_>) {
+        self.to_json(out, mode, print_link)
     }
     fn insert_collection(&self, element: &PathElement, collection_type: CollectionType) {
         self.insert_collection(element, collection_type)

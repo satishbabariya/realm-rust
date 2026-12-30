@@ -13,7 +13,7 @@ use crate::table::Table;
 use crate::abi::layout as L;
 use crate::base64;
 use crate::cxx::{with_string, StdStringObj};
-use crate::dictionary::json::{call_with_mixed, nested_to_json, FunctionRef};
+use crate::dictionary::json::nested_to_json;
 use crate::libstdcxx::StdString;
 use crate::mixed_value::MixedValue;
 use crate::obj::{get_any, get_target_table, Obj};
@@ -262,28 +262,16 @@ unsafe fn is_embedded(table: *const u8) -> bool {
 // Obj
 // ---------------------------------------------------------------------------
 
-/// What the lambda `print_link` of `Obj::to_json` captures.
-struct PrintLink<'a> {
-    obj: &'a Obj,
-    out: &'a mut OStream,
-    mode: i32,
-    /// The table that the links of the column go to, or null.
-    target_table: TableRef,
-}
-
 /// `print_link(value)`: writes an embedded object, or the primary key or object key of
-/// another one.
+/// another one. `target_table` is the table that the links of the column go to, or null.
 ///
 /// # Safety
-/// `link` must be a [`PrintLink`] for a valid object and a constructed stream. `value` must
-/// be a link, to that table if there is one.
-unsafe extern "C-unwind" fn print_link(link: *mut u8, value: *const Mixed) {
+/// `obj` must be valid. `value` must be a link, to that table if there is one.
+unsafe fn print_link(obj: &Obj, target_table: &TableRef, out: &mut OStream, value: &Mixed, mode: i32) {
     // SAFETY: same contract. The target of a link exists.
     unsafe {
-        let PrintLink { obj, out, mode, target_table } = &mut *link.cast::<PrintLink>();
-        let (out, mode) = (&mut **out, *mode);
         // A link without a table has only the object key.
-        let ObjLink { key: obj_key, table: table_key, .. } = ObjLink::from_payload((*value).w);
+        let ObjLink { key: obj_key, table: table_key, .. } = ObjLink::from_payload(value.w);
         // Without a table for the column, it must be a typed link.
         let is_typed_link = !const_table_ref_bool(target_table);
         let target_table = if is_typed_link {
@@ -363,25 +351,25 @@ pub unsafe fn obj_to_json(obj: &Obj, out: &mut OStream, mode: i32) {
 /// # Safety
 /// `obj` must be valid, and have the column.
 unsafe fn column_to_json(obj: &Obj, col_key: i64, out: &mut OStream, mode: i32) {
-    // SAFETY: same contract. The callback gets the state that it needs, which stays alive.
+    // SAFETY: same contract. The callback gets the links of the column.
     unsafe {
-        let mut link = PrintLink { obj, out: out, mode, target_table: TableRef::NULL };
+        let mut target_table = TableRef::NULL;
         if (col_key >> COL_TYPE_SHIFT) & COL_TYPE_MASK == COL_TYPE_LINK {
-            link.target_table = get_target_table(obj, col_key); // Throws
-            table_ref_arrow(&link.target_table); // Throws
+            target_table = get_target_table(obj, col_key); // Throws
+            table_ref_arrow(&target_table); // Throws
         }
-        let print_link = FunctionRef { obj: (&raw mut link).cast(), call: print_link as *const u8 };
+        let print_link = |out: &mut OStream, link: &Mixed| print_link(obj, &target_table, out, link, mode); // Throws
 
         if col_key & COL_ATTR_COLLECTION != 0 {
-            (*obj).collection(col_key).to_json(out, mode, print_link); // Throws
+            obj.collection(col_key).to_json(out, mode, &print_link); // Throws
             return;
         }
         let mut value = Mixed::NULL;
         get_any(&mut value, obj, col_key); // Throws
         match value.data_type() {
-            data_type::LINK | data_type::TYPED_LINK => call_with_mixed(print_link, &value), // Throws
+            data_type::LINK | data_type::TYPED_LINK => print_link(out, &value), // Throws
             data_type::DICTIONARY | data_type::LIST => {
-                nested_to_json(obj.table_ref(), 0, &value, out, mode, print_link); // Throws
+                nested_to_json(obj.table_ref(), 0, &value, out, mode, &print_link); // Throws
             }
             _ => mixed_to_json(&value, out, mode),
         }

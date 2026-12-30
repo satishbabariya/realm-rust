@@ -7765,6 +7765,8 @@ implements `Print`.
 - A floating point number is as in `printf`: `%.*g`, or `%.*e`. A unit test compares this with `snprintf`, also for halves of the
   last digit, which both round to even.
 - `Obj::to_json` sets `std::scientific` and never resets it, so a stream keeps it after the first number.
+- In C++ the function that `to_json` calls for a link has a reference to the stream, while the collection writes to it too. In Rust
+  that would be two `&mut` to one stream, so the function gets the stream as an argument (`LinkPrinter`).
 - S2 is still C++ and calls `util::format`, for one message with values that print themselves (`S2LatLng`, when the edges of a
   polygon cross). Only that function still makes a `std::ostringstream`, for such a value.
 - Every `std::error_category` that realm-core uses has the text of `strerror`. Rust has it too, with the number at the end.

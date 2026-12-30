@@ -23,7 +23,7 @@ use crate::collection::do_init_from_parent;
 use crate::collection_parent::elem::{Elem, MixE};
 use crate::collection_parent::throw_invalid_column_key;
 use crate::error::noexcept;
-use crate::dictionary::json::element_to_json;
+use crate::dictionary::json::{element_to_json, LinkPrinter};
 use crate::dictionary::nested::{salt_of, stable_index};
 use crate::dictionary::Dictionary;
 use crate::error_codes::code;
@@ -35,7 +35,7 @@ use crate::table::Table;
 use crate::throw::{throw, Class};
 use crate::to_string::OStream;
 use crate::transact_log::StableIndex;
-use crate::types::{data_type, FunctionRef, Mixed, ObjLink, TableRef};
+use crate::types::{data_type, Mixed, ObjLink, TableRef};
 
 /// `Lst<Mixed>`: the accessor for such a list.
 ///
@@ -239,10 +239,7 @@ impl LstMixed {
     }
 
     /// `to_json(out, mode, fn)`. `print_link` writes the links.
-    ///
-    /// # Safety
-    /// `print_link` must be a function that takes a `const Mixed&`.
-    pub(crate) unsafe fn to_json(&self, out: &mut OStream, mode: i32, print_link: FunctionRef) {
+    pub(crate) fn to_json(&self, out: &mut OStream, mode: i32, print_link: LinkPrinter<'_>) {
         // The size comes after this: the stream can grow before the tree is allocated.
         out.write(b"["); // Throws
         for ndx in 0..self.len() {
@@ -250,7 +247,7 @@ impl LstMixed {
                 out.write(b","); // Throws
             }
             let value = self.tree().get(ndx); // Throws
-            // SAFETY: same contract. The value is from the list, and the table is that of the owner.
+            // SAFETY: the value is from the list, and the table is that of the owner.
             unsafe { element_to_json(self.base().obj_table(), stable_index(ndx as i64), &value, out, mode, print_link) }
         }
         out.write(b"]"); // Throws
@@ -561,9 +558,8 @@ impl CollectionBase for LstMixed {
     fn update_if_needed(&self) -> UpdateStatus {
         self.update_if_needed()
     }
-    unsafe fn to_json(&self, out: &mut OStream, mode: i32, print_link: FunctionRef) {
-        // SAFETY: same contract.
-        unsafe { self.to_json(out, mode, print_link) }
+    fn to_json(&self, out: &mut OStream, mode: i32, print_link: LinkPrinter<'_>) {
+        self.to_json(out, mode, print_link)
     }
     fn insert_collection(&self, element: &PathElement, collection_type: CollectionType) {
         self.insert_collection(element.get_index(), collection_type) // Throws

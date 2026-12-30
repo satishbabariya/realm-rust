@@ -24,14 +24,14 @@ use crate::collection::base::{Aggregate, CollectionBase, CollectionBaseImpl, Col
 use crate::collection::{do_init_from_parent, out_of_bounds};
 use crate::collection_parent::elem::{self as el};
 use crate::collection_parent::M;
-use crate::dictionary::json::call_with_mixed;
+use crate::dictionary::json::LinkPrinter;
 use crate::error_codes::code;
 use crate::obj::Obj;
 use crate::path_element::FullPath;
 use crate::throw::{throw, throw_format, Class};
 use crate::to_json::mixed_to_json;
 use crate::to_string::OStream;
-use crate::types::{data_type, FunctionRef};
+use crate::types::data_type;
 
 pub(crate) mod agg;
 pub(crate) mod key;
@@ -418,10 +418,7 @@ impl Lst<KeyE> {
 }
 
 /// `CollectionBaseImpl<LstBase>::to_json(out, mode, fn)`. `print_link` writes the links.
-///
-/// # Safety
-/// `print_link` must be a function that takes a `const Mixed&`.
-unsafe fn list_to_json(list: &dyn CollectionBase, out: &mut OStream, mode: i32, print_link: FunctionRef) {
+fn list_to_json(list: &dyn CollectionBase, out: &mut OStream, mode: i32, print_link: LinkPrinter<'_>) {
     // The size comes first: the tree can be allocated before the stream grows.
     let len = list.len(); // Throws
     out.write(b"["); // Throws
@@ -430,13 +427,11 @@ unsafe fn list_to_json(list: &dyn CollectionBase, out: &mut OStream, mode: i32, 
             out.write(b","); // Throws
         }
         let value = list.get_any(ndx); // Throws
-        // SAFETY: same contract. The data of the value is in the list.
-        unsafe {
-            if value.is_type(data_type::LINK) || value.is_type(data_type::TYPED_LINK) {
-                call_with_mixed(print_link, &value); // Throws
-            } else {
-                mixed_to_json(&value, out, mode);
-            }
+        if value.is_type(data_type::LINK) || value.is_type(data_type::TYPED_LINK) {
+            print_link(out, &value); // Throws
+        } else {
+            // SAFETY: the data of the value is in the list.
+            unsafe { mixed_to_json(&value, out, mode) }
         }
     }
     out.write(b"]"); // Throws
@@ -465,9 +460,8 @@ impl<E: LstE> CollectionBase for Lst<E> {
     fn update_if_needed(&self) -> UpdateStatus {
         self.update_if_needed()
     }
-    unsafe fn to_json(&self, out: &mut OStream, mode: i32, print_link: FunctionRef) {
-        // SAFETY: same contract.
-        unsafe { list_to_json(self, out, mode, print_link) }
+    fn to_json(&self, out: &mut OStream, mode: i32, print_link: LinkPrinter<'_>) {
+        list_to_json(self, out, mode, print_link)
     }
     fn translate_index(&self, ndx: usize) -> usize {
         E::translate_index(self, ndx)

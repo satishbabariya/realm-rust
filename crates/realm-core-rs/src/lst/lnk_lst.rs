@@ -16,7 +16,8 @@ use crate::table::{Table, TableVersion, TableVersions};
 use crate::terminate::terminate;
 use crate::throw::{throw_format, Class};
 use crate::to_string::{string_printable, OStream};
-use crate::types::{data_type, FunctionRef, Mixed, ObjLink};
+use crate::dictionary::json::LinkPrinter;
+use crate::types::{data_type, Mixed, ObjLink};
 
 const NULL_KEY: i64 = -1;
 
@@ -265,9 +266,8 @@ impl CollectionBase for LnkLst {
         self.update_if_needed()
     }
 
-    unsafe fn to_json(&self, out: &mut OStream, mode: i32, print_link: FunctionRef) {
-        // SAFETY: same contract.
-        unsafe { list_to_json(&self.list, out, mode, print_link) }
+    fn to_json(&self, out: &mut OStream, mode: i32, print_link: LinkPrinter<'_>) {
+        list_to_json(&self.list, out, mode, print_link)
     }
 
     /// The indices of the unresolved links are not those of the new content then.
