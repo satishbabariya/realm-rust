@@ -22,7 +22,6 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use crate::abi::array::{Array, ArrayCell};
 use crate::abi::layout as L;
 use crate::alloc::WrappedAllocator;
-use crate::types::StringData;
 use crate::cluster_tree::ClusterTree;
 use crate::cxx::OnDrop;
 use crate::group::Group;
@@ -132,9 +131,6 @@ pub(crate) const COL_TYPE_UUID: i32 = 17;
 // ---------------------------------------------------------------------------
 // Members
 // ---------------------------------------------------------------------------
-
-/// `StringData("")`
-pub(crate) const EMPTY_NAME: StringData = StringData { data: c"".as_ptr().cast(), size: 0 };
 
 impl Table {
     /// # Safety
@@ -338,13 +334,17 @@ impl Table {
     }
 
     /// `get_column_name(ColKey)`
-    pub(crate) fn column_name(&self, col_key: i64) -> StringData {
+    pub(crate) fn column_name(&self, col_key: i64) -> &[u8] {
         let spec_ndx = self.colkey2spec_ndx(col_key);
-        self.with_spec(|spec| spec.column_name(spec_ndx))
+        self.with_spec(|spec| {
+            let name: *const [u8] = spec.column_name(spec_ndx);
+            // SAFETY: the name is in the file. The callers do not use it after a change of the names.
+            unsafe { &*name }
+        })
     }
 
     /// `get_column_key(name)`, or [`COLKEY_NULL`] if there is no such column.
-    pub(crate) fn column_key(&self, name: StringData) -> i64 {
+    pub(crate) fn column_key(&self, name: &[u8]) -> i64 {
         let spec_ndx = self.with_spec(|spec| spec.column_ndx(name));
         spec_ndx.map_or(COLKEY_NULL, |spec_ndx| self.spec_ndx2colkey(spec_ndx))
     }
@@ -463,7 +463,7 @@ pub type TableVersions = StdVec<TableVersion>;
 
 /// `bool TableVersions::operator==(const TableVersions&) const`: a vector of
 /// `{TableKey, uint64_t}`; only the versions are compared.
-pub extern "C" fn table_versions_eq(this: &TableVersions, other: &TableVersions) -> bool {
+pub fn table_versions_eq(this: &TableVersions, other: &TableVersions) -> bool {
     let (this, other) = (this.as_slice(), other.as_slice());
     this.iter().map(|table| table.content_version).eq(other.iter().map(|table| table.content_version))
 }

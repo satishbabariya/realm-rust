@@ -9,7 +9,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::to_string::string_printable;
 use core::cell::Cell;
 use core::mem::offset_of;
 
@@ -329,7 +328,7 @@ impl Obj {
     #[cold]
     pub(crate) fn throw_not_nullable(&self, col: i64) -> ! {
         let table = self.table(); // Throws
-        let names = [string_printable(table_get_class_name(table)), string_printable(table.column_name(col))];
+        let names = [Printable::bytes(table_get_class_name(table)), Printable::bytes(table.column_name(col))];
         let fmt = c"Invalid null value for non-nullable property '%1.%2'.";
         throw_format(Class::NotNullable, code::PropertyNotNullable, fmt, &names)
     }

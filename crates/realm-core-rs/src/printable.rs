@@ -43,11 +43,6 @@ impl<'a> Printable<'a> {
         Self::Text(text)
     }
 
-    /// `Printable(StringData)`: null is `<null>`.
-    pub(crate) fn string_data(text: Option<&'a [u8]>) -> Self {
-        Self::Text(text.unwrap_or(b"<null>"))
-    }
-
     /// `Printable(std::string_view)`. Null prints nothing.
     ///
     /// # Safety

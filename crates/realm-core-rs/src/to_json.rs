@@ -283,7 +283,7 @@ unsafe fn print_link(obj: &Obj, target_table: &TableRef, out: &mut OStream, valu
         if is_embedded(table_ref_arrow(&target_table)) {
             if mode == MODE_XJSON_PLUS {
                 out.write(b"{ \"$embedded\": {").write(b"\"table\": \""); // Throws
-                out.string_data(get_name(Table::from_ptr(table_ref_arrow(&target_table))).as_bytes()); // Throws
+                out.write(get_name(Table::from_ptr(table_ref_arrow(&target_table)))); // Throws
                 out.write(b"\", \"value\": "); // Throws
             }
             let target = Table::from_ref(&target_table).clusters.get(obj_key); // Throws
@@ -296,7 +296,7 @@ unsafe fn print_link(obj: &Obj, target_table: &TableRef, out: &mut OStream, valu
             let has_table = mode == MODE_XJSON_PLUS || is_typed_link;
             if has_table {
                 out.write(b"{ \"$link\": {").write(b"\"table\": \""); // Throws
-                out.string_data(get_class_name(Table::from_ptr(table_ref_arrow(&target_table))).as_bytes()); // Throws
+                out.write(get_class_name(Table::from_ptr(table_ref_arrow(&target_table)))); // Throws
                 out.write(b"\", \"key\": "); // Throws
             }
             if pk_col_key != NULL_COL_KEY {
@@ -338,7 +338,7 @@ pub unsafe fn obj_to_json(obj: &Obj, out: &mut OStream, mode: i32) {
             }
             first = false;
             out.write(b"\""); // Throws
-            out.string_data(table.column_name(col_key).as_bytes()); // Throws
+            out.write(table.column_name(col_key)); // Throws
             out.write(b"\":"); // Throws
             column_to_json(obj, col_key, out, mode); // Throws
         }

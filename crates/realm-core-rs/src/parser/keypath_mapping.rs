@@ -9,7 +9,6 @@ use crate::db::{p_bytes, Printable};
 use crate::table::objects::{get_class_name, get_name};
 use crate::table::Table;
 use crate::throw::{format, throw_runtime_error};
-use crate::types::StringData;
 
 /// `max_substitutions_allowed`
 const MAX_SUBSTITUTIONS: usize = 50;
@@ -32,12 +31,6 @@ fn add(names: &mut HashMap<Vec<u8>, Vec<u8>>, name: &[u8], native: &[u8]) -> boo
         names.insert(name.to_vec(), native.to_vec());
     }
     is_new
-}
-
-/// A name which can be null.
-fn bytes(name: &StringData) -> &[u8] {
-    // SAFETY: the name is that of a table in its group, which does not change here.
-    unsafe { name.as_bytes() }.unwrap_or_default()
 }
 
 /// Follows the names until one stands for itself. Returns that name and whether it is another one. Calls `loops` with
@@ -76,7 +69,7 @@ impl KeyPathMapping {
     pub(crate) fn add_table(&mut self, table: &Table, alias: &[u8]) -> bool {
         let name = get_name(table);
         // A name that stands for itself would be a loop.
-        alias != bytes(&name) && add(&mut self.tables, alias, bytes(&name))
+        alias != name && add(&mut self.tables, alias, name)
     }
 
     /// The name of the table for a name in a query. Throws if the names are a loop.
@@ -99,7 +92,7 @@ impl KeyPathMapping {
         let (name, _) = follow(names, identifier, |name, native| {
             throw_mapping_error(
                 c"Substitution loop detected while processing '%1' -> '%2' found in type '%3'",
-                &[p_bytes(name), p_bytes(native), p_bytes(bytes(&get_class_name(table)))],
+                &[p_bytes(name), p_bytes(native), p_bytes(get_class_name(table))],
             )
         });
         name

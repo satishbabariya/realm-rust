@@ -108,26 +108,19 @@ pub struct ArrayPtr(pub *mut u8);
 
 const _: () = assert!(size_of::<MemRef>() == L::MemRef_SIZE);
 
-/// The virtual functions of an `ArrayParent`, which has the refs of its children. They take the parent.
-#[repr(C)]
+/// The functions of an `ArrayParent`, which has the refs of its children. They take the parent.
 pub(crate) struct ParentMethods {
-    /// Nothing deletes an object through its `ArrayParent`.
-    _destructors: [usize; 2],
-    get_child_ref: unsafe extern "C-unwind" fn(*const u8, usize) -> usize,
-    update_child_ref: unsafe extern "C-unwind" fn(*mut u8, usize, usize),
+    get_child_ref: unsafe fn(*const u8, usize) -> usize,
+    update_child_ref: unsafe fn(*mut u8, usize, usize),
 }
-const _: () = {
-    assert!(offset_of!(ParentMethods, get_child_ref) == L::ArrayParent_get_child_ref_VSLOT);
-    assert!(offset_of!(ParentMethods, update_child_ref) == L::ArrayParent_update_child_ref_VSLOT);
-};
 
 impl ParentMethods {
     /// The functions `get_child_ref(ndx)` and `update_child_ref(ndx, ref)`.
     pub(crate) const fn new(
-        get_child_ref: unsafe extern "C-unwind" fn(*const u8, usize) -> usize,
-        update_child_ref: unsafe extern "C-unwind" fn(*mut u8, usize, usize),
+        get_child_ref: unsafe fn(*const u8, usize) -> usize,
+        update_child_ref: unsafe fn(*mut u8, usize, usize),
     ) -> Self {
-        ParentMethods { _destructors: [0; 2], get_child_ref, update_child_ref }
+        ParentMethods { get_child_ref, update_child_ref }
     }
 }
 
@@ -149,7 +142,7 @@ static ARRAY_AS_PARENT: ParentMethods = ParentMethods::new(array_get_child_ref, 
 ///
 /// # Safety
 /// `parent` must be the `ArrayParent` of an attached array with more than `ndx` elements.
-unsafe extern "C-unwind" fn array_get_child_ref(parent: *const u8, ndx: usize) -> usize {
+unsafe fn array_get_child_ref(parent: *const u8, ndx: usize) -> usize {
     // SAFETY: same contract.
     unsafe { ArrayPtr(parent.cast_mut().sub(offset_of!(Array, as_parent))).get_as_ref(ndx) }
 }
@@ -158,7 +151,7 @@ unsafe extern "C-unwind" fn array_get_child_ref(parent: *const u8, ndx: usize) -
 ///
 /// # Safety
 /// As for [`array_get_child_ref`]. The parent of the array must be null or alive.
-unsafe extern "C-unwind" fn array_update_child_ref(parent: *mut u8, ndx: usize, r#ref: usize) {
+unsafe fn array_update_child_ref(parent: *mut u8, ndx: usize, r#ref: usize) {
     // SAFETY: same contract.
     unsafe { ArrayPtr(parent.sub(offset_of!(Array, as_parent))).set(ndx, r#ref as i64) } // Throws
 }

@@ -239,15 +239,13 @@ pub fn set_nullability(t: &Table, col_key: i64, nullable: u32, throw_on_null: u3
     }
     t.check_column(col_key); // Throws
     let index_type = search_index_type(t, col_key);
-    // SAFETY: the spec has the name.
-    crate::cxx::with_string(unsafe { t.column_name(col_key).as_bytes().unwrap_or_default() }, |column_name| {
+    let column_name = t.column_name(col_key).to_vec();
+    {
         let column_type = col_type(col_key);
         let is_primary_key = col_key == t.primary_key_col();
         attr ^= ATTR_NULLABLE;
         let new_col = generate_col_key(t, column_type, attr);
-        const TEMPORARY: &[u8] = b"__temporary";
-        let name = StringData { data: TEMPORARY.as_ptr(), size: TEMPORARY.len() };
-        do_insert_root_column(t, new_col, column_type, name, t.dictionary_key_type(col_key)); // Throws
+        do_insert_root_column(t, new_col, column_type, b"__temporary", t.dictionary_key_type(col_key)); // Throws
 
         /// Removes the new column if the conversion throws.
         struct RemoveColumn<'a>(&'a Table, i64);
@@ -268,12 +266,10 @@ pub fn set_nullability(t: &Table, col_key: i64, nullable: u32, throw_on_null: u3
         }
         erase_root_column(t, col_key); // Throws
         let spec_ndx = t.colkey2spec_ndx(new_col);
-        let column_name = column_name.as_bytes();
-        let column_name = StringData { data: column_name.as_ptr(), size: column_name.len() };
-        t.with_spec(|spec| spec.rename_column(spec_ndx, column_name)); // Throws
+        t.with_spec(|spec| spec.rename_column(spec_ndx, &column_name)); // Throws
         if index_type != INDEX_NONE {
             do_add_search_index(t, new_col, index_type); // Throws
         }
         new_col
-    })
+    }
 }

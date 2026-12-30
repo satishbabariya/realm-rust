@@ -544,59 +544,59 @@ impl Default for Decimal128 {
 
 // --- queries ------------------------------------------------------------------
 
-pub extern "C" fn is_null(this: &Decimal128) -> bool {
+pub fn is_null(this: &Decimal128) -> bool {
     this.is_null()
 }
 
-pub extern "C" fn eq(this: &Decimal128, rhs: &Decimal128) -> bool {
+pub fn eq(this: &Decimal128, rhs: &Decimal128) -> bool {
     this.cxx_eq(rhs)
 }
 
-pub extern "C" fn ne(this: &Decimal128, rhs: &Decimal128) -> bool {
+pub fn ne(this: &Decimal128, rhs: &Decimal128) -> bool {
     !this.cxx_eq(rhs)
 }
 
 /// `int compare(const Decimal128&) const noexcept`.
-pub extern "C" fn compare(this: &Decimal128, rhs: &Decimal128) -> i32 {
+pub fn compare(this: &Decimal128, rhs: &Decimal128) -> i32 {
     this.cxx_cmp(rhs) as i32
 }
 
-pub extern "C" fn lt(this: &Decimal128, rhs: &Decimal128) -> bool {
+pub fn lt(this: &Decimal128, rhs: &Decimal128) -> bool {
     this.cxx_cmp(rhs).is_lt()
 }
 
-pub extern "C" fn gt(this: &Decimal128, rhs: &Decimal128) -> bool {
+pub fn gt(this: &Decimal128, rhs: &Decimal128) -> bool {
     this.cxx_cmp(rhs).is_gt()
 }
 
-pub extern "C" fn le(this: &Decimal128, rhs: &Decimal128) -> bool {
+pub fn le(this: &Decimal128, rhs: &Decimal128) -> bool {
     this.cxx_cmp(rhs).is_le()
 }
 
-pub extern "C" fn ge(this: &Decimal128, rhs: &Decimal128) -> bool {
+pub fn ge(this: &Decimal128, rhs: &Decimal128) -> bool {
     this.cxx_cmp(rhs).is_ge()
 }
 
 // --- arithmetic ---------------------------------------------------------------
 
-pub extern "C" fn mul_dec(this: &Decimal128, mul: Decimal128) -> Decimal128 {
+pub fn mul_dec(this: &Decimal128, mul: Decimal128) -> Decimal128 {
     binary(__bid128_mul, this, &mul)
 }
 
-pub extern "C" fn div_usize(this: &Decimal128, div: usize) -> Decimal128 {
+pub fn div_usize(this: &Decimal128, div: usize) -> Decimal128 {
     div_dec(this, Decimal128::from_u64(div as u64))
 }
 
-pub extern "C" fn div_dec(this: &Decimal128, div: Decimal128) -> Decimal128 {
+pub fn div_dec(this: &Decimal128, div: Decimal128) -> Decimal128 {
     binary(__bid128_div, this, &div)
 }
 
-pub extern "C" fn add_assign(this: &mut Decimal128, rhs: Decimal128) -> &mut Decimal128 {
+pub fn add_assign(this: &mut Decimal128, rhs: Decimal128) -> &mut Decimal128 {
     *this = binary(__bid128_add, this, &rhs);
     this
 }
 
-pub extern "C" fn sub_assign(this: &mut Decimal128, rhs: Decimal128) -> &mut Decimal128 {
+pub fn sub_assign(this: &mut Decimal128, rhs: Decimal128) -> &mut Decimal128 {
     *this = binary(__bid128_sub, this, &rhs);
     this
 }
@@ -607,7 +607,7 @@ pub extern "C" fn sub_assign(this: &mut Decimal128, rhs: Decimal128) -> &mut Dec
 ///
 /// # Safety
 /// `ret` must be writable for a `std::string`, which must stay in place.
-pub unsafe extern "C" fn to_string(ret: *mut u8, this: &Decimal128) -> *mut u8 {
+pub unsafe fn to_string(ret: *mut u8, this: &Decimal128) -> *mut u8 {
     // SAFETY: same contract.
     unsafe { StdString::construct_from(ret.cast(), this.to_text().as_bytes()) };
     ret
@@ -618,7 +618,7 @@ pub unsafe extern "C" fn to_string(ret: *mut u8, this: &Decimal128) -> *mut u8 {
 /// `bool operator==(Decimal128::Bid32, Decimal128::Bid32) noexcept`: equal
 /// bits, both zero, or the same value at different exponents (scaling the
 /// one with the larger exponent by at most 10^6).
-pub extern "C" fn bid32_eq(lhs: u32, rhs: u32) -> bool {
+pub fn bid32_eq(lhs: u32, rhs: u32) -> bool {
     const DECIMAL_COEFF_BITS_32: u32 = 23;
     const DECIMAL_EXP_BITS_32: u32 = 8;
     const MASK_COEFF_32: u32 = (1 << DECIMAL_COEFF_BITS_32) - 1;

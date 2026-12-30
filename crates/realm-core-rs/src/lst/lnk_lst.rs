@@ -14,7 +14,8 @@ use crate::table::objects::{batch_erase_rows, create_linked_object, create_objec
 use crate::table::{Table, TableVersion, TableVersions};
 use crate::terminate::terminate;
 use crate::throw::{throw_format, Class};
-use crate::to_string::{string_printable, OStream};
+use crate::to_string::OStream;
+use crate::types::Printable;
 use crate::dictionary::json::LinkPrinter;
 use crate::types::{data_type, Mixed, ObjLink};
 
@@ -134,8 +135,8 @@ impl LnkLst {
         if key == NULL_KEY || !self.with_target_table(|table| table.table_type() == L::Table_Type_Embedded) {
             return;
         }
-        let property = string_printable(self.property_name()); // Throws
-        let names = [string_printable(get_class_name(self.list.base().checked_table())), property]; // Throws
+        let property = Printable::bytes(self.property_name()); // Throws
+        let names = [Printable::bytes(get_class_name(self.list.base().checked_table())), property]; // Throws
         let message = c"Cannot insert an already managed object into list of embedded objects '%1.%2'";
         throw_format(Class::IllegalOperation, code::IllegalOperation, message, &names)
     }

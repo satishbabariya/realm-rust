@@ -10,7 +10,8 @@ use crate::obj::Obj;
 use crate::obj_list::ObjList;
 use crate::table::objects::batch_erase_rows;
 use crate::table::{Table, TableVersion, TableVersions};
-use crate::to_string::{string_printable, OStream};
+use crate::to_string::OStream;
+use crate::types::Printable;
 use crate::dictionary::json::LinkPrinter;
 use crate::types::{data_type, Mixed, ObjLink};
 
@@ -88,7 +89,7 @@ impl LnkSet {
     /// `throw OutOfBounds(util::format("Invalid index into set: %1", get_property_name()), ndx, len)`
     #[cold]
     fn throw_out_of_bounds(&self, ndx: usize, len: usize) -> ! {
-        let name = string_printable(self.property_name()); // Throws
+        let name = Printable::bytes(self.property_name()); // Throws
         throw_out_of_bounds(&format(c"Invalid index into set: %1", &[name]), ndx, len) // Throws
     }
 

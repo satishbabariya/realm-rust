@@ -20,8 +20,8 @@ use crate::table::misc::{
 use crate::table::objects::{do_set_primary_key_column, get_name, validate_primary_column};
 use crate::table::{Table, ATTR_NULLABLE, COOKIE_REMOVED, TABLEKEY_NULL};
 use crate::throw::{throw, throw_format, Class};
-use crate::to_string::string_printable;
-use crate::types::{ObjLink, StringData, TableRef};
+use crate::types::Printable;
+use crate::types::{ObjLink, TableRef};
 
 /// `throw NoSuchTable()`
 #[cold]
@@ -45,12 +45,6 @@ fn key_ndx(key: u32) -> usize {
 // Finding tables
 // ---------------------------------------------------------------------------
 
-/// The bytes of a name.
-fn text<'a>(name: StringData) -> Option<&'a [u8]> {
-    // SAFETY: a caller gives a name that can be read during the call.
-    unsafe { name.as_bytes() }
-}
-
 impl Group {
     /// The ref of the table at an index, or `None` if the slot is free.
     pub(super) fn table_node(&self, ndx: usize) -> Option<usize> {
@@ -66,13 +60,13 @@ impl Group {
     }
 
     /// `find_table_index(name)`: the index of the table with this name.
-    fn find_table_ndx(&self, name: StringData) -> Option<usize> {
+    fn find_table_ndx(&self, name: &[u8]) -> Option<usize> {
         // A group for an empty file is attached, but has no arrays.
-        if self.table_names().is_attached() { self.with_names(|names| names.find(text(name), 0..names.len())) } else { None }
+        if self.table_names().is_attached() { self.with_names(|names| names.find(Some(name), 0..names.len())) } else { None }
     }
 
     /// `check_table_name_uniqueness(name)`
-    fn check_table_name_uniqueness(&self, name: StringData) {
+    fn check_table_name_uniqueness(&self, name: &[u8]) {
         if self.find_table_ndx(name).is_some() {
             throw_table_name_in_use();
         }
@@ -117,21 +111,25 @@ impl Group {
     }
 
     /// `do_get_table(StringData)`
-    pub(crate) fn find_table(&self, name: StringData) -> Option<&Table> {
+    pub(crate) fn find_table(&self, name: &[u8]) -> Option<&Table> {
         self.find_table_ndx(name).map(|ndx| self.table_at(ndx)) // Throws
     }
 
     /// `get_table(StringData)`: null if there is no such table. Throws if the group is not attached.
-    pub(crate) fn table_ref_by_name(&self, name: StringData) -> TableRef {
+    pub(crate) fn table_ref_by_name(&self, name: &[u8]) -> TableRef {
         self.check_attached(); // Throws
         self.find_table(name).map_or(TableRef::NULL, Table::new_ref) // Throws
     }
 
     /// `get_table_name(TableKey)`, which can be read until the group changes. Throws if there is no such
     /// table.
-    pub(crate) fn table_name(&self, key: u32) -> StringData {
+    pub(crate) fn table_name(&self, key: u32) -> &[u8] {
         let ndx = self.table_ndx(key); // Throws
-        self.with_names(|names| names.get(ndx).map_or(StringData::NULL, StringData::of))
+        self.with_names(|names| {
+            let name: *const [u8] = names.get(ndx).unwrap_or_default();
+            // SAFETY: the name is in the file. The callers do not use it after a change of the names.
+            unsafe { &*name }
+        })
     }
 
     /// `get_table_keys()`. No tables must be added or removed while it is used.
@@ -150,7 +148,7 @@ impl Group {
     }
 
     /// The keys of the tables that `filter` accepts by their names.
-    pub(crate) fn table_keys(&self, filter: impl Fn(StringData) -> bool) -> LocalVec<u32> {
+    pub(crate) fn table_keys(&self, filter: impl Fn(&[u8]) -> bool) -> LocalVec<u32> {
         let mut keys = LocalVec::new();
         self.for_each_table_key(|key| {
             if filter(self.table_name(key)) {
@@ -229,14 +227,14 @@ impl Group {
     }
 
     /// `add_table(name, type)`. Throws if there is a table with this name.
-    pub(crate) fn add_table(&self, name: StringData, table_type: u8) -> &Table {
+    pub(crate) fn add_table(&self, name: &[u8], table_type: u8) -> &Table {
         self.check_attached(); // Throws
         self.check_table_name_uniqueness(name); // Throws
         self.do_add_table(name, table_type, true) // Throws
     }
 
     /// `get_or_add_table(name, type)`. Throws if the group is not attached.
-    pub(crate) fn get_or_add_table(&self, name: StringData, table_type: u8) -> &Table {
+    pub(crate) fn get_or_add_table(&self, name: &[u8], table_type: u8) -> &Table {
         self.check_attached(); // Throws
         self.find_table(name).unwrap_or_else(|| self.do_add_table(name, table_type, true)) // Throws
     }
@@ -245,9 +243,9 @@ impl Group {
     /// [`add_table`](Self::add_table).
     pub(crate) fn add_table_with_primary_key(
         &self,
-        name: StringData,
+        name: &[u8],
         pk_type: i32,
-        pk_name: StringData,
+        pk_name: &[u8],
         nullable: bool,
         table_type: u8,
     ) -> &Table {
@@ -264,7 +262,7 @@ impl Group {
     }
 
     /// `do_add_table(name, type, do_repl)`. The caller checked that there is no table with this name.
-    fn do_add_table(&self, name: StringData, table_type: u8, do_repl: bool) -> &Table {
+    fn do_add_table(&self, name: &[u8], table_type: u8, do_repl: bool) -> &Table {
         self.check_writable(); // Throws
 
         // The first free slot, or a new one. A free slot has the tag for the key.
@@ -272,12 +270,12 @@ impl Group {
         let free = (0..len).find_map(|ndx| Some((ndx, self.tables.get_tagged(ndx)?)));
         let (ndx, tag) = free.unwrap_or((len, 0));
         let key = (tag as u32) << 16 | ndx as u32;
-        if name.size > L::Group_max_table_name_length {
+        if name.len() > L::Group_max_table_name_length {
             throw_format(
                 Class::InvalidArgument,
                 code::InvalidName,
                 c"Name too long: %1",
-                &[string_printable(name)],
+                &[Printable::bytes(name)],
             );
         }
 
@@ -285,11 +283,11 @@ impl Group {
         let table_ref = unsafe { create_empty_table(self.slab_alloc().as_ptr(), key) } as i64; // Throws
         if ndx == len {
             self.tables.push(table_ref); // Throws
-            self.with_names(|names| names.push(text(name))); // Throws
+            self.with_names(|names| names.push(Some(name))); // Throws
             self.accessors.push_empty(); // Throws
         } else {
             self.tables.set(ndx, table_ref); // Throws
-            self.with_names(|names| names.set(ndx, text(name))); // Throws
+            self.with_names(|names| names.set(ndx, Some(name))); // Throws
         }
         if do_repl {
             if let Some(repl) = self.repl() {
@@ -318,7 +316,7 @@ impl Group {
                 Class::CrossTableLinkTarget,
                 code::CrossTableLinkTarget,
                 c"Cannot remove %1 that is target of outside links",
-                &[string_printable(get_name(table))],
+                &[Printable::bytes(get_name(table))],
             );
         }
         // The columns are not removed one by one in the log. This also removes the backlink columns in the

@@ -294,9 +294,8 @@ pub(crate) unsafe extern "C-unwind" fn realm_object_create_with_primary_key(
         let pk = unsafe { from_capi(pk) };
         let (object, created) = get_or_create(realm, table_of(realm, class), &pk); // Throws
         if !created {
-            // SAFETY: the name is one in the group.
-            let name = unsafe { class_name_of(realm.realm().transaction().group().table_name(class)) }; // Throws
-            throw_object_already_exists(name, &pk);
+            let transaction = realm.realm().transaction();
+            throw_object_already_exists(class_name_of(transaction.group().table_name(class)), &pk); // Throws
         }
         Some(object)
     })

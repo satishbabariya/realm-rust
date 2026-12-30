@@ -71,7 +71,7 @@ impl Obj {
         let [first, nested @ ..] = path.as_slice() else { panic!("the path is not empty") };
         let col = first.as_column().unwrap_or_else(|| {
             let name = first.get_key();
-            self.table().column_key(StringData { data: name.as_ptr(), size: name.len() }) // Throws
+            self.table().column_key(name) // Throws
         });
         let mut collection = self.collection(col); // Throws
         for element in nested {

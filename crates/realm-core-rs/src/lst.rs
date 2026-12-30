@@ -62,7 +62,7 @@ fn validate_index(list: &dyn CollectionBase, msg: &CStr, ndx: usize, size: usize
 /// `throw InvalidArgument(ErrorCodes::PropertyNotNullable, util::format("List: %1", get_property_name()))`
 #[cold]
 fn throw_not_nullable(list: &dyn CollectionBase) -> ! {
-    let name = crate::to_string::string_printable(list.property_name()); // Throws
+    let name = crate::types::Printable::bytes(list.property_name()); // Throws
     throw_format(Class::InvalidArgument, code::PropertyNotNullable, c"List: %1", &[name])
 }
 

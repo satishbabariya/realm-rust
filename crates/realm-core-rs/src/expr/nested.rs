@@ -147,7 +147,7 @@ impl PathSearch {
         let table_ref = obj.table_ref();
         // SAFETY: the table lives as long as the group.
         let table = unsafe { Table::from_ref(&table_ref) }; // Throws
-        let col = table.column_key(StringData { data: name.as_ptr(), size: name.len() });
+        let col = table.column_key(name);
         if col == super::COLKEY_NULL {
             return;
         }

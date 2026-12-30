@@ -38,7 +38,7 @@ macro_rules! member {
 ///
 /// # Safety
 /// `this` must be writable, and the rest as for [`Obj::new`].
-pub unsafe extern "C-unwind" fn ctor_c1(
+pub unsafe fn ctor_c1(
     this: *mut Obj,
     table: *mut u8,
     version: u64,

@@ -30,7 +30,7 @@ static LENGTHS: [u8; 256] = [
 ];
 
 /// `size_t realm::sequence_length(char lead)`
-pub extern "C" fn sequence_length(lead: i32) -> usize {
+pub fn sequence_length(lead: i32) -> usize {
     LENGTHS[lead as u8 as usize] as usize
 }
 
@@ -145,7 +145,7 @@ unsafe fn case_map_string(s: *mut u8, source: StringData, upper: bool) -> bool {
 ///
 /// # Safety
 /// `out` must be writable for the result, and `source` readable.
-pub unsafe extern "C" fn case_map_ignore_errors(out: *mut u8, source: StringData, upper: i32, _tag: i32) -> *mut u8 {
+pub unsafe fn case_map_ignore_errors(out: *mut u8, source: StringData, upper: i32, _tag: i32) -> *mut u8 {
     // SAFETY: same contract.
     unsafe {
         if !case_map_string(out, source, upper as u8 != 0) {
@@ -198,7 +198,7 @@ impl Needle {
 /// # Safety
 /// `haystack` must be readable, and both needles for its size or up to the first byte
 /// where neither equals it.
-pub unsafe extern "C" fn equal_case_fold(
+pub unsafe fn equal_case_fold(
     haystack: StringData,
     needle_upper: *const u8,
     needle_lower: *const u8,
@@ -215,7 +215,7 @@ pub unsafe extern "C" fn equal_case_fold(
 /// # Safety
 /// `haystack` must be readable, and both needles for `needle_size` or up to a NUL that
 /// is not in `haystack`.
-pub unsafe extern "C" fn search_case_fold(
+pub unsafe fn search_case_fold(
     haystack: StringData,
     needle_upper: *const u8,
     needle_lower: *const u8,
@@ -234,7 +234,7 @@ pub unsafe extern "C" fn search_case_fold(
 ///
 /// # Safety
 /// The strings must be readable.
-pub unsafe extern "C" fn string_like_ins3(text: StringData, upper: StringData, lower: StringData) -> bool {
+pub unsafe fn string_like_ins3(text: StringData, upper: StringData, lower: StringData) -> bool {
     // SAFETY: same contract.
     let (text, upper, lower) = unsafe { (text.as_bytes(), upper.as_bytes(), lower.as_bytes()) };
     match (text, lower) {

@@ -275,8 +275,7 @@ unsafe fn throw_property_error(realm: &Realm, table: *const u8, col: i64, code: 
     // SAFETY: same contract.
     let table = unsafe { Table::from_ptr(table) };
     let class = with_class(realm, table.key(), |class| class.name.to_vec()); // Throws
-    // SAFETY: the name is one in the table, which does not change here.
-    let column = unsafe { table.column_name(col).as_bytes() }.unwrap_or_default(); // Throws
+    let column = table.column_name(col); // Throws
     throw_format(Class::InvalidArgument, code, format, &[p_bytes(&class), p_bytes(column)])
 }
 

@@ -263,11 +263,11 @@ impl Driver<'_> {
 
     /// The object of a class with this primary key.
     fn link_to(&self, class: &[u8], primary_key: Mixed) -> Mixed {
-        let mut table = self.group().table_ref_by_name(StringData::of(class)); // Throws
+        let mut table = self.group().table_ref_by_name(class); // Throws
         if table == TableRef::NULL {
             // Perhaps class prefix is missing
             let name = [b"class_", &class[..class.len().min(MAX_CLASS_NAME_LENGTH)]].concat();
-            table = self.group().table_ref_by_name(StringData::of(&name)); // Throws
+            table = self.group().table_ref_by_name(&name); // Throws
         }
         if table == TableRef::NULL {
             throw_fmt(QueryError::Query, c"Unknown object type '%1'", &[Printable::bytes(class)]);

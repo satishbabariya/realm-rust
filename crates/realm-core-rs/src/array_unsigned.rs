@@ -132,7 +132,7 @@ impl Unsigned {
 ///
 /// # Safety
 /// `this` must be a valid `ArrayUnsigned`.
-pub unsafe extern "C" fn set_width(this: *mut u8, width: u32) {
+pub unsafe fn set_width(this: *mut u8, width: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let width: u8 = width as u8;
     // SAFETY: the fields are inside the object.
@@ -146,7 +146,7 @@ pub unsafe extern "C" fn set_width(this: *mut u8, width: u32) {
 ///
 /// # Safety
 /// `this` must be a valid `ArrayUnsigned`.
-pub unsafe extern "C-unwind" fn create(this: *mut u8, initial_size: usize, ubound_value: u64) {
+pub unsafe fn create(this: *mut u8, initial_size: usize, ubound_value: u64) {
     let a = Unsigned::new(this);
     // SAFETY: a valid array holds a valid allocator, and `create_node` returns a
     // new node in it.
@@ -167,7 +167,7 @@ pub unsafe extern "C-unwind" fn create(this: *mut u8, initial_size: usize, uboun
 ///
 /// # Safety
 /// `this` must be an attached `ArrayUnsigned`.
-pub unsafe extern "C" fn lower_bound(this: *mut u8, value: u64) -> usize {
+pub unsafe fn lower_bound(this: *mut u8, value: u64) -> usize {
     // SAFETY: same contract.
     unsafe { Unsigned::new(this).bound(value, |v, value| v < value, |v, value| v < value) }
 }
@@ -176,7 +176,7 @@ pub unsafe extern "C" fn lower_bound(this: *mut u8, value: u64) -> usize {
 ///
 /// # Safety
 /// `this` must be an attached `ArrayUnsigned`.
-pub unsafe extern "C" fn upper_bound(this: *mut u8, value: u64) -> usize {
+pub unsafe fn upper_bound(this: *mut u8, value: u64) -> usize {
     // SAFETY: same contract.
     unsafe { Unsigned::new(this).bound(value, |v, value| v <= value, |v, value| v <= value) }
 }
@@ -186,7 +186,7 @@ pub unsafe extern "C" fn upper_bound(this: *mut u8, value: u64) -> usize {
 /// # Safety
 /// `this` must be an attached `ArrayUnsigned` with a valid or null parent and at
 /// least `ndx` elements.
-pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: u64) {
+pub unsafe fn insert(this: *mut u8, ndx: usize, value: u64) {
     let a = Unsigned::new(this);
     // SAFETY: `alloc` makes the array writable with room for one more element. The
     // payload is borrowed only after it returns.
@@ -215,7 +215,7 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: u64) {
 /// # Safety
 /// `this` must be an attached `ArrayUnsigned` with a valid or null parent and more
 /// than `ndx` elements.
-pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
+pub unsafe fn erase(this: *mut u8, ndx: usize) {
     let a = Unsigned::new(this);
     // SAFETY: `copy_on_write` makes the array writable.
     unsafe {
@@ -231,7 +231,7 @@ pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
 ///
 /// # Safety
 /// `this` must be an attached `ArrayUnsigned` with more than `index` elements.
-pub unsafe extern "C" fn get(this: *mut u8, index: usize) -> u64 {
+pub unsafe fn get(this: *mut u8, index: usize) -> u64 {
     let a = Unsigned::new(this);
     // SAFETY: nothing changes the node during the call.
     unsafe { ints::get(a.payload(), a.width(), index) }
@@ -242,7 +242,7 @@ pub unsafe extern "C" fn get(this: *mut u8, index: usize) -> u64 {
 /// # Safety
 /// `this` must be an attached `ArrayUnsigned` with a valid or null parent and more
 /// than `ndx` elements.
-pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: u64) {
+pub unsafe fn set(this: *mut u8, ndx: usize, value: u64) {
     let a = Unsigned::new(this);
     // SAFETY: `copy_on_write` and `alloc` make the array writable. The payload is
     // borrowed only after they return.
@@ -262,7 +262,7 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: u64) {
 /// # Safety
 /// `this` must be an attached `ArrayUnsigned` with a valid or null parent and at
 /// least `ndx` elements.
-pub unsafe extern "C-unwind" fn truncate(this: *mut u8, ndx: usize) {
+pub unsafe fn truncate(this: *mut u8, ndx: usize) {
     let a = Unsigned::new(this);
     // SAFETY: `copy_on_write` makes the array writable. As in C++, the size is set
     // first, so only the elements that stay are copied.

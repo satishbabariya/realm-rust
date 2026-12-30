@@ -32,7 +32,7 @@ use crate::query_value::TypeOfValue;
 use crate::table::objects::{find_backlink_origin, get_class_name, get_name};
 use crate::table::{Table, COLKEY_NULL};
 use crate::throw::{throw, Class};
-use crate::to_string::{format_into, string_printable, written_into, OStream};
+use crate::to_string::{format_into, written_into, OStream};
 use crate::types::{ObjLink, Printable, TableRef, Timestamp};
 use crate::uuid::UuidV;
 
@@ -220,7 +220,7 @@ pub unsafe fn print_value_binary(ret: *mut u8, data: *const u8, size: usize) -> 
 ///
 /// # Safety
 /// As for [`return_text`].
-pub unsafe extern "C" fn print_value_bool(ret: *mut u8, b: i32) -> *mut u8 {
+pub unsafe fn print_value_bool(ret: *mut u8, b: i32) -> *mut u8 {
     // SAFETY: same contract.
     unsafe { return_text(ret, if b as u8 != 0 { b"true" } else { b"false" }) }
 }
@@ -416,7 +416,7 @@ pub unsafe fn print_value_obj_key(ret: *mut u8, key: i64) -> *mut u8 {
 ///
 /// # Safety
 /// `group` must be null or a live `Group`. Else as for [`return_text`].
-pub unsafe extern "C-unwind" fn print_value_obj_link(
+pub unsafe fn print_value_obj_link(
     ret: *mut u8,
     obj_key: i64,
     table_key: u64,
@@ -436,7 +436,7 @@ pub unsafe extern "C-unwind" fn print_value_obj_link(
                 out.write(b"obj("); // Throws
                 let name = get_name(table);
                 let print = |text| {
-                    print_value_string(text, name.data, name.size); // Throws
+                    print_value_string(text, name.as_ptr(), name.len()); // Throws
                 };
                 with_result(print, |name| {
                     out.write(name.as_bytes()).write(b","); // Throws
@@ -625,14 +625,14 @@ impl SerialisationState {
                 let class_name = get_class_name(origin);
                 let build = |name: *mut u8| self.column_name(name, origin, origin_col); // Throws
                 with_result(build, |name| {
-                    let values = [string_printable(class_name), text_printable(name)];
+                    let values = [Printable::bytes(class_name), text_printable(name)];
                     format_into(ret.cast(), c"@links.%1.%2", &values); // Throws
                 });
             } else if col_key == COLKEY_NULL {
                 return_text(ret, b"");
             } else {
                 let name = table.column_name(col_key);
-                with_string(name.as_bytes().unwrap_or_default(), |name| {
+                with_string(name, |name| {
                     escape_whitespace(name);
                     StdString::move_construct(ret.cast(), name);
                 });
@@ -705,7 +705,7 @@ pub unsafe fn get_variable_name(ret: *mut u8, this: *mut u8, table: TableRef) ->
         is_prefix || {
             // SAFETY: same contract.
             let table = unsafe { Table::from_ref(&table) }; // Throws
-            table.column_key(StringData { data: name.as_ptr(), size: name.len() }) != COLKEY_NULL
+            table.column_key(name) != COLKEY_NULL
         }
     };
     with_string(b"$", |prefix| {

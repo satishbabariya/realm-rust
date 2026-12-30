@@ -28,7 +28,8 @@ use crate::obj::{CascadeState, MODE_ALL, MODE_STRONG};
 use crate::table::columns::{get_opposite_table_key, remove_recursive};
 use crate::to_json::mixed_to_json;
 use crate::throw::{throw_format, Class};
-use crate::to_string::{string_printable, OStream};
+use crate::to_string::OStream;
+use crate::types::Printable;
 use crate::types::{data_type, Mixed, ObjLink};
 
 pub(crate) mod lnk_set;
@@ -60,7 +61,7 @@ pub(crate) fn set_to_json(set: &dyn CollectionBase, out: &mut OStream, mode: i32
 /// `throw_invalid_null()`
 #[cold]
 pub(crate) fn throw_invalid_null(set: &dyn CollectionBase) -> ! {
-    let name = string_printable(set.property_name()); // Throws
+    let name = Printable::bytes(set.property_name()); // Throws
     throw_format(Class::InvalidArgument, code::PropertyNotNullable, c"Set: %1", &[name]) // Throws
 }
 

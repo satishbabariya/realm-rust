@@ -145,7 +145,7 @@ impl Cluster {
 }
 
 /// `size_t Cluster::erase(RowKey, CascadeState&)`: removes an object, and returns how many are left.
-pub extern "C-unwind" fn cluster_erase(this: &Cluster, key_value: u64, state: &mut CascadeState) -> usize {
+pub fn cluster_erase(this: &Cluster, key_value: u64, state: &mut CascadeState) -> usize {
     let ndx = cluster_get_ndx(this, key_value, 0);
     if ndx == usize::MAX {
         let args = [Printable::uint(key_value), Printable::uint(this.offset()), text(get_name(this.table()))];
@@ -180,7 +180,7 @@ pub extern "C-unwind" fn cluster_erase(this: &Cluster, key_value: u64, state: &m
 }
 
 /// `void Cluster::nullify_incoming_links(RowKey, CascadeState&)`
-pub extern "C-unwind" fn cluster_nullify_incoming_links(this: &Cluster, key_value: u64) {
+pub fn cluster_nullify_incoming_links(this: &Cluster, key_value: u64) {
     let ndx = cluster_get_ndx(this, key_value, 0);
     if ndx == usize::MAX {
         let args = [Printable::uint(key_value), text(get_class_name(this.table()))];

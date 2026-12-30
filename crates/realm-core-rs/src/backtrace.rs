@@ -73,7 +73,7 @@ impl Backtrace {
 /// `static Backtrace Backtrace::capture() noexcept`. The result leaves out the
 /// frame of this function, so it is not inlined.
 #[inline(never)]
-pub extern "C" fn capture() -> Backtrace {
+pub fn capture() -> Backtrace {
     let mut frames = [null_mut(); MAX_FRAMES];
     // SAFETY: `frames` has room for this many.
     let count = unsafe { backtrace(frames.as_mut_ptr(), MAX_FRAMES as i32) };

@@ -141,18 +141,18 @@ fn is_numeric(t: i32) -> bool {
 }
 
 /// `static bool Mixed::data_types_are_comparable(DataType, DataType)`
-pub extern "C" fn data_types_are_comparable(l_type: i32, r_type: i32) -> bool {
+pub fn data_types_are_comparable(l_type: i32, r_type: i32) -> bool {
     l_type == r_type || (is_numeric(l_type) && is_numeric(r_type)) || l_type == MIXED || r_type == MIXED
 }
 
 /// `static bool Mixed::types_are_comparable(const Mixed&, const Mixed&)`: false if either is null.
-pub extern "C" fn types_are_comparable(lhs: &Mixed, rhs: &Mixed) -> bool {
+pub fn types_are_comparable(lhs: &Mixed, rhs: &Mixed) -> bool {
     !lhs.is_null() && !rhs.is_null() && data_types_are_comparable(lhs.data_type(), rhs.data_type())
 }
 
 /// `bool Mixed::accumulate_numeric_to(Decimal128&) const noexcept`: adds the value, if it is a
 /// number.
-pub extern "C" fn accumulate_numeric_to(this: &Mixed, destination: &mut Decimal128) -> bool {
+pub fn accumulate_numeric_to(this: &Mixed, destination: &mut Decimal128) -> bool {
     let is_number = match this.data_type() {
         data_type::INT | data_type::DOUBLE | data_type::FLOAT => true,
         data_type::DECIMAL => !this.decimal_val().is_nan(),
@@ -210,7 +210,7 @@ fn type_of_value(attributes: i64) -> i64 {
 ///
 /// # Safety
 /// The data of a string or a binary must be readable.
-pub unsafe extern "C" fn compare(this: &Mixed, other: &Mixed) -> i32 {
+pub unsafe fn compare(this: &Mixed, other: &Mixed) -> i32 {
     // SAFETY: same contract.
     unsafe { cmp(this, other) as i32 }
 }
@@ -344,22 +344,22 @@ macro_rules! sse {
 sse!(f32, 0x0040_0000, 0xffc0_0000);
 sse!(f64, 0x0008_0000_0000_0000, 0xfff8_0000_0000_0000);
 
-pub extern "C" fn add(this: &Mixed, rhs: &Mixed) -> Mixed {
+pub fn add(this: &Mixed, rhs: &Mixed) -> Mixed {
     let decimal = |mut a, b| *dec::add_assign(&mut a, b);
     Arith { int: i64::wrapping_add, float: |a, b| b.op(a, |b, a| a + b), double: |a, b| b.op(a, |b, a| a + b), decimal }
         .apply(this, rhs)
 }
-pub extern "C" fn sub(this: &Mixed, rhs: &Mixed) -> Mixed {
+pub fn sub(this: &Mixed, rhs: &Mixed) -> Mixed {
     let decimal = |mut a, b| *dec::sub_assign(&mut a, b);
     Arith { int: i64::wrapping_sub, float: |a, b| a.op(b, |a, b| a - b), double: |a, b| a.op(b, |a, b| a - b), decimal }
         .apply(this, rhs)
 }
-pub extern "C" fn mul(this: &Mixed, rhs: &Mixed) -> Mixed {
+pub fn mul(this: &Mixed, rhs: &Mixed) -> Mixed {
     let decimal = |a, b| dec::mul_dec(&a, b);
     Arith { int: i64::wrapping_mul, float: |a, b| b.op(a, |b, a| a * b), double: |a, b| b.op(a, |b, a| a * b), decimal }
         .apply(this, rhs)
 }
-pub extern "C" fn div(this: &Mixed, rhs: &Mixed) -> Mixed {
+pub fn div(this: &Mixed, rhs: &Mixed) -> Mixed {
     let decimal = |a, b| dec::div_dec(&a, b);
     Arith { int: int_div, float: |a, b| a.op(b, |a, b| a / b), double: |a, b| a.op(b, |a, b| a / b), decimal }
         .apply(this, rhs)
@@ -376,7 +376,7 @@ fn exact_i32(value: f64) -> Option<i32> {
 /// `StringData Mixed::get_index_data(std::array<char, 16>&) const noexcept`: the bytes that the
 /// string index has for the value. They are in `buffer`, unless the value has a string or a
 /// binary. A number has the same bytes in each type that can represent it.
-pub extern "C" fn get_index_data(this: &Mixed, buffer: &mut [u8; 16]) -> StringData {
+pub fn get_index_data(this: &Mixed, buffer: &mut [u8; 16]) -> StringData {
     let mut put = |bytes: &[u8]| {
         buffer[..bytes.len()].copy_from_slice(bytes);
         StringData { data: buffer.as_ptr(), size: bytes.len() }
@@ -517,7 +517,7 @@ fn print_hex(out: &mut OStream, data: &[u8], max_size: usize) {
 ///
 /// # Safety
 /// `ret` must be writable for a `std::string`, which must stay in place. Else as for [`compare`].
-pub unsafe extern "C" fn to_string(ret: *mut u8, this: &Mixed, max_size: usize) -> *mut u8 {
+pub unsafe fn to_string(ret: *mut u8, this: &Mixed, max_size: usize) -> *mut u8 {
     let string = ret.cast::<StdString>();
     // SAFETY: same contract.
     unsafe {
