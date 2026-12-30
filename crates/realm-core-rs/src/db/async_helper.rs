@@ -5,10 +5,10 @@ use super::logger::{in_place_block, DbLogger};
 use super::options::DbOptions;
 use super::*;
 use crate::abi::vtable::{name_bytes, si_class_type_info};
-use crate::cxx::operator_delete;
+use crate::cxx::with_string;
 use crate::shared_ptr::InPlaceBlock;
 use crate::transaction::Transaction;
-use crate::unique_function::{Impl, UniqueFunction};
+use crate::unique_function::UniqueFunction;
 
 // ---------------------------------------------------------------------------
 // DB::async_* entry points
@@ -46,70 +46,6 @@ pub extern "C-unwind" fn db_async_sync_to_disk(this: &Db, f: &mut UniqueFunction
 
 // --- async_request_write_mutex ----------------------------------------------------
 
-/// The lambda `[weak_tr, cb = std::move(when_acquired)]` in a
-/// `UniqueFunction<void()>::SpecificImpl`.
-#[repr(C)]
-struct GotWriteLock {
-    base: Impl,
-    transaction: WeakPtr,
-    when_acquired: UniqueFunction,
-}
-const _: () = assert!(size_of::<GotWriteLock>() == 0x20 && offset_of!(GotWriteLock, base) == 0);
-
-// SAFETY: no field points into the object.
-unsafe impl Movable for GotWriteLock {}
-
-extern "C" {
-    #[link_name = "_ZTIN5realm4util14UniqueFunctionIFvvEE4ImplE"]
-    static UF_IMPL_TI: [u8; 0];
-}
-
-const GOT_WRITE_LOCK_NAME: &str = "N5realm4util14UniqueFunctionIFvvEE12SpecificImplIZNS_2DB25async_request_write_mutexERSt10shared_ptrINS_11TransactionEEOS3_EUlvE_EE\0";
-static GOT_WRITE_LOCK_TS: [u8; GOT_WRITE_LOCK_NAME.len()] = name_bytes(GOT_WRITE_LOCK_NAME);
-static GOT_WRITE_LOCK_TI: [Slot; 3] = si_class_type_info(&GOT_WRITE_LOCK_TS, (&raw const UF_IMPL_TI).cast());
-static GOT_WRITE_LOCK_VTABLE: [Slot; 5] = [
-    Slot::new(core::ptr::null()),
-    Slot::new(GOT_WRITE_LOCK_TI.as_ptr().cast()),
-    Slot::new(got_write_lock_d1 as *const u8),
-    Slot::new(got_write_lock_d0 as *const u8),
-    Slot::new(got_write_lock_call as *const u8),
-];
-
-/// # Safety
-/// `this` must be constructed, and is not used again.
-unsafe extern "C-unwind" fn got_write_lock_d1(this: *mut GotWriteLock) {
-    // SAFETY: same contract. The last member comes first.
-    unsafe {
-        (&raw mut (*this).when_acquired).drop_in_place(); // Throws
-        (&raw mut (*this).transaction).drop_in_place();
-    }
-}
-/// # Safety
-/// As for [`got_write_lock_d1`], and `this` must be from `new`.
-unsafe extern "C-unwind" fn got_write_lock_d0(this: *mut GotWriteLock) {
-    // SAFETY: same contract.
-    unsafe {
-        got_write_lock_d1(this); // Throws
-        operator_delete(this.cast(), size_of::<GotWriteLock>());
-    }
-}
-
-/// The lambda's body, on the helper thread.
-///
-/// # Safety
-/// `this` must be constructed.
-unsafe extern "C-unwind" fn got_write_lock_call(this: *const GotWriteLock) {
-    // SAFETY: same contract.
-    let this = unsafe { &*this };
-    let Some(transaction) = this.transaction.lock().filter(|transaction| !transaction.get().is_null()) else {
-        return;
-    };
-    // SAFETY: the pointer keeps the transaction alive.
-    let _lock = unsafe { Transaction::from_ptr(transaction.get()) }.got_write_lock(&this.when_acquired); // Throws
-    // As in C++, the transaction is released while this has the mutex.
-    drop(transaction);
-}
-
 /// `void DB::async_request_write_mutex(TransactionRef& tr, util::UniqueFunction<void()>&& when_acquired)`
 ///
 /// # Safety
@@ -122,14 +58,16 @@ pub unsafe extern "C-unwind" fn db_async_request_write_mutex(
 ) {
     // SAFETY: same contract.
     unsafe { Transaction::from_ptr(transaction.get()) }.request_write_lock(); // Throws
-    let function = CxxBox::new(GotWriteLock {
-        // SAFETY: the vtable is that of this class.
-        base: unsafe { Impl::new(address_point(&GOT_WRITE_LOCK_VTABLE)) },
-        transaction: WeakPtr::new(transaction),
-        when_acquired: when_acquired.take(),
+    let (when_acquired, weak) = (when_acquired.take(), WeakPtr::new(transaction));
+    let function = UniqueFunction::new(move || {
+        if let Some(transaction) = weak.lock().filter(|transaction| !transaction.get().is_null()) {
+            // SAFETY: the pointer keeps the transaction alive.
+            let _lock = unsafe { Transaction::from_ptr(transaction.get()) }.got_write_lock(&when_acquired); // Throws
+
+            // As in C++, the transaction is released while this has the mutex.
+            drop(transaction);
+        }
     }); // Throws
-    // SAFETY: the vtable is that of the function object, which is from `new`.
-    let function = unsafe { UniqueFunction::from_raw(function.into_raw().cast()) };
     this.async_helper().begin_write(function); // Throws
 }
 
@@ -205,8 +143,8 @@ pub unsafe extern "C-unwind" fn db_c2(this: *mut Db, options: &DbOptions) {
         (&raw mut (*this).upgrade_callback).write(UpgradeCallback::EMPTY);
         (&raw mut (*this).commit_helper).write(MemberCell::new(None));
         (&raw mut (*this).logger).write(MemberCell::new(SharedPtr::null()));
-        (&raw mut (*this).commit_listener_mutex).write(Mutex::new());
-        (&raw mut (*this).commit_listeners).write(VecCell::new());
+        (&raw mut (*this).commit_listeners).write(std::sync::Mutex::default());
+        (&raw mut (*this)._unused).write([0; 4]);
         (&raw mut (*this).is_sync_agent).write(Cell::new(false));
         (&raw mut (*this).log_id).write((this.addr() >> 4) as u32 & 0xffff);
 
@@ -247,6 +185,67 @@ fn create(options: &DbOptions, open: impl FnOnce(&Db)) -> SharedPtr {
         }
         open(db); // Throws
         shared
+    }
+}
+
+/// How [`DbRef::open`] opens a database.
+pub(crate) struct OpenSettings<'a> {
+    /// Empty for a database that is only in memory.
+    pub(crate) path: &'a [u8],
+    pub(crate) encryption_key: Option<&'a [u8; 64]>,
+    /// The file is only for the time that the database is in use.
+    pub(crate) in_memory: bool,
+    /// Nothing can write to the file. It must exist.
+    pub(crate) is_immutable: bool,
+    pub(crate) allow_file_format_upgrade: bool,
+    /// The directory for named pipes, if there is a special one.
+    pub(crate) temp_dir: Option<&'a [u8]>,
+}
+
+impl DbRef {
+    /// Opens a database that has the default logger and asynchronous writes. Unless it is immutable, it has a history
+    /// for notifications, and a missing file is made.
+    pub(crate) fn open(settings: &OpenSettings) -> DbRef {
+        let OpenSettings { path, encryption_key, in_memory, is_immutable, allow_file_format_upgrade, temp_dir } = *settings;
+        DbOptions::with_new(|options| {
+            options.enable_async_writes = true;
+            options.durability = if in_memory { durability::MEM_ONLY } else { durability::FULL };
+            options.is_immutable = is_immutable;
+            options.no_create = is_immutable;
+            options.allow_file_format_upgrade = allow_file_format_upgrade;
+            options.encryption_key = encryption_key.map_or(core::ptr::null(), |key| key.as_ptr());
+            // SAFETY: the function returns the pointer to the default logger, which only a test would replace now.
+            options.logger = unsafe { (*crate::logger::default_logger()).clone() };
+            if let Some(temp_dir) = temp_dir {
+                options.temp_dir.assign(temp_dir); // Throws
+            }
+            let options = &*options;
+            with_string(path, |file| {
+                // SAFETY: the key has 64 bytes. The database is new, and takes over the new history.
+                DbRef(create(options, |db| unsafe {
+                    if is_immutable {
+                        return open::db_open(db, file, options); // Throws
+                    }
+                    let mut history = null_mut();
+                    crate::history::make_in_realm_history(&mut history); // Throws
+                    let history = db.take_history(&mut history);
+                    if path.is_empty() {
+                        open::db_open_in_memory(db, history, options) // Throws
+                    } else {
+                        open::db_open_repl(db, history, file, options) // Throws
+                    }
+                }))
+            })
+        })
+    }
+}
+
+impl TransactionRef {
+    /// Asks for the write lock, for asynchronous writes. When the transaction has it, `when_acquired` is called on another
+    /// thread, unless the transaction is gone.
+    pub(crate) fn request_write_mutex(&self, mut when_acquired: UniqueFunction) {
+        // SAFETY: the transaction belongs to the database.
+        unsafe { db_async_request_write_mutex(self.db(), self.shared(), &mut when_acquired) } // Throws
     }
 }
 

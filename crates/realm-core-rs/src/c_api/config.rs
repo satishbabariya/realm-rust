@@ -18,14 +18,13 @@ use super::handles::{
     realm_rs_h_wrapc_clone, realm_rs_h_wrapc_equals, realm_rs_h_wrapc_get_tsr, realm_rs_h_wrapc_is_frozen, RealmHandle,
     WrapC, TI_WRAPC, WRAPC_COOKIE,
 };
-use super::schema::SchemaHandle;
+use super::schema::{SchemaHandle, SchemaSource};
 use super::wrap_err;
 use crate::abi::vtable::{address_point, si_class_type_info, Slot};
 use crate::cxx::{noexcept, operator_delete, PendingException};
 use crate::object_store::schema::{Schema, SubsetMode};
-use crate::object_store::shared_realm::writes::throw_invalid_encryption_key;
-use crate::object_store::shared_realm::RealmConfig;
-use crate::shared_ptr::SharedPtr;
+use super::scheduler::SchedulerHandle;
+use crate::object_store::shared_realm::{throw_invalid_encryption_key, RealmConfig, RealmRef};
 
 core::arch::global_asm!(include_str!("config_rtti.s"), options(att_syntax));
 // The crate references 263 header-inline members (collection templates,
@@ -258,13 +257,13 @@ pub(crate) unsafe extern "C-unwind" fn realm_config_set_encryption_key(
 /// null if there is none.
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_config_get_schema(config: &ConfigHandle) -> Option<Box<SchemaHandle>> {
-    wrap_err(|| config.config.schema.clone().map(SchemaHandle::new))
+    wrap_err(|| config.config.schema.clone().map(|schema| Box::new(SchemaHandle::new(SchemaSource::Owned(Arc::new(schema))))))
 }
 
 /// `void realm_config_set_schema(realm_config_t*, const realm_schema_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_config_set_schema(config: &mut ConfigHandle, schema: Option<&SchemaHandle>) {
-    config.config.schema = schema.map(|handle| handle.schema().clone());
+    config.config.schema = schema.map(|handle| Schema::clone(&handle.value.get()));
 }
 
 /// `realm_schema_mode_e realm_config_get_schema_mode(const realm_config_t*)`: the modes have the same numbers in C.
@@ -305,14 +304,9 @@ pub(crate) extern "C-unwind" fn realm_config_needs_file_format_upgrade(config: &
 }
 
 /// `void realm_config_set_scheduler(realm_config_t*, const realm_scheduler_t*)`
-///
-/// # Safety
-/// `scheduler` must be a `realm_scheduler_t`.
 #[no_mangle]
-pub(crate) unsafe extern "C-unwind" fn realm_config_set_scheduler(config: &mut ConfigHandle, scheduler: *const u8) {
-    // SAFETY: the `shared_ptr` of the handle comes after its `WrapC`.
-    let scheduler = unsafe { &*scheduler.add(size_of::<WrapC>()).cast::<SharedPtr>() };
-    config.config.scheduler = scheduler.clone();
+pub(crate) extern "C-unwind" fn realm_config_set_scheduler(config: &mut ConfigHandle, scheduler: &SchedulerHandle) {
+    config.config.scheduler = Some(scheduler.value.clone());
 }
 
 #[no_mangle]
@@ -413,10 +407,9 @@ unsafe impl<F: Send> Send for Callback<F> {}
 unsafe impl<F: Sync> Sync for Callback<F> {}
 
 impl Callback<MigrationFn> {
-    fn call(&self, old_realm: &SharedPtr, realm: &SharedPtr, schema: &Schema) {
+    fn call(&self, old_realm: &RealmRef, realm: &RealmRef, schema: &Arc<Schema>) {
         let (old_realm, realm) = (RealmHandle::new(old_realm.clone()), RealmHandle::new(realm.clone()));
-        // SAFETY: the handle does not leave this function.
-        let schema = unsafe { SchemaHandle::borrowed(schema) };
+        let schema = SchemaHandle::new(SchemaSource::Owned(schema.clone()));
         // SAFETY: the user gave the function for this `userdata`.
         if !unsafe { (self.function)(self.userdata, &old_realm, &realm, &schema) } {
             // SAFETY: there is no error to pass.
@@ -426,7 +419,7 @@ impl Callback<MigrationFn> {
 }
 
 impl Callback<InitializationFn> {
-    fn call(&self, realm: &SharedPtr) {
+    fn call(&self, realm: &RealmRef) {
         // SAFETY: the user gave the function for this `userdata`.
         if !unsafe { (self.function)(self.userdata, &RealmHandle::new(realm.clone())) } {
             // SAFETY: there is no error to pass.
@@ -464,7 +457,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_config_set_migration_function(
 ) {
     config.config.migration_function = function.map(|function| {
         let callback = Callback { function, userdata };
-        Arc::new(move |old_realm: &SharedPtr, realm: &SharedPtr, schema: &Schema| callback.call(old_realm, realm, schema)) as _
+        Arc::new(move |old_realm: &RealmRef, realm: &RealmRef, schema: &Arc<Schema>| callback.call(old_realm, realm, schema)) as _
     });
     config.free_later(userdata, free);
 }
@@ -483,7 +476,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_config_set_data_initialization_func
 ) {
     config.config.initialization_function = function.map(|function| {
         let callback = Callback { function, userdata };
-        Arc::new(move |realm: &SharedPtr| callback.call(realm)) as _
+        Arc::new(move |realm: &RealmRef| callback.call(realm)) as _
     });
     config.free_later(userdata, free);
 }

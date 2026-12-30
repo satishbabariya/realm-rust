@@ -447,38 +447,6 @@ pub(crate) unsafe fn erase_at<K: Kind>(h: *mut u8, bkt: usize, prev: *mut u8, n:
     }
 }
 
-/// `_M_get_previous_node(bkt, n)`: walks the bucket's chain until the node
-/// before `n`. It assumes `n` is in this table; for a node of another table
-/// it runs off the end of the chain and dereferences null, as upstream does.
-///
-/// # Safety
-///
-/// `h` points to a live `_Hashtable` of kind `K`. `n` points to a live node of that table.
-unsafe fn previous_node(h: *const u8, bkt: usize, n: *mut u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut prev = *buckets(h).add(bkt);
-        while core::ptr::read_volatile(prev as *const *mut u8) != n {
-            prev = core::ptr::read_volatile(prev as *const *mut u8);
-        }
-        prev
-    }
-}
-
-/// `erase(const_iterator n)`: returns the following node.
-///
-/// # Safety
-///
-/// `h` points to a live `_Hashtable` of kind `K`. `n` points to a live node of that table.
-pub(crate) unsafe fn erase_node<K: Kind>(h: *mut u8, n: *mut u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let bkt = hash::<K>(n) as usize % bucket_count(h);
-        let prev = previous_node(h, bkt, n);
-        erase_at::<K>(h, bkt, prev, n)
-    }
-}
-
 /// The copy constructor into uninitialized storage `h`: the bucket count,
 /// element count and rehash policy are copied, the buckets allocated, then
 /// `_M_assign` copies the nodes in order (`copy_value(dst, src)` builds a

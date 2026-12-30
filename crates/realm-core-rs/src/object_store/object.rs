@@ -7,33 +7,21 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use super::collection_notifier::{Callback, NotificationToken, NotifierHandle, RealmRef};
+use super::collection_notifier::{Callback, NotificationToken, NotifierHandle};
 use super::deep_change_checker::KeyPathArray;
 use super::object_notifier::object_notifier;
 use super::object_schema::ObjectSchema;
-use super::shared_realm::coordinator::notify::register_notifier;
-use super::shared_realm::{
-    audit_context, is_frozen, read_group, read_transaction_version, schema_of, transaction, verify_notifications_available,
-    verify_thread, R_COORD,
-};
-use crate::abi::array::vtable_fn;
+use super::shared_realm::RealmRef;
 use crate::db::p_bytes;
 use crate::error_codes::code;
 use crate::group::throw_no_such_table;
 use crate::obj::Obj;
-use crate::query::inline::rd;
-use crate::shared_ptr::SharedPtr;
 use crate::table::Table;
 use crate::throw::{throw_format, Class};
 use crate::transaction::group_get_table;
 use crate::transaction::import::import_copy_of_obj;
 
-pub(super) use super::shared_realm::VersionId;
-
-/// `AuditInterface::record_read`
-const VS_AUDIT_RECORD_READ: usize = 0x18;
-/// `ColKey()` and `TableKey()`
-const NULL_COL_KEY: i64 = i64::MAX;
+/// `TableKey()`
 const NULL_TABLE_KEY: u32 = 0x7fff_ffff;
 
 // ---------------------------------------------------------------------------
@@ -45,8 +33,8 @@ const NULL_TABLE_KEY: u32 = 0x7fff_ffff;
 /// The fields are dropped in this order. The notifier is first, because it uses the others.
 pub(crate) struct Object {
     notifier: Option<NotifierHandle>,
-    /// Null only if there was no object to make the accessor for.
-    realm: SharedPtr,
+    /// `None` only if there was no object to make the accessor for.
+    realm: Option<RealmRef>,
     obj: Obj,
     /// The key of the class, with which the realm has its `ObjectSchema`.
     class: u32,
@@ -67,84 +55,64 @@ impl Clone for Object {
 impl Object {
     /// `Object()`: an accessor for an object that does not exist any more.
     pub(crate) const fn detached() -> Self {
-        Object { notifier: None, realm: SharedPtr::null(), obj: Obj::null(), class: NULL_TABLE_KEY }
+        Object { notifier: None, realm: None, obj: Obj::null(), class: NULL_TABLE_KEY }
     }
 
     /// `Object(realm, obj)`
     ///
     /// # Safety
-    /// `realm` must be a live `Realm`, and `obj` an object of it, or one without a table.
-    pub(crate) unsafe fn new(realm: &SharedPtr, obj: Obj) -> Self {
+    /// `obj` must be an object of `realm`, or one without a table.
+    pub(crate) unsafe fn new(realm: &RealmRef, obj: Obj) -> Self {
         let class = if obj.truthy() { obj.table().key() } else { NULL_TABLE_KEY }; // Throws
-        let object = Object { notifier: None, realm: realm.clone(), obj, class };
-        object.record_audit_read(); // Throws
-        object
+        Object { notifier: None, realm: Some(realm.clone()), obj, class }
     }
 
     /// `Object(realm, class_name, key)`. Throws if there is no such object.
-    ///
-    /// # Safety
-    /// `realm` must be a live `Realm`.
-    pub(crate) unsafe fn of_class(realm: &SharedPtr, class_name: &[u8], key: i64) -> Self {
-        // SAFETY: same contract. The schema and the group are those of the realm.
+    pub(crate) fn of_class(realm: &RealmRef, class_name: &[u8], key: i64) -> Self {
+        let schema = realm.schema();
+        let class = schema.find(class_name).unwrap_or_else(|| throw_no_such_table());
+        let transaction = realm.transaction(); // Throws
+        // SAFETY: the table and its objects are those of the realm.
         unsafe {
-            let class = schema_of(realm.get()).find(class_name).unwrap_or_else(|| throw_no_such_table());
-            let table = group_get_table(read_group(realm.get()), class.table_key); // Throws
+            let table = group_get_table(transaction.group().as_ptr(), class.table_key); // Throws
             Self::new(realm, Table::from_ref(&table).clusters.get(key)) // Throws
         }
     }
 
     /// `freeze(frozen_realm)`: the same object in another realm, or an object without a table if it is
     /// not there.
-    ///
-    /// # Safety
-    /// `realm` must be a live `Realm`.
-    pub(crate) unsafe fn freeze(&self, realm: &SharedPtr) -> Self {
+    pub(crate) fn freeze(&self, realm: &RealmRef) -> Self {
         let mut copy = Obj::null();
-        // SAFETY: same contract.
+        let transaction = realm.transaction(); // Throws
+        // SAFETY: the copy is an object of this transaction.
         unsafe {
-            import_copy_of_obj(&mut copy, transaction(realm.get()), &self.obj); // Throws
+            import_copy_of_obj(&mut copy, transaction.shared().get(), &self.obj); // Throws
             Self::new(realm, copy) // Throws
         }
     }
 
-    /// `audit->record_read(version, obj, Obj(), ColKey())`
-    fn record_audit_read(&self) {
-        type RecordRead = unsafe extern "C-unwind" fn(*mut u8, VersionId, *const Obj, *const Obj, i64);
-        // SAFETY: the realm is alive. The slot of its audit context has this signature.
-        unsafe {
-            let audit = audit_context(self.realm.get());
-            if !audit.is_null() {
-                let version = read_transaction_version(self.realm.get()); // Throws
-                let record = vtable_fn::<RecordRead>(audit, VS_AUDIT_RECORD_READ);
-                record(audit, version, &self.obj, &Obj::null(), NULL_COL_KEY) // Throws
-            }
-        }
-    }
-
-    pub(crate) fn realm(&self) -> &SharedPtr {
-        &self.realm
+    /// The realm. The accessor must have had an object.
+    pub(crate) fn realm(&self) -> &RealmRef {
+        self.realm.as_ref().expect("an object has a realm")
     }
 
     pub(crate) fn obj(&self) -> &Obj {
         &self.obj
     }
 
-    /// `get_object_schema()`: the class in the schema of the realm, if it is there.
-    pub(crate) fn schema(&self) -> Option<&ObjectSchema> {
-        // SAFETY: the realm is alive if there is one. Its schema does not change while the object is used.
-        let schema = (!self.realm.get().is_null()).then(|| unsafe { schema_of(self.realm.get()) })?;
-        schema.find_table(self.class)
+    /// `get_object_schema()`: calls `read` with the class in the schema of the realm, if it is there.
+    pub(crate) fn with_schema<R>(&self, read: impl FnOnce(Option<&ObjectSchema>) -> R) -> R {
+        let schema = self.realm.as_ref().map(|realm| realm.schema());
+        read(schema.as_ref().and_then(|schema| schema.find_table(self.class))) // Throws
     }
 
     /// The name of the class. It is empty if the schema does not have the class.
-    pub(crate) fn class_name(&self) -> &[u8] {
-        self.schema().map_or(&[], |class| &class.name)
+    pub(crate) fn class_name(&self) -> Vec<u8> {
+        self.with_schema(|class| class.map_or_else(Vec::new, |class| class.name.to_vec()))
     }
 
     pub(crate) fn is_frozen(&self) -> bool {
-        // SAFETY: the realm is alive if there is one.
-        !self.realm.get().is_null() && unsafe { is_frozen(self.realm.get()) }
+        self.realm.as_ref().is_some_and(|realm| realm.is_frozen())
     }
 
     /// Whether the object still exists.
@@ -154,16 +122,15 @@ impl Object {
 
     /// `verify_attached()`: throws if the object does not exist any more.
     pub(crate) fn verify_attached(&self) {
-        if !self.realm.get().is_null() {
-            // SAFETY: the realm is alive.
-            unsafe { verify_thread(self.realm.get()) }; // Throws
+        if let Some(realm) = &self.realm {
+            realm.verify_thread(); // Throws
         }
         if !self.is_valid() {
             throw_format(
                 Class::LogicError,
                 code::InvalidatedObject,
                 c"Accessing object of type %1 which has been invalidated or deleted",
-                &[p_bytes(self.class_name())],
+                &[p_bytes(&self.class_name())],
             );
         }
     }
@@ -175,12 +142,11 @@ impl Object {
         key_paths: Option<KeyPathArray>,
     ) -> NotificationToken {
         self.verify_attached();
-        // SAFETY: an object that exists has a realm, which is not closed.
-        unsafe { verify_notifications_available(self.realm.get(), 1) }; // Throws
-        // SAFETY: as above, and such a realm has a coordinator.
-        let handle = self.notifier.take().unwrap_or_else(|| unsafe {
-            let notifier = object_notifier(&RealmRef::new(self.realm.clone()), &self.obj); // Throws
-            register_notifier(rd(self.realm.get(), R_COORD), notifier.clone()); // Throws
+        self.realm().verify_notifications_available(true); // Throws
+        let handle = self.notifier.take().unwrap_or_else(|| {
+            let realm = self.realm();
+            let notifier = object_notifier(realm, &self.obj); // Throws
+            realm.coordinator().register_notifier(notifier.clone()); // Throws
             NotifierHandle::new(notifier)
         });
         self.notifier.insert(handle).notifier().add_callback(callback, key_paths) // Throws

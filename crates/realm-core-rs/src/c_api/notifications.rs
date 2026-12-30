@@ -62,12 +62,9 @@ pub(crate) unsafe extern "C-unwind" fn realm_create_key_path_array(
 ) -> Option<Box<KeyPathHandle>> {
     wrap_err(|| {
         let len = if key_paths.is_null() { 0 } else { num_key_paths };
-        // SAFETY: same contract. The handle has a realm.
-        let key_paths = unsafe {
-            let key_paths: Vec<_> = (0..len).map(|i| CStr::from_ptr(*key_paths.add(i)).to_bytes()).collect();
-            create_key_path_array(realm.shared().get(), class_key, &key_paths) // Throws
-        };
-        Some(Box::new(Handle::new(key_paths)))
+        // SAFETY: same contract.
+        let key_paths: Vec<_> = (0..len).map(|i| unsafe { CStr::from_ptr(*key_paths.add(i)) }.to_bytes()).collect();
+        Some(Box::new(Handle::new(create_key_path_array(realm.realm(), class_key, &key_paths)))) // Throws
     })
 }
 

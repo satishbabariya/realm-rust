@@ -25,7 +25,6 @@ pub mod collection_notifier;
 pub mod deep_change_checker;
 #[allow(clippy::module_inception)]
 pub mod object_store;
-pub mod weak_realm_notifier;
 pub mod transact_log_handler;
 pub mod shared_realm;
 pub mod thread_safe_reference;

@@ -59,6 +59,14 @@ pub extern "C" fn please_report_this_issue_in_github_realm_realm_core_v_14_14_0(
     std::process::abort()
 }
 
+/// `REALM_TERMINATE(message)` in the C++ file `file`, which must end with a NUL.
+#[cold]
+pub(crate) fn terminate_at(message: &core::ffi::CStr, file: &'static str, line: i64) -> ! {
+    assert!(file.ends_with('\0'));
+    // SAFETY: both strings end with a NUL. There are no values.
+    unsafe { terminate(message.as_ptr().cast(), file.as_ptr(), line, &mut [0, 0]) }
+}
+
 /// `REALM_NORETURN void terminate(const char* message, const char* file,
 /// long line, std::initializer_list<Printable>&& values) noexcept`.
 ///

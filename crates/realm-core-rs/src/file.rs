@@ -197,8 +197,13 @@ pub(crate) fn format_errno_into(out: &mut StdStringObj, fmt: &CStr, err: i32, ar
 /// `throw FileAccessError(code, format_errno(fmt, err, path), path, err)`
 #[cold]
 fn throw_path_error(code: i32, fmt: &CStr, err: i32, path: &StdString) -> ! {
+    throw_file_error(code, fmt, err, path.as_bytes())
+}
+
+/// Throws a `FileAccessError`. In the format, `%1` is the text for the error, and `%2` the path.
+#[cold]
+pub(crate) fn throw_file_error(code: i32, fmt: &CStr, err: i32, path: &[u8]) -> ! {
     let mut msg = StdStringObj::new();
-    let path = path.as_bytes();
     format_errno_into(&mut msg, fmt, err, &[Printable::bytes(path)]); // Throws
     throw_file_access_error(code, msg.string().as_bytes(), path, err)
 }

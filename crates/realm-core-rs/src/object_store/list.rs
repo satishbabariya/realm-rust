@@ -52,9 +52,7 @@ impl List {
 
     pub(crate) fn get_any(&self, ndx: usize) -> Mixed {
         self.verify_attached();
-        let value = self.core().get_any(ndx); // Throws
-        self.record_audit_read_of(&value); // Throws
-        value
+        self.core().get_any(ndx) // Throws
     }
 
     /// `find_any(value)`: the index, or `usize::MAX`.

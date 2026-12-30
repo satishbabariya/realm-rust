@@ -5,36 +5,6 @@
     .weak _ZNK5realm5c_api5WrapC9is_frozenEv
     .weak _ZNK5realm5c_api5WrapC6equalsERKS1_
     .weak _ZNK5realm5c_api5WrapC25get_thread_safe_referenceEv
-    .section .data.rel.ro._ZTV27realm_thread_safe_reference,"aw"
-    .p2align 3
-    .weak _ZTV27realm_thread_safe_reference
-    .type _ZTV27realm_thread_safe_reference,@object
-    .size _ZTV27realm_thread_safe_reference,64
-_ZTV27realm_thread_safe_reference:
-    .quad 0
-    .quad _ZTI27realm_thread_safe_reference
-    .quad _ZN27realm_thread_safe_referenceD1Ev
-    .quad _ZN27realm_thread_safe_referenceD0Ev
-    .quad _ZNK5realm5c_api5WrapC5cloneEv
-    .quad _ZNK5realm5c_api5WrapC9is_frozenEv
-    .quad _ZNK5realm5c_api5WrapC6equalsERKS1_
-    .quad _ZNK5realm5c_api5WrapC25get_thread_safe_referenceEv
-    .section .data.rel.ro._ZTI27realm_thread_safe_reference,"aw"
-    .p2align 3
-    .weak _ZTI27realm_thread_safe_reference
-    .type _ZTI27realm_thread_safe_reference,@object
-    .size _ZTI27realm_thread_safe_reference,24
-_ZTI27realm_thread_safe_reference:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTS27realm_thread_safe_reference
-    .quad _ZTIN5realm5c_api5WrapCE
-    .section .rodata._ZTS27realm_thread_safe_reference,"a"
-    .p2align 0
-    .weak _ZTS27realm_thread_safe_reference
-    .type _ZTS27realm_thread_safe_reference,@object
-    .size _ZTS27realm_thread_safe_reference,30
-_ZTS27realm_thread_safe_reference:
-    .ascii "\062\067\162\145\141\154\155\137\164\150\162\145\141\144\137\163\141\146\145\137\162\145\146\145\162\145\156\143\145\000"
     .section .data.rel.ro._ZTIN5realm5c_api5WrapCE,"aw"
     .p2align 3
     .weak _ZTIN5realm5c_api5WrapCE
@@ -82,40 +52,6 @@ _ZTSN5realm19ThreadSafeReferenceE:
     .ascii "\116\065\162\145\141\154\155\061\071\124\150\162\145\141\144\123\141\146\145\122\145\146\145\162\145\156\143\145\105\000"
 // shared_realm (realm_t), its thread_safe_reference and the shared_ptr<Realm>
 // base typeinfo: from the oracle c_api/realm.o, its only other definer.
-    .section .data.rel.ro._ZTVN12shared_realm21thread_safe_referenceE,"aw"
-    .p2align 3
-    .weak _ZTVN12shared_realm21thread_safe_referenceE
-    .type _ZTVN12shared_realm21thread_safe_referenceE,@object
-    .size _ZTVN12shared_realm21thread_safe_referenceE,64
-_ZTVN12shared_realm21thread_safe_referenceE:
-    .quad 0
-    .quad _ZTIN12shared_realm21thread_safe_referenceE
-    .quad _ZN12shared_realm21thread_safe_referenceD1Ev
-    .quad _ZN12shared_realm21thread_safe_referenceD0Ev
-    .quad _ZNK5realm5c_api5WrapC5cloneEv
-    .quad _ZNK5realm5c_api5WrapC9is_frozenEv
-    .quad _ZNK5realm5c_api5WrapC6equalsERKS1_
-    .quad _ZNK5realm5c_api5WrapC25get_thread_safe_referenceEv
-    .section .data.rel.ro._ZTIN12shared_realm21thread_safe_referenceE,"aw"
-    .p2align 3
-    .weak _ZTIN12shared_realm21thread_safe_referenceE
-    .type _ZTIN12shared_realm21thread_safe_referenceE,@object
-    .size _ZTIN12shared_realm21thread_safe_referenceE,56
-_ZTIN12shared_realm21thread_safe_referenceE:
-    .quad _ZTVN10__cxxabiv121__vmi_class_type_infoE+16
-    .quad _ZTSN12shared_realm21thread_safe_referenceE
-    .quad 8589934592
-    .quad _ZTI27realm_thread_safe_reference
-    .quad 2
-    .quad _ZTIN5realm19ThreadSafeReferenceE
-    .quad 4098
-    .section .rodata._ZTSN12shared_realm21thread_safe_referenceE,"a"
-    .p2align 0
-    .weak _ZTSN12shared_realm21thread_safe_referenceE
-    .type _ZTSN12shared_realm21thread_safe_referenceE,@object
-    .size _ZTSN12shared_realm21thread_safe_referenceE,40
-_ZTSN12shared_realm21thread_safe_referenceE:
-    .ascii "\116\061\062\163\150\141\162\145\144\137\162\145\141\154\155\062\061\164\150\162\145\141\144\137\163\141\146\145\137\162\145\146\145\162\145\156\143\145\105\000"
     .section .data.rel.ro._ZTISt10shared_ptrIN5realm5RealmEE,"aw"
     .p2align 3
     .weak _ZTISt10shared_ptrIN5realm5RealmEE
@@ -248,40 +184,6 @@ _ZTI13realm_results:
     .size _ZTS13realm_results,16
 _ZTS13realm_results:
     .ascii "\061\063\162\145\141\154\155\137\162\145\163\165\154\164\163\000"
-    .section .data.rel.ro._ZTVN13realm_results21thread_safe_referenceE,"aw"
-    .p2align 3
-    .weak _ZTVN13realm_results21thread_safe_referenceE
-    .type _ZTVN13realm_results21thread_safe_referenceE,@object
-    .size _ZTVN13realm_results21thread_safe_referenceE,64
-_ZTVN13realm_results21thread_safe_referenceE:
-    .quad 0
-    .quad _ZTIN13realm_results21thread_safe_referenceE
-    .quad _ZN13realm_results21thread_safe_referenceD1Ev
-    .quad _ZN13realm_results21thread_safe_referenceD0Ev
-    .quad _ZNK5realm5c_api5WrapC5cloneEv
-    .quad _ZNK5realm5c_api5WrapC9is_frozenEv
-    .quad _ZNK5realm5c_api5WrapC6equalsERKS1_
-    .quad _ZNK5realm5c_api5WrapC25get_thread_safe_referenceEv
-    .section .data.rel.ro._ZTIN13realm_results21thread_safe_referenceE,"aw"
-    .p2align 3
-    .weak _ZTIN13realm_results21thread_safe_referenceE
-    .type _ZTIN13realm_results21thread_safe_referenceE,@object
-    .size _ZTIN13realm_results21thread_safe_referenceE,56
-_ZTIN13realm_results21thread_safe_referenceE:
-    .quad _ZTVN10__cxxabiv121__vmi_class_type_infoE+16
-    .quad _ZTSN13realm_results21thread_safe_referenceE
-    .quad 8589934592
-    .quad _ZTI27realm_thread_safe_reference
-    .quad 2
-    .quad _ZTIN5realm19ThreadSafeReferenceE
-    .quad 4098
-    .section .rodata._ZTSN13realm_results21thread_safe_referenceE,"a"
-    .p2align 0
-    .weak _ZTSN13realm_results21thread_safe_referenceE
-    .type _ZTSN13realm_results21thread_safe_referenceE,@object
-    .size _ZTSN13realm_results21thread_safe_referenceE,41
-_ZTSN13realm_results21thread_safe_referenceE:
-    .ascii "\116\061\063\162\145\141\154\155\137\162\145\163\165\154\164\163\062\061\164\150\162\145\141\144\137\163\141\146\145\137\162\145\146\145\162\145\156\143\145\105\000"
     .section .data.rel.ro._ZTIN5realm7ResultsE,"aw"
     .p2align 3
     .weak _ZTIN5realm7ResultsE

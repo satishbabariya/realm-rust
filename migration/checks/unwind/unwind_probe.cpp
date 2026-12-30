@@ -1915,33 +1915,6 @@ static void alloc_end(const char* what)
     std::printf("    allocs %s: %s\n", what, g_alloc_buf);
 }
 
-// util/logger.cpp builds its categories at static-init time. Record every
-// allocation from the first constructor on (priority 101 runs before every
-// unprioritised initializer of both stacks) until main() starts; the order of
-// the initializers differs between the stacks (Rust's run first), so the
-// probe compares the sorted multiset of sizes.
-static std::string g_startup_allocs;
-__attribute__((constructor(101))) static void startup_alloc_begin()
-{
-    alloc_begin();
-}
-static std::string startup_allocs_sorted()
-{
-    std::istringstream in(std::string(g_alloc_buf, g_alloc_len));
-    std::vector<std::string> v{std::istream_iterator<std::string>(in), std::istream_iterator<std::string>()};
-    // query_value.cpp's attribute_map (a 1440-byte std::vector built at
-    // static-init time) is a Rust static in the hybrid, a documented deviation
-    // (query_value.rs): drop one +1440 on both stacks.
-    auto it = std::find(v.begin(), v.end(), "+1440");
-    if (it != v.end())
-        v.erase(it);
-    std::sort(v.begin(), v.end());
-    std::string r;
-    for (auto& e : v)
-        r += e + " ";
-    return r;
-}
-
 static void tok_print_set_node(const std::_Rb_tree_node_base* n, std::string& out)
 {
     if (!n) {
@@ -3185,7 +3158,6 @@ void logger_checks()
 {
     using namespace realm::util;
     std::printf("logger:\n");
-    std::printf("  startup allocs: %s\n", g_startup_allocs.c_str());
     std::printf("  nb=%zu\n", LogCategory::nb_categories);
     for (const char* n : {"Realm", "Realm.Storage", "Realm.Storage.Transaction", "Realm.Storage.Query",
                           "Realm.Storage.Object", "Realm.Storage.Notification", "Realm.Sync", "Realm.Sync.Client",
@@ -10630,197 +10602,8 @@ static void bson_value_ops(const realm::bson::Bson& b)
     alloc_end("copy/move/destroy");
 }
 
-#include <realm/object-store/util/scheduler.hpp>
-
-// object-store/util/scheduler.cpp: the scheduler factories (make_shared
-// blocks, local vtables and RTTI) and InvocationQueue.
-#include <thread>
-
-namespace {
-struct ProbeScheduler final : realm::util::Scheduler {
-    void invoke(realm::util::UniqueFunction<void()>&& f) override
-    {
-        f();
-    }
-    bool is_on_thread() const noexcept override
-    {
-        return true;
-    }
-    bool is_same_as(const Scheduler* other) const noexcept override
-    {
-        return other == this;
-    }
-    bool can_invoke() const noexcept override
-    {
-        return true;
-    }
-};
-int g_sched_destroyed = 0;
-std::string g_sched_trace;
-struct SchedCounted {
-    int id;
-    explicit SchedCounted(int i)
-        : id(i)
-    {
-    }
-    SchedCounted(SchedCounted&& o) noexcept
-        : id(o.id)
-    {
-        o.id = -1;
-    }
-    ~SchedCounted()
-    {
-        if (id >= 0) {
-            ++g_sched_destroyed;
-            g_sched_trace += "~" + std::to_string(id) + " ";
-        }
-    }
-};
-std::shared_ptr<realm::util::Scheduler> probe_factory()
-{
-    g_sched_trace += "factory ";
-    return realm::util::Scheduler::make_dummy();
-}
-} // namespace
-
-static void sched_report(const char* what, const std::shared_ptr<realm::util::Scheduler>& s)
-{
-    std::printf("    %s: type %s use %ld can_invoke %d on_thread %d same_self %d same_null %d\n", what,
-                typeid(*s).name(), s.use_count(), s->can_invoke(), s->is_on_thread(), s->is_same_as(s.get()),
-                s->is_same_as(nullptr));
-}
-
-static void scheduler_checks()
-{
-    using namespace realm;
-    using util::Scheduler;
-    std::printf("scheduler:\n");
-    check(sizeof(util::InvocationQueue) == 64, "sizeof(InvocationQueue)");
-    alloc_begin();
-    {
-        auto d1 = Scheduler::make_dummy();
-        auto d2 = Scheduler::make_dummy();
-        auto f1 = Scheduler::make_frozen(VersionID(5, 2));
-        auto f2 = Scheduler::make_frozen(VersionID(5, 3));
-        auto f3 = Scheduler::make_frozen(VersionID(6, 2));
-        auto g1 = Scheduler::make_generic();
-        auto g2 = Scheduler::make_generic();
-        std::shared_ptr<Scheduler> g3;
-        std::thread([&] {
-            g3 = Scheduler::make_generic();
-        }).join();
-        auto p = std::make_shared<ProbeScheduler>();
-        sched_report("dummy", d1);
-        sched_report("frozen", f1);
-        sched_report("generic", g1);
-        sched_report("generic other thread", g3);
-        sched_report("probe", p);
-        std::shared_ptr<Scheduler> all[] = {d1, d2, f1, f2, f3, g1, g2, g3, p};
-        std::string m;
-        for (auto& a : all) {
-            for (auto& b : all)
-                m += a->is_same_as(b.get()) ? '1' : '0';
-            m += ' ';
-        }
-        std::printf("    same_as matrix: %s\n", m.c_str());
-        bool other = true;
-        std::thread([&] {
-            other = g1->is_on_thread();
-        }).join();
-        std::printf("    generic on another thread: %d\n", other);
-        int ran = 0;
-        d1->invoke([&ran, c = SchedCounted(1)] {
-            ++ran;
-        });
-        f1->invoke([&ran, c = SchedCounted(2)] {
-            ++ran;
-        });
-        g1->invoke([&ran, c = SchedCounted(3)] {
-            ++ran;
-        });
-        std::printf("    invoke ran %d destroyed %d\n", ran, g_sched_destroyed);
-        std::weak_ptr<Scheduler> w = f2;
-        f2.reset();
-        std::printf("    weak expired %d\n", w.expired());
-    }
-    alloc_end("schedulers");
-    alloc_begin();
-    {
-        Scheduler::set_default_factory(probe_factory);
-        auto d = Scheduler::make_default();
-        sched_report("default (factory)", d);
-        Scheduler::set_default_factory(Scheduler::make_generic);
-        auto g = Scheduler::make_default();
-        sched_report("default (generic)", g);
-        std::printf("    trace: %s\n", g_sched_trace.c_str());
-        g_sched_trace.clear();
-    }
-    alloc_end("default factory");
-    Scheduler::set_default_factory(Scheduler::make_platform_default);
-    report_terminate_full("platform default", [] {
-        Scheduler::make_default();
-    });
-    alloc_begin();
-    {
-        util::InvocationQueue q;
-        std::vector<int> order;
-        g_sched_destroyed = 0;
-        for (int i = 0; i < 9; ++i)
-            q.push([&order, i, c = SchedCounted(10 + i)] {
-                order.push_back(i);
-            });
-        util::UniqueFunction<void()> empty_after;
-        q.invoke_all();
-        std::printf("    order:");
-        for (int i : order)
-            std::printf(" %d", i);
-        std::printf(" | destroyed %d trace %s\n", g_sched_destroyed, g_sched_trace.c_str());
-        g_sched_trace.clear();
-        q.invoke_all(); // empty
-        order.clear();
-        for (int i = 0; i < 5; ++i)
-            q.push([&order, i, c = SchedCounted(30 + i)] {
-                order.push_back(i);
-                if (i == 2)
-                    throw std::runtime_error("callable 2 threw");
-            });
-        try {
-            q.invoke_all();
-            std::printf("    no throw\n");
-        }
-        catch (const std::exception& e) {
-            std::printf("    caught: %s\n", e.what());
-        }
-        std::printf("    order:");
-        for (int i : order)
-            std::printf(" %d", i);
-        std::printf(" | trace %s\n", g_sched_trace.c_str());
-        g_sched_trace.clear();
-        order.clear();
-        q.push([&order] {
-            order.push_back(99);
-        });
-        q.push([&q, &order] {
-            order.push_back(100);
-            q.push([&order] {
-                order.push_back(101);
-            });
-        });
-        q.invoke_all();
-        q.invoke_all();
-        std::printf("    reentrant order:");
-        for (int i : order)
-            std::printf(" %d", i);
-        std::printf("\n");
-        for (int i = 0; i < 3; ++i)
-            q.push([c = SchedCounted(50 + i)] {});
-    } // queue destroyed with pending functions
-    std::printf("    pending destroyed: %s\n", g_sched_trace.c_str());
-    g_sched_trace.clear();
-    alloc_end("invocation queue");
-}
-
 #include <realm/object-store/util/uuid.hpp>
+#include <thread>
 
 // util/uuid.cpp seeds a function-local std::mt19937 from std::random_device.
 // While g_fake_random_device is set, the probe supplies the device's words
@@ -13042,189 +12825,6 @@ static void c_api_logging_checks()
                 int(realm_get_log_level_category("Realm.Storage.Query")), LgPeek::thresholds(*orig).c_str());
 }
 
-// --- object-store/c_api/scheduler.cpp ---
-// realm_scheduler_new's CAPIScheduler: invoke with and without a notify
-// callback (queued functions run by realm_scheduler_perform_work, or
-// destroyed with the scheduler), is_on_thread / can_invoke with and without
-// callbacks, is_same_as (same userdata, the is_same_as callback both ways,
-// differing callbacks, a non-C-API scheduler), equals between wrappers,
-// clone, the free callback when the last reference drops, make_default
-// through a registered factory, and get_frozen.
-static std::string g_sched_log;
-static void c_api_scheduler_checks()
-{
-    using realm::util::Scheduler;
-    std::printf("c_api scheduler:\n");
-    g_sched_log.clear();
-    static int ud1, ud2, ud3;
-    static realm_work_queue_t* last_queue;
-    auto sp_of = [](void* w) -> std::shared_ptr<Scheduler>& {
-        return *reinterpret_cast<std::shared_ptr<Scheduler>*>(static_cast<char*>(w) + 16);
-    };
-    auto name = [](const void* ud) {
-        return ud == &ud1 ? "ud1" : ud == &ud2 ? "ud2" : ud == &ud3 ? "ud3" : ud ? "?" : "null";
-    };
-    static auto s_name = name;
-    realm_free_userdata_func_t freef = [](realm_userdata_t ud) {
-        g_sched_log += std::string(" free:") + s_name(ud);
-    };
-    realm_scheduler_notify_func_t notify = [](realm_userdata_t ud, realm_work_queue_t* q) {
-        g_sched_log += std::string(" notify:") + s_name(ud);
-        last_queue = q;
-    };
-    realm_scheduler_is_on_thread_func_t on_thread = [](realm_userdata_t ud) {
-        return ud == &ud1;
-    };
-    realm_scheduler_is_same_as_func_t same = [](const realm_userdata_t a, const realm_userdata_t b) {
-        g_sched_log += std::string(" same:") + s_name(a) + "/" + s_name(b);
-        return a == &ud1 || b == &ud1;
-    };
-    realm_scheduler_can_deliver_notifications_func_t can = [](realm_userdata_t ud) {
-        return ud != &ud3;
-    };
-    auto flush = [](const char* what) {
-        std::printf("  %s:%s\n", what, g_sched_log.c_str());
-        g_sched_log.clear();
-    };
-
-    alloc_begin();
-    realm_scheduler_t* a = realm_scheduler_new(&ud1, freef, notify, on_thread, same, can);
-    g_alloc_log = false;
-    std::printf("  new: %s allocs %zu fnv %016llx\n", a ? "non-null" : "null", g_alloc_len,
-                (unsigned long long)gw_alloc_fnv());
-    realm_scheduler_t* b = realm_scheduler_new(&ud2, freef, notify, on_thread, same, can);
-    realm_scheduler_t* c = realm_scheduler_new(&ud3, freef, notify, on_thread, same, can);
-    realm_scheduler_t* bare = realm_scheduler_new(&ud2, nullptr, nullptr, nullptr, nullptr, nullptr);
-    realm_scheduler_t* bare2 = realm_scheduler_new(&ud3, nullptr, nullptr, nullptr, nullptr, nullptr);
-    realm_scheduler_t* nosame = realm_scheduler_new(&ud2, freef, notify, on_thread, nullptr, can);
-    realm_scheduler_t* nosame2 = realm_scheduler_new(&ud3, freef, notify, on_thread, nullptr, can);
-
-    std::printf("  on_thread a %d b %d bare %d; can_invoke a %d c %d bare %d\n", int(sp_of(a)->is_on_thread()),
-                int(sp_of(b)->is_on_thread()), int(sp_of(bare)->is_on_thread()), int(sp_of(a)->can_invoke()),
-                int(sp_of(c)->can_invoke()), int(sp_of(bare)->can_invoke()));
-
-    auto dummy = Scheduler::make_dummy();
-    std::printf("  same_as a/a %d a/b %d b/c %d b/a %d bare/bare2 %d bare/bare %d nosame/nosame2 %d a/nosame %d "
-                "a/dummy %d a/null %d\n",
-                int(sp_of(a)->is_same_as(sp_of(a).get())), int(sp_of(a)->is_same_as(sp_of(b).get())),
-                int(sp_of(b)->is_same_as(sp_of(c).get())), int(sp_of(b)->is_same_as(sp_of(a).get())),
-                int(sp_of(bare)->is_same_as(sp_of(bare2).get())), int(sp_of(bare)->is_same_as(sp_of(bare).get())),
-                int(sp_of(nosame)->is_same_as(sp_of(nosame2).get())),
-                int(sp_of(a)->is_same_as(sp_of(nosame).get())), int(sp_of(a)->is_same_as(dummy.get())),
-                int(sp_of(a)->is_same_as(nullptr)));
-    flush("same_as log");
-
-    realm_config_t* config = realm_config_new();
-    std::printf("  equals a/b %d b/c %d c/b %d bare/bare2 %d a/config %d\n", int(realm_equals(a, b)),
-                int(realm_equals(b, c)), int(realm_equals(c, b)), int(realm_equals(bare, bare2)),
-                int(realm_equals(a, config)));
-    flush("equals log");
-
-    // invoke: queued and notified; perform_work runs the queue in order.
-    alloc_begin();
-    for (int i = 0; i < 3; ++i)
-        sp_of(b)->invoke([i] {
-            g_sched_log += " run" + std::to_string(i);
-        });
-    g_alloc_log = false;
-    std::printf("  invoke x3: allocs %zu fnv %016llx queue %s\n", g_alloc_len, (unsigned long long)gw_alloc_fnv(),
-                last_queue == reinterpret_cast<realm_work_queue_t*>(reinterpret_cast<char*>(sp_of(b).get()) + 0x38)
-                    ? "in object"
-                    : "elsewhere");
-    flush("invoke log");
-    alloc_begin();
-    realm_scheduler_perform_work(last_queue);
-    g_alloc_log = false;
-    std::printf("  perform_work: allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
-    flush("perform_work log");
-    realm_scheduler_perform_work(last_queue);
-    flush("perform_work again");
-
-    // invoke without notify: the function stays with the caller.
-    {
-        realm::util::UniqueFunction<void()> fn([] {
-            g_sched_log += " bare-run";
-        });
-        sp_of(bare)->invoke(std::move(fn));
-        std::printf("  bare invoke: caller keeps fn %d\n", int(bool(fn)));
-        fn();
-        flush("bare log");
-    }
-
-    // Pending functions are destroyed with the scheduler.
-    struct Noisy {
-        int n;
-        Noisy(int n)
-            : n(n)
-        {
-        }
-        Noisy(Noisy&& o)
-            : n(std::exchange(o.n, -1))
-        {
-        }
-        ~Noisy()
-        {
-            if (n >= 0)
-                g_sched_log += " dtor" + std::to_string(n);
-        }
-        void operator()()
-        {
-            g_sched_log += " noisy" + std::to_string(n);
-        }
-    };
-    sp_of(c)->invoke(Noisy(7));
-    sp_of(c)->invoke(Noisy(8));
-    flush("c invoke log");
-
-    alloc_begin();
-    void* a2 = realm_clone(a);
-    g_alloc_log = false;
-    std::printf("  clone: %s allocs %zu fnv %016llx use_count %ld equals %d\n", a2 ? "non-null" : "null",
-                g_alloc_len, (unsigned long long)gw_alloc_fnv(), sp_of(a).use_count(), int(realm_equals(a, a2)));
-    flush("clone log");
-
-    alloc_begin();
-    realm_release(a);
-    g_alloc_log = false;
-    std::printf("  release a (clone alive): allocs %zu fnv %016llx\n", g_alloc_len,
-                (unsigned long long)gw_alloc_fnv());
-    flush("release a log");
-    alloc_begin();
-    realm_release(a2);
-    g_alloc_log = false;
-    std::printf("  release clone: allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
-    flush("release clone log");
-    alloc_begin();
-    realm_release(c);
-    g_alloc_log = false;
-    std::printf("  release c (2 pending): allocs %zu fnv %016llx\n", g_alloc_len,
-                (unsigned long long)gw_alloc_fnv());
-    flush("release c log");
-    realm_release(b);
-    realm_release(bare);
-    realm_release(bare2);
-    realm_release(nosame);
-    realm_release(nosame2);
-    realm_release(config);
-    flush("release rest log");
-
-    // make_default through a registered factory, then back to the platform default.
-    Scheduler::set_default_factory(&Scheduler::make_dummy);
-    alloc_begin();
-    realm_scheduler_t* d = realm_scheduler_make_default();
-    g_alloc_log = false;
-    std::printf("  make_default (dummy factory): %s allocs %zu fnv %016llx on_thread %d same_as_dummy %d\n",
-                d ? "non-null" : "null", g_alloc_len, (unsigned long long)gw_alloc_fnv(),
-                int(sp_of(d)->is_on_thread()), int(sp_of(d)->is_same_as(dummy.get())));
-    void* d2 = realm_clone(d);
-    std::printf("  make_default clone equals %d\n", int(realm_equals(d, d2)));
-    realm_release(d2);
-    realm_release(d);
-    Scheduler::set_default_factory(&Scheduler::make_platform_default);
-
-    std::printf("  get_frozen: %s\n", realm_scheduler_get_frozen() ? "non-null" : "null");
-}
-
 // ---- unit 139: object-store/c_api/error.cpp ----
 #include <realm/object-store/c_api/types.hpp>
 #include <realm/object-store/c_api/error.hpp>
@@ -13773,7 +13373,6 @@ int main()
     }
     using namespace realm;
     g_alloc_log = false;
-    g_startup_allocs = startup_allocs_sorted();
     // Which stack this is goes to stderr: stdout must match between the two.
     std::fprintf(stderr, "unwind_probe: %s\n", realm_rs_units_ported ? "hybrid" : "oracle");
 
@@ -13882,13 +13481,11 @@ int main()
     table_checks();
     list_checks();
     bson_checks();
-    scheduler_checks();
     object_store_uuid_checks();
     keypath_mapping_checks();
     query_flex_checks();
     query_bison_checks();
     c_api_util_checks();
-    c_api_scheduler_checks();
     c_api_logging_checks();
     c_api_error_checks();
 

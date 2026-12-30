@@ -281,9 +281,7 @@ impl Dictionary {
     /// The key must be readable.
     pub(crate) unsafe fn object(&self, key: StringData) -> Obj {
         // SAFETY: same contract.
-        let obj = unsafe { self.elements().get_object(&key.into()) }; // Throws
-        self.record_audit_read(&obj); // Throws
-        obj
+        unsafe { self.elements().get_object(&key.into()) } // Throws
     }
 
     /// `try_get_any(key)`
@@ -292,18 +290,13 @@ impl Dictionary {
     /// The key must be readable.
     pub(crate) unsafe fn try_get_any(&self, key: StringData) -> Option<Mixed> {
         // SAFETY: same contract.
-        let value = unsafe { self.elements().try_get(&key.into()) }; // Throws
-        if let Some(value) = &value {
-            self.record_audit_read_of(value); // Throws
-        }
-        value
+        unsafe { self.elements().try_get(&key.into()) } // Throws
     }
 
     /// `get_pair(ndx)`: the key and the value.
     pub(crate) fn pair(&self, ndx: usize) -> (StringData, Mixed) {
         self.verify_attached();
         let (key, value) = self.elements().get_pair(ndx); // Throws
-        self.record_audit_read_of(&value); // Throws
         (key.get_string(), value)
     }
 
@@ -332,7 +325,7 @@ impl Dictionary {
                     dictionary: self.core_ptr().clone(),
                 })
             }); // Throws
-            construct_from_collection(results, self.realm().clone(), keys) // Throws
+            construct_from_collection(results, self.realm().shared().clone(), keys) // Throws
         }
     }
 }

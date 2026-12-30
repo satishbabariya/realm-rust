@@ -1,21 +1,18 @@
 //! The part of `RealmCoordinator` that has the notifiers of all realms of a file: it runs them on its worker thread, and
 //! advances the realms to the version for which they have results.
 
-use std::rc::Rc;
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use std::sync::{Arc, Mutex};
 
-use super::{
-    binding_context, current_transaction_version, database, is_closed, shared_from_this, transaction_ref, vlen, wrn_notify, Db,
-    Guard, OptVersionId, VersionId, CO_NOTIFIERS, CO_REALM_MUTEX, CO_WRN, WRN_SIZE,
-};
-use crate::db::db_get_version_of_latest_snapshot;
+use super::{RealmCoordinator, Shared};
 use crate::db::txn::TransactionRef;
-use crate::object_store::binding_context::BindingContext;
+use crate::db::{db_get_version_of_latest_snapshot, VersionId};
 use crate::object_store::change_info::TransactionChangeInfo;
 use crate::object_store::collection_notifier::{lock, Notifier};
+use crate::object_store::shared_realm::Realm;
 use crate::object_store::transact_log_handler::{self as transact_log, NotifierPackage};
-use crate::query::inline::rd;
-use crate::shared_ptr::SharedPtr;
 use crate::transaction::commit_and_continue_as_read;
 
 type NotifierVec = Vec<Arc<Notifier>>;
@@ -68,78 +65,51 @@ impl State {
     }
 
     /// `notifiers_for_realm(realm)`
-    fn of_realm(&self, realm: Realm<'_>) -> NotifierVec {
+    fn of_realm(&self, realm: &Realm) -> NotifierVec {
         let all = self.new.iter().chain(&self.notifiers);
-        all.filter(|notifier| notifier.is_for_realm(realm.0)).cloned().collect()
+        all.filter(|notifier| notifier.is_for_realm(realm)).cloned().collect()
     }
 }
 
-/// A `Realm` with a transaction.
-#[derive(Clone, Copy)]
-struct Realm<'a>(*mut u8, core::marker::PhantomData<&'a ()>);
-
-impl<'a> Realm<'a> {
-    /// # Safety
-    /// `realm` must be a `Realm` during `'a`.
-    unsafe fn new(realm: *mut u8) -> Self {
-        Realm(realm, core::marker::PhantomData)
+impl Notifiers {
+    /// The notifiers can be used elsewhere still, but do nothing from here on.
+    pub(super) fn release_data(&self) {
+        let state = lock(&self.state);
+        state.new.iter().chain(&state.notifiers).for_each(|notifier| notifier.release_data());
     }
 
-    fn transaction(self) -> TransactionRef {
-        let mut transaction = SharedPtr::null();
-        // SAFETY: this is a realm. If it has a transaction, that is one.
-        unsafe {
-            transaction_ref(&mut transaction.0, self.0);
-            assert!(!transaction.get().is_null(), "the realm has a transaction");
-            TransactionRef::new(transaction)
+    pub(super) fn clean_up_dead_notifiers(&self) {
+        lock(&self.state).clean_up_dead_notifiers();
+    }
+}
+
+/// The transaction of a realm that has one.
+fn transaction_of(realm: &Realm) -> TransactionRef {
+    realm.current_transaction().expect("the realm has a transaction")
+}
+
+impl Shared {
+    /// `on_change()`: there is a new version, or a new notifier.
+    pub(super) fn on_change(&self) {
+        {
+            let _running = lock(&self.notifiers.running);
+            self.run_async_notifiers(); // Throws
         }
-    }
-
-    /// The version that this reads, if there is one.
-    fn version(self) -> Option<u64> {
-        let mut version = OptVersionId { version: 0, index: 0, engaged: 0 };
-        // SAFETY: this is a realm.
-        unsafe { current_transaction_version(&mut version, self.0) };
-        (version.engaged as u8 != 0).then_some(version.version)
-    }
-
-    fn is_closed(self) -> bool {
-        // SAFETY: this is a realm.
-        unsafe { is_closed(self.0) }
-    }
-
-    fn context(self) -> Option<Rc<BindingContext>> {
-        // SAFETY: this is a realm.
-        unsafe { binding_context(self.0) }
-    }
-
-}
-
-/// A `RealmCoordinator` with a database.
-struct Coordinator<'a> {
-    notifiers: &'a Notifiers,
-    db: &'a Db,
-}
-
-impl Coordinator<'_> {
-    /// # Safety
-    /// `this` must be a `RealmCoordinator` with a database, during the lifetime of the result.
-    unsafe fn new(this: *mut u8) -> Self {
-        // SAFETY: same contract.
-        unsafe { Coordinator { notifiers: notifiers_of(this), db: database(this) } }
+        lock(&self.state).realms.iter().for_each(|registered| registered.notify()); // Throws
     }
 
     /// `run_async_notifiers()`, with the other mutex locked.
     fn run_async_notifiers(&self) {
+        let db = self.db();
         let mut state = lock(&self.notifiers.state);
         state.clean_up_dead_notifiers();
         if state.notifiers.is_empty() && state.new.is_empty() {
             return;
         }
-        let transaction = state.transaction.get_or_insert_with(|| self.db.start_read(VersionId::LATEST)).clone(); // Throws
+        let transaction = state.transaction.get_or_insert_with(|| db.start_read(VersionId::LATEST)).clone(); // Throws
 
         // We need to pin the version that the notifiers advance to, because more commits can be made meanwhile.
-        let newest = self.db.start_read(VersionId::LATEST); // Throws
+        let newest = db.start_read(VersionId::LATEST); // Throws
         let version = newest.version_id();
         let skip_version = state.skip_version.take();
 
@@ -207,7 +177,7 @@ impl Coordinator<'_> {
         new_notifiers.iter().chain(&notifiers).for_each(|notifier| notifier.prepare_handover()); // Throws
         state.clean_up_dead_notifiers();
         if !state.notifiers.is_empty() {
-            state.handover = Some(self.db.start_read(version)); // Throws
+            state.handover = Some(db.start_read(version)); // Throws
         }
     }
 
@@ -236,18 +206,28 @@ impl Coordinator<'_> {
         notifiers.retain(|notifier| notifier.has_run() && notifier.package_for_delivery()); // Throws
         (!notifiers.is_empty()).then(|| handover.clone())
     }
+}
 
-    /// `advance_to_ready(realm)`
-    fn advance_to_ready(&self, realm: Realm<'_>) {
-        let transaction = realm.transaction();
+impl RealmCoordinator {
+    /// `register_notifier(notifier)`, for a realm of this coordinator.
+    pub(crate) fn register_notifier(&self, notifier: Arc<Notifier>) {
+        let mut state = lock(&self.shared.notifiers.state);
+        notifier.set_initial_transaction(&state.new); // Throws
+        state.new.push(notifier);
+    }
+
+    /// `advance_to_ready(realm)`: advances the realm to the version for which its notifiers have results, and calls them.
+    /// Does nothing if they have none.
+    pub(crate) fn advance_to_ready(&self, realm: &Realm) {
+        let transaction = transaction_of(realm);
         let current_version = transaction.version();
         let mut notifiers = Vec::new();
-        let state = lock(&self.notifiers.state);
+        let state = lock(&self.shared.notifiers.state);
         // If there are any new notifiers for this Realm then by definition they haven't run yet and aren't ready
-        if state.new.iter().any(|notifier| notifier.is_for_realm(realm.0)) {
+        if state.new.iter().any(|notifier| notifier.is_for_realm(realm)) {
             return;
         }
-        for notifier in state.notifiers.iter().filter(|notifier| notifier.is_for_realm(realm.0)) {
+        for notifier in state.notifiers.iter().filter(|notifier| notifier.is_for_realm(realm)) {
             // If the notifier hasn't run it isn't ready and we should do nothing
             if !notifier.has_run() {
                 return;
@@ -263,7 +243,7 @@ impl Coordinator<'_> {
 
         // If we have no notifiers for this Realm, just advance to latest
         if notifiers.is_empty() {
-            transact_log::advance(&transaction, realm.context(), NotifierPackage::default()); // Throws
+            transact_log::advance(&transaction, realm.binding_context(), NotifierPackage::default()); // Throws
             return;
         }
         // If we have notifiers but no transaction, then they've never run before. If the notifiers are for a version
@@ -275,36 +255,37 @@ impl Coordinator<'_> {
         }
         // We have notifiers for a newer version, so advance to that
         let package = NotifierPackage { notifiers, pin: Some(handover), package: None };
-        transact_log::advance(&transaction, realm.context(), package); // Throws
+        transact_log::advance(&transaction, realm.binding_context(), package); // Throws
     }
 
-    /// `advance_to_latest(realm)`: true if the version changed.
-    fn advance_to_latest(&self, realm: Realm<'_>) -> bool {
-        let transaction = realm.transaction();
-        let mut notifiers = lock(&self.notifiers.state).of_realm(realm);
-        let pin = self.package_notifiers(&mut notifiers, db_get_version_of_latest_snapshot(self.db)); // Throws
+    /// `advance_to_latest(realm)`: advances the realm to the latest version, and calls its notifiers. True if the version
+    /// changed.
+    pub(crate) fn advance_to_latest(&self, realm: &Realm) -> bool {
+        let transaction = transaction_of(realm);
+        let mut notifiers = lock(&self.shared.notifiers.state).of_realm(realm);
+        let pin = self.shared.package_notifiers(&mut notifiers, db_get_version_of_latest_snapshot(&self.db())); // Throws
         let old_version = transaction.version();
-        transact_log::advance(&transaction, realm.context(), NotifierPackage { notifiers, pin, package: None }); // Throws
+        transact_log::advance(&transaction, realm.binding_context(), NotifierPackage { notifiers, pin, package: None }); // Throws
         !realm.is_closed() && old_version != transaction.version()
     }
 
-    /// `promote_to_write(realm)`
-    fn promote_to_write(&self, realm: Realm<'_>) {
-        let notifiers = lock(&self.notifiers.state).of_realm(realm);
-        let package = |notifiers: &mut NotifierVec, version| self.package_notifiers(notifiers, version);
+    /// `promote_to_write(realm)`: starts to write at the latest version, and calls the notifiers.
+    pub(crate) fn promote_to_write(&self, realm: &Realm) {
+        let notifiers = lock(&self.shared.notifiers.state).of_realm(realm);
+        let package = |notifiers: &mut NotifierVec, version| self.shared.package_notifiers(notifiers, version);
         let package = NotifierPackage { notifiers, pin: None, package: Some(&package) };
-        transact_log::begin(&realm.transaction(), realm.context(), package); // Throws
+        transact_log::begin(&transaction_of(realm), realm.binding_context(), package); // Throws
     }
 
-    /// `process_available_async(realm)`
-    fn process_available_async(&self, realm: Realm<'_>) {
-        let current_version = realm.version();
-        let state = lock(&self.notifiers.state);
+    /// `process_available_async(realm)`: calls the notifiers that have results for the version of the realm.
+    pub(crate) fn process_available_async(&self, realm: &Realm) {
+        let current_version = realm.current_transaction_version().map(|version| version.version);
+        let state = lock(&self.shared.notifiers.state);
         let Some(handover) = &state.handover else { return };
         if current_version.is_some_and(|version| version != handover.version()) {
             return;
         }
-        let of_realm = state.notifiers.iter().filter(|notifier| notifier.is_for_realm(realm.0));
+        let of_realm = state.notifiers.iter().filter(|notifier| notifier.is_for_realm(realm));
         let notifiers: NotifierVec =
             of_realm.filter(|notifier| notifier.has_run() && notifier.package_for_delivery()).cloned().collect(); // Throws
         drop(state);
@@ -314,107 +295,23 @@ impl Coordinator<'_> {
         }
     }
 
-    /// `commit_write(realm, commit_to_disk)`
-    fn commit_write(&self, realm: Realm<'_>, commit_to_disk: bool) {
-        let transaction = realm.transaction();
+    /// `commit_write(realm, commit_to_disk)`: commits the write transaction of the realm.
+    pub(crate) fn commit_write(&self, realm: &Realm, commit_to_disk: bool) {
+        let transaction = transaction_of(realm);
         {
             // Need to acquire this lock before committing or another process could perform a write and notify us before
             // we get the chance to set the skip version
-            let mut state = lock(&self.notifiers.state);
+            let mut state = lock(&self.shared.notifiers.state);
             commit_and_continue_as_read(&transaction, commit_to_disk.into()); // Throws
 
             // Don't need to check `new` because those don't skip versions
-            let mut of_realm = state.notifiers.iter().filter(|notifier| notifier.is_for_realm(realm.0));
+            let mut of_realm = state.notifiers.iter().filter(|notifier| notifier.is_for_realm(realm));
             if of_realm.any(|notifier| notifier.has_callbacks()) {
                 state.skip_version = Some(transaction.duplicate()); // Throws
             }
         }
-        if let Some(context) = realm.context() {
-            context.did_change(realm.version()); // Throws
+        if let Some(context) = realm.binding_context() {
+            context.did_change(realm.current_transaction_version().map(|version| version.version)); // Throws
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-// For other modules
-// ---------------------------------------------------------------------------
-
-/// # Safety
-/// `this` must be a `RealmCoordinator` during `'a`.
-pub(super) unsafe fn notifiers_of<'a>(this: *const u8) -> &'a Notifiers {
-    // SAFETY: same contract.
-    unsafe { &*this.add(CO_NOTIFIERS).cast() }
-}
-
-/// `register_notifier(notifier)`
-///
-/// # Safety
-/// `this` must be the `RealmCoordinator` of the realm of the notifier.
-pub(crate) unsafe fn register_notifier(this: *mut u8, notifier: Arc<Notifier>) {
-    // SAFETY: same contract.
-    let mut state = lock(&unsafe { notifiers_of(this) }.state);
-    notifier.set_initial_transaction(&state.new); // Throws
-    state.new.push(notifier); // Throws
-}
-
-impl Notifiers {
-    /// The notifiers can be used elsewhere still, but do nothing from here on.
-    pub(super) fn release_data(&self) {
-        let state = lock(&self.state);
-        state.new.iter().chain(&state.notifiers).for_each(|notifier| notifier.release_data());
-    }
-
-    pub(super) fn clean_up_dead_notifiers(&self) {
-        lock(&self.state).clean_up_dead_notifiers();
-    }
-}
-
-/// `on_change()`: there is a new version, or a new notifier.
-///
-/// # Safety
-/// `this` must be a `RealmCoordinator` with a database.
-pub(crate) unsafe fn on_change(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe {
-        let coordinator = Coordinator::new(this);
-        {
-            let _running = lock(&coordinator.notifiers.running);
-            coordinator.run_async_notifiers(); // Throws
-        }
-        let _lock = Guard::new(this.add(CO_REALM_MUTEX));
-        let realms = this.add(CO_WRN);
-        for i in 0..vlen(realms, WRN_SIZE) {
-            wrn_notify(rd::<*mut u8>(realms, 0).add(i * WRN_SIZE)); // Throws
-        }
-    }
-}
-
-macro_rules! for_realm {
-    ($($(#[$doc:meta])* fn $name:ident($($arg:ident: $type:ty)?) $(-> $result:ty)?;)*) => {$(
-        $(#[$doc])*
-        ///
-        /// # Safety
-        /// `this` must be a `RealmCoordinator` with a database, and `realm` a `Realm` of it.
-        pub(crate) unsafe fn $name(this: *mut u8, realm: *mut u8 $(, $arg: $type)?) $(-> $result)? {
-            // SAFETY: same contract. The coordinator is not dropped before the end, even if the realm is closed.
-            unsafe {
-                let _this = shared_from_this(this);
-                Coordinator::new(this).$name(Realm::new(realm) $(, $arg)?) // Throws
-            }
-        }
-    )*};
-}
-
-for_realm! {
-    /// Commits the write transaction of the realm.
-    fn commit_write(commit_to_disk: bool);
-    /// Advances the realm to the version for which its notifiers have results, and calls them. Does nothing if they have
-    /// none.
-    fn advance_to_ready();
-    /// Advances the realm to the latest version, and calls its notifiers. True if the version changed.
-    fn advance_to_latest() -> bool;
-    /// Starts to write at the latest version, and calls the notifiers.
-    fn promote_to_write();
-    /// Calls the notifiers that have results for the version of the realm.
-    fn process_available_async();
 }
