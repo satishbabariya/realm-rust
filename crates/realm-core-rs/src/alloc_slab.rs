@@ -91,28 +91,89 @@ pub(crate) struct FilePart {
     pub(crate) size: usize,
 }
 
-/// A vector that is taken out of the allocator while it is used. The allocator then has an empty one.
+/// A vector of the allocator. Those of its methods that only read it write nothing, so that more than one
+/// thread can use them, as in C++. No method returns a reference into the vector.
 #[repr(transparent)]
-struct Member<T: Movable>(Cell<OwnedVec<T>>);
+struct Member<T: Movable>(UnsafeCell<OwnedVec<T>>);
 
-/// The vector of a [`Member`], which goes back when this is dropped.
+/// The vector of a [`Member`], which goes back when this is dropped. The member is empty until then, so
+/// this is only for what no other thread uses at the same time.
 struct Taken<'a, T: Movable> {
     member: &'a Member<T>,
     vec: OwnedVec<T>,
 }
 
+/// The functions that run while the vector is borrowed are `fn` pointers, not closures. They can't capture
+/// the allocator, so they can't reach the vector in another way.
 impl<T: Movable> Member<T> {
     const fn new() -> Self {
-        Member(Cell::new(OwnedVec::new()))
+        Member(UnsafeCell::new(OwnedVec::new()))
+    }
+
+    fn vec(&self) -> &OwnedVec<T> {
+        // SAFETY: the vector is constructed. The callers are done with it before anything changes it.
+        unsafe { &*self.0.get() }
+    }
+
+    fn change<A, R>(&self, args: A, change: fn(&mut OwnedVec<T>, A) -> R) -> R {
+        // SAFETY: the vector is constructed, and used in no other way until `change` returns.
+        change(unsafe { &mut *self.0.get() }, args)
+    }
+
+    fn len(&self) -> usize {
+        self.vec().len()
+    }
+
+    /// What `get` returns for the element at `ndx`, if there is one.
+    fn get<R: 'static>(&self, ndx: usize, get: fn(&T) -> R) -> Option<R> {
+        self.vec().as_slice().get(ndx).map(get)
+    }
+
+    /// What `get` returns for each element.
+    fn values<R: 'static>(&self, get: fn(&T) -> R) -> impl Iterator<Item = R> + '_ {
+        (0..).map_while(move |ndx| self.get(ndx, get))
+    }
+
+    /// `emplace_back(args...)`: a new buffer is allocated before `make` makes the element.
+    fn emplace_back<A: 'static>(&self, args: A, make: fn(A) -> T) {
+        self.change((args, make), |vec, (args, make)| {
+            vec.emplace_back(|| make(args)); // Throws
+        })
+    }
+
+    /// Calls `change` with each element.
+    fn change_each<A: Copy + 'static>(&self, args: A, change: fn(&mut T, A)) {
+        self.change((args, change), |vec, (args, change)| {
+            vec.as_mut_slice().iter_mut().for_each(|value| change(value, args));
+        })
+    }
+
+    /// Calls `set` with the element at `ndx`, which must exist.
+    fn set<A: 'static>(&self, ndx: usize, args: A, set: fn(&mut T, A)) {
+        self.change((ndx, args, set), |vec, (ndx, args, set)| set(&mut vec.as_mut_slice()[ndx], args))
+    }
+
+    /// `pop_back`, which here returns the element.
+    fn pop(&self) -> Option<T> {
+        self.change((), |vec, ()| vec.pop())
+    }
+
+    /// `clear()`, which keeps the buffer.
+    fn clear(&self) {
+        self.change((), |vec, ()| vec.clear())
     }
 
     fn take(&self) -> Taken<'_, T> {
-        Taken { member: self, vec: self.0.replace(OwnedVec::new()) }
+        Taken { member: self, vec: self.replace(OwnedVec::new()) }
+    }
+
+    fn replace(&self, new: OwnedVec<T>) -> OwnedVec<T> {
+        self.change(new, core::mem::replace)
     }
 
     /// `~vector()`
     fn free(&self) {
-        drop(self.0.replace(OwnedVec::new()));
+        drop(self.replace(OwnedVec::new()));
     }
 }
 
@@ -131,7 +192,7 @@ impl<T: Movable> DerefMut for Taken<'_, T> {
 
 impl<T: Movable> Drop for Taken<'_, T> {
     fn drop(&mut self) {
-        self.member.0.set(core::mem::replace(&mut self.vec, OwnedVec::new()));
+        drop(self.member.replace(core::mem::replace(&mut self.vec, OwnedVec::new())));
     }
 }
 
@@ -314,7 +375,7 @@ impl SlabAlloc {
 
     /// `get_total_size()`: that of the file and all slabs.
     pub(crate) fn total_size(&self) -> usize {
-        self.slabs.take().as_slice().last().map_or(self.baseline(), |slab| slab.ref_end)
+        self.slabs.values(|slab| slab.ref_end).last().unwrap_or(self.baseline())
     }
 
     /// Calls `f` with `get_file_path_for_assertions()`.
@@ -559,7 +620,7 @@ impl SlabAlloc {
             }
             AttachMode::SharedFile | AttachMode::UnsharedFile => {
                 self.data.set(null_mut());
-                self.mappings.take().clear();
+                self.mappings.clear();
                 self.youngest_live_version.set(0);
                 if !keep_file_open {
                     self.file().close();
@@ -567,7 +628,7 @@ impl SlabAlloc {
             }
             AttachMode::Heap => self.data.set(null_mut()),
         }
-        self.slabs.take().clear();
+        self.slabs.clear();
         self.clear_free_blocks();
         self.attach_mode.set(AttachMode::None);
     }
