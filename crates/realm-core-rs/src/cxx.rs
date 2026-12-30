@@ -169,8 +169,6 @@ extern "C" {
     /// `operator new(size, std::nothrow)`: null if there is not enough memory.
     #[link_name = "_ZnwmRKSt9nothrow_t"]
     fn operator_new_nothrow(size: usize, tag: &u8) -> *mut u8;
-    #[link_name = "_ZnamRKSt9nothrow_t"]
-    fn operator_new_array_nothrow(size: usize, tag: &u8) -> *mut u8;
 }
 
 /// `operator new(size)`
@@ -187,15 +185,6 @@ fn check_memory(memory: *mut u8) -> *mut u8 {
         throw_bad_alloc()
     }
     memory
-}
-
-/// `operator new[](size)`
-///
-/// # Safety
-/// The memory must be freed with `operator delete[]`.
-pub(crate) unsafe fn operator_new_array(size: usize) -> *mut u8 {
-    // SAFETY: as in `operator_new`.
-    check_memory(unsafe { operator_new_array_nothrow(size, &0) }) // Throws
 }
 
 extern "C" {

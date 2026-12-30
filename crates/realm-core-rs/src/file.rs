@@ -51,7 +51,7 @@ use crate::encrypted_file_mapping::{
 use crate::file_mapper::{
     error_message, mmap_export, mmap_fixed, msync_export, munmap_export, throw_system_error, FileAttributes,
 };
-use crate::libstdcxx::{CxxBox, Movable};
+use crate::libstdcxx::Movable;
 use crate::terminate::terminate;
 use crate::to_string::format;
 use crate::types::Printable;
@@ -285,10 +285,12 @@ impl File {
     }
 
     /// Owns `file` from now on, and frees the old one.
-    fn set_encryption(&self, file: Option<CxxBox<EncryptedFile>>) {
-        let old = self.encryption.replace(file.map_or(null_mut(), CxxBox::into_raw));
-        // SAFETY: this owned the old one, which nothing uses after this.
-        drop(unsafe { CxxBox::from_raw(old) });
+    fn set_encryption(&self, file: Option<Box<EncryptedFile>>) {
+        let old = self.encryption.replace(file.map_or(null_mut(), Box::into_raw));
+        if !old.is_null() {
+            // SAFETY: this owned the old one, which is from a box and which nothing uses after this.
+            drop(unsafe { Box::from_raw(old) });
+        }
     }
 
     /// `libc::open(path, mode)`
@@ -753,10 +755,7 @@ pub fn resolve(path: &[u8], base_dir: &[u8]) -> Vec<u8> {
 
 /// `void set_encryption_key(const char* key)`. `key` is null or has 64 bytes.
 pub fn set_encryption_key(this: &File, key: Option<&[u8; 64]>) {
-    let file = key.map(|key| {
-        // SAFETY: this constructs the file.
-        unsafe { CxxBox::construct(|file: *mut EncryptedFile| file.write(EncryptedFile::new(key, this.fd.get()))) }
-    }); // Throws
+    let file = key.map(|key| Box::new(EncryptedFile::new(key, this.fd.get()))); // Throws
     this.set_encryption(file);
 }
 
@@ -791,7 +790,7 @@ pub struct MapBase {
     offset: u64,
     fd: i32,
     access_mode: i32,
-    encrypted_mapping: Option<CxxBox<EncryptedFileMapping>>,
+    encrypted_mapping: Option<Box<EncryptedFileMapping>>,
 }
 
 const _: () = {

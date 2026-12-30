@@ -32,17 +32,15 @@
 use crate::backtrace::backtrace_text;
 use crate::throw::{Class, format, throw_runtime_error};
 use core::cell::{Cell, OnceCell, UnsafeCell};
-use core::mem::{offset_of, size_of, ManuallyDrop};
+use core::mem::{size_of, ManuallyDrop};
 use core::ptr::null_mut;
 use std::sync::Arc;
 
 use crate::error::{Error, noexcept};
 use crate::abi::layout as L;
-use crate::char_buffer::CharArray;
 use crate::cxx::OnUnwind;
 use crate::db::WriteMonitor;
 use crate::file::{get_size_static_fd, read_static, write_static};
-use crate::libstdcxx::{BitVec, CxxBox, StdVec};
 use crate::mutex::{Locked, Mutex};
 use crate::sha_crypto::hmac_sha224;
 use crate::types::Printable;
@@ -87,9 +85,6 @@ extern "C" {
         -> i32;
     fn EVP_CipherUpdate(ctx: *mut u8, out: *mut u8, outl: *mut i32, input: *const u8, inl: i32) -> i32;
     fn EVP_CipherFinal_ex(ctx: *mut u8, out: *mut u8, outl: *mut i32) -> i32;
-
-    #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
-    fn steady_clock_now() -> i64;
 }
 
 // --- position arithmetic (all in `SizeType` / `size_t`, as the C++) ---------
@@ -164,52 +159,39 @@ const _: () = assert!(size_of::<IvTable>() == IVT);
 const NO_IV: IvTable =
     IvTable { current: Iv { counter: 0, hmac: [0; 28] }, previous: Iv { counter: 0, hmac: [0; 28] } };
 
-/// A `std::unique_ptr<char[]>` to the bytes of a page.
-#[repr(transparent)]
-struct PageBuffer(CharArray);
+/// The bytes of a page. They are written through raw pointers, so they live in a cell.
+struct PageBuffer(Box<UnsafeCell<Page>>);
 
 impl PageBuffer {
     fn new() -> Self {
-        PageBuffer(CharArray::zeroed(PAGE)) // Throws
+        PageBuffer(Box::new(UnsafeCell::new([0; PAGE])))
     }
 
     fn as_ptr(&self) -> *mut u8 {
-        self.0.as_ptr()
+        self.0.get().cast()
     }
 
     fn bytes(&self) -> &Page {
-        // SAFETY: the array has the size of a page and is initialized.
-        unsafe { &*self.as_ptr().cast() }
+        // SAFETY: nothing writes the page while this borrows it: the writes go through `&mut AESCryptor`.
+        unsafe { &*self.0.get() }
     }
 }
 
 /// `AESCryptor`: encrypts and decrypts the pages of a file.
-#[repr(C)]
 pub struct AESCryptor {
     /// An `EVP_CIPHER_CTX` that this owns.
     ctx: *mut u8,
     key: Key,
-    iv_buffer: StdVec<IvTable>,
+    iv_buffer: Vec<IvTable>,
     /// The IVs of the pages as they were last read or written.
-    iv_buffer_cache: StdVec<IvTable>,
+    iv_buffer_cache: Vec<IvTable>,
     /// For each block of IVs whether `iv_buffer` has it.
-    iv_blocks_read: BitVec,
+    iv_blocks_read: Vec<bool>,
     /// The encrypted page.
     rw_buffer: PageBuffer,
     dst_buffer: PageBuffer,
 }
 
-const _: () = {
-    assert!(size_of::<AESCryptor>() == L::AESCryptor_SIZE);
-    assert!(offset_of!(AESCryptor, ctx) == L::AESCryptor_m_ctx && offset_of!(AESCryptor, key) == L::AESCryptor_m_key);
-    assert!(offset_of!(AESCryptor, iv_buffer) == L::AESCryptor_m_iv_buffer);
-    assert!(offset_of!(AESCryptor, iv_buffer_cache) == L::AESCryptor_m_iv_buffer_cache);
-    assert!(offset_of!(AESCryptor, iv_blocks_read) == L::AESCryptor_m_iv_blocks_read);
-    assert!(offset_of!(AESCryptor, rw_buffer) == L::AESCryptor_m_rw_buffer);
-    assert!(offset_of!(AESCryptor, dst_buffer) == L::AESCryptor_m_dst_buffer);
-};
-
-/// The members are freed in the order of C++, which is the reverse of their declaration.
 impl Drop for AESCryptor {
     fn drop(&mut self) {
         // SAFETY: this owns the context, which is not used again.
@@ -217,11 +199,6 @@ impl Drop for AESCryptor {
             EVP_CIPHER_CTX_reset(self.ctx);
             EVP_CIPHER_CTX_free(self.ctx);
         }
-        self.dst_buffer.0 = CharArray::NULL;
-        self.rw_buffer.0 = CharArray::NULL;
-        self.iv_blocks_read.free();
-        self.iv_buffer_cache.free();
-        self.iv_buffer.free();
     }
 }
 
@@ -248,9 +225,9 @@ impl AESCryptor {
         AESCryptor {
             ctx,
             key: *key,
-            iv_buffer: StdVec::EMPTY,
-            iv_buffer_cache: StdVec::EMPTY,
-            iv_blocks_read: BitVec::EMPTY,
+            iv_buffer: Vec::new(),
+            iv_buffer_cache: Vec::new(),
+            iv_blocks_read: Vec::new(),
             rw_buffer,
             dst_buffer,
         }
@@ -258,13 +235,15 @@ impl AESCryptor {
 
     /// Makes room for the IVs of `data_size` bytes of data.
     fn set_data_size(&mut self, data_size: i64) {
-        self.iv_buffer.reserve(iv_table_size(data_size)); // Throws
-        self.iv_buffer_cache.reserve(self.iv_buffer.capacity()); // Throws
-        self.iv_blocks_read.resize(self.iv_buffer.capacity() / PAGES_PER_BLOCK); // Throws
+        // `reserve` of `std::vector`: room for this many in all.
+        let size = iv_table_size(data_size).max(self.iv_buffer.capacity());
+        self.iv_buffer.reserve_exact(size - self.iv_buffer.len());
+        self.iv_buffer_cache.reserve_exact(size - self.iv_buffer_cache.len());
+        self.iv_blocks_read.resize(size / PAGES_PER_BLOCK, false);
     }
 
     fn has_iv(&mut self, page_ndx: usize) -> bool {
-        page_ndx < self.iv_buffer.len() && self.iv_blocks_read.get(page_ndx / PAGES_PER_BLOCK)
+        page_ndx < self.iv_buffer.len() && self.iv_blocks_read[page_ndx / PAGES_PER_BLOCK]
     }
 
     /// The IVs of a page, which are also put in the cache. They are read from the file again if
@@ -290,7 +269,7 @@ impl AESCryptor {
         let tables = &mut self.iv_buffer.as_mut_slice()[begin..end];
         // SAFETY: the tables have the size of a page, and any bytes are valid ones.
         unsafe { read_static(fd, iv_table_block_pos(data_pos), tables.as_mut_ptr().cast(), PAGE) }; // Throws
-        self.iv_blocks_read.set(block, true);
+        self.iv_blocks_read[block] = true;
     }
 
     /// The HMAC of the encrypted page.
@@ -320,8 +299,7 @@ impl AESCryptor {
             return unsafe { self.attempt_read(fd, pos, dst, false).0 }; // Throws
         }
 
-        // SAFETY: this has no preconditions.
-        let now = || unsafe { steady_clock_now() };
+        let now = crate::db::monotonic_nanos;
         let start = now();
         let mut retry_count = 0usize;
         let mut last = NO_IV.current;
@@ -525,13 +503,9 @@ impl EncryptedFile {
         addr: *mut u8,
         size: usize,
         access: i32,
-    ) -> CxxBox<EncryptedFileMapping> {
-        // SAFETY: same contract. This constructs the mapping.
-        let mapping = unsafe {
-            CxxBox::construct(|this: *mut EncryptedFileMapping| {
-                this.write(EncryptedFileMapping::new(self, file_offset, addr, size, access)) // Throws
-            })
-        };
+    ) -> Box<EncryptedFileMapping> {
+        // SAFETY: same contract.
+        let mapping = Box::new(unsafe { EncryptedFileMapping::new(self, file_offset, addr, size, access) }); // Throws
         let access = self.lock(); // Throws
         access.file.mappings.push(&raw const *mapping); // Throws
         drop(access);
@@ -541,7 +515,7 @@ impl EncryptedFile {
     /// Every page has to be compared with the file before it is used again.
     pub(crate) fn mark_data_as_possibly_stale(&self) {
         let access = self.lock(); // Throws
-        access.cryptor.iv_blocks_read.fill_false();
+        access.cryptor.iv_blocks_read.fill(false);
         for mapping in access.mappings() {
             mapping.mark_pages_for_iv_check();
         }

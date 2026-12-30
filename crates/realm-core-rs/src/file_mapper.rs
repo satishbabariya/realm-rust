@@ -17,7 +17,6 @@ use libc::{MAP_ANON, MAP_FAILED, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, PROT_READ, 
 use crate::abi::layout as L;
 use crate::encrypted_file_mapping::{EncryptedFile, EncryptedFileMapping};
 use crate::file::page_size;
-use crate::libstdcxx::CxxBox;
 use crate::types::Printable;
 
 /// `FileAttributes`
@@ -109,7 +108,7 @@ pub fn mmap_export(
     file: &FileAttributes,
     mut size: usize,
     offset: u64,
-    mapping: &mut Option<CxxBox<EncryptedFileMapping>>,
+    mapping: &mut Option<Box<EncryptedFileMapping>>,
 ) -> *mut u8 {
     // _impl::SimulatedFailure::trigger_mmap(size) is empty in this build.
     if let Some(encryption) = file.encryption {

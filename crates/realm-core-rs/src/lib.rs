@@ -173,7 +173,6 @@ pub(crate) mod sort_descriptor;
 #[cfg(not(test))]
 pub(crate) mod collection;
 #[cfg(not(test))]
-pub(crate) mod char_buffer;
 mod json;
 #[cfg(not(test))]
 mod path_element;
