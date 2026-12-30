@@ -7147,6 +7147,12 @@ handles do. **It leaves out, for C++ bugs:**
 - `realm_get_linked_object` does not check the type of the property.
 - `realm_list_get_property` and the same for sets and dictionaries stop the process: they are not implemented.
 
+`notifications_probe.cpp` covers callbacks on objects, lists, sets, dictionaries and results, with and without key paths,
+over one or more transactions. It prints everything that the getters for the changes return. **It leaves out, for C++
+bugs:** results of a list of plain values whose object is deleted before the notifier runs for the first time.
+`ListResultsNotifier` reads a list that is null then. There are at most 5 links in a collection, because the notifiers
+follow them four levels deep, and at most 250 operations in a run: with more, one takes minutes in both stacks.
+
 ## Lists, sets and dictionaries as ordinary Rust types (milestone 3)
 
 `object_store::{Collection, List, Set, Dictionary}` and their C API handles have no C++ layout any more. No C++ code
@@ -7173,7 +7179,29 @@ can use them: the unwind probe makes a `Results` where it had a `List`, and the 
   `CreatePolicy` are gone too: only the C++ object accessor used them.
 - `_realm_object_from_native_copy` and `_move` take what `_realm_object_get_native_ptr` returned. They cannot take a C++
   `Object`. They still check the size, which is the same as before (0x68).
-- The unwind probe tests the notifier of an object without the object (`ObjectCallbacks`).
+
+## Notifications as ordinary Rust types (milestone 3)
+
+`CollectionNotifier` and its subclasses, `NotificationToken`, the change sets, `IndexSet`, `CollectionChangeBuilder`,
+`DeepChangeChecker`, the observers of the transaction log and the handles of `c_api/notifications.cpp` have no C++ layout
+any more. About 730 unsafe functions went away. Units 104, 109, 124 and the other notes on these files describe the code
+from before.
+
+- **One `Notifier`, and the trait `Source`** for what differs between an object, a collection and results, instead of a
+  base class with virtual functions. What the worker uses is in one mutex (`Worker`), what the thread of the realm
+  takes over in another (`Delivery`). In C++ comments say which thread can touch which member.
+- **An exception that leaves a callback poisons a `Mutex`.** That is allowed here, so use `collection_notifier::lock`.
+- `Results`, `Object` and `Collection` hold an `Option<NotifierHandle>`, which unregisters the notifier when it is dropped.
+- **Gone: `SectionedResults`, `RealmCoordinator::on_change` as a C++ symbol, and the `BindingContext` observers**
+  (`get_observed_rows`). They cannot be reached from `realm.h`. The unwind probe no longer tests notifiers.
+- **The port differs from C++ in two cases that damage memory or lose changes there:**
+  - `IndexSet::count(start, end)` leaves out the last chunk if `end` is inside its first range. That needs more than
+    256 ranges.
+  - `create_key_path_array` with a class key that is not in the schema reads past the end of the schema. The port throws.
+- Which one of several equal elements counts as moved depends on the order that `std::sort` gives to equal keys. So the
+  builder calls the real `std::sort`.
+- `CO_NOTIFIERS` in the coordinator is C++ memory of a fixed size that holds the Rust `Notifiers`. An assertion checks
+  that it fits.
 
 ## A random query probe (milestone 3, query side, tests first)
 
@@ -7212,8 +7240,7 @@ operations each object must be found by `==` on each indexed column, which shows
 and layout stay the same as GCC's, so C++ code and the unwind probe that still hold a `Query` by value keep working.
 `qp(q)` turns the `*mut u8` of the C++ calling convention into `*mut Query`. The `Q_*` and `G_*` byte offsets are gone, and
 every offset is asserted with `offset_of!`. `table_view.rs` and `query/inline.rs` read `m_table`, `m_view` and
-`m_source_table_view` through the struct. `object_store/results_notifier.rs` still has its own two offsets, and moves to
-`qp` with the notifier work.
+`m_source_table_view` through the struct.
 
 - `m_pending_not` is a `bool` now. The vector of groups is still filled with zero bytes (`emplace_back`), which is a
   valid `false`.

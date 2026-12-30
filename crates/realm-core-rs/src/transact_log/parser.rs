@@ -40,14 +40,6 @@ impl<'a> BlockStream<'a> for CxxStream<'a> {
     }
 }
 
-/// `util::SimpleInputStream`: a stream with this one block.
-pub(crate) struct OneBlock<'a>(pub(crate) &'a [u8]);
-
-impl<'a> BlockStream<'a> for OneBlock<'a> {
-    fn next_block(&mut self) -> &'a [u8] {
-        core::mem::take(&mut self.0)
-    }
-}
 
 const BUFFERS: usize = 8;
 
@@ -112,29 +104,25 @@ impl<'a> BlockStream<'a> for ChangesetStream<'a> {
 /// `InstructionHandler`: what to do for the instructions. The functions of all handlers in C++
 /// return `true` or throw, so these return nothing.
 ///
-/// # Safety
-/// The arguments are from the log, and the functions need them to be right: that a table which is
-/// selected or changed exists, for example.
+/// The numbers are what is in the log, so a handler that uses them as keys must check them.
 pub(crate) trait InstructionHandler {
-    unsafe fn select_table(&mut self, key: u32);
-    unsafe fn modify_object(&mut self, col: i64, key: i64);
-    unsafe fn create_object(&mut self, key: i64);
-    unsafe fn remove_object(&mut self, key: i64);
-    unsafe fn collection_set(&mut self, ndx: usize);
-    unsafe fn collection_insert(&mut self, ndx: usize);
-    unsafe fn collection_move(&mut self, from: usize, to: usize);
-    unsafe fn collection_erase(&mut self, ndx: usize);
-    unsafe fn collection_clear(&mut self, old_size: usize);
-    /// `path` is a `StablePath` (`std::vector<StableIndex>`).
-    unsafe fn select_collection(&mut self, col: i64, key: i64, path: *const u8);
-    unsafe fn insert_column(&mut self, col: i64);
-    unsafe fn erase_column(&mut self, col: i64);
-    unsafe fn rename_column(&mut self, col: i64);
-    unsafe fn insert_group_level_table(&mut self, key: u32);
-    unsafe fn erase_class(&mut self, key: u32);
-    unsafe fn rename_class(&mut self, key: u32);
-    unsafe fn typed_link_change(&mut self, col: i64, dest: u32);
-    unsafe fn parse_complete(&mut self);
+    fn select_table(&mut self, _key: u32) {}
+    fn modify_object(&mut self, _col: i64, _key: i64) {}
+    fn create_object(&mut self, _key: i64) {}
+    fn remove_object(&mut self, _key: i64) {}
+    fn collection_set(&mut self, _ndx: usize) {}
+    fn collection_insert(&mut self, _ndx: usize) {}
+    fn collection_move(&mut self, _from: usize, _to: usize) {}
+    fn collection_erase(&mut self, _ndx: usize) {}
+    fn collection_clear(&mut self, _old_size: usize) {}
+    fn select_collection(&mut self, _col: i64, _key: i64, _path: &[StableIndex]) {}
+    fn insert_column(&mut self) {}
+    fn insert_group_level_table(&mut self) {}
+    fn typed_link_change(&mut self) {}
+    /// For an instruction that removes or renames a table or a column.
+    fn incompatible_schema_change(&mut self);
+    /// After the last instruction.
+    fn parse_complete(&mut self) {}
 }
 
 /// An instruction with its operands. Those for sets and dictionaries are read as the ones for
@@ -150,13 +138,13 @@ enum Instruction {
     CollectionErase { ndx: usize },
     CollectionClear { old_size: usize },
     SelectCollection { col: i64, key: i64, path: LocalVec<StableIndex> },
-    InsertColumn { col: i64 },
-    EraseColumn { col: i64 },
-    RenameColumn { col: i64 },
-    InsertGroupLevelTable { key: u32 },
-    EraseGroupLevelTable { key: u32 },
-    RenameGroupLevelTable { key: u32 },
-    TypedLinkChange { col: i64, dest: u32 },
+    InsertColumn,
+    EraseColumn,
+    RenameColumn,
+    InsertGroupLevelTable,
+    EraseGroupLevelTable,
+    RenameGroupLevelTable,
+    TypedLinkChange,
 }
 
 impl Instruction {
@@ -164,42 +152,35 @@ impl Instruction {
     fn is_schema_change(&self) -> bool {
         matches!(
             self,
-            Instruction::InsertColumn { .. }
-                | Instruction::EraseColumn { .. }
-                | Instruction::RenameColumn { .. }
-                | Instruction::InsertGroupLevelTable { .. }
-                | Instruction::EraseGroupLevelTable { .. }
-                | Instruction::RenameGroupLevelTable { .. }
+            Instruction::InsertColumn
+                | Instruction::EraseColumn
+                | Instruction::RenameColumn
+                | Instruction::InsertGroupLevelTable
+                | Instruction::EraseGroupLevelTable
+                | Instruction::RenameGroupLevelTable
         )
     }
 
-    /// # Safety
-    /// As the handler says.
-    unsafe fn apply<H: InstructionHandler>(self, handler: &mut H) {
-        // SAFETY: same contract.
-        unsafe {
-            // Throws
-            match self {
-                Instruction::SelectTable { key } => handler.select_table(key),
-                Instruction::ModifyObject { col, key } => handler.modify_object(col, key),
-                Instruction::CreateObject { key } => handler.create_object(key),
-                Instruction::RemoveObject { key } => handler.remove_object(key),
-                Instruction::CollectionSet { ndx } => handler.collection_set(ndx),
-                Instruction::CollectionInsert { ndx } => handler.collection_insert(ndx),
-                Instruction::CollectionMove { from, to } => handler.collection_move(from, to),
-                Instruction::CollectionErase { ndx } => handler.collection_erase(ndx),
-                Instruction::CollectionClear { old_size } => handler.collection_clear(old_size),
-                Instruction::SelectCollection { col, key, path } => {
-                    handler.select_collection(col, key, (&raw const path).cast())
-                }
-                Instruction::InsertColumn { col } => handler.insert_column(col),
-                Instruction::EraseColumn { col } => handler.erase_column(col),
-                Instruction::RenameColumn { col } => handler.rename_column(col),
-                Instruction::InsertGroupLevelTable { key } => handler.insert_group_level_table(key),
-                Instruction::EraseGroupLevelTable { key } => handler.erase_class(key),
-                Instruction::RenameGroupLevelTable { key } => handler.rename_class(key),
-                Instruction::TypedLinkChange { col, dest } => handler.typed_link_change(col, dest),
-            }
+    fn apply(self, handler: &mut dyn InstructionHandler) {
+        // Throws
+        match self {
+            Instruction::SelectTable { key } => handler.select_table(key),
+            Instruction::ModifyObject { col, key } => handler.modify_object(col, key),
+            Instruction::CreateObject { key } => handler.create_object(key),
+            Instruction::RemoveObject { key } => handler.remove_object(key),
+            Instruction::CollectionSet { ndx } => handler.collection_set(ndx),
+            Instruction::CollectionInsert { ndx } => handler.collection_insert(ndx),
+            Instruction::CollectionMove { from, to } => handler.collection_move(from, to),
+            Instruction::CollectionErase { ndx } => handler.collection_erase(ndx),
+            Instruction::CollectionClear { old_size } => handler.collection_clear(old_size),
+            Instruction::SelectCollection { col, key, path } => handler.select_collection(col, key, &path),
+            Instruction::InsertColumn => handler.insert_column(),
+            Instruction::InsertGroupLevelTable => handler.insert_group_level_table(),
+            Instruction::TypedLinkChange => handler.typed_link_change(),
+            Instruction::EraseColumn
+            | Instruction::RenameColumn
+            | Instruction::EraseGroupLevelTable
+            | Instruction::RenameGroupLevelTable => handler.incompatible_schema_change(),
         }
     }
 }
@@ -287,6 +268,18 @@ impl Parser<'_, '_> {
         self.ndx()
     }
 
+    /// The instruction, after its column.
+    fn schema_change(&mut self, instruction: Instruction) -> Instruction {
+        self.int::<i64>();
+        instruction
+    }
+
+    /// The instruction, after its table.
+    fn table_change(&mut self, instruction: Instruction) -> Instruction {
+        self.int::<u32>();
+        instruction
+    }
+
     /// The first part of `parse_one`.
     fn instruction(&mut self) -> Instruction {
         let instruction = i64::from(self.byte().unwrap_or_else(|| error()));
@@ -319,13 +312,16 @@ impl Parser<'_, '_> {
                 }
                 Instruction::SelectCollection { col, key, path }
             }
-            L::Instruction_InsertColumn => Instruction::InsertColumn { col: self.int() },
-            L::Instruction_EraseColumn => Instruction::EraseColumn { col: self.int() },
-            L::Instruction_RenameColumn => Instruction::RenameColumn { col: self.int() },
-            L::Instruction_InsertGroupLevelTable => Instruction::InsertGroupLevelTable { key: self.int() },
-            L::Instruction_EraseGroupLevelTable => Instruction::EraseGroupLevelTable { key: self.int() },
-            L::Instruction_RenameGroupLevelTable => Instruction::RenameGroupLevelTable { key: self.int() },
-            L::Instruction_TypedLinkChange => Instruction::TypedLinkChange { col: self.int(), dest: self.int() },
+            L::Instruction_InsertColumn => self.schema_change(Instruction::InsertColumn),
+            L::Instruction_EraseColumn => self.schema_change(Instruction::EraseColumn),
+            L::Instruction_RenameColumn => self.schema_change(Instruction::RenameColumn),
+            L::Instruction_InsertGroupLevelTable => self.table_change(Instruction::InsertGroupLevelTable),
+            L::Instruction_EraseGroupLevelTable => self.table_change(Instruction::EraseGroupLevelTable),
+            L::Instruction_RenameGroupLevelTable => self.table_change(Instruction::RenameGroupLevelTable),
+            L::Instruction_TypedLinkChange => {
+                self.int::<i64>(); // column
+                self.table_change(Instruction::TypedLinkChange)
+            }
             // `instr_SetDefault` is never in a log.
             _ => error(),
         }
@@ -341,17 +337,12 @@ fn with_parser<'a>(stream: &mut dyn BlockStream<'a>, f: impl FnOnce(&mut Parser<
 }
 
 /// `parse_transact_log(is, handler)`
-///
-/// # Safety
-/// As the handler says.
-pub(crate) unsafe fn parse_transact_log<H: InstructionHandler>(stream: &mut dyn BlockStream<'_>, handler: &mut H) {
+pub(crate) fn parse_transact_log(stream: &mut dyn BlockStream<'_>, handler: &mut dyn InstructionHandler) {
     with_parser(stream, |parser| {
         while parser.has_next() {
-            // SAFETY: same contract.
-            unsafe { parser.instruction().apply(handler) } // Throws
+            parser.instruction().apply(handler) // Throws
         }
-        // SAFETY: same contract.
-        unsafe { handler.parse_complete() } // Throws
+        handler.parse_complete() // Throws
     })
 }
 

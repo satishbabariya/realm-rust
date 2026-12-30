@@ -187,6 +187,18 @@ impl StableIndex {
     pub(crate) fn element(salt: i64) -> Self {
         StableIndex { is_column: false, is_collection: false, col_index: 0, salt: salt as i32 }
     }
+
+    /// The number in the constructor.
+    pub(crate) fn salt(self) -> i64 {
+        self.salt.into()
+    }
+
+    /// The bytes of the index, as `obj::stable_index` makes them.
+    pub(crate) fn to_bits(self) -> u64 {
+        let [index_low, index_high] = self.col_index.to_le_bytes();
+        let [a, b, c, d] = self.salt.to_le_bytes();
+        u64::from_le_bytes([self.is_column.into(), self.is_collection.into(), index_low, index_high, a, b, c, d])
+    }
 }
 
 impl PartialEq for StableIndex {

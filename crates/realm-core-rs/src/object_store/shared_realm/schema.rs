@@ -742,7 +742,7 @@ pub unsafe extern "C-unwind" fn update_schema(
         coord_clear_schema_cache_and_set_schema_version(coord(this), version);
 
         if !in_transaction {
-            coord_commit_write(coord(this), this, 1);
+            coord_commit_write(coord(this), this, true);
             cache_new_schema(this);
         }
 

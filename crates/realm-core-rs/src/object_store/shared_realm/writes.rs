@@ -10,7 +10,6 @@
 use crate::libstdcxx::StdString;
 use super::*;
 use crate::object_store::schema::Dq;
-use crate::object_store::transact_log_handler::cancel as transaction_cancel;
 use crate::transaction::{
     async_complete_writes as transaction_async_complete_writes,
     promote_to_async as transaction_promote_to_async, Transaction,
@@ -674,7 +673,7 @@ pub unsafe extern "C-unwind" fn run_writes(this: *mut u8) {
                 |_| {
                     let t = tr(this);
                     if !t.is_null() {
-                        transaction_cancel(t, rd(this, R_BINDING));
+                        Transaction::from_ptr(t).rollback_and_continue_as_read(); // Throws
                     }
                     wr(this, R_NOTIFY_ONLY, 0u8);
                     if !rd::<*mut u8>(this, R_EXC_HANDLER).is_null() {
@@ -715,8 +714,7 @@ pub unsafe extern "C-unwind" fn run_writes(this: *mut u8) {
                 }
             } else if tr_stage(t) == STAGE_WRITING {
                 // Still in writing stage - we make a rollback
-                let b: *mut u8 = rd(this, R_BINDING);
-                transaction_cancel(transaction(this), b);
+                Transaction::from_ptr(transaction(this)).rollback_and_continue_as_read(); // Throws
             }
             if rd::<u8>(this, R_BARRIER) != 0 {
                 break;
@@ -882,7 +880,7 @@ pub unsafe extern "C-unwind" fn async_commit_transaction(this: *mut u8, completi
         wr(this, R_HANDLE, handle.wrapping_add(1));
         commit_q_push_back(this, core::mem::replace(&mut *completion, null_mut()), handle);
         catch_all(
-            || coord_commit_write(coord(this), this, 0),
+            || coord_commit_write(coord(this), this, false),
             |_| {
                 // If the exception happened before the commit, we need to roll back the
                 // transaction and remove the completion handler from the queue
@@ -1027,7 +1025,7 @@ pub unsafe extern "C-unwind" fn commit_transaction(this: *mut u8) {
             f(audit, prev_version);
         }
 
-        coord_commit_write(coord(this), this, 1);
+        coord_commit_write(coord(this), this, true);
         super::schema::cache_new_schema(this);
 
         // Realm might have been closed
@@ -1062,8 +1060,7 @@ pub unsafe extern "C-unwind" fn cancel_transaction(this: *mut u8) {
             throw_wts(b"Can't cancel a non-existing write transaction");
         }
 
-        let b: *mut u8 = rd(this, R_BINDING);
-        transaction_cancel(transaction(this), b);
+        Transaction::from_ptr(transaction(this)).rollback_and_continue_as_read(); // Throws
 
         if !tr(this).is_null() && rd::<usize>(this, R_RUNNING_WRITES) == 0 {
             if write_q_empty(this) {

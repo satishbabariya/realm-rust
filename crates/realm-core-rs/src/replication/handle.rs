@@ -314,13 +314,6 @@ impl Replication {
         }
     }
 
-    /// `get_uncommitted_changes()`: the log of this write transaction.
-    pub(crate) fn uncommitted_changes(&self) -> &[u8] {
-        let changes = self.0.uncommitted_changes();
-        // SAFETY: the encoder has written these bytes, which stay until the next change.
-        unsafe { crate::char_buffer::span(changes.data, changes.size) }
-    }
-
     /// `initiate_transact(group, current_version, history_updated)`
     ///
     /// # Safety

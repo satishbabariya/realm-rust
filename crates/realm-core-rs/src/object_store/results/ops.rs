@@ -1,6 +1,6 @@
 //! Derived Results and their queries: `do_get_query`, `get_query`,
 //! `get_tableview`, `clear`, `sort`, `filter`, `limit`, `apply_ordering`,
-//! `distinct`, `filter_by_method`, `sectioned_results`, `snapshot`,
+//! `distinct`, `filter_by_method`, `snapshot`,
 //! `prepare_async`, `add_notification_callback`, `import_copy_into_realm`
 //! and `freeze`, plus the key path parser behind `sort`/`distinct` by name.
 
@@ -10,9 +10,10 @@ use super::access::{is_object_type, results_do_get_type, results_ensure_up_to_da
 use super::*;
 use crate::cxx::{operator_delete, operator_new, PendingException};
 use crate::db::{p_bytes, p_string, LocalString, Printable};
-use crate::object_store::object::{token_for_new_callback, OptKeyPathsRepr};
+use crate::object_store::collection_notifier::{Callback, NotificationToken};
+use crate::object_store::deep_change_checker::KeyPathArray;
 use crate::object_store::object_schema::type_string;
-use crate::object_store::results_notifier::{sp_copy, vdelete};
+use crate::object_store::results::helpers::{sp_copy, vdelete};
 use crate::object_store::schema::{string_for_property_type, OS_NAME, P_COLUMN_KEY, P_OBJECT_TYPE, P_TYPE};
 use crate::serializer::s_bytes;
 use crate::sort_descriptor::{bv_deallocate, bv_push_back, bv_reserve, veck_destroy, veck_emplace_back, vveck_destroy, vveck_reserve};
@@ -24,12 +25,9 @@ use crate::object_store::object_schema::{
     property_for_public_name_const as property_for_public_name,
 };
 use crate::object_store::results::access::{results_get_object_schema, results_get_type};
-use crate::object_store::results_notifier::{
-    list_results_notifier_ctor1 as list_results_notifier_ctor,
-    results_notifier_ctor1 as results_notifier_ctor,
-};
+use crate::object_store::results_notifier::{list_results_notifier, results_notifier};
 use crate::object_store::shared_realm::{
-    can_deliver_notifications as realm_can_deliver_notifications, transaction as realm_transaction,
+    R_COORD, can_deliver_notifications as realm_can_deliver_notifications, transaction as realm_transaction,
 };
 use crate::query::q::query_and_query_move as query_and_query;
 use crate::query::q_exec::find_all as query_find_all;
@@ -64,10 +62,6 @@ extern "C" {
     static VT_DISTINCT_DESCRIPTOR: [usize; 0];
     #[link_name = "_ZTVN5realm16FilterDescriptorE"]
     static VT_FILTER_DESCRIPTOR: [usize; 0];
-    #[link_name = "_ZTVSt23_Sp_counted_ptr_inplaceIN5realm5_impl15ResultsNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
-    static VT_SP_RESULTS_NOTIFIER: [usize; 0];
-    #[link_name = "_ZTVSt23_Sp_counted_ptr_inplaceIN5realm5_impl19ListResultsNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
-    static VT_SP_LIST_RESULTS_NOTIFIER: [usize; 0];
 }
 
 /// `CollectionBase::clone_as_obj_list()` (byte offset into the vtable).
@@ -79,11 +73,6 @@ const TV_QUERY: usize = L::TableView_m_query;
 const TV_QUERY_ENGAGED: usize = TV_QUERY + L::Query_SIZE;
 /// `PayloadPolicy::Copy` as `import_copy_into_realm` passes it.
 const PAYLOAD_COPY: i32 = 0;
-/// `make_shared` control blocks: `_Sp_counted_ptr_inplace<ResultsNotifier>`
-/// and `<ListResultsNotifier>`, the object at +16.
-const RESULTS_NOTIFIER_BLOCK: usize = 0x478;
-const LIST_RESULTS_NOTIFIER_BLOCK: usize = 0x2f8;
-const SP_COUNTS_ONE: u64 = 0x1_0000_0001;
 
 type QueryBuf = MaybeUninit<[u64; L::Query_SIZE / 8]>;
 type OrderingBuf = MaybeUninit<[u64; L::DescriptorOrdering_SIZE / 8]>;
@@ -1003,60 +992,6 @@ pub unsafe extern "C-unwind" fn results_distinct_keypaths(ret: *mut u8, r: *cons
 }
 
 // ---------------------------------------------------------------------------
-// Sectioned results
-// ---------------------------------------------------------------------------
-
-/// `SectionedResults Results::sectioned_results(SectionedResults::SectionKeyFunc&&)`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `r` points to a live `Results`. `func` points to a live object of its C++ type.
-#[export_name = "_ZN5realm7Results17sectioned_resultsEONS_4util14UniqueFunctionIFNS_5MixedES3_RKSt10shared_ptrINS_5RealmEEEEE"]
-pub unsafe extern "C-unwind" fn results_sectioned_results_fn(ret: *mut u8, r: *mut u8, func: *mut *mut u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut uf = UPtr(*func);
-        *func = null_mut();
-        let mut buf = ResultsBuf::new();
-        let bp = buf.ptr();
-        results_copy_c1(bp, r);
-        let copy = ResultsAt(bp);
-        crate::object_store::sectioned_results::sectioned_results_ctor1(ret, copy.0, &mut uf.0);
-        drop(copy);
-        drop(uf);
-        ret
-    }
-}
-
-/// `std::optional<StringData>`, passed in memory.
-#[repr(C)]
-pub struct OptStringData {
-    data: *const u8,
-    size: usize,
-    engaged: u8,
-}
-
-/// `SectionedResults Results::sectioned_results(SectionedResultsOperator, std::optional<StringData>)`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results17sectioned_resultsENS0_24SectionedResultsOperatorESt8optionalINS_10StringDataEE"]
-pub unsafe extern "C-unwind" fn results_sectioned_results_op(ret: *mut u8, r: *mut u8, op: u32, prop: OptStringData) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let (data, size) = if prop.engaged != 0 { (prop.data, prop.size) } else { (core::ptr::null(), 0) };
-        let mut buf = ResultsBuf::new();
-        let bp = buf.ptr();
-        results_copy_c1(bp, r);
-        let copy = ResultsAt(bp);
-        crate::object_store::sectioned_results::sectioned_results_op_ctor1(ret, copy.0, op, data, size);
-        drop(copy);
-        ret
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Snapshots
 // ---------------------------------------------------------------------------
 
@@ -1088,7 +1023,7 @@ pub unsafe extern "C-unwind" fn results_snapshot_rvalue(ret: *mut u8, r: *mut u8
             }
         }
         results_ensure_up_to_date(r, EVALUATE_SNAPSHOT);
-        handle_reset(r.add(R_NOTIFIER));
+        set_notifier(r, None);
         if is_object_type(results_do_get_type(r)) {
             *f::<u32>(r, R_POLICY) = POLICY_NEVER;
         }
@@ -1131,7 +1066,7 @@ pub unsafe extern "C-unwind" fn results_prepare_async(r: *mut u8, force: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let force = force as u8 != 0;
-        if !notifier(r).is_null() {
+        if notifier(r).is_some() {
             return;
         }
         if !crate::object_store::shared_realm::verify_notifications_available(realm(r), u32::from(force)) {
@@ -1159,54 +1094,32 @@ pub unsafe extern "C-unwind" fn results_prepare_async(r: *mut u8, force: u32) {
                 return;
             }
         }
-        // m_notifier = std::make_shared<ListResultsNotifier or ResultsNotifier>(*this)
-        let object = is_object_type(results_do_get_type(r));
-        let (size, vt, ctor): (usize, *const u8, unsafe extern "C-unwind" fn(*mut u8, *mut u8)) = if object {
-            (RESULTS_NOTIFIER_BLOCK, (&raw const VT_SP_RESULTS_NOTIFIER).cast(), results_notifier_ctor)
+        let new = if is_object_type(results_do_get_type(r)) {
+            results_notifier(r) // Throws
         } else {
-            (LIST_RESULTS_NOTIFIER_BLOCK, (&raw const VT_SP_LIST_RESULTS_NOTIFIER).cast(), list_results_notifier_ctor)
+            list_results_notifier(r) // Throws
         };
-        let block = operator_new(size);
-        {
-            struct Block(*mut u8, usize);
-            impl Drop for Block {
-                fn drop(&mut self) {
-                    // SAFETY: the guard is armed only while it owns what it releases.
-                    unsafe { operator_delete(self.0, self.1) }
-                }
-            }
-            let g = Block(block, size);
-            *f::<u64>(block, 8) = SP_COUNTS_ONE;
-            *f::<*const u8>(block, 0) = vt.wrapping_add(16);
-            ctor(block.add(16), r);
-            core::mem::forget(g);
-        }
-        let h = r.add(R_NOTIFIER);
-        handle_reset(h);
-        handle_assign(h, [block.add(16) as usize, block as usize]);
-        let mut arg = Sp::copy_of(h);
-        realm_coordinator_register_notifier((&raw mut arg.0).cast());
+        set_notifier(r, Some(NotifierHandle::new(new.clone())));
+        realm_coordinator_register_notifier(rd(realm(r), R_COORD), new); // Throws
     }
 }
 
-/// `NotificationToken Results::add_notification_callback(CollectionChangeCallback,
-/// std::optional<KeyPathArray>) &`
+/// `add_notification_callback(callback, key_paths)`
 ///
 /// # Safety
 ///
-/// `ret` is writable storage for the result. `r` points to a live `Results`. `callback` points to a live object of its C++ type. `key_paths` points to a live object of its C++ type.
-#[export_name = "_ZNR5realm7Results25add_notification_callbackENS_24CollectionChangeCallbackESt8optionalISt6vectorIS3_ISt4pairINS_8TableKeyENS_6ColKeyEESaIS7_EESaIS9_EEE"]
-pub unsafe extern "C-unwind" fn results_add_notification_callback(
-    ret: *mut u8,
+/// `r` points to a live `Results`.
+pub(crate) unsafe fn results_add_notification_callback(
     r: *mut u8,
-    callback: *mut [usize; 2],
-    key_paths: *mut OptKeyPathsRepr,
-) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        results_prepare_async(r, 1);
-        token_for_new_callback(ret, r.add(R_NOTIFIER).cast(), callback, key_paths)
-    }
+    callback: Callback,
+    key_paths: Option<KeyPathArray>,
+) -> NotificationToken {
+    // SAFETY: same contract.
+    let notifier = unsafe {
+        results_prepare_async(r, 1); // Throws
+        notifier(r)
+    };
+    notifier.expect("a callback needs a notifier").add_callback(callback, key_paths) // Throws
 }
 
 // ---------------------------------------------------------------------------

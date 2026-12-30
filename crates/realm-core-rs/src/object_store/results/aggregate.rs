@@ -18,7 +18,6 @@ use crate::table_view::{avg as tv_avg, max as tv_max, min as tv_min, sum as tv_s
 use crate::table::columns::get_collection_type as table_get_collection_type;
 use crate::table::objects::get_class_name as table_get_class_name;
 
-core::arch::global_asm!(include_str!("../results_rtti.s"));
 
 /// `std::optional<Mixed>`: the 24-byte `Mixed` (type word first, 0 = null),
 /// then the engaged flag.
@@ -389,51 +388,3 @@ pub unsafe extern "C-unwind" fn vec_size_t_d2(v: *mut [usize; 3]) {
         trivial_vec_d1(v)
     }
 }
-
-/// The `_Sp_counted_ptr_inplace<ResultsNotifier / ListResultsNotifier>`
-/// members: destructors, `_M_dispose` (the notifier's virtual destructor,
-/// slot 0), `_M_destroy` and `_M_get_deleter`.
-macro_rules! sp_inplace {
-    ($name:literal, $size:expr, $d2:ident, $d1:ident, $d0:ident, $dispose:ident, $destroy:ident, $deleter:ident) => {
-        #[export_name = concat!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl", $name, "ESaIvELN9__gnu_cxx12_Lock_policyE2EED2Ev")]
-        pub extern "C" fn $d2(_this: *mut u8) {}
-        #[export_name = concat!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl", $name, "ESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev")]
-        pub extern "C" fn $d1(_this: *mut u8) {}
-        #[export_name = concat!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl", $name, "ESaIvELN9__gnu_cxx12_Lock_policyE2EED0Ev")]
-        /// # Safety
-        /// `this` is a `make_shared` control block of `$size` bytes from
-        /// `operator new` whose notifier is already destroyed.
-        pub unsafe extern "C" fn $d0(this: *mut u8) {
-            // SAFETY: the caller guarantees the block and its size.
-            unsafe { operator_delete(this, $size) };
-        }
-        #[export_name = concat!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl", $name, "ESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_disposeEv")]
-        /// # Safety
-        /// `this` is a live `make_shared` control block whose notifier is live.
-        pub unsafe extern "C-unwind" fn $dispose(this: *mut u8) {
-            // SAFETY: the caller guarantees the block; the notifier is at +16
-            // and vtable slot 0 is its complete-object destructor.
-            unsafe {
-                let obj = this.add(16);
-                let d: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(obj, 0));
-                d(obj)
-            }
-        }
-        #[export_name = concat!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl", $name, "ESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_destroyEv")]
-        /// # Safety
-        /// As the deleting destructor.
-        pub unsafe extern "C" fn $destroy(this: *mut u8) {
-            // SAFETY: the caller guarantees the block and its size.
-            unsafe { operator_delete(this, $size) };
-        }
-        #[export_name = concat!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl", $name, "ESaIvELN9__gnu_cxx12_Lock_policyE2EE14_M_get_deleterERKSt9type_info")]
-        /// # Safety
-        /// `this` is a live control block; `ti` points to a live `std::type_info`.
-        pub unsafe extern "C" fn $deleter(this: *mut u8, ti: *const u8) -> *mut u8 {
-            // SAFETY: the caller guarantees both.
-            unsafe { crate::object_store::scheduler::realm_rs_sched_sp_get_deleter(this, ti) }
-        }
-    };
-}
-sp_inplace!("15ResultsNotifier", 0x478, sp_rn_d2, sp_rn_d1, sp_rn_d0, sp_rn_dispose, sp_rn_destroy, sp_rn_get_deleter);
-sp_inplace!("19ListResultsNotifier", 0x2f8, sp_lrn_d2, sp_lrn_d1, sp_lrn_d0, sp_lrn_dispose, sp_lrn_destroy, sp_lrn_get_deleter);

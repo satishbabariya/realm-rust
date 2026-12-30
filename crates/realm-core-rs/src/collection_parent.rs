@@ -42,7 +42,7 @@ use crate::libstdcxx::{CxxBox, StdVec};
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
 use crate::lst::{ListBase, Lst, LstE};
-use crate::path_element::PathElement;
+use crate::path_element::{Path, PathElement};
 use crate::set::lnk_set::LnkSet;
 use crate::set::SetBase;
 use crate::shared_ptr::SharedPtr;
@@ -195,12 +195,7 @@ pub unsafe extern "C-unwind" fn ostream_path_element(os: *mut u8, e: *const u8) 
 #[export_name = "_ZN5realmlsERSoRKSt6vectorINS_11PathElementESaIS2_EE"]
 pub unsafe extern "C-unwind" fn ostream_path(os: *mut u8, path: *const u8) -> *mut u8 {
     // SAFETY: same contract.
-    let (out, path) = unsafe { (OStream::from_raw(os.cast()), &*path.cast::<StdVec<PathElement>>()) };
-    for element in path.as_slice() {
-        out.put(b'['); // Throws
-        element.write_to(out); // Throws
-        out.put(b']'); // Throws
-    }
+    unsafe { (*path.cast::<Path>()).write_to(OStream::from_raw(os.cast())) } // Throws
     os
 }
 

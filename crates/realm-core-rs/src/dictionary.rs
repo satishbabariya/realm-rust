@@ -745,15 +745,6 @@ impl Dictionary {
         }
     }
 
-    /// `for_all_values(f)`
-    ///
-    /// # Safety
-    /// `f` must not change the dictionary.
-    pub(crate) unsafe fn for_each_value(&self, mut f: impl FnMut(Mixed)) {
-        // SAFETY: same contract.
-        self.with_new_tree::<MixE>(TOP_VALUES, |values| unsafe { values.for_each(|value, _| f(value)) })
-    }
-
     /// `for_all_keys<StringData>(f)`, for a dictionary whose keys are strings.
     ///
     /// # Safety

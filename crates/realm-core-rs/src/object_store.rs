@@ -1,8 +1,8 @@
 //! Ports of `upstream/src/realm/object-store/`.
 
+pub(crate) mod change_info;
 pub mod class;
 pub mod collection_change_builder;
-pub mod collection_notifications;
 pub mod external_commit_helper;
 pub(crate) mod hashtable;
 pub mod object;
@@ -24,8 +24,8 @@ pub mod collection_notifier;
 pub mod deep_change_checker;
 #[allow(clippy::module_inception)]
 pub mod object_store;
-pub mod sectioned_results;
 pub mod weak_realm_notifier;
 pub mod transact_log_handler;
 pub mod shared_realm;
 pub mod thread_safe_reference;
+mod unsupported_schema_change;

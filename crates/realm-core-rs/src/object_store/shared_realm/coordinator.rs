@@ -28,6 +28,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 pub(crate) mod notify;
+use notify::{notifiers_of, Notifiers};
 
 use crate::libstdcxx::StdString;
 use super::config::{config_copy, config_copy_assign, config_destroy, config_move, function_destroy, function_move, string_move};
@@ -79,15 +80,11 @@ const CO_TV_MIN: usize = 0x1c0;
 const CO_TV_MAX: usize = 0x1c8;
 const CO_REALM_MUTEX: usize = 0x1d0;
 const CO_WRN: usize = 0x1f8;
-const CO_NOTIFIER_MUTEX: usize = 0x210;
-const CO_NEW_NOTIFIERS: usize = 0x238;
-const CO_NOTIFIERS: usize = 0x250;
-const CO_SKIP_VERSION: usize = 0x268;
-const CO_RUNNING_MUTEX: usize = 0x278;
-const CO_NOTIFIER_TR: usize = 0x2a0;
-const CO_HANDOVER_TR: usize = 0x2b0;
+/// An ordinary Rust struct, in the place of what C++ has for its notifiers.
+const CO_NOTIFIERS: usize = 0x210;
 const CO_NOTIFIER: usize = 0x2c0;
 const RC_SIZE: usize = 0x2d8;
+const _: () = assert!(size_of::<Notifiers>() <= CO_NOTIFIER - CO_NOTIFIERS && align_of::<Notifiers>() <= 8);
 const _: () = assert!(CO_AUDIT + 16 == RC_SIZE && CO_CONFIG + CONFIG_SIZE == CO_DB);
 
 /// `std::make_shared<RealmCoordinator>`'s block: the counts, then the object.
@@ -114,18 +111,6 @@ const WRN_CACHE: usize = 0x18;
 const WRN_SCHED: usize = 0x20;
 const WRN_SIZE: usize = 0x30;
 const WRN_MAX: usize = isize::MAX as usize / WRN_SIZE;
-
-/// `CollectionNotifier`: `m_realm` (0x188), `m_has_run` (0x1c8),
-/// `m_have_callbacks` (0x208); virtual `release_data` and `run`.
-const CN_REALM: usize = 0x188;
-const CN_HAS_RUN: usize = 0x1c8;
-const CN_HAVE_CALLBACKS: usize = 0x208;
-const CN_RELEASE_DATA: usize = 0x10;
-const CN_RUN: usize = 0x18;
-
-/// `BindingContext` slots.
-const BC_WILL_SEND: usize = 0x10;
-const BC_DID_SEND: usize = 0x18;
 
 /// `DB`: `m_mutex` (0x10), `m_free_space` (0x240), `m_used_space` (0x250).
 
@@ -603,39 +588,6 @@ unsafe fn spvec_push(v: *mut u8, value: Sp) {
     }
 }
 
-/// `push_back(const shared_ptr&)`
-///
-/// # Safety
-///
-/// `v` points to a valid `std::vector<shared_ptr<T>>`. `p` points to a live `shared_ptr<T>`.
-unsafe fn spvec_push_copy(v: *mut u8, p: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        spvec_push(v, sp_copy(p))
-    }
-}
-
-/// `clear()`
-///
-/// # Safety
-///
-/// `v` points to a valid `std::vector<shared_ptr<T>>`.
-unsafe fn spvec_clear(v: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let r: Vec3 = rd(v, 0);
-        let mut p = r[0];
-        while p != r[1] {
-            let cb: *mut u8 = rd(p, 8);
-            if !cb.is_null() {
-                sp_release(cb);
-            }
-            p = p.add(16);
-        }
-        wr(v, 8, r[0]);
-    }
-}
-
 /// `~vector()`
 ///
 /// # Safety
@@ -667,21 +619,6 @@ impl SpVec {
     }
     fn ptr(&mut self) -> *mut u8 {
         self.0.as_mut_ptr().cast()
-    }
-    fn is_empty(&self) -> bool {
-        self.0[0] == self.0[1]
-    }
-    /// The elements' object pointers.
-    ///
-    /// # Safety
-    ///
-    /// The vector holds valid `shared_ptr`s.
-    unsafe fn items(&self) -> impl Iterator<Item = *mut u8> + '_ {
-        // SAFETY: the caller guarantees the pointers (see `# Safety`).
-        unsafe {
-            let n = (self.0[1] as usize - self.0[0] as usize) / 16;
-            (0..n).map(move |i| rd::<*mut u8>(self.0[0], i * 16))
-        }
     }
 }
 impl Drop for SpVec {
@@ -1204,16 +1141,17 @@ unsafe fn rc_construct(c: *mut u8) {
         wr(c, 0x158, 0x10001u32);
         wr(c, 0x190, 0u64);
         wr(c, 0x1b0, 0u8);
-        for off in [0x1c8usize, 0x1f0, 0x208, 0x230, 0x298, 0x2d0] {
+        for off in [0x1c8usize, 0x1f0, 0x208, 0x2d0] {
             wr(c, off, 0u64);
         }
         for off in [0x160usize, 0x170, 0x180] {
             wr(c, off, [0u64; 2]);
         }
         wr(c, CO_SCHEMA_VERSION, [u64::MAX, 0]);
-        for off in [0x1d0usize, 0x1e0, 0x1f8, 0x210, 0x220, 0x238, 0x248, 0x258, 0x268, 0x278, 0x288, 0x2a0, 0x2b0, 0x2c0] {
+        for off in [0x1d0usize, 0x1e0, 0x1f8, 0x2c0] {
             wr(c, off, [0u64; 2]);
         }
+        c.add(CO_NOTIFIERS).cast::<Notifiers>().write(Notifiers::default());
     }
 }
 
@@ -1279,28 +1217,16 @@ unsafe fn rc_destroy(c: *mut u8) {
             db_remove_commit_listener(database(c), c);
         }
         notifier_reset(c);
-        for v in [CO_NEW_NOTIFIERS, CO_NOTIFIERS] {
-            let v = c.add(v);
-            for i in 0..vlen(v, 16) {
-                vcall0(sp_at(v, i), CN_RELEASE_DATA);
-            }
-        }
+        notifiers_of(c).release_data();
         // the members, in reverse order
-        for off in [CO_AUDIT, CO_HANDOVER_TR, CO_NOTIFIER_TR] {
-            let cb: *mut u8 = rd(c, off + 8);
-            if !cb.is_null() {
-                sp_release(cb);
-            }
+        let cb: *mut u8 = rd(c, CO_AUDIT + 8);
+        if !cb.is_null() {
+            sp_release(cb);
         }
         if off_is_set(c, CO_NOTIFIER) {
             notifier_reset(c);
         }
-        let cb: *mut u8 = rd(c, CO_SKIP_VERSION + 8);
-        if !cb.is_null() {
-            sp_release(cb);
-        }
-        spvec_destroy(c.add(CO_NOTIFIERS));
-        spvec_destroy(c.add(CO_NEW_NOTIFIERS));
+        c.add(CO_NOTIFIERS).cast::<Notifiers>().drop_in_place();
         let v: Vec3 = rd(c, CO_WRN);
         let mut p = v[0];
         while p != v[1] {
@@ -2450,8 +2376,7 @@ pub unsafe extern "C-unwind" fn unregister_realm(this: *mut u8, realm: *mut u8) 
     unsafe {
         let _lock = Guard::new(this.add(CO_REALM_MUTEX));
         if rd::<u8>(this, M_AUTO_NOTIFY) == 0 {
-            let _lock = Guard::new(this.add(CO_NOTIFIER_MUTEX));
-            notify::clean_up_dead_notifiers(this);
+            notifiers_of(this).clean_up_dead_notifiers();
         }
         // remove_if(expired || is_for_realm), then erase
         let v = this.add(CO_WRN);
@@ -2595,6 +2520,3 @@ pub unsafe extern "C-unwind" fn realm_rs_rc_arw2_call(p: *mut u8) {
         realm_run_writes(rd(p, 8))
     }
 }
-
-// Silence the unused-constant lint for the members only read by C++.
-const _: usize = CO_RUNNING_MUTEX + CO_SKIP_VERSION + CN_REALM + CN_HAS_RUN + CN_HAVE_CALLBACKS + CN_RUN + BC_WILL_SEND + BC_DID_SEND;

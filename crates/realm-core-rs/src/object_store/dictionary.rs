@@ -6,18 +6,13 @@
 //! [`Dictionary`] is an ordinary Rust type, see `collection.rs`. Its methods forward to the core
 //! dictionary, which is ported in `crate::dictionary`.
 //!
-//! The file's two anonymous classes are mirrored with their control blocks:
+//! The anonymous class of the file is mirrored with its control blocks:
 //!
 //! * `DictionaryKeyAdapter` (`get_keys()`): a `CollectionBase` over the keys
 //!   of a `shared_ptr<realm::Dictionary>`; `Results` sees it through the
 //!   `CollectionBase` vtable. Built by `make_shared` (one 0x28 block) and,
 //!   for `clone_collection()`, by `make_unique` converted to a `shared_ptr`
 //!   (a 0x18 object plus a `_Sp_counted_deleter` block).
-//! * `NotificationHandler` (`add_key_based_notification_callback()`),
-//!   wrapped in `CollectionChangeCallback::Impl<NotificationHandler>` by
-//!   `make_shared` (one 0x48 block): it turns index-based change sets into
-//!   key-based ones, reading deleted keys from a dictionary in a duplicate of
-//!   the previous read transaction, which it then advances.
 //!
 //! Their vtables and typeinfo are local in the oracle object; they are
 //! hand-written below (`realm_rs_osdict_*`) slot for slot.
@@ -25,28 +20,31 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::table::Table;
 pub(crate) use super::collection::Dictionary;
-use super::index_set::{for_each_index, RawVec, Set as IndexSet};
-use super::object::{sp_copy, OptKeyPathsRepr};
+use super::collection_change_builder::CollectionChangeSet;
+use super::collection_notifier::{lock, NotificationToken};
+use super::deep_change_checker::KeyPathArray;
+use super::index_set::IndexSet;
+use super::list_notifier::CollectionRef;
+use super::results::helpers::sp_copy;
 use super::results::core_impl::construct_from_collection;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::array_string_short::StringData;
 use core::mem::{offset_of, size_of};
+use std::sync::{Arc, Mutex};
 
 use crate::cxx::{operator_delete, operator_new};
 use crate::db::sp_release;
 use crate::dictionary::Dictionary as CoreDictionary;
 use crate::libstdcxx::LocalVec;
 use crate::obj::Obj;
-use crate::types::data_type;
 use crate::path_element::{FullPath, Path};
 use crate::shared_ptr::{InPlaceBlock, SharedPtr};
-use crate::table_ref::TableRefRepr;
-use crate::transaction::duplicate as transaction_duplicate;
+use crate::collection::base::CollectionBase;
+use crate::db::txn::TransactionRef;
+use crate::table::columns::get_parent_group;
 use crate::transaction::Transaction;
-use crate::transaction::import::import_copy_of_collection as transaction_import_copy_of;
 
 // ---------------------------------------------------------------------------
 // Layout
@@ -60,22 +58,6 @@ const COLLECTION_TYPE_LIST: u32 = 19;
 const DICT_OBJ: usize = 0x30;
 const _: () = assert!(L::Obj_SIZE == 0x40);
 
-/// `Transaction::m_read_lock`: `{version, reader index}` = the `VersionID`
-/// of `get_version_of_current_transaction()`.
-const TRANSACTION_READ_LOCK: usize = 0x220;
-
-/// `CollectionChangeSet`: four `IndexSet`s, then the two flags read here.
-const CCS_DELETIONS: usize = 0x00;
-const CCS_INSERTIONS: usize = 0x18;
-const CCS_MODIFICATIONS: usize = 0x30;
-const CCS_MODIFICATIONS_NEW: usize = 0x48;
-const CCS_ROOT_WAS_DELETED: usize = 0x78;
-const CCS_WAS_CLEARED: usize = 0x79;
-
-/// `UniqueFunction` callable vtable slots: destructor (deleting), `call()`.
-const UF_D0: usize = 1;
-const UF_CALL: usize = 2;
-
 /// `DictionaryKeyAdapter`: vptr + `shared_ptr<realm::Dictionary>`.
 const DKA_SIZE: usize = 0x18;
 const DKA_DICT: usize = 0x08;
@@ -83,14 +65,10 @@ const DKA_DICT: usize = 0x08;
 const DKA_INPLACE_BLOCK: usize = 0x28;
 /// `_Sp_counted_deleter<DictionaryKeyAdapter*, default_delete<...>>`.
 const DKA_DELETER_BLOCK: usize = 0x18;
-/// `CollectionChangeCallback::Impl<NotificationHandler>`: vptr + handler.
-const IMPL_SIZE: usize = 0x38;
-/// `_Sp_counted_ptr_inplace<Impl<NotificationHandler>>`.
-const IMPL_BLOCK: usize = 0x48;
 /// Both counts one.
 const SP_COUNTS_ONE: u64 = 0x1_0000_0001;
 
-const _: () = assert!(DKA_INPLACE_BLOCK == 0x10 + DKA_SIZE && IMPL_BLOCK == 0x10 + IMPL_SIZE);
+const _: () = assert!(DKA_INPLACE_BLOCK == 0x10 + DKA_SIZE);
 
 // ---------------------------------------------------------------------------
 // External symbols
@@ -98,8 +76,6 @@ const _: () = assert!(DKA_INPLACE_BLOCK == 0x10 + DKA_SIZE && IMPL_BLOCK == 0x10
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZSt20__throw_length_errorPKc"]
-    fn throw_length_error(what: *const u8) -> !;
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
 }
 extern "C" {
@@ -107,16 +83,10 @@ extern "C" {
 
     #[link_name = "_ZTVN5realm14CollectionBaseE"]
     static VT_COLLECTION_BASE: u8;
-    #[link_name = "_ZTIN5realm14CollectionBaseE"]
-    static TI_COLLECTION_BASE: u8;
-    #[link_name = "_ZTIN5realm10DictionaryE"]
-    static TI_DICTIONARY: u8;
 
     static realm_rs_osdict_vt_dka: u8;
-    static realm_rs_osdict_vt_impl: u8;
     static realm_rs_osdict_vt_sp_dka_deleter: u8;
     static realm_rs_osdict_vt_sp_dka_inplace: u8;
-    static realm_rs_osdict_vt_sp_impl_inplace: u8;
     static realm_rs_osdict_ts_default_delete_dka: u8;
 }
 
@@ -140,17 +110,11 @@ realm_rs_osdict_ts_default_delete_dka:
 realm_rs_osdict_ts_dka:
     .asciz "*N5realm12_GLOBAL__N_120DictionaryKeyAdapterE"
     .p2align 4
-realm_rs_osdict_ts_impl:
-    .asciz "*N5realm24CollectionChangeCallback4ImplINS_12object_store12_GLOBAL__N_119NotificationHandlerEEE"
-    .p2align 4
 realm_rs_osdict_ts_sp_dka_deleter:
     .asciz "*St19_Sp_counted_deleterIPN5realm12_GLOBAL__N_120DictionaryKeyAdapterESt14default_deleteIS2_ESaIvELN9__gnu_cxx12_Lock_policyE2EE"
     .p2align 4
 realm_rs_osdict_ts_sp_dka_inplace:
     .asciz "*St23_Sp_counted_ptr_inplaceIN5realm12_GLOBAL__N_120DictionaryKeyAdapterESaIvELN9__gnu_cxx12_Lock_policyE2EE"
-    .p2align 4
-realm_rs_osdict_ts_sp_impl_inplace:
-    .asciz "*St23_Sp_counted_ptr_inplaceIN5realm24CollectionChangeCallback4ImplINS0_12object_store12_GLOBAL__N_119NotificationHandlerEEESaIvELN9__gnu_cxx12_Lock_policyE2EE"
 
     .section .data.rel.ro.realm_rs_osdict_rtti,"aw"
     .p2align 3
@@ -158,10 +122,6 @@ realm_rs_osdict_ti_dka:
     .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
     .quad realm_rs_osdict_ts_dka
     .quad _ZTIN5realm14CollectionBaseE
-realm_rs_osdict_ti_impl:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad realm_rs_osdict_ts_impl
-    .quad _ZTIN5realm24CollectionChangeCallback4BaseE
 realm_rs_osdict_ti_sp_dka_deleter:
     .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
     .quad realm_rs_osdict_ts_sp_dka_deleter
@@ -169,10 +129,6 @@ realm_rs_osdict_ti_sp_dka_deleter:
 realm_rs_osdict_ti_sp_dka_inplace:
     .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
     .quad realm_rs_osdict_ts_sp_dka_inplace
-    .quad _ZTISt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE
-realm_rs_osdict_ti_sp_impl_inplace:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad realm_rs_osdict_ts_sp_impl_inplace
     .quad _ZTISt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE
 
     .globl realm_rs_osdict_vt_dka
@@ -214,16 +170,6 @@ realm_rs_osdict_vt_dka:
     .quad realm_rs_osdict_dka_set_owner_obj
     .quad realm_rs_osdict_dka_set_owner_parent
 
-    .globl realm_rs_osdict_vt_impl
-    .hidden realm_rs_osdict_vt_impl
-realm_rs_osdict_vt_impl:
-    .quad 0
-    .quad realm_rs_osdict_ti_impl
-    .quad realm_rs_osdict_impl_d1
-    .quad realm_rs_osdict_impl_d0
-    .quad realm_rs_osdict_nop
-    .quad realm_rs_osdict_impl_after
-
     .globl realm_rs_osdict_vt_sp_dka_deleter
     .hidden realm_rs_osdict_vt_sp_dka_deleter
 realm_rs_osdict_vt_sp_dka_deleter:
@@ -244,17 +190,6 @@ realm_rs_osdict_vt_sp_dka_inplace:
     .quad realm_rs_osdict_sp_dka_inplace_free
     .quad realm_rs_osdict_sp_dka_inplace_dispose
     .quad realm_rs_osdict_sp_dka_inplace_free
-    .quad realm_rs_osdict_sp_inplace_get_deleter
-
-    .globl realm_rs_osdict_vt_sp_impl_inplace
-    .hidden realm_rs_osdict_vt_sp_impl_inplace
-realm_rs_osdict_vt_sp_impl_inplace:
-    .quad 0
-    .quad realm_rs_osdict_ti_sp_impl_inplace
-    .quad realm_rs_osdict_nop
-    .quad realm_rs_osdict_sp_impl_inplace_free
-    .quad realm_rs_osdict_sp_impl_inplace_dispose
-    .quad realm_rs_osdict_sp_impl_inplace_free
     .quad realm_rs_osdict_sp_inplace_get_deleter
     .text
 "#,
@@ -783,597 +718,86 @@ pub unsafe extern "C" fn realm_rs_osdict_sp_inplace_get_deleter(this: *mut u8, t
 }
 
 // ---------------------------------------------------------------------------
-// DictionaryChangeSet
-// ---------------------------------------------------------------------------
-
-/// `std::string` as its four words.
-type StdString = [u64; 4];
-
-/// `DictionaryChangeSet`
-#[repr(C)]
-pub struct ChangeSet {
-    pub(crate) deletions: RawVec<Mixed>,
-    pub(crate) insertions: RawVec<Mixed>,
-    pub(crate) modifications: RawVec<Mixed>,
-    pub(crate) collection_root_was_deleted: bool,
-    pub(crate) collection_was_cleared: bool,
-    pub(crate) strings: RawVec<StdString>,
-}
-const _: () = {
-    assert!(core::mem::size_of::<ChangeSet>() == 0x68);
-    assert!(core::mem::offset_of!(ChangeSet, collection_root_was_deleted) == 0x48);
-    assert!(core::mem::offset_of!(ChangeSet, strings) == 0x50);
-};
-
-/// `std::string` buffer helpers.
-#[inline]
-fn str_local(s: *mut StdString) -> *mut u8 {
-    (s as *mut u8).wrapping_add(16)
-}
-/// `std::string()` in place.
-///
-/// # Safety
-///
-/// `s` is storage for a `std::string`.
-#[inline]
-unsafe fn str_init_empty(s: *mut StdString) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        (*s)[0] = str_local(s) as u64;
-        (*s)[1] = 0;
-        *str_local(s) = 0;
-    }
-}
-/// `~std::string()`.
-///
-/// # Safety
-///
-/// `s` points to a constructed `std::string`, not used again.
-#[inline]
-unsafe fn str_dispose(s: *mut StdString) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let p = (*s)[0] as *mut u8;
-        if p != str_local(s) {
-            operator_delete(p, (*s)[2] as usize + 1);
-        }
-    }
-}
-/// The libstdc++ move of a string into raw storage (the source is left
-/// empty, local, and disposed, which frees nothing).
-///
-/// # Safety
-///
-/// `dst` is storage for a `std::string`; `src` points to a constructed one, which is moved out.
-#[inline]
-unsafe fn str_relocate(dst: *mut StdString, src: *mut StdString) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let len = (*src)[1] as usize;
-        let p = (*src)[0] as *mut u8;
-        (*dst)[0] = str_local(dst) as u64;
-        if p == str_local(src) {
-            core::ptr::copy_nonoverlapping(p, str_local(dst), len + 1);
-        } else {
-            (*dst)[0] = p as u64;
-            (*dst)[2] = (*src)[2];
-        }
-        (*dst)[1] = len as u64;
-        str_init_empty(src);
-    }
-}
-
-const STRINGS_MAX: usize = isize::MAX as usize / 32;
-
-/// `std::vector<std::string>::reserve(n)`.
-///
-/// # Safety
-///
-/// `v` points to a valid `vector<std::string>`.
-unsafe fn strings_reserve(v: *mut RawVec<StdString>, n: usize) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if n > STRINGS_MAX {
-            throw_length_error(c"vector::reserve".as_ptr().cast());
-        }
-        let cap = ((*v).c as usize - (*v).b as usize) / 32;
-        if cap >= n {
-            return;
-        }
-        let len = (*v).len();
-        let nb = operator_new(n * 32) as *mut StdString;
-        for i in 0..len {
-            str_relocate(nb.add(i), (*v).b.add(i));
-        }
-        (*v).dealloc();
-        (*v).b = nb;
-        (*v).e = nb.add(len);
-        (*v).c = nb.add(n);
-    }
-}
-
-/// `std::vector<std::string>::emplace_back()`: an empty string at the end.
-///
-/// # Safety
-///
-/// `v` points to a valid `vector<std::string>`.
-unsafe fn strings_emplace_empty(v: *mut RawVec<StdString>) -> *mut StdString {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if (*v).e != (*v).c {
-            let s = (*v).e;
-            str_init_empty(s);
-            (*v).e = s.add(1);
-            return s;
-        }
-        // _M_realloc_insert(end())
-        let len = (*v).len();
-        if len == STRINGS_MAX {
-            throw_length_error(c"vector::_M_realloc_insert".as_ptr().cast());
-        }
-        let n = match len.checked_add(len.max(1)) {
-            Some(n) if n <= STRINGS_MAX => n,
-            _ => STRINGS_MAX,
-        };
-        let nb = operator_new(n * 32) as *mut StdString;
-        str_init_empty(nb.add(len));
-        for i in 0..len {
-            str_relocate(nb.add(i), (*v).b.add(i));
-        }
-        (*v).dealloc();
-        (*v).b = nb;
-        (*v).e = nb.add(len + 1);
-        (*v).c = nb.add(n);
-        nb.add(len)
-    }
-}
-
-/// `~vector<std::string>()` / `clear()` of the elements.
-///
-/// # Safety
-///
-/// `v` points to a valid `vector<std::string>`.
-unsafe fn strings_clear(v: *mut RawVec<StdString>) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut s = (*v).b;
-        while s != (*v).e {
-            str_dispose(s);
-            s = s.add(1);
-        }
-        (*v).e = (*v).b;
-    }
-}
-
-/// `~DictionaryChangeSet()`: the string store, then the three key vectors
-/// (members in reverse order).
-///
-/// # Safety
-///
-/// `cs` points to a constructed `DictionaryChangeSet`, not used again.
-unsafe fn change_set_destroy(cs: *mut ChangeSet) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        strings_clear(&raw mut (*cs).strings);
-        (*cs).strings.dealloc();
-        (*cs).modifications.dealloc();
-        (*cs).insertions.dealloc();
-        (*cs).deletions.dealloc();
-    }
-}
-
-/// `DictionaryChangeSet()` with every member empty.
-///
-/// # Safety
-///
-/// `cs` is storage for a `DictionaryChangeSet`.
-unsafe fn change_set_zero(cs: *mut ChangeSet) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        core::ptr::write_bytes(cs.cast::<u8>(), 0, core::mem::size_of::<ChangeSet>());
-    }
-}
-
-/// Destroys a change set on unwind (and on return when armed).
-struct ChangeSetGuard(*mut ChangeSet);
-impl Drop for ChangeSetGuard {
-    fn drop(&mut self) {
-        // SAFETY: the guard is armed only while it owns what it releases.
-        unsafe { change_set_destroy(self.0) }
-    }
-}
-
-/// `void DictionaryChangeSet::add(std::vector<Mixed>& arr, const Mixed& key)`:
-/// a string key gets a copy of its bytes in `m_string_store`.
-///
-/// # Safety
-///
-/// `this` points to a constructed `DictionaryChangeSet`; `arr` is one of its key vectors; `key` points to a live `Mixed` whose string bytes stay readable for the call.
-#[export_name = "_ZN5realm19DictionaryChangeSet3addERSt6vectorINS_5MixedESaIS2_EERKS2_"]
-pub unsafe extern "C-unwind" fn change_set_add(this: *mut ChangeSet, arr: *mut RawVec<Mixed>, key: *const Mixed) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        (*arr).push(*key);
-        if (*key).is_type(data_type::STRING) {
-            let s = strings_emplace_empty(&raw mut (*this).strings);
-            crate::mixed::use_buffer(&mut *(*arr).e.sub(1), &mut *s.cast());
-        }
-    }
-}
-
-/// Copies every key of `other` into `this` with `add`, then the flags.
-///
-/// # Safety
-///
-/// `this` points to a constructed `DictionaryChangeSet`; `other` points to a live one.
-unsafe fn change_set_copy_keys(this: *mut ChangeSet, other: *const ChangeSet) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        for (dst, src) in [
-            (&raw mut (*this).deletions, &raw const (*other).deletions),
-            (&raw mut (*this).insertions, &raw const (*other).insertions),
-            (&raw mut (*this).modifications, &raw const (*other).modifications),
-        ] {
-            let mut p = (*src).b as *const Mixed;
-            while p != (*src).e as *const Mixed {
-                let k = *p;
-                change_set_add(this, dst, &k);
-                p = p.add(1);
-            }
-        }
-        (*this).collection_root_was_deleted = (*other).collection_root_was_deleted;
-        (*this).collection_was_cleared = (*other).collection_was_cleared;
-    }
-}
-
-/// `DictionaryChangeSet(const DictionaryChangeSet&)`
-///
-/// # Safety
-///
-/// `this` is storage for a `DictionaryChangeSet`; `other` points to a live one.
-#[export_name = "_ZN5realm19DictionaryChangeSetC2ERKS0_"]
-pub unsafe extern "C-unwind" fn change_set_c2_copy(this: *mut ChangeSet, other: *const ChangeSet) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        change_set_zero(this);
-        let guard = ChangeSetGuard(this);
-        strings_reserve(&raw mut (*this).strings, (*other).strings.len());
-        change_set_copy_keys(this, other);
-        core::mem::forget(guard);
-    }
-}
-/// # Safety
-///
-/// `this` is storage for a `DictionaryChangeSet`; `other` points to a live one.
-#[export_name = "_ZN5realm19DictionaryChangeSetC1ERKS0_"]
-pub unsafe extern "C-unwind" fn change_set_c1_copy(this: *mut ChangeSet, other: *const ChangeSet) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        change_set_c2_copy(this, other)
-    }
-}
-
-/// `DictionaryChangeSet& operator=(const DictionaryChangeSet&)`: reserve,
-/// clear everything, then copy the keys.
-///
-/// # Safety
-///
-/// `this` and `other` point to live `DictionaryChangeSet`s.
-#[export_name = "_ZN5realm19DictionaryChangeSetaSERKS0_"]
-pub unsafe extern "C-unwind" fn change_set_copy_assign(this: *mut ChangeSet, other: *const ChangeSet) -> *mut ChangeSet {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        strings_reserve(&raw mut (*this).strings, (*other).strings.len());
-        strings_clear(&raw mut (*this).strings);
-        (*this).deletions.e = (*this).deletions.b;
-        (*this).insertions.e = (*this).insertions.b;
-        (*this).modifications.e = (*this).modifications.b;
-        change_set_copy_keys(this, other);
-        this
-    }
-}
-
-/// `~DictionaryChangeSet()` (inline in the header).
-///
-/// # Safety
-///
-/// `this` points to a constructed `DictionaryChangeSet`, not used again.
-#[export_name = "_ZN5realm19DictionaryChangeSetD2Ev"]
-pub unsafe extern "C-unwind" fn change_set_d2(this: *mut ChangeSet) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        change_set_destroy(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a constructed `DictionaryChangeSet`, not used again.
-#[export_name = "_ZN5realm19DictionaryChangeSetD1Ev"]
-pub unsafe extern "C-unwind" fn change_set_d1(this: *mut ChangeSet) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        change_set_destroy(this)
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Key-based notifications
 // ---------------------------------------------------------------------------
 
-/// `NotificationHandler`: the core dictionary, a duplicate of the read
-/// transaction, that transaction's copy of the dictionary, the callback.
-#[repr(C)]
-struct Handler {
-    dict: *mut u8,
-    prev_rt: [usize; 2],
-    prev_dict: [usize; 2],
-    cb: *mut u8,
-}
-const _: () = assert!(core::mem::size_of::<Handler>() == IMPL_SIZE - 8);
-
-/// `~UniqueFunction()`: the callable's deleting destructor.
+/// The changes in a dictionary, with keys in the place of indices.
 ///
-/// # Safety
-///
-/// `cb` is null or a heap `UniqueFunction` callable, not used again.
-unsafe fn unique_function_destroy(cb: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if !cb.is_null() {
-            let vt = *(cb as *const *const unsafe extern "C-unwind" fn(*mut u8));
-            (*vt.add(UF_D0))(cb);
-        }
-    }
+/// `DictionaryChangeSet`
+#[derive(Clone, Default)]
+pub(crate) struct DictionaryChangeSet {
+    pub(crate) deletions: Vec<Vec<u8>>,
+    pub(crate) insertions: Vec<Vec<u8>>,
+    pub(crate) modifications: Vec<Vec<u8>>,
+    pub(crate) collection_root_was_deleted: bool,
+    pub(crate) collection_was_cleared: bool,
 }
 
-/// `~NotificationHandler()`: the callback, the dictionary copy, the
-/// transaction.
-///
-/// # Safety
-///
-/// `h` points to a constructed `NotificationHandler`, not used again.
-unsafe fn handler_destroy(h: *mut Handler) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        unique_function_destroy((*h).cb);
-        release((*h).prev_dict[1]);
-        release((*h).prev_rt[1]);
-    }
+/// A dictionary of the version for which the callback was called last. It has the keys that are deleted after that.
+struct Previous {
+    dictionary: Option<CollectionRef>,
+    /// It is dropped after the dictionary, which uses it.
+    transaction: TransactionRef,
 }
 
-/// `m_dict.get_table()->get_parent_group()` as the `Transaction`.
-///
-/// # Safety
-///
-/// `d` points to a live core `realm::Dictionary`.
-unsafe fn dict_transaction(d: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let tref = *(d.add(DICT_OBJ) as *const TableRefRepr);
-        let t = crate::table_ref::table_ref_arrow(&tref);
-        crate::table::columns::get_parent_group(Table::from_ptr(t))
-    }
+/// What a callback for keys knows of the dictionary.
+struct Versions {
+    current: CollectionRef,
+    /// It is `None` once the dictionary was deleted.
+    previous: Option<Previous>,
 }
 
-/// `void NotificationHandler::operator()(const CollectionChangeSet& c)`
-///
-/// # Safety
-///
-/// `h` points to a constructed `NotificationHandler`; `c` points to a live `CollectionChangeSet`.
-unsafe fn handler_call(h: *mut Handler, c: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let set = |off: usize| c.add(off) as *const IndexSet;
-        let max_keys = super::index_set::index_set_count(set(CCS_DELETIONS), 0, usize::MAX)
-            + super::index_set::index_set_count(set(CCS_INSERTIONS), 0, usize::MAX)
-            + super::index_set::index_set_count(set(CCS_MODIFICATIONS), 0, usize::MAX);
+// SAFETY: the callback is called on the thread of the realm only. It can be dropped on any thread, as in C++: the reference
+// counts are atomic, and nothing else has the previous version.
+unsafe impl Send for Versions {}
 
-        // DictionaryChangeSet changes(max_keys);
-        let mut changes = core::mem::MaybeUninit::<ChangeSet>::uninit();
-        let cs = changes.as_mut_ptr();
-        change_set_zero(cs);
-        let changes_guard = ChangeSetGuard(cs);
-        strings_reserve(&raw mut (*cs).strings, max_keys);
-
-        if max_keys != 0 {
-            let mut key = Mixed::NULL;
-            let prev = (*h).prev_dict[0] as *mut u8;
-            for_each_index(set(CCS_DELETIONS), |ndx| {
-                key = CoreDictionary::from_ptr(prev).get_key(ndx);
-                change_set_add(cs, &raw mut (*cs).deletions, &key);
-            });
-            for_each_index(set(CCS_INSERTIONS), |ndx| {
-                key = CoreDictionary::from_ptr((*h).dict).get_key(ndx);
-                change_set_add(cs, &raw mut (*cs).insertions, &key);
-            });
-            for_each_index(set(CCS_MODIFICATIONS_NEW), |ndx| {
-                key = CoreDictionary::from_ptr((*h).dict).get_key(ndx);
-                change_set_add(cs, &raw mut (*cs).modifications, &key);
-            });
-        }
-
-        if *c.add(CCS_ROOT_WAS_DELETED) != 0 {
-            (*cs).collection_root_was_deleted = true;
-            let old = (*h).prev_rt[1];
-            (*h).prev_rt = [0, 0];
-            release(old);
-        } else {
-            let current = dict_transaction((*h).dict);
-            let v = *(current.add(TRANSACTION_READ_LOCK) as *const [u64; 2]);
-            let version = crate::db::VersionId { version: v[0], index: v[1] };
-            Transaction::from_ptr((*h).prev_rt[0] as *const u8).advance_read(None, version);
-        }
-        (*cs).collection_was_cleared = *c.add(CCS_WAS_CLEARED) != 0;
-
-        // m_cb(std::move(changes)): the argument is a moved-to temporary the
-        // caller destroys.
-        let mut arg = core::mem::MaybeUninit::<ChangeSet>::uninit();
-        let a = arg.as_mut_ptr();
-        core::ptr::copy_nonoverlapping(cs, a, 1);
-        (*cs).deletions = RawVec::null();
-        (*cs).insertions = RawVec::null();
-        (*cs).modifications = RawVec::null();
-        (*cs).strings = RawVec::null();
-        let arg_guard = ChangeSetGuard(a);
-        let cb = (*h).cb;
-        let vt = *(cb as *const *const unsafe extern "C-unwind" fn(*mut u8, *mut ChangeSet));
-        (*vt.add(UF_CALL))(cb, a);
-        drop(arg_guard);
-        drop(changes_guard);
-    }
+/// The keys at these indices.
+fn keys_at(dictionary: Option<&CollectionBase>, indices: &IndexSet) -> Vec<Vec<u8>> {
+    let Some(dictionary) = dictionary.and_then(CollectionBase::as_dictionary) else { return Vec::new() };
+    // SAFETY: the key is in the file, and copied before that can change.
+    let key = |ndx| unsafe { dictionary.get_key(ndx).get_string().as_bytes() }.unwrap_or_default().to_vec(); // Throws
+    indices.iter().map(key).collect()
 }
 
-/// # Safety
-///
-/// `this` points to a constructed `CollectionChangeCallback::Impl<NotificationHandler>`; `c` points to a live `CollectionChangeSet`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_impl_after(this: *mut u8, c: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        handler_call(this.add(8).cast(), c)
-    }
-}
-/// `~Impl()`
-///
-/// # Safety
-///
-/// `this` points to a constructed `Impl<NotificationHandler>`, not used again.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_impl_d1(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        *(this as *mut *const u8) = (&raw const realm_rs_osdict_vt_impl).add(16);
-        handler_destroy(this.add(8).cast())
-    }
-}
-/// # Safety
-///
-/// `this` points to a heap `Impl<NotificationHandler>`, not used again.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_impl_d0(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        realm_rs_osdict_impl_d1(this);
-        operator_delete(this, IMPL_SIZE);
-    }
-}
-/// # Safety
-///
-/// `this` points to the `make_shared` control block of an `Impl<NotificationHandler>`, not used again.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_osdict_sp_impl_inplace_free(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        operator_delete(this, IMPL_BLOCK);
-    }
-}
-/// # Safety
-///
-/// `this` points to the `make_shared` control block of an `Impl<NotificationHandler>` whose object is constructed.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_sp_impl_inplace_dispose(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        realm_rs_osdict_impl_d1(this.add(0x10))
-    }
+/// The transaction that the collection belongs to.
+fn transaction_of(collection: &CollectionBase) -> &Transaction {
+    // SAFETY: the group of an attached collection is a transaction.
+    unsafe { Transaction::from_ptr(get_parent_group(collection.table())) } // Throws
 }
 
-/// Destroys the moved-from `std::optional<KeyPathArray>` local.
-///
-/// # Safety
-///
-/// `kp` points to a valid `std::optional<KeyPathArray>`.
-unsafe fn key_paths_destroy(kp: *mut OptKeyPathsRepr) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let w = kp as *mut [usize; 3];
-        if *(kp as *const u8).add(24) == 0 {
-            return;
-        }
-        *(kp as *mut u8).add(24) = 0;
-        let [b, e, c] = *w;
-        let mut inner = b;
-        while inner != e {
-            let [ib, _, ic] = *(inner as *const [usize; 3]);
-            if ib != 0 {
-                operator_delete(ib as *mut u8, ic - ib);
-            }
-            inner += 24;
-        }
-        if b != 0 {
-            operator_delete(b as *mut u8, c - b);
-        }
-    }
-}
+impl Dictionary {
+    /// `add_key_based_notification_callback(callback, key_paths)`
+    pub(crate) fn add_key_based_notification_callback(
+        &mut self,
+        callback: impl Fn(DictionaryChangeSet) + Send + Sync + 'static,
+        key_paths: Option<KeyPathArray>,
+    ) -> NotificationToken {
+        self.elements(); // Throws
+        // SAFETY: the pointer has a collection.
+        let dictionary = unsafe { CollectionRef::new(self.core_ptr().clone()) }.expect("the accessor is not detached");
+        let transaction = transaction_of(&dictionary).duplicate(); // Throws
+        let previous = Previous { dictionary: dictionary.import(&transaction), transaction }; // Throws
+        let versions = Mutex::new(Versions { current: dictionary, previous: Some(previous) });
 
-/// `NotificationToken add_key_based_notification_callback(CBFunc cb, std::optional<KeyPathArray>) &`:
-/// `add_notification_callback(NotificationHandler(dict(), std::move(cb)), std::move(key_path_array))`.
-///
-/// # Safety
-///
-/// `ret` is storage for a `NotificationToken`. `cb` points to a live `UniqueFunction`, which is moved from. `key_paths` points to a valid `std::optional<KeyPathArray>`.
-pub(crate) unsafe fn add_key_based_notification_callback(
-    ret: *mut u8,
-    this: &mut Dictionary,
-    cb: *mut *mut u8,
-    key_paths: *mut OptKeyPathsRepr,
-) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        // The key path array, moved into a local destroyed last.
-        let mut kp = core::mem::MaybeUninit::<OptKeyPathsRepr>::uninit();
-        let kpp = kp.as_mut_ptr();
-        *(kpp as *mut u8).add(24) = 0;
-        if *(key_paths as *const u8).add(24) != 0 {
-            *(kpp as *mut [usize; 3]) = *(key_paths as *const [usize; 3]);
-            *(key_paths as *mut [usize; 3]) = [0; 3];
-            *(kpp as *mut u8).add(24) = 1;
-        }
-        struct KeyPaths(*mut OptKeyPathsRepr);
-        impl Drop for KeyPaths {
-            fn drop(&mut self) {
-                // SAFETY: the guard is armed only while it owns what it releases.
-                unsafe { key_paths_destroy(self.0) }
-            }
-        }
-        let _kp_guard = KeyPaths(kpp);
-
-        // NotificationHandler(dict(), std::move(cb))
-        let mut h = Handler { dict: this.elements().as_ptr(), prev_rt: [0, 0], prev_dict: [0, 0], cb: *cb };
-        *cb = core::ptr::null_mut();
-        struct HandlerGuard(*mut Handler);
-        impl Drop for HandlerGuard {
-            fn drop(&mut self) {
-                // SAFETY: the guard is armed only while it owns what it releases.
-                unsafe { handler_destroy(self.0) }
-            }
-        }
-        let hg = HandlerGuard(&mut h);
-        let tr = dict_transaction(h.dict);
-        transaction_duplicate((&raw mut h.prev_rt).cast(), Transaction::from_ptr(tr));
-        let mut copy = [0usize; 2];
-        transaction_import_copy_of((&raw mut copy).cast(), h.prev_rt[0] as *mut u8, h.dict);
-        let cast = if copy[0] != 0 {
-            __dynamic_cast(copy[0] as *const u8, &raw const TI_COLLECTION_BASE, &raw const TI_DICTIONARY, 0)
-        } else {
-            core::ptr::null_mut()
+        let handler = move |c: &CollectionChangeSet| {
+            let changes = {
+                let Versions { current, previous } = &mut *lock(&versions);
+                let changes = DictionaryChangeSet {
+                    deletions: keys_at(previous.as_ref().and_then(|previous| previous.dictionary.as_deref()), &c.deletions),
+                    insertions: keys_at(Some(current), &c.insertions),
+                    modifications: keys_at(Some(current), &c.modifications_new),
+                    collection_root_was_deleted: c.collection_root_was_deleted,
+                    collection_was_cleared: c.collection_was_cleared,
+                }; // Throws
+                if c.collection_root_was_deleted {
+                    *previous = None;
+                } else if let Some(previous) = previous {
+                    previous.transaction.advance_read(None, transaction_of(current).version_id()); // Throws
+                }
+                changes
+            };
+            callback(changes) // Throws
         };
-        if cast.is_null() {
-            release(copy[1]);
-        } else {
-            h.prev_dict = [cast as usize, copy[1]];
-        }
-
-        // CollectionChangeCallback(std::move(handler)): make_shared<Impl<NotificationHandler>>.
-        let block = operator_new(IMPL_BLOCK);
-        core::mem::forget(hg);
-        *(block as *mut *const u8) = (&raw const realm_rs_osdict_vt_sp_impl_inplace).add(16);
-        *(block.add(8) as *mut u64) = SP_COUNTS_ONE;
-        let imp = block.add(0x10);
-        *(imp as *mut *const u8) = (&raw const realm_rs_osdict_vt_impl).add(16);
-        (imp.add(8) as *mut Handler).write(h);
-        let mut callback = SharedPtr::from_raw([imp, block]);
-
-        this.add_notification_callback(ret, &mut callback, kpp);
+        self.add_notification_callback(Arc::new(handler), key_paths) // Throws
     }
 }
