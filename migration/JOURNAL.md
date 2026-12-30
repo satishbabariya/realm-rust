@@ -7415,3 +7415,14 @@ With the Results and thread-safe reference sections gone from the unwind probe, 
 `object_store/results/*`, `object_store/thread_safe_reference.rs`, `sort_descriptor.rs` and `table_view.rs` had no
 reference left (same check as before, now with the six C API probes). 34 functions went, 24 that Rust calls stay
 unexported, and 21 items that this left unused went too, with their imports.
+
+## `driver_checks` moved to the query probe: no Query is held in C++ any more
+
+The unwind probe's `driver_checks` (with `qe_run` and `qe_parse`) was the last code that held a `Query` by value in
+C++. Its fixed query strings now run in `query_probe.cpp` (`fixed_queries`), on `Q` after the first objects are made in
+every seed: one for each part of the grammar (literals of every type, aggregates, subscripts, dictionaries, backlinks,
+SUBQUERY, SORT, DISTINCT, LIMIT) and one for each parser error, plus five with arguments (the wrong type, out of range, a
+list for `==` and IN, and an argument as a list index). Each prints its description and count, or the error.
+They leave out what the C++ code does not survive with a search index: `==[c]` on an indexable column, and a link
+compared with `mixed`. Not moved: key path mappings (the C API builds them from the schema), `query_parser::parse` on
+its own, and the accessors of `NoArguments`, which the C API cannot reach.
