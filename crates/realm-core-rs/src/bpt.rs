@@ -417,7 +417,9 @@ unsafe impl Bpt for Dec {
     }
     unsafe fn find_first(leaf: Leaf<'_>, value: Decimal128) -> Option<usize> {
         // SAFETY: the leaf is of this class.
-        found(unsafe { array_decimal128::find_first(before::<Self>(leaf, 0), value, 0, leaf.len()) })
+        let ndx = unsafe { array_decimal128::find_first(before::<Self>(leaf, 0), value, 0, leaf.len()) };
+        // The default value is found at 0 even if the leaf is empty.
+        (ndx < leaf.len()).then_some(ndx)
     }
 }
 

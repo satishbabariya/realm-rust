@@ -7,10 +7,11 @@ almost always a width decision, and a divergence in the payload with matching
 headers is almost always an encoding or endianness decision. Reporting the page
 and the surrounding bytes turns "the port is wrong" into "this array is wrong".
 
-With --skip-padding, the unused bytes at the end of a node and the free blocks may
-differ. They depend on what was in the memory of the process before, not on what was
-stored. Every other byte must be the same, so must the size of the file, and each byte
-must belong to something (see realm_tree.py).
+With --skip-padding, unused bytes may differ: those at the end of a node, the free blocks,
+and what is after the logical end of the file. They depend on what was in the memory of the
+process before, not on what was stored. So may the number that means null in an array of
+nullable integers of 64 bits, which is an address on the stack. Every other byte must be the
+same, so must the size of the file, and each byte must belong to something (see realm_tree.py).
 
 Exit codes: 0 identical, 1 divergent, 2 unusable input.
 """
@@ -21,7 +22,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from realm_tree import BadFile, Tree
+from realm_tree import BadFile, Tree, comparable
 
 HEADER_SIZE = 24
 MNEMONIC_OFFSET = 16
@@ -128,12 +129,12 @@ def compare(a_path: Path, b_path: Path, a_label: str, b_label: str, skip_padding
     if skip_padding:
         differing = sum(x != y for x, y in zip(a, b))
         try:
-            a, b = Tree(a).without_padding(a), Tree(b).without_padding(b)
+            a, b = comparable(a, b)
         except BadFile as exc:
             print(f"DIVERGENT  the structure of one of the files is wrong: {exc}")
             return 1
         if a == b:
-            print(f"IDENTICAL  {len(a)} bytes, but for {differing} of padding  ({describe_header(a)})")
+            print(f"IDENTICAL  {len(a)} bytes, but for {differing} that may differ  ({describe_header(a)})")
             return 0
 
     print(f"DIVERGENT")

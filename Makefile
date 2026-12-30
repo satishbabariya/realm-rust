@@ -77,7 +77,7 @@ else
   N :=
 endif
 
-.PHONY: layout-check compare-check help doctor oracle hybrid harness traces determinism-check diff-test \
+.PHONY: layout-check compare-check api-check help doctor oracle hybrid harness traces determinism-check diff-test \
         format-compat verify corpus shim-report clean clean-out rust fault-check unwind-check
 
 help:
@@ -91,6 +91,7 @@ help:
 	@echo "  make format-compat      both stacks open every legacy realm in migration/corpus/"
 	@echo "  make fault-check        prove the gate can FAIL (build a deliberately wrong stack)"
 	@echo "  make unwind-check       C++ exceptions cross Rust frames; format output is right"
+	@echo "  make api-check          random C API operations; each stack reads the files of the other"
 	@echo "  make verify             everything above, in order"
 	@echo
 	@echo "  make corpus             seed migration/corpus/ from upstream test fixtures"
@@ -436,7 +437,35 @@ unwind-check: oracle hybrid
 	  echo "$(R)unwind-check: the hybrid's output differs from the oracle's$(N)"; exit 1; \
 	fi
 
-verify: doctor oracle layout-check hybrid unwind-check determinism-check compare-check diff-test format-compat fault-check
+# ---------------------------------------------------------------------------
+# api-check — random operations through the public C API, and files read by the other stack.
+#
+# The unwind probe reads C++ objects and logs allocations, so it cannot stay as it is
+# when a class gets an ordinary Rust type. This probe knows only `realm.h`. It drives
+# lists, sets and dictionaries at random, the same way in both stacks. Both must print
+# the same outcomes and errors, and write the same file but for unused bytes. Then each
+# stack prints all that is in the files of the other, also in those of diff-test.
+# ---------------------------------------------------------------------------
+API_PROBE := $(MIGRATION)/checks/c_api/collections_probe.cpp
+API_SEEDS ?= 200
+
+# $(call api_link,<build directory>,<libraries that come first>)
+define api_link
+$(CXX) -I$(UPSTREAM)/src -I$(1)/realm-core/src -std=c++20 -O1 -Wall -Wextra $(API_PROBE) \
+  -Wl,--start-group $(2) $(1)/realm-core/src/realm/object-store/c_api/librealm-ffi-static.a \
+  $(1)/realm-core/src/realm/object-store/librealm-object-store.a \
+  $(1)/realm-core/src/realm/parser/librealm-parser.a \
+  $(1)/realm-core/src/realm/librealm.a -Wl,--end-group $(LAYOUT_LIBS) -ldl
+endef
+
+api-check: oracle hybrid diff-test
+	@mkdir -p $(BUILD)/api
+	@$(call api_link,$(ORACLE_DIR),) -o $(BUILD)/api/oracle
+	@$(call api_link,$(HYBRID_DIR),$(RUST_LIB)) -Wl,-Map=$(BUILD)/api/hybrid.map -o $(BUILD)/api/hybrid
+	@python3 $(MIGRATION)/checks/c_api/api_check.py --seeds $(API_SEEDS) --no-aslr "$(NOASLR)" \
+	  --compare $(HARNESS)/compare_realm.py $(BUILD)/api $(OUT)
+
+verify: doctor oracle layout-check hybrid unwind-check determinism-check compare-check diff-test api-check format-compat fault-check
 	@echo
 	@echo "$(G)VERIFY PASSED$(N) — oracle deterministic, hybrid byte-identical, corpus agrees."
 
