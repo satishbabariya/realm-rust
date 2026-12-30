@@ -103,9 +103,10 @@ fn collection_type(col_key: i64) -> Option<CollectionType> {
 /// `throw LogicError(ErrorCodes::TypeMismatch, util::format(fmt, names...))`
 #[cold]
 fn throw_type_mismatch(fmt: &CStr, names: &[StringData]) -> ! {
-    let mut printables = [Printable::str(null(), 0), Printable::str(null(), 0)];
+    let mut printables = [Printable::EMPTY; 2];
     for (printable, name) in printables.iter_mut().zip(names) {
-        *printable = Printable::str(name.data, name.size);
+        // SAFETY: a name of a class or a column is in the file.
+        *printable = unsafe { Printable::text(*name) };
     }
     throw_format(Class::LogicError, TypeMismatch, fmt, &printables[..names.len()])
 }

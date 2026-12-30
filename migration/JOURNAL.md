@@ -7022,3 +7022,5 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   `deny` lines in the other files are redundant now, and harmless.
 - **Of the 51 extern declarations of ported functions that are left, 45 are addresses for vtables and type information.** They have no
   signature and are never called from Rust. They go away together with the C++ memory layouts.
+- **`Printable` borrows what it prints, with a lifetime.** The compiler checks the byte slices and the values that are printed by
+  a function (`Printable::with`). A `StringData` has no lifetime, so nothing checks those yet.

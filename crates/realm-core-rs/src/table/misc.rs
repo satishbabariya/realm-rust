@@ -229,8 +229,9 @@ pub extern "C-unwind" fn do_set_table_type(t: &Table, table_type: u32) {
 }
 
 /// `Printable(StringData)`
-pub(super) fn text(s: StringData) -> Printable {
-    Printable::str(s.data, s.size)
+pub(super) fn text<'a>(s: StringData) -> Printable<'a> {
+    // SAFETY: the callers give names that are in the file, or that their own caller keeps.
+    unsafe { Printable::text(s) }
 }
 
 /// `throw IllegalOperation(util::format(fmt, names...))`
@@ -249,13 +250,7 @@ pub extern "C-unwind" fn set_table_type(t: &Table, table_type: u32, handle_backl
         return;
     }
     if old_type == TYPE_TOP_LEVEL_ASYMMETRIC || table_type == TYPE_TOP_LEVEL_ASYMMETRIC {
-        /// # Safety
-        /// `os` must be a constructed stream, and `table_type` readable.
-        unsafe extern "C-unwind" fn print_table_type(os: *mut Ostream, table_type: *const u8) {
-            // SAFETY: same contract.
-            unsafe { table_type_out(os, (*table_type).into()) }; // Throws
-        }
-        let types = [&old_type, &table_type].map(|t| Printable::callback(t, print_table_type));
+        let types = [&old_type, &table_type].map(crate::replication::print_table_type);
         let args = [text(get_class_name(t)), types[0], types[1]];
         throw_format(Class::LogicError, MigrationFailed, c"Cannot change '%1' from %2 to %3", &args);
     }

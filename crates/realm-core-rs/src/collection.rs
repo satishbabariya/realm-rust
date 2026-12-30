@@ -19,7 +19,7 @@ use crate::abi::vtable::{class_type_info, Slot};
 use crate::bplustree::{base_create, base_init_from_ref, TreeRef};
 use crate::bpt::{with_tree, Tree};
 use crate::collection_parent::elem::{MixE, StrE};
-use crate::collection_parent::ostream_path;
+use crate::replication::print_path;
 use crate::cxx::{operator_delete, PendingException};
 use crate::exceptions::{out_of_bounds_c1, OutOfBounds};
 use crate::group::Group;
@@ -391,14 +391,6 @@ pub unsafe extern "C-unwind" fn out_of_bounds(
     index: usize,
     size: usize,
 ) -> ! {
-    /// Prints the `Path` at `path`.
-    ///
-    /// # Safety
-    /// As for [`ostream_path`].
-    unsafe extern "C-unwind" fn print_path(out: *mut u8, path: *const u8) {
-        // SAFETY: same contract.
-        unsafe { ostream_path(out, path) }; // Throws
-    }
     let mut path = this.short_path(); // Throws
     path.erase_first(); // Throws
     let pending = PendingException::new(L::OutOfBounds_SIZE); // Throws
@@ -416,7 +408,7 @@ pub unsafe extern "C-unwind" fn out_of_bounds(
         Printable::bytes(type_name),
         string_printable(class_name),
         string_printable(property),
-        Printable::callback((&raw const path).cast(), print_path),
+        print_path(&path),
     ];
     // Throws
     with_format(c"%1 on %2 '%3.%4%5'", &args, |message| {
