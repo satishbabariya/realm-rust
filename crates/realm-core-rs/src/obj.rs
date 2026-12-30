@@ -81,6 +81,13 @@ const _: () = {
     assert!(offset_of!(Obj, valid) == L::Obj_m_valid);
 };
 
+impl Obj {
+    /// The cluster that had the object at the last check, and the row in it.
+    pub(crate) fn place(&self) -> (MemRef, usize) {
+        (self.mem.get(), self.row.get())
+    }
+}
+
 /// `UpdateStatus`
 #[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Eq)]

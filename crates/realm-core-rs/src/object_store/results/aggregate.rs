@@ -4,8 +4,7 @@ use super::{is_table, Evaluate, Mode, PropertyType, Results, State};
 use crate::collection::base::Aggregate;
 use crate::db::p_bytes;
 use crate::obj::throw_illegal_operation_fmt;
-use crate::query::q_exec;
-use crate::table::aggregates as table;
+use crate::table::aggregates::{self as table, Extreme};
 use crate::table::objects::get_class_name;
 use crate::table::Table;
 use crate::table_view as view;
@@ -76,15 +75,11 @@ impl Results {
             query_of_list = self.do_get_query(state); // Throws
             &query_of_list
         };
-        let query = query.as_ptr();
-        // SAFETY: this is a query, whose table has the column.
-        unsafe {
-            match aggregate {
-                Aggregate::Min => q_exec::min(query, column, None), // Throws
-                Aggregate::Max => q_exec::max(query, column, None), // Throws
-                Aggregate::Sum => q_exec::sum(query, column),       // Throws
-                Aggregate::Avg => q_exec::avg(query, column, None), // Throws
-            }
+        match aggregate {
+            Aggregate::Min => query.extreme(column, Extreme::Min), // Throws
+            Aggregate::Max => query.extreme(column, Extreme::Max), // Throws
+            Aggregate::Sum => query.sum(column),                   // Throws
+            Aggregate::Avg => query.avg(column),                   // Throws
         }
     }
 }

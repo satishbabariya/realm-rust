@@ -6,9 +6,7 @@
 use core::ops::Deref;
 
 use super::q::Query;
-use super::q_exec::{find, get_description};
 use crate::sort_descriptor::DescriptorOrdering;
-use crate::to_string::with_built_string;
 
 impl Query {
     /// `Query(this.and_query(other))`. The copies matter: a set of values for `IN` has another order in them, which the
@@ -16,18 +14,6 @@ impl Query {
     pub(crate) fn and(mut self, other: &Query) -> Self {
         self.and_query(&mut other.clone()); // Throws
         self.clone() // Throws
-    }
-
-    /// `find()`: the key of the first object, or the null key.
-    pub(crate) fn find(&self) -> i64 {
-        // SAFETY: this is a query.
-        unsafe { find(self.as_ptr()) } // Throws
-    }
-
-    /// `get_description()`
-    pub(crate) fn description(&self) -> Vec<u8> {
-        // SAFETY: this is a query. The function constructs the string.
-        unsafe { with_built_string(|text| _ = get_description(text.cast(), self.as_ptr()), <[u8]>::to_vec) } // Throws
     }
 }
 

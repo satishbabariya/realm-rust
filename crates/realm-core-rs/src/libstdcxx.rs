@@ -741,11 +741,6 @@ impl BitVec {
         *word = *word & !(1 << (ndx % 64)) | u64::from(value) << (ndx % 64);
     }
 
-    /// `clear()`: keeps the buffer.
-    pub(crate) fn clear(&mut self) {
-        self.set_len(0);
-    }
-
     /// `assign(size(), false)`: libstdc++ clears the whole buffer.
     pub(crate) fn fill_false(&mut self) {
         self.words().fill(0);

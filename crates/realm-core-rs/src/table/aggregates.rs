@@ -4,6 +4,7 @@
 
 use super::leaf::Leaf;
 use super::*;
+use crate::col_key::is_nullable;
 use crate::abi::decimal::Decimal128;
 use crate::cluster::leaf::Kind;
 use crate::cluster_tree::Step;
@@ -104,10 +105,6 @@ pub(crate) fn aggregate(t: &Table, state: &mut QueryState, col_key: i64, kind: A
 // ---------------------------------------------------------------------------
 // AggregateHelper
 // ---------------------------------------------------------------------------
-
-fn is_nullable(col_key: i64) -> bool {
-    col_attrs(col_key) & ATTR_NULLABLE != 0
-}
 
 /// Whether the column has a value for each object. Throws if the table does not have the column.
 pub(crate) fn is_scalar(t: &Table, col_key: i64) -> bool {

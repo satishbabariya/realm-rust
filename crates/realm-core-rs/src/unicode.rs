@@ -240,41 +240,6 @@ pub unsafe extern "C" fn search_case_fold(
     found.next().unwrap_or(haystack.size)
 }
 
-/// `bool realm::contains_ins(StringData haystack, const char* needle_upper, const char* needle_lower,
-///                           size_t needle_size, const std::array<uint8_t, 256>& charmap)`
-/// — Boyer-Moore-Horspool with the caller's skip table.
-///
-/// # Safety
-/// `haystack` must be readable, and both needles for `needle_size`.
-pub unsafe extern "C" fn contains_ins(
-    haystack: StringData,
-    needle_upper: *const u8,
-    needle_lower: *const u8,
-    needle_size: usize,
-    charmap: &[u8; 256],
-) -> bool {
-    if needle_size == 0 {
-        return haystack.size != 0;
-    }
-    let needle = Needle { upper: needle_upper, lower: needle_lower };
-    let last = needle_size - 1;
-    // SAFETY: same contract.
-    let (bytes, last_chars) =
-        unsafe { (haystack.as_bytes().unwrap_or_default(), [*needle_upper.add(last), *needle_lower.add(last)]) };
-    let mut p = last;
-    while let Some(&c) = bytes.get(p) {
-        // SAFETY: same contract.
-        if last_chars.contains(&c) && unsafe { needle.equals(&bytes[p - last..=p]) } {
-            return true;
-        }
-        p += match charmap[c as usize] {
-            0 => needle_size,
-            skip => skip as usize,
-        };
-    }
-    false
-}
-
 /// `bool realm::string_like_ins(StringData text, StringData upper, StringData lower) noexcept`
 ///
 /// # Safety
@@ -285,5 +250,143 @@ pub unsafe extern "C" fn string_like_ins3(text: StringData, upper: StringData, l
     match (text, lower) {
         (Some(text), Some(lower)) => like(text, lower, Some(upper.unwrap_or_default())),
         _ => text.is_none() && lower.is_none(),
+    }
+}
+/// A text in upper and in lower case, for comparisons that ignore the case. Both have the length of the text.
+#[derive(Clone)]
+pub(crate) struct Folded {
+    upper: Box<[u8]>,
+    lower: Box<[u8]>,
+}
+
+/// How far to go on in a text for each byte that the end of a [`Folded`] text can be at. It is 0 for the bytes that the text
+/// does not have, which is for the length of the text.
+pub(crate) type SkipTable = [u8; 256];
+
+impl Folded {
+    /// Returns `None` if the text is not valid UTF-8.
+    pub(crate) fn new(text: &[u8]) -> Option<Self> {
+        let map = |upper| {
+            let mut result = vec![0; text.len()].into_boxed_slice();
+            case_map_into(text, upper, &mut result).then_some(result)
+        };
+        Some(Folded { upper: map(true)?, lower: map(false)? })
+    }
+
+    /// As [`Self::new`], with zeros for a text that is not valid: C++ has an empty string then, but still reads as many bytes
+    /// as the text has.
+    pub(crate) fn lossy(text: &[u8]) -> Self {
+        let zeros = || vec![0; text.len()].into_boxed_slice();
+        Self::new(text).unwrap_or_else(|| Folded { upper: zeros(), lower: zeros() })
+    }
+
+    fn len(&self) -> usize {
+        self.upper.len()
+    }
+
+    /// Only what is before the first NUL.
+    pub(crate) fn as_c_strings(&self) -> Self {
+        let cut = |text: &[u8]| text.iter().copied().take_while(|&c| c != 0).collect();
+        Folded { upper: cut(&self.upper), lower: cut(&self.lower) }
+    }
+
+    /// Whether `text`, which must have the same length, is equal.
+    pub(crate) fn equals(&self, text: &[u8]) -> bool {
+        assert!(text.len() == self.len());
+        let needle = Needle { upper: self.upper.as_ptr(), lower: self.lower.as_ptr() };
+        // SAFETY: both have as many bytes as the text.
+        unsafe { needle.equals(text) }
+    }
+
+    pub(crate) fn skip_table(&self) -> SkipTable {
+        let mut table = skip_table(&self.upper);
+        for (to, from) in table.iter_mut().zip(skip_table(&self.lower)) {
+            // The nearest one to the end of the text is the one that counts.
+            if *to == 0 || from != 0 && from < *to {
+                *to = from;
+            }
+        }
+        table
+    }
+
+    /// Whether `text` contains this, by its [`skip_table`](Self::skip_table). Nothing contains an empty text if it is empty too.
+    pub(crate) fn is_in_by(&self, text: &[u8], table: &SkipTable) -> bool {
+        let Some(last) = self.len().checked_sub(1) else { return !text.is_empty() };
+        let ends = [self.upper[last], self.lower[last]];
+        find_by(text, self.len(), table, |c, part| ends.contains(&c) && self.equals(part))
+    }
+
+    /// Whether `text` matches this as a pattern.
+    pub(crate) fn is_like(&self, text: &[u8]) -> bool {
+        like(text, &self.upper, Some(&self.lower))
+    }
+}
+
+/// Goes through the places where a text of `len` bytes can be, by its [`SkipTable`]. `is_match` gets the last byte of the
+/// place, and all of it.
+fn find_by(text: &[u8], len: usize, table: &SkipTable, is_match: impl Fn(u8, &[u8]) -> bool) -> bool {
+    let mut end = len;
+    while let Some(part) = text.get(..end) {
+        let c = part[end - 1];
+        if is_match(c, &part[end - len..]) {
+            return true;
+        }
+        end += match table[usize::from(c)] {
+            0 => len,
+            skip => usize::from(skip),
+        };
+    }
+    false
+}
+
+pub(crate) fn skip_table(text: &[u8]) -> SkipTable {
+    let mut table = [0; 256];
+    if let Some((_, start)) = text.split_last() {
+        for (i, &c) in start.iter().enumerate() {
+            table[usize::from(c)] = u8::try_from(start.len() - i).unwrap_or(u8::MAX);
+        }
+    }
+    table
+}
+
+/// Whether `text` contains `needle`, by its [`skip_table`].
+pub(crate) fn contains_by(text: &[u8], needle: &[u8], table: &SkipTable) -> bool {
+    match needle.last() {
+        None => true,
+        Some(&last) => find_by(text, needle.len(), table, |c, part| c == last && part == needle),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXTS: [&str; 9] = ["", "a", "ab", "aab", "xabaab", "ababac", "xyzxyzab", "Straße", "ÅNGström ångSTRÖM"];
+
+    #[test]
+    fn finds_what_a_plain_search_finds() {
+        for text in TEXTS {
+            for needle in TEXTS.into_iter().chain(["bab", "abac", "zab", "aße", "ström"]) {
+                let (text, needle) = (text.as_bytes(), needle.as_bytes());
+                let expected = needle.is_empty() || text.windows(needle.len()).any(|part| part == needle);
+                assert_eq!(contains_by(text, needle, &skip_table(needle)), expected, "{text:?} {needle:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn ignores_the_case() {
+        let has = |text: &str, needle: &str| {
+            let needle = Folded::new(needle.as_bytes()).unwrap();
+            needle.is_in_by(text.as_bytes(), &needle.skip_table())
+        };
+        assert!(has("xyzAbAbc", "ABab") && has("ångström", "ÅNGSTRÖM") && has("The Lazy Dog", "lazy d"));
+        assert!(!has("xyzabbc", "ABab") && !has("ab", "abc"));
+    }
+
+    #[test]
+    fn text_that_is_not_utf8_has_no_case() {
+        assert!(Folded::new(b"a\xff").is_none());
+        assert!(!Folded::lossy(b"a\xff").equals(b"a\xff"));
     }
 }

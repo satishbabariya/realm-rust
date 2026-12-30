@@ -9,8 +9,8 @@ use crate::error::attempt;
 use crate::mixed::data_types_are_comparable;
 use crate::obj::{mixed_key, NULL_KEY};
 use crate::parser::syntax::{CompareOp, Comparison, Condition, ConditionId, Expr, ExprId, Quantifier};
-use crate::query::q_build::{self, C, V};
-use crate::query_engine::CxxVec;
+use crate::query::nodes::Op;
+use crate::query::q_build::{timestamp_of, Value};
 use crate::types::{data_type, Mixed, ObjLink, TableRef};
 
 const INT: i32 = data_type::INT;
@@ -170,9 +170,9 @@ impl Driver<'_> {
     }
 
     /// A query with what `add` does. C++ returns a copy of it.
-    fn with(&self, add: impl FnOnce(*mut u8)) -> Query {
+    fn with(&self, add: impl FnOnce(&mut Query)) -> Query {
         let mut query = self.query();
-        add((&raw mut query).cast()); // Throws
+        add(&mut query); // Throws
         query.clone() // Throws
     }
 
@@ -180,17 +180,17 @@ impl Driver<'_> {
     ///
     /// # Safety
     /// A text in the value must be readable.
-    unsafe fn simple(&self, column: i64, condition: C, value: V) -> Query {
+    unsafe fn simple(&self, column: i64, condition: Op, value: Value) -> Query {
         self.with(|query| {
             let (condition, value) = match (condition, value) {
                 // The integers have only these two conditions.
-                (C::GreaterEqual, V::Int(i64::MIN)) | (C::LessEqual, V::Int(i64::MAX)) => return,
-                (C::GreaterEqual, V::Int(value)) => (C::Greater, V::Int(value - 1)),
-                (C::LessEqual, V::Int(value)) => (C::Less, V::Int(value + 1)),
+                (Op::GreaterEqual, Value::Int(i64::MIN)) | (Op::LessEqual, Value::Int(i64::MAX)) => return,
+                (Op::GreaterEqual, Value::Int(value)) => (Op::Greater, Value::Int(value - 1)),
+                (Op::LessEqual, Value::Int(value)) => (Op::Less, Value::Int(value + 1)),
                 other => other,
             };
-            // SAFETY: same contract. The query has a table.
-            unsafe { q_build::add_condition(query, column, condition, value) }; // Throws
+            // SAFETY: same contract.
+            unsafe { query.add_condition(column, condition, value) }; // Throws
         })
     }
 
@@ -330,12 +330,12 @@ impl Driver<'_> {
             let value = right.value();
             let is_text = matches!(left_type, data_type::STRING | data_type::BINARY | TYPE_MIXED);
             let condition = match (op == CompareOp::NotEqual, is_text && !case_sensitive && !value.is_null()) {
-                (false, false) => C::Equal,
-                (false, true) => C::EqualIns,
-                (true, false) => C::NotEqual,
-                (true, true) => C::NotEqualIns,
+                (false, false) => Op::Equal,
+                (false, true) => Op::EqualIns,
+                (true, false) => Op::NotEqual,
+                (true, true) => Op::NotEqualIns,
             };
-            let value = if value.is_null() { Some(V::Null) } else { V::of_mixed(left_type, &value) };
+            let value = if value.is_null() { Some(Value::Null) } else { Value::of_mixed(left_type, &value) };
             if let Some(value) = value {
                 // SAFETY: a text is in the expression.
                 return unsafe { self.simple(column, condition, value) }; // Throws
@@ -356,30 +356,25 @@ impl Driver<'_> {
         let values = right.values().filter(|values| !values.is_empty())?;
         let property = left.obj_property().filter(|property| !property.has_links)?;
         let column = property.column.filter(|&column| !is_collection(column) && col_type(column) != TYPE_MIXED)?;
-        let range = values.as_ptr_range();
-        // SAFETY: the query has a table. The values are alive, and so is their text, which is in the expression.
-        Some(self.with(|query| unsafe { _ = q_build::query_in(query, column, range.start, range.end) })) // Throws
+        // SAFETY: the text of the values is in the expression.
+        Some(self.with(|query| unsafe { query.is_one_of(column, values) })) // Throws
     }
 
     /// `link == key` and `link != key`, for a link of the table.
     fn links_to(&self, op: CompareOp, left: &Subexpr, right: &Subexpr) -> Option<Query> {
         let column = left.link_column()?.single_link().filter(|_| is_any(left.quantifier()))?;
-        let add = match op {
-            CompareOp::Equal => q_build::links_to,
-            CompareOp::NotEqual => q_build::not_links_to,
+        let condition = match op {
+            CompareOp::Equal => Op::Equal,
+            CompareOp::NotEqual => Op::NotEqual,
             _ => return None,
         };
         let key_of = |value: &Mixed| if value.is_null() { NULL_KEY } else { value.int_val() };
-        let mut keys: Vec<i64> = right.values()?.iter().map(key_of).collect();
+        let keys: Vec<i64> = right.values()?.iter().map(key_of).collect();
         if op == CompareOp::NotEqual && keys.is_empty() {
             // C++ reads the first key.
             return None;
         }
-        let range = keys.as_mut_ptr_range();
-        let (begin, end) = (range.start.cast(), range.end.cast());
-        let keys = CxxVec::<8> { begin, end, cap: end };
-        // SAFETY: the query has a table, and copies the keys.
-        Some(self.with(|query| unsafe { _ = add(query, column, &keys) })) // Throws
+        Some(self.with(|query| query.links_to(condition, column, keys))) // Throws
     }
 
     /// `RelationalNode::visit`
@@ -397,12 +392,12 @@ impl Driver<'_> {
         let is_simple = !matches!(left_type, data_type::BOOL | data_type::BINARY);
         if let Some(column) = simple_column(&left, &right).filter(|_| is_simple) {
             let condition = match op {
-                CompareOp::Greater => C::Greater,
-                CompareOp::Less => C::Less,
-                CompareOp::GreaterEqual => C::GreaterEqual,
-                _ => C::LessEqual,
+                CompareOp::Greater => Op::Greater,
+                CompareOp::Less => Op::Less,
+                CompareOp::GreaterEqual => Op::GreaterEqual,
+                _ => Op::LessEqual,
             };
-            if let Some(value) = V::of_mixed(left_type, &right.value()) {
+            if let Some(value) = Value::of_mixed(left_type, &right.value()) {
                 // SAFETY: a text is in the expression.
                 return unsafe { self.simple(column, condition, value) }; // Throws
             }
@@ -420,19 +415,19 @@ impl Driver<'_> {
         if let Some(column) = simple_column(&left, &right) {
             let text = right.value().get_string();
             let value = match right_type {
-                data_type::STRING => Some(V::Str(text)),
-                data_type::BINARY => Some(V::Bin(text)),
+                data_type::STRING => Some(Value::Text(text)),
+                data_type::BINARY => Some(Value::Binary(text)),
                 _ => None,
             };
             let condition = match (op, case_sensitive) {
-                (CompareOp::BeginsWith, true) => Some(C::BeginsWith),
-                (CompareOp::BeginsWith, false) => Some(C::BeginsWithIns),
-                (CompareOp::EndsWith, true) => Some(C::EndsWith),
-                (CompareOp::EndsWith, false) => Some(C::EndsWithIns),
-                (CompareOp::Contains, true) => Some(C::Contains),
-                (CompareOp::Contains, false) => Some(C::ContainsIns),
-                (CompareOp::Like, true) => Some(C::Like),
-                (CompareOp::Like, false) => Some(C::LikeIns),
+                (CompareOp::BeginsWith, true) => Some(Op::BeginsWith),
+                (CompareOp::BeginsWith, false) => Some(Op::BeginsWithIns),
+                (CompareOp::EndsWith, true) => Some(Op::EndsWith),
+                (CompareOp::EndsWith, false) => Some(Op::EndsWithIns),
+                (CompareOp::Contains, true) => Some(Op::Contains),
+                (CompareOp::Contains, false) => Some(Op::ContainsIns),
+                (CompareOp::Like, true) => Some(Op::Like),
+                (CompareOp::Like, false) => Some(Op::LikeIns),
                 _ => None,
             };
             if let (Some(condition), Some(value)) = (condition, value) {
@@ -440,8 +435,8 @@ impl Driver<'_> {
                 return unsafe { self.simple(column, condition, value) }; // Throws
             }
             if op == CompareOp::Text && right_type == data_type::STRING {
-                // SAFETY: the query has a table, and the text is in the expression.
-                return self.with(|query| unsafe { _ = q_build::fulltext(query, column, text) }); // Throws
+                // SAFETY: the text is in the expression.
+                return self.with(|query| query.fulltext(column, unsafe { text.as_bytes() })); // Throws
             }
         }
         if op == CompareOp::Text && case_sensitive {
@@ -472,15 +467,10 @@ impl Driver<'_> {
             if matches!(data_type, INT | data_type::TIMESTAMP) {
                 let (min, max) = (self.expr(min, data_type), self.expr(max, data_type)); // Throws
                 let (min, max) = (limit(&min, data_type), limit(&max, data_type)); // Throws
-                let query_ptr = (&raw mut query).cast();
-                // SAFETY: the query has a table with the column.
-                unsafe {
-                    if data_type == INT {
-                        q_build::between_long(query_ptr, column, min.int_val(), max.int_val()); // Throws
-                    } else {
-                        let (min, max) = (q_build::mixed_ts(&min), q_build::mixed_ts(&max));
-                        q_build::between_ts(query_ptr, column, min, max); // Throws
-                    }
+                if data_type == INT {
+                    query.between_ints(column, min.int_val(), max.int_val()); // Throws
+                } else {
+                    query.between_timestamps(column, timestamp_of(&min), timestamp_of(&max)); // Throws
                 }
                 return query;
             }

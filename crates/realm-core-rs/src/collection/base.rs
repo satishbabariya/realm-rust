@@ -15,6 +15,7 @@ use std::sync::Arc;
 use crate::abi::array::{ArrayParent, ParentMethods};
 use crate::abi::layout as L;
 use crate::bplustree::TreeRef;
+use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
 use crate::bpt::{construct_tree, Bpt, Tree};
 use crate::collection_parent::set_t::Pair;
 use crate::cxx::{operator_delete, operator_new};
@@ -693,24 +694,14 @@ impl CollectionBaseImpl {
     }
 
     /// `new BPlusTree<T>(get_alloc())` with this collection as its parent, for the collection to
-    /// own. The allocator is checked after the allocation.
+    /// own.
     fn new_tree<E: Bpt>(&self) -> *mut u8 {
-        struct Block(*mut u8, usize);
-        impl Drop for Block {
-            fn drop(&mut self) {
-                // SAFETY: the block is from `operator new`, and has this size.
-                unsafe { operator_delete(self.0, self.1) }
-            }
-        }
-        // SAFETY: the block has the size of the tree, which stays there.
-        unsafe {
-            let block = Block(operator_new(E::TREE_SIZE), E::TREE_SIZE); // Throws
-            let alloc = self.allocator(); // Throws
-            construct_tree::<E>(block.0, alloc);
-            let tree = ManuallyDrop::new(block).0;
-            TreeRef::from_ptr(tree).set_parent(self.array_parent(), 0);
-            tree
-        }
+        let alloc = self.allocator(); // Throws
+        // SAFETY: the allocator is that of the table.
+        let tree = ManuallyDrop::new(unsafe { TreeCell::<E>::detached(alloc) }).as_ptr(); // Throws
+        // SAFETY: this is a tree. The collection is its parent.
+        unsafe { TreeRef::from_ptr(tree).set_parent(self.array_parent(), 0) };
+        tree
     }
 }
 
@@ -720,6 +711,39 @@ pub(crate) struct TreeCell<E>(Cell<*mut u8>, PhantomData<E>);
 impl<E: Bpt> TreeCell<E> {
     pub(crate) const fn new() -> Self {
         TreeCell(Cell::new(null_mut()), PhantomData)
+    }
+
+    /// `new BPlusTree<T>(alloc)`
+    ///
+    /// # Safety
+    /// `alloc` must be a valid allocator for as long as this has the tree.
+    pub(crate) unsafe fn detached(alloc: *const u8) -> Self {
+        struct Block(*mut u8, usize);
+        impl Drop for Block {
+            fn drop(&mut self) {
+                // SAFETY: the block is from `operator new`, and has this size.
+                unsafe { operator_delete(self.0, self.1) }
+            }
+        }
+        // SAFETY: the block has the size of the tree, which stays there. Same contract for the allocator.
+        unsafe {
+            let block = Block(operator_new(E::TREE_SIZE), E::TREE_SIZE); // Throws
+            construct_tree::<E>(block.0, alloc);
+            TreeCell(Cell::new(ManuallyDrop::new(block).0), PhantomData)
+        }
+    }
+
+    /// A tree that is attached to the nodes at `ref`.
+    ///
+    /// # Safety
+    /// As for [`detached`](Self::detached). `ref` must be that of a tree of this class in the allocator.
+    pub(crate) unsafe fn of_ref(alloc: *const u8, r#ref: usize) -> Self {
+        // SAFETY: same contract.
+        unsafe {
+            let tree = Self::detached(alloc); // Throws
+            bptree_init_from_ref(tree.tree_ref(), r#ref);
+            tree
+        }
     }
 
     /// The tree, if there is one.

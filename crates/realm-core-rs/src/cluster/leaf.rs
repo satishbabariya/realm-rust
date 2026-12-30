@@ -102,6 +102,12 @@ impl LeafBuf {
             Leaf::from_ptr(p, kind)
         }
     }
+
+    /// The accessor, if there is one.
+    pub(crate) fn leaf(&self) -> Option<Leaf<'_>> {
+        // SAFETY: this is the class of the accessor.
+        self.kind.map(|kind| unsafe { Leaf::from_ptr(self.buf.as_ptr().cast_mut().cast(), kind) })
+    }
 }
 
 /// Placement-construct the leaf accessor `kind` at `p` (`new (p) T(alloc)`).

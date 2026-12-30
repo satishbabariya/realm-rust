@@ -107,40 +107,6 @@ pub(crate) unsafe fn contains(v: StringData, d: StringData) -> bool {
         d.size == 0 || bytes(v).windows(d.size).any(|w| w == bytes(d))
     }
 }
-/// `v.contains(d, charmap)` (Boyer-Moore-Horspool over the precomputed jumps).
-///
-/// # Safety
-/// `v` and `d` are each null with size 0, or a readable byte range; `charmap` is `d`'s jump table.
-pub(crate) unsafe fn contains_charmap(v: StringData, d: StringData, charmap: &[u8; 256]) -> bool {
-    // SAFETY: the caller guarantees the byte ranges (see `# Safety`).
-    unsafe {
-        if is_null(v) && !is_null(d) {
-            return false;
-        }
-        let needle_size = d.size;
-        if needle_size == 0 {
-            return true;
-        }
-        let last_char_pos = needle_size - 1;
-        let last_char = *d.data.add(last_char_pos);
-        let mut p = last_char_pos;
-        while p < v.size {
-            let c = *v.data.add(p);
-            if c == last_char {
-                let cand = StringData { data: v.data.add(p + 1 - needle_size), size: needle_size };
-                if sd_eq(cand, d) {
-                    return true;
-                }
-            }
-            if charmap[c as usize] == 0 {
-                p += needle_size;
-            } else {
-                p += charmap[c as usize] as usize;
-            }
-        }
-        false
-    }
-}
 /// `v.like(d)`
 ///
 /// # Safety
@@ -211,17 +177,6 @@ impl Drop for CaseMapped {
 }
 
 extern "C" {
-    fn strlen(s: *const core::ffi::c_char) -> usize;
-}
-/// `StringData(const char*)`: `strlen`.
-///
-/// # Safety
-/// `p` is a NUL-terminated string.
-unsafe fn cstr(p: *const u8) -> StringData {
-    // SAFETY: the caller guarantees the byte ranges (see `# Safety`).
-    unsafe {
-        StringData { data: p, size: strlen(p.cast()) }
-    }
 }
 /// # Safety
 /// `h` is null with size 0, or a readable byte range; `up` and `lo` are NUL-terminated case maps of one needle.
@@ -311,6 +266,19 @@ impl Cmp for crate::abi::decimal::Decimal128 {
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Fixed<const N: usize>(pub(crate) [u8; N]);
+impl<const N: usize> Fixed<N> {
+    /// The value, which must be of the type with this number of bytes.
+    pub(crate) fn of_mixed(value: &Mixed) -> Self {
+        let bytes = value.w.map(u64::to_ne_bytes);
+        Fixed(core::array::from_fn(|ndx| bytes.as_flattened()[ndx]))
+    }
+
+    pub(crate) fn into_mixed(self, data_type: i32) -> Mixed {
+        let mut words = [[0; 8]; 2];
+        words.as_flattened_mut()[..N].copy_from_slice(&self.0);
+        Mixed::new(data_type, words.map(u64::from_ne_bytes))
+    }
+}
 impl<const N: usize> Cmp for Fixed<N> {
     fn eq(&self, o: &Self) -> bool {
         self.0 == o.0
@@ -335,19 +303,6 @@ impl Cmp for StringData {
 pub(crate) trait Cond {
     /// `TConditionFunction::description()`
     const DESC: &'static [u8];
-    /// `cond(v1, v2, v1null, v2null)` (template form)
-    fn t<T: Cmp>(a: &T, b: &T, an: bool, bn: bool) -> bool;
-    /// `cond(BinaryData v1, BinaryData v2)`
-    ///
-    /// # Safety
-    /// `v1` and `v2` are each null with size 0, or a readable byte range.
-    unsafe fn bin(v1: StringData, v2: StringData) -> bool;
-    /// `cond(StringData v1, const char* upper, const char* lower, StringData v2)`
-    ///
-    /// # Safety
-    /// `v1` and `v2` are each null with size 0, or a readable byte range;
-    /// `up` and `lo` are `v1`'s NUL-terminated upper and lower case maps.
-    unsafe fn str4(v1: StringData, up: *const u8, lo: *const u8, v2: StringData) -> bool;
     /// `cond(const QueryValue& m1, const QueryValue& m2)`
     ///
     /// # Safety
@@ -427,25 +382,6 @@ cond!(NotEqualIns, b"!=[c]");
 
 impl Cond for Equal {
     const DESC: &'static [u8] = Self::D;
-    fn t<T: Cmp>(a: &T, b: &T, an: bool, bn: bool) -> bool {
-        (an && bn) || (!an && !bn && a.eq(b))
-    }
-    /// # Safety
-    /// `Cond::bin`'s contract.
-    unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            sd_eq(v1, v2)
-        }
-    }
-    /// # Safety
-    /// `Cond::str4`'s contract.
-    unsafe fn str4(v1: StringData, _: *const u8, _: *const u8, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            sd_eq(v1, v2)
-        }
-    }
     /// # Safety
     /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
@@ -457,25 +393,6 @@ impl Cond for Equal {
 }
 impl Cond for NotEqual {
     const DESC: &'static [u8] = Self::D;
-    fn t<T: Cmp>(a: &T, b: &T, an: bool, bn: bool) -> bool {
-        if !an && !bn {
-            return a.ne(b);
-        }
-        !(an && bn)
-    }
-    /// # Safety
-    /// `Cond::bin`'s contract.
-    unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        Self::t(&v1, &v2, false, false)
-    }
-    /// # Safety
-    /// `Cond::str4`'s contract.
-    unsafe fn str4(v1: StringData, _: *const u8, _: *const u8, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            !sd_eq(v1, v2)
-        }
-    }
     /// # Safety
     /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
@@ -486,26 +403,9 @@ impl Cond for NotEqual {
     }
 }
 macro_rules! ordered {
-    ($name:ident, $op:ident, $nulls:expr, $m:expr) => {
+    ($name:ident, $m:expr) => {
         impl Cond for $name {
             const DESC: &'static [u8] = Self::D;
-            fn t<T: Cmp>(a: &T, b: &T, an: bool, bn: bool) -> bool {
-                let nulls: fn(bool, bool) -> Option<bool> = $nulls;
-                if let Some(r) = nulls(an, bn) {
-                    return r;
-                }
-                a.$op(b)
-            }
-            /// # Safety
-            /// `Cond::bin`'s contract.
-            unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-                Self::t(&v1, &v2, false, false)
-            }
-            /// # Safety
-            /// `Cond::str4`'s contract.
-            unsafe fn str4(_: StringData, _: *const u8, _: *const u8, _: StringData) -> bool {
-                false
-            }
             /// # Safety
             /// `Cond::mixed`'s contract.
             unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
@@ -518,48 +418,19 @@ macro_rules! ordered {
         }
     };
 }
-ordered!(Greater, gt, |an, bn| if an || bn { Some(false) } else { None }, |a, b| m_tc(a, b) && m_cmp(a, b) > 0);
-ordered!(Less, lt, |an, bn| if an || bn { Some(false) } else { None }, |a, b| m_tc(a, b) && m_cmp(a, b) < 0);
+ordered!(Greater, |a, b| m_tc(a, b) && m_cmp(a, b) > 0);
+ordered!(Less, |a, b| m_tc(a, b) && m_cmp(a, b) < 0);
 ordered!(
     LessEqual,
-    le,
-    |an, bn| if an && bn { Some(true) } else if an || bn { Some(false) } else { None },
     |a, b| (m_null(a) && m_null(b)) || (m_tc(a, b) && m_cmp(a, b) <= 0)
 );
 ordered!(
     GreaterEqual,
-    ge,
-    |an, bn| if an && bn { Some(true) } else if an || bn { Some(false) } else { None },
     |a, b| (m_null(a) && m_null(b)) || (m_tc(a, b) && m_cmp(a, b) >= 0)
 );
 
-/// Functors with no template form (`REALM_ASSERT(false)` in C++).
-macro_rules! no_t {
-    () => {
-        fn t<T: Cmp>(_: &T, _: &T, _: bool, _: bool) -> bool {
-            false
-        }
-    };
-}
 impl Cond for Contains {
     const DESC: &'static [u8] = Self::D;
-    no_t!();
-    /// # Safety
-    /// `Cond::bin`'s contract.
-    unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            contains(v2, v1)
-        }
-    }
-    /// # Safety
-    /// `Cond::str4`'s contract.
-    unsafe fn str4(v1: StringData, _: *const u8, _: *const u8, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            contains(v2, v1)
-        }
-    }
     /// # Safety
     /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
@@ -574,23 +445,6 @@ impl Cond for Contains {
 }
 impl Cond for Like {
     const DESC: &'static [u8] = Self::D;
-    no_t!();
-    /// # Safety
-    /// `Cond::bin`'s contract.
-    unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            like(v2, v1)
-        }
-    }
-    /// # Safety
-    /// `Cond::str4`'s contract.
-    unsafe fn str4(v1: StringData, _: *const u8, _: *const u8, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            like(v2, v1)
-        }
-    }
     /// # Safety
     /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
@@ -605,23 +459,6 @@ impl Cond for Like {
 }
 impl Cond for BeginsWith {
     const DESC: &'static [u8] = Self::D;
-    no_t!();
-    /// # Safety
-    /// `Cond::bin`'s contract.
-    unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            begins_with(v2, v1)
-        }
-    }
-    /// # Safety
-    /// `Cond::str4`'s contract.
-    unsafe fn str4(v1: StringData, _: *const u8, _: *const u8, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            begins_with(v2, v1)
-        }
-    }
     /// # Safety
     /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
@@ -633,23 +470,6 @@ impl Cond for BeginsWith {
 }
 impl Cond for EndsWith {
     const DESC: &'static [u8] = Self::D;
-    no_t!();
-    /// # Safety
-    /// `Cond::bin`'s contract.
-    unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            ends_with(v2, v1)
-        }
-    }
-    /// # Safety
-    /// `Cond::str4`'s contract.
-    unsafe fn str4(v1: StringData, _: *const u8, _: *const u8, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            ends_with(v2, v1)
-        }
-    }
     /// # Safety
     /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
@@ -679,48 +499,9 @@ impl ContainsIns {
             search_case_fold(v2, up.c_str(), lo.c_str(), v1.size) != v2.size
         }
     }
-    /// The Boyer-Moore form `StringNode<ContainsIns>` uses.
-    ///
-    /// # Safety
-    /// `v1` and `v2` are each null with size 0, or a readable byte range; `up` and `lo` are `v1`'s NUL-terminated case maps; `cm` is their jump table.
-    pub(crate) unsafe fn charmap(v1: StringData, up: *const u8, lo: *const u8, cm: &[u8; 256], v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            if is_null(v2) && !is_null(v1) {
-                return false;
-            }
-            if v1.size == 0 && !is_null(v2) {
-                return true;
-            }
-            crate::unicode::contains_ins(sdv(v2), up, lo, v1.size, cm)
-        }
-    }
 }
 impl Cond for ContainsIns {
     const DESC: &'static [u8] = Self::D;
-    no_t!();
-    /// # Safety
-    /// `Cond::bin`'s contract.
-    unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            Self::slow(v1, v2)
-        }
-    }
-    /// # Safety
-    /// `Cond::str4`'s contract.
-    unsafe fn str4(v1: StringData, up: *const u8, lo: *const u8, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            if is_null(v2) && !is_null(v1) {
-                return false;
-            }
-            if v1.size == 0 && !is_null(v2) {
-                return true;
-            }
-            search_case_fold(v2, up, lo, v1.size) != v2.size
-        }
-    }
     /// # Safety
     /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
@@ -750,26 +531,6 @@ impl LikeIns {
 }
 impl Cond for LikeIns {
     const DESC: &'static [u8] = Self::D;
-    no_t!();
-    /// # Safety
-    /// `Cond::bin`'s contract.
-    unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            Self::slow(v1, v2)
-        }
-    }
-    /// # Safety
-    /// `Cond::str4`'s contract.
-    unsafe fn str4(v1: StringData, up: *const u8, lo: *const u8, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            if is_null(v2) || is_null(v1) {
-                return is_null(v2) && is_null(v1);
-            }
-            string_like_ins(v2, cstr(lo), cstr(up))
-        }
-    }
     /// # Safety
     /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
@@ -804,26 +565,6 @@ macro_rules! affix_ins {
         }
         impl Cond for $name {
             const DESC: &'static [u8] = Self::D;
-            no_t!();
-            /// # Safety
-            /// `Cond::bin`'s contract.
-            unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-                // SAFETY: `Cond`'s contract (see `# Safety`).
-                unsafe {
-                    Self::slow(v1, v2)
-                }
-            }
-            /// # Safety
-            /// `Cond::str4`'s contract.
-            unsafe fn str4(v1: StringData, up: *const u8, lo: *const u8, v2: StringData) -> bool {
-                // SAFETY: `Cond`'s contract (see `# Safety`).
-                unsafe {
-                    if is_null(v2) && !is_null(v1) {
-                        return false;
-                    }
-                    v1.size <= v2.size && equal_case_fold($cut(v2, v1.size), up, lo)
-                }
-            }
             /// # Safety
             /// `Cond::mixed`'s contract.
             unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
@@ -857,26 +598,6 @@ impl EqualIns {
 }
 impl Cond for EqualIns {
     const DESC: &'static [u8] = Self::D;
-    no_t!();
-    /// # Safety
-    /// `Cond::bin`'s contract.
-    unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            Self::slow(v1, v2)
-        }
-    }
-    /// # Safety
-    /// `Cond::str4`'s contract.
-    unsafe fn str4(v1: StringData, up: *const u8, lo: *const u8, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            if is_null(v1) != is_null(v2) {
-                return false;
-            }
-            v1.size == v2.size && equal_case_fold(v2, up, lo)
-        }
-    }
     /// # Safety
     /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {
@@ -896,45 +617,9 @@ impl Cond for EqualIns {
     }
 }
 impl NotEqualIns {
-    /// # Safety
-    /// `v1` and `v2` are each null with size 0, or a readable byte range.
-    pub(crate) unsafe fn slow(v1: StringData, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            if is_null(v1) != is_null(v2) {
-                return true;
-            }
-            if v1.size != v2.size {
-                return true;
-            }
-            let up = CaseMapped::new(v1, true);
-            let lo = CaseMapped::new(v1, false);
-            !equal_case_fold(v2, up.c_str(), lo.c_str())
-        }
-    }
 }
 impl Cond for NotEqualIns {
     const DESC: &'static [u8] = Self::D;
-    no_t!();
-    /// # Safety
-    /// `Cond::bin`'s contract.
-    unsafe fn bin(v1: StringData, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            Self::slow(v1, v2)
-        }
-    }
-    /// # Safety
-    /// `Cond::str4`'s contract.
-    unsafe fn str4(v1: StringData, up: *const u8, lo: *const u8, v2: StringData) -> bool {
-        // SAFETY: `Cond`'s contract (see `# Safety`).
-        unsafe {
-            if is_null(v1) != is_null(v2) {
-                return true;
-            }
-            v1.size != v2.size || !equal_case_fold(v2, up, lo)
-        }
-    }
     /// # Safety
     /// `Cond::mixed`'s contract.
     unsafe fn mixed(m1: &Mixed, m2: &Mixed) -> bool {

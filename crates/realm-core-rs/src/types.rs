@@ -327,6 +327,13 @@ impl From<StringData> for Mixed {
     }
 }
 
+impl Mixed {
+    /// A text, or null.
+    pub(crate) fn of_text(text: Option<&[u8]>) -> Self {
+        text.map_or(Mixed::NULL, |text| StringData::of(text).into())
+    }
+}
+
 impl From<ObjLink> for Mixed {
     /// `Mixed(ObjLink)`: null for a null link.
     fn from(link: ObjLink) -> Self {

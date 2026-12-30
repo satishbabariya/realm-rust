@@ -271,6 +271,14 @@ pub extern "C" fn search_index_type(t: &Table, col_key: i64) -> i32 {
     }
 }
 
+impl Table {
+    /// `get_string_index(column)->is_fulltext_index()`. Throws if the table does not have the column.
+    pub(crate) fn has_fulltext_index(&self, col_key: i64) -> bool {
+        self.check_column(col_key); // Throws
+        search_index_type(self, col_key) == INDEX_FULLTEXT
+    }
+}
+
 /// `SearchIndex* Table::get_search_index(ColKey) const noexcept`
 pub fn get_search_index(t: &Table, col_key: i64) -> *mut u8 {
     t.check_column(col_key); // Throws

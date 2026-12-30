@@ -20,10 +20,6 @@ use crate::query_expression::{
 };
 use crate::obj::Obj;
 use crate::query::q::{qp, query_copy_c1, query_d1};
-use crate::query::q_exec::{
-    eval_object as query_eval_object, get_description_state as query_get_description,
-    init as query_init,
-};
 use crate::serializer::get_variable_name as state_get_variable_name;
 
 // ---------------------------------------------------------------------------
@@ -316,14 +312,14 @@ pub(crate) unsafe fn sqc_evaluate(this: *mut u8, index: *mut u8, dest: *mut u8) 
         let lm = sqc_lm(this);
         let links = get_links(lm, idx_row(index));
         if rd::<u8>(this, SQC_INIT) == 0 {
-            query_init(this.add(SQC_QUERY));
+            drop((*qp(this.add(SQC_QUERY))).init());
             wr::<u8>(this, SQC_INIT, 1);
         }
         let mut count: usize = 0;
         for i in 0..links.0.len() {
             let t = lm_target_table(lm);
             let o = LocalObj::get(arrow(&t), key_at(&links, i));
-            count += query_eval_object(this.add(SQC_QUERY), o.ptr().cast()) as usize;
+            count += (*qp(this.add(SQC_QUERY))).matches(&*o.ptr().cast::<Obj>()) as usize;
         }
         // destination = Value<int64_t>(count)
         let mut v = LocalVb::new();
@@ -404,7 +400,7 @@ pub(crate) unsafe fn sqc_description(ret: *mut u8, this: *const u8, state: *mut 
         let list = &mut *(state.add(L::SerialisationState_subquery_prefix_list) as *mut CxxVec<32>);
         string_vec_push(list, s_bytes(var_name.ptr()));
         let mut qd = LocalString::new();
-        query_get_description(qd.ptr(), this.add(SQC_QUERY), state);
+        std_string_from_bytes(qd.ptr(), &(*qp(this.add(SQC_QUERY))).describe(&mut *state.cast()));
         let gq = StringGuard(qd.ptr());
         // "SUBQUERY(" + target: reserve, then both appends.
         let mut a = LocalString::new();
