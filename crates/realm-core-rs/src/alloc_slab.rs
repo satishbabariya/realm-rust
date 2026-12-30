@@ -24,9 +24,7 @@ use std::sync::Arc;
 
 use crate::error::noexcept;
 use crate::array::{ArrayCell, LocalArray, MemRef};
-use crate::abi::layout as L;
-use crate::alloc::{Allocator, AllocatorKind, SECTION_SIZE};
-use crate::char_buffer::CharArray;
+use crate::alloc::{Allocator, AllocatorKind, RefTranslation, SECTION_SIZE};
 use crate::error::attempt;
 use crate::db::WriteMonitor;
 use crate::file::{file_sync, prealloc, File};
@@ -41,6 +39,7 @@ mod attach;
 mod blocks;
 mod header;
 mod mapping;
+mod memory;
 
 pub(crate) use attach::Config;
 pub(crate) use header::{Header, StreamingFooter};
@@ -59,27 +58,25 @@ fn align_to_section(size: usize) -> usize {
 }
 
 /// `SlabAlloc::AttachMode`
-#[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AttachMode {
-    None = L::SlabAlloc_attach_None,
-    /// A buffer that this frees.
-    OwnedBuffer = L::SlabAlloc_attach_OwnedBuffer,
-    SharedFile = L::SlabAlloc_attach_SharedFile,
-    UnsharedFile = L::SlabAlloc_attach_UnsharedFile,
+    None,
+    /// Only new nodes, without a file.
+    Empty,
+    SharedFile,
+    UnsharedFile,
     /// A file in memory.
-    Heap = L::SlabAlloc_attach_Heap,
+    Heap,
 }
 
 /// `SlabAlloc::FreeSpaceState`
-#[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FreeSpace {
-    Clean = L::SlabAlloc_free_space_Clean,
+    Clean,
     /// There are changes since the last commit.
-    Dirty = L::SlabAlloc_free_space_Dirty,
+    Dirty,
     /// Memory ran out, so that not all free space is known.
-    Invalid = L::SlabAlloc_free_space_Invalid,
+    Invalid,
 }
 
 /// A part of the file: `std::pair<const ref_type, size_t>`.
@@ -204,6 +201,8 @@ pub struct SlabAlloc {
     /// Finds out that two threads allocate or free nodes.
     changes: RaceDetector,
     mappings: Member<MapEntry>,
+    /// The table that `translate` uses. It can have more entries than the size says.
+    translations: Member<RefTranslation>,
     translation_table_size: Cell<usize>,
     /// Changes when a mapping is replaced, so that all addresses in it are out of date.
     mapping_version: AtomicU64,
@@ -244,6 +243,7 @@ impl Drop for SlabAlloc {
             self.slabs.free();
             self.old_translations.free();
             self.old_mappings.free();
+            self.translations.free();
             (*self.file.get()).close(); // Its `Drop` finds it closed.
             self.mappings.free();
         })
@@ -267,6 +267,7 @@ impl SlabAlloc {
             config: Cell::new(Config::DEFAULT),
             changes: RaceDetector::new(),
             mappings: Member::new(),
+            translations: Member::new(),
             translation_table_size: Cell::new(0),
             mapping_version: AtomicU64::new(1),
             youngest_live_version: Cell::new(1),
@@ -555,17 +556,13 @@ impl SlabAlloc {
     /// # Safety
     /// No node is used after this.
     unsafe fn detach_from(&self, keep_file_open: bool) {
-        drop(self.replace_translations(None));
+        drop(self.replace_translations(Vec::new()));
         self.translation_table_size.set(0);
         self.set_read_only(true);
         // SAFETY: same contract.
         unsafe { self.purge_old_mappings(u64::MAX, 0) };
         match self.attach_mode.get() {
-            AttachMode::None => {}
-            AttachMode::OwnedBuffer => {
-                // SAFETY: the buffer is null or from `new char[]`, and this owns it.
-                drop(unsafe { CharArray::from_raw(self.data.replace(null_mut())) });
-            }
+            AttachMode::None | AttachMode::Empty => {}
             AttachMode::SharedFile | AttachMode::UnsharedFile => {
                 self.data.set(null_mut());
                 self.mappings.clear();

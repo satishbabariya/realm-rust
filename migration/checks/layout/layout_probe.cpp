@@ -485,8 +485,6 @@ int main()
             std::printf("pub const Group_s_free_version_ndx: usize = %zu;\n", Group::s_free_version_ndx);
             std::printf("pub const Group_s_version_ndx: usize = %zu;\n", Group::s_version_ndx);
             std::printf("pub const Group_s_evacuation_point_ndx: usize = %zu;\n", Group::s_evacuation_point_ndx);
-            std::printf("pub const SlabAlloc_attach_Heap: i32 = %d;\n", int(SlabAlloc::attach_Heap));
-            std::printf("pub const SlabAlloc_attach_SharedFile: i32 = %d;\n", int(SlabAlloc::attach_SharedFile));
             std::printf("pub const SlabAlloc_flags_SelectBit: u8 = %d;\n", int(SlabAlloc::flags_SelectBit));
             std::printf("pub const SlabAlloc_Header_SIZE: usize = %zu;\n", sizeof(SlabAlloc::Header));
             std::printf("pub const SlabAlloc_Header_m_top_ref: usize = %zu;\n", offsetof(SlabAlloc::Header, m_top_ref));
@@ -494,12 +492,6 @@ int main()
                         offsetof(SlabAlloc::Header, m_file_format));
             std::printf("pub const SlabAlloc_Header_m_flags: usize = %zu;\n", offsetof(SlabAlloc::Header, m_flags));
             // unit 84: alloc_slab.cpp
-            std::printf("pub const SlabAlloc_attach_None: i32 = %d;\n", int(SlabAlloc::attach_None));
-            std::printf("pub const SlabAlloc_attach_OwnedBuffer: i32 = %d;\n", int(SlabAlloc::attach_OwnedBuffer));
-            std::printf("pub const SlabAlloc_attach_UnsharedFile: i32 = %d;\n", int(SlabAlloc::attach_UnsharedFile));
-            std::printf("pub const SlabAlloc_free_space_Clean: i32 = %d;\n", int(SlabAlloc::free_space_Clean));
-            std::printf("pub const SlabAlloc_free_space_Dirty: i32 = %d;\n", int(SlabAlloc::free_space_Dirty));
-            std::printf("pub const SlabAlloc_free_space_Invalid: i32 = %d;\n", int(SlabAlloc::free_space_Invalid));
             std::printf("pub const SlabAlloc_minimal_alloc: usize = %d;\n", int(SlabAlloc::minimal_alloc));
             std::printf("pub const SlabAlloc_maximal_alloc: usize = %d;\n", int(SlabAlloc::maximal_alloc));
             std::printf("pub const SlabAlloc_FreeBlock_SIZE: usize = %zu;\n", sizeof(SlabAlloc::FreeBlock));

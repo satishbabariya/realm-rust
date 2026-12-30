@@ -4,21 +4,17 @@
 //! Other threads read the table without a lock, so a table that is replaced is kept until no transaction
 //! can use it. All else here is protected by the mapping mutex, once more than one thread uses the file.
 
-use core::mem::ManuallyDrop;
-use core::ops::Deref;
-use core::ptr::{null_mut, NonNull};
-use core::slice;
+use core::ptr::null_mut;
 use core::sync::atomic::Ordering;
 
 use super::blocks::Slab;
+use super::memory::Memory;
 use super::{align_to_section, section_index, SlabAlloc};
 use std::sync::{Arc, PoisonError};
 
 use crate::abi::layout as L;
 use crate::throw::throw_bad_alloc;
 use crate::alloc::{RefTranslation, SECTION_SIZE};
-use crate::char_buffer::CharArray;
-use crate::cxx::operator_new_array;
 use crate::db::WriteMonitor;
 use crate::file::{mapbase_map, mapbase_try_reserve, page_size, MapBase};
 
@@ -51,12 +47,12 @@ pub(super) struct OldMapping {
 /// `SlabAlloc::OldRefTranslation`: a table that transactions can still use.
 pub(super) struct OldRefTranslation {
     replaced_at_version: u64,
-    _translations: Option<Translations>,
+    _translations: Vec<RefTranslation>,
 }
 
 /// `SlabAlloc::MemBuffer`: a section of a file that is only in memory.
 pub(super) struct MemBuffer {
-    addr: CharArray,
+    addr: Memory,
     size: usize,
     start_ref: usize,
 }
@@ -64,62 +60,13 @@ pub(super) struct MemBuffer {
 impl MemBuffer {
     /// A whole section.
     fn new(start_ref: usize) -> Self {
-        MemBuffer { addr: CharArray::uninit(SECTION_SIZE), size: SECTION_SIZE, start_ref } // Throws
+        MemBuffer { addr: Memory::new(SECTION_SIZE), size: SECTION_SIZE, start_ref } // Throws
     }
 }
 
-/// `std::unique_ptr<RefTranslation[]>`: a table from `new RefTranslation[n]`, which has its length in the
-/// 8 bytes before it.
-#[repr(transparent)]
-pub(super) struct Translations(NonNull<RefTranslation>);
-
-/// The size of the length.
-const COOKIE_SIZE: usize = size_of::<usize>();
-
-impl Translations {
-    pub(super) fn new(len: usize) -> Self {
-        // SAFETY: the array has room for the length and the entries.
-        unsafe {
-            let block = operator_new_array(len * size_of::<RefTranslation>() + COOKIE_SIZE); // Throws
-            block.cast::<usize>().write(len);
-            let first = block.add(COOKIE_SIZE).cast::<RefTranslation>();
-            (0..len).for_each(|ndx| first.add(ndx).write(RefTranslation::new(null_mut())));
-            Translations(NonNull::new_unchecked(first))
-        }
-    }
-
-    /// The start of the array, and its length.
-    fn block(&self) -> (*mut u8, usize) {
-        // SAFETY: the length is there.
-        unsafe {
-            let block = self.0.as_ptr().cast::<u8>().sub(COOKIE_SIZE);
-            (block, block.cast::<usize>().read())
-        }
-    }
-
-    fn into_raw(self) -> *mut RefTranslation {
-        ManuallyDrop::new(self).0.as_ptr()
-    }
-}
-
-impl Deref for Translations {
-    type Target = [RefTranslation];
-    fn deref(&self) -> &[RefTranslation] {
-        // SAFETY: this owns the entries, which are initialized.
-        unsafe { slice::from_raw_parts(self.0.as_ptr(), self.block().1) }
-    }
-}
-
-impl Drop for Translations {
-    fn drop(&mut self) {
-        extern "C" {
-            #[link_name = "_ZdaPvm"]
-            fn operator_delete_array(array: *mut u8, size: usize);
-        }
-        let (block, len) = self.block();
-        // SAFETY: this owns the array, which has this size.
-        unsafe { operator_delete_array(block, len * size_of::<RefTranslation>() + COOKIE_SIZE) }
-    }
+/// A table with this number of empty entries.
+fn new_table(len: usize) -> Vec<RefTranslation> {
+    (0..len).map(|_| RefTranslation::new(null_mut())).collect()
 }
 
 /// Calls `f` with the start and the size of each section from `first` on, of a file with this size.
@@ -131,42 +78,33 @@ fn sections(first: usize, file_size: usize) -> impl ExactSizeIterator<Item = (us
 }
 
 impl SlabAlloc {
-    /// Makes this the table that `translate` uses, and returns the old one, which other threads can still
-    /// use.
-    pub(super) fn replace_translations(&self, new: Option<Translations>) -> Option<Translations> {
-        let new = new.map_or(null_mut(), Translations::into_raw);
-        let old = self.base.ref_translations().swap(new, Ordering::SeqCst);
-        // SAFETY: the allocator owned the table.
-        NonNull::new(old).map(Translations)
-    }
-
-    /// Calls `f` with the table that `translate` uses, which `f` must not replace.
-    fn with_translations<R>(&self, f: impl FnOnce(&[RefTranslation]) -> R) -> R {
-        let table = NonNull::new(self.base.ref_translations().load(Ordering::SeqCst)).map(Translations);
-        // The allocator still owns the table.
-        f(table.map(ManuallyDrop::new).as_ref().map_or(&[], |table| table)) // Throws
+    /// Makes this the table that `translate` uses, or none if it is empty. Returns the old one, which other threads can
+    /// still use.
+    pub(super) fn replace_translations(&self, new: Vec<RefTranslation>) -> Vec<RefTranslation> {
+        // The entries stay in place when the vector moves.
+        let first = if new.is_empty() { null_mut() } else { new.as_ptr().cast_mut() };
+        self.base.ref_translations().store(first, Ordering::SeqCst);
+        self.translations.replace(new)
     }
 
     /// Makes a table with one entry the current one.
     pub(super) fn set_single_translation(&self, addr: *mut u8, size: usize) {
         self.translation_table_size.set(1);
-        let table = Translations::new(1); // Throws
+        let table = new_table(1); // Throws
         table[0].mapping_addr.set(addr);
         table[0].lowest_possible_xover_offset.store(size, Ordering::Relaxed);
-        drop(self.replace_translations(Some(table)));
+        drop(self.replace_translations(table));
     }
 
     /// `extend_fast_mapping_with_slab(address)`: adds an entry for the slab that was added last.
     pub(super) fn extend_translations_with_slab(&self, addr: *mut u8) {
         let size = self.translation_table_size.get() + 1;
-        let new = Translations::new(size); // Throws
-        self.with_translations(|old| {
-            new[..size - 1].iter().zip(old).for_each(|(new, old)| new.assign(old));
-        });
+        let new = new_table(size); // Throws
+        new[..size - 1].iter().zip(self.translations.take().iter()).for_each(|(new, old)| new.assign(old));
         new[size - 1].mapping_addr.set(addr);
         new[size - 1].lowest_possible_xover_offset.store(SECTION_SIZE, Ordering::Relaxed);
         let replaced_at_version = self.youngest_live_version.get();
-        let _translations = self.replace_translations(Some(new));
+        let _translations = self.replace_translations(new);
         self.old_translations.push(OldRefTranslation { replaced_at_version, _translations });
         self.translation_table_size.set(size);
     }
@@ -195,7 +133,7 @@ impl SlabAlloc {
         let old_size = self.translation_table_size.get();
         let size = num_sections + num_slabs;
         if !requires_new_translation && old_size >= size {
-            self.with_translations(|table| fill(table, old_num_sections));
+            fill(&self.translations.take(), old_num_sections);
             // Threads that load the pointer after this see the new entries.
             let table = self.base.ref_translations();
             table.store(table.load(Ordering::SeqCst), Ordering::SeqCst);
@@ -205,10 +143,10 @@ impl SlabAlloc {
         if old_size != 0 {
             old_translations.reserve(1);
         }
-        let new = Translations::new(size); // Throws
+        let new = new_table(size); // Throws
         fill(&new, 0);
         self.translation_table_size.set(size);
-        let translations = self.replace_translations(Some(new));
+        let translations = self.replace_translations(new);
         if old_size != 0 {
             let replaced_at_version = self.youngest_live_version.get();
             old_translations.push(OldRefTranslation {

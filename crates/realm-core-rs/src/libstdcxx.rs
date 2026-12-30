@@ -44,12 +44,6 @@ impl StdString {
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
 
-    /// The string's bytes, without the terminating NUL.
-    pub(crate) fn as_bytes_mut(&mut self) -> &mut [u8] {
-        // SAFETY: as in `as_bytes`; `&mut self` makes the access unique.
-        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
-    }
-
     /// `c_str()`: ends at the first NUL.
     pub(crate) fn c_str(&self) -> &CStr {
         // SAFETY: a NUL follows the bytes, and `self` borrows them.
@@ -241,12 +235,6 @@ impl StdString {
         self.assign(src.as_bytes()); // Throws
     }
 
-    /// `clear()`: keeps the buffer.
-    pub(crate) fn clear(&mut self) {
-        // SAFETY: no byte is needed.
-        unsafe { self.set_len(0) }
-    }
-
     /// `reserve(capacity)`.
     pub(crate) fn reserve(&mut self, capacity: usize) {
         if capacity > self.capacity() {
@@ -258,34 +246,6 @@ impl StdString {
                 self.set_len(self.len);
             }
         }
-    }
-
-    /// `resize(len, c)`.
-    pub(crate) fn resize(&mut self, len: usize, c: u8) {
-        let old_len = self.len;
-        self.reserve(len); // Throws
-        // SAFETY: the buffer has room for `len` bytes, and the new ones are written.
-        unsafe {
-            if len > old_len {
-                self.ptr.add(old_len).write_bytes(c, len - old_len);
-            }
-            self.set_len(len);
-        }
-    }
-
-    /// `= std::move(src)`: takes a heap buffer, and gives `src` the old one if that is on the
-    /// heap too. A local buffer is copied. `src` is left empty.
-    pub(crate) fn move_assign(&mut self, src: &mut StdString) {
-        if src.is_local() {
-            self.assign(src.as_bytes());
-        } else if self.is_local() {
-            // SAFETY: the local buffer needs no destructor.
-            unsafe { Self::move_construct(self, src) }
-        } else {
-            // Neither string points to itself.
-            core::mem::swap(self, src);
-        }
-        src.clear();
     }
 }
 

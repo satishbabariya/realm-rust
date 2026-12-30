@@ -11,9 +11,7 @@ use crate::error::noexcept;
 
 use crate::abi::layout as L;
 use crate::base64;
-use crate::cxx::{with_string, StdStringObj};
 use crate::dictionary::json::nested_to_json;
-use crate::libstdcxx::StdString;
 use crate::obj::Obj;
 use crate::serializer::timestamp_text;
 use crate::table::objects::{
@@ -64,39 +62,20 @@ fn find_escape(text: &[u8]) -> Option<(usize, u8)> {
     })
 }
 
-/// `out_string(out, std::string str)`: at each escape, writes the text before it from a new
-/// string, and assigns the text after it to `str`.
-fn out_string(out: &mut OStream, text: &[u8]) {
-    with_string(text, |rest: &mut StdString| {
-        while let Some((pos, escape)) = find_escape(rest.as_bytes()) {
-            with_string(&rest.as_bytes()[..pos], |head| {
-                out.write(head.as_bytes()).put(b'\\').put(escape); // Throws
-            });
-            let mut tail = StdStringObj::new();
-            // SAFETY: the guard has room for the string, and stays in place.
-            unsafe {
-                tail.construct(|tail| StdString::construct_from(tail.cast(), &rest.as_bytes()[pos + 1..])); // Throws
-            }
-            rest.move_assign(tail.string());
-        }
-        out.write(rest.as_bytes()); // Throws
-    })
+/// `out_string(out, text)`
+fn out_string(out: &mut OStream, mut text: &[u8]) {
+    while let Some((pos, escape)) = find_escape(text) {
+        out.write(&text[..pos]).put(b'\\').put(escape); // Throws
+        text = &text[pos + 1..];
+    }
+    out.write(text); // Throws
 }
 
 /// `out_binary(out, bin)`
 fn out_binary(out: &mut OStream, data: &[u8]) {
-    with_string(b"", |encoded| {
-        encoded.resize(4 * data.len().div_ceil(3), 0); // Throws
-        base64::encode(data, encoded.as_bytes_mut());
-        out.write(encoded.as_bytes()); // Throws
-    })
-}
-
-/// `out << text`, where `text` is the result of a `to_string()`.
-fn out_temporary(out: &mut OStream, text: &[u8]) {
-    with_string(text, |text| {
-        out.write(text.as_bytes()); // Throws
-    })
+    let mut encoded = vec![0; 4 * data.len().div_ceil(3)];
+    base64::encode(data, &mut encoded);
+    out.write(&encoded); // Throws
 }
 
 /// `out << timestamp`
@@ -143,9 +122,15 @@ fn write_json(out: &mut OStream, value: Mixed) {
                 Mixed::String(value) => out_string(out, value),       // Throws
                 Mixed::Binary(value) => out_binary(out, value),       // Throws
                 Mixed::Timestamp(value) => out_timestamp(out, &value), // Throws
-                Mixed::Decimal(value) => out_temporary(out, value.to_text().as_bytes()), // Throws
-                Mixed::ObjectId(value) => out_temporary(out, &value.format()), // Throws
-                Mixed::Uuid(value) => out_temporary(out, &value.format()), // Throws
+                Mixed::Decimal(value) => {
+                    out.write(value.to_text().as_bytes()); // Throws
+                }
+                Mixed::ObjectId(value) => {
+                    out.write(&value.format()); // Throws
+                }
+                Mixed::Uuid(value) => {
+                    out.write(&value.format()); // Throws
+                }
                 Mixed::TypedLink(link) => out_link(out, link),        // Throws
                 _ => {}
             }
@@ -190,12 +175,12 @@ fn write_xjson(out: &mut OStream, value: Mixed) {
         }
         Mixed::Decimal(value) => {
             out.write(b"{\"$numberDecimal\": \""); // Throws
-            out_temporary(out, value.to_text().as_bytes()); // Throws
+            out.write(value.to_text().as_bytes()); // Throws
             out.write(b"\"}"); // Throws
         }
         Mixed::ObjectId(value) => {
             out.write(b"{\"$oid\": \""); // Throws
-            out_temporary(out, &value.format()); // Throws
+            out.write(&value.format()); // Throws
             out.write(b"\"}"); // Throws
         }
         Mixed::Uuid(value) => {

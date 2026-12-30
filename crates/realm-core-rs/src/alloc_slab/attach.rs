@@ -211,7 +211,7 @@ impl SlabAlloc {
 
     /// `attach_empty()`: for new nodes only. Nothing may be attached.
     pub(crate) fn attach_empty(&self) {
-        self.attach_mode.set(AttachMode::OwnedBuffer);
+        self.attach_mode.set(AttachMode::Empty);
         self.data.set(null_mut());
         self.set_baseline(align_to_section(HEADER_SIZE));
         self.set_single_translation(null_mut(), 0); // Throws

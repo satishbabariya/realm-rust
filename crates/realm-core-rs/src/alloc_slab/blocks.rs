@@ -7,9 +7,9 @@
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use super::memory::Memory;
 use super::{align_to_section, SlabAlloc};
 use crate::abi::layout as L;
-use crate::char_buffer::CharArray;
 use crate::cxx::OnDrop;
 use crate::rb_tree::Cursor;
 use crate::throw::{throw_format, Class};
@@ -25,14 +25,14 @@ static TOTAL_SLAB_SIZE: AtomicUsize = AtomicUsize::new(0);
 pub struct Slab {
     /// The ref after the last one in the slab.
     pub(super) ref_end: usize,
-    addr: CharArray,
+    addr: Memory,
     size: usize,
 }
 
 impl Slab {
     fn new(ref_end: usize, size: usize) -> Self {
         TOTAL_SLAB_SIZE.fetch_add(size, Ordering::Relaxed);
-        Slab { ref_end, addr: CharArray::uninit(size), size } // Throws
+        Slab { ref_end, addr: Memory::new(size), size } // Throws
     }
 
     pub(super) fn addr(&self) -> *mut u8 {

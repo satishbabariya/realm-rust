@@ -8028,6 +8028,15 @@ the accessors are for. After that, `init_from_ref`, `BTree::at`, `Cluster::at` a
 - `Timestamp` is never null. A place that can have none has an `Option<Timestamp>`.
 - `realm_value_t` is a type of its own in `c_api/conversion.rs`, and only that file reads its union.
 
+## The table of `translate` is a vector
+
+Other threads read the table with the addresses of the sections without a lock. `SlabAlloc` has it as a `Vec`, and an atomic pointer to its
+first entry for `translate`. A vector can move without moving its entries, so a table that is replaced goes to the list of old ones,
+and what a thread has read stays valid.
+
+- `free_extra_slabs` makes only `translation_table_size` smaller. The vector then has more entries than the size says, as in C++.
+- The memory for new nodes is not initialized. `Memory::new` throws if there is none, where a plain `Vec` would stop the process.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of
