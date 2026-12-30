@@ -17,7 +17,7 @@ use super::object_changeset::ObjectChangeSet;
 use super::results::access::results_is_in_table_order;
 use super::results::helpers::table_view_from_query;
 use super::results::ops::results_get_query;
-use super::results::{R_COLLECTION, R_ORDERING, R_REALM};
+use super::results::rp;
 use super::shared_realm::RealmRef;
 use crate::abi::layout as L;
 use crate::db::txn::TransactionRef;
@@ -26,7 +26,6 @@ use crate::abi::array::vtable_fn;
 use crate::obj::{table_get_class_name, Obj, NULL_KEY};
 use crate::query::q::{has_conditions, qp, query_d1, table, table_valid};
 use crate::query::q_exec::{get_description_safe, sync_view_if_needed};
-use crate::shared_ptr::SharedPtr;
 use crate::sort_descriptor::ordering_copy_c1;
 use crate::table::{table_versions_eq, Table, TableVersion};
 use crate::table_view::{table_view_import_c1, DescriptorOrdering, TableView};
@@ -380,7 +379,7 @@ struct QuerySource {
 /// `results` must be a `Results`, during `'a`, whose realm is not closed.
 unsafe fn realm_and_ordering<'a>(results: *const u8) -> (&'a RealmRef, &'a DescriptorOrdering) {
     // SAFETY: same contract.
-    unsafe { (RealmRef::of(&*results.add(R_REALM).cast()), &*results.add(R_ORDERING).cast()) }
+    unsafe { (RealmRef::of(&(*rp(results)).realm), &(*rp(results)).ordering) }
 }
 
 /// `std::make_shared<ResultsNotifier>(results)`
@@ -525,7 +524,7 @@ pub(super) unsafe fn list_results_notifier(results: *mut u8) -> Arc<Notifier> {
     // SAFETY: same contract.
     let (realm, ordering) = unsafe { realm_and_ordering(results) };
     // SAFETY: same contract.
-    let list = unsafe { CollectionRef::new((*results.add(R_COLLECTION).cast::<SharedPtr>()).clone()) };
+    let list = unsafe { CollectionRef::new((*rp(results)).collection.clone()) };
     let (sort_order, distinct) = ordering.sort_and_distinct();
     let suffix = match sort_order {
         Some(true) => " sorted ascending",

@@ -1,21 +1,12 @@
 //! `object-store/results.cpp`: `Results`, a lazily evaluated view over a
 //! table, a query, a `TableView` or a collection.
 //!
-//! `Results` keeps its C++ layout (0x2d0 bytes), since C++ code, the C API and
-//! the probe construct, move and destroy it:
+//! `Results` is the Rust struct below. Only Rust code builds, copies, moves
+//! and destroys it: the C API handle `realm_results` holds one, and no C++
+//! code reads its fields. C++ has an `m_object_schema` cache here as well;
+//! nothing in the port fills it, so the struct has no such field.
 //!
-//! * `m_realm` (`shared_ptr<Realm>`) at 0, `m_object_schema` (an atomic
-//!   pointer) at 0x10, `m_query` at 0x18, `m_table` (`ConstTableRef`) at 0xa0,
-//!   `m_table_view` at 0xb0, `m_descriptor_ordering` at 0x230,
-//!   `m_collection` (`shared_ptr<CollectionBase>`) at 0x270, `m_list_indices`
-//!   (`optional<vector<size_t>>`, engaged flag at 0x298) at 0x280,
-//!   `m_notifier` (in the first word an `Option<NotifierHandle>`) at
-//!   0x2a0, `m_mode` at 0x2b0, `m_update_policy` at 0x2b4,
-//!   `m_last_collection_content_version` at 0x2b8, `m_table_iterator`
-//!   (`unique_ptr<Table::Iterator>`) at 0x2c0 and `m_mutex` (a
-//!   `unique_ptr<std::mutex>`, set only for frozen Realms) at 0x2c8.
-//!
-//! The pieces: `results/core.rs` (construction, copy, move, destruction),
+//! The pieces: `results/core_impl.rs` (construction, copy, move, destruction),
 //! `results/access.rs` (size, element access and the `get`/`first`/`last`
 //! templates), `results/ops.rs` (sort, distinct, filter, snapshot, freeze,
 //! notifications) and `results/aggregate.rs`.
@@ -43,33 +34,71 @@ pub(crate) use ops::{
 };
 
 use super::collection_notifier::{Notifier, NotifierHandle};
+use core::mem::offset_of;
 use helpers::{f, rd};
-use std::sync::Arc;
 use crate::abi::layout as L;
+use std::sync::Arc;
+use crate::libstdcxx::StdVec;
+use crate::query::q::Query;
+use crate::shared_ptr::SharedPtr;
 use crate::table_ref::TableRefRepr;
+use crate::table_view::DescriptorOrdering;
+use crate::table_view::TableView;
 
 // ---------------------------------------------------------------------------
 // Layout
 // ---------------------------------------------------------------------------
 
-pub(crate) const R_REALM: usize = 0;
-pub(crate) const R_OBJECT_SCHEMA: usize = 0x10;
-pub(crate) const R_QUERY: usize = 0x18;
-pub(crate) const R_TABLE: usize = 0xa0;
-pub(crate) const R_TV: usize = 0xb0;
-pub(crate) const R_ORDERING: usize = 0x230;
-pub(crate) const R_COLLECTION: usize = 0x270;
-pub(crate) const R_LIST_INDICES: usize = 0x280;
-pub(crate) const R_LIST_INDICES_ENGAGED: usize = 0x298;
-pub(crate) const R_NOTIFIER: usize = 0x2a0;
-pub(crate) const R_MODE: usize = 0x2b0;
-pub(crate) const R_POLICY: usize = 0x2b4;
-pub(crate) const R_LAST_VERSION: usize = 0x2b8;
-pub(crate) const R_ITERATOR: usize = 0x2c0;
-pub(crate) const R_MUTEX: usize = 0x2c8;
-pub(crate) const R_SIZE: usize = 0x2d0;
-const _: () = assert!(R_QUERY + L::Query_SIZE == R_TABLE && R_TV + L::TableView_SIZE == R_ORDERING);
-const _: () = assert!(R_ORDERING + L::DescriptorOrdering_SIZE == R_COLLECTION);
+/// `realm::Results`, as an ordinary Rust struct. Only Rust code builds,
+/// reads and destroys it, so its layout is Rust's own (no C++ code sees it).
+#[repr(C)]
+pub(crate) struct Results {
+    /// `std::shared_ptr<Realm> m_realm`
+    pub(crate) realm: SharedPtr,
+    /// `Query m_query`
+    pub(crate) query: Query,
+    /// `ConstTableRef m_table`
+    pub(crate) table: TableRefRepr,
+    /// `TableView m_table_view`
+    pub(crate) table_view: TableView,
+    /// `DescriptorOrdering m_descriptor_ordering`
+    pub(crate) ordering: DescriptorOrdering,
+    /// `std::shared_ptr<CollectionBase> m_collection`
+    pub(crate) collection: SharedPtr,
+    /// `std::optional<std::vector<size_t>> m_list_indices`: the vector is
+    /// live while `list_indices_engaged` is set.
+    pub(crate) list_indices: StdVec<usize>,
+    pub(crate) list_indices_engaged: bool,
+    /// `CollectionNotifier::Handle m_notifier`
+    pub(crate) notifier: Option<NotifierHandle>,
+    /// `Mode m_mode`
+    pub(crate) mode: u32,
+    /// `UpdatePolicy m_update_policy`
+    pub(crate) policy: u32,
+    /// `uint_fast64_t m_last_collection_content_version`
+    pub(crate) last_version: u64,
+    /// `IteratorWrapper m_table_iterator`: an owned `Table::Iterator`, or null.
+    pub(crate) iterator: *mut u8,
+    /// `util::CheckedOptionalMutex m_mutex`: an owned `std::mutex`, set only for frozen Realms.
+    pub(crate) mutex: *mut u8,
+}
+const _: () = assert!(offset_of!(Results, list_indices_engaged) == offset_of!(Results, list_indices) + 0x18);
+
+/// A `Results*` as a pointer to its typed fields.
+#[inline]
+pub(crate) fn rp(r: *const u8) -> *mut Results {
+    r.cast_mut().cast()
+}
+
+/// The address of a field of the `Results` at `r`, as a byte pointer for
+/// the members that still take one. Used inside `unsafe` blocks whose
+/// callers guarantee that `r` points to a `Results`.
+macro_rules! field {
+    ($r:expr, $f:ident) => {
+        (&raw mut (*$crate::object_store::results::rp($r)).$f).cast::<u8>()
+    };
+}
+pub(crate) use field;
 
 /// `Results::Mode`
 pub(crate) const MODE_EMPTY: u32 = 0;
@@ -103,7 +132,7 @@ const MUTEX_SIZE: usize = 0x28;
 pub(crate) unsafe fn mode(r: *const u8) -> u32 {
     // SAFETY: the caller guarantees `r`.
     unsafe {
-        rd(r, R_MODE)
+        (*rp(r)).mode
     }
 }
 /// # Safety
@@ -113,7 +142,7 @@ pub(crate) unsafe fn mode(r: *const u8) -> u32 {
 pub(crate) unsafe fn set_mode(r: *mut u8, m: u32) {
     // SAFETY: the caller guarantees `r`.
     unsafe {
-        *f::<u32>(r, R_MODE) = m;
+        (*rp(r)).mode = m;
     }
 }
 /// # Safety
@@ -123,7 +152,7 @@ pub(crate) unsafe fn set_mode(r: *mut u8, m: u32) {
 pub(crate) unsafe fn policy(r: *const u8) -> u32 {
     // SAFETY: the caller guarantees `r`.
     unsafe {
-        rd(r, R_POLICY)
+        (*rp(r)).policy
     }
 }
 /// # Safety
@@ -133,7 +162,7 @@ pub(crate) unsafe fn policy(r: *const u8) -> u32 {
 pub(crate) unsafe fn realm(r: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees `r`.
     unsafe {
-        rd(r, R_REALM)
+        (*rp(r)).realm.0[0]
     }
 }
 /// # Safety
@@ -143,7 +172,7 @@ pub(crate) unsafe fn realm(r: *const u8) -> *mut u8 {
 pub(crate) unsafe fn collection(r: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees `r`.
     unsafe {
-        rd(r, R_COLLECTION)
+        (*rp(r)).collection.0[0]
     }
 }
 /// # Safety
@@ -153,7 +182,7 @@ pub(crate) unsafe fn collection(r: *const u8) -> *mut u8 {
 pub(crate) unsafe fn table_ref(r: *const u8) -> TableRefRepr {
     // SAFETY: the caller guarantees `r`.
     unsafe {
-        rd(r, R_TABLE)
+        (*rp(r)).table
     }
 }
 /// # Safety
@@ -163,7 +192,7 @@ pub(crate) unsafe fn table_ref(r: *const u8) -> TableRefRepr {
 pub(crate) unsafe fn has_list_indices(r: *const u8) -> bool {
     // SAFETY: the caller guarantees `r`.
     unsafe {
-        rd::<u8>(r, R_LIST_INDICES_ENGAGED) != 0
+        (*rp(r)).list_indices_engaged
     }
 }
 /// # Safety
@@ -172,7 +201,7 @@ pub(crate) unsafe fn has_list_indices(r: *const u8) -> bool {
 #[inline]
 pub(crate) unsafe fn notifier<'a>(r: *const u8) -> Option<&'a Arc<Notifier>> {
     // SAFETY: same contract. Null is `None`.
-    unsafe { &*r.add(R_NOTIFIER).cast::<Option<NotifierHandle>>() }.as_ref().map(NotifierHandle::notifier)
+    unsafe { &(*rp(r)).notifier }.as_ref().map(NotifierHandle::notifier)
 }
 
 /// Replaces the notifier.
@@ -182,5 +211,5 @@ pub(crate) unsafe fn notifier<'a>(r: *const u8) -> Option<&'a Arc<Notifier>> {
 /// `r` points to a live `Results`.
 pub(crate) unsafe fn set_notifier(r: *mut u8, notifier: Option<NotifierHandle>) {
     // SAFETY: same contract. The old one is dropped when nothing uses the member.
-    drop(unsafe { r.add(R_NOTIFIER).cast::<Option<NotifierHandle>>().replace(notifier) })
+    drop(unsafe { core::mem::replace(&mut (*rp(r)).notifier, notifier) })
 }

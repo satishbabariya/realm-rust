@@ -112,7 +112,7 @@ impl Drop for UPtr {
 unsafe fn own_ref(r: *const u8) -> TableRefRepr {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        crate::table::Table::from_ptr(const_table_ref_arrow(r.add(R_TABLE).cast())).own_ref()
+        crate::table::Table::from_ptr(const_table_ref_arrow(field!(r, table).cast())).own_ref()
     }
 }
 
@@ -140,18 +140,18 @@ pub unsafe fn results_do_get_query(ret: *mut u8, r: *const u8) -> *mut u8 {
                 if !list.0.is_null() {
                     query_ctor_obj_list(ret, own_ref(r), &mut list.0);
                 } else {
-                    query_copy(ret, r.add(R_QUERY));
+                    query_copy(ret, field!(r, query));
                 }
             }
             _ => {
-                if const_table_ref_bool(r.add(R_QUERY + L::Query_m_table).cast()) {
-                    query_copy(ret, r.add(R_QUERY));
-                } else if let Some(query) = TableView::from_ptr(r.add(R_TV)).query_ptr() {
+                if const_table_ref_bool((&raw mut (*rp(r)).query.table).cast::<u8>().cast()) {
+                    query_copy(ret, field!(r, query));
+                } else if let Some(query) = (*rp(r)).table_view.query_ptr() {
                     query_copy(ret, query);
                 } else {
                     // Query(m_table, std::make_unique<TableView>(m_table_view))
                     if policy(r) == POLICY_AUTO {
-                        TableView::from_ptr(r.add(R_TV)).sync_if_needed();
+                        (*rp(r)).table_view.sync_if_needed();
                     }
                     let p = operator_new(size_of::<TableView>());
                     {
@@ -163,7 +163,7 @@ pub unsafe fn results_do_get_query(ret: *mut u8, r: *const u8) -> *mut u8 {
                             }
                         }
                         let raw = Raw(p);
-                        table_view_copy(p, r.add(R_TV));
+                        table_view_copy(p, field!(r, table_view));
                         core::mem::forget(raw);
                     }
                     let mut tv = UPtr(p);
@@ -200,14 +200,14 @@ pub unsafe fn results_clear(r: *mut u8) {
         results_validate_write(r);
         results_ensure_up_to_date(r, EVALUATE_NORMAL);
         match mode(r) {
-            MODE_TABLE => table_clear(Table::from_ptr(const_table_ref_deref(r.add(R_TABLE).cast()).cast_mut())),
+            MODE_TABLE => table_clear(Table::from_ptr(const_table_ref_deref(field!(r, table).cast()).cast_mut())),
             MODE_QUERY | MODE_TABLE_VIEW => match policy(r) {
-                POLICY_AUTO => TableView::from_ptr(r.add(R_TV)).clear(),
+                POLICY_AUTO => (*rp(r)).table_view.clear(),
                 POLICY_ASYNC_ONLY | POLICY_NEVER => {
                     // A frozen Results' size() must not change: clear a copy.
                     let mut tv = MaybeUninit::<TableView>::uninit();
                     let tp = tv.as_mut_ptr().cast::<u8>();
-                    table_view_copy(tp, r.add(R_TV));
+                    table_view_copy(tp, field!(r, table_view));
                     struct Tv(*mut u8);
                     impl Drop for Tv {
                         fn drop(&mut self) {
@@ -263,8 +263,8 @@ unsafe fn derive(ret: *mut u8, r: *const u8, new_order: *mut u8) {
         ordering_move(pp, new_order);
         let _param = OrderingAt(pp);
         if mode(r) == MODE_COLLECTION {
-            let mut coll = Sp::copy_of(r.add(R_COLLECTION));
-            let mut realm = Sp::copy_of(r.add(R_REALM));
+            let mut coll = Sp::copy_of(field!(r, collection));
+            let mut realm = Sp::copy_of(field!(r, realm));
             results_collection_c1(ret, realm.ptr(), coll.ptr(), pp);
             drop(realm);
             drop(coll);
@@ -273,7 +273,7 @@ unsafe fn derive(ret: *mut u8, r: *const u8, new_order: *mut u8) {
             let qp = q.as_mut_ptr().cast::<u8>();
             results_do_get_query(qp, r);
             let q = QueryAt(qp);
-            let mut realm = Sp::copy_of(r.add(R_REALM));
+            let mut realm = Sp::copy_of(field!(r, realm));
             results_query_c1(ret, realm.ptr(), q.0, pp);
             drop(realm);
             drop(q);
@@ -290,7 +290,7 @@ unsafe fn copy_ordering(buf: &mut OrderingBuf, r: *const u8) -> OrderingAt {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let p = buf.as_mut_ptr().cast::<u8>();
-        ordering_copy(p, r.add(R_ORDERING));
+        ordering_copy(p, field!(r, ordering));
         OrderingAt(p)
     }
 }
@@ -342,7 +342,7 @@ pub unsafe fn results_apply_ordering(ret: *mut u8, r: *mut u8, ordering: *mut u8
 pub unsafe fn results_filter(ret: *mut u8, r: *const u8, q: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        if ordering_will_apply_limit(r.add(R_ORDERING)) {
+        if ordering_will_apply_limit(field!(r, ordering)) {
             crate::obj::throw_illegal_operation(b"Filtering a Results with a limit is not yet implemented");
         }
         let mut buf = OrderingBuf::uninit();
@@ -356,7 +356,7 @@ pub unsafe fn results_filter(ret: *mut u8, r: *const u8, q: *mut u8) -> *mut u8 
         let qp = query.as_mut_ptr().cast::<u8>();
         query_copy(qp, joined);
         let query = QueryAt(qp);
-        let mut realm = Sp::copy_of(r.add(R_REALM));
+        let mut realm = Sp::copy_of(field!(r, realm));
         results_query_c1(ret, realm.ptr(), query.0, ordering.0);
         drop(realm);
         drop(query);
@@ -386,16 +386,16 @@ pub unsafe fn results_snapshot_rvalue(ret: *mut u8, r: *mut u8) -> *mut u8 {
             let qp = q.as_mut_ptr().cast::<u8>();
             results_do_get_query(qp, r);
             let q = QueryAt(qp);
-            query_move_assign(r.add(R_QUERY), q.0);
+            query_move_assign(field!(r, query), q.0);
             drop(q);
-            if const_table_ref_bool(r.add(R_QUERY + L::Query_m_table).cast()) {
+            if const_table_ref_bool((&raw mut (*rp(r)).query.table).cast::<u8>().cast()) {
                 set_mode(r, MODE_QUERY);
             }
         }
         results_ensure_up_to_date(r, EVALUATE_SNAPSHOT);
         set_notifier(r, None);
         if is_object_type(results_do_get_type(r)) {
-            *f::<u32>(r, R_POLICY) = POLICY_NEVER;
+            (*rp(r)).policy = POLICY_NEVER;
         }
         results_move_c1(ret, r);
         ret
@@ -456,9 +456,8 @@ pub unsafe fn results_prepare_async(r: *mut u8, force: u32) {
             if !realm.can_deliver_notifications() {
                 return;
             }
-            let o = r.add(R_ORDERING);
-            if !const_table_ref_bool(r.add(R_QUERY + L::Query_m_table).cast())
-                && rd::<usize>(o, L::DescriptorOrdering_m_descriptors) == rd::<usize>(o, L::DescriptorOrdering_m_descriptors + 8)
+            if !const_table_ref_bool((&raw mut (*rp(r)).query.table).cast::<u8>().cast())
+                && (*rp(r)).ordering.len() == 0
             {
                 return;
             }
@@ -572,7 +571,7 @@ pub unsafe fn results_import_copy_into_realm(ret: *mut u8, r: *mut u8, target: *
                     }
                 }
                 let mut imported = QueryPtr(null_mut());
-                tr_import_query(&mut imported.0, Realm::from_ptr(target_realm).transaction().shared().get(), r.add(R_QUERY), PAYLOAD_COPY);
+                tr_import_query(&mut imported.0, Realm::from_ptr(target_realm).transaction().shared().get(), field!(r, query), PAYLOAD_COPY);
                 let mut q = QueryBuf::uninit();
                 let qp = q.as_mut_ptr().cast::<u8>();
                 query_copy(qp, imported.0);
@@ -589,7 +588,7 @@ pub unsafe fn results_import_copy_into_realm(ret: *mut u8, r: *mut u8, target: *
                 let ordering = copy_ordering(&mut buf, r);
                 let mut imported = UPtr(null_mut());
                 let transaction = crate::transaction::Transaction::from_ptr(Realm::from_ptr(target_realm).transaction().shared().get());
-                let view = TableView::from_ptr(r.add(R_TV));
+                let view = &(*rp(r)).table_view;
                 tr_import_tv((&raw mut imported.0).cast(), transaction, view, PAYLOAD_COPY);
                 let mut tv = MaybeUninit::<TableView>::uninit();
                 let tp = tv.as_mut_ptr().cast::<u8>();
