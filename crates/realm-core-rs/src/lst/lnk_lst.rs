@@ -315,7 +315,7 @@ impl LnkLst {
         unsafe {
             let ndx = tree.find_first(old_key).expect("the list has the link"); // Throws
             if let Some(replication) = self.list.base().replication() {
-                replication.list_set(self.list.as_list(), ndx, KeyE::to_mixed(new_key)); // Throws
+                replication.list_set(self.list.as_list().collection(), ndx, KeyE::to_mixed(new_key)); // Throws
             }
             tree.set(ndx, new_key); // Throws
             self.list.base().bump_content_version(); // Throws

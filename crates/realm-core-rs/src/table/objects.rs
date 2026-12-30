@@ -315,9 +315,6 @@ pub extern "C-unwind" fn create_object_with_primary_key(
         }
         replace_tombstone(t, tombstone_key, &mut obj); // Throws
     }
-    if t.table_type() == TYPE_TOP_LEVEL_ASYMMETRIC && repl.is_some_and(Replication::is_sync_client) {
-        t.group().add_table_to_clear(t.key()); // Throws
-    }
     obj
 }
 
@@ -649,10 +646,6 @@ pub fn do_set_primary_key_column(t: &Table, col_key: i64) {
 pub fn set_primary_key_column(t: &Table, col_key: i64) {
     if col_key == t.primary_key_col() {
         return;
-    }
-    if t.repl().is_some_and(Replication::is_sync_client) {
-        let fmt = c"Cannot change primary key property in '%1' when realm is synchronized";
-        throw_format(Class::RuntimeError, code::BrokenInvariant, fmt, &[text(get_name(t))]);
     }
     if col_key < 0 {
         terminate(c"Assertion failed: col_key.value >= 0", 2909);

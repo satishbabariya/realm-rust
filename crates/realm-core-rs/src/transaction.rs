@@ -15,9 +15,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::cell::Cell;
+use core::cell::{Cell, OnceCell};
 use core::mem::offset_of;
-use core::ptr::null_mut;
+use core::ptr::{null, null_mut};
 
 use crate::abi::array::{ArrayCell, LocalArray};
 use crate::abi::layout as L;
@@ -35,7 +35,7 @@ use crate::db::{
 };
 use crate::group_writer::committer::GroupCommitter;
 use crate::group::{fake_target_file_format, group_get_child_ref, group_update_child_ref, Group, TI_GROUP};
-use crate::history::handle::{HistoryRef, OwnedHistory};
+use crate::history::History;
 use crate::libstdcxx::StdVec;
 use crate::mutex::{Condition, Locked, Mutex};
 use crate::table::index::do_add_search_index;
@@ -114,9 +114,9 @@ pub struct Transaction {
     group: Group,
     /// The database, or null after the end of the transaction.
     db: Cell<SharedPtr>,
-    history_read: Cell<Option<OwnedHistory>>,
+    history_read: OnceCell<Box<History>>,
     /// The history in use, or null: that in `history_read`, or the one of the replication.
-    history: Cell<*mut u8>,
+    history: Cell<*const History>,
     read_lock: Cell<ReadLockInfo>,
     /// The version of the last commit on disk, if there are commits which are not.
     oldest_version_not_persisted: Cell<OptionalReadLock>,
@@ -205,8 +205,8 @@ impl Transaction {
             Group::construct(this.cast(), alloc.cast());
             this.cast::<*const u8>().write(address_point(&TRANSACTION_VTABLE));
             (&raw mut (*this).db).write(Cell::new(db.clone()));
-            (&raw mut (*this).history_read).write(Cell::new(None));
-            (&raw mut (*this).history).write(Cell::new(null_mut()));
+            (&raw mut (*this).history_read).write(OnceCell::new());
+            (&raw mut (*this).history).write(Cell::new(null()));
             (&raw mut (*this).read_lock).write(Cell::new(*read_lock));
             (&raw mut (*this).oldest_version_not_persisted).write(Cell::new(OptionalReadLock::NONE));
             (&raw mut (*this).commit_exception).write(Cell::new(ExceptionPtr::NULL));
@@ -459,7 +459,7 @@ impl Transaction {
         // Grabbing the new lock before releasing the old one keeps the
         // transaction count from going to zero.
         let new_read_lock = self.grab_latest(); // Throws
-        self.history.set(null_mut());
+        self.history.set(null());
         self.stage.set(Stage::Reading);
         let old_read_lock = self.read_lock.get();
         if commit_to_disk || self.oldest_version_not_persisted.get().has_lock {
@@ -499,7 +499,7 @@ pub fn commit_and_continue_writing(this: &Transaction) -> VersionId {
     this.read_lock.set(lock_after_commit);
     if let Some(replication) = this.db().replication() {
         // SAFETY: the group is in a write transaction.
-        unsafe { replication.initiate_transact(this.as_ptr(), lock_after_commit.version, false) } // Throws
+        unsafe { replication.initiate_transact(&this.group, false) }
     }
     // SAFETY: the transaction has a lock on this version, and still the write lock.
     unsafe { this.group.remap_and_update_refs(&lock_after_commit, true) }; // Throws
@@ -528,31 +528,23 @@ impl Transaction {
     }
 
     /// `get_history()`: null if the database has no replication, or the transaction has ended.
-    pub(crate) fn history(&self) -> Option<HistoryRef<'_>> {
+    pub(crate) fn history(&self) -> Option<&History> {
         if self.history.get().is_null() {
             if let Some(replication) = self.db().replication() {
                 match self.stage() {
                     Stage::Reading | Stage::Frozen => {
-                        let mut own = self.history_read.take();
-                        if own.is_none() {
-                            own = replication.create_history_read(); // Throws
-                        }
-                        let history = own.as_ref().expect("the replication makes a history").as_ref();
-                        self.history.set(history.as_ptr());
+                        let history = &**self.history_read.get_or_init(|| replication.create_history_read());
+                        self.history.set(history);
                         // SAFETY: the group exists for longer than the history.
-                        unsafe { history.set_group(self.as_ptr(), false) };
-                        self.history_read.set(own);
+                        unsafe { history.set_group(&self.group, false) };
                     }
-                    Stage::Writing => {
-                        let history = replication.history_write(); // Throws
-                        self.history.set(history.map_or(null_mut(), HistoryRef::as_ptr));
-                    }
+                    Stage::Writing => self.history.set(replication.history_write()),
                     Stage::Ready => {}
                 }
             }
         }
         // SAFETY: this or the replication owns the history.
-        unsafe { HistoryRef::from_ptr(self.history.get()) }
+        unsafe { self.history.get().as_ref() }
     }
 }
 
@@ -561,7 +553,7 @@ pub fn initialize_replication(this: &Transaction) {
     if this.stage() == Stage::Writing {
         if let Some(replication) = this.db().replication() {
             // SAFETY: the group is in a write transaction.
-            unsafe { replication.initiate_transact(this.as_ptr(), this.version(), false) } // Throws
+            unsafe { replication.initiate_transact(&this.group, false) }
         }
     }
 }
@@ -569,7 +561,7 @@ pub fn initialize_replication(this: &Transaction) {
 impl Transaction {
     /// The history of a write transaction is not that of the replication any more.
     pub(crate) fn forget_history(&self) {
-        self.history.set(null_mut());
+        self.history.set(null());
     }
 }
 

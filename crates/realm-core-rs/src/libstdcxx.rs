@@ -651,14 +651,6 @@ impl<T: Copy> VecCell<T> {
         self.change(StdVec::pop)
     }
 
-    pub(crate) fn capacity(&self) -> usize {
-        self.vec().capacity()
-    }
-
-    pub(crate) fn reserve(&self, capacity: usize) {
-        self.change(|vec| vec.reserve(capacity)) // Throws
-    }
-
     /// Sets the element at `ndx` and returns the old one.
     pub(crate) fn replace(&self, ndx: usize, value: T) -> T {
         self.change(|vec| core::mem::replace(&mut vec.as_mut_slice()[ndx], value))

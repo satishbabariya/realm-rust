@@ -9,7 +9,6 @@ use crate::group_writer::committer::GroupCommitter;
 use crate::group_writer::GroupWriter;
 use crate::interprocess_condvar::Timespec;
 use crate::rb_tree::TreeGuard;
-use crate::table::objects::clear as table_clear;
 use crate::to_string::with_format;
 use crate::top_ref_map::TopRefMap;
 use crate::transaction::{cow_outliers, Stage, Transaction};
@@ -221,16 +220,13 @@ pub unsafe fn db_end_write_on_correct_thread(this: &Db) {
 pub unsafe fn db_do_commit(this: &Db, transaction: &Transaction, commit_to_disk: u32) -> u64 {
     let (current_version, _) = this.version_manager().latest_snapshot(); // Throws
 
-    let group = transaction.group();
-    group.drain_tables_to_clear(|key| table_clear(group.table(key))); // Throws
-
     let new_version;
     if let Some(replication) = this.replication() {
         // If something throws, the replication has nothing to undo.
-        new_version = replication.prepare_commit(current_version); // Throws
+        // SAFETY: same contract.
+        new_version = unsafe { replication.prepare_commit(current_version) }; // Throws
         // SAFETY: same contract.
         unsafe { db_low_level_commit(this, new_version, transaction, commit_to_disk) }; // Throws
-        replication.finalize_commit();
     } else {
         new_version = current_version.wrapping_add(1);
         // SAFETY: same contract.
@@ -457,7 +453,7 @@ impl Db {
         self.alloc.init_mapping_management(lock.version);
         if let Some(replication) = self.replication() {
             // SAFETY: the transaction is a group.
-            unsafe { replication.initiate_transact(transaction.as_ptr(), lock.version, false) } // Throws
+            unsafe { replication.initiate_transact(transaction.group(), false) }
         }
         lock.release();
         end_write.cancel();

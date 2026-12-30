@@ -92,7 +92,7 @@ pub unsafe fn db_c2(this: *mut Db, options: &DbOptions) {
         (&raw mut (*this).mutex).write(Mutex::new());
         (&raw mut (*this).transaction_count).write(Cell::new(0));
         SlabAlloc::construct(&raw mut (*this).alloc); // Throws
-        (&raw mut (*this).history).write(Cell::new(null_mut()));
+        (&raw mut (*this).history).write(OnceCell::new());
         (&raw mut (*this).version_manager).write(MemberCell::new(None));
         (&raw mut (*this).marker_observer).write(MemberCell::new(None));
         (&raw mut (*this).replication).write(Cell::new(core::ptr::null()));
@@ -195,14 +195,12 @@ impl DbRef {
             }
             let options = &*options;
             with_string(path, |file| {
-                // SAFETY: the key has 64 bytes. The database is new, and takes over the new history.
+                // SAFETY: the key has 64 bytes. The database keeps the new history.
                 DbRef(create(options, |db| unsafe {
                     if is_immutable {
                         return open::db_open(db, file, options); // Throws
                     }
-                    let mut history = null_mut();
-                    crate::history::make_in_realm_history(&mut history); // Throws
-                    let history = db.take_history(&mut history);
+                    let history = db.history.get_or_init(|| Box::new(Replication::new()));
                     if path.is_empty() {
                         open::db_open_in_memory(db, history, options) // Throws
                     } else {
@@ -220,19 +218,5 @@ impl TransactionRef {
     pub(crate) fn request_write_mutex(&self, mut when_acquired: UniqueFunction) {
         // SAFETY: the transaction belongs to the database.
         unsafe { db_async_request_write_mutex(self.db(), self.shared(), &mut when_acquired) } // Throws
-    }
-}
-
-impl Db {
-    /// `m_history = std::move(replication)`. Returns the replication.
-    ///
-    /// # Safety
-    /// `replication` must have a `Replication` from `new`. The database has none that is in use.
-    unsafe fn take_history(&self, replication: &mut *mut u8) -> &Replication {
-        // SAFETY: same contract.
-        unsafe {
-            self.set_history(core::mem::replace(replication, null_mut()));
-            Replication::from_ptr(self.history.get()).expect("there is a replication")
-        }
     }
 }

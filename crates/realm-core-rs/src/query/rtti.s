@@ -1444,15 +1444,6 @@ _ZTIN5realm3SetINS_6ObjKeyEEE:
 _ZTIN5realm4util18AtomicRefCountBaseE:
     .quad _ZTVN10__cxxabiv117__class_type_infoE+16
     .quad _ZTSN5realm4util18AtomicRefCountBaseE
-    .section .data.rel.ro._ZTIN5realm4util18BufferSizeOverflowE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm4util18BufferSizeOverflowE
-    .type _ZTIN5realm4util18BufferSizeOverflowE,@object
-    .size _ZTIN5realm4util18BufferSizeOverflowE,24
-_ZTIN5realm4util18BufferSizeOverflowE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm4util18BufferSizeOverflowE
-    .quad _ZTISt9exception
     .section .data.rel.ro._ZTIN5realm4util4File9StreambufE,"aw"
     .p2align 3
     .globl _ZTIN5realm4util4File9StreambufE
@@ -1492,23 +1483,6 @@ _ZTIN5realm5_impl12OutputStreamE:
 _ZTIN5realm5_impl15ArrayWriterBaseE:
     .quad _ZTVN10__cxxabiv117__class_type_infoE+16
     .quad _ZTSN5realm5_impl15ArrayWriterBaseE
-    .section .data.rel.ro._ZTIN5realm5_impl17TransactLogStreamE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm5_impl17TransactLogStreamE
-    .type _ZTIN5realm5_impl17TransactLogStreamE,@object
-    .size _ZTIN5realm5_impl17TransactLogStreamE,16
-_ZTIN5realm5_impl17TransactLogStreamE:
-    .quad _ZTVN10__cxxabiv117__class_type_infoE+16
-    .quad _ZTSN5realm5_impl17TransactLogStreamE
-    .section .data.rel.ro._ZTIN5realm5_impl23TransactLogBufferStreamE,"aw"
-    .p2align 3
-    .globl _ZTIN5realm5_impl23TransactLogBufferStreamE
-    .type _ZTIN5realm5_impl23TransactLogBufferStreamE,@object
-    .size _ZTIN5realm5_impl23TransactLogBufferStreamE,24
-_ZTIN5realm5_impl23TransactLogBufferStreamE:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad _ZTSN5realm5_impl23TransactLogBufferStreamE
-    .quad _ZTIN5realm5_impl17TransactLogStreamE
     .section .data.rel.ro._ZTIN5realm6LnkLstE,"aw"
     .p2align 3
     .globl _ZTIN5realm6LnkLstE
@@ -2920,13 +2894,6 @@ _ZTSN5realm3SetINS_6ObjKeyEEE:
     .size _ZTSN5realm4util18AtomicRefCountBaseE,34
 _ZTSN5realm4util18AtomicRefCountBaseE:
     .ascii "\116\065\162\145\141\154\155\064\165\164\151\154\061\070\101\164\157\155\151\143\122\145\146\103\157\165\156\164\102\141\163\145\105\000"
-    .section .rodata._ZTSN5realm4util18BufferSizeOverflowE,"a"
-    .p2align 0
-    .globl _ZTSN5realm4util18BufferSizeOverflowE
-    .type _ZTSN5realm4util18BufferSizeOverflowE,@object
-    .size _ZTSN5realm4util18BufferSizeOverflowE,34
-_ZTSN5realm4util18BufferSizeOverflowE:
-    .ascii "\116\065\162\145\141\154\155\064\165\164\151\154\061\070\102\165\146\146\145\162\123\151\172\145\117\166\145\162\146\154\157\167\105\000"
     .section .rodata._ZTSN5realm4util4File9StreambufE,"a"
     .p2align 0
     .globl _ZTSN5realm4util4File9StreambufE
@@ -2955,20 +2922,6 @@ _ZTSN5realm5_impl12OutputStreamE:
     .size _ZTSN5realm5_impl15ArrayWriterBaseE,32
 _ZTSN5realm5_impl15ArrayWriterBaseE:
     .ascii "\116\065\162\145\141\154\155\065\137\151\155\160\154\061\065\101\162\162\141\171\127\162\151\164\145\162\102\141\163\145\105\000"
-    .section .rodata._ZTSN5realm5_impl17TransactLogStreamE,"a"
-    .p2align 0
-    .globl _ZTSN5realm5_impl17TransactLogStreamE
-    .type _ZTSN5realm5_impl17TransactLogStreamE,@object
-    .size _ZTSN5realm5_impl17TransactLogStreamE,34
-_ZTSN5realm5_impl17TransactLogStreamE:
-    .ascii "\116\065\162\145\141\154\155\065\137\151\155\160\154\061\067\124\162\141\156\163\141\143\164\114\157\147\123\164\162\145\141\155\105\000"
-    .section .rodata._ZTSN5realm5_impl23TransactLogBufferStreamE,"a"
-    .p2align 0
-    .globl _ZTSN5realm5_impl23TransactLogBufferStreamE
-    .type _ZTSN5realm5_impl23TransactLogBufferStreamE,@object
-    .size _ZTSN5realm5_impl23TransactLogBufferStreamE,40
-_ZTSN5realm5_impl23TransactLogBufferStreamE:
-    .ascii "\116\065\162\145\141\154\155\065\137\151\155\160\154\062\063\124\162\141\156\163\141\143\164\114\157\147\102\165\146\146\145\162\123\164\162\145\141\155\105\000"
     .section .rodata._ZTSN5realm6LnkLstE,"a"
     .p2align 0
     .globl _ZTSN5realm6LnkLstE
@@ -6503,17 +6456,6 @@ _ZTVN5realm3SetINS_6ObjKeyEEE:
     .quad _ZThn16_N5realm3SetINS_6ObjKeyEED0Ev
     .quad _ZThn16_NK5realm18CollectionBaseImplINS_7SetBaseEE13get_child_refEm
     .quad _ZThn16_N5realm18CollectionBaseImplINS_7SetBaseEE16update_child_refEmm
-    .section .data.rel.ro._ZTVN5realm4util18BufferSizeOverflowE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm4util18BufferSizeOverflowE
-    .type _ZTVN5realm4util18BufferSizeOverflowE,@object
-    .size _ZTVN5realm4util18BufferSizeOverflowE,40
-_ZTVN5realm4util18BufferSizeOverflowE:
-    .quad 0
-    .quad _ZTIN5realm4util18BufferSizeOverflowE
-    .quad _ZN5realm4util18BufferSizeOverflowD1Ev
-    .quad _ZN5realm4util18BufferSizeOverflowD0Ev
-    .quad _ZNK5realm4util18BufferSizeOverflow4whatEv
     .section .data.rel.ro._ZTVN5realm4util4File9StreambufE,"aw"
     .p2align 3
     .globl _ZTVN5realm4util4File9StreambufE
@@ -6567,18 +6509,6 @@ _ZTVN5realm5_impl12OutputStreamE:
     .quad _ZN5realm5_impl12OutputStreamD1Ev
     .quad _ZN5realm5_impl12OutputStreamD0Ev
     .quad _ZN5realm5_impl12OutputStream11write_arrayEPKcmj
-    .section .data.rel.ro._ZTVN5realm5_impl23TransactLogBufferStreamE,"aw"
-    .p2align 3
-    .globl _ZTVN5realm5_impl23TransactLogBufferStreamE
-    .type _ZTVN5realm5_impl23TransactLogBufferStreamE,@object
-    .size _ZTVN5realm5_impl23TransactLogBufferStreamE,48
-_ZTVN5realm5_impl23TransactLogBufferStreamE:
-    .quad 0
-    .quad _ZTIN5realm5_impl23TransactLogBufferStreamE
-    .quad _ZN5realm5_impl23TransactLogBufferStreamD1Ev
-    .quad _ZN5realm5_impl23TransactLogBufferStreamD0Ev
-    .quad _ZN5realm5_impl23TransactLogBufferStream20transact_log_reserveEmPPcS3_
-    .quad _ZN5realm5_impl23TransactLogBufferStream19transact_log_appendEPKcmPPcS5_
     .section .data.rel.ro._ZTVN5realm6LnkLstE,"aw"
     .p2align 3
     .globl _ZTVN5realm6LnkLstE

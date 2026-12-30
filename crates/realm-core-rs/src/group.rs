@@ -39,7 +39,7 @@ use crate::cxx::operator_delete;
 use crate::db::ReadLockInfo;
 use crate::mutex::Mutex;
 use crate::rb_tree::RbTree;
-use crate::replication::handle::Replication;
+use crate::replication::Replication;
 use crate::serializer::throw_stale_accessor;
 use crate::table::G_DUMMY_REPLICATION;
 use crate::transact_log::parser::{has_schema_change, BlockStream};

@@ -14,7 +14,6 @@ use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use crate::abi::array::ArrayPtr;
 use crate::abi::layout as L;
 use crate::bpt::export;
-use crate::char_buffer::Buffer;
 use crate::collection::base::CollectionBase;
 use crate::collection_parent::elem::Elem;
 use crate::collection_parent::M;
@@ -30,8 +29,6 @@ use crate::to_string::string_printable;
 core::arch::global_asm!(include_str!("header_inline_rtti.s"), options(att_syntax));
 
 extern "C" {
-    #[link_name = "_ZNSt9exceptionD2Ev"]
-    fn exception_d2(this: *mut u8);
     #[link_name = "__libc_single_threaded"]
     static LIBC_SINGLE_THREADED: u8;
 }
@@ -139,85 +136,10 @@ export!("_ZNK5realm9ArrayBlob15calc_item_countEmm",
 
 // --- Buffers and streams ---------------------------------------------------------------------------
 
-export!("_ZN5realm4util18BufferSizeOverflowD1Ev", unsafe noexcept fn(this: *mut u8) {
-    // SAFETY: C++ destroys the exception once.
-    unsafe { exception_d2(this) }
-});
-export!("_ZN5realm4util18BufferSizeOverflowD0Ev", unsafe noexcept fn(this: *mut u8) {
-    // SAFETY: C++ deletes the exception once, and allocated it with this size: it is one vptr.
-    unsafe {
-        exception_d2(this);
-        operator_delete(this, 8);
-    }
-});
-export!("_ZNK5realm4util18BufferSizeOverflow4whatEv", noexcept fn(_this: *const u8) -> *const u8 {
-    c"Buffer size overflow".as_ptr().cast()
-});
-
 export!("_ZN5realm5_impl12OutputStreamD1Ev", noexcept fn(_this: *mut u8) {});
 export!("_ZN5realm5_impl12OutputStreamD0Ev", unsafe noexcept fn(this: *mut u8) {
     // SAFETY: C++ deletes the stream once, and allocated it with this size.
     unsafe { operator_delete(this, L::OutputStream_SIZE) }
-});
-
-/// A `TransactLogBufferStream`: a vptr and a buffer.
-#[repr(C)]
-struct LogBufferStream {
-    vptr: *const u8,
-    buffer: Buffer,
-}
-const _: () = {
-    assert!(size_of::<LogBufferStream>() == L::TransactLogBufferStream_SIZE);
-    assert!(core::mem::offset_of!(LogBufferStream, buffer) == L::TransactLogBufferStream_m_buffer);
-};
-
-impl LogBufferStream {
-    /// `m_buffer.data()`: null for an empty buffer that never had an array.
-    fn data(&self) -> *mut u8 {
-        // SAFETY: the buffer starts with its `unique_ptr<char[]>`, which is one pointer.
-        unsafe { core::ptr::from_ref(&self.buffer).cast::<*mut u8>().read() }
-    }
-
-    /// `transact_log_reserve(size, begin, end)`: room for `size` more bytes after `*begin`, which is
-    /// in the buffer. Both pointers are then in the new buffer.
-    fn reserve(&mut self, size: usize, begin: &mut *mut u8, end: &mut *mut u8) {
-        let used = (*begin as usize).wrapping_sub(self.data() as usize);
-        let Some(min_capacity) = used.checked_add(size) else {
-            crate::load_file::throw_buffer_size_overflow()
-        };
-        self.buffer.reserve(used, min_capacity); // Throws
-        let data = self.data();
-        *begin = data.wrapping_add(used);
-        *end = data.wrapping_add(self.buffer.as_slice().len());
-    }
-}
-const _: () = assert!(L::UtilBufferChar_m_data == 0);
-
-export!("_ZN5realm5_impl23TransactLogBufferStream20transact_log_reserveEmPPcS3_",
-    fn(this: &mut LogBufferStream, size: usize, begin: &mut *mut u8, end: &mut *mut u8) {
-        this.reserve(size, begin, end) // Throws
-    }
-);
-export!("_ZN5realm5_impl23TransactLogBufferStream19transact_log_appendEPKcmPPcS5_",
-    unsafe fn(this: &mut LogBufferStream, data: *const u8, size: usize, begin: &mut *mut u8, end: &mut *mut u8) {
-        this.reserve(size, begin, end); // Throws
-        // SAFETY: C++ passes `size` readable bytes, and the buffer now has room for them.
-        unsafe {
-            core::ptr::copy(data, *begin, size);
-            *begin = begin.add(size);
-        }
-    }
-);
-export!("_ZN5realm5_impl23TransactLogBufferStreamD1Ev", unsafe noexcept fn(this: *mut LogBufferStream) {
-    // SAFETY: C++ destroys the stream once.
-    unsafe { core::ptr::drop_in_place(&raw mut (*this).buffer) }
-});
-export!("_ZN5realm5_impl23TransactLogBufferStreamD0Ev", unsafe noexcept fn(this: *mut LogBufferStream) {
-    // SAFETY: C++ deletes the stream once, and allocated it with this size.
-    unsafe {
-        core::ptr::drop_in_place(&raw mut (*this).buffer);
-        operator_delete(this.cast(), L::TransactLogBufferStream_SIZE);
-    }
 });
 
 // --- Helpers -----------------------------------------------------------------------------------------

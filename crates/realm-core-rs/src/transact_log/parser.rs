@@ -1,16 +1,11 @@
 //! `TransactLogParser`, which reads the instructions of a transaction log, and the streams that it
 //! reads from.
 
-use core::ptr::null;
-
 use super::{parser_error, StableIndex};
 use crate::abi::layout as L;
 use crate::format::Header;
-use crate::char_buffer::Buffer;
 use crate::column_binary::BinaryIterator;
-use crate::cxx::with_string;
-use crate::history::handle::HistoryRef;
-use crate::libstdcxx::{LocalVec, StdString};
+use crate::history::History;
 use crate::log_ints::{self, Int};
 
 /// A `util::InputStream`, with blocks that stay readable during `'a`.
@@ -24,7 +19,7 @@ const BUFFERS: usize = 8;
 /// `_impl::ChangesetInputStream`: the changesets of a history, of which it gets [`BUFFERS`] at a
 /// time.
 pub(crate) struct ChangesetStream<'a> {
-    history: HistoryRef<'a>,
+    history: &'a History,
     /// The versions whose changesets it did not get yet.
     begin_version: u64,
     end_version: u64,
@@ -39,7 +34,7 @@ impl<'a> ChangesetStream<'a> {
     ///
     /// # Safety
     /// The history must have them, and must not change during `'a`.
-    pub(crate) unsafe fn new(history: HistoryRef<'a>, begin: u64, end: u64) -> Self {
+    pub(crate) unsafe fn new(history: &'a History, begin: u64, end: u64) -> Self {
         let mut stream = ChangesetStream {
             history,
             begin_version: begin,
@@ -115,7 +110,7 @@ enum Instruction {
     CollectionMove { from: usize, to: usize },
     CollectionErase { ndx: usize },
     CollectionClear { old_size: usize },
-    SelectCollection { col: i64, key: i64, path: LocalVec<StableIndex> },
+    SelectCollection { col: i64, key: i64, path: Vec<StableIndex> },
     InsertColumn,
     EraseColumn,
     RenameColumn,
@@ -175,7 +170,7 @@ const DICTIONARY_CLEAR: i64 = 44;
 const MAX_STRING_SIZE: usize = 0xFF_FFF8 - size_of::<Header>() - 1;
 
 fn error() -> ! {
-    parser_error(null()) // Throws
+    parser_error() // Throws
 }
 
 /// The parser. All its functions throw if the log is not valid.
@@ -183,7 +178,6 @@ struct Parser<'s, 'a> {
     stream: &'s mut dyn BlockStream<'a>,
     /// What is left of the block.
     block: &'a [u8],
-    string_buffer: &'s mut StdString,
 }
 
 impl Parser<'_, '_> {
@@ -226,9 +220,6 @@ impl Parser<'_, '_> {
             self.block = rest;
             return;
         }
-        // C++ reads a string that is in more than one block into the buffer.
-        self.string_buffer.clear();
-        self.string_buffer.resize(size, 0); // Throws
         let mut rest = size;
         while rest > self.block.len() {
             rest -= self.block.len();
@@ -283,10 +274,9 @@ impl Parser<'_, '_> {
                 let (col, key) = (self.int(), self.int());
                 let is_nested = instruction == L::Instruction_SelectCollectionByPath;
                 let nesting_level = if is_nested { self.int::<u32>() } else { 0 };
-                let mut path = LocalVec::new();
-                path.push(StableIndex::column(col, 0)); // Throws
+                let mut path = vec![StableIndex::column(col, 0)];
                 for _ in 0..nesting_level {
-                    path.push(StableIndex::element(self.int())); // Throws
+                    path.push(StableIndex::element(self.int()));
                 }
                 Instruction::SelectCollection { col, key, path }
             }
@@ -306,32 +296,22 @@ impl Parser<'_, '_> {
     }
 }
 
-/// Runs `f` with a parser for `stream`.
-fn with_parser<'a>(stream: &mut dyn BlockStream<'a>, f: impl FnOnce(&mut Parser<'_, 'a>)) {
-    // C++ has a buffer of this size, which it does not use.
-    let mut input_buffer = Buffer::new();
-    input_buffer.reserve(0, 1024); // Throws
-    with_string(b"", |string_buffer| f(&mut Parser { stream, block: &[], string_buffer })) // Throws
-}
-
 /// `parse_transact_log(is, handler)`
 pub(crate) fn parse_transact_log(stream: &mut dyn BlockStream<'_>, handler: &mut dyn InstructionHandler) {
-    with_parser(stream, |parser| {
-        while parser.has_next() {
-            parser.instruction().apply(handler) // Throws
-        }
-        handler.parse_complete() // Throws
-    })
+    let mut parser = Parser { stream, block: &[] };
+    while parser.has_next() {
+        parser.instruction().apply(handler) // Throws
+    }
+    handler.parse_complete() // Throws
 }
 
 /// `TransactLogParser().parse(is, advancer)` with a `TransactAdvancer`: whether the log changes the
 /// schema.
 pub(crate) fn has_schema_change(stream: &mut dyn BlockStream<'_>) -> bool {
     let mut result = false;
-    with_parser(stream, |parser| {
-        while parser.has_next() {
-            result |= parser.instruction().is_schema_change(); // Throws
-        }
-    });
+    let mut parser = Parser { stream, block: &[] };
+    while parser.has_next() {
+        result |= parser.instruction().is_schema_change(); // Throws
+    }
     result
 }

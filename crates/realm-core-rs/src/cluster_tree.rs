@@ -442,7 +442,7 @@ impl ClusterTree {
         if let Some(repl) = table.repl() {
             for value in values.as_slice().iter().filter(|value| value.col_key != table.primary_key_col()) {
                 // SAFETY: the data of a value for a field is readable.
-                unsafe { repl.set_or_default(table, value.col_key, key, value.value, value.is_default) } // Throws
+                unsafe { repl.set(table, value.col_key, key, value.value, value.is_default) } // Throws
             }
         }
         // SAFETY: this is the place of the object.

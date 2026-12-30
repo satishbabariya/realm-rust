@@ -15,38 +15,26 @@
 //! `check_for_newly_created_object` decide whether those instructions appear
 //! at all.
 //!
-//! `m_most_recently_created_object` is a `std::vector<ObjKey>` grown with
-//! `reserve(index * 2)` then `resize(index + 1)` (new slots are null keys,
-//! `memset` 0xff); the allocation sizes follow libstdc++ exactly, because the
-//! heap history before compaction can reach the file (JOURNAL: oracle heap
-//! leak).
-//!
 //! Every log message is built the way `Logger::log` does it: first the
 //! arguments, then the check of the object category's threshold, then the
 //! string, then the virtual `do_log`.
 //!
-//! `vtable for Replication` and its RTTI are defined here (this object was
-//! their only definer), with the header-inline virtuals that only this object
-//! emitted (`rename_class`, the history hooks, `prepare_changeset`,
-//! `finalize_changeset`, the destructors). `rename_column` and
-//! `typed_link_change` are in `replication/base.rs`.
+//! C++ has a virtual class with two derived ones. Here [`Replication`] is the one with the history in the file, which every
+//! database has. The other one, for a copy to another realm, is `CopyReplication`.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-pub(crate) mod base;
-pub(crate) mod handle;
-
+use core::cell::{Cell, RefCell};
 use core::ffi::CStr;
 
-use base::{CollectionId, ReplicationBase};
-
-use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
-use crate::abi::vtable::{class_type_info, name_bytes, Slot};
 use crate::collection::base::CollectionBase;
 use crate::collection_parent::ostream_path;
-use crate::cxx::operator_delete;
+use crate::db::Db;
+use crate::group::Group;
+use crate::history::History;
+use crate::libstdcxx::LocalVec;
 use crate::global_key::GlobalKey;
 use crate::logger::{Logger, CAT_OBJECT};
 use crate::obj::path::get_id;
@@ -60,9 +48,7 @@ use crate::table::{
     col_attrs, col_type, table_type_out, Table, ATTR_COLLECTION, ATTR_DICTIONARY, ATTR_LIST, COLKEY_NULL,
 };
 use crate::to_string::{string_printable, with_built_string, with_format};
-use crate::transact_log::{
-    select_collection as encode_select_collection, select_table as encode_select_table, Arg,
-};
+use crate::transact_log::{Arg, StableIndex, TransactLog};
 use crate::types::{data_type, Mixed, Printable, StringData};
 
 const NULL_OBJ_KEY: i64 = L::ObjKey_null_value;
@@ -166,13 +152,162 @@ fn first_column(path: &Path) -> i64 {
     path.as_slice()[0].as_column().expect("a path starts with a column")
 }
 
+// --- the class -------------------------------------------------------------------
+
+/// `Replication::CollectionId`: a collection of an object.
+struct CollectionId {
+    table_key: u32,
+    object_key: i64,
+    path: LocalVec<StableIndex>,
+}
+
+impl CollectionId {
+    /// `CollectionId()`: no collection.
+    const NULL: Self =
+        CollectionId { table_key: L::TableKey_null_value, object_key: NULL_OBJ_KEY, path: LocalVec::new() };
+
+    /// `CollectionId(collection)`
+    fn of(collection: &CollectionBase) -> Self {
+        CollectionId {
+            table_key: collection.table().key(), // Throws
+            object_key: collection.owner_key(),
+            path: collection.stable_path(), // Throws
+        }
+    }
+}
+
+impl PartialEq for CollectionId {
+    fn eq(&self, other: &Self) -> bool {
+        self.object_key == other.object_key && self.table_key == other.table_key && self.path[..] == other.path[..]
+    }
+}
+
+/// `Replication`, with its history: it writes the changes of a write transaction to a log, and a commit adds that to
+/// the history in the file.
+pub(crate) struct Replication {
+    log: RefCell<TransactLog>,
+    /// Null, or a logger that outlives this.
+    logger: Cell<*const Logger>,
+    /// Only for comparison: the table can be gone.
+    selected_table: Cell<*const Table>,
+    selected_obj: Cell<i64>,
+    selected_obj_is_newly_created: Cell<bool>,
+    selected_collection: RefCell<CollectionId>,
+    /// For each table of the group, the object that was created last, or the null key.
+    most_recently_created_object: RefCell<Vec<i64>>,
+    /// The history for write transactions.
+    history: History,
+}
+
+impl Replication {
+    /// `make_in_realm_history()`
+    pub(crate) fn new() -> Self {
+        Replication {
+            log: RefCell::default(),
+            logger: Cell::new(core::ptr::null()),
+            selected_table: Cell::new(core::ptr::null()),
+            selected_obj: Cell::new(NULL_OBJ_KEY),
+            selected_obj_is_newly_created: Cell::new(false),
+            selected_collection: RefCell::new(CollectionId::NULL),
+            most_recently_created_object: RefCell::default(),
+            history: History::new(),
+        }
+    }
+
+    /// # Safety
+    /// `this` must be null or a `Replication` that stays alive during `'a`.
+    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> Option<&'a Replication> {
+        // SAFETY: same contract.
+        unsafe { this.cast::<Replication>().as_ref() }
+    }
+
+    /// `initialize(db)`
+    pub(crate) fn initialize(&self, db: &Db) {
+        self.history.initialize(db);
+    }
+
+    /// `get_history_type()`
+    pub(crate) fn history_type(&self) -> i32 {
+        L::Replication_hist_InRealm
+    }
+
+    /// `get_history_schema_version()`
+    pub(crate) fn history_schema_version(&self) -> i32 {
+        crate::history::SCHEMA_VERSION
+    }
+
+    /// `_get_history_write()`: the history for write transactions.
+    pub(crate) fn history_write(&self) -> &History {
+        &self.history
+    }
+
+    /// `_create_history_read()`: a new history for a read transaction.
+    pub(crate) fn create_history_read(&self) -> Box<History> {
+        Box::new(self.history.new_for_reading())
+    }
+
+    /// `initiate_transact(group, current_version, history_updated)`
+    ///
+    /// # Safety
+    /// `group` must be in a write transaction, and exist until the end of that.
+    pub(crate) unsafe fn initiate_transact(&self, group: &Group, history_updated: bool) {
+        // SAFETY: same contract.
+        unsafe { self.history.set_group(group, history_updated) };
+        self.log.borrow_mut().clear();
+        self.most_recently_created_object.borrow_mut().clear();
+        self.unselect_all();
+    }
+
+    /// `prepare_commit(orig_version)`: adds the changes to the history. Returns the new version.
+    ///
+    /// # Safety
+    /// The group of the history must be in a write transaction, and be at this version.
+    pub(crate) unsafe fn prepare_commit(&self, orig_version: u64) -> u64 {
+        // SAFETY: same contract.
+        unsafe { self.history.add_changeset(self.log.borrow().as_bytes(), orig_version) } // Throws
+    }
+
+    /// `set_logger(logger)`
+    ///
+    /// # Safety
+    /// `logger` must be null, or a logger for as long as this is used.
+    pub(crate) unsafe fn set_logger(&self, logger: *const Logger) {
+        self.logger.set(logger);
+    }
+
+    /// `get_logger()`
+    pub(crate) fn logger(&self) -> Option<&Logger> {
+        // SAFETY: the logger outlives this.
+        unsafe { self.logger.get().as_ref() }
+    }
+
+    /// `would_log(level)`: the logger, if its own category has messages of this level.
+    fn would_log(&self, level: i32) -> Option<&Logger> {
+        self.logger().filter(|logger| logger.would_log(logger.category(), level))
+    }
+
+    /// `if (auto logger = would_log(debug)) logger->log(LogCategory::object, debug, fmt, args...)`.
+    /// The format may use no more than the `args`.
+    pub(crate) fn log_object<'a, const N: usize>(&self, fmt: &CStr, args: impl FnOnce() -> [Printable<'a>; N]) {
+        // `would_log` asks about the category of the logger, and `log` about that of the message.
+        if let Some(logger) = self.would_log(DEBUG).filter(|logger| logger.would_log(CAT_OBJECT.get(), DEBUG)) {
+            log(logger, DEBUG, fmt, &args()); // Throws
+        }
+    }
+
+    /// `m_encoder.append_simple_instr(instr, args...)`
+    fn append(&self, instr: i64, args: &[Arg]) {
+        self.log.borrow_mut().append(instr, args);
+    }
+}
+
 // --- selection state ------------------------------------------------------------
 
-impl ReplicationBase {
+impl Replication {
     /// `unselect_all()`
     fn unselect_all(&self) {
         self.selected_table.set(core::ptr::null());
-        self.selected_collection.set(CollectionId::NULL);
+        self.selected_collection.replace(CollectionId::NULL);
         self.selected_obj_is_newly_created.set(false);
     }
 
@@ -183,7 +318,7 @@ impl ReplicationBase {
     /// `select_table(table)`
     fn select_table(&self, table: &Table) {
         if !self.is_selected(table) {
-            do_select_table(self, table); // Throws
+            self.do_select_table(table); // Throws
         }
     }
 
@@ -191,7 +326,7 @@ impl ReplicationBase {
     /// transaction has created it.
     fn select_obj(&self, key: i64, table: &Table) -> bool {
         if key != self.selected_obj.get() || !self.is_selected(table) {
-            return !do_select_obj(self, key, table); // Throws
+            return !self.do_select_obj(key, table); // Throws
         }
         !self.selected_obj_is_newly_created.get()
     }
@@ -199,18 +334,15 @@ impl ReplicationBase {
     /// `select_collection(coll)`: as [`select_obj`](Self::select_obj).
     fn select_collection(&self, collection: &CollectionBase) -> bool {
         let newly_created =
-            check_for_newly_created_object(self, collection.owner_key(), collection.unchecked_table());
+            self.check_for_newly_created_object(collection.owner_key(), collection.unchecked_table());
         if !self.is_selected_collection(&CollectionId::of(collection)) {
-            do_select_collection(self, collection); // Throws
+            self.do_select_collection(collection); // Throws
         }
         !newly_created
     }
 
     fn is_selected_collection(&self, id: &CollectionId) -> bool {
-        let selected = self.selected_collection.replace(CollectionId::NULL);
-        let is_same = *id == selected;
-        self.selected_collection.set(selected);
-        is_same
+        *id == *self.selected_collection.borrow()
     }
 
     /// `select_collection(coll)`, then an instruction with a position in the collection.
@@ -234,289 +366,6 @@ pub(crate) fn history_name(history_type: i32) -> &'static CStr {
     }
 }
 
-/// `void Replication::initialize(DB&)`: nothing.
-pub extern "C" fn initialize(_this: *mut u8, _db: *mut u8) {}
-
-/// `void Replication::do_initiate_transact(Group&, version_type, bool)`
-pub extern "C" fn do_initiate_transact(this: &ReplicationBase, _group: *mut u8, _version: u64, _updated: i32) {
-    this.reset_encoder();
-    this.most_recently_created_object.clear();
-}
-
-/// `version_type Replication::prepare_commit(version_type)`: the virtual
-/// `prepare_changeset(data, size, orig_version)`.
-pub extern "C-unwind" fn prepare_commit(this: &ReplicationBase, orig_version: u64) -> u64 {
-    type PrepareChangeset = unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, u64) -> u64;
-    let changes = this.uncommitted_changes();
-    // SAFETY: the slot has this signature.
-    unsafe {
-        let prepare = vtable_fn::<PrepareChangeset>(this.as_ptr(), V_PREPARE_CHANGESET);
-        prepare(this.as_ptr(), changes.data, changes.size, orig_version) // Throws
-    }
-}
-
-/// `void Replication::add_class(TableKey, StringData, Table::Type)`
-///
-/// # Safety
-/// The name must be readable.
-pub unsafe extern "C-unwind" fn add_class(this: &ReplicationBase, key: u32, name: StringData, table_type: i32) {
-    let table_type = table_type as u8;
-    if let Some(logger) = this.would_log(DEBUG) {
-        let name = string_printable(name);
-        // Throws
-        if table_type == L::Table_Type_Embedded {
-            log(logger, DEBUG, c"Add %1 class '%2'", &[print_table_type(&table_type), name]);
-        } else {
-            log(logger, DEBUG, c"Add class '%1'", &[name]);
-        }
-    }
-    this.unselect_all();
-    this.append(L::Instruction_InsertGroupLevelTable, &[Arg::I(key.into())]); // Throws
-}
-
-/// `void Replication::add_class_with_primary_key(TableKey, StringData, DataType, StringData, bool,
-/// Table::Type)`. The second name has two words with one integer register left, so it is in memory,
-/// as a C++ `StringData` is. `nullable` still gets that register.
-///
-/// # Safety
-/// The names must be readable.
-pub unsafe extern "C-unwind" fn add_class_with_primary_key(
-    this: &ReplicationBase,
-    key: u32,
-    name: StringData,
-    pk_type: i32,
-    pk_name: StringData,
-    _nullable: i32,
-    table_type: i32,
-) {
-    let table_type = table_type as u8;
-    if let Some(logger) = this.would_log(DEBUG) {
-        // SAFETY: same contract.
-        let class_name = unsafe { class_name_of(name) };
-        log(logger, DEBUG, c"Add %1 class '%2' with primary key property '%3' of %4", &[
-            print_table_type(&table_type),
-            string_printable(class_name),
-            string_printable(pk_name),
-            print_data_type(pk_type),
-        ]); // Throws
-    }
-    this.unselect_all();
-    this.append(L::Instruction_InsertGroupLevelTable, &[Arg::I(key.into())]); // Throws
-}
-
-/// `void Replication::erase_class(TableKey, StringData, size_t)`
-///
-/// # Safety
-/// The name must be readable.
-pub unsafe extern "C-unwind" fn erase_class(this: &ReplicationBase, key: u32, name: StringData, _num_tables: usize) {
-    if let Some(logger) = this.would_log(DEBUG) {
-        // SAFETY: same contract.
-        let class_name = unsafe { class_name_of(name) };
-        log(logger, DEBUG, c"Remove class '%1'", &[string_printable(class_name)]); // Throws
-    }
-    this.unselect_all();
-    this.append(L::Instruction_EraseGroupLevelTable, &[Arg::I(key.into())]); // Throws
-}
-
-/// `void Replication::rename_class(TableKey, StringData)` (header-inline)
-pub extern "C-unwind" fn rename_class(this: &ReplicationBase, key: u32, _name: StringData) {
-    this.unselect_all();
-    this.append(L::Instruction_RenameGroupLevelTable, &[Arg::I(key.into())]); // Throws
-}
-
-/// `void Replication::insert_column(const Table*, ColKey, DataType, StringData, Table*)`. A column that
-/// is not a link has no target.
-///
-/// # Safety
-/// The name must be readable.
-pub unsafe extern "C-unwind" fn insert_column(
-    this: &ReplicationBase,
-    table: &Table,
-    col_key: i64,
-    data_type: i32,
-    name: StringData,
-    target: Option<&Table>,
-) {
-    if let Some(logger) = this.would_log(DEBUG) {
-        let collection_type = print_cstr(match col_attrs(col_key) {
-            attrs if attrs & ATTR_COLLECTION == 0 => c"",
-            attrs if attrs & ATTR_LIST != 0 => c"list ",
-            attrs if attrs & ATTR_DICTIONARY != 0 => c"dictionary ",
-            _ => c"set ",
-        });
-        let (class_name, name) = (print_class(table), string_printable(name));
-        // Throws
-        if let Some(target) = target {
-            log(logger, DEBUG, c"On class '%1': Add property '%2' %3linking '%4'", &[
-                class_name,
-                name,
-                collection_type,
-                print_class(target),
-            ]);
-        } else {
-            log(logger, DEBUG, c"On class '%1': Add property '%2' %3of %4", &[
-                class_name,
-                name,
-                collection_type,
-                print_data_type(data_type),
-            ]);
-        }
-    }
-    this.select_table(table); // Throws
-    this.append(L::Instruction_InsertColumn, &[Arg::I(col_key)]); // Throws
-}
-
-/// `void Replication::erase_column(const Table*, ColKey)`
-pub extern "C-unwind" fn erase_column(this: &ReplicationBase, table: &Table, col_key: i64) {
-    if let Some(logger) = this.would_log(DEBUG) {
-        let args = [print_class(table), print_column(table, col_key)];
-        log(logger, DEBUG, c"On class '%1': Remove property '%2'", &args); // Throws
-    }
-    this.select_table(table); // Throws
-    this.append(L::Instruction_EraseColumn, &[Arg::I(col_key)]); // Throws
-}
-
-/// `void Replication::track_new_object(const Table*, ObjKey)`
-pub fn track_new_object(this: &ReplicationBase, table: &Table, key: i64) {
-    if this.is_selected(table) {
-        this.selected_obj.set(key);
-        this.selected_obj_is_newly_created.set(true);
-    }
-    let table_index = get_index_in_group(table);
-    let objects = &this.most_recently_created_object;
-    if table_index >= objects.len() {
-        if table_index >= objects.capacity() {
-            objects.reserve(table_index.wrapping_mul(2)); // Throws
-        }
-        objects.resize(table_index + 1, NULL_OBJ_KEY); // Throws
-    }
-    objects.set(table_index, key);
-}
-
-/// `void Replication::create_object(const Table*, GlobalKey)`
-pub extern "C-unwind" fn create_object(this: &ReplicationBase, table: &Table, id: GlobalKey) {
-    if let Some(logger) = this.would_log(DEBUG) {
-        log(logger, DEBUG, c"Create object '%1'", &[print_class(table)]); // Throws
-    }
-    append_create_object(this, table, id.local_key(0)); // Throws
-}
-
-fn append_create_object(this: &ReplicationBase, table: &Table, key: i64) {
-    this.select_table(table); // Throws
-    this.append(L::Instruction_CreateObject, &[Arg::I(key)]); // Throws
-    track_new_object(this, table, key); // Throws
-}
-
-/// `void Replication::create_object_with_primary_key(const Table*, ObjKey, Mixed)`
-///
-/// # Safety
-/// The data of a string in the primary key must be readable.
-pub unsafe extern "C-unwind" fn create_object_with_primary_key(
-    this: &ReplicationBase,
-    table: &Table,
-    key: i64,
-    primary_key: Mixed,
-) {
-    if let Some(logger) = this.would_log(DEBUG) {
-        let args = [print_class(table), print_mixed(&primary_key)];
-        log(logger, DEBUG, c"Create object '%1' with primary key %2", &args); // Throws
-    }
-    append_create_object(this, table, key); // Throws
-}
-
-/// `void Replication::create_linked_object(const Table*, ObjKey)`
-pub extern "C-unwind" fn create_linked_object(this: &ReplicationBase, table: &Table, key: i64) {
-    track_new_object(this, table, key); // Throws
-}
-
-/// `void Replication::remove_object(const Table*, ObjKey)`
-pub extern "C-unwind" fn remove_object(this: &ReplicationBase, table: &Table, key: i64) {
-    if let Some(logger) = this.would_log(DEBUG) {
-        let class_name = print_class(table);
-        // Throws
-        if table.is_embedded() {
-            log(logger, DEBUG, c"Remove embedded object '%1'", &[class_name]);
-        } else if table.primary_key_col() != COLKEY_NULL {
-            let primary_key = get_primary_key(table, key);
-            log(logger, DEBUG, c"Remove object '%1' with primary key %2", &[class_name, print_mixed(&primary_key)]);
-        } else {
-            log(logger, DEBUG, c"Remove object '%1'[%2]", &[class_name, print_obj_key(&key)]);
-        }
-    }
-    this.select_table(table); // Throws
-    this.append(L::Instruction_RemoveObject, &[Arg::I(key)]); // Throws
-}
-
-/// `void Replication::do_select_table(const Table*)`
-pub fn do_select_table(this: &ReplicationBase, table: &Table) {
-    this.encode(|encoder| encode_select_table(encoder, table.key())); // Throws
-    this.selected_table.set(table);
-    this.selected_collection.set(CollectionId::NULL);
-    this.selected_obj.set(NULL_OBJ_KEY);
-    this.selected_obj_is_newly_created.set(false);
-}
-
-/// `bool Replication::check_for_newly_created_object(ObjKey, const Table*)`
-pub fn check_for_newly_created_object(this: &ReplicationBase, key: i64, table: &Table) -> bool {
-    this.most_recently_created_object.get(get_index_in_group(table)) == Some(key)
-}
-
-/// `bool Replication::do_select_obj(ObjKey, const Table*)`
-pub fn do_select_obj(this: &ReplicationBase, key: i64, table: &Table) -> bool {
-    let newly_created = check_for_newly_created_object(this, key, table);
-    if !newly_created {
-        this.select_table(table); // Throws
-        this.selected_obj.set(key);
-        this.selected_obj_is_newly_created.set(false);
-        this.selected_collection.set(CollectionId::NULL);
-    }
-    if let Some(logger) = this.would_log(DEBUG) {
-        let class_name = print_class(table);
-        // Throws
-        if table.primary_key_col() != COLKEY_NULL {
-            let primary_key = get_primary_key(table, key);
-            let args = [class_name, print_mixed(&primary_key)];
-            log(logger, DEBUG, c"Mutating object '%1' with primary key %2", &args);
-        } else if table.is_embedded() {
-            let object: Obj = table.clusters.get(key);
-            let log_id = |id: &[u8]| {
-                log(logger, DEBUG, c"Mutating object '%1' with path '%2'", &[class_name, Printable::bytes(id)]);
-            };
-            // SAFETY: the object is alive. The first function constructs the string.
-            unsafe {
-                with_built_string(
-                    |id| {
-                        get_id(id.cast(), &object);
-                    },
-                    log_id,
-                );
-            }
-        } else {
-            log(logger, DEBUG, c"Mutating anonymous object '%1'[%2]", &[class_name, print_obj_key(&key)]);
-        }
-    }
-    newly_created
-}
-
-/// `void Replication::do_select_collection(const CollectionBase&)`
-pub fn do_select_collection(this: &ReplicationBase, collection: &CollectionBase) {
-    if this.select_obj(collection.owner_key(), collection.unchecked_table()) {
-        {
-            let path = collection.stable_path(); // Throws
-            let (col_key, key) = (collection.col_key(), collection.owner_key());
-            this.encode(|encoder| encode_select_collection(encoder, col_key, key, &path.0)); // Throws
-        }
-        this.selected_collection.set(CollectionId::of(collection)); // Throws
-    }
-}
-
-/// `void Replication::do_set(const Table*, ColKey, ObjKey, _impl::Instruction)`
-pub extern "C-unwind" fn do_set(this: &ReplicationBase, table: &Table, col_key: i64, key: i64, variant: i32) {
-    if i64::from(variant) != L::Instruction_SetDefault && this.select_obj(key, table) {
-        this.append(L::Instruction_Set, &[Arg::I(col_key), Arg::I(key)]); // Throws
-    }
-}
-
 /// The key of the object that `value` links to, if the column has links that are not typed.
 fn link_target(col_key: i64, value: &Mixed) -> Option<i64> {
     let is_link = col_type(col_key) == data_type::LINK && value.is_type(data_type::LINK);
@@ -530,370 +379,504 @@ fn with_target_table(table: &Table, col_key: i64, f: impl FnOnce(&Table)) {
     f(unsafe { Table::from_ref(&target) }) // Throws
 }
 
-/// `void Replication::set(const Table*, ColKey, ObjKey, Mixed, _impl::Instruction)`
-///
-/// # Safety
-/// The data of a string or binary in `value` must be readable.
-pub unsafe extern "C-unwind" fn set(
-    this: &ReplicationBase,
-    table: &Table,
-    col_key: i64,
-    key: i64,
-    value: Mixed,
-    variant: i32,
-) {
-    do_set(this, table, col_key, key, variant); // Throws
-    let Some(logger) = this.would_log(TRACE) else { return };
-    let Some(link) = link_target(col_key, &value) else {
-        // SAFETY: same contract.
-        unsafe {
-            with_value_text(&value, |text| {
-                log(logger, TRACE, c"   Set '%1' to %2", &[print_column(table, col_key), Printable::bytes(text)]);
-            }); // Throws
+impl Replication {
+    /// `void Replication::add_class(TableKey, StringData, Table::Type)`
+    pub(crate) fn add_class(&self, key: u32, name: StringData, table_type: u8) {
+        if let Some(logger) = self.would_log(DEBUG) {
+            let name = string_printable(name);
+            // Throws
+            if table_type == L::Table_Type_Embedded {
+                log(logger, DEBUG, c"Add %1 class '%2'", &[print_table_type(&table_type), name]);
+            } else {
+                log(logger, DEBUG, c"Add class '%1'", &[name]);
+            }
         }
-        return;
-    };
-    // Throws
-    with_target_table(table, col_key, |target| {
-        let (class_name, column) = (print_class(target), print_column(table, col_key));
-        if target.is_embedded() {
-            log(logger, TRACE, c"   Creating embedded object '%1' in '%2'", &[class_name, column]);
-        } else if target.primary_key_col() != COLKEY_NULL {
-            let primary_key = get_primary_key(target, link);
-            let args = [class_name, print_mixed(&primary_key), column];
-            log(logger, TRACE, c"   Linking object '%1' with primary key %2 from '%3'", &args);
-        } else {
-            // As in C++, this is the key of the object with the link.
-            log(logger, TRACE, c"   Linking object '%1'[%2] from '%3'", &[class_name, print_obj_key(&key), column]);
+        self.unselect_all();
+        self.append(L::Instruction_InsertGroupLevelTable, &[Arg::I(key.into())]); // Throws
+    }
+
+    /// `void Replication::add_class_with_primary_key(TableKey, StringData, DataType, StringData, bool,
+    /// Table::Type)`
+    pub(crate) fn add_class_with_primary_key(
+        &self,
+        key: u32,
+        name: StringData,
+        pk_type: i32,
+        pk_name: StringData,
+        table_type: u8,
+    ) {
+        if let Some(logger) = self.would_log(DEBUG) {
+            // SAFETY: the name of a class is readable.
+            let class_name = unsafe { class_name_of(name) };
+            log(logger, DEBUG, c"Add %1 class '%2' with primary key property '%3' of %4", &[
+                print_table_type(&table_type),
+                string_printable(class_name),
+                string_printable(pk_name),
+                print_data_type(pk_type),
+            ]); // Throws
         }
-    });
-}
-
-/// `void Replication::nullify_link(const Table*, ColKey, ObjKey)`
-pub extern "C-unwind" fn nullify_link(this: &ReplicationBase, table: &Table, col_key: i64, key: i64) {
-    do_set(this, table, col_key, key, L::Instruction_Set as i32); // Throws
-    if let Some(logger) = this.would_log(TRACE) {
-        log(logger, TRACE, c"   Nullify '%1'", &[print_column(table, col_key)]); // Throws
+        self.unselect_all();
+        self.append(L::Instruction_InsertGroupLevelTable, &[Arg::I(key.into())]); // Throws
     }
-}
 
-/// `void Replication::add_int(const Table*, ColKey, ObjKey, int_fast64_t)`:
-/// logs through `get_logger()`, so only the category threshold is checked.
-pub extern "C-unwind" fn add_int(this: &ReplicationBase, table: &Table, col_key: i64, key: i64, value: i64) {
-    do_set(this, table, col_key, key, L::Instruction_Set as i32); // Throws
-    if let Some(logger) = this.logger() {
-        let args = [Printable::int(value), print_column(table, col_key)];
-        log(logger, TRACE, c"   Adding %1 to '%2'", &args); // Throws
+    /// `void Replication::erase_class(TableKey, StringData, size_t)`
+    pub(crate) fn erase_class(&self, key: u32, name: StringData) {
+        if let Some(logger) = self.would_log(DEBUG) {
+            // SAFETY: the name of a class is readable.
+            let class_name = unsafe { class_name_of(name) };
+            log(logger, DEBUG, c"Remove class '%1'", &[string_printable(class_name)]); // Throws
+        }
+        self.unselect_all();
+        self.append(L::Instruction_EraseGroupLevelTable, &[Arg::I(key.into())]); // Throws
     }
-}
 
-/// # Safety
-/// `operation` must be a C string. The data of strings and binaries in the values must be readable.
-unsafe fn log_operation(
-    this: &ReplicationBase,
-    operation: &CStr,
-    collection: &CollectionBase,
-    value: &Mixed,
-    index: &Mixed,
-) {
-    let Some(logger) = this.would_log(TRACE) else { return };
-    let mut path = collection.short_path(); // Throws
-    let col_key = first_column(&path);
-    let table = collection.table(); // Throws
-    name_first_element(&mut path, table); // Throws
-    let (operation, path) = (print_cstr(operation), print_path(&path));
+    /// `void Replication::insert_column(const Table*, ColKey, DataType, StringData, Table*)`. A column that
+    /// is not a link has no target.
+    pub(crate) fn insert_column(
+        &self,
+        table: &Table,
+        col_key: i64,
+        data_type: i32,
+        name: StringData,
+        target: Option<&Table>,
+    ) {
+        if let Some(logger) = self.would_log(DEBUG) {
+            let collection_type = print_cstr(match col_attrs(col_key) {
+                attrs if attrs & ATTR_COLLECTION == 0 => c"",
+                attrs if attrs & ATTR_LIST != 0 => c"list ",
+                attrs if attrs & ATTR_DICTIONARY != 0 => c"dictionary ",
+                _ => c"set ",
+            });
+            let (class_name, name) = (print_class(table), string_printable(name));
+            // Throws
+            if let Some(target) = target {
+                log(logger, DEBUG, c"On class '%1': Add property '%2' %3linking '%4'", &[
+                    class_name,
+                    name,
+                    collection_type,
+                    print_class(target),
+                ]);
+            } else {
+                log(logger, DEBUG, c"On class '%1': Add property '%2' %3of %4", &[
+                    class_name,
+                    name,
+                    collection_type,
+                    print_data_type(data_type),
+                ]);
+            }
+        }
+        self.select_table(table); // Throws
+        self.append(L::Instruction_InsertColumn, &[Arg::I(col_key)]); // Throws
+    }
 
-    let log_at = |position: &[u8]| {
-        let position = Printable::bytes(position);
-        let Some(link) = link_target(col_key, value) else {
+    /// `void Replication::erase_column(const Table*, ColKey)`
+    pub(crate) fn erase_column(&self, table: &Table, col_key: i64) {
+        if let Some(logger) = self.would_log(DEBUG) {
+            let args = [print_class(table), print_column(table, col_key)];
+            log(logger, DEBUG, c"On class '%1': Remove property '%2'", &args); // Throws
+        }
+        self.select_table(table); // Throws
+        self.append(L::Instruction_EraseColumn, &[Arg::I(col_key)]); // Throws
+    }
+
+    /// `void Replication::track_new_object(const Table*, ObjKey)`
+    fn track_new_object(&self, table: &Table, key: i64) {
+        if self.is_selected(table) {
+            self.selected_obj.set(key);
+            self.selected_obj_is_newly_created.set(true);
+        }
+        let table_index = get_index_in_group(table);
+        let mut objects = self.most_recently_created_object.borrow_mut();
+        if table_index >= objects.len() {
+            objects.resize(table_index + 1, NULL_OBJ_KEY);
+        }
+        objects[table_index] = key;
+    }
+
+    /// `void Replication::create_object(const Table*, GlobalKey)`
+    pub(crate) fn create_object(&self, table: &Table, id: GlobalKey) {
+        if let Some(logger) = self.would_log(DEBUG) {
+            log(logger, DEBUG, c"Create object '%1'", &[print_class(table)]); // Throws
+        }
+        self.append_create_object(table, id.local_key(0)); // Throws
+    }
+
+    fn append_create_object(&self, table: &Table, key: i64) {
+        self.select_table(table); // Throws
+        self.append(L::Instruction_CreateObject, &[Arg::I(key)]); // Throws
+        self.track_new_object(table, key); // Throws
+    }
+
+    /// `void Replication::create_object_with_primary_key(const Table*, ObjKey, Mixed)`
+    pub(crate) fn create_object_with_primary_key(
+        &self,
+        table: &Table,
+        key: i64,
+        primary_key: Mixed,
+    ) {
+        if let Some(logger) = self.would_log(DEBUG) {
+            let args = [print_class(table), print_mixed(&primary_key)];
+            log(logger, DEBUG, c"Create object '%1' with primary key %2", &args); // Throws
+        }
+        self.append_create_object(table, key); // Throws
+    }
+
+    /// `void Replication::create_linked_object(const Table*, ObjKey)`
+    pub(crate) fn create_linked_object(&self, table: &Table, key: i64) {
+        self.track_new_object(table, key); // Throws
+    }
+
+    /// `void Replication::remove_object(const Table*, ObjKey)`
+    pub(crate) fn remove_object(&self, table: &Table, key: i64) {
+        if let Some(logger) = self.would_log(DEBUG) {
+            let class_name = print_class(table);
+            // Throws
+            if table.is_embedded() {
+                log(logger, DEBUG, c"Remove embedded object '%1'", &[class_name]);
+            } else if table.primary_key_col() != COLKEY_NULL {
+                let primary_key = get_primary_key(table, key);
+                log(logger, DEBUG, c"Remove object '%1' with primary key %2", &[class_name, print_mixed(&primary_key)]);
+            } else {
+                log(logger, DEBUG, c"Remove object '%1'[%2]", &[class_name, print_obj_key(&key)]);
+            }
+        }
+        self.select_table(table); // Throws
+        self.append(L::Instruction_RemoveObject, &[Arg::I(key)]); // Throws
+    }
+
+    /// `void Replication::do_select_table(const Table*)`
+    fn do_select_table(&self, table: &Table) {
+        self.log.borrow_mut().select_table(table.key()); // Throws
+        self.selected_table.set(table);
+        self.selected_collection.replace(CollectionId::NULL);
+        self.selected_obj.set(NULL_OBJ_KEY);
+        self.selected_obj_is_newly_created.set(false);
+    }
+
+    /// `bool Replication::check_for_newly_created_object(ObjKey, const Table*)`
+    fn check_for_newly_created_object(&self, key: i64, table: &Table) -> bool {
+        self.most_recently_created_object.borrow().get(get_index_in_group(table)) == Some(&key)
+    }
+
+    /// `bool Replication::do_select_obj(ObjKey, const Table*)`
+    fn do_select_obj(&self, key: i64, table: &Table) -> bool {
+        let newly_created = self.check_for_newly_created_object(key, table);
+        if !newly_created {
+            self.select_table(table); // Throws
+            self.selected_obj.set(key);
+            self.selected_obj_is_newly_created.set(false);
+            self.selected_collection.replace(CollectionId::NULL);
+        }
+        if let Some(logger) = self.would_log(DEBUG) {
+            let class_name = print_class(table);
+            // Throws
+            if table.primary_key_col() != COLKEY_NULL {
+                let primary_key = get_primary_key(table, key);
+                let args = [class_name, print_mixed(&primary_key)];
+                log(logger, DEBUG, c"Mutating object '%1' with primary key %2", &args);
+            } else if table.is_embedded() {
+                let object: Obj = table.clusters.get(key);
+                let log_id = |id: &[u8]| {
+                    log(logger, DEBUG, c"Mutating object '%1' with path '%2'", &[class_name, Printable::bytes(id)]);
+                };
+                // SAFETY: the object is alive. The first function constructs the string.
+                unsafe {
+                    with_built_string(
+                        |id| {
+                            get_id(id.cast(), &object);
+                        },
+                        log_id,
+                    );
+                }
+            } else {
+                log(logger, DEBUG, c"Mutating anonymous object '%1'[%2]", &[class_name, print_obj_key(&key)]);
+            }
+        }
+        newly_created
+    }
+
+    /// `void Replication::do_select_collection(const CollectionBase&)`
+    fn do_select_collection(&self, collection: &CollectionBase) {
+        if self.select_obj(collection.owner_key(), collection.unchecked_table()) {
+            {
+                let path = collection.stable_path(); // Throws
+                let (col_key, key) = (collection.col_key(), collection.owner_key());
+                self.log.borrow_mut().select_collection(col_key, key, &path); // Throws
+            }
+            self.selected_collection.replace(CollectionId::of(collection)); // Throws
+        }
+    }
+
+    /// `void Replication::do_set(const Table*, ColKey, ObjKey, _impl::Instruction)`
+    fn do_set(&self, table: &Table, col_key: i64, key: i64) {
+        if self.select_obj(key, table) {
+            self.append(L::Instruction_Set, &[Arg::I(col_key), Arg::I(key)]); // Throws
+        }
+    }
+
+    /// `void Replication::set(const Table*, ColKey, ObjKey, Mixed, _impl::Instruction)`
+    ///
+    /// # Safety
+    /// The data of a string or binary in `value` must be readable.
+    pub(crate) unsafe fn set(
+        &self,
+        table: &Table,
+        col_key: i64,
+        key: i64,
+        value: Mixed,
+        is_default: bool,
+    ) {
+        if !is_default {
+            self.do_set(table, col_key, key); // Throws
+        }
+        let Some(logger) = self.would_log(TRACE) else { return };
+        let Some(link) = link_target(col_key, &value) else {
             // SAFETY: same contract.
-            return unsafe {
-                with_value_text(value, |text| {
-                    log(logger, TRACE, c"   %1 %2 in %3%4", &[operation, Printable::bytes(text), path, position]);
-                }) // Throws
-            };
+            unsafe {
+                with_value_text(&value, |text| {
+                    log(logger, TRACE, c"   Set '%1' to %2", &[print_column(table, col_key), Printable::bytes(text)]);
+                }); // Throws
+            }
+            return;
         };
+        // Throws
         with_target_table(table, col_key, |target| {
-            let class_name = print_class(target);
+            let (class_name, column) = (print_class(target), print_column(table, col_key));
             if target.is_embedded() {
-                let args = [operation, class_name, path, position];
-                log(logger, TRACE, c"   %1 embedded object '%2' in %3%4 ", &args);
+                log(logger, TRACE, c"   Creating embedded object '%1' in '%2'", &[class_name, column]);
             } else if target.primary_key_col() != COLKEY_NULL {
                 let primary_key = get_primary_key(target, link);
-                let args = [operation, class_name, print_mixed(&primary_key), path, position];
-                log(logger, TRACE, c"   %1 object '%2' with primary key %3 in %4%5", &args);
+                let args = [class_name, print_mixed(&primary_key), column];
+                log(logger, TRACE, c"   Linking object '%1' with primary key %2 from '%3'", &args);
             } else {
-                let args = [operation, class_name, print_obj_key(&link), path, position];
-                log(logger, TRACE, c"   %1 object '%2'[%3] in %4%5", &args);
+                // As in C++, self is the key of the object with the link.
+                log(logger, TRACE, c"   Linking object '%1'[%2] from '%3'", &[class_name, print_obj_key(&key), column]);
             }
-        }); // Throws
-    };
-    // Throws
-    if index.is_null() {
-        log_at(b"");
-    } else {
-        with_format(c" at position %1", &[print_mixed(index)], log_at);
+        });
     }
-}
 
-/// `void Replication::list_insert(const CollectionBase&, size_t, Mixed, size_t)`
-///
-/// # Safety
-/// The data of a string or binary in `value` must be readable.
-pub unsafe extern "C-unwind" fn list_insert(
-    this: &ReplicationBase,
-    list: &CollectionBase,
-    ndx: usize,
-    value: Mixed,
-    _prior_size: usize,
-) {
-    this.append_at(list, L::Instruction_CollectionInsert, || list.translate_index(ndx)); // Throws
-    // SAFETY: same contract.
-    unsafe { log_operation(this, c"Insert", list, &value, &Mixed::from_int(ndx as i64)) } // Throws
-}
-
-/// `void Replication::list_set(const CollectionBase&, size_t, Mixed)`
-///
-/// # Safety
-/// As for [`list_insert`].
-pub unsafe extern "C-unwind" fn list_set(this: &ReplicationBase, list: &CollectionBase, ndx: usize, value: Mixed) {
-    this.append_at(list, L::Instruction_CollectionSet, || list.translate_index(ndx)); // Throws
-    // SAFETY: same contract.
-    unsafe { log_operation(this, c"Set", list, &value, &Mixed::from_int(ndx as i64)) } // Throws
-}
-
-/// `void Replication::list_erase(const CollectionBase&, size_t)`
-pub extern "C-unwind" fn list_erase(this: &ReplicationBase, list: &CollectionBase, ndx: usize) {
-    this.append_at(list, L::Instruction_CollectionErase, || list.translate_index(ndx)); // Throws
-    if let Some(logger) = this.would_log(TRACE) {
-        let path = named_path(list); // Throws
-        let args = [print_path(&path), Printable::uint(ndx as u64)];
-        log(logger, TRACE, c"   Erase '%1' at position %2", &args); // Throws
-    }
-}
-
-/// `void Replication::list_move(const CollectionBase&, size_t, size_t)`: no instruction if both
-/// positions are the same.
-pub extern "C-unwind" fn list_move(this: &ReplicationBase, list: &CollectionBase, from: usize, to: usize) {
-    if this.select_collection(list) {
-        let stored_to = list.translate_index(to); // Throws
-        let stored_from = list.translate_index(from); // Throws
-        if stored_from != stored_to {
-            let args = [Arg::U(stored_from as u64), Arg::U(stored_to as u64)];
-            this.append(L::Instruction_CollectionMove, &args); // Throws
+    /// `void Replication::nullify_link(const Table*, ColKey, ObjKey)`
+    pub(crate) fn nullify_link(&self, table: &Table, col_key: i64, key: i64) {
+        self.do_set(table, col_key, key); // Throws
+        if let Some(logger) = self.would_log(TRACE) {
+            log(logger, TRACE, c"   Nullify '%1'", &[print_column(table, col_key)]); // Throws
         }
     }
-    if let Some(logger) = this.would_log(TRACE) {
-        let path = named_path(list); // Throws
-        let args = [Printable::uint(from as u64), Printable::uint(to as u64), print_path(&path)];
-        log(logger, TRACE, c"   Move %1 to %2 in '%3'", &args); // Throws
+
+    /// `void Replication::add_int(const Table*, ColKey, ObjKey, int_fast64_t)`:
+    /// logs through `get_logger()`, so only the category threshold is checked.
+    pub(crate) fn add_int(&self, table: &Table, col_key: i64, key: i64, value: i64) {
+        self.do_set(table, col_key, key); // Throws
+        if let Some(logger) = self.logger() {
+            let args = [Printable::int(value), print_column(table, col_key)];
+            log(logger, TRACE, c"   Adding %1 to '%2'", &args); // Throws
+        }
+    }
+
+    /// # Safety
+    /// `operation` must be a C string. The data of strings and binaries in the values must be readable.
+    unsafe fn log_operation(
+        &self,
+        operation: &CStr,
+        collection: &CollectionBase,
+        value: &Mixed,
+        index: &Mixed,
+    ) {
+        let Some(logger) = self.would_log(TRACE) else { return };
+        let mut path = collection.short_path(); // Throws
+        let col_key = first_column(&path);
+        let table = collection.table(); // Throws
+        name_first_element(&mut path, table); // Throws
+        let (operation, path) = (print_cstr(operation), print_path(&path));
+
+        let log_at = |position: &[u8]| {
+            let position = Printable::bytes(position);
+            let Some(link) = link_target(col_key, value) else {
+                // SAFETY: same contract.
+                return unsafe {
+                    with_value_text(value, |text| {
+                        log(logger, TRACE, c"   %1 %2 in %3%4", &[operation, Printable::bytes(text), path, position]);
+                    }) // Throws
+                };
+            };
+            with_target_table(table, col_key, |target| {
+                let class_name = print_class(target);
+                if target.is_embedded() {
+                    let args = [operation, class_name, path, position];
+                    log(logger, TRACE, c"   %1 embedded object '%2' in %3%4 ", &args);
+                } else if target.primary_key_col() != COLKEY_NULL {
+                    let primary_key = get_primary_key(target, link);
+                    let args = [operation, class_name, print_mixed(&primary_key), path, position];
+                    log(logger, TRACE, c"   %1 object '%2' with primary key %3 in %4%5", &args);
+                } else {
+                    let args = [operation, class_name, print_obj_key(&link), path, position];
+                    log(logger, TRACE, c"   %1 object '%2'[%3] in %4%5", &args);
+                }
+            }); // Throws
+        };
+        // Throws
+        if index.is_null() {
+            log_at(b"");
+        } else {
+            with_format(c" at position %1", &[print_mixed(index)], log_at);
+        }
+    }
+
+    /// `void Replication::list_insert(const CollectionBase&, size_t, Mixed, size_t)`
+    ///
+    /// # Safety
+    /// The data of a string or binary in `value` must be readable.
+    pub(crate) unsafe fn list_insert(
+        &self,
+        list: &CollectionBase,
+        ndx: usize,
+        value: Mixed,
+    ) {
+        self.append_at(list, L::Instruction_CollectionInsert, || list.translate_index(ndx)); // Throws
+        // SAFETY: same contract.
+        unsafe { self.log_operation(c"Insert", list, &value, &Mixed::from_int(ndx as i64)) } // Throws
+    }
+
+    /// `void Replication::list_set(const CollectionBase&, size_t, Mixed)`
+    ///
+    /// # Safety
+    /// As for [`list_insert`].
+    pub(crate) unsafe fn list_set(&self, list: &CollectionBase, ndx: usize, value: Mixed) {
+        self.append_at(list, L::Instruction_CollectionSet, || list.translate_index(ndx)); // Throws
+        // SAFETY: same contract.
+        unsafe { self.log_operation(c"Set", list, &value, &Mixed::from_int(ndx as i64)) } // Throws
+    }
+
+    /// `void Replication::list_erase(const CollectionBase&, size_t)`
+    pub(crate) fn list_erase(&self, list: &CollectionBase, ndx: usize) {
+        self.append_at(list, L::Instruction_CollectionErase, || list.translate_index(ndx)); // Throws
+        if let Some(logger) = self.would_log(TRACE) {
+            let path = named_path(list); // Throws
+            let args = [print_path(&path), Printable::uint(ndx as u64)];
+            log(logger, TRACE, c"   Erase '%1' at position %2", &args); // Throws
+        }
+    }
+
+    /// `void Replication::list_move(const CollectionBase&, size_t, size_t)`: no instruction if both
+    /// positions are the same.
+    pub(crate) fn list_move(&self, list: &CollectionBase, from: usize, to: usize) {
+        if self.select_collection(list) {
+            let stored_to = list.translate_index(to); // Throws
+            let stored_from = list.translate_index(from); // Throws
+            if stored_from != stored_to {
+                let args = [Arg::U(stored_from as u64), Arg::U(stored_to as u64)];
+                self.append(L::Instruction_CollectionMove, &args); // Throws
+            }
+        }
+        if let Some(logger) = self.would_log(TRACE) {
+            let path = named_path(list); // Throws
+            let args = [Printable::uint(from as u64), Printable::uint(to as u64), print_path(&path)];
+            log(logger, TRACE, c"   Move %1 to %2 in '%3'", &args); // Throws
+        }
+    }
+
+    /// `void Replication::set_insert(const CollectionBase&, size_t, Mixed)`
+    ///
+    /// # Safety
+    /// As for [`list_insert`].
+    pub(crate) unsafe fn set_insert(&self, set: &CollectionBase, ndx: usize, value: Mixed) {
+        // SAFETY: same contract.
+        unsafe { self.list_insert(set, ndx, value) } // Throws
+    }
+
+    /// `void Replication::set_erase(const CollectionBase&, size_t, Mixed)`
+    pub(crate) fn set_erase(&self, set: &CollectionBase, ndx: usize) {
+        self.list_erase(set, ndx); // Throws
+    }
+
+    /// `void Replication::set_clear(const CollectionBase&)`
+    pub(crate) fn set_clear(&self, set: &CollectionBase) {
+        self.list_clear(set); // Throws
+    }
+
+    /// `void Replication::list_clear(const CollectionBase&)`
+    pub(crate) fn list_clear(&self, list: &CollectionBase) {
+        self.append_at(list, L::Instruction_CollectionClear, || list.len()); // Throws
+        if let Some(logger) = self.would_log(TRACE) {
+            log(logger, TRACE, c"   Clear '%1'", &[print_path(&named_path(list))]); // Throws
+        }
+    }
+
+    /// `void Replication::dictionary_clear(const CollectionBase&)`: the same
+    /// code as `list_clear` (the oracle folds the two).
+    pub(crate) fn dictionary_clear(&self, dictionary: &CollectionBase) {
+        self.list_clear(dictionary); // Throws
+    }
+
+    /// `void Replication::link_list_nullify(const Lst<ObjKey>&, size_t)`. The base of a list is at its
+    /// start.
+    pub(crate) fn link_list_nullify(&self, list: &CollectionBase, ndx: usize) {
+        self.append_at(list, L::Instruction_CollectionErase, || ndx); // Throws
+        if let Some(logger) = self.would_log(TRACE) {
+            let args = [print_column(list.table(), list.col_key()), Printable::uint(ndx as u64)];
+            log(logger, TRACE, c"   Nullify '%1' position %2", &args); // Throws
+        }
+    }
+
+    /// `void Replication::dictionary_insert(const CollectionBase&, size_t, Mixed, Mixed)`
+    ///
+    /// # Safety
+    /// The data of strings and binaries in `key` and `value` must be readable.
+    pub(crate) unsafe fn dictionary_insert(
+        &self,
+        dictionary: &CollectionBase,
+        ndx: usize,
+        key: Mixed,
+        value: Mixed,
+    ) {
+        self.append_at(dictionary, L::Instruction_CollectionInsert, || ndx); // Throws
+        // SAFETY: same contract.
+        unsafe { self.log_operation(c"Insert", dictionary, &value, &key) } // Throws
+    }
+
+    /// `void Replication::dictionary_set(const CollectionBase&, size_t, Mixed, Mixed)`
+    ///
+    /// # Safety
+    /// As for [`dictionary_insert`].
+    pub(crate) unsafe fn dictionary_set(
+        &self,
+        dictionary: &CollectionBase,
+        ndx: usize,
+        key: Mixed,
+        value: Mixed,
+    ) {
+        self.append_at(dictionary, L::Instruction_CollectionSet, || ndx); // Throws
+        // SAFETY: same contract.
+        unsafe { self.log_operation(c"Set", dictionary, &value, &key) } // Throws
+    }
+
+    /// `void Replication::dictionary_erase(const CollectionBase&, size_t, Mixed)`
+    ///
+    /// # Safety
+    /// The data of a string in `key` must be readable.
+    pub(crate) unsafe fn dictionary_erase(
+        &self,
+        dictionary: &CollectionBase,
+        ndx: usize,
+        key: Mixed,
+    ) {
+        self.append_at(dictionary, L::Instruction_CollectionErase, || ndx); // Throws
+        if let Some(logger) = self.would_log(TRACE) {
+            let path = named_path(dictionary); // Throws
+            let args = [print_mixed(&key), print_path(&path)];
+            log(logger, TRACE, c"   Erase %1 from '%2'", &args); // Throws
+        }
+    }
+
+    /// `void Replication::rename_column(const Table*, ColKey, StringData)`
+    pub(crate) fn rename_column(&self, table: &Table, col_key: i64) {
+        self.select_table(table); // Throws
+        self.append(L::Instruction_RenameColumn, &[Arg::I(col_key)]);
+    }
+
+    /// `void Replication::typed_link_change(const Table*, ColKey, TableKey)`: the key is encoded as an `int64_t`.
+    pub(crate) fn typed_link_change(&self, table: &Table, col_key: i64, destination: u32) {
+        self.select_table(table); // Throws
+        self.append(L::Instruction_TypedLinkChange, &[Arg::I(col_key), Arg::I(i64::from(destination))]);
     }
 }
-
-/// `void Replication::set_insert(const CollectionBase&, size_t, Mixed)`
-///
-/// # Safety
-/// As for [`list_insert`].
-pub unsafe extern "C-unwind" fn set_insert(this: &ReplicationBase, set: &CollectionBase, ndx: usize, value: Mixed) {
-    // SAFETY: same contract.
-    unsafe { list_insert(this, set, ndx, value, 0) } // Throws
-}
-
-/// `void Replication::set_erase(const CollectionBase&, size_t, Mixed)`
-pub extern "C-unwind" fn set_erase(this: &ReplicationBase, set: &CollectionBase, ndx: usize, _value: Mixed) {
-    list_erase(this, set, ndx); // Throws
-}
-
-/// `void Replication::set_clear(const CollectionBase&)`
-pub extern "C-unwind" fn set_clear(this: &ReplicationBase, set: &CollectionBase) {
-    list_clear(this, set); // Throws
-}
-
-/// `void Replication::list_clear(const CollectionBase&)`
-pub extern "C-unwind" fn list_clear(this: &ReplicationBase, list: &CollectionBase) {
-    this.append_at(list, L::Instruction_CollectionClear, || list.len()); // Throws
-    if let Some(logger) = this.would_log(TRACE) {
-        log(logger, TRACE, c"   Clear '%1'", &[print_path(&named_path(list))]); // Throws
-    }
-}
-
-/// `void Replication::dictionary_clear(const CollectionBase&)`: the same
-/// code as `list_clear` (the oracle folds the two).
-pub extern "C-unwind" fn dictionary_clear(this: &ReplicationBase, dictionary: &CollectionBase) {
-    list_clear(this, dictionary); // Throws
-}
-
-/// `void Replication::link_list_nullify(const Lst<ObjKey>&, size_t)`. The base of a list is at its
-/// start.
-pub extern "C-unwind" fn link_list_nullify(this: &ReplicationBase, list: &CollectionBase, ndx: usize) {
-    this.append_at(list, L::Instruction_CollectionErase, || ndx); // Throws
-    if let Some(logger) = this.would_log(TRACE) {
-        let args = [print_column(list.table(), list.col_key()), Printable::uint(ndx as u64)];
-        log(logger, TRACE, c"   Nullify '%1' position %2", &args); // Throws
-    }
-}
-const _: () = assert!(L::LstObjKey_COLLECTION_BASE == 0);
-
-/// `void Replication::dictionary_insert(const CollectionBase&, size_t, Mixed, Mixed)`
-///
-/// # Safety
-/// The data of strings and binaries in `key` and `value` must be readable.
-pub unsafe extern "C-unwind" fn dictionary_insert(
-    this: &ReplicationBase,
-    dictionary: &CollectionBase,
-    ndx: usize,
-    key: Mixed,
-    value: Mixed,
-) {
-    this.append_at(dictionary, L::Instruction_CollectionInsert, || ndx); // Throws
-    // SAFETY: same contract.
-    unsafe { log_operation(this, c"Insert", dictionary, &value, &key) } // Throws
-}
-
-/// `void Replication::dictionary_set(const CollectionBase&, size_t, Mixed, Mixed)`
-///
-/// # Safety
-/// As for [`dictionary_insert`].
-pub unsafe extern "C-unwind" fn dictionary_set(
-    this: &ReplicationBase,
-    dictionary: &CollectionBase,
-    ndx: usize,
-    key: Mixed,
-    value: Mixed,
-) {
-    this.append_at(dictionary, L::Instruction_CollectionSet, || ndx); // Throws
-    // SAFETY: same contract.
-    unsafe { log_operation(this, c"Set", dictionary, &value, &key) } // Throws
-}
-
-/// `void Replication::dictionary_erase(const CollectionBase&, size_t, Mixed)`
-///
-/// # Safety
-/// The data of a string in `key` must be readable.
-pub unsafe extern "C-unwind" fn dictionary_erase(
-    this: &ReplicationBase,
-    dictionary: &CollectionBase,
-    ndx: usize,
-    key: Mixed,
-) {
-    this.append_at(dictionary, L::Instruction_CollectionErase, || ndx); // Throws
-    if let Some(logger) = this.would_log(TRACE) {
-        let path = named_path(dictionary); // Throws
-        let args = [print_mixed(&key), print_path(&path)];
-        log(logger, TRACE, c"   Erase %1 from '%2'", &args); // Throws
-    }
-}
-
-// --- header-inline virtuals, destructors, vtable, RTTI ------------------------------
-
-pub extern "C" fn get_history_type(_this: *const u8) -> i32 {
-    L::Replication_hist_None
-}
-pub extern "C" fn get_history_schema_version(_this: *const u8) -> i32 {
-    0
-}
-pub extern "C" fn is_upgradable_history_schema(_this: *const u8, _stored: i32) -> bool {
-    false
-}
-pub extern "C" fn upgrade_history_schema(_this: *mut u8, _stored: i32) {}
-pub extern "C" fn get_history_write(_this: *mut u8) -> *mut u8 {
-    core::ptr::null_mut()
-}
-
-/// `std::unique_ptr<_impl::History> _create_history_read()`: null.
-///
-/// # Safety
-/// `ret` must be writable for a pointer.
-pub unsafe extern "C" fn create_history_read(ret: *mut *mut u8, _this: *mut u8) -> *mut *mut u8 {
-    // SAFETY: same contract.
-    unsafe { ret.write(core::ptr::null_mut()) };
-    ret
-}
-pub extern "C" fn prepare_changeset(_this: *mut u8, _data: *const u8, _size: usize, orig_version: u64) -> u64 {
-    orig_version.wrapping_add(1)
-}
-pub extern "C" fn finalize_changeset(_this: *mut u8) {}
-
-/// `Replication::~Replication()`, as the base of another object.
-///
-/// # Safety
-/// `this` must be a constructed `Replication` that is not used again.
-pub unsafe extern "C" fn replication_d2(this: *mut ReplicationBase) {
-    // SAFETY: same contract.
-    unsafe { ReplicationBase::destroy(this) }
-}
-
-/// `Replication::~Replication()`
-///
-/// # Safety
-/// As for [`replication_d2`].
-pub unsafe extern "C" fn replication_d1(this: *mut ReplicationBase) {
-    // SAFETY: same contract.
-    unsafe { replication_d2(this) }
-}
-
-/// The destructor of `delete`.
-///
-/// # Safety
-/// As for [`replication_d2`]. It must be from `operator new`.
-pub unsafe extern "C" fn replication_d0(this: *mut ReplicationBase) {
-    // SAFETY: same contract.
-    unsafe {
-        replication_d2(this);
-        operator_delete(this.cast(), size_of::<ReplicationBase>());
-    }
-}
-
-pub static REPLICATION_TYPEINFO_NAME: [u8; 22] = name_bytes("N5realm11ReplicationE\0");
-
-#[export_name = "_ZTIN5realm11ReplicationE"]
-pub static REPLICATION_TYPEINFO: [Slot; 2] = class_type_info(&REPLICATION_TYPEINFO_NAME);
-
-/// Byte offset (from the address point) of `prepare_changeset`.
-const V_PREPARE_CHANGESET: usize = 0x128;
-const _: () = assert!(V_PREPARE_CHANGESET == (39 - 2) * 8);
-
-/// `vtable for Replication` (order from `objdump -r` of the oracle object).
-pub static REPLICATION_VTABLE: [Slot; 41] = [
-    Slot::new(core::ptr::null()),
-    Slot::new(REPLICATION_TYPEINFO.as_ptr().cast()),
-    Slot::new(replication_d1 as *const u8),
-    Slot::new(replication_d0 as *const u8),
-    Slot::new(add_class as *const u8),
-    Slot::new(add_class_with_primary_key as *const u8),
-    Slot::new(erase_class as *const u8),
-    Slot::new(rename_class as *const u8),
-    Slot::new(insert_column as *const u8),
-    Slot::new(erase_column as *const u8),
-    Slot::new(base::rename_column as *const u8),
-    Slot::new(add_int as *const u8),
-    Slot::new(set as *const u8),
-    Slot::new(list_set as *const u8),
-    Slot::new(list_insert as *const u8),
-    Slot::new(list_move as *const u8),
-    Slot::new(list_erase as *const u8),
-    Slot::new(list_clear as *const u8),
-    Slot::new(set_insert as *const u8),
-    Slot::new(set_erase as *const u8),
-    Slot::new(set_clear as *const u8),
-    Slot::new(dictionary_insert as *const u8),
-    Slot::new(dictionary_set as *const u8),
-    Slot::new(dictionary_erase as *const u8),
-    Slot::new(dictionary_clear as *const u8),
-    Slot::new(create_object as *const u8),
-    Slot::new(create_object_with_primary_key as *const u8),
-    Slot::new(remove_object as *const u8),
-    Slot::new(base::typed_link_change as *const u8),
-    Slot::new(nullify_link as *const u8),
-    Slot::new(link_list_nullify as *const u8),
-    Slot::new(initialize as *const u8),
-    Slot::new(get_history_type as *const u8),
-    Slot::new(get_history_schema_version as *const u8),
-    Slot::new(is_upgradable_history_schema as *const u8),
-    Slot::new(upgrade_history_schema as *const u8),
-    Slot::new(get_history_write as *const u8),
-    Slot::new(create_history_read as *const u8),
-    Slot::new(do_initiate_transact as *const u8),
-    Slot::new(prepare_changeset as *const u8),
-    Slot::new(finalize_changeset as *const u8),
-];

@@ -1,72 +1,20 @@
-//! Port of `realm/impl/transact_log.cpp`: the out-of-line members of
-//! `TransactLogEncoder` (`select_table`, `select_collection`,
-//! `encode_string`) and `TransactLogParser::parser_error`.
+//! Port of `realm/impl/transact_log.cpp` and of the header with its templates: the encoder of the transaction log, and in
+//! `parser` what reads one.
 //!
-//! The encoder appends instructions to the transaction log held by its
-//! `TransactLogStream`. With in-realm history the log is stored in the file,
-//! so the byte encoding below is part of the format: every integer uses the
-//! variable-length scheme of `TransactLogEncoder::encode_int` (7 bits per
-//! byte, high bit = "more", sign in bit 6 of the last byte). The space
-//! reserved per instruction (`max_size_list`) decides when the stream is
-//! asked to grow, so it is mirrored exactly too: 1 byte for an `Instruction`,
-//! 10 for any other number.
-//!
-//! The header-inline template `append_simple_instr<...>` instances that the
-//! C++ object emits as weak symbols are not exported; they are inlined here,
-//! and every other object that uses them emits its own copy.
+//! The log of a commit is stored in the history in the file, so its bytes are part of the format. See `log_ints.rs` for
+//! those of an integer.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::mem::{offset_of, MaybeUninit};
-use core::ptr::{null_mut, slice_from_raw_parts_mut};
+use core::mem::offset_of;
 
 pub(crate) mod parser;
 
 use crate::abi::layout as L;
-use crate::cxx::PendingException;
-use crate::exceptions::exception_c1;
-use crate::libstdcxx::StdVec;
-use crate::log_ints::{encode_i64, encode_u64, Encoded, MAX_BYTES};
-
-extern "C" {
-    #[link_name = "_ZTIN5realm9ExceptionE"]
-    static TYPEINFO_EXCEPTION: u8;
-    #[link_name = "_ZN5realm9ExceptionD1Ev"]
-    fn exception_d1(this: *mut u8);
-}
-
-/// The virtual functions of a `TransactLogStream`.
-#[repr(C)]
-pub(crate) struct StreamMethods {
-    destroy: unsafe extern "C" fn(*mut TransactLogStream),
-    delete: unsafe extern "C" fn(*mut TransactLogStream),
-    /// Makes room for this many bytes, and sets the free region.
-    transact_log_reserve: unsafe extern "C-unwind" fn(*mut TransactLogStream, usize, *mut *mut u8, *mut *mut u8),
-}
-const _: () =
-    assert!(offset_of!(StreamMethods, transact_log_reserve) == L::TransactLogStream_vt_transact_log_reserve);
-
-/// A C++ `TransactLogStream`.
-#[repr(C)]
-pub(crate) struct TransactLogStream {
-    methods: *const StreamMethods,
-}
-
-/// A C++ `TransactLogEncoder`. The free region is a part of the stream's buffer that
-/// nothing else uses.
-#[repr(C)]
-pub struct TransactLogEncoder {
-    stream: *mut TransactLogStream,
-    free_begin: *mut u8,
-    free_end: *mut u8,
-}
-const _: () = {
-    assert!(size_of::<TransactLogEncoder>() == L::TransactLogEncoder_SIZE);
-    assert!(offset_of!(TransactLogEncoder, stream) == L::TransactLogEncoder_m_stream);
-    assert!(offset_of!(TransactLogEncoder, free_begin) == L::TransactLogEncoder_m_transact_log_free_begin);
-    assert!(offset_of!(TransactLogEncoder, free_end) == L::TransactLogEncoder_m_transact_log_free_end);
-};
+use crate::error_codes::code::BadChangeset;
+use crate::log_ints::{encode_i64, encode_u64, Encoded};
+use crate::throw::{throw, Class};
 
 /// An operand of an instruction: keys and `int64_t` are encoded as `int64_t`, `size_t`
 /// as unsigned.
@@ -85,79 +33,49 @@ impl Arg {
     }
 }
 
-impl TransactLogEncoder {
-    /// An encoder without a free region.
-    ///
-    /// # Safety
-    /// `stream` must be constructed before the first use, and outlive the encoder.
-    pub(crate) unsafe fn new(stream: *mut TransactLogStream) -> Self {
-        TransactLogEncoder { stream, free_begin: null_mut(), free_end: null_mut() }
+/// `TransactLogEncoder` and its stream: the instructions of a write transaction.
+#[derive(Default)]
+pub(crate) struct TransactLog(Vec<u8>);
+
+impl TransactLog {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.0
     }
 
-    /// Sets the free region.
-    ///
-    /// # Safety
-    /// It must be a part of the stream's buffer that nothing else uses.
-    pub(crate) unsafe fn set_buffer(&mut self, begin: *mut u8, end: *mut u8) {
-        self.free_begin = begin;
-        self.free_end = end;
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
     }
 
-    /// Where the next instruction goes.
-    pub(crate) fn write_position(&self) -> *mut u8 {
-        self.free_begin
-    }
-
-    /// `TransactLogEncoder::reserve(size_t)`: the free region, with room for `n` bytes.
-    /// Asks the stream only when the region is too small.
-    fn reserve(&mut self, n: usize) -> &mut [MaybeUninit<u8>] {
-        if self.free_end.addr() - self.free_begin.addr() < n {
-            // SAFETY: the stream is constructed, and gives this encoder more room.
-            unsafe {
-                let reserve = (*(*self.stream).methods).transact_log_reserve;
-                reserve(self.stream, n, &mut self.free_begin, &mut self.free_end); // Throws
-            }
-        }
-        let len = self.free_end.addr() - self.free_begin.addr();
-        if len == 0 {
-            return &mut [];
-        }
-        // SAFETY: the type's invariant.
-        unsafe { &mut *slice_from_raw_parts_mut(self.free_begin.cast(), len) }
-    }
-
-    /// Reserves `max_size` bytes, then appends the parts, which must fit in them.
-    fn append<T: AsRef<[u8]>>(&mut self, max_size: usize, parts: impl IntoIterator<Item = T>) {
-        let free = self.reserve(max_size); // Throws
-        let mut size = 0;
-        for part in parts {
-            let part = part.as_ref();
-            free[size..size + part.len()].write_copy_of_slice(part);
-            size += part.len();
-        }
-        self.free_begin = self.free_begin.wrapping_add(size);
-    }
-
-    /// `append_simple_instr(instr, args...)`. `max_size_list` reserves one byte for the
-    /// instruction and ten for each operand.
-    pub(crate) fn append_instr(&mut self, instr: i64, args: &[Arg]) {
-        let instr = Arg::I(instr);
-        let numbers = core::iter::once(&instr).chain(args).map(|arg| arg.encode());
-        self.append(1 + MAX_BYTES * args.len(), numbers); // Throws
+    /// `append_simple_instr(instr, args...)`
+    pub(crate) fn append(&mut self, instr: i64, args: &[Arg]) {
+        self.append_number(Arg::I(instr));
+        args.iter().for_each(|&arg| self.append_number(arg));
     }
 
     /// `append_simple_instr(number)`, where the number continues an instruction.
     fn append_number(&mut self, number: Arg) {
-        self.append(MAX_BYTES, [number.encode()]); // Throws
+        self.0.extend_from_slice(number.encode().as_ref());
     }
 
-}
+    /// `select_table(key)`
+    pub(crate) fn select_table(&mut self, key: u32) {
+        let levels = 0;
+        self.append(L::Instruction_SelectTable, &[Arg::U(levels), Arg::U(u64::from(key))]);
+    }
 
-/// `bool TransactLogEncoder::select_table(TableKey)`.
-pub extern "C-unwind" fn select_table(this: &mut TransactLogEncoder, key: u32) -> bool {
-    let levels = 0;
-    this.append_instr(L::Instruction_SelectTable, &[Arg::U(levels), Arg::U(u64::from(key))]); // Throws
-    true
+    /// `select_collection(col_key, key, path)`
+    pub(crate) fn select_collection(&mut self, col_key: i64, key: i64, path: &[StableIndex]) {
+        let nested = path.get(1..).unwrap_or_default();
+        let instr =
+            if nested.is_empty() { L::Instruction_SelectCollection } else { L::Instruction_SelectCollectionByPath };
+        self.append(instr, &[Arg::I(col_key), Arg::I(key)]);
+        if !nested.is_empty() {
+            self.append_number(Arg::U(nested.len() as u64));
+            for index in nested {
+                self.append_number(Arg::I(i64::from(index.salt)));
+            }
+        }
+    }
 }
 
 /// A C++ `StableIndex`.
@@ -217,35 +135,7 @@ const _: () = {
     assert!(offset_of!(StableIndex, salt) == L::StableIndex_m_salt);
 };
 
-/// `bool TransactLogEncoder::select_collection(ColKey, ObjKey, const StablePath&)`.
-pub(crate) extern "C-unwind" fn select_collection(
-    this: &mut TransactLogEncoder,
-    col_key: i64,
-    key: i64,
-    path: &StdVec<StableIndex>,
-) -> bool {
-    let nested = path.as_slice().get(1..).unwrap_or_default();
-    let instr =
-        if nested.is_empty() { L::Instruction_SelectCollection } else { L::Instruction_SelectCollectionByPath };
-    this.append_instr(instr, &[Arg::I(col_key), Arg::I(key)]); // Throws
-    if !nested.is_empty() {
-        this.append_number(Arg::U(nested.len() as u64)); // Throws
-        for index in nested {
-            this.append_number(Arg::I(i64::from(index.salt))); // Throws
-        }
-    }
-    true
-}
-
-/// `[[noreturn]] void TransactLogParser::parser_error() const`:
-/// `throw Exception(ErrorCodes::BadChangeset, "Bad transaction log");`
-pub fn parser_error(_this: *const u8) -> ! {
-    let msg = b"Bad transaction log";
-    // SAFETY: the storage has the size of the exception that is built in it, and the
-    // typeinfo and destructor are those of its class.
-    unsafe {
-        let e = PendingException::new(L::Exception_SIZE);
-        exception_c1(e.ptr(), L::ErrorCodes_BadChangeset, msg.len(), msg.as_ptr()); // Throws
-        e.throw(&raw const TYPEINFO_EXCEPTION, exception_d1)
-    }
+/// `TransactLogParser::parser_error()`
+fn parser_error() -> ! {
+    throw(Class::Exception, BadChangeset, b"Bad transaction log")
 }

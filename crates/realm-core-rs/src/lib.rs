@@ -231,8 +231,6 @@ mod shared_ptr;
 #[cfg(not(test))]
 pub(crate) mod uri;
 #[cfg(not(test))]
-pub(crate) mod load_file;
-#[cfg(not(test))]
 pub(crate) mod file;
 #[cfg(not(test))]
 mod file_stream;

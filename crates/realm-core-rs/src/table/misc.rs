@@ -81,7 +81,7 @@ pub unsafe fn create_empty_table(alloc: *const u8, key: u32) -> usize {
 
 /// `util::Logger* Table::get_logger() const noexcept`
 pub extern "C" fn get_logger(t: &Table) -> *mut u8 {
-    t.repl().map_or(null_mut(), Replication::logger)
+    t.repl().and_then(Replication::logger).map_or(null_mut(), |logger| core::ptr::from_ref(logger).cast_mut().cast())
 }
 
 impl Table {

@@ -312,7 +312,7 @@ pub extern "C-unwind" fn rename_column(t: &Table, col_key: i64, name: StringData
     t.bump_content_version();
     t.bump_storage_version();
     if let Some(repl) = t.repl() {
-        repl.rename_column(t, col_key, name); // Throws
+        repl.rename_column(t, col_key); // Throws
     }
 }
 

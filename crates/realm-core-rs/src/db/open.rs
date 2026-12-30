@@ -609,13 +609,6 @@ impl Opening<'_> {
             throw_histories(self.path, c"Unexpected future history schema version %1, current schema %2", &versions);
         }
         let needs_history_upgrade = stored < current && has_data;
-        if needs_history_upgrade {
-            // Without replication, the current version is 0.
-            let replication = self.db.replication().expect("there is a history");
-            if !replication.is_upgradable_history_schema(stored) {
-                throw_histories(self.path, c"Nonupgradable history schema %1, current schema %2", &versions);
-            }
-        }
         let needs_format_upgrade = self.file_format_version < self.target_file_format_version && has_data;
         if !self.options.allow_file_format_upgrade && (needs_history_upgrade || needs_format_upgrade) {
             throw_file_format_upgrade_required(self.db.db_path.get());
@@ -951,13 +944,6 @@ pub unsafe fn db_write_copy(
     // SAFETY: same contract.
     let path = unsafe { core::slice::from_raw_parts(path, path_len) };
     let transaction = this.start_read(VersionId::LATEST); // Throws
-    // Throws
-    if let Some(history) = transaction.history() {
-        if !history.no_pending_local_changes(transaction.version()) {
-            let message = b"All client changes must be integrated in server before writing copy";
-            crate::throw::throw(Class::Exception, code::IllegalOperation, message);
-        }
-    }
     File::with_new(|file| {
         file.open(path, L::File_access_ReadWrite, L::File_create_Must, 0); // Throws
         resize(file, 0); // Throws
@@ -1161,7 +1147,7 @@ impl Db {
             (*this).local_locks_held.free();
             (&raw mut (*this).marker_observer).drop_in_place();
             (&raw mut (*this).version_manager).drop_in_place();
-            (*this).set_history(null_mut());
+            (&raw mut (*this).history).drop_in_place();
             SlabAlloc::destroy(&raw mut (*this).alloc);
             (&raw mut (*this).weak_this).drop_in_place();
         }
@@ -1199,8 +1185,7 @@ pub fn db_upgrade_file_format(
     let history_schema_version = group.history_schema_version();
     if history_schema_version < target_history_schema_version {
         check_allowed();
-        let replication = this.replication().expect("there is a history");
-        replication.upgrade_history_schema(history_schema_version); // Throws
+        // There is nothing to change in the history itself.
         group.set_history_schema_version(target_history_schema_version); // Throws
         is_dirty = true;
     }

@@ -13,7 +13,6 @@ use crate::cluster_tree::ClusterTree;
 use crate::error_codes::code;
 use crate::libstdcxx::LocalVec;
 use crate::obj::Obj;
-use crate::rb_tree::RbTree;
 use crate::table::columns::{do_insert_root_column, generate_col_key, remove_columns};
 use crate::table::misc::{
     create_empty_table, detach as table_detach, do_set_table_type, is_cross_table_link_target,
@@ -154,23 +153,6 @@ impl Group {
         });
         keys
     }
-
-    /// `m_tables_to_clear.insert(key)`
-    pub(crate) fn add_table_to_clear(&self, key: u32) {
-        // SAFETY: the set is constructed, and stays in place.
-        unsafe {
-            RbTree::emplace(self.tables_to_clear.get(), |other| other.cmp(&key), |place| place.write(key)); // Throws
-        }
-    }
-
-    /// Calls `f` with the keys in `m_tables_to_clear`, and then clears that. `f` must not add keys.
-    pub(crate) fn drain_tables_to_clear(&self, mut f: impl FnMut(u32)) {
-        // SAFETY: the set is constructed, and `f` does not change it.
-        unsafe {
-            (*self.tables_to_clear.get()).iter().for_each(|key| f(*key)); // Throws
-            RbTree::clear(self.tables_to_clear.get(), |_| ());
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -270,7 +252,7 @@ impl Group {
         do_insert_root_column(table, pk_col, pk_type, pk_name, 0); // Throws
         do_set_primary_key_column(table, pk_col); // Throws
         if let Some(repl) = self.repl() {
-            repl.add_class_with_primary_key(table.key(), name, pk_type, pk_name, nullable, table_type); // Throws
+            repl.add_class_with_primary_key(table.key(), name, pk_type, pk_name, table_type); // Throws
         }
         table
     }
@@ -338,7 +320,7 @@ impl Group {
         table.without_replication(|| remove_columns(table)); // Throws
 
         if let Some(repl) = self.repl() {
-            repl.erase_class(key, get_name(table), self.tables.len()); // Throws
+            repl.erase_class(key, get_name(table)); // Throws
         }
 
         let table_ref = self.tables.get(ndx) as usize;

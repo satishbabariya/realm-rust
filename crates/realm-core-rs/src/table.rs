@@ -29,7 +29,7 @@ use crate::group::Group;
 use crate::index_string::handle::Index;
 use crate::index_string::StringIndex;
 use crate::libstdcxx::{StdVec, VecCell};
-use crate::replication::handle::Replication;
+use crate::replication::Replication;
 use crate::spec::Spec;
 use crate::to_string::{ostream_insert, Ostream};
 pub(crate) use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
