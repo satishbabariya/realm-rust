@@ -7622,6 +7622,10 @@ Lists, sets and dictionaries are Rust structs behind the traits `CollectionBase`
   dictionary C++ stops the process there; the port gives no value.
 - `Dictionary` had an adapter object that shows its keys as a collection. It is now the struct `Keys` in
   `object_store/dictionary.rs`.
+- **The list of a `Mixed` list property is not the parent of the collections in it; a copy of it is.** `weak_from_this` is empty
+  there, because the `shared_ptr` comes from a `unique_ptr` to the base class. The copy writes the ref of a nested collection, and
+  the list itself can read an old one after that. When a nested list then becomes a dictionary, C++ does not free the old nodes, so
+  the commit is larger. Seed 206 of the collections probe with 1200 operations shows it.
 - **`ObjList` still has a table of functions** (`ObjListPart`), because the query code calls it through one.
 - **Deleting an exported name can leave a table of functions that refers to it.** The assembler takes that, and the linker only
   complains when something needs the table. So after deleting names, link a program and look at every missing one.

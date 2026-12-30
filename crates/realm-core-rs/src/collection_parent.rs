@@ -210,7 +210,9 @@ pub(crate) fn new_collection(owner: &Obj, col: i64) -> CollectionPtr {
             make,
             list,
             |list| -> CollectionPtr { Arc::new(list) },
-            LstMixed::of(owner, col).into_shared(),
+            // Not `into_shared`: in C++ this list does not know its `shared_ptr`, because that was made from a pointer to
+            // the base. So a collection in it gets a copy of this list as its parent, and this one can be out of date.
+            Arc::new(LstMixed::of(owner, col)),
             Arc::new(LnkLst::of(owner, col))
         )
     } else if col & COL_ATTR_SET != 0 {
