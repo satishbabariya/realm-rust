@@ -3,7 +3,6 @@
 use super::commit_helper::AsyncCommitHelper;
 use super::options::DbOptions;
 use super::*;
-use crate::cxx::with_string;
 use crate::unique_function::UniqueFunction;
 
 // ---------------------------------------------------------------------------
@@ -62,7 +61,7 @@ impl Db {
             (&raw mut (*this).info).write(Cell::new(core::ptr::null()));
             (&raw mut (*this).wait_for_change_enabled).write(Cell::new(true));
             (&raw mut (*this).write_transaction_open).write(Cell::new(false));
-            StdString::construct_from((&raw mut (*this).db_path).cast(), b"");
+            (&raw mut (*this).db_path).write(MemberCell::new(Vec::new()));
             (&raw mut (*this).file_format_version).write(Cell::new(0));
             (&raw mut (*this).writemutex).write(InterprocessMutex::new());
             (&raw mut (*this).fake_read_lock_if_immutable).write(MemberCell::new(None));
@@ -116,32 +115,29 @@ impl DbRef {
     /// for notifications, and a missing file is made.
     pub(crate) fn open(settings: &OpenSettings) -> DbRef {
         let OpenSettings { path, encryption_key, in_memory, is_immutable, allow_file_format_upgrade, temp_dir } = *settings;
-        DbOptions::with_new(|options| {
-            options.enable_async_writes = true;
-            options.durability = if in_memory { durability::MEM_ONLY } else { durability::FULL };
-            options.is_immutable = is_immutable;
-            options.no_create = is_immutable;
-            options.allow_file_format_upgrade = allow_file_format_upgrade;
-            options.encryption_key = encryption_key.map_or(core::ptr::null(), |key| key.as_ptr());
-            options.logger = Some(crate::logger::default_logger());
-            if let Some(temp_dir) = temp_dir {
-                options.temp_dir.assign(temp_dir); // Throws
+        let mut options = DbOptions::new();
+        options.enable_async_writes = true;
+        options.durability = if in_memory { durability::MEM_ONLY } else { durability::FULL };
+        options.is_immutable = is_immutable;
+        options.no_create = is_immutable;
+        options.allow_file_format_upgrade = allow_file_format_upgrade;
+        options.encryption_key = encryption_key.map_or(core::ptr::null(), |key| key.as_ptr());
+        options.logger = Some(crate::logger::default_logger());
+        if let Some(temp_dir) = temp_dir {
+            options.temp_dir = temp_dir.to_vec();
+        }
+        let options = &options;
+        // SAFETY: the key has 64 bytes. The database keeps the new history.
+        create(options, |db| unsafe {
+            if is_immutable {
+                return open::db_open(db, path, options); // Throws
             }
-            let options = &*options;
-            with_string(path, |file| {
-                // SAFETY: the key has 64 bytes. The database keeps the new history.
-                create(options, |db| unsafe {
-                    if is_immutable {
-                        return open::db_open(db, file, options); // Throws
-                    }
-                    let history = db.history.get_or_init(|| Box::new(Replication::new()));
-                    if path.is_empty() {
-                        open::db_open_in_memory(db, history, options) // Throws
-                    } else {
-                        open::db_open_repl(db, history, file, options) // Throws
-                    }
-                })
-            })
+            let history = db.history.get_or_init(|| Box::new(Replication::new()));
+            if path.is_empty() {
+                open::db_open_in_memory(db, history, options) // Throws
+            } else {
+                open::db_open_repl(db, history, path, options) // Throws
+            }
         })
     }
 }

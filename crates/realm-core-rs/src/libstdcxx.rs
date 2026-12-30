@@ -13,7 +13,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::UnsafeCell;
-use core::ffi::CStr;
 use core::mem::{align_of, offset_of, size_of, ManuallyDrop, MaybeUninit};
 use core::ops::{Deref, DerefMut};
 use core::ptr::{null_mut, NonNull};
@@ -49,12 +48,6 @@ impl StdString {
     pub(crate) fn as_bytes_mut(&mut self) -> &mut [u8] {
         // SAFETY: as in `as_bytes`; `&mut self` makes the access unique.
         unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
-    }
-
-    /// `c_str()`: ends at the first NUL.
-    pub(crate) fn c_str(&self) -> &CStr {
-        // SAFETY: a NUL follows the bytes, and `self` borrows them.
-        unsafe { CStr::from_ptr(self.ptr.cast()) }
     }
 
     /// The local buffer, which has room for 15 characters and the NUL.
@@ -97,21 +90,6 @@ impl StdString {
         unsafe {
             let ptr = Self::construct(this, bytes.len(), bytes.len()); // Throws
             ptr.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
-        }
-    }
-
-    /// `lhs + rhs` (GCC 13 `__str_concat`): reserves the sum, then appends both.
-    ///
-    /// # Safety
-    /// `this` must be writable. The string must stay in place.
-    pub(crate) unsafe fn construct_concat(this: *mut Self, lhs: &[u8], rhs: &[u8]) {
-        // SAFETY: same contract. An empty string needs no memory, so it also needs no
-        // destructor if the reservation throws.
-        unsafe {
-            Self::construct_from(this, b"");
-            (*this).reserve(lhs.len() + rhs.len()); // Throws
-            (*this).append(lhs);
-            (*this).append(rhs);
         }
     }
 
@@ -256,11 +234,6 @@ impl StdString {
     /// `assign(src)` or `= string_view`.
     pub(crate) fn assign(&mut self, src: &[u8]) {
         self.replace(0, self.len, src); // Throws
-    }
-
-    /// `= src`.
-    pub(crate) fn copy_assign(&mut self, src: &StdString) {
-        self.assign(src.as_bytes()); // Throws
     }
 
     /// `clear()`: keeps the buffer.

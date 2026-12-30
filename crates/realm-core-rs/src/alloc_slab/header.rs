@@ -12,7 +12,6 @@ use super::SlabAlloc;
 use crate::abi::layout as L;
 use crate::db::WriteMonitor;
 use crate::file::{mapbase_map, page_size, File, MapBase};
-use crate::libstdcxx::StdString;
 use crate::types::Printable;
 
 /// `SlabAlloc::Header`: the start of a file.
@@ -97,14 +96,14 @@ impl Write for FixedText {
 
 /// `throw InvalidDatabase(util::format(fmt, args...), path)`
 #[cold]
-fn throw_invalid_database_format(fmt: &CStr, args: &[Printable], path: &StdString) -> ! {
+fn throw_invalid_database_format(fmt: &CStr, args: &[Printable], path: &[u8]) -> ! {
     throw_invalid_database(&format(fmt, args), path)
 }
 
 /// `throw InvalidDatabase(message, path)`
 #[cold]
-pub(crate) fn throw_invalid_database(message: &[u8], path: &StdString) -> ! {
-    crate::throw::throw_invalid_database(message, path.as_bytes())
+pub(crate) fn throw_invalid_database(message: &[u8], path: &[u8]) -> ! {
+    crate::throw::throw_invalid_database(message, path)
 }
 
 /// `validate_header(header, footer, size, path, is_encrypted)`: throws `InvalidDatabase` if this is not the
@@ -117,7 +116,7 @@ unsafe fn validate_header(
     header: *const Header,
     footer: *const StreamingFooter,
     size: usize,
-    path: &StdString,
+    path: &[u8],
     is_encrypted: bool,
 ) -> usize {
     let size_arg = Printable::uint(size as u64);
@@ -182,7 +181,7 @@ impl File {
 /// The file must be open and have this size.
 pub(super) unsafe fn read_and_validate_header(
     file: &File,
-    path: &StdString,
+    path: &[u8],
     size: usize,
     monitor: Option<&Arc<WriteMonitor>>,
 ) -> usize {
@@ -270,7 +269,7 @@ impl SlabAlloc {
 // --- C++ names -------------------------------------------------------------------------
 
 /// `static void throw_header_exception(std::string msg, const Header&, const std::string& path)`
-pub fn throw_header_exception(message: &[u8], header: &Header, path: &StdString) -> ! {
+pub fn throw_header_exception(message: &[u8], header: &Header, path: &[u8]) -> ! {
     let mut text = FixedText { bytes: [0; 255], len: 0 };
     let Header { top_refs, mnemonic, file_formats, flags, .. } = header;
     let _ = write!(text, " top_ref[0]: {:X}, top_ref[1]: {:X}, mnemonic:", top_refs[0], top_refs[1]);

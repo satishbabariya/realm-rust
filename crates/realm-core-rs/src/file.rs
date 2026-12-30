@@ -86,10 +86,14 @@ unsafe fn stored<T>(call: impl FnOnce(*mut T) -> i32) -> Result<T, i32> {
     Ok(unsafe { value.assume_init() })
 }
 
-/// `path.c_str()`: the path up to its first zero byte.
+/// What `path.c_str()` reads: the bytes up to the first zero.
+pub(crate) fn c_str_bytes(path: &[u8]) -> &[u8] {
+    &path[..path.iter().position(|&b| b == 0).unwrap_or(path.len())]
+}
+
+/// `path.c_str()`
 fn c_path(path: &[u8]) -> CString {
-    let end = path.iter().position(|&b| b == 0).unwrap_or(path.len());
-    CString::new(&path[..end]).unwrap_or_default()
+    CString::new(c_str_bytes(path)).unwrap_or_default()
 }
 
 fn stat_path(path: &[u8]) -> Result<Stat, i32> {
