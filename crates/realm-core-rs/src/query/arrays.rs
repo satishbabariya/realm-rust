@@ -165,7 +165,6 @@ pub extern "C" fn set_spec(_this: *const u8, _spec: *mut u8, _ndx: usize) {}
 
 /// `util::Optional<int64_t> ArrayIntNull::get(size_t) const noexcept`:
 /// element 0 holds the null value.
-#[export_name = "_ZNK5realm12ArrayIntNull3getEm"]
 ///
 /// # Safety
 /// `this` points to an initialized `ArrayIntNull`; `ndx` is less than its size.
@@ -827,7 +826,6 @@ pub unsafe extern "C-unwind" fn timestamp_get_any(ret: *mut u8, this: *mut u8, n
 }
 
 /// `Decimal128 ArrayDecimal128::get(size_t) const`
-#[export_name = "_ZNK5realm15ArrayDecimal1283getEm"]
 ///
 /// # Safety
 /// `this` points to an initialized `ArrayDecimal128`; `ndx` is less than its size.

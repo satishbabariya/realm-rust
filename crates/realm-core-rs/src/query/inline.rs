@@ -221,7 +221,6 @@ impl Drop for TvGuard {
 /// # Safety
 ///
 /// `this` is storage for a `TableView`; `tv` points to a live one.
-#[export_name = "_ZN5realm9TableViewC1ERKS0_"]
 pub unsafe extern "C-unwind" fn table_view_copy(this: *mut u8, tv: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -321,7 +320,6 @@ impl Drop for TvRet {
 /// # Safety
 ///
 /// `this` points to a live `TableView`, not used again.
-#[export_name = "_ZN5realm9TableViewD1Ev"]
 pub unsafe extern "C-unwind" fn table_view_d1(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -343,7 +341,6 @@ pub unsafe extern "C-unwind" fn table_view_d1(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live, `operator new`-allocated `TableView`, not used again.
-#[export_name = "_ZN5realm9TableViewD0Ev"]
 pub unsafe extern "C-unwind" fn table_view_d0(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -359,7 +356,6 @@ pub unsafe extern "C-unwind" fn table_view_d0(this: *mut u8) {
 /// # Safety
 ///
 /// `t` points to a live `Table`.
-#[export_name = "_ZNK5realm5Table12check_columnENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn table_check_column(t: *const u8, col: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {

@@ -869,7 +869,6 @@ pub unsafe extern "C-unwind" fn column_list_base_get_lists(clb: *mut u8, index: 
 ///
 /// `ret` is uninitialized storage for a `std::string`; `clb` points to a live
 /// `ColumnListBase` subobject; `state` to a live `SerialisationState`.
-#[export_name = "_ZNK5realm14ColumnListBase11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE"]
 pub unsafe extern "C-unwind" fn column_list_base_description(ret: *mut u8, clb: *const u8, state: *mut u8) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -942,7 +941,6 @@ pub(crate) unsafe fn cc_copy_construct(p: *mut u8, other: *const u8, vptrs: (*co
 ///
 /// `p` is uninitialized storage for a `ColumnsCollection<Mixed>`; `other`
 /// points to a live one.
-#[export_name = "_ZN5realm17ColumnsCollectionINS_5MixedEEC1ERKS2_"]
 pub unsafe extern "C-unwind" fn columns_collection_c1(p: *mut u8, other: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -952,7 +950,6 @@ pub unsafe extern "C-unwind" fn columns_collection_c1(p: *mut u8, other: *const 
 /// # Safety
 ///
 /// As for `columns_collection_c1`.
-#[export_name = "_ZN5realm17ColumnsCollectionINS_5MixedEEC2ERKS2_"]
 pub unsafe extern "C-unwind" fn columns_collection_c2(p: *mut u8, other: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -991,7 +988,6 @@ pub unsafe extern "C-unwind" fn columns_collection_d1(p: *mut u8) {
 /// # Safety
 ///
 /// `p` points to a live `ColumnsCollection<Mixed>`, which is dead afterwards.
-#[export_name = "_ZN5realm17ColumnsCollectionINS_5MixedEED2Ev"]
 pub unsafe extern "C-unwind" fn columns_collection_d2(p: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1132,7 +1128,6 @@ pub unsafe extern "C-unwind" fn columns_collection_index_thunk(this: *mut u8, pe
 /// # Safety
 ///
 /// `os` points to a live `std::ostream`; `obj` to a live `PathElement`.
-#[export_name = "_ZZN5realm4util9PrintableC4INS_11PathElementEvEERKT_ENUlRSoPKvE_4_FUNES7_S9_"]
 pub unsafe extern "C-unwind" fn printable_path_element_fun(os: *mut u8, obj: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1145,7 +1140,6 @@ pub unsafe extern "C-unwind" fn printable_path_element_fun(os: *mut u8, obj: *co
 ///
 /// `os` points to a live `std::ostream`; `obj` to a live
 /// `std::vector<PathElement>`.
-#[export_name = "_ZZN5realm4util9PrintableC4ISt6vectorINS_11PathElementESaIS4_EEvEERKT_ENUlRSoPKvE_4_FUNESA_SC_"]
 pub unsafe extern "C-unwind" fn printable_path_fun(os: *mut u8, obj: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1488,7 +1482,6 @@ pub(crate) unsafe fn mixed_tree_get(t: *const u8, i: usize) -> Mixed {
 /// # Safety
 ///
 /// `this` points to a live `ColumnsCollection<Mixed>`, `index` to a live `Subexpr::Index` and `dest` to a live `ValueBase`.
-#[export_name = "_ZN5realm17ColumnsCollectionINS_5MixedEE8evaluateIS1_EEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
 pub unsafe extern "C-unwind" fn columns_collection_evaluate_mixed(this: *mut u8, index: *mut u8, dest: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1536,18 +1529,6 @@ pub unsafe extern "C-unwind" fn columns_collection_evaluate(this: *mut u8, index
     }
 }
 
-/// `std::vector<Mixed>::~vector()`
-///
-/// # Safety
-///
-/// `v` points to a live `std::vector<Mixed>`, which is dead afterwards.
-#[export_name = "_ZNSt6vectorIN5realm5MixedESaIS1_EED1Ev"]
-pub unsafe extern "C-unwind" fn vector_mixed_d1(v: *mut CxxVec<24>) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        (*v).free_storage()
-    }
-}
 
 // ---------------------------------------------------------------------------
 // ColumnListSize<Mixed>
@@ -1558,7 +1539,6 @@ pub unsafe extern "C-unwind" fn vector_mixed_d1(v: *mut CxxVec<24>) {
 /// # Safety
 ///
 /// `this` points to a live `ColumnListSize<Mixed>`, `index` to a live `Subexpr::Index` and `dest` to a live `ValueBase`.
-#[export_name = "_ZN5realm14ColumnListSizeINS_5MixedEE8evaluateIS1_EEvRNS_7Subexpr5IndexERNS_9ValueBaseE"]
 pub unsafe extern "C-unwind" fn column_list_size_evaluate_mixed(this: *mut u8, index: *mut u8, dest: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {

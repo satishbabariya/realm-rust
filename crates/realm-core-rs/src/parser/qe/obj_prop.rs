@@ -203,7 +203,6 @@ unsafe fn target_object(this: *const u8, key: i64) -> LocalObj {
 ///
 /// `obj` is the `FunctionRef` object of `unary_link_or_not_found`: its
 /// first word points to the `ObjKey` the lambda captured.
-#[export_name = "_ZZN5realm4util11FunctionRefIFbNS_6ObjKeyEEEC4IZNKS_7LinkMap27get_unary_link_or_not_foundEmEUlS2_E_EEOT_ENUlPvS2_E_4_FUNESA_S2_"]
 pub unsafe extern "C-unwind" fn unary_link_fun(obj: *mut u8, key: i64) -> bool {
     // SAFETY: the caller's contract: the captured key pointer is live and writable.
     unsafe {
@@ -1286,17 +1285,6 @@ pub(crate) unsafe fn col_d0<C: VarCol>(this: *mut u8) {
 // Columns<Mixed>
 // ---------------------------------------------------------------------------
 
-/// `Columns<Mixed>(const Columns<Mixed>&)`
-///
-/// # Safety
-///
-/// As for `copy_construct` with `Columns<Mixed>`.
-pub(crate) unsafe fn cm_copy(p: *mut u8, other: *const u8, vt: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        copy_construct::<EMixed>(p, other, vt)
-    }
-}
 /// `SimpleQuerySupport::set_base_table(table); m_ctrl.alloc =
 /// &get_link_map().get_target_table()->get_alloc(); m_ctrl.group =
 /// table->get_parent_group();`

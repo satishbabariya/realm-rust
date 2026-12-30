@@ -200,7 +200,6 @@ pub unsafe extern "C-unwind" fn logical_node_canonicalize(this: *mut u8) {
 ///
 /// `this` points to a `LogicalNode` whose children are live nodes and
 /// `todo` to a live `std::vector<LogicalNode*>`.
-#[export_name = "_ZN5realm12query_parser11LogicalNode15do_canonicalizeERSt6vectorIPS1_SaIS3_EE"]
 pub unsafe extern "C-unwind" fn logical_node_do_canonicalize(this: *mut u8, todo: *mut CxxVec<8>) {
     // SAFETY: the caller's contract; a child of the same type is a `LogicalNode` with two children.
     unsafe {
@@ -388,7 +387,6 @@ simple_query_cs!("_ZN5realm12query_parser12ParserDriver12simple_queryINS_5MixedE
 ///
 /// `ret` is storage for the returned `Query`, `drv` points to the driver and
 /// `col` is a bool column of its base table.
-#[export_name = "_ZN5realm12query_parser12ParserDriver12simple_queryIbEENS_5QueryENS0_11CompareTypeENS_6ColKeyET_"]
 pub unsafe extern "C-unwind" fn simple_query_bool(ret: *mut u8, drv: *mut u8, op: u32, col: i64, val: u32) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {

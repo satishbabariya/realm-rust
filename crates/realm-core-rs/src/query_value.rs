@@ -280,7 +280,6 @@ pub unsafe extern "C-unwind" fn ctor_attributes_c1(this: *mut TypeOfValue, attri
     // SAFETY: same contract.
     unsafe { ctor_attributes_c2(this, attributes) }
 }
-#[export_name = "_ZN5realm11TypeOfValueC2El"]
 /// # Safety
 /// `this` points to writable storage for a `TypeOfValue`.
 pub unsafe extern "C-unwind" fn ctor_attributes_c2(this: *mut TypeOfValue, attributes: i64) {
@@ -300,7 +299,6 @@ pub unsafe extern "C-unwind" fn ctor_tags_c1(this: *mut TypeOfValue, len: usize,
     // SAFETY: same contract.
     unsafe { ctor_tags_c2(this, len, ptr) }
 }
-#[export_name = "_ZN5realm11TypeOfValueC2ESt17basic_string_viewIcSt11char_traitsIcEE"]
 /// # Safety
 /// `this` points to writable storage for a `TypeOfValue`; `ptr` points to
 /// `len` readable bytes (it may be anything when `len` is 0).
@@ -334,14 +332,6 @@ pub unsafe extern "C-unwind" fn ctor_mixed_c1(this: *mut TypeOfValue, value: *co
     // SAFETY: the caller guarantees both pointers.
     unsafe { (*this).m_attributes = from_mixed(value) };
 }
-#[export_name = "_ZN5realm11TypeOfValueC2ERKNS_5MixedE"]
-/// # Safety
-/// `this` points to writable storage for a `TypeOfValue`; `value` points to
-/// a live `Mixed`.
-pub unsafe extern "C-unwind" fn ctor_mixed_c2(this: *mut TypeOfValue, value: *const u8) {
-    // SAFETY: the caller guarantees both pointers.
-    unsafe { (*this).m_attributes = from_mixed(value) };
-}
 
 /// `TypeOfValue(const ColKey&)`: `DataType(col_key.get_type())`, where the
 /// column type is `(unsigned(value) >> 16) & 0x3F`.
@@ -362,14 +352,6 @@ pub unsafe extern "C-unwind" fn ctor_col_key_c1(this: *mut TypeOfValue, col_key:
     // SAFETY: the caller guarantees both pointers.
     unsafe { (*this).m_attributes = from_col_key(*col_key) };
 }
-#[export_name = "_ZN5realm11TypeOfValueC2ERKNS_6ColKeyE"]
-/// # Safety
-/// `this` points to writable storage for a `TypeOfValue`; `col_key` points
-/// to a readable `ColKey`.
-pub unsafe extern "C-unwind" fn ctor_col_key_c2(this: *mut TypeOfValue, col_key: *const i64) {
-    // SAFETY: the caller guarantees both pointers.
-    unsafe { (*this).m_attributes = from_col_key(*col_key) };
-}
 
 fn from_data_type(t: i32) -> i64 {
     if !data_type_is_valid(t) {
@@ -386,17 +368,8 @@ pub unsafe extern "C-unwind" fn ctor_data_type_c1(this: *mut TypeOfValue, t: *co
     // SAFETY: the caller guarantees both pointers.
     unsafe { (*this).m_attributes = from_data_type(*t) };
 }
-#[export_name = "_ZN5realm11TypeOfValueC2ERKNS_8DataTypeE"]
-/// # Safety
-/// `this` points to writable storage for a `TypeOfValue`; `t` points to a
-/// readable `DataType`.
-pub unsafe extern "C-unwind" fn ctor_data_type_c2(this: *mut TypeOfValue, t: *const i32) {
-    // SAFETY: the caller guarantees both pointers.
-    unsafe { (*this).m_attributes = from_data_type(*t) };
-}
 
 /// `bool TypeOfValue::matches(const Mixed& value) const`
-#[export_name = "_ZNK5realm11TypeOfValue7matchesERKNS_5MixedE"]
 ///
 /// # Safety
 /// `this` points to a live `TypeOfValue`; `value` points to a live `Mixed`.

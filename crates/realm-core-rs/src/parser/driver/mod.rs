@@ -496,16 +496,6 @@ pub unsafe extern "C-unwind" fn parser_driver_c1(this: *mut u8, t: *mut u8, ver:
         core::mem::forget(g);
     }
 }
-/// # Safety
-///
-/// As for [`parser_driver_c1`].
-#[export_name = "_ZN5realm12query_parser12ParserDriverC2ENS_8TableRefERNS0_9ArgumentsERKNS0_14KeyPathMappingE"]
-pub unsafe extern "C-unwind" fn parser_driver_c2(this: *mut u8, t: *mut u8, ver: u64, args: *mut u8, mapping: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        parser_driver_c1(this, t, ver, args, mapping)
-    }
-}
 
 /// `ParserDriver::~ParserDriver()`
 ///
@@ -528,16 +518,6 @@ pub unsafe extern "C-unwind" fn parser_driver_d1(this: *mut u8) {
         v.free_storage();
         crate::parser::keypath_mapping::kpm_destroy(this.add(D_MAPPING));
         nodes::string_vec_destroy(this.add(D_STATE + L::SerialisationState_subquery_prefix_list));
-    }
-}
-/// # Safety
-///
-/// As for [`parser_driver_d1`].
-#[export_name = "_ZN5realm12query_parser12ParserDriverD2Ev"]
-pub unsafe extern "C-unwind" fn parser_driver_d2(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        parser_driver_d1(this)
     }
 }
 

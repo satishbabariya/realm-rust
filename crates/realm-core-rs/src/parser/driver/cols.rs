@@ -452,7 +452,6 @@ fn expression_cmp_type_to_str(t: u16) -> &'static [u8] {
 ///
 /// `ret` is writable, `this` points to a live `LinkChain` and `col` to a live
 /// `ExtendedColumnKey`.
-#[export_name = "_ZN5realm9LinkChain6columnERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb"]
 pub unsafe extern "C-unwind" fn link_chain_column(ret: *mut *mut u8, this: *mut u8, col: *const u8, has_path: u32) -> *mut *mut u8 {
     // SAFETY: the caller's contract; the casts follow the column type the key names.
     unsafe {
@@ -509,7 +508,6 @@ pub unsafe extern "C-unwind" fn link_chain_column(ret: *mut *mut u8, this: *mut 
 ///
 /// `ret` is writable, `this` points to a live `LinkChain` and `subquery` to a
 /// live `Query`.
-#[export_name = "_ZN5realm9LinkChain8subqueryENS_5QueryE"]
 pub unsafe extern "C-unwind" fn link_chain_subquery(ret: *mut *mut u8, this: *mut u8, subquery: *mut u8) -> *mut *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -638,7 +636,6 @@ const TOV_OBJECT_LINK: i64 = 0x0800;
 ///
 /// `ret` is writable, `this` points to a live `PostOpNode` and `subexpr` to a
 /// live `Subexpr`.
-#[export_name = "_ZN5realm12query_parser10PostOpNode5visitEPNS0_12ParserDriverEPNS_7SubexprE"]
 pub unsafe extern "C-unwind" fn post_op_node_visit(ret: *mut *mut u8, this: *mut u8, _drv: *mut u8, subexpr: *mut u8) -> *mut *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -756,7 +753,6 @@ fn agg_op_type_to_str(t: u32) -> &'static [u8] {
 ///
 /// `ret` is writable, `this` points to a live `AggrNode` and `subexpr` to a
 /// live `Subexpr`.
-#[export_name = "_ZN5realm12query_parser8AggrNode9aggregateEPNS_7SubexprE"]
 pub unsafe extern "C-unwind" fn aggr_node_aggregate(ret: *mut *mut u8, this: *mut u8, subexpr: *mut u8) -> *mut *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -910,7 +906,6 @@ pub unsafe extern "C-unwind" fn link_aggr_node_visit(ret: *mut *mut u8, this: *m
 /// `ret` is writable for a `std::string`, `this` points to a live
 /// `ParserDriver`, `link_chain` to a live `LinkChain` and `identifier` to a
 /// live `std::string`.
-#[export_name = "_ZN5realm12query_parser12ParserDriver9translateERKNS_9LinkChainERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C-unwind" fn parser_driver_translate(ret: *mut u8, this: *mut u8, link_chain: *const u8, identifier: *const u8) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {

@@ -118,7 +118,6 @@ extern "C" {
 /// # Safety
 ///
 /// `this` points to a live `MappingError`, not used again.
-#[export_name = "_ZN5realm12query_parser12MappingErrorD2Ev"]
 pub unsafe extern "C" fn mapping_error_d2(this: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -527,18 +526,6 @@ unsafe fn table_key_of(table: &TableRefRepr) -> u32 {
 
 // --- KeyPathMapping ----------------------------------------------------------
 
-/// `std::size_t TableAndColHash::operator()(const std::pair<TableKey, std::string>&) const`
-///
-/// # Safety
-///
-/// `p` points to a live `std::pair<TableKey, std::string>`.
-#[export_name = "_ZNK5realm12query_parser15TableAndColHashclERKSt4pairINS_8TableKeyENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEE"]
-pub unsafe extern "C" fn table_and_col_hash(_this: *const u8, p: *const u8) -> usize {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        mapping_hash(*(p as *const u32), p.add(8)) as usize
-    }
-}
 
 /// `bool KeyPathMapping::add_mapping(ConstTableRef, const std::string& name, std::string alias)`
 ///

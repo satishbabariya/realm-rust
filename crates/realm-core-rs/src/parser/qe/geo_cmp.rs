@@ -165,7 +165,6 @@ fn p_string(s: &[u8]) -> Printable<'_> {
 /// # Safety
 ///
 /// `os` is a live ostream and `p` a constructed `Geospatial`.
-#[export_name = "_ZZN5realm4util9PrintableC4INS_10GeospatialEvEERKT_ENUlRSoPKvE_4_FUNES7_S9_"]
 pub unsafe extern "C-unwind" fn printable_geospatial_fun(os: *mut Ostream, p: *const u8) {
     // SAFETY: the caller's contract.
     unsafe {
@@ -216,7 +215,6 @@ unsafe fn check_conversion(this: *const u8) {
 ///
 /// `ret` is writable `Query` storage, `this` a live `Columns<Link>` and
 /// `bounds` a constructed `Geospatial` that is moved from.
-#[export_name = "_ZNK5realm7ColumnsINS_4LinkEE10geo_withinENS_10GeospatialE"]
 pub unsafe extern "C-unwind" fn columns_link_geo_within(ret: *mut u8, this: *const u8, bounds: *mut u8) -> *mut u8 {
     // SAFETY: the object is built member by member in a fresh `GWC_SIZE` block; each
     // guard undoes what is built if a later step throws. The finished expression
@@ -434,7 +432,6 @@ unsafe fn lambda_body(cap: *mut u8, key: i64) -> bool {
 /// # Safety
 ///
 /// As [`lambda_body`].
-#[export_name = "_ZZN5realm4util11FunctionRefIFbNS_6ObjKeyEEEC4IZNKS_16GeoWithinCompare10find_firstEmmEUlS2_E_EEOT_ENUlPvS2_E_4_FUNESA_S2_"]
 pub unsafe extern "C-unwind" fn gwc_any_fun(cap: *mut u8, key: i64) -> bool {
     // SAFETY: the same contract.
     unsafe {
@@ -446,7 +443,6 @@ pub unsafe extern "C-unwind" fn gwc_any_fun(cap: *mut u8, key: i64) -> bool {
 /// # Safety
 ///
 /// As [`lambda_body`].
-#[export_name = "_ZZN5realm4util11FunctionRefIFbNS_6ObjKeyEEEC4IZNKS_16GeoWithinCompare10find_firstEmmEUlS2_E0_EEOT_ENUlPvS2_E_4_FUNESA_S2_"]
 pub unsafe extern "C-unwind" fn gwc_all_fun(cap: *mut u8, key: i64) -> bool {
     // SAFETY: the same contract.
     unsafe {
@@ -458,7 +454,6 @@ pub unsafe extern "C-unwind" fn gwc_all_fun(cap: *mut u8, key: i64) -> bool {
 /// # Safety
 ///
 /// As [`lambda_body`].
-#[export_name = "_ZZN5realm4util11FunctionRefIFbNS_6ObjKeyEEEC4IZNKS_16GeoWithinCompare10find_firstEmmEUlS2_E1_EEOT_ENUlPvS2_E_4_FUNESA_S2_"]
 pub unsafe extern "C-unwind" fn gwc_none_fun(cap: *mut u8, key: i64) -> bool {
     // SAFETY: the same contract.
     unsafe {

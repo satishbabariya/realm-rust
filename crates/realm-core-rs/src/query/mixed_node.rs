@@ -45,29 +45,6 @@ pub(crate) unsafe fn mb_construct(this: *mut u8, v: Mixed, column: i64) {
 }
 /// # Safety
 ///
-/// `this` is storage for a `MixedNodeBase`; `v`'s string or binary payload, if any, is readable.
-#[export_name = "_ZN5realm13MixedNodeBaseC2ENS_5MixedENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn mixed_node_base_c2(this: *mut u8, v: Mixed, column: i64) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        mb_construct(this, v, column)
-    }
-}
-/// `MixedNodeBase(const MixedNodeBase&)`
-///
-/// # Safety
-///
-/// `this` is storage for a `MixedNodeBase`; `from` points to a live one.
-#[export_name = "_ZN5realm13MixedNodeBaseC2ERKS0_"]
-pub unsafe extern "C-unwind" fn mixed_node_base_copy_c2(this: *mut u8, from: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        base_copy_construct(this, from);
-        wr(this, 0, base_vt());
-    }
-}
-/// # Safety
-///
 /// `this` points to a live `MixedNodeBase` with a cluster set.
 #[export_name = "_ZN5realm13MixedNodeBase15cluster_changedEv"]
 pub unsafe extern "C-unwind" fn mixed_node_base_cluster_changed(this: *mut u8) {

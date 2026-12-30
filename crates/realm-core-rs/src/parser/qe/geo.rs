@@ -62,7 +62,6 @@ impl Drop for PolyGuard {
 /// # Safety
 ///
 /// `this` is writable vector storage and `other` a constructed vector.
-#[export_name = "_ZNSt6vectorIS_IN5realm8GeoPointESaIS1_EESaIS3_EEC2ERKS5_"]
 pub unsafe extern "C-unwind" fn poly_vec_copy_c2(this: *mut u8, other: *const u8) {
     let this = this.cast::<Rings>();
     // SAFETY: the caller guarantees `other` is constructed.
@@ -104,7 +103,6 @@ pub unsafe extern "C-unwind" fn poly_vec_copy_c2(this: *mut u8, other: *const u8
 /// # Safety
 ///
 /// As [`poly_vec_copy_c2`].
-#[export_name = "_ZNSt6vectorIS_IN5realm8GeoPointESaIS1_EESaIS3_EEC1ERKS5_"]
 pub unsafe extern "C-unwind" fn poly_vec_copy_c1(this: *mut u8, other: *const u8) {
     // SAFETY: the same contract.
     unsafe { poly_vec_copy_c2(this, other) }
@@ -117,7 +115,6 @@ pub unsafe extern "C-unwind" fn poly_vec_copy_c1(this: *mut u8, other: *const u8
 /// # Safety
 ///
 /// `this` is writable variant storage and `other` a constructed variant.
-#[export_name = "_ZN5mpark6detail16copy_constructorINS0_6traitsIJNS_9monostateEN5realm8GeoPointENS4_6GeoBoxENS4_10GeoPolygonENS4_9GeoCircleEEEELNS0_5TraitE1EEC2ERKSB_"]
 pub unsafe extern "C-unwind" fn geo_variant_copy_c2(this: *mut u8, other: *const u8) {
     // SAFETY: the caller guarantees both; the index is at `m_index`, and
     // each alternative is copied by its own size or copy constructor.
@@ -137,14 +134,6 @@ pub unsafe extern "C-unwind" fn geo_variant_copy_c2(this: *mut u8, other: *const
         }
         wr::<u32>(this, L::Geospatial_m_index, rd(other, L::Geospatial_m_index));
     }
-}
-/// # Safety
-///
-/// As [`geo_variant_copy_c2`].
-#[export_name = "_ZN5mpark6detail16copy_constructorINS0_6traitsIJNS_9monostateEN5realm8GeoPointENS4_6GeoBoxENS4_10GeoPolygonENS4_9GeoCircleEEEELNS0_5TraitE1EEC1ERKSB_"]
-pub unsafe extern "C-unwind" fn geo_variant_copy_c1(this: *mut u8, other: *const u8) {
-    // SAFETY: the same contract.
-    unsafe { geo_variant_copy_c2(this, other) }
 }
 
 /// `Geospatial::Geospatial(const Geospatial&)`.

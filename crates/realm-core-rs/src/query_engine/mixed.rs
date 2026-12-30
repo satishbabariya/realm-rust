@@ -345,16 +345,6 @@ pub unsafe extern "C-unwind" fn mixed_node_equal_clone(ret: *mut *mut u8, this: 
 /// # Safety
 ///
 /// `this` points to a live `MixedNode<Equal>`, which is dead afterwards.
-#[export_name = "_ZN5realm9MixedNodeINS_5EqualEED2Ev"]
-pub unsafe extern "C" fn mixed_node_equal_d2(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        equal_destroy(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `MixedNode<Equal>`, which is dead afterwards.
 #[export_name = "_ZN5realm9MixedNodeINS_5EqualEED1Ev"]
 pub unsafe extern "C" fn mixed_node_equal_d1(this: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
@@ -720,16 +710,6 @@ pub unsafe extern "C-unwind" fn mixed_node_equal_ins_clone(ret: *mut *mut u8, th
     }
 }
 
-/// # Safety
-///
-/// `this` points to a live `MixedNode<EqualIns>`, which is dead afterwards.
-#[export_name = "_ZN5realm9MixedNodeINS_8EqualInsEED2Ev"]
-pub unsafe extern "C" fn mixed_node_equal_ins_d2(this: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        ins_destroy(this)
-    }
-}
 /// # Safety
 ///
 /// `this` points to a live `MixedNode<EqualIns>`, which is dead afterwards.

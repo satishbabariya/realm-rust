@@ -7274,3 +7274,15 @@ The unwind probe's `query_engine`, `query_expression`, `query` and `c_api_query`
 `realm_*` functions that `c_api_query_checks` called, every one is now called by some C API probe.
 `driver_checks` stays for now, with its helpers `qe_run` and `qe_parse`. Its fixed query strings cover parser errors on
 a schema of its own, and it goes when the parser's types change.
+
+## Exports that nothing links to any more (milestone 3, query side)
+
+After the query sections left the unwind probe, 321 of the C++ symbols that the query side exports from Rust
+(`query*`, `parser/`, `sort_descriptor.rs`, `table_view.rs`) had no reference left. The check: every undefined symbol
+of the C++ objects that are linked (the hybrid's archives, `trace_runner`, the unwind probe and the four C API probes,
+built with their own flags, since inlining decides what they reference), plus every symbol named in a `.quad`, `.weak`,
+`.set` or `link_name` in the crate. A symbol that appears in none of them was unexported. The Rust function went too
+when nothing in Rust called it (137), and it stayed as an internal function when Rust code calls it (184). Removing
+them left 18 items unused (vtable markers, `extern` declarations, destructors), which went as well.
+`query/exports.rs` and `parser/qe/exports.rs` are generated: a later run of their generators needs a symbol list
+without these names.

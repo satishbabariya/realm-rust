@@ -857,24 +857,3 @@ pub unsafe extern "C-unwind" fn dictionary_keys_evaluate(this: *mut u8, index: *
     }
 }
 
-/// `ColumnDictionaryKeys Columns<Dictionary>::keys()`: the key type,
-/// column, link map and comparison type of the dictionary column.
-///
-/// # Safety
-///
-/// `ret` is uninitialized storage for a `ColumnDictionaryKeys`; `this` points to a
-/// live `Columns<Dictionary>`.
-#[export_name = "_ZN5realm7ColumnsINS_10DictionaryEE4keysEv"]
-pub unsafe extern "C-unwind" fn columns_dictionary_keys(ret: *mut u8, this: *const u8) -> *mut u8 {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        wr::<*const u8>(ret, 0, dictionary_keys_vptr());
-        wr::<i32>(ret, DK_KEY_TYPE, rd(this, CD_KEY_TYPE));
-        wr::<i64>(ret, DK_COL, cc_col(this));
-        link_map_copy_c1(dk_lm(ret), cc_lm(this));
-        wr::<u8>(ret, DK_LEAF_ENGAGED, 0);
-        (ret.add(DK_LINKS) as *mut CxxVec<8>).write(CxxVec::new());
-        wr::<u16>(ret, DK_CMP, rd(this, CC_CMP));
-        ret
-    }
-}

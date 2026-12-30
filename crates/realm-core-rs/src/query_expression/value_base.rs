@@ -240,16 +240,6 @@ pub(crate) unsafe fn vb_dealloc(vb: *mut u8) {
     unsafe { vb_mut(vb) }.dealloc()
 }
 
-/// `void ValueBase::resize(size_t size)`
-///
-/// # Safety
-///
-/// `vb` points to a constructed `ValueBase`, accessed by nothing else.
-#[export_name = "_ZN5realm9ValueBase6resizeEm"]
-pub unsafe extern "C-unwind" fn value_base_resize(vb: *mut u8, size: usize) {
-    // SAFETY: the caller guarantees `vb`.
-    unsafe { vb_mut(vb) }.resize(size)
-}
 
 /// `ValueBase::init(from_link_list, nb_values)`
 ///
@@ -266,7 +256,6 @@ pub(crate) unsafe fn vb_init(vb: *mut u8, from_list: bool, n: usize) {
 /// # Safety
 ///
 /// `vb` points to a constructed `ValueBase`, accessed by nothing else.
-#[export_name = "_ZN5realm9ValueBase14init_for_linksEbm"]
 pub unsafe extern "C-unwind" fn value_base_init_for_links(vb: *mut u8, only_unary_links: u32, size: usize) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let only_unary_links: bool = only_unary_links as u8 != 0;

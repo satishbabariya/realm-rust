@@ -1083,7 +1083,6 @@ pub unsafe extern "C" fn kp_yyget_text(s: *mut u8) -> *mut u8 {
 /// # Safety
 ///
 /// `s` is a live scanner from `yylex_init`.
-#[export_name = "_Z11yyset_extraPvS_"]
 pub unsafe extern "C" fn kp_yyset_extra(user_defined: *mut u8, s: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1126,16 +1125,6 @@ pub unsafe extern "C" fn kp_yyset_in(in_str: *mut u8, s: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         (*guts(s)).yyin_r = in_str;
-    }
-}
-/// # Safety
-///
-/// `s` is a live scanner from `yylex_init`.
-#[export_name = "_Z9yyset_outP8_IO_FILEPv"]
-pub unsafe extern "C" fn kp_yyset_out(out_str: *mut u8, s: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        (*guts(s)).yyout_r = out_str;
     }
 }
 /// # Safety
@@ -1260,7 +1249,6 @@ pub unsafe extern "C" fn kp_yylex_destroy(s: *mut u8) -> i32 {
 }
 
 /// `void* yyalloc(yy_size_t, yyscan_t)`
-#[export_name = "_Z7yyallocmPv"]
 pub extern "C" fn yyalloc(size: usize, _s: *mut u8) -> *mut u8 {
     // SAFETY: `malloc` accepts any size.
     unsafe { malloc(size).cast() }
@@ -1270,7 +1258,6 @@ pub extern "C" fn yyalloc(size: usize, _s: *mut u8) -> *mut u8 {
 /// # Safety
 ///
 /// `p` is null or a live allocation from `yyalloc`/`yyrealloc`.
-#[export_name = "_Z9yyreallocPvmS_"]
 pub unsafe extern "C" fn yyrealloc(p: *mut u8, size: usize, _s: *mut u8) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1282,7 +1269,6 @@ pub unsafe extern "C" fn yyrealloc(p: *mut u8, size: usize, _s: *mut u8) -> *mut
 /// # Safety
 ///
 /// `p` is null or a live allocation from `yyalloc`/`yyrealloc`, not used again.
-#[export_name = "_Z6yyfreePvS_"]
 pub unsafe extern "C" fn yyfree(p: *mut u8, _s: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
