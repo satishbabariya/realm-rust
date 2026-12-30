@@ -14,8 +14,8 @@
 //! A form a functor does not have is `REALM_ASSERT(false)` in C++; release
 //! builds compile the assert out and return false, mirrored here.
 
-use crate::array_mixed::Mixed;
-use crate::array_string_short::StringData;
+use crate::types::Mixed;
+use crate::types::StringData;
 use crate::abi::layout as L;
 use crate::unicode::StringDataV;
 

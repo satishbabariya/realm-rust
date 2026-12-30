@@ -2,7 +2,6 @@
 
 use super::{list_to_json, KeyE, Lst, LstE};
 use crate::abi::layout as L;
-use crate::bpt::Tree;
 use crate::collection::base::{Aggregate, CollectionBase, CollectionBaseImpl, ListBase, UpdateStatus};
 use crate::collection::unresolved::{is_unresolved, Unresolved};
 use crate::collection::{check_for_last_unresolved, out_of_bounds};
@@ -78,8 +77,7 @@ impl LnkLst {
     }
 
     fn update_unresolved(&self) {
-        // SAFETY: the tree is null or of this type.
-        unsafe { self.unresolved.update(self.list.tree_ptr()) } // Throws
+        self.unresolved.update(self.list.tree()) // Throws
     }
 
     /// Runs `f` with `*get_target_table()`.
@@ -190,25 +188,24 @@ impl LnkLst {
     pub(crate) fn remove_all_target_rows(&self) {
         if self.list.base().is_attached() {
             self.update_if_needed(); // Throws
-            // SAFETY: the tree is one of keys.
-            self.with_target_table(|table| unsafe { batch_erase_rows(table, self.list.tree().as_ptr()) }) // Throws
+            self.with_target_table(|table| batch_erase_rows(table, self.list.tree())) // Throws
         }
     }
 
     /// `replace_link(old_key, new_key)`. The backlinks stay as they are.
     pub(crate) fn replace_link(&self, old_key: i64, new_key: i64) {
         self.update_if_needed(); // Throws
-        let tree: Tree<'_, KeyE> = self.list.tree();
-        // SAFETY: a key has no data. The tree is one of keys.
+        let tree = self.list.tree();
+        // SAFETY: a key has no data.
         unsafe {
-            let ndx = tree.find_first(old_key).expect("the list has the link"); // Throws
+            let ndx = tree.find(old_key).expect("the list has the link"); // Throws
             if let Some(replication) = self.list.base().replication() {
                 replication.list_set(&self.list, ndx, KeyE::to_mixed(new_key)); // Throws
             }
             tree.set(ndx, new_key); // Throws
             self.list.base().bump_content_version(); // Throws
             if !is_unresolved(new_key) {
-                check_for_last_unresolved(tree.as_ptr()); // Throws
+                check_for_last_unresolved(tree); // Throws
             } else if !is_unresolved(old_key) {
                 self.list.set_has_unresolved(true);
             }

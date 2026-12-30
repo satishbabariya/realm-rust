@@ -7,9 +7,6 @@ use core::mem::MaybeUninit;
 use super::find::{index_string_find_all_prefix, local_key_set, si_find_all_no_copy, FindRes};
 use super::modify::{erase_string, insert_with_offset};
 use super::*;
-use crate::bplustree::TreeRef;
-use crate::bplustree::base_init_from_ref as bptree_base_init_from_ref;
-use crate::bpt::{with_tree, Tree};
 use crate::cluster::Cluster;
 use crate::collection_parent::elem::StrE;
 use crate::error_codes::code;
@@ -173,12 +170,10 @@ pub(crate) unsafe fn insert_cluster(this: *mut StringIndex, cluster: &Cluster, l
         if r#ref == 0 {
             continue;
         }
-        // SAFETY: same contract. The function does not use the tree.
+        // SAFETY: same contract. The strings are in the tree, which does not change.
         unsafe {
-            let attach = |tree: TreeRef<'_>| bptree_base_init_from_ref(tree, r#ref);
-            with_tree(refs.allocator(), attach, |strings: Tree<'_, StrE>| {
-                strings.for_each(|string, _| insert(this, key, &Value::from_string(string.as_bytes()).0)) // Throws
-            });
+            let strings = BTree::<StrE>::at(refs.allocator(), r#ref);
+            strings.for_each(|string, _| insert(this, key, &Value::from_string(string.as_bytes()).0)); // Throws
         }
     }
 }
@@ -279,9 +274,9 @@ pub unsafe fn find_all_fulltext(
                     FindRes::Column => {
                         // The size is that of the range that was found, but this takes the whole
                         // column, as in the C++.
-                        int_col!(keys, index.alloc(), found.payload as usize);
+                        let keys = KeyList::at(index.alloc(), found.payload as usize).to_vec();
                         let num_keys = found.end_ndx.wrapping_sub(found.start_ndx);
-                        intersect(result, num_keys, KeyList::new(keys.raw()).iter()); // Throws
+                        intersect(result, num_keys, keys.into_iter()); // Throws
                     }
                     FindRes::Single => {
                         // merge in single res
@@ -308,8 +303,7 @@ pub unsafe fn find_all_fulltext(
             match find_token(token, &mut found) {
                 FindRes::NotFound => {} // Nothing to exclude
                 FindRes::Column => {
-                    int_col!(keys, index.alloc(), found.payload as usize);
-                    let keys = KeyList::new(keys.raw());
+                    let keys = KeyList::at(index.alloc(), found.payload as usize);
                     subtract(result, (found.start_ndx..found.end_ndx).map(|ndx| keys.get(ndx)));
                 }
                 FindRes::Single => {

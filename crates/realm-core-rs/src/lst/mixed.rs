@@ -13,13 +13,11 @@ use std::sync::{Arc, Weak};
 
 use super::{agg, validate_index, COL_NULL};
 use crate::abi::layout as L;
-use crate::bplustree::TreeRef;
-use crate::bpt::Tree;
+use crate::btree::BTree;
 use crate::collection::base::{
     Aggregate, check_level, CollectionBase, CollectionBaseImpl, CollectionParent, CollectionPtr, CollectionType, ListBase, TreeCell,
     UpdateStatus,
 };
-use crate::collection::do_init_from_parent;
 use crate::collection_parent::elem::{Elem, MixE};
 use crate::collection_parent::throw_invalid_column_key;
 use crate::error::noexcept;
@@ -143,7 +141,7 @@ impl LstMixed {
     }
 
     /// `*m_tree`
-    fn tree(&self) -> Tree<'_, MixE> {
+    fn tree(&self) -> &BTree<MixE> {
         self.tree.get()
     }
 
@@ -152,7 +150,7 @@ impl LstMixed {
         // Throws
         match self.base().update_status() {
             UpdateStatus::Detached => {
-                self.tree.reset();
+                self.tree.detach();
                 UpdateStatus::Detached
             }
             UpdateStatus::NoChange if self.tree.is_attached() => UpdateStatus::NoChange,
@@ -169,24 +167,13 @@ impl LstMixed {
 
     /// `init_from_parent(allow_create)`. If this throws, the tree is detached.
     fn init_from_parent(&self, allow_create: bool) -> UpdateStatus {
-        struct DetachOnUnwind<'a>(TreeRef<'a>);
-        impl Drop for DetachOnUnwind<'_> {
-            fn drop(&mut self) {
-                self.0.detach();
-            }
-        }
         self.base().update_content_version(); // Throws
-        self.tree.ensure(self.base()); // Throws
-        let tree = DetachOnUnwind(self.tree.tree_ref());
-        let r#ref = self.base().collection_ref(); // Throws
-        // SAFETY: the ref is 0 or that of such a tree.
-        let status = unsafe { do_init_from_parent(self.tree.tree_ref(), r#ref, allow_create) }; // Throws
-        core::mem::forget(tree);
-        status
+        // SAFETY: the ref is that of a list of `Mixed`, which stays in its place while it is used.
+        unsafe { self.tree.init(self.base(), allow_create) } // Throws
     }
 
     /// The tree, or `None` if the list is detached.
-    fn updated_tree(&self) -> Option<Tree<'_, MixE>> {
+    fn updated_tree(&self) -> Option<&BTree<MixE>> {
         // Throws
         (self.update_if_needed() != UpdateStatus::Detached).then(|| self.tree())
     }
@@ -196,7 +183,7 @@ impl LstMixed {
 impl LstMixed {
     /// `size()`
     pub(crate) fn len(&self) -> usize {
-        self.updated_tree().map_or(0, Tree::len) // Throws
+        self.updated_tree().map_or(0, BTree::len) // Throws
     }
 
     /// The element. An unresolved link reads as null.
@@ -223,7 +210,7 @@ impl LstMixed {
         // Throws
         let Some(tree) = self.updated_tree() else { return usize::MAX };
         // SAFETY: same contract.
-        let found = unsafe { tree.find_first(value) }; // Throws
+        let found = unsafe { tree.find(value) }; // Throws
         let unresolved = if value.is_null() {
             (0..found.unwrap_or(tree.len())).find(|&ndx| tree.get(ndx).is_unresolved_link()) // Throws
         } else {

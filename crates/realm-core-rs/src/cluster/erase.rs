@@ -2,13 +2,12 @@
 
 use super::{cluster_get_ndx, leaf_kind, opposite_table, text, Cluster};
 use crate::abi::array::destroy_deep_ref;
-use crate::bplustree::{base_init_from_ref, TreeRef};
-use crate::bpt::{with_tree, Bpt, Tree};
+use crate::btree::{BTree, Element};
 use crate::collection_parent::elem::LinkE;
 use crate::dictionary::Dictionary;
 use crate::error_codes::code;
 use crate::leaf::{Kind, Leaf};
-use crate::libstdcxx::{LocalVec, StdVec};
+use crate::libstdcxx::LocalVec;
 use crate::lst::key::KeyE;
 use crate::lst::mixed::LstMixed;
 use crate::obj::backlinks::tree_for;
@@ -86,7 +85,7 @@ impl Cluster {
         if key != NULL_KEY {
             let mut keys = LocalVec::new();
             keys.push(key); // Throws
-            cluster_remove_backlinks_keys(self.table(), self.key(ndx), col_key, &keys.0, state); // Throws
+            cluster_remove_backlinks_keys(self.table(), self.key(ndx), col_key, keys.0.as_slice(), state); // Throws
         }
         leaf.erase(ndx) // Throws
     }
@@ -105,15 +104,13 @@ impl Cluster {
         }) // Throws
     }
 
-    /// Runs `f` with an accessor of a list or set, which has the ref `ref`.
+    /// An accessor of a list or set.
     ///
     /// # Safety
-    /// `ref` must be that of a `BPlusTree<E>` in the allocator of this cluster.
-    pub(crate) unsafe fn with_values<E: Bpt, R>(&self, r#ref: usize, f: impl FnOnce(Tree<'_, E>) -> R) -> R {
-        // SAFETY: same contract.
-        let attach = |tree: TreeRef<'_>| unsafe { base_init_from_ref(tree, r#ref) };
+    /// `ref` must be that of a tree of this type in the allocator of this cluster, which must outlive the result.
+    pub(crate) unsafe fn values<E: Element>(&self, r#ref: usize) -> BTree<E> {
         // SAFETY: same contract. The allocator of an array is valid.
-        unsafe { with_tree(self.array.allocator(), attach, f) } // Throws
+        unsafe { BTree::at(self.array.allocator(), r#ref) }
     }
 
     /// Removes a collection with the backlinks of its links.
@@ -127,25 +124,16 @@ impl Cluster {
                     self.clear_dictionary(ndx, col_key, state); // Throws
                 }
             } else if r#type == COL_TYPE_LINK {
-                let remove = |links: Tree<'_, KeyE>| {
-                    if links.len() > 0 {
-                        let keys = links.get_all(); // Throws
-                        cluster_remove_backlinks_keys(self.table(), self.key(ndx), col_key, &keys.0, state);
-                        // Throws
-                    }
-                };
-                // SAFETY: this is the class for the column.
-                unsafe { self.with_values(r#ref, remove) } // Throws
+                // SAFETY: this is the type for the column.
+                let keys = unsafe { self.values::<KeyE>(r#ref) }.to_vec();
+                if !keys.is_empty() {
+                    cluster_remove_backlinks_keys(self.table(), self.key(ndx), col_key, &keys, state); // Throws
+                }
             } else if r#type == COL_TYPE_TYPEDLINK {
-                let remove = |links: Tree<'_, LinkE>| {
-                    let mut link_ndx = 0;
-                    while link_ndx < links.len() {
-                        self.remove_typed_backlink(ndx, col_key, links.get(link_ndx)); // Throws
-                        link_ndx += 1;
-                    }
-                };
-                // SAFETY: this is the class for the column.
-                unsafe { self.with_values(r#ref, remove) } // Throws
+                // SAFETY: this is the type for the column.
+                for link in unsafe { self.values::<LinkE>(r#ref) }.to_vec() {
+                    self.remove_typed_backlink(ndx, col_key, link); // Throws
+                }
             } else if r#type == COL_TYPE_MIXED {
                 self.clear_list_of_mixed(ndx, col_key, state); // Throws
             }
@@ -213,13 +201,13 @@ pub fn cluster_remove_backlinks_keys(
     origin_table: &Table,
     origin_key: i64,
     origin_col: i64,
-    keys: &StdVec<i64>,
+    keys: &[i64],
     state: &mut CascadeState,
 ) {
     let target_table = opposite_table(origin_table, origin_col); // Throws
     let backlink_col = get_opposite_column(origin_table, origin_col);
     let is_strong = target_table.is_embedded();
-    for key in keys.as_slice().iter().copied().filter(|key| *key != NULL_KEY) {
+    for key in keys.iter().copied().filter(|key| *key != NULL_KEY) {
         let tree = tree_for(target_table, key).expect("a table with an unresolved object has tombstones");
         tree.get(key).drop_backlink(backlink_col, origin_key, is_strong, state); // Throws
     }
@@ -231,11 +219,11 @@ pub fn cluster_remove_backlinks_links(
     origin_table: &Table,
     origin_key: i64,
     origin_col: i64,
-    links: &StdVec<ObjLink>,
+    links: &[ObjLink],
     state: &mut CascadeState,
 ) {
     let group = origin_table.parent_group().expect("the table is in a group");
-    for link in links.as_slice().iter().filter(|link| link.truthy()) {
+    for link in links.iter().filter(|link| link.truthy()) {
         let target = group.object(*link); // Throws
         let backlink_col = find_or_add_backlink_column(target.table(), origin_col, origin_table.key()); // Throws
         target.drop_backlink(backlink_col, origin_key, false, state); // Throws

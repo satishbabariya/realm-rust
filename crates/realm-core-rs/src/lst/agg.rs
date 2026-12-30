@@ -7,14 +7,14 @@
 use core::cmp::Ordering;
 
 use crate::abi::decimal::Decimal128;
-use crate::bpt::{Bpt, Tree};
+use crate::btree::{BTree, Element};
 use crate::collection::base::Aggregate;
 use crate::collection_parent::elem::{Agg, SumKind};
 use crate::collection_parent::M;
 use crate::decimal128;
 
 /// `bptree_min_max<Minimum|Maximum>`: the first value that beats the result so far wins.
-fn min_max<E: Bpt>(tree: Tree<'_, E>, max: bool) -> Option<Agg> {
+fn min_max<E: Element>(tree: &BTree<E>, max: bool) -> Option<Agg> {
     let order = if max { Ordering::Greater } else { Ordering::Less };
     let mut best: Option<Agg> = None;
     let visit = |value, _| {
@@ -28,14 +28,13 @@ fn min_max<E: Bpt>(tree: Tree<'_, E>, max: bool) -> Option<Agg> {
             best = Some(value);
         }
     };
-    // SAFETY: the function does not change the tree.
-    unsafe { tree.for_each(visit) }; // Throws
+    tree.for_each(visit); // Throws
     best
 }
 
 /// `min()`, `max()`, `sum()` or `avg()` of the values in a tree, which is `None` if the collection is
 /// detached. The result is `None` if the type does not have that, and null if there are no values.
-pub(crate) fn aggregate<E: Bpt>(tree: Option<Tree<'_, E>>, kind: Aggregate) -> Option<M> {
+pub(crate) fn aggregate<E: Element>(tree: Option<&BTree<E>>, kind: Aggregate) -> Option<M> {
     if matches!(kind, Aggregate::Min | Aggregate::Max) {
         let best = |tree| min_max::<E>(tree, kind == Aggregate::Max); // Throws
         return E::MINMAX.then(|| tree.and_then(best).map_or(M::NULL, Agg::to_mixed));
@@ -108,7 +107,7 @@ impl Total {
 }
 
 /// `bptree_sum<T>`: the result and the number of values accumulated.
-fn bptree_sum<E: Bpt>(tree: Tree<'_, E>, kind: SumKind) -> (Total, usize) {
+fn bptree_sum<E: Element>(tree: &BTree<E>, kind: SumKind) -> (Total, usize) {
     let mut total = Total::zero(kind);
     let mut count = 0;
     let visit = |value, _| {
@@ -119,8 +118,7 @@ fn bptree_sum<E: Bpt>(tree: Tree<'_, E>, kind: SumKind) -> (Total, usize) {
         };
         count += usize::from(counts);
     };
-    // SAFETY: the function does not change the tree.
-    unsafe { tree.for_each(visit) }; // Throws
+    tree.for_each(visit); // Throws
     (total, count)
 }
 

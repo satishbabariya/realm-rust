@@ -11,7 +11,8 @@ use super::Group;
 use crate::abi::array::{ArrayCell, LocalArray};
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
-use crate::bplustree::TreeRef;
+use crate::btree::BTree;
+use crate::collection_parent::elem::BinE;
 use crate::error_codes::code;
 use crate::libstdcxx::StdString;
 use crate::types::Printable;
@@ -161,13 +162,13 @@ impl Group {
         Self::history_ref_in(&self.top)
     }
 
-    /// Makes the group the parent of the root of its history.
+    /// Makes the group the parent of its history.
     ///
     /// # Safety
-    /// `root` must not be used after the group is destroyed.
-    pub(crate) unsafe fn set_history_parent(&self, root: TreeRef<'_>) {
+    /// `changesets` must not be used after the group is destroyed.
+    pub(crate) unsafe fn set_history_parent(&self, changesets: &BTree<BinE>) {
         // SAFETY: same contract.
-        unsafe { root.set_parent(self.top.as_array_parent(), HISTORY_NDX) }
+        unsafe { changesets.set_parent(self.top.as_array_parent(), HISTORY_NDX) }
     }
 
     /// `get_history_schema_version()`

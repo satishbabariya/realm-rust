@@ -5,20 +5,16 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::cell::Cell;
-use core::marker::PhantomData;
-use core::mem::{offset_of, ManuallyDrop};
+use core::cell::{Cell, OnceCell};
+use core::mem::{offset_of};
 use core::ptr::{null_mut, NonNull};
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::abi::array::{ArrayParent, ParentMethods};
 use crate::abi::layout as L;
-use crate::bplustree::TreeRef;
-use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
-use crate::bpt::{construct_tree, Bpt, Tree};
+use crate::btree::{BTree, Element};
 use crate::collection_parent::set_t::Pair;
-use crate::cxx::{operator_delete, operator_new};
 use crate::error::attempt;
 use crate::db::p_bytes;
 use crate::dictionary::Dictionary;
@@ -692,108 +688,55 @@ impl CollectionBaseImpl {
     pub(crate) fn set_collection_ref(&self, r#ref: usize) {
         self.parent().set_collection_ref(self.index, r#ref, self.kind) // Throws
     }
-
-    /// `new BPlusTree<T>(get_alloc())` with this collection as its parent, for the collection to
-    /// own.
-    fn new_tree<E: Bpt>(&self) -> *mut u8 {
-        let alloc = self.allocator(); // Throws
-        // SAFETY: the allocator is that of the table.
-        let tree = ManuallyDrop::new(unsafe { TreeCell::<E>::detached(alloc) }).as_ptr(); // Throws
-        // SAFETY: this is a tree. The collection is its parent.
-        unsafe { TreeRef::from_ptr(tree).set_parent(self.array_parent(), 0) };
-        tree
-    }
 }
 
-/// A `std::unique_ptr` to a B+-tree of these elements.
-pub(crate) struct TreeCell<E>(Cell<*mut u8>, PhantomData<E>);
+/// The tree of a list or set, once the accessor needs it. It is attached if the collection is.
+pub(crate) struct TreeCell<E>(OnceCell<BTree<E>>);
 
-impl<E: Bpt> TreeCell<E> {
+impl<E: Element> TreeCell<E> {
     pub(crate) const fn new() -> Self {
-        TreeCell(Cell::new(null_mut()), PhantomData)
+        TreeCell(OnceCell::new())
     }
 
-    /// `new BPlusTree<T>(alloc)`
-    ///
-    /// # Safety
-    /// `alloc` must be a valid allocator for as long as this has the tree.
-    pub(crate) unsafe fn detached(alloc: *const u8) -> Self {
-        struct Block(*mut u8, usize);
-        impl Drop for Block {
-            fn drop(&mut self) {
-                // SAFETY: the block is from `operator new`, and has this size.
-                unsafe { operator_delete(self.0, self.1) }
-            }
-        }
-        // SAFETY: the block has the size of the tree, which stays there. Same contract for the allocator.
-        unsafe {
-            let block = Block(operator_new(E::TREE_SIZE), E::TREE_SIZE); // Throws
-            construct_tree::<E>(block.0, alloc);
-            TreeCell(Cell::new(ManuallyDrop::new(block).0), PhantomData)
-        }
+    pub(crate) fn get(&self) -> &BTree<E> {
+        self.0.get().expect("the collection has a tree")
     }
 
-    /// A tree that is attached to the nodes at `ref`.
-    ///
-    /// # Safety
-    /// As for [`detached`](Self::detached). `ref` must be that of a tree of this class in the allocator.
-    pub(crate) unsafe fn of_ref(alloc: *const u8, r#ref: usize) -> Self {
-        // SAFETY: same contract.
-        unsafe {
-            let tree = Self::detached(alloc); // Throws
-            bptree_init_from_ref(tree.tree_ref(), r#ref);
-            tree
-        }
-    }
-
-    /// The tree, if there is one.
-    pub(crate) fn try_get(&self) -> Option<Tree<'_, E>> {
-        let tree = self.0.get();
-        // SAFETY: if the tree is not null, it is one of this type.
-        (!tree.is_null()).then(|| unsafe { Tree::from_ptr(tree) })
-    }
-
-    pub(crate) fn get(&self) -> Tree<'_, E> {
-        self.try_get().expect("the collection has a tree")
-    }
-
-    pub(crate) fn as_ptr(&self) -> *mut u8 {
-        self.0.get()
-    }
-
-    /// Whether there is a tree, and it is attached.
     pub(crate) fn is_attached(&self) -> bool {
-        self.try_get().is_some_and(Tree::is_attached)
+        self.0.get().is_some_and(BTree::is_attached)
     }
 
-    pub(crate) fn tree_ref(&self) -> TreeRef<'_> {
-        // SAFETY: this is a tree.
-        unsafe { TreeRef::from_ptr(self.get().as_ptr()) }
-    }
-
-    /// Deletes the tree.
-    pub(crate) fn reset(&self) {
-        let old = self.0.replace(null_mut());
-        if !old.is_null() {
-            // SAFETY: this owned the tree, and does not have it any more.
-            unsafe { TreeRef::from_ptr(old).delete() }
+    pub(crate) fn detach(&self) {
+        if let Some(tree) = self.0.get() {
+            tree.detach();
         }
     }
 
-    /// Makes a tree if there is none, with the collection as its parent.
-    pub(crate) fn ensure(&self, state: &CollectionBaseImpl) {
-        if self.0.get().is_null() {
-            self.0.set(state.new_tree::<E>()); // Throws
+    /// `do_init_from_parent()`: attaches the tree to the ref that the owner has for the collection. If there is none, this creates the
+    /// tree if that is allowed.
+    ///
+    /// # Safety
+    /// The ref must be 0 or that of a tree of this type. The collection must stay in its place from now on.
+    pub(crate) unsafe fn init(&self, state: &CollectionBaseImpl, allow_create: bool) -> UpdateStatus {
+        let tree = self.0.get_or_init(|| {
+            // SAFETY: the allocator is that of the table, which outlives the accessor. The parent is in the same collection as the tree.
+            unsafe {
+                let tree = BTree::new(state.allocator()); // Throws
+                tree.set_parent(state.array_parent(), 0);
+                tree
+            }
+        });
+        // If this throws, the tree is detached.
+        tree.detach();
+        let r#ref = state.collection_ref(); // Throws
+        if r#ref != 0 {
+            // SAFETY: same contract.
+            unsafe { tree.init_from_ref(r#ref) }
+        } else if allow_create {
+            tree.create(); // Throws
+        } else {
+            return UpdateStatus::Detached;
         }
-    }
-}
-
-impl<E> Drop for TreeCell<E> {
-    fn drop(&mut self) {
-        let tree = self.0.get();
-        if !tree.is_null() {
-            // SAFETY: this owns the tree, which is not used again.
-            unsafe { TreeRef::from_ptr(tree).delete() }
-        }
+        UpdateStatus::Updated
     }
 }

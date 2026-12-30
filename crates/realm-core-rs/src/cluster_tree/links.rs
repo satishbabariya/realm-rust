@@ -1,17 +1,13 @@
 //! `ClusterTree::remove_all_links(CascadeState&)`: removes the backlinks that the links in a table
 //! have, and the links to its objects. Then it removes the objects that have lost their last strong
 //! link.
-//!
-//! The links are collected in vectors with the same allocations as in C++.
 
 use super::{ClusterTree, Step};
 use crate::abi::array::Array;
-use crate::bplustree::TreeRef;
-use crate::bpt::{with_tree, Tree};
+use crate::btree::BTree;
 use crate::cluster::{cluster_remove_backlinks_keys, cluster_remove_backlinks_links, Cluster};
 use crate::collection_parent::elem::{LinkE, MixE};
 use crate::leaf::Leaf;
-use crate::libstdcxx::LocalVec;
 use crate::lst::key::KeyE;
 use crate::obj::{CascadeState, NULL_KEY};
 use crate::table::columns::{links_to_self, remove_recursive};
@@ -43,7 +39,7 @@ struct ColumnLinks<'a> {
 }
 
 /// Adds the link that a value has.
-fn push_link(links: &mut LocalVec<ObjLink>, value: Mixed) {
+fn push_link(links: &mut Vec<ObjLink>, value: Mixed) {
     if value.is_type(data_type::TYPED_LINK) {
         links.push(value.link()); // Throws
     }
@@ -51,15 +47,15 @@ fn push_link(links: &mut LocalVec<ObjLink>, value: Mixed) {
 
 impl ColumnLinks<'_> {
     /// Removes the backlinks of links from the object at `ndx`.
-    fn remove_backlinks(&mut self, ndx: usize, links: &LocalVec<ObjLink>) {
+    fn remove_backlinks(&mut self, ndx: usize, links: &[ObjLink]) {
         let key = self.cluster.key(ndx);
-        cluster_remove_backlinks_links(self.table, key, self.col_key, &links.0, self.state) // Throws
+        cluster_remove_backlinks_links(self.table, key, self.col_key, links, self.state) // Throws
     }
 
     /// As [`Self::remove_backlinks`], in a column for one target table.
-    fn remove_key_backlinks(&mut self, ndx: usize, keys: &LocalVec<i64>) {
+    fn remove_key_backlinks(&mut self, ndx: usize, keys: &[i64]) {
         let key = self.cluster.key(ndx);
-        cluster_remove_backlinks_keys(self.table, key, self.col_key, &keys.0, self.state) // Throws
+        cluster_remove_backlinks_keys(self.table, key, self.col_key, keys, self.state) // Throws
     }
 
     /// The lambda `remove_link_from_column`.
@@ -80,14 +76,12 @@ impl ColumnLinks<'_> {
                 Leaf::Key(keys) => {
                     let key = keys.get(ndx).wrapping_sub(1);
                     if key != NULL_KEY {
-                        let mut keys = LocalVec::new();
-                        keys.push(key); // Throws
-                        self.remove_key_backlinks(ndx, &keys); // Throws
+                        self.remove_key_backlinks(ndx, &[key]); // Throws
                     }
                 }
                 Leaf::Backlink(_) => cluster.nullify_links_to(&leaf, ndx, self.col_key), // Throws
                 _ => {
-                    let mut links = LocalVec::new();
+                    let mut links = Vec::new();
                     push_link(&mut links, leaf.get_any(ndx)); // Throws
                     if !links.is_empty() {
                         self.remove_backlinks(ndx, &links); // Throws
@@ -107,28 +101,18 @@ impl ColumnLinks<'_> {
             return self.remove_from_dictionary(refs, ndx); // Throws
         }
         let cluster = self.cluster;
-        // SAFETY: each class is the one for the type of the column.
+        // SAFETY: each type is the one for the column.
         unsafe {
             match col_type(self.col_key) {
-                COL_TYPE_LINK => cluster.with_values(r#ref, |keys: Tree<'_, KeyE>| {
-                    if keys.len() > 0 {
-                        self.remove_key_backlinks(ndx, &keys.get_all()); // Throws
-                    }
-                }),
-                COL_TYPE_TYPEDLINK => cluster.with_values(r#ref, |links: Tree<'_, LinkE>| {
-                    if links.len() > 0 {
-                        self.remove_backlinks(ndx, &links.get_all()); // Throws
-                    }
-                }),
-                COL_TYPE_MIXED => cluster.with_values(r#ref, |values: Tree<'_, MixE>| {
-                    let mut links = LocalVec::new();
-                    for value_ndx in 0..values.len() {
-                        push_link(&mut links, values.get(value_ndx)); // Throws
-                    }
-                    if !links.is_empty() {
-                        self.remove_backlinks(ndx, &links); // Throws
-                    }
-                }),
+                COL_TYPE_LINK => {
+                    let keys = cluster.values::<KeyE>(r#ref).to_vec();
+                    self.remove_key_backlinks(ndx, &keys); // Throws
+                }
+                COL_TYPE_TYPEDLINK => {
+                    let links = cluster.values::<LinkE>(r#ref).to_vec();
+                    self.remove_backlinks(ndx, &links); // Throws
+                }
+                COL_TYPE_MIXED => self.remove_from_values(ndx, &cluster.values(r#ref)), // Throws
                 _ => {}
             }
         }
@@ -136,22 +120,18 @@ impl ColumnLinks<'_> {
 
     fn remove_from_dictionary(&mut self, refs: &Array, ndx: usize) {
         const VALUES: usize = 1;
-        let mut links = LocalVec::new();
         let mut top = refs.sibling();
-        // SAFETY: the ref is that of the array of a dictionary, which has the values in this slot. The
-        // arrays outlive the tree. The function does not use the tree.
-        unsafe {
+        // SAFETY: the ref is that of the array of a dictionary, which has the values in this slot.
+        let values = unsafe {
             top.init_from_ref(refs.get_ref(ndx));
-            let attach = |values: TreeRef<'_>| {
-                values.set_parent(top.as_parent(), VALUES);
-                values.init_from_parent(); // Throws
-            };
-            with_tree(refs.allocator(), attach, |values: Tree<'_, MixE>| {
-                values.for_each(|value, _| push_link(&mut links, value)); // Throws
-                if !links.is_empty() {
-                    self.remove_backlinks(ndx, &links); // Throws
-                }
-            })
-        }
+            self.cluster.values(top.get_ref(VALUES))
+        };
+        self.remove_from_values(ndx, &values) // Throws
+    }
+
+    fn remove_from_values(&mut self, ndx: usize, values: &BTree<MixE>) {
+        let mut links = Vec::new();
+        values.for_each(|value, _| push_link(&mut links, value));
+        self.remove_backlinks(ndx, &links); // Throws
     }
 }

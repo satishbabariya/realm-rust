@@ -355,6 +355,21 @@ impl MixedValues {
         })
     }
 
+    /// As in C++, this does not free the node of a slot that has not been used since the leaf was attached.
+    pub(crate) fn clear(&mut self) {
+        self.words_mut().truncate(0); // Throws
+        self.ints.take().iter_mut().for_each(Array::destroy);
+        self.pairs.take().iter_mut().for_each(Array::destroy);
+        self.texts.take().iter_mut().for_each(Texts::destroy);
+        self.refs.take().iter_mut().for_each(Array::destroy_deep);
+        for ndx in INTS..self.root.len() {
+            if ndx == KEYS {
+                drop(self.root.disown(KEYS));
+            }
+            self.root.set(ndx, 0); // Throws
+        }
+    }
+
     /// Moves the elements from `ndx` to the end of `dst`. The nested collections stay as they are.
     pub(crate) fn move_to(&mut self, dst: &mut Self, ndx: usize) {
         let (len, old_dst_len) = (self.len(), dst.len());
@@ -419,6 +434,12 @@ impl MixedValues {
         keys.create(NORMAL, false, self.words.len(), 0); // Throws
         self.root.set(KEYS, keys.node_ref() as i64); // Throws
         false
+    }
+
+    /// The element with this key.
+    pub(crate) fn find_key(&self, key: i64) -> Option<usize> {
+        let keys = self.keys()?;
+        keys.find(key, 0..keys.len())
     }
 
     /// The key of the element, or 0 if it has none.

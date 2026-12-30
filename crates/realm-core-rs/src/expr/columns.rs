@@ -21,16 +21,15 @@ enum Mode {
 
 const CHUNK_SIZE: usize = 8;
 
-/// The leaf accessor of an expression, attached to the leaf of a column in the cluster that is searched.
+/// The leaf of a column in the cluster that is searched.
 #[derive(Default)]
 pub(crate) struct OwnedLeaf(Option<Leaf>);
 
 impl OwnedLeaf {
     /// `m_leaf.emplace(alloc); cluster->init_leaf(col, &m_leaf)`
     pub(crate) fn attach(&mut self, table: &crate::table::Table, cluster: &Cluster, col: i64) {
-        let mut leaf = self.0.take().unwrap_or_else(|| table.new_leaf(col));
-        cluster.attach_leaf(col, &mut leaf); // Throws
-        self.0 = Some(leaf);
+        let leaf = self.0.insert(table.new_leaf(col));
+        cluster.attach_leaf(col, leaf);
     }
 
     pub(crate) fn reset(&mut self) {

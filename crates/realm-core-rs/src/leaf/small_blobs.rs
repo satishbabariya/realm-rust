@@ -143,6 +143,13 @@ impl SmallBlobs {
         self.nulls_mut().truncate(len); // Throws
     }
 
+    /// The order decides where the next nodes are.
+    pub(super) fn clear(&mut self) {
+        self.blob_mut().root_mut().truncate(0); // Throws
+        self.ends_mut().truncate(0); // Throws
+        self.nulls_mut().truncate(0); // Throws
+    }
+
     /// Frees the nodes. The order decides which free blocks are used next.
     pub(super) fn destroy(&mut self) {
         self.blob.root_mut().destroy();

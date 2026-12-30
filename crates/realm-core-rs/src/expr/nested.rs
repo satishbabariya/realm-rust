@@ -2,8 +2,7 @@
 
 use super::path::Elem;
 use crate::abi::array::LocalArray;
-use crate::bplustree::{base_init_from_ref, TreeRef};
-use crate::bpt::{with_tree, Tree};
+use crate::btree::BTree;
 use crate::collection_parent::elem::{MixE, StrE};
 use crate::group::Group;
 use crate::obj::mixed_string;
@@ -83,50 +82,36 @@ impl PathSearch {
         unsafe {
             let top = LocalArray::new(alloc);
             top.as_ptr().init_from_ref(r#ref);
-            let attach = |tree: TreeRef<'_>, ndx| {
-                tree.set_parent(top.as_array_parent(), ndx);
-                tree.init_from_parent(); // Throws
-            };
-            let search = |keys: Tree<'_, StrE>| {
-                if keys.len() == 0 {
-                    return;
+            let keys = BTree::<StrE>::at(alloc, top.get_ref(0));
+            if keys.len() == 0 {
+                return;
+            }
+            let range = match &element {
+                Elem::Key(key) => {
+                    let found = keys.find(StringData { data: key.as_ptr(), size: key.len() }); // Throws
+                    let Some(ndx) = found else {
+                        return self.key_not_found(key, &keys, index); // Throws
+                    };
+                    ndx..ndx + 1
                 }
-                let range = match &element {
-                    Elem::Key(key) => {
-                        let found = keys.find_first(StringData { data: key.as_ptr(), size: key.len() }); // Throws
-                        let Some(ndx) = found else {
-                            return self.key_not_found(key, keys, index); // Throws
-                        };
-                        ndx..ndx + 1
-                    }
-                    _ => 0..keys.len(),
-                };
-                let visit = |values: Tree<'_, MixE>| {
-                    for ndx in range {
-                        self.found(values.get(ndx), index); // Throws
-                    }
-                };
-                with_tree(alloc, |tree| attach(tree, 1), visit) // Throws
+                _ => 0..keys.len(),
             };
-            with_tree(alloc, |tree| attach(tree, 0), search) // Throws
+            let values = BTree::<MixE>::at(alloc, top.get_ref(1));
+            for ndx in range {
+                self.found(values.get(ndx), index); // Throws
+            }
         }
     }
 
     /// The dictionary does not have `key`, which can also ask for all of its keys.
-    fn key_not_found(&mut self, key: &[u8], keys: Tree<'_, StrE>, index: usize) {
+    fn key_not_found(&mut self, key: &[u8], keys: &BTree<StrE>, index: usize) {
         let end_of_path = index + 1 == self.path.len();
         if key == b"@keys" {
             self.path_only_unary_keys = false;
             if !end_of_path {
                 crate::terminate::terminate(c"Assertion failed: end_of_path", COLLECTION_CPP, 166)
             }
-            // SAFETY: the function uses only its argument.
-            unsafe {
-                keys.for_all(|key| {
-                    self.push(mixed_string(key));
-                    true
-                })
-            }
+            keys.for_each(|key, _| self.push(mixed_string(key)));
         } else if end_of_path {
             self.push(Mixed::NULL);
         }
@@ -139,22 +124,19 @@ impl PathSearch {
             return;
         }
         let element = self.path[index].clone();
-        let alloc = self.alloc;
-        let visit = |list: Tree<'_, MixE>| {
-            let len = list.len();
-            let range = match element {
-                Elem::Index(usize::MAX) => len.saturating_sub(1)..len,
-                Elem::Index(ndx) if ndx < len => ndx..ndx + 1,
-                Elem::Index(_) => 0..0,
-                _ => 0..len,
-            };
-            for ndx in range {
-                // SAFETY: same contract. The value is from the group.
-                unsafe { self.found(list.get(ndx), index) } // Throws
-            }
-        };
         // SAFETY: same contract.
-        unsafe { with_tree(alloc, |tree| base_init_from_ref(tree, r#ref), visit) } // Throws
+        let list = unsafe { BTree::<MixE>::at(self.alloc, r#ref) };
+        let len = list.len();
+        let range = match element {
+            Elem::Index(usize::MAX) => len.saturating_sub(1)..len,
+            Elem::Index(ndx) if ndx < len => ndx..ndx + 1,
+            Elem::Index(_) => 0..0,
+            _ => 0..len,
+        };
+        for ndx in range {
+            // SAFETY: same contract. The value is from the group.
+            unsafe { self.found(list.get(ndx), index) } // Throws
+        }
     }
 
     /// # Safety

@@ -4,9 +4,8 @@ use core::ops::Range;
 
 use super::column::{Links, Reader, Refs};
 use super::{Base, Condition, Description, Node, Op};
-use crate::abi::array::stack_array;
-use crate::bpt::{with_tree, Bpt, Tree};
-use crate::bplustree::{base_init_from_ref, TreeRef};
+use crate::abi::array::Array;
+use crate::btree::{BTree, Element};
 use crate::cluster::Cluster;
 use crate::collection_parent::elem::MixE;
 use crate::lst::key::KeyE;
@@ -50,25 +49,23 @@ pub(crate) fn links_to(op: Op, keys: Vec<i64>, column: i64) -> Node {
 /// The first of the rows with a collection for which `is_match` is true.
 ///
 /// # Safety
-/// The refs must be those of trees of this class in the allocator of the cluster.
-unsafe fn find_tree<E: Bpt>(
+/// The refs must be those of trees of this type in the allocator of the cluster.
+unsafe fn find_tree<E: Element>(
     refs: &Reader<Refs>,
     cluster: &Cluster,
     rows: Range<usize>,
-    is_match: impl Fn(Tree<'_, E>) -> bool,
+    is_match: impl Fn(&BTree<E>) -> bool,
 ) -> Option<usize> {
-    let find = |tree: Tree<'_, E>| {
-        refs.find(rows, |r#ref| {
-            if r#ref == 0 {
-                return false;
-            }
-            // SAFETY: same contract.
-            unsafe { base_init_from_ref(TreeRef::from_ptr(tree.as_ptr()), r#ref) }; // Throws
-            is_match(tree)
-        })
-    };
-    // SAFETY: same contract. The tree is only used after it is attached.
-    unsafe { with_tree(cluster.table().allocator(), |_| (), find) } // Throws
+    // SAFETY: same contract.
+    let tree = unsafe { BTree::new(cluster.table().allocator()) };
+    refs.find(rows, |r#ref| {
+        if r#ref == 0 {
+            return false;
+        }
+        // SAFETY: same contract.
+        unsafe { tree.init_from_ref(r#ref) };
+        is_match(&tree)
+    })
 }
 
 /// The first of the rows with a dictionary for whose values `is_match` is true.
@@ -79,12 +76,11 @@ unsafe fn find_dictionary(
     refs: &Reader<Refs>,
     cluster: &Cluster,
     rows: Range<usize>,
-    is_match: impl Fn(Tree<'_, MixE>) -> bool,
+    is_match: impl Fn(&BTree<MixE>) -> bool,
 ) -> Option<usize> {
     let alloc = cluster.table().allocator();
-    // SAFETY: the allocator of a table is valid.
-    let mut top = unsafe { stack_array(alloc) };
-    let top = top.ptr();
+    // SAFETY: same contract.
+    let (mut top, values) = unsafe { (Array::new(alloc), BTree::new(alloc)) };
     refs.find(rows, |r#ref| {
         if r#ref == 0 {
             return false;
@@ -92,42 +88,32 @@ unsafe fn find_dictionary(
         // SAFETY: same contract. The second element of a dictionary is the tree of its values.
         unsafe {
             top.init_from_ref(r#ref);
-            let attach = |values: TreeRef<'_>| {
-                values.set_parent(top.as_array_parent(), 1);
-                values.init_from_parent(); // Throws
-            };
-            with_tree(alloc, attach, &is_match) // Throws
+            values.init_from_ref(top.get_ref(1));
         }
+        is_match(&values)
     })
 }
 
 impl LinksTo {
-    fn matches_links(&self, links: Tree<'_, KeyE>) -> bool {
+    fn matches_links(&self, links: &BTree<KeyE>) -> bool {
         if self.is_equal {
             // A list or set of links has no null.
             // SAFETY: a key has no data elsewhere.
-            self.keys.iter().any(|&key| key != NULL_KEY && unsafe { links.find_first(key) }.is_some())
+            self.keys.iter().any(|&key| key != NULL_KEY && unsafe { links.find(key) }.is_some())
         } else {
             (0..links.len()).any(|ndx| links.get(ndx) != self.keys[0])
         }
     }
 
-    fn matches_values(&self, values: Tree<'_, MixE>, table: u32) -> bool {
+    fn matches_values(&self, values: &BTree<MixE>, table: u32) -> bool {
         let link = |key| if key == NULL_KEY { Mixed::NULL } else { Mixed::from_link(ObjLink { key, table, _pad: 0 }) };
         if self.is_equal {
             // SAFETY: a link has no data elsewhere.
-            return self.keys.iter().any(|&key| unsafe { values.find_first(link(key)) }.is_some()); // Throws
+            return self.keys.iter().any(|&key| unsafe { values.find(link(key)) }.is_some()); // Throws
         }
         let link = link(self.keys[0]);
-        let mut has_other = false;
-        // SAFETY: the tree does not change here.
-        unsafe {
-            values.for_all(|value| {
-                has_other = compare(&value, &link) != 0;
-                !has_other
-            });
-        }
-        has_other
+        // SAFETY: the data of the values is in the tree.
+        !values.all(|value| unsafe { compare(&value, &link) } == 0) // Throws
     }
 }
 

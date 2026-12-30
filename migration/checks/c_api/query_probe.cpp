@@ -1130,7 +1130,9 @@ struct Driver {
             "mixed > {1, 'a', null}", "NONE {1, 2} == li", "li IN li", "li == ls", "(i + 1) * -2 < d / 4 - i",
             "s == 'x' SORT(s[0] ASC, )", "i > 0 LIMIT(1) LIMIT($0)", "link.link == NULL", "links.link.@count > 0",
             // A copy of a query after a run, which has sorted the values of its constant list.
-            "links.b == ANY {'true', 'x', false}", "links.s == ANY {'gamma', 'alpha', 'beta'}"};
+            "links.b == ANY {'true', 'x', false}", "links.s == ANY {'gamma', 'alpha', 'beta'}",
+            // Two constants
+            "oid.@type LIKE binary('ab')", "d.@type CONTAINS binary('ab')"};
         std::printf("no text");
         report(bool(own(realm_query_parse(realm.get(), q, nullptr, 0, nullptr))));
         std::printf("no order");

@@ -15,8 +15,7 @@ use core::mem::offset_of;
 
 use crate::abi::array::LocalArray;
 use crate::abi::layout as L;
-use crate::bplustree::{base_create, base_init_from_ref, TreeRef};
-use crate::bpt::{Tree};
+use crate::btree::BTree;
 use crate::group::Group;
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::lst::key::KeyE;
@@ -25,50 +24,37 @@ use crate::table::objects::get_class_name;
 use crate::table::Table;
 use crate::to_string::{string_printable};
 pub use crate::types::Mixed;
-use crate::types::{Printable};
-use base::{CollectionBase, UpdateStatus};
-use unresolved::{is_unresolved};
+use crate::types::Printable;
+use base::CollectionBase;
+use unresolved::is_unresolved;
 
 // ---------------------------------------------------------------------------
 // _impl helpers
 // ---------------------------------------------------------------------------
 
-/// `size_t _impl::virtual2real(const BPlusTree<ObjKey>*, size_t) noexcept`
-///
-/// # Safety
-/// `tree` must be an attached `BPlusTree<ObjKey>`.
-pub unsafe fn virtual2real_tree(tree: *const u8, ndx: usize) -> usize {
-    // SAFETY: same contract. The function only uses its argument.
-    unsafe {
-        if !TreeRef::from_ptr(tree.cast_mut()).context_flag() {
-            return ndx;
-        }
-        let (mut visited, mut unresolved) = (0, 0);
-        Tree::<KeyE>::from_ptr(tree).for_all(|key| {
-            if visited == ndx {
-                return false;
-            }
-            visited += 1;
-            unresolved += usize::from(is_unresolved(key));
-            true
-        });
-        ndx.wrapping_sub(unresolved)
+/// `_impl::virtual2real(tree, ndx)`
+pub(crate) fn to_real_index(keys: &BTree<KeyE>, ndx: usize) -> usize {
+    if !keys.context_flag() {
+        return ndx;
     }
+    let (mut visited, mut unresolved) = (0, 0);
+    // Throws
+    keys.all(|key| {
+        if visited == ndx {
+            return false;
+        }
+        visited += 1;
+        unresolved += usize::from(is_unresolved(key));
+        true
+    });
+    ndx.wrapping_sub(unresolved)
 }
 
-/// `void _impl::check_for_last_unresolved(BPlusTree<ObjKey>*)`
-///
-/// # Safety
-/// `tree` must be null or an attached `BPlusTree<ObjKey>`.
-pub unsafe extern "C-unwind" fn check_for_last_unresolved(tree: *mut u8) {
-    if tree.is_null() {
-        return;
-    }
-    // SAFETY: same contract.
-    let (keys, tree) = unsafe { (Tree::<KeyE>::from_ptr(tree), TreeRef::from_ptr(tree)) };
+/// `_impl::check_for_last_unresolved(tree)`: clears the flag of the tree if it has no unresolved links any more.
+pub(crate) fn check_for_last_unresolved(keys: &BTree<KeyE>) {
     // Throws
-    if !(0..keys.len()).any(|ndx| is_unresolved(keys.get(ndx))) {
-        tree.set_context_flag(false);
+    if keys.all(|key| !is_unresolved(key)) {
+        keys.set_context_flag(false);
     }
 }
 
@@ -122,25 +108,6 @@ const _: () = {
 // ---------------------------------------------------------------------------
 // CollectionBase
 // ---------------------------------------------------------------------------
-
-/// `UpdateStatus CollectionBase::do_init_from_parent(BPlusTreeBase*, ref_type, bool)`: attaches
-/// the tree to a ref, or creates it if there is none and that is allowed.
-///
-/// # Safety
-/// `tree` must be a tree whose parent, if any, is alive. The ref must be 0 or that of a tree of
-/// this class.
-pub unsafe fn do_init_from_parent(tree: TreeRef<'_>, r: usize, allow_create: bool) -> UpdateStatus {
-    if r != 0 {
-        // SAFETY: same contract.
-        unsafe { base_init_from_ref(tree, r) }; // Throws
-    } else if allow_create {
-        base_create(tree); // Throws
-    } else {
-        tree.detach();
-        return UpdateStatus::Detached;
-    }
-    UpdateStatus::Updated
-}
 
 /// `void CollectionBase::out_of_bounds(const char*, size_t, size_t) const`: throws `OutOfBounds` with
 /// the place of the collection.

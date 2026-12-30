@@ -54,6 +54,18 @@ impl Texts {
         texts.create() // Throws
     }
 
+    /// `destroy()`: frees all nodes. The leaf is as a new one then.
+    pub(crate) fn destroy(&mut self) {
+        let parent = self.root().parent();
+        // SAFETY: the allocator is that of this. The parent stays the same.
+        unsafe {
+            let new = ShortTexts::new(self.root().allocator(), true);
+            self.root_mut().destroy_deep();
+            self.format = Short(new);
+            self.root_mut().set_parent(parent);
+        }
+    }
+
     pub(crate) fn len(&self) -> usize {
         match &self.format {
             Short(texts) => texts.len(),
@@ -153,6 +165,15 @@ impl Texts {
             Medium(blobs) => blobs.remove(ndx),       // Throws
             Big(blobs) => blobs.remove(ndx),          // Throws
             Enum(indexes, _) => indexes.remove(ndx),  // Throws
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        match &mut self.format {
+            Short(texts) => texts.truncate(0),        // Throws
+            Medium(blobs) => blobs.clear(),           // Throws
+            Big(blobs) => blobs.truncate(0),          // Throws
+            Enum(indexes, _) => indexes.truncate(0),  // Throws
         }
     }
 

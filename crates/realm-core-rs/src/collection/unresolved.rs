@@ -4,8 +4,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::bplustree::TreeRef;
-use crate::bpt::Tree;
+use crate::btree::BTree;
 use crate::libstdcxx::VecCell;
 use crate::lst::key::KeyE;
 
@@ -36,26 +35,17 @@ impl Unresolved {
     }
 
     /// `_impl::update_unresolved(m_unresolved, tree)`: finds the links again.
-    ///
-    /// # Safety
-    /// `tree` must be null or a `BPlusTree<ObjKey>`.
-    pub(crate) unsafe fn update(&self, tree: *const u8) {
+    pub(crate) fn update(&self, keys: &BTree<KeyE>) {
         self.clear();
-        if tree.is_null() {
+        if !keys.is_attached() || !keys.context_flag() {
             return;
         }
-        // SAFETY: same contract. The function only uses its arguments.
-        unsafe {
-            let base = TreeRef::from_ptr(tree.cast_mut());
-            if !base.is_attached() || !base.context_flag() {
-                return;
+        // Throws
+        keys.for_each(|key, ndx| {
+            if is_unresolved(key) {
+                self.0.push(ndx); // Throws
             }
-            Tree::<KeyE>::from_ptr(tree).for_each(|key, ndx| {
-                if is_unresolved(key) {
-                    self.0.push(ndx); // Throws
-                }
-            });
-        }
+        });
     }
 
     /// `virtual2real(ndx)`
