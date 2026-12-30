@@ -37,7 +37,10 @@ use crate::array_string_short::StringData;
 use crate::array_timestamp::Timestamp;
 use crate::collection_parent::M;
 use crate::cxx::{operator_new, PendingException};
-use crate::db::{p_bytes, p_uint, sp_add_ref, sp_add_ref_lock, sp_weak_add_ref, sp_weak_release, LocalString, SharedPtr};
+use crate::db::{p_uint, sp_add_ref, sp_add_ref_lock, sp_weak_add_ref, sp_weak_release, LocalString, SharedPtr};
+use crate::cxx::with_string;
+use crate::query::inline::rd;
+use core::cell::LazyCell;
 use crate::obj::{Obj, ObjLink};
 use crate::object_store::collection::{Accessor, Collection, Dictionary, List, Set};
 use crate::object_store::results::{
@@ -46,11 +49,8 @@ use crate::object_store::results::{
     results_index_of_mixed, results_index_of_obj, results_is_valid, results_limit, results_max, results_min,
     results_move_c1, results_query_c1, results_size, results_snapshot, results_sum, results_table_view_c1, OptMixed,
 };
-use crate::object_store::schema::{
-    rd, vbegin, vend, OS_ALIAS, OS_COMPUTED, OS_PERSISTED, OS_SIZE, OS_TABLE_KEY, PROPERTY_SIZE, P_LINK_ORIGIN, P_NAME,
-    P_OBJECT_TYPE, P_PUBLIC_NAME, P_TYPE,
-};
-use crate::object_store::shared_realm::{read_group, R_SCHEMA};
+use crate::object_store::object_schema::PropertyType;
+use crate::object_store::shared_realm::{read_group, schema_of};
 use crate::parser::driver::{arguments_verify_ndx, table_query_args, table_query_vec};
 use crate::parser::keypath_mapping::{kpm_add_mapping, kpm_add_table_mapping, kpm_destroy, kpm_init, KPM_SIZE};
 use crate::query::inline::{ordering_d1, table_view_d1};
@@ -63,7 +63,7 @@ use crate::query::q_exec::{count_ordering, find, get_description};
 use crate::query_engine::{throw_length_error, CxxVec};
 use crate::serializer::{s_append, s_bytes, s_cap, s_len, s_move_assign, s_move_construct, s_prepend, s_ptr};
 use crate::sort_descriptor::{ordering_append_copy, ordering_assign, ordering_copy_c1, ordering_get_description};
-use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool, TableRefRepr};
+use crate::table_ref::{const_table_ref_arrow, TableRefRepr};
 use crate::transaction::group_get_table;
 use crate::unicode::std_string_from_bytes;
 use core::ffi::{c_char, CStr};
@@ -87,9 +87,6 @@ const TSR_BASE: usize = 0x10;
 const DO_DESCRIPTORS: usize = 0x10;
 /// `std::vector<Mixed>::max_size()`.
 const MIXED_VEC_MAX: usize = isize::MAX as usize / size_of::<M>();
-/// `PropertyType::LinkingObjects` and the flag bits that `==` ignores.
-const PT_LINKING_OBJECTS: u16 = 8;
-const PT_COMPARE_MASK: u16 = !0x3c0;
 
 const QUERY_WORDS: usize = L::Query_SIZE / 8;
 const ORDERING_WORDS: usize = L::DescriptorOrdering_SIZE / 8;
@@ -604,73 +601,33 @@ unsafe extern "C-unwind" fn qa_type(this: *mut Adapter, i: usize) -> i32 {
 /// # Safety
 /// `mapping` is a live `KeyPathMapping` and `realm` a live `Realm`.
 unsafe fn populate_keypath_mapping(mapping: *mut u8, realm: *mut u8) {
-    // SAFETY: caller contract; `Realm::m_schema` is a vector of ObjectSchema.
-    let (begin, end) = unsafe { (vbegin(realm.add(R_SCHEMA)), vend(realm.add(R_SCHEMA))) };
-    let mut os = begin;
-    while os != end {
-        let mut table = TableRefRepr { table: null_mut(), version: 0 };
-        let get_table = |table: &mut TableRefRepr| -> TableRefRepr {
-            // SAFETY: `table` is a TableRef; `realm` and `os` are live.
-            unsafe {
-                if !const_table_ref_bool(table) {
-                    let t = group_get_table(read_group(realm), rd::<u32>(os, OS_TABLE_KEY));
-                    *table = TableRefRepr { table: t.table, version: t.version };
-                }
-            }
-            *table
+    // SAFETY: same contract. Nothing changes the schema here.
+    for class in unsafe { schema_of(realm) }.iter() {
+        // SAFETY: same contract.
+        let table = LazyCell::new(|| unsafe { group_get_table(read_group(realm), class.table_key) }); // Throws
+        let add = |name: &[u8], native: &[u8]| {
+            // SAFETY: same contract. The strings are alive during the call.
+            with_string(name, |name| with_string(native, |native| unsafe {
+                kpm_add_mapping(mapping, table.table, table.version, (&raw const *name).cast(), (&raw const *native).cast())
+            }))
         };
-        let alias = os.wrapping_add(OS_ALIAS);
-        // SAFETY: `alias` is the class's alias string.
-        if unsafe { s_len(alias) } != 0 {
-            let t = get_table(&mut table);
-            // SAFETY: `mapping` is live, `alias` a live string.
-            unsafe { kpm_add_table_mapping(mapping, t.table, t.version, alias) };
+        if !class.alias.is_empty() {
+            // SAFETY: as above.
+            with_string(&class.alias, |alias| unsafe {
+                kpm_add_table_mapping(mapping, table.table, table.version, (&raw const *alias).cast())
+            });
         }
-        // SAFETY: the persisted properties are a vector of Property.
-        let (mut p, pend) = unsafe { (vbegin(os.add(OS_PERSISTED)), vend(os.add(OS_PERSISTED))) };
-        while p != pend {
-            let (public, name) = (p.wrapping_add(P_PUBLIC_NAME), p.wrapping_add(P_NAME));
-            // SAFETY: both are live strings of the property.
-            let differs = unsafe { s_len(public) != 0 && s_bytes(public) != s_bytes(name) };
-            if differs {
-                // The by-value `std::string` argument (the native name) is
-                // built before the table is looked up.
-                // SAFETY: `name` is a live string.
-                let mut native = unsafe { LocalString::from_bytes(s_bytes(name)) };
-                let t = get_table(&mut table);
-                // SAFETY: `mapping` is live; `native` is the caller-owned
-                // by-value argument.
-                unsafe { kpm_add_mapping(mapping, t.table, t.version, public, native.ptr()) };
-                native.destroy();
+        for property in &class.persisted_properties {
+            if !property.public_name.is_empty() && property.public_name != property.name {
+                add(&property.public_name, &property.name);
             }
-            p = p.wrapping_add(PROPERTY_SIZE);
         }
-        // SAFETY: the computed properties are a vector of Property.
-        let (mut p, pend) = unsafe { (vbegin(os.add(OS_COMPUTED)), vend(os.add(OS_COMPUTED))) };
-        while p != pend {
-            // SAFETY: `p` is a live Property.
-            let ty: u16 = unsafe { rd(p, P_TYPE) };
-            if ty & PT_COMPARE_MASK == PT_LINKING_OBJECTS {
-                // SAFETY: both strings are live; two values for `%1.%2`.
-                let mut native = unsafe {
-                    LocalString::format(
-                        c"@links.%1.%2",
-                        &[p_bytes(s_bytes(p.add(P_OBJECT_TYPE))), p_bytes(s_bytes(p.add(P_LINK_ORIGIN)))],
-                    )
-                };
-                // `std::move(native_name)` into the by-value argument.
-                // SAFETY: `native` is live; the argument is unconstructed.
-                let mut arg = unsafe { LocalString::with(|d| s_move_construct(d, native.ptr())) };
-                let t = get_table(&mut table);
-                // SAFETY: `mapping` is live; `arg` is the caller-owned
-                // by-value argument.
-                unsafe { kpm_add_mapping(mapping, t.table, t.version, p.add(P_NAME), arg.ptr()) };
-                arg.destroy();
-                native.destroy();
+        for property in &class.computed_properties {
+            if property.property_type.is(PropertyType::LINKING_OBJECTS) {
+                let native = [&b"@links"[..], &property.object_type[..], &property.link_origin_property_name].join(&b'.');
+                add(&property.name, &native);
             }
-            p = p.wrapping_add(PROPERTY_SIZE);
         }
-        os = os.wrapping_add(OS_SIZE);
     }
 }
 

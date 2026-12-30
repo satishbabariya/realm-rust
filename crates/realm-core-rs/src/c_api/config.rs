@@ -18,8 +18,8 @@
 //! a 16-byte clone, a no-op destroy) and an invoker. Their typeinfo objects
 //! are local, as in the oracle, with names starting with `*`.
 //!
-//! `realm_t` (`shared_realm`) and `realm_schema` are also defined (weakly)
-//! by realm.o and schema.o, so their vtables stay weak references read
+//! `realm_t` (`shared_realm`) is also defined (weakly)
+//! by realm.o, so its vtable stays a weak reference read
 //! through a data word.
 
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -33,13 +33,13 @@ use crate::db::{sp_add_ref, sp_release};
 use crate::object_store::shared_realm::writes::throw_invalid_encryption_key;
 use crate::object_store::shared_realm::{
     CONFIG_SIZE, C_AUTO_NOTIFY, C_BACKUP, C_CACHE, C_COMPACT, C_ENC_KEY, C_FIFO, C_FORCE_SYNC, C_IN_MEMORY, C_INIT,
-    C_MAX_VERSIONS, C_MIGRATION, C_MODE, C_PATH, C_SCHED, C_SCHEMA, C_SCHEMA_ENGAGED, C_SCHEMA_VERSION, C_SUBSET,
+    C_MAX_VERSIONS, C_MIGRATION, C_MODE, C_PATH, C_SCHED, C_SCHEMA_VERSION, C_SUBSET,
 };
 use crate::serializer::{s_assign, s_ptr};
 use core::ptr::null_mut;
-use crate::object_store::schema::{
-    schema_copy_assign, schema_copy_c1 as schema_copy, schema_d1 as schema_dtor,
-};
+use crate::object_store::schema::Schema;
+use crate::object_store::shared_realm::config_schema;
+use super::schema::SchemaHandle;
 use crate::object_store::shared_realm::realm_config_needs_file_format_upgrade as config_needs_file_format_upgrade;
 use crate::terminate::terminate as util_terminate;
 use crate::object_store::shared_realm::config::realm_config_d2 as realm_config_base_d2;
@@ -69,13 +69,6 @@ const _: () = assert!(C_BACKLINKS + 1 == C_AUTO_NOTIFY);
 
 /// `realm_t` (`shared_realm`): vptr, cookie, `shared_ptr<Realm>`.
 const REALM_SP: usize = 0x10;
-/// `realm_schema`: vptr, cookie, `unique_ptr<Schema> owned`, `const Schema* ptr`.
-const SCHEMA_W_SIZE: usize = 0x20;
-const SCHEMA_OWNED: usize = 0x10;
-const SCHEMA_PTR: usize = 0x18;
-/// `sizeof(Schema)` (a `std::vector<ObjectSchema>`).
-const SCHEMA_SIZE: usize = 0x18;
-
 /// `std::function` members: functor storage (16 bytes), manager, invoker.
 const F_MANAGER: usize = 0x10;
 const F_INVOKER: usize = 0x18;
@@ -109,15 +102,15 @@ extern "C" {
     #[link_name = "_ZTIN5realm5c_api14CallbackFailedE"]
     static TI_CALLBACK_FAILED: u8;
 
-    static realm_rs_capi_config_refs: [*const u8; 2];
+    static realm_rs_capi_config_refs: [*const u8; 1];
     static realm_rs_capi_config_ti_migration: u8;
     static realm_rs_capi_config_ti_init: u8;
     static realm_rs_capi_config_ti_compact: u8;
 }
 
 // The `WrapC` members and typeinfo every other C API object also defines
-// weakly stay weak references. `realm_t`'s and `realm_schema`'s vtables are
-// read through data words so a missing definition reads as null. The
+// weakly stay weak references. `realm_t`'s vtable is
+// read through a data word so a missing definition reads as null. The
 // lambdas' typeinfo objects are local to this object, as in the oracle.
 core::arch::global_asm!(
     r#"
@@ -127,7 +120,6 @@ core::arch::global_asm!(
     .weak _ZNK5realm5c_api5WrapC25get_thread_safe_referenceEv
     .weak _ZTIN5realm5c_api5WrapCE
     .weak _ZTV12shared_realm
-    .weak _ZTV12realm_schema
 
     .section .data.rel.ro.realm_rs_capi_config_refs,"aw"
     .p2align 3
@@ -135,7 +127,6 @@ core::arch::global_asm!(
     .hidden realm_rs_capi_config_refs
 realm_rs_capi_config_refs:
     .quad _ZTV12shared_realm
-    .quad _ZTV12realm_schema
 
     .section .rodata.realm_rs_capi_config_names,"a"
 realm_rs_capi_config_ts_migration:
@@ -351,6 +342,7 @@ pub extern "C-unwind" fn realm_config_new() -> *mut u8 {
         core::ptr::write_bytes(p, 0, WRAPPER_SIZE);
         wr(cfg(p, C_BACKUP), 0, 1u8);
         wr(p, W_COOKIE, WRAPC_COOKIE);
+        config_schema(p.add(W_CONFIG)).write(None);
         // path and fifo_files_fallback_path: empty, in their local buffers
         wr(cfg(p, C_PATH), 0, cfg(p, C_PATH).add(16));
         wr(cfg(p, C_FIFO), 0, cfg(p, C_FIFO).add(16));
@@ -468,65 +460,26 @@ pub unsafe extern "C-unwind" fn realm_config_set_encryption_key(config: *mut u8,
     }
 }
 
-/// `realm_schema_t* realm_config_get_schema(const realm_config_t*)`: a new
-/// wrapper owning a copy of the schema, or null when none is set. The
-/// wrapper is allocated before the `Schema`.
+/// `realm_schema_t* realm_config_get_schema(const realm_config_t*)`: a handle with a copy of the schema, or
+/// null if there is none.
 ///
 /// # Safety
-///
-/// `config` points to a live `realm_config_t`.
+/// `config` must be a `realm_config_t`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_config_get_schema(config: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        wrap_err(|| {
-            if rd::<u8>(cfg(config, C_SCHEMA_ENGAGED), 0) == 0 {
-                return null_mut();
-            }
-            struct Alloc(*mut u8, usize);
-            impl Drop for Alloc {
-                fn drop(&mut self) {
-                    // SAFETY: the guard holds a fresh block of `self.1` bytes.
-                    unsafe { operator_delete(self.0, self.1) }
-                }
-            }
-            let w = Alloc(operator_new(SCHEMA_W_SIZE), SCHEMA_W_SIZE);
-            let s = Alloc(operator_new(SCHEMA_SIZE), SCHEMA_SIZE);
-            schema_copy(s.0, cfg(config, C_SCHEMA));
-            let (w, s) = (core::mem::ManuallyDrop::new(w).0, core::mem::ManuallyDrop::new(s).0);
-            wr(w, W_COOKIE, WRAPC_COOKIE);
-            *(w as *mut *const u8) = realm_rs_capi_config_refs[1].wrapping_add(16);
-            wr(w, SCHEMA_OWNED, s);
-            wr(w, SCHEMA_PTR, s);
-            w
-        })
-    }
+pub(crate) unsafe extern "C-unwind" fn realm_config_get_schema(config: *const u8) -> Option<Box<SchemaHandle>> {
+    // SAFETY: same contract.
+    let schema = unsafe { &*config_schema(config.add(W_CONFIG)) };
+    wrap_err(|| schema.clone().map(SchemaHandle::new))
 }
 
 /// `void realm_config_set_schema(realm_config_t*, const realm_schema_t*)`
 ///
 /// # Safety
-///
-/// `config` points to a live `realm_config_t`. `schema` is null or points to a live `realm_schema_t`.
+/// `config` must be a `realm_config_t`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_config_set_schema(config: *mut u8, schema: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let engaged = cfg(config, C_SCHEMA_ENGAGED);
-        let dst = cfg(config, C_SCHEMA);
-        if !schema.is_null() {
-            let src: *const u8 = rd(schema, SCHEMA_PTR);
-            if *engaged != 0 {
-                schema_copy_assign(dst, src);
-            } else {
-                schema_copy(dst, src);
-                *engaged = 1;
-            }
-        } else if *engaged != 0 {
-            *engaged = 0;
-            schema_dtor(dst);
-        }
-    }
+pub(crate) unsafe extern "C-unwind" fn realm_config_set_schema(config: *mut u8, schema: Option<&SchemaHandle>) {
+    // SAFETY: same contract.
+    unsafe { *config_schema(config.add(W_CONFIG)) = schema.map(|handle| handle.schema().clone()) };
 }
 
 /// # Safety
@@ -746,44 +699,22 @@ impl Drop for StackRealm {
 }
 const _: () = assert!(core::mem::size_of::<StackRealm>() == 0x20);
 
-/// `realm_schema_t sch{&schema}`: not owning.
-#[repr(C)]
-struct StackSchema([*mut u8; 4]);
-impl Drop for StackSchema {
-    fn drop(&mut self) {
-        let owned = self.0[SCHEMA_OWNED / 8];
-        if !owned.is_null() {
-            // SAFETY: an owned schema is a heap `Schema` of SCHEMA_SIZE bytes.
-            unsafe {
-                schema_dtor(owned);
-                operator_delete(owned, SCHEMA_SIZE);
-            }
-        }
-    }
-}
-const _: () = assert!(core::mem::size_of::<StackSchema>() == SCHEMA_W_SIZE);
-
 /// `[=](SharedRealm old_realm, SharedRealm new_realm, Schema& schema) { ... }`
 ///
 /// # Safety
 ///
 /// `functor` is the migration lambda; the other pointers are its live arguments.
-unsafe extern "C-unwind" fn migration_invoke(functor: *const u8, old: *mut Sp, new: *mut Sp, schema: *mut u8) {
+unsafe extern "C-unwind" fn migration_invoke(functor: *const u8, old: *mut Sp, new: *mut Sp, schema: *const Schema) {
     // SAFETY: the `std::function` passes its functor and live arguments.
     unsafe {
         let new_realm = take_sp(new);
         let old_realm = take_sp(old);
         let mut r1 = StackRealm::new(&old_realm);
         let mut r2 = StackRealm::new(&new_realm);
-        let sch = StackSchema([
-            realm_rs_capi_config_refs[1].wrapping_add(16) as *mut u8,
-            WRAPC_COOKIE as *mut u8,
-            null_mut(),
-            schema,
-        ]);
+        let schema = SchemaHandle::borrowed(schema);
         let func: MigrationFn = rd(functor, 0);
         let userdata: *mut u8 = rd(functor, 8);
-        if !func(userdata, r1.0.as_mut_ptr().cast(), r2.0.as_mut_ptr().cast(), sch.0.as_ptr().cast()) {
+        if !func(userdata, r1.0.as_mut_ptr().cast(), r2.0.as_mut_ptr().cast(), (&raw const schema).cast()) {
             throw_callback_failed(None);
         }
     }

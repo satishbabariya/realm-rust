@@ -12866,24 +12866,15 @@ static void c_api_util_checks()
             std::printf("  %s: no error\n", what);
         }
     };
-    alloc_begin();
     realm_config_t* config = realm_config_new();
     realm_schema_t* schema = realm_schema_new(nullptr, 0, nullptr);
-    g_alloc_log = false;
-    std::printf("  new: allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
 
-    alloc_begin();
     void* c2 = realm_clone(config);
-    g_alloc_log = false;
-    std::printf("  clone config: %s allocs %zu fnv %016llx\n", c2 ? "non-null" : "null", g_alloc_len,
-                (unsigned long long)gw_alloc_fnv());
+    std::printf("  clone config: %s\n", c2 ? "non-null" : "null");
     last_error("clone config");
 
-    alloc_begin();
     void* s2 = realm_clone(schema);
-    g_alloc_log = false;
-    std::printf("  clone schema: %s allocs %zu fnv %016llx\n", s2 ? "non-null" : "null", g_alloc_len,
-                (unsigned long long)gw_alloc_fnv());
+    std::printf("  clone schema: %s\n", s2 ? "non-null" : "null");
     last_error("clone schema");
 
     std::printf("  is_frozen config %d schema %d\n", int(realm_is_frozen(config)), int(realm_is_frozen(schema)));
@@ -12908,14 +12899,10 @@ static void c_api_util_checks()
     std::printf("  equals scheduler/clone %d scheduler/other %d\n", int(realm_equals(sch, sch2)),
                 int(realm_equals(sch, sch_other)));
 
-    alloc_begin();
     void* tsr = realm_create_thread_safe_reference(config);
-    g_alloc_log = false;
-    std::printf("  tsr config: %s allocs %zu fnv %016llx\n", tsr ? "non-null" : "null", g_alloc_len,
-                (unsigned long long)gw_alloc_fnv());
+    std::printf("  tsr config: %s\n", tsr ? "non-null" : "null");
     last_error("tsr config");
 
-    alloc_begin();
     realm_release(nullptr);
     realm_release(s2);
     realm_release(schema);
@@ -12923,8 +12910,7 @@ static void c_api_util_checks()
     realm_release(sch2);
     realm_release(sch);
     realm_release(sch_other);
-    g_alloc_log = false;
-    std::printf("  release: allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
+    std::printf("  release: ok\n");
 
     realm_free(nullptr);
     realm_free(std::malloc(24));

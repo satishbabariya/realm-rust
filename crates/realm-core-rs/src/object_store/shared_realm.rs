@@ -50,17 +50,8 @@ use crate::db::{db_shared_from_this, p_uint, sp_add_ref, sp_release, LocalString
 use core::ptr::null_mut;
 use crate::db::{db_get_number_of_versions, db_get_version_of_latest_snapshot};
 use crate::file::file_exists;
-use crate::object_store::object_store::{
-    get_schema_version as os_get_schema_version,
-    schema_from_group as os_schema_from_group,
-    verify_valid_external_changes as os_verify_valid_external_changes,
-};
 use crate::object_store::scheduler::scheduler_make_default;
-use crate::object_store::schema::{
-    schema_c1 as schema_ctor, schema_compare, schema_copy_assign, schema_copy_c1 as schema_copy,
-    schema_copy_keys_from, schema_d1 as schema_dtor, schema_eq, schema_move_assign,
-    schema_move_c1 as schema_move,
-};
+use crate::object_store::schema::{Schema, SubsetMode};
 use crate::object_store::shared_realm::config::{
     realm_config_copy_c1 as realm_config_copy, realm_config_d1 as realm_config_dtor,
     realm_config_move_c1 as realm_config_move,
@@ -88,7 +79,6 @@ use crate::object_store::shared_realm::coordinator::notify::{
 };
 use crate::db::open::db_needs_file_format_upgrade;
 use crate::group::Group;
-use crate::object_store::object_store::rename_property as os_rename_property;
 use crate::object_store::shared_realm::coordinator::{
     get_coordinator as coord_get_coordinator, get_realm as coord_get_realm,
 };
@@ -108,9 +98,8 @@ const R_SCHED: usize = 0x180;
 const R_AUTO_REFRESH: usize = 0x190;
 pub(crate) const R_TR: usize = 0x198;
 pub(crate) const R_SCHEMA_VERSION: usize = 0x1a8;
-pub(crate) const R_SCHEMA: usize = 0x1b0;
+const R_SCHEMA: usize = 0x1b0;
 const R_NEW_SCHEMA: usize = 0x1c8;
-const R_NEW_SCHEMA_ENGAGED: usize = 0x1e0;
 const R_SCHEMA_TV: usize = 0x1e8;
 const R_DYNAMIC: usize = 0x1f0;
 const R_SENDING: usize = 0x1f8;
@@ -135,8 +124,7 @@ pub(crate) const C_FIFO: usize = 0x48;
 pub(crate) const C_IN_MEMORY: usize = 0x68;
 pub(crate) const C_MODE: usize = 0x69;
 pub(crate) const C_SUBSET: usize = 0x6a;
-pub(crate) const C_SCHEMA: usize = 0x70;
-pub(crate) const C_SCHEMA_ENGAGED: usize = 0x88;
+const C_SCHEMA: usize = 0x70;
 pub(crate) const C_SCHEMA_VERSION: usize = 0x90;
 pub(crate) const C_MIGRATION: usize = 0x98;
 pub(crate) const C_INIT: usize = 0xb8;
@@ -167,8 +155,6 @@ const MODE_MANUAL: u8 = 7;
 /// `ObjectStore::NotVersioned`
 const NOT_VERSIONED: u64 = u64::MAX;
 
-/// `Schema` is a `std::vector<ObjectSchema>`; `ObjectSchema` is 0x98 bytes.
-const SCHEMA_SIZE: usize = 0x18;
 
 /// `Transaction`: the read lock's version and reader index, the transact
 /// stage, and `Group::m_schema_change_handler`.
@@ -234,42 +220,6 @@ const _: () = assert!(core::mem::size_of::<OptVersion>() == 16);
 #[repr(C, align(16))]
 struct ConfigBuf([u64; CONFIG_SIZE / 8]);
 const _: () = assert!(core::mem::size_of::<ConfigBuf>() == CONFIG_SIZE + 8);
-
-/// A `Schema` temporary.
-#[repr(C)]
-struct SchemaBuf([u64; SCHEMA_SIZE / 8]);
-impl SchemaBuf {
-    fn uninit() -> Self {
-        SchemaBuf([0; SCHEMA_SIZE / 8])
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-}
-
-/// A `std::vector<SchemaChange>` temporary (freed with `operator delete`;
-/// `SchemaChange` is trivially destructible).
-#[repr(C)]
-struct ChangesBuf([*mut u8; 3]);
-impl ChangesBuf {
-    fn new() -> Self {
-        ChangesBuf([null_mut(); 3])
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-    /// # Safety
-    ///
-    /// `self` holds null or a buffer from `operator_new`; it is freed once.
-    unsafe fn free(&mut self) {
-        // SAFETY: the caller guarantees the pointers (see `# Safety`).
-        unsafe {
-            if !self.0[0].is_null() {
-                operator_delete(self.0[0], self.0[2] as usize - self.0[0] as usize);
-            }
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Foreign functions
@@ -360,10 +310,10 @@ unsafe fn mode(r: *const u8) -> u8 {
 ///
 /// `r` points to a live `Realm`.
 #[inline(always)]
-unsafe fn subset(r: *const u8) -> u32 {
+unsafe fn subset(r: *const u8) -> SubsetMode {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        rd::<u8>(r, R_SUBSET) as u32
+        SubsetMode(rd::<u8>(r, R_SUBSET))
     }
 }
 /// # Safety
@@ -398,26 +348,43 @@ unsafe fn frozen(r: *const u8) -> bool {
         rd::<u8>(r, R_FROZEN_ENGAGED) != 0
     }
 }
-/// # Safety
+/// `m_schema`, which is an ordinary Rust value in the memory of a C++ class.
 ///
-/// `r` points to a live `Realm`.
-#[inline(always)]
-unsafe fn schema(r: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        at(r, R_SCHEMA)
-    }
-}
 /// # Safety
-///
-/// `r` points to a live `Realm`.
-#[inline(always)]
-unsafe fn new_schema_engaged(r: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        rd::<u8>(r, R_NEW_SCHEMA_ENGAGED) != 0
-    }
+/// `realm` must be storage for a `Realm`.
+unsafe fn schema_ptr(realm: *const u8) -> *mut Schema {
+    // SAFETY: same contract.
+    unsafe { at(realm, R_SCHEMA) }
 }
+
+/// The schema of a realm.
+///
+/// # Safety
+/// `realm` must be a live `Realm`, whose schema does not change during `'a`.
+pub(crate) unsafe fn schema_of<'a>(realm: *const u8) -> &'a Schema {
+    // SAFETY: same contract.
+    unsafe { &*schema_ptr(realm) }
+}
+
+/// `m_new_schema`: the schema in the file, until the transaction ends.
+///
+/// # Safety
+/// `realm` must be storage for a `Realm`.
+unsafe fn new_schema_ptr(realm: *const u8) -> *mut Option<Schema> {
+    // SAFETY: same contract.
+    unsafe { at(realm, R_NEW_SCHEMA) }
+}
+
+/// The `schema` of a config.
+///
+/// # Safety
+/// `config` must be storage for a `RealmConfig`.
+pub(crate) unsafe fn config_schema(config: *const u8) -> *mut Option<Schema> {
+    // SAFETY: same contract.
+    unsafe { at(config, C_SCHEMA) }
+}
+/// Both fit into the memory of the C++ class, and end before the next member.
+const _: () = assert!(size_of::<Schema>() == 24 && size_of::<Option<Schema>>() == 24);
 /// `transaction().get_version_of_current_transaction().version`
 ///
 /// # Safety
@@ -570,51 +537,6 @@ unsafe fn binding_call(r: *mut u8, slot: usize) {
         let b: *mut u8 = rd(r, R_BINDING);
         let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vslot(b, slot));
         f(b)
-    }
-}
-
-/// The `Schema` temporaries `Realm` builds: destroyed on scope exit.
-struct LocalSchema(SchemaBuf, bool);
-impl LocalSchema {
-    fn uninit() -> Self {
-        LocalSchema(SchemaBuf::uninit(), false)
-    }
-    /// The schema built by `f` into this storage.
-    ///
-    /// # Safety
-    ///
-    /// `f` constructs a `Schema` in the storage it is given.
-    unsafe fn build(&mut self, f: impl FnOnce(*mut u8)) -> *mut u8 {
-        let p = self.0.ptr();
-        f(p);
-        // The drop destroys it from here on (hence the contract).
-        self.1 = true;
-        p
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.ptr()
-    }
-}
-impl Drop for LocalSchema {
-    fn drop(&mut self) {
-        if self.1 {
-            // SAFETY: the flag is set only after `build` constructed a `Schema` here.
-            unsafe { schema_dtor(self.0.ptr()) }
-        }
-    }
-}
-
-/// A `std::vector<SchemaChange>` local, freed on scope exit.
-struct LocalChanges(ChangesBuf);
-impl LocalChanges {
-    fn new() -> Self {
-        LocalChanges(ChangesBuf::new())
-    }
-}
-impl Drop for LocalChanges {
-    fn drop(&mut self) {
-        // SAFETY: the buffer is null or from `operator_new`, freed only here.
-        unsafe { self.0.free() }
     }
 }
 
@@ -880,6 +802,7 @@ unsafe fn reset_config(r: *mut u8) {
         // `schema_version = -1`, `max_number_of_active_versions = -1`,
         // `backup_at_file_format_change` and `automatic_change_notifications`
         // set.
+        config_schema(t).write(None);
         wr(t, C_PATH, t.add(C_PATH + 0x10));
         wr(t, C_FIFO, t.add(C_FIFO + 0x10));
         wr(t, C_SCHEMA_VERSION, u64::MAX);
@@ -903,11 +826,8 @@ unsafe fn reset_config(r: *mut u8) {
         // in_memory, schema_mode, schema_subset_mode
         wr(c, C_IN_MEMORY, rd::<u16>(t, C_IN_MEMORY));
         wr(c, C_SUBSET, rd::<u8>(t, C_SUBSET));
-        // schema: reset if engaged.
-        if rd::<u8>(c, C_SCHEMA_ENGAGED) != 0 {
-            wr(c, C_SCHEMA_ENGAGED, 0u8);
-            schema_dtor(c.add(C_SCHEMA));
-        }
+        // schema: reset
+        *config_schema(c) = None;
         wr(c, C_SCHEMA_VERSION, rd::<u64>(t, C_SCHEMA_VERSION));
         // The three std::functions: the old target is moved out and destroyed.
         for off in [C_MIGRATION, C_INIT, C_COMPACT] {
@@ -954,8 +874,8 @@ pub unsafe extern "C-unwind" fn realm_c2(this: *mut u8, config: *mut u8, version
         wr(this, R_SCHED, sp_copy(this.add(R_CONFIG + C_SCHED)));
         wr(this, R_AUTO_REFRESH, 1u8);
         wr(this, R_TR, [0u64; 2]);
-        schema_ctor(this.add(R_SCHEMA));
-        wr(this, R_NEW_SCHEMA_ENGAGED, 0u8);
+        schema_ptr(this).write(Schema::default());
+        new_schema_ptr(this).write(None);
         wr(this, R_SCHEMA_TV, u64::MAX);
         wr(this, R_DYNAMIC, 1u8);
         wr(this, R_SENDING, 0usize);
@@ -967,7 +887,7 @@ pub unsafe extern "C-unwind" fn realm_c2(this: *mut u8, config: *mut u8, version
                 fn drop(&mut self) {
                     // SAFETY: the guard is armed only while it owns what it releases.
                     unsafe {
-                        schema_dtor(self.0.add(R_SCHEMA));
+                        schema_ptr(self.0).drop_in_place();
                         let cb: *mut u8 = rd(self.0, R_SCHED + 8);
                         if !cb.is_null() {
                             sp_release(cb);
@@ -1001,12 +921,16 @@ pub unsafe extern "C-unwind" fn realm_c2(this: *mut u8, config: *mut u8, version
         let c = (*coordinator)[0];
         if version.engaged as u8 != 0 {
             wr(this, R_AUTO_REFRESH, 0u8);
-        } else if !coord_get_cached_schema(c, schema(this), at(this, R_SCHEMA_VERSION), at(this, R_SCHEMA_TV)) {
+        } else if let Some(cached) = coord_get_cached_schema(c) {
+            *schema_ptr(this) = cached.schema;
+            wr(this, R_SCHEMA_VERSION, cached.version);
+            wr(this, R_SCHEMA_TV, cached.transaction_version);
+        } else {
             let mut t: Sp = [null_mut(); 2];
             coord_begin_read(&mut t, c, u64::MAX, 0, 0);
             sp_assign(this.add(R_TR), t);
             schema::read_schema_from_group_if_needed(this);
-            coord_cache_schema(c, schema(this), rd(this, R_SCHEMA_VERSION), rd(this, R_SCHEMA_TV));
+            coord_cache_schema(c, schema_of(this), rd(this, R_SCHEMA_VERSION), rd(this, R_SCHEMA_TV));
             sp_reset(this.add(R_TR));
         }
         core::mem::forget(unwind);
@@ -1074,11 +998,8 @@ unsafe fn destroy_members(this: *mut u8) {
         uf_delete(rd(this, R_EXC_HANDLER));
         writes::commit_q_destroy(this.add(R_CQ));
         writes::deque_destroy(this.add(R_WQ));
-        if new_schema_engaged(this) {
-            wr(this, R_NEW_SCHEMA_ENGAGED, 0u8);
-            schema_dtor(this.add(R_NEW_SCHEMA));
-        }
-        schema_dtor(schema(this));
+        new_schema_ptr(this).drop_in_place();
+        schema_ptr(this).drop_in_place();
         for off in [R_TR, R_SCHED] {
             let cb: *mut u8 = rd(this, off + 8);
             if !cb.is_null() {
@@ -1106,7 +1027,6 @@ unsafe fn destroy_members(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm10read_groupEv"]
 pub unsafe extern "C-unwind" fn read_group(this: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1482,7 +1402,6 @@ pub unsafe extern "C-unwind" fn is_frozen(this: *const u8) -> bool {
 /// # Safety
 ///
 /// `ret` is storage for a `shared_ptr<Realm>`. `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm6freezeEv"]
 pub unsafe extern "C-unwind" fn freeze(ret: *mut Sp, this: *mut u8) -> *mut Sp {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1548,7 +1467,6 @@ pub unsafe extern "C-unwind" fn convert(this: *mut u8, config: *const u8, merge_
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm5closeEv"]
 pub unsafe extern "C-unwind" fn close(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {

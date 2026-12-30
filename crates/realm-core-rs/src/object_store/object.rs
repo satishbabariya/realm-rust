@@ -10,10 +10,10 @@
 use super::collection_notifier::{Callback, NotificationToken, NotifierHandle, RealmRef};
 use super::deep_change_checker::KeyPathArray;
 use super::object_notifier::object_notifier;
-use super::schema::{schema_find_key_const, schema_find_name_const, OS_TABLE_KEY};
+use super::object_schema::ObjectSchema;
 use super::shared_realm::coordinator::notify::register_notifier;
 use super::shared_realm::{
-    audit_context, is_frozen, read_group, read_transaction_version, transaction, verify_notifications_available,
+    audit_context, is_frozen, read_group, read_transaction_version, schema_of, transaction, verify_notifications_available,
     verify_thread, R_COORD,
 };
 use crate::abi::array::vtable_fn;
@@ -22,7 +22,6 @@ use crate::error_codes::code;
 use crate::group::throw_no_such_table;
 use crate::obj::Obj;
 use crate::query::inline::rd;
-use crate::serializer::s_bytes;
 use crate::shared_ptr::SharedPtr;
 use crate::table::Table;
 use crate::throw::{throw_format, Class};
@@ -31,9 +30,6 @@ use crate::transaction::import::import_copy_of_obj;
 
 pub(super) use super::shared_realm::VersionId;
 
-/// `Realm::m_schema` (`Schema`, a `std::vector<ObjectSchema>`), and its end.
-const REALM_SCHEMA: usize = 0x1b0;
-const REALM_SCHEMA_END: usize = REALM_SCHEMA + 8;
 /// `AuditInterface::record_read`
 const VS_AUDIT_RECORD_READ: usize = 0x18;
 /// `ColKey()` and `TableKey()`
@@ -92,12 +88,8 @@ impl Object {
     pub(crate) unsafe fn of_class(realm: &SharedPtr, class_name: &[u8], key: i64) -> Self {
         // SAFETY: same contract. The schema and the group are those of the realm.
         unsafe {
-            let schema = realm.get().add(REALM_SCHEMA);
-            let class = schema_find_name_const(schema, class_name.as_ptr(), class_name.len());
-            if class == rd(realm.get(), REALM_SCHEMA_END) {
-                throw_no_such_table();
-            }
-            let table = group_get_table(read_group(realm.get()), rd(class, OS_TABLE_KEY)); // Throws
+            let class = schema_of(realm.get()).find(class_name).unwrap_or_else(|| throw_no_such_table());
+            let table = group_get_table(read_group(realm.get()), class.table_key); // Throws
             Self::new(realm, Table::from_ref(&table).clusters.get(key)) // Throws
         }
     }
@@ -139,21 +131,15 @@ impl Object {
     }
 
     /// `get_object_schema()`: the class in the schema of the realm, if it is there.
-    pub(crate) fn schema(&self) -> Option<*const u8> {
-        if self.realm.get().is_null() {
-            return None;
-        }
-        // SAFETY: the realm is alive, and the schema is a vector in it.
-        unsafe {
-            let class = schema_find_key_const(self.realm.get().add(REALM_SCHEMA), self.class);
-            (class != rd(self.realm.get(), REALM_SCHEMA_END)).then_some(class)
-        }
+    pub(crate) fn schema(&self) -> Option<&ObjectSchema> {
+        // SAFETY: the realm is alive if there is one. Its schema does not change while the object is used.
+        let schema = (!self.realm.get().is_null()).then(|| unsafe { schema_of(self.realm.get()) })?;
+        schema.find_table(self.class)
     }
 
     /// The name of the class. It is empty if the schema does not have the class.
     pub(crate) fn class_name(&self) -> &[u8] {
-        // SAFETY: an `ObjectSchema` starts with its name.
-        self.schema().map_or(&[], |class| unsafe { s_bytes(class) })
+        self.schema().map_or(&[], |class| &class.name)
     }
 
     pub(crate) fn is_frozen(&self) -> bool {

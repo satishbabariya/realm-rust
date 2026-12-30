@@ -141,29 +141,7 @@ pub(crate) const COOKIE_VOID: u32 = 0x5678;
 pub(crate) const COOKIE_DELETED: u32 = 0xdead;
 const _: () = assert!(L::Table_cookie_removed == COOKIE_REMOVED as u64 && L::Table_cookie_transaction_ended == COOKIE_TRANSACTION_ENDED as u64);
 
-// `ColKey` bits.
-pub(crate) const COLKEY_NULL: i64 = 0x7fff_ffff_ffff_ffff;
-pub(crate) const TABLEKEY_NULL: u32 = 0x7fff_ffff;
-
-#[inline]
-pub(crate) fn col_index(ck: i64) -> usize {
-    (ck as u64 & 0xffff) as usize
-}
-#[inline]
-pub(crate) fn col_type(ck: i64) -> i32 {
-    ((ck as u64 >> 16) & 0x3f) as i32
-}
-#[inline]
-pub(crate) fn col_attrs(ck: i64) -> u32 {
-    ((ck as u64 >> 22) & 0xff) as u32
-}
-pub(crate) const ATTR_INDEXED: u32 = 1;
-pub(crate) const ATTR_NULLABLE: u32 = 16;
-pub(crate) const ATTR_LIST: u32 = 32;
-pub(crate) const ATTR_DICTIONARY: u32 = 64;
-pub(crate) const ATTR_SET: u32 = 128;
-pub(crate) const ATTR_FULLTEXT_INDEXED: u32 = 256;
-pub(crate) const ATTR_COLLECTION: u32 = ATTR_LIST | ATTR_DICTIONARY | ATTR_SET;
+pub(crate) use crate::col_key::*;
 
 pub(crate) const COL_TYPE_INT: i32 = 0;
 pub(crate) const COL_TYPE_BOOL: i32 = 1;

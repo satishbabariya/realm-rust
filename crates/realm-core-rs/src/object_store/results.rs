@@ -68,8 +68,6 @@ pub(crate) const R_LAST_VERSION: usize = 0x2b8;
 pub(crate) const R_ITERATOR: usize = 0x2c0;
 pub(crate) const R_MUTEX: usize = 0x2c8;
 pub(crate) const R_SIZE: usize = 0x2d0;
-/// `Realm::m_schema`
-pub(crate) const REALM_SCHEMA: usize = 0x1b0;
 const _: () = assert!(R_QUERY + L::Query_SIZE == R_TABLE && R_TV + L::TableView_SIZE == R_ORDERING);
 const _: () = assert!(R_ORDERING + L::DescriptorOrdering_SIZE == R_COLLECTION);
 

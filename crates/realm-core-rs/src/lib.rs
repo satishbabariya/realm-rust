@@ -34,6 +34,7 @@ pub(crate) mod disable_sync_to_disk;
 pub(crate) mod format;
 pub(crate) mod fixed_blocks;
 pub(crate) mod std_sort;
+mod col_key;
 pub(crate) mod short_string;
 pub(crate) mod log_ints;
 pub(crate) mod unsigned_ints;
@@ -341,6 +342,8 @@ pub(crate) mod object_store;
 mod object_store {
     mod collection_change_builder;
     mod index_set;
+    mod object_schema;
+    mod schema;
 }
 #[cfg(not(test))]
 pub(crate) mod parser;

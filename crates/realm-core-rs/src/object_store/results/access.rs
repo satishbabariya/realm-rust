@@ -12,7 +12,6 @@ use crate::db::{throw_stale_accessor, throw_wrong_transaction_state};
 use crate::obj::Obj;
 use crate::object_store::results::helpers::{opt_reset, table_view_move_assign, TvAt, TvBuf};
 use crate::string_data::StringData;
-use core::sync::atomic::Ordering;
 use crate::cluster_tree::iterator::TreeIterator;
 use crate::dictionary::Dictionary;
 use crate::obj::{is_valid as obj_is_valid};
@@ -38,9 +37,9 @@ use crate::collection::base::CollectionBase;
 use crate::object_store::collection::{Accessor, Collection, Kind};
 use crate::path_element::PathElement;
 use crate::shared_ptr::SharedPtr;
-use crate::object_store::object_store::object_type_for_table_name;
+use crate::object_store::object_schema::PropertyType;
 use crate::object_store::shared_realm::read_transaction_version as realm_read_transaction_version;
-use crate::table::objects::{get_class_name as table_get_class_name, get_name as table_get_name};
+use crate::table::objects::get_class_name as table_get_class_name;
 
 /// `VersionID` (returned in two registers).
 pub(crate) use crate::object_store::shared_realm::VersionId;
@@ -290,7 +289,7 @@ pub unsafe extern "C-unwind" fn results_do_get_type(r: *const u8) -> u32 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         if mode(r) == MODE_COLLECTION {
-            u32::from(crate::object_store::object_schema::from_core_type_col(coll_col_key(collection(r))))
+            u32::from(PropertyType::of_column(coll_col_key(collection(r))).0)
         } else {
             PT_OBJECT
         }
@@ -328,44 +327,6 @@ pub unsafe extern "C-unwind" fn results_get_mode(r: *const u8) -> u32 {
     unsafe {
         let _l = ResultsLock::new(r);
         mode(r)
-    }
-}
-
-/// `StringData Results::get_object_type() const noexcept`
-///
-/// # Safety
-///
-/// `r` points to a live `Results`.
-pub unsafe extern "C-unwind" fn results_get_object_type(r: *const u8) -> StringData {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let t = r.add(R_TABLE) as *const TableRefRepr;
-        if !const_table_ref_bool(t) {
-            return StringData { data: core::ptr::null(), size: 0 };
-        }
-        object_type_for_table_name(table_get_name(Table::from_ptr(const_table_ref_arrow(t))))
-    }
-}
-
-/// `const ObjectSchema& Results::get_object_schema() const`
-///
-/// # Safety
-///
-/// `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results17get_object_schemaEv"]
-pub unsafe extern "C-unwind" fn results_get_object_schema(r: *const u8) -> *const u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        results_validate_read(r);
-        let slot = &*(r.add(R_OBJECT_SCHEMA) as *const core::sync::atomic::AtomicPtr<u8>);
-        let os = slot.load(Ordering::SeqCst);
-        if !os.is_null() {
-            return os;
-        }
-        let schema = realm(r).add(REALM_SCHEMA);
-        let it = { let n = results_get_object_type(r); crate::object_store::schema::schema_find_name_const(schema, n.data, n.size) };
-        slot.swap(it as *mut u8, Ordering::SeqCst);
-        it
     }
 }
 
