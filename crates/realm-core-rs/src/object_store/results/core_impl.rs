@@ -834,16 +834,6 @@ pub unsafe extern "C-unwind" fn results_move_c1(r: *mut u8, o: *mut u8) {
         *f::<u64>(o, R_MUTEX) = 0;
     }
 }
-/// # Safety
-///
-/// `r` is `Results` storage. `o` points to a live `Results` (moved from).
-#[export_name = "_ZN5realm7ResultsC2EOS0_"]
-pub unsafe extern "C-unwind" fn results_move_c2(r: *mut u8, o: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        results_move_c1(r, o)
-    }
-}
 
 
 /// `Results& Results::operator=(Results&&)`
@@ -907,16 +897,6 @@ pub unsafe extern "C-unwind" fn results_d1(r: *mut u8) {
         table_view_d1(r.add(R_TV));
         query_d1(r.add(R_QUERY));
         sp_destroy(r.add(R_REALM));
-    }
-}
-/// # Safety
-///
-/// `r` points to a live `Results`, not used again.
-#[export_name = "_ZN5realm7ResultsD2Ev"]
-pub unsafe extern "C-unwind" fn results_d2(r: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        results_d1(r)
     }
 }
 

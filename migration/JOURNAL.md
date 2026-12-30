@@ -7340,6 +7340,27 @@ there half of the time, and it passes a realm through a reference at the start.
 It found one more crash of the C++ code: `>=` the smallest integer, or `<=` the largest, parses to TRUEPREDICATE, and
 `Query::Or()` crashes when that is the first operand of an OR. The generator makes those `>` and `<`.
 
+## The realm and schema sections of the unwind probe are gone (milestone 3)
+
+The sections `class`, `weak_realm_notifier`, `external_commit_helper`, `object_schema`, `schema`, `object_store`,
+`shared_realm`, `realm_coordinator` and `c_api_{config,object,realm,schema}` of the unwind probe read the C++ layout of
+`Realm`, `RealmConfig`, `Schema` and `RealmCoordinator`, or logged their allocations. `realms_probe.cpp` covers these
+through `realm.h`. It now also reads and writes every property of a config, says which function a user code error comes
+from, and has a pair of realms with automatic change notifications, for the listener thread. When that thread calls is
+not known, so this part prints only how many objects came, and checks the changes itself.
+
+The `thread_safe_reference` section went too: it had `Results` in it, and the query probe covers the references. No
+section opens a `Realm` any more. A new one must do that with `realm_open` and `_realm_get_native_ptr`, and use no more
+than the pointer.
+
+Nothing covers sort and distinct of a list or set of plain values any more, because the C API cannot reach them:
+`realm_results_sort` and `realm_results_distinct` put their text into a query on the table of the results, and these have
+no table (error 2015).
+
+277 exported names in `object_store/` and `c_api/` had no reference left (same check as in the section above). They are
+internal functions now, or gone if Rust does not call them. The modules in `lib.rs` are `pub(crate)` now. While they were
+`pub`, the compiler took every `pub` function for used, and it did not report one that nothing calls.
+
 ## Results exports that nothing links to any more
 
 With the Results and thread-safe reference sections gone from the unwind probe, 58 exports of

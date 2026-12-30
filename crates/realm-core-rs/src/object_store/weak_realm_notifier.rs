@@ -32,7 +32,6 @@ const IMPL_WEAK: usize = 8;
 
 /// `util::Scheduler` vtable byte offsets (from the address point).
 const SCHED_INVOKE: usize = 0x10;
-const SCHED_IS_ON_THREAD: usize = 0x18;
 const SCHED_IS_SAME_AS: usize = 0x20;
 /// `UniqueFunction` callable: deleting destructor.
 const CALLABLE_D0: usize = 8;
@@ -133,7 +132,6 @@ unsafe fn bind(this: *mut u8) {
 ///
 /// `this` points to uninitialised notifier storage; `realm` points to a live
 /// `shared_ptr<Realm>`.
-#[export_name = "_ZN5realm5_impl17WeakRealmNotifierC2ERKSt10shared_ptrINS_5RealmEEb"]
 pub unsafe extern "C-unwind" fn weak_realm_notifier_ctor2(this: *mut u8, realm: *const Words, cache: u32) {
     // SAFETY: the caller guarantees both pointers.
     unsafe {
@@ -153,7 +151,6 @@ pub unsafe extern "C-unwind" fn weak_realm_notifier_ctor2(this: *mut u8, realm: 
 /// # Safety
 ///
 /// As [`weak_realm_notifier_ctor2`].
-#[export_name = "_ZN5realm5_impl17WeakRealmNotifierC1ERKSt10shared_ptrINS_5RealmEEb"]
 pub unsafe extern "C-unwind" fn weak_realm_notifier_ctor1(this: *mut u8, realm: *const Words, cache: u32) {
     // SAFETY: same contract.
     unsafe {
@@ -168,7 +165,6 @@ pub unsafe extern "C-unwind" fn weak_realm_notifier_ctor1(this: *mut u8, realm: 
 /// # Safety
 ///
 /// `this` points to a live `WeakRealmNotifier`; it is not used again.
-#[export_name = "_ZN5realm5_impl17WeakRealmNotifierD2Ev"]
 pub unsafe extern "C-unwind" fn weak_realm_notifier_d2(this: *mut u8) {
     // SAFETY: the caller guarantees a live notifier destroyed once.
     unsafe {
@@ -185,7 +181,6 @@ pub unsafe extern "C-unwind" fn weak_realm_notifier_d2(this: *mut u8) {
 /// # Safety
 ///
 /// As [`weak_realm_notifier_d2`].
-#[export_name = "_ZN5realm5_impl17WeakRealmNotifierD1Ev"]
 pub unsafe extern "C-unwind" fn weak_realm_notifier_d1(this: *mut u8) {
     // SAFETY: same contract.
     unsafe {
@@ -198,7 +193,6 @@ pub unsafe extern "C-unwind" fn weak_realm_notifier_d1(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `WeakRealmNotifier`.
-#[export_name = "_ZN5realm5_impl17WeakRealmNotifier17bind_to_schedulerEv"]
 pub unsafe extern "C-unwind" fn weak_realm_notifier_bind_to_scheduler(this: *mut u8) {
     // SAFETY: same contract as `bind`.
     unsafe {
@@ -213,7 +207,6 @@ pub unsafe extern "C-unwind" fn weak_realm_notifier_bind_to_scheduler(this: *mut
 ///
 /// `this` points to a live `WeakRealmNotifier`; `scheduler` points to a live
 /// `shared_ptr<util::Scheduler>`.
-#[export_name = "_ZNK5realm5_impl17WeakRealmNotifier23is_cached_for_schedulerESt10shared_ptrINS_4util9SchedulerEE"]
 pub unsafe extern "C-unwind" fn weak_realm_notifier_is_cached_for_scheduler(this: *const u8, scheduler: *const Words) -> bool {
     // SAFETY: the caller guarantees both pointers; a non-null scheduler is live, so its vtable slot is `is_same_as`.
     unsafe {
@@ -227,24 +220,6 @@ pub unsafe extern "C-unwind" fn weak_realm_notifier_is_cached_for_scheduler(this
         }
         let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8) -> bool = core::mem::transmute(vslot(s, SCHED_IS_SAME_AS));
         f(s, other)
-    }
-}
-
-/// `scheduler_is_on_thread() const`
-///
-/// # Safety
-///
-/// `this` points to a live `WeakRealmNotifier`.
-#[export_name = "_ZNK5realm5_impl17WeakRealmNotifier22scheduler_is_on_threadEv"]
-pub unsafe extern "C-unwind" fn weak_realm_notifier_scheduler_is_on_thread(this: *const u8) -> bool {
-    // SAFETY: the caller guarantees the notifier; a non-null scheduler is live, so its vtable slot is `is_on_thread`.
-    unsafe {
-        let s = (*(this.add(M_SCHEDULER) as *const Words))[0];
-        if s.is_null() {
-            return false;
-        }
-        let f: unsafe extern "C-unwind" fn(*mut u8) -> bool = core::mem::transmute(vslot(s, SCHED_IS_ON_THREAD));
-        f(s)
     }
 }
 
@@ -283,7 +258,6 @@ impl Drop for WeakRef {
 /// # Safety
 ///
 /// `this` points to a live `WeakRealmNotifier`.
-#[export_name = "_ZN5realm5_impl17WeakRealmNotifier6notifyEv"]
 pub unsafe extern "C-unwind" fn weak_realm_notifier_notify(this: *mut u8) {
     // SAFETY: the caller guarantees the notifier; a non-null scheduler is live. The callable is
     // built in a fresh 24-byte block with this file's vtable before `invoke` sees it.

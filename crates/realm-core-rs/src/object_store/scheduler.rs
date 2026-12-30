@@ -314,18 +314,6 @@ pub unsafe extern "C" fn realm_rs_sched_frozen_is_same_as(this: *const u8, other
 
 #[export_name = "_ZN5realm4util9SchedulerD2Ev"]
 pub extern "C" fn scheduler_d2(_this: *mut u8) {}
-#[export_name = "_ZN5realm4util9SchedulerD1Ev"]
-pub extern "C" fn scheduler_d1(_this: *mut u8) {}
-/// # Safety
-///
-/// `this` points to a heap object of that class, not used again.
-#[export_name = "_ZN5realm4util9SchedulerD0Ev"]
-pub unsafe extern "C" fn scheduler_d0(this: *mut u8) {
-    // SAFETY: the caller guarantees `this`.
-    unsafe {
-        operator_delete(this, DUMMY_SIZE);
-    }
-}
 
 /// The anonymous-namespace `s_factory`, constant-initialized (no static
 /// initializer runs for it).
@@ -446,8 +434,6 @@ pub unsafe extern "C-unwind" fn scheduler_make_dummy(out: *mut SpWords) -> *mut 
 
 // ---- GenericScheduler (header-inline, first instantiated here) ----
 
-#[export_name = "_ZN5realm4util16GenericSchedulerD2Ev"]
-pub extern "C" fn generic_scheduler_d2(_this: *mut u8) {}
 #[export_name = "_ZN5realm4util16GenericSchedulerD1Ev"]
 pub extern "C" fn generic_scheduler_d1(_this: *mut u8) {}
 /// # Safety
@@ -495,8 +481,6 @@ pub unsafe extern "C" fn generic_scheduler_is_same_as(this: *const u8, other: *c
     }
 }
 
-#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm4util16GenericSchedulerESaIvELN9__gnu_cxx12_Lock_policyE2EED2Ev"]
-pub extern "C" fn sp_generic_d2(_this: *mut u8) {}
 #[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm4util16GenericSchedulerESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev"]
 pub extern "C" fn sp_generic_d1(_this: *mut u8) {}
 /// # Safety

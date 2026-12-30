@@ -23,7 +23,7 @@
 use crate::table::Table;
 use super::schema::*;
 use crate::db::{format_into, p_bytes, p_string, Printable};
-use crate::serializer::{s_append, s_bytes, s_copy_assign, s_len, string_reserve};
+use crate::serializer::{s_append, s_bytes, s_len, string_reserve};
 use crate::string_data::StringData;
 use crate::table_ref::{const_table_ref_arrow, const_table_ref_unsafe_create, TableRefRepr};
 use crate::to_string::{ostream_insert, ostream_put, Ostream};
@@ -122,17 +122,6 @@ unsafe fn object_schema_destroy(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `ObjectSchema`. It is not used again.
-#[export_name = "_ZN5realm12ObjectSchemaD2Ev"]
-pub unsafe extern "C-unwind" fn object_schema_d2(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        object_schema_destroy(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `ObjectSchema`. It is not used again.
-#[export_name = "_ZN5realm12ObjectSchemaD1Ev"]
 pub unsafe extern "C-unwind" fn object_schema_d1(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -194,17 +183,6 @@ unsafe fn object_schema_init(this: *mut u8) {
 /// # Safety
 ///
 /// `this` is `ObjectSchema` storage.
-#[export_name = "_ZN5realm12ObjectSchemaC2Ev"]
-pub unsafe extern "C-unwind" fn object_schema_c2_default(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        object_schema_init(this)
-    }
-}
-/// # Safety
-///
-/// `this` is `ObjectSchema` storage.
-#[export_name = "_ZN5realm12ObjectSchemaC1Ev"]
 pub unsafe extern "C-unwind" fn object_schema_c1_default(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -212,222 +190,9 @@ pub unsafe extern "C-unwind" fn object_schema_c1_default(this: *mut u8) {
     }
 }
 
-/// `vector<Property>(std::initializer_list<Property>)` into `v`: exactly
-/// `size()` elements, copied in order.
-///
-/// # Safety
-///
-/// `v` points to a live `std::vector` of the element type the function names.
-unsafe fn vector_from_list(v: *mut u8, list: PropertyList) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if list.len > usize::MAX / 2 / PROPERTY_SIZE {
-            throw_length_error(c"cannot create std::vector larger than max_size()".as_ptr().cast());
-        }
-        let last = list.first.add(list.len * PROPERTY_SIZE);
-        let p = allocate_and_copy::<PropertyElem>(list.len, list.first, last);
-        let e = p.add(list.len * PROPERTY_SIZE);
-        vset(v, p, e, e);
-    }
-}
 
-/// `ObjectSchema(std::string name, ObjectType table_type,
-/// std::initializer_list<Property> persisted_properties,
-/// std::initializer_list<Property> computed_properties, std::string name_alias)`:
-/// `name` is moved in, the lists and the alias are copied, and the first
-/// persisted property marked primary names the primary key.
-///
-/// # Safety
-///
-/// `this` is `ObjectSchema` storage. `name` points to a live `std::string`. `name_alias` points to a live `std::string`.
-unsafe fn object_schema_full(
-    this: *mut u8,
-    name: *mut u8,
-    table_type: u8,
-    persisted: PropertyList,
-    computed: PropertyList,
-    name_alias: *const u8,
-) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        crate::serializer::s_move_construct(this.add(OS_NAME), name);
-        let g_name = OnUnwind(|| std_string_dispose(this.add(OS_NAME)));
-        vector_from_list(this.add(OS_PERSISTED), persisted);
-        let g_persisted = OnUnwind(|| vector_destroy::<PropertyElem>(this.add(OS_PERSISTED)));
-        vector_from_list(this.add(OS_COMPUTED), computed);
-        let g_computed = OnUnwind(|| vector_destroy::<PropertyElem>(this.add(OS_COMPUTED)));
-        str_init(this.add(OS_PRIMARY_KEY));
-        let g_pk = OnUnwind(|| std_string_dispose(this.add(OS_PRIMARY_KEY)));
-        wr::<u32>(this, OS_TABLE_KEY, NULL_TABLE_KEY);
-        wr::<u8>(this, OS_TABLE_TYPE, table_type);
-        str_copy(this.add(OS_ALIAS), name_alias);
-        let g_alias = OnUnwind(|| std_string_dispose(this.add(OS_ALIAS)));
 
-        for i in 0..persisted.len {
-            let prop = persisted.first.add(i * PROPERTY_SIZE);
-            if rd::<u8>(prop, P_IS_PRIMARY) != 0 {
-                s_copy_assign(this.add(OS_PRIMARY_KEY), s_bytes(prop.add(P_NAME)));
-                break;
-            }
-        }
-        core::mem::forget(g_alias);
-        core::mem::forget(g_pk);
-        core::mem::forget(g_computed);
-        core::mem::forget(g_persisted);
-        core::mem::forget(g_name);
-    }
-}
 
-/// # Safety
-///
-/// `this` is `ObjectSchema` storage. `name` points to a live `std::string`. `name_alias` points to a live `std::string`.
-#[export_name = "_ZN5realm12ObjectSchemaC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS0_10ObjectTypeESt16initializer_listINS_8PropertyEESA_S6_"]
-pub unsafe extern "C-unwind" fn object_schema_c2_full(
-    this: *mut u8,
-    name: *mut u8,
-    table_type: u32,
-    persisted: PropertyList,
-    computed: PropertyList,
-    name_alias: *const u8,
-) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        object_schema_full(this, name, table_type as u8, persisted, computed, name_alias)
-    }
-}
-/// # Safety
-///
-/// `this` is `ObjectSchema` storage. `name` points to a live `std::string`. `name_alias` points to a live `std::string`.
-#[export_name = "_ZN5realm12ObjectSchemaC1ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS0_10ObjectTypeESt16initializer_listINS_8PropertyEESA_S6_"]
-pub unsafe extern "C-unwind" fn object_schema_c1_full(
-    this: *mut u8,
-    name: *mut u8,
-    table_type: u32,
-    persisted: PropertyList,
-    computed: PropertyList,
-    name_alias: *const u8,
-) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        object_schema_full(this, name, table_type as u8, persisted, computed, name_alias)
-    }
-}
-
-/// A delegating constructor: `name` is moved into a by-value temporary, the
-/// alias is copied into another, and both temporaries are destroyed after
-/// the target constructor returns (or throws).
-///
-/// # Safety
-///
-/// `this` is `ObjectSchema` storage. `name` points to a live `std::string`.
-unsafe fn object_schema_delegate(
-    this: *mut u8,
-    name: *mut u8,
-    table_type: u8,
-    persisted: PropertyList,
-    computed: PropertyList,
-    name_alias: &[u8],
-) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut alias_tmp = [0u64; 4];
-        let a = alias_tmp.as_mut_ptr() as *mut u8;
-        std_string_from_bytes(a, name_alias);
-        let g_alias = OnUnwind(|| std_string_dispose(a));
-        let mut name_tmp = [0u64; 4];
-        let n = name_tmp.as_mut_ptr() as *mut u8;
-        crate::serializer::s_move_construct(n, name);
-        let g_name = OnUnwind(|| std_string_dispose(n));
-        object_schema_full(this, n, table_type, persisted, computed, a);
-        drop(g_name);
-        drop(g_alias);
-    }
-}
-
-const EMPTY_LIST: PropertyList = PropertyList { first: null(), len: 0 };
-
-/// `ObjectSchema(std::string name, std::initializer_list<Property> persisted_properties,
-/// std::initializer_list<Property> computed_properties, std::string name_alias)`
-///
-/// # Safety
-///
-/// `this` is `ObjectSchema` storage. `name` points to a live `std::string`. `name_alias` points to a live `std::string`.
-#[export_name = "_ZN5realm12ObjectSchemaC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt16initializer_listINS_8PropertyEES9_S6_"]
-pub unsafe extern "C-unwind" fn object_schema_c2_lists(
-    this: *mut u8,
-    name: *mut u8,
-    persisted: PropertyList,
-    computed: PropertyList,
-    name_alias: *const u8,
-) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        object_schema_delegate(this, name, 0, persisted, computed, s_bytes(name_alias))
-    }
-}
-/// # Safety
-///
-/// `this` is `ObjectSchema` storage. `name` points to a live `std::string`. `name_alias` points to a live `std::string`.
-#[export_name = "_ZN5realm12ObjectSchemaC1ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt16initializer_listINS_8PropertyEES9_S6_"]
-pub unsafe extern "C-unwind" fn object_schema_c1_lists(
-    this: *mut u8,
-    name: *mut u8,
-    persisted: PropertyList,
-    computed: PropertyList,
-    name_alias: *const u8,
-) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        object_schema_delegate(this, name, 0, persisted, computed, s_bytes(name_alias))
-    }
-}
-
-/// `ObjectSchema(std::string name, std::initializer_list<Property> persisted_properties)`
-///
-/// # Safety
-///
-/// `this` is `ObjectSchema` storage. `name` points to a live `std::string`.
-#[export_name = "_ZN5realm12ObjectSchemaC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt16initializer_listINS_8PropertyEE"]
-pub unsafe extern "C-unwind" fn object_schema_c2_persisted(this: *mut u8, name: *mut u8, persisted: PropertyList) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        object_schema_delegate(this, name, 0, persisted, EMPTY_LIST, b"")
-    }
-}
-/// # Safety
-///
-/// `this` is `ObjectSchema` storage. `name` points to a live `std::string`.
-#[export_name = "_ZN5realm12ObjectSchemaC1ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt16initializer_listINS_8PropertyEE"]
-pub unsafe extern "C-unwind" fn object_schema_c1_persisted(this: *mut u8, name: *mut u8, persisted: PropertyList) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        object_schema_delegate(this, name, 0, persisted, EMPTY_LIST, b"")
-    }
-}
-
-/// `ObjectSchema(std::string name, ObjectType table_type,
-/// std::initializer_list<Property> persisted_properties)`
-///
-/// # Safety
-///
-/// `this` is `ObjectSchema` storage. `name` points to a live `std::string`.
-#[export_name = "_ZN5realm12ObjectSchemaC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS0_10ObjectTypeESt16initializer_listINS_8PropertyEE"]
-pub unsafe extern "C-unwind" fn object_schema_c2_typed(this: *mut u8, name: *mut u8, table_type: u32, persisted: PropertyList) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        object_schema_delegate(this, name, table_type as u8, persisted, EMPTY_LIST, b"")
-    }
-}
-/// # Safety
-///
-/// `this` is `ObjectSchema` storage. `name` points to a live `std::string`.
-#[export_name = "_ZN5realm12ObjectSchemaC1ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS0_10ObjectTypeESt16initializer_listINS_8PropertyEE"]
-pub unsafe extern "C-unwind" fn object_schema_c1_typed(this: *mut u8, name: *mut u8, table_type: u32, persisted: PropertyList) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        object_schema_delegate(this, name, table_type as u8, persisted, EMPTY_LIST, b"")
-    }
-}
 
 // ---------------------------------------------------------------------------
 // from_core_type
@@ -442,7 +207,6 @@ fn unreachable_code(line: i64) -> ! {
 }
 
 /// `static PropertyType ObjectSchema::from_core_type(ColumnType)`
-#[export_name = "_ZN5realm12ObjectSchema14from_core_typeENS_10ColumnTypeE"]
 pub extern "C-unwind" fn from_core_type(ty: i32) -> u16 {
     match ty {
         0 => 0,        // Int
@@ -462,7 +226,6 @@ pub extern "C-unwind" fn from_core_type(ty: i32) -> u16 {
 }
 
 /// `static PropertyType ObjectSchema::from_core_type(ColKey)`
-#[export_name = "_ZN5realm12ObjectSchema14from_core_typeENS_6ColKeyE"]
 pub extern "C-unwind" fn from_core_type_col(col: i64) -> u16 {
     let mut t = from_core_type(((col >> COL_TYPE_SHIFT) & COL_TYPE_MASK) as i32);
     if col & COL_ATTR_NULLABLE != 0 {
@@ -641,17 +404,6 @@ unsafe fn object_schema_from_group(this: *mut u8, group: *const u8, data: *const
 /// # Safety
 ///
 /// `this` is `ObjectSchema` storage. `group` points to a live `Group`. `data` points to `size` readable bytes.
-#[export_name = "_ZN5realm12ObjectSchemaC2ERKNS_5GroupENS_10StringDataENS_8TableKeyE"]
-pub unsafe extern "C-unwind" fn object_schema_c2_group(this: *mut u8, group: *const u8, data: *const u8, size: usize, key: u32) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        object_schema_from_group(this, group, data, size, key)
-    }
-}
-/// # Safety
-///
-/// `this` is `ObjectSchema` storage. `group` points to a live `Group`. `data` points to `size` readable bytes.
-#[export_name = "_ZN5realm12ObjectSchemaC1ERKNS_5GroupENS_10StringDataENS_8TableKeyE"]
 pub unsafe extern "C-unwind" fn object_schema_c1_group(this: *mut u8, group: *const u8, data: *const u8, size: usize, key: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -728,7 +480,6 @@ unsafe fn property_for_public_name_impl(this: *const u8, data: *const u8, size: 
 /// # Safety
 ///
 /// `this` points to a live `ObjectSchema`. `data` points to `size` readable bytes.
-#[export_name = "_ZN5realm12ObjectSchema17property_for_nameENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn property_for_name(this: *mut u8, data: *const u8, size: usize) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -738,7 +489,6 @@ pub unsafe extern "C-unwind" fn property_for_name(this: *mut u8, data: *const u8
 /// # Safety
 ///
 /// `this` points to a live `ObjectSchema`. `data` points to `size` readable bytes.
-#[export_name = "_ZNK5realm12ObjectSchema17property_for_nameENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn property_for_name_const(this: *const u8, data: *const u8, size: usize) -> *const u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -748,17 +498,6 @@ pub unsafe extern "C-unwind" fn property_for_name_const(this: *const u8, data: *
 /// # Safety
 ///
 /// `this` points to a live `ObjectSchema`. `data` points to `size` readable bytes.
-#[export_name = "_ZN5realm12ObjectSchema24property_for_public_nameENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn property_for_public_name(this: *mut u8, data: *const u8, size: usize) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        property_for_public_name_impl(this, data, size)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `ObjectSchema`. `data` points to `size` readable bytes.
-#[export_name = "_ZNK5realm12ObjectSchema24property_for_public_nameENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn property_for_public_name_const(this: *const u8, data: *const u8, size: usize) -> *const u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -791,7 +530,6 @@ pub(super) unsafe fn property_eq(a: *const u8, b: *const u8) -> bool {
 /// # Safety
 ///
 /// `this` points to a live `ObjectSchema`. `property` points to a live `Property`.
-#[export_name = "_ZNK5realm12ObjectSchema20property_is_computedERKNS_8PropertyE"]
 pub unsafe extern "C-unwind" fn property_is_computed(this: *const u8, property: *const u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -823,17 +561,6 @@ unsafe fn set_primary_key_property(this: *mut u8) {
                 wr::<u8>(p, P_IS_PRIMARY, 1);
             }
         }
-    }
-}
-
-/// # Safety
-///
-/// `this` points to a live `ObjectSchema`.
-#[export_name = "_ZN5realm12ObjectSchema24set_primary_key_propertyEv"]
-pub unsafe extern "C-unwind" fn object_schema_set_primary_key_property(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        set_primary_key_property(this)
     }
 }
 
@@ -1302,7 +1029,6 @@ unsafe fn object_schema_validate(this: *const u8, schema: *const u8, exceptions:
 /// # Safety
 ///
 /// `this` points to a live `ObjectSchema`. `schema` points to a live `Schema`. `exceptions` points to a live `std::vector<ObjectSchemaValidationException>`.
-#[export_name = "_ZNK5realm12ObjectSchema8validateERKNS_6SchemaERSt6vectorINS_31ObjectSchemaValidationExceptionESaIS5_EENS_20SchemaValidationModeE"]
 pub unsafe extern "C-unwind" fn object_schema_validate_export(this: *const u8, schema: *const u8, exceptions: *mut u8, mode: i32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1336,7 +1062,6 @@ unsafe fn property_vectors_eq(a: *const u8, b: *const u8) -> bool {
 /// # Safety
 ///
 /// `a` points to a live object of the type compared. `b` points to a live object of the type compared.
-#[export_name = "_ZN5realmeqERKNS_12ObjectSchemaES2_"]
 pub unsafe extern "C-unwind" fn object_schema_eq(a: *const u8, b: *const u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1353,7 +1078,6 @@ pub unsafe extern "C-unwind" fn object_schema_eq(a: *const u8, b: *const u8) -> 
 /// # Safety
 ///
 /// `o` points to a live `std::ostream`.
-#[export_name = "_ZN5realmlsERSoNS_12ObjectSchema10ObjectTypeE"]
 pub unsafe extern "C-unwind" fn object_type_print(o: *mut Ostream, table_type: u32) -> *mut Ostream {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {

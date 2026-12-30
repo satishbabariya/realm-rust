@@ -484,7 +484,6 @@ pub(crate) extern "C" fn tsr_c1_move(this: &mut MaybeUninit<ThreadSafeReference>
 
 /// `~ThreadSafeReference()`. The reference is left without a payload, so a second call does
 /// nothing.
-#[export_name = "_ZN5realm19ThreadSafeReferenceD2Ev"]
 pub(crate) extern "C" fn tsr_d2(this: &mut ThreadSafeReference) {
     drop(core::mem::replace(this, ThreadSafeReference { payload: null_mut() }));
 }

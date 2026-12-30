@@ -121,18 +121,7 @@ pub(super) unsafe fn config_move(this: *mut u8, other: *mut u8) {
 /// # Safety
 ///
 /// As [`config_move`].
-#[export_name = "_ZN5realm11RealmConfigC1EOS0_"]
 pub unsafe extern "C-unwind" fn realm_config_move_c1(this: *mut u8, other: *mut u8) {
-    // SAFETY: same contract.
-    unsafe {
-        config_move(this, other)
-    }
-}
-/// # Safety
-///
-/// As [`config_move`].
-#[export_name = "_ZN5realm11RealmConfigC2EOS0_"]
-pub unsafe extern "C-unwind" fn realm_config_move_c2(this: *mut u8, other: *mut u8) {
     // SAFETY: same contract.
     unsafe {
         config_move(this, other)
@@ -276,18 +265,7 @@ pub(super) unsafe fn config_copy(this: *mut u8, other: *const u8) {
 /// # Safety
 ///
 /// As [`config_copy`].
-#[export_name = "_ZN5realm11RealmConfigC1ERKS0_"]
 pub unsafe extern "C-unwind" fn realm_config_copy_c1(this: *mut u8, other: *const u8) {
-    // SAFETY: same contract.
-    unsafe {
-        config_copy(this, other)
-    }
-}
-/// # Safety
-///
-/// As [`config_copy`].
-#[export_name = "_ZN5realm11RealmConfigC2ERKS0_"]
-pub unsafe extern "C-unwind" fn realm_config_copy_c2(this: *mut u8, other: *const u8) {
     // SAFETY: same contract.
     unsafe {
         config_copy(this, other)
@@ -331,7 +309,6 @@ pub(super) unsafe fn config_destroy(this: *mut u8) {
 /// # Safety
 ///
 /// As [`config_destroy`].
-#[export_name = "_ZN5realm11RealmConfigD1Ev"]
 pub unsafe extern "C-unwind" fn realm_config_d1(this: *mut u8) {
     // SAFETY: same contract.
     unsafe {
@@ -341,7 +318,6 @@ pub unsafe extern "C-unwind" fn realm_config_d1(this: *mut u8) {
 /// # Safety
 ///
 /// As [`config_destroy`].
-#[export_name = "_ZN5realm11RealmConfigD2Ev"]
 pub unsafe extern "C-unwind" fn realm_config_d2(this: *mut u8) {
     // SAFETY: same contract.
     unsafe {
@@ -527,8 +503,6 @@ _ZTVSt23_Sp_counted_ptr_inplaceIN5realm5RealmESaIvELN9__gnu_cxx12_Lock_policyE2E
 const REALM_BLOCK: usize = 16 + REALM_SIZE;
 const _: () = assert!(REALM_BLOCK == 0x2b8);
 
-#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5RealmESaIvELN9__gnu_cxx12_Lock_policyE2EED2Ev"]
-pub extern "C" fn sp_realm_d2(_this: *mut u8) {}
 #[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5RealmESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev"]
 pub extern "C" fn sp_realm_d1(_this: *mut u8) {}
 /// # Safety
