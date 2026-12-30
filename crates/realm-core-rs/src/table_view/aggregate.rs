@@ -2,15 +2,14 @@
 
 use super::{TableView, NULL_KEY};
 use crate::abi::decimal::Decimal128;
-use crate::bpt::export;
 use crate::decimal128::div_usize;
 use crate::mixed::{accumulate_numeric_to, cmp};
 use crate::obj::Obj;
-use crate::table::aggregates::{is_scalar, mixed_decimal, mixed_double, mixed_float, mixed_timestamp, Extreme};
+use crate::table::aggregates::{is_scalar, mixed_decimal, mixed_double, Extreme};
 use crate::table::{
     col_type, COL_TYPE_DECIMAL, COL_TYPE_DOUBLE, COL_TYPE_FLOAT, COL_TYPE_INT, COL_TYPE_MIXED, COL_TYPE_TIMESTAMP,
 };
-use crate::types::{data_type, Mixed, OptMixed, Timestamp};
+use crate::types::{data_type, Mixed, OptMixed};
 
 /// `valid_for_agg(value)`, for a value that is not null. Only a column of floating point numbers has NaNs that
 /// don't count: those in a column of mixed values do.
@@ -139,16 +138,6 @@ impl TableView {
         Some(if count == 0 { Mixed::NULL } else { average }).into()
     }
 
-    /// The number of objects with this value in the column.
-    fn count(&self, col_key: i64, target: &Mixed) -> usize {
-        let mut count = 0;
-        self.for_each_object(|object| {
-            let value = object.value(col_key); // Throws
-            // SAFETY: the strings are in the database, or from the caller.
-            count += usize::from(unsafe { cmp(&value, target) }.is_eq());
-        });
-        count
-    }
 }
 
 /// `std::optional<Mixed> TableView::min(ColKey, ObjKey*) const`
@@ -171,28 +160,4 @@ pub extern "C-unwind" fn avg(this: &TableView, col_key: i64, value_count: Option
     this.average(col_key, value_count) // Throws
 }
 
-export!("_ZNK5realm9TableView9count_intENS_6ColKeyEl", fn(this: &TableView, col_key: i64, target: i64) -> usize {
-    this.count(col_key, &Mixed::from_int(target)) // Throws
-});
 // A NaN is not equal to any value.
-export!("_ZNK5realm9TableView11count_floatENS_6ColKeyEf", fn(this: &TableView, col_key: i64, target: f32) -> usize {
-    if target.is_nan() { 0 } else { this.count(col_key, &mixed_float(target)) } // Throws
-});
-export!("_ZNK5realm9TableView12count_doubleENS_6ColKeyEd", fn(this: &TableView, col_key: i64, target: f64) -> usize {
-    if target.is_nan() { 0 } else { this.count(col_key, &mixed_double(target)) } // Throws
-});
-export!("_ZNK5realm9TableView15count_timestampENS_6ColKeyENS_9TimestampE",
-    fn(this: &TableView, col_key: i64, target: Timestamp) -> usize {
-        this.count(col_key, &mixed_timestamp(&target)) // Throws
-    }
-);
-export!("_ZNK5realm9TableView13count_decimalENS_6ColKeyENS_10Decimal128E",
-    fn(this: &TableView, col_key: i64, target: Decimal128) -> usize {
-        this.count(col_key, &mixed_decimal(&target)) // Throws
-    }
-);
-export!("_ZNK5realm9TableView11count_mixedENS_6ColKeyENS_5MixedE",
-    fn(this: &TableView, col_key: i64, target: Mixed) -> usize {
-        this.count(col_key, &target) // Throws
-    }
-);

@@ -517,28 +517,6 @@ pub(crate) unsafe fn aggregate(q: *const u8, st: *mut u8, col: i64, kind: AggLea
     }
 }
 
-macro_rules! query_aggregate_export {
-    ($name:ident, $sym:literal, $kind:expr) => {
-        #[export_name = $sym]
-        /// `Query::aggregate<T>(st, col)` for the `T` the symbol names.
-        ///
-        /// # Safety
-        /// `q` points to a live `Query`; `st` to a live `QueryStateBase`
-        /// of that `T`; `col` is a column of the query's table.
-        pub unsafe extern "C-unwind" fn $name(q: *const u8, st: *mut u8, col: i64) {
-            // SAFETY: the caller's contract (see `# Safety`).
-            unsafe { aggregate(q, st, col, $kind) }
-        }
-    };
-}
-query_aggregate_export!(aggregate_int, "_ZNK5realm5Query9aggregateIlEEvRNS_14QueryStateBaseENS_6ColKeyE", AggLeaf::Int);
-query_aggregate_export!(aggregate_opt_int, "_ZNK5realm5Query9aggregateISt8optionalIlEEEvRNS_14QueryStateBaseENS_6ColKeyE", AggLeaf::IntNull);
-query_aggregate_export!(aggregate_float, "_ZNK5realm5Query9aggregateIfEEvRNS_14QueryStateBaseENS_6ColKeyE", AggLeaf::Float);
-query_aggregate_export!(aggregate_double, "_ZNK5realm5Query9aggregateIdEEvRNS_14QueryStateBaseENS_6ColKeyE", AggLeaf::Double);
-query_aggregate_export!(aggregate_decimal, "_ZNK5realm5Query9aggregateINS_10Decimal128EEEvRNS_14QueryStateBaseENS_6ColKeyE", AggLeaf::Decimal);
-query_aggregate_export!(aggregate_mixed, "_ZNK5realm5Query9aggregateINS_5MixedEEEvRNS_14QueryStateBaseENS_6ColKeyE", AggLeaf::Mixed);
-query_aggregate_export!(aggregate_timestamp, "_ZNK5realm5Query9aggregateINS_9TimestampEEEvRNS_14QueryStateBaseENS_6ColKeyE", AggLeaf::Timestamp);
-
 /// `*m_table` (checked)
 #[inline]
 ///

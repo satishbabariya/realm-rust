@@ -663,28 +663,6 @@ pub unsafe extern "C-unwind" fn table_query_vec(ret: *mut u8, table: *const u8, 
     }
 }
 
-/// `Query Table::query(const std::string&, const std::vector<MixedArguments::Arg>&, const KeyPathMapping&) const`
-///
-/// # Safety
-///
-/// As for [`table_query_vec`], and `mapping` points to a live `KeyPathMapping`.
-#[export_name = "_ZNK5realm5Table5queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt6vectorIN5mpark7variantIJNS_5MixedES9_ISC_SaISC_EEEEESaISF_EERKNS_12query_parser14KeyPathMappingE"]
-pub unsafe extern "C-unwind" fn table_query_vec_mapping(
-    ret: *mut u8,
-    table: *const u8,
-    s: *const u8,
-    arguments: *const CxxVec<32>,
-    mapping: *const u8,
-) -> *mut u8 {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let mut args = MixedArgumentsObj::new();
-        args.construct(arguments);
-        table_query_args(ret, table, s, args.p(), mapping);
-        args.destroy();
-        ret
-    }
-}
 
 /// `Query Table::query(const std::string&, const std::vector<Mixed>&, const KeyPathMapping&) const`
 ///
@@ -783,31 +761,6 @@ pub(crate) fn default_mapping() -> *const u8 {
     (&raw const S_DEFAULT_MAPPING).cast()
 }
 
-/// `void query_parser::parse(const std::string& str)`: a default driver.
-///
-/// # Safety
-///
-/// `s` points to a live `std::string`; `init_statics` has run.
-#[export_name = "_ZN5realm12query_parser5parseERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn query_parser_parse(s: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        struct Drv([u64; D_SIZE / 8], bool);
-        impl Drop for Drv {
-            fn drop(&mut self) {
-                if self.1 {
-                    // SAFETY: armed once the driver is constructed in the buffer.
-                    unsafe { parser_driver_d1(self.0.as_mut_ptr().cast()) }
-                }
-            }
-        }
-        let mut drv = Drv([0; D_SIZE / 8], false);
-        let d: *mut u8 = drv.0.as_mut_ptr().cast();
-        parser_driver_c1(d, core::ptr::null_mut(), 0, default_args(), default_mapping());
-        drv.1 = true;
-        parser_driver_parse(d, s);
-    }
-}
 
 /// `typeid(*p).name()` pointer: the name as `std::type_info::operator==` compares it.
 ///

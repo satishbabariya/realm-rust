@@ -15,7 +15,6 @@
 use core::cell::{Cell, UnsafeCell};
 use core::marker::PhantomData;
 use core::mem::{offset_of, size_of, MaybeUninit};
-use core::ops::ControlFlow;
 
 use crate::abi::layout as L;
 use crate::abi::vtable::{address_point, name_bytes, si_class_type_info, Slot};
@@ -29,16 +28,13 @@ use crate::libstdcxx::{CxxBox, LocalVec, VecCell};
 use crate::obj::Obj;
 use crate::obj_list::{obj_list_get_owning_col_key, obj_list_get_owning_obj, obj_list_matches, ObjList, ObjListBox};
 use crate::query::inline::{table_view_copy, table_view_d0, table_view_d1};
-use crate::query::q::{query_copy_assign, query_copy_c1, query_d1, query_import_c1, query_move_c1};
+use crate::query::q::{query_d1, query_import_c1, query_move_c1};
 use crate::query::q_exec::{do_find_all, get_outside_versions};
 use crate::race_detector::RaceDetector;
-use crate::sort_descriptor::ordering_get_description;
 use crate::table::columns::get_opposite_column;
 use crate::table::objects::batch_erase_objects;
 use crate::table::{Table, TableVersion, TableVersions};
 use crate::table_ref::const_table_ref_bool;
-use crate::to_json::obj_to_json;
-use crate::to_string::{OStream, Ostream};
 use crate::transaction::import::{import_obj, import_obj_list, import_table};
 use crate::transaction::Transaction;
 use crate::types::TableRef;
@@ -47,7 +43,7 @@ mod aggregate;
 mod ordering;
 
 pub(crate) use aggregate::{avg, max, min, sum};
-use ordering::{Descriptor, FilterDescriptor};
+use ordering::{Descriptor};
 pub(crate) use ordering::DescriptorOrdering;
 
 const NULL_KEY: i64 = L::ObjKey_null_value;
@@ -126,22 +122,6 @@ impl OptQuery {
         self.is_some.get().then(|| Query(self.query.get().cast(), PhantomData))
     }
 
-    /// The copy assignment.
-    ///
-    /// # Safety
-    /// `query` must be a constructed `Query`. This must stay in place.
-    unsafe fn assign(&self, query: *const u8) {
-        // SAFETY: same contract. Without a query there is room for one.
-        unsafe {
-            if let Some(this) = self.get() {
-                query_copy_assign(this.0, query); // Throws
-            } else {
-                query_copy_c1(self.query.get().cast(), query); // Throws
-                self.is_some.set(true);
-            }
-        }
-    }
-
     /// `emplace(Query(source, transaction, policy))`, if this is empty.
     ///
     /// # Safety
@@ -171,12 +151,6 @@ impl<'a> Query<'a> {
     fn list(self) -> Option<&'a ObjList> {
         // SAFETY: the query is constructed. The list is alive for as long as the query has it.
         unsafe { ObjList::from_ptr((*crate::query::q::qp(self.0)).view) }
-    }
-
-    /// `m_source_table_view`
-    fn source_view(self) -> Option<&'a TableView> {
-        // SAFETY: as in `list`.
-        unsafe { (*crate::query::q::qp(self.0)).source_table_view.cast::<TableView>().as_ref() }
     }
 
     /// `get_outside_versions(versions)`: adds the versions of the tables that the query depends on.
@@ -463,16 +437,6 @@ impl TableView {
         self.do_sync(); // Throws
     }
 
-    /// `update_query(query)`
-    ///
-    /// # Safety
-    /// `query` must be a constructed `Query`.
-    unsafe fn update_query(&self, query: *const u8) {
-        // SAFETY: same contract. A view stays in place.
-        unsafe { self.query.assign(query) }; // Throws
-        self.do_sync(); // Throws
-    }
-
     // --- The rest -----------------------------------------------------------------------------------------
 
     /// `is_in_table_order()`
@@ -484,28 +448,6 @@ impl TableView {
         // SAFETY: the table is as this type says.
         unsafe { Table::from_ref(&query.table_ref()) }; // Throws
         query.list().is_none() && !self.ordering.will_apply_sort()
-    }
-
-    /// `depends_on_deleted_object()`
-    fn depends_on_deleted_object(&self) -> bool {
-        /// Whether this view depends on one, or else the next view to look at.
-        fn step(view: &TableView) -> ControlFlow<bool, &TableView> {
-            if let Some(collection) = &view.collection {
-                return ControlFlow::Break(!collection.owning_obj().is_valid()); // Throws
-            }
-            if view.source_column != NULL_COL && !view.linked_obj.is_valid() {
-                return ControlFlow::Break(true);
-            }
-            let source = view.query.get().and_then(Query::source_view);
-            source.map_or(ControlFlow::Break(false), ControlFlow::Continue)
-        }
-        let mut view = self;
-        loop {
-            match step(view) {
-                ControlFlow::Break(result) => return result,
-                ControlFlow::Continue(source) => view = source,
-            }
-        }
     }
 
     /// `clear()`: removes the objects of the view from their table.
@@ -535,19 +477,6 @@ impl TableView {
         }
     }
 
-    /// `to_json(out, mode)`: a list of the objects.
-    fn to_json(&self, out: &mut OStream, mode: i32) {
-        out.write(b"[");
-        let mut separator: &[u8] = b"";
-        for key in self.keys.iter().filter(|key| *key != NULL_KEY) {
-            out.write(separator);
-            separator = b",";
-            let object = self.table().clusters.get(key); // Throws
-            // SAFETY: the object is valid.
-            unsafe { obj_to_json((&raw const object).cast(), out.as_mut_ptr(), mode) }; // Throws
-        }
-        out.write(b"]");
-    }
 }
 
 // --- C++ names -------------------------------------------------------------------------------------------
@@ -600,11 +529,6 @@ pub extern "C-unwind" fn sync_if_needed(this: &TableView) {
 export!("_ZN5realm9TableView7do_syncEv", fn(this: &TableView) {
     this.do_sync() // Throws
 });
-export!("_ZN5realm9TableView17apply_descriptorsERKNS_18DescriptorOrderingE",
-    fn(this: &TableView, ordering: &DescriptorOrdering) {
-        this.apply_descriptors(ordering) // Throws
-    }
-);
 export!("_ZN5realm9TableView25apply_descriptor_orderingERKNS_18DescriptorOrderingE",
     fn(this: &TableView, ordering: &DescriptorOrdering) {
         this.set_ordering(ordering) // Throws
@@ -618,46 +542,15 @@ export!("_ZN5realm9TableView4sortENS_6ColKeyEb", fn(this: &TableView, column: i6
     // GCC leaves the upper bits of narrow argument registers undefined.
     this.sort_by(column, ascending as u8 != 0) // Throws
 });
-export!("_ZN5realm9TableView8distinctENS_18DistinctDescriptorE", unsafe fn(this: &TableView, columns: *mut u8) {
-    // SAFETY: C++ passes a descriptor that it does not use again.
-    unsafe { this.distinct(columns) } // Throws
-});
 export!("_ZN5realm9TableView8distinctENS_6ColKeyE", fn(this: &TableView, column: i64) {
     this.distinct_by(column) // Throws
 });
-export!("_ZN5realm9TableView5limitENS_15LimitDescriptorE", unsafe fn(this: &TableView, limit: *mut u8) {
-    // SAFETY: C++ passes a descriptor.
-    unsafe { this.limit(limit) } // Throws
-});
-export!("_ZN5realm9TableView6filterENS_16FilterDescriptorE", fn(this: &TableView, filter: &FilterDescriptor) {
-    this.filter(filter) // Throws
-});
-export!("_ZN5realm9TableView12update_queryERKNS_5QueryE", unsafe fn(this: &TableView, query: *const u8) {
-    // SAFETY: C++ passes a query.
-    unsafe { this.update_query(query) } // Throws
-});
-export!("_ZNK5realm9TableView35get_descriptor_ordering_descriptionB5cxx11Ev",
-    unsafe fn(ret: *mut u8, this: &TableView) -> *mut u8 {
-        let TableRef { table, version } = this.table.get();
-        // SAFETY: C++ passes room for the string.
-        unsafe { ordering_get_description(ret, this.ordering.as_ptr(), table, version) } // Throws
-    }
-);
 export!("_ZNK5realm9TableView17is_in_table_orderEv", fn(this: &TableView) -> bool {
     this.is_in_table_order() // Throws
-});
-export!("_ZNK5realm9TableView25depends_on_deleted_objectEv", fn(this: &TableView) -> bool {
-    this.depends_on_deleted_object() // Throws
 });
 export!("_ZN5realm9TableView5clearEv", fn(this: &TableView) {
     this.clear() // Throws
 });
-export!("_ZNK5realm9TableView7to_jsonERSoNS_14JSONOutputModeE",
-    unsafe fn(this: &TableView, out: *mut Ostream, mode: i32) {
-        // SAFETY: C++ passes a stream.
-        this.to_json(unsafe { OStream::from_raw(out) }, mode) // Throws
-    }
-);
 
 /// `TableView::TableView(TableView& src, Transaction* tr, PayloadPolicy)`
 ///
