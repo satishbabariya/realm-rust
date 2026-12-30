@@ -709,6 +709,10 @@ impl<'a> NodeView<'a> {
         }
     }
 
+    pub(crate) fn allocator(self) -> *const u8 {
+        self.alloc
+    }
+
     pub(crate) fn elements(self) -> Elements<'a> {
         Elements::new(self.payload, self.header.width(), self.header.size())
     }
@@ -907,6 +911,44 @@ impl ArrayCell {
         unsafe { crate::array::upper_bound_int(self.as_ptr().0, value) }
     }
 
+    /// `lower_bound_int(value)`: the index of the first element that is not less, in a sorted array.
+    pub(crate) fn lower_bound(&self, value: i64) -> usize {
+        self.array().elements().partition_point(|element| element < value)
+    }
+
+    /// `is_inner_bptree_node()`
+    pub(crate) fn is_inner(&self) -> bool {
+        assert!(self.is_attached());
+        self.array().m_is_inner_bptree_node
+    }
+
+    /// `set_type(type)`
+    pub(crate) fn set_type(&self, r#type: i32) {
+        assert!(self.is_attached());
+        // SAFETY: the array is attached.
+        unsafe { crate::array::set_type(self.as_ptr().0, r#type) } // Throws
+    }
+
+    /// `set_context_flag(value)`
+    pub(crate) fn set_context_flag(&self, value: bool) {
+        self.change(|array| array.set_context_flag(value)) // Throws
+    }
+
+    /// As [`Array::truncate_deep`].
+    pub(crate) fn truncate_deep(&self, len: usize) {
+        self.change(|array| array.truncate_deep(len)) // Throws
+    }
+
+    /// As [`Array::destroy_deep`].
+    pub(crate) fn destroy_deep(&self) {
+        self.change(Array::destroy_deep)
+    }
+
+    /// `Array(alloc)` with the allocator of this one.
+    pub(crate) fn sibling(&self) -> LocalArray<'static> {
+        LocalArray(ArrayCell(UnsafeCell::new(self.array().sibling())), PhantomData)
+    }
+
     /// `write(out, deep, only_if_modified = true)`: writes the node, and with `deep` also those below
     /// it, if they are not in the file already. Returns the ref that it has then.
     ///
@@ -1035,6 +1077,16 @@ impl<'a> LocalArray<'a> {
             Array::construct(array.as_mut_ptr(), alloc);
             LocalArray(ArrayCell(UnsafeCell::new(array.assume_init())), PhantomData)
         }
+    }
+
+    /// The array whose ref is element `ndx` of `parent`, which gets the new one if the node moves.
+    pub(crate) fn attached(parent: &'a ArrayCell, ndx: usize) -> Self {
+        assert!(parent.array().m_has_refs);
+        let r#ref = as_ref(parent.get(ndx)).expect("the element is the ref of a node");
+        let array = Self::with_parent(parent, ndx);
+        // SAFETY: an array of refs has those of nodes in its allocator.
+        unsafe { array.init_from_ref(r#ref) }
+        array
     }
 
     /// An array with the allocator of `parent`, whose ref is to be at `ndx` in that.

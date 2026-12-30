@@ -1,6 +1,9 @@
 // Random operations that damage the memory or the file in C++, but not in the port. So only the port runs this, and
 // the probe has its own simple copy of what must be in the realm. It knows only the public C API.
 //
+// There is an indexed list of strings, and some of the strings are too long for the index. A text has a full-text index, and
+// the start of a word that is searched for can go on where a word in the index ends.
+//
 // First there are lists, dictionaries, links and plain values in properties of type mixed, while objects come and go.
 // Then a migration makes the elements of sets and dictionaries optional. After that objects with links to them are
 // deleted, which makes tombstones for a table with an unused column before the others.
@@ -10,6 +13,7 @@
 
 #include "probe.hpp"
 
+#include <algorithm>
 #include <map>
 #include <sstream>
 
@@ -95,6 +99,9 @@ std::vector<Property> properties(bool nullable)
     }
     for (auto name : MIXED)
         props.push_back({name, RLM_PROPERTY_TYPE_MIXED, RLM_COLLECTION_TYPE_NONE, RLM_PROPERTY_NULLABLE, ""});
+    props.push_back({"tags", RLM_PROPERTY_TYPE_STRING, RLM_COLLECTION_TYPE_LIST, nullable | RLM_PROPERTY_INDEXED, ""});
+    props.push_back({"words", RLM_PROPERTY_TYPE_STRING, RLM_COLLECTION_TYPE_NONE,
+                     RLM_PROPERTY_NULLABLE | RLM_PROPERTY_FULLTEXT_INDEXED, ""});
     props.push_back({"link", RLM_PROPERTY_TYPE_OBJECT, RLM_COLLECTION_TYPE_NONE, RLM_PROPERTY_NULLABLE, "C"});
     return props;
 }
@@ -130,6 +137,7 @@ private:
         /// By the name of the property. The elements of a set are in the order that realm gives them.
         std::map<Text, std::vector<Text>> collections;
         realm_object_key_t link = -1;
+        std::vector<Text> words;
     };
 
     Random m_random;
@@ -232,8 +240,10 @@ private:
             auto v = one_form(m_values.get(p.type));
             if (p.collection_type == RLM_COLLECTION_TYPE_LIST) {
                 auto list = own(realm_get_list(obj, p.key));
-                check(realm_list_insert(list.get(), expected.size(), v), "realm_list_insert");
-                expected.push_back(text_of(v));
+                if ((p.flags & RLM_PROPERTY_INDEXED) && std::count(expected.begin(), expected.end(), text_of(v)) != 0)
+                    continue;
+                if (accepted(p, v, realm_list_insert(list.get(), expected.size(), v)))
+                    expected.push_back(text_of(v));
             }
             else if (p.collection_type == RLM_COLLECTION_TYPE_SET) {
                 auto set = own(realm_get_set(obj, p.key));
@@ -250,6 +260,52 @@ private:
                 check(realm_dictionary_insert(dict.get(), m_values.of(name), v, &at, nullptr), "realm_dictionary_insert");
                 expected.insert(expected.begin() + ptrdiff_t(at), name + "=" + text_of(v));
             }
+        }
+    }
+
+    /// A list never has a string twice, because realm-core adds an object to the index again if it is the last one with
+    /// the string, and later removes only one of the two. The strings are short because a search in realm-core also
+    /// gives an object with another string that starts with the same 4 bytes, if it is the only one.
+    const std::vector<Text> m_tags{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"};
+
+    /// Checks the result of a change of a list. An index cannot have a string with more than 200 bytes.
+    bool accepted(const realm_property_info_t& p, const realm_value_t& v, bool result)
+    {
+        bool expected = !(p.flags & RLM_PROPERTY_INDEXED) || v.type != RLM_TYPE_STRING || v.string.size <= 200;
+        if (result != expected)
+            fail(p.name);
+        realm_clear_last_error();
+        return result;
+    }
+
+    void change_tags()
+    {
+        auto at = any_object();
+        auto col = column("tags");
+        auto& p = *std::find_if(m_props.begin(), m_props.end(), [&](auto& p) { return p.key == col; });
+        auto list = own(realm_get_list(object(at->first).get(), col));
+        check(bool(list), "realm_get_list");
+        auto& tags = at->second.collections["tags"];
+        size_t ndx = m_random.below(tags.size() + 1);
+        auto place = tags.begin() + ptrdiff_t(ndx);
+        auto v = m_random.one_in(3) ? m_values.get(p.type) : m_values.of(m_tags[m_random.below(m_tags.size())]);
+        if (std::count(tags.begin(), tags.end(), text_of(v)) != 0)
+            return;
+        if (place == tags.end() || m_random.one_in(3)) {
+            if (accepted(p, v, realm_list_insert(list.get(), ndx, v)))
+                tags.insert(place, text_of(v));
+        }
+        else if (m_random.one_in(2)) {
+            if (accepted(p, v, realm_list_set(list.get(), ndx, v)))
+                *place = text_of(v);
+        }
+        else if (m_random.one_in(8)) {
+            check(realm_list_clear(list.get()), "realm_list_clear");
+            tags.clear();
+        }
+        else {
+            check(realm_list_erase(list.get(), ndx), "realm_list_erase");
+            tags.erase(place);
         }
     }
 
@@ -352,12 +408,47 @@ private:
         at->second.link = target;
     }
 
+    /// The index has a level for each 4 bytes of a word.
+    const std::vector<Text> m_words{"hel", "help", "helpe", "helped", "helper", "helperha", "helperhand", "help1234", "hold"};
+
+    void set_words()
+    {
+        auto at = any_object();
+        auto& words = at->second.words;
+        words.clear();
+        Text text;
+        for (size_t n = m_random.below(4); n > 0; --n) {
+            words.push_back(m_words[m_random.below(m_words.size())]);
+            text += words.back() + " ";
+        }
+        check(realm_set_value(object(at->first).get(), column("words"), m_values.of(text), false), "realm_set_value");
+    }
+
+    /// The number of objects with a word that starts with a text, which the full-text index gives. There is no search for whole
+    /// words, because realm-core also gives the objects with a shorter word if that ends with a level and the rest is the same.
+    void compare_words()
+    {
+        for (auto& searched : m_words) {
+            auto text = "words TEXT '" + searched + "*'";
+            auto query = own(realm_query_parse(m_realm.get(), m_class, text.c_str(), 0, nullptr));
+            size_t count = 0;
+            check(query && realm_query_count(query.get(), &count), "realm_query_count");
+            auto matches = [&](auto& word) {
+                return word.compare(0, searched.size(), searched) == 0;
+            };
+            auto has_word = [&](auto& e) {
+                return std::any_of(e.second.words.begin(), e.second.words.end(), matches);
+            };
+            check(count == size_t(std::count_if(m_objects.begin(), m_objects.end(), has_word)), text.c_str());
+        }
+    }
+
     void write(size_t operations)
     {
         while (operations > 0) {
             check(realm_begin_write(m_realm.get()), "realm_begin_write");
             for (size_t n = 1 + m_random.below(60); n > 0 && operations > 0; --n, --operations) {
-                size_t what = m_random.below(12);
+                size_t what = m_random.below(17);
                 if (m_objects.empty() || what < 3)
                     create();
                 else if (what < 5)
@@ -366,6 +457,10 @@ private:
                     set_mixed();
                 else if (what < 11)
                     change_collection();
+                else if (what < 14)
+                    change_tags();
+                else if (what < 16)
+                    set_words();
                 else
                     set_link();
             }
@@ -448,9 +543,29 @@ private:
         }
     }
 
+    /// The number of objects with a tag, which the index gives, must be that in the copy.
+    void compare_index()
+    {
+        for (auto& tag : m_tags) {
+            auto v = m_values.of(tag);
+            realm_query_arg_t arg{1, false, &v};
+            auto query = own(realm_query_parse(m_realm.get(), m_class, "ANY tags == $0", 1, &arg));
+            size_t count = 0;
+            check(query && realm_query_count(query.get(), &count), "realm_query_count");
+            auto has_tag = [&](auto& e) {
+                auto tags = e.second.collections.find("tags");
+                return tags != e.second.collections.end() &&
+                       std::count(tags->second.begin(), tags->second.end(), "s" + tag) != 0;
+            };
+            check(count == size_t(std::count_if(m_objects.begin(), m_objects.end(), has_tag)), "count of a tag");
+        }
+    }
+
     /// Compares all that is in the realm with the copy.
     void compare()
     {
+        compare_index();
+        compare_words();
         size_t count = 0;
         check(realm_get_num_objects(m_realm.get(), m_class, &count) && count == m_objects.size(), "number of objects");
         for (auto& [key, expected] : m_objects) {

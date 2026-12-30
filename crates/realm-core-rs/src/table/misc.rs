@@ -38,11 +38,8 @@ pub extern "C" fn fully_detach(t: &Table) {
     t.opposite_table.detach();
     t.opposite_column.detach();
     // m_index_accessors.clear()
-    for index in t.index_accessors.iter() {
-        // SAFETY: the table owns the index, and no longer has it after this.
-        unsafe { Index::delete(index) }
-    }
-    t.index_accessors.clear();
+    // SAFETY: a table that is not attached has no use for them.
+    unsafe { t.delete_indexes() }
 }
 
 /// `static ref_type Table::create_empty_table(Allocator&, TableKey)`

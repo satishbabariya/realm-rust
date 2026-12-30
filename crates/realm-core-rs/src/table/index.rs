@@ -8,7 +8,7 @@ use super::misc::{text, throw_illegal_operation};
 use super::*;
 use crate::cluster_tree::{FieldValue, Step};
 use crate::error_codes::code::InvalidProperty;
-use crate::index_string::ClusterColumn;
+use crate::index_string::{ClusterColumn, StringIndex};
 use crate::throw::{throw, Class};
 use crate::types::Mixed;
 
@@ -21,7 +21,7 @@ impl Table {
     /// `ClusterColumn(&m_clusters, col_key, type)`
     fn index_column(&self, col_key: i64, fulltext: bool) -> ClusterColumn {
         // SAFETY: the tree is that of this table, which owns the indexes.
-        unsafe { ClusterColumn::new(self.clusters.as_ptr(), col_key, fulltext) }
+        unsafe { ClusterColumn::new(&self.clusters, col_key, fulltext) }
     }
 }
 
@@ -33,7 +33,7 @@ pub fn refresh_index_accessors(t: &Table) {
         let index_ref = t.index_refs.get_ref(col_ndx);
         if index_ref == 0 {
             // SAFETY: null is always valid, and the column has no index.
-            unsafe { t.set_index(col_ndx, null_mut()) }
+            unsafe { t.set_index(col_ndx, None) }
             continue;
         }
         let col_key = t.leaf_ndx2colkey(col_ndx);
@@ -42,12 +42,8 @@ pub fn refresh_index_accessors(t: &Table) {
         if let Some(index) = t.index(col_ndx) {
             index.refresh(column);
         } else {
-            let parent = t.index_refs.as_array_parent();
-            // SAFETY: the array of refs has that of the index.
-            unsafe {
-                let index = Index::attach(index_ref, parent, col_ndx, column, t.allocator()); // Throws
-                t.set_index(col_ndx, index);
-            }
+            // SAFETY: the array of refs has that of the index, and stays in the table. There is no old index.
+            unsafe { t.set_index(col_ndx, Some(StringIndex::attach(column, &t.index_refs, col_ndx))) } // Throws
         }
     }
 }
@@ -174,10 +170,11 @@ pub fn do_add_search_index(t: &Table, col_key: i64, index_type: i32) {
     let column = t.index_column(col_key, index_type == INDEX_FULLTEXT);
     // SAFETY: the table owns the new index. The array of refs gets its ref, and is in the table.
     let index_ref = unsafe {
-        t.set_index(col_ndx, Index::create(column, t.allocator())); // Throws
-        let index = t.index(col_ndx).unwrap();
-        index.set_parent(t.index_refs.as_array_parent(), col_ndx);
-        index.node_ref()
+        let index = StringIndex::create(column, t.allocator()); // Throws
+        index.set_parent(&t.index_refs, col_ndx);
+        let index_ref = index.node_ref();
+        t.set_index(col_ndx, Some(index));
+        index_ref
     };
     t.index_refs.set(col_ndx, index_ref as i64); // Throws
     populate_search_index(t, col_key); // Throws
@@ -227,7 +224,7 @@ pub fn remove_search_index(t: &Table, col_key: i64) {
     let Some(index) = t.index(col_ndx) else { return };
     index.destroy();
     // SAFETY: null is always valid. The nodes of the old index are gone.
-    unsafe { t.set_index(col_ndx, null_mut()) }
+    unsafe { t.set_index(col_ndx, None) }
     t.index_refs.set(col_ndx, 0); // Throws
     t.set_column_attr(col_key, t.column_attr(col_key) & !(ATTR_INDEXED | ATTR_FULLTEXT_INDEXED)); // Throws
 }
@@ -261,14 +258,8 @@ impl Table {
     }
 }
 
-/// `SearchIndex* Table::get_search_index(ColKey) const noexcept`
-pub fn get_search_index(t: &Table, col_key: i64) -> *mut u8 {
+/// `Table::get_search_index(ColKey)`. Throws if the table does not have the column.
+pub(crate) fn get_search_index(t: &Table, col_key: i64) -> Option<&StringIndex> {
     t.check_column(col_key); // Throws
-    t.index_accessors.at(col_index(col_key)).cast()
-}
-
-/// `StringIndex* Table::get_string_index(ColKey) const noexcept`: the
-/// `dynamic_cast` always succeeds (every accessor is a `StringIndex`).
-pub fn get_string_index(t: &Table, col_key: i64) -> *mut u8 {
-    get_search_index(t, col_key) // Throws
+    t.index(col_index(col_key))
 }

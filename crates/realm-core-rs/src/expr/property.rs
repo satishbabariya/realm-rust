@@ -1,7 +1,6 @@
 //! `ObjPropertyBase` and `ObjPropertyExpr<T>`: a property of the objects of a table, maybe of linked objects.
 
 use super::*;
-use crate::libstdcxx::StdVec;
 use crate::table::Table;
 use crate::types::data_type as dt;
 
@@ -64,11 +63,7 @@ impl Prop {
         } else {
             let index = target.index(crate::obj::col_idx(self.column) as usize).expect("the column has an index");
             let value = if value.is_null() { Mixed::NULL } else { reinterpret(&value, data_type) };
-            let mut keys = StdVec::EMPTY;
-            // SAFETY: a text in the value is that of the query, which is alive.
-            unsafe { index.find_all(&mut keys, value, false) }; // Throws
-            result.extend_from_slice(keys.as_slice());
-            keys.free();
+            result = index.find_all(&value, false); // Throws
         }
         result.into_iter().flat_map(|key| self.link_map.origin_objkeys(key, 0)).collect()
     }
