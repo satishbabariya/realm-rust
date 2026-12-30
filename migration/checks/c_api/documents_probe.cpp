@@ -688,6 +688,8 @@ struct Driver {
         if (in_memory)
             check(realm_convert_with_path(realm.get(), path.c_str(), {nullptr, 0}, false), "realm_convert_with_path");
         close();
+        if (versions[1] != 0)
+            dump_file(files[1].c_str());
         realm_delete_files(files[1].c_str(), nullptr);
         if (in_memory)
             realm_delete_files(files[0].c_str(), nullptr);
