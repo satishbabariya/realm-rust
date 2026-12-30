@@ -276,7 +276,7 @@ impl Schema {
 
 /// `SchemaSubsetMode`: whether what is in the file and not in the schema of the user is reported.
 #[derive(Clone, Copy)]
-pub(super) struct SubsetMode(pub(super) u8);
+pub(crate) struct SubsetMode(pub(crate) u8);
 
 impl SubsetMode {
     pub(super) const STRICT: Self = SubsetMode(0);

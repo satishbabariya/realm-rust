@@ -21,4 +21,3 @@
     .weak _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE10_M_disposeEv
     .weak _ZTI27realm_thread_safe_reference
     .weak _ZTIN5realm5c_api5WrapCE
-    .weak _ZTV12shared_realm

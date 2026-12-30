@@ -105,36 +105,4 @@ _ZTIN5realm4util14UniqueFunctionIFvvEE4ImplE:
 _ZTSN5realm4util14UniqueFunctionIFvvEE4ImplE:
     .ascii "\116\065\162\145\141\154\155\064\165\164\151\154\061\064\125\156\151\161\165\145\106\165\156\143\164\151\157\156\111\106\166\166\105\105\064\111\155\160\154\105\000"
 
-// The two lambdas of async_request_write_mutex (local types).
-    .section .rodata.realm_rs_rc_arw_names,"a"
-realm_rs_rc_arw_ts:
-    .asciz "*N5realm4util14UniqueFunctionIFvvEE12SpecificImplIZNS_5_impl16RealmCoordinator25async_request_write_mutexERNS_5RealmEEUlvE_EE"
-realm_rs_rc_arw2_ts:
-    .asciz "*N5realm4util14UniqueFunctionIFvvEE12SpecificImplIZZNS_5_impl16RealmCoordinator25async_request_write_mutexERNS_5RealmEENUlvE_clEvEUlvE_EE"
-    .section .data.rel.ro.realm_rs_rc_arw_rtti,"aw"
-    .p2align 3
-realm_rs_rc_arw_ti:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad realm_rs_rc_arw_ts
-    .quad _ZTIN5realm4util14UniqueFunctionIFvvEE4ImplE
-    .globl realm_rs_rc_arw_vtable
-    .hidden realm_rs_rc_arw_vtable
-realm_rs_rc_arw_vtable:
-    .quad 0
-    .quad realm_rs_rc_arw_ti
-    .quad realm_rs_rc_arw_d1
-    .quad realm_rs_rc_arw_d0
-    .quad realm_rs_rc_arw_call
-realm_rs_rc_arw2_ti:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad realm_rs_rc_arw2_ts
-    .quad _ZTIN5realm4util14UniqueFunctionIFvvEE4ImplE
-    .globl realm_rs_rc_arw2_vtable
-    .hidden realm_rs_rc_arw2_vtable
-realm_rs_rc_arw2_vtable:
-    .quad 0
-    .quad realm_rs_rc_arw2_ti
-    .quad realm_rs_rc_arw2_d1
-    .quad realm_rs_rc_arw2_d0
-    .quad realm_rs_rc_arw2_call
     .text

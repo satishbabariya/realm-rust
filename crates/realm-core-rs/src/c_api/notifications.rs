@@ -6,18 +6,14 @@
 
 use core::ffi::{c_char, c_void, CStr};
 use core::mem::MaybeUninit;
-use core::ptr::null;
 use std::sync::Arc;
 
 use super::collection::{put, CollectionHandle};
 use super::conversion::{to_capi, RealmValue};
-use super::handles::{
-    realm_rs_h_wrapc_clone, realm_rs_h_wrapc_equals, realm_rs_h_wrapc_get_tsr, realm_rs_h_wrapc_is_frozen, RealmHandle,
-    ResultsHandle, WrapC, TI_WRAPC, WRAPC_COOKIE,
-};
+use super::handle::{handle_clone, handle_content, Content, Handle};
+use super::handles::{realm_rs_h_wrapc_clone, RealmHandle, ResultsHandle};
 use super::object::ObjectHandle;
 use super::wrap_err;
-use crate::abi::vtable::{address_point, si_class_type_info, Slot};
 use crate::object_store::collection::{Dictionary, List, Set};
 use crate::object_store::collection_change_builder::{CollectionChangeSet, Move};
 use crate::object_store::collection_notifier::{Callback, NotificationToken};
@@ -31,63 +27,6 @@ use crate::types::{Mixed, StringData};
 // ---------------------------------------------------------------------------
 // The handles
 // ---------------------------------------------------------------------------
-
-/// A handle that only this file uses. The caller has its address. `realm_release()` and the other functions for all
-/// kinds of handles call its virtual functions, so it starts with a vptr as the C++ class did.
-#[repr(C)]
-pub(crate) struct Handle<T> {
-    base: WrapC,
-    value: T,
-}
-
-/// What a [`Handle`] can have.
-pub(crate) trait Content: 'static {
-    const VTABLE: &'static [Slot; 8];
-}
-
-impl<T: Content> Handle<T> {
-    fn new(value: T) -> Self {
-        Handle { base: WrapC { vptr: address_point(T::VTABLE), cookie: WRAPC_COOKIE }, value }
-    }
-}
-
-/// The destructor that keeps the memory.
-///
-/// # Safety
-/// `this` must be a handle, which is not used again.
-unsafe extern "C-unwind" fn handle_drop<T>(this: *mut Handle<T>) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
-extern "C-unwind" fn handle_delete<T>(this: Box<Handle<T>>) {
-    drop(this);
-}
-
-extern "C-unwind" fn handle_clone<T: Content + Clone>(this: &Handle<T>) -> Box<Handle<T>> {
-    Box::new(Handle::new(this.value.clone()))
-}
-
-macro_rules! handle_content {
-    ($type:ty, $name:literal, $clone:expr) => {
-        impl Content for $type {
-            const VTABLE: &'static [Slot; 8] = {
-                static TYPE_INFO: [Slot; 3] = si_class_type_info($name, &raw const TI_WRAPC);
-                static VTABLE: [Slot; 8] = [
-                    Slot::new(null()),
-                    Slot::new((&raw const TYPE_INFO).cast()),
-                    Slot::new(handle_drop::<$type> as *const u8),
-                    Slot::new(handle_delete::<$type> as *const u8),
-                    Slot::new($clone as *const u8),
-                    Slot::new(realm_rs_h_wrapc_is_frozen as *const u8),
-                    Slot::new(realm_rs_h_wrapc_equals as *const u8),
-                    Slot::new(realm_rs_h_wrapc_get_tsr as *const u8),
-                ];
-                &VTABLE
-            };
-        }
-    };
-}
 
 /// The changes of one object. The deletions have an element if it was deleted.
 #[derive(Clone)]

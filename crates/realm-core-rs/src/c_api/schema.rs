@@ -7,10 +7,12 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::ffi::{c_char, CStr};
+use std::ffi::CString;
 use core::mem::{offset_of, size_of, MaybeUninit};
 use core::ptr::{null, null_mut};
 
 use super::collection::put;
+use super::config::ConfigHandle;
 use super::conversion::{conversion_terminate, schema_for_table, RealmValue};
 use super::handles::{
     realm_rs_h_wrapc_get_tsr, realm_rs_h_wrapc_is_frozen, RealmHandle, WrapC, TI_WRAPC, WRAPC_COOKIE,
@@ -23,9 +25,9 @@ use crate::group::Group;
 use crate::object_store::object_schema::{ObjectSchema, Property, PropertyType};
 use crate::object_store::object_store::{class_name, schema_version, verify_valid};
 use crate::object_store::schema::Schema;
-use crate::object_store::shared_realm::{self as R, schema_of, StdFunction, R_SCHEMA_VERSION};
+use crate::object_store::shared_realm::{self as R, schema_of, RealmConfig, R_SCHEMA_VERSION};
 use crate::query::inline::rd;
-use crate::serializer::{s_bytes, s_copy_assign};
+use crate::shared_ptr::SharedPtr;
 use crate::throw::{throw_format, Class};
 
 // realm_property_type_e
@@ -228,8 +230,7 @@ unsafe fn array<'a, T>(items: *const T, len: usize) -> &'a [T] {
 unsafe fn property_from_capi(info: &PropertyInfo) -> Property {
     let has = |flag| info.flags & flag != 0;
     let Some((_, base)) = PROPERTY_TYPES.iter().find(|(number, _)| *number == info.ty) else {
-        // SAFETY: the text ends with a NUL.
-        unsafe { conversion_terminate(b"Unsupported property type\0", 394) }
+        conversion_terminate(c"Unsupported property type", 394)
     };
     let collection = match info.collection_type {
         RLM_COLLECTION_TYPE_LIST => PropertyType::ARRAY,
@@ -257,8 +258,7 @@ unsafe fn property_from_capi(info: &PropertyInfo) -> Property {
 fn property_to_capi(property: &Property) -> PropertyInfo {
     let ty = property.property_type;
     let Some((number, _)) = PROPERTY_TYPES.iter().find(|(_, base)| ty.is(*base)) else {
-        // SAFETY: the text ends with a NUL.
-        unsafe { conversion_terminate(b"Unsupported property type\0", 361) }
+        conversion_terminate(c"Unsupported property type", 361)
     };
     let flags = [
         (property.is_indexed, RLM_PROPERTY_INDEXED),
@@ -289,9 +289,8 @@ fn property_to_capi(property: &Property) -> PropertyInfo {
 /// `realm_class_info_t to_capi(const ObjectSchema&)`
 fn class_to_capi(class: &ObjectSchema) -> ClassInfo {
     if class.table_type > 2 {
-        let message = format!("Invalid table type: {}\0", class.table_type).leak();
-        // SAFETY: the text ends with a NUL.
-        unsafe { conversion_terminate(message.as_bytes(), 501) }
+        let message = CString::new(format!("Invalid table type: {}", class.table_type)).unwrap_or_default();
+        conversion_terminate(&message, 501)
     }
     ClassInfo {
         name: class.name.as_ptr().cast(),
@@ -329,13 +328,13 @@ fn put_found<T, U>(found: Option<&T>, to_capi: fn(&T) -> U, out_found: Option<&m
 /// The schema of the realm of a handle.
 fn realm_schema(realm: &RealmHandle) -> &Schema {
     // SAFETY: the realm of a handle is alive. The entry points do not change its schema while they read it.
-    unsafe { schema_of(realm.realm) }
+    unsafe { schema_of(realm.get()) }
 }
 
 /// The class with this key. Throws if there is none.
 fn class_of(realm: &RealmHandle, key: u32) -> &ObjectSchema {
     // SAFETY: as above.
-    unsafe { schema_for_table(realm.realm, key) } // Throws
+    unsafe { schema_for_table(realm.get(), key) } // Throws
 }
 
 fn all_properties(class: &ObjectSchema) -> impl ExactSizeIterator<Item = &Property> {
@@ -394,54 +393,21 @@ pub(crate) extern "C-unwind" fn realm_get_schema(realm: &RealmHandle) -> Option<
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_get_schema_version(realm: &RealmHandle) -> u64 {
     // SAFETY: the realm of a handle is alive.
-    unsafe { rd(realm.realm, R_SCHEMA_VERSION) }
+    unsafe { rd(realm.get(), R_SCHEMA_VERSION) }
 }
 
-/// `uint64_t realm_get_persisted_schema_version(const realm_config_t*)`: a
-/// default `RealmConfig` with the path and key copied, opened through a
-/// by-value copy. Not wrapped: errors propagate to the caller.
-///
-/// # Safety
-/// `config` is a live `realm_config_t`.
+/// `uint64_t realm_get_persisted_schema_version(const realm_config_t*)`: opens the realm with only the path and the key
+/// of the config.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_get_persisted_schema_version(config: *const u8) -> u64 {
-    let src = config.wrapping_add(0x10);
-    let mut conf = super::realm::StackConfig::new();
-    let c = conf.ptr();
-    // SAFETY: `c` is a zeroed config buffer; `RealmConfig()`, whose schema
-    // version is already `NotVersioned`.
-    unsafe { super::realm::default_config(c) };
-    conf.live = true;
-    // SAFETY: both configs are live; `config` is not this config.
-    unsafe {
-        s_copy_assign(c.add(R::C_PATH), s_bytes(src.add(R::C_PATH)));
-        let key = src.add(R::C_ENC_KEY);
-        let (b, e): (*const u8, *const u8) = (rd(key, 0), rd(key, 8));
-        super::realm::char_vector_assign_fresh(c.add(R::C_ENC_KEY), b, e as usize - b as usize);
-    }
-    let mut realm: [*mut u8; 2] = [null_mut(); 2];
-    {
-        let mut copy = super::realm::StackConfig::new();
-        // SAFETY: `conf` is live; the copy is the by-value argument.
-        unsafe { R::realm_config_copy_c1(copy.ptr(), c) };
-        copy.live = true;
-        // SAFETY: the copy is a live config, moved from by the callee.
-        unsafe { R::get_shared_realm(&mut realm, copy.ptr()) };
-    }
-    let guard = OwnedRealm(realm);
+pub(crate) extern "C-unwind" fn realm_get_persisted_schema_version(config: &ConfigHandle) -> u64 {
+    let RealmConfig { path, encryption_key, .. } = config.config.clone();
+    let mut realm = [null_mut(); 2];
+    // SAFETY: the function makes a `shared_ptr` there.
+    unsafe { R::get_shared_realm(&mut realm, RealmConfig { path, encryption_key, ..RealmConfig::default() }) }; // Throws
+    // SAFETY: the reference is that of `realm`.
+    let realm = unsafe { SharedPtr::from_raw(realm) };
     // SAFETY: the realm is open.
-    schema_version(unsafe { Group::at(R::read_group(guard.0[0])) })
-}
-
-/// A `shared_ptr<Realm>` released on scope exit.
-struct OwnedRealm([*mut u8; 2]);
-impl Drop for OwnedRealm {
-    fn drop(&mut self) {
-        if !self.0[1].is_null() {
-            // SAFETY: this object holds one reference.
-            unsafe { crate::db::sp_release(self.0[1]) }
-        }
-    }
+    schema_version(unsafe { Group::at(R::read_group(realm.get())) })
 }
 
 /// `bool realm_schema_validate(const realm_schema_t*, uint64_t validation_mode)`
@@ -457,9 +423,9 @@ pub(crate) extern "C-unwind" fn realm_schema_validate(schema: &SchemaHandle, val
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_update_schema(realm: &RealmHandle, schema: &SchemaHandle) -> bool {
     wrap_err(|| {
-        let (schema, none) = (schema.schema().clone(), StdFunction::empty());
+        let schema = schema.schema().clone();
         // SAFETY: the realm of a handle is alive.
-        unsafe { R::update_schema(realm.realm, schema, 0, &none, &none, false) }; // Throws
+        unsafe { R::update_schema(realm.get(), schema, 0, None, None, false) }; // Throws
         true
     })
 }
@@ -480,7 +446,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_schema_rename_property(
         // SAFETY: same contract.
         let [class, old_name, new_name] = [object_type, old_name, new_name].map(|name| unsafe { text(name) }.unwrap_or_default());
         // SAFETY: the realm of a handle is alive.
-        unsafe { R::rename_property(realm.realm, &mut schema.schema().clone(), class, old_name, new_name) }; // Throws
+        unsafe { R::rename_property(realm.get(), &mut schema.schema().clone(), class, old_name, new_name) }; // Throws
         true
     })
 }
@@ -602,7 +568,7 @@ pub(crate) extern "C-unwind" fn realm_get_property(
         let class = class_of(realm, class_key); // Throws
         let Some(property) = class.properties().find(|property| property.column_key == key) else {
             // SAFETY: the realm of a handle is alive.
-            let class = class_name(unsafe { Group::at(R::read_group(realm.realm)) }, class_key); // Throws
+            let class = class_name(unsafe { Group::at(R::read_group(realm.get())) }, class_key); // Throws
             let format = c"Invalid property for object type: %1";
             throw_format(Class::InvalidColumnKey, code::InvalidProperty, format, &[p_bytes(&class)])
         };
