@@ -11,7 +11,6 @@
 mod dump;
 mod erase;
 mod field_values;
-pub(crate) mod leaf;
 
 use core::cell::Cell;
 use core::mem::offset_of;

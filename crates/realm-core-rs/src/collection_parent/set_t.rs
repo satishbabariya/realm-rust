@@ -9,9 +9,9 @@
 use super::elem::{BinE, Bool, Dec, OidE, OptBoolE, OptF32E, OptF64E, OptI64E, OptOidE, OptUuidE, StrE, TsE, UuidE};
 use super::elem::{F32, F64, I64};
 use super::{COL_ATTR_SET, M};
-use crate::bpt::{Bpt, Tree};
+use crate::btree::{BTree, Element};
 use crate::collection::base::{Aggregate, CollectionBase, CollectionBaseImpl, CollectionType, SetBase, TreeCell, UpdateStatus};
-use crate::collection::{do_init_from_parent, out_of_bounds};
+use crate::collection::out_of_bounds;
 use crate::dictionary::json::LinkPrinter;
 use crate::error_codes::code;
 use crate::lst::{LstE};
@@ -28,7 +28,7 @@ pub(crate) struct Pair {
 }
 
 /// An element type of sets. The defaults are for a type without links.
-pub(crate) trait SetElem: Bpt + 'static {
+pub(crate) trait SetElem: Element + 'static {
     /// `check_column_type<T>(col)`. The null key is allowed.
     fn check_column_type(col: i64);
 
@@ -68,7 +68,7 @@ without_links!(OptI64E, OptBoolE, OptF32E, OptF64E, OptOidE, OptUuidE);
 ///
 /// A string or binary value from the set points into the file, so its data is readable until the
 /// set changes. The set must stay in place from when it is used first.
-pub(crate) struct Set<E: Bpt> {
+pub(crate) struct Set<E: Element> {
     pub(crate) base: CollectionBaseImpl,
     tree: TreeCell<E>,
 }
@@ -107,13 +107,8 @@ impl<E: SetElem> Set<E> {
         Set { base: self.base.copy(), tree: TreeCell::new() }
     }
 
-    /// `m_tree.get()`
-    pub(crate) fn tree_ptr(&self) -> *mut u8 {
-        self.tree.as_ptr()
-    }
-
     /// `*m_tree`
-    pub(crate) fn tree(&self) -> Tree<'_, E> {
+    pub(crate) fn tree(&self) -> &BTree<E> {
         self.tree.get()
     }
 
@@ -122,7 +117,7 @@ impl<E: SetElem> Set<E> {
         // Throws
         match self.base.update_status() {
             UpdateStatus::Detached => {
-                self.tree.reset();
+                self.tree.detach();
                 UpdateStatus::Detached
             }
             UpdateStatus::NoChange if self.tree.is_attached() => UpdateStatus::NoChange,
@@ -140,14 +135,12 @@ impl<E: SetElem> Set<E> {
     /// `init_from_parent(allow_create)`
     pub(crate) fn init_from_parent(&self, allow_create: bool) -> UpdateStatus {
         self.base.update_content_version();
-        self.tree.ensure(&self.base); // Throws
-        let r#ref = self.base.collection_ref(); // Throws
-        // SAFETY: the ref is 0 or that of a tree of this type.
-        unsafe { do_init_from_parent(self.tree.tree_ref(), r#ref, allow_create) } // Throws
+        // SAFETY: the ref is that of a set of this type, which stays in its place while it is used.
+        unsafe { self.tree.init(&self.base, allow_create) } // Throws
     }
 
     /// The tree, or `None` if the set is detached.
-    fn updated_tree(&self) -> Option<Tree<'_, E>> {
+    fn updated_tree(&self) -> Option<&BTree<E>> {
         // Throws
         (self.update_if_needed() != UpdateStatus::Detached).then(|| self.tree())
     }
@@ -157,7 +150,7 @@ impl<E: SetElem> Set<E> {
 impl<E: SetElem> Set<E> {
     /// `size()`
     pub(crate) fn len(&self) -> usize {
-        self.updated_tree().map_or(0, Tree::len) // Throws
+        self.updated_tree().map_or(0, BTree::len) // Throws
     }
 
     /// `get(ndx)`

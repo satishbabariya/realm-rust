@@ -12,15 +12,13 @@
 use core::cell::Cell;
 use core::ptr::null;
 
-mod column;
-
 use crate::abi::layout as L;
-use crate::bplustree::{base_create, base_init_from_ref};
+use crate::btree::BTree;
+use crate::collection_parent::elem::BinE;
 use crate::column_binary::BinaryIterator;
 use crate::db::Db;
 use crate::group::Group;
 use crate::types::StringData;
-use column::ColumnBox;
 
 pub(crate) const SCHEMA_VERSION: i32 = 1;
 
@@ -34,7 +32,7 @@ pub(crate) struct History {
     alloc: Cell<*const u8>,
     base_version: Cell<u64>,
     len: Cell<usize>,
-    changesets: Cell<Option<ColumnBox>>,
+    changesets: Cell<Option<BTree<BinE>>>,
 }
 
 impl History {
@@ -81,7 +79,7 @@ impl History {
     }
 
     /// The column, which must not be replaced while the result is in use.
-    fn changesets(&self) -> Option<&ColumnBox> {
+    fn changesets(&self) -> Option<&BTree<BinE>> {
         // SAFETY: no caller replaces the column while it uses this.
         unsafe { (*self.changesets.as_ptr()).as_ref() }
     }
@@ -89,7 +87,7 @@ impl History {
     /// Makes a column whose parent is the group, if there is one.
     fn new_column(&self) {
         // SAFETY: the allocator outlives this.
-        let column = unsafe { ColumnBox::new(self.alloc.get()) }; // Throws
+        let column = unsafe { BTree::new(self.alloc.get()) };
         self.changesets.set(Some(column));
     }
 
@@ -97,7 +95,7 @@ impl History {
     fn adopt_column(&self) {
         if let (Some(group), Some(column)) = (self.group(), self.changesets()) {
             // SAFETY: a history is only used while its group is valid.
-            unsafe { group.set_history_parent(column.tree_ref()) }
+            unsafe { group.set_history_parent(column) }
         }
     }
 
@@ -116,9 +114,9 @@ impl History {
             self.new_column(); // Throws
             self.adopt_column();
         }
-        let column = self.changesets().expect("there is one now").tree_ref();
+        let column = self.changesets().expect("there is one now");
         // SAFETY: same contract.
-        unsafe { base_init_from_ref(column, r#ref) }; // Throws
+        unsafe { column.init_from_ref(r#ref) }; // Throws
         self.len.set(column.len());
         self.base_version.set(version.wrapping_sub(column.len() as u64));
     }
@@ -148,11 +146,11 @@ impl History {
             let group = self.group().expect("a history in a write transaction has a group");
             group.prepare_top_for_history(L::Replication_hist_InRealm, SCHEMA_VERSION, 0); // Throws
             self.adopt_column();
-            base_create(self.changesets().expect("there is one now").tree_ref()); // Throws
+            self.changesets().expect("there is one now").create(); // Throws
         }
-        let column = self.changesets().expect("there is one now").tree();
+        let column = self.changesets().expect("there is one now");
         // SAFETY: the changeset is readable, and not in the column.
-        unsafe { column.insert(column.len(), StringData::of(changeset)) }; // Throws
+        unsafe { column.push(StringData::of(changeset)) }; // Throws
         self.len.set(self.len.get() + 1);
         self.base_version.get().wrapping_add(self.len.get() as u64)
     }
@@ -166,7 +164,7 @@ impl History {
         let first = begin.wrapping_sub(self.base_version.get()) as usize;
         for (ndx, iterator) in (first..).zip(buffer) {
             // SAFETY: same contract. The column has this changeset.
-            *iterator = unsafe { BinaryIterator::new(column.tree(), ndx) };
+            *iterator = unsafe { BinaryIterator::new(column, ndx) };
         }
     }
 
@@ -179,7 +177,7 @@ impl History {
         if len == 0 {
             return;
         }
-        let column = self.changesets().expect("the history has this version").tree();
+        let column = self.changesets().expect("the history has this version");
         for _ in 0..len {
             column.erase(0); // Throws
         }

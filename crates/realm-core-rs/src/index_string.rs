@@ -51,9 +51,10 @@ use core::mem::{offset_of, ManuallyDrop};
 use crate::abi::array::{construct_array_at, header_at, translate, ArrayPtr, HEADER_SIZE};
 use crate::abi::layout as L;
 use crate::array::{ensure_minimum_width, set_type as array_set_type};
+use crate::btree::BTree;
+use crate::collection_parent::elem::I64;
 use crate::cxx::{operator_delete, operator_new};
 use crate::format::{Elements, Header};
-use crate::int_tree::BTree;
 use crate::types::{Mixed, StringData};
 
 pub use column::ClusterColumn;
@@ -303,38 +304,8 @@ fn object_slot(key: i64) -> i64 {
     (key << 1) | 1
 }
 
-/// A list of object keys: an `IntegerColumn` that is attached. It is not owned.
-struct KeyList(ManuallyDrop<BTree>);
-
-impl KeyList {
-    /// # Safety
-    /// `tree` must be an attached tree, which outlives this.
-    unsafe fn new(tree: *const u8) -> Self {
-        // SAFETY: same contract.
-        KeyList(ManuallyDrop::new(unsafe { BTree::from_raw(tree.cast_mut()) }))
-    }
-
-    fn len(&self) -> usize {
-        // SAFETY: the tree is attached.
-        unsafe { self.0.size() }
-    }
-
-    fn get(&self, ndx: usize) -> i64 {
-        assert!(ndx < self.len());
-        // SAFETY: the tree is attached, and has this element.
-        unsafe { self.0.get(ndx) }
-    }
-
-    fn iter(&self) -> impl Iterator<Item = i64> + '_ {
-        (0..self.len()).map(|ndx| self.get(ndx))
-    }
-
-    fn get_ref(&self) -> usize {
-        // SAFETY: the tree is attached.
-        unsafe { self.0.get_ref() }
-    }
-
-}
+/// A list of object keys, which is attached.
+type KeyList = BTree<I64>;
 
 /// `Array a(alloc);` on the Rust stack.
 macro_rules! local_array {
@@ -344,17 +315,6 @@ macro_rules! local_array {
     };
 }
 pub(crate) use local_array;
-
-/// `IntegerColumn name(alloc, ref);`, built in place. `$name` is the `BTree` handle, which
-/// destroys it at the end of the scope.
-macro_rules! int_col {
-    ($name:ident, $alloc:expr, $ref:expr) => {
-        let mut buf = core::mem::MaybeUninit::uninit();
-        let $name = crate::int_tree::BTree::construct(&mut buf, $alloc);
-        $name.init_from_ref($ref);
-    };
-}
-pub(crate) use int_col;
 
 /// `get_child(parent, child_ref_ndx, child)`
 ///

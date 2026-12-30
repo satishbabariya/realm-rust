@@ -71,6 +71,11 @@ impl Timestamps {
         self.nanoseconds_mut().remove(ndx); // Throws
     }
 
+    pub(crate) fn clear(&mut self) {
+        self.seconds_mut().clear(); // Throws
+        self.nanoseconds_mut().truncate(0); // Throws
+    }
+
     pub(crate) fn move_to(&mut self, dst: &mut Self, ndx: usize) {
         self.seconds_mut().move_to(&mut dst.seconds_mut(), ndx); // Throws
         self.nanoseconds_mut().move_to(&mut dst.nanoseconds_mut(), ndx); // Throws
@@ -81,6 +86,14 @@ impl Timestamps {
         let seconds = self.seconds.get(ndx)?;
         let nanoseconds = || self.nanoseconds.get(ndx).cmp(&value.nanoseconds.into());
         Some(seconds.cmp(&value.seconds).then_with(nanoseconds))
+    }
+
+    /// The first element of `range` that is `value`.
+    pub(crate) fn find(&self, value: Option<Timestamp>, mut range: Range<usize>) -> Option<usize> {
+        range.find(|&ndx| match value {
+            Some(value) => self.cmp(ndx, value) == Some(Ordering::Equal),
+            None => self.seconds.get(ndx).is_none(),
+        })
     }
 
     /// The first element of `range` between `from` and `to`.

@@ -66,8 +66,7 @@ impl LnkSet {
     }
 
     fn update_unresolved(&self) {
-        // SAFETY: the tree is null or of this type.
-        unsafe { self.unresolved.update(self.set.tree_ptr()) } // Throws
+        self.unresolved.update(self.set.tree()) // Throws
     }
 
     /// Runs `f` with `*get_target_table()`.
@@ -125,8 +124,7 @@ impl LnkSet {
     pub(crate) fn remove_all_target_rows(&self) {
         // Throws
         if self.set.update_if_needed() != UpdateStatus::Detached {
-            // SAFETY: the tree is one of keys.
-            self.with_target_table(|table| unsafe { batch_erase_rows(table, self.set.tree_ptr()) }) // Throws
+            self.with_target_table(|table| batch_erase_rows(table, self.set.tree())) // Throws
         }
     }
 }

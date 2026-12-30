@@ -110,12 +110,8 @@ impl Value {
             return;
         }
         let text = value.get_string();
-        let bytes: std::sync::Arc<[u8]> = if text.data.is_null() {
-            std::sync::Arc::new([])
-        } else {
-            // SAFETY: the caller makes sure that the text is readable.
-            unsafe { text.as_bytes() }.unwrap_or_default().into()
-        };
+        // SAFETY: the caller makes sure that the text is readable.
+        let bytes: std::sync::Arc<[u8]> = unsafe { text.as_bytes() }.unwrap_or_default().into();
         self.values.set(i, Mixed::new(value.data_type(), [bytes.as_ptr() as u64, bytes.len() as u64]));
         self.buffers.push(bytes);
     }

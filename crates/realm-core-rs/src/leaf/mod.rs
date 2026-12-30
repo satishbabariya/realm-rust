@@ -8,14 +8,14 @@ mod backlinks;
 mod big_blobs;
 mod binaries;
 mod blob;
-mod child;
+pub(crate) mod child;
 mod decimals;
 mod fixed;
 mod ints;
 mod links;
 mod mixed;
 mod reals;
-mod short_texts;
+pub(crate) mod short_texts;
 mod small_blobs;
 mod texts;
 mod timestamps;
@@ -23,7 +23,7 @@ mod timestamps;
 use core::ptr::NonNull;
 
 pub(crate) use binaries::{binary_in, Binaries};
-pub(crate) use child::Accessor;
+pub(crate) use child::{Accessor, Child};
 pub(crate) use decimals::Decimals;
 pub(crate) use fixed::Fixed;
 pub(crate) use ints::NullableInts;
@@ -43,7 +43,7 @@ use crate::spec::Spec;
 use crate::types::{data_type, Mixed, ObjLink, Timestamp};
 
 /// The integer for null in a leaf of bools.
-const BOOL_NULL: i64 = 3;
+pub(crate) const BOOL_NULL: i64 = 3;
 
 /// What an element of a leaf of bools says.
 pub(crate) fn bool_of(element: i64) -> Option<bool> {
@@ -174,6 +174,7 @@ fn mixed_of<const N: usize>(data_type: i32, value: Option<[u8; N]>) -> Mixed {
 }
 
 impl Leaf {
+
     pub(crate) fn len(&self) -> usize {
         each!(self, values => values.len(),
             _ => self.root().len(),
@@ -373,6 +374,19 @@ impl Leaf {
         )
     }
 
+    pub(crate) fn clear(&mut self) {
+        match self {
+            Leaf::IntNull(ints) => ints.clear(), // Throws
+            Leaf::Float(reals) => reals.truncate(0), // Throws
+            Leaf::Double(reals) => reals.truncate(0), // Throws
+            Leaf::String(texts) => texts.clear(), // Throws
+            Leaf::Binary(binaries) => binaries.clear(), // Throws
+            Leaf::Mixed(values) => values.clear(), // Throws
+            Leaf::Timestamp(timestamps) => timestamps.clear(), // Throws
+            _ => self.root_mut().truncate(0), // Throws
+        }
+    }
+
     /// Moves the elements from `ndx` to the end of `dst`, which must be of the same kind.
     pub(crate) fn move_to(&mut self, dst: &mut Leaf, ndx: usize) {
         match (self, dst) {
@@ -398,7 +412,7 @@ impl Leaf {
 }
 
 macro_rules! variant {
-    ($($(#[$doc:meta])* $get:ident $(, $get_mut:ident)? -> $kind:ident($T:ty);)*) => {
+    ($($(#[$doc:meta])* $get:ident, $get_mut:ident -> $kind:ident($T:ty);)*) => {
         impl Leaf {
             $(
                 $(#[$doc])*
@@ -407,24 +421,24 @@ macro_rules! variant {
                     if let Leaf::$kind(values) = self { values } else { unreachable!("the leaf is of this kind") }
                 }
 
-                $(pub(crate) fn $get_mut(&mut self) -> &mut $T {
+                pub(crate) fn $get_mut(&mut self) -> &mut $T {
                     if let Leaf::$kind(values) = self { values } else { unreachable!("the leaf is of this kind") }
-                })?
+                }
             )*
         }
     };
 }
 variant! {
-    nullable_ints -> IntNull(NullableInts);
-    floats -> Float(Reals<f32>);
-    doubles -> Double(Reals<f64>);
-    texts -> String(Texts);
-    binaries -> Binary(Binaries);
+    nullable_ints, nullable_ints_mut -> IntNull(NullableInts);
+    floats, floats_mut -> Float(Reals<f32>);
+    doubles, doubles_mut -> Double(Reals<f64>);
+    texts, texts_mut -> String(Texts);
+    binaries, binaries_mut -> Binary(Binaries);
     mixed, mixed_mut -> Mixed(MixedValues);
-    timestamps -> Timestamp(Timestamps);
-    decimals -> Decimal(Decimals);
-    object_ids -> ObjectIdNull(Fixed<12>);
-    uuids -> UuidNull(Fixed<16>);
+    timestamps, timestamps_mut -> Timestamp(Timestamps);
+    decimals, decimals_mut -> Decimal(Decimals);
+    object_ids, object_ids_mut -> ObjectIdNull(Fixed<12>);
+    uuids, uuids_mut -> UuidNull(Fixed<16>);
     links, links_mut -> TypedLink(TypedLinks);
     backlinks, backlinks_mut -> Backlink(Backlinks);
 }

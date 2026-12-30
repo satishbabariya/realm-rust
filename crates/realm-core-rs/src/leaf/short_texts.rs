@@ -3,7 +3,7 @@
 use core::ops::Range;
 
 use super::child::Accessor;
-use crate::abi::array::{Array, NodeView};
+use crate::abi::array::{Array, ArrayCell, NodeView};
 use crate::abi::layout as L;
 use crate::short_string::{block_width, decode, encode, widen};
 
@@ -20,6 +20,15 @@ impl ShortTexts {
     pub(crate) unsafe fn new(alloc: *const u8, nullable: bool) -> Self {
         // SAFETY: same contract.
         ShortTexts { array: unsafe { Array::new(alloc) }, nullable }
+    }
+
+    /// The array, for code that needs only that.
+    ///
+    /// # Safety
+    /// `this` must be constructed, stay in place during `'a`, and be in a cell.
+    pub(crate) unsafe fn as_cell<'a>(this: *mut Self) -> &'a ArrayCell {
+        // SAFETY: same contract. `ArrayCell` is a transparent cell with an `Array`.
+        unsafe { &*(&raw mut (*this).array).cast() }
     }
 
     pub(crate) fn create(&mut self) {

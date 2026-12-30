@@ -15,7 +15,7 @@ use super::index::{
 };
 use super::misc::{text, throw_illegal_operation};
 use super::*;
-use crate::bpt::Tree;
+use crate::btree::BTree;
 use crate::lst::key::KeyE;
 use crate::abi::array::{create_static, destroy_deep_ref, LocalArray};
 use crate::cluster_tree::FieldValue;
@@ -559,13 +559,8 @@ pub fn batch_erase_objects(t: &Table, keys: &mut StdVec<i64>) {
     keys.clear();
 }
 
-/// `void Table::batch_erase_rows(const KeyColumn&)`
-///
-/// # Safety
-/// `keys` must be an attached `BPlusTree<ObjKey>`.
-pub unsafe fn batch_erase_rows(t: &Table, keys: *const u8) {
-    // SAFETY: same contract.
-    let keys = unsafe { Tree::<KeyE>::from_ptr(keys) };
+/// `Table::batch_erase_rows(keys)`: removes these objects, if they are there.
+pub(crate) fn batch_erase_rows(t: &Table, keys: &BTree<KeyE>) {
     let num_keys = keys.len();
     let mut valid_keys = LocalVec::new();
     valid_keys.reserve(num_keys); // Throws

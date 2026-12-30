@@ -60,6 +60,12 @@ impl NullableInts {
         self.0.truncate(len + 1) // Throws
     }
 
+    /// Removes all elements. The integer for null is 0 again.
+    pub(crate) fn clear(&mut self) {
+        self.0.truncate(0); // Throws
+        self.0.push(0); // Throws
+    }
+
     /// Moves the elements from `ndx` to the end of `dst`.
     pub(crate) fn move_to(&mut self, dst: &mut Self, ndx: usize) {
         for i in ndx..self.len() {

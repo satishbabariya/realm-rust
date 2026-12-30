@@ -7504,6 +7504,8 @@ means to do. The bytes of the files change only where C++ writes outside of an a
   keys, which C++ sets to 0.
 - **A new column for a collection after a gap** (`Cluster::insert_column`), such as in the tree for the first tombstone of a
   table after such a migration. The gap is now filled for collections too.
+- **`Dictionary::clear` with a second accessor of the dictionary.** C++ does not tell the others that the content changed, so they go on
+  with the freed nodes. The port does. And a tree or dictionary that is created never keeps the nodes of an old one.
 - `repairs_probe.cpp` does all this at random. Only the port can run it, so it has its own model of the content. `api-check` then
   checks that no node of the file is used twice or lost, and that C++ reads the same content in it. Without these changes
   each of 20 seeds stopped the process.
@@ -7862,6 +7864,8 @@ lines with their function tables). A `Subexpr` gives the values of an object int
   values, an argument of another type was refused ("Cannot compare argument $0 ... to a int").
 - A copy of a constant list shares the texts of its values. `Compare` sorts the values in place, so a copy that pointed each value
   to its own copy of the text by index gave a value the text of another (`links.b == ANY {'true', 'x', false}` after a count).
+- Both sides of a `Compare` can be constant, because `property.@type` is one (`oid.@type LIKE binary('ab')`). C++ has an assertion
+  against that, but only in debug builds, so the port must not stop there.
 - A dictionary that `with_ref` attaches has no owner, so `len()` and `for_each_string_key` see it as empty; `@keys` reads the
   tree of keys of its top array directly, as C++ does.
 
@@ -7869,8 +7873,7 @@ lines with their function tables). A `Subexpr` gives the values of an object int
 
 `leaf/` replaces the C++ leaf classes (`ArrayString`, `ArrayBinary`, `ArrayMixed`, `ArrayTimestamp` and so on) for clusters, objects,
 tables, indexes and query conditions. `Leaf` is an enum with one variant for each `Kind` of column. It owns its accessors, which have no
-C++ layout and can be moved. The trees of values (`bpt.rs`, `bplustree.rs`) still use the old copies in `cluster/leaf.rs` and
-`array_*.rs`.
+C++ layout and can be moved.
 
 - `Cluster::leaf(column)` gives a leaf to change, with its parent. `Cluster::attach_leaf(column, &mut leaf)` attaches one to read, and
   panics if the leaf is not of the kind for the column.
@@ -7893,6 +7896,22 @@ C++ layout and can be moved. The trees of values (`bpt.rs`, `bplustree.rs`) stil
 linked, the order of the values is all that counts: it decides which free block is used. `RbTree<T>` is now a sorted
 `Vec<T>`. A value equal to others goes after them (`std::multimap::emplace`), and `Cursor::seek` is `lower_bound`, so the
 free lists and the file are the same. `VersionInfo` lost the reachable blocks, which only a debug check of C++ uses.
+
+## The trees of values are one Rust type
+
+`btree.rs` replaces `BPlusTree<T>` for lists, sets, dictionaries, the history, backlinks and the key lists of an index. `BTree<E>` has no
+C++ layout and can be moved. `Element` says how a type of values is stored in a `Leaf`. The nodes are in a `RefCell`, so a function that
+visits the elements must not use the same tree.
+
+- A node knows its parent only for the time of a change. Then a new ref goes up to the root, and from there to the owner of the tree.
+- A tree does not own its nodes. Dropping it frees nothing, and `destroy` does.
+- The accessor keeps the leaf that was used last, with the range of its elements. Each change that can move an element ends that range.
+- `clear` of a tree with inner nodes gives the parent the new ref twice, as in C++. The second time changes nothing in the file.
+- An inner node with offsets for its children writes them only when one is needed. When that happens decides the bytes in the file:
+  `insert` at the end of a full tree makes a root without them, any other one a root with them.
+- Lists of optional ids and lists of ids use the same leaves, because the leaf has a place for nulls in both.
+- With `btree.rs` and `leaf/` complete, `bpt.rs`, `bplustree.rs`, `cluster/leaf.rs` and all `array_*.rs` are gone. The names of tables and
+  columns are a `leaf::ShortTexts` that is not nullable: it reads a null as "", as in C++.
 
 ## Databases, transactions and realms are in `Arc`
 

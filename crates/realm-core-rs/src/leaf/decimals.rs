@@ -1,8 +1,10 @@
 //! `ArrayDecimal128`: decimals of 4, 8 or 16 bytes, which can be null.
 
+use core::ops::Range;
+
 use super::child::Accessor;
 use crate::abi::array::Array;
-use crate::abi::decimal::Decimal128;
+use crate::abi::decimal::{bid32_eq, Decimal128};
 use crate::abi::layout as L;
 
 /// The width of the array is that of an element in bytes. At width 0 every element is zero if the context flag is set, and null
@@ -91,6 +93,26 @@ impl Decimals {
             }
         }
         self.truncate(ndx); // Throws
+    }
+
+    /// The first element of `range` that is `value`. At width 0 this is element 0, also if `range` does not have it, as in C++.
+    pub(crate) fn find(&self, value: Decimal128, mut range: Range<usize>) -> Option<usize> {
+        let (width, zero_is_default) = (self.0.width(), self.0.context_flag());
+        if width == 0 {
+            let is_default = if zero_is_default { value.cxx_eq(&Decimal128::new()) } else { value.is_null() };
+            return is_default.then_some(0);
+        }
+        if min_width(&value, zero_is_default) > width {
+            return None; // The value would have made the elements wider
+        }
+        let payload = self.0.payload();
+        if width == 4 {
+            let value = value.to_bid32().unwrap_or(0);
+            let bits = |ndx| u32::from_le_bytes(element(payload, width, ndx).try_into().expect("there are 4 bytes"));
+            range.find(|&ndx| bid32_eq(bits(ndx), value))
+        } else {
+            range.find(|&ndx| decode(element(payload, width, ndx)).cxx_eq(&value))
+        }
     }
 
     /// As in C++, the node gets room for elements of 16 bytes, also if they are smaller now. The size of all new nodes decides

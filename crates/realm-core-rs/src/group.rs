@@ -24,7 +24,7 @@ pub(crate) use self::write::HistoryPart;
 use crate::abi::array::{create_static, Array, ArrayCell, ArrayParent, ParentMethods, DestroyDeepGuard};
 use crate::abi::layout as L;
 use crate::alloc_slab::{Header, SlabAlloc};
-use crate::array_string_short::ArrayStringShort;
+use crate::leaf::short_texts::ShortTexts;
 use crate::db::ReadLockInfo;
 use crate::mutex::Mutex;
 use crate::rb_tree::RbTree;
@@ -51,7 +51,7 @@ pub struct Group {
     top: ArrayCell,
     /// The refs of the tables. A free slot has the tag for the next key, as a tagged integer.
     tables: ArrayCell,
-    table_names: UnsafeCell<ArrayStringShort>,
+    table_names: UnsafeCell<ShortTexts>,
     last_seen_mapping_version: Cell<u64>,
     accessors: TableAccessors,
     accessor_mutex: Mutex,
@@ -130,7 +130,7 @@ impl Group {
         unsafe {
             Array::construct((&raw mut (*this).top).cast(), alloc.cast());
             Array::construct((&raw mut (*this).tables).cast(), alloc.cast());
-            ArrayStringShort::construct((&raw mut (*this).table_names).cast(), alloc.cast());
+            (&raw mut (*this).table_names).write(UnsafeCell::new(ShortTexts::new(alloc.cast(), false)));
             (&raw mut (*this).tables_to_clear).write(UnsafeCell::new(RbTree::new()));
 
             // `init_array_parents()`
@@ -179,8 +179,8 @@ impl Group {
 
     /// `m_table_names`
     pub(crate) fn table_names(&self) -> &ArrayCell {
-        // SAFETY: the array is constructed, and starts with its `Array`.
-        unsafe { &*self.table_names.get().cast() }
+        // SAFETY: the array is constructed.
+        unsafe { ShortTexts::as_cell(self.table_names.get()) }
     }
 
     fn is_attached(&self) -> bool {

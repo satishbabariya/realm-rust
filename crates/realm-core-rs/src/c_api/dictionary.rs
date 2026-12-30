@@ -14,7 +14,7 @@ use super::handle::{AnyHandle, Content, Handle};
 use super::handles::{RealmHandle, ResultsHandle};
 use super::object::ObjectHandle;
 use super::wrap_err;
-use crate::array_string_short::StringData;
+use crate::types::StringData;
 use crate::object_store::collection::{Accessor, Dictionary, List};
 use crate::path_element::PathElement;
 use crate::terminate::terminate;

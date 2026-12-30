@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::abi::decimal::Decimal128;
-use crate::array_timestamp::Timestamp;
+use crate::types::Timestamp;
 use crate::c_api::conversion::{
     from_capi, RealmValue, RLM_TYPE_BINARY, RLM_TYPE_BOOL, RLM_TYPE_DECIMAL128, RLM_TYPE_DICTIONARY, RLM_TYPE_DOUBLE,
     RLM_TYPE_FLOAT, RLM_TYPE_INT, RLM_TYPE_LINK, RLM_TYPE_LIST, RLM_TYPE_NULL, RLM_TYPE_OBJECT_ID, RLM_TYPE_STRING,

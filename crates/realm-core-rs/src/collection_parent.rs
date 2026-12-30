@@ -13,7 +13,6 @@ use std::sync::Arc;
 pub(crate) use key_generator::generate_key;
 
 use crate::abi::layout as L;
-use crate::bplustree::{NodeFn, TreeRef};
 use crate::collection::base::{CollectionPtr, ListBase, SetBase};
 use crate::dictionary::Dictionary;
 use crate::error_codes::code;
@@ -84,32 +83,6 @@ pub fn check_column_type_objkey(col: i64) {
 
 // ---------------------------------------------------------------------------
 // Keys of nested collections
-
-/// The `FunctionRef` trampoline of the lambda in `BPlusTreeMixed::set_key`, which captures the key.
-///
-/// # Safety
-/// `node` must be a leaf of a tree of `Mixed` that has this element.
-pub unsafe extern "C-unwind" fn set_key_fun(key: &i64, node: *mut u8, ndx: usize) {
-    // SAFETY: same contract. The array comes after the node.
-    unsafe { crate::array_mixed::set_key(node.add(0x10), ndx, *key) } // Throws
-}
-
-/// `void CollectionParent::set_key(BPlusTreeMixed& tree, size_t index)`: gives the element a key
-/// that no other element has.
-///
-/// # Safety
-/// `tree` must be an attached tree of `Mixed` that has this element.
-pub unsafe extern "C-unwind" fn set_key(tree: *mut u8, index: usize) {
-    // SAFETY: same contract. The function gets a leaf of this tree.
-    unsafe {
-        let tree = TreeRef::from_ptr(tree);
-        let mut key = generate_key(tree.len());
-        while crate::bpt::Tree::<elem::MixE>::from_ptr(tree.as_ptr()).find_key(key).is_some() {
-            key += 1;
-        }
-        tree.access(index, NodeFn::from_raw((&raw mut key).cast(), set_key_fun as *const u8)); // Throws
-    }
-}
 
 // ---------------------------------------------------------------------------
 // The collection factories

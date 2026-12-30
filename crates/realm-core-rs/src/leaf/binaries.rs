@@ -1,6 +1,7 @@
 //! `ArrayBinary`: binary values, which can be null.
 
 use core::mem;
+use core::ops::Range;
 
 use super::big_blobs::BigBlobs;
 use super::child::Accessor;
@@ -56,6 +57,14 @@ impl Binaries {
         }
     }
 
+    /// As [`BigBlobs::chunk`].
+    pub(crate) fn chunk(&self, ndx: usize, start: usize) -> Option<(&[u8], usize)> {
+        match self {
+            Binaries::Small(blobs) => blobs.get(ndx).map(|value| (value, 0)),
+            Binaries::Big(blobs) => blobs.chunk(ndx, start),
+        }
+    }
+
     /// Changes the leaf to one that can have `value`. The order in which this makes and frees the nodes decides where they are.
     fn make_room_for(&mut self, value: Option<&[u8]>) {
         let Binaries::Small(old) = self else { return };
@@ -92,9 +101,21 @@ impl Binaries {
         both!(self, blobs => blobs.remove(ndx)) // Throws
     }
 
+    pub(crate) fn clear(&mut self) {
+        match self {
+            Binaries::Small(blobs) => blobs.clear(), // Throws
+            Binaries::Big(blobs) => blobs.truncate(0), // Throws
+        }
+    }
+
     pub(crate) fn move_to(&mut self, dst: &mut Self, ndx: usize) {
         (ndx..self.len()).for_each(|ndx| dst.push(self.get(ndx))); // Throws
         both!(self, blobs => blobs.truncate(ndx)) // Throws
+    }
+
+    /// The first element of `range` that is `value`.
+    pub(crate) fn find(&self, value: Option<&[u8]>, range: Range<usize>) -> Option<usize> {
+        both!(self, blobs => blobs.find(value, range))
     }
 }
 

@@ -36,7 +36,7 @@ use crate::to_string::{format_into, string_printable, written_into, OStream};
 use crate::types::{ObjLink, Printable, TableRef, Timestamp};
 use crate::uuid::UuidV;
 
-pub use crate::array_string_short::StringData;
+pub use crate::types::StringData;
 
 // --- std::string at a raw pointer -------------------------------------------------
 

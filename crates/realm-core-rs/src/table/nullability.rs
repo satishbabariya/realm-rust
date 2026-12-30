@@ -7,10 +7,9 @@ use super::columns::{do_insert_root_column, erase_root_column, generate_col_key,
 use super::index::{do_add_search_index, search_index_type, INDEX_NONE};
 use super::misc::text;
 use super::objects::{do_set_primary_key_column, get_name};
-use super::tree::{with_new_tree, with_tree_at};
 use super::*;
 use crate::abi::decimal::Decimal128;
-use crate::bpt::Bpt;
+use crate::btree::{BTree, Element};
 use crate::collection_parent::elem::{self as el};
 use crate::throw::{throw_format, Class};
 use crate::types::{data_type, Mixed};
@@ -70,7 +69,7 @@ unsafe fn change_nullability(t: &Table, key_from: i64, key_to: i64, throw_on_nul
 
 /// `aggregate_operations::valid_for_agg(value)` for the types of the lists: an old list that is
 /// nullable has a default value in the new one where this is false.
-trait Valid: Bpt {
+trait Valid: Element {
     fn valid(value: &Self::V) -> bool {
         !Self::is_null(value)
     }
@@ -109,7 +108,7 @@ impl Valid for el::Dec {
 ///
 /// # Safety
 /// The columns must be in the table and have lists or sets of these types.
-unsafe fn change_nullability_list<From: Valid, To: Bpt>(
+unsafe fn change_nullability_list<From: Valid, To: Element>(
     t: &Table,
     key_from: i64,
     key_to: i64,
@@ -138,17 +137,16 @@ unsafe fn change_nullability_list<From: Valid, To: Bpt>(
             }
             // SAFETY: same contract. A value points into the old list, which does not change.
             unsafe {
-                with_tree_at::<From, _>(t, list_ref, |from_list| {
-                    with_new_tree::<To, _>(t, |to_list| {
-                        for ndx in 0..from_list.len() {
-                            if let Some(value) = convert(from_list.get(ndx)) {
-                                to_list.push(value); // Throws
-                            }
-                        }
-                        to.array_mut().set(ndx, to_list.node_ref() as i64); // Throws
-                    })
-                })
-            } // Throws
+                let from_list = BTree::<From>::at(t.as_ptr(), list_ref);
+                let to_list = BTree::<To>::new(t.as_ptr());
+                to_list.create(); // Throws
+                for ndx in 0..from_list.len() {
+                    if let Some(value) = convert(from_list.get(ndx)) {
+                        to_list.push(value); // Throws
+                    }
+                }
+                to.array_mut().set(ndx, to_list.node_ref() as i64); // Throws
+            }
         }
     }) // Throws
 }

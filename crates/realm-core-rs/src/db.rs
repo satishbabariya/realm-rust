@@ -49,7 +49,7 @@ use crate::throw::{Class, throw_foreign};
 use crate::to_string::with_built;
 use crate::transaction::{Stage, Transaction};
 pub(crate) use crate::types::Printable;
-use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::unicode::{std_string_dispose};
 
 pub(crate) mod async_helper;
 mod commit_helper;
@@ -332,11 +332,6 @@ pub(crate) struct LocalString {
     live: bool,
 }
 impl LocalString {
-    /// `std::string(bytes)`
-    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
-        // SAFETY: this constructs the string.
-        unsafe { Self::with(|p| std_string_from_bytes(p, bytes)) } // Throws
-    }
     /// `lhs + rhs`
     pub(crate) fn concat(lhs: &[u8], rhs: &[u8]) -> Self {
         // SAFETY: this constructs the string.

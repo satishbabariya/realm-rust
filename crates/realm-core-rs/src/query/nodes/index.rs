@@ -4,7 +4,7 @@ use core::ops::Range;
 
 use super::Base;
 use crate::cluster::Cluster;
-use crate::collection::base::TreeCell;
+use crate::btree::BTree;
 use crate::collection_parent::elem::I64;
 use crate::index_string::handle::Matches;
 use crate::types::Mixed;
@@ -16,7 +16,7 @@ enum Keys {
     None,
     One(i64),
     /// They are in a tree of the index, which does not change during a run of the query.
-    Tree(TreeCell<I64>),
+    Tree(BTree<I64>),
     Own(Vec<i64>),
 }
 
@@ -49,7 +49,7 @@ impl Evaluator {
             Matches::None => (Keys::None, 0..0),
             Matches::One(key) => (Keys::One(key), 0..1),
             // SAFETY: the tree is part of the index, in its allocator.
-            Matches::Column { r#ref, start, end } => (Keys::Tree(unsafe { TreeCell::of_ref(index.alloc(), r#ref) }), start..end), // Throws
+            Matches::Column { r#ref, start, end } => (Keys::Tree(unsafe { BTree::at(index.alloc(), r#ref) }), start..end), // Throws
         };
         Some(Self::new(keys, range))
     }
@@ -67,7 +67,7 @@ impl Evaluator {
         match &self.keys {
             Keys::None => NULL_KEY,
             Keys::One(key) => *key,
-            Keys::Tree(tree) => tree.get().get(at),
+            Keys::Tree(tree) => tree.get(at),
             Keys::Own(keys) => keys[at],
         }
     }

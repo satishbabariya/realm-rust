@@ -1,6 +1,7 @@
 //! `BasicArray` and `BasicArrayNull`: `float` or `double` numbers, side by side. One NaN stands for null.
 
 use core::marker::PhantomData;
+use core::ops::Range;
 
 use super::child::Accessor;
 use crate::abi::array::Array;
@@ -108,6 +109,14 @@ impl<T: Real> Reals<T> {
             dst.insert(dst.len(), Some(self.number(i))); // Throws
         }
         self.truncate(ndx); // Throws
+    }
+
+    /// The first element of `range` that is `value`.
+    pub(crate) fn find(&self, value: Option<T>, mut range: Range<usize>) -> Option<usize> {
+        range.find(|&ndx| match value {
+            Some(value) => self.number(ndx) == value,
+            None => self.number(ndx).is_null(),
+        })
     }
 }
 

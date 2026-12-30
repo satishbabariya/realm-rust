@@ -14,7 +14,7 @@
 //! - Any other error: `throw SystemError(err, format_errno("Failed to create
 //!   fifo at '%2': %1", err, path))`, where `format_errno` puts the
 //!   `realm.basic_system` message of `err` first.
-//! - `try_create_fifo(path, true)` swallows every exception (`catch (...)`)
+//! - `try_create(path, true)` swallows every exception (`catch (...)`)
 //!   and returns false; with `false` it lets them through.
 //!
 //! As in the C++, `path.data()` is passed to `mkfifo`/`stat` directly, so it
@@ -27,7 +27,7 @@ use crate::abi::layout as L;
 use crate::error::attempt;
 use crate::file_mapper::{error_message, throw_system_error};
 use crate::throw::{format, throw_file_access_error};
-use crate::types::{Printable, StringView};
+use crate::types::{Printable};
 
 extern "C" {
     fn mkfifo(path: *const u8, mode: u32) -> i32;
@@ -80,34 +80,15 @@ unsafe fn create(path: &[u8]) {
     }
 }
 
-/// `void create_fifo(std::string_view path)`.
-///
-/// # Safety
-/// `path` must be readable for `len` bytes and a NUL after them.
-pub unsafe fn create_fifo(len: usize, path: *const u8) {
-    // SAFETY: same contract.
-    unsafe { create(StringView { len, data: path }.as_bytes()) } // Throws
-}
-
 /// Makes a named pipe, unless there is one. False if that did not work, and there are other paths to try.
 pub(crate) fn try_create(path: &[u8], has_more_fallbacks: bool) -> bool {
-    // SAFETY: the string has this length, and a NUL after that.
-    crate::cxx::with_string(path, |path| unsafe {
-        let path = path.as_bytes();
-        try_create_fifo(path.len(), path.as_ptr(), has_more_fallbacks.into()) // Throws
+    crate::cxx::with_string(path, |path| {
+        // SAFETY: a NUL follows the bytes of the string.
+        let create = || unsafe { create(path.as_bytes()) };
+        if has_more_fallbacks {
+            return attempt(create).is_ok();
+        }
+        create(); // Throws
+        true
     })
-}
-
-/// `bool try_create_fifo(std::string_view path, bool has_more_fallbacks)`.
-///
-/// # Safety
-/// As for [`create_fifo`].
-pub unsafe fn try_create_fifo(len: usize, path: *const u8, has_more_fallbacks: i32) -> bool {
-    // SAFETY: same contract.
-    let create = || unsafe { create_fifo(len, path) };
-    if has_more_fallbacks as u8 != 0 {
-        return attempt(create).is_ok();
-    }
-    create(); // Throws
-    true
 }

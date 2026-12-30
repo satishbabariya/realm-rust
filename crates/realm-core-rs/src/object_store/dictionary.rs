@@ -18,8 +18,8 @@ use super::deep_change_checker::KeyPathArray;
 use super::index_set::IndexSet;
 use super::results::Results;
 use crate::sort_descriptor::DescriptorOrdering;
-use crate::array_mixed::Mixed;
-use crate::array_string_short::StringData;
+use crate::types::Mixed;
+use crate::types::StringData;
 use std::sync::{Arc, Mutex};
 
 use crate::dictionary::Dictionary as CoreDictionary;

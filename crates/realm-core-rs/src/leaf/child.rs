@@ -44,11 +44,11 @@ pub(super) fn attach<T: Accessor>(child: &mut T, parent: &Array, ndx: usize) {
 }
 
 /// An accessor that has its parent, so that it can change.
-pub(super) struct Child<'a, T: Accessor>(&'a mut T);
+pub(crate) struct Child<'a, T: Accessor>(&'a mut T);
 
 impl<'a, T: Accessor> Child<'a, T> {
     /// `child` for changes: its ref is element `ndx` of `parent`, which gets the new one if the node moves.
-    pub(super) fn new(child: &'a mut T, parent: &'a mut Array, ndx: usize) -> Self {
+    pub(crate) fn new(child: &'a mut T, parent: &'a mut Array, ndx: usize) -> Self {
         // SAFETY: the parent stays in place for as long as this, and `drop` removes it.
         unsafe { child.root_mut().set_parent((parent.as_parent(), ndx)) };
         Child(child)

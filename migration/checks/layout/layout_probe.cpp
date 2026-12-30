@@ -191,7 +191,6 @@ int main()
     SZ(Decimal128);
     SZ(Mixed);
     OFF(Mixed, m_type);
-    OFF(Mixed, decimal_val);
     std::printf("pub const OPTIONAL_BID32_SIZE: usize = %zu;\n", sizeof(std::optional<Decimal128::Bid32>));
     std::printf("pub const OPTIONAL_BID64_SIZE: usize = %zu;\n", sizeof(std::optional<Decimal128::Bid64>));
 
@@ -228,14 +227,9 @@ int main()
     std::printf("pub const ArrayBlob_max_binary_size: usize = %zu;\n", size_t(ArrayBlob::max_binary_size));
 
     // ArraySmallBlobs
-    SZ(ArraySmallBlobs);
-    OFF(ArraySmallBlobs, m_offsets);
-    OFF(ArraySmallBlobs, m_blob);
-    OFF(ArraySmallBlobs, m_nulls);
     SZ(StringData);
 
     // ArrayDecimal128
-    SZ(ArrayDecimal128);
     {
         alignas(ArrayDecimal128) static char buf[sizeof(ArrayDecimal128)];
         std::printf("pub const ArrayDecimal128_ARRAY_BASE: usize = %zu;\n",
@@ -243,16 +237,10 @@ int main()
     }
 
     // ArrayTimestamp
-    SZ(ArrayTimestamp);
-    OFF(ArrayTimestamp, m_seconds);
-    OFF(ArrayTimestamp, m_nanoseconds);
     {
         alignas(ArrayTimestamp) static char buf[sizeof(ArrayTimestamp)];
-        std::printf("pub const ArrayTimestamp_ARRAY_BASE: usize = %zu;\n",
-                    base_off(reinterpret_cast<ArrayTimestamp*>(buf)));
     }
     // start of its class's _ZTV symbol, read off a constructed object.
-    SZ(ArrayIntNull);
     SZ(ArrayInteger);
     SZ(Timestamp);
     OFF(Timestamp, m_seconds);
@@ -266,10 +254,6 @@ int main()
     }
 
     // ArrayFixedBytes<ObjectId, 12> / <UUID, 16> and their Null variants
-    SZ(ArrayObjectId);
-    SZ(ArrayObjectIdNull);
-    SZ(ArrayUUID);
-    SZ(ArrayUUIDNull);
     SZ(ObjectId);
     SZ(UUID);
     std::printf("pub const OPTIONAL_OBJECTID_SIZE: usize = %zu;\n", sizeof(std::optional<ObjectId>));
@@ -298,15 +282,6 @@ int main()
     OFF(ArrayUnsigned, m_ubound);
 
     // ArrayMixed
-    SZ(ArrayMixed);
-    OFF(ArrayMixed, m_composite);
-    OFF(ArrayMixed, m_ints);
-    OFF(ArrayMixed, m_int_pairs);
-    OFF(ArrayMixed, m_strings);
-    OFF(ArrayMixed, m_refs);
-    SZ(ArrayString);
-    OFF(ArrayString, m_alloc);
-    OFF(ArrayString, m_arr);
     OFF(Mixed, int_val);
     OFF(Mixed, string_val);
     OFF(Mixed, link_val);
@@ -320,53 +295,25 @@ int main()
         ArrayMixed am(Allocator::get_default());
         const Array* arr0 = &am;
         const size_t ab = size_t(reinterpret_cast<const char*>(arr0) - reinterpret_cast<const char*>(&am));
-        std::printf("pub const ArrayMixed_ARRAY_BASE: usize = %zu;\n", ab);
     }
 
     // ArrayBigBlobs::find_all → IntegerColumn::add (inline BPlusTree<int64_t>::insert)
-    OFF(BPlusTreeBase, m_size);
 
     // ArrayBinary (placement-new ArraySmallBlobs / ArrayBigBlobs in m_storage)
-    SZ(ArrayBinary);
-    OFF(ArrayBinary, m_alloc);
-    OFF(ArrayBinary, m_arr);
-    OFF(ArrayBinary, m_storage);
-    OFF(ArrayBinary, m_is_big);
-    SZ(ArrayBigBlobs);
-    OFF(ArrayBigBlobs, m_nullable);
 
     // ArrayStringShort
-    SZ(ArrayStringShort);
-    OFF(ArrayStringShort, m_nullable);
 
     // ArrayString (placement-new leaf accessor in m_storage)
-    OFF(ArrayString, m_type);
-    OFF(ArrayString, m_storage);
-    OFF(ArrayString, m_spec);
-    OFF(ArrayString, m_col_ndx);
-    OFF(ArrayString, m_nullable);
-    OFF(ArrayString, m_string_enum_values);
 
     // inline), the Cluster/Table/Group/CascadeState fields nullify_fwd_links reads.
     {
         using BT = BPlusTree<int64_t>;
-        std::printf("pub const BPlusTreeInt_SIZE: usize = %zu;\n", sizeof(BT));
-        OFF(BPlusTreeBase, m_root);
-        OFF(BPlusTreeBase, m_alloc);
-        OFF(BPlusTreeBase, m_parent);
-        OFF(BPlusTreeBase, m_ndx_in_parent);
-        OFF(BPlusTreeBase, m_cached_leaf_begin);
-        OFF(BPlusTreeBase, m_cached_leaf_end);
-        std::printf("pub const BPlusTreeInt_m_leaf_cache: usize = %zu;\n", offsetof(BT, m_leaf_cache));
-        OFF(BPlusTreeNode, m_tree);
         BT t(Allocator::get_default());
     }
     {
         alignas(ArrayBacklink) static char bbuf[sizeof(ArrayBacklink)];
         auto* bl = reinterpret_cast<ArrayBacklink*>(bbuf);
         const Array* arr = bl;
-        std::printf("pub const ArrayBacklink_ARRAY_BASE: usize = %zu;\n",
-                    size_t(reinterpret_cast<const char*>(arr) - bbuf));
         alignas(Cluster) static char cbuf[sizeof(Cluster)];
         auto* cl = reinterpret_cast<Cluster*>(cbuf);
         const ArrayParent* cp = cl;
@@ -385,20 +332,11 @@ int main()
     OFF(Obj, m_version_counter);
     OFF(Obj, m_valid);
     // Spec (spec.cpp)
-    SZ(Spec);
-    OFF(Spec, m_top);
-    OFF(Spec, m_types);
-    OFF(Spec, m_names);
-    OFF(Spec, m_attr);
-    OFF(Spec, m_enumkeys);
-    OFF(Spec, m_keys);
-    OFF(Spec, m_num_public_columns);
     std::printf("pub const col_type_BackLink: i64 = %d;\n", int(col_type_BackLink));
     std::printf("pub const col_type_Link: i64 = %d;\n", int(col_type_Link));
     std::printf("pub const Table_max_column_name_length: usize = %zu;\n", size_t(Table::max_column_name_length));
     std::printf("pub const ErrorCodes_InvalidName: i32 = %d;\n", int(ErrorCodes::InvalidName));
     std::printf("pub const ErrorCodes_MalformedJson: i32 = %d;\n", int(ErrorCodes::MalformedJson));
-    SZ(InvalidArgument);
 
     // TableRef / ConstTableRef
     SZ(TableRef);
@@ -458,7 +396,6 @@ int main()
     {
         // query_value.cpp
         SZ(TypeOfValue);
-        using QPInvalidQueryArgError = query_parser::InvalidQueryArgError;
         std::printf("pub const ErrorCodes_InvalidQueryArg: i32 = %d;\n", int(ErrorCodes::InvalidQueryArg));
         std::printf("pub const DataType_List: i32 = %d;\n", int(type_List));
         std::printf("pub const DataType_Dictionary: i32 = %d;\n", int(type_Dictionary));
@@ -564,7 +501,6 @@ int main()
         // it classifies, and util::bad_alloc (ExceptionWithBacktrace<std::bad_alloc>).
         using util::Mutex;
         using util::CondVar;
-        using RobustMutexNotRecoverable = util::RobustMutex::NotRecoverable;
         std::printf("pub const PthreadMutexattr_SIZE: usize = %zu;\n", sizeof(pthread_mutexattr_t));
         std::printf("pub const PthreadCondattr_SIZE: usize = %zu;\n", sizeof(pthread_condattr_t));
         std::printf("pub const PTHREAD_PROCESS_SHARED: i32 = %d;\n", PTHREAD_PROCESS_SHARED);
@@ -620,21 +556,14 @@ int main()
         // destructor are inlined into the unit; InRealmHistory is an _impl::History
         // holding a heap BinaryColumn whose root is parented by Group::m_top.
         using BTB = BPlusTree<BinaryData>;
-        std::printf("pub const BPlusTreeBinary_m_leaf_cache: usize = %zu;\n", offsetof(BTB, m_leaf_cache));
         {
             alignas(BTB::LeafNode) char lbuf[sizeof(BTB::LeafNode)];
             auto* leaf = reinterpret_cast<BTB::LeafNode*>(lbuf);
             ArrayBinary* arr = leaf;
             BPlusTreeNode* node = leaf;
-            std::printf("pub const BPlusTreeBinary_LeafNode_NODE_BASE: usize = %zu;\n",
-                        size_t(reinterpret_cast<char*>(node) - lbuf));
-            std::printf("pub const BPlusTreeBinary_LeafNode_ARRAY_BASE: usize = %zu;\n",
-                        size_t(reinterpret_cast<char*>(arr) - lbuf));
         }
         std::printf("pub const Group_s_hist_type_ndx: usize = %zu;\n", Group::s_hist_type_ndx);
         std::printf("pub const Group_s_hist_ref_ndx: usize = %zu;\n", Group::s_hist_ref_ndx);
-        {
-        }
         // db.cpp
         {
             using RLI = DB::ReadLockInfo;
@@ -651,12 +580,6 @@ int main()
             SZ(IpcMutexShared);
             SZ(IpcCondVarShared);
         }
-        SZ(BinaryIterator);
-        OFF(BinaryIterator, m_end_of_data);
-        OFF(BinaryIterator, m_binary_col);
-        OFF(BinaryIterator, m_ndx);
-        OFF(BinaryIterator, m_pos);
-        OFF(BinaryIterator, m_binary);
         std::printf("pub const Replication_hist_InRealm: i32 = %d;\n", int(Replication::hist_InRealm));
         std::printf("pub const Instruction_RenameColumn: i64 = %d;\n", int(_impl::instr_RenameColumn));
         std::printf("pub const Instruction_TypedLinkChange: i64 = %d;\n", int(_impl::instr_TypedLinkChange));
@@ -669,7 +592,6 @@ int main()
         using util::Logger;
         using util::LogCategory;
         using util::StreamLogger;
-        using FileStreambuf = util::File::Streambuf;
         std::printf("pub const LogLevel_info: i32 = %d;\n", int(Logger::Level::info));
         std::printf("pub const LogLevel_error: i32 = %d;\n", int(Logger::Level::error));
         std::printf("pub const File_mode_Append: i32 = %d;\n", int(util::File::mode_Append));
@@ -869,13 +791,7 @@ int main()
         std::printf("pub const StdVector_finish: usize = %zu;\n", word_at(&v, sizeof v, std::uintptr_t(v.data() + 1)));
         std::printf("pub const StdVector_end_of_storage: usize = %zu;\n",
                     word_at(&v, sizeof v, std::uintptr_t(v.data() + 4)));
-        using MapNode = std::_Rb_tree_node<TokenInfoMap::value_type>;
         // util/enum.cpp: EnumMapper's two maps and their node types.
-        using EM = realm::_impl::EnumMapper;
-        using IntStr = std::map<int, std::string>::value_type;
-        using StrInt = std::map<std::string, int>::value_type;
-        using IntStrNode = std::_Rb_tree_node<IntStr>;
-        using StrIntNode = std::_Rb_tree_node<StrInt>;
         // util/timestamp_formatter.cpp: the formatter and its in-place
         // MemoryOutputStream (ostream vptr, streambuf member, virtual basic_ios).
         // util/uri.cpp: Uri (five strings) and StatusWith<Uri>.
@@ -911,10 +827,6 @@ int main()
         // accessors it uses (get_column_name, is_embedded, get_owner_key,
         // get_table), the virtual slots it calls, and the encoder instructions.
         std::printf("pub const Table_Type_Embedded: u8 = %d;\n", int(Table::Type::Embedded));
-        {
-        }
-        {
-        }
         std::printf("pub const Logger_max_width_of_value: usize = %zu;\n", size_t(util::Logger::max_width_of_value));
         SZ(PathElement);
         OFF(PathElement, int_val);
@@ -952,16 +864,9 @@ int main()
         OFF(SerialisationState, subquery_prefix_list);
         OFF(SerialisationState, group);
         OFF(SerialisationState, target_table);
-        OFF(LinkMap, m_link_column_keys);
-        OFF(LinkMap, m_tables);
         SZ(WrappedAllocator);
         std::printf("pub const ConstTableRef_SIZE: usize = %zu;\n", sizeof(ConstTableRef));
         std::printf("pub const ColType_BackLink: u32 = %d;\n", int(col_type_BackLink));
-        std::printf("pub const ExpressionComparisonType_Any: u8 = %d;\n", int(ExpressionComparisonType::Any));
-        std::printf("pub const ExpressionComparisonType_All: u8 = %d;\n", int(ExpressionComparisonType::All));
-        std::printf("pub const ExpressionComparisonType_None: u8 = %d;\n", int(ExpressionComparisonType::None));
-        std::printf("pub const OptionalExpressionComparisonType_SIZE: usize = %zu;\n",
-                    sizeof(std::optional<ExpressionComparisonType>));
         std::stringstream ss;
         std::ios_base& ios = ss;
         ios.precision(12345);
@@ -969,7 +874,6 @@ int main()
         BacklinkOrigin bo{std::pair<ConstTableRef, ColKey>{ConstTableRef(), ColKey(77)}};
     }
     {
-        using DictionaryInsertResult = std::pair<Dictionary::Iterator, bool>;
         {
             // group_writer.cpp (unit 83)
             std::printf("pub const GroupWriter_FreeSpaceEntry_SIZE: usize = %zu;\n", sizeof(GroupWriter::FreeSpaceEntry));
@@ -1037,7 +941,6 @@ int main()
             std::printf("pub const SlabAlloc_footer_magic_cookie: u64 = %llu;\n", (unsigned long long)SlabAlloc::footer_magic_cookie);
             // unit 85: group.cpp
             {
-                using ClusterTreeIterator = ClusterTree::Iterator;
             }
             std::printf("pub const Group_s_hist_version_ndx: usize = %zu;\n", Group::s_hist_version_ndx);
             std::printf("pub const Group_s_sync_file_id_ndx: usize = %zu;\n", Group::s_sync_file_id_ndx);
@@ -1053,8 +956,6 @@ int main()
             OFF(WrappedAllocator, m_alloc);
             std::printf("pub const Table_cookie_removed: u64 = %llu;\n", (unsigned long long)Table::cookie_removed);
             std::printf("pub const Table_cookie_transaction_ended: u64 = %llu;\n", (unsigned long long)Table::cookie_transaction_ended);
-        }
-        {
         }
         std::printf("pub const Mixed_TYPE_TYPEDLINK: u32 = %d;\n", int(type_TypedLink) + 1);
         std::printf("pub const Table_UpdateMode_all: i32 = %d;\n", int(Table::UpdateMode::all));
@@ -1101,25 +1002,15 @@ int main()
         // util/logger.cpp: LogCategory and the Logger subclasses it defines.
         using namespace realm::util;
         std::printf("pub const StdMutex_SIZE: usize = %zu;\n", sizeof(std::mutex));
-        using SpInplaceStderr = std::_Sp_counted_ptr_inplace<StderrLogger, std::allocator<void>, __gnu_cxx::_S_atomic>;
     }
     {
         // set.cpp: Set<T>/LnkSet member offsets and the virtual slots it calls.
-        using SetImpl = CollectionBaseImpl<SetBase>;
-        {
-        }
         {
         }
         // unit 85: group.cpp
         std::printf("pub const JSONOutputMode_xjson_plus: i32 = %d;\n", int(output_mode_xjson_plus));
         std::printf("pub const CascadeState_Mode_All: i32 = %d;\n", int(CascadeState::Mode::All));
         std::printf("pub const CascadeState_Mode_Strong: i32 = %d;\n", int(CascadeState::Mode::Strong));
-        using BTM = BPlusTree<Mixed>;
-        using BTL = BPlusTree<ObjLink>;
-        {
-        }
-        {
-        }
         {
             // collection.cpp
             using QCB = Collection::QueryCtrlBlock;
@@ -1131,14 +1022,6 @@ int main()
             std::printf("pub const QueryCtrlBlock_group: usize = %zu;\n", offsetof(QCB, group));
             std::printf("pub const PathElement_Type_index: i32 = %d;\n", int(PathElement::Type::index));
             std::printf("pub const ColKey_null_value: i64 = %lld;\n", (long long)ColKey::null_value);
-            using BTS = BPlusTree<StringData>;
-            using BTK = BPlusTree<ObjKey>;
-            std::printf("pub const BPlusTreeString_SIZE: usize = %zu;\n", sizeof(BTS));
-            std::printf("pub const BPlusTreeMixed_SIZE: usize = %zu;\n", sizeof(BTM));
-            {
-            }
-            {
-            }
         }
     }
     {
@@ -1150,7 +1033,6 @@ int main()
         OFF(ClusterColumn, m_column_key);
         OFF(ClusterColumn, m_tokenize);
         OFF(ClusterColumn, m_full_word);
-        using LstString = Lst<StringData>;
     }
     {
         // object_converter.cpp (unit 91)
@@ -1182,8 +1064,6 @@ int main()
         using ConverterPair = std::pair<TableKey, IROC>;
         SZ(ConverterPair);
         std::printf("pub const ConverterPair_second: usize = %zu;\n", offsetof(ConverterPair, second));
-        using LstMixed = Lst<Mixed>;
-        using LstObjKey = Lst<ObjKey>;
         using DictIter = Dictionary::Iterator;
     }
     {
@@ -1204,7 +1084,6 @@ int main()
         OFF(GeoPolygon, points);
         SZ(Geospatial);
         SZ(GeoRegion);
-        using LstDouble = Lst<double>;
         {
             std::vector<Geospatial> all;
             all.emplace_back();
@@ -1242,7 +1121,6 @@ int main()
         OFF(FullPath, top_objkey);
         OFF(FullPath, path_from_top);
         using DictIter = Dictionary::Iterator;
-        using DictPair = std::pair<Dictionary::Iterator, bool>;
     }
     {
         // query_engine.cpp (unit 95)
@@ -1251,139 +1129,21 @@ int main()
             std::memcpy(&raw, &pmf, sizeof(raw));
             return raw - 1;
         };
-        using OptIndexEvaluator = std::optional<IndexEvaluator>;
-        using MixedNodeEqual = MixedNode<Equal>;
-        using MixedNodeEqualIns = MixedNode<EqualIns>;
-        using OptArrayMixed = std::optional<ArrayMixed>;
-        using OptArrayString = std::optional<ArrayString>;
-        using StringNodeEqual = StringNode<Equal>;
-        using StringNodeEqualIns = StringNode<EqualIns>;
-        SZ(LinkMap);
-        OFF(LinkMap, m_link_types);
-        OFF(LinkMap, m_only_unary_links);
-        OFF(LinkMap, m_leaf);
         {
             // query_expression.cpp classes (unit 97). Template names go
             // through aliases so the macros can stringize them.
-            using ValueInt = Value<int64_t>;
-            using SizeOperatorInt = SizeOperator<int64_t>;
-            using ColumnsLink = Columns<Link>;
-            using ColumnsCollectionMixed = ColumnsCollection<Mixed>;
-            using ColumnsDictionary = Columns<Dictionary>;
-            using ColumnListSizeMixed = ColumnListSize<Mixed>;
-            using ColumnListElementLengthMixed = ColumnListElementLength<Mixed>;
-            using CollectionColumnAggregateMixedSum = CollectionColumnAggregate<Mixed, aggregate_operations::Sum<Mixed>>;
-            using SubexprIndex = Subexpr::Index;
             auto base_off = [](auto* derived, auto* base) {
                 return size_t(reinterpret_cast<const char*>(base) - reinterpret_cast<const char*>(derived));
             };
             alignas(16) static char buf[4096];
-            SZ(ValueBase);
-            OFF(ValueBase, m_from_list);
-            OFF(ValueBase, m_cache);
-            OFF(ValueBase, m_first);
-            OFF(ValueBase, m_size);
-            OFF(ValueBase, m_sorted);
-            SZ(ValueInt);
-            OFF(ValueInt, m_comparison_type);
-            std::printf("pub const ValueInt_ValueBase: usize = %zu;\n",
-                        base_off((ValueInt*)buf, static_cast<ValueBase*>((ValueInt*)buf)));
-            SZ(SubexprIndex);
-            SZ(LinkCount);
-            OFF(LinkCount, m_link_map);
-            OFF(LinkCount, m_column_key);
-            SZ(SizeOperatorInt);
-            OFF(SizeOperatorInt, m_expr);
-            SZ(ColumnsLink);
-            OFF(ColumnsLink, m_link_map);
-            OFF(ColumnsLink, m_comparison_type);
-            OFF(ColumnsLink, m_is_list);
-            OFF(ColumnListBase, m_column_key);
-            OFF(ColumnListBase, m_link_map);
-            OFF(ColumnListBase, m_leaf);
-            OFF(ColumnListBase, m_comparison_type);
-            SZ(ColumnsCollectionMixed);
-            std::printf("pub const ColumnsCollectionMixed_ColumnListBase: usize = %zu;\n",
-                        base_off((ColumnsCollectionMixed*)buf,
-                                 static_cast<ColumnListBase*>((ColumnsCollectionMixed*)buf)));
-            OFF(ColumnsCollectionMixed, m_is_nullable_storage);
-            OFF(ColumnsCollectionMixed, m_index);
-            OFF(ColumnsCollectionMixed, m_list_refs);
-            SZ(ColumnsDictionary);
-            OFF(ColumnsDictionary, m_key_type);
-            OFF(ColumnsDictionary, m_ctrl);
-            SZ(ColumnDictionaryKeys);
-            OFF(ColumnDictionaryKeys, m_key_type);
-            OFF(ColumnDictionaryKeys, m_column_key);
-            OFF(ColumnDictionaryKeys, m_link_map);
-            OFF(ColumnDictionaryKeys, m_comparison_type);
-            OFF(ColumnDictionaryKeys, m_leaf);
-            OFF(ColumnDictionaryKeys, m_links);
-            SZ(ColumnListSizeMixed);
-            SZ(ColumnListElementLengthMixed);
-            OFF(ColumnListElementLengthMixed, m_list);
-            SZ(CollectionColumnAggregateMixedSum);
-            OFF(CollectionColumnAggregateMixedSum, m_columns_collection);
-            OFF(CollectionColumnAggregateMixedSum, m_dictionary_key_type);
-            std::printf("pub const Subexpr_clone_VSLOT: usize = %zu;\n", slot(&Subexpr::clone));
-            std::printf("pub const Subexpr_set_base_table_VSLOT: usize = %zu;\n", slot(&Subexpr::set_base_table));
-            std::printf("pub const Subexpr_description_VSLOT: usize = %zu;\n", slot(&Subexpr::description));
-            std::printf("pub const Subexpr_set_cluster_VSLOT: usize = %zu;\n", slot(&Subexpr::set_cluster));
-            std::printf("pub const Subexpr_get_base_table_VSLOT: usize = %zu;\n", slot(&Subexpr::get_base_table));
-            std::printf("pub const Subexpr_evaluate_VSLOT: usize = %zu;\n", slot(&Subexpr::evaluate));
-            std::printf("pub const Subexpr_get_type_VSLOT: usize = %zu;\n", slot(&Subexpr::get_type));
         }
-        using StringDataSet = std::unordered_set<StringData>;
-        SZ(QueryValue);
         OFF(InternalFindResult, payload);
         OFF(InternalFindResult, start_ndx);
         OFF(InternalFindResult, end_ndx);
-        std::printf("pub const Expression_init_VSLOT: usize = %zu;\n", slot(&Expression::init));
-        std::printf("pub const Expression_find_first_VSLOT: usize = %zu;\n", slot(&Expression::find_first));
-        std::printf("pub const Expression_set_base_table_VSLOT: usize = %zu;\n", slot(&Expression::set_base_table));
-        std::printf("pub const Expression_set_cluster_VSLOT: usize = %zu;\n", slot(&Expression::set_cluster));
-        std::printf("pub const Expression_description_VSLOT: usize = %zu;\n", slot(&Expression::description));
-        std::printf("pub const Expression_collect_dependencies_VSLOT: usize = %zu;\n",
-                    slot(&Expression::collect_dependencies));
-        std::printf("pub const Expression_clone_VSLOT: usize = %zu;\n", slot(&Expression::clone));
     }
     {
         // query.cpp node templates (unit 102). Template names go through
         // aliases so the macros can stringize them.
-        using IntNodeBaseInt = IntegerNodeBase<ArrayInteger>;
-        using IntNodeBaseNull = IntegerNodeBase<ArrayIntNull>;
-        using IntNodeEqInt = IntegerNode<ArrayInteger, Equal>;
-        using IntNodeEqNull = IntegerNode<ArrayIntNull, Equal>;
-        using IntNodeNeInt = IntegerNode<ArrayInteger, NotEqual>;
-        using BetweenInt = BetweenNode<ArrayInteger>;
-        using BetweenNull = BetweenNode<ArrayIntNull>;
-        using BetweenTs = BetweenNode<ArrayTimestamp>;
-        using FloatNode = FloatDoubleNode<BasicArray<float>, Equal>;
-        using DoubleNode = FloatDoubleNode<BasicArray<double>, Equal>;
-        using BinNode = BinaryNode<Equal>;
-        using BoolNodeEq = BoolNode<Equal>;
-        using TsNodeEq = TimestampNode<Equal>;
-        using DecNodeEq = DecimalNode<Equal>;
-        using OidBase = FixedBytesNodeBase<ObjectId, ArrayObjectIdNull>;
-        using UuidBase = FixedBytesNodeBase<UUID, ArrayUUIDNull>;
-        using OidNodeEq = FixedBytesNode<Equal, ObjectId, ArrayObjectIdNull>;
-        using UuidNodeEq = FixedBytesNode<Equal, UUID, ArrayUUIDNull>;
-        using OidNodeNe = FixedBytesNode<NotEqual, ObjectId, ArrayObjectIdNull>;
-        using StrNodeBegins = StringNode<BeginsWith>;
-        using StrNodeContains = StringNode<Contains>;
-        using StrNodeContainsIns = StringNode<ContainsIns>;
-        using MixedNodeGreater = MixedNode<Greater>;
-        using LinksToEq = LinksToNode<Equal>;
-        using BasicArrayFloat = BasicArray<float>;
-        using BasicArrayDouble = BasicArray<double>;
-        using SetInt = std::unordered_set<int64_t>;
-        using SetOptInt = std::unordered_set<std::optional<int64_t>>;
-        using SetOptOid = std::unordered_set<std::optional<ObjectId>>;
-        using SetOptUuid = std::unordered_set<std::optional<UUID>>;
-        SZ(BasicArrayFloat);
-        SZ(BasicArrayDouble);
-        SZ(ArrayBoolNull);
-        SZ(ArrayKey);
     }
     return 0;
 }
