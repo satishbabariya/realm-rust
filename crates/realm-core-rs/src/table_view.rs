@@ -590,7 +590,6 @@ pub extern "C-unwind" fn get_dependencies(this: &TableView, versions: &mut Table
 }
 
 /// `bool TableView::is_in_sync() const`
-#[export_name = "_ZNK5realm9TableView10is_in_syncEv"]
 pub extern "C-unwind" fn is_in_sync(this: &TableView) -> bool {
     this.is_in_sync() // Throws
 }

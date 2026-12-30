@@ -17,7 +17,6 @@ use core::ptr::null_mut;
 use crate::object_store::results_notifier::{list_results_notifier, results_notifier};
 use crate::object_store::shared_realm::Realm;
 use crate::query::q::query_and_query_move as query_and_query;
-use crate::query::q_exec::find_all as query_find_all;
 use crate::set::lnk_set::LnkSet;
 use crate::sort_descriptor::ordering_will_apply_limit;
 use crate::table::objects::clear as table_clear;
@@ -44,8 +43,6 @@ extern "C" {
     static TI_LNK_SET: [usize; 0];
     #[link_name = "_ZTVN5realm15LimitDescriptorE"]
     static VT_LIMIT_DESCRIPTOR: [usize; 0];
-    #[link_name = "_ZTVN5realm16FilterDescriptorE"]
-    static VT_FILTER_DESCRIPTOR: [usize; 0];
 }
 
 /// `CollectionBase::clone_as_obj_list()` (byte offset into the vtable).
@@ -196,35 +193,6 @@ pub unsafe extern "C-unwind" fn results_get_query(ret: *mut u8, r: *const u8) ->
     }
 }
 
-/// `TableView Results::get_tableview()`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results13get_tableviewEv"]
-pub unsafe extern "C-unwind" fn results_get_tableview(ret: *mut u8, r: *mut u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let _lock = ResultsLock::new(r);
-        results_validate_read(r);
-        results_ensure_up_to_date(r, EVALUATE_NORMAL);
-        match mode(r) {
-            MODE_QUERY | MODE_TABLE_VIEW => table_view_copy(ret, r.add(R_TV)),
-            m => {
-                let mut q = QueryBuf::uninit();
-                let qp = q.as_mut_ptr().cast::<u8>();
-                if m == MODE_TABLE {
-                    query_ctor_table(qp, own_ref(r), null_mut());
-                } else {
-                    results_do_get_query(qp, r);
-                }
-                let q = QueryAt(qp);
-                query_find_all(ret, q.0, usize::MAX);
-            }
-        }
-        ret
-    }
-}
 
 /// `void Results::clear()`
 ///
@@ -373,61 +341,8 @@ pub unsafe extern "C-unwind" fn results_apply_ordering(ret: *mut u8, r: *mut u8,
     }
 }
 
-/// `std::function`'s destructor: `_M_manager(functor, functor, __destroy_functor)`.
-///
-/// # Safety
-///
-/// `fun` points to a live object of its C++ type.
-unsafe fn std_function_destroy(fun: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let manager: usize = rd(fun, 16);
-        if manager != 0 {
-            let m: unsafe extern "C-unwind" fn(*mut u8, *const u8, i32) -> bool = core::mem::transmute(manager);
-            m(fun, fun, 3);
-        }
-    }
-}
 
-/// `Results Results::filter_by_method(std::function<bool(const Obj&)>&&) const`
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `r` points to a live `Results`. `predicate` points to a live object of its C++ type.
-#[export_name = "_ZNK5realm7Results16filter_by_methodEOSt8functionIFbRKNS_3ObjEEE"]
-pub unsafe extern "C-unwind" fn results_filter_by_method(ret: *mut u8, r: *const u8, predicate: *mut u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut buf = OrderingBuf::uninit();
-        let new_order = copy_ordering(&mut buf, r);
-        {
-            // FilterDescriptor(std::move(predicate)): the function's move
-            // constructor copies the invoker, and takes the rest only from a
-            // non-empty source, which it then empties.
-            let mut param = [0usize; L::FilterDescriptor_SIZE / 8];
-            let pp = param.as_mut_ptr().cast::<u8>();
-            let fun = pp.add(L::FilterDescriptor_m_predicate);
-            *f::<*const u8>(pp, 0) = (&raw const VT_FILTER_DESCRIPTOR).cast::<u8>().wrapping_add(16);
-            *f::<usize>(fun, 24) = rd(predicate, 24);
-            if rd::<usize>(predicate, 16) != 0 {
-                *f::<[usize; 3]>(fun, 0) = rd(predicate, 0);
-                *f::<[usize; 2]>(predicate, 16) = [0, 0];
-            }
-            struct Param(*mut u8);
-            impl Drop for Param {
-                fn drop(&mut self) {
-                    // SAFETY: the guard is armed only while it owns what it releases.
-                    unsafe { std_function_destroy(self.0.add(L::FilterDescriptor_m_predicate)) }
-                }
-            }
-            let p = Param(pp);
-            crate::sort_descriptor::ordering_append_filter(new_order.0, p.0);
-        }
-        let _lock = ResultsLock::new(r);
-        derive(ret, r, new_order.0);
-        ret
-    }
-}
+
 
 /// `Results Results::filter(Query&&) const`:
 /// `Results(m_realm, get_query().and_query(std::move(q)), m_descriptor_ordering)`,

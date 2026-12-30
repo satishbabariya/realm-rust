@@ -7409,6 +7409,13 @@ both without unsafe code). `object_store/object_store.rs` reads and changes a fi
   so callbacks for a refresh wait.
 - `UniqueFunction::new` and `UniqueFunction::once` make a C++ function object from a closure. No vtables by hand any more.
 
+## Results exports that nothing links to any more
+
+With the Results and thread-safe reference sections gone from the unwind probe, 58 exports of
+`object_store/results/*`, `object_store/thread_safe_reference.rs`, `sort_descriptor.rs` and `table_view.rs` had no
+reference left (same check as before, now with the six C API probes). 34 functions went, 24 that Rust calls stay
+unexported, and 21 items that this left unused went too, with their imports.
+
 ## The scheduler, the realm and its coordinator as ordinary Rust types (milestone 3)
 
 `Scheduler` is a trait (`object_store/scheduler.rs`), `Realm` a struct behind a `RealmRef` (`object_store/shared_realm.rs`), and
