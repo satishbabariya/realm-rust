@@ -44,7 +44,6 @@ use crate::cxx::{noexcept, OnUnwind, PendingException};
 use crate::exceptions::{construct_file_error, throw_new, DecryptionFailed, FileError};
 use crate::file::{get_size_static_fd, read_static, write_static};
 use crate::libstdcxx::{BitVec, CxxBox, StdString, StdVec, VecCell};
-use crate::memory_output_stream::Ios;
 use crate::mutex::{Locked, Mutex};
 use crate::sha_crypto::hmac_sha224;
 use crate::to_string::{format_into, with_built_string, with_format, with_stringstream_str, OStream};
@@ -256,15 +255,6 @@ fn constant_time_equals(a: &Hmac, b: &Hmac) -> bool {
     a.iter().zip(b).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
 }
 
-/// Writes `what` and the position to `std::cerr`, which then stays in hexadecimal mode.
-fn report(what: &[u8], pos: i64) {
-    OStream::with_cerr(|out| {
-        out.write(what); // Throws
-        out.ios().set_flags(Ios::BASEFIELD, Ios::HEX);
-        out.long(pos).endl(); // Throws
-    })
-}
-
 impl AESCryptor {
     fn new(key: &Key) -> Self {
         let rw_buffer = PageBuffer::new(); // Throws
@@ -437,44 +427,6 @@ impl AESCryptor {
         unsafe { read_static(fd, data_pos_to_file_pos(pos), self.rw_buffer.as_ptr(), PAGE) } // Throws
     }
 
-    /// Decrypts a page as far as possible, and reports what is wrong with it on `std::cerr`.
-    ///
-    /// # Safety
-    /// `dst` must be writable for a page.
-    unsafe fn try_read_block(&mut self, fd: i32, pos: i64, dst: *mut u8) {
-        if self.read_page(fd, pos) == 0 {
-            report(b"Read failed: 0x", pos); // Throws
-            // SAFETY: same contract.
-            unsafe { dst.write_bytes(0x55, PAGE) };
-            return;
-        }
-
-        let table = *self.get_iv_table(fd, pos, true);
-        if table.current.counter == 0 {
-            report(b"Block never written: 0x", pos); // Throws
-            // SAFETY: same contract.
-            unsafe { dst.write_bytes(0xAA, PAGE) };
-            return;
-        }
-
-        let mut counter = table.current.counter;
-        let hmac = self.calculate_hmac();
-        if !constant_time_equals(&hmac, &table.current.hmac) {
-            if table.previous.counter == 0 {
-                report(b"First write interrupted: 0x", pos); // Throws
-            }
-            if constant_time_equals(&hmac, &table.previous.hmac) {
-                report(b"Restore old IV: 0x", pos); // Throws
-                self.iv_buffer.as_mut_slice()[page_index(pos)].current = table.previous;
-                counter = table.previous.counter;
-            } else {
-                report(b"Checksum failed: 0x", pos); // Throws
-            }
-        }
-        // SAFETY: the buffer and `dst` have the size of a page.
-        unsafe { self.crypt(MODE_DECRYPT, pos, dst, self.rw_buffer.as_ptr(), counter) }
-    }
-
     /// Encrypts a page with the next IV, and writes the IVs and then the page.
     ///
     /// # Safety
@@ -535,52 +487,6 @@ impl AESCryptor {
             }
         })
     }
-}
-
-/// `AESCryptor(const char* key)`
-///
-/// # Safety
-/// `this` must be writable for the class.
-#[export_name = "_ZN5realm4util10AESCryptorC1EPKc"]
-pub unsafe extern "C-unwind" fn aes_cryptor_c1(this: *mut AESCryptor, key: &Key) {
-    // SAFETY: same contract.
-    unsafe { this.write(AESCryptor::new(key)) } // Throws
-}
-
-/// `~AESCryptor()`
-///
-/// # Safety
-/// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm4util10AESCryptorD1Ev"]
-pub unsafe extern "C" fn aes_cryptor_d1(this: *mut AESCryptor) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
-/// `void set_data_size(SizeType)`
-#[export_name = "_ZN5realm4util10AESCryptor13set_data_sizeEl"]
-pub extern "C-unwind" fn aes_cryptor_set_data_size(this: &mut AESCryptor, new_data_size: i64) {
-    this.set_data_size(new_data_size) // Throws
-}
-
-/// `void try_read_block(FileDesc, SizeType pos, char* dst) noexcept`
-///
-/// # Safety
-/// `dst` must be writable for a page.
-#[export_name = "_ZN5realm4util10AESCryptor14try_read_blockEilPc"]
-pub unsafe extern "C" fn aes_cryptor_try_read_block(this: &mut AESCryptor, fd: i32, pos: i64, dst: *mut u8) {
-    // SAFETY: same contract.
-    noexcept(|| unsafe { this.try_read_block(fd, pos, dst) })
-}
-
-/// `void write(FileDesc, SizeType pos, const char* src, WriteMarker*) noexcept`
-///
-/// # Safety
-/// `src` must be readable for a page, and `marker` null or a `WriteMarker`.
-#[export_name = "_ZN5realm4util10AESCryptor5writeEilPKcPNS0_11WriteMarkerE"]
-pub unsafe extern "C" fn aes_cryptor_write(this: &mut AESCryptor, fd: i32, pos: i64, src: *const u8, marker: *mut u8) {
-    // SAFETY: same contract.
-    noexcept(|| unsafe { this.write(fd, pos, src, marker) })
 }
 
 // --- EncryptedFile -----------------------------------------------------------
@@ -683,41 +589,6 @@ impl<'a> Access<'a> {
         // SAFETY: a mapping removes itself when it is destroyed, for which it needs the lock.
         self.file.mappings.iter().map(|mapping| unsafe { &*mapping })
     }
-}
-
-/// `EncryptedFile(const char* key, FileDesc fd)`
-///
-/// # Safety
-/// `this` must be writable for the class.
-#[export_name = "_ZN5realm4util13EncryptedFileC1EPKci"]
-pub unsafe extern "C-unwind" fn encrypted_file_c1(this: *mut EncryptedFile, key: &Key, fd: i32) {
-    // SAFETY: same contract.
-    unsafe { this.write(EncryptedFile::new(key, fd)) } // Throws
-}
-
-/// `std::unique_ptr<EncryptedFileMapping> add_mapping(SizeType file_offset, void* addr, size_t size,
-/// File::AccessMode)`
-///
-/// # Safety
-/// `ret` must be writable. The rest is as for [`EncryptedFile::add_mapping`].
-#[export_name = "_ZN5realm4util13EncryptedFile11add_mappingElPvmNS0_4File10AccessModeE"]
-pub unsafe extern "C-unwind" fn encrypted_file_add_mapping(
-    ret: *mut CxxBox<EncryptedFileMapping>,
-    this: &EncryptedFile,
-    file_offset: i64,
-    addr: *mut u8,
-    size: usize,
-    access: i32,
-) -> *mut CxxBox<EncryptedFileMapping> {
-    // SAFETY: same contract.
-    unsafe { ret.write(this.add_mapping(file_offset, addr, size, access)) }; // Throws
-    ret
-}
-
-/// `void mark_data_as_possibly_stale()`
-#[export_name = "_ZN5realm4util13EncryptedFile27mark_data_as_possibly_staleEv"]
-pub extern "C-unwind" fn encrypted_file_mark_data_as_possibly_stale(this: &EncryptedFile) {
-    this.mark_data_as_possibly_stale() // Throws
 }
 
 // --- EncryptedFileMapping ------------------------------------------------------
@@ -1058,96 +929,9 @@ impl EncryptedFileMapping {
     }
 }
 
-/// `~EncryptedFileMapping()`
-///
-/// # Safety
-/// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm4util20EncryptedFileMappingD1Ev"]
-pub unsafe extern "C" fn mapping_d1(this: *mut EncryptedFileMapping) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
-/// `uint16_t get_offset_of_address(const void*) const noexcept`
-#[export_name = "_ZNK5realm4util20EncryptedFileMapping21get_offset_of_addressEPKv"]
-pub extern "C" fn mapping_get_offset_of_address(_this: &EncryptedFileMapping, addr: *const u8) -> u16 {
-    (addr.addr() & (PAGE - 1)) as u16
-}
-
-/// `size_t get_local_index_of_address(const void*, size_t offset) const noexcept`
-#[export_name = "_ZNK5realm4util20EncryptedFileMapping26get_local_index_of_addressEPKvm"]
-pub extern "C" fn mapping_get_local_index_of_address(
-    this: &EncryptedFileMapping,
-    addr: *const u8,
-    offset: usize,
-) -> usize {
-    this.local_index(addr, offset)
-}
-
-/// `bool contains_page(size_t block_in_file) const noexcept`
-#[export_name = "_ZNK5realm4util20EncryptedFileMapping13contains_pageEm"]
-pub extern "C" fn mapping_contains_page(this: &EncryptedFileMapping, block_in_file: usize) -> bool {
-    this.index_of(block_in_file).is_some()
-}
-
-/// `void flush(bool skip_validate) noexcept`
-#[export_name = "_ZN5realm4util20EncryptedFileMapping5flushEb"]
-pub extern "C" fn mapping_flush(this: &EncryptedFileMapping, _skip_validate: u32) {
-    this.flush()
-}
-
-/// `void sync() noexcept`
-#[export_name = "_ZN5realm4util20EncryptedFileMapping4syncEv"]
-pub extern "C" fn mapping_sync(this: &EncryptedFileMapping) {
-    this.sync()
-}
-
-/// `void write_barrier(const void* addr, size_t size) noexcept`
-#[export_name = "_ZN5realm4util20EncryptedFileMapping13write_barrierEPKvm"]
-pub extern "C" fn mapping_write_barrier(this: &EncryptedFileMapping, addr: *const u8, size: usize) {
-    this.write_barrier(addr, size)
-}
-
-/// `void read_barrier(const void* addr, size_t size, bool to_modify)`
-#[export_name = "_ZN5realm4util20EncryptedFileMapping12read_barrierEPKvmb"]
-pub extern "C-unwind" fn mapping_read_barrier(
-    this: &EncryptedFileMapping,
-    addr: *const u8,
-    size: usize,
-    to_modify: u32,
-) {
-    this.read_barrier(addr, size, to_modify as u8 != 0) // Throws
-}
-
-/// `void extend_to(SizeType offset, size_t new_size)`
-///
-/// # Safety
-/// The memory of the mapping must have `new_size` bytes.
-#[export_name = "_ZN5realm4util20EncryptedFileMapping9extend_toElm"]
-pub unsafe extern "C-unwind" fn mapping_extend_to(this: &EncryptedFileMapping, offset: i64, new_size: usize) {
-    // SAFETY: same contract.
-    unsafe { this.extend_to(offset, new_size) } // Throws
-}
-
-/// `void set(void* new_addr, size_t new_size, SizeType new_file_offset)`
-///
-/// # Safety
-/// The memory at `new_addr` must be there for `new_size` bytes as long as the mapping has it.
-#[export_name = "_ZN5realm4util20EncryptedFileMapping3setEPvml"]
-pub unsafe extern "C-unwind" fn mapping_set(
-    this: &EncryptedFileMapping,
-    new_addr: *mut u8,
-    new_size: usize,
-    new_file_offset: i64,
-) {
-    // SAFETY: same contract.
-    unsafe { this.set(new_addr, new_size, new_file_offset) } // Throws
-}
-
 // --- size conversions ----------------------------------------------------------
 
 /// `SizeType encrypted_size_to_data_size(SizeType) noexcept`.
-#[export_name = "_ZN5realm4util27encrypted_size_to_data_sizeEl"]
 pub extern "C" fn encrypted_size_to_data_size(size: i64) -> i64 {
     if size == 0 {
         0
@@ -1158,7 +942,6 @@ pub extern "C" fn encrypted_size_to_data_size(size: i64) -> i64 {
 
 /// `SizeType data_size_to_encrypted_size(SizeType) noexcept`: rounded up to a
 /// whole page, then mapped to its file position.
-#[export_name = "_ZN5realm4util27data_size_to_encrypted_sizeEl"]
 pub extern "C" fn data_size_to_encrypted_size(mut size: i64) -> i64 {
     let r = size % PAGE as i64;
     size = size.wrapping_add(if r != 0 { PAGE as i64 - r } else { 0 });

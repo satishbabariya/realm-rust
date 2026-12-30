@@ -379,8 +379,7 @@ static IMPL_VTABLE: [Slot; 41] = {
 ///
 /// # Safety
 /// `ret` must be writable.
-#[export_name = "_ZN5realm21make_in_realm_historyEv"]
-pub unsafe extern "C-unwind" fn make_in_realm_history(ret: *mut *mut u8) -> *mut *mut u8 {
+pub unsafe fn make_in_realm_history(ret: *mut *mut u8) -> *mut *mut u8 {
     // SAFETY: same contract. The block has the size of the object. The history gets its allocator
     // in `initialize`.
     unsafe {

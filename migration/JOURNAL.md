@@ -7538,3 +7538,30 @@ allocations no longer has to match C++. All of them are now `TableView` methods 
 `move_assign`, `destroy`. The old names are thin wrappers for the callers that still pass raw pointers (Results, which
 holds the view at `R_TV`, comes next). `DescriptorOrdering::move_assign` deletes the old descriptors. Stack views are
 `MaybeUninit<TableView>`.
+
+## The unwind probe is gone
+
+`unwind_probe.cpp` called the C++ functions inside of realm-core, read C++ objects and logged allocations. So every class
+that it touched had to keep its C++ layout, and every function its C++ name. Now the random tests of `api-check` cover the
+same code through `realm.h`, and the probe is deleted with all that only it used.
+
+- `interface_probe.cpp` is new. It has what no other probe had: errors (also ones that C++ code of the user throws through
+  Rust frames), the log and its levels, copies and comparisons of all kinds of handles, aggregates, and reading by index.
+- **What `realm.h` has but no probe can call:** `realm_list_get_property`, `realm_set_get_property` and
+  `realm_dictionary_get_property` stop the process ("Not implemented yet"). `realm_scheduler_make_default` and
+  `realm_get_persisted_schema_version` need a scheduler of the platform, which Linux does not have.
+- **More mistakes in C++ that the probe stays away from:** `realm_get_value_by_property_index` checks no index, and does not
+  set the type of the value for a set (the port gives an error, and null). A schema from `realm_get_schema` points into its
+  realm, so copying it after that realm is gone reads freed memory (the port keeps the schema alive).
+- **Code that is gone because nothing can reach it without the sync client:** BSON, the C++ name table of the error codes,
+  zlib compression, and small tools (command line, resource limits, random numbers, timestamps in the log).
+- `realm_set_json` has a new parser in safe Rust (`json.rs`). It accepts the same documents as nlohmann::json with the same
+  values. The old one also made the same allocations and error messages, which nobody could see: the only error is "Illegal json".
+- **A C++ name is needed only if** `realm.h` has it, a vtable or an `extern` block in the crate has it, or one of the 32
+  objects from S2 and the decimal library needs it: `LogCategory::query`, `File::get_file_pos`, `File::seek`, `File::write`,
+  `Mutex::init_failed`, `Mutex::lock_failed`, `Mutex::destroy_failed`, `Logger::get_default_logger` and `util::format`. Without
+  one of these the linker takes members of `librealm.a`, which then define names twice.
+- **The probes compare what every commit reserved in memory.** `DB` moves data from the end of the file when it can become
+  smaller, and stops after an amount of work that depends on the size of all nodes that the commit made, also of those that
+  are gone again. A node with too little room thus gives the same file almost always, and another one in about 1 of 200 runs
+  of the `storage` probe. The sizes are in a debug message ("Commit of size"), so the probes print the sum.

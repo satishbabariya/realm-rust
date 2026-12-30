@@ -180,15 +180,6 @@ impl<'a> Index<'a> {
         (key != super::NULL_KEY).then_some(key)
     }
 
-    /// `count(value)`
-    pub(crate) fn count(self, value: &Mixed) -> usize {
-        const INDEX_COUNT: usize = 0x38;
-        type Count = unsafe extern "C-unwind" fn(*mut u8, *const Mixed) -> usize;
-        let this = self.0.as_ptr().cast::<u8>();
-        // SAFETY: the index is attached. The slot is that of `size_t count(const Mixed&) const`.
-        unsafe { vtable_fn::<Count>(this, INDEX_COUNT)(this, value) } // Throws
-    }
-
     /// `has_duplicate_values()`
     pub(crate) fn has_duplicate_values(self) -> bool {
         // SAFETY: the index is attached.

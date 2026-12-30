@@ -40,7 +40,7 @@ use crate::table::objects::{
 };
 use crate::table::Table;
 use crate::throw::{throw_format, Class};
-use crate::types::{data_type, Mixed, ObjLink, StringData, TableRef};
+use crate::types::{data_type, Mixed, ObjLink, TableRef};
 
 /// The null `ColKey` and `ObjKey`.
 const NULL_COL_KEY: i64 = i64::MAX;
@@ -656,11 +656,10 @@ pub(crate) unsafe extern "C-unwind" fn realm_set_json(object: &ObjectHandle, pro
         if col_type(property) != COL_TYPE_MIXED {
             throw_type_mismatch(&object.value, obj.table(), property);
         }
-        // SAFETY: same contract. The object exists.
-        unsafe {
-            let size = if json.is_null() { 0 } else { CStr::from_ptr(json).count_bytes() };
-            crate::to_json::insert::obj_set_json((&raw mut obj).cast(), property, StringData { data: json.cast(), size }); // Throws
-        }
+        // SAFETY: same contract.
+        let text = if json.is_null() { &[] } else { unsafe { CStr::from_ptr(json) }.to_bytes() };
+        // SAFETY: the object has the column.
+        unsafe { crate::to_json::insert::obj_set_json(&mut obj, property, text) }; // Throws
         true
     })
 }

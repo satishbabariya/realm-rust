@@ -7,7 +7,7 @@ use core::ffi::CStr;
 use core::sync::atomic::{AtomicI32, Ordering};
 
 use super::Group;
-use crate::abi::array::{destroy_deep_ref, ArrayCell, LocalArray};
+use crate::abi::array::{ArrayCell, LocalArray};
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
 use crate::bplustree::TreeRef;
@@ -246,18 +246,6 @@ impl Group {
         }
     }
 
-    /// `clear_history()`. The group must be in a write transaction.
-    pub(crate) fn clear_history(&self) {
-        let top = &self.top;
-        if top.is_attached() && top.len() > HISTORY_TYPE_NDX {
-            // SAFETY: the history is a tree of nodes, whose ref is replaced below.
-            unsafe { destroy_deep_ref(top.get_ref(HISTORY_NDX), top.allocator()) };
-            top.set_tagged(HISTORY_TYPE_NDX, 0); // Throws
-            top.set_tagged(HISTORY_VERSION_NDX, 0); // Throws
-            top.set(HISTORY_NDX, 0); // Throws
-        }
-    }
-
     /// `get_logical_file_size(top)`: the size of the file, from the top array of a group, or 0.
     pub(crate) fn logical_file_size_in(top: &ArrayCell) -> usize {
         tagged_at(top, FILE_SIZE_NDX).unwrap_or_default() as usize
@@ -293,82 +281,3 @@ impl Group {
 // ---------------------------------------------------------------------------
 // C++ names
 // ---------------------------------------------------------------------------
-
-/// `static void Group::validate_top_array(const Array&, const SlabAlloc&, std::optional<size_t>
-/// read_lock_file_size, std::optional<uint_fast64_t> read_lock_version)`: each optional is in two registers.
-#[export_name = "_ZN5realm5Group18validate_top_arrayERKNS_5ArrayERKNS_9SlabAllocESt8optionalImES8_"]
-pub extern "C-unwind" fn validate_top_array_export(
-    top: &ArrayCell,
-    alloc: &SlabAlloc,
-    file_size: u64,
-    has_file_size: u32,
-    version: u64,
-    has_version: u64,
-) {
-    let file_size = (has_file_size as u8 != 0).then_some(file_size);
-    let version = (has_version as u8 != 0).then_some(version);
-    validate_top_array(top, alloc, file_size, version) // Throws
-}
-
-/// `static int Group::read_only_version_check(SlabAlloc&, ref_type top_ref, const std::string& path)`
-#[export_name = "_ZN5realm5Group23read_only_version_checkERNS_9SlabAllocEmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub extern "C-unwind" fn read_only_version_check_export(alloc: &SlabAlloc, top_ref: usize, path: &StdString) -> i32 {
-    read_only_version_check(alloc, top_ref, path) // Throws
-}
-
-/// `static void Group::get_version_and_history_info(const Array& top, version_type&, int& history_type,
-/// int& history_schema_version) noexcept`
-#[export_name = "_ZN5realm5Group28get_version_and_history_infoERKNS_5ArrayERmRiS5_"]
-pub extern "C" fn get_version_and_history_info(
-    top: &ArrayCell,
-    version: &mut u64,
-    history_type: &mut i32,
-    history_schema_version: &mut i32,
-) {
-    let info = HistoryVersion::of(top);
-    *version = info.version;
-    *history_type = info.history_type;
-    *history_schema_version = info.history_schema_version;
-}
-
-/// `int Group::get_history_schema_version() noexcept`
-#[export_name = "_ZN5realm5Group26get_history_schema_versionEv"]
-pub extern "C" fn get_history_schema_version(this: &Group) -> i32 {
-    this.history_schema_version()
-}
-
-/// `uint64_t Group::get_sync_file_id() const noexcept`
-#[export_name = "_ZNK5realm5Group16get_sync_file_idEv"]
-pub extern "C-unwind" fn get_sync_file_id(this: &Group) -> u64 {
-    this.sync_file_id()
-}
-
-/// `static size_t Group::get_free_space_size(const Array& top) noexcept`
-#[export_name = "_ZN5realm5Group19get_free_space_sizeERKNS_5ArrayE"]
-pub extern "C" fn get_free_space_size(top: &ArrayCell) -> usize {
-    Group::free_space_size_in(top)
-}
-
-/// `static size_t Group::get_history_size(const Array& top) noexcept`
-#[export_name = "_ZN5realm5Group16get_history_sizeERKNS_5ArrayE"]
-pub extern "C" fn get_history_size(top: &ArrayCell) -> usize {
-    Group::history_size_in(top)
-}
-
-/// `void Group::prepare_top_for_history(int history_type, int history_schema_version, uint64_t file_ident)`
-#[export_name = "_ZN5realm5Group23prepare_top_for_historyEiim"]
-pub extern "C-unwind" fn prepare_top_for_history(this: &Group, r#type: i32, schema_version: i32, file_ident: u64) {
-    this.prepare_top_for_history(r#type, schema_version, file_ident) // Throws
-}
-
-/// `void Group::clear_history()`
-#[export_name = "_ZN5realm5Group13clear_historyEv"]
-pub extern "C-unwind" fn clear_history(this: &Group) {
-    this.clear_history() // Throws
-}
-
-/// `size_t Group::get_used_space() const noexcept`
-#[export_name = "_ZNK5realm5Group14get_used_spaceEv"]
-pub extern "C" fn get_used_space(this: &Group) -> usize {
-    this.used_space()
-}

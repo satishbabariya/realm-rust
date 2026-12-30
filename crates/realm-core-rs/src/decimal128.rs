@@ -17,11 +17,9 @@
 mod tables;
 
 use core::cmp::Ordering;
-use core::mem::MaybeUninit;
 
-use crate::abi::decimal::{Bid128, Decimal128, OptBid32, OptBid64};
+use crate::abi::decimal::{Bid128, Decimal128};
 use crate::libstdcxx::StdString;
-use crate::types::StringData;
 use tables::*;
 
 type Flags = u32; // _IDEC_flags
@@ -67,7 +65,6 @@ unsafe extern "C" {
     safe fn __bid32_to_bid128(res: &mut BidUint128, x: &u32, flags: &mut Flags);
     safe fn __bid64_to_bid128(res: &mut BidUint128, x: &u64, flags: &mut Flags);
     safe fn frexp(x: f64, exp: &mut i32) -> f64;
-    fn strtol(s: *const u8, end: *mut *mut u8, base: i32) -> i64;
 }
 
 const DECIMAL_EXPONENT_BIAS_128: i32 = 6176;
@@ -545,201 +542,64 @@ impl Default for Decimal128 {
     }
 }
 
-// --- constructors -------------------------------------------------------------
-
-/// The complete-object and base-object constructors, which are the same.
-macro_rules! constructor {
-    ($(#[$doc:meta])* $c1:literal, $c2:literal, $name:ident($($arg:ident: $ty:ty),*) $value:expr) => {
-        $(#[$doc])*
-        #[export_name = $c1]
-        pub extern "C" fn $name(this: &mut MaybeUninit<Decimal128>, $($arg: $ty),*) {
-            this.write($value);
-        }
-
-        const _: () = {
-            #[export_name = $c2]
-            extern "C" fn base_object(this: &mut MaybeUninit<Decimal128>, $($arg: $ty),*) {
-                $name(this, $($arg),*)
-            }
-        };
-    };
-}
-
-constructor! {
-    /// `Decimal128() noexcept`.
-    "_ZN5realm10Decimal128C1Ev", "_ZN5realm10Decimal128C2Ev",
-    ctor_default() Decimal128::new()
-}
-constructor! {
-    /// `Decimal128(double, RoundTo) noexcept`. `RoundTo::Digits7` is 0.
-    "_ZN5realm10Decimal128C1EdNS0_7RoundToE", "_ZN5realm10Decimal128C2EdNS0_7RoundToE",
-    ctor_double(val: f64, rounding_precision: i32) Decimal128::from_f64(val, rounding_precision == 0)
-}
-constructor! {
-    /// `Decimal128(int) noexcept`.
-    "_ZN5realm10Decimal128C1Ei", "_ZN5realm10Decimal128C2Ei",
-    ctor_int(val: i32) Decimal128::from_int(val)
-}
-constructor! {
-    /// `Decimal128(int64_t) noexcept`.
-    "_ZN5realm10Decimal128C1El", "_ZN5realm10Decimal128C2El",
-    ctor_i64(val: i64) Decimal128::from_i64(val)
-}
-constructor! {
-    /// `Decimal128(uint64_t) noexcept`.
-    "_ZN5realm10Decimal128C1Em", "_ZN5realm10Decimal128C2Em",
-    ctor_u64(val: u64) Decimal128::from_u64(val)
-}
-constructor! {
-    /// `Decimal128(Bid32) noexcept`.
-    "_ZN5realm10Decimal128C1ENS0_5Bid32E", "_ZN5realm10Decimal128C2ENS0_5Bid32E",
-    ctor_bid32(val: u32) Decimal128::from_bid32(val)
-}
-constructor! {
-    /// `Decimal128(Bid64) noexcept`.
-    "_ZN5realm10Decimal128C1ENS0_5Bid64E", "_ZN5realm10Decimal128C2ENS0_5Bid64E",
-    ctor_bid64(val: u64) Decimal128::from_bid64(val)
-}
-constructor! {
-    /// `Decimal128(Bid128 coefficient, int exponent, bool sign) noexcept`. The exponent is
-    /// sign-extended, so a biased exponent below 0 sets the sign too.
-    "_ZN5realm10Decimal128C1ENS0_6Bid128Eib", "_ZN5realm10Decimal128C2ENS0_6Bid128Eib",
-    ctor_parts(coefficient: Bid128, exponent: i32, sign: i32) {
-        let sign = if sign as u8 != 0 { MASK_SIGN } else { 0 };
-        let exponent = i64::from(exponent.wrapping_add(DECIMAL_EXPONENT_BIAS_128)) as u64;
-        Decimal128 { w: [coefficient.w[0], coefficient.w[1] | sign | (exponent << DECIMAL_COEFF_HIGH_BITS)] }
-    }
-}
-constructor! {
-    /// `Decimal128(null) noexcept`. The empty `realm::null` argument takes no register.
-    "_ZN5realm10Decimal128C1ENS_4nullE", "_ZN5realm10Decimal128C2ENS_4nullE",
-    ctor_null() Decimal128::null()
-}
-
-/// `Decimal128(StringData) noexcept`.
-///
-/// # Safety
-/// `init` must be a C string: its size is not used.
-#[export_name = "_ZN5realm10Decimal128C1ENS_10StringDataE"]
-pub unsafe extern "C" fn ctor_string(this: &mut MaybeUninit<Decimal128>, init: StringData) {
-    // SAFETY: same contract.
-    this.write(unsafe { Decimal128::from_c_str(init.data) });
-}
-
-/// `static Decimal128 nan(const char* init) noexcept`: a quiet NaN whose payload is
-/// `strtol(init, nullptr, 10)`.
-///
-/// # Safety
-/// `init` must be a C string.
-#[export_name = "_ZN5realm10Decimal1283nanEPKc"]
-pub unsafe extern "C" fn nan(init: *const u8) -> Decimal128 {
-    // SAFETY: same contract.
-    Decimal128 { w: [unsafe { strtol(init, core::ptr::null_mut(), 10) } as u64, NAN_BITS] }
-}
-
 // --- queries ------------------------------------------------------------------
 
-#[export_name = "_ZNK5realm10Decimal1287is_nullEv"]
 pub extern "C" fn is_null(this: &Decimal128) -> bool {
     this.is_null()
 }
 
-#[export_name = "_ZNK5realm10Decimal1286is_nanEv"]
 pub extern "C" fn is_nan(this: &Decimal128) -> bool {
     this.is_nan()
 }
 
-/// `bool to_int(int64_t&) const noexcept`.
-#[export_name = "_ZNK5realm10Decimal1286to_intERl"]
-pub extern "C" fn to_int(this: &Decimal128, i: &mut MaybeUninit<i64>) -> bool {
-    this.to_int().map(|res| i.write(res)).is_some()
-}
-
-#[export_name = "_ZNK5realm10Decimal128eqERKS0_"]
 pub extern "C" fn eq(this: &Decimal128, rhs: &Decimal128) -> bool {
     this.cxx_eq(rhs)
 }
 
-#[export_name = "_ZNK5realm10Decimal128neERKS0_"]
 pub extern "C" fn ne(this: &Decimal128, rhs: &Decimal128) -> bool {
     !this.cxx_eq(rhs)
 }
 
 /// `int compare(const Decimal128&) const noexcept`.
-#[export_name = "_ZNK5realm10Decimal1287compareERKS0_"]
 pub extern "C" fn compare(this: &Decimal128, rhs: &Decimal128) -> i32 {
     this.cxx_cmp(rhs) as i32
 }
 
-#[export_name = "_ZNK5realm10Decimal128ltERKS0_"]
 pub extern "C" fn lt(this: &Decimal128, rhs: &Decimal128) -> bool {
     this.cxx_cmp(rhs).is_lt()
 }
 
-#[export_name = "_ZNK5realm10Decimal128gtERKS0_"]
 pub extern "C" fn gt(this: &Decimal128, rhs: &Decimal128) -> bool {
     this.cxx_cmp(rhs).is_gt()
 }
 
-#[export_name = "_ZNK5realm10Decimal128leERKS0_"]
 pub extern "C" fn le(this: &Decimal128, rhs: &Decimal128) -> bool {
     this.cxx_cmp(rhs).is_le()
 }
 
-#[export_name = "_ZNK5realm10Decimal128geERKS0_"]
 pub extern "C" fn ge(this: &Decimal128, rhs: &Decimal128) -> bool {
     this.cxx_cmp(rhs).is_ge()
 }
 
 // --- arithmetic ---------------------------------------------------------------
 
-#[export_name = "_ZNK5realm10Decimal128mlEl"]
-pub extern "C" fn mul_i64(this: &Decimal128, mul: i64) -> Decimal128 {
-    mul_dec(this, Decimal128::from_i64(mul))
-}
-
-#[export_name = "_ZNK5realm10Decimal128mlEm"]
-pub extern "C" fn mul_usize(this: &Decimal128, mul: usize) -> Decimal128 {
-    mul_dec(this, Decimal128::from_u64(mul as u64))
-}
-
-#[export_name = "_ZNK5realm10Decimal128mlEi"]
-pub extern "C" fn mul_int(this: &Decimal128, mul: i32) -> Decimal128 {
-    mul_dec(this, Decimal128::from_int(mul))
-}
-
-#[export_name = "_ZNK5realm10Decimal128mlES0_"]
 pub extern "C" fn mul_dec(this: &Decimal128, mul: Decimal128) -> Decimal128 {
     binary(__bid128_mul, this, &mul)
 }
 
-#[export_name = "_ZNK5realm10Decimal128dvEl"]
-pub extern "C" fn div_i64(this: &Decimal128, div: i64) -> Decimal128 {
-    div_dec(this, Decimal128::from_i64(div))
-}
-
-#[export_name = "_ZNK5realm10Decimal128dvEm"]
 pub extern "C" fn div_usize(this: &Decimal128, div: usize) -> Decimal128 {
     div_dec(this, Decimal128::from_u64(div as u64))
 }
 
-#[export_name = "_ZNK5realm10Decimal128dvEi"]
-pub extern "C" fn div_int(this: &Decimal128, div: i32) -> Decimal128 {
-    div_dec(this, Decimal128::from_int(div))
-}
-
-#[export_name = "_ZNK5realm10Decimal128dvES0_"]
 pub extern "C" fn div_dec(this: &Decimal128, div: Decimal128) -> Decimal128 {
     binary(__bid128_div, this, &div)
 }
 
-#[export_name = "_ZN5realm10Decimal128pLES0_"]
 pub extern "C" fn add_assign(this: &mut Decimal128, rhs: Decimal128) -> &mut Decimal128 {
     *this = binary(__bid128_add, this, &rhs);
     this
 }
 
-#[export_name = "_ZN5realm10Decimal128mIES0_"]
 pub extern "C" fn sub_assign(this: &mut Decimal128, rhs: Decimal128) -> &mut Decimal128 {
     *this = binary(__bid128_sub, this, &rhs);
     this
@@ -747,21 +607,10 @@ pub extern "C" fn sub_assign(this: &mut Decimal128, rhs: Decimal128) -> &mut Dec
 
 // --- strings ------------------------------------------------------------------
 
-/// `static bool is_valid_str(StringData) noexcept`: parses to something other than NaN.
-///
-/// # Safety
-/// As for [`ctor_string`].
-#[export_name = "_ZN5realm10Decimal12812is_valid_strENS_10StringDataE"]
-pub unsafe extern "C" fn is_valid_str(str: StringData) -> bool {
-    // SAFETY: same contract.
-    !unsafe { Decimal128::from_c_str(str.data) }.is_nan()
-}
-
 /// `std::string to_string() const noexcept`.
 ///
 /// # Safety
 /// `ret` must be writable for a `std::string`, which must stay in place.
-#[export_name = "_ZNK5realm10Decimal1289to_stringB5cxx11Ev"]
 pub unsafe extern "C" fn to_string(ret: *mut u8, this: &Decimal128) -> *mut u8 {
     // SAFETY: same contract.
     unsafe { StdString::construct_from(ret.cast(), this.to_text().as_bytes()) };
@@ -770,39 +619,9 @@ pub unsafe extern "C" fn to_string(ret: *mut u8, this: &Decimal128) -> *mut u8 {
 
 // --- narrowing and unpacking --------------------------------------------------
 
-/// `std::optional<Bid32> to_bid32() const noexcept`. The payload of an empty optional is
-/// indeterminate in the C++; it is 0 here.
-#[export_name = "_ZNK5realm10Decimal1288to_bid32Ev"]
-pub extern "C" fn to_bid32(this: &Decimal128) -> OptBid32 {
-    let res = this.to_bid32();
-    OptBid32 { u: res.unwrap_or(0), engaged: res.is_some() }
-}
-
-/// `std::optional<Bid64> to_bid64() const noexcept`, as `to_bid32`.
-#[export_name = "_ZNK5realm10Decimal1288to_bid64Ev"]
-pub extern "C" fn to_bid64(this: &Decimal128) -> OptBid64 {
-    let res = this.to_bid64();
-    OptBid64 { w: res.unwrap_or(0), engaged: res.is_some() }
-}
-
-/// `void unpack(Bid128& coefficient, int& exponent, bool& sign) const noexcept`.
-#[export_name = "_ZNK5realm10Decimal1286unpackERNS0_6Bid128ERiRb"]
-pub extern "C" fn unpack(
-    this: &Decimal128,
-    coefficient: &mut MaybeUninit<Bid128>,
-    exponent: &mut MaybeUninit<i32>,
-    sign: &mut MaybeUninit<bool>,
-) {
-    let parts = this.unpack();
-    coefficient.write(parts.0);
-    exponent.write(parts.1);
-    sign.write(parts.2);
-}
-
 /// `bool operator==(Decimal128::Bid32, Decimal128::Bid32) noexcept`: equal
 /// bits, both zero, or the same value at different exponents (scaling the
 /// one with the larger exponent by at most 10^6).
-#[export_name = "_ZN5realmeqENS_10Decimal1285Bid32ES1_"]
 pub extern "C" fn bid32_eq(lhs: u32, rhs: u32) -> bool {
     const DECIMAL_COEFF_BITS_32: u32 = 23;
     const DECIMAL_EXP_BITS_32: u32 = 8;

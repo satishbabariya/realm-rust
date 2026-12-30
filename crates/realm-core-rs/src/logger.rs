@@ -229,7 +229,6 @@ impl LogCategory {
     }
 
     /// `void set_default_level_threshold(Level)`, which is also set in the default logger.
-    #[export_name = "_ZN5realm4util11LogCategory27set_default_level_thresholdENS1_5LevelE"]
     pub extern "C-unwind" fn set_default_level_threshold(&self, level: i32) {
         self.default_level.store(level, Ordering::SeqCst);
         for child in self.children() {
@@ -245,22 +244,11 @@ impl LogCategory {
     }
 
     /// `Level get_default_level_threshold() const noexcept`
-    #[export_name = "_ZNK5realm4util11LogCategory27get_default_level_thresholdEv"]
     pub extern "C" fn default_level_threshold(&self) -> i32 {
         self.default_level.load(Ordering::Relaxed)
     }
 
-    /// `void set_level_threshold(Logger* root, Level) const`
-    #[export_name = "_ZNK5realm4util11LogCategory19set_level_thresholdEPNS0_6LoggerENS1_5LevelE"]
-    pub extern "C" fn set_level_threshold(&self, root: &Logger, level: i32) {
-        root.threshold(self).store(level, Ordering::Relaxed);
-        for child in self.children() {
-            child.set_level_threshold(root, level);
-        }
-    }
-
     /// `void set_default_level_threshold(Logger* root) const`
-    #[export_name = "_ZNK5realm4util11LogCategory27set_default_level_thresholdEPNS0_6LoggerE"]
     pub extern "C" fn reset_level_threshold(&self, root: &Logger) {
         root.threshold(self).store(self.default_level_threshold(), Ordering::Relaxed);
         for child in self.children() {
@@ -296,17 +284,6 @@ impl LogCategory {
     }
 }
 
-/// `LogCategory(std::string_view name, LogCategory* parent)`
-///
-/// # Safety
-/// `this` must be writable, the name readable, and the parent null or a category that nothing else
-/// uses. The category must stay in place.
-#[export_name = "_ZN5realm4util11LogCategoryC1ESt17basic_string_viewIcSt11char_traitsIcEEPS1_"]
-pub unsafe extern "C-unwind" fn category_c1(this: *mut LogCategory, name: StringView, parent: *mut LogCategory) {
-    // SAFETY: same contract.
-    unsafe { LogCategory::construct(this, name.as_bytes(), parent) } // Throws
-}
-
 /// `~LogCategory()`
 ///
 /// # Safety
@@ -325,27 +302,6 @@ pub unsafe extern "C" fn category_d2(this: *mut u8) {
 pub unsafe extern "C" fn category_d1(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { category_d2(this) }
-}
-
-/// `static LogCategory& LogCategory::get_category(std::string_view)`
-///
-/// # Safety
-/// The name must be readable.
-#[export_name = "_ZN5realm4util11LogCategory12get_categoryESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn get_category(name: StringView) -> &'static LogCategory {
-    // SAFETY: same contract.
-    LogCategory::by_name(unsafe { name.as_bytes() }) // Throws
-}
-
-/// `static std::vector<std::string_view> LogCategory::get_category_names()`
-///
-/// # Safety
-/// `ret` must be writable.
-#[export_name = "_ZN5realm4util11LogCategory18get_category_namesEv"]
-pub unsafe extern "C-unwind" fn get_category_names(ret: *mut StdVec<StringView>) -> *mut StdVec<StringView> {
-    // SAFETY: same contract.
-    unsafe { ret.write(LogCategory::names().into_inner()) }; // Throws
-    ret
 }
 
 /// The destructor of the map.
@@ -479,7 +435,6 @@ impl DefaultLogger {
 
 /// `static void Logger::set_default_logger(std::shared_ptr<Logger>) noexcept`. The caller destroys
 /// the argument.
-#[export_name = "_ZN5realm4util6Logger18set_default_loggerESt10shared_ptrIS1_E"]
 pub extern "C" fn set_default_logger(logger: &SharedPtr) {
     // The old one is released when it is no longer the default.
     noexcept(|| DEFAULT_LOGGER.with(|default| drop(replace(default, logger.clone()))))
@@ -507,12 +462,6 @@ pub extern "C" fn default_logger() -> *mut SharedPtr {
     DEFAULT_LOGGER.0.get().cast()
 }
 
-/// `static const char* Logger::get_level_prefix(Level) noexcept`
-#[export_name = "_ZN5realm4util6Logger16get_level_prefixENS0_11LogCategory5LevelE"]
-pub extern "C" fn get_level_prefix(level: i32) -> *const c_char {
-    level_prefix(level).as_ptr()
-}
-
 pub(crate) fn level_prefix(level: i32) -> &'static CStr {
     match level {
         L::LogLevel_warn => c"WARNING: ",
@@ -520,16 +469,6 @@ pub(crate) fn level_prefix(level: i32) -> &'static CStr {
         L::LogLevel_fatal => c"FATAL: ",
         _ => c"",
     }
-}
-
-/// `static const std::string_view Logger::level_to_string(Level) noexcept`.
-/// The final `REALM_ASSERT(false)` is compiled out: an out-of-range level
-/// gives "".
-#[export_name = "_ZN5realm4util6Logger15level_to_stringENS0_11LogCategory5LevelE"]
-pub extern "C" fn level_to_string(level: i32) -> StringView {
-    const NAMES: [&str; 9] = ["all", "trace", "debug", "detail", "info", "warn", "error", "fatal", "off"];
-    let name = usize::try_from(level).ok().and_then(|level| NAMES.get(level)).copied().unwrap_or_default();
-    StringView { len: name.len(), data: name.as_ptr() }
 }
 
 /// `std::shared_ptr<Logger>::~shared_ptr()`

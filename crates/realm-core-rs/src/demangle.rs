@@ -41,8 +41,7 @@ impl Drop for FreeOnDrop {
 ///
 /// # Safety
 /// `mangled` must be a `std::string`, and `ret` writable for one.
-#[export_name = "_ZN5realm4util8demangleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn util_demangle(ret: *mut u8, mangled: *const u8) -> *mut u8 {
+pub unsafe fn util_demangle(ret: *mut u8, mangled: *const u8) -> *mut u8 {
     // SAFETY: a `std::string` ends with a NUL that its length does not count. With
     // status 0, `__cxa_demangle` returns a new string.
     unsafe {

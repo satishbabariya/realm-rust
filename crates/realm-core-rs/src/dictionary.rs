@@ -348,23 +348,6 @@ impl Dictionary {
         }
     }
 
-    /// `operator=(other)`. This is then not attached. The type of the keys stays as it is.
-    ///
-    /// # Safety
-    /// `this` must be constructed, and stay in place.
-    pub(crate) unsafe fn assign(this: *mut Self, other: &Self) {
-        if core::ptr::eq(this, other) {
-            return;
-        }
-        // SAFETY: same contract.
-        unsafe {
-            CollectionBaseImpl::assign(addr_of_mut!((*this).base.base), other.base());
-            (*addr_of_mut!((*this).parent)).set_level(other.parent.level());
-            (*this).reset_top(null_mut());
-            (*this).base().reset_content_version();
-        }
-    }
-
     /// `set_owner(owner, col_key)`
     ///
     /// # Safety
@@ -1022,19 +1005,6 @@ impl Dictionary {
             self.do_erase(ndx, key); // Throws
         }
         true
-    }
-
-    /// `erase(key)`
-    ///
-    /// # Safety
-    /// As for [`try_erase`](Self::try_erase).
-    pub(crate) unsafe fn erase(&self, key: Mixed) {
-        // SAFETY: same contract.
-        unsafe {
-            if !self.try_erase(key) {
-                nested::throw_key_not_found(&key);
-            }
-        }
     }
 
     /// `erase(iterator)`: gives the index of the iterator that C++ returns.

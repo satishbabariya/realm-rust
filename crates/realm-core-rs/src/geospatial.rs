@@ -17,22 +17,15 @@ use s2::{PolygonBox, Region, S2Loop, S2Point, S2Polygon};
 
 use crate::abi::layout as L;
 use crate::collection_parent::elem::F64;
-use crate::cxx::{noexcept, with_string, PendingException};
+use crate::cxx::{noexcept, with_string};
 use crate::error_codes::code;
 use crate::libstdcxx::{CxxBox, LocalVec, Movable, StdString, StdVec};
 use crate::lst::Lst;
 use crate::obj::{get_t_string as obj_get_string, Obj};
 use crate::status::Status;
-use crate::table::columns::get_link_target;
-use crate::table::objects::get_class_name;
 use crate::table::{Table, COLKEY_NULL};
-use crate::terminate::terminate;
-use crate::throw::{throw_format, throw_format_in, Class};
-use crate::to_string::{format_into, string_printable, with_built_string, with_format, OStream};
-use crate::types::{Printable, StringData, TableRef};
-
-/// `__FILE__` of geospatial.cpp as the oracle was compiled.
-const GEOSPATIAL_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/geospatial.cpp\0");
+use crate::to_string::{format_into, with_built_string, with_format, OStream};
+use crate::types::{Printable, StringData};
 
 // ---------------------------------------------------------------------------
 // The shapes
@@ -182,15 +175,6 @@ impl GeoBox {
         polygon
     }
 
-    /// `from_polygon(polygon)`: the box if the polygon is one ring in the form of [`Self::to_polygon`].
-    fn from_polygon(polygon: &GeoPolygon) -> Option<Self> {
-        let [ring] = polygon.rings() else { return None };
-        let &[lo, second, hi, fourth, last] = ring.as_slice() else { return None };
-        let corner1 = GeoPoint::flat(lo.longitude, hi.latitude);
-        let corner2 = GeoPoint::flat(hi.longitude, lo.latitude);
-        let has_corners = (second == corner1 && fourth == corner2) || (second == corner2 && fourth == corner1);
-        (lo == last && has_corners).then_some(GeoBox { lo, hi })
-    }
 }
 
 /// A C++ `std::optional<T>`.
@@ -324,22 +308,6 @@ impl Geospatial {
         }
         // SAFETY: this only throws.
         self.shape().unwrap_or_else(|| unsafe { throw_bad_variant_access() }) // Throws
-    }
-
-    /// `get_type_string()`
-    fn type_name(&self) -> &'static [u8] {
-        match self.shape() {
-            Some(Shape::Invalid) => b"Invalid",
-            Some(Shape::Point(_)) => b"Point",
-            Some(Shape::Box(_)) => b"Box",
-            Some(Shape::Polygon(_)) => b"Polygon",
-            Some(Shape::Circle(_)) => b"Circle",
-            // SAFETY: the strings end with a zero, and there are no values.
-            None => unsafe {
-                let mut no_values = [0; 2];
-                terminate(c"Unreachable code".as_ptr().cast(), GEOSPATIAL_CPP.as_ptr(), 108, &mut no_values)
-            },
-        }
     }
 
     /// `to_string()`
@@ -588,42 +556,6 @@ fn column_key(table: &Table, name: &[u8]) -> i64 {
 const TYPE_COL: &[u8] = b"type";
 const COORDS_COL: &[u8] = b"coordinates";
 
-const COL_TYPE_MASK: i64 = 0x3f << 16;
-const COL_TYPE_STRING: i64 = 2 << 16;
-const COL_TYPE_DOUBLE: i64 = 10 << 16;
-const COL_TYPE_LINK: i64 = 12 << 16;
-const COL_ATTR_COLLECTION: i64 = (L::ColAttr_Collection as i64) << 22;
-const COL_ATTR_LIST: i64 = (L::ColAttr_List as i64) << 22;
-
-/// Whether a column of `table` links to embedded objects that have the form of a point.
-///
-/// # Safety
-/// The table ref must be null, or one whose accessor the group still holds.
-unsafe fn is_geospatial(table: &TableRef, col: i64) -> bool {
-    /// The table of a ref, unless it is null or stale.
-    ///
-    /// # Safety
-    /// As for [`is_geospatial`].
-    unsafe fn live<'a>(table: &TableRef) -> Option<&'a Table> {
-        // SAFETY: same contract.
-        unsafe { crate::table_ref::const_table_ref_bool(table).then(|| Table::from_ptr(table.table)) }
-    }
-    // SAFETY: same contract, which is also true for the target.
-    let Some(table) = (unsafe { live(table) }) else { return false };
-    if col == COLKEY_NULL || col & COL_TYPE_MASK != COL_TYPE_LINK {
-        return false;
-    }
-    let target = get_link_target(table, col); // Throws
-    // SAFETY: as above.
-    let Some(target) = (unsafe { live(&target) }).filter(|target| target.is_embedded()) else { return false };
-    let (r#type, coords) = (column_key(target, TYPE_COL), column_key(target, COORDS_COL));
-    r#type != COLKEY_NULL
-        && r#type & (COL_ATTR_COLLECTION | COL_TYPE_MASK) == COL_TYPE_STRING
-        && coords != COLKEY_NULL
-        && coords & COL_ATTR_LIST != 0
-        && coords & COL_TYPE_MASK == COL_TYPE_DOUBLE
-}
-
 /// `type_is_valid(str)`: whether the type of an object is `Point`, in any case.
 ///
 /// # Safety
@@ -652,93 +584,11 @@ unsafe fn read_point(obj: &Obj, type_col: i64, coords_col: i64) -> Option<GeoPoi
     }) // Throws
 }
 
-/// The columns of an object for the type and the coordinates.
-fn point_columns(obj: &Obj) -> (i64, i64) {
-    let table = obj.table(); // Throws
-    (column_key(table, TYPE_COL), column_key(table, COORDS_COL))
-}
-
-/// `throw IllegalOperation(..)` for a shape that is not a point.
-#[cold]
-fn throw_store_non_point(geo: &Geospatial, link: &Obj) -> ! {
-    let pending = PendingException::new(L::Exception_SIZE); // Throws
-    let class_name = string_printable(get_class_name(link.table())); // Throws
-    let args = [Printable::bytes(geo.type_name()), class_name];
-    let fmt = c"Attempting to store a '%1' in  class '%2' but the only Geospatial type currently supported \
-                for storage is 'Point'";
-    throw_format_in(pending, Class::IllegalOperation, code::IllegalOperation, fmt, &args)
-}
-
-/// `assign_to(link)`: writes the point to an embedded object, or removes the object for no value.
-///
-/// # Safety
-/// If the object has columns with these names, they must be one of strings and one of lists of doubles.
-unsafe fn assign_to(geo: &Geospatial, link: &mut Obj) {
-    let find_column = |name| match column_key(link.table(), name) {
-        COLKEY_NULL => {
-            let args = [Printable::bytes(name)];
-            throw_format(Class::InvalidArgument, code::TypeMismatch, c"Property %1 doesn't exist", &args)
-        }
-        col => col,
-    };
-    let (type_col, coords_col) = (find_column(TYPE_COL), find_column(COORDS_COL)); // Throws
-    let point = match geo.shape() {
-        Some(Shape::Invalid) => return link.remove(), // Throws
-        Some(Shape::Point(point)) => point,
-        _ => throw_store_non_point(geo, link),
-    };
-    // SAFETY: same contract. The name is a constant.
-    unsafe {
-        let name = geo.type_name();
-        let name = StringData { data: name.as_ptr(), size: name.len() };
-        link.set_value(type_col, name.into(), false); // Throws
-        Lst::<F64>::with_owner(link, coords_col, |coords| {
-            let len = coords.len(); // Throws
-            let has_altitude = !point.altitude.is_nan();
-            let values = [point.longitude, point.latitude, point.altitude];
-            for (ndx, value) in values.into_iter().take(if has_altitude { 3 } else { 2 }).enumerate() {
-                if ndx < len {
-                    coords.set(ndx, value); // Throws
-                } else {
-                    coords.add(value); // Throws
-                }
-            }
-            if !has_altitude && len > 2 {
-                coords.remove_range(2, coords.len()); // Throws
-            }
-        }) // Throws
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The C++ names
 // ---------------------------------------------------------------------------
 
-/// `GeoPolygon GeoBox::to_polygon() const`
-///
-/// # Safety
-/// `ret` must be writable.
-#[export_name = "_ZNK5realm6GeoBox10to_polygonEv"]
-pub unsafe extern "C-unwind" fn geo_box_to_polygon(ret: *mut GeoPolygon, this: &GeoBox) -> *mut GeoPolygon {
-    // SAFETY: same contract.
-    unsafe { ret.write(this.to_polygon()) }; // Throws
-    ret
-}
-/// `std::optional<GeoBox> GeoBox::from_polygon(const GeoPolygon&)`
-///
-/// # Safety
-/// `ret` must be writable.
-#[export_name = "_ZN5realm6GeoBox12from_polygonERKNS_10GeoPolygonE"]
-pub unsafe extern "C" fn geo_box_from_polygon(
-    ret: *mut Optional<GeoBox>,
-    polygon: &GeoPolygon,
-) -> *mut Optional<GeoBox> {
-    // SAFETY: same contract.
-    unsafe { Optional::write(ret, GeoBox::from_polygon(polygon)) }
-}
-
 /// `Geospatial::Type Geospatial::get_type() const noexcept`
-#[export_name = "_ZNK5realm10Geospatial8get_typeEv"]
 pub extern "C" fn geospatial_get_type(this: &Geospatial) -> u8 {
     this.index as u8
 }
@@ -750,28 +600,7 @@ pub(crate) unsafe fn geospatial_destroy(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { this.cast::<Geospatial>().drop_in_place() }
 }
-/// `std::string Geospatial::get_type_string() const noexcept`
-///
-/// # Safety
-/// `ret` must be writable for a `std::string`, which must stay in place.
-#[export_name = "_ZNK5realm10Geospatial15get_type_stringB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn geospatial_get_type_string(ret: *mut StdString, this: &Geospatial) -> *mut StdString {
-    // SAFETY: same contract.
-    unsafe { StdString::construct_from(ret, this.type_name()) }; // Throws
-    ret
-}
-/// `std::string Geospatial::to_string() const`
-///
-/// # Safety
-/// As for [`geospatial_get_type_string`].
-#[export_name = "_ZNK5realm10Geospatial9to_stringB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn geospatial_to_string(ret: *mut StdString, this: &Geospatial) -> *mut StdString {
-    // SAFETY: same contract.
-    unsafe { this.to_string(ret) }; // Throws
-    ret
-}
 /// `std::ostream& operator<<(std::ostream&, const Geospatial&)`
-#[export_name = "_ZN5realmlsERSoRKNS_10GeospatialE"]
 pub extern "C-unwind" fn geospatial_ostream_insert<'a>(out: &'a mut OStream, geo: &Geospatial) -> &'a mut OStream {
     geo.print(out); // Throws
     out
@@ -780,24 +609,17 @@ pub extern "C-unwind" fn geospatial_ostream_insert<'a>(out: &'a mut OStream, geo
 ///
 /// # Safety
 /// `ret` must be writable.
-#[export_name = "_ZNK5realm10Geospatial8is_validEv"]
-pub unsafe extern "C-unwind" fn geospatial_is_valid(ret: *mut Status, this: &Geospatial) -> *mut Status {
+pub unsafe fn geospatial_is_valid(ret: *mut Status, this: &Geospatial) -> *mut Status {
     // SAFETY: same contract.
     unsafe { ret.write(noexcept(|| this.status())) };
     ret
-}
-/// `bool Geospatial::contains(const GeoPoint&) const noexcept`
-#[export_name = "_ZNK5realm10Geospatial8containsERKNS_8GeoPointE"]
-pub extern "C-unwind" fn geospatial_contains(this: &Geospatial, point: &GeoPoint) -> bool {
-    noexcept(|| this.region().contains(Some(*point)))
 }
 
 /// `GeoRegion::GeoRegion(const Geospatial&)`
 ///
 /// # Safety
 /// `this` must be writable.
-#[export_name = "_ZN5realm9GeoRegionC1ERKNS_10GeospatialE"]
-pub unsafe extern "C-unwind" fn geo_region_c1(this: *mut GeoRegion, geo: &Geospatial) {
+pub unsafe fn geo_region_c1(this: *mut GeoRegion, geo: &Geospatial) {
     // SAFETY: same contract.
     unsafe { this.write(GeoRegion::new(geo)) } // Throws
 }
@@ -805,21 +627,18 @@ pub unsafe extern "C-unwind" fn geo_region_c1(this: *mut GeoRegion, geo: &Geospa
 ///
 /// # Safety
 /// `this` must be a region that is not used again.
-#[export_name = "_ZN5realm9GeoRegionD1Ev"]
-pub unsafe extern "C-unwind" fn geo_region_d1(this: *mut GeoRegion) {
+pub unsafe fn geo_region_d1(this: *mut GeoRegion) {
     // SAFETY: same contract.
     unsafe { this.drop_in_place() }
 }
 /// `bool GeoRegion::contains(const std::optional<GeoPoint>&) const noexcept`
-#[export_name = "_ZNK5realm9GeoRegion8containsERKSt8optionalINS_8GeoPointEE"]
-pub extern "C-unwind" fn geo_region_contains(this: &GeoRegion, point: &Optional<GeoPoint>) -> bool {
+pub fn geo_region_contains(this: &GeoRegion, point: &Optional<GeoPoint>) -> bool {
     noexcept(|| this.contains(point.get()))
 }
 /// `Status GeoRegion::get_conversion_status() const noexcept`
 ///
 /// # Safety
 /// `ret` must be writable.
-#[export_name = "_ZNK5realm9GeoRegion21get_conversion_statusEv"]
 pub unsafe extern "C" fn geo_region_get_conversion_status(ret: *mut Status, this: &GeoRegion) -> *mut Status {
     // SAFETY: same contract.
     unsafe { ret.write(this.status.clone()) };
@@ -834,21 +653,11 @@ pub unsafe extern "C" fn table_get_column_key(table: *const u8, name: StringData
     // SAFETY: same contract.
     unsafe { Table::from_ptr(table) }.column_key(name)
 }
-/// `bool Geospatial::is_geospatial(const TableRef table, ColKey link_col)`
-///
-/// # Safety
-/// The table ref must be null, or one whose accessor the group still holds.
-#[export_name = "_ZN5realm10Geospatial13is_geospatialENS_8TableRefENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn geospatial_is_geospatial(table: TableRef, col: i64) -> bool {
-    // SAFETY: same contract.
-    unsafe { is_geospatial(&table, col) } // Throws
-}
 /// `std::optional<GeoPoint> Geospatial::point_from_obj(const Obj&, ColKey type_col, ColKey coords_col)`
 ///
 /// # Safety
 /// `ret` must be writable. The columns must be of the types for a point, or null to find them.
-#[export_name = "_ZN5realm10Geospatial14point_from_objERKNS_3ObjENS_6ColKeyES4_"]
-pub unsafe extern "C-unwind" fn geospatial_point_from_obj(
+pub unsafe fn geospatial_point_from_obj(
     ret: *mut Optional<GeoPoint>,
     obj: &Obj,
     type_col: i64,
@@ -858,28 +667,4 @@ pub unsafe extern "C-unwind" fn geospatial_point_from_obj(
     let (type_col, coords_col) = (find(type_col, TYPE_COL), find(coords_col, COORDS_COL)); // Throws
     // SAFETY: same contract.
     unsafe { Optional::write(ret, read_point(obj, type_col, coords_col)) } // Throws
-}
-/// `Geospatial Geospatial::from_link(const Obj& link)`
-///
-/// # Safety
-/// `ret` must be writable. If the object has the columns of a point, they must be of the types for one.
-#[export_name = "_ZN5realm10Geospatial9from_linkERKNS_3ObjE"]
-pub unsafe extern "C-unwind" fn geospatial_from_link(ret: *mut Geospatial, link: &Obj) -> *mut Geospatial {
-    let columns = link.truthy().then(|| point_columns(link)); // Throws
-    let columns = columns.filter(|&(r#type, coords)| r#type != COLKEY_NULL && coords != COLKEY_NULL);
-    // SAFETY: same contract.
-    unsafe {
-        let point = columns.and_then(|(r#type, coords)| read_point(link, r#type, coords)); // Throws
-        ret.write(Geospatial::from_point(point));
-    }
-    ret
-}
-/// `void Geospatial::assign_to(Obj& link) const`
-///
-/// # Safety
-/// If the object has the columns of a point, they must be of the types for one.
-#[export_name = "_ZNK5realm10Geospatial9assign_toERNS_3ObjE"]
-pub unsafe extern "C-unwind" fn geospatial_assign_to(this: &Geospatial, link: &mut Obj) {
-    // SAFETY: same contract.
-    unsafe { assign_to(this, link) } // Throws
 }

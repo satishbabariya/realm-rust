@@ -66,7 +66,6 @@ fn throw_invalid_table_ref(cause: &CStr) -> ! {
 /// # Safety
 /// `this` must be a table ref. Its table must be null or an accessor whose memory the
 /// group still holds, even if the accessor is detached.
-#[export_name = "_ZNK5realm13ConstTableRefcvbEv"]
 pub unsafe extern "C" fn const_table_ref_bool(this: *const TableRef) -> bool {
     // SAFETY: same contract.
     unsafe {
@@ -110,8 +109,7 @@ pub unsafe fn const_table_ref_deref(this: *const TableRef) -> *const u8 {
 /// # Safety
 /// `this` must be a table ref. Its table must be null or an accessor whose memory the
 /// group still holds, even if the accessor is detached.
-#[export_name = "_ZNK5realm13ConstTableRefptEv"]
-pub unsafe extern "C-unwind" fn const_table_ref_arrow(this: *const TableRef) -> *const u8 {
+pub unsafe fn const_table_ref_arrow(this: *const TableRef) -> *const u8 {
     // SAFETY: same contract.
     unsafe { table_ref_arrow(this) } // Throws
 }
@@ -121,8 +119,7 @@ pub unsafe extern "C-unwind" fn const_table_ref_arrow(this: *const TableRef) -> 
 /// # Safety
 /// `this` must be a table ref. Its table must be null or an accessor whose memory the
 /// group still holds, even if the accessor is detached.
-#[export_name = "_ZNK5realm8TableRefdeEv"]
-pub unsafe extern "C-unwind" fn table_ref_deref(this: *const TableRef) -> *mut u8 {
+pub unsafe fn table_ref_deref(this: *const TableRef) -> *mut u8 {
     // SAFETY: same contract.
     unsafe { table_ref_arrow(this) } // Throws
 }
@@ -132,8 +129,7 @@ pub unsafe extern "C-unwind" fn table_ref_deref(this: *const TableRef) -> *mut u
 /// # Safety
 /// `this` must be a table ref. Its table must be null or an accessor whose memory the
 /// group still holds, even if the accessor is detached.
-#[export_name = "_ZNK5realm8TableRefptEv"]
-pub unsafe extern "C-unwind" fn table_ref_arrow(this: *const TableRef) -> *mut u8 {
+pub unsafe fn table_ref_arrow(this: *const TableRef) -> *mut u8 {
     // SAFETY: same contract.
     unsafe {
         const_table_ref_check(this); // Throws

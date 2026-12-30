@@ -51,8 +51,7 @@ impl Db {
 }
 
 /// `void DB::release_read_lock(ReadLockInfo&) noexcept`
-#[export_name = "_ZN5realm2DB17release_read_lockERNS0_12ReadLockInfoE"]
-pub extern "C-unwind" fn db_release_read_lock(this: &Db, lock: &ReadLockInfo) {
+pub fn db_release_read_lock(this: &Db, lock: &ReadLockInfo) {
     noexcept(|| {
         if this.fake_read_lock().is_none() {
             let _lock = this.mutex.lock(); // Throws
@@ -68,23 +67,6 @@ pub fn db_do_release_read_lock(this: &Db, lock: &ReadLockInfo) {
             this.version_manager().release_read_lock(lock); // Throws
         }
     })
-}
-
-/// `ReadLockInfo DB::grab_read_lock(ReadLockInfo::Type, VersionID)`
-///
-/// # Safety
-/// `ret` must be writable.
-#[export_name = "_ZN5realm2DB14grab_read_lockENS0_12ReadLockInfo4TypeENS_9VersionIDE"]
-pub unsafe extern "C-unwind" fn db_grab_read_lock(
-    ret: *mut ReadLockInfo,
-    this: &Db,
-    lock_type: i32,
-    version_id: VersionId,
-) -> *mut ReadLockInfo {
-    let lock = this.grab_read_lock(LockType::from_cpp(lock_type), version_id); // Throws
-    // SAFETY: same contract.
-    unsafe { ret.write(lock) };
-    ret
 }
 
 /// `void DB::leak_read_lock(ReadLockInfo&) noexcept`
@@ -220,8 +202,7 @@ pub fn db_do_begin_possibly_async_write(this: &Db) {
 ///
 /// # Safety
 /// This thread or the commit helper must have the write lock.
-#[export_name = "_ZN5realm2DB27end_write_on_correct_threadEv"]
-pub unsafe extern "C-unwind" fn db_end_write_on_correct_thread(this: &Db) {
+pub unsafe fn db_end_write_on_correct_thread(this: &Db) {
     noexcept(|| {
         // Throws
         if !this.commit_helper().is_some_and(|helper| helper.blocking_end_write()) {
@@ -394,10 +375,6 @@ impl TransactionRef {
         TransactionRef(transaction)
     }
 
-    pub(crate) fn into_shared_ptr(self) -> SharedPtr {
-        self.0
-    }
-
     pub(crate) fn shared(&self) -> &SharedPtr {
         &self.0
     }
@@ -486,52 +463,4 @@ impl Db {
         end_write.cancel();
         transaction
     }
-}
-
-/// `TransactionRef DB::start_read(VersionID)`
-///
-/// # Safety
-/// `ret` must be writable.
-#[export_name = "_ZN5realm2DB10start_readENS_9VersionIDE"]
-pub unsafe extern "C-unwind" fn db_start_read(
-    ret: *mut SharedPtr,
-    this: &Db,
-    version_id: VersionId,
-) -> *mut SharedPtr {
-    let transaction = this.start_read(version_id); // Throws
-    // SAFETY: same contract.
-    unsafe { ret.write(transaction.into_shared_ptr()) };
-    ret
-}
-
-/// `TransactionRef DB::start_frozen(VersionID)`
-///
-/// # Safety
-/// `ret` must be writable.
-#[export_name = "_ZN5realm2DB12start_frozenENS_9VersionIDE"]
-pub unsafe extern "C-unwind" fn db_start_frozen(
-    ret: *mut SharedPtr,
-    this: &Db,
-    version_id: VersionId,
-) -> *mut SharedPtr {
-    let transaction = this.start_frozen(version_id); // Throws
-    // SAFETY: same contract.
-    unsafe { ret.write(transaction.into_shared_ptr()) };
-    ret
-}
-
-/// `TransactionRef DB::start_write(bool nonblocking)`
-///
-/// # Safety
-/// `ret` must be writable.
-#[export_name = "_ZN5realm2DB11start_writeEb"]
-pub unsafe extern "C-unwind" fn db_start_write(ret: *mut SharedPtr, this: &Db, nonblocking: u32) -> *mut SharedPtr {
-    let transaction = if nonblocking as u8 != 0 {
-        this.try_start_write() // Throws
-    } else {
-        Some(this.start_write()) // Throws
-    };
-    // SAFETY: same contract.
-    unsafe { ret.write(transaction.map_or(SharedPtr::null(), TransactionRef::into_shared_ptr)) };
-    ret
 }

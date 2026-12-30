@@ -52,29 +52,17 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZNSt13runtime_errorC1EPKc"]
     fn std_runtime_error_c1(this: *mut u8, what: *const u8);
-    #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn std_runtime_error_c1_string(this: *mut u8, what: *const u8);
     #[link_name = "_ZNSt16invalid_argumentC2EPKc"]
     fn std_invalid_argument_c2(this: *mut u8, what: *const u8);
 }
 
 // --- detail::ExceptionWithBacktraceBase ---------------------------------------
 
-#[export_name = "_ZTSN5realm4util6detail26ExceptionWithBacktraceBaseE"]
 pub static TS_EXCEPTION_BASE: [u8; 49] = *b"N5realm4util6detail26ExceptionWithBacktraceBaseE\0";
 
-#[export_name = "_ZTIN5realm4util6detail26ExceptionWithBacktraceBaseE"]
 pub static TI_EXCEPTION_BASE: [Slot; 2] = [
     Slot((&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
     Slot(TS_EXCEPTION_BASE.as_ptr()),
-];
-
-/// offset-to-top, typeinfo, `message` (pure).
-#[export_name = "_ZTVN5realm4util6detail26ExceptionWithBacktraceBaseE"]
-pub static EXCEPTION_BASE_VTABLE: [Slot; 3] = [
-    Slot(core::ptr::null()),
-    Slot(TI_EXCEPTION_BASE.as_ptr().cast()),
-    Slot(__cxa_pure_virtual as *const u8),
 ];
 
 // --- ExceptionWithBacktrace<E> --------------------------------------------------
@@ -151,22 +139,19 @@ impl<const WORDS: usize> WithBacktrace<WORDS> {
 macro_rules! instance {
     (
         $T:ident, std: $std_typeinfo:ident, $std_dtor:ident, $std_what:ident;
-        #[$ts_name:meta] $TS:ident = $ts:literal;
-        #[$ti_name:meta] $TI:ident;
-        #[$vt_name:meta] $VT:ident;
-        #[$d2_name:meta] $d2:ident;
-        #[$d1_name:meta] $d1:ident;
-        #[$d0_name:meta] $d0:ident;
-        #[$what_name:meta] $what:ident;
-        #[$message_name:meta] $message:ident;
-        #[$thunk_name:meta] $thunk:ident;
+        $TS:ident = $ts:literal;
+        $TI:ident;
+        $VT:ident;
+        $d1:ident;
+        $d0:ident;
+        $what:ident;
+        $message:ident;
+        $thunk:ident;
     ) => {
-        #[$ts_name]
         pub static $TS: [u8; $ts.len()] = *$ts;
 
         /// `__vmi_class_type_info`: flags 0, two public non-virtual bases, `E` at 0
         /// and `ExceptionWithBacktraceBase` (`offset_flags` is offset << 8 | public).
-        #[$ti_name]
         pub static $TI: [Slot; 7] = [
             Slot((&raw const VMI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
             Slot($TS.as_ptr()),
@@ -177,7 +162,6 @@ macro_rules! instance {
             Slot((($T::BASE_OFFSET << 8) | 0x2) as *const u8),
         ];
 
-        #[$vt_name]
         pub static $VT: Vtable = [
             Slot(core::ptr::null()),
             Slot($TI.as_ptr().cast()),
@@ -190,22 +174,10 @@ macro_rules! instance {
             Slot($thunk as *const u8),
         ];
 
-        /// The base object destructor.
+        /// The complete object destructor.
         ///
         /// # Safety
         /// `this` must be constructed, and is not used again.
-        #[$d2_name]
-        pub unsafe extern "C" fn $d2(this: *mut u8) {
-            // SAFETY: same contract.
-            unsafe { $T::destroy(this, $std_dtor) }
-        }
-
-        /// The complete object destructor. There are no virtual bases, so it is the
-        /// same.
-        ///
-        /// # Safety
-        /// `this` must be constructed, and is not used again.
-        #[$d1_name]
         pub unsafe extern "C" fn $d1(this: *mut u8) {
             // SAFETY: same contract.
             unsafe { $T::destroy(this, $std_dtor) }
@@ -215,7 +187,6 @@ macro_rules! instance {
         ///
         /// # Safety
         /// `this` must be constructed and from `operator new`, and is not used again.
-        #[$d0_name]
         pub unsafe extern "C" fn $d0(this: *mut u8) {
             // SAFETY: same contract.
             unsafe {
@@ -228,7 +199,6 @@ macro_rules! instance {
         ///
         /// # Safety
         /// `this` must be constructed.
-        #[$what_name]
         pub unsafe extern "C" fn $what(this: *const u8) -> *const u8 {
             // SAFETY: same contract.
             unsafe { $T::what(this) }
@@ -238,7 +208,6 @@ macro_rules! instance {
         ///
         /// # Safety
         /// `this` must be constructed.
-        #[$message_name]
         pub unsafe extern "C" fn $message(this: *const u8) -> *const u8 {
             // SAFETY: same contract.
             unsafe { $std_what(this) }
@@ -248,7 +217,6 @@ macro_rules! instance {
         ///
         /// # Safety
         /// `base` must be that base of a constructed object.
-        #[$thunk_name]
         pub unsafe extern "C" fn $thunk(base: *const u8) -> *const u8 {
             // SAFETY: same contract, so the object starts `BASE_OFFSET` before.
             unsafe { $std_what(base.sub($T::BASE_OFFSET)) }
@@ -258,67 +226,37 @@ macro_rules! instance {
 
 instance! {
     UtilBadAlloc, std: TYPEINFO_STD_BAD_ALLOC, std_bad_alloc_d2, std_bad_alloc_what;
-    #[export_name = "_ZTSN5realm4util22ExceptionWithBacktraceISt9bad_allocEE"]
     TS_UTIL_BAD_ALLOC = b"N5realm4util22ExceptionWithBacktraceISt9bad_allocEE\0";
-    #[export_name = "_ZTIN5realm4util22ExceptionWithBacktraceISt9bad_allocEE"]
     TI_UTIL_BAD_ALLOC;
-    #[export_name = "_ZTVN5realm4util22ExceptionWithBacktraceISt9bad_allocEE"]
     UTIL_BAD_ALLOC_VTABLE;
-    #[export_name = "_ZN5realm4util22ExceptionWithBacktraceISt9bad_allocED2Ev"]
-    util_bad_alloc_d2;
-    #[export_name = "_ZN5realm4util22ExceptionWithBacktraceISt9bad_allocED1Ev"]
     util_bad_alloc_d1;
-    #[export_name = "_ZN5realm4util22ExceptionWithBacktraceISt9bad_allocED0Ev"]
     util_bad_alloc_d0;
-    #[export_name = "_ZNK5realm4util22ExceptionWithBacktraceISt9bad_allocE4whatEv"]
     util_bad_alloc_what;
-    #[export_name = "_ZNK5realm4util22ExceptionWithBacktraceISt9bad_allocE7messageEv"]
     util_bad_alloc_message;
-    #[export_name = "_ZThn8_NK5realm4util22ExceptionWithBacktraceISt9bad_allocE7messageEv"]
     util_bad_alloc_message_thunk;
 }
 
 instance! {
     UtilRuntimeError, std: TYPEINFO_STD_RUNTIME_ERROR, std_runtime_error_d2, std_runtime_error_what;
-    #[export_name = "_ZTSN5realm4util22ExceptionWithBacktraceISt13runtime_errorEE"]
     TS_UTIL_RUNTIME_ERROR = b"N5realm4util22ExceptionWithBacktraceISt13runtime_errorEE\0";
-    #[export_name = "_ZTIN5realm4util22ExceptionWithBacktraceISt13runtime_errorEE"]
     TI_UTIL_RUNTIME_ERROR;
-    #[export_name = "_ZTVN5realm4util22ExceptionWithBacktraceISt13runtime_errorEE"]
     UTIL_RUNTIME_ERROR_VTABLE;
-    #[export_name = "_ZN5realm4util22ExceptionWithBacktraceISt13runtime_errorED2Ev"]
-    util_runtime_error_d2;
-    #[export_name = "_ZN5realm4util22ExceptionWithBacktraceISt13runtime_errorED1Ev"]
     util_runtime_error_d1;
-    #[export_name = "_ZN5realm4util22ExceptionWithBacktraceISt13runtime_errorED0Ev"]
     util_runtime_error_d0;
-    #[export_name = "_ZNK5realm4util22ExceptionWithBacktraceISt13runtime_errorE4whatEv"]
     util_runtime_error_what;
-    #[export_name = "_ZNK5realm4util22ExceptionWithBacktraceISt13runtime_errorE7messageEv"]
     util_runtime_error_message;
-    #[export_name = "_ZThn16_NK5realm4util22ExceptionWithBacktraceISt13runtime_errorE7messageEv"]
     util_runtime_error_message_thunk;
 }
 
 instance! {
     UtilInvalidArgument, std: TYPEINFO_STD_INVALID_ARGUMENT, std_invalid_argument_d2, std_logic_error_what;
-    #[export_name = "_ZTSN5realm4util22ExceptionWithBacktraceISt16invalid_argumentEE"]
     TS_UTIL_INVALID_ARG = b"N5realm4util22ExceptionWithBacktraceISt16invalid_argumentEE\0";
-    #[export_name = "_ZTIN5realm4util22ExceptionWithBacktraceISt16invalid_argumentEE"]
     TI_UTIL_INVALID_ARG;
-    #[export_name = "_ZTVN5realm4util22ExceptionWithBacktraceISt16invalid_argumentEE"]
     UTIL_INVALID_ARG_VTABLE;
-    #[export_name = "_ZN5realm4util22ExceptionWithBacktraceISt16invalid_argumentED2Ev"]
-    util_invalid_arg_d2;
-    #[export_name = "_ZN5realm4util22ExceptionWithBacktraceISt16invalid_argumentED1Ev"]
     util_invalid_arg_d1;
-    #[export_name = "_ZN5realm4util22ExceptionWithBacktraceISt16invalid_argumentED0Ev"]
     util_invalid_arg_d0;
-    #[export_name = "_ZNK5realm4util22ExceptionWithBacktraceISt16invalid_argumentE4whatEv"]
     util_invalid_arg_what;
-    #[export_name = "_ZNK5realm4util22ExceptionWithBacktraceISt16invalid_argumentE7messageEv"]
     util_invalid_arg_message;
-    #[export_name = "_ZThn16_NK5realm4util22ExceptionWithBacktraceISt16invalid_argumentE7messageEv"]
     util_invalid_arg_message_thunk;
 }
 
@@ -346,28 +284,6 @@ pub(crate) fn throw_util_runtime_error(what: &'static CStr) -> ! {
         UtilRuntimeError::finish(e.ptr(), &UTIL_RUNTIME_ERROR_VTABLE);
         e.throw(TI_UTIL_RUNTIME_ERROR.as_ptr().cast(), util_runtime_error_d1)
     }
-}
-
-/// `util::runtime_error(const std::string& what)`, which copies `what`.
-///
-/// # Safety
-/// `e` must be writable for a `util::runtime_error`, and `what` a constructed
-/// `std::string`.
-pub(crate) unsafe fn util_runtime_error_ctor_string(e: *mut u8, what: *const u8) {
-    // SAFETY: same contract.
-    unsafe {
-        std_runtime_error_c1_string(e, what); // Throws
-        UtilRuntimeError::finish(e, &UTIL_RUNTIME_ERROR_VTABLE);
-    }
-}
-
-/// Throws the `util::runtime_error` in `e`.
-///
-/// # Safety
-/// It must be constructed.
-pub(crate) unsafe fn throw_constructed_util_runtime_error(e: PendingException) -> ! {
-    // SAFETY: same contract. The typeinfo and destructor are those of its class.
-    unsafe { e.throw(TI_UTIL_RUNTIME_ERROR.as_ptr().cast(), util_runtime_error_d1) }
 }
 
 /// `throw util::invalid_argument(what);`

@@ -271,7 +271,6 @@ unsafe extern "C" fn default_d0(this: *mut u8) {
 }
 
 /// `static Allocator& Allocator::get_default() noexcept`
-#[export_name = "_ZN5realm9Allocator11get_defaultEv"]
 pub extern "C" fn get_default() -> *const u8 {
     (&raw const DEFAULT_ALLOC).cast()
 }
@@ -358,8 +357,7 @@ unsafe fn read_node(addr: *const u8, mapping: *mut u8) -> usize {
 ///
 /// # Safety
 /// `this` must be a valid allocator with those translations, and `ref` a valid ref.
-#[export_name = "_ZNK5realm9Allocator23translate_less_criticalEPNS0_14RefTranslationEm"]
-pub(crate) unsafe extern "C-unwind" fn translate_less_critical(
+pub(crate) unsafe fn translate_less_critical(
     this: *const u8,
     ref_translation_ptr: *mut RefTranslation,
     r#ref: usize,
@@ -416,7 +414,6 @@ pub(crate) mod rtti {
 
     // `typeinfo for realm::Allocator` is COMDAT (alloc.o, alloc_slab.o, table.o);
     // alloc.o is the first archive member that offers it, so define it here.
-    #[export_name = "_ZTSN5realm9AllocatorE"]
     pub static TS_ALLOCATOR: [u8; 19] = *b"N5realm9AllocatorE\0";
     #[export_name = "_ZTIN5realm9AllocatorE"]
     pub static TI_ALLOCATOR: [Slot; 2] = [

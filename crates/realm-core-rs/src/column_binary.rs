@@ -29,7 +29,6 @@ const _: () = assert!(L::BPlusTreeBinary_LeafNode_NODE_BASE == 0);
 /// # Safety
 /// `this` must be an attached `BinaryColumn` with more than `ndx` elements, and `pos`
 /// must be valid. `*pos` must be 0 or what the last call for `ndx` left there.
-#[export_name = "_ZNK5realm12BinaryColumn6get_atEmRm"]
 pub unsafe extern "C" fn binary_column_get_at(this: *const u8, ndx: usize, pos: *mut usize) -> BinaryData {
     // SAFETY: same contract. The leaf array is inside the node, and the cached leaf is attached if
     // it has elements.

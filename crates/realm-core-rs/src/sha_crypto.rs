@@ -31,7 +31,6 @@ struct EvpMdCtx([u8; 0]);
 extern "C" {
     fn EVP_sha1() -> *const EvpMd;
     fn EVP_sha224() -> *const EvpMd;
-    fn EVP_sha256() -> *const EvpMd;
     fn EVP_MD_CTX_new() -> *mut EvpMdCtx;
     fn EVP_MD_CTX_free(ctx: *mut EvpMdCtx);
     fn EVP_DigestInit_ex(ctx: *mut EvpMdCtx, md: *const EvpMd, engine: *mut u8) -> c_int;
@@ -90,40 +89,17 @@ unsafe fn message_digest(md: *const EvpMd, input: *const u8, n: usize, out: *mut
 ///
 /// # Safety
 /// `n` bytes must be readable at `input`, and 20 writable at `out`.
-#[export_name = "_ZN5realm4util4sha1EPKcmPh"]
-pub unsafe extern "C-unwind" fn sha1(input: *const u8, n: usize, out: *mut u8) {
+pub unsafe fn sha1(input: *const u8, n: usize, out: *mut u8) {
     // SAFETY: same contract. A SHA-1 digest has 20 bytes.
     unsafe { message_digest(EVP_sha1(), input, n, out) } // Throws
-}
-
-/// `void sha256(const char* in_buffer, size_t in_buffer_size, unsigned char* out_buffer)`.
-///
-/// # Safety
-/// `n` bytes must be readable at `input`, and 32 writable at `out`.
-#[export_name = "_ZN5realm4util6sha256EPKcmPh"]
-pub unsafe extern "C-unwind" fn sha256(input: *const u8, n: usize, out: *mut u8) {
-    // SAFETY: same contract. A SHA-256 digest has 32 bytes.
-    unsafe { message_digest(EVP_sha256(), input, n, out) } // Throws
 }
 
 /// `void hmac_sha224(Span<const uint8_t> in, Span<uint8_t, 28> out, Span<const uint8_t, 32> key)`.
 ///
 /// # Safety
 /// `n` bytes must be readable at `input` and 32 at `key`, and 28 writable at `out`.
-#[export_name = "_ZN5realm4util11hmac_sha224ENS0_4SpanIKhLm18446744073709551615EEENS1_IhLm28EEENS1_IS2_Lm32EEE"]
 pub unsafe extern "C" fn hmac_sha224(input: *const u8, n: usize, out: *mut u8, key: *const u8) {
     let mut len = 0;
     // SAFETY: same contract. A SHA-224 digest has 28 bytes.
     unsafe { HMAC(EVP_sha224(), key, 32, input, n, out, &mut len) };
-}
-
-/// `void hmac_sha256(Span<const uint8_t> in, Span<uint8_t, 32> out, Span<const uint8_t, 32> key)`.
-///
-/// # Safety
-/// `n` bytes must be readable at `input`, 32 at `key`, and 32 writable at `out`.
-#[export_name = "_ZN5realm4util11hmac_sha256ENS0_4SpanIKhLm18446744073709551615EEENS1_IhLm32EEENS1_IS2_Lm32EEE"]
-pub unsafe extern "C" fn hmac_sha256(input: *const u8, n: usize, out: *mut u8, key: *const u8) {
-    let mut len = 0;
-    // SAFETY: same contract. A SHA-256 digest has 32 bytes.
-    unsafe { HMAC(EVP_sha256(), key, 32, input, n, out, &mut len) };
 }

@@ -447,15 +447,3 @@ impl SlabAlloc {
 }
 
 // --- C++ names -------------------------------------------------------------------------
-
-/// `static size_t get_total_slab_size() noexcept`
-#[export_name = "_ZN5realm9SlabAlloc19get_total_slab_sizeEv"]
-pub extern "C" fn get_total_slab_size() -> usize {
-    TOTAL_SLAB_SIZE.load(Ordering::SeqCst)
-}
-
-/// `size_t get_allocated_size() const noexcept`
-#[export_name = "_ZNK5realm9SlabAlloc18get_allocated_sizeEv"]
-pub extern "C" fn get_allocated_size(this: &SlabAlloc) -> usize {
-    this.allocated_size()
-}

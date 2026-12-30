@@ -1,12 +1,11 @@
 //! The path of an object: where an embedded object is in the object that is not embedded.
 
 use super::*;
-use crate::bpt::export;
 use crate::collection_parent::elem::MixE;
 use crate::collection_parent::ostream_path;
 use crate::collection_parent::set_t::Set;
 use crate::dictionary::{string_bytes, Dictionary};
-use crate::libstdcxx::{LocalVec, StdString};
+use crate::libstdcxx::StdString;
 use crate::link_translator::{translate, LinkVisitor};
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
@@ -168,29 +167,11 @@ type VisitRef = FnRef<unsafe extern "C-unwind" fn(*mut u8, *const Obj, i64, Mixe
 type SetLenRef = FnRef<unsafe extern "C-unwind" fn(*mut u8, usize)>;
 const _: () = assert!(size_of::<VisitRef>() == 16 && size_of::<SetLenRef>() == 16);
 
-export!("_ZNK5realm3Obj13traverse_pathENS_4util11FunctionRefIFvRKS0_NS_6ColKeyENS_5MixedEEEENS2_IFvmEEEm",
-    fn(this: &Obj, visit: VisitRef, set_len: SetLenRef, len: usize) {
-        // SAFETY: C++ passes functions for these arguments.
-        let mut visit = |obj: &Obj, col: i64, index: Mixed| unsafe { (visit.call)(visit.object, obj, col, index) };
-        // SAFETY: as above.
-        let mut set_len = |len: usize| unsafe { (set_len.call)(set_len.object, len) };
-        this.traverse(&mut visit, &mut set_len, len) // Throws
-    }
-);
-export!("_ZNK5realm3Obj8get_pathEv", fn(this: &Obj) -> FullPath { this.path() });
-export!("_ZNK5realm3Obj14get_short_pathEv", noexcept fn(_this: &Obj) -> Path { Path::EMPTY });
-export!("_ZNK5realm3Obj11get_col_keyEv", noexcept fn(_this: &Obj) -> i64 { COL_NULL });
-export!("_ZNK5realm3Obj15get_stable_pathEv", noexcept fn(_this: &Obj) -> LocalVec<u64> { LocalVec::new() });
-export!("_ZNK5realm3Obj9add_indexERSt6vectorINS_11PathElementESaIS2_EERKNS_11StableIndexE",
-    fn(this: &Obj, path: &mut Path, index: &u64) { this.add_index(path, *index) }
-);
-
 /// `std::string Obj::get_id() const`: the class and the key of the top object, then the path.
 ///
 /// # Safety
 /// The object must be as [`Obj`] says. `ret` must be writable for a string, which stays in place.
-#[export_name = "_ZNK5realm3Obj6get_idB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn get_id(ret: *mut u8, this: *const Obj) -> *mut u8 {
+pub unsafe fn get_id(ret: *mut u8, this: *const Obj) -> *mut u8 {
     // SAFETY: same contract. The names are in tables that do not change. The stream is constructed,
     // and a `Path` is a vector.
     unsafe {
@@ -223,7 +204,6 @@ pub unsafe extern "C-unwind" fn get_id(ret: *mut u8, this: *const Obj) -> *mut u
 ///
 /// # Safety
 /// As for [`get_id`].
-#[export_name = "_ZNK5realm3Obj9to_stringB5cxx11Ev"]
 pub unsafe extern "C-unwind" fn to_string(ret: *mut u8, this: *const Obj) -> *mut u8 {
     // SAFETY: same contract. The stream is constructed.
     unsafe {

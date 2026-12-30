@@ -65,7 +65,6 @@ enum AttachMode {
     None = L::SlabAlloc_attach_None,
     /// A buffer that this frees.
     OwnedBuffer = L::SlabAlloc_attach_OwnedBuffer,
-    UsersBuffer = L::SlabAlloc_attach_UsersBuffer,
     SharedFile = L::SlabAlloc_attach_SharedFile,
     UnsharedFile = L::SlabAlloc_attach_UnsharedFile,
     /// A file in memory.
@@ -605,7 +604,7 @@ impl SlabAlloc {
         // SAFETY: same contract.
         unsafe { self.purge_old_mappings(u64::MAX, 0) };
         match self.attach_mode.get() {
-            AttachMode::None | AttachMode::UsersBuffer => {}
+            AttachMode::None => {}
             AttachMode::OwnedBuffer => {
                 // SAFETY: the buffer is null or from `new char[]`, and this owns it.
                 drop(unsafe { CharArray::from_raw(self.data.replace(null_mut())) });
@@ -700,19 +699,15 @@ fn throw_invalid_free_space() -> ! {
 }
 
 /// `SlabAlloc::Retry`
-#[export_name = "_ZTSN5realm9SlabAlloc5RetryE"]
 pub static TS_RETRY: [u8; 25] = name_bytes("N5realm9SlabAlloc5RetryE\0");
 #[export_name = "_ZTIN5realm9SlabAlloc5RetryE"]
 pub static TI_RETRY: [Slot; 2] = class_type_info(&TS_RETRY);
 
 // --- C++ names -------------------------------------------------------------------------
 
-#[export_name = "_ZTSN5realm9SlabAllocE"]
 pub static TS_SLAB_ALLOC: [u8; 19] = name_bytes("N5realm9SlabAllocE\0");
-#[export_name = "_ZTIN5realm9SlabAllocE"]
 pub static TI_SLAB_ALLOC: [Slot; 3] =
     si_class_type_info(&TS_SLAB_ALLOC, crate::alloc::rtti::TI_ALLOCATOR.as_ptr().cast());
-#[export_name = "_ZTVN5realm9SlabAllocE"]
 pub(crate) static VTABLE_SLAB_ALLOC: Vtable = Vtable {
     prefix: [Slot::new(core::ptr::null()), Slot::new(TI_SLAB_ALLOC.as_ptr().cast())],
     methods: AllocatorMethods {
@@ -727,21 +722,10 @@ pub(crate) static VTABLE_SLAB_ALLOC: Vtable = Vtable {
     },
 };
 
-/// `SlabAlloc::SlabAlloc()`
-///
-/// # Safety
-/// As for [`SlabAlloc::construct`].
-#[export_name = "_ZN5realm9SlabAllocC1Ev"]
-pub unsafe extern "C-unwind" fn slab_alloc_c1(this: *mut SlabAlloc) {
-    // SAFETY: same contract.
-    unsafe { SlabAlloc::construct(this) }
-}
-
 /// `SlabAlloc::~SlabAlloc() noexcept`
 ///
 /// # Safety
 /// `this` must be a [`SlabAlloc`], as for [`SlabAlloc::destroy`].
-#[export_name = "_ZN5realm9SlabAllocD1Ev"]
 pub unsafe extern "C" fn slab_alloc_d1(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { SlabAlloc::destroy(this.cast()) }
@@ -762,16 +746,6 @@ pub unsafe extern "C" fn slab_alloc_d0(this: *mut u8) {
 /// `void verify() const`: empty without `REALM_DEBUG`.
 pub extern "C" fn slab_alloc_verify(_this: *const u8) {}
 
-/// `void detach(bool keep_file_attached = false) noexcept`
-///
-/// # Safety
-/// As for [`SlabAlloc::detach`].
-#[export_name = "_ZN5realm9SlabAlloc6detachEb"]
-pub unsafe extern "C" fn slab_alloc_detach(this: &SlabAlloc, keep_file_open: u32) {
-    // SAFETY: same contract.
-    noexcept(|| unsafe { this.detach_from(keep_file_open as u8 != 0) })
-}
-
 /// `MemRef do_alloc(size_t size)`
 ///
 /// # Safety
@@ -785,7 +759,6 @@ pub unsafe extern "C-unwind" fn do_alloc(this: *mut u8, size: usize) -> MemRef {
 ///
 /// # Safety
 /// `this` must be a [`SlabAlloc`]. `addr` must be the address of the node at `ref`, which is not used again.
-#[export_name = "_ZN5realm9SlabAlloc7do_freeEmPc"]
 pub unsafe extern "C-unwind" fn do_free(this: *mut u8, r#ref: usize, addr: *mut u8) {
     // SAFETY: same contract.
     unsafe { (*this.cast::<SlabAlloc>()).free(r#ref, addr) } // Throws
@@ -795,7 +768,6 @@ pub unsafe extern "C-unwind" fn do_free(this: *mut u8, r#ref: usize, addr: *mut 
 ///
 /// # Safety
 /// As for [`do_free`]. The node must have at least the old size, which is not more than the new one.
-#[export_name = "_ZN5realm9SlabAlloc10do_reallocEmPcmm"]
 pub unsafe extern "C-unwind" fn do_realloc(
     this: *mut u8,
     r#ref: usize,
@@ -814,41 +786,6 @@ pub unsafe extern "C-unwind" fn do_realloc(
 }
 
 /// `char* do_translate(ref_type) const noexcept`: never called, because there is always a table.
-#[export_name = "_ZNK5realm9SlabAlloc12do_translateEm"]
 pub extern "C-unwind" fn do_translate(_this: *const u8, _ref: usize) -> *mut u8 {
     null_mut()
-}
-
-/// `size_t consolidate_free_read_only()`
-#[export_name = "_ZN5realm9SlabAlloc26consolidate_free_read_onlyEv"]
-pub extern "C-unwind" fn consolidate_free_read_only(this: &SlabAlloc) -> usize {
-    this.consolidate_free_read_only() // Throws
-}
-
-/// `size_t get_total_size() const noexcept`
-#[export_name = "_ZNK5realm9SlabAlloc14get_total_sizeEv"]
-pub extern "C" fn get_total_size(this: &SlabAlloc) -> usize {
-    this.total_size()
-}
-
-/// `void reset_free_space_tracking()`
-///
-/// # Safety
-/// As for [`SlabAlloc::reset_free_space_tracking`].
-#[export_name = "_ZN5realm9SlabAlloc25reset_free_space_trackingEv"]
-pub unsafe extern "C-unwind" fn reset_free_space_tracking(this: &SlabAlloc) {
-    // SAFETY: same contract.
-    unsafe { this.reset_free_space_tracking() } // Throws
-}
-
-/// `const Chunks& get_free_read_only() const`
-#[export_name = "_ZNK5realm9SlabAlloc18get_free_read_onlyEv"]
-pub extern "C-unwind" fn get_free_read_only(this: &SlabAlloc) -> *const u8 {
-    (&raw const *this.free_file_parts()).cast() // Throws
-}
-
-/// `void resize_file(size_t new_file_size)`
-#[export_name = "_ZN5realm9SlabAlloc11resize_fileEm"]
-pub extern "C-unwind" fn resize_file(this: &SlabAlloc, size: usize) {
-    this.resize_file(size) // Throws
 }

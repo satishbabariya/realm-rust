@@ -1,7 +1,6 @@
 //! `TransactLogParser`, which reads the instructions of a transaction log, and the streams that it
 //! reads from.
 
-use core::marker::PhantomData;
 use core::ptr::null;
 
 use super::{parser_error, StableIndex};
@@ -9,7 +8,6 @@ use crate::abi::layout as L;
 use crate::format::Header;
 use crate::char_buffer::Buffer;
 use crate::column_binary::BinaryIterator;
-use crate::compression::InputStream;
 use crate::cxx::with_string;
 use crate::history::handle::HistoryRef;
 use crate::libstdcxx::{LocalVec, StdString};
@@ -19,25 +17,6 @@ use crate::log_ints::{self, Int};
 pub(crate) trait BlockStream<'a> {
     /// `next_block()`: an empty block is the end.
     fn next_block(&mut self) -> &'a [u8];
-}
-
-/// A stream that is a C++ object.
-pub(crate) struct CxxStream<'a>(InputStream, PhantomData<&'a [u8]>);
-
-impl CxxStream<'_> {
-    /// # Safety
-    /// The stream must be constructed, and used by nothing else during `'a`, in which all its blocks
-    /// must stay readable.
-    pub(crate) unsafe fn new(stream: InputStream) -> Self {
-        CxxStream(stream, PhantomData)
-    }
-}
-
-impl<'a> BlockStream<'a> for CxxStream<'a> {
-    fn next_block(&mut self) -> &'a [u8] {
-        // SAFETY: `new` requires this.
-        unsafe { self.0.next_block() } // Throws
-    }
 }
 
 const BUFFERS: usize = 8;

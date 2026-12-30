@@ -42,18 +42,16 @@ use crate::abi::layout as L;
 use crate::cxx::{with_string, StdStringObj};
 use crate::decimal128 as dec;
 use crate::libstdcxx::StdString;
-use crate::obj::Obj;
 use crate::object_id::ObjectIdV;
 use crate::query_value::{ctor_attributes_c1 as type_of_value_ctor, TypeOfValue};
 use crate::serializer::{
     print_value_binary, print_value_obj_key, print_value_object_id, print_value_string, print_value_timestamp,
     print_value_uuid, timestamp_text,
 };
-use crate::string_data::hash_bytes;
 use crate::table::aggregates::{mixed_decimal, mixed_double, mixed_float};
 use crate::terminate::terminate as util_terminate;
 use crate::to_string::{ostringstream_str_of, stringstream_str_of, OStream, Ostream};
-use crate::types::{data_type, Mixed, OptBool, OptF32, OptF64, OptI64, StringData, Timestamp};
+use crate::types::{data_type, Mixed, StringData, Timestamp};
 use crate::uuid::UuidV;
 
 const MIXED: i32 = L::DataType_Mixed;
@@ -136,16 +134,6 @@ impl Mixed {
     }
 }
 
-/// `Mixed(const Obj&)`: a link to the object. It aborts if the table is stale.
-///
-/// # Safety
-/// `this` must be writable.
-#[export_name = "_ZN5realm5MixedC1ERKNS_3ObjE"]
-pub unsafe extern "C" fn ctor_obj_c1(this: *mut Mixed, obj: &Obj) {
-    // SAFETY: same contract.
-    unsafe { this.write(Mixed::from_link(obj.link())) }
-}
-
 // --- comparability ----------------------------------------------------------
 
 fn is_numeric(t: i32) -> bool {
@@ -153,20 +141,17 @@ fn is_numeric(t: i32) -> bool {
 }
 
 /// `static bool Mixed::data_types_are_comparable(DataType, DataType)`
-#[export_name = "_ZN5realm5Mixed25data_types_are_comparableENS_8DataTypeES1_"]
 pub extern "C" fn data_types_are_comparable(l_type: i32, r_type: i32) -> bool {
     l_type == r_type || (is_numeric(l_type) && is_numeric(r_type)) || l_type == MIXED || r_type == MIXED
 }
 
 /// `static bool Mixed::types_are_comparable(const Mixed&, const Mixed&)`: false if either is null.
-#[export_name = "_ZN5realm5Mixed20types_are_comparableERKS0_S2_"]
 pub extern "C" fn types_are_comparable(lhs: &Mixed, rhs: &Mixed) -> bool {
     !lhs.is_null() && !rhs.is_null() && data_types_are_comparable(lhs.data_type(), rhs.data_type())
 }
 
 /// `bool Mixed::accumulate_numeric_to(Decimal128&) const noexcept`: adds the value, if it is a
 /// number.
-#[export_name = "_ZNK5realm5Mixed21accumulate_numeric_toERNS_10Decimal128E"]
 pub extern "C" fn accumulate_numeric_to(this: &Mixed, destination: &mut Decimal128) -> bool {
     let is_number = match this.data_type() {
         data_type::INT | data_type::DOUBLE | data_type::FLOAT => true,
@@ -225,7 +210,6 @@ fn type_of_value(attributes: i64) -> i64 {
 ///
 /// # Safety
 /// The data of a string or a binary must be readable.
-#[export_name = "_ZNK5realm5Mixed7compareERKS0_"]
 pub unsafe extern "C" fn compare(this: &Mixed, other: &Mixed) -> i32 {
     // SAFETY: same contract.
     unsafe { cmp(this, other) as i32 }
@@ -287,29 +271,7 @@ pub(crate) unsafe fn cmp(a: &Mixed, b: &Mixed) -> Ordering {
 
 // --- export_to_type<T> --------------------------------------------------------
 
-/// `int64_t export_to_type() const` (the assert on Int is compiled out).
-#[export_name = "_ZNK5realm5Mixed14export_to_typeIlEET_v"]
-pub extern "C" fn export_to_long(this: &Mixed) -> i64 {
-    this.int_val()
-}
-
-#[export_name = "_ZNK5realm5Mixed14export_to_typeIfEET_v"]
-pub extern "C" fn export_to_float(this: &Mixed) -> f32 {
-    this.to_f32()
-}
-
-#[export_name = "_ZNK5realm5Mixed14export_to_typeIdEET_v"]
-pub extern "C" fn export_to_double(this: &Mixed) -> f64 {
-    this.to_f64()
-}
-
-#[export_name = "_ZNK5realm5Mixed14export_to_typeINS_10Decimal128EEET_v"]
-pub extern "C" fn export_to_decimal(this: &Mixed) -> Decimal128 {
-    this.to_decimal()
-}
-
 /// The data of a string or a binary, else null. It borrows from the value.
-#[export_name = "_ZNK5realm5Mixed14export_to_typeINS_10StringDataEEET_v"]
 pub extern "C" fn export_to_string(this: &Mixed) -> StringData {
     if this.is_type(data_type::STRING) || this.is_type(data_type::BINARY) {
         this.get_string()
@@ -319,7 +281,6 @@ pub extern "C" fn export_to_string(this: &Mixed) -> StringData {
 }
 
 /// As [`export_to_string`]. A `BinaryData` has the same layout.
-#[export_name = "_ZNK5realm5Mixed14export_to_typeINS_10BinaryDataEEET_v"]
 pub extern "C" fn export_to_binary(this: &Mixed) -> StringData {
     export_to_string(this)
 }
@@ -341,37 +302,6 @@ pub struct OptUuid {
     engaged: bool,
 }
 const _: () = assert!(size_of::<OptUuid>() == L::OPTIONAL_UUID_SIZE && size_of::<OptObjectId>() == 13);
-
-#[export_name = "_ZNK5realm5Mixed3getISt8optionalIlEEET_v"]
-pub extern "C" fn get_opt_i64(this: &Mixed) -> OptI64 {
-    let engaged = !this.is_null();
-    OptI64 { v: if engaged { this.int_val() } else { 0 }, engaged }
-}
-#[export_name = "_ZNK5realm5Mixed3getISt8optionalIbEEET_v"]
-pub extern "C" fn get_opt_bool(this: &Mixed) -> OptBool {
-    let engaged = !this.is_null();
-    OptBool { v: u8::from(engaged && this.bool_val()), engaged }
-}
-#[export_name = "_ZNK5realm5Mixed3getISt8optionalIfEEET_v"]
-pub extern "C" fn get_opt_f32(this: &Mixed) -> OptF32 {
-    let engaged = !this.is_null();
-    OptF32 { v: if engaged { this.float_val() } else { 0.0 }, engaged }
-}
-#[export_name = "_ZNK5realm5Mixed3getISt8optionalIdEEET_v"]
-pub extern "C" fn get_opt_f64(this: &Mixed) -> OptF64 {
-    let engaged = !this.is_null();
-    OptF64 { v: if engaged { this.double_val() } else { 0.0 }, engaged }
-}
-#[export_name = "_ZNK5realm5Mixed3getISt8optionalINS_8ObjectIdEEEET_v"]
-pub extern "C" fn get_opt_object_id(this: &Mixed) -> OptObjectId {
-    let engaged = !this.is_null();
-    OptObjectId { v: ObjectIdV { bytes: if engaged { this.bytes_val() } else { [0; 12] } }, engaged }
-}
-#[export_name = "_ZNK5realm5Mixed3getISt8optionalINS_4UUIDEEEET_v"]
-pub extern "C" fn get_opt_uuid(this: &Mixed) -> OptUuid {
-    let engaged = !this.is_null();
-    OptUuid { v: UuidV { bytes: if engaged { this.bytes_val() } else { [0; 16] } }, engaged }
-}
 
 // --- arithmetic ---------------------------------------------------------------
 
@@ -428,25 +358,21 @@ macro_rules! sse {
 sse!(f32, 0x0040_0000, 0xffc0_0000);
 sse!(f64, 0x0008_0000_0000_0000, 0xfff8_0000_0000_0000);
 
-#[export_name = "_ZNK5realm5MixedplERKS0_"]
 pub extern "C" fn add(this: &Mixed, rhs: &Mixed) -> Mixed {
     let decimal = |mut a, b| *dec::add_assign(&mut a, b);
     Arith { int: i64::wrapping_add, float: |a, b| b.op(a, |b, a| a + b), double: |a, b| b.op(a, |b, a| a + b), decimal }
         .apply(this, rhs)
 }
-#[export_name = "_ZNK5realm5MixedmiERKS0_"]
 pub extern "C" fn sub(this: &Mixed, rhs: &Mixed) -> Mixed {
     let decimal = |mut a, b| *dec::sub_assign(&mut a, b);
     Arith { int: i64::wrapping_sub, float: |a, b| a.op(b, |a, b| a - b), double: |a, b| a.op(b, |a, b| a - b), decimal }
         .apply(this, rhs)
 }
-#[export_name = "_ZNK5realm5MixedmlERKS0_"]
 pub extern "C" fn mul(this: &Mixed, rhs: &Mixed) -> Mixed {
     let decimal = |a, b| dec::mul_dec(&a, b);
     Arith { int: i64::wrapping_mul, float: |a, b| b.op(a, |b, a| a * b), double: |a, b| b.op(a, |b, a| a * b), decimal }
         .apply(this, rhs)
 }
-#[export_name = "_ZNK5realm5MixeddvERKS0_"]
 pub extern "C" fn div(this: &Mixed, rhs: &Mixed) -> Mixed {
     let decimal = |a, b| dec::div_dec(&a, b);
     Arith { int: int_div, float: |a, b| a.op(b, |a, b| a / b), double: |a, b| a.op(b, |a, b| a / b), decimal }
@@ -454,39 +380,6 @@ pub extern "C" fn div(this: &Mixed, rhs: &Mixed) -> Mixed {
 }
 
 // --- hash and index data ----------------------------------------------------------
-
-/// `size_t Mixed::hash() const`
-///
-/// # Safety
-/// As for [`compare`].
-#[export_name = "_ZNK5realm5Mixed4hashEv"]
-pub unsafe extern "C" fn hash(this: &Mixed) -> usize {
-    let payload = this.payload_bytes();
-    match this.data_type() {
-        data_type::INT => this.int_val() as usize,
-        data_type::BOOL => {
-            if this.bool_val() {
-                0xdead_beef
-            } else {
-                0xcafe_babe
-            }
-        }
-        data_type::FLOAT => hash_bytes(&payload[..4]),
-        data_type::DOUBLE => hash_bytes(&payload[..8]),
-        // SAFETY: same contract.
-        data_type::STRING | data_type::BINARY => unsafe { this.data_val() }.map_or(0, hash_bytes),
-        data_type::TIMESTAMP => {
-            let (seconds, nanoseconds) = this.timestamp_val();
-            seconds as usize ^ nanoseconds as usize
-        }
-        data_type::OBJECT_ID | data_type::TYPED_LINK => hash_bytes(&payload[..12]),
-        data_type::UUID | data_type::DECIMAL => hash_bytes(&payload),
-        MIXED | data_type::LINK => {
-            unsupported(c"Assertion failed: false && \"Hash not supported for this column type\"", 649)
-        }
-        _ => 0,
-    }
-}
 
 /// `value` if it is a whole number that fits.
 fn exact_i32(value: f64) -> Option<i32> {
@@ -497,7 +390,6 @@ fn exact_i32(value: f64) -> Option<i32> {
 /// `StringData Mixed::get_index_data(std::array<char, 16>&) const noexcept`: the bytes that the
 /// string index has for the value. They are in `buffer`, unless the value has a string or a
 /// binary. A number has the same bytes in each type that can represent it.
-#[export_name = "_ZNK5realm5Mixed14get_index_dataERSt5arrayIcLm16EE"]
 pub extern "C" fn get_index_data(this: &Mixed, buffer: &mut [u8; 16]) -> StringData {
     let mut put = |bytes: &[u8]| {
         buffer[..bytes.len()].copy_from_slice(bytes);
@@ -540,7 +432,6 @@ pub extern "C" fn get_index_data(this: &Mixed, buffer: &mut [u8; 16]) -> StringD
 ///
 /// # Safety
 /// As for [`compare`]. The data must not be in `buf`.
-#[export_name = "_ZN5realm5Mixed10use_bufferERNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C" fn use_buffer(this: &mut Mixed, buf: &mut StdString) {
     if this.is_type(data_type::STRING) || this.is_type(data_type::BINARY) {
         // SAFETY: same contract.
@@ -633,8 +524,7 @@ unsafe fn print_mixed(out: &mut OStream, m: &Mixed) {
 ///
 /// # Safety
 /// `out` must be a constructed `std::ostream`, and `m` readable. Else as for [`compare`].
-#[export_name = "_ZN5realmlsERSoRKNS_5MixedE"]
-pub unsafe extern "C-unwind" fn ostream_mixed(out: *mut Ostream, m: *const Mixed) -> *mut Ostream {
+pub unsafe fn ostream_mixed(out: *mut Ostream, m: *const Mixed) -> *mut Ostream {
     // SAFETY: same contract.
     unsafe { print_mixed(OStream::from_raw(out), &*m) }; // Throws
     out
@@ -658,7 +548,6 @@ fn print_hex(out: &mut OStream, data: &[u8], max_size: usize) {
 ///
 /// # Safety
 /// `ret` must be writable for a `std::string`, which must stay in place. Else as for [`compare`].
-#[export_name = "_ZNK5realm5Mixed9to_stringB5cxx11Em"]
 pub unsafe extern "C" fn to_string(ret: *mut u8, this: &Mixed, max_size: usize) -> *mut u8 {
     let string = ret.cast::<StdString>();
     // SAFETY: same contract.

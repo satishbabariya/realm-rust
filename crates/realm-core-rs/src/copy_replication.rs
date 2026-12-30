@@ -556,10 +556,8 @@ extern "C" {
     static TI_REPLICATION: u8;
 }
 
-#[export_name = "_ZTSN5realm5_impl15CopyReplicationE"]
 static TYPEINFO_NAME: [u8; 32] = *b"N5realm5_impl15CopyReplicationE\0";
 
-#[export_name = "_ZTIN5realm5_impl15CopyReplicationE"]
 static TYPEINFO: [Slot; 3] = [
     Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
     Slot(TYPEINFO_NAME.as_ptr()),
@@ -567,7 +565,6 @@ static TYPEINFO: [Slot; 3] = [
 ];
 
 /// The overrides, and what `Replication` has for the other functions.
-#[export_name = "_ZTVN5realm5_impl15CopyReplicationE"]
 static COPY_REPLICATION_VTABLE: [Slot; 41] = {
     use crate::replication as r;
     [

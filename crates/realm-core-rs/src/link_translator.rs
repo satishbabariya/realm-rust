@@ -5,11 +5,9 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::ffi::CStr;
-use core::mem::{offset_of, MaybeUninit};
+use core::mem::offset_of;
 
 use crate::abi::layout as L;
-use crate::abi::vtable::{address_point, Slot};
-use crate::bpt::export;
 use crate::collection_parent::elem::MixE;
 use crate::collection_parent::set_t::Set;
 use crate::cxx::PendingException;
@@ -94,40 +92,6 @@ pub(crate) fn translate(origin: &Obj, col: i64, visitor: &mut impl LinkVisitor) 
     }
 }
 
-/// A C++ subclass as a visitor.
-struct Subclass<'a> {
-    this: *const LinkTranslator,
-    vtable: &'a VTable,
-}
-
-/// Members of [`Subclass`] that call a function of the vtable.
-macro_rules! forward {
-    ($($name:ident => $function:ident($T:ty);)*) => {$(
-        fn $name(&mut self, _origin: &Obj, _col: i64, collection: &$T) {
-            // SAFETY: the vtable is that of the object.
-            unsafe { (self.vtable.$function)(self.this, collection) } // Throws
-        }
-    )*};
-}
-
-impl LinkVisitor for Subclass<'_> {
-    forward! {
-        list_of_links => on_list_of_links(LnkLst);
-        list_of_mixed => on_list_of_mixed(LstMixed);
-        set_of_links => on_set_of_links(LnkSet);
-        set_of_mixed => on_set_of_mixed(Set<MixE>);
-        dictionary => on_dictionary(Dictionary);
-    }
-    fn link_property(&mut self, _origin: &Obj, col: i64) {
-        // SAFETY: the vtable is that of the object.
-        unsafe { (self.vtable.on_link_property)(self.this, col) } // Throws
-    }
-    fn mixed_property(&mut self, _origin: &Obj, col: i64) {
-        // SAFETY: the vtable is that of the object.
-        unsafe { (self.vtable.on_mixed_property)(self.this, col) } // Throws
-    }
-}
-
 /// What `operator<<` writes for a `ColumnType`: a name, or the number if it has none.
 pub(crate) fn printable_column_type(col_type: i64) -> Printable<'static> {
     let name: &'static [u8] = match col_type {
@@ -177,46 +141,6 @@ fn throw_unhandled(fmt: &CStr, col_type: i64) -> ! {
     }
 }
 
-export!("_ZN5realm14LinkTranslatorC2ENS_3ObjENS_6ColKeyE",
-    noexcept fn(this: &mut MaybeUninit<LinkTranslator>, origin: Obj, col: i64) {
-        this.write(LinkTranslator { vptr: address_point(&VTABLE).cast(), origin, col });
-    }
-);
-export!("_ZN5realm14LinkTranslator3runEv", unsafe fn(this: *const LinkTranslator) {
-    // SAFETY: C++ passes an object of a subclass. The functions can change it in place, so this reads what
-    // it needs before.
-    unsafe {
-        let (vtable, col) = (&*(*this).vptr, (*this).col);
-        translate(&(*this).origin, col, &mut Subclass { this, vtable }) // Throws
-    }
-});
-
 extern "C" {
-    #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]
-    static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
     fn __cxa_pure_virtual();
 }
-
-#[export_name = "_ZTSN5realm14LinkTranslatorE"]
-static TYPE_NAME: [u8; 25] = *b"N5realm14LinkTranslatorE\0";
-
-#[export_name = "_ZTIN5realm14LinkTranslatorE"]
-static TYPE_INFO: [Slot; 2] = [
-    Slot((&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-    Slot(TYPE_NAME.as_ptr()),
-];
-
-const PURE_VIRTUAL: Slot = Slot(__cxa_pure_virtual as *const u8);
-
-#[export_name = "_ZTVN5realm14LinkTranslatorE"]
-static VTABLE: [Slot; 9] = [
-    Slot(core::ptr::null()),
-    Slot(TYPE_INFO.as_ptr().cast()),
-    PURE_VIRTUAL,
-    PURE_VIRTUAL,
-    PURE_VIRTUAL,
-    PURE_VIRTUAL,
-    PURE_VIRTUAL,
-    PURE_VIRTUAL,
-    PURE_VIRTUAL,
-];

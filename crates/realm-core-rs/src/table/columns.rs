@@ -105,7 +105,6 @@ fn collection_type(optional: u64) -> Option<u32> {
 }
 
 /// `ColKey Table::add_column(DataType, StringData, bool, std::optional<CollectionType>, DataType)`
-#[export_name = "_ZN5realm5Table10add_columnENS_8DataTypeENS_10StringDataEbSt8optionalINS_14CollectionTypeEES1_"]
 pub extern "C-unwind" fn add_column(
     t: &Table,
     data_type: i32,
@@ -133,8 +132,7 @@ pub extern "C-unwind" fn add_column(
 }
 
 /// `ColKey Table::add_column(Table& target, StringData, std::optional<CollectionType>, DataType)`
-#[export_name = "_ZN5realm5Table10add_columnERS0_NS_10StringDataESt8optionalINS_14CollectionTypeEENS_8DataTypeE"]
-pub extern "C-unwind" fn add_link_column(
+pub fn add_link_column(
     t: &Table,
     target: &Table,
     name: StringData,
@@ -291,7 +289,6 @@ pub fn remove_columns(t: &Table) {
 }
 
 /// `void Table::remove_column(ColKey)`
-#[export_name = "_ZN5realm5Table13remove_columnENS_6ColKeyE"]
 pub extern "C-unwind" fn remove_column(t: &Table, col_key: i64) {
     t.check_column(col_key); // Throws
     if let Some(repl) = t.repl() {
@@ -308,7 +305,6 @@ pub extern "C-unwind" fn remove_column(t: &Table, col_key: i64) {
 }
 
 /// `void Table::rename_column(ColKey, StringData)`
-#[export_name = "_ZN5realm5Table13rename_columnENS_6ColKeyENS_10StringDataE"]
 pub extern "C-unwind" fn rename_column(t: &Table, col_key: i64, name: StringData) {
     t.check_column(col_key); // Throws
     let spec_ndx = t.colkey2spec_ndx(col_key);
@@ -556,7 +552,6 @@ pub fn get_opposite_table(t: &Table, col_key: i64) -> TableRef {
 }
 
 /// `ColKey Table::get_opposite_column(ColKey) const`
-#[export_name = "_ZNK5realm5Table19get_opposite_columnENS_6ColKeyE"]
 pub extern "C" fn get_opposite_column(t: &Table, col_key: i64) -> i64 {
     t.opposite_column.try_get(col_index(col_key)).unwrap_or(COLKEY_NULL)
 }

@@ -28,7 +28,6 @@ use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new, StdStringObj};
-use crate::error_codes::error_string;
 use crate::libstdcxx::StdString;
 use crate::types::Printable;
 
@@ -43,11 +42,6 @@ extern "C" {
     static mut REASON_EMPTY: [u64; 4];
     #[link_name = "_ZGVZNK5realm6Status6reasonB5cxx11EvE5empty"]
     static mut REASON_EMPTY_GUARD: u64;
-}
-
-extern "C-unwind" {
-    #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
-    fn ostream_insert(out: *mut u8, s: *const u8, n: isize) -> *mut u8;
 }
 
 /// A C++ `Status::ErrorInfo`.
@@ -79,8 +73,7 @@ pub unsafe extern "C" fn error_info_c1(this: *mut ErrorInfo, code: i32, reason: 
 ///
 /// # Safety
 /// `ret` must be writable, and `reason` a constructed `std::string`. It is left empty.
-#[export_name = "_ZN5realm6Status9ErrorInfo6createENS_10ErrorCodes5ErrorEONSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn error_info_create(ret: *mut *mut u8, code: i32, reason: *mut u8) -> *mut *mut u8 {
+pub unsafe fn error_info_create(ret: *mut *mut u8, code: i32, reason: *mut u8) -> *mut *mut u8 {
     // SAFETY: same contract. The new block has room for the object.
     unsafe {
         let info = operator_new(size_of::<ErrorInfo>()).cast::<ErrorInfo>(); // Throws
@@ -195,24 +188,4 @@ fn empty_reason() -> &'static StdString {
         }
         &*(&raw const REASON_EMPTY).cast()
     }
-}
-
-/// `std::ostream& operator<<(std::ostream&, const Status&)`. A `Status` is
-/// one `bind_ptr<ErrorInfo>` (null for OK).
-///
-/// # Safety
-/// `out` must be a constructed `std::ostream`.
-#[export_name = "_ZN5realmlsERSoRKNS_6StatusE"]
-pub unsafe extern "C-unwind" fn status_insert(out: *mut u8, status: &Option<&ErrorInfo>) -> *mut u8 {
-    let code = status.map_or(0, |info| info.code);
-    let name = error_string(code);
-    // SAFETY: same contract. The name of a code is a constant.
-    unsafe {
-        ostream_insert(out, name.data, name.len as isize); // Throws
-        ostream_insert(out, b": ".as_ptr(), 2); // Throws
-        let empty = empty_reason();
-        let reason = status.map_or(empty, |info| &info.reason).as_bytes();
-        ostream_insert(out, reason.as_ptr(), reason.len() as isize); // Throws
-    }
-    out
 }

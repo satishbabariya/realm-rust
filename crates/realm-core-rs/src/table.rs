@@ -38,7 +38,6 @@ use crate::types::TableRef;
 pub(crate) mod aggregates;
 pub(crate) mod columns;
 pub(crate) mod index;
-pub(crate) mod json;
 mod leaf;
 pub(crate) mod migrations;
 pub(crate) mod misc;
@@ -579,8 +578,7 @@ pub unsafe fn table_c1(t: *mut Table, repl: *const *mut u8, alloc: *mut u8) {
 ///
 /// # Safety
 /// `t` must be constructed, and is not used again.
-#[export_name = "_ZN5realm5TableD1Ev"]
-pub unsafe extern "C-unwind" fn table_d1(t: *mut Table) {
+pub unsafe fn table_d1(t: *mut Table) {
     // SAFETY: same contract.
     let table = unsafe { &*t };
     if table.top.is_attached() {
@@ -616,31 +614,6 @@ unsafe fn destroy_members(table: &Table) {
             ClusterTree::delete(tombstones);
         }
         ClusterTree::destroy((&raw const table.clusters).cast_mut());
-    }
-}
-
-/// `Table::Table(Allocator&)`: a table that is in no group, with its own empty top array.
-///
-/// # Safety
-/// `t` must be writable for a table, which must stay in place. `alloc` must outlive it.
-#[export_name = "_ZN5realm5TableC1ERNS_9AllocatorE"]
-pub unsafe extern "C-unwind" fn table_alloc_c1(t: *mut Table, alloc: *mut u8) {
-    struct DestroyMembers<'a>(&'a Table);
-    impl Drop for DestroyMembers<'_> {
-        fn drop(&mut self) {
-            // SAFETY: the construction of the table failed.
-            unsafe { destroy_members(self.0) }
-        }
-    }
-    // SAFETY: same contract. The table is then constructed, and gets a new top array.
-    unsafe {
-        table_c1(t, (&raw const G_DUMMY_REPLICATION).cast(), alloc);
-        let table = &*t;
-        table.cookie.store(0, Ordering::Relaxed);
-        let guard = DestroyMembers(table);
-        let top_ref = misc::create_empty_table(table.allocator(), TABLEKEY_NULL); // Throws
-        columns::init(table, top_ref, null_mut(), 0, 1, 0); // Throws
-        core::mem::forget(guard);
     }
 }
 

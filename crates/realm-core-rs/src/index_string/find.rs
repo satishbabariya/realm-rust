@@ -227,8 +227,7 @@ unsafe fn index_string(
 ///
 /// # Safety
 /// `this` must have a node of an index over `column`, and `value` must be readable.
-#[export_name = "_ZNK5realm10IndexArray23index_string_find_firstERKNS_5MixedERKNS_13ClusterColumnE"]
-pub unsafe extern "C-unwind" fn index_string_find_first(
+pub unsafe fn index_string_find_first(
     this: *mut u8,
     value: *const Mixed,
     column: *const ClusterColumn,
@@ -243,8 +242,7 @@ pub unsafe extern "C-unwind" fn index_string_find_first(
 ///
 /// # Safety
 /// As for [`index_string_find_first`]. `result` must be initialized.
-#[export_name = "_ZNK5realm10IndexArray29index_string_find_all_no_copyERKNS_5MixedERKNS_13ClusterColumnERNS_18InternalFindResultE"]
-pub unsafe extern "C-unwind" fn index_string_find_all_no_copy(
+pub unsafe fn index_string_find_all_no_copy(
     this: *mut u8,
     value: *const Mixed,
     column: *const ClusterColumn,
@@ -264,8 +262,7 @@ pub unsafe extern "C-unwind" fn index_string_find_all_no_copy(
 ///
 /// # Safety
 /// As for [`index_string_find_first`].
-#[export_name = "_ZNK5realm10IndexArray18index_string_countERKNS_5MixedERKNS_13ClusterColumnE"]
-pub unsafe extern "C-unwind" fn index_string_count(
+pub unsafe fn index_string_count(
     this: *mut u8,
     value: *const Mixed,
     column: *const ClusterColumn,
@@ -280,8 +277,7 @@ pub unsafe extern "C-unwind" fn index_string_count(
 ///
 /// # Safety
 /// As for [`index_string_find_first`]. `result` must be constructed.
-#[export_name = "_ZNK5realm10IndexArray21index_string_find_allERSt6vectorINS_6ObjKeyESaIS2_EERKNS_5MixedERKNS_13ClusterColumnEb"]
-pub unsafe extern "C-unwind" fn index_string_find_all(
+pub unsafe fn index_string_find_all(
     this: *mut u8,
     result: *mut StdVec<i64>,
     value: *const Mixed,

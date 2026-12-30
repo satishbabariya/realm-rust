@@ -704,22 +704,6 @@ impl Opening<'_> {
 // The other ways to open
 // ---------------------------------------------------------------------------
 
-/// `void DB::open(BinaryData buffer, bool take_ownership)`
-///
-/// # Safety
-/// As for [`db_open`]. `data` must be readable for `size` bytes for as long as the database. If this takes
-/// ownership, it must be from `new char[]`.
-pub unsafe fn db_open_buffer(this: &Db, data: *const u8, size: usize, take_ownership: u32) {
-    // SAFETY: same contract.
-    unsafe {
-        let top_ref = this.alloc.attach_buffer(data, size); // Throws
-        this.set_fake_read_lock(top_ref, size); // Throws
-        if take_ownership as u8 != 0 {
-            this.alloc.own_buffer();
-        }
-    }
-}
-
 /// `void DB::open(Replication& repl, const std::string& file, const DBOptions& options)`
 ///
 /// # Safety
@@ -845,8 +829,7 @@ impl Drop for KeyBuffer {
 ///
 /// # Safety
 /// If there is an encryption key, it must be null or have 64 bytes.
-#[export_name = "_ZN5realm2DB7compactEbSt8optionalIPKcE"]
-pub unsafe extern "C-unwind" fn db_compact(
+pub unsafe fn db_compact(
     this: &Db,
     bump_version_number: u32,
     output_key: *const u8,
@@ -959,8 +942,7 @@ impl Db {
 ///
 /// # Safety
 /// `path` must be readable for `path_len` bytes. The key must be null or have 64 bytes.
-#[export_name = "_ZN5realm2DB10write_copyESt17basic_string_viewIcSt11char_traitsIcEEPKc"]
-pub unsafe extern "C-unwind" fn db_write_copy(
+pub unsafe fn db_write_copy(
     this: &Db,
     path_len: usize,
     path: *const u8,
@@ -1016,8 +998,7 @@ impl Db {
 ///
 /// # Safety
 /// Nothing else may use the database during this.
-#[export_name = "_ZN5realm2DB5closeEb"]
-pub unsafe extern "C-unwind" fn db_close(this: &Db, allow_open_read_transactions: u32) {
+pub unsafe fn db_close(this: &Db, allow_open_read_transactions: u32) {
     // SAFETY: same contract. The thread of the helper ends when this drops it, and until then it uses the
     // database. The helper is no longer a member then, as after `reset()`.
     drop(unsafe { this.commit_helper.replace(None) });
@@ -1243,8 +1224,7 @@ pub fn db_upgrade_file_format(
 ///
 /// # Safety
 /// `key` must be readable for `key_len` bytes, which is 0 or 64.
-#[export_name = "_ZN5realm2DB25needs_file_format_upgradeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS_4util4SpanIKcLm18446744073709551615EEE"]
-pub unsafe extern "C-unwind" fn db_needs_file_format_upgrade(file: &StdString, key: *const u8, key_len: usize) -> bool {
+pub unsafe fn db_needs_file_format_upgrade(file: &StdString, key: *const u8, key_len: usize) -> bool {
     let encryption_key = if key_len == 0 { null() } else { key };
     let mut config = Config { read_only: true, no_create: true, encryption_key, ..Config::DEFAULT };
     let needs_upgrade = |alloc: &mut SlabAlloc| {

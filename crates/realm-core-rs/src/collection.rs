@@ -43,7 +43,6 @@ const COLLECTION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/collection.cp
 // ---------------------------------------------------------------------------
 
 /// `size_t _impl::virtual2real(const std::vector<size_t>&, size_t) noexcept`
-#[export_name = "_ZN5realm5_impl12virtual2realERKSt6vectorImSaImEEm"]
 pub extern "C" fn virtual2real_vec(unresolved: &Unresolved, ndx: usize) -> usize {
     unresolved.to_real(ndx)
 }
@@ -52,8 +51,7 @@ pub extern "C" fn virtual2real_vec(unresolved: &Unresolved, ndx: usize) -> usize
 ///
 /// # Safety
 /// `tree` must be an attached `BPlusTree<ObjKey>`.
-#[export_name = "_ZN5realm5_impl12virtual2realEPKNS_9BPlusTreeINS_6ObjKeyEEEm"]
-pub unsafe extern "C-unwind" fn virtual2real_tree(tree: *const u8, ndx: usize) -> usize {
+pub unsafe fn virtual2real_tree(tree: *const u8, ndx: usize) -> usize {
     // SAFETY: same contract. The function only uses its argument.
     unsafe {
         if !TreeRef::from_ptr(tree.cast_mut()).context_flag() {
@@ -72,17 +70,10 @@ pub unsafe extern "C-unwind" fn virtual2real_tree(tree: *const u8, ndx: usize) -
     }
 }
 
-/// `size_t _impl::real2virtual(const std::vector<size_t>&, size_t) noexcept`
-#[export_name = "_ZN5realm5_impl12real2virtualERKSt6vectorImSaImEEm"]
-pub extern "C" fn real2virtual(unresolved: &Unresolved, ndx: usize) -> usize {
-    unresolved.to_virtual(ndx)
-}
-
 /// `void _impl::update_unresolved(std::vector<size_t>&, const BPlusTree<ObjKey>*)`
 ///
 /// # Safety
 /// `tree` must be null or a `BPlusTree<ObjKey>`.
-#[export_name = "_ZN5realm5_impl17update_unresolvedERSt6vectorImSaImEEPKNS_9BPlusTreeINS_6ObjKeyEEE"]
 pub unsafe extern "C-unwind" fn update_unresolved(unresolved: &Unresolved, tree: *const u8) {
     // SAFETY: same contract.
     unsafe { unresolved.update(tree) } // Throws
@@ -349,8 +340,7 @@ pub unsafe extern "C-unwind" fn get_any(ctrl: &mut QueryCtrlBlock, value: Mixed,
 /// # Safety
 /// `tree` must be a tree whose parent, if any, is alive. The ref must be 0 or that of a tree of
 /// this class.
-#[export_name = "_ZN5realm14CollectionBase19do_init_from_parentEPNS_13BPlusTreeBaseEmb"]
-pub unsafe extern "C-unwind" fn do_init_from_parent(tree: TreeRef<'_>, r: usize, allow_create: u32) -> UpdateStatus {
+pub unsafe fn do_init_from_parent(tree: TreeRef<'_>, r: usize, allow_create: u32) -> UpdateStatus {
     if r != 0 {
         // SAFETY: same contract.
         unsafe { base_init_from_ref(tree, r) }; // Throws
@@ -369,8 +359,7 @@ pub unsafe extern "C-unwind" fn do_init_from_parent(tree: TreeRef<'_>, r: usize,
 ///
 /// # Safety
 /// `msg` must be a C string.
-#[export_name = "_ZNK5realm14CollectionBase13out_of_boundsEPKcmm"]
-pub unsafe extern "C-unwind" fn out_of_bounds(
+pub unsafe fn out_of_bounds(
     this: &CollectionBase,
     msg: *const c_char,
     index: usize,
@@ -412,38 +401,7 @@ extern "C" {
     fn __cxa_pure_virtual();
 }
 
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm10Collection7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE"]
-    fn collection_to_json();
-    #[link_name = "_ZN5realm10Collection17insert_collectionERKNS_11PathElementENS_14CollectionTypeE"]
-    fn collection_insert_collection();
-    #[link_name = "_ZN5realm10Collection14set_collectionERKNS_11PathElementENS_14CollectionTypeE"]
-    fn collection_set_collection();
-}
-
-#[export_name = "_ZTSN5realm10CollectionE"]
 pub static TS_COLLECTION: [u8; 21] = *b"N5realm10CollectionE\0";
 
 #[export_name = "_ZTIN5realm10CollectionE"]
 pub static TI_COLLECTION: [Slot; 2] = class_type_info(&TS_COLLECTION);
-
-const PURE_VIRTUAL: Slot = Slot(__cxa_pure_virtual as *const u8);
-
-/// The abstract class's vtable, as the oracle emits it: the destructor slots
-/// are null and the pure virtuals point at `__cxa_pure_virtual`.
-#[export_name = "_ZTVN5realm10CollectionE"]
-pub static VTABLE_COLLECTION: [Slot; 13] = [
-    Slot(core::ptr::null()),
-    Slot(TI_COLLECTION.as_ptr().cast()),
-    Slot(core::ptr::null()),
-    Slot(core::ptr::null()),
-    PURE_VIRTUAL,
-    PURE_VIRTUAL,
-    Slot(collection_to_json as *const u8),
-    PURE_VIRTUAL,
-    Slot(collection_insert_collection as *const u8),
-    Slot(collection_set_collection as *const u8),
-    PURE_VIRTUAL,
-    PURE_VIRTUAL,
-    PURE_VIRTUAL,
-];

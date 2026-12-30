@@ -4,12 +4,12 @@ use core::mem::offset_of;
 use core::ptr::{null, null_mut};
 
 use super::header::{
-    read_and_validate_header, throw_invalid_database, validate_header_of_buffer, Header, HEADER_SIZE,
+    read_and_validate_header, throw_invalid_database, Header, HEADER_SIZE,
 };
 use super::{align_to_section, AttachMode, FreeSpace, SlabAlloc};
 use crate::abi::layout as L;
 use crate::catch::{catch, FileAccessError, InvalidDatabase};
-use crate::cxx::{with_string, OnDrop, PendingException, StdStringObj};
+use crate::cxx::{OnDrop, PendingException, StdStringObj};
 use crate::error_codes::code;
 use crate::exceptions::throw_file_access_error;
 use crate::file::{
@@ -216,30 +216,6 @@ impl SlabAlloc {
         true
     }
 
-    /// `attach_buffer(data, size)`. Returns the ref of the top array, or 0.
-    ///
-    /// # Safety
-    /// `data` must be readable for `size` bytes until this is detached. Nothing may be attached.
-    pub(crate) unsafe fn attach_buffer(&self, data: *const u8, size: usize) -> usize {
-        with_string(b"", |path| {
-            // SAFETY: same contract.
-            let top_ref = unsafe { validate_header_of_buffer(data, size, path) }; // Throws
-            self.data.set(data.cast_mut());
-            self.set_baseline(align_to_section(size));
-            self.attach_mode.set(AttachMode::UsersBuffer);
-            self.set_single_translation(data.cast_mut(), 0); // Throws
-            top_ref
-        })
-    }
-
-    /// `own_buffer()`: frees the attached buffer with this.
-    ///
-    /// # Safety
-    /// The attached buffer must be from `new char[]`, and nothing else frees it.
-    pub(crate) unsafe fn own_buffer(&self) {
-        self.attach_mode.set(AttachMode::OwnedBuffer);
-    }
-
     /// `init_in_memory_buffer()`: starts a database in memory. Nothing may be attached.
     pub(crate) fn init_in_memory_buffer(&self) {
         self.attach_mode.set(AttachMode::Heap);
@@ -262,60 +238,3 @@ impl SlabAlloc {
 }
 
 // --- C++ names -------------------------------------------------------------------------
-
-/// `bool align_filesize_for_mmap(ref_type top_ref, Config& cfg)`
-///
-/// # Safety
-/// As for [`SlabAlloc::align_filesize_for_mmap`].
-#[export_name = "_ZN5realm9SlabAlloc23align_filesize_for_mmapEmRNS0_6ConfigE"]
-pub unsafe extern "C-unwind" fn align_filesize_for_mmap(this: &SlabAlloc, top_ref: usize, config: &Config) -> bool {
-    // SAFETY: same contract.
-    unsafe { this.align_filesize_for_mmap(top_ref, config) } // Throws
-}
-
-/// `ref_type attach_file(const std::string& path, Config& cfg, util::WriteObserver*)`
-///
-/// # Safety
-/// As for [`SlabAlloc::attach_file`].
-#[export_name = "_ZN5realm9SlabAlloc11attach_fileERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERNS0_6ConfigEPNS_4util13WriteObserverE"]
-pub unsafe extern "C-unwind" fn attach_file(
-    this: &SlabAlloc,
-    path: &StdString,
-    config: &mut Config,
-    write_observer: *mut u8,
-) -> usize {
-    // SAFETY: same contract.
-    unsafe { this.attach_file(path, config, write_observer) } // Throws
-}
-
-/// `void convert_from_streaming_form(ref_type top_ref)`
-///
-/// # Safety
-/// As for [`SlabAlloc::convert_from_streaming_form`].
-#[export_name = "_ZN5realm9SlabAlloc27convert_from_streaming_formEm"]
-pub unsafe extern "C-unwind" fn convert_from_streaming_form(this: &SlabAlloc, top_ref: usize) {
-    // SAFETY: same contract.
-    unsafe { this.convert_from_streaming_form(top_ref) } // Throws
-}
-
-/// `ref_type attach_buffer(const char* data, size_t size)`
-///
-/// # Safety
-/// As for [`SlabAlloc::attach_buffer`].
-#[export_name = "_ZN5realm9SlabAlloc13attach_bufferEPKcm"]
-pub unsafe extern "C-unwind" fn attach_buffer(this: &SlabAlloc, data: *const u8, size: usize) -> usize {
-    // SAFETY: same contract.
-    unsafe { this.attach_buffer(data, size) } // Throws
-}
-
-/// `void init_in_memory_buffer()`
-#[export_name = "_ZN5realm9SlabAlloc21init_in_memory_bufferEv"]
-pub extern "C-unwind" fn init_in_memory_buffer(this: &SlabAlloc) {
-    this.init_in_memory_buffer() // Throws
-}
-
-/// `void attach_empty()`
-#[export_name = "_ZN5realm9SlabAlloc12attach_emptyEv"]
-pub extern "C-unwind" fn attach_empty(this: &SlabAlloc) {
-    this.attach_empty() // Throws
-}

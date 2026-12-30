@@ -433,17 +433,10 @@ fn encrypted_mapping_of(mapping: &MapBase) -> *mut u8 {
 
 // --- C++ names -------------------------------------------------------------------------
 
-/// `void update_reader_view(size_t file_size)`
-#[export_name = "_ZN5realm9SlabAlloc18update_reader_viewEm"]
-pub extern "C-unwind" fn update_reader_view(this: &SlabAlloc, file_size: usize) {
-    this.update_reader_view(file_size) // Throws
-}
-
 /// `void get_or_add_xover_mapping(RefTranslation&, size_t index, size_t offset, size_t size)`
 ///
 /// # Safety
 /// `this` must be a `SlabAlloc`, and `translation` the entry at `index` of its table.
-#[export_name = "_ZN5realm9SlabAlloc24get_or_add_xover_mappingERNS_9Allocator14RefTranslationEmmm"]
 pub(crate) unsafe extern "C-unwind" fn get_or_add_xover_mapping(
     this: *const u8,
     translation: *mut RefTranslation,
@@ -454,26 +447,4 @@ pub(crate) unsafe extern "C-unwind" fn get_or_add_xover_mapping(
     // SAFETY: same contract.
     let (this, translation) = unsafe { (&*this.cast::<SlabAlloc>(), &*translation) };
     this.add_xover_mapping(translation, index, offset, size) // Throws
-}
-
-/// `void purge_old_mappings(uint64_t oldest_live_version, uint64_t youngest_live_version)`
-///
-/// # Safety
-/// As for [`SlabAlloc::purge_old_mappings`].
-#[export_name = "_ZN5realm9SlabAlloc18purge_old_mappingsEmm"]
-pub unsafe extern "C-unwind" fn purge_old_mappings(this: &SlabAlloc, oldest: u64, youngest: u64) {
-    // SAFETY: same contract.
-    unsafe { this.purge_old_mappings(oldest, youngest) } // Throws
-}
-
-/// `void init_mapping_management(uint64_t currently_live_version)`
-#[export_name = "_ZN5realm9SlabAlloc23init_mapping_managementEm"]
-pub extern "C" fn init_mapping_management(this: &SlabAlloc, currently_live_version: u64) {
-    this.init_mapping_management(currently_live_version)
-}
-
-/// `char* translate_memory_pos(ref_type) const noexcept`
-#[export_name = "_ZNK5realm9SlabAlloc20translate_memory_posEm"]
-pub extern "C" fn translate_memory_pos(this: &SlabAlloc, r#ref: usize) -> *mut u8 {
-    this.translate_memory_pos(r#ref)
 }

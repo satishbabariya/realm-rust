@@ -4,12 +4,10 @@ use core::mem::{offset_of, MaybeUninit};
 
 use super::Dictionary;
 use crate::abi::layout as L;
-use crate::types::StringData;
 use crate::bpt::export;
 use crate::collection::base::{CollectionType, UpdateStatus};
 use crate::collection_parent::set_t::OptBoolArg;
 use crate::collection_parent::OptM;
-use crate::cxx::noexcept;
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::obj::Obj;
 use crate::path_element::{FullPath, Path, PathElement};
@@ -52,21 +50,6 @@ const _: () = {
     assert!(offset_of!(InsertResult, inserted) == L::DictionaryInsertResult_second);
 };
 
-impl Iter {
-    pub(crate) fn begin(dictionary: &Dictionary) -> Self {
-        dictionary.update();
-        Self::new(dictionary, 0)
-    }
-
-    pub(crate) fn end(dictionary: &Dictionary) -> Self {
-        Self::new(dictionary, dictionary.len())
-    }
-
-    fn new(dictionary: &Dictionary, ndx: usize) -> Self {
-        Iter { pair: Pair { key: Mixed::NULL, value: Mixed::NULL }, dictionary, ndx }
-    }
-}
-
 /// `npos` for `None`.
 fn or_npos(ndx: Option<usize>) -> usize {
     ndx.unwrap_or(usize::MAX)
@@ -86,11 +69,6 @@ both!("_ZN5realm10DictionaryD1Ev", "_ZN5realm10DictionaryD2Ev", fn(this: *mut Di
 export!("_ZN5realm10DictionaryD0Ev", unsafe fn(this: *mut u8) {
     // SAFETY: C++ deletes the dictionary once, and has allocated it.
     unsafe { Dictionary::delete(this) }
-});
-export!("_ZN5realm10DictionaryaSERKS0_", unsafe fn(this: *mut Dictionary, other: &Dictionary) -> *mut Dictionary {
-    // SAFETY: C++ passes two dictionaries.
-    unsafe { Dictionary::assign(this, other) };
-    this
 });
 export!("_ZN5realm10Dictionary9set_ownerERKNS_3ObjENS_6ColKeyE",
     unsafe fn(this: *mut Dictionary, owner: &Obj, col: i64) {
@@ -126,15 +104,11 @@ export!("_ZNK5realm10Dictionary14parent_versionEv", noexcept fn(this: &Dictionar
 export!("_ZNK5realm10Dictionary22update_content_versionEv", noexcept fn(this: &Dictionary) {
     this.base().update_content_version()
 });
-export!("_ZNK5realm10Dictionary17get_key_data_typeEv", noexcept fn(this: &Dictionary) -> i32 { this.key_type() });
-export!("_ZNK5realm10Dictionary19get_value_data_typeEv", noexcept fn(this: &Dictionary) -> i32 { this.value_type() });
 
 // Reading.
 export!("_ZNK5realm10Dictionary4sizeEv", fn(this: &Dictionary) -> usize { this.len() });
 export!("_ZNK5realm10Dictionary7is_nullEm", fn(this: &Dictionary, ndx: usize) -> bool { this.get_any(ndx).is_null() });
 export!("_ZNK5realm10Dictionary7get_anyEm", fn(this: &Dictionary, ndx: usize) -> Mixed { this.get_any(ndx) });
-export!("_ZNK5realm10Dictionary8get_pairEm", fn(this: &Dictionary, ndx: usize) -> Pair { this.get_pair(ndx).into() });
-export!("_ZNK5realm10Dictionary7get_keyEm", fn(this: &Dictionary, ndx: usize) -> Mixed { this.get_key(ndx) });
 export!("_ZNK5realm10Dictionary16get_path_elementEm",
     fn(result: &mut MaybeUninit<PathElement>, this: &Dictionary, ndx: usize) -> *mut PathElement {
         let key = this.get_key(ndx);
@@ -147,37 +121,6 @@ export!("_ZNK5realm10Dictionary8find_anyENS_5MixedE", unsafe fn(this: &Dictionar
     // SAFETY: C++ passes a valid value.
     or_npos(unsafe { this.find_first(value) })
 });
-export!("_ZNK5realm10Dictionary10find_firstENS_5MixedE", unsafe fn(this: &Dictionary, value: Mixed) -> usize {
-    // SAFETY: C++ passes a valid value.
-    or_npos(unsafe { this.find_first(value) })
-});
-export!("_ZNK5realm10Dictionary12find_any_keyENS_5MixedE", unsafe fn(this: &Dictionary, key: Mixed) -> usize {
-    // SAFETY: C++ passes a valid key.
-    or_npos(unsafe { this.find_key(&key) })
-});
-export!("_ZNK5realm10Dictionary8containsENS_5MixedE", unsafe fn(this: &Dictionary, key: Mixed) -> bool {
-    // SAFETY: C++ passes a valid key.
-    unsafe { this.find_key(&key) }.is_some()
-});
-export!("_ZNK5realm10Dictionary3getENS_5MixedE", unsafe fn(this: &Dictionary, key: Mixed) -> Mixed {
-    // SAFETY: C++ passes a valid key.
-    unsafe { this.get(&key) }
-});
-export!("_ZNK5realm10Dictionary7try_getENS_5MixedE", unsafe fn(this: &Dictionary, key: Mixed) -> OptM {
-    // SAFETY: C++ passes a valid key.
-    unsafe { this.try_get(&key) }.into()
-});
-export!("_ZN5realm10Dictionary10get_objectENS_10StringDataE", unsafe fn(this: &Dictionary, key: StringData) -> Obj {
-    // SAFETY: C++ passes a string.
-    unsafe { this.get_object(&Mixed::from(key)) }
-});
-export!("_ZNK5realm10Dictionary5beginEv", fn(this: &Dictionary) -> Iter { Iter::begin(this) });
-export!("_ZNK5realm10Dictionary3endEv", fn(this: &Dictionary) -> Iter { Iter::end(this) });
-export!("_ZNK5realm10Dictionary4findENS_5MixedE", unsafe fn(this: &Dictionary, key: Mixed) -> Iter {
-    // SAFETY: C++ passes a valid key.
-    let ndx = unsafe { this.find_key(&key) };
-    Iter::new(this, ndx.unwrap_or_else(|| noexcept(|| this.len())))
-});
 export!("_ZNK5realm10Dictionary7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE",
     unsafe fn(this: &Dictionary, out: *mut Ostream, mode: i32, print_link: FunctionRef) {
         // SAFETY: C++ passes a stream, and a function for links.
@@ -185,31 +128,6 @@ export!("_ZNK5realm10Dictionary7to_jsonERSoNS_14JSONOutputModeENS_4util11Functio
     }
 );
 
-// Changes.
-export!("_ZN5realm10Dictionary6insertENS_5MixedES1_",
-    unsafe fn(this: &Dictionary, key: Mixed, value: Mixed) -> InsertResult {
-        // SAFETY: C++ passes a valid key and value.
-        let (ndx, inserted) = unsafe { this.insert(key, value) };
-        InsertResult { at: Iter::new(this, ndx), inserted }
-    }
-);
-export!("_ZN5realm10Dictionary31create_and_insert_linked_objectENS_5MixedE",
-    unsafe fn(this: &Dictionary, key: Mixed) -> Obj {
-        // SAFETY: C++ passes a valid key.
-        unsafe { this.create_and_insert(key) }
-    }
-);
-export!("_ZN5realm10Dictionary9try_eraseENS_5MixedE", unsafe fn(this: &Dictionary, key: Mixed) -> bool {
-    // SAFETY: C++ passes a valid key.
-    unsafe { this.try_erase(key) }
-});
-export!("_ZN5realm10Dictionary5eraseENS_5MixedE", unsafe fn(this: &Dictionary, key: Mixed) {
-    // SAFETY: C++ passes a valid key.
-    unsafe { this.erase(key) }
-});
-export!("_ZN5realm10Dictionary5eraseENS0_8IteratorE", fn(this: &Dictionary, at: Iter) -> Iter {
-    Iter::new(this, this.erase_at(at.ndx))
-});
 export!("_ZN5realm10Dictionary5clearEv", fn(this: &Dictionary) { this.clear() });
 
 // Nested collections.
@@ -275,14 +193,4 @@ export!("_ZNK5realm10Dictionary4sortERSt6vectorImSaImEEb",
 );
 export!("_ZNK5realm10Dictionary8distinctERSt6vectorImSaImEESt8optionalIbE",
     fn(this: &Dictionary, indices: &mut StdVec<usize>, order: OptBoolArg) { this.distinct(indices, order) }
-);
-export!("_ZNK5realm10Dictionary9sort_keysERSt6vectorImSaImEEb",
-    fn(this: &Dictionary, indices: &mut StdVec<usize>, ascending: u32) {
-        // GCC leaves the upper bits of narrow argument registers undefined.
-        this.sort_keys(indices, ascending as u8 != 0)
-    }
-);
-// The keys are distinct.
-export!("_ZNK5realm10Dictionary13distinct_keysERSt6vectorImSaImEESt8optionalIbE",
-    fn(this: &Dictionary, indices: &mut StdVec<usize>, _order: OptBoolArg) { this.align_indices(indices) }
 );

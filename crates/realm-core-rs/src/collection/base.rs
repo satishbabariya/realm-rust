@@ -27,10 +27,10 @@ use crate::libstdcxx::{LocalVec, StdVec};
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
 use crate::lst::ListBase;
+pub(crate) use crate::obj::UpdateStatus;
 use crate::obj::{build_index, get_alloc as obj_get_alloc, get_target_table, CascadeState, Obj};
 use crate::path_element::{FullPath, Path, PathElement};
 use crate::replication::handle::Replication;
-use crate::set::SetBase;
 use crate::shared_ptr::SharedPtr;
 use crate::table::Table;
 use crate::throw::{throw, throw_format, Class};
@@ -39,15 +39,6 @@ use crate::types::{Mixed, ObjLink, StringData, TableRef};
 
 /// The attribute bit of a `ColKey` for a nullable column.
 const COL_NULLABLE: i64 = 1 << 26;
-
-/// `UpdateStatus`
-#[repr(i32)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum UpdateStatus {
-    Detached = L::UpdateStatus_Detached,
-    Updated = L::UpdateStatus_Updated,
-    NoChange = 2,
-}
 
 /// `CollectionType`
 #[repr(u32)]
@@ -269,12 +260,6 @@ impl CollectionBase {
         unsafe { Table::from_ref(&table) }.column_name(self.col_key()) // Throws
     }
 
-    /// `operator==`: whether both are of the same column of the same object.
-    pub(crate) fn is_same_as(&self, other: &Self) -> bool {
-        let (this_obj, other_obj) = (self.obj(), other.obj());
-        this_obj.table == other_obj.table && this_obj.key == other_obj.key && self.col_key() == other.col_key()
-    }
-
     /// `get_list(element)`: a `Lst<Mixed>` for the list that this element is.
     pub(crate) fn list_at(&self, element: &PathElement) -> SharedPtr {
         // SAFETY: the slot is that of a function that makes a nested collection.
@@ -326,12 +311,6 @@ impl CollectionBase {
         unsafe { self.dynamic_cast(&raw const TI_LNK_LST) }
     }
 
-    /// `dynamic_cast<const SetBase*>(this)`
-    pub(crate) fn as_set(&self) -> Option<&SetBase> {
-        // SAFETY: the type info is that of the class.
-        unsafe { self.dynamic_cast(&raw const TI_SET_BASE) }
-    }
-
     /// `dynamic_cast<const Dictionary*>(this)`
     pub(crate) fn as_dictionary(&self) -> Option<&Dictionary> {
         // SAFETY: the type info is that of the class.
@@ -356,8 +335,6 @@ extern "C" {
     static TI_LST_BASE: u8;
     #[link_name = "_ZTIN5realm6LnkLstE"]
     static TI_LNK_LST: u8;
-    #[link_name = "_ZTIN5realm7SetBaseE"]
-    static TI_SET_BASE: u8;
     #[link_name = "_ZTIN5realm10DictionaryE"]
     static TI_DICTIONARY: u8;
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
@@ -373,10 +350,6 @@ impl<T> UniqueCollection<T> {
         UniqueCollection(NonNull::new(collection.cast()).expect("the collection is not null"))
     }
 
-    /// `release()`
-    pub(crate) fn into_raw(self) -> *mut u8 {
-        core::mem::ManuallyDrop::new(self).0.as_ptr().cast()
-    }
 }
 
 impl<T> Deref for UniqueCollection<T> {
@@ -466,10 +439,6 @@ impl CollectionParent {
     /// `get_level()`: how deep the collection is nested.
     pub(crate) fn level(&self) -> u8 {
         self.level
-    }
-
-    pub(crate) fn set_level(&mut self, level: u8) {
-        self.level = level;
     }
 
     /// `check_level()`
@@ -753,29 +722,6 @@ impl CollectionBaseImpl {
         }
     }
 
-    /// `operator=(other)`. The versions stay as they are.
-    ///
-    /// # Safety
-    /// `this` must be constructed, stay in place, and not be `other`.
-    pub(crate) unsafe fn assign(this: *mut Self, other: &Self) {
-        // SAFETY: same contract.
-        unsafe {
-            *(*this).obj_mem.obj.get() = (*other.obj_mem.obj.get()).clone();
-            (*this).obj_mem.parent.level = other.obj_mem.parent.level;
-            let col_parent = other.col_parent.clone();
-            (*this).parent = if col_parent.get().is_null() {
-                addr_of_mut!((*this).obj_mem.parent)
-            } else {
-                col_parent.get().cast()
-            };
-            (*this).col_parent = col_parent;
-            (*this).alloc = other.alloc;
-            (*this).index = other.index;
-            (*this).col_key = other.col_key;
-            (*this).nullable = other.nullable;
-        }
-    }
-
     /// The destructor, for a derived class that has set the vptrs back to those of this class.
     ///
     /// # Safety
@@ -868,11 +814,6 @@ impl CollectionBaseImpl {
     /// `parent_version()`
     pub(crate) fn parent_version(&self) -> u32 {
         self.parent_version.get()
-    }
-
-    /// `reset_content_version()`: the next access must read the collection.
-    pub(crate) fn reset_content_version(&self) {
-        self.content_version.set(0);
     }
 
     /// `get_owner_key()`

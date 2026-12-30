@@ -3,25 +3,23 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::cmp::Ordering;
 use core::mem::offset_of;
 
 use super::Group;
 use crate::abi::array::destroy_deep_ref;
 use crate::abi::layout as L;
 use crate::array_string_short::ArrayStringShort;
-use crate::cluster_tree::{ClusterTree, Step};
-use crate::db::LocalString;
+use crate::cluster_tree::ClusterTree;
 use crate::error_codes::code;
 use crate::libstdcxx::LocalVec;
 use crate::obj::Obj;
-use crate::rb_tree::{RbTree, TreeGuard};
+use crate::rb_tree::RbTree;
 use crate::table::columns::{do_insert_root_column, generate_col_key, remove_columns};
 use crate::table::misc::{
-    create_empty_table, detach as table_detach, do_set_table_type, is_cross_table_link_target, table_eq,
+    create_empty_table, detach as table_detach, do_set_table_type, is_cross_table_link_target,
 };
 use crate::table::objects::{do_set_primary_key_column, get_name, validate_primary_column};
-use crate::table::{col_type, Table, ATTR_NULLABLE, COOKIE_REMOVED, TABLEKEY_NULL};
+use crate::table::{Table, ATTR_NULLABLE, COOKIE_REMOVED, TABLEKEY_NULL};
 use crate::throw::{throw, throw_format, Class};
 use crate::to_string::string_printable;
 use crate::types::{ObjLink, StringData, TableRef};
@@ -73,11 +71,6 @@ impl Group {
         if self.find_table_ndx(name).is_some() {
             throw_table_name_in_use();
         }
-    }
-
-    /// `ndx2key(ndx)`. Throws if there is no table at the index.
-    fn table_key(&self, ndx: usize) -> u32 {
-        self.key_at(ndx).unwrap_or_else(|| throw_no_such_table())
     }
 
     /// `key2ndx_checked(TableKey)`. Throws if there is no such table.
@@ -322,13 +315,6 @@ impl Group {
         table
     }
 
-    /// `remove_table(name)`. Throws if there is no such table, or if other tables link to it.
-    fn remove_table_by_name(&self, name: StringData) {
-        self.check_attached(); // Throws
-        let ndx = self.find_table_ndx(name).unwrap_or_else(|| throw_no_such_table());
-        self.remove_table_at(ndx, self.table_key(ndx)); // Throws
-    }
-
     /// `remove_table(key)`. Throws as [`remove_table_by_name`](Self::remove_table_by_name).
     pub(crate) fn remove_table(&self, key: u32) {
         self.check_attached(); // Throws
@@ -369,19 +355,6 @@ impl Group {
         Self::recycle(table); // Throws
     }
 
-    /// `rename_table(key, new_name, require_unique_name)`
-    fn rename_table(&self, key: u32, new_name: StringData, require_unique_name: bool) {
-        self.check_attached(); // Throws
-        self.check_writable(); // Throws
-        if require_unique_name {
-            self.check_table_name_uniqueness(new_name); // Throws
-        }
-        let ndx = self.table_ndx(key); // Throws
-        self.with_names(|names| names.set(ndx, new_name)); // Throws
-        if let Some(repl) = self.repl() {
-            repl.rename_class(key, new_name); // Throws
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -422,194 +395,20 @@ impl Group {
 // All tables
 // ---------------------------------------------------------------------------
 
-/// `std::pair<const TableRef, ColKey>`
-#[repr(C)]
-struct PrimaryKeyColumn {
-    table: TableRef,
-    col_key: i64,
-}
-
-fn compare_refs(a: &TableRef, b: &TableRef) -> Ordering {
-    (a.table.addr(), a.version).cmp(&(b.table.addr(), b.version))
-}
-
 impl Group {
     /// `validate_primary_columns()`
     pub(crate) fn validate_primary_columns(&self) {
         self.for_each_table_key(|key| validate_primary_column(self.attached_table(key))) // Throws
     }
 
-    /// `operator==`: whether both groups have the same objects in tables with the same names.
-    fn has_same_tables(&self, other: &Group) -> bool {
-        self.iter_table_keys().all(|key| {
-            let name = self.table_name(key); // Throws
-            let table = self.attached_table(key); // Throws
-            other.check_attached(); // Throws
-            let Some(other_table) = other.find_table(name) else { return false }; // Throws
-            let key_type = |table: &Table| col_type(table.primary_key_col());
-            key_type(table) == key_type(other_table)
-                && table.is_embedded() == other_table.is_embedded()
-                // An object that owns embedded ones compares them too.
-                && (table.is_embedded() || table_eq(table, other_table)) // Throws
-        })
-    }
-
-    /// `get_primary_key_columns_from_pk_table(pk_table)`: files before version 10 have the primary keys in
-    /// a table.
-    ///
-    /// # Safety
-    /// `columns` must be writable, and gets a map that stays in place.
-    unsafe fn primary_key_columns(&self, columns: *mut RbTree<PrimaryKeyColumn>, pk_table: &Table) {
-        // SAFETY: same contract. The values need no destructor.
-        let columns = unsafe { TreeGuard::new(columns, |_| ()) };
-        let table_col = pk_table.column_key(StringData::of(b"pk_table"));
-        let property_col = pk_table.column_key(StringData::of(b"pk_property"));
-        pk_table.clusters.for_each_object(|obj| {
-            let object_type = obj.value(table_col).get_string(); // Throws
-            // SAFETY: the string is part of the object, which does not change here.
-            let object_type = unsafe { object_type.as_bytes() }.unwrap_or_default();
-            let mut object_type = LocalString::from_bytes(object_type); // Throws
-            let mut name = LocalString::from_bytes(b"class_");
-            name.string().append(object_type.bytes()); // Throws
-            object_type.destroy();
-
-            let table = self.table_ref_by_name(StringData::of(name.bytes())); // Throws
-            // SAFETY: the table is one of this group.
-            let col_key = unsafe { Table::from_ref(&table) }.column_key(obj.value(property_col).get_string()); // Throws
-            let order = |other: &PrimaryKeyColumn| compare_refs(&other.table, &table);
-            let init = |place: *mut PrimaryKeyColumn| {
-                // SAFETY: the tree gives storage for a value.
-                unsafe { place.write(PrimaryKeyColumn { table, col_key }) }
-            };
-            // SAFETY: the map is constructed, and `order` finds the value.
-            unsafe { RbTree::emplace(columns.as_mut_ptr(), order, init) }; // Throws
-            name.destroy();
-            Step::Next
-        });
-        columns.release();
-    }
 }
 
 // ---------------------------------------------------------------------------
 // C++ names
 // ---------------------------------------------------------------------------
 
-/// `TableKeyIterator& TableKeyIterator::operator++()`
-#[export_name = "_ZN5realm16TableKeyIteratorppEv"]
-pub extern "C" fn table_key_iterator_inc<'a, 'b>(this: &'a mut TableKeyIterator<'b>) -> &'a mut TableKeyIterator<'b> {
-    this.advance();
-    this
-}
-
-/// `TableKey TableKeyIterator::operator*()`
-#[export_name = "_ZN5realm16TableKeyIteratordeEv"]
-pub extern "C" fn table_key_iterator_deref(this: &mut TableKeyIterator<'_>) -> u32 {
-    this.key()
-}
-
 /// `size_t Group::size() const noexcept`
 #[export_name = "_ZNK5realm5Group4sizeEv"]
 pub extern "C" fn group_size(this: &Group) -> usize {
     this.table_count()
-}
-
-/// `TableKey Group::ndx2key(size_t ndx) const`
-#[export_name = "_ZNK5realm5Group7ndx2keyEm"]
-pub extern "C-unwind" fn group_ndx2key(this: &Group, ndx: usize) -> u32 {
-    this.table_key(ndx) // Throws
-}
-
-/// `size_t Group::key2ndx_checked(TableKey key) const`
-#[export_name = "_ZNK5realm5Group15key2ndx_checkedENS_8TableKeyE"]
-pub extern "C-unwind" fn group_key2ndx_checked(this: &Group, key: u32) -> usize {
-    this.table_ndx(key) // Throws
-}
-
-/// `Table* Group::do_get_table(StringData name)`
-#[export_name = "_ZN5realm5Group12do_get_tableENS_10StringDataE"]
-pub extern "C-unwind" fn do_get_table_by_name(this: &Group, name: StringData) -> Option<&Table> {
-    this.find_table(name) // Throws
-}
-
-/// `TableRef Group::add_table_with_primary_key(StringData name, DataType,
-/// StringData pk_name, bool nullable, Table::Type)`
-#[export_name = "_ZN5realm5Group26add_table_with_primary_keyENS_10StringDataENS_8DataTypeES1_bNS_5Table4TypeE"]
-pub extern "C-unwind" fn add_table_with_primary_key(
-    this: &Group,
-    name: StringData,
-    pk_type: i32,
-    pk_name: StringData,
-    nullable: u32,
-    table_type: u32,
-) -> TableRef {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let (nullable, table_type) = (nullable as u8 != 0, table_type as u8);
-    this.add_table_with_primary_key(name, pk_type, pk_name, nullable, table_type).new_ref() // Throws
-}
-
-/// `Table* Group::do_add_table(StringData name, Table::Type, bool do_repl)`
-#[export_name = "_ZN5realm5Group12do_add_tableENS_10StringDataENS_5Table4TypeEb"]
-pub extern "C-unwind" fn do_add_table(this: &Group, name: StringData, table_type: u32, do_repl: u32) -> &Table {
-    this.do_add_table(name, table_type as u8, do_repl as u8 != 0) // Throws
-}
-
-/// `void Group::remove_table(StringData name)`
-#[export_name = "_ZN5realm5Group12remove_tableENS_10StringDataE"]
-pub extern "C-unwind" fn remove_table_by_name(this: &Group, name: StringData) {
-    this.remove_table_by_name(name) // Throws
-}
-
-/// `void Group::remove_table(TableKey key)`
-#[export_name = "_ZN5realm5Group12remove_tableENS_8TableKeyE"]
-pub extern "C-unwind" fn remove_table_by_key(this: &Group, key: u32) {
-    this.remove_table(key) // Throws
-}
-
-/// `void Group::rename_table(StringData name, StringData new_name, bool)`
-#[export_name = "_ZN5realm5Group12rename_tableENS_10StringDataES1_b"]
-pub extern "C-unwind" fn rename_table_by_name(this: &Group, name: StringData, new_name: StringData, unique: u32) {
-    this.check_attached(); // Throws
-    let ndx = this.find_table_ndx(name).unwrap_or_else(|| throw_no_such_table());
-    this.rename_table(this.table_key(ndx), new_name, unique as u8 != 0) // Throws
-}
-
-/// `Obj Group::get_object(ObjLink link)`
-#[export_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
-pub extern "C-unwind" fn get_object(this: &Group, link: ObjLink) -> Obj {
-    this.object(link) // Throws
-}
-
-/// `Obj Group::try_get_object(ObjLink link) noexcept`: an object without a table if there is none.
-#[export_name = "_ZN5realm5Group14try_get_objectENS_7ObjLinkE"]
-pub extern "C-unwind" fn try_get_object(this: &Group, link: ObjLink) -> Obj {
-    let table = this.attached_table(link.table); // Throws
-    tree_for(table, link).and_then(|tree| tree.find(link.key)).unwrap_or_else(Obj::null)
-}
-
-/// `void Group::validate_primary_columns()`
-#[export_name = "_ZN5realm5Group24validate_primary_columnsEv"]
-pub extern "C-unwind" fn validate_primary_columns(this: &Group) {
-    this.validate_primary_columns() // Throws
-}
-
-/// `bool Group::operator==(const Group& g) const`
-#[export_name = "_ZNK5realm5GroupeqERKS0_"]
-pub extern "C-unwind" fn group_eq(this: &Group, other: &Group) -> bool {
-    this.has_same_tables(other) // Throws
-}
-
-/// `std::map<TableRef, ColKey> Group::get_primary_key_columns_from_pk_table(TableRef)`
-///
-/// # Safety
-/// `ret` must be writable. `pk_table` must be a table of the group.
-#[export_name = "_ZN5realm5Group37get_primary_key_columns_from_pk_tableENS_8TableRefE"]
-#[allow(private_interfaces)]
-pub unsafe extern "C-unwind" fn get_primary_key_columns_from_pk_table(
-    ret: *mut RbTree<PrimaryKeyColumn>,
-    this: &Group,
-    pk_table: TableRef,
-) -> *mut RbTree<PrimaryKeyColumn> {
-    // SAFETY: same contract.
-    unsafe { this.primary_key_columns(ret, Table::from_ref(&pk_table)) }; // Throws
-    ret
 }

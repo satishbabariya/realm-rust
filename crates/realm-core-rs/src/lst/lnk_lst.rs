@@ -17,7 +17,7 @@ use crate::error_codes::code;
 use crate::libstdcxx::{CxxBox, StdVec};
 use crate::to_string::string_printable;
 use crate::obj::Obj;
-use crate::table::objects::{batch_erase_rows, create_linked_object, create_object, get_class_name, remove_object};
+use crate::table::objects::{batch_erase_rows, create_linked_object, create_object, get_class_name};
 use crate::table::Table;
 use crate::throw::{throw_format_in, Class};
 use crate::to_string::OStream;
@@ -298,12 +298,6 @@ impl LnkLst {
         object
     }
 
-    /// `remove_target_row(ndx)`: removes the object, and with it all links to it.
-    pub(crate) fn remove_target_row(&self, ndx: usize) {
-        let key = self.get(ndx); // Throws
-        self.with_target_table(|table| remove_object(table, key)) // Throws
-    }
-
     /// `remove_all_target_rows()`
     pub(crate) fn remove_all_target_rows(&self) {
         if self.list.base().is_attached(CollectionType::List) {
@@ -334,28 +328,10 @@ impl LnkLst {
     }
 }
 
-export!("_ZN5realm6LnkLst31create_and_insert_linked_objectEm", fn(this: &LnkLst, ndx: usize) -> Obj {
-    this.create_and_insert(ndx) // Throws
-});
-export!("_ZN5realm6LnkLst28create_and_set_linked_objectEm", fn(this: &LnkLst, ndx: usize) -> Obj {
-    this.create_and_set(ndx) // Throws
-});
-export!("_ZN5realm6LnkLst17remove_target_rowEm", fn(this: &LnkLst, ndx: usize) {
-    this.remove_target_row(ndx) // Throws
-});
-export!("_ZN5realm6LnkLst22remove_all_target_rowsEv", fn(this: &LnkLst) {
-    this.remove_all_target_rows() // Throws
-});
 export!("_ZNK5realm6LnkLst7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE",
     unsafe fn(this: &LnkLst, out: *mut crate::to_string::Ostream, mode: i32, print_link: FunctionRef) {
         let list: &ListBase = this.list.as_list();
         // SAFETY: C++ passes a stream, and a function for links.
         unsafe { list.to_json(OStream::from_raw(out), mode, print_link) } // Throws
-    }
-);
-// `std::make_unique<LnkLst>(const LnkLst&)`. A `unique_ptr` is returned in memory.
-export!("_ZSt11make_uniqueIN5realm6LnkLstEJRKS1_EENSt8__detail9_MakeUniqIT_E15__single_objectEDpOT0_",
-    fn(result: &mut core::mem::MaybeUninit<*mut LnkLst>, other: &LnkLst) -> *mut u8 {
-        core::ptr::from_mut(result.write(other.clone_unique())).cast() // Throws
     }
 );

@@ -37,7 +37,7 @@
 pub(crate) mod base;
 pub(crate) mod handle;
 
-use core::ffi::{c_char, CStr};
+use core::ffi::CStr;
 
 use base::{CollectionId, ReplicationBase};
 
@@ -222,12 +222,6 @@ impl ReplicationBase {
 }
 
 // --- exported members -------------------------------------------------------------
-
-/// `static const char* Replication::history_type_name(int)`
-#[export_name = "_ZN5realm11Replication17history_type_nameEi"]
-pub extern "C" fn history_type_name(history_type: i32) -> *const c_char {
-    history_name(history_type).as_ptr()
-}
 
 pub(crate) fn history_name(history_type: i32) -> &'static CStr {
     match history_type {
@@ -850,7 +844,6 @@ pub unsafe extern "C" fn replication_d0(this: *mut ReplicationBase) {
     }
 }
 
-#[export_name = "_ZTSN5realm11ReplicationE"]
 pub static REPLICATION_TYPEINFO_NAME: [u8; 22] = name_bytes("N5realm11ReplicationE\0");
 
 #[export_name = "_ZTIN5realm11ReplicationE"]
@@ -861,7 +854,6 @@ const V_PREPARE_CHANGESET: usize = 0x128;
 const _: () = assert!(V_PREPARE_CHANGESET == (39 - 2) * 8);
 
 /// `vtable for Replication` (order from `objdump -r` of the oracle object).
-#[export_name = "_ZTVN5realm11ReplicationE"]
 pub static REPLICATION_VTABLE: [Slot; 41] = [
     Slot::new(core::ptr::null()),
     Slot::new(REPLICATION_TYPEINFO.as_ptr().cast()),

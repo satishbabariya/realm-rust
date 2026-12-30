@@ -438,7 +438,6 @@ pub unsafe extern "C" fn update_width_cache_from_header(this: *mut u8) {
 ///
 /// # Safety
 /// Needs a valid array. `mem` must be a node in the array's allocator.
-#[export_name = "_ZN5realm5Array13init_from_memENS_6MemRefE"]
 pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
     // SAFETY: same contract; the array is attached once `attach_node` returns.
     unsafe {
@@ -553,8 +552,7 @@ pub unsafe fn do_write_deep(this: *const u8, out: *mut u8, only_if_modified: u32
 ///
 /// # Safety
 /// Needs an attached array with a valid or null parent.
-#[export_name = "_ZN5realm5Array4moveEmmm"]
-pub unsafe extern "C-unwind" fn move_range(this: *mut u8, begin: usize, end: usize, dest_begin: usize) {
+pub unsafe fn move_range(this: *mut u8, begin: usize, end: usize, dest_begin: usize) {
     let a = arr(this);
     // SAFETY: the array is writable after `copy_on_write`, and the payload is
     // borrowed only here.
@@ -579,7 +577,6 @@ pub unsafe extern "C-unwind" fn move_range(this: *mut u8, begin: usize, end: usi
 /// # Safety
 /// Needs two different attached arrays with valid or null parents. `this` must
 /// have at least `ndx` elements.
-#[export_name = "_ZN5realm5Array4moveERS0_m"]
 pub unsafe extern "C-unwind" fn move_to(this: *mut u8, dst: *mut u8, ndx: usize) {
     let (a, d) = (arr(this), arr(dst));
     // SAFETY: `alloc` makes `dst` writable, with room for the moved elements. The
@@ -605,7 +602,6 @@ pub unsafe extern "C-unwind" fn move_to(this: *mut u8, dst: *mut u8, ndx: usize)
 /// # Safety
 /// Needs an attached array with a valid or null parent and more than `ndx`
 /// elements.
-#[export_name = "_ZN5realm5Array3setEml"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: i64) {
     let a = arr(this);
     // SAFETY: the element is inside the payload, and the array is writable after
@@ -649,7 +645,6 @@ pub unsafe extern "C" fn blob_size(this: *const u8) -> usize {
 ///
 /// # Safety
 /// Needs an attached array with a valid or null parent.
-#[export_name = "_ZN5realm5Array6insertEml"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: i64) {
     let a = arr(this);
     // SAFETY: `alloc` makes the array writable, and the payload is borrowed only
@@ -705,7 +700,6 @@ unsafe fn shrink(a: ArrayPtr, new_size: usize) {
 /// # Safety
 /// Needs an attached array with a valid or null parent and at least `new_size`
 /// elements.
-#[export_name = "_ZN5realm5Array8truncateEm"]
 pub unsafe extern "C-unwind" fn truncate(this: *mut u8, new_size: usize) {
     let a = arr(this);
     // SAFETY: the array is writable after `copy_on_write`.
@@ -805,7 +799,6 @@ fn throw_byte_size_overflow() -> ! {
 ///
 /// # Safety
 /// `alloc` must be a valid allocator.
-#[export_name = "_ZN5realm5Array6createENS_10NodeHeader4TypeEbNS1_9WidthTypeEmlRNS_9AllocatorE"]
 pub unsafe extern "C-unwind" fn create(
     r#type: i32,
     context_flag: u32,
@@ -887,7 +880,6 @@ pub unsafe extern "C" fn upper_bound_int(this: *const u8, value: i64) -> usize {
 ///
 /// # Safety
 /// Needs an attached array. `end` must be at most its size, or `NOT_FOUND`.
-#[export_name = "_ZNK5realm5Array10find_firstElmm"]
 pub unsafe extern "C" fn find_first(this: *const u8, value: i64, start: usize, end: usize) -> usize {
     let a = arr(this);
     if end.wrapping_sub(start) == 1 {
@@ -914,10 +906,6 @@ pub unsafe extern "C" fn find_first(this: *const u8, value: i64, start: usize, e
     }
     state.m_state
 }
-
-/// `void Array::verify() const`: debug-only checks, empty in this build.
-#[export_name = "_ZNK5realm5Array6verifyEv"]
-pub extern "C" fn verify(_this: *const u8) {}
 
 /// `void Array::_mem_usage(size_t&) const noexcept`
 ///
@@ -1127,8 +1115,6 @@ pub(crate) mod rtti {
         static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
         #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
         static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-        #[link_name = "__cxa_pure_virtual"]
-        fn cxa_pure_virtual();
     }
 
     macro_rules! f {
@@ -1137,13 +1123,9 @@ pub(crate) mod rtti {
         };
     }
     const NULL: Slot = Slot(core::ptr::null());
-    const PURE: Slot = Slot(cxa_pure_virtual as *const u8);
 
-    #[export_name = "_ZTSN5realm14QueryStateBaseE"]
     pub static TS_QUERY_STATE_BASE: [u8; 25] = *b"N5realm14QueryStateBaseE\0";
-    #[export_name = "_ZTSN5realm15QueryStateCountE"]
     pub static TS_QUERY_STATE_COUNT: [u8; 26] = *b"N5realm15QueryStateCountE\0";
-    #[export_name = "_ZTSN5realm19QueryStateFindFirstE"]
     pub static TS_QUERY_STATE_FIND_FIRST: [u8; 30] = *b"N5realm19QueryStateFindFirstE\0";
 
     #[export_name = "_ZTIN5realm14QueryStateBaseE"]
@@ -1151,13 +1133,11 @@ pub(crate) mod rtti {
         Slot((&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
         Slot(TS_QUERY_STATE_BASE.as_ptr()),
     ];
-    #[export_name = "_ZTIN5realm15QueryStateCountE"]
     pub static TI_QUERY_STATE_COUNT: [Slot; 3] = [
         Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
         Slot(TS_QUERY_STATE_COUNT.as_ptr()),
         Slot(TI_QUERY_STATE_BASE.as_ptr().cast()),
     ];
-    #[export_name = "_ZTIN5realm19QueryStateFindFirstE"]
     pub static TI_QUERY_STATE_FIND_FIRST: [Slot; 3] = [
         Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
         Slot(TS_QUERY_STATE_FIND_FIRST.as_ptr()),
@@ -1166,18 +1146,6 @@ pub(crate) mod rtti {
 
     // Slots: D1, D0, match(size_t, Mixed), match(size_t), match_pattern,
     // dyncast. The abstract base's destructor slots are zero in the C++ too.
-    #[export_name = "_ZTVN5realm14QueryStateBaseE"]
-    pub static QUERY_STATE_BASE_VTABLE: [Slot; 8] = [
-        NULL,
-        Slot(TI_QUERY_STATE_BASE.as_ptr().cast()),
-        NULL,
-        NULL,
-        PURE,
-        PURE,
-        f!(super::query_state_base_match_pattern),
-        f!(super::query_state_base_dyncast),
-    ];
-    #[export_name = "_ZTVN5realm15QueryStateCountE"]
     pub static QUERY_STATE_COUNT_VTABLE: [Slot; 8] = [
         NULL,
         Slot(TI_QUERY_STATE_COUNT.as_ptr().cast()),
@@ -1188,7 +1156,6 @@ pub(crate) mod rtti {
         f!(super::query_state_base_match_pattern),
         f!(super::query_state_base_dyncast),
     ];
-    #[export_name = "_ZTVN5realm19QueryStateFindFirstE"]
     pub static QUERY_STATE_FIND_FIRST_VTABLE: [Slot; 8] = [
         NULL,
         Slot(TI_QUERY_STATE_FIND_FIRST.as_ptr().cast()),

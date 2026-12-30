@@ -3,22 +3,18 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use super::columns::{get_opposite_column, get_opposite_table, get_opposite_table_key};
 use super::leaf::{with_leaf, Leaf, LeafClass};
-use super::objects::{find_primary_key, OptBacklinkOrigin};
-use super::tree::with_tree_at;
+use super::objects::find_primary_key;
 use super::*;
 use crate::abi::decimal::Decimal128;
 use crate::array_fixed_bytes::{object_id, uuid};
 use crate::cluster::leaf::Kind;
 use crate::cluster_tree::Step;
-use crate::collection_parent::elem::StrE;
 use crate::cxx::CxxObj;
-use crate::libstdcxx::LocalVec;
 use crate::query::q::{query_c1_tv, query_d1};
 use crate::query::{q_build, q_exec};
 use crate::types::{data_type, BinaryData, Mixed, Timestamp};
-pub use crate::types::{OptBool, OptF32, OptF64, OptI64};
+pub use crate::types::{OptBool, OptI64};
 
 const NULL_KEY: i64 = -1;
 
@@ -51,15 +47,6 @@ fn with_query<R>(t: &Table, f: impl FnOnce(*mut u8) -> R) -> R {
     result
 }
 
-/// `where().condition().count()`
-///
-/// # Safety
-/// `condition` gets a query, and must return it.
-unsafe fn count_where(t: &Table, condition: impl FnOnce(*mut u8) -> *mut u8) -> usize {
-    // SAFETY: same contract.
-    with_query(t, |query| unsafe { q_exec::count(condition(query)) }) // Throws
-}
-
 /// `where().condition().find_all()`
 ///
 /// # Safety
@@ -67,76 +54,6 @@ unsafe fn count_where(t: &Table, condition: impl FnOnce(*mut u8) -> *mut u8) -> 
 unsafe fn find_all_where(ret: *mut u8, t: &Table, condition: impl FnOnce(*mut u8) -> *mut u8) -> *mut u8 {
     // SAFETY: same contract.
     with_query(t, |query| unsafe { q_exec::find_all(ret, condition(query), usize::MAX) }) // Throws
-}
-
-// ---------------------------------------------------------------------------
-// count
-// ---------------------------------------------------------------------------
-
-/// `size_t Table::count_int(ColKey, int64_t) const`
-#[export_name = "_ZNK5realm5Table9count_intENS_6ColKeyEl"]
-pub extern "C-unwind" fn count_int(t: &Table, col_key: i64, value: i64) -> usize {
-    t.check_column(col_key); // Throws
-    if let Some(index) = t.index(col_index(col_key)) {
-        return index.count(&Mixed::from_int(value));
-    }
-    // SAFETY: the condition returns the query.
-    unsafe { count_where(t, |query| q_build::equal_long(query, col_key, value)) } // Throws
-}
-
-/// `size_t Table::count_float(ColKey, float) const`
-#[export_name = "_ZNK5realm5Table11count_floatENS_6ColKeyEf"]
-pub extern "C-unwind" fn count_float(t: &Table, col_key: i64, value: f32) -> usize {
-    // SAFETY: the condition returns the query.
-    unsafe { count_where(t, |query| q_build::equal_float(query, col_key, value)) } // Throws
-}
-
-/// `size_t Table::count_double(ColKey, double) const`
-#[export_name = "_ZNK5realm5Table12count_doubleENS_6ColKeyEd"]
-pub extern "C-unwind" fn count_double(t: &Table, col_key: i64, value: f64) -> usize {
-    // SAFETY: the condition returns the query.
-    unsafe { count_where(t, |query| q_build::equal_double(query, col_key, value)) } // Throws
-}
-
-/// `size_t Table::count_string(ColKey, StringData) const`
-///
-/// # Safety
-/// The string must be readable.
-#[export_name = "_ZNK5realm5Table12count_stringENS_6ColKeyENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn count_string(t: &Table, col_key: i64, value: StringData) -> usize {
-    t.check_column(col_key); // Throws
-    if let Some(index) = t.index(col_index(col_key)) {
-        return index.count(&mixed_string(value));
-    }
-    // SAFETY: same contract. The condition returns the query.
-    unsafe { count_where(t, |query| q_build::equal_str(query, col_key, value, 1)) } // Throws
-}
-
-/// `size_t Table::count_decimal(ColKey, Decimal128) const`
-///
-/// # Safety
-/// The column must have values of this type.
-#[export_name = "_ZNK5realm5Table13count_decimalENS_6ColKeyENS_10Decimal128E"]
-pub unsafe extern "C-unwind" fn count_decimal(t: &Table, col_key: i64, value: Decimal128) -> usize {
-    let mut count = 0;
-    let mut count_in = |leaf: &Leaf| {
-        t.clusters.traverse(|cluster| {
-            // SAFETY: same contract. The array is attached to that of the column.
-            unsafe {
-                cluster.init_leaf(col_key, leaf.payload); // Throws
-                for ndx in 0..leaf.array.len() {
-                    let element = crate::array_decimal128::get(leaf.object, ndx);
-                    if value.is_null() && element.is_null() || crate::decimal128::eq(&element, &value) {
-                        count += 1;
-                    }
-                }
-            }
-            Step::Next
-        }) // Throws
-    };
-    // SAFETY: the allocator is that of the table.
-    unsafe { with_leaf(LeafClass::Cluster(Kind::Decimal), t.allocator(), &mut count_in) }; // Throws
-    count
 }
 
 // ---------------------------------------------------------------------------
@@ -487,72 +404,6 @@ find_first_export! {
     find_first_uuid, "15find_first_uuidENS_6ColKeyENS_4UUIDE", Uuid, same;
 }
 
-/// `ObjKey Table::find_first_null(ColKey) const`
-#[export_name = "_ZNK5realm5Table15find_first_nullENS_6ColKeyE"]
-pub extern "C-unwind" fn find_first_null(t: &Table, col_key: i64) -> i64 {
-    // SAFETY: the query is valid.
-    with_query(t, |query| unsafe { q_exec::find(q_build::equal_null(query, col_key)) }) // Throws
-}
-
-/// `find_first<null>`
-#[export_name = "_ZNK5realm5Table10find_firstINS_4nullEEENS_6ObjKeyENS_6ColKeyET_"]
-pub extern "C-unwind" fn find_first_null_t(t: &Table, col_key: i64) -> i64 {
-    find_first_null(t, col_key) // Throws
-}
-
-/// `find_first<util::Optional<float>>`
-///
-/// # Safety
-/// The column must have values of this type.
-#[export_name = "_ZNK5realm5Table10find_firstISt8optionalIfEEENS_6ObjKeyENS_6ColKeyET_"]
-pub unsafe extern "C-unwind" fn find_first_opt_f32(t: &Table, col_key: i64, value: OptF32) -> i64 {
-    // SAFETY: same contract.
-    if value.engaged { unsafe { find_first(t, col_key, value.v) } } else { find_first_null(t, col_key) } // Throws
-}
-
-/// `find_first<util::Optional<double>>`
-///
-/// # Safety
-/// The column must have values of this type.
-#[export_name = "_ZNK5realm5Table10find_firstISt8optionalIdEEENS_6ObjKeyENS_6ColKeyET_"]
-pub unsafe extern "C-unwind" fn find_first_opt_f64(t: &Table, col_key: i64, value: OptF64) -> i64 {
-    // SAFETY: same contract.
-    if value.engaged { unsafe { find_first(t, col_key, value.v) } } else { find_first_null(t, col_key) } // Throws
-}
-
-/// `ObjKey Table::find_first_int(ColKey, int64_t) const`
-///
-/// # Safety
-/// The column must have values of this type.
-#[export_name = "_ZNK5realm5Table14find_first_intENS_6ColKeyEl"]
-pub unsafe extern "C-unwind" fn find_first_int(t: &Table, col_key: i64, value: i64) -> i64 {
-    // SAFETY: same contract.
-    unsafe {
-        if col_attrs(col_key) & ATTR_NULLABLE != 0 {
-            find_first(t, col_key, OptI64::some(value)) // Throws
-        } else {
-            find_first(t, col_key, value) // Throws
-        }
-    }
-}
-
-/// `ObjKey Table::find_first_bool(ColKey, bool) const`
-///
-/// # Safety
-/// The column must have values of this type.
-#[export_name = "_ZNK5realm5Table15find_first_boolENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn find_first_bool(t: &Table, col_key: i64, value: u32) -> i64 {
-    let value = is_true(value);
-    // SAFETY: same contract.
-    unsafe {
-        if col_attrs(col_key) & ATTR_NULLABLE != 0 {
-            find_first(t, col_key, OptBool { v: value.into(), engaged: true }) // Throws
-        } else {
-            find_first(t, col_key, value) // Throws
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // find_all and sorted views
 // ---------------------------------------------------------------------------
@@ -595,99 +446,5 @@ find_all_export! {
 }
 
 // ---------------------------------------------------------------------------
-// Enumerated strings
-// ---------------------------------------------------------------------------
-
-/// Whether a column of strings has the indexes of its unique values.
-fn is_enumerated(t: &Table, col_key: i64) -> bool {
-    let spec_ndx = t.colkey2spec_ndx(col_key);
-    t.with_spec(|spec| crate::spec::is_string_enum_type(spec, spec_ndx))
-}
-
-/// `void Table::enumerate_string_column(ColKey)`
-#[export_name = "_ZN5realm5Table23enumerate_string_columnENS_6ColKeyE"]
-pub extern "C-unwind" fn enumerate_string_column(t: &Table, col_key: i64) {
-    t.check_column(col_key); // Throws
-    let is_string = col_type(col_key) == COL_TYPE_STRING && col_attrs(col_key) & ATTR_COLLECTION == 0;
-    if is_string && !is_enumerated(t, col_key) {
-        t.clusters.enumerate_string_column(col_key); // Throws
-    }
-}
-
-/// `size_t Table::get_num_unique_values(ColKey) const`
-#[export_name = "_ZNK5realm5Table21get_num_unique_valuesENS_6ColKeyE"]
-pub extern "C-unwind" fn get_num_unique_values(t: &Table, col_key: i64) -> usize {
-    if !is_enumerated(t, col_key) {
-        return 0;
-    }
-    let spec_ndx = t.colkey2spec_ndx(col_key);
-    let mut parent = null_mut();
-    let keys_ref = t.with_spec(|spec| crate::spec::get_enumkeys_ref(spec, spec_ndx, &mut parent));
-    // SAFETY: the ref is that of the unique values, which are strings.
-    unsafe { with_tree_at::<StrE, _>(t, keys_ref, |keys| keys.len()) } // Throws
-}
-
-// ---------------------------------------------------------------------------
-// Backlink columns
-// ---------------------------------------------------------------------------
-
-/// `std::vector<std::pair<TableKey, ColKey>> Table::get_incoming_link_columns() const noexcept`
-#[export_name = "_ZNK5realm5Table25get_incoming_link_columnsEv"]
-pub extern "C-unwind" fn get_incoming_link_columns(t: &Table) -> StdVec<[u64; 2]> {
-    let mut columns = LocalVec::new();
-    for col_key in t.backlink_columns_by_leaf() {
-        columns.push([get_opposite_table_key(t, col_key).into(), get_opposite_column(t, col_key) as u64]); // Throws
-    }
-    columns.into_inner()
-}
-
-/// `Table::BacklinkOrigin Table::find_backlink_origin(StringData, StringData) const noexcept`
-///
-/// # Safety
-/// The names must be readable.
-#[export_name = "_ZNK5realm5Table20find_backlink_originENS_10StringDataES1_"]
-pub unsafe extern "C-unwind" fn find_backlink_origin_by_name(
-    t: &Table,
-    origin_table_name: StringData,
-    origin_col_name: StringData,
-) -> OptBacklinkOrigin {
-    use crate::query_engine::strings::sd_eq;
-    for col in t.backlink_columns_by_leaf() {
-        let origin_table_ref = get_opposite_table(t, col); // Throws
-        let origin_col = get_opposite_column(t, col);
-        // SAFETY: the group owns the table. The names can be read.
-        unsafe {
-            let origin_table = Table::from_ref(&origin_table_ref); // Throws
-            if sd_eq(super::objects::get_name(origin_table), origin_table_name)
-                && sd_eq(origin_table.column_name(origin_col), origin_col_name)
-            {
-                return OptBacklinkOrigin::some(origin_table_ref, origin_col);
-            }
-        }
-    }
-    OptBacklinkOrigin::NONE
-}
-
-/// `ColKey Table::find_opposite_column(ColKey) const`
-#[export_name = "_ZNK5realm5Table20find_opposite_columnENS_6ColKeyE"]
-pub extern "C" fn find_opposite_column(t: &Table, col_key: i64) -> i64 {
-    let ndx = (0..t.opposite_column.len()).find(|ndx| t.opposite_column.get(*ndx) == col_key);
-    ndx.map_or(COLKEY_NULL, |ndx| {
-        let spec_ndx = t.leaf_ndx2spec_ndx(ndx);
-        t.with_spec(|spec| crate::spec::get_key(spec, spec_ndx))
-    })
-}
-
-// ---------------------------------------------------------------------------
 // Small members
 // ---------------------------------------------------------------------------
-
-/// `bool Table::is_list(ColKey) const`
-#[export_name = "_ZNK5realm5Table7is_listENS_6ColKeyE"]
-pub extern "C" fn is_list(_t: &Table, col_key: i64) -> bool {
-    col_attrs(col_key) & ATTR_LIST != 0
-}
-
-/// `void Table::verify() const`: empty without `REALM_DEBUG`.
-#[export_name = "_ZNK5realm5Table6verifyEv"]
-pub extern "C" fn verify(_t: &Table) {}
