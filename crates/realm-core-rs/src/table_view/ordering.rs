@@ -34,7 +34,7 @@ const _: () = {
 };
 
 impl DescriptorOrdering {
-    pub(super) const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         extern "C" {
             #[link_name = "_ZTVN5realm18DescriptorOrderingE"]
             static VTABLE: [*const u8; 0];
@@ -47,12 +47,26 @@ impl DescriptorOrdering {
         }
     }
 
-    pub(super) fn as_ptr(&self) -> *mut u8 {
+    pub(crate) fn as_ptr(&self) -> *mut u8 {
         (&raw const *self).cast_mut().cast()
     }
 
     pub(super) fn len(&self) -> usize {
         self.descriptors.len()
+    }
+
+    /// The direction of the last `SortDescriptor`, true for ascending, and whether there is a `DistinctDescriptor`.
+    /// This is all that matters for a collection of plain values.
+    pub(crate) fn sort_and_distinct(&self) -> (Option<bool>, bool) {
+        let (mut sort_order, mut distinct) = (None, false);
+        for descriptor in (0..self.len()).filter_map(|ndx| self.get(ndx)) {
+            match descriptor.descriptor_type() {
+                DESCRIPTOR_TYPE_SORT => sort_order = descriptor.first_direction(),
+                DESCRIPTOR_TYPE_DISTINCT => distinct = true,
+                _ => {}
+            }
+        }
+        (sort_order, distinct)
     }
 
     pub(super) fn get(&self, ndx: usize) -> Option<Descriptor<'_>> {
@@ -84,18 +98,23 @@ impl DescriptorOrdering {
     ///
     /// # Safety
     /// The table must be alive.
-    pub(super) unsafe fn collect_dependencies(&self, table: TableRef) {
+    pub(crate) unsafe fn collect_dependencies(&self, table: TableRef) {
         // SAFETY: same contract.
         unsafe { ordering_collect_dependencies(self.as_ptr(), table.table) } // Throws
     }
 
     /// `get_versions(group, versions)`: adds the versions of the tables that the descriptors use.
-    pub(super) fn add_versions(&self, group: Option<&Group>, versions: &mut TableVersions) {
+    pub(crate) fn add_versions(&self, group: Option<&Group>, versions: &mut TableVersions) {
         let group = group.map_or(null(), |group| group.as_ptr().cast_const());
         // SAFETY: this is valid. It only uses the group if it has dependencies, which are tables of it.
         unsafe { ordering_get_versions(self.as_ptr(), group, (&raw mut *versions).cast()) } // Throws
     }
 }
+
+/// The other values of `DescriptorType`, which are before that of a limit.
+const DESCRIPTOR_TYPE_SORT: i32 = 0;
+const DESCRIPTOR_TYPE_DISTINCT: i32 = 1;
+const _: () = assert!(L::DescriptorType_Limit == 2);
 
 /// `BaseDescriptor`
 #[derive(Clone, Copy)]
@@ -106,15 +125,29 @@ impl Descriptor<'_> {
         (&raw const *self.0).cast()
     }
 
+    /// `get_type()`
+    fn descriptor_type(self) -> i32 {
+        type GetType = unsafe extern "C-unwind" fn(*const u8) -> i32;
+        // SAFETY: the slot has this signature.
+        unsafe { vtable_fn::<GetType>(self.as_ptr(), L::BaseDescriptor_get_type_VSLOT)(self.as_ptr()) }
+    }
+
+    /// `is_ascending(0)` of a `SortDescriptor`, for which this must be called only.
+    fn first_direction(self) -> Option<bool> {
+        assert!(self.descriptor_type() == DESCRIPTOR_TYPE_SORT);
+        // SAFETY: a descriptor of this type has this vector. Its first word is initialized if it has a bit.
+        unsafe {
+            let ascending = &*self.as_ptr().add(L::SortDescriptor_m_ascending).cast::<BitVec>();
+            (ascending.len() != 0).then(|| ascending.first())
+        }
+    }
+
     /// The `m_limit` of a `LimitDescriptor`.
     pub(super) fn as_limit(self) -> Option<usize> {
-        type GetType = unsafe extern "C-unwind" fn(*const u8) -> i32;
-        // SAFETY: the slot has this signature, and a descriptor of this type has the limit.
-        unsafe {
-            let get_type = vtable_fn::<GetType>(self.as_ptr(), L::BaseDescriptor_get_type_VSLOT);
-            (get_type(self.as_ptr()) == L::DescriptorType_Limit)
-                .then(|| self.as_ptr().add(L::LimitDescriptor_m_limit).cast::<usize>().read())
-        }
+        (self.descriptor_type() == L::DescriptorType_Limit).then(|| {
+            // SAFETY: a descriptor of this type has the limit.
+            unsafe { self.as_ptr().add(L::LimitDescriptor_m_limit).cast::<usize>().read() }
+        })
     }
 
     /// `need_indexpair()`: whether this works on index pairs, and not on keys.

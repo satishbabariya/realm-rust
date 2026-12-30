@@ -29,7 +29,7 @@ use crate::table::Table;
 use crate::throw::{throw, throw_format, Class};
 use crate::types::{data_type, BinaryData, CascadeLink, Mixed, ObjectKeys, StringData, Timestamp};
 pub(crate) use crate::table::columns::{
-    get_opposite_column as table_get_opposite_column, get_parent_group as table_get_parent_group,
+    get_opposite_column as table_get_opposite_column,
 };
 pub(crate) use crate::table::objects::get_primary_key as table_get_primary_key;
 use crate::table::objects::{

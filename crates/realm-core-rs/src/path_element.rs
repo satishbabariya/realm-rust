@@ -242,6 +242,15 @@ impl Path {
         }
     }
 
+    /// `out << path`
+    pub(crate) fn write_to(&self, out: &mut OStream) {
+        for element in self.0.as_slice() {
+            out.put(b'['); // Throws
+            element.write_to(out); // Throws
+            out.put(b']'); // Throws
+        }
+    }
+
     /// `path[0] = col_key`. The path must not be empty.
     pub(crate) fn set_column(&mut self, col_key: i64) {
         self.0.as_mut_slice()[0] = PathElement::column(col_key);

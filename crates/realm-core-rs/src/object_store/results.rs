@@ -9,7 +9,7 @@
 //!   `m_table_view` at 0xb0, `m_descriptor_ordering` at 0x230,
 //!   `m_collection` (`shared_ptr<CollectionBase>`) at 0x270, `m_list_indices`
 //!   (`optional<vector<size_t>>`, engaged flag at 0x298) at 0x280,
-//!   `m_notifier` (`CollectionNotifier::Handle<ResultsNotifierBase>`) at
+//!   `m_notifier` (in the first word an `Option<NotifierHandle>`) at
 //!   0x2a0, `m_mode` at 0x2b0, `m_update_policy` at 0x2b4,
 //!   `m_last_collection_content_version` at 0x2b8, `m_table_iterator`
 //!   (`unique_ptr<Table::Iterator>`) at 0x2c0 and `m_mutex` (a
@@ -26,6 +26,7 @@
 pub(crate) mod access;
 pub(crate) mod aggregate;
 pub(crate) mod core_impl;
+pub(crate) mod helpers;
 pub(crate) mod ops;
 
 pub(crate) use core_impl::*;
@@ -41,7 +42,9 @@ pub(crate) use ops::{
     results_snapshot,
 };
 
-use super::results_notifier::{f, rd};
+use super::collection_notifier::{Notifier, NotifierHandle};
+use helpers::{f, rd};
+use std::sync::Arc;
 use crate::abi::layout as L;
 use crate::table_ref::TableRefRepr;
 
@@ -172,9 +175,17 @@ pub(crate) unsafe fn has_list_indices(r: *const u8) -> bool {
 ///
 /// `r` points to a live `Results`.
 #[inline]
-pub(crate) unsafe fn notifier(r: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees `r`.
-    unsafe {
-        rd(r, R_NOTIFIER)
-    }
+pub(crate) unsafe fn notifier<'a>(r: *const u8) -> Option<&'a Arc<Notifier>> {
+    // SAFETY: same contract. Null is `None`.
+    unsafe { &*r.add(R_NOTIFIER).cast::<Option<NotifierHandle>>() }.as_ref().map(NotifierHandle::notifier)
+}
+
+/// Replaces the notifier.
+///
+/// # Safety
+///
+/// `r` points to a live `Results`.
+pub(crate) unsafe fn set_notifier(r: *mut u8, notifier: Option<NotifierHandle>) {
+    // SAFETY: same contract. The old one is dropped when nothing uses the member.
+    drop(unsafe { r.add(R_NOTIFIER).cast::<Option<NotifierHandle>>().replace(notifier) })
 }

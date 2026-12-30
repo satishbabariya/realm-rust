@@ -39,7 +39,7 @@ pub(crate) mod config;
 pub(crate) mod coordinator;
 mod key_path;
 pub(crate) use config::{realm_config_copy_c1, realm_config_d1};
-pub(crate) use key_path::{create_key_path_array_key, kpa_destroy};
+pub(crate) use key_path::create_key_path_array;
 mod schema;
 pub(crate) use schema::{rename_property, update_schema, StdFunction};
 pub(crate) mod writes;
@@ -59,7 +59,7 @@ use crate::object_store::object_store::{
 use crate::object_store::scheduler::scheduler_make_default;
 use crate::object_store::schema::{
     schema_c1 as schema_ctor, schema_compare, schema_copy_assign, schema_copy_c1 as schema_copy,
-    schema_copy_keys_from, schema_d1 as schema_dtor, schema_eq, schema_find_key, schema_move_assign,
+    schema_copy_keys_from, schema_d1 as schema_dtor, schema_eq, schema_move_assign,
     schema_move_c1 as schema_move,
 };
 use crate::object_store::shared_realm::config::{
@@ -213,14 +213,7 @@ type Sp = [*mut u8; 2];
 
 const _: () = assert!(core::mem::size_of::<StringData>() == 16);
 
-/// `VersionID` returned in `rax:rdx`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct VersionId {
-    pub(crate) version: u64,
-    pub(crate) index: u64,
-}
-const _: () = assert!(core::mem::size_of::<VersionId>() == 16);
+pub(crate) use crate::db::VersionId;
 
 /// `std::optional<VersionID>` passed in memory.
 #[repr(C)]

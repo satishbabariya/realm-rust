@@ -18,6 +18,7 @@ use crate::abi::layout as L;
 use crate::bplustree::TreeRef;
 use crate::bpt::{construct_tree, Bpt};
 use crate::collection_parent::collection_parent_d2;
+use crate::collection_parent::set_t::OptBoolArg;
 use crate::cxx::{operator_delete, operator_new, try_catch_all};
 use crate::db::{p_bytes, sp_add_ref_lock};
 use crate::dictionary::Dictionary;
@@ -133,6 +134,34 @@ impl CollectionBase {
         unsafe {
             call_virtual!(self, SetBase_sort_VSLOT, &mut indices.0 => &mut StdVec<usize>, ascending => bool) // Throws
         }
+    }
+
+    /// `distinct(indices, order)`: replaces `indices` by those of the first of each group of equal elements, which are
+    /// sorted if there is an order (true is ascending).
+    pub(crate) fn distinct(&self, indices: &mut LocalVec<usize>, order: Option<bool>) {
+        let order = OptBoolArg { v: order.unwrap_or_default().into(), e: order.is_some() };
+        // SAFETY: the slot has this signature.
+        unsafe {
+            call_virtual!(self, CollectionBase_distinct_VSLOT, &mut indices.0 => &mut StdVec<usize>, order => OptBoolArg) // Throws
+        }
+    }
+
+    /// `has_changed()`: whether it was changed since the last call.
+    pub(crate) fn has_changed(&self) -> bool {
+        // SAFETY: the slot has this signature.
+        unsafe { call_virtual!(self, CollectionBase_has_changed_VSLOT; bool) } // Throws
+    }
+
+    /// The index of the element with this number in its `StableIndex`, if it still exists. Only lists of mixed values
+    /// and dictionaries have such numbers.
+    pub(crate) fn find_salt(&self, salt: i64) -> Option<usize> {
+        let index = StableIndex::element(salt).to_bits();
+        let ndx = match (self.as_list_of_mixed(), self.as_dictionary()) {
+            (Some(list), _) => list.find_index(index),             // Throws
+            (_, Some(dictionary)) => dictionary.find_index(index), // Throws
+            _ => return None,
+        };
+        (ndx != usize::MAX).then_some(ndx)
     }
 
     /// `is_attached()`: whether the object still exists.

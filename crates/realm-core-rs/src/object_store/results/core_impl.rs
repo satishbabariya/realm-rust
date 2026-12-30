@@ -6,7 +6,7 @@ use crate::shared_ptr::SharedPtr;
 use super::*;
 use crate::cxx::{operator_delete, operator_new};
 use crate::db::{sp_add_ref, sp_release};
-use crate::object_store::results_notifier::{
+use crate::object_store::results::helpers::{
     opt_engaged, opt_reset, optional_vec_move_assign, sp_copy, sp_move_assign, table_view_default, table_view_move_assign,
     v_copy_assign, vdelete,
 };
@@ -14,7 +14,6 @@ use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, Ordering};
 use crate::cluster::cluster_d1;
 use crate::cluster_tree::iterator::TreeIterator;
-pub(crate) use crate::object_store::collection_notifier::collection_notifier_unregister as notifier_unregister;
 pub(crate) use crate::object_store::shared_realm::is_frozen as realm_is_frozen;
 pub(crate) use crate::query::inline::{ordering_d1, table_view_copy, table_view_d1};
 pub(crate) use crate::query::q::{
@@ -268,69 +267,6 @@ pub unsafe extern "C-unwind" fn iterator_wrapper_assign(this: *mut u8, rgt: *con
 }
 
 // ---------------------------------------------------------------------------
-// CollectionNotifier::Handle<ResultsNotifierBase>
-// ---------------------------------------------------------------------------
-
-/// `Handle::reset()`: unregister, then release.
-///
-/// # Safety
-///
-/// `h` points to a live notifier `Handle`.
-pub(crate) unsafe fn handle_reset(h: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let n: *mut u8 = rd(h, 0);
-        if !n.is_null() {
-            notifier_unregister(n);
-            let cb: *mut u8 = rd(h, 8);
-            *f::<[usize; 2]>(h, 0) = [0, 0];
-            if !cb.is_null() {
-                sp_release(cb);
-            }
-        }
-    }
-}
-/// `Handle::operator=(shared_ptr&&)`: reset, then the move assignment.
-///
-/// # Safety
-///
-/// `h` points to a live notifier `Handle`.
-pub(crate) unsafe fn handle_assign(h: *mut u8, v: [usize; 2]) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        handle_reset(h);
-        sp_move_assign(h, v);
-    }
-}
-
-/// `CollectionNotifier::Handle<ResultsNotifierBase>::~Handle()`
-///
-/// # Safety
-///
-/// `h` points to a live notifier `Handle`.
-#[export_name = "_ZN5realm5_impl18CollectionNotifier6HandleINS0_19ResultsNotifierBaseEED1Ev"]
-pub unsafe extern "C-unwind" fn handle_d1(h: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        handle_reset(h);
-        let cb: *mut u8 = rd(h, 8);
-        if !cb.is_null() {
-            sp_release(cb);
-        }
-    }
-}
-/// # Safety
-///
-/// `h` points to a live notifier `Handle`.
-#[export_name = "_ZN5realm5_impl18CollectionNotifier6HandleINS0_19ResultsNotifierBaseEED2Ev"]
-pub unsafe extern "C-unwind" fn handle_d2(h: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        handle_d1(h)
-    }
-}
-
-// ---------------------------------------------------------------------------
 // shared_ptr helpers
 // ---------------------------------------------------------------------------
 
@@ -440,7 +376,7 @@ pub(crate) unsafe fn ordering_move_assign(d: *mut u8, s: *mut u8) {
         if !old[0].is_null() {
             operator_delete(old[0].cast(), old[2] as usize - old[0] as usize);
         }
-        crate::object_store::results_notifier::v_move_assign(d.add(DO_DEPENDENCIES), s.add(DO_DEPENDENCIES));
+        crate::object_store::results::helpers::v_move_assign(d.add(DO_DEPENDENCIES), s.add(DO_DEPENDENCIES));
     }
 }
 
@@ -1173,7 +1109,7 @@ pub unsafe extern "C-unwind" fn results_copy_assign(r: *mut u8, o: *const u8) ->
         sp_copy_assign(r.add(R_COLLECTION), o.add(R_COLLECTION));
         list_indices_copy_assign(r.add(R_LIST_INDICES), o.add(R_LIST_INDICES));
         if !core::ptr::eq(r, o) {
-            handle_reset(r.add(R_NOTIFIER));
+            set_notifier(r, None);
         }
         *f::<u64>(r, R_MODE) = rd(o, R_MODE);
         *f::<u64>(r, R_LAST_VERSION) = rd(o, R_LAST_VERSION);
@@ -1210,9 +1146,8 @@ pub unsafe extern "C-unwind" fn results_move_assign(r: *mut u8, o: *mut u8) -> *
         *f::<[usize; 2]>(o, R_COLLECTION) = [0, 0];
         sp_move_assign(r.add(R_COLLECTION), v);
         optional_vec_move_assign(r.add(R_LIST_INDICES), o.add(R_LIST_INDICES));
-        let v: [usize; 2] = rd(o, R_NOTIFIER);
-        *f::<[usize; 2]>(o, R_NOTIFIER) = [0, 0];
-        handle_assign(r.add(R_NOTIFIER), v);
+        let notifier = o.add(R_NOTIFIER).cast::<Option<NotifierHandle>>().replace(None);
+        set_notifier(r, notifier);
         *f::<u64>(r, R_MODE) = rd(o, R_MODE);
         *f::<u64>(r, R_LAST_VERSION) = rd(o, R_LAST_VERSION);
         let it: *mut u8 = rd(o, R_ITERATOR);
@@ -1242,7 +1177,7 @@ pub unsafe extern "C-unwind" fn results_d1(r: *mut u8) {
         if !it.is_null() {
             iterator_delete(it);
         }
-        handle_d1(r.add(R_NOTIFIER));
+        set_notifier(r, None);
         if has_list_indices(r) {
             opt_reset(r.add(R_LIST_INDICES));
         }

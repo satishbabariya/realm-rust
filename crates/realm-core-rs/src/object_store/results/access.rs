@@ -10,7 +10,7 @@ use crate::collection_parent::M;
 use crate::cxx::{operator_delete, PendingException};
 use crate::db::{throw_stale_accessor, throw_wrong_transaction_state};
 use crate::obj::Obj;
-use crate::object_store::results_notifier::{table_view_move_assign, TvAt, TvBuf};
+use crate::object_store::results::helpers::{opt_reset, table_view_move_assign, TvAt, TvBuf};
 use crate::string_data::StringData;
 use core::sync::atomic::Ordering;
 use crate::cluster_tree::iterator::TreeIterator;
@@ -26,10 +26,11 @@ use crate::query::q_exec::{
     sync_view_if_needed as query_sync_view_if_needed,
 };
 pub(crate) use crate::sort_descriptor::ordering_will_apply_sort;
-use crate::sort_descriptor::{ordering_at, ordering_will_apply_distinct};
+use crate::sort_descriptor::ordering_will_apply_distinct;
 use crate::table::table_versions_eq;
 use crate::table_ref::const_table_ref_deref;
-use crate::table_view::TableView;
+use crate::libstdcxx::LocalVec;
+use crate::table_view::{DescriptorOrdering, TableView};
 use crate::terminate::terminate as util_terminate;
 use crate::geospatial::table_get_column_key;
 use crate::mixed::compare as mixed_compare;
@@ -48,22 +49,12 @@ pub(crate) use crate::object_store::shared_realm::VersionId;
 /// `CollectionBase` virtual slots (byte offsets into the vtable).
 pub(crate) const VS_CB_SIZE: usize = 0x10;
 pub(crate) const VS_CB_GET_ANY: usize = 0x18;
-pub(crate) const VS_CB_SORT: usize = 0x90;
-pub(crate) const VS_CB_DISTINCT: usize = 0x98;
 pub(crate) const VS_CB_FIND_ANY: usize = 0xa0;
 pub(crate) const VS_CB_GET_PATH_ELEMENT: usize = 0xb8;
-pub(crate) const VS_CB_HAS_CHANGED: usize = 0xc8;
 pub(crate) const VS_CB_IS_ATTACHED: usize = 0xd0;
-/// `ResultsNotifierBase` virtual slots.
-const VS_RN_GET_TABLEVIEW: usize = 0x40;
-const VS_RN_GET_LIST_INDICES: usize = 0x48;
-/// `BaseDescriptor::get_type()`
-const VS_DESC_GET_TYPE: usize = 0x30;
 /// `AuditInterface::record_query(VersionID, const TableView&)`
 const VS_AUDIT_RECORD_QUERY: usize = 0x10;
 
-const DESCRIPTOR_SORT: u32 = 0;
-const DESCRIPTOR_DISTINCT: u32 = 1;
 const NPOS: usize = usize::MAX;
 const NULL_KEY: i64 = -1;
 const NULL_TABLE_KEY: u32 = 0x7fff_ffff;
@@ -538,12 +529,13 @@ unsafe fn sync_view(r: *mut u8) {
 ///
 /// # Safety
 ///
-/// `r` points to a live `Results`. `n` points to the live notifier.
-unsafe fn notifier_get_tableview(r: *mut u8, n: *mut u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+/// `r` points to a live `Results`.
+unsafe fn take_view_of_notifier(r: *mut u8) -> bool {
+    // SAFETY: same contract. The view is moved from, and then dropped.
     unsafe {
-        let g: unsafe extern "C-unwind" fn(*mut u8, *mut u8) -> bool = core::mem::transmute(vfn(n, VS_RN_GET_TABLEVIEW));
-        g(n, r.add(R_TV))
+        let Some(view) = notifier(r).and_then(|notifier| notifier.take_table_view()) else { return false }; // Throws
+        table_view_move_assign(r.add(R_TV), view.as_ptr());
+        true
     }
 }
 
@@ -563,11 +555,10 @@ pub unsafe extern "C-unwind" fn results_ensure_up_to_date(r: *mut u8, eval: u32)
             MODE_COLLECTION => ensure_collection(r, eval),
             MODE_QUERY => ensure_query(r, eval),
             MODE_TABLE_VIEW => {
-                let n = notifier(r);
-                if eval != EVALUATE_SNAPSHOT && n.is_null() {
+                if notifier(r).is_some() {
+                    take_view_of_notifier(r); // Throws
+                } else if eval != EVALUATE_SNAPSHOT {
                     super::ops::results_prepare_async(r, 0);
-                } else if !n.is_null() {
-                    notifier_get_tableview(r, n);
                 }
                 if policy(r) == POLICY_AUTO {
                     TableView::from_ptr(r.add(R_TV)).sync_if_needed();
@@ -608,80 +599,37 @@ unsafe fn ensure_collection(r: *mut u8, eval: u32) {
             results_ensure_up_to_date(r, eval);
             return;
         }
-        let n = notifier(r);
-        if !n.is_null() {
-            let g: unsafe extern "C-unwind" fn(*mut u8, *mut u8) -> bool = core::mem::transmute(vfn(n, VS_RN_GET_LIST_INDICES));
-            if g(n, r.add(R_LIST_INDICES)) && !realm_is_in_transaction(realm(r)) {
+        let indices = r.add(R_LIST_INDICES).cast::<LocalVec<usize>>();
+        if let Some(new) = notifier(r).and_then(|notifier| notifier.take_list_indices()) {
+            opt_reset(indices.cast());
+            indices.write(new);
+            *f::<u8>(r, R_LIST_INDICES_ENGAGED) = 1;
+            if !realm_is_in_transaction(realm(r)) {
                 return;
             }
         }
-        let c = collection(r);
-        let hc: unsafe extern "C-unwind" fn(*const u8) -> bool = core::mem::transmute(vfn(c, VS_CB_HAS_CHANGED));
-        let mut needs_update = hc(c);
+        let list = CollectionBase::from_ptr(collection(r));
+        let mut needs_update = list.has_changed();
         if !has_list_indices(r) {
             // m_list_indices = std::vector<size_t>{}
+            indices.write(LocalVec::new());
             *f::<u8>(r, R_LIST_INDICES_ENGAGED) = 1;
-            *f::<[usize; 3]>(r, R_LIST_INDICES) = [0; 3];
             needs_update = true;
         }
         if !needs_update {
             return;
         }
-        let c = collection(r);
-        *f::<u64>(r, R_LAST_VERSION) = collection_content_version(c);
-        let c = collection(r);
-        if cb_size(c) == 0 {
-            // m_list_indices->clear()
-            *f::<usize>(r, R_LIST_INDICES + 8) = rd(r, R_LIST_INDICES);
+        *f::<u64>(r, R_LAST_VERSION) = collection_content_version(collection(r));
+        let indices = &mut *indices;
+        if list.len() == 0 {
+            indices.clear();
             return;
         }
-        let sz = (rd::<usize>(o, L::DescriptorOrdering_m_descriptors + 8) - rd::<usize>(o, L::DescriptorOrdering_m_descriptors)) / 8;
-        let mut sort_order: Option<bool> = None;
-        let mut do_distinct = false;
-        for i in 0..sz {
-            let d = ordering_at(o, i);
-            let gt: unsafe extern "C-unwind" fn(*const u8) -> u32 = core::mem::transmute(vfn(d, VS_DESC_GET_TYPE));
-            if gt(d) == DESCRIPTOR_SORT {
-                sort_order = sort_is_ascending0(d);
-            }
-            let gt: unsafe extern "C-unwind" fn(*const u8) -> u32 = core::mem::transmute(vfn(d, VS_DESC_GET_TYPE));
-            if gt(d) == DESCRIPTOR_DISTINCT {
-                do_distinct = true;
-            }
-        }
-        let c = collection(r);
-        if do_distinct {
-            // void distinct(std::vector<size_t>&, util::Optional<bool>)
-            let g: unsafe extern "C-unwind" fn(*mut u8, *mut u8, u32) = core::mem::transmute(vfn(c, VS_CB_DISTINCT));
-            let opt = match sort_order {
-                Some(v) => 0x100 | v as u32,
-                None => 0,
-            };
-            g(c, r.add(R_LIST_INDICES), opt);
-        } else if let Some(asc) = sort_order {
-            let g: unsafe extern "C-unwind" fn(*mut u8, *mut u8, u32) = core::mem::transmute(vfn(c, VS_CB_SORT));
-            g(c, r.add(R_LIST_INDICES), asc as u32);
-        }
-    }
-}
-
-/// `util::Optional<bool> SortDescriptor::is_ascending(0)`: none when the
-/// descriptor has no columns.
-///
-/// # Safety
-///
-/// `d` points to a live `SortDescriptor`.
-unsafe fn sort_is_ascending0(d: *const u8) -> Option<bool> {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let begin: *const u64 = rd(d, L::SortDescriptor_m_ascending);
-        let end_p: *const u64 = rd(d, L::SortDescriptor_m_ascending + 0x10);
-        let end_off: u32 = rd(d, L::SortDescriptor_m_ascending + 0x18);
-        let size = (end_p as usize - begin as usize) * 8 + end_off as usize;
-        if size == 0 {
-            None
-        } else {
-            Some(*begin & 1 != 0)
+        let (sort_order, distinct) = (*o.cast::<DescriptorOrdering>()).sort_and_distinct();
+        if distinct {
+            list.distinct(indices, sort_order); // Throws
+        } else if let Some(ascending) = sort_order {
+            list.sort(indices, ascending); // Throws
         }
     }
 }
@@ -696,8 +644,7 @@ unsafe fn ensure_query(r: *mut u8, eval: u32) {
             sync_view(r);
             return;
         }
-        let n = notifier(r);
-        if !n.is_null() && notifier_get_tableview(r, n) {
+        if take_view_of_notifier(r) {
             set_mode(r, MODE_TABLE_VIEW);
             record_query(r);
             return;
@@ -711,7 +658,7 @@ unsafe fn ensure_query(r: *mut u8, eval: u32) {
         }
         set_mode(r, MODE_TABLE_VIEW);
         record_query(r);
-        if eval != EVALUATE_SNAPSHOT && notifier(r).is_null() {
+        if eval != EVALUATE_SNAPSHOT && notifier(r).is_none() {
             super::ops::results_prepare_async(r, 0);
         }
     }

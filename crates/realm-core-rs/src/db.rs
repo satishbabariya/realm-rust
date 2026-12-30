@@ -284,6 +284,11 @@ impl Db {
         unsafe { self.logger.get().get().cast::<Logger>().as_ref() }
     }
 
+    /// `get_logger()`
+    pub(crate) fn shared_logger(&self) -> SharedPtr {
+        self.logger.get().clone()
+    }
+
     /// `if (m_logger) m_logger->log(LogCategory::transaction, level, fmt, args...)`
     pub(crate) fn log_transaction(&self, level: i32, fmt: &CStr, args: &[Printable]) {
         if let Some(logger) = self.logger() {
@@ -423,15 +428,6 @@ pub(crate) unsafe fn format_into(ret: *mut u8, fmt: &CStr, values: &[Printable])
 pub(crate) unsafe fn would_log(logger: *const u8, cat: *const u8, level: i32) -> bool {
     // SAFETY: same contract.
     unsafe { (*logger.cast::<Logger>()).would_log(&*cat.cast(), level) }
-}
-
-/// `logger.m_category`
-///
-/// # Safety
-/// `logger` must be a `util::Logger`.
-pub(crate) unsafe fn logger_category(logger: *const u8) -> *const u8 {
-    // SAFETY: same contract.
-    (&raw const *unsafe { &*logger.cast::<Logger>() }.category()).cast()
 }
 
 /// `Logger::do_log(cat, level, fmt, params...)` (the template): format, then
@@ -741,7 +737,7 @@ pub extern "C" fn db_get_number_of_versions(this: &Db) -> u64 {
 /// 64-bit words), returned
 /// in rax:rdx.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct VersionId {
     pub version: u64,
     pub index: u64,

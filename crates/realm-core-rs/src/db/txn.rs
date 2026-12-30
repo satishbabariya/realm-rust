@@ -399,12 +399,13 @@ unsafe fn with_writer<'a>(
 
 /// `TransactionRef`: a `shared_ptr` that has a `Transaction`.
 #[repr(transparent)]
+#[derive(Clone)]
 pub(crate) struct TransactionRef(SharedPtr);
 
 impl TransactionRef {
     /// # Safety
     /// `transaction` must have a `Transaction`.
-    pub(super) unsafe fn new(transaction: SharedPtr) -> Self {
+    pub(crate) unsafe fn new(transaction: SharedPtr) -> Self {
         TransactionRef(transaction)
     }
 

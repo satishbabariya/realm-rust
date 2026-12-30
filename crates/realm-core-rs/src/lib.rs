@@ -336,6 +336,12 @@ pub mod table;
 pub mod lst;
 #[cfg(not(test))]
 pub mod object_store;
+/// The files of `object_store` that call no C++, for their unit tests.
+#[cfg(test)]
+mod object_store {
+    mod collection_change_builder;
+    mod index_set;
+}
 #[cfg(not(test))]
 pub mod parser;
 #[cfg(not(test))]

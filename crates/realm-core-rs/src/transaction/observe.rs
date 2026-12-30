@@ -19,8 +19,7 @@ use crate::db::{read_lock_check, throw_wrong_transaction_state, Instant, Printab
 use crate::history::handle::HistoryRef;
 use crate::obj::throw_illegal_operation;
 use crate::replication::handle::Replication;
-use crate::transact_log::parser::{ChangesetStream, OneBlock};
-pub(crate) use crate::transact_log::parser::{parse_transact_log, InstructionHandler};
+use crate::transact_log::parser::ChangesetStream;
 
 impl Transaction {
     /// `promote_to_write(observer)`: waits for the write lock and advances to the latest version. Throws if
@@ -98,15 +97,6 @@ impl Transaction {
         self.trace(c"Tr %1, Rollback", &[self.log_id()]); // Throws
         self.forget_history();
         self.stage.set(Stage::Reading);
-    }
-
-    /// `rollback_and_continue_as_read(observer)`: the observer gets the changes that are undone.
-    pub(crate) fn rollback_and_continue_as_read_observed(&self, observer: Observer<'_>) {
-        let changes = self.replication_for_rollback().uncommitted_changes(); // Throws
-        if !changes.is_empty() {
-            observer(&mut OneBlock(changes)); // Throws
-        }
-        self.rollback_and_continue_as_read(); // Throws
     }
 
     /// `parse_history(observer, begin, end)`: the observer gets the changes between the two versions.

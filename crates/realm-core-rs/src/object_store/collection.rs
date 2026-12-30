@@ -3,26 +3,24 @@
 //!
 //! These are ordinary Rust types. No C++ code uses them: the C API makes a handle that owns one, and
 //! hands out only its address.
-//!
-//! `collection_rtti.s` has the vtable and typeinfo of `_Sp_counted_ptr_inplace<ListNotifier>`.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::ops::{Deref, DerefMut};
 
-use super::list_notifier::list_notifier_ctor1 as list_notifier_ctor;
-use super::object::{token_for_new_callback, NotifierHandle, OptKeyPathsRepr};
+use super::collection_notifier::{Callback, NotificationToken, NotifierHandle, RealmRef};
+use super::deep_change_checker::KeyPathArray;
+use super::list_notifier::list_notifier;
 use super::object_schema::from_core_type_col;
 use super::results::core_impl::construct_from_collection as construct_results;
 use super::shared_realm::coordinator::notify::register_notifier;
 use super::shared_realm::{
     audit_context, is_frozen, is_in_transaction, read_group, read_transaction_version, transaction,
-    verify_notifications_available, verify_thread, VersionId, R_TR,
+    verify_notifications_available, verify_thread, VersionId, R_COORD, R_TR,
 };
 use crate::abi::array::vtable_fn;
 use crate::collection::base::{CollectionBase, CollectionType};
-use crate::cxx::operator_delete;
 use crate::db::p_bytes;
 use crate::error_codes::code;
 use crate::group::Group;
@@ -30,29 +28,18 @@ use crate::lst::mixed::typed_link;
 use crate::obj::{throw_logic_like, Obj};
 use crate::path_element::PathElement;
 use crate::query::inline::rd;
-use crate::shared_ptr::{InPlaceBlock, SharedPtr};
+use crate::shared_ptr::SharedPtr;
 use crate::throw::{throw_format, Class};
 use crate::transaction::import::import_copy_of_collection;
 use crate::types::{data_type, Mixed, TableRef};
-
-core::arch::global_asm!(include_str!("collection_rtti.s"), options(att_syntax));
 
 /// `PropertyType`: the type of the elements is in the lower bits.
 const PROPERTY_TYPE_OBJECT: u16 = 7;
 const PROPERTY_TYPE_COMPARE_MASK: u16 = 0xfc3f;
 const PROPERTY_TYPE_NOT_COLLECTION: u16 = 0xfc7f;
 
-/// `sizeof(ListNotifier)`
-const NOTIFIER_SIZE: usize = 0x258;
-const NOTIFIER_BLOCK: usize = NOTIFIER_SIZE + 0x10;
-const NOTIFIER_HAVE_CALLBACKS: usize = 0x208;
 /// `AuditInterface::record_read`
 const VS_AUDIT_RECORD_READ: usize = 0x18;
-
-extern "C" {
-    #[link_name = "_ZTVSt23_Sp_counted_ptr_inplaceIN5realm5_impl12ListNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
-    static VT_SP_NOTIFIER: [*const u8; 7];
-}
 
 /// `throw NotImplemented()`
 #[cold]
@@ -94,7 +81,7 @@ impl Kind {
 ///
 /// The fields are dropped in this order. The notifier is first, because it uses the others.
 pub(crate) struct Collection {
-    notifier: NotifierHandle,
+    notifier: Option<NotifierHandle>,
     /// The [`CollectionBase`]. It is null if there was no object to make it for.
     core: SharedPtr,
     /// Null only if `core` is.
@@ -155,7 +142,7 @@ accessor!(
 impl Clone for Collection {
     fn clone(&self) -> Self {
         Collection {
-            notifier: NotifierHandle::null(),
+            notifier: None,
             core: self.core.clone(),
             realm: self.realm.clone(),
             ..*self
@@ -170,7 +157,7 @@ impl Clone for Collection {
 impl Collection {
     const fn empty(kind: Kind) -> Self {
         Collection {
-            notifier: NotifierHandle::null(),
+            notifier: None,
             core: SharedPtr::null(),
             realm: SharedPtr::null(),
             element_type: 0,
@@ -445,97 +432,26 @@ impl Collection {
         unsafe { construct_results(results, self.realm.clone(), self.core.clone()) } // Throws
     }
 
-    fn create_notifier(&mut self) {
-        // SAFETY: the vtable is that of the block of a `ListNotifier`, which the function constructs.
-        // The notifier is that of a live realm.
-        unsafe {
-            let notifier = InPlaceBlock::<[u64; NOTIFIER_SIZE / 8]>::make_shared((&raw const VT_SP_NOTIFIER).cast(), |this| {
-                let mut realm = self.realm.clone();
-                let core = self.core().as_ptr();
-                list_notifier_ctor(this.cast(), realm.0.as_mut_ptr().cast(), core, self.element_type.into()) // Throws
-            });
-            self.notifier.set(notifier.clone());
-            let mut argument = notifier;
-            register_notifier((&raw mut argument).cast()); // Throws
-        }
-    }
-
     /// `add_notification_callback(callback, key_paths)`
-    ///
-    /// # Safety
-    /// `token` must be memory for a `NotificationToken`. `callback` must point to a
-    /// `CollectionChangeCallback`, and `key_paths` to an optional vector. Both are moved from.
-    pub(crate) unsafe fn add_notification_callback(
+    pub(crate) fn add_notification_callback(
         &mut self,
-        token: *mut u8,
-        callback: *mut SharedPtr,
-        key_paths: *mut OptKeyPathsRepr,
-    ) {
+        callback: Callback,
+        key_paths: Option<KeyPathArray>,
+    ) -> NotificationToken {
         self.verify_attached();
-        // SAFETY: same contract. An attached accessor has a realm.
-        unsafe {
-            verify_notifications_available(self.realm.get(), 1); // Throws
-            // Without callbacks the notifier can have missed changes, so there must be a new one.
-            let notifier = self.notifier.get();
-            if !notifier.is_null() && !rd::<bool>(notifier, NOTIFIER_HAVE_CALLBACKS) {
-                self.notifier.reset();
+        // SAFETY: an attached accessor has a realm, which is not closed.
+        unsafe { verify_notifications_available(self.realm.get(), 1) }; // Throws
+        // Without callbacks the notifier can have missed changes, so there must be a new one.
+        let old = self.notifier.take().filter(|handle| handle.notifier().has_callbacks());
+        let handle = old.unwrap_or_else(|| {
+            // SAFETY: as above, and a realm that is not closed has a coordinator.
+            unsafe {
+                let realm = RealmRef::new(self.realm.clone());
+                let notifier = list_notifier(&realm, self.core(), self.is_object()); // Throws
+                register_notifier(rd(self.realm.get(), R_COORD), notifier.clone()); // Throws
+                NotifierHandle::new(notifier)
             }
-            if self.notifier.get().is_null() {
-                self.create_notifier(); // Throws
-            }
-            token_for_new_callback(token, self.notifier.as_raw(), callback.cast(), key_paths); // Throws
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// _Sp_counted_ptr_inplace<ListNotifier>
-// ---------------------------------------------------------------------------
-
-#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl12ListNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EED2Ev"]
-pub extern "C" fn sp_notifier_d2(_this: *mut u8) {}
-#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl12ListNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev"]
-pub extern "C" fn sp_notifier_d1(_this: *mut u8) {}
-/// # Safety
-///
-/// `this` points to a live `object_store::Collection`.
-#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl12ListNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EED0Ev"]
-pub unsafe extern "C" fn sp_notifier_d0(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        operator_delete(this, NOTIFIER_BLOCK);
-    }
-}
-/// `_M_dispose()`: the notifier's virtual destructor (slot 0).
-///
-/// # Safety
-///
-/// `this` points to a live `object_store::Collection`.
-#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl12ListNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_disposeEv"]
-pub unsafe extern "C-unwind" fn sp_notifier_dispose(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let obj = this.add(16);
-        vtable_fn::<unsafe extern "C-unwind" fn(*mut u8)>(obj, 0)(obj)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `object_store::Collection`.
-#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl12ListNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_destroyEv"]
-pub unsafe extern "C" fn sp_notifier_destroy(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        operator_delete(this, NOTIFIER_BLOCK);
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `object_store::Collection`. `ti` is the exception's typeinfo.
-#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl12ListNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EE14_M_get_deleterERKSt9type_info"]
-pub unsafe extern "C" fn sp_notifier_get_deleter(this: *mut u8, ti: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        crate::object_store::scheduler::realm_rs_sched_sp_get_deleter(this, ti)
+        });
+        self.notifier.insert(handle).notifier().add_callback(callback, key_paths) // Throws
     }
 }
