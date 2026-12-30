@@ -13,7 +13,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::table::Table;
-use crate::abi::layout as L;
 use crate::collection_parent::M;
 use crate::db::p_bytes;
 use crate::table_ref::TableRefRepr;

@@ -7,292 +7,93 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::cxx::with_string;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+
 use super::*;
-use crate::object_store::deque::Dq;
+use crate::catch::{catch, ExceptionPtr, StdException};
+use crate::cxx::with_string;
 use crate::transaction::{
     async_complete_writes as transaction_async_complete_writes,
     promote_to_async as transaction_promote_to_async, Transaction,
 };
 use crate::transaction::replicate::copy_to as transaction_copy_to;
 
-core::arch::global_asm!(
-    r#"
-
-
-    .section .rodata.realm_rs_sr_writes_names,"a"
-    .p2align 4
-realm_rs_sr_rw_ts:
-    .asciz "*N5realm4util14UniqueFunctionIFvvEE12SpecificImplIZNS_5Realm27run_writes_on_proper_threadEvEUlvE_EE"
-realm_rs_sr_ecw2_ts:
-    .asciz "*N5realm4util14UniqueFunctionIFvvEE12SpecificImplIZZNS_5Realm17end_current_writeEbENUlvE_clEvEUlvE_EE"
-realm_rs_sr_ecw_ts:
-    .asciz "*N5realm4util14UniqueFunctionIFvvEE12SpecificImplIZNS_5Realm17end_current_writeEbEUlvE_EE"
-
-    .section .data.rel.ro.realm_rs_sr_writes_rtti,"aw"
-    .p2align 3
-realm_rs_sr_rw_ti:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad realm_rs_sr_rw_ts
-    .quad _ZTIN5realm4util14UniqueFunctionIFvvEE4ImplE
-    .globl realm_rs_sr_rw_vtable
-    .hidden realm_rs_sr_rw_vtable
-realm_rs_sr_rw_vtable:
-    .quad 0
-    .quad realm_rs_sr_rw_ti
-    .quad realm_rs_sr_rw_d1
-    .quad realm_rs_sr_rw_d0
-    .quad realm_rs_sr_rw_call
-realm_rs_sr_ecw2_ti:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad realm_rs_sr_ecw2_ts
-    .quad _ZTIN5realm4util14UniqueFunctionIFvvEE4ImplE
-    .globl realm_rs_sr_ecw2_vtable
-    .hidden realm_rs_sr_ecw2_vtable
-realm_rs_sr_ecw2_vtable:
-    .quad 0
-    .quad realm_rs_sr_ecw2_ti
-    .quad realm_rs_sr_ecw2_d1
-    .quad realm_rs_sr_ecw2_d0
-    .quad realm_rs_sr_ecw2_call
-realm_rs_sr_ecw_ti:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad realm_rs_sr_ecw_ts
-    .quad _ZTIN5realm4util14UniqueFunctionIFvvEE4ImplE
-    .globl realm_rs_sr_ecw_vtable
-    .hidden realm_rs_sr_ecw_vtable
-realm_rs_sr_ecw_vtable:
-    .quad 0
-    .quad realm_rs_sr_ecw_ti
-    .quad realm_rs_sr_ecw_d1
-    .quad realm_rs_sr_ecw_d0
-    .quad realm_rs_sr_ecw_call
-    .text
-"#,
-    options(att_syntax)
-);
-
-extern "C" {
-    static realm_rs_sr_rw_vtable: [*const u8; 5];
-    static realm_rs_sr_ecw_vtable: [*const u8; 5];
-    static realm_rs_sr_ecw2_vtable: [*const u8; 5];
-}
-
-#[allow(improper_ctypes, clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZSt17current_exceptionv"]
-    fn std_current_exception(ret: *mut *mut u8) -> *mut *mut u8;
-    #[link_name = "_ZNSt15__exception_ptr13exception_ptr9_M_addrefEv"]
-    fn exception_ptr_addref(p: *mut *mut u8);
-    #[link_name = "_ZNSt15__exception_ptr13exception_ptr10_M_releaseEv"]
-    fn exception_ptr_release(p: *mut *mut u8);
-}
-
 /// `Transaction` virtual `get_repl()` and `Replication` virtual
 /// `get_history_type()`.
 const TR_GET_REPL: usize = 0x28;
 const REPL_GET_HISTORY_TYPE: usize = 0xf0;
 
-/// `RealmConfig::sync_config` (a `shared_ptr`, null without sync) and
-/// `force_sync_history`.
-
 // ---------------------------------------------------------------------------
 // The queues
 // ---------------------------------------------------------------------------
 
-/// `AsyncWriteDesc { UniqueFunction<void()> writer; bool notify_only;
-/// unsigned handle; }`
-const AW_WRITER: usize = 0;
-const AW_NOTIFY_ONLY: usize = 8;
-const AW_HANDLE: usize = 12;
-const AW_SIZE: usize = 16;
-/// `AsyncCommitDesc { UniqueFunction<void(std::exception_ptr)>
-/// when_completed; unsigned handle; }`
-const AC_WHEN_COMPLETED: usize = 0;
-const AC_HANDLE: usize = 8;
-const AC_SIZE: usize = 16;
-
-/// # Safety
-///
-/// `p` points to a constructed `AsyncWriteDesc`, not used again.
-unsafe fn aw_destroy(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        uf_delete(rd(p, AW_WRITER))
-    }
-}
-/// `AsyncWriteDesc` move assignment.
-///
-/// # Safety
-///
-/// `dst` and `src` point to constructed `AsyncWriteDesc`s.
-unsafe fn aw_move_assign(dst: *mut u8, src: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let old: *mut u8 = rd(dst, AW_WRITER);
-        let v: *mut u8 = rd(src, AW_WRITER);
-        wr(src, AW_WRITER, null_mut::<u8>());
-        wr(dst, AW_WRITER, v);
-        uf_delete(old);
-        wr(dst, AW_NOTIFY_ONLY, rd::<u8>(src, AW_NOTIFY_ONLY));
-        wr(dst, AW_HANDLE, rd::<u32>(src, AW_HANDLE));
-    }
-}
-const WRITE_Q: Dq = Dq::new(AW_SIZE, aw_destroy);
-const _: () = assert!(AW_SIZE == 16 && AC_SIZE == 16);
-
-/// `m_async_write_q`'s constructor.
-///
-/// # Safety
-///
-/// `q` is storage for the `deque<AsyncWriteDesc>`.
-pub(super) unsafe fn deque_init(q: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        WRITE_Q.init(q)
-    }
-}
-/// `m_async_write_q`'s destructor.
-///
-/// # Safety
-///
-/// `q` points to the constructed `deque<AsyncWriteDesc>`, not used again.
-pub(super) unsafe fn deque_destroy(q: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        WRITE_Q.destroy(q)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-#[inline]
-unsafe fn write_q(this: *mut u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        this.add(R_WQ)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-#[inline]
-unsafe fn write_q_empty(this: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        WRITE_Q.empty(this.add(R_WQ))
-    }
+/// `AsyncWriteDesc`: a transaction that waits for the write lock.
+struct AsyncWrite {
+    writer: Box<dyn Fn()>,
+    notify_only: bool,
+    handle: u32,
 }
 
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-#[inline]
-unsafe fn cq_begin(this: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        rd(this, R_CQ)
-    }
+/// `AsyncCommitDesc`: a commit that is not written to the disk yet.
+struct AsyncCommit {
+    /// Gets the error, or null. `None` if it was cancelled.
+    when_completed: Option<OnCommit>,
+    handle: u32,
 }
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-#[inline]
-unsafe fn cq_end(this: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        rd(this, R_CQ + 8)
-    }
+
+/// Called when a commit is on the disk, or with the exception that prevented it.
+pub(crate) type OnCommit = Box<dyn Fn(&ExceptionPtr)>;
+
+/// The transactions of a realm that are not completed yet.
+#[derive(Default)]
+pub(super) struct AsyncQueues {
+    writes: RefCell<VecDeque<AsyncWrite>>,
+    commits: RefCell<Vec<AsyncCommit>>,
 }
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-#[inline]
-unsafe fn commit_q_empty(this: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        cq_begin(this) == cq_end(this)
+
+impl AsyncQueues {
+    /// Removes a commit whose transaction failed.
+    fn remove_commit(&self, handle: u32) {
+        // The destructor of the callback calls the user, so the queue must not be borrowed then.
+        let removed = {
+            let mut commits = self.commits.borrow_mut();
+            commits.iter().position(|commit| commit.handle == handle).map(|index| commits.remove(index))
+        };
+        drop(removed);
     }
-}
-/// `~vector<AsyncCommitDesc>()` on a `[begin, end, cap]` triple.
-///
-/// # Safety
-///
-/// `v` is the `[begin, end, cap]` of a `vector<AsyncCommitDesc>` whose elements are destroyed; not used again.
-unsafe fn commit_vec_free(v: [*mut u8; 3]) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut p = v[0];
-        while p != v[1] {
-            uf_delete(rd(p, AC_WHEN_COMPLETED));
-            p = p.add(AC_SIZE);
+
+    /// True if there is a write or a commit with this handle.
+    fn cancel(&self, handle: u32) -> bool {
+        let write = {
+            let mut writes = self.writes.borrow_mut();
+            writes.iter().position(|write| write.handle == handle).and_then(|index| writes.remove(index))
+        };
+        if write.is_some() {
+            return true;
         }
-        if !v[0].is_null() {
-            operator_delete(v[0], v[2] as usize - v[0] as usize);
-        }
+        // Just delete the callback. It is important that we know that there are still commits pending.
+        let when_completed = match self.commits.borrow_mut().iter_mut().find(|commit| commit.handle == handle) {
+            Some(commit) => commit.when_completed.take(),
+            None => return false,
+        };
+        drop(when_completed);
+        true
     }
-}
-/// `m_async_commit_q`'s destructor.
-///
-/// # Safety
-///
-/// `q` points to the constructed `vector<AsyncCommitDesc>`, not used again.
-pub(super) unsafe fn commit_q_destroy(q: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        commit_vec_free(rd(q, 0))
+
+    fn clear(&self) {
+        drop(self.writes.take());
+        drop(self.commits.take());
     }
 }
 
-/// `std::exception_ptr` local.
-struct ExceptionPtr(*mut u8);
-impl ExceptionPtr {
-    /// A copy of `p` (`_M_addref` when non-null).
-    ///
-    /// # Safety
-    ///
-    /// `p` is null or a live `exception_ptr` payload.
-    unsafe fn copy_of(p: *mut u8) -> Self {
-        // SAFETY: the caller guarantees the pointers (see `# Safety`).
-        unsafe {
-            let mut e = ExceptionPtr(p);
-            if !p.is_null() {
-                exception_ptr_addref(&mut e.0);
-            }
-            e
-        }
-    }
-    fn current() -> Self {
-        let mut e = ExceptionPtr(null_mut());
-        // SAFETY: writes the current exception (or null) into the slot.
-        unsafe { std_current_exception(&mut e.0) };
-        e
-    }
-}
-impl Drop for ExceptionPtr {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: the non-null pointer is a reference this value owns.
-            unsafe { exception_ptr_release(&mut self.0) }
-        }
-    }
-}
-
-/// `m_async_exception_handler(handle, std::current_exception())`: a
-/// `UniqueFunction<void(unsigned, std::exception_ptr)>`.
+/// The transactions of a realm that are not completed yet.
 ///
 /// # Safety
-///
-/// `this` points to a live `Realm`.
-unsafe fn call_async_exception_handler(this: *mut u8, handle: u32) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut e = ExceptionPtr::current();
-        let mut h = handle;
-        let f: *mut u8 = rd(this, R_EXC_HANDLER);
-        let call: unsafe extern "C-unwind" fn(*mut u8, *mut u32, *mut *mut u8) = core::mem::transmute(vslot(f, UF_CALL));
-        call(f, &mut h, &mut e.0);
-    }
+/// `this` must be a `Realm`, which lives during `'a`.
+unsafe fn queues<'a>(this: *const u8) -> &'a AsyncQueues {
+    // SAFETY: same contract.
+    unsafe { &*queues_ptr(this) }
 }
 
 // ---------------------------------------------------------------------------
@@ -307,42 +108,15 @@ unsafe fn call_async_exception_handler(this: *mut u8, handle: u32) {
 pub unsafe extern "C-unwind" fn call_completion_callbacks(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        if rd::<usize>(this, R_RUNNING_COMPLETIONS) != 0 || commit_q_empty(this) {
+        if rd::<usize>(this, R_RUNNING_COMPLETIONS) != 0 || queues(this).commits.borrow().is_empty() {
             return;
         }
         let _sending_completions = CountGuard::new(at(this, R_RUNNING_COMPLETIONS));
-        let error = ExceptionPtr(Transaction::from_ptr(tr(this)).take_commit_exception().into_raw());
-        // auto completions = std::move(m_async_commit_q);
-        struct Completions([*mut u8; 3]);
-        impl Drop for Completions {
-            fn drop(&mut self) {
-                // SAFETY: the guard is armed only while it owns what it releases.
-                unsafe { commit_vec_free(self.0) }
-            }
+        let error = Transaction::from_ptr(tr(this)).take_commit_exception();
+        let completions = queues(this).commits.take();
+        for when_completed in completions.iter().filter_map(|commit| commit.when_completed.as_ref()) {
+            when_completed(&error); // Throws
         }
-        let completions = Completions(rd(this, R_CQ));
-        wr(this, R_CQ, [null_mut::<u8>(); 3]);
-        let mut cb = completions.0[0];
-        while cb != completions.0[1] {
-            let f: *mut u8 = rd(cb, AC_WHEN_COMPLETED);
-            if !f.is_null() {
-                // cb.when_completed(error): the by-value argument is a copy.
-                let invoke = || {
-                    let mut arg = ExceptionPtr::copy_of(error.0);
-                    let call: unsafe extern "C-unwind" fn(*mut u8, *mut *mut u8) = core::mem::transmute(vslot(f, UF_CALL));
-                    call(f, &mut arg.0);
-                };
-                if !rd::<*mut u8>(this, R_EXC_HANDLER).is_null() {
-                    let handle: u32 = rd(cb, AC_HANDLE);
-                    catch_all(invoke, |_| call_async_exception_handler(this, handle));
-                } else {
-                    invoke();
-                }
-            }
-            cb = cb.add(AC_SIZE);
-        }
-        drop(completions);
-        drop(error);
     }
 }
 
@@ -367,7 +141,7 @@ pub unsafe extern "C-unwind" fn run_async_completions(this: *mut u8) {
 pub unsafe extern "C-unwind" fn check_pending_write_requests(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        if !write_q_empty(this) {
+        if !queues(this).writes.borrow().is_empty() {
             if Transaction::from_ptr(tr(this)).is_async() {
                 run_writes_on_proper_thread(this);
             } else {
@@ -377,205 +151,40 @@ pub unsafe extern "C-unwind" fn check_pending_write_requests(this: *mut u8) {
     }
 }
 
-/// `sizeof(SpecificImpl<lambda>)` of `run_writes_on_proper_thread`'s
-/// `[self = shared_from_this()]` (vptr + the `shared_ptr`).
-const RW_IMPL_SIZE: usize = 0x18;
-/// `end_current_write`'s two lambdas: vptr + `self` + `this`.
-const ECW_IMPL_SIZE: usize = 0x20;
-const IMPL_SELF: usize = 8;
-const IMPL_THIS: usize = 0x18;
-
-/// A new `SpecificImpl` holding `self` (taken over) and, for the
-/// `end_current_write` lambdas, `this`.
-///
-/// # Safety
-///
-/// `vtable` is the lambda class's vtable and `size` its size; `this` points to a live `Realm`, which `self_sp` owns.
-unsafe fn new_impl(size: usize, vtable: *const [*const u8; 5], self_sp: SharedPtr, this: *mut u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let p = operator_new(size);
-        let s = core::mem::ManuallyDrop::new(self_sp);
-        wr(p, IMPL_SELF, s.0);
-        wr(p, 0, (vtable as *const *const u8).add(2));
-        if size == ECW_IMPL_SIZE {
-            wr(p, IMPL_THIS, this);
-        }
-        p
-    }
-}
-/// The lambdas' destructor body: release `self`.
-///
-/// # Safety
-///
-/// `p` points to a constructed scheduler lambda, not used again.
-unsafe fn impl_release_self(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let ctrl: *mut u8 = rd(p, IMPL_SELF + 8);
-        if !ctrl.is_null() {
-            sp_release(ctrl);
-        }
-    }
-}
-
 /// `void run_writes_on_proper_thread()`
 ///
 /// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn run_writes_on_proper_thread(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+/// `this` must be a live `Realm`.
+unsafe fn run_writes_on_proper_thread(this: *mut u8) {
+    // SAFETY: same contract. The function keeps the realm alive.
     unsafe {
-        let s: *mut u8 = rd(this, R_SCHED);
-        let self_sp = db_shared_from_this(this);
-        let impl_ = new_impl(RW_IMPL_SIZE, &raw const realm_rs_sr_rw_vtable, self_sp, this);
-        sched_invoke(s, impl_);
-    }
-}
-
-/// # Safety
-///
-/// `p` points to a constructed `run_writes` lambda, not used again.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_sr_rw_d1(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        wr(p, 0, (&raw const realm_rs_sr_rw_vtable as *const *const u8).add(2));
-        impl_release_self(p);
-    }
-}
-/// # Safety
-///
-/// `p` points to a heap `run_writes` lambda, not used again.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_sr_rw_d0(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        realm_rs_sr_rw_d1(p);
-        operator_delete(p, RW_IMPL_SIZE);
-    }
-}
-/// `self->run_writes();`
-///
-/// # Safety
-///
-/// `p` points to a constructed `run_writes` lambda.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_sr_rw_call(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        run_writes(rd(p, IMPL_SELF));
+        let realm = db_shared_from_this(this);
+        sched_invoke(rd(this, R_SCHED), UniqueFunction::once(move || run_writes(realm.get()))); // Throws
     }
 }
 
 /// `void end_current_write(bool check_pending = true)`
 ///
 /// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn end_current_write(this: *mut u8, check_pending: u32) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+/// `this` must be a live `Realm`.
+unsafe fn end_current_write(this: *mut u8, check_pending: bool) {
+    // SAFETY: same contract. The functions keep the realm alive.
     unsafe {
-        let check_pending = check_pending as u8 != 0;
         let t = tr(this);
         if t.is_null() {
             return;
         }
-        let self_sp = db_shared_from_this(this);
-        struct Uf(*mut u8);
-        impl Drop for Uf {
-            fn drop(&mut self) {
-                // SAFETY: the guard is armed only while it owns what it releases.
-                unsafe { uf_delete(self.0) }
-            }
-        }
-        let mut uf = Uf(new_impl(ECW_IMPL_SIZE, &raw const realm_rs_sr_ecw_vtable, self_sp, this));
-        transaction_async_complete_writes(Transaction::from_ptr(t), &mut *(&raw mut uf.0).cast());
-        drop(uf);
-        if check_pending && commit_q_empty(this) {
-            check_pending_write_requests(this);
-        }
-    }
-}
-
-/// # Safety
-///
-/// `p` points to a constructed `end_current_write` lambda, not used again.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_sr_ecw_d1(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        wr(p, 0, (&raw const realm_rs_sr_ecw_vtable as *const *const u8).add(2));
-        impl_release_self(p);
-    }
-}
-/// # Safety
-///
-/// `p` points to a heap `end_current_write` lambda, not used again.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_sr_ecw_d0(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        realm_rs_sr_ecw_d1(p);
-        operator_delete(p, ECW_IMPL_SIZE);
-    }
-}
-/// `m_scheduler->invoke([self = std::move(self), this]() mutable {...});`
-///
-/// # Safety
-///
-/// `p` points to a constructed `end_current_write` lambda.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_sr_ecw_call(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let this: *mut u8 = rd(p, IMPL_THIS);
-        let s: *mut u8 = rd(this, R_SCHED);
-        let self_sp = SharedPtr(rd(p, IMPL_SELF));
-        wr(p, IMPL_SELF, [null_mut::<u8>(); 2]);
-        let impl_ = new_impl(ECW_IMPL_SIZE, &raw const realm_rs_sr_ecw2_vtable, self_sp, this);
-        sched_invoke(s, impl_);
-    }
-}
-
-/// # Safety
-///
-/// `p` points to a constructed completion lambda, not used again.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_sr_ecw2_d1(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        wr(p, 0, (&raw const realm_rs_sr_ecw2_vtable as *const *const u8).add(2));
-        impl_release_self(p);
-    }
-}
-/// # Safety
-///
-/// `p` points to a heap completion lambda, not used again.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_sr_ecw2_d0(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        realm_rs_sr_ecw2_d1(p);
-        operator_delete(p, ECW_IMPL_SIZE);
-    }
-}
-/// `run_async_completions(); self.reset();`
-///
-/// # Safety
-///
-/// `p` points to a constructed completion lambda.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_sr_ecw2_call(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let this: *mut u8 = rd(p, IMPL_THIS);
-        run_async_completions(this);
-        let ctrl: *mut u8 = rd(p, IMPL_SELF + 8);
-        wr(p, IMPL_SELF, [null_mut::<u8>(); 2]);
-        if !ctrl.is_null() {
-            sp_release(ctrl);
+        let realm = db_shared_from_this(this);
+        let mut when_synchronized = UniqueFunction::once(move || {
+            // This can be another thread. The scheduler must live until the function is there.
+            let scheduler = owned(sp_copy(realm.get().add(R_SCHED)));
+            let complete = UniqueFunction::once(move || run_async_completions(realm.get()));
+            sched_invoke(scheduler.get(), complete); // Throws
+        });
+        transaction_async_complete_writes(Transaction::from_ptr(t), &mut when_synchronized); // Throws
+        drop(when_synchronized);
+        if check_pending && queues(this).commits.borrow().is_empty() {
+            check_pending_write_requests(this); // Throws
         }
     }
 }
@@ -610,7 +219,7 @@ pub unsafe extern "C-unwind" fn run_writes(this: *mut u8) {
 
         let running_writes = CountGuard::new(at(this, R_RUNNING_WRITES));
         let mut run_limit: i32 = 20; // max number of commits without full sync to disk
-        while !write_q_empty(this) && !tr(this).is_null() {
+        while !queues(this).writes.borrow().is_empty() && !tr(this).is_null() {
             // We might have made a sync commit and thereby given up the write lock
             if !Transaction::from_ptr(tr(this)).holds_write_mutex() {
                 return;
@@ -618,53 +227,25 @@ pub unsafe extern "C-unwind" fn run_writes(this: *mut u8) {
 
             do_begin_transaction(this);
 
-            // auto write_desc = std::move(m_async_write_q.front());
-            let front = WRITE_Q.front(write_q(this));
-            let writer: *mut u8 = rd(front, AW_WRITER);
-            let notify_only: u8 = rd(front, AW_NOTIFY_ONLY);
-            let handle: u32 = rd(front, AW_HANDLE);
-            wr(front, AW_WRITER, null_mut::<u8>());
-            struct Writer(*mut u8);
-            impl Drop for Writer {
-                fn drop(&mut self) {
-                    // SAFETY: the guard is armed only while it owns what it releases.
-                    unsafe { uf_delete(self.0) }
-                }
-            }
-            let writer = Writer(writer);
-            WRITE_Q.pop_front(write_q(this));
+            // It must not be in the queue any more when it runs
+            let Some(write) = queues(this).writes.borrow_mut().pop_front() else { break };
 
             // prevent any calls to commit/cancel during a simple notification
-            wr(this, R_NOTIFY_ONLY, notify_only);
+            wr(this, R_NOTIFY_ONLY, write.notify_only);
             wr(this, R_BARRIER, 0u8);
             let prev_version = tr_version(tr(this));
-            let mut rethrow = false;
-            let mut handled = false;
-            catch_std_exception(
-                || {
-                    let call: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vslot(writer.0, UF_CALL));
-                    call(writer.0);
-                },
-                |_| {
+            catch::<StdException>(
+                || (write.writer)(), // Throws
+                |exception| {
                     let t = tr(this);
                     if !t.is_null() {
                         Transaction::from_ptr(t).rollback_and_continue_as_read(); // Throws
                     }
                     wr(this, R_NOTIFY_ONLY, 0u8);
-                    if !rd::<*mut u8>(this, R_EXC_HANDLER).is_null() {
-                        call_async_exception_handler(this, handle);
-                        handled = true;
-                        return;
-                    }
-                    end_current_write(this, 1);
-                    rethrow = true;
-                    cxa_rethrow();
+                    end_current_write(this, true); // Throws
+                    exception.rethrow() // Throws
                 },
             );
-            debug_assert!(!rethrow);
-            if handled {
-                continue;
-            }
 
             // if we've merely delivered a notification, the full transaction will follow later
             // and terminate with a call to async commit or async cancel
@@ -694,24 +275,21 @@ pub unsafe extern "C-unwind" fn run_writes(this: *mut u8) {
             if rd::<u8>(this, R_BARRIER) != 0 {
                 break;
             }
-            drop(writer);
         }
 
-        end_current_write(this, 1);
+        end_current_write(this, true);
         drop(running_writes);
     }
 }
 
-/// `AsyncHandle async_begin_transaction(util::UniqueFunction<void()>&&
-/// the_write_block, bool notify_only = false)`
+/// `async_begin_transaction(the_write_block, notify_only)`: calls `writer` when the realm has the write lock. The result is
+/// a handle to cancel it.
 ///
 /// # Safety
-///
-/// `this` points to a live `Realm`. `the_write_block` points to a live `UniqueFunction`, which is moved from.
-pub unsafe extern "C-unwind" fn async_begin_transaction(this: *mut u8, the_write_block: *mut *mut u8, notify_only: u32) -> u32 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+/// `this` must be a live `Realm`.
+pub(crate) unsafe fn async_begin_transaction(this: *mut u8, writer: Box<dyn Fn()>, notify_only: bool) -> u32 {
+    // SAFETY: same contract.
     unsafe {
-        let notify_only = notify_only as u8;
         check_can_create_write_transaction(this);
         if rd::<usize>(this, R_RUNNING_COMPLETIONS) != 0 {
             throw_wts(b"Can't begin a write transaction from inside a commit completion callback.");
@@ -724,21 +302,7 @@ pub unsafe extern "C-unwind" fn async_begin_transaction(this: *mut u8, the_write
         transaction(this);
         let handle: u32 = rd(this, R_HANDLE);
         wr(this, R_HANDLE, handle.wrapping_add(1));
-        // m_async_write_q.push_back({std::move(the_write_block), notify_only, handle});
-        struct Desc(*mut u8);
-        impl Drop for Desc {
-            fn drop(&mut self) {
-                // SAFETY: the guard is armed only while it owns what it releases.
-                unsafe { uf_delete(self.0) }
-            }
-        }
-        let mut desc = Desc(core::mem::replace(&mut *the_write_block, null_mut()));
-        WRITE_Q.push_back(write_q(this), &mut |p| {
-            wr(p, AW_WRITER, core::mem::replace(&mut desc.0, null_mut()));
-            wr(p, AW_NOTIFY_ONLY, notify_only);
-            wr(p, AW_HANDLE, handle);
-        });
-        drop(desc);
+        queues(this).writes.borrow_mut().push_back(AsyncWrite { writer, notify_only, handle });
 
         if rd::<usize>(this, R_RUNNING_WRITES) == 0
             && !Transaction::from_ptr(tr(this)).is_async()
@@ -750,94 +314,14 @@ pub unsafe extern "C-unwind" fn async_begin_transaction(this: *mut u8, the_write
     }
 }
 
-/// `m_async_commit_q.push_back({std::move(completion), handle})`
+/// `async_commit_transaction(completion, allow_grouping)`: ends the transaction, and calls `when_completed` when the commit
+/// is on the disk. The result is a handle to cancel that call.
 ///
 /// # Safety
-///
-/// `this` points to a live `Realm`. `completion` points to a live `UniqueFunction`, which is moved from.
-unsafe fn commit_q_push_back(this: *mut u8, completion: *mut u8, handle: u32) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+/// `this` must be a live `Realm`.
+pub(crate) unsafe fn async_commit_transaction(this: *mut u8, when_completed: OnCommit, allow_grouping: bool) -> u32 {
+    // SAFETY: same contract.
     unsafe {
-        let end = cq_end(this);
-        let cap: *mut u8 = rd(this, R_CQ + 16);
-        if end != cap {
-            wr(end, AC_WHEN_COMPLETED, completion);
-            wr(end, AC_HANDLE, handle);
-            wr(this, R_CQ + 8, end.add(AC_SIZE));
-            return;
-        }
-        // _M_realloc_insert: the elements are relocated bitwise.
-        struct Pending(*mut u8);
-        impl Drop for Pending {
-            fn drop(&mut self) {
-                // SAFETY: the guard is armed only while it owns what it releases.
-                unsafe { uf_delete(self.0) }
-            }
-        }
-        let pending = Pending(completion);
-        let begin = cq_begin(this);
-        let n = (end as usize - begin as usize) / AC_SIZE;
-        const MAX: usize = usize::MAX / 2 / AC_SIZE;
-        if n == MAX {
-            crate::query_engine::throw_length_error(c"vector::_M_realloc_insert".as_ptr().cast());
-        }
-        let mut new_cap = n + n.max(1);
-        if new_cap < n || new_cap > MAX {
-            new_cap = MAX;
-        }
-        let buf = operator_new(new_cap * AC_SIZE);
-        let pending = core::mem::ManuallyDrop::new(pending);
-        let slot = buf.add(n * AC_SIZE);
-        wr(slot, AC_WHEN_COMPLETED, pending.0);
-        wr(slot, AC_HANDLE, handle);
-        if n != 0 {
-            core::ptr::copy_nonoverlapping(begin, buf, n * AC_SIZE);
-        }
-        if !begin.is_null() {
-            operator_delete(begin, cap as usize - begin as usize);
-        }
-        wr(this, R_CQ, buf);
-        wr(this, R_CQ + 8, slot.add(AC_SIZE));
-        wr(this, R_CQ + 16, buf.add(new_cap * AC_SIZE));
-    }
-}
-
-/// `m_async_commit_q.erase(it)`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`. `it` points to an element of its commit queue.
-unsafe fn commit_q_erase(this: *mut u8, it: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let end = cq_end(this);
-        let mut p = it.add(AC_SIZE);
-        while p != end {
-            let dst = p.sub(AC_SIZE);
-            let v: *mut u8 = rd(p, AC_WHEN_COMPLETED);
-            let old: *mut u8 = rd(dst, AC_WHEN_COMPLETED);
-            wr(p, AC_WHEN_COMPLETED, null_mut::<u8>());
-            wr(dst, AC_WHEN_COMPLETED, v);
-            uf_delete(old);
-            wr(dst, AC_HANDLE, rd::<u32>(p, AC_HANDLE));
-            p = p.add(AC_SIZE);
-        }
-        let last = end.sub(AC_SIZE);
-        wr(this, R_CQ + 8, last);
-        uf_delete(rd(last, AC_WHEN_COMPLETED));
-    }
-}
-
-/// `AsyncHandle async_commit_transaction(util::UniqueFunction<void(std::exception_ptr)>&&
-/// completion = nullptr, bool allow_grouping = false)`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`. `completion` points to a live (possibly empty) `UniqueFunction`, which is moved from.
-pub unsafe extern "C-unwind" fn async_commit_transaction(this: *mut u8, completion: *mut *mut u8, allow_grouping: u32) -> u32 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let allow_grouping = allow_grouping as u8 != 0;
         check_can_create_write_transaction(this);
         if rd::<usize>(this, R_RUNNING_COMPLETIONS) != 0 {
             throw_wts(b"Can't commit a write transaction from inside a commit completion callback.");
@@ -851,7 +335,7 @@ pub unsafe extern "C-unwind" fn async_commit_transaction(this: *mut u8, completi
         // do in-buffer-cache commit_transaction();
         let handle: u32 = rd(this, R_HANDLE);
         wr(this, R_HANDLE, handle.wrapping_add(1));
-        commit_q_push_back(this, core::mem::replace(&mut *completion, null_mut()), handle);
+        queues(this).commits.borrow_mut().push(AsyncCommit { when_completed: Some(when_completed), handle });
         catch_all(
             || coord_commit_write(coord(this), this, false),
             |_| {
@@ -859,16 +343,9 @@ pub unsafe extern "C-unwind" fn async_commit_transaction(this: *mut u8, completi
                 // transaction and remove the completion handler from the queue
                 if is_in_transaction(this) {
                     cancel_transaction(this);
-                    let mut it = cq_begin(this);
-                    let end = cq_end(this);
-                    while it != end && rd::<u32>(it, AC_HANDLE) != handle {
-                        it = it.add(AC_SIZE);
-                    }
-                    if it != end {
-                        commit_q_erase(this, it);
-                    }
+                    queues(this).remove_commit(handle);
                 } else if !tr(this).is_null() {
-                    end_current_write(this, 0);
+                    end_current_write(this, false);
                 }
                 cxa_rethrow();
             },
@@ -885,7 +362,7 @@ pub unsafe extern "C-unwind" fn async_commit_transaction(this: *mut u8, completi
             // releasing any lock and of keeping callbacks coming.
             run_writes(this);
         } else {
-            end_current_write(this, 0);
+            end_current_write(this, false);
         }
         handle
     }
@@ -901,28 +378,7 @@ pub unsafe extern "C-unwind" fn async_cancel_transaction(this: *mut u8, handle: 
     unsafe {
         verify_thread(this);
         verify_open(this);
-        let q = write_q(this);
-        let n = WRITE_Q.size(q);
-        for i in 0..n {
-            if rd::<u32>(WRITE_Q.at(q, i), AW_HANDLE) == handle {
-                WRITE_Q.erase(q, i, aw_move_assign);
-                return true;
-            }
-        }
-        let mut it = cq_begin(this);
-        let end = cq_end(this);
-        while it != end {
-            if rd::<u32>(it, AC_HANDLE) == handle {
-                // Just delete the callback. It is important that we know
-                // that there are still commits pending.
-                let old: *mut u8 = rd(it, AC_WHEN_COMPLETED);
-                wr(it, AC_WHEN_COMPLETED, null_mut::<u8>());
-                uf_delete(old);
-                return true;
-            }
-            it = it.add(AC_SIZE);
-        }
-        false
+        queues(this).cancel(handle)
     }
 }
 
@@ -1031,8 +487,8 @@ pub unsafe extern "C-unwind" fn cancel_transaction(this: *mut u8) {
         Transaction::from_ptr(transaction(this)).rollback_and_continue_as_read(); // Throws
 
         if !tr(this).is_null() && rd::<usize>(this, R_RUNNING_WRITES) == 0 {
-            if write_q_empty(this) {
-                end_current_write(this, 1);
+            if queues(this).writes.borrow().is_empty() {
+                end_current_write(this, true);
             } else {
                 check_pending_write_requests(this);
             }
@@ -1057,16 +513,7 @@ pub unsafe extern "C-unwind" fn do_invalidate(this: *mut u8) {
             }
         }
         sp_reset(this.add(R_TR));
-        WRITE_Q.clear(write_q(this));
-        // m_async_commit_q.clear()
-        let begin = cq_begin(this);
-        let end = cq_end(this);
-        let mut p = begin;
-        while p != end {
-            uf_delete(rd(p, AC_WHEN_COMPLETED));
-            p = p.add(AC_SIZE);
-        }
-        wr(this, R_CQ + 8, begin);
+        queues(this).clear();
     }
 }
 
@@ -1091,27 +538,11 @@ pub unsafe extern "C-unwind" fn notify(this: *mut u8) {
         // strong reference to `this`
         let retain_self = db_shared_from_this(this);
 
-        if !rd::<*mut u8>(this, R_BINDING).is_null() {
-            binding_call(this, BC_BEFORE_NOTIFY);
-            if is_closed(this) || is_in_transaction(this) {
-                return;
-            }
-        }
-
         if !coord_can_advance(coord(this), this) {
             let sending_notifications = CountGuard::new(at(this, R_SENDING));
             coord_process_available_async(coord(this), this);
             drop(sending_notifications);
             return;
-        }
-
-        if !rd::<*mut u8>(this, R_BINDING).is_null() {
-            binding_call(this, BC_CHANGES_AVAILABLE);
-            // changes_available() may have advanced the read version, and if
-            // so we don't need to do anything further
-            if !coord_can_advance(coord(this), this) {
-                return;
-            }
         }
 
         let sending_notifications = CountGuard::new(at(this, R_SENDING));
@@ -1125,14 +556,8 @@ pub unsafe extern "C-unwind" fn notify(this: *mut u8) {
                     super::schema::cache_new_schema(this);
                 }
             } else {
-                let b: *mut u8 = rd(this, R_BINDING);
-                if !b.is_null() {
-                    // m_binding_context->did_change({}, {});
-                    let observers = [null_mut::<u8>(); 3];
-                    let invalidated = [null_mut::<u8>(); 3];
-                    let f: unsafe extern "C-unwind" fn(*mut u8, *const [*mut u8; 3], *const [*mut u8; 3], u32) =
-                        core::mem::transmute(vslot(b, BC_DID_CHANGE));
-                    f(b, &observers, &invalidated, 1);
+                if let Some(context) = binding_context(this) {
+                    context.did_change(None); // Throws
                 }
                 if !is_closed(this) {
                     coord_process_available_async(coord(this), this);
@@ -1187,9 +612,6 @@ pub unsafe extern "C-unwind" fn do_refresh(this: *mut u8) -> bool {
         let retain_self = db_shared_from_this(this);
 
         let sending_notifications = CountGuard::new(at(this, R_SENDING));
-        if !rd::<*mut u8>(this, R_BINDING).is_null() {
-            binding_call(this, BC_BEFORE_NOTIFY);
-        }
         if !tr(this).is_null() {
             let mut result: Option<bool> = None;
             catch_unsupported_schema_change(

@@ -132,8 +132,6 @@ extern "C" {
     static SP_RC_VTABLE: [*const u8; 7];
     #[link_name = "_ZTVSt23_Sp_counted_ptr_inplaceIN5realm5RealmESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
     static SP_REALM_VTABLE: [*const u8; 7];
-    static realm_rs_rc_arw_vtable: [*const u8; 5];
-    static realm_rs_rc_arw2_vtable: [*const u8; 5];
 }
 
 // ---------------------------------------------------------------------------
@@ -334,21 +332,6 @@ unsafe fn weak_assign_this(w: *mut u8, obj: *mut u8, cb: *mut u8) {
             sp_weak_release(old);
         }
         wr(w, 8, cb);
-    }
-}
-
-/// `shared_ptr` move into a local.
-///
-/// # Safety
-///
-/// `p` points to a live `shared_ptr`.
-#[inline]
-unsafe fn sp_take(p: *mut u8) -> Sp {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let s: Sp = rd(p, 0);
-        wr(p, 0, [null_mut::<u8>(); 2]);
-        s
     }
 }
 
@@ -1729,105 +1712,14 @@ pub unsafe extern "C-unwind" fn async_request_write_mutex(this: *mut u8, realm: 
     unsafe {
         let mut tr = SharedPtr::null();
         transaction_ref(&mut tr.0, realm);
-        let lambda = db_shared_from_this(realm.add(R_WEAK));
-        let impl_ = operator_new(ARW_SIZE);
-        wr(impl_, 0, (&raw const realm_rs_rc_arw_vtable).cast::<*const u8>().add(2));
-        wr(impl_, 8, lambda.0);
-        core::mem::forget(lambda);
-        let mut when_acquired = UniqueFunction::from_raw(impl_.cast());
-        db_async_request_write_mutex(database(this), &tr, &mut when_acquired);
+        let realm = db_shared_from_this(realm.add(R_WEAK));
+        // `auto& scheduler = *realm->scheduler(); scheduler.invoke([realm = std::move(realm)] { run_writes(*realm); });`
+        let mut when_acquired = UniqueFunction::once(move || {
+            let scheduler = owned(sp_copy(realm.get().add(R_SCHED)));
+            sched_invoke(scheduler.get(), UniqueFunction::once(move || realm_run_writes(realm.get()))); // Throws
+        });
+        db_async_request_write_mutex(database(this), &tr, &mut when_acquired); // Throws
         drop(when_acquired);
         drop(tr);
-    }
-}
-
-/// The lambdas' `SpecificImpl`: vptr, then the captured `shared_ptr<Realm>`.
-const ARW_SIZE: usize = 0x18;
-
-/// # Safety
-///
-/// `p` points to an `async_request_write_mutex` lambda `SpecificImpl`. Its captured `shared_ptr` is not used again.
-unsafe fn arw_release(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let cb: *mut u8 = rd(p, 16);
-        if !cb.is_null() {
-            sp_release(cb);
-        }
-    }
-}
-
-/// # Safety
-///
-/// `p` points to an `async_request_write_mutex` lambda `SpecificImpl`. It is not used again.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_rc_arw_d1(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        arw_release(p)
-    }
-}
-/// # Safety
-///
-/// `p` points to an `async_request_write_mutex` lambda `SpecificImpl`. It was allocated by `operator new` and is not used again.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_rc_arw_d0(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        arw_release(p);
-        operator_delete(p, ARW_SIZE);
-    }
-}
-/// `auto& scheduler = *realm->scheduler(); scheduler.invoke([realm = std::move(realm)] { ... });`
-///
-/// # Safety
-///
-/// `p` points to an `async_request_write_mutex` lambda `SpecificImpl`. Its captured `Realm` is live.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_rc_arw_call(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let realm: *mut u8 = rd(p, 8);
-        let scheduler = {
-            let s = owned(sp_copy(realm.add(R_SCHED)));
-            s.get()
-        };
-        let inner = operator_new(ARW_SIZE);
-        wr(inner, 0, (&raw const realm_rs_rc_arw2_vtable).cast::<*const u8>().add(2));
-        wr(inner, 8, sp_take(p.add(8)));
-        sched_invoke(scheduler, inner);
-    }
-}
-/// # Safety
-///
-/// `p` points to an `async_request_write_mutex` lambda `SpecificImpl`. It is not used again.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_rc_arw2_d1(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        arw_release(p)
-    }
-}
-/// # Safety
-///
-/// `p` points to an `async_request_write_mutex` lambda `SpecificImpl`. It was allocated by `operator new` and is not used again.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_rc_arw2_d0(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        arw_release(p);
-        operator_delete(p, ARW_SIZE);
-    }
-}
-/// `Realm::Internal::run_writes(*realm);`
-///
-/// # Safety
-///
-/// `p` points to an `async_request_write_mutex` lambda `SpecificImpl`. Its captured `Realm` is live.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_rc_arw2_call(p: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        realm_run_writes(rd(p, 8))
     }
 }

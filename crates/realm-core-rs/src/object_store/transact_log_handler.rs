@@ -7,59 +7,18 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::cell::Cell;
-use core::ptr::NonNull;
+use std::rc::Rc;
 use std::sync::Arc;
 
+use super::binding_context::BindingContext;
 use super::change_info::{TransactLogObserver, TransactionChangeInfo};
 use super::collection_notifier::Notifier;
 use super::unsupported_schema_change::throw_unsupported_schema_change;
-use crate::abi::array::vtable_fn;
 use crate::cxx::OnDrop;
 use crate::db::txn::TransactionRef;
 use crate::db::VersionId;
-use crate::libstdcxx::LocalVec;
 use crate::transact_log::parser::{parse_transact_log, BlockStream, InstructionHandler};
 use crate::transaction::{Stage, Transaction};
-
-/// A `BindingContext`.
-#[derive(Clone, Copy)]
-pub(super) struct BindingContext(NonNull<u8>);
-
-impl BindingContext {
-    /// `None` for null.
-    ///
-    /// # Safety
-    /// `context` must be null or a `BindingContext`, as long as the result is used.
-    pub(super) unsafe fn from_ptr(context: *mut u8) -> Option<Self> {
-        NonNull::new(context).map(BindingContext)
-    }
-
-    fn call(self, slot: usize) {
-        // SAFETY: the callers give the slots of functions without parameters.
-        unsafe { vtable_fn::<unsafe extern "C-unwind" fn(*mut u8)>(self.0.as_ptr(), slot)(self.0.as_ptr()) } // Throws
-    }
-
-    /// `will_send_notifications()`
-    pub(super) fn will_send_notifications(self) {
-        self.call(0x10); // Throws
-    }
-
-    /// `did_send_notifications()`
-    pub(super) fn did_send_notifications(self) {
-        self.call(0x18); // Throws
-    }
-
-    /// `did_change({}, {}, version_changed)`
-    pub(super) fn did_change(self, version_changed: bool) {
-        type Objects = LocalVec<u64>;
-        type DidChange = unsafe extern "C-unwind" fn(*mut u8, *const Objects, *const Objects, bool);
-        let (observers, invalidated) = (Objects::new(), Objects::new());
-        // SAFETY: the slot has this signature. The type of the elements does not matter for empty vectors.
-        unsafe { vtable_fn::<DidChange>(self.0.as_ptr(), 0x40)(self.0.as_ptr(), &observers, &invalidated, version_changed) }
-        // Throws
-    }
-}
 
 /// `RealmCoordinator::package_notifiers`: removes the notifiers that have nothing to deliver for this version or a later
 /// one. The transaction has that version, unless no notifiers are left.
@@ -101,7 +60,6 @@ impl InstructionHandler for Validator {
 struct Packager<'a, 'b> {
     notifiers: &'a mut NotifierPackage<'b>,
     transaction: &'a Transaction,
-    did_parse: &'a Cell<bool>,
 }
 
 impl InstructionHandler for Packager<'_, '_> {
@@ -110,7 +68,6 @@ impl InstructionHandler for Packager<'_, '_> {
     }
 
     fn parse_complete(&mut self) {
-        self.did_parse.set(true);
         self.notifiers.package_and_wait(self.transaction.version_of_latest_snapshot()); // Throws
     }
 }
@@ -135,66 +92,48 @@ impl Step {
 }
 
 fn advance_with_notifications(
-    context: Option<BindingContext>,
+    context: Option<Rc<BindingContext>>,
     transaction: &Transaction,
     step: Step,
     mut notifiers: NotifierPackage<'_>,
 ) {
-    let old_version = transaction.version_id();
     if notifiers.notifiers.is_empty() || notifiers.pin.is_some() {
         let version = notifiers.pin.as_ref().map_or(VersionId::LATEST, |pin| pin.version_id());
+        let old_version = transaction.version();
         step.run(transaction, version, &mut Validator); // Throws
-        if let Some(context) = context.filter(|_| old_version.version != transaction.version()) {
-            context.did_change(true); // Throws
+        if let Some(context) = context.filter(|_| old_version != transaction.version()) {
+            context.did_change(Some(transaction.version())); // Throws
         }
-        // Each of these places where we call back to the user could close the Realm. Just return early if that happens.
-        let is_closed = || transaction.stage() == Stage::Ready;
-        if is_closed() {
-            return;
-        }
-        if let Some(context) = context {
-            context.will_send_notifications(); // Throws
-        }
-        if is_closed() {
-            return;
-        }
-        notifiers.after_advance(); // Throws
-        if let Some(context) = context.filter(|_| !is_closed()) {
-            context.did_send_notifications(); // Throws
+        // The user can close the realm in each callback.
+        if transaction.stage() != Stage::Ready {
+            notifiers.after_advance(); // Throws
         }
         return;
     }
 
     // Advancing to the latest version with notifiers requires that we have a point where we know what version we're going
     // to before we actually advance to that version
-    if let Some(context) = context {
-        context.will_send_notifications(); // Throws
-    }
     {
-        let did_parse = Cell::new(false);
         let _did_change = OnDrop::new(|| {
             if let Some(context) = context {
-                context.did_change(did_parse.get() && old_version != transaction.version_id());
+                context.did_change(Some(transaction.version()));
             }
         });
-        let mut packager = Packager { notifiers: &mut notifiers, transaction, did_parse: &did_parse };
+        let mut packager = Packager { notifiers: &mut notifiers, transaction };
         step.run(transaction, VersionId::LATEST, &mut packager); // Throws
     }
     // Without changes nothing was parsed, so the notifiers are not packaged yet.
     notifiers.package_and_wait(transaction.version()); // Throws
     notifiers.after_advance(); // Throws
-    if let Some(context) = context {
-        context.did_send_notifications(); // Throws
-    }
 }
 
 /// `advance(transaction, context, notifiers)`: advances a read transaction, and calls the notifiers.
-pub(super) fn advance(transaction: &Transaction, context: Option<BindingContext>, notifiers: NotifierPackage<'_>) {
+pub(super) fn advance(transaction: &Transaction, context: Option<Rc<BindingContext>>, notifiers: NotifierPackage<'_>) {
     advance_with_notifications(context, transaction, Step::AdvanceRead, notifiers); // Throws
 }
 
 /// `begin(transaction, context, notifiers)`: starts to write, and calls the notifiers.
-pub(super) fn begin(transaction: &Transaction, context: Option<BindingContext>, notifiers: NotifierPackage<'_>) {
+pub(super) fn begin(transaction: &Transaction, context: Option<Rc<BindingContext>>, notifiers: NotifierPackage<'_>) {
     advance_with_notifications(context, transaction, Step::PromoteToWrite, notifiers); // Throws
 }
 

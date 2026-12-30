@@ -17,35 +17,7 @@ use crate::object_store::schema::{SchemaChange, SubsetMode};
 use crate::throw::{throw_format, Class};
 use crate::transaction::Transaction;
 
-core::arch::global_asm!(
-    r#"
-
-    .section .rodata.realm_rs_sr_names,"a"
-    .p2align 4
-realm_rs_sr_sch_impl_ts:
-    .asciz "*N5realm4util14UniqueFunctionIFvvEE12SpecificImplIZNS_5Realm25add_schema_change_handlerEvEUlvE_EE"
-
-    .section .data.rel.ro.realm_rs_sr_schema_rtti,"aw"
-    .p2align 3
-realm_rs_sr_sch_impl_ti:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad realm_rs_sr_sch_impl_ts
-    .quad _ZTIN5realm4util14UniqueFunctionIFvvEE4ImplE
-    .globl realm_rs_sr_sch_impl_vtable
-    .hidden realm_rs_sr_sch_impl_vtable
-realm_rs_sr_sch_impl_vtable:
-    .quad 0
-    .quad realm_rs_sr_sch_impl_ti
-    .quad realm_rs_sr_sch_impl_d1
-    .quad realm_rs_sr_sch_impl_d0
-    .quad realm_rs_sr_sch_impl_call
-    .text
-"#,
-    options(att_syntax)
-);
-
 extern "C" {
-    static realm_rs_sr_sch_impl_vtable: [*const u8; 5];
     #[link_name = "_ZTVSt23_Sp_counted_ptr_inplaceIN5realm5RealmESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
     static SP_INPLACE_REALM_VTABLE: [*const u8; 0];
 }
@@ -86,10 +58,8 @@ unsafe fn compare<'a>(this: *const u8, from: &'a Schema, target: &'a Schema, inc
 unsafe fn notify_schema_changed(this: *mut u8) {
     // SAFETY: same contract. The slot of the binding context has this signature.
     unsafe {
-        let b: *mut u8 = rd(this, R_BINDING);
-        if !b.is_null() {
-            let f: unsafe extern "C-unwind" fn(*mut u8, *const Schema) = core::mem::transmute(vslot(b, BC_SCHEMA_DID_CHANGE));
-            f(b, schema_ptr(this));
+        if let Some(context) = binding_context(this) {
+            context.schema_did_change(&*schema_ptr(this)); // Throws
         }
     }
 }
@@ -480,61 +450,27 @@ pub(crate) unsafe fn rename_property(this: *mut u8, target: &mut Schema, class: 
 
 // --- the schema change notification handler ------------------------------------
 
-/// `sizeof(SpecificImpl<lambda>)`: vptr + `Realm* this`.
-const SCH_IMPL_SIZE: usize = 0x10;
-
-/// `void add_schema_change_handler()`
+/// `add_schema_change_handler()`
 ///
 /// # Safety
-///
-/// `this` points to a live `Realm`.
-pub unsafe extern "C-unwind" fn add_schema_change_handler(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+/// `this` must be a live `Realm` with a transaction, which does not outlive it.
+pub(super) unsafe fn add_schema_change_handler(this: *mut u8) {
+    // SAFETY: same contract. The function belongs to the transaction.
     unsafe {
         if immutable(this) {
             return;
         }
-        let t = tr(this);
-        let p = operator_new(SCH_IMPL_SIZE);
-        wr(p, 0, (&raw const realm_rs_sr_sch_impl_vtable as *const *const u8).add(2));
-        wr(p, 8, this);
-        // m_transaction->set_schema_change_notification_handler(...)
-        let old: *mut u8 = rd(t, T_SCHEMA_HANDLER);
-        wr(t, T_SCHEMA_HANDLER, p);
-        uf_delete(old);
+        *at::<UniqueFunction>(tr(this), T_SCHEMA_HANDLER) = UniqueFunction::new(move || on_schema_change(this));
     }
 }
 
-/// # Safety
-///
-/// `this` points to the live handler implementation, not used again.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_sr_sch_impl_d1(this: *mut u8) {
-    // SAFETY: the caller guarantees `this`.
-    unsafe {
-        wr(this, 0, (&raw const realm_rs_sr_sch_impl_vtable as *const *const u8).add(2));
-    }
-}
-/// # Safety
-///
-/// `this` points to the live heap handler implementation, not used again.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_sr_sch_impl_d0(this: *mut u8) {
-    // SAFETY: the caller guarantees `this`.
-    unsafe {
-        operator_delete(this, SCH_IMPL_SIZE);
-    }
-}
-/// The handler: re-read the schema from the group.
+/// Reads the schema again when the transaction advances to a version with another one.
 ///
 /// # Safety
-///
-/// `impl_` points to the live handler implementation, whose realm is live.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_sr_sch_impl_call(impl_: *mut u8) {
-    // SAFETY: the caller guarantees `impl_`.
+/// `this` must be a live `Realm`.
+unsafe fn on_schema_change(this: *mut u8) {
+    // SAFETY: same contract.
     unsafe {
-        let this: *mut u8 = rd(impl_, 8);
         let new_schema = os::schema_from_group(group(this));
         wr(this, R_SCHEMA_VERSION, os::schema_version(group(this)));
         let schema = &mut *schema_ptr(this);
@@ -544,7 +480,7 @@ pub unsafe extern "C-unwind" fn realm_rs_sr_sch_impl_call(impl_: *mut u8) {
             schema.copy_keys_from(&new_schema, subset(this));
         }
         *new_schema_ptr(this) = Some(new_schema);
-        notify_schema_changed(this);
+        notify_schema_changed(this); // Throws
     }
 }
 

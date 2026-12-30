@@ -11,6 +11,7 @@ pub mod scheduler;
 pub mod collection;
 pub mod set;
 pub mod list;
+mod handle;
 pub mod handles;
 pub mod dictionary;
 pub mod object;

@@ -1,5 +1,6 @@
 //! Ports of `upstream/src/realm/object-store/`.
 
+pub(crate) mod binding_context;
 pub(crate) mod change_info;
 pub mod class;
 pub mod collection_change_builder;
@@ -22,7 +23,6 @@ pub mod results_notifier;
 pub mod set;
 pub mod collection_notifier;
 pub mod deep_change_checker;
-mod deque;
 #[allow(clippy::module_inception)]
 pub mod object_store;
 pub mod weak_realm_notifier;

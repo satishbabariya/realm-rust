@@ -1,17 +1,19 @@
 //! The part of `RealmCoordinator` that has the notifiers of all realms of a file: it runs them on its worker thread, and
 //! advances the realms to the version for which they have results.
 
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use super::{
-    current_transaction_version, database, is_closed, shared_from_this, transaction_ref, vlen, wrn_notify, Db,
-    Guard, OptVersionId, VersionId, CO_NOTIFIERS, CO_REALM_MUTEX, CO_WRN, R_BINDING, WRN_SIZE,
+    binding_context, current_transaction_version, database, is_closed, shared_from_this, transaction_ref, vlen, wrn_notify, Db,
+    Guard, OptVersionId, VersionId, CO_NOTIFIERS, CO_REALM_MUTEX, CO_WRN, WRN_SIZE,
 };
 use crate::db::db_get_version_of_latest_snapshot;
 use crate::db::txn::TransactionRef;
+use crate::object_store::binding_context::BindingContext;
 use crate::object_store::change_info::TransactionChangeInfo;
 use crate::object_store::collection_notifier::{lock, Notifier};
-use crate::object_store::transact_log_handler::{self as transact_log, BindingContext, NotifierPackage};
+use crate::object_store::transact_log_handler::{self as transact_log, NotifierPackage};
 use crate::query::inline::rd;
 use crate::shared_ptr::SharedPtr;
 use crate::transaction::commit_and_continue_as_read;
@@ -106,28 +108,11 @@ impl<'a> Realm<'a> {
         unsafe { is_closed(self.0) }
     }
 
-    fn context(self) -> Option<BindingContext> {
-        // SAFETY: this is a realm, which has null or a context.
-        unsafe { BindingContext::from_ptr(rd(self.0, R_BINDING)) }
+    fn context(self) -> Option<Rc<BindingContext>> {
+        // SAFETY: this is a realm.
+        unsafe { binding_context(self.0) }
     }
 
-    /// Calls the notifiers when the realm is at their version already.
-    fn deliver(self, notifiers: &[Arc<Notifier>]) {
-        // Each call back to the user can close the realm.
-        if let Some(context) = self.context() {
-            context.will_send_notifications(); // Throws
-        }
-        if self.is_closed() {
-            return;
-        }
-        notifiers.iter().for_each(|notifier| notifier.after_advance()); // Throws
-        if self.is_closed() {
-            return;
-        }
-        if let Some(context) = self.context() {
-            context.did_send_notifications(); // Throws
-        }
-    }
 }
 
 /// A `RealmCoordinator` with a database.
@@ -285,7 +270,7 @@ impl Coordinator<'_> {
         // before the one of this Realm, we have to wait for them.
         let Some(handover) = handover.filter(|handover| handover.version() >= current_version) else { return };
         if handover.version() == current_version {
-            realm.deliver(&notifiers); // Throws
+            notifiers.iter().for_each(|notifier| notifier.after_advance()); // Throws
             return;
         }
         // We have notifiers for a newer version, so advance to that
@@ -325,7 +310,7 @@ impl Coordinator<'_> {
         drop(state);
         // No version to advance to, so just deliver the notifications.
         if !notifiers.is_empty() {
-            realm.deliver(&notifiers); // Throws
+            notifiers.iter().for_each(|notifier| notifier.after_advance()); // Throws
         }
     }
 
@@ -345,7 +330,7 @@ impl Coordinator<'_> {
             }
         }
         if let Some(context) = realm.context() {
-            context.did_change(true); // Throws
+            context.did_change(realm.version()); // Throws
         }
     }
 }

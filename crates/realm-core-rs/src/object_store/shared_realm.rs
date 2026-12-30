@@ -43,13 +43,17 @@ pub(crate) use key_path::create_key_path_array;
 mod schema;
 pub(crate) use schema::{rename_property, update_schema};
 pub(crate) mod writes;
+use writes::AsyncQueues;
 
 pub use crate::types::StringData;
 use crate::cxx::{noexcept, operator_delete, operator_new, PendingException};
 use crate::db::{db_shared_from_this, p_uint, sp_add_ref, sp_release, LocalString, Printable, SharedPtr};
+use crate::unique_function::UniqueFunction;
 use core::ptr::null_mut;
+use std::rc::Rc;
 use crate::db::{db_get_number_of_versions, db_get_version_of_latest_snapshot};
 use crate::file::file_exists;
+use crate::object_store::binding_context::BindingContext;
 use crate::object_store::scheduler::scheduler_make_default;
 use crate::object_store::schema::{Schema, SubsetMode};
 use crate::object_store::shared_realm::coordinator::{
@@ -100,15 +104,13 @@ const R_SCHEMA_TV: usize = 0x1e8;
 const R_DYNAMIC: usize = 0x1f0;
 const R_SENDING: usize = 0x1f8;
 const R_IN_MIGRATION: usize = 0x200;
-const R_WQ: usize = 0x208;
-const R_CQ: usize = 0x258;
+const R_QUEUES: usize = 0x208;
 const R_HANDLE: usize = 0x270;
 const R_RUNNING_WRITES: usize = 0x278;
 const R_NOTIFY_ONLY: usize = 0x280;
 const R_RUNNING_COMPLETIONS: usize = 0x288;
 const R_BARRIER: usize = 0x290;
-const R_EXC_HANDLER: usize = 0x298;
-pub(crate) const R_BINDING: usize = 0x2a0;
+const R_BINDING: usize = 0x2a0;
 const REALM_SIZE: usize = 0x2a8;
 const _: () = assert!(R_BINDING + 8 == REALM_SIZE && R_CONFIG + CONFIG_SIZE == R_FROZEN);
 
@@ -148,12 +150,6 @@ const _: () = assert!(
 const CO_DB: usize = 0x160;
 const CO_AUDIT: usize = 0x2c8;
 
-/// `BindingContext` vtable slots (byte offsets from the address point).
-const BC_D0: usize = 0x08;
-const BC_BEFORE_NOTIFY: usize = 0x20;
-const BC_CHANGES_AVAILABLE: usize = 0x28;
-const BC_DID_CHANGE: usize = 0x40;
-const BC_SCHEMA_DID_CHANGE: usize = 0x48;
 /// `util::Scheduler` vtable slots.
 const SCHED_INVOKE: usize = 0x10;
 const SCHED_IS_ON_THREAD: usize = 0x18;
@@ -161,10 +157,6 @@ const SCHED_CAN_INVOKE: usize = 0x28;
 /// `AuditInterface` vtable slots.
 const AUDIT_PREPARE_FOR_WRITE: usize = 0x20;
 const AUDIT_RECORD_WRITE: usize = 0x28;
-/// `UniqueFunction::Impl` vtable slots: deleting destructor, `call`.
-const UF_D0: usize = 0x08;
-const UF_CALL: usize = 0x10;
-
 type Sp = [*mut u8; 2];
 
 const _: () = assert!(core::mem::size_of::<StringData>() == 16);
@@ -417,39 +409,15 @@ unsafe fn sched_can_invoke(s: *mut u8) -> bool {
         f(s)
     }
 }
-/// `m_scheduler->invoke(std::move(uf))`, then `~UniqueFunction`.
+/// `m_scheduler->invoke(function)`
 ///
 /// # Safety
-///
-/// `s` points to a live `util::Scheduler`. `impl_` is null or a `UniqueFunction` callable it takes over.
-unsafe fn sched_invoke(s: *mut u8, impl_: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+/// `s` must be a live `util::Scheduler`.
+unsafe fn sched_invoke(s: *mut u8, mut function: UniqueFunction) {
+    // SAFETY: same contract. The slot has this signature.
     unsafe {
-        struct Uf(*mut u8);
-        impl Drop for Uf {
-            fn drop(&mut self) {
-                // SAFETY: the guard is armed only while it owns what it releases.
-                unsafe { uf_delete(self.0) }
-            }
-        }
-        let mut uf = Uf(impl_);
-        let f: unsafe extern "C-unwind" fn(*mut u8, *mut *mut u8) = core::mem::transmute(vslot(s, SCHED_INVOKE));
-        f(s, &mut uf.0);
-    }
-}
-/// `~UniqueFunction()`: the callable's deleting destructor.
-///
-/// # Safety
-///
-/// `impl_` is null or a `UniqueFunction` callable, not used again.
-#[inline]
-unsafe fn uf_delete(impl_: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if !impl_.is_null() {
-            let d0: unsafe extern "C" fn(*mut u8) = core::mem::transmute(vslot(impl_, UF_D0));
-            d0(impl_);
-        }
+        let f: unsafe extern "C-unwind" fn(*mut u8, &mut UniqueFunction) = core::mem::transmute(vslot(s, SCHED_INVOKE));
+        f(s, &mut function); // Throws
     }
 }
 
@@ -504,19 +472,43 @@ fn owned(s: Sp) -> SharedPtr {
     SharedPtr(s)
 }
 
-/// `m_binding_context` virtual call with no arguments.
+/// `m_binding_context`, which is an ordinary Rust value in the memory of a C++ class.
 ///
 /// # Safety
-///
-/// `r` points to a live `Realm`. Its binding context is set and has a no-argument virtual at byte offset `slot`.
-unsafe fn binding_call(r: *mut u8, slot: usize) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let b: *mut u8 = rd(r, R_BINDING);
-        let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vslot(b, slot));
-        f(b)
-    }
+/// `realm` must be storage for a `Realm`.
+unsafe fn binding_ptr(realm: *const u8) -> *mut Option<Rc<BindingContext>> {
+    // SAFETY: same contract.
+    unsafe { at(realm, R_BINDING) }
 }
+const _: () = assert!(size_of::<Option<Rc<BindingContext>>>() == REALM_SIZE - R_BINDING);
+
+/// The callbacks of a realm, if it ever had any.
+///
+/// # Safety
+/// `realm` must be a live `Realm`.
+pub(crate) unsafe fn binding_context(realm: *const u8) -> Option<Rc<BindingContext>> {
+    // SAFETY: same contract.
+    unsafe { (*binding_ptr(realm)).clone() }
+}
+
+/// The callbacks of a realm, to add one.
+///
+/// # Safety
+/// `realm` must be a live `Realm`.
+pub(crate) unsafe fn binding_context_or_new(realm: *mut u8) -> Rc<BindingContext> {
+    // SAFETY: same contract.
+    unsafe { (*binding_ptr(realm)).get_or_insert_default().clone() }
+}
+
+/// `m_async_write_q` and `m_async_commit_q`, which are an ordinary Rust value in the memory of a C++ class.
+///
+/// # Safety
+/// `realm` must be storage for a `Realm`.
+unsafe fn queues_ptr(realm: *const u8) -> *mut AsyncQueues {
+    // SAFETY: same contract.
+    unsafe { at(realm, R_QUEUES) }
+}
+const _: () = assert!(size_of::<AsyncQueues>() <= R_HANDLE - R_QUEUES);
 
 /// `std::string` view of a member.
 ///
@@ -775,34 +767,13 @@ unsafe fn realm_c2(this: *mut u8, config: RealmConfig, version: OptVersionId, co
         wr(this, R_DYNAMIC, 1u8);
         wr(this, R_SENDING, 0usize);
         wr(this, R_IN_MIGRATION, 0u8);
-        {
-            // If the queue's allocation throws, unwind the members built before it.
-            struct Early(*mut u8);
-            impl Drop for Early {
-                fn drop(&mut self) {
-                    // SAFETY: the guard is armed only while it owns what it releases.
-                    unsafe {
-                        schema_ptr(self.0).drop_in_place();
-                        let cb: *mut u8 = rd(self.0, R_SCHED + 8);
-                        if !cb.is_null() {
-                            sp_release(cb);
-                        }
-                        config_ptr(self.0).drop_in_place();
-                    }
-                }
-            }
-            let early = Early(this);
-            writes::deque_init(this.add(R_WQ));
-            core::mem::forget(early);
-        }
-        wr(this, R_CQ, [0u64; 3]);
+        queues_ptr(this).write(AsyncQueues::default());
         wr(this, R_HANDLE, 0u32);
         wr(this, R_RUNNING_WRITES, 0usize);
         wr(this, R_NOTIFY_ONLY, 0u8);
         wr(this, R_RUNNING_COMPLETIONS, 0usize);
         wr(this, R_BARRIER, 0u8);
-        wr(this, R_EXC_HANDLER, 0usize);
-        wr(this, R_BINDING, 0usize);
+        binding_ptr(this).write(None);
 
         // If reading the schema throws, unwinding destroys the members built so far.
         struct Unwind(*mut u8);
@@ -885,14 +856,8 @@ pub unsafe extern "C-unwind" fn realm_d1(this: *mut u8) {
 unsafe fn destroy_members(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let b: *mut u8 = rd(this, R_BINDING);
-        if !b.is_null() {
-            let d0: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vslot(b, BC_D0));
-            d0(b);
-        }
-        uf_delete(rd(this, R_EXC_HANDLER));
-        writes::commit_q_destroy(this.add(R_CQ));
-        writes::deque_destroy(this.add(R_WQ));
+        binding_ptr(this).drop_in_place();
+        queues_ptr(this).drop_in_place();
         new_schema_ptr(this).drop_in_place();
         schema_ptr(this).drop_in_place();
         for off in [R_TR, R_SCHED] {
@@ -1359,13 +1324,8 @@ pub unsafe extern "C-unwind" fn close(this: *mut u8) {
             coord_unregister_realm(coord(this), this);
         }
         writes::do_invalidate(this);
-        // m_binding_context = nullptr;
-        let b: *mut u8 = rd(this, R_BINDING);
-        wr(this, R_BINDING, 0usize);
-        if !b.is_null() {
-            let d0: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vslot(b, BC_D0));
-            d0(b);
-        }
+        // The destructors of the callbacks call the user, so the realm must not have them any more then.
+        drop((*binding_ptr(this)).take());
         sp_reset(this.add(R_COORD));
         sp_reset(this.add(R_SCHED));
         *config_ptr(this) = RealmConfig::default();

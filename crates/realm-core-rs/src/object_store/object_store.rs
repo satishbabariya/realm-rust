@@ -19,6 +19,8 @@ use crate::error_codes::code;
 use crate::group::throw_no_such_table;
 use crate::group::Group;
 use crate::libstdcxx::StdVec;
+use crate::logger::Logger;
+use crate::shared_ptr::SharedPtr;
 use crate::table::columns::{add_column as table_add_column, add_link_column, get_opposite_table_key, remove_column, rename_column};
 use crate::table::index::{add_search_index, remove_search_index, search_index_type};
 use crate::table::misc::set_table_type;
@@ -508,22 +510,29 @@ fn apply_post_migration_changes(
 }
 
 /// Logs how long the migration took when it goes out of scope.
-struct MigrationTimer<'a> {
-    transaction: &'a Transaction,
+struct MigrationTimer {
+    logger: MigrationLogger,
     start: Instant,
     changes: usize,
 }
 
-impl Drop for MigrationTimer<'_> {
+impl Drop for MigrationTimer {
     fn drop(&mut self) {
         let values = [p_int(self.start.elapsed().as_micros() as i64), p_uint(self.changes as u64)];
-        log(self.transaction, c"Migration did run in %1 us (%2 changes)", &values);
+        self.logger.log(c"Migration did run in %1 us (%2 changes)", &values);
     }
 }
 
-fn log(transaction: &Transaction, format: &CStr, values: &[crate::types::Printable]) {
-    if let Some(logger) = transaction.db().logger() {
-        logger.log_format(logger.category(), LEVEL_DEBUG, format, values);
+/// The logger of the database, which can be null. It has its own reference, because the user can close the realm in the
+/// migration function.
+struct MigrationLogger(SharedPtr);
+
+impl MigrationLogger {
+    fn log(&self, format: &CStr, values: &[crate::types::Printable]) {
+        // SAFETY: the pointer is null or has a logger.
+        if let Some(logger) = unsafe { self.0.get().cast::<Logger>().as_ref() } {
+            logger.log_format(logger.category(), LEVEL_DEBUG, format, values);
+        }
     }
 }
 
@@ -544,13 +553,14 @@ pub(super) fn apply_schema_changes(transaction: &Transaction, target: &mut Schem
     let Migration { from_version, to_version, mode, handle_backlinks, function } = migration;
     let mode_name = p_bytes(MODE_NAMES.get(usize::from(mode)).copied().unwrap_or_default());
     let start = Instant::now();
+    let logger = MigrationLogger(transaction.db().shared_logger());
     if from_version == NOT_VERSIONED {
-        log(transaction, c"Creating schema version %1 in mode '%2'", &[p_uint(to_version), mode_name]);
+        logger.log(c"Creating schema version %1 in mode '%2'", &[p_uint(to_version), mode_name]);
     } else {
         let values = [p_uint(from_version), p_uint(to_version), mode_name];
-        log(transaction, c"Migrating from schema version %1 to %2 in mode '%3'", &values);
+        logger.log(c"Migrating from schema version %1 to %2 in mode '%3'", &values);
     }
-    let _timer = MigrationTimer { transaction, start, changes: changes.len() };
+    let timer = MigrationTimer { logger, start, changes: changes.len() };
 
     let group = transaction.group();
     create_metadata_table(group); // Throws
@@ -572,10 +582,10 @@ pub(super) fn apply_schema_changes(transaction: &Transaction, target: &mut Schem
     }
 
     let run = |function: &mut dyn FnMut(&mut Schema), target: &mut Schema| {
-        log(transaction, c"Calling migration function", &[]);
+        timer.logger.log(c"Calling migration function", &[]);
         let start = Instant::now();
         function(target); // Throws
-        log(transaction, c"Migration function did run in %1 us", &[p_int(start.elapsed().as_micros() as i64)]);
+        timer.logger.log(c"Migration function did run in %1 us", &[p_int(start.elapsed().as_micros() as i64)]);
     };
 
     if mode == MODE_MANUAL {

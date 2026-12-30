@@ -7393,3 +7393,18 @@ both without unsafe code). `object_store/object_store.rs` reads and changes a fi
   address, also if two functions share it.
 - The options that the C API cannot set are gone: sync, audit, a realm in a buffer, `clear_on_invalid_file`.
 - The config of a new realm is copied, because the C API can open several realms with one config.
+
+## The callbacks and the queues of a realm as ordinary Rust types (milestone 3)
+
+`object_store/binding_context.rs` has the callbacks of a realm, and `callback_registry.rs` their order and tokens.
+`AsyncQueues` (`shared_realm/writes.rs`) has the asynchronous writes and commits. What to know:
+
+- C++ drops the callbacks of a closed realm from the last to the first, and the user sees that order when `userdata` is freed.
+- A callback can add and remove callbacks. New ones run in the same round, as in C++. The registry is never borrowed
+  while the user's code runs, which also holds for the function that frees `userdata`.
+- `BindingContext` has only what the C API uses. Its other functions do nothing there, so nothing calls them any more.
+- A callback token has a weak pointer to its realm. In C++ it has the address of the `realm_t`, so releasing that first
+  was a use after free.
+- If a realm without a read transaction is notified, C++ reads through a null pointer to find its version. Here it has none,
+  so callbacks for a refresh wait.
+- `UniqueFunction::new` and `UniqueFunction::once` make a C++ function object from a closure. No vtables by hand any more.

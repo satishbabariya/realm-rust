@@ -168,6 +168,10 @@ extern "C-unwind" {
     fn std_current_exception(ret: *mut *mut u8) -> *mut *mut u8;
     #[link_name = "_ZNSt15__exception_ptr13exception_ptr10_M_releaseEv"]
     fn exception_ptr_release(this: *mut *mut u8);
+    #[link_name = "_ZNSt15__exception_ptr13exception_ptr9_M_addrefEv"]
+    fn exception_ptr_add_ref(this: *mut *mut u8);
+    #[link_name = "_ZSt17rethrow_exceptionNSt15__exception_ptr13exception_ptrE"]
+    fn std_rethrow_exception(exception: *mut *mut u8) -> !;
 }
 
 impl ExceptionPtr {
@@ -181,9 +185,27 @@ impl ExceptionPtr {
         current
     }
 
-    /// The pointer, whose reference to the exception is now the caller's.
-    pub(crate) fn into_raw(self) -> *mut u8 {
-        core::mem::ManuallyDrop::new(self).0
+    pub(crate) fn is_null(&self) -> bool {
+        self.0.is_null()
+    }
+
+    /// `std::rethrow_exception(this)`. This must not be null.
+    pub(crate) fn rethrow(&self) -> ! {
+        assert!(!self.0.is_null());
+        let mut exception = self.clone();
+        // SAFETY: the pointer has an exception. It is dropped when the stack unwinds.
+        unsafe { std_rethrow_exception(&mut exception.0) } // Throws
+    }
+}
+
+impl Clone for ExceptionPtr {
+    fn clone(&self) -> Self {
+        let mut clone = ExceptionPtr(self.0);
+        if !clone.0.is_null() {
+            // SAFETY: `self` keeps the exception alive.
+            unsafe { exception_ptr_add_ref(&mut clone.0) }
+        }
+        clone
     }
 }
 

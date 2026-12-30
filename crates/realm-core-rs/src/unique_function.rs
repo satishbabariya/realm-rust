@@ -3,6 +3,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use core::cell::Cell;
 use core::ptr::null_mut;
 
 /// The vtable of `UniqueFunction<void()>::Impl`, from its address point.
@@ -30,6 +31,38 @@ impl Impl {
     }
 }
 
+/// What [`UniqueFunction::new`] makes: the base, and the closure to call.
+#[repr(C)]
+struct Closure<F> {
+    base: Impl,
+    function: F,
+}
+
+impl<F: Fn() + 'static> Closure<F> {
+    const VTABLE: ImplVtable = ImplVtable { destroy: Self::destroy, delete: Self::delete, call: Self::call };
+
+    /// # Safety
+    /// `this` must be a `Closure<F>`, which is not used again.
+    unsafe extern "C-unwind" fn destroy(this: *mut Impl) {
+        // SAFETY: same contract.
+        unsafe { this.cast::<Self>().drop_in_place() }
+    }
+
+    /// # Safety
+    /// `this` must be a `Closure<F>` from a `Box`, which is not used again.
+    unsafe extern "C-unwind" fn delete(this: *mut Impl) {
+        // SAFETY: same contract.
+        drop(unsafe { Box::from_raw(this.cast::<Self>()) });
+    }
+
+    /// # Safety
+    /// `this` must be a `Closure<F>`.
+    unsafe extern "C-unwind" fn call(this: *mut Impl) {
+        // SAFETY: same contract.
+        unsafe { ((*this.cast::<Self>()).function)() } // Throws
+    }
+}
+
 /// `util::UniqueFunction<void()>`.
 #[repr(transparent)]
 pub(crate) struct UniqueFunction(*mut Impl);
@@ -38,6 +71,21 @@ pub(crate) struct UniqueFunction(*mut Impl);
 unsafe impl crate::libstdcxx::Movable for UniqueFunction {}
 
 impl UniqueFunction {
+    pub(crate) fn new<F: Fn() + 'static>(function: F) -> Self {
+        let base = Impl { vtable: const { &Closure::<F>::VTABLE } };
+        UniqueFunction(Box::into_raw(Box::new(Closure { base, function })).cast())
+    }
+
+    /// A function that can be called once only: other calls do nothing.
+    pub(crate) fn once(function: impl FnOnce() + 'static) -> Self {
+        let function = Cell::new(Some(function));
+        Self::new(move || {
+            if let Some(function) = function.take() {
+                function() // Throws
+            }
+        })
+    }
+
     /// # Safety
     /// `object` must be null or a new object from `operator new`, which this owns now.
     pub(crate) unsafe fn from_raw(object: *mut Impl) -> Self {
