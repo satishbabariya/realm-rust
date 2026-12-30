@@ -9,7 +9,7 @@ use core::ffi::{c_char, c_void};
 use core::mem::MaybeUninit;
 use core::ptr::null;
 
-use super::handle::{handle_clone, handle_content, handle_equals, Handle};
+use super::handle::{AnyHandle, Content, Handle, OwnedHandle};
 use super::{user_code, wrap_err};
 use crate::error::{Class, Error};
 use crate::error_codes::error_categories;
@@ -70,7 +70,15 @@ impl StoredError {
 /// `realm_async_error_t`
 type AsyncErrorHandle = Handle<StoredError>;
 
-handle_content!(StoredError, b"17realm_async_error\0", handle_clone::<StoredError>, handle_equals::<StoredError>);
+impl Content for StoredError {
+    fn clone_handle(&self) -> OwnedHandle {
+        Handle::new(self.clone()).into()
+    }
+
+    fn is_same_as(&self, other: AnyHandle) -> bool {
+        other.get().is_some_and(|other: &Self| self == other)
+    }
+}
 
 /// `ErrorStorage`: what a thread keeps.
 #[derive(Default)]
@@ -119,7 +127,7 @@ pub extern "C" fn realm_clear_last_error() -> bool {
 /// `realm_async_error_t* realm_get_last_error_as_async_error()`: null if there is no error.
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_get_last_error_as_async_error() -> Option<Box<AsyncErrorHandle>> {
-    STORAGE.with(|storage| storage.is_set.get().then(|| Box::new(Handle::new(storage.error.borrow().clone()))))
+    STORAGE.with(|storage| storage.is_set.get().then(|| Handle::new(storage.error.borrow().clone())))
 }
 
 /// `bool realm_get_async_error(const realm_async_error_t*, realm_error_t*)`: false if there is no error.

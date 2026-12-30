@@ -9,7 +9,8 @@ use core::mem::MaybeUninit;
 
 use super::collection::{from_reference, put, resolve_in, size, CollectionHandle};
 use super::conversion::{check_value_assignable, from_capi, is_value_assignable, to_capi, RealmValue};
-use super::handles::{RealmHandle, WrapC};
+use super::handle::AnyHandle;
+use super::handles::RealmHandle;
 use super::wrap_err;
 use crate::object_store::collection::Set;
 use crate::terminate::terminate;
@@ -143,7 +144,7 @@ pub(crate) extern "C-unwind" fn realm_set_remove_all(set: &SetHandle) -> bool {
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_set_from_thread_safe_reference(
     realm: &RealmHandle,
-    reference: Option<&WrapC>,
+    reference: Option<AnyHandle>,
 ) -> Option<Box<SetHandle>> {
     from_reference(realm, reference)
 }

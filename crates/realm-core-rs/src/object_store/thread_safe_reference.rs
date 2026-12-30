@@ -11,15 +11,17 @@ use super::collection::{Accessor, Collection, Kind};
 use super::object::Object;
 use super::results::access::results_get_type;
 use super::results::expect_collection;
-use super::results::core_impl::{results_collection_c1, results_default_c1, results_query_c1};
+use super::results::core_impl::{results_collection_c1, results_default_c1};
 use super::results::rp;
-use super::results_notifier::{Ordering, QueryBox};
+use super::results::ResultsBox;
+use super::results_notifier::Ordering;
 use super::shared_realm::coordinator::RealmCoordinator;
 use super::shared_realm::{Realm, RealmRef, VersionId};
 use crate::error::{catch, Class};
 use crate::db::throw_wrong_transaction_state;
 use crate::db::txn::TransactionRef;
 use crate::obj::Obj;
+use crate::query::query_box::QueryBox;
 use crate::table::Table;
 
 /// `PropertyType::Object`, and the flags that `Results::get_type() != PropertyType::Object` ignores.
@@ -160,20 +162,18 @@ enum Elements {
 }
 
 impl ResultsReference {
-    /// # Safety
-    /// `results` must be `Results` with a realm.
-    pub(crate) unsafe fn new(results: *mut u8) -> Self {
-        // SAFETY: same contract. The realm is not changed during this.
-        let realm = unsafe { RealmRef::of(&(*rp(results)).realm) };
+    /// The results must have a realm.
+    pub(crate) fn new(results: &ResultsBox) -> Self {
+        let realm = results.realm().expect("the results have a realm");
         realm.verify_thread(); // Throws
         let (source, coordinator) = (Source::new(realm), realm.coordinator());
-        // SAFETY: same contract.
-        let ordering = Ordering::copy_of(unsafe { &(*rp(results)).ordering }); // Throws
-        // SAFETY: same contract.
-        let has_values = unsafe { results_get_type(results) } & !PROPERTY_TYPE_FLAGS != PROPERTY_TYPE_OBJECT; // Throws
+        // SAFETY: these are results.
+        let ordering = Ordering::copy_of(unsafe { &(*rp(results.as_ptr())).ordering }); // Throws
+        // SAFETY: as above.
+        let has_values = unsafe { results_get_type(results.as_ptr()) } & !PROPERTY_TYPE_FLAGS != PROPERTY_TYPE_OBJECT; // Throws
         let elements = if has_values {
             // SAFETY: results with such elements have a collection.
-            let collection = unsafe { expect_collection(results) };
+            let collection = unsafe { expect_collection(results.as_ptr()) };
             // FIXME (upstream): use the path for nested collections.
             Elements::OfCollection(PropertyOfObject {
                 key: collection.owner_key(),
@@ -181,8 +181,7 @@ impl ResultsReference {
                 col_key: collection.col_key(),
             })
         } else {
-            // SAFETY: same contract.
-            let query = unsafe { QueryBox::of_results(results) }; // Throws
+            let query = results.query(); // Throws
             let transaction = realm.duplicate_transaction(); // Throws
             let copy = query.import(&transaction, PAYLOAD_POLICY_STAY); // Throws
             // A query on a collection that this write transaction made cannot be handed over: it would be empty when
@@ -199,28 +198,18 @@ impl ResultsReference {
     }
 
     /// `resolve<Results>(realm)`: invalid results if the object is gone.
-    ///
-    /// # Safety
-    /// `results` must be memory for `Results`.
-    pub(crate) unsafe fn resolve(&self, realm: &RealmRef, results: *mut u8) {
+    pub(crate) fn resolve(&self, realm: &RealmRef) -> ResultsBox {
         self.source.refresh_target_realm(realm); // Throws
-        // SAFETY: same contract.
-        if find_object(|| unsafe { self.import_into(realm, results) }).is_none() {
-            // SAFETY: same contract.
-            unsafe { results_default_c1(results) }
-        }
+        // SAFETY: the function constructs the results.
+        find_object(|| self.import_into(realm)).unwrap_or_else(|| unsafe { ResultsBox::construct(|this| results_default_c1(this)) })
     }
 
     /// `import_into(realm)`
-    ///
-    /// # Safety
-    /// `results` must be memory for `Results`.
-    unsafe fn import_into(&self, realm: &RealmRef, results: *mut u8) {
-        let mut ordering = Ordering::copy_of(&self.ordering); // Throws
-        let mut realm_arg = realm.shared().clone();
-        let realm_arg = (&raw mut realm_arg).cast();
+    fn import_into(&self, realm: &RealmRef) -> ResultsBox {
         match &self.elements {
             Elements::OfCollection(PropertyOfObject { table_key, key, col_key }) => {
+                let ordering = Ordering::copy_of(&self.ordering); // Throws
+                let mut realm_arg = realm.shared().clone();
                 let transaction = realm.transaction(); // Throws
                 let table = transaction.group().table_ref(*table_key); // Throws
                 // SAFETY: the table is one of the transaction.
@@ -230,13 +219,16 @@ impl ResultsReference {
                 let collection = find_object(|| objects.get(*key).collection(*col_key)) // Throws
                     .or_else(|| crate::collection_parent::new_empty_collection(*col_key))
                     .expect("the column has collections");
-                // SAFETY: same contract. The arguments are moved from.
-                unsafe { results_collection_c1(results, realm_arg, collection, ordering.as_mut_ptr()) } // Throws
+                // SAFETY: the function constructs the results. The arguments are moved from.
+                unsafe {
+                    ResultsBox::construct(|this| {
+                        results_collection_c1(this, (&raw mut realm_arg).cast(), collection, ordering.as_ptr()) // Throws
+                    })
+                }
             }
             Elements::OfQuery { query, .. } => {
                 let query = query.import(&realm.transaction(), PAYLOAD_POLICY_STAY); // Throws
-                // SAFETY: same contract. The arguments are moved from.
-                unsafe { results_query_c1(results, realm_arg, query.as_ptr(), ordering.as_mut_ptr()) } // Throws
+                ResultsBox::of_query(realm, query, &self.ordering) // Throws
             }
         }
     }

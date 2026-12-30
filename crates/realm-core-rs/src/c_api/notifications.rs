@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use super::collection::{put, CollectionHandle};
 use super::conversion::{to_capi, RealmValue};
-use super::handle::{handle_clone, handle_content, Content, Handle};
-use super::handles::{realm_rs_h_wrapc_clone, RealmHandle, ResultsHandle};
+use super::handle::{Content, Handle, OwnedHandle};
+use super::handles::{RealmHandle, ResultsHandle};
 use super::object::ObjectHandle;
 use super::{user_code, wrap_err};
 use crate::error::noexcept;
@@ -21,7 +21,6 @@ use crate::object_store::collection_notifier::{Callback, NotificationToken};
 use crate::object_store::deep_change_checker::KeyPathArray;
 use crate::object_store::dictionary::DictionaryChangeSet;
 use crate::object_store::index_set::{IndexSet, Range};
-use crate::object_store::results::results_add_notification_callback;
 use crate::object_store::shared_realm::create_key_path_array;
 use crate::types::{Mixed, StringData};
 
@@ -44,11 +43,23 @@ type CollectionChanges = Handle<CollectionChangeSet>;
 /// `realm_dictionary_changes_t`
 type DictionaryChanges = Handle<DictionaryChangeSet>;
 
-handle_content!(KeyPathArray, b"20realm_key_path_array\0", realm_rs_h_wrapc_clone);
-handle_content!(NotificationToken, b"24realm_notification_token\0", realm_rs_h_wrapc_clone);
-handle_content!(ObjectChangeSet, b"20realm_object_changes\0", handle_clone::<ObjectChangeSet>);
-handle_content!(CollectionChangeSet, b"24realm_collection_changes\0", handle_clone::<CollectionChangeSet>);
-handle_content!(DictionaryChangeSet, b"24realm_dictionary_changes\0", handle_clone::<DictionaryChangeSet>);
+impl Content for KeyPathArray {}
+impl Content for NotificationToken {}
+impl Content for ObjectChangeSet {
+    fn clone_handle(&self) -> OwnedHandle {
+        Handle::new(self.clone()).into()
+    }
+}
+impl Content for CollectionChangeSet {
+    fn clone_handle(&self) -> OwnedHandle {
+        Handle::new(self.clone()).into()
+    }
+}
+impl Content for DictionaryChangeSet {
+    fn clone_handle(&self) -> OwnedHandle {
+        Handle::new(self.clone()).into()
+    }
+}
 
 /// `realm_key_path_array_t* realm_create_key_path_array(realm, class_key, num_key_paths, user_key_paths)`
 ///
@@ -65,7 +76,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_create_key_path_array(
         let len = if key_paths.is_null() { 0 } else { num_key_paths };
         // SAFETY: same contract.
         let key_paths: Vec<_> = (0..len).map(|i| unsafe { CStr::from_ptr(*key_paths.add(i)) }.to_bytes()).collect();
-        Some(Box::new(Handle::new(create_key_path_array(realm.realm(), class_key, &key_paths)))) // Throws
+        Some(Handle::new(create_key_path_array(realm.realm(), class_key, &key_paths))) // Throws
     })
 }
 
@@ -93,7 +104,7 @@ impl<T: Content> UserCallback<T> {
     fn call(&self, changes: impl FnOnce() -> T) {
         if let Some(on_change) = self.on_change {
             // SAFETY: the user gave the function together with the data.
-            user_code::call(|| unsafe { on_change(self.userdata, &Handle::new(changes())) }) // Throws
+            user_code::call(|| unsafe { on_change(self.userdata, &Handle::on_stack(changes())) }) // Throws
         }
     }
 }
@@ -127,7 +138,7 @@ fn add_callback<T>(
 ) -> Option<Box<TokenHandle>> {
     wrap_err(move || {
         let key_paths = key_paths.map(|handle| core::mem::take(&mut handle.value));
-        Some(Box::new(Handle::new(add(callback, key_paths)))) // Throws
+        Some(Handle::new(add(callback, key_paths))) // Throws
     })
 }
 
@@ -173,11 +184,7 @@ add_notification_callback! {
 add_notification_callback! {
     /// `realm_results_add_notification_callback(results, userdata, free, key_paths, on_change)`
     realm_results_add_notification_callback(results: ResultsHandle, CollectionChangeSet) =>
-        |callback, key_paths| {
-            let results = results.results.as_mut_ptr().cast();
-            // SAFETY: the handle has a `Results`.
-            unsafe { results_add_notification_callback(results, callback.for_collection(), key_paths) } // Throws
-        }
+        |callback, key_paths| results.value.add_notification_callback(callback.for_collection(), key_paths) // Throws
 }
 
 // ---------------------------------------------------------------------------

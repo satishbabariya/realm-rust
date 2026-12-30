@@ -7725,3 +7725,17 @@ Nothing in C++ needs those classes now, because only `realm.h` faces C++.
   bytes, not 64, and only Rust reads a view.
 - `sort_descriptor/cxx.rs` keeps the `ExtendedColumnKey` and `vector<bool>` of C++ layout that the parser
   nodes and the link chains of query expressions still use.
+
+## The handles of the C API are one Rust type
+
+`Handle<T>` in `c_api/handle.rs` replaces the class `WrapC`, six function tables and their typeinfo.
+
+- A handle starts with two function pointers: one gives its value as `&dyn Content`, the other deletes it. `Content` has what
+  `realm_clone`, `realm_is_frozen`, `realm_equals` and `realm_create_thread_safe_reference` do, with the defaults of `WrapC`. The type of
+  a handle is found with `Any`, not with the address of a table.
+- `AnyHandle` keeps the pointer of the user. It is never made from a `&Header`, which would allow access to the header only, so the
+  `Cell` that `WrapC` needed is gone.
+- `Results` and `Query` have pointers to themselves and can't move. `ResultsBox` and `QueryBox` own one on the heap, so a handle is
+  an ordinary value. The functions of `realm.h` for results use the safe methods of `ResultsBox`.
+- Trap: a copy of a query is visible. The values of `s IN {..}` are in a hash set, and a copy of it has another order, which the
+  description shows. So the number of copies in C++ must stay (`QueryBox::and`).

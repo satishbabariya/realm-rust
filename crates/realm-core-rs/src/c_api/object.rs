@@ -7,19 +7,16 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::ffi::{c_char, c_void, CStr};
-use core::mem::{size_of, MaybeUninit};
-use core::ptr::null;
+use core::mem::MaybeUninit;
+use core::ptr::{null, NonNull};
 
 use super::collection::{catch_resolve_errors, put, throw_tsr_mismatch, CollectionHandle};
 use super::conversion::{
     check_value_assignable_in, from_capi, report_type_mismatch, to_capi, with_class, RealmValue,
 };
-use super::handle::{handle_content, Handle};
-use super::handles::{
-    new_results_handle, realm_rs_h_wrapc_clone, NewHandle, Ptr, RealmHandle, ResultsHandle, StackResults, WrapC, TI_WRAPC,
-};
+use super::handle::{AnyHandle, Content, Handle, OwnedHandle};
+use super::handles::{RealmHandle, ResultsHandle};
 use super::wrap_err;
-use crate::abi::vtable::{address_point, si_class_type_info, Slot};
 use crate::cluster_tree::FieldValue;
 use crate::collection::base::CollectionType;
 use crate::db::{p_bytes, LocalString};
@@ -28,7 +25,7 @@ use crate::libstdcxx::{LocalVec, StdVec};
 use crate::obj::Obj;
 use crate::object_store::collection::{Accessor, Collection, Dictionary, List, Set};
 use crate::object_store::object::Object;
-use crate::object_store::results::results_table_c1;
+use crate::object_store::results::{results_table_c1, ResultsBox};
 use crate::object_store::shared_realm::RealmRef;
 use crate::object_store::thread_safe_reference::ObjectReference;
 use crate::table::columns::get_link_target;
@@ -66,29 +63,9 @@ extern "C" {
 // ---------------------------------------------------------------------------
 
 /// `realm_object_t`
-#[repr(C)]
-pub(crate) struct ObjectHandle {
-    base: WrapC,
-    pub(super) value: Object,
-}
+pub(crate) type ObjectHandle = Handle<Object>;
 
-static HANDLE_TYPE_INFO: [Slot; 3] = si_class_type_info(b"12realm_object\0", &raw const TI_WRAPC);
-static HANDLE_VTABLE: [Slot; 8] = [
-    Slot::new(null()),
-    Slot::new((&raw const HANDLE_TYPE_INFO).cast()),
-    Slot::new(handle_drop as *const u8),
-    Slot::new(handle_delete as *const u8),
-    Slot::new(handle_clone as *const u8),
-    Slot::new(handle_is_frozen as *const u8),
-    Slot::new(handle_equals as *const u8),
-    Slot::new(handle_reference as *const u8),
-];
-
-impl ObjectHandle {
-    pub(super) fn new(value: Object) -> Box<Self> {
-        Box::new(ObjectHandle { base: WrapC::new(address_point(&HANDLE_VTABLE)), value })
-    }
-
+impl Handle<Object> {
     /// `new realm_object_t({realm, obj})`
     ///
     /// # Safety
@@ -99,56 +76,41 @@ impl ObjectHandle {
     }
 }
 
-/// The destructor that keeps the memory.
-///
-/// # Safety
-/// `this` must be a handle, which is not used again.
-unsafe extern "C-unwind" fn handle_drop(this: *mut ObjectHandle) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
-extern "C-unwind" fn handle_delete(this: Box<ObjectHandle>) {
-    drop(this);
-}
-
-extern "C-unwind" fn handle_clone(this: &ObjectHandle) -> Box<ObjectHandle> {
-    Box::new(ObjectHandle { base: WrapC::new(this.base.vptr), value: this.value.clone() })
-}
-
-extern "C-unwind" fn handle_is_frozen(this: &ObjectHandle) -> bool {
-    this.value.is_frozen()
-}
-
-extern "C-unwind" fn handle_equals(this: &ObjectHandle, other: &WrapC) -> bool {
-    if other.vptr != this.base.vptr {
-        return false;
+impl Content for Object {
+    fn clone_handle(&self) -> OwnedHandle {
+        Handle::new(self.clone()).into()
     }
-    // SAFETY: only these handles have this vptr.
-    let other = unsafe { &*(&raw const *other).cast::<ObjectHandle>() };
-    let (a, b) = (this.value.obj(), other.value.obj());
-    a.table_ref() == b.table_ref() && a.key == b.key
-}
 
-extern "C-unwind" fn handle_reference(this: &ObjectHandle) -> Box<Handle<ObjectReference>> {
-    Box::new(Handle::new(ObjectReference::new(&this.value))) // Throws
+    fn is_frozen(&self) -> bool {
+        Object::is_frozen(self)
+    }
+
+    fn is_same_as(&self, other: AnyHandle) -> bool {
+        let Some(other) = other.get::<Self>() else { return false };
+        let (a, b) = (self.obj(), other.obj());
+        a.table_ref() == b.table_ref() && a.key == b.key
+    }
+
+    fn reference(&self) -> OwnedHandle {
+        Handle::new(ObjectReference::new(self)).into() // Throws
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Thread-safe references
 // ---------------------------------------------------------------------------
 
-handle_content!(ObjectReference, b"22realm_object_reference\0", realm_rs_h_wrapc_clone);
+impl Content for ObjectReference {}
 
 /// `realm_object_t* realm_object_from_thread_safe_reference(const realm_t*, realm_thread_safe_reference_t*)`:
 /// a detached object if it was deleted after the reference was made.
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_object_from_thread_safe_reference(
     realm: &RealmHandle,
-    reference: Option<&WrapC>,
+    reference: Option<AnyHandle>,
 ) -> Option<Box<ObjectHandle>> {
     wrap_err(|| {
-        let reference: &ObjectReference = reference.and_then(Handle::value_of).unwrap_or_else(|| throw_tsr_mismatch());
+        let reference: &ObjectReference = reference.and_then(AnyHandle::get).unwrap_or_else(|| throw_tsr_mismatch());
         Some(ObjectHandle::new(reference.resolve(realm.realm()))) // Throws
     })
 }
@@ -284,21 +246,14 @@ pub(crate) unsafe extern "C-unwind" fn realm_object_find_with_primary_key(
 
 /// `realm_results_t* realm_object_find_all(const realm_t*, realm_class_key_t)`
 #[no_mangle]
-pub(crate) extern "C-unwind" fn realm_object_find_all(realm: &RealmHandle, class: u32) -> *mut u8 {
+pub(crate) extern "C-unwind" fn realm_object_find_all(realm: &RealmHandle, class: u32) -> Option<Box<ResultsHandle>> {
     wrap_err(|| {
         let table = table_ref_of(realm, class); // Throws
-        let block = NewHandle::alloc(size_of::<ResultsHandle>());
         let mut realm = realm.realm().shared().clone();
-        let mut results = StackResults::new();
-        // SAFETY: the table is one of the realm. The results are constructed in their place, and then
-        // moved to the new handle.
-        Ptr(unsafe {
-            results_table_c1(results.ptr(), realm.0.as_mut_ptr().cast(), table); // Throws
-            results.built();
-            new_results_handle(block, &mut results)
-        })
+        // SAFETY: the table is one of the realm. The realm is moved from.
+        let results = unsafe { ResultsBox::construct(|results| results_table_c1(results, (&raw mut realm).cast(), table)) }; // Throws
+        Some(Handle::new(results))
     })
-    .0
 }
 
 /// `realm_object_t* realm_object_create(realm_t*, realm_class_key_t)`
@@ -497,23 +452,20 @@ pub(crate) extern "C-unwind" fn realm_object_as_link(object: &ObjectHandle) -> R
 
 /// `char* realm_object_to_string(realm_object_t*)`: the caller frees the string.
 #[no_mangle]
-pub(crate) extern "C-unwind" fn realm_object_to_string(object: &ObjectHandle) -> *mut u8 {
+pub(crate) extern "C-unwind" fn realm_object_to_string(object: &ObjectHandle) -> Option<NonNull<u8>> {
     wrap_err(|| {
         object.value.verify_attached(); // Throws
         // SAFETY: the function constructs the string.
         let mut text = unsafe { LocalString::with(|text| _ = crate::obj::path::to_string(text, object.value.obj())) }; // Throws
         let bytes = text.bytes();
         // SAFETY: the new memory has room for the text and the NUL.
-        Ptr(unsafe {
-            let copy = malloc(bytes.len() + 1).cast::<u8>();
-            if !copy.is_null() {
-                bytes.as_ptr().copy_to_nonoverlapping(copy, bytes.len());
-                copy.add(bytes.len()).write(0);
-            }
-            copy
-        })
+        unsafe {
+            let copy = NonNull::new(malloc(bytes.len() + 1).cast::<u8>())?;
+            bytes.as_ptr().copy_to_nonoverlapping(copy.as_ptr(), bytes.len());
+            copy.add(bytes.len()).write(0);
+            Some(copy)
+        }
     })
-    .0
 }
 
 // ---------------------------------------------------------------------------
@@ -689,7 +641,7 @@ pub(crate) extern "C-unwind" fn realm_get_linked_object(object: &ObjectHandle, p
 }
 
 /// A new handle for the collection at a property of an object that exists.
-fn new_collection<T: Accessor>(object: &Object, property: i64) -> Option<Box<CollectionHandle<T>>> {
+fn new_collection<T: Accessor + Content>(object: &Object, property: i64) -> Option<Box<CollectionHandle<T>>> {
     // SAFETY: an object that exists is one of its realm, which is alive.
     Some(CollectionHandle::new(unsafe { Collection::of_object(object.realm(), object.obj(), property) })) // Throws
 }
@@ -718,7 +670,7 @@ pub(crate) extern "C-unwind" fn realm_set_dictionary(
 }
 
 /// The collection at a property that has this kind of collection (`attribute`), or any value.
-fn get_collection<T: Accessor>(object: &Object, property: i64, attribute: i64) -> Option<Box<CollectionHandle<T>>> {
+fn get_collection<T: Accessor + Content>(object: &Object, property: i64, attribute: i64) -> Option<Box<CollectionHandle<T>>> {
     wrap_err(|| {
         object.verify_attached(); // Throws
         let table = object.obj().table(); // Throws

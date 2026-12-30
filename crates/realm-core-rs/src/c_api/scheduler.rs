@@ -8,7 +8,7 @@ use core::ffi::c_void;
 use core::ptr::null;
 use std::sync::Arc;
 
-use super::handle::{handle_clone, handle_content, handle_equals, Handle};
+use super::handle::{AnyHandle, Content, Handle, OwnedHandle};
 use super::{user_code, wrap_err};
 use crate::error::noexcept;
 use crate::object_store::scheduler::{make_default, Scheduler, Work, WorkQueue};
@@ -25,12 +25,15 @@ type IsSameFn = unsafe extern "C-unwind" fn(*const c_void, *const c_void) -> boo
 /// `realm_scheduler_t`
 pub(crate) type SchedulerHandle = Handle<Arc<dyn Scheduler>>;
 
-handle_content!(
-    Arc<dyn Scheduler>,
-    b"15realm_scheduler\0",
-    handle_clone::<Arc<dyn Scheduler>>,
-    handle_equals::<Arc<dyn Scheduler>>
-);
+impl Content for Arc<dyn Scheduler> {
+    fn clone_handle(&self) -> OwnedHandle {
+        Handle::new(self.clone()).into()
+    }
+
+    fn is_same_as(&self, other: AnyHandle) -> bool {
+        other.get().is_some_and(|other: &Self| self == other)
+    }
+}
 
 /// `CAPIScheduler`: the functions of the user with their data, which is freed when this is dropped.
 struct UserScheduler {
@@ -115,7 +118,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_scheduler_new(
     let scheduler = UserScheduler { userdata, free, notify, is_on_thread, is_same_as, can_invoke, queue };
     #[expect(clippy::arc_with_non_send_sync, reason = "the coordinator, which sends it to other threads, says why that works")]
     let scheduler = Arc::new(scheduler);
-    Some(Box::new(Handle::new(scheduler)))
+    Some(Handle::new(scheduler))
 }
 
 /// `void realm_scheduler_perform_work(realm_work_queue_t*)`
@@ -127,7 +130,7 @@ pub(crate) extern "C-unwind" fn realm_scheduler_perform_work(queue: &WorkQueue) 
 /// `realm_scheduler_t* realm_scheduler_make_default()`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_scheduler_make_default() -> Option<Box<SchedulerHandle>> {
-    wrap_err(|| Some(Box::new(Handle::new(make_default()))))
+    wrap_err(|| Some(Handle::new(make_default())))
 }
 
 /// `const realm_scheduler_t* realm_scheduler_get_frozen()`: null, because C++ has not implemented it.

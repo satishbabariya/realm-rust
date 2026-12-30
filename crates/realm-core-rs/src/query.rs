@@ -16,5 +16,6 @@ mod state;
 pub(crate) mod inline;
 pub(crate) mod q;
 pub(crate) mod q_build;
+pub(crate) mod query_box;
 core::arch::global_asm!(include_str!("query/rtti.s"), options(att_syntax));
 pub(crate) mod q_exec;
