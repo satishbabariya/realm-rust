@@ -418,6 +418,8 @@ struct Driver {
     std::vector<int64_t> t_ids;
     int64_t next_id = 0;
     Generator gen{random, values, ids};
+    /// Results kept across operations, with what made them. They are read again after later changes.
+    std::vector<std::pair<std::string, Ptr<realm_results_t>>> held;
 
     explicit Driver(uint64_t seed)
         : random{seed}
@@ -640,10 +642,11 @@ struct Driver {
         return ok;
     }
 
-    void aggregates(realm_results_t* r)
+    /// `of` is the property for results of primitive values: the C++ code ignores the column then.
+    void aggregates(realm_results_t* r, const realm_property_info_t* of = nullptr)
     {
         static const char* const columns[] = {"i", "i_n", "d", "f", "dec", "ts", "mixed", "s", "b"};
-        auto& p = qp[columns[random.below(std::size(columns))]];
+        auto& p = of ? *of : qp[columns[random.below(std::size(columns))]];
         using Aggregate = bool (*)(realm_results_t*, realm_property_key_t, realm_value_t*, bool*);
         static const std::pair<const char*, Aggregate> fns[] = {
             {"min", realm_results_min}, {"max", realm_results_max}, {"sum", realm_results_sum}, {"avg", realm_results_average}};
@@ -658,6 +661,29 @@ struct Driver {
             }
             std::printf(" %d ", found);
             print_value(v);
+        }
+    }
+
+    /// Keeps a copy of `r` now and then, for `read_held`.
+    void hold(const std::string& what, realm_results_t* r)
+    {
+        if (!random.one_in(6))
+            return;
+        if (held.size() == 3)
+            held.erase(held.begin() + random.below(3));
+        held.emplace_back(what, own(static_cast<realm_results_t*>(realm_clone(r))));
+        check(bool(held.back().second), "realm_clone");
+    }
+
+    /// Reads the results kept earlier: the C++ code brings them up to date with the changes since.
+    void read_held()
+    {
+        for (auto& [what, r] : held) {
+            std::printf("held %s", what.c_str());
+            print_ids(r.get());
+            if (random.one_in(3))
+                aggregates(r.get());
+            std::printf("\n");
         }
     }
 
@@ -748,9 +774,86 @@ struct Driver {
                     std::printf(" count %zu frozen %d", count, int(realm_is_frozen(in_frozen.get())));
                 break;
             }
+            case 4: {
+                std::printf("\n  thread safe reference");
+                auto tsr = own(realm_create_thread_safe_reference(r.get()));
+                if (!report(bool(tsr)))
+                    break;
+                auto resolved = own(realm_results_from_thread_safe_reference(realm.get(), tsr.get()));
+                if (report(bool(resolved)))
+                    print_ids(resolved.get());
+                break;
+            }
             default:
                 break;
         }
+    }
+
+    /// The values of a collection of primitive values as results.
+    void primitive_results(realm_results_t* r, const realm_property_info_t& p)
+    {
+        size_t count = 0;
+        if (!report(realm_results_count(r, &count)))
+            return;
+        std::printf(" [%zu]", count);
+        realm_value_t first{};
+        for (size_t i = 0; i < count; ++i) {
+            realm_value_t v{};
+            std::printf(" ");
+            if (!report(realm_results_get(r, i, &v)))
+                continue;
+            print_value(v);
+            if (i == 0)
+                first = v;
+        }
+        if (count) {
+            size_t at = 0;
+            bool found = false;
+            std::printf("\n  find first");
+            if (report(realm_results_find(r, &first, &at, &found)))
+                std::printf(" found %d at %zu", int(found), found ? at : 0);
+        }
+        if (random.one_in(2))
+            aggregates(r, &p);
+    }
+
+    /// A collection of one object as results.
+    void collection_results(realm_object_t* obj, int64_t id)
+    {
+        static const char* const names[] = {"links", "lset", "li", "ld", "ls", "lm", "si", "ss", "dii", "dm"};
+        auto& p = qp[names[random.below(std::size(names))]];
+        std::printf("results of %s of %" PRId64, p.name, id);
+        Ptr<realm_results_t> r;
+        switch (p.collection_type) {
+            case RLM_COLLECTION_TYPE_LIST: {
+                auto list = own(realm_get_list(obj, p.key));
+                check(bool(list), "realm_get_list");
+                r.reset(realm_list_to_results(list.get()));
+                break;
+            }
+            case RLM_COLLECTION_TYPE_SET: {
+                auto set = own(realm_get_set(obj, p.key));
+                check(bool(set), "realm_get_set");
+                r.reset(realm_set_to_results(set.get()));
+                break;
+            }
+            default: {
+                auto dict = own(realm_get_dictionary(obj, p.key));
+                check(bool(dict), "realm_get_dictionary");
+                r.reset(realm_dictionary_to_results(dict.get()));
+                break;
+            }
+        }
+        if (report(bool(r))) {
+            if (p.type == RLM_PROPERTY_TYPE_OBJECT) {
+                hold(std::string(p.name) + " of " + std::to_string(id), r.get());
+                results(std::move(r));
+            }
+            else {
+                primitive_results(r.get(), p);
+            }
+        }
+        std::printf("\n");
     }
 
     void print_args(const Text& t)
@@ -819,6 +922,8 @@ struct Driver {
         }
         std::printf("\n  all");
         auto all = own(realm_query_find_all(query.get()));
+        if (all && !on_t)
+            hold(t.s, all.get());
         if (report(bool(all)) && !on_t)
             results(std::move(all));
         else if (all)
@@ -840,9 +945,13 @@ struct Driver {
             std::printf("backlinks of %" PRId64, ids[ndx]);
             if (report(back && realm_results_count(back.get(), &count)))
                 std::printf(" count %zu", count);
+            if (back)
+                hold("backlinks of " + std::to_string(ids[ndx]), back.get());
             std::printf("\n");
             return;
         }
+        if (random.one_in(3))
+            return collection_results(obj.get(), ids[ndx]);
         Text t;
         t.s = predicate(t, 1) + gen.suffix();
         const bool of_set = random.one_in(3);
@@ -979,6 +1088,9 @@ struct Driver {
                     if (writing && ids.size() > 30 && random.one_in(4))
                         delete_all();
                     break;
+                case 8:
+                    read_held();
+                    break;
                 default:
                     query();
                     break;
@@ -986,6 +1098,7 @@ struct Driver {
         }
         if (writing)
             check(realm_commit(realm.get()), "realm_commit");
+        held.clear();
     }
 };
 

@@ -7286,3 +7286,19 @@ when nothing in Rust called it (137), and it stayed as an internal function when
 them left 18 items unused (vtable markers, `extern` declarations, destructors), which went as well.
 `query/exports.rs` and `parser/qe/exports.rs` are generated: a later run of their generators needs a symbol list
 without these names.
+
+## The TableView, DescriptorOrdering and Results sections of the unwind probe moved to the C API probe
+
+`sort_descriptor_checks`, `table_view_checks` and `results_checks` held `TableView`, `DescriptorOrdering` and `Results`
+objects by value in C++, so they would block giving those classes Rust layouts. `query_probe.cpp` now also:
+
+- keeps up to three results (`realm_clone`) and reads them again after later changes (`held`), which makes the C++ code
+  bring a view up to date, sort and distinct it again, and drop objects that were deleted;
+- makes results of a collection of one object (`realm_list_to_results`, `realm_set_to_results`,
+  `realm_dictionary_to_results`). Results of objects go through the same sort, distinct, limit, filter and
+  snapshot steps as query results. Results of primitive values print each value (`realm_results_get`), find the first
+  one (`realm_results_find`) and aggregate (the column is ignored for those);
+- passes results through a thread-safe reference (`realm_create_thread_safe_reference`,
+  `realm_results_from_thread_safe_reference`).
+
+The sections' own helpers (`sd_show`, `sd_try`, `tv_aggregates`, `tv_keys`, `tv_opt`) went with them.
