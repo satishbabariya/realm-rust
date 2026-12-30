@@ -336,7 +336,7 @@ struct Property {
 };
 
 /// A list, set and dictionary of each type, nullable and not where both exist.
-std::vector<Property> make_properties()
+[[maybe_unused]] std::vector<Property> make_properties()
 {
     std::vector<Property> props{{"_id", RLM_PROPERTY_TYPE_INT, RLM_COLLECTION_TYPE_NONE, RLM_PROPERTY_PRIMARY_KEY, ""},
                                 {"mixed", RLM_PROPERTY_TYPE_MIXED, RLM_COLLECTION_TYPE_NONE, RLM_PROPERTY_NULLABLE, ""}};
@@ -359,7 +359,7 @@ std::vector<Property> make_properties()
     return props;
 }
 
-Ptr<realm_schema_t> make_schema(const std::vector<Property>& props)
+[[maybe_unused]] Ptr<realm_schema_t> make_schema(const std::vector<Property>& props)
 {
     std::vector<realm_property_info_t> infos;
     for (auto& p : props)

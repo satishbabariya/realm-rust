@@ -28,7 +28,8 @@ use super::handles::{
     query_handle_init, query_of, results_of, new_results_handle, NewHandle, QueryHandle, ResultsHandle, StackResults,
 };
 use super::collection::{throw_tsr_mismatch, CollectionHandle};
-use super::handles::{NewGuard, Ptr, WRAPC_COOKIE};
+use super::handles::Ptr;
+use super::object::ObjectHandle;
 use super::wrap_err;
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
@@ -39,7 +40,6 @@ use crate::cxx::{operator_new, PendingException};
 use crate::db::{p_bytes, p_uint, sp_add_ref, sp_add_ref_lock, sp_weak_add_ref, sp_weak_release, LocalString, SharedPtr};
 use crate::obj::{Obj, ObjLink};
 use crate::object_store::collection::{Accessor, Collection, Dictionary, List, Set};
-use crate::object_store::object::{object_c1_move, object_c1_obj, object_d1, object_verify_attached};
 use crate::object_store::results::{
     ordering_default, results_apply_ordering, results_average, results_clear, results_filter, results_freeze,
     results_get_any, results_get_nested, results_get_obj, results_get_query, results_get_table,
@@ -80,9 +80,6 @@ const LINE_FIND_ALL: i64 = 305;
 const REALM_SP: usize = 0x10;
 /// `Results::m_realm`.
 const RESULTS_REALM: usize = 0x00;
-/// `realm_object`: `WrapC`, the `Object`; `Object::m_obj`.
-const OBJECT_HANDLE_OBJECT: usize = 0x10;
-const OBJECT_OBJ: usize = 0x10;
 /// `realm_results::thread_safe_reference`: `realm_thread_safe_reference`,
 /// then its `ThreadSafeReference` base.
 const TSR_BASE: usize = 0x10;
@@ -104,8 +101,6 @@ extern "C" {
     static TI_TSR: u8;
     #[link_name = "_ZTIN13realm_results21thread_safe_referenceE"]
     static TI_RESULTS_TSR: u8;
-    #[link_name = "_ZTV12realm_object"]
-    static VT_REALM_OBJECT: u8;
     static realm_rs_capi_query_args_vt: [*const u8; 22];
     static realm_rs_capi_null_ordering: [u64; ORDERING_WORDS];
 
@@ -1176,20 +1171,12 @@ pub(crate) extern "C-unwind" fn realm_dictionary_to_results(dictionary: &Collect
 /// `realm_results_t* realm_get_backlinks(realm_object_t*, realm_class_key_t,
 /// realm_property_key_t)`: `Results{realm, obj, TableKey, ColKey}` is the
 /// inline delegation to `Results(realm, obj.get_backlink_view(...), {})`.
-///
-/// # Safety
-/// `object` is a live `realm_object_t`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_get_backlinks(object: *mut u8, source_table_key: u32, property_key: i64) -> *mut u8 {
+pub(crate) extern "C-unwind" fn realm_get_backlinks(object: &ObjectHandle, source_table_key: u32, property_key: i64) -> *mut u8 {
     wrap_err(|| {
-        let o = object.wrapping_add(OBJECT_HANDLE_OBJECT);
-        // SAFETY: `o` is the handle's Object.
-        unsafe { object_verify_attached(o) };
-        // SAFETY: `Object::m_realm` is a live shared pointer.
-        let realm = unsafe { sp_copy_of(o) };
+        object.value.verify_attached(); // Throws
         let g = NewHandle::alloc(size_of::<ResultsHandle>());
-        // SAFETY: as above.
-        let mut r = unsafe { sp_copy_of(realm.0.as_ptr().cast()) };
+        let mut r = object.value.realm().clone();
         let mut ordering = StackOrdering::new();
         // SAFETY: `ordering` is unconstructed storage.
         unsafe { ordering_default(ordering.p()) };
@@ -1197,9 +1184,9 @@ pub unsafe extern "C-unwind" fn realm_get_backlinks(object: *mut u8, source_tabl
         // SAFETY: the realm is live.
         let t = unsafe { group_get_table(read_group(r.get()), source_table_key) };
         let mut tv = Local::<TABLE_VIEW_WORDS>::new();
-        // SAFETY: `Object::m_obj` is a live Obj; `tv` is unconstructed.
+        // SAFETY: the table is one of the group; `tv` is unconstructed.
         unsafe {
-            get_backlink_view(tv.p().cast(), o.add(OBJECT_OBJ).cast(), t.table, t.version, property_key);
+            get_backlink_view(tv.p().cast(), object.value.obj(), t.table, t.version, property_key);
         }
         tv.built(d_table_view);
         // SAFETY: `r` is a live shared pointer.
@@ -1215,7 +1202,6 @@ pub unsafe extern "C-unwind" fn realm_get_backlinks(object: *mut u8, source_tabl
         let p = unsafe { new_results_handle(g, &mut tmp) };
         tmp.destroy();
         r.reset();
-        drop(realm);
         Ptr(p)
     })
     .0
@@ -1490,45 +1476,22 @@ pub unsafe extern "C-unwind" fn realm_results_find(
     }
 }
 
-/// `realm_object_t* realm_results_get_object(realm_results_t*, size_t)`:
-/// `new realm_object_t{Object{shared_realm, std::move(obj)}}`.
+/// `realm_object_t* realm_results_get_object(realm_results_t*, size_t)`
 ///
 /// # Safety
 /// `results` is a live `realm_results_t`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_get_object(results: *mut u8, index: usize) -> *mut u8 {
+pub(crate) unsafe extern "C-unwind" fn realm_results_get_object(results: *mut u8, index: usize) -> Option<Box<ObjectHandle>> {
     wrap_err(|| {
-        let r = results_of(results);
-        // SAFETY: `Results::m_realm` is a live shared pointer.
-        let shared_realm = unsafe { sp_copy_of(r.add(RESULTS_REALM)) };
-        let mut obj = core::mem::MaybeUninit::<Obj>::uninit();
-        // SAFETY: the Results is live; `obj` receives the returned value.
-        unsafe { results_get_obj(obj.as_mut_ptr(), r, index) };
-        let g = NewGuard::alloc(0x78);
-        let mut arg = Local::<{ 0x68 / 8 }>::new();
-        // SAFETY: the realm and `obj` are live; `arg` is unconstructed.
-        unsafe { object_c1_obj(arg.p(), shared_realm.0.as_ptr().cast(), obj.as_ptr().cast()) };
-        arg.built(d_object);
-        let p = g.release();
-        // SAFETY: `p` is an unconstructed 0x78-byte block, `arg` live; the
-        // vtable address is only stored.
+        let mut obj = Obj::null();
+        // SAFETY: caller contract. The object is one of the realm of the results.
         unsafe {
-            p.add(8).cast::<u64>().write(WRAPC_COOKIE);
-            object_c1_move(p.add(OBJECT_HANDLE_OBJECT), arg.p());
-            p.cast::<*const u8>().write((&raw const VT_REALM_OBJECT).add(16));
+            let results = results_of(results);
+            let realm = sp_copy_of(results.add(RESULTS_REALM));
+            results_get_obj(&mut obj, results, index); // Throws
+            Some(ObjectHandle::for_object(&realm, obj)) // Throws
         }
-        arg.destroy();
-        drop(shared_realm);
-        Ptr(p)
     })
-    .0
-}
-
-/// # Safety
-/// `p` is a live `Object`.
-unsafe fn d_object(p: *mut u8) {
-    // SAFETY: caller contract.
-    unsafe { object_d1(p) }
 }
 
 /// `realm_query_t* realm_results_get_query(realm_results_t*)`
@@ -1561,12 +1524,11 @@ pub unsafe extern "C-unwind" fn realm_results_get_query(results: *mut u8) -> *mu
 /// `bool realm_results_find_object(realm_results_t*, realm_object_t*, size_t*, bool*)`
 ///
 /// # Safety
-/// `results` is a live `realm_results_t`, `value` a live `realm_object_t`;
-/// non-null out-parameters are writable.
+/// `results` is a live `realm_results_t`; non-null out-parameters are writable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_find_object(
+pub(crate) unsafe extern "C-unwind" fn realm_results_find_object(
     results: *mut u8,
-    value: *mut u8,
+    value: &ObjectHandle,
     out_index: *mut usize,
     out_found: *mut bool,
 ) -> bool {
@@ -1576,8 +1538,7 @@ pub unsafe extern "C-unwind" fn realm_results_find_object(
             if out_index.is_null() {
                 usize::MAX
             } else {
-                let obj = value.add(OBJECT_HANDLE_OBJECT + OBJECT_OBJ).cast::<Obj>();
-                results_index_of_obj(results_of(results), obj)
+                results_index_of_obj(results_of(results), value.value.obj())
             }
         })
     }

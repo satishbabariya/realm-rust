@@ -19,10 +19,10 @@ use crate::abi::layout as L;
 use crate::catch::{catch, catchable};
 use crate::collection::base::CollectionBase;
 use crate::cxx::operator_delete;
-use crate::libstdcxx::{CxxBox, StdString};
+use crate::libstdcxx::CxxBox;
 use crate::obj::Obj;
 use crate::object_store::collection::{Accessor, Collection};
-use crate::object_store::object::{object_c2_default, object_c2_type_key};
+use crate::object_store::object::Object;
 use crate::object_store::results::access::results_get_type;
 use crate::object_store::results::core_impl::{results_collection_c1, results_default_c1, results_query_c1};
 use crate::object_store::results::ops::results_get_query;
@@ -63,12 +63,6 @@ const NULL_COL_KEY: i64 = i64::MAX;
 /// `Realm` and `RealmCoordinator` members: `m_coordinator` (a `shared_ptr`), `m_transaction`
 /// and the `weak_ptr` of `enable_shared_from_this`.
 const _: () = assert!(R_COORD == 0x10 && R_TR == 0x198);
-/// `Object::m_realm`, `m_obj` and `m_object_schema`.
-const OBJECT_REALM: usize = 0;
-const OBJECT_OBJ: usize = 0x10;
-const OBJECT_SCHEMA: usize = 0x50;
-/// `ObjectSchema::name` is its first member.
-const OBJECT_SCHEMA_NAME: usize = 0;
 
 // ---------------------------------------------------------------------------
 // Payloads
@@ -106,7 +100,7 @@ struct CollectionPayload {
 struct ObjectPayload {
     head: Payload,
     key: i64,
-    object_schema_name: StdString,
+    class_name: Box<[u8]>,
 }
 
 /// `PayloadImpl<Results>`. `ordering` is a `DescriptorOrdering` and `query` a
@@ -135,8 +129,6 @@ const _: () = {
     assert!(offset_of!(Payload, created_in_write_transaction) == 32);
     assert!(size_of::<CollectionPayload>() == 64 && offset_of!(CollectionPayload, key) == 40);
     assert!(offset_of!(CollectionPayload, table_key) == 48 && offset_of!(CollectionPayload, col_key) == 56);
-    assert!(size_of::<ObjectPayload>() == 80 && offset_of!(ObjectPayload, key) == 40);
-    assert!(offset_of!(ObjectPayload, object_schema_name) == 48);
     assert!(size_of::<ResultsPayload>() == 168 && offset_of!(ResultsPayload, coordinator) == 40);
     assert!(offset_of!(ResultsPayload, transaction) == 56 && offset_of!(ResultsPayload, ordering) == 72);
     assert!(offset_of!(ResultsPayload, query) == 136 && offset_of!(ResultsPayload, key) == 144);
@@ -224,7 +216,7 @@ unsafe fn delete_payload(p: *mut Payload) {
         let size = match *(*p).kind {
             Kind::Collection => size_of::<CollectionPayload>(),
             Kind::Object => {
-                StdString::destroy(addr_of_mut!((*p.cast::<ObjectPayload>()).object_schema_name));
+                core::ptr::drop_in_place(addr_of_mut!((*p.cast::<ObjectPayload>()).class_name));
                 size_of::<ObjectPayload>()
             }
             Kind::Results => {
@@ -305,22 +297,6 @@ unsafe fn get_object(realm: *mut u8, table_key: u32, key: i64) -> Obj {
 // ---------------------------------------------------------------------------
 // Making payloads
 // ---------------------------------------------------------------------------
-
-/// `PayloadImpl<Object>(Object const&)`
-///
-/// # Safety
-/// `this` must be writable, and `object` a live `Object`.
-unsafe fn construct_object_payload(this: *mut ObjectPayload, object: *const u8) {
-    // SAFETY: same contract. The name is the last member: if copying it throws, the others are
-    // plain values.
-    unsafe {
-        addr_of_mut!((*this).head).write(Payload::new(&OBJECT, rd(object, OBJECT_REALM)));
-        (*this).key = (*object.add(OBJECT_OBJ).cast::<Obj>()).key;
-        let schema = rd::<*const u8>(object, OBJECT_SCHEMA);
-        let name = &*schema.add(OBJECT_SCHEMA_NAME).cast::<StdString>();
-        StdString::construct_from(addr_of_mut!((*this).object_schema_name), name.as_bytes()); // Throws
-    }
-}
 
 /// Destroys the members of a `PayloadImpl<Results>` that its constructor has built so far, if
 /// the constructor throws.
@@ -585,19 +561,6 @@ impl ThreadSafeReference {
 }
 
 tsr_ctor!(
-    tsr_c2_object,
-    "_ZN5realm19ThreadSafeReferenceC2INS_6ObjectEEERKT_",
-    tsr_c1_object,
-    "_ZN5realm19ThreadSafeReferenceC1INS_6ObjectEEERKT_",
-    "Object",
-    |this, value: *const u8| {
-        let realm = &*value.add(OBJECT_REALM).cast::<SharedPtr>();
-        ThreadSafeReference::construct_with(this, realm, || {
-            new_payload(|p: *mut ObjectPayload| construct_object_payload(p, value))
-        });
-    }
-);
-tsr_ctor!(
     tsr_c2_results,
     "_ZN5realm19ThreadSafeReferenceC2INS_7ResultsEEERKT_",
     tsr_c1_results,
@@ -653,6 +616,41 @@ impl ThreadSafeReference {
     }
 }
 
+impl ThreadSafeReference {
+    /// `ThreadSafeReference(Object const&)`
+    pub(crate) fn of_object(object: &Object) -> Self {
+        let realm = object.realm().clone();
+        // SAFETY: an object has a live realm, or none, which `verify_thread` does not read. Nothing
+        // else owns the payload.
+        unsafe {
+            verify_thread(realm.get()); // Throws
+            let class_name = object.class_name().into();
+            let payload = new_payload(|p: *mut ObjectPayload| {
+                p.write(ObjectPayload { head: Payload::new(&OBJECT, realm.get()), key: object.obj().key, class_name })
+            }); // Throws
+            ThreadSafeReference { payload }
+        }
+    }
+
+    /// `resolve<Object>(realm)`: detached if the object is gone.
+    ///
+    /// # Safety
+    /// The payload must be that of an object. `realm` must be a live `Realm`.
+    pub(crate) unsafe fn resolve_object(&self, realm: &SharedPtr) -> Object {
+        // SAFETY: same contract.
+        unsafe {
+            let payload = &*self.begin_resolve(realm).cast::<ObjectPayload>();
+            let mut resolved = None;
+            catch::<KeyNotFound>(
+                || resolved = Some(Object::of_class(realm, &payload.class_name, payload.key)), // Throws
+                // The object was deleted after the reference was made.
+                |_| (),
+            );
+            resolved.unwrap_or_else(Object::detached)
+        }
+    }
+}
+
 /// Exports one `resolve<T>`.
 macro_rules! tsr_resolve {
     ($name:ident, $sym:literal, $value:literal, $body:expr) => {
@@ -669,23 +667,6 @@ macro_rules! tsr_resolve {
     };
 }
 
-tsr_resolve!(
-    tsr_resolve_object,
-    "_ZN5realm19ThreadSafeReference7resolveINS_6ObjectEEET_RKSt10shared_ptrINS_5RealmEE",
-    "Object",
-    |ret: *mut u8, this: &mut ThreadSafeReference, realm: &SharedPtr| {
-        let payload = &*this.begin_resolve(realm).cast::<ObjectPayload>();
-        catch::<KeyNotFound>(
-            || {
-                let name = payload.object_schema_name.as_bytes();
-                object_c2_type_key(ret, (&raw const *realm).cast(), name.as_ptr(), name.len(), payload.key); // Throws
-            },
-            // The object was deleted after the reference was made.
-            |_| object_c2_default(ret),
-        );
-        ret
-    }
-);
 tsr_resolve!(
     tsr_resolve_results,
     "_ZN5realm19ThreadSafeReference7resolveINS_7ResultsEEET_RKSt10shared_ptrINS_5RealmEE",
@@ -808,4 +789,3 @@ macro_rules! tsr_is {
 
 tsr_is!(tsr_is_realm, "_ZNK5realm19ThreadSafeReference2isISt10shared_ptrINS_5RealmEEEEbv", "std::shared_ptr<Realm>", Kind::Realm);
 tsr_is!(tsr_is_results, "_ZNK5realm19ThreadSafeReference2isINS_7ResultsEEEbv", "Results", Kind::Results);
-tsr_is!(tsr_is_object, "_ZNK5realm19ThreadSafeReference2isINS_6ObjectEEEbv", "Object", Kind::Object);
