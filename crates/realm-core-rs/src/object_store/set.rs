@@ -8,23 +8,22 @@
 
 pub(crate) use super::collection::Set;
 use super::collection::not_implemented;
+use crate::collection::base::SetBase;
 use crate::collection_parent::set_t::Pair;
 use crate::query::q::query_c1_list;
-use crate::set::lnk_set::{LnkSet, OBJ_LIST};
-use crate::set::SetBase;
+use crate::obj_list::ObjListClass;
+use crate::set::lnk_set::LnkSet;
 use crate::table::Table;
 use crate::types::{Mixed, TableRef};
 
 impl Set {
-    fn elements(&self) -> &SetBase {
-        // SAFETY: all sets start with a `SetBase`.
-        unsafe { self.core_as() } // Throws
+    fn elements(&self) -> &dyn SetBase {
+        self.core_as(|core| core.as_set()) // Throws
     }
 
     /// The core set, if the elements are links to one table.
     fn links(&self) -> Option<&LnkSet> {
-        // SAFETY: all sets with such elements are of this class.
-        self.is_object().then(|| unsafe { self.core_as() }) // Throws
+        self.is_object().then(|| self.core_as(|core| core.as_link_set())) // Throws
     }
 
     /// `get_table()`: the table that the links go to.
@@ -43,10 +42,10 @@ impl Set {
     pub(crate) unsafe fn query(&self, query: *mut u8) {
         let table = self.table(); // Throws
         let links = self.links().expect("the elements are links");
-        // SAFETY: same contract. The set has the `ObjList` part at this offset.
+        // SAFETY: same contract.
         unsafe {
             let table = Table::from_ref(&table).own_ref(); // Throws
-            query_c1_list(query, table, links.as_ptr().add(OBJ_LIST)) // Throws
+            query_c1_list(query, table, links.obj_list()) // Throws
         }
     }
 

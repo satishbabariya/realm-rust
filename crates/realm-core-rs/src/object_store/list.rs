@@ -8,23 +8,22 @@
 
 pub(crate) use super::collection::List;
 use super::collection::not_implemented;
-use crate::lst::lnk_lst::{LnkLst, OBJ_LIST};
-use crate::lst::ListBase;
+use crate::collection::base::ListBase;
+use crate::lst::lnk_lst::LnkLst;
+use crate::obj_list::ObjListClass;
 use crate::obj::{throw_illegal_operation, Obj};
 use crate::query::q::query_c1_list;
 use crate::table::Table;
 use crate::types::{Mixed, TableRef};
 
 impl List {
-    fn elements(&self) -> &ListBase {
-        // SAFETY: all lists start with a `ListBase`.
-        unsafe { self.core_as() } // Throws
+    fn elements(&self) -> &dyn ListBase {
+        self.core_as(|core| core.as_list()) // Throws
     }
 
     /// The core list, if the elements are links to one table.
     fn links(&self) -> Option<&LnkLst> {
-        // SAFETY: all lists with such elements are of this class.
-        self.is_object().then(|| unsafe { self.core_as() }) // Throws
+        self.is_object().then(|| self.core_as(|core| core.as_link_list())) // Throws
     }
 
     /// `get_table()`: the table that the links go to.
@@ -43,10 +42,10 @@ impl List {
     pub(crate) unsafe fn query(&self, query: *mut u8) {
         let table = self.table(); // Throws
         let links = self.links().expect("the elements are links");
-        // SAFETY: same contract. The list has the `ObjList` part at this offset.
+        // SAFETY: same contract.
         unsafe {
             let table = Table::from_ref(&table).own_ref(); // Throws
-            query_c1_list(query, table, links.as_ptr().add(OBJ_LIST)) // Throws
+            query_c1_list(query, table, links.obj_list()) // Throws
         }
     }
 

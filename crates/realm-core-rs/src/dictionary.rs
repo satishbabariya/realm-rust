@@ -18,23 +18,22 @@
 use core::cell::Cell;
 use core::cmp::Ordering;
 use core::ffi::CStr;
-use core::mem::offset_of;
-use core::ptr::{addr_of_mut, null_mut};
+use core::ptr::null_mut;
+use std::sync::{Arc, Weak};
 
 use crate::abi::array::{Array, ArrayCell};
 use crate::abi::layout as L;
 use crate::bplustree::{base_create, base_init_from_ref, TreeRef};
 use crate::bpt::{with_tree, Bpt, Tree};
-use crate::collection::base::{CollectionBaseImpl, CollectionParent, CollectionType, UpdateStatus};
+use crate::collection::base::{CollectionBaseImpl, CollectionParent, CollectionType, TreeCell, UpdateStatus};
+use crate::collection::out_of_bounds;
 use crate::collection_parent::elem::{Elem, MixE, StrE, I64};
-use crate::collection_parent::{collection_parent_d2, enable_shared_from_this, Owner};
-use crate::cxx::{noexcept, operator_delete, with_object};
+use crate::cxx::{noexcept, operator_delete};
 use crate::error_codes::code;
 use crate::libstdcxx::{CxxBox, StdVec};
 use crate::lst::key::KeyE;
 use crate::lst::mixed::{is_collection, typed_link, unresolved_to_null, validate_link};
 use crate::obj::{checked_update_if_needed, CascadeState, Obj, MODE_STRONG};
-use crate::shared_ptr::{InPlaceBlock, SharedPtr};
 use crate::table::columns::{get_opposite_table, get_opposite_table_key, remove_recursive};
 use crate::table::objects::{create_linked_object, create_object};
 use crate::table::{Table, COL_TYPE_LINK, COL_TYPE_MIXED};
@@ -42,20 +41,13 @@ use crate::throw::{throw, Class};
 use crate::types::{data_type, Mixed, ObjLink};
 
 pub(crate) mod agg;
-pub(crate) mod base;
-pub(crate) mod exports;
 pub(crate) mod json;
 pub(crate) mod link_values;
 mod links;
 mod migrate;
 pub(crate) mod nested;
-mod rtti;
+mod parent;
 
-use base::DictionaryBase;
-
-const VPTR: usize = 0x10;
-const ARRAY_PARENT_VPTR: usize = 0x188;
-const COLLECTION_PARENT_VPTR: usize = 0x1b8;
 const NULL_KEY: i64 = -1;
 
 /// `Array::type_HasRefs`
@@ -64,44 +56,54 @@ const TYPE_HAS_REFS: i32 = 2;
 const TOP_KEYS: usize = 0;
 const TOP_VALUES: usize = 1;
 
-extern "C" {
-    #[link_name = "_ZTVN5realm10DictionaryE"]
-    static VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVSt19_Sp_counted_deleterIPN5realm10DictionaryESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
-    static SP_DELETER_VTABLE: [*const u8; 0];
+/// A `std::unique_ptr<Array>`
+struct TopCell(Cell<*mut ArrayCell>);
+
+impl TopCell {
+    const fn new() -> Self {
+        TopCell(Cell::new(null_mut()))
+    }
+
+    fn get(&self) -> Option<&ArrayCell> {
+        // SAFETY: if the array is not null, it is constructed.
+        unsafe { self.0.get().as_ref() }
+    }
+
+    fn reset(&self, top: *mut ArrayCell) {
+        let old = self.0.replace(top);
+        if !old.is_null() {
+            // SAFETY: this owned the array, and does not have it any more. The destructor of an array
+            // does nothing.
+            unsafe { operator_delete(old.cast(), size_of::<Array>()) }
+        }
+    }
 }
 
-/// The address point of the vtable at this offset.
-fn vptr(offset: usize) -> *const u8 {
-    (&raw const VTABLE).cast::<u8>().wrapping_add(offset)
+impl Drop for TopCell {
+    fn drop(&mut self) {
+        self.reset(null_mut());
+    }
 }
 
-/// A C++ `Dictionary`. A reference to one makes the promises of [`DictionaryBase`].
+/// `Dictionary`: the accessor for one.
 ///
 /// A string or binary from the dictionary points into the file, so its data is readable until the
-/// dictionary changes.
-#[repr(C)]
+/// dictionary changes. The dictionary must stay in place from when it is used first.
 pub(crate) struct Dictionary {
-    base: DictionaryBase,
-    /// The base that the collections in the dictionary have as their parent.
-    parent: CollectionParent,
-    /// Null if the dictionary is not attached. The dictionary owns this array and both trees.
-    top: Cell<*mut ArrayCell>,
-    /// Null, or a tree of the type that `key_type` says. The parent is `top`.
-    keys: Cell<*mut u8>,
-    /// Null, or a `BPlusTreeMixed`. The parent is `top`.
-    values: Cell<*mut u8>,
+    state: CollectionBaseImpl,
+    /// The trees are those of the last time that the dictionary was attached. The parent of both is `top`.
+    values: TreeCell<MixE>,
+    str_keys: TreeCell<StrE>,
+    int_keys: TreeCell<I64>,
+    /// Null if the dictionary is not attached.
+    top: TopCell,
+    /// Which of the trees of keys is used.
     key_type: Cell<i32>,
+    /// How deep the dictionary is nested.
+    level: u8,
+    /// This dictionary, if an `Arc` has it.
+    weak_self: Weak<Dictionary>,
 }
-const COLLECTION_PARENT: usize = offset_of!(Dictionary, parent);
-const _: () = {
-    assert!(size_of::<Dictionary>() == L::Dictionary_SIZE);
-    assert!(COLLECTION_PARENT == L::Dictionary_COLLECTIONPARENT_BASE);
-    assert!(offset_of!(Dictionary, top) == L::Dictionary_m_dictionary_top);
-    assert!(offset_of!(Dictionary, keys) == L::Dictionary_m_keys);
-    assert!(offset_of!(Dictionary, values) == L::Dictionary_m_values);
-    assert!(offset_of!(Dictionary, key_type) == L::Dictionary_m_key_type);
-};
 
 /// The tree of keys.
 #[derive(Clone, Copy)]
@@ -217,159 +219,62 @@ fn throw_stale(message: &[u8]) -> ! {
     throw(Class::StaleAccessor, code::StaleAccessor, message)
 }
 
-/// Construction and destruction.
+/// Construction.
 impl Dictionary {
-    /// # Safety
-    /// `this` must point to a `Dictionary` as described above, during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
-        // SAFETY: same contract.
-        unsafe { &*this.cast() }
-    }
-
-    pub(crate) fn as_ptr(&self) -> *mut u8 {
-        core::ptr::from_ref(self).cast_mut().cast()
-    }
-
-    /// What the replication takes.
-    pub(crate) fn dictionary_base(&self) -> &DictionaryBase {
-        &self.base
-    }
-
     pub(crate) fn base(&self) -> &CollectionBaseImpl {
-        &self.base.base
+        &self.state
     }
 
-    fn new(base: CollectionBaseImpl, level: u8) -> Self {
+    fn from_state(state: CollectionBaseImpl, level: u8) -> Self {
         Dictionary {
-            base: DictionaryBase::new(vptr(VPTR), base),
-            parent: CollectionParent::new(vptr(COLLECTION_PARENT_VPTR), level),
-            top: Cell::new(null_mut()),
-            keys: Cell::new(null_mut()),
-            values: Cell::new(null_mut()),
+            state,
+            values: TreeCell::new(),
+            str_keys: TreeCell::new(),
+            int_keys: TreeCell::new(),
+            top: TopCell::new(),
             key_type: Cell::new(data_type::STRING),
+            level,
+            weak_self: Weak::new(),
         }
     }
 
-    /// `Dictionary(col_key, level)`. If this throws, there is nothing to destroy.
-    ///
-    /// # Safety
-    /// `this` must be writable. The dictionary must stay in place.
-    pub(crate) unsafe fn construct(this: *mut Self, col: i64, level: u8) {
+    /// `Dictionary(col_key, level)`
+    pub(crate) fn new(col: i64, level: u8) -> Self {
         const COL_DICTIONARY: i64 = 1 << 28;
-        // SAFETY: same contract.
-        unsafe { this.write(Self::new(CollectionBaseImpl::new(vptr(ARRAY_PARENT_VPTR), col), level)) }
         if col & COL_DICTIONARY == 0 && crate::table::col_type(col) != COL_TYPE_MIXED {
             throw(Class::InvalidArgument, code::TypeMismatch, b"Property not a dictionary");
         }
+        Self::from_state(CollectionBaseImpl::new(CollectionType::Dictionary, col), level)
     }
 
-    /// `Dictionary(owner, col_key)`. If this throws, there is nothing to destroy.
-    ///
-    /// # Safety
-    /// As for [`construct`](Self::construct).
-    pub(crate) unsafe fn construct_with_owner(this: *mut Self, owner: &Obj, col: i64) {
-        // SAFETY: same contract.
-        unsafe {
-            Self::construct(this, col, 1); // Throws
-            let constructed = OnUnwind(this);
-            Self::set_owner(this, owner, col); // Throws
-            core::mem::forget(constructed);
-        }
+    /// `Dictionary()`: a dictionary without a column.
+    pub(crate) fn empty() -> Self {
+        Self::from_state(CollectionBaseImpl::empty(CollectionType::Dictionary), 0)
     }
 
-    /// `Dictionary(alloc, col_key, ref)`: a dictionary without an owner, for reading. If this
-    /// throws, there is nothing to destroy.
-    ///
-    /// # Safety
-    /// As for [`construct`](Self::construct). `alloc` must be an allocator that outlives the
-    /// dictionary, and `ref` that of a dictionary in it whose keys are strings.
-    pub(crate) unsafe fn construct_with_ref(this: *mut Self, alloc: *mut u8, col: i64, r#ref: usize) {
-        // SAFETY: same contract. The null object has no table.
-        unsafe {
-            this.write(Self::new(CollectionBaseImpl::new(vptr(ARRAY_PARENT_VPTR), col), 0));
-            let base = addr_of_mut!((*this).base.base);
-            CollectionBaseImpl::set_owner(base, &Obj::null(), col);
-            CollectionBaseImpl::set_allocator(base, alloc);
-            let constructed = OnUnwind(this);
-            let dictionary = &*this;
-            dictionary.new_top(); // Throws
-            dictionary.top().as_ptr().init_from_ref(r#ref);
-            dictionary.replace_tree(&dictionary.keys, dictionary.base().new_tree::<StrE>()); // Throws
-            dictionary.new_values(); // Throws
-            dictionary.set_tree_parents();
-            dictionary.init_trees_from_parent(); // Throws
-            core::mem::forget(constructed);
-        }
+    /// `Dictionary(owner, col_key)`
+    pub(crate) fn of(owner: &Obj, col: i64) -> Self {
+        let mut dictionary = Self::new(col, 1); // Throws
+        dictionary.set_owner(owner, col); // Throws
+        dictionary
     }
 
     /// `Dictionary(const Dictionary& other)`. The copy is not attached.
-    ///
-    /// # Safety
-    /// As for [`construct`](Self::construct).
-    pub(crate) unsafe fn copy_construct(this: *mut Self, other: &Self) {
-        // SAFETY: same contract. Everything but the base is as in `new`.
-        unsafe {
-            let base = addr_of_mut!((*this).base);
-            // The vptr of this is not used before `new` has written the others.
-            let vtable = vptr(ARRAY_PARENT_VPTR);
-            let empty = Self::new(CollectionBaseImpl::empty(vtable), other.parent.level());
-            this.write(empty);
-            CollectionBaseImpl::copy_construct(addr_of_mut!((*base).base), other.base(), vtable);
-            (*this).key_type.set(other.key_type.get());
-        }
+    pub(crate) fn copy(&self) -> Self {
+        let copy = Self::from_state(self.state.copy(), self.level);
+        copy.key_type.set(self.key_type.get());
+        copy
     }
 
-    /// `~Dictionary()`
-    ///
-    /// # Safety
-    /// `this` must point to a dictionary that is not used again.
-    pub(crate) unsafe fn destroy(this: *mut Self) {
-        // SAFETY: same contract.
-        unsafe {
-            (*this).base.set_vptrs(vptr(VPTR), vptr(ARRAY_PARENT_VPTR));
-            (*this).parent.set_vptr(vptr(COLLECTION_PARENT_VPTR));
-            (*this).replace_tree(&(*this).values, null_mut());
-            (*this).replace_tree(&(*this).keys, null_mut());
-            (*this).reset_top(null_mut());
-            collection_parent_d2(addr_of_mut!((*this).parent).cast());
-            DictionaryBase::destroy(addr_of_mut!((*this).base));
-        }
-    }
-
-    /// `delete this`
-    ///
-    /// # Safety
-    /// As for [`destroy`](Self::destroy). The dictionary must be from `operator new`.
-    pub(crate) unsafe fn delete(this: *mut u8) {
-        // SAFETY: same contract.
-        unsafe {
-            Self::destroy(this.cast());
-            operator_delete(this, size_of::<Self>());
-        }
+    /// The dictionary in an `Arc`, which collections in it can have as their parent.
+    pub(crate) fn into_shared(self) -> Arc<Self> {
+        Arc::new_cyclic(|weak| Dictionary { weak_self: weak.clone(), ..self })
     }
 
     /// `set_owner(owner, col_key)`
-    ///
-    /// # Safety
-    /// `this` must be constructed, and stay in place.
-    pub(crate) unsafe fn set_owner(this: *mut Self, owner: &Obj, col: i64) {
-        // SAFETY: same contract.
-        unsafe {
-            CollectionBaseImpl::set_owner(addr_of_mut!((*this).base.base), owner, col); // Throws
-            (*this).update_key_type(); // Throws
-        }
-    }
-
-    /// `set_owner(parent, index)`
-    ///
-    /// # Safety
-    /// As for [`CollectionBaseImpl::set_owner_parent`].
-    pub(crate) unsafe fn set_owner_parent(this: *mut Self, parent: SharedPtr, index: u64) {
-        // SAFETY: same contract.
-        unsafe {
-            CollectionBaseImpl::set_owner_parent(addr_of_mut!((*this).base.base), parent, index); // Throws
-            (*this).update_key_type(); // Throws
-        }
+    pub(crate) fn set_owner(&mut self, owner: &Obj, col: i64) {
+        self.state.set_owner(owner, col); // Throws
+        self.update_key_type(); // Throws
     }
 
     /// `get_key_type()`: asks the table of the owner for the type of the keys.
@@ -391,17 +296,26 @@ impl Dictionary {
 
     /// Runs `f` with `Dictionary(obj, col_key)`.
     pub(crate) fn with_owner<R>(owner: &Obj, col: i64, f: impl FnOnce(&Self) -> R) -> R {
-        // SAFETY: this constructs a dictionary, which stays in place and is destroyed as one.
-        unsafe { with_object(|this| Self::construct_with_owner(this, owner, col), Self::destroy, f) } // Throws
+        let dictionary = Self::of(owner, col); // Throws
+        f(&dictionary) // Throws
     }
 
-    /// Runs `f` with `Dictionary(alloc, col_key, ref)`.
+    /// Runs `f` with `Dictionary(alloc, col_key, ref)`: a dictionary without an owner, for reading.
     ///
     /// # Safety
-    /// `alloc` must be a valid allocator, and `ref` that of a dictionary in it.
+    /// `alloc` must be a valid allocator, and `ref` that of a dictionary in it whose keys are strings.
     pub(crate) unsafe fn with_ref<R>(alloc: *mut u8, col: i64, r#ref: usize, f: impl FnOnce(&Self) -> R) -> R {
-        // SAFETY: same contract. The dictionary stays in place and is destroyed as one.
-        unsafe { with_object(|this| Self::construct_with_ref(this, alloc, col, r#ref), Self::destroy, f) } // Throws
+        let mut dictionary = Self::from_state(CollectionBaseImpl::new(CollectionType::Dictionary, col), 0);
+        dictionary.state.set_owner(&Obj::null(), col);
+        // SAFETY: same contract.
+        unsafe { dictionary.state.set_allocator(alloc) };
+        let dictionary = &dictionary;
+        dictionary.new_top(); // Throws
+        // SAFETY: same contract.
+        unsafe { dictionary.top().as_ptr().init_from_ref(r#ref) };
+        dictionary.new_trees(); // Throws
+        dictionary.init_trees_from_parent(); // Throws
+        f(dictionary) // Throws
     }
 
     /// Runs `f` with `obj->get_dictionary(col_key)`, which updates the object first.
@@ -418,104 +332,28 @@ impl Dictionary {
     }
 
     /// Runs `f` with `Dictionary(parent, index)`: the dictionary that is an element of `parent`.
-    pub(crate) fn with_parent<R>(parent: &CollectionParent, index: u64, f: impl FnOnce(&Self) -> R) -> R {
-        // SAFETY: this constructs a dictionary, which stays in place and is destroyed as one. The
-        // parent outlives it.
-        unsafe {
-            let construct = |this: *mut Self| {
-                let base = CollectionBaseImpl::in_parent(vptr(ARRAY_PARENT_VPTR), parent, index); // Throws
-                this.write(Self::new(base, 0));
-            };
-            with_object(construct, Self::destroy, f) // Throws
-        }
+    pub(crate) fn with_parent<R>(
+        parent: &(dyn CollectionParent + 'static),
+        index: u64,
+        f: impl FnOnce(&Self) -> R,
+    ) -> R {
+        // SAFETY: the parent outlives the dictionary.
+        let state = unsafe { CollectionBaseImpl::in_parent(CollectionType::Dictionary, parent, index) }; // Throws
+        let dictionary = Self::from_state(state, 0);
+        f(&dictionary) // Throws
     }
 
-    /// `new Dictionary()`: a dictionary without a column, which the caller owns.
-    pub(crate) fn new_empty_unique() -> *mut Self {
-        // SAFETY: this constructs a dictionary. `Dictionary()` does not throw.
-        let construct = |this: *mut Self| unsafe { this.write(Self::new(CollectionBaseImpl::empty(vptr(ARRAY_PARENT_VPTR)), 0)) };
-        // SAFETY: the closure constructs a dictionary.
-        unsafe { CxxBox::construct(construct).into_raw() } // Throws
+    /// `std::make_shared<Dictionary>(col_key, level)`, then `set_owner(parent, index)`.
+    pub(crate) fn new_nested(parent: Arc<dyn CollectionParent>, col: i64, level: u8, index: u64) -> Arc<Self> {
+        let mut dictionary = Self::new(col, level); // Throws
+        dictionary.state.set_owner_parent(parent, index); // Throws
+        dictionary.update_key_type(); // Throws
+        dictionary.into_shared()
     }
 
-    /// `new Dictionary(col_key, level)`, which the caller owns.
-    pub(crate) fn new_unique(col: i64, level: u8) -> *mut Self {
-        // SAFETY: this constructs a dictionary.
-        unsafe { CxxBox::construct(|this| Self::construct(this, col, level)).into_raw() } // Throws
-    }
-
-    /// `std::make_shared<Dictionary>(..)`, with `construct` as the constructor.
-    ///
-    /// # Safety
-    /// `construct` must construct a dictionary at its argument.
-    unsafe fn make_shared(construct: impl FnOnce(*mut Self)) -> SharedPtr {
-        // SAFETY: same contract. The vtable is that of the block, and the dictionary stays in it.
-        unsafe {
-            let dictionary = InPlaceBlock::make_shared(rtti::sp_inplace_dictionary_vtable(), construct); // Throws
-            let parent = addr_of_mut!((*dictionary.get().cast::<Self>()).parent);
-            enable_shared_from_this(parent.cast(), dictionary.control());
-            dictionary
-        }
-    }
-
-    /// `std::make_shared<Dictionary>(col_key, level)`, then `set_owner(parent, index())`.
-    ///
-    /// # Safety
-    /// `parent` must be a `shared_ptr<CollectionParent>` that is not null.
-    pub(crate) unsafe fn new_nested(parent: SharedPtr, col: i64, level: u8, index: impl FnOnce() -> u64) -> SharedPtr {
-        // SAFETY: same contract.
-        unsafe {
-            let dictionary = Self::make_shared(|this| Self::construct(this, col, level)); // Throws
-            let index = index(); // Throws
-            Self::set_owner_parent(dictionary.get().cast(), parent, index); // Throws
-            dictionary
-        }
-    }
-
-    /// `std::make_shared<Dictionary>(owner, col_key)`
-    pub(crate) fn new_shared(owner: &Obj, col: i64) -> SharedPtr {
-        // SAFETY: this constructs a dictionary.
-        unsafe { Self::make_shared(|this| Self::construct_with_owner(this, owner, col)) } // Throws
-    }
-
-    /// `std::make_shared<Dictionary>(*this)`
-    pub(crate) fn copy_shared(&self) -> SharedPtr {
-        // SAFETY: this constructs a dictionary.
-        unsafe { Self::make_shared(|this| Self::copy_construct(this, self)) } // Throws
-    }
-
-    /// `clone_collection()`: a `shared_ptr` made from a `unique_ptr`.
-    fn clone_shared(&self) -> [*mut u8; 2] {
-        // SAFETY: this constructs a dictionary. The object of this one is a plain value, and
-        // nothing changes it now.
-        let copy = unsafe {
-            let owner = &*self.base().obj();
-            CxxBox::construct(|this| Self::construct_with_owner(this, owner, self.base().col_key())) // Throws
-        };
-        let owner = Owner { collection: copy.into_raw().cast(), delete: Self::delete };
-        let shared = owner.into_shared(&raw const SP_DELETER_VTABLE); // Throws
-        // SAFETY: the dictionary is constructed, and has this base.
-        unsafe { enable_shared_from_this(shared[0].add(COLLECTION_PARENT), shared[1]) };
-        shared
-    }
-
-    /// A `shared_ptr<CollectionParent>` to this dictionary, or to a copy if no `shared_ptr` owns
-    /// this one.
-    fn shared_parent(&self) -> SharedPtr {
-        self.parent.shared_from_this().unwrap_or_else(|| {
-            let copy = self.copy_shared(); // Throws
-            let parent = copy.get().wrapping_add(COLLECTION_PARENT);
-            copy.with_object(parent)
-        })
-    }
-}
-
-/// Destroys the dictionary if the rest of its constructor throws.
-struct OnUnwind(*mut Dictionary);
-impl Drop for OnUnwind {
-    fn drop(&mut self) {
-        // SAFETY: the dictionary is constructed.
-        unsafe { Dictionary::destroy(self.0) }
+    /// This dictionary as a parent, or a copy if no `Arc` has this one.
+    fn shared_parent(&self) -> Arc<dyn CollectionParent> {
+        self.weak_self.upgrade().unwrap_or_else(|| self.copy().into_shared())
     }
 }
 
@@ -523,23 +361,16 @@ impl Drop for OnUnwind {
 impl Dictionary {
     /// `*m_dictionary_top`
     fn top(&self) -> &ArrayCell {
-        // SAFETY: if the array is not null, it is constructed.
-        unsafe { self.top.get().as_ref() }.expect("the dictionary has a top array")
+        self.top.get().expect("the dictionary has a top array")
     }
 
     fn is_top_attached(&self) -> bool {
-        // SAFETY: as in `top`.
-        unsafe { self.top.get().as_ref() }.is_some_and(ArrayCell::is_attached)
+        self.top.get().is_some_and(ArrayCell::is_attached)
     }
 
-    /// `m_dictionary_top.reset(top)`
-    fn reset_top(&self, top: *mut ArrayCell) {
-        let old = self.top.replace(top);
-        if !old.is_null() {
-            // SAFETY: the dictionary owned the array, and does not have it any more. The destructor
-            // of an array does nothing.
-            unsafe { operator_delete(old.cast(), size_of::<Array>()) }
-        }
+    /// Detaches the dictionary.
+    fn drop_top(&self) {
+        self.top.reset(null_mut());
     }
 
     /// `m_dictionary_top = std::make_unique<Array>(get_alloc())`
@@ -547,29 +378,26 @@ impl Dictionary {
         let alloc = self.base().allocator(); // Throws
         // SAFETY: this constructs an array. The allocator is alive as long as the dictionary is used.
         let top = unsafe { CxxBox::construct(|this: *mut ArrayCell| Array::construct(this.cast(), alloc)) }; // Throws
-        self.reset_top(top.into_raw());
+        self.top.reset(top.into_raw());
     }
 
-    /// `slot.reset(tree)`, for one of the two trees.
-    fn replace_tree(&self, slot: &Cell<*mut u8>, tree: *mut u8) {
-        let old = slot.replace(tree);
-        if !old.is_null() {
-            // SAFETY: the dictionary owned the tree, and does not have it any more.
-            unsafe { TreeRef::from_ptr(old).delete() }
+    /// Makes both trees, with the new top array as their parent.
+    fn new_trees(&self) {
+        // Throws
+        if self.key_type.get() == data_type::INT {
+            self.int_keys.reset();
+            self.int_keys.ensure(self.base());
+        } else {
+            self.str_keys.reset();
+            self.str_keys.ensure(self.base());
         }
-    }
-
-    /// `m_values.reset(new BPlusTreeMixed(alloc))`
-    fn new_values(&self) {
-        self.replace_tree(&self.values, self.base().new_tree::<MixE>()); // Throws
-    }
-
-    fn set_tree_parents(&self) {
+        self.values.reset();
+        self.values.ensure(self.base());
         let top = self.top().as_array_parent();
         // SAFETY: the array lives as long as the trees are used, and has these slots.
         unsafe {
             self.keys().tree().set_parent(top, TOP_KEYS);
-            TreeRef::from_ptr(self.values.get()).set_parent(top, TOP_VALUES);
+            self.values.tree_ref().set_parent(top, TOP_VALUES);
         }
     }
 
@@ -577,29 +405,21 @@ impl Dictionary {
         // SAFETY: the top array has the refs of such trees.
         unsafe {
             self.keys().tree().init_from_parent(); // Throws
-            TreeRef::from_ptr(self.values.get()).init_from_parent(); // Throws
+            self.values.tree_ref().init_from_parent(); // Throws
         }
     }
 
     fn keys(&self) -> Keys<'_> {
-        let keys = self.keys.get();
-        assert!(!keys.is_null(), "the dictionary has keys");
-        // SAFETY: the tree is of the type that `key_type` says.
-        unsafe {
-            match self.key_type.get() {
-                data_type::STRING => Keys::Str(Tree::from_ptr(keys)),
-                data_type::INT => Keys::Int(Tree::from_ptr(keys)),
-                _ => unreachable!("the keys are strings or integers"),
-            }
+        match self.key_type.get() {
+            data_type::STRING => Keys::Str(self.str_keys.get()),
+            data_type::INT => Keys::Int(self.int_keys.get()),
+            _ => unreachable!("the keys are strings or integers"),
         }
     }
 
     /// `*m_values`
     fn values(&self) -> Tree<'_, MixE> {
-        let values = self.values.get();
-        assert!(!values.is_null(), "the dictionary has values");
-        // SAFETY: the tree is of this type.
-        unsafe { Tree::from_ptr(values) }
+        self.values.get()
     }
 
     /// `init_from_parent(allow_create)`. If this throws, the dictionary is detached.
@@ -607,23 +427,17 @@ impl Dictionary {
         struct DetachOnUnwind<'a>(&'a Dictionary);
         impl Drop for DetachOnUnwind<'_> {
             fn drop(&mut self) {
-                self.0.reset_top(null_mut());
+                self.0.drop_top();
             }
         }
         self.base().update_content_version(); // Throws
         let detach = DetachOnUnwind(self);
-        let r#ref = self.base().collection_ref(CollectionType::Dictionary); // Throws
-        if (r#ref != 0 || allow_create) && self.top.get().is_null() {
+        let r#ref = self.base().collection_ref(); // Throws
+        if (r#ref != 0 || allow_create) && self.top.get().is_none() {
             self.new_top(); // Throws
             // SAFETY: the dictionary outlives its array.
             unsafe { self.top().set_parent(self.base().array_parent(), 0) };
-            let keys = match self.key_type.get() {
-                data_type::INT => self.base().new_tree::<I64>(), // Throws
-                _ => self.base().new_tree::<StrE>(),             // Throws
-            };
-            self.replace_tree(&self.keys, keys);
-            self.new_values(); // Throws
-            self.set_tree_parents();
+            self.new_trees(); // Throws
         }
         let status = if r#ref != 0 {
             // SAFETY: this is the ref of the top array of a dictionary.
@@ -632,13 +446,12 @@ impl Dictionary {
             UpdateStatus::Updated
         } else if allow_create {
             self.top().create(TYPE_HAS_REFS, false, 2, 0); // Throws
-            // SAFETY: this is the tree of values.
-            base_create(unsafe { TreeRef::from_ptr(self.values.get()) }); // Throws
+            base_create(self.values.tree_ref()); // Throws
             base_create(self.keys().tree()); // Throws
             self.top().update_parent(); // Throws
             UpdateStatus::Updated
         } else {
-            self.reset_top(null_mut());
+            self.drop_top();
             UpdateStatus::Detached
         };
         core::mem::forget(detach);
@@ -650,7 +463,7 @@ impl Dictionary {
         // Throws
         match self.base().update_status() {
             UpdateStatus::Detached => {
-                self.reset_top(null_mut());
+                self.drop_top();
                 UpdateStatus::Detached
             }
             UpdateStatus::NoChange if self.is_top_attached() => UpdateStatus::NoChange,
@@ -675,7 +488,6 @@ impl Dictionary {
             throw_stale(b"Dictionary no longer exists");
         }
     }
-
 }
 
 /// Reading.
@@ -731,7 +543,10 @@ impl Dictionary {
     }
 
     fn check_index(&self, message: &CStr, ndx: usize) {
-        self.base.validate_index(message, ndx, self.len()); // Throws
+        let len = self.len(); // Throws
+        if ndx >= len {
+            out_of_bounds(self, message, ndx, len)
+        }
     }
 
     /// `get_any(ndx)`
@@ -914,7 +729,7 @@ impl Dictionary {
         unsafe { validate_key(&key) }; // Throws
         self.ensure_created(); // Throws
         let value = self.check_link(table, value); // Throws
-        if self.top.get().is_null() {
+        if self.top.get().is_none() {
             throw_stale(b"Stale dictionary");
         }
         // SAFETY: same contract. The dictionary is attached.
@@ -935,8 +750,8 @@ impl Dictionary {
                 self.values().insert(ndx, value); // Throws
             }
             match self.base().replication() {
-                Some(replication) if inserted => replication.dictionary_insert(self.base.collection(), ndx, key, value), // Throws
-                Some(replication) => replication.dictionary_set(self.base.collection(), ndx, key, value), // Throws
+                Some(replication) if inserted => replication.dictionary_insert(self, ndx, key, value), // Throws
+                Some(replication) => replication.dictionary_set(self, ndx, key, value), // Throws
                 None => {}
             }
             (ndx, inserted)
@@ -1029,7 +844,7 @@ impl Dictionary {
         }
         if let Some(replication) = self.base().replication() {
             // SAFETY: same contract.
-            unsafe { replication.dictionary_erase(self.base.collection(), ndx, key) }; // Throws
+            unsafe { replication.dictionary_erase(self, ndx, key) }; // Throws
         }
         self.keys().erase(ndx); // Throws
         self.values().erase(ndx); // Throws
@@ -1042,8 +857,8 @@ impl Dictionary {
         let in_collection_column = self.base().col_key() as u64 & L::ColKey_collection_mask != 0;
         // Throws
         if let Some(replication) = self.base().replication() {
-            if len > 0 || !in_collection_column || self.parent.level() > 1 {
-                replication.dictionary_clear(self.base.collection()); // Throws
+            if len > 0 || !in_collection_column || self.level > 1 {
+                replication.dictionary_clear(self); // Throws
             }
         }
         if len == 0 {
@@ -1053,8 +868,8 @@ impl Dictionary {
         let recurse = self.remove_backlinks(&mut state); // Throws
         // SAFETY: the array is not used again.
         unsafe { self.top().as_ptr().destroy_deep() };
-        self.reset_top(null_mut());
-        self.base().set_collection_ref(0, CollectionType::Dictionary); // Throws
+        self.drop_top();
+        self.base().set_collection_ref(0); // Throws
         if recurse {
             remove_recursive(self.base().table(), &mut state); // Throws
         }

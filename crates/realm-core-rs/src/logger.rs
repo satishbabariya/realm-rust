@@ -754,14 +754,10 @@ pub unsafe extern "C" fn stderr_block_destroy(this: *mut StderrBlock) {
     unsafe { StderrBlock::free(this) }
 }
 
-/// `_M_get_deleter(const std::type_info&)`
-///
-/// # Safety
-/// `this` must be such a block, and `type_info` a `std::type_info`.
+/// `_M_get_deleter(const std::type_info&)`: nothing asks for it.
 #[export_name = block_symbol!("_ZN", "14_M_get_deleterERKSt9type_info")]
-pub unsafe extern "C" fn stderr_block_get_deleter(this: *mut StderrBlock, type_info: *const u8) -> *mut StderrLogger {
-    // SAFETY: same contract.
-    unsafe { StderrBlock::get_deleter(this, type_info) }
+pub extern "C" fn stderr_block_get_deleter(_this: *mut StderrBlock, _type_info: *const u8) -> *mut StderrLogger {
+    core::ptr::null_mut()
 }
 
 const STDERR_BLOCK_NAME: &str = block_symbol!("", "\0");

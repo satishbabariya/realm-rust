@@ -12,7 +12,6 @@ use std::sync::{Arc, Mutex};
 use super::change_info::TransactionChangeInfo;
 use super::collection_change_builder::CollectionChangeBuilder;
 use super::collection_notifier::{lock, NewSource, Notifier, Required, Run, Source, State};
-use super::list_notifier::CollectionRef;
 use super::object_changeset::ObjectChangeSet;
 use super::results::access::results_is_in_table_order;
 use super::results::helpers::table_view_from_query;
@@ -20,6 +19,7 @@ use super::results::ops::results_get_query;
 use super::results::rp;
 use super::shared_realm::RealmRef;
 use crate::abi::layout as L;
+use crate::collection::base::CollectionPtr;
 use crate::db::txn::TransactionRef;
 use crate::libstdcxx::{CxxBox, LocalVec};
 use crate::abi::array::vtable_fn;
@@ -27,6 +27,7 @@ use crate::obj::{table_get_class_name, Obj, NULL_KEY};
 use crate::query::q::{has_conditions, qp, query_d1, table, table_valid};
 use crate::query::q_exec::{get_description_safe, sync_view_if_needed};
 use crate::sort_descriptor::ordering_copy_c1;
+use crate::transaction::import::import_collection;
 use crate::table::{table_versions_eq, Table, TableVersion};
 use crate::table_view::{table_view_import_c1, DescriptorOrdering, TableView};
 use crate::to_string::with_built_string;
@@ -506,7 +507,7 @@ impl Source for QuerySource {
 
 /// `ListResultsNotifier`
 struct ListResultsSource {
-    list: Option<CollectionRef>,
+    list: Option<CollectionPtr>,
     /// True is ascending.
     sort_order: Option<bool>,
     distinct: bool,
@@ -524,7 +525,7 @@ pub(super) unsafe fn list_results_notifier(results: *mut u8) -> Arc<Notifier> {
     // SAFETY: same contract.
     let (realm, ordering) = unsafe { realm_and_ordering(results) };
     // SAFETY: same contract.
-    let list = unsafe { CollectionRef::new((*rp(results)).collection.clone()) };
+    let list = unsafe { (*rp(results)).collection.clone() };
     let (sort_order, distinct) = ordering.sort_and_distinct();
     let suffix = match sort_order {
         Some(true) => " sorted ascending",
@@ -573,7 +574,8 @@ impl ListResultsSource {
 impl Source for ListResultsSource {
     fn reattach(&mut self, transaction: &Transaction) {
         if let Some(list) = self.list.as_ref().filter(|list| list.is_attached()) {
-            self.list = list.import(transaction); // Throws
+            // SAFETY: the object of the list is one of the transaction that it was found in, which is alive.
+            self.list = unsafe { import_collection(transaction.group(), &**list) }; // Throws
         }
     }
 
@@ -601,8 +603,8 @@ impl Source for ListResultsSource {
 
         let mut indices = LocalVec::new();
         match (self.distinct, self.sort_order) {
-            (true, order) => list.distinct(&mut indices, order),            // Throws
-            (false, Some(ascending)) => list.sort(&mut indices, ascending), // Throws
+            (true, order) => list.distinct(&mut indices.0, order),            // Throws
+            (false, Some(ascending)) => list.sort(&mut indices.0, ascending), // Throws
             (false, None) => (0..list.len()).for_each(|index| indices.push(index)),
         }
         list.add_nested_modifications(run.changes); // Throws

@@ -1,8 +1,7 @@
 //! Port of `realm/collection.cpp`: the `_impl` unresolved-link index helpers,
 //! `get_collection_size_from_ref`, `Collection::get_any` (path queries into
 //! nested Mixed collections), `CollectionBase::do_init_from_parent`,
-//! `CollectionBase::out_of_bounds`, and `Collection`'s destructor, vtable and
-//! RTTI.
+//! and `CollectionBase::out_of_bounds`.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -10,12 +9,11 @@
 pub(crate) mod base;
 pub(crate) mod unresolved;
 
-use core::ffi::{c_char, CStr};
+use core::ffi::CStr;
 use core::mem::offset_of;
 
 use crate::abi::array::LocalArray;
 use crate::abi::layout as L;
-use crate::abi::vtable::{class_type_info, Slot};
 use crate::bplustree::{base_create, base_init_from_ref, TreeRef};
 use crate::bpt::{with_tree, Tree};
 use crate::collection_parent::elem::{MixE, StrE};
@@ -34,18 +32,13 @@ use crate::to_string::{string_printable, with_format};
 pub use crate::types::Mixed;
 use crate::types::{ObjLink, Printable, StringData};
 use base::{CollectionBase, UpdateStatus};
-use unresolved::{is_unresolved, Unresolved};
+use unresolved::{is_unresolved};
 
 const COLLECTION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/collection.cpp\0");
 
 // ---------------------------------------------------------------------------
 // _impl helpers
 // ---------------------------------------------------------------------------
-
-/// `size_t _impl::virtual2real(const std::vector<size_t>&, size_t) noexcept`
-pub extern "C" fn virtual2real_vec(unresolved: &Unresolved, ndx: usize) -> usize {
-    unresolved.to_real(ndx)
-}
 
 /// `size_t _impl::virtual2real(const BPlusTree<ObjKey>*, size_t) noexcept`
 ///
@@ -68,15 +61,6 @@ pub unsafe fn virtual2real_tree(tree: *const u8, ndx: usize) -> usize {
         });
         ndx.wrapping_sub(unresolved)
     }
-}
-
-/// `void _impl::update_unresolved(std::vector<size_t>&, const BPlusTree<ObjKey>*)`
-///
-/// # Safety
-/// `tree` must be null or a `BPlusTree<ObjKey>`.
-pub unsafe extern "C-unwind" fn update_unresolved(unresolved: &Unresolved, tree: *const u8) {
-    // SAFETY: same contract.
-    unsafe { unresolved.update(tree) } // Throws
 }
 
 /// `void _impl::check_for_last_unresolved(BPlusTree<ObjKey>*)`
@@ -122,10 +106,6 @@ pub unsafe fn get_collection_size_from_ref(r#ref: usize, alloc: *const u8) -> us
 // ---------------------------------------------------------------------------
 // Collection
 // ---------------------------------------------------------------------------
-
-/// `Collection::~Collection()`, which does nothing.
-#[export_name = "_ZN5realm10CollectionD2Ev"]
-pub extern "C" fn collection_d2(_this: *mut u8) {}
 
 /// `Collection::QueryCtrlBlock`: a path into nested collections, and what is found for it.
 #[repr(C)]
@@ -340,12 +320,11 @@ pub unsafe extern "C-unwind" fn get_any(ctrl: &mut QueryCtrlBlock, value: Mixed,
 /// # Safety
 /// `tree` must be a tree whose parent, if any, is alive. The ref must be 0 or that of a tree of
 /// this class.
-pub unsafe fn do_init_from_parent(tree: TreeRef<'_>, r: usize, allow_create: u32) -> UpdateStatus {
+pub unsafe fn do_init_from_parent(tree: TreeRef<'_>, r: usize, allow_create: bool) -> UpdateStatus {
     if r != 0 {
         // SAFETY: same contract.
         unsafe { base_init_from_ref(tree, r) }; // Throws
-    } else if allow_create as u8 != 0 {
-        // GCC leaves the upper bits of narrow argument registers undefined.
+    } else if allow_create {
         base_create(tree); // Throws
     } else {
         tree.detach();
@@ -356,15 +335,7 @@ pub unsafe fn do_init_from_parent(tree: TreeRef<'_>, r: usize, allow_create: u32
 
 /// `void CollectionBase::out_of_bounds(const char*, size_t, size_t) const`: throws `OutOfBounds` with
 /// the place of the collection.
-///
-/// # Safety
-/// `msg` must be a C string.
-pub unsafe fn out_of_bounds(
-    this: &CollectionBase,
-    msg: *const c_char,
-    index: usize,
-    size: usize,
-) -> ! {
+pub(crate) fn out_of_bounds(this: &dyn CollectionBase, msg: &CStr, index: usize, size: usize) -> ! {
     let mut path = this.short_path(); // Throws
     path.erase_first(); // Throws
     let pending = PendingException::new(L::OutOfBounds_SIZE); // Throws
@@ -375,8 +346,6 @@ pub unsafe fn out_of_bounds(
     // SAFETY: the table of the object is alive.
     let class_name = get_class_name(unsafe { Table::from_ref(&obj.table_ref()) }); // Throws
     let type_name = this.collection_type().name();
-    // SAFETY: same contract.
-    let msg = unsafe { CStr::from_ptr(msg) };
     let args = [
         Printable::bytes(msg.to_bytes()),
         Printable::bytes(type_name),
@@ -392,16 +361,3 @@ pub unsafe fn out_of_bounds(
     // SAFETY: the exception is constructed, and this is its class.
     unsafe { pending.throw(OutOfBounds::TI.as_ptr().cast(), OutOfBounds::d1) }
 }
-
-// ---------------------------------------------------------------------------
-// Collection vtable and RTTI
-// ---------------------------------------------------------------------------
-
-extern "C" {
-    fn __cxa_pure_virtual();
-}
-
-pub static TS_COLLECTION: [u8; 21] = *b"N5realm10CollectionE\0";
-
-#[export_name = "_ZTIN5realm10CollectionE"]
-pub static TI_COLLECTION: [Slot; 2] = class_type_info(&TS_COLLECTION);

@@ -109,6 +109,17 @@ impl StableIndex {
         self.salt.into()
     }
 
+    /// The index with these bytes, as [`to_bits`](Self::to_bits) gives them.
+    pub(crate) fn from_bits(bits: u64) -> Self {
+        let [is_column, is_collection, index_low, index_high, a, b, c, d] = bits.to_le_bytes();
+        StableIndex {
+            is_column: is_column != 0,
+            is_collection: is_collection != 0,
+            col_index: i16::from_le_bytes([index_low, index_high]),
+            salt: i32::from_le_bytes([a, b, c, d]),
+        }
+    }
+
     /// The bytes of the index, as `obj::stable_index` makes them.
     pub(crate) fn to_bits(self) -> u64 {
         let [index_low, index_high] = self.col_index.to_le_bytes();

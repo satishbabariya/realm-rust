@@ -1,14 +1,15 @@
 //! The collections and the paths in a dictionary. The index of a nested collection is the key that
 //! its element has in the tree of values.
 
-use super::{throw_stale, Dictionary};
+use std::sync::Arc;
+
+use super::Dictionary;
 use crate::abi::layout as L;
-use crate::collection::base::CollectionType;
+use crate::collection::base::{check_level, CollectionType};
 use crate::cxx::noexcept;
 use crate::error_codes::code;
 use crate::lst::mixed::LstMixed;
-use crate::path_element::{Path, PathElement};
-use crate::shared_ptr::SharedPtr;
+use crate::path_element::PathElement;
 use crate::throw::{throw, Class};
 use crate::to_string::Ostream;
 use crate::types::Mixed;
@@ -42,7 +43,7 @@ impl Dictionary {
             let message = b"Set nested in Dictionary is not supported";
             throw(Class::IllegalOperation, code::IllegalOperation, message);
         }
-        self.parent.check_level(); // Throws
+        check_level(self.level); // Throws
         // SAFETY: a collection without a ref has no data. The key is a string in the element.
         unsafe { self.insert(Mixed::from_text(element.get_key()), collection_type.mixed(0)) }; // Throws
     }
@@ -64,61 +65,27 @@ impl Dictionary {
     }
 
     /// `get_dictionary(path_elem)`
-    pub(crate) fn dictionary_at(&self, element: &PathElement) -> SharedPtr {
+    pub(crate) fn dictionary_at(&self, element: &PathElement) -> Arc<Dictionary> {
         self.update_if_needed(); // Throws
-        let (parent, level) = (self.shared_parent(), self.parent.level().wrapping_add(1)); // Throws
-        // SAFETY: this is such a pointer.
-        unsafe { Self::new_nested(parent, self.base().col_key(), level, || self.index_of_element(element)) } // Throws
+        let index = self.index_of_element(element); // Throws
+        Self::new_nested(self.shared_parent(), self.base().col_key(), self.level.wrapping_add(1), index) // Throws
     }
 
     /// `get_list(path_elem)`
-    pub(crate) fn list_at(&self, element: &PathElement) -> SharedPtr {
+    pub(crate) fn list_at(&self, element: &PathElement) -> Arc<LstMixed> {
         self.update_if_needed(); // Throws
-        let (parent, level) = (self.shared_parent(), self.parent.level().wrapping_add(1)); // Throws
-        // SAFETY: this is such a pointer.
-        unsafe { LstMixed::new_nested(parent, self.base().col_key(), level, || self.index_of_element(element)) }
-        // Throws
+        let index = self.index_of_element(element); // Throws
+        LstMixed::new_nested(self.shared_parent(), self.base().col_key(), self.level.wrapping_add(1), index) // Throws
     }
 
     /// The element that is the collection with this index.
-    fn find_salt(&self, index: u64) -> Option<usize> {
+    pub(super) fn find_key_of(&self, index: u64) -> Option<usize> {
         self.values().find_key(salt_of(index))
-    }
-
-    /// `get_collection_ref(index, type)`
-    pub(super) fn collection_ref(&self, index: u64, collection_type: CollectionType) -> usize {
-        let Some(ndx) = self.find_salt(index) else { throw_stale(b"This collection is no more") };
-        let value = self.values().get(ndx); // Throws
-        if !value.is_type(collection_type.data_type()) {
-            collection_type.throw_not_this();
-        }
-        value.w[0] as usize
-    }
-
-    /// `check_collection_ref(index, type)`
-    pub(super) fn has_collection(&self, index: u64, collection_type: CollectionType) -> bool {
-        noexcept(|| {
-            self.find_salt(index).is_some_and(|ndx| self.values().get(ndx).is_type(collection_type.data_type()))
-        })
-    }
-
-    /// `set_collection_ref(index, ref, type)`
-    pub(super) fn set_collection_ref(&self, index: u64, r#ref: usize, collection_type: CollectionType) {
-        let Some(ndx) = self.find_salt(index) else { throw_stale(b"Collection has been deleted") };
-        // SAFETY: the value is a ref, which has no data to read.
-        unsafe { self.values().set(ndx, collection_type.mixed(r#ref)) } // Throws
-    }
-
-    /// `add_index(path, index)`
-    pub(super) fn add_index(&self, path: &mut Path, index: u64) {
-        let key = self.key(self.find_salt(index).unwrap_or(usize::MAX)); // Throws
-        // SAFETY: the key is in the dictionary.
-        path.push_key(unsafe { super::string_bytes(&key) }); // Throws
     }
 
     /// `find_index(index)`
     pub(crate) fn find_index(&self, index: u64) -> usize {
         self.update_if_needed(); // Throws
-        self.find_salt(index).unwrap_or(usize::MAX)
+        self.find_key_of(index).unwrap_or(usize::MAX)
     }
 }

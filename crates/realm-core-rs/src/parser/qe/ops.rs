@@ -562,9 +562,9 @@ unsafe fn nested_size(e: *const u8, r: usize, list: bool) -> usize {
         let t = s_get_base_table(e);
         let parent = crate::dictionary::json::DummyParent::new(crate::types::TableRef { table: t.table, version: t.version }, r);
         if list {
-            crate::lst::mixed::LstMixed::with_parent(parent.as_parent(), 0, |list| list.len())
+            crate::lst::mixed::LstMixed::with_parent(&parent, 0, |list| list.len())
         } else {
-            Dictionary::with_parent(parent.as_parent(), 0, Dictionary::len)
+            Dictionary::with_parent(&parent, 0, Dictionary::len)
         }
     }
 }

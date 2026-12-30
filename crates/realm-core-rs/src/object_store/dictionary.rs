@@ -6,16 +6,7 @@
 //! [`Dictionary`] is an ordinary Rust type, see `collection.rs`. Its methods forward to the core
 //! dictionary, which is ported in `crate::dictionary`.
 //!
-//! The anonymous class of the file is mirrored with its control blocks:
-//!
-//! * `DictionaryKeyAdapter` (`get_keys()`): a `CollectionBase` over the keys
-//!   of a `shared_ptr<realm::Dictionary>`; `Results` sees it through the
-//!   `CollectionBase` vtable. Built by `make_shared` (one 0x28 block) and,
-//!   for `clone_collection()`, by `make_unique` converted to a `shared_ptr`
-//!   (a 0x18 object plus a `_Sp_counted_deleter` block).
-//!
-//! Their vtables and typeinfo are local in the oracle object; they are
-//! hand-written below (`realm_rs_osdict_*`) slot for slot.
+//! The keys of a dictionary are a collection, too: [`Keys`].
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -25,203 +16,21 @@ use super::collection_change_builder::CollectionChangeSet;
 use super::collection_notifier::{lock, NotificationToken};
 use super::deep_change_checker::KeyPathArray;
 use super::index_set::IndexSet;
-use super::list_notifier::CollectionRef;
-use super::results::helpers::sp_copy;
 use super::results::core_impl::construct_from_collection;
-use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::array_string_short::StringData;
-use core::mem::{offset_of, size_of};
 use std::sync::{Arc, Mutex};
 
-use crate::cxx::{operator_delete, operator_new};
-use crate::db::sp_release;
 use crate::dictionary::Dictionary as CoreDictionary;
-use crate::libstdcxx::LocalVec;
+use crate::libstdcxx::StdVec;
 use crate::obj::Obj;
-use crate::path_element::{FullPath, Path};
-use crate::shared_ptr::{InPlaceBlock, SharedPtr};
-use crate::collection::base::CollectionBase;
+use crate::collection::base::{
+    Aggregate, CollectionBase, CollectionBaseImpl, CollectionPtr, CollectionType, UpdateStatus,
+};
+use crate::transaction::import::import_collection;
 use crate::db::txn::TransactionRef;
 use crate::table::columns::get_parent_group;
 use crate::transaction::Transaction;
-
-// ---------------------------------------------------------------------------
-// Layout
-// ---------------------------------------------------------------------------
-
-/// `CollectionType::List`.
-const COLLECTION_TYPE_LIST: u32 = 19;
-
-/// `realm::Dictionary`: the owner `Obj` (`m_obj_mem`, `get_obj()`), whose
-/// `TableRef` comes first, and the column key (`get_col_key()`).
-const DICT_OBJ: usize = 0x30;
-const _: () = assert!(L::Obj_SIZE == 0x40);
-
-/// `DictionaryKeyAdapter`: vptr + `shared_ptr<realm::Dictionary>`.
-const DKA_SIZE: usize = 0x18;
-const DKA_DICT: usize = 0x08;
-/// `_Sp_counted_ptr_inplace<DictionaryKeyAdapter>`: counts, then the object.
-const DKA_INPLACE_BLOCK: usize = 0x28;
-/// `_Sp_counted_deleter<DictionaryKeyAdapter*, default_delete<...>>`.
-const DKA_DELETER_BLOCK: usize = 0x18;
-/// Both counts one.
-const SP_COUNTS_ONE: u64 = 0x1_0000_0001;
-
-const _: () = assert!(DKA_INPLACE_BLOCK == 0x10 + DKA_SIZE);
-
-// ---------------------------------------------------------------------------
-// External symbols
-// ---------------------------------------------------------------------------
-
-#[allow(improper_ctypes, clashing_extern_declarations)]
-extern "C-unwind" {
-    fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
-}
-extern "C" {
-    fn strcmp(a: *const u8, b: *const u8) -> i32;
-
-    #[link_name = "_ZTVN5realm14CollectionBaseE"]
-    static VT_COLLECTION_BASE: u8;
-
-    static realm_rs_osdict_vt_dka: u8;
-    static realm_rs_osdict_vt_sp_dka_deleter: u8;
-    static realm_rs_osdict_vt_sp_dka_inplace: u8;
-    static realm_rs_osdict_ts_default_delete_dka: u8;
-}
-
-static DICTIONARY_CPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/dictionary.cpp\0").as_bytes();
-
-// Local vtables and typeinfo of the anonymous classes and their control
-// blocks, slot for slot as in the oracle. Shared typeinfo the crate does not
-// define and the
-// `CollectionBase` defaults the oracle object also defines weakly stay weak
-// references, so they never pull that object into a link.
-core::arch::global_asm!(
-    r#"
-
-    .section .rodata.realm_rs_osdict_names,"a"
-    .p2align 4
-    .globl realm_rs_osdict_ts_default_delete_dka
-    .hidden realm_rs_osdict_ts_default_delete_dka
-realm_rs_osdict_ts_default_delete_dka:
-    .asciz "*St14default_deleteIN5realm12_GLOBAL__N_120DictionaryKeyAdapterEE"
-    .p2align 4
-realm_rs_osdict_ts_dka:
-    .asciz "*N5realm12_GLOBAL__N_120DictionaryKeyAdapterE"
-    .p2align 4
-realm_rs_osdict_ts_sp_dka_deleter:
-    .asciz "*St19_Sp_counted_deleterIPN5realm12_GLOBAL__N_120DictionaryKeyAdapterESt14default_deleteIS2_ESaIvELN9__gnu_cxx12_Lock_policyE2EE"
-    .p2align 4
-realm_rs_osdict_ts_sp_dka_inplace:
-    .asciz "*St23_Sp_counted_ptr_inplaceIN5realm12_GLOBAL__N_120DictionaryKeyAdapterESaIvELN9__gnu_cxx12_Lock_policyE2EE"
-
-    .section .data.rel.ro.realm_rs_osdict_rtti,"aw"
-    .p2align 3
-realm_rs_osdict_ti_dka:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad realm_rs_osdict_ts_dka
-    .quad _ZTIN5realm14CollectionBaseE
-realm_rs_osdict_ti_sp_dka_deleter:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad realm_rs_osdict_ts_sp_dka_deleter
-    .quad _ZTISt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE
-realm_rs_osdict_ti_sp_dka_inplace:
-    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
-    .quad realm_rs_osdict_ts_sp_dka_inplace
-    .quad _ZTISt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE
-
-    .globl realm_rs_osdict_vt_dka
-    .hidden realm_rs_osdict_vt_dka
-realm_rs_osdict_vt_dka:
-    .quad 0
-    .quad realm_rs_osdict_ti_dka
-    .quad realm_rs_osdict_dka_d1
-    .quad realm_rs_osdict_dka_d0
-    .quad realm_rs_osdict_dka_size
-    .quad realm_rs_osdict_dka_get_any
-    .quad _ZNK5realm10Collection7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE
-    .quad realm_rs_osdict_dka_get_collection_type
-    .quad _ZN5realm10Collection17insert_collectionERKNS_11PathElementENS_14CollectionTypeE
-    .quad _ZN5realm10Collection14set_collectionERKNS_11PathElementENS_14CollectionTypeE
-    .quad realm_rs_osdict_dka_get_path
-    .quad realm_rs_osdict_dka_get_short_path
-    .quad realm_rs_osdict_dka_get_stable_path
-    .quad realm_rs_osdict_dka_is_null
-    .quad realm_rs_osdict_dka_clear
-    .quad realm_rs_osdict_dka_min
-    .quad realm_rs_osdict_dka_max
-    .quad realm_rs_osdict_dka_sum
-    .quad realm_rs_osdict_dka_avg
-    .quad realm_rs_osdict_dka_clone_collection
-    .quad realm_rs_osdict_dka_sort
-    .quad realm_rs_osdict_dka_distinct
-    .quad realm_rs_osdict_dka_find_any
-    .quad realm_rs_osdict_dka_get_obj
-    .quad realm_rs_osdict_dka_get_col_key
-    .quad _ZNK5realm14CollectionBase16get_path_elementEm
-    .quad _ZNK5realm14CollectionBase17clone_as_obj_listEv
-    .quad realm_rs_osdict_dka_has_changed
-    .quad _ZNK5realm14CollectionBase11is_attachedEv
-    .quad _ZNK5realm14CollectionBase13get_owner_keyEv
-    .quad _ZNK5realm14CollectionBase15translate_indexEm
-    .quad _ZNK5realm14CollectionBase14get_dictionaryERKNS_11PathElementE
-    .quad _ZNK5realm14CollectionBase8get_listERKNS_11PathElementE
-    .quad realm_rs_osdict_dka_set_owner_obj
-    .quad realm_rs_osdict_dka_set_owner_parent
-
-    .globl realm_rs_osdict_vt_sp_dka_deleter
-    .hidden realm_rs_osdict_vt_sp_dka_deleter
-realm_rs_osdict_vt_sp_dka_deleter:
-    .quad 0
-    .quad realm_rs_osdict_ti_sp_dka_deleter
-    .quad realm_rs_osdict_nop
-    .quad realm_rs_osdict_sp_dka_deleter_free
-    .quad realm_rs_osdict_sp_dka_deleter_dispose
-    .quad realm_rs_osdict_sp_dka_deleter_free
-    .quad realm_rs_osdict_sp_dka_deleter_get_deleter
-
-    .globl realm_rs_osdict_vt_sp_dka_inplace
-    .hidden realm_rs_osdict_vt_sp_dka_inplace
-realm_rs_osdict_vt_sp_dka_inplace:
-    .quad 0
-    .quad realm_rs_osdict_ti_sp_dka_inplace
-    .quad realm_rs_osdict_nop
-    .quad realm_rs_osdict_sp_dka_inplace_free
-    .quad realm_rs_osdict_sp_dka_inplace_dispose
-    .quad realm_rs_osdict_sp_dka_inplace_free
-    .quad realm_rs_osdict_sp_inplace_get_deleter
-    .text
-"#,
-    options(att_syntax)
-);
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/// Releases a control block, if there is one.
-///
-/// # Safety
-/// `ctrl` must be 0 or a control block, and the caller gives up a reference to it.
-unsafe fn release(ctrl: usize) {
-    if ctrl != 0 {
-        // SAFETY: same contract.
-        unsafe { sp_release(ctrl as *mut u8) }
-    }
-}
-
-/// `DictionaryKeyAdapter`: the keys of a dictionary as a collection.
-#[repr(C)]
-struct KeyAdapter {
-    vptr: *const u8,
-    /// The [`CoreDictionary`].
-    dictionary: SharedPtr,
-}
-const _: () = {
-    assert!(size_of::<KeyAdapter>() == DKA_SIZE && offset_of!(KeyAdapter, dictionary) == DKA_DICT);
-    assert!(size_of::<InPlaceBlock<KeyAdapter>>() == DKA_INPLACE_BLOCK);
-};
 
 // ---------------------------------------------------------------------------
 // The accessor
@@ -229,8 +38,7 @@ const _: () = {
 
 impl Dictionary {
     fn elements(&self) -> &CoreDictionary {
-        // SAFETY: all dictionaries are of this class.
-        unsafe { self.core_as() } // Throws
+        self.core_as(|core| core.as_dictionary()) // Throws
     }
 
     /// `find_any(value)`: the index, or `usize::MAX`.
@@ -316,397 +124,76 @@ impl Dictionary {
     pub(crate) unsafe fn keys(&self, results: *mut u8) {
         self.verify_attached();
         self.elements();
-        // SAFETY: same contract. The vtables are those of the adapter and its control block, whose
-        // other fields are written here.
-        unsafe {
-            let keys = InPlaceBlock::<KeyAdapter>::make_shared(&raw const realm_rs_osdict_vt_sp_dka_inplace, |this| {
-                this.write(KeyAdapter {
-                    vptr: (&raw const realm_rs_osdict_vt_dka).add(16),
-                    dictionary: self.core_ptr().clone(),
-                })
-            }); // Throws
-            construct_from_collection(results, self.realm().shared().clone(), keys) // Throws
-        }
+        #[allow(clippy::arc_with_non_send_sync)] // One thread at a time uses a collection.
+        let keys = Arc::new(Keys(self.core_ptr().clone()));
+        // SAFETY: same contract.
+        unsafe { construct_from_collection(results, self.realm().shared().clone(), keys) } // Throws
     }
 }
 
 // ---------------------------------------------------------------------------
-// DictionaryKeyAdapter
+// The keys
 // ---------------------------------------------------------------------------
 
-/// The adapter's `shared_ptr<realm::Dictionary>` pointer.
-///
-/// # Safety
-///
-/// `this` points to a live `DictionaryKeyAdapter`.
-#[inline]
-unsafe fn dka_dict<'a>(this: *const u8) -> &'a CoreDictionary {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        CoreDictionary::from_ptr(*(this.add(DKA_DICT) as *const *mut u8))
+/// `DictionaryKeyAdapter`: the keys of a dictionary as a collection.
+struct Keys(CollectionPtr);
+
+impl Keys {
+    fn dictionary(&self) -> &CoreDictionary {
+        self.0.as_dictionary().expect("the collection is a dictionary")
     }
 }
 
-/// `~DictionaryKeyAdapter()`: release the dictionary, then the
-/// `CollectionBase` / `Collection` bases.
-///
-/// # Safety
-///
-/// `this` points to a live `DictionaryKeyAdapter`, not used again.
-unsafe fn dka_destroy(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        *(this as *mut *const u8) = (&raw const realm_rs_osdict_vt_dka).add(16);
-        release(*(this.add(DKA_DICT + 8) as *const usize));
-        *(this as *mut *const u8) = (&raw const VT_COLLECTION_BASE).add(16);
-        crate::collection::collection_d2(this);
+impl CollectionBase for Keys {
+    fn state(&self) -> &CollectionBaseImpl {
+        self.0.state()
     }
-}
 
-#[no_mangle]
-pub extern "C" fn realm_rs_osdict_nop(_this: *mut u8) {}
+    fn collection_type(&self) -> CollectionType {
+        CollectionType::List
+    }
 
-/// # Safety
-///
-/// `this` points to a live `DictionaryKeyAdapter`. It is not used again.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_d1(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        dka_destroy(this)
+    /// The column of the dictionary, but with the type of the keys.
+    fn col_key(&self) -> i64 {
+        const TYPE_SHIFT: u32 = 16;
+        const TYPE_MASK: i64 = 0x3f << TYPE_SHIFT;
+        let dictionary = self.dictionary();
+        dictionary.base().col_key() & !TYPE_MASK | i64::from(dictionary.key_type()) << TYPE_SHIFT
     }
-}
-/// # Safety
-///
-/// `this` points to a heap `DictionaryKeyAdapter`, not used again.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_d0(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        dka_destroy(this);
-        operator_delete(this, DKA_SIZE);
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `DictionaryKeyAdapter`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_size(this: *const u8) -> usize {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        dka_dict(this).len()
-    }
-}
-/// `get_any(ndx)` answers the key.
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `DictionaryKeyAdapter`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        ret.write(dka_dict(this).get_key(ndx));
-        ret
-    }
-}
-#[no_mangle]
-pub extern "C" fn realm_rs_osdict_dka_get_collection_type(_this: *const u8) -> u32 {
-    COLLECTION_TYPE_LIST
-}
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `DictionaryKeyAdapter`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_get_path(ret: *mut u8, this: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        // `noexcept final` upstream: an escaping exception terminates.
-        crate::cxx::noexcept(|| ret.cast::<FullPath>().write(dka_dict(this).base().path()));
-        ret
-    }
-}
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `DictionaryKeyAdapter`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_get_short_path(ret: *mut u8, this: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        // `noexcept final` upstream: an escaping exception terminates.
-        crate::cxx::noexcept(|| ret.cast::<Path>().write(dka_dict(this).base().short_path()));
-        ret
-    }
-}
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `DictionaryKeyAdapter`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_get_stable_path(ret: *mut u8, this: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        // `noexcept final` upstream: an escaping exception terminates.
-        crate::cxx::noexcept(|| ret.cast::<LocalVec<u64>>().write(dka_dict(this).base().stable_path()));
-        ret
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `DictionaryKeyAdapter`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_is_null(this: *const u8, ndx: usize) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        dka_dict(this).get_any(ndx).is_null()
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `DictionaryKeyAdapter`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_clear(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        dka_dict(this).clear()
-    }
-}
 
-/// `min`/`max`/`sum`/`avg`: `REALM_TERMINATE("not implemented")` (only
-/// string keys are supported, so `Results` never gets here).
-fn dka_not_implemented(line: i64) -> ! {
-    let mut none = [0usize; 2];
-    // SAFETY: both strings are NUL-terminated statics; `none` is an empty
-    // argument list.
-    unsafe { crate::terminate::terminate(c"not implemented".as_ptr().cast(), DICTIONARY_CPP.as_ptr(), line, &mut none) }
-}
-#[no_mangle]
-pub extern "C-unwind" fn realm_rs_osdict_dka_min(_ret: *mut u8, _this: *const u8, _ndx: *mut usize) -> *mut u8 {
-    dka_not_implemented(112)
-}
-#[no_mangle]
-pub extern "C-unwind" fn realm_rs_osdict_dka_max(_ret: *mut u8, _this: *const u8, _ndx: *mut usize) -> *mut u8 {
-    dka_not_implemented(116)
-}
-#[no_mangle]
-pub extern "C-unwind" fn realm_rs_osdict_dka_sum(_ret: *mut u8, _this: *const u8, _ndx: *mut usize) -> *mut u8 {
-    dka_not_implemented(120)
-}
-#[no_mangle]
-pub extern "C-unwind" fn realm_rs_osdict_dka_avg(_ret: *mut u8, _this: *const u8, _ndx: *mut usize) -> *mut u8 {
-    dka_not_implemented(124)
-}
+    fn len(&self) -> usize {
+        self.dictionary().len() // Throws
+    }
 
-/// `CollectionBasePtr clone_collection() const`:
-/// `std::make_unique<DictionaryKeyAdapter>(*this)` as a `shared_ptr`.
-///
-/// # Safety
-///
-/// `ret` is writable storage for the result. `this` points to a live `DictionaryKeyAdapter`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_clone_collection(ret: *mut [usize; 2], this: *const u8) -> *mut [usize; 2] {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let obj = operator_new(DKA_SIZE);
-        *(obj as *mut *const u8) = (&raw const realm_rs_osdict_vt_dka).add(16);
-        sp_copy(obj.add(DKA_DICT).cast(), this.add(DKA_DICT).cast());
-        struct Owned(*mut u8);
-        impl Drop for Owned {
-            fn drop(&mut self) {
-                // SAFETY: the guard is armed only while it owns what it releases.
-                unsafe { realm_rs_osdict_dka_d0(self.0) }
-            }
-        }
-        let owned = Owned(obj);
-        let block = operator_new(DKA_DELETER_BLOCK);
-        core::mem::forget(owned);
-        *(block as *mut *const u8) = (&raw const realm_rs_osdict_vt_sp_dka_deleter).add(16);
-        *(block.add(8) as *mut u64) = SP_COUNTS_ONE;
-        *(block.add(0x10) as *mut *mut u8) = obj;
-        *ret = [obj as usize, block as usize];
-        ret
+    fn get_any(&self, ndx: usize) -> Mixed {
+        self.dictionary().get_key(ndx) // Throws
     }
-}
-/// # Safety
-///
-/// `this` points to a live `DictionaryKeyAdapter`; `indices` points to a live `std::vector<size_t>`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_sort(this: *const u8, indices: *mut u8, ascending: u32) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        dka_dict(this).sort_keys(&mut *indices.cast(), ascending as u8 != 0)
-    }
-}
-/// `std::optional<bool>` arrives as its two bytes in one register.
-///
-/// # Safety
-///
-/// `this` points to a live `DictionaryKeyAdapter`; `indices` points to a live `std::vector<size_t>`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_distinct(this: *const u8, indices: *mut u8, _sort_order: u32) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        dka_dict(this).align_indices(&mut *indices.cast())
-    }
-}
-/// `find_any(value)` looks the value up among the keys.
-///
-/// # Safety
-///
-/// `this` points to a live `DictionaryKeyAdapter`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_find_any(this: *const u8, value: Mixed) -> usize {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        dka_dict(this).find_key(&value).unwrap_or(usize::MAX)
-    }
-}
-/// `get_obj()`: the dictionary's owner object.
-///
-/// # Safety
-///
-/// `this` points to a live `DictionaryKeyAdapter`.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_osdict_dka_get_obj(this: *const u8) -> *const u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        dka_dict(this).as_ptr().add(DICT_OBJ)
-    }
-}
-/// `get_col_key()`: the dictionary's column key with the key type as its
-/// column type.
-///
-/// # Safety
-///
-/// `this` points to a live `DictionaryKeyAdapter`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_get_col_key(this: *const u8) -> i64 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let d = dka_dict(this);
-        let col = d.base().col_key() as u64;
-        let key_type = d.key_type() as u32 as u64;
-        let index = col & 0xffff;
-        let ty = (key_type << 16) & 0x3f_0000;
-        let attrs = ((col >> 22) & 0xff) << 22;
-        let tag = col & 0x3fff_ffff_c000_0000;
-        (index | ty | attrs | tag) as i64
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `DictionaryKeyAdapter`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_has_changed(this: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        crate::dictionary::base::DictionaryBase::from_ptr(dka_dict(this).as_ptr()).has_changed()
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `DictionaryKeyAdapter`; `obj` points to a live `Obj`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_set_owner_obj(this: *mut u8, obj: *const u8, ck: i64) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        CoreDictionary::set_owner(dka_dict(this).as_ptr().cast(), &*obj.cast(), ck)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `DictionaryKeyAdapter`; `parent` points to a `shared_ptr<CollectionParent>`, which is moved from.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_set_owner_parent(this: *mut u8, parent: *mut [*mut u8; 2], index: u64) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        CoreDictionary::set_owner_parent(dka_dict(this).as_ptr().cast(), SharedPtr::from_raw(core::mem::replace(&mut *parent, [core::ptr::null_mut(); 2])), index)
-    }
-}
 
-// ---- the adapter's control blocks ----
+    unsafe fn find_any(&self, value: Mixed) -> usize {
+        // SAFETY: same contract.
+        unsafe { self.dictionary().find_key(&value) }.unwrap_or(usize::MAX)
+    }
 
-/// `_M_destroy()` and the deleting destructor of `_Sp_counted_deleter<DictionaryKeyAdapter*>`.
-///
-/// # Safety
-///
-/// `this` points to the `_Sp_counted_deleter` block of a `DictionaryKeyAdapter`, not used again.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_osdict_sp_dka_deleter_free(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        operator_delete(this, DKA_DELETER_BLOCK);
+    fn sort(&self, indices: &mut StdVec<usize>, ascending: bool) {
+        self.dictionary().sort_keys(indices, ascending) // Throws
     }
-}
-/// `_M_dispose()`: `delete ptr`.
-///
-/// # Safety
-///
-/// `this` points to the `_Sp_counted_deleter` block of a `DictionaryKeyAdapter`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_sp_dka_deleter_dispose(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let obj = *(this.add(0x10) as *const *mut u8);
-        if !obj.is_null() {
-            realm_rs_osdict_dka_d0(obj);
-        }
+
+    /// The keys are distinct already.
+    fn distinct(&self, indices: &mut StdVec<usize>, _order: Option<bool>) {
+        self.dictionary().align_indices(indices) // Throws
     }
-}
-/// `_M_get_deleter(ti)`: the `default_delete<DictionaryKeyAdapter>` at +0x10
-/// for its typeinfo (compared by name).
-///
-/// # Safety
-///
-/// `this` points to the `_Sp_counted_deleter` block of a `DictionaryKeyAdapter`; `ti` points to a live `std::type_info`.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_osdict_sp_dka_deleter_get_deleter(this: *mut u8, ti: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let name = *(ti.add(8) as *const *const u8);
-        let own = &raw const realm_rs_osdict_ts_default_delete_dka;
-        if name == own {
-            return this.add(0x10);
-        }
-        if *name == b'*' {
-            return core::ptr::null_mut();
-        }
-        if strcmp(name, own.add(1)) == 0 {
-            this.add(0x10)
-        } else {
-            core::ptr::null_mut()
-        }
+
+    /// C++ stops the process here.
+    fn aggregate(&self, _kind: Aggregate) -> Option<Mixed> {
+        None
     }
-}
-/// # Safety
-///
-/// `this` points to the `make_shared` control block of a `DictionaryKeyAdapter`, not used again.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_osdict_sp_dka_inplace_free(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        operator_delete(this, DKA_INPLACE_BLOCK);
+
+    fn clear(&self) {
+        self.dictionary().clear() // Throws
     }
-}
-/// # Safety
-///
-/// `this` points to the `make_shared` control block of a constructed `DictionaryKeyAdapter`.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_sp_dka_inplace_dispose(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        dka_destroy(this.add(0x10))
-    }
-}
-/// `_Sp_counted_ptr_inplace::_M_get_deleter`: the `make_shared` tag.
-///
-/// # Safety
-///
-/// `this` points to a `make_shared` control block; `ti` points to a live `std::type_info`.
-#[no_mangle]
-pub unsafe extern "C" fn realm_rs_osdict_sp_inplace_get_deleter(this: *mut u8, ti: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        crate::shared_ptr::InPlaceBlock::<u128>::get_deleter(this.cast(), ti).cast()
+
+    fn update_if_needed(&self) -> UpdateStatus {
+        self.dictionary().update_if_needed() // Throws
     }
 }
 
@@ -728,14 +215,14 @@ pub(crate) struct DictionaryChangeSet {
 
 /// A dictionary of the version for which the callback was called last. It has the keys that are deleted after that.
 struct Previous {
-    dictionary: Option<CollectionRef>,
+    dictionary: Option<CollectionPtr>,
     /// It is dropped after the dictionary, which uses it.
     transaction: TransactionRef,
 }
 
 /// What a callback for keys knows of the dictionary.
 struct Versions {
-    current: CollectionRef,
+    current: CollectionPtr,
     /// It is `None` once the dictionary was deleted.
     previous: Option<Previous>,
 }
@@ -745,15 +232,15 @@ struct Versions {
 unsafe impl Send for Versions {}
 
 /// The keys at these indices.
-fn keys_at(dictionary: Option<&CollectionBase>, indices: &IndexSet) -> Vec<Vec<u8>> {
-    let Some(dictionary) = dictionary.and_then(CollectionBase::as_dictionary) else { return Vec::new() };
+fn keys_at(dictionary: Option<&dyn CollectionBase>, indices: &IndexSet) -> Vec<Vec<u8>> {
+    let Some(dictionary) = dictionary.and_then(|core| core.as_dictionary()) else { return Vec::new() };
     // SAFETY: the key is in the file, and copied before that can change.
     let key = |ndx| unsafe { dictionary.get_key(ndx).get_string().as_bytes() }.unwrap_or_default().to_vec(); // Throws
     indices.iter().map(key).collect()
 }
 
 /// The transaction that the collection belongs to.
-fn transaction_of(collection: &CollectionBase) -> &Transaction {
+fn transaction_of(collection: &dyn CollectionBase) -> &Transaction {
     // SAFETY: the group of an attached collection is a transaction.
     unsafe { Transaction::from_ptr(get_parent_group(collection.table())) } // Throws
 }
@@ -766,10 +253,11 @@ impl Dictionary {
         key_paths: Option<KeyPathArray>,
     ) -> NotificationToken {
         self.elements(); // Throws
-        // SAFETY: the pointer has a collection.
-        let dictionary = unsafe { CollectionRef::new(self.core_ptr().clone()) }.expect("the accessor is not detached");
-        let transaction = transaction_of(&dictionary).duplicate(); // Throws
-        let previous = Previous { dictionary: dictionary.import(&transaction), transaction }; // Throws
+        let dictionary = self.core_ptr().clone();
+        let transaction = transaction_of(&*dictionary).duplicate(); // Throws
+        // SAFETY: the object of an accessor is one of its realm.
+        let copy = unsafe { import_collection(transaction.group(), &*dictionary) }; // Throws
+        let previous = Previous { dictionary: copy, transaction };
         let versions = Mutex::new(Versions { current: dictionary, previous: Some(previous) });
 
         let handler = move |c: &CollectionChangeSet| {
@@ -777,15 +265,15 @@ impl Dictionary {
                 let Versions { current, previous } = &mut *lock(&versions);
                 let changes = DictionaryChangeSet {
                     deletions: keys_at(previous.as_ref().and_then(|previous| previous.dictionary.as_deref()), &c.deletions),
-                    insertions: keys_at(Some(current), &c.insertions),
-                    modifications: keys_at(Some(current), &c.modifications_new),
+                    insertions: keys_at(Some(&**current), &c.insertions),
+                    modifications: keys_at(Some(&**current), &c.modifications_new),
                     collection_root_was_deleted: c.collection_root_was_deleted,
                     collection_was_cleared: c.collection_was_cleared,
                 }; // Throws
                 if c.collection_root_was_deleted {
                     *previous = None;
                 } else if let Some(previous) = previous {
-                    previous.transaction.advance_read(None, transaction_of(current).version_id()); // Throws
+                    previous.transaction.advance_read(None, transaction_of(&**current).version_id()); // Throws
                 }
                 changes
             };

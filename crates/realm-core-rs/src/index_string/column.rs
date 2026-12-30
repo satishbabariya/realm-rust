@@ -7,7 +7,6 @@ use super::Value;
 use crate::abi::layout as L;
 use crate::cluster_tree::{ClusterTree, Step};
 use crate::collection_parent::elem::StrE;
-use crate::cxx::CxxObj;
 use crate::libstdcxx::StdVec;
 use crate::lst::Lst;
 use crate::obj::{get_any as obj_get_any, Obj};
@@ -80,32 +79,11 @@ pub unsafe fn get_value(ret: *mut Mixed, this: *const ClusterColumn, key: i64) -
     }
 }
 
-/// `Lst<String> ClusterColumn::get_list(ObjKey) const`, which is
-/// `obj.get_list<String>(m_column_key)`: the constructor `Lst<String>(obj, column_key)`.
-///
-/// # Safety
-/// `ret` must be writable for the list, and `this` a column of an attached table.
-pub unsafe extern "C-unwind" fn get_list(ret: *mut u8, this: *const ClusterColumn, key: i64) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe {
-        let obj = (*this).object(key); // Throws
-        Lst::<StrE>::construct_with_owner(ret.cast(), &obj, (*this).column_key); // Throws
-    }
-    ret
-}
-
-/// Storage for a `Lst<String>`, and its guard.
-pub(super) type LocalList = CxxObj<{ L::LstString_SIZE / 8 }>;
-
 impl ClusterColumn {
-    /// `get_list(key)` in `list`, which must stay in place from then on.
-    pub(super) fn list<'a>(&self, key: i64, list: &'a mut LocalList) -> &'a Lst<StrE> {
-        // SAFETY: the storage has the size of the list, which is destroyed once.
-        unsafe {
-            get_list(list.ptr(), self, key); // Throws
-            list.constructed(|list| Lst::<StrE>::destroy(list.cast()));
-            Lst::from_ptr(list.ptr())
-        }
+    /// `get_list(key)`
+    pub(super) fn list(&self, key: i64) -> Lst<StrE> {
+        let obj = self.object(key); // Throws
+        Lst::of(&obj, self.column_key) // Throws
     }
 
     /// `get_all_keys()`

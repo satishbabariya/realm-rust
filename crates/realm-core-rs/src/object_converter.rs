@@ -21,13 +21,11 @@ use core::mem::{offset_of, size_of};
 use nested::{handle_dictionary_in_mixed, handle_list_in_mixed};
 
 use crate::abi::layout as L;
-use crate::collection::base::CollectionType;
+use crate::collection::base::{CollectionType, ListBase, SetBase};
 use crate::dictionary::Dictionary;
 use crate::libstdcxx::{LocalVec, Movable, StdVec};
 use crate::lst::mixed::LstMixed;
-use crate::lst::ListBase;
 use crate::obj::{mixed_key, Obj, NULL_KEY};
-use crate::set::SetBase;
 use crate::table::columns::get_opposite_table;
 use crate::table::objects::{create_object, get_name, get_object_with_primary_key, get_primary_key};
 use crate::table::{
@@ -362,14 +360,13 @@ impl<'a> ValueConverter<'a> {
 
     /// `copy_list(src, dst, update_out)`: makes `dst` equal `src`, rewriting only
     /// the middle section between the common prefix and suffix.
-    fn copy_list(&self, src: &ListBase, dst: &ListBase, mut update_out: Option<&mut bool>) {
-        let (src_values, dst_values) = (src.collection(), dst.collection());
-        let len_src = src_values.len(); // Throws
-        let len_dst_orig = dst_values.len(); // Throws
+    fn copy_list(&self, src: &dyn ListBase, dst: &dyn ListBase, mut update_out: Option<&mut bool>) {
+        let len_src = src.len(); // Throws
+        let len_dst_orig = dst.len(); // Throws
         let len_min = len_src.min(len_dst_orig);
         let mut is_equal = |src_ndx: usize, dst_ndx: usize| {
-            let dst_value = dst_values.get_any(dst_ndx); // Throws
-            let src_value = src_values.get_any(src_ndx); // Throws
+            let dst_value = dst.get_any(dst_ndx); // Throws
+            let src_value = src.get_any(src_ndx); // Throws
             self.cmp(src_value, dst_value, update_out.as_deref_mut()) == 0 // Throws
         };
 
@@ -390,14 +387,14 @@ impl<'a> ValueConverter<'a> {
         }
 
         let mut updated = false;
-        let dst_as_link_list = dst_values.as_link_list();
+        let dst_as_link_list = dst.as_link_list();
         let link_list = || dst_as_link_list.expect("only a list of links has embedded objects");
         let is_link_to_deleted_object = |value: &Mixed| dst_as_link_list.is_some() && value.is_null();
 
         let mut dst_to_erase = LocalVec::<usize>::new();
         for ndx in ndx..len_min - suffix_len {
-            let src_value = src_values.get_any(ndx); // Throws
-            let dst_value = dst_values.get_any(ndx); // Throws
+            let src_value = src.get_any(ndx); // Throws
+            let dst_value = dst.get_any(ndx); // Throws
             let (cmp, converted) = self.convert_for(src_value, dst_value, update_out.as_deref_mut()); // Throws
             if cmp == 0 {
                 continue;
@@ -417,8 +414,8 @@ impl<'a> ValueConverter<'a> {
 
         // New elements are inserted in dst.
         for ndx in len_min - suffix_len..len_src - suffix_len {
-            let converted = self.convert(src_values.get_any(ndx), update_out.as_deref_mut()); // Throws
-            let dst_ndx = dst_values.len() - suffix_len; // Throws
+            let converted = self.convert(src.get_any(ndx), update_out.as_deref_mut()); // Throws
+            let dst_ndx = dst.len() - suffix_len; // Throws
             // Throws
             if converted.requires_new_embedded_object {
                 self.track(&converted.src_embedded_to_check, &link_list().create_and_insert(dst_ndx));
@@ -429,8 +426,8 @@ impl<'a> ValueConverter<'a> {
             updated = true;
         }
         // Excess elements are removed from dst.
-        if dst_values.len() > len_src {
-            dst.remove_range(len_src - suffix_len, dst_values.len() - suffix_len); // Throws
+        if dst.len() > len_src {
+            dst.remove_range(len_src - suffix_len, dst.len() - suffix_len); // Throws
             updated = true;
         }
         while let Some(ndx) = dst_to_erase.pop() {
@@ -442,13 +439,12 @@ impl<'a> ValueConverter<'a> {
     }
 
     /// `copy_set(src, dst, update_out)`
-    fn copy_set(&self, src: &SetBase, dst: &SetBase, mut update_out: Option<&mut bool>) {
-        let (src_values, dst_values) = (&src.collection, &dst.collection);
+    fn copy_set(&self, src: &dyn SetBase, dst: &dyn SetBase, mut update_out: Option<&mut bool>) {
         let mut sorted_src = LocalVec::<usize>::new();
         let mut sorted_dst = LocalVec::<usize>::new();
         let mut changes = Changes::new();
-        src_values.sort(&mut sorted_src, true); // Throws
-        dst_values.sort(&mut sorted_dst, true); // Throws
+        src.sort(&mut sorted_src.0, true); // Throws
+        dst.sort(&mut sorted_dst.0, true); // Throws
 
         let mut dst_ndx = 0;
         let mut src_ndx = 0;
@@ -459,10 +455,10 @@ impl<'a> ValueConverter<'a> {
                 break;
             }
             let ndx_in_src = sorted_src[src_ndx];
-            let src_value = src_values.get_any(ndx_in_src); // Throws
+            let src_value = src.get_any(ndx_in_src); // Throws
             while dst_ndx < sorted_dst.len() {
                 let ndx_in_dst = sorted_dst[dst_ndx];
-                let dst_value = dst_values.get_any(ndx_in_dst); // Throws
+                let dst_value = dst.get_any(ndx_in_dst); // Throws
                 let cmp = self.cmp(src_value, dst_value, update_out.as_deref_mut()); // Throws
                 if cmp > 0 {
                     changes.to_delete.push(ndx_in_dst); // Throws
@@ -484,10 +480,10 @@ impl<'a> ValueConverter<'a> {
         changes.to_delete.sort_unstable();
         for &ndx in changes.to_delete.iter().rev() {
             // SAFETY: C++ erases by a value that is in the set, too.
-            unsafe { dst.erase_any(dst_values.get_any(ndx)) }; // Throws
+            unsafe { dst.erase_any(dst.get_any(ndx)) }; // Throws
         }
         for &ndx in changes.to_insert.iter() {
-            let converted = self.convert(src_values.get_any(ndx), update_out.as_deref_mut()); // Throws
+            let converted = self.convert(src.get_any(ndx), update_out.as_deref_mut()); // Throws
             // SAFETY: the data of the value is in the source.
             unsafe { dst.insert_any(converted.converted_value) }; // Throws
         }
@@ -568,7 +564,7 @@ impl<'a> ValueConverter<'a> {
             if src.data_type() == COL_TYPE_MIXED {
                 copy_mixed_list();
             } else {
-                self.copy_list(&src, &dst, update_out);
+                self.copy_list(&*src, &*dst, update_out);
             }
         } else if attrs & ATTR_DICTIONARY != 0 {
             let copy = |src: &Dictionary, dst: &Dictionary| {
@@ -587,7 +583,7 @@ impl<'a> ValueConverter<'a> {
         } else if attrs & ATTR_SET != 0 {
             let src = src_obj.set(src_col); // Throws
             let dst = dst_obj.set(dst_col); // Throws
-            self.copy_set(&src, &dst, update_out); // Throws
+            self.copy_set(&*src, &*dst, update_out); // Throws
         } else {
             let src_value = src_obj.value(src_col); // Throws
             // Throws

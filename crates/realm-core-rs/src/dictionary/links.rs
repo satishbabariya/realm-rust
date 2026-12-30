@@ -5,6 +5,7 @@ use super::nested::stable_index;
 use super::{string_bytes, Dictionary};
 use crate::lst::mixed::LstMixed;
 use crate::obj::CascadeState;
+use crate::obj_list::ObjListClass;
 use crate::path_element::PathElement;
 use crate::types::{data_type, Mixed, ObjLink};
 
@@ -18,9 +19,9 @@ impl Dictionary {
         if value.is_type(data_type::TYPED_LINK) {
             self.base().remove_backlink(value.link(), state)
         } else if value.is_type(data_type::DICTIONARY) {
-            Self::with_parent(&self.parent, index(), |dictionary| dictionary.remove_backlinks(state))
+            Self::with_parent(self, index(), |dictionary| dictionary.remove_backlinks(state))
         } else if value.is_type(data_type::LIST) {
-            LstMixed::with_parent(&self.parent, index(), |list| list.remove_backlinks(state))
+            LstMixed::with_parent(self, index(), |list| list.remove_backlinks(state))
         } else {
             false
         }
@@ -42,15 +43,11 @@ impl Dictionary {
             let with_key = |f: &dyn Fn(&PathElement) -> bool| PathElement::with_key(unsafe { string_bytes(&key) }, f);
             if value.is_type(data_type::DICTIONARY) {
                 with_key(&|element| {
-                    let dictionary = self.dictionary_at(element); // Throws
-                    // SAFETY: this is a dictionary, and `dictionary` keeps it alive.
-                    in_dictionary(unsafe { Self::from_ptr(dictionary.get()) }) // Throws
+                    in_dictionary(&self.dictionary_at(element)) // Throws
                 })
             } else if value.is_type(data_type::LIST) {
                 with_key(&|element| {
-                    let list = self.list_at(element); // Throws
-                    // SAFETY: this is such a list, and `list` keeps it alive.
-                    in_list(unsafe { LstMixed::from_ptr(list.get()) }) // Throws
+                    in_list(&self.list_at(element)) // Throws
                 })
             } else {
                 false
@@ -63,7 +60,7 @@ impl Dictionary {
         // SAFETY: the key is in the dictionary. Null has no data.
         unsafe {
             if let Some(replication) = self.base().replication() {
-                replication.dictionary_set(self.base.collection(), ndx, self.key(ndx), Mixed::NULL); // Throws
+                replication.dictionary_set(self, ndx, self.key(ndx), Mixed::NULL); // Throws
             }
             self.values().set(ndx, Mixed::NULL); // Throws
         }
@@ -93,15 +90,6 @@ impl Dictionary {
 
     /// The `ObjList` base of a new `DictionaryLinkValues(*this)`, which the caller owns.
     pub(crate) fn new_obj_list(&self) -> *mut u8 {
-        DictionaryLinkValues::obj_list(DictionaryLinkValues::new_unique(self)) // Throws
-    }
-
-    /// `clone_as_obj_list()`: a `unique_ptr<ObjList>`, which is null if the values are not links.
-    pub(crate) fn clone_as_obj_list(&self) -> *mut u8 {
-        if self.value_type() == data_type::LINK {
-            self.new_obj_list() // Throws
-        } else {
-            core::ptr::null_mut()
-        }
+        DictionaryLinkValues::new(self).into_obj_list() // Throws
     }
 }
