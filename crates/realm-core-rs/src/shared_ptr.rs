@@ -8,13 +8,11 @@ use core::mem::offset_of;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
-use crate::abi::vtable::{address_point, si_class_type_info, Slot};
+use crate::abi::vtable::{address_point, class_type_info, Slot};
 
 extern "C" {
     #[link_name = "__libc_single_threaded"]
     static LIBC_SINGLE_THREADED: u8;
-    #[link_name = "_ZTISt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE"]
-    static SP_COUNTED_BASE_TYPE_INFO: u8;
 }
 
 /// A `_Sp_counted_base`, and the object if there is one in the block.
@@ -67,7 +65,8 @@ pub(crate) unsafe fn sp_release(control: *mut u8) {
     }
 }
 
-static BLOCK_TYPE_INFO: [Slot; 3] = si_class_type_info(b"*realm_rust_shared_block\0", &raw const SP_COUNTED_BASE_TYPE_INFO);
+/// Nothing asks for the type of a block, so this does not say that the class has a base.
+static BLOCK_TYPE_INFO: [Slot; 2] = class_type_info(b"*realm_rust_shared_block\0");
 
 impl<T: 'static> Block<Option<T>> {
     /// C++ code only uses the block through this.

@@ -72,12 +72,42 @@ const _: () = {
     assert!(core::mem::offset_of!(CxxPrintable, b) == L::Printable_m_callback_fn);
 };
 
+// A C++ function gets the address of the `std::string` that it returns as its first argument on x86-64, but in x8 on ARM.
+// A string must not move, so it can't be the result of a Rust function. These move the arguments.
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(
+    ".text",
+    ".p2align 2",
+    ".globl realm_rs_ostringstream_str",
+    ".hidden realm_rs_ostringstream_str",
+    ".type realm_rs_ostringstream_str, %function",
+    "realm_rs_ostringstream_str:",
+    "mov x8, x0",
+    "mov x0, x1",
+    "b _ZNKSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEE3strEv",
+    ".size realm_rs_ostringstream_str, .-realm_rs_ostringstream_str",
+    ".globl _ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE",
+    ".type _ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE, %function",
+    "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE:",
+    "mov x3, x2",
+    "mov x2, x1",
+    "mov x1, x0",
+    "mov x0, x8",
+    "b {format}",
+    ".size _ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE, .-_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE",
+    format = sym format_for_cxx,
+);
+
 extern "C-unwind" {
     #[link_name = "_ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEEC1Ev"]
     fn ostringstream_ctor(this: *mut u8);
     #[link_name = "_ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEED1Ev"]
     fn ostringstream_dtor(this: *mut u8);
-    #[link_name = "_ZNKSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEE3strEv"]
+    #[cfg_attr(
+        not(target_arch = "aarch64"),
+        link_name = "_ZNKSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEE3strEv"
+    )]
+    #[cfg_attr(target_arch = "aarch64", link_name = "realm_rs_ostringstream_str")]
     fn ostringstream_str(ret: *mut u8, this: *const u8);
 }
 
@@ -121,7 +151,10 @@ impl CxxPrintable {
 /// # Safety
 /// `ret` must be writable for a `std::string`, which must stay in place. `fmt` must be a C string, and `values` the
 /// address of `len` values that still exist.
-#[export_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
+#[cfg_attr(
+    not(target_arch = "aarch64"),
+    export_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"
+)]
 pub unsafe extern "C-unwind" fn format_for_cxx(
     ret: *mut u8,
     fmt: *const c_char,

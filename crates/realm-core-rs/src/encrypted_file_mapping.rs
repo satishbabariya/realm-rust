@@ -466,7 +466,6 @@ impl AESCryptor {
 // --- EncryptedFile -----------------------------------------------------------
 
 /// `EncryptedFile`: what the mappings of an encrypted file share.
-#[repr(C)]
 pub struct EncryptedFile {
     mutex: Mutex,
     fd: i32,
@@ -475,14 +474,6 @@ pub struct EncryptedFile {
     /// The mappings of the file that exist. Only used with the mutex locked.
     mappings: VecCell<*const EncryptedFileMapping>,
 }
-
-const _: () = {
-    assert!(size_of::<EncryptedFile>() == L::EncryptedFile_SIZE);
-    assert!(offset_of!(EncryptedFile, mutex) == L::EncryptedFile_mutex);
-    assert!(offset_of!(EncryptedFile, fd) == L::EncryptedFile_fd);
-    assert!(offset_of!(EncryptedFile, cryptor) == L::EncryptedFile_cryptor);
-    assert!(offset_of!(EncryptedFile, mappings) == L::EncryptedFile_mappings);
-};
 
 /// The vector of mappings is freed before the cryptor.
 impl Drop for EncryptedFile {

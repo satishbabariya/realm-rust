@@ -329,7 +329,6 @@ int main()
         {
             using IpcMutexShared = util::InterprocessMutex::SharedPart;
             using IpcCondVarShared = util::InterprocessCondVar::SharedPart;
-            SZ(IpcMutexShared);
             SZ(IpcCondVarShared);
         }
         std::printf("pub const Replication_hist_InRealm: i32 = %d;\n", int(Replication::hist_InRealm));
@@ -367,10 +366,6 @@ int main()
             std::printf("pub const MapBase_m_fd: usize = %zu;\n", offsetof(MB, m_fd));
             std::printf("pub const MapBase_m_access_mode: usize = %zu;\n", offsetof(MB, m_access_mode));
             std::printf("pub const MapBase_m_encrypted_mapping: usize = %zu;\n", offsetof(MB, m_encrypted_mapping));
-            std::printf("pub const EncryptedFile_SIZE: usize = %zu;\n", sizeof(util::EncryptedFile));
-            std::printf("pub const EncryptedFile_cryptor: usize = %zu;\n", offsetof(util::EncryptedFile, cryptor));
-            std::printf("pub const EncryptedFile_fd: usize = %zu;\n", offsetof(util::EncryptedFile, fd));
-            std::printf("pub const EncryptedFile_mutex: usize = %zu;\n", offsetof(util::EncryptedFile, mutex));
             std::printf("pub const AESCryptor_SIZE: usize = %zu;\n", sizeof(util::AESCryptor));
             std::printf("pub const AESCryptor_m_ctx: usize = %zu;\n", offsetof(util::AESCryptor, m_ctx));
             std::printf("pub const AESCryptor_m_key: usize = %zu;\n", offsetof(util::AESCryptor, m_key));
@@ -381,7 +376,6 @@ int main()
             std::printf("pub const AESCryptor_m_dst_buffer: usize = %zu;\n", offsetof(util::AESCryptor, m_dst_buffer));
             std::printf("pub const StdVectorBool_SIZE: usize = %zu;\n", sizeof(std::vector<bool>));
             std::printf("pub const ErrorCodes_DecryptionFailed: i32 = %d;\n", int(ErrorCodes::DecryptionFailed));
-            std::printf("pub const EncryptedFile_mappings: usize = %zu;\n", offsetof(util::EncryptedFile, mappings));
             std::printf("pub const S_IFDIR: u32 = %u;\n", unsigned(S_IFDIR));
             std::printf("pub const O_RDONLY: i32 = %d;\n", O_RDONLY);
             std::printf("pub const O_RDWR: i32 = %d;\n", O_RDWR);
@@ -530,7 +524,6 @@ int main()
     {
         // util/logger.cpp: LogCategory and the Logger subclasses it defines.
         using namespace realm::util;
-        std::printf("pub const StdMutex_SIZE: usize = %zu;\n", sizeof(std::mutex));
     }
     {
         // set.cpp: Set<T>/LnkSet member offsets and the virtual slots it calls.

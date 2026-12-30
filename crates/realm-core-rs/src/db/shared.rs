@@ -83,6 +83,8 @@ struct Readers {
     data: [Cell<ReadCount>; INIT_READERS_SIZE as usize],
 }
 
+/// The mutexes have another size on other processors.
+#[cfg(target_arch = "x86_64")]
 const _: () = {
     assert!(size_of::<SharedInfo>() == 0x6c0);
     assert!(offset_of!(SharedInfo, size_of_mutex) == 1 && offset_of!(SharedInfo, size_of_condvar) == 2);

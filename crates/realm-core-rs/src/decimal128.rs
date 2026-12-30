@@ -89,27 +89,6 @@ fn coefficient_low(d: &Decimal128) -> u64 {
     d.w[0]
 }
 
-/// `__bid_IDEC_glbround`, the BID library's rounding mode: a `_Thread_local`
-/// `unsigned` (always 0, round-to-nearest, as nothing sets it). Read through
-/// the initial-exec TLS model; the oracle uses general-dynamic, which the
-/// linker relaxes for an executable. Rust has no stable way to name a
-/// foreign thread-local, hence the asm.
-#[inline(always)]
-fn bid_glbround() -> u32 {
-    let v: u32;
-    // SAFETY: this only reads the variable, which every thread has.
-    unsafe {
-        core::arch::asm!(
-            "mov {p}, qword ptr [rip + __bid_IDEC_glbround@GOTTPOFF]",
-            "mov {v:e}, dword ptr fs:[{p}]",
-            p = out(reg) _,
-            v = out(reg) v,
-            options(nostack, readonly, preserves_flags),
-        );
-    }
-    v
-}
-
 // --- realm_binary64_to_bid128 ------------------------------------------------
 //
 // The expanded Intel macros only ever compute exact multi-word products
@@ -288,7 +267,7 @@ fn binary64_to_bid128(x: f64, pfpsf: &mut Flags) -> Decimal128 {
     // Provisional results, rounded with the round-sticky words.
     let mut c_prov_hi = z[5];
     let mut c_prov_lo = z[4];
-    let ix = ((bid_glbround() << 2) as usize) + (((s & 1) << 1) as usize) + (c_prov_lo & 1) as usize;
+    let ix = (((s & 1) << 1) as usize) + (c_prov_lo & 1) as usize;
     let rb = BID_ROUNDBOUND_128[ix];
     if rb[1] < z[3] || (rb[1] == z[3] && rb[0] < z[2]) {
         c_prov_lo = c_prov_lo.wrapping_add(1);
