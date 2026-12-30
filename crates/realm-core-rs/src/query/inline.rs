@@ -1,18 +1,9 @@
 //! Header-inline members whose out-of-line copies query.o was the last
-//! linked object to emit: `~DescriptorOrdering` and `Table::check_column`,
+//! linked object to emit: `Table::check_column`,
 //! and the raw readers the query code still uses.
 
-use crate::abi::layout as L;
 use crate::cxx::operator_delete;
 
-extern "C" {
-    #[link_name = "_ZTVN5realm18DescriptorOrderingE"]
-    static VT_DESCRIPTOR_ORDERING: [usize; 0];
-}
-
-const DO_DEPENDENCIES: usize = L::DescriptorOrdering_m_descriptors + 24;
-const VS_D0: usize = 8;
-const _: () = assert!(L::DescriptorOrdering_SIZE == 0x40 && DO_DEPENDENCIES == 0x28);
 
 /// # Safety
 ///
@@ -70,54 +61,6 @@ pub(crate) unsafe fn vec_free(v: *mut u8) {
         if !b.is_null() {
             operator_delete(b, rd::<usize>(v, 16) - b as usize);
         }
-    }
-}
-
-// --- DescriptorOrdering ----------------------------------------------------
-
-/// `~DescriptorOrdering()`: `m_dependencies`, then each descriptor (virtual
-/// deleting destructor), then `m_descriptors`' storage.
-///
-/// # Safety
-///
-/// `this` points to a live `DescriptorOrdering`, not used again.
-pub(crate) unsafe fn ordering_d2(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        wr(this, 0, (&raw const VT_DESCRIPTOR_ORDERING).cast::<u8>().wrapping_add(16));
-        vec_free(this.add(DO_DEPENDENCIES));
-        let v = this.add(L::DescriptorOrdering_m_descriptors);
-        let e: *mut *mut u8 = rd(v, 8);
-        let mut p: *mut *mut u8 = rd(v, 0);
-        while p != e {
-            let d = *p;
-            if !d.is_null() {
-                vdtor(d, VS_D0);
-            }
-            p = p.add(1);
-        }
-        vec_free(v);
-    }
-}
-/// # Safety
-///
-/// `this` points to a live `DescriptorOrdering`, not used again.
-#[export_name = "_ZN5realm18DescriptorOrderingD1Ev"]
-pub unsafe extern "C-unwind" fn ordering_d1(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        ordering_d2(this)
-    }
-}
-/// # Safety
-///
-/// `this` points to a live, `operator new`-allocated `DescriptorOrdering`, not used again.
-#[export_name = "_ZN5realm18DescriptorOrderingD0Ev"]
-pub unsafe extern "C-unwind" fn ordering_d0(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        ordering_d2(this);
-        operator_delete(this, L::DescriptorOrdering_SIZE);
     }
 }
 

@@ -18,14 +18,13 @@ use crate::cluster_tree::Step;
 use crate::db::{p_bytes, p_int, p_string, p_uint, LEVEL_DEBUG, Printable};
 use crate::obj::{self, Obj};
 use crate::query_engine::{gather_children, set_cluster, v_collect_dependencies, v_describe_expression, CxxVec, LocalVec, NPOS, pn, iev};
-use crate::serializer::{s_append, s_assign, s_bytes, s_len, s_move_assign, s_prepend};
+use crate::serializer::{s_append, s_assign, s_bytes, s_len, s_move_assign};
 use crate::table::aggregates::{self as agg, AggLeaf, Extreme};
 use crate::types::OptMixed;
-use crate::table_ref::{const_table_ref_check, const_table_ref_deref, table_ref_arrow};
+use crate::table_ref::{const_table_ref_arrow, const_table_ref_check, const_table_ref_deref, table_ref_arrow};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::mem::MaybeUninit;
 use crate::cluster_tree::iterator::TreeIterator;
-use crate::sort_descriptor::ordering_at;
 use crate::table::columns::get_parent_group as table_get_parent_group;
 use crate::table::{TableVersion, TableVersions};
 use crate::table_view::{DescriptorOrdering, TableView};
@@ -57,8 +56,6 @@ const _: () = assert!(VS_OL_GET_OBJECT == 40 && VS_OL_GET_DEPENDENCIES == 56 && 
 const CLUSTER_KEYS: usize = L::ClusterNode_m_keys;
 const CLUSTER_OFFSET: usize = 0xb8;
 const NULL_KEY: i64 = -1;
-const DESCRIPTOR_TYPE_LIMIT: i32 = 2;
-const LIMIT_DESCRIPTOR_LIMIT: usize = 8;
 const MIXED_NULL: Mixed = Mixed { m_type: 0, _pad: 0, w: [0, 0] };
 
 /// A local `std::string`, always constructed, destroyed on scope exit.
@@ -589,7 +586,7 @@ pub unsafe extern "C-unwind" fn find(q: *const u8) -> i64 {
 
         let o = ordering(q);
         if !o.is_null()
-            && (crate::sort_descriptor::ordering_will_apply_sort(o) || crate::sort_descriptor::ordering_will_apply_distinct(o))
+            && (DescriptorOrdering::from_ptr(o).will_apply_sort() || DescriptorOrdering::from_ptr(o).will_apply_distinct())
         {
             let mut tv = core::mem::MaybeUninit::<TableView>::uninit();
             let tvp: *mut u8 = tv.as_mut_ptr().cast();
@@ -765,22 +762,14 @@ pub unsafe extern "C-unwind" fn find_all(ret: *mut u8, q: *const u8, limit: usiz
 pub unsafe extern "C-unwind" fn find_all_ordering(ret: *mut u8, q: *const u8, descriptor: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let ds = &*(descriptor.add(L::DescriptorOrdering_m_descriptors) as *const CxxVec<8>);
-        if ds.len() == 0 {
+        let ordering = DescriptorOrdering::from_ptr(descriptor);
+        if ordering.is_empty() {
             return find_all(ret, q, usize::MAX);
         }
-        let mut only_limit = true;
-        let mut min_limit = usize::MAX;
-        for i in 0..ds.len() {
-            if crate::sort_descriptor::ordering_get_type(descriptor, i) != DESCRIPTOR_TYPE_LIMIT {
-                only_limit = false;
-                break;
-            }
-            let limit: usize = rd(ordering_at(descriptor, i), LIMIT_DESCRIPTOR_LIMIT);
-            min_limit = min_limit.min(limit);
-        }
-        if only_limit {
-            return find_all(ret, q, min_limit);
+        let limits: Option<Vec<usize>> =
+            ordering.with_descriptors(|descriptors| descriptors.iter().map(|descriptor| descriptor.as_limit()).collect());
+        if let Some(limits) = limits {
+            return find_all(ret, q, limits.into_iter().min().unwrap_or(usize::MAX));
         }
         table_view_from_query(ret, q, usize::MAX);
         let g = TvRet(ret);
@@ -908,18 +897,15 @@ pub unsafe extern "C-unwind" fn count_ordering(q: *const u8, descriptor: *const 
         if !table_valid(q) {
             return 0;
         }
-        let min_limit = crate::sort_descriptor::ordering_get_min_limit(descriptor);
-        if min_limit.engaged != 0 && min_limit.value == 0 {
+        let ordering = DescriptorOrdering::from_ptr(descriptor);
+        let min_limit = ordering.min_limit();
+        if min_limit == Some(0) {
             return 0;
         }
-        let mut limit = usize::MAX;
-        if !crate::sort_descriptor::ordering_will_apply_distinct(descriptor)
-            && !crate::sort_descriptor::ordering_will_apply_filter(descriptor)
-        {
-            if min_limit.engaged != 0 {
-                limit = min_limit.value;
-            }
-            return do_count(q, limit);
+        let limit = usize::MAX;
+        // No `FilterDescriptor` is made in this port.
+        if !ordering.will_apply_distinct() {
+            return do_count(q, min_limit.unwrap_or(limit));
         }
         let mut tv = core::mem::MaybeUninit::<TableView>::uninit();
         let tvp: *mut u8 = tv.as_mut_ptr().cast();
@@ -962,16 +948,11 @@ pub unsafe extern "C-unwind" fn get_description_state(ret: *mut u8, q: *const u8
         }
         let o = ordering(q);
         if !o.is_null() {
-            // " " + m_ordering->get_description(m_table): insert(0, " ") on the
-            // temporary, which is then moved into the operator's result.
-            let mut d = Str::new();
-            { let t = table(q); crate::sort_descriptor::ordering_get_description(d.p(), o, t.table, t.version) };
-            d.arm();
-            s_prepend(d.p(), b" ");
-            let mut moved = Str::new();
-            crate::serializer::s_move_construct(moved.p(), d.p());
-            moved.arm();
-            s_append(ret, s_bytes(moved.p()));
+            // " " + m_ordering->get_description(m_table)
+            let t = table(q);
+            let description = DescriptorOrdering::from_ptr(o).description(Table::from_ptr(const_table_ref_arrow(&t))); // Throws
+            s_append(ret, b" ");
+            s_append(ret, &description);
         }
         core::mem::forget(g);
         ret

@@ -721,13 +721,14 @@ impl BitVec {
         self.words()[ndx / 64] >> (ndx % 64) & 1 != 0
     }
 
-    /// `v[0]`
-    ///
-    /// # Safety
-    /// The vector must have a bit. Its other words can be uninitialized.
-    pub(crate) unsafe fn first(&self) -> bool {
-        // SAFETY: same contract.
-        unsafe { *self.begin & 1 != 0 }
+    /// The bits, in order.
+    pub(crate) fn to_vec(&self) -> Vec<bool> {
+        (0..self.len())
+            .map(|ndx| {
+                // SAFETY: the words up to the end are initialized.
+                unsafe { *self.begin.add(ndx / 64) >> (ndx % 64) & 1 != 0 }
+            })
+            .collect()
     }
 
     /// Sets the bit at `ndx`, and panics as [`Self::get`] does.

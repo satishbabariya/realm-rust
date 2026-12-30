@@ -17,8 +17,6 @@ use crate::query::q_exec::{
     count_ordering as query_count, find_all_ordering as query_find_all_ordering,
     sync_view_if_needed as query_sync_view_if_needed,
 };
-pub(crate) use crate::sort_descriptor::ordering_will_apply_sort;
-use crate::sort_descriptor::ordering_will_apply_distinct;
 use crate::table_ref::const_table_ref_deref;
 use crate::libstdcxx::LocalVec;
 use crate::table_view::TableView;
@@ -247,7 +245,7 @@ pub unsafe fn results_is_in_table_order(r: *const u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         match mode(r) {
-            MODE_QUERY => (*rp(r)).query.view.is_null() && !ordering_will_apply_sort(field!(r, ordering)),
+            MODE_QUERY => (*rp(r)).query.view.is_null() && !(*rp(r)).ordering.will_apply_sort(),
             MODE_TABLE_VIEW => (*rp(r)).table_view.is_in_table_order(),
             m => m != MODE_COLLECTION,
         }
@@ -420,7 +418,7 @@ unsafe fn ensure_collection(r: *mut u8, eval: u32) {
 unsafe fn ensure_query(r: *mut u8, eval: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        if eval == EVALUATE_COUNT && !ordering_will_apply_distinct(field!(r, ordering)) {
+        if eval == EVALUATE_COUNT && !(*rp(r)).ordering.will_apply_distinct() {
             sync_view(r);
             return;
         }

@@ -7697,3 +7697,31 @@ Nothing in C++ needs those classes now, because only `realm.h` faces C++.
   `WrapC` has none, the compiler assumes that the memory behind `&WrapC` does not change, and a released handle was used again.
   The base type must have a `Cell` too. valgrind found it.
 - Trap: memory that C++ code frees with `delete[]` must come from `operator new[]`, not from `operator new`.
+
+## DescriptorOrdering and its descriptors are Rust types
+
+- No C++ code reads a `DescriptorOrdering`, a descriptor or a `Sorter` any more, so `sort_descriptor.rs` now
+  holds ordinary Rust types: `Descriptor` is an enum (`Sort`, `Distinct`, `Limit`), a column path is a
+  `Vec<ColumnKey>` (a column and, for a dictionary, the key of the value), and the ordering keeps its
+  descriptors and dependencies in `Mutex<Vec<_>>`. Not a `RefCell`: copies of a frozen `Results` and of
+  query handles read one ordering from several threads at once, as C++ reads a `std::vector`, and the
+  borrow count of a `RefCell` is not atomic. The descriptor vtables and RTTI, the
+  `DescriptorOrdering` vtable, RTTI and destructors, the libstdc++ introsort copy and the byte-level
+  vectors of descriptors are gone.
+- A `Query` still shares its ordering as `util::bind_ptr` does: `DescriptorOrdering::into_shared` boxes it
+  with no owner, `bind` and `unbind` count owners, and the last `unbind` drops the box. The parser's
+  `unique_ptr` is released by a bind and an unbind. A `realm_query` with no ordering uses an empty
+  ordering per thread, where the C API had a static of C++ layout.
+- What decides the result is upstream's, step for step: the checks of the `Sorter` and their messages
+  (error 3013), unresolved links counted as null, null links last when ascending, the cache of 256 values
+  per column after the first, the index in the view as the last tie-break (so the algorithm cannot change
+  the order; `crate::std_sort` is still used), distinct keeping the first of each run in sorted order and
+  then restoring the order of the view unless a sort follows, the sorted insert when a limit follows and
+  is below a sixteenth of the size, and the `SORT(a ASC, b.c DESC)`, `DISTINCT(a)`, `LIMIT(n)`
+  descriptions, with a dictionary key as `['key']`.
+- The parser only ever merges sorts with `MergeMode::prepend`, so `prepend_sort` is the only merge.
+  `FilterDescriptor` is never made in the port, so `count(ordering)` does not check for one.
+- `TableView` no longer asserts its C++ size and the C++ offsets after the ordering: the ordering is 80
+  bytes, not 64, and only Rust reads a view.
+- `sort_descriptor/cxx.rs` keeps the `ExtendedColumnKey` and `vector<bool>` of C++ layout that the parser
+  nodes and the link chains of query expressions still use.

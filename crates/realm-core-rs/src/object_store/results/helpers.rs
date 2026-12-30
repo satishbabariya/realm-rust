@@ -8,11 +8,7 @@ use crate::db::sp_add_ref;
 
 const OPT_ENGAGED: usize = 0x18;
 const QUERY_SIZE: usize = L::Query_SIZE;
-const TV_SIZE: usize = L::TableView_SIZE;
-const TV_KEY_VALUES: usize = L::TableView_m_key_values;
-const TV_KEY_VALUES_FLAG: usize = TV_KEY_VALUES + 24;
-const TV_RACE: usize = L::TableView_m_race_detector;
-const _: () = assert!(TV_SIZE == 0x180 && TV_KEY_VALUES_FLAG == 0x170 && TV_RACE == 0x178 && QUERY_SIZE == 0x88);
+const _: () = assert!(QUERY_SIZE == 0x88);
 
 /// The virtual deleting destructor.
 const VS_D0: usize = 0x8;
