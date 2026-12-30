@@ -27,6 +27,18 @@ NODE_HEADER_SIZE = 8
 LOGICAL_SIZE = 2
 FREE_POSITIONS = 3
 FREE_SIZES = 4
+TABLES = 1
+# Slots of the array of a table, and of its spec.
+TABLE_SPEC = 0
+TABLE_CLUSTERS = 2
+SPEC_KEYS = 5
+# The parts of a column key: the slot in the cluster, the type and the attribute for nullable.
+KEY_SLOT_MASK = 0xFFFF
+KEY_TYPE_SHIFT = 16
+KEY_TYPE_MASK = 0x3F
+KEY_NULLABLE = 1 << 26
+TYPE_INT = 0
+TYPE_TIMESTAMP = 8
 
 
 class BadFile(Exception):
@@ -49,6 +61,7 @@ class Node:
         if ref % 8 or not FILE_HEADER_SIZE <= ref <= len(data) - NODE_HEADER_SIZE:
             raise BadFile(f"{name}: ref {ref} is not in the file")
         flags = data[ref + 4]
+        self.is_inner = bool(flags & 0x80)
         self.has_refs = bool(flags & 0x40)
         self.width = (1 << (flags & 7)) >> 1
         self.len = int.from_bytes(data[ref + 5 : ref + 8], "big")
@@ -88,9 +101,9 @@ class Node:
 
 
 def with_null_of(expected: list[int], actual: list[int]) -> list[int]:
-    """`actual` with the null value of `expected`, if both are nullable integers with an arbitrary one.
+    """`actual` with the null value of `expected`, if both have an arbitrary one. Both are nullable integers.
 
-    An array of nullable integers has the number that means null in its first element. With a width of 64 bits
+    Such an array has the number that means null in its first element. With a width of 64 bits
     that is any number that is not in the array, and Realm uses the address of a variable on the stack
     (`ArrayIntNull::choose_random_null`). So it is different each time.
     """
@@ -116,6 +129,8 @@ class Tree:
                 top_ref = int.from_bytes(data[footer : footer + 8], "little")
         self.free: list[tuple[int, int]] = []
         self.nodes: list[Node] = []
+        # The nodes that can have a number that means null.
+        self.nullable_ints: set[Extent] = set()
         if top_ref:
             self._add_nodes(data, top_ref)
         elif len(data) > FILE_HEADER_SIZE:
@@ -139,6 +154,12 @@ class Tree:
                 children = [(child, f"{name}[{ndx}]") for ndx, child in enumerate(node.values())]
                 todo.extend((child, name) for child, name in children if child and not child & 1)
         top = found[top_ref].values()
+        try:
+            for table_ref in found[top[TABLES]].values() if len(top) > TABLES and top[TABLES] else []:
+                if table_ref and not table_ref & 1:
+                    self._add_nullable_ints(found, found[table_ref].values())
+        except (KeyError, IndexError) as exc:
+            raise BadFile(f"a table is not complete: {exc!r}") from exc
         # A file can stay bigger than what the last commit uses, which is an odd number like all tagged integers.
         if len(top) > LOGICAL_SIZE and top[LOGICAL_SIZE] & 1:
             size = top[LOGICAL_SIZE] >> 1
@@ -153,6 +174,39 @@ class Tree:
             self.free = list(zip(positions, sizes))
             # All of a free block is padding.
             self.extents.extend(Extent(at, at, at + size, "free block") for at, size in self.free)
+
+    def _add_nullable_ints(self, found: dict[int, Node], table: list[int]) -> None:
+        def add_all(ref: int) -> None:
+            node = found[ref]
+            if node.has_refs:
+                for child in children(node):
+                    add_all(child)
+            else:
+                self.nullable_ints.add(node.extent)
+
+        def children(node: Node) -> list[int]:
+            return [child for child in node.values() if child and not child & 1]
+
+        spec = found[table[TABLE_SPEC]].values()
+        keys = found[spec[SPEC_KEYS]].values()
+        nullable = []
+        for key in keys:
+            column_type = key >> KEY_TYPE_SHIFT & KEY_TYPE_MASK
+            # The seconds of timestamps are always in an array of nullable integers.
+            if column_type == TYPE_TIMESTAMP or (column_type == TYPE_INT and key & KEY_NULLABLE):
+                nullable.append(key & KEY_SLOT_MASK)
+        clusters = [table[TABLE_CLUSTERS]]
+        while clusters:
+            cluster = found[clusters.pop()]
+            values = cluster.values()
+            if cluster.is_inner:
+                # The first child is the array of the keys.
+                clusters.extend(child for child in values[1:] if child and not child & 1)
+                continue
+            for slot in nullable:
+                # The first element of a cluster has the keys of the objects.
+                if slot + 1 < len(values) and values[slot + 1]:
+                    add_all(values[slot + 1])
 
     def _add_lost_nodes(self, data: bytes) -> None:
         """Adds the nodes that nothing uses, and that are not free either.
@@ -205,6 +259,8 @@ def comparable(expected: bytes, actual: bytes) -> tuple[bytes, bytes]:
     nodes = {node.extent: node for node in expected_tree.nodes}
     for node in actual_tree.nodes:
         other = nodes.get(node.extent)
+        if node.extent not in actual_tree.nullable_ints or node.extent not in expected_tree.nullable_ints:
+            continue
         if other and all(n.width == 64 and not n.has_refs and n.width_type == 0 for n in (node, other)):
             values = with_null_of(other.values(), node.values())
             masked[node.start : node.extent.used] = b"".join(v.to_bytes(8, "little", signed=True) for v in values)
