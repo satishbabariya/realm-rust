@@ -12,7 +12,6 @@ use crate::object_store::object_store::{
     needs_migration as os_needs_migration,
     verify_compatible_for_immutable_and_readonly as os_verify_compatible_for_immutable_and_readonly,
     verify_no_changes_required as os_verify_no_changes_required,
-    verify_no_migration_required as os_verify_no_migration_required,
     verify_valid_additive_changes as os_verify_valid_additive_changes,
 };
 use crate::object_store::schema::schema_validate;
@@ -112,7 +111,6 @@ fn throw_invalid_schema_version(old_version: u64, new_version: u64, must_exactly
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm21notify_schema_changedEv"]
 pub unsafe extern "C-unwind" fn notify_schema_changed(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -129,7 +127,6 @@ pub unsafe extern "C-unwind" fn notify_schema_changed(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`. `reference` points to a live object of its C++ type (see the signature). `new_schema` points to a live object of its C++ type (see the signature).
-#[export_name = "_ZN5realm5Realm10set_schemaERKNS_6SchemaES1_"]
 pub unsafe extern "C-unwind" fn set_schema(this: *mut u8, reference: *const u8, new_schema: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -160,7 +157,6 @@ unsafe fn set_schema_moved(this: *mut u8, reference: *const u8, from: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm32read_schema_from_group_if_neededEv"]
 pub unsafe extern "C-unwind" fn read_schema_from_group_if_needed(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -223,7 +219,6 @@ pub unsafe extern "C-unwind" fn read_schema_from_group_if_needed(this: *mut u8) 
 /// # Safety
 ///
 /// `this` points to a live `Realm`. `target` points to a live object of its C++ type (see the signature). `required_changes` points to a live object of its C++ type (see the signature).
-#[export_name = "_ZN5realm5Realm10reset_fileERNS_6SchemaERSt6vectorINS_12SchemaChangeESaIS4_EE"]
 pub unsafe extern "C-unwind" fn reset_file(this: *mut u8, target: *mut u8, required_changes: *mut [*mut u8; 3]) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -259,7 +254,6 @@ pub unsafe extern "C-unwind" fn reset_file(this: *mut u8, target: *mut u8, requi
 /// # Safety
 ///
 /// `this` points to a live `Realm`. `target` points to a live object of its C++ type (see the signature). `changes` points to a live object of its C++ type (see the signature).
-#[export_name = "_ZN5realm5Realm37schema_change_needs_write_transactionERNS_6SchemaERSt6vectorINS_12SchemaChangeESaIS4_EEm"]
 pub unsafe extern "C-unwind" fn schema_change_needs_write_transaction(
     this: *mut u8,
     target: *mut u8,
@@ -325,7 +319,6 @@ pub unsafe extern "C-unwind" fn schema_change_needs_write_transaction(
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm36verify_schema_version_not_decreasingEm"]
 pub unsafe extern "C-unwind" fn verify_schema_version_not_decreasing(this: *mut u8, version: u64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -341,7 +334,6 @@ pub unsafe extern "C-unwind" fn verify_schema_version_not_decreasing(this: *mut 
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm15get_full_schemaEv"]
 pub unsafe extern "C-unwind" fn get_full_schema(ret: *mut u8, this: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -368,33 +360,6 @@ pub unsafe extern "C-unwind" fn get_full_schema(ret: *mut u8, this: *mut u8) -> 
             schema_move(ret, a);
         }
         ret
-    }
-}
-
-/// `void set_schema_subset(Schema schema)`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`. `new_schema` points to a live object of its C++ type (see the signature).
-#[export_name = "_ZN5realm5Realm17set_schema_subsetENS_6SchemaE"]
-pub unsafe extern "C-unwind" fn set_schema_subset(this: *mut u8, new_schema: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_thread(this);
-        verify_open(this);
-        let mut changes = LocalChanges::new();
-        schema_compare(changes.0.ptr(), schema(this), new_schema, mode(this) as u32, 0);
-        let ch = changes.0.ptr();
-        match mode(this) {
-            MODE_AUTOMATIC | MODE_SOFT_RESET | MODE_HARD_RESET => os_verify_no_migration_required(ch),
-            MODE_IMMUTABLE | MODE_READ_ONLY => os_verify_compatible_for_immutable_and_readonly(ch),
-            MODE_ADDITIVE_DISCOVERED | MODE_ADDITIVE_EXPLICIT => {
-                os_verify_valid_additive_changes(ch, 0);
-            }
-            MODE_MANUAL => os_verify_no_changes_required(ch),
-            _ => {}
-        }
-        set_schema_moved(this, schema(this), new_schema);
     }
 }
 
@@ -546,7 +511,6 @@ unsafe extern "C-unwind" fn wrapper_invoke(functor: *const u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`. `target` points to a live object of its C++ type (see the signature). `migration_function` points to a live object of its C++ type (see the signature). `initialization_function` points to a live object of its C++ type (see the signature).
-#[export_name = "_ZN5realm5Realm13update_schemaENS_6SchemaEmSt8functionIFvSt10shared_ptrIS0_ES4_RS1_EES2_IFvS4_EEb"]
 pub unsafe extern "C-unwind" fn update_schema(
     this: *mut u8,
     target: *mut u8,
@@ -773,7 +737,6 @@ unsafe fn assign_new_schema(this: *mut u8, from: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`. `target` points to a live object of its C++ type (see the signature).
-#[export_name = "_ZN5realm5Realm15rename_propertyENS_6SchemaENS_10StringDataES2_S2_"]
 pub unsafe extern "C-unwind" fn rename_property(
     this: *mut u8,
     target: *mut u8,
@@ -797,7 +760,6 @@ const SCH_IMPL_SIZE: usize = 0x10;
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm25add_schema_change_handlerEv"]
 pub unsafe extern "C-unwind" fn add_schema_change_handler(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -868,7 +830,6 @@ pub unsafe extern "C-unwind" fn realm_rs_sr_sch_impl_call(impl_: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm16cache_new_schemaEv"]
 pub unsafe extern "C-unwind" fn cache_new_schema(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -895,7 +856,6 @@ pub unsafe extern "C-unwind" fn cache_new_schema(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm22translate_schema_errorEv"]
 pub unsafe extern "C-unwind" fn translate_schema_error(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -925,7 +885,6 @@ pub unsafe extern "C-unwind" fn translate_schema_error(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`. `source` points to a live object of its C++ type (see the signature).
-#[export_name = "_ZN5realm5Realm16copy_schema_fromERKS0_"]
 pub unsafe extern "C-unwind" fn copy_schema_from(this: *mut u8, source: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {

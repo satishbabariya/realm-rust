@@ -154,7 +154,6 @@ fn errno() -> i32 {
 /// # Safety
 ///
 /// `this` is `std::system_error` storage; `cat` points to a live `std::error_category`.
-#[export_name = "_ZNSt12system_errorC1EiRKNSt3_V214error_categoryE"]
 pub unsafe extern "C-unwind" fn std_system_error_c1(this: *mut u8, ev: i32, cat: *const u8) {
     // SAFETY: the caller guarantees both; the category's `message` slot has this signature.
     unsafe {
@@ -170,19 +169,6 @@ pub unsafe extern "C-unwind" fn std_system_error_c1(this: *mut u8, ev: i32, cat:
         *(this as *mut *const u8) = (&raw const VTABLE_STD_SYSTEM_ERROR).cast::<u8>().wrapping_add(16);
         *fld::<i32>(this, crate::abi::layout::StdSystemError_code) = ev;
         *fld::<*const u8>(this, crate::abi::layout::StdSystemError_code + 8) = cat;
-    }
-}
-
-/// Base-object constructor: identical (no virtual bases).
-///
-/// # Safety
-///
-/// As `std_system_error_c1`.
-#[export_name = "_ZNSt12system_errorC2EiRKNSt3_V214error_categoryE"]
-pub unsafe extern "C-unwind" fn std_system_error_c2(this: *mut u8, ev: i32, cat: *const u8) {
-    // SAFETY: the caller guarantees both.
-    unsafe {
-        std_system_error_c1(this, ev, cat)
     }
 }
 
@@ -220,7 +206,6 @@ fn throw_system_error(err: i32) -> ! {
 /// # Safety
 ///
 /// `ret` is writable `std::string` storage; `path` points to a live `std::string`.
-#[export_name = "_ZN5realm4util13normalize_dirERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C-unwind" fn normalize_dir(ret: *mut u8, path: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees both.
     unsafe {
@@ -251,7 +236,6 @@ pub unsafe extern "C-unwind" fn normalize_dir(ret: *mut u8, path: *const u8) -> 
 /// # Safety
 ///
 /// `this` points to a live `FdHolder` that owns its descriptor.
-#[export_name = "_ZN5realm5_impl8FdHolder5closeEv"]
 pub unsafe extern "C-unwind" fn fd_holder_close(this: *mut i32) {
     // SAFETY: the caller guarantees `this`.
     unsafe {
@@ -728,7 +712,6 @@ unsafe fn assign_fallback_note_file(path: *mut u8, dir: *const u8, config_path: 
 /// # Safety
 ///
 /// `this` is `ExternalCommitHelper` storage; `parent` a live `RealmCoordinator`; `config` a live `RealmConfig`.
-#[export_name = "_ZN5realm5_impl20ExternalCommitHelperC1ERNS0_16RealmCoordinatorERKNS_11RealmConfigE"]
 pub unsafe extern "C-unwind" fn ech_ctor(this: *mut u8, parent: *mut u8, config: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -793,25 +776,11 @@ pub unsafe extern "C-unwind" fn ech_ctor(this: *mut u8, parent: *mut u8, config:
     }
 }
 
-/// Base-object constructor: identical.
-///
-/// # Safety
-///
-/// As `ech_ctor`.
-#[export_name = "_ZN5realm5_impl20ExternalCommitHelperC2ERNS0_16RealmCoordinatorERKNS_11RealmConfigE"]
-pub unsafe extern "C-unwind" fn ech_ctor_base(this: *mut u8, parent: *mut u8, config: *const u8) {
-    // SAFETY: the caller guarantees the pointers.
-    unsafe {
-        ech_ctor(this, parent, config)
-    }
-}
-
 /// `ExternalCommitHelper::~ExternalCommitHelper()` (noexcept)
 ///
 /// # Safety
 ///
 /// `this` points to a live `ExternalCommitHelper`, not used again.
-#[export_name = "_ZN5realm5_impl20ExternalCommitHelperD1Ev"]
 pub unsafe extern "C-unwind" fn ech_dtor(this: *mut u8) {
     // SAFETY: the caller guarantees `this`.
     unsafe {
@@ -823,25 +792,11 @@ pub unsafe extern "C-unwind" fn ech_dtor(this: *mut u8) {
     }
 }
 
-/// Base-object destructor: identical.
-///
-/// # Safety
-///
-/// As `ech_dtor`.
-#[export_name = "_ZN5realm5_impl20ExternalCommitHelperD2Ev"]
-pub unsafe extern "C-unwind" fn ech_dtor_base(this: *mut u8) {
-    // SAFETY: the caller guarantees `this`.
-    unsafe {
-        ech_dtor(this)
-    }
-}
-
 /// `void ExternalCommitHelper::notify_others()`
 ///
 /// # Safety
 ///
 /// `this` points to a live `ExternalCommitHelper`.
-#[export_name = "_ZN5realm5_impl20ExternalCommitHelper13notify_othersEv"]
 pub unsafe extern "C-unwind" fn ech_notify_others(this: *mut u8) {
     // SAFETY: the caller guarantees `this`.
     unsafe {

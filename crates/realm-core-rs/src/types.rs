@@ -157,15 +157,6 @@ impl Mixed {
         self.m_type.wrapping_sub(1) as i32
     }
 
-    /// The three words of the object, with the type and padding in the first.
-    #[inline]
-    pub const fn from_words(words: [u64; 3]) -> Mixed {
-        Mixed { m_type: words[0] as u32, _pad: (words[0] >> 32) as u32, w: [words[1], words[2]] }
-    }
-    #[inline]
-    pub const fn words(&self) -> [u64; 3] {
-        [self.m_type as u64 | (self._pad as u64) << 32, self.w[0], self.w[1]]
-    }
     #[inline]
     pub const fn is_null(&self) -> bool {
         self.m_type == 0

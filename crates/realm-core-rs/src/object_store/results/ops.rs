@@ -148,7 +148,6 @@ unsafe fn own_ref(r: *const u8) -> TableRefRepr {
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results12do_get_queryEv"]
 pub unsafe extern "C-unwind" fn results_do_get_query(ret: *mut u8, r: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -356,7 +355,6 @@ unsafe fn copy_ordering(buf: &mut OrderingBuf, r: *const u8) -> OrderingAt {
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`. `sort` points to a live object of its C++ type.
-#[export_name = "_ZNK5realm7Results4sortEONS_14SortDescriptorE"]
 pub unsafe extern "C-unwind" fn results_sort(ret: *mut u8, r: *const u8, sort: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -414,7 +412,6 @@ pub unsafe extern "C-unwind" fn results_apply_ordering(ret: *mut u8, r: *mut u8,
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`. `uniqueness` points to a live object of its C++ type.
-#[export_name = "_ZNK5realm7Results8distinctEONS_18DistinctDescriptorE"]
 pub unsafe extern "C-unwind" fn results_distinct(ret: *mut u8, r: *const u8, uniqueness: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -544,7 +541,6 @@ pub unsafe extern "C-unwind" fn results_filter(ret: *mut u8, r: *const u8, q: *m
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `fmt` points to a live object of its C++ type. `a` points to a live object of its C++ type. `b` points to a live object of its C++ type.
-#[export_name = "_ZN5realm4util6formatIJRNS_10StringDataENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEEEES9_PKcDpOT_"]
 pub unsafe extern "C-unwind" fn util_format_sd_string(ret: *mut u8, fmt: *const u8, a: *const StringData, b: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1061,7 +1057,6 @@ pub unsafe extern "C-unwind" fn results_snapshot(ret: *mut u8, r: *const u8) -> 
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results13prepare_asyncENS_4util10TaggedBoolINS_11ForCallbackEEE"]
 pub unsafe extern "C-unwind" fn results_prepare_async(r: *mut u8, force: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1131,7 +1126,6 @@ pub(crate) unsafe fn results_add_notification_callback(
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`. `target` points to a live object of its C++ type.
-#[export_name = "_ZN5realm7Results22import_copy_into_realmERKSt10shared_ptrINS_5RealmEE"]
 pub unsafe extern "C-unwind" fn results_import_copy_into_realm(ret: *mut u8, r: *mut u8, target: *const [usize; 2]) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {

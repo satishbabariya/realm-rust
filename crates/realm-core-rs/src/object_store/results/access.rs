@@ -27,7 +27,6 @@ use crate::query::q_exec::{
 };
 pub(crate) use crate::sort_descriptor::ordering_will_apply_sort;
 use crate::sort_descriptor::ordering_will_apply_distinct;
-use crate::table::table_versions_eq;
 use crate::table_ref::const_table_ref_deref;
 use crate::libstdcxx::LocalVec;
 use crate::table_view::{DescriptorOrdering, TableView};
@@ -223,7 +222,6 @@ pub unsafe extern "C-unwind" fn results_is_valid(r: *const u8) -> bool {
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results13validate_readEv"]
 pub unsafe extern "C-unwind" fn results_validate_read(r: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -238,7 +236,6 @@ pub unsafe extern "C-unwind" fn results_validate_read(r: *const u8) {
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results14validate_writeEv"]
 pub unsafe extern "C-unwind" fn results_validate_write(r: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -255,7 +252,6 @@ pub unsafe extern "C-unwind" fn results_validate_write(r: *const u8) {
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results12actual_indexEm"]
 pub unsafe extern "C-unwind" fn results_actual_index(r: *const u8, ndx: usize) -> usize {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -290,7 +286,6 @@ pub(crate) unsafe fn list_index(r: *const u8, ndx: usize) -> usize {
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results11do_get_typeEv"]
 pub unsafe extern "C-unwind" fn results_do_get_type(r: *const u8) -> u32 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -341,7 +336,6 @@ pub unsafe extern "C-unwind" fn results_get_mode(r: *const u8) -> u32 {
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZNK5realm7Results15get_object_typeEv"]
 pub unsafe extern "C-unwind" fn results_get_object_type(r: *const u8) -> StringData {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -429,29 +423,6 @@ pub unsafe extern "C-unwind" fn results_is_frozen(r: *const u8) -> bool {
     unsafe {
         let realm = realm(r);
         realm.is_null() || realm_is_frozen(realm)
-    }
-}
-
-/// `bool Results::has_changed()`
-///
-/// # Safety
-///
-/// `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results11has_changedEv"]
-pub unsafe extern "C-unwind" fn results_has_changed(r: *mut u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let _l = ResultsLock::new(r);
-        let c = collection(r);
-        if !c.is_null() {
-            let last: u64 = rd(r, R_LAST_VERSION);
-            return last != collection_content_version(c);
-        }
-        let mut v = [0usize; 3];
-        TableView::from_ptr(r.add(R_TV)).add_dependencies(&mut *(&raw mut v).cast());
-        let changed = !table_versions_eq(&*r.add(R_TV + L::TableView_m_last_seen_versions).cast(), &*(&raw const v).cast());
-        vec_free(&mut v);
-        changed
     }
 }
 
@@ -544,7 +515,6 @@ unsafe fn take_view_of_notifier(r: *mut u8) -> bool {
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results17ensure_up_to_dateENS0_12EvaluateModeE"]
 pub unsafe extern "C-unwind" fn results_ensure_up_to_date(r: *mut u8, eval: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -669,7 +639,6 @@ unsafe fn ensure_query(r: *mut u8, eval: u32) {
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results7do_sizeEv"]
 pub unsafe extern "C-unwind" fn results_do_size(r: *mut u8) -> usize {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -717,7 +686,6 @@ pub unsafe extern "C-unwind" fn results_size(r: *mut u8) -> usize {
 /// # Safety
 ///
 /// `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results24evaluate_query_if_neededEb"]
 pub unsafe extern "C-unwind" fn results_evaluate_query_if_needed(r: *mut u8, wants_notifications: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -737,7 +705,6 @@ pub unsafe extern "C-unwind" fn results_evaluate_query_if_needed(r: *mut u8, wan
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `this` points to a live `Results`. `table` points to a live `Table`.
-#[export_name = "_ZN5realm7Results15IteratorWrapper3getERKNS_5TableEm"]
 pub unsafe extern "C-unwind" fn iterator_wrapper_get(ret: *mut Obj, this: *mut u8, table: *const u8, ndx: usize) -> *mut Obj {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -768,7 +735,6 @@ pub(crate) struct OptObj {
 /// # Safety
 ///
 /// `ret` is writable storage for the result. `r` points to a live `Results`.
-#[export_name = "_ZN5realm7Results7try_getINS_3ObjEEESt8optionalIT_Em"]
 pub unsafe extern "C-unwind" fn results_try_get_obj(ret: *mut OptObj, r: *mut u8, row: usize) -> *mut OptObj {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {

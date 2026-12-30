@@ -300,30 +300,11 @@ unsafe fn call_async_exception_handler(this: *mut u8, handle: u32) {
 // Completion callbacks and scheduling
 // ---------------------------------------------------------------------------
 
-/// `bool has_pending_async_work() const`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-#[export_name = "_ZNK5realm5Realm22has_pending_async_workEv"]
-pub unsafe extern "C-unwind" fn has_pending_async_work(this: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_thread(this);
-        if !commit_q_empty(this) || !write_q_empty(this) {
-            return true;
-        }
-        let t = tr(this);
-        !t.is_null() && Transaction::from_ptr(t).is_async()
-    }
-}
-
 /// `void call_completion_callbacks()`
 ///
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm25call_completion_callbacksEv"]
 pub unsafe extern "C-unwind" fn call_completion_callbacks(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -371,7 +352,6 @@ pub unsafe extern "C-unwind" fn call_completion_callbacks(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm21run_async_completionsEv"]
 pub unsafe extern "C-unwind" fn run_async_completions(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -385,7 +365,6 @@ pub unsafe extern "C-unwind" fn run_async_completions(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm28check_pending_write_requestsEv"]
 pub unsafe extern "C-unwind" fn check_pending_write_requests(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -446,7 +425,6 @@ unsafe fn impl_release_self(p: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm27run_writes_on_proper_threadEv"]
 pub unsafe extern "C-unwind" fn run_writes_on_proper_thread(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -497,7 +475,6 @@ pub unsafe extern "C-unwind" fn realm_rs_sr_rw_call(p: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm17end_current_writeEb"]
 pub unsafe extern "C-unwind" fn end_current_write(this: *mut u8, check_pending: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -613,7 +590,6 @@ pub unsafe extern "C-unwind" fn realm_rs_sr_ecw2_call(p: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm10run_writesEv"]
 pub unsafe extern "C-unwind" fn run_writes(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -733,7 +709,6 @@ pub unsafe extern "C-unwind" fn run_writes(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`. `the_write_block` points to a live `UniqueFunction`, which is moved from.
-#[export_name = "_ZN5realm5Realm23async_begin_transactionEONS_4util14UniqueFunctionIFvvEEEb"]
 pub unsafe extern "C-unwind" fn async_begin_transaction(this: *mut u8, the_write_block: *mut *mut u8, notify_only: u32) -> u32 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -860,7 +835,6 @@ unsafe fn commit_q_erase(this: *mut u8, it: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`. `completion` points to a live (possibly empty) `UniqueFunction`, which is moved from.
-#[export_name = "_ZN5realm5Realm24async_commit_transactionEONS_4util14UniqueFunctionIFvNSt15__exception_ptr13exception_ptrEEEEb"]
 pub unsafe extern "C-unwind" fn async_commit_transaction(this: *mut u8, completion: *mut *mut u8, allow_grouping: u32) -> u32 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -923,7 +897,6 @@ pub unsafe extern "C-unwind" fn async_commit_transaction(this: *mut u8, completi
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm24async_cancel_transactionEj"]
 pub unsafe extern "C-unwind" fn async_cancel_transaction(this: *mut u8, handle: u32) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -986,7 +959,6 @@ pub unsafe extern "C-unwind" fn begin_transaction(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm20do_begin_transactionEv"]
 pub unsafe extern "C-unwind" fn do_begin_transaction(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1100,7 +1072,6 @@ pub unsafe extern "C-unwind" fn invalidate(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm13do_invalidateEv"]
 pub unsafe extern "C-unwind" fn do_invalidate(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1135,7 +1106,6 @@ pub unsafe extern "C-unwind" fn do_invalidate(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm6notifyEv"]
 pub unsafe extern "C-unwind" fn notify(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1220,7 +1190,6 @@ pub unsafe extern "C-unwind" fn refresh(this: *mut u8) -> bool {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm10do_refreshEv"]
 pub unsafe extern "C-unwind" fn do_refresh(this: *mut u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {

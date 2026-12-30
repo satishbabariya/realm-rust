@@ -50,7 +50,6 @@ use crate::geospatial::table_get_column_key;
 use crate::obj::get_column_key as obj_get_column_key;
 use crate::object_store::schema::schema_compare;
 use crate::table::columns::rename_column as table_rename_column;
-use crate::table::objects::get_name as table_get_name;
 
 const _: () = assert!(core::mem::size_of::<StringData>() == L::StringData_SIZE);
 
@@ -277,17 +276,6 @@ unsafe fn property_copy(dst: *mut u8, src: *const u8) {
 /// # Safety
 ///
 /// `dst` is storage for a `Property`; `src` points to a live one.
-#[export_name = "_ZN5realm8PropertyC2ERKS0_"]
-pub unsafe extern "C-unwind" fn property_c2(dst: *mut u8, src: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        property_copy(dst, src)
-    }
-}
-/// # Safety
-///
-/// `dst` is storage for a `Property`; `src` points to a live one.
-#[export_name = "_ZN5realm8PropertyC1ERKS0_"]
 pub unsafe extern "C-unwind" fn property_c1(dst: *mut u8, src: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -621,7 +609,6 @@ impl TableHelper {
 /// # Safety
 ///
 /// `g` points to a live `Group`.
-#[export_name = "_ZN5realm11ObjectStore18set_schema_versionERNS_5GroupEm"]
 pub unsafe extern "C-unwind" fn set_schema_version(g: *mut u8, version: u64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -635,7 +622,6 @@ pub unsafe extern "C-unwind" fn set_schema_version(g: *mut u8, version: u64) {
 /// # Safety
 ///
 /// `g` points to a live `Group`.
-#[export_name = "_ZN5realm11ObjectStore18get_schema_versionERKNS_5GroupE"]
 pub unsafe extern "C-unwind" fn get_schema_version(g: *const u8) -> u64 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -660,7 +646,6 @@ pub unsafe extern "C-unwind" fn get_schema_version(g: *const u8) -> u64 {
 /// # Safety
 ///
 /// `name` is null with size 0, or points to `size` readable bytes.
-#[export_name = "_ZN5realm11ObjectStore26object_type_for_table_nameENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn object_type_for_table_name(name: StringData) -> StringData {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -710,20 +695,6 @@ unsafe fn table_name_into(ret: *mut u8, object_type: StringData) {
     }
 }
 
-/// `static std::string ObjectStore::table_name_for_object_type(StringData)`
-///
-/// # Safety
-///
-/// `ret` is storage for a `std::string`. `object_type` is null with size 0, or points to `size` readable bytes.
-#[export_name = "_ZN5realm11ObjectStore26table_name_for_object_typeB5cxx11ENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn table_name_for_object_type(ret: *mut u8, object_type: StringData) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        table_name_into(ret, object_type);
-        ret
-    }
-}
-
 /// # Safety
 ///
 /// `g` points to a live `Group`. `object_type` is null with size 0, or `size` readable bytes.
@@ -743,7 +714,6 @@ unsafe fn table_for_object_type_mut(g: *mut u8, object_type: StringData) -> Tabl
 /// # Safety
 ///
 /// `g` points to a live `Group`. `object_type` is null with size 0, or `size` readable bytes.
-#[export_name = "_ZN5realm11ObjectStore21table_for_object_typeERNS_5GroupENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn table_for_object_type(g: *mut u8, object_type: StringData) -> TableRef {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -756,7 +726,6 @@ pub unsafe extern "C-unwind" fn table_for_object_type(g: *mut u8, object_type: S
 /// # Safety
 ///
 /// `g` points to a live `Group`. `object_type` is null with size 0, or `size` readable bytes.
-#[export_name = "_ZN5realm11ObjectStore21table_for_object_typeERKNS_5GroupENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn table_for_object_type_const(g: *const u8, object_type: StringData) -> TableRef {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -962,7 +931,6 @@ unsafe fn verify_no_errors(changes: *const u8, ty: ErrorType, visit: &mut dyn Fn
 /// # Safety
 ///
 /// `changes` points to a valid `std::vector<SchemaChange>`.
-#[export_name = "_ZN5realm11ObjectStore15needs_migrationERKSt6vectorINS_12SchemaChangeESaIS2_EE"]
 pub unsafe extern "C-unwind" fn needs_migration(changes: *const u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -984,27 +952,10 @@ pub unsafe extern "C-unwind" fn needs_migration(changes: *const u8) -> bool {
 /// # Safety
 ///
 /// `changes` points to a valid `std::vector<SchemaChange>`.
-#[export_name = "_ZN5realm11ObjectStore26verify_no_changes_requiredERKSt6vectorINS_12SchemaChangeESaIS2_EE"]
 pub unsafe extern "C-unwind" fn verify_no_changes_required(changes: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         verify_no_errors(changes, ErrorType::Mismatch, &mut |errors, c| explain(errors, c));
-    }
-}
-
-/// `static void ObjectStore::verify_no_migration_required(std::vector<SchemaChange> const&)`
-///
-/// # Safety
-///
-/// `changes` points to a valid `std::vector<SchemaChange>`.
-#[export_name = "_ZN5realm11ObjectStore28verify_no_migration_requiredERKSt6vectorINS_12SchemaChangeESaIS2_EE"]
-pub unsafe extern "C-unwind" fn verify_no_migration_required(changes: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_no_errors(changes, ErrorType::Mismatch, &mut |errors, c| match sc_kind(c) {
-            ADD_TABLE | ADD_INITIAL_PROPERTIES | ADD_INDEX | REMOVE_INDEX => {}
-            _ => explain(errors, c),
-        });
     }
 }
 
@@ -1013,7 +964,6 @@ pub unsafe extern "C-unwind" fn verify_no_migration_required(changes: *const u8)
 /// # Safety
 ///
 /// `changes` points to a valid `std::vector<SchemaChange>`.
-#[export_name = "_ZN5realm11ObjectStore29verify_valid_additive_changesERKSt6vectorINS_12SchemaChangeESaIS2_EEb"]
 pub unsafe extern "C-unwind" fn verify_valid_additive_changes(changes: *const u8, update_indexes: u32) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1036,7 +986,6 @@ pub unsafe extern "C-unwind" fn verify_valid_additive_changes(changes: *const u8
 /// # Safety
 ///
 /// `changes` points to a valid `std::vector<SchemaChange>`.
-#[export_name = "_ZN5realm11ObjectStore29verify_valid_external_changesERKSt6vectorINS_12SchemaChangeESaIS2_EE"]
 pub unsafe extern "C-unwind" fn verify_valid_external_changes(changes: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1053,7 +1002,6 @@ pub unsafe extern "C-unwind" fn verify_valid_external_changes(changes: *const u8
 /// # Safety
 ///
 /// `changes` points to a valid `std::vector<SchemaChange>`.
-#[export_name = "_ZN5realm11ObjectStore44verify_compatible_for_immutable_and_readonlyERKSt6vectorINS_12SchemaChangeESaIS2_EE"]
 pub unsafe extern "C-unwind" fn verify_compatible_for_immutable_and_readonly(changes: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1188,7 +1136,6 @@ unsafe fn apply_changes(g: *mut u8, changes: *const u8, which: Applier) {
 /// # Safety
 ///
 /// `g` points to a live `Group`. `changes` points to a valid `std::vector<SchemaChange>`.
-#[export_name = "_ZN5realm11ObjectStore22apply_additive_changesERNS_5GroupERKSt6vectorINS_12SchemaChangeESaIS5_EEb"]
 pub unsafe extern "C-unwind" fn apply_additive_changes(g: *mut u8, changes: *const u8, update_indexes: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1357,7 +1304,6 @@ fn micros(t1: i64, t2: i64) -> i64 {
 /// # Safety
 ///
 /// `tr` points to a live `Transaction` in a write; `target_schema` to a live `Schema`; `changes` to a valid `std::vector<SchemaChange>`; `migration_function` to a live (possibly empty) `std::function`.
-#[export_name = "_ZN5realm11ObjectStore20apply_schema_changesERNS_11TransactionEmRNS_6SchemaEmNS_10SchemaModeERKSt6vectorINS_12SchemaChangeESaIS7_EEbSt8functionIFvvEE"]
 pub unsafe extern "C-unwind" fn apply_schema_changes(
     tr: *mut u8,
     schema_version: u64,
@@ -1514,7 +1460,6 @@ pub unsafe extern "C-unwind" fn apply_schema_changes(
 /// # Safety
 ///
 /// `ret` is storage for a `Schema`. `g` points to a live `Group`.
-#[export_name = "_ZN5realm11ObjectStore17schema_from_groupERKNS_5GroupE"]
 pub unsafe extern "C-unwind" fn schema_from_group(ret: *mut u8, g: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1572,7 +1517,6 @@ unsafe fn unreachable_realloc() -> ! {
 /// # Safety
 ///
 /// `g` points to a live `Group`. `schema` points to a live `Schema`.
-#[export_name = "_ZN5realm11ObjectStore15set_schema_keysERKNS_5GroupERNS_6SchemaE"]
 pub unsafe extern "C-unwind" fn set_schema_keys(g: *const u8, schema: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1594,49 +1538,6 @@ pub unsafe extern "C-unwind" fn set_schema_keys(g: *const u8, schema: *mut u8) {
     }
 }
 
-/// `static void ObjectStore::delete_data_for_object(Group&, StringData)`
-///
-/// # Safety
-///
-/// `g` points to a live `Group`. `object_type` is null with size 0, or `size` readable bytes.
-#[export_name = "_ZN5realm11ObjectStore22delete_data_for_objectERNS_5GroupENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn delete_data_for_object(g: *mut u8, object_type: StringData) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let table = table_for_object_type_mut(g, object_type);
-        if crate::table_ref::const_table_ref_bool((&raw const table).cast()) {
-            Group::at(g).remove_table(table_key(table_ref_arrow((&raw const table).cast())));
-        }
-    }
-}
-
-/// `static bool ObjectStore::is_empty(Group const&)`
-///
-/// # Safety
-///
-/// `g` points to a live `Group`.
-#[export_name = "_ZN5realm11ObjectStore8is_emptyERKNS_5GroupE"]
-pub unsafe extern "C-unwind" fn is_empty(g: *const u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut empty = true;
-        for_each_table_key(g, |key| {
-            let table = Group::at(g).table_ref(key);
-            let object_type = sd_bytes(object_type_for_table_name(table_get_name(Table::from_ptr(const_table_ref_arrow((&raw const table).cast())))));
-            if object_type.is_empty() || object_type.starts_with(b"__") {
-                return true;
-            }
-            let t = const_table_ref_arrow((&raw const table).cast());
-            if rd::<usize>(t, L::Table_m_clusters + L::ClusterTree_m_size) != 0 {
-                empty = false;
-                return false;
-            }
-            true
-        });
-        empty
-    }
-}
-
 // ---------------------------------------------------------------------------
 // rename_property
 // ---------------------------------------------------------------------------
@@ -1647,7 +1548,6 @@ pub unsafe extern "C-unwind" fn is_empty(g: *const u8) -> bool {
 /// # Safety
 ///
 /// `g` points to a live `Group`. `target_schema` points to a live `Schema`; the names are readable byte ranges.
-#[export_name = "_ZN5realm11ObjectStore15rename_propertyERNS_5GroupERNS_6SchemaENS_10StringDataES5_S5_"]
 pub unsafe extern "C-unwind" fn rename_property(g: *mut u8, target_schema: *mut u8, object_type: StringData, old_name: StringData, new_name: StringData) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1772,18 +1672,6 @@ unsafe fn invalid_schema_version_ctor(this: *mut u8, old_version: u64, new_versi
 /// # Safety
 ///
 /// `this` is storage for an `InvalidSchemaVersionException`.
-#[export_name = "_ZN5realm29InvalidSchemaVersionExceptionC2Emmb"]
-pub unsafe extern "C-unwind" fn invalid_schema_version_c2(this: *mut u8, old_version: u64, new_version: u64, must_exactly_equal: u32) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        // GCC leaves the upper bits of narrow argument registers undefined.
-        invalid_schema_version_ctor(this, old_version, new_version, must_exactly_equal as u8 != 0)
-    }
-}
-/// # Safety
-///
-/// `this` is storage for an `InvalidSchemaVersionException`.
-#[export_name = "_ZN5realm29InvalidSchemaVersionExceptionC1Emmb"]
 pub unsafe extern "C-unwind" fn invalid_schema_version_c1(this: *mut u8, old_version: u64, new_version: u64, must_exactly_equal: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {

@@ -30,7 +30,7 @@ pub(crate) mod catch;
 #[cfg(not(test))]
 pub(crate) mod unique_function;
 pub(crate) mod abi_narrow;
-pub mod disable_sync_to_disk;
+pub(crate) mod disable_sync_to_disk;
 pub(crate) mod format;
 pub(crate) mod fixed_blocks;
 pub(crate) mod std_sort;
@@ -38,210 +38,210 @@ pub(crate) mod short_string;
 pub(crate) mod log_ints;
 pub(crate) mod unsigned_ints;
 mod printable;
-pub mod types;
+pub(crate) mod types;
 #[cfg(not(test))]
 pub(crate) mod libstdcxx;
-pub mod string_data;
-pub mod utilities;
-pub mod base64;
+pub(crate) mod string_data;
+pub(crate) mod utilities;
+pub(crate) mod base64;
 #[cfg(not(test))]
-pub mod unicode;
+pub(crate) mod unicode;
 #[cfg(not(test))]
-pub mod output_stream;
+pub(crate) mod output_stream;
 #[cfg(not(test))]
-pub mod object_id;
+pub(crate) mod object_id;
 #[cfg(not(test))]
-pub mod uuid;
+pub(crate) mod uuid;
 #[cfg(not(test))]
-pub mod query_value;
+pub(crate) mod query_value;
 #[cfg(not(test))]
-pub mod transact_log;
+pub(crate) mod transact_log;
 #[cfg(not(test))]
-pub mod to_string;
+pub(crate) mod to_string;
 #[cfg(not(test))]
-pub mod file_mapper;
+pub(crate) mod file_mapper;
 #[cfg(not(test))]
-pub mod encrypted_file_mapping;
+pub(crate) mod encrypted_file_mapping;
 #[cfg(not(test))]
-pub mod group_writer;
+pub(crate) mod group_writer;
 #[cfg(not(test))]
-pub mod alloc_slab;
+pub(crate) mod alloc_slab;
 #[cfg(not(test))]
-pub mod group;
+pub(crate) mod group;
 #[cfg(not(test))]
-pub mod cluster_tree;
+pub(crate) mod cluster_tree;
 #[cfg(not(test))]
-pub mod db;
+pub(crate) mod db;
 #[cfg(not(test))]
-pub mod transaction;
+pub(crate) mod transaction;
 #[cfg(not(test))]
-pub mod index_string;
+pub(crate) mod index_string;
 #[cfg(not(test))]
-pub mod link_translator;
+pub(crate) mod link_translator;
 #[cfg(not(test))]
-pub mod object_converter;
+pub(crate) mod object_converter;
 #[cfg(not(test))]
-pub mod geospatial;
+pub(crate) mod geospatial;
 #[cfg(not(test))]
-pub mod cluster;
+pub(crate) mod cluster;
 #[cfg(not(test))]
-pub mod dictionary;
+pub(crate) mod dictionary;
 #[cfg(not(test))]
-pub mod query_engine;
+pub(crate) mod query_engine;
 #[cfg(not(test))]
-pub mod query_expression;
+pub(crate) mod query_expression;
 #[cfg(not(test))]
-pub mod query;
+pub(crate) mod query;
 #[cfg(not(test))]
-pub mod to_json;
+pub(crate) mod to_json;
 #[cfg(not(test))]
-pub mod obj;
+pub(crate) mod obj;
 #[cfg(not(test))]
-pub mod collection_parent;
+pub(crate) mod collection_parent;
 #[cfg(not(test))]
-pub mod bpt;
+pub(crate) mod bpt;
 #[cfg(not(test))]
-pub mod thread;
+pub(crate) mod thread;
 #[cfg(not(test))]
-pub mod interprocess_condvar;
+pub(crate) mod interprocess_condvar;
 #[cfg(not(test))]
-pub mod decimal128;
+pub(crate) mod decimal128;
 #[cfg(not(test))]
-pub mod mixed;
+pub(crate) mod mixed;
 #[cfg(not(test))]
-pub mod history;
+pub(crate) mod history;
 #[cfg(not(test))]
-pub mod backup_restore;
+pub(crate) mod backup_restore;
 #[cfg(not(test))]
-pub mod time;
+pub(crate) mod time;
 #[cfg(not(test))]
-pub mod demangle;
+pub(crate) mod demangle;
 #[cfg(not(test))]
-pub mod basic_system_errors;
+pub(crate) mod basic_system_errors;
 #[cfg(not(test))]
-pub mod memory_stream;
+pub(crate) mod memory_stream;
 #[cfg(not(test))]
-pub mod fifo_helper;
+pub(crate) mod fifo_helper;
 #[cfg(not(test))]
-pub mod status;
+pub(crate) mod status;
 #[cfg(not(test))]
-pub mod terminate;
+pub(crate) mod terminate;
 #[cfg(not(test))]
-pub mod backtrace;
+pub(crate) mod backtrace;
 #[cfg(not(test))]
-pub mod util_exception;
+pub(crate) mod util_exception;
 #[cfg(not(test))]
-pub mod sha_crypto;
+pub(crate) mod sha_crypto;
 #[cfg(not(test))]
-pub mod column_binary;
+pub(crate) mod column_binary;
 #[cfg(not(test))]
-pub mod global_key;
+pub(crate) mod global_key;
 #[cfg(not(test))]
-pub mod tokenizer;
+pub(crate) mod tokenizer;
 #[cfg(not(test))]
-pub mod exceptions;
+pub(crate) mod exceptions;
 #[cfg(not(test))]
-pub mod error_codes;
+pub(crate) mod error_codes;
 #[cfg(not(test))]
 mod throw;
 #[cfg(not(test))]
-pub mod replication;
+pub(crate) mod replication;
 #[cfg(not(test))]
-pub mod serializer;
+pub(crate) mod serializer;
 #[cfg(not(test))]
-pub mod copy_replication;
+pub(crate) mod copy_replication;
 #[cfg(not(test))]
-pub mod logger;
+pub(crate) mod logger;
 
 // Units that call into, or are called through, C++ objects. They reference C++
 // symbols that only exist when linked into the hybrid, so they are left out of
 // the `cargo test` binary, which has no C++ to link against. Their evidence is
 // `make diff-test`, not unit tests.
 #[cfg(not(test))]
-pub mod abi;
+pub(crate) mod abi;
 #[cfg(not(test))]
-pub mod array_decimal128;
+pub(crate) mod array_decimal128;
 #[cfg(not(test))]
-pub mod array_blob;
+pub(crate) mod array_blob;
 #[cfg(not(test))]
-pub mod array_blobs_small;
+pub(crate) mod array_blobs_small;
 #[cfg(not(test))]
-pub mod array_timestamp;
+pub(crate) mod array_timestamp;
 #[cfg(not(test))]
-pub mod array_key;
+pub(crate) mod array_key;
 #[cfg(not(test))]
-pub mod array_unsigned;
+pub(crate) mod array_unsigned;
 #[cfg(not(test))]
-pub mod array_fixed_bytes;
+pub(crate) mod array_fixed_bytes;
 #[cfg(not(test))]
-pub mod array_mixed;
+pub(crate) mod array_mixed;
 #[cfg(not(test))]
-pub mod array_blobs_big;
+pub(crate) mod array_blobs_big;
 #[cfg(not(test))]
-pub mod array_binary;
+pub(crate) mod array_binary;
 #[cfg(not(test))]
-pub mod array_string_short;
+pub(crate) mod array_string_short;
 #[cfg(not(test))]
-pub mod array_string;
+pub(crate) mod array_string;
 #[cfg(not(test))]
-pub mod array_integer;
+pub(crate) mod array_integer;
 #[cfg(not(test))]
-pub mod array_backlink;
+pub(crate) mod array_backlink;
 #[cfg(not(test))]
 pub(crate) mod int_tree;
 #[cfg(not(test))]
-pub mod bplustree;
+pub(crate) mod bplustree;
 #[cfg(not(test))]
-pub mod node;
+pub(crate) mod node;
 #[cfg(not(test))]
-pub mod spec;
-pub mod array_with_find;
+pub(crate) mod spec;
+pub(crate) mod array_with_find;
 #[cfg(not(test))]
-pub mod alloc;
+pub(crate) mod alloc;
 #[cfg(not(test))]
 mod header_inline;
 #[cfg(not(test))]
-pub mod table_ref;
+pub(crate) mod table_ref;
 #[cfg(not(test))]
-pub mod obj_list;
+pub(crate) mod obj_list;
 #[cfg(not(test))]
-pub mod array;
+pub(crate) mod array;
 #[cfg(not(test))]
-pub mod table_view;
+pub(crate) mod table_view;
 #[cfg(not(test))]
-pub mod set;
+pub(crate) mod set;
 #[cfg(not(test))]
-pub mod sort_descriptor;
+pub(crate) mod sort_descriptor;
 #[cfg(not(test))]
-pub mod collection;
+pub(crate) mod collection;
 #[cfg(not(test))]
-pub mod version;
+pub(crate) mod version;
 #[cfg(not(test))]
-pub mod misc_ext_errors;
+pub(crate) mod misc_ext_errors;
 #[cfg(not(test))]
 pub(crate) mod char_buffer;
 #[cfg(not(test))]
 pub(crate) mod error_category;
 #[cfg(not(test))]
-pub mod misc_errors;
+pub(crate) mod misc_errors;
 #[cfg(not(test))]
-pub mod random;
+pub(crate) mod random;
 #[cfg(not(test))]
-pub mod resource_limits;
+pub(crate) mod resource_limits;
 #[cfg(not(test))]
-pub mod cli_args;
+pub(crate) mod cli_args;
 #[cfg(not(test))]
-pub mod platform_info;
+pub(crate) mod platform_info;
 #[cfg(not(test))]
-pub mod enum_mapper;
+pub(crate) mod enum_mapper;
 #[cfg(not(test))]
-pub mod json_parser;
+pub(crate) mod json_parser;
 #[cfg(not(test))]
-pub mod bson_regex;
+pub(crate) mod bson_regex;
 #[cfg(not(test))]
-pub mod bson;
+pub(crate) mod bson;
 #[cfg(not(test))]
-pub mod simulated_failure;
+pub(crate) mod simulated_failure;
 #[cfg(not(test))]
 pub(crate) mod memory_output_stream;
 #[cfg(not(test))]
@@ -253,19 +253,19 @@ mod rb_tree;
 #[cfg(not(test))]
 mod shared_ptr;
 #[cfg(not(test))]
-pub mod timestamp_formatter;
+pub(crate) mod timestamp_formatter;
 #[cfg(not(test))]
-pub mod uri;
+pub(crate) mod uri;
 #[cfg(not(test))]
-pub mod load_file;
+pub(crate) mod load_file;
 #[cfg(not(test))]
-pub mod timestamp_logger;
+pub(crate) mod timestamp_logger;
 #[cfg(not(test))]
-pub mod chunked_binary;
+pub(crate) mod chunked_binary;
 #[cfg(not(test))]
-pub mod compression;
+pub(crate) mod compression;
 #[cfg(not(test))]
-pub mod file;
+pub(crate) mod file;
 #[cfg(not(test))]
 mod file_stream;
 #[cfg(not(test))]
@@ -331,11 +331,11 @@ mod tests {
     }
 }
 #[cfg(not(test))]
-pub mod table;
+pub(crate) mod table;
 #[cfg(not(test))]
-pub mod lst;
+pub(crate) mod lst;
 #[cfg(not(test))]
-pub mod object_store;
+pub(crate) mod object_store;
 /// The files of `object_store` that call no C++, for their unit tests.
 #[cfg(test)]
 mod object_store {
@@ -343,6 +343,6 @@ mod object_store {
     mod index_set;
 }
 #[cfg(not(test))]
-pub mod parser;
+pub(crate) mod parser;
 #[cfg(not(test))]
-pub mod c_api;
+pub(crate) mod c_api;

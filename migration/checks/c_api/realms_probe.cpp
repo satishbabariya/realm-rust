@@ -191,6 +191,8 @@ struct Driver {
             std::printf(" error %d/%u \"", int(err.error), unsigned(err.categories));
             print_text(err.message);
             std::printf("\"");
+            if (err.user_code_error)
+                std::printf(" of function %zu", static_cast<UserData*>(err.user_code_error)->number);
             realm_clear_last_error();
         }
         else {
@@ -613,6 +615,15 @@ struct Driver {
 
     // ---- Functions of the user ----
 
+    /// What a function returns. If it fails it can say why.
+    bool result(realm_userdata_t data)
+    {
+        bool ok = !random.one_in(8);
+        if (!ok && random.one_in(2))
+            realm_register_user_code_callback_error(data);
+        return ok;
+    }
+
     static bool migrate(realm_userdata_t data, realm_t* old_realm, realm_t* new_realm, const realm_schema_t* schema)
     {
         auto& self = *static_cast<UserData*>(data)->driver;
@@ -648,7 +659,7 @@ struct Driver {
         }
         if (self.random.one_in(2))
             self.fill(new_realm, true);
-        bool ok = !self.random.one_in(8);
+        bool ok = self.result(data);
         std::printf("   migration returns %d;", ok);
         return ok;
     }
@@ -658,7 +669,7 @@ struct Driver {
         auto& self = *static_cast<UserData*>(data)->driver;
         std::printf("\n   first data %zu\n", static_cast<UserData*>(data)->number);
         self.fill(realm);
-        bool ok = !self.random.one_in(8);
+        bool ok = self.result(data);
         std::printf("   first data returns %d;", ok);
         return ok;
     }
@@ -1067,8 +1078,126 @@ struct Driver {
         queue.perform_all();
     }
 
+    /// What can be read from a config, also what the realms here do not use.
+    void check_config()
+    {
+        auto config = own(realm_config_new());
+        auto c = config.get();
+        auto print = [&] {
+            uint8_t key[64] = {};
+            size_t size = realm_config_get_encryption_key(c, key);
+            std::printf("  config \"%s\" \"%s\" key %zu %d %d version %" PRIu64 " mode %d subset %d flags %d%d%d%d%d versions %" PRIu64
+                        " schema %d\n",
+                        realm_config_get_path(c), realm_config_get_fifo_path(c), size, key[0], key[63],
+                        realm_config_get_schema_version(c), int(realm_config_get_schema_mode(c)),
+                        int(realm_config_get_schema_subset_mode(c)), realm_config_get_disable_format_upgrade(c),
+                        realm_config_get_automatic_change_notifications(c), realm_config_get_in_memory(c),
+                        realm_config_get_cached(c), realm_config_get_force_sync_history(c),
+                        realm_config_get_max_number_of_active_versions(c), bool(own(realm_config_get_schema(c))));
+        };
+        print();
+        for (int i = 0; i < 3; ++i) {
+            realm_config_set_path(c, values.strings[4 * random.below(16)].c_str());
+            realm_config_set_fifo_path(c, values.strings[4 * random.below(16)].c_str());
+            uint8_t key[65];
+            for (auto& byte : key)
+                byte = uint8_t(random.next());
+            static const size_t sizes[] = {0, 10, 64, 64, 65};
+            std::printf("  key");
+            report(realm_config_set_encryption_key(c, key, sizes[random.below(5)]));
+            std::printf("\n");
+            realm_config_set_schema_version(c, random.next());
+            realm_config_set_schema_mode(c, realm_schema_mode_e(random.below(8)));
+            realm_config_set_schema_subset_mode(c, realm_schema_subset_mode_e(random.below(4)));
+            realm_config_set_disable_format_upgrade(c, random.one_in(2));
+            realm_config_set_automatic_change_notifications(c, random.one_in(2));
+            realm_config_set_in_memory(c, random.one_in(2));
+            realm_config_set_cached(c, random.one_in(2));
+            realm_config_set_force_sync_history(c, random.one_in(2));
+            realm_config_set_max_number_of_active_versions(c, random.next());
+            realm_config_set_schema(c, random.one_in(2) ? make_random_schema(classes).get() : nullptr);
+            realm_clear_last_error();
+            // The same data twice, and functions that are replaced.
+            auto data = user_data();
+            realm_config_set_migration_function(c, migrate, data, free_user_data);
+            realm_config_set_data_initialization_function(c, first_data, data, free_user_data);
+            realm_config_set_should_compact_on_launch_function(c, random.one_in(2) ? should_compact : nullptr, user_data(),
+                                                               free_user_data);
+            print();
+        }
+        auto copy = own(realm_clone(c));
+        std::printf("  clone");
+        report(bool(copy));
+        std::printf(" equal %d\n", realm_equals(c, c));
+    }
+
+    /// Two realms with notifications from the other threads. When these come is not known, so it only prints the sums.
+    void run_automatic()
+    {
+        auto file = path + ".auto";
+        realm_delete_files(file.c_str(), nullptr);
+        Classes one{{"A", RLM_CLASS_NORMAL, {{"n", RLM_PROPERTY_TYPE_INT}}}};
+        auto schema = make_random_schema(one);
+        Ptr<realm_t> two[2];
+        for (auto& realm : two) {
+            auto config = make_config(file.c_str(), RLM_SCHEMA_MODE_AUTOMATIC);
+            realm_config_set_scheduler(config.get(), scheduler.get());
+            realm_config_set_automatic_change_notifications(config.get(), true);
+            realm_config_set_schema(config.get(), schema.get());
+            realm_config_set_schema_version(config.get(), 0);
+            realm = own(realm_open(config.get()));
+            check(bool(realm), "realm_open");
+        }
+        struct Sums {
+            size_t deleted = 0, inserted = 0, changed = 0;
+        } sums;
+        bool found = false;
+        realm_class_info_t info{};
+        check(realm_find_class(two[1].get(), "A", &found, &info) && found, "realm_find_class");
+        realm_property_info_t n{};
+        check(realm_find_property(two[1].get(), info.key, "n", &found, &n) && found, "realm_find_property");
+        auto all = own(realm_object_find_all(two[1].get(), info.key));
+        auto token = own(realm_results_add_notification_callback(
+            all.get(), &sums, nullptr, nullptr, [](realm_userdata_t data, const realm_collection_changes_t* changes) {
+                size_t del = 0, ins = 0, mod = 0;
+                realm_collection_changes_get_num_changes(changes, &del, &ins, &mod, nullptr, nullptr, nullptr);
+                auto& sums = *static_cast<Sums*>(data);
+                sums.deleted += del;
+                sums.inserted += ins;
+                sums.changed += mod;
+            }));
+        check(bool(token), "realm_results_add_notification_callback");
+        size_t made = 0;
+        for (int i = 0; i < 4; ++i) {
+            size_t count = 1 + random.below(5);
+            check(realm_begin_write(two[0].get()), "realm_begin_write");
+            for (size_t j = 0; j < count; ++j)
+                check(bool(own(realm_object_create(two[0].get(), info.key))), "realm_object_create");
+            check(realm_commit(two[0].get()), "realm_commit");
+            made += count;
+            // The first call has no changes, so an object from before that is not in the sum.
+            size_t size = 0;
+            for (int tries = 0; size != made; ++tries) {
+                check(tries < 20000, "no notification");
+                queue.perform_all();
+                check(realm_results_count(all.get(), &size), "realm_results_count");
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        check(sums.inserted <= made && !sums.deleted && !sums.changed, "sums of the changes");
+        std::printf("  automatic: %zu objects came\n", made);
+        token.reset();
+        all.reset();
+        for (auto& realm : two)
+            check(realm_close(realm.get()), "realm_close");
+        queue.perform_all();
+        realm_delete_files(file.c_str(), nullptr);
+    }
+
     void run(size_t operations)
     {
+        check_config();
+        run_automatic();
         for (size_t i = 0; i < operations; ++i)
             step();
         for (int r = 0; r < 3; ++r)

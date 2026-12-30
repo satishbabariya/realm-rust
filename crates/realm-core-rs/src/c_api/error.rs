@@ -356,32 +356,12 @@ pub unsafe extern "C" fn es_c1_eptr(this: *mut u8, eptr: *mut *mut u8) {
         es_ctor_eptr(this, eptr)
     }
 }
-/// # Safety
-///
-/// As for the C++ constructor: `this` is storage, `eptr` an `exception_ptr`.
-#[export_name = "_ZN5realm5c_api12ErrorStorageC2ENSt15__exception_ptr13exception_ptrE"]
-pub unsafe extern "C" fn es_c2_eptr(this: *mut u8, eptr: *mut *mut u8) {
-    // SAFETY: the caller guarantees both.
-    unsafe {
-        es_ctor_eptr(this, eptr)
-    }
-}
 
 /// # Safety
 ///
 /// `this` is writable storage, `other` a live `ErrorStorage`.
 #[export_name = "_ZN5realm5c_api12ErrorStorageC1ERKS1_"]
 pub unsafe extern "C-unwind" fn es_c1_copy(this: *mut u8, other: *const u8) {
-    // SAFETY: the caller guarantees both.
-    unsafe {
-        es_copy_construct(this, other)
-    }
-}
-/// # Safety
-///
-/// `this` is writable storage, `other` a live `ErrorStorage`.
-#[export_name = "_ZN5realm5c_api12ErrorStorageC2ERKS1_"]
-pub unsafe extern "C-unwind" fn es_c2_copy(this: *mut u8, other: *const u8) {
     // SAFETY: the caller guarantees both.
     unsafe {
         es_copy_construct(this, other)
@@ -409,16 +389,6 @@ unsafe fn es_move_construct(this: *mut u8, other: *mut u8) {
 /// `this` is writable storage, `other` a live `ErrorStorage`.
 #[export_name = "_ZN5realm5c_api12ErrorStorageC1EOS1_"]
 pub unsafe extern "C" fn es_c1_move(this: *mut u8, other: *mut u8) {
-    // SAFETY: the caller guarantees both.
-    unsafe {
-        es_move_construct(this, other)
-    }
-}
-/// # Safety
-///
-/// `this` is writable storage, `other` a live `ErrorStorage`.
-#[export_name = "_ZN5realm5c_api12ErrorStorageC2EOS1_"]
-pub unsafe extern "C" fn es_c2_move(this: *mut u8, other: *mut u8) {
     // SAFETY: the caller guarantees both.
     unsafe {
         es_move_construct(this, other)
@@ -806,16 +776,6 @@ fn vptr_async_error() -> *const u8 {
     (&raw const VT_ASYNC_ERROR as *const *const u8).wrapping_add(2).cast()
 }
 
-/// # Safety
-///
-/// `this` points to a live `realm_async_error`, not used again.
-#[export_name = "_ZN17realm_async_errorD2Ev"]
-pub unsafe extern "C" fn realm_async_error_d2(this: *mut u8) {
-    // SAFETY: the caller guarantees `this`.
-    unsafe {
-        async_error_destroy(this)
-    }
-}
 /// # Safety
 ///
 /// `this` points to a live `realm_async_error`, not used again.

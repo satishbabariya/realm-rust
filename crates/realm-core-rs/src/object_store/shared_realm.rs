@@ -50,9 +50,8 @@ use crate::db::{db_shared_from_this, p_uint, sp_add_ref, sp_release, LocalString
 use core::ptr::null_mut;
 use crate::db::{db_get_number_of_versions, db_get_version_of_latest_snapshot};
 use crate::file::file_exists;
-use crate::object_store::class::class_ctor1 as class_ctor;
 use crate::object_store::object_store::{
-    get_schema_version as os_get_schema_version, is_empty as os_is_empty,
+    get_schema_version as os_get_schema_version,
     schema_from_group as os_schema_from_group,
     verify_valid_external_changes as os_verify_valid_external_changes,
 };
@@ -73,11 +72,10 @@ use crate::object_store::shared_realm::coordinator::{
     can_advance as coord_can_advance,
     clear_schema_cache_and_set_schema_version as coord_clear_schema_cache_and_set_schema_version,
     compact as coord_compact, delete_and_reopen as coord_delete_and_reopen,
-    enable_wait_for_change as coord_enable_wait_for_change, freeze_realm as coord_freeze_realm,
+    freeze_realm as coord_freeze_realm,
     get_cached_realm as coord_get_cached_realm, get_cached_schema as coord_get_cached_schema,
-    get_schema_version as coord_get_schema_version, unregister_realm as coord_unregister_realm,
-    wait_for_change as coord_wait_for_change,
-    wait_for_change_release as coord_wait_for_change_release, write_copy as coord_write_copy,
+    unregister_realm as coord_unregister_realm,
+    write_copy as coord_write_copy,
 };
 use crate::transaction::{
     close as transaction_close, get_commit_size as transaction_get_commit_size,
@@ -89,7 +87,7 @@ use crate::object_store::shared_realm::coordinator::notify::{
     promote_to_write as coord_promote_to_write,
 };
 use crate::db::open::db_needs_file_format_upgrade;
-use crate::group::{write_to_mem as group_write_to_mem, Group};
+use crate::group::Group;
 use crate::object_store::object_store::rename_property as os_rename_property;
 use crate::object_store::shared_realm::coordinator::{
     get_coordinator as coord_get_coordinator, get_realm as coord_get_realm,
@@ -171,7 +169,6 @@ const NOT_VERSIONED: u64 = u64::MAX;
 
 /// `Schema` is a `std::vector<ObjectSchema>`; `ObjectSchema` is 0x98 bytes.
 const SCHEMA_SIZE: usize = 0x18;
-const OBJECT_SCHEMA_SIZE: usize = 0x98;
 
 /// `Transaction`: the read lock's version and reader index, the transact
 /// stage, and `Group::m_schema_change_handler`.
@@ -724,19 +721,6 @@ fn throw_wts(msg: &[u8]) -> ! {
     crate::db::throw_wrong_transaction_state(msg)
 }
 
-/// `Printable(StringData)`
-///
-/// # Safety
-///
-/// `s` is null with size 0, or a readable byte range.
-#[inline]
-unsafe fn p_sd<'a>(s: StringData) -> Printable<'a> {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        crate::db::p_bytes(core::slice::from_raw_parts(s.data, s.size))
-    }
-}
-
 // --- catch clauses ------------------------------------------------------------
 
 type CatchFn = unsafe extern "C-unwind" fn(
@@ -872,7 +856,6 @@ impl<F: FnMut()> Drop for OnExit<F> {
 /// # Safety
 ///
 /// `this` points to a live `RealmConfig`.
-#[export_name = "_ZNK5realm11RealmConfig25needs_file_format_upgradeEv"]
 pub unsafe extern "C-unwind" fn realm_config_needs_file_format_upgrade(this: *const u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -959,7 +942,6 @@ unsafe fn reset_config(r: *mut u8) {
 /// # Safety
 ///
 /// `this` is storage for a `Realm`; `config` points to a live `RealmConfig` it moves from; `coordinator` points to a live `shared_ptr<RealmCoordinator>` it takes.
-#[export_name = "_ZN5realm5RealmC2ENS_11RealmConfigESt8optionalINS_9VersionIDEESt10shared_ptrINS_5_impl16RealmCoordinatorEENS0_7PrivateE"]
 pub unsafe extern "C-unwind" fn realm_c2(this: *mut u8, config: *mut u8, version: OptVersionId, coordinator: *mut Sp) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1037,7 +1019,6 @@ pub unsafe extern "C-unwind" fn realm_c2(this: *mut u8, config: *mut u8, version
 /// # Safety
 ///
 /// `this` is storage for a `Realm`; `config` points to a live `RealmConfig` it moves from; `coordinator` points to a live `shared_ptr<RealmCoordinator>` it takes.
-#[export_name = "_ZN5realm5RealmC1ENS_11RealmConfigESt8optionalINS_9VersionIDEESt10shared_ptrINS_5_impl16RealmCoordinatorEENS0_7PrivateE"]
 pub unsafe extern "C-unwind" fn realm_c1(this: *mut u8, config: *mut u8, version: OptVersionId, coordinator: *mut Sp) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1050,7 +1031,6 @@ pub unsafe extern "C-unwind" fn realm_c1(this: *mut u8, config: *mut u8, version
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5RealmD2Ev"]
 pub unsafe extern "C-unwind" fn realm_d2(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1070,7 +1050,6 @@ pub unsafe extern "C-unwind" fn realm_d2(this: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5RealmD1Ev"]
 pub unsafe extern "C-unwind" fn realm_d1(this: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1140,7 +1119,6 @@ pub unsafe extern "C-unwind" fn read_group(this: *mut u8) -> *mut u8 {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm11transactionEv"]
 pub unsafe extern "C-unwind" fn transaction(this: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1158,25 +1136,11 @@ pub unsafe extern "C-unwind" fn transaction(this: *mut u8) -> *mut u8 {
     }
 }
 
-/// `Transaction& transaction() const`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-#[export_name = "_ZNK5realm5Realm11transactionEv"]
-pub unsafe extern "C-unwind" fn transaction_const(this: *mut u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        transaction(this)
-    }
-}
-
 /// `std::shared_ptr<Transaction> transaction_ref()`
 ///
 /// # Safety
 ///
 /// `ret` is storage for a `shared_ptr<Transaction>`. `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm15transaction_refEv"]
 pub unsafe extern "C-unwind" fn transaction_ref(ret: *mut Sp, this: *mut u8) -> *mut Sp {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1190,7 +1154,6 @@ pub unsafe extern "C-unwind" fn transaction_ref(ret: *mut Sp, this: *mut u8) -> 
 /// # Safety
 ///
 /// `ret` is storage for a `shared_ptr<Transaction>`. `this` points to a live `Realm`.
-#[export_name = "_ZNK5realm5Realm9duplicateEv"]
 pub unsafe extern "C-unwind" fn duplicate(ret: *mut Sp, this: *mut u8) -> *mut Sp {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1200,25 +1163,11 @@ pub unsafe extern "C-unwind" fn duplicate(ret: *mut Sp, this: *mut u8) -> *mut S
     }
 }
 
-/// `static std::shared_ptr<DB>& Realm::Internal::get_db(Realm&)`
-///
-/// # Safety
-///
-/// `realm` points to a live, open `Realm`.
-#[export_name = "_ZN5realm5Realm8Internal6get_dbERS0_"]
-pub unsafe extern "C-unwind" fn internal_get_db(realm: *mut u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        at(coord(realm), CO_DB)
-    }
-}
-
 /// `static void Realm::Internal::begin_read(Realm&, VersionID)`
 ///
 /// # Safety
 ///
 /// `realm` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm8Internal10begin_readERS0_NS_9VersionIDE"]
 pub unsafe extern "C-unwind" fn internal_begin_read(realm: *mut u8, version: u64, index: u64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1231,7 +1180,6 @@ pub unsafe extern "C-unwind" fn internal_begin_read(realm: *mut u8, version: u64
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm10begin_readENS_9VersionIDE"]
 pub unsafe extern "C-unwind" fn begin_read(this: *mut u8, version: u64, index: u64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1248,24 +1196,10 @@ pub unsafe extern "C-unwind" fn begin_read(this: *mut u8, version: u64, index: u
 /// # Safety
 ///
 /// `ret` is storage for a `shared_ptr<Realm>`. `config` points to a live `RealmConfig`. It is moved from.
-#[export_name = "_ZN5realm5Realm16get_shared_realmENS_11RealmConfigE"]
 pub unsafe extern "C-unwind" fn get_shared_realm(ret: *mut Sp, config: *mut u8) -> *mut Sp {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         get_realm_at(ret, config, OptVersionId { version: 0, index: 0, engaged: 0 })
-    }
-}
-
-/// `static SharedRealm get_frozen_realm(Config config, VersionID version)`
-///
-/// # Safety
-///
-/// `ret` is storage for a `shared_ptr<Realm>`. `config` points to a live `RealmConfig`. It is moved from.
-#[export_name = "_ZN5realm5Realm16get_frozen_realmENS_11RealmConfigENS_9VersionIDE"]
-pub unsafe extern "C-unwind" fn get_frozen_realm(ret: *mut Sp, config: *mut u8, version: u64, index: u64) -> *mut Sp {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        get_realm_at(ret, config, OptVersionId { version, index, engaged: 1 })
     }
 }
 
@@ -1302,7 +1236,6 @@ unsafe fn get_realm_at(ret: *mut Sp, config: *mut u8, version: OptVersionId) -> 
 /// # Safety
 ///
 /// `ret` is storage for a `shared_ptr<Realm>`. `tsr` points to a live `ThreadSafeReference`; `scheduler` to a live `shared_ptr<util::Scheduler>`.
-#[export_name = "_ZN5realm5Realm16get_shared_realmENS_19ThreadSafeReferenceESt10shared_ptrINS_4util9SchedulerEE"]
 pub unsafe extern "C-unwind" fn get_shared_realm_tsr(ret: *mut Sp, tsr: *mut u8, scheduler: *mut Sp) -> *mut Sp {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1364,7 +1297,6 @@ pub unsafe extern "C-unwind" fn get_shared_realm_tsr(ret: *mut Sp, tsr: *mut u8,
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZNK5realm5Realm13verify_threadEv"]
 pub unsafe extern "C-unwind" fn verify_thread(this: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1375,27 +1307,11 @@ pub unsafe extern "C-unwind" fn verify_thread(this: *const u8) {
     }
 }
 
-/// `void verify_in_write() const`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-#[export_name = "_ZNK5realm5Realm15verify_in_writeEv"]
-pub unsafe extern "C-unwind" fn verify_in_write(this: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if !is_in_transaction(this) {
-            throw_wts(b"Cannot modify managed objects outside of a write transaction.");
-        }
-    }
-}
-
 /// `void verify_open() const`
 ///
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZNK5realm5Realm11verify_openEv"]
 pub unsafe extern "C-unwind" fn verify_open(this: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1410,7 +1326,6 @@ pub unsafe extern "C-unwind" fn verify_open(this: *const u8) {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZNK5realm5Realm30verify_notifications_availableEb"]
 pub unsafe extern "C-unwind" fn verify_notifications_available(this: *const u8, throw_on_error: u32) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1446,7 +1361,6 @@ pub unsafe extern "C-unwind" fn verify_notifications_available(this: *const u8, 
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZNK5realm5Realm24read_transaction_versionEv"]
 pub unsafe extern "C-unwind" fn read_transaction_version(this: *const u8) -> VersionId {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1461,7 +1375,6 @@ pub unsafe extern "C-unwind" fn read_transaction_version(this: *const u8) -> Ver
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZNK5realm5Realm22get_number_of_versionsEv"]
 pub unsafe extern "C-unwind" fn get_number_of_versions(this: *const u8) -> u64 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1475,7 +1388,6 @@ pub unsafe extern "C-unwind" fn get_number_of_versions(this: *const u8) -> u64 {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZNK5realm5Realm17is_in_transactionEv"]
 pub unsafe extern "C-unwind" fn is_in_transaction(this: *const u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1488,7 +1400,6 @@ pub unsafe extern "C-unwind" fn is_in_transaction(this: *const u8) -> bool {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZNK5realm5Realm23is_in_async_transactionEv"]
 pub unsafe extern "C-unwind" fn is_in_async_transaction(this: *const u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1501,7 +1412,6 @@ pub unsafe extern "C-unwind" fn is_in_async_transaction(this: *const u8) -> bool
 /// # Safety
 ///
 /// `ret` is storage for an `optional<VersionID>`. `this` points to a live `Realm`.
-#[export_name = "_ZNK5realm5Realm27current_transaction_versionEv"]
 pub unsafe extern "C-unwind" fn current_transaction_version(ret: *mut OptVersionId, this: *const u8) -> *mut OptVersionId {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1524,7 +1434,6 @@ pub unsafe extern "C-unwind" fn current_transaction_version(ret: *mut OptVersion
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZNK5realm5Realm23latest_snapshot_versionEv"]
 pub unsafe extern "C-unwind" fn latest_snapshot_version(this: *const u8) -> OptVersion {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1537,91 +1446,11 @@ pub unsafe extern "C-unwind" fn latest_snapshot_version(this: *const u8) -> OptV
     }
 }
 
-/// `void enable_wait_for_change()`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm22enable_wait_for_changeEv"]
-pub unsafe extern "C-unwind" fn enable_wait_for_change(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_open(this);
-        coord_enable_wait_for_change(coord(this));
-    }
-}
-
-/// `bool wait_for_change()`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm15wait_for_changeEv"]
-pub unsafe extern "C-unwind" fn wait_for_change(this: *mut u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_open(this);
-        if frozen(this) || mode(this) == MODE_IMMUTABLE {
-            return false;
-        }
-        if tr(this).is_null() {
-            return false;
-        }
-        let mut t = sp_copy(this.add(R_TR));
-        struct Guard(*mut Sp);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                // SAFETY: the guard is armed only while it owns what it releases.
-                unsafe {
-                    let cb = (*self.0)[1];
-                    if !cb.is_null() {
-                        sp_release(cb);
-                    }
-                }
-            }
-        }
-        let _g = Guard(&mut t);
-        coord_wait_for_change(coord(this), &mut t)
-    }
-}
-
-/// `void wait_for_change_release()`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm23wait_for_change_releaseEv"]
-pub unsafe extern "C-unwind" fn wait_for_change_release(this: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_open(this);
-        coord_wait_for_change_release(coord(this));
-    }
-}
-
-/// `void set_auto_refresh(bool auto_refresh)`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm16set_auto_refreshEb"]
-pub unsafe extern "C-unwind" fn set_auto_refresh(this: *mut u8, auto_refresh: u32) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let auto_refresh = auto_refresh as u8;
-        if frozen(this) && auto_refresh != 0 {
-            throw_wts(b"Auto-refresh cannot be enabled for frozen Realms.");
-        }
-        wr(this, R_AUTO_REFRESH, auto_refresh);
-    }
-}
-
 /// `bool can_deliver_notifications() const noexcept`
 ///
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZNK5realm5Realm25can_deliver_notificationsEv"]
 pub unsafe extern "C-unwind" fn can_deliver_notifications(this: *const u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1641,7 +1470,6 @@ pub unsafe extern "C-unwind" fn can_deliver_notifications(this: *const u8) -> bo
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZNK5realm5Realm9is_frozenEv"]
 pub unsafe extern "C-unwind" fn is_frozen(this: *const u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1668,7 +1496,6 @@ pub unsafe extern "C-unwind" fn freeze(ret: *mut Sp, this: *mut u8) -> *mut Sp {
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZNK5realm5Realm13audit_contextEv"]
 pub unsafe extern "C-unwind" fn audit_context(this: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1681,132 +1508,11 @@ pub unsafe extern "C-unwind" fn audit_context(this: *const u8) -> *mut u8 {
     }
 }
 
-/// `bool is_empty()`
-///
-/// # Safety
-///
-/// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm8is_emptyEv"]
-pub unsafe extern "C-unwind" fn is_empty(this: *mut u8) -> bool {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        os_is_empty(transaction(this))
-    }
-}
-
-/// `Class get_class(StringData object_type)`
-///
-/// # Safety
-///
-/// `ret` is storage for a `Class`. `this` points to a live `Realm`; `object_type` is a readable byte range.
-#[export_name = "_ZN5realm5Realm9get_classENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn get_class(ret: *mut u8, this: *mut u8, object_type: StringData) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let it = crate::object_store::schema::schema_find_name(schema(this), object_type.data, object_type.size);
-        if it == rd::<*mut u8>(this, R_SCHEMA + 8) {
-            throw_logic_error_fmt(crate::error_codes::code::NoSuchTable, c"No type '%1'", &[p_sd(object_type)]);
-        }
-        let mut r = db_shared_from_this(this);
-        class_ctor(ret, &mut r.0, it);
-        drop(r);
-        ret
-    }
-}
-
-/// `std::vector<Class> get_classes()`
-///
-/// # Safety
-///
-/// `ret` is storage for a `std::vector<Class>`. `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm11get_classesEv"]
-pub unsafe extern "C-unwind" fn get_classes(ret: *mut [*mut u8; 3], this: *mut u8) -> *mut [*mut u8; 3] {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        const CLASS_SIZE: usize = 0x28;
-        *ret = [null_mut(); 3];
-        let b: *mut u8 = rd(this, R_SCHEMA);
-        let e: *mut u8 = rd(this, R_SCHEMA + 8);
-        let n = (e as usize - b as usize) / OBJECT_SCHEMA_SIZE;
-        // ret.reserve(m_schema.size())
-        if n != 0 {
-            let p = operator_new(n * CLASS_SIZE);
-            *ret = [p, p, p.add(n * CLASS_SIZE)];
-        }
-        // The local vector's destructor runs if a Class constructor throws.
-        struct Ret(*mut [*mut u8; 3]);
-        impl Drop for Ret {
-            fn drop(&mut self) {
-                // SAFETY: the guard is armed only while it owns what it releases.
-                unsafe {
-                    let [b, e, cap] = *self.0;
-                    let mut p = b;
-                    while p != e {
-                        let cb: *mut u8 = rd(p, 8);
-                        if !cb.is_null() {
-                            sp_release(cb);
-                        }
-                        p = p.add(0x28);
-                    }
-                    if !b.is_null() {
-                        operator_delete(b, cap as usize - b as usize);
-                    }
-                }
-            }
-        }
-        let guard = Ret(ret);
-        let r = db_shared_from_this(this);
-        let mut os = b;
-        while os != e {
-            // ret.emplace_back(r, &os): Class(shared_ptr<Realm> (a copy), &os)
-            let end = (*ret)[1];
-            let mut copy = sp_copy((&raw const r.0).cast());
-            struct Tmp(*mut Sp);
-            impl Drop for Tmp {
-                fn drop(&mut self) {
-                    // SAFETY: the guard is armed only while it owns what it releases.
-                    unsafe {
-                        let cb = (*self.0)[1];
-                        if !cb.is_null() {
-                            sp_release(cb);
-                        }
-                    }
-                }
-            }
-            {
-                let _t = Tmp(&mut copy);
-                class_ctor(end, &mut copy, os);
-            }
-            (*ret)[1] = end.add(CLASS_SIZE);
-            os = os.add(OBJECT_SCHEMA_SIZE);
-        }
-        drop(r);
-        core::mem::forget(guard);
-        ret
-    }
-}
-
-/// `OwnedBinaryData write_copy()`
-///
-/// # Safety
-///
-/// `ret` is storage for the result. `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm10write_copyEv"]
-pub unsafe extern "C-unwind" fn write_copy(ret: *mut StringData, this: *mut u8) -> *mut StringData {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        verify_thread(this);
-        *ret = group_write_to_mem(Group::at(transaction(this)));
-        ret
-    }
-}
-
 /// `bool compact()`
 ///
 /// # Safety
 ///
 /// `this` points to a live `Realm`.
-#[export_name = "_ZN5realm5Realm7compactEv"]
 pub unsafe extern "C-unwind" fn compact(this: *mut u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1830,7 +1536,6 @@ pub unsafe extern "C-unwind" fn compact(this: *mut u8) -> bool {
 /// # Safety
 ///
 /// `this` points to a live `Realm`. `config` points to a live `RealmConfig`.
-#[export_name = "_ZN5realm5Realm7convertERKNS_11RealmConfigEb"]
 pub unsafe extern "C-unwind" fn convert(this: *mut u8, config: *const u8, merge_into_existing: u32) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -1872,50 +1577,10 @@ pub unsafe extern "C-unwind" fn close(this: *mut u8) {
 /// # Safety
 ///
 /// `path` points to a live `std::string`; `did_delete_realm` is null or writable.
-#[export_name = "_ZN5realm5Realm12delete_filesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPb"]
 pub unsafe extern "C-unwind" fn delete_files(path: *const u8, did_delete_realm: *mut bool) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         writes::delete_files(path, did_delete_realm)
-    }
-}
-
-/// `static uint64_t get_schema_version(Config const& config)`
-///
-/// # Safety
-///
-/// `config` points to a live `RealmConfig`.
-#[export_name = "_ZN5realm5Realm18get_schema_versionERKNS_11RealmConfigE"]
-pub unsafe extern "C-unwind" fn get_schema_version(config: *const u8) -> u64 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let path = StringData { data: rd(config, C_PATH), size: rd(config, C_PATH + 8) };
-        let mut c: Sp = [null_mut(); 2];
-        coord_get_coordinator(&mut c, path);
-        let coordinator = owned(c);
-        let mut version = coord_get_schema_version(coordinator.get());
-        if version == NOT_VERSIONED {
-            // coordinator->get_realm(config, util::none)->read_group()
-            let mut tmp = ConfigBuf([0; CONFIG_SIZE / 8]);
-            let t: *mut u8 = tmp.0.as_mut_ptr().cast();
-            realm_config_copy(t, config);
-            struct Cfg(*mut u8);
-            impl Drop for Cfg {
-                fn drop(&mut self) {
-                    // SAFETY: the guard is armed only while it owns what it releases.
-                    unsafe { realm_config_dtor(self.0) }
-                }
-            }
-            let cfg = Cfg(t);
-            let mut r: Sp = [null_mut(); 2];
-            coord_get_realm(&mut r, coordinator.get(), t, OptVersionId { version: 0, index: 0, engaged: 0 });
-            let realm = owned(r);
-            version = os_get_schema_version(read_group(realm.get()));
-            drop(realm);
-            drop(cfg);
-        }
-        drop(coordinator);
-        version
     }
 }
 

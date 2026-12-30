@@ -37,7 +37,6 @@ use crate::table::objects::{
 };
 pub(crate) use crate::table_ref::const_table_ref_bool as tref_bool;
 pub use crate::types::{ObjLink, OptBool, OptF32, OptF64, OptI64, TableRef};
-pub use crate::types::TableRef as TRef;
 pub(crate) use crate::table::columns::{
     get_collection_type as table_get_collection_type,
     get_opposite_table as table_get_opposite_table,

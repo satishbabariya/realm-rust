@@ -8,7 +8,6 @@ use crate::table::Table;
 use super::access::{is_object_type, results_do_get_type, results_ensure_up_to_date, results_validate_read};
 use super::ops::results_do_get_query;
 use super::*;
-use crate::cxx::operator_delete;
 use crate::db::p_bytes;
 use crate::object_store::schema::string_for_property_type;
 use crate::string_data::StringData;
@@ -42,11 +41,8 @@ impl OptMixed {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZSt20__throw_system_errori"]
-    fn throw_system_error(e: i32) -> !;
 }
 extern "C" {
-    fn pthread_mutex_unlock(m: *mut u8) -> i32;
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -275,116 +271,4 @@ pub unsafe extern "C-unwind" fn results_average(ret: *mut OptMixed, r: *mut u8, 
 // Out-of-line members whose archive definer was results.o
 // ---------------------------------------------------------------------------
 
-/// `std::string Property::type_string() const`
-///
-/// # Safety
-///
-/// `ret` points to uninitialised `std::string` storage; `p` to a live `Property`.
-#[export_name = "_ZNK5realm8Property11type_stringB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn property_type_string(ret: *mut u8, p: *const u8) -> *mut u8 {
-    // SAFETY: the caller guarantees both.
-    unsafe {
-        crate::object_store::object_schema::type_string(ret, p);
-        ret
-    }
-}
 
-/// `void std::unique_lock<std::mutex>::unlock()`
-///
-/// # Safety
-///
-/// `this` points to a live `std::unique_lock<std::mutex>`.
-#[export_name = "_ZNSt11unique_lockISt5mutexE6unlockEv"]
-pub unsafe extern "C-unwind" fn unique_lock_unlock(this: *mut u8) {
-    // SAFETY: the caller guarantees the lock: mutex pointer at 0, owns flag at 8.
-    unsafe {
-        if rd::<u8>(this, 8) == 0 {
-            throw_system_error(1); // EPERM
-        }
-        let m: *mut u8 = rd(this, 0);
-        if !m.is_null() {
-            pthread_mutex_unlock(m);
-            *f::<u8>(this, 8) = 0;
-        }
-    }
-}
-
-/// `std::unique_ptr<ClusterTree::Iterator>::~unique_ptr()`
-///
-/// # Safety
-///
-/// `this` points to a live `unique_ptr<ClusterTree::Iterator>`.
-#[export_name = "_ZNSt10unique_ptrIN5realm11ClusterTree8IteratorESt14default_deleteIS2_EED1Ev"]
-pub unsafe extern "C-unwind" fn iterator_uptr_d1(this: *mut *mut u8) {
-    // SAFETY: the caller guarantees the pointer; a non-null iterator is owned.
-    unsafe {
-        if !(*this).is_null() {
-            iterator_delete(*this);
-        }
-    }
-}
-/// # Safety
-///
-/// As [`iterator_uptr_d1`].
-#[export_name = "_ZNSt10unique_ptrIN5realm11ClusterTree8IteratorESt14default_deleteIS2_EED2Ev"]
-pub unsafe extern "C-unwind" fn iterator_uptr_d2(this: *mut *mut u8) {
-    // SAFETY: same contract.
-    unsafe {
-        iterator_uptr_d1(this)
-    }
-}
-
-/// `~vector()` of a trivially destructible element type.
-///
-/// # Safety
-///
-/// `v` points to a live `std::vector` of trivially destructible elements.
-unsafe fn trivial_vec_d1(v: *mut [usize; 3]) {
-    // SAFETY: the caller guarantees the vector; its buffer has capacity `c - b` bytes.
-    unsafe {
-        let b = (*v)[0];
-        if b != 0 {
-            operator_delete(b as *mut u8, (*v)[2] - b);
-        }
-    }
-}
-/// # Safety
-///
-/// As [`trivial_vec_d1`].
-#[export_name = "_ZNSt6vectorISt4pairIN5realm8TableKeyEmESaIS3_EED1Ev"]
-pub unsafe extern "C-unwind" fn vec_table_key_pair_d1(v: *mut [usize; 3]) {
-    // SAFETY: same contract.
-    unsafe {
-        trivial_vec_d1(v)
-    }
-}
-/// # Safety
-///
-/// As [`trivial_vec_d1`].
-#[export_name = "_ZNSt6vectorISt4pairIN5realm8TableKeyEmESaIS3_EED2Ev"]
-pub unsafe extern "C-unwind" fn vec_table_key_pair_d2(v: *mut [usize; 3]) {
-    // SAFETY: same contract.
-    unsafe {
-        trivial_vec_d1(v)
-    }
-}
-/// # Safety
-///
-/// As [`trivial_vec_d1`].
-#[export_name = "_ZNSt6vectorImSaImEED1Ev"]
-pub unsafe extern "C-unwind" fn vec_size_t_d1(v: *mut [usize; 3]) {
-    // SAFETY: same contract.
-    unsafe {
-        trivial_vec_d1(v)
-    }
-}
-/// # Safety
-///
-/// As [`trivial_vec_d1`].
-#[export_name = "_ZNSt6vectorImSaImEED2Ev"]
-pub unsafe extern "C-unwind" fn vec_size_t_d2(v: *mut [usize; 3]) {
-    // SAFETY: same contract.
-    unsafe {
-        trivial_vec_d1(v)
-    }
-}
