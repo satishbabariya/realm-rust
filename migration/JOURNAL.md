@@ -8057,6 +8057,18 @@ allocations no longer counts. `attach_file`, `read_only_version_check` and the h
   it never has the last one.
 - The callback for upgrades of the file format is gone: `realm.h` cannot set one.
 
+## ARM
+
+The gate runs on x86-64 and on ARM (`verify-arm`). The C++ stack for ARM writes the same files as the one for x86-64 for every trace.
+
+- A C++ function that returns an object with a copy constructor gets the address for it in x8 on ARM, and as its first argument on
+  x86-64. A Rust function with a large result does the same on both, so `Returned` in `geospatial/s2.rs` makes the result large. A
+  `std::string` must not move, so `to_string.rs` has two functions in assembly for it.
+- The frame that catches exceptions of the user (`c_api/user_code.rs`) has its code twice, and one table of call sites.
+- `layout.rs` must be the same for both. The size of a `pthread_mutex_t` is not: 40 bytes on x86-64, 48 on ARM.
+- To try ARM on another machine: cross-compile with `aarch64-linux-gnu-g++` and run the binaries with `qemu-aarch64-static -L
+  /usr/aarch64-linux-gnu`. Encrypted realms are slow there, so a seed can need some minutes.
+
 ## The parser writes both bytes of a disengaged comparison type
 
 - `ListNode::m_comp_type` and `ConstantNode::m_comp_type` are `std::optional<ExpressionComparisonType>`:
