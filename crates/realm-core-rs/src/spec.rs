@@ -26,7 +26,8 @@ use crate::abi::array::{create_static, destroy_deep_ref, stack_array, translate,
 use crate::abi::layout as L;
 use crate::array_string_short::ArrayStringShort;
 use crate::obj::throw_invalid_argument_fmt;
-use crate::types::{Printable, StringData};
+use crate::to_string::string_printable;
+use crate::types::StringData;
 
 const ENUM_KEYS_NDX: usize = 4;
 
@@ -171,8 +172,7 @@ impl Spec {
 /// `throw InvalidArgument(ErrorCodes::InvalidName, util::format(fmt, name))`.
 #[cold]
 fn throw_invalid_name(fmt: &CStr, name: StringData) -> ! {
-    let name = if name.is_null() { Printable::bytes(b"<null>") } else { Printable::str(name.data, name.size) };
-    throw_invalid_argument_fmt(L::ErrorCodes_InvalidName, fmt, &[name])
+    throw_invalid_argument_fmt(L::ErrorCodes_InvalidName, fmt, &[string_printable(name)])
 }
 
 /// `Spec::~Spec() noexcept {}`: the destructors of the arrays do nothing.

@@ -805,7 +805,7 @@ unsafe fn sc_ptr(c: *const u8, off: usize) -> *const u8 {
 ///
 /// `c` points to a live `SchemaChange` whose first pointer is an `ObjectSchema`.
 #[inline]
-unsafe fn obj_name(c: *const u8) -> Printable {
+unsafe fn obj_name<'a>(c: *const u8) -> Printable<'a> {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         p_string(sc_ptr(c, SC_OBJECT).add(OS_NAME))
@@ -815,7 +815,7 @@ unsafe fn obj_name(c: *const u8) -> Printable {
 ///
 /// `p` points to a live `Property`.
 #[inline]
-unsafe fn prop_name(p: *const u8) -> Printable {
+unsafe fn prop_name<'a>(p: *const u8) -> Printable<'a> {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         p_string(p.add(P_NAME))

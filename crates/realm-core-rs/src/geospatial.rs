@@ -118,8 +118,8 @@ impl GeoPoint {
     }
 
     /// `Printable(const GeoPoint&)`: prints `Geospatial(point)`.
-    fn printable(&self) -> Printable {
-        Printable::callback((&raw const *self).cast(), printable_geo_point_fn)
+    fn printable(&self) -> Printable<'_> {
+        Printable::with(self, |out, point| Geospatial::from_point(Some(*point)).print(out))
     }
 }
 

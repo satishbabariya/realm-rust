@@ -255,7 +255,7 @@ pub(super) unsafe fn cb_get_target_table(c: *const u8) -> TableRefRepr {
 /// # Safety
 ///
 /// `s` is NUL-terminated.
-unsafe fn p_cstr(s: *const u8) -> Printable {
+unsafe fn p_cstr<'a>(s: *const u8) -> Printable<'a> {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         p_bytes(core::ffi::CStr::from_ptr(s.cast()).to_bytes())

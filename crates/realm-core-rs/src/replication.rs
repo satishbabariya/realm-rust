@@ -59,7 +59,7 @@ use crate::table::objects::{
 use crate::table::{
     col_attrs, col_type, table_type_out, Table, ATTR_COLLECTION, ATTR_DICTIONARY, ATTR_LIST, COLKEY_NULL,
 };
-use crate::to_string::{string_printable, with_built_string, with_format, Ostream};
+use crate::to_string::{string_printable, with_built_string, with_format};
 use crate::transact_log::{
     select_collection as encode_select_collection, select_table as encode_select_table, Arg,
 };
@@ -77,33 +77,27 @@ fn log(logger: &Logger, level: i32, fmt: &CStr, args: &[Printable]) {
 }
 
 /// `Printable(const Path&)`
-fn print_path(path: &Path) -> Printable {
-    /// # Safety
-    /// `out` must be a constructed stream, and `path` a constructed `Path`.
-    unsafe extern "C-unwind" fn print(out: *mut Ostream, path: *const u8) {
-        // SAFETY: same contract.
-        unsafe { ostream_path(out.cast(), path) }; // Throws
-    }
-    Printable::callback(core::ptr::from_ref(path).cast(), print)
+pub(crate) fn print_path(path: &Path) -> Printable<'_> {
+    // SAFETY: the stream and the path are constructed.
+    Printable::with(path, |out, path| unsafe {
+        ostream_path(out.as_mut_ptr().cast(), core::ptr::from_ref(path).cast()); // Throws
+    })
 }
 
 /// `Printable(const Table::Type&)`
-fn print_table_type(table_type: &u8) -> Printable {
-    /// # Safety
-    /// `out` must be a constructed stream, and `table_type` readable.
-    unsafe extern "C-unwind" fn print(out: *mut Ostream, table_type: *const u8) {
-        // SAFETY: same contract.
-        unsafe { table_type_out(out, u32::from(*table_type)) }; // Throws
-    }
-    Printable::callback(table_type, print)
+pub(crate) fn print_table_type(table_type: &u8) -> Printable<'_> {
+    // SAFETY: the stream is constructed.
+    Printable::with(table_type, |out, table_type| unsafe {
+        table_type_out(out.as_mut_ptr(), u32::from(*table_type)); // Throws
+    })
 }
 
-fn print_cstr(text: &CStr) -> Printable {
+fn print_cstr(text: &CStr) -> Printable<'_> {
     Printable::bytes(text.to_bytes())
 }
 
 /// `DataType::operator util::Printable()`: the name of the type.
-fn print_data_type(data_type: i32) -> Printable {
+fn print_data_type(data_type: i32) -> Printable<'static> {
     print_cstr(match data_type {
         0 => c"type_Int",
         1 => c"type_Bool",
@@ -129,11 +123,11 @@ fn print_data_type(data_type: i32) -> Printable {
     })
 }
 
-fn print_class(table: &Table) -> Printable {
+fn print_class(table: &Table) -> Printable<'_> {
     string_printable(get_class_name(table))
 }
 
-fn print_column(table: &Table, col_key: i64) -> Printable {
+fn print_column(table: &Table, col_key: i64) -> Printable<'_> {
     string_printable(table.column_name(col_key))
 }
 

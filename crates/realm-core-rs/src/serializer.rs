@@ -698,7 +698,7 @@ impl SerialisationState {
 }
 
 /// `Printable(const std::string&)`: a view of the string.
-fn text_printable(text: &StdString) -> Printable {
+fn text_printable(text: &StdString) -> Printable<'_> {
     Printable::bytes(text.as_bytes())
 }
 

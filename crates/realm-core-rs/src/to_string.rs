@@ -33,7 +33,8 @@ use crate::abi::layout as L;
 use crate::cxx::{CxxObj, StdStringObj};
 use crate::libstdcxx::StdString;
 use crate::memory_output_stream::{ios_of, Ios};
-use crate::types::{Printable, PrintableView, StringData};
+use crate::printable::PrintableView;
+use crate::types::{Printable, StringData};
 
 const _: () = assert!(L::StringView_len_then_ptr);
 const _: () = {
@@ -418,9 +419,8 @@ unsafe fn insert_quoted(out: *mut Ostream, s: &[u8]) {
 /// `this` must be writable. The `Printable` borrows the string.
 #[export_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
 pub unsafe extern "C" fn printable_ctor_c1(this: *mut Printable, data: *const u8, size: usize) {
-    let string = if data.is_null() { Printable::bytes(b"<null>") } else { Printable::str(data, size) };
     // SAFETY: same contract.
-    unsafe { this.write(string) }
+    unsafe { this.write(string_printable(StringData { data, size })) }
 }
 
 /// The base object constructor, which is the same.
@@ -433,12 +433,14 @@ pub unsafe extern "C" fn printable_ctor_c2(this: *mut Printable, data: *const u8
     unsafe { printable_ctor_c1(this, data, size) }
 }
 
-/// `Printable(StringData)`. It borrows the string.
-pub(crate) fn string_printable(string: StringData) -> Printable {
-    let mut printable = Printable::EMPTY;
-    // SAFETY: the storage is that of the `Printable`.
-    unsafe { printable_ctor_c1(&mut printable, string.data, string.size) };
-    printable
+/// `Printable(StringData)`: null is `<null>`. A `StringData` does not say how long its string lives,
+/// so nothing checks `'a`.
+pub(crate) fn string_printable<'a>(string: StringData) -> Printable<'a> {
+    if string.is_null() {
+        return Printable::bytes(b"<null>");
+    }
+    // SAFETY: the callers give strings that are in the file, or that their own caller keeps.
+    unsafe { Printable::text(string) }
 }
 
 /// `void Printable::print(std::ostream&, bool quote) const`.
@@ -466,8 +468,8 @@ pub unsafe extern "C-unwind" fn printable_print(this: *const Printable, out: *mu
             Some(PrintableView::Double(v)) => {
                 out.double(v); // Throws
             }
-            Some(PrintableView::Str(data, size)) => {
-                let bytes = StringData { data, size }.as_bytes().unwrap_or_default();
+            Some(PrintableView::Str(text)) => {
+                let bytes = text.as_bytes().unwrap_or_default();
                 if quote {
                     insert_quoted(out.as_mut_ptr(), bytes); // Throws
                 } else {
@@ -486,7 +488,7 @@ pub unsafe extern "C-unwind" fn printable_print(this: *const Printable, out: *mu
 ///
 /// # Safety
 /// `len` values must be readable at `data`, if `len` is not 0.
-unsafe fn printables<'a>(data: *const Printable, len: usize) -> &'a [Printable] {
+unsafe fn printables<'a>(data: *const Printable<'a>, len: usize) -> &'a [Printable<'a>] {
     if len == 0 {
         return &[];
     }

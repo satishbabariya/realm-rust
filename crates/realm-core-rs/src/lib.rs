@@ -37,6 +37,7 @@ pub(crate) mod std_sort;
 pub(crate) mod short_string;
 pub(crate) mod log_ints;
 pub(crate) mod unsigned_ints;
+mod printable;
 pub mod types;
 #[cfg(not(test))]
 pub(crate) mod libstdcxx;

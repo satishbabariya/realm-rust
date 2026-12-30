@@ -326,7 +326,7 @@ impl Transaction {
     }
 
     /// `m_log_id`, for a message.
-    fn log_id(&self) -> Printable {
+    fn log_id(&self) -> Printable<'static> {
         Printable::uint(self.log_id.into())
     }
 

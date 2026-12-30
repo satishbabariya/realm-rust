@@ -637,6 +637,6 @@ pub(crate) fn unreachable_code(line: i64) -> ! {
 }
 
 /// `p_bytes` re-export for the submodules.
-pub(crate) fn pb(s: &[u8]) -> Printable {
+pub(crate) fn pb(s: &[u8]) -> Printable<'_> {
     p_bytes(s)
 }

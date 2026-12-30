@@ -408,7 +408,7 @@ impl KeyPathResolver {
     /// # Safety
     ///
     /// `self.full_path` points to a NUL-terminated string.
-    unsafe fn full_path(&self) -> Printable {
+    unsafe fn full_path(&self) -> Printable<'_> {
         // SAFETY: the caller guarantees the terminator.
         unsafe {
             crate::db::p_bytes(core::ffi::CStr::from_ptr(self.full_path.cast()).to_bytes())
