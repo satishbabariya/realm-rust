@@ -269,7 +269,7 @@ pub(crate) unsafe fn table_view_from_query(this: *mut u8, q: *const u8, limit: u
     unsafe {
         wr(this, 0, (&raw const VT_TABLE_VIEW).cast::<u8>().wrapping_add(16));
         // m_table(query.get_table())
-        core::ptr::copy_nonoverlapping(q.add(L::Query_m_table), this.add(8), 16);
+        wr(this, 8, (*crate::query::q::qp(q)).table);
         // m_source_column_key = ColKey(); m_linked_obj = Obj()
         wr::<i64>(this, 0x18, i64::MAX);
         wr::<u64>(this, 0x20, 0);

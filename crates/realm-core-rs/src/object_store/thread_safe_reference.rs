@@ -34,7 +34,7 @@ use crate::object_store::shared_realm::{
 };
 use crate::object_store::shared_realm::writes::refresh;
 use crate::query::inline::{ordering_d1, rd};
-use crate::query::q::{query_destroy, query_move, Q_SIZE, Q_VIEW};
+use crate::query::q::{qp, query_destroy, query_move, Q_SIZE};
 use crate::shared_ptr::SharedPtr;
 use crate::sort_descriptor::ordering_copy_c1;
 use crate::table::Table;
@@ -269,7 +269,7 @@ unsafe fn view_owner_obj_key(query: *const u8) -> i64 {
     // SAFETY: same contract. `m_view` is null or a live `ObjList`, whose slot has this
     // signature and writes an `Obj`.
     unsafe {
-        let view: *const u8 = rd(query, Q_VIEW);
+        let view: *const u8 = (*qp(query)).view;
         if view.is_null() {
             return NULL_OBJ_KEY;
         }

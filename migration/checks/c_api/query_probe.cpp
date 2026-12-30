@@ -869,7 +869,8 @@ struct Driver {
                 for (size_t k = 0; k < count && !found; ++k) {
                     auto o = own(realm_results_get_object(all.get(), k));
                     realm_value_t id{};
-                    found = o && realm_get_value(o.get(), id_key, &id) && id.integer == ids[i];
+                    check(o && realm_get_value(o.get(), id_key, &id), "index check: read an object found");
+                    found = id.integer == ids[i];
                 }
                 if (!found) {
                     std::printf("index of %s does not find %" PRId64 " by ", name, ids[i]);

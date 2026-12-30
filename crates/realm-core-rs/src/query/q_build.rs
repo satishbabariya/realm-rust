@@ -656,7 +656,7 @@ pub(crate) unsafe fn make_condition_node(t: *const u8, col: i64, c: C, v: V) -> 
 pub(crate) unsafe fn add_condition(q: *mut u8, col: i64, c: C, v: V) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let t = crate::table_ref::table_ref_deref(q.add(Q_TABLE).cast());
+        let t = crate::table_ref::table_ref_deref((&raw mut (*qp(q)).table).cast());
         let mut n = NodeSlot(make_condition_node(t, col, c, v));
         add_node(q, n.slot());
         q
@@ -1042,7 +1042,7 @@ pub unsafe extern "C-unwind" fn query_in(q: *mut u8, col: i64, begin: *const Mix
                         None
                     };
                     if let Some(v) = v {
-                        let tt = crate::table_ref::table_ref_deref(q.add(Q_TABLE).cast());
+                        let tt = crate::table_ref::table_ref_deref((&raw mut (*qp(q)).table).cast());
                         let mut n = NodeSlot(make_condition_node(tt, col, C::Equal, v));
                         add_node(c, n.slot());
                         drop(n);

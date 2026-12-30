@@ -17,6 +17,7 @@ use crate::cxx::{operator_delete, operator_new};
 use crate::query_engine::{parent_default_construct, set_table as node_set_table, v_clone, v_delete, CxxVec, HeapGuard, TableRef, PN_CHILDREN, PN_DT};
 use crate::table_ref::TableRefRepr;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::libstdcxx::StdString;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use crate::query::inline::table_view_copy;
 use crate::query_engine::expression_node_c1;
@@ -24,24 +25,70 @@ use crate::transaction::import::{
     import_copy_of_obj_list_ptr as tr_import_list, import_copy_of_table_view as tr_import_tv,
 };
 
-pub(crate) const Q_ERROR: usize = 0;
-pub(crate) const Q_GROUPS: usize = 0x20;
-pub(crate) const Q_TABLE_KEYS: usize = 0x38;
-pub(crate) const Q_TABLE: usize = L::Query_m_table;
-pub(crate) const Q_VIEW: usize = L::Query_m_view;
-pub(crate) const Q_SRC_COLL: usize = 0x68;
-pub(crate) const Q_SRC_TV: usize = L::Query_m_source_table_view;
-pub(crate) const Q_OWNED_TV: usize = 0x78;
-pub(crate) const Q_ORDERING: usize = 0x80;
-pub(crate) const Q_SIZE: usize = L::Query_SIZE;
-const _: () = assert!(Q_TABLE == 0x50 && Q_VIEW == 0x60 && Q_SRC_TV == 0x70 && Q_SIZE == 0x88);
+/// `realm::Query`, laid out as GCC lays out the class.
+#[repr(C)]
+pub(crate) struct Query {
+    /// `std::string error_code`
+    pub(crate) error_code: StdString,
+    /// `std::vector<QueryGroup> m_groups`
+    pub(crate) groups: CxxVec<G_SIZE>,
+    /// `std::vector<TableKey> m_table_keys`
+    pub(crate) table_keys: CxxVec<4>,
+    /// `ConstTableRef m_table`
+    pub(crate) table: TableRefRepr,
+    /// `const ObjList* m_view`: the source collection or table view, if any.
+    pub(crate) view: *mut u8,
+    /// `LinkCollectionPtr m_source_collection` (owned `ObjList`).
+    pub(crate) source_collection: *mut u8,
+    /// `TableView* m_source_table_view` (not owned unless the next is set).
+    pub(crate) source_table_view: *mut u8,
+    /// `std::unique_ptr<TableView> m_owned_source_table_view`
+    pub(crate) owned_source_table_view: *mut u8,
+    /// `util::bind_ptr<DescriptorOrdering> m_ordering`
+    pub(crate) ordering: *mut u8,
+}
+pub(crate) const Q_SIZE: usize = core::mem::size_of::<Query>();
+const _: () = {
+    use core::mem::offset_of;
+    assert!(offset_of!(Query, error_code) == 0);
+    assert!(offset_of!(Query, groups) == 0x20);
+    assert!(offset_of!(Query, table_keys) == 0x38);
+    assert!(offset_of!(Query, table) == L::Query_m_table);
+    assert!(offset_of!(Query, view) == L::Query_m_view);
+    assert!(offset_of!(Query, source_collection) == 0x68);
+    assert!(offset_of!(Query, source_table_view) == L::Query_m_source_table_view);
+    assert!(offset_of!(Query, owned_source_table_view) == 0x78);
+    assert!(offset_of!(Query, ordering) == 0x80);
+    assert!(Q_SIZE == L::Query_SIZE && core::mem::align_of::<Query>() == 8);
+};
 
-/// `QueryGroup`: `{unique_ptr<ParentNode> m_root_node; bool m_pending_not;
-/// State m_state;}`.
-pub(crate) const G_ROOT: usize = 0;
-pub(crate) const G_PENDING_NOT: usize = 8;
-pub(crate) const G_STATE: usize = 12;
-pub(crate) const G_SIZE: usize = 16;
+/// A `Query*` in the C++ calling convention as a pointer to its typed fields.
+#[inline]
+pub(crate) fn qp(q: *const u8) -> *mut Query {
+    q.cast_mut().cast()
+}
+
+/// `realm::QueryGroup`: `{unique_ptr<ParentNode> m_root_node; bool m_pending_not; State m_state;}`.
+#[repr(C)]
+pub(crate) struct QueryGroup {
+    /// `std::unique_ptr<ParentNode> m_root_node`
+    pub(crate) root_node: *mut u8,
+    /// `bool m_pending_not`
+    pub(crate) pending_not: bool,
+    /// `State m_state` (`STATE_*`)
+    pub(crate) state: u32,
+}
+pub(crate) const G_SIZE: usize = core::mem::size_of::<QueryGroup>();
+const _: () = {
+    use core::mem::offset_of;
+    assert!(offset_of!(QueryGroup, pending_not) == 8 && offset_of!(QueryGroup, state) == 12 && G_SIZE == 16);
+};
+
+/// A `QueryGroup*` in the vector's storage as a pointer to its typed fields.
+#[inline]
+fn gp(g: *const u8) -> *mut QueryGroup {
+    g.cast_mut().cast()
+}
 pub(crate) const STATE_OR_CONDITION: u32 = 1;
 pub(crate) const STATE_OR_CONDITION_CHILDREN: u32 = 2;
 
@@ -65,7 +112,7 @@ const _: () = assert!(VS_EXPR_GET_BASE_TABLE + 8 == L::Expression_description_VS
 pub(crate) unsafe fn groups(q: *const u8) -> *mut CxxVec<G_SIZE> {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        q.add(Q_GROUPS) as *mut CxxVec<G_SIZE>
+        &raw mut (*qp(q)).groups
     }
 }
 #[inline]
@@ -74,7 +121,7 @@ pub(crate) unsafe fn groups(q: *const u8) -> *mut CxxVec<G_SIZE> {
 pub(crate) unsafe fn table(q: *const u8) -> TableRefRepr {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        rd(q, Q_TABLE)
+        (*qp(q)).table
     }
 }
 #[inline]
@@ -83,7 +130,7 @@ pub(crate) unsafe fn table(q: *const u8) -> TableRefRepr {
 pub(crate) unsafe fn view(q: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        rd(q, Q_VIEW)
+        (*qp(q)).view
     }
 }
 #[inline]
@@ -92,7 +139,7 @@ pub(crate) unsafe fn view(q: *const u8) -> *mut u8 {
 pub(crate) unsafe fn ordering(q: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        rd(q, Q_ORDERING)
+        (*qp(q)).ordering
     }
 }
 /// `m_table` as a `ConstTableRef` in the node layer's representation.
@@ -103,7 +150,7 @@ pub(crate) unsafe fn ordering(q: *const u8) -> *mut u8 {
 pub(crate) unsafe fn node_table(q: *const u8) -> TableRef {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        rd(q, Q_TABLE)
+        (*qp(q)).table
     }
 }
 /// `bool(m_table)`: a non-null table whose instance version still matches.
@@ -114,7 +161,7 @@ pub(crate) unsafe fn node_table(q: *const u8) -> TableRef {
 pub(crate) unsafe fn table_valid(q: *const u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        crate::table_ref::const_table_ref_bool(q.add(Q_TABLE).cast())
+        crate::table_ref::const_table_ref_bool((&raw mut (*qp(q)).table).cast())
     }
 }
 /// `m_table->` (checked: throws `StaleAccessor`).
@@ -125,7 +172,7 @@ pub(crate) unsafe fn table_valid(q: *const u8) -> bool {
 pub(crate) unsafe fn table_arrow(q: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        crate::table_ref::table_ref_arrow(q.add(Q_TABLE).cast())
+        crate::table_ref::table_ref_arrow((&raw mut (*qp(q)).table).cast())
     }
 }
 /// `m_table.unchecked_ptr()`
@@ -136,7 +183,7 @@ pub(crate) unsafe fn table_arrow(q: *const u8) -> *mut u8 {
 pub(crate) unsafe fn table_ptr(q: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        rd(q, Q_TABLE)
+        (*qp(q)).table.table
     }
 }
 /// `root_node()`: `m_groups[0].m_root_node.get()`.
@@ -147,7 +194,7 @@ pub(crate) unsafe fn table_ptr(q: *const u8) -> *mut u8 {
 pub(crate) unsafe fn root_node(q: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        rd((*groups(q)).begin, G_ROOT)
+        (*gp((*groups(q)).begin)).root_node
     }
 }
 /// `has_conditions()`
@@ -159,7 +206,7 @@ pub(crate) unsafe fn has_conditions(q: *const u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let g = &*groups(q);
-        g.len() > 0 && !rd::<*mut u8>(g.begin, G_ROOT).is_null()
+        g.len() > 0 && !(*gp(g.begin)).root_node.is_null()
     }
 }
 #[inline]
@@ -260,7 +307,7 @@ unsafe fn destroy_groups(b: *mut u8, e: *mut u8) {
     unsafe {
         let mut p = b;
         while p != e {
-            delete_node(rd(p, G_ROOT));
+            delete_node((*gp(p)).root_node);
             p = p.add(G_SIZE);
         }
     }
@@ -284,10 +331,10 @@ pub(crate) unsafe fn groups_destroy(v: *mut CxxVec<G_SIZE>) {
 unsafe fn group_copy_construct(dst: *mut u8, src: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let root: *mut u8 = rd(src, G_ROOT);
-        wr(dst, G_ROOT, if root.is_null() { core::ptr::null_mut() } else { v_clone(root) });
-        wr::<u8>(dst, G_PENDING_NOT, rd(src, G_PENDING_NOT));
-        wr::<u32>(dst, G_STATE, rd(src, G_STATE));
+        let root: *mut u8 = (*gp(src)).root_node;
+        (*gp(dst)).root_node = if root.is_null() { core::ptr::null_mut() } else { v_clone(root) };
+        (*gp(dst)).pending_not = (*gp(src)).pending_not;
+        (*gp(dst)).state = (*gp(src)).state;
     }
 }
 /// `QueryGroup::operator=(const QueryGroup&)`: `m_state` is not copied.
@@ -300,12 +347,12 @@ unsafe fn group_copy_assign(dst: *mut u8, src: *const u8) {
         if dst as *const u8 == src {
             return;
         }
-        let root: *mut u8 = rd(src, G_ROOT);
+        let root: *mut u8 = (*gp(src)).root_node;
         let new = if root.is_null() { core::ptr::null_mut() } else { v_clone(root) };
-        let old: *mut u8 = rd(dst, G_ROOT);
-        wr(dst, G_ROOT, new);
+        let old: *mut u8 = (*gp(dst)).root_node;
+        (*gp(dst)).root_node = new;
         delete_node(old);
-        wr::<u8>(dst, G_PENDING_NOT, rd(src, G_PENDING_NOT));
+        (*gp(dst)).pending_not = (*gp(src)).pending_not;
     }
 }
 
@@ -423,7 +470,7 @@ unsafe fn zero_members(q: *mut u8) {
     unsafe {
         core::ptr::write_bytes(q, 0, Q_SIZE);
         // error_code: an empty SSO string.
-        std_string_from_bytes(q.add(Q_ERROR), b"");
+        std_string_from_bytes((&raw mut (*qp(q)).error_code).cast::<u8>(), b"");
     }
 }
 
@@ -435,17 +482,17 @@ pub(crate) unsafe fn query_destroy(q: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         ordering_unbind(ordering(q));
-        let tv: *mut u8 = rd(q, Q_OWNED_TV);
+        let tv: *mut u8 = (*qp(q)).owned_source_table_view;
         if !tv.is_null() {
             vdtor(tv, VS_D0);
         }
-        let sc: *mut u8 = rd(q, Q_SRC_COLL);
+        let sc: *mut u8 = (*qp(q)).source_collection;
         if !sc.is_null() {
             vdtor(sc, VS_D0);
         }
-        vec_free(q.add(Q_TABLE_KEYS));
+        vec_free((&raw mut (*qp(q)).table_keys).cast::<u8>());
         groups_destroy(groups(q));
-        std_string_dispose(q.add(Q_ERROR));
+        std_string_dispose((&raw mut (*qp(q)).error_code).cast::<u8>());
     }
 }
 
@@ -529,9 +576,9 @@ pub(crate) unsafe fn query_with_tv(q: *mut u8, t: TableRefRepr, tv: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         zero_members(q);
-        wr(q, Q_TABLE, t);
-        wr(q, Q_VIEW, tv);
-        wr(q, Q_SRC_TV, tv);
+        (*qp(q)).table = t;
+        (*qp(q)).view = tv;
+        (*qp(q)).source_table_view = tv;
         construct_then_create(q);
     }
 }
@@ -563,12 +610,12 @@ unsafe fn query_with_owned_tv(q: *mut u8, t: TableRefRepr, tv: *mut *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         zero_members(q);
-        wr(q, Q_TABLE, t);
+        (*qp(q)).table = t;
         let p = *tv;
-        wr(q, Q_VIEW, p);
-        wr(q, Q_SRC_TV, p);
+        (*qp(q)).view = p;
+        (*qp(q)).source_table_view = p;
         *tv = core::ptr::null_mut();
-        wr(q, Q_OWNED_TV, p);
+        (*qp(q)).owned_source_table_view = p;
         construct_then_create(q);
     }
 }
@@ -612,15 +659,15 @@ unsafe fn query_with_list(q: *mut u8, t: TableRefRepr, list: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         zero_members(q);
-        wr(q, Q_TABLE, t);
+        (*qp(q)).table = t;
         {
             // m_source_collection(list.clone_obj_list()): the members before it
             // are destroyed if the clone throws.
             let g = QueryGuard(q);
-            clone_obj_list(q.add(Q_SRC_COLL).cast(), list);
+            clone_obj_list((&raw mut (*qp(q)).source_collection).cast(), list);
             g.disarm();
         }
-        wr::<*mut u8>(q, Q_VIEW, rd(q, Q_SRC_COLL));
+        (*qp(q)).view = (*qp(q)).source_collection;
         construct_then_create(q);
     }
 }
@@ -651,11 +698,11 @@ unsafe fn query_with_list_ptr(q: *mut u8, t: TableRefRepr, list: *mut *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         zero_members(q);
-        wr(q, Q_TABLE, t);
+        (*qp(q)).table = t;
         let p = *list;
         *list = core::ptr::null_mut();
-        wr(q, Q_SRC_COLL, p);
-        wr(q, Q_VIEW, p);
+        (*qp(q)).source_collection = p;
+        (*qp(q)).view = p;
         construct_then_create(q);
     }
 }
@@ -701,7 +748,7 @@ pub(crate) unsafe fn query_copy(q: *mut u8, src: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         core::ptr::write_bytes(q, 0, Q_SIZE);
-        std_string_from_bytes(q.add(Q_ERROR), crate::serializer::s_bytes(src.add(Q_ERROR)));
+        std_string_from_bytes((&raw mut (*qp(q)).error_code).cast::<u8>(), crate::serializer::s_bytes((&raw mut (*qp(src)).error_code).cast::<u8>()));
         {
             struct ErrGuard(*mut u8);
             impl Drop for ErrGuard {
@@ -710,48 +757,48 @@ pub(crate) unsafe fn query_copy(q: *mut u8, src: *const u8) {
                     unsafe { std_string_dispose(self.0) }
                 }
             }
-            let eg = ErrGuard(q.add(Q_ERROR));
+            let eg = ErrGuard((&raw mut (*qp(q)).error_code).cast::<u8>());
             groups_copy_construct(groups(q), groups(src));
             core::mem::forget(eg);
         }
-        wr::<TableRefRepr>(q, Q_TABLE, rd(src, Q_TABLE));
+        (*qp(q)).table = (*qp(src)).table;
         let o = ordering(src);
         ordering_bind(o);
-        wr(q, Q_ORDERING, o);
+        (*qp(q)).ordering = o;
 
         let g = QueryGuard(q);
-        let owned: *const u8 = rd(src, Q_OWNED_TV);
+        let owned: *const u8 = (*qp(src)).owned_source_table_view;
         if !owned.is_null() {
             let p = clone_table_view(owned);
-            wr(q, Q_OWNED_TV, p);
-            wr(q, Q_SRC_TV, p);
+            (*qp(q)).owned_source_table_view = p;
+            (*qp(q)).source_table_view = p;
         } else {
-            wr::<*mut u8>(q, Q_SRC_TV, rd(src, Q_SRC_TV));
-            let sc: *const u8 = rd(src, Q_SRC_COLL);
+            (*qp(q)).source_table_view = (*qp(src)).source_table_view;
+            let sc: *const u8 = (*qp(src)).source_collection;
             if !sc.is_null() {
                 let mut tmp: *mut u8 = core::ptr::null_mut();
                 clone_obj_list(&mut tmp, sc);
-                let old: *mut u8 = rd(q, Q_SRC_COLL);
-                wr(q, Q_SRC_COLL, tmp);
+                let old: *mut u8 = (*qp(q)).source_collection;
+                (*qp(q)).source_collection = tmp;
                 if !old.is_null() {
                     vdtor(old, VS_D0);
                 }
             } else {
-                let old: *mut u8 = rd(q, Q_SRC_COLL);
-                wr(q, Q_SRC_COLL, core::ptr::null_mut::<u8>());
+                let old: *mut u8 = (*qp(q)).source_collection;
+                (*qp(q)).source_collection = core::ptr::null_mut::<u8>();
                 if !old.is_null() {
                     vdtor(old, VS_D0);
                 }
             }
         }
         g.disarm();
-        let stv: *mut u8 = rd(q, Q_SRC_TV);
+        let stv: *mut u8 = (*qp(q)).source_table_view;
         if !stv.is_null() {
-            wr(q, Q_VIEW, stv);
+            (*qp(q)).view = stv;
         } else {
-            let sc: *mut u8 = rd(q, Q_SRC_COLL);
+            let sc: *mut u8 = (*qp(q)).source_collection;
             if !sc.is_null() {
-                wr(q, Q_VIEW, sc);
+                (*qp(q)).view = sc;
             }
         }
     }
@@ -782,14 +829,23 @@ pub unsafe extern "C-unwind" fn query_copy_c1(q: *mut u8, src: *const u8) {
 pub(crate) unsafe fn query_move(q: *mut u8, src: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        crate::serializer::s_move_construct(q.add(Q_ERROR), src.add(Q_ERROR));
+        crate::serializer::s_move_construct((&raw mut (*qp(q)).error_code).cast::<u8>(), (&raw mut (*qp(src)).error_code).cast::<u8>());
         // The vectors, pointers and the bind_ptr are stolen; the source's are
         // left null.
-        core::ptr::copy_nonoverlapping(src.add(Q_GROUPS), q.add(Q_GROUPS), Q_SIZE - Q_GROUPS);
-        core::ptr::write_bytes(src.add(Q_GROUPS), 0, 48);
-        wr::<usize>(src, Q_SRC_COLL, 0);
-        wr::<usize>(src, Q_OWNED_TV, 0);
-        wr::<usize>(src, Q_ORDERING, 0);
+        let (d, s) = (qp(q), qp(src));
+        core::ptr::copy_nonoverlapping(&raw const (*s).groups, &raw mut (*d).groups, 1);
+        core::ptr::copy_nonoverlapping(&raw const (*s).table_keys, &raw mut (*d).table_keys, 1);
+        (*d).table = (*s).table;
+        (*d).view = (*s).view;
+        (*d).source_collection = (*s).source_collection;
+        (*d).source_table_view = (*s).source_table_view;
+        (*d).owned_source_table_view = (*s).owned_source_table_view;
+        (*d).ordering = (*s).ordering;
+        (*s).groups = CxxVec::new();
+        (*s).table_keys = CxxVec::new();
+        (*qp(src)).source_collection = core::ptr::null_mut();
+        (*qp(src)).owned_source_table_view = core::ptr::null_mut();
+        (*qp(src)).ordering = core::ptr::null_mut();
     }
 }
 #[export_name = "_ZN5realm5QueryC2EOS0_"]
@@ -842,53 +898,53 @@ pub unsafe extern "C-unwind" fn query_copy_assign(q: *mut u8, src: *const u8) ->
             return q;
         }
         groups_copy_assign(groups(q), groups(src));
-        wr::<TableRefRepr>(q, Q_TABLE, rd(src, Q_TABLE));
-        let owned: *const u8 = rd(src, Q_OWNED_TV);
+        (*qp(q)).table = (*qp(src)).table;
+        let owned: *const u8 = (*qp(src)).owned_source_table_view;
         if !owned.is_null() {
             let p = clone_table_view(owned);
-            let old: *mut u8 = rd(q, Q_OWNED_TV);
-            wr(q, Q_OWNED_TV, p);
+            let old: *mut u8 = (*qp(q)).owned_source_table_view;
+            (*qp(q)).owned_source_table_view = p;
             if !old.is_null() {
                 vdtor(old, VS_D0);
             }
-            wr(q, Q_SRC_TV, p);
-            let old: *mut u8 = rd(q, Q_SRC_COLL);
-            wr(q, Q_SRC_COLL, core::ptr::null_mut::<u8>());
+            (*qp(q)).source_table_view = p;
+            let old: *mut u8 = (*qp(q)).source_collection;
+            (*qp(q)).source_collection = core::ptr::null_mut::<u8>();
             if !old.is_null() {
                 vdtor(old, VS_D0);
             }
         } else {
-            wr::<*mut u8>(q, Q_SRC_TV, rd(src, Q_SRC_TV));
-            let old: *mut u8 = rd(q, Q_OWNED_TV);
-            wr(q, Q_OWNED_TV, core::ptr::null_mut::<u8>());
+            (*qp(q)).source_table_view = (*qp(src)).source_table_view;
+            let old: *mut u8 = (*qp(q)).owned_source_table_view;
+            (*qp(q)).owned_source_table_view = core::ptr::null_mut::<u8>();
             if !old.is_null() {
                 vdtor(old, VS_D0);
             }
-            let sc: *const u8 = rd(src, Q_SRC_COLL);
+            let sc: *const u8 = (*qp(src)).source_collection;
             let mut tmp: *mut u8 = core::ptr::null_mut();
             if !sc.is_null() {
                 clone_obj_list(&mut tmp, sc);
             }
-            let old: *mut u8 = rd(q, Q_SRC_COLL);
-            wr(q, Q_SRC_COLL, tmp);
+            let old: *mut u8 = (*qp(q)).source_collection;
+            (*qp(q)).source_collection = tmp;
             if !old.is_null() {
                 vdtor(old, VS_D0);
             }
         }
-        let stv: *mut u8 = rd(q, Q_SRC_TV);
+        let stv: *mut u8 = (*qp(q)).source_table_view;
         if !stv.is_null() {
-            wr(q, Q_VIEW, stv);
+            (*qp(q)).view = stv;
         } else {
-            let sc: *mut u8 = rd(q, Q_SRC_COLL);
+            let sc: *mut u8 = (*qp(q)).source_collection;
             if !sc.is_null() {
-                wr(q, Q_VIEW, sc);
+                (*qp(q)).view = sc;
             }
         }
         // m_ordering = source.m_ordering (bind_ptr copy-and-swap).
         let o = ordering(src);
         ordering_bind(o);
         let old = ordering(q);
-        wr(q, Q_ORDERING, o);
+        (*qp(q)).ordering = o;
         ordering_unbind(old);
         q
     }
@@ -904,12 +960,13 @@ pub unsafe extern "C-unwind" fn query_copy_assign(q: *mut u8, src: *const u8) ->
 pub unsafe extern "C-unwind" fn query_move_assign(q: *mut u8, src: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        crate::serializer::s_move_assign(q.add(Q_ERROR), src.add(Q_ERROR));
+        crate::serializer::s_move_assign((&raw mut (*qp(q)).error_code).cast::<u8>(), (&raw mut (*qp(src)).error_code).cast::<u8>());
+        let (d, s) = (qp(q), qp(src));
         // m_groups: steal, then destroy and free the old contents.
         {
-            let old = core::ptr::read(groups(q));
-            core::ptr::copy(src.add(Q_GROUPS), q.add(Q_GROUPS), 24);
-            core::ptr::write_bytes(src.add(Q_GROUPS), 0, 24);
+            let old = core::ptr::read(&raw const (*d).groups);
+            core::ptr::copy(&raw const (*s).groups, &raw mut (*d).groups, 1);
+            (*s).groups = CxxVec::new();
             destroy_groups(old.begin, old.end);
             if !old.begin.is_null() {
                 operator_delete(old.begin, old.cap as usize - old.begin as usize);
@@ -917,35 +974,34 @@ pub unsafe extern "C-unwind" fn query_move_assign(q: *mut u8, src: *mut u8) -> *
         }
         // m_table_keys
         {
-            let ob: *mut u8 = rd(q, Q_TABLE_KEYS);
-            let oc: *mut u8 = rd(q, Q_TABLE_KEYS + 16);
-            core::ptr::copy(src.add(Q_TABLE_KEYS), q.add(Q_TABLE_KEYS), 24);
-            core::ptr::write_bytes(src.add(Q_TABLE_KEYS), 0, 24);
-            if !ob.is_null() {
-                operator_delete(ob, oc as usize - ob as usize);
+            let old = core::ptr::read(&raw const (*d).table_keys);
+            core::ptr::copy(&raw const (*s).table_keys, &raw mut (*d).table_keys, 1);
+            (*s).table_keys = CxxVec::new();
+            if !old.begin.is_null() {
+                operator_delete(old.begin, old.cap as usize - old.begin as usize);
             }
         }
-        wr::<TableRefRepr>(q, Q_TABLE, rd(src, Q_TABLE));
-        wr::<*mut u8>(q, Q_VIEW, rd(src, Q_VIEW));
-        let p: *mut u8 = rd(src, Q_SRC_COLL);
-        wr::<usize>(src, Q_SRC_COLL, 0);
-        let old: *mut u8 = rd(q, Q_SRC_COLL);
-        wr(q, Q_SRC_COLL, p);
+        (*qp(q)).table = (*qp(src)).table;
+        (*qp(q)).view = (*qp(src)).view;
+        let p: *mut u8 = (*qp(src)).source_collection;
+        (*qp(src)).source_collection = core::ptr::null_mut();
+        let old: *mut u8 = (*qp(q)).source_collection;
+        (*qp(q)).source_collection = p;
         if !old.is_null() {
             vdtor(old, VS_D0);
         }
-        wr::<*mut u8>(q, Q_SRC_TV, rd(src, Q_SRC_TV));
-        let p: *mut u8 = rd(src, Q_OWNED_TV);
-        wr::<usize>(src, Q_OWNED_TV, 0);
-        let old: *mut u8 = rd(q, Q_OWNED_TV);
-        wr(q, Q_OWNED_TV, p);
+        (*qp(q)).source_table_view = (*qp(src)).source_table_view;
+        let p: *mut u8 = (*qp(src)).owned_source_table_view;
+        (*qp(src)).owned_source_table_view = core::ptr::null_mut();
+        let old: *mut u8 = (*qp(q)).owned_source_table_view;
+        (*qp(q)).owned_source_table_view = p;
         if !old.is_null() {
             vdtor(old, VS_D0);
         }
-        let p: *mut u8 = rd(src, Q_ORDERING);
-        wr::<usize>(src, Q_ORDERING, 0);
+        let p: *mut u8 = (*qp(src)).ordering;
+        (*qp(src)).ordering = core::ptr::null_mut();
         let old = ordering(q);
-        wr(q, Q_ORDERING, p);
+        (*qp(q)).ordering = p;
         ordering_unbind(old);
         q
     }
@@ -978,28 +1034,28 @@ unsafe fn query_import(q: *mut u8, src: *const u8, tr: *mut u8, policy: i32) {
     unsafe {
         zero_members(q);
         let g = QueryGuard(q);
-        let stv: *mut u8 = rd(src, Q_SRC_TV);
+        let stv: *mut u8 = (*qp(src)).source_table_view;
         if !stv.is_null() {
             let mut tmp: *mut u8 = core::ptr::null_mut();
             let (transaction, view) = (crate::transaction::Transaction::from_ptr(tr), crate::table_view::TableView::from_ptr(stv));
             tr_import_tv((&raw mut tmp).cast(), transaction, view, policy);
-            let old: *mut u8 = rd(q, Q_OWNED_TV);
-            wr(q, Q_OWNED_TV, tmp);
+            let old: *mut u8 = (*qp(q)).owned_source_table_view;
+            (*qp(q)).owned_source_table_view = tmp;
             if !old.is_null() {
                 vdtor(old, VS_D0);
             }
-            wr(q, Q_SRC_TV, tmp);
-            wr(q, Q_VIEW, tmp);
+            (*qp(q)).source_table_view = tmp;
+            (*qp(q)).view = tmp;
         }
-        if !rd::<*mut u8>(src, Q_SRC_COLL).is_null() {
+        if !(*qp(src)).source_collection.is_null() {
             let mut tmp: *mut u8 = core::ptr::null_mut();
-            tr_import_list(&mut tmp, tr, src.add(Q_SRC_COLL).cast());
-            let old: *mut u8 = rd(q, Q_SRC_COLL);
-            wr(q, Q_SRC_COLL, tmp);
+            tr_import_list(&mut tmp, tr, (&raw mut (*qp(src)).source_collection).cast());
+            let old: *mut u8 = (*qp(q)).source_collection;
+            (*qp(q)).source_collection = tmp;
             if !old.is_null() {
                 vdtor(old, VS_D0);
             }
-            wr(q, Q_VIEW, tmp);
+            (*qp(q)).view = tmp;
         }
         groups_copy_assign(groups(q), groups(src));
         if table_valid(src) {
@@ -1064,7 +1120,7 @@ pub(crate) unsafe fn set_table(q: *mut u8, t: TableRefRepr) {
         if rd::<u8>(tp, L::Table_m_table_type) == TABLE_TYPE_ASYMMETRIC {
             crate::obj::throw_illegal_operation(b"Query on ephemeral objects not allowed");
         }
-        wr(q, Q_TABLE, t);
+        (*qp(q)).table = t;
         if table_valid(q) {
             let root = root_node(q);
             if !root.is_null() {
@@ -1125,23 +1181,23 @@ pub(crate) unsafe fn add_node(q: *mut u8, node: *mut *mut u8) {
             node_set_table(*node, node_table(q));
         }
         let g = back(q);
-        match rd::<u32>(g, G_STATE) {
+        match (*gp(g)).state {
             STATE_OR_CONDITION => {
-                let or_node: *mut u8 = rd(g, G_ROOT);
+                let or_node: *mut u8 = (*gp(g)).root_node;
                 (*or_conditions(or_node)).push(&(*node as usize).to_ne_bytes());
                 *node = core::ptr::null_mut();
-                wr::<u32>(g, G_STATE, STATE_OR_CONDITION_CHILDREN);
+                (*gp(g)).state = STATE_OR_CONDITION_CHILDREN;
             }
             STATE_OR_CONDITION_CHILDREN => {
-                let or_node: *mut u8 = rd(g, G_ROOT);
+                let or_node: *mut u8 = (*gp(g)).root_node;
                 let conds = &*or_conditions(or_node);
                 let last: *mut u8 = rd(conds.end.sub(8), 0);
                 add_child(last, node);
             }
             _ => {
-                let root: *mut u8 = rd(g, G_ROOT);
+                let root: *mut u8 = (*gp(g)).root_node;
                 if root.is_null() {
-                    wr(g, G_ROOT, *node);
+                    (*gp(g)).root_node = *node;
                     *node = core::ptr::null_mut();
                 } else {
                     add_child(root, node);
@@ -1204,12 +1260,12 @@ pub(crate) unsafe fn end_group(q: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         if (*groups(q)).len() < 2 {
-            crate::serializer::s_assign(q.add(Q_ERROR), b"Unbalanced group");
+            crate::serializer::s_assign((&raw mut (*qp(q)).error_code).cast::<u8>(), b"Unbalanced group");
             return q;
         }
         let g = back(q);
-        let mut end_root = NodeSlot(rd(g, G_ROOT));
-        wr::<usize>(g, G_ROOT, 0);
+        let mut end_root = NodeSlot((*gp(g)).root_node);
+        (*gp(g)).root_node = core::ptr::null_mut();
         // pop_back(): ~QueryGroup of the (now empty) last group.
         (*groups(q)).end = g;
         if !end_root.0.is_null() {
@@ -1239,7 +1295,7 @@ pub unsafe extern "C-unwind" fn query_not(q: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         group(q);
-        wr::<u8>(back(q), G_PENDING_NOT, 1);
+        (*gp(back(q))).pending_not = true;
         q
     }
 }
@@ -1268,10 +1324,10 @@ pub(crate) unsafe fn handle_pending_not(q: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let g = back(q);
-        if (*groups(q)).len() > 1 && rd::<u8>(g, G_PENDING_NOT) != 0 {
-            wr::<u8>(g, G_PENDING_NOT, 0);
-            let not_root: *mut u8 = rd(g, G_ROOT);
-            wr::<usize>(g, G_ROOT, 0);
+        if (*groups(q)).len() > 1 && (*gp(g)).pending_not {
+            (*gp(g)).pending_not = false;
+            let not_root: *mut u8 = (*gp(g)).root_node;
+            (*gp(g)).root_node = core::ptr::null_mut();
             if !not_root.is_null() {
                 let mut not_slot = NodeSlot(not_root);
                 // make_unique<NotNode>(std::move(not_root_node))
@@ -1304,11 +1360,11 @@ pub(crate) unsafe fn or(q: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let g = back(q);
-        if rd::<u32>(g, G_STATE) != STATE_OR_CONDITION_CHILDREN {
+        if (*gp(g)).state != STATE_OR_CONDITION_CHILDREN {
             // make_unique<OrNode>(std::move(current_group.m_root_node))
             let p = operator_new(super::or_node::OR_SIZE);
-            let mut cond = NodeSlot(rd(g, G_ROOT));
-            wr::<usize>(g, G_ROOT, 0);
+            let mut cond = NodeSlot((*gp(g)).root_node);
+            (*gp(g)).root_node = core::ptr::null_mut();
             let hg = HeapGuard(p, super::or_node::OR_SIZE);
             super::or_node::or_construct(p, cond.slot());
             core::mem::forget(hg);
@@ -1318,7 +1374,7 @@ pub(crate) unsafe fn or(q: *mut u8) -> *mut u8 {
         }
         // `current_group` was bound before add_node: the write goes to the
         // same element even if the vector shrank meanwhile.
-        wr::<u32>(g, G_STATE, STATE_OR_CONDITION);
+        (*gp(g)).state = STATE_OR_CONDITION;
         q
     }
 }
@@ -1340,20 +1396,20 @@ pub(crate) unsafe fn and_query_move(this: *mut u8, other: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         if !root_node(other).is_null() {
-            let slot = (*groups(other)).begin.add(G_ROOT) as *mut *mut u8;
+            let slot = &raw mut (*gp((*groups(other)).begin)).root_node;
             let mut tmp = NodeSlot(*slot);
             *slot = core::ptr::null_mut();
             add_node(this, tmp.slot());
             drop(tmp);
-            let sc: *mut u8 = rd(other, Q_SRC_COLL);
+            let sc: *mut u8 = (*qp(other)).source_collection;
             if !sc.is_null() {
-                wr::<usize>(other, Q_SRC_COLL, 0);
-                let old: *mut u8 = rd(this, Q_SRC_COLL);
-                wr(this, Q_SRC_COLL, sc);
+                (*qp(other)).source_collection = core::ptr::null_mut();
+                let old: *mut u8 = (*qp(this)).source_collection;
+                (*qp(this)).source_collection = sc;
                 if !old.is_null() {
                     vdtor(old, VS_D0);
                 }
-                wr(this, Q_VIEW, sc);
+                (*qp(this)).view = sc;
             }
         }
         this
@@ -1399,7 +1455,7 @@ pub unsafe extern "C-unwind" fn query_set_ordering(q: *mut u8, o: *mut *mut u8) 
         let p = *o;
         *o = core::ptr::null_mut();
         let old = ordering(q);
-        wr(q, Q_ORDERING, p);
+        (*qp(q)).ordering = p;
         ordering_unbind(old);
         q
     }
@@ -1413,7 +1469,7 @@ pub unsafe extern "C-unwind" fn query_get_ordering(ret: *mut *mut u8, q: *mut u8
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         *ret = ordering(q);
-        wr::<usize>(q, Q_ORDERING, 0);
+        (*qp(q)).ordering = core::ptr::null_mut();
         ret
     }
 }
