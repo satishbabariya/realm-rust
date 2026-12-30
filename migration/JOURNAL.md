@@ -7107,7 +7107,8 @@ of the files that the other wrote. `API_SEEDS=1000 make api-check` runs more; on
 - **First find: `BPlusTree::find_first` checks the index against the size of the leaf.** `ArrayDecimal128::find_first`
   returns 0 for the default value if the width is 0, also in an empty leaf. The port took that as found.
 - **Files differ in more than the padding of nodes**, in the oracle too:
-  - `ArrayIntNull` with 64 bits takes the address of a local variable as the number that means null.
+  - `ArrayIntNull` with 64 bits takes the address of a local variable as the number that means null. That is in
+    columns of nullable integers, and in the seconds of all timestamps, also those that cannot be null.
   - An array with elements of 1, 2 or 4 bits leaves old bits after the last element in its last byte.
   - The file can be bigger than its logical size (slot 2 of the top array), with old bytes there.
   - `clear` of a list of mixed values that has or had a collection loses the node with the keys: it is neither used nor

@@ -446,24 +446,26 @@ unwind-check: oracle hybrid
 # the same outcomes and errors, and write the same file but for unused bytes. Then each
 # stack prints all that is in the files of the other, also in those of diff-test.
 # ---------------------------------------------------------------------------
-API_PROBE := $(MIGRATION)/checks/c_api/collections_probe.cpp
+# Each name is a file `<name>_probe.cpp`.
+API_PROBES := collections
 API_SEEDS ?= 200
 
-# $(call api_link,<build directory>,<libraries that come first>)
+# $(call api_link,<name of the probe>,<build directory>,<libraries that come first>)
 define api_link
-$(CXX) -I$(UPSTREAM)/src -I$(1)/realm-core/src -std=c++20 -O1 -Wall -Wextra $(API_PROBE) \
-  -Wl,--start-group $(2) $(1)/realm-core/src/realm/object-store/c_api/librealm-ffi-static.a \
-  $(1)/realm-core/src/realm/object-store/librealm-object-store.a \
-  $(1)/realm-core/src/realm/parser/librealm-parser.a \
-  $(1)/realm-core/src/realm/librealm.a -Wl,--end-group $(LAYOUT_LIBS) -ldl
+$(CXX) -I$(UPSTREAM)/src -I$(2)/realm-core/src -std=c++20 -O1 -Wall -Wextra \
+  $(MIGRATION)/checks/c_api/$(1)_probe.cpp \
+  -Wl,--start-group $(3) $(2)/realm-core/src/realm/object-store/c_api/librealm-ffi-static.a \
+  $(2)/realm-core/src/realm/object-store/librealm-object-store.a \
+  $(2)/realm-core/src/realm/parser/librealm-parser.a \
+  $(2)/realm-core/src/realm/librealm.a -Wl,--end-group $(LAYOUT_LIBS) -ldl
 endef
 
 api-check: oracle hybrid diff-test
 	@mkdir -p $(BUILD)/api
-	@$(call api_link,$(ORACLE_DIR),) -o $(BUILD)/api/oracle
-	@$(call api_link,$(HYBRID_DIR),$(RUST_LIB)) -Wl,-Map=$(BUILD)/api/hybrid.map -o $(BUILD)/api/hybrid
+	@$(foreach p,$(API_PROBES),$(call api_link,$(p),$(ORACLE_DIR),) -o $(BUILD)/api/$(p)-oracle && \
+	  $(call api_link,$(p),$(HYBRID_DIR),$(RUST_LIB)) -Wl,-Map=$(BUILD)/api/$(p)-hybrid.map -o $(BUILD)/api/$(p)-hybrid &&) true
 	@python3 $(MIGRATION)/checks/c_api/api_check.py --seeds $(API_SEEDS) --no-aslr "$(NOASLR)" \
-	  --compare $(HARNESS)/compare_realm.py $(BUILD)/api $(OUT)
+	  --compare $(HARNESS)/compare_realm.py $(BUILD)/api $(OUT) $(API_PROBES)
 
 verify: doctor oracle layout-check hybrid unwind-check determinism-check compare-check diff-test api-check format-compat fault-check
 	@echo
