@@ -58,27 +58,6 @@ pub(crate) unsafe fn import_obj_list(transaction: &Group, original: Option<&dyn 
     }
 }
 
-/// The transaction at `this`.
-///
-/// # Safety
-/// `this` must be a constructed `Transaction` that stays alive during `'a`.
-unsafe fn transaction<'a>(this: *const u8) -> &'a Group {
-    // SAFETY: same contract. A `Transaction` starts with its `Group`.
-    unsafe { Group::from_ptr(this) }.expect("the transaction is not null")
-}
-
-/// `Obj Transaction::import_copy_of(const Obj& original)`
-///
-/// # Safety
-/// `this` must be a transaction, and `original` as described for [`import_obj`]. `ret` must be writable.
-pub unsafe fn import_copy_of_obj(ret: *mut Obj, this: *mut u8, original: *const Obj) -> *mut Obj {
-    // SAFETY: same contract.
-    unsafe {
-        ret.write(import_obj(transaction(this), original).unwrap_or(Obj::null())); // Throws
-    }
-    ret
-}
-
 /// `import_copy_of(collection)`: the same collection here, or `None` if its object does not exist.
 ///
 /// # Safety

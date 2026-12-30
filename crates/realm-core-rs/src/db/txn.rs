@@ -359,28 +359,24 @@ unsafe fn with_writer<'a>(
 
 // --- Starting transactions ---------------------------------------------------------
 
-/// `TransactionRef`: a `shared_ptr` that has a `Transaction`.
-#[repr(transparent)]
+/// `TransactionRef`. The last one closes the transaction.
 #[derive(Clone)]
-pub(crate) struct TransactionRef(SharedPtr);
+pub(crate) struct TransactionRef(Arc<Transaction>);
 
 impl TransactionRef {
-    /// # Safety
-    /// `transaction` must have a `Transaction`.
-    pub(crate) unsafe fn new(transaction: SharedPtr) -> Self {
+    pub(crate) fn new(transaction: Arc<Transaction>) -> Self {
         TransactionRef(transaction)
     }
 
-    pub(crate) fn shared(&self) -> &SharedPtr {
-        &self.0
+    pub(super) fn downgrade(&self) -> Weak<Transaction> {
+        Arc::downgrade(&self.0)
     }
 }
 
 impl core::ops::Deref for TransactionRef {
     type Target = Transaction;
     fn deref(&self) -> &Transaction {
-        // SAFETY: the pointer has a transaction.
-        unsafe { Transaction::from_ptr(self.0.get()) }
+        &self.0
     }
 }
 

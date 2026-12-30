@@ -19,7 +19,7 @@ use crate::obj::Obj;
 use crate::table::Table;
 use crate::throw::{throw_format, Class};
 use crate::transaction::group_get_table;
-use crate::transaction::import::import_copy_of_obj;
+use crate::transaction::import::import_obj;
 
 /// `TableKey()`
 const NULL_TABLE_KEY: u32 = 0x7fff_ffff;
@@ -82,12 +82,11 @@ impl Object {
     /// `freeze(frozen_realm)`: the same object in another realm, or an object without a table if it is
     /// not there.
     pub(crate) fn freeze(&self, realm: &RealmRef) -> Self {
-        let mut copy = Obj::null();
         let transaction = realm.transaction(); // Throws
-        // SAFETY: the copy is an object of this transaction.
+        // SAFETY: the object is one of a transaction that is alive, and the copy is one of this transaction.
         unsafe {
-            import_copy_of_obj(&mut copy, transaction.shared().get(), &self.obj); // Throws
-            Self::new(realm, copy) // Throws
+            let copy = import_obj(transaction.group(), &self.obj); // Throws
+            Self::new(realm, copy.unwrap_or(Obj::null())) // Throws
         }
     }
 

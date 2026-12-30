@@ -15,7 +15,6 @@ use crate::libstdcxx::LocalVec;
 use crate::lst::mixed::LstMixed;
 use crate::obj::Obj;
 use crate::path_element::PathElement;
-use crate::shared_ptr::SharedPtr;
 use crate::table::columns::get_opposite_table;
 use crate::table::objects::{get_class_name, get_name};
 use crate::table::{
@@ -233,11 +232,8 @@ unsafe fn replicate<'a>(source: &'a Group, destination: &Transaction, repl: &mut
 /// `void Transaction::copy_to(TransactionRef dest) const`
 ///
 /// # Safety
-/// `destination` must have a `Transaction` that can write.
-pub unsafe fn copy_to(source: &Group, destination: &SharedPtr) {
-    // SAFETY: same contract. The caller keeps the transaction alive.
-    unsafe {
-        let destination = Transaction::from_ptr(destination.get());
-        replicate(source, destination, &mut CopyReplication::new(destination)); // Throws
-    }
+/// `destination` must be a transaction that can write.
+pub unsafe fn copy_to(source: &Group, destination: &Transaction) {
+    // SAFETY: same contract.
+    unsafe { replicate(source, destination, &mut CopyReplication::new(destination)) } // Throws
 }

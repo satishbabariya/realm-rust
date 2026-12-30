@@ -16,7 +16,7 @@ pub(crate) use writes::{delete_files, throw_invalid_encryption_key};
 use core::cell::{Cell, OnceCell, RefCell};
 use core::ops::Deref;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::error::noexcept;
 use crate::db::{db_get_number_of_versions, p_uint};
@@ -26,7 +26,6 @@ use crate::object_store::binding_context::BindingContext;
 use crate::object_store::scheduler::{make_default, Scheduler};
 use crate::object_store::schema::{Schema, SubsetMode};
 use crate::shared_cell::SharedCell;
-use crate::shared_ptr::{SharedPtr, WeakPtr};
 use crate::throw::{throw, throw_format, Class};
 use crate::transaction::{get_commit_size, prepare_for_close, Stage};
 use coordinator::RealmCoordinator;
@@ -49,46 +48,39 @@ const NOT_VERSIONED: u64 = u64::MAX;
 // References to a realm
 // ---------------------------------------------------------------------------
 
-/// `SharedRealm`: a `std::shared_ptr` that has a [`Realm`].
-#[repr(transparent)]
+/// `SharedRealm`
 #[derive(Clone)]
-pub(crate) struct RealmRef(SharedPtr);
+pub(crate) struct RealmRef(Arc<Realm>);
 
 impl RealmRef {
-
-    pub(crate) fn shared(&self) -> &SharedPtr {
-        &self.0
-    }
-
     pub(crate) fn downgrade(&self) -> WeakRealmRef {
-        WeakRealmRef(WeakPtr::new(&self.0))
+        WeakRealmRef(Arc::downgrade(&self.0))
     }
 }
 
 impl Deref for RealmRef {
     type Target = Realm;
     fn deref(&self) -> &Realm {
-        // SAFETY: the pointer has a realm.
-        unsafe { Realm::from_ptr(self.0.get()) }
+        &self.0
     }
 }
 
-/// A `std::weak_ptr` of a [`Realm`].
+/// A weak reference to a [`Realm`].
 #[derive(Clone)]
-pub(crate) struct WeakRealmRef(WeakPtr);
+pub(crate) struct WeakRealmRef(Weak<Realm>);
 
 impl WeakRealmRef {
     pub(crate) fn upgrade(&self) -> Option<RealmRef> {
-        self.0.lock().map(RealmRef)
+        self.0.upgrade().map(RealmRef)
     }
 
     fn is_expired(&self) -> bool {
-        self.0.is_expired()
+        self.0.strong_count() == 0
     }
 
     /// True if this is a pointer to `realm`, even if that is being dropped.
     fn is_for(&self, realm: &Realm) -> bool {
-        core::ptr::eq(self.0.as_ptr().cast(), realm)
+        core::ptr::eq(self.0.as_ptr(), realm)
     }
 }
 
@@ -149,16 +141,10 @@ fn throw_wrong_transaction_state(message: &[u8]) -> ! {
 }
 
 impl Realm {
-    /// # Safety
-    /// `realm` must be a `Realm` during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(realm: *const u8) -> &'a Realm {
-        // SAFETY: same contract.
-        unsafe { &*realm.cast() }
-    }
-
     /// `make_shared_realm(config, version, coordinator)`
     fn make_shared(config: RealmConfig, version: Option<VersionId>, coordinator: Arc<RealmCoordinator>) -> RealmRef {
-        let realm = RealmRef(SharedPtr::new(Realm::new(config, version, coordinator))); // Throws
+        #[allow(clippy::arc_with_non_send_sync)] // Only frozen realms are for more than one thread.
+        let realm = RealmRef(Arc::new(Realm::new(config, version, coordinator))); // Throws
         let _ = realm.this.set(realm.downgrade());
         realm
     }
