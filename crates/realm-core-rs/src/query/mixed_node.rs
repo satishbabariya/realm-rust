@@ -40,7 +40,7 @@ pub(crate) unsafe fn mb_construct(this: *mut u8, v: Mixed, column: i64) {
         let g = CtorGuard { this, dtor: base_destroy };
         get_ownership(this);
         g.disarm();
-        wr::<i64>(this, PN_COL, column);
+        (*pn(this)).condition_column_key = column;
     }
 }
 /// # Safety

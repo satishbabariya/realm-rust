@@ -71,8 +71,8 @@ pub(crate) unsafe fn sb_construct(this: *mut u8, v: StringData, column: i64) {
         wr::<usize>(this, SB_LEAF_START, 0);
         wr::<usize>(this, SB_LEAF_END, 0);
         wr(this, 0, base_vt());
-        wr::<i64>(this, PN_COL, column);
-        wr(this, PN_DT, 10.0f64);
+        (*pn(this)).condition_column_key = column;
+        (*pn(this)).dt = 10.0f64;
     }
 }
 /// `StringNodeBase(const StringNodeBase&)`
@@ -123,8 +123,8 @@ pub(crate) unsafe fn sb_init(this: *mut u8, will_query_ranges: bool) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         parent_init(this, will_query_ranges);
-        wr::<usize>(this, PN_PROBES, 0);
-        wr::<usize>(this, PN_MATCHES, 0);
+        (*pn(this)).probes = 0;
+        (*pn(this)).matches = 0;
         wr::<usize>(this, SB_END_S, 0);
         wr::<usize>(this, SB_LEAF_START, 0);
         wr::<usize>(this, SB_LEAF_END, 0);
@@ -539,7 +539,7 @@ pub(crate) unsafe fn sc_construct<V: Vt>(this: *mut u8, v: StringData, column: i
         for i in 0..last_char_pos {
             cm[*v.data.add(i) as usize] = jump(last_char_pos, i);
         }
-        wr(this, PN_DT, 50.0f64);
+        (*pn(this)).dt = 50.0f64;
     }
 }
 /// # Safety
@@ -650,7 +650,7 @@ pub(crate) unsafe fn si_construct<V: Vt>(this: *mut u8, v: StringData, column: i
             cm[*up.add(i) as usize] = j;
             cm[*lo.add(i) as usize] = j;
         }
-        wr(this, PN_DT, 75.0f64);
+        (*pn(this)).dt = 75.0f64;
     }
 }
 /// # Safety

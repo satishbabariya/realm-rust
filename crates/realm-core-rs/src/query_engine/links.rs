@@ -85,7 +85,7 @@ const ATTR_COLLECTION_MASK: i64 = ATTR_COLLECTION;
 unsafe fn opposite_table_key(this: *mut u8) -> u32 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let t = const_table_ref_arrow(this.add(PN_TABLE).cast());
+        let t = const_table_ref_arrow((&raw mut (*pn(this)).table).cast());
         let opp = table_get_opposite_table(Table::from_ptr(t), cond_col(this));
         let target = crate::table_ref::table_ref_arrow((&raw const opp).cast());
         rd::<u32>(target, L::Table_m_key)

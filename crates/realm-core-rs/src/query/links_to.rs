@@ -126,8 +126,8 @@ pub(crate) unsafe fn lt_construct(this: *mut u8, col: i64, keys: &CxxVec<8>) {
         wr::<u8>(this, LT_LINKLIST_ENGAGED, 0);
         wr::<usize>(this, LT_LEAF, 0);
         wr(this, 0, base_vt());
-        wr(this, PN_DT, 50.0f64);
-        wr(this, PN_COL, col);
+        (*pn(this)).dt = 50.0f64;
+        (*pn(this)).condition_column_key = col;
     }
 }
 /// # Safety
@@ -184,8 +184,8 @@ pub unsafe extern "C-unwind" fn links_to_node_base_describe(ret: *mut u8, this: 
         let mut links = LocalString::new();
         crate::unicode::std_string_from_bytes(links.ptr(), if n > 1 { b"{" } else { b"" });
         let gl = StringGuard(links.ptr());
-        let g = table_get_parent_group(Table::from_ptr(const_table_ref_arrow(this.add(PN_TABLE).cast())));
-        let opp = table_get_opposite_table(Table::from_ptr(const_table_ref_arrow(this.add(PN_TABLE).cast())), cond_col(this));
+        let g = table_get_parent_group(Table::from_ptr(const_table_ref_arrow((&raw mut (*pn(this)).table).cast())));
+        let opp = table_get_opposite_table(Table::from_ptr(const_table_ref_arrow((&raw mut (*pn(this)).table).cast())), cond_col(this));
         let target = crate::table_ref::table_ref_arrow((&raw const opp).cast());
         let target_key = rd::<u32>(target, L::Table_m_key);
         for i in 0..n {

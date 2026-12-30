@@ -228,14 +228,14 @@ pub unsafe extern "C-unwind" fn parent_node_add_child(this: *mut u8, child: *mut
     unsafe {
         let mut cur = this;
         loop {
-            let c: *mut u8 = rd(cur, PN_CHILD);
+            let c: *mut u8 = (*pn(cur)).child;
             if c.is_null() {
                 break;
             }
             cur = c;
         }
         // m_child = std::move(child): the old m_child is null here.
-        wr(cur, PN_CHILD, *child);
+        (*pn(cur)).child = *child;
         *child = core::ptr::null_mut();
     }
 }
@@ -280,7 +280,7 @@ pub unsafe extern "C-unwind" fn parent_node_describe_expression(ret: *mut u8, th
         let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, *mut u8) -> *mut u8 =
             core::mem::transmute(vfn(this, VS_DESCRIBE));
         f(ret, this, state);
-        let child: *const u8 = rd(this, PN_CHILD);
+        let child: *const u8 = (*pn(this)).child;
         if !child.is_null() {
             let gret = StringGuard(ret);
             let mut c = Str::new();
@@ -310,7 +310,7 @@ pub unsafe extern "C-unwind" fn parent_node_describe_expression(ret: *mut u8, th
 pub unsafe extern "C-unwind" fn parent_node_validate(ret: *mut u8, this: *mut u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let child: *mut u8 = rd(this, PN_CHILD);
+        let child: *mut u8 = (*pn(this)).child;
         if child.is_null() {
             std_string_from_bytes(ret, b"");
         } else {
@@ -409,7 +409,7 @@ pub(crate) unsafe fn has_general_index(this: *const u8) -> bool {
 pub(crate) unsafe fn const_arrow(this: *const u8) -> *const u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        crate::query_expression::const_table_ref_arrow(this.add(PN_TABLE).cast())
+        crate::query_expression::const_table_ref_arrow((&raw mut (*pn(this)).table).cast())
     }
 }
 /// `index_evaluator.init(m_table->get_search_index(col), value)`
@@ -600,8 +600,8 @@ pub(crate) unsafe fn fd_construct<T: FloatLeaf, V: Vt>(this: *mut u8, v: T::F, c
         parent_default_construct(this);
         wr(this, FD_VALUE, v);
         fd_leaf::<T>(this).init();
-        wr(this, PN_COL, col);
-        wr(this, PN_DT, 1.0f64);
+        (*pn(this)).condition_column_key = col;
+        (*pn(this)).dt = 1.0f64;
         wr(this, 0, V::vt());
     }
 }
@@ -790,8 +790,8 @@ pub(crate) unsafe fn bn_construct<V: Vt>(this: *mut u8, v: StringData, col: i64)
         g.disarm();
         bn_leaf(this).init();
         wr(this, 0, V::vt());
-        wr(this, PN_COL, col);
-        wr(this, PN_DT, 100.0f64);
+        (*pn(this)).condition_column_key = col;
+        (*pn(this)).dt = 100.0f64;
     }
 }
 
@@ -879,7 +879,7 @@ pub(crate) unsafe fn bo_init<const EQ: bool>(this: *mut u8, will_query_ranges: b
         parent_init(this, will_query_ranges);
         if EQ && opt_ie_engaged(this.add(BO_IE)) {
             ie_init(this, this.add(BO_IE), mixed_opt_bool(opt_bool(this.add(BO_VALUE))));
-            wr(this, PN_DT, 0.0f64);
+            (*pn(this)).dt = 0.0f64;
         }
     }
 }
@@ -994,7 +994,7 @@ pub(crate) unsafe fn bo_construct<V: Vt>(this: *mut u8, v: Option<bool>, col: i6
         bo_leaf(this).init();
         wr::<u8>(this, BO_IE + IE_SIZE, 0);
         wr(this, 0, V::vt());
-        wr(this, PN_COL, col);
+        (*pn(this)).condition_column_key = col;
     }
 }
 
@@ -1072,7 +1072,7 @@ pub(crate) unsafe fn ts_init<const EQ: bool>(this: *mut u8, will_query_ranges: b
         parent_init(this, will_query_ranges);
         if EQ && opt_ie_engaged(this.add(TS_IE)) {
             ie_init(this, this.add(TS_IE), mixed_timestamp(rd(this, TS_VALUE)));
-            wr(this, PN_DT, 0.0f64);
+            (*pn(this)).dt = 0.0f64;
         }
     }
 }
@@ -1189,8 +1189,8 @@ pub(crate) unsafe fn ts_construct<V: Vt>(this: *mut u8, v: Timestamp, col: i64) 
         parent_default_construct(this);
         wr(this, TS_VALUE, v);
         ts_leaf(this).init();
-        wr(this, PN_COL, col);
-        wr(this, PN_DT, 2.0f64);
+        (*pn(this)).condition_column_key = col;
+        (*pn(this)).dt = 2.0f64;
         wr::<u8>(this, TS_IE + IE_SIZE, 0);
         wr(this, 0, V::vt());
     }
@@ -1259,7 +1259,7 @@ pub unsafe extern "C-unwind" fn dn_init(this: *mut u8, will_query_ranges: u32) {
         // GCC leaves the upper bits of narrow argument registers undefined.
         let will_query_ranges: bool = will_query_ranges as u8 != 0;
         parent_init(this, will_query_ranges);
-        wr(this, PN_DD, 100.0f64);
+        (*pn(this)).dd = 100.0f64;
     }
 }
 /// # Safety
@@ -1318,7 +1318,7 @@ pub(crate) unsafe fn dn_construct<V: Vt>(this: *mut u8, v: Decimal128, col: i64)
         parent_default_construct(this);
         wr(this, DN_VALUE, v);
         dn_leaf(this).init();
-        wr(this, PN_COL, col);
+        (*pn(this)).condition_column_key = col;
         wr(this, 0, V::vt());
     }
 }
@@ -1480,7 +1480,7 @@ pub(crate) unsafe fn fb_base_init(this: *mut u8, will_query_ranges: bool) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         parent_init(this, will_query_ranges);
-        wr(this, PN_DD, 100.0f64);
+        (*pn(this)).dd = 100.0f64;
     }
 }
 /// # Safety
@@ -1586,7 +1586,7 @@ pub(crate) unsafe fn fb_construct<T: FixedLeaf<N>, V: Vt, const N: usize, const 
         wr(this, FB_VALUE, v.unwrap_or(Fixed([0; N])));
         fb_leaf::<T, N>(this).init();
         wr::<u8>(this, FB_VALUE_IS_NULL, v.is_none() as u8);
-        wr(this, PN_COL, col);
+        (*pn(this)).condition_column_key = col;
         if EQ {
             wr::<OptFixed<N>>(this, T::OPT_VALUE, OptFixed::none());
             wr::<u8>(this, T::IE + IE_SIZE, 0);
@@ -1645,7 +1645,7 @@ pub(crate) unsafe fn fb_eq_init<T: FixedLeaf<N>, const N: usize>(this: *mut u8, 
                 mixed_null()
             };
             ie_init(this, this.add(T::IE), m);
-            wr(this, PN_DT, 0.0f64);
+            (*pn(this)).dt = 0.0f64;
         }
     }
 }
@@ -2081,7 +2081,7 @@ pub(crate) unsafe fn in_base_init(this: *mut u8, will_query_ranges: bool) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         parent_init(this, will_query_ranges);
-        wr(this, PN_DT, 0.25f64);
+        (*pn(this)).dt = 0.25f64;
     }
 }
 /// `IntegerNodeBase::describe`: `col + " " + describe_condition() + " " + print_value(m_value)`.
@@ -2112,7 +2112,7 @@ pub(crate) unsafe fn in_find_first_local<T: IntLeaf, C: Cond>(this: *mut u8, sta
 pub(crate) unsafe fn in_find_all_local<T: IntLeaf, C: Cond>(this: *mut u8, start: usize, end: usize) -> usize {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        T::find::<C>(in_leaf::<T>(this).ptr(), in_value::<T>(this), start, end, rd(this, PN_STATE));
+        T::find::<C>(in_leaf::<T>(this).ptr(), in_value::<T>(this), start, end, (*pn(this)).state);
         end
     }
 }
@@ -2163,7 +2163,7 @@ pub(crate) unsafe fn in_construct<T: IntLeaf, V: Vt, const EQ: bool>(this: *mut 
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         parent_default_construct(this);
-        wr(this, PN_COL, col);
+        (*pn(this)).condition_column_key = col;
         wr(this, T::VALUE, v);
         in_leaf::<T>(this).init();
         if EQ {
@@ -2221,7 +2221,7 @@ pub(crate) unsafe fn in_eq_init<T: IntLeaf>(this: *mut u8, will_query_ranges: bo
             let index = table_get_search_index(Table::from_ptr(const_arrow(this)), cond_col(this));
             opt_ie_assign_default(this.add(T::IE));
             index_evaluator_init(this.add(T::IE), index, T::mixed(in_value::<T>(this)));
-            wr(this, PN_DT, 0.0f64);
+            (*pn(this)).dt = 0.0f64;
         }
     }
 }
@@ -2313,7 +2313,7 @@ pub(crate) unsafe fn in_eq_find_all_local<T: IntLeaf>(this: *mut u8, start: usiz
         if rd::<usize>(this, T::NB_NEEDLES) != 0 {
             let set = in_needles::<T>(this);
             let leaf = in_leaf::<T>(this).ptr();
-            let st: *mut u8 = rd(this, PN_STATE);
+            let st: *mut u8 = (*pn(this)).state;
             for i in start..end {
                 if haystack_hit(set, &T::key(leaf, i)) {
                     state_match(st, i);
@@ -2514,7 +2514,7 @@ pub(crate) unsafe fn bt_init(this: *mut u8, will_query_ranges: bool) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         parent_init(this, will_query_ranges);
-        wr(this, PN_DT, 0.25f64);
+        (*pn(this)).dt = 0.25f64;
     }
 }
 /// # Safety
@@ -2589,7 +2589,7 @@ pub(crate) unsafe fn bt_construct<T: BetweenLeaf, V: Vt>(this: *mut u8, from: T:
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         parent_default_construct(this);
-        wr(this, PN_COL, col);
+        (*pn(this)).condition_column_key = col;
         wr(this, T::FROM, from);
         wr(this, T::TO, to);
         bt_leaf::<T>(this).init();

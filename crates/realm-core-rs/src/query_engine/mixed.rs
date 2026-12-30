@@ -167,7 +167,7 @@ pub(crate) unsafe fn base_init(this: *mut u8, will_query_ranges: bool) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         parent_init(this, will_query_ranges);
-        wr::<f64>(this, PN_DD, 100.0);
+        (*pn(this)).dd = 100.0;
     }
 }
 
@@ -225,12 +225,12 @@ pub unsafe extern "C-unwind" fn mixed_node_equal_init(this: *mut u8, will_query_
         base_init(this, will_query_ranges);
         let ie = this.add(EQ_IE);
         if opt_ie_engaged(ie) {
-            let t = const_table_ref_arrow(this.add(PN_TABLE).cast());
+            let t = const_table_ref_arrow((&raw mut (*pn(this)).table).cast());
             let index = table_get_search_index(Table::from_ptr(t), cond_col(this));
             index_evaluator_init(ie, index, *value(this));
-            wr::<f64>(this, PN_DT, 0.0);
+            (*pn(this)).dt = 0.0;
         } else {
-            wr::<f64>(this, PN_DT, 10.0);
+            (*pn(this)).dt = 10.0;
         }
     }
 }
@@ -416,7 +416,7 @@ pub unsafe extern "C-unwind" fn mixed_node_equal_ins_init(this: *mut u8, will_qu
         }
         let ie = this.add(EI_IE);
         if opt_ie_engaged(ie) {
-            let t = const_table_ref_arrow(this.add(PN_TABLE).cast());
+            let t = const_table_ref_arrow((&raw mut (*pn(this)).table).cast());
             let index = table_get_search_index(Table::from_ptr(t), cond_col(this));
             if !val_as_string.data.is_null() {
                 let m = matches(this);
@@ -441,9 +441,9 @@ pub unsafe extern "C-unwind" fn mixed_node_equal_ins_init(this: *mut u8, will_qu
             } else {
                 index_evaluator_init(ie, index, v);
             }
-            wr::<f64>(this, PN_DT, 0.0);
+            (*pn(this)).dt = 0.0;
         } else {
-            wr::<f64>(this, PN_DT, 10.0);
+            (*pn(this)).dt = 10.0;
             if !val_as_string.data.is_null() {
                 let sv = StringDataV { data: val_as_string.data, size: val_as_string.size };
                 let mut upper = [0u64; 5];
@@ -473,7 +473,7 @@ pub unsafe extern "C-unwind" fn mixed_node_equal_ins_init(this: *mut u8, will_qu
 unsafe fn types_comparable_with_value(this: *mut u8, key: i64) -> bool {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let t = const_table_ref_arrow(this.add(PN_TABLE).cast());
+        let t = const_table_ref_arrow((&raw mut (*pn(this)).table).cast());
         let obj = Table::from_ptr(t).clusters.get(key);
         let mut to_check = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
         crate::serializer::obj_get_any(&mut to_check, (&raw const obj).cast(), cond_col(this));

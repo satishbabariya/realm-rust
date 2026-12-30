@@ -50,20 +50,53 @@ use crate::terminate::terminate as util_terminate;
 pub(crate) const NPOS: usize = usize::MAX;
 
 // ParentNode
-pub(crate) const PN_CHILD: usize = L::ParentNode_m_child;
-pub(crate) const PN_CHILDREN: usize = L::ParentNode_m_children;
-pub(crate) const PN_COL: usize = L::ParentNode_m_condition_column_key;
-pub(crate) const PN_DD: usize = L::ParentNode_m_dD;
-pub(crate) const PN_DT: usize = L::ParentNode_m_dT;
-pub(crate) const PN_PROBES: usize = L::ParentNode_m_probes;
-pub(crate) const PN_MATCHES: usize = L::ParentNode_m_matches;
-pub(crate) const PN_TABLE: usize = L::ParentNode_m_table;
-pub(crate) const PN_CLUSTER: usize = L::ParentNode_m_cluster;
-pub(crate) const PN_STATE: usize = L::ParentNode_m_state;
-pub(crate) const PN_SIZE: usize = L::ParentNode_SIZE;
-const _: () = assert!(PN_CHILD == 8 && PN_CHILDREN == 16 && PN_COL == 40 && PN_DD == 48 && PN_DT == 56);
-const _: () = assert!(PN_PROBES == 64 && PN_MATCHES == 72 && PN_TABLE == 80 && PN_CLUSTER == 96);
-const _: () = assert!(PN_STATE == 104 && PN_SIZE == 112);
+/// `realm::ParentNode`, the base of every query node, laid out as GCC lays out the class.
+#[repr(C)]
+pub(crate) struct ParentNode {
+    /// The vtable pointer.
+    pub(crate) vptr: *const u8,
+    /// `std::unique_ptr<ParentNode> m_child`
+    pub(crate) child: *mut u8,
+    /// `std::vector<ParentNode*> m_children`
+    pub(crate) children: CxxVec<8>,
+    /// `ColKey m_condition_column_key`
+    pub(crate) condition_column_key: i64,
+    /// `double m_dD`: the average distance between local matches.
+    pub(crate) dd: f64,
+    /// `double m_dT`: the cost of testing the next row.
+    pub(crate) dt: f64,
+    /// `size_t m_probes`
+    pub(crate) probes: usize,
+    /// `size_t m_matches`
+    pub(crate) matches: usize,
+    /// `ConstTableRef m_table`
+    pub(crate) table: TableRef,
+    /// `const Cluster* m_cluster`
+    pub(crate) cluster: *const u8,
+    /// `QueryStateBase* m_state`
+    pub(crate) state: *mut u8,
+}
+pub(crate) const PN_SIZE: usize = core::mem::size_of::<ParentNode>();
+const _: () = {
+    use core::mem::offset_of;
+    assert!(offset_of!(ParentNode, child) == L::ParentNode_m_child);
+    assert!(offset_of!(ParentNode, children) == L::ParentNode_m_children);
+    assert!(offset_of!(ParentNode, condition_column_key) == L::ParentNode_m_condition_column_key);
+    assert!(offset_of!(ParentNode, dd) == L::ParentNode_m_dD);
+    assert!(offset_of!(ParentNode, dt) == L::ParentNode_m_dT);
+    assert!(offset_of!(ParentNode, probes) == L::ParentNode_m_probes);
+    assert!(offset_of!(ParentNode, matches) == L::ParentNode_m_matches);
+    assert!(offset_of!(ParentNode, table) == L::ParentNode_m_table);
+    assert!(offset_of!(ParentNode, cluster) == L::ParentNode_m_cluster);
+    assert!(offset_of!(ParentNode, state) == L::ParentNode_m_state);
+    assert!(PN_SIZE == L::ParentNode_SIZE && PN_SIZE == 112 && core::mem::align_of::<ParentNode>() == 8);
+};
+
+/// A `ParentNode*` (or a pointer to any node class) as a pointer to the base's typed fields.
+#[inline]
+pub(crate) fn pn(p: *const u8) -> *mut ParentNode {
+    p.cast_mut().cast()
+}
 
 // Virtual slots (byte offsets from the vptr).
 pub(crate) const VS_HAS_SEARCH_INDEX: usize = L::ParentNode_has_search_index_VSLOT;
@@ -184,7 +217,7 @@ const _: () = assert!(core::mem::size_of::<TableRef>() == L::ConstTableRef_SIZE)
 pub(crate) unsafe fn table_ref(node: *const u8) -> TableRef {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        rd(node, PN_TABLE)
+        (*pn(node)).table
     }
 }
 /// `m_table.unchecked_ptr()`
@@ -196,7 +229,7 @@ pub(crate) unsafe fn table_ref(node: *const u8) -> TableRef {
 pub(crate) unsafe fn table_ptr(node: *const u8) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        rd(node, PN_TABLE)
+        (*pn(node)).table.table
     }
 }
 /// # Safety
@@ -206,7 +239,7 @@ pub(crate) unsafe fn table_ptr(node: *const u8) -> *mut u8 {
 pub(crate) unsafe fn cond_col(node: *const u8) -> i64 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        rd(node, PN_COL)
+        (*pn(node)).condition_column_key
     }
 }
 /// # Safety
@@ -216,7 +249,7 @@ pub(crate) unsafe fn cond_col(node: *const u8) -> i64 {
 pub(crate) unsafe fn cluster_of(node: *const u8) -> *const u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        rd(node, PN_CLUSTER)
+        (*pn(node)).cluster
     }
 }
 /// `Table::get_alloc()`: `m_alloc` is a `WrappedAllocator` embedded at the
@@ -367,8 +400,8 @@ pub(crate) unsafe fn set_table(node: *mut u8, table: TableRef) {
         if cur.table == table.table {
             return;
         }
-        wr(node, PN_TABLE, table);
-        let child: *mut u8 = rd(node, PN_CHILD);
+        (*pn(node)).table = table;
+        let child: *mut u8 = (*pn(node)).child;
         if !child.is_null() {
             set_table(child, table);
         }
@@ -385,8 +418,8 @@ pub(crate) unsafe fn set_table(node: *mut u8, table: TableRef) {
 pub(crate) unsafe fn set_cluster(node: *mut u8, cluster: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        wr(node, PN_CLUSTER, cluster);
-        let child: *mut u8 = rd(node, PN_CHILD);
+        (*pn(node)).cluster = cluster;
+        let child: *mut u8 = (*pn(node)).child;
         if !child.is_null() {
             set_cluster(child, cluster);
         }
@@ -403,8 +436,8 @@ pub(crate) unsafe fn set_cluster(node: *mut u8, cluster: *const u8) {
 pub(crate) unsafe fn parent_init(node: *mut u8, will_query_ranges: bool) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        wr(node, PN_DD, 100.0f64);
-        let child: *mut u8 = rd(node, PN_CHILD);
+        (*pn(node)).dd = 100.0f64;
+        let child: *mut u8 = (*pn(node)).child;
         if !child.is_null() {
             v_init(child, will_query_ranges);
         }
@@ -420,12 +453,12 @@ pub(crate) unsafe fn parent_init(node: *mut u8, will_query_ranges: bool) {
 pub(crate) unsafe fn gather_children(node: *mut u8, v: &mut CxxVec<8>) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let children = node.add(PN_CHILDREN) as *mut CxxVec<8>;
+        let children = &raw mut (*pn(node)).children;
         // m_children.clear();
         (*children).end = (*children).begin;
         let i = v.len();
         v.push(&(node as usize).to_ne_bytes());
-        let child: *mut u8 = rd(node, PN_CHILD);
+        let child: *mut u8 = (*pn(node)).child;
         if !child.is_null() {
             gather_children(child, v);
         }
@@ -745,20 +778,20 @@ pub(crate) unsafe fn parent_copy_construct(this: *mut u8, from: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         wr(this, 0, parent_vptr());
-        wr::<*mut u8>(this, PN_CHILD, core::ptr::null_mut());
-        let child: *const u8 = rd(from, PN_CHILD);
+        (*pn(this)).child = core::ptr::null_mut();
+        let child: *const u8 = (*pn(from)).child;
         if !child.is_null() {
-            wr(this, PN_CHILD, v_clone(child));
+            (*pn(this)).child = v_clone(child);
         }
-        wr(this, PN_CHILDREN, CxxVec::<8>::new());
-        wr::<i64>(this, PN_COL, rd(from, PN_COL));
-        wr::<f64>(this, PN_DD, rd(from, PN_DD));
-        wr::<f64>(this, PN_DT, rd(from, PN_DT));
-        wr::<usize>(this, PN_PROBES, rd(from, PN_PROBES));
-        wr::<usize>(this, PN_MATCHES, rd(from, PN_MATCHES));
-        wr::<TableRef>(this, PN_TABLE, rd(from, PN_TABLE));
-        wr::<usize>(this, PN_CLUSTER, 0);
-        wr::<usize>(this, PN_STATE, 0);
+        (*pn(this)).children = CxxVec::<8>::new();
+        (*pn(this)).condition_column_key = (*pn(from)).condition_column_key;
+        (*pn(this)).dd = (*pn(from)).dd;
+        (*pn(this)).dt = (*pn(from)).dt;
+        (*pn(this)).probes = (*pn(from)).probes;
+        (*pn(this)).matches = (*pn(from)).matches;
+        (*pn(this)).table = (*pn(from)).table;
+        (*pn(this)).cluster = core::ptr::null();
+        (*pn(this)).state = core::ptr::null_mut();
     }
 }
 
@@ -772,8 +805,8 @@ pub(crate) unsafe fn parent_default_construct(this: *mut u8) {
     unsafe {
         core::ptr::write_bytes(this, 0, PN_SIZE);
         wr(this, 0, parent_vptr());
-        wr::<i64>(this, PN_COL, L::ColKey_null_value);
-        wr(this, PN_DT, 1.0f64);
+        (*pn(this)).condition_column_key = L::ColKey_null_value;
+        (*pn(this)).dt = 1.0f64;
     }
 }
 
@@ -787,8 +820,8 @@ pub(crate) unsafe fn parent_destroy(this: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         wr(this, 0, parent_vptr());
-        (*(this.add(PN_CHILDREN) as *mut CxxVec<8>)).free_storage();
-        let child: *mut u8 = rd(this, PN_CHILD);
+        (*pn(this)).children.free_storage();
+        let child: *mut u8 = (*pn(this)).child;
         if !child.is_null() {
             v_delete(child);
         }
@@ -844,7 +877,7 @@ pub unsafe extern "C-unwind" fn parent_node_c1(this: *mut u8, from: *const u8) {
 pub unsafe extern "C-unwind" fn parent_node_find_first(this: *mut u8, mut start: usize, end: usize) -> usize {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let children = &*(this.add(PN_CHILDREN) as *const CxxVec<8>);
+        let children = &(*pn(this)).children;
         let sz = children.len();
         let mut current_cond = 0usize;
         let mut nb_cond_to_test = sz;
@@ -909,11 +942,11 @@ pub unsafe extern "C-unwind" fn parent_node_aggregate_local(
 ) -> usize {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        wr(this, PN_STATE, st);
+        (*pn(this)).state = st;
         wr(st, L::QueryStateBase_m_source_column, source_column);
         let mut local_matches = 0usize;
 
-        let children = &*(this.add(PN_CHILDREN) as *const CxxVec<8>);
+        let children = &(*pn(this)).children;
         if children.len() == 1 {
             // The virtual find_all_local: IntegerNode<Equal> with needles and
             // the integer nodes override it.
@@ -925,19 +958,19 @@ pub unsafe extern "C-unwind" fn parent_node_aggregate_local(
         let mut r = start.wrapping_sub(1);
         loop {
             if local_matches == local_limit {
-                wr(this, PN_DD, r.wrapping_sub(start) as f64 / (local_matches as f64 + 1.1));
+                (*pn(this)).dd = r.wrapping_sub(start) as f64 / (local_matches as f64 + 1.1);
                 return r.wrapping_add(1);
             }
             let pos = r.wrapping_add(1);
             r = v_find_first_local(this, pos, end);
             if r == NPOS {
-                wr(this, PN_DD, pos.wrapping_sub(start) as f64 / (local_matches as f64 + 1.1));
+                (*pn(this)).dd = pos.wrapping_sub(start) as f64 / (local_matches as f64 + 1.1);
                 return end;
             }
             local_matches += 1;
 
             let mut m = r;
-            let children = &*(this.add(PN_CHILDREN) as *const CxxVec<8>);
+            let children = &(*pn(this)).children;
             for c in 1..children.len() {
                 let child: *mut u8 = rd(children.begin, c * 8);
                 m = v_find_first_local(child, r, r + 1);
@@ -980,7 +1013,7 @@ pub unsafe extern "C-unwind" fn parent_node_find_all_local(this: *mut u8, mut st
         while start < end {
             start = v_find_first_local(this, start, end);
             if start != NPOS {
-                let st: *mut u8 = rd(this, PN_STATE);
+                let st: *mut u8 = (*pn(this)).state;
                 if !state_match(st, start) {
                     return NPOS;
                 }
@@ -1797,7 +1830,7 @@ unsafe fn expression_node_construct(this: *mut u8, expression_slot: *mut *mut u8
         wr(this, 0, expression_node_vptr());
         wr(this, EXPR, *expression_slot);
         *expression_slot = core::ptr::null_mut();
-        wr(this, PN_DT, 50.0f64);
+        (*pn(this)).dt = 50.0f64;
     }
 }
 
@@ -1912,7 +1945,7 @@ pub unsafe extern "C-unwind" fn expression_node_init(this: *mut u8, will_query_r
         parent_init(this, will_query_ranges);
         let e = expression(this);
         let f: unsafe extern "C-unwind" fn(*mut u8) -> f64 = core::mem::transmute(vfn(e, L::Expression_init_VSLOT));
-        wr(this, PN_DT, f(e));
+        (*pn(this)).dt = f(e);
     }
 }
 

@@ -14,7 +14,7 @@
 use super::inline::{rd, vdtor, vec_free, wr};
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new};
-use crate::query_engine::{parent_default_construct, set_table as node_set_table, v_clone, v_delete, CxxVec, HeapGuard, TableRef, PN_CHILDREN, PN_DT};
+use crate::query_engine::{parent_default_construct, set_table as node_set_table, v_clone, v_delete, CxxVec, HeapGuard, TableRef, pn};
 use crate::table_ref::TableRefRepr;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::libstdcxx::StdString;
@@ -1309,7 +1309,7 @@ unsafe fn new_not_node(condition: *mut u8) -> *mut u8 {
     unsafe {
         let p = operator_new(NOT_SIZE);
         parent_default_construct(p);
-        wr(p, PN_DT, 50.0f64);
+        (*pn(p)).dt = 50.0f64;
         wr(p, NOT_CONDITION, condition);
         wr(p, 0, crate::query_engine::rtti::not_node_vptr());
         p
@@ -1473,12 +1473,6 @@ pub unsafe extern "C-unwind" fn query_get_ordering(ret: *mut *mut u8, q: *mut u8
         ret
     }
 }
-
-// The by-value `std::vector<QueryGroup>` copy in `TableView` and elsewhere is
-// reached through the copy constructor above; children of `ParentNode` are
-// reached through `PN_CHILDREN` by the execution code.
-#[allow(dead_code)]
-const _PN_CHILDREN: usize = PN_CHILDREN;
 
 /// `void Query::create()` (exported for out-of-line callers)
 #[export_name = "_ZN5realm5Query6createEv"]

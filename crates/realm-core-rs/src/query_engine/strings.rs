@@ -623,8 +623,8 @@ unsafe fn equal_base_construct(this: *mut u8, v: StringData, column: i64) {
         wr::<usize>(this, SB_END_S, 0);
         wr::<usize>(this, SB_LEAF_START, 0);
         wr::<usize>(this, SB_LEAF_END, 0);
-        wr::<i64>(this, PN_COL, column);
-        wr(this, PN_DT, 10.0f64);
+        (*pn(this)).condition_column_key = column;
+        (*pn(this)).dt = 10.0f64;
         wr::<u8>(ie(this), IE_SIZE, 0);
         wr(this, 0, string_node_equal_base_vptr());
     }
@@ -721,8 +721,8 @@ pub unsafe extern "C-unwind" fn string_node_equal_base_init(this: *mut u8, will_
         let will_query_ranges: bool = will_query_ranges as u8 != 0;
         // StringNodeBase::init
         parent_init(this, will_query_ranges);
-        wr::<usize>(this, PN_PROBES, 0);
-        wr::<usize>(this, PN_MATCHES, 0);
+        (*pn(this)).probes = 0;
+        (*pn(this)).matches = 0;
         wr::<usize>(this, SB_END_S, 0);
         wr::<usize>(this, SB_LEAF_START, 0);
         wr::<usize>(this, SB_LEAF_END, 0);
@@ -735,7 +735,7 @@ pub unsafe extern "C-unwind" fn string_node_equal_base_init(this: *mut u8, will_
         } else {
             10.0
         };
-        wr::<f64>(this, PN_DT, dt);
+        (*pn(this)).dt = dt;
         if uses_index {
             opt_ie_assign_default(ie(this));
             let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(this, VS_SEARCH_INDEX_INIT));
@@ -1150,7 +1150,7 @@ pub unsafe extern "C-unwind" fn string_node_equal_describe(ret: *mut u8, this: *
             n = Needles::next(n);
         }
         let mut col_descr = LocalString::new();
-        crate::serializer::describe_column(col_descr.ptr(), state, rd(this, PN_TABLE), cond_col(this));
+        crate::serializer::describe_column(col_descr.ptr(), state, (*pn(this)).table, cond_col(this));
         let _cg = StringGuard(col_descr.ptr());
         let args = [Printable::std_string(col_descr.ptr()), Printable::std_string(list_contents.ptr())];
         util_format(ret, c"%1 IN {%2}", &args);
@@ -1309,7 +1309,7 @@ pub(crate) unsafe fn search_index_find_all(index: *mut u8, result: *mut CxxVec<8
 pub unsafe extern "C-unwind" fn string_node_equal_ins_search_index_init(this: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let t = const_table_ref_arrow(this.add(PN_TABLE).cast());
+        let t = const_table_ref_arrow((&raw mut (*pn(this)).table).cast());
         let index = table_get_search_index(Table::from_ptr(t), cond_col(this));
         let matches = this.add(EI_INDEX_MATCHES) as *mut CxxVec<8>;
         (*matches).end = (*matches).begin;

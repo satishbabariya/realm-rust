@@ -15,7 +15,7 @@ use crate::array_mixed::Mixed;
 use crate::cluster_tree::Step;
 use crate::db::{logger_log, logger_log_cat, p_bytes, p_int, p_string, p_uint, would_log, LEVEL_DEBUG, Printable};
 use crate::obj::{self, Obj};
-use crate::query_engine::{gather_children, set_cluster, v_collect_dependencies, v_describe_expression, CxxVec, LocalVec, NPOS, PN_CHILD, PN_CHILDREN, PN_DD, PN_DT};
+use crate::query_engine::{gather_children, set_cluster, v_collect_dependencies, v_describe_expression, CxxVec, LocalVec, NPOS, pn};
 use crate::serializer::{s_append, s_assign, s_bytes, s_len, s_move_assign, s_prepend};
 use crate::table::aggregates::{self as agg, AggLeaf, Extreme};
 use crate::types::OptMixed;
@@ -112,7 +112,7 @@ impl Drop for RetString {
 unsafe fn children(pn: *mut u8) -> *mut CxxVec<8> {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        pn.add(PN_CHILDREN) as *mut CxxVec<8>
+        &raw mut (*crate::query_engine::pn(pn)).children
     }
 }
 #[inline]
@@ -132,7 +132,7 @@ unsafe fn child(pn: *mut u8, i: usize) -> *mut u8 {
 unsafe fn cost(n: *const u8) -> f64 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        512.0 / rd::<f64>(n, PN_DD) + rd::<f64>(n, PN_DT)
+        512.0 / (*pn(n)).dd + (*pn(n)).dt
     }
 }
 /// # Safety
@@ -394,7 +394,7 @@ pub unsafe extern "C-unwind" fn aggregate_internal(q: *const u8, pn: *mut u8, st
             while c < (*children(pn)).len() && start < end {
                 if c != best {
                     let ch = child(pn, c);
-                    let dt = rd::<f64>(ch, PN_DT);
+                    let dt = (*crate::query_engine::pn(ch)).dt;
                     if dt < current_cost {
                         let max_d = if dt == 0.0 { end - start } else { BESTDIST };
                         let td = if dt == 0.0 {
@@ -1177,7 +1177,7 @@ unsafe fn get_link_dependencies(mut node: *const u8, tables: *mut u8) {
     unsafe {
         while !node.is_null() {
             v_collect_dependencies(node, tables);
-            node = rd(node, PN_CHILD);
+            node = (*pn(node)).child;
         }
     }
 }
