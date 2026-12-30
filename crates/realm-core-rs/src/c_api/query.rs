@@ -1,77 +1,50 @@
-//! `object-store/c_api/query.cpp`: parsing queries for the C API
-//! (`realm_query_*`) and the `realm_results_*` entry points.
+//! `object-store/c_api/query.cpp`: the `realm_query_*` and `realm_results_*` functions.
 //!
-//! The handle classes `realm_query` and `realm_results` (and `WrapC`'s own
-//! vtable and destructors, which only this object emitted) live in
-//! `handles.rs` with the other handles.
-//!
-//! Query arguments reach the parser through `QueryArgumentsAdapter`, a
-//! local `query_parser::Arguments` subclass over the caller's
-//! `realm_query_arg_t` array; its vtable, typeinfo and slot functions are
-//! private to this module, as they are local to query.o in the oracle.
-//!
-//! Every entry point keeps the oracle's order of allocations: a
-//! `new realm_query_t{...}` / `new realm_results{...}` allocates the handle
-//! before its by-value arguments are built (except where the argument is a
-//! named local built earlier), and by-value arguments are destroyed after
-//! the handle is constructed, in reverse order of construction.
+//! The arguments of a query reach the parser through `QueryArgumentsAdapter`, a `query_parser::Arguments` for the
+//! array of the user.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::error_codes::code;
-use crate::throw::{Class, throw_foreign, throw_format};
+use core::cell::{LazyCell, RefCell};
+use core::ffi::{c_char, CStr};
+use core::mem::{offset_of, size_of, ManuallyDrop, MaybeUninit};
+use core::ptr::null;
+
+use super::collection::{put, throw_tsr_mismatch, CollectionHandle};
 use super::conversion::{from_capi, to_capi, RealmValue, RLM_TYPE_LINK, RLM_TYPE_NULL};
 use super::conversion::{
     RLM_TYPE_BINARY, RLM_TYPE_BOOL, RLM_TYPE_DECIMAL128, RLM_TYPE_DICTIONARY, RLM_TYPE_DOUBLE, RLM_TYPE_FLOAT,
     RLM_TYPE_INT, RLM_TYPE_LIST, RLM_TYPE_OBJECT_ID, RLM_TYPE_STRING, RLM_TYPE_TIMESTAMP, RLM_TYPE_UUID,
 };
-use super::handles::{
-    query_handle_init, query_of, results_of, new_results_handle, NewHandle, QueryHandle, ResultsHandle, StackResults,
-};
-use super::collection::{throw_tsr_mismatch, CollectionHandle};
-use super::handle::Handle;
-use super::handles::{Ptr, RealmHandle, WrapC};
+use super::handle::{AnyHandle, Content, Handle};
+use super::handles::{QueryContent, QueryHandle, RealmHandle, ResultsHandle};
 use super::object::ObjectHandle;
 use super::wrap_err;
 use crate::abi::decimal::Decimal128;
-use crate::abi::layout as L;
 use crate::array_string_short::StringData;
 use crate::array_timestamp::Timestamp;
 use crate::collection_parent::M;
-use crate::cxx::operator_new;
-use crate::db::{p_uint, sp_add_ref, sp_add_ref_lock, sp_weak_add_ref, sp_weak_release, LocalString, SharedPtr};
-use crate::cxx::with_string;
-use crate::query::inline::rd;
-use core::cell::LazyCell;
-use crate::obj::{Obj, ObjLink};
+use crate::cxx::{operator_new, with_string};
+use crate::db::p_uint;
+use crate::error_codes::code;
+use crate::obj::{get_backlink_view, ObjLink, NULL_KEY};
 use crate::object_store::collection::{Accessor, Collection, Dictionary, List, Set};
-use crate::object_store::results::{
-    ordering_default, results_apply_ordering, results_average, results_clear, results_filter, results_freeze,
-    results_get_any, results_get_nested, results_get_obj, results_get_query, results_get_table,
-    results_index_of_mixed, results_index_of_obj, results_is_valid, results_limit, results_max, results_min,
-    results_move_c1, results_query_c1, results_size, results_snapshot, results_sum, results_table_view_c1, OptMixed,
-};
 use crate::object_store::object_schema::PropertyType;
-use crate::object_store::shared_realm::{Realm, RealmRef};
+use crate::object_store::results::{results_table_view_c1, ResultsBox};
+use crate::object_store::shared_realm::{Realm, RealmRef, WeakRealmRef};
 use crate::object_store::thread_safe_reference::ResultsReference;
 use crate::parser::driver::{arguments_verify_ndx, table_query_args, table_query_vec};
 use crate::parser::keypath_mapping::{kpm_add_mapping, kpm_add_table_mapping, kpm_destroy, kpm_init, KPM_SIZE};
-use crate::table_view::table_view_d1;
-use crate::query::q::{
-    ordering_bind, ordering_unbind, query_and_query, query_copy_c1, query_d1, query_get_ordering, query_move_c1,
-    query_set_ordering,
-};
 use crate::query::q_build::{ObjectIdArg, UuidArg};
-use crate::query::q_exec::{count_ordering, find, get_description};
+use crate::query::query_box::{QueryBox, SharedOrdering};
 use crate::query_engine::CxxVec;
-use crate::serializer::{s_append, s_bytes, s_cap, s_len, s_move_assign, s_move_construct, s_prepend, s_ptr};
 use crate::sort_descriptor::DescriptorOrdering;
-use crate::table_ref::{const_table_ref_arrow, TableRefRepr};
-use crate::unicode::std_string_from_bytes;
-use core::ffi::{c_char, CStr};
-use core::mem::{offset_of, size_of};
-use core::ptr::null_mut;
+use crate::table::Table;
+use crate::table_ref::const_table_ref_arrow;
+use crate::table_view::TableView;
+use crate::throw::{throw, throw_foreign, throw_format, Class};
+use crate::types::{Mixed, TableRef};
 
 const QUERY_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/query.cpp\0");
 /// `REALM_TERMINATE` in `type_for_argument` and `REALM_ASSERT_RELEASE` in
@@ -79,18 +52,8 @@ const QUERY_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api
 const LINE_TYPE_FOR_ARGUMENT: i64 = 146;
 const LINE_FIND_ALL: i64 = 305;
 
-/// `realm_t`: `WrapC`, then its `shared_ptr<Realm>`.
-const REALM_SP: usize = 0x10;
-/// `Results::m_realm`.
-const RESULTS_REALM: usize = 0x00;
 /// `std::vector<Mixed>::max_size()`.
 const MIXED_VEC_MAX: usize = isize::MAX as usize / size_of::<M>();
-
-const QUERY_WORDS: usize = L::Query_SIZE / 8;
-const ORDERING_WORDS: usize = size_of::<DescriptorOrdering>() / 8;
-const _: () = assert!(core::mem::align_of::<DescriptorOrdering>() == 8);
-const TABLE_VIEW_WORDS: usize = core::mem::size_of::<crate::table_view::TableView>() / 8;
-const KPM_WORDS: usize = KPM_SIZE / 8;
 
 extern "C" {
     static realm_rs_capi_query_args_vt: [*const u8; 22];
@@ -98,147 +61,41 @@ extern "C" {
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
 }
 
-// ---------------------------------------------------------------------------
-// Stack objects
-// ---------------------------------------------------------------------------
-
-/// A C++ object in local storage, destroyed in place at scope exit (or by
-/// `destroy`) once `built` has recorded its destructor. It is never moved
-/// while live: Rust only moves it if it is passed or returned by value,
-/// which this module never does.
-#[repr(C, align(8))]
-struct Local<const W: usize> {
-    buf: [u64; W],
-    dtor: Option<unsafe fn(*mut u8)>,
-}
-impl<const W: usize> Local<W> {
-    fn new() -> Self {
-        Local { buf: [0; W], dtor: None }
-    }
-    fn p(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr().cast()
-    }
-    /// An object now lives in the storage; `d` destroys it.
-    fn built(&mut self, d: unsafe fn(*mut u8)) {
-        self.dtor = Some(d);
-    }
-    fn destroy(&mut self) {
-        if let Some(d) = self.dtor.take() {
-            // SAFETY: `built` recorded that `d`'s object lives in `buf`.
-            unsafe { d(self.p()) }
-        }
-    }
-}
-impl<const W: usize> Drop for Local<W> {
-    fn drop(&mut self) {
-        self.destroy()
-    }
-}
-
-/// # Safety
-/// `p` is a live `Query`.
-unsafe fn d_query(p: *mut u8) {
-    // SAFETY: caller contract.
-    unsafe { query_d1(p) }
-}
-/// # Safety
-/// `p` is a live `DescriptorOrdering`.
-unsafe fn d_ordering(p: *mut u8) {
-    // SAFETY: caller contract.
-    unsafe { core::ptr::drop_in_place(p.cast::<DescriptorOrdering>()) }
-}
-/// # Safety
-/// `p` is a live `TableView`.
-unsafe fn d_table_view(p: *mut u8) {
-    // SAFETY: caller contract.
-    unsafe { table_view_d1(p) }
-}
-/// # Safety
-/// `p` is a live `KeyPathMapping`.
-unsafe fn d_kpm(p: *mut u8) {
-    // SAFETY: caller contract.
-    unsafe { kpm_destroy(p) }
-}
-
-type StackQuery = Local<QUERY_WORDS>;
-type StackOrdering = Local<ORDERING_WORDS>;
-
-/// `util::bind_ptr<DescriptorOrdering>`, released at scope exit.
-struct Bind(*mut u8);
-impl Drop for Bind {
-    fn drop(&mut self) {
-        // SAFETY: a non-null pointer is a reference this binding owns.
-        unsafe { ordering_unbind(self.0) }
-    }
-}
-
-/// `util::make_bind<DescriptorOrdering>()`: `new DescriptorOrdering()`,
-/// bound once.
-fn make_bind() -> Bind {
-    let p = DescriptorOrdering::new().into_shared();
-    // SAFETY: a shared ordering, with no owner yet.
-    unsafe { ordering_bind(p) };
-    Bind(p)
-}
-
-/// `std::weak_ptr<Realm>`, released at scope exit.
-struct Weak([*mut u8; 2]);
-impl Weak {
-    /// `std::weak_ptr<Realm>(sp)`.
-    fn from_shared(sp: [*mut u8; 2]) -> Self {
-        if !sp[1].is_null() {
-            // SAFETY: `sp` is a live shared_ptr, so its control block is.
-            unsafe { sp_weak_add_ref(sp[1]) };
-        }
-        Weak(sp)
-    }
-}
-impl Drop for Weak {
-    fn drop(&mut self) {
-        if !self.0[1].is_null() {
-            // SAFETY: this weak reference was counted when it was made.
-            unsafe { sp_weak_release(self.0[1]) }
-        }
-    }
-}
-
-/// `std::shared_ptr<T>(sp)`: a copy of the shared pointer at `p`.
+/// The text of a C string. Throws for null, as `std::string` does.
 ///
 /// # Safety
-/// `p` points to a live `shared_ptr`.
-unsafe fn sp_copy_of(p: *const u8) -> SharedPtr {
-    // SAFETY: caller contract.
-    let v = unsafe { p.cast::<[*mut u8; 2]>().read() };
-    if !v[1].is_null() {
-        // SAFETY: the control block is live while `p` owns a reference.
-        unsafe { sp_add_ref(v[1]) };
-    }
-    SharedPtr(v)
-}
-
-/// `weak_ptr::lock()`: an empty pointer if the realm is gone.
-///
-/// # Safety
-/// `w` is a live `weak_ptr`.
-unsafe fn lock(w: [*mut u8; 2]) -> SharedPtr {
-    // SAFETY: the weak reference keeps the control block alive.
-    if !w[1].is_null() && unsafe { sp_add_ref_lock(w[1]) } {
-        SharedPtr(w)
-    } else {
-        SharedPtr::null()
-    }
-}
-
-/// `std::string(s)` into `p`: libstdc++ refuses a null pointer.
-///
-/// # Safety
-/// `p` is unconstructed string storage; `s` is null or NUL-terminated.
-unsafe fn string_from_cstr(p: *mut u8, s: *const c_char) {
-    if s.is_null() {
+/// `string` must be null or a C string, which stays as it is for as long as the result is used.
+unsafe fn bytes_of<'a>(string: *const c_char) -> &'a [u8] {
+    if string.is_null() {
         throw_foreign(Class::StdLogicError, b"basic_string: construction from null is not valid")
     }
-    // SAFETY: caller contract.
-    unsafe { std_string_from_bytes(p, CStr::from_ptr(s).to_bytes()) }
+    // SAFETY: same contract.
+    unsafe { CStr::from_ptr(string) }.to_bytes()
+}
+
+/// A `KeyPathMapping`, which stays where it is.
+#[repr(C, align(8))]
+struct Mapping([u8; KPM_SIZE]);
+
+impl Mapping {
+    fn new() -> Box<Self> {
+        let mut mapping = Box::new(ManuallyDrop::new(Mapping([0; KPM_SIZE])));
+        // SAFETY: this is memory for a mapping.
+        unsafe { kpm_init(mapping.ptr()) };
+        // SAFETY: the memory has a mapping now, which can be dropped.
+        unsafe { Box::from_raw(Box::into_raw(mapping).cast()) }
+    }
+
+    fn ptr(&mut self) -> *mut u8 {
+        self.0.as_mut_ptr()
+    }
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        // SAFETY: this has a mapping, which is not used again.
+        unsafe { kpm_destroy(self.ptr()) }
+    }
 }
 
 /// `REALM_TERMINATE(msg)` / `REALM_ASSERT_RELEASE` at `query.cpp:line`.
@@ -561,10 +418,8 @@ unsafe extern "C-unwind" fn qa_type(this: *mut Adapter, i: usize) -> i32 {
 /// properties. Each class's table is looked up once, on first use.
 ///
 /// # Safety
-/// `mapping` is a live `KeyPathMapping` and `realm` a live `Realm`.
-unsafe fn populate_keypath_mapping(mapping: *mut u8, realm: *mut u8) {
-    // SAFETY: same contract.
-    let realm = unsafe { Realm::from_ptr(realm) };
+/// `mapping` must be a live `KeyPathMapping`.
+unsafe fn populate_keypath_mapping(mapping: *mut u8, realm: &Realm) {
     for class in realm.schema().iter() {
         let table = LazyCell::new(|| realm.transaction().group().table_ref(class.table_key)); // Throws
         let add = |name: &[u8], native: &[u8]| {
@@ -593,26 +448,20 @@ unsafe fn populate_keypath_mapping(mapping: *mut u8, realm: *mut u8) {
     }
 }
 
-/// `parse_and_apply_query(realm, table, query_string, num_args, args)` into
-/// the unconstructed `Query` at `ret`.
+/// `parse_and_apply_query(realm, table, query_string, num_args, args)`
 ///
 /// # Safety
-/// `realm` is a live `Realm`, `table` a `TableRef`, `query_string` null or
-/// NUL-terminated and `args` points to `num_args` arguments.
+/// `query_string` must be null or a C string, and `args` must have `num_args` arguments.
 unsafe fn parse_and_apply_query(
-    ret: *mut u8,
-    realm: *mut u8,
-    table: TableRefRepr,
+    realm: &Realm,
+    table: TableRef,
     query_string: *const c_char,
     num_args: usize,
     args: *const QueryArg,
-) {
-    let mut mapping = Local::<KPM_WORDS>::new();
-    // SAFETY: `mapping` is unconstructed storage of the right size.
-    unsafe { kpm_init(mapping.p()) };
-    mapping.built(d_kpm);
-    // SAFETY: `mapping` is live, `realm` per the caller.
-    unsafe { populate_keypath_mapping(mapping.p(), realm) };
+) -> QueryBox {
+    let mut mapping = Mapping::new();
+    // SAFETY: the mapping is alive.
+    unsafe { populate_keypath_mapping(mapping.ptr(), realm) }; // Throws
     let mut adapter = Adapter {
         // SAFETY: only the vtable's address is taken.
         vptr: unsafe { (&raw const realm_rs_capi_query_args_vt).cast::<u8>().add(16) },
@@ -620,108 +469,44 @@ unsafe fn parse_and_apply_query(
         args,
     };
     // SAFETY: `table` is a TableRef; it throws if stale.
-    let t = unsafe { const_table_ref_arrow(&table) };
-    // SAFETY: caller contract on `query_string`.
-    let mut s = unsafe { LocalString::with(|p| string_from_cstr(p, query_string)) };
-    // SAFETY: `t` is a live table, `s` a live string, the adapter and the
-    // mapping live until the call returns; `ret` is unconstructed.
-    unsafe { table_query_args(ret, t, s.ptr(), (&raw mut adapter).cast(), mapping.p()) };
-    s.destroy();
-    mapping.destroy();
+    let table = unsafe { const_table_ref_arrow(&table) };
+    // SAFETY: same contract.
+    let text = unsafe { bytes_of(query_string) }; // Throws
+    with_string(text, |text| {
+        let (text, adapter) = ((&raw mut *text).cast(), (&raw mut adapter).cast());
+        // SAFETY: the table, the string, the adapter and the mapping live until the call returns.
+        unsafe { QueryBox::construct(|query| _ = table_query_args(query, table, text, adapter, mapping.ptr())) } // Throws
+    })
 }
 
-/// `realm_query::get_ordering()`: the query's ordering, or a static empty
-/// one.
+/// `realm_query_parse_for_list/set/results`: what the string says, for the elements of a collection that `existing`
+/// finds. Only the ordering in the string is kept.
 ///
 /// # Safety
-/// `h` is a live `realm_query`.
-unsafe fn handle_ordering(h: *const QueryHandle) -> *const u8 {
-    // SAFETY: caller contract.
-    let o = unsafe { (*h).ordering };
-    if o.is_null() {
-        thread_local! {
-            static NULL_ORDERING: DescriptorOrdering = const { DescriptorOrdering::new() };
-        }
-        // The ordering lives as long as the thread, and is never changed.
-        NULL_ORDERING.with(|ordering| ordering.as_ptr().cast_const())
-    } else {
-        o
-    }
-}
-
-/// `new realm_query_t{std::move(query), std::move(ordering), realm}`: the
-/// block, the by-value `Query` moved from `query`, the `weak_ptr` from
-/// `realm`; the handle takes over `ordering`. The arguments are destroyed
-/// afterwards (weak pointer, then the `Query`).
-///
-/// # Safety
-/// `query` is a live `Query`, `ordering` a binding and `realm` a live
-/// shared pointer (or empty).
-unsafe fn new_query_handle(query: &mut StackQuery, ordering: &mut Bind, realm: [*mut u8; 2]) -> *mut u8 {
-    let g = NewHandle::alloc(size_of::<QueryHandle>());
-    let mut arg = StackQuery::new();
-    // SAFETY: `query` is live; `arg` is unconstructed.
-    unsafe { query_move_c1(arg.p(), query.p()) };
-    arg.built(d_query);
-    let weak = Weak::from_shared(realm);
-    let h = g.release();
-    // SAFETY: `h` is a fresh block; the arguments are live.
-    unsafe { query_handle_init(h, arg.p(), &mut ordering.0, &weak.0) };
-    drop(weak);
-    arg.destroy();
-    h
-}
-
-/// `realm_query_parse_for_list/set/results`: `existing` fills the
-/// collection's query, then its realm and table are taken, the string
-/// parsed and `and`ed onto the existing query; only the parsed query's own
-/// ordering is kept.
-///
-/// # Safety
-/// `realm_sp` points to the collection's live shared pointer; the closures
-/// read the same live collection.
+/// As for [`parse_and_apply_query`].
 unsafe fn parse_for(
-    existing: impl FnOnce(*mut u8),
-    realm_sp: *const u8,
-    table: impl FnOnce() -> TableRefRepr,
+    existing: QueryBox,
+    realm: &RealmRef,
+    table: TableRef,
     query_string: *const c_char,
     num_args: usize,
     args: *const QueryArg,
-) -> *mut u8 {
-    let mut existing_query = StackQuery::new();
-    existing(existing_query.p());
-    existing_query.built(d_query);
-    // SAFETY: caller contract.
-    let realm = unsafe { sp_copy_of(realm_sp) };
-    let table = table();
-    let mut query = StackQuery::new();
-    // SAFETY: the realm is live; `query` is unconstructed.
-    unsafe { parse_and_apply_query(query.p(), realm.get(), table, query_string, num_args, args) };
-    query.built(d_query);
-    let mut combined = StackQuery::new();
-    // SAFETY: both queries are live; `combined` is unconstructed.
-    unsafe { query_copy_c1(combined.p(), query_and_query(existing_query.p(), query.p())) };
-    combined.built(d_query);
-    let mut ordering_copy = make_bind();
-    append_parsed_ordering(&mut query, &ordering_copy);
-    // SAFETY: all live.
-    let h = unsafe { new_query_handle(&mut combined, &mut ordering_copy, realm.0) };
-    drop(ordering_copy);
-    combined.destroy();
-    query.destroy();
-    drop(realm);
-    existing_query.destroy();
-    h
+) -> Option<Box<QueryHandle>> {
+    // SAFETY: same contract.
+    let mut query = unsafe { parse_and_apply_query(realm, table, query_string, num_args, args) }; // Throws
+    let combined = existing.and(&query); // Throws
+    let ordering = SharedOrdering::new(DescriptorOrdering::new());
+    append_parsed_ordering(&mut query, &ordering);
+    Some(new_query_handle(combined, Some(ordering), realm.downgrade()))
 }
 
-/// `if (auto ordering = query.get_ordering()) ordering_copy->append(*ordering);`
-fn append_parsed_ordering(query: &mut StackQuery, ordering_copy: &Bind) {
-    let mut o = Bind(null_mut());
-    // SAFETY: `query` is live; the ordering is moved out into `o`.
-    unsafe { query_get_ordering(&mut o.0, query.p()) };
-    if !o.0.is_null() {
-        // SAFETY: both orderings are live.
-        unsafe { DescriptorOrdering::from_ptr(ordering_copy.0).append_copy(DescriptorOrdering::from_ptr(o.0)) };
+fn new_query_handle(query: QueryBox, ordering: Option<SharedOrdering>, realm: WeakRealmRef) -> Box<QueryHandle> {
+    Handle::new(QueryContent { query, realm, ordering, description: RefCell::default() })
+}
+
+fn append_parsed_ordering(query: &mut QueryBox, ordering: &DescriptorOrdering) {
+    if let Some(parsed) = query.take_ordering() {
+        ordering.append_copy(&parsed);
     }
 }
 
@@ -729,909 +514,550 @@ fn append_parsed_ordering(query: &mut StackQuery, ordering_copy: &Bind) {
 // realm_query_*
 // ---------------------------------------------------------------------------
 
-/// `realm_query_t* realm_query_parse(const realm_t*, realm_class_key_t,
-/// const char*, size_t, const realm_query_arg_t*)`
+impl QueryContent {
+    /// Calls `function` with the ordering, or with an empty one.
+    fn with_ordering<R>(&self, function: impl FnOnce(&DescriptorOrdering) -> R) -> R {
+        match &self.ordering {
+            Some(ordering) => function(ordering),
+            None => function(&DescriptorOrdering::new()),
+        }
+    }
+}
+
+/// `realm_query_t* realm_query_parse(const realm_t*, realm_class_key_t, const char*, size_t, const realm_query_arg_t*)`
 ///
 /// # Safety
-/// `realm` is a live `realm_t`; `query_string` and `args` as for the parser.
+/// `query_string` must be null or a C string, and `args` must have `num_args` arguments.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_query_parse(
-    realm: *const u8,
+pub(crate) unsafe extern "C-unwind" fn realm_query_parse(
+    realm: &RealmHandle,
     target_table_key: u32,
     query_string: *const c_char,
     num_args: usize,
     args: *const QueryArg,
-) -> *mut u8 {
+) -> Option<Box<QueryHandle>> {
     wrap_err(|| {
-        // SAFETY: `realm` is a realm_t.
-        let sp = unsafe { realm.add(REALM_SP).cast::<[*mut u8; 2]>().read() };
-        // SAFETY: the realm is live.
-        let t = unsafe { Realm::from_ptr(sp[0]) }.transaction().group().table_ref(target_table_key);
-        let table = TableRefRepr { table: t.table, version: t.version };
-        let mut query = StackQuery::new();
-        // SAFETY: as above; `query` is unconstructed.
-        unsafe { parse_and_apply_query(query.p(), sp[0], table, query_string, num_args, args) };
-        query.built(d_query);
-        let mut ordering = Bind(null_mut());
-        // SAFETY: `query` is live.
-        unsafe { query_get_ordering(&mut ordering.0, query.p()) };
-        // SAFETY: all live.
-        let h = unsafe { new_query_handle(&mut query, &mut ordering, sp) };
-        drop(ordering);
-        query.destroy();
-        Ptr(h)
+        let realm = realm.realm();
+        let table = realm.transaction().group().table_ref(target_table_key); // Throws
+        // SAFETY: same contract.
+        let mut query = unsafe { parse_and_apply_query(realm, table, query_string, num_args, args) }; // Throws
+        let ordering = query.take_ordering();
+        Some(new_query_handle(query, ordering, realm.downgrade()))
     })
-    .0
 }
 
-/// `const char* realm_query_get_description(realm_query_t*)`
-///
-/// # Safety
-/// `query` is a live `realm_query_t`.
+/// `const char* realm_query_get_description(realm_query_t*)`: the result is valid until the next call for this query.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_query_get_description(query: *mut u8) -> *const c_char {
-    wrap_err(|| {
-        let h = query.cast::<QueryHandle>();
-        // SAFETY: `query` is a realm_query; its description is a live string.
-        let desc: *mut u8 = unsafe { (&raw mut (*h).description).cast() };
-        // SAFETY: the handle's Query is live; the result is unconstructed.
-        let mut d = unsafe { LocalString::with(|p| _ = get_description(p, query_of(query))) };
-        // SAFETY: both strings are live.
-        unsafe { s_move_assign(desc, d.ptr()) };
-        d.destroy();
-        // SAFETY: as above.
-        let ordering = unsafe { (*h).ordering };
-        if !ordering.is_null() {
-            // SAFETY: the Query is live.
-            let table: TableRefRepr = unsafe { rd(query_of(query), L::Query_m_table) };
-            // SAFETY: the ordering is live, and so is the table of the Query.
-            let od = unsafe { DescriptorOrdering::from_ptr(ordering).description(crate::table::Table::from_ptr(const_table_ref_arrow(&table))) }; // Throws
-            // SAFETY: `desc` is live.
-            unsafe {
-                s_append(desc, b" ");
-                s_append(desc, &od);
-            }
+pub(crate) extern "C-unwind" fn realm_query_get_description(query: &QueryHandle) -> *const c_char {
+    let description = wrap_err(|| {
+        let mut text = query.query.description(); // Throws
+        if let Some(ordering) = &query.ordering {
+            // SAFETY: the table is that of the query; it throws if stale.
+            let table = unsafe { Table::from_ptr(const_table_ref_arrow(&query.query.table_ref())) };
+            text.push(b' ');
+            text.extend(ordering.description(table)); // Throws
         }
-        // SAFETY: `desc` is live.
-        Ptr(unsafe { s_ptr(desc) })
-    })
-    .0
-    .cast()
+        text.push(0);
+        Some(text)
+    });
+    let Some(description) = description else { return null() };
+    query.description.replace(description);
+    query.description.borrow().as_ptr().cast()
 }
 
-/// `realm_query_t* realm_query_append_query(const realm_query_t*, const
-/// char*, size_t, const realm_query_arg_t*)`
+/// `realm_query_t* realm_query_append_query(const realm_query_t*, const char*, size_t, const realm_query_arg_t*)`
 ///
 /// # Safety
-/// `existing_query` is a live `realm_query_t`.
+/// As for [`realm_query_parse`].
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_query_append_query(
-    existing_query: *const u8,
+pub(crate) unsafe extern "C-unwind" fn realm_query_append_query(
+    existing_query: &QueryHandle,
     query_string: *const c_char,
     num_args: usize,
     args: *const QueryArg,
-) -> *mut u8 {
+) -> Option<Box<QueryHandle>> {
     wrap_err(|| {
-        let ex = existing_query.cast::<QueryHandle>();
-        // SAFETY: `existing_query` is a realm_query.
-        let realm = unsafe { lock((*ex).weak_realm) };
-        // SAFETY: as above; `query.get_table()`.
-        let table: TableRefRepr = unsafe { rd(query_of(existing_query), L::Query_m_table) };
-        let mut query = StackQuery::new();
-        // SAFETY: the realm is live (an expired one is not checked, as in
-        // the oracle); `query` is unconstructed.
-        unsafe { parse_and_apply_query(query.p(), realm.get(), table, query_string, num_args, args) };
-        query.built(d_query);
-        // `Query(existing_query->query).and_query(query)`, copied.
-        let mut tmp = StackQuery::new();
-        // SAFETY: the existing Query is live; `tmp` is unconstructed.
-        unsafe { query_copy_c1(tmp.p(), query_of(existing_query)) };
-        tmp.built(d_query);
-        let mut combined = StackQuery::new();
-        // SAFETY: both queries are live; `combined` is unconstructed.
-        unsafe { query_copy_c1(combined.p(), query_and_query(tmp.p(), query.p())) };
-        combined.built(d_query);
-        tmp.destroy();
-        let mut ordering_copy = make_bind();
-        // SAFETY: both orderings are live.
-        unsafe { DescriptorOrdering::from_ptr(ordering_copy.0).assign(DescriptorOrdering::from_ptr(handle_ordering(ex))) };
-        append_parsed_ordering(&mut query, &ordering_copy);
-        // SAFETY: all live.
-        let h = unsafe { new_query_handle(&mut combined, &mut ordering_copy, realm.0) };
-        drop(ordering_copy);
-        combined.destroy();
-        query.destroy();
-        drop(realm);
-        Ptr(h)
+        // C++ does not check this, and stops the process.
+        let realm = existing_query.realm.upgrade().expect("the realm of the query is open");
+        let table = existing_query.query.table_ref();
+        // SAFETY: same contract.
+        let mut query = unsafe { parse_and_apply_query(&realm, table, query_string, num_args, args) }; // Throws
+        let combined = existing_query.query.clone().and(&query); // Throws
+        let ordering = SharedOrdering::new(existing_query.with_ordering(DescriptorOrdering::clone));
+        append_parsed_ordering(&mut query, &ordering);
+        Some(new_query_handle(combined, Some(ordering), realm.downgrade()))
     })
-    .0
 }
 
 /// `realm_query_t* realm_query_parse_for_list(const realm_list_t*, ...)`
 ///
 /// # Safety
-/// `query_string` and `args` as for the parser.
+/// As for [`realm_query_parse`].
 #[no_mangle]
 pub(crate) unsafe extern "C-unwind" fn realm_query_parse_for_list(
     list: &CollectionHandle<List>,
     query_string: *const c_char,
     num_args: usize,
     args: *const QueryArg,
-) -> *mut u8 {
-    let list = &list.value;
+) -> Option<Box<QueryHandle>> {
     wrap_err(|| {
-        // SAFETY: same contract. The query is made in memory for one.
+        // SAFETY: same contract. The function constructs the query.
         unsafe {
-            Ptr(parse_for(
-                |q| list.query(q),
-                (&raw const *list.realm().shared()).cast(),
-                || list.table(),
-                query_string,
-                num_args,
-                args,
-            ))
+            let query = QueryBox::construct(|query| list.value.query(query)); // Throws
+            parse_for(query, list.realm(), list.table(), query_string, num_args, args) // Throws
         }
     })
-    .0
 }
 
 /// `realm_query_t* realm_query_parse_for_set(const realm_set_t*, ...)`
 ///
 /// # Safety
-/// `query_string` and `args` as for the parser.
+/// As for [`realm_query_parse`].
 #[no_mangle]
 pub(crate) unsafe extern "C-unwind" fn realm_query_parse_for_set(
     set: &CollectionHandle<Set>,
     query_string: *const c_char,
     num_args: usize,
     args: *const QueryArg,
-) -> *mut u8 {
-    let set = &set.value;
+) -> Option<Box<QueryHandle>> {
     wrap_err(|| {
-        // SAFETY: same contract. The query is made in memory for one.
+        // SAFETY: same contract. The function constructs the query.
         unsafe {
-            Ptr(parse_for(
-                |q| set.query(q),
-                (&raw const *set.realm().shared()).cast(),
-                || set.table(),
-                query_string,
-                num_args,
-                args,
-            ))
+            let query = QueryBox::construct(|query| set.value.query(query)); // Throws
+            parse_for(query, set.realm(), set.table(), query_string, num_args, args) // Throws
         }
     })
-    .0
 }
 
 /// `realm_query_t* realm_query_parse_for_results(const realm_results_t*, ...)`
 ///
 /// # Safety
-/// `results` is a live `realm_results_t`.
+/// As for [`realm_query_parse`].
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_query_parse_for_results(
-    results: *const u8,
+pub(crate) unsafe extern "C-unwind" fn realm_query_parse_for_results(
+    results: &ResultsHandle,
     query_string: *const c_char,
     num_args: usize,
     args: *const QueryArg,
-) -> *mut u8 {
-    let r = results_of(results);
+) -> Option<Box<QueryHandle>> {
     wrap_err(|| {
-        // SAFETY: `r` is the handle's Results.
-        unsafe {
-            Ptr(parse_for(
-                |q| _ = results_get_query(q, r),
-                r.add(RESULTS_REALM),
-                || results_get_table(r),
-                query_string,
-                num_args,
-                args,
-            ))
-        }
+        let query = results.query(); // Throws
+        // SAFETY: same contract.
+        unsafe { parse_for(query, realm_of(results), results.table(), query_string, num_args, args) } // Throws
     })
-    .0
 }
 
-/// `bool realm_query_count(const realm_query_t*, size_t* out_count)`:
-/// `Query(query->query).count(query->get_ordering())`.
-///
-/// # Safety
-/// `query` is a live `realm_query_t`; `out_count` is writable.
+/// The realm of results from the user.
+fn realm_of(results: &ResultsBox) -> &RealmRef {
+    results.realm().unwrap_or_else(|| throw(Class::LogicError, code::InvalidatedObject, b"The Results have no Realm"))
+}
+
+/// `bool realm_query_count(const realm_query_t*, size_t* out_count)`
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_query_count(query: *const u8, out_count: *mut usize) -> bool {
+pub(crate) extern "C-unwind" fn realm_query_count(query: &QueryHandle, out_count: &mut MaybeUninit<usize>) -> bool {
     wrap_err(|| {
-        let mut copy = StackQuery::new();
-        // SAFETY: the handle's Query is live; `copy` is unconstructed.
-        unsafe { query_copy_c1(copy.p(), query_of(query)) };
-        copy.built(d_query);
-        // SAFETY: `copy` and the ordering are live; `out_count` is writable.
-        unsafe {
-            let n = count_ordering(copy.p(), handle_ordering(query.cast()));
-            *out_count = n;
-        }
-        copy.destroy();
+        // The copy finds the elements of its collection again.
+        let copy = query.query.clone(); // Throws
+        out_count.write(query.with_ordering(|ordering| copy.count(ordering))); // Throws
         true
     })
 }
 
-/// `bool realm_query_find_first(realm_query_t*, realm_value_t* out_value,
-/// bool* out_found)`: a non-empty ordering is copied into a fresh binding
-/// and set on the query first.
-///
-/// # Safety
-/// `query` is a live `realm_query_t`; non-null out-parameters are writable.
+/// `bool realm_query_find_first(realm_query_t*, realm_value_t* out_value, bool* out_found)`
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_query_find_first(
-    query: *mut u8,
-    out_value: *mut RealmValue,
-    out_found: *mut bool,
+pub(crate) extern "C-unwind" fn realm_query_find_first(
+    query: &QueryHandle,
+    out_value: Option<&mut MaybeUninit<RealmValue>>,
+    out_found: Option<&mut MaybeUninit<bool>>,
 ) -> bool {
     wrap_err(|| {
-        let q = query_of(query);
-        // SAFETY: `query` is a realm_query.
-        let ord = unsafe { handle_ordering(query.cast()) };
-        // SAFETY: `ord` is a live DescriptorOrdering.
-        let size = unsafe { DescriptorOrdering::from_ptr(ord) }.len();
-        if size > 0 {
-            let ordering = make_bind();
-            // SAFETY: both orderings are live.
-            unsafe { DescriptorOrdering::from_ptr(ordering.0).append_copy(DescriptorOrdering::from_ptr(ord)) };
-            // The by-value `bind_ptr` argument: a second reference.
-            let mut arg = Bind(ordering.0);
-            // SAFETY: `arg` holds a live ordering; the query takes it over.
-            unsafe {
-                ordering_bind(arg.0);
-                query_set_ordering(q, &mut arg.0);
-            }
-            drop(arg);
-            drop(ordering);
+        if let Some(ordering) = query.ordering.as_ref().filter(|ordering| !ordering.is_empty()) {
+            query.query.set_ordering(SharedOrdering::new(DescriptorOrdering::clone(ordering)));
         }
-        // SAFETY: the Query is live.
-        let key = unsafe { find(q) };
-        if !out_found.is_null() {
-            // SAFETY: non-null out-parameters are writable.
-            unsafe { *out_found = key != -1 };
-        }
-        if key != -1 && !out_value.is_null() {
-            // SAFETY: the Query is live; `get_table()->get_key()`.
-            let table_key = unsafe {
-                let table: TableRefRepr = rd(q, L::Query_m_table);
-                crate::table::Table::from_ptr(const_table_ref_arrow(&table)).key()
-            };
-            // SAFETY: `out_value` is writable.
-            unsafe {
-                (&raw mut (*out_value).ty).write(RLM_TYPE_LINK);
-                let u = (&raw mut (*out_value).u).cast::<u8>();
-                u.cast::<u32>().write(table_key);
-                u.add(8).cast::<i64>().write(key);
-            }
+        let key = query.query.find(); // Throws
+        let found = key != NULL_KEY;
+        put(out_found, found);
+        if let Some(out_value) = out_value.filter(|_| found) {
+            // SAFETY: the table is that of the query; it throws if stale.
+            let table = unsafe { Table::from_ptr(const_table_ref_arrow(&query.query.table_ref())) };
+            out_value.write(to_capi(&Mixed::from_link(ObjLink::new(key, table.key()))));
         }
         true
     })
 }
 
-/// `realm_results_t* realm_query_find_all(realm_query_t*)`:
-/// `new realm_results{Results{shared_realm, query->query, query->get_ordering()}}`.
-///
-/// # Safety
-/// `query` is a live `realm_query_t`.
+/// `realm_results_t* realm_query_find_all(realm_query_t*)`
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_query_find_all(query: *mut u8) -> *mut u8 {
+pub(crate) extern "C-unwind" fn realm_query_find_all(query: &QueryHandle) -> Option<Box<ResultsHandle>> {
     wrap_err(|| {
-        let h = query.cast::<QueryHandle>();
-        // SAFETY: `query` is a realm_query.
-        let shared_realm = unsafe { lock((*h).weak_realm) };
-        if shared_realm.get().is_null() {
-            query_terminate(b"Assertion failed: shared_realm\0", LINE_FIND_ALL);
-        }
-        let g = NewHandle::alloc(size_of::<ResultsHandle>());
-        // SAFETY: `shared_realm` is a live shared pointer.
-        let mut realm_arg = unsafe { sp_copy_of(shared_realm.0.as_ptr().cast()) };
-        let mut query_arg = StackQuery::new();
-        // SAFETY: the handle's Query is live; the argument is unconstructed.
-        unsafe { query_copy_c1(query_arg.p(), query_of(query)) };
-        query_arg.built(d_query);
-        let mut ordering_arg = StackOrdering::new();
-        // SAFETY: the ordering is live; the argument is unconstructed.
-        unsafe { ordering_arg.p().cast::<DescriptorOrdering>().write(DescriptorOrdering::from_ptr(handle_ordering(h)).clone()) }; // Throws
-        ordering_arg.built(d_ordering);
-        let mut tmp = StackResults::new();
-        // SAFETY: the arguments are live; `tmp` is unconstructed.
-        unsafe {
-            results_query_c1(tmp.ptr(), realm_arg.0.as_mut_ptr().cast(), query_arg.p(), ordering_arg.p())
-        };
-        tmp.built();
-        // SAFETY: `tmp` is live.
-        let p = unsafe { new_results_handle(g, &mut tmp) };
-        tmp.destroy();
-        ordering_arg.destroy();
-        query_arg.destroy();
-        drop(realm_arg);
-        drop(shared_realm);
-        Ptr(p)
+        let realm = query.realm.upgrade();
+        let realm = realm.unwrap_or_else(|| query_terminate(b"Assertion failed: shared_realm\0", LINE_FIND_ALL));
+        let results = query.with_ordering(|ordering| ResultsBox::of_query(&realm, query.query.clone(), ordering)); // Throws
+        Some(Handle::new(results))
     })
-    .0
 }
 
 /// `new realm_results_t{collection->as_results()}`
-fn collection_to_results(collection: &Collection) -> *mut u8 {
+fn collection_to_results(collection: &Collection) -> Option<Box<ResultsHandle>> {
     wrap_err(|| {
-        let g = NewHandle::alloc(size_of::<ResultsHandle>());
-        let mut tmp = StackResults::new();
-        // SAFETY: `tmp` is memory for a `Results`.
-        unsafe { collection.as_results(tmp.ptr()) }; // Throws
-        tmp.built();
-        // SAFETY: `tmp` is live.
-        Ptr(unsafe { new_results_handle(g, &mut tmp) })
+        // SAFETY: the function constructs the results.
+        let results = unsafe { ResultsBox::construct(|results| collection.as_results(results)) }; // Throws
+        Some(Handle::new(results))
     })
-    .0
 }
 
 /// `realm_results_t* realm_list_to_results(realm_list_t*)`
 #[no_mangle]
-pub(crate) extern "C-unwind" fn realm_list_to_results(list: &CollectionHandle<List>) -> *mut u8 {
+pub(crate) extern "C-unwind" fn realm_list_to_results(list: &CollectionHandle<List>) -> Option<Box<ResultsHandle>> {
     collection_to_results(&list.value)
 }
 
 /// `realm_results_t* realm_set_to_results(realm_set_t*)`
 #[no_mangle]
-pub(crate) extern "C-unwind" fn realm_set_to_results(set: &CollectionHandle<Set>) -> *mut u8 {
+pub(crate) extern "C-unwind" fn realm_set_to_results(set: &CollectionHandle<Set>) -> Option<Box<ResultsHandle>> {
     collection_to_results(&set.value)
 }
 
 /// `realm_results_t* realm_dictionary_to_results(realm_dictionary_t*)`
 #[no_mangle]
-pub(crate) extern "C-unwind" fn realm_dictionary_to_results(dictionary: &CollectionHandle<Dictionary>) -> *mut u8 {
+pub(crate) extern "C-unwind" fn realm_dictionary_to_results(
+    dictionary: &CollectionHandle<Dictionary>,
+) -> Option<Box<ResultsHandle>> {
     collection_to_results(&dictionary.value)
 }
 
-/// `realm_results_t* realm_get_backlinks(realm_object_t*, realm_class_key_t,
-/// realm_property_key_t)`: `Results{realm, obj, TableKey, ColKey}` is the
-/// inline delegation to `Results(realm, obj.get_backlink_view(...), {})`.
+/// `realm_results_t* realm_get_backlinks(realm_object_t*, realm_class_key_t, realm_property_key_t)`
 #[no_mangle]
-pub(crate) extern "C-unwind" fn realm_get_backlinks(object: &ObjectHandle, source_table_key: u32, property_key: i64) -> *mut u8 {
+pub(crate) extern "C-unwind" fn realm_get_backlinks(
+    object: &ObjectHandle,
+    source_table_key: u32,
+    property_key: i64,
+) -> Option<Box<ResultsHandle>> {
     wrap_err(|| {
         object.value.verify_attached(); // Throws
-        let g = NewHandle::alloc(size_of::<ResultsHandle>());
-        let r = object.value.realm();
-        let mut ordering = StackOrdering::new();
-        // SAFETY: `ordering` is unconstructed storage.
-        unsafe { ordering_default(ordering.p()) };
-        ordering.built(d_ordering);
-        let t = r.transaction().group().table_ref(source_table_key); // Throws
-        let mut tv = Local::<TABLE_VIEW_WORDS>::new();
-        // SAFETY: the table is one of the group; `tv` is unconstructed.
-        unsafe {
-            get_backlink_view(tv.p().cast(), object.value.obj(), t.table, t.version, property_key);
-        }
-        tv.built(d_table_view);
-        // SAFETY: `r` is a live shared pointer.
-        let mut realm_arg = unsafe { sp_copy_of(r.shared().0.as_ptr().cast()) };
-        let mut tmp = StackResults::new();
-        // SAFETY: the arguments are live; `tmp` is unconstructed.
-        unsafe { results_table_view_c1(tmp.ptr(), realm_arg.0.as_mut_ptr().cast(), tv.p(), ordering.p()) };
-        tmp.built();
-        drop(realm_arg);
-        tv.destroy();
-        ordering.destroy();
-        // SAFETY: `tmp` is live.
-        let p = unsafe { new_results_handle(g, &mut tmp) };
-        tmp.destroy();
-        Ptr(p)
+        let realm = object.value.realm();
+        let table = realm.transaction().group().table_ref(source_table_key); // Throws
+        let ordering = DescriptorOrdering::new();
+        let mut realm = realm.shared().clone();
+        let mut view = MaybeUninit::<TableView>::uninit();
+        // SAFETY: the table is one of the realm. The view is constructed in its place, moved from, and destroyed.
+        let results = unsafe {
+            get_backlink_view(view.as_mut_ptr(), object.value.obj(), table.table, table.version, property_key); // Throws
+            let view = ViewAt(view.as_mut_ptr());
+            ResultsBox::construct(|results| {
+                results_table_view_c1(results, (&raw mut realm).cast(), view.0.cast(), ordering.as_ptr()) // Throws
+            })
+        };
+        Some(Handle::new(results))
     })
-    .0
 }
 
-use crate::obj::get_backlink_view;
+/// Destroys the view at this address.
+struct ViewAt(*mut TableView);
+impl Drop for ViewAt {
+    fn drop(&mut self) {
+        // SAFETY: this is made for a constructed view, which is not used after this.
+        unsafe { TableView::destroy(self.0) }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // realm_results_*
 // ---------------------------------------------------------------------------
 
 /// `bool realm_results_is_valid(const realm_results_t*, bool*)`
-///
-/// # Safety
-/// `results` is a live `realm_results_t`; `is_valid` null or writable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_is_valid(results: *const u8, is_valid: *mut bool) -> bool {
+pub(crate) extern "C-unwind" fn realm_results_is_valid(
+    results: &ResultsHandle,
+    is_valid: Option<&mut MaybeUninit<bool>>,
+) -> bool {
     wrap_err(|| {
-        if !is_valid.is_null() {
-            // SAFETY: caller contract.
-            unsafe { *is_valid = results_is_valid(results_of(results)) };
+        if let Some(is_valid) = is_valid {
+            is_valid.write(results.is_valid()); // Throws
         }
         true
     })
 }
 
 /// `bool realm_results_count(realm_results_t*, size_t*)`
-///
-/// # Safety
-/// `results` is a live `realm_results_t`; `out_count` null or writable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_count(results: *mut u8, out_count: *mut usize) -> bool {
+pub(crate) extern "C-unwind" fn realm_results_count(
+    results: &ResultsHandle,
+    out_count: Option<&mut MaybeUninit<usize>>,
+) -> bool {
     wrap_err(|| {
-        // SAFETY: caller contract.
-        let count = unsafe { results_size(results_of(results)) };
-        if !out_count.is_null() {
-            // SAFETY: caller contract.
-            unsafe { *out_count = count };
-        }
+        put(out_count, results.len()); // Throws
         true
     })
 }
 
-/// `new realm_results{f(...)}`: the block first, then `f` fills the
-/// by-value argument.
-fn new_results_from(f: impl FnOnce(*mut u8)) -> *mut u8 {
-    let g = NewHandle::alloc(size_of::<ResultsHandle>());
-    let mut tmp = StackResults::new();
-    f(tmp.ptr());
-    tmp.built();
-    // SAFETY: `tmp` is live.
-    unsafe { new_results_handle(g, &mut tmp) }
-}
-
-/// `realm_results_t* realm_results_filter(realm_results_t*, realm_query_t*)`:
-/// `results->filter(std::move(query->query))`.
-///
-/// # Safety
-/// `results` is a live `realm_results_t`, `query` a live `realm_query_t`.
+/// `realm_results_t* realm_results_filter(realm_results_t*, realm_query_t*)`
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_filter(results: *mut u8, query: *mut u8) -> *mut u8 {
-    wrap_err(|| {
-        // SAFETY: both handles are live; `p` is unconstructed.
-        Ptr(new_results_from(|p| unsafe { _ = results_filter(p, results_of(results), query_of(query)) }))
-    })
-    .0
+pub(crate) extern "C-unwind" fn realm_results_filter(
+    results: &ResultsHandle,
+    query: &QueryHandle,
+) -> Option<Box<ResultsHandle>> {
+    wrap_err(|| Some(Handle::new(results.filter(&query.query)))) // Throws
 }
 
-/// `realm_results_ordering(results, op, ordering)`:
-/// `"TRUEPREDICATE " + std::string(op) + "(" + std::string(ordering) + ")"`
-/// parsed against the results' table, and the parsed ordering applied.
+/// `realm_results_ordering(results, op, ordering)`: with what `TRUEPREDICATE op(ordering)` says.
 ///
 /// # Safety
-/// `results` is a live `realm_results_t`; `op` is NUL-terminated and
-/// `ordering` null or NUL-terminated.
-unsafe fn results_ordering(results: *mut u8, op: &CStr, ordering: *const c_char) -> *mut u8 {
+/// `ordering` must be null or a C string.
+unsafe fn results_ordering(results: &ResultsHandle, op: &str, ordering: *const c_char) -> Option<Box<ResultsHandle>> {
     wrap_err(|| {
-        let r = results_of(results);
-        // `std::string(ordering)` is built first, then `std::string(op)`.
-        // SAFETY: caller contract.
-        let mut s_ord = unsafe { LocalString::with(|p| string_from_cstr(p, ordering)) };
-        // SAFETY: `op` is NUL-terminated.
-        let mut s_op = unsafe { LocalString::with(|p| string_from_cstr(p, op.as_ptr())) };
-        // SAFETY: each operand is a live string; each result is moved into
-        // an unconstructed temporary, as `operator+` returns by value.
-        let mut str = unsafe {
-            s_prepend(s_op.ptr(), b"TRUEPREDICATE ");
-            let mut r1 = LocalString::with(|p| s_move_construct(p, s_op.ptr()));
-            s_append(r1.ptr(), b"(");
-            let mut r2 = LocalString::with(|p| s_move_construct(p, r1.ptr()));
-            // `string&& + string&&`: the right operand takes the left one in
-            // front when only its capacity fits the result.
-            let size = s_len(r2.ptr()) + s_len(s_ord.ptr());
-            let mut r3 = if size > s_cap(r2.ptr()) && size <= s_cap(s_ord.ptr()) {
-                s_prepend(s_ord.ptr(), s_bytes(r2.ptr()));
-                LocalString::with(|p| s_move_construct(p, s_ord.ptr()))
-            } else {
-                s_append(r2.ptr(), s_bytes(s_ord.ptr()));
-                LocalString::with(|p| s_move_construct(p, r2.ptr()))
-            };
-            s_append(r3.ptr(), b")");
-            let str = LocalString::with(|p| s_move_construct(p, r3.ptr()));
-            r3.destroy();
-            r2.destroy();
-            r1.destroy();
-            str
-        };
-        s_op.destroy();
-        s_ord.destroy();
-        // SAFETY: `r` is live; `get_table()->query(str)`.
-        let table = unsafe { results_get_table(r) };
-        // SAFETY: as above; it throws if stale.
-        let t = unsafe { const_table_ref_arrow(&table) };
-        let mut q = StackQuery::new();
+        // SAFETY: same contract.
+        let ordering = unsafe { bytes_of(ordering) }; // Throws
+        let text = [b"TRUEPREDICATE ", op.as_bytes(), b"(", ordering, b")"].concat();
+        let table = results.table(); // Throws
         let no_args = CxxVec::<32>::new();
-        // SAFETY: `t` is a live table, `str` a live string; `q` is unconstructed.
-        unsafe { table_query_vec(q.p(), t, str.ptr(), &no_args) };
-        q.built(d_query);
-        let mut o = Bind(null_mut());
-        // SAFETY: `q` is live.
-        unsafe { query_get_ordering(&mut o.0, q.p()) };
-        // SAFETY: `r` and the ordering are live; it is moved from.
-        let p = new_results_from(|p| unsafe { _ = results_apply_ordering(p, r, o.0) });
-        drop(o);
-        q.destroy();
-        str.destroy();
-        Ptr(p)
+        // SAFETY: the table is that of the results; it throws if stale. The function constructs the query.
+        let mut query = with_string(&text, |text| unsafe {
+            let table = const_table_ref_arrow(&table);
+            QueryBox::construct(|query| _ = table_query_vec(query, table, (&raw mut *text).cast(), &no_args)) // Throws
+        });
+        let ordering = query.take_ordering().expect("the string has an ordering");
+        Some(Handle::new(results.apply_ordering(&ordering))) // Throws
     })
-    .0
 }
 
 /// `realm_results_t* realm_results_sort(realm_results_t*, const char*)`
 ///
 /// # Safety
-/// `results` is a live `realm_results_t`; `sort_string` null or NUL-terminated.
+/// `sort_string` must be null or a C string.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_sort(results: *mut u8, sort_string: *const c_char) -> *mut u8 {
-    // SAFETY: forwarded caller contract.
-    unsafe { results_ordering(results, c"SORT", sort_string) }
+pub(crate) unsafe extern "C-unwind" fn realm_results_sort(
+    results: &ResultsHandle,
+    sort_string: *const c_char,
+) -> Option<Box<ResultsHandle>> {
+    // SAFETY: same contract.
+    unsafe { results_ordering(results, "SORT", sort_string) }
 }
 
 /// `realm_results_t* realm_results_distinct(realm_results_t*, const char*)`
 ///
 /// # Safety
-/// `results` is a live `realm_results_t`; `distinct_string` null or NUL-terminated.
+/// `distinct_string` must be null or a C string.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_distinct(results: *mut u8, distinct_string: *const c_char) -> *mut u8 {
-    // SAFETY: forwarded caller contract.
-    unsafe { results_ordering(results, c"DISTINCT", distinct_string) }
+pub(crate) unsafe extern "C-unwind" fn realm_results_distinct(
+    results: &ResultsHandle,
+    distinct_string: *const c_char,
+) -> Option<Box<ResultsHandle>> {
+    // SAFETY: same contract.
+    unsafe { results_ordering(results, "DISTINCT", distinct_string) }
 }
 
 /// `realm_results_t* realm_results_limit(realm_results_t*, size_t)`
-///
-/// # Safety
-/// `results` is a live `realm_results_t`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_limit(results: *mut u8, max_count: usize) -> *mut u8 {
-    wrap_err(|| {
-        // SAFETY: the Results is live; `p` is unconstructed.
-        Ptr(new_results_from(|p| unsafe { _ = results_limit(p, results_of(results), max_count) }))
-    })
-    .0
+pub(crate) extern "C-unwind" fn realm_results_limit(results: &ResultsHandle, max_count: usize) -> Option<Box<ResultsHandle>> {
+    wrap_err(|| Some(Handle::new(results.limit(max_count)))) // Throws
 }
 
 /// `bool realm_results_get(realm_results_t*, size_t, realm_value_t*)`
-///
-/// # Safety
-/// `results` is a live `realm_results_t`; `out_value` null or writable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_get(results: *mut u8, index: usize, out_value: *mut RealmValue) -> bool {
+pub(crate) extern "C-unwind" fn realm_results_get(
+    results: &ResultsHandle,
+    index: usize,
+    out_value: Option<&mut MaybeUninit<RealmValue>>,
+) -> bool {
     wrap_err(|| {
-        let mut mixed = M::NULL;
-        // SAFETY: the Results is live.
-        unsafe { results_get_any(&mut mixed, results_of(results), index) };
-        if !out_value.is_null() {
-            // SAFETY: caller contract.
-            unsafe { out_value.write(to_capi(&mixed)) };
-        }
+        put(out_value, to_capi(&results.get(index))); // Throws
         true
     })
 }
 
 /// `results->get_list(index)` or `get_dictionary(index)`: null if the nested collection is not valid.
-///
-/// # Safety
-/// `results` is a live `realm_results_t`.
-unsafe fn nested_collection<T: Accessor>(results: *mut u8, index: usize) -> Option<Box<CollectionHandle<T>>> {
+fn nested_collection<T: Accessor + Content>(results: &ResultsHandle, index: usize) -> Option<Box<CollectionHandle<T>>> {
     wrap_err(|| {
-        // SAFETY: same contract.
-        let nested: T = unsafe { results_get_nested(results_of(results), index) }; // Throws
+        let nested: T = results.nested(index); // Throws
         nested.is_valid().then(|| CollectionHandle::new(nested)) // Throws
     })
 }
 
 /// `realm_list_t* realm_results_get_list(realm_results_t*, size_t)`
-///
-/// # Safety
-/// `results` is a live `realm_results_t`.
 #[no_mangle]
-pub(crate) unsafe extern "C-unwind" fn realm_results_get_list(
-    results: *mut u8,
+pub(crate) extern "C-unwind" fn realm_results_get_list(
+    results: &ResultsHandle,
     index: usize,
 ) -> Option<Box<CollectionHandle<List>>> {
-    // SAFETY: same contract.
-    unsafe { nested_collection(results, index) }
+    nested_collection(results, index)
 }
 
 /// `realm_dictionary_t* realm_results_get_dictionary(realm_results_t*, size_t)`
-///
-/// # Safety
-/// `results` is a live `realm_results_t`.
 #[no_mangle]
-pub(crate) unsafe extern "C-unwind" fn realm_results_get_dictionary(
-    results: *mut u8,
+pub(crate) extern "C-unwind" fn realm_results_get_dictionary(
+    results: &ResultsHandle,
     index: usize,
 ) -> Option<Box<CollectionHandle<Dictionary>>> {
-    // SAFETY: same contract.
-    unsafe { nested_collection(results, index) }
+    nested_collection(results, index)
 }
 
-/// The shared shape of `realm_results_find` / `find_object`: the
-/// out-parameters are reset before the call, then `index_of` fills them.
-///
-/// # Safety
-/// Non-null out-parameters are writable; `index_of` reads live data.
-unsafe fn find_with(out_index: *mut usize, out_found: *mut bool, index_of: impl FnOnce() -> usize) -> bool {
-    if !out_index.is_null() {
-        // SAFETY: caller contract.
-        unsafe { *out_index = usize::MAX };
+/// What `realm_results_find()` and `realm_results_find_object()` have in common. The output arguments are set before
+/// `index_of`, which can throw.
+fn find_with(out_index: Option<&mut MaybeUninit<usize>>, mut out_found: Option<&mut MaybeUninit<bool>>, index_of: impl FnOnce() -> usize) -> bool {
+    if let Some(found) = &mut out_found {
+        found.write(false);
     }
-    if !out_found.is_null() {
-        // SAFETY: caller contract.
-        unsafe { *out_found = false };
-    }
+    let Some(out_index) = out_index else { return true };
+    out_index.write(usize::MAX);
     wrap_err(|| {
-        let index = index_of();
-        if !out_index.is_null() {
-            // SAFETY: caller contract.
-            unsafe { *out_index = index };
-            if !out_found.is_null() && index != usize::MAX {
-                // SAFETY: caller contract.
-                unsafe { *out_found = true };
-            }
-        }
+        let index = index_of(); // Throws
+        out_index.write(index);
+        put(out_found, index != usize::MAX);
         true
     })
 }
 
-/// `bool realm_results_find(realm_results_t*, realm_value_t*, size_t*, bool*)`:
-/// the value is converted even when `out_index` is null.
+/// `bool realm_results_find(realm_results_t*, realm_value_t*, size_t*, bool*)`
 ///
 /// # Safety
-/// `results` is a live `realm_results_t`, `value` readable; non-null
-/// out-parameters are writable.
+/// The data of a string or binary in `value` must be readable.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_find(
-    results: *mut u8,
+pub(crate) unsafe extern "C-unwind" fn realm_results_find(
+    results: &ResultsHandle,
     value: *const RealmValue,
-    out_index: *mut usize,
-    out_found: *mut bool,
+    out_index: Option<&mut MaybeUninit<usize>>,
+    out_found: Option<&mut MaybeUninit<bool>>,
 ) -> bool {
-    // SAFETY: caller contract.
-    unsafe {
-        find_with(out_index, out_found, || {
-            let val = from_capi(value.read());
-            if out_index.is_null() {
-                usize::MAX
-            } else {
-                results_index_of_mixed(results_of(results), &val)
-            }
-        })
-    }
+    // SAFETY: same contract.
+    find_with(out_index, out_found, || results.index_of(&unsafe { from_capi(value.read()) })) // Throws
 }
 
 /// `realm_object_t* realm_results_get_object(realm_results_t*, size_t)`
-///
-/// # Safety
-/// `results` is a live `realm_results_t`.
 #[no_mangle]
-pub(crate) unsafe extern "C-unwind" fn realm_results_get_object(results: *mut u8, index: usize) -> Option<Box<ObjectHandle>> {
+pub(crate) extern "C-unwind" fn realm_results_get_object(results: &ResultsHandle, index: usize) -> Option<Box<ObjectHandle>> {
     wrap_err(|| {
-        let mut obj = Obj::null();
-        // SAFETY: caller contract. The object is one of the realm of the results.
-        unsafe {
-            let results = results_of(results);
-            let realm = RealmRef::of(&*results.add(RESULTS_REALM).cast()).clone();
-            results_get_obj(&mut obj, results, index); // Throws
-            Some(ObjectHandle::for_object(&realm, obj)) // Throws
-        }
+        let realm = realm_of(results).clone();
+        let object = results.object(index); // Throws
+        // SAFETY: the object is one of the realm of the results.
+        Some(unsafe { ObjectHandle::for_object(&realm, object) }) // Throws
     })
 }
 
 /// `realm_query_t* realm_results_get_query(realm_results_t*)`
-///
-/// # Safety
-/// `results` is a live `realm_results_t`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_get_query(results: *mut u8) -> *mut u8 {
+pub(crate) extern "C-unwind" fn realm_results_get_query(results: &ResultsHandle) -> Option<Box<QueryHandle>> {
     wrap_err(|| {
-        let r = results_of(results);
-        let mut query = StackQuery::new();
-        // SAFETY: the Results is live; `query` is unconstructed.
-        unsafe { results_get_query(query.p(), r) };
-        query.built(d_query);
-        // SAFETY: `Results::m_realm` is a live shared pointer.
-        let shared_realm = unsafe { sp_copy_of(r.add(RESULTS_REALM)) };
-        let mut ordering = Bind(null_mut());
-        // SAFETY: `query` is live.
-        unsafe { query_get_ordering(&mut ordering.0, query.p()) };
-        // SAFETY: all live.
-        let h = unsafe { new_query_handle(&mut query, &mut ordering, shared_realm.0) };
-        drop(ordering);
-        drop(shared_realm);
-        query.destroy();
-        Ptr(h)
+        let mut query = results.query(); // Throws
+        let ordering = query.take_ordering();
+        Some(new_query_handle(query, ordering, realm_of(results).downgrade()))
     })
-    .0
 }
 
 /// `bool realm_results_find_object(realm_results_t*, realm_object_t*, size_t*, bool*)`
-///
-/// # Safety
-/// `results` is a live `realm_results_t`; non-null out-parameters are writable.
 #[no_mangle]
-pub(crate) unsafe extern "C-unwind" fn realm_results_find_object(
-    results: *mut u8,
+pub(crate) extern "C-unwind" fn realm_results_find_object(
+    results: &ResultsHandle,
     value: &ObjectHandle,
-    out_index: *mut usize,
-    out_found: *mut bool,
+    out_index: Option<&mut MaybeUninit<usize>>,
+    out_found: Option<&mut MaybeUninit<bool>>,
 ) -> bool {
-    // SAFETY: caller contract.
-    unsafe {
-        find_with(out_index, out_found, || {
-            if out_index.is_null() {
-                usize::MAX
-            } else {
-                results_index_of_obj(results_of(results), value.value.obj())
-            }
-        })
-    }
+    find_with(out_index, out_found, || results.index_of_object(value.value.obj())) // Throws
 }
 
-/// `bool realm_results_delete_all(realm_results_t*)`: `results->clear()`.
-///
-/// # Safety
-/// `results` is a live `realm_results_t`.
+/// `bool realm_results_delete_all(realm_results_t*)`
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_delete_all(results: *mut u8) -> bool {
+pub(crate) extern "C-unwind" fn realm_results_delete_all(results: &ResultsHandle) -> bool {
     wrap_err(|| {
-        // SAFETY: caller contract.
-        unsafe { results_clear(results_of(results)) };
+        results.clear(); // Throws
         true
     })
 }
 
 /// `realm_results_t* realm_results_snapshot(const realm_results_t*)`
-///
-/// # Safety
-/// `results` is a live `realm_results_t`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_snapshot(results: *const u8) -> *mut u8 {
-    wrap_err(|| {
-        // SAFETY: the Results is live; `p` is unconstructed.
-        Ptr(new_results_from(|p| unsafe { _ = results_snapshot(p, results_of(results)) }))
-    })
-    .0
+pub(crate) extern "C-unwind" fn realm_results_snapshot(results: &ResultsHandle) -> Option<Box<ResultsHandle>> {
+    wrap_err(|| Some(Handle::new(results.snapshot()))) // Throws
 }
 
-/// `min` / `max` / `average`: an engaged result is converted, otherwise
-/// `out_found` is false and only the value's type is set to null.
-///
-/// # Safety
-/// `results` is a live `realm_results_t`; non-null out-parameters are
-/// writable.
-unsafe fn aggregate(
-    results: *mut u8,
-    col: i64,
-    out_value: *mut RealmValue,
-    out_found: *mut bool,
-    f: unsafe extern "C-unwind" fn(*mut OptMixed, *mut u8, i64) -> *mut OptMixed,
+/// The result of an aggregate function, or the null value.
+fn put_aggregate(out_value: Option<&mut MaybeUninit<RealmValue>>, value: Option<Mixed>) {
+    put(out_value, to_capi(&value.unwrap_or(Mixed::NULL)));
+}
+
+/// `bool realm_results_min(realm_results_t*, realm_property_key_t, realm_value_t*, bool*)`
+#[no_mangle]
+pub(crate) extern "C-unwind" fn realm_results_min(
+    results: &ResultsHandle,
+    column: i64,
+    out_value: Option<&mut MaybeUninit<RealmValue>>,
+    out_found: Option<&mut MaybeUninit<bool>>,
 ) -> bool {
     wrap_err(|| {
-        let mut x = OptMixed::NONE;
-        // SAFETY: caller contract.
-        unsafe { f(&mut x, results_of(results), col) };
-        // SAFETY: caller contract.
-        unsafe { write_aggregate(x.get(), out_value, out_found) };
+        let value = results.min(column); // Throws
+        put(out_found, value.is_some());
+        put_aggregate(out_value, value);
         true
     })
 }
 
-/// Writes an aggregate's result through the non-null out-parameters.
-///
-/// # Safety
-/// Non-null out-parameters are writable.
-unsafe fn write_aggregate(x: Option<M>, out_value: *mut RealmValue, out_found: *mut bool) {
-    if !out_found.is_null() {
-        // SAFETY: caller contract.
-        unsafe { *out_found = x.is_some() };
-    }
-    if !out_value.is_null() {
-        match x {
-            // SAFETY: as above.
-            Some(m) => unsafe { out_value.write(to_capi(&m)) },
-            // SAFETY: as above; only the type is written.
-            None => unsafe { (&raw mut (*out_value).ty).write(RLM_TYPE_NULL) },
-        }
-    }
-}
-
-/// `bool realm_results_min(realm_results_t*, realm_property_key_t,
-/// realm_value_t*, bool*)`
-///
-/// # Safety
-/// `results` is a live `realm_results_t`; non-null out-parameters are writable.
+/// `bool realm_results_max(realm_results_t*, realm_property_key_t, realm_value_t*, bool*)`
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_min(
-    results: *mut u8,
-    col: i64,
-    out_value: *mut RealmValue,
-    out_found: *mut bool,
-) -> bool {
-    // SAFETY: forwarded caller contract.
-    unsafe { aggregate(results, col, out_value, out_found, results_min) }
-}
-
-/// `bool realm_results_max(...)`
-///
-/// # Safety
-/// `results` is a live `realm_results_t`; non-null out-parameters are writable.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_max(
-    results: *mut u8,
-    col: i64,
-    out_value: *mut RealmValue,
-    out_found: *mut bool,
-) -> bool {
-    // SAFETY: forwarded caller contract.
-    unsafe { aggregate(results, col, out_value, out_found, results_max) }
-}
-
-/// `bool realm_results_sum(...)`: `out_found` says whether the results are
-/// non-empty; a disengaged sum only sets the value's type to null.
-///
-/// # Safety
-/// `results` is a live `realm_results_t`; non-null out-parameters are writable.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_sum(
-    results: *mut u8,
-    col: i64,
-    out_value: *mut RealmValue,
-    out_found: *mut bool,
+pub(crate) extern "C-unwind" fn realm_results_max(
+    results: &ResultsHandle,
+    column: i64,
+    out_value: Option<&mut MaybeUninit<RealmValue>>,
+    out_found: Option<&mut MaybeUninit<bool>>,
 ) -> bool {
     wrap_err(|| {
-        let r = results_of(results);
-        if !out_found.is_null() {
-            // SAFETY: caller contract.
-            unsafe { *out_found = results_size(r) != 0 };
-        }
-        let mut x = OptMixed::NONE;
-        // SAFETY: caller contract.
-        unsafe { results_sum(&mut x, r, col) };
-        // SAFETY: caller contract.
-        unsafe { write_aggregate(x.get(), out_value, null_mut()) };
+        let value = results.max(column); // Throws
+        put(out_found, value.is_some());
+        put_aggregate(out_value, value);
         true
     })
 }
 
-/// `bool realm_results_average(...)`
-///
-/// # Safety
-/// `results` is a live `realm_results_t`; non-null out-parameters are writable.
+/// `bool realm_results_sum(realm_results_t*, realm_property_key_t, realm_value_t*, bool*)`: `out_found` says whether
+/// there are elements.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_average(
-    results: *mut u8,
-    col: i64,
-    out_value: *mut RealmValue,
-    out_found: *mut bool,
+pub(crate) extern "C-unwind" fn realm_results_sum(
+    results: &ResultsHandle,
+    column: i64,
+    out_value: Option<&mut MaybeUninit<RealmValue>>,
+    out_found: Option<&mut MaybeUninit<bool>>,
 ) -> bool {
-    // SAFETY: forwarded caller contract.
-    unsafe { aggregate(results, col, out_value, out_found, results_average) }
+    wrap_err(|| {
+        if let Some(out_found) = out_found {
+            out_found.write(results.len() != 0); // Throws
+        }
+        put_aggregate(out_value, results.sum(column)); // Throws
+        true
+    })
 }
 
-/// `realm_results_t* realm_results_from_thread_safe_reference(const realm_t*,
-/// realm_thread_safe_reference_t*)`
+/// `bool realm_results_average(realm_results_t*, realm_property_key_t, realm_value_t*, bool*)`
 #[no_mangle]
-pub(crate) extern "C-unwind" fn realm_results_from_thread_safe_reference(realm: &RealmHandle, tsr: Option<&WrapC>) -> *mut u8 {
+pub(crate) extern "C-unwind" fn realm_results_average(
+    results: &ResultsHandle,
+    column: i64,
+    out_value: Option<&mut MaybeUninit<RealmValue>>,
+    out_found: Option<&mut MaybeUninit<bool>>,
+) -> bool {
     wrap_err(|| {
-        let reference: &ResultsReference = tsr.and_then(Handle::value_of).unwrap_or_else(|| throw_tsr_mismatch());
-        let mut local = StackResults::new();
-        // SAFETY: this is memory for `Results`.
-        unsafe { reference.resolve(realm.realm(), local.ptr()) }; // Throws
-        local.built();
-        // SAFETY: `local` is live; `p` is unconstructed.
-        let p = new_results_from(|p| unsafe { results_move_c1(p, local.ptr()) });
-        local.destroy();
-        Ptr(p)
+        let value = results.average(column); // Throws
+        put(out_found, value.is_some());
+        put_aggregate(out_value, value);
+        true
     })
-    .0
+}
+
+/// `realm_results_t* realm_results_from_thread_safe_reference(const realm_t*, realm_thread_safe_reference_t*)`
+#[no_mangle]
+pub(crate) extern "C-unwind" fn realm_results_from_thread_safe_reference(
+    realm: &RealmHandle,
+    reference: Option<AnyHandle>,
+) -> Option<Box<ResultsHandle>> {
+    wrap_err(|| {
+        let reference: &ResultsReference = reference.and_then(AnyHandle::get).unwrap_or_else(|| throw_tsr_mismatch());
+        Some(Handle::new(reference.resolve(realm.realm()))) // Throws
+    })
 }
 
 /// `realm_results_t* realm_results_resolve_in(realm_results_t*, const realm_t*)`
-///
-/// # Safety
-/// `from_results` is a live `realm_results_t`, `target_realm` a live `realm_t`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_results_resolve_in(from_results: *mut u8, target_realm: *const u8) -> *mut u8 {
-    wrap_err(|| {
-        let mut local = StackResults::new();
-        // SAFETY: both handles are live; `local` receives the returned value.
-        unsafe { results_freeze(local.ptr(), results_of(from_results), target_realm.add(REALM_SP).cast()) };
-        local.built();
-        // SAFETY: `local` is live; `p` is unconstructed.
-        let p = new_results_from(|p| unsafe { results_move_c1(p, local.ptr()) });
-        local.destroy();
-        Ptr(p)
-    })
-    .0
+pub(crate) extern "C-unwind" fn realm_results_resolve_in(
+    from_results: &ResultsHandle,
+    target_realm: &RealmHandle,
+) -> Option<Box<ResultsHandle>> {
+    wrap_err(|| Some(Handle::new(from_results.freeze(target_realm.realm())))) // Throws
 }

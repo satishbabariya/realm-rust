@@ -19,8 +19,10 @@ pub(crate) mod aggregate;
 pub(crate) mod core_impl;
 pub(crate) mod helpers;
 pub(crate) mod ops;
+mod results_box;
 
 pub(crate) use core_impl::*;
+pub(crate) use results_box::ResultsBox;
 pub(crate) use access::results_size;
 pub(crate) use access::{
     results_get_any, results_get_nested, results_get_obj, results_get_table,

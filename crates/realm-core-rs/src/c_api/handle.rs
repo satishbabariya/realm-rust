@@ -1,87 +1,129 @@
-//! Handles for values that are ordinary Rust types.
+//! What the user of the C API has for an object of the crate: the address of a [`Handle`].
+//!
+//! The functions of `realm.h` for one kind of handle get a `&Handle<T>`. Those for all kinds, such as `realm_release()`,
+//! get an [`AnyHandle`] or an [`OwnedHandle`]. They find the functions for the value with the header of the handle.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use super::handles::{WrapC};
-use crate::abi::vtable::{address_point, Slot};
+use core::any::Any;
+use core::marker::PhantomData;
+use core::ops::{Deref, DerefMut};
+use core::ptr::NonNull;
 
-/// A handle that Rust code makes. The caller has its address. `realm_release()` and the other functions for all
-/// kinds of handles call its virtual functions, so it starts with a vptr as the C++ class did.
+use crate::error_codes::code;
+use crate::throw::{throw, Class};
+
+/// What a [`Handle`] can have, with what the functions for all kinds of handles do.
+pub(crate) trait Content: Any {
+    /// For `realm_clone()`
+    fn clone_handle(&self) -> OwnedHandle {
+        throw(Class::NotCloneable, code::NotCloneable, b"Not clonable")
+    }
+
+    /// For `realm_is_frozen()`
+    fn is_frozen(&self) -> bool {
+        false
+    }
+
+    /// For `realm_equals()`, if the handles are not the same.
+    fn is_same_as(&self, _other: AnyHandle) -> bool {
+        false
+    }
+
+    /// For `realm_create_thread_safe_reference()`
+    fn reference(&self) -> OwnedHandle {
+        let message = b"Thread safe references cannot be created for this object type";
+        throw(Class::LogicError, code::IllegalOperation, message)
+    }
+}
+
+#[repr(C)]
+struct Header {
+    content: unsafe fn(NonNull<Header>) -> NonNull<dyn Content>,
+    delete: unsafe fn(NonNull<Header>),
+}
+
 #[repr(C)]
 pub(crate) struct Handle<T> {
-    base: WrapC,
+    header: Header,
     pub(super) value: T,
 }
 
-/// What a [`Handle`] can have.
-pub(crate) trait Content: 'static {
-    /// Made by [`handle_content!`].
-    const VTABLE: &'static [Slot; 8];
-}
-
 impl<T: Content> Handle<T> {
-    pub(super) fn new(value: T) -> Self {
-        Handle { base: WrapC::new(address_point(T::VTABLE)), value }
+    pub(super) fn new(value: T) -> Box<Self> {
+        Box::new(Self::on_stack(value))
     }
 
-    /// What `handle` has, if it is one of these handles.
-    pub(super) fn value_of(handle: &WrapC) -> Option<&T> {
-        // SAFETY: only these handles have this vptr.
-        (handle.vptr == address_point(T::VTABLE)).then(|| unsafe { &(*(&raw const *handle).cast::<Self>()).value })
+    /// A handle that the user can have for the time of a call. It must not be released.
+    pub(super) fn on_stack(value: T) -> Self {
+        Handle { header: Header { content: content_of::<T>, delete: delete::<T> }, value }
     }
 }
 
-/// The destructor that keeps the memory.
-///
+impl<T> Deref for Handle<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> DerefMut for Handle<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+}
+
 /// # Safety
-/// `this` must be a handle, which is not used again.
-pub(super) unsafe extern "C-unwind" fn handle_drop<T>(this: *mut Handle<T>) {
+/// `handle` must be a `Handle<T>`.
+unsafe fn content_of<T: Content>(handle: NonNull<Header>) -> NonNull<dyn Content> {
+    let handle: *mut Handle<T> = handle.cast().as_ptr();
+    // SAFETY: same contract. This is the address of a field, which is not null.
+    unsafe { NonNull::new_unchecked(&raw mut (*handle).value) }
+}
+
+/// # Safety
+/// `handle` must be a `Handle<T>` in a box, which is not used again.
+unsafe fn delete<T: Content>(handle: NonNull<Header>) {
     // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
+    drop(unsafe { Box::from_raw(handle.cast::<Handle<T>>().as_ptr()) });
 }
 
-pub(super) extern "C-unwind" fn handle_delete<T>(this: Box<Handle<T>>) {
-    drop(this);
+/// A handle of any kind that the user has.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub(crate) struct AnyHandle<'a>(NonNull<Header>, PhantomData<&'a ()>);
+
+impl<'a> AnyHandle<'a> {
+    pub(super) fn content(self) -> &'a dyn Content {
+        // SAFETY: this is a handle, whose header has the function for its kind.
+        unsafe { (self.0.as_ref().content)(self.0).as_ref() }
+    }
+
+    /// What the handle has, if that is a `T`.
+    pub(super) fn get<T: Content>(self) -> Option<&'a T> {
+        let content: &dyn Any = self.content();
+        content.downcast_ref()
+    }
+
+    pub(super) fn is(self, other: AnyHandle) -> bool {
+        self.0 == other.0
+    }
 }
 
-pub(super) extern "C-unwind" fn handle_clone<T: Content + Clone>(this: &Handle<T>) -> Box<Handle<T>> {
-    Box::new(Handle::new(this.value.clone()))
+/// A handle of any kind, which is deleted when this is dropped.
+#[repr(transparent)]
+pub(crate) struct OwnedHandle(NonNull<Header>);
+
+impl<T: Content> From<Box<Handle<T>>> for OwnedHandle {
+    fn from(handle: Box<Handle<T>>) -> Self {
+        OwnedHandle(NonNull::from(Box::leak(handle)).cast())
+    }
 }
 
-/// For `realm_equals()`: true if both handles have equal values.
-pub(super) extern "C-unwind" fn handle_equals<T: Content + PartialEq>(this: &Handle<T>, other: &WrapC) -> bool {
-    Handle::value_of(other).is_some_and(|other: &T| this.value == *other)
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        // SAFETY: this owns the handle, whose header has the function for its kind.
+        unsafe { (self.0.as_ref().delete)(self.0) } // Throws
+    }
 }
-
-/// Implements [`Content`]: the type, the name of the C++ class of the handle, the function for `realm_clone()`, and
-/// the one for `realm_equals()` if there can be several handles for the same value.
-macro_rules! handle_content {
-    ($type:ty, $name:literal, $clone:expr) => {
-        handle_content!($type, $name, $clone, crate::c_api::handles::realm_rs_h_wrapc_equals);
-    };
-    ($type:ty, $name:literal, $clone:expr, $equals:expr) => {
-        impl crate::c_api::handle::Content for $type {
-            const VTABLE: &'static [crate::abi::vtable::Slot; 8] = {
-                use crate::abi::vtable::{si_class_type_info, Slot};
-                use crate::c_api::handle::{handle_delete, handle_drop};
-                use crate::c_api::handles::{
-                    realm_rs_h_wrapc_get_tsr, realm_rs_h_wrapc_is_frozen, TI_WRAPC,
-                };
-                static TYPE_INFO: [Slot; 3] = si_class_type_info($name, &raw const TI_WRAPC);
-                static VTABLE: [Slot; 8] = [
-                    Slot::new(core::ptr::null()),
-                    Slot::new((&raw const TYPE_INFO).cast()),
-                    Slot::new(handle_drop::<$type> as *const u8),
-                    Slot::new(handle_delete::<$type> as *const u8),
-                    Slot::new($clone as *const u8),
-                    Slot::new(realm_rs_h_wrapc_is_frozen as *const u8),
-                    Slot::new($equals as *const u8),
-                    Slot::new(realm_rs_h_wrapc_get_tsr as *const u8),
-                ];
-                &VTABLE
-            };
-        }
-    };
-}
-pub(super) use handle_content;

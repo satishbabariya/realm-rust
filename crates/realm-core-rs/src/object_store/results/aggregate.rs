@@ -236,7 +236,7 @@ pub unsafe extern "C-unwind" fn results_min(ret: *mut OptMixed, r: *mut u8, col:
 /// # Safety
 ///
 /// As [`aggregate`].
-pub unsafe fn results_sum(ret: *mut OptMixed, r: *mut u8, col: i64) -> *mut OptMixed {
+pub unsafe extern "C-unwind" fn results_sum(ret: *mut OptMixed, r: *mut u8, col: i64) -> *mut OptMixed {
     // SAFETY: same contract.
     unsafe {
         aggregate(ret, r, col, Agg::Sum)

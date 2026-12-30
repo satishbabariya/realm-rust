@@ -24,7 +24,8 @@ use crate::db::txn::TransactionRef;
 use crate::libstdcxx::{CxxBox, LocalVec};
 use crate::abi::array::vtable_fn;
 use crate::obj::{table_get_class_name, Obj, NULL_KEY};
-use crate::query::q::{has_conditions, qp, query_d1, table, table_valid};
+use crate::query::q::{has_conditions, qp, table_valid};
+use crate::query::query_box::QueryBox;
 use crate::query::q_exec::{get_description_safe, sync_view_if_needed};
 use crate::transaction::import::import_collection;
 use crate::table::{table_versions_eq, Table, TableVersion};
@@ -32,7 +33,6 @@ use crate::table_view::{table_view_import_c1, DescriptorOrdering, TableView};
 use crate::to_string::with_built_string;
 use crate::transaction::import::import_copy_of_query;
 use crate::transaction::{Stage, Transaction};
-use crate::types::TableRef;
 
 /// `PayloadPolicy::Move`
 const PAYLOAD_MOVE: i32 = 2;
@@ -41,25 +41,12 @@ const PAYLOAD_MOVE: i32 = 2;
 // C++ objects
 // ---------------------------------------------------------------------------
 
-type QueryStorage = MaybeUninit<[u64; L::Query_SIZE / 8]>;
-
-/// A `std::unique_ptr<Query>` that is not null. The transaction of the query must be there when it is used.
-pub(super) struct QueryBox(CxxBox<QueryStorage>);
-
 impl QueryBox {
-    /// `std::make_unique<Query>(results.get_query())`
-    ///
     /// # Safety
     /// `results` must be a `Results`.
-    pub(super) unsafe fn of_results(results: *mut u8) -> Self {
-        // SAFETY: same contract. This constructs the query where it stays.
-        QueryBox(unsafe {
-            CxxBox::construct(|this: *mut QueryStorage| _ = results_get_query(this.cast(), results)) // Throws
-        })
-    }
-
-    pub(super) fn as_ptr(&self) -> *mut u8 {
-        (&raw const *self.0).cast_mut().cast()
+    unsafe fn of_results(results: *mut u8) -> Self {
+        // SAFETY: same contract.
+        unsafe { Self::construct(|query| _ = results_get_query(query, results)) } // Throws
     }
 
     /// `transaction.import_copy_of(*this, policy)`
@@ -68,13 +55,8 @@ impl QueryBox {
         // SAFETY: this is a query, and so is the copy.
         unsafe {
             import_copy_of_query(&mut copy, transaction.as_ptr(), self.as_ptr(), policy); // Throws
-            QueryBox(CxxBox::from_raw(copy.cast()).expect("the copy is a query"))
+            QueryBox::from_raw(copy)
         }
-    }
-
-    fn table_ref(&self) -> TableRef {
-        // SAFETY: this is a query.
-        unsafe { table(self.as_ptr()) }
     }
 
     /// The table, if it was not removed.
@@ -116,13 +98,6 @@ impl QueryBox {
         // SAFETY: this is a query. The vector has no buffer that this replaces.
         unsafe { sync_view_if_needed((&raw mut versions).cast(), self.as_ptr()) }; // Throws
         versions
-    }
-}
-
-impl Drop for QueryBox {
-    fn drop(&mut self) {
-        // SAFETY: the query is constructed, and not used again.
-        unsafe { query_d1(self.as_ptr()) }
     }
 }
 
@@ -178,9 +153,6 @@ impl Ordering {
         Ordering(Box::new(ordering.clone())) // Throws
     }
 
-    pub(super) fn as_mut_ptr(&mut self) -> *mut u8 {
-        self.0.as_ptr()
-    }
 }
 
 impl core::ops::Deref for Ordering {

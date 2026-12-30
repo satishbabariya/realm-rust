@@ -934,6 +934,11 @@ impl<T> CxxBox<T> {
         NonNull::new(object).map(CxxBox)
     }
 
+    /// The address of the object, for what changes it through that.
+    pub(crate) fn address(&self) -> *mut T {
+        self.0.as_ptr()
+    }
+
     /// The object, for a caller that deletes it.
     pub(crate) fn into_raw(self) -> *mut T {
         ManuallyDrop::new(self).0.as_ptr()
