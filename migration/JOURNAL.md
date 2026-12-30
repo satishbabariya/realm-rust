@@ -7450,3 +7450,14 @@ Rust functions now if Rust calls them. The names of type information (`_ZTI`, `_
   needed the names in the oracle's object files, and are deleted.
 - Whole features went, because `realm.h` cannot reach them: the switch that turns off fsync, waiting for a change of a `DB`, and
   sync agents. The Rust API can bring back what it needs from the history of the repository.
+
+## `driver_checks` moved to the query probe: no Query is held in C++ any more
+
+The unwind probe's `driver_checks` (with `qe_run` and `qe_parse`) was the last code that held a `Query` by value in
+C++. Its fixed query strings now run in `query_probe.cpp` (`fixed_queries`), on `Q` after the first objects are made in
+every seed: one for each part of the grammar (literals of every type, aggregates, subscripts, dictionaries, backlinks,
+SUBQUERY, SORT, DISTINCT, LIMIT) and one for each parser error, plus five with arguments (the wrong type, out of range, a
+list for `==` and IN, and an argument as a list index). Each prints its description and count, or the error.
+They leave out what the C++ code does not survive with a search index: `==[c]` on an indexable column, and a link
+compared with `mixed`. Not moved: key path mappings (the C API builds them from the schema), `query_parser::parse` on
+its own, and the accessors of `NoArguments`, which the C API cannot reach.

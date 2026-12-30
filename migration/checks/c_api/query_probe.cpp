@@ -1073,11 +1073,92 @@ struct Driver {
         }
     }
 
+    /// Fixed query strings, for each part of the grammar and for the errors of the parser. None of them compares a
+    /// link with an indexed property or uses ==[c] on one, which the C++ code does not survive (see the header).
+    void fixed_queries()
+    {
+        static const char* const queries[] = {
+            "FALSEPREDICATE", "TRUEPREDICATE && i > 0", "NOT FALSEPREDICATE || i < 0", "i == -4", "i > 2 && i <= 6",
+            "i BETWEEN {-1, 3}", "i IN {1, 2, 99}", "i_n != NULL", "i + 2 > d * 2", "i == 0x10", "i == 1.0",
+            "i == 9223372036854775807", "i == 99999999999999999999", "i == 'str'", "d > 1.5e0", "d == inf",
+            "d < -infinity", "d == nan", "f > 0.75", "f == NULL", "b == true", "b == FALSE", "b == nil",
+            "s == 'alpha'", "s BEGINSWITH 'a'", "s ENDSWITH[c] 'A'", "s CONTAINS 'ta'", "s LIKE 'g?mm*'",
+            "s LIKE[c] '*SIXTEEN'", "s_n == NULL", "s != ''", "s IN {'alpha', 'gamma'}", "s == 5", "s.@size > 4",
+            "s.@size == 0", "ts > T1600200000:0", "ts == 2020-09-14@12:26:40:5000", "ts < 2020-09-20T00:00:00",
+            "ts == NULL", "ts == 2020-13-40@00:00:00", "ts > 1600000000", "bin == B64\"aGVsbG8=\"",
+            "bin == bin('hello')", "bin.@size == 5", "bin BEGINSWITH 'he'", "bin == B64\"!!\"",
+            "oid == oid(5f0f3ebd2d5e5a0e1c3e7a4b)", "oid == NULL", "oid == 'x'",
+            "uuid == uuid(3b241101-e2bb-4255-8caf-4136c566a962)", "uuid != NULL", "dec > 20", "dec == 14.0",
+            "dec < -1E10", "dec == NULL", "mixed == 3", "mixed == 'gamma'", "mixed.@type == 'string'",
+            "mixed.@type == 'numeric'", "mixed.@type IN {'int', 'null'}", "mixed.@size == 0", "link.i > 3",
+            "link == NULL", "link.@count == 1", "links.i == 6", "ALL links.i > 2", "NONE links.i == 0",
+            "links.@count > 1", "links.@size == 0", "links.@max.i > 10", "links.@min.i == 0", "links.@sum.i > 5",
+            "links.@avg.i >= 4.5", "li.@max > 10", "li.@sum == 0", "li.@avg > 3", "li[0] == 0", "li[LAST] > 5",
+            "li[FIRST] == 0", "li[SIZE] == 3", "ANY li == 6", "li == ALL {}", "ls ==[c] 'BETA'", "ls.@size == 1",
+            "dii['k'] == 5", "dii.@keys == 'k'", "dii.@values == 1", "dii.@size == 1", "dm.n > 5",
+            "dm['s'] == 'str'", "dm.@keys == 'n'", "dm.@type == 'dictionary'", "@links.T.q.v > 0",
+            "@links.T.qs.@count > 1", "link.@links.Q.link.@count > 0", "@links.@count == 0",
+            "SUBQUERY(links, $x, $x.i > 6).@count > 0", "SUBQUERY(links, $x, $x.i > 6 && $x.i < 12).@size == 1",
+            "TRUEPREDICATE SORT(d DESC) LIMIT(3)", "i > 0 SORT(s ASC, d DESC) DISTINCT(s)",
+            "TRUEPREDICATE DISTINCT(link.i) SORT(i DESC)", "TRUEPREDICATE LIMIT(0)", "TRUEPREDICATE SORT(links.i ASC)",
+            "TRUEPREDICATE SORT(nope ASC)", "nope == 1", "i.x == 1", "s.@values == 'a'", "links.@max.nope > 1",
+            "links.@sum.s > 1", "i.@sum > 1", "li[0][1] == 1", "link[0] == 1", "@links.X.q.@count > 0",
+            "@links.T.nope.v > 0", "SUBQUERY(i, $x, $x == 1).@count > 0", "SUBQUERY(links, $x, $y.i > 1).@count > 0",
+            "i == $0", "i == ANY $0", "s ==[c] 5", "i LIKE 'x'", "b > true", "links.i == 'a'", "link == 'str'",
+            "ts == 'str'", "oid > oid(5f0f3ebd2d5e5a0e1c3e7a4b)", "i == i", "1 == 1", "'a' == s", "d * 2 > 'x'",
+            "i BETWEEN {1}", "ls BETWEEN {1, 2}"};
+        for (auto text : queries) {
+            std::printf("fixed %s", text);
+            std::fflush(stdout);
+            auto query = own(realm_query_parse(realm.get(), q, text, 0, nullptr));
+            if (report(bool(query))) {
+                std::printf("\n  description %s", realm_query_get_description(query.get()));
+                size_t count = 0;
+                std::printf("\n  count");
+                if (report(realm_query_count(query.get(), &count)))
+                    std::printf(" %zu", count);
+            }
+            std::printf("\n");
+        }
+        // Arguments: the wrong type, out of range, a list for a scalar operator, and as a key path index.
+        realm_value_t a[3]{};
+        a[0].type = RLM_TYPE_STRING;
+        a[0].string = {"x", 1};
+        a[1].type = RLM_TYPE_INT;
+        a[1].integer = 1;
+        a[2].type = RLM_TYPE_INT;
+        a[2].integer = 2;
+        const realm_query_arg_t string_arg{1, false, &a[0]};
+        const realm_query_arg_t list_arg{2, true, &a[1]};
+        struct WithArgs {
+            const char* text;
+            size_t n;
+            realm_query_arg_t args[2];
+        };
+        const WithArgs with_args[] = {
+            {"i > $0", 1, {string_arg, {}}},
+            {"i == $3", 1, {string_arg, {}}},
+            {"i == $0", 1, {list_arg, {}}},
+            {"i IN $0", 1, {list_arg, {}}},
+            {"li[$1] > 0 && s != $0", 2, {string_arg, {1, false, &a[1]}}},
+        };
+        for (auto& w : with_args) {
+            std::printf("fixed %s", w.text);
+            std::fflush(stdout);
+            auto query = own(realm_query_parse(realm.get(), q, w.text, w.n, w.args));
+            size_t count = 0;
+            if (report(query && realm_query_count(query.get(), &count)))
+                std::printf(" description %s count %zu", realm_query_get_description(query.get()), count);
+            std::printf("\n");
+        }
+    }
+
     void run(size_t operations)
     {
         check(realm_begin_write(realm.get()), "realm_begin_write");
         for (size_t n = 20 + random.below(200); n > 0; --n)
             random.one_in(4) ? create_t() : create_q();
+        fixed_queries();
         bool writing = true;
         for (size_t i = 0; i < operations; ++i) {
             if (i % 100 == 99)
