@@ -9,7 +9,8 @@ use core::mem::MaybeUninit;
 
 use super::collection::{from_reference, put, resolve_in, size, CollectionHandle};
 use super::conversion::{check_value_assignable, from_capi, to_capi, RealmValue};
-use super::handles::{new_object, Ptr, RealmHandle, WrapC};
+use super::handles::{RealmHandle, WrapC};
+use super::object::ObjectHandle;
 use super::wrap_err;
 use crate::object_store::collection::{Accessor, Dictionary, List};
 use crate::path_element::PathElement;
@@ -177,37 +178,34 @@ pub(crate) extern "C-unwind" fn realm_list_move(list: &ListHandle, from_index: u
 
 /// `realm_object_t* realm_list_insert_embedded(realm_list_t*, size_t index)`
 #[no_mangle]
-pub(crate) extern "C-unwind" fn realm_list_insert_embedded(list: &ListHandle, index: usize) -> *mut u8 {
+pub(crate) extern "C-unwind" fn realm_list_insert_embedded(list: &ListHandle, index: usize) -> Option<Box<ObjectHandle>> {
     wrap_err(|| {
         let obj = list.value.insert_embedded(index); // Throws
         // SAFETY: the object is one of this realm.
-        Ptr(unsafe { new_object(list.value.realm(), &obj) }) // Throws
+        Some(unsafe { ObjectHandle::for_object(list.value.realm(), obj) }) // Throws
     })
-    .0
 }
 
 /// `realm_object_t* realm_list_set_embedded(realm_list_t*, size_t index)`
 #[no_mangle]
-pub(crate) extern "C-unwind" fn realm_list_set_embedded(list: &ListHandle, index: usize) -> *mut u8 {
+pub(crate) extern "C-unwind" fn realm_list_set_embedded(list: &ListHandle, index: usize) -> Option<Box<ObjectHandle>> {
     wrap_err(|| {
         list.value.verify_attached(); // Throws
         let obj = list.value.set_embedded(index); // Throws
         // SAFETY: the object is one of this realm.
-        Ptr(unsafe { new_object(list.value.realm(), &obj) }) // Throws
+        Some(unsafe { ObjectHandle::for_object(list.value.realm(), obj) }) // Throws
     })
-    .0
 }
 
 /// `realm_object_t* realm_list_get_linked_object(realm_list_t*, size_t index)`: null for a null link.
 #[no_mangle]
-pub(crate) extern "C-unwind" fn realm_list_get_linked_object(list: &ListHandle, index: usize) -> *mut u8 {
+pub(crate) extern "C-unwind" fn realm_list_get_linked_object(list: &ListHandle, index: usize) -> Option<Box<ObjectHandle>> {
     wrap_err(|| {
         list.value.verify_attached(); // Throws
         // SAFETY: the object is one of this realm.
-        let handle = |obj| Ptr(unsafe { new_object(list.value.realm(), &obj) }); // Throws
-        list.value.object(index).map(handle).unwrap_or_default() // Throws
+        let handle = |obj| unsafe { ObjectHandle::for_object(list.value.realm(), obj) }; // Throws
+        list.value.object(index).map(handle) // Throws
     })
-    .0
 }
 
 /// `bool realm_list_erase(realm_list_t*, size_t index)`

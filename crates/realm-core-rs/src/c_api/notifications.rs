@@ -51,7 +51,8 @@ use crate::object_store::dictionary::{
     change_set_c1_copy, change_set_d1, add_key_based_notification_callback, ChangeSet,
 };
 use crate::object_store::index_set::{for_each_range, index_set_count, RawVec, Set as IndexSet};
-use crate::object_store::object::{object_add_notification_callback, OptKeyPathsRepr};
+use super::object::ObjectHandle;
+use crate::object_store::object::{Object, OptKeyPathsRepr};
 use crate::object_store::results::results_add_notification_callback;
 use crate::object_store::shared_realm::{create_key_path_array_key, kpa_destroy};
 use core::mem::{offset_of, size_of, MaybeUninit};
@@ -764,8 +765,7 @@ pub unsafe extern "C" fn realm_rs_ntf_sp_get_deleter(block: *mut u8, ti: *const 
 
 /// The accessor a callback is registered with.
 enum Target<'a> {
-    /// The handle of an `Object`.
-    Object(*mut u8),
+    Object(&'a mut Object),
     Collection(&'a mut Collection),
     /// The handle of a `Results`.
     Results(*mut u8),
@@ -876,10 +876,9 @@ unsafe fn add_callback(
         // SAFETY: a handle is a live one of its kind, and the accessor is after its `WrapC`. `tp`
         // receives the token. The callback and the key paths are moved from.
         unsafe {
-            let accessor = |handle: *mut u8| handle.add(size_of::<WrapC>());
             match target {
-                Target::Object(handle) => _ = object_add_notification_callback(tp, accessor(handle), callp, optp),
-                Target::Results(handle) => _ = results_add_notification_callback(tp, accessor(handle), callp, optp),
+                Target::Object(object) => object.add_notification_callback(tp, callp.cast(), optp),
+                Target::Results(handle) => _ = results_add_notification_callback(tp, handle.add(size_of::<WrapC>()), callp, optp),
                 Target::Collection(collection) => collection.add_notification_callback(tp, callp.cast(), optp),
                 Target::Dictionary(_) => unreachable!("it has another type of callback"),
             }
@@ -953,17 +952,17 @@ pub(crate) unsafe extern "C-unwind" fn realm_create_key_path_array(
 /// `realm_notification_token_t* realm_object_add_notification_callback(obj, userdata, free, key_path_array, on_change)`
 ///
 /// # Safety
-/// `obj` is a live `realm_object_t`; `key_path_array` is null or live.
+/// `key_path_array` is null or live.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_object_add_notification_callback(
-    obj: *mut u8,
+pub(crate) unsafe extern "C-unwind" fn realm_object_add_notification_callback(
+    object: &mut ObjectHandle,
     userdata: *mut u8,
     free: Option<FreeFn>,
     key_path_array: *mut u8,
     on_change: Option<ChangeFn>,
 ) -> *mut u8 {
     // SAFETY: the caller's contract.
-    wrap_err(|| Ptr(unsafe { add_callback(Target::Object(obj), userdata, free, key_path_array, on_change) })).0
+    wrap_err(|| Ptr(unsafe { add_callback(Target::Object(&mut object.value), userdata, free, key_path_array, on_change) })).0
 }
 
 /// `realm_notification_token_t* realm_list_add_notification_callback(list, userdata, free, key_path_array, on_change)`

@@ -1,6 +1,6 @@
-//! The header-inline handle classes of `c_api/types.hpp`: `realm_object`, its nested
-//! `thread_safe_reference` class, the `realm_thread_safe_reference` base and `shared_realm`
-//! (`realm_t`). The handles of collections are in `collection.rs`.
+//! The header-inline handle classes of `c_api/types.hpp`: the `realm_thread_safe_reference` base and
+//! `shared_realm` (`realm_t`). The handles of collections are in `collection.rs`, and those of objects
+//! in `object.rs`.
 //!
 //! The C++ compiler emits these members, vtables and typeinfo as weak (COMDAT) definitions in every
 //! c_api object that uses them. They are weak here too.
@@ -20,8 +20,6 @@
 
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new};
-use crate::object_store::object::{object_c1_copy, object_c1_obj, object_d1, object_is_frozen};
-use crate::obj::Obj;
 use crate::shared_ptr::SharedPtr;
 use core::mem::{offset_of, size_of};
 
@@ -46,21 +44,6 @@ weak_aliases! {
     "_ZN27realm_thread_safe_referenceD1Ev" = realm_rs_h_tsr_d1;
     "_ZN27realm_thread_safe_referenceD2Ev" = realm_rs_h_tsr_d1;
     "_ZN27realm_thread_safe_referenceD0Ev" = realm_rs_h_tsr_d0;
-
-
-
-    "_ZN12realm_objectD1Ev" = realm_rs_h_object_d1;
-    "_ZN12realm_objectD2Ev" = realm_rs_h_object_d1;
-    "_ZN12realm_objectD0Ev" = realm_rs_h_object_d0;
-    "_ZNK12realm_object5cloneEv" = realm_rs_h_object_clone;
-    "_ZNK12realm_object9is_frozenEv" = realm_rs_h_object_is_frozen;
-    "_ZNK12realm_object6equalsERKN5realm5c_api5WrapCE" = realm_rs_h_object_equals;
-    "_ZNK12realm_object25get_thread_safe_referenceEv" = realm_rs_h_object_get_tsr;
-    "_ZN12realm_object21thread_safe_referenceD1Ev" = realm_rs_h_object_tsr_d1;
-    "_ZN12realm_object21thread_safe_referenceD2Ev" = realm_rs_h_object_tsr_d1;
-    "_ZN12realm_object21thread_safe_referenceD0Ev" = realm_rs_h_object_tsr_d0;
-
-
     "_ZN12shared_realmD1Ev" = realm_rs_h_realm_d1;
     "_ZN12shared_realmD2Ev" = realm_rs_h_realm_d1;
     "_ZN12shared_realmD0Ev" = realm_rs_h_realm_d0;
@@ -88,20 +71,6 @@ pub(crate) struct WrapC {
     pub(super) vptr: *const u8,
     pub(super) cookie: u64,
 }
-
-/// `realm_object`: `Object` is `{shared_ptr<Realm>, Obj, ...}`; `Obj`
-/// starts with its `TableRef` (pointer, instance version), then the key.
-#[repr(C)]
-struct ObjectHandle {
-    base: WrapC,
-    realm: [usize; 2],
-    table: *const u8,
-    table_version: u64,
-    key: i64,
-    _rest: [usize; 8],
-}
-const _: () = assert!(size_of::<ObjectHandle>() == 0x78);
-const _: () = assert!(offset_of!(ObjectHandle, table) == 0x20 && offset_of!(ObjectHandle, key) == 0x30);
 
 /// `realm_thread_safe_reference` + `ThreadSafeReference` (one owning
 /// pointer): the nested `thread_safe_reference` classes.
@@ -138,14 +107,8 @@ impl Default for Ptr {
 }
 
 extern "C" {
-    #[link_name = "_ZTV12realm_object"]
-    static VT_REALM_OBJECT: u8;
     #[link_name = "_ZTV27realm_thread_safe_reference"]
     static VT_TSR: u8;
-    #[link_name = "_ZTVN12realm_object21thread_safe_referenceE"]
-    static VT_OBJECT_TSR: u8;
-    #[link_name = "_ZTI12realm_object"]
-    static TI_REALM_OBJECT: u8;
     #[link_name = "_ZTIN5realm5c_api5WrapCE"]
     pub(super) static TI_WRAPC: u8;
     #[link_name = "_ZTI27realm_thread_safe_reference"]
@@ -165,7 +128,7 @@ extern "C" {
 }
 
 use crate::object_store::thread_safe_reference::{
-    tsr_c2_object, tsr_c2_realm, tsr_c2_results, tsr_d2,
+    tsr_c2_realm, tsr_c2_results, tsr_d2,
     ThreadSafeReference,
 };
 
@@ -305,111 +268,6 @@ unsafe fn tsr_destroy(this: *mut u8, vt: &u8) {
         (&raw mut (*h).base.vptr).write(vptr(vt));
         tsr_d2(&mut (*h).tsr);
     }
-}
-
-// ---------------------------------------------------------------------------
-// realm_object
-// ---------------------------------------------------------------------------
-
-/// # Safety
-/// `this` is a live `realm_object`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_object_d1(this: *mut u8) {
-    // SAFETY: `this` is live and destroyed exactly once.
-    unsafe {
-        this.cast::<*const u8>().write(vptr(&VT_REALM_OBJECT));
-        object_d1(inner(this));
-    }
-}
-/// # Safety
-/// `this` is a heap `realm_object`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_object_d0(this: *mut u8) {
-    // SAFETY: forwarded caller contract; the 0x78-byte block is freed after.
-    unsafe {
-        realm_rs_h_object_d1(this);
-        operator_delete(this, size_of::<ObjectHandle>());
-    }
-}
-/// `realm_object::clone()`: allocated, cookie copied, `Object` copied, vptr.
-///
-/// # Safety
-/// `this` is a live `realm_object`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_object_clone(this: *const u8) -> *mut u8 {
-    let g = NewGuard::alloc(size_of::<ObjectHandle>());
-    let h = g.p.cast::<ObjectHandle>();
-    let src = this.cast::<ObjectHandle>();
-    // SAFETY: `src` is live; `h` is a fresh 0x78-byte block.
-    unsafe {
-        (&raw mut (*h).base.cookie).write((*src).base.cookie);
-        object_c1_copy(inner(h.cast()), inner(this));
-        (&raw mut (*h).base.vptr).write(vptr(&VT_REALM_OBJECT));
-    }
-    g.release()
-}
-/// # Safety
-/// `this` is a live `realm_object`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_object_is_frozen(this: *const u8) -> bool {
-    // SAFETY: the Object inside is live.
-    unsafe { object_is_frozen(inner(this)) }
-}
-/// `realm_object::equals`: same type, same table (pointer and instance
-/// version), same key; all three compared, as the oracle does.
-///
-/// # Safety
-/// `this` is a live `realm_object`, `other` a live `WrapC`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_object_equals(this: *const u8, other: *const u8) -> bool {
-    // SAFETY: `other` is a polymorphic WrapC.
-    let o = unsafe { __dynamic_cast(other, &TI_WRAPC, &TI_REALM_OBJECT, 0) };
-    if o.is_null() {
-        return false;
-    }
-    // SAFETY: both handles are live realm_objects.
-    let (a, b) = unsafe { (&*this.cast::<ObjectHandle>(), &*o.cast::<ObjectHandle>()) };
-    (a.table_version == b.table_version) & (a.table == b.table) & (a.key == b.key)
-}
-/// # Safety
-/// `this` is a live `realm_object`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_object_get_tsr(this: *const u8) -> *mut u8 {
-    // SAFETY: the Object inside is what the constructor reads.
-    unsafe { new_tsr(inner(this), tsr_c2_object, &VT_OBJECT_TSR) }
-}
-/// # Safety
-/// `this` is a live `realm_object::thread_safe_reference`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_object_tsr_d1(this: *mut u8) {
-    // SAFETY: forwarded caller contract.
-    unsafe { tsr_destroy(this, &VT_OBJECT_TSR) }
-}
-/// # Safety
-/// `this` is a heap `realm_object::thread_safe_reference`.
-#[no_mangle]
-unsafe extern "C-unwind" fn realm_rs_h_object_tsr_d0(this: *mut u8) {
-    // SAFETY: forwarded caller contract; the 0x18-byte block is freed after.
-    unsafe {
-        tsr_destroy(this, &VT_OBJECT_TSR);
-        operator_delete(this, size_of::<TsrHandle>());
-    }
-}
-
-
-/// `new realm_object_t({realm, obj})`
-///
-/// # Safety
-/// `realm` must be a live `Realm`, and `obj` an object of it.
-pub(super) unsafe fn new_object(realm: &SharedPtr, obj: &Obj) -> *mut u8 {
-    let block = NewGuard::alloc(size_of::<ObjectHandle>());
-    let handle = block.p.cast::<ObjectHandle>();
-    // SAFETY: same contract. The object is constructed in its place in the new block.
-    unsafe {
-        object_c1_obj(inner(handle.cast()), (&raw const *realm).cast(), (&raw const *obj).cast()); // Throws
-        (&raw mut (*handle).base).write(WrapC { vptr: vptr(&VT_REALM_OBJECT), cookie: WRAPC_COOKIE });
-    }
-    block.release()
 }
 
 // ---------------------------------------------------------------------------
