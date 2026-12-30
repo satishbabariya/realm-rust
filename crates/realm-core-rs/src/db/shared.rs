@@ -335,10 +335,7 @@ impl<'a> VersionList<'a> {
 
     /// `purge_versions(..)`: frees the entries of versions that nothing can read, and adds the
     /// other ones to `top_refs`.
-    ///
-    /// # Safety
-    /// `top_refs` must be constructed.
-    unsafe fn purge_versions(self, top_refs: *mut TopRefMap) -> CleanedVersions {
+    fn purge_versions(self, top_refs: &mut TopRefMap) -> CleanedVersions {
         let head = self.head();
         // An entry that a dead process was about to use is free.
         let allocating = head.allocating.load(Ordering::SeqCst);
@@ -355,15 +352,13 @@ impl<'a> VersionList<'a> {
         let mut oldest_live = u64::MAX;
         for r in active().map(Cell::get) {
             if r.frozen != 0 || r.live != 0 || r.version >= oldest_full {
-                // SAFETY: same contract.
-                unsafe { TopRefMap::add_version(top_refs, r.version, r.top_ref, r.file_size) } // Throws
+                top_refs.add_version(r.version, r.top_ref, r.file_size); // Throws
             }
             if r.live != 0 || r.version >= oldest_full {
                 oldest_live = oldest_live.min(r.version);
             }
         }
-        // SAFETY: same contract.
-        let oldest = unsafe { &*top_refs }.oldest_version();
+        let oldest = top_refs.oldest_version();
         let mut any_new_unreachables = false;
         for entry in active() {
             let r = entry.get();
@@ -511,15 +506,11 @@ impl VersionManager {
     }
 
     /// `cleanup_versions(..)`: `VersionList::purge_versions`.
-    ///
-    /// # Safety
-    /// `top_refs` must be constructed.
-    pub(super) unsafe fn cleanup_versions(&self, top_refs: *mut TopRefMap) -> CleanedVersions {
+    pub(super) fn cleanup_versions(&self, top_refs: &mut TopRefMap) -> CleanedVersions {
         let _lock = self.mutex().lock(); // Throws
         let _info = self.info_mutex.lock(); // Throws
         self.ensure_reader_mapping(NIL); // Throws
-        // SAFETY: same contract.
-        unsafe { self.versions().purge_versions(top_refs) } // Throws
+        self.versions().purge_versions(top_refs) // Throws
     }
 
     /// `get_version_id_of_latest_snapshot()`: the version and its index.

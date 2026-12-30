@@ -95,8 +95,6 @@ impl Drop for Group {
         if self.top.is_attached() {
             self.detach();
         }
-        // SAFETY: nothing uses the tree again. The order is that of C++.
-        unsafe { RbTree::destroy(self.tables_to_clear.get(), |_| ()) };
         drop(self.schema_change_handler.get_mut().take());
         self.accessors.free();
     }
@@ -133,7 +131,7 @@ impl Group {
             Array::construct((&raw mut (*this).top).cast(), alloc.cast());
             Array::construct((&raw mut (*this).tables).cast(), alloc.cast());
             (&raw mut (*this).table_names).write(UnsafeCell::new(ShortTexts::new(alloc.cast(), false)));
-            RbTree::<u32>::construct((&raw mut (*this).tables_to_clear).cast());
+            (&raw mut (*this).tables_to_clear).write(UnsafeCell::new(RbTree::new()));
 
             // `init_array_parents()`
             let this = &*this;
