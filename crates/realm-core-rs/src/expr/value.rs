@@ -69,13 +69,17 @@ impl Value {
     }
 
     /// `ConstantMixedList`, with copies of the texts in the values.
-    pub(crate) fn constant_mixed_list(values: &[Mixed], comparison: Option<Comparison>) -> Self {
+    ///
+    /// # Safety
+    /// A text in the values must be readable.
+    pub(crate) unsafe fn constant_mixed_list(values: &[Mixed], comparison: Option<Comparison>) -> Self {
         let mut this = Self::new(TYPE_MIXED);
         this.class = Class::ConstantMixedList;
         this.values.init(true, values.len());
         for (i, value) in values.iter().enumerate() {
             this.values.set(i, *value);
-            this.use_buffer(i);
+            // SAFETY: the caller makes sure that the text is readable.
+            unsafe { this.use_buffer(i) };
         }
         this.comparison = comparison;
         this
@@ -97,15 +101,21 @@ impl Value {
     }
 
     /// `Mixed::use_buffer`: value `i` points to a copy of its text.
-    fn use_buffer(&mut self, i: usize) {
+    ///
+    /// # Safety
+    /// A text in value `i` must be readable.
+    unsafe fn use_buffer(&mut self, i: usize) {
         let value = self.values.get(i);
         if !(value.is_type(dt::STRING) || value.is_type(dt::BINARY)) {
             return;
         }
         let text = value.get_string();
-        // SAFETY: a text that is given to a constant is readable.
-        let bytes: std::sync::Arc<[u8]> =
-            if text.data.is_null() { std::sync::Arc::new([]) } else { unsafe { text.as_bytes() }.unwrap_or_default().into() };
+        let bytes: std::sync::Arc<[u8]> = if text.data.is_null() {
+            std::sync::Arc::new([])
+        } else {
+            // SAFETY: the caller makes sure that the text is readable.
+            unsafe { text.as_bytes() }.unwrap_or_default().into()
+        };
         self.values.set(i, Mixed::new(value.data_type(), [bytes.as_ptr() as u64, bytes.len() as u64]));
         self.buffers.push(bytes);
     }

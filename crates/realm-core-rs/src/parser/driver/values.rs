@@ -77,6 +77,7 @@ impl Subexpr {
     /// # Safety
     /// A text in the values must be readable.
     pub(super) unsafe fn of_mixed_list(values: &[Mixed], quantifier: Option<Quantifier>) -> Self {
-        Subexpr::new(Value::constant_mixed_list(values, comparison_type(quantifier))) // Throws
+        // SAFETY: the caller makes sure that the texts are readable.
+        Subexpr::new(unsafe { Value::constant_mixed_list(values, comparison_type(quantifier)) }) // Throws
     }
 }

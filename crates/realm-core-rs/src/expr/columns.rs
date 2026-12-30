@@ -192,7 +192,12 @@ impl Columns {
                 return;
             }
         }
-        let matches = &self.search.matches[index.next_sub()];
+        // The index is shared with the other operand of an arithmetic operator, which can have more matches (C++ reads past
+        // the end of the vector then). No value is given for a match that this one does not have.
+        let Some(matches) = self.search.matches.get(index.next_sub()) else {
+            destination.init(true, 0);
+            return;
+        };
         destination.init(!self.search.path_only_unary_keys || matches.is_empty(), matches.len());
         for (i, value) in matches.iter().enumerate() {
             destination.set(i, *value);
