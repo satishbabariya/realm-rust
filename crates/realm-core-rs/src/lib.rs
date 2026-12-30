@@ -211,7 +211,6 @@ mod json;
 mod mixed_value;
 #[cfg(not(test))]
 mod path_element;
-#[cfg(not(test))]
 mod rb_tree;
 #[cfg(not(test))]
 mod shared_ptr;

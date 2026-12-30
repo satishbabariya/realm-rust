@@ -6,7 +6,7 @@ use core::mem::MaybeUninit;
 
 use super::*;
 use crate::libstdcxx::{LocalVec, StdString, StdVec};
-use crate::rb_tree::{RbTree, TreeGuard};
+use crate::rb_tree::RbTree;
 use crate::unicode::case_map;
 
 /// `FindRes`
@@ -523,28 +523,15 @@ pub unsafe fn index_string_all_ins(
 pub(super) type KeySet = RbTree<i64>;
 
 /// `insert(key)`
-///
-/// # Safety
-/// `set` must be constructed.
-unsafe fn insert_key(set: *mut KeySet, key: i64) {
-    // SAFETY: same contract. The value has no destructor.
-    unsafe { KeySet::emplace(set, |other| other.cmp(&key), |new| new.write(key)) }; // Throws
-}
-
-/// A `std::set<int64_t>` that is destroyed when dropped.
-///
-/// # Safety
-/// As for [`TreeGuard::new`].
-pub(super) unsafe fn local_key_set(storage: &mut MaybeUninit<KeySet>) -> TreeGuard<i64> {
-    // SAFETY: same contract. The values have no destructor.
-    unsafe { TreeGuard::new(storage.as_mut_ptr(), |_| {}) }
+fn insert_key(set: &mut KeySet, key: i64) {
+    set.insert_unique(|other| other.cmp(&key), || key); // Throws
 }
 
 /// Adds all the keys under an entry, as `get_all_keys_below(result, ref, alloc)` does.
 ///
 /// # Safety
-/// `result` must be constructed, and `slot` an element of a leaf of an index in `alloc`.
-unsafe fn insert_all_below(alloc: *const u8, result: *mut KeySet, slot: i64) {
+/// `slot` must be an element of a leaf of an index in `alloc`.
+unsafe fn insert_all_below(alloc: *const u8, result: &mut KeySet, slot: i64) {
     // SAFETY: same contract. The list is attached, and stays in place.
     unsafe {
         match Entry::new(alloc, slot) {
@@ -573,8 +560,8 @@ fn prefix_range(prefix: &[u8], offset: usize) -> (i32, i32) {
 }
 
 /// # Safety
-/// `node` must be a node of an index in `alloc`, and `result` constructed.
-unsafe fn find_prefix(alloc: *const u8, result: *mut KeySet, prefix: &[u8], mut node: Node) {
+/// `node` must be a node of an index in `alloc`.
+unsafe fn find_prefix(alloc: *const u8, result: &mut KeySet, prefix: &[u8], mut node: Node) {
     let mut offset = 0;
     loop {
         // Create 4 byte lower and upper key
@@ -631,10 +618,10 @@ unsafe fn find_prefix(alloc: *const u8, result: *mut KeySet, prefix: &[u8], mut 
 ///
 /// # Safety
 /// `this` must be attached, and `header` that of a node of an index in its allocator.
-/// `result` must be constructed, and `prefix` readable.
+/// `prefix` must be readable.
 pub unsafe fn index_string_find_all_prefix(
     this: *const u8,
-    result: *mut RbTree<i64>,
+    result: &mut KeySet,
     prefix: StringData,
     header: *const u8,
 ) {

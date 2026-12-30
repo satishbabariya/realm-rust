@@ -8,7 +8,6 @@ use crate::cxx::with_string;
 use crate::group_writer::committer::GroupCommitter;
 use crate::group_writer::GroupWriter;
 use crate::interprocess_condvar::Timespec;
-use crate::rb_tree::TreeGuard;
 use crate::to_string::with_format;
 use crate::top_ref_map::TopRefMap;
 use crate::transaction::{cow_outliers, Stage, Transaction};
@@ -249,32 +248,29 @@ pub unsafe fn db_low_level_commit(
 ) {
     let commit_to_disk = commit_to_disk as u8 != 0;
     let info = this.info();
-    let mut top_refs = MaybeUninit::<TopRefMap>::uninit();
-    // SAFETY: the guard constructs the map.
-    let top_refs = unsafe { TreeGuard::new(top_refs.as_mut_ptr(), TopRefMap::destroy_version) };
+    let mut top_refs = TopRefMap::new();
 
     let cleaned;
     let oldest_version;
     {
         let _lock = this.mutex.lock(); // Throws
-        // SAFETY: the map is constructed. The history is that of the transaction, and no transaction
-        // uses a version before the oldest one.
+        cleaned = this.version_manager().cleanup_versions(&mut top_refs); // Throws
+        oldest_version = top_refs.oldest_version();
+        // SAFETY: the history is that of the transaction, and no transaction uses a version before the oldest one.
         unsafe {
-            cleaned = this.version_manager().cleanup_versions(top_refs.as_mut_ptr()); // Throws
-            oldest_version = top_refs.tree().oldest_version();
             if let Some(history) = transaction.history() {
                 history.set_oldest_bound_version(cleaned.oldest_live); // Throws
             }
             this.alloc.purge_old_mappings(oldest_version, new_version); // Throws
         }
     }
-    let live_versions = top_refs.tree().len();
+    let live_versions = top_refs.len();
     let durability = info.durability;
 
     // SAFETY: same contract. The writer gets the map, of which it leaves an empty one.
     unsafe {
         with_writer(transaction, durability, this.write_monitor(), |out| {
-            out.set_versions(new_version, top_refs.as_mut_ptr(), cleaned.any_new_unreachables);
+            out.set_versions(new_version, &mut top_refs, cleaned.any_new_unreachables);
             out.prepare_evacuation(); // Throws
 
             let start = Instant::now();

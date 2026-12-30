@@ -7887,6 +7887,13 @@ C++ layout and can be moved. The trees of values (`bpt.rs`, `bplustree.rs`) stil
   the class for links. The port does the same. The query strings of the generator found this, and the query probe has it now.
 - A condition with an index counts its matches without reading their keys, if no other condition is left. C++ does it too.
 
+## The maps of the allocator, the group writer and the versions are sorted vectors
+
+`rb_tree.rs` was libstdc++'s red-black tree, with its nodes from `operator new` and its balancing functions. With no C++
+linked, the order of the values is all that counts: it decides which free block is used. `RbTree<T>` is now a sorted
+`Vec<T>`. A value equal to others goes after them (`std::multimap::emplace`), and `Cursor::seek` is `lower_bound`, so the
+free lists and the file are the same. `VersionInfo` lost the reachable blocks, which only a debug check of C++ uses.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of

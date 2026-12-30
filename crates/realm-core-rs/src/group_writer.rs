@@ -231,7 +231,7 @@ impl<'a> GroupWriter<'a> {
             }
             (&raw mut (*this).current_version).write(Cell::new(0));
             (&raw mut (*this).oldest_reachable_version).write(Cell::new(0));
-            TopRefMap::construct((&raw mut (*this).top_ref_map).cast());
+            (&raw mut (*this).top_ref_map).write(UnsafeCell::new(TopRefMap::new()));
             (&raw mut (*this).any_new_unreachables).write(Cell::new(false));
             (&raw mut (*this).free_space_size).write(Cell::new(0));
             (&raw mut (*this).locked_space_size).write(Cell::new(0));
@@ -240,7 +240,7 @@ impl<'a> GroupWriter<'a> {
             (&raw mut (*this).logical_size).write(Cell::new(0));
             (&raw mut (*this).not_free_in_file).write(VecCell::new());
             (&raw mut (*this).under_evacuation).write(VecCell::new());
-            SizeMap::construct((&raw mut (*this).size_map).cast());
+            (&raw mut (*this).size_map).write(UnsafeCell::new(SizeMap::new()));
             (&raw mut (*this).evacuation_progress).write(VecCell::new());
 
             let guard = OnUnwind::new(this, Self::destroy);
@@ -339,13 +339,11 @@ impl<'a> GroupWriter<'a> {
     /// which must not be empty.
     ///
     /// # Safety
-    /// `top_refs` must be constructed. Its refs must be those of top arrays in the file.
-    pub(crate) unsafe fn set_versions(&self, new_version: u64, top_refs: *mut TopRefMap, any_new_unreachables: bool) {
-        // SAFETY: same contract.
-        unsafe {
-            self.oldest_reachable_version.set((*top_refs).oldest_version());
-            TopRefMap::move_assign(self.top_ref_map.get(), top_refs, TopRefMap::destroy_version);
-        }
+    /// The refs of `top_refs` must be those of top arrays in the file.
+    pub(crate) unsafe fn set_versions(&self, new_version: u64, top_refs: &mut TopRefMap, any_new_unreachables: bool) {
+        self.oldest_reachable_version.set(top_refs.oldest_version());
+        // SAFETY: the writer is not shared between threads, and nothing else borrows the map now.
+        unsafe { (*self.top_ref_map.get()).take_from(top_refs) };
         self.current_version.set(new_version);
         self.any_new_unreachables.set(any_new_unreachables);
     }
@@ -461,12 +459,8 @@ impl<'a> GroupWriter<'a> {
 impl Drop for GroupWriter<'_> {
     fn drop(&mut self) {
         self.evacuation_progress.free();
-        // SAFETY: the maps are constructed, and not used again.
-        unsafe { SizeMap::destroy(self.size_map.get(), |_| ()) };
         self.under_evacuation.free();
         self.not_free_in_file.free();
-        // SAFETY: as before.
-        unsafe { TopRefMap::destroy(self.top_ref_map.get(), TopRefMap::destroy_version) };
     }
 }
 

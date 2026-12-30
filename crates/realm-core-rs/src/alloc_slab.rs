@@ -246,14 +246,12 @@ impl Drop for SlabAlloc {
                 self.detach();
             }
             self.set_write_monitor(None);
-            RbTree::destroy(self.free_in_file.get(), |_| ());
             self.memory.free();
             self.slabs.free();
             self.old_translations.free();
             self.old_mappings.free();
             File::destroy(self.file.get());
             self.mappings.free();
-            RbTree::destroy(self.free_blocks.get(), |_| ());
         })
     }
 }
@@ -295,9 +293,9 @@ impl SlabAlloc {
         }
         // SAFETY: same contract. These stay in place with the allocator.
         unsafe {
-            RbTree::<SizeClass>::construct((&raw mut (*this).free_blocks).cast());
+            (&raw mut (*this).free_blocks).write(UnsafeCell::new(RbTree::new()));
             File::construct((&raw mut (*this).file).cast());
-            RbTree::<FilePart>::construct((&raw mut (*this).free_in_file).cast());
+            (&raw mut (*this).free_in_file).write(UnsafeCell::new(RbTree::new()));
         }
     }
 
@@ -514,8 +512,8 @@ impl SlabAlloc {
         if self.free_space.get() == FreeSpace::Clean {
             return;
         }
-        // SAFETY: as in `free_file_part`. A part needs no destructor.
-        unsafe { RbTree::clear(self.free_in_file.get(), |_| ()) };
+        // SAFETY: as in `free_file_part`.
+        unsafe { (*self.free_in_file.get()).clear() };
         self.free_extra_slabs();
         self.rebuild_free_blocks(); // Throws
         self.free_space.set(FreeSpace::Clean);
