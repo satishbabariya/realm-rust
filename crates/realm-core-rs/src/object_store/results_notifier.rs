@@ -19,7 +19,7 @@ use crate::obj::{table_get_class_name, NULL_KEY};
 use crate::libstdcxx::LocalVec;
 use crate::query::q::Query;
 use crate::transaction::import::import_collection;
-use crate::table::{table_versions_eq, Table, TableVersion};
+use crate::table::{Table, TableVersions};
 use crate::table_view::{DescriptorOrdering, TableView};
 use crate::transaction::{Stage, Transaction};
 
@@ -215,7 +215,7 @@ struct QuerySource {
     /// The view that the query found, until it is handed over.
     view: Option<TableView>,
     /// The table versions of the last run of the query.
-    last_seen_versions: LocalVec<TableVersion>,
+    last_seen_versions: TableVersions,
     /// The objects of the last view, to compare them with those of the next.
     previous_objs: Vec<i64>,
 }
@@ -242,7 +242,7 @@ pub(super) fn results_notifier(
             ordering: ordering.clone(), // Throws
             target_is_in_table_order: is_in_table_order,
             view: None,
-            last_seen_versions: LocalVec::new(),
+            last_seen_versions: Vec::new(),
             previous_objs: Vec::new(),
         };
         NewSource { source: Box::new(source), delivery: Delivery::of_view() }
@@ -304,8 +304,8 @@ impl Source for QuerySource {
 
         let mut new_versions = self.query.sync_view_if_needed(); // Throws
         self.ordering.collect_dependencies(table); // Throws
-        self.ordering.add_versions(table.parent_group(), &mut new_versions.0); // Throws
-        if run.state.has_run && table_versions_eq(&new_versions.0, &self.last_seen_versions.0) {
+        self.ordering.add_versions(table.parent_group(), &mut new_versions); // Throws
+        if run.state.has_run && new_versions == self.last_seen_versions {
             // We've run previously and none of the tables involved in the query changed so we don't need to rerun the
             // query, but we still need to check each object in the results to see if it was modified
             if !run.objects.has_any() {

@@ -18,7 +18,6 @@ use std::sync::Arc;
 use crate::db::{p_bytes, p_int, p_uint, LEVEL_DEBUG};
 use crate::error_codes::code;
 use crate::group::Group;
-use crate::libstdcxx::StdVec;
 use crate::logger::Logger;
 use crate::table::columns::{add_column as table_add_column, add_link_column, get_opposite_table_key, remove_column, rename_column};
 use crate::table::index::{add_search_index, remove_search_index, search_index_type};
@@ -107,7 +106,7 @@ fn create_metadata_table(group: &Group) {
     let table = group.get_or_add_table(METADATA_TABLE, TOP_LEVEL); // Throws
     if table.public_column_count() == 0 {
         table_add_column(table, PropertyType::INT.core_type(), VERSION_COLUMN, 0, 0, KEY_TYPE); // Throws
-        create_object(table, -1, &StdVec::EMPTY); // Throws
+        create_object(table, -1, &[]); // Throws
         write_version(table, NOT_VERSIONED);
     }
 }

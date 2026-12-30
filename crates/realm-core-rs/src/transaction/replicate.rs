@@ -204,7 +204,7 @@ fn replicate<'a>(source: &'a Group, destination: &Transaction, repl: &mut CopyRe
         table.clusters.for_each_object(|object| {
             let primary_key = object.value(table.primary_key_col()); // Throws
             repl.create_object_with_primary_key(table, object.key, primary_key); // Throws
-            add_properties(repl, &object, &columns); // Throws
+            add_properties(repl, object, &columns); // Throws
             left -= 1;
             if left == 0 {
                 commit();

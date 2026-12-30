@@ -30,14 +30,14 @@ impl Dictionary {
     /// The tree must have a column of strings and one of `Mixed`.
     fn insert_clusters(&self, clusters: &ClusterTree, alloc: AllocRef) {
         const KEY_COLUMN: i64 = (data_type::STRING as i64) << 16;
-        const VALUE_COLUMN: i64 = 1 | (6 as i64) << 16;
+        const VALUE_COLUMN: i64 = 1 | 6_i64 << 16;
         let Keys::Str(keys) = self.keys() else { unreachable!("the keys in an old file are strings") };
         let (mut key_leaf, mut value_leaf) = (Leaf::new(Kind::String, alloc), Leaf::new(Kind::Mixed, alloc));
         clusters.traverse(|cluster| {
             cluster.attach_leaf(KEY_COLUMN, &mut key_leaf); // Throws
             cluster.attach_leaf(VALUE_COLUMN, &mut value_leaf); // Throws
             for row in 0..cluster.len() {
-                let key = key_leaf.texts().get(row).into();
+                let key = key_leaf.texts().get(row);
                 let ndx = super::lower_bound(keys, key); // Throws
                 keys.insert(ndx, key); // Throws
                 self.values().insert(ndx, value_leaf.mixed().get(row)); // Throws

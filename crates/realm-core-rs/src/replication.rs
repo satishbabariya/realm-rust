@@ -34,7 +34,6 @@ use crate::collection::base::CollectionBase;
 use crate::db::Db;
 use crate::group::Group;
 use crate::history::History;
-use crate::libstdcxx::LocalVec;
 use crate::global_key::GlobalKey;
 use crate::logger::{level, LogCategory, Logger};
 use crate::obj::path::id_text;
@@ -141,13 +140,13 @@ fn first_column(path: &Path) -> i64 {
 struct CollectionId {
     table_key: u32,
     object_key: i64,
-    path: LocalVec<StableIndex>,
+    path: Vec<StableIndex>,
 }
 
 impl CollectionId {
     /// `CollectionId()`: no collection.
     const NULL: Self =
-        CollectionId { table_key: L::TableKey_null_value, object_key: NULL_OBJ_KEY, path: LocalVec::new() };
+        CollectionId { table_key: L::TableKey_null_value, object_key: NULL_OBJ_KEY, path: Vec::new() };
 
     /// `CollectionId(collection)`
     fn of(collection: &dyn CollectionBase) -> Self {

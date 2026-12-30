@@ -17,24 +17,4 @@ const _: () = assert!(core::mem::size_of::<Decimal128>() == L::Decimal128_SIZE);
 /// `Decimal128::Bid128`
 pub type Bid128 = Decimal128;
 
-/// `std::optional<Decimal128::Bid32>`: value at 0, engaged flag at 4. 8 bytes,
-/// trivially copyable, returned in `rax`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptBid32 {
-    pub u: u32,
-    pub engaged: bool,
-}
-const _: () = assert!(core::mem::size_of::<OptBid32>() == L::OPTIONAL_BID32_SIZE);
-
-/// `std::optional<Decimal128::Bid64>`: value at 0, engaged flag at 8. 16 bytes,
-/// returned in `rax:rdx`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptBid64 {
-    pub w: u64,
-    pub engaged: bool,
-}
-const _: () = assert!(core::mem::size_of::<OptBid64>() == L::OPTIONAL_BID64_SIZE);
-
 pub use crate::decimal128::bid32_eq;

@@ -148,7 +148,7 @@ impl PathSearch {
         if value.is_type(dt::LINK) && index + 1 != self.path.len() {
             let target = obj.target_table(col); // Throws
             let table = target.table().key(); // Throws
-            value = Mixed::from_link(ObjLink { table, key: value.int_val(), _pad: 0 });
+            value = Mixed::from_link(ObjLink { table, key: value.int_val() });
         }
         self.found(value, index) // Throws
     }

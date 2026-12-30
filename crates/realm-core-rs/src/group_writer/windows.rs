@@ -7,21 +7,13 @@ use crate::alloc_slab::SlabAlloc;
 use crate::error::noexcept;
 use crate::db::{durability, WriteMonitor};
 use crate::file::{get_size, File, MapBase};
-use crate::libstdcxx::{CxxBox, Movable, OwnedVec, StdVec};
 
 /// `WriteWindowMgr::MapWindow`: a part of the file in memory. Its destructor writes it to the disk.
-#[repr(C)]
 pub struct MapWindow {
     map: MapBase,
     base_ref: usize,
     alignment: usize,
 }
-const _: () = {
-    assert!(size_of::<MapWindow>() == L::FileMapChar_SIZE + 16);
-    assert!(size_of::<MapBase>() == L::FileMapChar_SIZE);
-};
-// SAFETY: a map has no pointer to itself, and an encrypted mapping has only the address of the memory.
-unsafe impl Movable for MapWindow {}
 
 /// The start of the block with `ref`. The alignment must be a power of 2.
 fn align_down(r#ref: usize, alignment: usize) -> usize {
@@ -116,7 +108,7 @@ pub struct WriteWindowMgr<'a> {
     alloc: &'a SlabAlloc,
     durability: u16,
     /// The one that was used last is the first.
-    map_windows: OwnedVec<CxxBox<MapWindow>>,
+    map_windows: Vec<Box<MapWindow>>,
     window_alignment: usize,
     monitor: Option<Arc<WriteMonitor>>,
 }
@@ -124,8 +116,7 @@ pub struct WriteWindowMgr<'a> {
 impl<'a> WriteWindowMgr<'a> {
     /// `WriteWindowMgr(alloc, durability, monitor)`
     pub(super) fn new(alloc: &'a SlabAlloc, durability: u16, monitor: Option<&Arc<WriteMonitor>>) -> Self {
-        let mut map_windows = OwnedVec::new();
-        map_windows.reserve(MAX_WINDOWS); // Throws
+        let mut map_windows = Vec::with_capacity(MAX_WINDOWS); // Throws
         // The block is larger than the file, so that one window is enough.
         let bits = usize::BITS - alloc.total_size().leading_zeros();
         let window_alignment = (1 << bits).max(1024 * 1024);
@@ -151,7 +142,7 @@ impl<'a> WriteWindowMgr<'a> {
     /// `get_window(start_ref, size)`: a window with this part of the file.
     pub(super) fn window(&mut self, start_ref: usize, size: usize) -> &mut MapWindow {
         let file = self.alloc.file();
-        let windows: &mut StdVec<_> = &mut self.map_windows;
+        let windows: &mut Vec<_> = &mut self.map_windows;
         let matching = windows.as_mut_slice().iter_mut().position(|window| {
             window.matches(start_ref, size) || window.extends_to_match(file, start_ref, size) // Throws
         });
@@ -165,13 +156,7 @@ impl<'a> WriteWindowMgr<'a> {
                     }
                 }
                 let (alignment, monitor) = (self.window_alignment, self.monitor.as_ref());
-                // SAFETY: this constructs the window.
-                let window = unsafe {
-                    CxxBox::construct(|new: *mut MapWindow| {
-                        new.write(MapWindow::new(alignment, file, start_ref, size, monitor)) // Throws
-                    })
-                };
-                windows.insert(0, window); // Throws
+                windows.insert(0, Box::new(MapWindow::new(alignment, file, start_ref, size, monitor))); // Throws
             }
         }
         &mut windows.as_mut_slice()[0]

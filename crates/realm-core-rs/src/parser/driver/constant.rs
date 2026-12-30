@@ -36,7 +36,7 @@ fn inner(text: &[u8], start: usize) -> &[u8] {
 fn decode_base64(text: &[u8]) -> Vec<u8> {
     let encoded = inner(text, 4);
     // base64_decoded_size(encoded.len())
-    let mut decoded = vec![0; (encoded.len() * 3 + 3) / 4];
+    let mut decoded = vec![0; (encoded.len() * 3).div_ceil(4)];
     let Some(len) = crate::base64::decode(encoded, &mut decoded) else {
         throw_text(QueryError::Syntax, b"Invalid base64 value")
     };
@@ -125,11 +125,11 @@ impl Constant {
             }
             ConstantType::Timestamp => parse_timestamp(text), // Throws
             ConstantType::Uuid => {
-                Mixed::from_bytes(data_type::UUID, &crate::uuid::UuidV::from_text(inner(text, 5)).bytes) // Throws
+                Mixed::from_bytes(data_type::UUID, &crate::uuid::Uuid::from_text(inner(text, 5)).0) // Throws
             }
             ConstantType::ObjectId => {
                 let hex = inner(text, 4).try_into().expect("the scanner only accepts 24 digits");
-                Mixed::from_bytes(data_type::OBJECT_ID, &crate::object_id::ObjectIdV::from_hex(hex).bytes)
+                Mixed::from_bytes(data_type::OBJECT_ID, &crate::object_id::ObjectId::from_hex(hex).0)
             }
             ConstantType::Link => mixed_key(parse_integer(&text[1..])),
             ConstantType::TypedLink => {

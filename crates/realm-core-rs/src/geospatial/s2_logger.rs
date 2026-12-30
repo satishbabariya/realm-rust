@@ -75,7 +75,7 @@ pub extern "C" fn get_default_logger() -> &'static LoggerPointer {
         let object: &LoggerObject = Box::leak(Box::new(LoggerObject {
             methods: &METHODS,
             owned_thresholds: null_mut(),
-            thresholds: &**Box::leak(Box::new(logger.shared_thresholds().clone())),
+            thresholds: Box::leak(Box::new(logger.shared_thresholds().clone())),
             category: &raw const QUERY,
             logger: Arc::downgrade(&logger),
         }));

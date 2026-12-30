@@ -19,7 +19,6 @@ use crate::collection::base::{CollectionBase, CollectionType};
 use crate::dictionary::Dictionary;
 use crate::error_codes::code::TypeMismatch;
 use crate::group::Group;
-use crate::libstdcxx::LocalVec;
 use crate::lst::lnk_lst::LnkLst;
 use crate::obj::Obj;
 use crate::table::columns::{add_column, add_link_column, get_opposite_table};
@@ -301,12 +300,9 @@ impl<'a> CopyReplication<'a> {
     ) {
         (self.current.table, self.current.key) = (Some(source), key);
         let table = self.destination_table(); // Throws
-        let mut values = LocalVec::new();
         self.current.destination = table_create_object_with_primary_key(
             table,
             &primary_key,
-            &mut values.0,
-            L::Table_UpdateMode_all,
             None,
         ); // Throws
     }

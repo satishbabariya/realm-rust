@@ -316,7 +316,7 @@ impl Obj {
         let created = if target.is_embedded() {
             create_linked_object(target) // Throws
         } else {
-            create_object(target, NULL_KEY, &StdVec::EMPTY) // Throws
+            create_object(target, NULL_KEY, &[]) // Throws
         };
         let old_key = self.link_key(col); // Throws
         if old_key != NULL_KEY && target.is_embedded() {

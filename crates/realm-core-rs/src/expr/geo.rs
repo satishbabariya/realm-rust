@@ -136,7 +136,7 @@ impl Expression for GeoWithinCompare {
         let mut desc = state.describe_expression_type(self.comparison).to_vec();
         desc.extend(state.describe_columns(&self.link_map, COLKEY_NULL)); // Throws
         desc.extend_from_slice(b" GEOWITHIN ");
-        desc.extend(crate::ostream::OStream::text_of(|out| self.bounds.print(out))); // Throws
+        desc.extend(crate::ostream::OStream::text_of(|out| crate::printable::Print::print(&self.bounds, out))); // Throws
         desc
     }
 

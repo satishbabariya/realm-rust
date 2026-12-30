@@ -3,13 +3,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use core::cell::UnsafeCell;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::{throw_no_such_table, Group};
 use crate::cxx::OnDrop;
-use crate::libstdcxx::VecCell;
 use crate::table::columns::{stored_key, init as table_init};
 use crate::table::index::refresh_index_accessors;
 use crate::table::misc::{
@@ -25,41 +25,43 @@ use crate::table::{Table, COOKIE_REMOVED, COOKIE_TRANSACTION_ENDED, COOKIE_VOID}
 ///
 /// Threads that share a frozen group read a slot without a lock while another thread fills it. Everything
 /// else is done by the one thread that uses the group. A table is not deleted after it was in a group.
-#[repr(transparent)]
-pub(super) struct TableAccessors(VecCell<*mut Table>);
+pub(super) struct TableAccessors(UnsafeCell<Vec<AtomicPtr<Table>>>);
 
 impl TableAccessors {
     pub(super) const fn new() -> Self {
-        TableAccessors(VecCell::new())
+        TableAccessors(UnsafeCell::new(Vec::new()))
     }
 
-    fn slot(&self, ndx: usize) -> &AtomicPtr<Table> {
-        assert!(ndx < self.0.len());
-        // SAFETY: the vector has this element, and grows only while no other thread uses the group.
-        unsafe { AtomicPtr::from_ptr((*self.0.as_ptr()).begin().add(ndx)) }
+    fn slots(&self) -> &[AtomicPtr<Table>] {
+        // SAFETY: the vector changes only while no other thread uses the group. No method here has a slot while it
+        // changes the vector.
+        unsafe { &*self.0.get() }
+    }
+
+    fn change<R>(&self, change: impl FnOnce(&mut Vec<AtomicPtr<Table>>) -> R) -> R {
+        // SAFETY: only the thread that uses the group does this, and `change` can't reach the vector in another way.
+        change(unsafe { &mut *self.0.get() })
     }
 
     /// The accessor of the table, if there is one yet.
     pub(super) fn get(&self, ndx: usize) -> Option<&'static Table> {
-        if ndx >= self.0.len() {
-            return None;
-        }
+        let accessor = self.slots().get(ndx)?.load(Ordering::Acquire);
         // SAFETY: an accessor is complete before it is in its slot, and is never deleted.
-        unsafe { self.slot(ndx).load(Ordering::Acquire).as_ref() }
+        unsafe { accessor.as_ref() }
     }
 
     pub(super) fn set(&self, ndx: usize, table: Option<&'static Table>) {
         let table = table.map_or(null_mut(), |table| core::ptr::from_ref(table).cast_mut());
-        self.slot(ndx).store(table, Ordering::Release);
+        self.slots()[ndx].store(table, Ordering::Release);
     }
 
     pub(super) fn len(&self) -> usize {
-        self.0.len()
+        self.slots().len()
     }
 
     /// Adds a slot without an accessor.
     pub(super) fn push_empty(&self) {
-        self.0.push(null_mut()); // Throws
+        self.change(|slots| slots.push(AtomicPtr::new(null_mut())));
     }
 
     /// The accessors that exist, with their indexes.
@@ -68,11 +70,11 @@ impl TableAccessors {
     }
 
     pub(super) fn clear(&self) {
-        self.0.clear();
+        self.change(Vec::clear);
     }
 
     pub(super) fn free(&self) {
-        self.0.free();
+        self.change(core::mem::take);
     }
 }
 
@@ -199,10 +201,10 @@ impl Group {
             if let Some(table) = self.accessors.get(self.accessors.len() - 1) {
                 Self::retire(table, COOKIE_VOID); // Throws
             }
-            self.accessors.0.pop();
+            self.accessors.change(Vec::pop);
         }
         while self.accessors.len() < len {
-            self.accessors.push_empty(); // Throws
+            self.accessors.push_empty();
         }
     }
 
@@ -234,8 +236,8 @@ impl Group {
             self.accessors.clear();
             return;
         }
-        if self.tables.len() > self.accessors.len() {
-            self.accessors.0.resize(self.tables.len(), null_mut()); // Throws
+        while self.accessors.len() < self.tables.len() {
+            self.accessors.push_empty();
         }
         for (ndx, table) in self.accessors.iter() {
             if self.stored_key_at(ndx) == Some(table.key()) {

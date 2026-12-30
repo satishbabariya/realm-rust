@@ -4,9 +4,9 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::abi::decimal::Decimal128;
-use crate::object_id::ObjectIdV;
+use crate::object_id::ObjectId;
 use crate::types::{data_type, Mixed, ObjLink, Timestamp};
-use crate::uuid::UuidV;
+use crate::uuid::Uuid;
 
 /// The value of a `Mixed`, which it borrows.
 #[derive(Clone, Copy)]
@@ -20,8 +20,8 @@ pub(crate) enum MixedValue<'a> {
     Binary(&'a [u8]),
     Timestamp(Timestamp),
     Decimal(Decimal128),
-    ObjectId(ObjectIdV),
-    Uuid(UuidV),
+    ObjectId(ObjectId),
+    Uuid(Uuid),
     /// The key of an object, without its table.
     Link,
     TypedLink(ObjLink),
@@ -50,9 +50,9 @@ impl<'a> MixedValue<'a> {
             data_type::OBJECT_ID => {
                 let mut bytes = [0; 12];
                 bytes.copy_from_slice(&mixed.payload_bytes()[..12]);
-                MixedValue::ObjectId(ObjectIdV { bytes })
+                MixedValue::ObjectId(ObjectId(bytes))
             }
-            data_type::UUID => MixedValue::Uuid(UuidV { bytes: mixed.payload_bytes() }),
+            data_type::UUID => MixedValue::Uuid(Uuid(mixed.payload_bytes())),
             data_type::LINK => MixedValue::Link,
             data_type::TYPED_LINK => MixedValue::TypedLink(ObjLink::from_payload([a, b])),
             _ => MixedValue::Collection,

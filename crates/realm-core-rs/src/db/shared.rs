@@ -18,9 +18,9 @@ use std::sync::{Arc, Weak};
 use crate::abi::layout as L;
 use crate::file::{get_size, prealloc, File, MapBase};
 use crate::interprocess_condvar::{interprocess_condvar_init_shared_part, SharedCondVar};
-use crate::libstdcxx::VecCell;
 use crate::mutex::{InterprocessMutex, Mutex, RobustMutex};
 use crate::top_ref_map::TopRefMap;
+use crate::vec_cell::VecCell;
 
 // --- SharedInfo ---------------------------------------------------------------
 

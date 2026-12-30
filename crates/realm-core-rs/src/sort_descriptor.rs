@@ -22,11 +22,11 @@ use crate::col_key::{ATTR_COLLECTION, ATTR_DICTIONARY, ATTR_LIST};
 use crate::dictionary::Dictionary;
 use crate::error_codes::code::InvalidSortDescriptor;
 use crate::group::Group;
-use crate::libstdcxx::VecCell;
 use crate::obj::Obj;
-use crate::table::{Table, TableVersion, TableVersions};
+use crate::table::{Table, TableVersions};
 use crate::throw::{throw, Class};
 use crate::types::{data_type, Mixed, TableRef};
+use crate::vec_cell::VecCell;
 
 /// `ObjKey()`
 const NULL_KEY: i64 = -1;
@@ -678,7 +678,7 @@ impl DescriptorOrdering {
         for &key in self.dependencies.borrow().iter() {
             let group = group.expect("an ordering with dependencies has a group");
             let content_version = group.attached_table(key).content_version(); // Throws
-            versions.push(TableVersion { table: key, content_version }); // Throws
+            versions.push(content_version); // Throws
         }
     }
 }

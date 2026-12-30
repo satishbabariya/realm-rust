@@ -177,7 +177,7 @@ impl Results {
         let copy = State {
             iterator: state.iterator.as_ref().map(|iterator| Box::new(iterator.copy())),
             notifier: None,
-            list_indices: state.list_indices.as_ref().map(|indices| indices.iter().copied().collect()),
+            list_indices: state.list_indices.as_ref().map(|indices| indices.to_vec()),
             view: state.view.clone(),
             query: state.query.clone(),
             ..*state

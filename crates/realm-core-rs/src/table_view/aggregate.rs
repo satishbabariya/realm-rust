@@ -135,7 +135,7 @@ impl TableView {
         if let Some(value_count) = value_count {
             *value_count = count;
         }
-        Some(if count == 0 { Mixed::NULL } else { average }).into()
+        Some(if count == 0 { Mixed::NULL } else { average })
     }
 
 }

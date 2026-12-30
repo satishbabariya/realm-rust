@@ -47,9 +47,9 @@ use crate::serializer::{
 use crate::table::aggregates::{mixed_decimal, mixed_double, mixed_float};
 use crate::terminate::terminate as util_terminate;
 use crate::printable::Print;
-use crate::object_id::ObjectIdV;
+use crate::object_id::ObjectId;
 use crate::to_string::OStream;
-use crate::uuid::UuidV;
+use crate::uuid::Uuid;
 use crate::types::{data_type, Mixed, Timestamp};
 
 const MIXED: i32 = L::DataType_Mixed;
@@ -92,11 +92,11 @@ impl Mixed<'_> {
     fn bytes_val<const N: usize>(&self) -> [u8; N] {
         core::array::from_fn(|i| self.payload_bytes()[i])
     }
-    pub(crate) fn object_id_val(&self) -> ObjectIdV {
-        ObjectIdV { bytes: self.bytes_val() }
+    pub(crate) fn object_id_val(&self) -> ObjectId {
+        ObjectId(self.bytes_val())
     }
-    pub(crate) fn uuid_val(&self) -> UuidV {
-        UuidV { bytes: self.bytes_val() }
+    pub(crate) fn uuid_val(&self) -> Uuid {
+        Uuid(self.bytes_val())
     }
     /// `export_to_type<float>()`: zero for a type that is not converted.
     fn to_f32(self) -> f32 {

@@ -6,7 +6,6 @@ use crate::collection_parent::elem::MixE;
 use crate::collection_parent::set_t::{Set, SetElem};
 use crate::dictionary::Dictionary;
 use crate::leaf::Leaf;
-use crate::libstdcxx::LocalVec;
 use crate::link_translator::{translate, LinkVisitor};
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
@@ -77,14 +76,10 @@ impl Obj {
     }
 
     /// `get_all_backlinks(ColKey)`
-    pub(crate) fn all_backlinks(&self, col: i64) -> LocalVec<i64> {
+    pub(crate) fn all_backlinks(&self, col: i64) -> Vec<i64> {
         self.checked_refresh(); // Throws
         self.table().check_column(col); // Throws
-        let origin_keys = self.backlinks(col).backlinks().keys(self.row.get()); // Throws
-        let mut keys = LocalVec::new();
-        keys.reserve(origin_keys.len()); // Throws
-        origin_keys.into_iter().for_each(|key| keys.push(key)); // Throws
-        keys
+        self.backlinks(col).backlinks().keys(self.row.get()) // Throws
     }
 
     /// `has_backlinks(only_strong_links)`: only an embedded object has strong links to it.
@@ -248,7 +243,7 @@ impl Obj {
             let origin_col = get_opposite_column(table, col);
             let keys = self.all_backlinks(col); // Throws
             for key in keys.iter() {
-                let copy = create_object(table, NULL_KEY, &StdVec::EMPTY); // Throws
+                let copy = create_object(table, NULL_KEY, &[]); // Throws
                 converter.track(self, &copy); // Throws
                 let origin = origin_table.clusters.get(*key); // Throws
                 translate(&origin, origin_col, &mut EmbeddedObjectLinkMigrator { old: self, new: copy }); // Throws

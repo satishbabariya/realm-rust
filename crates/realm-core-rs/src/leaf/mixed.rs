@@ -503,7 +503,7 @@ impl MixedValues {
             _ => {
                 self.refs_mut().remove(last_ndx); // Throws
                 if !frees_collection {
-                    old_collection.map(OwnedNode::release);
+                    if let Some(_old_collection) = old_collection { OwnedNode::release(_old_collection) }
                 }
             }
         }

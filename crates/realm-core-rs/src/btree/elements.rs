@@ -32,14 +32,14 @@ macro_rules! elements {
 elements! {
     I64: Int, array, array_mut, |v| v, |v| v;
     Bool: Int, array, array_mut, |v| v != 0, |v| i64::from(v);
-    OptBoolE: BoolNull, array, array_mut, |v| Self::pack(bool_of(v)), |v| Self::unpack(v).map_or(BOOL_NULL, i64::from);
+    OptBoolE: BoolNull, array, array_mut, |v| bool_of(v), |v| v.map_or(BOOL_NULL, i64::from);
     // A list of links has the keys as they are. A cluster has the keys plus one.
     KeyE: Key, array, array_mut, |v| v, |v| v;
-    OptI64E: IntNull, nullable_ints, nullable_ints_mut, |v| Self::pack(v), |v| Self::unpack(v);
-    OptF32E: Float, floats, floats_mut, |v| Self::pack(v), |v| Self::unpack(v);
-    OptF64E: Double, doubles, doubles_mut, |v| Self::pack(v), |v| Self::unpack(v);
-    OptOidE: ObjectIdNull, object_ids, object_ids_mut, |v| Self::pack(v.map(Oid)), |v| Self::unpack(v).map(|v| v.0);
-    OptUuidE: UuidNull, uuids, uuids_mut, |v| Self::pack(v.map(Uuid)), |v| Self::unpack(v).map(|v| v.0);
+    OptI64E: IntNull, nullable_ints, nullable_ints_mut, |v| v, |v| v;
+    OptF32E: Float, floats, floats_mut, |v| v, |v| v;
+    OptF64E: Double, doubles, doubles_mut, |v| v, |v| v;
+    OptOidE: ObjectIdNull, object_ids, object_ids_mut, |v| v.map(Oid), |v| v.map(|v| v.0);
+    OptUuidE: UuidNull, uuids, uuids_mut, |v| v.map(Uuid), |v| v.map(|v| v.0);
     TsE: Timestamp, timestamps, timestamps_mut,
         |v| v.unwrap_or(Timestamp { seconds: 0, nanoseconds: 0, is_null: true }), |v| (!v.is_null).then_some(v);
 }

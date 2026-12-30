@@ -18,7 +18,6 @@ use crate::cluster_tree::ClusterTree;
 use crate::db::{p_bytes, Printable};
 use crate::error_codes::code;
 use crate::group::Group;
-use crate::libstdcxx::StdVec;
 use crate::table::Table;
 use crate::throw::{throw, throw_format, Class};
 use crate::types::{data_type, Mixed, ObjectKeys, Timestamp};

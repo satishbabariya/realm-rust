@@ -13,14 +13,13 @@ use super::state::{Collect, QueryState};
 use crate::cluster_tree::iterator::TreeIterator;
 use crate::cluster_tree::Step;
 use crate::error::{catch, noexcept, Class};
-use crate::libstdcxx::LocalVec;
 use crate::logger::{level, LogCategory, Logger};
 use crate::obj::Obj;
 use crate::printable::Printable;
 use crate::serializer::SerialisationState;
 use crate::table::aggregates::{self as agg, Extreme};
 use crate::table::misc::get_logger;
-use crate::table::{Table, TableVersion, TableVersions};
+use crate::table::{Table, TableVersions};
 use crate::table_view::{DescriptorOrdering, TableView};
 use crate::types::Mixed;
 
@@ -327,7 +326,7 @@ impl Query {
             return;
         }
         let table = self.table();
-        let mut add = |table: &Table| versions.push(TableVersion { table: table.key(), content_version: table.content_version() }); // Throws
+        let mut add = |table: &Table| versions.push(table.content_version()); // Throws
         add(table);
         let keys = self.table_keys.get_or_init(|| {
             // The conditions add the tables that are not there yet.
@@ -346,12 +345,12 @@ impl Query {
     }
 
     /// `sync_view_if_needed()`: the versions of the tables that this depends on.
-    pub(crate) fn sync_view_if_needed(&self) -> LocalVec<TableVersion> {
+    pub(crate) fn sync_view_if_needed(&self) -> TableVersions {
         if let Some(list) = self.list() {
             list.sync_if_needed(); // Throws
         }
-        let mut versions = LocalVec::new();
-        self.add_versions(&mut versions.0); // Throws
+        let mut versions = Vec::new();
+        self.add_versions(&mut versions); // Throws
         versions
     }
 }

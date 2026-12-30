@@ -218,9 +218,9 @@ fn to_capi_fill(m: &M, v: &mut CapiOut) {
             let mut id = [0u8; 12];
             id[..8].copy_from_slice(&a.to_le_bytes());
             id[8..].copy_from_slice(&(b as u32).to_le_bytes());
-            let bytes = crate::object_id::to_bytes(&crate::object_id::ObjectIdV { bytes: id });
+            let bytes = crate::object_id::to_bytes(&crate::object_id::ObjectId(id));
             let mut w = [0u8; 16];
-            w[..12].copy_from_slice(&bytes.bytes);
+            w[..12].copy_from_slice(&bytes.0);
             v.u = [u64::from_le_bytes(w[..8].try_into().unwrap()), u64::from_le_bytes(w[8..].try_into().unwrap())];
         }
         T_TYPED_LINK => {

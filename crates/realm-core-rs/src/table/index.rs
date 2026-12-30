@@ -152,12 +152,12 @@ fn initial_value(col_key: i64, value: Mixed) -> Mixed {
 }
 
 /// `void Table::update_indexes(ObjKey, const FieldValues&)`
-pub fn update_indexes(t: &Table, key: i64, values: &StdVec<FieldValue>) {
+pub fn update_indexes(t: &Table, key: i64, values: &[FieldValue]) {
     if crate::obj::key_unresolved(key) {
         return;
     }
     // The values are in the order of their columns.
-    let mut values = values.as_slice().iter().peekable();
+    let mut values = values.iter().peekable();
     for col_ndx in 0..t.index_accessors.len() {
         let field = values.next_if(|field| col_index(field.col_key) == col_ndx);
         let Some(index) = t.index(col_ndx) else { continue };

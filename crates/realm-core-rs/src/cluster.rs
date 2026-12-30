@@ -9,7 +9,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 mod erase;
-mod field_values;
 
 use crate::alloc::AllocRef;
 use core::cell::{Cell, UnsafeCell};
@@ -17,7 +16,6 @@ use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 
 pub(crate) use erase::{cluster_remove_backlinks_keys, cluster_remove_backlinks_links};
-pub(crate) use field_values::field_values_insert;
 
 use crate::array::{ArrayCell, LocalArray, MemRef, NodeView, Place};
 use crate::abi::layout as L;
@@ -25,7 +23,6 @@ use crate::leaf::{Accessor, Kind, Leaf};
 use crate::array_unsigned::ArrayUnsigned;
 use crate::cluster_tree::FieldValue;
 use crate::error_codes::code;
-use crate::libstdcxx::StdVec;
 use crate::obj::{State, NULL_KEY};
 use crate::table::columns::{find_or_add_backlink_column, get_opposite_column, get_opposite_table};
 use crate::table::objects::get_name;
@@ -482,14 +479,14 @@ impl Cluster {
     }
 
     /// `insert_row(ndx, key, values)`: adds an object. The columns without a value get the default one.
-    fn insert_row(&self, ndx: usize, key_value: u64, values: &StdVec<FieldValue>) {
+    fn insert_row(&self, ndx: usize, key_value: u64, values: &[FieldValue]) {
         self.array.copy_on_write(self.array.len() * 8); // Throws
         match self.keys() {
             Some(_) => self.change_keys(|keys| keys.insert(ndx, key_value)), // Throws
             None => self.array.set_tagged(0, self.compact_len() as u64 + 1), // Throws
         }
         let origin_key = key_value.wrapping_add(self.offset()) as i64;
-        let mut values = values.as_slice().iter().peekable();
+        let mut values = values.iter().peekable();
         for col_key in self.table().all_columns() {
             let attributes = col_attrs(col_key);
             let is_same_column = |value: &&FieldValue| col_index(value.col_key) == col_index(col_key);
@@ -539,7 +536,7 @@ impl Cluster {
 
     /// `ref_type Cluster::insert(RowKey, const FieldValues&, State&)`: adds an object. If the cluster is
     /// full, this divides it and returns the ref of the new one.
-    pub(crate) fn insert(&self, key_value: u64, values: &StdVec<FieldValue>, state: &mut State) -> usize {
+    pub(crate) fn insert(&self, key_value: u64, values: &[FieldValue], state: &mut State) -> usize {
         let len = self.len();
         let ndx = self.lower_bound_key(key_value);
         let next_key_value = (ndx < len).then(|| self.key_value(ndx));

@@ -16,7 +16,6 @@ use crate::alloc::AllocRef;
 use std::sync::Arc;
 use index::IndexAccessors;
 use core::cell::{Cell, UnsafeCell};
-use core::mem::offset_of;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::array::ArrayCell;
@@ -28,10 +27,10 @@ use crate::cluster_tree::ClusterTree;
 use crate::cxx::OnDrop;
 use crate::group::Group;
 use crate::index_string::StringIndex;
-use crate::libstdcxx::{StdVec, VecCell};
 use crate::replication::Replication;
 use crate::spec::Spec;
 use crate::table_ref::TableRef;
+use crate::vec_cell::VecCell;
 
 pub(crate) mod aggregates;
 pub(crate) mod columns;
@@ -393,25 +392,8 @@ impl Table {
 // Statics, free functions
 // ---------------------------------------------------------------------------
 
-/// The version of a table at some time: `std::pair<TableKey, uint64_t>`. The rest of the first word is not
-/// written, as in C++.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct TableVersion {
-    pub table: u32,
-    pub content_version: u64,
-}
-const _: () = assert!(size_of::<TableVersion>() == 16 && offset_of!(TableVersion, content_version) == 8);
-
-/// `TableVersions`: the versions of the tables that something depends on.
-pub type TableVersions = StdVec<TableVersion>;
-
-/// `bool TableVersions::operator==(const TableVersions&) const`: a vector of
-/// `{TableKey, uint64_t}`; only the versions are compared.
-pub fn table_versions_eq(this: &TableVersions, other: &TableVersions) -> bool {
-    let (this, other) = (this.as_slice(), other.as_slice());
-    this.iter().map(|table| table.content_version).eq(other.iter().map(|table| table.content_version))
-}
+/// `TableVersions`: the versions of the contents of the tables that something depends on.
+pub type TableVersions = Vec<u64>;
 
 /// `get_data_type_name(data_type)`
 pub(crate) fn data_type_name(data_type: i32) -> &'static core::ffi::CStr {

@@ -9,7 +9,7 @@ use crate::lst::KeyE;
 use crate::obj::Obj;
 use crate::obj_list::ObjList;
 use crate::table::objects::batch_erase_rows;
-use crate::table::{Table, TableVersion, TableVersions};
+use crate::table::{Table, TableVersions};
 use crate::to_string::OStream;
 use crate::types::Printable;
 use crate::dictionary::json::LinkPrinter;
@@ -34,8 +34,8 @@ impl LnkSet {
 
     /// `LnkSet(const LnkSet& other)`
     fn copy(&self) -> Self {
-        let copy = Self::from_set(self.set.copy());
-        copy.unresolved.copy_from(&self.unresolved); // Throws
+        let mut copy = Self::from_set(self.set.copy());
+        copy.unresolved = self.unresolved.clone();
         copy
     }
 
@@ -241,7 +241,7 @@ impl ObjList for LnkSet {
     fn add_dependencies(&self, versions: &mut TableVersions) {
         if self.is_attached() {
             let table = self.obj().table(); // Throws
-            versions.push(TableVersion { table: table.key(), content_version: table.content_version() }); // Throws
+            versions.push(table.content_version()); // Throws
         }
     }
 

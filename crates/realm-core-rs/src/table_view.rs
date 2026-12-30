@@ -7,7 +7,6 @@
 use core::cell::Cell;
 
 use crate::abi::layout as L;
-use crate::libstdcxx::{LocalVec, VecCell};
 use crate::obj::Obj;
 use crate::obj_list::ObjList;
 use crate::query::q::Query;
@@ -15,10 +14,11 @@ use crate::query::state::{Collect, QueryState};
 use crate::race_detector::RaceDetector;
 use crate::table::columns::get_opposite_column;
 use crate::table::objects::batch_erase_objects;
-use crate::table::{Table, TableVersion, TableVersions};
+use crate::table::{Table, TableVersions};
 use crate::transaction::import::{import_obj, import_obj_list, import_table};
 use crate::transaction::Transaction;
 use crate::types::TableRef;
+use crate::vec_cell::VecCell;
 
 mod aggregate;
 mod ordering;
@@ -50,7 +50,7 @@ pub(crate) struct TableView {
     query: Option<Query>,
     limit: usize,
     /// The versions of the tables that this depends on, when it was brought up to date.
-    seen_versions: VecCell<TableVersion>,
+    seen_versions: VecCell<u64>,
     keys: VecCell<i64>,
     is_attached: Cell<bool>,
     race_detector: RaceDetector,
@@ -100,7 +100,7 @@ impl TableView {
         let view = TableView { table, ..Self::new() };
         if view.has_table() {
             let table = view.table();
-            view.seen_versions.push(TableVersion { table: table.key(), content_version: table.content_version() }); // Throws
+            view.seen_versions.push(table.content_version()); // Throws
         }
         view
     }
@@ -110,7 +110,7 @@ impl TableView {
         let view = TableView { table: source_table, source_column, linked_obj, ..Self::new() };
         if view.has_table() {
             for table in [view.table(), view.linked_obj.table()] {
-                view.seen_versions.push(TableVersion { table: table.key(), content_version: table.content_version() }); // Throws
+                view.seen_versions.push(table.content_version()); // Throws
             }
         }
         view.do_sync(); // Throws
@@ -140,7 +140,7 @@ impl TableView {
 
         if source.is_attached.get() {
             match policy {
-                policy::COPY => view.keys.copy_from(&source.keys), // Throws
+                policy::COPY => view.keys = source.keys.clone(),
                 policy::MOVE => view.keys.move_from(source.keys.take()),
                 _ => {}
             }
@@ -204,7 +204,7 @@ impl TableView {
     pub(crate) fn add_dependencies(&self, versions: &mut TableVersions) {
         let mut add = |table: &Table| {
             let content_version = table.content_version();
-            versions.push(TableVersion { table: table.key(), content_version }); // Throws
+            versions.push(content_version); // Throws
         };
         let table = self.has_table().then(|| self.table());
         if self.source_column != NULL_COL && self.linked_obj.table_ref() != TableRef::NULL {
@@ -223,9 +223,9 @@ impl TableView {
     }
 
     /// `get_dependency_versions()`
-    fn dependencies(&self) -> LocalVec<TableVersion> {
-        let mut versions = LocalVec::new();
-        self.add_dependencies(&mut versions.0); // Throws
+    fn dependencies(&self) -> TableVersions {
+        let mut versions = Vec::new();
+        self.add_dependencies(&mut versions); // Throws
         versions
     }
 
@@ -233,14 +233,13 @@ impl TableView {
     fn has_seen_versions(&self) -> bool {
         let current = self.dependencies(); // Throws
         // This only reads the view, because more than one thread can ask if it is in sync.
-        let seen = self.seen_versions.iter().map(|table| table.content_version);
-        seen.eq(current.0.as_slice().iter().map(|table| table.content_version))
+        self.seen_versions.iter().eq(current)
     }
 
     /// `get_dependencies(m_last_seen_versions)`, which is empty. Its buffer is used again.
     fn remember_versions(&self) {
         let mut versions = self.seen_versions.take();
-        self.add_dependencies(&mut versions.0); // Throws
+        self.add_dependencies(&mut versions); // Throws
         self.seen_versions.move_from(versions);
     }
 
@@ -295,8 +294,7 @@ impl TableView {
         }
         let first_limit = self.ordering.get(0).and_then(|descriptor| descriptor.as_limit());
         let limit = first_limit.map_or(self.limit, |limit| limit.min(self.limit));
-        // SAFETY: only the query uses the keys meanwhile. It adds the keys of the objects that match.
-        let mut state = QueryState::new(limit, Collect::Keys(unsafe { &mut *self.keys.as_ptr() }));
+        let mut state = QueryState::new(limit, Collect::Keys(&self.keys));
         query.do_find_all(&mut state); // Throws
     }
 
@@ -327,19 +325,11 @@ impl TableView {
         // those that are removed, so the view is not up to date.
         let stays_in_sync = self.has_seen_versions() && !self.ordering.will_apply_distinct(); // Throws
 
-        // SAFETY: only this has a reference to the keys. The table does not know the view.
-        let keys = unsafe { &mut *self.keys.as_ptr() };
-        let mut num_valid = 0;
-        for ndx in 0..keys.len() {
-            let key = keys.as_slice()[ndx];
-            // Throws
-            if self.has_object(key) {
-                keys.as_mut_slice()[num_valid] = key;
-                num_valid += 1;
-            }
-        }
-        keys.truncate(num_valid);
-        batch_erase_objects(self.table(), keys); // Throws
+        let mut keys = self.keys.take();
+        keys.retain(|&key| self.has_object(key)); // Throws
+        self.keys.move_from(keys.clone());
+        batch_erase_objects(self.table(), &keys); // Throws
+        self.keys.clear();
 
         if stays_in_sync {
             self.seen_versions.move_from(self.dependencies()); // Throws

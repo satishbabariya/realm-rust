@@ -4,7 +4,6 @@
 use super::Dictionary;
 use crate::abi::layout as L;
 use crate::collection::base::{CollectionParent, CollectionType, UpdateStatus};
-use crate::libstdcxx::LocalVec;
 use crate::lst::mixed::LstMixed;
 use crate::array::MemRef;
 use crate::obj::Obj;
@@ -38,8 +37,8 @@ impl CollectionParent for DummyParent {
     fn short_path(&self) -> Path {
         Path::EMPTY
     }
-    fn stable_path(&self) -> LocalVec<StableIndex> {
-        LocalVec::new()
+    fn stable_path(&self) -> Vec<StableIndex> {
+        Vec::new()
     }
     fn add_index(&self, _path: &mut Path, _index: u64) {}
     fn col_key(&self) -> i64 {

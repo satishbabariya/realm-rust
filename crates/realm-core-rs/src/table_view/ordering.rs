@@ -20,7 +20,7 @@ impl TableView {
 
     /// `do_apply_descriptors`: sorts, filters and shortens the keys as `ordering` says.
     pub(super) fn apply_descriptors(&self, ordering: &DescriptorOrdering) {
-        if ordering.len() == 0 || self.len() == 0 {
+        if ordering.is_empty() || self.len() == 0 {
             return;
         }
         // The keys of a step that needs them with their indexes. Keys without an object go to the end.

@@ -22,7 +22,6 @@ use crate::collection_parent::elem::{Elem, LinkE, MixE};
 use crate::collection_parent::set_t::{Set, SetElem};
 use crate::dictionary::json::LinkPrinter;
 use crate::error_codes::code;
-use crate::libstdcxx::{LocalVec, StdVec};
 use crate::lst::{KeyE, LstE};
 use crate::obj::{CascadeState, MODE_ALL, MODE_STRONG};
 use crate::table::columns::{get_opposite_table_key, remove_recursive};
@@ -65,7 +64,7 @@ pub(crate) fn throw_invalid_null(set: &dyn CollectionBase) -> ! {
 }
 
 /// `set_sorted_indices(len, indices, ascending)`: all indices, in one direction.
-pub(crate) fn fill_indices(indices: &mut StdVec<usize>, len: usize, ascending: bool) {
+pub(crate) fn fill_indices(indices: &mut Vec<usize>, len: usize, ascending: bool) {
     indices.resize(len, 0); // Throws
     for (i, index) in indices.as_mut_slice().iter_mut().enumerate() {
         *index = if ascending { i } else { len - 1 - i };
@@ -78,8 +77,8 @@ fn resort_range<E: SetElem>(set: &Set<E>, start: usize, end: usize) {
     if start >= end {
         return;
     }
-    let mut indices = LocalVec::new();
-    fill_indices(&mut indices.0, end - start, true); // Throws
+    let mut indices = Vec::new();
+    fill_indices(&mut indices, end - start, true); // Throws
     crate::std_sort::sort(&mut indices, |&a, &b| {
         // The right operand is read first.
         let b = set.get_any(start + b); // Throws

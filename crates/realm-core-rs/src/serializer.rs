@@ -8,14 +8,14 @@ use std::io::Write;
 
 use crate::abi::layout as L;
 use crate::group::Group;
-use crate::object_id::ObjectIdV;
+use crate::object_id::ObjectId;
 use crate::printable::Print;
 use crate::table::objects::{find_backlink_origin, get_class_name, get_name};
 use crate::table::{Table, COLKEY_NULL};
 use crate::throw::{throw, Class};
 use crate::to_string::OStream;
 use crate::types::{ObjLink, TableRef, Timestamp};
-use crate::uuid::UuidV;
+use crate::uuid::Uuid;
 
 // --- Timestamp::to_string ------------------------------------------------------
 
@@ -172,7 +172,7 @@ pub(crate) fn print_value_timestamp((seconds, nanoseconds): (i64, i32)) -> Vec<u
 }
 
 /// `print_value<ObjectId>`
-pub(crate) fn print_value_object_id(id: &ObjectIdV) -> Vec<u8> {
+pub(crate) fn print_value_object_id(id: &ObjectId) -> Vec<u8> {
     [b"oid(", &id.format()[..], b")"].concat()
 }
 
@@ -207,7 +207,7 @@ pub(crate) fn throw_stale_accessor() -> ! {
 }
 
 /// `print_value<UUID>`
-pub(crate) fn print_value_uuid(uuid: &UuidV) -> Vec<u8> {
+pub(crate) fn print_value_uuid(uuid: &Uuid) -> Vec<u8> {
     [b"uuid(", &uuid.format()[..], b")"].concat()
 }
 
@@ -300,7 +300,7 @@ pub(crate) fn column_name(table: &Table, col_key: i64) -> Vec<u8> {
     }
     if crate::obj::col_type(col_key) == u64::from(L::ColType_BackLink) {
         let origin = find_backlink_origin(table, col_key); // Throws
-        let (origin, origin_col) = origin.get().expect("a backlink column has an origin");
+        let (origin, origin_col) = origin.expect("a backlink column has an origin");
         let origin = origin.table(); // Throws
         return [b"@links.", get_class_name(origin), b".", &column_name(origin, origin_col)].concat(); // Throws
     }

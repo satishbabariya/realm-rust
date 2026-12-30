@@ -36,7 +36,6 @@ use crate::cxx::OnUnwind;
 use crate::db::durability;
 use crate::error_codes::code;
 use crate::file_mapper::round_up_to_page_size;
-use crate::libstdcxx::{CxxBox, LocalVec, Movable, OwnedVec, StdVec, VecCell};
 use crate::output_stream::{ArrayWriter, DUMMY_CHECKSUM};
 use crate::rb_tree::{Cursor, RbTree};
 use crate::throw::Class;
@@ -44,6 +43,7 @@ use crate::top_ref_map::TopRefMap;
 use crate::transaction::Transaction;
 use crate::types::Printable;
 use crate::types::NodeRef;
+use crate::vec_cell::VecCell;
 
 pub(crate) mod committer;
 pub(crate) mod windows;
@@ -72,7 +72,7 @@ fn check(condition: bool, message: &CStr, line: i64) {
 /// `REALM_ASSERT_RELEASE_EX(condition, values...)`. `names` has the text of the values.
 fn check_values(condition: bool, message: &CStr, line: i64, names: &CStr, values: &[usize]) {
     if !condition {
-        let mut args = LocalVec::new();
+        let mut args = Vec::new();
         values.iter().for_each(|value| args.push(Printable::uint(*value as u64)));
         fail(message, line, names, &args)
     }
@@ -99,7 +99,6 @@ pub struct FreeSpaceEntry {
 }
 
 /// A part of the file that can be used now: `std::pair<const size_t, size_t>`.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Chunk {
     size: usize,
@@ -384,9 +383,9 @@ impl<'a> GroupWriter<'a> {
     }
 
     /// Calls `f` with `get_evacuation_progress()`.
-    pub(crate) fn with_evacuation_progress(&self, f: impl FnOnce(&mut StdVec<usize>)) {
+    pub(crate) fn with_evacuation_progress(&self, f: impl FnOnce(&mut Vec<usize>)) {
         let mut progress = self.evacuation_progress.take();
-        f(&mut progress.0); // Throws
+        f(&mut progress); // Throws
         self.evacuation_progress.move_from(progress);
     }
 
@@ -464,8 +463,6 @@ struct FreeList<'a> {
     version: u64,
     is_initialized: Cell<bool>,
 }
-// SAFETY: an array has no pointer to itself.
-unsafe impl Movable for FreeList<'_> {}
 
 impl GroupWriter<'_> {
     /// `find_cover_for(entry, free_list)`: if all of the entry was free in an older version, the
@@ -512,11 +509,10 @@ impl GroupWriter<'_> {
         // SAFETY: nothing changes the map during this.
         let top_refs = unsafe { &*self.top_ref_map.get() };
         let oldest = self.oldest_reachable_version.get();
-        let mut old_lists = OwnedVec::new();
-        old_lists.reserve(top_refs.len()); // Throws
+        let mut old_lists = Vec::with_capacity(top_refs.len()); // Throws
         for version in top_refs.iter().filter(|version| version.number >= oldest) {
             // Throws
-            old_lists.push(CxxBox::new(FreeList {
+            old_lists.push(FreeList {
                 positions: self.new_array(),
                 lengths: self.new_array(),
                 versions: self.new_array(),
@@ -524,9 +520,8 @@ impl GroupWriter<'_> {
                 logical_file_size: version.info.logical_file_size as usize,
                 version: version.number,
                 is_initialized: Cell::new(false),
-            }));
+            });
         }
-        let old_lists = old_lists.as_slice();
 
         let current = self.current_version.get();
         for ndx in 0..self.not_free_in_file.len() {
@@ -558,7 +553,7 @@ impl GroupWriter<'_> {
             0 => usize::MAX,
             limit => limit,
         };
-        let mut free_in_file = LocalVec::new();
+        let mut free_in_file = Vec::new();
         let limit = lengths.len();
         check_values(
             positions.len() == limit,
@@ -603,7 +598,7 @@ impl GroupWriter<'_> {
 
         let mut under_evacuation = self.under_evacuation.take();
         merge_adjacent_entries(&mut under_evacuation);
-        under_evacuation.0.retain(|entry| entry.size != 0);
+        under_evacuation.retain(|entry| entry.size != 0);
         self.under_evacuation.move_from(under_evacuation);
         merge_adjacent_entries(&mut free_in_file);
         self.with_chunks(|chunks| add_to_size_map(&free_in_file, chunks)); // Throws
@@ -614,7 +609,7 @@ impl GroupWriter<'_> {
     fn recreate_freelist(&self, reserve_pos: usize) -> usize {
         let new_free_space = || self.alloc.free_read_only(); // Throws
         let current = self.current_version.get();
-        let mut free_in_file = LocalVec::new();
+        let mut free_in_file = Vec::new();
         self.with_chunks(|chunks| {
             let chunks = chunks.tree();
             let len = chunks.len() + self.not_free_in_file.len() + self.under_evacuation.len();
@@ -668,7 +663,7 @@ impl GroupWriter<'_> {
         let fail_with_path = |message, line, names, values: &[usize]| -> ! {
             // Throws
             self.alloc.with_file_path(|path| {
-                let mut args = LocalVec::new();
+                let mut args = Vec::new();
                 values.iter().for_each(|value| args.push(Printable::uint(*value as u64)));
                 args.push(Printable::bytes(path));
                 fail(message, line, names, &args)

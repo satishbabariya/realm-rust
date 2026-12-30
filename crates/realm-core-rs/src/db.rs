@@ -42,7 +42,7 @@ use crate::cxx::OnDrop;
 use crate::error_codes::code;
 use crate::file::{file_try_remove, rw_lock, try_remove_dir_recursive, File, MapBase};
 use crate::interprocess_condvar::InterprocessCondVar;
-use crate::libstdcxx::{CxxBox, StdString, VecCell};
+use crate::libstdcxx::{CxxBox, StdString};
 use crate::logger::{LogCategory, Logger};
 use crate::mutex::{InterprocessMutex, Mutex};
 use crate::replication::Replication;
@@ -51,6 +51,7 @@ use crate::to_string::with_built;
 use crate::transaction::{Stage, Transaction};
 pub(crate) use crate::types::Printable;
 use crate::unicode::{std_string_dispose};
+use crate::vec_cell::VecCell;
 
 pub(crate) mod async_helper;
 mod commit_helper;

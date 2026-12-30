@@ -25,7 +25,6 @@ use crate::dictionary::json::{element_to_json, LinkPrinter};
 use crate::dictionary::nested::{salt_of, stable_index};
 use crate::dictionary::Dictionary;
 use crate::error_codes::code;
-use crate::libstdcxx::LocalVec;
 use crate::obj::{CascadeState, Obj, MODE_ALL, MODE_STRONG};
 use crate::path_element::{FullPath, Path, PathElement};
 use crate::table::columns::remove_recursive;
@@ -570,7 +569,7 @@ impl CollectionParent for LstMixed {
         CollectionBase::short_path(self) // Throws
     }
 
-    fn stable_path(&self) -> LocalVec<StableIndex> {
+    fn stable_path(&self) -> Vec<StableIndex> {
         self.base().stable_path() // Throws
     }
 

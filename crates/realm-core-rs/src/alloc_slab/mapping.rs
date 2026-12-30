@@ -21,7 +21,6 @@ use crate::char_buffer::CharArray;
 use crate::cxx::operator_new_array;
 use crate::db::WriteMonitor;
 use crate::file::{mapbase_map, mapbase_try_reserve, page_size, MapBase};
-use crate::libstdcxx::{Movable, OwnedVec};
 
 /// `SlabAlloc::MapEntry`: the mappings of a section of the file.
 pub(super) struct MapEntry {
@@ -29,8 +28,6 @@ pub(super) struct MapEntry {
     /// The mapping of an array that crosses the end of the section.
     xover: MapBase,
 }
-// SAFETY: its parts can move.
-unsafe impl Movable for MapEntry {}
 
 impl MapEntry {
     fn new() -> Self {
@@ -50,16 +47,12 @@ pub(super) struct OldMapping {
     replaced_at_version: u64,
     _mapping: MapBase,
 }
-// SAFETY: its parts can move.
-unsafe impl Movable for OldMapping {}
 
 /// `SlabAlloc::OldRefTranslation`: a table that transactions can still use.
 pub(super) struct OldRefTranslation {
     replaced_at_version: u64,
     _translations: Option<Translations>,
 }
-// SAFETY: its parts can move.
-unsafe impl Movable for OldRefTranslation {}
 
 /// `SlabAlloc::MemBuffer`: a section of a file that is only in memory.
 pub(super) struct MemBuffer {
@@ -67,8 +60,6 @@ pub(super) struct MemBuffer {
     size: usize,
     start_ref: usize,
 }
-// SAFETY: nothing in the buffer points to this.
-unsafe impl Movable for MemBuffer {}
 
 impl MemBuffer {
     /// A whole section.
@@ -175,11 +166,8 @@ impl SlabAlloc {
         new[size - 1].mapping_addr.set(addr);
         new[size - 1].lowest_possible_xover_offset.store(SECTION_SIZE, Ordering::Relaxed);
         let replaced_at_version = self.youngest_live_version.get();
-        // The new table is in use only when there is a place for the old one.
-        self.old_translations.take().emplace_back(|| OldRefTranslation {
-            replaced_at_version,
-            _translations: self.replace_translations(Some(new)),
-        }); // Throws
+        let _translations = self.replace_translations(Some(new));
+        self.old_translations.push(OldRefTranslation { replaced_at_version, _translations });
         self.translation_table_size.set(size);
     }
 
@@ -215,7 +203,7 @@ impl SlabAlloc {
         }
         let mut old_translations = self.old_translations.take();
         if old_size != 0 {
-            old_translations.reserve_one(); // Throws
+            old_translations.reserve(1);
         }
         let new = Translations::new(size); // Throws
         fill(&new, 0);
@@ -287,7 +275,7 @@ impl SlabAlloc {
         }
 
         // If this throws, the old mappings are still there.
-        let mut new_mappings = OwnedVec::new();
+        let mut new_mappings = Vec::new();
         let sections = sections(num_kept, new_size);
         new_mappings.reserve(sections.len()); // Throws
         for (start, size) in sections {
@@ -298,17 +286,12 @@ impl SlabAlloc {
         if replace_last {
             let replaced_at_version = self.youngest_live_version.get();
             let last = &mut mappings.as_mut_slice()[num_kept].primary;
-            // Throws
-            self.old_mappings.take().emplace_back(|| OldMapping {
-                replaced_at_version,
-                _mapping: core::mem::replace(last, MapBase::new()),
-            });
+            let _mapping = core::mem::replace(last, MapBase::new());
+            self.old_mappings.push(OldMapping { replaced_at_version, _mapping });
             mappings.pop();
             self.mapping_version.fetch_add(1, Ordering::SeqCst);
         }
-        for entry in new_mappings.as_mut_slice() {
-            mappings.push(core::mem::replace(entry, MapEntry::new())); // Throws
-        }
+        mappings.append(&mut new_mappings);
         (num_kept, replace_last)
     }
 
@@ -376,8 +359,10 @@ impl SlabAlloc {
     pub(super) fn add_memory(&self) -> (*mut u8, usize) {
         let mut memory = self.memory.take();
         let start_ref = memory.as_slice().iter().map(|buffer| buffer.size).sum();
-        let buffer = memory.emplace_back(|| MemBuffer::new(start_ref)); // Throws
-        (buffer.addr.as_ptr(), buffer.size)
+        let buffer = MemBuffer::new(start_ref); // Throws
+        let part = (buffer.addr.as_ptr(), buffer.size);
+        memory.push(buffer);
+        part
     }
 
     /// The size of the memory for a file in memory.

@@ -7,11 +7,10 @@ use crate::collection::unresolved::{is_unresolved, Unresolved};
 use crate::collection::{check_for_last_unresolved, out_of_bounds};
 use crate::collection_parent::elem::Elem;
 use crate::error_codes::code;
-use crate::libstdcxx::StdVec;
 use crate::obj::Obj;
 use crate::obj_list::ObjList;
 use crate::table::objects::{batch_erase_rows, create_linked_object, create_object, get_class_name};
-use crate::table::{Table, TableVersion, TableVersions};
+use crate::table::{Table, TableVersions};
 use crate::terminate::terminate;
 use crate::throw::{throw_format, Class};
 use crate::to_string::OStream;
@@ -45,8 +44,8 @@ impl LnkLst {
 
     /// `LnkLst(const LnkLst& other)`
     fn copy(&self) -> Self {
-        let copy = Self::from_list(self.list.copy());
-        copy.unresolved.copy_from(&self.unresolved); // Throws
+        let mut copy = Self::from_list(self.list.copy());
+        copy.unresolved = self.unresolved.clone();
         copy
     }
 
@@ -160,7 +159,7 @@ impl LnkLst {
             if table.table_type() == L::Table_Type_Embedded {
                 create_linked_object(table)
             } else {
-                create_object(table, NULL_KEY, &StdVec::EMPTY)
+                create_object(table, NULL_KEY, &[])
             }
         })
     }
@@ -326,7 +325,7 @@ impl ObjList for LnkLst {
     fn add_dependencies(&self, versions: &mut TableVersions) {
         if self.is_attached() {
             let table = self.obj().table(); // Throws
-            versions.push(TableVersion { table: table.key(), content_version: table.content_version() }); // Throws
+            versions.push(table.content_version()); // Throws
         }
     }
 

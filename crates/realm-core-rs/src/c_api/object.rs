@@ -17,11 +17,9 @@ use super::conversion::{
 use super::handle::{AnyHandle, Content, Handle, OwnedHandle};
 use super::handles::{RealmHandle, ResultsHandle};
 use super::wrap_err;
-use crate::cluster_tree::FieldValue;
 use crate::collection::base::CollectionType;
 use crate::db::p_bytes;
 use crate::error_codes::code;
-use crate::libstdcxx::{LocalVec, StdVec};
 use crate::obj::Obj;
 use crate::object_store::collection::{Accessor, Collection, Dictionary, List, Set};
 use crate::object_store::object::Object;
@@ -49,8 +47,6 @@ const COL_ATTR_LIST: i64 = 0x0800_0000;
 const COL_ATTR_DICTIONARY: i64 = 0x1000_0000;
 const COL_ATTR_SET: i64 = 0x2000_0000;
 const COL_ATTR_COLLECTION: i64 = COL_ATTR_LIST | COL_ATTR_DICTIONARY | COL_ATTR_SET;
-/// `Table::UpdateMode::all`, the mode of the two-argument `create_object_with_primary_key`.
-const UPDATE_MODE_ALL: i32 = 2;
 
 extern "C" {
     // The C signature; older modules declare it returning `*mut u8`.
@@ -259,7 +255,7 @@ pub(crate) extern "C-unwind" fn realm_object_create(realm: &RealmHandle, class: 
             let format = c"'%1' does not have a primary key defined";
             throw_format(Class::LogicError, code::MissingPrimaryKey, format, &[p_bytes(&name)]);
         }
-        let obj = create_object(table, NULL_OBJ_KEY, &StdVec::EMPTY); // Throws
+        let obj = create_object(table, NULL_OBJ_KEY, &[]); // Throws
         // SAFETY: the object is one of this realm.
         Some(unsafe { ObjectHandle::for_object(realm.realm(), obj) }) // Throws
     })
@@ -268,8 +264,7 @@ pub(crate) extern "C-unwind" fn realm_object_create(realm: &RealmHandle, class: 
 /// The object with this primary key, and whether it is a new one.
 fn get_or_create(realm: &RealmHandle, table: &Table, pk: &Mixed) -> (Box<ObjectHandle>, bool) {
     let mut created = false;
-    let mut values = LocalVec::<FieldValue>::new();
-    let obj = create_object_with_primary_key(table, pk, &mut values.0, UPDATE_MODE_ALL, Some(&mut created)); // Throws
+    let obj = create_object_with_primary_key(table, pk, Some(&mut created)); // Throws
     // SAFETY: the table is one of this realm.
     (unsafe { ObjectHandle::for_object(realm.realm(), obj) }, created) // Throws
 }

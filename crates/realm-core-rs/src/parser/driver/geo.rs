@@ -25,7 +25,7 @@ impl Area {
             Area::Box(lo, hi) => Geospatial::of_box(lo.into(), hi.into()),
             Area::Circle(center, radius) => Geospatial::of_circle(center.into(), *radius),
             Area::Polygon(rings) => {
-                Geospatial::of_polygon(rings.iter().map(|ring| ring.iter().map(GeoPoint::from).collect::<Vec<_>>()))
+                Geospatial::of_polygon(rings.iter().map(|ring| ring.iter().map(GeoPoint::from).collect()).collect())
             }
             Area::Argument(_) => return None,
         })

@@ -11,7 +11,6 @@ use super::{align_to_section, SlabAlloc};
 use crate::abi::layout as L;
 use crate::char_buffer::CharArray;
 use crate::cxx::OnDrop;
-use crate::libstdcxx::Movable;
 use crate::rb_tree::Cursor;
 use crate::throw::{throw_format, Class};
 use crate::types::Printable;
@@ -29,8 +28,6 @@ pub struct Slab {
     addr: CharArray,
     size: usize,
 }
-// SAFETY: nothing in the slab points to this.
-unsafe impl Movable for Slab {}
 
 impl Slab {
     fn new(ref_end: usize, size: usize) -> Self {
@@ -274,7 +271,6 @@ impl Boundary {
 }
 
 /// An element of `m_block_map`: the ring of all free blocks with a size.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) struct SizeClass {
     size: i32,
@@ -414,7 +410,7 @@ impl SlabAlloc {
         };
 
         let _lock = self.mapping_mutex.lock(); // Throws
-        self.slabs.emplace_back((ref_end, size), |(ref_end, size)| Slab::new(ref_end, size)); // Throws
+        self.slabs.push(Slab::new(ref_end, size)); // Throws
         // Nothing can find a node in a slab that has no translation, so the slab must not stay without one.
         // C++ keeps it, and can then read after the end of the table.
         let on_unwind = OnDrop::new(|| drop(self.slabs.pop()));

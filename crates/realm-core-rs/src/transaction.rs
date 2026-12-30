@@ -34,7 +34,6 @@ use crate::db::{
 use crate::group_writer::committer::GroupCommitter;
 use crate::group::{fake_target_file_format, Group};
 use crate::history::History;
-use crate::libstdcxx::StdVec;
 use crate::mutex::{Condition, Locked, Mutex};
 use crate::table::index::do_add_search_index;
 use crate::table::migrations::{migrate_set_orderings, migrate_sets_and_dictionaries};
@@ -775,7 +774,7 @@ impl NodeTree {
     /// `trv(current_node, level, progress)`: `progress[level]` is the index where to continue in this node.
     /// Returns false if there is work left.
     /// The group must be in a write transaction.
-    fn traverse(&mut self, current: &ArrayCell, level: usize, progress: &mut StdVec<usize>) -> bool {
+    fn traverse(&mut self, current: &ArrayCell, level: usize, progress: &mut Vec<usize>) -> bool {
         if self.work_limit < 0 {
             return false;
         }
@@ -794,11 +793,10 @@ impl NodeTree {
             }
             while let Some(&ndx) = progress.as_slice().get(level).filter(|&&ndx| ndx < len) {
                 let value = current.get(ndx);
-                if value != 0 && value & 1 == 0 {
-                    if !self.traverse(&LocalArray::attached(current, ndx), level + 1, progress) {
+                if value != 0 && value & 1 == 0
+                    && !self.traverse(&LocalArray::attached(current, ndx), level + 1, progress) {
                         return false;
                     }
-                }
                 progress.as_mut_slice()[level] += 1;
             }
             progress.truncate(level);
@@ -816,7 +814,7 @@ const TABLE_REFS_NDX: usize = 1;
 /// This must be a write transaction, and `progress` empty or from the last call.
 pub unsafe fn cow_outliers(
     this: &Transaction,
-    progress: &mut StdVec<usize>,
+    progress: &mut Vec<usize>,
     evac_limit: usize,
     work_limit: usize,
 ) {
@@ -837,10 +835,9 @@ pub unsafe fn cow_outliers(
         }
     }
     let top = group.top();
-    if progress.as_slice()[0] == L::Group_s_hist_ref_ndx && top.get(L::Group_s_hist_ref_ndx) != 0 {
-        if !node_tree.traverse(&LocalArray::attached(top, L::Group_s_hist_ref_ndx), 1, progress) {
+    if progress.as_slice()[0] == L::Group_s_hist_ref_ndx && top.get(L::Group_s_hist_ref_ndx) != 0
+        && !node_tree.traverse(&LocalArray::attached(top, L::Group_s_hist_ref_ndx), 1, progress) {
             return;
         }
-    }
     progress.clear();
 }

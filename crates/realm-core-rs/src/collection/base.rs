@@ -19,7 +19,6 @@ use crate::error::attempt;
 use crate::db::p_bytes;
 use crate::dictionary::Dictionary;
 use crate::error_codes::code;
-use crate::libstdcxx::LocalVec;
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
 pub(crate) use crate::obj::UpdateStatus;
@@ -206,7 +205,7 @@ pub(crate) trait CollectionBase {
     }
 
     /// `get_stable_path()`: as [`short_path`](Self::short_path), with indices that do not change.
-    fn stable_path(&self) -> LocalVec<StableIndex> {
+    fn stable_path(&self) -> Vec<StableIndex> {
         self.state().stable_path() // Throws
     }
 
@@ -292,7 +291,7 @@ pub(crate) trait CollectionParent {
     fn short_path(&self) -> Path;
 
     /// `get_stable_path()`
-    fn stable_path(&self) -> LocalVec<StableIndex>;
+    fn stable_path(&self) -> Vec<StableIndex>;
 
     /// `add_index(path, index)`: adds the element with this index to `path`.
     fn add_index(&self, path: &mut Path, index: u64);
@@ -497,7 +496,7 @@ impl CollectionBaseImpl {
 
     /// `get_stable_path()`: as [`short_path`](Self::short_path), with indices that do not change
     /// when elements move.
-    pub(crate) fn stable_path(&self) -> LocalVec<StableIndex> {
+    pub(crate) fn stable_path(&self) -> Vec<StableIndex> {
         let mut path = self.parent().stable_path(); // Throws
         path.push(StableIndex::from_bits(self.index)); // Throws
         path

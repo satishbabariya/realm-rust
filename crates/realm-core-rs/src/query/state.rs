@@ -4,11 +4,11 @@
 use crate::abi::decimal::Decimal128;
 use crate::cluster::Cluster;
 use crate::leaf::Leaf;
-use crate::libstdcxx::StdVec;
 use crate::mixed::{accumulate_numeric_to, compare};
 use crate::table::aggregates::Extreme;
 use crate::table::Table;
 use crate::types::{data_type, Mixed};
+use crate::vec_cell::VecCell;
 
 const NULL_KEY: i64 = -1;
 
@@ -16,7 +16,7 @@ const NULL_KEY: i64 = -1;
 pub(crate) enum Collect<'a> {
     /// Only their number.
     Count,
-    Keys(&'a mut StdVec<i64>),
+    Keys(&'a VecCell<i64>),
     Sum(Total),
     Best(Best),
 }

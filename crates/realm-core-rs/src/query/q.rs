@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::nodes::{self, All, Node};
-use crate::abi::layout as L;
 use crate::obj_list::ObjList;
 use crate::table::Table;
 use crate::table_view::TableView;
@@ -30,8 +29,6 @@ pub(crate) struct Query {
     is_collection_first: bool,
     pub(crate) ordering: Option<Arc<DescriptorOrdering>>,
 }
-// The expression for a subquery has a query in memory of this size.
-const _: () = assert!(size_of::<Query>() <= L::Query_SIZE && align_of::<Query>() == 8);
 
 /// `QueryGroup`
 #[derive(Default)]
@@ -53,7 +50,6 @@ enum State {
 }
 
 const TABLE_TYPE_ASYMMETRIC: u8 = 2;
-/// `Expression::get_base_table()`: between `collect_dependencies` and `description`.
 
 impl QueryGroup {
     /// The conditions. What a run of the query has left in them does not matter for the next one.

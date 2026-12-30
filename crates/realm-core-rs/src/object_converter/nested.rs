@@ -3,7 +3,6 @@
 use super::{compare, nested_type, ValueConverter};
 use crate::collection::base::CollectionType;
 use crate::dictionary::{string_bytes, Dictionary};
-use crate::libstdcxx::LocalVec;
 use crate::lst::mixed::LstMixed;
 use crate::path_element::PathElement;
 use crate::types::{data_type, Mixed};
@@ -39,7 +38,7 @@ pub(crate) fn handle_list_in_mixed(this: &ValueConverter<'_>, src: &LstMixed, ds
 
     // Replace the differing elements.
     let common_end = src_end.min(dst_end);
-    let mut dst_to_erase = LocalVec::<usize>::new();
+    let mut dst_to_erase = Vec::<usize>::new();
     for ndx in start..common_end {
         let src_value = src.get(ndx); // Throws
         let dst_value = dst.get(ndx); // Throws
@@ -91,8 +90,8 @@ pub(crate) fn handle_list_in_mixed(this: &ValueConverter<'_>, src: &LstMixed, ds
 /// `void handle_dictionary_in_mixed(Dictionary&, Dictionary&) const`: makes the second dictionary
 /// equal the first one.
 pub fn handle_dictionary_in_mixed(this: &ValueConverter<'_>, src: &Dictionary, dst: &Dictionary) {
-    let mut to_insert = LocalVec::<usize>::new();
-    let mut to_delete = LocalVec::<usize>::new();
+    let mut to_insert = Vec::<usize>::new();
+    let mut to_delete = Vec::<usize>::new();
     let mut src_ndx = 0;
     let mut dst_ndx = 0;
     while src_ndx < src.len() && dst_ndx < dst.len() {

@@ -6,7 +6,6 @@ use crate::collection::base::{
     Aggregate, CollectionBase, CollectionBaseImpl, CollectionParent, CollectionPtr, CollectionType, UpdateStatus,
 };
 use crate::error::noexcept;
-use crate::libstdcxx::LocalVec;
 use crate::obj::Obj;
 use crate::obj_list::ObjList;
 use crate::path_element::{FullPath, Path, PathElement};
@@ -70,7 +69,7 @@ impl CollectionParent for Dictionary {
         self.base().short_path() // Throws
     }
 
-    fn stable_path(&self) -> LocalVec<StableIndex> {
+    fn stable_path(&self) -> Vec<StableIndex> {
         self.base().stable_path() // Throws
     }
 

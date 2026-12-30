@@ -201,7 +201,7 @@ fn write_xjson(out: &mut OStream, value: MixedValue) {
         }
         MixedValue::Uuid(value) => {
             out.write(b"{\"$binary\": {\"base64\": \""); // Throws
-            out_binary(out, &value.bytes); // Throws
+            out_binary(out, &value.0); // Throws
             out.write(b"\", \"subType\": \"04\"}}"); // Throws
         }
         MixedValue::TypedLink(_) | MixedValue::Null | MixedValue::Link | MixedValue::Collection => {}

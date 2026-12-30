@@ -7,7 +7,6 @@ use crate::collection_parent::elem::LinkE;
 use crate::dictionary::Dictionary;
 use crate::error_codes::code;
 use crate::leaf::{Kind, Leaf};
-use crate::libstdcxx::LocalVec;
 use crate::lst::key::KeyE;
 use crate::lst::mixed::LstMixed;
 use crate::obj::backlinks::tree_for;
@@ -83,9 +82,7 @@ impl Cluster {
         let mut leaf = self.leaf(col_key);
         let key = leaf.array().get(ndx).wrapping_sub(1);
         if key != NULL_KEY {
-            let mut keys = LocalVec::new();
-            keys.push(key); // Throws
-            cluster_remove_backlinks_keys(self.table(), self.key(ndx), col_key, keys.0.as_slice(), state); // Throws
+            cluster_remove_backlinks_keys(self.table(), self.key(ndx), col_key, &[key], state); // Throws
         }
         leaf.erase(ndx) // Throws
     }
@@ -144,7 +141,7 @@ impl Cluster {
             let format = c"When erasing key '%1' (offset '%2') in '%3'";
             throw_format(Class::KeyNotFound, code::KeyNotFound, format, &args);
         }
-        let mut backlink_columns = LocalVec::new();
+        let mut backlink_columns = Vec::new();
         for col_key in self.table().all_columns() {
             match leaf_kind(col_key) {
                 Some(Kind::Ref) => self.erase_collection(ndx, col_key, state), // Throws

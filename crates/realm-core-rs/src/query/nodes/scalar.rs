@@ -13,8 +13,8 @@ use crate::needles::{Needle, Needles};
 use crate::obj::{is_null_double_bits, is_null_float_bits, NULL_DOUBLE, NULL_FLOAT};
 use crate::query::cond::{Cmp, Fixed};
 use crate::query::state::QueryState;
-use crate::object_id::ObjectIdV;
-use crate::uuid::UuidV;
+use crate::object_id::ObjectId;
+use crate::uuid::Uuid;
 use crate::serializer::{print_value_double, print_value_float, print_value_object_id, print_value_uuid};
 use crate::string_data::hash_bytes;
 use crate::throw::throw_invalid_argument;
@@ -164,15 +164,15 @@ macro_rules! fixed_bytes {
             }
             fn print(value: Option<Fixed<$size>>, out: &mut Description) {
                 write_optional(value, out, |value, out| {
-                    out.write(&$print(&$value { bytes: value.0 }));
+                    out.write(&$print(&$value(value.0)));
                 });
             }
         }
     )*};
 }
 fixed_bytes! {
-    ObjectIds: 12, data_type::OBJECT_ID, print_value_object_id, ObjectIdV;
-    Uuids: 16, data_type::UUID, print_value_uuid, UuidV;
+    ObjectIds: 12, data_type::OBJECT_ID, print_value_object_id, ObjectId;
+    Uuids: 16, data_type::UUID, print_value_uuid, Uuid;
 }
 
 fn optional_mixed<C: Scalar>(value: Option<C::Item>) -> Mixed<'static> {

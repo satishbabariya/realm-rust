@@ -29,7 +29,6 @@ use crate::collection::base::{CollectionBaseImpl, CollectionParent, CollectionTy
 use crate::collection::out_of_bounds;
 use crate::collection_parent::elem::{Elem, MixE, StrE, I64};
 use crate::error_codes::code;
-use crate::libstdcxx::StdVec;
 use crate::lst::key::KeyE;
 use crate::lst::mixed::{is_collection, typed_link, unresolved_to_null, validate_link};
 use crate::obj::{CascadeState, Obj, MODE_STRONG};
@@ -688,7 +687,7 @@ impl Dictionary {
         let object = if target.table_type() == L::Table_Type_Embedded {
             create_linked_object(target) // Throws
         } else {
-            create_object(target, NULL_KEY, &StdVec::EMPTY) // Throws
+            create_object(target, NULL_KEY, &[]) // Throws
         };
         self.insert(key, KeyE::to_mixed(object.key)); // Throws
         object

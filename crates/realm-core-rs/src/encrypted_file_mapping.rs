@@ -42,10 +42,11 @@ use crate::char_buffer::CharArray;
 use crate::cxx::OnUnwind;
 use crate::db::WriteMonitor;
 use crate::file::{get_size_static_fd, read_static, write_static};
-use crate::libstdcxx::{BitVec, CxxBox, StdVec, VecCell};
+use crate::libstdcxx::{BitVec, CxxBox, StdVec};
 use crate::mutex::{Locked, Mutex};
 use crate::sha_crypto::hmac_sha224;
 use crate::types::Printable;
+use crate::vec_cell::VecCell;
 
 const PAGE: usize = 4096; // encryption_page_size
 const PAGES_PER_BLOCK: usize = 64; // encryption_page_size / sizeof(IVTable)

@@ -1,9 +1,6 @@
 //! Small C++ value types that many units pass around, defined once.
 //!
-//! Each one is trivially copyable in C++. `#[repr(C)]` gives the same calling
-//! convention here: 16-byte types travel in two registers, `Mixed` in memory. They
-//! hold borrowed or unowned pointers: having one says nothing about whether the
-//! pointer may be read. This module needs no C++, so unit tests build it.
+//! This module needs no C++, so unit tests build it.
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 use core::marker::PhantomData;
@@ -89,7 +86,6 @@ impl MemRef {
 }
 
 /// `realm::Timestamp`.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Timestamp {
     pub seconds: i64,
@@ -266,8 +262,6 @@ impl<'a> Mixed<'a> {
 #[cfg(not(test))]
 const _: () = {
     use crate::abi::layout as L;
-    use core::mem::{offset_of, size_of};
-    assert!(size_of::<MemRef>() == L::MemRef_SIZE);
     assert!(data_type::INT == L::DataType_Int && data_type::BOOL == L::DataType_Bool);
     assert!(data_type::STRING == L::DataType_String && data_type::BINARY == L::DataType_Binary);
     assert!(data_type::TIMESTAMP == L::DataType_Timestamp && data_type::FLOAT == L::DataType_Float);
@@ -275,21 +269,13 @@ const _: () = {
     assert!(data_type::LINK == L::DataType_Link && data_type::OBJECT_ID == L::DataType_ObjectId);
     assert!(data_type::TYPED_LINK == L::DataType_TypedLink && data_type::UUID == L::DataType_UUID);
     assert!(data_type::LIST == L::DataType_List && data_type::DICTIONARY == L::DataType_Dictionary);
-    assert!(size_of::<Timestamp>() == L::Timestamp_SIZE);
-    assert!(offset_of!(Timestamp, seconds) == L::Timestamp_m_seconds);
-    assert!(offset_of!(Timestamp, nanoseconds) == L::Timestamp_m_nanoseconds);
-    assert!(offset_of!(Timestamp, is_null) == L::Timestamp_m_is_null);
 };
 
-/// `realm::ObjLink`: an object key and its table's key. C++ passes it in two
-/// registers and leaves the 4 bytes after the table key unspecified; `_pad` keeps
-/// them, so a link copied into a [`Mixed`] and back is unchanged.
-#[repr(C)]
-#[derive(Clone, Copy)]
+/// `realm::ObjLink`: an object key and its table's key.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ObjLink {
     pub key: i64,
     pub table: u32,
-    pub _pad: u32,
 }
 
 impl ObjLink {
@@ -300,15 +286,15 @@ impl ObjLink {
     pub const NULL: ObjLink = ObjLink::new(Self::NULL_KEY, Self::NULL_TABLE);
 
     pub const fn new(key: i64, table: u32) -> ObjLink {
-        ObjLink { key, table, _pad: 0 }
+        ObjLink { key, table }
     }
     /// The payload of a `Mixed` that holds a link.
     pub const fn from_payload(w: [u64; 2]) -> ObjLink {
-        ObjLink { key: w[0] as i64, table: w[1] as u32, _pad: (w[1] >> 32) as u32 }
+        ObjLink { key: w[0] as i64, table: w[1] as u32 }
     }
     /// The inverse of [`ObjLink::from_payload`].
     pub const fn payload(&self) -> [u64; 2] {
-        [self.key as u64, self.table as u64 | ((self._pad as u64) << 32)]
+        [self.key as u64, self.table as u64]
     }
     /// `explicit operator bool()`: both keys are set.
     pub const fn truthy(&self) -> bool {
@@ -320,32 +306,11 @@ impl ObjLink {
     }
 }
 
-/// `ObjLink::operator==`: the two keys, not the padding.
-impl PartialEq for ObjLink {
-    fn eq(&self, other: &Self) -> bool {
-        self.key == other.key && self.table == other.table
-    }
-}
-impl Eq for ObjLink {}
-
 /// `std::pair<TableKey, ObjKey>`: an object of any table.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ObjectKeys {
     pub table: u32,
     pub object: i64,
-}
-const _: () = assert!(size_of::<ObjectKeys>() == 16);
-
-/// `std::optional<int64_t>`. In each of these, `v` means nothing unless `engaged`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptI64 {
-    pub v: i64,
-    pub engaged: bool,
-}
-
-impl OptI64 {
 }
 
 impl From<ObjLink> for Mixed<'_> {
@@ -354,35 +319,3 @@ impl From<ObjLink> for Mixed<'_> {
         Mixed::from_link(link)
     }
 }
-
-/// `std::optional<bool>`. The payload is a `u8`: while disengaged, C++ leaves it
-/// unspecified, and a `bool` other than 0 or 1 is undefined behavior in Rust.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptBool {
-    pub v: u8,
-    pub engaged: bool,
-}
-
-/// `std::optional<float>`
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptF32 {
-    pub v: f32,
-    pub engaged: bool,
-}
-
-/// `std::optional<double>`
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptF64 {
-    pub v: f64,
-    pub engaged: bool,
-}
-
-const _: () = {
-    use core::mem::{offset_of, size_of};
-    assert!(size_of::<ObjLink>() == 16 && offset_of!(ObjLink, table) == 8);
-    assert!(size_of::<OptI64>() == 16 && size_of::<OptBool>() == 2);
-    assert!(size_of::<OptF32>() == 8 && size_of::<OptF64>() == 16);
-};

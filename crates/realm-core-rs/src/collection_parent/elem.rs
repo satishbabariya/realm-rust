@@ -1,10 +1,5 @@
 //! The element types of lists and sets, as one trait: how `T` is passed, compared, turned into a
-//! `Mixed` and aggregated. `crate::bpt` adds how a `BPlusTree<T>` stores them.
-//!
-//! Values cross the C ABI by value exactly as the C++ passes them (SysV
-//! classification of the trivially copyable `T`): `optional<UUID>` (17 bytes)
-//! in memory, everything else in registers. The `repr(C)` mirrors below give
-//! Rust the same classification.
+//! `Mixed` and aggregated. `crate::btree` adds how a tree stores them.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -12,40 +7,13 @@
 use core::cmp::Ordering;
 
 use crate::abi::decimal::Decimal128;
-use crate::abi::layout as L;
 use crate::obj::{NULL_DOUBLE, NULL_FLOAT};
 use crate::types::{data_type, Mixed};
-pub(crate) use crate::types::{
-    ObjLink as Link, OptBool, OptF32, OptF64, OptI64, Timestamp as Ts,
-};
+pub(crate) use crate::types::{ObjLink as Link, Timestamp as Ts};
 use crate::{decimal128, mixed};
 
-/// `realm::ObjectId`
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct Oid(pub [u8; 12]);
-/// `std::optional<ObjectId>`
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct OptOid {
-    pub v: Oid,
-    pub engaged: bool,
-}
-/// `realm::UUID`
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct Uuid(pub [u8; 16]);
-/// `std::optional<UUID>`
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct OptUuid {
-    pub v: Uuid,
-    pub engaged: bool,
-}
-const _: () = {
-    assert!(size_of::<Oid>() == L::ObjectId_SIZE && size_of::<Uuid>() == L::UUID_SIZE);
-    assert!(size_of::<OptOid>() == L::OPTIONAL_OBJECTID_SIZE && size_of::<OptUuid>() == L::OPTIONAL_UUID_SIZE);
-};
+pub(crate) use crate::object_id::ObjectId as Oid;
+pub(crate) use crate::uuid::Uuid;
 
 /// `Mixed(float)`: the null-float pattern is a null `Mixed`.
 fn mixed_of_float(v: f32) -> Mixed<'static> {
@@ -413,54 +381,44 @@ impl Elem for LinkE {
     }
 }
 
-/// `$Opt` holds `std::optional<T>` as `$V`, for the `T` of `$E`. A disengaged value is null, and
-/// the smallest. `$get` and `$put` convert between the value in `$V` and `T`.
+/// `$Opt` holds the values of `$E`, or null, which is the smallest.
 macro_rules! optional {
-    ($($Opt:ident: $V:ident of $E:ident, $get:expr, $put:expr;)*) => {$(
-        impl $Opt {
-            pub(crate) fn unpack(v: $V) -> Option<<$E as Elem>::V<'static>> {
-                v.engaged.then_some($get(v.v))
-            }
-            pub(crate) fn pack(v: Option<<$E as Elem>::V<'static>>) -> $V {
-                $V { v: $put(v.unwrap_or($E::default_value(false))), engaged: v.is_some() }
-            }
-        }
-
+    ($($Opt:ident: $E:ident;)*) => {$(
         impl Elem for $Opt {
-            type V<'a> = $V;
+            type V<'a> = Option<<$E as Elem>::V<'a>>;
             const MINMAX: bool = $E::MINMAX;
             const SUM: Option<SumKind> = $E::SUM;
-            fn is_null(v: &$V) -> bool {
-                !v.engaged
+            fn is_null(v: &Self::V<'_>) -> bool {
+                v.is_none()
             }
-            fn compare(a: &$V, b: &$V) -> Option<Ordering> {
-                match (Self::unpack(*a), Self::unpack(*b)) {
-                    (Some(a), Some(b)) => $E::compare(&a, &b),
+            fn compare(a: &Self::V<'_>, b: &Self::V<'_>) -> Option<Ordering> {
+                match (a, b) {
+                    (Some(a), Some(b)) => $E::compare(a, b),
                     (a, b) => Some(a.is_some().cmp(&b.is_some())),
                 }
             }
             fn default_value<'a>(nullable: bool) -> Self::V<'a> {
-                Self::pack((!nullable).then_some($E::default_value(false)))
+                (!nullable).then(|| $E::default_value(false))
             }
-            fn to_mixed<'a>(v: $V) -> Mixed<'a> {
-                Self::unpack(v).map_or(Mixed::NULL, $E::to_mixed)
+            fn to_mixed<'a>(v: Self::V<'a>) -> Mixed<'a> {
+                v.map_or(Mixed::NULL, $E::to_mixed)
             }
-            fn from_mixed(m: &Mixed) -> $V {
-                Self::pack(Some($E::from_mixed(m)))
+            fn from_mixed<'a>(m: &Mixed<'a>) -> Self::V<'a> {
+                Some($E::from_mixed(m))
             }
-            fn agg<'a>(v: &$V) -> Option<Agg<'a>> {
-                Self::unpack(*v).and_then(|v| $E::agg(&v))
+            fn agg<'a>(v: &Self::V<'a>) -> Option<Agg<'a>> {
+                v.as_ref().and_then($E::agg)
             }
         }
     )*};
 }
 optional! {
-    OptI64E: OptI64 of I64, |v| v, |v| v;
-    OptBoolE: OptBool of Bool, |v| v != 0, u8::from;
-    OptF32E: OptF32 of F32, |v| v, |v| v;
-    OptF64E: OptF64 of F64, |v| v, |v| v;
-    OptOidE: OptOid of OidE, |v| v, |v| v;
-    OptUuidE: OptUuid of UuidE, |v| v, |v| v;
+    OptI64E: I64;
+    OptBoolE: Bool;
+    OptF32E: F32;
+    OptF64E: F64;
+    OptOidE: OidE;
+    OptUuidE: UuidE;
 }
 
 /// Strings and binaries.

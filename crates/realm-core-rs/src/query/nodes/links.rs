@@ -89,7 +89,7 @@ impl LinksTo {
     }
 
     fn matches_values(&self, values: &BTree<MixE>, table: u32) -> bool {
-        let link = |key| if key == NULL_KEY { Mixed::NULL } else { Mixed::from_link(ObjLink { key, table, _pad: 0 }) };
+        let link = |key| if key == NULL_KEY { Mixed::NULL } else { Mixed::from_link(ObjLink { key, table }) };
         if self.is_equal {
             return self.keys.iter().any(|&key| values.find(link(key)).is_some()); // Throws
         }

@@ -42,7 +42,6 @@ use node::Node;
 use crate::array::{ArrayCell, MemRef, Place};
 use crate::cluster::{Cluster, Owner};
 use crate::error_codes::code;
-use crate::libstdcxx::StdVec;
 use crate::obj::{key_unresolved, CascadeState, Obj, State, NULL_KEY};
 use crate::table::index::{clear_indexes, erase_from_search_indexes, update_indexes};
 use crate::table::objects::{free_local_id_after_hash_collision, get_name};
@@ -237,7 +236,7 @@ impl ClusterTree {
     }
 
     /// `insert_fast(ObjKey, const FieldValues&, State&)`: adds an object to the tree alone.
-    pub(crate) fn insert_fast(&self, key: i64, values: &StdVec<FieldValue>, state: &mut State) {
+    pub(crate) fn insert_fast(&self, key: i64, values: &[FieldValue], state: &mut State) {
         let root = self.root();
         let sibling_ref = root.insert(key as u64, values, state); // Throws
         if sibling_ref != 0 {
@@ -251,14 +250,14 @@ impl ClusterTree {
     }
 
     /// `insert(ObjKey, const FieldValues&)`. The values are sorted by the index of their column.
-    pub(crate) fn insert(&self, key: i64, values: &StdVec<FieldValue>) -> Obj {
+    pub(crate) fn insert(&self, key: i64, values: &[FieldValue]) -> Obj {
         let table = self.table();
         let mut state = State::new();
         self.insert_fast(key, values, &mut state); // Throws
         update_indexes(table, key, values); // Throws
         self.bump_versions();
         if let Some(repl) = table.repl() {
-            for value in values.as_slice().iter().filter(|value| value.col_key != table.primary_key_col()) {
+            for value in values.iter().filter(|value| value.col_key != table.primary_key_col()) {
                 repl.set(table, value.col_key, key, value.value, value.is_default) // Throws
             }
         }

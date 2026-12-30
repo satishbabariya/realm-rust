@@ -15,7 +15,6 @@ use crate::array::{create_static, DestroyDeepGuard, LocalArray, MemRef, OwnedNod
 use crate::cluster::{create_empty_cluster, Cluster};
 use crate::cluster_tree::Step;
 use crate::error_codes::code::{IllegalOperation, MigrationFailed};
-use crate::libstdcxx::LocalVec;
 use crate::throw::{throw_format, Class};
 use crate::types::Printable;
 
@@ -31,7 +30,7 @@ pub fn detach(t: &Table, cookie: u32) {
 
 /// `void Table::fully_detach() noexcept`
 pub fn fully_detach(t: &Table) {
-    t.with_spec(|spec| crate::spec::spec_detach(spec));
+    t.with_spec(crate::spec::spec_detach);
     t.top.detach();
     t.index_refs.detach();
     t.opposite_table.detach();
@@ -168,7 +167,7 @@ pub fn is_cross_table_link_target(t: &Table) -> bool {
 
 /// `void Table::migrate_col_keys()`
 pub fn migrate_col_keys(t: &Table) {
-    if t.with_spec(|spec| crate::spec::migrate_column_keys(spec)) {
+    if t.with_spec(crate::spec::migrate_column_keys) {
         columns::build_column_mapping(t); // Throws
     }
     const COL_TYPE_LINK_LIST: i32 = 13;
@@ -276,12 +275,13 @@ pub fn set_embedded(t: &Table, embedded: u32, handle_backlinks: u32) {
         return do_set_table_type(t, TYPE_EMBEDDED.into()); // Throws
     }
 
-    let mut counts = LocalVec::new();
+    let mut counts = Vec::new();
     // The objects that cannot be embedded as they are.
-    let mut orphans = LocalVec::new();
-    let mut multiple = LocalVec::new();
+    let mut orphans = Vec::new();
+    let mut multiple = Vec::new();
     t.clusters.traverse(|cluster| {
-        counts.0.assign(cluster.len(), LinkCount::None); // Throws
+        counts.clear();
+        counts.resize(cluster.len(), LinkCount::None);
         count_incoming_links(t, cluster, &mut counts); // Throws
         for (ndx, count) in counts.iter().enumerate() {
             match count {

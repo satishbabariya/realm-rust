@@ -8,7 +8,6 @@ use super::FieldValue;
 use crate::array::{MemRef, Place};
 use crate::cluster::{Cluster, ClusterNode, Owner};
 use crate::format::Header;
-use crate::libstdcxx::StdVec;
 use crate::obj::{CascadeState, State};
 
 /// The accessor of a node.
@@ -102,7 +101,7 @@ impl Node {
 
     /// `insert(key, values, state)`: adds an object. Returns the ref of a new node to insert after this
     /// one if it was full, and else 0.
-    pub(super) fn insert(&self, key: u64, values: &StdVec<FieldValue>, state: &mut State) -> usize {
+    pub(super) fn insert(&self, key: u64, values: &[FieldValue], state: &mut State) -> usize {
         dispatch!(self, insert(key, values, state)) // Throws
     }
 

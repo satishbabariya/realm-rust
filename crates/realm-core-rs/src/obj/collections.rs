@@ -5,7 +5,6 @@ use crate::collection::base::{CollectionBase, CollectionParent, CollectionPtr, C
 use crate::types::NodeRef;
 use crate::collection_parent::{new_collection, new_list, new_set_base};
 use crate::dictionary::{string_bytes, Dictionary};
-use crate::libstdcxx::LocalVec;
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
 use crate::obj_list::ObjList;
@@ -143,8 +142,8 @@ impl CollectionParent for Obj {
         Path::EMPTY
     }
 
-    fn stable_path(&self) -> LocalVec<StableIndex> {
-        LocalVec::new()
+    fn stable_path(&self) -> Vec<StableIndex> {
+        Vec::new()
     }
 
     fn add_index(&self, path: &mut Path, index: u64) {

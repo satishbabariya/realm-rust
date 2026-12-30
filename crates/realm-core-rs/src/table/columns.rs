@@ -208,7 +208,7 @@ pub fn do_insert_root_column(
     let init_slot = |array: &ArrayCell, value| {
         if col_ndx == array.len() { array.insert(col_ndx, value) } else { array.set(col_ndx, value) } // Throws
     };
-    init_slot(&t.index_refs, 0);
+    init_slot(t.index_refs, 0);
     init_slot(&t.opposite_table, TABLEKEY_NULL.into());
     init_slot(&t.opposite_column, COLKEY_NULL);
     refresh_index_accessors(t); // Throws

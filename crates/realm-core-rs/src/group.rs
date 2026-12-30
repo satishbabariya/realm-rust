@@ -40,7 +40,6 @@ const TYPE_HAS_REFS: i32 = 2;
 
 /// `Group`: the part of a `Transaction` that knows the tables. A reference to one is a promise that it is
 /// constructed and stays in its place. Other pointers reach it at the same time, so all that changes is in a cell.
-#[repr(C)]
 pub struct Group {
     transaction: *const Transaction,
     alloc: Cell<*const SlabAlloc>,

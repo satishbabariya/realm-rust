@@ -10,7 +10,6 @@ use crate::abi::layout as L;
 use crate::array_unsigned::ArrayUnsigned;
 use crate::cluster::{cluster_node_size, Cluster, ClusterNode, Owner};
 use crate::error_codes::code;
-use crate::libstdcxx::StdVec;
 use crate::obj::{CascadeState, State, NULL_KEY};
 use crate::throw::{throw, Class};
 use crate::types::NodeRef;
@@ -262,7 +261,7 @@ impl Inner {
     }
 
     /// `insert(key, values, state)`: as [`Node::insert`].
-    pub(super) fn insert(&self, key: u64, values: &StdVec<FieldValue>, state: &mut State) -> usize {
+    pub(super) fn insert(&self, key: u64, values: &[FieldValue], state: &mut State) -> usize {
         let child = self.expect_child(key); // Throws
         let node = self.found_child(&child);
         let sibling_ref = node.insert(child.key, values, state); // Throws

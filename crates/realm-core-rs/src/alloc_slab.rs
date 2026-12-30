@@ -30,7 +30,6 @@ use crate::char_buffer::CharArray;
 use crate::error::attempt;
 use crate::db::WriteMonitor;
 use crate::file::{file_sync, prealloc, File};
-use crate::libstdcxx::{LocalVec, Movable, OwnedVec};
 use crate::mutex::Mutex;
 use crate::alloc::AllocRef;
 use crate::race_detector::RaceDetector;
@@ -84,7 +83,6 @@ enum FreeSpace {
 }
 
 /// A part of the file: `std::pair<const ref_type, size_t>`.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct FilePart {
     pub(crate) r#ref: usize,
@@ -93,30 +91,29 @@ pub(crate) struct FilePart {
 
 /// A vector of the allocator. Those of its methods that only read it write nothing, so that more than one
 /// thread can use them, as in C++. No method returns a reference into the vector.
-#[repr(transparent)]
-struct Member<T: Movable + 'static>(UnsafeCell<OwnedVec<T>>);
+struct Member<T: 'static>(UnsafeCell<Vec<T>>);
 
 /// The vector of a [`Member`], which goes back when this is dropped. The member is empty until then, so
 /// this is only for what no other thread uses at the same time.
-struct Taken<'a, T: Movable + 'static> {
+struct Taken<'a, T: 'static> {
     member: &'a Member<T>,
-    vec: OwnedVec<T>,
+    vec: Vec<T>,
 }
 
 /// The functions that run while the vector is borrowed are `fn` pointers, not closures, and what they get
 /// and return is `'static`. So they can't have a reference to the allocator, and can't keep one into the
 /// vector.
-impl<T: Movable> Member<T> {
+impl<T> Member<T> {
     const fn new() -> Self {
-        Member(UnsafeCell::new(OwnedVec::new()))
+        Member(UnsafeCell::new(Vec::new()))
     }
 
-    fn read<A: 'static, R: 'static>(&self, args: A, read: fn(&OwnedVec<T>, A) -> R) -> R {
+    fn read<A: 'static, R: 'static>(&self, args: A, read: fn(&Vec<T>, A) -> R) -> R {
         // SAFETY: the vector is constructed, and `read` can't reach it to change it.
         read(unsafe { &*self.0.get() }, args)
     }
 
-    fn change<A: 'static, R: 'static>(&self, args: A, change: fn(&mut OwnedVec<T>, A) -> R) -> R {
+    fn change<A: 'static, R: 'static>(&self, args: A, change: fn(&mut Vec<T>, A) -> R) -> R {
         // SAFETY: the vector is constructed, and `change` can't reach it in another way.
         change(unsafe { &mut *self.0.get() }, args)
     }
@@ -127,7 +124,7 @@ impl<T: Movable> Member<T> {
 
     /// What `get` returns for the element at `ndx`, if there is one.
     fn get<R: 'static>(&self, ndx: usize, get: fn(&T) -> R) -> Option<R> {
-        self.read((ndx, get), |vec, (ndx, get)| vec.as_slice().get(ndx).map(get))
+        self.read((ndx, get), |vec, (ndx, get)| vec.get(ndx).map(get))
     }
 
     /// What `get` returns for each element.
@@ -135,23 +132,20 @@ impl<T: Movable> Member<T> {
         (0..).map_while(move |ndx| self.get(ndx, get))
     }
 
-    /// `emplace_back(args...)`: a new buffer is allocated before `make` makes the element.
-    fn emplace_back<A: 'static>(&self, args: A, make: fn(A) -> T) {
-        self.change((args, make), |vec, (args, make)| {
-            vec.emplace_back(|| make(args)); // Throws
-        })
+    fn push(&self, value: T) {
+        self.change(value, |vec, value| vec.push(value))
     }
 
     /// Calls `change` with each element.
     fn change_each<A: Copy + 'static>(&self, args: A, change: fn(&mut T, A)) {
         self.change((args, change), |vec, (args, change)| {
-            vec.as_mut_slice().iter_mut().for_each(|value| change(value, args));
+            vec.iter_mut().for_each(|value| change(value, args));
         })
     }
 
     /// Calls `set` with the element at `ndx`, which must exist.
     fn set<A: 'static>(&self, ndx: usize, args: A, set: fn(&mut T, A)) {
-        self.change((ndx, args, set), |vec, (ndx, args, set)| set(&mut vec.as_mut_slice()[ndx], args))
+        self.change((ndx, args, set), |vec, (ndx, args, set)| set(&mut vec[ndx], args))
     }
 
     /// `pop_back`, which here returns the element.
@@ -165,35 +159,35 @@ impl<T: Movable> Member<T> {
     }
 
     fn take(&self) -> Taken<'_, T> {
-        Taken { member: self, vec: self.replace(OwnedVec::new()) }
+        Taken { member: self, vec: self.replace(Vec::new()) }
     }
 
-    fn replace(&self, new: OwnedVec<T>) -> OwnedVec<T> {
+    fn replace(&self, new: Vec<T>) -> Vec<T> {
         self.change(new, core::mem::replace)
     }
 
     /// `~vector()`
     fn free(&self) {
-        drop(self.replace(OwnedVec::new()));
+        drop(self.replace(Vec::new()));
     }
 }
 
-impl<T: Movable> Deref for Taken<'_, T> {
-    type Target = OwnedVec<T>;
-    fn deref(&self) -> &OwnedVec<T> {
+impl<T> Deref for Taken<'_, T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
         &self.vec
     }
 }
 
-impl<T: Movable> DerefMut for Taken<'_, T> {
-    fn deref_mut(&mut self) -> &mut OwnedVec<T> {
+impl<T> DerefMut for Taken<'_, T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
         &mut self.vec
     }
 }
 
-impl<T: Movable> Drop for Taken<'_, T> {
+impl<T> Drop for Taken<'_, T> {
     fn drop(&mut self) {
-        drop(self.member.replace(core::mem::replace(&mut self.vec, OwnedVec::new())));
+        drop(self.member.replace(core::mem::take(&mut self.vec)));
     }
 }
 
@@ -380,7 +374,7 @@ impl SlabAlloc {
             return;
         }
         self.with_file_path(|path| {
-            let mut args = LocalVec::new();
+            let mut args = Vec::new();
             values.iter().for_each(|value| args.push(Printable::uint(*value as u64)));
             args.push(Printable::bytes(path));
             const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/alloc_slab.cpp");

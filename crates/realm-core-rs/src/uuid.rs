@@ -11,22 +11,13 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::throw::{Class, format, throw_foreign};
-use crate::abi::layout as L;
 use crate::object_id::hex_digits;
 use crate::types::{Printable};
 
 
-#[repr(C)]
+/// `UUID`
 #[derive(Clone, Copy)]
-pub struct UuidV {
-    pub bytes: [u8; 16],
-}
-const _: () = assert!(core::mem::size_of::<UuidV>() == L::UUID_SIZE);
-
-extern "C-unwind" {
-}
-extern "C" {
-}
+pub struct Uuid(pub [u8; 16]);
 
 /// `throw InvalidUUIDString{util::format("Invalid string format encountered
 /// when constructing a UUID: '%1'.", init)}`, in GCC's order: allocate,
@@ -60,8 +51,8 @@ fn parse_xdigit(ch: u8) -> u8 {
     }
 }
 
-impl UuidV {
-    fn parse(s: &[u8]) -> Option<UuidV> {
+impl Uuid {
+    fn parse(s: &[u8]) -> Option<Uuid> {
         if !is_valid(s) {
             return None;
         }
@@ -70,18 +61,18 @@ impl UuidV {
         for byte in &mut bytes {
             *byte = digits.next()? << 4 | digits.next()?;
         }
-        Some(UuidV { bytes })
+        Some(Uuid(bytes))
     }
 
     /// `UUID(text)`. Throws if the text is not valid.
-    pub(crate) fn from_text(text: &[u8]) -> UuidV {
-        UuidV::parse(text).unwrap_or_else(|| throw_invalid_uuid_string(text))
+    pub(crate) fn from_text(text: &[u8]) -> Uuid {
+        Uuid::parse(text).unwrap_or_else(|| throw_invalid_uuid_string(text))
     }
 
     pub(crate) fn format(&self) -> [u8; SIZE_OF_UUID_STRING] {
         let mut out = *b"00000000-0000-0000-0000-000000000000";
         let positions = out.iter_mut().enumerate().filter(|(i, _)| !is_hyphen_pos(*i));
-        for ((_, c), digit) in positions.zip(self.bytes.iter().flat_map(|b| hex_digits(*b))) {
+        for ((_, c), digit) in positions.zip(self.0.iter().flat_map(|b| hex_digits(*b))) {
             *c = digit;
         }
         out

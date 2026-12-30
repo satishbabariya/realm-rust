@@ -12,31 +12,27 @@ mod s2_logger;
 
 pub(crate) use self::s2_logger::release_loggers;
 
-use crate::throw::{Class, throw_foreign};
-use core::cell::UnsafeCell;
+use core::cell::OnceCell;
 use core::ffi::CStr;
-use core::mem::{offset_of, ManuallyDrop};
 
 use s2::{PolygonBox, Region, S2Loop, S2Point, S2Polygon};
 
-use crate::abi::layout as L;
 use crate::collection_parent::elem::F64;
 use crate::cxx::with_string;
 use crate::error_codes::code;
-use crate::libstdcxx::{CxxBox, LocalVec, Movable, StdString, StdVec};
+use crate::libstdcxx::{LocalVec, StdString, StdVec};
 use crate::lst::Lst;
-use crate::obj::{Obj};
+use crate::obj::Obj;
 use crate::status::Status;
 use crate::printable::Print;
 use crate::to_string::{format, OStream};
-use crate::types::{Printable};
+use crate::types::Printable;
 
 // ---------------------------------------------------------------------------
 // The shapes
 // ---------------------------------------------------------------------------
 
 /// `GeoPoint`, in degrees. The altitude is NaN if there is none.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct GeoPoint {
     pub(crate) longitude: f64,
@@ -45,7 +41,6 @@ pub struct GeoPoint {
 }
 
 /// `GeoBox`
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct GeoBox {
     lo: GeoPoint,
@@ -53,41 +48,15 @@ pub struct GeoBox {
 }
 
 /// `GeoCircle`
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct GeoCircle {
     radius_radians: f64,
     center: GeoPoint,
 }
 
-/// `std::vector<GeoPoint>`, one ring of a polygon.
-pub(crate) type Ring = StdVec<GeoPoint>;
-/// `std::vector<std::vector<GeoPoint>>`
-pub(crate) type Rings = StdVec<Ring>;
-// SAFETY: a ring's three pointers point into its own heap buffer, never into
-// the `StdVec` itself, so a ring can move as Rust moves it.
-unsafe impl Movable for Ring {}
-
-/// `GeoPolygon`, which owns its rings.
-#[repr(transparent)]
-pub struct GeoPolygon {
-    points: Rings,
-}
-// SAFETY: as for a ring.
-unsafe impl Movable for GeoPolygon {}
-
-const _: () = {
-    assert!(size_of::<GeoPoint>() == L::GeoPoint_SIZE);
-    assert!(offset_of!(GeoPoint, longitude) == L::GeoPoint_longitude);
-    assert!(offset_of!(GeoPoint, latitude) == L::GeoPoint_latitude);
-    assert!(offset_of!(GeoPoint, altitude) == L::GeoPoint_altitude);
-    assert!(size_of::<GeoBox>() == L::GeoBox_SIZE);
-    assert!(offset_of!(GeoBox, lo) == L::GeoBox_lo && offset_of!(GeoBox, hi) == L::GeoBox_hi);
-    assert!(size_of::<GeoCircle>() == L::GeoCircle_SIZE);
-    assert!(offset_of!(GeoCircle, radius_radians) == L::GeoCircle_radius_radians);
-    assert!(offset_of!(GeoCircle, center) == L::GeoCircle_center);
-    assert!(size_of::<GeoPolygon>() == L::GeoPolygon_SIZE && offset_of!(GeoPolygon, points) == L::GeoPolygon_points);
-};
+/// `GeoPolygon`: its rings.
+#[derive(Clone)]
+pub struct GeoPolygon(Vec<Vec<GeoPoint>>);
 
 impl PartialEq for GeoPoint {
     /// `operator==`: a NaN is equal to a NaN.
@@ -121,25 +90,14 @@ impl GeoPoint {
 }
 
 impl GeoPolygon {
-    fn rings(&self) -> &[Ring] {
-        self.points.as_slice()
-    }
-
     /// `polygon_str`
     fn to_text(&self) -> Vec<u8> {
-        let ring_text = |ring: &Ring| {
-            let points: Vec<_> = ring.as_slice().iter().map(GeoPoint::to_text).collect();
+        let ring_text = |ring: &Vec<GeoPoint>| {
+            let points: Vec<_> = ring.iter().map(GeoPoint::to_text).collect();
             [b"{", &*points.join(&b", "[..]), b"}"].concat()
         };
-        let rings: Vec<_> = self.rings().iter().map(ring_text).collect();
+        let rings: Vec<_> = self.0.iter().map(ring_text).collect();
         [b"GeoPolygon(", &*rings.join(&b", "[..]), b")"].concat()
-    }
-}
-
-impl Drop for GeoPolygon {
-    fn drop(&mut self) {
-        self.points.as_mut_slice().iter_mut().for_each(StdVec::free);
-        self.points.free();
     }
 }
 
@@ -149,21 +107,8 @@ impl GeoBox {
         let GeoBox { lo, hi } = self;
         let (top_left, bottom_right) =
             (GeoPoint::flat(lo.longitude, hi.latitude), GeoPoint::flat(hi.longitude, lo.latitude));
-        let corners = [lo, top_left, hi, bottom_right, lo];
-        let make_ring = || {
-            let mut ring = LocalVec::new();
-            ring.reserve(corners.len()); // Throws
-            corners.iter().for_each(|&corner| ring.push(corner));
-            ring
-        };
-        // The initializer list of C++ has a ring that the vector copies.
-        let _temporary = make_ring(); // Throws
-        let mut polygon = GeoPolygon { points: StdVec::EMPTY };
-        polygon.points.reserve(1); // Throws
-        polygon.points.push(make_ring().into_inner()); // Throws
-        polygon
+        GeoPolygon(vec![vec![lo, top_left, hi, bottom_right, lo]])
     }
-
 }
 
 // ---------------------------------------------------------------------------
@@ -184,113 +129,42 @@ fn invalid_format(fmt: &CStr, args: &[Printable]) -> Status {
 // Geospatial
 // ---------------------------------------------------------------------------
 
-/// `mpark::variant<mpark::monostate, GeoPoint, GeoBox, GeoPolygon, GeoCircle>`, without the index.
-#[repr(C)]
-union Value {
-    none: (),
-    point: GeoPoint,
-    r#box: GeoBox,
-    polygon: ManuallyDrop<GeoPolygon>,
-    circle: GeoCircle,
+/// The value of a [`Geospatial`].
+#[derive(Clone)]
+enum Shape {
+    Point(GeoPoint),
+    Box(GeoBox),
+    Polygon(GeoPolygon),
+    Circle(GeoCircle),
 }
 
-/// `Geospatial::Type`, which is the index in the variant.
-#[derive(Clone, Copy, PartialEq)]
-#[repr(u32)]
-enum Type {
-    Invalid,
-    Point,
-    Box,
-    Polygon,
-    Circle,
-}
-/// The index of a variant that has no value.
-const VALUELESS: u32 = u32::MAX;
-
-/// A C++ `Geospatial`: a shape, and the region for it once that is needed.
-#[repr(C)]
+/// `Geospatial`: a shape, and the region for it once that is needed.
 pub struct Geospatial {
-    value: Value,
-    index: u32,
-    region: UnsafeCell<Option<CxxBox<GeoRegion>>>,
-}
-const _: () = {
-    assert!(size_of::<Geospatial>() == L::Geospatial_SIZE);
-    assert!(offset_of!(Geospatial, value) == 0);
-    assert!(offset_of!(Geospatial, index) == L::Geospatial_m_index);
-    assert!(offset_of!(Geospatial, region) == L::Geospatial_m_region);
-};
-
-/// What a [`Geospatial`] has.
-enum Shape<'a> {
-    Invalid,
-    Point(&'a GeoPoint),
-    Box(&'a GeoBox),
-    Polygon(&'a GeoPolygon),
-    Circle(&'a GeoCircle),
+    shape: Shape,
+    region: OnceCell<GeoRegion>,
 }
 
 impl Geospatial {
-    fn new(value: Value, r#type: Type) -> Self {
-        Geospatial { value, index: r#type as u32, region: UnsafeCell::new(None) }
-    }
-
-    /// `Geospatial(GeoPoint)`, or `Geospatial()` without one.
-    fn from_point(point: Option<GeoPoint>) -> Self {
-        match point {
-            Some(point) => Self::new(Value { point }, Type::Point),
-            None => Self::new(Value { none: () }, Type::Invalid),
-        }
+    fn new(shape: Shape) -> Self {
+        Geospatial { shape, region: OnceCell::new() }
     }
 
     pub(crate) fn of_box(lo: GeoPoint, hi: GeoPoint) -> Self {
-        Self::new(Value { r#box: GeoBox { lo, hi } }, Type::Box)
+        Self::new(Shape::Box(GeoBox { lo, hi }))
     }
 
     pub(crate) fn of_circle(center: GeoPoint, radius_radians: f64) -> Self {
-        Self::new(Value { circle: GeoCircle { radius_radians, center } }, Type::Circle)
+        Self::new(Shape::Circle(GeoCircle { radius_radians, center }))
     }
 
-    pub(crate) fn of_polygon<R: AsRef<[GeoPoint]>>(rings: impl Iterator<Item = R>) -> Self {
-        let mut points = LocalVec::new();
-        for ring in rings {
-            let mut copy = LocalVec::new();
-            ring.as_ref().iter().for_each(|&point| copy.push(point)); // Throws
-            points.push(copy.into_inner()); // Throws
-        }
-        let polygon = core::mem::ManuallyDrop::new(GeoPolygon { points: points.into_inner() });
-        Self::new(Value { polygon }, Type::Polygon)
-    }
-
-    /// The value, or `None` if the variant has lost it.
-    fn shape(&self) -> Option<Shape<'_>> {
-        const POINT: u32 = Type::Point as u32;
-        const BOX: u32 = Type::Box as u32;
-        const POLYGON: u32 = Type::Polygon as u32;
-        const CIRCLE: u32 = Type::Circle as u32;
-        // SAFETY: the index says which value there is.
-        unsafe {
-            Some(match self.index {
-                VALUELESS => return None,
-                POINT => Shape::Point(&self.value.point),
-                BOX => Shape::Box(&self.value.r#box),
-                POLYGON => Shape::Polygon(&self.value.polygon),
-                CIRCLE => Shape::Circle(&self.value.circle),
-                _ => Shape::Invalid,
-            })
-        }
-    }
-
-    /// The value. Throws `mpark::bad_variant_access` if the variant has lost it.
-    fn visit(&self) -> Shape<'_> {
-        self.shape().unwrap_or_else(|| throw_foreign(Class::StdException, b"bad_variant_access")) // Throws
+    pub(crate) fn of_polygon(rings: Vec<Vec<GeoPoint>>) -> Self {
+        Self::new(Shape::Polygon(GeoPolygon(rings)))
     }
 
     /// `to_string()`
     fn to_text(&self) -> Vec<u8> {
         // Throws
-        match self.visit() {
-            Shape::Invalid => b"NULL".to_vec(),
+        match &self.shape {
             Shape::Point(point) => [b"GeoPoint(", &*point.to_text(), b")"].concat(),
             Shape::Box(r#box) => r#box.to_polygon().to_text(),
             Shape::Polygon(polygon) => polygon.to_text(),
@@ -301,56 +175,21 @@ impl Geospatial {
         }
     }
 
-    /// `out << *this`
-    pub(crate) fn print(&self, out: &mut OStream) {
-        out.write(&self.to_text()); // Throws
-    }
-
-    /// `get_region()`, which makes the region the first time.
-    fn region(&self) -> &GeoRegion {
-        // SAFETY: a region is written once, when nothing refers to it, and only this function uses the cell
-        // of a value that is not being destroyed.
-        unsafe {
-            if (*self.region.get()).is_none() {
-                let region = CxxBox::construct(|region: *mut GeoRegion| region.write(GeoRegion::new(self))); // Throws
-                self.region.get().write(Some(region));
-            }
-            (*self.region.get()).as_ref().expect("the region is made")
-        }
-    }
-
     /// `is_valid()`: the reason if there is no region for this value.
     pub(crate) fn status(&self) -> Status {
-        match self.shape() {
-            Some(Shape::Box(_) | Shape::Polygon(_) | Shape::Circle(_)) => self.region().status.clone(),
-            _ => Status::OK,
+        match self.shape {
+            Shape::Box(_) | Shape::Polygon(_) | Shape::Circle(_) => {
+                self.region.get_or_init(|| GeoRegion::new(self)).status.clone() // Throws
+            }
+            Shape::Point(_) => Status::OK,
         }
     }
 }
 
 impl Clone for Geospatial {
-    /// `Geospatial(const Geospatial&)`: the shape, without the region.
+    /// The shape, without the region.
     fn clone(&self) -> Self {
-        match self.visit() {
-            Shape::Invalid => Self::from_point(None),
-            Shape::Point(point) => Self::from_point(Some(*point)),
-            Shape::Box(r#box) => Self::of_box(r#box.lo, r#box.hi),
-            Shape::Polygon(polygon) => Self::of_polygon(polygon.rings().iter().map(StdVec::as_slice)), // Throws
-            Shape::Circle(circle) => Self::of_circle(circle.center, circle.radius_radians),
-        }
-    }
-}
-
-impl Geospatial {
-}
-
-impl Drop for Geospatial {
-    fn drop(&mut self) {
-        *self.region.get_mut() = None;
-        if self.index == Type::Polygon as u32 {
-            // SAFETY: the index says that there is a polygon, which is not used again.
-            unsafe { ManuallyDrop::drop(&mut self.value.polygon) }
-        }
+        Self::new(self.shape.clone())
     }
 }
 
@@ -358,13 +197,11 @@ impl Drop for Geospatial {
 // GeoRegion
 // ---------------------------------------------------------------------------
 
-/// A C++ `GeoRegion`: the S2 region for a shape, or the reason why there is none.
-#[repr(C)]
+/// `GeoRegion`: the S2 region for a shape, or the reason why there is none.
 pub struct GeoRegion {
     region: Option<Region>,
     status: Status,
 }
-const _: () = assert!(size_of::<GeoRegion>() == L::GeoRegion_SIZE && offset_of!(GeoRegion, region) == 0);
 
 /// `coord_to_point(lng, lat, out)`: checks the coordinates.
 fn coord_to_point(point: &GeoPoint) -> Result<S2Point, Status> {
@@ -451,11 +288,11 @@ fn remove_adjacent_duplicates(points: &mut StdVec<S2Point>) {
 /// `parse_polygon_coordinates(polygon, out)`: gives the rings to `out`, and checks them.
 fn parse_polygon(polygon: &GeoPolygon, out: &mut S2Polygon) -> Result<(), Status> {
     let mut loops = LocalVec::<*mut S2Loop>::new();
-    loops.reserve(polygon.rings().len()); // Throws
+    loops.reserve(polygon.0.len()); // Throws
     with_string(b"", |err| {
         let mut loops = Loops(&mut loops.0);
-        for (ndx, ring) in polygon.rings().iter().enumerate() {
-            parse_ring(ndx, ring.as_slice(), &mut loops, err)?; // Throws
+        for (ndx, ring) in polygon.0.iter().enumerate() {
+            parse_ring(ndx, ring, &mut loops, err)?; // Throws
         }
         if loops.0.is_empty() {
             return Err(invalid(b"Polygon has no rings.")); // Throws
@@ -489,12 +326,11 @@ impl GeoRegion {
     pub(crate) fn new(geo: &Geospatial) -> Self {
         let failed = |status| GeoRegion { region: None, status };
         // Throws
-        match geo.visit() {
-            Shape::Invalid => failed(invalid(b"NULL cannot be used on the right hand side of a GEOWITHIN query")),
+        match &geo.shape {
             Shape::Point(_) => failed(invalid(b"A point cannot be used on the right hand side of GEOWITHIN query")),
             Shape::Box(r#box) => Self::from_polygon(&r#box.to_polygon()),
             Shape::Polygon(polygon) => Self::from_polygon(polygon),
-            Shape::Circle(&GeoCircle { radius_radians, center }) => match coord_to_point(&center) {
+            &Shape::Circle(GeoCircle { radius_radians, center }) => match coord_to_point(&center) {
                 Err(status) => failed(status),
                 Ok(_) if radius_radians < 0.0 || radius_radians.is_nan() => {
                     failed(invalid(b"The radius of a circle must be a non-negative number"))
@@ -521,13 +357,6 @@ impl GeoRegion {
         let (Some(point), Some(region), true) = (point, &self.region, self.status.is_ok()) else { return false };
         let place = s2::LatLng::from_degrees(point.latitude, point.longitude);
         place.is_valid() && region.contains(&place.to_point())
-    }
-}
-
-impl Drop for GeoRegion {
-    fn drop(&mut self) {
-        // C++ destroys the last member first.
-        self.status = Status::OK;
     }
 }
 
@@ -558,17 +387,17 @@ pub(crate) fn read_point(obj: &Obj, type_col: i64, coords_col: i64) -> Option<Ge
 }
 
 // ---------------------------------------------------------------------------
-// The C++ names
+// Printing
 // ---------------------------------------------------------------------------
 
 impl Print for Geospatial {
     fn print(&self, out: &mut OStream) {
-        Geospatial::print(self, out); // Throws
+        out.write(&self.to_text()); // Throws
     }
 }
 
 impl Print for GeoPoint {
     fn print(&self, out: &mut OStream) {
-        Geospatial::from_point(Some(*self)).print(out); // Throws
+        Geospatial::new(Shape::Point(*self)).print(out); // Throws
     }
 }

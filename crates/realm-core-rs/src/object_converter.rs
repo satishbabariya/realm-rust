@@ -16,14 +16,11 @@
 mod nested;
 
 use core::cell::Cell;
-use core::mem::{offset_of, size_of};
 
 use nested::{handle_dictionary_in_mixed, handle_list_in_mixed};
 
-use crate::abi::layout as L;
 use crate::collection::base::{CollectionType, ListBase, SetBase};
 use crate::dictionary::Dictionary;
-use crate::libstdcxx::{LocalVec, Movable, StdVec};
 use crate::lst::mixed::LstMixed;
 use crate::obj::{mixed_key, Obj, NULL_KEY};
 use crate::table::columns::get_opposite_table;
@@ -40,38 +37,31 @@ fn compare(a: &Mixed, b: &Mixed) -> i32 {
 
 /// Makes a new object in a table without a primary key.
 fn new_object(table: &Table) -> Obj {
-    create_object(table, NULL_KEY, &StdVec::EMPTY) // Throws
+    create_object(table, NULL_KEY, &[]) // Throws
 }
 
 // ---------------------------------------------------------------------------
 // EmbeddedObjectConverter
 
 /// `EmbeddedObjectConverter::EmbeddedToCheck`
-#[repr(C)]
 struct EmbeddedToCheck {
     embedded_in_src: Obj,
     embedded_in_dst: Obj,
 }
-// SAFETY: an object does not point into itself.
-unsafe impl Movable for EmbeddedToCheck {}
-const _: () = assert!(size_of::<EmbeddedToCheck>() == L::EmbeddedToCheck_SIZE);
-const _: () = assert!(offset_of!(EmbeddedToCheck, embedded_in_dst) == L::EmbeddedToCheck_embedded_in_dst);
 
 /// `EmbeddedObjectConverter`: the embedded objects that still need a copy. A copy can add more.
-#[repr(C)]
 pub struct EmbeddedObjectConverter {
-    pending: Cell<LocalVec<EmbeddedToCheck>>,
+    pending: Cell<Vec<EmbeddedToCheck>>,
 }
-const _: () = assert!(size_of::<EmbeddedObjectConverter>() == L::EmbeddedObjectConverter_SIZE);
 
 impl EmbeddedObjectConverter {
     pub(crate) const fn new() -> Self {
-        EmbeddedObjectConverter { pending: Cell::new(LocalVec::new()) }
+        EmbeddedObjectConverter { pending: Cell::new(Vec::new()) }
     }
 
     /// Runs `f` with the vector. `f` must not use this converter.
-    fn with_pending<R>(&self, f: impl FnOnce(&mut LocalVec<EmbeddedToCheck>) -> R) -> R {
-        let mut pending = self.pending.replace(LocalVec::new());
+    fn with_pending<R>(&self, f: impl FnOnce(&mut Vec<EmbeddedToCheck>) -> R) -> R {
+        let mut pending = self.pending.replace(Vec::new());
         let result = f(&mut pending); // Throws
         self.pending.set(pending);
         result
@@ -85,8 +75,8 @@ impl EmbeddedObjectConverter {
 
     /// `process_pending()`: copies the objects of the calls of [`track`](Self::track).
     pub(crate) fn process_pending(&self) {
-        let mut converters = ConverterMap(LocalVec::new());
-        while let Some(EmbeddedToCheck { embedded_in_src, embedded_in_dst }) = self.with_pending(LocalVec::pop) {
+        let mut converters = ConverterMap(Vec::new());
+        while let Some(EmbeddedToCheck { embedded_in_src, embedded_in_dst }) = self.with_pending(Vec::pop) {
             let (src_table, dst_table) = (embedded_in_src.table_ref(), embedded_in_dst.table_ref());
             let key = embedded_in_dst.table().key(); // Throws
             // Throws
@@ -99,36 +89,24 @@ impl EmbeddedObjectConverter {
 }
 
 /// `std::pair<TableKey, InterRealmObjectConverter>`
-#[repr(C)]
 struct ConverterPair<'a> {
     key: u32,
     converter: ObjectConverter<'a>,
 }
-// SAFETY: a converter has pointers only to its buffer.
-unsafe impl Movable for ConverterPair<'_> {}
-const _: () = assert!(size_of::<ConverterPair<'_>>() == L::ConverterPair_SIZE);
-const _: () = assert!(offset_of!(ConverterPair<'_>, converter) == L::ConverterPair_second);
 
 /// `util::FlatMap<TableKey, InterRealmObjectConverter>`: a vector in the order of the keys.
-struct ConverterMap<'a>(LocalVec<ConverterPair<'a>>);
+struct ConverterMap<'a>(Vec<ConverterPair<'a>>);
 
 impl<'a> ConverterMap<'a> {
     fn get_or_insert(&mut self, key: u32, make: impl FnOnce() -> ObjectConverter<'a>) -> &ObjectConverter<'a> {
         let ndx = match self.0.binary_search_by_key(&key, |pair| pair.key) {
             Ok(ndx) => ndx,
             Err(ndx) => {
-                self.0 .0.insert(ndx, ConverterPair { key, converter: make() }); // Throws
+                self.0.insert(ndx, ConverterPair { key, converter: make() }); // Throws
                 ndx
             }
         };
         &self.0[ndx].converter
-    }
-}
-
-impl Drop for ConverterMap<'_> {
-    fn drop(&mut self) {
-        // SAFETY: the vector owns its elements, and only frees its buffer after this.
-        unsafe { core::ptr::from_mut(&mut self.0[..]).drop_in_place() }
     }
 }
 
@@ -145,10 +123,8 @@ pub struct ConversionResult<'a> {
 
 /// `InterRealmValueConverter`: copies the values of one column to a column of another table. The
 /// tables are alive, or their groups still have the accessors.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ValueConverter<'a> {
-    dst_link_table: TableRef,
     src_table: TableRef,
     dst_table: TableRef,
     src_col: i64,
@@ -160,21 +136,6 @@ pub struct ValueConverter<'a> {
     is_embedded_link: bool,
     primitive_types_only: bool,
 }
-const _: () = {
-    type T = ValueConverter<'static>;
-    assert!(size_of::<T>() == L::IRVC_SIZE);
-    assert!(offset_of!(T, dst_link_table) == L::IRVC_m_dst_link_table);
-    assert!(offset_of!(T, src_table) == L::IRVC_m_src_table);
-    assert!(offset_of!(T, dst_table) == L::IRVC_m_dst_table);
-    assert!(offset_of!(T, src_col) == L::IRVC_m_src_col);
-    assert!(offset_of!(T, dst_col) == L::IRVC_m_dst_col);
-    assert!(offset_of!(T, opposite_of_src) == L::IRVC_m_opposite_of_src);
-    assert!(offset_of!(T, opposite_of_dst) == L::IRVC_m_opposite_of_dst);
-    assert!(offset_of!(T, embedded_converter) == L::IRVC_m_embedded_converter);
-    assert!(offset_of!(T, is_embedded_link) == L::IRVC_m_is_embedded_link);
-    assert!(offset_of!(T, primitive_types_only) == L::IRVC_m_primitive_types_only);
-};
-
 impl<'a> ValueConverter<'a> {
     /// The tables must be null, or accessors that their groups have for as long as this is used.
     fn new(
@@ -186,7 +147,6 @@ impl<'a> ValueConverter<'a> {
     ) -> Self {
         let has_links = matches!(col_type(src_col), COL_TYPE_MIXED | data_type::LINK | data_type::TYPED_LINK);
         let mut converter = ValueConverter {
-            dst_link_table: TableRef::NULL,
             src_table,
             dst_table,
             src_col,
@@ -373,7 +333,7 @@ impl<'a> ValueConverter<'a> {
         let link_list = || dst_as_link_list.expect("only a list of links has embedded objects");
         let is_link_to_deleted_object = |value: &Mixed| dst_as_link_list.is_some() && value.is_null();
 
-        let mut dst_to_erase = LocalVec::<usize>::new();
+        let mut dst_to_erase = Vec::<usize>::new();
         for ndx in ndx..len_min - suffix_len {
             let src_value = src.get_any(ndx); // Throws
             let dst_value = dst.get_any(ndx); // Throws
@@ -595,13 +555,13 @@ fn nested_type(value: &Mixed) -> Option<CollectionType> {
 /// The elements to add to a collection, as indices in the source, and those to delete, as indices in
 /// the destination.
 struct Changes {
-    to_delete: LocalVec<usize>,
-    to_insert: LocalVec<usize>,
+    to_delete: Vec<usize>,
+    to_insert: Vec<usize>,
 }
 
 impl Changes {
     fn new() -> Self {
-        Changes { to_delete: LocalVec::new(), to_insert: LocalVec::new() }
+        Changes { to_delete: Vec::new(), to_insert: Vec::new() }
     }
 
     fn report(&self, update_out: Option<&mut bool>) {
@@ -615,13 +575,9 @@ impl Changes {
 // InterRealmObjectConverter
 
 /// `InterRealmObjectConverter`: a converter for each column of a table.
-#[repr(C)]
 pub struct ObjectConverter<'a> {
-    embedded_tracker: Option<&'a EmbeddedObjectConverter>,
-    columns_cache: LocalVec<ValueConverter<'a>>,
+    columns_cache: Vec<ValueConverter<'a>>,
 }
-const _: () = assert!(size_of::<ObjectConverter<'_>>() == L::IROC_SIZE);
-const _: () = assert!(offset_of!(ObjectConverter<'_>, columns_cache) == L::IROC_m_columns_cache);
 
 impl<'a> ObjectConverter<'a> {
     fn new(
@@ -630,16 +586,14 @@ impl<'a> ObjectConverter<'a> {
         embedded_tracker: Option<&'a EmbeddedObjectConverter>,
     ) -> Self {
         let src_table = src_ref.table(); // Throws
-        let mut columns_cache = LocalVec::new();
-        columns_cache.reserve(src_table.public_column_count()); // Throws
+        let mut columns_cache = Vec::with_capacity(src_table.public_column_count()); // Throws
         // The primary key is the same already.
         for src_col in src_table.public_columns().filter(|&col| col != src_table.primary_key_col()) {
             let dst_table = dst_ref.table(); // Throws
             let dst_col = dst_table.column_key(src_table.column_name(src_col));
-            let make = || ValueConverter::new(src_ref, src_col, dst_ref, dst_col, embedded_tracker);
-            columns_cache.emplace_back(make); // Throws
+            columns_cache.push(ValueConverter::new(src_ref, src_col, dst_ref, dst_col, embedded_tracker)); // Throws
         }
-        ObjectConverter { embedded_tracker, columns_cache }
+        ObjectConverter { columns_cache }
     }
 
     fn copy(&self, src: &Obj, dst: &Obj, mut update_out: Option<&mut bool>) {
