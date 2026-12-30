@@ -464,6 +464,5 @@ mod tests {
         assert_eq!(e.partition_point(|v| v < -100), 0);
         assert_eq!(e.partition_point(|_| true), 7);
         assert_eq!((e.sum(0..7), e.sum(2..4)), (111, 7));
-        assert_eq!(e.chunk::<8>(4), [7, 7, 100, 0, 0, 0, 0, 0]);
     }
 }

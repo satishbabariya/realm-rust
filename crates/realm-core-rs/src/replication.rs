@@ -740,7 +740,7 @@ impl Replication {
     /// `void Replication::list_set(const CollectionBase&, size_t, Mixed)`
     ///
     /// # Safety
-    /// As for [`list_insert`].
+    /// As for [`Self::list_insert`].
     pub(crate) unsafe fn list_set(&self, list: &CollectionBase, ndx: usize, value: Mixed) {
         self.append_at(list, L::Instruction_CollectionSet, || list.translate_index(ndx)); // Throws
         // SAFETY: same contract.
@@ -778,7 +778,7 @@ impl Replication {
     /// `void Replication::set_insert(const CollectionBase&, size_t, Mixed)`
     ///
     /// # Safety
-    /// As for [`list_insert`].
+    /// As for [`Self::list_insert`].
     pub(crate) unsafe fn set_insert(&self, set: &CollectionBase, ndx: usize, value: Mixed) {
         // SAFETY: same contract.
         unsafe { self.list_insert(set, ndx, value) } // Throws
@@ -837,7 +837,7 @@ impl Replication {
     /// `void Replication::dictionary_set(const CollectionBase&, size_t, Mixed, Mixed)`
     ///
     /// # Safety
-    /// As for [`dictionary_insert`].
+    /// As for [`Self::dictionary_insert`].
     pub(crate) unsafe fn dictionary_set(
         &self,
         dictionary: &CollectionBase,

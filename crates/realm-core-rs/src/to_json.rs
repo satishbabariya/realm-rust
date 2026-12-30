@@ -240,7 +240,7 @@ fn write_mixed(out: &mut OStream, value: MixedValue, mode: i32) {
 /// `void Mixed::to_json(std::ostream&, JSONOutputMode) const noexcept`
 ///
 /// # Safety
-/// As for [`to_xjson`].
+/// `this` must be a mixed whose string or binary can be read, `out` a live stream.
 pub unsafe extern "C" fn mixed_to_json(this: *const Mixed, out: *mut Ostream, mode: i32) {
     // SAFETY: same contract.
     let (value, out) = unsafe { (MixedValue::of(&*this), OStream::from_raw(out)) };

@@ -297,7 +297,7 @@ impl Group {
         table
     }
 
-    /// `remove_table(key)`. Throws as [`remove_table_by_name`](Self::remove_table_by_name).
+    /// `remove_table(key)`. Throws when there is no such table, and when others link to it.
     pub(crate) fn remove_table(&self, key: u32) {
         self.check_attached(); // Throws
         self.remove_table_at(self.table_ndx(key), key); // Throws
