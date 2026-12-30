@@ -94,39 +94,40 @@ pub(crate) struct FilePart {
 /// A vector of the allocator. Those of its methods that only read it write nothing, so that more than one
 /// thread can use them, as in C++. No method returns a reference into the vector.
 #[repr(transparent)]
-struct Member<T: Movable>(UnsafeCell<OwnedVec<T>>);
+struct Member<T: Movable + 'static>(UnsafeCell<OwnedVec<T>>);
 
 /// The vector of a [`Member`], which goes back when this is dropped. The member is empty until then, so
 /// this is only for what no other thread uses at the same time.
-struct Taken<'a, T: Movable> {
+struct Taken<'a, T: Movable + 'static> {
     member: &'a Member<T>,
     vec: OwnedVec<T>,
 }
 
-/// The functions that run while the vector is borrowed are `fn` pointers, not closures. They can't capture
-/// the allocator, so they can't reach the vector in another way.
+/// The functions that run while the vector is borrowed are `fn` pointers, not closures, and what they get
+/// and return is `'static`. So they can't have a reference to the allocator, and can't keep one into the
+/// vector.
 impl<T: Movable> Member<T> {
     const fn new() -> Self {
         Member(UnsafeCell::new(OwnedVec::new()))
     }
 
-    fn vec(&self) -> &OwnedVec<T> {
-        // SAFETY: the vector is constructed. The callers are done with it before anything changes it.
-        unsafe { &*self.0.get() }
+    fn read<A: 'static, R: 'static>(&self, args: A, read: fn(&OwnedVec<T>, A) -> R) -> R {
+        // SAFETY: the vector is constructed, and `read` can't reach it to change it.
+        read(unsafe { &*self.0.get() }, args)
     }
 
-    fn change<A, R>(&self, args: A, change: fn(&mut OwnedVec<T>, A) -> R) -> R {
-        // SAFETY: the vector is constructed, and used in no other way until `change` returns.
+    fn change<A: 'static, R: 'static>(&self, args: A, change: fn(&mut OwnedVec<T>, A) -> R) -> R {
+        // SAFETY: the vector is constructed, and `change` can't reach it in another way.
         change(unsafe { &mut *self.0.get() }, args)
     }
 
     fn len(&self) -> usize {
-        self.vec().len()
+        self.read((), |vec, ()| vec.len())
     }
 
     /// What `get` returns for the element at `ndx`, if there is one.
     fn get<R: 'static>(&self, ndx: usize, get: fn(&T) -> R) -> Option<R> {
-        self.vec().as_slice().get(ndx).map(get)
+        self.read((ndx, get), |vec, (ndx, get)| vec.as_slice().get(ndx).map(get))
     }
 
     /// What `get` returns for each element.
