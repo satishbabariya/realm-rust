@@ -20,6 +20,7 @@ use crate::array::{Array, OwnedNode, Place};
 use crate::collection_parent::elem::{BinE, Elem, MixE, I64};
 use crate::collection_parent::generate_key;
 use crate::leaf::{Accessor, Kind, Leaf};
+use crate::types::NodeRef;
 
 /// What a visitor of the leaves wants next.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -120,20 +121,16 @@ impl Nodes {
         self.parts().0.array_mut().update_parent(); // Throws
     }
 
-    /// # Safety
-    /// `ref` must be that of a tree with this kind of leaves in the allocator.
-    unsafe fn root_at(&self, r#ref: usize) -> Root {
-        // SAFETY: same contract.
-        unsafe {
-            if is_inner(r#ref, self.alloc) {
-                let mut inner = Inner::new(self.alloc);
-                inner.init_from_ref(r#ref);
-                Root::Inner(inner)
-            } else {
-                let mut leaf = self.cache.new_leaf();
-                leaf.init_from_ref(r#ref);
-                Root::Leaf(leaf)
-            }
+    /// The accessor for the root of a tree with this kind of leaves.
+    fn root_at(&self, r#ref: NodeRef) -> Root {
+        if is_inner(r#ref, self.alloc) {
+            let mut inner = Inner::new(self.alloc);
+            inner.init_from_ref(r#ref);
+            Root::Inner(inner)
+        } else {
+            let mut leaf = self.cache.new_leaf();
+            leaf.init_from_ref(r#ref);
+            Root::Leaf(leaf)
         }
     }
 
@@ -149,7 +146,7 @@ impl Nodes {
         let mut leaf = self.cache.new_leaf();
         leaf.create(); // Throws
         // SAFETY: the node is new. Its parent owns it once it has the ref.
-        let node = unsafe { OwnedNode::new(leaf.node_ref(), self.alloc) };
+        let node = unsafe { OwnedNode::new(leaf.root().mem().node(), self.alloc) };
         self.root = Some(Root::Leaf(leaf));
         self.update_parent(); // Throws
         node.release();
@@ -235,7 +232,7 @@ impl Nodes {
         // An inner node with one child is not needed.
         while root_len == 1 {
             let (Root::Inner(inner), _) = self.parts() else { break };
-            let old_ref = inner.root().node_ref();
+            let old_ref = inner.root().mem().node();
             let child_ref = inner.take_first_child(); // Throws
             // SAFETY: the child is a node of the tree. The old root is not used any more, and has no child.
             unsafe {
@@ -297,13 +294,9 @@ impl<E: Element> BTree<E> {
     }
 
     /// The tree at `ref`.
-    ///
-    /// # Safety
-    /// As for [`init_from_ref`](Self::init_from_ref).
-    pub(crate) unsafe fn at(alloc: AllocRef, r#ref: usize) -> Self {
+    pub(crate) fn at(alloc: AllocRef, r#ref: NodeRef) -> Self {
         let tree = Self::new(alloc);
-        // SAFETY: same contract.
-        unsafe { tree.init_from_ref(r#ref) };
+        tree.init_from_ref(r#ref);
         tree
     }
 
@@ -312,14 +305,10 @@ impl<E: Element> BTree<E> {
         self.nodes.borrow_mut().create() // Throws
     }
 
-    /// Attaches the tree to the nodes at `ref`.
-    ///
-    /// # Safety
-    /// `ref` must be that of a tree of this type in the allocator.
-    pub(crate) unsafe fn init_from_ref(&self, r#ref: usize) {
+    /// Attaches the tree to the nodes at `ref`, which must be those of a tree of this type.
+    pub(crate) fn init_from_ref(&self, r#ref: NodeRef) {
         let mut nodes = self.nodes.borrow_mut();
-        // SAFETY: same contract.
-        let root = unsafe { nodes.root_at(r#ref) };
+        let root = nodes.root_at(r#ref);
         nodes.len = root.tree_len();
         nodes.put_root(root);
         nodes.cache.invalidate();
@@ -328,12 +317,7 @@ impl<E: Element> BTree<E> {
     /// Attaches the tree to the ref in its parent, which it must have. Returns `false` if there is none.
     pub(crate) fn init_from_parent(&self) -> bool {
         let parent = self.nodes.borrow().parent;
-        let r#ref = parent.child_ref();
-        if r#ref != 0 {
-            // SAFETY: what is in this place of the parent is the ref of a tree of this type.
-            unsafe { self.init_from_ref(r#ref) }
-        }
-        r#ref != 0
+        parent.child().inspect(|r#ref| self.init_from_ref(*r#ref)).is_some()
     }
 
     pub(crate) fn set_parent(&self, place: Place) {

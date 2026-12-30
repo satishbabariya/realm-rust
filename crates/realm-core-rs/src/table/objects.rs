@@ -16,7 +16,7 @@ use super::misc::{text, throw_illegal_operation};
 use super::*;
 use crate::btree::BTree;
 use crate::lst::key::KeyE;
-use crate::array::{create_static, destroy_deep_ref, ArrayParent, LocalArray};
+use crate::array::{create_static, ArrayParent, LocalArray};
 use crate::cluster_tree::FieldValue;
 use crate::error_codes::code;
 use crate::global_key::GlobalKey;
@@ -81,9 +81,7 @@ impl Table {
 
 /// `StringData Table::get_name() const noexcept`
 pub fn get_name(t: &Table) -> &[u8] {
-    // SAFETY: a parent of the top array is a group, also after the table is detached.
-    let group = unsafe { Group::at_place(t.top.parent()) };
-    group.map_or(b"", |group| group.table_name(t.key()))
+    t.last_group().map_or(b"", |group| group.table_name(t.key()))
 }
 
 /// `StringData Table::get_class_name() const noexcept`
@@ -407,7 +405,7 @@ fn create_collision_map(t: &Table) {
     let normal = L::NodeHeader_type_Normal;
     let children = [(); 3].map(|()| create_static(normal, false, L::NodeHeader_wtype_Bits, 0, 0, t.allocator())); // Throws
     for child in children {
-        collision_map.push(child.r#ref as i64); // Throws
+        collision_map.push(child.node_ref() as i64); // Throws
     }
 }
 
@@ -433,10 +431,8 @@ pub fn free_local_id_after_hash_collision(t: &Table, key: i64) {
 
 /// `void Table::free_collision_table()`
 pub fn free_collision_table(t: &Table) {
-    let collision_map_ref = t.top.get_ref(TOP_COLLISION_MAP);
-    if collision_map_ref != 0 {
-        // SAFETY: the top array owns the map, and does not have it after this.
-        unsafe { destroy_deep_ref(collision_map_ref, t.allocator()) }
+    if let Some(collision_map) = t.top.disown(TOP_COLLISION_MAP) {
+        drop(collision_map);
         t.top.set(TOP_COLLISION_MAP, 0); // Throws
     }
 }
@@ -456,7 +452,7 @@ pub fn ensure_graveyard(t: &Table) {
     // The loop is one short, as in the C++: in a file from before there were tombstones, this sets the element after the
     // last one. The node has room for that, and `init_from_parent` reads it again.
     let mem = crate::cluster::create_empty_cluster(t.allocator()); // Throws
-    t.top.update_child_ref(TOP_TOMBSTONES, mem.r#ref); // Throws
+    t.top.update_child_ref(TOP_TOMBSTONES, mem.node_ref()); // Throws
     t.has_tombstones.set(true);
     let tombstones = t.tombstones().unwrap();
     tombstones.init_from_parent(); // Throws

@@ -13,7 +13,7 @@ use crate::leaf::{Accessor, Leaf};
 use crate::lst::mixed::LstMixed;
 use crate::table::columns::remove_recursive;
 use crate::table::objects::{create_linked_object, create_object};
-use crate::types::Printable;
+use crate::types::{NodeRef, Printable};
 
 /// The largest string and binary that can be stored.
 const MAX_STRING_LEN: usize = 0xFF_FFEF;
@@ -60,9 +60,9 @@ impl Obj {
     fn sync(&self, fields: &ArrayCell) {
         let mem = fields.mem();
         if fields.take_missing_parent_update() {
-            self.tree().update_ref_in_parent(self.key, mem.r#ref) // Throws
+            self.tree().update_ref_in_parent(self.key, mem.node_ref()) // Throws
         }
-        if self.mem.get().r#ref != mem.r#ref {
+        if self.mem.get().node_ref() != mem.node_ref() {
             self.mem.set(mem);
             self.storage_version.set(self.unchecked_table().storage_version());
         }
@@ -344,13 +344,11 @@ impl Obj {
     /// `set_ref(ColKey::Idx, ref_type, CollectionType)`: as [`set_int`](Self::set_int), for a collection as the
     /// value.
     ///
-    /// # Safety
-    /// The table must have a column with this index that has values of any type. `ref` must be 0 or that of
-    /// such a collection.
-    pub(super) unsafe fn set_ref(&self, idx: u32, r#ref: usize, collection_type: CollectionType) {
+    /// The table must have a column with this index that has values of any type.
+    fn set_ref(&self, idx: u32, root: Option<NodeRef>, collection_type: CollectionType) {
         self.checked_refresh(); // Throws
         self.table().bump_content_version();
-        self.change_leaf(idx, |leaf, row| leaf.mixed_mut().set(row, &collection_type.mixed(r#ref))) // Throws
+        self.change_leaf(idx, |leaf, row| leaf.mixed_mut().set(row, &collection_type.mixed(root))) // Throws
     }
 
     /// `set_null(ColKey, bool)`
@@ -377,16 +375,16 @@ impl Obj {
             CollectionType::Dictionary if col_has(col, ATTR_DICTIONARY) => {}
             CollectionType::List if col_has(col, ATTR_LIST) => {}
             CollectionType::Set => throw_illegal_operation(b"Set nested in Mixed is not supported"),
-            _ => self.set_mixed(col, collection_type.mixed(0), false), // Throws
+            _ => self.set_mixed(col, collection_type.mixed(None), false), // Throws
         }
     }
 
     /// `get_collection_ref(StableIndex, CollectionType)`. Throws if the index has no such collection.
     ///
     /// The index must be from [`build_index`](Self::build_index), for an object of this table.
-    pub(crate) fn collection_ref(&self, index: u64, collection_type: CollectionType) -> usize {
+    pub(crate) fn collection_ref(&self, index: u64, collection_type: CollectionType) -> Option<NodeRef> {
         if si_is_collection(index) {
-            return self.int_field(si_index(index)) as usize; // Throws
+            return self.root_field(si_index(index)); // Throws
         }
         if !self.check_index(index) {
             throw_stale_accessor(b"This collection is no more");
@@ -395,7 +393,7 @@ impl Obj {
         if !value.is_type(collection_type.data_type()) {
             collection_type.throw_not_this();
         }
-        value.payload()[0] as usize
+        value.root()
     }
 
     /// `check_collection_ref(StableIndex, CollectionType)`: whether the index has such a collection.
@@ -407,16 +405,12 @@ impl Obj {
 
     /// `set_collection_ref(StableIndex, ref_type, CollectionType)`
     ///
-    /// # Safety
-    /// As for [`collection_ref`](Self::collection_ref). `ref` must be 0 or that of such a collection.
-    pub(crate) unsafe fn set_collection_ref(&self, index: u64, r#ref: usize, collection_type: CollectionType) {
+    /// The index is as for [`collection_ref`](Self::collection_ref).
+    pub(crate) fn set_collection_ref(&self, index: u64, root: Option<NodeRef>, collection_type: CollectionType) {
         let idx = si_index(index);
-        // SAFETY: same contract.
-        unsafe {
-            if si_is_collection(index) {
-                return self.set_int(idx, r#ref as i64); // Throws
-            }
-            self.set_ref(idx, r#ref, collection_type) // Throws
+        if si_is_collection(index) {
+            return self.set_int(idx, root.map_or(0, NodeRef::get) as i64); // Throws
         }
+        self.set_ref(idx, root, collection_type) // Throws
     }
 }

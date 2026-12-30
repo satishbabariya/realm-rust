@@ -77,7 +77,7 @@ impl Condition for Fulltext {
         self.evaluator = Some(Evaluator::of_keys(keys));
     }
 
-    unsafe fn set_cluster(&mut self, _base: &Base, _cluster: &Cluster) {}
+    fn set_cluster(&mut self, _base: &Base, _cluster: &Cluster) {}
 
     fn find_first(&mut self, _base: &Base, cluster: &Cluster, rows: Range<usize>) -> Option<usize> {
         self.evaluator.as_mut().and_then(|evaluator| evaluator.search(cluster, rows))

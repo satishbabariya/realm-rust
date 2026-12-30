@@ -9,6 +9,7 @@ use crate::cluster::Cluster;
 use crate::leaf::{self, Leaf};
 use crate::query::cond::Fixed;
 use crate::types::{Mixed, Timestamp};
+use crate::types::NodeRef;
 
 /// How the values in the leaves of a column are read.
 pub(super) trait Column {
@@ -57,7 +58,7 @@ columns! {
     Binaries: binaries, leaf::Binaries => Option<&'a [u8]>, |leaf, ndx| leaf.get(ndx);
     AnyValues: mixed, leaf::MixedValues => Mixed<'a>, |leaf, ndx| leaf.get(ndx);
     /// The refs of the collections of a column, which are 0 for the empty ones.
-    Refs: array, Array => usize, |leaf, ndx| leaf.get_ref(ndx);
+    Refs: array, Array => Option<NodeRef>, |leaf, ndx| leaf.node_at(ndx);
 }
 
 /// The key of the target of a link, or the null key.
@@ -96,9 +97,8 @@ impl<C> Default for Reader<C> {
 impl<C: Column> Reader<C> {
     /// Goes to the column in another cluster.
     ///
-    /// # Safety
     /// The cluster must not change as long as this reads the leaf.
-    pub(super) unsafe fn attach(&mut self, cluster: &Cluster, column: i64) {
+    pub(super) fn attach(&mut self, cluster: &Cluster, column: i64) {
         let leaf = self.leaf.insert(Box::new(cluster.table().new_leaf(column)));
         cluster.attach_leaf(column, leaf) // Throws
     }

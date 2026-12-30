@@ -131,8 +131,7 @@ impl Shared {
                 (old_version != version.version).then(|| {
                     let mut info = TransactionChangeInfo::default();
                     let slot = notifier.add_required_change_info(&mut info); // Throws
-                    // SAFETY: the notifier and `newest` have these versions.
-                    unsafe { transact_log::parse(&newest, &mut info, old_version, version.version) }; // Throws
+                    transact_log::parse(&newest, &mut info, old_version, version.version); // Throws
                     (info, slot)
                 })
             })

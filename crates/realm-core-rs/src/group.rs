@@ -33,6 +33,7 @@ use crate::serializer::throw_stale_accessor;
 use crate::transact_log::parser::{has_schema_change, BlockStream};
 use crate::transaction::Transaction;
 use crate::unique_function::UniqueFunction;
+use crate::types::NodeRef;
 
 /// `NodeHeader::type_Normal` and `type_HasRefs`
 const TYPE_NORMAL: i32 = 0;
@@ -68,6 +69,10 @@ impl ArrayParent for Group {
 
     fn update_child_ref(&self, ndx: usize, r#ref: usize) {
         self.tables.set(ndx, r#ref as i64) // Throws
+    }
+
+    fn as_group(&self) -> Option<&Group> {
+        Some(self)
     }
 }
 
@@ -135,31 +140,6 @@ impl Group {
         unsafe { Place::new(NonNull::from(self), ndx) }
     }
 
-    /// The group that is the parent of the top array of a table.
-    ///
-    /// # Safety
-    /// `place` must be `NONE` or from [`Self::place`], and the group must stay alive during `'a`.
-    pub(crate) unsafe fn at_place<'a>(place: Place) -> Option<&'a Group> {
-        // SAFETY: same contract.
-        place.parent().map(|group| unsafe { group.cast::<Group>().as_ref() })
-    }
-
-    /// # Safety
-    /// `this` must be null or a constructed `Group` that stays alive during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> Option<&'a Group> {
-        // SAFETY: same contract.
-        unsafe { this.cast::<Group>().as_ref() }
-    }
-
-    /// The group at an address, for code that is sure that there is one.
-    ///
-    /// # Safety
-    /// As for [`from_ptr`](Self::from_ptr).
-    pub(crate) unsafe fn at<'a>(this: *const u8) -> &'a Group {
-        // SAFETY: same contract.
-        unsafe { Self::from_ptr(this) }.expect("the group is not null")
-    }
-
     pub(crate) fn as_ptr(&self) -> *mut u8 {
         (&raw const *self).cast_mut().cast()
     }
@@ -202,7 +182,7 @@ impl Group {
     }
 
     /// The transaction that this is a part of.
-    fn transaction(&self) -> &Transaction {
+    pub(crate) fn transaction(&self) -> &Transaction {
         // SAFETY: `construct` has this contract. Nothing uses the group after the transaction is destroyed.
         unsafe { &*self.transaction }
     }
@@ -280,7 +260,7 @@ impl Group {
         if top_ref != 0 {
             // SAFETY: same contract. The top array has the refs of the other two.
             unsafe {
-                self.top.init_from_ref(top_ref);
+                self.top.init_from_ref(NodeRef::new(top_ref));
                 validate_top_array(&self.top, self.slab_alloc(), Some(file_size as u64), Some(version)); // Throws
                 self.attach_children();
             }
@@ -319,7 +299,7 @@ impl Group {
     unsafe fn update_refs(&self, top_ref: usize) {
         // SAFETY: same contract.
         unsafe {
-            self.top.init_from_ref(top_ref);
+            self.top.init_from_ref(NodeRef::new(top_ref));
             self.attach_children();
         }
         self.update_accessors_from_parent();

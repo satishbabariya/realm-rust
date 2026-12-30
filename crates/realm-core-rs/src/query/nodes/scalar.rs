@@ -221,9 +221,8 @@ impl<C: Scalar> Condition for Compare<C> {
         }
     }
 
-    unsafe fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
-        // SAFETY: same contract. The column has this type.
-        unsafe { self.leaf.attach(cluster, base.column) } // Throws
+    fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
+        self.leaf.attach(cluster, base.column) // Throws
     }
 
     fn find_first(&mut self, _base: &Base, cluster: &Cluster, rows: Range<usize>) -> Option<usize> {
@@ -362,9 +361,8 @@ impl<C: Listed> Condition for OneOf<C> {
         }
     }
 
-    unsafe fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
-        // SAFETY: same contract. The column has this type.
-        unsafe { self.leaf.attach(cluster, base.column) } // Throws
+    fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
+        self.leaf.attach(cluster, base.column) // Throws
     }
 
     fn find_first(&mut self, _base: &Base, cluster: &Cluster, rows: Range<usize>) -> Option<usize> {
@@ -439,9 +437,8 @@ impl<C: Ranged<Bound = <C as Scalar>::Item> + Scalar> Condition for Between<C> {
         base.time = INT_TIME;
     }
 
-    unsafe fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
-        // SAFETY: same contract. The column has this type.
-        unsafe { self.leaf.attach(cluster, base.column) } // Throws
+    fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
+        self.leaf.attach(cluster, base.column) // Throws
     }
 
     fn find_first(&mut self, _base: &Base, _cluster: &Cluster, rows: Range<usize>) -> Option<usize> {

@@ -8006,6 +8006,19 @@ stale one is found out by the version (`table_ref.rs` forbids unsafe code).
 - `get_repl()` asks the group. A table that is not attached has no replication. `is_replication_disabled` replaces the pointer to
   `g_dummy_replication`.
 
+## A ref in Rust says that there is a node
+
+`NodeRef` is the ref of a node, and `MemRef` its address and ref. Their constructors are unsafe, and ask for a node of the kind that
+the accessors are for. After that, `init_from_ref`, `BTree::at`, `Cluster::at` and the like are safe functions. "No node" is
+`Option::None`, not 0.
+
+- A number becomes a `NodeRef` only where it is read from a node, or comes from the allocator: `if_ref` in `Place::child`, `child_at`,
+  the leaves, and a few places with a ref from a lock file.
+- A nested collection in a `Mixed` is made with `Mixed::collection(type, root)`, and read with `root()`. `Mixed::new` panics for a
+  collection with a ref. `Obj::value` gives such a value for a column of collections too, also for one that is not of `Mixed`.
+- A table finds its group with `ArrayParent::as_group`, not with a cast of the parent.
+- `DescriptorOrdering` is shared with `Arc`, in place of its own count.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of

@@ -105,11 +105,6 @@ fn print_typed(value: &Mixed, state: &State) -> Vec<u8> {
             let link = value.link();
             print_link(link.key, link.table, state)
         }
-        super::geo::TYPE_GEOSPATIAL => {
-            // SAFETY: a geospatial value points to the shape of its constant, which is alive.
-            let geo = unsafe { &*(value.payload()[0] as *const crate::geospatial::Geospatial) };
-            crate::ostream::OStream::text_of(|out| geo.print(out)) // Throws
-        }
         _ => print_mixed(value),
     }
 }

@@ -174,10 +174,7 @@ impl<'a> CopyReplication<'a> {
             }
             Some(CollectionType::Dictionary) => {
                 let key = Mixed::text(index.bytes());
-                // SAFETY: the owner is an object. The data of the key is in the source.
-                let in_dictionary = |owner: &Obj, col_key| unsafe {
-                    Dictionary::with_updated_owner(owner, col_key, |dictionary| dictionary.get_object(&key))
-                };
+                let in_dictionary = |owner: &Obj, col_key| Dictionary::with_updated_owner(owner, col_key, |dictionary| dictionary.get_object(&key));
                 (in_dictionary(parent, col_key), in_dictionary(&destination, destination_col))
             }
             _ => (parent.linked(col_key), destination.linked(destination_col)),

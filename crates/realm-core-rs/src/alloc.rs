@@ -28,6 +28,7 @@ use crate::file_mapper::do_encryption_read_barrier;
 use crate::format::{Header, HEADER_SIZE};
 use crate::terminate::terminate_with_info;
 use crate::types::{MemRef, Printable};
+use crate::types::NodeRef;
 
 extern "C" {
     fn malloc(size: usize) -> *mut u8;
@@ -167,7 +168,7 @@ impl Allocator {
                 AllocatorKind::Slab => {
                     let this = &*this.cast::<SlabAlloc>();
                     let new = this.alloc(new_size); // Throws
-                    new.addr.copy_from_nonoverlapping(addr, old_size);
+                    new.addr().copy_from_nonoverlapping(addr, old_size);
                     this.free(r#ref, addr); // Throws
                     new
                 }
@@ -252,7 +253,8 @@ fn node_at(addr: *mut u8) -> MemRef {
     if addr.is_null() {
         throw_bad_alloc();
     }
-    MemRef { addr, r#ref: addr as usize }
+    // SAFETY: this is the new node. Its ref is its address.
+    unsafe { MemRef::new(addr, addr as usize) }
 }
 
 // --- AllocRef ----------------------------------------------------------------
@@ -320,7 +322,7 @@ impl AllocRef {
     pub(crate) unsafe fn realloc(self, node: MemRef, old_size: usize, new_size: usize) -> MemRef {
         self.assert_writable(); // Throws
         // SAFETY: same contract.
-        unsafe { Allocator::do_realloc(self.as_ptr(), node.r#ref, node.addr, old_size, new_size) } // Throws
+        unsafe { Allocator::do_realloc(self.as_ptr(), node.node_ref(), node.addr(), old_size, new_size) } // Throws
     }
 
     /// `free_(ref, addr)`
@@ -329,17 +331,14 @@ impl AllocRef {
     /// `node` must be one that this allocator has, and is not used again.
     pub(crate) unsafe fn free(self, node: MemRef) {
         // SAFETY: same contract.
-        unsafe { Allocator::do_free(self.as_ptr(), node.r#ref, node.addr) }
+        unsafe { Allocator::do_free(self.as_ptr(), node.node_ref(), node.addr()) }
     }
 
     /// `translate(ref)`: where the node with this ref is.
-    ///
-    /// # Safety
-    /// The allocator must have a node with this ref.
     #[inline]
-    pub(crate) unsafe fn node(self, r#ref: usize) -> MemRef {
-        // SAFETY: same contract.
-        MemRef { addr: unsafe { translate(self.as_ptr().cast(), r#ref) }, r#ref }
+    pub(crate) fn node(self, node: NodeRef) -> MemRef {
+        // SAFETY: the allocator has a node with this ref.
+        unsafe { MemRef::new(translate(self.as_ptr().cast(), node.get()), node.get()) }
     }
 }
 

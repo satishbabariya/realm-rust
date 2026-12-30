@@ -46,10 +46,8 @@ pub(crate) fn links_to(op: Op, keys: Vec<i64>, column: i64) -> Node {
 }
 
 /// The first of the rows with a collection for which `is_match` is true.
-///
-/// # Safety
-/// The refs must be those of trees of this type in the allocator of the cluster.
-unsafe fn find_tree<E: Element>(
+/// The collections must be trees of this type.
+fn find_tree<E: Element>(
     refs: &Reader<Refs>,
     cluster: &Cluster,
     rows: Range<usize>,
@@ -57,20 +55,14 @@ unsafe fn find_tree<E: Element>(
 ) -> Option<usize> {
     let tree = BTree::new(cluster.table().allocator());
     refs.find(rows, |r#ref| {
-        if r#ref == 0 {
-            return false;
-        }
-        // SAFETY: same contract.
-        unsafe { tree.init_from_ref(r#ref) };
+        let Some(r#ref) = r#ref else { return false };
+        tree.init_from_ref(r#ref);
         is_match(&tree)
     })
 }
 
 /// The first of the rows with a dictionary for whose values `is_match` is true.
-///
-/// # Safety
-/// The refs must be those of dictionaries in the allocator of the cluster.
-unsafe fn find_dictionary(
+fn find_dictionary(
     refs: &Reader<Refs>,
     cluster: &Cluster,
     rows: Range<usize>,
@@ -79,14 +71,9 @@ unsafe fn find_dictionary(
     let alloc = cluster.table().allocator();
     let (mut top, values) = (Array::new(alloc), BTree::new(alloc));
     refs.find(rows, |r#ref| {
-        if r#ref == 0 {
-            return false;
-        }
-        // SAFETY: same contract. The second element of a dictionary is the tree of its values.
-        unsafe {
-            top.init_from_ref(r#ref);
-            values.init_from_ref(top.get_ref(1));
-        }
+        let Some(r#ref) = r#ref else { return false };
+        top.init_from_ref(r#ref);
+        values.init_from_ref(top.child_at(1));
         is_match(&values)
     })
 }
@@ -120,13 +107,10 @@ impl Condition for LinksTo {
         Box::new(LinksTo { is_equal: self.is_equal, keys: self.keys.clone(), leaf })
     }
 
-    unsafe fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
-        // SAFETY: same contract. The column is one of links, or of collections, whose leaves have refs.
-        unsafe {
-            match &mut self.leaf {
-                Leaf::Links(leaf) => leaf.attach(cluster, base.column), // Throws
-                Leaf::Collections(leaf) => leaf.attach(cluster, base.column), // Throws
-            }
+    fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
+        match &mut self.leaf {
+            Leaf::Links(leaf) => leaf.attach(cluster, base.column), // Throws
+            Leaf::Collections(leaf) => leaf.attach(cluster, base.column), // Throws
         }
     }
 
@@ -139,12 +123,10 @@ impl Condition for LinksTo {
             Leaf::Links(links) => links.find(rows, |key| key != self.keys[0]),
             Leaf::Collections(refs) if col_attrs(base.column) & ATTR_DICTIONARY != 0 => {
                 let table = get_opposite_table_key(base.table(), base.column); // Throws
-                // SAFETY: this is a column of dictionaries.
-                unsafe { find_dictionary(refs, cluster, rows, |values| self.matches_values(values, table)) } // Throws
+                find_dictionary(refs, cluster, rows, |values| self.matches_values(values, table)) // Throws
             }
             Leaf::Collections(_) if self.is_equal && self.keys == [NULL_KEY] => None,
-            // SAFETY: this is a column of lists or sets of links.
-            Leaf::Collections(refs) => unsafe { find_tree(refs, cluster, rows, |links| self.matches_links(links)) }, // Throws
+            Leaf::Collections(refs) => find_tree(refs, cluster, rows, |links| self.matches_links(links)), // Throws
         }
     }
 

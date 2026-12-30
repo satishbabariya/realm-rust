@@ -148,8 +148,12 @@ impl Table {
         if !self.top.is_attached() {
             return None;
         }
-        // SAFETY: a parent of the top array of a table is a group, at its start.
-        unsafe { Group::at_place(self.top.parent()) }
+        self.last_group()
+    }
+
+    /// The group that this is or was in: a detached table still knows it.
+    pub(crate) fn last_group(&self) -> Option<&Group> {
+        self.top.parent_group()
     }
 
     /// The group that this must be in.

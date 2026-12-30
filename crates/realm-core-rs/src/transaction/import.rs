@@ -9,7 +9,7 @@ use crate::collection::base::{CollectionBase, CollectionPtr};
 use crate::group::Group;
 use crate::lst::lnk_lst::LnkLst;
 use crate::obj_list::ObjList;
-use crate::obj::{is_valid, Obj};
+use crate::obj::Obj;
 use crate::table::Table;
 use crate::types::TableRef;
 
@@ -24,17 +24,14 @@ fn key_of(table: &TableRef) -> u32 {
 ///
 /// `original` must be a constructed `Obj`, whose table is alive if its ref is valid. This updates it.
 pub(crate) fn import_obj(transaction: &Group, original: &Obj) -> Option<Obj> {
-    // SAFETY: same contract. The table that this finds lives as long as the transaction.
-    unsafe {
-        // Throws
-        if !original.truthy() || !is_valid(original) {
-            return None;
-        }
-        let key = original.key;
-        let table = transaction.table_ref(key_of(&original.table_ref()));
-        let clusters = &table.table().clusters;
-        (key != L::ObjKey_null_value && clusters.contains(key)).then(|| clusters.get(key))
+    // Throws
+    if !original.truthy() || !original.is_valid() {
+        return None;
     }
+    let key = original.key;
+    let table = transaction.table_ref(key_of(&original.table_ref()));
+    let clusters = &table.table().clusters;
+    (key != L::ObjKey_null_value && clusters.contains(key)).then(|| clusters.get(key))
 }
 
 /// `import_copy_of(table)`: the table with the same key.

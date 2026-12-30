@@ -545,12 +545,9 @@ impl<'a> ValueConverter<'a> {
                     self.copy_dictionary(src, dst, update_out);
                 }
             };
-            // SAFETY: the objects are constructed, and have these columns.
-            unsafe {
-                Dictionary::with_updated_owner(src_obj, src_col, |src| {
-                    Dictionary::with_updated_owner(dst_obj, dst_col, |dst| copy(src, dst))
-                }) // Throws
-            }
+            Dictionary::with_updated_owner(src_obj, src_col, |src| {
+                Dictionary::with_updated_owner(dst_obj, dst_col, |dst| copy(src, dst))
+            }) // Throws
         } else if attrs & ATTR_SET != 0 {
             let src = src_obj.set(src_col); // Throws
             let dst = dst_obj.set(dst_col); // Throws

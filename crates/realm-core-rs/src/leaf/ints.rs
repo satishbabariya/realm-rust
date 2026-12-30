@@ -7,6 +7,7 @@ use super::child::Accessor;
 use crate::array::Array;
 use crate::abi::layout as L;
 use crate::format::{bit_width, bounds_for_width};
+use crate::types::NodeRef;
 
 /// Element 0 of the array is the integer that stands for null. The others are the elements of the leaf.
 pub(crate) struct NullableInts(Array);
@@ -145,16 +146,14 @@ fn null_for_new_width(value: i64) -> Option<i64> {
     (width < 64).then(|| bounds_for_width(width).1)
 }
 
-// SAFETY: this is what the array asks for.
-unsafe impl Accessor for NullableInts {
+impl Accessor for NullableInts {
     fn root(&self) -> &Array {
         &self.0
     }
     fn root_mut(&mut self) -> &mut Array {
         &mut self.0
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.0.init_from_ref(r#ref) }
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.0.init_from_ref(r#ref)
     }
 }

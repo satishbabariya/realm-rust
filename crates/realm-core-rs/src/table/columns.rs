@@ -8,7 +8,7 @@ use core::ffi::CStr;
 use super::index::refresh_index_accessors;
 use super::objects::do_set_primary_key_column;
 use super::*;
-use crate::array::{destroy_deep_ref, Place};
+use crate::array::{Place};
 use crate::group::group_ptr;
 use crate::obj::CascadeState;
 use crate::throw::{throw, Class};
@@ -239,10 +239,8 @@ pub fn do_insert_root_column(
 /// `void Table::do_erase_root_column(ColKey)`
 pub fn do_erase_root_column(t: &Table, col_key: i64) {
     let col_ndx = col_index(col_key);
-    let index_ref = t.index_refs.get_ref(col_ndx);
-    if index_ref != 0 {
-        // SAFETY: the array owns the nodes of the index, and does not have it after this.
-        unsafe { destroy_deep_ref(index_ref, t.index_refs.allocator()) }
+    if let Some(index) = t.index_refs.disown(col_ndx) {
+        drop(index);
         t.index_refs.set(col_ndx, 0); // Throws
         // SAFETY: null is always valid. The nodes of the old index are gone.
         unsafe { t.set_index(col_ndx, None) }
@@ -348,7 +346,7 @@ pub(crate) fn init(t: &Table, place: Place, is_writable: bool, is_frozen: bool) 
     }
     if top.get_ref(TOP_CLUSTER_TREE) == 0 {
         let mem = crate::cluster::create_empty_cluster(top.allocator()); // Throws
-        top.set(TOP_CLUSTER_TREE, mem.r#ref as i64); // Throws
+        top.set(TOP_CLUSTER_TREE, mem.node_ref() as i64); // Throws
     }
     t.clusters.init_from_parent(); // Throws
 

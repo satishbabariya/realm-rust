@@ -426,14 +426,11 @@ impl Decimal128 {
         res.into()
     }
 
-    /// The number that is the text at `text`.
-    ///
-    /// # Safety
-    /// `text` must be a C string.
-    pub unsafe fn from_c_str(text: *const u8) -> Self {
+    /// The number that is the text `text`.
+    pub fn from_c_str(text: &core::ffi::CStr) -> Self {
         let mut res = BidUint128::ZERO;
-        // SAFETY: same contract.
-        unsafe { __bid128_from_string(&mut res, text, &mut 0) };
+        // SAFETY: this is a C string.
+        unsafe { __bid128_from_string(&mut res, text.as_ptr().cast(), &mut 0) };
         res.into()
     }
 

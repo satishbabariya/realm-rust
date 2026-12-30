@@ -25,12 +25,67 @@ pub unsafe fn bytes_at<'a>(data: *const u8, size: usize) -> Option<&'a [u8]> {
 #[cfg(not(test))]
 pub(crate) use crate::table_ref::TableRef;
 
-/// `realm::MemRef`: a node's address and its ref in the file.
-#[repr(C)]
+/// The ref of a node.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NodeRef(usize);
+
+impl NodeRef {
+    /// # Safety
+    /// `ref` must be that of a node of the kind of each accessor that gets this, in its allocator. The node must be there when they
+    /// use it.
+    #[inline]
+    pub(crate) unsafe fn new(r#ref: usize) -> Self {
+        assert!(r#ref != 0 && r#ref & 1 == 0, "a ref is an even number");
+        NodeRef(r#ref)
+    }
+
+    /// The same for a number that says that there is no node if it is 0 or odd.
+    ///
+    /// # Safety
+    /// As for [`new`](Self::new).
+    #[inline]
+    pub(crate) unsafe fn if_ref(number: usize) -> Option<Self> {
+        (number != 0 && number & 1 == 0).then_some(NodeRef(number))
+    }
+
+    #[inline]
+    pub(crate) fn get(self) -> usize {
+        self.0
+    }
+}
+
+/// `realm::MemRef`: the address and the ref of a node, or null.
 #[derive(Clone, Copy)]
-pub struct MemRef {
-    pub addr: *mut u8,
-    pub r#ref: usize,
+pub(crate) struct MemRef {
+    addr: *mut u8,
+    r#ref: usize,
+}
+
+impl MemRef {
+    pub(crate) const NULL: Self = MemRef { addr: core::ptr::null_mut(), r#ref: 0 };
+
+    /// # Safety
+    /// This must be a node of the kind of each accessor that gets it, in its allocator. The node must be there when they use it.
+    #[inline]
+    pub(crate) unsafe fn new(addr: *mut u8, r#ref: usize) -> Self {
+        MemRef { addr, r#ref }
+    }
+
+    #[inline]
+    pub(crate) fn addr(self) -> *mut u8 {
+        self.addr
+    }
+
+    #[inline]
+    pub(crate) fn node_ref(self) -> usize {
+        self.r#ref
+    }
+
+    /// The ref of the node, which there must be.
+    pub(crate) fn node(self) -> NodeRef {
+        // SAFETY: this is what `new` asks for.
+        unsafe { NodeRef::new(self.r#ref) }
+    }
 }
 
 /// `realm::Timestamp`.
@@ -62,6 +117,10 @@ pub mod data_type {
     pub const DICTIONARY: i32 = 21;
 }
 
+const fn is_collection(data_type: i32) -> bool {
+    matches!(data_type, data_type::LIST | data_type::SET | data_type::DICTIONARY)
+}
+
 /// A value of any type, or null. The data of a string or a binary is somewhere else, such as in the file or in an argument, and
 /// stays there during `'a`.
 #[derive(Clone, Copy)]
@@ -76,11 +135,12 @@ pub struct Mixed<'a> {
 impl<'a> Mixed<'a> {
     pub const NULL: Mixed<'static> = Mixed { m_type: 0, w: [0; 2], data: PhantomData };
 
-    /// A value that has no data elsewhere.
+    /// A value that has no data elsewhere, and no nodes.
     #[inline]
     #[track_caller]
     pub const fn new(data_type: i32, w: [u64; 2]) -> Self {
         assert!(data_type != data_type::STRING && data_type != data_type::BINARY);
+        assert!(!is_collection(data_type) || w[0] == 0);
         Mixed { m_type: (data_type + 1) as u32, w, data: PhantomData }
     }
     pub const fn from_int(value: i64) -> Self {
@@ -106,6 +166,21 @@ impl<'a> Mixed<'a> {
     /// A binary, or null.
     pub fn binary(bytes: Option<&'a [u8]>) -> Self {
         Self::with_data(data_type::BINARY, bytes)
+    }
+    /// `Mixed(ref, type)`: a nested collection, which has no nodes if there is no root.
+    pub(crate) const fn collection(data_type: i32, root: Option<NodeRef>) -> Self {
+        assert!(is_collection(data_type));
+        let r#ref = match root {
+            Some(root) => root.0,
+            None => 0,
+        };
+        Mixed { m_type: (data_type + 1) as u32, w: [r#ref as u64, 0], data: PhantomData }
+    }
+    /// The root of a nested collection, if it has nodes. A value of any other type has none.
+    #[inline]
+    pub(crate) fn root(&self) -> Option<NodeRef> {
+        // SAFETY: only `collection` stores a ref, which is that of a node.
+        is_collection(self.data_type()).then(|| unsafe { NodeRef::if_ref(self.w[0] as usize) }).flatten()
     }
     /// `get_type()`, or -1 for null.
     pub const fn data_type(&self) -> i32 {

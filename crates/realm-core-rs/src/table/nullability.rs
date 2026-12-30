@@ -118,28 +118,22 @@ fn change_nullability_list<From: Valid, To: Element>(
     t.clusters.update(|cluster| {
         let (from, mut to) = (cluster.leaf(key_from), cluster.leaf(key_to)); // Throws
         for ndx in 0..cluster.len() {
-            let list_ref = from.array().get_ref(ndx);
-            if list_ref == 0 {
-                continue;
-            }
-            // SAFETY: same contract. A value points into the old list, which does not change.
-            unsafe {
-                let from_list = BTree::<From>::at(t.allocator(), list_ref);
-                let to_list = BTree::<To>::new(t.allocator());
-                to_list.create(); // Throws
-                for ndx in 0..from_list.len() {
-                    let value = from_list.get(ndx); // Throws
-                    if !from_nullable || From::valid(&value) {
-                        to_list.push(convert(&value)); // Throws
-                    } else if throw_on_null {
-                        throw_has_nulls(t, key_from);
-                    } else if !is_set {
-                        // A set can have the default value already, so it only loses the null.
-                        to_list.push(To::default_value(false)); // Throws
-                    }
+            let Some(list_ref) = from.array().node_at(ndx) else { continue };
+            let from_list = BTree::<From>::at(t.allocator(), list_ref);
+            let to_list = BTree::<To>::new(t.allocator());
+            to_list.create(); // Throws
+            for ndx in 0..from_list.len() {
+                let value = from_list.get(ndx); // Throws
+                if !from_nullable || From::valid(&value) {
+                    to_list.push(convert(&value)); // Throws
+                } else if throw_on_null {
+                    throw_has_nulls(t, key_from);
+                } else if !is_set {
+                    // A set can have the default value already, so it only loses the null.
+                    to_list.push(To::default_value(false)); // Throws
                 }
-                to.array_mut().set(ndx, to_list.node_ref() as i64); // Throws
             }
+            to.array_mut().set(ndx, to_list.node_ref() as i64); // Throws
         }
     }) // Throws
 }

@@ -44,8 +44,7 @@ pub fn migrate_sets_and_dictionaries(t: &Table) {
         if is_set(col_key) {
             Set::<MixE>::with_owner(obj, col_key, Set::<MixE>::migrate); // Throws
         } else {
-            // SAFETY: the object is constructed, and the column has dictionaries.
-            unsafe { Dictionary::with_updated_owner(obj, col_key, Dictionary::migrate) }; // Throws
+            Dictionary::with_updated_owner(obj, col_key, Dictionary::migrate); // Throws
         }
     });
 }

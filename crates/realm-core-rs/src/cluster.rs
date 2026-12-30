@@ -19,7 +19,7 @@ use core::ops::{Deref, DerefMut};
 pub(crate) use erase::{cluster_remove_backlinks_keys, cluster_remove_backlinks_links};
 pub(crate) use field_values::field_values_insert;
 
-use crate::array::{destroy_deep_ref, ArrayCell, LocalArray, MemRef, NodeView, Place};
+use crate::array::{ArrayCell, LocalArray, MemRef, NodeView, Place};
 use crate::abi::layout as L;
 use crate::leaf::{Accessor, Kind, Leaf};
 use crate::array_unsigned::ArrayUnsigned;
@@ -36,6 +36,7 @@ use crate::table::{
 };
 use crate::throw::{throw, throw_format, Class};
 use crate::types::{data_type, Mixed, ObjLink, Printable};
+use crate::types::NodeRef;
 
 /// The slot of the first column. The keys come before it.
 const FIRST_COLUMN: usize = 1;
@@ -119,12 +120,8 @@ impl ClusterNode {
     }
 
     /// Attaches the array of the keys.
-    ///
-    /// # Safety
-    /// `ref` must be that of the keys of a node in the allocator.
-    pub(crate) unsafe fn attach_keys_at(&self, r#ref: usize) {
-        // SAFETY: same contract.
-        self.change_keys(|keys| unsafe { keys.init_from_ref(r#ref) })
+    pub(crate) fn attach_keys_at(&self, r#ref: NodeRef) {
+        self.change_keys(|keys| keys.init_from_ref(r#ref))
     }
 
     /// `get_key_value(ndx)`: the key of an object without the offset.
@@ -237,34 +234,26 @@ impl Cluster {
         Cluster(ClusterNode::new(owner, offset))
     }
 
-    /// An accessor without a parent for the cluster at `mem`.
-    ///
-    /// # Safety
-    /// `mem` must be a leaf of a tree of this owner.
-    pub(crate) unsafe fn at(owner: Owner, offset: u64, mem: MemRef) -> Self {
+    /// An accessor without a parent for the cluster at `mem`, which must be a leaf of a tree of this owner.
+    pub(crate) fn at(owner: Owner, offset: u64, mem: MemRef) -> Self {
         let this = Self::new(owner, offset);
-        // SAFETY: same contract.
-        unsafe { this.array.init_from_mem(mem) };
+        this.array.init_from_mem(mem);
         this.attach_keys();
         this
     }
 
     /// An accessor for the cluster at `mem`, whose object at `ndx` has this key.
-    ///
-    /// # Safety
-    /// As for [`Self::at`].
-    pub(crate) unsafe fn with_object(owner: Owner, mem: MemRef, ndx: usize, key: i64) -> Self {
-        // SAFETY: same contract.
-        let this = unsafe { Self::at(owner, 0, mem) };
+    pub(crate) fn with_object(owner: Owner, mem: MemRef, ndx: usize, key: i64) -> Self {
+        let this = Self::at(owner, 0, mem);
         this.set_offset((key as u64).wrapping_sub(this.key_value(ndx)));
         this
     }
 
     /// Attaches the keys to what the node has, if there are any.
     fn attach_keys(&self) {
+        // A slot 0 without a tag has the ref of the keys.
         if self.array.get_tagged(0).is_none() {
-            // SAFETY: a slot 0 without a tag has the ref of the keys.
-            unsafe { self.attach_keys_at(self.array.get_ref(0)) }
+            self.attach_keys_at(self.array.child_at(0));
         }
     }
 
@@ -356,8 +345,7 @@ impl Cluster {
         }
         let col_ndx = col_index(col_key);
         leaf.set_spec(self.owner(), col_ndx);
-        // SAFETY: the leaf of the column has the format for the kind.
-        unsafe { leaf.init_from_ref(self.array.get_ref(col_ndx + FIRST_COLUMN)) }
+        leaf.init_from_ref(self.array.child_at(col_ndx + FIRST_COLUMN));
     }
 
     /// The group of the table.
@@ -430,11 +418,8 @@ impl Cluster {
     pub(crate) fn remove_column(&self, col_key: i64) {
         let array = &self.array;
         let slot = col_index(col_key) + FIRST_COLUMN;
-        let r#ref = array.get_ref(slot);
-        if r#ref != 0 {
-            // SAFETY: the leaf is not used after self. Its ref is replaced below.
-            unsafe { destroy_deep_ref(r#ref, array.allocator()) };
-        }
+        // This frees the leaf, whose ref is replaced below.
+        drop(array.disown(slot));
         if slot == array.len() - 1 {
             array.remove(slot); // Throws
         } else {

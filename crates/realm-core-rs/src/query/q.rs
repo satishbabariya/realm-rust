@@ -3,10 +3,11 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::sort_descriptor::DescriptorOrdering;
+use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::nodes::{self, All, Node};
-use super::query_box::SharedOrdering;
 use crate::abi::layout as L;
 use crate::obj_list::ObjList;
 use crate::table::Table;
@@ -27,7 +28,7 @@ pub(crate) struct Query {
     table_view: Option<Box<TableView>>,
     /// Which one it searches if it has both.
     is_collection_first: bool,
-    pub(crate) ordering: Option<SharedOrdering>,
+    pub(crate) ordering: Option<Arc<DescriptorOrdering>>,
 }
 // The expression for a subquery has a query in memory of this size.
 const _: () = assert!(size_of::<Query>() <= L::Query_SIZE && align_of::<Query>() == 8);

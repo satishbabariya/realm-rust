@@ -40,13 +40,10 @@ impl Deref for Node {
 
 impl Node {
     /// An accessor without a parent for the node at `mem`.
-    ///
-    /// # Safety
-    /// `mem` must be a node of a tree of this owner.
-    pub(super) unsafe fn at(owner: Owner, offset: u64, mem: MemRef) -> Self {
+    pub(super) fn at(owner: Owner, offset: u64, mem: MemRef) -> Self {
         // SAFETY: same contract. The accessor is of the class for the node.
         unsafe {
-            if (*mem.addr.cast::<Header>()).is_inner_bptree_node() {
+            if (*mem.addr().cast::<Header>()).is_inner_bptree_node() {
                 Node::Inner(Inner::at(owner, offset, mem))
             } else {
                 Node::Leaf(Cluster::at(owner, offset, mem))
@@ -56,8 +53,8 @@ impl Node {
 
     /// An accessor for the node whose ref is in `place`, which must be one for a node of a tree of this owner.
     pub(super) fn at_place(owner: Owner, offset: u64, place: Place) -> Self {
-        // SAFETY: what is in the place is the ref of a node of this kind.
-        let node = unsafe { Self::at(owner, offset, owner.alloc().node(place.child_ref())) };
+        let node_ref = place.child().expect("the place has the ref of a node");
+        let node = Self::at(owner, offset, owner.alloc().node(node_ref));
         node.array.set_parent(place);
         node
     }

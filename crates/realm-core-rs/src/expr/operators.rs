@@ -181,9 +181,9 @@ pub(crate) enum SizeOf {
 }
 
 /// The size of the list or dictionary of a `Mixed`, with `ref`, as the collection of an object of `table`.
-fn nested_size(table: TableRef, r#ref: usize, list: bool) -> usize {
-    let parent = crate::dictionary::json::DummyParent::new(table, r#ref); // Throws
-    if list {
+fn nested_size(table: TableRef, value: &Mixed) -> usize {
+    let parent = crate::dictionary::json::DummyParent::new(table, value); // Throws
+    if value.is_type(dt::LIST) {
         crate::lst::mixed::LstMixed::with_parent(&parent, 0, |list| list.len()) // Throws
     } else {
         crate::dictionary::Dictionary::with_parent(&parent, 0, crate::dictionary::Dictionary::len) // Throws
@@ -250,12 +250,8 @@ impl Subexpr for SizeOperator {
                 SizeOf::Mixed => match elem.data_type() {
                     _ if elem.is_null() => destination.set_null(i),
                     dt::STRING | dt::BINARY => destination.set(i, size(elem.payload()[1])),
-                    dt::LIST => {
-                        let n = nested_size(self.expr.get_base_table(), elem.payload()[0] as usize, true); // Throws
-                        destination.set(i, size(n as u64));
-                    }
-                    dt::DICTIONARY => {
-                        let n = nested_size(self.expr.get_base_table(), elem.payload()[0] as usize, false); // Throws
+                    dt::LIST | dt::DICTIONARY => {
+                        let n = nested_size(self.expr.get_base_table(), elem); // Throws
                         destination.set(i, size(n as u64));
                     }
                     _ => {}

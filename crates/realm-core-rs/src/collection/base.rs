@@ -23,7 +23,7 @@ use crate::libstdcxx::LocalVec;
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
 pub(crate) use crate::obj::UpdateStatus;
-use crate::obj::{build_index, get_target_table, CascadeState, Obj};
+use crate::obj::{CascadeState, Obj};
 use crate::obj_list::ObjList;
 use crate::path_element::{FullPath, Path, PathElement};
 use crate::replication::Replication;
@@ -34,6 +34,7 @@ use crate::to_string::OStream;
 use crate::transact_log::StableIndex;
 use crate::dictionary::json::LinkPrinter;
 use crate::types::{Mixed, ObjLink, TableRef};
+use crate::types::NodeRef;
 
 /// The attribute bit of a `ColKey` for a nullable column.
 const COL_NULLABLE: i64 = 1 << 26;
@@ -54,8 +55,8 @@ impl CollectionType {
     }
 
     /// `Mixed(ref, type)`
-    pub(crate) const fn mixed(self, r#ref: usize) -> Mixed<'static> {
-        Mixed::new(self.data_type(), [r#ref as u64, 0])
+    pub(crate) const fn mixed(self, root: Option<NodeRef>) -> Mixed<'static> {
+        Mixed::collection(self.data_type(), root)
     }
 
     /// `throw IllegalOperation(util::format("Not a %1", type))`
@@ -314,14 +315,14 @@ pub(crate) trait CollectionParent {
     /// `update_content_version()`
     fn update_content_version(&self);
 
-    /// `get_collection_ref(index, type)`
-    fn collection_ref(&self, index: u64, collection_type: CollectionType) -> usize;
+    /// `get_collection_ref(index, type)`: the root of the collection, or `None` if there are no nodes yet.
+    fn collection_ref(&self, index: u64, collection_type: CollectionType) -> Option<NodeRef>;
 
     /// `check_collection_ref(index, type)`: whether the index has a collection of this type.
     fn has_collection(&self, index: u64, collection_type: CollectionType) -> bool;
 
     /// `set_collection_ref(index, ref, type)`
-    fn set_collection_ref(&self, index: u64, r#ref: usize, collection_type: CollectionType);
+    fn set_collection_ref(&self, index: u64, root: Option<NodeRef>, collection_type: CollectionType);
 }
 
 /// Who has a collection.
@@ -355,11 +356,12 @@ pub(crate) struct CollectionBaseImpl {
 /// The owner has the ref of the collection.
 impl ArrayParent for CollectionBaseImpl {
     fn child_ref(&self, _ndx: usize) -> usize {
-        self.collection_ref() // Throws
+        self.collection_ref().map_or(0, NodeRef::get) // Throws
     }
 
     fn update_child_ref(&self, _ndx: usize, r#ref: usize) {
-        self.set_collection_ref(r#ref) // Throws
+        // SAFETY: this is the ref of the root of the collection.
+        self.set_collection_ref(unsafe { NodeRef::if_ref(r#ref) }) // Throws
     }
 }
 
@@ -426,8 +428,7 @@ impl CollectionBaseImpl {
     pub(crate) fn set_owner(&mut self, owner: &Obj, col_key: i64) {
         self.obj = owner.clone();
         self.owner = Owner::Object;
-        // SAFETY: the object is one that has this column.
-        self.index = unsafe { build_index(owner, col_key) }; // Throws
+        self.index = owner.build_index(col_key); // Throws
         if owner.truthy() {
             self.alloc = Some(owner.table().allocator()); // Throws
         }
@@ -611,7 +612,7 @@ impl CollectionBaseImpl {
     /// `get_obj().get_target_table(col_key)`: the table that a column of links points to.
     pub(crate) fn target_table(&self) -> TableRef {
         // SAFETY: the object is valid.
-        unsafe { get_target_table(&self.obj, self.col_key) } // Throws
+        self.obj.target_table(self.col_key) // Throws
     }
 
     /// `set_backlink(col_key, link)`: from the target of the link to the owner.
@@ -642,14 +643,14 @@ impl CollectionBaseImpl {
         self.checked_table().repl() // Throws
     }
 
-    /// `get_collection_ref()`
-    pub(crate) fn collection_ref(&self) -> usize {
+    /// `get_collection_ref()`: the root of the collection, or `None` if there are no nodes yet.
+    pub(crate) fn collection_ref(&self) -> Option<NodeRef> {
         self.parent().collection_ref(self.index, self.kind) // Throws
     }
 
     /// `update_child_ref(ndx, ref)`: stores the ref of the collection in its owner.
-    pub(crate) fn set_collection_ref(&self, r#ref: usize) {
-        self.parent().set_collection_ref(self.index, r#ref, self.kind) // Throws
+    pub(crate) fn set_collection_ref(&self, root: Option<NodeRef>) {
+        self.parent().set_collection_ref(self.index, root, self.kind) // Throws
     }
 }
 
@@ -679,7 +680,7 @@ impl<E: Element> TreeCell<E> {
     /// tree if that is allowed.
     ///
     /// # Safety
-    /// The ref must be 0 or that of a tree of this type. The collection must stay in its place from now on.
+    /// The collection must stay in its place from now on.
     pub(crate) unsafe fn init(&self, state: &CollectionBaseImpl, allow_create: bool) -> UpdateStatus {
         let tree = self.0.get_or_init(|| {
             let tree = BTree::new(state.allocator()); // Throws
@@ -690,9 +691,8 @@ impl<E: Element> TreeCell<E> {
         // If this throws, the tree is detached.
         tree.detach();
         let r#ref = state.collection_ref(); // Throws
-        if r#ref != 0 {
-            // SAFETY: same contract.
-            unsafe { tree.init_from_ref(r#ref) }
+        if let Some(r#ref) = r#ref {
+            tree.init_from_ref(r#ref);
         } else if allow_create {
             tree.create(); // Throws
         } else {

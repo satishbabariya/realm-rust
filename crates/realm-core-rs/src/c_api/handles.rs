@@ -4,6 +4,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::sort_descriptor::DescriptorOrdering;
+use std::sync::Arc;
 use core::cell::RefCell;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -12,7 +14,6 @@ use crate::object_store::results::Results;
 use crate::object_store::shared_realm::{RealmRef, WeakRealmRef};
 use crate::object_store::thread_safe_reference::{RealmReference, ResultsReference};
 use crate::query::q::Query;
-use crate::query::query_box::SharedOrdering;
 
 /// `realm_t`
 pub(crate) type RealmHandle = Handle<RealmRef>;
@@ -51,13 +52,13 @@ pub(crate) struct QueryContent {
     /// frozen realm is for all threads.
     query: RwLock<Query>,
     pub(super) realm: WeakRealmRef,
-    pub(super) ordering: Option<SharedOrdering>,
+    pub(super) ordering: Option<Arc<DescriptorOrdering>>,
     /// What `realm_query_get_description()` returned last. It ends with a NUL.
     pub(super) description: RefCell<Vec<u8>>,
 }
 
 impl QueryContent {
-    pub(super) fn new(query: Query, ordering: Option<SharedOrdering>, realm: WeakRealmRef) -> Self {
+    pub(super) fn new(query: Query, ordering: Option<Arc<DescriptorOrdering>>, realm: WeakRealmRef) -> Self {
         QueryContent { query: RwLock::new(query), realm, ordering, description: RefCell::default() }
     }
 

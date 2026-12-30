@@ -126,8 +126,7 @@ impl TableView {
         view.table = import_table(transaction.group(), source.table()); // Throws
 
         let source_group = source.table().parent_group().expect("the view is of a table in a group"); // Throws
-        // SAFETY: only a view of a transaction can be handed over.
-        let source_transaction = unsafe { Transaction::from_ptr(source_group.as_ptr()) };
+        let source_transaction = source_group.transaction();
         let is_same_version = source_transaction.version() == transaction.version();
         let collection = import_obj_list(transaction.group(), source.list()); // Throws
         view.collection = collection.map(ListBox);

@@ -28,7 +28,6 @@ use crate::collection::base::{
 };
 use crate::transaction::import::import_collection;
 use crate::db::txn::TransactionRef;
-use crate::table::columns::get_parent_group;
 use crate::transaction::Transaction;
 
 // ---------------------------------------------------------------------------
@@ -198,8 +197,7 @@ fn keys_at(dictionary: Option<&dyn CollectionBase>, indices: &IndexSet) -> Vec<V
 
 /// The transaction that the collection belongs to.
 fn transaction_of(collection: &dyn CollectionBase) -> &Transaction {
-    // SAFETY: the group of an attached collection is a transaction.
-    unsafe { Transaction::from_ptr(get_parent_group(collection.table())) } // Throws
+    collection.table().group().transaction() // Throws
 }
 
 impl Dictionary {

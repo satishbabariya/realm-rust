@@ -7,6 +7,7 @@ use super::child::Accessor;
 use crate::array::Array;
 use crate::abi::layout as L;
 use crate::fixed_blocks as blocks;
+use crate::types::NodeRef;
 
 pub(crate) trait FixedBytes {
     /// The bytes that null has in the file.
@@ -99,15 +100,14 @@ where
 }
 
 // SAFETY: this is what the array asks for.
-unsafe impl<const N: usize> Accessor for Fixed<N> {
+impl<const N: usize> Accessor for Fixed<N> {
     fn root(&self) -> &Array {
         &self.0
     }
     fn root_mut(&mut self) -> &mut Array {
         &mut self.0
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.0.init_from_ref(r#ref) }
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.0.init_from_ref(r#ref)
     }
 }

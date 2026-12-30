@@ -111,9 +111,7 @@ pub(super) fn describe_link(link: ObjLink, group: &crate::group::Group) -> Vec<u
         }
         let table = table.table();
         let object = table.clusters.get(link.key); // Throws
-        let mut primary_key = Mixed::NULL;
-        // SAFETY: the object is in the table.
-        unsafe { crate::obj::get_primary_key(&mut primary_key, &object) }; // Throws
+        let primary_key = object.primary_key(); // Throws
         format(c"'%1' with primary key '%2'", &[class_name(table), Printable::Value(&primary_key)])
     };
     attempt(describe).unwrap_or_else(|_| b"invalid link".to_vec())

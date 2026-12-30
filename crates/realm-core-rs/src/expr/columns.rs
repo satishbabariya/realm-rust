@@ -82,7 +82,7 @@ impl Columns {
             search: PathSearch::new(),
         };
         if mode == Mode::Mixed {
-            this.set_mixed_ctrl(table);
+            this.set_mixed_ctrl();
         }
         this
     }
@@ -105,9 +105,8 @@ impl Columns {
         &self.prop
     }
 
-    fn set_mixed_ctrl(&mut self, table: TableRef) {
-        self.search.alloc = Some(self.prop.target().allocator());
-        self.search.group = table_of(&table).parent_group().map_or(core::ptr::null(), |g| g as *const _);
+    fn set_mixed_ctrl(&mut self) {
+        self.search.table = Some(self.prop.target().own_ref());
     }
 
     /// The value of the property of a linked object.
@@ -183,7 +182,7 @@ impl Columns {
             self.evaluate_single(index.row, &mut dest);
             self.search.matches.clear();
             for value in dest.as_slice() {
-                // SAFETY: the allocator and the group are those of the table, and the value is from it.
+                // SAFETY: the value is from the property, which does not change during the search.
                 unsafe { self.search.get_any(*value, 0) }; // Throws
             }
             if !index.set_size(self.search.matches.len()) {
@@ -222,7 +221,7 @@ impl Subexpr for Columns {
     fn set_base_table(&mut self, table: TableRef) {
         self.prop.set_base_table(table);
         if self.mode == Mode::Mixed {
-            self.set_mixed_ctrl(table);
+            self.set_mixed_ctrl();
         }
     }
 

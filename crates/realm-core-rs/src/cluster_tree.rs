@@ -152,8 +152,7 @@ impl ClusterTree {
     /// `get(size_t ndx)`: the object with this index. Throws if there are not that many.
     pub(crate) fn get_at(&self, ndx: usize) -> Obj {
         let (key, state) = self.state_at(ndx); // Throws
-        // SAFETY: this is the place of the object.
-        unsafe { Obj::new(self.table_ref(), state.mem(), key, state.index) } // Throws
+        Obj::new(self.table_ref(), state.mem(), key, state.index) // Throws
     }
 
     /// `get_ndx(ObjKey)`: the index of the object with this key.
@@ -165,8 +164,7 @@ impl ClusterTree {
     /// `try_get_obj(ObjKey)`
     pub(crate) fn find(&self, key: i64) -> Option<Obj> {
         let state = self.state(key)?;
-        // SAFETY: the tree is valid, and this is the place of the object.
-        Some(unsafe { Obj::new(self.table_ref(), state.mem(), key, state.index) })
+        Some(Obj::new(self.table_ref(), state.mem(), key, state.index))
     }
 
     // --- The root -----------------------------------------------------------------
@@ -202,7 +200,7 @@ impl ClusterTree {
 
     /// Attaches the tree to the ref in `place`, which is one for such a tree. Returns whether there is one.
     pub(crate) fn init_from(&self, place: Place) -> bool {
-        let root = (place.child_ref() != 0).then(|| Node::at_place(self.owner(), 0, place)); // Throws
+        let root = (place.child().is_some()).then(|| Node::at_place(self.owner(), 0, place)); // Throws
         self.size.set(root.as_ref().map_or(0, Node::tree_len));
         self.set_root(root);
         self.root_or_none().is_some()
@@ -224,15 +222,11 @@ impl ClusterTree {
 
     /// `get_fields_accessor(fallback, mem)`: the array of the cluster at `mem`. That is the root if it
     /// is the only cluster, and else `fallback`, attached to `mem`.
-    ///
-    /// # Safety
-    /// `mem` must be a cluster of this tree, in the allocator of `fallback`.
-    pub(crate) unsafe fn fields_accessor<'a>(&'a self, fallback: &'a ArrayCell, mem: MemRef) -> &'a ArrayCell {
+    pub(crate) fn fields_accessor<'a>(&'a self, fallback: &'a ArrayCell, mem: MemRef) -> &'a ArrayCell {
         if let Node::Leaf(root) = self.root() {
             return &root.array;
         }
-        // SAFETY: same contract.
-        unsafe { fallback.init_from_mem(mem) };
+        fallback.init_from_mem(mem);
         fallback
     }
 
@@ -268,8 +262,7 @@ impl ClusterTree {
                 repl.set(table, value.col_key, key, value.value, value.is_default) // Throws
             }
         }
-        // SAFETY: this is the place of the object.
-        unsafe { Obj::new(self.table_ref(), state.mem(), key, state.index) } // Throws
+        Obj::new(self.table_ref(), state.mem(), key, state.index) // Throws
     }
 
     /// `erase(ObjKey, CascadeState&)`
@@ -329,8 +322,7 @@ impl ClusterTree {
         match self.root() {
             Node::Leaf(root) => {
                 let ndx = root.lower_bound_key(key as u64);
-                // SAFETY: the root is a cluster of the tree.
-                (ndx < root.len()).then(|| (unsafe { Cluster::at(self.owner(), 0, root.array.mem()) }, ndx))
+                (ndx < root.len()).then(|| (Cluster::at(self.owner(), 0, root.array.mem()), ndx))
             }
             Node::Inner(root) => root.get_leaf(key as u64, 0),
         }

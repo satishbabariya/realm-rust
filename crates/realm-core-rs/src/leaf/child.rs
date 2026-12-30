@@ -3,44 +3,34 @@
 use core::ops::{Deref, DerefMut};
 
 use crate::array::{Array, Place};
+use crate::types::NodeRef;
 
 /// What is attached to a node, and maybe to nodes below that.
-///
-/// # Safety
-/// `init_from_ref` must only ask for what it says.
-pub(crate) unsafe trait Accessor {
+pub(crate) trait Accessor {
     /// The array of the node at the top.
     fn root(&self) -> &Array;
     fn root_mut(&mut self) -> &mut Array;
 
-    /// Attaches the accessor to the nodes from `ref` down.
-    ///
-    /// # Safety
-    /// `ref` must be that of a node with the format of this accessor, in its allocator. The same goes for the nodes below.
-    unsafe fn init_from_ref(&mut self, r#ref: usize);
+    /// Attaches the accessor to the nodes from `ref` down, which must have the format of this accessor.
+    fn init_from_ref(&mut self, r#ref: NodeRef);
 }
 
-// SAFETY: this is what the function of the array asks for.
-unsafe impl Accessor for Array {
+impl Accessor for Array {
     fn root(&self) -> &Array {
         self
     }
     fn root_mut(&mut self) -> &mut Array {
         self
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { Array::init_from_ref(self, r#ref) }
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        Array::init_from_ref(self, r#ref)
     }
 }
 
 /// Attaches `child` to the node whose ref is element `ndx` of `parent`. The two must be parts of one accessor, so that the
 /// node has the format of `child`.
 pub(super) fn attach<T: Accessor>(child: &mut T, parent: &Array, ndx: usize) {
-    let r#ref = parent.get_ref(ndx);
-    assert!(r#ref != 0 && r#ref & 1 == 0);
-    // SAFETY: the elements of an attached accessor are the refs of nodes with the format for it.
-    unsafe { child.init_from_ref(r#ref) }
+    child.init_from_ref(parent.child_at(ndx))
 }
 
 /// An accessor that has its parent, so that it can change.

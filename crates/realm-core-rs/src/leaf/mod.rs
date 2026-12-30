@@ -40,6 +40,7 @@ use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::cluster::Owner;
 use crate::types::{data_type, Mixed, ObjLink, Timestamp};
+use crate::types::NodeRef;
 
 /// The integer for null in a leaf of bools.
 pub(crate) const BOOL_NULL: i64 = 3;
@@ -76,8 +77,7 @@ macro_rules! leaf {
             }
         }
 
-        // SAFETY: these are the functions of the accessor.
-        unsafe impl Accessor for Leaf {
+        impl Accessor for Leaf {
             fn root(&self) -> &Array {
                 match self {
                     $(Leaf::$kind(leaf) => leaf.root(),)*
@@ -88,12 +88,9 @@ macro_rules! leaf {
                     $(Leaf::$kind(leaf) => leaf.root_mut(),)*
                 }
             }
-            unsafe fn init_from_ref(&mut self, r#ref: usize) {
-                // SAFETY: same contract.
-                unsafe {
-                    match self {
-                        $(Leaf::$kind(leaf) => leaf.init_from_ref(r#ref),)*
-                    }
+            fn init_from_ref(&mut self, r#ref: NodeRef) {
+                match self {
+                    $(Leaf::$kind(leaf) => leaf.init_from_ref(r#ref),)*
                 }
             }
         }
@@ -203,8 +200,7 @@ impl Leaf {
 
     /// Attaches the leaf to the node whose ref the parent has.
     pub(crate) fn init_from_parent(&mut self) {
-        // SAFETY: what is in the place is the ref of a leaf of this kind.
-        unsafe { self.init_from_ref(self.root().parent().child_ref()) }
+        self.init_from_ref(self.root().parent().child().expect("the parent has the ref of a leaf"))
     }
 
     /// Tells a leaf of texts about its column. The tree of an old dictionary has no table.

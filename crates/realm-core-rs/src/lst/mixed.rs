@@ -33,7 +33,7 @@ use crate::table::Table;
 use crate::throw::{throw, Class};
 use crate::to_string::OStream;
 use crate::transact_log::StableIndex;
-use crate::types::{data_type, Mixed, ObjLink, TableRef};
+use crate::types::{data_type, Mixed, NodeRef, ObjLink, TableRef};
 
 /// `Lst<Mixed>`: the accessor for such a list.
 ///
@@ -229,8 +229,7 @@ impl LstMixed {
                 out.write(b","); // Throws
             }
             let value = self.tree().get(ndx); // Throws
-            // SAFETY: the value is from the list, and the table is that of the owner.
-            unsafe { element_to_json(self.base().obj_table(), stable_index(ndx as i64), &value, out, mode, print_link) }
+            element_to_json(self.base().obj_table(), stable_index(ndx as i64), &value, out, mode, print_link);
         }
         out.write(b"]"); // Throws
     }
@@ -455,13 +454,13 @@ impl LstMixed {
     /// `insert_collection(ndx, type)`
     pub(crate) fn insert_collection(&self, ndx: usize, collection_type: CollectionType) {
         self.check_nested(collection_type); // Throws
-        self.insert(ndx, collection_type.mixed(0)) // Throws
+        self.insert(ndx, collection_type.mixed(None)) // Throws
     }
 
     /// `set_collection(ndx, type)`
     pub(crate) fn set_collection(&self, ndx: usize, collection_type: CollectionType) {
         self.check_nested(collection_type); // Throws
-        self.set(ndx, collection_type.mixed(0)); // Throws
+        self.set(ndx, collection_type.mixed(None)); // Throws
     }
 
     /// The index of the collection that this element is.
@@ -600,7 +599,7 @@ impl CollectionParent for LstMixed {
     }
 
     /// `get_collection_ref(index, type)`
-    fn collection_ref(&self, index: u64, collection_type: CollectionType) -> usize {
+    fn collection_ref(&self, index: u64, collection_type: CollectionType) -> Option<NodeRef> {
         let Some(ndx) = self.find_key(index) else {
             throw(Class::StaleAccessor, code::StaleAccessor, b"This collection is no more")
         };
@@ -608,7 +607,7 @@ impl CollectionParent for LstMixed {
         if !value.is_type(collection_type.data_type()) {
             collection_type.throw_not_this();
         }
-        value.payload()[0] as usize
+        value.root()
     }
 
     /// `check_collection_ref(index, type)`
@@ -617,11 +616,11 @@ impl CollectionParent for LstMixed {
     }
 
     /// `set_collection_ref(index, ref, type)`
-    fn set_collection_ref(&self, index: u64, r#ref: usize, collection_type: CollectionType) {
+    fn set_collection_ref(&self, index: u64, root: Option<NodeRef>, collection_type: CollectionType) {
         let Some(ndx) = self.find_key(index) else {
             throw(Class::StaleAccessor, code::StaleAccessor, b"Collection has been deleted")
         };
-        self.tree().set(ndx, collection_type.mixed(r#ref)) // Throws
+        self.tree().set(ndx, collection_type.mixed(root)) // Throws
     }
 
     /// `add_index(path, index)`

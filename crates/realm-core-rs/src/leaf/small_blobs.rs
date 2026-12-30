@@ -7,6 +7,7 @@ use super::blob::Blob;
 use super::child::{attach, Accessor, Child};
 use crate::array::{Array, NodeView};
 use crate::abi::layout as L;
+use crate::types::NodeRef;
 
 const ENDS: usize = 0;
 const BLOB: usize = 1;
@@ -179,17 +180,15 @@ impl SmallBlobs {
     }
 }
 
-// SAFETY: the node has the refs of the three others.
-unsafe impl Accessor for SmallBlobs {
+impl Accessor for SmallBlobs {
     fn root(&self) -> &Array {
         &self.root
     }
     fn root_mut(&mut self) -> &mut Array {
         &mut self.root
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.root.init_from_ref(r#ref) };
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.root.init_from_ref(r#ref);
         attach(&mut self.ends, &self.root, ENDS);
         attach(&mut self.blob, &self.root, BLOB);
         attach(&mut self.nulls, &self.root, NULLS);

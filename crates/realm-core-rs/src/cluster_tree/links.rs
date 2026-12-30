@@ -93,39 +93,30 @@ impl ColumnLinks<'_> {
 
     /// The same for a list, set or dictionary, whose ref is in `refs`.
     fn remove_from_collection(&mut self, refs: &Array, ndx: usize) {
-        let r#ref = refs.get_ref(ndx);
-        if r#ref == 0 {
-            return;
-        }
+        let Some(r#ref) = refs.node_at(ndx) else { return };
         if col_attrs(self.col_key) & ATTR_DICTIONARY != 0 {
             return self.remove_from_dictionary(refs, ndx); // Throws
         }
         let cluster = self.cluster;
-        // SAFETY: each type is the one for the column.
-        unsafe {
-            match col_type(self.col_key) {
-                COL_TYPE_LINK => {
-                    let keys = cluster.values::<KeyE>(r#ref).to_vec();
-                    self.remove_key_backlinks(ndx, &keys); // Throws
-                }
-                COL_TYPE_TYPEDLINK => {
-                    let links = cluster.values::<LinkE>(r#ref).to_vec();
-                    self.remove_backlinks(ndx, &links); // Throws
-                }
-                COL_TYPE_MIXED => self.remove_from_values(ndx, &cluster.values(r#ref)), // Throws
-                _ => {}
+        match col_type(self.col_key) {
+            COL_TYPE_LINK => {
+                let keys = cluster.values::<KeyE>(r#ref).to_vec();
+                self.remove_key_backlinks(ndx, &keys); // Throws
             }
+            COL_TYPE_TYPEDLINK => {
+                let links = cluster.values::<LinkE>(r#ref).to_vec();
+                self.remove_backlinks(ndx, &links); // Throws
+            }
+            COL_TYPE_MIXED => self.remove_from_values(ndx, &cluster.values(r#ref)), // Throws
+            _ => {}
         }
     }
 
     fn remove_from_dictionary(&mut self, refs: &Array, ndx: usize) {
         const VALUES: usize = 1;
         let mut top = refs.sibling();
-        // SAFETY: the ref is that of the array of a dictionary, which has the values in this slot.
-        let values = unsafe {
-            top.init_from_ref(refs.get_ref(ndx));
-            self.cluster.values(top.get_ref(VALUES))
-        };
+        top.init_from_ref(refs.child_at(ndx));
+        let values = self.cluster.values(top.child_at(VALUES));
         self.remove_from_values(ndx, &values) // Throws
     }
 

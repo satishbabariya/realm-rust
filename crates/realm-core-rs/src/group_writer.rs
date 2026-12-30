@@ -43,6 +43,7 @@ use crate::throw::Class;
 use crate::top_ref_map::TopRefMap;
 use crate::transaction::Transaction;
 use crate::types::Printable;
+use crate::types::NodeRef;
 
 pub(crate) mod committer;
 pub(crate) mod windows;
@@ -278,10 +279,8 @@ impl<'a> GroupWriter<'a> {
         let top = self.top();
         // SAFETY: the group outlives this.
         list.set_parent(unsafe { top.place(ndx) });
-        let list_ref = top.get_ref(ndx);
-        if list_ref != 0 {
-            // SAFETY: the group has the ref of a node there.
-            unsafe { list.init_from_ref(list_ref) };
+        if let Some(list_ref) = top.node_at(ndx) {
+            list.init_from_ref(list_ref);
             return true;
         }
         list.create(L::NodeHeader_type_Normal, false, len(), 0); // Throws
@@ -428,8 +427,7 @@ impl<'a> GroupWriter<'a> {
             top.set(EVACUATION_NDX, array.node_ref() as i64); // Throws
             return;
         }
-        // SAFETY: the group has the ref of an array there.
-        unsafe { array.init_from_ref(state as usize) };
+        array.init_from_ref(top.child_at(EVACUATION_NDX));
         self.evacuation_limit.set(array.get(0) as usize);
         let backoff = array.get(1);
         self.backoff.set(backoff);
@@ -480,14 +478,12 @@ impl GroupWriter<'_> {
         let FreeList { positions, lengths, versions, .. } = list;
         if !list.is_initialized.replace(true) && list.top_ref != 0 {
             let top = self.new_array();
-            // SAFETY: the version can still be read, so these are the refs of its arrays.
-            unsafe {
-                top.init_from_ref(list.top_ref);
-                if top.len() > FREE_VERSION_NDX {
-                    positions.init_from_ref(top.get_ref(FREE_POS_NDX));
-                    lengths.init_from_ref(top.get_ref(FREE_SIZE_NDX));
-                    versions.init_from_ref(top.get_ref(FREE_VERSION_NDX));
-                }
+            // SAFETY: the version can still be read, so this is the ref of its top array.
+            top.init_from_ref(unsafe { NodeRef::new(list.top_ref) });
+            if top.len() > FREE_VERSION_NDX {
+                positions.init_from_ref(top.child_at(FREE_POS_NDX));
+                lengths.init_from_ref(top.child_at(FREE_SIZE_NDX));
+                versions.init_from_ref(top.child_at(FREE_VERSION_NDX));
             }
         }
         if !positions.is_attached() {
@@ -838,19 +834,16 @@ impl GroupWriter<'_> {
         let alloc = self.alloc;
         let group = self.group.group();
         let top = group.top();
-        // SAFETY: the group has valid nodes.
-        unsafe {
-            let names_ref = group.table_names().write(self, true); // Throws
-            let tables_ref = group.tables().write(self, true); // Throws
-            top.set(L::Group_s_table_name_ndx, names_ref as i64); // Throws
-            top.set(L::Group_s_table_refs_ndx, tables_ref as i64); // Throws
-            if let Some(history_ref) = top.try_get(HISTORY_NDX).filter(|r#ref| *r#ref != 0) {
-                let history_ref = write_ref(history_ref as usize, top.allocator(), self, true); // Throws
-                top.set(HISTORY_NDX, history_ref as i64); // Throws
-            }
-            if top.len() > EVACUATION_NDX {
-                self.write_evacuation_state(); // Throws
-            }
+        let names_ref = group.table_names().write(self, true); // Throws
+        let tables_ref = group.tables().write(self, true); // Throws
+        top.set(L::Group_s_table_name_ndx, names_ref as i64); // Throws
+        top.set(L::Group_s_table_refs_ndx, tables_ref as i64); // Throws
+        if let Some(history_ref) = crate::group::Group::history_ref_in(top) {
+            let history_ref = write_ref(history_ref, top.allocator(), self, true); // Throws
+            top.set(HISTORY_NDX, history_ref as i64); // Throws
+        }
+        if top.len() > EVACUATION_NDX {
+            self.write_evacuation_state(); // Throws
         }
 
         if self.any_new_unreachables.get() {
@@ -904,14 +897,12 @@ impl GroupWriter<'_> {
     /// Writes how far the move of data is, or removes that if there is none.
     fn write_evacuation_state(&self) {
         let top = self.top();
-        let state_ref = top.get_ref(EVACUATION_NDX);
         if self.evacuation_limit.get() == 0 && self.backoff.get() == 0 {
             self.clear_evacuation_state(); // Throws
             return;
         }
         let state = self.new_array();
-        // SAFETY: the group has the ref of an array there.
-        unsafe { state.init_from_ref(state_ref) };
+        state.init_from_ref(top.child_at(EVACUATION_NDX));
         state.truncate(2); // Throws
         state.set(0, self.evacuation_limit.get() as i64); // Throws
         if self.backoff.get() == 0 && self.evacuation_progress.len() == 0 {
@@ -927,8 +918,7 @@ impl GroupWriter<'_> {
     /// Frees the array with the state of the evacuation, if there is one.
     fn clear_evacuation_state(&self) {
         let top = self.top();
-        let state_ref = top.get_ref(EVACUATION_NDX);
-        if state_ref != 0 {
+        if let Some(state_ref) = top.node_at(EVACUATION_NDX) {
             // SAFETY: only the group has this node, and that forgets it.
             unsafe { destroy_ref(state_ref, self.alloc.alloc_ref()) };
             top.set(EVACUATION_NDX, 0); // Throws

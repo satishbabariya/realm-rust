@@ -16,6 +16,7 @@ use crate::collection_parent::elem::BinE;
 use crate::error_codes::code;
 use crate::libstdcxx::StdString;
 use crate::types::Printable;
+use crate::types::NodeRef;
 
 const TABLE_NAMES_NDX: usize = L::Group_s_table_name_ndx;
 const TABLE_REFS_NDX: usize = L::Group_s_table_refs_ndx;
@@ -41,12 +42,8 @@ fn with_child<R>(top: &ArrayCell, ndx: usize, f: impl FnOnce(&ArrayCell) -> R) -
     if !top.is_attached() || top.len() <= ndx {
         return None;
     }
-    // SAFETY: the top array has the ref of a node in its allocator.
-    let child = unsafe {
-        let child = LocalArray::new(top.allocator());
-        child.init_from_ref(top.get_ref(ndx));
-        child
-    };
+    let child = LocalArray::new(top.allocator());
+    child.init_from_ref(top.child_at(ndx));
     Some(f(&child))
 }
 
@@ -153,12 +150,12 @@ impl HistoryVersion {
 
 impl Group {
     /// `get_history_ref(top)`: the ref of the history in the top array of a group, or 0.
-    pub(crate) fn history_ref_in(top: &ArrayCell) -> usize {
-        if top.is_attached() && top.len() > HISTORY_TYPE_NDX { top.get_ref(HISTORY_NDX) } else { 0 }
+    pub(crate) fn history_ref_in(top: &ArrayCell) -> Option<NodeRef> {
+        if top.is_attached() && top.len() > HISTORY_TYPE_NDX { top.node_at(HISTORY_NDX) } else { None }
     }
 
     /// The ref of the history of this group, or 0.
-    pub(crate) fn history_ref(&self) -> usize {
+    pub(crate) fn history_ref(&self) -> Option<NodeRef> {
         Self::history_ref_in(&self.top)
     }
 

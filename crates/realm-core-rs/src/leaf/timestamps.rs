@@ -9,6 +9,7 @@ use super::ints::NullableInts;
 use crate::array::Array;
 use crate::abi::layout as L;
 use crate::types::Timestamp;
+use crate::types::NodeRef;
 
 const SECONDS: usize = 0;
 const NANOSECONDS: usize = 1;
@@ -106,17 +107,15 @@ impl Timestamps {
     }
 }
 
-// SAFETY: the node has the refs of the two others.
-unsafe impl Accessor for Timestamps {
+impl Accessor for Timestamps {
     fn root(&self) -> &Array {
         &self.root
     }
     fn root_mut(&mut self) -> &mut Array {
         &mut self.root
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.root.init_from_ref(r#ref) };
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.root.init_from_ref(r#ref);
         attach(&mut self.seconds, &self.root, SECONDS);
         attach(&mut self.nanoseconds, &self.root, NANOSECONDS);
     }

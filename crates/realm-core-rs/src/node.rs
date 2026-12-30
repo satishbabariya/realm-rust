@@ -20,7 +20,7 @@ use core::slice;
 use crate::abi::layout as L;
 use crate::alloc::AllocRef;
 use crate::format::{Header, HEADER_SIZE};
-use crate::types::MemRef;
+use crate::types::{MemRef, NodeRef};
 
 /// `(is_inner_bptree_node, has_refs)` for a `NodeHeader::Type`.
 pub(crate) const fn type_flags(r#type: i32) -> (bool, bool) {
@@ -38,8 +38,8 @@ pub(crate) fn new_node<'a>(alloc: AllocRef, mut header: Header, byte_size: usize
     let mem = alloc.alloc(byte_size); // Throws
     // SAFETY: the new node has this many bytes, and nothing else refers to it. A header is bytes, so it has no alignment.
     unsafe {
-        mem.addr.cast::<Header>().write(header);
-        (mem, slice::from_raw_parts_mut(mem.addr.add(HEADER_SIZE), byte_size - HEADER_SIZE))
+        mem.addr().cast::<Header>().write(header);
+        (mem, slice::from_raw_parts_mut(mem.addr().add(HEADER_SIZE), byte_size - HEADER_SIZE))
     }
 }
 
@@ -71,6 +71,11 @@ pub(crate) trait ArrayParent {
     fn child_ref(&self, ndx: usize) -> usize;
     /// The child `ndx` is at `ref` now.
     fn update_child_ref(&self, ndx: usize, r#ref: usize);
+    /// This, if it is a group.
+    #[cfg(not(test))]
+    fn as_group(&self) -> Option<&crate::group::Group> {
+        None
+    }
 }
 
 /// Where the ref of a node is, if it has a parent.
@@ -93,12 +98,14 @@ impl Place {
         Place { parent: Some(parent), ndx }
     }
 
-    pub(crate) fn parent(self) -> Option<NonNull<dyn ArrayParent>> {
-        self.parent
-    }
-
     pub(crate) fn ndx(self) -> usize {
         self.ndx
+    }
+
+    /// The parent, if it is a group.
+    #[cfg(not(test))]
+    fn group(&self) -> Option<&crate::group::Group> {
+        self.get()?.as_group()
     }
 
     fn get(&self) -> Option<&dyn ArrayParent> {
@@ -109,6 +116,12 @@ impl Place {
     /// The ref there. There must be a parent.
     pub(crate) fn child_ref(self) -> usize {
         self.get().expect("the node has a parent").child_ref(self.ndx)
+    }
+
+    /// The node whose ref is there, or `None` if there is none.
+    pub(crate) fn child(self) -> Option<NodeRef> {
+        // SAFETY: this is what `new` asks for.
+        unsafe { NodeRef::if_ref(self.child_ref()) }
     }
 
     /// Whether there was a parent to tell.
@@ -169,7 +182,8 @@ impl Node {
 
     /// `get_mem()`
     pub(crate) fn mem(&self) -> MemRef {
-        MemRef { addr: self.addr().as_ptr().cast(), r#ref: self.r#ref }
+        // SAFETY: the accessor is attached to this node.
+        unsafe { MemRef::new(self.addr().as_ptr().cast(), self.r#ref) }
     }
 
     #[inline]
@@ -225,13 +239,10 @@ impl Node {
     }
 
     /// `init_from_mem(mem)`
-    ///
-    /// # Safety
-    /// `mem` must be a node in the allocator of this.
     #[inline]
-    pub(crate) unsafe fn attach(&mut self, mem: MemRef) {
-        self.addr = NonNull::new(mem.addr.cast());
-        self.r#ref = mem.r#ref;
+    pub(crate) fn attach(&mut self, mem: MemRef) {
+        self.addr = NonNull::new(mem.addr().cast());
+        self.r#ref = mem.node_ref();
         self.len = self.header().size();
     }
 
@@ -270,8 +281,8 @@ impl Node {
         let mem = self.alloc.alloc(new_size); // Throws
         // SAFETY: the new node is larger than what is copied to it, and starts with a header then.
         unsafe {
-            mem.addr.copy_from_nonoverlapping(old.addr, array_size);
-            (*mem.addr.cast::<Header>()).set_capacity(new_size);
+            mem.addr().copy_from_nonoverlapping(old.addr(), array_size);
+            (*mem.addr().cast::<Header>()).set_capacity(new_size);
         }
         self.moved_to(mem); // Throws
         // SAFETY: neither this nor the parent refers to the old node any more.
@@ -280,8 +291,8 @@ impl Node {
 
     /// The node is at `mem` now, with the same elements.
     fn moved_to(&mut self, mem: MemRef) {
-        self.addr = NonNull::new(mem.addr.cast());
-        self.r#ref = mem.r#ref;
+        self.addr = NonNull::new(mem.addr().cast());
+        self.r#ref = mem.node_ref();
         self.update_parent(); // Throws
     }
 
@@ -301,7 +312,7 @@ impl Node {
             // SAFETY: the node has this capacity, and this has the address of the new one before it is used again.
             let mem = unsafe {
                 let mem = self.alloc.realloc(self.mem(), capacity, new_capacity); // Throws
-                (*mem.addr.cast::<Header>()).set_capacity(new_capacity);
+                (*mem.addr().cast::<Header>()).set_capacity(new_capacity);
                 mem
             };
             self.moved_to(mem); // Throws
@@ -321,6 +332,12 @@ impl Node {
             unsafe { self.alloc.free(self.mem()) }
             self.detach();
         }
+    }
+
+    /// The parent, if it is a group.
+    #[cfg(not(test))]
+    pub(crate) fn parent_group(&self) -> Option<&crate::group::Group> {
+        self.place.group()
     }
 
     /// Where the ref of this node is.

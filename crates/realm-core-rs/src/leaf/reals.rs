@@ -6,6 +6,7 @@ use core::ops::Range;
 
 use super::child::Accessor;
 use crate::array::Array;
+use crate::types::NodeRef;
 
 /// `f32` or `f64`.
 pub(crate) trait Real: Copy + PartialEq {
@@ -119,15 +120,14 @@ impl<T: Real> Reals<T> {
 }
 
 // SAFETY: this is what the array asks for.
-unsafe impl<T> Accessor for Reals<T> {
+impl<T> Accessor for Reals<T> {
     fn root(&self) -> &Array {
         &self.0
     }
     fn root_mut(&mut self) -> &mut Array {
         &mut self.0
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.0.init_from_ref(r#ref) }
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.0.init_from_ref(r#ref)
     }
 }

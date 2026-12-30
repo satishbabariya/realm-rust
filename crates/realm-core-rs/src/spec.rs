@@ -22,7 +22,7 @@
 use crate::alloc::AllocRef;
 use core::ffi::CStr;
 
-use crate::array::{create_static, destroy_deep_ref, Array, ArrayCell, LocalArray, MemRef, Place};
+use crate::array::{create_static, Array, ArrayCell, LocalArray, MemRef, Place};
 use crate::abi::layout as L;
 use crate::leaf::child::Accessor;
 use crate::leaf::short_texts::ShortTexts;
@@ -151,7 +151,7 @@ pub fn spec_detach(this: &mut Spec) {
 
 /// `static MemRef Spec::create_empty_spec(Allocator&)`
 pub(crate) fn create_empty_spec(alloc: AllocRef) -> MemRef {
-    let empty = |wtype| create_static(L::NodeHeader_type_Normal, false, wtype, 0, 0, alloc).r#ref as i64; // Throws
+    let empty = |wtype| create_static(L::NodeHeader_type_Normal, false, wtype, 0, 0, alloc).node_ref() as i64; // Throws
     let top = LocalArray::new(alloc);
     top.create(L::NodeHeader_type_HasRefs, false, 0, 0); // Throws
     top.push(empty(L::NodeHeader_wtype_Bits)); // types
@@ -222,8 +222,7 @@ pub fn is_string_enum_type(this: &Spec, column_ndx: usize) -> bool {
 pub fn erase_column(this: &mut Spec, column_ndx: usize) {
     if !this.is_backlink(column_ndx) {
         if is_string_enum_type(this, column_ndx) {
-            // SAFETY: the ref is valid, and is removed.
-            unsafe { destroy_deep_ref(this.enumkeys.get_ref(column_ndx), this.top.allocator()) };
+            drop(this.enumkeys.disown(column_ndx));
             this.enumkeys.set(column_ndx, 0); // Throws
         }
 

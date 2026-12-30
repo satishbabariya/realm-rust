@@ -235,12 +235,9 @@ impl Replication {
     }
 
     /// `prepare_commit(orig_version)`: adds the changes to the history. Returns the new version.
-    ///
-    /// # Safety
     /// The group of the history must be in a write transaction, and be at this version.
-    pub(crate) unsafe fn prepare_commit(&self, orig_version: u64) -> u64 {
-        // SAFETY: same contract.
-        unsafe { self.history.add_changeset(self.log.borrow().as_bytes(), orig_version) } // Throws
+    pub(crate) fn prepare_commit(&self, orig_version: u64) -> u64 {
+        self.history.add_changeset(self.log.borrow().as_bytes(), orig_version) // Throws
     }
 
     /// Sets the logger, when the database is opened.

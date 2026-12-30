@@ -8,6 +8,8 @@ use super::big_blobs::BigBlobs;
 use super::child::Accessor;
 use super::small_blobs::SmallBlobs;
 use crate::array::{Array, NodeView};
+use crate::array::header_of;
+use crate::types::NodeRef;
 
 /// The length up to which a value can be in a [`SmallBlobs`]. The leaf changes to [`BigBlobs`] when it gets a longer one, and
 /// never back.
@@ -116,30 +118,26 @@ impl Binaries {
     }
 }
 
-// SAFETY: the context flag says what the node is.
-unsafe impl Accessor for Binaries {
+impl Accessor for Binaries {
     fn root(&self) -> &Array {
         both!(self, blobs => blobs.root())
     }
     fn root_mut(&mut self) -> &mut Array {
         both!(self, blobs => blobs.root_mut())
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
         let (old, parent) = (self.root(), self.root().parent());
-        // SAFETY: same contract. The parent stays the same.
-        unsafe {
-            let is_big = NodeView::new(r#ref, old.allocator()).header.context_flag();
-            if is_big != matches!(self, Binaries::Big(_)) {
-                let new = if is_big {
-                    Binaries::Big(BigBlobs::beside(old, false))
-                } else {
-                    Binaries::Small(SmallBlobs::beside(old, false))
-                };
-                drop(mem::replace(self, new));
-                self.root_mut().set_parent(parent);
-            }
-            both!(self, blobs => blobs.init_from_ref(r#ref))
+        let is_big = header_of(r#ref, old.allocator()).context_flag();
+        if is_big != matches!(self, Binaries::Big(_)) {
+            let new = if is_big {
+                Binaries::Big(BigBlobs::beside(old, false))
+            } else {
+                Binaries::Small(SmallBlobs::beside(old, false))
+            };
+            drop(mem::replace(self, new));
+            self.root_mut().set_parent(parent);
         }
+        both!(self, blobs => blobs.init_from_ref(r#ref))
     }
 }
 

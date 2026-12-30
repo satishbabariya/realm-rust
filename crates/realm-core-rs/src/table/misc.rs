@@ -49,7 +49,7 @@ pub(crate) fn create_empty_table(alloc: AllocRef, key: u32) -> usize {
         let guard = DestroyDeepGuard::new(&top);
         top.create(L::NodeHeader_type_HasRefs, false, 0, 0); // Throws
 
-        let push_node = |mem: MemRef| OwnedNode::new(mem.r#ref, alloc).push_to(&top); // Throws
+        let push_node = |mem: MemRef| OwnedNode::new(mem.node(), alloc).push_to(&top); // Throws
         let empty = |r#type| create_static(r#type, false, L::NodeHeader_wtype_Bits, 0, 0, alloc); // Throws
         let push_tagged = |value: u64| top.push(((value << 1) | 1) as i64); // Throws
 

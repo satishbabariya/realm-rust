@@ -3,6 +3,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use std::sync::Arc;
 use core::cell::LazyCell;
 use core::ffi::{c_char, CStr};
 use core::mem::MaybeUninit;
@@ -24,7 +25,6 @@ use crate::object_store::thread_safe_reference::ResultsReference;
 use crate::parser::driver::{table_query, Arguments, QueryArg};
 use crate::parser::keypath_mapping::KeyPathMapping;
 use crate::query::q::Query;
-use crate::query::query_box::SharedOrdering;
 use crate::sort_descriptor::DescriptorOrdering;
 use crate::table_view::TableView;
 use crate::throw::{throw, throw_foreign, Class};
@@ -119,12 +119,12 @@ unsafe fn parse_for(
     // SAFETY: same contract.
     let mut query = unsafe { parse_and_apply_query(realm, table, query_string, num_args, args) }; // Throws
     let combined = existing.and(&query); // Throws
-    let ordering = SharedOrdering::new(DescriptorOrdering::new());
+    let ordering = Arc::new(DescriptorOrdering::new());
     append_parsed_ordering(&mut query, &ordering);
     Some(new_query_handle(combined, Some(ordering), realm.downgrade()))
 }
 
-fn new_query_handle(query: Query, ordering: Option<SharedOrdering>, realm: WeakRealmRef) -> Box<QueryHandle> {
+fn new_query_handle(query: Query, ordering: Option<Arc<DescriptorOrdering>>, realm: WeakRealmRef) -> Box<QueryHandle> {
     Handle::new(QueryContent::new(query, ordering, realm))
 }
 
@@ -207,7 +207,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_query_append_query(
         // SAFETY: same contract.
         let mut query = unsafe { parse_and_apply_query(&realm, table, query_string, num_args, args) }; // Throws
         let combined = existing_query.query().clone().and(&query); // Throws
-        let ordering = SharedOrdering::new(existing_query.with_ordering(DescriptorOrdering::clone));
+        let ordering = Arc::new(existing_query.with_ordering(DescriptorOrdering::clone));
         append_parsed_ordering(&mut query, &ordering);
         Some(new_query_handle(combined, Some(ordering), realm.downgrade()))
     })
@@ -296,7 +296,7 @@ pub(crate) extern "C-unwind" fn realm_query_find_first(
 ) -> bool {
     wrap_err(|| {
         if let Some(ordering) = query.ordering.as_ref().filter(|ordering| !ordering.is_empty()) {
-            query.query_mut().ordering = Some(SharedOrdering::new(DescriptorOrdering::clone(ordering)));
+            query.query_mut().ordering = Some(Arc::new(DescriptorOrdering::clone(ordering)));
         }
         let query = query.query();
         let key = query.find(); // Throws

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::collection::base::{CollectionBase, CollectionParent, CollectionPtr, CollectionType, ListBase, SetBase, UpdateStatus};
+use crate::types::NodeRef;
 use crate::collection_parent::{new_collection, new_list, new_set_base};
 use crate::dictionary::{string_bytes, Dictionary};
 use crate::libstdcxx::LocalVec;
@@ -107,8 +108,7 @@ impl Obj {
 
     /// Runs `f` with `get_dictionary(col)`, which updates the object first.
     fn with_dictionary<R>(&self, col: i64, f: impl FnOnce(&Dictionary) -> R) -> R {
-        // SAFETY: this is an object. The dictionary throws if the column is another one.
-        unsafe { Dictionary::with_updated_owner(self, col, f) } // Throws
+        Dictionary::with_updated_owner(self, col, f) // Throws
     }
 }
 
@@ -173,7 +173,7 @@ impl CollectionParent for Obj {
 
     fn update_content_version(&self) {}
 
-    fn collection_ref(&self, index: u64, collection_type: CollectionType) -> usize {
+    fn collection_ref(&self, index: u64, collection_type: CollectionType) -> Option<NodeRef> {
         self.collection_ref(index, collection_type) // Throws
     }
 
@@ -181,8 +181,7 @@ impl CollectionParent for Obj {
         self.has_collection(index, collection_type) // Throws
     }
 
-    fn set_collection_ref(&self, index: u64, r#ref: usize, collection_type: CollectionType) {
-        // SAFETY: as above, and the ref is 0 or that of such a collection.
-        unsafe { self.set_collection_ref(index, r#ref, collection_type) } // Throws
+    fn set_collection_ref(&self, index: u64, root: Option<NodeRef>, collection_type: CollectionType) {
+        self.set_collection_ref(index, root, collection_type) // Throws
     }
 }

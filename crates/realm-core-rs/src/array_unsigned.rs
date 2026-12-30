@@ -20,6 +20,7 @@ use crate::abi::layout as L;
 use crate::alloc::AllocRef;
 use crate::node::{create_node, Node, Place};
 use crate::unsigned_ints as ints;
+use crate::types::{MemRef, NodeRef};
 
 /// The accessor of a node with unsigned integers. The methods panic if it is not
 /// attached or an index is out of range.
@@ -63,12 +64,12 @@ impl ArrayUnsigned {
     }
 
     /// Attaches the array to the node `ref`.
-    ///
-    /// # Safety
-    /// `ref` must be that of a node of this class in the allocator of the array.
-    pub(crate) unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.node.attach(self.node.allocator().node(r#ref)) };
+    pub(crate) fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.init_from_mem(self.node.allocator().node(r#ref))
+    }
+
+    fn init_from_mem(&mut self, mem: MemRef) {
+        self.node.attach(mem);
         self.width = self.node.header().width() as u8;
     }
 
@@ -152,8 +153,7 @@ impl ArrayUnsigned {
     pub(crate) fn create(&mut self, len: usize, max: u64) {
         let width = ints::bit_width(max).into();
         let mem = create_node(self.node.allocator(), L::NodeHeader_wtype_Bits, width, len); // Throws
-        // SAFETY: this is a new node.
-        unsafe { self.init_from_ref(mem.r#ref) }
+        self.init_from_mem(mem)
     }
 
     /// `add(value)`

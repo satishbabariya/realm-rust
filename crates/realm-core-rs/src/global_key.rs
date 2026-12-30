@@ -61,9 +61,7 @@ impl GlobalKey {
 
 /// The first 16 bytes of the SHA-1 digest.
 fn hashed(bytes: &[u8]) -> GlobalKey {
-    let mut digest = [0; 20];
-    // SAFETY: `digest` has room for a SHA-1 digest.
-    unsafe { sha1(bytes.as_ptr(), bytes.len(), digest.as_mut_ptr()) }; // Throws
+    let digest = sha1(bytes); // Throws
     let (words, _) = digest.as_chunks();
     GlobalKey { lo: u64::from_le_bytes(words[0]), hi: u64::from_le_bytes(words[1]) }
 }

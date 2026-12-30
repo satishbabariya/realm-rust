@@ -7,8 +7,6 @@ use crate::throw::{throw_format, throw_runtime_error, Class as ErrorClass};
 use crate::to_string::format;
 use crate::types::Printable;
 
-/// `type_Geospatial`
-pub(crate) const TYPE_GEOSPATIAL: i32 = 22;
 
 /// `GeoWithinCompare`: whether the points that links lead to are in a region.
 pub(crate) struct GeoWithinCompare {

@@ -24,6 +24,7 @@ use crate::abi::layout as L;
 use crate::mixed::{compare, data_types_are_comparable};
 use crate::types::data_type as ty;
 use crate::types::Mixed;
+use crate::types::NodeRef;
 
 const WORDS: usize = 0;
 const INTS: usize = 1;
@@ -254,7 +255,11 @@ impl MixedValues {
                 let is_null = table as u32 == NULL_TABLE_KEY || key == NULL_OBJ_KEY;
                 if is_null { Mixed::NULL } else { value(key, u64::from(table as u32)) }
             }
-            _ if word.slot() == REFS => value(self.refs().get(ndx), 0),
+            ty::LIST | ty::SET | ty::DICTIONARY => {
+                // SAFETY: the array has refs of nodes.
+                let root = (word.slot() == REFS).then(|| unsafe { NodeRef::if_ref(self.refs().get(ndx) as usize) });
+                Mixed::collection(data_type, root.flatten())
+            }
             _ => Mixed::NULL,
         }
     }
@@ -505,17 +510,15 @@ impl MixedValues {
     }
 }
 
-// SAFETY: the node has the refs of the slots, which are attached when they are used.
-unsafe impl Accessor for MixedValues {
+impl Accessor for MixedValues {
     fn root(&self) -> &Array {
         &self.root
     }
     fn root_mut(&mut self) -> &mut Array {
         &mut self.root
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.root.init_from_ref(r#ref) };
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.root.init_from_ref(r#ref);
         attach(&mut self.words, &self.root, WORDS);
         self.ints = OnceCell::new();
         self.pairs = OnceCell::new();

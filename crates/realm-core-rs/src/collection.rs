@@ -18,6 +18,7 @@ use crate::btree::BTree;
 use crate::lst::key::KeyE;
 use crate::table::objects::get_class_name;
 use crate::types::Printable;
+use crate::types::NodeRef;
 use base::CollectionBase;
 use unresolved::is_unresolved;
 
@@ -52,15 +53,9 @@ pub(crate) fn check_for_last_unresolved(keys: &BTree<KeyE>) {
 }
 
 /// `size_t _impl::get_collection_size_from_ref(ref_type, Allocator&)`
-///
-/// # Safety
-/// The ref must be 0 or that of a collection in this allocator.
-pub unsafe fn get_collection_size_from_ref(r#ref: usize, alloc: AllocRef) -> usize {
-    if r#ref == 0 {
-        return 0;
-    }
-    // SAFETY: same contract. Nothing changes the nodes here.
-    collection_size(unsafe { NodeView::new(r#ref, alloc) })
+pub(crate) fn get_collection_size_from_ref(r#ref: Option<NodeRef>, alloc: AllocRef) -> usize {
+    // SAFETY: nothing changes the nodes here.
+    r#ref.map_or(0, |r#ref| collection_size(unsafe { NodeView::new(r#ref, alloc) }))
 }
 
 fn collection_size(node: NodeView<'_>) -> usize {

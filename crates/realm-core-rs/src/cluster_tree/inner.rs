@@ -13,6 +13,7 @@ use crate::error_codes::code;
 use crate::libstdcxx::StdVec;
 use crate::obj::{CascadeState, State, NULL_KEY};
 use crate::throw::{throw, Class};
+use crate::types::NodeRef;
 
 /// The slot of the ref of the array with the first key of each child, or 0 in the compact form.
 const KEYS: usize = 0;
@@ -64,13 +65,9 @@ impl Inner {
     }
 
     /// An accessor without a parent for the node at `mem`.
-    ///
-    /// # Safety
-    /// `mem` must be an inner node of a tree of this owner.
-    pub(super) unsafe fn at(owner: Owner, offset: u64, mem: MemRef) -> Self {
+    pub(super) fn at(owner: Owner, offset: u64, mem: MemRef) -> Self {
         let this = Self::new(owner, offset);
-        // SAFETY: same contract.
-        unsafe { this.array.init_from_mem(mem) };
+        this.array.init_from_mem(mem);
         this.attach_keys();
         this.set_depth(this.stored_depth());
         this
@@ -78,10 +75,8 @@ impl Inner {
 
     /// Attaches the keys to what the node has, if there are any.
     fn attach_keys(&self) {
-        let keys = self.array.get_ref(KEYS);
-        if keys != 0 {
-            // SAFETY: the slot has 0 or the ref of the keys.
-            unsafe { self.attach_keys_at(keys) }
+        if let Some(keys) = self.array.node_at(KEYS) {
+            self.attach_keys_at(keys);
         }
     }
 
@@ -164,15 +159,13 @@ impl Inner {
         self.find_child(key).unwrap_or_else(|| throw_key_not_found(b"Child not found in recurse"))
     }
 
-    fn child_ref(&self, ndx: usize) -> usize {
-        self.array.get_ref(ndx + FIRST_CHILD)
+    fn child_ref(&self, ndx: usize) -> NodeRef {
+        self.array.child_at(ndx + FIRST_CHILD)
     }
 
     /// Where the child at `ndx` is.
     fn child_mem(&self, ndx: usize) -> MemRef {
-        let r#ref = self.child_ref(ndx);
-        // SAFETY: the slot has the ref of a node.
-        unsafe { self.array.allocator().node(r#ref) }
+        self.array.allocator().node(self.child_ref(ndx))
     }
 
     /// The number of objects below the child at `ndx`.
@@ -188,8 +181,7 @@ impl Inner {
 
     /// An accessor for the child at `ndx`, which is only read.
     fn read_child(&self, ndx: usize, offset: u64) -> Child<'_> {
-        // SAFETY: the slot has a node of the tree.
-        Child::new(self, unsafe { Node::at(self.owner(), offset, self.child_mem(ndx)) })
+        Child::new(self, Node::at(self.owner(), offset, self.child_mem(ndx)))
     }
 
     /// An accessor for the child at `ndx`, which gives this node the new ref after a change.
@@ -207,8 +199,7 @@ impl Inner {
 
     /// The first child, which this node does not have any more.
     pub(super) fn take_first_child(&self) -> Node {
-        // SAFETY: the slot has a node of the tree.
-        let child = unsafe { Node::at(self.owner(), 0, self.child_mem(0)) };
+        let child = Node::at(self.owner(), 0, self.child_mem(0));
         self.array.set(FIRST_CHILD, 0); // Throws
         child
     }
@@ -311,7 +302,7 @@ impl Inner {
     /// `move(ndx, new_node, key_adj)`: as [`Node::move_to`].
     pub(super) fn move_to(&self, ndx: usize, new_node: &Inner, key_adj: i64) {
         for ndx in ndx..self.len() {
-            new_node.array.push(self.child_ref(ndx) as i64); // Throws
+            new_node.array.push(self.child_ref(ndx).get() as i64); // Throws
         }
         if let Some(keys) = self.keys() {
             new_node.change_keys(|new_keys| {
@@ -427,8 +418,7 @@ impl Inner {
             let offset = self.child_offset(ndx);
             let key = key.saturating_sub(offset);
             let key_offset = key_offset.wrapping_add(offset);
-            // SAFETY: this is a node of the tree.
-            match unsafe { Node::at(self.owner(), key_offset, self.child_mem(ndx)) } {
+            match Node::at(self.owner(), key_offset, self.child_mem(ndx)) {
                 Node::Inner(child) => child.get_leaf(key, key_offset),
                 Node::Leaf(leaf) => {
                     let ndx = leaf.lower_bound_key(key);

@@ -116,8 +116,7 @@ impl Query {
         } else {
             // Throws
             clusters.traverse(|cluster| {
-                // SAFETY: nothing changes the cluster during the run.
-                unsafe { conditions.set_cluster(cluster) }; // Throws
+                conditions.set_cluster(cluster); // Throws
                 state.set_cluster(cluster); // Throws
                 conditions.aggregate(cluster, state); // Throws
                 if state.is_full() { Step::Stop } else { Step::Next }
@@ -188,8 +187,7 @@ impl Query {
                 let mut key = NULL_KEY;
                 // Throws
                 clusters.traverse(|cluster| {
-                    // SAFETY: nothing changes the cluster during the run.
-                    unsafe { conditions.set_cluster(cluster) }; // Throws
+                    conditions.set_cluster(cluster); // Throws
                     let Some(row) = conditions.find_first(cluster, 0..cluster.len()) else { return Step::Next };
                     key = cluster.key(row);
                     Step::Stop

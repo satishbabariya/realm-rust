@@ -4,6 +4,7 @@ use crate::alloc::AllocRef;
 use super::child::Accessor;
 use crate::array::Array;
 use crate::types::ObjLink;
+use crate::types::NodeRef;
 
 /// Two integers for each link: the key of the table and that of the object, plus one. So the null link has zeros.
 pub(crate) struct TypedLinks(Array);
@@ -63,16 +64,14 @@ impl TypedLinks {
     }
 }
 
-// SAFETY: these are the functions of the array.
-unsafe impl Accessor for TypedLinks {
+impl Accessor for TypedLinks {
     fn root(&self) -> &Array {
         &self.0
     }
     fn root_mut(&mut self) -> &mut Array {
         &mut self.0
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.0.init_from_ref(r#ref) }
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.0.init_from_ref(r#ref)
     }
 }

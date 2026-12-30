@@ -108,9 +108,8 @@ pub(crate) trait Condition: Any {
 
     /// `cluster_changed()`
     ///
-    /// # Safety
     /// The cluster must be of the table, and not change until this gets another one or the last call that looks at rows.
-    unsafe fn set_cluster(&mut self, base: &Base, cluster: &Cluster);
+    fn set_cluster(&mut self, base: &Base, cluster: &Cluster);
 
     /// `find_first_local(rows)`: the first of these rows of the cluster that matches.
     fn find_first(&mut self, base: &Base, cluster: &Cluster, rows: Range<usize>) -> Option<usize>;
@@ -249,13 +248,9 @@ impl All {
     }
 
     /// `set_cluster(cluster)`
-    ///
-    /// # Safety
-    /// As for [`Condition::set_cluster`].
-    pub(crate) unsafe fn set_cluster(&mut self, cluster: &Cluster) {
+    pub(crate) fn set_cluster(&mut self, cluster: &Cluster) {
         for node in self.nodes.iter_mut().rev() {
-            // SAFETY: same contract.
-            unsafe { node.condition.set_cluster(&node.base, cluster) }; // Throws
+            node.condition.set_cluster(&node.base, cluster); // Throws
         }
     }
 
@@ -288,8 +283,7 @@ impl All {
         let table = object.table_ref();
         let table = table.table(); // Throws
         let (mem, row) = object.place();
-        // SAFETY: this is the cluster of the object, which does not change here.
-        let cluster = unsafe {
+        let cluster = {
             let cluster = Cluster::with_object(table.clusters.owner(), mem, row, object.key);
             self.set_cluster(&cluster); // Throws
             cluster

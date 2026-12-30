@@ -18,9 +18,8 @@ pub(crate) struct BinaryIterator<'a> {
 impl<'a> BinaryIterator<'a> {
     pub(crate) const EMPTY: Self = BinaryIterator { element: None, start: 0 };
 
-    /// # Safety
-    /// `column` must have more than `ndx` elements, and must not change during `'a`.
-    pub(crate) unsafe fn new(column: &'a BTree<BinE>, ndx: usize) -> Self {
+    /// `column` must have more than `ndx` elements, and not change during `'a`.
+    pub(crate) fn new(column: &'a BTree<BinE>, ndx: usize) -> Self {
         BinaryIterator { element: Some((column, ndx)), start: 0 }
     }
 

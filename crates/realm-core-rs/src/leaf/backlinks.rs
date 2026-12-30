@@ -5,6 +5,7 @@ use super::child::Accessor;
 use crate::array::Array;
 use crate::btree::BTree;
 use crate::collection_parent::elem::I64;
+use crate::types::NodeRef;
 
 /// What an element says.
 #[derive(Clone, Copy)]
@@ -55,7 +56,7 @@ impl Backlinks {
         let tree = BTree::new(self.0.allocator());
         if let Links::Many(r#ref) = self.links(ndx) {
             // SAFETY: an element that is not 0 or a key is the ref of a tree of keys.
-            unsafe { tree.init_from_ref(r#ref) }
+            tree.init_from_ref(unsafe { NodeRef::new(r#ref) })
         }
         tree
     }
@@ -154,16 +155,14 @@ impl Backlinks {
     }
 }
 
-// SAFETY: this is what the array asks for. The trees are attached when they are used.
-unsafe impl Accessor for Backlinks {
+impl Accessor for Backlinks {
     fn root(&self) -> &Array {
         &self.0
     }
     fn root_mut(&mut self) -> &mut Array {
         &mut self.0
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.0.init_from_ref(r#ref) }
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.0.init_from_ref(r#ref)
     }
 }

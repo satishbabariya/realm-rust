@@ -7,6 +7,7 @@ use super::child::Accessor;
 use crate::array::{Array, ArrayCell, NodeView};
 use crate::abi::layout as L;
 use crate::short_string::{block_width, decode, encode, widen};
+use crate::types::NodeRef;
 
 /// The width of the array is that of a block in bytes. At width 0, every element is the default.
 pub(crate) struct ShortTexts {
@@ -115,16 +116,14 @@ impl ShortTexts {
     }
 }
 
-// SAFETY: this is what the array asks for.
-unsafe impl Accessor for ShortTexts {
+impl Accessor for ShortTexts {
     fn root(&self) -> &Array {
         &self.array
     }
     fn root_mut(&mut self) -> &mut Array {
         &mut self.array
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.array.init_from_ref(r#ref) }
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.array.init_from_ref(r#ref)
     }
 }

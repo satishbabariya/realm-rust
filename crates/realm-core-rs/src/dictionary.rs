@@ -32,12 +32,13 @@ use crate::error_codes::code;
 use crate::libstdcxx::StdVec;
 use crate::lst::key::KeyE;
 use crate::lst::mixed::{is_collection, typed_link, unresolved_to_null, validate_link};
-use crate::obj::{checked_update_if_needed, CascadeState, Obj, MODE_STRONG};
+use crate::obj::{CascadeState, Obj, MODE_STRONG};
 use crate::table::columns::{get_opposite_table, get_opposite_table_key, remove_recursive};
 use crate::table::objects::{create_linked_object, create_object};
 use crate::table::{Table, COL_TYPE_LINK, COL_TYPE_MIXED};
 use crate::throw::{throw, Class};
 use crate::types::{data_type, Mixed, ObjLink};
+use crate::types::NodeRef;
 
 pub(crate) mod agg;
 pub(crate) mod json;
@@ -105,15 +106,9 @@ impl Nodes {
         }
     }
 
-    /// Attaches the nodes to the dictionary at `ref`.
-    ///
-    /// # Safety
-    /// `ref` must be that of a dictionary with this type of keys in the allocator.
-    unsafe fn init_from_ref(&self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe {
-            self.top.init_from_ref(r#ref);
-        }
+    /// Attaches the nodes to the dictionary at `ref`, which must have this type of keys.
+    fn init_from_ref(&self, r#ref: NodeRef) {
+        self.top.init_from_ref(r#ref);
         match &self.keys {
             Keys::Str(keys) => keys.init_from_parent(),
             Keys::Int(keys) => keys.init_from_parent(),
@@ -300,31 +295,21 @@ impl Dictionary {
         f(&dictionary) // Throws
     }
 
-    /// Runs `f` with `Dictionary(alloc, col_key, ref)`: a dictionary without an owner, for reading.
-    ///
-    /// # Safety
-    /// `ref` must be that of a dictionary in the allocator whose keys are strings.
-    pub(crate) unsafe fn with_ref<R>(alloc: AllocRef, col: i64, r#ref: usize, f: impl FnOnce(&Self) -> R) -> R {
+    /// Runs `f` with `Dictionary(alloc, col_key, ref)`: a dictionary without an owner, for reading. Its keys must be strings.
+    pub(crate) fn with_ref<R>(alloc: AllocRef, col: i64, r#ref: NodeRef, f: impl FnOnce(&Self) -> R) -> R {
         let mut dictionary = Self::from_state(CollectionBaseImpl::new(CollectionType::Dictionary, col), 0);
         dictionary.state.set_owner(&Obj::null(), col);
         dictionary.state.set_allocator(alloc);
         let dictionary = &dictionary;
-        // SAFETY: same contract.
-        unsafe { dictionary.nodes.get_or_init(|| Nodes::new(alloc, data_type::STRING)).init_from_ref(r#ref) };
+        dictionary.nodes.get_or_init(|| Nodes::new(alloc, data_type::STRING)).init_from_ref(r#ref);
         f(dictionary) // Throws
     }
 
     /// Runs `f` with `obj->get_dictionary(col_key)`, which updates the object first.
-    ///
-    /// # Safety
-    /// `owner` must be a constructed `Obj`, and `col` a dictionary column of it.
-    pub(crate) unsafe fn with_updated_owner<R>(owner: *const Obj, col: i64, f: impl FnOnce(&Self) -> R) -> R {
-        // SAFETY: same contract. The update can change the object, so this uses a copy.
-        let owner = unsafe {
-            checked_update_if_needed(owner); // Throws
-            (*owner).clone()
-        };
-        Self::with_owner(&owner, col, f) // Throws
+    /// `col` must be a dictionary column of it.
+    pub(crate) fn with_updated_owner<R>(owner: &Obj, col: i64, f: impl FnOnce(&Self) -> R) -> R {
+        owner.checked_refresh(); // Throws
+        Self::with_owner(owner, col, f) // Throws
     }
 
     /// Runs `f` with `Dictionary(parent, index)`: the dictionary that is an element of `parent`.
@@ -394,7 +379,7 @@ impl Dictionary {
         self.base().update_content_version(); // Throws
         let detach = DetachOnUnwind(self);
         let r#ref = self.base().collection_ref(); // Throws
-        if r#ref == 0 && !allow_create {
+        if r#ref.is_none() && !allow_create {
             return UpdateStatus::Detached;
         }
         let nodes = self.nodes.get_or_init(|| {
@@ -403,9 +388,8 @@ impl Dictionary {
             nodes.top.set_parent(unsafe { self.base().place() });
             nodes
         });
-        if r#ref != 0 {
-            // SAFETY: this is the ref of a dictionary.
-            unsafe { nodes.init_from_ref(r#ref) }
+        if let Some(r#ref) = r#ref {
+            nodes.init_from_ref(r#ref);
         } else {
             nodes.create(); // Throws
         }
@@ -489,8 +473,8 @@ impl Dictionary {
     /// As [`for_each_string_key`](Self::for_each_string_key), for a dictionary that [`with_ref`](Self::with_ref)
     /// attached: it has no owner to update from.
     pub(crate) fn for_each_string_key_attached(&self, mut f: impl FnMut(Mixed)) {
-        // SAFETY: this is the tree of keys. It gets an accessor of its own, so `f` can use the dictionary.
-        let keys = unsafe { BTree::<StrE>::at(self.base().allocator(), self.top().get_ref(TOP_KEYS)) }; // Throws
+        // The tree of keys gets an accessor of its own, so `f` can use the dictionary.
+        let keys = BTree::<StrE>::at(self.base().allocator(), self.top().child_at(TOP_KEYS)); // Throws
         keys.for_each(|key, _| f(StrE::to_mixed(key))); // Throws
     }
 
@@ -765,7 +749,7 @@ impl Dictionary {
         let recurse = self.remove_backlinks(&mut state); // Throws
         self.top().destroy_deep();
         self.detach();
-        self.base().set_collection_ref(0); // Throws
+        self.base().set_collection_ref(None); // Throws
         // C++ does not do this, so that other accessors of the dictionary go on with the freed nodes.
         self.base().bump_content_version(); // Throws
         if recurse {

@@ -1,6 +1,5 @@
 //! `Dictionary::to_json`. Nested collections are printed through a local `DummyParent` that hands out the ref.
 
-use core::ptr::null_mut;
 
 use super::Dictionary;
 use crate::abi::layout as L;
@@ -14,22 +13,21 @@ use crate::to_json::mixed_to_json;
 use crate::printable::Print;
 use crate::to_string::OStream;
 use crate::transact_log::StableIndex;
-use crate::types::{data_type, Mixed, TableRef};
+use crate::types::{data_type, Mixed, NodeRef, TableRef};
 
 /// `DummyParent`: an object without a key, for its table, as the parent of one collection.
 pub(crate) struct DummyParent {
     obj: Obj,
-    r#ref: usize,
+    root: Option<NodeRef>,
 }
 
 impl DummyParent {
-    /// `DummyParent(table, ref)`
+    /// `DummyParent(table, ref)`, for the collection in `value`
     ///
     /// `table` must be null or have an accessor, which may be detached.
-    pub(crate) fn new(table: TableRef, r#ref: usize) -> Self {
-        // SAFETY: nothing reads the object, only its table.
-        let obj = unsafe { Obj::new(table, MemRef { addr: null_mut(), r#ref: 0 }, -1, 0) }; // Throws
-        DummyParent { obj, r#ref }
+    pub(crate) fn new(table: TableRef, value: &Mixed) -> Self {
+        let obj = Obj::new(table, MemRef::NULL, -1, 0); // Throws
+        DummyParent { obj, root: value.root() }
     }
 }
 
@@ -60,13 +58,13 @@ impl CollectionParent for DummyParent {
         0
     }
     fn update_content_version(&self) {}
-    fn collection_ref(&self, _index: u64, _collection_type: CollectionType) -> usize {
-        self.r#ref
+    fn collection_ref(&self, _index: u64, _collection_type: CollectionType) -> Option<NodeRef> {
+        self.root
     }
     fn has_collection(&self, _index: u64, _collection_type: CollectionType) -> bool {
         true
     }
-    fn set_collection_ref(&self, _index: u64, _ref: usize, _collection_type: CollectionType) {}
+    fn set_collection_ref(&self, _index: u64, _root: Option<NodeRef>, _collection_type: CollectionType) {}
 }
 
 /// Writes a link. It gets the stream from the caller, which is writing to it too.
@@ -74,10 +72,8 @@ pub(crate) type LinkPrinter<'a> = &'a dyn Fn(&mut OStream, &Mixed);
 
 /// Writes the collection in `value`, which is a dictionary or a list. `index` is its stable
 /// index in its parent.
-///
-/// # Safety
-/// The ref in `value` must be that of a collection of `table`.
-pub(crate) unsafe fn nested_to_json(
+/// The collection must be of `table`.
+pub(crate) fn nested_to_json(
     table: TableRef,
     index: u64,
     value: &Mixed,
@@ -85,7 +81,7 @@ pub(crate) unsafe fn nested_to_json(
     mode: i32,
     print_link: LinkPrinter<'_>,
 ) {
-    let parent = DummyParent::new(table, value.payload()[0] as usize); // Throws
+    let parent = DummyParent::new(table, value); // Throws
     if value.is_type(data_type::DICTIONARY) {
         Dictionary::with_parent(&parent, index, |dict| dict.to_json(out, mode, print_link)); // Throws
     } else {
@@ -94,10 +90,7 @@ pub(crate) unsafe fn nested_to_json(
 }
 
 /// An element of a dictionary or a list.
-///
-/// # Safety
-/// As for [`nested_to_json`].
-pub(crate) unsafe fn element_to_json(
+pub(crate) fn element_to_json(
     table: TableRef,
     index: u64,
     value: &Mixed,
@@ -105,15 +98,10 @@ pub(crate) unsafe fn element_to_json(
     mode: i32,
     print_link: LinkPrinter<'_>,
 ) {
-    // SAFETY: same contract.
-    unsafe {
-        match value.data_type() {
-            data_type::TYPED_LINK => print_link(out, value), // Throws
-            data_type::DICTIONARY | data_type::LIST => {
-                nested_to_json(table, index, value, out, mode, print_link); // Throws
-            }
-            _ => mixed_to_json(value, out, mode),
-        }
+    match value.data_type() {
+        data_type::TYPED_LINK => print_link(out, value), // Throws
+        data_type::DICTIONARY | data_type::LIST => nested_to_json(table, index, value, out, mode, print_link), // Throws
+        _ => mixed_to_json(value, out, mode),
     }
 }
 
@@ -132,8 +120,7 @@ impl Dictionary {
             key.print(out); // Throws
             out.write(b":"); // Throws
             let value = self.value(ndx); // Throws
-            // SAFETY: the value is from the dictionary, and the table is that of the owner.
-            unsafe { element_to_json(self.base().obj_table(), 0, &value, out, mode, print_link) }; // Throws
+            element_to_json(self.base().obj_table(), 0, &value, out, mode, print_link); // Throws
         }
         out.write(b"}"); // Throws
         if mode == L::JSONOutputMode_xjson_plus {

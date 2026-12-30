@@ -11,6 +11,8 @@ use super::short_texts::ShortTexts;
 use super::small_blobs::SmallBlobs;
 use crate::array::{Array, NodeView};
 use crate::table::Table;
+use crate::array::header_of;
+use crate::types::NodeRef;
 
 /// The lengths up to which a value can be in [`Format::Short`] and [`Format::Medium`]. The leaf changes to the next one when it
 /// gets a longer value, and never back.
@@ -193,19 +195,15 @@ impl Texts {
     /// The values that the column has.
     fn values(&self) -> Box<Texts> {
         let (table, column) = self.column.expect("the leaf has the column of its table");
-        // SAFETY: the place has the ref of a leaf with the values.
-        unsafe {
-            let place = table.enum_values_place(column);
-            let mut values = Box::new(Texts::new(self.root().allocator()));
-            values.init_from_ref(place.child_ref());
-            values.root_mut().set_parent(place);
-            values
-        }
+        let place = table.enum_values_place(column);
+        let mut values = Box::new(Texts::new(self.root().allocator()));
+        values.init_from_ref(place.child().expect("the column has a leaf of values"));
+        values.root_mut().set_parent(place);
+        values
     }
 }
 
-// SAFETY: the header says what the node is.
-unsafe impl Accessor for Texts {
+impl Accessor for Texts {
     fn root(&self) -> &Array {
         match &self.format {
             Short(texts) => texts.root(),
@@ -222,35 +220,32 @@ unsafe impl Accessor for Texts {
             Enum(indexes, _) => indexes,
         }
     }
-    unsafe fn init_from_ref(&mut self, r#ref: usize) {
+    fn init_from_ref(&mut self, r#ref: NodeRef) {
         let root = self.root();
         let (alloc, parent) = (root.allocator(), root.parent());
-        // SAFETY: same contract. The parent stays the same.
-        unsafe {
-            let header = NodeView::new(r#ref, alloc).header;
-            match (&mut self.format, header.has_refs(), header.context_flag()) {
-                (Short(texts), false, _) if header.is_multiply() => return texts.init_from_ref(r#ref),
-                (Medium(blobs), true, false) => return blobs.init_from_ref(r#ref),
-                (Big(blobs), true, true) => return blobs.init_from_ref(r#ref),
-                _ => {}
-            }
-            self.format = if !header.has_refs() && header.is_multiply() {
-                Short(ShortTexts::new(alloc, true))
-            } else if !header.has_refs() {
-                Enum(Array::new(alloc), self.values())
-            } else if header.context_flag() {
-                Big(BigBlobs::beside(self.root(), true))
-            } else {
-                Medium(SmallBlobs::beside(self.root(), true))
-            };
-            match &mut self.format {
-                Short(texts) => texts.init_from_ref(r#ref),
-                Medium(blobs) => blobs.init_from_ref(r#ref),
-                Big(blobs) => blobs.init_from_ref(r#ref),
-                Enum(indexes, _) => indexes.init_from_ref(r#ref),
-            }
-            self.root_mut().set_parent(parent);
+        let header = header_of(r#ref, alloc);
+        match (&mut self.format, header.has_refs(), header.context_flag()) {
+            (Short(texts), false, _) if header.is_multiply() => return texts.init_from_ref(r#ref),
+            (Medium(blobs), true, false) => return blobs.init_from_ref(r#ref),
+            (Big(blobs), true, true) => return blobs.init_from_ref(r#ref),
+            _ => {}
         }
+        self.format = if !header.has_refs() && header.is_multiply() {
+            Short(ShortTexts::new(alloc, true))
+        } else if !header.has_refs() {
+            Enum(Array::new(alloc), self.values())
+        } else if header.context_flag() {
+            Big(BigBlobs::beside(self.root(), true))
+        } else {
+            Medium(SmallBlobs::beside(self.root(), true))
+        };
+        match &mut self.format {
+            Short(texts) => texts.init_from_ref(r#ref),
+            Medium(blobs) => blobs.init_from_ref(r#ref),
+            Big(blobs) => blobs.init_from_ref(r#ref),
+            Enum(indexes, _) => indexes.init_from_ref(r#ref),
+        }
+        self.root_mut().set_parent(parent);
     }
 }
 

@@ -8,9 +8,6 @@
 //! return from any step frees the context and throws `util::runtime_error`
 //! naming the step. The `REALM_ASSERT` on the output size is compiled out.
 //! The HMACs are one `HMAC(EVP_sha2xx(), key, 32, in, in_len, out, &len)`.
-//!
-//! `Span<const uint8_t>` (dynamic extent) is passed as (data, size); the
-//! fixed-extent spans are a bare pointer.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -60,46 +57,33 @@ impl Drop for Digest {
 /// `message_digest`, up to its throw: an error is the name of the step that failed.
 ///
 /// # Safety
-/// `md` must be from an `EVP_sha*` function, `n` bytes readable at `input`, and the
-/// size of the digest writable at `out`.
-unsafe fn try_digest(md: *const EvpMd, input: *const u8, n: usize, out: *mut u8) -> Result<(), &'static CStr> {
+/// `md` must be from an `EVP_sha*` function whose digest has `N` bytes.
+unsafe fn try_digest<const N: usize>(md: *const EvpMd, input: &[u8]) -> Result<[u8; N], &'static CStr> {
     let check = |rc: c_int, error| if rc == 0 { Err(error) } else { Ok(()) };
     let mut size = 0;
+    let mut out = [0; N];
     // SAFETY: same contract.
     unsafe {
         let digest = Digest(EVP_MD_CTX_new());
         check(EVP_DigestInit_ex(digest.0, md, null_mut()), c"EVP_DigestInit() failed")?;
-        check(EVP_DigestUpdate(digest.0, input, n), c"EVP_DigestUpdate() failed")?;
-        check(EVP_DigestFinal_ex(digest.0, out, &mut size), c"EVP_DigestFinal_ex() failed")
+        check(EVP_DigestUpdate(digest.0, input.as_ptr(), input.len()), c"EVP_DigestUpdate() failed")?;
+        check(EVP_DigestFinal_ex(digest.0, out.as_mut_ptr(), &mut size), c"EVP_DigestFinal_ex() failed")?;
     }
+    Ok(out)
 }
 
-/// `message_digest` (unnamed namespace). The context is freed before the throw.
-///
-/// # Safety
-/// As for [`try_digest`].
-unsafe fn message_digest(md: *const EvpMd, input: *const u8, n: usize, out: *mut u8) {
-    // SAFETY: same contract.
-    if let Err(error) = unsafe { try_digest(md, input, n, out) } {
-        throw_runtime_error(error.to_bytes()); // Throws
-    }
+/// `sha1(in_buffer, in_buffer_size, out_buffer)`. The context is freed before the throw.
+pub(crate) fn sha1(input: &[u8]) -> [u8; 20] {
+    // SAFETY: a SHA-1 digest has 20 bytes.
+    let digest = unsafe { try_digest(EVP_sha1(), input) };
+    digest.unwrap_or_else(|error| throw_runtime_error(error.to_bytes())) // Throws
 }
 
-/// `void sha1(const char* in_buffer, size_t in_buffer_size, unsigned char* out_buffer)`.
-///
-/// # Safety
-/// `n` bytes must be readable at `input`, and 20 writable at `out`.
-pub unsafe fn sha1(input: *const u8, n: usize, out: *mut u8) {
-    // SAFETY: same contract. A SHA-1 digest has 20 bytes.
-    unsafe { message_digest(EVP_sha1(), input, n, out) } // Throws
-}
-
-/// `void hmac_sha224(Span<const uint8_t> in, Span<uint8_t, 28> out, Span<const uint8_t, 32> key)`.
-///
-/// # Safety
-/// `n` bytes must be readable at `input` and 32 at `key`, and 28 writable at `out`.
-pub unsafe fn hmac_sha224(input: *const u8, n: usize, out: *mut u8, key: *const u8) {
+/// `hmac_sha224(in, out, key)`
+pub(crate) fn hmac_sha224(input: &[u8], key: &[u8; 32]) -> [u8; 28] {
     let mut len = 0;
-    // SAFETY: same contract. A SHA-224 digest has 28 bytes.
-    unsafe { HMAC(EVP_sha224(), key, 32, input, n, out, &mut len) };
+    let mut out = [0; 28];
+    // SAFETY: a SHA-224 digest has 28 bytes.
+    unsafe { HMAC(EVP_sha224(), key.as_ptr(), 32, input.as_ptr(), input.len(), out.as_mut_ptr(), &mut len) };
+    out
 }

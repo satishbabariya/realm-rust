@@ -7,6 +7,7 @@ use crate::array::NodeView;
 use crate::format::Elements;
 use crate::types::Mixed;
 use crate::unicode::case_map;
+use crate::types::NodeRef;
 
 /// The objects that have a value.
 pub(crate) enum Matches {
@@ -367,7 +368,7 @@ impl StringIndex {
     /// The list of a [`Matches::Column`].
     pub(crate) fn key_list(&self, r#ref: usize) -> KeyList {
         // SAFETY: the ref is that of a list of this index.
-        unsafe { KeyList::at(self.root.allocator(), r#ref) }
+        KeyList::at(self.root.allocator(), unsafe { NodeRef::new(r#ref) })
     }
 
     /// `find_all(value, case_insensitive)`.

@@ -44,16 +44,14 @@ impl Group {
     /// wanted.
     fn write_history(&self, out: &OutputStream, part: HistoryPart) -> HistoryInfo {
         let mut info = HistoryInfo::default();
-        let history_ref = self.history_ref();
-        if history_ref != 0 {
+        if let Some(history_ref) = self.history_ref() {
             let HistoryVersion { history_type, history_schema_version, .. } = HistoryVersion::of(self.top());
             if part == HistoryPart::None || history_type == 0 {
                 return info;
             }
             info.history_type = history_type;
             info.history_schema_version = history_schema_version;
-            // SAFETY: the history is a tree of nodes in the allocator of the group.
-            info.history_ref = unsafe { write_ref(history_ref, self.slab_alloc().alloc_ref(), out, false) }; // Throws
+            info.history_ref = write_ref(history_ref, self.slab_alloc().alloc_ref(), out, false); // Throws
         }
         if part != HistoryPart::WithoutFileId {
             info.sync_file_id = self.sync_file_id();

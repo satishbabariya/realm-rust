@@ -241,12 +241,9 @@ impl LinkMap {
                 Elem::Key(key) => {
                     assert!(is_dictionary(col));
                     let key = Mixed::text(Some(key));
-                    // SAFETY: the object has this dictionary, and the key is a text of this.
-                    let found = unsafe {
-                        Dictionary::with_updated_owner(core::ptr::from_ref(&obj).cast(), col, |dict| {
-                            dict.try_get(&key).map(|value| value.int_val())
-                        })
-                    }; // Throws
+                    let found = Dictionary::with_updated_owner(&obj, col, |dict| {
+                        dict.try_get(&key).map(|value| value.int_val())
+                    }); // Throws
                     if let Some(link) = found {
                         if !self.map_links_key(column + 1, link, f) {
                             return false;
@@ -282,18 +279,13 @@ impl LinkMap {
         let col = key.col;
         let leaf = self.leaf();
         if is_collection(col) {
-            let r#ref = leaf.array().get_ref(row);
-            if r#ref == 0 {
-                return;
-            }
+            let Some(r#ref) = leaf.array().node_at(row) else { return };
             let alloc = leaf.array().allocator();
             if is_dictionary(col) {
-                // SAFETY: the ref is that of the dictionary of the object, which has a tree of keys and one of values.
-                let (keys, values) = unsafe {
-                    let mut top = Array::new(alloc);
-                    top.init_from_ref(r#ref);
-                    (BTree::<StrE>::at(alloc, top.get_ref(0)), BTree::<MixE>::at(alloc, top.get_ref(1)))
-                };
+                let mut top = Array::new(alloc);
+                top.init_from_ref(r#ref);
+                let keys = BTree::<StrE>::at(alloc, top.child_at(0));
+                let values = BTree::<MixE>::at(alloc, top.child_at(1));
                 let range = if let Elem::Key(k) = &key.index {
                     let Some(ndx) = keys.find(Mixed::text(Some(k)).bytes()) else { return };
                     ndx..ndx + 1
@@ -307,8 +299,7 @@ impl LinkMap {
                     }
                 }
             } else {
-                // SAFETY: the ref is that of the list or set of the object.
-                let links = unsafe { BTree::<KeyE>::at(alloc, r#ref) };
+                let links = BTree::<KeyE>::at(alloc, r#ref);
                 let size = links.len();
                 let range = match key.index {
                     Elem::Index(NPOS) => size.saturating_sub(1)..size,

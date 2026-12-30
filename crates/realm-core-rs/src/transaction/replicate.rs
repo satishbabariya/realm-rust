@@ -26,8 +26,8 @@ use crate::types::{data_type, Mixed, Printable};
 const OBJECTS_PER_COMMIT: usize = 1000;
 
 /// What is written for a value that is a collection: its elements come after it.
-const LIST: Mixed = CollectionType::List.mixed(0);
-const DICTIONARY: Mixed = CollectionType::Dictionary.mixed(0);
+const LIST: Mixed = CollectionType::List.mixed(None);
+const DICTIONARY: Mixed = CollectionType::Dictionary.mixed(None);
 
 /// `get_opposite_table(col_key)`: the table that the links in a column are to.
 fn target_table(table: &Table, col_key: i64) -> Option<&Table> {
@@ -124,12 +124,9 @@ fn add_properties<'a>(repl: &mut CopyReplication<'a>, object: &Obj, columns: &[C
                 repl.set_insert(&*set, value); // Throws
             }
         } else if attrs & ATTR_DICTIONARY != 0 {
-            // SAFETY: the owner is an object.
-            unsafe {
-                Dictionary::with_updated_owner(object, col_key, |dictionary| {
-                    add_dictionary(dictionary, repl, embedded); // Throws
-                });
-            }
+            Dictionary::with_updated_owner(object, col_key, |dictionary| {
+                add_dictionary(dictionary, repl, embedded); // Throws
+            });
         } else {
             add_value(repl, object, col_key, embedded); // Throws
         }
@@ -181,9 +178,8 @@ fn add_class(repl: &mut CopyReplication<'_>, table: &Table) {
 
 /// `void Transaction::replicate(Transaction* dest, Replication& repl) const`
 ///
-/// # Safety
 /// `destination` must be a write transaction. It can be the same one as `source`.
-unsafe fn replicate<'a>(source: &'a Group, destination: &Transaction, repl: &mut CopyReplication<'a>) {
+fn replicate<'a>(source: &'a Group, destination: &Transaction, repl: &mut CopyReplication<'a>) {
     let commit = || commit_and_continue_writing(destination); // Throws
     let is_public = |name: &[u8]| name.starts_with(b"class_"); // only the public tables
     let keys = source.table_keys(is_public); // Throws
@@ -221,9 +217,7 @@ unsafe fn replicate<'a>(source: &'a Group, destination: &Transaction, repl: &mut
 
 /// `void Transaction::copy_to(TransactionRef dest) const`
 ///
-/// # Safety
-/// `destination` must be a transaction that can write.
-pub unsafe fn copy_to(source: &Group, destination: &Transaction) {
-    // SAFETY: same contract.
-    unsafe { replicate(source, destination, &mut CopyReplication::new(destination)) } // Throws
+/// `destination` must be a write transaction.
+pub fn copy_to(source: &Group, destination: &Transaction) {
+    replicate(source, destination, &mut CopyReplication::new(destination)) // Throws
 }

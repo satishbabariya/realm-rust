@@ -6,7 +6,6 @@
 use core::mem::offset_of;
 
 use super::Group;
-use crate::array::destroy_deep_ref;
 use crate::abi::layout as L;
 use crate::leaf::short_texts::ShortTexts;
 use crate::cluster_tree::ClusterTree;
@@ -326,7 +325,7 @@ impl Group {
             repl.erase_class(key, get_name(table)); // Throws
         }
 
-        let table_ref = self.tables.get(ndx) as usize;
+        let table_node = self.tables.disown(ndx);
         // The next table with this index gets another key.
         let tag = (1 + (key >> 16)) & 0x7fff;
         self.tables.set_tagged(ndx, tag.into()); // Throws
@@ -335,8 +334,7 @@ impl Group {
         self.num_tables.set(self.num_tables.get() - 1);
 
         table_detach(table, COOKIE_REMOVED);
-        // SAFETY: nothing has the ref of the table any more.
-        unsafe { destroy_deep_ref(table_ref, self.slab_alloc().alloc_ref()) };
+        drop(table_node);
         Self::recycle(table); // Throws
     }
 

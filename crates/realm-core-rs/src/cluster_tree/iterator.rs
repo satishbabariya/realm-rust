@@ -104,8 +104,7 @@ impl TreeIterator {
         let (key, state) = tree.state_at(ndx); // Throws
         self.key = key;
         self.index = state.index;
-        // SAFETY: this is the place of the object.
-        self.leaf = unsafe { Cluster::with_object(tree.owner(), state.mem(), state.index, key) };
+        self.leaf = Cluster::with_object(tree.owner(), state.mem(), state.index, key);
         self.leaf_start_pos = ndx.wrapping_sub(state.index);
     }
 
@@ -178,8 +177,7 @@ impl TreeIterator {
     pub(crate) fn object(&mut self, tree: &ClusterTree) -> &Obj {
         // Throws
         if self.update(tree) || self.key != self.obj.key {
-            // SAFETY: this is the place of the object.
-            self.obj = unsafe { Obj::new(tree.table_ref(), self.leaf.array.mem(), self.key, self.index) }; // Throws
+            self.obj = Obj::new(tree.table_ref(), self.leaf.array.mem(), self.key, self.index); // Throws
         }
         &self.obj
     }

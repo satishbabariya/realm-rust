@@ -13,7 +13,7 @@ use crate::path_element::{FullPath, Path, PathElement};
 use crate::to_string::OStream;
 use crate::transact_log::StableIndex;
 use crate::dictionary::json::LinkPrinter;
-use crate::types::{data_type, Mixed, TableRef};
+use crate::types::{data_type, Mixed, NodeRef, TableRef};
 
 impl CollectionBase for Dictionary {
     fn state(&self) -> &CollectionBaseImpl {
@@ -99,13 +99,13 @@ impl CollectionParent for Dictionary {
     }
 
     /// `get_collection_ref(index, type)`
-    fn collection_ref(&self, index: u64, collection_type: CollectionType) -> usize {
+    fn collection_ref(&self, index: u64, collection_type: CollectionType) -> Option<NodeRef> {
         let Some(ndx) = self.find_key_of(index) else { throw_stale(b"This collection is no more") };
         let value = self.values().get(ndx); // Throws
         if !value.is_type(collection_type.data_type()) {
             collection_type.throw_not_this();
         }
-        value.payload()[0] as usize
+        value.root()
     }
 
     /// `check_collection_ref(index, type)`
@@ -116,9 +116,9 @@ impl CollectionParent for Dictionary {
     }
 
     /// `set_collection_ref(index, ref, type)`
-    fn set_collection_ref(&self, index: u64, r#ref: usize, collection_type: CollectionType) {
+    fn set_collection_ref(&self, index: u64, root: Option<NodeRef>, collection_type: CollectionType) {
         let Some(ndx) = self.find_key_of(index) else { throw_stale(b"Collection has been deleted") };
-        self.values().set(ndx, collection_type.mixed(r#ref)) // Throws
+        self.values().set(ndx, collection_type.mixed(root)) // Throws
     }
 
     /// `add_index(path, index)`

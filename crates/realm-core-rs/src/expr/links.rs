@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::types::data_type as dt;
+use crate::types::NodeRef;
 
 /// `Mixed(ObjKey)`: null for the null key.
 pub(crate) fn obj_key_mixed(key: i64) -> Mixed<'static> {
@@ -85,7 +86,7 @@ impl Subexpr for LinkCount {
                 1 // A backlink column with one value
             } else {
                 // SAFETY: the value is the ref of a collection or backlink list in the file of the table.
-                unsafe { crate::collection::get_collection_size_from_ref(val as usize, table.allocator()) }
+                crate::collection::get_collection_size_from_ref(unsafe { NodeRef::if_ref(val as usize) }, table.allocator())
             };
             destination.set(i, Mixed::from_int(size as i64));
         }

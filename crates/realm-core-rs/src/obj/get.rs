@@ -4,16 +4,14 @@ use super::*;
 use crate::array::NodeView;
 use crate::cluster::leaf_kind;
 use crate::leaf::{binary_in, text_in, Accessor, Leaf};
+use crate::types::NodeRef;
 
 impl Obj {
-    /// The ref in the slot of a column.
-    ///
-    /// # Safety
-    /// The accessor must be up to date, and its table must have a column with this index.
-    pub(super) unsafe fn column_ref(&self, idx: u32) -> usize {
-        // SAFETY: the memory is that of the cluster of the object.
+    /// The leaf of a column. The accessor must be up to date.
+    pub(super) fn column_ref(&self, idx: u32) -> NodeRef {
+        // SAFETY: the memory is that of the cluster of the object, which does not change here.
         let cluster = unsafe { NodeView::at(self.mem.get(), self.unchecked_table().allocator()) };
-        cluster.elements().get(idx as usize + 1) as usize
+        cluster.child_at(idx as usize + 1)
     }
 
     /// The node of the leaf of a column. The accessor must be up to date.
@@ -26,14 +24,10 @@ impl Obj {
     pub(super) fn current_leaf(&self, idx: u32) -> Leaf {
         let table = self.unchecked_table();
         let kind = leaf_kind(table.leaf_ndx2colkey(idx as usize)).expect("the column has a valid type");
-        // SAFETY: the memory is that of a cluster of the table, whose leaf for the column has this format. The allocator is
-        // that of the table, which outlives the use of the object.
-        unsafe {
-            let mut leaf = Leaf::new(kind, table.allocator());
-            leaf.set_spec(table.clusters.owner(), idx as usize);
-            leaf.init_from_ref(self.column_ref(idx)); // Throws
-            leaf
-        }
+        let mut leaf = Leaf::new(kind, table.allocator());
+        leaf.set_spec(table.clusters.owner(), idx as usize);
+        leaf.init_from_ref(self.column_ref(idx)); // Throws
+        leaf
     }
 
     /// What the leaf of a column has. A text or binary value points into it.
@@ -48,6 +42,12 @@ impl Obj {
     pub(crate) fn int_field(&self, idx: u32) -> i64 {
         self.refresh(); // Throws
         self.leaf_node(idx).elements().get(self.row.get())
+    }
+
+    /// The root of the collection, for a column of collections.
+    pub(super) fn root_field(&self, idx: u32) -> Option<NodeRef> {
+        // SAFETY: such a column has refs.
+        unsafe { NodeRef::if_ref(self.int_field(idx) as usize) } // Throws
     }
 
     /// `_get<StringData>(ColKey::Idx)`, for a column of strings
@@ -91,8 +91,8 @@ impl Obj {
         table.check_column(col); // Throws
         let idx = col_idx(col);
         if col_has(col, ATTR_COLLECTION) {
-            let collection = self.int_field(idx) as usize; // Throws
-            return mixed_ref(collection, table_get_collection_type(col) as i32);
+            let root = self.root_field(idx); // Throws
+            return Mixed::collection(table_get_collection_type(col) as i32, root);
         }
         // All of them throw as `refresh`.
         match col_type(col) {

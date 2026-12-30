@@ -93,9 +93,8 @@ impl Condition for Compare {
         Box::new(Compare { pattern: self.pattern.clone(), leaf: Reader::default() })
     }
 
-    unsafe fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
-        // SAFETY: same contract. The column has this type.
-        unsafe { self.leaf.attach(cluster, base.column) } // Throws
+    fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
+        self.leaf.attach(cluster, base.column) // Throws
     }
 
     fn find_first(&mut self, _base: &Base, _cluster: &Cluster, rows: Range<usize>) -> Option<usize> {
@@ -142,10 +141,9 @@ impl Condition for EqualIgnoringCase {
         self.evaluator = has_index.then(|| Evaluator::of_keys(base.keys_ignoring_case(self.pattern.text()))); // Throws
     }
 
-    unsafe fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
+    fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
         if self.evaluator.is_none() {
-            // SAFETY: same contract. The column has this type.
-            unsafe { self.leaf.attach(cluster, base.column) } // Throws
+            self.leaf.attach(cluster, base.column) // Throws
         }
     }
 
@@ -212,10 +210,9 @@ impl Condition for OneOf {
         }
     }
 
-    unsafe fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
+    fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
         if self.evaluator.is_none() {
-            // SAFETY: same contract. The column has this type.
-            unsafe { self.leaf.attach(cluster, base.column) } // Throws
+            self.leaf.attach(cluster, base.column) // Throws
         }
     }
 

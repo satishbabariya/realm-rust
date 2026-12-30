@@ -30,7 +30,7 @@ impl Condition for Expression {
         base.time = self.0.init(); // Throws
     }
 
-    unsafe fn set_cluster(&mut self, _base: &Base, cluster: &Cluster) {
+    fn set_cluster(&mut self, _base: &Base, cluster: &Cluster) {
         self.0.set_cluster(cluster); // Throws
     }
 
@@ -72,7 +72,7 @@ impl Condition for Never {
         Box::new(Never)
     }
 
-    unsafe fn set_cluster(&mut self, _base: &Base, _cluster: &Cluster) {}
+    fn set_cluster(&mut self, _base: &Base, _cluster: &Cluster) {}
 
     fn find_first(&mut self, _base: &Base, _cluster: &Cluster, _rows: Range<usize>) -> Option<usize> {
         None

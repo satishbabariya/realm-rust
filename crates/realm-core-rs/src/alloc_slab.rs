@@ -36,6 +36,7 @@ use crate::alloc::AllocRef;
 use crate::race_detector::RaceDetector;
 use crate::rb_tree::{Cursor, RbTree};
 use crate::types::Printable;
+use crate::types::NodeRef;
 
 mod attach;
 mod blocks;
@@ -366,9 +367,9 @@ impl SlabAlloc {
     /// `top_ref` must be 0 or the ref of an array in the attached file.
     pub(crate) unsafe fn with_top_array<R>(&self, top_ref: usize, f: impl FnOnce(&ArrayCell) -> R) -> R {
         let top = LocalArray::new(self.alloc_ref());
-        if top_ref != 0 {
-            // SAFETY: same contract.
-            unsafe { top.init_from_ref(top_ref) } // Throws
+        // SAFETY: same contract.
+        if let Some(top_ref) = unsafe { NodeRef::if_ref(top_ref) } {
+            top.init_from_ref(top_ref); // Throws
         }
         f(&top) // Throws
     }
@@ -401,7 +402,8 @@ impl SlabAlloc {
         self.commit_size.set(self.commit_size.get().wrapping_add(size));
         let block = self.allocate_block(block_size(size)); // Throws
         block.mark_allocated();
-        MemRef { addr: block.as_ptr(), r#ref: block.r#ref() }
+        // SAFETY: this is the new node.
+        unsafe { MemRef::new(block.as_ptr(), block.r#ref()) }
     }
 
     /// `do_free(ref, addr)`

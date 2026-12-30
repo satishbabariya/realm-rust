@@ -300,11 +300,8 @@ impl AESCryptor {
 
     /// The HMAC of the encrypted page.
     fn calculate_hmac(&self) -> Hmac {
-        let mut hmac = [0; 28];
-        let page = self.rw_buffer.bytes();
-        // SAFETY: the second half of the key has the 32 bytes that this needs.
-        unsafe { hmac_sha224(page.as_ptr(), PAGE, hmac.as_mut_ptr(), self.key[32..].as_ptr()) };
-        hmac
+        let key = self.key[32..].try_into().expect("the second half of the key has 32 bytes");
+        hmac_sha224(self.rw_buffer.bytes(), key)
     }
 
     /// Whether the IVs of a page in the file differ from those in the cache, which is then updated.

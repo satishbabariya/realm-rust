@@ -203,15 +203,6 @@ impl Transaction {
         }
     }
 
-    /// The transaction at an address.
-    ///
-    /// # Safety
-    /// `this` must be a constructed `Transaction` that exists during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Transaction {
-        // SAFETY: same contract.
-        unsafe { this.cast::<Transaction>().as_ref() }.expect("there is a transaction")
-    }
-
     /// The group that the transaction is.
     pub(crate) fn group(&self) -> &Group {
         &self.group

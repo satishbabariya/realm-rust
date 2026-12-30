@@ -15,7 +15,7 @@ use crate::cxx::{with_string, StdStringObj};
 use crate::dictionary::json::nested_to_json;
 use crate::libstdcxx::StdString;
 use crate::mixed_value::MixedValue;
-use crate::obj::{get_any, get_target_table, Obj};
+use crate::obj::Obj;
 use crate::serializer::timestamp_text;
 use crate::table::objects::{
     get_class_name, get_name, get_primary_key, get_primary_key_column,
@@ -328,27 +328,23 @@ pub fn obj_to_json(obj: &Obj, out: &mut OStream, mode: i32) {
 ///
 /// `obj` must be valid, and have the column.
 fn column_to_json(obj: &Obj, col_key: i64, out: &mut OStream, mode: i32) {
-    // SAFETY: same contract. The callback gets the links of the column.
-    unsafe {
-        let mut target_table = TableRef::NULL;
-        if (col_key >> COL_TYPE_SHIFT) & COL_TYPE_MASK == COL_TYPE_LINK {
-            target_table = get_target_table(obj, col_key); // Throws
-            target_table.table(); // Throws
-        }
-        let print_link = |out: &mut OStream, link: &Mixed| print_link(obj, &target_table, out, link, mode); // Throws
+    let mut target_table = TableRef::NULL;
+    if (col_key >> COL_TYPE_SHIFT) & COL_TYPE_MASK == COL_TYPE_LINK {
+        target_table = obj.target_table(col_key); // Throws
+        target_table.table(); // Throws
+    }
+    let print_link = |out: &mut OStream, link: &Mixed| print_link(obj, &target_table, out, link, mode); // Throws
 
-        if col_key & COL_ATTR_COLLECTION != 0 {
-            obj.collection(col_key).to_json(out, mode, &print_link); // Throws
-            return;
+    if col_key & COL_ATTR_COLLECTION != 0 {
+        obj.collection(col_key).to_json(out, mode, &print_link); // Throws
+        return;
+    }
+    let value = obj.value(col_key); // Throws
+    match value.data_type() {
+        data_type::LINK | data_type::TYPED_LINK => print_link(out, &value), // Throws
+        data_type::DICTIONARY | data_type::LIST => {
+            nested_to_json(obj.table_ref(), 0, &value, out, mode, &print_link); // Throws
         }
-        let mut value = Mixed::NULL;
-        get_any(&mut value, obj, col_key); // Throws
-        match value.data_type() {
-            data_type::LINK | data_type::TYPED_LINK => print_link(out, &value), // Throws
-            data_type::DICTIONARY | data_type::LIST => {
-                nested_to_json(obj.table_ref(), 0, &value, out, mode, &print_link); // Throws
-            }
-            _ => mixed_to_json(&value, out, mode),
-        }
+        _ => mixed_to_json(&value, out, mode),
     }
 }

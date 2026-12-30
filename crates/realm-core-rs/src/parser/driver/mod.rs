@@ -6,6 +6,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use std::sync::Arc;
 use core::ffi::CStr;
 
 use super::grammar::{self, GrammarArguments};
@@ -13,8 +14,6 @@ use super::keypath_mapping::KeyPathMapping;
 use super::syntax::{PathItem, Tree};
 use crate::group::Group;
 use crate::query::q::Query;
-use crate::query::query_box::SharedOrdering;
-use crate::table::columns::get_parent_group;
 use crate::table::objects::get_class_name;
 use crate::table::Table;
 use crate::throw::{format, throw, throw_foreign, Class};
@@ -45,8 +44,7 @@ struct Driver<'a> {
 
 impl<'a> Driver<'a> {
     fn group(&self) -> &'a Group {
-        // SAFETY: the table of a query is in a group, which lives as long as the table.
-        unsafe { Group::at(get_parent_group(self.base_table)) }
+        self.base_table.group()
     }
 }
 
@@ -56,7 +54,7 @@ pub(crate) fn table_query(table: &Table, text: &[u8], args: &Arguments, mapping:
     let mut driver = Driver { base_table: table, args, mapping, tree: parsed.tree };
     driver.tree.canonicalize(parsed.condition);
     let mut query = driver.condition(parsed.condition); // Throws
-    query.ordering = driver.ordering(&parsed.clauses).map(SharedOrdering::new); // Throws
+    query.ordering = driver.ordering(&parsed.clauses).map(Arc::new); // Throws
     // C++ copies the query here, and the number of copies can be seen in the order of what a query finds.
     query.clone() // Throws
 }

@@ -97,10 +97,9 @@ impl StringIndex {
                 self.insert(object, &leaf.get_any(row)); // Throws
                 continue;
             };
-            let r#ref = refs.get_ref(row);
-            if r#ref != 0 {
-                // SAFETY: a column of lists that has an index is one of strings.
-                let strings = unsafe { BTree::<StrE>::at(refs.allocator(), r#ref) };
+            if let Some(r#ref) = refs.node_at(row) {
+                // A column of lists that has an index is one of strings.
+                let strings = BTree::<StrE>::at(refs.allocator(), r#ref);
                 // SAFETY: the strings are in the list, which does not change here.
                 strings.for_each(|string, _| self.insert_value(object, Value::text(string))); // Throws
             }

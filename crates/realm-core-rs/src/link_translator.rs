@@ -52,8 +52,7 @@ pub(crate) fn translate(origin: &Obj, col: i64, visitor: &mut impl LinkVisitor) 
         }
     } else if col & COL_ATTR_DICTIONARY != 0 {
         let visit = |dictionary: &Dictionary| visitor.dictionary(origin, col, dictionary);
-        // SAFETY: the object is valid. Its cells can change.
-        unsafe { Dictionary::with_updated_owner(origin, col, visit) }
+        Dictionary::with_updated_owner(origin, col, visit)
     } else {
         match col_type {
             COL_TYPE_LINK => visitor.link_property(origin, col),

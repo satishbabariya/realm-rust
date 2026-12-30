@@ -19,6 +19,7 @@ use crate::table::{
 };
 use crate::throw::{throw_format, Class};
 use crate::types::{data_type, ObjLink, Printable};
+use crate::types::NodeRef;
 
 impl Cluster {
     /// `nullify_fwd_links(ndx, state)`: removes the links to the object at `ndx` that `leaf`, which has the backlinks in this
@@ -40,8 +41,7 @@ impl Cluster {
 
     /// The object at `ndx`.
     fn object(&self, ndx: usize) -> Obj {
-        // SAFETY: this is the cluster of the object. The table outlives the use of it.
-        unsafe { Obj::new(self.table().own_ref(), self.array.mem(), self.key(ndx), ndx) } // Throws
+        Obj::new(self.table().own_ref(), self.array.mem(), self.key(ndx), ndx) // Throws
     }
 
     /// Removes the backlink of a link that the object at `ndx` has in a column for typed links.
@@ -105,33 +105,26 @@ impl Cluster {
     }
 
     /// An accessor of a list or set.
-    ///
-    /// # Safety
-    /// `ref` must be that of a tree of this type in the allocator of this cluster, which must outlive the result.
-    pub(crate) unsafe fn values<E: Element>(&self, r#ref: usize) -> BTree<E> {
-        // SAFETY: same contract. The allocator of an array is valid.
-        unsafe { BTree::at(self.array.allocator(), r#ref) }
+    pub(crate) fn values<E: Element>(&self, r#ref: NodeRef) -> BTree<E> {
+        BTree::at(self.array.allocator(), r#ref)
     }
 
     /// Removes a collection with the backlinks of its links.
     fn erase_collection(&self, ndx: usize, col_key: i64, state: &mut CascadeState) {
         let mut refs = self.leaf(col_key);
-        let r#ref = refs.array().get_ref(ndx);
-        if r#ref != 0 {
+        if let Some(r#ref) = refs.array().node_at(ndx) {
             let r#type = col_type(col_key);
             if col_attrs(col_key) & ATTR_DICTIONARY != 0 {
                 if matches!(r#type, COL_TYPE_MIXED | COL_TYPE_LINK) {
                     self.clear_dictionary(ndx, col_key, state); // Throws
                 }
             } else if r#type == COL_TYPE_LINK {
-                // SAFETY: this is the type for the column.
-                let keys = unsafe { self.values::<KeyE>(r#ref) }.to_vec();
+                let keys = self.values::<KeyE>(r#ref).to_vec();
                 if !keys.is_empty() {
                     cluster_remove_backlinks_keys(self.table(), self.key(ndx), col_key, &keys, state); // Throws
                 }
             } else if r#type == COL_TYPE_TYPEDLINK {
-                // SAFETY: this is the type for the column.
-                for link in unsafe { self.values::<LinkE>(r#ref) }.to_vec() {
+                for link in self.values::<LinkE>(r#ref).to_vec() {
                     self.remove_typed_backlink(ndx, col_key, link); // Throws
                 }
             } else if r#type == COL_TYPE_MIXED {

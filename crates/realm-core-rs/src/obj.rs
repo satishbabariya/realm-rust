@@ -2,7 +2,7 @@
 //!
 //! `const` member functions refresh the accessor, so all fields but the key are cells.
 //!
-//! The submodules have the getters (get.rs), the C++ names (exports.rs), the setters (set.rs), the
+//! The submodules have the getters (get.rs), the setters (set.rs), the
 //! backlinks (backlinks.rs), the collections (collections.rs), the paths (path.rs) and the
 //! comparison of values (compare.rs). The vtables of the local classes are in rtti.rs.
 
@@ -40,12 +40,10 @@ pub(crate) use crate::table::objects::{
 
 pub(crate) mod backlinks;
 pub(crate) mod collections;
-mod exports;
 mod get;
 pub(crate) mod path;
 pub(crate) mod set;
 
-pub(crate) use exports::*;
 
 /// `class Obj`: an object of a table.
 ///
@@ -89,7 +87,7 @@ impl Obj {
         Obj {
             table: Cell::new(TableRef::NULL),
             key: NULL_KEY,
-            mem: Cell::new(MemRef { addr: core::ptr::null_mut(), r#ref: 0 }),
+            mem: Cell::new(MemRef::NULL),
             row: Cell::new(usize::MAX),
             storage_version: Cell::new(u64::MAX),
             version_counter: Cell::new(0),
@@ -99,10 +97,8 @@ impl Obj {
 
     /// `Obj(table, mem, key, row)`. Throws if the ref is stale.
     ///
-    /// # Safety
-    /// `table` must be as this type says. `mem` must be the cluster of the table that has the object
-    /// in `row`, or the object must not be read.
-    pub(crate) unsafe fn new(table: TableRef, mem: MemRef, key: i64, row: usize) -> Obj {
+    /// `mem` must be the cluster of the table that has the object in `row`, or null if the object is not read.
+    pub(crate) fn new(table: TableRef, mem: MemRef, key: i64, row: usize) -> Obj {
         let obj = Obj {
             table: Cell::new(table),
             key,
@@ -164,7 +160,7 @@ impl Obj {
 
     /// Changes the place of the object. Returns whether it is another one.
     fn move_to(&self, mem: MemRef, row: usize) -> bool {
-        let moved = self.mem.get().addr != mem.addr || self.row.get() != row;
+        let moved = self.mem.get().addr() != mem.addr() || self.row.get() != row;
         if moved {
             self.mem.set(mem);
             self.row.set(row);
@@ -195,7 +191,7 @@ impl Obj {
     }
 
     /// `checked_update_if_needed()`. Throws if the object does not exist any more.
-    fn checked_refresh(&self) {
+    pub(crate) fn checked_refresh(&self) {
         if self.try_refresh() == UpdateStatus::Detached {
             self.table(); // Throws
             self.tree().get(self.key); // Throws
@@ -292,7 +288,7 @@ impl Obj {
     /// `build_index(ColKey)`: a [`stable_index`] for the collection in a column.
     ///
     /// The column must be one of the table, with collections or with values of any type.
-    fn build_index(&self, col: i64) -> u64 {
+    pub(crate) fn build_index(&self, col: i64) -> u64 {
         if col_has(col, ATTR_COLLECTION) {
             return stable_index(col, 0);
         }
@@ -375,10 +371,6 @@ pub(crate) fn mixed_int(v: i64) -> Mixed<'static> {
 pub(crate) fn mixed_key(k: i64) -> Mixed<'static> {
     if k == NULL_KEY { Mixed::NULL } else { Mixed::new(data_type::LINK, [k as u64, 0]) }
 }
-/// `Mixed(ref, CollectionType)`
-pub(crate) fn mixed_ref(r: usize, t: i32) -> Mixed<'static> {
-    Mixed::new(t, [r as u64, 0])
-}
 /// `Mixed(StringData)`: null for a null string.
 pub(crate) fn mixed_string(s: Option<&[u8]>) -> Mixed<'_> {
     Mixed::text(s)
@@ -431,19 +423,18 @@ pub(crate) fn si_salt(si: u64) -> i64 {
 /// `ClusterNode::State` (32 bytes).
 pub(crate) struct State {
     pub(crate) split_key: i64,
-    pub(crate) mem_addr: *mut u8,
-    pub(crate) mem_ref: usize,
+    pub(crate) mem: MemRef,
     pub(crate) index: usize,
 }
 impl State {
     pub(crate) fn new() -> State {
-        State { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: usize::MAX }
+        State { split_key: 0, mem: MemRef::NULL, index: usize::MAX }
     }
     pub(crate) fn mem(&self) -> MemRef {
-        MemRef { addr: self.mem_addr, r#ref: self.mem_ref }
+        self.mem
     }
     pub(crate) fn set_mem(&mut self, mem: MemRef) {
-        (self.mem_addr, self.mem_ref) = (mem.addr, mem.r#ref);
+        self.mem = mem;
     }
 }
 

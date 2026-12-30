@@ -38,6 +38,7 @@ pub(crate) use crate::node::{ArrayParent, Place};
 use crate::node::{new_node, type_flags, Node};
 use crate::output_stream::ArrayWriter;
 use crate::throw::throw_runtime_error;
+use crate::types::NodeRef;
 pub(crate) use crate::types::MemRef;
 
 // --- Nodes without an accessor -----------------------------------------------
@@ -45,8 +46,15 @@ pub(crate) use crate::types::MemRef;
 /// The ref that an element of an array of refs is. Zero is an empty subtree and an odd value is a tagged integer: neither
 /// is a ref.
 #[inline]
-fn as_ref(value: i64) -> Option<usize> {
-    (value != 0 && value & 1 == 0).then_some(value as usize)
+fn as_ref(value: i64) -> Option<NodeRef> {
+    // SAFETY: the callers have the value from an array of refs, whose allocator has the nodes.
+    unsafe { NodeRef::if_ref(value as usize) }
+}
+
+/// The header of a node in `alloc`.
+pub(crate) fn header_of(node: NodeRef, alloc: AllocRef) -> Header {
+    // SAFETY: a node starts with its header.
+    unsafe { alloc.node(node).addr().cast::<Header>().read() }
 }
 
 /// `static size_t Array::calc_aligned_byte_size(size_t size, int width)`. Throws
@@ -94,7 +102,7 @@ pub(crate) fn create_static(
 ///
 /// # Safety
 /// `ref` must be that of a node in `alloc` that is not used again.
-pub(crate) unsafe fn destroy_ref(r#ref: usize, alloc: AllocRef) {
+pub(crate) unsafe fn destroy_ref(r#ref: NodeRef, alloc: AllocRef) {
     // SAFETY: same contract.
     unsafe { alloc.free(alloc.node(r#ref)) }
 }
@@ -103,7 +111,7 @@ pub(crate) unsafe fn destroy_ref(r#ref: usize, alloc: AllocRef) {
 ///
 /// # Safety
 /// As for [`destroy_ref`], also for the nodes below.
-pub(crate) unsafe fn destroy_deep_ref(r#ref: usize, alloc: AllocRef) {
+pub(crate) unsafe fn destroy_deep_ref(r#ref: NodeRef, alloc: AllocRef) {
     // SAFETY: same contract. A node of refs owns what they refer to.
     unsafe {
         let mem = alloc.node(r#ref);
@@ -119,14 +127,11 @@ pub(crate) unsafe fn destroy_deep_ref(r#ref: usize, alloc: AllocRef) {
 
 /// `static ref_type Array::write(ref_type, Allocator&, ArrayWriterBase&, bool)`: writes the node and those below it.
 /// Returns the ref that it has then, which is the same if `only_if_modified` is set and it is in the file already.
-///
-/// # Safety
-/// `ref` must be that of a node in `alloc`.
-pub(crate) unsafe fn write_ref(r#ref: usize, alloc: AllocRef, out: &dyn ArrayWriter, only_if_modified: bool) -> usize {
-    if only_if_modified && alloc.is_read_only(r#ref) {
-        return r#ref;
+pub(crate) fn write_ref(r#ref: NodeRef, alloc: AllocRef, out: &dyn ArrayWriter, only_if_modified: bool) -> usize {
+    if only_if_modified && alloc.is_read_only(r#ref.get()) {
+        return r#ref.get();
     }
-    // SAFETY: same contract. Writing changes no node.
+    // SAFETY: writing changes no node.
     unsafe { NodeView::new(r#ref, alloc) }.write(out, only_if_modified) // Throws
 }
 
@@ -140,9 +145,9 @@ pub(crate) struct NodeView<'a> {
 
 impl<'a> NodeView<'a> {
     /// # Safety
-    /// `ref` must be that of a node in `alloc`. Nothing changes the node, or one below it, during `'a`.
+    /// The node must be in `alloc`. Nothing changes it, or one below it, during `'a`.
     #[inline]
-    pub(crate) unsafe fn new(r#ref: usize, alloc: AllocRef) -> Self {
+    pub(crate) unsafe fn new(r#ref: NodeRef, alloc: AllocRef) -> Self {
         // SAFETY: same contract.
         unsafe { Self::at(alloc.node(r#ref), alloc) }
     }
@@ -153,9 +158,9 @@ impl<'a> NodeView<'a> {
     pub(crate) unsafe fn at(node: MemRef, alloc: AllocRef) -> Self {
         // SAFETY: same contract. The payload follows the header.
         unsafe {
-            let header = &*node.addr.cast::<Header>();
+            let header = &*node.addr().cast::<Header>();
             let len = header.byte_size() - HEADER_SIZE;
-            NodeView { header, payload: slice::from_raw_parts(node.addr.add(HEADER_SIZE), len), alloc }
+            NodeView { header, payload: slice::from_raw_parts(node.addr().add(HEADER_SIZE), len), alloc }
         }
     }
 
@@ -165,6 +170,12 @@ impl<'a> NodeView<'a> {
 
     pub(crate) fn elements(self) -> Elements<'a> {
         Elements::new(self.payload, self.header.width(), self.header.size())
+    }
+
+    /// As [`Array::child_at`].
+    pub(crate) fn child_at(self, ndx: usize) -> NodeRef {
+        assert!(self.header.has_refs() && ndx < self.header.size());
+        as_ref(self.elements().get(ndx)).expect("the element is the ref of a node")
     }
 
     /// As [`Array::child`].
@@ -192,8 +203,7 @@ impl<'a> NodeView<'a> {
         copy.create(r#type, self.header.context_flag(), 0, 0); // Throws
         for value in self.elements().iter() {
             copy.push(match as_ref(value) {
-                // SAFETY: a node of refs owns what they refer to.
-                Some(r#ref) => unsafe { write_ref(r#ref, self.alloc, out, only_if_modified) as i64 }, // Throws
+                Some(r#ref) => write_ref(r#ref, self.alloc, out, only_if_modified) as i64, // Throws
                 None => value,
             }); // Throws
         }
@@ -253,13 +263,10 @@ impl Array {
     // --- The node
 
     /// `init_from_mem(mem)`
-    ///
-    /// # Safety
-    /// `mem` must be a node in the allocator of the array.
     #[inline]
-    pub(crate) unsafe fn init_from_mem(&mut self, mem: MemRef) {
+    pub(crate) fn init_from_mem(&mut self, mem: MemRef) {
         // SAFETY: same contract.
-        unsafe { self.node.attach(mem) };
+        self.node.attach(mem);
         let header = self.node.header();
         self.width = header.width() as u8;
         self.is_inner_bptree_node = header.is_inner_bptree_node();
@@ -268,43 +275,34 @@ impl Array {
     }
 
     /// `init_from_ref(ref)`
-    ///
-    /// # Safety
-    /// `ref` must be that of a node in the allocator of the array.
     #[inline]
-    pub(crate) unsafe fn init_from_ref(&mut self, r#ref: usize) {
-        // SAFETY: same contract.
-        unsafe { self.init_from_mem(self.allocator().node(r#ref)) }
+    pub(crate) fn init_from_ref(&mut self, r#ref: NodeRef) {
+        self.init_from_mem(self.allocator().node(r#ref));
     }
 
     /// `init_from_parent()`: attaches the array to the ref that its parent has, which must not be 0.
     pub(crate) fn init_from_parent(&mut self) {
-        let r#ref = as_ref(self.node.place().child_ref() as i64).expect("the parent has the ref of a node");
-        // SAFETY: what is in this place of the parent is the ref of a node in the allocator.
-        unsafe { self.init_from_ref(r#ref) }
+        self.init_from_ref(self.node.place().child().expect("the parent has the ref of a node"))
     }
 
     /// `create(type, context_flag, length, value)`: attaches the array to a new node.
     pub(crate) fn create(&mut self, r#type: i32, context_flag: bool, length: usize, value: i64) {
         let bits = L::NodeHeader_wtype_Bits;
         let mem = create_static(r#type, context_flag, bits, length, value, self.allocator()); // Throws
-        // SAFETY: this is a new node.
-        unsafe { self.init_from_mem(mem) }
+        self.init_from_mem(mem);
     }
 
     /// Attaches the array to a new node without elements, whose width counts what `wtype` says.
     pub(crate) fn create_empty(&mut self, wtype: i32) {
         let mem = create_static(L::NodeHeader_type_Normal, false, wtype, 0, 0, self.allocator()); // Throws
-        // SAFETY: this is a new node.
-        unsafe { self.init_from_mem(mem) }
+        self.init_from_mem(mem);
     }
 
     /// Attaches the array to a new node for elements of `width` bytes.
     pub(crate) fn create_wide(&mut self, width: usize) {
         let header = Header::new(L::NodeHeader_wtype_Multiply, width);
         let (mem, _) = new_node(self.allocator(), header, L::Node_initial_capacity); // Throws
-        // SAFETY: this is a new node.
-        unsafe { self.init_from_mem(mem) }
+        self.init_from_mem(mem);
     }
 
     /// `get_ref()`
@@ -425,6 +423,19 @@ impl Array {
     #[inline]
     pub(crate) fn get_ref(&self, ndx: usize) -> usize {
         self.get(ndx) as usize
+    }
+
+    /// The ref of a node that the element is, or `None` if it is 0 or a tagged integer.
+    #[inline]
+    pub(crate) fn node_at(&self, ndx: usize) -> Option<NodeRef> {
+        assert!(self.has_refs);
+        as_ref(self.get(ndx))
+    }
+
+    /// The ref of a node, which the element must be.
+    #[inline]
+    pub(crate) fn child_at(&self, ndx: usize) -> NodeRef {
+        self.node_at(ndx).expect("the element is the ref of a node")
     }
 
     /// The first element of `range` that is `value`.
@@ -679,27 +690,25 @@ impl ArrayCell {
         self.array().parent()
     }
 
+    /// The parent, if it is a group.
+    #[cfg(not(test))]
+    pub(crate) fn parent_group(&self) -> Option<&crate::group::Group> {
+        self.array().node.parent_group()
+    }
+
     /// `set_parent(parent, ndx_in_parent)`
     pub(crate) fn set_parent(&self, place: Place) {
         self.change(|array| array.set_parent(place))
     }
 
     /// As [`Array::init_from_mem`].
-    ///
-    /// # Safety
-    /// `mem` must be a node in the allocator of the array.
-    pub(crate) unsafe fn init_from_mem(&self, mem: MemRef) {
-        // SAFETY: same contract.
-        self.change(|array| unsafe { array.init_from_mem(mem) })
+    pub(crate) fn init_from_mem(&self, mem: MemRef) {
+        self.change(|array| array.init_from_mem(mem))
     }
 
     /// As [`Array::init_from_ref`].
-    ///
-    /// # Safety
-    /// `ref` must be that of a node in the allocator of the array.
-    pub(crate) unsafe fn init_from_ref(&self, r#ref: usize) {
-        // SAFETY: same contract.
-        self.change(|array| unsafe { array.init_from_ref(r#ref) })
+    pub(crate) fn init_from_ref(&self, r#ref: NodeRef) {
+        self.change(|array| array.init_from_ref(r#ref))
     }
 
     /// As [`Array::init_from_parent`].
@@ -738,6 +747,23 @@ impl ArrayCell {
     #[inline]
     pub(crate) fn get_ref(&self, ndx: usize) -> usize {
         self.array().get_ref(ndx)
+    }
+
+    /// As [`Array::node_at`].
+    #[inline]
+    pub(crate) fn node_at(&self, ndx: usize) -> Option<NodeRef> {
+        self.array().node_at(ndx)
+    }
+
+    /// As [`Array::child_at`].
+    #[inline]
+    pub(crate) fn child_at(&self, ndx: usize) -> NodeRef {
+        self.array().child_at(ndx)
+    }
+
+    /// As [`Array::disown`].
+    pub(crate) fn disown(&self, ndx: usize) -> Option<OwnedNode> {
+        self.change(|array| array.disown(ndx))
     }
 
     /// The integer at `ndx`, or `None` if there is a ref (or 0).
@@ -993,20 +1019,20 @@ impl Drop for DestroyDeepGuard<'_> {
 
 /// A node that no array has yet, as `DeepArrayRefDestroyGuard` holds it.
 pub(crate) struct OwnedNode {
-    r#ref: usize,
+    r#ref: NodeRef,
     alloc: AllocRef,
 }
 
 impl OwnedNode {
     /// # Safety
     /// `ref` must be that of a node in `alloc` that nothing else uses, nor what is below it.
-    pub(crate) unsafe fn new(r#ref: usize, alloc: AllocRef) -> Self {
+    pub(crate) unsafe fn new(r#ref: NodeRef, alloc: AllocRef) -> Self {
         OwnedNode { r#ref, alloc }
     }
 
     /// `parent.add(ref)`: the array then owns the node.
     pub(crate) fn push_to(self, parent: &ArrayCell) {
-        parent.push(self.r#ref as i64); // Throws
+        parent.push(self.r#ref.get() as i64); // Throws
         self.release();
     }
 

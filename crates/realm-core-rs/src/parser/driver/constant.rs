@@ -23,10 +23,8 @@ const MAX_CLASS_NAME_LENGTH: usize = 57;
 
 /// The value for `text`, which is a decimal number in ASCII and maybe more.
 fn decimal_of(text: &[u8]) -> Decimal128 {
-    let mut text = text.to_vec();
-    text.push(0);
-    // SAFETY: the text ends with a NUL.
-    unsafe { Decimal128::from_c_str(text.as_ptr()) }
+    let text = [text, b"\0"].concat();
+    Decimal128::from_c_str(core::ffi::CStr::from_bytes_until_nul(&text).expect("there is a NUL at the end"))
 }
 
 /// The text between the delimiters: `start` characters, and one at the end.

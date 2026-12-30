@@ -113,10 +113,9 @@ impl Condition for Compare {
         }
     }
 
-    unsafe fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
+    fn set_cluster(&mut self, base: &Base, cluster: &Cluster) {
         if !self.is_indexed {
-            // SAFETY: same contract. The column has this type.
-            unsafe { self.leaf.attach(cluster, base.column) } // Throws
+            self.leaf.attach(cluster, base.column) // Throws
         }
     }
 

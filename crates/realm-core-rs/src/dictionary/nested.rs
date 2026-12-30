@@ -33,7 +33,7 @@ impl Dictionary {
             throw(Class::IllegalOperation, code::IllegalOperation, message);
         }
         check_level(self.level); // Throws
-        self.insert(Mixed::text(Some(element.get_key())), collection_type.mixed(0)); // Throws
+        self.insert(Mixed::text(Some(element.get_key())), collection_type.mixed(None)); // Throws
     }
 
     /// `build_index(key)`: the index of the collection with this key.

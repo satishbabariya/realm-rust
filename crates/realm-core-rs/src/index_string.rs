@@ -90,7 +90,7 @@ impl StringIndex {
     /// The root for a read.
     fn view(&self) -> NodeView<'_> {
         // SAFETY: nothing changes the index of a table while something reads it.
-        unsafe { NodeView::new(self.root.node_ref(), self.root.allocator()) }
+        unsafe { NodeView::at(self.root.mem(), self.root.allocator()) }
     }
 }
 
@@ -176,16 +176,14 @@ struct List<'a>(KeyList, PhantomData<&'a ()>);
 impl<'a> List<'a> {
     /// For a read.
     fn of_view(node: NodeView<'a>, ndx: usize) -> Self {
-        let r#ref = node.elements().get(ndx) as usize;
-        // SAFETY: the element is the ref of a list in the same allocator, which does not change during `'a`.
-        List(unsafe { KeyList::at(node.allocator(), r#ref) }, PhantomData)
+        List(KeyList::at(node.allocator(), node.child_at(ndx)), PhantomData)
     }
 
     /// For changes. The node gets the new ref.
     fn of_node(node: &'a ArrayCell, ndx: usize) -> Self {
         // SAFETY: the element is the ref of a list in the same allocator. The node stays in place during `'a`.
         unsafe {
-            let list = KeyList::at(node.allocator(), node.get_ref(ndx));
+            let list = KeyList::at(node.allocator(), node.child_at(ndx));
             list.set_parent(node.place(ndx));
             List(list, PhantomData)
         }

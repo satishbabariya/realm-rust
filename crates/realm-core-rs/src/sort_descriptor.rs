@@ -16,9 +16,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::RefCell;
-use core::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::col_key::{ATTR_COLLECTION, ATTR_DICTIONARY, ATTR_LIST};
 use crate::dictionary::Dictionary;
@@ -535,13 +533,9 @@ impl<T> Locked<T> {
 
 /// `DescriptorOrdering`: the descriptors that a view is sorted, made distinct and limited by.
 pub struct DescriptorOrdering {
-    /// `util::AtomicRefCountBase`: the owners of a shared ordering, less one.
-    ref_count: AtomicUsize,
     descriptors: Locked<Descriptor>,
     /// The tables that the links of the columns go to, for the versions a view depends on.
     dependencies: Locked<u32>,
-    /// Whether this is shared (on the heap, as a `bind_ptr`).
-    shared: AtomicBool,
 }
 
 impl Default for DescriptorOrdering {
@@ -563,20 +557,9 @@ impl Clone for DescriptorOrdering {
 impl DescriptorOrdering {
     pub(crate) const fn new() -> Self {
         DescriptorOrdering {
-            ref_count: AtomicUsize::new(0),
             descriptors: Locked::new(),
             dependencies: Locked::new(),
-            shared: AtomicBool::new(false),
         }
-    }
-
-    /// The ordering at `p`.
-    ///
-    /// # Safety
-    /// `p` must point to a live ordering.
-    pub(crate) unsafe fn from_ptr<'a>(p: *const u8) -> &'a Self {
-        // SAFETY: same contract.
-        unsafe { &*p.cast() }
     }
 
     /// `operator=(const DescriptorOrdering&)`: the descriptors of `other`; the dependencies stay.
@@ -696,42 +679,6 @@ impl DescriptorOrdering {
             let group = group.expect("an ordering with dependencies has a group");
             let content_version = group.attached_table(key).content_version(); // Throws
             versions.push(TableVersion { table: key, content_version }); // Throws
-        }
-    }
-
-    // --- util::bind_ptr<DescriptorOrdering> ---
-
-    /// `new DescriptorOrdering(...)` for a `bind_ptr`, with no owner yet.
-    pub(crate) fn into_shared(self) -> *mut u8 {
-        self.shared.store(true, Ordering::Relaxed);
-        Box::into_raw(Box::new(self)).cast()
-    }
-
-    /// `bind_ptr` copy: one more owner.
-    ///
-    /// # Safety
-    /// `p` must be null or a shared ordering.
-    pub(crate) unsafe fn bind(p: *mut u8) {
-        if !p.is_null() {
-            // SAFETY: same contract.
-            unsafe { Self::from_ptr(p) }.ref_count.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    /// `bind_ptr` release: the last owner deletes the ordering.
-    ///
-    /// # Safety
-    /// `p` must be null or a shared ordering, whose reference the caller gives up.
-    pub(crate) unsafe fn unbind(p: *mut u8) {
-        if p.is_null() {
-            return;
-        }
-        // SAFETY: same contract.
-        let ordering = unsafe { Self::from_ptr(p) };
-        assert!(ordering.shared.load(Ordering::Relaxed));
-        if ordering.ref_count.fetch_sub(1, Ordering::SeqCst) == 1 {
-            // SAFETY: the last owner had the box that `into_shared` made.
-            drop(unsafe { Box::from_raw(p.cast::<DescriptorOrdering>()) });
         }
     }
 }
