@@ -778,4 +778,3 @@ pub(crate) unsafe fn cgv_clone(ret: *mut *mut u8, this: *const u8, vp: *const u8
         ret
     }
 }
-

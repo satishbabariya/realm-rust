@@ -214,13 +214,3 @@ export!("_ZNK5realm3Obj14compare_valuesENS_5MixedES1_NS_6ColKeyES0_NS_10StringDa
         unsafe { Property { obj: this, col, other: &other, name }.is_equal(&value, &other_value) } // Throws
     }
 );
-export!("_ZNK5realm3Obj21compare_list_in_mixedERNS_3LstINS_5MixedEEES4_NS_6ColKeyES0_NS_10StringDataE",
-    fn(this: &Obj, list: &LstMixed, other_list: &LstMixed, col: i64, other: Obj, name: StringData) -> bool {
-        Property { obj: this, col, other: &other, name }.is_equal_list(list, other_list) // Throws
-    }
-);
-export!("_ZNK5realm3Obj21compare_dict_in_mixedERNS_10DictionaryES2_NS_6ColKeyES0_NS_10StringDataE",
-    fn(this: &Obj, dict: &Dictionary, other_dict: &Dictionary, col: i64, other: Obj, name: StringData) -> bool {
-        Property { obj: this, col, other: &other, name }.is_equal_dictionary(dict, other_dict) // Throws
-    }
-);

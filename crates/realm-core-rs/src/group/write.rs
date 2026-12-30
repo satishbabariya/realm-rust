@@ -359,21 +359,18 @@ impl Group {
 // ---------------------------------------------------------------------------
 
 /// `ref_type Group::DefaultTableWriter::write_names(_impl::OutputStream&)`
-#[export_name = "_ZN5realm5Group18DefaultTableWriter11write_namesERNS_5_impl12OutputStreamE"]
 pub extern "C-unwind" fn default_table_writer_write_names(this: &DefaultTableWriter, out: &mut OutputStream) -> usize {
     // SAFETY: the array of an attached group is a tree of nodes.
     unsafe { this.group().table_names().write_all(out, true) } // Throws
 }
 
 /// `ref_type Group::DefaultTableWriter::write_tables(_impl::OutputStream&)`
-#[export_name = "_ZN5realm5Group18DefaultTableWriter12write_tablesERNS_5_impl12OutputStreamE"]
 pub extern "C-unwind" fn default_table_writer_write_tables(this: &DefaultTableWriter, out: &mut OutputStream) -> usize {
     // SAFETY: as above.
     unsafe { this.group().tables().write_all(out, true) } // Throws
 }
 
 /// `HistoryInfo Group::DefaultTableWriter::write_history(_impl::OutputStream&)`
-#[export_name = "_ZN5realm5Group18DefaultTableWriter13write_historyERNS_5_impl12OutputStreamE"]
 pub extern "C-unwind" fn default_table_writer_write_history(
     this: &DefaultTableWriter,
     out: &mut OutputStream,
@@ -382,55 +379,15 @@ pub extern "C-unwind" fn default_table_writer_write_history(
 }
 
 /// `~DefaultTableWriter()`: nothing to do.
-#[export_name = "_ZN5realm5Group18DefaultTableWriterD1Ev"]
 pub extern "C" fn default_table_writer_d1(_this: *mut DefaultTableWriter) {}
-#[export_name = "_ZN5realm5Group18DefaultTableWriterD2Ev"]
-pub extern "C" fn default_table_writer_d2(_this: *mut DefaultTableWriter) {}
 
 /// The deleting destructor.
 ///
 /// # Safety
 /// `this` must be from `new`, and is not used again.
-#[export_name = "_ZN5realm5Group18DefaultTableWriterD0Ev"]
 pub unsafe extern "C" fn default_table_writer_d0(this: *mut DefaultTableWriter) {
     // SAFETY: same contract.
     unsafe { operator_delete(this.cast(), size_of::<DefaultTableWriter>()) }
-}
-
-/// `static void Group::write(std::ostream&, int file_format_version, TableWriter&, bool no_top_array, bool
-/// pad_for_encryption, uint_fast64_t version_number)`
-///
-/// # Safety
-/// `out` must be a constructed `std::ostream`.
-#[export_name = "_ZN5realm5Group5writeERSoiRNS0_11TableWriterEbbm"]
-pub unsafe extern "C-unwind" fn write_stream_export(
-    out: *mut u8,
-    file_format_version: i32,
-    writer: &TableWriter,
-    no_top_array: u32,
-    pad_for_encryption: u32,
-    version: u64,
-) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let (no_top_array, pad) = (no_top_array as u8 != 0, pad_for_encryption as u8 != 0);
-    // SAFETY: same contract.
-    unsafe { write_stream(out, file_format_version, writer, no_top_array, pad, version) } // Throws
-}
-
-/// `void Group::write(std::ostream&, bool pad_for_encryption, uint_fast64_t version_number, TableWriter&) const`
-///
-/// # Safety
-/// `out` must be a constructed `std::ostream`.
-#[export_name = "_ZNK5realm5Group5writeERSobmRNS0_11TableWriterE"]
-pub unsafe extern "C-unwind" fn write_ostream_writer(
-    this: &Group,
-    out: *mut u8,
-    pad: u32,
-    version: u64,
-    writer: &TableWriter,
-) {
-    // SAFETY: same contract.
-    unsafe { this.write(out, pad as u8 != 0, version, writer) } // Throws
 }
 
 /// `void Group::write(std::ostream&, bool pad = false) const`
@@ -441,19 +398,6 @@ pub unsafe extern "C-unwind" fn write_ostream_writer(
 pub unsafe extern "C-unwind" fn write_ostream(this: &Group, out: *mut u8, pad: u32) {
     // SAFETY: same contract.
     unsafe { this.write(out, pad as u8 != 0, 0, &DefaultTableWriter::new(true).base) } // Throws
-}
-
-/// `void Group::write(util::File&, const char* encryption_key, uint_fast64_t version_number, TableWriter&)
-/// const`. The key is null or has 64 bytes.
-#[export_name = "_ZNK5realm5Group5writeERNS_4util4FileEPKcmRNS0_11TableWriterE"]
-pub extern "C-unwind" fn write_file(
-    this: &Group,
-    file: &File,
-    encryption_key: Option<&[u8; 64]>,
-    version: u64,
-    writer: &TableWriter,
-) {
-    this.write_file_with(file, encryption_key, version, writer) // Throws
 }
 
 /// `void Group::write(const std::string& path, const char* encryption_key, uint64_t version_number, bool

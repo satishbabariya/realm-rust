@@ -120,7 +120,6 @@ pub unsafe extern "C" fn showmanyc(this: *mut Streambuf) -> i64 {
 ///
 /// # Safety
 /// `this` must be a constructed `MemoryInputStreambuf` whose buffer is still there.
-#[export_name = "_ZN5realm4util20MemoryInputStreambuf10do_seekoffElSt12_Ios_SeekdirSt13_Ios_Openmode"]
 pub unsafe extern "C" fn do_seekoff(this: *mut Streambuf, offset: i64, dir: i32, which: i32) -> Fpos {
     const BAD: Fpos = Fpos { off: -1, state: 0 };
     // SAFETY: same contract.

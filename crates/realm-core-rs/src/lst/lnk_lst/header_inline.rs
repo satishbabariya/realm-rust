@@ -270,7 +270,6 @@ export!("_ZNK5realm6LnkLst16get_mutable_treeEv", noexcept fn(this: &LnkLst) -> *
 
 // --- ObjCollectionBase<LstBase> ------------------------------------------------------------------
 
-
 /// `matches(other)`: whether the owner and the column are the same. `$other` is an `ObjList` from
 /// C++. Use in an `unsafe` block.
 macro_rules! matches {
@@ -363,7 +362,6 @@ export!("_ZNSt19_Sp_counted_deleterIPN5realm6LnkLstESt14default_deleteIS1_ESaIvE
     }
 });
 export!("_ZNSt19_Sp_counted_deleterIPN5realm6LnkLstESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev", noexcept fn(_this: *mut u8) {});
-export!("_ZNSt19_Sp_counted_deleterIPN5realm6LnkLstESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EED2Ev", noexcept fn(_this: *mut u8) {});
 export!("_ZNSt19_Sp_counted_deleterIPN5realm6LnkLstESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EED0Ev", unsafe noexcept fn(this: *mut SpDeleter) {
     // SAFETY: C++ frees the block once.
     unsafe { SpDeleter::free(this) }

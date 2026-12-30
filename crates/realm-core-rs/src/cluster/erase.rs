@@ -203,8 +203,7 @@ pub extern "C-unwind" fn cluster_nullify_incoming_links(this: &Cluster, key_valu
 
 /// `static void Cluster::remove_backlinks(const Table*, ObjKey, ColKey, const std::vector<ObjKey>&,
 /// CascadeState&)`: removes the backlinks of links in a column for one target table.
-#[export_name = "_ZN5realm7Cluster16remove_backlinksEPKNS_5TableENS_6ObjKeyENS_6ColKeyERKSt6vectorIS4_SaIS4_EERNS_12CascadeStateE"]
-pub extern "C-unwind" fn cluster_remove_backlinks_keys(
+pub fn cluster_remove_backlinks_keys(
     origin_table: &Table,
     origin_key: i64,
     origin_col: i64,
@@ -222,8 +221,7 @@ pub extern "C-unwind" fn cluster_remove_backlinks_keys(
 
 /// `static void Cluster::remove_backlinks(const Table*, ObjKey, ColKey, const std::vector<ObjLink>&,
 /// CascadeState&)`: removes the backlinks of links in a column for any target table.
-#[export_name = "_ZN5realm7Cluster16remove_backlinksEPKNS_5TableENS_6ObjKeyENS_6ColKeyERKSt6vectorINS_7ObjLinkESaIS7_EERNS_12CascadeStateE"]
-pub extern "C-unwind" fn cluster_remove_backlinks_links(
+pub fn cluster_remove_backlinks_links(
     origin_table: &Table,
     origin_key: i64,
     origin_col: i64,

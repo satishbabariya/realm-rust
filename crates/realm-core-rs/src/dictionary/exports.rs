@@ -2,21 +2,20 @@
 
 use core::mem::{offset_of, MaybeUninit};
 
-use super::{nested, Dictionary};
+use super::Dictionary;
 use crate::abi::layout as L;
 use crate::types::StringData;
-use crate::bpt::{export, Tree};
+use crate::bpt::export;
 use crate::collection::base::{CollectionType, UpdateStatus};
-use crate::collection_parent::elem::StrE;
 use crate::collection_parent::set_t::OptBoolArg;
 use crate::collection_parent::OptM;
 use crate::cxx::noexcept;
 use crate::libstdcxx::{LocalVec, StdVec};
-use crate::obj::{CascadeState, Obj};
+use crate::obj::Obj;
 use crate::path_element::{FullPath, Path, PathElement};
 use crate::shared_ptr::SharedPtr;
 use crate::to_string::{OStream, Ostream};
-use crate::types::{FunctionRef, Mixed, ObjLink, TableRef};
+use crate::types::{FunctionRef, Mixed, TableRef};
 
 /// `std::pair<Mixed, Mixed>`: a key and its value.
 #[repr(C)]
@@ -29,13 +28,6 @@ impl From<(Mixed, Mixed)> for Pair {
     fn from((key, value): (Mixed, Mixed)) -> Self {
         Pair { key, value }
     }
-}
-
-/// `std::pair<size_t, Mixed>`: where a key is or would be, and the key that is there.
-#[repr(C)]
-struct Slot {
-    ndx: usize,
-    key: Mixed,
 }
 
 /// `Dictionary::Iterator`. C++ reads the pair when it uses the iterator.
@@ -87,23 +79,6 @@ macro_rules! both {
         export!($sym2, unsafe fn($this: $T $(, $arg: $A)*) $body);
     };
 }
-both!("_ZN5realm10DictionaryC1ENS_6ColKeyEh", "_ZN5realm10DictionaryC2ENS_6ColKeyEh",
-    fn(this: *mut Dictionary, col: i64, level: u32) {
-        // GCC leaves the upper bits of narrow argument registers undefined.
-        // SAFETY: C++ passes memory for a dictionary.
-        unsafe { Dictionary::construct(this, col, level as u8) }
-    }
-);
-both!("_ZN5realm10DictionaryC1ERNS_9AllocatorENS_6ColKeyEm", "_ZN5realm10DictionaryC2ERNS_9AllocatorENS_6ColKeyEm",
-    fn(this: *mut Dictionary, alloc: *mut u8, col: i64, r#ref: usize) {
-        // SAFETY: C++ passes memory for a dictionary, an allocator, and the ref of a dictionary.
-        unsafe { Dictionary::construct_with_ref(this, alloc, col, r#ref) }
-    }
-);
-export!("_ZN5realm10DictionaryC1ERKNS_3ObjENS_6ColKeyE", unsafe fn(this: *mut Dictionary, owner: &Obj, col: i64) {
-    // SAFETY: C++ passes memory for a dictionary.
-    unsafe { Dictionary::construct_with_owner(this, owner, col) }
-});
 both!("_ZN5realm10DictionaryD1Ev", "_ZN5realm10DictionaryD2Ev", fn(this: *mut Dictionary) {
     // SAFETY: C++ destroys the dictionary once.
     unsafe { Dictionary::destroy(this) }
@@ -130,7 +105,6 @@ export!("_ZN5realm10Dictionary9set_ownerESt10shared_ptrINS_16CollectionParentEEN
         unsafe { Dictionary::set_owner_parent(this, parent, index) }
     }
 );
-export!("_ZN5realm10Dictionary12get_key_typeEv", fn(this: &Dictionary) { this.update_key_type() });
 export!("_ZNK5realm10Dictionary16clone_collectionEv",
     fn(result: &mut MaybeUninit<[*mut u8; 2]>, this: &Dictionary) -> *mut u8 {
         core::ptr::from_mut(result.write(this.clone_shared())).cast()
@@ -142,19 +116,7 @@ export!("_ZNK5realm10Dictionary17clone_as_obj_listEv",
     }
 );
 
-// The state of the accessor.
-export!("_ZNK5realm10Dictionary16init_from_parentEb", fn(this: &Dictionary, allow_create: u32) -> UpdateStatus {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    this.init_from_parent(allow_create as u8 != 0)
-});
-export!("_ZNK5realm10Dictionary19do_update_if_neededEb", fn(this: &Dictionary, allow_create: u32) -> UpdateStatus {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    this.update_or_create(allow_create as u8 != 0)
-});
 export!("_ZNK5realm10Dictionary16update_if_neededEv", fn(this: &Dictionary) -> UpdateStatus { this.update_if_needed() });
-export!("_ZN5realm10Dictionary14ensure_createdEv", fn(this: &Dictionary) { this.ensure_created() });
-export!("_ZNK5realm10Dictionary6verifyEv", fn(this: &Dictionary) { this.verify() });
-export!("_ZN5realm10Dictionary7migrateEv", fn(this: &Dictionary) { this.migrate() });
 export!("_ZNK5realm10Dictionary11get_col_keyEv", noexcept fn(this: &Dictionary) -> i64 { this.base().col_key() });
 export!("_ZNK5realm10Dictionary9get_tableEv", noexcept fn(this: &Dictionary) -> TableRef { this.base().obj_table() });
 export!("_ZNK5realm10Dictionary10get_objectEv", noexcept fn(this: &Dictionary) -> *const Obj { this.base().obj() });
@@ -181,9 +143,6 @@ export!("_ZNK5realm10Dictionary16get_path_elementEm",
         result.as_mut_ptr()
     }
 );
-export!("_ZNK5realm10Dictionary6do_getEm", fn(this: &Dictionary, ndx: usize) -> Mixed { this.value(ndx) });
-export!("_ZNK5realm10Dictionary10do_get_keyEm", fn(this: &Dictionary, ndx: usize) -> Mixed { this.key(ndx) });
-export!("_ZNK5realm10Dictionary11do_get_pairEm", fn(this: &Dictionary, ndx: usize) -> Pair { this.pair(ndx).into() });
 export!("_ZNK5realm10Dictionary8find_anyENS_5MixedE", unsafe fn(this: &Dictionary, value: Mixed) -> usize {
     // SAFETY: C++ passes a valid value.
     or_npos(unsafe { this.find_first(value) })
@@ -199,19 +158,6 @@ export!("_ZNK5realm10Dictionary12find_any_keyENS_5MixedE", unsafe fn(this: &Dict
 export!("_ZNK5realm10Dictionary8containsENS_5MixedE", unsafe fn(this: &Dictionary, key: Mixed) -> bool {
     // SAFETY: C++ passes a valid key.
     unsafe { this.find_key(&key) }.is_some()
-});
-export!("_ZNK5realm10Dictionary10find_valueENS_5MixedE", unsafe fn(this: &Dictionary, value: Mixed) -> Mixed {
-    // SAFETY: C++ passes a valid value.
-    unsafe { this.key_of_value(value) }
-});
-export!("_ZNK5realm10Dictionary11do_find_keyENS_5MixedE", unsafe fn(this: &Dictionary, key: Mixed) -> usize {
-    // SAFETY: C++ passes a valid key, after it updated the dictionary.
-    or_npos(unsafe { this.key_ndx(&key) })
-});
-export!("_ZNK5realm10Dictionary9find_implENS_5MixedE", unsafe fn(this: &Dictionary, key: Mixed) -> Slot {
-    // SAFETY: C++ passes a valid key, after it updated the dictionary.
-    let (ndx, key) = unsafe { this.key_slot(&key) };
-    Slot { ndx, key }
 });
 export!("_ZNK5realm10Dictionary3getENS_5MixedE", unsafe fn(this: &Dictionary, key: Mixed) -> Mixed {
     // SAFETY: C++ passes a valid key.
@@ -247,10 +193,6 @@ export!("_ZN5realm10Dictionary6insertENS_5MixedES1_",
         InsertResult { at: Iter::new(this, ndx), inserted }
     }
 );
-export!("_ZN5realm10DictionaryixENS_5MixedE", unsafe fn(this: &Dictionary, key: Mixed) -> Mixed {
-    // SAFETY: C++ passes a valid key.
-    unsafe { this.get_or_insert_null(key) }
-});
 export!("_ZN5realm10Dictionary31create_and_insert_linked_objectENS_5MixedE",
     unsafe fn(this: &Dictionary, key: Mixed) -> Obj {
         // SAFETY: C++ passes a valid key.
@@ -268,32 +210,7 @@ export!("_ZN5realm10Dictionary5eraseENS_5MixedE", unsafe fn(this: &Dictionary, k
 export!("_ZN5realm10Dictionary5eraseENS0_8IteratorE", fn(this: &Dictionary, at: Iter) -> Iter {
     Iter::new(this, this.erase_at(at.ndx))
 });
-export!("_ZN5realm10Dictionary8do_eraseEmNS_5MixedE", unsafe fn(this: &Dictionary, ndx: usize, key: Mixed) {
-    // SAFETY: C++ passes a valid key.
-    unsafe { this.do_erase(ndx, key) }
-});
 export!("_ZN5realm10Dictionary5clearEv", fn(this: &Dictionary) { this.clear() });
-export!("_ZN5realm10Dictionary12swap_contentERNS_5ArrayES2_mm",
-    unsafe fn(this: &Dictionary, fields1: *mut u8, fields2: *mut u8, ndx1: usize, ndx2: usize) {
-        // SAFETY: C++ passes the arrays of two clusters, and an index in each.
-        unsafe { nested::swap_content(&this.base, fields1, fields2, ndx1, ndx2) }
-    }
-);
-
-// Links.
-export!("_ZNK5realm10Dictionary14clear_backlinkEmRNS_12CascadeStateE",
-    fn(this: &Dictionary, ndx: usize, state: &mut CascadeState) -> bool { this.clear_backlink(ndx, state) }
-);
-export!("_ZNK5realm10Dictionary16remove_backlinksERNS_12CascadeStateE",
-    fn(this: &Dictionary, state: &mut CascadeState) -> bool { this.remove_backlinks(state) }
-);
-export!("_ZN5realm10Dictionary7nullifyEm", fn(this: &Dictionary, ndx: usize) { this.nullify_at(ndx) });
-export!("_ZN5realm10Dictionary7nullifyENS_7ObjLinkE", fn(this: &Dictionary, link: ObjLink) -> bool {
-    this.nullify(link)
-});
-export!("_ZN5realm10Dictionary12replace_linkENS_7ObjLinkES1_",
-    fn(this: &Dictionary, old_link: ObjLink, new_link: ObjLink) -> bool { this.replace_link(old_link, new_link) }
-);
 
 // Nested collections.
 export!("_ZN5realm10Dictionary17insert_collectionERKNS_11PathElementENS_14CollectionTypeE",
@@ -311,10 +228,6 @@ export!("_ZNK5realm10Dictionary8get_listERKNS_11PathElementE",
         core::ptr::from_mut(result.write(this.list_at(element))).cast()
     }
 );
-export!("_ZNK5realm10Dictionary11build_indexENS_5MixedE", unsafe fn(this: &Dictionary, key: Mixed) -> u64 {
-    // SAFETY: C++ passes a valid key.
-    unsafe { this.index_of(&key) }
-});
 export!("_ZNK5realm10Dictionary9add_indexERSt6vectorINS_11PathElementESaIS2_EERKNS_11StableIndexE",
     fn(this: &Dictionary, path: &mut Path, index: &u64) { this.add_index(path, *index) }
 );
@@ -342,19 +255,6 @@ export!("_ZNK5realm10Dictionary15get_stable_pathEv", fn(this: &Dictionary) -> Lo
     this.base().stable_path()
 });
 
-// Aggregates and sorting. The functions without `do_` update the dictionary first.
-export!("_ZNK5realm10Dictionary6do_minEPm", fn(this: &Dictionary, ndx: Option<&mut usize>) -> OptM {
-    this.min_max_attached(ndx, false).into()
-});
-export!("_ZNK5realm10Dictionary6do_maxEPm", fn(this: &Dictionary, ndx: Option<&mut usize>) -> OptM {
-    this.min_max_attached(ndx, true).into()
-});
-export!("_ZNK5realm10Dictionary6do_sumEPm", fn(this: &Dictionary, count: Option<&mut usize>) -> OptM {
-    this.sum_attached(count).into()
-});
-export!("_ZNK5realm10Dictionary6do_avgEPm", fn(this: &Dictionary, count: Option<&mut usize>) -> OptM {
-    this.avg_attached(count).into()
-});
 export!("_ZNK5realm10Dictionary3minEPm", fn(this: &Dictionary, ndx: Option<&mut usize>) -> OptM {
     this.min_max(ndx, false).into()
 });
@@ -367,9 +267,6 @@ export!("_ZNK5realm10Dictionary3sumEPm", fn(this: &Dictionary, count: Option<&mu
 export!("_ZNK5realm10Dictionary3avgEPm", fn(this: &Dictionary, count: Option<&mut usize>) -> OptM {
     this.avg(count).into()
 });
-export!("_ZNK5realm10Dictionary13align_indicesERSt6vectorImSaImEE",
-    fn(this: &Dictionary, indices: &mut StdVec<usize>) { this.align_indices(indices) }
-);
 export!("_ZNK5realm10Dictionary4sortERSt6vectorImSaImEEb",
     fn(this: &Dictionary, indices: &mut StdVec<usize>, ascending: u32) {
         // GCC leaves the upper bits of narrow argument registers undefined.
@@ -389,8 +286,3 @@ export!("_ZNK5realm10Dictionary9sort_keysERSt6vectorImSaImEEb",
 export!("_ZNK5realm10Dictionary13distinct_keysERSt6vectorImSaImEESt8optionalIbE",
     fn(this: &Dictionary, indices: &mut StdVec<usize>, _order: OptBoolArg) { this.align_indices(indices) }
 );
-
-// The tree of keys. No other object in the archive has this member.
-export!("_ZNK5realm9BPlusTreeINS_10StringDataEE3getEm", fn(this: Tree<'_, StrE>, ndx: usize) -> StringData {
-    this.get(ndx)
-});

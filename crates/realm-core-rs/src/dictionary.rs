@@ -694,12 +694,6 @@ impl Dictionary {
         }
     }
 
-    /// `verify()`
-    fn verify(&self) {
-        self.keys().tree().verify();
-        // SAFETY: this is the tree of values.
-        unsafe { TreeRef::from_ptr(self.values().as_ptr()) }.verify();
-    }
 }
 
 /// Reading.
@@ -825,15 +819,6 @@ impl Dictionary {
     pub(crate) unsafe fn find_key(&self, key: &Mixed) -> Option<usize> {
         // SAFETY: same contract. The dictionary is attached if the update says so.
         noexcept(|| if self.update() { unsafe { self.key_ndx(key) } } else { None })
-    }
-
-    /// `find_value(value)`: the key of the first such value, or null.
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable.
-    unsafe fn key_of_value(&self, value: Mixed) -> Mixed {
-        // SAFETY: same contract.
-        noexcept(|| unsafe { self.find_first(value) }.map_or(Mixed::NULL, |ndx| self.key(ndx)))
     }
 
     /// `try_get(key)`
@@ -1002,20 +987,6 @@ impl Dictionary {
             }
         }
         (ndx, inserted)
-    }
-
-    /// `operator[](key)`: the value, or null, which is then inserted.
-    ///
-    /// # Safety
-    /// As for [`insert`](Self::insert).
-    unsafe fn get_or_insert_null(&self, key: Mixed) -> Mixed {
-        // SAFETY: same contract.
-        unsafe {
-            self.try_get(&key).unwrap_or_else(|| {
-                self.insert(key, Mixed::NULL); // Throws
-                Mixed::NULL
-            })
-        }
     }
 
     /// `create_and_insert_linked_object(key)`

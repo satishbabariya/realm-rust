@@ -102,7 +102,6 @@ const EXPR_NODE_SIZE: usize = L::ExpressionNode_SIZE;
 const VS_EXPR_GET_BASE_TABLE: usize = L::Expression_collect_dependencies_VSLOT + 8;
 const _: () = assert!(VS_EXPR_GET_BASE_TABLE + 8 == L::Expression_description_VSLOT);
 
-
 // --- small accessors --------------------------------------------------------
 
 #[inline]
@@ -1364,4 +1363,3 @@ pub unsafe extern "C-unwind" fn query_get_ordering(ret: *mut *mut u8, q: *mut u8
         ret
     }
 }
-

@@ -431,12 +431,6 @@ impl ClusterTree {
         fallback.0
     }
 
-    /// `ensure_writeable(ObjKey)`: copies the cluster of the object if it is in the file. Returns
-    /// where it is now.
-    pub(crate) fn ensure_writeable(&self, key: i64) -> MemRef {
-        self.root().ensure_writeable(key as u64) // Throws
-    }
-
     /// `update_ref_in_parent(ObjKey, ref)`: after the cluster of the object got another ref.
     ///
     /// # Safety

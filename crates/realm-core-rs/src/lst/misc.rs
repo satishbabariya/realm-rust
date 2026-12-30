@@ -11,7 +11,7 @@ use crate::collection::base::UpdateStatus;
 use crate::cxx::operator_delete;
 use crate::dictionary::json::DummyParent;
 use crate::dictionary::Dictionary;
-use crate::libstdcxx::{LocalVec, StdVec};
+use crate::libstdcxx::LocalVec;
 use crate::obj::Obj;
 use crate::path_element::{FullPath, Path};
 use crate::shared_ptr::InPlaceBlock;
@@ -21,10 +21,6 @@ use crate::types::{CascadeLink, ObjLink, TableRef};
 // DummyParent
 
 export!("_ZN5realm11DummyParentD1Ev", unsafe noexcept fn(this: *mut DummyParent) {
-    // SAFETY: C++ destroys the parent once.
-    unsafe { this.drop_in_place() }
-});
-export!("_ZN5realm11DummyParentD2Ev", unsafe noexcept fn(this: *mut DummyParent) {
     // SAFETY: C++ destroys the parent once.
     unsafe { this.drop_in_place() }
 });
@@ -111,9 +107,6 @@ export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm10DictionaryESaIvELN9__gnu_cxx12_
 export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm10DictionaryESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev",
     noexcept fn(_this: *mut u8) {}
 );
-export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm10DictionaryESaIvELN9__gnu_cxx12_Lock_policyE2EED2Ev",
-    noexcept fn(_this: *mut u8) {}
-);
 
 // ---------------------------------------------------------------------------
 // BPlusTreeMixed
@@ -128,10 +121,6 @@ export!("_ZN5realm14BPlusTreeMixedD1Ev", unsafe noexcept fn(this: *mut u8) {
     // SAFETY: C++ destroys the tree once.
     unsafe { bptree_mixed_base_d1(this) }
 });
-export!("_ZN5realm14BPlusTreeMixedD2Ev", unsafe noexcept fn(this: *mut u8) {
-    // SAFETY: C++ destroys the tree once.
-    unsafe { bptree_mixed_base_d1(this) }
-});
 export!("_ZN5realm14BPlusTreeMixedD0Ev", unsafe noexcept fn(this: *mut u8) {
     // SAFETY: C++ destroys the tree once, and has allocated it.
     unsafe {
@@ -142,17 +131,6 @@ export!("_ZN5realm14BPlusTreeMixedD0Ev", unsafe noexcept fn(this: *mut u8) {
 
 // ---------------------------------------------------------------------------
 // libstdc++
-
-/// `std::vector<size_t>::_M_erase(first, last)`
-#[export_name = "_ZNSt6vectorImSaImEE8_M_eraseEN9__gnu_cxx17__normal_iteratorIPmS1_EES5_"]
-extern "C" fn vec_usize_erase(vec: &mut StdVec<usize>, first: *mut usize, last: *mut usize) -> *mut usize {
-    let index = |at: *mut usize| (at.addr() - vec.begin().addr()) / size_of::<usize>();
-    let (from, to) = (index(first), index(last));
-    let len = vec.len();
-    vec.as_mut_slice().copy_within(to.., from);
-    vec.truncate(len - (to - from));
-    first
-}
 
 /// `~vector()` of elements without a destructor.
 macro_rules! vector_d1 {

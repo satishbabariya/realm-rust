@@ -10,8 +10,7 @@ use crate::types::Mixed;
 ///
 /// # Safety
 /// `this` must be writable, and `values` point to `len` values.
-#[export_name = "_ZN5realm11FieldValuesC2ESt16initializer_listINS_10FieldValueEE"]
-pub unsafe extern "C-unwind" fn field_values_c2(this: *mut StdVec<FieldValue>, values: *const FieldValue, len: usize) {
+pub unsafe fn field_values_c2(this: *mut StdVec<FieldValue>, values: *const FieldValue, len: usize) {
     let mut copy = StdVec::EMPTY;
     if len != 0 {
         copy.reserve(len); // Throws
@@ -29,16 +28,6 @@ pub unsafe extern "C-unwind" fn field_values_c2(this: *mut StdVec<FieldValue>, v
 pub unsafe extern "C-unwind" fn field_values_c1(this: *mut StdVec<FieldValue>, values: *const FieldValue, len: usize) {
     // SAFETY: same contract.
     unsafe { field_values_c2(this, values, len) } // Throws
-}
-
-/// `std::vector<FieldValue>::~vector()`: only frees the buffer. Other C++ files use it from here.
-#[export_name = "_ZNSt6vectorIN5realm10FieldValueESaIS1_EED2Ev"]
-pub extern "C" fn field_values_d2(this: &mut StdVec<FieldValue>) {
-    this.free()
-}
-#[export_name = "_ZNSt6vectorIN5realm10FieldValueESaIS1_EED1Ev"]
-pub extern "C" fn field_values_d1(this: &mut StdVec<FieldValue>) {
-    this.free()
 }
 
 /// `void FieldValues::insert(ColKey, Mixed, bool is_default)`

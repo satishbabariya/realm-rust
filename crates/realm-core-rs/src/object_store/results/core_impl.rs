@@ -1,13 +1,12 @@
 //! `Results` construction, copy, move and destruction, the optional mutex,
 //! and the inline `TableView` / `DescriptorOrdering` members they use.
 
-
 use crate::shared_ptr::SharedPtr;
 use super::*;
 use crate::cxx::{operator_delete, operator_new};
 use crate::db::sp_release;
 use crate::object_store::results::helpers::{
-    opt_engaged, opt_reset, optional_vec_move_assign, sp_copy, sp_move_assign, table_view_default, table_view_move_assign, vdelete,
+    opt_engaged, opt_reset, sp_copy, table_view_default,
 };
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -20,11 +19,7 @@ pub(crate) use crate::query::q::{
     query_move_assign, query_move_c1 as query_move,
 };
 pub(crate) use crate::sort_descriptor::{
-    ordering_append_sort,
     ordering_copy_c1 as ordering_copy,
-};
-use crate::sort_descriptor::{
-    sort_d1 as sort_descriptor_d1, sort_descriptor_copy_c1 as sort_descriptor_copy,
 };
 pub(crate) use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool};
 pub(crate) use crate::obj::get_target_table as obj_get_target_table;
@@ -166,21 +161,6 @@ unsafe fn init_mutex(r: *mut u8) {
         }
     }
 }
-/// `unique_ptr<std::mutex>` reset/assign: store, then free the old one.
-///
-/// # Safety
-///
-/// `r` points to a live `Results`. `m` is null or an owned `std::mutex`.
-unsafe fn mutex_assign(r: *mut u8, m: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let old: *mut u8 = rd(r, R_MUTEX);
-        *f::<*mut u8>(r, R_MUTEX) = m;
-        if !old.is_null() {
-            operator_delete(old, MUTEX_SIZE);
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Table::Iterator (unique_ptr in IteratorWrapper)
@@ -230,7 +210,7 @@ pub(crate) unsafe fn iterator_assign(slot: *mut u8, it: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `Results`. `rgt` points to a live `Results`.
-pub unsafe extern "C-unwind" fn iterator_wrapper_assign(this: *mut u8, rgt: *const u8) -> *mut u8 {
+pub unsafe fn iterator_wrapper_assign(this: *mut u8, rgt: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let it: *const u8 = rd(rgt, 0);
@@ -279,7 +259,6 @@ pub(crate) unsafe fn sp_destroy(p: *mut u8) {
 // ---------------------------------------------------------------------------
 
 const DO_DESCRIPTORS: usize = L::DescriptorOrdering_m_descriptors;
-const DO_DEPENDENCIES: usize = DO_DESCRIPTORS + 24;
 
 /// `DescriptorOrdering()`
 ///
@@ -306,31 +285,6 @@ pub(crate) unsafe fn ordering_move(o: *mut u8, src: *mut u8) {
         *f::<u64>(o, 8) = 0;
         core::ptr::copy_nonoverlapping(src.add(DO_DESCRIPTORS), o.add(DO_DESCRIPTORS), 48);
         core::ptr::write_bytes(src.add(DO_DESCRIPTORS), 0, 48);
-    }
-}
-/// `DescriptorOrdering::operator=(DescriptorOrdering&&)`: the descriptors
-/// vector, then the dependencies.
-///
-/// # Safety
-///
-/// `d` points to the live (or, for a constructor, writable) destination member. `s` points to the live source member.
-pub(crate) unsafe fn ordering_move_assign(d: *mut u8, s: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let old: [*mut *mut u8; 3] = rd(d, DO_DESCRIPTORS);
-        *f::<[usize; 3]>(d, DO_DESCRIPTORS) = rd(s, DO_DESCRIPTORS);
-        *f::<[usize; 3]>(s, DO_DESCRIPTORS) = [0; 3];
-        let mut p = old[0];
-        while p != old[1] {
-            if !(*p).is_null() {
-                vdelete(*p);
-            }
-            p = p.add(1);
-        }
-        if !old[0].is_null() {
-            operator_delete(old[0].cast(), old[2] as usize - old[0] as usize);
-        }
-        crate::object_store::results::helpers::v_move_assign(d.add(DO_DEPENDENCIES), s.add(DO_DEPENDENCIES));
     }
 }
 
@@ -375,7 +329,6 @@ pub(crate) unsafe fn table_view_from_table(t: *mut u8, table: TableRefRepr) {
     }
 }
 
-
 /// `TableView(TableView&&)` (inline, noexcept).
 ///
 /// # Safety
@@ -404,7 +357,6 @@ pub(crate) unsafe fn table_view_move(d: *mut u8, s: *mut u8) {
         (*(d.add(TV_RACE) as *const AtomicBool)).store(false, Ordering::SeqCst);
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // optional<vector<size_t>>
@@ -538,8 +490,7 @@ unsafe fn init_tail(r: *mut u8, mode: u32) {
 /// # Safety
 ///
 /// `r` is `Results` storage.
-#[export_name = "_ZN5realm7ResultsC1Ev"]
-pub unsafe extern "C-unwind" fn results_default_c1(r: *mut u8) {
+pub unsafe fn results_default_c1(r: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         *f::<[u64; 2]>(r, R_REALM) = [0, 0];
@@ -563,8 +514,7 @@ pub unsafe extern "C-unwind" fn results_default_c1(r: *mut u8) {
 /// # Safety
 ///
 /// `r` is `Results` storage. `realm` points to a `shared_ptr<Realm>` (moved from). `q` points to a live `Query` (moved from). `o` points to a `DescriptorOrdering` (moved from).
-#[export_name = "_ZN5realm7ResultsC1ESt10shared_ptrINS_5RealmEENS_5QueryENS_18DescriptorOrderingE"]
-pub unsafe extern "C-unwind" fn results_query_c1(r: *mut u8, realm: *mut u8, q: *mut u8, o: *mut u8) {
+pub unsafe fn results_query_c1(r: *mut u8, realm: *mut u8, q: *mut u8, o: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         sp_move(r.add(R_REALM), realm);
@@ -590,8 +540,7 @@ pub unsafe extern "C-unwind" fn results_query_c1(r: *mut u8, realm: *mut u8, q: 
 /// # Safety
 ///
 /// `r` is `Results` storage. `realm` points to a `shared_ptr<Realm>` (moved from). `table` is a live table ref.
-#[export_name = "_ZN5realm7ResultsC1ESt10shared_ptrINS_5RealmEENS_13ConstTableRefE"]
-pub unsafe extern "C-unwind" fn results_table_c1(r: *mut u8, realm: *mut u8, table: TableRefRepr) {
+pub unsafe fn results_table_c1(r: *mut u8, realm: *mut u8, table: TableRefRepr) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         sp_move(r.add(R_REALM), realm);
@@ -609,7 +558,6 @@ pub unsafe extern "C-unwind" fn results_table_c1(r: *mut u8, realm: *mut u8, tab
         core::mem::forget(g);
     }
 }
-
 
 /// The start shared by the collection constructors: realm, a default query,
 /// `m_table(coll->get_target_table())`, a default table view.
@@ -650,57 +598,6 @@ pub(crate) unsafe fn construct_from_collection(r: *mut u8, mut realm: SharedPtr,
     }
 }
 
-/// `Results::Results(shared_ptr<Realm> r, shared_ptr<CollectionBase> coll,
-/// util::Optional<Query> q, SortDescriptor s)`
-///
-/// # Safety
-///
-/// `r` is `Results` storage. `realm` points to a `shared_ptr<Realm>` (moved from). `coll` points to a `shared_ptr<CollectionBase>` (moved from). `q` points to an `optional<Query>` and `s` to a `SortDescriptor` (both moved from).
-#[export_name = "_ZN5realm7ResultsC1ESt10shared_ptrINS_5RealmEES1_INS_14CollectionBaseEESt8optionalINS_5QueryEENS_14SortDescriptorE"]
-pub unsafe extern "C-unwind" fn results_collection_sort_c1(r: *mut u8, realm: *mut u8, coll: *mut u8, q: *mut u8, s: *mut u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut g = collection_head(r, realm, coll);
-        ordering_default(r.add(R_ORDERING));
-        g.stage = 3;
-        sp_move(r.add(R_COLLECTION), coll);
-        g.stage = 4;
-        init_tail(r, MODE_COLLECTION);
-        // The body: from here a throw also destroys the later members.
-        let body = BodyGuard(r);
-        core::mem::forget(g);
-        if rd::<u8>(q, L::Query_SIZE) != 0 {
-            query_move_assign(r.add(R_QUERY), q);
-            set_mode(r, MODE_QUERY);
-        }
-        append_sort_copy(r.add(R_ORDERING), s);
-        core::mem::forget(body);
-    }
-}
-
-/// `ordering.append_sort(std::move(s))`: SortDescriptor declares its
-/// destructor, so the by-value argument is a copy.
-///
-/// # Safety
-///
-/// `ordering` points to a live `DescriptorOrdering`, `s` to a live `SortDescriptor`.
-pub(crate) unsafe fn append_sort_copy(ordering: *mut u8, s: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut tmp = core::mem::MaybeUninit::<[u64; L::SortDescriptor_SIZE / 8]>::uninit();
-        sort_descriptor_copy(tmp.as_mut_ptr().cast(), s);
-        struct Arg([u64; L::SortDescriptor_SIZE / 8]);
-        impl Drop for Arg {
-            fn drop(&mut self) {
-                // SAFETY: the guard holds the constructed descriptor copy.
-                unsafe { sort_descriptor_d1(self.0.as_mut_ptr().cast()) }
-            }
-        }
-        let mut arg = Arg(tmp.assume_init());
-        ordering_append_sort(ordering, arg.0.as_mut_ptr().cast(), L::SortDescriptor_MergeMode_prepend);
-    }
-}
-
 /// Destroys a fully built Results if a constructor body unwinds.
 struct BodyGuard(*mut u8);
 impl Drop for BodyGuard {
@@ -716,8 +613,7 @@ impl Drop for BodyGuard {
 /// # Safety
 ///
 /// `r` is `Results` storage. `realm` points to a `shared_ptr<Realm>` (moved from). `coll` points to a `shared_ptr<CollectionBase>` (moved from). `o` points to a `DescriptorOrdering` (moved from).
-#[export_name = "_ZN5realm7ResultsC1ESt10shared_ptrINS_5RealmEES1_INS_14CollectionBaseEENS_18DescriptorOrderingE"]
-pub unsafe extern "C-unwind" fn results_collection_c1(r: *mut u8, realm: *mut u8, coll: *mut u8, o: *mut u8) {
+pub unsafe fn results_collection_c1(r: *mut u8, realm: *mut u8, coll: *mut u8, o: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let mut g = collection_head(r, realm, coll);
@@ -735,8 +631,7 @@ pub unsafe extern "C-unwind" fn results_collection_c1(r: *mut u8, realm: *mut u8
 /// # Safety
 ///
 /// `r` is `Results` storage. `realm` points to a `shared_ptr<Realm>` (moved from). `tv` points to a live `TableView` (moved from). `o` points to a `DescriptorOrdering` (moved from).
-#[export_name = "_ZN5realm7ResultsC1ESt10shared_ptrINS_5RealmEENS_9TableViewENS_18DescriptorOrderingE"]
-pub unsafe extern "C-unwind" fn results_table_view_c1(r: *mut u8, realm: *mut u8, tv: *mut u8, o: *mut u8) {
+pub unsafe fn results_table_view_c1(r: *mut u8, realm: *mut u8, tv: *mut u8, o: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         sp_move(r.add(R_REALM), realm);
@@ -766,8 +661,7 @@ pub unsafe extern "C-unwind" fn results_table_view_c1(r: *mut u8, realm: *mut u8
 /// # Safety
 ///
 /// `r` is `Results` storage. `o` points to a live `Results`.
-#[export_name = "_ZN5realm7ResultsC1ERKS0_"]
-pub unsafe extern "C-unwind" fn results_copy_c1(r: *mut u8, o: *const u8) {
+pub unsafe fn results_copy_c1(r: *mut u8, o: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         sp_copy(r.add(R_REALM), o.add(R_REALM));
@@ -811,8 +705,7 @@ pub unsafe extern "C-unwind" fn results_copy_c1(r: *mut u8, o: *const u8) {
 /// # Safety
 ///
 /// `r` is `Results` storage. `o` points to a live `Results` (moved from).
-#[export_name = "_ZN5realm7ResultsC1EOS0_"]
-pub unsafe extern "C-unwind" fn results_move_c1(r: *mut u8, o: *mut u8) {
+pub unsafe fn results_move_c1(r: *mut u8, o: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         sp_move(r.add(R_REALM), o.add(R_REALM));
@@ -835,49 +728,12 @@ pub unsafe extern "C-unwind" fn results_move_c1(r: *mut u8, o: *mut u8) {
     }
 }
 
-
-/// `Results& Results::operator=(Results&&)`
-///
-/// # Safety
-///
-/// `r` and `o` point to live `Results`s (`o` moved from).
-#[export_name = "_ZN5realm7ResultsaSEOS0_"]
-pub unsafe extern "C-unwind" fn results_move_assign(r: *mut u8, o: *mut u8) -> *mut u8 {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let v: [usize; 2] = rd(o, R_REALM);
-        *f::<[usize; 2]>(o, R_REALM) = [0, 0];
-        sp_move_assign(r.add(R_REALM), v);
-        *f::<*mut u8>(r, R_OBJECT_SCHEMA) = load_object_schema(o);
-        query_move_assign(r.add(R_QUERY), o.add(R_QUERY));
-        *f::<[u64; 2]>(r, R_TABLE) = rd(o, R_TABLE);
-        table_view_move_assign(r.add(R_TV), o.add(R_TV));
-        ordering_move_assign(r.add(R_ORDERING), o.add(R_ORDERING));
-        let v: [usize; 2] = rd(o, R_COLLECTION);
-        *f::<[usize; 2]>(o, R_COLLECTION) = [0, 0];
-        sp_move_assign(r.add(R_COLLECTION), v);
-        optional_vec_move_assign(r.add(R_LIST_INDICES), o.add(R_LIST_INDICES));
-        let notifier = o.add(R_NOTIFIER).cast::<Option<NotifierHandle>>().replace(None);
-        set_notifier(r, notifier);
-        *f::<u64>(r, R_MODE) = rd(o, R_MODE);
-        *f::<u64>(r, R_LAST_VERSION) = rd(o, R_LAST_VERSION);
-        let it: *mut u8 = rd(o, R_ITERATOR);
-        *f::<u64>(o, R_ITERATOR) = 0;
-        iterator_assign(r.add(R_ITERATOR), it);
-        let m: *mut u8 = rd(o, R_MUTEX);
-        *f::<u64>(o, R_MUTEX) = 0;
-        mutex_assign(r, m);
-        r
-    }
-}
-
 /// `Results::~Results()`
 ///
 /// # Safety
 ///
 /// `r` points to a live `Results`, not used again.
-#[export_name = "_ZN5realm7ResultsD1Ev"]
-pub unsafe extern "C-unwind" fn results_d1(r: *mut u8) {
+pub unsafe fn results_d1(r: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let m: *mut u8 = rd(r, R_MUTEX);

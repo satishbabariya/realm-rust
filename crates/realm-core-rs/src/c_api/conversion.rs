@@ -103,7 +103,6 @@ const COL_TYPE_LINK: u32 = 12;
 
 const CONVERSION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/conversion.hpp\0");
 
-
 /// `REALM_TERMINATE(msg)` at `conversion.hpp:line`.
 #[cold]
 pub(crate) fn conversion_terminate(msg: &core::ffi::CStr, line: i64) -> ! {

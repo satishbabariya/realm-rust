@@ -967,7 +967,6 @@ pub unsafe extern "C" fn stack_symbol_type_sym_c2(this: *mut u8, s: u32, that: *
     }
 }
 
-
 /// `parser::yypush_(const char* m, stack_symbol_type&& sym)`
 ///
 /// # Safety

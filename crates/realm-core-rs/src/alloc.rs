@@ -467,7 +467,6 @@ fn bad_translation_entry(cookie: u64, r#ref: usize, idx: usize) -> ! {
 ///
 /// # Safety
 /// `this` must be a valid allocator, and `ref` a valid ref in it.
-#[export_name = "_ZNK5realm9Allocator9translateEm"]
 pub unsafe extern "C-unwind" fn translate(this: *const u8, r#ref: usize) -> *mut u8 {
     let alloc = this.cast::<Allocator>();
     let (idx, offset) = split_ref(r#ref);
@@ -582,10 +581,6 @@ impl WrappedAllocator {
 
     pub(crate) fn storage_version(&self) -> u64 {
         self.base.storage_versioning_counter.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn is_read_only_ref(&self, r#ref: usize) -> bool {
-        r#ref < self.base.baseline.load(Ordering::Relaxed)
     }
 
     pub(crate) fn bump_storage_version(&self) {
@@ -704,8 +699,6 @@ pub(crate) unsafe extern "C-unwind" fn wrapped_get_or_add_xover_mapping(
 /// `WrappedAllocator::~WrappedAllocator()`: nothing to do.
 #[export_name = "_ZN5realm16WrappedAllocatorD1Ev"]
 pub(crate) extern "C" fn wrapped_d1(_this: *mut WrappedAllocator) {}
-#[export_name = "_ZN5realm16WrappedAllocatorD2Ev"]
-pub(crate) extern "C" fn wrapped_d2(_this: *mut WrappedAllocator) {}
 
 /// The deleting destructor.
 ///

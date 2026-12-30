@@ -31,7 +31,6 @@ use crate::abi::array::MemRef;
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::array_fixed_bytes::{object_id, uuid, Opt};
-use crate::basic_array::BasicArray;
 use crate::bplustree::{
     base_d2, base_replace_root, construct_tree_base, IteratorControl, Node, NodeBox, NodeFn, NodeRef, TreeRef,
 };
@@ -265,37 +264,6 @@ basic_leaf!(
     ("_ZTVN5realm9BPlusTreeISt8optionalIdEEE", "_ZTVN5realm9BPlusTreeISt8optionalIdEE8LeafNodeE")
 );
 
-/// `void BasicArray<float>::insert(size_t ndx, float value)` (out of line in
-/// the optional leaves' lambdas).
-///
-/// # Safety
-/// `this` must be an attached `BasicArray<float>` with a valid or null parent.
-#[export_name = "_ZN5realm10BasicArrayIfE6insertEmf"]
-pub unsafe extern "C-unwind" fn basic_array_float_insert(this: *mut u8, ndx: usize, value: f32) {
-    // SAFETY: same contract.
-    unsafe { BasicArray::from_ptr(this) }.insert(ndx, value) // Throws
-}
-/// `void BasicArray<double>::insert(size_t ndx, double value)`
-///
-/// # Safety
-/// `this` must be an attached `BasicArray<double>` with a valid or null parent.
-#[export_name = "_ZN5realm10BasicArrayIdE6insertEmd"]
-pub unsafe extern "C-unwind" fn basic_array_double_insert(this: *mut u8, ndx: usize, value: f64) {
-    // SAFETY: same contract.
-    unsafe { BasicArray::from_ptr(this) }.insert(ndx, value) // Throws
-}
-
-/// `Timestamp ArrayTimestamp::get(size_t ndx) const` (header-inline; also
-/// emitted out of line).
-///
-/// # Safety
-/// `this` must be an attached `ArrayTimestamp`.
-#[export_name = "_ZNK5realm14ArrayTimestamp3getEm"]
-pub(crate) unsafe extern "C" fn array_timestamp_get(this: *mut u8, ndx: usize) -> Ts {
-    // SAFETY: same contract.
-    TsE::get(unsafe { Leaf::from_ptr(this, Kind::Timestamp) }, ndx)
-}
-
 // SAFETY: this is the class of the leaf array, and the vtables have the name of the type.
 unsafe impl Bpt for TsE {
     const KIND: Kind = Kind::Timestamp;
@@ -421,17 +389,6 @@ unsafe impl Bpt for Dec {
         // The default value is found at 0 even if the leaf is empty.
         (ndx < leaf.len()).then_some(ndx)
     }
-}
-
-/// `ObjLink ArrayTypedLink::get(size_t ndx) const` (header-inline; also
-/// emitted out of line).
-///
-/// # Safety
-/// `this` must be an attached `ArrayTypedLink`.
-#[export_name = "_ZNK5realm14ArrayTypedLink3getEm"]
-pub(crate) unsafe extern "C" fn array_typed_link_get(this: *const u8, ndx: usize) -> Link {
-    // SAFETY: same contract.
-    LinkE::get(unsafe { Leaf::from_ptr(this.cast_mut(), Kind::TypedLink) }, ndx)
 }
 
 /// The two integers that an `ArrayTypedLink` stores for a link.
@@ -937,8 +894,7 @@ struct FindCaptures<V> {
 }
 const _: () = assert!(offset_of!(FindCaptures<OptUuid>, value) == 8 && offset_of!(FindCaptures<bool>, value) == 8);
 
-/// One exported member of `BPlusTree<$E>` (lines generated into
-/// bpt/exports.rs by migration/tools/gen_bpt_exports.py).
+/// One exported member of `BPlusTree<$E>`, for the lines of bpt/exports.rs.
 macro_rules! bpt_fn {
     ($E:ident, d1, $sym:literal) => {
         export!($sym, unsafe fn(this: *mut u8) {

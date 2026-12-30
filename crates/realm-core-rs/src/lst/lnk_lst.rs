@@ -346,9 +346,6 @@ export!("_ZN5realm6LnkLst17remove_target_rowEm", fn(this: &LnkLst, ndx: usize) {
 export!("_ZN5realm6LnkLst22remove_all_target_rowsEv", fn(this: &LnkLst) {
     this.remove_all_target_rows() // Throws
 });
-export!("_ZN5realm6LnkLst12replace_linkENS_6ObjKeyES1_", fn(this: &LnkLst, old_key: i64, new_key: i64) {
-    this.replace_link(old_key, new_key) // Throws
-});
 export!("_ZNK5realm6LnkLst7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE",
     unsafe fn(this: &LnkLst, out: *mut crate::to_string::Ostream, mode: i32, print_link: FunctionRef) {
         let list: &ListBase = this.list.as_list();

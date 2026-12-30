@@ -310,7 +310,6 @@ impl<'a> CopyReplication<'a> {
 // The overrides. The data of each value that they get is readable.
 
 /// `void add_class(TableKey, StringData name, Table::Type table_type)`
-#[export_name = "_ZN5realm5_impl15CopyReplication9add_classENS_8TableKeyENS_10StringDataENS_5Table4TypeE"]
 extern "C-unwind" fn add_class(this: &mut CopyReplication<'_>, _key: u32, name: StringData, table_type: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let table_type = table_type as u8;
@@ -327,7 +326,6 @@ extern "C-unwind" fn add_class(this: &mut CopyReplication<'_>, _key: u32, name: 
 
 /// `void add_class_with_primary_key(TableKey, StringData name, DataType type, StringData pk_name,
 /// bool nullable, Table::Type table_type)`
-#[export_name = "_ZN5realm5_impl15CopyReplication26add_class_with_primary_keyENS_8TableKeyENS_10StringDataENS_8DataTypeES3_bNS_5Table4TypeE"]
 extern "C-unwind" fn add_class_with_primary_key(
     this: &mut CopyReplication<'_>,
     _key: u32,
@@ -351,7 +349,6 @@ extern "C-unwind" fn add_class_with_primary_key(
 }
 
 /// `void insert_column(const Table* t, ColKey col_key, DataType type, StringData name, Table* dest)`
-#[export_name = "_ZN5realm5_impl15CopyReplication13insert_columnEPKNS_5TableENS_6ColKeyENS_8DataTypeENS_10StringDataEPS2_"]
 extern "C-unwind" fn insert_column<'a>(
     this: &mut CopyReplication<'a>,
     source: &'a Table,
@@ -390,7 +387,6 @@ extern "C-unwind" fn insert_column<'a>(
 }
 
 /// `void create_object_with_primary_key(const Table* t, ObjKey key, Mixed primary_key)`
-#[export_name = "_ZN5realm5_impl15CopyReplication30create_object_with_primary_keyEPKNS_5TableENS_6ObjKeyENS_5MixedE"]
 extern "C-unwind" fn create_object_with_primary_key<'a>(
     this: &mut CopyReplication<'a>,
     source: &'a Table,
@@ -410,7 +406,6 @@ extern "C-unwind" fn create_object_with_primary_key<'a>(
 }
 
 /// `void set(const Table* t, ColKey col_key, ObjKey key, Mixed value, _impl::Instruction)`
-#[export_name = "_ZN5realm5_impl15CopyReplication3setEPKNS_5TableENS_6ColKeyENS_6ObjKeyENS_5MixedENS0_11InstructionE"]
 extern "C-unwind" fn set<'a>(
     this: &mut CopyReplication<'a>,
     source: &'a Table,
@@ -439,7 +434,6 @@ extern "C-unwind" fn set<'a>(
 }
 
 /// `void list_clear(const CollectionBase& coll)`
-#[export_name = "_ZN5realm5_impl15CopyReplication10list_clearERKNS_14CollectionBaseE"]
 extern "C-unwind" fn list_clear(this: &mut CopyReplication<'_>, source: &CollectionBase) {
     this.sync_collection(source); // Throws
     let destination_col = this.destination_column(source.col_key()); // Throws
@@ -447,7 +441,6 @@ extern "C-unwind" fn list_clear(this: &mut CopyReplication<'_>, source: &Collect
 }
 
 /// `void list_insert(const CollectionBase& source_coll, size_t idx, Mixed value, size_t)`
-#[export_name = "_ZN5realm5_impl15CopyReplication11list_insertERKNS_14CollectionBaseEmNS_5MixedEm"]
 extern "C-unwind" fn list_insert(
     this: &mut CopyReplication<'_>,
     source: &CollectionBase,
@@ -478,7 +471,6 @@ extern "C-unwind" fn list_insert(
 }
 
 /// `void set_insert(const CollectionBase& coll, size_t, Mixed value)`
-#[export_name = "_ZN5realm5_impl15CopyReplication10set_insertERKNS_14CollectionBaseEmNS_5MixedE"]
 extern "C-unwind" fn set_insert(
     this: &mut CopyReplication<'_>,
     source: &CollectionBase,
@@ -498,7 +490,6 @@ extern "C-unwind" fn set_insert(
 }
 
 /// `void dictionary_insert(const CollectionBase& source_coll, size_t, Mixed key, Mixed value)`
-#[export_name = "_ZN5realm5_impl15CopyReplication17dictionary_insertERKNS_14CollectionBaseEmNS_5MixedES5_"]
 extern "C-unwind" fn dictionary_insert(
     this: &mut CopyReplication<'_>,
     source: &CollectionBase,
@@ -540,39 +531,22 @@ extern "C-unwind" fn dictionary_insert(
 // ---------------------------------------------------------------------------
 // The destructors, the vtable and the type info
 
-/// `~CopyReplication()`
-///
 /// # Safety
 /// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm5_impl15CopyReplicationD2Ev"]
-unsafe extern "C" fn d2(this: *mut CopyReplication<'_>) {
-    // SAFETY: same contract.
-    unsafe { CopyReplication::destroy(this) }
-}
-
-/// # Safety
-/// As for [`d2`].
-#[export_name = "_ZN5realm5_impl15CopyReplicationD1Ev"]
 unsafe extern "C" fn d1(this: *mut CopyReplication<'_>) {
     // SAFETY: same contract.
     unsafe { CopyReplication::destroy(this) }
 }
 
 /// # Safety
-/// As for [`d2`]. The object must be from `operator new`.
-#[export_name = "_ZN5realm5_impl15CopyReplicationD0Ev"]
+/// `this` must be constructed, and is not used again.
+/// The object must be from `operator new`.
 unsafe extern "C" fn d0(this: *mut CopyReplication<'_>) {
     // SAFETY: same contract.
     unsafe {
         CopyReplication::destroy(this);
         operator_delete(this.cast(), size_of::<CopyReplication<'_>>());
     }
-}
-
-/// `TableRef Group::get_table(StringData name)`, which is inline in C++.
-#[export_name = "_ZN5realm5Group9get_tableENS_10StringDataE"]
-extern "C-unwind" fn group_get_table(group: &Group, name: StringData) -> TableRef {
-    group.table_ref_by_name(name) // Throws
 }
 
 extern "C" {

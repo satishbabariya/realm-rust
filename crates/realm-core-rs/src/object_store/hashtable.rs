@@ -64,7 +64,6 @@ pub(crate) trait Kind {
     }
 }
 
-
 /// `std::pair<bool, std::size_t>`, returned in registers.
 #[repr(C)]
 struct NeedRehash {
@@ -273,7 +272,6 @@ pub(crate) unsafe fn destroy<K: Kind>(h: *mut u8) {
         deallocate_buckets(h);
     }
 }
-
 
 /// `_M_rehash` restores the policy's state if the bucket allocation throws.
 struct RehashGuard(*mut u8, usize);
@@ -569,4 +567,3 @@ pub(crate) unsafe fn find_by<K: Kind>(h: *const u8, code: impl FnOnce() -> u64, 
         }
     }
 }
-

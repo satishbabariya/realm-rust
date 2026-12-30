@@ -418,7 +418,6 @@ export!("_ZNSt19_Sp_counted_deleterIPN5realm6LnkSetESt14default_deleteIS1_ESaIvE
     }
 });
 export!("_ZNSt19_Sp_counted_deleterIPN5realm6LnkSetESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev", noexcept fn(_this: *mut u8) {});
-export!("_ZNSt19_Sp_counted_deleterIPN5realm6LnkSetESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EED2Ev", noexcept fn(_this: *mut u8) {});
 export!("_ZNSt19_Sp_counted_deleterIPN5realm6LnkSetESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EED0Ev", unsafe noexcept fn(this: *mut SpDeleter) {
     // SAFETY: C++ frees the block once.
     unsafe { SpDeleter::free(this) }

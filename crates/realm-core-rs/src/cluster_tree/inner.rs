@@ -6,7 +6,7 @@ use core::mem::offset_of;
 use core::ops::Deref;
 
 use super::node::{is_inner, Node, NodeBox, NodeBuf};
-use super::{rtti, ClusterTree, FieldValue, FunctionRef, Step};
+use super::{rtti, ClusterTree, FieldValue, Step};
 use crate::abi::array::{translate, MemRef};
 use crate::abi::layout as L;
 use crate::array::get_from_header;
@@ -594,22 +594,6 @@ impl SharedChild {
 // The C++ names
 // ---------------------------------------------------------------------------
 
-/// `ClusterNodeInner(Allocator&, const ClusterTree&)`. The allocator is that of the tree.
-///
-/// # Safety
-/// As for [`Inner::construct`].
-#[export_name = "_ZN5realm16ClusterNodeInnerC1ERNS_9AllocatorERKNS_11ClusterTreeE"]
-pub unsafe extern "C" fn inner_c1(this: *mut Inner, _alloc: *const u8, tree: &ClusterTree) {
-    // SAFETY: same contract.
-    unsafe { Inner::construct(this, tree) }
-}
-/// # Safety
-/// As for [`inner_c1`].
-#[export_name = "_ZN5realm16ClusterNodeInnerC2ERNS_9AllocatorERKNS_11ClusterTreeE"]
-pub unsafe extern "C" fn inner_c2(this: *mut Inner, _alloc: *const u8, tree: &ClusterTree) {
-    // SAFETY: same contract.
-    unsafe { Inner::construct(this, tree) }
-}
 #[export_name = "_ZNK5realm16ClusterNodeInner7is_leafEv"]
 pub extern "C" fn inner_is_leaf(_this: &Inner) -> bool {
     false
@@ -625,10 +609,6 @@ pub extern "C" fn inner_node_size(this: &Inner) -> usize {
 #[export_name = "_ZNK5realm16ClusterNodeInner13get_tree_sizeEv"]
 pub extern "C" fn inner_get_tree_size(this: &Inner) -> usize {
     this.tree_len()
-}
-#[export_name = "_ZN5realm16ClusterNodeInner6createEi"]
-pub extern "C-unwind" fn inner_create(this: &Inner, depth: i32) {
-    this.create(depth) // Throws
 }
 /// # Safety
 /// As for [`Inner::init`].
@@ -676,14 +656,6 @@ pub extern "C" fn inner_get(this: &Inner, ndx: usize, state: &mut State) -> i64 
 pub extern "C" fn inner_get_ndx(this: &Inner, key: u64, ndx: usize) -> usize {
     this.get_ndx(key, ndx)
 }
-#[export_name = "_ZN5realm16ClusterNodeInner11adjust_keysEl"]
-pub extern "C-unwind" fn inner_adjust_keys(this: &Inner, adj: i64) {
-    this.adjust_keys(adj) // Throws
-}
-#[export_name = "_ZN5realm16ClusterNodeInner23adjust_keys_first_childEl"]
-pub extern "C-unwind" fn inner_adjust_keys_first_child(this: &Inner, adj: i64) {
-    this.adjust_first_child(adj) // Throws
-}
 #[export_name = "_ZN5realm16ClusterNodeInner5eraseENS_11ClusterNode6RowKeyERNS_12CascadeStateE"]
 pub extern "C-unwind" fn inner_erase(this: &Inner, key: u64, state: &mut CascadeState) -> usize {
     this.erase(key, state) // Throws
@@ -708,31 +680,9 @@ pub extern "C-unwind" fn inner_remove_column(this: &Inner, col_key: i64) {
 pub extern "C" fn inner_nb_columns(this: &Inner) -> usize {
     this.column_count()
 }
-#[export_name = "_ZN5realm16ClusterNodeInner3addEml"]
-pub extern "C-unwind" fn inner_add(this: &Inner, r#ref: usize, key_value: i64) {
-    this.push(r#ref, key_value as u64) // Throws
-}
-#[export_name = "_ZNK5realm16ClusterNodeInner8get_leafENS_11ClusterNode6RowKeyERNS1_13IteratorStateE"]
-pub extern "C" fn inner_get_leaf(this: &Inner, key: u64, state: &IteratorState) -> bool {
-    this.get_leaf(key, state)
-}
 #[export_name = "_ZN5realm16ClusterNodeInner4moveEmPNS_11ClusterNodeEl"]
 pub extern "C-unwind" fn inner_move(this: &Inner, ndx: usize, new_node: &Inner, key_adj: i64) {
     this.move_to(ndx, new_node, key_adj) // Throws
-}
-#[export_name = "_ZN5realm16ClusterNodeInner20update_sub_tree_sizeEv"]
-pub extern "C-unwind" fn inner_update_sub_tree_size(this: &Inner) -> usize {
-    this.update_tree_len() // Throws
-}
-/// `bool ClusterNodeInner::traverse(TraverseFunction, int64_t) const`
-#[export_name = "_ZNK5realm16ClusterNodeInner8traverseENS_4util11FunctionRefIFNS_15IteratorControlEPKNS_7ClusterEEEEl"]
-pub extern "C-unwind" fn inner_traverse(this: &Inner, visit: FunctionRef<i32>, key_offset: i64) -> bool {
-    this.traverse(&mut |cluster| visit.step(cluster), key_offset) // Throws
-}
-/// `void ClusterNodeInner::update(UpdateFunction, int64_t)`
-#[export_name = "_ZN5realm16ClusterNodeInner6updateENS_4util11FunctionRefIFvPNS_7ClusterEEEEl"]
-pub extern "C-unwind" fn inner_update(this: &Inner, visit: FunctionRef<()>, key_offset: i64) {
-    this.update(&mut |cluster| visit.call(cluster), key_offset) // Throws
 }
 #[export_name = "_ZNK5realm16ClusterNodeInner18get_last_key_valueEv"]
 pub extern "C" fn inner_get_last_key_value(this: &Inner) -> i64 {

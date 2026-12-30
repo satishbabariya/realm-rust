@@ -28,7 +28,7 @@ use crate::table::objects::get_class_name;
 use crate::table::{Table, COLKEY_NULL};
 use crate::terminate::terminate;
 use crate::throw::{throw_format, throw_format_in, Class};
-use crate::to_string::{format_into, string_printable, with_built_string, with_format, OStream, Ostream};
+use crate::to_string::{format_into, string_printable, with_built_string, with_format, OStream};
 use crate::types::{Printable, StringData, TableRef};
 
 /// `__FILE__` of geospatial.cpp as the oracle was compiled.
@@ -714,11 +714,6 @@ unsafe fn assign_to(geo: &Geospatial, link: &mut Obj) {
 // The C++ names
 // ---------------------------------------------------------------------------
 
-/// `bool GeoPoint::operator==(const GeoPoint&) const`
-#[export_name = "_ZNK5realm8GeoPointeqERKS0_"]
-pub extern "C" fn geo_point_eq(this: &GeoPoint, other: &GeoPoint) -> bool {
-    this == other
-}
 /// `GeoPolygon GeoBox::to_polygon() const`
 ///
 /// # Safety
@@ -741,22 +736,6 @@ pub unsafe extern "C" fn geo_box_from_polygon(
     // SAFETY: same contract.
     unsafe { Optional::write(ret, GeoBox::from_polygon(polygon)) }
 }
-/// `~vector<vector<GeoPoint>>()`
-///
-/// # Safety
-/// `this` must be a vector that is not used again.
-#[export_name = "_ZNSt6vectorIS_IN5realm8GeoPointESaIS1_EESaIS3_EED1Ev"]
-pub unsafe extern "C" fn poly_vec_d1(this: *mut GeoPolygon) {
-    // SAFETY: same contract. A polygon is this vector.
-    unsafe { this.drop_in_place() }
-}
-/// # Safety
-/// As for [`poly_vec_d1`].
-#[export_name = "_ZNSt6vectorIS_IN5realm8GeoPointESaIS1_EESaIS3_EED2Ev"]
-pub unsafe extern "C" fn poly_vec_d2(this: *mut GeoPolygon) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
 
 /// `Geospatial::Type Geospatial::get_type() const noexcept`
 #[export_name = "_ZNK5realm10Geospatial8get_typeEv"]
@@ -766,26 +745,10 @@ pub extern "C" fn geospatial_get_type(this: &Geospatial) -> u8 {
 /// `~Geospatial()` for callers that have untyped storage.
 ///
 /// # Safety
-/// As for [`geospatial_d1`].
+/// `this` must be a value that is not used again.
 pub(crate) unsafe fn geospatial_destroy(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { this.cast::<Geospatial>().drop_in_place() }
-}
-/// `~Geospatial()`
-///
-/// # Safety
-/// `this` must be a value that is not used again.
-#[export_name = "_ZN5realm10GeospatialD1Ev"]
-pub unsafe extern "C-unwind" fn geospatial_d1(this: *mut Geospatial) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-/// # Safety
-/// As for [`geospatial_d1`].
-#[export_name = "_ZN5realm10GeospatialD2Ev"]
-pub unsafe extern "C-unwind" fn geospatial_d2(this: *mut Geospatial) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
 }
 /// `std::string Geospatial::get_type_string() const noexcept`
 ///
@@ -813,21 +776,6 @@ pub extern "C-unwind" fn geospatial_ostream_insert<'a>(out: &'a mut OStream, geo
     geo.print(out); // Throws
     out
 }
-/// The callback of `Printable(const GeoPoint&)`: `os << Geospatial(point)`.
-///
-/// # Safety
-/// `out` must be a constructed `std::ostream`, and `point` a `GeoPoint`.
-#[export_name = "_ZZN5realm4util9PrintableC4INS_8GeoPointEvEERKT_ENUlRSoPKvE_4_FUNES7_S9_"]
-pub unsafe extern "C-unwind" fn printable_geo_point_fn(out: *mut Ostream, point: *const u8) {
-    // SAFETY: same contract.
-    let (out, point) = unsafe { (OStream::from_raw(out), point.cast::<GeoPoint>().read()) };
-    Geospatial::from_point(Some(point)).print(out) // Throws
-}
-/// `GeoRegion& Geospatial::get_region() const`
-#[export_name = "_ZNK5realm10Geospatial10get_regionEv"]
-pub extern "C-unwind" fn geospatial_get_region(this: &Geospatial) -> &GeoRegion {
-    this.region() // Throws
-}
 /// `Status Geospatial::is_valid() const noexcept`
 ///
 /// # Safety
@@ -853,26 +801,12 @@ pub unsafe extern "C-unwind" fn geo_region_c1(this: *mut GeoRegion, geo: &Geospa
     // SAFETY: same contract.
     unsafe { this.write(GeoRegion::new(geo)) } // Throws
 }
-/// # Safety
-/// As for [`geo_region_c1`].
-#[export_name = "_ZN5realm9GeoRegionC2ERKNS_10GeospatialE"]
-pub unsafe extern "C-unwind" fn geo_region_c2(this: *mut GeoRegion, geo: &Geospatial) {
-    // SAFETY: same contract.
-    unsafe { this.write(GeoRegion::new(geo)) } // Throws
-}
 /// `~GeoRegion()`
 ///
 /// # Safety
 /// `this` must be a region that is not used again.
 #[export_name = "_ZN5realm9GeoRegionD1Ev"]
 pub unsafe extern "C-unwind" fn geo_region_d1(this: *mut GeoRegion) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-/// # Safety
-/// As for [`geo_region_d1`].
-#[export_name = "_ZN5realm9GeoRegionD2Ev"]
-pub unsafe extern "C-unwind" fn geo_region_d2(this: *mut GeoRegion) {
     // SAFETY: same contract.
     unsafe { this.drop_in_place() }
 }
@@ -896,7 +830,6 @@ pub unsafe extern "C" fn geo_region_get_conversion_status(ret: *mut Status, this
 ///
 /// # Safety
 /// `table` must be an attached table, and the name must be readable.
-#[export_name = "_ZNK5realm5Table14get_column_keyENS_10StringDataE"]
 pub unsafe extern "C" fn table_get_column_key(table: *const u8, name: StringData) -> i64 {
     // SAFETY: same contract.
     unsafe { Table::from_ptr(table) }.column_key(name)

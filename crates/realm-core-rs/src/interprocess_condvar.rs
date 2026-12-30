@@ -153,7 +153,6 @@ impl InterprocessCondVar {
 ///
 /// # Safety
 /// `this` must be writable.
-#[export_name = "_ZN5realm4util19InterprocessCondVarC2Ev"]
 pub unsafe extern "C" fn interprocess_condvar_ctor(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { this.cast::<InterprocessCondVar>().write(InterprocessCondVar::new()) }
@@ -183,7 +182,6 @@ pub unsafe extern "C" fn interprocess_condvar_close(this: *mut u8) {
 /// `~InterprocessCondVar() noexcept`: `close()`. The oracle's destructor is a
 /// bare `ret`: the store to an object that is going away is dead, and GCC
 /// drops it. Leaving the memory alone is the same observable behaviour.
-#[export_name = "_ZN5realm4util19InterprocessCondVarD2Ev"]
 pub extern "C" fn interprocess_condvar_dtor(_this: *mut u8) {}
 
 /// D1 (no virtual bases, so the same as D2).

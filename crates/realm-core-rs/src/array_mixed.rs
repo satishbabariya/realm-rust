@@ -419,7 +419,6 @@ pub unsafe extern "C-unwind" fn ctor_base(this: *mut u8, alloc: *const u8) {
 
 /// # Safety
 /// As for [`ctor_base`].
-#[export_name = "_ZN5realm10ArrayMixedC1ERNS_9AllocatorE"]
 pub unsafe extern "C-unwind" fn ctor_complete(this: *mut u8, alloc: *const u8) {
     // SAFETY: same contract.
     unsafe { ctor_base(this, alloc) }
@@ -457,7 +456,6 @@ pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
 /// # Safety
 /// `this` must be an attached `ArrayMixed`. A string or binary in `value` must be
 /// readable and not in this leaf.
-#[export_name = "_ZN5realm10ArrayMixed3addENS_5MixedE"]
 pub unsafe extern "C-unwind" fn add(this: *mut u8, value: Mixed) {
     let leaf = Leaf::new(this);
     // SAFETY: same contract.
@@ -498,7 +496,6 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: Mixed) {
 
 /// # Safety
 /// As for [`add`], and the leaf must have at least `ndx` elements.
-#[export_name = "_ZN5realm10ArrayMixed6insertEmNS_5MixedE"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: Mixed) {
     let leaf = Leaf::new(this);
     // SAFETY: same contract. The keys, if any, are as many as the elements.
@@ -511,7 +508,6 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: Mixed) 
 
 /// # Safety
 /// `this` must be an attached `ArrayMixed` with more than `ndx` elements.
-#[export_name = "_ZN5realm10ArrayMixed8set_nullEm"]
 pub unsafe extern "C-unwind" fn set_null(this: *mut u8, ndx: usize) {
     let leaf = Leaf::new(this);
     // SAFETY: same contract.
@@ -608,7 +604,6 @@ pub unsafe extern "C-unwind" fn move_(this: *mut u8, dst: *mut u8, ndx: usize) {
 /// # Safety
 /// `this` must be an attached `ArrayMixed`. `end` must be `NPOS` or at most its size.
 /// A string or binary in `value` must be readable.
-#[export_name = "_ZNK5realm10ArrayMixed10find_firstENS_5MixedEmm"]
 pub unsafe extern "C-unwind" fn find_first(this: *const u8, value: Mixed, begin: usize, end: usize) -> usize {
     let leaf = Leaf::new(this);
     // SAFETY: same contract.
@@ -629,7 +624,6 @@ pub unsafe extern "C-unwind" fn find_first(this: *const u8, value: Mixed, begin:
 ///
 /// # Safety
 /// `this` must be an attached `ArrayMixed`.
-#[export_name = "_ZN5realm10ArrayMixed11ensure_keysEv"]
 pub unsafe extern "C-unwind" fn ensure_keys(this: *mut u8) -> bool {
     let leaf = Leaf::new(this);
     let base = leaf.base();
@@ -649,7 +643,6 @@ pub unsafe extern "C-unwind" fn ensure_keys(this: *mut u8) -> bool {
 
 /// # Safety
 /// `this` must be an attached `ArrayMixed` with room for keys.
-#[export_name = "_ZNK5realm10ArrayMixed8find_keyEl"]
 pub unsafe extern "C" fn find_key(this: *const u8, key: i64) -> usize {
     let mut found = NPOS; // realm::not_found
     // SAFETY: same contract.
@@ -659,7 +652,6 @@ pub unsafe extern "C" fn find_key(this: *const u8, key: i64) -> usize {
 
 /// # Safety
 /// `this` must be an attached `ArrayMixed`.
-#[export_name = "_ZN5realm10ArrayMixed7set_keyEml"]
 pub unsafe extern "C-unwind" fn set_key(this: *mut u8, ndx: usize, key: i64) {
     // SAFETY: same contract. The local array stays in place while its handle is used.
     unsafe {
@@ -677,7 +669,6 @@ pub unsafe extern "C-unwind" fn set_key(this: *mut u8, ndx: usize, key: i64) {
 ///
 /// # Safety
 /// `this` must be an attached `ArrayMixed` with room for keys.
-#[export_name = "_ZNK5realm10ArrayMixed7get_keyEm"]
 pub unsafe extern "C" fn get_key(this: *const u8, ndx: usize) -> i64 {
     let mut key = 0;
     // SAFETY: same contract.
@@ -700,8 +691,7 @@ pub extern "C" fn verify(_this: *const u8) {}
 /// # Safety
 /// `this` must be an attached `ArrayMixed` with that slot. `arr` must be a constructed
 /// array with the same allocator.
-#[export_name = "_ZNK5realm10ArrayMixed21ensure_array_accessorERNS_5ArrayEm"]
-pub unsafe extern "C-unwind" fn ensure_array_accessor(this: *const u8, arr: *mut u8, ndx_in_parent: usize) {
+pub unsafe fn ensure_array_accessor(this: *const u8, arr: *mut u8, ndx_in_parent: usize) {
     let leaf = Leaf::new(this);
     let array = ArrayPtr(arr);
     // SAFETY: same contract.
@@ -723,24 +713,21 @@ pub unsafe extern "C-unwind" fn ensure_array_accessor(this: *const u8, arr: *mut
 
 /// # Safety
 /// `this` must be an attached `ArrayMixed`.
-#[export_name = "_ZNK5realm10ArrayMixed16ensure_int_arrayEv"]
-pub unsafe extern "C-unwind" fn ensure_int_array(this: *const u8) {
+pub unsafe fn ensure_int_array(this: *const u8) {
     // SAFETY: same contract.
     unsafe { ensure_array_accessor(this, Leaf::new(this).ints().0, PAYLOAD_IDX_INT) } // Throws
 }
 
 /// # Safety
 /// `this` must be an attached `ArrayMixed`.
-#[export_name = "_ZNK5realm10ArrayMixed21ensure_int_pair_arrayEv"]
-pub unsafe extern "C-unwind" fn ensure_int_pair_array(this: *const u8) {
+pub unsafe fn ensure_int_pair_array(this: *const u8) {
     // SAFETY: same contract.
     unsafe { ensure_array_accessor(this, Leaf::new(this).int_pairs().0, PAYLOAD_IDX_PAIR) } // Throws
 }
 
 /// # Safety
 /// `this` must be an attached `ArrayMixed`.
-#[export_name = "_ZNK5realm10ArrayMixed19ensure_string_arrayEv"]
-pub unsafe extern "C-unwind" fn ensure_string_array(this: *const u8) {
+pub unsafe fn ensure_string_array(this: *const u8) {
     let leaf = Leaf::new(this);
     // SAFETY: `m_arr` always points to the array of a constructed `ArrayString`.
     // `create` can change it, so it is read again.
@@ -762,8 +749,7 @@ pub unsafe extern "C-unwind" fn ensure_string_array(this: *const u8) {
 
 /// # Safety
 /// `this` must be an attached `ArrayMixed`.
-#[export_name = "_ZNK5realm10ArrayMixed16ensure_ref_arrayEv"]
-pub unsafe extern "C-unwind" fn ensure_ref_array(this: *const u8) {
+pub unsafe fn ensure_ref_array(this: *const u8) {
     let leaf = Leaf::new(this);
     // SAFETY: same contract. Old files have leaves without this slot.
     unsafe {
@@ -778,8 +764,7 @@ pub unsafe extern "C-unwind" fn ensure_ref_array(this: *const u8) {
 ///
 /// # Safety
 /// `this` must be an attached `ArrayMixed`.
-#[export_name = "_ZN5realm10ArrayMixed13replace_indexEmmm"]
-pub unsafe extern "C-unwind" fn replace_index(
+pub unsafe fn replace_index(
     this: *mut u8,
     old_ndx: usize,
     new_ndx: usize,
@@ -806,8 +791,7 @@ pub unsafe extern "C-unwind" fn replace_index(
 ///
 /// # Safety
 /// As for [`set_null`].
-#[export_name = "_ZN5realm10ArrayMixed20erase_linked_payloadEmb"]
-pub unsafe extern "C-unwind" fn erase_linked_payload(this: *mut u8, ndx: usize, free_linked_arrays: u32) {
+pub unsafe fn erase_linked_payload(this: *mut u8, ndx: usize, free_linked_arrays: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let free_linked_arrays: bool = free_linked_arrays as u8 != 0;
     let leaf = Leaf::new(this);
@@ -858,16 +842,6 @@ pub unsafe extern "C-unwind" fn erase_linked_payload(this: *mut u8, ndx: usize, 
     }
 }
 
-/// `int64_t ArrayMixed::store(const Mixed&)`
-///
-/// # Safety
-/// As for [`add`]. `value` must point to a `Mixed` that is not null.
-#[export_name = "_ZN5realm10ArrayMixed5storeERKNS_5MixedE"]
-pub unsafe extern "C-unwind" fn store(this: *mut u8, value: *const Mixed) -> i64 {
-    // SAFETY: same contract.
-    unsafe { Leaf::new(this).store(&*value).0 } // Throws
-}
-
 // ---------------------------------------------------------------------------
 // `class ArrayRef : public Array` — its vtable, typeinfo and (trivial)
 // destructors are weak/COMDAT, emitted only by this object and cluster.cpp's.
@@ -911,14 +885,9 @@ pub mod array_ref {
         Slot(v as usize as *const u8)
     }
 
-    /// `~ArrayRef()` — `~Array` and `~Node` are trivial: nothing to do.
-    #[export_name = "_ZN5realm8ArrayRefD2Ev"]
-    pub extern "C" fn dtor_d2(_this: *mut u8) {}
-    #[export_name = "_ZN5realm8ArrayRefD1Ev"]
     pub extern "C" fn dtor_d1(_this: *mut u8) {}
     /// # Safety
     /// `this` must be an `ArrayRef` from `operator new` that is not used again.
-    #[export_name = "_ZN5realm8ArrayRefD0Ev"]
     pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
         // SAFETY: same contract.
         unsafe { operator_delete_sized(this, L::ArrayRef_SIZE) };

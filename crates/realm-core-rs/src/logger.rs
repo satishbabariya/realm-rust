@@ -150,7 +150,6 @@ categories! {
 }
 
 /// `size_t LogCategory::s_next_index`
-#[export_name = "_ZN5realm4util11LogCategory12s_next_indexE"]
 pub static NEXT_INDEX: AtomicUsize = AtomicUsize::new(0);
 
 /// A category by its name, which is that of the category itself.
@@ -308,19 +307,10 @@ pub unsafe extern "C-unwind" fn category_c1(this: *mut LogCategory, name: String
     unsafe { LogCategory::construct(this, name.as_bytes(), parent) } // Throws
 }
 
-/// # Safety
-/// As for [`category_c1`].
-#[export_name = "_ZN5realm4util11LogCategoryC2ESt17basic_string_viewIcSt11char_traitsIcEEPS1_"]
-pub unsafe extern "C-unwind" fn category_c2(this: *mut LogCategory, name: StringView, parent: *mut LogCategory) {
-    // SAFETY: same contract.
-    unsafe { category_c1(this, name, parent) } // Throws
-}
-
 /// `~LogCategory()`
 ///
 /// # Safety
 /// `this` must be a category that is not used again.
-#[export_name = "_ZN5realm4util11LogCategoryD2Ev"]
 pub unsafe extern "C" fn category_d2(this: *mut u8) {
     // SAFETY: same contract.
     unsafe {
@@ -332,7 +322,6 @@ pub unsafe extern "C" fn category_d2(this: *mut u8) {
 
 /// # Safety
 /// As for [`category_d2`].
-#[export_name = "_ZN5realm4util11LogCategoryD1Ev"]
 pub unsafe extern "C" fn category_d1(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { category_d2(this) }
@@ -363,7 +352,6 @@ pub unsafe extern "C-unwind" fn get_category_names(ret: *mut StdVec<StringView>)
 ///
 /// # Safety
 /// `this` must be such a map that is not used again.
-#[export_name = "_ZNSt3mapISt17basic_string_viewIcSt11char_traitsIcEEPN5realm4util11LogCategoryESt4lessIS3_ESaISt4pairIKS3_S7_EEED2Ev"]
 pub unsafe extern "C" fn category_map_d2(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { RbTree::destroy(this.cast::<RbTree<Entry>>(), CategoryMap::destroy_entry) }
@@ -371,7 +359,6 @@ pub unsafe extern "C" fn category_map_d2(this: *mut u8) {
 
 /// # Safety
 /// As for [`category_map_d2`].
-#[export_name = "_ZNSt3mapISt17basic_string_viewIcSt11char_traitsIcEEPN5realm4util11LogCategoryESt4lessIS3_ESaISt4pairIKS3_S7_EEED1Ev"]
 pub unsafe extern "C" fn category_map_d1(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { category_map_d2(this) }
@@ -549,7 +536,6 @@ pub extern "C" fn level_to_string(level: i32) -> StringView {
 ///
 /// # Safety
 /// `this` must be such a pointer that is not used again.
-#[export_name = "_ZNSt10shared_ptrIN5realm4util6LoggerEED2Ev"]
 pub unsafe extern "C" fn shared_ptr_logger_d2(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { this.cast::<SharedPtr>().drop_in_place() }
@@ -557,7 +543,6 @@ pub unsafe extern "C" fn shared_ptr_logger_d2(this: *mut u8) {
 
 /// # Safety
 /// As for [`shared_ptr_logger_d2`].
-#[export_name = "_ZNSt10shared_ptrIN5realm4util6LoggerEED1Ev"]
 pub unsafe extern "C" fn shared_ptr_logger_d1(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { shared_ptr_logger_d2(this) }

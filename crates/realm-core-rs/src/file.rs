@@ -740,14 +740,6 @@ pub unsafe extern "C" fn file_c1(this: *mut File) {
     unsafe { File::construct(this) }
 }
 
-/// # Safety
-/// As for [`file_c1`].
-#[export_name = "_ZN5realm4util4FileC2Ev"]
-pub unsafe extern "C" fn file_c2(this: *mut File) {
-    // SAFETY: same contract.
-    unsafe { File::construct(this) }
-}
-
 /// `File(std::string_view path, Mode m)`.
 ///
 /// # Safety
@@ -758,28 +750,12 @@ pub unsafe extern "C-unwind" fn file_sv_c1(this: *mut File, len: usize, data: *c
     unsafe { File::construct_open(this, span(data, len), mode) } // Throws
 }
 
-/// # Safety
-/// As for [`file_sv_c1`].
-#[export_name = "_ZN5realm4util4FileC2ESt17basic_string_viewIcSt11char_traitsIcEENS1_4ModeE"]
-pub unsafe extern "C-unwind" fn file_sv_c2(this: *mut File, len: usize, data: *const u8, mode: i32) {
-    // SAFETY: same contract.
-    unsafe { File::construct_open(this, span(data, len), mode) } // Throws
-}
-
 /// `~File()`.
 ///
 /// # Safety
 /// `this` must be constructed, and is not used again.
 #[export_name = "_ZN5realm4util4FileD1Ev"]
 pub unsafe extern "C" fn file_d1(this: *mut File) {
-    // SAFETY: same contract.
-    unsafe { File::destroy(this) }
-}
-
-/// # Safety
-/// As for [`file_d1`].
-#[export_name = "_ZN5realm4util4FileD2Ev"]
-pub unsafe extern "C" fn file_d2(this: *mut File) {
     // SAFETY: same contract.
     unsafe { File::destroy(this) }
 }
@@ -795,14 +771,6 @@ pub unsafe extern "C" fn file_move_c1(this: *mut File, other: &File) {
         File::construct(this);
         (*this).take(other);
     }
-}
-
-/// # Safety
-/// As for [`file_move_c1`].
-#[export_name = "_ZN5realm4util4FileC2EOS1_"]
-pub unsafe extern "C" fn file_move_c2(this: *mut File, other: &File) {
-    // SAFETY: same contract.
-    unsafe { file_move_c1(this, other) }
 }
 
 /// `File& operator=(File&&)`: `close()` first; `m_path` is not moved.
@@ -1631,36 +1599,16 @@ impl Drop for MapBase {
     }
 }
 
-/// `MapBase()`.
-///
 /// # Safety
 /// `this` must be writable.
-#[export_name = "_ZN5realm4util4File7MapBaseC1Ev"]
-pub unsafe extern "C" fn mapbase_c1(this: *mut MapBase) {
-    // SAFETY: same contract.
-    unsafe { this.write(MapBase::new()) }
-}
-
-/// # Safety
-/// As for [`mapbase_c1`].
 #[export_name = "_ZN5realm4util4File7MapBaseC2Ev"]
 pub unsafe extern "C" fn mapbase_c2(this: *mut MapBase) {
     // SAFETY: same contract.
     unsafe { this.write(MapBase::new()) }
 }
 
-/// `~MapBase() noexcept`.
-///
 /// # Safety
 /// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm4util4File7MapBaseD1Ev"]
-pub unsafe extern "C" fn mapbase_d1(this: *mut MapBase) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
-/// # Safety
-/// As for [`mapbase_d1`].
 #[export_name = "_ZN5realm4util4File7MapBaseD2Ev"]
 pub unsafe extern "C" fn mapbase_d2(this: *mut MapBase) {
     // SAFETY: same contract.
@@ -1671,7 +1619,6 @@ pub unsafe extern "C" fn mapbase_d2(this: *mut MapBase) {
 ///
 /// # Safety
 /// `this` must be writable.
-#[export_name = "_ZN5realm4util4File7MapBaseC1EOS2_"]
 pub unsafe extern "C" fn mapbase_move_c1(this: *mut MapBase, other: &mut MapBase) {
     let mut new = MapBase::new();
     new.move_assign(other);
@@ -1846,28 +1793,12 @@ pub unsafe extern "C-unwind" fn dir_scanner_c1(this: *mut DirScanner, path: &Std
     unsafe { this.write(DirScanner::open(path, allow_missing as u8 != 0)) } // Throws
 }
 
-/// # Safety
-/// As for [`dir_scanner_c1`].
-#[export_name = "_ZN5realm4util10DirScannerC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb"]
-pub unsafe extern "C-unwind" fn dir_scanner_c2(this: *mut DirScanner, path: &StdString, allow_missing: u32) {
-    // SAFETY: same contract.
-    unsafe { dir_scanner_c1(this, path, allow_missing) } // Throws
-}
-
 /// `~DirScanner() noexcept`.
 ///
 /// # Safety
 /// `this` must be constructed, and is not used again.
 #[export_name = "_ZN5realm4util10DirScannerD1Ev"]
 pub unsafe extern "C" fn dir_scanner_d1(this: *mut DirScanner) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
-/// # Safety
-/// As for [`dir_scanner_d1`].
-#[export_name = "_ZN5realm4util10DirScannerD2Ev"]
-pub unsafe extern "C" fn dir_scanner_d2(this: *mut DirScanner) {
     // SAFETY: same contract.
     unsafe { this.drop_in_place() }
 }

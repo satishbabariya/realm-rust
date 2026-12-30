@@ -261,8 +261,7 @@ fn same<T>(value: T) -> T {
 /// # Safety
 /// The columns must be in the table. They must have the same type, and `to` be nullable if `from`
 /// is not.
-#[export_name = "_ZN5realm5Table14convert_columnENS_6ColKeyES1_b"]
-pub unsafe extern "C-unwind" fn convert_column(t: &Table, from: i64, to: i64, throw_on_null: u32) {
+pub unsafe fn convert_column(t: &Table, from: i64, to: i64, throw_on_null: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let throw = throw_on_null as u8 != 0;
     let nullable = col_attrs(from) & ATTR_NULLABLE != 0;

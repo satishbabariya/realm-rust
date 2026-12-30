@@ -1219,7 +1219,6 @@ fn scalar_size(t: u32) -> usize {
 ///
 /// `b` points to a constructed `Bson`, not used again except to be
 /// reassigned.
-#[export_name = "_ZN5realm4bson4BsonD2Ev"]
 pub unsafe extern "C" fn bson_destroy(b: *mut u8) {
     let b = b.cast::<Bson>();
     // SAFETY: the caller guarantees `b` is constructed, so `ty` names the
@@ -1335,8 +1334,7 @@ pub unsafe extern "C-unwind" fn bson_copy_assign(this: *mut u8, v: *const u8) ->
 ///
 /// `this` is writable `Bson` storage holding nothing to destroy; `v` is a
 /// constructed `Bson`.
-#[export_name = "_ZN5realm4bson4BsonC2ERKS1_"]
-pub unsafe extern "C-unwind" fn bson_copy_construct(this: *mut u8, v: *const u8) {
+pub unsafe fn bson_copy_construct(this: *mut u8, v: *const u8) {
     // SAFETY: a null tag makes `this` a constructed (null) `Bson`.
     unsafe {
         set_ty(this, T_NULL);
@@ -1357,7 +1355,6 @@ pub unsafe extern "C-unwind" fn bson_copy_c1(this: *mut u8, v: *const u8) {
 ///
 /// `this` is writable `Bson` storage holding nothing to destroy; `v` is a
 /// constructed `Bson`, left moved-from.
-#[export_name = "_ZN5realm4bson4BsonC2EOS1_"]
 pub unsafe extern "C" fn bson_move_construct(this: *mut u8, v: *mut u8) {
     // SAFETY: a null tag makes `this` a constructed (null) `Bson`.
     unsafe {

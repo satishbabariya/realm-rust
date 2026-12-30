@@ -1,7 +1,6 @@
 //! Key paths: `PathNode`, `ParserDriver::column` / `backlink`,
 //! `PropertyNode` and `SubqueryNode`.
 
-
 use crate::table::Table;
 use super::cmp::*;
 use super::cols::*;

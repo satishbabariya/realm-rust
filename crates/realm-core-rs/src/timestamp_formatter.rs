@@ -143,17 +143,6 @@ unsafe fn construct_segments(ret: *mut Segments, format: *const c_char) {
     }
 }
 
-/// `static auto TimestampFormatter::make_format_segments(const Config&)` (sret).
-///
-/// # Safety
-/// `ret` must be writable, and the format a C string that outlives it.
-#[export_name = "_ZN5realm4util18TimestampFormatter20make_format_segmentsB5cxx11ERKNS1_6ConfigE"]
-pub(crate) unsafe extern "C-unwind" fn make_format_segments(ret: *mut Segments, config: &Config) -> *mut Segments {
-    // SAFETY: same contract.
-    unsafe { construct_segments(ret, config.format) }; // Throws
-    ret
-}
-
 impl TimestampFormatter {
     /// The constructor.
     ///
@@ -182,16 +171,6 @@ impl TimestampFormatter {
             StdString::destroy(&raw mut (*this).segments.first);
         }
     }
-}
-
-/// The base object constructor.
-///
-/// # Safety
-/// As for [`TimestampFormatter::construct`].
-#[export_name = "_ZN5realm4util18TimestampFormatterC2ENS1_6ConfigE"]
-pub unsafe extern "C-unwind" fn timestamp_formatter_c2(this: *mut TimestampFormatter, config: Config) {
-    // SAFETY: same contract.
-    unsafe { TimestampFormatter::construct(this, config) } // Throws
 }
 
 /// The complete object constructor, which is the same.

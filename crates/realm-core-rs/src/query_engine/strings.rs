@@ -1630,7 +1630,6 @@ unsafe fn fulltext_copy_construct(this: *mut u8, other: *const u8) {
     }
 }
 
-
 /// `std::unique_ptr<ParentNode> StringNodeFulltext::clone() const`
 ///
 /// # Safety

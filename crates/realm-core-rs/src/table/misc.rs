@@ -25,14 +25,12 @@ use crate::types::Printable;
 // ---------------------------------------------------------------------------
 
 /// `void Table::detach(LifeCycleCookie) noexcept`
-#[export_name = "_ZN5realm5Table6detachENS0_15LifeCycleCookieE"]
 pub extern "C" fn detach(t: &Table, cookie: u32) {
     t.cookie.store(cookie, Ordering::Relaxed);
     t.alloc.bump_instance_version();
 }
 
 /// `void Table::fully_detach() noexcept`
-#[export_name = "_ZN5realm5Table12fully_detachEv"]
 pub extern "C" fn fully_detach(t: &Table) {
     t.with_spec(|spec| crate::spec::spec_detach(spec));
     t.top.detach();
@@ -51,8 +49,7 @@ pub extern "C" fn fully_detach(t: &Table) {
 ///
 /// # Safety
 /// `alloc` must be a valid allocator.
-#[export_name = "_ZN5realm5Table18create_empty_tableERNS_9AllocatorENS_8TableKeyE"]
-pub unsafe extern "C-unwind" fn create_empty_table(alloc: *const u8, key: u32) -> usize {
+pub unsafe fn create_empty_table(alloc: *const u8, key: u32) -> usize {
     // SAFETY: same contract. If this unwinds, no one uses the new nodes.
     unsafe {
         let top = LocalArray::new(alloc);
@@ -83,7 +80,6 @@ pub unsafe extern "C-unwind" fn create_empty_table(alloc: *const u8, key: u32) -
 }
 
 /// `util::Logger* Table::get_logger() const noexcept`
-#[export_name = "_ZNK5realm5Table10get_loggerEv"]
 pub extern "C" fn get_logger(t: &Table) -> *mut u8 {
     t.repl().map_or(null_mut(), Replication::logger)
 }
@@ -124,7 +120,6 @@ impl Table {
 }
 
 /// `void Table::update_from_parent() noexcept`
-#[export_name = "_ZN5realm5Table18update_from_parentEv"]
 pub extern "C" fn update_from_parent(t: &Table) {
     if t.top.is_attached() {
         // SAFETY: the group has the ref of the table.
@@ -146,8 +141,7 @@ pub extern "C" fn update_from_parent(t: &Table) {
 }
 
 /// `void Table::flush_for_commit()`
-#[export_name = "_ZN5realm5Table16flush_for_commitEv"]
-pub extern "C-unwind" fn flush_for_commit(t: &Table) {
+pub fn flush_for_commit(t: &Table) {
     // SAFETY: the array is valid.
     let read_only = || unsafe { t.top.as_ptr().is_read_only() };
     if t.top.is_attached() && t.top.len() > TOP_VERSION && !read_only() {
@@ -158,7 +152,6 @@ pub extern "C-unwind" fn flush_for_commit(t: &Table) {
 }
 
 /// `void Table::refresh_content_version()`
-#[export_name = "_ZN5realm5Table23refresh_content_versionEv"]
 pub extern "C" fn refresh_content_version(t: &Table) {
     // The top array of a table in an old file can be too short to have a version. The counter
     // then has to change each time.
@@ -172,8 +165,7 @@ pub extern "C" fn refresh_content_version(t: &Table) {
 }
 
 /// `void Table::refresh_accessor_tree()`
-#[export_name = "_ZN5realm5Table21refresh_accessor_treeEv"]
-pub extern "C-unwind" fn refresh_accessor_tree(t: &Table) {
+pub fn refresh_accessor_tree(t: &Table) {
     // SAFETY: the group has the ref of the table.
     unsafe { t.top.as_ptr().init_from_parent() }
     t.init_spec_from_parent();
@@ -189,15 +181,13 @@ pub extern "C-unwind" fn refresh_accessor_tree(t: &Table) {
 }
 
 /// `bool Table::is_cross_table_link_target() const noexcept`
-#[export_name = "_ZNK5realm5Table26is_cross_table_link_targetEv"]
 pub extern "C" fn is_cross_table_link_target(t: &Table) -> bool {
     t.backlink_columns()
         .any(|col_key| col_type(col_key) == COL_TYPE_BACKLINK && !columns::links_to_self(t, col_key))
 }
 
 /// `void Table::migrate_col_keys()`
-#[export_name = "_ZN5realm5Table16migrate_col_keysEv"]
-pub extern "C-unwind" fn migrate_col_keys(t: &Table) {
+pub fn migrate_col_keys(t: &Table) {
     if t.with_spec(|spec| crate::spec::migrate_column_keys(spec)) {
         columns::build_column_mapping(t); // Throws
     }
@@ -216,8 +206,7 @@ pub extern "C-unwind" fn migrate_col_keys(t: &Table) {
 // ---------------------------------------------------------------------------
 
 /// `void Table::do_set_table_type(Type)`
-#[export_name = "_ZN5realm5Table17do_set_table_typeENS0_4TypeE"]
-pub extern "C-unwind" fn do_set_table_type(t: &Table, table_type: u32) {
+pub fn do_set_table_type(t: &Table, table_type: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let table_type = table_type as u8;
     while t.top.len() <= TOP_FLAGS {
@@ -304,7 +293,6 @@ fn count_incoming_links(t: &Table, cluster: &Cluster, leaf: &ArrayCell, counts: 
 }
 
 /// `void Table::set_embedded(bool, bool)`
-#[export_name = "_ZN5realm5Table12set_embeddedEbb"]
 pub extern "C-unwind" fn set_embedded(t: &Table, embedded: u32, handle_backlinks: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let handle_backlinks = handle_backlinks as u8 != 0;
@@ -419,8 +407,7 @@ pub struct LinkChain {
 ///
 /// # Safety
 /// `this` must be constructed, and its current table one that has the column.
-#[export_name = "_ZN5realm9LinkChain3addENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn link_chain_add(this: &mut LinkChain, col_key: i64) -> bool {
+pub unsafe fn link_chain_add(this: &mut LinkChain, col_key: i64) -> bool {
     if !matches!(col_type(col_key), COL_TYPE_LINK | COL_TYPE_BACKLINK) {
         return false;
     }

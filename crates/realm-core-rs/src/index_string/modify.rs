@@ -93,8 +93,7 @@ impl KeyList {
 ///
 /// # Safety
 /// See the module.
-#[export_name = "_ZN5realm11StringIndex18insert_with_offsetENS_6ObjKeyENS_10StringDataERKNS_5MixedEm"]
-pub unsafe extern "C-unwind" fn insert_with_offset(
+pub unsafe fn insert_with_offset(
     this: *mut StringIndex,
     obj_key: i64,
     index_data: StringData,
@@ -108,39 +107,11 @@ pub unsafe extern "C-unwind" fn insert_with_offset(
     }
 }
 
-/// `void StringIndex::insert_to_existing_list_at_lower(ObjKey, Mixed,
-/// IntegerColumn&, const IntegerColumnIterator& lower)`
-///
-/// # Safety
-/// See the module. `list` must be an attached list of the index, with `value` at `lower`.
-#[export_name = "_ZN5realm11StringIndex32insert_to_existing_list_at_lowerENS_6ObjKeyENS_5MixedERNS_13IntegerColumnERKNS_21IntegerColumnIteratorE"]
-pub unsafe extern "C-unwind" fn insert_to_existing_list_at_lower(
-    this: *mut StringIndex,
-    key: i64,
-    value: Mixed,
-    list: *mut u8,
-    lower: *const ColIter,
-) {
-    // SAFETY: same contract.
-    unsafe { KeyList::new(list).insert_duplicate(&(*this).column, key, &Value::new(value), (*lower).pos) } // Throws
-}
-
-/// `void StringIndex::insert_to_existing_list(ObjKey, Mixed, IntegerColumn&)`
-///
-/// # Safety
-/// See the module. `list` must be an attached list of the index.
-#[export_name = "_ZN5realm11StringIndex23insert_to_existing_listENS_6ObjKeyENS_5MixedERNS_13IntegerColumnE"]
-pub unsafe extern "C-unwind" fn insert_to_existing_list(this: *mut StringIndex, key: i64, value: Mixed, list: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { KeyList::new(list).insert_sorted(&(*this).column, key, &Value::new(value)) } // Throws
-}
-
 /// `void StringIndex::insert_row_list(size_t ref, size_t offset, StringData)`
 ///
 /// # Safety
 /// See the module. `ref` must be that of a list, which the index takes over.
-#[export_name = "_ZN5realm11StringIndex15insert_row_listEmmNS_10StringDataE"]
-pub unsafe extern "C-unwind" fn insert_row_list(
+pub unsafe fn insert_row_list(
     this: *mut StringIndex,
     r#ref: usize,
     offset: usize,
@@ -174,7 +145,6 @@ pub unsafe extern "C-unwind" fn insert_row_list(
 ///
 /// # Safety
 /// See the module. The refs in `change` must be those of nodes, which the index takes over.
-#[export_name = "_ZN5realm11StringIndex8new_nodeERKNS0_10NodeChangeE"]
 pub unsafe extern "C-unwind" fn new_node(this: *mut StringIndex, change: *const NodeChange) {
     // SAFETY: same contract. The array is attached to the new root before it is used again.
     unsafe {
@@ -199,8 +169,7 @@ pub unsafe extern "C-unwind" fn new_node(this: *mut StringIndex, change: *const 
 ///
 /// # Safety
 /// See the module.
-#[export_name = "_ZN5realm11StringIndex10TreeInsertENS_6ObjKeyEimNS_10StringDataERKNS_5MixedE"]
-pub unsafe extern "C-unwind" fn tree_insert(
+pub unsafe fn tree_insert(
     this: *mut StringIndex,
     obj_key: i64,
     key: i32,
@@ -222,7 +191,6 @@ pub unsafe extern "C-unwind" fn tree_insert(
 ///
 /// # Safety
 /// See the module.
-#[export_name = "_ZN5realm11StringIndex9do_insertENS_6ObjKeyEimNS_10StringDataERKNS_5MixedE"]
 pub unsafe extern "C-unwind" fn do_insert(
     this: *mut StringIndex,
     obj_key: i64,
@@ -438,36 +406,6 @@ impl StringIndex {
     }
 }
 
-/// `void StringIndex::node_insert_split(size_t ndx, size_t new_ref)`
-///
-/// # Safety
-/// As for `StringIndex::insert_split`.
-#[export_name = "_ZN5realm11StringIndex17node_insert_splitEmm"]
-pub unsafe extern "C-unwind" fn node_insert_split(this: *mut StringIndex, ndx: usize, new_ref: usize) {
-    // SAFETY: same contract.
-    unsafe { (*this).insert_split(ndx, new_ref) } // Throws
-}
-
-/// `void StringIndex::node_insert(size_t ndx, size_t ref)`
-///
-/// # Safety
-/// As for `StringIndex::insert_child`.
-#[export_name = "_ZN5realm11StringIndex11node_insertEmm"]
-pub unsafe extern "C-unwind" fn node_insert(this: *mut StringIndex, ndx: usize, r#ref: usize) {
-    // SAFETY: same contract.
-    unsafe { (*this).insert_child(ndx, r#ref) } // Throws
-}
-
-/// `void StringIndex::node_add_key(ref_type)`
-///
-/// # Safety
-/// As for `StringIndex::add_child`.
-#[export_name = "_ZN5realm11StringIndex12node_add_keyEm"]
-pub unsafe extern "C-unwind" fn node_add_key(this: *mut StringIndex, r#ref: usize) {
-    // SAFETY: same contract.
-    unsafe { (*this).add_child(r#ref) } // Throws
-}
-
 // ---------------------------------------------------------------------------
 // Leaves
 // ---------------------------------------------------------------------------
@@ -505,34 +443,6 @@ unsafe fn make_row_list(alloc: *const u8, keys: [i64; 2]) -> i64 {
             row_list.add(key); // Throws
         }
         row_list.r#ref() as i64
-    }
-}
-
-/// `bool StringIndex::leaf_insert(ObjKey, key_type, size_t offset,
-/// StringData, const Mixed&, bool noextend)`
-///
-/// # Safety
-/// See the module. This must be a leaf.
-#[export_name = "_ZN5realm11StringIndex11leaf_insertENS_6ObjKeyEimNS_10StringDataERKNS_5MixedEb"]
-pub unsafe extern "C-unwind" fn leaf_insert(
-    this: *mut StringIndex,
-    obj_key: i64,
-    key: i32,
-    offset: usize,
-    index_data: StringData,
-    value: *const Mixed,
-    noextend: i32,
-) -> bool {
-    // SAFETY: same contract.
-    unsafe {
-        let new = NewEntry {
-            obj_key,
-            key,
-            offset,
-            index_data: index_data.as_bytes(),
-            value: Value::new(*value),
-        };
-        (*this).leaf_insert(&new, noextend as u8 != 0) // Throws
     }
 }
 
@@ -720,8 +630,7 @@ impl StringIndex {
 ///
 /// # Safety
 /// See the module. The index must have the entry.
-#[export_name = "_ZN5realm11StringIndex9do_deleteENS_6ObjKeyENS_10StringDataEm"]
-pub unsafe extern "C-unwind" fn do_delete(
+pub unsafe fn do_delete(
     this: *mut StringIndex,
     obj_key: i64,
     index_data: StringData,
@@ -795,7 +704,6 @@ impl StringIndex {
 ///
 /// # Safety
 /// See the module. The index must have the entry.
-#[export_name = "_ZN5realm11StringIndex12erase_stringENS_6ObjKeyENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn erase_string(this: *mut StringIndex, key: i64, value: StringData) {
     // SAFETY: same contract. Element 1 of an inner node is the ref of its first child.
     unsafe {

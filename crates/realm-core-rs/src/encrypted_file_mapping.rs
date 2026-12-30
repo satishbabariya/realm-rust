@@ -39,7 +39,7 @@ use core::ptr::null_mut;
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::backtrace;
-use crate::char_buffer::{span, CharArray};
+use crate::char_buffer::CharArray;
 use crate::cxx::{noexcept, OnUnwind, PendingException};
 use crate::exceptions::{construct_file_error, throw_new, DecryptionFailed, FileError};
 use crate::file::{get_size_static_fd, read_static, write_static};
@@ -48,7 +48,7 @@ use crate::memory_output_stream::Ios;
 use crate::mutex::{Locked, Mutex};
 use crate::sha_crypto::hmac_sha224;
 use crate::to_string::{format_into, with_built_string, with_format, with_stringstream_str, OStream};
-use crate::types::{Printable, StringView};
+use crate::types::Printable;
 
 const PAGE: usize = 4096; // encryption_page_size
 const PAGES_PER_BLOCK: usize = 64; // encryption_page_size / sizeof(IVTable)
@@ -57,8 +57,6 @@ const IVT: usize = 64; // sizeof(IVTable)
 // enum EncryptionMode (OpenSSL: EVP_CipherInit_ex's `enc`)
 const MODE_ENCRYPT: i32 = 1;
 const MODE_DECRYPT: i32 = 0;
-/// `IVLookupMode::UseCache`. The other mode is `Refetch`.
-const USE_CACHE: i32 = 0;
 
 /// `AESCryptor::ReadResult`
 #[repr(i32)]
@@ -549,16 +547,6 @@ pub unsafe extern "C-unwind" fn aes_cryptor_c1(this: *mut AESCryptor, key: &Key)
     unsafe { this.write(AESCryptor::new(key)) } // Throws
 }
 
-/// The base object constructor, which is the same.
-///
-/// # Safety
-/// `this` must be writable for the class.
-#[export_name = "_ZN5realm4util10AESCryptorC2EPKc"]
-pub unsafe extern "C-unwind" fn aes_cryptor_c2(this: *mut AESCryptor, key: &Key) {
-    // SAFETY: same contract.
-    unsafe { this.write(AESCryptor::new(key)) } // Throws
-}
-
 /// `~AESCryptor()`
 ///
 /// # Safety
@@ -569,101 +557,10 @@ pub unsafe extern "C" fn aes_cryptor_d1(this: *mut AESCryptor) {
     unsafe { this.drop_in_place() }
 }
 
-/// The base object destructor, which is the same.
-///
-/// # Safety
-/// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm4util10AESCryptorD2Ev"]
-pub unsafe extern "C" fn aes_cryptor_d2(this: *mut AESCryptor) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
-/// `void handle_error()`
-#[export_name = "_ZN5realm4util10AESCryptor12handle_errorEv"]
-pub extern "C-unwind" fn aes_cryptor_handle_error(_this: &AESCryptor) -> ! {
-    throw_encryption_error()
-}
-
 /// `void set_data_size(SizeType)`
 #[export_name = "_ZN5realm4util10AESCryptor13set_data_sizeEl"]
 pub extern "C-unwind" fn aes_cryptor_set_data_size(this: &mut AESCryptor, new_data_size: i64) {
     this.set_data_size(new_data_size) // Throws
-}
-
-/// `IVTable& get_iv_table(FileDesc, SizeType data_pos, IVLookupMode) noexcept`
-#[export_name = "_ZN5realm4util10AESCryptor12get_iv_tableEilNS1_12IVLookupModeE"]
-pub extern "C" fn aes_cryptor_get_iv_table(this: &mut AESCryptor, fd: i32, data_pos: i64, mode: i32) -> &mut IvTable {
-    this.get_iv_table(fd, data_pos, mode != USE_CACHE)
-}
-
-/// `void read_iv_block(FileDesc, SizeType data_pos)`
-#[export_name = "_ZN5realm4util10AESCryptor13read_iv_blockEil"]
-pub extern "C-unwind" fn aes_cryptor_read_iv_block(this: &mut AESCryptor, fd: i32, data_pos: i64) {
-    this.read_iv_block(fd, data_pos) // Throws
-}
-
-/// `void calculate_hmac(Hmac&) const`
-#[export_name = "_ZNK5realm4util10AESCryptor14calculate_hmacERSt5arrayIhLm28EE"]
-pub extern "C" fn aes_cryptor_calculate_hmac(this: &AESCryptor, hmac: &mut Hmac) {
-    *hmac = this.calculate_hmac();
-}
-
-/// `bool constant_time_equals(const Hmac&, const Hmac&) const`
-#[export_name = "_ZNK5realm4util10AESCryptor20constant_time_equalsERKSt5arrayIhLm28EES5_"]
-pub extern "C" fn aes_cryptor_constant_time_equals(_this: &AESCryptor, a: &Hmac, b: &Hmac) -> bool {
-    constant_time_equals(a, b)
-}
-
-/// `bool refresh_iv(FileDesc, size_t page_ndx)`
-#[export_name = "_ZN5realm4util10AESCryptor10refresh_ivEim"]
-pub extern "C-unwind" fn aes_cryptor_refresh_iv(this: &mut AESCryptor, fd: i32, page_ndx: usize) -> bool {
-    this.refresh_iv(fd, page_ndx) // Throws
-}
-
-/// `void invalidate_ivs() noexcept`
-#[export_name = "_ZN5realm4util10AESCryptor14invalidate_ivsEv"]
-pub extern "C" fn aes_cryptor_invalidate_ivs(this: &mut AESCryptor) {
-    this.iv_blocks_read.fill_false();
-}
-
-/// `ReadResult read(FileDesc, SizeType pos, char* dst, WriteObserver*)`
-///
-/// # Safety
-/// `dst` must be writable for a page, and `observer` null or a `WriteObserver`.
-#[export_name = "_ZN5realm4util10AESCryptor4readEilPcPNS0_13WriteObserverE"]
-pub unsafe extern "C-unwind" fn aes_cryptor_read(
-    this: &mut AESCryptor,
-    fd: i32,
-    pos: i64,
-    dst: *mut u8,
-    observer: *mut u8,
-) -> ReadResult {
-    // SAFETY: same contract.
-    unsafe { this.read(fd, pos, dst, observer) } // Throws
-}
-
-/// `ReadResult attempt_read(FileDesc, SizeType pos, char* dst, IVLookupMode, uint32_t& iv, Hmac&)`
-///
-/// # Safety
-/// `dst` must be writable for a page.
-#[export_name = "_ZN5realm4util10AESCryptor12attempt_readEilPcNS1_12IVLookupModeERjRSt5arrayIhLm28EE"]
-pub unsafe extern "C-unwind" fn aes_cryptor_attempt_read(
-    this: &mut AESCryptor,
-    fd: i32,
-    pos: i64,
-    dst: *mut u8,
-    iv_mode: i32,
-    iv_out: &mut u32,
-    hmac: &mut Hmac,
-) -> ReadResult {
-    // SAFETY: same contract.
-    let (result, read) = unsafe { this.attempt_read(fd, pos, dst, iv_mode != USE_CACHE) }; // Throws
-    *iv_out = read.counter;
-    if result != ReadResult::Eof {
-        *hmac = read.hmac;
-    }
-    result
 }
 
 /// `void try_read_block(FileDesc, SizeType pos, char* dst) noexcept`
@@ -684,23 +581,6 @@ pub unsafe extern "C" fn aes_cryptor_try_read_block(this: &mut AESCryptor, fd: i
 pub unsafe extern "C" fn aes_cryptor_write(this: &mut AESCryptor, fd: i32, pos: i64, src: *const u8, marker: *mut u8) {
     // SAFETY: same contract.
     noexcept(|| unsafe { this.write(fd, pos, src, marker) })
-}
-
-/// `void crypt(EncryptionMode, SizeType pos, char* dst, const char* src, const char* stored_iv) noexcept`
-///
-/// # Safety
-/// `src` must be readable and `dst` writable for a page.
-#[export_name = "_ZN5realm4util10AESCryptor5cryptENS1_14EncryptionModeElPcPKcS5_"]
-pub unsafe extern "C" fn aes_cryptor_crypt(
-    this: &mut AESCryptor,
-    mode: i32,
-    pos: i64,
-    dst: *mut u8,
-    src: *const u8,
-    stored_iv: &[u8; 4],
-) {
-    // SAFETY: same contract.
-    unsafe { this.crypt(mode, pos, dst, src, u32::from_ne_bytes(*stored_iv)) }
 }
 
 // --- EncryptedFile -----------------------------------------------------------
@@ -811,16 +691,6 @@ impl<'a> Access<'a> {
 /// `this` must be writable for the class.
 #[export_name = "_ZN5realm4util13EncryptedFileC1EPKci"]
 pub unsafe extern "C-unwind" fn encrypted_file_c1(this: *mut EncryptedFile, key: &Key, fd: i32) {
-    // SAFETY: same contract.
-    unsafe { this.write(EncryptedFile::new(key, fd)) } // Throws
-}
-
-/// The base object constructor, which is the same.
-///
-/// # Safety
-/// `this` must be writable for the class.
-#[export_name = "_ZN5realm4util13EncryptedFileC2EPKci"]
-pub unsafe extern "C-unwind" fn encrypted_file_c2(this: *mut EncryptedFile, key: &Key, fd: i32) {
     // SAFETY: same contract.
     unsafe { this.write(EncryptedFile::new(key, fd)) } // Throws
 }
@@ -1188,63 +1058,12 @@ impl EncryptedFileMapping {
     }
 }
 
-/// `EncryptedFileMapping(EncryptedFile&, SizeType file_offset, void* addr, size_t size,
-/// File::AccessMode, WriteObserver*, WriteMarker*)`
-///
-/// # Safety
-/// `this` must be writable for the class. The rest is as for `EncryptedFileMapping::new`.
-#[export_name = "_ZN5realm4util20EncryptedFileMappingC1ERNS0_13EncryptedFileElPvmNS0_4File10AccessModeEPNS0_13WriteObserverEPNS0_11WriteMarkerE"]
-pub unsafe extern "C-unwind" fn mapping_c1(
-    this: *mut EncryptedFileMapping,
-    file: &EncryptedFile,
-    file_offset: i64,
-    addr: *mut u8,
-    size: usize,
-    access: i32,
-    observer: *mut u8,
-    marker: *mut u8,
-) {
-    // SAFETY: same contract.
-    unsafe {
-        this.write(EncryptedFileMapping::new(file, file_offset, addr, size, access, observer, marker)); // Throws
-    }
-}
-
-/// The base object constructor, which is the same.
-///
-/// # Safety
-/// As for [`mapping_c1`].
-#[export_name = "_ZN5realm4util20EncryptedFileMappingC2ERNS0_13EncryptedFileElPvmNS0_4File10AccessModeEPNS0_13WriteObserverEPNS0_11WriteMarkerE"]
-pub unsafe extern "C-unwind" fn mapping_c2(
-    this: *mut EncryptedFileMapping,
-    file: &EncryptedFile,
-    file_offset: i64,
-    addr: *mut u8,
-    size: usize,
-    access: i32,
-    observer: *mut u8,
-    marker: *mut u8,
-) {
-    // SAFETY: same contract.
-    unsafe { mapping_c1(this, file, file_offset, addr, size, access, observer, marker) } // Throws
-}
-
 /// `~EncryptedFileMapping()`
 ///
 /// # Safety
 /// `this` must be constructed, and is not used again.
 #[export_name = "_ZN5realm4util20EncryptedFileMappingD1Ev"]
 pub unsafe extern "C" fn mapping_d1(this: *mut EncryptedFileMapping) {
-    // SAFETY: same contract.
-    unsafe { this.drop_in_place() }
-}
-
-/// The base object destructor, which is the same.
-///
-/// # Safety
-/// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm4util20EncryptedFileMappingD2Ev"]
-pub unsafe extern "C" fn mapping_d2(this: *mut EncryptedFileMapping) {
     // SAFETY: same contract.
     unsafe { this.drop_in_place() }
 }
@@ -1271,108 +1090,6 @@ pub extern "C" fn mapping_contains_page(this: &EncryptedFileMapping, block_in_fi
     this.index_of(block_in_file).is_some()
 }
 
-/// `char* page_addr(size_t local_ndx) const noexcept`
-#[export_name = "_ZNK5realm4util20EncryptedFileMapping9page_addrEm"]
-pub extern "C" fn mapping_page_addr(this: &EncryptedFileMapping, local_ndx: usize) -> *mut u8 {
-    this.page_addr(local_ndx)
-}
-
-/// `SizeType page_pos(size_t local_ndx) const noexcept`
-#[export_name = "_ZNK5realm4util20EncryptedFileMapping8page_posEm"]
-pub extern "C" fn mapping_page_pos(this: &EncryptedFileMapping, local_ndx: usize) -> i64 {
-    this.page_pos(local_ndx)
-}
-
-/// `bool copy_up_to_date_page(size_t local_ndx) noexcept`
-///
-/// # Safety
-/// The caller must have the lock of the file.
-#[export_name = "_ZN5realm4util20EncryptedFileMapping20copy_up_to_date_pageEm"]
-pub unsafe extern "C" fn mapping_copy_up_to_date_page(this: &EncryptedFileMapping, local_ndx: usize) -> bool {
-    // SAFETY: same contract.
-    let access = unsafe { this.file().assume_locked() };
-    this.copy_up_to_date_page(&access, local_ndx)
-}
-
-/// `bool check_possibly_stale_page(size_t local_ndx) noexcept`
-///
-/// # Safety
-/// The caller must have the lock of the file.
-#[export_name = "_ZN5realm4util20EncryptedFileMapping25check_possibly_stale_pageEm"]
-pub unsafe extern "C" fn mapping_check_possibly_stale_page(this: &EncryptedFileMapping, local_ndx: usize) -> bool {
-    // SAFETY: same contract.
-    let mut access = unsafe { this.file().assume_locked() };
-    noexcept(|| this.check_possibly_stale_page(&mut access, local_ndx))
-}
-
-/// `[[noreturn]] void throw_decryption_error(size_t local_ndx, std::string_view msg)`
-///
-/// # Safety
-/// `message` must be readable.
-#[export_name = "_ZN5realm4util20EncryptedFileMapping22throw_decryption_errorEmSt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn mapping_throw_decryption_error(
-    this: &EncryptedFileMapping,
-    local_ndx: usize,
-    message: StringView,
-) -> ! {
-    // SAFETY: same contract.
-    this.throw_decryption_error(local_ndx, unsafe { span(message.data, message.len) })
-}
-
-/// `void refresh_page(size_t local_ndx, bool to_modify)`
-///
-/// # Safety
-/// The caller must have the lock of the file.
-#[export_name = "_ZN5realm4util20EncryptedFileMapping12refresh_pageEmb"]
-pub unsafe extern "C-unwind" fn mapping_refresh_page(this: &EncryptedFileMapping, local_ndx: usize, to_modify: u32) {
-    // SAFETY: same contract.
-    let mut access = unsafe { this.file().assume_locked() };
-    this.refresh_page(&mut access, local_ndx, to_modify as u8 != 0) // Throws
-}
-
-/// `void mark_pages_for_iv_check()`
-///
-/// # Safety
-/// The caller must have the lock of the file.
-#[export_name = "_ZN5realm4util20EncryptedFileMapping23mark_pages_for_iv_checkEv"]
-pub unsafe extern "C-unwind" fn mapping_mark_pages_for_iv_check(this: &EncryptedFileMapping) {
-    this.mark_pages_for_iv_check()
-}
-
-/// `void write_and_update_all(size_t local_ndx, uint16_t offset, uint16_t size) noexcept`
-///
-/// # Safety
-/// The caller must have the lock of the file.
-#[export_name = "_ZN5realm4util20EncryptedFileMapping20write_and_update_allEmtt"]
-pub unsafe extern "C" fn mapping_write_and_update_all(
-    this: &EncryptedFileMapping,
-    local_ndx: usize,
-    offset: u32,
-    size: u32,
-) {
-    // SAFETY: same contract.
-    let access = unsafe { this.file().assume_locked() };
-    this.write_and_update_all(&access, local_ndx, offset as u16 as usize, size as u16 as usize)
-}
-
-/// `void validate_page(size_t) noexcept`: debug builds only.
-#[export_name = "_ZN5realm4util20EncryptedFileMapping13validate_pageEm"]
-pub extern "C" fn mapping_validate_page(_this: &EncryptedFileMapping, _local_ndx: usize) {}
-
-/// `void validate() noexcept`: debug builds only.
-#[export_name = "_ZN5realm4util20EncryptedFileMapping8validateEv"]
-pub extern "C" fn mapping_validate(_this: &EncryptedFileMapping) {}
-
-/// `void do_flush(bool skip_validate) noexcept`
-///
-/// # Safety
-/// The caller must have the lock of the file.
-#[export_name = "_ZN5realm4util20EncryptedFileMapping8do_flushEb"]
-pub unsafe extern "C" fn mapping_do_flush(this: &EncryptedFileMapping, _skip_validate: u32) {
-    // SAFETY: same contract.
-    this.do_flush(&mut unsafe { this.file().assume_locked() })
-}
-
 /// `void flush(bool skip_validate) noexcept`
 #[export_name = "_ZN5realm4util20EncryptedFileMapping5flushEb"]
 pub extern "C" fn mapping_flush(this: &EncryptedFileMapping, _skip_validate: u32) {
@@ -1383,16 +1100,6 @@ pub extern "C" fn mapping_flush(this: &EncryptedFileMapping, _skip_validate: u32
 #[export_name = "_ZN5realm4util20EncryptedFileMapping4syncEv"]
 pub extern "C" fn mapping_sync(this: &EncryptedFileMapping) {
     this.sync()
-}
-
-/// `void do_sync() noexcept`
-///
-/// # Safety
-/// The caller must have the lock of the file.
-#[export_name = "_ZN5realm4util20EncryptedFileMapping7do_syncEv"]
-pub unsafe extern "C" fn mapping_do_sync(this: &EncryptedFileMapping) {
-    // SAFETY: same contract.
-    this.do_sync(&mut unsafe { this.file().assume_locked() })
 }
 
 /// `void write_barrier(const void* addr, size_t size) noexcept`
@@ -1505,38 +1212,4 @@ unsafe fn format_with_backtrace(ret: *mut StdString, message: &[u8]) {
         // SAFETY: same contract.
         unsafe { format_into(ret, c"Decryption failed: %1\n%2\n", &values) } // Throws
     })
-}
-
-/// `DecryptionFailed(const std::string& msg)`
-///
-/// # Safety
-/// `this` must be writable for the class, and stay in place.
-#[export_name = "_ZN5realm4util16DecryptionFailedC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn decryption_failed_c1(this: *mut u8, message: &StdString) {
-    // SAFETY: same contract.
-    unsafe { construct_decryption_failed(this, message.as_bytes()) } // Throws
-}
-
-/// The base object constructor, which is the same.
-///
-/// # Safety
-/// As for [`decryption_failed_c1`].
-#[export_name = "_ZN5realm4util16DecryptionFailedC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn decryption_failed_c2(this: *mut u8, message: &StdString) {
-    // SAFETY: same contract.
-    unsafe { construct_decryption_failed(this, message.as_bytes()) } // Throws
-}
-
-/// `static std::string get_message_with_bt(std::string_view msg)`
-///
-/// # Safety
-/// `ret` must be writable, and `message` readable.
-#[export_name = "_ZN5realm4util16DecryptionFailed19get_message_with_btB5cxx11ESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn decryption_failed_get_message_with_bt(
-    ret: *mut StdString,
-    message: StringView,
-) -> *mut StdString {
-    // SAFETY: same contract.
-    unsafe { format_with_backtrace(ret, span(message.data, message.len)) }; // Throws
-    ret
 }

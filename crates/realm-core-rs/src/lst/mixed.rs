@@ -9,7 +9,7 @@
 //! - `clear` of an empty nested list is still replicated.
 
 use core::cell::Cell;
-use core::ffi::{c_char, CStr};
+use core::ffi::CStr;
 use core::mem::{offset_of, MaybeUninit};
 use core::ptr::{addr_of_mut, null_mut};
 
@@ -852,11 +852,6 @@ impl LstMixed {
 // ---------------------------------------------------------------------------
 // Exports
 
-export!("_ZN5realm3LstINS_5MixedEEC1ERKNS_3ObjENS_6ColKeyE", unsafe fn(this: *mut LstMixed, owner: &Obj, col: i64) {
-    // SAFETY: C++ passes memory for a list.
-    unsafe { LstMixed::construct_with_owner(this, owner, col) }
-});
-
 /// Exports the destructors. `this` of a thunk is the base at this offset.
 macro_rules! destructor {
     ($offset:expr, $destroy:literal, $delete:literal) => {
@@ -883,16 +878,6 @@ export!("_ZNK5realm3LstINS_5MixedEE5cloneEv",
 export!("_ZNK5realm3LstINS_5MixedEE16clone_collectionEv",
     fn(result: &mut MaybeUninit<[*mut u8; 2]>, this: &LstMixed) -> *mut u8 {
         core::ptr::from_mut(result.write(this.clone_shared())).cast()
-    }
-);
-export!("_ZN5realm3LstINS_5MixedEE17do_get_collectionINS_10DictionaryEEESt10shared_ptrIT_ERKNS_11PathElementE",
-    fn(result: &mut MaybeUninit<SharedPtr>, this: &LstMixed, element: &PathElement) -> *mut u8 {
-        core::ptr::from_mut(result.write(this.dictionary_at(element.get_index()))).cast()
-    }
-);
-export!("_ZN5realm3LstINS_5MixedEE17do_get_collectionIS2_EESt10shared_ptrIT_ERKNS_11PathElementE",
-    fn(result: &mut MaybeUninit<SharedPtr>, this: &LstMixed, element: &PathElement) -> *mut u8 {
-        core::ptr::from_mut(result.write(this.list_at(element.get_index()))).cast()
     }
 );
 export!("_ZNK5realm3LstINS_5MixedEE14get_dictionaryERKNS_11PathElementE",
@@ -932,17 +917,7 @@ export!("_ZN5realm3LstINS_5MixedEEaSEOS2_", unsafe fn(this: *mut LstMixed, other
     this
 });
 
-export!("_ZNK5realm3LstINS_5MixedEE16init_from_parentEb", fn(this: &LstMixed, allow_create: u32) -> UpdateStatus {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    this.init_from_parent(allow_create as u8 != 0)
-});
 export!("_ZNK5realm3LstINS_5MixedEE4sizeEv", fn(this: &LstMixed) -> usize { this.len() });
-export!("_ZNK5realm3LstINS_5MixedEE6do_getEmPKc",
-    unsafe fn(this: &LstMixed, ndx: usize, msg: *const c_char) -> Mixed {
-        // SAFETY: C++ passes a string.
-        this.do_get(ndx, unsafe { CStr::from_ptr(msg) })
-    }
-);
 export!("_ZNK5realm3LstINS_5MixedEE7get_anyEm", fn(this: &LstMixed, ndx: usize) -> Mixed { this.get(ndx) });
 export!("_ZNK5realm3LstINS_5MixedEE7is_nullEm", fn(this: &LstMixed, ndx: usize) -> bool { this.get(ndx).is_null() });
 export!("_ZNK5realm3LstINS_5MixedEE13get_data_typeEv", fn(_this: &LstMixed) -> i32 { L::DataType_Mixed });
@@ -963,10 +938,6 @@ export!("_ZN5realm3LstINS_5MixedEE7set_anyEmS1_", unsafe fn(this: &LstMixed, ndx
     // SAFETY: C++ passes a valid value.
     unsafe { this.set(ndx, value) };
 });
-export!("_ZN5realm3LstINS_5MixedEE6do_setEmS1_", unsafe fn(this: &LstMixed, ndx: usize, value: Mixed) {
-    // SAFETY: C++ passes a valid value, after it created the list.
-    unsafe { this.do_set(ndx, value) }
-});
 export!("_ZN5realm3LstINS_5MixedEE6insertEmS1_", unsafe fn(this: &LstMixed, ndx: usize, value: Mixed) {
     // SAFETY: C++ passes a valid value.
     unsafe { this.insert(ndx, value) }
@@ -975,10 +946,6 @@ export!("_ZN5realm3LstINS_5MixedEE10insert_anyEmS1_", unsafe fn(this: &LstMixed,
     // SAFETY: C++ passes a valid value.
     unsafe { this.insert(ndx, value) }
 });
-export!("_ZN5realm3LstINS_5MixedEE9do_insertEmS1_", unsafe fn(this: &LstMixed, ndx: usize, value: Mixed) {
-    // SAFETY: C++ passes a valid value, after it created the list.
-    unsafe { this.do_insert(ndx, value) }
-});
 export!("_ZN5realm3LstINS_5MixedEE8set_nullEm", fn(this: &LstMixed, ndx: usize) { this.set_null(ndx) });
 export!("_ZN5realm3LstINS_5MixedEE11insert_nullEm", fn(this: &LstMixed, ndx: usize) { this.insert_null(ndx) });
 export!("_ZN5realm3LstINS_5MixedEE6resizeEm", fn(this: &LstMixed, new_len: usize) { this.resize(new_len) });
@@ -986,7 +953,6 @@ export!("_ZN5realm3LstINS_5MixedEE6removeEm", fn(this: &LstMixed, ndx: usize) ->
 export!("_ZN5realm3LstINS_5MixedEE6removeEmm", fn(this: &LstMixed, from: usize, to: usize) {
     this.remove_range(from, to)
 });
-export!("_ZN5realm3LstINS_5MixedEE9do_removeEm", fn(this: &LstMixed, ndx: usize) { this.do_remove(ndx) });
 export!("_ZN5realm3LstINS_5MixedEE5clearEv", fn(this: &LstMixed) { this.clear() });
 export!("_ZN5realm3LstINS_5MixedEE4moveEmm", fn(this: &LstMixed, from: usize, to: usize) { this.move_element(from, to) });
 export!("_ZN5realm3LstINS_5MixedEE4swapEmm", fn(this: &LstMixed, ndx1: usize, ndx2: usize) { this.swap(ndx1, ndx2) });
@@ -1000,19 +966,6 @@ export!("_ZN5realm3LstINS_5MixedEE14set_collectionERKNS_11PathElementENS_14Colle
     fn(this: &LstMixed, element: &PathElement, collection_type: CollectionType) {
         this.set_collection(element.get_index(), collection_type)
     }
-);
-
-export!("_ZNK5realm3LstINS_5MixedEE14clear_backlinkEmRNS_12CascadeStateE",
-    fn(this: &LstMixed, ndx: usize, state: &mut CascadeState) -> bool { this.clear_backlink(ndx, state) }
-);
-export!("_ZNK5realm3LstINS_5MixedEE16remove_backlinksERNS_12CascadeStateE",
-    fn(this: &LstMixed, state: &mut CascadeState) -> bool { this.remove_backlinks(state) }
-);
-export!("_ZN5realm3LstINS_5MixedEE7nullifyENS_7ObjLinkE", fn(this: &LstMixed, link: ObjLink) -> bool {
-    this.nullify(link)
-});
-export!("_ZN5realm3LstINS_5MixedEE12replace_linkENS_7ObjLinkES3_",
-    fn(this: &LstMixed, old_link: ObjLink, new_link: ObjLink) -> bool { this.replace_link(old_link, new_link) }
 );
 
 export!("_ZNK5realm3LstINS_5MixedEE3minEPm", fn(this: &LstMixed, ndx: Option<&mut usize>) -> OptM {
@@ -1172,9 +1125,6 @@ export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm3LstINS0_5MixedEEESaIvELN9__gnu_c
     }
 );
 export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm3LstINS0_5MixedEEESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev",
-    fn(_this: *mut Block) {}
-);
-export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm3LstINS0_5MixedEEESaIvELN9__gnu_cxx12_Lock_policyE2EED2Ev",
     fn(_this: *mut Block) {}
 );
 export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm3LstINS0_5MixedEEESaIvELN9__gnu_cxx12_Lock_policyE2EE14_M_get_deleterERKSt9type_info",

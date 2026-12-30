@@ -295,18 +295,6 @@ unsafe fn delete_table(table: *mut Table) {
 // C++ names
 // ---------------------------------------------------------------------------
 
-/// `void Group::recycle_table_accessor(Table*)`
-#[export_name = "_ZN5realm5Group22recycle_table_accessorEPNS_5TableE"]
-pub extern "C-unwind" fn recycle_table_accessor(_this: &Group, table: &Table) {
-    Group::recycle(table) // Throws
-}
-
-/// `void Group::detach_table_accessors() noexcept`
-#[export_name = "_ZN5realm5Group22detach_table_accessorsEv"]
-pub extern "C-unwind" fn detach_table_accessors(this: &Group) {
-    this.detach_table_accessors() // Throws
-}
-
 /// `void Group::update_allocator_wrappers(bool writable)`
 #[export_name = "_ZN5realm5Group25update_allocator_wrappersEb"]
 pub extern "C" fn update_allocator_wrappers(this: &Group, writable: u32) {
@@ -314,26 +302,8 @@ pub extern "C" fn update_allocator_wrappers(this: &Group, writable: u32) {
     this.update_allocator_wrappers(writable as u8 != 0)
 }
 
-/// `Table* Group::create_table_accessor(size_t table_ndx)`
-#[export_name = "_ZN5realm5Group21create_table_accessorEm"]
-pub extern "C-unwind" fn create_table_accessor(this: &Group, ndx: usize) -> &Table {
-    this.create_table_accessor(ndx) // Throws
-}
-
 /// `Table* Group::do_get_table(size_t table_ndx)`
 #[export_name = "_ZN5realm5Group12do_get_tableEm"]
 pub extern "C-unwind" fn do_get_table(this: &Group, ndx: usize) -> &Table {
     this.table_at(ndx) // Throws
-}
-
-/// `void Group::flush_accessors_for_commit()`
-#[export_name = "_ZN5realm5Group26flush_accessors_for_commitEv"]
-pub extern "C-unwind" fn flush_accessors_for_commit(this: &Group) {
-    this.flush_accessors_for_commit() // Throws
-}
-
-/// `void Group::refresh_dirty_accessors()`
-#[export_name = "_ZN5realm5Group23refresh_dirty_accessorsEv"]
-pub extern "C-unwind" fn refresh_dirty_accessors(this: &Group) {
-    this.refresh_dirty_accessors() // Throws
 }

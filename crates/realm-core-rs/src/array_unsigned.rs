@@ -131,7 +131,6 @@ impl Unsigned {
 ///
 /// # Safety
 /// `this` must be a valid `ArrayUnsigned`.
-#[export_name = "_ZN5realm13ArrayUnsigned9set_widthEh"]
 pub unsafe extern "C" fn set_width(this: *mut u8, width: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let width: u8 = width as u8;
@@ -146,7 +145,6 @@ pub unsafe extern "C" fn set_width(this: *mut u8, width: u32) {
 ///
 /// # Safety
 /// `this` must be a valid `ArrayUnsigned`.
-#[export_name = "_ZN5realm13ArrayUnsigned6createEmm"]
 pub unsafe extern "C-unwind" fn create(this: *mut u8, initial_size: usize, ubound_value: u64) {
     let a = Unsigned::new(this);
     // SAFETY: a valid array holds a valid allocator, and `create_node` returns a
@@ -164,21 +162,10 @@ pub unsafe extern "C-unwind" fn create(this: *mut u8, initial_size: usize, uboun
     }
 }
 
-/// `void ArrayUnsigned::update_from_parent() noexcept`
-///
-/// # Safety
-/// `this` must be a valid `ArrayUnsigned` whose parent holds a valid ref.
-#[export_name = "_ZN5realm13ArrayUnsigned18update_from_parentEv"]
-pub unsafe extern "C" fn update_from_parent(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { init_from_ref(this, Unsigned::new(this).node.get_ref_from_parent()) }
-}
-
 /// `size_t ArrayUnsigned::lower_bound(uint64_t) const noexcept`
 ///
 /// # Safety
 /// `this` must be an attached `ArrayUnsigned`.
-#[export_name = "_ZNK5realm13ArrayUnsigned11lower_boundEm"]
 pub unsafe extern "C" fn lower_bound(this: *mut u8, value: u64) -> usize {
     // SAFETY: same contract.
     unsafe { Unsigned::new(this).bound(value, |v, value| v < value, |v, value| v < value) }
@@ -188,7 +175,6 @@ pub unsafe extern "C" fn lower_bound(this: *mut u8, value: u64) -> usize {
 ///
 /// # Safety
 /// `this` must be an attached `ArrayUnsigned`.
-#[export_name = "_ZNK5realm13ArrayUnsigned11upper_boundEm"]
 pub unsafe extern "C" fn upper_bound(this: *mut u8, value: u64) -> usize {
     // SAFETY: same contract.
     unsafe { Unsigned::new(this).bound(value, |v, value| v <= value, |v, value| v <= value) }
@@ -199,7 +185,6 @@ pub unsafe extern "C" fn upper_bound(this: *mut u8, value: u64) -> usize {
 /// # Safety
 /// `this` must be an attached `ArrayUnsigned` with a valid or null parent and at
 /// least `ndx` elements.
-#[export_name = "_ZN5realm13ArrayUnsigned6insertEmm"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: u64) {
     let a = Unsigned::new(this);
     // SAFETY: `alloc` makes the array writable with room for one more element. The
@@ -229,7 +214,6 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: u64) {
 /// # Safety
 /// `this` must be an attached `ArrayUnsigned` with a valid or null parent and more
 /// than `ndx` elements.
-#[export_name = "_ZN5realm13ArrayUnsigned5eraseEm"]
 pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
     let a = Unsigned::new(this);
     // SAFETY: `copy_on_write` makes the array writable.
@@ -246,7 +230,6 @@ pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
 ///
 /// # Safety
 /// `this` must be an attached `ArrayUnsigned` with more than `index` elements.
-#[export_name = "_ZNK5realm13ArrayUnsigned3getEm"]
 pub unsafe extern "C" fn get(this: *mut u8, index: usize) -> u64 {
     let a = Unsigned::new(this);
     // SAFETY: nothing changes the node during the call.
@@ -258,7 +241,6 @@ pub unsafe extern "C" fn get(this: *mut u8, index: usize) -> u64 {
 /// # Safety
 /// `this` must be an attached `ArrayUnsigned` with a valid or null parent and more
 /// than `ndx` elements.
-#[export_name = "_ZN5realm13ArrayUnsigned3setEmm"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: u64) {
     let a = Unsigned::new(this);
     // SAFETY: `copy_on_write` and `alloc` make the array writable. The payload is
@@ -279,7 +261,6 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: u64) {
 /// # Safety
 /// `this` must be an attached `ArrayUnsigned` with a valid or null parent and at
 /// least `ndx` elements.
-#[export_name = "_ZN5realm13ArrayUnsigned8truncateEm"]
 pub unsafe extern "C-unwind" fn truncate(this: *mut u8, ndx: usize) {
     let a = Unsigned::new(this);
     // SAFETY: `copy_on_write` makes the array writable. As in C++, the size is set
@@ -483,4 +464,3 @@ pub(crate) unsafe fn init_from_ref(this: *mut u8, r#ref: usize) {
         a.init_from_mem(MemRef { addr, r#ref });
     }
 }
-

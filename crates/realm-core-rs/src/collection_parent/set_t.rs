@@ -352,16 +352,6 @@ impl<E: SetElem> Set<E> {
         }
     }
 
-    /// `find_impl(value)`
-    ///
-    /// # Safety
-    /// The data of a string or binary in `value` must be readable.
-    pub(crate) unsafe fn find_impl(&self, value: &E::V) -> Iter<E::V> {
-        // SAFETY: same contract.
-        let ndx = unsafe { self.lower_bound(value) }; // Throws
-        Iter { val: MaybeUninit::zeroed(), list: self.as_ptr(), ndx }
-    }
-
     /// `find(value)`: `npos` if the set does not have it.
     ///
     /// # Safety

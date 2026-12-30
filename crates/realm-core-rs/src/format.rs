@@ -321,11 +321,6 @@ impl<'a> Elements<'a> {
         with_width!(self.width, W => range.fold(0i64, |s, i| s.wrapping_add(get::<W>(self.payload, i))))
     }
 
-    /// `Array::count`
-    pub fn count(&self, value: i64) -> usize {
-        with_width!(self.width, W => (0..self.size).filter(|&i| get::<W>(self.payload, i) == value).count())
-    }
-
     /// `Array::get_chunk`: up to 8 elements from `ndx`, zero past the end.
     #[inline(always)]
     pub fn chunk<const W: usize>(&self, ndx: usize) -> [i64; 8] {
@@ -469,7 +464,7 @@ mod tests {
         assert_eq!(e.partition_point(|v| 7 >= v), 6);
         assert_eq!(e.partition_point(|v| v < -100), 0);
         assert_eq!(e.partition_point(|_| true), 7);
-        assert_eq!((e.sum(0..7), e.sum(2..4), e.count(7), e.count(1)), (111, 7, 3, 0));
+        assert_eq!((e.sum(0..7), e.sum(2..4)), (111, 7));
         assert_eq!(e.chunk::<8>(4), [7, 7, 100, 0, 0, 0, 0, 0]);
     }
 }

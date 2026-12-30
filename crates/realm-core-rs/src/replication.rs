@@ -63,7 +63,7 @@ use crate::to_string::{string_printable, with_built_string, with_format};
 use crate::transact_log::{
     select_collection as encode_select_collection, select_table as encode_select_table, Arg,
 };
-use crate::types::{data_type, Mixed, Printable, StringData, TableRef};
+use crate::types::{data_type, Mixed, Printable, StringData};
 
 const NULL_OBJ_KEY: i64 = L::ObjKey_null_value;
 const TRACE: i32 = L::Logger_Level_trace;
@@ -241,11 +241,9 @@ pub(crate) fn history_name(history_type: i32) -> &'static CStr {
 }
 
 /// `void Replication::initialize(DB&)`: nothing.
-#[export_name = "_ZN5realm11Replication10initializeERNS_2DBE"]
 pub extern "C" fn initialize(_this: *mut u8, _db: *mut u8) {}
 
 /// `void Replication::do_initiate_transact(Group&, version_type, bool)`
-#[export_name = "_ZN5realm11Replication20do_initiate_transactERNS_5GroupEmb"]
 pub extern "C" fn do_initiate_transact(this: &ReplicationBase, _group: *mut u8, _version: u64, _updated: i32) {
     this.reset_encoder();
     this.most_recently_created_object.clear();
@@ -253,7 +251,6 @@ pub extern "C" fn do_initiate_transact(this: &ReplicationBase, _group: *mut u8, 
 
 /// `version_type Replication::prepare_commit(version_type)`: the virtual
 /// `prepare_changeset(data, size, orig_version)`.
-#[export_name = "_ZN5realm11Replication14prepare_commitEm"]
 pub extern "C-unwind" fn prepare_commit(this: &ReplicationBase, orig_version: u64) -> u64 {
     type PrepareChangeset = unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, u64) -> u64;
     let changes = this.uncommitted_changes();
@@ -268,7 +265,6 @@ pub extern "C-unwind" fn prepare_commit(this: &ReplicationBase, orig_version: u6
 ///
 /// # Safety
 /// The name must be readable.
-#[export_name = "_ZN5realm11Replication9add_classENS_8TableKeyENS_10StringDataENS_5Table4TypeE"]
 pub unsafe extern "C-unwind" fn add_class(this: &ReplicationBase, key: u32, name: StringData, table_type: i32) {
     let table_type = table_type as u8;
     if let Some(logger) = this.would_log(DEBUG) {
@@ -290,7 +286,6 @@ pub unsafe extern "C-unwind" fn add_class(this: &ReplicationBase, key: u32, name
 ///
 /// # Safety
 /// The names must be readable.
-#[export_name = "_ZN5realm11Replication26add_class_with_primary_keyENS_8TableKeyENS_10StringDataENS_8DataTypeES2_bNS_5Table4TypeE"]
 pub unsafe extern "C-unwind" fn add_class_with_primary_key(
     this: &ReplicationBase,
     key: u32,
@@ -319,7 +314,6 @@ pub unsafe extern "C-unwind" fn add_class_with_primary_key(
 ///
 /// # Safety
 /// The name must be readable.
-#[export_name = "_ZN5realm11Replication11erase_classENS_8TableKeyENS_10StringDataEm"]
 pub unsafe extern "C-unwind" fn erase_class(this: &ReplicationBase, key: u32, name: StringData, _num_tables: usize) {
     if let Some(logger) = this.would_log(DEBUG) {
         // SAFETY: same contract.
@@ -331,7 +325,6 @@ pub unsafe extern "C-unwind" fn erase_class(this: &ReplicationBase, key: u32, na
 }
 
 /// `void Replication::rename_class(TableKey, StringData)` (header-inline)
-#[export_name = "_ZN5realm11Replication12rename_classENS_8TableKeyENS_10StringDataE"]
 pub extern "C-unwind" fn rename_class(this: &ReplicationBase, key: u32, _name: StringData) {
     this.unselect_all();
     this.append(L::Instruction_RenameGroupLevelTable, &[Arg::I(key.into())]); // Throws
@@ -342,7 +335,6 @@ pub extern "C-unwind" fn rename_class(this: &ReplicationBase, key: u32, _name: S
 ///
 /// # Safety
 /// The name must be readable.
-#[export_name = "_ZN5realm11Replication13insert_columnEPKNS_5TableENS_6ColKeyENS_8DataTypeENS_10StringDataEPS1_"]
 pub unsafe extern "C-unwind" fn insert_column(
     this: &ReplicationBase,
     table: &Table,
@@ -381,7 +373,6 @@ pub unsafe extern "C-unwind" fn insert_column(
 }
 
 /// `void Replication::erase_column(const Table*, ColKey)`
-#[export_name = "_ZN5realm11Replication12erase_columnEPKNS_5TableENS_6ColKeyE"]
 pub extern "C-unwind" fn erase_column(this: &ReplicationBase, table: &Table, col_key: i64) {
     if let Some(logger) = this.would_log(DEBUG) {
         let args = [print_class(table), print_column(table, col_key)];
@@ -392,8 +383,7 @@ pub extern "C-unwind" fn erase_column(this: &ReplicationBase, table: &Table, col
 }
 
 /// `void Replication::track_new_object(const Table*, ObjKey)`
-#[export_name = "_ZN5realm11Replication16track_new_objectEPKNS_5TableENS_6ObjKeyE"]
-pub extern "C-unwind" fn track_new_object(this: &ReplicationBase, table: &Table, key: i64) {
+pub fn track_new_object(this: &ReplicationBase, table: &Table, key: i64) {
     if this.is_selected(table) {
         this.selected_obj.set(key);
         this.selected_obj_is_newly_created.set(true);
@@ -410,7 +400,6 @@ pub extern "C-unwind" fn track_new_object(this: &ReplicationBase, table: &Table,
 }
 
 /// `void Replication::create_object(const Table*, GlobalKey)`
-#[export_name = "_ZN5realm11Replication13create_objectEPKNS_5TableENS_9GlobalKeyE"]
 pub extern "C-unwind" fn create_object(this: &ReplicationBase, table: &Table, id: GlobalKey) {
     if let Some(logger) = this.would_log(DEBUG) {
         log(logger, DEBUG, c"Create object '%1'", &[print_class(table)]); // Throws
@@ -428,7 +417,6 @@ fn append_create_object(this: &ReplicationBase, table: &Table, key: i64) {
 ///
 /// # Safety
 /// The data of a string in the primary key must be readable.
-#[export_name = "_ZN5realm11Replication30create_object_with_primary_keyEPKNS_5TableENS_6ObjKeyENS_5MixedE"]
 pub unsafe extern "C-unwind" fn create_object_with_primary_key(
     this: &ReplicationBase,
     table: &Table,
@@ -443,13 +431,11 @@ pub unsafe extern "C-unwind" fn create_object_with_primary_key(
 }
 
 /// `void Replication::create_linked_object(const Table*, ObjKey)`
-#[export_name = "_ZN5realm11Replication20create_linked_objectEPKNS_5TableENS_6ObjKeyE"]
 pub extern "C-unwind" fn create_linked_object(this: &ReplicationBase, table: &Table, key: i64) {
     track_new_object(this, table, key); // Throws
 }
 
 /// `void Replication::remove_object(const Table*, ObjKey)`
-#[export_name = "_ZN5realm11Replication13remove_objectEPKNS_5TableENS_6ObjKeyE"]
 pub extern "C-unwind" fn remove_object(this: &ReplicationBase, table: &Table, key: i64) {
     if let Some(logger) = this.would_log(DEBUG) {
         let class_name = print_class(table);
@@ -468,8 +454,7 @@ pub extern "C-unwind" fn remove_object(this: &ReplicationBase, table: &Table, ke
 }
 
 /// `void Replication::do_select_table(const Table*)`
-#[export_name = "_ZN5realm11Replication15do_select_tableEPKNS_5TableE"]
-pub extern "C-unwind" fn do_select_table(this: &ReplicationBase, table: &Table) {
+pub fn do_select_table(this: &ReplicationBase, table: &Table) {
     this.encode(|encoder| encode_select_table(encoder, table.key())); // Throws
     this.selected_table.set(table);
     this.selected_collection.set(CollectionId::NULL);
@@ -478,14 +463,12 @@ pub extern "C-unwind" fn do_select_table(this: &ReplicationBase, table: &Table) 
 }
 
 /// `bool Replication::check_for_newly_created_object(ObjKey, const Table*)`
-#[export_name = "_ZN5realm11Replication30check_for_newly_created_objectENS_6ObjKeyEPKNS_5TableE"]
-pub extern "C-unwind" fn check_for_newly_created_object(this: &ReplicationBase, key: i64, table: &Table) -> bool {
+pub fn check_for_newly_created_object(this: &ReplicationBase, key: i64, table: &Table) -> bool {
     this.most_recently_created_object.get(get_index_in_group(table)) == Some(key)
 }
 
 /// `bool Replication::do_select_obj(ObjKey, const Table*)`
-#[export_name = "_ZN5realm11Replication13do_select_objENS_6ObjKeyEPKNS_5TableE"]
-pub extern "C-unwind" fn do_select_obj(this: &ReplicationBase, key: i64, table: &Table) -> bool {
+pub fn do_select_obj(this: &ReplicationBase, key: i64, table: &Table) -> bool {
     let newly_created = check_for_newly_created_object(this, key, table);
     if !newly_created {
         this.select_table(table); // Throws
@@ -522,8 +505,7 @@ pub extern "C-unwind" fn do_select_obj(this: &ReplicationBase, key: i64, table: 
 }
 
 /// `void Replication::do_select_collection(const CollectionBase&)`
-#[export_name = "_ZN5realm11Replication20do_select_collectionERKNS_14CollectionBaseE"]
-pub extern "C-unwind" fn do_select_collection(this: &ReplicationBase, collection: &CollectionBase) {
+pub fn do_select_collection(this: &ReplicationBase, collection: &CollectionBase) {
     if this.select_obj(collection.owner_key(), collection.unchecked_table()) {
         {
             let path = collection.stable_path(); // Throws
@@ -535,7 +517,6 @@ pub extern "C-unwind" fn do_select_collection(this: &ReplicationBase, collection
 }
 
 /// `void Replication::do_set(const Table*, ColKey, ObjKey, _impl::Instruction)`
-#[export_name = "_ZN5realm11Replication6do_setEPKNS_5TableENS_6ColKeyENS_6ObjKeyENS_5_impl11InstructionE"]
 pub extern "C-unwind" fn do_set(this: &ReplicationBase, table: &Table, col_key: i64, key: i64, variant: i32) {
     if i64::from(variant) != L::Instruction_SetDefault && this.select_obj(key, table) {
         this.append(L::Instruction_Set, &[Arg::I(col_key), Arg::I(key)]); // Throws
@@ -559,7 +540,6 @@ fn with_target_table(table: &Table, col_key: i64, f: impl FnOnce(&Table)) {
 ///
 /// # Safety
 /// The data of a string or binary in `value` must be readable.
-#[export_name = "_ZN5realm11Replication3setEPKNS_5TableENS_6ColKeyENS_6ObjKeyENS_5MixedENS_5_impl11InstructionE"]
 pub unsafe extern "C-unwind" fn set(
     this: &ReplicationBase,
     table: &Table,
@@ -596,7 +576,6 @@ pub unsafe extern "C-unwind" fn set(
 }
 
 /// `void Replication::nullify_link(const Table*, ColKey, ObjKey)`
-#[export_name = "_ZN5realm11Replication12nullify_linkEPKNS_5TableENS_6ColKeyENS_6ObjKeyE"]
 pub extern "C-unwind" fn nullify_link(this: &ReplicationBase, table: &Table, col_key: i64, key: i64) {
     do_set(this, table, col_key, key, L::Instruction_Set as i32); // Throws
     if let Some(logger) = this.would_log(TRACE) {
@@ -606,7 +585,6 @@ pub extern "C-unwind" fn nullify_link(this: &ReplicationBase, table: &Table, col
 
 /// `void Replication::add_int(const Table*, ColKey, ObjKey, int_fast64_t)`:
 /// logs through `get_logger()`, so only the category threshold is checked.
-#[export_name = "_ZN5realm11Replication7add_intEPKNS_5TableENS_6ColKeyENS_6ObjKeyEl"]
 pub extern "C-unwind" fn add_int(this: &ReplicationBase, table: &Table, col_key: i64, key: i64, value: i64) {
     do_set(this, table, col_key, key, L::Instruction_Set as i32); // Throws
     if let Some(logger) = this.logger() {
@@ -615,37 +593,8 @@ pub extern "C-unwind" fn add_int(this: &ReplicationBase, table: &Table, col_key:
     }
 }
 
-/// `Path Replication::get_prop_name(ConstTableRef, Path&&) const`:
-/// `path[0]` (a column) becomes the column's name; the path is moved out.
-///
-/// # Safety
-/// `table` must be null, or from an accessor that its group still has.
-#[export_name = "_ZNK5realm11Replication13get_prop_nameENS_13ConstTableRefEOSt6vectorINS_11PathElementESaIS3_EE"]
-pub unsafe extern "C-unwind" fn get_prop_name(_this: &ReplicationBase, table: TableRef, path: &mut Path) -> Path {
-    // SAFETY: same contract.
-    name_first_element(path, unsafe { Table::from_ref(&table) }); // Throws
-    core::mem::replace(path, Path::EMPTY)
-}
-
-/// `void Replication::log_collection_operation(const char*, const CollectionBase&,
-/// Mixed value, Mixed index) const`
-///
 /// # Safety
 /// `operation` must be a C string. The data of strings and binaries in the values must be readable.
-#[export_name = "_ZNK5realm11Replication24log_collection_operationEPKcRKNS_14CollectionBaseENS_5MixedES6_"]
-pub unsafe extern "C-unwind" fn log_collection_operation(
-    this: &ReplicationBase,
-    operation: *const c_char,
-    collection: &CollectionBase,
-    value: Mixed,
-    index: Mixed,
-) {
-    // SAFETY: same contract.
-    unsafe { log_operation(this, CStr::from_ptr(operation), collection, &value, &index) } // Throws
-}
-
-/// # Safety
-/// As for [`log_collection_operation`].
 unsafe fn log_operation(
     this: &ReplicationBase,
     operation: &CStr,
@@ -697,7 +646,6 @@ unsafe fn log_operation(
 ///
 /// # Safety
 /// The data of a string or binary in `value` must be readable.
-#[export_name = "_ZN5realm11Replication11list_insertERKNS_14CollectionBaseEmNS_5MixedEm"]
 pub unsafe extern "C-unwind" fn list_insert(
     this: &ReplicationBase,
     list: &CollectionBase,
@@ -714,7 +662,6 @@ pub unsafe extern "C-unwind" fn list_insert(
 ///
 /// # Safety
 /// As for [`list_insert`].
-#[export_name = "_ZN5realm11Replication8list_setERKNS_14CollectionBaseEmNS_5MixedE"]
 pub unsafe extern "C-unwind" fn list_set(this: &ReplicationBase, list: &CollectionBase, ndx: usize, value: Mixed) {
     this.append_at(list, L::Instruction_CollectionSet, || list.translate_index(ndx)); // Throws
     // SAFETY: same contract.
@@ -722,7 +669,6 @@ pub unsafe extern "C-unwind" fn list_set(this: &ReplicationBase, list: &Collecti
 }
 
 /// `void Replication::list_erase(const CollectionBase&, size_t)`
-#[export_name = "_ZN5realm11Replication10list_eraseERKNS_14CollectionBaseEm"]
 pub extern "C-unwind" fn list_erase(this: &ReplicationBase, list: &CollectionBase, ndx: usize) {
     this.append_at(list, L::Instruction_CollectionErase, || list.translate_index(ndx)); // Throws
     if let Some(logger) = this.would_log(TRACE) {
@@ -734,7 +680,6 @@ pub extern "C-unwind" fn list_erase(this: &ReplicationBase, list: &CollectionBas
 
 /// `void Replication::list_move(const CollectionBase&, size_t, size_t)`: no instruction if both
 /// positions are the same.
-#[export_name = "_ZN5realm11Replication9list_moveERKNS_14CollectionBaseEmm"]
 pub extern "C-unwind" fn list_move(this: &ReplicationBase, list: &CollectionBase, from: usize, to: usize) {
     if this.select_collection(list) {
         let stored_to = list.translate_index(to); // Throws
@@ -755,26 +700,22 @@ pub extern "C-unwind" fn list_move(this: &ReplicationBase, list: &CollectionBase
 ///
 /// # Safety
 /// As for [`list_insert`].
-#[export_name = "_ZN5realm11Replication10set_insertERKNS_14CollectionBaseEmNS_5MixedE"]
 pub unsafe extern "C-unwind" fn set_insert(this: &ReplicationBase, set: &CollectionBase, ndx: usize, value: Mixed) {
     // SAFETY: same contract.
     unsafe { list_insert(this, set, ndx, value, 0) } // Throws
 }
 
 /// `void Replication::set_erase(const CollectionBase&, size_t, Mixed)`
-#[export_name = "_ZN5realm11Replication9set_eraseERKNS_14CollectionBaseEmNS_5MixedE"]
 pub extern "C-unwind" fn set_erase(this: &ReplicationBase, set: &CollectionBase, ndx: usize, _value: Mixed) {
     list_erase(this, set, ndx); // Throws
 }
 
 /// `void Replication::set_clear(const CollectionBase&)`
-#[export_name = "_ZN5realm11Replication9set_clearERKNS_14CollectionBaseE"]
 pub extern "C-unwind" fn set_clear(this: &ReplicationBase, set: &CollectionBase) {
     list_clear(this, set); // Throws
 }
 
 /// `void Replication::list_clear(const CollectionBase&)`
-#[export_name = "_ZN5realm11Replication10list_clearERKNS_14CollectionBaseE"]
 pub extern "C-unwind" fn list_clear(this: &ReplicationBase, list: &CollectionBase) {
     this.append_at(list, L::Instruction_CollectionClear, || list.len()); // Throws
     if let Some(logger) = this.would_log(TRACE) {
@@ -784,14 +725,12 @@ pub extern "C-unwind" fn list_clear(this: &ReplicationBase, list: &CollectionBas
 
 /// `void Replication::dictionary_clear(const CollectionBase&)`: the same
 /// code as `list_clear` (the oracle folds the two).
-#[export_name = "_ZN5realm11Replication16dictionary_clearERKNS_14CollectionBaseE"]
 pub extern "C-unwind" fn dictionary_clear(this: &ReplicationBase, dictionary: &CollectionBase) {
     list_clear(this, dictionary); // Throws
 }
 
 /// `void Replication::link_list_nullify(const Lst<ObjKey>&, size_t)`. The base of a list is at its
 /// start.
-#[export_name = "_ZN5realm11Replication17link_list_nullifyERKNS_3LstINS_6ObjKeyEEEm"]
 pub extern "C-unwind" fn link_list_nullify(this: &ReplicationBase, list: &CollectionBase, ndx: usize) {
     this.append_at(list, L::Instruction_CollectionErase, || ndx); // Throws
     if let Some(logger) = this.would_log(TRACE) {
@@ -805,7 +744,6 @@ const _: () = assert!(L::LstObjKey_COLLECTION_BASE == 0);
 ///
 /// # Safety
 /// The data of strings and binaries in `key` and `value` must be readable.
-#[export_name = "_ZN5realm11Replication17dictionary_insertERKNS_14CollectionBaseEmNS_5MixedES4_"]
 pub unsafe extern "C-unwind" fn dictionary_insert(
     this: &ReplicationBase,
     dictionary: &CollectionBase,
@@ -822,7 +760,6 @@ pub unsafe extern "C-unwind" fn dictionary_insert(
 ///
 /// # Safety
 /// As for [`dictionary_insert`].
-#[export_name = "_ZN5realm11Replication14dictionary_setERKNS_14CollectionBaseEmNS_5MixedES4_"]
 pub unsafe extern "C-unwind" fn dictionary_set(
     this: &ReplicationBase,
     dictionary: &CollectionBase,
@@ -839,7 +776,6 @@ pub unsafe extern "C-unwind" fn dictionary_set(
 ///
 /// # Safety
 /// The data of a string in `key` must be readable.
-#[export_name = "_ZN5realm11Replication16dictionary_eraseERKNS_14CollectionBaseEmNS_5MixedE"]
 pub unsafe extern "C-unwind" fn dictionary_erase(
     this: &ReplicationBase,
     dictionary: &CollectionBase,
@@ -856,21 +792,16 @@ pub unsafe extern "C-unwind" fn dictionary_erase(
 
 // --- header-inline virtuals, destructors, vtable, RTTI ------------------------------
 
-#[export_name = "_ZNK5realm11Replication16get_history_typeEv"]
 pub extern "C" fn get_history_type(_this: *const u8) -> i32 {
     L::Replication_hist_None
 }
-#[export_name = "_ZNK5realm11Replication26get_history_schema_versionEv"]
 pub extern "C" fn get_history_schema_version(_this: *const u8) -> i32 {
     0
 }
-#[export_name = "_ZNK5realm11Replication28is_upgradable_history_schemaEi"]
 pub extern "C" fn is_upgradable_history_schema(_this: *const u8, _stored: i32) -> bool {
     false
 }
-#[export_name = "_ZN5realm11Replication22upgrade_history_schemaEi"]
 pub extern "C" fn upgrade_history_schema(_this: *mut u8, _stored: i32) {}
-#[export_name = "_ZN5realm11Replication18_get_history_writeEv"]
 pub extern "C" fn get_history_write(_this: *mut u8) -> *mut u8 {
     core::ptr::null_mut()
 }
@@ -879,24 +810,20 @@ pub extern "C" fn get_history_write(_this: *mut u8) -> *mut u8 {
 ///
 /// # Safety
 /// `ret` must be writable for a pointer.
-#[export_name = "_ZN5realm11Replication20_create_history_readEv"]
 pub unsafe extern "C" fn create_history_read(ret: *mut *mut u8, _this: *mut u8) -> *mut *mut u8 {
     // SAFETY: same contract.
     unsafe { ret.write(core::ptr::null_mut()) };
     ret
 }
-#[export_name = "_ZN5realm11Replication17prepare_changesetEPKcmm"]
 pub extern "C" fn prepare_changeset(_this: *mut u8, _data: *const u8, _size: usize, orig_version: u64) -> u64 {
     orig_version.wrapping_add(1)
 }
-#[export_name = "_ZN5realm11Replication18finalize_changesetEv"]
 pub extern "C" fn finalize_changeset(_this: *mut u8) {}
 
 /// `Replication::~Replication()`, as the base of another object.
 ///
 /// # Safety
 /// `this` must be a constructed `Replication` that is not used again.
-#[export_name = "_ZN5realm11ReplicationD2Ev"]
 pub unsafe extern "C" fn replication_d2(this: *mut ReplicationBase) {
     // SAFETY: same contract.
     unsafe { ReplicationBase::destroy(this) }
@@ -906,7 +833,6 @@ pub unsafe extern "C" fn replication_d2(this: *mut ReplicationBase) {
 ///
 /// # Safety
 /// As for [`replication_d2`].
-#[export_name = "_ZN5realm11ReplicationD1Ev"]
 pub unsafe extern "C" fn replication_d1(this: *mut ReplicationBase) {
     // SAFETY: same contract.
     unsafe { replication_d2(this) }
@@ -916,7 +842,6 @@ pub unsafe extern "C" fn replication_d1(this: *mut ReplicationBase) {
 ///
 /// # Safety
 /// As for [`replication_d2`]. It must be from `operator new`.
-#[export_name = "_ZN5realm11ReplicationD0Ev"]
 pub unsafe extern "C" fn replication_d0(this: *mut ReplicationBase) {
     // SAFETY: same contract.
     unsafe {

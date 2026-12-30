@@ -57,12 +57,6 @@ impl MersenneTwister {
     }
 }
 
-/// `std::mersenne_twister_engine<uint_fast32_t, ...>::_M_gen_rand()`
-#[export_name = "_ZNSt23mersenne_twister_engineImLm32ELm624ELm397ELm31ELm2567483615ELm11ELm4294967295ELm7ELm2636928640ELm15ELm4022730752ELm18ELm1812433253EE11_M_gen_randEv"]
-pub extern "C" fn mt_gen_rand(this: &mut MersenneTwister) {
-    this.refill();
-}
-
 /// `int64_t CollectionParent::generate_key(size_t sz)`: a key that is not 0, and is small if the
 /// collection is.
 #[export_name = "_ZN5realm16CollectionParent12generate_keyEm"]

@@ -20,7 +20,6 @@ use crate::abi::layout as L;
 use crate::abi::vtable::Slot;
 use crate::cxx::operator_delete;
 use crate::obj::Obj;
-use crate::types::TableRef;
 
 /// The `ObjList` base of an object. A reference to one is a promise that the object is constructed.
 #[repr(C)]
@@ -61,14 +60,6 @@ impl ObjList {
         type GetKey = unsafe extern "C-unwind" fn(*const u8, usize) -> i64;
         // SAFETY: the slot has this signature.
         unsafe { self.method::<GetKey>(L::ObjList_get_key_VSLOT)(self.as_ptr(), ndx) } // Throws
-    }
-
-    /// `get_target_table()`
-    pub(crate) fn target_table(&self) -> TableRef {
-        type GetTargetTable = unsafe extern "C-unwind" fn(*const u8) -> TableRef;
-        const SLOT: usize = 0x18;
-        // SAFETY: the slot has this signature.
-        unsafe { self.method::<GetTargetTable>(SLOT)(self.as_ptr()) } // Throws
     }
 
     /// `sync_if_needed()`
@@ -137,7 +128,6 @@ extern "C" {
 }
 
 /// `ObjList::~ObjList()` D1/D2: nothing to destroy.
-#[export_name = "_ZN5realm7ObjListD1Ev"]
 pub extern "C" fn obj_list_d1(_this: *mut u8) {}
 #[export_name = "_ZN5realm7ObjListD2Ev"]
 pub extern "C" fn obj_list_d2(_this: *mut u8) {}
@@ -145,14 +135,12 @@ pub extern "C" fn obj_list_d2(_this: *mut u8) {}
 ///
 /// # Safety
 /// `this` must be an `ObjList` from `operator new` that is not used again.
-#[export_name = "_ZN5realm7ObjListD0Ev"]
 pub unsafe extern "C" fn obj_list_d0(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { operator_delete(this, 8) };
 }
 
 /// `virtual bool ObjList::matches(const ObjList&) const { return true; }`
-#[export_name = "_ZNK5realm7ObjList7matchesERKS0_"]
 pub extern "C" fn obj_list_matches(_this: *const u8, _other: *const u8) -> bool {
     true
 }
@@ -161,7 +149,6 @@ pub extern "C" fn obj_list_matches(_this: *const u8, _other: *const u8) -> bool 
 ///
 /// # Safety
 /// `ret` must be writable.
-#[export_name = "_ZNK5realm7ObjList14get_owning_objEv"]
 pub unsafe extern "C" fn obj_list_get_owning_obj(ret: *mut Obj, _this: *const u8) -> *mut Obj {
     // SAFETY: same contract.
     unsafe { ret.write(Obj::null()) };
@@ -170,7 +157,6 @@ pub unsafe extern "C" fn obj_list_get_owning_obj(ret: *mut Obj, _this: *const u8
 
 /// `virtual ColKey ObjList::get_owning_col_key() const { return {}; }`: the
 /// null ColKey.
-#[export_name = "_ZNK5realm7ObjList18get_owning_col_keyEv"]
 pub extern "C" fn obj_list_get_owning_col_key(_this: *const u8) -> i64 {
     0x7fff_ffff_ffff_ffff
 }

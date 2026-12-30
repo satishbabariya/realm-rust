@@ -40,7 +40,6 @@ impl<'a> BlockStream<'a> for CxxStream<'a> {
     }
 }
 
-
 const BUFFERS: usize = 8;
 
 /// `_impl::ChangesetInputStream`: the changesets of a history, of which it gets [`BUFFERS`] at a

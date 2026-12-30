@@ -265,16 +265,6 @@ impl Drop for AsyncCommitHelper {
     }
 }
 
-/// `void DB::AsyncCommitHelper::main()`. Nothing outside of this file calls it.
-///
-/// # Safety
-/// `this` must be an `AsyncCommitHelper`, on its thread.
-#[export_name = "_ZN5realm2DB17AsyncCommitHelper4mainEv"]
-pub unsafe extern "C-unwind" fn db_async_commit_helper_main(this: *const u8) {
-    // SAFETY: same contract.
-    unsafe { &*this.cast::<AsyncCommitHelper>() }.main() // Throws
-}
-
 // --- std::thread ------------------------------------------------------------------
 
 unsafe extern "C" {

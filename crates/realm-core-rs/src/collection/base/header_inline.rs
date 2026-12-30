@@ -17,7 +17,7 @@ use crate::libstdcxx::LocalVec;
 use crate::obj::Obj;
 use crate::path_element::{FullPath, Path, PathElement};
 use crate::throw::{throw, Class};
-use crate::types::{FunctionRef, StringData, TableRef};
+use crate::types::{FunctionRef, TableRef};
 
 // --- Collection ----------------------------------------------------------------------------------
 
@@ -57,9 +57,6 @@ export!("_ZNK5realm14CollectionBase17clone_as_obj_listEv",
         core::ptr::from_mut(result.write(core::ptr::null_mut())).cast()
     }
 );
-export!("_ZNK5realm14CollectionBase17get_property_nameEv", fn(this: &CollectionBase) -> StringData {
-    this.property_name() // Throws
-});
 // The results are `shared_ptr`, which are returned in memory.
 export!("_ZNK5realm14CollectionBase14get_dictionaryERKNS_11PathElementE",
     fn(_result: *mut u8, _this: *const u8, _element: &PathElement) -> *mut u8 {

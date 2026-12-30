@@ -8,7 +8,7 @@
 
 use core::cmp::Ordering;
 
-use crate::bpt::{int_leaf, LeafNode, Tree};
+use crate::bpt::int_leaf;
 use crate::cluster::leaf::{Kind, Leaf};
 use crate::collection_parent::elem::Elem;
 use crate::collection_parent::M;
@@ -52,16 +52,3 @@ int_leaf!(
     "_ZTVN5realm9BPlusTreeINS_6ObjKeyEEE",
     "_ZTVN5realm9BPlusTreeINS_6ObjKeyEE8LeafNodeE"
 );
-
-/// The `FunctionRef` trampoline of `BPlusTree<ObjKey>::insert`'s lambda.
-#[export_name = "_ZZN5realm4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEC4IRZNS_9BPlusTreeINS_6ObjKeyEE6insertEmS8_EUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESE_S3_m"]
-extern "C-unwind" fn insert_trampoline(value: &i64, node: LeafNode<'_, KeyE>, ndx: usize) -> usize {
-    // SAFETY: a key has no data.
-    unsafe { node.insert(ndx, *value) }
-}
-
-/// `ObjKey BPlusTree<ObjKey>::get(size_t) const`
-#[export_name = "_ZNK5realm9BPlusTreeINS_6ObjKeyEE3getEm"]
-extern "C-unwind" fn get(this: Tree<'_, KeyE>, ndx: usize) -> i64 {
-    this.get(ndx)
-}

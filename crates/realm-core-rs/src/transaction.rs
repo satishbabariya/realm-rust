@@ -187,14 +187,12 @@ pub static TRANSACTION_VTABLE: [Slot; 8] = [
 ];
 
 /// `bool Transaction::is_frozen() const noexcept` (inline virtual)
-#[export_name = "_ZNK5realm11Transaction9is_frozenEv"]
 pub extern "C" fn transaction_is_frozen(this: &Transaction) -> bool {
     this.stage() == Stage::Frozen
 }
 
 /// `Replication* const* Transaction::get_repl() const` (inline virtual):
 /// `db->get_repl()`, the address of `DB::m_replication`. Without a database this is not null either.
-#[export_name = "_ZNK5realm11Transaction8get_replEv"]
 pub extern "C" fn transaction_get_repl(this: &Transaction) -> *mut *mut u8 {
     this.shared_db().get().wrapping_add(L::DB_m_replication).cast()
 }
@@ -299,11 +297,6 @@ impl Transaction {
         unsafe { Db::from_ptr(db) }
     }
 
-    /// `db`: null after the end of the transaction.
-    pub(crate) fn clone_db(&self) -> SharedPtr {
-        self.shared_db().clone()
-    }
-
     /// `get_transact_stage()`
     pub(crate) fn stage(&self) -> Stage {
         self.stage.get()
@@ -379,49 +372,8 @@ impl Transaction {
     }
 }
 
-/// `Transaction(DBRef db, SlabAlloc* alloc, DB::ReadLockInfo& rli, DB::TransactStage stage)`
-///
-/// # Safety
-/// As for [`Transaction::construct`].
-#[export_name = "_ZN5realm11TransactionC2ESt10shared_ptrINS_2DBEEPNS_9SlabAllocERNS2_12ReadLockInfoENS2_13TransactStageE"]
-pub unsafe extern "C-unwind" fn transaction_c2(
-    this: *mut Transaction,
-    db: &SharedPtr,
-    alloc: *mut u8,
-    read_lock: &ReadLockInfo,
-    stage: i32,
-) {
-    // SAFETY: same contract.
-    unsafe { Transaction::construct(this, db, alloc, read_lock, Stage::from_cpp(stage)) } // Throws
-}
-
-/// # Safety
-/// As for [`Transaction::construct`].
-#[export_name = "_ZN5realm11TransactionC1ESt10shared_ptrINS_2DBEEPNS_9SlabAllocERNS2_12ReadLockInfoENS2_13TransactStageE"]
-pub unsafe extern "C-unwind" fn transaction_c1(
-    this: *mut Transaction,
-    db: &SharedPtr,
-    alloc: *mut u8,
-    read_lock: &ReadLockInfo,
-    stage: i32,
-) {
-    // SAFETY: same contract.
-    unsafe { Transaction::construct(this, db, alloc, read_lock, Stage::from_cpp(stage)) } // Throws
-}
-
-/// `~Transaction()`
-///
 /// # Safety
 /// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm11TransactionD2Ev"]
-pub unsafe extern "C" fn transaction_d2(this: *mut Transaction) {
-    // SAFETY: same contract.
-    unsafe { Transaction::destroy(this) }
-}
-
-/// # Safety
-/// As for [`transaction_d2`].
-#[export_name = "_ZN5realm11TransactionD1Ev"]
 pub unsafe extern "C" fn transaction_d1(this: *mut Transaction) {
     // SAFETY: same contract.
     unsafe { Transaction::destroy(this) }
@@ -430,8 +382,8 @@ pub unsafe extern "C" fn transaction_d1(this: *mut Transaction) {
 /// The deleting destructor.
 ///
 /// # Safety
-/// As for [`transaction_d2`], and `this` must be from `new`.
-#[export_name = "_ZN5realm11TransactionD0Ev"]
+/// `this` must be constructed, and is not used again.
+/// `this` must be from `new`.
 pub unsafe extern "C" fn transaction_d0(this: *mut Transaction) {
     // SAFETY: same contract.
     unsafe {
@@ -449,12 +401,6 @@ pub unsafe extern "C" fn transaction_d0(this: *mut Transaction) {
 #[export_name = "_ZN5realm11Transaction18set_transact_stageENS_2DB13TransactStageE"]
 pub unsafe extern "C" fn set_transact_stage(this: &Transaction, stage: i32) {
     this.stage.set(Stage::from_cpp(stage));
-}
-
-/// `bool holds_write_mutex() const noexcept`
-#[export_name = "_ZNK5realm11Transaction17holds_write_mutexEv"]
-pub extern "C" fn holds_write_mutex(this: &Transaction) -> bool {
-    noexcept(|| this.holds_write_mutex())
 }
 
 /// `size_t Transaction::get_commit_size() const`
@@ -685,8 +631,7 @@ pub extern "C-unwind" fn get_history(this: &Transaction) -> *mut u8 {
 }
 
 /// `void Transaction::initialize_replication()`
-#[export_name = "_ZN5realm11Transaction22initialize_replicationEv"]
-pub extern "C-unwind" fn initialize_replication(this: &Transaction) {
+pub fn initialize_replication(this: &Transaction) {
     if this.stage() == Stage::Writing {
         if let Some(replication) = this.db().replication() {
             // SAFETY: the group is in a write transaction.
@@ -797,8 +742,7 @@ pub unsafe extern "C-unwind" fn promote_to_async(this: &Transaction) {
 }
 
 /// `void Transaction::complete_async_commit()`: writes the commits to the disk.
-#[export_name = "_ZN5realm11Transaction21complete_async_commitEv"]
-pub extern "C-unwind" fn complete_async_commit(this: &Transaction) {
+pub fn complete_async_commit(this: &Transaction) {
     let read_lock = Cell::new(ReadLockInfo::NONE);
     catch::<StdException>(
         || {
@@ -916,8 +860,7 @@ impl Transaction {
 }
 
 /// `void Transaction::do_end_read() noexcept`
-#[export_name = "_ZN5realm11Transaction11do_end_readEv"]
-pub extern "C-unwind" fn do_end_read(this: &Transaction) {
+pub fn do_end_read(this: &Transaction) {
     noexcept(|| {
         this.trace(c"End transaction %1", &[this.log_id()]); // Throws
         prepare_for_close(this); // Throws
@@ -938,8 +881,7 @@ pub extern "C-unwind" fn do_end_read(this: &Transaction) {
 ///
 /// # Safety
 /// This must be a read transaction, and the caller must have the mutex of the database.
-#[export_name = "_ZN5realm11Transaction20close_read_with_lockEv"]
-pub unsafe extern "C-unwind" fn close_read_with_lock(this: &Transaction) {
+pub unsafe fn close_read_with_lock(this: &Transaction) {
     drop(this.async_mutex.lock()); // Throws
     this.group.detach();
     db_do_release_read_lock(this.db(), &this.read_lock.get());
@@ -958,26 +900,13 @@ pub(crate) unsafe fn group_get_table(group: *mut u8, key: u32) -> TableRef {
     unsafe { Group::from_ptr(group) }.expect("there is a group").table_ref(key) // Throws
 }
 
-/// `TableRef Group::get_table(TableKey) const` and its non-const twin: inline
-/// in group.hpp, emitted out of line only by transaction.o (sort_descriptor
-/// calls the const one).
-#[export_name = "_ZNK5realm5Group9get_tableENS_8TableKeyE"]
-pub extern "C-unwind" fn group_get_table_const_export(group: &Group, key: u32) -> TableRef {
-    group.table_ref(key) // Throws
-}
-#[export_name = "_ZN5realm5Group9get_tableENS_8TableKeyE"]
-pub extern "C-unwind" fn group_get_table_export(group: &Group, key: u32) -> TableRef {
-    group.table_ref(key) // Throws
-}
-
 // --- file format upgrade ---------------------------------------------------------
 
 /// `void Transaction::upgrade_file_format(int target_file_format_version)`
 ///
 /// # Safety
 /// This must be a write transaction.
-#[export_name = "_ZN5realm11Transaction19upgrade_file_formatEi"]
-pub unsafe extern "C-unwind" fn upgrade_file_format(this: &Transaction, target: i32) {
+pub unsafe fn upgrade_file_format(this: &Transaction, target: i32) {
     if fake_target_file_format() == Some(target) {
         // Testing, mockup scenario, not a real upgrade.
         return;
@@ -1084,8 +1013,7 @@ const TABLE_REFS_NDX: usize = 1;
 ///
 /// # Safety
 /// This must be a write transaction, and `progress` empty or from the last call.
-#[export_name = "_ZN5realm11Transaction12cow_outliersERSt6vectorImSaImEEmm"]
-pub unsafe extern "C-unwind" fn cow_outliers(
+pub unsafe fn cow_outliers(
     this: &Transaction,
     progress: &mut StdVec<usize>,
     evac_limit: usize,

@@ -406,11 +406,6 @@ impl Table {
         self.alloc.storage_version()
     }
 
-    /// `m_alloc.is_read_only(ref)`: whether the node is in the file.
-    pub(crate) fn is_read_only_ref(&self, r#ref: usize) -> bool {
-        self.alloc.is_read_only_ref(r#ref)
-    }
-
     /// `is_string_enum_type`: whether the strings of the column are indexes of the unique ones.
     pub(crate) fn is_string_enum(&self, spec_ndx: usize) -> bool {
         self.with_spec(|spec| crate::spec::is_string_enum_type(spec, spec_ndx))
@@ -466,7 +461,6 @@ impl Table {
 // ---------------------------------------------------------------------------
 
 /// `Replication* Table::g_dummy_replication`
-#[export_name = "_ZN5realm5Table19g_dummy_replicationE"]
 pub static mut G_DUMMY_REPLICATION: *mut u8 = core::ptr::null_mut();
 
 /// The version of a table at some time: `std::pair<TableKey, uint64_t>`. The rest of the first word is not
@@ -484,14 +478,12 @@ pub type TableVersions = StdVec<TableVersion>;
 
 /// `bool TableVersions::operator==(const TableVersions&) const`: a vector of
 /// `{TableKey, uint64_t}`; only the versions are compared.
-#[export_name = "_ZNK5realm13TableVersionseqERKS0_"]
 pub extern "C" fn table_versions_eq(this: &TableVersions, other: &TableVersions) -> bool {
     let (this, other) = (this.as_slice(), other.as_slice());
     this.iter().map(|table| table.content_version).eq(other.iter().map(|table| table.content_version))
 }
 
 /// `const char* get_data_type_name(DataType) noexcept`
-#[export_name = "_ZN5realm18get_data_type_nameENS_8DataTypeE"]
 pub extern "C" fn get_data_type_name(t: i32) -> *const u8 {
     let s: &'static [u8] = match t {
         0 => b"int\0",
@@ -519,8 +511,7 @@ pub extern "C" fn get_data_type_name(t: i32) -> *const u8 {
 ///
 /// # Safety
 /// `o` must be a constructed `std::ostream`.
-#[export_name = "_ZN5realmlsERSoNS_5Table4TypeE"]
-pub unsafe extern "C-unwind" fn table_type_out(o: *mut Ostream, t: u32) -> *mut Ostream {
+pub unsafe fn table_type_out(o: *mut Ostream, t: u32) -> *mut Ostream {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let t = t as u8;
     // SAFETY: same contract. The lengths are those of the strings.
@@ -545,8 +536,7 @@ pub unsafe extern "C-unwind" fn table_type_out(o: *mut Ostream, t: u32) -> *mut 
 ///
 /// # Safety
 /// `t` must be writable for a table, which must stay in place. `repl` and `alloc` must outlive it.
-#[export_name = "_ZN5realm5TableC1EPKPNS_11ReplicationERNS_9AllocatorE"]
-pub unsafe extern "C-unwind" fn table_c1(t: *mut Table, repl: *const *mut u8, alloc: *mut u8) {
+pub unsafe fn table_c1(t: *mut Table, repl: *const *mut u8, alloc: *mut u8) {
     // SAFETY: same contract. The allocator of the members is the one at the start of the table,
     // and the parent of the arrays its top array.
     unsafe {
@@ -585,16 +575,6 @@ pub unsafe extern "C-unwind" fn table_c1(t: *mut Table, repl: *const *mut u8, al
     }
 }
 
-/// The base object constructor, which is the same.
-///
-/// # Safety
-/// As for [`table_c1`].
-#[export_name = "_ZN5realm5TableC2EPKPNS_11ReplicationERNS_9AllocatorE"]
-pub unsafe extern "C-unwind" fn table_c2(t: *mut Table, repl: *const *mut u8, alloc: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { table_c1(t, repl, alloc) }
-}
-
 /// `Table::~Table()`
 ///
 /// # Safety
@@ -614,16 +594,6 @@ pub unsafe extern "C-unwind" fn table_d1(t: *mut Table) {
     table.cookie.store(COOKIE_DELETED, Ordering::Relaxed);
     // SAFETY: same contract.
     unsafe { destroy_members(table) }
-}
-
-/// The base object destructor, which is the same.
-///
-/// # Safety
-/// As for [`table_d1`].
-#[export_name = "_ZN5realm5TableD2Ev"]
-pub unsafe extern "C-unwind" fn table_d2(t: *mut Table) {
-    // SAFETY: same contract.
-    unsafe { table_d1(t) }
 }
 
 /// The destructors of the members that have something to do.
@@ -672,16 +642,6 @@ pub unsafe extern "C-unwind" fn table_alloc_c1(t: *mut Table, alloc: *mut u8) {
         columns::init(table, top_ref, null_mut(), 0, 1, 0); // Throws
         core::mem::forget(guard);
     }
-}
-
-/// The base object constructor, which is the same.
-///
-/// # Safety
-/// As for [`table_alloc_c1`].
-#[export_name = "_ZN5realm5TableC2ERNS_9AllocatorE"]
-pub unsafe extern "C-unwind" fn table_alloc_c2(t: *mut Table, alloc: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { table_alloc_c1(t, alloc) }
 }
 
 /// `REALM_UNREACHABLE()` in table.cpp.

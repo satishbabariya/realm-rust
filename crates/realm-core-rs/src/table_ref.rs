@@ -61,27 +61,6 @@ fn throw_invalid_table_ref(cause: &CStr) -> ! {
     }
 }
 
-/// `static ConstTableRef ConstTableRef::unsafe_create(const Table*)`
-///
-/// # Safety
-/// `t` must be null or a table accessor.
-#[export_name = "_ZN5realm13ConstTableRef13unsafe_createEPKNS_5TableE"]
-pub unsafe extern "C" fn const_table_ref_unsafe_create(t: *const u8) -> TableRef {
-    // SAFETY: same contract.
-    unsafe { table_ref_unsafe_create(t.cast_mut()) }
-}
-
-/// `static TableRef TableRef::unsafe_create(Table*)`
-///
-/// # Safety
-/// As for [`const_table_ref_unsafe_create`].
-#[export_name = "_ZN5realm8TableRef13unsafe_createEPNS_5TableE"]
-pub unsafe extern "C" fn table_ref_unsafe_create(table: *mut u8) -> TableRef {
-    // SAFETY: same contract.
-    let version = if table.is_null() { 0 } else { unsafe { get_instance_version(table) } };
-    TableRef { table, version }
-}
-
 /// `ConstTableRef::operator bool() const noexcept`
 ///
 /// # Safety
@@ -101,8 +80,7 @@ pub unsafe extern "C" fn const_table_ref_bool(this: *const TableRef) -> bool {
 /// # Safety
 /// `this` must be a table ref. Its table must be null or an accessor whose memory the
 /// group still holds, even if the accessor is detached.
-#[export_name = "_ZNK5realm13ConstTableRef5checkEv"]
-pub unsafe extern "C-unwind" fn const_table_ref_check(this: *const TableRef) {
+pub unsafe fn const_table_ref_check(this: *const TableRef) {
     // SAFETY: same contract. `get_state` returns a static string.
     unsafe {
         let TableRef { table, version } = *this;
@@ -122,8 +100,7 @@ pub unsafe extern "C-unwind" fn const_table_ref_check(this: *const TableRef) {
 /// # Safety
 /// `this` must be a table ref. Its table must be null or an accessor whose memory the
 /// group still holds, even if the accessor is detached.
-#[export_name = "_ZNK5realm13ConstTableRefdeEv"]
-pub unsafe extern "C-unwind" fn const_table_ref_deref(this: *const TableRef) -> *const u8 {
+pub unsafe fn const_table_ref_deref(this: *const TableRef) -> *const u8 {
     // SAFETY: same contract.
     unsafe { table_ref_arrow(this) } // Throws
 }

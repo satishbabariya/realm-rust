@@ -36,8 +36,6 @@ use crate::table::{
 use crate::table_ref::const_table_ref_bool;
 use crate::types::{data_type, Mixed, ObjLink, TableRef};
 
-const OBJECT_CONVERTER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object_converter.cpp\0");
-
 /// Compares two values of live objects.
 fn compare(a: &Mixed, b: &Mixed) -> i32 {
     // SAFETY: the strings and binaries of the values here are in live objects.
@@ -139,22 +137,10 @@ impl Drop for ConverterMap<'_> {
     }
 }
 
-/// `void EmbeddedObjectConverter::track(const Obj&, const Obj&)`
-#[export_name = "_ZN5realm10converters23EmbeddedObjectConverter5trackERKNS_3ObjES4_"]
-pub extern "C-unwind" fn track(this: &EmbeddedObjectConverter, src: &Obj, dst: &Obj) {
-    this.track(src, dst) // Throws
-}
-
 /// `void EmbeddedObjectConverter::process_pending()`
 #[export_name = "_ZN5realm10converters23EmbeddedObjectConverter15process_pendingEv"]
 pub extern "C-unwind" fn process_pending(this: &EmbeddedObjectConverter) {
     this.process_pending() // Throws
-}
-
-/// `std::vector<size_t>::push_back`, which object_converter.cpp.o is the first to define.
-#[export_name = "_ZNSt6vectorImSaImEE9push_backERKm"]
-pub extern "C-unwind" fn vector_size_t_push_back(vector: &mut StdVec<usize>, value: &usize) {
-    vector.push(*value) // Throws
 }
 
 // ---------------------------------------------------------------------------
@@ -667,138 +653,6 @@ impl Changes {
     }
 }
 
-/// `InterRealmValueConverter(ConstTableRef, ColKey, ConstTableRef, ColKey, EmbeddedObjectConverter*)`,
-/// as a base.
-///
-/// # Safety
-/// `this` must be writable. The tables must be null, or accessors that their groups have for as long
-/// as the converter is used.
-#[export_name = "_ZN5realm10converters24InterRealmValueConverterC2ENS_13ConstTableRefENS_6ColKeyES2_S3_PNS0_23EmbeddedObjectConverterE"]
-pub unsafe extern "C-unwind" fn value_converter_c2<'a>(
-    this: *mut ValueConverter<'a>,
-    src_table: TableRef,
-    src_col: i64,
-    dst_table: TableRef,
-    dst_col: i64,
-    embedded_converter: Option<&'a EmbeddedObjectConverter>,
-) {
-    // SAFETY: same contract.
-    unsafe { this.write(ValueConverter::new(src_table, src_col, dst_table, dst_col, embedded_converter)) } // Throws
-}
-
-/// The complete object constructor, which is the same.
-///
-/// # Safety
-/// As for [`value_converter_c2`].
-#[export_name = "_ZN5realm10converters24InterRealmValueConverterC1ENS_13ConstTableRefENS_6ColKeyES2_S3_PNS0_23EmbeddedObjectConverterE"]
-pub unsafe extern "C-unwind" fn value_converter_c1<'a>(
-    this: *mut ValueConverter<'a>,
-    src_table: TableRef,
-    src_col: i64,
-    dst_table: TableRef,
-    dst_col: i64,
-    embedded_converter: Option<&'a EmbeddedObjectConverter>,
-) {
-    // SAFETY: same contract.
-    unsafe { value_converter_c2(this, src_table, src_col, dst_table, dst_col, embedded_converter) } // Throws
-}
-
-/// `void track_new_embedded(const Obj&, const Obj&) const`
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter18track_new_embeddedERKNS_3ObjES4_"]
-pub extern "C-unwind" fn track_new_embedded(this: &ValueConverter<'_>, src: &Obj, dst: &Obj) {
-    this.track(src, dst) // Throws
-}
-
-/// `bool is_collection(Mixed) const`
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter13is_collectionENS_5MixedE"]
-pub extern "C-unwind" fn is_collection(_this: &ValueConverter<'_>, value: Mixed) -> bool {
-    nested_type(&value).is_some()
-}
-
-/// `CollectionType to_collection_type(Mixed) const`
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter18to_collection_typeENS_5MixedE"]
-pub extern "C-unwind" fn to_collection_type(_this: &ValueConverter<'_>, value: Mixed) -> CollectionType {
-    nested_type(&value).unwrap_or_else(|| {
-        // REALM_UNREACHABLE()
-        let (message, mut no_values) = (c"Unreachable code", [0; 2]);
-        // SAFETY: both strings end with a zero, and the list of values is empty.
-        unsafe {
-            crate::terminate::terminate(message.as_ptr().cast(), OBJECT_CONVERTER_CPP.as_ptr(), 645, &mut no_values)
-        }
-    })
-}
-
-/// `int cmp_src_to_dst(Mixed src, Mixed dst, ConversionResult*, bool* did_update_out) const`
-///
-/// # Safety
-/// The data of strings and binaries in the values must be readable.
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter14cmp_src_to_dstENS_5MixedES2_PNS1_16ConversionResultEPb"]
-pub unsafe extern "C-unwind" fn cmp_src_to_dst(
-    this: &ValueConverter<'_>,
-    src: Mixed,
-    dst: Mixed,
-    converted_src_out: Option<&mut ConversionResult>,
-    did_update_out: Option<&mut bool>,
-) -> i32 {
-    this.convert_and_cmp(src, dst, converted_src_out, did_update_out) // Throws
-}
-
-/// `void copy_list(const LstBase&, LstBase&, bool* update_out) const`
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter9copy_listERKNS_7LstBaseERS2_Pb"]
-pub(crate) extern "C-unwind" fn copy_list(
-    this: &ValueConverter<'_>,
-    src: &ListBase,
-    dst: &ListBase,
-    update_out: Option<&mut bool>,
-) {
-    this.copy_list(src, dst, update_out) // Throws
-}
-
-/// `void copy_set(const SetBase&, SetBase&, bool* update_out) const`
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter8copy_setERKNS_7SetBaseERS2_Pb"]
-pub(crate) extern "C-unwind" fn copy_set(
-    this: &ValueConverter<'_>,
-    src: &SetBase,
-    dst: &SetBase,
-    update_out: Option<&mut bool>,
-) {
-    this.copy_set(src, dst, update_out) // Throws
-}
-
-/// `void copy_dictionary(const Dictionary&, Dictionary&, bool* update_out) const`
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter15copy_dictionaryERKNS_10DictionaryERS2_Pb"]
-pub extern "C-unwind" fn copy_dictionary(
-    this: &ValueConverter<'_>,
-    src: &Dictionary,
-    dst: &Dictionary,
-    update_out: Option<&mut bool>,
-) {
-    this.copy_dictionary(src, dst, update_out) // Throws
-}
-
-/// `void copy_value(const Obj&, Obj&, bool* update_out)`
-#[export_name = "_ZN5realm10converters24InterRealmValueConverter10copy_valueERKNS_3ObjERS2_Pb"]
-pub extern "C-unwind" fn copy_value(
-    this: &ValueConverter<'_>,
-    src_obj: &Obj,
-    dst_obj: &Obj,
-    update_out: Option<&mut bool>,
-) {
-    this.copy_value(src_obj, dst_obj, update_out) // Throws
-}
-
-/// `void copy_list(const LstBase&, LstBase&) const`
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter9copy_listERKNS_7LstBaseERS2_"]
-pub(crate) extern "C-unwind" fn copy_list_any(this: &ValueConverter<'_>, src: &ListBase, dst: &ListBase) {
-    // Throws
-    if let Some(src) = src.collection().as_list_of_mixed() {
-        let dst = dst.collection().as_list_of_mixed().expect("both lists have the same type");
-        handle_list_in_mixed(this, src, dst);
-    } else {
-        this.copy_list(src, dst, None);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // InterRealmObjectConverter
 
@@ -845,8 +699,8 @@ impl<'a> ObjectConverter<'a> {
 /// `InterRealmObjectConverter(ConstTableRef, TableRef, EmbeddedObjectConverter*)`, as a base.
 ///
 /// # Safety
-/// As for [`value_converter_c2`].
-#[export_name = "_ZN5realm10converters25InterRealmObjectConverterC2ENS_13ConstTableRefENS_8TableRefEPNS0_23EmbeddedObjectConverterE"]
+/// `this` must be writable. The tables must be null, or accessors that their groups have for as long as the converter is
+/// used.
 pub unsafe extern "C-unwind" fn object_converter_c2<'a>(
     this: *mut ObjectConverter<'a>,
     src_table: TableRef,
@@ -860,7 +714,8 @@ pub unsafe extern "C-unwind" fn object_converter_c2<'a>(
 /// The complete object constructor, which is the same.
 ///
 /// # Safety
-/// As for [`value_converter_c2`].
+/// `this` must be writable. The tables must be null, or accessors that their groups have for as long as the converter is
+/// used.
 #[export_name = "_ZN5realm10converters25InterRealmObjectConverterC1ENS_13ConstTableRefENS_8TableRefEPNS0_23EmbeddedObjectConverterE"]
 pub unsafe extern "C-unwind" fn object_converter_c1<'a>(
     this: *mut ObjectConverter<'a>,

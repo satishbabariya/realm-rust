@@ -881,7 +881,6 @@ pub unsafe extern "C-unwind" fn x40(ret: *mut u8, this: *const u8, state: *mut u
     }
 }
 
-
 /// `realm::Value<realm::Geospatial>::description[abi:cxx11](realm::util::serializer::SerialisationState&) const`
 ///
 /// # Safety
@@ -896,7 +895,6 @@ pub unsafe extern "C-unwind" fn x42(ret: *mut u8, this: *const u8, state: *mut u
     }
 }
 
-
 /// `realm::Columns<realm::Lst<realm::Mixed> >::clone() const`
 ///
 /// # Safety
@@ -910,8 +908,6 @@ pub unsafe extern "C-unwind" fn x44(ret: *mut *mut u8, this: *const u8) -> *mut 
         coll::lst_mixed_clone(ret, this, vp(&raw const VT0))
     }
 }
-
-
 
 /// `realm::Value<realm::Mixed>::description[abi:cxx11](realm::util::serializer::SerialisationState&) const`
 ///
@@ -1151,8 +1147,6 @@ pub unsafe extern "C-unwind" fn x63(ret: *mut *mut u8, this: *mut u8) -> *mut *m
     }
 }
 
-
-
 /// `realm::Value<realm::Decimal128>::description[abi:cxx11](realm::util::serializer::SerialisationState&) const`
 ///
 /// # Safety
@@ -1195,7 +1189,6 @@ pub unsafe extern "C-unwind" fn x68(this: *mut u8, index: *mut u8, dest: *mut u8
     }
 }
 
-
 /// `realm::Columns<bool>::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
 /// # Safety
@@ -1210,7 +1203,6 @@ pub unsafe extern "C-unwind" fn x70(this: *mut u8, index: *mut u8, dest: *mut u8
     }
 }
 
-
 /// `realm::SimpleQuerySupport<realm::ObjectId>::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
 /// # Safety
@@ -1224,10 +1216,6 @@ pub unsafe extern "C-unwind" fn x72(this: *mut u8, index: *mut u8, dest: *mut u8
         obj_prop::sqs_evaluate::<EObjectId>(this, index, dest)
     }
 }
-
-
-
-
 
 /// `realm::Columns<realm::Lst<realm::Mixed> >::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
@@ -1284,7 +1272,6 @@ pub unsafe extern "C-unwind" fn x80(this: *mut u8, index: *mut u8, dest: *mut u8
         sca::sca_evaluate::<EDecimal>(AggOp::Max, this, index, dest)
     }
 }
-
 
 /// `realm::SubColumnAggregate<realm::Decimal128, realm::aggregate_operations::Sum<realm::Decimal128> >::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
@@ -1356,7 +1343,6 @@ pub unsafe extern "C-unwind" fn x86(this: *mut u8, index: *mut u8, dest: *mut u8
     }
 }
 
-
 /// `realm::SubColumnAggregate<realm::Mixed, realm::aggregate_operations::Average<realm::Mixed> >::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
 /// # Safety
@@ -1370,7 +1356,6 @@ pub unsafe extern "C-unwind" fn x88(this: *mut u8, index: *mut u8, dest: *mut u8
         sca::sca_evaluate::<EMixed>(AggOp::Avg, this, index, dest)
     }
 }
-
 
 /// `realm::SubColumnAggregate<long, realm::aggregate_operations::Minimum<long> >::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
@@ -1442,7 +1427,6 @@ pub unsafe extern "C-unwind" fn x94(this: *mut u8, index: *mut u8, dest: *mut u8
     }
 }
 
-
 /// `realm::SubColumnAggregate<realm::Mixed, realm::aggregate_operations::Sum<realm::Mixed> >::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
 /// # Safety
@@ -1456,14 +1440,6 @@ pub unsafe extern "C-unwind" fn x96(this: *mut u8, index: *mut u8, dest: *mut u8
         sca::sca_evaluate::<EMixed>(AggOp::Sum, this, index, dest)
     }
 }
-
-
-
-
-
-
-
-
 
 /// `realm::ColumnsCollection<realm::BinaryData>::get_element_length()`
 ///
@@ -1549,8 +1525,6 @@ pub unsafe extern "C-unwind" fn x110(ret: *mut CxxVec<8>, this: *const u8, value
     }
 }
 
-
-
 /// `realm::SimpleQuerySupport<realm::Decimal128>::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
 /// # Safety
@@ -1592,7 +1566,6 @@ pub unsafe extern "C-unwind" fn x115(this: *mut u8, index: *mut u8, dest: *mut u
         sca::sca_evaluate::<EDouble>(AggOp::Max, this, index, dest)
     }
 }
-
 
 /// `realm::SubColumnAggregate<double, realm::aggregate_operations::Average<double> >::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
@@ -1929,8 +1902,6 @@ pub unsafe extern "C-unwind" fn x140(ret: *mut CxxVec<8>, this: *const u8, value
         obj_prop::find_all::<EUuid>(ret, this, value)
     }
 }
-
-
 
 /// `realm::ObjPropertyExpr<realm::Mixed>::find_all(realm::Mixed) const`
 ///
@@ -3401,7 +3372,6 @@ pub unsafe extern "C-unwind" fn x247(ret: *mut u8, this: *const u8, state: *mut 
         compare::description::<cond::EndsWithIns>(ret, this, state)
     }
 }
-
 
 /// `realm::TypeOfValueOperator<realm::Mixed>::evaluate(realm::Subexpr::Index&, realm::ValueBase&)`
 ///
@@ -5195,7 +5165,6 @@ pub unsafe extern "C-unwind" fn x376(ret: *mut *mut u8, this: *const u8) -> *mut
     }
 }
 
-
 /// `realm::Value<realm::StringData>::clone() const`
 ///
 /// # Safety
@@ -5742,7 +5711,6 @@ pub unsafe extern "C-unwind" fn x416(ret: *mut u8, this: *const u8, state: *mut 
     }
 }
 
-
 /// `realm::SubColumnAggregate<realm::Timestamp, realm::aggregate_operations::Minimum<realm::Timestamp> >::clone() const`
 ///
 /// # Safety
@@ -6120,7 +6088,6 @@ pub unsafe extern "C-unwind" fn x444(ret: *mut *mut u8, this: *const u8) -> *mut
         sca::sca_clone::<EInt>(ret, this, vp(&raw const VT49), vp(&raw const VT46))
     }
 }
-
 
 /// `realm::SimpleQuerySupport<realm::Mixed>::~SimpleQuerySupport()`
 ///
@@ -9117,7 +9084,6 @@ pub unsafe extern "C-unwind" fn x659(this: *mut u8) {
         obj_prop::sqs_d1::<EUuid>(this)
     }
 }
-
 
 /// `realm::Columns<double>::~Columns()`
 ///

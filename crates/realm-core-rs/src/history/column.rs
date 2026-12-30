@@ -57,15 +57,13 @@ impl Drop for ColumnBox {
 ///
 /// # Safety
 /// `this` must be a constructed `BinaryColumn` that is not used again.
-#[export_name = "_ZN5realm12BinaryColumnD2Ev"]
-pub unsafe extern "C-unwind" fn binary_column_d2(this: *mut u8) {
+pub unsafe fn binary_column_d2(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { tree_d1(this) }
 }
 
 /// # Safety
 /// As for [`binary_column_d2`].
-#[export_name = "_ZN5realm12BinaryColumnD1Ev"]
 pub unsafe extern "C-unwind" fn binary_column_d1(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { binary_column_d2(this) }
@@ -73,7 +71,6 @@ pub unsafe extern "C-unwind" fn binary_column_d1(this: *mut u8) {
 
 /// # Safety
 /// As for [`binary_column_d2`]. The column must be from `operator new`.
-#[export_name = "_ZN5realm12BinaryColumnD0Ev"]
 pub unsafe extern "C-unwind" fn binary_column_d0(this: *mut u8) {
     // SAFETY: same contract.
     unsafe {

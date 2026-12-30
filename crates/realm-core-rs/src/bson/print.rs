@@ -362,8 +362,7 @@ impl Serializer {
 ///
 /// `out` is a constructed `std::ostream` and `b` a constructed `Bson`, both
 /// live for the call.
-#[export_name = "_ZN5realm4bsonlsERSoRKNS0_4BsonE"]
-pub unsafe extern "C-unwind" fn bson_insert(out: *mut Ostream, b: *const u8) -> *mut Ostream {
+pub unsafe fn bson_insert(out: *mut Ostream, b: *const u8) -> *mut Ostream {
     // SAFETY: the caller guarantees both objects.
     insert(unsafe { Out::new(out) }, unsafe { &*b.cast::<Bson>() });
     out

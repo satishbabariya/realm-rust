@@ -15,7 +15,6 @@ use crate::backup_restore::{
 };
 use crate::catch::{catch, catchable, Caught, FileAccessError, InvalidDatabase};
 use crate::cxx::{operator_new_array, try_catch_all, with_object_mut, with_string};
-use crate::disable_sync_to_disk::get_disable_sync_to_disk;
 use crate::exceptions::{
     self, exception_code, invalid_database_construct, throw_file_format_upgrade_required, throw_incompatible_histories,
     throw_incompatible_lock_file, throw_unsupported_file_format_version,
@@ -30,7 +29,6 @@ use crate::interprocess_condvar::SharedCondVar;
 use crate::mutex::RobustMutex;
 use crate::output_stream::OutputStream;
 use crate::replication::history_name;
-use crate::transaction::replicate::replicate;
 use crate::transaction::{close_read_with_lock, commit, upgrade_file_format};
 use crate::utilities::millisleep;
 
@@ -48,27 +46,6 @@ mod history {
     pub(super) const IN_REALM: i32 = 2;
     pub(super) const SYNC_CLIENT: i32 = 3;
     pub(super) const SYNC_SERVER: i32 = 4;
-}
-
-// ---------------------------------------------------------------------------
-// SharedInfo destruction (`std::unique_ptr<SharedInfo>`)
-// ---------------------------------------------------------------------------
-
-/// `std::unique_ptr<DB::SharedInfo>::~unique_ptr()`
-///
-/// # Safety
-/// `this` must be constructed, and is not used again.
-#[export_name = "_ZNSt10unique_ptrIN5realm2DB10SharedInfoESt14default_deleteIS2_EED2Ev"]
-pub unsafe extern "C" fn shared_info_unique_ptr_d2(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { this.cast::<Option<CxxBox<SharedInfo>>>().drop_in_place() }
-}
-/// # Safety
-/// As for [`shared_info_unique_ptr_d2`].
-#[export_name = "_ZNSt10unique_ptrIN5realm2DB10SharedInfoESt14default_deleteIS2_EED1Ev"]
-pub unsafe extern "C" fn shared_info_unique_ptr_d1(this: *mut u8) {
-    // SAFETY: same contract.
-    unsafe { shared_info_unique_ptr_d2(this) }
 }
 
 // ---------------------------------------------------------------------------
@@ -189,8 +166,7 @@ struct Opening<'a> {
 /// # Safety
 /// Nothing else may use the database yet, and it must not be open. The encryption key in the options must
 /// be null or have 64 bytes.
-#[export_name = "_ZN5realm2DB4openERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS_9DBOptionsE"]
-pub unsafe extern "C-unwind" fn db_open(this: &Db, path: &StdString, options: &DbOptions) {
+pub unsafe fn db_open(this: &Db, path: &StdString, options: &DbOptions) {
     // SAFETY: same contract.
     unsafe {
         this.db_path.get_mut().copy_assign(path); // Throws
@@ -733,8 +709,7 @@ impl Opening<'_> {
 /// # Safety
 /// As for [`db_open`]. `data` must be readable for `size` bytes for as long as the database. If this takes
 /// ownership, it must be from `new char[]`.
-#[export_name = "_ZN5realm2DB4openENS_10BinaryDataEb"]
-pub unsafe extern "C-unwind" fn db_open_buffer(this: &Db, data: *const u8, size: usize, take_ownership: u32) {
+pub unsafe fn db_open_buffer(this: &Db, data: *const u8, size: usize, take_ownership: u32) {
     // SAFETY: same contract.
     unsafe {
         let top_ref = this.alloc.attach_buffer(data, size); // Throws
@@ -749,8 +724,7 @@ pub unsafe extern "C-unwind" fn db_open_buffer(this: &Db, data: *const u8, size:
 ///
 /// # Safety
 /// As for [`db_open`]. `replication` must exist for longer than the database.
-#[export_name = "_ZN5realm2DB4openERNS_11ReplicationERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS_9DBOptionsE"]
-pub unsafe extern "C-unwind" fn db_open_repl(
+pub unsafe fn db_open_repl(
     this: &Db,
     replication: &Replication,
     file: &StdString,
@@ -766,8 +740,7 @@ pub unsafe extern "C-unwind" fn db_open_repl(
 ///
 /// # Safety
 /// As for [`db_open_repl`].
-#[export_name = "_ZN5realm2DB4openERNS_11ReplicationERKNS_9DBOptionsE"]
-pub unsafe extern "C-unwind" fn db_open_in_memory(this: &Db, replication: &Replication, options: &DbOptions) {
+pub unsafe fn db_open_in_memory(this: &Db, replication: &Replication, options: &DbOptions) {
     replication.initialize(this); // Throws
     this.replication.set(replication);
     this.alloc.init_in_memory_buffer(); // Throws
@@ -809,44 +782,6 @@ pub unsafe extern "C-unwind" fn db_open_in_memory(this: &Db, replication: &Repli
     this.file_format_version.set(file_format_version.into());
     this.info.set(info);
     this.alloc.set_read_only(true);
-}
-
-// ---------------------------------------------------------------------------
-// create_new_history
-// ---------------------------------------------------------------------------
-
-/// `void DB::create_new_history(Replication& repl)`
-///
-/// # Safety
-/// `replication` must exist for longer than the database. Nothing else may use the database.
-#[export_name = "_ZN5realm2DB18create_new_historyERNS_11ReplicationE"]
-pub unsafe extern "C-unwind" fn db_create_new_history(this: &Db, replication: &Replication) {
-    let old = this.replication.get();
-    let restore = OnDrop::new(|| this.replication.set(old));
-    replication.initialize(this); // Throws
-    this.replication.set(replication);
-    let transaction = this.start_write(); // Throws
-    let group = transaction.group();
-    group.clear_history(); // Throws
-    // SAFETY: the transaction can write.
-    unsafe { replicate(group, &transaction, replication) }; // Throws
-    commit(&transaction); // Throws
-    drop(transaction);
-    restore.cancel();
-}
-
-/// `void DB::create_new_history(std::unique_ptr<Replication> repl)`
-///
-/// # Safety
-/// `replication` must have a `Replication`. Nothing else may use the database.
-#[export_name = "_ZN5realm2DB18create_new_historyESt10unique_ptrINS_11ReplicationESt14default_deleteIS2_EE"]
-pub unsafe extern "C-unwind" fn db_create_new_history_unique(this: &Db, replication: &mut *mut u8) {
-    // SAFETY: same contract. The database owns the replication after this.
-    unsafe {
-        let new = Replication::from_ptr(*replication).expect("there is a replication");
-        db_create_new_history(this, new); // Throws
-        this.set_history(core::mem::replace(replication, null_mut()));
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -978,7 +913,7 @@ impl Db {
                 // SAFETY: same contract.
                 let write_key = unsafe { write_key.cast::<[u8; 64]>().as_ref() };
                 transaction.group().write_file(file, write_key, version, &DefaultTableWriter::new(true)); // Throws
-                if !get_disable_sync_to_disk() && info.durability != durability::UNSAFE {
+                if info.durability != durability::UNSAFE {
                     file_sync(file); // Throws
                 }
             });
@@ -1152,8 +1087,7 @@ impl Db {
 ///
 /// # Safety
 /// As for [`db_close`]. `lock` must be for the control mutex.
-#[export_name = "_ZN5realm2DB14close_internalESt11unique_lockINS_4util17InterprocessMutexEEb"]
-pub unsafe extern "C-unwind" fn db_close_internal(
+pub unsafe fn db_close_internal(
     this: &Db,
     lock: &mut UniqueIpcLock,
     allow_open_read_transactions: u32,
@@ -1212,8 +1146,7 @@ pub unsafe extern "C-unwind" fn db_close_internal(
 ///
 /// # Safety
 /// `this` must be constructed, and is not used again.
-#[export_name = "_ZN5realm2DBD2Ev"]
-pub unsafe extern "C-unwind" fn db_d2(this: *mut Db) {
+pub unsafe fn db_d2(this: *mut Db) {
     // SAFETY: same contract.
     noexcept(|| unsafe {
         db_close(&*this, 0); // Throws
@@ -1222,8 +1155,7 @@ pub unsafe extern "C-unwind" fn db_d2(this: *mut Db) {
 }
 /// # Safety
 /// As for [`db_d2`].
-#[export_name = "_ZN5realm2DBD1Ev"]
-pub unsafe extern "C-unwind" fn db_d1(this: *mut Db) {
+pub unsafe fn db_d1(this: *mut Db) {
     // SAFETY: same contract.
     unsafe { db_d2(this) }
 }
@@ -1261,8 +1193,7 @@ impl Db {
 
 /// `void DB::upgrade_file_format(bool allow_file_format_upgrade, int target_file_format_version,
 ///                               int current_hist_schema_version, int target_hist_schema_version)`
-#[export_name = "_ZN5realm2DB19upgrade_file_formatEbiii"]
-pub extern "C-unwind" fn db_upgrade_file_format(
+pub fn db_upgrade_file_format(
     this: &Db,
     allow_file_format_upgrade: u32,
     target_file_format_version: i32,
