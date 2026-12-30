@@ -470,15 +470,6 @@ impl Drop for ThreadSafeReference {
     }
 }
 
-/// `ThreadSafeReference() noexcept`
-pub(crate) extern "C" fn tsr_c2_default(this: &mut MaybeUninit<ThreadSafeReference>) {
-    this.write(ThreadSafeReference { payload: null_mut() });
-}
-/// The C1 name of [`tsr_c2_default`].
-#[export_name = "_ZN5realm19ThreadSafeReferenceC1Ev"]
-pub(crate) extern "C" fn tsr_c1_default(this: &mut MaybeUninit<ThreadSafeReference>) {
-    tsr_c2_default(this);
-}
 
 /// `ThreadSafeReference(ThreadSafeReference&&) noexcept`
 pub(crate) extern "C" fn tsr_c2_move(this: &mut MaybeUninit<ThreadSafeReference>, other: &mut ThreadSafeReference) {
@@ -490,17 +481,6 @@ pub(crate) extern "C" fn tsr_c1_move(this: &mut MaybeUninit<ThreadSafeReference>
     tsr_c2_move(this, other);
 }
 
-/// `ThreadSafeReference& operator=(ThreadSafeReference&&) noexcept`
-#[export_name = "_ZN5realm19ThreadSafeReferenceaSEOS0_"]
-pub(crate) extern "C" fn tsr_move_assign<'a>(
-    this: &'a mut ThreadSafeReference,
-    other: &mut ThreadSafeReference,
-) -> &'a mut ThreadSafeReference {
-    let p = core::mem::replace(&mut other.payload, null_mut());
-    // SAFETY: the payload was that of `other`, and is now only that of `this`.
-    unsafe { this.reset(p) };
-    this
-}
 
 /// `~ThreadSafeReference()`. The reference is left without a payload, so a second call does
 /// nothing.
