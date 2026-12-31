@@ -9,14 +9,14 @@
 //!
 //! Release build: `REALM_ASSERT[_3]` compile to nothing; `REALM_ASSERT_RELEASE`
 //! and `REALM_UNREACHABLE` call `util::terminate`. Simulated failures are
-//! compiled out. On Linux `InterprocessMutex` is a pointer to a `RobustMutex`
+//! compiled out. On Linux an `InterprocessMutex` is a `RobustMutex`
 //! in the lock file (no emulation) and `is_thread_confined` is true.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::file::{Access, Create};
-use core::cell::{OnceCell, Cell, UnsafeCell};
+use core::cell::{Cell, OnceCell};
 use core::ffi::CStr;
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::ffi::OsString;
@@ -29,13 +29,12 @@ use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
 use crate::cxx::OnDrop;
 use crate::error_codes::code;
-use crate::file::{file_try_remove, rw_lock, try_remove_dir_recursive, File, MapBase};
-use crate::interprocess_condvar::InterprocessCondVar;
+use crate::file::{file_try_remove, rw_lock, try_remove_dir_recursive, File};
 use crate::logger::{LogCategory, Logger};
-use crate::mutex::{InterprocessMutex, Mutex};
+use crate::mutex::Mutex;
+use crate::shared_cell::SharedCell;
 use crate::replication::Replication;
 use crate::throw::{Class, throw_foreign};
-use crate::transaction::{Stage, Transaction};
 pub(crate) use crate::types::Printable;
 use crate::vec_cell::VecCell;
 
@@ -49,7 +48,7 @@ pub(crate) mod txn;
 use commit_helper::AsyncCommitHelper;
 pub(crate) use options::durability;
 pub(crate) use shared::WriteMonitor;
-use shared::{SharedInfo, VersionManager, SHARED_INFO_VERSION};
+use shared::{Session, SharedInfo, VersionManager, SHARED_INFO_VERSION};
 pub(crate) use shared::{LockType, ReadLockInfo};
 pub(crate) use txn::TransactionRef;
 pub(crate) use async_helper::OpenSettings;
@@ -88,41 +87,6 @@ impl Instant {
 // DB
 // ---------------------------------------------------------------------------
 
-/// A member that `open`, `close` and similar functions replace while the `DB` is shared.
-///
-/// The C++ class has the same rule for these members: nothing else may use the `DB` during such a
-/// function, so that no reference from [`get`](Self::get) is in use when the value changes.
-#[repr(transparent)]
-struct MemberCell<T>(UnsafeCell<T>);
-
-impl<T> MemberCell<T> {
-    const fn new(value: T) -> Self {
-        MemberCell(UnsafeCell::new(value))
-    }
-
-    fn get(&self) -> &T {
-        // SAFETY: the contract of `get_mut` and `replace`.
-        unsafe { &*self.0.get() }
-    }
-
-    /// # Safety
-    /// Nothing else may use the value during `'a`.
-    #[allow(clippy::mut_from_ref)]
-    unsafe fn get_mut(&self) -> &mut T {
-        // SAFETY: same contract.
-        unsafe { &mut *self.0.get() }
-    }
-
-    /// Sets the value and returns the old one.
-    ///
-    /// # Safety
-    /// There may be no reference to the old value.
-    unsafe fn replace(&self, value: T) -> T {
-        // SAFETY: same contract.
-        core::mem::replace(unsafe { self.get_mut() }, value)
-    }
-}
-
 /// `DB`: a database file that is open, or a database in memory.
 ///
 /// It must stay in place, so there is only a [`DbRef`] to one. More than one thread uses it, so everything that changes is a
@@ -131,27 +95,16 @@ pub struct Db {
     log_id: u32,
     is_sync_agent: Cell<bool>,
     commit_listeners: std::sync::Mutex<Vec<Weak<dyn CommitListener>>>,
-    logger: MemberCell<Option<Arc<Logger>>>,
-    commit_helper: MemberCell<Option<Box<AsyncCommitHelper>>>,
-    pick_next_writer: InterprocessCondVar,
-    new_commit_available: InterprocessCondVar,
-    versionlist_mutex: InterprocessMutex,
-    controlmutex: InterprocessMutex,
+    logger: OnceCell<Arc<Logger>>,
+    commit_helper: SharedCell<Option<Arc<AsyncCommitHelper>>>,
     /// The only version, if the database is immutable.
-    fake_read_lock_if_immutable: MemberCell<Option<ReadLockInfo>>,
-    writemutex: InterprocessMutex,
+    fake_read_lock_if_immutable: Cell<Option<ReadLockInfo>>,
     file_format_version: Cell<i32>,
-    db_path: MemberCell<Vec<u8>>,
+    path: Vec<u8>,
     /// Protected by `mutex`.
     write_transaction_open: Cell<bool>,
-    /// Protected by `controlmutex`.
-    wait_for_change_enabled: Cell<bool>,
-    /// The lock file in memory, or `in_memory_info`. Null if the database is not open.
-    info: Cell<*const SharedInfo>,
-    in_memory_info: MemberCell<Option<Box<SharedInfo>>>,
-    file_map: MemberCell<MapBase>,
-    /// The lock file.
-    file: MemberCell<File>,
+    /// What this shares with other processes. `None` if the database is not open, or immutable.
+    session: SharedCell<Option<Arc<Session>>>,
     evac_stage: AtomicI32,
     /// The last version if this object has made it, and that commit came to its end. The write lock protects this.
     own_version: AtomicU64,
@@ -161,70 +114,65 @@ pub struct Db {
     locked_space: Cell<usize>,
     /// These three are protected by `mutex`.
     free_space: Cell<usize>,
-    replication: Cell<*const Replication>,
-    write_monitor: MemberCell<Option<Arc<WriteMonitor>>>,
-    version_manager: MemberCell<Option<Arc<VersionManager>>>,
-    /// The `Replication` that this owns, or null.
-    history: OnceCell<Box<Replication>>,
-    alloc: SlabAlloc,
+    write_monitor: SharedCell<Option<Arc<WriteMonitor>>>,
+    version_manager: SharedCell<Option<Arc<VersionManager>>>,
+    /// What writes the history. An immutable database has none.
+    history: Option<Box<Replication>>,
+    alloc: Arc<SlabAlloc>,
     /// The number of transactions. Protected by `mutex`.
     transaction_count: Cell<i32>,
     mutex: Mutex,
     /// The base `std::enable_shared_from_this<DB>`.
-    weak_this: OnceCell<Weak<Db>>,
+    weak_this: Weak<Db>,
 }
 
 impl Db {
     /// `m_alloc`, a `SlabAlloc`.
-    pub(crate) fn alloc(&self) -> *mut u8 {
-        self.alloc.as_ptr()
+    pub(crate) fn alloc(&self) -> &Arc<SlabAlloc> {
+        &self.alloc
     }
 
     /// `*m_info`. The database must be open.
-    fn info(&self) -> &SharedInfo {
-        let info = self.info.get();
-        assert!(!info.is_null(), "the database is not open");
-        // SAFETY: the memory is mapped until `close`, which clears the pointer.
-        unsafe { &*info }
+    fn info(&self) -> Arc<Session> {
+        self.session.get().expect("the database is open")
     }
 
-    fn version_manager(&self) -> &Arc<VersionManager> {
-        self.version_manager.get().as_ref().expect("the database is open")
+    fn version_manager(&self) -> Arc<VersionManager> {
+        self.version_manager.get().expect("the database is open")
     }
 
     /// What tells other processes about writes, if this has a file.
-    fn write_monitor(&self) -> Option<&Arc<WriteMonitor>> {
-        self.write_monitor.get().as_ref()
+    fn write_monitor(&self) -> Option<Arc<WriteMonitor>> {
+        self.write_monitor.get()
     }
 
     /// `m_fake_read_lock_if_immutable`
-    fn fake_read_lock(&self) -> Option<&ReadLockInfo> {
-        self.fake_read_lock_if_immutable.get().as_ref()
+    fn fake_read_lock(&self) -> Option<ReadLockInfo> {
+        self.fake_read_lock_if_immutable.get()
     }
 
-    fn commit_helper(&self) -> Option<&AsyncCommitHelper> {
-        self.commit_helper.get().as_deref()
+    fn commit_helper(&self) -> Option<Arc<AsyncCommitHelper>> {
+        self.commit_helper.get()
     }
 
     /// `is_attached()`
     pub(crate) fn is_attached(&self) -> bool {
-        self.fake_read_lock().is_some() || !self.info.get().is_null()
+        self.fake_read_lock().is_some() || self.session.with(Option::is_some)
     }
 
     /// `get_replication()`
     pub(crate) fn replication(&self) -> Option<&Replication> {
-        // SAFETY: C++ and `open` set it to a replication that exists for longer than the database.
-        unsafe { self.replication.get().as_ref() }
+        self.history.as_deref()
     }
 
     /// `m_logger`
     pub(crate) fn logger(&self) -> Option<&Logger> {
-        self.logger.get().as_deref()
+        self.logger.get().map(|logger| &**logger)
     }
 
     /// `get_logger()`
     pub(crate) fn shared_logger(&self) -> Option<Arc<Logger>> {
-        self.logger.get().clone()
+        self.logger.get().cloned()
     }
 
     /// `if (m_logger) m_logger->log(LogCategory::transaction, level, fmt, args...)`
@@ -258,7 +206,7 @@ impl Db {
 
     /// `shared_from_this()`. Throws if there is no reference any more.
     pub(crate) fn shared_from_this(&self) -> DbRef {
-        let this = self.weak_this.get().and_then(Weak::upgrade);
+        let this = self.weak_this.upgrade();
         DbRef(this.unwrap_or_else(|| throw_bad_weak_ptr()))
     }
 
@@ -345,24 +293,6 @@ pub(crate) fn read_lock_check(lock: &ReadLockInfo) {
         c"(m_version, m_reader_idx, m_top_ref, m_file_size)",
         &values,
     )
-}
-
-// ---------------------------------------------------------------------------
-// make_transaction_ref
-// ---------------------------------------------------------------------------
-
-impl Db {
-    /// `make_transaction_ref(shared_from_this(), &m_alloc, lock, stage)`: a new `Transaction`, which owns the
-    /// read lock from then on.
-    fn make_transaction_ref(&self, lock: &ReadLockInfo, stage: Stage) -> TransactionRef {
-        let mut transaction = Arc::new_uninit();
-        let this = Arc::get_mut(&mut transaction).expect("there is one reference").as_mut_ptr();
-        // SAFETY: this constructs the transaction, which stays in place. The allocator is that of this database.
-        unsafe {
-            Transaction::construct(this, self.shared_from_this(), self.alloc(), lock, stage); // Throws
-            TransactionRef::new(transaction.assume_init())
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------

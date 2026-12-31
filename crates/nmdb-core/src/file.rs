@@ -870,13 +870,6 @@ impl MapBase {
         Ok(())
     }
 
-    /// `remap(file, access, size)`: maps another part of the file. Returns its address.
-    pub(crate) fn remap(&mut self, file: &File, access: Access, size: usize) -> Result<*mut u8, Error> {
-        self.unmap()?;
-        self.map(file, access, size, 0)?;
-        Ok(self.addr)
-    }
-
     /// The address of the memory, or null if nothing is mapped.
     pub(crate) fn addr(&self) -> *mut u8 {
         self.addr

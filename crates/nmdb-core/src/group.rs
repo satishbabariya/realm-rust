@@ -13,6 +13,7 @@ mod write;
 
 use core::ptr::NonNull;
 use core::cell::{Cell, UnsafeCell};
+use std::sync::{Arc, Weak};
 
 use self::accessors::TableAccessors;
 pub(crate) use self::tables::{no_such_table, throw_no_such_table};
@@ -27,7 +28,6 @@ use crate::alloc_slab::{Header, SlabAlloc};
 use crate::leaf::short_texts::ShortTexts;
 use crate::db::ReadLockInfo;
 use crate::mutex::Mutex;
-use crate::rb_tree::RbTree;
 use crate::replication::Replication;
 use crate::serializer::throw_stale_accessor;
 use crate::transact_log::parser::{has_schema_change, BlockStream};
@@ -43,7 +43,7 @@ const TYPE_HAS_REFS: i32 = 2;
 /// constructed and stays in its place. Other pointers reach it at the same time, so all that changes is in a cell.
 pub struct Group {
     transaction: *const Transaction,
-    alloc: Cell<*const SlabAlloc>,
+    alloc: Arc<SlabAlloc>,
     file_format_version: Cell<i32>,
     /// `m_top`. If it is attached, so are the next two.
     top: ArrayCell,
@@ -57,7 +57,6 @@ pub struct Group {
     attached: Cell<bool>,
     is_writable: Cell<bool>,
     schema_change_handler: UnsafeCell<UniqueFunction>,
-    tables_to_clear: UnsafeCell<RbTree<u32>>,
 }
 
 /// A group is the parent of its tables. Their refs are in `tables`.
@@ -91,21 +90,16 @@ impl Drop for Group {
 }
 
 impl Group {
-    /// `Group(alloc)`: a group that is not attached yet.
-    ///
-    /// # Safety
-    /// `this` must be writable, and the group must stay in place. `alloc` must outlive it. The group must
-    /// be a part of `transaction`.
-    pub(crate) unsafe fn construct(this: *mut Self, transaction: *const Transaction, alloc: *const SlabAlloc) {
-        macro_rules! init {
-            ($($field:ident: $value:expr,)*) => {
-                // SAFETY: same contract.
-                unsafe { $((&raw mut (*this).$field).write($value);)* }
-            };
-        }
-        init! {
-            transaction: transaction,
-            alloc: Cell::new(alloc),
+    /// `Group(alloc)`: a group that is not attached yet, as a part of `transaction`.
+    pub(crate) fn new(transaction: &Weak<Transaction>, alloc: Arc<SlabAlloc>) -> Self {
+        let alloc_ref = alloc.alloc_ref();
+        Group {
+            transaction: transaction.as_ptr(),
+            alloc,
+            file_format_version: Cell::new(0),
+            top: ArrayCell::new(alloc_ref),
+            tables: ArrayCell::new(alloc_ref),
+            table_names: UnsafeCell::new(ShortTexts::new(alloc_ref, false)),
             last_seen_mapping_version: Cell::new(0),
             accessors: TableAccessors::new(),
             accessor_mutex: Mutex::new(),
@@ -114,19 +108,14 @@ impl Group {
             is_writable: Cell::new(true),
             schema_change_handler: UnsafeCell::new(UniqueFunction::empty()),
         }
-        // SAFETY: same contract. The parent of the arrays is in the same object. C++ leaves the version of
-        // the file format as it is, and so does this.
-        unsafe {
-            let alloc = (*alloc).alloc_ref();
-            (&raw mut (*this).top).write(ArrayCell::new(alloc));
-            (&raw mut (*this).tables).write(ArrayCell::new(alloc));
-            (&raw mut (*this).table_names).write(UnsafeCell::new(ShortTexts::new(alloc, false)));
-            (&raw mut (*this).tables_to_clear).write(UnsafeCell::new(RbTree::new()));
+    }
 
-            // `init_array_parents()`
-            let this = &*this;
-            this.table_names().set_parent(this.top.place(L::Group_s_table_name_ndx));
-            this.tables.set_parent(this.top.place(L::Group_s_table_refs_ndx));
+    /// `init_array_parents()`: the group is in the place now where it stays.
+    fn init_array_parents(&self) {
+        // SAFETY: this is a part of a transaction, which does not move. The arrays are in the same object.
+        unsafe {
+            self.table_names().set_parent(self.top.place(L::Group_s_table_name_ndx));
+            self.tables.set_parent(self.top.place(L::Group_s_table_refs_ndx));
         }
     }
 
@@ -141,8 +130,7 @@ impl Group {
 
     /// `m_alloc`
     pub(crate) fn slab_alloc(&self) -> &SlabAlloc {
-        // SAFETY: the allocator outlives the group.
-        unsafe { &*self.alloc.get() }
+        &self.alloc
     }
 
     /// `m_top`
@@ -178,7 +166,7 @@ impl Group {
 
     /// The transaction that this is a part of.
     pub(crate) fn transaction(&self) -> &Transaction {
-        // SAFETY: `construct` has this contract. Nothing uses the group after the transaction is destroyed.
+        // SAFETY: the group is a part of the transaction, so that exists for as long.
         unsafe { &*self.transaction }
     }
 
@@ -279,6 +267,7 @@ impl Group {
     /// The version must stay in the file while the group is attached. If it is to be writable, this
     /// thread must have the write lock.
     pub(crate) unsafe fn attach_shared(&self, lock: &ReadLockInfo, writable: bool) {
+        self.init_array_parents();
         self.slab_alloc().update_reader_view(lock.file_size as usize).or_throw();
         self.update_allocator_wrappers(writable);
         let missing = if writable { Missing::Create } else { Missing::Leave };

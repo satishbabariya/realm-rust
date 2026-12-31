@@ -8442,3 +8442,16 @@ its own while the comparison stays here.
 - `cpp_file!` is the C++ file of an assertion. In `nmdb-core` it is empty, and the report has the place in Rust (`#[track_caller]`).
 - These names stay, because other programs see them: `T-DB` in the header, tables in the file, `v<version>.backup.realm`, and the pipes
   `realm_<hash>`, with which processes tell each other about a new version.
+
+## Databases and transactions are ordinary values
+
+`Db` and `Transaction` were built in place, field by field, as C++ constructors do, and destroyed the same way. Now `Arc::new_cyclic` makes
+them, and dropping the last `Arc` closes them.
+
+- `Db` keeps what belongs to an open file in one `Session`: the lock file with its memory, or for a database in memory the same struct on the
+  heap. The `Session` unlocks the file when the last user of it is gone, so that nobody has a pointer to memory that is not mapped any more.
+- The mutexes of the lock file give a guard (`RobustLocked`). `InterprocessMutex` and `InterprocessCondVar` of C++ did nothing else here.
+- A `Transaction` starts in the stage `Ready` and gets its real stage at the end. So if something fails before that, its destructor does
+  nothing, and the caller still has the read lock.
+- A `Group` has pointers to itself (the parents of its arrays), so `attach_shared` sets them, when the group is where it stays.
+- An encryption key is `Option<&[u8; 64]>` and not an address.

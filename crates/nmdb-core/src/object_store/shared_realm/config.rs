@@ -9,8 +9,8 @@
 use std::sync::Arc;
 
 use super::{invalid_encryption_key, RealmRef, MODE_AUTOMATIC, NOT_VERSIONED};
+use crate::db::open::needs_file_format_upgrade;
 use crate::error::Error;
-use crate::db::open::db_needs_file_format_upgrade;
 use crate::object_store::object_schema::Name;
 use crate::object_store::scheduler::Scheduler;
 use crate::object_store::schema::{Schema, SubsetMode};
@@ -77,9 +77,7 @@ impl Default for RealmConfig {
 impl RealmConfig {
     /// `needs_file_format_upgrade()`
     pub(crate) fn needs_file_format_upgrade(&self) -> Result<bool, Error> {
-        let key = &self.encryption_key;
-        // SAFETY: the key has this length.
-        unsafe { db_needs_file_format_upgrade(&self.path, key.as_ptr(), key.len()) }
+        needs_file_format_upgrade(&self.path, self.encryption_key()?)
     }
 
     /// The key as the storage wants it. An error if it has another length.

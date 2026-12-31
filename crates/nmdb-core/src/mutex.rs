@@ -5,10 +5,8 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::throw::throw_runtime_error;
-use core::cell::{Cell, UnsafeCell};
-use core::mem::size_of;
+use core::cell::UnsafeCell;
 
-use crate::abi::layout as L;
 use crate::thread::{
     mutex_destroy_failed, mutex_init_as_process_shared, robust_mutex_is_valid,
     robust_mutex_low_level_lock, robust_mutex_mark_as_consistent, robust_mutex_try_low_level_lock,
@@ -126,20 +124,21 @@ impl RobustMutex {
         self.0.as_ptr().cast()
     }
 
-    /// `lock([] {})`: the memory of a dead owner is not repaired.
-    fn lock(&self) {
+    /// `lock([] {})`: the memory of a dead owner is not repaired. Throws if the state of the mutex is lost.
+    pub(crate) fn lock(&self) -> RobustLocked<'_> {
         // SAFETY: the mutex is initialized. If the last owner died, this thread has the lock.
         unsafe {
             if !robust_mutex_low_level_lock(self.as_ptr()) {
                 robust_mutex_mark_as_consistent(self.as_ptr());
             }
         }
+        RobustLocked(self)
     }
 
-    /// `try_lock([] {})`
-    fn try_lock(&self) -> bool {
+    /// `try_lock([] {})`, or `None` if another thread has the lock.
+    pub(crate) fn try_lock(&self) -> Option<RobustLocked<'_>> {
         // SAFETY: as in `lock`.
-        unsafe {
+        let is_locked = unsafe {
             match robust_mutex_try_low_level_lock(self.as_ptr()) {
                 0 => false,
                 1 => true,
@@ -148,7 +147,17 @@ impl RobustMutex {
                     true
                 }
             }
-        }
+        };
+        is_locked.then_some(RobustLocked(self))
+    }
+
+    /// `unlock()`
+    ///
+    /// # Safety
+    /// This thread must have the lock, with no [`RobustLocked`] for it.
+    pub(crate) unsafe fn unlock(&self) {
+        // SAFETY: same contract.
+        unsafe { libc::pthread_mutex_unlock(self.0.as_ptr()) };
     }
 
     /// False if the memory has no mutex of this C library.
@@ -163,68 +172,17 @@ impl RobustMutex {
     }
 }
 
-/// `util::InterprocessMutex`: a pointer to a [`RobustMutex`], for a part of the lock file.
-#[repr(transparent)]
-pub(crate) struct InterprocessMutex {
-    /// Null before the first `set_shared_part`.
-    shared_part: Cell<*const RobustMutex>,
-}
-const _: () = assert!(size_of::<InterprocessMutex>() == 8 && L::InterprocessMutex_m_shared_part == 0);
-
 /// Unlocks the mutex when dropped, as `std::lock_guard`.
-pub(crate) struct InterprocessLocked<'a>(&'a InterprocessMutex);
+pub(crate) struct RobustLocked<'a>(&'a RobustMutex);
 
-impl InterprocessMutex {
-    /// `InterprocessMutex()`: a mutex without a shared part.
-    pub(crate) const fn new() -> Self {
-        InterprocessMutex { shared_part: Cell::new(core::ptr::null()) }
-    }
-
-    /// `set_shared_part(part, path, name)`. The names are for systems without robust mutexes.
-    ///
-    /// # Safety
-    /// `part` must be initialized for as long as this mutex is used.
-    pub(crate) unsafe fn set_shared_part(&self, part: *const RobustMutex) {
-        self.shared_part.set(part);
-    }
-
-    /// The mutex in the lock file.
-    pub(crate) fn shared_part(&self) -> &RobustMutex {
-        let part = self.shared_part.get();
-        assert!(!part.is_null(), "the mutex has no shared part");
-        // SAFETY: `set_shared_part` got an initialized mutex.
-        unsafe { &*part }
-    }
-
-    /// `lock()`. Throws if the state of the mutex is lost.
-    pub(crate) fn lock(&self) -> InterprocessLocked<'_> {
-        self.shared_part().lock(); // Throws
-        InterprocessLocked(self)
-    }
-
-    /// `try_lock()`, or `None` if another thread has the lock.
-    pub(crate) fn try_lock(&self) -> Option<InterprocessLocked<'_>> {
-        self.shared_part().try_lock().then(|| InterprocessLocked(self)) // Throws
-    }
-
-    /// `unlock()`
-    ///
-    /// # Safety
-    /// This thread must have the lock, with no [`InterprocessLocked`] for it.
-    pub(crate) unsafe fn unlock(&self) {
-        // SAFETY: same contract.
-        unsafe { libc::pthread_mutex_unlock(self.shared_part().0.as_ptr()) };
-    }
-}
-
-impl InterprocessLocked<'_> {
-    /// Keeps the lock. The caller must call [`InterprocessMutex::unlock`] later.
+impl RobustLocked<'_> {
+    /// Keeps the lock. The caller must call [`RobustMutex::unlock`] later.
     pub(crate) fn keep(self) {
         core::mem::forget(self);
     }
 }
 
-impl Drop for InterprocessLocked<'_> {
+impl Drop for RobustLocked<'_> {
     fn drop(&mut self) {
         // SAFETY: this has the lock.
         unsafe { self.0.unlock() }

@@ -13,10 +13,9 @@ pub(crate) mod durability {
 }
 
 /// `DBOptions`
-pub struct DbOptions {
+pub struct DbOptions<'a> {
     pub(super) durability: u16,
-    /// The 64 bytes of the key, or null.
-    pub(super) encryption_key: *const u8,
+    pub(super) encryption_key: Option<&'a [u8; 64]>,
     pub(super) allow_file_format_upgrade: bool,
     pub(super) logger: Option<Arc<Logger>>,
     pub(super) temp_dir: Vec<u8>,
@@ -27,12 +26,12 @@ pub struct DbOptions {
     pub(super) clear_on_invalid_file: bool,
 }
 
-impl DbOptions {
+impl DbOptions<'_> {
     /// `DBOptions()`
     pub(crate) fn new() -> Self {
         DbOptions {
             durability: durability::FULL,
-            encryption_key: core::ptr::null(),
+            encryption_key: None,
             allow_file_format_upgrade: true,
             logger: None,
             temp_dir: sys_tmp_dir().to_vec(),

@@ -29,6 +29,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::cxx::OnDrop;
 use crate::backtrace::backtrace_text;
 use crate::error::{noexcept, Error};
 use crate::file::Access as FileAccess;
@@ -41,7 +42,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::abi::layout as L;
-use crate::cxx::OnUnwind;
 use crate::db::WriteMonitor;
 use crate::file_mapper::{errno, system_error};
 use crate::file::{get_size_static_fd, read_static, write_static};
@@ -690,13 +690,10 @@ impl EncryptedFileMapping {
             observer: OnceCell::new(),
             marker: OnceCell::new(),
         });
-        // SAFETY: the vector stays in place until this is disarmed. The rest is the contract.
-        unsafe {
-            let states = (&raw const this.page_state).cast_mut();
-            let on_unwind = OnUnwind::new(states, |states: *mut VecCell<u8>| (*states).free());
-            this.set(addr, size, file_offset); // Throws
-            on_unwind.disarm();
-        }
+        let on_unwind = OnDrop::new(|| this.page_state.free());
+        // SAFETY: same contract.
+        unsafe { this.set(addr, size, file_offset) }; // Throws
+        on_unwind.cancel();
         ManuallyDrop::into_inner(this)
     }
 

@@ -359,7 +359,7 @@ impl RealmCoordinator {
         let state = lock(&self.shared.state);
         // If this fails, because other realms still read, the database stays.
         // SAFETY: only realms use the database, and the one that calls this has ended its transaction.
-        unsafe { db_close(&self.db(), 0) }?;
+        unsafe { db_close(&self.db(), false) }?;
         self.shared.db.take();
         file_remove(&state.config.path)?;
         self.open_db(&state.config)

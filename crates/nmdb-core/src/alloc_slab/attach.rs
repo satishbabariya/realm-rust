@@ -3,7 +3,7 @@
 use crate::error::{Error, OrThrow};
 use crate::file::{Access, Create};
 use crate::throw::{file_access_error, Class};
-use core::ptr::{null, null_mut};
+use core::ptr::null_mut;
 use std::sync::Arc;
 
 use super::header::{invalid_database, read_and_validate_header, Header, HEADER_SIZE};
@@ -21,9 +21,8 @@ use crate::types::Printable;
 
 /// `SlabAlloc::Config`: how to open a file.
 #[derive(Clone, Copy)]
-pub struct Config {
-    /// The 64 bytes of the key, or null.
-    pub(crate) encryption_key: *const u8,
+pub struct Config<'a> {
+    pub(crate) encryption_key: Option<&'a [u8; 64]>,
     pub(crate) is_shared: bool,
     pub(crate) read_only: bool,
     pub(crate) no_create: bool,
@@ -33,9 +32,9 @@ pub struct Config {
     pub(crate) disable_sync: bool,
 }
 
-impl Config {
+impl Config<'_> {
     pub(crate) const DEFAULT: Self = Config {
-        encryption_key: null(),
+        encryption_key: None,
         is_shared: false,
         read_only: false,
         no_create: false,
@@ -46,7 +45,7 @@ impl Config {
     };
 
     /// Whether changes to the file must be on the disk before others depend on them.
-    pub(super) fn syncs_to_disk(&self) -> bool {
+    fn syncs_to_disk(&self) -> bool {
         !self.disable_sync
     }
 }
@@ -71,16 +70,14 @@ fn open_failed(path: &[u8], read_only: bool, (error, errno): (i32, i32)) -> Erro
 impl SlabAlloc {
     /// `attach_file(path, config, monitor)`. Returns the ref of the top array, or 0. This sets
     /// `clear_file` if `clear_file_on_error` is set and there is an error.
-    ///
-    /// # Safety
-    /// The key must be null or have 64 bytes. Nothing may be attached.
-    pub(crate) unsafe fn attach_file(
+    pub(crate) fn attach_file(
         &self,
         path: &[u8],
         config: &mut Config,
         monitor: Option<&Arc<WriteMonitor>>,
     ) -> Result<usize, Error> {
-        self.config.set(*config);
+        assert!(!self.is_attached(), "a file is attached");
+        self.syncs_to_disk.set(config.syncs_to_disk());
         self.set_write_monitor(monitor.cloned());
         self.set_read_only(config.read_only);
         self.open_file(path, config)?;
@@ -88,8 +85,7 @@ impl SlabAlloc {
         let close = OnDrop::new(|| file.close().or_throw());
 
         let mut physical_size = get_size(file)?;
-        // SAFETY: same contract.
-        set_encryption_key(file, unsafe { config.encryption_key.cast::<[u8; 64]>().as_ref() })?;
+        set_encryption_key(file, config.encryption_key)?;
         let Ok(mut size) = usize::try_from(get_size(file)?) else {
             return Err(invalid_database(text!("Database file too large").as_bytes(), path));
         };
@@ -111,7 +107,7 @@ impl SlabAlloc {
             size = 0;
             physical_size = 0;
         }
-        if size == 0 && physical_size != 0 && !config.encryption_key.is_null() {
+        if size == 0 && physical_size != 0 && config.encryption_key.is_some() {
             // The file is too small for an encrypted one.
             return Err(
                 invalid_database(b"Attempt to open unencrypted file with encryption key", path).with_wrong_key()
@@ -138,7 +134,7 @@ impl SlabAlloc {
         let detach = OnDrop::new(|| unsafe { self.detach() });
         // SAFETY: there are no nodes yet.
         unsafe { self.reset_free_space_tracking() }; // Throws
-        if !config.encryption_key.is_null() {
+        if config.encryption_key.is_some() {
             // Another device, with pages of another size, can have written the file.
             size = round_up_to_page_size(size);
         }
@@ -156,7 +152,10 @@ impl SlabAlloc {
         let may_create = !config.read_only && !config.no_create;
         let create = if may_create { Create::Auto } else { Create::Never };
         // SAFETY: nothing uses a file that is not open.
-        let file: &mut File = unsafe { &mut *self.file.get() };
+        let file: &mut File = unsafe {
+            assert!(!(*self.file.get()).is_attached(), "a file is open");
+            &mut *self.file.get()
+        };
         file.open(c_str_bytes(path), access, create).map_err(|error| match error.is_a(Class::FileAccessError) {
             true => open_failed(path, config.read_only, (error.code(), error.errno())),
             false => error,
