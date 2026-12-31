@@ -373,8 +373,9 @@ fn top_ref_before_unfinished_commit(this: &Db) -> Result<Option<usize>, Error> {
     if current as u64 == latest.top_ref || current == 0 {
         return Ok(None);
     }
-    // An asynchronous commit changes the header later, so the version there can also be an older one. What is not mapped is new.
-    let is_newer = current >= this.alloc.baseline() || {
+    // An asynchronous commit changes the header later, so the version there can also be an older one. What is not mapped, or
+    // only in part, is new.
+    let is_newer = current >= this.alloc.baseline() || !this.alloc.has_whole_node(current)? || {
         // SAFETY: this is mapped, and no commit has used the part of the file with that version again.
         unsafe { this.alloc.with_top_array(current, HistoryVersion::of) }.version > latest.version
     };

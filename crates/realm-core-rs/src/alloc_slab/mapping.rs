@@ -18,6 +18,8 @@ use std::sync::{Arc, PoisonError};
 use crate::abi::layout as L;
 use crate::alloc::{RefTranslation, SECTION_SIZE};
 use crate::db::WriteMonitor;
+use crate::encrypted_file_mapping::EncryptedFileMapping;
+use crate::format::{Header, HEADER_SIZE};
 use crate::file::{mapbase_map, mapbase_try_reserve, page_size, MapBase};
 
 /// `SlabAlloc::MapEntry`: the mappings of a section of the file.
@@ -320,6 +322,24 @@ impl SlabAlloc {
     /// The address of the start of the file, which must be mapped.
     pub(super) fn first_mapping(&self) -> *mut u8 {
         self.mappings.get(0, |first| first.primary.addr()).expect("the start of the file is mapped")
+    }
+
+    /// Whether the node at `ref`, which is below the baseline, ends below it too. What another process has added to the file, or a
+    /// commit that failed, can start in a free block at the end of what is mapped, and end after it.
+    pub(crate) fn has_whole_node(&self, r#ref: usize) -> Result<bool, Error> {
+        let _lock = self.mapping_mutex.lock(); // Throws
+        let offset = r#ref % SECTION_SIZE;
+        let primary = |section: &MapEntry| (section.primary.addr(), encrypted_mapping_of(&section.primary));
+        let (addr, encrypted) = self.mappings.get(section_index(r#ref), primary).expect("the section is mapped");
+        // SAFETY: refs are multiples of 8, and so is the baseline, so the header is in this mapping. It stays, because of the lock.
+        let size = unsafe {
+            let header = addr.add(offset);
+            if !encrypted.is_null() {
+                EncryptedFileMapping::from_ptr(encrypted).read_barrier(header, HEADER_SIZE, false)?;
+            }
+            (*header.cast::<Header>()).byte_size()
+        };
+        Ok(r#ref + size <= self.baseline())
     }
 
     /// Lets the start of the file be read after another process may have changed it.

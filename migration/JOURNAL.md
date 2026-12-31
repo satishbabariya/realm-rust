@@ -8331,13 +8331,18 @@ built with `panic = "abort"` cannot unwind, so it ended for a mistake in a query
   Linux reports such an error only once, so the `fsync` after it was fine.
 - **`make crash-check` accepts exactly two differences** after a call to the system has failed (`only_fails_better` in `crash_check.py`): C++
   ends with signal 6 and the port goes on, and C++ says that an encrypted commit worked although its `fsync` failed, where the port has
-  the error of `fsync`. All else must be the same, and the probe checks in both stacks that the file has the old or the new content.
+  the error of `fsync`. The error must be exactly that of the call that failed. All else must be the same, and the probe checks in both stacks that the file has the old or the new content.
   Decided on 2026-12-31 by the coordinator, after Satish had left the open decisions to Claude. To undo it, remove that function and its
   call: then the port must end the process for these errors again.
 - C++ writes each window once more in its destructor, when everything is on the disk already. `WriteWindowMgr::finish` does this only so
   that the calls to the system stay the same.
-- An error in `compact` after the old file is closed left the database without a file. Now it opens the file again, which is the old or the
-  new one, and then returns the error.
+- An error in `compact` after the old file is closed left the database without a file. Now it tries to open the file again, which is the old
+  or the new one, and then returns the error. If the file does not open, the database stays without one.
+- **The next commit after one that failed could end the process** (since the change that takes back an unfinished commit). It reads the top
+  array of that version, to see whether it is newer. The array can start in a free block at the end of what is mapped, and end behind it.
+  `SlabAlloc::has_whole_node` looks at its header first: what is mapped only in part is newer. Another process that was killed can leave
+  the same. Only 1 of 2,000 failures had it, and `crash_check.py` runs that one. After the fix, 12,000 others had nothing like it.
+- If the page of an interrupted write cannot be read, the page still counts as interrupted.
 - `examples/bad_saves.rs` uses `ulimit -f`. By hand, 80 runs on a small `tmpfs` with 0 to 39 free pages, and runs with the n-th `fsync` or
   `msync` failing (`LD_PRELOAD`), for every n of a commit and of `compact`: always an error, no data lost, also with `panic = "abort"`.
 - A guard that cleans up only while something unwinds (`OnUnwind`) does nothing for an `Err`. Look for them in what you convert. `OnDrop`

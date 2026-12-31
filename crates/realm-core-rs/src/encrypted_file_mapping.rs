@@ -441,10 +441,11 @@ impl AESCryptor {
         // A page can always be read, as it has the current or the previous IV. If a process was killed after it wrote the IV, the
         // page has the previous one, which must stay then. C++ replaces it, so that a second crash destroys the page.
         if let Some(n) = self.interrupted.iter().position(|&page| page == ndx) {
-            self.interrupted.swap_remove(n);
             if self.read_page(fd, pos)? < PAGE || !constant_time_equals(&self.calculate_hmac(), &table.current.hmac) {
                 table.current = table.previous;
             }
+            // Not before the page was read. After an error, the next write must look at it again.
+            self.interrupted.swap_remove(n);
         }
         table.previous = table.current;
         loop {
