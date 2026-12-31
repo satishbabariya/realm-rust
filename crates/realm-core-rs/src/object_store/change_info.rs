@@ -7,7 +7,8 @@ use std::collections::HashMap;
 
 use super::collection_change_builder::CollectionChangeBuilder;
 use super::object_changeset::ObjectChangeSet;
-use super::unsupported_schema_change::throw_unsupported_schema_change;
+use super::unsupported_schema_change::unsupported_schema_change;
+use crate::error::Error;
 use crate::obj::TABLE_KEY_NULL;
 use crate::transact_log::parser::InstructionHandler;
 use crate::transact_log::StableIndex;
@@ -193,16 +194,17 @@ impl InstructionHandler for TransactLogObserver<'_> {
         self.info.schema_changed = true;
     }
 
-    fn incompatible_schema_change(&mut self) {
-        throw_unsupported_schema_change()
+    fn incompatible_schema_change(&mut self) -> Result<(), Error> {
+        Err(unsupported_schema_change())
     }
 
-    fn parse_complete(&mut self) {
+    fn parse_complete(&mut self) -> Result<(), Error> {
         self.put_back_table();
         let TransactionChangeInfo { collections, changes, tables, .. } = &mut *self.info;
         for collection in collections.iter() {
             changes[collection.slot].clean_up_stale_moves();
         }
         tables.retain(|_, changes| !changes.is_empty());
+        Ok(())
     }
 }

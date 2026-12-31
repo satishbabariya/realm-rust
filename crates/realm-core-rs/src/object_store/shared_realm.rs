@@ -361,26 +361,24 @@ impl Realm {
         }
     }
 
-    /// `verify_notifications_available(throw_on_error)`
-    pub(crate) fn verify_notifications_available(&self, throw_on_error: bool) -> bool {
+    /// `verify_notifications_available(true)`: fails if a notifier cannot find changes for this realm.
+    pub(crate) fn check_notifications_available(&self) -> Result<(), Error> {
         let message: &[u8] = if self.is_frozen() {
             b"Notifications are not available on frozen collections since they do not change."
         } else if self.is_immutable() {
             b"Cannot create asynchronous query for immutable Realms"
-        } else if throw_on_error {
-            if !self.current_transaction().is_some_and(|transaction| get_commit_size(&transaction) > 0) {
-                return true;
-            }
+        } else if self.current_transaction().is_some_and(|transaction| get_commit_size(&transaction) > 0) {
             b"Cannot create asynchronous query after making changes in a write transaction."
         } else {
-            // Don't create implicit notifiers inside write transactions even if
-            // we could as it wouldn't actually be used
-            return !self.is_in_transaction();
+            return Ok(());
         };
-        if throw_on_error {
-            throw_wrong_transaction_state(message)
-        }
-        false
+        Err(crate::db::wrong_transaction_state(message))
+    }
+
+    /// `verify_notifications_available(false)`: whether to have a notifier that nobody has asked for.
+    pub(crate) fn are_notifications_available(&self) -> bool {
+        // Don't create implicit notifiers inside write transactions even if we could as it wouldn't actually be used
+        !self.is_frozen() && !self.is_immutable() && !self.is_in_transaction()
     }
 
     pub(crate) fn can_deliver_notifications(&self) -> bool {

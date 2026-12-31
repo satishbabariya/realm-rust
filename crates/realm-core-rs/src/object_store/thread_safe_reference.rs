@@ -12,9 +12,9 @@ use super::object::Object;
 use super::results::Results;
 use super::shared_realm::coordinator::RealmCoordinator;
 use super::shared_realm::{Realm, RealmRef, VersionId};
-use crate::error::{catch, Class};
 use crate::db::throw_wrong_transaction_state;
 use crate::db::txn::TransactionRef;
+use crate::error::{catch, Class, OrThrow};
 use crate::obj::Obj;
 use crate::query::q::Query;
 use crate::sort_descriptor::DescriptorOrdering;
@@ -43,7 +43,7 @@ impl Source {
         if realm.has_transaction() {
             let version = realm.read_transaction_version().version; // Throws
             if version < source.version || (version == source.version && self.created_in_write_transaction) {
-                realm.refresh(); // Throws
+                realm.refresh().or_throw(); // Throws
             }
             return;
         }

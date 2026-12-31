@@ -365,10 +365,17 @@ realm_call! {
     realm_close => close;
     /// `bool realm_begin_read(realm_t*)`
     realm_begin_read => transaction;
-    /// `bool realm_begin_write(realm_t*)`
-    realm_begin_write => begin_transaction;
     /// `bool realm_rollback(realm_t*)`
     realm_rollback => cancel_transaction;
+}
+
+/// `bool realm_begin_write(realm_t*)`
+#[no_mangle]
+pub(crate) extern "C-unwind" fn realm_begin_write(realm: &RealmHandle) -> bool {
+    wrap_err(|| {
+        realm.realm().clone().begin_transaction().or_throw(); // Throws
+        true
+    })
 }
 
 /// `bool realm_commit(realm_t*)`
@@ -434,7 +441,7 @@ pub(crate) extern "C-unwind" fn realm_async_cancel(
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_refresh(realm: &RealmHandle, did_refresh: Option<&mut MaybeUninit<bool>>) -> bool {
     wrap_err(|| {
-        put(did_refresh, realm.realm().clone().refresh()); // Throws
+        put(did_refresh, realm.realm().clone().refresh().or_throw()); // Throws
         true
     })
 }

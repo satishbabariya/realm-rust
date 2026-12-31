@@ -13,19 +13,19 @@
 
 use super::advance_read::Observer;
 use super::{acquire_write_lock, Stage, Transaction};
-use crate::error::OrThrow;
 use crate::cxx::OnDrop;
-use crate::db::{read_lock_check, throw_wrong_transaction_state, Instant, Printable, ReadLockInfo, VersionId};
-use crate::obj::throw_illegal_operation;
+use crate::db::{read_lock_check, wrong_transaction_state, Instant, Printable, ReadLockInfo, VersionId};
+use crate::error::{Error, OrThrow};
+use crate::obj::{illegal_operation, throw_illegal_operation};
 use crate::replication::Replication;
 use crate::transact_log::parser::ChangesetStream;
 
 impl Transaction {
-    /// `promote_to_write(observer)`: waits for the write lock and advances to the latest version. Throws if
+    /// `promote_to_write(observer)`: waits for the write lock and advances to the latest version. Fails if
     /// this is not a read transaction.
-    pub(crate) fn promote_to_write(&self, observer: Option<Observer<'_>>) {
+    pub(crate) fn promote_to_write(&self, observer: Option<Observer<'_>>) -> Result<(), Error> {
         if self.stage() != Stage::Reading {
-            throw_wrong_transaction_state(b"Not a read transaction");
+            return Err(wrong_transaction_state(b"Not a read transaction"));
         }
         if !self.holds_write_mutex() {
             let start = Instant::now();
@@ -44,13 +44,12 @@ impl Transaction {
             self.forget_history();
         });
         let Some(replication) = self.db().replication() else {
-            throw_illegal_operation(b"No transaction log when promoting to write")
+            return Err(illegal_operation(b"No transaction log when promoting to write"));
         };
         let history = replication.history_write();
         self.history.set(history);
         // SAFETY: this is the history of the database, and the transaction has the write lock.
-        let history_updated = unsafe { self.internal_advance_read(observer, VersionId::LATEST, history, true) };
-        // Throws
+        let history_updated = unsafe { self.internal_advance_read(observer, VersionId::LATEST, history, true) }?;
         self.group().slab_alloc().init_mapping_management(self.version());
         // SAFETY: the group is in a write transaction from now on.
         unsafe { replication.initiate_transact(self.group(), history_updated) };
@@ -62,6 +61,7 @@ impl Transaction {
         let [old, new] = [old_version, self.version()].map(Printable::uint);
         self.trace(c"Tr %1: Promote to write: %2 -> %3", &[self.log_id(), old, new]); // Throws
         self.stage.set(Stage::Writing);
+        Ok(())
     }
 
     /// The replication, to roll back. Throws if this is not a write transaction.
@@ -99,9 +99,9 @@ impl Transaction {
 
     /// `parse_history(observer, begin, end)`: the observer gets the changes between the two versions.
     /// The history must have these versions.
-    pub(crate) fn parse_history(&self, observer: Observer<'_>, begin: u64, end: u64) {
+    pub(crate) fn parse_history(&self, observer: Observer<'_>, begin: u64, end: u64) -> Result<(), Error> {
         let history = self.history().expect("the transaction has a history"); // Throws
         history.ensure_updated(self.version()); // Throws
-        observer(&mut ChangesetStream::new(history, begin, end)); // Throws
+        observer(&mut ChangesetStream::new(history, begin, end))
     }
 }

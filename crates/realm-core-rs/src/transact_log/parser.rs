@@ -3,6 +3,7 @@
 
 use super::{parser_error, StableIndex};
 use crate::abi::layout as L;
+use crate::error::Error;
 use crate::format::Header;
 use crate::column_binary::BinaryIterator;
 use crate::history::History;
@@ -90,9 +91,11 @@ pub(crate) trait InstructionHandler {
     fn insert_group_level_table(&mut self) {}
     fn typed_link_change(&mut self) {}
     /// For an instruction that removes or renames a table or a column.
-    fn incompatible_schema_change(&mut self);
+    fn incompatible_schema_change(&mut self) -> Result<(), Error>;
     /// After the last instruction.
-    fn parse_complete(&mut self) {}
+    fn parse_complete(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 /// An instruction with its operands. Those for sets and dictionaries are read as the ones for
@@ -131,7 +134,7 @@ impl Instruction {
         )
     }
 
-    fn apply(self, handler: &mut dyn InstructionHandler) {
+    fn apply(self, handler: &mut dyn InstructionHandler) -> Result<(), Error> {
         // Throws
         match self {
             Instruction::SelectTable { key } => handler.select_table(key),
@@ -150,8 +153,9 @@ impl Instruction {
             Instruction::EraseColumn
             | Instruction::RenameColumn
             | Instruction::EraseGroupLevelTable
-            | Instruction::RenameGroupLevelTable => handler.incompatible_schema_change(),
+            | Instruction::RenameGroupLevelTable => return handler.incompatible_schema_change(),
         }
+        Ok(())
     }
 }
 
@@ -294,10 +298,13 @@ impl Parser<'_, '_> {
 }
 
 /// `parse_transact_log(is, handler)`
-pub(crate) fn parse_transact_log(stream: &mut dyn BlockStream<'_>, handler: &mut dyn InstructionHandler) {
+pub(crate) fn parse_transact_log(
+    stream: &mut dyn BlockStream<'_>,
+    handler: &mut dyn InstructionHandler,
+) -> Result<(), Error> {
     let mut parser = Parser { stream, block: &[] };
     while parser.has_next() {
-        parser.instruction().apply(handler) // Throws
+        parser.instruction().apply(handler)?; // Throws
     }
     handler.parse_complete() // Throws
 }

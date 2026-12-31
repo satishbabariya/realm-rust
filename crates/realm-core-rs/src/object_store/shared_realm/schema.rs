@@ -160,7 +160,7 @@ impl Realm {
     /// `get_full_schema()`: all classes and properties of the file.
     fn get_full_schema(&self) -> Schema {
         if !self.is_immutable() {
-            self.do_refresh(); // Throws
+            self.do_refresh().or_throw(); // Throws
         }
         // If the user hasn't specified a schema previously then m_schema is
         // always the full schema if it's been read
@@ -248,7 +248,7 @@ impl Realm {
         });
 
         if !in_transaction {
-            self.transaction().promote_to_write(None); // Throws
+            self.transaction().promote_to_write(None)?;
 
             // Beginning the write transaction may have advanced the version and
             // left us with nothing to do if someone else initialized the schema

@@ -30,6 +30,20 @@ fn main() {
     let key = Class::new("Note").primary_key("id", Type::Double);
     refuse("a key that is a number with a fraction", config(path, 0, key).open(), "primary key");
 
+    let long = "n".repeat(100);
+    let text = || Property::new("text", Type::String);
+    refuse("a long name of a class", config(path, 0, Class::new(&long).property(text())).open(), "Name too long");
+    let key = Class::new(&long).primary_key("id", Type::Int);
+    refuse("a long name of a class with a key", config(path, 0, key).open(), "Name too long");
+    let property = Class::new("Note").property(Property::new(&long, Type::Int));
+    refuse("a long name of a property", config(path, 0, property).open(), "Name too long");
+    let key = Class::new("Note").primary_key(&long, Type::Int);
+    refuse("a long name of a key", config(path, 0, key).open(), "Name too long");
+    let link = Class::new("Note").property(Property::new(&long, Type::Link("Note".into())));
+    refuse("a long name of a link", config(path, 0, link).open(), "Name too long");
+    let words = || Property::new("text", Type::Int).full_text();
+    refuse("words of a number", config(path, 0, Class::new("Note").property(words())).open(), "Index not supported");
+
     let mut realm = config(path, 2, note(Type::String)).open().unwrap();
     refuse("other classes than an open realm", config(path, 2, note(Type::Int)).open(), "Migration is required");
     let two_notes = realm.write(|transaction| {
@@ -49,9 +63,27 @@ fn main() {
     let migrated = config(path, 3, twice).migration(|_, _| Ok(()));
     refuse("a key that is there twice after a migration", migrated.open(), "duplicate values");
 
+    refuse(
+        "words of a number in a new version",
+        config(path, 3, Class::new("Note").property(words())).open(),
+        "Index not",
+    );
+    let longer = note(Type::String).property(Property::new(&long, Type::Int));
+    refuse("a long name in a new version", config(path, 3, longer).open(), "Name too long");
+    let embedded = Class::new("Note").embedded().property(text());
+    refuse("embedded objects that nothing has", config(path, 3, embedded).open(), "no incoming links");
+    let without = config(path, 3, Class::new("Note").property(Property::new("title", Type::Int)));
+    let migrated = without.migration({
+        let long = long.clone();
+        move |_, realm| realm.rename_property("Note", "text", &long)
+    });
+    refuse("a long new name", migrated.open(), "does not exist");
+
     let renamed = |class: &'static str, old: &'static str, new: &'static str| {
         let class_with_title = note(Type::String).property(Property::new("title", Type::Int));
-        config(path, 3, class_with_title).migration(move |_, new_realm| new_realm.rename_property(class, old, new)).open()
+        config(path, 3, class_with_title)
+            .migration(move |_, new_realm| new_realm.rename_property(class, old, new))
+            .open()
     };
     refuse("a new name in no class", renamed("Nothing", "a", "b"), "does not exist");
     refuse("a new name for no property", renamed("Note", "nothing", "title"), "does not exist");

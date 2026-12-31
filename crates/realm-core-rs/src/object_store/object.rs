@@ -12,6 +12,7 @@ use super::deep_change_checker::KeyPathArray;
 use super::object_notifier::object_notifier;
 use super::object_schema::ObjectSchema;
 use super::shared_realm::RealmRef;
+use crate::error::Error;
 use crate::db::p_bytes;
 use crate::error_codes::code;
 use crate::group::throw_no_such_table;
@@ -130,15 +131,16 @@ impl Object {
         &mut self,
         callback: Callback,
         key_paths: Option<KeyPathArray>,
-    ) -> NotificationToken {
+    ) -> Result<NotificationToken, Error> {
         self.verify_attached();
-        self.realm().verify_notifications_available(true); // Throws
+        self.realm().check_notifications_available()?;
         let handle = self.notifier.take().unwrap_or_else(|| {
             let realm = self.realm();
             let notifier = object_notifier(realm, &self.obj); // Throws
             realm.coordinator().register_notifier(notifier.clone()); // Throws
             NotifierHandle::new(notifier)
         });
-        self.notifier.insert(handle).notifier().add_callback(callback, key_paths) // Throws
+        Ok(self.notifier.insert(handle).notifier().add_callback(callback, key_paths))
+        // Throws
     }
 }

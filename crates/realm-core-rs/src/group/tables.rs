@@ -17,7 +17,7 @@ use crate::table::misc::{
 };
 use crate::table::objects::{do_set_primary_key_column, get_name, validate_primary_column};
 use crate::table::{Table, ATTR_NULLABLE, COOKIE_REMOVED, TABLEKEY_NULL};
-use crate::throw::{throw, throw_format, Class};
+use crate::throw::{error_format, throw, throw_format, Class};
 use crate::types::Printable;
 use crate::types::{ObjLink, TableRef};
 
@@ -33,10 +33,10 @@ pub(crate) fn no_such_table() -> Error {
     Error::new(Class::NoSuchTable, code::NoSuchTable, b"No such table exists")
 }
 
-/// `throw TableNameInUse()`
+/// `TableNameInUse()`
 #[cold]
-fn throw_table_name_in_use() -> ! {
-    throw(Class::TableNameInUse, code::TableNameInUse, b"The specified table name is already in use")
+fn table_name_in_use() -> Error {
+    Error::new(Class::TableNameInUse, code::TableNameInUse, b"The specified table name is already in use")
 }
 
 /// `key2ndx(key)`: the index of the table in the arrays of the group. The rest of the key is a tag, which is
@@ -70,10 +70,11 @@ impl Group {
     }
 
     /// `check_table_name_uniqueness(name)`
-    fn check_table_name_uniqueness(&self, name: &[u8]) {
+    fn check_table_name_uniqueness(&self, name: &[u8]) -> Result<(), Error> {
         if self.find_table_ndx(name).is_some() {
-            throw_table_name_in_use();
+            return Err(table_name_in_use());
         }
+        Ok(())
     }
 
     /// `key2ndx_checked(TableKey)`. Fails if there is no such table.
@@ -234,16 +235,17 @@ impl Group {
     }
 
     /// `add_table(name, type)`. Throws if there is a table with this name.
-    pub(crate) fn add_table(&self, name: &[u8], table_type: u8) -> &Table {
+    pub(crate) fn add_table(&self, name: &[u8], table_type: u8) -> Result<&Table, Error> {
         self.check_attached(); // Throws
-        self.check_table_name_uniqueness(name); // Throws
+        self.check_table_name_uniqueness(name)?; // Throws
         self.do_add_table(name, table_type, true) // Throws
     }
 
     /// `get_or_add_table(name, type)`. Throws if the group is not attached.
-    pub(crate) fn get_or_add_table(&self, name: &[u8], table_type: u8) -> &Table {
+    pub(crate) fn get_or_add_table(&self, name: &[u8], table_type: u8) -> Result<&Table, Error> {
         self.check_attached(); // Throws
-        self.find_table(name).unwrap_or_else(|| self.do_add_table(name, table_type, true)) // Throws
+        self.find_table(name).map_or_else(|| self.do_add_table(name, table_type, true), Ok)
+        // Throws
     }
 
     /// `add_table_with_primary_key(name, pk_type, pk_name, nullable, type)`. Throws as
@@ -255,21 +257,21 @@ impl Group {
         pk_name: &[u8],
         nullable: bool,
         table_type: u8,
-    ) -> &Table {
+    ) -> Result<&Table, Error> {
         self.check_attached(); // Throws
-        self.check_table_name_uniqueness(name); // Throws
-        let table = self.do_add_table(name, table_type, false); // Throws
+        self.check_table_name_uniqueness(name)?; // Throws
+        let table = self.do_add_table(name, table_type, false)?; // Throws
         let pk_col = generate_col_key(table, pk_type, if nullable { ATTR_NULLABLE } else { 0 });
-        do_insert_root_column(table, pk_col, pk_type, pk_name, 0); // Throws
-        do_set_primary_key_column(table, pk_col); // Throws
+        do_insert_root_column(table, pk_col, pk_type, pk_name, 0)?; // Throws
+        do_set_primary_key_column(table, pk_col)?; // Throws
         if let Some(repl) = self.repl() {
             repl.add_class_with_primary_key(table.key(), name, pk_type, pk_name, table_type); // Throws
         }
-        table
+        Ok(table)
     }
 
     /// `do_add_table(name, type, do_repl)`. The caller checked that there is no table with this name.
-    fn do_add_table(&self, name: &[u8], table_type: u8, do_repl: bool) -> &Table {
+    fn do_add_table(&self, name: &[u8], table_type: u8, do_repl: bool) -> Result<&Table, Error> {
         self.check_writable(); // Throws
 
         // The first free slot, or a new one. A free slot has the tag for the key.
@@ -278,12 +280,8 @@ impl Group {
         let (ndx, tag) = free.unwrap_or((len, 0));
         let key = (tag as u32) << 16 | ndx as u32;
         if name.len() > L::Group_max_table_name_length {
-            throw_format(
-                Class::InvalidArgument,
-                code::InvalidName,
-                c"Name too long: %1",
-                &[Printable::bytes(name)],
-            );
+            let args = [Printable::bytes(name)];
+            return Err(error_format(Class::InvalidArgument, code::InvalidName, c"Name too long: %1", &args));
         }
 
         let table_ref = create_empty_table(self.slab_alloc().alloc_ref(), key) as i64; // Throws
@@ -304,7 +302,7 @@ impl Group {
 
         let table = self.create_table_accessor(ndx); // Throws
         do_set_table_type(table, table_type); // Throws
-        table
+        Ok(table)
     }
 
     /// `remove_table(key)`. Throws when there is no such table, and when others link to it.

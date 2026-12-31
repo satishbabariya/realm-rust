@@ -220,7 +220,7 @@ impl<'a> CopyReplication<'a> {
     pub(crate) fn add_class(&mut self, name: &[u8], table_type: u8) {
         match self.find_table(name) {
             None => {
-                self.destination().add_table(name, table_type); // Throws
+                self.destination().add_table(name, table_type).or_throw(); // Throws
             }
             Some(existing) if existing.table_type() != table_type => {
                 throw_type_mismatch(c"Incompatible class: %1", &[name])
@@ -240,7 +240,7 @@ impl<'a> CopyReplication<'a> {
         table_type: u8,
     ) {
         let Some(existing) = self.find_table(name) else {
-            self.destination().add_table_with_primary_key(name, pk_type, pk_name, nullable, table_type); // Throws
+            self.destination().add_table_with_primary_key(name, pk_type, pk_name, nullable, table_type).or_throw(); // Throws
             return;
         };
         let pk_col = existing.primary_key_col();
@@ -271,16 +271,16 @@ impl<'a> CopyReplication<'a> {
         if let Some(target) = target {
             let target = self.destination().table_ref_by_name(get_name(target)); // Throws
             let target = target.table(); // Throws
-            add_link_column(table, target, name, collection, data_type::STRING); // Throws
+            add_link_column(table, target, name, collection, data_type::STRING).or_throw(); // Throws
             return;
         }
         let nullable = col_attrs(col_key) & ATTR_NULLABLE != 0;
         let key_type = source.dictionary_key_type(col_key);
-        let new_col_key = add_column(table, data_type, name, nullable, collection, key_type); // Throws
+        let new_col_key = add_column(table, data_type, name, nullable, collection, key_type).or_throw(); // Throws
         if collection.is_none() {
             let index_type = search_index_type(source, col_key);
             if index_type != L::IndexType_None {
-                add_search_index(table, new_col_key, index_type); // Throws
+                add_search_index(table, new_col_key, index_type).or_throw(); // Throws
             }
         }
     }

@@ -48,3 +48,8 @@ fn values_that_do_not_fit_are_errors_without_unwinding() {
 fn a_full_disk_is_an_error_without_unwinding() {
     run_with_abort("bad_saves");
 }
+
+#[test]
+fn changes_of_another_process_are_errors_without_unwinding() {
+    run_with_abort("bad_updates");
+}

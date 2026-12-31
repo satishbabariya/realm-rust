@@ -3,15 +3,15 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::error::OrThrow;
 use super::columns::terminate;
-use super::misc::{text, throw_illegal_operation};
 use super::*;
 use crate::cluster_tree::{FieldValue, Step};
+use crate::error::{Error, OrThrow};
 use crate::error_codes::code::InvalidProperty;
 use crate::index_string::{ClusterColumn, StringIndex};
-use crate::throw::{throw, Class};
+use crate::throw::Class;
 use crate::types::Mixed;
+use super::misc::{text, illegal_operation};
 use std::sync::Arc;
 use core::cell::UnsafeCell;
 
@@ -190,13 +190,13 @@ fn supports_index(col_key: i64, index_type: i32) -> bool {
 }
 
 /// `void Table::do_add_search_index(ColKey, IndexType)`
-pub fn do_add_search_index(t: &Table, col_key: i64, index_type: i32) {
+pub fn do_add_search_index(t: &Table, col_key: i64, index_type: i32) -> Result<(), Error> {
     let col_ndx = col_index(col_key);
     if t.index(col_ndx).is_some() {
-        return;
+        return Ok(());
     }
     if !supports_index(col_key, index_type) {
-        throw_illegal_operation(c"Index not supported for this property: %1", &[text(t.column_name(col_key))]);
+        return Err(illegal_operation(c"Index not supported for this property: %1", &[text(t.column_name(col_key))]));
     }
     let column = t.index_column(col_key, index_type == INDEX_FULLTEXT);
     let index = StringIndex::create(column, t.allocator()); // Throws
@@ -205,12 +205,13 @@ pub fn do_add_search_index(t: &Table, col_key: i64, index_type: i32) {
     t.index_accessors.set(col_ndx, Some(index));
     t.index_refs.set(col_ndx, index_ref as i64); // Throws
     populate_search_index(t, col_key); // Throws
+    Ok(())
 }
 
-/// `throw InvalidColumnKey("primary key cannot have a full text index")`
+/// `InvalidColumnKey("primary key cannot have a full text index")`
 #[cold]
-pub(super) fn throw_fulltext_primary_key() -> ! {
-    throw(Class::InvalidColumnKey, InvalidProperty, b"primary key cannot have a full text index")
+pub(super) fn fulltext_primary_key() -> Error {
+    Error::new(Class::InvalidColumnKey, InvalidProperty, b"primary key cannot have a full text index")
 }
 
 impl Table {
@@ -222,26 +223,30 @@ impl Table {
 }
 
 /// `void Table::add_search_index(ColKey, IndexType)`
-pub fn add_search_index(t: &Table, col_key: i64, index_type: i32) {
-    t.check_column(col_key).or_throw(); // Throws
+pub fn add_search_index(t: &Table, col_key: i64, index_type: i32) -> Result<(), Error> {
+    t.check_column(col_key)?;
     // As it is before the other index is removed, so it can end up with both attributes.
     let attr = t.column_attr(col_key);
     if col_key == t.primary_key_col() && index_type == INDEX_FULLTEXT {
-        throw_fulltext_primary_key();
+        return Err(fulltext_primary_key());
     }
     let (own_attr, other_attr) = match index_type {
-        INDEX_NONE => return remove_search_index(t, col_key), // Throws
+        INDEX_NONE => {
+            remove_search_index(t, col_key); // Throws
+            return Ok(());
+        }
         INDEX_FULLTEXT => (ATTR_FULLTEXT_INDEXED, ATTR_INDEXED),
         _ => (ATTR_INDEXED, ATTR_FULLTEXT_INDEXED),
     };
     if attr & own_attr != 0 {
-        return;
+        return Ok(());
     }
     if attr & other_attr != 0 {
         remove_search_index(t, col_key); // Throws
     }
-    do_add_search_index(t, col_key, index_type); // Throws
+    do_add_search_index(t, col_key, index_type)?; // Throws
     t.set_column_attr(col_key, attr | own_attr); // Throws
+    Ok(())
 }
 
 /// `void Table::remove_search_index(ColKey)`

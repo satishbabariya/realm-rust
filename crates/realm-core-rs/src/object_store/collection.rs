@@ -361,9 +361,9 @@ impl Collection {
         &mut self,
         callback: Callback,
         key_paths: Option<KeyPathArray>,
-    ) -> NotificationToken {
+    ) -> Result<NotificationToken, Error> {
         self.verify_attached();
-        self.realm().verify_notifications_available(true); // Throws
+        self.realm().check_notifications_available()?;
         // Without callbacks the notifier can have missed changes, so there must be a new one.
         let old = self.notifier.take().filter(|handle| handle.notifier().has_callbacks());
         let handle = old.unwrap_or_else(|| {
@@ -372,6 +372,7 @@ impl Collection {
             realm.coordinator().register_notifier(notifier.clone()); // Throws
             NotifierHandle::new(notifier)
         });
-        self.notifier.insert(handle).notifier().add_callback(callback, key_paths) // Throws
+        Ok(self.notifier.insert(handle).notifier().add_callback(callback, key_paths))
+        // Throws
     }
 }

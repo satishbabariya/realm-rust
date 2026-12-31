@@ -203,7 +203,7 @@ pub fn set_nullability(t: &Table, col_key: i64, nullable: bool, throw_on_null: b
         let is_primary_key = col_key == t.primary_key_col();
         attr ^= ATTR_NULLABLE;
         let new_col = generate_col_key(t, column_type, attr);
-        do_insert_root_column(t, new_col, column_type, b"__temporary", t.dictionary_key_type(col_key)); // Throws
+        do_insert_root_column(t, new_col, column_type, b"__temporary", t.dictionary_key_type(col_key)).or_throw(); // Throws
 
         /// Removes the new column if the conversion throws.
         struct RemoveColumn<'a>(&'a Table, i64);
@@ -219,13 +219,14 @@ pub fn set_nullability(t: &Table, col_key: i64, nullable: bool, throw_on_null: b
         if is_primary_key {
             // The values stay the same if the column becomes nullable. If it no longer is, there can be
             // duplicates.
-            do_set_primary_key_column(t, if nullable { new_col } else { COLKEY_NULL }); // Throws
+            do_set_primary_key_column(t, if nullable { new_col } else { COLKEY_NULL }).or_throw();
+            // Throws
         }
         erase_root_column(t, col_key); // Throws
         let spec_ndx = t.colkey2spec_ndx(new_col);
         t.with_spec(|spec| spec.rename_column(spec_ndx, &column_name)); // Throws
         if index_type != INDEX_NONE {
-            do_add_search_index(t, new_col, index_type); // Throws
+            do_add_search_index(t, new_col, index_type).or_throw(); // Throws
         }
         new_col
     }

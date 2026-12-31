@@ -10,18 +10,18 @@
 //! therefore not mirrored: it ends in `REALM_UNREACHABLE()`.
 
 use super::{Stage, Transaction};
-use crate::error::OrThrow;
 use crate::array::LocalArray;
 use crate::db::txn::{db_release_read_lock, ReadLockGuard};
-use crate::db::{throw_wrong_transaction_state, LockType, Printable, ReadLockInfo, VersionId};
+use crate::db::{wrong_transaction_state, LockType, Printable, ReadLockInfo, VersionId};
+use crate::error::Error;
 use crate::group::Group;
 use crate::history::History;
-use crate::obj::throw_illegal_operation;
+use crate::obj::illegal_operation;
 use crate::transact_log::parser::{BlockStream, ChangesetStream};
 use crate::types::NodeRef;
 
 /// Parses a log for an instruction observer.
-pub(crate) type Observer<'f> = &'f mut dyn FnMut(&mut dyn BlockStream<'_>);
+pub(crate) type Observer<'f> = &'f mut dyn FnMut(&mut dyn BlockStream<'_>) -> Result<(), Error>;
 
 impl Transaction {
     /// `internal_advance_read(observer, version_id, history, writable)`: false if the transaction is at that
@@ -38,7 +38,7 @@ impl Transaction {
         version_id: VersionId,
         history: &History,
         writable: bool,
-    ) -> bool {
+    ) -> Result<bool, Error> {
         let db = self.db();
         let new_read_lock = db.grab_read_lock(LockType::Live, version_id); // Throws
         let old_version = self.version();
@@ -48,7 +48,7 @@ impl Transaction {
             // allocator wrappers merely to update write protection.
             self.group().update_allocator_wrappers(writable);
             self.trace(c"Tr %1: Already on version: %2", &[self.log_id(), Printable::uint(old_version)]); // Throws
-            return false;
+            return Ok(false);
         }
         // Releases the new lock if this unwinds before it is taken over.
         let new_read_lock = ReadLockGuard::new(db, new_read_lock);
@@ -56,7 +56,7 @@ impl Transaction {
 
         // Synchronize the reader's view of the file.
         let alloc = self.group().slab_alloc();
-        alloc.update_reader_view(file_size as usize).or_throw();
+        alloc.update_reader_view(file_size as usize)?;
         self.group().update_allocator_wrappers(writable);
         let top = LocalArray::new(alloc.alloc_ref());
         // SAFETY: the new read lock keeps the version, and the allocator has mapped it.
@@ -69,7 +69,7 @@ impl Transaction {
         if let Some(parse) = observer {
             // This has to happen in the context of the originally bound snapshot
             // and while the read transaction is still in a fully functional state.
-            parse(&mut changes()); // Throws
+            parse(&mut changes())?; // Throws
         }
         // SAFETY: the new read lock keeps the version, and the caller has the write lock if this can write.
         unsafe { self.group().advance_transact(top_ref, Some(&mut changes()), writable) }; // Throws
@@ -79,24 +79,25 @@ impl Transaction {
         let versions = [old_version, new_version, top_ref].map(Printable::uint);
         let [old, new, top_ref] = versions;
         self.trace(c"Tr %1: Advance read: %2 -> %3 ref %4", &[self.log_id(), old, new, top_ref]); // Throws
-        true
+        Ok(true)
     }
 
-    /// `advance_read(observer, version_id)`. Throws if this is not a read transaction, or if the version is
+    /// `advance_read(observer, version_id)`. Fails if this is not a read transaction, or if the version is
     /// older than that of the transaction.
-    pub(crate) fn advance_read(&self, observer: Option<Observer<'_>>, version_id: VersionId) {
+    pub(crate) fn advance_read(&self, observer: Option<Observer<'_>>, version_id: VersionId) -> Result<(), Error> {
         if self.stage() != Stage::Reading {
-            throw_wrong_transaction_state(b"Not a read transaction");
+            return Err(wrong_transaction_state(b"Not a read transaction"));
         }
         // It is an error if the new version precedes the currently bound one.
         if version_id.version < self.version() {
-            throw_illegal_operation(b"Requesting an older version when advancing");
+            return Err(illegal_operation(b"Requesting an older version when advancing"));
         }
         // Throws
         let Some(history) = self.history() else {
-            throw_illegal_operation(b"No transaction log when advancing")
+            return Err(illegal_operation(b"No transaction log when advancing"));
         };
         // SAFETY: this is the history of the database.
-        unsafe { self.internal_advance_read(observer, version_id, history, false) }; // Throws
+        unsafe { self.internal_advance_read(observer, version_id, history, false) }?;
+        Ok(())
     }
 }

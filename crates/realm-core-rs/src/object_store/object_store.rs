@@ -103,13 +103,14 @@ fn column_of(table: &Table, property: &Property) -> i64 {
 // ---------------------------------------------------------------------------
 
 /// `create_metadata_tables(group)`
-fn create_metadata_table(group: &Group) {
-    let table = group.get_or_add_table(METADATA_TABLE, TOP_LEVEL); // Throws
+fn create_metadata_table(group: &Group) -> Result<(), Error> {
+    let table = group.get_or_add_table(METADATA_TABLE, TOP_LEVEL)?; // Throws
     if table.public_column_count() == 0 {
-        table_add_column(table, PropertyType::INT.core_type(), VERSION_COLUMN, false, None, KEY_TYPE); // Throws
-        create_object(table, -1, &[]).or_throw(); // Throws
+        table_add_column(table, PropertyType::INT.core_type(), VERSION_COLUMN, false, None, KEY_TYPE)?; // Throws
+        create_object(table, -1, &[])?; // Throws
         write_version(table, NOT_VERSIONED);
     }
+    Ok(())
 }
 
 fn write_version(metadata: &Table, version: u64) {
@@ -118,9 +119,10 @@ fn write_version(metadata: &Table, version: u64) {
 }
 
 /// `set_schema_version(group, version)`
-fn set_schema_version(group: &Group, version: u64) {
-    create_metadata_table(group); // Throws
+fn set_schema_version(group: &Group, version: u64) -> Result<(), Error> {
+    create_metadata_table(group)?; // Throws
     write_version(group.find_table(METADATA_TABLE).expect("it was made above"), version); // Throws
+    Ok(())
 }
 
 /// `get_schema_version(group)`
@@ -338,54 +340,57 @@ pub(super) fn verify_compatible_for_immutable_and_readonly(changes: &[SchemaChan
 // ---------------------------------------------------------------------------
 
 /// `add_column(group, table, property)`
-fn add_column(group: &Group, table: &Table, property: &Property) {
+fn add_column(group: &Group, table: &Table, property: &Property) -> Result<(), Error> {
     if property.is_primary && column_of(table, property) != NULL_COL_KEY {
-        return;
+        return Ok(());
     }
     let (ty, name) = (property.property_type, &property.name);
     if ty.is(PropertyType::OBJECT) {
         let target = table_of(group, &property.object_type);
-        add_link_column(table, target, name, ty.core_collection_type(), KEY_TYPE); // Throws
-        return;
+        add_link_column(table, target, name, ty.core_collection_type(), KEY_TYPE)?; // Throws
+        return Ok(());
     }
-    let column = table_add_column(table, ty.core_type(), name, ty.is_nullable(), ty.core_collection_type(), KEY_TYPE); // Throws
+    let column = table_add_column(table, ty.core_type(), name, ty.is_nullable(), ty.core_collection_type(), KEY_TYPE)?; // Throws
     if property.requires_index() {
-        add_search_index(table, column, IndexType::General as i32); // Throws
+        add_search_index(table, column, IndexType::General as i32)?; // Throws
     } else if property.is_fulltext_indexed {
-        add_search_index(table, column, IndexType::Fulltext as i32); // Throws
+        add_search_index(table, column, IndexType::Fulltext as i32)?; // Throws
     }
+    Ok(())
 }
 
 /// `create_table(group, object_schema)`: without the columns, except for that of the primary key.
-fn create_table(group: &Group, class: &ObjectSchema) {
+fn create_table(group: &Group, class: &ObjectSchema) -> Result<(), Error> {
     let name = table_name(&class.name);
     let name = &name;
     if group.find_table(name).is_some() {
-        return;
+        return Ok(());
     }
     if let Some(key) = class.primary_key_property() {
         let table_type = if class.table_type == EMBEDDED { TOP_LEVEL } else { class.table_type };
         let ty = key.property_type;
-        group.add_table_with_primary_key(name, ty.core_type(), &key.name, ty.is_nullable(), table_type);
+        group.add_table_with_primary_key(name, ty.core_type(), &key.name, ty.is_nullable(), table_type)?;
     } else if class.table_type == EMBEDDED {
-        group.add_table(name, EMBEDDED); // Throws
+        group.add_table(name, EMBEDDED)?; // Throws
     } else {
-        group.get_or_add_table(name, class.table_type); // Throws
+        group.get_or_add_table(name, class.table_type)?; // Throws
     }
+    Ok(())
 }
 
 /// `add_initial_columns(group, object_schema)`
-fn add_initial_columns(group: &Group, class: &ObjectSchema) {
+fn add_initial_columns(group: &Group, class: &ObjectSchema) -> Result<(), Error> {
     let table = table_of(group, &class.name);
-    class.persisted_properties.iter().for_each(|property| add_column(group, table, property)); // Throws
+    class.persisted_properties.iter().try_for_each(|property| add_column(group, table, property))
+    // Throws
 }
 
 /// `make_property_required(group, table, property)`: the values are lost.
-fn make_property_required(group: &Group, table: &Table, property: &Property) {
+fn make_property_required(group: &Group, table: &Table, property: &Property) -> Result<(), Error> {
     let mut property = property.clone();
     property.property_type.0 &= !PropertyType::NULLABLE;
     remove_column(table, property.column_key); // Throws
-    add_column(group, table, &property); // Throws
+    add_column(group, table, &property) // Throws
 }
 
 /// `set_primary_key(table, property)`
@@ -398,7 +403,7 @@ fn create_initial_tables(group: &Group, changes: &[SchemaChange]) -> Result<(), 
     for change in changes {
         let class = change.class;
         match change.kind {
-            ChangeKind::ChangeTableType { new, .. } => set_table_type(table_of(group, &class.name), new, false), // Throws
+            ChangeKind::ChangeTableType { new, .. } => set_table_type(table_of(group, &class.name), new, false)?, // Throws
             ChangeKind::RemoveProperty(property) => remove_column(table_of(group, &class.name), property.column_key), // Throws
             ChangeKind::ChangePrimaryKey(property) => set_primary_key(table_of(group, &class.name), property)?,
             _ => apply_before_migration(group, change)?,
@@ -412,20 +417,20 @@ fn apply_before_migration(group: &Group, change: &SchemaChange) -> Result<(), Er
     let class = change.class;
     let table = || table_of(group, &class.name);
     match change.kind {
-        ChangeKind::AddTable => create_table(group, class),
-        ChangeKind::AddInitialProperties => add_initial_columns(group, class),
-        ChangeKind::AddProperty(property) => add_column(group, table(), property),
+        ChangeKind::AddTable => create_table(group, class)?,
+        ChangeKind::AddInitialProperties => add_initial_columns(group, class)?,
+        ChangeKind::AddProperty(property) => add_column(group, table(), property)?,
         ChangeKind::MakePropertyNullable(property) => {
             set_nullability(table(), property.column_key, true, false);
         }
-        ChangeKind::MakePropertyRequired(property) => make_property_required(group, table(), property),
+        ChangeKind::MakePropertyRequired(property) => make_property_required(group, table(), property)?,
         // The new one is set after the migration.
         ChangeKind::ChangePrimaryKey(_) => set_primary_key_column(table(), NULL_COL_KEY)?,
-        ChangeKind::AddIndex(property, ty) => add_search_index(table(), column_of(table(), property), ty as i32),
+        ChangeKind::AddIndex(property, ty) => add_search_index(table(), column_of(table(), property), ty as i32)?,
         ChangeKind::RemoveIndex(property) => remove_search_index(table(), column_of(table(), property)),
         ChangeKind::ChangePropertyType { old, new } => {
             remove_column(table(), old.column_key);
-            add_column(group, table(), new);
+            add_column(group, table(), new)?;
         }
         ChangeKind::RemoveTable | ChangeKind::ChangeTableType { .. } | ChangeKind::RemoveProperty(_) => {}
     }
@@ -433,18 +438,19 @@ fn apply_before_migration(group: &Group, change: &SchemaChange) -> Result<(), Er
 }
 
 /// `apply_additive_changes(group, changes, true)`
-fn apply_additive_changes(group: &Group, changes: &[SchemaChange]) {
+fn apply_additive_changes(group: &Group, changes: &[SchemaChange]) -> Result<(), Error> {
     for change in changes {
         let table = || table_of(group, &change.class.name);
         match change.kind {
-            ChangeKind::AddTable => create_table(group, change.class),
-            ChangeKind::AddInitialProperties => add_initial_columns(group, change.class),
-            ChangeKind::AddProperty(property) => add_column(group, table(), property),
-            ChangeKind::AddIndex(property, ty) => add_search_index(table(), column_of(table(), property), ty as i32),
+            ChangeKind::AddTable => create_table(group, change.class)?,
+            ChangeKind::AddInitialProperties => add_initial_columns(group, change.class)?,
+            ChangeKind::AddProperty(property) => add_column(group, table(), property)?,
+            ChangeKind::AddIndex(property, ty) => add_search_index(table(), column_of(table(), property), ty as i32)?,
             ChangeKind::RemoveIndex(property) => remove_search_index(table(), property.column_key),
             _ => {}
         }
     }
+    Ok(())
 }
 
 /// `apply_non_migration_changes(group, changes)`: fails after it has made all others if a change needs a migration.
@@ -453,9 +459,9 @@ fn apply_non_migration_changes(group: &Group, changes: &[SchemaChange]) -> Resul
     for change in changes {
         let table = || table_of(group, &change.class.name);
         match change.kind {
-            ChangeKind::AddTable => create_table(group, change.class),
-            ChangeKind::AddInitialProperties => add_initial_columns(group, change.class),
-            ChangeKind::AddIndex(property, ty) => add_search_index(table(), property.column_key, ty as i32),
+            ChangeKind::AddTable => create_table(group, change.class)?,
+            ChangeKind::AddInitialProperties => add_initial_columns(group, change.class)?,
+            ChangeKind::AddIndex(property, ty) => add_search_index(table(), property.column_key, ty as i32)?,
             ChangeKind::RemoveIndex(property) => remove_search_index(table(), property.column_key),
             _ => explain(change, &mut errors),
         }
@@ -486,11 +492,11 @@ fn apply_post_migration_changes(
                 remove_column(table(), property.column_key);
             }
             ChangeKind::ChangePrimaryKey(property) => set_primary_key(table(), property)?,
-            ChangeKind::AddTable => create_table(group, class),
-            ChangeKind::AddInitialProperties if initial_schema.is_some() => add_initial_columns(group, class),
-            ChangeKind::AddIndex(property, ty) => add_search_index(table(), property.column_key, ty as i32),
+            ChangeKind::AddTable => create_table(group, class)?,
+            ChangeKind::AddInitialProperties if initial_schema.is_some() => add_initial_columns(group, class)?,
+            ChangeKind::AddIndex(property, ty) => add_search_index(table(), property.column_key, ty as i32)?,
             ChangeKind::RemoveIndex(property) => remove_search_index(table(), property.column_key),
-            ChangeKind::ChangeTableType { new, .. } => set_table_type(table(), new, handle_backlinks),
+            ChangeKind::ChangeTableType { new, .. } => set_table_type(table(), new, handle_backlinks)?,
             ChangeKind::ChangePropertyType { new, .. } if new.is_primary => set_primary_key(table(), Some(new))?,
             _ => {}
         }
@@ -559,11 +565,11 @@ pub(super) fn apply_schema_changes(
     let timer = MigrationTimer { logger, start, changes: changes.len() };
 
     let group = transaction.group();
-    create_metadata_table(group); // Throws
+    create_metadata_table(group)?; // Throws
 
     if mode == MODE_ADDITIVE_DISCOVERED || mode == MODE_ADDITIVE_EXPLICIT {
-        apply_additive_changes(group, changes); // Throws
-        set_schema_version(group, to_version); // Throws
+        apply_additive_changes(group, changes)?; // Throws
+        set_schema_version(group, to_version)?; // Throws
         set_schema_keys(group, target);
         return Ok(());
     }
@@ -572,7 +578,7 @@ pub(super) fn apply_schema_changes(
         if mode != MODE_READ_ONLY {
             create_initial_tables(group, changes)?;
         }
-        set_schema_version(group, to_version); // Throws
+        set_schema_version(group, to_version)?; // Throws
         set_schema_keys(group, target);
         return Ok(());
     }
@@ -592,7 +598,7 @@ pub(super) fn apply_schema_changes(
         verify_no_changes_required(&schema_from_group(group).compare(target, false, false))?;
         group.validate_primary_columns()?;
         set_schema_keys(group, target);
-        set_schema_version(group, to_version); // Throws
+        set_schema_version(group, to_version)?; // Throws
         return Ok(());
     }
 
@@ -616,7 +622,7 @@ pub(super) fn apply_schema_changes(
     } else {
         apply_post_migration_changes(group, changes, None, handle_backlinks)?;
     }
-    set_schema_version(group, to_version); // Throws
+    set_schema_version(group, to_version)?; // Throws
     set_schema_keys(group, target);
     Ok(())
 }
