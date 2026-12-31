@@ -5,6 +5,9 @@
 //! `SharedPart* m_shared_part`, where `SharedPart` is a process-shared
 //! `CondVar` living in the lock file. Every named-pipe path of the source is
 //! compiled out; what is left is a thin layer over `CondVar` (thread.rs).
+//!
+//! The port only notifies, for processes with the C++ code. It never waits for one (see
+//! `SharedInfo::wait_for_next_turn`).
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -12,7 +15,6 @@
 use core::cell::{Cell, UnsafeCell};
 
 use crate::abi::layout as L;
-use crate::mutex::InterprocessLocked;
 use crate::thread::{condvar_destroy_failed, condvar_init_failed};
 
 
@@ -41,39 +43,6 @@ impl SharedCondVar {
         let error = unsafe { libc::pthread_cond_destroy(self.0.get()) };
         if error != 0 {
             condvar_destroy_failed(error);
-        }
-    }
-}
-
-/// A `timespec`: a time of the real-time clock.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Timespec {
-    pub(crate) seconds: i64,
-    pub(crate) nanoseconds: i64,
-}
-
-impl Timespec {
-    /// The time now, in microseconds.
-    pub(crate) fn now() -> Self {
-        let mut time = libc::timeval { tv_sec: 0, tv_usec: 0 };
-        // SAFETY: `time` is writable, and the zone may be null.
-        unsafe { libc::gettimeofday(&mut time, core::ptr::null_mut()) };
-        Timespec { seconds: time.tv_sec.into(), nanoseconds: i64::from(time.tv_usec) * 1000 }
-    }
-
-    fn as_timespec(&self) -> libc::timespec {
-        // The values are those of a `timespec` of this system.
-        libc::timespec { tv_sec: self.seconds as libc::time_t, tv_nsec: self.nanoseconds as _ }
-    }
-
-    /// This many nanoseconds, less than a second, later.
-    pub(crate) fn add_nanoseconds(self, nanoseconds: i64) -> Self {
-        let nanoseconds = self.nanoseconds + nanoseconds;
-        if nanoseconds >= 1_000_000_000 {
-            Timespec { seconds: self.seconds + 1, nanoseconds: nanoseconds - 1_000_000_000 }
-        } else {
-            Timespec { nanoseconds, ..self }
         }
     }
 }
@@ -117,27 +86,6 @@ impl InterprocessCondVar {
     pub(crate) fn notify_all(&self) {
         // SAFETY: `set_shared_part` got an initialized condition variable.
         unsafe { libc::pthread_cond_broadcast(self.shared_part()) };
-    }
-
-    /// `wait(mutex, deadline)`: unlocks the mutex while this thread waits. It can return without a
-    /// notification.
-    pub(crate) fn wait(&self, lock: &InterprocessLocked<'_>, deadline: Option<&Timespec>) {
-        let condition = self.shared_part();
-        let mutex = lock.shared_part().as_ptr();
-        let deadline = deadline.map(Timespec::as_timespec);
-        // SAFETY: both are initialized, and this thread has the lock. That is still so after an error.
-        unsafe {
-            let error = match deadline {
-                None => libc::pthread_cond_wait(condition, mutex.cast()),
-                Some(deadline) => libc::pthread_cond_timedwait(condition, mutex.cast(), &deadline),
-            };
-            if error == 0 || (error == libc::ETIMEDOUT && deadline.is_some()) {
-                return;
-            }
-            crate::thread::condvar_handle_wait_error(condition.cast(), error); // Throws
-            // The last owner of the mutex died.
-            crate::thread::robust_mutex_mark_as_consistent(mutex);
-        }
     }
 }
 

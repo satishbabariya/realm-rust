@@ -35,6 +35,7 @@ use crate::throw::{Class, format, throw_runtime_error};
 use core::cell::{Cell, OnceCell, UnsafeCell};
 use core::mem::{size_of, ManuallyDrop};
 use core::ptr::null_mut;
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::error::{Error, noexcept};
@@ -75,6 +76,11 @@ const STALE_IV: u8 = 2;
 const WRITABLE: u8 = 4;
 /// Changed, and not written to the file yet.
 const DIRTY: u8 = 8;
+/// Read from the file while another mapping had changes that were not in the file yet. So some of them are missing here. That is
+/// good enough for a transaction that reads an older version, but not for those after the commit.
+///
+/// C++ does not know this, and keeps the page as up to date after the commit.
+const INCOMPLETE: u8 = 16;
 
 extern "C" {
     fn EVP_CIPHER_CTX_new() -> *mut u8;
@@ -136,6 +142,7 @@ fn iv_table_size(data_size: i64) -> usize {
 
 type Hmac = [u8; 28];
 type Page = [u8; PAGE];
+type PageWords = [AtomicU64; PAGE / 8];
 /// The bytes of a cipher key and a HMAC key.
 type Key = [u8; 64];
 
@@ -161,20 +168,23 @@ const NO_IV: IvTable =
     IvTable { current: Iv { counter: 0, hmac: [0; 28] }, previous: Iv { counter: 0, hmac: [0; 28] } };
 
 /// The bytes of a page. They are written through raw pointers, so they live in a cell.
-struct PageBuffer(Box<UnsafeCell<Page>>);
+struct PageBuffer(Box<AlignedPage>);
+
+#[repr(align(8))]
+struct AlignedPage(UnsafeCell<Page>);
 
 impl PageBuffer {
     fn new() -> Self {
-        PageBuffer(Box::new(UnsafeCell::new([0; PAGE])))
+        PageBuffer(Box::new(AlignedPage(UnsafeCell::new([0; PAGE]))))
     }
 
     fn as_ptr(&self) -> *mut u8 {
-        self.0.get().cast()
+        self.0 .0.get().cast()
     }
 
     fn bytes(&self) -> &Page {
         // SAFETY: nothing writes the page while this borrows it: the writes go through `&mut AESCryptor`.
-        unsafe { &*self.0.get() }
+        unsafe { &*self.0 .0.get() }
     }
 }
 
@@ -188,6 +198,8 @@ pub struct AESCryptor {
     iv_buffer_cache: Vec<IvTable>,
     /// For each block of IVs whether `iv_buffer` has it.
     iv_blocks_read: Vec<bool>,
+    /// The pages for which the file had the IV of a write that did not happen until then. There are few.
+    interrupted: Vec<usize>,
     /// The encrypted page.
     rw_buffer: PageBuffer,
     dst_buffer: PageBuffer,
@@ -214,6 +226,17 @@ fn constant_time_equals(a: &Hmac, b: &Hmac) -> bool {
     a.iter().zip(b).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
 }
 
+/// `memcpy_if_changed(dst, src, size)`: copies the words that differ. Other threads can read nodes in the same page at this time.
+/// Those do not change, and nodes start at a multiple of 8, so this does not write to them. C++ copies all bytes.
+fn copy_changes(dst: &[AtomicU64], src: &[AtomicU64]) {
+    for (dst, src) in dst.iter().zip(src) {
+        let word = src.load(Ordering::Relaxed);
+        if dst.load(Ordering::Relaxed) != word {
+            dst.store(word, Ordering::Relaxed);
+        }
+    }
+}
+
 impl AESCryptor {
     fn new(key: &Key) -> Self {
         let rw_buffer = PageBuffer::new(); // Throws
@@ -229,6 +252,7 @@ impl AESCryptor {
             iv_buffer: Vec::new(),
             iv_buffer_cache: Vec::new(),
             iv_blocks_read: Vec::new(),
+            interrupted: Vec::new(),
             rw_buffer,
             dst_buffer,
         }
@@ -288,91 +312,104 @@ impl AESCryptor {
         core::mem::replace(&mut self.iv_buffer_cache.as_mut_slice()[page_ndx], table) != table
     }
 
-    /// Reads and decrypts a page. If there is another writer, this tries again until the result is
-    /// good or the data in the file stops changing, for at most 5 seconds.
+    /// Reads and decrypts a page. If that fails, another process may have written the page after this one read its IV, or be
+    /// about to write it. So this tries again until the result is good, or until the IVs and the page are the same several times
+    /// and nothing was written, for at most 5 seconds.
+    ///
+    /// C++ does not read the IV again if no page was written for some time, and it gives up after 20 changes. Both happen when
+    /// several processes write a lot.
     ///
     /// # Safety
     /// `dst` must be writable for a page.
     unsafe fn read(&mut self, fd: i32, pos: i64, dst: *mut u8, observer: Option<&WriteMonitor>) -> ReadResult {
-        let no_concurrent_writer_seen = || observer.is_none_or(WriteMonitor::no_concurrent_writer_seen); // Throws
-        if no_concurrent_writer_seen() {
-            // SAFETY: same contract.
-            return unsafe { self.attempt_read(fd, pos, dst, false).0 }; // Throws
+        const IDENTICAL_READS: usize = 6;
+        // SAFETY: same contract.
+        if let (ReadResult::Success, _) = unsafe { self.attempt_read(fd, pos, dst, false) } {
+            return ReadResult::Success;
         }
 
         let now = crate::db::monotonic_nanos;
         let start = now();
         let mut retry_count = 0usize;
-        let mut last = NO_IV.current;
-        let mut num_identical_reads = 1usize;
-        let mut result = ReadResult::Success;
-        while retry_count <= 5 || (retry_count.wrapping_sub(num_identical_reads) > 1 && retry_count < 20) {
-            let current;
+        let mut last = None;
+        let mut num_identical_reads = 0usize;
+        loop {
             // SAFETY: same contract.
-            (result, current) = unsafe { self.attempt_read(fd, pos, dst, retry_count != 0) }; // Throws
-            if let ReadResult::Success | ReadResult::Eof | ReadResult::Uninitialized = result {
+            let (result, page_hmac) = unsafe { self.attempt_read(fd, pos, dst, true) }; // Throws
+            if let ReadResult::Success = result {
                 return result;
             }
+            let current = Some((self.iv_buffer.as_slice()[page_index(pos)], page_hmac));
+            num_identical_reads = if last == current { num_identical_reads + 1 } else { 1 };
+            last = current;
+            retry_count += 1;
 
+            let nothing_was_written = observer.is_none_or(WriteMonitor::no_concurrent_writer_seen); // Throws
+            let is_final = matches!(result, ReadResult::Eof | ReadResult::Uninitialized)
+                || (nothing_was_written && num_identical_reads >= IDENTICAL_READS);
+            if is_final {
+                // What is in memory is not what the file has, whatever happens to the file.
+                self.iv_buffer_cache.as_mut_slice()[page_index(pos)] = NO_IV;
+                return result;
+            }
             let elapsed = now().wrapping_sub(start);
-            if retry_count > 0 && elapsed > 5_000_000_000 {
+            if elapsed > 5_000_000_000 {
                 let values = [Printable::int(elapsed / 1_000_000_000), Printable::uint(retry_count as u64)];
                 let fmt = c"unable to decrypt after %1 seconds (retry_count=%2)";
                 throw_decryption_failed(&format(fmt, &values)) // Throws
             }
-
-            if retry_count != 0 {
-                if last == current {
-                    num_identical_reads += 1;
-                }
-                std::thread::yield_now();
-            }
-            last = current;
-            retry_count += 1;
-
-            if no_concurrent_writer_seen() {
-                break;
-            }
+            std::thread::yield_now();
         }
-        result
     }
 
-    /// Reads and decrypts a page. Also returns the counter and the HMAC of what was read.
+    /// Reads and decrypts a page. Also returns the HMAC of what was read.
     ///
     /// # Safety
     /// `dst` must be writable for a page.
-    unsafe fn attempt_read(&mut self, fd: i32, pos: i64, dst: *mut u8, refetch: bool) -> (ReadResult, Iv) {
+    unsafe fn attempt_read(&mut self, fd: i32, pos: i64, dst: *mut u8, refetch: bool) -> (ReadResult, Hmac) {
         let table = *self.get_iv_table(fd, pos, refetch);
-        let mut read = Iv { counter: table.current.counter, hmac: [0; 28] };
-        if read.counter == 0 {
-            return (ReadResult::Uninitialized, read);
+        if table.current.counter == 0 {
+            return (ReadResult::Uninitialized, [0; 28]);
         }
         if self.read_page(fd, pos) < PAGE {
-            return (ReadResult::Eof, read);
+            return (ReadResult::Eof, [0; 28]);
         }
 
-        read.hmac = self.calculate_hmac();
+        let page_hmac = self.calculate_hmac();
         let mut counter = table.current.counter;
-        if !constant_time_equals(&read.hmac, &table.current.hmac) {
+        if !constant_time_equals(&page_hmac, &table.current.hmac) {
+            let ndx = page_index(pos);
             if table.previous.counter == 0 {
-                return (ReadResult::InterruptedFirstWrite, read);
+                self.note_interrupted(ndx);
+                return (ReadResult::InterruptedFirstWrite, page_hmac);
             }
-            if !constant_time_equals(&read.hmac, &table.previous.hmac) {
+            if !constant_time_equals(&page_hmac, &table.previous.hmac) {
                 let is_zero = self.rw_buffer.bytes().iter().all(|&byte| byte == 0);
-                return (if is_zero { ReadResult::StaleHmac } else { ReadResult::Failed }, read);
+                return (if is_zero { ReadResult::StaleHmac } else { ReadResult::Failed }, page_hmac);
             }
-            // The write with the current IV never happened.
-            self.iv_buffer.as_mut_slice()[page_index(pos)].current = table.previous;
+            // The write with the current IV never happened, or it has not happened yet. In that case the page changes without
+            // another change of the IVs. So the cache must differ from what is in the file, or `refresh_iv` would say that
+            // the page is still up to date, as it does in C++.
+            self.iv_buffer.as_mut_slice()[ndx].current = table.previous;
+            self.iv_buffer_cache.as_mut_slice()[ndx] = self.iv_buffer.as_slice()[ndx];
             counter = table.previous.counter;
+            self.note_interrupted(ndx);
         }
 
         // `dst` only changes if this succeeds.
         // SAFETY: the buffers and `dst` have the size of a page.
         unsafe {
             self.crypt(MODE_DECRYPT, pos, self.dst_buffer.as_ptr(), self.rw_buffer.as_ptr(), counter);
-            dst.copy_from_nonoverlapping(self.dst_buffer.as_ptr(), PAGE);
+            let [dst, src] = [dst, self.dst_buffer.as_ptr()].map(|page| &*page.cast::<PageWords>());
+            copy_changes(dst, src);
         }
-        (ReadResult::Success, read)
+        (ReadResult::Success, page_hmac)
+    }
+
+    fn note_interrupted(&mut self, page_ndx: usize) {
+        if !self.interrupted.contains(&page_ndx) {
+            self.interrupted.push(page_ndx);
+        }
     }
 
     /// Reads an encrypted page into `rw_buffer`. Returns the number of bytes.
@@ -386,7 +423,16 @@ impl AESCryptor {
     /// # Safety
     /// `src` must be readable for a page.
     unsafe fn write(&mut self, fd: i32, pos: i64, src: *const u8, marker: Option<&WriteMonitor>) {
+        let ndx = page_index(pos);
         let mut table = *self.get_iv_table(fd, pos, false);
+        // A page can always be read, as it has the current or the previous IV. If a process was killed after it wrote the IV, the
+        // page has the previous one, which must stay then. C++ replaces it, so that a second crash destroys the page.
+        if let Some(n) = self.interrupted.iter().position(|&page| page == ndx) {
+            self.interrupted.swap_remove(n);
+            if self.read_page(fd, pos) < PAGE || !constant_time_equals(&self.calculate_hmac(), &table.current.hmac) {
+                table.current = table.previous;
+            }
+        }
         table.previous = table.current;
         loop {
             // 0 is for pages that were never written.
@@ -398,7 +444,6 @@ impl AESCryptor {
                 break;
             }
         }
-        let ndx = page_index(pos);
         self.iv_buffer.as_mut_slice()[ndx] = table;
 
         if let Some(marker) = marker {
@@ -668,21 +713,23 @@ impl EncryptedFileMapping {
     fn copy_page_to(&self, page: usize, other: &EncryptedFileMapping, other_page: usize, offset: usize, size: usize) {
         assert!(page < self.page_state.len() && other_page < other.page_state.len());
         assert!(offset + size <= PAGE);
-        // SAFETY: the mappings have the pages, and no two mappings have the same memory.
+        // Whole words, as a node starts at a multiple of 8.
+        let words = offset / 8..(offset + size).div_ceil(8);
+        // SAFETY: the mappings have the pages, which start at a multiple of 8. Others only read what does not change.
         unsafe {
-            let to = other.page_addr(other_page).add(offset);
-            to.copy_from_nonoverlapping(self.page_addr(page).add(offset), size);
+            let [from, to] = [self.page_addr(page), other.page_addr(other_page)].map(|page| &*page.cast::<PageWords>());
+            copy_changes(&to[words.clone()], &from[words]);
         }
     }
 
     /// Copies a page from another mapping that has it, if there is one. Returns whether it did.
     fn copy_up_to_date_page(&self, access: &Access, page: usize) -> bool {
         for (other, other_page) in self.others_with(access, page) {
-            if other.has_state(other_page, WRITABLE) || !other.has_state(other_page, UP_TO_DATE) {
+            if other.has_state(other_page, WRITABLE | INCOMPLETE) || !other.has_state(other_page, UP_TO_DATE) {
                 continue;
             }
             other.copy_page_to(other_page, self, page, 0, PAGE);
-            self.change_state(page, STALE_IV, UP_TO_DATE);
+            self.change_state(page, STALE_IV | INCOMPLETE, UP_TO_DATE);
             return true;
         }
         false
@@ -725,6 +772,11 @@ impl EncryptedFileMapping {
             return;
         }
 
+        // The cache of the IVs gets those of this page now. The other mappings can have an older page, for which a comparison
+        // with the cache says nothing then. C++ forgets this, and later takes the older page for the current one.
+        for (other, other_page) in self.others_with(access, page) {
+            other.change_state(other_page, STALE_IV, 0);
+        }
         let fd = access.file.fd;
         assert!(page < self.page_state.len());
         // SAFETY: this has the page.
@@ -746,7 +798,8 @@ impl EncryptedFileMapping {
         if !problem.is_empty() && !to_modify {
             self.throw_decryption_error(page, problem);
         }
-        self.change_state(page, 0, UP_TO_DATE);
+        let has_other_changes = self.others_with(access, page).any(|(other, other_page)| other.has_state(other_page, DIRTY));
+        self.change_state(page, INCOMPLETE, UP_TO_DATE | if has_other_changes { INCOMPLETE } else { 0 });
     }
 
     /// Up-to-date pages have to be compared with the file, unless they are being written.
@@ -765,7 +818,7 @@ impl EncryptedFileMapping {
                 self.copy_page_to(page, other, other_page, offset, size);
             } else if other.has_state(other_page, STALE_IV) {
                 self.copy_page_to(page, other, other_page, 0, PAGE);
-                other.change_state(other_page, STALE_IV, UP_TO_DATE);
+                other.change_state(other_page, STALE_IV | INCOMPLETE, UP_TO_DATE);
             }
         }
         self.change_state(page, WRITABLE, DIRTY);
@@ -779,6 +832,11 @@ impl EncryptedFileMapping {
                 // SAFETY: this has the page.
                 noexcept(|| unsafe { access.cryptor.write(access.file.fd, self.page_pos(page), src, marker) });
                 self.change_state(page, DIRTY, 0);
+                for (other, other_page) in self.others_with(access, page) {
+                    if other.has_state(other_page, INCOMPLETE) {
+                        other.change_state(other_page, UP_TO_DATE | STALE_IV | INCOMPLETE, 0);
+                    }
+                }
             }
         }
     }

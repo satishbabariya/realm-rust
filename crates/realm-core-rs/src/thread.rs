@@ -114,13 +114,39 @@ pub(crate) fn mutex_lock_failed(err: c_int) -> ! {
 
 // --- RobustMutex (privately derives from Mutex; m_impl at 0) ----------------
 
+/// The time in 100 ms, on the clock of `pthread_mutex_timedlock`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn in_100_ms() -> libc::timespec {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: the time is a local.
+    unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &raw mut time) };
+    let nanoseconds = time.tv_nsec as i64 + 100_000_000;
+    time.tv_sec += (nanoseconds / 1_000_000_000) as libc::time_t;
+    time.tv_nsec = (nanoseconds % 1_000_000_000) as _;
+    time
+}
+
 /// `bool RobustMutex::low_level_lock()`: false if the last owner died.
+///
+/// C++ uses `pthread_mutex_lock`, but this looks at the mutex again from time to time. `unlock` wakes only one of the threads that
+/// wait. If that is killed before it has the lock, and another thread took the lock in the meantime, that one does not know that
+/// there are more. So they would sleep forever, also if nobody has the lock.
 ///
 /// # Safety
 /// `this` must be an initialized mutex.
 pub unsafe fn robust_mutex_low_level_lock(this: *mut u8) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let result = loop {
+        // SAFETY: same contract.
+        let result = unsafe { libc::pthread_mutex_timedlock(this.cast(), &in_100_ms()) };
+        if result != libc::ETIMEDOUT {
+            break result;
+        }
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     // SAFETY: same contract.
-    match unsafe { libc::pthread_mutex_lock(this.cast()) } {
+    let result = unsafe { libc::pthread_mutex_lock(this.cast()) };
+    match result {
         0 => true,
         libc::EOWNERDEAD => false,
         libc::ENOTRECOVERABLE => throw_not_recoverable(),
@@ -144,8 +170,8 @@ pub unsafe fn robust_mutex_try_low_level_lock(this: *mut u8) -> c_int {
     }
 }
 
-/// `bool RobustMutex::is_valid() noexcept`. Mirrors the upstream FIXME: an
-/// `EOWNERDEAD` trylock is left locked.
+/// `bool RobustMutex::is_valid() noexcept`. If the last owner died, C++ keeps the lock here, and then waits forever for itself
+/// when it locks the mutex.
 ///
 /// # Safety
 /// `this` must be readable and writable for a mutex.
@@ -153,7 +179,10 @@ pub unsafe fn robust_mutex_is_valid(this: *mut u8) -> bool {
     // SAFETY: same contract. The lock is ours when it is released.
     unsafe {
         let r = libc::pthread_mutex_trylock(this.cast());
-        if r == 0 {
+        if r == libc::EOWNERDEAD {
+            libc::pthread_mutex_consistent(this.cast());
+        }
+        if r == 0 || r == libc::EOWNERDEAD {
             libc::pthread_mutex_unlock(this.cast());
         }
         r != libc::EINVAL
@@ -217,23 +246,5 @@ pub fn condvar_destroy_failed(err: c_int) -> ! {
     match err {
         libc::EBUSY => terminate(c"Destruction of condition variable in use", 316),
         _ => terminate(c"pthread_cond_destroy() failed", 317),
-    }
-}
-
-/// `void CondVar::handle_wait_error(int)`: a dead owner is not an error here
-/// (the caller runs the recovery), an unrecoverable mutex throws, the rest
-/// terminate.
-pub fn condvar_handle_wait_error(_this: *mut u8, err: c_int) {
-    match err {
-        libc::ENOTRECOVERABLE => throw_not_recoverable(),
-        libc::EOWNERDEAD => {}
-        libc::EINVAL => {
-            terminate(c"pthread_cond_wait()/pthread_cond_timedwait() failed: Invalid argument provided", 294)
-        }
-        // Upstream's two literals concatenate without a space.
-        libc::EPERM => {
-            terminate(c"pthread_cond_wait()/pthread_cond_timedwait() failed:Mutex not owned by calling thread", 296)
-        }
-        _ => terminate(c"pthread_cond_wait()/pthread_cond_timedwait() failed", 299),
     }
 }

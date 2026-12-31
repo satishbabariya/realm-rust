@@ -77,7 +77,7 @@ else
   N :=
 endif
 
-.PHONY: layout-check compare-check api-check speed help doctor oracle hybrid harness traces determinism-check diff-test \
+.PHONY: layout-check compare-check api-check crash-check speed help doctor oracle hybrid harness traces determinism-check diff-test \
         format-compat verify corpus shim-report clean clean-out rust fault-check
 
 help:
@@ -91,6 +91,7 @@ help:
 	@echo "  make format-compat      both stacks open every legacy realm in migration/corpus/"
 	@echo "  make fault-check        prove the gate can FAIL (build a deliberately wrong stack)"
 	@echo "  make api-check          random C API operations; each stack reads the files of the other"
+	@echo "  make crash-check        crashes at each step of a commit, and many processes with one file"
 	@echo "  make verify             everything above, in order"
 	@echo
 	@echo "  make corpus             seed migration/corpus/ from upstream test fixtures"
@@ -420,9 +421,10 @@ API_PORT_ONLY := repairs
 API_SEEDS ?= 200
 
 # $(call api_link,<name of the probe>,<build directory>,<libraries that come first>)
-define api_link
+api_link = $(call probe_link,c_api/$(1),$(2),$(3))
+define probe_link
 $(CXX) -I$(UPSTREAM)/src -I$(2)/realm-core/src -std=c++20 -O1 -Wall -Wextra \
-  $(MIGRATION)/checks/c_api/$(1)_probe.cpp \
+  $(MIGRATION)/checks/$(1)_probe.cpp \
   -Wl,--start-group $(3) $(2)/realm-core/src/realm/object-store/c_api/librealm-ffi-static.a \
   $(2)/realm-core/src/realm/object-store/librealm-object-store.a \
   $(2)/realm-core/src/realm/parser/librealm-parser.a \
@@ -438,6 +440,25 @@ api-check: oracle hybrid diff-test
 	@python3 $(MIGRATION)/checks/c_api/api_check.py --seeds $(API_SEEDS) --no-aslr "$(NOASLR)" \
 	  --compare $(HARNESS)/compare_realm.py $(BUILD)/api $(OUT) $(API_PROBES) --port-only $(API_PORT_ONLY)
 
+# ---------------------------------------------------------------------------
+# crash-check — what is in the file after a crash, and with many processes at once.
+#
+# `powercut_probe` has its own `msync`, `fsync` and so on. At each of these calls it makes the files that would be there
+# if the process ended or the power failed at that moment, and opens them. Each must have the content of before the commit or
+# of after it. It also lets these calls fail, as with a full disk. Both stacks must do the same.
+#
+# In `crowd_probe`, some processes with some threads each write to one file, read it, and wait for changes. Some are killed.
+# See `crash_check.py` for what C++ cannot do.
+# ---------------------------------------------------------------------------
+CRASH_PROBES := powercut crowd
+CRASH_SEEDS ?= 10
+
+crash-check: oracle hybrid
+	@mkdir -p $(BUILD)/api
+	@$(foreach p,$(CRASH_PROBES),$(call probe_link,crash/$(p),$(ORACLE_DIR),) -o $(BUILD)/api/$(p)-oracle && \
+	  $(call probe_link,crash/$(p),$(HYBRID_DIR),$(RUST_LIB)) -Wl,-Map=$(BUILD)/api/$(p)-hybrid.map -o $(BUILD)/api/$(p)-hybrid &&) true
+	@python3 $(MIGRATION)/checks/crash/crash_check.py --seeds $(CRASH_SEEDS) --no-aslr "$(NOASLR)" $(BUILD)/api
+
 # How long common operations take in both stacks. Nothing depends on this: the times are those of this machine.
 SPEED_OBJECTS ?= 100000
 speed: oracle hybrid
@@ -446,7 +467,7 @@ speed: oracle hybrid
 	@$(call api_link,speed,$(HYBRID_DIR),$(RUST_LIB)) -Wl,-Map=$(BUILD)/api/speed-hybrid.map -o $(BUILD)/api/speed-hybrid
 	@python3 $(MIGRATION)/checks/c_api/speed.py $(BUILD)/api --objects $(SPEED_OBJECTS)
 
-verify: doctor oracle layout-check hybrid determinism-check compare-check diff-test api-check format-compat fault-check
+verify: doctor oracle layout-check hybrid determinism-check compare-check diff-test api-check crash-check format-compat fault-check
 	@echo
 	@echo "$(G)VERIFY PASSED$(N) — oracle deterministic, hybrid byte-identical, corpus agrees."
 
