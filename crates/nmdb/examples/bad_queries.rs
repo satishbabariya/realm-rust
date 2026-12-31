@@ -2,7 +2,7 @@
 //!
 //! `tests/abort.rs` runs this built with `panic = "abort"`: there, an error that unwinds ends the program.
 
-use realm::{Class, Config, Error, Property, Realm, Type, Value};
+use nmdb::{Class, Config, Error, Property, Realm, Type, Value};
 
 /// Queries with a mistake, and a part of the message.
 const QUERIES: &[(&str, &str)] = &[

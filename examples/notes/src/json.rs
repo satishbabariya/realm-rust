@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use realm::View;
+use nmdb::View;
 
 use crate::store::{self, Filter, Note, Summary};
 

@@ -64,7 +64,7 @@ jobs:
         run: cargo test --release
 
       - name: Tests of the Rust API
-        run: cargo test --release -p realm
+        run: cargo test --release -p nmdb
 
       - name: Tests of the example
         run: cargo test --release -p notes

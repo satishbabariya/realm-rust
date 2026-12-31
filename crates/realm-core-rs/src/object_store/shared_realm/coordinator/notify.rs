@@ -215,6 +215,13 @@ impl RealmCoordinator {
         state.new.push(notifier);
     }
 
+    /// Waits until the worker thread does not run notifiers, and gives up what those that are not used any more still hold. Without
+    /// this, their transactions can last a moment longer than their owner.
+    pub(crate) fn settle_notifiers(&self) {
+        let _running = lock(&self.shared.notifiers.running);
+        self.shared.notifiers.clean_up_dead_notifiers();
+    }
+
     /// `advance_to_ready(realm)`: advances the realm to the version for which its notifiers have results, and calls them.
     /// Does nothing if they have none.
     pub(crate) fn advance_to_ready(&self, realm: &Realm) {

@@ -9,17 +9,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
-name = "notes"
-version = "0.1.0"
-dependencies = [
- "realm",
-]
-
-[[package]]
-name = "realm"
+name = "nmdb"
 version = "0.0.0"
 dependencies = [
  "realm-core-rs",
+]
+
+[[package]]
+name = "notes"
+version = "0.1.0"
+dependencies = [
+ "nmdb",
 ]
 
 [[package]]

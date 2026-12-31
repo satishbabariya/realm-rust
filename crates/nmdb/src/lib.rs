@@ -1,12 +1,12 @@
-//! Realm for Rust: a database in one file, with objects, links and queries. It reads and writes the same files as the other SDKs.
+//! nmdb is a database in one file, with objects, links and queries. It reads and writes the files of Realm, but is an independent project.
 //!
 //! What reads a realm borrows it, and what changes it needs it alone. So the compiler rules out what other SDKs check when the
 //! program runs: an object that is used after a write that could have deleted it, or a text that is not in the file any more.
 //!
 //! ```no_run
-//! use realm::{Class, Config, Property, Type};
+//! use nmdb::{Class, Config, Property, Type};
 //!
-//! # fn main() -> realm::Result<()> {
+//! # fn main() -> nmdb::Result<()> {
 //! let person = Class::new("Person")
 //!     .primary_key("id", Type::Int)
 //!     .property(Property::new("name", Type::String).indexed())
@@ -28,13 +28,13 @@
 //! A property of [`Type::Any`] can have a list or a dictionary as its value, and these can have others in them:
 //!
 //! ```no_run
-//! # fn f(realm: &mut realm::Realm) -> realm::Result<()> {
+//! # fn f(realm: &mut nmdb::Realm) -> nmdb::Result<()> {
 //! realm.write(|tx| {
 //!     let mut page = tx.create("Page")?;
 //!     let mut content = page.set_dictionary("content")?;
 //!     content.insert("title", "Rust")?;
 //!     content.insert_list("authors")?.push("Ada")?;
-//!     Ok::<_, realm::Error>(())
+//!     Ok::<_, nmdb::Error>(())
 //! })?;
 //! let pages = realm.query("Page", "content.authors[0] == 'Ada'", &[])?;
 //! # Ok(())
@@ -44,7 +44,7 @@
 //! A program that shows data can ask for what changed since the last time. The changes of other threads and processes are in it too:
 //!
 //! ```no_run
-//! # fn f(realm: &mut realm::Realm) -> realm::Result<()> {
+//! # fn f(realm: &mut nmdb::Realm) -> nmdb::Result<()> {
 //! let mut watch = realm.query("Person", "TRUEPREDICATE SORT(name ASC)", &[])?.watch()?;
 //! realm.changed().wait(std::time::Duration::from_secs(60))?; // or `realm.changed().await?`
 //! realm.refresh()?;
@@ -63,7 +63,7 @@ pub use realm_core_rs::api::*;
 ///
 /// Results that are used after the realm went to another version:
 /// ```compile_fail,E0502
-/// fn f(realm: &mut realm::Realm) -> realm::Result<()> {
+/// fn f(realm: &mut nmdb::Realm) -> nmdb::Result<()> {
 ///     let all = realm.all("Person")?;
 ///     realm.refresh()?;
 ///     all.len()?;
@@ -72,7 +72,7 @@ pub use realm_core_rs::api::*;
 /// ```
 /// An object that is used after it could have been deleted:
 /// ```compile_fail,E0502
-/// fn f(tx: &mut realm::Transaction) -> realm::Result<()> {
+/// fn f(tx: &mut nmdb::Transaction) -> nmdb::Result<()> {
 ///     let person = tx.find("Person", 1)?.unwrap();
 ///     tx.delete_all("Person")?;
 ///     person.get::<&str>("name")?;
@@ -81,7 +81,7 @@ pub use realm_core_rs::api::*;
 /// ```
 /// A text that is used after its property has changed:
 /// ```compile_fail,E0502
-/// fn f(person: &mut realm::ObjectMut) -> realm::Result<usize> {
+/// fn f(person: &mut nmdb::ObjectMut) -> nmdb::Result<usize> {
 ///     let name: &str = person.get("name")?;
 ///     person.set("name", "Grace")?;
 ///     Ok(name.len())
@@ -89,13 +89,13 @@ pub use realm_core_rs::api::*;
 /// ```
 /// A text that leaves the transaction:
 /// ```compile_fail
-/// fn f(realm: &mut realm::Realm) -> realm::Result<&str> {
+/// fn f(realm: &mut nmdb::Realm) -> nmdb::Result<&str> {
 ///     realm.write(|tx| tx.find("Person", 1)?.unwrap().get("name"))
 /// }
 /// ```
 /// Two objects that can change at the same time:
 /// ```compile_fail,E0499
-/// fn f(tx: &mut realm::Transaction) -> realm::Result<()> {
+/// fn f(tx: &mut nmdb::Transaction) -> nmdb::Result<()> {
 ///     let mut a = tx.create("Animal")?;
 ///     let mut b = tx.create("Animal")?;
 ///     a.set("name", "Cat")?;
@@ -105,7 +105,7 @@ pub use realm_core_rs::api::*;
 /// ```
 /// A realm that changes while something waits for the next version:
 /// ```compile_fail,E0502
-/// fn f(realm: &mut realm::Realm) -> realm::Result<bool> {
+/// fn f(realm: &mut nmdb::Realm) -> nmdb::Result<bool> {
 ///     let changed = realm.changed();
 ///     realm.refresh()?;
 ///     changed.wait(std::time::Duration::MAX)
@@ -113,7 +113,7 @@ pub use realm_core_rs::api::*;
 /// ```
 /// A list in a dictionary that is used after another change to the dictionary:
 /// ```compile_fail,E0499
-/// fn f(content: &mut realm::DictionaryMut) -> realm::Result<()> {
+/// fn f(content: &mut nmdb::DictionaryMut) -> nmdb::Result<()> {
 ///     let mut authors = content.insert_list("authors")?;
 ///     content.clear()?;
 ///     authors.push("Ada")
@@ -122,23 +122,23 @@ pub use realm_core_rs::api::*;
 /// A realm that goes to another thread:
 /// ```compile_fail,E0277
 /// fn f<T: Send>() {}
-/// f::<realm::Realm>();
+/// f::<nmdb::Realm>();
 /// ```
 /// An object of a frozen realm that goes to another thread:
 /// ```compile_fail,E0277
 /// fn f<T: Send>() {}
-/// f::<realm::Frozen>();
-/// f::<realm::Object>();
+/// f::<nmdb::Frozen>();
+/// f::<nmdb::Object>();
 /// ```
 /// A watch that goes to another thread:
 /// ```compile_fail,E0277
 /// fn f<T: Send>() {}
-/// f::<realm::Watch<realm::Changes>>();
+/// f::<nmdb::Watch<nmdb::Changes>>();
 /// ```
 /// Results in another thread:
 /// ```compile_fail,E0277
 /// fn f<T: Sync>() {}
-/// f::<realm::Results>();
+/// f::<nmdb::Results>();
 /// ```
 #[cfg(doctest)]
 struct Rejected;

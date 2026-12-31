@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use realm::{Class, Config, Error, Property, Type};
+use nmdb::{Class, Config, Error, Property, Type};
 
 fn note(ty: Type) -> Class {
     Class::new("Note").property(Property::new("text", ty))

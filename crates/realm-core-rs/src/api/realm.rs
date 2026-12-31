@@ -183,6 +183,8 @@ impl Realm {
         self.refresh()?;
         attempt(|| {
             let realm = &self.view.realm;
+            // A `Watch` that was dropped must not count.
+            realm.coordinator().settle_notifiers();
             let is_done = realm.compact(); // Throws
             realm.transaction(); // Throws
             is_done

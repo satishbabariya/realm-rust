@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use realm::{Class, Config, Property, Type};
+use nmdb::{Class, Config, Property, Type};
 
 fn config(path: impl AsRef<Path>) -> Config {
     Config::new(path).class(Class::new("Note").property(Property::new("text", Type::String)))

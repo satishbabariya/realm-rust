@@ -180,7 +180,7 @@ fn run(arguments: Arguments, out: &mut impl Write) -> Any<()> {
         }
         ("tag", [id, tags @ ..]) => {
             let number = number(id)?;
-            found(id, realm.write(|tx| Ok::<_, realm::Error>(store::set_tags(tx, number, tags.iter().copied())? && store::edit(tx, number, |_| Ok(()))?))?)?;
+            found(id, realm.write(|tx| Ok::<_, nmdb::Error>(store::set_tags(tx, number, tags.iter().copied())? && store::edit(tx, number, |_| Ok(()))?))?)?;
         }
         ("pin" | "unpin", [id]) => {
             let number = number(id)?;
@@ -268,7 +268,7 @@ fn show(out: &mut impl Write, note: &store::Note) -> io::Result<()> {
 }
 
 /// Prints what other programs change.
-fn watch(realm: &mut realm::Realm, out: &mut impl Write) -> Any<()> {
+fn watch(realm: &mut nmdb::Realm, out: &mut impl Write) -> Any<()> {
     let mut watch = store::find(realm, &Filter::default())?.watch()?;
     let mut shown = store::list(realm, &Filter::default())?;
     writeln!(out, "Watching {} notes.", shown.len())?;
@@ -277,7 +277,7 @@ fn watch(realm: &mut realm::Realm, out: &mut impl Write) -> Any<()> {
         realm.changed().wait(Duration::MAX)?;
         realm.refresh()?;
         let changes = watch.changes();
-        if changes.iter().all(realm::Changes::is_empty) {
+        if changes.iter().all(nmdb::Changes::is_empty) {
             // The first changes are empty. The next indexes are those of the list of now.
             shown = store::list(realm, &Filter::default())?;
             continue;

@@ -1,10 +1,10 @@
-# realm
+# nmdb
 
-Realm for Rust: a database in one file, with objects, links and queries. It is a port of realm-core 14.14 to Rust, and reads and writes the
-same files as the SDKs that use realm-core.
+A database in one file, with objects, links and queries. It is a port of realm-core 14.14 to Rust, and reads and writes the same files as the
+SDKs that use realm-core. It is an independent project, which MongoDB, the owner of Realm, does not make or support.
 
 ```rust
-use realm::{Class, Config, Property, Type};
+use nmdb::{Class, Config, Property, Type};
 
 let person = Class::new("Person")
     .primary_key("id", Type::Int)
@@ -34,7 +34,7 @@ It is not on crates.io. Until it is, name the repository:
 
 ```toml
 [dependencies]
-realm = { git = "https://github.com/satishbabariya/realm-rust" }
+nmdb = { git = "https://github.com/satishbabariya/nmdb" }
 ```
 
 Cargo also downloads the source of realm-core then, because the repository has it for comparison. The build does not need it. A program needs
@@ -45,4 +45,4 @@ Linux, OpenSSL 3 with its development files (`libssl-dev`), and the C++ standard
   stays open for long.
 - **A text or a binary value has less than 16 MiB.** Put larger data in several values, or in files of its own.
 
-`cargo doc -p realm --open` shows the documentation, and `cargo test --release -p realm` runs the tests.
+`cargo doc -p nmdb --open` shows the documentation, and `cargo test --release -p nmdb` runs the tests.

@@ -1,6 +1,6 @@
 # notes
 
-A program for notes, as an example of the crate [`realm`](../../crates/realm). It works in the terminal and has a page for the browser. Both
+A program for notes, as an example of the crate [`nmdb`](../../crates/nmdb). It works in the terminal and has a page for the browser. Both
 can run at the same time, in several windows, and each one sees the changes of the others.
 
 ```

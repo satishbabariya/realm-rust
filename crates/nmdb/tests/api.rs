@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::{Context, Wake, Waker};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use realm::{Class, Config, Error, FromValue, Property, Realm, Result, Type, Value};
+use nmdb::{Class, Config, Error, FromValue, Property, Realm, Result, Type, Value};
 
 /// A new path for a realm. The directory is deleted at the end.
 struct Directory(PathBuf);
@@ -120,7 +120,7 @@ fn links_and_lists() -> Result<()> {
     let person = realm.get(ada)?.unwrap();
     assert_eq!(person.linked("best")?.unwrap().get::<&str>("name")?, "Grace");
     assert_eq!(person.get::<Value>("best")?, Value::Link(grace));
-    assert_eq!(person.list("friends")?.iter().collect::<Result<Vec<realm::ObjectKey>>>()?, [grace, alan]);
+    assert_eq!(person.list("friends")?.iter().collect::<Result<Vec<nmdb::ObjectKey>>>()?, [grace, alan]);
     assert_eq!(person.list("notes")?.iter().collect::<Result<Vec<&str>>>()?, ["three"]);
     assert_eq!(names(&realm, "ANY friends.name == 'Alan'", &[])?, ["Ada"]);
     assert_eq!(names(&realm, "best == $0", &[grace.into()])?, ["Ada"]);
@@ -178,14 +178,14 @@ fn sets_and_dictionaries() -> Result<()> {
 
     let group = realm.get(a)?.unwrap();
     assert_eq!(group.set_of("tags")?.iter().collect::<Result<Vec<&str>>>()?, ["x", "y"]);
-    assert_eq!(group.set_of("others")?.iter().collect::<Result<Vec<realm::ObjectKey>>>()?, [b]);
+    assert_eq!(group.set_of("others")?.iter().collect::<Result<Vec<nmdb::ObjectKey>>>()?, [b]);
     let mut sizes = group.dictionary("sizes")?.iter().collect::<Result<Vec<(&str, i64)>>>()?;
     sizes.sort();
     assert_eq!(sizes, [("one", 1), ("two", 2)]);
     assert!(group.dictionary("sizes")?.contains_key("one")?);
     let named = group.dictionary("named")?;
-    assert_eq!(named.get::<realm::ObjectKey>("b")?, Some(b));
-    assert_eq!(named.get::<Option<realm::ObjectKey>>("nobody")?, Some(None));
+    assert_eq!(named.get::<nmdb::ObjectKey>("b")?, Some(b));
+    assert_eq!(named.get::<Option<nmdb::ObjectKey>>("nobody")?, Some(None));
     assert_eq!(realm.query("Group", "tags == 'y' && sizes['two'] == 2", &[])?.len()?, 1);
 
     realm.write(|tx| {
@@ -233,7 +233,7 @@ fn embedded_objects() -> Result<()> {
     let others = company.list("others")?;
     assert_eq!((others.object(0)?.get("city")?, others.object(1)?.get("city")?), ("Oslo", "Rome"));
     assert!(others.object(2).is_err());
-    let home = company.dictionary("named")?.get::<realm::ObjectKey>("home")?.unwrap();
+    let home = company.dictionary("named")?.get::<nmdb::ObjectKey>("home")?.unwrap();
     assert_eq!(realm.get(home)?.unwrap().get::<&str>("city")?, "Bern");
     assert_eq!(realm.all("Address")?.len()?, 4);
     realm.write(|tx| tx.delete(key))?;
@@ -256,14 +256,14 @@ fn migrations() -> Result<()> {
     // The classes changed, but the version did not.
     assert!(config().open().is_err());
 
-    let fail = |_: &realm::View, new: &mut realm::Migration| {
+    let fail = |_: &nmdb::View, new: &mut nmdb::Migration| {
         new.delete_all("Person")?;
         new.create("Animal").map(|_| ())
     };
     let error = config().schema_version(1).migration(fail).open().err().unwrap();
     assert_eq!(error.to_string(), "The realm has no class \"Animal\"");
 
-    let migrate = |old: &realm::View, new: &mut realm::Migration| {
+    let migrate = |old: &nmdb::View, new: &mut nmdb::Migration| {
         assert_eq!((old.schema_version(), new.schema_version()), (0, 1));
         new.rename_property("Person", "name", "full_name")?;
         assert!(new.rename_property("Person", "size", "full_name").is_err());
@@ -323,13 +323,13 @@ fn frozen_realms() -> Result<()> {
 
 #[test]
 fn decimal_numbers() {
-    let number: realm::Decimal = "1.50".parse().unwrap();
+    let number: nmdb::Decimal = "1.50".parse().unwrap();
     assert_eq!(number.to_string(), "1.50");
     assert_eq!(number, "1.5".parse().unwrap());
     assert_ne!(number, 1.into());
-    assert!("nan".parse::<realm::Decimal>().is_ok());
+    assert!("nan".parse::<nmdb::Decimal>().is_ok());
     for text in ["", "a", "1.5.1", "1\05"] {
-        assert!(text.parse::<realm::Decimal>().is_err(), "{text:?}");
+        assert!(text.parse::<nmdb::Decimal>().is_err(), "{text:?}");
     }
 }
 
@@ -820,13 +820,13 @@ fn aggregates() -> Result<()> {
         let sales = realm.query("Sale", query, &[])?;
         assert_eq!((sales.min::<i64>("count")?, sales.max::<f64>("price")?, sales.average::<f64>("count")?), (None, None, None));
         assert_eq!(sales.sum::<i64>("count")?, 0);
-        assert_eq!((sales.sum::<f64>("price")?, sales.sum::<realm::Decimal>("tax")?), (0.0, 0.into()));
+        assert_eq!((sales.sum::<f64>("price")?, sales.sum::<nmdb::Decimal>("tax")?), (0.0, 0.into()));
         Ok(())
     };
     nothing(&realm, "TRUEPREDICATE")?;
     realm.write(|tx| {
         for (count, price, tax) in [(Some(3), 1.5, "0.10"), (None, 2.0, "0.20"), (Some(-1), 0.5, "0.30")] {
-            tx.create("Sale")?.set("count", count)?.set("price", price)?.set("tax", tax.parse::<realm::Decimal>()?)?.set("any", tax)?;
+            tx.create("Sale")?.set("count", count)?.set("price", price)?.set("tax", tax.parse::<nmdb::Decimal>()?)?.set("any", tax)?;
         }
         Ok::<_, Error>(())
     })?;
@@ -835,7 +835,7 @@ fn aggregates() -> Result<()> {
     for sales in [realm.all("Sale")?, realm.query("Sale", "price > 0", &[])?, realm.query("Sale", "price > 0 SORT(price ASC)", &[])?] {
         assert_eq!((sales.min("count")?, sales.max("count")?, sales.sum::<i64>("count")?), (Some(-1), Some(3), 2));
         assert_eq!((sales.average("count")?, sales.sum::<f64>("price")?), (Some(1.0), 4.0));
-        assert_eq!(sales.sum::<realm::Decimal>("tax")?, "0.6".parse()?);
+        assert_eq!(sales.sum::<nmdb::Decimal>("tax")?, "0.6".parse()?);
         assert_eq!(sales.max::<&str>("any")?, Some("0.30"));
         assert!(sales.max::<i64>("price").is_err());
         assert!(sales.max::<Value>("name").is_err() && sales.sum::<i64>("name").is_err());
@@ -876,7 +876,7 @@ fn objects_of_collections() -> Result<()> {
         Ok::<_, Error>(team.key())
     })?;
     let team = realm.get(team)?.unwrap();
-    let name = |person: Result<realm::Object>| person?.get::<String>("name");
+    let name = |person: Result<nmdb::Object>| person?.get::<String>("name");
     assert_eq!(team.list("list")?.objects().map(name).collect::<Result<Vec<_>>>()?, ["Alan T.", "Ada", "Alan T."]);
     let mut set = team.set_of("set")?.objects().map(name).collect::<Result<Vec<_>>>()?;
     set.sort();

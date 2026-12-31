@@ -7,7 +7,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, SystemTime};
 
-use realm::{Class, Config, Error, Property, Type};
+use nmdb::{Class, Config, Error, Property, Type};
 
 /// A directory with a file of notes. It is deleted at the end.
 struct Notes(PathBuf);
