@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use realm::{Realm, Transaction};
+use nmdb::{Realm, Transaction};
 
 use crate::json;
 use crate::store::{self, Draft, Filter};
@@ -174,7 +174,7 @@ fn decode(text: &str, has_plus: bool) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn respond(realm: &mut Realm, request: &Request) -> realm::Result<Response> {
+fn respond(realm: &mut Realm, request: &Request) -> nmdb::Result<Response> {
     let value = |name: &str| request.values.get(name).map_or("", String::as_str);
     let parts: Vec<&str> = request.path.trim_matches('/').split('/').collect();
     let id = parts.get(2).and_then(|id| id.parse::<i64>().ok());

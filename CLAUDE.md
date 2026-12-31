@@ -1,4 +1,4 @@
-# realm-rust — porting realm-core to Rust under a differential oracle
+# nmdb — porting realm-core to Rust under a differential oracle
 
 ## What this repo is
 

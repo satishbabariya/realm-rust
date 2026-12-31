@@ -81,7 +81,7 @@ endif
         format-compat verify corpus shim-report clean clean-out rust fault-check
 
 help:
-	@echo "realm-rust migration harness"
+	@echo "nmdb migration harness"
 	@echo
 	@echo "  make doctor             preflight: toolchain, submodules, layout"
 	@echo "  make oracle             build the C++ reference stack   (cold: 10-20 min)"

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::SystemTime;
 
-use realm::{Class, Config, Migration, Object, ObjectMut, Property, Result, Transaction, Type, Value, View};
+use nmdb::{Class, Config, Migration, Object, ObjectMut, Property, Result, Transaction, Type, Value, View};
 
 /// A note, without its text and its attachments.
 pub struct Summary {
@@ -93,7 +93,7 @@ pub fn list(realm: &View, filter: &Filter) -> Result<Vec<Summary>> {
 }
 
 /// The results for [`list`], which can also be watched.
-pub fn find<'r>(realm: &'r View, filter: &Filter) -> Result<realm::Results<'r>> {
+pub fn find<'r>(realm: &'r View, filter: &Filter) -> Result<nmdb::Results<'r>> {
     let mut query = not_deleted(filter).to_string();
     let mut arguments: Vec<Value> = Vec::new();
     if !filter.words.trim().is_empty() {

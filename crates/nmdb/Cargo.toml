@@ -1,10 +1,10 @@
 [package]
-name = "realm"
+name = "nmdb"
 version = "0.0.0"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
-description = "Realm for Rust, without anything unsafe in the API."
+description = "A database for objects in one file, without anything unsafe in the API. It reads and writes Realm files."
 readme = "README.md"
 
 [dependencies]

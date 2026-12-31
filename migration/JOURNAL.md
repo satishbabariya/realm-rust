@@ -8312,3 +8312,11 @@ dictionary has mixed values, which have no null number, so `realm_tree.py` skips
   function by function, so it is written anew.
 - The new sort asks `less` the same questions in the same order as the old one. A test program outside of the repository compared both for
   60,000 lists, 15,000 of which were made to need the heap. The unit tests have numbers from `std::sort` of GCC 13.
+
+## The name nmdb
+
+The project and the crate for programs in Rust are called `nmdb` now, and the crate is in `crates/nmdb`. Entries above call it `realm`.
+
+- `crates/realm-core-rs` keeps its name: `harness/CMakeLists.txt` links `librealm_core_rs.a`, and it is the part that stands in for realm-core.
+- The names in the C API (`realm_*`), the symbols of C++, and all that is in a file stay, because the comparison with C++ needs them.
+- The types of the API (`Realm`, `Object`) stay until the new API.

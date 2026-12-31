@@ -9,10 +9,10 @@ description = "Rust replacements for realm-core translation units, linked into t
 [lib]
 # staticlib so the hybrid CMake target can link it ahead of the C++ archives and
 # have these definitions win. crate-type must stay staticlib: rlib alone produces
-# no linkable archive for a C++ consumer. The rlib is for the crate `realm`.
+# no linkable archive for a C++ consumer. The rlib is for the crate `nmdb`.
 crate-type = ["staticlib", "rlib"]
 name = "realm_core_rs"
-# The examples are in the crate `realm`.
+# The examples are in the crate `nmdb`.
 doctest = false
 
 # NOTE: [profile.*] lives in the workspace root Cargo.toml. Cargo ignores profiles in
