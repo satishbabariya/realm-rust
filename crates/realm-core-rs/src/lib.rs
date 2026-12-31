@@ -19,6 +19,11 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+// What a program in Rust has to link. The hybrid has it from CMake.
+#[cfg_attr(target_vendor = "apple", link(name = "c++"))]
+#[cfg_attr(not(target_vendor = "apple"), link(name = "stdc++"), link(name = "crypto"))]
+unsafe extern "C" {}
+
 #[cfg(all(not(test), feature = "abort-on-panic"))]
 mod panic_abort;
 #[cfg(not(test))]
@@ -32,6 +37,8 @@ pub(crate) mod log_category;
 pub(crate) mod tokenizer;
 #[cfg_attr(test, allow(dead_code))] // The tests use only a part.
 mod decimal_arithmetic;
+#[cfg_attr(test, allow(dead_code, unused_imports))] // The tests use only a part.
+mod s2;
 pub(crate) mod fixed_blocks;
 pub(crate) mod std_sort;
 mod col_key;

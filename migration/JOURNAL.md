@@ -6928,9 +6928,7 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **A copied `ClusterTree::Iterator` starts with an empty leaf** that is attached at the next use, as in C++. The iterator
   points into itself, so it is constructed in place; `TreeIterator::with` is for a local one.
 - **`ClusterTree::for_each_object` replaces the `for` loops over a table.** The end iterator of C++ has no side effects.
-- **`geospatial.rs` has the shapes as Rust types, and `geospatial/s2.rs` the calls to the S2 library.** The S2 classes stay C++
-  objects in C++ memory. A polygon that is not valid is a `Result` with a `Status`, not an exception. `S2LatLng` is not a
-  trivial class, so C++ returns it through a hidden pointer.
+- **`geospatial.rs` has the shapes as Rust types.** A polygon that is not valid is a `Result` with a `Status`, not an exception.
 - **`exceptions.rs` has one constructor for each kind of layout:** `construct` for `realm::Exception` and the classes that add
   no members, and `construct_file_error` for `FileAccessError` and its subclasses. The macro `constructors!` exports both C++
   names of a constructor. All these classes share two destructors.
@@ -7670,15 +7668,14 @@ Lists, sets and dictionaries are Rust structs behind the traits `CollectionBase`
 - The log of a backup gets one write for each line now. C++ wrote each part of a line on its own; the file has the same text.
 - `utilities.rs` does not ask the processor for SSE and AVX any more, because nothing used the answer.
 
-## The logger is a Rust struct, except for S2
+## The logger is a Rust struct
 
 `Logger` (`logger.rs`) has its thresholds in an `Arc`, which a logger and everything made from it share, and an `Output`: stderr, a
 callback of the user, or a database with its number. `LogCategory` (`log_category.rs`) is an enum.
 
-- **S2 is still C++ and reads a logger itself.** `base/logging.h` makes a `CategoryLogger` in each file of S2 at its first message.
-  That copies the pointer to the thresholds, reads them, and calls `do_log` through the table of functions.
-  `geospatial/s2_logger.rs` has the objects for this, and only it knows the C++ layout. S2 keeps the logger that was the default
-  one then, also after the default changes. `query_probe.cpp` has polygons with errors that check it.
+- **S2 has its own loggers.** `base/logging.h` makes a `CategoryLogger` in each file of S2 at its first message. It keeps the logger that
+  was the default one then, also after the default changes. `s2/log.rs` does the same. `query_probe.cpp` has polygons with errors that
+  check it.
 - **S2 also needs `File::write`, `seek` and `get_file_pos`, `Mutex::init_failed`, `destroy_failed` and `lock_failed`, and
   `util::format`.** Nothing in the crate calls the C++ names, so they look unused.
 - **The function that frees the data of a log callback runs at exit**, through `atexit`, because Rust drops no statics.
@@ -8108,8 +8105,8 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
   tests have the programs that the compiler must reject.
 - An `ObjectKey` (class and key) is what survives a write.
 - `Obj::set_value` lets a program change the primary key, as in C++. The API does not, because two objects could have the same key.
-- The feature `external` compiles S2 with `cc`, from the file list in its `CMakeLists.txt`. S2 includes
-  two headers that CMake generates, so `build.rs` writes them. The hybrid does not use this feature: it has the objects from CMake.
+- `lib.rs` names the libraries that a program in Rust links: OpenSSL, and the C++ standard library for exceptions. The hybrid has them from
+  CMake.
 - The feature `abort-on-panic` is on for the hybrid only. A panic in a program in Rust unwinds, and the transaction is rolled back.
 - The scheduler of such a realm only knows its thread. The realm changes when the program calls `refresh` or `write`.
 - `crates/realm` is not in `default-members`, so `make hybrid` and `cargo test` do not build it. `cargo test --release -p realm` does.
@@ -8123,6 +8120,24 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
   in C++. The API checks the index and the key first.
 - Not there yet: collections in a property of any type, and notifications.
 
+## S2 in Rust
+
+`src/s2/` has the part of the S2 library that queries for places use: `S2Loop`, `S2Polygon`, `S2Cap`, and below them the predicates, cells
+and the index of edges. It has no unsafe code. With it the crate needs no C or C++ object of `src/external`.
+
+- **It does the same operations in the same order as C++.** The last bits decide on which side of an edge a point is, and whether two edges
+  cross. A test program outside of the repository gave 360,000 random polygons to both libraries: with holes, up to 2400 points, points on a
+  grid, edges over the poles and the date line, polygons of a size from 10^-9 to 120 degrees, common points, and points that are nearly the
+  same. The bounds had the same bits, and the reasons, the depths and the answers for points on and near the edges were the same.
+- `api-check` fails now if the probes have any C or C++ object of realm-core. Before, those of S2 and Intel's library were allowed.
+- **The index of edges can change an answer,** so it is there with the same rule for when it is made: more than 100 edges and more than 30
+  questions. It finds only the edges near to another one, and the order of the edges changes what is rounded.
+- `S2CellId::FromFaceIJWrap` computes `2^30 << 1` in an `int`, which overflows and wraps around twice, so the result is right. In Rust the
+  subtraction comes first.
+- `remainder` of C is not in Rust. The result is always exact, so the few lines in `rect.rs` have the same bits.
+- On ARM, GCC joins a multiplication and an addition to one operation that rounds once, so S2 in C++ has other last bits there than on
+  x86-64. The port has the bits of x86-64 on both.
+
 ## Decimal arithmetic without Intel's library
 
 `decimal_arithmetic.rs` computes exactly with 256-bit integers and rounds once, instead of the tables of reciprocals in the library. It is
@@ -8132,7 +8147,7 @@ the C ones for 16 million random pairs: numbers near the limits, invalid encodin
 What the comparison found is about texts:
 
 - The library reads `.` as 0, and ignores what is after the exponent (`1e5abc`). `5snan` is a signaling NaN.
-- `-0..` is a NaN with a sign, `-..` one without.
+- `-.0.` is a NaN with a sign, `-..` one without.
 - A text with more than 34 digits whose exponent is 33 below the lowest one: if its first 17 digits are more than 5 * 10^16, the library
   forgets the digits after the 34th, so an exact half is rounded to an even digit though the number is larger. The port does it too.
 - For a text with more than 100 digits, the library reads past the end of a buffer to round. The port uses the digits of the text.
