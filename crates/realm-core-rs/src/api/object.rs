@@ -3,7 +3,7 @@
 use core::marker::PhantomData;
 
 use super::error::{attempt, Error, Result};
-use super::list::{List, ListMut};
+use super::collections::{Dictionary, DictionaryMut, List, ListMut, Set, SetMut};
 use super::value::{convert, FromValue, Value};
 use crate::error_codes::code;
 use crate::obj::Obj;
@@ -78,6 +78,18 @@ impl<'a> Object<'a> {
     pub fn list(&self, name: &str) -> Result<List<'a>> {
         self.with_property(name, |property| List::new(self.realm, &self.obj, property))? // Throws
     }
+
+    pub fn set_of(&self, name: &str) -> Result<Set<'a>> {
+        self.with_property(name, |property| Set::new(self.realm, &self.obj, property))? // Throws
+    }
+
+    pub fn dictionary(&self, name: &str) -> Result<Dictionary<'a>> {
+        self.with_property(name, |property| Dictionary::new(self.realm, &self.obj, property))? // Throws
+    }
+}
+
+pub(super) fn not_embedded() -> Error {
+    Error::new(code::IllegalOperation, "The class of the links is not an embedded one")
 }
 
 fn check_no_collection(property: &Property) -> Result<()> {
@@ -112,6 +124,11 @@ impl<'a> ObjectMut<'a> {
         self.object.key()
     }
 
+    /// The object for reading. What it returns can be used until the object changes.
+    pub fn view(&self) -> &Object<'_> {
+        &self.object
+    }
+
     /// As [`Object::get`]. What it returns can be used until the object changes.
     pub fn get<'b, T: FromValue<'b>>(&'b self, name: &str) -> Result<T> {
         self.object.get(name)
@@ -132,6 +149,20 @@ impl<'a> ObjectMut<'a> {
         Ok(self)
     }
 
+    /// Creates an embedded object, which takes the place of the one that the property had.
+    pub fn create_embedded(&mut self, name: &str) -> Result<ObjectMut<'_>> {
+        let object = &self.object;
+        let embedded = object.with_property(name, |property| {
+            check_no_collection(property)?;
+            let is_link = property.property_type.is(PropertyType::OBJECT);
+            if !is_link || !object.obj.target_table(property.column_key).table().is_embedded() {
+                return Err(not_embedded());
+            }
+            Ok(object.obj.create_and_set_linked(property.column_key, false)) // Throws
+        })??;
+        Ok(ObjectMut::new(Object::new(object.realm, embedded)))
+    }
+
     /// Adds to an integer.
     pub fn add(&mut self, name: &str, difference: i64) -> Result<&mut Self> {
         let object = &self.object;
@@ -146,5 +177,13 @@ impl<'a> ObjectMut<'a> {
 
     pub fn list(&mut self, name: &str) -> Result<ListMut<'_>> {
         self.object.list(name).map(ListMut::new)
+    }
+
+    pub fn set_of(&mut self, name: &str) -> Result<SetMut<'_>> {
+        self.object.set_of(name).map(SetMut::new)
+    }
+
+    pub fn dictionary(&mut self, name: &str) -> Result<DictionaryMut<'_>> {
+        self.object.dictionary(name).map(DictionaryMut::new)
     }
 }

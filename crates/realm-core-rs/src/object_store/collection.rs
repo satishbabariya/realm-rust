@@ -218,7 +218,7 @@ impl Collection {
         self.realm.as_ref().unwrap_or_else(|| self.throw_not_attached())
     }
 
-    pub(super) fn is_embedded(&self) -> bool {
+    pub(crate) fn is_embedded(&self) -> bool {
         self.embedded
     }
 

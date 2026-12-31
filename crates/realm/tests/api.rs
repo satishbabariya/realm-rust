@@ -104,8 +104,9 @@ fn links_and_lists() -> Result<()> {
         notes.push("one")?;
         notes.push("two")?;
         notes.set(0, "three")?;
-        assert_eq!(notes.get::<&str>(0)?, "three");
+        assert_eq!(notes.view().get::<&str>(0)?, "three");
         notes.remove(1)?;
+        assert!(notes.remove(1).is_err());
         assert!(notes.push(Value::Null).is_err());
         Ok::<_, Error>(())
     })?;
@@ -125,6 +126,203 @@ fn links_and_lists() -> Result<()> {
     assert_eq!(person.list("friends")?.len()?, 1);
     assert!(realm.get(grace)?.is_none());
     Ok(())
+}
+
+#[test]
+fn sets_and_dictionaries() -> Result<()> {
+    let directory = Directory::new("sets");
+    let link = || Type::Link("Group".into());
+    let group = Class::new("Group")
+        .property(Property::new("tags", Type::String).set())
+        .property(Property::new("others", link()).set())
+        .property(Property::new("sizes", Type::Int).dictionary())
+        .property(Property::new("named", link()).dictionary());
+    let mut realm = directory.config().class(group).open()?;
+    let (a, b) = realm.write(|tx| {
+        let b = tx.create("Group")?.key();
+        let mut a = tx.create("Group")?;
+        let mut tags = a.set_of("tags")?;
+        for tag in ["x", "z", "y"] {
+            assert!(tags.insert(tag)?);
+        }
+        assert!(tags.remove("z")?);
+        assert!(!tags.remove("z")?);
+        assert!(tags.insert(5).is_err());
+        assert!(tags.insert(Value::Null).is_err());
+        assert!(!tags.view().contains(5)?);
+        assert!(a.set_of("others")?.insert(b)?);
+        let mut sizes = a.dictionary("sizes")?;
+        assert!(sizes.insert("one", 1)?);
+        assert!(sizes.insert("two", 3)?);
+        assert!(!sizes.insert("two", 2)?);
+        assert!(sizes.insert("three", 3)?);
+        assert!(sizes.remove("three")?);
+        assert!(!sizes.remove("three")?);
+        assert!(sizes.insert("four", "4").is_err());
+        assert!(sizes.insert("$four", 4).is_err());
+        let mut named = a.dictionary("named")?;
+        named.insert("b", b)?;
+        named.insert("nobody", Value::Null)?;
+        assert!(a.list("tags").is_err());
+        assert!(a.set_of("sizes").is_err());
+        assert!(a.dictionary("tags").is_err());
+        assert!(a.get::<Value>("tags").is_err());
+        Ok::<_, Error>((a.key(), b))
+    })?;
+
+    let group = realm.get(a)?.unwrap();
+    assert_eq!(group.set_of("tags")?.iter().collect::<Result<Vec<&str>>>()?, ["x", "y"]);
+    assert_eq!(group.set_of("others")?.iter().collect::<Result<Vec<realm::ObjectKey>>>()?, [b]);
+    let mut sizes = group.dictionary("sizes")?.iter().collect::<Result<Vec<(&str, i64)>>>()?;
+    sizes.sort();
+    assert_eq!(sizes, [("one", 1), ("two", 2)]);
+    assert!(group.dictionary("sizes")?.contains_key("one")?);
+    let named = group.dictionary("named")?;
+    assert_eq!(named.get::<realm::ObjectKey>("b")?, Some(b));
+    assert_eq!(named.get::<Option<realm::ObjectKey>>("nobody")?, Some(None));
+    assert_eq!(realm.query("Group", "tags == 'y' && sizes['two'] == 2", &[])?.len()?, 1);
+
+    realm.write(|tx| {
+        let mut group = tx.get_mut(a)?.unwrap();
+        group.set_of("tags")?.clear()?;
+        group.dictionary("sizes")?.clear()?;
+        assert!(group.view().set_of("tags")?.is_empty()?);
+        assert!(group.view().dictionary("sizes")?.is_empty()?);
+        Ok(())
+    })
+}
+
+#[test]
+fn embedded_objects() -> Result<()> {
+    let directory = Directory::new("embedded");
+    let address = || Type::Link("Address".into());
+    let company = Class::new("Company")
+        .property(Property::new("main", address()))
+        .property(Property::new("others", address()).list())
+        .property(Property::new("named", address()).dictionary())
+        .property(Property::new("parent", Type::Link("Company".into())))
+        .property(Property::new("parts", Type::Link("Company".into())).list());
+    let class = Class::new("Address").embedded().property(Property::new("city", Type::String));
+    let mut realm = directory.config().class(company).class(class).open()?;
+    let key = realm.write(|tx| {
+        assert!(tx.create("Address").is_err());
+        let mut company = tx.create("Company")?;
+        company.create_embedded("main")?.set("city", "Paris")?;
+        company.create_embedded("main")?.set("city", "London")?;
+        let mut others = company.list("others")?;
+        others.push_embedded()?.set("city", "Rome")?;
+        others.insert_embedded(0)?.set("city", "Oslo")?;
+        assert!(others.insert_embedded(3).is_err());
+        company.dictionary("named")?.insert_embedded("home")?.set("city", "Bern")?;
+        assert!(company.dictionary("named")?.insert_embedded("$home").is_err());
+        assert!(company.create_embedded("parent").is_err());
+        assert!(company.create_embedded("others").is_err());
+        assert!(company.list("parts")?.push_embedded().is_err());
+        Ok::<_, Error>(company.key())
+    })?;
+    let company = realm.get(key)?.unwrap();
+    assert_eq!(company.linked("main")?.unwrap().get::<&str>("city")?, "London");
+    let others = company.list("others")?;
+    assert_eq!((others.object(0)?.get("city")?, others.object(1)?.get("city")?), ("Oslo", "Rome"));
+    assert!(others.object(2).is_err());
+    let home = company.dictionary("named")?.get::<realm::ObjectKey>("home")?.unwrap();
+    assert_eq!(realm.get(home)?.unwrap().get::<&str>("city")?, "Bern");
+    assert_eq!(realm.all("Address")?.len()?, 4);
+    realm.write(|tx| tx.delete(key))?;
+    assert_eq!(realm.all("Address")?.len()?, 0);
+    Ok(())
+}
+
+#[test]
+fn migrations() -> Result<()> {
+    let directory = Directory::new("migrations");
+    drop(people(&directory));
+    let new_person = || {
+        Class::new("Person")
+            .primary_key("id", Type::Int)
+            .property(Property::new("full_name", Type::String))
+            .property(Property::new("age", Type::Int).optional())
+            .property(Property::new("age_text", Type::String).optional())
+    };
+    let config = || directory.config().class(new_person());
+    // The classes changed, but the version did not.
+    assert!(config().open().is_err());
+
+    let fail = |_: &realm::View, new: &mut realm::Migration| {
+        new.delete_all("Person")?;
+        new.create("Animal").map(|_| ())
+    };
+    let error = config().schema_version(1).migration(fail).open().err().unwrap();
+    assert_eq!(error.to_string(), "The realm has no class \"Animal\"");
+
+    let migrate = |old: &realm::View, new: &mut realm::Migration| {
+        assert_eq!((old.schema_version(), new.schema_version()), (0, 1));
+        new.rename_property("Person", "name", "full_name")?;
+        assert!(new.rename_property("Person", "size", "full_name").is_err());
+        for person in &old.all("Person")? {
+            let person = person?;
+            let (mut new_person, is_new) = new.find_or_create("Person", person.get::<i64>("id")?)?;
+            assert!(!is_new);
+            assert_eq!(new_person.get::<&str>("full_name")?, person.get::<&str>("name")?);
+            let age = person.get::<Option<i64>>("age")?.map(|age| age.to_string());
+            new_person.set("age_text", age.as_ref())?;
+        }
+        new.create_with_key("Person", 4)?.set("full_name", "Barbara")?;
+        Ok(())
+    };
+    let realm = config().schema_version(1).migration(migrate).open()?;
+    assert_eq!(realm.schema_version(), 1);
+    let ada = realm.find("Person", 1)?.unwrap();
+    assert_eq!((ada.get("full_name")?, ada.get("age")?, ada.get("age_text")?), ("Ada", 36, "36"));
+    assert_eq!(realm.find("Person", 3)?.unwrap().get::<Option<&str>>("age_text")?, None);
+    assert_eq!(realm.find("Person", 4)?.unwrap().get::<&str>("full_name")?, "Barbara");
+    drop(realm);
+    // It has happened already.
+    let realm = config().schema_version(1).migration(|_, _| panic!("a second migration")).open()?;
+    assert_eq!(realm.all("Person")?.len()?, 4);
+    Ok(())
+}
+
+#[test]
+fn frozen_realms() -> Result<()> {
+    let directory = Directory::new("frozen");
+    let mut realm = people(&directory);
+    let grace = realm.find("Person", 2)?.unwrap().key();
+    realm.write(|tx| {
+        tx.get_mut(grace)?.unwrap().list("notes")?.push("a note")?;
+        Ok::<_, Error>(())
+    })?;
+    let frozen = realm.freeze()?;
+    realm.write(|tx| tx.delete_all("Person"))?;
+    let read = || {
+        for _ in 0..20 {
+            assert_eq!(frozen.all("Person").unwrap().len().unwrap(), 3);
+            let ada = frozen.query("Person", "name == 'Ada' SORT(age ASC)", &[]).unwrap().first().unwrap().unwrap();
+            assert_eq!(ada.get::<i64>("age").unwrap(), 36);
+            let grace = frozen.get(grace).unwrap().unwrap();
+            assert_eq!(grace.list("notes").unwrap().get::<&str>(0).unwrap(), "a note");
+            assert_eq!(frozen.find("Person", 3).unwrap().unwrap().get::<&str>("name").unwrap(), "Alan");
+        }
+    };
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4).map(|_| scope.spawn(read)).collect();
+        threads.into_iter().for_each(|thread| thread.join().unwrap());
+    });
+    drop(realm);
+    std::thread::spawn(move || assert_eq!(frozen.all("Person").unwrap().len().unwrap(), 3)).join().unwrap();
+    Ok(())
+}
+
+#[test]
+fn decimal_numbers() {
+    let number: realm::Decimal = "1.50".parse().unwrap();
+    assert_eq!(number.to_string(), "1.50");
+    assert_eq!(number, "1.5".parse().unwrap());
+    assert_ne!(number, 1.into());
+    assert!("nan".parse::<realm::Decimal>().is_ok());
+    for text in ["", "a", "1.5.1", "1\05"] {
+        assert!(text.parse::<realm::Decimal>().is_err(), "{text:?}");
+    }
 }
 
 #[test]
@@ -215,12 +413,15 @@ fn values_of_every_type() -> Result<()> {
         ("timestamp", Type::Timestamp, Value::Timestamp(-5, -999_999_999)),
         ("object_id", Type::ObjectId, Value::ObjectId([7; 12])),
         ("uuid", Type::Uuid, Value::Uuid([9; 16])),
+        ("decimal", Type::Decimal, Value::Decimal("-12.50".parse()?)),
     ];
     let mut class = Class::new("Values").property(Property::new("any", Type::Any));
     for (name, value_type, _) in &types {
         class = class.property(Property::new(*name, value_type.clone()));
         class = class.property(Property::new(format!("{name}_optional"), value_type.clone()).optional());
         class = class.property(Property::new(format!("{name}_list"), value_type.clone()).optional().list());
+        class = class.property(Property::new(format!("{name}_set"), value_type.clone()).optional().set());
+        class = class.property(Property::new(format!("{name}_dictionary"), value_type.clone()).optional().dictionary());
     }
     for encryption_key in [None, Some([3; 64])] {
         let mut config = Config::new(directory.0.join(format!("{}.realm", encryption_key.is_some()))).class(class.clone());
@@ -237,6 +438,14 @@ fn values_of_every_type() -> Result<()> {
                 let mut list = object.list(&format!("{name}_list"))?;
                 list.push(value)?;
                 list.push(Value::Null)?;
+                let mut set = object.set_of(&format!("{name}_set"))?;
+                assert!(set.insert(value)?);
+                assert!(!set.insert(value)?);
+                assert!(set.view().contains(value)?);
+                assert!(!set.view().contains(Value::Null)?);
+                let mut dictionary = object.dictionary(&format!("{name}_dictionary"))?;
+                assert!(dictionary.insert("a key", value)?);
+                assert!(dictionary.insert("null", Value::Null)?);
                 object.set("any", value)?;
                 assert_eq!(object.get::<Value>("any")?, value);
             }
@@ -248,6 +457,13 @@ fn values_of_every_type() -> Result<()> {
             assert_eq!(object.get::<Value>(&format!("{name}_optional"))?, Value::Null);
             let list = object.list(&format!("{name}_list"))?.iter().collect::<Result<Vec<Value>>>()?;
             assert_eq!(list, [value, Value::Null]);
+            let set = object.set_of(&format!("{name}_set"))?.iter().collect::<Result<Vec<Value>>>()?;
+            assert_eq!(set, [value]);
+            let dictionary = object.dictionary(&format!("{name}_dictionary"))?;
+            assert_eq!(dictionary.get::<Value>("a key")?, Some(value));
+            assert_eq!(dictionary.get::<Value>("null")?, Some(Value::Null));
+            assert_eq!(dictionary.get::<Value>("b")?, None);
+            assert_eq!(dictionary.len()?, 2);
         }
     }
     Ok(())

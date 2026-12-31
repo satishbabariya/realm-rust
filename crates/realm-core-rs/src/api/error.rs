@@ -16,6 +16,11 @@ impl Error {
         Error { code, message: message.into() }
     }
 
+    /// Unwinds to the next [`attempt`].
+    pub(super) fn throw(self) -> ! {
+        error::Error::new(error::Class::RuntimeError, self.code, self.message).throw()
+    }
+
     /// The number of the error, which is a `realm_errno_e` of the C API.
     pub fn code(&self) -> i32 {
         self.code

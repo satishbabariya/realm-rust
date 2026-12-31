@@ -8105,8 +8105,15 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
 - The feature `abort-on-panic` is on for the hybrid only. A panic in a program in Rust unwinds, and the transaction is rolled back.
 - The scheduler of such a realm only knows its thread. The realm changes when the program calls `refresh` or `write`.
 - `crates/realm` is not in `default-members`, so `make hybrid` and `cargo test` do not build it. `cargo test --release -p realm` does.
-- Not there yet: sets, dictionaries, collections in a property of any type, embedded objects, decimal numbers, notifications, frozen
-  realms and migrations.
+- A migration gets the old realm as a `View` and the new one as a `Migration`, which is a transaction that the function cannot end. After
+  `rename_property`, the realm gets a changed copy of its schema, because the column key of the property is another one. The C API gives
+  that copy to nobody, so a program in C must look up the key again.
+- A `Frozen` realm is `Send` and `Sync`. ThreadSanitizer finds no race in the crate when four threads read one. It needs
+  `-Cunsafe-allow-abi-mismatch=sanitizer`, and `std` is not instrumented, so join the threads with their handles or it reports races.
+- Valgrind reports uninitialised bytes for an encrypted realm only. They are the padding of arrays, which the file has too.
+- An embedded object for an index past the end of a list, or for a key that starts with `$`, stays in the file without a link to it, as
+  in C++. The API checks the index and the key first.
+- Not there yet: collections in a property of any type, and notifications.
 
 ## The parser writes both bytes of a disengaged comparison type
 

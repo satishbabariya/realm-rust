@@ -198,7 +198,7 @@ pub(crate) fn string_bytes<'a>(value: &Mixed<'a>) -> &'a [u8] {
 }
 
 /// `validate_key_value(key)`
-fn validate_key(key: &Mixed) {
+pub(crate) fn validate_key(key: &Mixed) {
     if !key.is_type(data_type::STRING) {
         return;
     }
