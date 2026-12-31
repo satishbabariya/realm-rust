@@ -9,14 +9,15 @@
 use std::sync::Arc;
 use core::ffi::CStr;
 
-use super::grammar::{self, GrammarArguments};
+use super::grammar::{self, GrammarArguments, ParseError};
 use super::keypath_mapping::KeyPathMapping;
 use super::syntax::{PathItem, Tree};
+use crate::error::Error;
 use crate::group::Group;
 use crate::query::q::Query;
 use crate::table::objects::get_class_name;
 use crate::table::Table;
-use crate::throw::{format, throw, throw_foreign, Class};
+use crate::throw::{format, Class};
 use crate::types::{Printable};
 
 mod aggregates;
@@ -32,6 +33,8 @@ mod subexpr;
 mod values;
 
 pub(crate) use args::{Arguments, QueryArg};
+
+type Result<T, E = Error> = core::result::Result<T, E>;
 
 /// `ParserDriver`: what the parts of a query need to become one.
 struct Driver<'a> {
@@ -49,21 +52,24 @@ impl<'a> Driver<'a> {
 }
 
 /// `Table::query(text, args, mapping)`
-pub(crate) fn table_query(table: &Table, text: &[u8], args: &Arguments, mapping: KeyPathMapping) -> Query {
-    let parsed = parse(text, args); // Throws
+pub(crate) fn table_query(table: &Table, text: &[u8], args: &Arguments, mapping: KeyPathMapping) -> Result<Query> {
+    let parsed = parse(text, args)?;
     let mut driver = Driver { base_table: table, args, mapping, tree: parsed.tree };
     driver.tree.canonicalize(parsed.condition);
-    let mut query = driver.condition(parsed.condition); // Throws
-    query.ordering = driver.ordering(&parsed.clauses).map(Arc::new); // Throws
+    let mut query = driver.condition(parsed.condition)?;
+    query.ordering = driver.ordering(&parsed.clauses)?.map(Arc::new);
     // C++ copies the query here, and the number of copies can be seen in the order of what a query finds.
-    query.clone() // Throws
+    Ok(query.clone()) // Throws
 }
 
 /// `ParserDriver::parse(text)`
-fn parse(text: &[u8], args: &Arguments) -> grammar::ParsedQuery {
-    grammar::parse(text, args).unwrap_or_else(|error| {
-        let values = [Printable::bytes(text), Printable::bytes(&error.0)];
-        throw_fmt(QueryError::Syntax, c"Invalid predicate: '%1': %2", &values)
+fn parse(text: &[u8], args: &Arguments) -> Result<grammar::ParsedQuery> {
+    grammar::parse(text, args).map_err(|error| match error {
+        ParseError::Syntax(error) => {
+            let values = [Printable::bytes(text), Printable::bytes(&error.0)];
+            error_fmt(QueryError::Syntax, c"Invalid predicate: '%1': %2", &values)
+        }
+        ParseError::Argument(error) => error,
     })
 }
 
@@ -79,17 +85,17 @@ enum QueryError {
     Argument,
 }
 
-fn throw_text(error: QueryError, message: &[u8]) -> ! {
+fn error_text(error: QueryError, message: &[u8]) -> Error {
     let (class, code) = match error {
         QueryError::Syntax => (Class::SyntaxError, 3008),
         QueryError::Query => (Class::InvalidQueryError, 1009),
         QueryError::Argument => (Class::InvalidQueryArgError, 3015),
     };
-    throw(class, code, message)
+    Error::new(class, code, message)
 }
 
-fn throw_fmt(error: QueryError, fmt: &CStr, values: &[Printable]) -> ! {
-    throw_text(error, &format(fmt, values))
+fn error_fmt(error: QueryError, fmt: &CStr, values: &[Printable]) -> Error {
+    error_text(error, &format(fmt, values))
 }
 
 /// `Printable(get_data_type_name(type))`
@@ -105,13 +111,14 @@ fn class_name(table: &Table) -> Printable<'_> {
 /// `REALM_ASSERT` in `driver.cpp`.
 const DRIVER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/parser/driver.cpp");
 
-/// `item.get_key()`. Throws if the item is not a name.
-fn key_of(item: &PathItem) -> &[u8] {
+/// `item.get_key()`. An error if the item is not a name.
+fn key_of(item: &PathItem) -> Result<&[u8]> {
     let PathItem::Key(key) = item else {
         // C++ makes a string of the index as if it was an address. This is what it does for the index 0.
-        throw_foreign(Class::StdLogicError, b"basic_string: construction from null is not valid")
+        let message = b"basic_string: construction from null is not valid";
+        return Err(Error::foreign(Class::StdLogicError, message));
     };
-    key
+    Ok(key)
 }
 
 /// `table.get_column_key(name)`
@@ -144,11 +151,11 @@ const TYPE_MIXED: i32 = 6;
 const TYPE_OF_VALUE: i32 = 18;
 
 impl GrammarArguments for Arguments<'_> {
-    fn coordinate(&self, argument: &[u8]) -> f64 {
-        self.get_coordinate(argument) // Throws
+    fn coordinate(&self, argument: &[u8]) -> Result<f64> {
+        self.get_coordinate(argument)
     }
 
-    fn path_item(&self, argument: &[u8]) -> PathItem {
-        self.get_path_item(argument) // Throws
+    fn path_item(&self, argument: &[u8]) -> Result<PathItem> {
+        self.get_path_item(argument)
     }
 }

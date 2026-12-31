@@ -52,12 +52,6 @@ pub(crate) fn throw_bad_alloc() -> ! {
     throw_foreign(Class::StdBadAlloc, b"std::bad_alloc")
 }
 
-/// `std::__throw_length_error(message)`
-#[cold]
-pub(crate) fn throw_length_error(message: &[u8]) -> ! {
-    throw_foreign(Class::StdLogicError, message)
-}
-
 /// `throw std::runtime_error(message)`
 #[cold]
 pub(crate) fn throw_runtime_error(message: &[u8]) -> ! {

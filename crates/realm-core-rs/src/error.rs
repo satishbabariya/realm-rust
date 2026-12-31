@@ -176,6 +176,17 @@ impl Error {
     }
 }
 
+/// For callers that still throw: the value, or the error thrown.
+pub(crate) trait OrThrow<R> {
+    fn or_throw(self) -> R;
+}
+
+impl<R> OrThrow<R> for Result<R, Error> {
+    fn or_throw(self) -> R {
+        self.unwrap_or_else(|error| error.throw())
+    }
+}
+
 /// `try { body() } catch (...)`
 pub(crate) fn attempt<R>(body: impl FnOnce() -> R) -> Result<R, Error> {
     catch_unwind(AssertUnwindSafe(body)).map_err(|payload: Box<dyn Any + Send>| match payload.downcast::<Error>() {

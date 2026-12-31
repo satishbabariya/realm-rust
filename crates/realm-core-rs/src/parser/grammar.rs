@@ -4,13 +4,33 @@
 use super::bison_tables::*;
 use super::lexer::Lexer;
 use super::syntax::*;
+use crate::error::Error;
 
 /// Where the grammar needs the value of an argument.
 pub(crate) trait GrammarArguments {
     /// The number for text like `$0`.
-    fn coordinate(&self, argument: &[u8]) -> f64;
+    fn coordinate(&self, argument: &[u8]) -> Result<f64, Error>;
     /// The index or key for text like `$0`.
-    fn path_item(&self, argument: &[u8]) -> PathItem;
+    fn path_item(&self, argument: &[u8]) -> Result<PathItem, Error>;
+}
+
+/// Why a query string has no syntax tree.
+pub(crate) enum ParseError {
+    Syntax(SyntaxError),
+    /// The value of an argument cannot be used there.
+    Argument(Error),
+}
+
+impl From<SyntaxError> for ParseError {
+    fn from(error: SyntaxError) -> Self {
+        ParseError::Syntax(error)
+    }
+}
+
+impl From<Error> for ParseError {
+    fn from(error: Error) -> Self {
+        ParseError::Argument(error)
+    }
 }
 
 pub(crate) struct ParsedQuery {
@@ -107,7 +127,7 @@ struct Parser<'a> {
 }
 
 /// Makes the syntax tree of a query string.
-pub(crate) fn parse(text: &[u8], arguments: &dyn GrammarArguments) -> Result<ParsedQuery, SyntaxError> {
+pub(crate) fn parse(text: &[u8], arguments: &dyn GrammarArguments) -> Result<ParsedQuery, ParseError> {
     let mut parser = Parser { arguments, tree: Tree::default(), result: None };
     let mut lexer = Lexer::new(text);
     let mut stack: Vec<(usize, Value)> = Vec::new();
@@ -129,7 +149,7 @@ pub(crate) fn parse(text: &[u8], arguments: &dyn GrammarArguments) -> Result<Par
         }
         let rule = usize::from(YYDEFACT[state]);
         if rule == 0 {
-            return Err(unexpected(state, token.map(|token| token.kind)));
+            return Err(unexpected(state, token.map(|token| token.kind)).into());
         }
         let first = stack.len() - YYR2[rule] as usize;
         // Each entry has the state before its value.
@@ -180,7 +200,7 @@ impl Parser<'_> {
     }
 
     /// The value of the rule with this number in `query_bison.yy`.
-    fn reduce(&mut self, rule: usize, mut parts: Parts) -> Result<Value, SyntaxError> {
+    fn reduce(&mut self, rule: usize, mut parts: Parts) -> Result<Value, ParseError> {
         let p = &mut parts;
         let constant = |r#type, text| Value::Constant(Constant::new(r#type, text));
         Ok(match rule {
@@ -300,7 +320,7 @@ impl Parser<'_> {
             // coordinate
             35 => Value::Coordinate(parse_double(&p.text())),
             36 => Value::Coordinate(parse_integer(&p.text()) as f64),
-            37 => Value::Coordinate(self.arguments.coordinate(&p.text())), // Throws
+            37 => Value::Coordinate(self.arguments.coordinate(&p.text())?),
 
             // geopoint
             38 => {
@@ -457,7 +477,7 @@ impl Parser<'_> {
                     116 => PathItem::Index(usize::MAX),
                     117 => PathItem::All,
                     118 => PathItem::Key(unquote(&p.text())),
-                    _ => self.arguments.path_item(&p.text()), // Throws
+                    _ => self.arguments.path_item(&p.text())?,
                 };
                 path.add(item)?;
                 Value::Path(path)
@@ -478,16 +498,19 @@ mod tests {
 
     struct NoArguments;
     impl GrammarArguments for NoArguments {
-        fn coordinate(&self, _: &[u8]) -> f64 {
-            1.5
+        fn coordinate(&self, _: &[u8]) -> Result<f64, Error> {
+            Ok(1.5)
         }
-        fn path_item(&self, _: &[u8]) -> PathItem {
-            PathItem::Index(3)
+        fn path_item(&self, _: &[u8]) -> Result<PathItem, Error> {
+            Ok(PathItem::Index(3))
         }
     }
 
     fn parse(text: &str) -> Result<ParsedQuery, String> {
-        super::parse(text.as_bytes(), &NoArguments).map_err(|error| String::from_utf8(error.0).unwrap())
+        super::parse(text.as_bytes(), &NoArguments).map_err(|error| match error {
+            ParseError::Syntax(error) => String::from_utf8(error.0).unwrap(),
+            ParseError::Argument(error) => panic!("{error:?}"),
+        })
     }
 
     /// The query as text with a parenthesis around each part.

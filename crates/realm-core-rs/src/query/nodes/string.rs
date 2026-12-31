@@ -7,9 +7,10 @@ use super::column::{Reader, Strings};
 use super::text::{compare, Pattern};
 use super::{Base, Condition, Description, Evaluator, Node, Op};
 use crate::cluster::Cluster;
+use crate::error::Error;
 use crate::needles::{Needles, Text};
 use crate::table::index::is_enumerated;
-use crate::throw::{throw_format, throw_invalid_argument, Class};
+use crate::throw::{format, Class};
 use crate::types::{data_type, Mixed, Printable};
 use crate::unicode::Folded;
 
@@ -18,12 +19,12 @@ const TIME: f64 = 10.0;
 const ERROR_INVALID_QUERY: i32 = 1009;
 const ERROR_INVALID_ARGUMENT: i32 = 3000;
 
-pub(super) fn throw_malformed(class: Class, text: &[u8]) -> ! {
+pub(super) fn malformed(class: Class, text: &[u8]) -> Error {
     let code = match class {
         Class::InvalidQueryError => ERROR_INVALID_QUERY,
         _ => ERROR_INVALID_ARGUMENT,
     };
-    throw_format(class, code, c"Malformed UTF-8: %1", &[Printable::bytes(text)])
+    Error::new(class, code, format(c"Malformed UTF-8: %1", &[Printable::bytes(text)]))
 }
 
 /// The time for an operator that can use an index: the texts of an enumerated column are fast to compare too.
@@ -35,16 +36,16 @@ fn init_time(base: &mut Base, is_enumerated: bool, has_index: bool) {
     };
 }
 
-pub(crate) fn string(op: Op, text: Option<&[u8]>, column: i64) -> Node {
+pub(crate) fn string(op: Op, text: Option<&[u8]>, column: i64) -> Result<Node, Error> {
     let some_text = text.unwrap_or_default();
     let folded = match op {
-        Op::Equal => return OneOf::node(text, Needles::default(), column),
+        Op::Equal => return Ok(OneOf::node(text, Needles::default(), column)),
         Op::Greater | Op::Less | Op::GreaterEqual | Op::LessEqual | Op::Contains => None,
         Op::EqualIns | Op::ContainsIns => {
-            Some(Folded::new(some_text).unwrap_or_else(|| throw_malformed(Class::InvalidQueryError, some_text)))
+            Some(Folded::new(some_text).ok_or_else(|| malformed(Class::InvalidQueryError, some_text))?)
         }
         _ => {
-            let folded = Folded::new(some_text).unwrap_or_else(|| throw_malformed(Class::InvalidArgument, some_text));
+            let folded = Folded::new(some_text).ok_or_else(|| malformed(Class::InvalidArgument, some_text))?;
             // C++ gets this pattern as a C string.
             Some(if op == Op::LikeIns { folded.as_c_strings() } else { folded })
         }
@@ -52,18 +53,18 @@ pub(crate) fn string(op: Op, text: Option<&[u8]>, column: i64) -> Node {
     let pattern = Pattern::new(op, text, folded);
     if op == Op::EqualIns {
         let condition = EqualIgnoringCase { pattern, is_enumerated: false, evaluator: None, leaf: Reader::default() };
-        return Node::new(column, TIME, condition);
+        return Ok(Node::new(column, TIME, condition));
     }
     let time = match op {
         Op::Contains if !some_text.is_empty() => 50.0,
         Op::ContainsIns if !some_text.is_empty() => 75.0,
         _ => TIME,
     };
-    Node::new(column, time, Compare { pattern, leaf: Reader::default() })
+    Ok(Node::new(column, time, Compare { pattern, leaf: Reader::default() }))
 }
 
-/// The values that are not texts or null do not count. Throws if there are no others.
-pub(crate) fn string_in(values: &[Mixed], column: i64) -> Node {
+/// The values that are not texts or null do not count. `None` if there are no others.
+pub(crate) fn string_in(values: &[Mixed], column: i64) -> Option<Node> {
     let mut needles = Needles::default();
     for value in values {
         if value.is_null() || value.is_type(data_type::STRING) {
@@ -71,10 +72,7 @@ pub(crate) fn string_in(values: &[Mixed], column: i64) -> Node {
             needles.insert(Text::new(value.bytes()));
         }
     }
-    if needles.is_empty() {
-        throw_invalid_argument(b"No string arguments in query");
-    }
-    OneOf::node(None, needles, column)
+    (!needles.is_empty()).then(|| OneOf::node(None, needles, column))
 }
 
 fn describe(pattern: &Pattern, base: &Base, out: &mut Description) {
