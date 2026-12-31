@@ -4,6 +4,8 @@ use core::mem::ManuallyDrop;
 
 use super::options::durability;
 use super::*;
+use crate::file::sync_data;
+use crate::group::HistoryVersion;
 use crate::group_writer::committer::GroupCommitter;
 use crate::group_writer::GroupWriter;
 use crate::to_string::with_format;
@@ -276,6 +278,7 @@ pub unsafe fn db_low_level_commit(
     }
     let live_versions = top_refs.len();
     let durability = info.durability;
+    let has_file = matches!(durability, durability::FULL | durability::UNSAFE);
 
     // SAFETY: same contract. The writer gets the map, of which it leaves an empty one.
     unsafe {
@@ -298,6 +301,16 @@ pub unsafe fn db_low_level_commit(
             let new_top_ref;
             {
                 let _lock = this.controlmutex.lock(); // Throws
+                let is_own = this.own_version.swap(0, Ordering::SeqCst) == new_version - 1;
+                if durability == durability::FULL && !is_own {
+                    // The last writer may have ended between the change of the header and its sync. The version that the disk
+                    // still has as the current one must not be overwritten.
+                    sync_data(this.alloc.file()); // Throws
+                }
+                if let Some(top_ref) = has_file.then(|| top_ref_before_unfinished_commit(this)).flatten() {
+                    // Throws
+                    GroupCommitter::new(transaction, durability, this.write_monitor()).commit(top_ref); // Throws
+                }
                 new_top_ref = out.write_group(); // Throws
             }
             {
@@ -308,7 +321,7 @@ pub unsafe fn db_low_level_commit(
                 this.used_space.set(out.logical_size().wrapping_sub(free_space));
                 this.evac_stage.store(out.evacuation_stage(), Ordering::SeqCst);
                 out.sync_according_to_durability(); // Throws
-                if matches!(durability, durability::FULL | durability::UNSAFE) && commit_to_disk {
+                if has_file && commit_to_disk {
                     let mut out = GroupCommitter::new(transaction, durability, this.write_monitor()); // Throws
                     out.commit(new_top_ref); // Throws
                 }
@@ -318,6 +331,7 @@ pub unsafe fn db_low_level_commit(
                 info.commit_in_critical_phase.store(1, Ordering::SeqCst);
                 this.version_manager().add_version(new_top_ref as u64, new_file_size as u64, new_version); // Throws
                 info.commit_in_critical_phase.store(0, Ordering::SeqCst);
+                this.own_version.store(new_version, Ordering::SeqCst);
             }
             {
                 let _lock = this.controlmutex.lock(); // Throws
@@ -341,6 +355,27 @@ pub unsafe fn db_low_level_commit(
             }
         })
     }
+}
+
+/// The top ref of the latest version, if the header of the file has a newer one.
+///
+/// A commit can end between the change of the header and that of the version list, because its process was killed or a call to the
+/// system failed. Nobody knows that version, so the next commit uses its part of the file again. C++ leaves it in the header while it
+/// does that. If that commit does not come to its end either, the header has a version that is partly overwritten, and the file is lost.
+///
+/// This thread must have the write lock and the control mutex, and must have written nothing yet.
+fn top_ref_before_unfinished_commit(this: &Db) -> Option<usize> {
+    let latest = ReadLockGuard::new(this, this.grab_read_lock(LockType::Live, VersionId::LATEST)); // Throws
+    let current = this.alloc.current_top_ref(); // Throws
+    if current as u64 == latest.top_ref || current == 0 {
+        return None;
+    }
+    // An asynchronous commit changes the header later, so the version there can also be an older one. What is not mapped is new.
+    let is_newer = current >= this.alloc.baseline() || {
+        // SAFETY: this is mapped, and no commit has used the part of the file with that version again.
+        unsafe { this.alloc.with_top_array(current, HistoryVersion::of) }.version > latest.version
+    };
+    is_newer.then_some(latest.top_ref as usize)
 }
 
 /// Calls `f` with `GroupWriter(transaction, durability, monitor)`.

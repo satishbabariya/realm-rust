@@ -2,6 +2,7 @@
 //
 //   powercut_probe run <seed> <operations> <new.realm> [encrypted]    crashes at each step of random commits
 //   powercut_probe fail <seed> <operations> <new.realm> [encrypted]   a call to the system fails during each commit
+//   powercut_probe retry <seed> <operations> <new.realm> [encrypted]  the same, and then crashes in the commits after that
 //   powercut_probe dump <file.realm> [encrypted]                      prints the whole content of a file
 //
 // The probe has its own `msync`, `fsync`, `pwrite` and so on, which this program calls in place of those of the system. They
@@ -15,6 +16,9 @@
 // Such files are made in memory, and opened after the operation. Each must have exactly the content of before the commit
 // that was going on, or of after it, and it must be possible to write to it. When a commit has returned, only the content of
 // after it is right.
+//
+// `retry` is only for the port. After a commit that failed in its last step, C++ writes into the part of the file that the header still
+// has as the current version.
 //
 // It prints the calls in their order, so both stacks must also sync the same parts of the file at the same moments.
 #include "../c_api/probe.hpp"
@@ -99,6 +103,8 @@ struct Disk {
     int failing_errno = 0;
     /// Everything after the failure is still possible. This says that the failure happened.
     bool failed = false;
+    /// Whether nothing more gets to the disk after the failure, as if the process had been killed. The calls after it do not fail.
+    bool ends_at_failure = false;
     /// How many random blocks sets to try for each event.
     size_t subsets = 3;
 
@@ -197,7 +203,10 @@ struct Disk {
     int before(const std::string& name, const char* what, size_t offset, size_t size)
     {
         ++events;
-        if (name != path && std::strcmp(what, "pwrite") == 0) {
+        if (failed) {
+            // The port first takes back the commit that failed. C++ does not, so the calls differ.
+        }
+        else if (name != path && std::strcmp(what, "pwrite") == 0) {
             // The stacks divide the bytes of a compacted copy into other parts.
             copied += size;
         }
@@ -222,6 +231,8 @@ struct Disk {
     /// The bytes are on the disk now.
     void sync(const std::string& name, size_t offset, size_t size)
     {
+        if (ends_at_failure && events >= failing)
+            return;
         auto now = read_file(name);
         auto& old = synced[name];
         old.resize(now.size());
@@ -280,7 +291,15 @@ int fsync(int fd)
 
 int fdatasync(int fd)
 {
-    return fsync(fd);
+    // Only the port calls this: in the first commit after another process or a failure. So it is not printed, and cannot fail.
+    const int result = int(syscall(SYS_fdatasync, fd));
+    if (disk.active && result == 0) {
+        std::lock_guard lock(disk.mutex);
+        const auto name = disk.name_of(fd);
+        if (!name.empty())
+            disk.sync(name, 0, SIZE_MAX);
+    }
+    return result;
 }
 
 int ftruncate(int fd, off_t size) noexcept
@@ -418,6 +437,10 @@ struct Driver {
     realm_class_key_t cls = 0;
     std::map<std::string, realm_property_key_t> keys;
     std::string old_content;
+    /// The contents of commits that returned an error. They can be in the file until the next commit is there.
+    std::vector<std::string> failed_contents;
+    /// Whether the last operation was no commit.
+    bool only_opened = false;
     size_t checked = 0, commits = 0, kept = 0;
 
     Driver(uint64_t seed, const char* path)
@@ -553,6 +576,8 @@ struct Driver {
             disk.crash();
         }
         auto new_content = content(realm.get());
+        // After a failure, a new session can have the version of before or that of the failed commit, and the disk the other one.
+        const bool is_undecided = only_opened && !failed_contents.empty();
         for (auto& image : disk.images) {
             const auto crash = path + ".crash";
             write_file(crash, image.data);
@@ -566,7 +591,7 @@ struct Driver {
             if (!copy)
                 fail_image("it cannot be opened");
             auto actual = content(copy.get());
-            if (actual != new_content && !(image.may_be_old && actual == old_content))
+            if (actual != new_content && !((image.may_be_old || is_undecided) && (actual == old_content || std::count(failed_contents.begin(), failed_contents.end(), actual))))
                 fail_image(actual == old_content ? "a commit that returned is missing" : "the content is wrong");
             // Another commit must be possible, and leave the rest.
             check(realm_begin_write(copy.get()), "begin");
@@ -586,6 +611,10 @@ struct Driver {
         }
         disk.images.clear();
         disk.hashes.clear();
+        if (is_undecided)
+            failed_contents.push_back(std::move(old_content));
+        else
+            failed_contents.clear();
         old_content = std::move(new_content);
     }
 
@@ -596,6 +625,7 @@ struct Driver {
             disk.in_commit = true;
         };
         std::printf("commit %zu:", commits);
+        only_opened = false;
         if (random.one_in(15)) {
             // Compaction needs the only realm of the file.
             frozen.clear();
@@ -609,6 +639,7 @@ struct Driver {
         else if (random.one_in(15)) {
             frozen.clear();
             std::printf(" open again");
+            only_opened = true;
             begin();
             check(realm_close(realm.get()), "realm_close");
             realm.reset();
@@ -696,7 +727,7 @@ int run_create(const char* path)
 }
 
 /// Makes one call to the system fail, and checks what is there after it. The process can end because of it.
-int run_fail(uint64_t seed, size_t operations, const char* path)
+int run_fail(uint64_t seed, size_t operations, const char* path, bool retry)
 {
     static const int errors[] = {ENOSPC, EIO, EDQUOT};
     Random random{seed * 7919};
@@ -737,7 +768,8 @@ int run_fail(uint64_t seed, size_t operations, const char* path)
             check(realm_begin_write(driver.realm.get()), "realm_begin_write");
             for (size_t k = 0, n = 1 + driver.random.below(20); k < n; ++k)
                 driver.change();
-            send(content(driver.realm.get()));
+            const auto changed = content(driver.realm.get());
+            send(changed);
             std::fflush(stdout);
             bool ok = realm_commit(driver.realm.get());
             std::printf(" commit %d", ok);
@@ -755,9 +787,54 @@ int run_fail(uint64_t seed, size_t operations, const char* path)
             if (!ok) {
                 // When there is room again, the same realm must work.
                 driver.ids = ids;
+                if (retry && driver.random.one_in(2)) {
+                    // The next commit fails too, maybe while it takes back the first one.
+                    {
+                        std::lock_guard lock(disk.mutex);
+                        disk.events = 0;
+                        disk.failing = 1 + driver.random.below(12);
+                        disk.ends_at_failure = driver.random.one_in(2);
+                    }
+                    driver.failed_contents.push_back(changed);
+                    check(realm_begin_write(driver.realm.get()), "realm_begin_write");
+                    driver.change();
+                    auto second = content(driver.realm.get());
+                    send(second);
+                    if (realm_commit(driver.realm.get())) {
+                        // What failed did not matter, so the calls after it did their work.
+                        std::lock_guard lock(disk.mutex);
+                        disk.ends_at_failure = false;
+                        disk.sync(path, 0, SIZE_MAX);
+                        driver.failed_contents.clear();
+                    }
+                    else {
+                        driver.failed_contents.push_back(second);
+                        std::printf(" fails again");
+                        print_error();
+                        if (realm_is_writable(driver.realm.get()))
+                            check(realm_rollback(driver.realm.get()), "realm_rollback");
+                        driver.ids = ids;
+                    }
+                }
+                else if (retry) {
+                    driver.failed_contents.push_back(changed);
+                }
+                if (retry) {
+                    // From here on, nothing may end the child.
+                    send("no more failures");
+                    std::lock_guard lock(disk.mutex);
+                    disk.failing = 0;
+                    disk.ends_at_failure = false;
+                    // The crashes before this are the matter of `run`.
+                    disk.images.clear();
+                    disk.hashes.clear();
+                    driver.old_content = content(driver.realm.get());
+                }
                 for (size_t k = 0; k < 3; ++k) {
                     std::printf("\n  after it, ");
                     driver.operation();
+                    if (retry)
+                        driver.check_images();
                     std::fflush(stdout);
                 }
                 send(content(driver.realm.get()));
@@ -785,9 +862,11 @@ int run_fail(uint64_t seed, size_t operations, const char* path)
             at += sizeof(size) + size;
         }
         check(contents.size() == 1 || !WIFEXITED(status) || WEXITSTATUS(status) != 1, "the child failed");
-        if (contents.size() == 3)
-            contents = {contents[2], contents[2]};
-        if (contents.size() != 2) {
+        const auto marker = std::find(contents.begin(), contents.end(), "no more failures");
+        check(contents.empty() || marker != contents.end() - 1, "the child ended after the failures");
+        if (marker != contents.end() || (!retry && contents.size() == 3))
+            contents = {contents.back(), contents.back()};
+        if (contents.size() < 2) {
             std::printf(" (failed before the commit)\n");
             continue;
         }
@@ -799,8 +878,10 @@ int run_fail(uint64_t seed, size_t operations, const char* path)
         }
         auto actual = content(realm.get());
         const bool committed = WIFEXITED(status) && WEXITSTATUS(status) == 0;
-        std::printf(" has the %s content\n", actual == contents[1] ? "new" : actual == contents[0] ? "old" : "WRONG");
-        check(actual == contents[1] || (!committed && actual == contents[0]), "the content is wrong");
+        // The child can also end in the second commit that fails.
+        const bool is_old = actual == contents[0] || (contents.size() == 3 && actual == contents[2]);
+        std::printf(" has the %s content\n", actual == contents[1] ? "new" : is_old ? "old" : "WRONG");
+        check(actual == contents[1] || (!committed && is_old), "the content is wrong");
         check(realm_close(realm.get()), "realm_close");
     }
     return 0;
@@ -820,7 +901,9 @@ int main(int argc, char** argv)
     if (argc == 5 && std::strcmp(argv[1], "run") == 0)
         return run(std::strtoull(argv[2], nullptr, 10), std::strtoull(argv[3], nullptr, 10), argv[4]);
     if (argc == 5 && std::strcmp(argv[1], "fail") == 0)
-        return run_fail(std::strtoull(argv[2], nullptr, 10), std::strtoull(argv[3], nullptr, 10), argv[4]);
+        return run_fail(std::strtoull(argv[2], nullptr, 10), std::strtoull(argv[3], nullptr, 10), argv[4], false);
+    if (argc == 5 && std::strcmp(argv[1], "retry") == 0)
+        return run_fail(std::strtoull(argv[2], nullptr, 10), std::strtoull(argv[3], nullptr, 10), argv[4], true);
     if (argc == 3 && std::strcmp(argv[1], "create") == 0)
         return run_create(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "dump") == 0) {
@@ -829,7 +912,7 @@ int main(int argc, char** argv)
         dump(realm.get());
         return 0;
     }
-    std::fprintf(stderr, "usage: run|fail <seed> <operations> <new.realm> [encrypted]\n"
+    std::fprintf(stderr, "usage: run|fail|retry <seed> <operations> <new.realm> [encrypted]\n"
                          "       create|dump <file.realm> [encrypted]\n");
     return 2;
 }

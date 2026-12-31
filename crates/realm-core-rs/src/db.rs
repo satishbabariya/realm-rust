@@ -18,7 +18,7 @@
 use crate::file::{Access, Create};
 use core::cell::{OnceCell, Cell, UnsafeCell};
 use core::ffi::CStr;
-use core::sync::atomic::{AtomicI32, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 use std::sync::{Arc, OnceLock, PoisonError, Weak};
@@ -153,6 +153,8 @@ pub struct Db {
     /// The lock file.
     file: MemberCell<File>,
     evac_stage: AtomicI32,
+    /// The last version if this object has made it, and that commit came to its end. The write lock protects this.
+    own_version: AtomicU64,
     /// The read locks of this object. Protected by `mutex`.
     local_locks_held: VecCell<ReadLockInfo>,
     used_space: Cell<usize>,

@@ -226,15 +226,27 @@ impl SlabAlloc {
         self.data.get().cast()
     }
 
+    /// The header as it is now, for the case that another process changed it. Something must be attached.
+    ///
+    /// `header()` is the start of the mapping that the file was attached with. If the file has grown, that mapping can be gone.
+    fn current_header(&self) -> Header {
+        let _lock = self.mapping_mutex.lock(); // Throws
+        self.refresh_start_of_file(); // Throws
+        let start = self.mappings.get(0, |first| first.primary.addr()).unwrap_or(self.data.get());
+        assert!(!start.is_null());
+        // SAFETY: what is attached starts with a header, and stays mapped while this has the mutex.
+        unsafe { start.cast::<Header>().read_unaligned() }
+    }
+
     /// `get_committed_file_format_version()`. Something must be attached.
     pub(crate) fn committed_file_format_version(&self) -> i32 {
-        assert!(!self.data.get().is_null());
-        {
-            let _lock = self.mapping_mutex.lock(); // Throws
-            self.refresh_start_of_file(); // Throws
-        }
-        // SAFETY: what is attached starts with a header.
-        unsafe { self.header().read_unaligned() }.file_format_version()
+        self.current_header().file_format_version()
+    }
+
+    /// The top ref in the header of the attached file.
+    pub(crate) fn current_top_ref(&self) -> usize {
+        let header = self.current_header(); // Throws
+        header.top_refs[header.slot()] as usize
     }
 
     /// `convert_from_streaming_form(top_ref)`: moves the top ref from the footer to the header. A file must

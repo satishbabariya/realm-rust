@@ -69,7 +69,9 @@ class PowerCut:
         top = self.dir / name
         shutil.rmtree(top, ignore_errors=True)
         outputs, files = {}, 0
-        for stack in STACKS:
+        # After a commit that failed, C++ loses the file if there is a crash in one of the next commits.
+        stacks = ("hybrid",) if mode == "retry" else STACKS
+        for stack in stacks:
             path = top / stack / "new.realm"
             path.parent.mkdir(parents=True)
             numbers = [] if mode == "create" else [str(seed), str(operations)]
@@ -81,7 +83,7 @@ class PowerCut:
             outputs[stack] = done.stdout.replace(f"/{stack}/".encode(), b"/")
             if found := re.search(rb"(\d+) files after a crash", done.stderr):
                 files += int(found[1])
-        if outputs["oracle"] != outputs["hybrid"]:
+        if len(set(outputs.values())) != 1:
             raise Failed(f"{name}: the stacks do something else, see {top}/*.txt")
         for path in sorted(top.glob("*/*.kept?")):
             if not encrypted:
@@ -219,12 +221,12 @@ def main() -> int:
             return None
 
     runs = [(mode, seed, args.operations // (1 if mode == "run" else 2), encrypted)
-            for seed in seeds for mode in ("run", "fail") for encrypted in (False, True)]
+            for seed in seeds for mode in ("run", "fail", "retry") for encrypted in (False, True)]
     runs += [("create", 1, 0, encrypted) for encrypted in (False, True)]
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         files = sum(int(result or 0) for result in pool.map(lambda run: report(power_cut, *run), runs))
     if not failed:
-        print(f"  ok   {len(runs)} runs of both stacks: {files} files that a crash left have the old or the new content")
+        print(f"  ok   {len(runs)} runs: {files} files that a crash left have the old or the new content")
     # C++ cannot do all of this. If a process is killed, all others wait forever, and it fails to decrypt a file that other
     # processes write to. So these are only for the port. The others are also for both stacks at once.
     port, both = ("hybrid",), STACKS
