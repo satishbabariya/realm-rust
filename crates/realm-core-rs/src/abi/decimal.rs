@@ -1,7 +1,6 @@
 //! `realm::Decimal128` as seen from Rust.
 //!
-//! Its operations are in `decimal128.rs` (the port of `decimal128.cpp`); the BID
-//! arithmetic underneath stays in Intel's library.
+//! Its operations are in `decimal128.rs` (the port of `decimal128.cpp`).
 
 use super::layout as L;
 

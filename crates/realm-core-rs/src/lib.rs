@@ -30,6 +30,8 @@ pub(crate) mod shared_cell;
 pub(crate) mod format;
 pub(crate) mod log_category;
 pub(crate) mod tokenizer;
+#[cfg_attr(test, allow(dead_code))] // The tests use only a part.
+mod decimal_arithmetic;
 pub(crate) mod fixed_blocks;
 pub(crate) mod std_sort;
 mod col_key;

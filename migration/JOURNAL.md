@@ -8100,7 +8100,7 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
   tests have the programs that the compiler must reject.
 - An `ObjectKey` (class and key) is what survives a write.
 - `Obj::set_value` lets a program change the primary key, as in C++. The API does not, because two objects could have the same key.
-- The feature `external` compiles S2 and the Intel decimal numbers with `cc`, from the file lists in their `CMakeLists.txt`. S2 includes
+- The feature `external` compiles S2 with `cc`, from the file list in its `CMakeLists.txt`. S2 includes
   two headers that CMake generates, so `build.rs` writes them. The hybrid does not use this feature: it has the objects from CMake.
 - The feature `abort-on-panic` is on for the hybrid only. A panic in a program in Rust unwinds, and the transaction is rolled back.
 - The scheduler of such a realm only knows its thread. The realm changes when the program calls `refresh` or `write`.
@@ -8114,6 +8114,20 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
 - An embedded object for an index past the end of a list, or for a key that starts with `$`, stays in the file without a link to it, as
   in C++. The API checks the index and the key first.
 - Not there yet: collections in a property of any type, and notifications.
+
+## Decimal arithmetic without Intel's library
+
+`decimal_arithmetic.rs` computes exactly with 256-bit integers and rounds once, instead of the tables of reciprocals in the library. It is
+not a translation of the C code, but has the same bits as results. A test program outside of the repository compared all functions with
+the C ones for 16 million random pairs: numbers near the limits, invalid encodings, NaNs with payloads, ties, and texts.
+
+What the comparison found is about texts:
+
+- The library reads `.` as 0, and ignores what is after the exponent (`1e5abc`). `5snan` is a signaling NaN.
+- `-0..` is a NaN with a sign, `-..` one without.
+- A text with more than 34 digits whose exponent is 33 below the lowest one: if its first 17 digits are more than 5 * 10^16, the library
+  forgets the digits after the 34th, so an exact half is rounded to an even digit though the number is larger. The port does it too.
+- For a text with more than 100 digits, the library reads past the end of a buffer to round. The port uses the digits of the text.
 
 ## The parser writes both bytes of a disengaged comparison type
 

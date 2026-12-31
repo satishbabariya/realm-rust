@@ -53,16 +53,12 @@ fn main() {
     println!("cargo:rustc-env=REALM_UPSTREAM_SRC={}", src.display());
 }
 
-/// Compiles the sources that the CMake targets `Bid` and `s2geometry` have.
+/// Compiles the sources that the CMake target `s2geometry` has.
 #[cfg(feature = "external")]
 fn build_external(src: &Path) {
     let external = src.join("external");
-    let bid = external.join("IntelRDFPMathLib20U2");
     let s2 = external.join("s2");
     println!("cargo:rerun-if-changed={}", external.display());
-
-    let mut build = cc::Build::new();
-    build.warnings(false).files(sources(&bid, ".c")).compile("realm_bid128");
 
     // CMake writes these headers, which S2 includes for its assertions. Those are off, as in the hybrid.
     let generated = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
