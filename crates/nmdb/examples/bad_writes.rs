@@ -126,7 +126,7 @@ fn main() {
         // The last line says what ended the program.
         println!("{what}");
         match realm.write(|transaction| mistake(transaction)) {
-            Err(error) => println!("    {error}"),
+            Err(error) => println!("    {:?}: {error}", error.kind()),
             Ok(()) => {
                 println!("    WRONG, no error");
                 wrong += 1;

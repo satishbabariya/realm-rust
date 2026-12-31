@@ -14,7 +14,7 @@ fn refuse<T>(what: &str, result: nmdb::Result<T>, expected: &str) {
         Ok(_) => panic!("{what}: no error"),
         Err(error) => {
             let message = error.to_string();
-            println!("{what}: {message}");
+            println!("{what}: {:?}: {message}", error.kind());
             assert!(message.contains(expected), "{what}: {message}");
         }
     }

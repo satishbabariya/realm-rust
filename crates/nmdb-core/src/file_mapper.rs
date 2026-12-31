@@ -62,7 +62,7 @@ fn address_space_exhausted(msg: Vec<u8>) -> Error {
 pub(crate) fn system_error(err_no: i32, msg: &[u8]) -> Error {
     let message = error_message(err_no);
     let args = [Printable::bytes(msg), Printable::bytes(&message), Printable::int(err_no.into())];
-    Error::new(Class::SystemError, L::ErrorCodes_SystemError, format(c"%1: %2 (%3)", &args))
+    Error::new(Class::SystemError, L::ErrorCodes_SystemError, format(c"%1: %2 (%3)", &args)).with_errno(err_no)
 }
 
 /// `std::system_error(err, std::system_category(), what)`:

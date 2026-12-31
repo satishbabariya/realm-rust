@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::{Context, Wake, Waker};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use nmdb::{Class, Config, Error, FromValue, Property, Realm, Result, Type, Value};
+use nmdb::{Class, Config, Error, ErrorKind, FromValue, Property, Realm, Result, Type, Value};
 
 /// A new path for a realm. The directory is deleted at the end.
 struct Directory(PathBuf);
@@ -387,6 +387,34 @@ fn errors() -> Result<()> {
         assert_eq!(ada.get::<i64>("age")?, 37);
         Ok(())
     })
+}
+
+#[test]
+fn kinds_of_errors() -> Result<()> {
+    let directory = Directory::new("kinds");
+    people(&directory).write(|tx| {
+        assert_eq!(tx.create_with_key("Person", 1).err().map(|error| error.kind()), Some(ErrorKind::DuplicateKey));
+        Ok::<_, Error>(())
+    })?;
+    let refused = |config: Config| config.open().err().unwrap();
+
+    let error = refused(Config::new(directory.0.join("nothing/test.realm")));
+    assert_eq!(error.kind(), ErrorKind::FileNotFound);
+    assert!(error.path().unwrap().starts_with(&directory.0));
+    assert_eq!(error.os_error().unwrap().kind(), std::io::ErrorKind::NotFound);
+
+    let secret = Config::new(directory.0.join("secret.realm"));
+    secret.clone().encryption_key([1; 64]).open()?;
+    assert_eq!(refused(secret.clone().encryption_key([2; 64])).kind(), ErrorKind::WrongKey);
+    assert_eq!(refused(secret).kind(), ErrorKind::InvalidFile);
+    assert_eq!(refused(directory.config().encryption_key([1; 64])).kind(), ErrorKind::WrongKey);
+
+    // The error of a function of the program comes back as it was.
+    let missing = refused(Config::new(directory.0.join("nothing/test.realm")));
+    let same = missing.clone();
+    let config = directory.config().class(Class::new("New")).schema_version(9).migration(move |_, _| Err(same.clone()));
+    assert_eq!(refused(config), missing);
+    Ok(())
 }
 
 #[test]

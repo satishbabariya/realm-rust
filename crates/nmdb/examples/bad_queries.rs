@@ -64,7 +64,7 @@ fn main() {
         // The last line says which query ended the program.
         println!("{query}");
         match realm.query("Person", query, &[Value::Int(1)]) {
-            Err(error) if error.to_string().contains(part) => println!("    {error}"),
+            Err(error) if error.to_string().contains(part) => println!("    {:?}: {error}", error.kind()),
             Err(error) => {
                 println!("    WRONG, no '{part}' in: {error}");
                 wrong += 1;
