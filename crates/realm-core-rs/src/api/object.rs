@@ -88,6 +88,10 @@ impl<'a> Object<'a> {
     }
 }
 
+pub(super) fn not_embedded() -> Error {
+    Error::new(code::IllegalOperation, "The class of the links is not an embedded one")
+}
+
 fn check_no_collection(property: &Property) -> Result<()> {
     if property.property_type.has(PropertyType::COLLECTION) {
         let name = String::from_utf8_lossy(&property.name);
@@ -143,6 +147,20 @@ impl<'a> ObjectMut<'a> {
             Ok(())
         })??;
         Ok(self)
+    }
+
+    /// Creates an embedded object, which takes the place of the one that the property had.
+    pub fn create_embedded(&mut self, name: &str) -> Result<ObjectMut<'_>> {
+        let object = &self.object;
+        let embedded = object.with_property(name, |property| {
+            check_no_collection(property)?;
+            let is_link = property.property_type.is(PropertyType::OBJECT);
+            if !is_link || !object.obj.target_table(property.column_key).table().is_embedded() {
+                return Err(not_embedded());
+            }
+            Ok(object.obj.create_and_set_linked(property.column_key, false)) // Throws
+        })??;
+        Ok(ObjectMut::new(Object::new(object.realm, embedded)))
     }
 
     /// Adds to an integer.

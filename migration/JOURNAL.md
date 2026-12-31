@@ -8111,7 +8111,9 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
 - A `Frozen` realm is `Send` and `Sync`. ThreadSanitizer finds no race in the crate when four threads read one. It needs
   `-Cunsafe-allow-abi-mismatch=sanitizer`, and `std` is not instrumented, so join the threads with their handles or it reports races.
 - Valgrind reports uninitialised bytes for an encrypted realm only. They are the padding of arrays, which the file has too.
-- Not there yet: collections in a property of any type, embedded objects and notifications.
+- An embedded object for an index past the end of a list, or for a key that starts with `$`, stays in the file without a link to it, as
+  in C++. The API checks the index and the key first.
+- Not there yet: collections in a property of any type, and notifications.
 
 ## The parser writes both bytes of a disengaged comparison type
 

@@ -7,7 +7,7 @@ use std::thread::ThreadId;
 
 use super::error::{attempt, Result};
 use super::realm::{Migration, Realm, View};
-use crate::object_store::object_schema::{ObjectSchema, Property as CoreProperty, PropertyType};
+use crate::object_store::object_schema::{ObjectSchema, EMBEDDED, TOP_LEVEL, Property as CoreProperty, PropertyType};
 use crate::object_store::scheduler::{Scheduler, Work};
 use crate::object_store::schema::Schema;
 use crate::object_store::shared_realm::config::MigrationFunction;
@@ -118,16 +118,23 @@ pub struct Class {
     name: String,
     primary_key: Option<Property>,
     properties: Vec<Property>,
+    is_embedded: bool,
 }
 
 impl Class {
     pub fn new(name: impl Into<String>) -> Self {
-        Class { name: name.into(), primary_key: None, properties: Vec::new() }
+        Class { name: name.into(), primary_key: None, properties: Vec::new(), is_embedded: false }
     }
 
     /// Adds a property whose value is another one in each object, and which finds the object.
     pub fn primary_key(mut self, name: impl Into<String>, value: Type) -> Self {
         self.primary_key = Some(Property::new(name, value));
+        self
+    }
+
+    /// An object of the class is a part of another one, which has the only link to it. It is deleted with that link.
+    pub fn embedded(mut self) -> Self {
+        self.is_embedded = true;
         self
     }
 
@@ -141,6 +148,7 @@ impl Class {
         ObjectSchema {
             name: self.name.as_bytes().into(),
             primary_key: self.primary_key.as_ref().map(|property| property.name.as_bytes().into()).unwrap_or_default(),
+            table_type: if self.is_embedded { EMBEDDED } else { TOP_LEVEL },
             persisted_properties: primary.chain(self.properties.iter().map(|property| property.to_core(false))).collect(),
             ..Default::default()
         }

@@ -193,6 +193,47 @@ fn sets_and_dictionaries() -> Result<()> {
 }
 
 #[test]
+fn embedded_objects() -> Result<()> {
+    let directory = Directory::new("embedded");
+    let address = || Type::Link("Address".into());
+    let company = Class::new("Company")
+        .property(Property::new("main", address()))
+        .property(Property::new("others", address()).list())
+        .property(Property::new("named", address()).dictionary())
+        .property(Property::new("parent", Type::Link("Company".into())))
+        .property(Property::new("parts", Type::Link("Company".into())).list());
+    let class = Class::new("Address").embedded().property(Property::new("city", Type::String));
+    let mut realm = directory.config().class(company).class(class).open()?;
+    let key = realm.write(|tx| {
+        assert!(tx.create("Address").is_err());
+        let mut company = tx.create("Company")?;
+        company.create_embedded("main")?.set("city", "Paris")?;
+        company.create_embedded("main")?.set("city", "London")?;
+        let mut others = company.list("others")?;
+        others.push_embedded()?.set("city", "Rome")?;
+        others.insert_embedded(0)?.set("city", "Oslo")?;
+        assert!(others.insert_embedded(3).is_err());
+        company.dictionary("named")?.insert_embedded("home")?.set("city", "Bern")?;
+        assert!(company.dictionary("named")?.insert_embedded("$home").is_err());
+        assert!(company.create_embedded("parent").is_err());
+        assert!(company.create_embedded("others").is_err());
+        assert!(company.list("parts")?.push_embedded().is_err());
+        Ok::<_, Error>(company.key())
+    })?;
+    let company = realm.get(key)?.unwrap();
+    assert_eq!(company.linked("main")?.unwrap().get::<&str>("city")?, "London");
+    let others = company.list("others")?;
+    assert_eq!((others.object(0)?.get("city")?, others.object(1)?.get("city")?), ("Oslo", "Rome"));
+    assert!(others.object(2).is_err());
+    let home = company.dictionary("named")?.get::<realm::ObjectKey>("home")?.unwrap();
+    assert_eq!(realm.get(home)?.unwrap().get::<&str>("city")?, "Bern");
+    assert_eq!(realm.all("Address")?.len()?, 4);
+    realm.write(|tx| tx.delete(key))?;
+    assert_eq!(realm.all("Address")?.len()?, 0);
+    Ok(())
+}
+
+#[test]
 fn migrations() -> Result<()> {
     let directory = Directory::new("migrations");
     drop(people(&directory));

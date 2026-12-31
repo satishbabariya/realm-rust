@@ -1,11 +1,13 @@
 //! Lists, sets and dictionaries.
 
-use core::marker::PhantomData;
+use core::ops::Deref;
 
 use super::error::{attempt, Error, Result};
 use super::iter::{Iter, Source};
+use super::object::{not_embedded, Object, ObjectMut};
 use super::value::{convert, FromValue, Value};
 use crate::c_api::conversion::{check_value_assignable, is_value_assignable};
+use crate::dictionary::validate_key;
 use crate::error_codes::code;
 use crate::obj::Obj;
 use crate::object_store::collection::{Accessor, Collection, Dictionary as CoreDictionary, List as CoreList, Set as CoreSet};
@@ -25,7 +27,7 @@ fn accessor<T: Accessor>(realm: &RealmRef, obj: &Obj, property: &Property, kind:
 /// An accessor whose realm is borrowed during `'a`.
 struct Borrowed<'a, C> {
     core: C,
-    realm: PhantomData<&'a RealmRef>,
+    realm: &'a RealmRef,
 }
 
 impl<'a, C> Borrowed<'a, C> {
@@ -51,6 +53,16 @@ impl<'a, C> Borrowed<'a, C> {
     }
 }
 
+impl<C: Deref<Target = Collection>> Borrowed<'_, C> {
+    /// An embedded object that `create` adds to the collection. The caller must have the transaction alone.
+    fn embedded(&self, create: impl FnOnce(&C) -> Obj) -> Result<ObjectMut<'_>> {
+        if !self.core.is_embedded() {
+            return Err(not_embedded());
+        }
+        attempt(|| create(&self.core)).map(|obj| ObjectMut::new(Object::new(self.realm, obj)))
+    }
+}
+
 macro_rules! collection {
     ($name:ident, $mut:ident, $core:ty, $kind:ident, $text:literal) => {
         #[doc = concat!("The ", $text, " of a property, for reading. It borrows the realm.")]
@@ -60,7 +72,7 @@ macro_rules! collection {
             /// `property` must be one of the object, and that one of the realm. Can throw.
             pub(super) fn new(realm: &'a RealmRef, obj: &Obj, property: &Property) -> Result<Self> {
                 let core = accessor(realm, obj, property, PropertyType::$kind, $text)?; // Throws
-                Ok(Self(Borrowed { core, realm: PhantomData }))
+                Ok(Self(Borrowed { core, realm }))
             }
 
             pub fn len(&self) -> Result<usize> {
@@ -86,7 +98,7 @@ macro_rules! collection {
                 &self.0
             }
 
-            /// Removes all elements. Objects that they are links to stay.
+            /// Removes all elements. Objects that they are links to stay, if they are not embedded.
             pub fn clear(&mut self) -> Result<()> {
                 attempt(|| self.0.0.core.remove_all())
             }
@@ -101,6 +113,12 @@ impl<'a> List<'a> {
     /// The element at `index`. Fails if there is none.
     pub fn get<T: FromValue<'a>>(&self, index: usize) -> Result<T> {
         self.0.value(|core| core.get_any(index))
+    }
+
+    /// The object that the element at `index` is a link to.
+    pub fn object(&self, index: usize) -> Result<Object<'a>> {
+        let not_a_link = || Error::new(code::TypeMismatch, "The elements are not links to objects of one class");
+        attempt(|| self.0.core.object(index))?.map(|obj| Object::new(self.0.realm, obj)).ok_or_else(not_a_link)
     }
 
     pub fn iter<T: FromValue<'a>>(&self) -> Iter<'_, Self, T> {
@@ -138,6 +156,22 @@ impl ListMut<'_> {
             check_value_assignable(&self.0.0.core, &value); // Throws
             self.0.0.core.set_any(index, value) // Throws
         })
+    }
+
+    /// Creates an embedded object at the end.
+    pub fn push_embedded(&mut self) -> Result<ObjectMut<'_>> {
+        let end = self.0.len()?;
+        self.insert_embedded(end)
+    }
+
+    /// Creates an embedded object at `index`.
+    pub fn insert_embedded(&mut self, index: usize) -> Result<ObjectMut<'_>> {
+        let len = self.0.len()?;
+        if index > len {
+            // The object would exist without a link to it after the error of the list.
+            return Err(Error::new(code::OutOfBounds, format!("The index {index} is past the end of a list with {len} elements")));
+        }
+        self.0 .0.embedded(|core| core.insert_embedded(index))
     }
 
     pub fn remove(&mut self, index: usize) -> Result<()> {
@@ -225,6 +259,15 @@ impl DictionaryMut<'_> {
         attempt(|| {
             check_value_assignable(&self.0.0.core, &value); // Throws
             self.0.0.core.insert_any(Some(key.as_bytes()), value).1 // Throws
+        })
+    }
+
+    /// Creates an embedded object as the value for a key.
+    pub fn insert_embedded(&mut self, key: &str) -> Result<ObjectMut<'_>> {
+        self.0 .0.embedded(|core| {
+            // The object would exist without a link to it after the error of the dictionary.
+            validate_key(&Mixed::String(key.as_bytes())); // Throws
+            core.insert_embedded(Some(key.as_bytes())) // Throws
         })
     }
 
