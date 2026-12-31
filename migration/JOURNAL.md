@@ -8044,6 +8044,13 @@ are `Vec<u8>`; `DbOptions::new()` replaces its in-place constructor. `call_with_
 builds for named pipes (`lockfile_prefix`, `temp_dir` + name) are not made, since this build has none and the order of
 allocations no longer counts. `attach_file`, `read_only_version_check` and the header checks take the path as `&[u8]`.
 
+## The encryption of a file is in Rust types, and system constants come from `libc`
+
+`AESCryptor` keeps its IV tables in `Vec<IvTable>` and the read blocks in `Vec<bool>`; `reserve` of `std::vector` (room for
+n in all) is `reserve_exact(n - len)`. `EncryptedFile` and `EncryptedFileMapping` are boxed, and a mapping registers the
+address of its box. Times are `CLOCK_MONOTONIC` (`db::monotonic_nanos`). errno values, open, flock and mmap flags, `SEEK_*`
+and `_SC_PAGESIZE` come from `libc`, since they differ between targets.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of

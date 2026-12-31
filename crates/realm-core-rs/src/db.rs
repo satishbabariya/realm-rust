@@ -69,7 +69,7 @@ const DB_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.cpp");
 const DB_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.hpp");
 
 /// `CLOCK_MONOTONIC` in nanoseconds, which is what `steady_clock` reads.
-fn monotonic_nanos() -> i64 {
+pub(crate) fn monotonic_nanos() -> i64 {
     let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: the struct is writable; this clock always exists on Linux.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };

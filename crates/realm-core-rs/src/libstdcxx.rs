@@ -378,113 +378,6 @@ impl<T: Movable> StdVec<T> {
         self.end = self.begin.wrapping_add(len);
     }
 
-    /// `resize`: the new elements are copies of `value`. If they don't fit, the new buffer
-    /// has room for double the elements, or for `len` if that is more.
-    pub(crate) fn resize(&mut self, len: usize, value: T)
-    where
-        T: Copy,
-    {
-        let old_len = self.len();
-        if len <= old_len {
-            self.truncate(len);
-            return;
-        }
-        if len > self.capacity() {
-            self.move_to(Self::with_capacity(len.max(2 * old_len))); // Throws
-        }
-        self.fill_to(len, value);
-    }
-
-    /// Adds copies of `value` until there are `len` elements. The buffer must have room.
-    fn fill_to(&mut self, len: usize, value: T)
-    where
-        T: Copy,
-    {
-        assert!(len <= self.capacity());
-        for i in self.len()..len {
-            // SAFETY: the buffer has room for `len` elements.
-            unsafe { self.begin.add(i).write(value) };
-        }
-        self.end = self.begin.wrapping_add(len);
-    }
-}
-
-/// libstdc++'s `std::vector<bool>`, which stores bits in words. All words of the buffer are
-/// initialized, unlike in C++.
-#[repr(C)]
-pub struct BitVec {
-    begin: *mut u64,
-    /// Always 0.
-    begin_bit: u32,
-    /// The word after the last whole one, and the number of bits in that.
-    end: *mut u64,
-    end_bit: u32,
-    cap: *mut u64,
-}
-const _: () = assert!(size_of::<BitVec>() == L::StdVectorBool_SIZE);
-
-impl BitVec {
-    pub(crate) const EMPTY: Self =
-        BitVec { begin: null_mut(), begin_bit: 0, end: null_mut(), end_bit: 0, cap: null_mut() };
-
-    pub(crate) fn len(&self) -> usize {
-        (self.end.addr() - self.begin.addr()) * 8 + self.end_bit as usize
-    }
-
-    /// All words of the buffer.
-    fn words(&mut self) -> &mut [u64] {
-        if self.begin.is_null() {
-            return &mut [];
-        }
-        // SAFETY: the buffer has these words, which are initialized.
-        unsafe { core::slice::from_raw_parts_mut(self.begin, (self.cap.addr() - self.begin.addr()) / 8) }
-    }
-
-    fn set_len(&mut self, len: usize) {
-        self.end = self.begin.wrapping_add(len / 64);
-        self.end_bit = (len % 64) as u32;
-    }
-
-    /// The bit at `ndx`. Panics if the buffer has no such bit, but not if it is after the end.
-    pub(crate) fn get(&mut self, ndx: usize) -> bool {
-        self.words()[ndx / 64] >> (ndx % 64) & 1 != 0
-    }
-
-    /// Sets the bit at `ndx`, and panics as [`Self::get`] does.
-    pub(crate) fn set(&mut self, ndx: usize, value: bool) {
-        let word = &mut self.words()[ndx / 64];
-        *word = *word & !(1 << (ndx % 64)) | u64::from(value) << (ndx % 64);
-    }
-
-    /// `assign(size(), false)`: libstdc++ clears the whole buffer.
-    pub(crate) fn fill_false(&mut self) {
-        self.words().fill(0);
-    }
-
-    /// `resize(len)`: the new bits are 0. If they don't fit, the new buffer has room for double
-    /// the bits, or for `len` if that is more.
-    pub(crate) fn resize(&mut self, len: usize) {
-        let old_len = self.len();
-        let capacity = (self.cap.addr() - self.begin.addr()) * 8;
-        if len > capacity {
-            let words = len.max(2 * old_len).div_ceil(64);
-            let mut buffer = StdVec::<u64>::with_capacity(words); // Throws
-            buffer.fill_to(words, 0);
-            buffer.as_mut_slice()[..capacity / 64].copy_from_slice(self.words());
-            self.free();
-            (self.begin, self.cap) = (buffer.begin, buffer.cap);
-        }
-        for ndx in old_len..len {
-            self.set(ndx, false);
-        }
-        self.set_len(len);
-    }
-
-    /// `~vector()`. The vector is then empty.
-    pub(crate) fn free(&mut self) {
-        let old = core::mem::replace(self, Self::EMPTY);
-        StdVec { begin: old.begin, end: old.begin, cap: old.cap }.free();
-    }
 }
 
 /// A `std::vector<T>` that Rust owns: it frees its buffer when dropped. The elements
@@ -570,14 +463,6 @@ impl<T> CxxBox<T> {
             init(block.0.as_ptr().cast()); // Throws
             CxxBox(ManuallyDrop::new(block).0.cast())
         }
-    }
-
-    /// The object at an address, or `None` for null.
-    ///
-    /// # Safety
-    /// `object` must be null or a `T` from `new`, which this owns from now on.
-    pub(crate) unsafe fn from_raw(object: *mut T) -> Option<Self> {
-        NonNull::new(object).map(CxxBox)
     }
 
     /// The object, for a caller that deletes it.
