@@ -8091,6 +8091,23 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
   sum of doubles is the same to the last bit.
 - What is left: a list or a list of results takes several locks of the realm for each element.
 
+## The API for Rust
+
+`crates/realm` is a crate for programs in Rust. It has `src/api/` of `realm-core-rs`, and no C++ stack is needed to build it.
+
+- What reads borrows the realm, what changes it needs `&mut`. So a value can be a `&str` in the file, without a copy. There is one unsafe
+  call for that (`Mixed::outliving`) in `Object::get` and one in `List::get`. The crate `realm` has `forbid(unsafe_code)`, and its doc
+  tests have the programs that the compiler must reject.
+- An `ObjectKey` (class and key) is what survives a write.
+- `Obj::set_value` lets a program change the primary key, as in C++. The API does not, because two objects could have the same key.
+- The feature `external` compiles S2 and the Intel decimal numbers with `cc`, from the file lists in their `CMakeLists.txt`. S2 includes
+  two headers that CMake generates, so `build.rs` writes them. The hybrid does not use this feature: it has the objects from CMake.
+- The feature `abort-on-panic` is on for the hybrid only. A panic in a program in Rust unwinds, and the transaction is rolled back.
+- The scheduler of such a realm only knows its thread. The realm changes when the program calls `refresh` or `write`.
+- `crates/realm` is not in `default-members`, so `make hybrid` and `cargo test` do not build it. `cargo test --release -p realm` does.
+- Not there yet: sets, dictionaries, collections in a property of any type, embedded objects, decimal numbers, notifications, frozen
+  realms and migrations.
+
 ## The parser writes both bytes of a disengaged comparison type
 
 - `ListNode::m_comp_type` and `ConstantNode::m_comp_type` are `std::optional<ExpressionComparisonType>`:

@@ -19,7 +19,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-#[cfg(not(test))]
+#[cfg(all(not(test), feature = "abort-on-panic"))]
 mod panic_abort;
 #[cfg(not(test))]
 mod cxx;
@@ -262,3 +262,5 @@ mod object_store {
 pub(crate) mod parser;
 #[cfg(not(test))]
 pub(crate) mod c_api;
+#[cfg(not(test))]
+pub mod api;

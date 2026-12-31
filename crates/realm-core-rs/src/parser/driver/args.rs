@@ -21,6 +21,13 @@ pub struct QueryArg {
 }
 const _: () = assert!(size_of::<QueryArg>() == 0x18 && core::mem::offset_of!(QueryArg, arg) == 0x10);
 
+impl QueryArg {
+    /// One value, which must stay where it is as long as this is used.
+    pub(crate) fn of(value: &RealmValue) -> Self {
+        QueryArg { nb_args: 1, is_list: false, arg: value }
+    }
+}
+
 /// `std::vector<Mixed>::max_size()`.
 const MIXED_VEC_MAX: usize = isize::MAX as usize / size_of::<Mixed>();
 
