@@ -419,11 +419,15 @@ impl Dictionary {
         self.update_if_needed() != UpdateStatus::Detached // Throws
     }
 
-    /// `ensure_created()`
+    /// `ensure_created()`. As in [`LstMixed`](crate::lst::mixed::LstMixed), others get to know of a new root at once.
     fn ensure_created(&self) {
+        let is_new = !self.is_attached();
         // Throws
         if self.update_or_create(true) == UpdateStatus::Detached {
             throw_stale(b"Dictionary no longer exists");
+        }
+        if is_new {
+            self.base().bump_content_version(); // Throws
         }
     }
 }

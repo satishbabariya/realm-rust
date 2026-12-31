@@ -39,6 +39,18 @@ def tree_check(path: Path) -> None:
         raise Failed(f"{path}: {exc}") from exc
 
 
+def run(command: list, timeout: float = 120) -> subprocess.CompletedProcess:
+    """Runs a probe. If it takes too long, this ends it and its children."""
+    child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        output, errors = child.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        os.killpg(child.pid, signal.SIGKILL)
+        child.communicate()
+        raise Failed(f"{' '.join(map(str, command))}\n    does not end") from exc
+    return subprocess.CompletedProcess(command, child.returncode, output, errors)
+
+
 def text(data: bytes) -> str:
     return data.decode(errors="replace")
 
@@ -62,7 +74,7 @@ class PowerCut:
             path.parent.mkdir(parents=True)
             numbers = [] if mode == "create" else [str(seed), str(operations)]
             command = [*self.no_aslr, self.programs[stack], mode, *numbers, str(path), *key]
-            done = subprocess.run(command, capture_output=True, timeout=600)
+            done = run(command, 600)
             (top / f"{stack}.txt").write_bytes(done.stdout)
             if done.returncode:
                 raise Failed(f"{name}: {' '.join(command)}\n    exit {done.returncode}: {text(done.stderr)[-1500:]}")
@@ -74,7 +86,7 @@ class PowerCut:
         for path in sorted(top.glob("*/*.kept?")):
             if not encrypted:
                 tree_check(path)
-            dumps = [subprocess.run([self.programs[stack], "dump", str(path), *key], capture_output=True) for stack in STACKS]
+            dumps = [run([self.programs[stack], "dump", str(path), *key]) for stack in STACKS]
             if any(dump.returncode for dump in dumps) or dumps[0].stdout != dumps[1].stdout:
                 raise Failed(f"{path}: the stacks do not read the same in it")
         shutil.rmtree(top)
@@ -95,7 +107,9 @@ class Crowd:
         top.mkdir(parents=True)
         path, shared = top / "new.realm", top / "shared"
         key = ["encrypted"] if encrypted else []
-        subprocess.run([self.program + stacks[0], "init", path, shared, *key], check=True)
+        done = run([self.program + stacks[0], "init", path, shared, *key])
+        if done.returncode:
+            raise Failed(f"{name}: {text(done.stderr)}")
         with shared.open("r+b") as file, mmap.mmap(file.fileno(), 0) as memory:
             workers = Workers(self.program, random.Random(seed), seed, stacks, kill, path, shared, key)
             try:
@@ -114,7 +128,7 @@ class Crowd:
                 workers.kill_all()
         if not encrypted:
             tree_check(path)
-        dumps = [subprocess.run([self.program + stack, "verify", path, shared, *key], capture_output=True) for stack in STACKS]
+        dumps = [run([self.program + stack, "verify", path, shared, *key]) for stack in STACKS]
         for done in dumps:
             if done.returncode:
                 raise Failed(f"{name}: {text(done.stderr)}")
@@ -152,7 +166,7 @@ class Workers:
             code = self.running.pop(process).returncode
             if code == -signal.SIGKILL and self.kill:
                 self.killed += 1
-            elif code not in (0, SESSION_IS_OVER):
+            elif code != 0 and not (code == SESSION_IS_OVER and self.kill):
                 raise Failed(f"{self.errors(process)}: exit {code}: {text(self.errors(process).read_bytes())[-1500:]}")
         return ended
 
@@ -195,10 +209,10 @@ def main() -> int:
     power_cut, crowd = PowerCut(args), Crowd(args)
     failed = 0
 
-    def report(run, *what) -> str | None:
+    def report(test, *what) -> str | None:
         nonlocal failed
         try:
-            return run(*what)
+            return test(*what)
         except Failed as exc:
             failed += 1
             print(f"  FAIL {exc}", flush=True)

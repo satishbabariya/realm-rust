@@ -154,9 +154,16 @@ impl LstMixed {
     }
 
     /// `ensure_created()`
+    ///
+    /// A new root changes the parent. C++ only tells the other accessors of that at the end of `insert`, so not if the insertion
+    /// fails, and later they write to the old nodes.
     fn ensure_created(&self) {
-        if self.base().should_update() || !self.tree.is_attached() {
+        let is_new = !self.tree.is_attached();
+        if self.base().should_update() || is_new {
             self.init_from_parent(true); // Throws
+        }
+        if is_new {
+            self.base().bump_content_version(); // Throws
         }
     }
 

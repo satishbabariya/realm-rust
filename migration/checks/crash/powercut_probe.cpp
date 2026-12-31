@@ -764,7 +764,7 @@ int run_fail(uint64_t seed, size_t operations, const char* path)
             }
             std::printf(" close %d", realm_close(driver.realm.get()));
             std::fflush(stdout);
-            _exit(ok ? 0 : 1);
+            _exit(ok ? 0 : 3);
         }
         close(fds[1]);
         std::string received;
@@ -776,6 +776,7 @@ int run_fail(uint64_t seed, size_t operations, const char* path)
         check(waitpid(child, &status, 0) == child, "waitpid");
         if (WIFSIGNALED(status))
             std::printf(" signal %d", WTERMSIG(status));
+        // After it started, and before the commit, the failing call can end the child.
         std::vector<std::string> contents;
         for (size_t at = 0; at < received.size();) {
             size_t size;
@@ -783,6 +784,7 @@ int run_fail(uint64_t seed, size_t operations, const char* path)
             contents.push_back(received.substr(at + sizeof(size), size));
             at += sizeof(size) + size;
         }
+        check(contents.size() == 1 || !WIFEXITED(status) || WEXITSTATUS(status) != 1, "the child failed");
         if (contents.size() == 3)
             contents = {contents[2], contents[2]};
         if (contents.size() != 2) {

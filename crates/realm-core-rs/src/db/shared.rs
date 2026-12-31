@@ -680,6 +680,8 @@ pub(crate) struct WriteMonitor {
     versions: Weak<VersionManager>,
     last_seen_count: Cell<u64>,
     calls_since_last_writer_observed: Cell<usize>,
+    /// The counter of written pages when this process last had the write lock.
+    count_at_end_of_write: AtomicU64,
 }
 
 impl WriteMonitor {
@@ -688,6 +690,7 @@ impl WriteMonitor {
             versions: Arc::downgrade(versions),
             last_seen_count: Cell::new(0),
             calls_since_last_writer_observed: Cell::new(0),
+            count_at_end_of_write: AtomicU64::new(u64::MAX),
         })
     }
 
@@ -712,6 +715,19 @@ impl WriteMonitor {
             info.write_counter.fetch_add(1, Ordering::SeqCst);
             info.writing_page_offset.store(0, Ordering::SeqCst);
         });
+    }
+
+    /// Whether another process may have written pages since this one last had the write lock. The caller must have the lock.
+    pub(super) fn others_have_written(&self) -> bool {
+        let count = self.with_info(|info| info.write_counter.load(Ordering::SeqCst));
+        count != Some(self.count_at_end_of_write.load(Ordering::SeqCst))
+    }
+
+    /// This process is about to release the write lock.
+    pub(super) fn end_write(&self) {
+        if let Some(count) = self.with_info(|info| info.write_counter.load(Ordering::SeqCst)) {
+            self.count_at_end_of_write.store(count, Ordering::SeqCst);
+        }
     }
 
     /// `no_concurrent_writer_seen()`: true if there were no writes during the last five calls.
