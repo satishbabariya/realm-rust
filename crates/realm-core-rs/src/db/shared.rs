@@ -15,6 +15,7 @@ use core::mem::offset_of;
 use core::ptr::NonNull;
 use core::sync::atomic::{compiler_fence, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use crate::file::{get_size, prealloc, File, MapBase};
 use crate::interprocess_condvar::{interprocess_condvar_init_shared_part, SharedCondVar};
@@ -140,6 +141,37 @@ impl SharedInfo {
     pub(super) fn init_versioning(&self, top_ref: u64, file_size: u64, version: u64) {
         // SAFETY: the entries are part of the object.
         unsafe { VersionList::new(self.into(), INIT_READERS_SIZE) }.init_versioning(top_ref, file_size, version);
+    }
+
+    /// Waits until the turn of the writers is not `served` anymore, at most for some milliseconds or `timeout`. The caller must
+    /// not have the write lock.
+    ///
+    /// C++ waits for the condition variable `pick_next_writer`. But one in shared memory has a lock inside, and a process that is
+    /// killed at the wrong moment keeps that. Then nobody could write until all processes have closed the file. This waits
+    /// for the number itself, which needs no lock.
+    pub(super) fn wait_for_next_turn(&self, served: u32, timeout: Duration) {
+        // A process with the C++ code changes the number, but does not wake this thread.
+        let timeout = timeout.min(Duration::from_millis(5));
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let timeout = libc::timespec { tv_sec: 0, tv_nsec: timeout.subsec_nanos() as _ };
+            // SAFETY: the number is in memory, and the kernel only reads it. It does not matter why this returns.
+            unsafe { libc::syscall(libc::SYS_futex, self.next_served.as_ptr(), libc::FUTEX_WAIT, served, &raw const timeout) };
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = served;
+            std::thread::sleep(timeout);
+        }
+    }
+
+    /// Wakes the threads in `wait_for_next_turn`, also those of other processes.
+    pub(super) fn wake_waiting_writers(&self) {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        // SAFETY: the kernel only uses the address of the number.
+        unsafe {
+            libc::syscall(libc::SYS_futex, self.next_served.as_ptr(), libc::FUTEX_WAKE, i32::MAX)
+        };
     }
 
     /// The number of bytes that the lock file has with `entries` in the version list.

@@ -218,11 +218,6 @@ impl InterprocessMutex {
 }
 
 impl InterprocessLocked<'_> {
-    /// The locked mutex.
-    pub(crate) fn shared_part(&self) -> &RobustMutex {
-        self.0.shared_part()
-    }
-
     /// Keeps the lock. The caller must call [`InterprocessMutex::unlock`] later.
     pub(crate) fn keep(self) {
         core::mem::forget(self);

@@ -15,15 +15,23 @@ impl<'a> FileStream<'a> {
         FileStream { file, buffer: Vec::with_capacity(buffer_size) }
     }
 
-    pub(crate) fn write(&mut self, bytes: &[u8]) {
-        if bytes.len() > self.buffer.capacity() - self.buffer.len() {
-            self.flush(); // Throws
-            if bytes.len() >= self.buffer.capacity() {
-                self.write_to_file(bytes); // Throws
+    /// Each write to the file but the last one is whole buffers. So each page of an encrypted file is written once.
+    pub(crate) fn write(&mut self, mut bytes: &[u8]) {
+        let size = self.buffer.capacity();
+        loop {
+            if self.buffer.is_empty() && bytes.len() >= size {
+                let (whole, rest) = bytes.split_at(bytes.len() - bytes.len() % size);
+                self.write_to_file(whole); // Throws
+                bytes = rest;
+            }
+            let (now, later) = bytes.split_at(bytes.len().min(size - self.buffer.len()));
+            self.buffer.extend_from_slice(now);
+            if later.is_empty() {
                 return;
             }
+            self.flush(); // Throws
+            bytes = later;
         }
-        self.buffer.extend_from_slice(bytes);
     }
 
     /// Writes what is in the buffer to the file.

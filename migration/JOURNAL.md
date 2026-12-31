@@ -8194,6 +8194,56 @@ What the comparison found is about texts:
   forgets the digits after the 34th, so an exact half is rounded to an even digit though the number is larger. The port does it too.
 - For a text with more than 100 digits, the library reads past the end of a buffer to round. The port uses the digits of the text.
 
+## Crashes, and many threads and processes with one file
+
+`make crash-check` has two probes, which know only `realm.h`:
+
+- `powercut_probe` has its own `msync`, `fsync`, `ftruncate` and so on. At each of these calls it makes the files that would be there if
+  the process ended, or if the power failed and the disk had only some of the changed blocks. Each must open with the content of before
+  or after the commit. It also lets the calls fail. Both stacks must print the same. Without both syncs before the new version is
+  selected, it finds damaged files in the first commits.
+- `crowd_probe` runs processes with three threads that write and one that listens, and checks that no money is lost, no commit is missing
+  and no thread goes back in time. Some processes are killed, half of them in the middle of a commit.
+
+What they found is in C++ too, by its code. The port does something else now:
+
+- **A process that is killed can stop all others for ever,** in three ways. All were seen as hangs or in the state of the lock file.
+  1. A condition variable of glibc in shared memory has a lock inside that is not robust. `pick_next_writer` is not used for waiting any
+     more: writers wait for the number `next_served` itself, with a futex. For processes with the C++ code the port still signals it.
+  2. `unlock` of a robust mutex wakes one thread. If that is killed before it has the lock, and a third one took the lock in between, that
+     one does not know that others wait, and nobody wakes them. `robust_mutex_low_level_lock` looks again after 100 ms.
+  3. `RobustMutex::is_valid` keeps the lock if the last owner died, and `DB::open` then waits for itself. (From the code, not seen.)
+- **An encrypted file with several processes** gave `Decryption failed`, or old data. C++ (`AESCryptor::read`) fails if the page was written
+  between the read of its IV and that of the page, when the writer is done at the time of the check. The port fails only if the IVs and
+  the page are the same six times. A page that was read with its previous IV, while the write was under way, was later taken as
+  current; now the cached IVs differ from those of the file then.
+- **An encrypted file with several threads of one process** gave old data after a commit. If one thread reads a page from the file while
+  another one has changes of it that are not written yet, the page in the first mapping lacks them. After the commit the cached IVs are those
+  of the new page, so nothing notices. The state `INCOMPLETE` is for that. This was not seen with C++, but only in the port, after another
+  fix had made it more likely.
+- **Two crashes in the write of the same encrypted page** would destroy it: after the first, the page has the previous IV, and the next
+  write replaced that one. `interrupted` has these pages. (From the code, not seen.)
+- `copy_changes` writes only the words of a decrypted page that differ, because other threads read nodes in it. C++ does this only for the
+  thread sanitizer.
+- `FileStream` encrypted a page several times when it was written in parts.
+
+What stays as in C++:
+
+- **An encrypted file is not safe if the power fails.** The IV and the page are written without a sync between them, so the disk can have a
+  new IV and an older page, or the reverse. With encryption, `powercut_probe` only tries that all or nothing since the last sync is there.
+  If only the process ends, the file is good.
+- If C++ and Rust processes have a file open at once and a C++ one is killed, the others can hang.
+- A crash in the first moments of a new file can leave one that does not open. It has no data yet.
+- A commit that returns an error can still be in the file. An error of `msync` ends the process.
+- After a kill, writers wait up to 0.5 s for the turn of the dead one.
+
+The thread sanitizer needs no change of the build: `RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Zsanitizer=thread cargo build --release -Zbuild-std --target
+x86_64-unknown-linux-gnu -p realm-core-rs`, and then `clang++ -fsanitize=thread` with `crowd_probe.cpp` and that library. It reports nothing
+for two processes, with or without encryption.
+
+The comparison of files took the values of a dictionary of optional integers for null numbers if they were between 2^40 and 2^49. A
+dictionary has mixed values, which have no null number, so `realm_tree.py` skips these columns now, and its self test has such a file.
+
 ## The parser writes both bytes of a disengaged comparison type
 
 - `ListNode::m_comp_type` and `ConstantNode::m_comp_type` are `std::optional<ExpressionComparisonType>`:

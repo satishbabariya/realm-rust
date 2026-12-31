@@ -6,7 +6,6 @@ use super::options::durability;
 use super::*;
 use crate::group_writer::committer::GroupCommitter;
 use crate::group_writer::GroupWriter;
-use crate::interprocess_condvar::Timespec;
 use crate::to_string::with_format;
 use crate::top_ref_map::TopRefMap;
 use crate::transaction::{cow_outliers, Stage, Transaction};
@@ -130,21 +129,24 @@ pub fn db_do_try_begin_write(this: &Db) -> bool {
 /// `void DB::do_begin_write()`: waits for the write lock. Writers get it in the order in which they came,
 /// unless one waits for too long.
 pub fn db_do_begin_write(this: &Db) {
-    const MAX_WAIT_NANOSECONDS: i64 = 500_000_000;
+    const MAX_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
     this.log_transaction(LEVEL_TRACE, c"acquire writemutex", &[]); // Throws
     let info = this.info();
     let my_ticket = info.next_ticket.fetch_add(1, Ordering::Relaxed);
     // The lock is for the caller, and stays also if waiting for the turn throws.
-    let lock = ManuallyDrop::new(this.writemutex.lock()); // Throws
-    let others_are_first = |order| my_ticket.wrapping_sub(info.next_served.load(order)) as i32 > 0;
-    if others_are_first(Ordering::Relaxed) {
-        let deadline = Timespec::now().add_nanoseconds(MAX_WAIT_NANOSECONDS);
-        loop {
-            this.pick_next_writer.wait(&lock, Some(&deadline)); // Throws
-            if deadline < Timespec::now() || !others_are_first(Ordering::SeqCst) {
-                break;
-            }
+    this.writemutex.lock().keep(); // Throws
+    let others_are_first = |served: u32| my_ticket.wrapping_sub(served) as i32 > 0;
+    let start = std::time::Instant::now();
+    loop {
+        let served = info.next_served.load(Ordering::SeqCst);
+        let waited = start.elapsed();
+        if !others_are_first(served) || waited >= MAX_WAIT {
+            break;
         }
+        // SAFETY: this thread has the lock, and takes it again.
+        unsafe { this.writemutex.unlock() };
+        info.wait_for_next_turn(served, MAX_WAIT - waited);
+        this.writemutex.lock().keep(); // Throws
     }
     // The others may have given up.
     info.next_served.store(my_ticket, Ordering::SeqCst);
@@ -180,9 +182,11 @@ pub unsafe fn db_do_end_write(this: &Db) {
         let _lock = this.mutex.lock(); // Throws
         this.alloc.set_read_only(true);
         this.write_transaction_open.set(false);
+        // Processes with the C++ code wait for this. If there are none, it does nothing.
         this.pick_next_writer.notify_all();
         // SAFETY: same contract.
         unsafe { this.writemutex.unlock() };
+        this.info().wake_waiting_writers();
         this.log_transaction(LEVEL_TRACE, c"writemutex released", &[]); // Throws
     })
 }
