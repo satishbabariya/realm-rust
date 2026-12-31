@@ -1,26 +1,14 @@
 //! `realm/geospatial.cpp`: `Geospatial`, `GeoRegion`, `GeoBox`, and the GeoJSON
 //! polygon validation that turns a `GeoPolygon` into an `S2Polygon`.
-//!
-//! The S2 library stays C++: every S2 call here is out of line in the oracle
-//! too, so they are bound by their mangled names (`s2.rs`).
-
-#![deny(unsafe_op_in_unsafe_fn)]
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
-mod s2;
-mod s2_logger;
-
-pub(crate) use self::s2_logger::release_loggers;
+#![forbid(unsafe_code)]
 
 use core::cell::OnceCell;
 use core::ffi::CStr;
 
-use s2::{PolygonBox, Region, S2Loop, S2Point, S2Polygon};
+use crate::s2::{Cap, LatLng, Loop, Point, Polygon};
 
 use crate::collection_parent::elem::F64;
-use crate::cxx::with_string;
 use crate::error_codes::code;
-use crate::libstdcxx::{LocalVec, StdString, StdVec};
 use crate::lst::Lst;
 use crate::obj::Obj;
 use crate::status::Status;
@@ -179,7 +167,7 @@ impl Geospatial {
     pub(crate) fn status(&self) -> Status {
         match self.shape {
             Shape::Box(_) | Shape::Polygon(_) | Shape::Circle(_) => {
-                self.region.get_or_init(|| GeoRegion::new(self)).status.clone() // Throws
+                self.region.get_or_init(|| GeoRegion::new(self)).status().clone() // Throws
             }
             Shape::Point(_) => Status::OK,
         }
@@ -197,166 +185,113 @@ impl Clone for Geospatial {
 // GeoRegion
 // ---------------------------------------------------------------------------
 
-/// `GeoRegion`: the S2 region for a shape, or the reason why there is none.
-pub struct GeoRegion {
-    region: Option<Region>,
-    status: Status,
+/// The region on the sphere for a shape.
+enum Region {
+    Circle(Cap),
+    Polygon(Polygon),
 }
+
+/// `GeoRegion`: the region for a shape, or the reason why there is none.
+pub struct GeoRegion(Result<Region, Status>);
 
 /// `coord_to_point(lng, lat, out)`: checks the coordinates.
-fn coord_to_point(point: &GeoPoint) -> Result<S2Point, Status> {
+fn coord_to_point(point: &GeoPoint) -> Result<Point, Status> {
     let GeoPoint { longitude, latitude, .. } = *point;
     if longitude.abs() <= 180.0 && latitude.abs() <= 90.0 {
-        return Ok(s2::LatLng::from_degrees(latitude, longitude).normalized().to_point());
+        return Ok(LatLng::from_degrees(latitude, longitude).normalized().to_point());
     }
     let args = [longitude, latitude].map(Printable::double);
-    Err(invalid_format(c"Longitude/latitude is out of bounds, lng: %1 lat: %2", &args)) // Throws
-}
-
-/// The loops that S2 has not taken over, which this deletes.
-struct Loops<'a>(&'a mut StdVec<*mut S2Loop>);
-
-impl Loops<'_> {
-    fn first(&self) -> &S2Loop {
-        // SAFETY: the loops are valid until this is dropped.
-        unsafe { &*self.0.as_slice()[0] }
-    }
-}
-
-impl Drop for Loops<'_> {
-    fn drop(&mut self) {
-        // SAFETY: the vector owns its loops, which are not used again.
-        self.0.as_slice().iter().for_each(|&s2_loop| unsafe { drop(Region::from_raw(s2_loop)) });
-    }
+    Err(invalid_format(c"Longitude/latitude is out of bounds, lng: %1 lat: %2", &args))
 }
 
 /// The body of the loop over the rings in `parse_polygon_coordinates`: makes and checks one loop.
-fn parse_ring(ndx: usize, ring: &[GeoPoint], loops: &mut Loops, err: &mut StdString) -> Result<(), Status> {
+fn parse_ring(ndx: usize, ring: &[GeoPoint], first_loop: Option<&Loop>) -> Result<Loop, Status> {
     let ndx_arg = Printable::uint(ndx as u64);
-    let mut points = LocalVec::<S2Point>::new();
-    points.reserve(ring.len()); // Throws
-    for point in ring {
-        points.push(coord_to_point(point)?); // Throws
-    }
+    let mut points = ring.iter().map(coord_to_point).collect::<Result<Vec<_>, _>>()?;
 
     let (Some(first), Some(last)) = (ring.first(), ring.last()) else {
-        return Err(invalid(b"Ring has no vertices")); // Throws
+        return Err(invalid(b"Ring has no vertices"));
     };
     if first != last {
         let fmt = c"Ring is not closed, first vertex '%1' does not equal last vertex '%2'";
         return Err(invalid_format(fmt, &[first.printable(), last.printable()])); // Throws
     }
 
-    remove_adjacent_duplicates(&mut points.0);
+    points.dedup();
     points.pop();
     if points.len() < 3 {
         let fmt = c"Ring %1 must have at least 3 different vertices, %2 unique vertices were provided";
-        return Err(invalid_format(fmt, &[ndx_arg, Printable::uint(points.len() as u64)])); // Throws
+        return Err(invalid_format(fmt, &[ndx_arg, Printable::uint(points.len() as u64)]));
     }
 
-    let s2_loop = S2Loop::new(&points.0).into_raw(); // Throws
-    loops.0.push(s2_loop);
-    // SAFETY: `loops` owns the loop, and uses it only for its first one.
-    let s2_loop = unsafe { &mut *s2_loop };
-    if !s2_loop.is_valid(err) {
-        let args = [ndx_arg, Printable::bytes(err.as_bytes())];
-        return Err(invalid_format(c"Ring %1 is not valid: '%2'", &args)); // Throws
-    }
-    s2_loop.normalize();
-    let s2_loop = &*s2_loop;
-    if ndx > 0 && !loops.first().contains(s2_loop) {
+    let mut ring = Loop::new(points);
+    ring.check().map_err(|reason| {
+        invalid_format(c"Ring %1 is not valid: '%2'", &[ndx_arg, Printable::bytes(reason.as_bytes())])
+    })?;
+    ring.normalize();
+    if first_loop.is_some_and(|first| !first.contains_loop(&ring)) {
         let fmt = c"Secondary ring %1 not contained by first exterior ring - \
                     secondary rings must be holes in the first ring";
-        return Err(invalid_format(fmt, &[ndx_arg])); // Throws
+        return Err(invalid_format(fmt, &[ndx_arg]));
     }
-    Ok(())
+    Ok(ring)
 }
 
-/// `points.erase(std::unique(points.begin(), points.end()), points.end())`
-fn remove_adjacent_duplicates(points: &mut StdVec<S2Point>) {
-    let slice = points.as_mut_slice();
-    let mut len = slice.len().min(1);
-    for ndx in 1..slice.len() {
-        if slice[len - 1] != slice[ndx] {
-            slice[len] = slice[ndx];
-            len += 1;
-        }
+/// `parse_polygon_coordinates(polygon, out)`
+fn parse_polygon(GeoPolygon(rings): &GeoPolygon) -> Result<Polygon, Status> {
+    let mut loops = Vec::with_capacity(rings.len());
+    for (ndx, ring) in rings.iter().enumerate() {
+        let ring = parse_ring(ndx, ring, loops.first())?; // Throws
+        loops.push(ring);
     }
-    points.truncate(len);
-}
-
-/// `parse_polygon_coordinates(polygon, out)`: gives the rings to `out`, and checks them.
-fn parse_polygon(polygon: &GeoPolygon, out: &mut S2Polygon) -> Result<(), Status> {
-    let mut loops = LocalVec::<*mut S2Loop>::new();
-    loops.reserve(polygon.0.len()); // Throws
-    with_string(b"", |err| {
-        let mut loops = Loops(&mut loops.0);
-        for (ndx, ring) in polygon.0.iter().enumerate() {
-            parse_ring(ndx, ring, &mut loops, err)?; // Throws
-        }
-        if loops.0.is_empty() {
-            return Err(invalid(b"Polygon has no rings.")); // Throws
-        }
-        // SAFETY: the loops are valid, and `out` owns them after `init`, which clears the vector.
-        unsafe {
-            if !S2Polygon::are_loops_valid(loops.0, err) {
-                return Err(invalid_format(c"Polygon isn't valid: '%1'", &[Printable::bytes(err.as_bytes())])); // Throws
-            }
-            out.init(loops.0); // Throws
-        }
-        if !out.is_normalized(err) {
-            let args = [Printable::bytes(err.as_bytes())];
-            return Err(invalid_format(c"Polygon is not normalized: '%1'", &args)); // Throws
-        }
-        if out.last_descendant_of_first() + 1 < out.loops().len() as i32 {
-            return Err(invalid(b"Only one exterior polygon ring is allowed")); // Throws
-        }
-        match out.loops().position(|s2_loop| s2_loop.depth() > 1) {
-            Some(ndx) => {
-                let ndx = Printable::int(ndx as i64);
-                Err(invalid_format(c"Polygon interior rings cannot be nested: %1", &[ndx])) // Throws
-            }
-            None => Ok(()),
-        }
-    })
+    if loops.is_empty() {
+        return Err(invalid(b"Polygon has no rings."));
+    }
+    let because = |fmt| move |reason: String| invalid_format(fmt, &[Printable::bytes(reason.as_bytes())]);
+    Polygon::check(&loops).map_err(because(c"Polygon isn't valid: '%1'"))?;
+    let polygon = Polygon::new(loops);
+    polygon.check_normalized().map_err(because(c"Polygon is not normalized: '%1'"))?;
+    if polygon.depths().skip(1).any(|depth| depth == 0) {
+        return Err(invalid(b"Only one exterior polygon ring is allowed"));
+    }
+    if let Some(ndx) = polygon.depths().position(|depth| depth > 1) {
+        return Err(invalid_format(c"Polygon interior rings cannot be nested: %1", &[Printable::int(ndx as i64)]));
+    }
+    Ok(polygon)
 }
 
 impl GeoRegion {
     /// `GeoRegion(const Geospatial&)`
     pub(crate) fn new(geo: &Geospatial) -> Self {
-        let failed = |status| GeoRegion { region: None, status };
         // Throws
-        match &geo.shape {
-            Shape::Point(_) => failed(invalid(b"A point cannot be used on the right hand side of GEOWITHIN query")),
-            Shape::Box(r#box) => Self::from_polygon(&r#box.to_polygon()),
-            Shape::Polygon(polygon) => Self::from_polygon(polygon),
+        GeoRegion(match &geo.shape {
+            Shape::Point(_) => Err(invalid(b"A point cannot be used on the right hand side of GEOWITHIN query")),
+            Shape::Box(r#box) => parse_polygon(&r#box.to_polygon()).map(Region::Polygon),
+            Shape::Polygon(polygon) => parse_polygon(polygon).map(Region::Polygon),
             &Shape::Circle(GeoCircle { radius_radians, center }) => match coord_to_point(&center) {
-                Err(status) => failed(status),
+                Err(status) => Err(status),
                 Ok(_) if radius_radians < 0.0 || radius_radians.is_nan() => {
-                    failed(invalid(b"The radius of a circle must be a non-negative number"))
+                    Err(invalid(b"The radius of a circle must be a non-negative number"))
                 }
-                Ok(center) => GeoRegion { region: Some(Region::cap(&center, radius_radians)), status: Status::OK },
+                Ok(center) => Ok(Region::Circle(Cap::new(center, radius_radians))),
             },
-        }
-    }
-
-    /// A polygon that is not valid is kept with the reason, as in C++.
-    fn from_polygon(polygon: &GeoPolygon) -> Self {
-        let mut region = PolygonBox::new(); // Throws
-        let status = parse_polygon(polygon, &mut region).err().unwrap_or(Status::OK); // Throws
-        GeoRegion { region: Some(region.into_region()), status }
+        })
     }
 
     /// `get_conversion_status()`
     pub(crate) fn status(&self) -> &Status {
-        &self.status
+        self.0.as_ref().err().unwrap_or(&Status::OK)
     }
 
     /// `contains(point)`
     pub(crate) fn contains(&self, point: Option<GeoPoint>) -> bool {
-        let (Some(point), Some(region), true) = (point, &self.region, self.status.is_ok()) else { return false };
-        let place = s2::LatLng::from_degrees(point.latitude, point.longitude);
-        place.is_valid() && region.contains(&place.to_point())
+        let (Some(point), Ok(region)) = (point, &self.0) else { return false };
+        let place = LatLng::from_degrees(point.latitude, point.longitude);
+        place.is_valid()
+            && match region {
+                Region::Circle(circle) => circle.contains(place.to_point()),
+                Region::Polygon(polygon) => polygon.contains(place.to_point()),
+            }
     }
 }
 

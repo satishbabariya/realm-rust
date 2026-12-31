@@ -57,11 +57,6 @@ impl Logger {
         })
     }
 
-    /// The thresholds, which stay at their address.
-    pub(crate) fn shared_thresholds(&self) -> &Arc<Thresholds> {
-        &self.thresholds
-    }
-
     pub(crate) fn category(&self) -> LogCategory {
         self.category
     }

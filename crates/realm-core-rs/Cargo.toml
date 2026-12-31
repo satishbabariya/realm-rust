@@ -11,7 +11,7 @@ description = "Rust replacements for realm-core translation units, linked into t
 # no linkable archive for a C++ consumer. The rlib is for the crate `realm`.
 crate-type = ["staticlib", "rlib"]
 name = "realm_core_rs"
-# A program in Rust links the crate only with the feature `external`. The examples are in the crate `realm`.
+# The examples are in the crate `realm`.
 doctest = false
 
 # NOTE: [profile.*] lives in the workspace root Cargo.toml. Cargo ignores profiles in
@@ -21,12 +21,7 @@ doctest = false
 [dependencies]
 libc = "0.2"
 
-[build-dependencies]
-cc = { version = "1", optional = true }
-
 [features]
 default = ["abort-on-panic"]
 # A panic ends the process, as a failed assertion does in C++. That is for the hybrid: a program in Rust decides itself.
 abort-on-panic = []
-# Compiles the C++ code that is not ported yet: S2, which is for geometry. The hybrid has it from CMake.
-external = ["dep:cc"]

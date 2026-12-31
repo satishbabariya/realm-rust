@@ -37,9 +37,6 @@ fn main() {
         .parent()
         .and_then(|p| p.parent())
         .expect("crate lives at <repo>/crates/realm-core-rs");
-    #[cfg(feature = "external")]
-    build_external(&repo.join("upstream").join("src"));
-
     let mut src = repo.join("upstream").join("src").join("realm");
 
     let under_ccache = std::env::var("CMAKE_CXX_COMPILER_LAUNCHER").is_ok_and(|l| l.contains("ccache"));
@@ -51,38 +48,4 @@ fn main() {
         }
     }
     println!("cargo:rustc-env=REALM_UPSTREAM_SRC={}", src.display());
-}
-
-/// Compiles the sources that the CMake target `s2geometry` has.
-#[cfg(feature = "external")]
-fn build_external(src: &Path) {
-    let external = src.join("external");
-    let s2 = external.join("s2");
-    println!("cargo:rerun-if-changed={}", external.display());
-
-    // CMake writes these headers, which S2 includes for its assertions. Those are off, as in the hybrid.
-    let generated = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    std::fs::create_dir_all(generated.join("realm/util")).expect("a directory in OUT_DIR");
-    let version = "#define REALM_VERSION_MAJOR 14\n#define REALM_VERSION_MINOR 14\n#define REALM_VERSION_PATCH 0\n\
-                   #define REALM_VERSION_EXTRA \"\"\n#define REALM_VERSION_STRING \"14.14.0\"\n";
-    for (name, text) in [("util/config.h", "#define REALM_MAX_BPNODE_SIZE 1000\n"), ("version_numbers.hpp", version)] {
-        std::fs::write(generated.join("realm").join(name), text).expect("a file in OUT_DIR");
-    }
-
-    let mut build = cc::Build::new();
-    build.cpp(true).std("c++20").warnings(false).flag_if_supported("-w");
-    build.define("NDEBUG", None).include(&generated).include(src).include(&external).include(&s2).files(sources(&s2, ".cc")).compile("realm_s2");
-
-    // OpenSSL, for encrypted files
-    println!("cargo:rustc-link-lib=crypto");
-}
-
-/// The files that the `CMakeLists.txt` in `directory` names and that end with `extension`.
-#[cfg(feature = "external")]
-fn sources(directory: &Path, extension: &str) -> Vec<PathBuf> {
-    let list = directory.join("CMakeLists.txt");
-    let text = std::fs::read_to_string(&list).unwrap_or_else(|error| {
-        panic!("cannot read {}: {error}. Run `git submodule update --init --recursive`.", list.display())
-    });
-    text.split_whitespace().filter(|name| name.ends_with(extension)).map(|name| directory.join(name)).collect()
 }

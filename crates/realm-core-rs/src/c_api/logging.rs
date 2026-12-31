@@ -52,7 +52,7 @@ fn release_logger_at_exit() {
     }
     extern "C" fn release() {
         set_default_logger(None);
-        crate::geospatial::release_loggers();
+        crate::s2::release_loggers();
     }
     static REGISTER: Once = Once::new();
     REGISTER.call_once(|| {

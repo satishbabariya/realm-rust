@@ -6,4 +6,4 @@ publish = false
 description = "Realm for Rust, without anything unsafe in the API."
 
 [dependencies]
-realm-core-rs = { path = "../realm-core-rs", default-features = false, features = ["external"] }
+realm-core-rs = { path = "../realm-core-rs", default-features = false }

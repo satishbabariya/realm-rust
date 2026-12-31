@@ -24,8 +24,6 @@ OPERATIONS = 1000
 # A few runs are longer, so that the lists get more than one leaf.
 LONG_SEEDS = 4
 LONG_OPERATIONS = 10000
-# The C++ libraries inside of realm-core that are not a part of the port: Intel's decimal numbers, and S2.
-NOT_PORTED = re.compile(r"(bid|s1|s2)\w*\.(c|cc)\.o")
 
 
 def first_difference(expected: Path, actual: Path) -> str:
@@ -121,12 +119,11 @@ class Check:
         return self.same_content(name, {"oracle": oracle, "hybrid": self.traces / f"{name}.hybrid.realm"})
 
     def linked_cxx(self) -> list[str]:
-        """The parts of realm-core that the hybrid probe has in C++."""
+        """The C and C++ objects of realm-core in the hybrid probe, with those of S2 and Intel's library. There must be none."""
         text = (self.dir / f"{self.name}-hybrid.map").read_text(errors="replace")
-        members = set(re.findall(r"librealm(?:-[a-z-]+)?\.a\(([^)]+)\)", text))
-        if not members:
-            return ["(nothing at all, so the link map is not understood)"]
-        return sorted(member for member in members if not NOT_PORTED.fullmatch(member))
+        if not re.search(r"librealm_core_rs\.a\([^)]+\)", text):
+            return ["(not even the port is there, so the link map is not understood)"]
+        return sorted(set(re.findall(r"librealm(?:-[a-z-]+)?\.a\(([^)]+)\)", text)))
 
 
 def main() -> int:
