@@ -8,8 +8,9 @@ use std::process::Command;
 
 use nmdb::{Class, Config, Database, Property, Type};
 
-/// The largest file that the program can write here, in blocks of 512 bytes. More is an error, as when the disk is full.
-const LIMIT: usize = 4096;
+/// The largest file that the program can write here, in blocks of 512 bytes, or of 1024 for the shell of macOS. More is an error,
+/// as when the disk is full.
+const LIMIT: usize = 8192;
 
 /// Fails with the error of the engine, which it prints.
 fn refuse<T>(what: &str, result: Result<T, nmdb::Error>) {
@@ -45,13 +46,13 @@ fn save(directory: &std::path::Path, key: Option<[u8; 64]>) -> Result<(), Box<dy
     let mut database = config.open()?;
     add_notes(&mut database, 10, 100_000)?;
 
-    refuse("a transaction", add_notes(&mut database, 30, 100_000));
+    refuse("a transaction", add_notes(&mut database, 90, 100_000));
     check(&mut database, &config, 10);
-    refuse("a large value", add_notes(&mut database, 1, 4_000_000));
+    refuse("a large value", add_notes(&mut database, 1, 10_000_000));
     check(&mut database, &config, 11);
     {
         let mut transaction = database.begin()?;
-        for _ in 0..30 {
+        for _ in 0..90 {
             transaction.create("Note")?.set("text", "x".repeat(100_000).as_str())?;
         }
         refuse("a commit", transaction.commit());
@@ -69,9 +70,9 @@ fn copy(directory: &std::path::Path) -> Result<(), Box<dyn Error>> {
     assert!(!directory.join("copy").exists());
     refuse("an encrypted copy", database.write_copy(directory.join("copy"), Some([7; 64])));
     refuse("a smaller file", database.compact());
-    assert_eq!(database.all("Note")?.len()?, 40);
-    refuse("a transaction in a large file", add_notes(&mut database, 30, 100_000));
-    assert_eq!(database.all("Note")?.len()?, 40);
+    assert_eq!(database.all("Note")?.len()?, 120);
+    refuse("a transaction in a large file", add_notes(&mut database, 90, 100_000));
+    assert_eq!(database.all("Note")?.len()?, 120);
     Ok(())
 }
 
@@ -87,7 +88,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut large = Config::new(directory.join("large"))
         .class(Class::new("Note").property(Property::new("text", Type::String)))
         .open()?;
-    add_notes(&mut large, 40, 100_000)?;
+    add_notes(&mut large, 120, 100_000)?;
     drop(large);
     // Without the signal, a write after the limit is an error.
     let script = format!("trap '' XFSZ; ulimit -f {LIMIT}; exec \"$@\"");

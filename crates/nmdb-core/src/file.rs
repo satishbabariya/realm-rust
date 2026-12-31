@@ -364,6 +364,11 @@ fn open_error(path: &[u8], err: i32, create: Create) -> Error {
     file_access_error(code, &msg, path, err)
 }
 
+/// Reads what is in the file, also if that is encrypted. Returns how much it read.
+pub(crate) fn read_raw(file: &File, pos: i64, data: &mut [u8]) -> Result<usize, Error> {
+    read_at(&file.handle(1029), pos, data)
+}
+
 /// `read_static(fd, pos, data, size)`: returns the number of bytes, which is less than the size of `data` only at the end.
 pub(crate) fn read_at(file: &fs::File, pos: i64, data: &mut [u8]) -> Result<usize, Error> {
     let mut done = 0;
