@@ -8528,6 +8528,8 @@ happened: either it names the new version, and only `latest_version_number` is m
 `latest_version_number` is set before the flag `commit_in_critical_phase` is cleared, or a death between the two would hide the version. The
 bytes of the database file do not change, and the file comparison cannot see any of this. A C++ process that finds the flag still refuses.
 
+The version is counted and announced like any other, so those that wait for a change wake up also if the next writer saves nothing.
+
 ## Windows
 
 `system/` in nmdb has what differs between Unix and Windows. The job `windows` there runs the tests on a real machine.
@@ -8573,3 +8575,19 @@ crate of its own (`nmdb-macros`), because Rust wants that.
   condition would mean something else without an error. The typed API finds it and the query fails.
 - **`SUBQUERY` works on a set of links**, where C++ has an error. No probe has this case. The engine had all it needs for it.
 - A key that is missing in a dictionary is not null in a query, so `is_none` is the opposite of `is_some` and not a comparison with null.
+
+## Swift and Kotlin
+
+They are in `swift/` and `kotlin/` in nmdb. What both need is in the crate `nmdb-bridge`, which only uses the public API.
+
+- **One call carries a whole result.** A call between two languages is what costs time, so there is no function for a single property. Objects
+  are copies in bytes, and a `struct` or a `data class` in the program.
+- **Reads use the newest `Frozen`,** which all threads can have. One thread waits for changes, goes to the new version and runs the live queries
+  again. It must do that before it gives the first answer too, or a view shows data from before the last write of its own program.
+- **A watch does not see all that an answer has.** `DeepChangeChecker` stops at depth 4, as in C++, so parts of parts of parts of parts change
+  without a word. For such classes, the bridge compares the bytes after every commit.
+- **An empty dictionary has no value for a key, not even null,** so `counts["x"] != 9` is false for it. Both languages ask for the opposite
+  of `==` there.
+- **Do not name a type in Swift as one of SwiftUI** (`Link`, `Transaction`): the compiler may take the other one without an error.
+- **The macro writes the types of properties inside the struct.** In an extension, Swift does not find a type beside a nested struct, or finds
+  another one with its name.
