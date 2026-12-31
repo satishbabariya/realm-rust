@@ -4,7 +4,6 @@ use core::mem::ManuallyDrop;
 
 use super::options::durability;
 use super::*;
-use crate::cxx::with_string;
 use crate::group_writer::committer::GroupCommitter;
 use crate::group_writer::GroupWriter;
 use crate::interprocess_condvar::Timespec;
@@ -325,7 +324,7 @@ pub unsafe fn db_low_level_commit(
                 if commit_to_disk {
                     with_format(c" ref %1", &[Printable::uint(new_top_ref as u64)], log); // Throws
                 } else {
-                    with_string(b" (no commit to disk)", |to_disk| log(to_disk.as_bytes())); // Throws
+                    log(b" (no commit to disk)"); // Throws
                 }
             }
         })
