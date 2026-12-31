@@ -6,6 +6,7 @@ use crate::file::{Access, Create};
 use super::options::{durability, DbOptions};
 use super::txn::db_release_all_read_locks;
 use super::*;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -22,8 +23,7 @@ use crate::file::{file_move, file_remove, file_sync, get_size, prealloc, resize,
 use crate::group::{
     read_only_version_check, target_file_format_version, validate_top_array, Group, HistoryPart, HistoryVersion,
 };
-use crate::interprocess_condvar::SharedCondVar;
-use crate::mutex::RobustMutex;
+use crate::process_locks::{SharedPart, LOCK_FILE_VERSION};
 use crate::replication::history_name;
 use crate::transaction::{close_read_with_lock, commit, upgrade_file_format};
 
@@ -61,16 +61,9 @@ impl MinStdRand0 {
 }
 
 /// `std::random_device r; r()`: a random number from the system.
-fn random_device_value() -> Result<u32, Error> {
-    let mut value = [0u8; 4];
-    // SAFETY: the buffer has 4 writable bytes.
-    let n = unsafe { libc::getrandom(value.as_mut_ptr().cast(), value.len(), 0) };
-    if n != 4 {
-        let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-        let what = b"random_device::random_device(const std::string&): device not available";
-        return Err(crate::file_mapper::system_error(err, what));
-    }
-    Ok(u32::from_ne_bytes(value))
+fn random_device_value() -> u32 {
+    // The standard library has no other access to it than the keys of its hashes.
+    RandomState::new().build_hasher().finish() as u32
 }
 
 // ---------------------------------------------------------------------------
@@ -213,7 +206,7 @@ impl Opening<'_> {
             let used = Self::MAX_RETRIES - self.retries_left;
             if used > 0 {
                 if used == 1 {
-                    random.seed(random_device_value()?);
+                    random.seed(random_device_value());
                 }
                 sleep(Duration::from_millis(random.next() % (used as u64 * 10)));
             }
@@ -254,7 +247,10 @@ impl Opening<'_> {
         }
 
         // The shared lock tells other processes that the file is in use. It ends when the file is closed.
-        rw_lock(&file, false, false)?;
+        // macOS can wait forever for a shared lock while others have one too, so there this asks again until it gets it.
+        while !rw_lock(&file, false, cfg!(target_vendor = "apple"))? {
+            std::thread::yield_now();
+        }
         try_make_dir(self.coordination_dir)?;
 
         let size = match usize::try_from(get_size(&file)?) {
@@ -268,8 +264,8 @@ impl Opening<'_> {
             return Ok(Attempt::Retry);
         }
         // SAFETY: the file has the shared lock, and its memory a whole object that is complete.
-        let session = unsafe { Session::of_file(file, map) };
-        if !session.controlmutex.is_valid() {
+        let session = unsafe { Session::of_file(file, map, self.coordination_dir) }?;
+        if !session.shared_locks.is_valid() {
             return Err(unfit_lock_file(
                 self.db.path(),
                 c"Control mutex is invalid. This suggests that incompatible pthread libraries are in use.",
@@ -277,7 +273,7 @@ impl Opening<'_> {
             ));
         }
 
-        let _lock = session.controlmutex.lock(); // Throws
+        let _lock = session.control_mutex().lock(); // Throws
         let versions = VersionManager::new(&session)?;
         // SAFETY: same contract.
         let attempt = unsafe { self.attach(&session, &versions) }?;
@@ -291,13 +287,13 @@ impl Opening<'_> {
     /// Checks that this program can use the lock file, of which `size` bytes are in memory. If not, it may be
     /// that another process creates it, so this only fails after some retries.
     fn lock_file_fits(&mut self, info: &SharedInfo, size: usize) -> Result<bool, Error> {
-        let (mutex_size, condvar_size) = (size_of::<RobustMutex>(), size_of::<SharedCondVar>());
+        let (mutex_size, condvar_size) = (SharedPart::SIZE_OF_MUTEX, SharedPart::SIZE_OF_CONDVAR);
         let (fmt, found, expected) = if size < size_of::<SharedInfo>() {
             let fmt = c"Architecture mismatch: SharedInfo size is %1 but should be %2.";
             (fmt, size, size_of::<SharedInfo>())
-        } else if info.shared_info_version != SHARED_INFO_VERSION {
+        } else if info.shared_info_version != LOCK_FILE_VERSION {
             let fmt = c"Version mismatch: SharedInfo version is %1 but should be %2.";
-            (fmt, info.shared_info_version.into(), SHARED_INFO_VERSION.into())
+            (fmt, info.shared_info_version.into(), LOCK_FILE_VERSION.into())
         } else if usize::from(info.size_of_mutex) != mutex_size {
             let fmt = c"Architecture mismatch: Mutex size is %1 but should be %2.";
             (fmt, info.size_of_mutex.into(), mutex_size)
@@ -607,7 +603,7 @@ impl Db {
     fn compact_to(&self, tmp_path: &[u8], key: Option<&[u8; 64]>) -> Result<bool, Error> {
         let info = self.info();
         let alloc = &self.alloc;
-        let _lock = info.controlmutex.lock(); // Throws
+        let _lock = info.control_mutex().lock(); // Throws
         let start = Instant::now();
         // The control mutex keeps other processes from joining.
         if info.num_participants.get() > 1 {
@@ -735,7 +731,7 @@ pub unsafe fn db_close(this: &Db, allow_open_read_transactions: bool) -> Result<
         return Ok(());
     };
     {
-        let _lock = session.controlmutex.lock(); // Throws
+        let _lock = session.control_mutex().lock(); // Throws
                                                  // SAFETY: same contract.
         unsafe { this.detach() };
         if this.is_sync_agent.get() {

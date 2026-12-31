@@ -145,6 +145,8 @@ mod tests {
             values.push(f64::from_bits(bits));
             values.push(f64::from(f32::from_bits(bits as u32)));
         }
+        // Only the C library of GNU shows the sign of a NaN.
+        values.retain(|value| cfg!(target_env = "gnu") || !value.is_nan());
         for value in values {
             for precision in [1, 2, 6, 7, 9, 16, 17] {
                 let mut out = OStream::new();

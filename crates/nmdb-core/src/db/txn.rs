@@ -121,7 +121,7 @@ impl Drop for ReadLockGuard<'_> {
 pub fn db_do_try_begin_write(this: &Db) -> bool {
     // Throws
     let info = this.info();
-    let Some(lock) = info.writemutex.try_lock() else {
+    let Some(lock) = info.write_mutex().try_lock() else {
         return false;
     };
     lock.keep();
@@ -138,7 +138,7 @@ pub fn db_do_begin_write(this: &Db) {
     let info = this.info();
     let my_ticket = info.next_ticket.fetch_add(1, Ordering::Relaxed);
     // The lock is for the caller, and stays also if waiting for the turn throws.
-    info.writemutex.lock().keep(); // Throws
+    info.write_mutex().lock().keep(); // Throws
     let others_are_first = |served: u32| my_ticket.wrapping_sub(served) as i32 > 0;
     let start = std::time::Instant::now();
     loop {
@@ -147,10 +147,9 @@ pub fn db_do_begin_write(this: &Db) {
         if !others_are_first(served) || waited >= MAX_WAIT {
             break;
         }
-        // SAFETY: this thread has the lock, and takes it again.
-        unsafe { info.writemutex.unlock() };
+        info.write_mutex().unlock();
         info.wait_for_next_turn(served, MAX_WAIT - waited);
-        info.writemutex.lock().keep(); // Throws
+        info.write_mutex().lock().keep(); // Throws
     }
     // The others may have given up.
     info.next_served.store(my_ticket, Ordering::SeqCst);
@@ -165,8 +164,7 @@ pub fn db_do_begin_write(this: &Db) {
 /// This thread must have the write lock.
 pub unsafe fn db_finish_begin_write(this: &Db) {
     if this.info().commit_in_critical_phase.load(Ordering::SeqCst) != 0 {
-        // SAFETY: same contract.
-        unsafe { this.info().writemutex.unlock() };
+        this.info().write_mutex().unlock();
         throw_runtime_error(code::BrokenInvariant, b"Crash of other process detected, session restart required");
     }
     {
@@ -196,9 +194,8 @@ pub unsafe fn db_do_end_write(this: &Db) {
         this.alloc.set_read_only(true);
         this.write_transaction_open.set(false);
         // Processes with the C++ code wait for this. If there are none, it does nothing.
-        info.pick_next_writer.notify_all();
-        // SAFETY: same contract.
-        unsafe { info.writemutex.unlock() };
+        info.shared_locks.notify_of_turn();
+        info.write_mutex().unlock();
         info.wake_waiting_writers();
         this.log_transaction(LEVEL_TRACE, c"writemutex released", &[]); // Throws
     })
@@ -305,7 +302,7 @@ pub unsafe fn db_low_level_commit(
 
     let new_top_ref;
     {
-        let _lock = info.controlmutex.lock(); // Throws
+        let _lock = info.control_mutex().lock(); // Throws
         let is_own = this.own_version.swap(0, Ordering::SeqCst) == new_version - 1;
         if durability == durability::FULL && !is_own {
             // The last writer may have ended between the change of the header and its sync. The version that the disk
@@ -342,10 +339,10 @@ pub unsafe fn db_low_level_commit(
         this.own_version.store(new_version, Ordering::SeqCst);
     }
     {
-        let _lock = info.controlmutex.lock(); // Throws
+        let _lock = info.control_mutex().lock(); // Throws
         info.number_of_versions.store(live_versions as u64 + 1, Ordering::SeqCst);
         info.latest_version_number.set(new_version);
-        info.new_commit_available.notify_all();
+        info.shared_locks.notify_of_commit();
     }
 
     let end = Instant::now();

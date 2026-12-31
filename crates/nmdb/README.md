@@ -37,8 +37,8 @@ It is not on crates.io. Until it is, name the repository:
 nmdb = { git = "https://github.com/satishbabariya/nmdb" }
 ```
 
-Cargo also downloads the source of realm-core then, because the repository has it for comparison. The build does not need it. A program needs
-Linux, OpenSSL 3 with its development files (`libssl-dev`), and the C++ standard library, which the port uses for exceptions.
+Cargo also downloads the source of realm-core then, because the repository has it for comparison. The build does not need it. It runs on
+Linux and macOS, and builds for iOS and Android. It needs no C or C++ library but that of the system.
 
 - **Open a realm where you need it,** such as for each request of a server. A realm is for one thread, and opening it takes microseconds
   if another one has the file open. The file cannot use the space of the version that an open realm shows, so call `refresh` in one that

@@ -14,6 +14,7 @@ use super::txn::{db_do_begin_write, db_do_end_write};
 use super::Db;
 use crate::error::noexcept;
 use crate::mutex::{Condition, Locked, Mutex};
+use crate::process_locks::IS_THREAD_CONFINED;
 use crate::unique_function::UniqueFunction;
 
 /// Everything but the database, the thread and the condition variables is protected by the mutex.
@@ -41,9 +42,6 @@ pub(super) struct AsyncCommitHelper {
     owns_write_mutex: Cell<bool>,
     waiting_for_write_mutex: Cell<bool>,
 }
-
-/// `InterprocessMutex::is_thread_confined`: false only on Apple platforms.
-const INTERPROCESS_MUTEX_IS_THREAD_CONFINED: bool = !cfg!(target_vendor = "apple");
 
 impl AsyncCommitHelper {
     /// `std::make_unique<AsyncCommitHelper>(db)`
@@ -127,7 +125,7 @@ impl AsyncCommitHelper {
 
         // If another thread can unlock the write mutex, this one can lock it, unless something
         // already waits for it on the helper thread.
-        let can_lock_on_caller = !INTERPROCESS_MUTEX_IS_THREAD_CONFINED
+        let can_lock_on_caller = !IS_THREAD_CONFINED
             && !self.owns_write_mutex.get()
             && self.pending_writes.borrow().is_empty()
             && self.write_lock_claim_ticket.get() == self.write_lock_claim_fulfilled.get();

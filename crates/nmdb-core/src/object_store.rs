@@ -4,6 +4,7 @@ pub(crate) mod binding_context;
 pub(crate) mod change_info;
 pub mod collection_change_builder;
 pub mod external_commit_helper;
+mod poller;
 pub mod object;
 pub mod object_changeset;
 pub mod scheduler;

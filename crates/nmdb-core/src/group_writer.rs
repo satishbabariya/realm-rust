@@ -644,25 +644,24 @@ impl GroupWriter<'_> {
         reserve_ndx.unwrap_or_default()
     }
 
+    #[cold]
+    #[track_caller]
+    fn fail_with_path(&self, message: &CStr, line: i64, names: &CStr, values: &[usize]) -> ! {
+        let mut args = values.iter().map(|value| Printable::uint(*value as u64)).collect::<Vec<_>>();
+        args.push(Printable::bytes(self.alloc.file_path()));
+        fail(message, line, names, &args)
+    }
+
     /// The consistency checks that `recreate_freelist` runs when two entries overlap. The last one
     /// always fails.
     #[cold]
     fn fail_for_overlap(&self, prev_ref: usize, prev_size: usize, r#ref: usize, ndx: usize, limit: usize) -> ! {
-        let fail_with_path = |message, line, names, values: &[usize]| -> ! {
-            // Throws
-            self.alloc.with_file_path(|path| {
-                let mut args = Vec::new();
-                values.iter().for_each(|value| args.push(Printable::uint(*value as u64)));
-                args.push(Printable::bytes(path));
-                fail(message, line, names, &args)
-            })
-        };
         let current = self.current_version.get() as usize;
         for free in self.alloc.free_read_only() {
             for locked in self.not_free_in_file.iter() {
                 let version = locked.released_at_version as usize;
                 if free.r#ref >= locked.r#ref && free.r#ref < locked.r#ref.wrapping_add(locked.size) {
-                    fail_with_path(
+                    self.fail_with_path(
                         c"Assertion failed: free_ref < locked.ref || free_ref >= (locked.ref + locked.size)",
                         1078,
                         c"(locked.ref, locked.size, locked.released_at_version, free_ref, m_current_version, \
@@ -671,7 +670,7 @@ impl GroupWriter<'_> {
                     );
                 }
                 if locked.r#ref >= free.r#ref && locked.r#ref < free.r#ref.wrapping_add(free.size) {
-                    fail_with_path(
+                    self.fail_with_path(
                         c"Assertion failed: locked.ref < free_ref || locked.ref >= (free_ref + free_sz)",
                         1081,
                         c"(locked.ref, locked.released_at_version, free_ref, free_sz, m_current_version, \
@@ -681,7 +680,7 @@ impl GroupWriter<'_> {
                 }
             }
         }
-        fail_with_path(
+        self.fail_with_path(
             c"Assertion failed: prev_ref + prev_size <= ref",
             1087,
             c"(prev_ref, prev_size, ref, i, limit, m_alloc.get_file_path_for_assertions())",
@@ -997,14 +996,16 @@ impl GroupWriter<'_> {
                 Self::write_node_of(lengths, window.translate(layout.lengths));
                 Self::write_node_of(versions, window.translate(layout.versions));
             }
-            let check_range = |array: &ArrayCell, r#ref: usize, message, line, names| {
-                let node_end = r#ref + array.byte_size();
-                let is_in_range = r#ref >= start && node_end <= start + used;
-                check_values(is_in_range, message, line, names, &[start, start + used, r#ref, node_end, layout.top]);
+            /// `(lower limit, upper limit, start, end, top_ref)`
+            #[track_caller]
+            fn check_range(values: [usize; 5], message: &CStr, line: i64, names: &CStr) {
+                check_values(values[2] >= values[0] && values[3] <= values[1], message, line, names, &values);
+            }
+            let range = |array: &ArrayCell, r#ref: usize| {
+                [start, start + used, r#ref, r#ref + array.byte_size(), layout.top]
             };
             check_range(
-                positions,
-                layout.positions,
+                range(positions, layout.positions),
                 c"Assertion failed: free_positions_ref >= reserve_ref && free_positions_ref + \
                   free_positions_size <= reserve_ref + used",
                 914,
@@ -1012,16 +1013,14 @@ impl GroupWriter<'_> {
                   free_positions_size, top_ref)",
             );
             check_range(
-                lengths,
-                layout.lengths,
+                range(lengths, layout.lengths),
                 c"Assertion failed: free_sizes_ref >= reserve_ref && free_sizes_ref + free_sizes_size <= \
                   reserve_ref + used",
                 917,
                 c"(reserve_ref, reserve_ref + used, free_sizes_ref, free_sizes_ref + free_sizes_size, top_ref)",
             );
             check_range(
-                versions,
-                layout.versions,
+                range(versions, layout.versions),
                 c"Assertion failed: free_versions_ref >= reserve_ref && free_versions_ref + \
                   free_versions_size <= reserve_ref + used",
                 919,

@@ -166,6 +166,11 @@ $(HYBRID_DIR)/build.ninja:
 	   -DRUST_STATICLIB=$(RUST_LIB)
 
 hybrid: rust $(HYBRID_DIR)/build.ninja
+	@# CMake remembers the path of the Rust library. If that changes, the old file is still there and would be linked again.
+	@if ! grep -q '^RUST_STATICLIB:.*=$(RUST_LIB)$$' $(HYBRID_DIR)/CMakeCache.txt; then \
+	  echo "==> configuring hybrid again for $(RUST_LIB)"; \
+	  cmake -DRUST_STATICLIB=$(RUST_LIB) $(HYBRID_DIR); \
+	fi
 	@# Flag parity guard. Drift between the stacks produces byte divergence that
 	@# is indistinguishable from a porting bug, and costs days to attribute.
 	@if [ -f $(BUILD)/oracle-flags.sig ] && ! diff -q $(BUILD)/oracle-flags.sig $(HYBRID_DIR)/flags.sig >/dev/null; then \

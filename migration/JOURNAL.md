@@ -8470,3 +8470,27 @@ Rust has no function for: `mmap`, `msync`, `posix_fallocate`, `statvfs`, `syscon
   instructions of the processor. For 100,000 objects in 5 commits, and for 500 small commits, the times are the same as with OpenSSL, and
   opening and searching an encrypted file is up to 15% faster.
 - `shared_ptr` and the vtables of C++ are in `realm-capi` now.
+
+## macOS, iOS and Android
+
+The engine builds for these systems now. `verify.yml` runs all Rust tests on macOS, and on Linux with the locks of Android. It only checks
+that the code compiles for iOS and Android. The comparison with C++ still runs on Linux only.
+
+- **Locks between processes** (`process_locks.rs`). C++ has robust mutexes in the memory of the lock file: the system tells the next one if
+  the owner died. Only Linux has them. Everywhere else, a lock is `flock` on a small file in `<database>.management`, which the system frees
+  when the process ends. The owner of such a lock is the open file and not the thread, so there is a flag for the threads of a process too,
+  and another thread can release the lock (`IS_THREAD_CONFINED`).
+- **The lock file of these systems has version 1000**, and that of Linux has 14, as in C++. So a Realm app on an iPhone that opens the same
+  file at the same time gets an error and does not write without the lock. After the last process closed the file, any of them can open it.
+- `RUSTFLAGS="--cfg nmdb_locks_in_files"` chooses the locks in files on Linux. `crates/nmdb/tests/processes.rs` kills writers at any moment, and
+  runs with both. If one is killed, the others can wait up to half a second for its turn, as in C++.
+- **Syncs on Apple systems** are `F_BARRIERFSYNC` in a commit, as in C++: the order is safe, but the last commits before a power failure can be
+  lost. `fsync` alone does not promise the order there, and `F_FULLFSYNC` is much slower.
+- macOS can wait forever for a shared lock on a file, says C++, so there the code asks again until it has it.
+- Notifications use `kqueue` on Apple systems (`object_store/poller.rs`). There is no `posix_fallocate`, so the engine writes zeros, because a
+  write to memory without space on the disk would end the process.
+- `Mutex` and `Condition` are those of the standard library, and `backtrace.rs` too. A wrong key does not put the stack in the message any more.
+
+**`make hybrid` could link an old library.** CMake remembers the path of the Rust library. When the crate got another name, the old file was
+still in `target/`, and a build folder from before linked that again. Every guard passed, because the old library was a good one. The other
+checks (`api-check`, `crash-check`) and CI were not affected. Now `make hybrid` compares the path that CMake has.

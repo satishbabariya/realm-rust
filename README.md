@@ -16,7 +16,7 @@ realm.write(|tx| {
 
 The guide to the Rust crate is in [`crates/nmdb`](crates/nmdb), and [`examples/notes`](examples/notes) is a whole program that uses it.
 
-**It is not finished.** The API will change, it runs only on Linux, and it is not on crates.io.
+**It is not finished.** The API will change, it runs only on Linux and macOS, and it is not on crates.io.
 
 ## It is independent of Realm
 

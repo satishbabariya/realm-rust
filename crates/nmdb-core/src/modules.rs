@@ -88,9 +88,7 @@ pub(crate) mod collection_parent;
 #[cfg(not(test))]
 pub(crate) mod btree;
 #[cfg(not(test))]
-pub(crate) mod thread;
-#[cfg(not(test))]
-pub(crate) mod interprocess_condvar;
+pub(crate) mod process_locks;
 #[cfg(not(test))]
 pub(crate) mod decimal128;
 #[cfg(not(test))]

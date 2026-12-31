@@ -9,8 +9,7 @@
 //!
 //! Release build: `REALM_ASSERT[_3]` compile to nothing; `REALM_ASSERT_RELEASE`
 //! and `REALM_UNREACHABLE` call `util::terminate`. Simulated failures are
-//! compiled out. On Linux an `InterprocessMutex` is a `RobustMutex`
-//! in the lock file (no emulation) and `is_thread_confined` is true.
+//! compiled out. The locks between processes are in `process_locks`.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -48,7 +47,7 @@ pub(crate) mod txn;
 use commit_helper::AsyncCommitHelper;
 pub(crate) use options::durability;
 pub(crate) use shared::WriteMonitor;
-use shared::{Session, SharedInfo, VersionManager, SHARED_INFO_VERSION};
+use shared::{Session, SharedInfo, VersionManager};
 pub(crate) use shared::{LockType, ReadLockInfo};
 pub(crate) use txn::TransactionRef;
 pub(crate) use async_helper::OpenSettings;
@@ -59,7 +58,7 @@ const DB_HPP: &str = cpp_file!("/db.hpp");
 /// `CLOCK_MONOTONIC` in nanoseconds, which is what `steady_clock` reads.
 pub(crate) fn monotonic_nanos() -> i64 {
     let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: the struct is writable; this clock always exists on Linux.
+    // SAFETY: the struct is writable; this clock always exists.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
     time.tv_sec.wrapping_mul(1_000_000_000).wrapping_add(time.tv_nsec)
 }

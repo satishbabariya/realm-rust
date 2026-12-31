@@ -26,7 +26,6 @@ use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, InnerIvInit, KeyInit};
 use aes::Aes256;
 
 use crate::abi::layout as L;
-use crate::backtrace::backtrace_text;
 use crate::db::WriteMonitor;
 use crate::error::{noexcept, Error};
 use crate::file::{self, Access as FileAccess};
@@ -791,7 +790,7 @@ impl EncryptedFileMapping {
     pub(crate) fn sync(&self) -> Result<(), Error> {
         let (mut state, this) = self.lock();
         state.do_flush(this, self.marker())?;
-        file::sync_all_of(&state.cryptor.file)?;
+        file::barrier_of(&state.cryptor.file)?;
         state.cryptor.unsynced.clear();
         Ok(())
     }
@@ -857,9 +856,8 @@ pub fn data_size_to_encrypted_size(mut size: i64) -> i64 {
 
 // --- DecryptionFailed --------------------------------------------------------
 
-/// `DecryptionFailed(message)`. The message gets the stack of the caller.
+/// `DecryptionFailed(message)`. In C++, the message also has the stack of the caller.
 fn decryption_failed(message: &[u8]) -> Error {
-    let stack = backtrace_text();
-    let message = format(c"Decryption failed: %1\n%2\n", &[message, &stack].map(Printable::bytes));
+    let message = format(c"Decryption failed: %1", &[Printable::bytes(message)]);
     Error::file(Class::DecryptionFailed, L::ErrorCodes_DecryptionFailed, message, b"", 0)
 }
