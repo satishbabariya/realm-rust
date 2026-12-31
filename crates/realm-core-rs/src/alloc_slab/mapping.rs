@@ -4,6 +4,8 @@
 //! Other threads read the table without a lock, so a table that is replaced is kept until no transaction
 //! can use it. All else here is protected by the mapping mutex, once more than one thread uses the file.
 
+use crate::error::{Error, OrThrow};
+use crate::throw::bad_alloc;
 use crate::file::Access;
 use core::ptr::null_mut;
 use core::sync::atomic::Ordering;
@@ -14,7 +16,6 @@ use super::{align_to_section, section_index, SlabAlloc};
 use std::sync::{Arc, PoisonError};
 
 use crate::abi::layout as L;
-use crate::throw::throw_bad_alloc;
 use crate::alloc::{RefTranslation, SECTION_SIZE};
 use crate::db::WriteMonitor;
 use crate::file::{mapbase_map, mapbase_try_reserve, page_size, MapBase};
@@ -35,7 +36,7 @@ impl MapEntry {
 impl Drop for MapEntry {
     fn drop(&mut self) {
         // C++ destroys the last member first.
-        self.xover.unmap();
+        self.xover.unmap().or_throw();
     }
 }
 
@@ -167,39 +168,38 @@ impl SlabAlloc {
     }
 
     /// Maps `size` bytes of the file at `offset`, for reading.
-    fn map(&self, mapping: &mut MapBase, size: usize, offset: usize) {
+    fn map(&self, mapping: &mut MapBase, size: usize, offset: usize) -> Result<(), Error> {
         let monitor = self.write_monitor();
-        mapbase_map(mapping, self.file(), Access::ReadOnly, size, offset as i64, monitor.as_ref()) // Throws
+        mapbase_map(mapping, self.file(), Access::ReadOnly, size, offset as i64, monitor.as_ref())
     }
 
     /// The mapping of the section at `start`, of which the file has `size` bytes.
-    fn map_section(&self, start: usize, size: usize) -> MapEntry {
+    fn map_section(&self, start: usize, size: usize) -> Result<MapEntry, Error> {
         let mut entry = MapEntry::new();
         let mapping = &mut entry.primary;
         if size < SECTION_SIZE {
             let monitor = self.write_monitor();
             let (access, offset) = (Access::ReadOnly, start as i64);
-            let reserved =
-                mapbase_try_reserve(mapping, self.file(), access, SECTION_SIZE, offset, monitor.as_ref()); // Throws
+            let reserved = mapbase_try_reserve(mapping, self.file(), access, SECTION_SIZE, offset, monitor.as_ref())?;
             if reserved {
                 // The mapping can grow with the file.
-                if !mapping.try_extend_to(size) {
-                    throw_bad_alloc();
+                if !mapping.try_extend_to(size)? {
+                    return Err(bad_alloc());
                 }
-                return entry;
+                return Ok(entry);
             }
         }
-        self.map(mapping, size, start); // Throws
-        entry
+        self.map(mapping, size, start)?;
+        Ok(entry)
     }
 
     /// Maps the file from the end of the old size to that of the new one. Returns the number of mappings
     /// that did not change, and if the last one was replaced.
-    fn extend_mappings(&self, old_size: usize, new_size: usize) -> (usize, bool) {
+    fn extend_mappings(&self, old_size: usize, new_size: usize) -> Result<(usize, bool), Error> {
         let old_end = align_to_section(old_size);
         let mut num_kept = section_index(old_end);
         if self.is_in_memory() {
-            return (num_kept, false);
+            return Ok((num_kept, false));
         }
         let mut replace_last = false;
         if old_size < old_end {
@@ -207,18 +207,18 @@ impl SlabAlloc {
             let mut mappings = self.mappings.take();
             let last = &mut mappings.as_mut_slice()[num_kept - 1].primary;
             let (_, size) = sections(num_kept - 1, new_size).next().expect("the file has this section");
-            if !last.try_extend_to(size) {
+            if !last.try_extend_to(size)? {
                 replace_last = true;
                 num_kept -= 1;
             }
         }
 
-        // If this throws, the old mappings are still there.
+        // If this fails, the old mappings are still there.
         let mut new_mappings = Vec::new();
         let sections = sections(num_kept, new_size);
         new_mappings.reserve(sections.len()); // Throws
         for (start, size) in sections {
-            new_mappings.push(self.map_section(start, size)); // Throws
+            new_mappings.push(self.map_section(start, size)?);
         }
 
         let mut mappings = self.mappings.take();
@@ -231,16 +231,16 @@ impl SlabAlloc {
             self.mapping_version.fetch_add(1, Ordering::SeqCst);
         }
         mappings.append(&mut new_mappings);
-        (num_kept, replace_last)
+        Ok((num_kept, replace_last))
     }
 
     /// `update_reader_view(file_size)`: maps the file up to this size. The refs of the slabs change, so
     /// there must be no nodes in them if the file is larger than before.
-    pub(crate) fn update_reader_view(&self, file_size: usize) {
+    pub(crate) fn update_reader_view(&self, file_size: usize) -> Result<(), Error> {
         let _lock = self.mapping_mutex.lock(); // Throws
         let old_size = self.baseline();
         if file_size > old_size {
-            let (num_kept, replaced) = self.extend_mappings(old_size, file_size); // Throws
+            let (num_kept, replaced) = self.extend_mappings(old_size, file_size)?;
             self.set_baseline(file_size);
             let displacement = align_to_section(file_size) - align_to_section(old_size);
             self.slabs.change_each(displacement, |slab, displacement| slab.ref_end += displacement);
@@ -248,6 +248,7 @@ impl SlabAlloc {
             self.rebuild_translations(replaced, num_kept); // Throws
         }
         self.refresh_encrypted_pages(); // Throws
+        Ok(())
     }
 
     /// `schedule_refresh_of_outdated_encrypted_pages()`: another process can have changed the file.
@@ -268,7 +269,7 @@ impl SlabAlloc {
         let xover = || self.mappings.get(ndx, |entry| (entry.xover.addr(), encrypted_mapping_of(&entry.xover)));
         if xover().is_some_and(|(addr, _)| addr.is_null()) {
             let mut mapping = MapBase::new();
-            self.map(&mut mapping, offset + size - base, ndx * SECTION_SIZE + base); // Throws
+            self.map(&mut mapping, offset + size - base, ndx * SECTION_SIZE + base).or_throw();
             self.mappings.set(ndx, mapping, |entry, mapping| entry.xover = mapping);
         }
         let (addr, encrypted) = xover().expect("the section is mapped");
@@ -322,9 +323,8 @@ impl SlabAlloc {
     }
 
     /// Lets the start of the file be read after another process may have changed it.
-    pub(super) fn refresh_start_of_file(&self) {
-        // Throws
-        self.mappings.get(0, |first| first.primary.read_barrier_at(0, L::SlabAlloc_Header_SIZE));
+    pub(super) fn refresh_start_of_file(&self) -> Result<(), Error> {
+        self.mappings.get(0, |first| first.primary.read_barrier_at(0, L::SlabAlloc_Header_SIZE)).unwrap_or(Ok(()))
     }
 }
 

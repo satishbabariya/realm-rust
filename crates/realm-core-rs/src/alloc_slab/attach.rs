@@ -1,14 +1,12 @@
 //! Attaching the allocator to a file, a buffer or memory.
 
+use crate::error::{Error, OrThrow};
 use crate::file::{Access, Create};
-use crate::error::catch;
-use crate::throw::{Class, throw_file_access_error, throw_foreign};
+use crate::throw::{file_access_error, Class};
 use core::ptr::{null, null_mut};
 use std::sync::Arc;
 
-use super::header::{
-    read_and_validate_header, throw_invalid_database, Header, HEADER_SIZE,
-};
+use super::header::{invalid_database, read_and_validate_header, Header, HEADER_SIZE};
 use super::{align_to_section, AttachMode, FreeSpace, SlabAlloc};
 use crate::cxx::OnDrop;
 use crate::db::WriteMonitor;
@@ -53,15 +51,13 @@ impl Config {
     }
 }
 
-/// `throw SlabAlloc::Retry()`
-#[cold]
-fn throw_retry() -> ! {
-    throw_foreign(Class::Retry, b"")
+/// `SlabAlloc::Retry()`
+fn retry() -> Error {
+    Error::foreign(Class::Retry, b"")
 }
 
-/// `throw FileAccessError(..)` for one that says why the file can't be opened.
-#[cold]
-fn throw_open_failed(path: &[u8], read_only: bool, (error, errno): (i32, i32)) -> ! {
+/// `FileAccessError(..)` for one that says why the file can't be opened.
+fn open_failed(path: &[u8], read_only: bool, (error, errno): (i32, i32)) -> Error {
     let fmt = c"Failed to open Realm file at path '%2': %1";
     let mut message = format_errno(fmt, errno, &[Printable::bytes(path)]);
     if error == code::PermissionDenied {
@@ -69,7 +65,7 @@ fn throw_open_failed(path: &[u8], read_only: bool, (error, errno): (i32, i32)) -
         let fmt = c". Please use a path where your app has %1 permissions.";
         message.extend(format(fmt, &[Printable::bytes(mode)]));
     }
-    throw_file_access_error(error, &message, path, errno)
+    file_access_error(error, &message, path, errno)
 }
 
 impl SlabAlloc {
@@ -78,53 +74,61 @@ impl SlabAlloc {
     ///
     /// # Safety
     /// The key must be null or have 64 bytes. Nothing may be attached.
-    pub(crate) unsafe fn attach_file(&self, path: &[u8], config: &mut Config, monitor: Option<&Arc<WriteMonitor>>) -> usize {
+    pub(crate) unsafe fn attach_file(
+        &self,
+        path: &[u8],
+        config: &mut Config,
+        monitor: Option<&Arc<WriteMonitor>>,
+    ) -> Result<usize, Error> {
         self.config.set(*config);
         self.set_write_monitor(monitor.cloned());
         self.set_read_only(config.read_only);
-        self.open_file(path, config); // Throws
+        self.open_file(path, config)?;
         let file = self.file();
-        let close = OnDrop::new(|| file.close());
+        let close = OnDrop::new(|| file.close().or_throw());
 
-        let mut physical_size = get_size(file); // Throws
+        let mut physical_size = get_size(file)?;
         // SAFETY: same contract.
-        set_encryption_key(file, unsafe { config.encryption_key.cast::<[u8; 64]>().as_ref() }); // Throws
-        let Ok(mut size) = usize::try_from(get_size(file)) else {
-            throw_invalid_database(b"Realm file too large", path) // Throws
+        set_encryption_key(file, unsafe { config.encryption_key.cast::<[u8; 64]>().as_ref() })?;
+        let Ok(mut size) = usize::try_from(get_size(file)?) else {
+            return Err(invalid_database(b"Realm file too large", path));
         };
         // SAFETY: the file is open. The same contract for the observer.
-        let read_header = |size| unsafe { read_and_validate_header(file, path, size, monitor) }; // Throws
+        let read_header = |size| unsafe { read_and_validate_header(file, path, size, monitor) };
         if config.clear_file_on_error && config.session_initiator {
             if size == 0 && physical_size != 0 {
                 config.clear_file = true;
             } else if size > 0 {
-                let is_invalid = catch(Class::InvalidDatabase, || read_header(size)).is_err(); // Throws
-                config.clear_file |= is_invalid;
+                match read_header(size) {
+                    Err(error) if error.is_a(Class::InvalidDatabase) => config.clear_file = true,
+                    Err(error) => return Err(error),
+                    Ok(_) => {}
+                }
             }
         }
         if config.clear_file {
-            resize(file, 0); // Throws
+            resize(file, 0)?;
             size = 0;
             physical_size = 0;
         }
         if size == 0 && physical_size != 0 && !config.encryption_key.is_null() {
             // The file is too small for an encrypted one.
-            throw_invalid_database(b"Attempt to open unencrypted file with encryption key", path);
+            return Err(invalid_database(b"Attempt to open unencrypted file with encryption key", path));
         }
         if size == 0 {
             if config.read_only {
-                throw_invalid_database(b"Read-only access to empty Realm file", path);
+                return Err(invalid_database(b"Read-only access to empty Realm file", path));
             }
             // The size is a multiple of the page size, so that all of the file can be mapped.
-            prealloc(file, page_size() as i64); // Throws
-            file.write(0, Header::EMPTY.as_bytes()); // Throws
+            prealloc(file, page_size() as i64)?;
+            file.write(0, Header::EMPTY.as_bytes())?;
             if config.syncs_to_disk() {
-                file_sync(file); // Throws
+                file_sync(file)?;
             }
-            size = get_size(file) as usize; // Throws
+            size = get_size(file)? as usize;
         }
 
-        let top_ref = read_header(size); // Throws
+        let top_ref = read_header(size)?;
         self.attach_mode.set(if config.is_shared { AttachMode::SharedFile } else { AttachMode::UnsharedFile });
         self.set_baseline(0);
         self.free_space.set(FreeSpace::Invalid);
@@ -136,25 +140,25 @@ impl SlabAlloc {
             // Another device, with pages of another size, can have written the file.
             size = round_up_to_page_size(size);
         }
-        self.update_reader_view(size); // Throws
+        self.update_reader_view(size)?;
         self.data.set(self.first_mapping());
-        self.refresh_start_of_file(); // Throws
+        self.refresh_start_of_file()?;
         detach.cancel();
         close.cancel();
-        top_ref
+        Ok(top_ref)
     }
 
-    /// Opens the file. Throws `FileAccessError` if that fails.
-    fn open_file(&self, path: &[u8], config: &Config) {
+    /// Opens the file. Fails with `FileAccessError`.
+    fn open_file(&self, path: &[u8], config: &Config) -> Result<(), Error> {
         let access = if config.read_only { Access::ReadOnly } else { Access::ReadWrite };
         let may_create = !config.read_only && !config.no_create;
         let create = if may_create { Create::Auto } else { Create::Never };
         // SAFETY: nothing uses a file that is not open.
         let file: &mut File = unsafe { &mut *self.file.get() };
-        // Throws
-        if let Err(error) = catch(Class::FileAccessError, || file.open(c_str_bytes(path), access, create)) {
-            throw_open_failed(path, config.read_only, (error.code(), error.errno()))
-        }
+        file.open(c_str_bytes(path), access, create).map_err(|error| match error.is_a(Class::FileAccessError) {
+            true => open_failed(path, config.read_only, (error.code(), error.errno())),
+            false => error,
+        })
     }
 
     /// `align_filesize_for_mmap(top_ref, config)`: true if the size of the file changed, so that it
@@ -163,11 +167,11 @@ impl SlabAlloc {
     /// # Safety
     /// If this is the session initiator, or the file is not shared, nothing else may have the file open or
     /// use a node of it. `top_ref` must be 0 or its top ref.
-    pub(crate) unsafe fn align_filesize_for_mmap(&self, top_ref: usize, config: &Config) -> bool {
+    pub(crate) unsafe fn align_filesize_for_mmap(&self, top_ref: usize, config: &Config) -> Result<bool, Error> {
         if config.read_only {
-            return false;
+            return Ok(false);
         }
-        let size = get_size(self.file()) as usize; // Throws
+        let size = get_size(self.file())? as usize;
         if top_ref != 0 {
             // The database can use less than the whole file.
             // SAFETY: same contract.
@@ -176,23 +180,23 @@ impl SlabAlloc {
             if config.session_initiator && used < size {
                 // SAFETY: same contract.
                 unsafe { self.detach_from(true) };
-                resize(self.file(), used as i64); // Throws
-                self.file().close();
-                return true;
+                resize(self.file(), used as i64)?;
+                self.file().close()?;
+                return Ok(true);
             }
         }
         if size == round_up_to_page_size(size) {
-            return false;
+            return Ok(false);
         }
         if !config.session_initiator && config.is_shared {
             // Only the session initiator can make the file larger. Another try can find that it did.
-            throw_retry();
+            return Err(retry());
         }
         // SAFETY: same contract.
         unsafe { self.detach_from(true) };
-        prealloc(self.file(), round_up_to_page_size(size) as i64); // Throws
-        self.file().close();
-        true
+        prealloc(self.file(), round_up_to_page_size(size) as i64)?;
+        self.file().close()?;
+        Ok(true)
     }
 
     /// `init_in_memory_buffer()`: starts a database in memory. Nothing may be attached.

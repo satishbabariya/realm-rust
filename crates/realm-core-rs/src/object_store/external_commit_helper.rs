@@ -15,11 +15,11 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{Builder, JoinHandle};
 
-use crate::error::{attempt, noexcept};
 use crate::db::{note_file_path, sys_tmp_dir, CommitListener};
+use crate::error::{attempt, noexcept, Error};
 use crate::error_codes::code;
 use crate::fifo_helper::try_create;
-use crate::file::throw_file_error;
+use crate::file::file_error;
 use crate::libstdcxx::std_hash;
 
 use libc::O_NONBLOCK;
@@ -228,8 +228,8 @@ pub(crate) struct ExternalCommitHelper {
 impl ExternalCommitHelper {
     /// `on_change` is called on another thread when there is a new version of the realm at `path`. The fallback path is for
     /// the pipe if the file system of the realm has none, and can be empty.
-    pub(crate) fn new(path: &[u8], fallback_path: &[u8], on_change: OnChange) -> Self {
-        let pipe_path = Self::create_pipe(path, fallback_path); // Throws
+    pub(crate) fn new(path: &[u8], fallback_path: &[u8], on_change: OnChange) -> Result<Self, Error> {
+        let pipe_path = Self::create_pipe(path, fallback_path)?;
         let open = || -> io::Result<Self> {
             let pipe_path = OsStr::from_bytes(&pipe_path);
             // If it could only read, it would find the end of the pipe while nobody else writes.
@@ -238,11 +238,11 @@ impl ExternalCommitHelper {
             let id = daemon.add(pipe.as_fd(), on_change)?;
             Ok(ExternalCommitHelper { pipe, path: path.into(), daemon, id })
         };
-        open().unwrap_or_else(|error| throw_io_error(&error, path)) // Throws
+        open().map_err(|error| commit_helper_error(&error, path))
     }
 
     /// Makes the named pipe if there is none, and returns its path.
-    fn create_pipe(path: &[u8], fallback_path: &[u8]) -> Vec<u8> {
+    fn create_pipe(path: &[u8], fallback_path: &[u8]) -> Result<Vec<u8>, Error> {
         let fallbacks = [normalize_dir(fallback_path), normalize_dir(sys_tmp_dir())];
         let fallbacks = fallbacks.iter().filter(|dir| !dir.is_empty()).map(|dir| {
             // The hash is for paths that are too long, or have characters that this file system does not support.
@@ -251,9 +251,9 @@ impl ExternalCommitHelper {
         });
         let mut paths = core::iter::once(note_file_path(path)).chain(fallbacks).peekable();
         loop {
-            let pipe_path = paths.next().expect("the last one was made, or there was an exception");
-            if try_create(&pipe_path, paths.peek().is_some()) {
-                return pipe_path; // Throws
+            let pipe_path = paths.next().expect("the last one was made, or there was an error");
+            if try_create(&pipe_path, paths.peek().is_some())? {
+                return Ok(pipe_path);
             }
         }
     }
@@ -277,13 +277,13 @@ impl ExternalCommitHelper {
                 }
             }
         };
-        notify().unwrap_or_else(|error| throw_io_error(&error, &self.path)) // Throws
+        notify().unwrap_or_else(|error| commit_helper_error(&error, &self.path).throw())
     }
 }
 
-fn throw_io_error(error: &io::Error, path: &[u8]) -> ! {
+fn commit_helper_error(error: &io::Error, path: &[u8]) -> Error {
     let errno = error.raw_os_error().unwrap_or(0);
-    throw_file_error(code::FileOperationFailed, c"Failed to create ExternalCommitHelper: %1", errno, path) // Throws
+    file_error(code::FileOperationFailed, c"Failed to create ExternalCommitHelper: %1", errno, path)
 }
 
 impl CommitListener for ExternalCommitHelper {

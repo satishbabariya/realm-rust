@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::error::OrThrow;
 use crate::file::{get_file_pos, seek, File};
 
 pub(crate) struct FileStream<'a> {
@@ -43,8 +44,8 @@ impl<'a> FileStream<'a> {
     }
 
     fn write_to_file(&self, bytes: &[u8]) {
-        let pos = get_file_pos(self.file); // Throws
-        self.file.write(pos, bytes); // Throws
-        seek(self.file, pos + bytes.len() as i64); // Throws
+        let pos = get_file_pos(self.file).or_throw();
+        self.file.write(pos, bytes).or_throw();
+        seek(self.file, pos + bytes.len() as i64).or_throw();
     }
 }

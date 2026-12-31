@@ -18,6 +18,7 @@ use super::handle::{AnyHandle, Content, Handle, OwnedHandle};
 use super::handles::RealmHandle;
 use super::wrap_err;
 use crate::db::p_bytes;
+use crate::error::OrThrow;
 use crate::error_codes::code;
 use crate::object_store::object_schema::{ObjectSchema, Property, PropertyType};
 use crate::object_store::object_store::{class_name, schema_version, verify_valid};
@@ -337,7 +338,7 @@ pub(crate) extern "C-unwind" fn realm_get_schema_version(realm: &RealmHandle) ->
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_get_persisted_schema_version(config: &ConfigHandle) -> u64 {
     let RealmConfig { path, encryption_key, .. } = config.config.clone();
-    let realm = Realm::open(RealmConfig { path, encryption_key, ..RealmConfig::default() }); // Throws
+    let realm = Realm::open(RealmConfig { path, encryption_key, ..RealmConfig::default() }).or_throw();
     let transaction = realm.transaction(); // Throws
     schema_version(transaction.group())
 }
@@ -346,7 +347,7 @@ pub(crate) extern "C-unwind" fn realm_get_persisted_schema_version(config: &Conf
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_schema_validate(schema: &SchemaHandle, validation_mode: u64) -> bool {
     wrap_err(|| {
-        verify_valid(&schema.value.get().validate(validation_mode)); // Throws
+        verify_valid(&schema.value.get().validate(validation_mode)).or_throw();
         true
     })
 }
@@ -357,7 +358,7 @@ pub(crate) extern "C-unwind" fn realm_update_schema(realm: &RealmHandle, schema:
     wrap_err(|| {
         let schema = Schema::clone(&schema.value.get());
         // The user can release the handle in a callback.
-        realm.realm().clone().update_schema(schema, 0, None, None, false); // Throws
+        realm.realm().clone().update_schema(schema, 0, None, None, false).or_throw();
         true
     })
 }
@@ -378,7 +379,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_schema_rename_property(
         // SAFETY: same contract.
         let [class, old_name, new_name] = [object_type, old_name, new_name].map(|name| unsafe { text(name) }.unwrap_or_default());
         let mut schema = Schema::clone(&schema.value.get());
-        realm.realm().rename_property(&mut schema, class, old_name, new_name); // Throws
+        realm.realm().rename_property(&mut schema, class, old_name, new_name).or_throw();
         true
     })
 }

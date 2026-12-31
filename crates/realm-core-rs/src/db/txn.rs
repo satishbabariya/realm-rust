@@ -4,6 +4,7 @@ use core::mem::ManuallyDrop;
 
 use super::options::durability;
 use super::*;
+use crate::error::OrThrow;
 use crate::file::sync_data;
 use crate::group::HistoryVersion;
 use crate::group_writer::committer::GroupCommitter;
@@ -305,7 +306,7 @@ pub unsafe fn db_low_level_commit(
                 if durability == durability::FULL && !is_own {
                     // The last writer may have ended between the change of the header and its sync. The version that the disk
                     // still has as the current one must not be overwritten.
-                    sync_data(this.alloc.file()); // Throws
+                    sync_data(this.alloc.file()).or_throw();
                 }
                 if let Some(top_ref) = has_file.then(|| top_ref_before_unfinished_commit(this)).flatten() {
                     // Throws
@@ -366,7 +367,7 @@ pub unsafe fn db_low_level_commit(
 /// This thread must have the write lock and the control mutex, and must have written nothing yet.
 fn top_ref_before_unfinished_commit(this: &Db) -> Option<usize> {
     let latest = ReadLockGuard::new(this, this.grab_read_lock(LockType::Live, VersionId::LATEST)); // Throws
-    let current = this.alloc.current_top_ref(); // Throws
+    let current = this.alloc.current_top_ref().or_throw();
     if current as u64 == latest.top_ref || current == 0 {
         return None;
     }

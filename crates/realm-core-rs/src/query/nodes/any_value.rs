@@ -3,7 +3,7 @@
 use core::ops::Range;
 
 use super::column::{AnyValues, Reader};
-use super::string::throw_malformed;
+use super::string::malformed;
 use super::text::Pattern;
 use super::{Base, Condition, Description, Evaluator, Node, Op};
 use crate::cluster::Cluster;
@@ -108,7 +108,7 @@ impl Condition for Compare {
         } else {
             base.time = TIME;
             if let Some(text) = text.filter(|text| Folded::new(text).is_none()) {
-                throw_malformed(Class::InvalidQueryError, text);
+                malformed(Class::InvalidQueryError, text).throw();
             }
         }
     }

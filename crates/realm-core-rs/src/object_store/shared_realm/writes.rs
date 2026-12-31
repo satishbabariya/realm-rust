@@ -1,15 +1,14 @@
 //! The transactions of a realm that can write, those that wait until the write lock is free and until the disk has the
 //! data, and the notifications of a realm.
 
-use crate::throw::throw_file_access_error;
+use crate::throw::{file_access_error, format};
 use std::collections::VecDeque;
 
 use super::*;
 use crate::db::{call_with_lock, db_delete_files, p_bytes};
-use crate::error::{attempt, catch, Error};
+use crate::error::{attempt, catch, Error, OrThrow};
 use crate::file::file_exists;
 use crate::object_store::scheduler::Work;
-use crate::to_string::with_format;
 use crate::transaction::replicate::copy_to;
 use crate::transaction::{async_complete_writes, close as close_transaction, promote_to_async};
 use crate::unique_function::UniqueFunction;
@@ -359,7 +358,7 @@ impl Realm {
     fn with_schema_errors(&self, advance: impl FnOnce()) {
         // Throws
         if let Err(error) = catch(Class::UnsupportedSchemaChange, advance) {
-            self.translate_schema_error(); // Throws
+            self.translate_schema_error().or_throw();
             // Something strange happened so just rethrow the old exception
             error.throw() // Throws
         }
@@ -499,49 +498,48 @@ impl Realm {
         self.verify_thread(); // Throws
         self.verify_open(); // Throws
 
-        if merge_into_existing && file_exists(&config.path) {
-            let destination = Realm::open(config.clone()); // Throws
+        if merge_into_existing && file_exists(&config.path).or_throw() {
+            let destination = Realm::open(config.clone()).or_throw();
             destination.begin_transaction(); // Throws
             copy_to(self.transaction().group(), &destination.transaction()); // Throws
             destination.commit_transaction(); // Throws
             return;
         }
 
-        let key = config.encryption_key();
+        let key = config.encryption_key().or_throw();
         let transaction = self.transaction(); // Throws
         if config.force_sync_history {
-            self.coordinator().db().write_copy(&config.path, key); // Throws
+            self.coordinator().db().write_copy(&config.path, key).or_throw();
         } else {
             transaction.group().write_path(&config.path, key, 0, true); // Throws
         }
     }
 }
 
-/// `throw InvalidEncryptionKey()`
-#[cold]
-pub(crate) fn throw_invalid_encryption_key() -> ! {
-    throw(Class::InvalidEncryptionKey, code::InvalidEncryptionKey, b"Encryption key must be 64 bytes.")
+/// `InvalidEncryptionKey()`
+pub(crate) fn invalid_encryption_key() -> Error {
+    Error::new(Class::InvalidEncryptionKey, code::InvalidEncryptionKey, b"Encryption key must be 64 bytes.")
 }
 
-/// `delete_files(realm_file_path, did_delete)`. Throws if a realm uses the file. As in C++, `did_delete` does not change
+/// `delete_files(realm_file_path, did_delete)`. Fails if a realm uses the file. As in C++, `did_delete` does not change
 /// if there is only a directory for the file.
-pub(crate) fn delete_files(path: &[u8], mut did_delete: Option<&mut bool>) {
-    let delete = || call_with_lock(path, |path| db_delete_files(path, did_delete.as_deref_mut(), false));
-    let is_locked = match catch(Class::FileAccessError, delete) {
+pub(crate) fn delete_files(path: &[u8], mut did_delete: Option<&mut bool>) -> Result<(), Error> {
+    let deleted = call_with_lock(path, |path| db_delete_files(path, did_delete.as_deref_mut(), false));
+    let is_locked = match deleted {
         Ok(is_locked) => is_locked,
-        // This is thrown only if the parent directory of the lock file does not exist,
+        // This happens only if the parent directory of the lock file does not exist,
         // which obviously indicates that we didn't need to delete anything
-        Err(error) if error.code() == code::FileNotFound => {
+        Err(error) if error.is_a(Class::FileAccessError) && error.code() == code::FileNotFound => {
             if let Some(did_delete) = did_delete {
                 *did_delete = false;
             }
-            return;
+            return Ok(());
         }
-        Err(error) => error.throw(), // Throws
+        Err(error) => return Err(error),
     };
     if !is_locked {
-        with_format(c"Cannot delete files of an open Realm: '%1' is still in use.", &[p_bytes(path)], |message| {
-            throw_file_access_error(code::DeleteOnOpenRealm, message, path, 0) // Throws
-        })
+        let message = format(c"Cannot delete files of an open Realm: '%1' is still in use.", &[p_bytes(path)]);
+        return Err(file_access_error(code::DeleteOnOpenRealm, &message, path, 0));
     }
+    Ok(())
 }

@@ -16,10 +16,10 @@ use super::handle::{Content, Handle};
 use super::handles::RealmHandle;
 use super::schema::{SchemaHandle, SchemaSource};
 use super::{user_code, wrap_err};
-use crate::error::{noexcept, Error};
+use crate::error::{noexcept, Error, OrThrow};
 use crate::object_store::schema::{Schema, SubsetMode};
 use super::scheduler::SchedulerHandle;
-use crate::object_store::shared_realm::{throw_invalid_encryption_key, RealmConfig, RealmRef};
+use crate::object_store::shared_realm::{invalid_encryption_key, RealmConfig, RealmRef};
 
 // ---------------------------------------------------------------------------
 // The handle
@@ -125,7 +125,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_config_set_encryption_key(
             0 => Vec::new(),
             // SAFETY: same contract.
             64 => unsafe { core::slice::from_raw_parts(key, key_size) }.to_vec(),
-            _ => throw_invalid_encryption_key(),
+            _ => invalid_encryption_key().throw(),
         };
         true
     })
@@ -178,7 +178,7 @@ pub(crate) extern "C" fn realm_config_set_schema_subset_mode(config: &mut Config
 /// `bool realm_config_needs_file_format_upgrade(const realm_config_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_config_needs_file_format_upgrade(config: &ConfigHandle) -> bool {
-    config.config.needs_file_format_upgrade() // Throws
+    config.config.needs_file_format_upgrade().or_throw()
 }
 
 /// `void realm_config_set_scheduler(realm_config_t*, const realm_scheduler_t*)`
@@ -285,22 +285,24 @@ unsafe impl<F: Send> Send for Callback<F> {}
 unsafe impl<F: Sync> Sync for Callback<F> {}
 
 impl Callback<MigrationFn> {
-    fn call(&self, old_realm: &RealmRef, realm: &RealmRef, schema: &Arc<Schema>) {
+    fn call(&self, old_realm: &RealmRef, realm: &RealmRef, schema: &Arc<Schema>) -> Result<(), Error> {
         let (old_realm, realm) = (RealmHandle::new(old_realm.clone()), RealmHandle::new(realm.clone()));
         let schema = SchemaHandle::new(SchemaSource::Owned(schema.clone()));
         // SAFETY: the user gave the function for this `userdata`.
         if !user_code::call(|| unsafe { (self.function)(self.userdata, &old_realm, &realm, &schema) }) {
-            Error::callback_failed(take_user_error()).throw()
+            return Err(Error::callback_failed(take_user_error()));
         }
+        Ok(())
     }
 }
 
 impl Callback<InitializationFn> {
-    fn call(&self, realm: &RealmRef) {
+    fn call(&self, realm: &RealmRef) -> Result<(), Error> {
         // SAFETY: the user gave the function for this `userdata`.
         if !user_code::call(|| unsafe { (self.function)(self.userdata, &RealmHandle::new(realm.clone())) }) {
-            Error::callback_failed(take_user_error()).throw()
+            return Err(Error::callback_failed(take_user_error()));
         }
+        Ok(())
     }
 }
 

@@ -29,16 +29,16 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::file::{Access as FileAccess};
 use crate::backtrace::backtrace_text;
-use crate::throw::{Class, format, throw_runtime_error};
+use crate::error::{noexcept, Error, OrThrow};
+use crate::file::Access as FileAccess;
+use crate::throw::{format, Class};
 use core::cell::{Cell, OnceCell, UnsafeCell};
 use core::mem::{size_of, ManuallyDrop};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use crate::error::{Error, noexcept};
 use crate::abi::layout as L;
 use crate::cxx::OnUnwind;
 use crate::db::WriteMonitor;
@@ -215,10 +215,9 @@ impl Drop for AESCryptor {
     }
 }
 
-/// `throw std::runtime_error("Error occurred in encryption layer")`
-#[cold]
-fn throw_encryption_error() -> ! {
-    throw_runtime_error(b"Error occurred in encryption layer")
+/// `std::runtime_error("Error occurred in encryption layer")`
+fn encryption_error() -> Error {
+    Error::foreign(Class::StdRuntimeError, b"Error occurred in encryption layer")
 }
 
 /// Compares in a time that does not depend on the bytes.
@@ -238,15 +237,15 @@ fn copy_changes(dst: &[AtomicU64], src: &[AtomicU64]) {
 }
 
 impl AESCryptor {
-    fn new(key: &Key) -> Self {
+    fn new(key: &Key) -> Result<Self, Error> {
         let rw_buffer = PageBuffer::new(); // Throws
         let dst_buffer = PageBuffer::new(); // Throws
         // SAFETY: this has no preconditions.
         let ctx = unsafe { EVP_CIPHER_CTX_new() };
         if ctx.is_null() {
-            throw_encryption_error();
+            return Err(encryption_error());
         }
-        AESCryptor {
+        Ok(AESCryptor {
             ctx,
             key: *key,
             iv_buffer: Vec::new(),
@@ -255,7 +254,7 @@ impl AESCryptor {
             interrupted: Vec::new(),
             rw_buffer,
             dst_buffer,
-        }
+        })
     }
 
     /// Makes room for the IVs of `data_size` bytes of data.
@@ -276,7 +275,7 @@ impl AESCryptor {
     fn get_iv_table(&mut self, fd: i32, data_pos: i64, refetch: bool) -> &mut IvTable {
         let ndx = page_index(data_pos);
         if refetch || !self.has_iv(ndx) {
-            noexcept(|| self.read_iv_block(fd, data_pos));
+            noexcept(|| self.read_iv_block(fd, data_pos).or_throw());
         }
         let table = &mut self.iv_buffer.as_mut_slice()[ndx];
         self.iv_buffer_cache.as_mut_slice()[ndx] = *table;
@@ -284,7 +283,7 @@ impl AESCryptor {
     }
 
     /// Reads the block with the IVs of a page.
-    fn read_iv_block(&mut self, fd: i32, data_pos: i64) {
+    fn read_iv_block(&mut self, fd: i32, data_pos: i64) -> Result<(), Error> {
         let block = block_index(data_pos);
         let (begin, end) = (block * PAGES_PER_BLOCK, (block + 1) * PAGES_PER_BLOCK);
         if end > self.iv_buffer.len() {
@@ -293,8 +292,9 @@ impl AESCryptor {
         }
         let tables = &mut self.iv_buffer.as_mut_slice()[begin..end];
         // SAFETY: the tables have the size of a page, and any bytes are valid ones.
-        unsafe { read_static(fd, iv_table_block_pos(data_pos), tables.as_mut_ptr().cast(), PAGE) }; // Throws
+        unsafe { read_static(fd, iv_table_block_pos(data_pos), tables.as_mut_ptr().cast(), PAGE) }?;
         self.iv_blocks_read[block] = true;
+        Ok(())
     }
 
     /// The HMAC of the encrypted page.
@@ -304,12 +304,12 @@ impl AESCryptor {
     }
 
     /// Whether the IVs of a page in the file differ from those in the cache, which is then updated.
-    fn refresh_iv(&mut self, fd: i32, page_ndx: usize) -> bool {
+    fn refresh_iv(&mut self, fd: i32, page_ndx: usize) -> Result<bool, Error> {
         if !self.has_iv(page_ndx) {
-            self.read_iv_block(fd, (page_ndx as i64).wrapping_mul(PAGE as i64)); // Throws
+            self.read_iv_block(fd, (page_ndx as i64).wrapping_mul(PAGE as i64))?;
         }
         let table = self.iv_buffer.as_slice()[page_ndx];
-        core::mem::replace(&mut self.iv_buffer_cache.as_mut_slice()[page_ndx], table) != table
+        Ok(core::mem::replace(&mut self.iv_buffer_cache.as_mut_slice()[page_ndx], table) != table)
     }
 
     /// Reads and decrypts a page. If that fails, another process may have written the page after this one read its IV, or be
@@ -321,11 +321,17 @@ impl AESCryptor {
     ///
     /// # Safety
     /// `dst` must be writable for a page.
-    unsafe fn read(&mut self, fd: i32, pos: i64, dst: *mut u8, observer: Option<&WriteMonitor>) -> ReadResult {
+    unsafe fn read(
+        &mut self,
+        fd: i32,
+        pos: i64,
+        dst: *mut u8,
+        observer: Option<&WriteMonitor>,
+    ) -> Result<ReadResult, Error> {
         const IDENTICAL_READS: usize = 6;
         // SAFETY: same contract.
-        if let (ReadResult::Success, _) = unsafe { self.attempt_read(fd, pos, dst, false) } {
-            return ReadResult::Success;
+        if let (ReadResult::Success, _) = unsafe { self.attempt_read(fd, pos, dst, false) }? {
+            return Ok(ReadResult::Success);
         }
 
         let now = crate::db::monotonic_nanos;
@@ -335,9 +341,9 @@ impl AESCryptor {
         let mut num_identical_reads = 0usize;
         loop {
             // SAFETY: same contract.
-            let (result, page_hmac) = unsafe { self.attempt_read(fd, pos, dst, true) }; // Throws
+            let (result, page_hmac) = unsafe { self.attempt_read(fd, pos, dst, true) }?;
             if let ReadResult::Success = result {
-                return result;
+                return Ok(result);
             }
             let current = Some((self.iv_buffer.as_slice()[page_index(pos)], page_hmac));
             num_identical_reads = if last == current { num_identical_reads + 1 } else { 1 };
@@ -350,13 +356,13 @@ impl AESCryptor {
             if is_final {
                 // What is in memory is not what the file has, whatever happens to the file.
                 self.iv_buffer_cache.as_mut_slice()[page_index(pos)] = NO_IV;
-                return result;
+                return Ok(result);
             }
             let elapsed = now().wrapping_sub(start);
             if elapsed > 5_000_000_000 {
                 let values = [Printable::int(elapsed / 1_000_000_000), Printable::uint(retry_count as u64)];
                 let fmt = c"unable to decrypt after %1 seconds (retry_count=%2)";
-                throw_decryption_failed(&format(fmt, &values)) // Throws
+                return Err(decryption_failed(&format(fmt, &values)));
             }
             std::thread::yield_now();
         }
@@ -366,13 +372,19 @@ impl AESCryptor {
     ///
     /// # Safety
     /// `dst` must be writable for a page.
-    unsafe fn attempt_read(&mut self, fd: i32, pos: i64, dst: *mut u8, refetch: bool) -> (ReadResult, Hmac) {
+    unsafe fn attempt_read(
+        &mut self,
+        fd: i32,
+        pos: i64,
+        dst: *mut u8,
+        refetch: bool,
+    ) -> Result<(ReadResult, Hmac), Error> {
         let table = *self.get_iv_table(fd, pos, refetch);
         if table.current.counter == 0 {
-            return (ReadResult::Uninitialized, [0; 28]);
+            return Ok((ReadResult::Uninitialized, [0; 28]));
         }
-        if self.read_page(fd, pos) < PAGE {
-            return (ReadResult::Eof, [0; 28]);
+        if self.read_page(fd, pos)? < PAGE {
+            return Ok((ReadResult::Eof, [0; 28]));
         }
 
         let page_hmac = self.calculate_hmac();
@@ -381,11 +393,11 @@ impl AESCryptor {
             let ndx = page_index(pos);
             if table.previous.counter == 0 {
                 self.note_interrupted(ndx);
-                return (ReadResult::InterruptedFirstWrite, page_hmac);
+                return Ok((ReadResult::InterruptedFirstWrite, page_hmac));
             }
             if !constant_time_equals(&page_hmac, &table.previous.hmac) {
                 let is_zero = self.rw_buffer.bytes().iter().all(|&byte| byte == 0);
-                return (if is_zero { ReadResult::StaleHmac } else { ReadResult::Failed }, page_hmac);
+                return Ok((if is_zero { ReadResult::StaleHmac } else { ReadResult::Failed }, page_hmac));
             }
             // The write with the current IV never happened, or it has not happened yet. In that case the page changes without
             // another change of the IVs. So the cache must differ from what is in the file, or `refresh_iv` would say that
@@ -403,7 +415,7 @@ impl AESCryptor {
             let [dst, src] = [dst, self.dst_buffer.as_ptr()].map(|page| &*page.cast::<PageWords>());
             copy_changes(dst, src);
         }
-        (ReadResult::Success, page_hmac)
+        Ok((ReadResult::Success, page_hmac))
     }
 
     fn note_interrupted(&mut self, page_ndx: usize) {
@@ -413,23 +425,23 @@ impl AESCryptor {
     }
 
     /// Reads an encrypted page into `rw_buffer`. Returns the number of bytes.
-    fn read_page(&mut self, fd: i32, pos: i64) -> usize {
+    fn read_page(&mut self, fd: i32, pos: i64) -> Result<usize, Error> {
         // SAFETY: the buffer has the size of a page.
-        unsafe { read_static(fd, data_pos_to_file_pos(pos), self.rw_buffer.as_ptr(), PAGE) } // Throws
+        unsafe { read_static(fd, data_pos_to_file_pos(pos), self.rw_buffer.as_ptr(), PAGE) }
     }
 
     /// Encrypts a page with the next IV, and writes the IVs and then the page.
     ///
     /// # Safety
     /// `src` must be readable for a page.
-    unsafe fn write(&mut self, fd: i32, pos: i64, src: *const u8, marker: Option<&WriteMonitor>) {
+    unsafe fn write(&mut self, fd: i32, pos: i64, src: *const u8, marker: Option<&WriteMonitor>) -> Result<(), Error> {
         let ndx = page_index(pos);
         let mut table = *self.get_iv_table(fd, pos, false);
         // A page can always be read, as it has the current or the previous IV. If a process was killed after it wrote the IV, the
         // page has the previous one, which must stay then. C++ replaces it, so that a second crash destroys the page.
         if let Some(n) = self.interrupted.iter().position(|&page| page == ndx) {
             self.interrupted.swap_remove(n);
-            if self.read_page(fd, pos) < PAGE || !constant_time_equals(&self.calculate_hmac(), &table.current.hmac) {
+            if self.read_page(fd, pos)? < PAGE || !constant_time_equals(&self.calculate_hmac(), &table.current.hmac) {
                 table.current = table.previous;
             }
         }
@@ -451,13 +463,14 @@ impl AESCryptor {
         }
         // SAFETY: the table and the buffer have these sizes.
         unsafe {
-            write_static(fd, iv_table_pos(pos), (&raw const table).cast(), IVT); // Throws
-            write_static(fd, data_pos_to_file_pos(pos), self.rw_buffer.as_ptr(), PAGE); // Throws
+            write_static(fd, iv_table_pos(pos), (&raw const table).cast(), IVT)?;
+            write_static(fd, data_pos_to_file_pos(pos), self.rw_buffer.as_ptr(), PAGE)?;
         }
         if let Some(marker) = marker {
             marker.unmark(); // Throws
         }
         self.iv_buffer_cache.as_mut_slice()[ndx] = table;
+        Ok(())
     }
 
     /// Encrypts or decrypts a page.
@@ -475,13 +488,13 @@ impl AESCryptor {
         // padding, a page is encrypted to a page.
         noexcept(|| unsafe {
             if EVP_CipherInit_ex(ctx, EVP_aes_256_cbc(), null_mut(), self.key.as_ptr(), iv.as_ptr(), mode) == 0 {
-                throw_encryption_error();
+                encryption_error().throw();
             }
             EVP_CIPHER_CTX_set_padding(ctx, 0);
             if EVP_CipherUpdate(ctx, dst, &mut len, src, PAGE as i32) == 0
                 || EVP_CipherFinal_ex(ctx, dst.offset(len as isize), &mut len) == 0
             {
-                throw_encryption_error();
+                encryption_error().throw();
             }
         })
     }
@@ -515,9 +528,9 @@ struct Access<'a> {
 }
 
 impl EncryptedFile {
-    pub(crate) fn new(key: &Key, fd: i32) -> Self {
-        let cryptor = UnsafeCell::new(AESCryptor::new(key)); // Throws
-        EncryptedFile { mutex: Mutex::new(), fd, cryptor, mappings: VecCell::new() }
+    pub(crate) fn new(key: &Key, fd: i32) -> Result<Self, Error> {
+        let cryptor = UnsafeCell::new(AESCryptor::new(key)?);
+        Ok(EncryptedFile { mutex: Mutex::new(), fd, cryptor, mappings: VecCell::new() })
     }
 
     /// `get_key()`
@@ -737,12 +750,12 @@ impl EncryptedFileMapping {
 
     /// Compares the IVs of a page that can be stale with the file, for all mappings. Returns
     /// whether the page is up to date.
-    fn check_possibly_stale_page(&self, access: &mut Access, page: usize) -> bool {
+    fn check_possibly_stale_page(&self, access: &mut Access, page: usize) -> Result<bool, Error> {
         if !self.has_state(page, STALE_IV) {
-            return false;
+            return Ok(false);
         }
         let page_in_file = page + self.first_page.get();
-        let did_change = access.cryptor.refresh_iv(access.file.fd, page_in_file); // Throws
+        let did_change = access.cryptor.refresh_iv(access.file.fd, page_in_file)?;
         for mapping in access.mappings() {
             if let Some(page) = mapping.index_of(page_in_file) {
                 if mapping.has_state(page, STALE_IV) {
@@ -750,26 +763,29 @@ impl EncryptedFileMapping {
                 }
             }
         }
-        !did_change
+        Ok(!did_change)
     }
 
-    /// `throw DecryptionFailed(..)`
-    #[cold]
-    fn throw_decryption_error(&self, page: usize, message: &[u8]) -> ! {
+    /// `DecryptionFailed(..)`
+    fn decryption_error(&self, page: usize, message: &[u8]) -> Error {
+        let size = match get_size_static_fd(self.file().fd) {
+            Ok(size) => size,
+            Err(error) => return error,
+        };
         let values = [
             Printable::uint((page + self.first_page.get()) as u64),
-            Printable::uint(get_size_static_fd(self.file().fd) as u64), // Throws
+            Printable::uint(size as u64),
             Printable::bytes(message),
         ];
-        throw_decryption_failed(&format(c"page %1 in file of size %2 %3", &values))
+        decryption_failed(&format(c"page %1 in file of size %2 %3", &values))
     }
 
     /// Makes a page up to date. It needs no data in the file if it will be modified.
-    fn refresh_page(&self, access: &mut Access, page: usize, to_modify: bool) {
+    fn refresh_page(&self, access: &mut Access, page: usize, to_modify: bool) -> Result<(), Error> {
         if self.copy_up_to_date_page(access, page)
-            || noexcept(|| self.check_possibly_stale_page(access, page))
+            || noexcept(|| self.check_possibly_stale_page(access, page).or_throw())
         {
-            return;
+            return Ok(());
         }
 
         // The cache of the IVs gets those of this page now. The other mappings can have an older page, for which a comparison
@@ -781,13 +797,18 @@ impl EncryptedFileMapping {
         assert!(page < self.page_state.len());
         // SAFETY: this has the page.
         let result = unsafe {
-            access.cryptor.read(fd, self.page_pos(page), self.page_addr(page), self.observer.get().map(|observer| &**observer)) // Throws
+            access.cryptor.read(
+                fd,
+                self.page_pos(page),
+                self.page_addr(page),
+                self.observer.get().map(|observer| &**observer),
+            )?
         };
         let problem: &[u8] = match result {
-            ReadResult::Failed => self.throw_decryption_error(
-                page,
-                b"failed the HMAC check. Either the encryption key is incorrect or data is corrupted",
-            ),
+            ReadResult::Failed => {
+                let problem = b"failed the HMAC check. Either the encryption key is incorrect or data is corrupted";
+                return Err(self.decryption_error(page, problem));
+            }
             ReadResult::Eof => b"is out of bounds",
             ReadResult::Uninitialized => b"has never been written to",
             ReadResult::InterruptedFirstWrite => {
@@ -796,10 +817,11 @@ impl EncryptedFileMapping {
             ReadResult::StaleHmac | ReadResult::Success => b"",
         };
         if !problem.is_empty() && !to_modify {
-            self.throw_decryption_error(page, problem);
+            return Err(self.decryption_error(page, problem));
         }
         let has_other_changes = self.others_with(access, page).any(|(other, other_page)| other.has_state(other_page, DIRTY));
         self.change_state(page, INCOMPLETE, UP_TO_DATE | if has_other_changes { INCOMPLETE } else { 0 });
+        Ok(())
     }
 
     /// Up-to-date pages have to be compared with the file, unless they are being written.
@@ -830,7 +852,9 @@ impl EncryptedFileMapping {
             if self.has_state(page, DIRTY) {
                 let (src, marker) = (self.page_addr(page), self.marker.get().map(|marker| &**marker));
                 // SAFETY: this has the page.
-                noexcept(|| unsafe { access.cryptor.write(access.file.fd, self.page_pos(page), src, marker) });
+                noexcept(|| unsafe {
+                    access.cryptor.write(access.file.fd, self.page_pos(page), src, marker).or_throw()
+                });
                 self.change_state(page, DIRTY, 0);
                 for (other, other_page) in self.others_with(access, page) {
                     if other.has_state(other_page, INCOMPLETE) {
@@ -873,16 +897,17 @@ impl EncryptedFileMapping {
     }
 
     /// Makes bytes up to date, and also opens their pages for writing if `to_modify` is true.
-    pub(crate) fn read_barrier(&self, addr: *const u8, size: usize, to_modify: bool) {
+    pub(crate) fn read_barrier(&self, addr: *const u8, size: usize, to_modify: bool) -> Result<(), Error> {
         let mut access = self.file().lock(); // Throws
         for page in self.local_index(addr, 0)..=self.local_index(addr, size.wrapping_sub(1)) {
             if !self.has_state(page, UP_TO_DATE) {
-                self.refresh_page(&mut access, page, to_modify); // Throws
+                self.refresh_page(&mut access, page, to_modify)?;
             }
             if to_modify {
                 self.change_state(page, 0, WRITABLE);
             }
         }
+        Ok(())
     }
 
     /// Makes the mapping larger or smaller.
@@ -932,10 +957,9 @@ pub fn data_size_to_encrypted_size(mut size: i64) -> i64 {
 
 // --- DecryptionFailed --------------------------------------------------------
 
-/// `throw DecryptionFailed(message)`. The message gets the stack of the caller.
-#[cold]
-fn throw_decryption_failed(message: &[u8]) -> ! {
+/// `DecryptionFailed(message)`. The message gets the stack of the caller.
+fn decryption_failed(message: &[u8]) -> Error {
     let stack = backtrace_text();
     let message = format(c"Decryption failed: %1\n%2\n", &[message, &stack].map(Printable::bytes));
-    Error::file(Class::DecryptionFailed, L::ErrorCodes_DecryptionFailed, message, b"", 0).throw()
+    Error::file(Class::DecryptionFailed, L::ErrorCodes_DecryptionFailed, message, b"", 0)
 }

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once};
 
 use super::changed::{OneThread, Signal};
-use super::error::{attempt, Result};
+use super::error::{attempt, Error, Result};
 use super::realm::{Migration, Realm, View};
 use crate::logger::{level, set_default_level, LogCategory};
 use crate::object_store::object_schema::{ObjectSchema, EMBEDDED, TOP_LEVEL, Property as CoreProperty, PropertyType};
@@ -220,9 +220,7 @@ impl Config {
     {
         self.migration = Some(Arc::new(move |old: &RealmRef, new: &RealmRef, _: &Arc<Schema>| {
             let old = View::new(old.clone());
-            if let Err(error) = Migration::run(new.clone(), |new| migrate(&old, new)) {
-                error.throw() // Throws
-            }
+            Migration::run(new.clone(), |new| migrate(&old, new)).map_err(Error::into_core)
         }));
         self
     }
@@ -248,9 +246,9 @@ impl Config {
             config.migration_function = self.migration.clone();
         }
         attempt(|| {
-            let realm = CoreRealm::open(config); // Throws
+            let realm = CoreRealm::open(config).map_err(Error::of)?;
             realm.transaction(); // Throws
-            Realm::new(realm, signal)
-        })
+            Ok(Realm::new(realm, signal))
+        })?
     }
 }

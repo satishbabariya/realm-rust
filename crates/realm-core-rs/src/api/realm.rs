@@ -82,7 +82,8 @@ impl View {
         let arguments: Vec<_> = values.iter().map(QueryArg::of).collect();
         self.with_table(class, |table| {
             let mapping = keypath_mapping(&self.realm); // Throws
-            let query = table_query(table, text.as_bytes(), &Arguments::Given(&arguments), mapping); // Throws
+            let query =
+                table_query(table, text.as_bytes(), &Arguments::Given(&arguments), mapping).map_err(Error::of)?;
             let ordering = query.ordering.as_deref().map_or_else(DescriptorOrdering::default, Clone::clone);
             Ok(Results::new(&self.realm, CoreResults::of_query(&self.realm, query, ordering))) // Throws
         })
@@ -162,11 +163,12 @@ impl Realm {
             return Err(Error::new(code::InvalidArgument, format!("The path {path:?} has a zero byte")));
         }
         let mut file = File::new();
-        attempt(|| file.open(bytes, Access::ReadWrite, Create::Must))?;
+        file.open(bytes, Access::ReadWrite, Create::Must).map_err(Error::of)?;
         let written = attempt(|| {
             self.view.realm.transaction().group().write_file(&file, key.as_ref(), 0, HistoryPart::All); // Throws
-            file_sync(&file); // Throws
+            file_sync(&file).map_err(Error::of)
         });
+        let written = written.and_then(|synced| synced);
         if written.is_err() {
             // A part of a realm, such as when the disk is full. A second try would fail because of it.
             let _ = std::fs::remove_file(path);
@@ -260,7 +262,10 @@ impl Migration<'_> {
 
     /// Gives the values of the old property to a new one with the same type.
     pub fn rename_property(&mut self, class: &str, old: &str, new: &str) -> Result<()> {
-        attempt(|| self.0.realm.view.realm.rename_property_in_migration(class.as_bytes(), old.as_bytes(), new.as_bytes()))
+        attempt(|| {
+            self.0.realm.view.realm.rename_property_in_migration(class.as_bytes(), old.as_bytes(), new.as_bytes())
+        })?
+        .map_err(Error::of)
     }
 }
 

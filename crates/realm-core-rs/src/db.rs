@@ -24,7 +24,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::sync::{Arc, OnceLock, PoisonError, Weak};
 
 use crate::alloc::AllocRef;
-use crate::error::noexcept;
+use crate::error::{noexcept, Error};
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
 use crate::cxx::OnDrop;
@@ -303,10 +303,15 @@ pub(crate) fn throw_stale_accessor(msg: &[u8]) -> ! {
     crate::throw::throw(Class::StaleAccessor, code::StaleAccessor, msg)
 }
 
+/// `WrongTransactionState(msg)`
+pub(crate) fn wrong_transaction_state(msg: &[u8]) -> Error {
+    Error::new(Class::WrongTransactionState, code::WrongTransactionState, msg)
+}
+
 /// `throw WrongTransactionState(msg)`
 #[cold]
 pub(crate) fn throw_wrong_transaction_state(msg: &[u8]) -> ! {
-    crate::throw::throw(Class::WrongTransactionState, code::WrongTransactionState, msg)
+    wrong_transaction_state(msg).throw()
 }
 
 /// `throw RuntimeError(code, msg)`
@@ -467,29 +472,30 @@ pub(crate) fn note_file_path(path: &[u8]) -> Vec<u8> {
 }
 
 /// `void DB::delete_files(const std::string& base_path, bool* did_delete, bool delete_lockfile)`
-pub fn db_delete_files(base_path: &[u8], did_delete: Option<&mut bool>, delete_lockfile: bool) {
-    let deleted = file_try_remove(&CoreFile::Storage.path(base_path)); // Throws
+pub fn db_delete_files(base_path: &[u8], did_delete: Option<&mut bool>, delete_lockfile: bool) -> Result<(), Error> {
+    let deleted = file_try_remove(&CoreFile::Storage.path(base_path))?;
     if let (true, Some(did_delete)) = (deleted, did_delete) {
         *did_delete = true;
     }
-    file_try_remove(&CoreFile::Note.path(base_path)); // Throws
-    file_try_remove(&CoreFile::Log.path(base_path)); // Throws
-    try_remove_dir_recursive(&CoreFile::Management.path(base_path)); // Throws
+    file_try_remove(&CoreFile::Note.path(base_path))?;
+    file_try_remove(&CoreFile::Log.path(base_path))?;
+    try_remove_dir_recursive(&CoreFile::Management.path(base_path))?;
     if delete_lockfile {
-        file_try_remove(&CoreFile::Lock.path(base_path)); // Throws
+        file_try_remove(&CoreFile::Lock.path(base_path))?;
     }
+    Ok(())
 }
 
 /// `bool DB::call_with_lock(const std::string& realm_path, CallbackWithLock&& callback)`: calls `callback` with the
 /// path while this process has the lock file. False if the database is in use.
-pub(crate) fn call_with_lock(realm_path: &[u8], callback: impl FnOnce(&[u8])) -> bool {
+pub(crate) fn call_with_lock(realm_path: &[u8], callback: impl FnOnce(&[u8]) -> Result<(), Error>) -> Result<bool, Error> {
     let mut lockfile = File::new();
-    lockfile.open(&CoreFile::Lock.path(realm_path), Access::ReadWrite, Create::Auto); // Throws
-    let is_locked = rw_lock(&lockfile, 1, 1); // Throws
+    lockfile.open(&CoreFile::Lock.path(realm_path), Access::ReadWrite, Create::Auto)?;
+    let is_locked = rw_lock(&lockfile, 1, 1)?;
     if is_locked {
-        callback(realm_path); // Throws
+        callback(realm_path)?;
     }
-    is_locked
+    Ok(is_locked)
 }
 
 /// `DBOptions::get_sys_tmp_dir()`: `$TMPDIR`, or nothing.

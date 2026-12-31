@@ -84,14 +84,14 @@ impl LinkChain<'_> {
     }
 
     /// `column(name, has_path)`, or `None` if there is no such property. A property with links becomes part of the chain.
-    pub(super) fn column(&mut self, name: &[u8], has_path: bool) -> Option<Subexpr> {
-        let column = column_key(self.current_table, name)?;
+    pub(super) fn column(&mut self, name: &[u8], has_path: bool) -> Result<Option<Subexpr>> {
+        let Some(column) = column_key(self.current_table, name) else { return Ok(None) };
         if is_dictionary(column) {
-            return Some(self.columns(column)); // Throws
+            return Ok(Some(self.columns(column))); // Throws
         }
         if col_type(column) == data_type::LINK {
             self.add(column); // Throws
-            return Some(self.columns(column)); // Throws
+            return Ok(Some(self.columns(column))); // Throws
         }
         // A path in the property means that it is a collection.
         if let Some(quantifier) = self.quantifier.filter(|_| !has_path && !is_set(column) && !is_list(column)) {
@@ -103,10 +103,10 @@ impl LinkChain<'_> {
                     Quantifier::None => b"NONE",
                 };
                 let fmt = c"The keypath following '%1' must contain a list";
-                throw_fmt(QueryError::Query, fmt, &[Printable::bytes(quantifier)]);
+                return Err(error_fmt(QueryError::Query, fmt, &[Printable::bytes(quantifier)]));
             }
         }
-        Some(self.columns(column)) // Throws
+        Ok(Some(self.columns(column))) // Throws
     }
 
     /// `subquery(query)`: the number of linked objects that the query finds.
@@ -165,16 +165,16 @@ pub(super) fn link_count(links: &LinkColumns) -> Subexpr {
 
 impl Subexpr {
     /// `Columns<String>::fulltext(text)`
-    pub(super) fn fulltext(&self, text: &Subexpr) -> Query {
+    pub(super) fn fulltext(&self, text: &Subexpr) -> Result<Query> {
         let Some(column) = self.0.downcast_ref::<Columns>().filter(|_| self.is_columns(ColumnsOf::String)) else {
             // C++ does not check this.
-            crate::obj::throw_illegal_operation(b"Column has no fulltext index")
+            return Err(crate::query::q_build::no_fulltext_index());
         };
         let text = text.value().bytes();
         let property = column.prop();
         let mut query = Query::of_table(property.link_map.base_table()); // Throws
-        query.fulltext_by_path(property.column, text, Path::of(&property.link_map)); // Throws
-        query
+        query.fulltext_by_path(property.column, text, Path::of(&property.link_map))?;
+        Ok(query)
     }
 }
 

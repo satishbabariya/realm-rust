@@ -5,17 +5,18 @@ use crate::cxx::OnDrop;
 use crate::object_store::object_schema::{VALIDATE_BASIC, VALIDATE_REJECT_EMBEDDED_ORPHANS};
 use crate::object_store::object_store as os;
 use crate::object_store::schema::SchemaChange;
+use crate::throw::format;
 use crate::unique_function::UniqueFunction;
 
-/// `throw InvalidSchemaVersionException(old_version, new_version, must_exactly_equal)`
-#[cold]
-fn throw_invalid_schema_version(old_version: u64, new_version: u64, must_exactly_equal: bool) -> ! {
-    let format = if must_exactly_equal {
+/// `InvalidSchemaVersionException(old_version, new_version, must_exactly_equal)`
+fn invalid_schema_version(old_version: u64, new_version: u64, must_exactly_equal: bool) -> Error {
+    let fmt = if must_exactly_equal {
         c"Provided schema version %1 does not equal last set version %2."
     } else {
         c"Provided schema version %1 is less than last set version %2."
     };
-    throw_format(Class::LogicError, code::InvalidSchemaVersion, format, &[p_uint(new_version), p_uint(old_version)])
+    let message = format(fmt, &[p_uint(new_version), p_uint(old_version)]);
+    Error::new(Class::LogicError, code::InvalidSchemaVersion, message)
 }
 
 impl Realm {
@@ -51,7 +52,7 @@ impl Realm {
     }
 
     /// `read_schema_from_group_if_needed()`, for a realm with a transaction.
-    pub(super) fn read_schema_from_group_if_needed(&self) {
+    pub(super) fn read_schema_from_group_if_needed(&self) -> Result<(), Error> {
         let transaction = self.current_transaction().expect("the realm has a transaction");
         let current_version = transaction.version();
         if self.is_immutable() {
@@ -61,10 +62,10 @@ impl Realm {
                 self.schema.set(Arc::new(schema));
                 self.schema_transaction_version.set(current_version);
             }
-            return;
+            return Ok(());
         }
         if self.schema_transaction_version.get() == current_version {
-            return;
+            return Ok(());
         }
         self.schema_transaction_version.set(current_version);
         let (version, new_schema) = self.read_schema(); // Throws
@@ -75,7 +76,7 @@ impl Realm {
 
         let schema = self.schema();
         if !self.dynamic_schema.get() {
-            os::verify_valid_external_changes(&self.compare(&schema, &new_schema, false)); // Throws
+            os::verify_valid_external_changes(&self.compare(&schema, &new_schema, false))?;
             drop(schema);
             self.copy_keys_from(&new_schema, self.subset_mode());
         } else if *schema == new_schema {
@@ -88,65 +89,72 @@ impl Realm {
             self.schema.set(Arc::new(new_schema));
         }
         self.notify_schema_changed(); // Throws
+        Ok(())
     }
 
     /// `reset_file(schema, changes_required)`: deletes the file, and makes a new one. The result is the schema of that.
-    fn reset_file(&self) -> Schema {
+    fn reset_file(&self) -> Result<Schema, Error> {
         self.transaction.set(None);
-        self.coordinator().delete_and_reopen(); // Throws
+        self.coordinator().delete_and_reopen()?;
 
         let (version, schema) = self.read_schema(); // Throws
         self.schema.set(Arc::new(schema.clone()));
         self.schema_version.set(version);
         self.coordinator().clear_schema_cache(version);
-        schema
+        Ok(schema)
     }
 
     /// `schema_change_needs_write_transaction(schema, changes, version)`. If this makes a new file, it sets `reset` to the
     /// schema of that, and the changes are those from there.
-    fn needs_write_transaction(&self, changes: &[SchemaChange], version: u64, reset: &mut Option<Schema>) -> bool {
+    fn needs_write_transaction(
+        &self,
+        changes: &[SchemaChange],
+        version: u64,
+        reset: &mut Option<Schema>,
+    ) -> Result<bool, Error> {
         let current = self.schema_version.get();
         if version == current && changes.is_empty() {
-            return false;
+            return Ok(false);
         }
-        match self.mode() {
+        Ok(match self.mode() {
             MODE_AUTOMATIC => {
-                self.verify_schema_version_not_decreasing(version); // Throws
+                self.verify_schema_version_not_decreasing(version)?;
                 true
             }
             mode @ (MODE_IMMUTABLE | MODE_READ_ONLY) => {
                 if mode == MODE_IMMUTABLE && version != current {
-                    throw_invalid_schema_version(current, version, true);
+                    return Err(invalid_schema_version(current, version, true));
                 }
-                os::verify_compatible_for_immutable_and_readonly(changes); // Throws
+                os::verify_compatible_for_immutable_and_readonly(changes)?;
                 current == NOT_VERSIONED
             }
             MODE_SOFT_RESET if current == NOT_VERSIONED || (current == version && !os::needs_migration(changes)) => true,
             MODE_SOFT_RESET | MODE_HARD_RESET => {
-                *reset = Some(self.reset_file()); // Throws
+                *reset = Some(self.reset_file()?);
                 true
             }
             MODE_ADDITIVE_DISCOVERED | MODE_ADDITIVE_EXPLICIT => {
-                os::verify_valid_additive_changes(changes, version > current) || version != current // Throws
+                os::verify_valid_additive_changes(changes, version > current)? || version != current
             }
             MODE_MANUAL => {
-                self.verify_schema_version_not_decreasing(version); // Throws
+                self.verify_schema_version_not_decreasing(version)?;
                 if version == current {
-                    // There are changes, so this always throws
-                    os::verify_no_changes_required(changes); // Throws
+                    // There are changes, so this always fails
+                    os::verify_no_changes_required(changes)?;
                 }
                 true
             }
             mode => unreachable!("schema mode {mode}"),
-        }
+        })
     }
 
     /// `verify_schema_version_not_decreasing(version)`
-    fn verify_schema_version_not_decreasing(&self, version: u64) {
+    fn verify_schema_version_not_decreasing(&self, version: u64) -> Result<(), Error> {
         let current = self.schema_version.get();
         if version < current && current != NOT_VERSIONED {
-            throw_invalid_schema_version(current, version, false);
+            return Err(invalid_schema_version(current, version, false));
         }
+        Ok(())
     }
 
     /// `get_full_schema()`: all classes and properties of the file.
@@ -176,12 +184,12 @@ impl Realm {
     }
 
     /// Calls the migration function of the user, with a realm that has the version of the file before the migration.
-    fn call_migration_function(&self, function: &MigrationFunction) {
+    fn call_migration_function(&self, function: &MigrationFunction) -> Result<(), Error> {
         let config = RealmConfig { schema_mode: MODE_READ_ONLY, schema: None, ..self.config.get() };
         let old_realm = Realm::make_shared(config, None, self.coordinator()); // Throws
         // block autorefresh for the old realm
         old_realm.auto_refresh.set(false);
-        function(&old_realm, &self.to_ref(), &self.schema()); // Throws
+        function(&old_realm, &self.to_ref(), &self.schema())
     }
 
     /// `update_schema(schema, version, migration_function, initialization_function, in_transaction)`
@@ -192,13 +200,13 @@ impl Realm {
         migration_function: Option<&MigrationFunction>,
         initialization_function: Option<&InitializationFunction>,
         in_transaction: bool,
-    ) {
+    ) -> Result<(), Error> {
         let mode = self.mode();
         let mut validation_mode = VALIDATE_BASIC;
         if mode == MODE_ADDITIVE_EXPLICIT {
             validation_mode |= VALIDATE_REJECT_EMBEDDED_ORPHANS;
         }
-        os::verify_valid(&target.validate(validation_mode)); // Throws
+        os::verify_valid(&target.validate(validation_mode))?;
 
         let was_in_read_transaction = self.has_transaction();
         let mut actual = self.get_full_schema(); // Throws
@@ -207,19 +215,19 @@ impl Realm {
         // verify that the requested schema is compatible with what actually
         // exists on disk at that frozen version.
         if self.is_frozen() {
-            os::verify_compatible_for_immutable_and_readonly(&self.compare(&actual, &target, true)); // Throws
+            os::verify_compatible_for_immutable_and_readonly(&self.compare(&actual, &target, true))?;
             self.set_schema(&actual, target); // Throws
-            return;
+            return Ok(());
         }
 
         // The schema of a new file, if the old one had to be deleted
         let mut reset = None;
-        if !self.needs_write_transaction(&self.compare(&actual, &target, false), version, &mut reset) {
+        if !self.needs_write_transaction(&self.compare(&actual, &target, false), version, &mut reset)? {
             if !was_in_read_transaction {
                 self.transaction.set(None);
             }
             self.set_schema(&actual, target); // Throws
-            return;
+            return Ok(());
         }
         // Either the schema version has changed or we need to do non-migration
         // changes.
@@ -249,11 +257,11 @@ impl Realm {
             if let Some(new_schema) = new_schema {
                 actual = new_schema;
                 reset = None;
-                if !self.needs_write_transaction(&self.compare(&actual, &target, false), version, &mut reset) {
+                if !self.needs_write_transaction(&self.compare(&actual, &target, false), version, &mut reset)? {
                     self.cancel_transaction(); // Throws
                     self.cache_new_schema(); // Throws
                     self.set_schema(&actual, target); // Throws
-                    return;
+                    return Ok(());
                 }
             }
             self.cache_new_schema(); // Throws
@@ -266,14 +274,15 @@ impl Realm {
 
         let old_schema_version = self.schema_version.get();
         let additive = matches!(mode, MODE_ADDITIVE_DISCOVERED | MODE_ADDITIVE_EXPLICIT | MODE_READ_ONLY);
-        let mut run_migration = |target: &mut Schema| {
+        let mut run_migration = |target: &mut Schema| -> Result<(), Error> {
             // migration function needs to see the target schema on the "new" Realm
             let mut other_version = version;
             self.swap_schema(target, &mut other_version);
             let _restore = OnDrop::new(|| self.swap_schema(target, &mut other_version));
             if let Some(function) = migration_function {
-                self.call_migration_function(function); // Throws
+                self.call_migration_function(function)?;
             }
+            Ok(())
         };
         let has_migration = migration_function.is_some() && !additive;
         os::apply_schema_changes(
@@ -287,14 +296,14 @@ impl Realm {
                 handle_backlinks: self.config.with(|config| config.automatically_handle_backlinks_in_migrations),
                 function: if has_migration { Some(&mut run_migration) } else { None },
             },
-        ); // Throws
+        )?;
 
         if let Some(function) = initialization_function.filter(|_| old_schema_version == NOT_VERSIONED) {
             // Initialization function needs to see the latest schema
             let mut other_version = os::schema_version(self.transaction().group());
             self.swap_schema(&mut target, &mut other_version);
             let _restore = OnDrop::new(|| self.swap_schema(&mut target, &mut other_version));
-            function(&self.to_ref()); // Throws
+            function(&self.to_ref())?;
         }
 
         self.schema.set(Arc::new(target));
@@ -310,18 +319,31 @@ impl Realm {
         }
 
         self.notify_schema_changed(); // Throws
+        Ok(())
     }
 
     /// `rename_property(schema, object_type, old_name, new_name)`
-    pub(crate) fn rename_property(&self, target: &mut Schema, class: &[u8], old_name: &[u8], new_name: &[u8]) {
-        os::rename_property(self.transaction().group(), target, class, old_name, new_name); // Throws
+    pub(crate) fn rename_property(
+        &self,
+        target: &mut Schema,
+        class: &[u8],
+        old_name: &[u8],
+        new_name: &[u8],
+    ) -> Result<(), Error> {
+        os::rename_property(self.transaction().group(), target, class, old_name, new_name)
     }
 
     /// As [`rename_property`](Self::rename_property), for the schema that this realm has during a migration.
-    pub(crate) fn rename_property_in_migration(&self, class: &[u8], old_name: &[u8], new_name: &[u8]) {
+    pub(crate) fn rename_property_in_migration(
+        &self,
+        class: &[u8],
+        old_name: &[u8],
+        new_name: &[u8],
+    ) -> Result<(), Error> {
         let mut schema = Schema::clone(&self.schema());
-        self.rename_property(&mut schema, class, old_name, new_name); // Throws
+        self.rename_property(&mut schema, class, old_name, new_name)?;
         self.schema.set(Arc::new(schema));
+        Ok(())
     }
 
     // --- The changes that others make ---
@@ -367,15 +389,15 @@ impl Realm {
         }
     }
 
-    /// `translate_schema_error()`: throws an exception that says which change of the schema another process has made.
-    pub(super) fn translate_schema_error(&self) {
+    /// `translate_schema_error()`: an error that says which change of the schema another process has made.
+    pub(super) fn translate_schema_error(&self) -> Result<(), Error> {
         // Read the new (incompatible) schema without changing our read transaction
         let new_schema = {
             let transaction = self.coordinator().begin_read(VersionId::LATEST, false); // Throws
             os::schema_from_group(transaction.group()) // Throws
         };
-        // Should always throw
-        os::verify_valid_external_changes(&self.compare(&self.schema(), &new_schema, true)); // Throws
+        // Should always fail
+        os::verify_valid_external_changes(&self.compare(&self.schema(), &new_schema, true))
     }
 
     /// `copy_schema_from(source)`, for a realm that is frozen at the version of `source`.

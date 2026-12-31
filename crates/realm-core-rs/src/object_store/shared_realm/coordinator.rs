@@ -12,12 +12,12 @@ use std::sync::{Mutex, OnceLock, Weak};
 use super::*;
 use crate::db::open::db_close;
 use crate::db::{db_get_version_of_latest_snapshot, p_bytes, CommitListener, DbRef, OpenSettings};
-use crate::error::attempt;
 use crate::file::file_remove;
 use crate::object_store::collection_notifier::lock;
 use crate::object_store::external_commit_helper::{normalize_dir, ExternalCommitHelper};
 use crate::object_store::scheduler::make_frozen;
 use crate::terminate::terminate;
+use crate::throw::format;
 use crate::transaction::commit;
 use notify::Notifiers;
 
@@ -110,45 +110,42 @@ pub(super) struct CachedSchema {
 /// `s_coordinators_per_path`
 static COORDINATORS: Mutex<BTreeMap<Vec<u8>, Weak<RealmCoordinator>>> = Mutex::new(BTreeMap::new());
 
-fn throw_mismatched_config(format: &core::ffi::CStr, config: &RealmConfig) -> ! {
-    throw_format(Class::LogicError, code::MismatchedConfig, format, &[p_bytes(&config.path)])
+fn mismatched_config(fmt: &core::ffi::CStr, config: &RealmConfig) -> Error {
+    Error::new(Class::LogicError, code::MismatchedConfig, format(fmt, &[p_bytes(&config.path)]))
 }
 
-/// Throws if no realm can have these settings.
-fn check_config(config: &RealmConfig) {
-    let refuse_if = |is_wrong: bool, message: &[u8]| {
-        if is_wrong {
-            throw(Class::InvalidArgument, code::IllegalCombination, message)
-        }
+/// An error if no realm can have these settings.
+fn check_config(config: &RealmConfig) -> Result<(), Error> {
+    let refuse_if = |is_wrong: bool, message: &[u8]| match is_wrong {
+        true => Err(Error::new(Class::InvalidArgument, code::IllegalCombination, message)),
+        false => Ok(()),
     };
     let mode = config.schema_mode;
     let has_migration = config.migration_function.is_some();
     let has_initialization = config.initialization_function.is_some();
-    let key = config.encryption_key(); // Throws
+    let key = config.encryption_key()?;
     let is_additive = matches!(mode, MODE_ADDITIVE_DISCOVERED | MODE_ADDITIVE_EXPLICIT);
-    refuse_if(is_additive && has_migration, b"Realms opened in Additive-only schema mode do not use a migration function");
+    refuse_if(is_additive && has_migration, b"Realms opened in Additive-only schema mode do not use a migration function")?;
     let is_immutable = mode == MODE_IMMUTABLE;
-    refuse_if(is_immutable && has_migration, b"Realms opened in immutable mode do not use a migration function");
+    refuse_if(is_immutable && has_migration, b"Realms opened in immutable mode do not use a migration function")?;
     let is_read_only = mode == MODE_READ_ONLY;
-    refuse_if(is_read_only && has_migration, b"Realms opened in read-only mode do not use a migration function");
-    refuse_if(is_immutable && has_initialization, b"Realms opened in immutable mode do not use an initialization function");
-    refuse_if(is_read_only && has_initialization, b"Realms opened in read-only mode do not use an initialization function");
+    refuse_if(is_read_only && has_migration, b"Realms opened in read-only mode do not use a migration function")?;
+    refuse_if(is_immutable && has_initialization, b"Realms opened in immutable mode do not use an initialization function")?;
+    refuse_if(is_read_only && has_initialization, b"Realms opened in read-only mode do not use an initialization function")?;
     let lacks_version = config.schema.is_some() && config.schema_version == NOT_VERSIONED;
-    refuse_if(lacks_version, b"A schema version must be specified when the schema is specified");
-    refuse_if(config.in_memory && key.is_some(), b"Encryption is not supported for in-memory realms");
+    refuse_if(lacks_version, b"A schema version must be specified when the schema is specified")?;
+    refuse_if(config.in_memory && key.is_some(), b"Encryption is not supported for in-memory realms")
 }
 
-/// The realm that was found for these settings, unless nothing has read its schema yet. Throws if its schema is another
+/// The realm that was found for these settings, unless nothing has read its schema yet. An error if its schema is another
 /// one.
-fn check_cached_realm(realm: &Option<RealmRef>, config: &RealmConfig) -> Option<RealmRef> {
-    let realm = realm.as_ref().filter(|realm| realm.schema_version() != NOT_VERSIONED)?;
+fn check_cached_realm(realm: &Option<RealmRef>, config: &RealmConfig) -> Result<Option<RealmRef>, Error> {
+    let Some(realm) = realm.as_ref().filter(|realm| realm.schema_version() != NOT_VERSIONED) else { return Ok(None) };
     if config.schema.as_ref().is_some_and(|schema| *schema != *realm.schema()) {
-        throw_mismatched_config(
-            c"Realm at path '%1' already opened on current thread with different schema.",
-            config,
-        );
+        let fmt = c"Realm at path '%1' already opened on current thread with different schema.";
+        return Err(mismatched_config(fmt, config));
     }
-    Some(realm.clone())
+    Ok(Some(realm.clone()))
 }
 
 impl RealmCoordinator {
@@ -175,38 +172,38 @@ impl RealmCoordinator {
     // --- Realms ---
 
     /// `set_config(config)`: takes the settings of the first realm. Those of the others must fit.
-    fn set_config(&self, state: &mut State, config: &RealmConfig) {
-        check_config(config); // Throws
+    fn set_config(&self, state: &mut State, config: &RealmConfig) -> Result<(), Error> {
+        check_config(config)?;
         if state.realms.iter().all(|registered| registered.realm.is_expired()) {
             state.config = RealmConfig { scheduler: None, ..config.clone() };
-            return;
+            return Ok(());
         }
         let first = &mut state.config;
-        let refuse_if = |is_different: bool, format| {
-            if is_different {
-                throw_mismatched_config(format, config)
-            }
+        let refuse_if = |is_different: bool, format| match is_different {
+            true => Err(mismatched_config(format, config)),
+            false => Ok(()),
         };
         let (mode, first_mode) = (config.schema_mode, first.schema_mode);
         refuse_if(
             (mode == MODE_IMMUTABLE) != (first_mode == MODE_IMMUTABLE),
             c"Realm at path '%1' already opened with different read permissions.",
-        );
+        )?;
         refuse_if(
             first.in_memory != config.in_memory,
             c"Realm at path '%1' already opened with different inMemory settings.",
-        );
+        )?;
         refuse_if(
             first.encryption_key != config.encryption_key,
             c"Realm at path '%1' already opened with a different encryption key.",
-        );
-        refuse_if(mode != first_mode, c"Realm at path '%1' already opened with a different schema mode.");
+        )?;
+        refuse_if(mode != first_mode, c"Realm at path '%1' already opened with a different schema mode.")?;
         let version = lock(&self.schema_cache).version;
         refuse_if(
             config.schema.is_some() && version.is_some_and(|version| version != config.schema_version),
             c"Realm at path '%1' already opened with different schema version.",
-        );
+        )?;
         first.cache = config.cache;
+        Ok(())
     }
 
     /// `do_get_cached_realm(config, scheduler)`: an open realm that these settings can share. The caller must use
@@ -218,25 +215,25 @@ impl RealmCoordinator {
     }
 
     /// `get_cached_realm(config, scheduler)`
-    pub(super) fn cached_realm(&self, config: &RealmConfig, scheduler: &Arc<dyn Scheduler>) -> Option<RealmRef> {
+    pub(super) fn cached_realm(&self, config: &RealmConfig, scheduler: &Arc<dyn Scheduler>) -> Result<Option<RealmRef>, Error> {
         let found = Self::find_cached_realm(&lock(&self.shared.state), config, Some(&**scheduler)); // Throws
-        check_cached_realm(&found, config) // Throws
+        check_cached_realm(&found, config)
     }
 
     /// `get_realm(config, version)`: opens a realm. With a version, it is frozen.
-    pub(crate) fn get_realm(self: &Arc<Self>, mut config: RealmConfig, version: Option<VersionId>) -> RealmRef {
+    pub(crate) fn get_realm(self: &Arc<Self>, mut config: RealmConfig, version: Option<VersionId>) -> Result<RealmRef, Error> {
         let scheduler = config.scheduler.get_or_insert_with(|| version.map_or_else(make_default, |it| make_frozen(it.version)));
         let scheduler = scheduler.clone();
         // These are dropped after the state is unlocked, because the destructor of a realm locks it.
         let (cached, realm);
         let mut state = lock(&self.shared.state);
-        self.set_config(&mut state, &config); // Throws
+        self.set_config(&mut state, &config)?;
         cached = Self::find_cached_realm(&state, &config, Some(&*scheduler)); // Throws
-        if let Some(cached) = check_cached_realm(&cached, &config) {
-            return cached; // Throws
+        if let Some(cached) = check_cached_realm(&cached, &config)? {
+            return Ok(cached);
         }
 
-        self.open_db(&state.config); // Throws
+        self.open_db(&state.config)?;
         let mut schema = config.schema.take();
         let migration = config.migration_function.take();
         let initialization = config.initialization_function.take();
@@ -246,22 +243,22 @@ impl RealmCoordinator {
         if cache && version.is_some() {
             // Other threads can get this realm when the state is unlocked, so its schema must be complete by then.
             if let Some(schema) = schema.take() {
-                realm.update_schema(schema, 0, None, None, false); // Throws
+                realm.update_schema(schema, 0, None, None, false)?;
             }
         }
         drop(state);
 
         if let Some(schema) = schema {
-            realm.update_schema(schema, schema_version, migration.as_ref(), initialization.as_ref(), false); // Throws
+            realm.update_schema(schema, schema_version, migration.as_ref(), initialization.as_ref(), false)?;
         }
         if version.is_some() {
             realm.transaction(); // Throws
         }
-        realm.clone()
+        Ok(realm.clone())
     }
 
     /// `freeze_realm(source_realm)`: a realm that always has the version that `source` has now.
-    pub(super) fn freeze_realm(self: &Arc<Self>, source: &Realm) -> RealmRef {
+    pub(super) fn freeze_realm(self: &Arc<Self>, source: &Realm) -> Result<RealmRef, Error> {
         // These are dropped after the state is unlocked, because the destructor of a realm locks it.
         let (cached, realm);
         let mut state = lock(&self.shared.state);
@@ -269,15 +266,15 @@ impl RealmCoordinator {
         let scheduler = make_frozen(version.version);
         let config = source.config.get();
         cached = Self::find_cached_realm(&state, &config, Some(&*scheduler));
-        if let Some(cached) = check_cached_realm(&cached, &config) {
-            return cached; // Throws
+        if let Some(cached) = check_cached_realm(&cached, &config)? {
+            return Ok(cached);
         }
         let cache = config.cache;
         realm = Realm::make_shared(RealmConfig { scheduler: Some(scheduler), ..config }, Some(version), self.clone()); // Throws
         realm.copy_schema_from(source);
         state.realms.push(RegisteredRealm::new(&realm, cache));
         drop(state);
-        realm.clone()
+        Ok(realm.clone())
     }
 
     /// `bind_to_context(realm)`: the scheduler of the realm has changed.
@@ -302,9 +299,9 @@ impl RealmCoordinator {
     // --- The database ---
 
     /// `open_db()`: opens the database, if it is not open yet. The caller must have locked the state.
-    fn open_db(&self, config: &RealmConfig) {
+    fn open_db(&self, config: &RealmConfig) -> Result<(), Error> {
         if self.shared.db.with(Option::is_some) {
-            return;
+            return Ok(());
         }
         if config.force_sync_history {
             terminate(c"Realm was not built with sync enabled", REALM_COORDINATOR_CPP, 467);
@@ -314,20 +311,20 @@ impl RealmCoordinator {
         let temp_dir = (!fallback_path.is_empty()).then(|| normalize_dir(fallback_path));
         let settings = OpenSettings {
             path: &config.path,
-            encryption_key: config.encryption_key(),
+            encryption_key: config.encryption_key()?,
             in_memory: config.in_memory,
             is_immutable: config.schema_mode == MODE_IMMUTABLE,
             allow_file_format_upgrade: !config.disable_format_upgrade && !resets_file,
             temp_dir: temp_dir.as_deref(),
         };
-        let db = attempt(|| DbRef::open(&settings)).unwrap_or_else(|error| {
+        let db = DbRef::open(&settings).or_else(|error| {
             let is_format = matches!(error.class(), Class::UnsupportedFileFormatVersion | Class::FileFormatUpgradeRequired);
             if !resets_file || !is_format {
-                error.throw() // Throws
+                return Err(error);
             }
-            file_remove(&config.path); // Throws
-            DbRef::open(&settings) // Throws
-        });
+            file_remove(&config.path)?;
+            DbRef::open(&settings)
+        })?;
         self.shared.db.set(Some(db.clone()));
 
         if let Some(should_compact) = &config.should_compact_on_launch_function {
@@ -338,30 +335,34 @@ impl RealmCoordinator {
                 (free_space, used_space) = db.space();
             }
             if free_space > 0 && should_compact(free_space + used_space, used_space) {
-                db.compact(); // Throws
+                db.compact()?;
             }
         }
 
         if config.schema_mode != MODE_IMMUTABLE && config.automatic_change_notifications {
             // The helper stays when the file is deleted and made again.
-            let listener: Weak<dyn CommitListener> = Arc::downgrade(self.helper.get_or_init(|| {
+            if self.helper.get().is_none() {
                 let shared = self.shared.clone();
                 let on_change = Arc::new(move || shared.on_change());
-                Arc::new(ExternalCommitHelper::new(&config.path, fallback_path, on_change)) // Throws
-            })) as _;
-            db.add_commit_listener(listener);
+                let helper = ExternalCommitHelper::new(&config.path, fallback_path, on_change)?;
+                // The state is locked, so no other thread sets it.
+                _ = self.helper.set(Arc::new(helper));
+            }
+            let listener: Option<Weak<dyn CommitListener>> = self.helper.get().map(|helper| Arc::downgrade(helper) as _);
+            listener.into_iter().for_each(|listener| db.add_commit_listener(listener));
         }
+        Ok(())
     }
 
     /// `delete_and_reopen()`: deletes the file, and makes a new one.
-    pub(super) fn delete_and_reopen(&self) {
+    pub(super) fn delete_and_reopen(&self) -> Result<(), Error> {
         let state = lock(&self.shared.state);
-        // If this throws, because other realms still read, the database stays.
+        // If this fails, because other realms still read, the database stays.
         // SAFETY: only realms use the database, and the one that calls this has ended its transaction.
-        unsafe { db_close(&self.db(), 0) }; // Throws
+        unsafe { db_close(&self.db(), 0) }?;
         self.shared.db.take();
-        file_remove(&state.config.path); // Throws
-        self.open_db(&state.config); // Throws
+        file_remove(&state.config.path)?;
+        self.open_db(&state.config)
     }
 
     /// `begin_read(version, frozen_transaction)`

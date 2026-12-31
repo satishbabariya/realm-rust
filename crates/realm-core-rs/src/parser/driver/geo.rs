@@ -2,7 +2,6 @@
 
 use super::args::parse_number;
 use super::*;
-use crate::error::catch;
 use crate::geospatial::{GeoPoint, Geospatial};
 use crate::expr::geo::GeoWithinCompare;
 use crate::parser::syntax::{Area, Condition, Point, Property};
@@ -33,58 +32,59 @@ impl Area {
 }
 
 /// The area for the text of the argument at `ndx`.
-fn parse_area(text: &[u8], ndx: usize) -> Option<Area> {
+fn parse_area(text: &[u8], ndx: usize) -> Result<Option<Area>> {
     let query = [PREFIX, text].concat();
-    let mut query = catch(Class::StdException, || parse(&query, &Arguments::NotAllowed)).unwrap_or_else(|error| {
+    let mut query = parse(&query, &Arguments::NotAllowed).map_err(|error| {
         // The user does not know about the text before the area.
         let mut message = error.what().to_vec();
         if let Some(start) = message.windows(PREFIX.len()).position(|part| part == PREFIX) {
             message.drain(start..start + PREFIX.len());
         }
         let fmt = c"Invalid syntax in serialized geospatial object at argument %1: '%2'";
-        throw_fmt(QueryError::Query, fmt, &[Printable::uint(ndx as u64), Printable::bytes(&message)])
-    });
-    match query.tree.take_condition(query.condition) {
+        error_fmt(QueryError::Query, fmt, &[Printable::uint(ndx as u64), Printable::bytes(&message)])
+    })?;
+    Ok(match query.tree.take_condition(query.condition) {
         Condition::GeoWithin { area, .. } => Some(area),
         // The text has more than an area. C++ does not check this.
         _ => None,
-    }
+    })
 }
 
 impl Driver<'_> {
-    pub(super) fn geo_within(&self, property: &mut Property, area: &Area) -> Query {
-        let (links, _) = self.property(property); // Throws
+    pub(super) fn geo_within(&self, property: &mut Property, area: &Area) -> Result<Query> {
+        let (links, _) = self.property(property)?;
         let Some(links) = links.link_column().filter(|_| links.data_type() == data_type::LINK) else {
             let fmt = c"The left hand side of 'geoWithin' must be a link to geoJSON formatted data. But the provided type is '%1'";
-            throw_fmt(QueryError::Query, fmt, &[type_name(links.data_type())])
+            return Err(error_fmt(QueryError::Query, fmt, &[type_name(links.data_type())]));
         };
         let shape = match area {
-            Area::Argument(argument) => self.area_argument(parse_number(&argument[1..])), // Throws
+            Area::Argument(argument) => self.area_argument(parse_number(&argument[1..]))?,
             area => area.shape().expect("this is not an argument"),
         };
         // `Columns<Link>::geo_within(bounds)`
-        let compare = GeoWithinCompare::new(links.link_map().clone(), shape, crate::expr::Subexpr::get_comparison_type(links)); // Throws
-        Query::of_expression(Box::new(compare)) // Throws
+        let compare =
+            GeoWithinCompare::new(links.link_map().clone(), shape, crate::expr::Subexpr::get_comparison_type(links))?;
+        Ok(Query::of_expression(Box::new(compare))) // Throws
     }
 
     /// The shape for an argument, which must have an area.
-    fn area_argument(&self, ndx: usize) -> Geospatial {
-        let argument = if self.args.is_null(ndx) { None } else { Some(self.args.get(ndx)) };
+    fn area_argument(&self, ndx: usize) -> Result<Geospatial> {
+        let argument = if self.args.is_null(ndx)? { None } else { Some(self.args.get(ndx)?) };
         let data_type = argument.as_ref().map_or(-1, |argument| argument.data_type);
         let Some(argument) = argument.filter(|_| data_type == data_type::STRING) else {
             let fmt = c"The right hand side of 'geoWithin' must be a geospatial constant value. But the provided type is '%1'";
-            throw_fmt(QueryError::Query, fmt, &[type_name(data_type)])
+            return Err(error_fmt(QueryError::Query, fmt, &[type_name(data_type)]));
         };
-        let area = parse_area(argument.value.bytes().unwrap_or_default(), ndx); // Throws
+        let area = parse_area(argument.value.bytes().unwrap_or_default(), ndx)?;
         let Some((area, shape)) = area.and_then(|area| area.shape().map(|shape| (area, shape))) else {
             // The text can itself be like `$0`.
             let fmt = c"The right hand side of 'geoWithin' must be a valid Geospatial value, got '%1'";
-            throw_fmt(QueryError::Query, fmt, &[Printable::bytes(b"NULL")])
+            return Err(error_fmt(QueryError::Query, fmt, &[Printable::bytes(b"NULL")]));
         };
         if let Some(reason) = shape.status().reason() {
             let fmt = c"The Geospatial query argument region is invalid: '%1'";
-            throw_fmt(QueryError::Query, fmt, &[Printable::bytes(reason)]);
+            return Err(error_fmt(QueryError::Query, fmt, &[Printable::bytes(reason)]));
         }
-        area.shape().expect("it has a shape")
+        Ok(area.shape().expect("it has a shape"))
     }
 }

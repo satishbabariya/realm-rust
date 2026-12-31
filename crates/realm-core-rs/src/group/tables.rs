@@ -6,6 +6,7 @@
 
 use super::Group;
 use crate::abi::layout as L;
+use crate::error::Error;
 use crate::leaf::short_texts::ShortTexts;
 use crate::cluster_tree::ClusterTree;
 use crate::error_codes::code;
@@ -369,8 +370,14 @@ impl Group {
 
 impl Group {
     /// `validate_primary_columns()`
-    pub(crate) fn validate_primary_columns(&self) {
-        self.for_each_table_key(|key| validate_primary_column(self.attached_table(key))) // Throws
+    pub(crate) fn validate_primary_columns(&self) -> Result<(), Error> {
+        let mut result = Ok(());
+        self.for_each_table_key(|key| {
+            if result.is_ok() {
+                result = validate_primary_column(self.attached_table(key));
+            }
+        });
+        result
     }
 
 }

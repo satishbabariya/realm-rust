@@ -6,9 +6,10 @@
 use std::collections::HashMap;
 
 use crate::db::{p_bytes, Printable};
+use crate::error::Error;
 use crate::table::objects::{get_class_name, get_name};
 use crate::table::Table;
-use crate::throw::{format, throw_runtime_error};
+use crate::throw::{format, Class};
 
 /// `max_substitutions_allowed`
 const MAX_SUBSTITUTIONS: usize = 50;
@@ -33,24 +34,28 @@ fn add(names: &mut HashMap<Vec<u8>, Vec<u8>>, name: &[u8], native: &[u8]) -> boo
     is_new
 }
 
-/// Follows the names until one stands for itself. Returns that name and whether it is another one. Calls `loops` with
-/// the last two names if this does not end.
-fn follow(names: Option<&HashMap<Vec<u8>, Vec<u8>>>, name: &[u8], loops: impl Fn(&[u8], &[u8])) -> (Vec<u8>, bool) {
+/// Follows the names until one stands for itself. Returns that name and whether it is another one. Fails with what
+/// `loops` makes of the last two names if this does not end.
+fn follow(
+    names: Option<&HashMap<Vec<u8>, Vec<u8>>>,
+    name: &[u8],
+    loops: impl Fn(&[u8], &[u8]) -> Error,
+) -> Result<(Vec<u8>, bool), Error> {
     let mut substitutions = 0;
     let mut name = name;
     while let Some(native) = names.and_then(|names| names.get(name)) {
         if substitutions > MAX_SUBSTITUTIONS {
-            loops(name, native); // Throws
+            return Err(loops(name, native));
         }
         name = native;
         substitutions += 1;
     }
-    (name.to_vec(), substitutions > 0)
+    Ok((name.to_vec(), substitutions > 0))
 }
 
-/// `throw MappingError(util::format(fmt, values...))`
-fn throw_mapping_error(fmt: &core::ffi::CStr, values: &[Printable]) -> ! {
-    throw_runtime_error(&format(fmt, values))
+/// `MappingError(util::format(fmt, values...))`
+fn mapping_error(fmt: &core::ffi::CStr, values: &[Printable]) -> Error {
+    Error::foreign(Class::StdRuntimeError, format(fmt, values))
 }
 
 impl KeyPathMapping {
@@ -72,29 +77,29 @@ impl KeyPathMapping {
         alias != name && add(&mut self.tables, alias, name)
     }
 
-    /// The name of the table for a name in a query. Throws if the names are a loop.
-    pub(crate) fn translate_table_name(&self, identifier: &[u8]) -> Vec<u8> {
+    /// The name of the table for a name in a query. An error if the names are a loop.
+    pub(crate) fn translate_table_name(&self, identifier: &[u8]) -> Result<Vec<u8>, Error> {
         let (name, is_other) = follow(Some(&self.tables), identifier, |_, native| {
-            throw_mapping_error(
+            mapping_error(
                 c"Substitution loop detected while processing class name mapping from '%1' to '%2'.",
                 &[p_bytes(identifier), p_bytes(native)],
             )
-        });
+        })?;
         if is_other {
-            return name;
+            return Ok(name);
         }
-        [CLASS_PREFIX, &name[..name.len().min(MAX_CLASS_NAME_LENGTH)]].concat()
+        Ok([CLASS_PREFIX, &name[..name.len().min(MAX_CLASS_NAME_LENGTH)]].concat())
     }
 
-    /// The name of the property for a name in a query. Throws if the names are a loop.
-    pub(crate) fn translate(&self, table: &Table, identifier: &[u8]) -> Vec<u8> {
+    /// The name of the property for a name in a query. An error if the names are a loop.
+    pub(crate) fn translate(&self, table: &Table, identifier: &[u8]) -> Result<Vec<u8>, Error> {
         let names = self.properties.get(&table.key());
         let (name, _) = follow(names, identifier, |name, native| {
-            throw_mapping_error(
+            mapping_error(
                 c"Substitution loop detected while processing '%1' -> '%2' found in type '%3'",
                 &[p_bytes(name), p_bytes(native), p_bytes(get_class_name(table))],
             )
-        });
-        name
+        })?;
+        Ok(name)
     }
 }

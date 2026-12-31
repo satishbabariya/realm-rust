@@ -15,6 +15,7 @@ use super::handle::{AnyHandle, Content, Handle};
 use super::handles::{QueryContent, QueryHandle, RealmHandle, ResultsHandle};
 use super::object::ObjectHandle;
 use super::wrap_err;
+use crate::error::OrThrow;
 use crate::error_codes::code;
 use crate::obj::{ObjLink, NULL_KEY};
 use crate::object_store::collection::{Accessor, Collection, Dictionary, List, Set};
@@ -100,7 +101,7 @@ unsafe fn parse_and_apply_query(
     let table = table.table();
     // SAFETY: same contract.
     let (text, args) = unsafe { (bytes_of(query_string), Arguments::from_raw(args, num_args)) }; // Throws
-    table_query(table, text, &args, mapping) // Throws
+    table_query(table, text, &args, mapping).or_throw()
 }
 
 /// `realm_query_parse_for_list/set/results`: what the string says, for the elements of a collection that `existing`
@@ -411,7 +412,7 @@ unsafe fn results_ordering(results: &ResultsHandle, op: &str, ordering: *const c
         let text = [b"TRUEPREDICATE ", op.as_bytes(), b"(", ordering, b")"].concat();
         let table = results.table(); // Throws
         let table = table.table();
-        let mut query = table_query(table, &text, &Arguments::Given(&[]), KeyPathMapping::default()); // Throws
+        let mut query = table_query(table, &text, &Arguments::Given(&[]), KeyPathMapping::default()).or_throw();
         let ordering = query.ordering.take().expect("the string has an ordering");
         Some(Handle::new(results.apply_ordering(&ordering))) // Throws
     })

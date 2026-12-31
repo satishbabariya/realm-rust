@@ -12,13 +12,18 @@ pub struct Error {
 pub type Result<T> = core::result::Result<T, Error>;
 
 impl Error {
+    /// The error of the engine, for the user.
+    pub(super) fn of(error: error::Error) -> Self {
+        Error::new(error.code(), String::from_utf8_lossy(error.what()))
+    }
+
     pub(super) fn new(code: i32, message: impl Into<String>) -> Self {
         Error { code, message: message.into() }
     }
 
-    /// Unwinds to the next [`attempt`].
-    pub(super) fn throw(self) -> ! {
-        error::Error::new(error::Class::RuntimeError, self.code, self.message).throw()
+    /// The error of a function of the user, for the engine.
+    pub(super) fn into_core(self) -> error::Error {
+        error::Error::new(error::Class::RuntimeError, self.code, self.message)
     }
 
     /// The number of the error, which is a `realm_errno_e` of the C API.
@@ -37,5 +42,5 @@ impl std::error::Error for Error {}
 
 /// Runs `body`, which can throw.
 pub(super) fn attempt<T>(body: impl FnOnce() -> T) -> Result<T> {
-    error::attempt(body).map_err(|error| Error::new(error.code(), String::from_utf8_lossy(error.what())))
+    error::attempt(body).map_err(Error::of)
 }

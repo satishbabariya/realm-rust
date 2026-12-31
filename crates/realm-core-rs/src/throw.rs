@@ -46,16 +46,9 @@ pub(crate) fn throw_foreign(class: Class, message: &[u8]) -> ! {
     Error::foreign(class, message).throw()
 }
 
-/// `throw std::bad_alloc()`
-#[cold]
-pub(crate) fn throw_bad_alloc() -> ! {
-    throw_foreign(Class::StdBadAlloc, b"std::bad_alloc")
-}
-
-/// `std::__throw_length_error(message)`
-#[cold]
-pub(crate) fn throw_length_error(message: &[u8]) -> ! {
-    throw_foreign(Class::StdLogicError, message)
+/// `std::bad_alloc()`
+pub(crate) fn bad_alloc() -> Error {
+    Error::foreign(Class::StdBadAlloc, b"std::bad_alloc")
 }
 
 /// `throw std::runtime_error(message)`
@@ -68,62 +61,50 @@ pub(crate) fn throw_runtime_error(message: &[u8]) -> ! {
 // Files
 // ---------------------------------------------------------------------------
 
-/// `throw FileAccessError(code, message, path, errno)`
-#[cold]
-pub(crate) fn throw_file_access_error(code: i32, message: &[u8], path: &[u8], errno: i32) -> ! {
-    Error::file(Class::FileAccessError, code, message, path, errno).throw()
+/// `FileAccessError(code, message, path, errno)`
+pub(crate) fn file_access_error(code: i32, message: &[u8], path: &[u8], errno: i32) -> Error {
+    Error::file(Class::FileAccessError, code, message, path, errno)
 }
 
-/// `throw InvalidDatabase(message, path)`
-#[cold]
-pub(crate) fn throw_invalid_database(message: &[u8], path: &[u8]) -> ! {
+/// `InvalidDatabase(message, path)`
+pub(crate) fn invalid_database(message: &[u8], path: &[u8]) -> Error {
     let message = if path.is_empty() {
         [b"Failed to memory buffer:", message].concat()
     } else {
         format(c"Failed to open Realm file at path '%1': %2", &[path, message].map(Printable::bytes))
     };
-    Error::file(Class::InvalidDatabase, code::InvalidDatabase, message, path, 0).throw()
+    Error::file(Class::InvalidDatabase, code::InvalidDatabase, message, path, 0)
 }
 
-/// `throw OutOfDiskSpace(message)`
-#[cold]
-pub(crate) fn throw_out_of_disk_space(message: &[u8]) -> ! {
-    throw(Class::OutOfDiskSpace, code::OutOfDiskSpace, message)
-}
-
-/// `throw IncompatibleLockFile(path, message)`
-#[cold]
-pub(crate) fn throw_incompatible_lock_file(path: &[u8], message: &[u8]) -> ! {
+/// `IncompatibleLockFile(path, message)`
+pub(crate) fn incompatible_lock_file(path: &[u8], message: &[u8]) -> Error {
     let fmt = c"Realm file '%1' is currently open in another process which cannot share access with this \
                 process. This could either be due to the existing process being a different architecture or due \
                 to the existing process using an incompatible version of Realm. If the other process is Realm \
                 Studio, you may need to update it (or update Realm if your Studio version is too new), and if \
                 using an iOS simulator, make sure that you are using a 64-bit simulator. Underlying problem: %2";
     let message = format(fmt, &[path, message].map(Printable::bytes));
-    Error::file(Class::IncompatibleLockFile, code::IncompatibleLockFile, message, path, 0).throw()
+    Error::file(Class::IncompatibleLockFile, code::IncompatibleLockFile, message, path, 0)
 }
 
-/// `throw IncompatibleHistories(message, path)`
-#[cold]
-pub(crate) fn throw_incompatible_histories(message: &[u8], path: &[u8]) -> ! {
+/// `IncompatibleHistories(message, path)`
+pub(crate) fn incompatible_histories(message: &[u8], path: &[u8]) -> Error {
     let suffix = b" Synchronized Realms cannot be opened in non-sync mode, and vice versa.";
     let message = [message, suffix].concat();
-    Error::file(Class::IncompatibleHistories, code::IncompatibleHistories, message, path, 0).throw()
+    Error::file(Class::IncompatibleHistories, code::IncompatibleHistories, message, path, 0)
 }
 
-/// `throw UnsupportedFileFormatVersion(version)`
-#[cold]
-pub(crate) fn throw_unsupported_file_format_version(version: i32) -> ! {
+/// `UnsupportedFileFormatVersion(version)`
+pub(crate) fn unsupported_file_format_version(version: i32) -> Error {
     let fmt = c"Database has an unsupported version (%1) and cannot be upgraded";
     let class = Class::UnsupportedFileFormatVersion;
-    throw_format(class, code::UnsupportedFileFormatVersion, fmt, &[Printable::int(version.into())])
+    Error::new(class, code::UnsupportedFileFormatVersion, format(fmt, &[Printable::int(version.into())]))
 }
 
-/// `throw FileFormatUpgradeRequired(path)`
-#[cold]
-pub(crate) fn throw_file_format_upgrade_required(path: &[u8]) -> ! {
+/// `FileFormatUpgradeRequired(path)`
+pub(crate) fn file_format_upgrade_required(path: &[u8]) -> Error {
     let message = b"Database upgrade required but prohibited.";
-    Error::file(Class::FileFormatUpgradeRequired, code::FileFormatUpgradeRequired, message, path, 0).throw()
+    Error::file(Class::FileFormatUpgradeRequired, code::FileFormatUpgradeRequired, message, path, 0)
 }
 
 /// `throw DB::BadVersion(version)`

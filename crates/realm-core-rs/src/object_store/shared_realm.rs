@@ -11,7 +11,7 @@ mod writes;
 
 pub(crate) use config::{InitializationFunction, MigrationFunction, RealmConfig};
 pub(crate) use key_path::create_key_path_array;
-pub(crate) use writes::{delete_files, throw_invalid_encryption_key};
+pub(crate) use writes::{delete_files, invalid_encryption_key};
 
 use core::cell::{Cell, OnceCell, RefCell};
 use core::ops::Deref;
@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
 
-use crate::error::noexcept;
+use crate::error::{noexcept, Error, OrThrow};
 use crate::db::{db_get_number_of_versions, p_uint};
 pub(crate) use crate::db::{TransactionRef, VersionId};
 use crate::error_codes::code;
@@ -218,7 +218,7 @@ impl Realm {
                 realm.schema_transaction_version.set(cached.transaction_version);
             } else {
                 realm.transaction.set(Some(coordinator.begin_read(VersionId::LATEST, false))); // Throws
-                realm.read_schema_from_group_if_needed(); // Throws
+                realm.read_schema_from_group_if_needed().or_throw();
                 let transaction_version = realm.schema_transaction_version.get();
                 coordinator.cache_schema(&realm.schema(), realm.schema_version(), transaction_version);
                 realm.transaction.set(None);
@@ -234,21 +234,21 @@ impl Realm {
     }
 
     /// `get_shared_realm(config)`
-    pub(crate) fn open(config: RealmConfig) -> RealmRef {
-        RealmCoordinator::for_path(&config.path).get_realm(config, None) // Throws
+    pub(crate) fn open(config: RealmConfig) -> Result<RealmRef, Error> {
+        RealmCoordinator::for_path(&config.path).get_realm(config, None)
     }
 
     /// `get_shared_realm(ThreadSafeReference, scheduler)`: a realm that another thread gave to this one.
-    pub(crate) fn bind_to_thread(realm: RealmRef, scheduler: Option<Arc<dyn Scheduler>>) -> RealmRef {
+    pub(crate) fn bind_to_thread(realm: RealmRef, scheduler: Option<Arc<dyn Scheduler>>) -> Result<RealmRef, Error> {
         let scheduler = scheduler.unwrap_or_else(make_default);
         let config = realm.config.get();
         let coordinator = RealmCoordinator::for_path(&config.path);
-        if let Some(cached) = coordinator.cached_realm(&config, &scheduler) {
-            return cached; // Throws
+        if let Some(cached) = coordinator.cached_realm(&config, &scheduler)? {
+            return Ok(cached);
         }
         realm.scheduler.set(Some(scheduler));
         coordinator.bind_to_context(&realm);
-        realm
+        Ok(realm)
     }
 
     // --- The settings ---
@@ -326,7 +326,7 @@ impl Realm {
         self.transaction.set(Some(transaction.clone()));
         self.add_schema_change_handler(&transaction);
         drop(transaction);
-        self.read_schema_from_group_if_needed(); // Throws
+        self.read_schema_from_group_if_needed().or_throw();
     }
 
     fn stage(&self) -> Option<Stage> {
@@ -434,7 +434,7 @@ impl Realm {
 
     pub(crate) fn freeze(&self) -> RealmRef {
         self.transaction(); // Throws. Freezing requires a read transaction
-        self.coordinator().freeze_realm(self) // Throws
+        self.coordinator().freeze_realm(self).or_throw()
     }
 
     /// `compact()`: false if other realms prevent it.
@@ -448,7 +448,7 @@ impl Realm {
             throw_wrong_transaction_state(b"Can't compact a Realm within a write transaction");
         }
         self.transaction.set(None);
-        self.coordinator().db().compact() // Throws
+        self.coordinator().db().compact().or_throw()
     }
 
     pub(crate) fn close(&self) {

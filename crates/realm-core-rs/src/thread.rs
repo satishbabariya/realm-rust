@@ -22,9 +22,9 @@
 use core::ffi::{c_int, CStr};
 use core::mem::MaybeUninit;
 
-use crate::file_mapper::throw_std_system_error;
+use crate::file_mapper::std_system_error;
 use crate::terminate::terminate as util_terminate;
-use crate::throw::{throw_bad_alloc, throw_foreign, Class};
+use crate::throw::{bad_alloc, throw_foreign, Class};
 
 /// The number of this thread, as `std::thread::id` prints it.
 pub(crate) fn current_id() -> usize {
@@ -45,9 +45,9 @@ fn terminate(message: &'static CStr, line: i64) -> ! {
 #[cold]
 fn init_error(err: c_int, what: &[u8]) -> ! {
     if err == libc::ENOMEM {
-        throw_bad_alloc();
+        bad_alloc().throw();
     }
-    throw_std_system_error(err, what)
+    std_system_error(err, what).throw()
 }
 
 /// `throw NotRecoverable();`
