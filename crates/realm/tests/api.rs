@@ -6,9 +6,9 @@ use std::pin::pin;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::task::{Context, Wake, Waker};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use realm::{Class, Config, Error, Property, Realm, Result, Type, Value};
+use realm::{Class, Config, Error, FromValue, Property, Realm, Result, Type, Value};
 
 /// A new path for a realm. The directory is deleted at the end.
 struct Directory(PathBuf);
@@ -216,7 +216,9 @@ fn embedded_objects() -> Result<()> {
         company.create_embedded("main")?.set("city", "Paris")?;
         company.create_embedded("main")?.set("city", "London")?;
         let mut others = company.list("others")?;
-        others.push_embedded()?.set("city", "Rome")?;
+        others.push_embedded()?.set("city", "Paris")?;
+        others.object(0)?.set("city", "Rome")?;
+        assert!(others.object(1).is_err());
         others.insert_embedded(0)?.set("city", "Oslo")?;
         assert!(others.insert_embedded(3).is_err());
         company.dictionary("named")?.insert_embedded("home")?.set("city", "Bern")?;
@@ -728,6 +730,235 @@ fn collections_as_values() -> Result<()> {
     assert_eq!(watch.changes().last().unwrap().deletions, [0, 1]);
     assert_eq!(realm.get(page)?.unwrap().get::<Value>("value")?, Value::Int(1));
     assert!(realm.get(page)?.unwrap().list("list")?.list(0).is_err());
+    Ok(())
+}
+
+#[test]
+fn times() -> Result<()> {
+    let directory = Directory::new("times");
+    let class = Class::new("Event").property(Property::new("at", Type::Timestamp).optional());
+    let mut realm = directory.config().class(class).open()?;
+    let part = Duration::new(5, 7);
+    let now = SystemTime::now();
+    for (time, value) in [
+        (UNIX_EPOCH, Value::Timestamp(0, 0)),
+        (UNIX_EPOCH + part, Value::Timestamp(5, 7)),
+        (UNIX_EPOCH - part, Value::Timestamp(-5, -7)),
+        (UNIX_EPOCH - Duration::from_nanos(1), Value::Timestamp(0, -1)),
+        (now, now.into()),
+    ] {
+        assert_eq!(Value::from(time), value);
+        let key = realm.write(|tx| {
+            let mut event = tx.create("Event")?;
+            event.set("at", time)?;
+            Ok::<_, Error>(event.key())
+        })?;
+        let event = realm.get(key)?.unwrap();
+        assert_eq!((event.get::<SystemTime>("at")?, event.get::<Value>("at")?), (time, value));
+    }
+    assert_eq!(realm.query("Event", "at < $0", &[UNIX_EPOCH.into()])?.len()?, 2);
+    assert_eq!(realm.all("Event")?.max::<SystemTime>("at")?, Some(now));
+    // The largest times of a file, which `SystemTime` has too, and a value that is no time.
+    let ends = [Value::Timestamp(i64::MAX, 999_999_999), Value::Timestamp(i64::MIN + 1, -999_999_999)];
+    for end in ends {
+        assert_eq!(Option::<SystemTime>::from_value(end).flatten().map(Value::from).unwrap_or(end), end);
+    }
+    assert_eq!(SystemTime::from_value(Value::Int(1)), None);
+    Ok(())
+}
+
+#[test]
+fn full_text() -> Result<()> {
+    let directory = Directory::new("full-text");
+    let class = |body: Property| Class::new("Page").property(body);
+    let body = || Property::new("body", Type::String);
+    let count = |realm: &Realm, words: &str| realm.query("Page", "body TEXT $0", &[words.into()])?.len();
+    // The index can come later, also in place of another one. A migration without a function made one that was empty.
+    for (i, before) in [body(), body().full_text().indexed()].into_iter().enumerate() {
+        for has_function in [false, true] {
+            let config = |body| Config::new(directory.0.join(format!("{i}-{has_function}.realm"))).class(class(body));
+            let mut realm = config(before.clone()).open()?;
+            realm.write(|tx| {
+                for text in ["Rust databases", "A file in Rust", "Crème brûlée"] {
+                    tx.create("Page")?.set("body", text)?;
+                }
+                Ok::<_, Error>(())
+            })?;
+            assert!(count(&realm, "rust").is_err());
+            drop(realm);
+            let mut new = config(body().indexed().full_text()).schema_version(1);
+            if has_function {
+                new = new.migration(|_, _| Ok(()));
+            }
+            // The second time, the index is there.
+            for more in 0..2 {
+                let mut realm = new.open()?;
+                for (words, found) in [("rust", 2), ("rust -file", 1), ("data*", 1), ("creme", 1), ("rust creme", 0), ("new", more)] {
+                    assert_eq!(count(&realm, words)?, found, "{words}, {i}, {has_function}");
+                }
+                realm.write(|tx| tx.create("Page")?.set("body", "something new").map(drop))?;
+            }
+        }
+    }
+    let wrong = Class::new("Page").property(Property::new("body", Type::Int).full_text());
+    assert!(Config::new(directory.0.join("wrong.realm")).class(wrong).open().is_err());
+    Ok(())
+}
+
+#[test]
+fn aggregates() -> Result<()> {
+    let directory = Directory::new("aggregates");
+    let class = Class::new("Sale")
+        .property(Property::new("count", Type::Int).optional())
+        .property(Property::new("price", Type::Double))
+        .property(Property::new("tax", Type::Decimal))
+        .property(Property::new("any", Type::Any))
+        .property(Property::new("name", Type::String))
+        .property(Property::new("sizes", Type::Int).list());
+    let mut realm = directory.config().class(class).open()?;
+    let nothing = |realm: &Realm, query: &str| -> Result<()> {
+        let sales = realm.query("Sale", query, &[])?;
+        assert_eq!((sales.min::<i64>("count")?, sales.max::<f64>("price")?, sales.average::<f64>("count")?), (None, None, None));
+        assert_eq!(sales.sum::<i64>("count")?, 0);
+        assert_eq!((sales.sum::<f64>("price")?, sales.sum::<realm::Decimal>("tax")?), (0.0, 0.into()));
+        Ok(())
+    };
+    nothing(&realm, "TRUEPREDICATE")?;
+    realm.write(|tx| {
+        for (count, price, tax) in [(Some(3), 1.5, "0.10"), (None, 2.0, "0.20"), (Some(-1), 0.5, "0.30")] {
+            tx.create("Sale")?.set("count", count)?.set("price", price)?.set("tax", tax.parse::<realm::Decimal>()?)?.set("any", tax)?;
+        }
+        Ok::<_, Error>(())
+    })?;
+    nothing(&realm, "price > 100")?;
+    // All objects, a query, and results in an order.
+    for sales in [realm.all("Sale")?, realm.query("Sale", "price > 0", &[])?, realm.query("Sale", "price > 0 SORT(price ASC)", &[])?] {
+        assert_eq!((sales.min("count")?, sales.max("count")?, sales.sum::<i64>("count")?), (Some(-1), Some(3), 2));
+        assert_eq!((sales.average("count")?, sales.sum::<f64>("price")?), (Some(1.0), 4.0));
+        assert_eq!(sales.sum::<realm::Decimal>("tax")?, "0.6".parse()?);
+        assert_eq!(sales.max::<&str>("any")?, Some("0.30"));
+        assert!(sales.max::<i64>("price").is_err());
+        assert!(sales.max::<Value>("name").is_err() && sales.sum::<i64>("name").is_err());
+        assert_eq!(sales.max::<i64>("size").unwrap_err().to_string(), "The class has no property \"size\"");
+    }
+    Ok(())
+}
+
+#[test]
+fn objects_of_collections() -> Result<()> {
+    let directory = Directory::new("objects-of");
+    let link = || Type::Link("Person".into());
+    let team = Class::new("Team")
+        .property(Property::new("list", link()).list())
+        .property(Property::new("set", link()).set())
+        .property(Property::new("roles", link()).dictionary())
+        .property(Property::new("any", Type::Any).list())
+        .property(Property::new("ints", Type::Int).list());
+    let mut realm = directory.config().class(person()).class(team).open()?;
+    let team = realm.write(|tx| {
+        let ada = tx.create_with_key("Person", 1)?.set("name", "Ada")?.key();
+        let alan = tx.create_with_key("Person", 2)?.set("name", "Alan")?.key();
+        assert!(tx.find_mut("Person", 3)?.is_none());
+        tx.find_mut("Person", 2)?.unwrap().set("name", "Alan T.")?;
+        let mut team = tx.create("Team")?;
+        for person in [alan, ada, alan] {
+            team.list("list")?.push(person)?;
+            team.set_of("set")?.insert(person)?;
+            team.list("any")?.push(person)?;
+        }
+        team.list("any")?.push(5)?;
+        team.list("ints")?.push(5)?;
+        team.dictionary("roles")?.insert("lead", ada)?;
+        team.dictionary("roles")?.insert("nobody", Value::Null)?;
+        assert_eq!(team.view().list("list")?.index_of(ada)?, Some(1));
+        assert_eq!((team.view().list("list")?.index_of("Ada")?, team.view().list("ints")?.index_of(5)?), (None, Some(0)));
+        assert_eq!((team.view().list("any")?.index_of(5)?, team.view().list("ints")?.index_of(6)?), (Some(3), None));
+        Ok::<_, Error>(team.key())
+    })?;
+    let team = realm.get(team)?.unwrap();
+    let name = |person: Result<realm::Object>| person?.get::<String>("name");
+    assert_eq!(team.list("list")?.objects().map(name).collect::<Result<Vec<_>>>()?, ["Alan T.", "Ada", "Alan T."]);
+    let mut set = team.set_of("set")?.objects().map(name).collect::<Result<Vec<_>>>()?;
+    set.sort();
+    assert_eq!(set, ["Ada", "Alan T."]);
+    let any: Vec<_> = team.list("any")?.objects().map(name).collect();
+    assert!(any.len() == 4 && any[..3].iter().all(|name| name.is_ok()) && any[3].is_err());
+    assert_eq!(team.list("ints")?.objects().filter(|object| object.is_err()).count(), 1);
+    let roles = team.dictionary("roles")?;
+    assert_eq!(roles.object("lead")?.unwrap().get::<&str>("name")?, "Ada");
+    assert!(roles.object("nobody")?.is_none() && roles.object("other")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn deleting_what_a_query_finds() -> Result<()> {
+    let directory = Directory::new("delete-where");
+    let mut realm = people(&directory);
+    realm.write(|tx| {
+        assert_eq!(tx.delete_where("Person", "name BEGINSWITH $0 SORT(name ASC) LIMIT(1)", &["A".into()])?, 1);
+        assert_eq!(tx.delete_where("Person", "name == 'Ada'", &[])?, 0);
+        assert!(tx.delete_where("Person", "size == 1", &[]).is_err());
+        assert_eq!(tx.delete_where("Person", "TRUEPREDICATE", &[])?, 2);
+        assert_eq!(tx.delete_where("Person", "TRUEPREDICATE", &[])?, 0);
+        Ok(())
+    })
+}
+
+#[test]
+fn copies_and_compacting() -> Result<()> {
+    let directory = Directory::new("copies");
+    let path = |name: &str| directory.0.join(name);
+    let mut realm = people(&directory);
+    realm.write_copy(path("copy.realm"), None)?;
+    realm.write_copy(path("secret.realm"), Some([7; 64]))?;
+    let before = std::fs::read(path("copy.realm")).unwrap();
+    assert!(realm.write_copy(path("copy.realm"), None).is_err());
+    assert_eq!(std::fs::read(path("copy.realm")).unwrap(), before);
+    assert!(realm.write_copy(path("nowhere/copy.realm"), None).is_err());
+    assert!(realm.write_copy(path("zero\0.realm"), None).is_err() && !path("zero").exists());
+    assert!(Config::new(path("secret.realm")).open().is_err());
+    for config in [Config::new(path("copy.realm")), Config::new(path("secret.realm")).encryption_key([7; 64])] {
+        assert_eq!(names(&config.open()?, "TRUEPREDICATE SORT(name ASC)", &[])?, ["Ada", "Alan", "Grace"]);
+    }
+
+    realm.write(|tx| tx.find_mut("Person", 1)?.unwrap().set("name", &"a".repeat(1 << 20)).map(drop))?;
+    realm.write(|tx| tx.find_mut("Person", 1)?.unwrap().set("name", "Ada").map(drop))?;
+    let size = || std::fs::metadata(path("test.realm")).unwrap().len();
+    let large = size();
+    // Something else needs the file as it is.
+    let frozen = realm.freeze()?;
+    assert!(!realm.compact()?);
+    assert_eq!(frozen.all("Person")?.len()?, 3);
+    drop(frozen);
+    let mut watch = realm.all("Person")?.watch()?;
+    realm.refresh()?;
+    assert!(!realm.compact()?);
+    watch.changes();
+    realm.write(|tx| tx.delete_where("Person", "name == 'Alan'", &[]))?;
+    realm.refresh()?;
+    assert_eq!(watch.changes()[0].deletions.len(), 1);
+    drop(watch);
+    let other = directory.config();
+    let (sender, receiver) = std::sync::mpsc::channel::<()>();
+    let (opened, wait) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut realm = other.open().unwrap();
+        realm.write(|tx| tx.create_with_key("Person", 9)?.set("name", "Barbara").map(drop)).unwrap();
+        opened.send(()).unwrap();
+        receiver.recv().unwrap_err();
+    });
+    wait.recv().unwrap();
+    // The realm goes to the newest version anyway.
+    assert!(!realm.compact()?);
+    assert_eq!(names(&realm, "TRUEPREDICATE SORT(name ASC)", &[])?, ["Ada", "Barbara", "Grace"]);
+    drop(sender);
+    thread.join().unwrap();
+
+    assert!(realm.compact()?);
+    assert!(size() < large / 100, "{} bytes, and {large} before", size());
+    realm.write(|tx| tx.create_with_key("Person", 10)?.set("name", "Edsger").map(drop))?;
+    drop(realm);
+    assert_eq!(names(&directory.config().open()?, "TRUEPREDICATE SORT(name ASC)", &[])?, ["Ada", "Barbara", "Edsger", "Grace"]);
     Ok(())
 }
 

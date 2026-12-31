@@ -483,7 +483,7 @@ fn apply_post_migration_changes(
             ChangeKind::ChangePrimaryKey(property) => set_primary_key(table(), property),
             ChangeKind::AddTable => create_table(group, class),
             ChangeKind::AddInitialProperties if initial_schema.is_some() => add_initial_columns(group, class),
-            ChangeKind::AddIndex(property, _) => add_search_index(table(), property.column_key, IndexType::General as i32),
+            ChangeKind::AddIndex(property, ty) => add_search_index(table(), property.column_key, ty as i32),
             ChangeKind::RemoveIndex(property) => remove_search_index(table(), property.column_key),
             ChangeKind::ChangeTableType { new, .. } => set_table_type(table(), new, handle_backlinks),
             ChangeKind::ChangePropertyType { new, .. } if new.is_primary => set_primary_key(table(), Some(new)),

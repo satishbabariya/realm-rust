@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/realm-core-rs", "crates/realm"]
+members = ["crates/realm-core-rs", "crates/realm", "examples/notes"]
 # `make hybrid` builds only the staticlib.
 default-members = ["crates/realm-core-rs"]
 

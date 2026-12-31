@@ -8166,6 +8166,36 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
   written or compared with. `set_list` and `insert_list` keep a list that is there, as in C++.
 - `any` is a word of the query language, so a query cannot name a property like that.
 
+## The sample app
+
+`examples/notes` is a program for notes, in the terminal and in the browser, that was written to try the API for Rust. `cargo test --release -p
+notes` runs it as several programs at once, kills it during imports, and opens a file of its first version.
+
+- It needed things that the API did not have: the index for `TEXT` queries, `SystemTime`, `objects()` of lists and sets, `ListMut::object`, `min`, `max`, `sum`
+  and `average`, `find_mut`, `index_of`, `delete_where`, `write_copy` and `compact`. All are in `src/api/` now.
+- **A full-text index that a migration adds was empty if the migration had no function.** `apply_post_migration_changes` makes the changes a
+  second time then, and C++ (`object_store.cpp`, `AddIndex` there) adds a general index instead, which takes the place of the first one. The
+  column keeps both attributes, so nothing complains, and a search finds nothing. The port passes the type of the index, so its file is
+  another one than that of C++ in this case. A file that has such an index already stays as it is: remove the index and add it again.
+- `Realm::compact` first goes to the newest version, and returns false as long as there is a `Watch` or a `Frozen` realm.
+- `write_copy` syncs the new file, which the core does not, and deletes it after an error such as a full disk.
+- The core wrote to `stderr` when it compacted a file. The API sets the default level to warnings.
+
+What was awkward in real code, for a later API:
+
+- **Names are texts.** Each property is named in the class, in the migration, at each read and write, and in queries. A wrong name shows only when
+  the line runs. About 60 lines of `store.rs` only copy objects into structs.
+- **An `ObjectMut` borrows the transaction.** To set the tags of a note, the program makes the tags, keeps their keys, and then finds the note
+  again. The compiler explains it, but the order of the code is not the natural one.
+- **The indexes in `Changes` need the old list.** To print the title of a deleted note, the program keeps a copy of the list. If there are several
+  steps at once, the indexes of those in the middle belong to lists that nobody has. `wait`, `refresh` and `changes` must also come in this
+  order.
+- **An error is a number and a text.** There are no names for the numbers, so a program cannot tell a file that exists from a wrong query. A
+  closure for `write` often needs `Ok::<_, Error>(())`.
+- **Conditions are joined as text,** and the numbers of `$0` and `$1` are counted by hand.
+- There are no automatic keys. The program takes the largest one plus 1, which is safe because only one transaction writes at a time.
+- Comfortable: a realm per request or thread, `ObjectKey` between writes, texts without copies, and a transaction that an error takes back.
+
 ## S2 in Rust
 
 `src/s2/` has the part of the S2 library that queries for places use: `S2Loop`, `S2Polygon`, `S2Cap`, and below them the predicates, cells

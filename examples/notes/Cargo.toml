@@ -1,0 +1,9 @@
+[package]
+name = "notes"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "A program for notes, as an example of the crate realm."
+
+[dependencies]
+realm = { path = "../../crates/realm" }
