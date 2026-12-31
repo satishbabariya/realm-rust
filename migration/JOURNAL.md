@@ -8591,3 +8591,17 @@ They are in `swift/` and `kotlin/` in nmdb. What both need is in the crate `nmdb
 - **Do not name a type in Swift as one of SwiftUI** (`Link`, `Transaction`): the compiler may take the other one without an error.
 - **The macro writes the types of properties inside the struct.** In an extension, Swift does not find a type beside a nested struct, or finds
   another one with its name.
+
+## Queries from strangers
+
+`nmdb-server` in nmdb takes the texts of queries from anyone with a token, so a query must not be able to end the process. In C++, a text can use
+up the stack or run without an end. The engine has limits instead, and a query above them is an error:
+
+- **100 levels** of conditions, brackets and calculations. That fits in a thread with 512 KB of stack, and in one with 2 MB in a build for debugging.
+- **100 links in a path, and 1,048,576 visits of objects for each object** that a path with more than one link starts from. `best.@links.Person.best`
+  doubles what it visits with every repetition, so the length alone is no limit.
+- **32 properties** in the `SORT` and `DISTINCT` of a query.
+- **`LIKE` goes back only to the last `*`.** C++ tries all of them, which takes exponential time. The answers are the same: all 76,422,255
+  pairs of short texts and patterns that were tried agree with the old code.
+
+These are differences from C++ only for queries that nobody writes by hand. The files do not change.
