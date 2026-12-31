@@ -121,7 +121,7 @@ class Check:
     def linked_cxx(self) -> list[str]:
         """The C and C++ objects of realm-core in the hybrid probe, with those of S2 and Intel's library. There must be none."""
         text = (self.dir / f"{self.name}-hybrid.map").read_text(errors="replace")
-        if not re.search(r"librealm_core_rs\.a\([^)]+\)", text):
+        if not re.search(r"libnmdb_core\.a\([^)]+\)", text):
             return ["(not even the port is there, so the link map is not understood)"]
         return sorted(set(re.findall(r"librealm(?:-[a-z-]+)?\.a\(([^)]+)\)", text)))
 

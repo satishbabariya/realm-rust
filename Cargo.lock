@@ -12,7 +12,14 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 name = "nmdb"
 version = "0.0.0"
 dependencies = [
- "realm-core-rs",
+ "nmdb-core",
+]
+
+[[package]]
+name = "nmdb-core"
+version = "0.0.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -20,11 +27,4 @@ name = "notes"
 version = "0.1.0"
 dependencies = [
  "nmdb",
-]
-
-[[package]]
-name = "realm-core-rs"
-version = "0.0.0"
-dependencies = [
- "libc",
 ]

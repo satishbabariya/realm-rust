@@ -2,7 +2,7 @@
 """Emit the Rust export table for the header-inline query node templates that
 query.o instantiates (one wrapper per C++ symbol).
 
-    gen_query_exports.py <needed-symbols.txt> > crates/realm-core-rs/src/query/exports.rs
+    gen_query_exports.py <needed-symbols.txt> > crates/nmdb-core/src/query/exports.rs
 
 <needed-symbols.txt> holds one mangled name per line (an optional leading
 size column is ignored): the symbols the hybrid link still takes from query.o.

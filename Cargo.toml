@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/realm-core-rs", "crates/nmdb", "examples/notes"]
+members = ["crates/nmdb-core", "crates/nmdb", "examples/notes"]
 # `make hybrid` builds only the staticlib.
-default-members = ["crates/realm-core-rs"]
+default-members = ["crates/nmdb-core"]
 
 # A root workspace so all artifacts land in ./target/, which is where
-# harness/CMakeLists.txt looks for librealm_core_rs.a. Without this, cargo would
-# put the staticlib under crates/realm-core-rs/target/ and the hybrid link would
+# harness/CMakeLists.txt looks for libnmdb_core.a. Without this, cargo would
+# put the staticlib under crates/nmdb-core/target/ and the hybrid link would
 # silently fall back to the C++ — producing a green diff-test that proves nothing.
 
 [profile.release]
@@ -22,7 +22,7 @@ overflow-checks = true
 # at load time that aborts before any unwinding starts, so a trapped overflow
 # cannot be swallowed by a C++ `catch (...)`.
 panic = "unwind"
-# One object file for the whole crate. The hybrid links librealm_core_rs.a BEFORE
+# One object file for the whole crate. The hybrid links libnmdb_core.a BEFORE
 # librealm.a, and the probe symbol is what pulls the crate object in. With one
 # codegen unit, every ported definition comes along with the probe, so when ld
 # later reaches librealm.a the symbols are already defined and the C++ member is

@@ -127,7 +127,7 @@ decides fsync, never bytes); what this unit proves is the replacement mechanism
 on Linux.
 
 **Mechanism, now checked rather than assumed.** The hybrid link line is
-`trace_runner.o librealm-ffi-static.a librealm_core_rs.a librealm-object-store.a
+`trace_runner.o librealm-ffi-static.a libnmdb_core.a librealm-object-store.a
 librealm-parser.a librealm.a`. The probe pulls the single crate object
 (`codegen-units = 1`), which defines every ported symbol before ld reaches
 `librealm.a`, so the C++ member is never extracted. `harness/check_replaced.sh`
@@ -3697,7 +3697,7 @@ runner commits through the C API, i.e. `commit_and_continue_as_read`, never
 
 ## Unit 89: index_string.cpp
 
-Ported to `crates/realm-core-rs/src/index_string.rs` plus `index_string/`
+Ported to `crates/nmdb-core/src/index_string.rs` plus `index_string/`
 (`column.rs` ClusterColumn, `find.rs` lookups, `modify.rs` insert/delete,
 `fulltext.rs` the insert/set/erase dispatch, bulk inserts and full-text search,
 `rtti.rs` vtables, `vec.rs` a libstdc++-shaped `std::vector`).
@@ -3750,7 +3750,7 @@ matching `idx_val + 1` (probe full-text results).
 
 ## Unit 90: link_translator.cpp
 
-Ported to `crates/realm-core-rs/src/link_translator.rs`.
+Ported to `crates/nmdb-core/src/link_translator.rs`.
 - link_translator.cpp.o is the first archive definer of 15 symbols: `run()`,
   the C1/C2 constructor, LinkTranslator TI/TS/vtable (7 `__cxa_pure_virtual`
   slots, no virtual destructor), `ObjCollectionBase<SetBase>` D0/D1/D2 plus the
@@ -8132,7 +8132,7 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
 
 ## The API for Rust
 
-`crates/realm` is a crate for programs in Rust. It has `src/api/` of `realm-core-rs`, and no C++ stack is needed to build it.
+`crates/realm` is a crate for programs in Rust. It has `src/api/` of `nmdb-core`, and no C++ stack is needed to build it.
 
 - What reads borrows the realm, what changes it needs `&mut`. So a value can be a `&str` in the file, without a copy. There is one unsafe
   call for that (`Mixed::outliving`) in `Object::get` and one in `List::get`. The crate `realm` has `forbid(unsafe_code)`, and its doc
@@ -8286,7 +8286,7 @@ What stays as in C++:
 - After a kill, writers wait up to 0.5 s for the turn of the dead one.
 
 The thread sanitizer needs no change of the build: `RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Zsanitizer=thread cargo build --release -Zbuild-std --target
-x86_64-unknown-linux-gnu -p realm-core-rs`, and then `clang++ -fsanitize=thread` with `crowd_probe.cpp` and that library. It reports nothing
+x86_64-unknown-linux-gnu -p nmdb-core`, and then `clang++ -fsanitize=thread` with `crowd_probe.cpp` and that library. It reports nothing
 for two processes, with or without encryption.
 
 The comparison of files took the values of a dictionary of optional integers for null numbers if they were between 2^40 and 2^49. A
@@ -8371,7 +8371,8 @@ built with `panic = "abort"` cannot unwind, so it ended for a mistake in a query
 
 The project and the crate for programs in Rust are called `nmdb` now, and the crate is in `crates/nmdb`. Entries above call it `realm`.
 
-- `crates/realm-core-rs` keeps its name: `harness/CMakeLists.txt` links `librealm_core_rs.a`, and it is the part that stands in for realm-core.
+- The engine was in `crates/realm-core-rs` and is in `crates/nmdb-core` now. Comments in `harness/` still have the old name: only Satish
+  allows changes there, and these change nothing.
 - The names in the C API (`realm_*`), the symbols of C++, and all that is in a file stay, because the comparison with C++ needs them.
 - The types of the API (`Realm`, `Object`) stay until the new API.
 

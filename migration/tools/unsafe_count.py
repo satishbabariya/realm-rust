@@ -14,7 +14,7 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SRC = ROOT / "crates/realm-core-rs/src"
+SRC = ROOT / "crates/nmdb-core/src"
 BASELINE = ROOT / "migration/unsafe_baseline.json"
 METRICS = {
     "unsafe_fn": "functions marked unsafe",
