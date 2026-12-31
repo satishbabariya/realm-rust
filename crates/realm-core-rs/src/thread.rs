@@ -88,8 +88,7 @@ pub unsafe fn mutex_init_as_process_shared(this: *mut u8, robust_if_available: i
     }
 }
 
-#[export_name = "_ZN5realm4util5Mutex11init_failedEi"]
-pub extern "C-unwind" fn mutex_init_failed(err: c_int) -> ! {
+pub(crate) fn mutex_init_failed(err: c_int) -> ! {
     init_error(err, b"pthread_mutex_init() failed")
 }
 
@@ -97,16 +96,14 @@ pub fn mutex_attr_init_failed(err: c_int) -> ! {
     init_error(err, b"pthread_mutexattr_init() failed")
 }
 
-#[export_name = "_ZN5realm4util5Mutex14destroy_failedEi"]
-pub extern "C" fn mutex_destroy_failed(err: c_int) -> ! {
+pub(crate) fn mutex_destroy_failed(err: c_int) -> ! {
     match err {
         libc::EBUSY => terminate(c"Destruction of mutex in use", 166),
         _ => terminate(c"pthread_mutex_destroy() failed", 167),
     }
 }
 
-#[export_name = "_ZN5realm4util5Mutex11lock_failedEi"]
-pub extern "C" fn mutex_lock_failed(err: c_int) -> ! {
+pub(crate) fn mutex_lock_failed(err: c_int) -> ! {
     match err {
         libc::EDEADLK => terminate(c"pthread_mutex_lock() failed: Recursive locking of mutex (deadlock)", 175),
         libc::EINVAL => terminate(c"pthread_mutex_lock() failed: Invalid mutex object provided", 177),
