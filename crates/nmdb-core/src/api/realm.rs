@@ -51,7 +51,7 @@ impl View {
     fn table(&self, class: &str) -> Result<TableRef> {
         let schema = self.realm.schema();
         let Some(class) = schema.find(class.as_bytes()) else {
-            return Err(Error::new(code::NoSuchTable, format!("The realm has no class {class:?}")));
+            return Err(Error::new(code::NoSuchTable, format!("The database has no class {class:?}")));
         };
         Ok(self.realm.transaction().group().table_ref(class.table_key)) // Throws
     }

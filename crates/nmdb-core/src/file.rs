@@ -104,11 +104,12 @@ fn stat_fd(fd: i32) -> Result<Stat, i32> {
 
 // --- errors --------------------------------------------------------------------
 
-const FILE_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/util/file.cpp");
+const FILE_CPP: &str = cpp_file!("/util/file.cpp");
 
 /// `REALM_ASSERT_RELEASE` failure: `util::terminate("Assertion failed: ...",
 /// __FILE__, __LINE__, {})`.
 #[cold]
+#[track_caller]
 fn assert_failed(msg: &CStr, line: i64) -> ! {
     terminate(msg, FILE_CPP, line)
 }
@@ -291,6 +292,7 @@ impl File {
         self.fd.get() != -1
     }
 
+    #[track_caller]
     fn assert_attached(&self, line: i64) {
         if !self.is_attached() {
             assert_failed(c"Assertion failed: is_attached()", line);

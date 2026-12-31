@@ -261,7 +261,7 @@ fn migrations() -> Result<()> {
         new.create("Animal").map(|_| ())
     };
     let error = config().schema_version(1).migration(fail).open().err().unwrap();
-    assert_eq!(error.to_string(), "The realm has no class \"Animal\"");
+    assert_eq!(error.to_string(), "The database has no class \"Animal\"");
 
     let migrate = |old: &nmdb::View, new: &mut nmdb::Migration| {
         assert_eq!((old.schema_version(), new.schema_version()), (0, 1));

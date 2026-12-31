@@ -1,9 +1,9 @@
 //! The errors of the crate: [`Error`] stands for every C++ exception class of realm-core.
 //!
 //! [`throw`] unwinds the stack with an `Error`, and [`attempt`] or [`catch`] stops that. This is a Rust unwind
-//! that does not run the panic hook. A panic is something else: its hook ends the process (`panic_abort.rs`), so
+//! that does not run the panic hook. A panic is something else: its hook ends the process in the comparison, so
 //! what unwinds is always an `Error`. A C++ exception from a function of the user becomes an `Error` where the
-//! crate calls the function (`c_api/user_code.rs`).
+//! crate calls the function (`realm-capi`, `user_code.rs`).
 
 #![forbid(unsafe_code)]
 

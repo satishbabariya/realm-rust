@@ -26,8 +26,8 @@ pub(crate) use path::{ColumnKey, Elem};
 pub(crate) use text::State;
 pub(crate) use values::Values;
 
-pub(crate) const QUERY_EXPRESSION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/query_expression.cpp");
-pub(crate) const QUERY_EXPRESSION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/query_expression.hpp");
+pub(crate) const QUERY_EXPRESSION_CPP: &str = cpp_file!("/query_expression.cpp");
+pub(crate) const QUERY_EXPRESSION_HPP: &str = cpp_file!("/query_expression.hpp");
 
 pub(crate) const NPOS: usize = usize::MAX;
 pub(crate) const NULL_KEY: i64 = -1;

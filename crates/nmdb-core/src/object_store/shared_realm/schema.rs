@@ -53,7 +53,7 @@ impl Realm {
 
     /// `read_schema_from_group_if_needed()`, for a realm with a transaction.
     pub(super) fn read_schema_from_group_if_needed(&self) -> Result<(), Error> {
-        let transaction = self.current_transaction().expect("the realm has a transaction");
+        let transaction = self.current_transaction().expect("the database has a transaction");
         let current_version = transaction.version();
         if self.is_immutable() {
             if self.schema().is_empty() {

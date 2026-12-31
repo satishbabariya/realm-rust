@@ -369,6 +369,7 @@ impl SlabAlloc {
     }
 
     /// `REALM_ASSERT_RELEASE_EX(condition, values..., get_file_path_for_assertions())`
+    #[track_caller]
     fn check(&self, holds: bool, message: &CStr, line: i64, names: &CStr, values: &[usize]) {
         if holds {
             return;
@@ -377,7 +378,7 @@ impl SlabAlloc {
             let mut args = Vec::new();
             values.iter().for_each(|value| args.push(Printable::uint(*value as u64)));
             args.push(Printable::bytes(path));
-            const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/alloc_slab.cpp");
+            const FILE: &str = cpp_file!("/alloc_slab.cpp");
             crate::terminate::terminate_with_info(message, FILE, line, names, &args)
         })
     }
@@ -582,7 +583,7 @@ impl SlabAlloc {
 /// `throw InvalidFreeSpace()`
 #[cold]
 fn throw_invalid_free_space() -> ! {
-    let message = b"Free space tracking was lost due to out-of-memory. The Realm file must be closed and reopened before \
-                    further writes can be performed.";
+    let message = text!("Free space tracking was lost due to out-of-memory. The database file must be closed and reopened before \
+                    further writes can be performed.").as_bytes();
     throw_foreign(Class::StdException, message)
 }

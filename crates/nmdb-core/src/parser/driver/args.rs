@@ -21,19 +21,16 @@ impl<'a> QueryArg<'a> {
     }
 
     /// The null of a type, such as a string without an address in the C API. It is not the same as a null without a type.
-    #[cfg(feature = "c-api")]
     pub(crate) fn null_of(data_type: i32) -> Self {
         QueryArg { value: Some(Argument { data_type, value: Mixed::Null }), list: None }
     }
 
     /// A value that has none of the types.
-    #[cfg(feature = "c-api")]
     pub(crate) fn unsupported() -> Self {
         Self::null_of(UNSUPPORTED)
     }
 
     /// A list. `first` is its first element as an argument of its own.
-    #[cfg(feature = "c-api")]
     pub(crate) fn of_list(first: Option<QueryArg<'a>>, values: Vec<Mixed<'a>>) -> Self {
         QueryArg { value: first.and_then(|first| first.value), list: Some(values) }
     }
@@ -120,7 +117,7 @@ impl<'a> Arguments<'a> {
         let argument = self.argument(ndx)?.value.unwrap_or_else(|| {
             crate::terminate::terminate(
                 c"Query parser did not call is_argument_null()",
-                concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/query.cpp"),
+                cpp_file!("/object-store/c_api/query.cpp"),
                 146,
             )
         });

@@ -8376,8 +8376,8 @@ The project and the crate for programs in Rust are called `nmdb` now, and the cr
 
 ## The C API is only for the comparison
 
-`c_api/` is behind the feature `c-api` of `nmdb-core`. It is on by default, so that `make hybrid` and the unit tests have it. `nmdb` takes
-the engine without it, so a program in Rust has no `realm_*` functions and none of their unsafe code.
+(Later it became a crate, see "The C API is a crate of its own".) `c_api/` is behind the feature `c-api` of
+`nmdb-core`. It is on by default, so that `make hybrid` has it. The unit tests do not compile it. `nmdb` takes the engine without it, so a program in Rust has no `realm_*` functions and none of their unsafe code.
 
 - A crate of its own for `c_api/` was the first idea. It uses 55 modules of the engine, so all of these would have to be public, and the
   compiler would no longer find code that nothing uses. The feature gives a program the same.
@@ -8396,7 +8396,6 @@ The errors of the engine keep the texts and numbers of C++, because the comparis
 - An encrypted file without a key looks like any file that is no database. This is `InvalidFile`.
 - The text of a system error in C++ has its cause twice, such as `write() failed: File too large: File too large (27)`. The engine keeps the
   number now, and the text for the user is made from that.
-- The engine's own texts still say "Realm file" and "Realm at path".
 
 ## Encrypted files and power failures
 
@@ -8426,3 +8425,20 @@ What to know:
 `Realm::compact` of the Rust API returned false now and then, though nothing used the file: the thread that runs notifiers was still busy with
 one whose `Watch` was gone, and its transactions counted. It happened in 1 of 12 runs of all tests together, and never alone. `compact` of
 the API now waits for that thread and removes the dead notifiers first. The C API does as C++ does, and can still return false then.
+
+## The C API is a crate of its own
+
+`crates/realm-capi` has the C API (`realm_*`), and `make hybrid` links it. `nmdb-core` has nothing of it, so it can move to a repository of
+its own while the comparison stays here.
+
+- `realm-capi` does not depend on `nmdb-core`. It includes the file `nmdb-core/src/modules.rs`, so it compiles the same source files as its own
+  modules. The C API can then use what is private in the engine, one object has everything for the linker, and the compiler finds code that
+  nothing uses. `nmdb-core` allows such code, because only the C API uses some parts yet. A new module belongs in `modules.rs`.
+- What only the comparison needs is in `realm-capi` too: `ported_units.txt`, the paths of the C++ files (`build.rs`), and the hook that ends the
+  process at a panic. The feature `c-api` and `abort-on-panic` are gone.
+- Each crate has its own `names.rs`. The engine says "database" and "nmdb", and marks such a text with `text!` or `c_text!`. In `realm-capi`,
+  these macros make the text of C++ from it when they compile: the name becomes "Realm", and a table has the texts that differ in more. The
+  comparison sees all texts of C++ as before. A text that says "database" in C++ too must not have the mark.
+- `cpp_file!` is the C++ file of an assertion. In `nmdb-core` it is empty, and the report has the place in Rust (`#[track_caller]`).
+- These names stay, because other programs see them: `T-DB` in the header, tables in the file, `v<version>.backup.realm`, and the pipes
+  `realm_<hash>`, with which processes tell each other about a new version.

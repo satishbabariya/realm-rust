@@ -66,7 +66,7 @@ pub(crate) unsafe fn sp_release(control: *mut u8) {
 }
 
 /// Nothing asks for the type of a block, so this does not say that the class has a base.
-static BLOCK_TYPE_INFO: [Slot; 2] = class_type_info(b"*realm_rust_shared_block\0");
+static BLOCK_TYPE_INFO: [Slot; 2] = class_type_info(b"*nmdb_shared_block\0");
 
 impl<T: 'static> Block<Option<T>> {
     /// C++ code only uses the block through this.

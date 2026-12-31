@@ -154,7 +154,7 @@ enum Elements {
 impl ResultsReference {
     /// The results must have a realm.
     pub(crate) fn new(results: &Results) -> Self {
-        let realm = results.realm().expect("the results have a realm");
+        let realm = results.realm().expect("the results have a database");
         realm.verify_thread(); // Throws
         let (source, coordinator) = (Source::new(realm), realm.coordinator());
         let ordering = results.ordering().clone(); // Throws

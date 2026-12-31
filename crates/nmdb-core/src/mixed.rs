@@ -54,9 +54,10 @@ const MIXED: i32 = L::DataType_Mixed;
 
 /// `REALM_ASSERT_RELEASE(false && message)`
 #[cold]
+#[track_caller]
 fn unsupported(msg: &'static CStr, line: i64) -> ! {
     /// `__FILE__` of mixed.cpp as the oracle was compiled.
-    const MIXED_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/mixed.cpp");
+    const MIXED_CPP: &str = cpp_file!("/mixed.cpp");
     util_terminate(msg, MIXED_CPP, line)
 }
 

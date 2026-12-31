@@ -491,19 +491,19 @@ impl ObjectSchema {
         if is_synchronized && !is_embedded {
             if !has_primary_key {
                 errors.add(
-                    "There must be a primary key property named '_id' on a synchronized Realm but none was found for type '%1'",
+                    text!("There must be a primary key property named '_id' on a synchronized database but none was found for type '%1'"),
                     &[&self.name],
                 );
             } else if *self.primary_key != *b"_id" {
                 errors.add(
-                    "The primary key property on a synchronized Realm must be named '_id' but found '%1' for type '%2'",
+                    text!("The primary key property on a synchronized database must be named '_id' but found '%1' for type '%2'"),
                     &[&self.primary_key, &self.name],
                 );
             }
         }
         if self.table_type == TOP_LEVEL_ASYMMETRIC {
             if !is_synchronized {
-                errors.add("Asymmetric table '%1' not allowed in a local Realm", &[&self.name]);
+                errors.add(text!("Asymmetric table '%1' not allowed in a local database"), &[&self.name]);
             }
             if mode & (VALIDATE_SYNC_PBS | VALIDATE_SYNC_FLX) == VALIDATE_SYNC_PBS {
                 errors.add("Asymmetric table '%1' not allowed in partition based sync", &[&self.name]);

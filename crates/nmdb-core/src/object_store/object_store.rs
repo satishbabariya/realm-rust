@@ -38,7 +38,7 @@ const METADATA_TABLE: &[u8] = b"metadata";
 const VERSION_COLUMN: &[u8] = b"version";
 const CLASS_PREFIX: &[u8] = b"class_";
 const DEVELOPMENT_MODE_MESSAGE: &[u8] =
-    b"\nIf your app is running in development mode, you can delete the realm and restart the app to update your schema.";
+    text!("\nIf your app is running in development mode, you can delete the database and restart the app to update your schema.").as_bytes();
 
 /// The type of a key in a dictionary: `type_String`.
 const KEY_TYPE: i32 = 2;
@@ -645,7 +645,7 @@ pub(crate) fn rename_property(
     let Some(target) = target_schema.find_mut(class) else {
         return fail(
             code::NoSuchTable,
-            c"Cannot rename properties for type '%1' because it has been removed from the Realm.",
+            c_text!("Cannot rename properties for type '%1' because it has been removed from the database."),
             &[],
         );
     };

@@ -475,6 +475,7 @@ impl Table {
 
 /// `REALM_UNREACHABLE()` in table.cpp.
 #[cold]
+#[track_caller]
 pub(crate) fn unreachable_code(line: i64) -> ! {
     columns::terminate(c"Unreachable code", line)
 }

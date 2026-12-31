@@ -58,7 +58,7 @@ fn retry() -> Error {
 
 /// `FileAccessError(..)` for one that says why the file can't be opened.
 fn open_failed(path: &[u8], read_only: bool, (error, errno): (i32, i32)) -> Error {
-    let fmt = c"Failed to open Realm file at path '%2': %1";
+    let fmt = c_text!("Failed to open database file at path '%2': %1");
     let mut message = format_errno(fmt, errno, &[Printable::bytes(path)]);
     if error == code::PermissionDenied {
         let mode: &[u8] = if read_only { b"read" } else { b"read-write" };
@@ -91,7 +91,7 @@ impl SlabAlloc {
         // SAFETY: same contract.
         set_encryption_key(file, unsafe { config.encryption_key.cast::<[u8; 64]>().as_ref() })?;
         let Ok(mut size) = usize::try_from(get_size(file)?) else {
-            return Err(invalid_database(b"Realm file too large", path));
+            return Err(invalid_database(text!("Database file too large").as_bytes(), path));
         };
         // SAFETY: the file is open. The same contract for the observer.
         let read_header = |size| unsafe { read_and_validate_header(file, path, size, monitor) };
@@ -119,7 +119,7 @@ impl SlabAlloc {
         }
         if size == 0 {
             if config.read_only {
-                return Err(invalid_database(b"Read-only access to empty Realm file", path));
+                return Err(invalid_database(text!("Read-only access to empty database file").as_bytes(), path));
             }
             // The size is a multiple of the page size, so that all of the file can be mapped.
             prealloc(file, page_size() as i64)?;

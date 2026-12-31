@@ -9,7 +9,7 @@ use crate::table::Table;
 use crate::obj::mixed_string;
 use crate::types::{data_type as dt, Mixed, NodeRef, ObjLink, TableRef};
 
-const COLLECTION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/collection.cpp");
+const COLLECTION_CPP: &str = cpp_file!("/collection.cpp");
 
 /// `Collection::QueryCtrlBlock`
 #[derive(Clone)]

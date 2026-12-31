@@ -30,7 +30,7 @@ use crate::throw::{throw, throw_foreign, Class};
 /// `REALM_ASSERT_RELEASE(n == sizeof(SharedRealm))` lines in realm.cpp.
 const LINE_FROM_NATIVE: i64 = 109;
 const LINE_GET_NATIVE: i64 = 116;
-const REALM_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/realm.cpp");
+const REALM_CPP: &str = cpp_file!("/object-store/c_api/realm.cpp");
 const NATIVE_SIZE_ASSERT: &core::ffi::CStr = c"Assertion failed: n == sizeof(SharedRealm)";
 
 // ---------------------------------------------------------------------------

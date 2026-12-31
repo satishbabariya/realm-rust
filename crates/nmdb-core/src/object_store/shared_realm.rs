@@ -230,7 +230,7 @@ impl Realm {
 
     /// `shared_from_this()`
     fn to_ref(&self) -> RealmRef {
-        self.this.get().and_then(WeakRealmRef::upgrade).expect("the realm is in use")
+        self.this.get().and_then(WeakRealmRef::upgrade).expect("the database is in use")
     }
 
     /// `get_shared_realm(config)`
@@ -289,7 +289,7 @@ impl Realm {
 
     /// The coordinator. The realm must be open.
     pub(crate) fn coordinator(&self) -> Arc<RealmCoordinator> {
-        self.coordinator.get().expect("the realm is open")
+        self.coordinator.get().expect("the database is open")
     }
 
     // --- The transaction ---
@@ -351,13 +351,13 @@ impl Realm {
     pub(crate) fn verify_thread(&self) {
         let is_on_thread = |scheduler: &Option<Arc<dyn Scheduler>>| scheduler.as_ref().is_none_or(|it| it.is_on_thread());
         if !self.scheduler.with(is_on_thread) {
-            throw(Class::LogicError, code::WrongThread, b"Realm accessed from incorrect thread.");
+            throw(Class::LogicError, code::WrongThread, text!("Database accessed from incorrect thread.").as_bytes());
         }
     }
 
     pub(crate) fn verify_open(&self) {
         if self.is_closed() {
-            throw(Class::LogicError, code::ClosedRealm, b"Cannot access realm that has been closed.");
+            throw(Class::LogicError, code::ClosedRealm, text!("Cannot access a database that has been closed.").as_bytes());
         }
     }
 
@@ -366,7 +366,7 @@ impl Realm {
         let message: &[u8] = if self.is_frozen() {
             b"Notifications are not available on frozen collections since they do not change."
         } else if self.is_immutable() {
-            b"Cannot create asynchronous query for immutable Realms"
+            text!("Cannot create asynchronous query for immutable databases").as_bytes()
         } else if self.current_transaction().is_some_and(|transaction| get_commit_size(&transaction) > 0) {
             b"Cannot create asynchronous query after making changes in a write transaction."
         } else {
@@ -391,15 +391,15 @@ impl Realm {
         self.verify_thread(); // Throws
         self.verify_open(); // Throws
         if matches!(self.mode(), MODE_IMMUTABLE | MODE_READ_ONLY) {
-            throw_wrong_transaction_state(b"Can't perform transactions on read-only Realms.");
+            throw_wrong_transaction_state(text!("Can't perform transactions on read-only databases.").as_bytes());
         }
         if self.is_frozen() {
-            throw_wrong_transaction_state(b"Can't perform transactions on a frozen Realm");
+            throw_wrong_transaction_state(text!("Can't perform transactions on a frozen database").as_bytes());
         }
         let max = self.config.with(|config| config.max_number_of_active_versions);
         let number = self.get_number_of_versions(); // Throws
         if number > max {
-            let format = c"Number of active versions (%1) in the Realm exceeded the limit of %2";
+            let format = c_text!("Number of active versions (%1) in the database exceeded the limit of %2");
             throw_format(Class::WrongTransactionState, code::WrongTransactionState, format, &[p_uint(number), p_uint(max)]);
         }
     }
@@ -410,7 +410,7 @@ impl Realm {
     pub(crate) fn read_transaction_version(&self) -> VersionId {
         self.verify_thread(); // Throws
         self.verify_open(); // Throws
-        self.current_transaction().expect("the realm has a transaction").version_id()
+        self.current_transaction().expect("the database has a transaction").version_id()
     }
 
     /// `current_transaction_version()`: the version that the realm reads, if there is one.
@@ -440,10 +440,10 @@ impl Realm {
         self.verify_thread(); // Throws
         self.verify_open(); // Throws
         if matches!(self.mode(), MODE_IMMUTABLE | MODE_READ_ONLY) {
-            return Err(crate::db::wrong_transaction_state(b"Can't compact a read-only Realm"));
+            return Err(crate::db::wrong_transaction_state(text!("Can't compact a read-only database").as_bytes()));
         }
         if self.is_in_transaction() {
-            return Err(crate::db::wrong_transaction_state(b"Can't compact a Realm within a write transaction"));
+            return Err(crate::db::wrong_transaction_state(text!("Can't compact a database within a write transaction").as_bytes()));
         }
         self.transaction.set(None);
         self.coordinator().db().compact()

@@ -134,7 +134,7 @@ impl Daemon {
             running: Mutex::default(),
         }));
         // The stack is as large as that of a C++ thread, because functions of the user can be called there.
-        let thread = Builder::new().name("realm-notifier".into()).stack_size(8 << 20).spawn(|| daemon.run())?;
+        let thread = Builder::new().name(text!("nmdb-notifier").into()).stack_size(8 << 20).spawn(|| daemon.run())?;
         *lock(&daemon.thread) = Some(thread);
         // SAFETY: the function can be called at any time.
         unsafe { libc::atexit(stop_daemon) };

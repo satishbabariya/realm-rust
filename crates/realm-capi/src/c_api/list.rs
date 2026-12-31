@@ -23,7 +23,7 @@ use crate::terminate::terminate;
 type ListHandle = CollectionHandle<List>;
 type DictionaryHandle = CollectionHandle<Dictionary>;
 
-const LIST_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/list.cpp");
+const LIST_CPP: &str = cpp_file!("/object-store/c_api/list.cpp");
 
 /// `bool realm_list_size(const realm_list_t*, size_t* out_size)`
 #[no_mangle]

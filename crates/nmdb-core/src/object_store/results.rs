@@ -209,7 +209,7 @@ impl Results {
     }
 
     fn expect_realm(&self) -> &RealmRef {
-        self.realm.as_ref().expect("valid results have a realm")
+        self.realm.as_ref().expect("valid results have a database")
     }
 
     pub(crate) fn ordering(&self) -> &DescriptorOrdering {

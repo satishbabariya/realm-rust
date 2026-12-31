@@ -383,7 +383,7 @@ const REF_TRANSLATION_COOKIE: u64 = 0x12_3456_7890;
 /// `REALM_TERMINATE` at alloc.hpp:565 (`translate_critical`'s bad cookie).
 #[cold]
 fn bad_translation_entry(cookie: u64, r#ref: usize, idx: usize) -> ! {
-    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/alloc.hpp");
+    const FILE: &str = cpp_file!("/alloc.hpp");
     let args = [
         Printable::uint(cookie),
         Printable::int(REF_TRANSLATION_COOKIE as i64),

@@ -7,7 +7,7 @@
 //! to be relative to the compile directory, `<repo>/build/<stack>`, and the
 //! oracle prints `../../upstream/src/realm/...`. Ported units that terminate
 //! must print the same text, so this mirrors both cases. The repo path is
-//! derived lexically from this crate's location (`<repo>/crates/nmdb-core`),
+//! derived lexically from this crate's location (`<repo>/crates/realm-capi`),
 //! as the Makefile's `$(abspath)` derives the path it hands CMake.
 
 use std::path::{Component, Path, PathBuf};
@@ -36,7 +36,7 @@ fn main() {
     let repo = manifest
         .parent()
         .and_then(|p| p.parent())
-        .expect("crate lives at <repo>/crates/nmdb-core");
+        .expect("crate lives at <repo>/crates/realm-capi");
     let mut src = repo.join("upstream").join("src").join("realm");
 
     let under_ccache = std::env::var("CMAKE_CXX_COMPILER_LAUNCHER").is_ok_and(|l| l.contains("ccache"));

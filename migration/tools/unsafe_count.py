@@ -14,7 +14,7 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SRC = ROOT / "crates/nmdb-core/src"
+SOURCES = [ROOT / "crates/nmdb-core/src", ROOT / "crates/realm-capi/src"]
 BASELINE = ROOT / "migration/unsafe_baseline.json"
 METRICS = {
     "unsafe_fn": "functions marked unsafe",
@@ -83,8 +83,8 @@ def extern_spans(code):
 def scan():
     counts = collections.defaultdict(collections.Counter)
     exported, declared = set(), []
-    for path in sorted(SRC.rglob("*.rs")):
-        name = str(path.relative_to(SRC))
+    for path in sorted(path for source in SOURCES for path in source.rglob("*.rs")):
+        name = str(path.relative_to(ROOT / "crates"))
         text = path.read_text()
         code, lines = strip_comments(text), text.split("\n")
         counts[name]["unsafe_fn"] = len(UNSAFE_FN.findall(code))
@@ -110,7 +110,7 @@ def main():
     total = {k: sum(c[k] for c in counts.values()) for k in METRICS}
     if "--by-file" in sys.argv:
         for name, c in sorted(counts.items(), key=lambda x: -sum(x[1].values())):
-            print(f"{name:45}", *(f"{k}={c[k]}" for k in METRICS))
+            print(f"{name:60}", *(f"{k}={c[k]}" for k in METRICS))
     if "--update" in sys.argv:
         BASELINE.write_text(json.dumps(total, indent=2) + "\n")
         print("wrote", BASELINE.relative_to(ROOT), total)

@@ -51,7 +51,7 @@ pub(crate) mod windows;
 
 use windows::WriteWindowMgr;
 
-const GROUP_WRITER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/group_writer.cpp");
+const GROUP_WRITER_CPP: &str = cpp_file!("/group_writer.cpp");
 
 const FILE_SIZE_NDX: usize = L::Group_s_file_size_ndx;
 const FREE_POS_NDX: usize = L::Group_s_free_pos_ndx;
@@ -64,6 +64,7 @@ const EVACUATION_NDX: usize = L::Group_s_evacuation_point_ndx;
 // --- Assertions ------------------------------------------------------------------------
 
 /// `REALM_ASSERT_RELEASE(condition)`
+#[track_caller]
 fn check(condition: bool, message: &CStr, line: i64) {
     if !condition {
         crate::terminate::terminate(message, GROUP_WRITER_CPP, line)
@@ -71,6 +72,7 @@ fn check(condition: bool, message: &CStr, line: i64) {
 }
 
 /// `REALM_ASSERT_RELEASE_EX(condition, values...)`. `names` has the text of the values.
+#[track_caller]
 fn check_values(condition: bool, message: &CStr, line: i64, names: &CStr, values: &[usize]) {
     if !condition {
         let mut args = Vec::new();
@@ -80,11 +82,13 @@ fn check_values(condition: bool, message: &CStr, line: i64, names: &CStr, values
 }
 
 /// `REALM_ASSERT_RELEASE_EX(!(value & 7), value)`
+#[track_caller]
 fn check_aligned(value: usize, message: &CStr, line: i64, name: &CStr) {
     check_values(value & 7 == 0, message, line, name, &[value]);
 }
 
 #[cold]
+#[track_caller]
 fn fail(message: &CStr, line: i64, names: &CStr, values: &[Printable]) -> ! {
     crate::terminate::terminate_with_info(message, GROUP_WRITER_CPP, line, names, values)
 }
@@ -657,7 +661,7 @@ impl GroupWriter<'_> {
             last_end = entry.r#ref.wrapping_add(entry.size);
             last_size = entry.size;
         }
-        check(reserve_ndx.is_some(), c"Assertion failed: reserve_ndx != realm::npos", 1101);
+        check(reserve_ndx.is_some(), c_text!("Assertion failed: reserve_ndx != npos"), 1101);
         self.free_space_size.set(free_space_size);
         reserve_ndx.unwrap_or_default()
     }

@@ -28,3 +28,10 @@ version = "0.1.0"
 dependencies = [
  "nmdb",
 ]
+
+[[package]]
+name = "realm-capi"
+version = "0.0.0"
+dependencies = [
+ "libc",
+]

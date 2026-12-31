@@ -20,7 +20,7 @@ use crate::terminate::terminate;
 /// `realm_set_t`
 type SetHandle = CollectionHandle<Set>;
 
-const SET_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/set.cpp");
+const SET_CPP: &str = cpp_file!("/object-store/c_api/set.cpp");
 
 /// `bool realm_set_size(const realm_set_t*, size_t* out_size)`
 #[no_mangle]

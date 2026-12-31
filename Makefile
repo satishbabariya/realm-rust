@@ -42,7 +42,7 @@ else ifeq ($(HOST_OS),Linux)
   endif
 endif
 RUST_TARGET ?= $(shell rustc -vV | sed -n 's/^host: //p')
-RUST_LIB    := $(ROOT)/target/$(RUST_TARGET)/release/libnmdb_core.a
+RUST_LIB    := $(ROOT)/target/$(RUST_TARGET)/release/librealm_capi.a
 
 # Address-space randomisation off, for format-compat only.
 #
@@ -60,7 +60,7 @@ else
 NOASLR      :=
 endif
 
-# The symbol the probe in crates/nmdb-core/src/lib.rs exports. Its presence in
+# The symbol the probe in crates/realm-capi/src/lib.rs exports. Its presence in
 # the linked binary is the only proof the Rust actually made it in.
 RUST_PROBE  := realm_rs_units_ported
 
@@ -149,15 +149,15 @@ oracle: $(ORACLE_DIR)/build.ninja
 	@echo "$(G)oracle ready$(N): $(ORACLE_DIR)/trace_runner"
 
 rust:
-	@if [ ! -f $(ROOT)/crates/nmdb-core/Cargo.toml ]; then \
+	@if [ ! -f $(ROOT)/crates/realm-capi/Cargo.toml ]; then \
 	  echo "$(Y)no Rust crate yet — hybrid will be identical to oracle$(N)"; exit 0; \
 	fi; \
 	if ! rustup target list --installed 2>/dev/null | grep -qx "$(RUST_TARGET)"; then \
 	  echo "==> installing rust target $(RUST_TARGET) (must match the $(HOST_ARCH) shell)"; \
 	  rustup target add $(RUST_TARGET); \
 	fi; \
-	echo "==> building crates/nmdb-core for $(RUST_TARGET)"; \
-	cargo build --release --target $(RUST_TARGET) --manifest-path $(ROOT)/Cargo.toml
+	echo "==> building crates/realm-capi for $(RUST_TARGET)"; \
+	cargo build --release -p realm-capi --target $(RUST_TARGET) --manifest-path $(ROOT)/Cargo.toml
 
 $(HYBRID_DIR)/build.ninja:
 	@echo "==> configuring hybrid"
@@ -192,7 +192,7 @@ hybrid: rust $(HYBRID_DIR)/build.ninja
 	@# Replacement guard. For every unit the crate claims to serve, its C++ object
 	@# must be absent from the link map, and the probe count must match the manifest.
 	@# Otherwise the hybrid may be running the C++ and diff-test proves nothing.
-	@$(ROOT)/harness/check_replaced.sh $(HYBRID_DIR)/trace_runner $(HYBRID_DIR)/trace_runner.map $(ROOT)/crates/nmdb-core/ported_units.txt $(RUST_LIB)
+	@$(ROOT)/harness/check_replaced.sh $(HYBRID_DIR)/trace_runner $(HYBRID_DIR)/trace_runner.map $(ROOT)/crates/realm-capi/ported_units.txt $(RUST_LIB)
 	@echo "$(G)hybrid ready$(N): $(HYBRID_DIR)/trace_runner ($(RUST_TARGET))"
 
 harness: oracle
