@@ -7,7 +7,6 @@ use super::iter::{Iter, Source};
 use super::object::{not_embedded, Object, ObjectMut};
 use super::value::{convert, FromValue, Value};
 use super::watch::{converting, Changes, KeyChanges, Watch};
-use crate::c_api::conversion::{check_value_assignable, is_value_assignable};
 use crate::dictionary::validate_key;
 use crate::error;
 use crate::error_codes::code;
@@ -17,6 +16,7 @@ use crate::object_store::collection::{
 };
 use crate::object_store::object_schema::{Property, PropertyType};
 use crate::object_store::shared_realm::RealmRef;
+use crate::object_store::values::{check_value_assignable, is_value_assignable};
 use crate::path_element::PathElement;
 use crate::types::Mixed;
 

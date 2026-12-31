@@ -8376,6 +8376,19 @@ The project and the crate for programs in Rust are called `nmdb` now, and the cr
 - The names in the C API (`realm_*`), the symbols of C++, and all that is in a file stay, because the comparison with C++ needs them.
 - The types of the API (`Realm`, `Object`) stay until the new API.
 
+## The C API is only for the comparison
+
+`c_api/` is behind the feature `c-api` of `nmdb-core`. It is on by default, so that `make hybrid` and the unit tests have it. `nmdb` takes
+the engine without it, so a program in Rust has no `realm_*` functions and none of their unsafe code.
+
+- A crate of its own for `c_api/` was the first idea. It uses 55 modules of the engine, so all of these would have to be public, and the
+  compiler would no longer find code that nothing uses. The feature gives a program the same.
+- The engine does not use the C API any more. `object_store/values.rs` has the checks of a value that both APIs need, and the arguments of a
+  query are `QueryArg`s with a `Mixed`, not C structs. The C API reads all arguments first now, also those that the query does not use.
+- `cargo check -p nmdb` allows code that is never used, because what only the C API uses is still in the engine: JSON, asynchronous
+  commits, copies without the history, key paths. Without `allow(dead_code)` in `lib.rs`, that check prints the list. It says what the new
+  API can still offer.
+
 ## Compacting right after a watch is dropped
 
 `Realm::compact` of the Rust API returned false now and then, though nothing used the file: the thread that runs notifiers was still busy with

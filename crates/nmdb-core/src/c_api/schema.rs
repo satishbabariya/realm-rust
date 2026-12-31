@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use super::collection::put;
 use super::config::ConfigHandle;
-use super::conversion::{conversion_terminate, with_class, RealmValue};
+use super::conversion::{conversion_terminate, RealmValue};
 use super::handle::{AnyHandle, Content, Handle, OwnedHandle};
 use super::handles::RealmHandle;
 use super::wrap_err;
@@ -24,6 +24,7 @@ use crate::object_store::object_schema::{ObjectSchema, Property, PropertyType};
 use crate::object_store::object_store::{class_name, schema_version, verify_valid};
 use crate::object_store::schema::Schema;
 use crate::object_store::shared_realm::{Realm, RealmConfig, WeakRealmRef};
+use crate::object_store::values::{with_class};
 use crate::throw::{throw_format, Class};
 
 // realm_property_type_e
