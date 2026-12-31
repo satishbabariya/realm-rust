@@ -22,7 +22,7 @@
 //! `REALM_ASSERT` is compiled out in this build and `validate_page` /
 //! `validate` are empty without `REALM_DEBUG`.
 //!
-//! Deviations: the two page buffers of the cryptor are zeroed at first, and a
+//! Deviations: a flush syncs between the IVs and the pages (see `do_flush`), the two page buffers of the cryptor are zeroed at first, and a
 //! page that is not part of a mapping, or an IV block for which the bit vector
 //! has no room, is a panic and not undefined behaviour.
 
@@ -37,6 +37,7 @@ use core::cell::{Cell, OnceCell, UnsafeCell};
 use core::mem::{size_of, ManuallyDrop};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::abi::layout as L;
@@ -201,6 +202,8 @@ pub struct AESCryptor {
     iv_blocks_read: Vec<bool>,
     /// The pages for which the file had the IV of a write that did not happen until then. There are few.
     interrupted: Vec<usize>,
+    /// The pages that were written since the last sync.
+    unsynced: HashMap<usize, Unsynced>,
     /// The encrypted page.
     rw_buffer: PageBuffer,
     dst_buffer: PageBuffer,
@@ -237,6 +240,27 @@ fn copy_changes(dst: &[AtomicU64], src: &[AtomicU64]) {
     }
 }
 
+/// Runs `write` while others can see that this process writes the page.
+fn marked(marker: Option<&WriteMonitor>, pos: i64, write: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
+    if let Some(marker) = marker {
+        marker.mark(pos as u64); // Throws
+    }
+    let result = write();
+    if let Some(marker) = marker {
+        marker.unmark(); // Throws
+    }
+    result
+}
+
+/// How a page was written since the last sync.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unsynced {
+    /// Once, and there was no page before, so there is nothing to lose.
+    New,
+    /// The disk can have this version or the one before. The IVs of a third one would have no place.
+    Replaced,
+}
+
 impl AESCryptor {
     fn new(key: &Key) -> Result<Self, Error> {
         let rw_buffer = PageBuffer::new(); // Throws
@@ -253,6 +277,7 @@ impl AESCryptor {
             iv_buffer_cache: Vec::new(),
             iv_blocks_read: Vec::new(),
             interrupted: Vec::new(),
+            unsynced: HashMap::new(),
             rw_buffer,
             dst_buffer,
         })
@@ -431,11 +456,9 @@ impl AESCryptor {
         unsafe { read_static(fd, data_pos_to_file_pos(pos), self.rw_buffer.as_ptr(), PAGE) }
     }
 
-    /// Encrypts a page with the next IV, and writes the IVs and then the page.
-    ///
-    /// # Safety
-    /// `src` must be readable for a page.
-    unsafe fn write(&mut self, fd: i32, pos: i64, src: *const u8, marker: Option<&WriteMonitor>) -> Result<(), Error> {
+    /// Encrypts a page with the next IV, and writes the IVs. [`write_page`](Self::write_page) must come next, or
+    /// [`note_unwritten`](Self::note_unwritten). Returns whether the file has an older version of the page.
+    fn write_iv(&mut self, fd: i32, pos: i64, src: &PageWords, marker: Option<&WriteMonitor>) -> Result<bool, Error> {
         let ndx = page_index(pos);
         let mut table = *self.get_iv_table(fd, pos, false)?;
         // A page can always be read, as it has the current or the previous IV. If a process was killed after it wrote the IV, the
@@ -447,41 +470,56 @@ impl AESCryptor {
             // Not before the page was read. After an error, the next write must look at it again.
             self.interrupted.swap_remove(n);
         }
+        let has_older = table.current.counter != 0;
         table.previous = table.current;
         loop {
             // 0 is for pages that were never written.
             table.current.counter = table.current.counter.wrapping_add(1).max(1);
             // SAFETY: the buffer and `src` have the size of a page.
-            unsafe { self.crypt(MODE_ENCRYPT, pos, self.rw_buffer.as_ptr(), src, table.current.counter) };
+            unsafe {
+                self.crypt(MODE_ENCRYPT, pos, self.rw_buffer.as_ptr(), src.as_ptr().cast(), table.current.counter)
+            };
             table.current.hmac = self.calculate_hmac();
             if table.current.hmac != table.previous.hmac {
                 break;
             }
         }
         self.iv_buffer.as_mut_slice()[ndx] = table;
+        // SAFETY: the table has this size.
+        marked(marker, pos, || unsafe { write_static(fd, iv_table_pos(pos), (&raw const table).cast(), IVT) })?;
+        Ok(has_older)
+    }
 
-        if let Some(marker) = marker {
-            marker.mark(pos as u64); // Throws
-        }
-        // SAFETY: the table and the buffer have these sizes.
-        let written = unsafe {
-            write_static(fd, iv_table_pos(pos), (&raw const table).cast(), IVT)
-                .and_then(|()| write_static(fd, data_pos_to_file_pos(pos), self.rw_buffer.as_ptr(), PAGE))
-        };
-        if let Some(marker) = marker {
-            marker.unmark(); // Throws
-        }
-        if written.is_err() {
-            // The page can have the previous IV, as if the process had ended here.
-            self.note_interrupted(ndx);
-            return written;
+    /// Writes a page after [`write_iv`](Self::write_iv). `src` must have the same bytes as then.
+    fn write_page(&mut self, fd: i32, pos: i64, src: &PageWords, marker: Option<&WriteMonitor>) -> Result<(), Error> {
+        let ndx = page_index(pos);
+        let table = self.iv_buffer.as_slice()[ndx];
+        // SAFETY: the buffer and `src` have the size of a page.
+        unsafe {
+            self.crypt(MODE_ENCRYPT, pos, self.rw_buffer.as_ptr(), src.as_ptr().cast(), table.current.counter);
+            marked(marker, pos, || write_static(fd, data_pos_to_file_pos(pos), self.rw_buffer.as_ptr(), PAGE))?;
         }
         self.iv_buffer_cache.as_mut_slice()[ndx] = table;
         Ok(())
     }
 
-    /// Encrypts or decrypts a page.
-    ///
+    /// The file can have the previous IV for a page, as if the process had ended before it wrote the page.
+    fn note_unwritten(&mut self, pos: i64) {
+        let ndx = page_index(pos);
+        self.note_interrupted(ndx);
+        self.unsynced.insert(ndx, Unsynced::Replaced);
+    }
+
+    /// Waits until all is on the disk that was written.
+    fn sync_data(&mut self, fd: i32) -> Result<(), Error> {
+        // SAFETY: this only needs a descriptor.
+        if unsafe { libc::fdatasync(fd) } != 0 {
+            return Err(system_error(errno(), b"fdatasync() failed"));
+        }
+        self.unsynced.clear();
+        Ok(())
+    }
+
     /// # Safety
     /// `src` must be readable and `dst` writable for a page.
     unsafe fn crypt(&self, mode: i32, pos: i64, dst: *mut u8, src: *const u8, counter: u32) {
@@ -724,6 +762,13 @@ impl EncryptedFileMapping {
         self.addr.get().wrapping_add(page * PAGE)
     }
 
+    /// The words of a page. Panics if this doesn't have it.
+    fn page_words(&self, page: usize) -> &PageWords {
+        assert!(page < self.page_state.len());
+        // SAFETY: the mapping has the page, which starts at a multiple of 8.
+        unsafe { &*self.page_addr(page).cast::<PageWords>() }
+    }
+
     /// The position of a page in the data of the file.
     fn page_pos(&self, page: usize) -> i64 {
         (page.wrapping_add(self.first_page.get()) as i64).wrapping_mul(PAGE as i64)
@@ -855,12 +900,38 @@ impl EncryptedFileMapping {
     }
 
     /// Writes the changed pages. After an error, those that are not written are still marked as changed.
+    ///
+    /// If the power fails, each of the blocks written since the last sync is on the disk or not. A page can be read with its current
+    /// IV or the previous one, so the disk must have the new IV before the page changes, and the new page before the IV changes once
+    /// more. C++ does not wait for that, and a power failure can destroy the file.
     fn do_flush(&self, access: &mut Access) -> Result<(), Error> {
-        for page in 0..self.page_state.len() {
-            if self.has_state(page, DIRTY) {
-                let (src, marker) = (self.page_addr(page), self.marker.get().map(|marker| &**marker));
-                // SAFETY: this has the page.
-                unsafe { access.cryptor.write(access.file.fd, self.page_pos(page), src, marker) }?;
+        let dirty: Vec<usize> = (0..self.page_state.len()).filter(|&page| self.has_state(page, DIRTY)).collect();
+        let fd = access.file.fd;
+        let marker = self.marker.get().map(|marker| &**marker);
+        let was_replaced =
+            |page: &usize| access.cryptor.unsynced.get(&(page + self.first_page.get())) == Some(&Unsynced::Replaced);
+        if dirty.iter().any(was_replaced) {
+            access.cryptor.sync_data(fd)?;
+        }
+
+        let mut num_written = 0;
+        let mut write = || {
+            let mut replaces = false;
+            let mut states = Vec::with_capacity(dirty.len());
+            for &page in &dirty {
+                let has_older = access.cryptor.write_iv(fd, self.page_pos(page), self.page_words(page), marker)?;
+                let page = page + self.first_page.get();
+                // What was new since the last sync has nothing to lose either, but only two versions of it can be read.
+                replaces |= has_older && !access.cryptor.unsynced.contains_key(&page);
+                states.push((page, if has_older { Unsynced::Replaced } else { Unsynced::New }));
+            }
+            if replaces {
+                access.cryptor.sync_data(fd)?;
+            }
+            access.cryptor.unsynced.extend(states);
+            for &page in &dirty {
+                access.cryptor.write_page(fd, self.page_pos(page), self.page_words(page), marker)?;
+                num_written += 1;
                 self.change_state(page, DIRTY, 0);
                 for (other, other_page) in self.others_with(access, page) {
                     if other.has_state(other_page, INCOMPLETE) {
@@ -868,8 +939,13 @@ impl EncryptedFileMapping {
                     }
                 }
             }
+            Ok(())
+        };
+        let result = write();
+        if result.is_err() {
+            dirty[num_written..].iter().for_each(|&page| access.cryptor.note_unwritten(self.page_pos(page)));
         }
-        Ok(())
+        result
     }
 
     pub(crate) fn flush(&self) -> Result<(), Error> {
@@ -883,6 +959,7 @@ impl EncryptedFileMapping {
         if unsafe { libc::fsync(access.file.fd) } != 0 {
             return Err(system_error(errno(), b"fsync() failed"));
         }
+        access.cryptor.unsynced.clear();
         Ok(())
     }
 

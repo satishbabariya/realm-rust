@@ -8276,9 +8276,7 @@ What they found is in C++ too, by its code. The port does something else now:
 
 What stays as in C++:
 
-- **An encrypted file is not safe if the power fails.** The IV and the page are written without a sync between them, so the disk can have a
-  new IV and an older page, or the reverse. With encryption, `powercut_probe` only tries that all or nothing since the last sync is there.
-  If only the process ends, the file is good.
+- An encrypted file is not safe in C++ if the power fails. The port is not like that any more: "Encrypted files and power failures".
 - If C++ and Rust processes have a file open at once and a C++ one is killed, the others can hang.
 - A crash in the first moments of a new file can leave one that does not open. It has no data yet.
 - A commit that returns an error can still be in the file. An error of `msync` ends the process.
@@ -8329,9 +8327,10 @@ built with `panic = "abort"` cannot unwind, so it ended for a mistake in a query
   if the process had ended there, so that the next write keeps the IV that the page has.
 - **An encrypted commit said that it was on the disk when `fsync` had failed**, as in C++: the mapping did not look at the result, and
   Linux reports such an error only once, so the `fsync` after it was fine.
-- **`make crash-check` accepts exactly two differences** after a call to the system has failed (`only_fails_better` in `crash_check.py`): C++
-  ends with signal 6 and the port goes on, and C++ says that an encrypted commit worked although its `fsync` failed, where the port has
-  the error of `fsync`. The error must be exactly that of the call that failed. All else must be the same, and the probe checks in both stacks that the file has the old or the new content.
+- **`make crash-check` accepts one difference** after a call to the system has failed (`only_fails_better` in `crash_check.py`): C++ ends
+  with signal 6 and the port goes on. The error must be exactly that of the call that failed, and the probe checks in both stacks that
+  the file has the old or the new content. A second one was that C++ ignores a failed `fsync` of an encrypted commit. Encrypted commits
+  with failing calls are only tested for the port now ("Encrypted files and power failures").
   Decided on 2026-12-31 by the coordinator, after Satish had left the open decisions to Claude. To undo it, remove that function and its
   call: then the port must end the process for these errors again.
 - C++ writes each window once more in its destructor, when everything is on the disk already. `WriteWindowMgr::finish` does this only so
@@ -8398,6 +8397,29 @@ The errors of the engine keep the texts and numbers of C++, because the comparis
 - The text of a system error in C++ has its cause twice, such as `write() failed: File too large: File too large (27)`. The engine keeps the
   number now, and the text for the user is made from that.
 - The engine's own texts still say "Realm file" and "Realm at path".
+
+## Encrypted files and power failures
+
+In C++, an encrypted file can be lost if the power fails. A page can only be read with one of the two IVs that the file has for it, and
+C++ writes the IVs and the page without a sync between them. The disk can have the new page and not the new IV. In 10 of 10 runs of 40
+commits, `powercut_probe run .. encrypted-any` found such a file.
+
+`EncryptedFileMapping::do_flush` keeps two rules now. The format is the same, and C++ reads the files.
+
+- The new IVs are on the disk before a page is written. A flush writes all IVs, calls `fdatasync`, and writes all pages.
+- A page is on the disk before its IVs change once more, because the second change removes the IV of the page before. `unsynced` has the
+  pages that were written since the last sync.
+- A page that is new since the last sync has nothing to lose, so it needs no sync between its IV and itself. But of three versions, only
+  two can be read, so the third one also waits for a sync.
+
+What to know:
+
+- One checksum is for 4096 bytes, so the disk must write a block of 4096 bytes whole or not at all. A disk that can write half of one can
+  still damage a page. Only another format could change that.
+- A commit has up to three more syncs. Here it is 5 to 10% slower, and a commit of one small object takes 0.6 ms and not 0.45 ms.
+- `crash-check` compares the calls of encrypted commits with C++ without the order of the writes between two syncs. Failing calls and
+  power failures of encrypted files are only tested for the port, because another write fails than in C++.
+- `encrypted-any` does not use `ends_at_failure` of the probe: it says that a sync worked and does not do it, and the process goes on.
 
 ## Compacting right after a watch is dropped
 

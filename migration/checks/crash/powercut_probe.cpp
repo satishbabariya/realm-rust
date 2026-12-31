@@ -11,7 +11,7 @@
 //
 //   - If only the process ends, the file has all that was written.
 //   - If the power fails, each block that was written after the last sync is on the disk or not, in any combination. For an
-//     encrypted file, only all or nothing is tried (see `crash`).
+//     encrypted file, only `encrypted-any` tries this. `encrypted` tries all or nothing, because C++ cannot do more (see `crash`).
 //
 // Such files are made in memory, and opened after the operation. Each must have exactly the content of before the commit
 // that was going on, or of after it, and it must be possible to write to it. When a commit has returned, only the content of
@@ -41,6 +41,8 @@ namespace {
 
 uint8_t encryption_key[64];
 bool encrypted = false;
+/// Whether this stack syncs between the numbers of the encrypted pages and the pages.
+bool survives_power_cut = false;
 
 // ---- The disk ----
 
@@ -167,8 +169,9 @@ struct Disk {
         const std::string now = read_file(path);
         add(now, "the process ends");
         const std::string& old = synced[path];
-        // A disk writes sectors of 512 bytes.
-        const size_t block = 512;
+        // A disk writes sectors of 512 bytes. An encrypted page has one checksum, so it needs a disk that writes all of its 4096
+        // bytes or none.
+        const size_t block = encrypted ? 4096 : 512;
         const size_t size = std::max(now.size(), old.size());
         std::vector<size_t> changed;
         for (size_t at = 0; at < size; at += block) {
@@ -181,9 +184,9 @@ struct Disk {
                 changed.push_back(at);
         }
         add(old, "the power fails, and nothing was written");
-        // A page of an encrypted file and the number that it was encrypted with are in two blocks, with no sync between them. If
-        // only the first gets to the disk, C++ cannot read the page anymore, and so cannot the port.
-        if (encrypted)
+        // A page of an encrypted file and the number that it was encrypted with are in two blocks. C++ has no sync between them. If
+        // only the first gets to the disk, it cannot read the page anymore.
+        if (encrypted && !survives_power_cut)
             return;
         for (size_t i = 0; i < subsets && !changed.empty(); ++i) {
             // Mostly some, sometimes all but one, or only one.
@@ -793,7 +796,9 @@ int run_fail(uint64_t seed, size_t operations, const char* path, bool retry)
                         std::lock_guard lock(disk.mutex);
                         disk.events = 0;
                         disk.failing = 1 + driver.random.below(12);
-                        disk.ends_at_failure = driver.random.one_in(2);
+                        // This says that a sync worked and does not do it. The process goes on and relies on the syncs between the
+                        // numbers and the pages, so it is not for `encrypted-any`.
+                        disk.ends_at_failure = driver.random.one_in(2) && !survives_power_cut;
                     }
                     driver.failed_contents.push_back(changed);
                     check(realm_begin_write(driver.realm.get()), "realm_begin_write");
@@ -898,6 +903,10 @@ int main(int argc, char** argv)
         encrypted = true;
         --argc;
     }
+    else if (argc > 1 && std::strcmp(argv[argc - 1], "encrypted-any") == 0) {
+        encrypted = survives_power_cut = true;
+        --argc;
+    }
     if (argc == 5 && std::strcmp(argv[1], "run") == 0)
         return run(std::strtoull(argv[2], nullptr, 10), std::strtoull(argv[3], nullptr, 10), argv[4]);
     if (argc == 5 && std::strcmp(argv[1], "fail") == 0)
@@ -912,7 +921,7 @@ int main(int argc, char** argv)
         dump(realm.get());
         return 0;
     }
-    std::fprintf(stderr, "usage: run|fail|retry <seed> <operations> <new.realm> [encrypted]\n"
+    std::fprintf(stderr, "usage: run|fail|retry <seed> <operations> <new.realm> [encrypted|encrypted-any]\n"
                          "       create|dump <file.realm> [encrypted]\n");
     return 2;
 }
