@@ -72,7 +72,7 @@ impl View {
 
     /// The objects that a query finds. `$0` in the text stands for the first of the arguments, and so on.
     pub fn query(&self, class: &str, text: &str, arguments: &[Value]) -> Result<Results<'_>> {
-        let values: Vec<_> = arguments.iter().map(|value| to_capi(&value.to_mixed())).collect();
+        let values: Vec<_> = arguments.iter().map(|value| value.to_mixed().map(|value| to_capi(&value))).collect::<Result<_>>()?;
         let arguments: Vec<_> = values.iter().map(QueryArg::of).collect();
         self.with_table(class, |table| {
             let mapping = keypath_mapping(&self.realm); // Throws
@@ -84,7 +84,7 @@ impl View {
 
     /// The object with this value of the primary key.
     pub fn find<'v>(&self, class: &str, primary_key: impl Into<Value<'v>>) -> Result<Option<Object<'_>>> {
-        let value = primary_key.into().to_mixed();
+        let value = primary_key.into().to_mixed()?;
         self.with_table(class, |table| {
             let column = primary_key_of(table, class)?;
             // The key cannot be there if the property cannot have it.
@@ -267,7 +267,7 @@ impl Transaction<'_> {
 
     /// The object with this primary key, which is a new one if there was none. The second value is true then.
     pub fn find_or_create<'v>(&mut self, class: &str, primary_key: impl Into<Value<'v>>) -> Result<(ObjectMut<'_>, bool)> {
-        let value: Mixed = primary_key.into().to_mixed();
+        let value: Mixed = primary_key.into().to_mixed()?;
         let (object, is_new) = self.with_table(class, |table| {
             primary_key_of(table, class)?;
             let mut is_new = false;

@@ -11,18 +11,39 @@ use crate::c_api::conversion::{check_value_assignable, is_value_assignable};
 use crate::dictionary::validate_key;
 use crate::error_codes::code;
 use crate::obj::Obj;
-use crate::object_store::collection::{Accessor, Collection, Dictionary as CoreDictionary, List as CoreList, Set as CoreSet};
+use crate::object_store::collection::{
+    Accessor, Collection, Dictionary as CoreDictionary, Kind, List as CoreList, Set as CoreSet,
+};
 use crate::object_store::object_schema::{Property, PropertyType};
 use crate::object_store::shared_realm::RealmRef;
+use crate::path_element::PathElement;
 use crate::types::Mixed;
 
 /// The accessor for a collection of an object of the realm. Can throw.
-fn accessor<T: Accessor>(realm: &RealmRef, obj: &Obj, property: &Property, kind: u16, kind_name: &str) -> Result<T> {
-    if !property.property_type.has(kind) {
-        let name = String::from_utf8_lossy(&property.name);
-        return Err(Error::new(code::TypeMismatch, format!("The property {name:?} has no {kind_name}")));
+fn accessor<T: Accessor>(realm: &RealmRef, obj: &Obj, property: &Property, flag: u16) -> Result<T> {
+    let is_any = !property.property_type.has(PropertyType::COLLECTION) && property.property_type.is(PropertyType::MIXED);
+    let found = if is_any {
+        is_kind(&obj.value(property.column_key), T::KIND) // Throws
+    } else {
+        property.property_type.has(flag)
+    };
+    if !found {
+        let message = format!("The property {:?} has no {}", String::from_utf8_lossy(&property.name), name_of(T::KIND));
+        return Err(Error::new(code::TypeMismatch, message));
     }
     Ok(Collection::of_object(realm, obj, property.column_key)) // Throws
+}
+
+fn is_kind(value: &Mixed, kind: Kind) -> bool {
+    matches!((value, kind), (Mixed::List(_), Kind::List) | (Mixed::Dictionary(_), Kind::Dictionary))
+}
+
+fn name_of(kind: Kind) -> &'static str {
+    match kind {
+        Kind::List => "list",
+        Kind::Set => "set",
+        Kind::Dictionary => "dictionary",
+    }
 }
 
 /// An accessor whose realm is borrowed during `'a`.
@@ -54,7 +75,15 @@ impl<'a, C> Borrowed<'a, C> {
     }
 }
 
-impl<C: Deref<Target = Collection>> Borrowed<'_, C> {
+impl<'a, C: Deref<Target = Collection>> Borrowed<'a, C> {
+    /// The list or dictionary that is the element with this `value`.
+    fn nested<T: Accessor>(&self, element: &PathElement, value: &Mixed) -> Result<Borrowed<'a, T>> {
+        if !is_kind(value, T::KIND) {
+            return Err(Error::new(code::TypeMismatch, format!("The element is no {}", name_of(T::KIND))));
+        }
+        attempt(|| self.core.nested(element)).map(|core| Borrowed { core, realm: self.realm })
+    }
+
     /// An embedded object that `create` adds to the collection. The caller must have the transaction alone.
     fn embedded(&self, create: impl FnOnce(&C) -> Obj) -> Result<ObjectMut<'_>> {
         if !self.core.is_embedded() {
@@ -72,7 +101,7 @@ macro_rules! collection {
         impl<'a> $name<'a> {
             /// `property` must be one of the object, and that one of the realm. Can throw.
             pub(super) fn new(realm: &'a RealmRef, obj: &Obj, property: &Property) -> Result<Self> {
-                let core = accessor(realm, obj, property, PropertyType::$kind, $text)?; // Throws
+                let core = accessor(realm, obj, property, PropertyType::$kind)?; // Throws
                 Ok(Self(Borrowed { core, realm }))
             }
 
@@ -130,6 +159,21 @@ impl<'a> List<'a> {
         attempt(|| self.0.core.object(index))?.map(|obj| Object::new(self.0.realm, obj)).ok_or_else(not_a_link)
     }
 
+    /// The list that is the element at `index`, in a list of values of any type.
+    pub fn list(&self, index: usize) -> Result<List<'a>> {
+        self.nested(index).map(List)
+    }
+
+    /// The dictionary that is the element at `index`, in a list of values of any type.
+    pub fn dictionary(&self, index: usize) -> Result<Dictionary<'a>> {
+        self.nested(index).map(Dictionary)
+    }
+
+    fn nested<T: Accessor>(&self, index: usize) -> Result<Borrowed<'a, T>> {
+        let value = attempt(|| self.0.core.get_any(index))?;
+        self.0.nested(&PathElement::index(index), &value)
+    }
+
     pub fn iter<T: FromValue<'a>>(&self) -> Iter<'_, Self, T> {
         Iter::new(self)
     }
@@ -152,7 +196,7 @@ impl ListMut<'_> {
     }
 
     pub fn insert<'v>(&mut self, index: usize, value: impl Into<Value<'v>>) -> Result<()> {
-        let value = value.into().to_mixed();
+        let value = value.into().to_mixed()?;
         attempt(|| {
             check_value_assignable(&self.0.0.core, &value); // Throws
             self.0.0.core.insert_any(index, value) // Throws
@@ -160,7 +204,7 @@ impl ListMut<'_> {
     }
 
     pub fn set<'v>(&mut self, index: usize, value: impl Into<Value<'v>>) -> Result<()> {
-        let value = value.into().to_mixed();
+        let value = value.into().to_mixed()?;
         attempt(|| {
             check_value_assignable(&self.0.0.core, &value); // Throws
             self.0.0.core.set_any(index, value) // Throws
@@ -183,6 +227,28 @@ impl ListMut<'_> {
         self.0 .0.embedded(|core| core.insert_embedded(index))
     }
 
+    /// The list that is the element at `index`, for changes.
+    pub fn list(&mut self, index: usize) -> Result<ListMut<'_>> {
+        self.0.list(index).map(ListMut)
+    }
+
+    /// The dictionary that is the element at `index`, for changes.
+    pub fn dictionary(&mut self, index: usize) -> Result<DictionaryMut<'_>> {
+        self.0.dictionary(index).map(DictionaryMut)
+    }
+
+    /// Inserts an empty list, into a list of values of any type.
+    pub fn insert_list(&mut self, index: usize) -> Result<ListMut<'_>> {
+        attempt(|| self.0.0.core.insert_collection(&PathElement::index(index), Kind::List))?;
+        self.list(index)
+    }
+
+    /// Inserts an empty dictionary, into a list of values of any type.
+    pub fn insert_dictionary(&mut self, index: usize) -> Result<DictionaryMut<'_>> {
+        attempt(|| self.0.0.core.insert_collection(&PathElement::index(index), Kind::Dictionary))?;
+        self.dictionary(index)
+    }
+
     pub fn remove(&mut self, index: usize) -> Result<()> {
         attempt(|| self.0.0.core.remove(index))
     }
@@ -198,7 +264,7 @@ impl<'a> Set<'a> {
     }
 
     pub fn contains<'v>(&self, value: impl Into<Value<'v>>) -> Result<bool> {
-        let value = value.into().to_mixed();
+        let value = value.into().to_mixed()?;
         attempt(|| is_value_assignable(&self.0.core, &value) && self.0.core.find_any(value) < self.0.core.len())
     }
 
@@ -221,7 +287,7 @@ impl<'a, T: FromValue<'a>> Source<T> for Set<'a> {
 impl SetMut<'_> {
     /// Adds a value. False if the set has it already.
     pub fn insert<'v>(&mut self, value: impl Into<Value<'v>>) -> Result<bool> {
-        let value = value.into().to_mixed();
+        let value = value.into().to_mixed()?;
         attempt(|| {
             check_value_assignable(&self.0.0.core, &value); // Throws
             self.0.0.core.insert_any(value).ok // Throws
@@ -230,7 +296,7 @@ impl SetMut<'_> {
 
     /// Removes a value. False if the set does not have it.
     pub fn remove<'v>(&mut self, value: impl Into<Value<'v>>) -> Result<bool> {
-        let value = value.into().to_mixed();
+        let value = value.into().to_mixed()?;
         attempt(|| {
             check_value_assignable(&self.0.0.core, &value); // Throws
             self.0.0.core.remove_any(value).ok // Throws
@@ -252,6 +318,21 @@ impl<'a> Dictionary<'a> {
     pub fn get<T: FromValue<'a>>(&self, key: &str) -> Result<Option<T>> {
         let value = self.0.values(|core| core.try_get_any(Some(key.as_bytes())).map(|value| [value]))?;
         value.map(|[value]| convert(value)).transpose()
+    }
+
+    /// The list that is the value for a key, in a dictionary with values of any type.
+    pub fn list(&self, key: &str) -> Result<Option<List<'a>>> {
+        Ok(self.nested(key)?.map(List))
+    }
+
+    /// The dictionary that is the value for a key, in a dictionary with values of any type.
+    pub fn dictionary(&self, key: &str) -> Result<Option<Dictionary<'a>>> {
+        Ok(self.nested(key)?.map(Dictionary))
+    }
+
+    fn nested<T: Accessor>(&self, key: &str) -> Result<Option<Borrowed<'a, T>>> {
+        let value = attempt(|| self.0.core.try_get_any(Some(key.as_bytes())))?;
+        value.map(|value| PathElement::with_key(key.as_bytes(), |element| self.0.nested(element, &value))).transpose()
     }
 
     pub fn contains_key(&self, key: &str) -> Result<bool> {
@@ -281,7 +362,7 @@ impl<'a, T: FromValue<'a>> Source<(&'a str, T)> for Dictionary<'a> {
 impl DictionaryMut<'_> {
     /// Sets the value for a key. True if the key is new.
     pub fn insert<'v>(&mut self, key: &str, value: impl Into<Value<'v>>) -> Result<bool> {
-        let value = value.into().to_mixed();
+        let value = value.into().to_mixed()?;
         attempt(|| {
             check_value_assignable(&self.0.0.core, &value); // Throws
             self.0.0.core.insert_any(Some(key.as_bytes()), value).1 // Throws
@@ -295,6 +376,39 @@ impl DictionaryMut<'_> {
             validate_key(&Mixed::String(key.as_bytes())); // Throws
             core.insert_embedded(Some(key.as_bytes())) // Throws
         })
+    }
+
+    /// The list that is the value for a key, for changes.
+    pub fn list(&mut self, key: &str) -> Result<Option<ListMut<'_>>> {
+        Ok(self.0.list(key)?.map(ListMut))
+    }
+
+    /// The dictionary that is the value for a key, for changes.
+    pub fn dictionary(&mut self, key: &str) -> Result<Option<DictionaryMut<'_>>> {
+        Ok(self.0.dictionary(key)?.map(DictionaryMut))
+    }
+
+    /// Makes a list the value for a key, in a dictionary with values of any type. The list is empty, unless the value was a list
+    /// before: then that stays.
+    pub fn insert_list(&mut self, key: &str) -> Result<ListMut<'_>> {
+        self.insert_nested(key).map(List).map(ListMut)
+    }
+
+    /// Makes a dictionary the value for a key, in a dictionary with values of any type. The dictionary is empty, unless the value
+    /// was a dictionary before: then that stays.
+    pub fn insert_dictionary(&mut self, key: &str) -> Result<DictionaryMut<'_>> {
+        self.insert_nested(key).map(Dictionary).map(DictionaryMut)
+    }
+
+    fn insert_nested<T: Accessor>(&mut self, key: &str) -> Result<Borrowed<'_, T>> {
+        let dictionary = &self.0.0;
+        PathElement::with_key(key.as_bytes(), |element| {
+            attempt(|| {
+                dictionary.core.insert_collection(element, T::KIND); // Throws
+                dictionary.core.nested(element) // Throws
+            })
+        })
+        .map(|core| Borrowed { core, realm: dictionary.realm })
     }
 
     /// Removes a key with its value. False if the dictionary does not have it.

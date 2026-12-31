@@ -25,6 +25,22 @@
 //! # }
 //! ```
 //!
+//! A property of [`Type::Any`] can have a list or a dictionary as its value, and these can have others in them:
+//!
+//! ```no_run
+//! # fn f(realm: &mut realm::Realm) -> realm::Result<()> {
+//! realm.write(|tx| {
+//!     let mut page = tx.create("Page")?;
+//!     let mut content = page.set_dictionary("content")?;
+//!     content.insert("title", "Rust")?;
+//!     content.insert_list("authors")?.push("Ada")?;
+//!     Ok::<_, realm::Error>(())
+//! })?;
+//! let pages = realm.query("Page", "content.authors[0] == 'Ada'", &[])?;
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! A program that shows data can ask for what changed since the last time. The changes of other threads and processes are in it too:
 //!
 //! ```no_run
@@ -84,6 +100,14 @@ pub use realm_core_rs::api::*;
 ///     a.set("name", "Cat")?;
 ///     b.set("name", "Dog")?;
 ///     Ok(())
+/// }
+/// ```
+/// A list in a dictionary that is used after another change to the dictionary:
+/// ```compile_fail,E0499
+/// fn f(content: &mut realm::DictionaryMut) -> realm::Result<()> {
+///     let mut authors = content.insert_list("authors")?;
+///     content.clear()?;
+///     authors.push("Ada")
 /// }
 /// ```
 /// A realm that goes to another thread:

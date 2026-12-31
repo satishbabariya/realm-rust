@@ -602,3 +602,97 @@ fn watching_while_others_write() -> Result<()> {
     writers.into_iter().for_each(|writer| writer.join().unwrap());
     Ok(())
 }
+
+/// Lists and dictionaries as values, in properties of any type.
+#[test]
+fn collections_as_values() -> Result<()> {
+    let directory = Directory::new("nested");
+    let class = Class::new("Page")
+        .property(Property::new("value", Type::Any))
+        .property(Property::new("indexed", Type::Any).indexed())
+        .property(Property::new("list", Type::Any).list())
+        .property(Property::new("set", Type::Any).set())
+        .property(Property::new("ints", Type::Int).list())
+        .property(Property::new("int", Type::Int));
+    let config = directory.config().class(class);
+    let mut realm = config.clone().open()?;
+    let page = realm.write(|tx| {
+        let mut page = tx.create("Page")?;
+        assert!(page.list("value").is_err() && page.dictionary("value").is_err());
+        let mut any = page.set_dictionary("value")?;
+        any.insert("title", "Rust")?;
+        let mut authors = any.insert_list("authors")?;
+        authors.push("Ada")?;
+        authors.insert_dictionary(1)?.insert("name", "Grace")?;
+        authors.insert_list(0)?;
+        assert!(authors.insert_list(4).is_err() && authors.list(1).is_err() && authors.list(4).is_err());
+        any.insert_dictionary("empty")?;
+        assert!(any.insert_list("a.b").is_err() && any.dictionary("nobody")?.is_none() && any.list("title").is_err());
+
+        // What was there stays, if it is of the same kind.
+        assert_eq!(any.insert_list("authors")?.view().len()?, 3);
+        assert_eq!(page.set_dictionary("value")?.view().len()?, 3);
+        assert_eq!(page.view().list("value").err().unwrap().to_string(), "The property \"value\" has no list");
+        page.set_dictionary("indexed")?;
+        page.set_list("indexed")?.push(1)?;
+        page.list("list")?.insert_list(0)?.push(2)?;
+
+        // They are not values to write.
+        for value in [Value::List, Value::Dictionary] {
+            assert!(page.set("value", value).is_err() && page.list("list")?.push(value).is_err());
+            assert!(page.set_of("set")?.insert(value).is_err() && page.set_of("set")?.view().contains(value).is_err());
+        }
+        // Other properties cannot have them.
+        assert!(page.set_list("int").is_err() && page.set_list("ints").is_err() && page.set_list("list").is_err());
+        assert!(page.list("ints")?.insert_list(0).is_err());
+        assert_eq!(page.list("ints")?.view().len()?, 0);
+        Ok::<_, Error>(page.key())
+    })?;
+    drop(realm);
+
+    let mut realm = config.open()?;
+    assert!(realm.query("Page", "value == $0", &[Value::List]).is_err());
+    assert_eq!(realm.query("Page", "value.authors[1] == 'Ada'", &[])?.len()?, 1);
+    let mut watch = {
+        let page = realm.get(page)?.unwrap();
+        assert_eq!(page.get::<Value>("value")?, Value::Dictionary);
+        let any = page.dictionary("value")?;
+        let mut values: Vec<(&str, Value)> = any.iter().collect::<Result<_>>()?;
+        values.sort_by_key(|(key, _)| *key);
+        assert_eq!(values, [("authors", Value::List), ("empty", Value::Dictionary), ("title", Value::String("Rust"))]);
+        let authors = any.list("authors")?.unwrap();
+        let name: &str = {
+            // The text lives as long as the realm is borrowed, also when the accessors are gone.
+            let grace = page.dictionary("value")?.list("authors")?.unwrap().dictionary(2)?;
+            grace.get("name")?.unwrap()
+        };
+        assert_eq!((name, authors.get::<Value>(0)?, authors.list(0)?.len()?), ("Grace", Value::List, 0));
+        assert_eq!(page.list("list")?.list(0)?.get::<i64>(0)?, 2);
+        assert_eq!(page.list("indexed")?.get::<i64>(0)?, 1);
+        authors.watch()?
+    };
+    realm.refresh()?;
+    watch.changes();
+
+    realm.write(|tx| {
+        let mut page = tx.get_mut(page)?.unwrap();
+        page.dictionary("value")?.list("authors")?.unwrap().dictionary(2)?.insert("name", "Alan")?;
+        page.dictionary("value")?.list("authors")?.unwrap().remove(0)?;
+        Ok::<_, Error>(())
+    })?;
+    realm.refresh()?;
+    let changes = watch.changes();
+    assert_eq!((&*changes[0].deletions, &*changes[0].modifications), (&[0][..], &[2][..]));
+
+    realm.write(|tx| {
+        let mut page = tx.get_mut(page)?.unwrap();
+        page.set("value", 1)?.set("indexed", Value::Null)?;
+        page.list("list")?.set(0, "text")?;
+        Ok::<_, Error>(())
+    })?;
+    realm.refresh()?;
+    assert_eq!(watch.changes().last().unwrap().deletions, [0, 1]);
+    assert_eq!(realm.get(page)?.unwrap().get::<Value>("value")?, Value::Int(1));
+    assert!(realm.get(page)?.unwrap().list("list")?.list(0).is_err());
+    Ok(())
+}

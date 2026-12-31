@@ -8123,7 +8123,11 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
   it could not use the realm. `Watch` has a callback that puts the changes into a list, and `changes()` returns them after `refresh`.
   It owns a copy of the results or the accessor, because a notifier ends with its owner. The first element is empty, as the first call in the
   C API: what changed before the notifier ran for the first time is in no element.
-- Not there yet: collections in a property of any type, and waiting for a change of another process.
+- **`Value::List` and `Value::Dictionary` only say what a value is.** The function `list` or `dictionary` of the same object or collection
+  reads it, and checks first what the value is now, because the core finds a wrong kind only at the first use. Such a value cannot be
+  written or compared with. `set_list` and `insert_list` keep a list that is there, as in C++.
+- `any` is a word of the query language, so a query cannot name a property like that.
+- Not there yet: waiting for a change of another process.
 
 ## S2 in Rust
 

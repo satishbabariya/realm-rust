@@ -6,6 +6,7 @@ use super::error::{attempt, Error, Result};
 use super::collections::{Dictionary, DictionaryMut, List, ListMut, Set, SetMut};
 use super::value::{convert, FromValue, Value};
 use super::watch::{converting, ObjectChanges, Watch};
+use crate::collection::base::CollectionType;
 use crate::error_codes::code;
 use crate::obj::Obj;
 use crate::object_store::object::Object as CoreObject;
@@ -77,6 +78,7 @@ impl<'a> Object<'a> {
         })?
     }
 
+    /// The list of a property. That can be a property of any type whose value is a list now.
     pub fn list(&self, name: &str) -> Result<List<'a>> {
         self.with_property(name, |property| List::new(self.realm, &self.obj, property))? // Throws
     }
@@ -85,6 +87,7 @@ impl<'a> Object<'a> {
         self.with_property(name, |property| Set::new(self.realm, &self.obj, property))? // Throws
     }
 
+    /// The dictionary of a property. That can be a property of any type whose value is a dictionary now.
     pub fn dictionary(&self, name: &str) -> Result<Dictionary<'a>> {
         self.with_property(name, |property| Dictionary::new(self.realm, &self.obj, property))? // Throws
     }
@@ -155,7 +158,7 @@ impl<'a> ObjectMut<'a> {
 
     /// Sets a property. Returns the object, so that more can be set.
     pub fn set<'v>(&mut self, name: &str, value: impl Into<Value<'v>>) -> Result<&mut Self> {
-        let value = value.into().to_mixed();
+        let value = value.into().to_mixed()?;
         let object = &self.object;
         object.with_property(name, |property| {
             check_no_collection(property)?;
@@ -192,6 +195,30 @@ impl<'a> ObjectMut<'a> {
             Ok(())
         })??;
         Ok(self)
+    }
+
+    /// Makes a list the value of a property of any type. The list is empty, unless the value was a list before: then that stays.
+    pub fn set_list(&mut self, name: &str) -> Result<ListMut<'_>> {
+        self.set_collection(name, CollectionType::List)?;
+        self.list(name)
+    }
+
+    /// Makes a dictionary the value of a property of any type. The dictionary is empty, unless the value was a dictionary before:
+    /// then that stays.
+    pub fn set_dictionary(&mut self, name: &str) -> Result<DictionaryMut<'_>> {
+        self.set_collection(name, CollectionType::Dictionary)?;
+        self.dictionary(name)
+    }
+
+    fn set_collection(&mut self, name: &str, kind: CollectionType) -> Result<()> {
+        self.object.with_property(name, |property| {
+            check_no_collection(property)?;
+            if !property.property_type.is(PropertyType::MIXED) {
+                return Err(Error::new(code::TypeMismatch, format!("The property {name:?} is not one of any type")));
+            }
+            self.object.obj.set_collection(property.column_key, kind); // Throws
+            Ok(())
+        })?
     }
 
     pub fn list(&mut self, name: &str) -> Result<ListMut<'_>> {
