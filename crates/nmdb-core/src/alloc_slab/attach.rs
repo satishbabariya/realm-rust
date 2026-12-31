@@ -85,7 +85,7 @@ impl SlabAlloc {
         let close = OnDrop::new(|| file.close().or_throw());
 
         let mut physical_size = get_size(file)?;
-        set_encryption_key(file, config.encryption_key)?;
+        set_encryption_key(file, config.encryption_key);
         let Ok(mut size) = usize::try_from(get_size(file)?) else {
             return Err(invalid_database(text!("Database file too large").as_bytes(), path));
         };

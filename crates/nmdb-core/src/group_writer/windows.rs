@@ -63,7 +63,7 @@ impl MapWindow {
         }
         let window_size = window_size(file, self.base_ref, self.alignment, start_ref, size)?;
         self.map.sync()?;
-        self.map.unmap()?;
+        self.map.unmap();
         self.map.map(file, Access::ReadWrite, window_size, self.base_ref as i64)?;
         Ok(true)
     }

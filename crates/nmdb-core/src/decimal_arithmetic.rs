@@ -683,9 +683,36 @@ pub(crate) fn to_text(x: Bits) -> String {
     }
 }
 
+/// The largest `n` for which `2^n` is at most the magnitude of `val`, which must not be 0, infinite or NaN.
+pub(crate) fn base2_exponent(val: f64) -> i32 {
+    let bits = val.abs().to_bits();
+    match (bits >> 52) as i32 {
+        // A number with a smaller exponent than the others have.
+        0 => bits.ilog2() as i32 - 1074,
+        exponent => exponent - 1023,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base2_exponents() {
+        let largest_subnormal = f64::MIN_POSITIVE.next_down();
+        for (value, exponent) in [
+            (1.0, 0),
+            (-1.5, 0),
+            (0.75, -1),
+            (8.0, 3),
+            (f64::MAX, 1023),
+            (f64::MIN_POSITIVE, -1022),
+            (largest_subnormal, -1023),
+            (5e-324, -1074),
+        ] {
+            assert_eq!(base2_exponent(value), exponent, "{value}");
+        }
+    }
 
     fn number(text: &str) -> Bits {
         parse(text.as_bytes())

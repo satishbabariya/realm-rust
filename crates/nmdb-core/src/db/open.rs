@@ -42,10 +42,6 @@ mod history {
 // Random delays
 // ---------------------------------------------------------------------------
 
-unsafe extern "C" {
-    safe fn getpid() -> i32;
-}
-
 /// `std::default_random_engine` (`minstd_rand0`)
 struct MinStdRand0(u64);
 
@@ -241,7 +237,7 @@ impl Opening<'_> {
             Ok(map)
         };
 
-        if rw_lock(&file, 1, 1)? {
+        if rw_lock(&file, true, true)? {
             // No other process has the file open, so what is in it is old.
             let _unlock = OnDrop::new(|| rw_unlock(&file));
             resize(&file, 0)?;
@@ -258,7 +254,7 @@ impl Opening<'_> {
         }
 
         // The shared lock tells other processes that the file is in use. It ends when the file is closed.
-        rw_lock(&file, 0, 0)?;
+        rw_lock(&file, false, false)?;
         try_make_dir(self.coordination_dir)?;
 
         let size = match usize::try_from(get_size(&file)?) {
@@ -429,7 +425,7 @@ impl Opening<'_> {
             }
         }
         if self.options.encryption_key.is_some() {
-            info.session_initiator_pid.set(getpid() as u64);
+            info.session_initiator_pid.set(u64::from(std::process::id()));
         }
         info.file_format_version.set(self.target_file_format_version as u8);
         info.number_of_versions.swap(1, Ordering::SeqCst);

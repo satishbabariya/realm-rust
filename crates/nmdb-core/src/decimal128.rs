@@ -23,11 +23,6 @@ use tables::*;
 
 type Flags = u32; // _IDEC_flags
 
-// SAFETY: this is the signature of the C function, which accepts any value.
-unsafe extern "C" {
-    safe fn frexp(x: f64, exp: &mut i32) -> f64;
-}
-
 const DECIMAL_EXPONENT_BIAS_128: i32 = 6176;
 const DECIMAL_COEFF_HIGH_BITS: u32 = 49;
 const DECIMAL_EXP_BITS: u32 = 14;
@@ -303,10 +298,7 @@ impl Decimal128 {
             return converted;
         }
 
-        // The base-2 exponent of val (frexp normalizes to [0.5, 1)).
-        let mut base2_exp = 0;
-        frexp(val, &mut base2_exp);
-        base2_exp -= 1;
+        let base2_exp = arithmetic::base2_exponent(val);
 
         // Lower bound of the base-10 exponent; integer division truncates.
         let mut base10_exp = (base2_exp * 30103) / (100 * 1000);

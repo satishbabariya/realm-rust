@@ -8,4 +8,3 @@
 pub mod layout;
 
 pub mod decimal;
-pub mod vtable;

@@ -3,24 +3,12 @@
 //! This module needs no C++, so unit tests build it.
 #![deny(clippy::undocumented_unsafe_blocks)]
 
-use core::slice;
-
 use crate::abi::decimal::Decimal128;
 use crate::object_id::ObjectId;
 use crate::uuid::Uuid;
 
 #[cfg_attr(test, allow(unused_imports))]
 pub use crate::printable::Printable;
-
-/// The bytes of a `realm::StringData` or `realm::BinaryData`, or `None` for null, whose address is null.
-///
-/// # Safety
-/// `data` must be null or readable for `size` bytes, which must not change during `'a`.
-#[inline]
-pub unsafe fn bytes_at<'a>(data: *const u8, size: usize) -> Option<&'a [u8]> {
-    // SAFETY: the pointer is not null; the rest is the same contract.
-    (!data.is_null()).then(|| unsafe { slice::from_raw_parts(data, size) })
-}
 
 #[cfg(not(test))]
 pub(crate) use crate::table_ref::TableRef;
@@ -280,7 +268,7 @@ impl<'a> Mixed<'a> {
     pub(crate) unsafe fn outliving<'b>(self) -> Mixed<'b> {
         let data = self.bytes().unwrap_or_default();
         // SAFETY: same contract.
-        self.with_data_in(unsafe { slice::from_raw_parts(data.as_ptr(), data.len()) })
+        self.with_data_in(unsafe { core::slice::from_raw_parts(data.as_ptr(), data.len()) })
     }
     /// The same value with its data in `data`, if it has data.
     pub fn with_data_in<'b>(&self, data: &'b [u8]) -> Mixed<'b> {

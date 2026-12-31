@@ -8139,8 +8139,7 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
   tests have the programs that the compiler must reject.
 - An `ObjectKey` (class and key) is what survives a write.
 - `Obj::set_value` lets a program change the primary key, as in C++. The API does not, because two objects could have the same key.
-- `lib.rs` names the libraries that a program in Rust links: OpenSSL, and the C++ standard library for exceptions. The hybrid has them from
-  CMake.
+- A program in Rust links nothing but the C library ("Files, memory and encryption without C").
 - The feature `abort-on-panic` is on for the hybrid only. A panic in a program in Rust unwinds, and the transaction is rolled back.
 - The realm changes only when the program calls `refresh` or `write`. Its scheduler drops the function that it should run, and sets a signal.
   `Realm::changed` waits for that, as a future or with `wait`, and then compares the versions, so an own write or an old signal wakes it but
@@ -8455,3 +8454,19 @@ them, and dropping the last `Arc` closes them.
   nothing, and the caller still has the read lock.
 - A `Group` has pointers to itself (the parents of its arrays), so `attach_shared` sets them, when the group is where it stays.
 - An encryption key is `Option<&[u8; 64]>` and not an address.
+
+## Files, memory and encryption without C
+
+A program with `nmdb` does not link OpenSSL or the C++ standard library any more. What is left of the system is the C library, for what
+Rust has no function for: `mmap`, `msync`, `posix_fallocate`, `statvfs`, `sysconf`, `mkfifo`, `epoll`, and the mutexes in the lock file.
+
+- **`file.rs`** uses `std::fs`. The errors have the same texts and numbers, because the comparison looks at them. `File::lock` of Rust is
+  `flock`, as in C++. The file stays open as long as a mapping of it can grow, but its lock ends with `close`.
+- **`file_mapper.rs`** has the type `Region`, which owns pages of memory. `replace` says "no" for a range that does not start with a page:
+  a mapping ends where the file ends, so it can only grow if that is the end of a page. The system said so before.
+- **`encrypted_file_mapping.rs`**: a file has the state of all its mappings behind one mutex, and a mapping is only a number for it. In C++
+  they have pointers to each other. A mapping gets its pages as a slice of atomic words, so the only unsafe code is where `MapBase` makes that.
+- **Encryption and hashes** come from the crates `aes`, `cbc`, `hmac`, `sha1` and `sha2` (RustCrypto, MIT or Apache 2.0). They use the
+  instructions of the processor. For 100,000 objects in 5 commits, and for 500 small commits, the times are the same as with OpenSSL, and
+  opening and searching an encrypted file is up to 15% faster.
+- `shared_ptr` and the vtables of C++ are in `realm-capi` now.

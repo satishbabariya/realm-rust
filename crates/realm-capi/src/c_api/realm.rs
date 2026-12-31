@@ -24,8 +24,8 @@ use crate::object_store::object_store::find_table;
 use crate::object_store::schema::Schema;
 use crate::object_store::shared_realm::{delete_files, Realm, RealmConfig, RealmRef, VersionId, WeakRealmRef};
 use crate::object_store::thread_safe_reference::RealmReference;
-use crate::shared_ptr::SharedPtr;
 use crate::throw::{throw, throw_foreign, Class};
+use super::shared_ptr::SharedPtr;
 
 /// `REALM_ASSERT_RELEASE(n == sizeof(SharedRealm))` lines in realm.cpp.
 const LINE_FROM_NATIVE: i64 = 109;

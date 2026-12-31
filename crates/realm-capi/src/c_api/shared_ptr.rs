@@ -1,4 +1,4 @@
-//! `std::shared_ptr<T>` for C++ code: what `_realm_get_native_ptr` gives to the user, and the control blocks of query nodes.
+//! `std::shared_ptr<T>` for C++ code: what `_realm_get_native_ptr` gives to the user.
 //! Rust code uses `Arc`.
 
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -8,7 +8,7 @@ use core::mem::offset_of;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
-use crate::abi::vtable::{address_point, class_type_info, Slot};
+use super::vtable::{address_point, class_type_info, Slot};
 
 extern "C" {
     #[link_name = "__libc_single_threaded"]

@@ -9,8 +9,8 @@
 use std::sync::Arc;
 
 use super::{invalid_encryption_key, RealmRef, MODE_AUTOMATIC, NOT_VERSIONED};
-use crate::db::open::needs_file_format_upgrade;
 use crate::error::Error;
+use crate::db::open::needs_file_format_upgrade;
 use crate::object_store::object_schema::Name;
 use crate::object_store::scheduler::Scheduler;
 use crate::object_store::schema::{Schema, SubsetMode};
