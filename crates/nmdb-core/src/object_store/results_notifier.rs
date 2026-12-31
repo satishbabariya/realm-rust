@@ -12,7 +12,7 @@ use super::change_info::TransactionChangeInfo;
 use super::collection_change_builder::CollectionChangeBuilder;
 use super::collection_notifier::{lock, NewSource, Notifier, Required, Run, Source, State};
 use super::object_changeset::ObjectChangeSet;
-use super::shared_realm::RealmRef;
+use super::shared_database::DatabaseRef;
 use crate::collection::base::CollectionPtr;
 use crate::db::txn::TransactionRef;
 use crate::error::OrThrow;
@@ -52,9 +52,9 @@ impl Query {
 // Delivery
 // ---------------------------------------------------------------------------
 
-/// The results that the worker gives to the thread of the realm.
+/// The results that the worker gives to the thread of the database.
 ///
-/// The worker changes only `handover`, and the other thread moves that to `delivered` when the realm advances to that
+/// The worker changes only `handover`, and the other thread moves that to `delivered` when the database advances to that
 /// version.
 pub(super) struct Delivery(Mutex<Results>);
 
@@ -143,18 +143,18 @@ impl Delivery {
         *handover = indices.map(|indices| (indices, transaction.version()));
     }
 
-    /// `prepare_to_deliver()`: false if nothing can be delivered. `realm` is that of the notifier, if it is in use.
-    pub(super) fn prepare_to_deliver(&self, realm: Option<&RealmRef>, is_alive: bool) -> bool {
+    /// `prepare_to_deliver()`: false if nothing can be delivered. `database` is that of the notifier, if it is in use.
+    pub(super) fn prepare_to_deliver(&self, database: Option<&DatabaseRef>, is_alive: bool) -> bool {
         match &mut *lock(&self.0) {
             Results::Nothing => true,
             Results::View(delivery) => {
                 let ViewDelivery { handover, delivered, were_used } = delivery;
-                let Some(realm) = realm else {
+                let Some(database) = database else {
                     (handover.view, delivered.view) = (None, None);
                     return false;
                 };
                 let Some(view) = handover.view.take() else {
-                    let version = realm.has_transaction().then(|| realm.read_transaction_version().version); // Throws
+                    let version = database.has_transaction().then(|| database.read_transaction_version().version); // Throws
                     let is_old = |transaction: &TransactionRef| version.is_none_or(|version| transaction.version() < version);
                     if delivered.transaction.as_ref().is_some_and(is_old) {
                         *delivered = ViewInTransaction::default();
@@ -179,7 +179,7 @@ impl Delivery {
 }
 
 impl Notifier {
-    /// `get_tableview(out)`: the view that the worker made, if it is for this version of the realm.
+    /// `get_tableview(out)`: the view that the worker made, if it is for this version of the database.
     pub(super) fn take_table_view(&self) -> Option<TableView> {
         let (delivery, transaction) = self.delivery();
         let Results::View(ViewDelivery { delivered, .. }) = &mut *lock(&delivery.0) else { return None };
@@ -193,7 +193,7 @@ impl Notifier {
         Some(result)
     }
 
-    /// `get_list_indices(out)`: the indices that the worker made, if they are for this version of the realm.
+    /// `get_list_indices(out)`: the indices that the worker made, if they are for this version of the database.
     pub(super) fn take_list_indices(&self) -> Option<Vec<usize>> {
         let (delivery, transaction) = self.delivery();
         let Results::Indices(IndexDelivery { delivered, .. }) = &mut *lock(&delivery.0) else { return None };
@@ -220,9 +220,9 @@ struct QuerySource {
     previous_objs: Vec<i64>,
 }
 
-/// `std::make_shared<ResultsNotifier>(results)`: for results with objects, whose realm is not closed.
+/// `std::make_shared<ResultsNotifier>(results)`: for results with objects, whose database is not closed.
 pub(super) fn results_notifier(
-    realm: &RealmRef,
+    database: &DatabaseRef,
     query: &Query,
     ordering: &DescriptorOrdering,
     is_in_table_order: bool,
@@ -247,7 +247,8 @@ pub(super) fn results_notifier(
         };
         NewSource { source: Box::new(source), delivery: Delivery::of_view() }
     };
-    Notifier::new(realm, create, |_| describe(), c"Creating ResultsNotifier for %1") // Throws
+    Notifier::new(database, create, |_| describe(), c"Creating ResultsNotifier for %1")
+    // Throws
 }
 
 fn class_name(table: &Table) -> Vec<u8> {
@@ -298,7 +299,7 @@ impl Source for QuerySource {
             return;
         };
         // Don't run the query if the results aren't actually going to be used
-        if !run.has_realm() || (!run.state.has_callbacks && !run.delivery.were_used()) {
+        if !run.has_database() || (!run.state.has_callbacks && !run.delivery.were_used()) {
             return;
         }
 
@@ -346,11 +347,11 @@ struct ListResultsSource {
     previous_len: usize,
 }
 
-/// `std::make_shared<ListResultsNotifier>(results)`: for results with the plain values of a collection, whose realm is not
+/// `std::make_shared<ListResultsNotifier>(results)`: for results with the plain values of a collection, whose database is not
 /// closed.
-pub(super) fn list_results_notifier(realm: &RealmRef, list: Option<CollectionPtr>) -> Arc<Notifier> {
+pub(super) fn list_results_notifier(database: &DatabaseRef, list: Option<CollectionPtr>) -> Arc<Notifier> {
     Notifier::new(
-        realm,
+        database,
         |_| {
             let source = ListResultsSource { list: list.clone(), indices: None, previous_len: 0 };
             NewSource { source: Box::new(source), delivery: Delivery::of_indices() }

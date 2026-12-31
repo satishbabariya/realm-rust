@@ -94,7 +94,8 @@ impl Dictionary {
         self.elements();
         #[allow(clippy::arc_with_non_send_sync)] // One thread at a time uses a collection.
         let keys = Arc::new(Keys(self.core_ptr().clone()));
-        Results::of_collection(self.realm(), keys, DescriptorOrdering::new()) // Throws
+        Results::of_collection(self.database(), keys, DescriptorOrdering::new())
+        // Throws
     }
 }
 
@@ -184,7 +185,7 @@ struct Versions {
     previous: Option<Previous>,
 }
 
-// SAFETY: the callback is called on the thread of the realm only. It can be dropped on any thread, as in C++: the reference
+// SAFETY: the callback is called on the thread of the database only. It can be dropped on any thread, as in C++: the reference
 // counts are atomic, and nothing else has the previous version.
 unsafe impl Send for Versions {}
 

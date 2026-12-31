@@ -10,21 +10,21 @@ use super::watch::{converting, Changes, Watch};
 use crate::error;
 use crate::error_codes::code;
 use crate::object_store::results::Results as CoreResults;
-use crate::object_store::shared_realm::RealmRef;
+use crate::object_store::shared_database::DatabaseRef;
 use crate::types::Mixed;
 
 /// The objects that a query found, for reading. The query runs when something asks for them.
 pub struct Results<'a> {
-    realm: &'a RealmRef,
+    database: &'a DatabaseRef,
     results: CoreResults,
     /// The results change when they are found, so they are for one thread.
     thread: PhantomData<*const ()>,
 }
 
 impl<'a> Results<'a> {
-    /// `results` must be of the realm.
-    pub(super) fn new(realm: &'a RealmRef, results: CoreResults) -> Self {
-        Results { realm, results, thread: PhantomData }
+    /// `results` must be of the database.
+    pub(super) fn new(database: &'a DatabaseRef, results: CoreResults) -> Self {
+        Results { database, results, thread: PhantomData }
     }
 
     pub fn len(&self) -> Result<usize> {
@@ -37,7 +37,7 @@ impl<'a> Results<'a> {
 
     /// The object at `index`. Fails if there is none.
     pub fn get(&self, index: usize) -> Result<Object<'a>> {
-        run(|| self.results.object(index)).map(|obj| Object::new(self.realm, obj))
+        run(|| self.results.object(index)).map(|obj| Object::new(self.database, obj))
     }
 
     pub fn first(&self) -> Result<Option<Object<'a>>> {
@@ -80,7 +80,7 @@ impl<'a> Results<'a> {
         aggregate: impl FnOnce(&'r CoreResults, i64) -> core::result::Result<Option<Mixed<'r>>, error::Error>,
     ) -> Result<Option<T>> {
         let column = attempt(|| {
-            let schema = self.realm.schema();
+            let schema = self.database.schema();
             let class = schema.find_table(self.results.table().table().key())?;
             let column = class.persisted_properties.iter().find(|property| *property.name == *name.as_bytes())?;
             Some(column.column_key)

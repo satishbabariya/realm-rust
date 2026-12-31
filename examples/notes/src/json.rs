@@ -54,11 +54,11 @@ pub fn note(note: &Note) -> String {
 }
 
 /// Writes all notes, with those in the trash.
-pub fn export(realm: &View, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+pub fn export(database: &View, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let mut separator = "[\n";
     for trash in [false, true] {
-        for summary in store::list(realm, &Filter { trash, ..Filter::default() })? {
-            if let Some(found) = store::note(realm, summary.id)? {
+        for summary in store::list(database, &Filter { trash, ..Filter::default() })? {
+            if let Some(found) = store::note(database, summary.id)? {
                 write!(out, "{separator}{}", note(&found))?;
                 separator = ",\n";
             }

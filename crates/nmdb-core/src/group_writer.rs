@@ -5,7 +5,7 @@
 //! (`committer`).
 //!
 //! The free-space search decides where every node of every commit lands in
-//! the file, so the `.realm` bytes depend on it directly. It keeps its
+//! the file, so the `.database` bytes depend on it directly. It keeps its
 //! candidates in a `std::multimap<size_t, size_t>` (size -> position), and the
 //! order of equal keys in that multimap decides which chunk is picked. The
 //! map, the vectors and the sort are therefore those of libstdc++ (`rb_tree`,

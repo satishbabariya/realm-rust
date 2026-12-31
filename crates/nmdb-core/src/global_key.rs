@@ -8,7 +8,7 @@
 use crate::sha_crypto::sha1;
 use crate::types::Mixed;
 
-/// `GlobalKey`: the key of an object that all copies of a realm agree on.
+/// `GlobalKey`: the key of an object that all copies of a database agree on.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct GlobalKey {
     lo: u64,

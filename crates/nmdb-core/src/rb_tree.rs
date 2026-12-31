@@ -1,8 +1,8 @@
-//! What `std::map`, `std::set` and `std::multimap` are for realm: values in order, in a vector.
+//! What `std::map`, `std::set` and `std::multimap` are for database: values in order, in a vector.
 //!
 //! The values are kept sorted, so iteration, `lower_bound` and the place of a new value equal to others (after them, as
 //! `std::multimap::emplace` puts it) are those of the C++ tree. An insertion or a removal moves the values after it,
-//! which is fast for the maps of realm: the free blocks of a file, the versions that are still read, the tables to clear
+//! which is fast for the maps of database: the free blocks of a file, the versions that are still read, the tables to clear
 //! and the keys of an index search. The order of equal values decides which free block is used, so it is part of the
 //! file format.
 

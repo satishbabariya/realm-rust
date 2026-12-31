@@ -273,7 +273,7 @@ mod tests {
     }
 
     #[test]
-    fn codes_of_the_classes_outside_of_realm() {
+    fn codes_of_the_classes_outside_of_database() {
         assert_eq!(Class::UnsupportedSchemaChange.code(), code::LogicError);
         assert_eq!(Class::StdException.code(), code::UnknownError);
         assert_eq!(Class::Unknown.code(), code::UnknownError);

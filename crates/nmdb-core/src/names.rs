@@ -7,7 +7,7 @@ use std::panic::Location;
 #[cfg(not(test))]
 use crate::to_string::OStream;
 
-/// A text that says what the program is called, or what C++ calls a realm. C++ has another text there.
+/// A text that says what the program is called, or what C++ calls a database. C++ has another text there.
 macro_rules! text {
     ($text:literal) => {
         $text

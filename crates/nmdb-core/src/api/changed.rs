@@ -1,4 +1,4 @@
-//! Waiting for a new version of a realm, from another thread or process.
+//! Waiting for a new version of a database, from another thread or process.
 
 use core::future::Future;
 use core::pin::Pin;
@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use super::error::{attempt, Result};
 use crate::object_store::scheduler::{Scheduler, Work};
-use crate::object_store::shared_realm::RealmRef;
+use crate::object_store::shared_database::DatabaseRef;
 
-/// Tells those that wait for a realm when there may be a new version. A thread of the core sets it.
+/// Tells those that wait for a database when there may be a new version. A thread of the core sets it.
 #[derive(Default)]
 pub(super) struct Signal {
     state: Mutex<State>,
@@ -41,7 +41,7 @@ impl Signal {
     }
 }
 
-/// The scheduler of a realm that is for one thread. The realm changes only when the program says so, not when there is a new version.
+/// The scheduler of a database that is for one thread. The database changes only when the program says so, not when there is a new version.
 pub(super) struct OneThread {
     thread: ThreadId,
     signal: Arc<Signal>,
@@ -54,7 +54,7 @@ impl OneThread {
 }
 
 impl Scheduler for OneThread {
-    /// The function would bring the realm to the newest version.
+    /// The function would bring the database to the newest version.
     fn invoke(&self, _: Work) {
         self.signal.set();
     }
@@ -73,24 +73,24 @@ impl Scheduler for OneThread {
     }
 }
 
-/// Waits until the realm is not at the newest version, because another thread or process wrote to the file. The realm does not change
-/// by that: call [`refresh`](super::Realm::refresh) then.
+/// Waits until the database is not at the newest version, because another thread or process wrote to the file. The database does not change
+/// by that: call [`refresh`](super::Database::refresh) then.
 ///
 /// It is a future for programs with an executor. Others call [`wait`](Self::wait).
 #[must_use = "it only waits when it is polled, or with `wait`"]
 pub struct Changed<'a> {
-    realm: &'a RealmRef,
+    database: &'a DatabaseRef,
     signal: &'a Signal,
 }
 
 impl<'a> Changed<'a> {
-    /// The signal must be the one of the realm.
-    pub(super) fn new(realm: &'a RealmRef, signal: &'a Signal) -> Self {
-        Changed { realm, signal }
+    /// The signal must be the one of the database.
+    pub(super) fn new(database: &'a DatabaseRef, signal: &'a Signal) -> Self {
+        Changed { database, signal }
     }
 
     fn is_ready(&self) -> Result<bool> {
-        attempt(|| self.realm.coordinator().can_advance(self.realm))
+        attempt(|| self.database.coordinator().can_advance(self.database))
     }
 
     /// Blocks the thread until there is a newer version, but not longer than `limit`. True if there is one.

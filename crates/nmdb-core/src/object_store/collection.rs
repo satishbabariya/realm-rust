@@ -15,7 +15,7 @@ use super::deep_change_checker::KeyPathArray;
 use super::list_notifier::list_notifier;
 use super::object_schema::PropertyType;
 use super::results::Results;
-use super::shared_realm::RealmRef;
+use super::shared_database::DatabaseRef;
 use crate::collection::base::{CollectionBase, CollectionPtr, CollectionType};
 use crate::sort_descriptor::DescriptorOrdering;
 use crate::db::p_bytes;
@@ -64,7 +64,7 @@ impl Kind {
     }
 }
 
-/// `object_store::Collection`: an accessor for a list, a set or a dictionary of a `Realm`.
+/// `object_store::Collection`: an accessor for a list, a set or a dictionary of a `Database`.
 ///
 /// The fields are dropped in this order. The notifier is first, because it uses the others.
 pub(crate) struct Collection {
@@ -72,7 +72,7 @@ pub(crate) struct Collection {
     /// `None` if there was no object to make it for.
     core: Option<CollectionPtr>,
     /// `None` only if `core` is, too.
-    realm: Option<RealmRef>,
+    database: Option<DatabaseRef>,
     /// The `PropertyType`, without the bits for the kind of collection.
     element_type: u16,
     /// Whether the elements are embedded objects.
@@ -128,12 +128,7 @@ accessor!(
 /// The copy uses the same collection, but it has no notifier.
 impl Clone for Collection {
     fn clone(&self) -> Self {
-        Collection {
-            notifier: None,
-            core: self.core.clone(),
-            realm: self.realm.clone(),
-            ..*self
-        }
+        Collection { notifier: None, core: self.core.clone(), database: self.database.clone(), ..*self }
     }
 }
 
@@ -143,14 +138,7 @@ impl Clone for Collection {
 
 impl Collection {
     const fn empty(kind: Kind) -> Self {
-        Collection {
-            notifier: None,
-            core: None,
-            realm: None,
-            element_type: 0,
-            embedded: false,
-            kind,
-        }
+        Collection { notifier: None, core: None, database: None, element_type: 0, embedded: false, kind }
     }
 
     /// An accessor for a collection whose object does not exist any more.
@@ -158,11 +146,11 @@ impl Collection {
         T::from_collection(Self::empty(T::KIND))
     }
 
-    /// `Collection(realm, collection)`
+    /// `Collection(database, collection)`
     ///
-    /// `core` must be a collection of `realm`.
-    pub(crate) fn new<T: Accessor>(realm: RealmRef, core: CollectionPtr) -> T {
-        let mut collection = Collection { core: Some(core), realm: Some(realm), ..Self::empty(T::KIND) };
+    /// `core` must be a collection of `database`.
+    pub(crate) fn new<T: Accessor>(database: DatabaseRef, core: CollectionPtr) -> T {
+        let mut collection = Collection { core: Some(core), database: Some(database), ..Self::empty(T::KIND) };
         collection.element_type = PropertyType::of_column(collection.core().col_key()).0 & PROPERTY_TYPE_NOT_COLLECTION;
         if collection.is_object() {
             let target = collection.target_table(); // Throws
@@ -171,19 +159,19 @@ impl Collection {
         T::from_collection(collection)
     }
 
-    /// `Collection(realm, obj, col)`
+    /// `Collection(database, obj, col)`
     ///
-    /// `obj` must be an object of `realm`.
-    pub(crate) fn of_object<T: Accessor>(realm: &RealmRef, obj: &Obj, col: i64) -> T {
-        Self::new(realm.clone(), obj.collection(col)) // Throws
+    /// `obj` must be an object of `database`.
+    pub(crate) fn of_object<T: Accessor>(database: &DatabaseRef, obj: &Obj, col: i64) -> T {
+        Self::new(database.clone(), obj.collection(col)) // Throws
     }
 
-    /// `freeze(frozen_realm)`: the same collection in another realm, or a detached one if the object
+    /// `freeze(frozen_database)`: the same collection in another database, or a detached one if the object
     /// is not there.
-    pub(crate) fn freeze<T: Accessor>(this: &T, realm: &RealmRef) -> T {
-        let transaction = realm.transaction(); // Throws
+    pub(crate) fn freeze<T: Accessor>(this: &T, database: &DatabaseRef) -> T {
+        let transaction = database.transaction(); // Throws
         match import_collection(transaction.group(), this.core()) {
-            Some(copy) => Self::new(realm.clone(), copy), // Throws
+            Some(copy) => Self::new(database.clone(), copy), // Throws
             None => Self::detached(),
         }
     }
@@ -214,9 +202,9 @@ impl Collection {
         self.kind
     }
 
-    /// The realm. The accessor must have had an object.
-    pub(crate) fn realm(&self) -> &RealmRef {
-        self.realm.as_ref().unwrap_or_else(|| self.throw_not_attached())
+    /// The database. The accessor must have had an object.
+    pub(crate) fn database(&self) -> &DatabaseRef {
+        self.database.as_ref().unwrap_or_else(|| self.throw_not_attached())
     }
 
     pub(crate) fn is_embedded(&self) -> bool {
@@ -234,11 +222,11 @@ impl Collection {
         core.obj().target_table(core.col_key()) // Throws
     }
 
-    /// `is_valid()`: whether the object still exists, and the realm has a transaction.
+    /// `is_valid()`: whether the object still exists, and the database has a transaction.
     pub(crate) fn is_valid(&self) -> bool {
-        let Some(realm) = &self.realm else { return false };
-        realm.verify_thread(); // Throws
-        realm.has_transaction() && self.core().is_attached()
+        let Some(database) = &self.database else { return false };
+        database.verify_thread(); // Throws
+        database.has_transaction() && self.core().is_attached()
     }
 
     pub(crate) fn verify_attached(&self) {
@@ -249,7 +237,7 @@ impl Collection {
 
     pub(super) fn verify_in_transaction(&self) {
         self.verify_attached();
-        if !self.realm().is_in_transaction() {
+        if !self.database().is_in_transaction() {
             throw_format(
                 Class::WrongTransactionState,
                 code::WrongTransactionState,
@@ -270,7 +258,7 @@ impl Collection {
     }
 
     pub(crate) fn is_frozen(&self) -> bool {
-        self.realm.as_ref().is_some_and(|realm| realm.is_frozen())
+        self.database.as_ref().is_some_and(|database| database.is_frozen())
     }
 
     /// `get_parent_object_key()`
@@ -297,10 +285,11 @@ impl Collection {
         self.core().len()
     }
 
-    /// Whether both are of the same kind, for the same property of the same object of the same realm.
+    /// Whether both are of the same kind, for the same property of the same object of the same database.
     pub(crate) fn is_same_as(&self, other: &Self) -> bool {
         self.kind == other.kind
-            && self.realm.as_deref().map(|realm| &raw const *realm) == other.realm.as_deref().map(|realm| &raw const *realm)
+            && self.database.as_deref().map(|database| &raw const *database)
+                == other.database.as_deref().map(|database| &raw const *database)
             && self.parent_table_key() == other.parent_table_key()
             && self.parent_column_key() == other.parent_column_key()
             && self.parent_object_key() == other.parent_object_key()
@@ -327,21 +316,25 @@ impl Collection {
 
     /// `get_list(element)` or `get_dictionary(element)`, for the kind of `T`.
     pub(crate) fn nested<T: Accessor>(&self, element: &PathElement) -> T {
-        // SAFETY: the collection is one of this realm.
-        unsafe { Self::nested_in(self.realm(), self.core(), element) } // Throws
+        // SAFETY: the collection is one of this database.
+        unsafe { Self::nested_in(self.database(), self.core(), element) } // Throws
     }
 
     /// The nested collection at this element of `parent`.
     ///
     /// # Safety
-    /// `parent` must be a collection of `realm`.
-    pub(super) unsafe fn nested_in<T: Accessor>(realm: &RealmRef, parent: &dyn CollectionBase, element: &PathElement) -> T {
+    /// `parent` must be a collection of `database`.
+    pub(super) unsafe fn nested_in<T: Accessor>(
+        database: &DatabaseRef,
+        parent: &dyn CollectionBase,
+        element: &PathElement,
+    ) -> T {
         let core = match T::KIND {
             Kind::Dictionary => parent.dictionary_at(element), // Throws
             Kind::List => parent.list_at(element),             // Throws
             Kind::Set => unreachable!("a set is never an element"),
         };
-        Self::new(realm.clone(), core) // Throws
+        Self::new(database.clone(), core) // Throws
     }
 }
 
@@ -353,7 +346,8 @@ impl Collection {
     /// `as_results()`
     pub(crate) fn as_results(&self) -> Results {
         self.verify_attached();
-        Results::of_collection(self.realm(), self.core_ptr().clone(), DescriptorOrdering::new()) // Throws
+        Results::of_collection(self.database(), self.core_ptr().clone(), DescriptorOrdering::new())
+        // Throws
     }
 
     /// `add_notification_callback(callback, key_paths)`
@@ -363,13 +357,13 @@ impl Collection {
         key_paths: Option<KeyPathArray>,
     ) -> Result<NotificationToken, Error> {
         self.verify_attached();
-        self.realm().check_notifications_available()?;
+        self.database().check_notifications_available()?;
         // Without callbacks the notifier can have missed changes, so there must be a new one.
         let old = self.notifier.take().filter(|handle| handle.notifier().has_callbacks());
         let handle = old.unwrap_or_else(|| {
-            let realm = self.realm();
-            let notifier = list_notifier(realm, self.core(), self.is_object()); // Throws
-            realm.coordinator().register_notifier(notifier.clone()); // Throws
+            let database = self.database();
+            let notifier = list_notifier(database, self.core(), self.is_object()); // Throws
+            database.coordinator().register_notifier(notifier.clone()); // Throws
             NotifierHandle::new(notifier)
         });
         Ok(self.notifier.insert(handle).notifier().add_callback(callback, key_paths))

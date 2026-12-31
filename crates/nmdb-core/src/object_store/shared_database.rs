@@ -1,4 +1,4 @@
-//! `object-store/shared_realm.cpp`: a [`Realm`] is a file as one thread sees it, in the version of its transaction.
+//! `object-store/shared_realm.cpp`: a [`Database`] is a file as one thread sees it, in the version of its transaction.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -9,7 +9,7 @@ mod key_path;
 mod schema;
 mod writes;
 
-pub(crate) use config::{InitializationFunction, MigrationFunction, RealmConfig};
+pub(crate) use config::{InitializationFunction, MigrationFunction, DatabaseConfig};
 pub(crate) use key_path::create_key_path_array;
 pub(crate) use writes::{delete_files, invalid_encryption_key};
 
@@ -29,7 +29,7 @@ use crate::object_store::schema::{Schema, SubsetMode};
 use crate::shared_cell::SharedCell;
 use crate::throw::{throw, throw_format, Class};
 use crate::transaction::{get_commit_size, prepare_for_close, Stage};
-use coordinator::RealmCoordinator;
+use coordinator::Coordinator;
 use writes::AsyncQueues;
 
 /// `SchemaMode`
@@ -46,47 +46,47 @@ const MODE_MANUAL: u8 = 7;
 const NOT_VERSIONED: u64 = u64::MAX;
 
 // ---------------------------------------------------------------------------
-// References to a realm
+// References to a database
 // ---------------------------------------------------------------------------
 
-/// `SharedRealm`
+/// `SharedDatabase`
 #[derive(Clone)]
-pub(crate) struct RealmRef(Arc<Realm>);
+pub(crate) struct DatabaseRef(Arc<Database>);
 
-impl RealmRef {
-    pub(crate) fn downgrade(&self) -> WeakRealmRef {
-        WeakRealmRef(Arc::downgrade(&self.0))
+impl DatabaseRef {
+    pub(crate) fn downgrade(&self) -> WeakDatabaseRef {
+        WeakDatabaseRef(Arc::downgrade(&self.0))
     }
 }
 
-impl Deref for RealmRef {
-    type Target = Realm;
-    fn deref(&self) -> &Realm {
+impl Deref for DatabaseRef {
+    type Target = Database;
+    fn deref(&self) -> &Database {
         &self.0
     }
 }
 
-/// A weak reference to a [`Realm`].
+/// A weak reference to a [`Database`].
 #[derive(Clone)]
-pub(crate) struct WeakRealmRef(Weak<Realm>);
+pub(crate) struct WeakDatabaseRef(Weak<Database>);
 
-impl WeakRealmRef {
-    pub(crate) fn upgrade(&self) -> Option<RealmRef> {
-        self.0.upgrade().map(RealmRef)
+impl WeakDatabaseRef {
+    pub(crate) fn upgrade(&self) -> Option<DatabaseRef> {
+        self.0.upgrade().map(DatabaseRef)
     }
 
     fn is_expired(&self) -> bool {
         self.0.strong_count() == 0
     }
 
-    /// True if this is a pointer to `realm`, even if that is being dropped.
-    fn is_for(&self, realm: &Realm) -> bool {
-        core::ptr::eq(self.0.as_ptr(), realm)
+    /// True if this is a pointer to `database`, even if that is being dropped.
+    fn is_for(&self, database: &Database) -> bool {
+        core::ptr::eq(self.0.as_ptr(), database)
     }
 }
 
 // ---------------------------------------------------------------------------
-// Realm
+// Database
 // ---------------------------------------------------------------------------
 
 /// An optional value in a [`SharedCell`], with a flag that says without the lock whether there is one. The checks that
@@ -127,12 +127,12 @@ impl<T: Clone> OptionCell<T> {
 
 /// `realm::Realm`
 ///
-/// Only its own thread uses it. Realms that are frozen are an exception: all threads can read them at the same time, which
+/// Only its own thread uses it. Databases that are frozen are an exception: all threads can read them at the same time, which
 /// is why what they read is in [`SharedCell`]s.
 ///
-/// The user can drop the last reference to a realm in a callback, so what calls the user has a reference of its own. The
+/// The user can drop the last reference to a database in a callback, so what calls the user has a reference of its own. The
 /// fields are in the order in which C++ drops them.
-pub(crate) struct Realm {
+pub(crate) struct Database {
     binding_context: RefCell<Option<Rc<BindingContext>>>,
     queues: AsyncQueues,
     /// The schema in the file, if it has changed, until the coordinator knows it.
@@ -140,14 +140,14 @@ pub(crate) struct Realm {
     schema: SharedCell<Arc<Schema>>,
     transaction: OptionCell<TransactionRef>,
     scheduler: SharedCell<Option<Arc<dyn Scheduler>>>,
-    config: SharedCell<RealmConfig>,
+    config: SharedCell<DatabaseConfig>,
     /// `config.schema_mode` and `config.automatic_change_notifications`, which the checks of each read use: these
     /// need no lock.
     mode: AtomicU8,
     automatic_notifications: AtomicBool,
-    /// `None` when the realm is closed.
-    coordinator: OptionCell<Arc<RealmCoordinator>>,
-    this: OnceCell<WeakRealmRef>,
+    /// `None` when the database is closed.
+    coordinator: OptionCell<Arc<Coordinator>>,
+    this: OnceCell<WeakDatabaseRef>,
 
     frozen_version: Option<VersionId>,
     auto_refresh: Cell<bool>,
@@ -181,18 +181,18 @@ fn throw_wrong_transaction_state(message: &[u8]) -> ! {
     throw(Class::WrongTransactionState, code::WrongTransactionState, message)
 }
 
-impl Realm {
-    /// `make_shared_realm(config, version, coordinator)`
-    fn make_shared(config: RealmConfig, version: Option<VersionId>, coordinator: Arc<RealmCoordinator>) -> RealmRef {
-        #[allow(clippy::arc_with_non_send_sync)] // Only frozen realms are for more than one thread.
-        let realm = RealmRef(Arc::new(Realm::new(config, version, coordinator))); // Throws
-        let _ = realm.this.set(realm.downgrade());
-        realm
+impl Database {
+    /// `make_shared_database(config, version, coordinator)`
+    fn make_shared(config: DatabaseConfig, version: Option<VersionId>, coordinator: Arc<Coordinator>) -> DatabaseRef {
+        #[allow(clippy::arc_with_non_send_sync)] // Only frozen databases are for more than one thread.
+        let database = DatabaseRef(Arc::new(Database::new(config, version, coordinator))); // Throws
+        let _ = database.this.set(database.downgrade());
+        database
     }
 
-    /// `Realm(config, version, coordinator)`
-    fn new(config: RealmConfig, frozen_version: Option<VersionId>, coordinator: Arc<RealmCoordinator>) -> Realm {
-        let realm = Realm {
+    /// `Database(config, version, coordinator)`
+    fn new(config: DatabaseConfig, frozen_version: Option<VersionId>, coordinator: Arc<Coordinator>) -> Database {
+        let database = Database {
             binding_context: RefCell::default(),
             queues: AsyncQueues::default(),
             new_schema: RefCell::default(),
@@ -213,42 +213,42 @@ impl Realm {
         };
         if frozen_version.is_none() {
             if let Some(cached) = coordinator.cached_schema() {
-                realm.schema.set(Arc::new(cached.schema));
-                realm.schema_version.set(cached.version);
-                realm.schema_transaction_version.set(cached.transaction_version);
+                database.schema.set(Arc::new(cached.schema));
+                database.schema_version.set(cached.version);
+                database.schema_transaction_version.set(cached.transaction_version);
             } else {
-                realm.transaction.set(Some(coordinator.begin_read(VersionId::LATEST, false))); // Throws
-                realm.read_schema_from_group_if_needed().or_throw();
-                let transaction_version = realm.schema_transaction_version.get();
-                coordinator.cache_schema(&realm.schema(), realm.schema_version(), transaction_version);
-                realm.transaction.set(None);
+                database.transaction.set(Some(coordinator.begin_read(VersionId::LATEST, false))); // Throws
+                database.read_schema_from_group_if_needed().or_throw();
+                let transaction_version = database.schema_transaction_version.get();
+                coordinator.cache_schema(&database.schema(), database.schema_version(), transaction_version);
+                database.transaction.set(None);
             }
         }
-        realm.coordinator.set(Some(coordinator));
-        realm
+        database.coordinator.set(Some(coordinator));
+        database
     }
 
     /// `shared_from_this()`
-    fn to_ref(&self) -> RealmRef {
-        self.this.get().and_then(WeakRealmRef::upgrade).expect("the database is in use")
+    fn to_ref(&self) -> DatabaseRef {
+        self.this.get().and_then(WeakDatabaseRef::upgrade).expect("the database is in use")
     }
 
-    /// `get_shared_realm(config)`
-    pub(crate) fn open(config: RealmConfig) -> Result<RealmRef, Error> {
-        RealmCoordinator::for_path(&config.path).get_realm(config, None)
+    /// `get_shared_database(config)`
+    pub(crate) fn open(config: DatabaseConfig) -> Result<DatabaseRef, Error> {
+        Coordinator::for_path(&config.path).get_database(config, None)
     }
 
-    /// `get_shared_realm(ThreadSafeReference, scheduler)`: a realm that another thread gave to this one.
-    pub(crate) fn bind_to_thread(realm: RealmRef, scheduler: Option<Arc<dyn Scheduler>>) -> Result<RealmRef, Error> {
+    /// `get_shared_database(ThreadSafeReference, scheduler)`: a database that another thread gave to this one.
+    pub(crate) fn bind_to_thread(database: DatabaseRef, scheduler: Option<Arc<dyn Scheduler>>) -> Result<DatabaseRef, Error> {
         let scheduler = scheduler.unwrap_or_else(make_default);
-        let config = realm.config.get();
-        let coordinator = RealmCoordinator::for_path(&config.path);
-        if let Some(cached) = coordinator.cached_realm(&config, &scheduler)? {
+        let config = database.config.get();
+        let coordinator = Coordinator::for_path(&config.path);
+        if let Some(cached) = coordinator.cached_database(&config, &scheduler)? {
             return Ok(cached);
         }
-        realm.scheduler.set(Some(scheduler));
-        coordinator.bind_to_context(&realm);
-        Ok(realm)
+        database.scheduler.set(Some(scheduler));
+        coordinator.bind_to_context(&database);
+        Ok(database)
     }
 
     // --- The settings ---
@@ -277,24 +277,24 @@ impl Realm {
         self.schema_version.get()
     }
 
-    /// The callbacks of the realm, if it ever had any.
+    /// The callbacks of the database, if it ever had any.
     pub(crate) fn binding_context(&self) -> Option<Rc<BindingContext>> {
         self.binding_context.borrow().clone()
     }
 
-    /// The callbacks of the realm, to add one.
+    /// The callbacks of the database, to add one.
     pub(crate) fn binding_context_or_new(&self) -> Rc<BindingContext> {
         self.binding_context.borrow_mut().get_or_insert_default().clone()
     }
 
-    /// The coordinator. The realm must be open.
-    pub(crate) fn coordinator(&self) -> Arc<RealmCoordinator> {
+    /// The coordinator. The database must be open.
+    pub(crate) fn coordinator(&self) -> Arc<Coordinator> {
         self.coordinator.get().expect("the database is open")
     }
 
     // --- The transaction ---
 
-    /// `transaction()`, which begins to read if there is none. Throws if the realm is closed.
+    /// `transaction()`, which begins to read if there is none. Throws if the database is closed.
     pub(crate) fn transaction(&self) -> TransactionRef {
         self.verify_open(); // Throws
         if let Some(transaction) = self.current_transaction() {
@@ -314,7 +314,7 @@ impl Realm {
         self.transaction.is_some()
     }
 
-    /// `duplicate()`: another transaction with the version of this realm, which must have one.
+    /// `duplicate()`: another transaction with the version of this database, which must have one.
     pub(crate) fn duplicate_transaction(&self) -> TransactionRef {
         let version = self.read_transaction_version(); // Throws
         self.coordinator().begin_read(version, self.is_frozen()) // Throws
@@ -357,11 +357,11 @@ impl Realm {
 
     pub(crate) fn verify_open(&self) {
         if self.is_closed() {
-            throw(Class::LogicError, code::ClosedRealm, text!("Cannot access a database that has been closed.").as_bytes());
+            throw(Class::LogicError, code::ClosedDatabase, text!("Cannot access a database that has been closed.").as_bytes());
         }
     }
 
-    /// `verify_notifications_available(true)`: fails if a notifier cannot find changes for this realm.
+    /// `verify_notifications_available(true)`: fails if a notifier cannot find changes for this database.
     pub(crate) fn check_notifications_available(&self) -> Result<(), Error> {
         let message: &[u8] = if self.is_frozen() {
             b"Notifications are not available on frozen collections since they do not change."
@@ -406,14 +406,14 @@ impl Realm {
 
     // --- Versions ---
 
-    /// `read_transaction_version()`. The realm must have a transaction, or be closed.
+    /// `read_transaction_version()`. The database must have a transaction, or be closed.
     pub(crate) fn read_transaction_version(&self) -> VersionId {
         self.verify_thread(); // Throws
         self.verify_open(); // Throws
         self.current_transaction().expect("the database has a transaction").version_id()
     }
 
-    /// `current_transaction_version()`: the version that the realm reads, if there is one.
+    /// `current_transaction_version()`: the version that the database reads, if there is one.
     pub(crate) fn current_transaction_version(&self) -> Option<VersionId> {
         self.current_transaction().map(|transaction| transaction.version_id()).or(self.frozen_version)
     }
@@ -430,12 +430,12 @@ impl Realm {
 
     // --- Freezing, compaction and closing ---
 
-    pub(crate) fn freeze(&self) -> Result<RealmRef, Error> {
+    pub(crate) fn freeze(&self) -> Result<DatabaseRef, Error> {
         self.transaction(); // Throws. Freezing requires a read transaction
-        self.coordinator().freeze_realm(self)
+        self.coordinator().freeze_database(self)
     }
 
-    /// `compact()`: false if other realms prevent it.
+    /// `compact()`: false if other databases prevent it.
     pub(crate) fn compact(&self) -> Result<bool, Error> {
         self.verify_thread(); // Throws
         self.verify_open(); // Throws
@@ -454,22 +454,22 @@ impl Realm {
             return;
         }
         if let Some(coordinator) = self.coordinator.get() {
-            coordinator.unregister_realm(self);
+            coordinator.unregister_database(self);
         }
         self.do_invalidate(); // Throws
-        // The destructors of the callbacks call the user, so the realm must not have them any more then.
+        // The destructors of the callbacks call the user, so the database must not have them any more then.
         let context = self.binding_context.take();
         drop(context);
         self.coordinator.set(None);
         self.scheduler.set(None);
-        let config = RealmConfig::default();
+        let config = DatabaseConfig::default();
         self.mode.store(config.schema_mode, Ordering::Relaxed);
         self.automatic_notifications.store(config.automatic_change_notifications, Ordering::Relaxed);
         self.config.set(config);
     }
 }
 
-impl Drop for Realm {
+impl Drop for Database {
     fn drop(&mut self) {
         noexcept(|| {
             if let Some(transaction) = self.current_transaction() {
@@ -479,7 +479,7 @@ impl Drop for Realm {
                 self.call_completion_callbacks();
             }
             if let Some(coordinator) = self.coordinator.get() {
-                coordinator.unregister_realm(self);
+                coordinator.unregister_database(self);
             }
         });
     }

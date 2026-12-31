@@ -1,5 +1,5 @@
 //! Port of `realm/util/file_mapper.cpp`: the mmap/munmap/msync wrappers the
-//! allocator maps the realm file through, plus the encryption hand-offs.
+//! allocator maps the database file through, plus the encryption hand-offs.
 //!
 //! Every trace maps, remaps and syncs its file through these, so the success
 //! paths are on the gate. The error paths throw the same exception types with

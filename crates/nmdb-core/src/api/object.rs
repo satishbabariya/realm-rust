@@ -11,8 +11,8 @@ use crate::error_codes::code;
 use crate::obj::Obj;
 use crate::object_store::object::Object as CoreObject;
 use crate::object_store::object_schema::{Property, PropertyType};
+use crate::object_store::shared_database::DatabaseRef;
 use crate::object_store::values::check_value_assignable_in;
-use crate::object_store::shared_realm::RealmRef;
 use crate::types::Mixed;
 
 /// What finds an object again, also after a write. It is no promise that the object still exists.
@@ -22,17 +22,17 @@ pub struct ObjectKey {
     pub(super) key: i64,
 }
 
-/// An object, for reading. It borrows the realm.
+/// An object, for reading. It borrows the database.
 #[derive(Clone)]
 pub struct Object<'a> {
-    pub(super) realm: &'a RealmRef,
+    pub(super) database: &'a DatabaseRef,
     obj: Obj,
 }
 
 impl<'a> Object<'a> {
-    /// `obj` must be an object of the realm.
-    pub(super) fn new(realm: &'a RealmRef, obj: Obj) -> Self {
-        Object { realm, obj }
+    /// `obj` must be an object of the database.
+    pub(super) fn new(database: &'a DatabaseRef, obj: Obj) -> Self {
+        Object { database, obj }
     }
 
     pub fn key(&self) -> ObjectKey {
@@ -42,7 +42,7 @@ impl<'a> Object<'a> {
     /// Runs `read` with the property of the class with this name.
     pub(super) fn with_property<T>(&self, name: &str, read: impl FnOnce(&Property) -> Result<T>) -> Result<T> {
         attempt(|| {
-            let schema = self.realm.schema();
+            let schema = self.database.schema();
             let class = schema.find_table(self.obj.table().key())?;
             class.persisted_properties.iter().find(|property| *property.name == *name.as_bytes()).map(read) // Throws
         })?
@@ -54,8 +54,8 @@ impl<'a> Object<'a> {
         let (value, class) = self.with_property(name, |property| {
             check_no_collection(property)?;
             let value = self.obj.value(property.column_key); // Throws
-            // SAFETY: the data is in the file or in the memory of the realm. It stays there as long as the realm is borrowed,
-            // because only what has the realm alone writes to it or goes to another version.
+                                                             // SAFETY: the data is in the file or in the memory of the database. It stays there as long as the database is borrowed,
+            // because only what has the database alone writes to it or goes to another version.
             Ok((unsafe { value.outliving() }, self.target(property, &value))) // Throws
         })?;
         convert(Value::from_mixed(value, class)?)
@@ -74,29 +74,32 @@ impl<'a> Object<'a> {
         self.with_property(name, |property| {
             check_no_collection(property)?;
             let linked = self.obj.linked(property.column_key); // Throws
-            Ok(linked.truthy().then(|| Object::new(self.realm, linked)))
+            Ok(linked.truthy().then(|| Object::new(self.database, linked)))
         })
     }
 
     /// The list of a property. That can be a property of any type whose value is a list now.
     pub fn list(&self, name: &str) -> Result<List<'a>> {
-        self.with_property(name, |property| List::new(self.realm, &self.obj, property)) // Throws
+        self.with_property(name, |property| List::new(self.database, &self.obj, property))
+        // Throws
     }
 
     pub fn set_of(&self, name: &str) -> Result<Set<'a>> {
-        self.with_property(name, |property| Set::new(self.realm, &self.obj, property)) // Throws
+        self.with_property(name, |property| Set::new(self.database, &self.obj, property))
+        // Throws
     }
 
     /// The dictionary of a property. That can be a property of any type whose value is a dictionary now.
     pub fn dictionary(&self, name: &str) -> Result<Dictionary<'a>> {
-        self.with_property(name, |property| Dictionary::new(self.realm, &self.obj, property)) // Throws
+        self.with_property(name, |property| Dictionary::new(self.database, &self.obj, property))
+        // Throws
     }
 
     /// Finds which properties of the object change. A change in an object that a link leads to counts as one of that property, up
     /// to four links away.
     pub fn watch(&self) -> Result<Watch<ObjectChanges>> {
         let (object, names) = attempt(|| {
-            let object = CoreObject::new(self.realm, self.obj.clone()); // Throws
+            let object = CoreObject::new(self.database, self.obj.clone()); // Throws
             let names: Vec<_> = object.with_schema(|class| {
                 let properties = class.into_iter().flat_map(|class| class.persisted_properties.iter());
                 properties.map(|property| (property.column_key, String::from_utf8_lossy(&property.name).into_owned())).collect()
@@ -164,7 +167,7 @@ impl<'a> ObjectMut<'a> {
             check_no_collection(property)?;
             check_not_primary(property)?;
             let table = object.obj.table(); // Throws
-            check_value_assignable_in(object.realm, table, property.column_key, &value).map_err(Error::of)?;
+            check_value_assignable_in(object.database, table, property.column_key, &value).map_err(Error::of)?;
             object.obj.set_value(property.column_key, value, false).map_err(Error::of)?;
             Ok(())
         })?;
@@ -182,7 +185,7 @@ impl<'a> ObjectMut<'a> {
             }
             object.obj.create_and_set_linked(property.column_key, false).map_err(Error::of)
         })?;
-        Ok(ObjectMut::new(Object::new(object.realm, embedded)))
+        Ok(ObjectMut::new(Object::new(object.database, embedded)))
     }
 
     /// Adds to an integer.

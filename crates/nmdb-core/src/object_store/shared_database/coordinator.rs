@@ -1,4 +1,4 @@
-//! `object-store/impl/realm_coordinator.cpp`: a [`RealmCoordinator`] has what all realms of a file share, which are the
+//! `object-store/impl/realm_coordinator.cpp`: a [`Coordinator`] has what all databases of a file share, which are the
 //! database, the settings, the schema and the notifiers.
 
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -21,16 +21,16 @@ use crate::throw::format;
 use crate::transaction::commit;
 use notify::Notifiers;
 
-const REALM_COORDINATOR_CPP: &str = cpp_file!("/object-store/impl/realm_coordinator.cpp");
+const COORDINATOR_CPP: &str = cpp_file!("/object-store/impl/realm_coordinator.cpp");
 
 // ---------------------------------------------------------------------------
-// RealmCoordinator
+// Coordinator
 // ---------------------------------------------------------------------------
 
-/// `RealmCoordinator`
+/// `Coordinator`
 ///
-/// The threads of all realms of the file use it, and the thread that waits for new versions uses [`Shared`].
-pub(crate) struct RealmCoordinator {
+/// The threads of all databases of the file use it, and the thread that waits for new versions uses [`Shared`].
+pub(crate) struct Coordinator {
     shared: Arc<Shared>,
     /// Tells all processes, this one too, that there is a new version. There is none if there are no notifications.
     helper: OnceLock<Arc<ExternalCommitHelper>>,
@@ -42,35 +42,35 @@ pub(crate) struct RealmCoordinator {
 struct Shared {
     notifiers: Notifiers,
     state: Mutex<State>,
-    /// `None` until the first realm is opened.
+    /// `None` until the first database is opened.
     db: SharedCell<Option<DbRef>>,
 }
 
-// SAFETY: other threads only use what they can. A realm of another thread is only used through its weak pointer, whose
+// SAFETY: other threads only use what they can. A database of another thread is only used through its weak pointer, whose
 // counts are atomic, and its thread drops it. `Scheduler` and `DB` are for all threads. The functions in the settings can
-// be called on all threads, and what notifiers have for the thread of their realm is only used there.
+// be called on all threads, and what notifiers have for the thread of their database is only used there.
 unsafe impl Send for Shared {}
 // SAFETY: as above.
 unsafe impl Sync for Shared {}
 
 #[derive(Default)]
 struct State {
-    realms: Vec<RegisteredRealm>,
-    /// Those of the first realm.
-    config: RealmConfig,
+    databases: Vec<RegisteredDatabase>,
+    /// Those of the first database.
+    config: DatabaseConfig,
 }
 
-/// `WeakRealmNotifier`: a realm that is open.
-struct RegisteredRealm {
-    realm: WeakRealmRef,
-    /// Whether others that open the file on the same thread can get this realm.
+/// `WeakDatabaseNotifier`: a database that is open.
+struct RegisteredDatabase {
+    database: WeakDatabaseRef,
+    /// Whether others that open the file on the same thread can get this database.
     cache: bool,
     scheduler: Option<Arc<dyn Scheduler>>,
 }
 
-impl RegisteredRealm {
-    fn new(realm: &RealmRef, cache: bool) -> Self {
-        RegisteredRealm { realm: realm.downgrade(), cache, scheduler: realm.scheduler.get() }
+impl RegisteredDatabase {
+    fn new(database: &DatabaseRef, cache: bool) -> Self {
+        RegisteredDatabase { database: database.downgrade(), cache, scheduler: database.scheduler.get() }
     }
 
     /// `is_cached_for_scheduler(scheduler)`
@@ -78,13 +78,13 @@ impl RegisteredRealm {
         self.cache && self.scheduler.as_ref().is_some_and(|own| own.is_same_as(scheduler)) // Throws
     }
 
-    /// `notify()`: has the realm look for the new version, on its thread.
+    /// `notify()`: has the database look for the new version, on its thread.
     fn notify(&self) {
         if let Some(scheduler) = &self.scheduler {
-            let realm = self.realm.clone();
+            let database = self.database.clone();
             scheduler.invoke(Box::new(move || {
-                if let Some(realm) = realm.upgrade() {
-                    realm.notify() // Throws
+                if let Some(database) = database.upgrade() {
+                    database.notify() // Throws
                 }
             })); // Throws
         }
@@ -99,7 +99,7 @@ struct SchemaCache {
     transaction_versions: (u64, u64),
 }
 
-/// What the realms of a file know about its schema.
+/// What the databases of a file know about its schema.
 pub(super) struct CachedSchema {
     pub(super) schema: Schema,
     pub(super) version: u64,
@@ -108,14 +108,14 @@ pub(super) struct CachedSchema {
 }
 
 /// `s_coordinators_per_path`
-static COORDINATORS: Mutex<BTreeMap<Vec<u8>, Weak<RealmCoordinator>>> = Mutex::new(BTreeMap::new());
+static COORDINATORS: Mutex<BTreeMap<Vec<u8>, Weak<Coordinator>>> = Mutex::new(BTreeMap::new());
 
-fn mismatched_config(fmt: &core::ffi::CStr, config: &RealmConfig) -> Error {
+fn mismatched_config(fmt: &core::ffi::CStr, config: &DatabaseConfig) -> Error {
     Error::new(Class::LogicError, code::MismatchedConfig, format(fmt, &[p_bytes(&config.path)]))
 }
 
-/// An error if no realm can have these settings.
-fn check_config(config: &RealmConfig) -> Result<(), Error> {
+/// An error if no database can have these settings.
+fn check_config(config: &DatabaseConfig) -> Result<(), Error> {
     let refuse_if = |is_wrong: bool, message: &[u8]| match is_wrong {
         true => Err(Error::new(Class::InvalidArgument, code::IllegalCombination, message)),
         false => Ok(()),
@@ -137,25 +137,25 @@ fn check_config(config: &RealmConfig) -> Result<(), Error> {
     refuse_if(config.in_memory && key.is_some(), text!("Encryption is not supported for in-memory databases").as_bytes())
 }
 
-/// The realm that was found for these settings, unless nothing has read its schema yet. An error if its schema is another
+/// The database that was found for these settings, unless nothing has read its schema yet. An error if its schema is another
 /// one.
-fn check_cached_realm(realm: &Option<RealmRef>, config: &RealmConfig) -> Result<Option<RealmRef>, Error> {
-    let Some(realm) = realm.as_ref().filter(|realm| realm.schema_version() != NOT_VERSIONED) else { return Ok(None) };
-    if config.schema.as_ref().is_some_and(|schema| *schema != *realm.schema()) {
+fn check_cached_database(database: &Option<DatabaseRef>, config: &DatabaseConfig) -> Result<Option<DatabaseRef>, Error> {
+    let Some(database) = database.as_ref().filter(|database| database.schema_version() != NOT_VERSIONED) else { return Ok(None) };
+    if config.schema.as_ref().is_some_and(|schema| *schema != *database.schema()) {
         let fmt = c_text!("Database at path '%1' already opened on current thread with different schema.");
         return Err(mismatched_config(fmt, config));
     }
-    Ok(Some(realm.clone()))
+    Ok(Some(database.clone()))
 }
 
-impl RealmCoordinator {
+impl Coordinator {
     /// `get_coordinator(path)`: the coordinator of this file.
     pub(crate) fn for_path(path: &[u8]) -> Arc<Self> {
         let mut coordinators = lock(&COORDINATORS);
         if let Some(coordinator) = coordinators.get(path).and_then(Weak::upgrade) {
             return coordinator;
         }
-        let coordinator = Arc::new(RealmCoordinator {
+        let coordinator = Arc::new(Coordinator {
             shared: Arc::default(),
             helper: OnceLock::new(),
             schema_cache: Mutex::default(),
@@ -164,18 +164,18 @@ impl RealmCoordinator {
         coordinator
     }
 
-    /// The database. A realm of this coordinator must be open.
+    /// The database. A database of this coordinator must be open.
     pub(super) fn db(&self) -> DbRef {
         self.shared.db()
     }
 
-    // --- Realms ---
+    // --- Databases ---
 
-    /// `set_config(config)`: takes the settings of the first realm. Those of the others must fit.
-    fn set_config(&self, state: &mut State, config: &RealmConfig) -> Result<(), Error> {
+    /// `set_config(config)`: takes the settings of the first database. Those of the others must fit.
+    fn set_config(&self, state: &mut State, config: &DatabaseConfig) -> Result<(), Error> {
         check_config(config)?;
-        if state.realms.iter().all(|registered| registered.realm.is_expired()) {
-            state.config = RealmConfig { scheduler: None, ..config.clone() };
+        if state.databases.iter().all(|registered| registered.database.is_expired()) {
+            state.config = DatabaseConfig { scheduler: None, ..config.clone() };
             return Ok(());
         }
         let first = &mut state.config;
@@ -206,30 +206,30 @@ impl RealmCoordinator {
         Ok(())
     }
 
-    /// `do_get_cached_realm(config, scheduler)`: an open realm that these settings can share. The caller must use
-    /// [`check_cached_realm`], and must unlock the state before it drops the result.
-    fn find_cached_realm(state: &State, config: &RealmConfig, scheduler: Option<&dyn Scheduler>) -> Option<RealmRef> {
+    /// `do_get_cached_database(config, scheduler)`: an open database that these settings can share. The caller must use
+    /// [`check_cached_database`], and must unlock the state before it drops the result.
+    fn find_cached_database(state: &State, config: &DatabaseConfig, scheduler: Option<&dyn Scheduler>) -> Option<DatabaseRef> {
         let scheduler = scheduler.filter(|_| config.cache)?;
-        let mut cached = state.realms.iter().filter(|registered| registered.is_cached_for(scheduler)); // Throws
-        cached.find_map(|registered| registered.realm.upgrade())
+        let mut cached = state.databases.iter().filter(|registered| registered.is_cached_for(scheduler)); // Throws
+        cached.find_map(|registered| registered.database.upgrade())
     }
 
-    /// `get_cached_realm(config, scheduler)`
-    pub(super) fn cached_realm(&self, config: &RealmConfig, scheduler: &Arc<dyn Scheduler>) -> Result<Option<RealmRef>, Error> {
-        let found = Self::find_cached_realm(&lock(&self.shared.state), config, Some(&**scheduler)); // Throws
-        check_cached_realm(&found, config)
+    /// `get_cached_database(config, scheduler)`
+    pub(super) fn cached_database(&self, config: &DatabaseConfig, scheduler: &Arc<dyn Scheduler>) -> Result<Option<DatabaseRef>, Error> {
+        let found = Self::find_cached_database(&lock(&self.shared.state), config, Some(&**scheduler)); // Throws
+        check_cached_database(&found, config)
     }
 
-    /// `get_realm(config, version)`: opens a realm. With a version, it is frozen.
-    pub(crate) fn get_realm(self: &Arc<Self>, mut config: RealmConfig, version: Option<VersionId>) -> Result<RealmRef, Error> {
+    /// `get_database(config, version)`: opens a database. With a version, it is frozen.
+    pub(crate) fn get_database(self: &Arc<Self>, mut config: DatabaseConfig, version: Option<VersionId>) -> Result<DatabaseRef, Error> {
         let scheduler = config.scheduler.get_or_insert_with(|| version.map_or_else(make_default, |it| make_frozen(it.version)));
         let scheduler = scheduler.clone();
-        // These are dropped after the state is unlocked, because the destructor of a realm locks it.
-        let (cached, realm);
+        // These are dropped after the state is unlocked, because the destructor of a database locks it.
+        let (cached, database);
         let mut state = lock(&self.shared.state);
         self.set_config(&mut state, &config)?;
-        cached = Self::find_cached_realm(&state, &config, Some(&*scheduler)); // Throws
-        if let Some(cached) = check_cached_realm(&cached, &config)? {
+        cached = Self::find_cached_database(&state, &config, Some(&*scheduler)); // Throws
+        if let Some(cached) = check_cached_database(&cached, &config)? {
             return Ok(cached);
         }
 
@@ -238,73 +238,73 @@ impl RealmCoordinator {
         let migration = config.migration_function.take();
         let initialization = config.initialization_function.take();
         let (cache, schema_version) = (config.cache, config.schema_version);
-        realm = Realm::make_shared(config, version, self.clone()); // Throws
-        state.realms.push(RegisteredRealm::new(&realm, cache));
+        database = Database::make_shared(config, version, self.clone()); // Throws
+        state.databases.push(RegisteredDatabase::new(&database, cache));
         if cache && version.is_some() {
-            // Other threads can get this realm when the state is unlocked, so its schema must be complete by then.
+            // Other threads can get this database when the state is unlocked, so its schema must be complete by then.
             if let Some(schema) = schema.take() {
-                realm.update_schema(schema, 0, None, None, false)?;
+                database.update_schema(schema, 0, None, None, false)?;
             }
         }
         drop(state);
 
         if let Some(schema) = schema {
-            realm.update_schema(schema, schema_version, migration.as_ref(), initialization.as_ref(), false)?;
+            database.update_schema(schema, schema_version, migration.as_ref(), initialization.as_ref(), false)?;
         }
         if version.is_some() {
-            realm.transaction(); // Throws
+            database.transaction(); // Throws
         }
-        Ok(realm.clone())
+        Ok(database.clone())
     }
 
-    /// `freeze_realm(source_realm)`: a realm that always has the version that `source` has now.
-    pub(super) fn freeze_realm(self: &Arc<Self>, source: &Realm) -> Result<RealmRef, Error> {
-        // These are dropped after the state is unlocked, because the destructor of a realm locks it.
-        let (cached, realm);
+    /// `freeze_database(source_database)`: a database that always has the version that `source` has now.
+    pub(super) fn freeze_database(self: &Arc<Self>, source: &Database) -> Result<DatabaseRef, Error> {
+        // These are dropped after the state is unlocked, because the destructor of a database locks it.
+        let (cached, database);
         let mut state = lock(&self.shared.state);
         let version = source.read_transaction_version(); // Throws
         let scheduler = make_frozen(version.version);
         let config = source.config.get();
-        cached = Self::find_cached_realm(&state, &config, Some(&*scheduler));
-        if let Some(cached) = check_cached_realm(&cached, &config)? {
+        cached = Self::find_cached_database(&state, &config, Some(&*scheduler));
+        if let Some(cached) = check_cached_database(&cached, &config)? {
             return Ok(cached);
         }
         let cache = config.cache;
-        realm = Realm::make_shared(RealmConfig { scheduler: Some(scheduler), ..config }, Some(version), self.clone()); // Throws
-        realm.copy_schema_from(source);
-        state.realms.push(RegisteredRealm::new(&realm, cache));
+        database = Database::make_shared(DatabaseConfig { scheduler: Some(scheduler), ..config }, Some(version), self.clone()); // Throws
+        database.copy_schema_from(source);
+        state.databases.push(RegisteredDatabase::new(&database, cache));
         drop(state);
-        Ok(realm.clone())
+        Ok(database.clone())
     }
 
-    /// `bind_to_context(realm)`: the scheduler of the realm has changed.
-    pub(super) fn bind_to_context(&self, realm: &Realm) {
+    /// `bind_to_context(database)`: the scheduler of the database has changed.
+    pub(super) fn bind_to_context(&self, database: &Database) {
         let mut state = lock(&self.shared.state);
-        let Some(registered) = state.realms.iter_mut().find(|registered| registered.realm.is_for(realm)) else {
-            terminate(c_text!("Invalid database passed to bind_to_context()"), REALM_COORDINATOR_CPP, 412)
+        let Some(registered) = state.databases.iter_mut().find(|registered| registered.database.is_for(database)) else {
+            terminate(c_text!("Invalid database passed to bind_to_context()"), COORDINATOR_CPP, 412)
         };
-        registered.scheduler = realm.scheduler.get();
+        registered.scheduler = database.scheduler.get();
     }
 
-    /// `unregister_realm(realm)`
-    pub(super) fn unregister_realm(&self, realm: &Realm) {
+    /// `unregister_database(database)`
+    pub(super) fn unregister_database(&self, database: &Database) {
         let mut state = lock(&self.shared.state);
         // Normally the thread that waits for new versions does this
         if !state.config.automatic_change_notifications {
             self.shared.notifiers.clean_up_dead_notifiers();
         }
-        state.realms.retain(|registered| !registered.realm.is_expired() && !registered.realm.is_for(realm));
+        state.databases.retain(|registered| !registered.database.is_expired() && !registered.database.is_for(database));
     }
 
     // --- The database ---
 
     /// `open_db()`: opens the database, if it is not open yet. The caller must have locked the state.
-    fn open_db(&self, config: &RealmConfig) -> Result<(), Error> {
+    fn open_db(&self, config: &DatabaseConfig) -> Result<(), Error> {
         if self.shared.db.with(Option::is_some) {
             return Ok(());
         }
         if config.force_sync_history {
-            terminate(c_text!("Database was not built with sync enabled"), REALM_COORDINATOR_CPP, 467);
+            terminate(c_text!("Database was not built with sync enabled"), COORDINATOR_CPP, 467);
         }
         let resets_file = matches!(config.schema_mode, MODE_SOFT_RESET | MODE_HARD_RESET);
         let fallback_path = &config.fifo_files_fallback_path;
@@ -357,8 +357,8 @@ impl RealmCoordinator {
     /// `delete_and_reopen()`: deletes the file, and makes a new one.
     pub(super) fn delete_and_reopen(&self) -> Result<(), Error> {
         let state = lock(&self.shared.state);
-        // If this fails, because other realms still read, the database stays.
-        // SAFETY: only realms use the database, and the one that calls this has ended its transaction.
+        // If this fails, because other databases still read, the database stays.
+        // SAFETY: only databases use the database, and the one that calls this has ended its transaction.
         unsafe { db_close(&self.db(), false) }?;
         self.shared.db.take();
         file_remove(&state.config.path)?;
@@ -374,9 +374,9 @@ impl RealmCoordinator {
         }
     }
 
-    /// `can_advance(realm)`: true if there is a newer version.
-    pub(crate) fn can_advance(&self, realm: &Realm) -> bool {
-        realm.schema_transaction_version.get() != db_get_version_of_latest_snapshot(&self.db())
+    /// `can_advance(database)`: true if there is a newer version.
+    pub(crate) fn can_advance(&self, database: &Database) -> bool {
+        database.schema_transaction_version.get() != db_get_version_of_latest_snapshot(&self.db())
     }
 
     /// `wake_up_notifier_worker()`: has the notifiers run on their thread, because there is a new one.
@@ -428,7 +428,7 @@ impl RealmCoordinator {
     }
 }
 
-impl Drop for RealmCoordinator {
+impl Drop for Coordinator {
     fn drop(&mut self) {
         lock(&COORDINATORS).retain(|_, coordinator| coordinator.strong_count() != 0);
         noexcept(|| {

@@ -6,9 +6,9 @@ nmdb is a database for apps, written in Rust. It keeps objects, links between th
 let person = Class::new("Person")
     .primary_key("id", Type::Int)
     .property(Property::new("name", Type::String).indexed());
-let mut realm = Config::new("people.realm").class(person).open()?;
+let mut database = Config::new("people.nmdb").class(person).open()?;
 
-realm.write(|tx| {
+database.write(|tx| {
     tx.create_with_key("Person", 1)?.set("name", "Ada")?;
     Ok(())
 })?;
@@ -23,8 +23,8 @@ The guide to the Rust crate is in [`crates/nmdb`](crates/nmdb), and [`examples/n
 nmdb began as a port of [Realm Core](https://github.com/realm/realm-core) 14.14 from C++ to Rust, and it reads and writes the same files. It is
 an independent project: MongoDB, the owner of Realm, does not make, endorse or support it. "Realm" is a trademark of MongoDB, Inc.
 
-Names from Realm are still in the code. The `realm_*` functions are in `crates/realm-capi`, only for the tests that compare them with
-the original, and types such as `Realm` stay until the new API replaces them.
+The `realm_*` functions are in `crates/realm-capi`, only for the tests that compare them with the original. The comments in the engine name the
+files of Realm Core that it comes from.
 
 ## How it is tested
 

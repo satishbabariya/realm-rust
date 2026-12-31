@@ -19,7 +19,7 @@ use super::{user_code, wrap_err};
 use crate::error::{noexcept, Error, OrThrow};
 use crate::object_store::schema::{Schema, SubsetMode};
 use super::scheduler::SchedulerHandle;
-use crate::object_store::shared_realm::{invalid_encryption_key, RealmConfig, RealmRef};
+use crate::object_store::shared_database::{invalid_encryption_key, DatabaseConfig, DatabaseRef};
 
 // ---------------------------------------------------------------------------
 // The handle
@@ -33,7 +33,7 @@ pub(crate) type ConfigHandle = Handle<Config>;
 
 #[derive(Default)]
 pub(crate) struct Config {
-    pub(super) config: RealmConfig,
+    pub(super) config: DatabaseConfig,
     /// The functions that free the `userdata` of the callbacks, by that `userdata`.
     free_functions: BTreeMap<*mut c_void, FreeFn>,
 }
@@ -285,7 +285,7 @@ unsafe impl<F: Send> Send for Callback<F> {}
 unsafe impl<F: Sync> Sync for Callback<F> {}
 
 impl Callback<MigrationFn> {
-    fn call(&self, old_realm: &RealmRef, realm: &RealmRef, schema: &Arc<Schema>) -> Result<(), Error> {
+    fn call(&self, old_realm: &DatabaseRef, realm: &DatabaseRef, schema: &Arc<Schema>) -> Result<(), Error> {
         let (old_realm, realm) = (RealmHandle::new(old_realm.clone()), RealmHandle::new(realm.clone()));
         let schema = SchemaHandle::new(SchemaSource::Owned(schema.clone()));
         // SAFETY: the user gave the function for this `userdata`.
@@ -297,7 +297,7 @@ impl Callback<MigrationFn> {
 }
 
 impl Callback<InitializationFn> {
-    fn call(&self, realm: &RealmRef) -> Result<(), Error> {
+    fn call(&self, realm: &DatabaseRef) -> Result<(), Error> {
         // SAFETY: the user gave the function for this `userdata`.
         if !user_code::call(|| unsafe { (self.function)(self.userdata, &RealmHandle::new(realm.clone())) }) {
             return Err(Error::callback_failed(take_user_error()));
@@ -333,7 +333,9 @@ pub(crate) unsafe extern "C-unwind" fn realm_config_set_migration_function(
 ) {
     config.config.migration_function = function.map(|function| {
         let callback = Callback { function, userdata };
-        Arc::new(move |old_realm: &RealmRef, realm: &RealmRef, schema: &Arc<Schema>| callback.call(old_realm, realm, schema)) as _
+        Arc::new(move |old_realm: &DatabaseRef, realm: &DatabaseRef, schema: &Arc<Schema>| {
+            callback.call(old_realm, realm, schema)
+        }) as _
     });
     config.free_later(userdata, free);
 }
@@ -352,7 +354,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_config_set_data_initialization_func
 ) {
     config.config.initialization_function = function.map(|function| {
         let callback = Callback { function, userdata };
-        Arc::new(move |realm: &RealmRef| callback.call(realm)) as _
+        Arc::new(move |realm: &DatabaseRef| callback.call(realm)) as _
     });
     config.free_later(userdata, free);
 }

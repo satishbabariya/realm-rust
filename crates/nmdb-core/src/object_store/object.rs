@@ -1,4 +1,4 @@
-//! Port of `object-store/object.cpp`: [`Object`], the accessor for an object of a `Realm`.
+//! Port of `object-store/object.cpp`: [`Object`], the accessor for an object of a `Database`.
 //!
 //! `Object` is an ordinary Rust type. No C++ code uses it: the C API makes a handle that owns one, and
 //! hands out only its address. The exceptions that `object.cpp` has classes for are `LogicError`s here,
@@ -11,7 +11,7 @@ use super::collection_notifier::{Callback, NotificationToken, NotifierHandle};
 use super::deep_change_checker::KeyPathArray;
 use super::object_notifier::object_notifier;
 use super::object_schema::ObjectSchema;
-use super::shared_realm::RealmRef;
+use super::shared_database::DatabaseRef;
 use crate::error::Error;
 use crate::db::p_bytes;
 use crate::error_codes::code;
@@ -27,73 +27,68 @@ const NULL_TABLE_KEY: u32 = 0x7fff_ffff;
 // Object
 // ---------------------------------------------------------------------------
 
-/// `realm::Object`: an accessor for an object of a `Realm`.
+/// `realm::Object`: an accessor for an object of a `Database`.
 ///
 /// The fields are dropped in this order. The notifier is first, because it uses the others.
 pub(crate) struct Object {
     notifier: Option<NotifierHandle>,
     /// `None` only if there was no object to make the accessor for.
-    realm: Option<RealmRef>,
+    database: Option<DatabaseRef>,
     obj: Obj,
-    /// The key of the class, with which the realm has its `ObjectSchema`.
+    /// The key of the class, with which the database has its `ObjectSchema`.
     class: u32,
 }
 
 /// The copy is for the same object, but it has no notifier.
 impl Clone for Object {
     fn clone(&self) -> Self {
-        Object {
-            notifier: None,
-            realm: self.realm.clone(),
-            obj: self.obj.clone(),
-            class: self.class,
-        }
+        Object { notifier: None, database: self.database.clone(), obj: self.obj.clone(), class: self.class }
     }
 }
 
 impl Object {
     /// `Object()`: an accessor for an object that does not exist any more.
     pub(crate) const fn detached() -> Self {
-        Object { notifier: None, realm: None, obj: Obj::null(), class: NULL_TABLE_KEY }
+        Object { notifier: None, database: None, obj: Obj::null(), class: NULL_TABLE_KEY }
     }
 
-    /// `Object(realm, obj)`
+    /// `Object(database, obj)`
     ///
-    /// `obj` must be an object of `realm`, or one without a table.
-    pub(crate) fn new(realm: &RealmRef, obj: Obj) -> Self {
+    /// `obj` must be an object of `database`, or one without a table.
+    pub(crate) fn new(database: &DatabaseRef, obj: Obj) -> Self {
         let class = if obj.truthy() { obj.table().key() } else { NULL_TABLE_KEY }; // Throws
-        Object { notifier: None, realm: Some(realm.clone()), obj, class }
+        Object { notifier: None, database: Some(database.clone()), obj, class }
     }
 
-    /// `Object(realm, class_name, key)`. Throws if there is no such object.
-    pub(crate) fn of_class(realm: &RealmRef, class_name: &[u8], key: i64) -> Self {
-        let schema = realm.schema();
+    /// `Object(database, class_name, key)`. Throws if there is no such object.
+    pub(crate) fn of_class(database: &DatabaseRef, class_name: &[u8], key: i64) -> Self {
+        let schema = database.schema();
         let class = schema.find(class_name).unwrap_or_else(|| throw_no_such_table());
-        let transaction = realm.transaction(); // Throws
+        let transaction = database.transaction(); // Throws
         let table = transaction.group().table_ref(class.table_key); // Throws
-        Self::new(realm, table.table().clusters.get(key)) // Throws
+        Self::new(database, table.table().clusters.get(key)) // Throws
     }
 
-    /// `freeze(frozen_realm)`: the same object in another realm, or an object without a table if it is
+    /// `freeze(frozen_database)`: the same object in another database, or an object without a table if it is
     /// not there.
-    pub(crate) fn freeze(&self, realm: &RealmRef) -> Self {
-        let transaction = realm.transaction(); // Throws
+    pub(crate) fn freeze(&self, database: &DatabaseRef) -> Self {
+        let transaction = database.transaction(); // Throws
         let copy = import_obj(transaction.group(), &self.obj); // Throws
-        Self::new(realm, copy.unwrap_or(Obj::null())) // Throws
+        Self::new(database, copy.unwrap_or(Obj::null())) // Throws
     }
 
-    /// The realm. The accessor must have had an object.
-    pub(crate) fn realm(&self) -> &RealmRef {
-        self.realm.as_ref().expect("an object has a database")
+    /// The database. The accessor must have had an object.
+    pub(crate) fn database(&self) -> &DatabaseRef {
+        self.database.as_ref().expect("an object has a database")
     }
 
     pub(crate) fn obj(&self) -> &Obj {
         &self.obj
     }
 
-    /// `get_object_schema()`: calls `read` with the class in the schema of the realm, if it is there.
+    /// `get_object_schema()`: calls `read` with the class in the schema of the database, if it is there.
     pub(crate) fn with_schema<R>(&self, read: impl FnOnce(Option<&ObjectSchema>) -> R) -> R {
-        let schema = self.realm.as_ref().map(|realm| realm.schema());
+        let schema = self.database.as_ref().map(|database| database.schema());
         read(schema.as_ref().and_then(|schema| schema.find_table(self.class))) // Throws
     }
 
@@ -103,7 +98,7 @@ impl Object {
     }
 
     pub(crate) fn is_frozen(&self) -> bool {
-        self.realm.as_ref().is_some_and(|realm| realm.is_frozen())
+        self.database.as_ref().is_some_and(|database| database.is_frozen())
     }
 
     /// Whether the object still exists.
@@ -113,8 +108,8 @@ impl Object {
 
     /// `verify_attached()`: throws if the object does not exist any more.
     pub(crate) fn verify_attached(&self) {
-        if let Some(realm) = &self.realm {
-            realm.verify_thread(); // Throws
+        if let Some(database) = &self.database {
+            database.verify_thread(); // Throws
         }
         if !self.is_valid() {
             throw_format(
@@ -133,11 +128,11 @@ impl Object {
         key_paths: Option<KeyPathArray>,
     ) -> Result<NotificationToken, Error> {
         self.verify_attached();
-        self.realm().check_notifications_available()?;
+        self.database().check_notifications_available()?;
         let handle = self.notifier.take().unwrap_or_else(|| {
-            let realm = self.realm();
-            let notifier = object_notifier(realm, &self.obj); // Throws
-            realm.coordinator().register_notifier(notifier.clone()); // Throws
+            let database = self.database();
+            let notifier = object_notifier(database, &self.obj); // Throws
+            database.coordinator().register_notifier(notifier.clone()); // Throws
             NotifierHandle::new(notifier)
         });
         Ok(self.notifier.insert(handle).notifier().add_callback(callback, key_paths))

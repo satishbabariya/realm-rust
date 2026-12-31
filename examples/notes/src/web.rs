@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use nmdb::{Realm, Transaction};
+use nmdb::{Database, Transaction};
 
 use crate::json;
 use crate::store::{self, Draft, Filter};
@@ -44,8 +44,8 @@ impl Response {
     }
 }
 
-/// `_realm` stays open so that the threads open theirs faster.
-pub fn serve(_realm: Realm, file: PathBuf, port: u16) -> io::Result<()> {
+/// `_database` stays open so that the threads open theirs faster.
+pub fn serve(_database: Database, file: PathBuf, port: u16) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     println!("The notes are at http://{}", listener.local_addr()?);
     io::stdout().flush()?;
@@ -69,15 +69,16 @@ fn answer(mut stream: TcpStream, file: &PathBuf) -> io::Result<()> {
         Some(_) => return send(&mut stream, &Response::error("403 Forbidden", "The request is from another website.")),
         None => return send(&mut stream, &Response::error("400 Bad Request", "The request is not valid.")),
     };
-    // A realm is for one thread. It is closed after the answer, so that it does not keep an old version in the file.
-    let mut realm = match store::config(file).open() {
-        Ok(realm) => realm,
+    // A database is for one thread. It is closed after the answer, so that it does not keep an old version in the file.
+    let mut database = match store::config(file).open() {
+        Ok(database) => database,
         Err(error) => return send(&mut stream, &Response::error("500 Internal Server Error", &error.to_string())),
     };
     if request.path == "/api/changes" {
-        return send_changes(stream, realm);
+        return send_changes(stream, database);
     }
-    let response = respond(&mut realm, &request).unwrap_or_else(|error| Response::error("400 Bad Request", &error.to_string()));
+    let response =
+        respond(&mut database, &request).unwrap_or_else(|error| Response::error("400 Bad Request", &error.to_string()));
     send(&mut stream, &response)
 }
 
@@ -94,11 +95,12 @@ fn send(stream: &mut TcpStream, response: &Response) -> io::Result<()> {
 }
 
 /// Tells the browser whenever something changed, also by another program.
-fn send_changes(mut stream: TcpStream, mut realm: Realm) -> io::Result<()> {
+fn send_changes(mut stream: TcpStream, mut database: Database) -> io::Result<()> {
     stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
     loop {
-        // The realm goes to the new version, because it would keep the old one in the file.
-        let changed = realm.changed().wait(Duration::from_secs(15)).and_then(|changed| Ok(realm.refresh()? || changed));
+        // The database goes to the new version, because it would keep the old one in the file.
+        let changed =
+            database.changed().wait(Duration::from_secs(15)).and_then(|changed| Ok(database.refresh()? || changed));
         match changed {
             Ok(true) => stream.write_all(b"data: changed\n\n")?,
             // Without this, nobody would notice that the browser is gone.
@@ -174,7 +176,7 @@ fn decode(text: &str, has_plus: bool) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn respond(realm: &mut Realm, request: &Request) -> nmdb::Result<Response> {
+fn respond(database: &mut Database, request: &Request) -> nmdb::Result<Response> {
     let value = |name: &str| request.values.get(name).map_or("", String::as_str);
     let parts: Vec<&str> = request.path.trim_matches('/').split('/').collect();
     let id = parts.get(2).and_then(|id| id.parse::<i64>().ok());
@@ -186,27 +188,27 @@ fn respond(realm: &mut Realm, request: &Request) -> nmdb::Result<Response> {
                 tag: Some(value("tag")).filter(|tag| !tag.is_empty()),
                 trash: value("trash") == "1",
             };
-            Response::json(json::array(store::list(realm, &filter)?.iter().map(json::summary)))
+            Response::json(json::array(store::list(database, &filter)?.iter().map(json::summary)))
         }
         ("GET", ["api", "tags"], _) => {
-            let tags = store::tags(realm)?;
+            let tags = store::tags(database)?;
             Response::json(json::array(tags.iter().map(|(name, count)| format!("{{\"name\":{},\"count\":{count}}}", json::string(name)))))
         }
-        ("GET", ["api", "notes", _], Some(id)) => match store::note(realm, id)? {
+        ("GET", ["api", "notes", _], Some(id)) => match store::note(database, id)? {
             Some(note) => Response::json(json::note(&note)),
             None => Response::not_found(),
         },
         // Never as a page, because a file could have a script that uses this server.
-        ("GET", ["api", "files", _, name], Some(id)) => match store::attachment(realm, id, name)? {
+        ("GET", ["api", "files", _, name], Some(id)) => match store::attachment(database, id, name)? {
             Some(data) => Response { status: "200 OK", content_type: "application/octet-stream", body: data.into() },
             None => Response::not_found(),
         },
         ("POST", ["api", "notes"], _) => {
             let draft = Draft { title: value("title").into(), body: value("body").into(), tags: tags(value("tags")), ..Draft::default() };
-            let id = realm.write(|tx| store::add(tx, &draft))?;
+            let id = database.write(|tx| store::add(tx, &draft))?;
             Response::json(id.to_string())
         }
-        ("POST", ["api", "notes", _], Some(id)) => done(realm.write(|tx| {
+        ("POST", ["api", "notes", _], Some(id)) => done(database.write(|tx| {
             store::edit(tx, id, |note| note.set("title", value("title"))?.set("body", value("body")).map(drop))?;
             store::set_tags(tx, id, value("tags").split(','))
         })?),
@@ -219,7 +221,7 @@ fn respond(realm: &mut Realm, request: &Request) -> nmdb::Result<Response> {
                 }
                 _ => Ok(false),
             };
-            done(realm.write(set)?)
+            done(database.write(set)?)
         }
         _ => Response::not_found(),
     })

@@ -10,7 +10,7 @@ use super::change_info::TransactionChangeInfo;
 use super::collection_notifier::{NewSource, Notifier, Required, Run, Source, State};
 use super::object_changeset::ObjectChangeSet;
 use super::results_notifier::Delivery;
-use super::shared_realm::RealmRef;
+use super::shared_database::DatabaseRef;
 use crate::obj::path::id_text;
 use crate::obj::Obj;
 use crate::table::Table;
@@ -28,10 +28,10 @@ struct ObjectSource {
     object: Option<(TableRef, i64)>,
 }
 
-/// A notifier for an object of a table in `realm`.
-pub(crate) fn object_notifier(realm: &RealmRef, obj: &Obj) -> Arc<Notifier> {
+/// A notifier for an object of a table in `database`.
+pub(crate) fn object_notifier(database: &DatabaseRef, obj: &Obj) -> Arc<Notifier> {
     Notifier::new(
-        realm,
+        database,
         |_| NewSource {
             source: Box::new(ObjectSource { object: Some((obj.table_ref(), obj.key)) }),
             delivery: Delivery::nothing(),

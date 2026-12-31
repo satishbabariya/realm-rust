@@ -1,4 +1,4 @@
-//! Port of `object-store/schema.cpp` and `object-store/schema_change.hpp`: [`Schema`], the classes of a realm, and
+//! Port of `object-store/schema.cpp` and `object-store/schema_change.hpp`: [`Schema`], the classes of a database, and
 //! [`SchemaChange`], a difference between two schemas.
 //!
 //! These are ordinary Rust types. The order of the classes and of the changes is that of the C++, because the order in

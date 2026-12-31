@@ -1,6 +1,6 @@
 //! Port of `realm/node.cpp`: what the accessors of all kinds of nodes have in common.
 //!
-//! Every array in a `.realm` file goes through this unit when it is created
+//! Every array in a `.database` file goes through this unit when it is created
 //! ([`create_node`]), grows or changes width ([`Node::alloc`]), or is first modified
 //! in a write transaction ([`Node::copy_on_write`]). The capacity it picks decides
 //! how much space each node takes in the file, so the growth rule (double, cap

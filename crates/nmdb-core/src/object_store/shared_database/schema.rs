@@ -1,4 +1,4 @@
-//! The schema of a realm: it is read from the file, changed by the user, and brought up to date when it changes elsewhere.
+//! The schema of a database: it is read from the file, changed by the user, and brought up to date when it changes elsewhere.
 
 use super::*;
 use crate::cxx::OnDrop;
@@ -19,8 +19,8 @@ fn invalid_schema_version(old_version: u64, new_version: u64, must_exactly_equal
     Error::new(Class::LogicError, code::InvalidSchemaVersion, message)
 }
 
-impl Realm {
-    /// The changes that make `from` into `target`, for the schema mode of the realm.
+impl Database {
+    /// The changes that make `from` into `target`, for the schema mode of the database.
     fn compare<'a>(&self, from: &'a Schema, target: &'a Schema, include_removals: bool) -> Vec<SchemaChange<'a>> {
         from.compare(target, self.mode() == MODE_ADDITIVE_DISCOVERED, include_removals)
     }
@@ -51,7 +51,7 @@ impl Realm {
         (os::schema_version(transaction.group()), os::schema_from_group(transaction.group())) // Throws
     }
 
-    /// `read_schema_from_group_if_needed()`, for a realm with a transaction.
+    /// `read_schema_from_group_if_needed()`, for a database with a transaction.
     pub(super) fn read_schema_from_group_if_needed(&self) -> Result<(), Error> {
         let transaction = self.current_transaction().expect("the database has a transaction");
         let current_version = transaction.version();
@@ -176,20 +176,20 @@ impl Realm {
         }
     }
 
-    /// Exchanges the schema and the version of the realm with others.
+    /// Exchanges the schema and the version of the database with others.
     fn swap_schema(&self, schema: &mut Schema, version: &mut u64) {
         let new_schema = Arc::new(core::mem::take(schema));
         *schema = Arc::unwrap_or_clone(self.schema.replace(new_schema));
         *version = self.schema_version.replace(*version);
     }
 
-    /// Calls the migration function of the user, with a realm that has the version of the file before the migration.
+    /// Calls the migration function of the user, with a database that has the version of the file before the migration.
     fn call_migration_function(&self, function: &MigrationFunction) -> Result<(), Error> {
-        let config = RealmConfig { schema_mode: MODE_READ_ONLY, schema: None, ..self.config.get() };
-        let old_realm = Realm::make_shared(config, None, self.coordinator()); // Throws
-        // block autorefresh for the old realm
-        old_realm.auto_refresh.set(false);
-        function(&old_realm, &self.to_ref(), &self.schema())
+        let config = DatabaseConfig { schema_mode: MODE_READ_ONLY, schema: None, ..self.config.get() };
+        let old_database = Database::make_shared(config, None, self.coordinator()); // Throws
+        // block autorefresh for the old database
+        old_database.auto_refresh.set(false);
+        function(&old_database, &self.to_ref(), &self.schema())
     }
 
     /// `update_schema(schema, version, migration_function, initialization_function, in_transaction)`
@@ -211,7 +211,7 @@ impl Realm {
         let was_in_read_transaction = self.has_transaction();
         let mut actual = self.get_full_schema(); // Throws
 
-        // Frozen Realms never modify the schema on disk and we just need to
+        // Frozen Databases never modify the schema on disk and we just need to
         // verify that the requested schema is compatible with what actually
         // exists on disk at that frozen version.
         if self.is_frozen() {
@@ -275,7 +275,7 @@ impl Realm {
         let old_schema_version = self.schema_version.get();
         let additive = matches!(mode, MODE_ADDITIVE_DISCOVERED | MODE_ADDITIVE_EXPLICIT | MODE_READ_ONLY);
         let mut run_migration = |target: &mut Schema| -> Result<(), Error> {
-            // migration function needs to see the target schema on the "new" Realm
+            // migration function needs to see the target schema on the "new" Database
             let mut other_version = version;
             self.swap_schema(target, &mut other_version);
             let _restore = OnDrop::new(|| self.swap_schema(target, &mut other_version));
@@ -333,7 +333,7 @@ impl Realm {
         os::rename_property(self.transaction().group(), target, class, old_name, new_name)
     }
 
-    /// As [`rename_property`](Self::rename_property), for the schema that this realm has during a migration.
+    /// As [`rename_property`](Self::rename_property), for the schema that this database has during a migration.
     pub(crate) fn rename_property_in_migration(
         &self,
         class: &[u8],
@@ -353,10 +353,10 @@ impl Realm {
         if self.is_immutable() {
             return;
         }
-        let realm = self.to_ref().downgrade();
+        let database = self.to_ref().downgrade();
         transaction.group().set_schema_change_handler(UniqueFunction::new(move || {
-            if let Some(realm) = realm.upgrade() {
-                realm.on_schema_change() // Throws
+            if let Some(database) = database.upgrade() {
+                database.on_schema_change() // Throws
             }
         }));
     }
@@ -400,8 +400,8 @@ impl Realm {
         os::verify_valid_external_changes(&self.compare(&self.schema(), &new_schema, true))
     }
 
-    /// `copy_schema_from(source)`, for a realm that is frozen at the version of `source`.
-    pub(super) fn copy_schema_from(&self, source: &Realm) {
+    /// `copy_schema_from(source)`, for a database that is frozen at the version of `source`.
+    pub(super) fn copy_schema_from(&self, source: &Database) {
         // This has its own copy, so that `source` can change its own in place
         self.schema.set(Arc::new(Schema::clone(&source.schema())));
         self.schema_version.set(source.schema_version.get());

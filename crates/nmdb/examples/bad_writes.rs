@@ -4,9 +4,9 @@
 
 use std::sync::OnceLock;
 
-use nmdb::{Class, Config, Error, ObjectKey, Property, Realm, Transaction, Type, Value};
+use nmdb::{Class, Config, Database, Error, ObjectKey, Property, Transaction, Type, Value};
 
-fn open(path: &str) -> Realm {
+fn open(path: &str) -> Database {
     let person = Class::new("Person")
         .primary_key("id", Type::Int)
         .property(Property::new("name", Type::String))
@@ -35,8 +35,8 @@ static OTHER: OnceLock<ObjectKey> = OnceLock::new();
 
 fn open_other(path: &str) -> ObjectKey {
     let classes = (0..20).map(|number| Class::new(format!("Other{number}")).property(Property::new("a", Type::Int)));
-    let mut realm = classes.fold(Config::new(path), Config::class).open().unwrap();
-    realm.write(|transaction| Ok::<_, Error>(transaction.create("Other19")?.key())).unwrap()
+    let mut database = classes.fold(Config::new(path), Config::class).open().unwrap();
+    database.write(|transaction| Ok::<_, Error>(transaction.create("Other19")?.key())).unwrap()
 }
 
 type Mistake = (&'static str, fn(&mut Transaction) -> Result<(), Error>);
@@ -115,9 +115,9 @@ fn person<'t>(transaction: &'t mut Transaction) -> Result<nmdb::ObjectMut<'t>, E
 fn main() {
     let directory = std::env::args().nth(1).expect("an empty directory");
     let only = std::env::args().nth(2).and_then(|number| number.parse::<usize>().ok());
-    OTHER.set(open_other(&format!("{directory}/other.realm"))).unwrap();
-    let mut realm = open(&format!("{directory}/writes.realm"));
-    realm.write(|transaction| person(transaction).map(drop)).unwrap();
+    OTHER.set(open_other(&format!("{directory}/other.nmdb"))).unwrap();
+    let mut database = open(&format!("{directory}/writes.nmdb"));
+    database.write(|transaction| person(transaction).map(drop)).unwrap();
     let mut wrong = 0;
     for (number, (what, mistake)) in MISTAKES.iter().enumerate() {
         if only.is_some_and(|only| only != number) {
@@ -125,7 +125,7 @@ fn main() {
         }
         // The last line says what ended the program.
         println!("{what}");
-        match realm.write(|transaction| mistake(transaction)) {
+        match database.write(|transaction| mistake(transaction)) {
             Err(error) => println!("    {:?}: {error}", error.kind()),
             Ok(()) => {
                 println!("    WRONG, no error");
@@ -134,5 +134,5 @@ fn main() {
         }
     }
     assert_eq!(wrong, 0);
-    assert_eq!(realm.all("Person").unwrap().len(), Ok(1));
+    assert_eq!(database.all("Person").unwrap().len(), Ok(1));
 }

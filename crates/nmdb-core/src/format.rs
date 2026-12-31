@@ -1,7 +1,7 @@
 //! The on-disk array format: the 8-byte node header and the packed elements
 //! that follow it. Everything here is safe Rust over byte slices.
 //!
-//! This is the one place that decides which bits of a `.realm` file an array
+//! This is the one place that decides which bits of a `.database` file an array
 //! element occupies:
 //! - an element takes 0, 1, 2, 4, 8, 16, 32 or 64 bits; the width is stored in
 //!   the header as a 3-bit exponent;

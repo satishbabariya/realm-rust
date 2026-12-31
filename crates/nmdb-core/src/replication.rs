@@ -3,7 +3,7 @@
 //! transaction log (`_impl::TransactLogEncoder`), and logs the mutation at
 //! debug/trace level when the DB has a logger that wants it.
 //!
-//! With in-realm history the transaction log is stored in the file (one
+//! With in-database history the transaction log is stored in the file (one
 //! `BinaryColumn` entry per commit, `history.rs`), so the encoded bytes are
 //! format: which instruction is emitted, with which operands, and when a
 //! `SelectTable` / `SelectCollection` is (re)emitted is decided here by the
@@ -20,7 +20,7 @@
 //! string, then the virtual `do_log`.
 //!
 //! C++ has a virtual class with two derived ones. Here [`Replication`] is the one with the history in the file, which every
-//! database has. The other one, for a copy to another realm, is `CopyReplication`.
+//! database has. The other one, for a copy to another database, is `CopyReplication`.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -182,7 +182,7 @@ pub(crate) struct Replication {
 }
 
 impl Replication {
-    /// `make_in_realm_history()`
+    /// `make_in_database_history()`
     pub(crate) fn new() -> Self {
         Replication {
             log: RefCell::default(),

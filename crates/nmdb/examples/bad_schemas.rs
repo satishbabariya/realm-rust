@@ -1,4 +1,4 @@
-//! Opens realms with classes that do not fit to the file, and prints the error for each.
+//! Opens databases with classes that do not fit to the file, and prints the error for each.
 //!
 //! `tests/abort.rs` runs this built with `panic = "abort"`: there, an error that unwinds ends the program.
 
@@ -44,16 +44,16 @@ fn main() {
     let words = || Property::new("text", Type::Int).full_text();
     refuse("words of a number", config(path, 0, Class::new("Note").property(words())).open(), "Index not supported");
 
-    let mut realm = config(path, 2, note(Type::String)).open().unwrap();
-    refuse("other classes than an open realm", config(path, 2, note(Type::Int)).open(), "Migration is required");
-    let two_notes = realm.write(|transaction| {
+    let mut database = config(path, 2, note(Type::String)).open().unwrap();
+    refuse("other classes than an open database", config(path, 2, note(Type::Int)).open(), "Migration is required");
+    let two_notes = database.write(|transaction| {
         for _ in 0..2 {
             transaction.create("Note")?.set("text", "the same")?;
         }
         Ok::<_, Error>(())
     });
     two_notes.unwrap();
-    drop(realm);
+    drop(database);
 
     refuse("a lower version", config(path, 1, note(Type::String)).open(), "less than last set version 2");
     refuse("a change without a new version", config(path, 2, note(Type::Int)).open(), "Migration is required");
@@ -75,14 +75,14 @@ fn main() {
     let without = config(path, 3, Class::new("Note").property(Property::new("title", Type::Int)));
     let migrated = without.migration({
         let long = long.clone();
-        move |_, realm| realm.rename_property("Note", "text", &long)
+        move |_, database| database.rename_property("Note", "text", &long)
     });
     refuse("a long new name", migrated.open(), "does not exist");
 
     let renamed = |class: &'static str, old: &'static str, new: &'static str| {
         let class_with_title = note(Type::String).property(Property::new("title", Type::Int));
         config(path, 3, class_with_title)
-            .migration(move |_, new_realm| new_realm.rename_property(class, old, new))
+            .migration(move |_, new_database| new_database.rename_property(class, old, new))
             .open()
     };
     refuse("a new name in no class", renamed("Nothing", "a", "b"), "does not exist");
@@ -90,13 +90,13 @@ fn main() {
     refuse("a new name for a property that stays", renamed("Note", "text", "title"), "still exists");
 
     let other = Class::new("Note").property(Property::new("title", Type::Int));
-    let migrated = config(path, 3, other).migration(|_, realm| realm.rename_property("Note", "text", "title"));
+    let migrated = config(path, 3, other).migration(|_, database| database.rename_property("Note", "text", "title"));
     refuse("a new name with another type", migrated.open(), "would change from type");
 
-    let migrated = config(path, 3, note(Type::Int)).migration(|_, realm| realm.create("Nothing").map(drop));
+    let migrated = config(path, 3, note(Type::Int)).migration(|_, database| database.create("Nothing").map(drop));
     refuse("an error of the program", migrated.open(), "Nothing");
 
     // Nothing of that is in the file.
-    let realm = config(path, 2, note(Type::String)).open().unwrap();
-    assert_eq!(realm.all("Note").unwrap().len(), Ok(2));
+    let database = config(path, 2, note(Type::String)).open().unwrap();
+    assert_eq!(database.all("Note").unwrap().len(), Ok(2));
 }

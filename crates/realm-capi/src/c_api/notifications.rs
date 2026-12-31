@@ -22,7 +22,7 @@ use crate::object_store::collection_notifier::{Callback, NotificationToken};
 use crate::object_store::deep_change_checker::KeyPathArray;
 use crate::object_store::dictionary::DictionaryChangeSet;
 use crate::object_store::index_set::{IndexSet, Range};
-use crate::object_store::shared_realm::create_key_path_array;
+use crate::object_store::shared_database::create_key_path_array;
 use crate::types::{Mixed};
 
 // ---------------------------------------------------------------------------
@@ -77,7 +77,8 @@ pub(crate) unsafe extern "C-unwind" fn realm_create_key_path_array(
         let len = if key_paths.is_null() { 0 } else { num_key_paths };
         // SAFETY: same contract.
         let key_paths: Vec<_> = (0..len).map(|i| unsafe { CStr::from_ptr(*key_paths.add(i)) }.to_bytes()).collect();
-        Some(Handle::new(create_key_path_array(realm.realm(), class_key, &key_paths))) // Throws
+        Some(Handle::new(create_key_path_array(realm.database(), class_key, &key_paths)))
+        // Throws
     })
 }
 

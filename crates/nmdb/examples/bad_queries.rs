@@ -1,8 +1,8 @@
-//! Gives queries with all kinds of mistakes to a realm, and prints the error for each.
+//! Gives queries with all kinds of mistakes to a database, and prints the error for each.
 //!
 //! `tests/abort.rs` runs this built with `panic = "abort"`: there, an error that unwinds ends the program.
 
-use nmdb::{Class, Config, Error, Property, Realm, Type, Value};
+use nmdb::{Class, Config, Database, Error, Property, Type, Value};
 
 /// Queries with a mistake, and a part of the message.
 const QUERIES: &[(&str, &str)] = &[
@@ -40,7 +40,7 @@ const QUERIES: &[(&str, &str)] = &[
     ("TRUEPREDICATE DISTINCT(best.nothing)", "No property"),
 ];
 
-fn open(path: &str) -> Result<Realm, Error> {
+fn open(path: &str) -> Result<Database, Error> {
     let person = Class::new("Person")
         .primary_key("id", Type::Int)
         .property(Property::new("name", Type::String))
@@ -58,12 +58,12 @@ fn open(path: &str) -> Result<Realm, Error> {
 
 fn main() {
     let directory = std::env::args().nth(1).expect("an empty directory");
-    let realm = open(&format!("{directory}/queries.realm")).expect("the realm opens");
+    let database = open(&format!("{directory}/queries.nmdb")).expect("the database opens");
     let mut wrong = 0;
     for (query, part) in QUERIES {
         // The last line says which query ended the program.
         println!("{query}");
-        match realm.query("Person", query, &[Value::Int(1)]) {
+        match database.query("Person", query, &[Value::Int(1)]) {
             Err(error) if error.to_string().contains(part) => println!("    {:?}: {error}", error.kind()),
             Err(error) => {
                 println!("    WRONG, no '{part}' in: {error}");

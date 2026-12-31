@@ -22,8 +22,10 @@ use crate::error_codes::code;
 use crate::object_store::binding_context::BindingContext;
 use crate::object_store::object_store::find_table;
 use crate::object_store::schema::Schema;
-use crate::object_store::shared_realm::{delete_files, Realm, RealmConfig, RealmRef, VersionId, WeakRealmRef};
-use crate::object_store::thread_safe_reference::RealmReference;
+use crate::object_store::shared_database::{
+    delete_files, Database, DatabaseConfig, DatabaseRef, VersionId, WeakDatabaseRef,
+};
+use crate::object_store::thread_safe_reference::DatabaseReference;
 use crate::throw::{throw, throw_foreign, Class};
 use super::shared_ptr::SharedPtr;
 
@@ -96,7 +98,7 @@ enum CallbackKind {
 
 /// `realm_callback_token_t` or `realm_refresh_callback_token_t`: removes the callback when it is dropped.
 pub(crate) struct CallbackToken {
-    realm: WeakRealmRef,
+    realm: WeakDatabaseRef,
     kind: CallbackKind,
     token: u64,
 }
@@ -108,7 +110,7 @@ impl Content for CallbackToken {}
 
 impl CallbackToken {
     fn new_handle(realm: &RealmHandle, kind: CallbackKind, token: u64) -> Box<CallbackTokenHandle> {
-        Handle::new(CallbackToken { realm: realm.realm().downgrade(), kind, token })
+        Handle::new(CallbackToken { realm: realm.database().downgrade(), kind, token })
     }
 }
 
@@ -117,7 +119,7 @@ impl Drop for CallbackToken {
         // A closed realm has no callbacks.
         let Some(context) = self.realm.upgrade().and_then(|realm| realm.binding_context()) else { return };
         match self.kind {
-            CallbackKind::RealmChanged => context.realm_changed.remove(self.token),
+            CallbackKind::RealmChanged => context.database_changed.remove(self.token),
             CallbackKind::Refreshed => context.refreshed.remove(self.token),
             CallbackKind::SchemaChanged => context.schema_changed.remove(self.token),
         }
@@ -126,7 +128,7 @@ impl Drop for CallbackToken {
 
 /// The callbacks of a realm, to add one.
 fn callbacks(realm: &RealmHandle) -> Rc<BindingContext> {
-    realm.realm().binding_context_or_new()
+    realm.database().binding_context_or_new()
 }
 
 /// `realm_callback_token_t* realm_add_realm_changed_callback(realm_t*, realm_on_realm_change_func_t, realm_userdata_t, realm_free_userdata_func_t)`
@@ -138,7 +140,7 @@ pub(crate) extern "C-unwind" fn realm_add_realm_changed_callback(
     free: Option<FreeFn>,
 ) -> Box<CallbackTokenHandle> {
     let callback = UserCallback { function, userdata, free };
-    let token = callbacks(realm).realm_changed.add(Rc::new(move || callback.call()));
+    let token = callbacks(realm).database_changed.add(Rc::new(move || callback.call()));
     CallbackToken::new_handle(realm, CallbackKind::RealmChanged, token)
 }
 
@@ -165,7 +167,7 @@ pub(crate) extern "C-unwind" fn realm_add_realm_refresh_callback(
     free: Option<FreeFn>,
 ) -> Option<Box<CallbackTokenHandle>> {
     let callback = UserCallback { function, userdata, free };
-    let realm_ref = realm.realm();
+    let realm_ref = realm.database();
     let latest = realm_ref.latest_snapshot_version().filter(|_| !realm_ref.is_frozen())?;
     if latest <= realm_ref.current_transaction_version()?.version {
         return None;
@@ -195,7 +197,7 @@ pub(crate) extern "C-unwind" fn realm_get_version_id(
     out_version: Option<&mut MaybeUninit<VersionIdC>>,
 ) -> bool {
     wrap_err(|| {
-        let version = realm.realm().current_transaction_version();
+        let version = realm.database().current_transaction_version();
         put(out_found, version.is_some());
         let version = version.map(|VersionId { version, index }| VersionIdC { version, index });
         put(out_version, version.unwrap_or_default());
@@ -211,7 +213,7 @@ pub(crate) extern "C-unwind" fn realm_get_num_versions(
 ) -> bool {
     wrap_err(|| {
         if out_versions_count.is_some() {
-            put(out_versions_count, realm.realm().get_number_of_versions()); // Throws
+            put(out_versions_count, realm.database().get_number_of_versions()); // Throws
         }
         true
     })
@@ -244,7 +246,7 @@ pub extern "C" fn realm_get_library_version_numbers(
 /// `realm_t* realm_open(const realm_config_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_open(config: &ConfigHandle) -> Option<Box<RealmHandle>> {
-    wrap_err(|| Some(Handle::new(Realm::open(config.config.clone()).or_throw())))
+    wrap_err(|| Some(Handle::new(Database::open(config.config.clone()).or_throw())))
 }
 
 /// `bool realm_convert_with_config(const realm_t*, const realm_config_t*, bool merge_with_existing)`
@@ -255,7 +257,7 @@ pub(crate) extern "C-unwind" fn realm_convert_with_config(
     merge_with_existing: bool,
 ) -> bool {
     wrap_err(|| {
-        realm.realm().clone().convert(&config.config, merge_with_existing).or_throw(); // Throws
+        realm.database().clone().convert(&config.config, merge_with_existing).or_throw(); // Throws
         true
     })
 }
@@ -282,12 +284,12 @@ pub(crate) unsafe extern "C-unwind" fn realm_convert_with_path(
     wrap_err(|| {
         // SAFETY: same contract.
         let path = unsafe { CStr::from_ptr(path) }.to_bytes().into();
-        let mut config = RealmConfig { path, ..RealmConfig::default() };
+        let mut config = DatabaseConfig { path, ..DatabaseConfig::default() };
         if !encryption_key.data.is_null() {
             // SAFETY: same contract.
             config.encryption_key = unsafe { core::slice::from_raw_parts(encryption_key.data, encryption_key.size) }.to_vec();
         }
-        realm.realm().clone().convert(&config, merge_with_existing).or_throw(); // Throws
+        realm.database().clone().convert(&config, merge_with_existing).or_throw(); // Throws
         true
     })
 }
@@ -310,7 +312,10 @@ pub(crate) unsafe extern "C-unwind" fn realm_delete_files(path: *const c_char, d
 
 /// `realm_t* _realm_from_native_ptr(const void* pshared_ptr, size_t n)`
 #[no_mangle]
-pub(crate) extern "C-unwind" fn _realm_from_native_ptr(pshared_ptr: &SharedPtr<RealmRef>, n: usize) -> Box<RealmHandle> {
+pub(crate) extern "C-unwind" fn _realm_from_native_ptr(
+    pshared_ptr: &SharedPtr<DatabaseRef>,
+    n: usize,
+) -> Box<RealmHandle> {
     check_native_size(n, LINE_FROM_NATIVE);
     Handle::new(pshared_ptr.get().clone())
 }
@@ -320,12 +325,12 @@ pub(crate) extern "C-unwind" fn _realm_from_native_ptr(pshared_ptr: &SharedPtr<R
 #[no_mangle]
 pub(crate) extern "C-unwind" fn _realm_get_native_ptr(realm: &RealmHandle, pshared_ptr: &mut [*mut u8; 2], n: usize) {
     check_native_size(n, LINE_GET_NATIVE);
-    SharedPtr::new(realm.realm().clone()).assign_to(pshared_ptr);
+    SharedPtr::new(realm.database().clone()).assign_to(pshared_ptr);
 }
 
 /// `REALM_ASSERT_RELEASE(n == sizeof(SharedRealm))`
 fn check_native_size(n: usize, line: i64) {
-    if n != size_of::<SharedPtr<RealmRef>>() {
+    if n != size_of::<SharedPtr<DatabaseRef>>() {
         crate::terminate::terminate(NATIVE_SIZE_ASSERT, REALM_CPP, line)
     }
 }
@@ -337,13 +342,13 @@ fn check_native_size(n: usize, line: i64) {
 /// `bool realm_is_closed(realm_t*)`
 #[no_mangle]
 pub(crate) extern "C" fn realm_is_closed(realm: &RealmHandle) -> bool {
-    realm.realm().is_closed()
+    realm.database().is_closed()
 }
 
 /// `bool realm_is_writable(const realm_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_is_writable(realm: &RealmHandle) -> bool {
-    realm.realm().is_in_transaction() || realm.realm().is_in_async_transaction()
+    realm.database().is_in_transaction() || realm.database().is_in_async_transaction()
 }
 
 macro_rules! realm_call {
@@ -353,7 +358,7 @@ macro_rules! realm_call {
         pub(crate) extern "C-unwind" fn $name(realm: &RealmHandle) -> bool {
             wrap_err(|| {
                 // The user can release the handle in a callback.
-                realm.realm().clone().$method(); // Throws
+                realm.database().clone().$method(); // Throws
                 true
             })
         }
@@ -373,7 +378,7 @@ realm_call! {
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_begin_write(realm: &RealmHandle) -> bool {
     wrap_err(|| {
-        realm.realm().clone().begin_transaction().or_throw(); // Throws
+        realm.database().clone().begin_transaction().or_throw(); // Throws
         true
     })
 }
@@ -382,7 +387,7 @@ pub(crate) extern "C-unwind" fn realm_begin_write(realm: &RealmHandle) -> bool {
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_commit(realm: &RealmHandle) -> bool {
     wrap_err(|| {
-        realm.realm().clone().commit_transaction().or_throw(); // Throws
+        realm.database().clone().commit_transaction().or_throw(); // Throws
         true
     })
 }
@@ -399,7 +404,7 @@ pub(crate) extern "C-unwind" fn realm_async_begin_write(
 ) -> bool {
     let callback = UserCallback { function, userdata, free };
     wrap_err(|| {
-        let id = realm.realm().clone().async_begin_transaction(Box::new(move || callback.call()), notify_only); // Throws
+        let id = realm.database().clone().async_begin_transaction(Box::new(move || callback.call()), notify_only); // Throws
         put(transaction_id, id);
         true
     })
@@ -418,7 +423,7 @@ pub(crate) extern "C-unwind" fn realm_async_commit(
     let callback = UserCallback { function, userdata, free };
     wrap_err(|| {
         let when_completed = Box::new(move |error: Option<&Error>| callback.call(error));
-        let id = realm.realm().clone().async_commit_transaction(when_completed, allow_grouping); // Throws
+        let id = realm.database().clone().async_commit_transaction(when_completed, allow_grouping); // Throws
         put(transaction_id, id);
         true
     })
@@ -432,7 +437,7 @@ pub(crate) extern "C-unwind" fn realm_async_cancel(
     cancelled: Option<&mut MaybeUninit<bool>>,
 ) -> bool {
     wrap_err(|| {
-        put(cancelled, realm.realm().clone().async_cancel_transaction(token)); // Throws
+        put(cancelled, realm.database().clone().async_cancel_transaction(token)); // Throws
         true
     })
 }
@@ -441,7 +446,7 @@ pub(crate) extern "C-unwind" fn realm_async_cancel(
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_refresh(realm: &RealmHandle, did_refresh: Option<&mut MaybeUninit<bool>>) -> bool {
     wrap_err(|| {
-        put(did_refresh, realm.realm().clone().refresh().or_throw()); // Throws
+        put(did_refresh, realm.database().clone().refresh().or_throw()); // Throws
         true
     })
 }
@@ -449,14 +454,14 @@ pub(crate) extern "C-unwind" fn realm_refresh(realm: &RealmHandle, did_refresh: 
 /// `realm_t* realm_freeze(const realm_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_freeze(live_realm: &RealmHandle) -> Option<Box<RealmHandle>> {
-    wrap_err(|| Some(Handle::new(live_realm.realm().freeze().or_throw()))) // Throws
+    wrap_err(|| Some(Handle::new(live_realm.database().freeze().or_throw()))) // Throws
 }
 
 /// `bool realm_compact(realm_t*, bool* did_compact)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_compact(realm: &RealmHandle, did_compact: Option<&mut MaybeUninit<bool>>) -> bool {
     wrap_err(|| {
-        put(did_compact, realm.realm().clone().compact().or_throw()); // Throws
+        put(did_compact, realm.database().clone().compact().or_throw()); // Throws
         true
     })
 }
@@ -476,10 +481,10 @@ pub(crate) unsafe extern "C-unwind" fn realm_remove_table(
     let result = wrap_err(|| {
         // SAFETY: same contract.
         let name = if table_name.is_null() { &[][..] } else { unsafe { CStr::from_ptr(table_name) }.to_bytes() };
-        let transaction = realm.realm().transaction(); // Throws
+        let transaction = realm.database().transaction(); // Throws
         let group = transaction.group();
         if let Some(table) = find_table(group, name) {
-            if realm.realm().schema().find(name).is_some() {
+            if realm.database().schema().find(name).is_some() {
                 let message = b"Attempt to remove a table that is currently part of the schema";
                 throw(Class::LogicError, code::InvalidSchemaChange, message);
             }
@@ -501,10 +506,10 @@ pub(crate) extern "C-unwind" fn realm_from_thread_safe_reference(
     scheduler: Option<&SchedulerHandle>,
 ) -> Option<Box<RealmHandle>> {
     wrap_err(|| {
-        let reference: Option<&RealmReference> = reference.and_then(AnyHandle::get);
+        let reference: Option<&DatabaseReference> = reference.and_then(AnyHandle::get);
         // The first call takes the realm out of the reference.
-        let realm = reference.and_then(RealmReference::take).unwrap_or_else(|| throw_tsr_mismatch());
-        let realm = Realm::bind_to_thread(realm, scheduler.map(|scheduler| scheduler.value.clone())).or_throw();
+        let realm = reference.and_then(DatabaseReference::take).unwrap_or_else(|| throw_tsr_mismatch());
+        let realm = Database::bind_to_thread(realm, scheduler.map(|scheduler| scheduler.value.clone())).or_throw();
         Some(Handle::new(realm))
     })
 }

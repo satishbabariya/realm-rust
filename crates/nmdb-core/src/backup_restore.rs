@@ -51,7 +51,7 @@ impl<'a> BackupHandler<'a> {
         BackupHandler { path }
     }
 
-    /// The start of the names of the backups: the path without `realm`, and with a dot at its end.
+    /// The start of the names of the backups: the path without `database`, and with a dot at its end.
     fn prefix(&self) -> Vec<u8> {
         let path = self.path;
         match path {
@@ -130,7 +130,7 @@ impl<'a> BackupHandler<'a> {
         }
     }
 
-    /// `backup_realm_if_needed(current_version, target_version)`
+    /// `backup_database_if_needed(current_version, target_version)`
     pub(crate) fn back_up_if_needed(&self, current: i32, target: i32) -> Result<(), Error> {
         if current != 0 && current < target {
             self.with_backup(current, |name| self.back_up(name))?;

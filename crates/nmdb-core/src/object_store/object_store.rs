@@ -518,7 +518,7 @@ impl Drop for MigrationTimer {
     }
 }
 
-/// The logger of the database, which it can be without. It has its own reference, because the user can close the realm in the
+/// The logger of the database, which it can be without. It has its own reference, because the user can close the database in the
 /// migration function.
 struct MigrationLogger(Option<Arc<Logger>>);
 
@@ -533,7 +533,7 @@ impl MigrationLogger {
 /// Gets the target schema.
 type MigrationStep<'a> = dyn FnMut(&mut Schema) -> Result<(), Error> + 'a;
 
-/// What a realm asks for with `apply_schema_changes`.
+/// What a database asks for with `apply_schema_changes`.
 pub(super) struct Migration<'a> {
     /// The version that the file has, or [`NOT_VERSIONED`].
     pub(super) from_version: u64,

@@ -1,10 +1,10 @@
-//! `Realm::create_key_path_array`: finds the columns that key paths such as `children.*.name` stand for.
+//! `Database::create_key_path_array`: finds the columns that key paths such as `children.*.name` stand for.
 //!
 //! A `*` stands for all properties of a class, so one key path can become more than one here.
 
 #![forbid(unsafe_code)]
 
-use super::Realm;
+use super::Database;
 use crate::db::p_bytes;
 use crate::error_codes::code;
 use crate::group::Group;
@@ -106,11 +106,11 @@ impl<'a> Resolver<'a> {
 }
 
 /// `create_key_path_array(table_key, key_paths)`. Throws if a key path does not fit.
-pub(crate) fn create_key_path_array(realm: &Realm, table_key: u32, key_paths: &[&[u8]]) -> KeyPathArray {
+pub(crate) fn create_key_path_array(database: &Database, table_key: u32, key_paths: &[&[u8]]) -> KeyPathArray {
     let mut result = KeyPathArray::new();
-    let schema = realm.schema();
+    let schema = database.schema();
     for full_path in key_paths {
-        let transaction = realm.transaction(); // Throws
+        let transaction = database.transaction(); // Throws
         let resolver = Resolver { group: transaction.group(), schema: &schema, full_path };
         let class = schema.find_table(table_key);
         // Build property tree

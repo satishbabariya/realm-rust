@@ -5,7 +5,7 @@
 //! `AsyncCommitHelper`, `DBLogger`) and `DisableReplication`.
 //!
 //! Layout. Only the lock file has a C++ layout (`SharedInfo`, the version list and the mutexes in `shared.rs`),
-//! because the C++ library can open the same realm. `DB`, `Transaction` and the read locks are ordinary Rust types.
+//! because the C++ library can open the same database. `DB`, `Transaction` and the read locks are ordinary Rust types.
 //!
 //! Release build: `REALM_ASSERT[_3]` compile to nothing; `REALM_ASSERT_RELEASE`
 //! and `REALM_UNREACHABLE` call `util::terminate`. Simulated failures are
@@ -416,14 +416,14 @@ pub fn db_delete_files(base_path: &[u8], did_delete: Option<&mut bool>, delete_l
     Ok(())
 }
 
-/// `bool DB::call_with_lock(const std::string& realm_path, CallbackWithLock&& callback)`: calls `callback` with the
+/// `bool DB::call_with_lock(const std::string& database_path, CallbackWithLock&& callback)`: calls `callback` with the
 /// path while this process has the lock file. False if the database is in use.
-pub(crate) fn call_with_lock(realm_path: &[u8], callback: impl FnOnce(&[u8]) -> Result<(), Error>) -> Result<bool, Error> {
+pub(crate) fn call_with_lock(database_path: &[u8], callback: impl FnOnce(&[u8]) -> Result<(), Error>) -> Result<bool, Error> {
     let mut lockfile = File::new();
-    lockfile.open(&CoreFile::Lock.path(realm_path), Access::ReadWrite, Create::Auto)?;
+    lockfile.open(&CoreFile::Lock.path(database_path), Access::ReadWrite, Create::Auto)?;
     let is_locked = rw_lock(&lockfile, true, true)?;
     if is_locked {
-        callback(realm_path)?;
+        callback(database_path)?;
     }
     Ok(is_locked)
 }

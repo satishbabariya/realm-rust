@@ -82,7 +82,7 @@ pub unsafe extern "C" fn realm_set_log_callback(callback: Option<LogFn>, userdat
 /// `void realm_set_log_level(realm_log_level_e) noexcept`: the level of all categories.
 #[no_mangle]
 pub extern "C" fn realm_set_log_level(level: i32) {
-    noexcept(|| set_default_level(LogCategory::Realm, level))
+    noexcept(|| set_default_level(LogCategory::Database, level))
 }
 
 /// The category with this name. C++ throws an exception that ends the process if there is none.

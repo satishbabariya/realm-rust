@@ -1,4 +1,4 @@
-//! `object-store/util/scheduler.cpp`: brings work to the thread of a realm.
+//! `object-store/util/scheduler.cpp`: brings work to the thread of a database.
 
 #![forbid(unsafe_code)]
 
@@ -10,7 +10,7 @@ use crate::terminate::terminate;
 
 /// `util::Scheduler`
 ///
-/// The thread of a realm and the thread of the notifiers can use it at the same time.
+/// The thread of a database and the thread of the notifiers can use it at the same time.
 pub(crate) trait Scheduler: Any {
     /// Has the function called on the thread of the scheduler later. It is dropped if that is not possible. Can throw.
     fn invoke(&self, function: Work);
@@ -34,7 +34,7 @@ impl PartialEq for dyn Scheduler {
     }
 }
 
-/// `FrozenScheduler`: that of a realm that never changes, which all threads can use.
+/// `FrozenScheduler`: that of a database that never changes, which all threads can use.
 struct FrozenScheduler {
     version: u64,
 }

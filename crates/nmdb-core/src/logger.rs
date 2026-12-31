@@ -41,7 +41,7 @@ impl Logger {
         for category in LogCategory::ALL {
             thresholds[category as usize].store(category.default_level(), Relaxed);
         }
-        Arc::new(Logger { thresholds: Arc::new(thresholds), category: LogCategory::Realm, output })
+        Arc::new(Logger { thresholds: Arc::new(thresholds), category: LogCategory::Database, output })
     }
 
     pub(crate) fn with_callback(callback: Callback) -> Arc<Self> {

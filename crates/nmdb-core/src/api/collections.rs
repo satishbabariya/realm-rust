@@ -15,13 +15,13 @@ use crate::object_store::collection::{
     Accessor, Collection, Dictionary as CoreDictionary, Kind, List as CoreList, Set as CoreSet,
 };
 use crate::object_store::object_schema::{Property, PropertyType};
-use crate::object_store::shared_realm::RealmRef;
+use crate::object_store::shared_database::DatabaseRef;
 use crate::object_store::values::{check_value_assignable, is_value_assignable};
 use crate::path_element::PathElement;
 use crate::types::Mixed;
 
-/// The accessor for a collection of an object of the realm. Can throw.
-fn accessor<T: Accessor>(realm: &RealmRef, obj: &Obj, property: &Property, flag: u16) -> Result<T> {
+/// The accessor for a collection of an object of the database. Can throw.
+fn accessor<T: Accessor>(database: &DatabaseRef, obj: &Obj, property: &Property, flag: u16) -> Result<T> {
     let is_any = !property.property_type.has(PropertyType::COLLECTION) && property.property_type.is(PropertyType::MIXED);
     let found = if is_any {
         is_kind(&obj.value(property.column_key), T::KIND) // Throws
@@ -32,7 +32,7 @@ fn accessor<T: Accessor>(realm: &RealmRef, obj: &Obj, property: &Property, flag:
         let message = format!("The property {:?} has no {}", String::from_utf8_lossy(&property.name), name_of(T::KIND));
         return Err(Error::new(code::TypeMismatch, message));
     }
-    Ok(Collection::of_object(realm, obj, property.column_key)) // Throws
+    Ok(Collection::of_object(database, obj, property.column_key)) // Throws
 }
 
 fn is_kind(value: &Mixed, kind: Kind) -> bool {
@@ -47,10 +47,10 @@ fn name_of(kind: Kind) -> &'static str {
     }
 }
 
-/// An accessor whose realm is borrowed during `'a`.
+/// An accessor whose database is borrowed during `'a`.
 struct Borrowed<'a, C> {
     core: C,
-    realm: &'a RealmRef,
+    database: &'a DatabaseRef,
 }
 
 impl<'a, C> Borrowed<'a, C> {
@@ -62,8 +62,8 @@ impl<'a, C> Borrowed<'a, C> {
         let Some(values) = run(|| read(&self.core))? else { return Ok(None) };
         let mut result = [Value::Null; N];
         for (result, value) in result.iter_mut().zip(values) {
-            // SAFETY: the data is in the file or in the memory of the realm. It stays there as long as the realm is borrowed,
-            // because only what has the realm alone writes to it or goes to another version.
+            // SAFETY: the data is in the file or in the memory of the database. It stays there as long as the database is borrowed,
+            // because only what has the database alone writes to it or goes to another version.
             *result = Value::from_mixed(unsafe { value.outliving() }, 0)?;
         }
         Ok(Some(result))
@@ -85,7 +85,7 @@ impl<'a, C: Deref<Target = Collection>> Borrowed<'a, C> {
         if !is_kind(value, T::KIND) {
             return Err(Error::new(code::TypeMismatch, format!("The element is no {}", name_of(T::KIND))));
         }
-        attempt(|| self.core.nested(element)).map(|core| Borrowed { core, realm: self.realm })
+        attempt(|| self.core.nested(element)).map(|core| Borrowed { core, database: self.database })
     }
 
     /// An embedded object that `create` adds to the collection. The caller must have the transaction alone.
@@ -93,18 +93,18 @@ impl<'a, C: Deref<Target = Collection>> Borrowed<'a, C> {
         if !self.core.is_embedded() {
             return Err(not_embedded());
         }
-        run(|| create(&self.core)).map(|obj| ObjectMut::new(Object::new(self.realm, obj)))
+        run(|| create(&self.core)).map(|obj| ObjectMut::new(Object::new(self.database, obj)))
     }
 }
 
 /// The object that `value` is a link to.
-fn linked<'a>(realm: &'a RealmRef, value: Value) -> Result<Object<'a>> {
+fn linked<'a>(database: &'a DatabaseRef, value: Value) -> Result<Object<'a>> {
     let Value::Link(key) = value else {
         return Err(Error::new(code::TypeMismatch, "The element is no link to an object"));
     };
     attempt(|| {
-        let table = realm.transaction().group().table_ref(key.class); // Throws
-        Object::new(realm, table.table().clusters.get(key.key)) // Throws
+        let table = database.transaction().group().table_ref(key.class); // Throws
+        Object::new(database, table.table().clusters.get(key.key)) // Throws
     })
 }
 
@@ -114,10 +114,10 @@ macro_rules! collection {
         pub struct $name<'a>(Borrowed<'a, $core>);
 
         impl<'a> $name<'a> {
-            /// `property` must be one of the object, and that one of the realm. Can throw.
-            pub(super) fn new(realm: &'a RealmRef, obj: &Obj, property: &Property) -> Result<Self> {
-                let core = accessor(realm, obj, property, PropertyType::$kind)?; // Throws
-                Ok(Self(Borrowed { core, realm }))
+            /// `property` must be one of the object, and that one of the database. Can throw.
+            pub(super) fn new(database: &'a DatabaseRef, obj: &Obj, property: &Property) -> Result<Self> {
+                let core = accessor(database, obj, property, PropertyType::$kind)?; // Throws
+                Ok(Self(Borrowed { core, database }))
             }
 
             pub fn len(&self) -> Result<usize> {
@@ -171,9 +171,9 @@ impl<'a> List<'a> {
     /// The object that the element at `index` is a link to.
     pub fn object(&self, index: usize) -> Result<Object<'a>> {
         match run(|| self.0.core.object(index))? {
-            Some(obj) => Ok(Object::new(self.0.realm, obj)),
+            Some(obj) => Ok(Object::new(self.0.database, obj)),
             // The elements are not links to objects of one class, but one of any type can be a link.
-            None => linked(self.0.realm, self.get(index)?),
+            None => linked(self.0.database, self.get(index)?),
         }
     }
 
@@ -333,7 +333,7 @@ impl<'a> Source<Object<'a>> for Set<'a> {
     }
 
     fn at(&self, index: usize) -> Result<Object<'a>> {
-        linked(self.0.realm, self.0.value(|core| core.get_any(index))?)
+        linked(self.0.database, self.0.value(|core| core.get_any(index))?)
     }
 }
 
@@ -391,7 +391,7 @@ impl<'a> Dictionary<'a> {
     /// The object that the value for a key is a link to. `None` if the dictionary does not have the key, or if the value is null.
     pub fn object(&self, key: &str) -> Result<Option<Object<'a>>> {
         let value: Option<Option<Value>> = self.get(key)?;
-        value.flatten().map(|value| linked(self.0.realm, value)).transpose()
+        value.flatten().map(|value| linked(self.0.database, value)).transpose()
     }
 
     /// The dictionary that is the value for a key, in a dictionary with values of any type.
@@ -480,7 +480,7 @@ impl DictionaryMut<'_> {
                 Ok(dictionary.core.nested(element)) // Throws
             })
         })
-        .map(|core| Borrowed { core, realm: dictionary.realm })
+        .map(|core| Borrowed { core, database: dictionary.database })
     }
 
     /// Removes a key with its value. False if the dictionary does not have it.

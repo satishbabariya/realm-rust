@@ -11,7 +11,7 @@ use super::collection_change_builder::CollectionChangeBuilder;
 use super::collection_notifier::{NewSource, Notifier, Required, Run, Source, State};
 use crate::obj::path::id_text;
 use super::results_notifier::Delivery;
-use super::shared_realm::RealmRef;
+use super::shared_database::DatabaseRef;
 use crate::collection::base::{CollectionBase, CollectionPtr};
 use crate::obj::Obj;
 use crate::printable::Print;
@@ -59,10 +59,10 @@ fn find_in(transaction: &Transaction, list: &dyn CollectionBase) -> Option<Colle
     obj.collection_by_stable_path(&path) // Throws
 }
 
-/// A notifier for a collection of an object in `realm`. `has_objects` says if its elements are links to objects.
-pub(crate) fn list_notifier(realm: &RealmRef, list: &dyn CollectionBase, has_objects: bool) -> Arc<Notifier> {
+/// A notifier for a collection of an object in `database`. `has_objects` says if its elements are links to objects.
+pub(crate) fn list_notifier(database: &DatabaseRef, list: &dyn CollectionBase, has_objects: bool) -> Arc<Notifier> {
     Notifier::new(
-        realm,
+        database,
         |transaction| {
             let source = ListSource { prev_size: list.len(), list: find_in(transaction, list), has_objects }; // Throws
             NewSource { source: Box::new(source), delivery: Delivery::nothing() }

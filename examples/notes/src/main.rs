@@ -1,4 +1,4 @@
-//! Notes in a realm file: a program for the terminal, with a page for the browser.
+//! Notes in a database file: a program for the terminal, with a page for the browser.
 
 mod import;
 mod json;
@@ -29,12 +29,12 @@ notes [--file FILE] COMMAND
   tags                                     Lists the tags.
   import DIRECTORY                         Adds the Markdown files of a directory.
   export FILE                              Writes all notes as JSON to a new file. '-' is the standard output.
-  backup FILE                              Writes a copy of the realm file.
-  compact                                  Makes the realm file as small as possible.
+  backup FILE                              Writes a copy of the database file.
+  compact                                  Makes the database file as small as possible.
   watch                                    Shows changes until the program is stopped.
   serve [PORT]                             Shows the notes in the browser. The port is 8080 if there is none.
 
-After -- there are no more options. The file is $NOTES_FILE, or notes.realm in the current directory.
+After -- there are no more options. The file is $NOTES_FILE, or notes.database in the current directory.
 ";
 
 type Any<T> = Result<T, Box<dyn Error>>;
@@ -138,33 +138,33 @@ fn run(arguments: Arguments, out: &mut impl Write) -> Any<()> {
     arguments.check(command)?;
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let file = arguments.file.map(PathBuf::from).or_else(|| std::env::var_os("NOTES_FILE").map(PathBuf::from));
-    let file = file.unwrap_or_else(|| "notes.realm".into());
+    let file = file.unwrap_or_else(|| "notes.nmdb".into());
     let (title, tags, trash) = (arguments.title, arguments.tags, arguments.is_trash);
     let body = arguments.body.map(text).transpose()?;
 
-    let mut realm = store::config(&file).open().map_err(|error| format!("{} does not open: {error}", file.display()))?;
+    let mut database = store::config(&file).open().map_err(|error| format!("{} does not open: {error}", file.display()))?;
     match (&**command, &*words) {
         ("add", [title]) => {
             let draft = Draft { title: title.to_string(), body: body.unwrap_or_default(), tags, ..Draft::default() };
-            let id = realm.write(|tx| store::add(tx, &draft))?;
+            let id = database.write(|tx| store::add(tx, &draft))?;
             writeln!(out, "Added note {id}.")?;
         }
         ("list", words) => {
             let words = words.join(" ");
             let filter = Filter { words: &words, tag: tags.first().map(String::as_str), trash };
-            for note in store::list(&realm, &filter)? {
+            for note in store::list(&database, &filter)? {
                 writeln!(out, "{}", line(&note))?;
             }
         }
         ("show", [id]) => {
-            let note = store::note(&realm, number(id)?)?.ok_or_else(|| format!("There is no note {id}"))?;
+            let note = store::note(&database, number(id)?)?.ok_or_else(|| format!("There is no note {id}"))?;
             show(out, &note)?;
         }
         ("edit", [id]) => {
             if title.is_none() && body.is_none() {
                 return Err("edit needs --title or --body".into());
             }
-            let edited = realm.write(|tx| {
+            let edited = database.write(|tx| {
                 store::edit(tx, number(id)?, |note| {
                     if let Some(title) = &title {
                         note.set("title", title)?;
@@ -180,62 +180,62 @@ fn run(arguments: Arguments, out: &mut impl Write) -> Any<()> {
         }
         ("tag", [id, tags @ ..]) => {
             let number = number(id)?;
-            found(id, realm.write(|tx| Ok::<_, nmdb::Error>(store::set_tags(tx, number, tags.iter().copied())? && store::edit(tx, number, |_| Ok(()))?))?)?;
+            found(id, database.write(|tx| Ok::<_, nmdb::Error>(store::set_tags(tx, number, tags.iter().copied())? && store::edit(tx, number, |_| Ok(()))?))?)?;
         }
         ("pin" | "unpin", [id]) => {
             let number = number(id)?;
-            found(id, realm.write(|tx| store::edit(tx, number, |note| note.set("pinned", command == "pin").map(drop)))?)?;
+            found(id, database.write(|tx| store::edit(tx, number, |note| note.set("pinned", command == "pin").map(drop)))?)?;
         }
         ("delete" | "restore", [id]) => {
             let number = number(id)?;
             let deleted = (command == "delete").then(SystemTime::now);
-            found(id, realm.write(|tx| store::edit(tx, number, |note| note.set("deleted", deleted).map(drop)))?)?;
+            found(id, database.write(|tx| store::edit(tx, number, |note| note.set("deleted", deleted).map(drop)))?)?;
         }
         ("link", [from, to]) => {
             let (from_number, to_number) = (number(from)?, number(to)?);
-            found(&format!("{from} or {to}"), realm.write(|tx| store::link(tx, from_number, to_number))?)?;
+            found(&format!("{from} or {to}"), database.write(|tx| store::link(tx, from_number, to_number))?)?;
         }
         ("attach", [id, path]) => {
             let (number, path) = (number(id)?, Path::new(path));
             let data = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
             let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-            found(id, realm.write(|tx| store::attach(tx, number, &name, &data))?)?;
+            found(id, database.write(|tx| store::attach(tx, number, &name, &data))?)?;
         }
         ("extract", [id, name, path]) => {
-            let data = store::attachment(&realm, number(id)?, name)?.ok_or_else(|| format!("Note {id} has no file {name:?}"))?;
+            let data = store::attachment(&database, number(id)?, name)?.ok_or_else(|| format!("Note {id} has no file {name:?}"))?;
             create(path)?.write_all(data).map_err(|error| format!("{path}: {error}"))?;
         }
         ("empty-trash", []) => {
-            let count = realm.write(store::empty_trash)?;
+            let count = database.write(store::empty_trash)?;
             writeln!(out, "Deleted {count} notes.")?;
         }
         ("tags", []) => {
-            for (name, count) in store::tags(&realm)? {
+            for (name, count) in store::tags(&database)? {
                 writeln!(out, "{count:6}  {name}")?;
             }
         }
         ("import", [directory]) => {
             let drafts = import::directory(Path::new(directory))?;
-            realm.write(|tx| drafts.iter().try_for_each(|draft| store::add(tx, draft).map(drop)))?;
+            database.write(|tx| drafts.iter().try_for_each(|draft| store::add(tx, draft).map(drop)))?;
             writeln!(out, "Added {} notes.", drafts.len())?;
         }
-        ("export", ["-"]) => json::export(&realm, out)?,
+        ("export", ["-"]) => json::export(&database, out)?,
         ("export", [path]) => {
             let mut file = BufWriter::new(create(path)?);
-            json::export(&realm, &mut file)?;
+            json::export(&database, &mut file)?;
             file.flush()?;
         }
-        ("backup", [path]) => realm.write_copy(path, None)?,
+        ("backup", [path]) => database.write_copy(path, None)?,
         ("compact", []) => {
             let before = std::fs::metadata(&file)?.len();
-            if !realm.compact()? {
+            if !database.compact()? {
                 return Err("Another program uses the file".into());
             }
             writeln!(out, "The file had {before} bytes, and has {} now.", std::fs::metadata(&file)?.len())?;
         }
-        ("watch", []) => watch(&mut realm, out)?,
-        ("serve", []) => web::serve(realm, file, 8080)?,
-        ("serve", [port]) => web::serve(realm, file, port.parse().map_err(|_| format!("{port:?} is not a port"))?)?,
+        ("watch", []) => watch(&mut database, out)?,
+        ("serve", []) => web::serve(database, file, 8080)?,
+        ("serve", [port]) => web::serve(database, file, port.parse().map_err(|_| format!("{port:?} is not a port"))?)?,
         _ => return Err(format!("{command} is not a command, or has other arguments. See notes --help.").into()),
     }
     Ok(())
@@ -268,21 +268,21 @@ fn show(out: &mut impl Write, note: &store::Note) -> io::Result<()> {
 }
 
 /// Prints what other programs change.
-fn watch(realm: &mut nmdb::Realm, out: &mut impl Write) -> Any<()> {
-    let mut watch = store::find(realm, &Filter::default())?.watch()?;
-    let mut shown = store::list(realm, &Filter::default())?;
+fn watch(database: &mut nmdb::Database, out: &mut impl Write) -> Any<()> {
+    let mut watch = store::find(database, &Filter::default())?.watch()?;
+    let mut shown = store::list(database, &Filter::default())?;
     writeln!(out, "Watching {} notes.", shown.len())?;
     loop {
         out.flush()?;
-        realm.changed().wait(Duration::MAX)?;
-        realm.refresh()?;
+        database.changed().wait(Duration::MAX)?;
+        database.refresh()?;
         let changes = watch.changes();
         if changes.iter().all(nmdb::Changes::is_empty) {
             // The first changes are empty. The next indexes are those of the list of now.
-            shown = store::list(realm, &Filter::default())?;
+            shown = store::list(database, &Filter::default())?;
             continue;
         }
-        let now = store::list(realm, &Filter::default())?;
+        let now = store::list(database, &Filter::default())?;
         // The indexes are those of each step. With several steps, only the first and the last list are known.
         if let [change] = &*changes {
             for &index in &change.deletions {

@@ -1,4 +1,4 @@
-//! Port of `realm/array.cpp`: the integer array that every node in a `.realm`
+//! Port of `realm/array.cpp`: the integer array that every node in a `.database`
 //! file is built from.
 //!
 //! The format decisions made here:

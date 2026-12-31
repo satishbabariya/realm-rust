@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use nmdb::{Class, Config, Property, Realm, Type};
+use nmdb::{Class, Config, Database, Property, Type};
 
 fn refuse<T>(what: &str, result: nmdb::Result<T>, expected: &str) {
     match result {
@@ -27,7 +27,7 @@ fn class(properties: &[(&str, Type)]) -> Class {
 }
 
 /// Opens the file of this example. The second version of the program has other properties.
-fn open(path: &Path, change: Option<&str>) -> nmdb::Result<Realm> {
+fn open(path: &Path, change: Option<&str>) -> nmdb::Result<Database> {
     let config = Config::new(path);
     match change {
         None => config.class(class(&[("text", Type::String), ("stars", Type::Int)])).open(),
@@ -57,29 +57,29 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     for change in ["removed", "changed"] {
         let path = directory.join(change);
-        let mut realm = open(&path, None)?;
-        realm.write(|transaction| transaction.create("Note")?.set("stars", 5).map(drop))?;
+        let mut database = open(&path, None)?;
+        database.write(|transaction| transaction.create("Note")?.set("stars", 5).map(drop))?;
         // The other thread, which finds the changes for these, cannot go to the new version either.
-        let notes = realm.all("Note")?;
+        let notes = database.all("Note")?;
         let watch = notes.watch()?;
         change_in_another_process(&path, change);
         std::thread::sleep(Duration::from_millis(200));
         let watch_after = notes.watch()?;
         std::thread::sleep(Duration::from_millis(200));
-        refuse("a new version", realm.refresh(), "stars");
+        refuse("a new version", database.refresh(), "stars");
         drop((watch, watch_after));
-        refuse("a transaction", realm.begin().map(drop), "stars");
-        refuse("a smaller file", realm.compact(), "stars");
+        refuse("a transaction", database.begin().map(drop), "stars");
+        refuse("a smaller file", database.compact(), "stars");
         // This version is still there.
-        assert_eq!(realm.all("Note")?.first()?.unwrap().get::<i64>("stars")?, 5);
+        assert_eq!(database.all("Note")?.first()?.unwrap().get::<i64>("stars")?, 5);
     }
 
-    let mut realm = open(&directory.join("watch"), None)?;
-    realm.write(|transaction| transaction.create("Note").map(drop))?;
-    let frozen = realm.freeze()?;
+    let mut database = open(&directory.join("watch"), None)?;
+    database.write(|transaction| transaction.create("Note").map(drop))?;
+    let frozen = database.freeze()?;
     refuse("changes of frozen objects", frozen.all("Note")?.watch(), "frozen");
     refuse("changes of a frozen object", frozen.all("Note")?.first()?.unwrap().watch(), "frozen");
-    let mut transaction = realm.begin()?;
+    let mut transaction = database.begin()?;
     transaction.create("Note")?;
     refuse("changes in a transaction", transaction.all("Note")?.watch(), "write transaction");
     refuse(
