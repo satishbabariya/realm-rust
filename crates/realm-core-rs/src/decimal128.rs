@@ -1,7 +1,6 @@
 //! Port of `upstream/src/realm/decimal128.cpp`: `realm::Decimal128`.
 //!
-//! The arithmetic itself stays in Intel's BID library (`__bid128_*`, linked
-//! from librealm.a exactly as the C++ links it). This unit is the glue
+//! The arithmetic is in `decimal_arithmetic.rs`. The C++ calls Intel's library for it. This unit is the glue
 //! around it, plus `realm_binary64_to_bid128`, the library's
 //! `binary64_to_bid128` with its macros expanded, which upstream copied in
 //! to avoid linking `bid_binarydecimal.c`. That routine is ported here with
@@ -19,50 +18,13 @@ mod tables;
 use core::cmp::Ordering;
 
 use crate::abi::decimal::{Bid128, Decimal128};
+use crate::decimal_arithmetic as arithmetic;
 use tables::*;
 
 type Flags = u32; // _IDEC_flags
 
-/// `BID_UINT128`, the operand of the BID library. The library relies on its alignment, which
-/// `Decimal128` does not have.
-#[repr(C, align(16))]
-struct BidUint128([u64; 2]);
-
-impl BidUint128 {
-    const ZERO: Self = BidUint128([0; 2]);
-}
-
-impl From<&Decimal128> for BidUint128 {
-    fn from(value: &Decimal128) -> Self {
-        BidUint128(value.w)
-    }
-}
-
-impl From<BidUint128> for Decimal128 {
-    fn from(value: BidUint128) -> Self {
-        Decimal128 { w: value.0 }
-    }
-}
-
-// SAFETY: these are the signatures of the C functions. The safe ones only use their arguments,
-// for the duration of the call, and accept any value.
+// SAFETY: this is the signature of the C function, which accepts any value.
 unsafe extern "C" {
-    safe fn __bid128_add(res: &mut BidUint128, x: &BidUint128, y: &BidUint128, flags: &mut Flags);
-    safe fn __bid128_sub(res: &mut BidUint128, x: &BidUint128, y: &BidUint128, flags: &mut Flags);
-    safe fn __bid128_mul(res: &mut BidUint128, x: &BidUint128, y: &BidUint128, flags: &mut Flags);
-    safe fn __bid128_div(res: &mut BidUint128, x: &BidUint128, y: &BidUint128, flags: &mut Flags);
-    safe fn __bid128_quantize(res: &mut BidUint128, x: &BidUint128, y: &BidUint128, flags: &mut Flags);
-    safe fn __bid128_quiet_equal(res: &mut i32, x: &BidUint128, y: &BidUint128, flags: &mut Flags);
-    safe fn __bid128_quiet_less(res: &mut i32, x: &BidUint128, y: &BidUint128, flags: &mut Flags);
-    safe fn __bid128_quiet_greater(res: &mut i32, x: &BidUint128, y: &BidUint128, flags: &mut Flags);
-    fn __bid128_from_string(res: &mut BidUint128, s: *const u8, flags: &mut Flags);
-    fn __bid128_to_string(out: *mut u8, x: &BidUint128, flags: &mut Flags);
-    safe fn __bid128_from_uint64(res: &mut BidUint128, x: &u64);
-    safe fn __bid128_to_int64_int(res: &mut i64, x: &BidUint128, flags: &mut Flags);
-    safe fn __bid128_to_bid32(res: &mut u32, x: &BidUint128, flags: &mut Flags);
-    safe fn __bid128_to_bid64(res: &mut u64, x: &BidUint128, flags: &mut Flags);
-    safe fn __bid32_to_bid128(res: &mut BidUint128, x: &u32, flags: &mut Flags);
-    safe fn __bid64_to_bid128(res: &mut BidUint128, x: &u64, flags: &mut Flags);
     safe fn frexp(x: f64, exp: &mut i32) -> f64;
 }
 
@@ -74,7 +36,6 @@ const DECIMAL_NULL_64: u64 = 0x7c00_0000_0000_00aa;
 const MASK_COEFF: u64 = (1u64 << DECIMAL_COEFF_HIGH_BITS) - 1;
 const MASK_EXP: u64 = ((1u64 << DECIMAL_EXP_BITS) - 1) << DECIMAL_COEFF_HIGH_BITS;
 const MASK_SIGN: u64 = 1u64 << (DECIMAL_COEFF_HIGH_BITS + DECIMAL_EXP_BITS);
-const BID_INEXACT_EXCEPTION: u32 = 0x20;
 /// Set in the high word of any NaN.
 const NAN_BITS: u64 = 0x7c00_0000_0000_0000;
 /// Set in the high word of any infinity or NaN.
@@ -302,25 +263,6 @@ static BID_ROUNDBOUND_128: [[u64; 2]; 20] = {
     ]
 };
 
-// --- the BID library ------------------------------------------------------------
-
-type BinaryOp = extern "C" fn(&mut BidUint128, &BidUint128, &BidUint128, &mut Flags);
-
-/// The result of an operation whose flags are not used.
-fn binary(op: BinaryOp, x: &Decimal128, y: &Decimal128) -> Decimal128 {
-    let mut res = BidUint128::ZERO;
-    op(&mut res, &x.into(), &y.into(), &mut 0);
-    res.into()
-}
-
-type Comparison = extern "C" fn(&mut i32, &BidUint128, &BidUint128, &mut Flags);
-
-fn compares(op: Comparison, x: &Decimal128, y: &Decimal128) -> bool {
-    let mut res = 0;
-    op(&mut res, &x.into(), &y.into(), &mut 0);
-    res != 0
-}
-
 // --- values -----------------------------------------------------------------------
 
 impl Decimal128 {
@@ -348,9 +290,7 @@ impl Decimal128 {
 
     /// `Decimal128(uint64_t)`.
     pub fn from_u64(val: u64) -> Self {
-        let mut res = BidUint128::ZERO;
-        __bid128_from_uint64(&mut res, &val);
-        res.into()
+        Decimal128 { w: [val, (DECIMAL_EXPONENT_BIAS_128 as u64) << DECIMAL_COEFF_HIGH_BITS] }
     }
 
     /// `Decimal128(double, RoundTo)` (ported from MongoDB's Decimal128): converts, then
@@ -375,7 +315,7 @@ impl Decimal128 {
         }
         let quantize = |exponent: i32| {
             let biased = i64::from(exponent + DECIMAL_EXPONENT_BIAS_128) as u64;
-            binary(__bid128_quantize, &converted, &Decimal128 { w: [1, biased << DECIMAL_COEFF_HIGH_BITS] })
+            Decimal128 { w: arithmetic::quantize(converted.w, [1, biased << DECIMAL_COEFF_HIGH_BITS]) }
         };
         let quantized = quantize(base10_exp - (digits - 1));
         // If that gives too many digits, the exponent was one too low.
@@ -390,9 +330,7 @@ impl Decimal128 {
         if val == DECIMAL_NULL_32 {
             return Self::null();
         }
-        let mut res = BidUint128::ZERO;
-        __bid32_to_bid128(&mut res, &val, &mut 0);
-        res.into()
+        Decimal128 { w: arithmetic::from_decimal_32(val) }
     }
 
     /// `Decimal128(Bid64)`: the 64-bit null maps to the 128-bit null.
@@ -400,17 +338,12 @@ impl Decimal128 {
         if val == DECIMAL_NULL_64 {
             return Self::null();
         }
-        let mut res = BidUint128::ZERO;
-        __bid64_to_bid128(&mut res, &val, &mut 0);
-        res.into()
+        Decimal128 { w: arithmetic::from_decimal_64(val) }
     }
 
     /// The number that is the text `text`.
     pub fn from_c_str(text: &core::ffi::CStr) -> Self {
-        let mut res = BidUint128::ZERO;
-        // SAFETY: this is a C string.
-        unsafe { __bid128_from_string(&mut res, text.as_ptr().cast(), &mut 0) };
-        res.into()
+        Decimal128 { w: arithmetic::parse(text.to_bytes()) }
     }
 
     pub fn is_null(&self) -> bool {
@@ -431,9 +364,7 @@ impl Decimal128 {
 
     /// `to_int`: the integer part, if the conversion raises no flag.
     pub fn to_int(&self) -> Option<i64> {
-        let (mut res, mut flags) = (0, 0);
-        __bid128_to_int64_int(&mut res, &self.into(), &mut flags);
-        (flags == 0).then_some(res)
+        arithmetic::to_i64(self.w)
     }
 
     /// `to_bid32`: `None` if the conversion raises a flag other than "inexact".
@@ -441,9 +372,7 @@ impl Decimal128 {
         if self.is_null() {
             return Some(DECIMAL_NULL_32);
         }
-        let (mut res, mut flags) = (0, 0);
-        __bid128_to_bid32(&mut res, &self.into(), &mut flags);
-        (flags & !BID_INEXACT_EXCEPTION == 0).then_some(res)
+        arithmetic::to_decimal_32(self.w)
     }
 
     /// `to_bid64`, as `to_bid32`.
@@ -451,35 +380,29 @@ impl Decimal128 {
         if self.is_null() {
             return Some(DECIMAL_NULL_64);
         }
-        let (mut res, mut flags) = (0, 0);
-        __bid128_to_bid64(&mut res, &self.into(), &mut flags);
-        (flags & !BID_INEXACT_EXCEPTION == 0).then_some(res)
+        arithmetic::to_decimal_64(self.w)
     }
 
     /// `operator==`: the numbers are equal, or both are NaNs with the same bits. The `==` of
     /// Rust compares the bits of any value.
     pub fn cxx_eq(&self, rhs: &Self) -> bool {
-        compares(__bid128_quiet_equal, self, rhs) || (self.is_nan() && self == rhs)
+        arithmetic::compare(self.w, rhs.w) == Some(Ordering::Equal) || (self.is_nan() && self == rhs)
     }
 
     /// `compare`: NaNs are first, and ordered by their bits.
     pub fn cxx_cmp(&self, rhs: &Self) -> Ordering {
-        if compares(__bid128_quiet_less, self, rhs) {
-            return Ordering::Less;
-        }
-        if compares(__bid128_quiet_greater, self, rhs) {
-            return Ordering::Greater;
+        if let Some(order) = arithmetic::compare(self.w, rhs.w) {
+            return order;
         }
         match (self.is_nan(), rhs.is_nan()) {
-            (false, false) => Ordering::Equal,
             (true, true) => (self.w[1], self.w[0]).cmp(&(rhs.w[1], rhs.w[0])),
             (true, false) => Ordering::Less,
-            (false, true) => Ordering::Greater,
+            (false, _) => Ordering::Greater,
         }
     }
 
-    /// The text of `to_string`. If the coefficient needs its high word, the BID library writes
-    /// it. Otherwise the digits get a decimal point and an exponent as needed.
+    /// The text of `to_string`. If the coefficient needs its high word, all digits are written.
+    /// Otherwise they get a decimal point and an exponent as needed.
     ///
     /// The C++ makes several `std::string`s for it. They are not reproduced, because the text
     /// is only for query descriptions and logs, never before a file is written.
@@ -489,10 +412,7 @@ impl Decimal128 {
         }
         let (coefficient, mut exponent, negative) = self.unpack();
         if coefficient.w[1] != 0 {
-            let mut buffer = [0u8; 64];
-            // SAFETY: the C++ has a buffer of this size too.
-            unsafe { __bid128_to_string(buffer.as_mut_ptr(), &(&self).into(), &mut 0) };
-            return buffer.iter().take_while(|c| **c != 0).map(|c| char::from(*c)).collect();
+            return arithmetic::to_text(self.w);
         }
         let sign = if negative { "-" } else { "" };
         if self.w[1] & INFINITY_BITS == INFINITY_BITS {
@@ -551,7 +471,7 @@ pub fn ge(this: &Decimal128, rhs: &Decimal128) -> bool {
 // --- arithmetic ---------------------------------------------------------------
 
 pub fn mul_dec(this: &Decimal128, mul: Decimal128) -> Decimal128 {
-    binary(__bid128_mul, this, &mul)
+    Decimal128 { w: arithmetic::multiply(this.w, mul.w) }
 }
 
 pub fn div_usize(this: &Decimal128, div: usize) -> Decimal128 {
@@ -559,16 +479,16 @@ pub fn div_usize(this: &Decimal128, div: usize) -> Decimal128 {
 }
 
 pub fn div_dec(this: &Decimal128, div: Decimal128) -> Decimal128 {
-    binary(__bid128_div, this, &div)
+    Decimal128 { w: arithmetic::divide(this.w, div.w) }
 }
 
 pub fn add_assign(this: &mut Decimal128, rhs: Decimal128) -> &mut Decimal128 {
-    *this = binary(__bid128_add, this, &rhs);
+    this.w = arithmetic::add(this.w, rhs.w);
     this
 }
 
 pub fn sub_assign(this: &mut Decimal128, rhs: Decimal128) -> &mut Decimal128 {
-    *this = binary(__bid128_sub, this, &rhs);
+    this.w = arithmetic::subtract(this.w, rhs.w);
     this
 }
 

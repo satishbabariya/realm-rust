@@ -28,5 +28,5 @@ cc = { version = "1", optional = true }
 default = ["abort-on-panic"]
 # A panic ends the process, as a failed assertion does in C++. That is for the hybrid: a program in Rust decides itself.
 abort-on-panic = []
-# Compiles the C and C++ code that is not ported yet: S2 (geometry) and the decimal numbers of Intel. The hybrid has it from CMake.
+# Compiles the C++ code that is not ported yet: S2, which is for geometry. The hybrid has it from CMake.
 external = ["dep:cc"]
