@@ -37,6 +37,7 @@ KEY_SLOT_MASK = 0xFFFF
 KEY_TYPE_SHIFT = 16
 KEY_TYPE_MASK = 0x3F
 KEY_NULLABLE = 1 << 26
+KEY_DICTIONARY = 1 << 28
 TYPE_INT = 0
 TYPE_TIMESTAMP = 8
 
@@ -192,6 +193,9 @@ class Tree:
         keys = found[spec[SPEC_KEYS]].values()
         nullable = []
         for key in keys:
+            if key & KEY_DICTIONARY:
+                # The values of every dictionary are in arrays of mixed values, which have no number that means null.
+                continue
             column_type = key >> KEY_TYPE_SHIFT & KEY_TYPE_MASK
             # The seconds of timestamps are always in an array of nullable integers.
             if column_type == TYPE_TIMESTAMP or (column_type == TYPE_INT and key & KEY_NULLABLE):
@@ -282,6 +286,44 @@ def null_self_test() -> None:
     assert with_null_of([c, 1], [d + 1, 1]) == [d + 1, 1]
 
 
+def small_file(column_key: int, values: list[int]) -> bytes:
+    """A file with one table that has one object and one column, and `values` as 64-bit integers below that column."""
+    data = bytearray(FILE_HEADER_SIZE)
+
+    def add(elements: list[int], has_refs: bool) -> int:
+        ref = len(data)
+        # Padding at 0 to 3, then the flags (width 64), and the length.
+        data.extend(bytes(4) + bytes([has_refs << 6 | 7]) + len(elements).to_bytes(3, "big"))
+        data.extend(b"".join(v.to_bytes(8, "little", signed=True) for v in elements))
+        return ref
+
+    column = add([add(values, has_refs=False)], has_refs=True)
+    clusters = add([1, column], has_refs=True)
+    spec = add([0] * SPEC_KEYS + [add([column_key], has_refs=False)], has_refs=True)
+    top = add([0, add([add([spec, 0, clusters], has_refs=True)], has_refs=True)], has_refs=True)
+    data[0:8] = top.to_bytes(8, "little")
+    return bytes(data)
+
+
+def columns_self_test() -> None:
+    """Another number that means null is accepted only in a column whose arrays have one."""
+    a, b = 0x7FFD6FF22763, 0x7FFEF63F5D6B
+    timestamp, mixed = TYPE_TIMESTAMP << KEY_TYPE_SHIFT, 6 << KEY_TYPE_SHIFT
+    collection_list, collection_set = 1 << 27, 1 << 29
+    for key, has_null_number in (
+        (KEY_NULLABLE, True),
+        (KEY_NULLABLE | collection_list, True),
+        (KEY_NULLABLE | collection_set, True),
+        (timestamp, True),
+        (0, False),
+        (mixed | KEY_NULLABLE, False),
+        (KEY_NULLABLE | KEY_DICTIONARY, False),
+        (timestamp | KEY_NULLABLE | KEY_DICTIONARY, False),
+    ):
+        expected, actual = comparable(small_file(key, [a, 1, a]), small_file(key, [b, 1, b]))
+        assert (expected == actual) == has_null_number, f"column key {key:#x}"
+
+
 def self_test(data: bytes) -> tuple[int, int]:
     """Changes each byte of a file, and checks that `without_padding` hides that only for padding.
 
@@ -305,6 +347,7 @@ def self_test(data: bytes) -> tuple[int, int]:
 
 def main() -> int:
     null_self_test()
+    columns_self_test()
     for path in sys.argv[1:]:
         data = Path(path).read_bytes()
         try:

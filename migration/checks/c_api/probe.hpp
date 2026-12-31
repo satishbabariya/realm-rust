@@ -219,7 +219,9 @@ struct Values {
     {
         static const int64_t ints[] = {0,     1,      2,       3,      4,          15,         16,        127,       -1,
                                        -128,  -129,   128,     255,    32767,      -32768,     32768,     65536,     2147483647,
-                                       -2147483648LL, 2147483648LL,    INT64_MAX,  INT64_MIN,  1000000007, 42,       5};
+                                       -2147483648LL, 2147483648LL,    INT64_MAX,  INT64_MIN,  1000000007, 42,       5,
+                                       // They look like the numbers that mean null in an array of 64-bit integers (`with_null_of`).
+                                       0x7ffd6ff22763, (1LL << 48) + 5};
         return ints[random.below(random.one_in(4) ? std::size(ints) : 7)];
     }
 
