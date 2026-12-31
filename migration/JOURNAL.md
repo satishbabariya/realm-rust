@@ -8056,6 +8056,17 @@ and `Path` a `std::vector` of them grown as libstdc++ grows it. No C++ reads eit
 made on the way (`with_copied_key`, `erase(begin())` copy-assigning each element) only fixed the order of heap
 allocations, which no longer reaches a compared byte. The dead `StdString` growth members went with it.
 
+## No C++ interfaces left for realm-core's own objects
+
+With S2 and the decimal library in Rust, the only C++ in the hybrid link is the trace runner and the probes, and they
+call the C API alone. So `util::format` (with its `std::ostringstream` callbacks and the ARM trampolines), the
+`File::write`/`get_file_pos`/`seek` and `Mutex::*_failed` exports, `StdString`, `StdVec`, `LocalVec`, `CxxBox`,
+`CxxObj` and the `operator new`/`delete` imports are gone. `std::hash<std::string>` is libstdc++'s `_Hash_bytes`
+written in Rust (MurmurHash64A with seed `0xc70f6907`, the tail loaded little end first): the fallback name of the
+commit helper's named pipe, `realm_<hash>`, must stay what C++ gives, because both stacks can open the same realm.
+It agrees with libstdc++ on 4,000 random inputs of 0 to 199 bytes. `realm_wrap_exceptions` keeps its C++ name: it is
+part of the C API.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of

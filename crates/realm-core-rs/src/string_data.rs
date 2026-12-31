@@ -15,18 +15,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-#[cfg(not(test))]
-use crate::libstdcxx::LocalVec;
-
-#[cfg(test)]
-type LocalVec<T> = Vec<T>;
-
 /// `matchlike<has_alternate_pattern>` from the anonymous namespace: `*` matches any
 /// bytes and `?` one character. `alternate` is the pattern in the other case.
 pub(crate) fn like(text: &[u8], pattern: &[u8], alternate: Option<&[u8]>) -> bool {
     // Where to go on after a mismatch: the text and the pattern after each `*`.
-    let mut textpos = LocalVec::new();
-    let mut patternpos = LocalVec::new();
+    let mut textpos = Vec::new();
+    let mut patternpos = Vec::new();
     let mut p1 = 0; // position in text (haystack)
     let mut p2 = 0; // position in pattern (needle)
     loop {

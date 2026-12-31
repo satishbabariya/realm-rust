@@ -51,7 +51,6 @@ use crate::encrypted_file_mapping::{
 use crate::file_mapper::{
     error_message, mmap_export, mmap_fixed, msync_export, munmap_export, throw_system_error, FileAttributes,
 };
-use crate::libstdcxx::Movable;
 use crate::terminate::terminate;
 use crate::to_string::format;
 use crate::types::Printable;
@@ -393,8 +392,17 @@ impl File {
 
     /// `write(pos, data)`
     pub(crate) fn write(&self, pos: i64, data: &[u8]) {
-        // SAFETY: the slice is readable.
-        unsafe { file_write(self, pos, data.as_ptr(), data.len()) } // Throws
+        self.assert_attached(746);
+        if !self.is_encrypted() {
+            // SAFETY: the slice is readable.
+            return unsafe { write_static(self.fd.get(), pos, data.as_ptr(), data.len()) }; // Throws
+        }
+        let mut map = MapBase::new();
+        map.map(self, L::File_access_ReadWrite, data.len(), pos); // Throws
+        map.read_barrier(); // Throws
+        // SAFETY: the map has room for the data.
+        unsafe { map.addr.copy_from_nonoverlapping(data.as_ptr(), data.len()) };
+        map.write_barrier(); // Throws
     }
 
 }
@@ -488,28 +496,8 @@ pub unsafe fn write_static(fd: i32, pos: i64, data: *const u8, size: usize) {
     }
 }
 
-/// `void write(SizeType pos, const char* data, size_t size)`.
-///
-/// # Safety
-/// `data` must be readable for `size` bytes.
-#[export_name = "_ZN5realm4util4File5writeElPKcm"]
-pub unsafe extern "C-unwind" fn file_write(this: &File, pos: i64, data: *const u8, size: usize) {
-    this.assert_attached(746);
-    if !this.is_encrypted() {
-        // SAFETY: same contract.
-        return unsafe { write_static(this.fd.get(), pos, data, size) }; // Throws
-    }
-    let mut map = MapBase::new();
-    map.map(this, L::File_access_ReadWrite, size, pos); // Throws
-    map.read_barrier(); // Throws
-    // SAFETY: same contract. The map has `size` bytes.
-    unsafe { map.addr.copy_from_nonoverlapping(data, size) };
-    map.write_barrier(); // Throws
-}
-
 /// `SizeType get_file_pos()`.
-#[export_name = "_ZN5realm4util4File12get_file_posEv"]
-pub extern "C-unwind" fn get_file_pos(this: &File) -> i64 {
+pub(crate) fn get_file_pos(this: &File) -> i64 {
     // SAFETY: this only needs a descriptor.
     let pos = unsafe { libc::lseek(this.fd.get(), 0, libc::SEEK_CUR) };
     if pos < 0 {
@@ -590,8 +578,7 @@ pub fn prealloc_if_supported(this: &File, offset: i64, size: i64) -> bool {
 }
 
 /// `void seek(SizeType position)`.
-#[export_name = "_ZN5realm4util4File4seekEl"]
-pub extern "C-unwind" fn seek(this: &File, position: i64) {
+pub(crate) fn seek(this: &File, position: i64) {
     this.assert_attached(1029);
     seek_static(this.fd.get(), position) // Throws
 }
@@ -802,8 +789,6 @@ const _: () = {
     assert!(offset_of!(MapBase, encrypted_mapping) == L::MapBase_m_encrypted_mapping);
 };
 
-// SAFETY: a map is an address and an object in its own block, and neither points to the map.
-unsafe impl Movable for MapBase {}
 
 impl MapBase {
     pub(crate) const fn new() -> Self {

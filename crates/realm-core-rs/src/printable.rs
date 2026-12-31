@@ -12,7 +12,6 @@ pub(crate) trait Print {
 pub enum Printable<'a> {
     /// Prints nothing.
     Empty,
-    Bool(bool),
     Int(i64),
     Uint(u64),
     Double(f64),
@@ -45,7 +44,6 @@ impl<'a> Printable<'a> {
     pub(crate) fn print(&self, out: &mut OStream, quote: bool) {
         match *self {
             Self::Empty => out,
-            Self::Bool(value) => out.write(if value { b"true" } else { b"false" }),
             Self::Int(value) => out.long(value),
             Self::Uint(value) => out.ulong(value),
             Self::Double(value) => out.double(value),
