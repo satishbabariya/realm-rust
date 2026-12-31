@@ -1,0 +1,41 @@
+# realm
+
+Realm for Rust: a database in one file, with objects, links and queries. It is a port of realm-core 14.14 to Rust, and reads and writes the
+same files as the SDKs that use realm-core.
+
+```rust
+use realm::{Class, Config, Property, Type};
+
+let person = Class::new("Person")
+    .primary_key("id", Type::Int)
+    .property(Property::new("name", Type::String).indexed());
+let mut realm = Config::new("people.realm").class(person).open()?;
+
+realm.write(|tx| {
+    tx.create_with_key("Person", 1)?.set("name", "Ada")?;
+    Ok(())
+})?;
+
+for person in &realm.query("Person", "name BEGINSWITH $0", &["A".into()])? {
+    println!("{}", person?.get::<&str>("name")?);
+}
+```
+
+- The API has no unsafe functions. The compiler rejects a program that uses an object after a write that could have deleted it.
+- It has lists, sets, dictionaries, embedded objects, values of any type, migrations, encryption, frozen versions for other threads, and
+  notifications of changes.
+- It has no sync with a server, and no macros that make a class from a Rust struct.
+
+## How to use it
+
+It is not on crates.io. Until it is, name the repository:
+
+```toml
+[dependencies]
+realm = { git = "https://github.com/satishbabariya/realm-rust" }
+```
+
+Cargo also downloads the source of realm-core then, because the repository has it for comparison. The build does not need it. A program needs
+Linux, OpenSSL 3 with its development files (`libssl-dev`), and the C++ standard library, which the port uses for exceptions.
+
+`cargo doc -p realm --open` shows the documentation, and `cargo test --release -p realm` runs the tests.

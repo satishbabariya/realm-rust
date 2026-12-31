@@ -4,6 +4,7 @@ version = "0.0.0"
 edition = "2021"
 publish = false
 description = "Realm for Rust, without anything unsafe in the API."
+readme = "README.md"
 
 [dependencies]
 realm-core-rs = { path = "../realm-core-rs", default-features = false }
