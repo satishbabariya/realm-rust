@@ -6,11 +6,12 @@ use std::sync::Arc;
 use std::thread::ThreadId;
 
 use super::error::{attempt, Result};
-use super::realm::Realm;
+use super::realm::{Migration, Realm, View};
 use crate::object_store::object_schema::{ObjectSchema, Property as CoreProperty, PropertyType};
 use crate::object_store::scheduler::{Scheduler, Work};
 use crate::object_store::schema::Schema;
-use crate::object_store::shared_realm::{Realm as CoreRealm, RealmConfig};
+use crate::object_store::shared_realm::config::MigrationFunction;
+use crate::object_store::shared_realm::{Realm as CoreRealm, RealmConfig, RealmRef};
 
 /// The type of a property.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +26,7 @@ pub enum Type {
     Timestamp,
     ObjectId,
     Uuid,
+    Decimal,
     /// A value of any type, or null.
     Any,
     /// A link to an object of this class, or null.
@@ -38,15 +40,16 @@ pub struct Property {
     value: Type,
     is_optional: bool,
     is_indexed: bool,
-    is_list: bool,
+    /// The flag of the collection, or 0.
+    collection: u16,
 }
 
 impl Property {
     pub fn new(name: impl Into<String>, value: Type) -> Self {
-        Property { name: name.into(), value, is_optional: false, is_indexed: false, is_list: false }
+        Property { name: name.into(), value, is_optional: false, is_indexed: false, collection: 0 }
     }
 
-    /// The value, or an element of the list, can be null. Links and values of any type always can.
+    /// The value, or an element of the collection, can be null. Values of any type and links always can, except for links in a list or a set.
     pub fn optional(mut self) -> Self {
         self.is_optional = true;
         self
@@ -60,7 +63,19 @@ impl Property {
 
     /// The property has a list of such values.
     pub fn list(mut self) -> Self {
-        self.is_list = true;
+        self.collection = PropertyType::ARRAY;
+        self
+    }
+
+    /// The property has a set of such values, which has each value once.
+    pub fn set(mut self) -> Self {
+        self.collection = PropertyType::SET;
+        self
+    }
+
+    /// The property has a dictionary of such values, with texts as keys.
+    pub fn dictionary(mut self) -> Self {
+        self.collection = PropertyType::DICTIONARY;
         self
     }
 
@@ -75,18 +90,17 @@ impl Property {
             Type::Timestamp => PropertyType::DATE,
             Type::ObjectId => PropertyType::OBJECT_ID,
             Type::Uuid => PropertyType::UUID,
+            Type::Decimal => PropertyType::DECIMAL,
             Type::Any => PropertyType::MIXED,
             Type::Link(_) => PropertyType::OBJECT,
         };
-        let is_link = matches!(self.value, Type::Link(_));
-        let is_nullable = (self.is_optional && !(is_link && self.is_list)) || self.value == Type::Any || (is_link && !self.is_list);
-        let mut flags = 0;
-        if is_nullable {
-            flags |= PropertyType::NULLABLE;
-        }
-        if self.is_list {
-            flags |= PropertyType::ARRAY;
-        }
+        let is_nullable = match self.value {
+            // Objects in a list or a set cannot be null, all others can.
+            Type::Link(_) => matches!(self.collection, 0 | PropertyType::DICTIONARY),
+            Type::Any => true,
+            _ => self.is_optional,
+        };
+        let flags = self.collection | if is_nullable { PropertyType::NULLABLE } else { 0 };
         CoreProperty {
             name: self.name.as_bytes().into(),
             property_type: PropertyType(base.0 | flags),
@@ -141,12 +155,13 @@ pub struct Config {
     version: u64,
     encryption_key: Option<Box<[u8; 64]>>,
     in_memory: bool,
+    migration: Option<MigrationFunction>,
 }
 
 impl Config {
     /// The file is made if there is none.
     pub fn new(path: impl AsRef<Path>) -> Self {
-        Config { path: path.as_ref().into(), classes: Vec::new(), version: 0, encryption_key: None, in_memory: false }
+        Config { path: path.as_ref().into(), classes: Vec::new(), version: 0, encryption_key: None, in_memory: false, migration: None }
     }
 
     /// Adds a class. Without any, the realm has those that are in the file.
@@ -173,6 +188,23 @@ impl Config {
         self
     }
 
+    /// What to do when the file has a lower version of the classes. It gets the realm as it was, and the one with the new classes.
+    /// The file does not change if it fails.
+    ///
+    /// Properties of the same name and type keep their values without this.
+    pub fn migration<F>(mut self, migrate: F) -> Self
+    where
+        F: Fn(&View, &mut Migration) -> Result<()> + Send + Sync + 'static,
+    {
+        self.migration = Some(Arc::new(move |old: &RealmRef, new: &RealmRef, _: &Arc<Schema>| {
+            let old = View::new(old.clone());
+            if let Err(error) = Migration::run(new.clone(), |new| migrate(&old, new)) {
+                error.throw() // Throws
+            }
+        }));
+        self
+    }
+
     pub fn open(&self) -> Result<Realm> {
         let mut config = RealmConfig {
             path: self.path.as_os_str().as_bytes().into(),
@@ -186,6 +218,7 @@ impl Config {
         if !self.classes.is_empty() {
             config.schema = Some(Schema::from(self.classes.iter().map(Class::to_core).collect::<Vec<_>>()));
             config.schema_version = self.version;
+            config.migration_function = self.migration.clone();
         }
         attempt(|| {
             let realm = CoreRealm::open(config); // Throws

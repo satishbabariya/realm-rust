@@ -317,6 +317,13 @@ impl Realm {
         os::rename_property(self.transaction().group(), target, class, old_name, new_name); // Throws
     }
 
+    /// As [`rename_property`](Self::rename_property), for the schema that this realm has during a migration.
+    pub(crate) fn rename_property_in_migration(&self, class: &[u8], old_name: &[u8], new_name: &[u8]) {
+        let mut schema = Schema::clone(&self.schema());
+        self.rename_property(&mut schema, class, old_name, new_name); // Throws
+        self.schema.set(Arc::new(schema));
+    }
+
     // --- The changes that others make ---
 
     /// `add_schema_change_handler()`

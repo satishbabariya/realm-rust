@@ -3,7 +3,7 @@
 use core::marker::PhantomData;
 
 use super::error::{attempt, Error, Result};
-use super::list::{List, ListMut};
+use super::collections::{Dictionary, DictionaryMut, List, ListMut, Set, SetMut};
 use super::value::{convert, FromValue, Value};
 use crate::error_codes::code;
 use crate::obj::Obj;
@@ -78,6 +78,14 @@ impl<'a> Object<'a> {
     pub fn list(&self, name: &str) -> Result<List<'a>> {
         self.with_property(name, |property| List::new(self.realm, &self.obj, property))? // Throws
     }
+
+    pub fn set_of(&self, name: &str) -> Result<Set<'a>> {
+        self.with_property(name, |property| Set::new(self.realm, &self.obj, property))? // Throws
+    }
+
+    pub fn dictionary(&self, name: &str) -> Result<Dictionary<'a>> {
+        self.with_property(name, |property| Dictionary::new(self.realm, &self.obj, property))? // Throws
+    }
 }
 
 fn check_no_collection(property: &Property) -> Result<()> {
@@ -110,6 +118,11 @@ impl<'a> ObjectMut<'a> {
 
     pub fn key(&self) -> ObjectKey {
         self.object.key()
+    }
+
+    /// The object for reading. What it returns can be used until the object changes.
+    pub fn view(&self) -> &Object<'_> {
+        &self.object
     }
 
     /// As [`Object::get`]. What it returns can be used until the object changes.
@@ -146,5 +159,13 @@ impl<'a> ObjectMut<'a> {
 
     pub fn list(&mut self, name: &str) -> Result<ListMut<'_>> {
         self.object.list(name).map(ListMut::new)
+    }
+
+    pub fn set_of(&mut self, name: &str) -> Result<SetMut<'_>> {
+        self.object.set_of(name).map(SetMut::new)
+    }
+
+    pub fn dictionary(&mut self, name: &str) -> Result<DictionaryMut<'_>> {
+        self.object.dictionary(name).map(DictionaryMut::new)
     }
 }
