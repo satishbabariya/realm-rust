@@ -1,5 +1,6 @@
 //! Attaching the allocator to a file, a buffer or memory.
 
+use crate::file::{Access, Create};
 use crate::error::catch;
 use crate::throw::{Class, throw_file_access_error, throw_foreign};
 use core::ptr::{null, null_mut};
@@ -9,7 +10,6 @@ use super::header::{
     read_and_validate_header, throw_invalid_database, Header, HEADER_SIZE,
 };
 use super::{align_to_section, AttachMode, FreeSpace, SlabAlloc};
-use crate::abi::layout as L;
 use crate::cxx::OnDrop;
 use crate::db::WriteMonitor;
 use crate::error_codes::code;
@@ -146,13 +146,13 @@ impl SlabAlloc {
 
     /// Opens the file. Throws `FileAccessError` if that fails.
     fn open_file(&self, path: &[u8], config: &Config) {
-        let access = if config.read_only { L::File_access_ReadOnly } else { L::File_access_ReadWrite };
+        let access = if config.read_only { Access::ReadOnly } else { Access::ReadWrite };
         let may_create = !config.read_only && !config.no_create;
-        let create = if may_create { L::File_create_Auto } else { L::File_create_Never };
+        let create = if may_create { Create::Auto } else { Create::Never };
         // SAFETY: nothing uses a file that is not open.
         let file: &mut File = unsafe { &mut *self.file.get() };
         // Throws
-        if let Err(error) = catch(Class::FileAccessError, || file.open(c_str_bytes(path), access, create, 0)) {
+        if let Err(error) = catch(Class::FileAccessError, || file.open(c_str_bytes(path), access, create)) {
             throw_open_failed(path, config.read_only, (error.code(), error.errno()))
         }
     }

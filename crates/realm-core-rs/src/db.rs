@@ -26,6 +26,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::file::{Access, Create};
 use core::cell::{OnceCell, Cell, UnsafeCell};
 use core::ffi::CStr;
 use core::mem::offset_of;
@@ -496,7 +497,7 @@ pub fn db_delete_files(base_path: &[u8], did_delete: Option<&mut bool>, delete_l
 /// path while this process has the lock file. False if the database is in use.
 pub(crate) fn call_with_lock(realm_path: &[u8], callback: impl FnOnce(&[u8])) -> bool {
     let mut lockfile = File::new();
-    lockfile.open(&CoreFile::Lock.path(realm_path), L::File_access_ReadWrite, L::File_create_Auto, 0); // Throws
+    lockfile.open(&CoreFile::Lock.path(realm_path), Access::ReadWrite, Create::Auto); // Throws
     let is_locked = rw_lock(&lockfile, 1, 1); // Throws
     if is_locked {
         callback(realm_path); // Throws

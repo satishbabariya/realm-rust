@@ -36,7 +36,6 @@
 use crate::throw::{throw_file_access_error, throw_out_of_disk_space};
 use core::cell::Cell;
 use core::ffi::CStr;
-use core::mem::offset_of;
 use std::ffi::CString;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -214,6 +213,33 @@ pub extern "C" fn page_size() -> usize {
 
 // --- File --------------------------------------------------------------------------
 
+/// `File::AccessMode`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Access {
+    ReadOnly,
+    ReadWrite,
+}
+
+/// `File::CreateMode`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Create {
+    /// Create the file if it does not exist.
+    Auto,
+    /// Fail if the file does not exist.
+    Never,
+    /// Fail if the file exists.
+    Must,
+}
+
+/// `File::Mode`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// Read only, and the file must exist.
+    Read,
+    /// Read and write at the end, and the file is created if needed.
+    Append,
+}
+
 /// `realm::util::File`.
 pub struct File {
     /// -1 when the file is not open.
@@ -252,7 +278,7 @@ impl File {
     }
 
     /// `File(path, mode)`
-    pub(crate) fn open_new(path: &[u8], mode: i32) -> Self {
+    pub(crate) fn open_new(path: &[u8], mode: Mode) -> Self {
         let mut file = Self::new();
         file.open_mode(path, mode); // Throws
         file
@@ -292,43 +318,37 @@ impl File {
         }
     }
 
-    /// `libc::open(path, mode)`
-    fn open_mode(&mut self, path: &[u8], mode: i32) {
-        let (read_write, auto) = (L::File_access_ReadWrite, L::File_create_Auto);
-        let (access, create, flags) = match mode {
-            L::File_mode_Read => (L::File_access_ReadOnly, L::File_create_Never, 0),
-            L::File_mode_Update => (read_write, L::File_create_Never, 0),
-            L::File_mode_Write => (read_write, auto, L::File_flag_Trunc),
-            L::File_mode_Append => (read_write, auto, L::File_flag_Append),
-            _ => (read_write, auto, 0),
+    /// `open(path, mode)`
+    fn open_mode(&mut self, path: &[u8], mode: Mode) {
+        let (read_write, auto) = (Access::ReadWrite, Create::Auto);
+        let (access, create, append) = match mode {
+            Mode::Read => (Access::ReadOnly, Create::Never, false),
+            Mode::Append => (read_write, auto, true),
         };
-        self.open(path, access, create, flags); // Throws
+        self.try_open(path, access, create, append, false); // Throws
     }
 
-    /// `libc::open(path, access, create, flags)`
-    pub(crate) fn open(&mut self, path: &[u8], access: i32, create: i32, flags: i32) {
-        self.try_open(path, access, create, flags, false); // Throws
+    /// `open(path, access, create)`
+    pub(crate) fn open(&mut self, path: &[u8], access: Access, create: Create) {
+        self.try_open(path, access, create, false, false); // Throws
     }
 
     /// `open_internal`. Returns false only if `may_fail` is true, and the file exists but must
     /// not, or does not exist but must.
-    fn try_open(&mut self, path: &[u8], access: i32, create: i32, flags: i32, may_fail: bool) -> bool {
+    fn try_open(&mut self, path: &[u8], access: Access, create: Create, append: bool, may_fail: bool) -> bool {
         if self.is_attached() {
             assert_failed(c"Assertion failed: !is_attached()", 473);
         }
         self.path.clear();
         self.path.extend_from_slice(path);
 
-        let mut open_flags = if access == L::File_access_ReadWrite { libc::O_RDWR } else { libc::O_RDONLY };
-        if create == L::File_create_Auto {
+        let mut open_flags = if access == Access::ReadWrite { libc::O_RDWR } else { libc::O_RDONLY };
+        if create == Create::Auto {
             open_flags |= libc::O_CREAT;
-        } else if create == L::File_create_Must {
+        } else if create == Create::Must {
             open_flags |= libc::O_CREAT | libc::O_EXCL;
         }
-        if flags & L::File_flag_Trunc != 0 {
-            open_flags |= libc::O_TRUNC;
-        }
-        if flags & L::File_flag_Append != 0 {
+        if append {
             open_flags |= libc::O_APPEND;
         }
         let c_path = c_path(&self.path);
@@ -341,8 +361,8 @@ impl File {
         }
         let err = errno();
         if may_fail
-            && ((err == libc::EEXIST && create == L::File_create_Must)
-                || (err == libc::ENOENT && create == L::File_create_Never))
+            && ((err == libc::EEXIST && create == Create::Must)
+                || (err == libc::ENOENT && create == Create::Never))
         {
             return false;
         }
@@ -352,10 +372,10 @@ impl File {
     /// `libc::open(path, bool& was_created)`: returns `was_created`.
     fn open_was_created(&mut self, path: &[u8]) -> bool {
         loop {
-            if self.try_open(path, L::File_access_ReadWrite, L::File_create_Must, 0, true) {
+            if self.try_open(path, Access::ReadWrite, Create::Must, false, true) {
                 return true;
             }
-            if self.try_open(path, L::File_access_ReadWrite, L::File_create_Never, 0, true) {
+            if self.try_open(path, Access::ReadWrite, Create::Never, false, true) {
                 return false;
             }
         }
@@ -398,7 +418,7 @@ impl File {
             return unsafe { write_static(self.fd.get(), pos, data.as_ptr(), data.len()) }; // Throws
         }
         let mut map = MapBase::new();
-        map.map(self, L::File_access_ReadWrite, data.len(), pos); // Throws
+        map.map(self, Access::ReadWrite, data.len(), pos); // Throws
         map.read_barrier(); // Throws
         // SAFETY: the map has room for the data.
         unsafe { map.addr.copy_from_nonoverlapping(data.as_ptr(), data.len()) };
@@ -409,13 +429,13 @@ impl File {
 
 /// The exceptions of `open_internal`.
 #[cold]
-fn throw_open_error(path: &[u8], err: i32, create: i32) -> ! {
+fn throw_open_error(path: &[u8], err: i32, create: Create) -> ! {
     let args = [Printable::bytes(path)];
     let mut msg = format_errno(c"Failed to open file at path '%2': %1", err, &args);
     let code = match err {
         libc::EACCES | libc::EPERM | libc::EROFS | libc::ETXTBSY => L::ErrorCodes_PermissionDenied,
         libc::ENOENT => {
-            if create != L::File_create_Never {
+            if create != Create::Never {
                 let fmt = c"Failed to open file at path '%1': parent directory does not exist";
                 msg = format(fmt, &args);
             }
@@ -466,7 +486,7 @@ pub unsafe fn file_read(this: &File, pos: i64, data: *mut u8, size: usize) -> us
         return unsafe { read_static(this.fd.get(), pos, data, size) }; // Throws
     }
     let mut map = MapBase::new();
-    map.map(this, L::File_access_ReadOnly, size, pos); // Throws
+    map.map(this, Access::ReadOnly, size, pos); // Throws
     map.read_barrier(); // Throws
     // SAFETY: same contract. The map has `size` bytes.
     unsafe { data.copy_from_nonoverlapping(map.addr, size) };
@@ -509,7 +529,7 @@ pub(crate) fn get_file_pos(this: &File) -> i64 {
 /// `static SizeType get_size_static(const std::string& path)`: opens it
 /// read-only (`File f(path)`).
 pub fn get_size_static_path(path: &[u8]) -> i64 {
-    get_size(&File::open_new(path, L::File_mode_Read)) // Throws
+    get_size(&File::open_new(path, Mode::Read)) // Throws
 }
 
 /// `static SizeType get_size_static(FileDesc)`.
@@ -708,7 +728,7 @@ pub fn file_move(old_path: &[u8], new_path: &[u8]) {
 /// bool overwrite_existing)`.
 pub fn file_copy(origin: &[u8], target: &[u8], overwrite_existing: bool) -> bool {
     const BUFFER_SIZE: usize = 4096;
-    let origin = File::open_new(origin, L::File_mode_Read); // Throws
+    let origin = File::open_new(origin, Mode::Read); // Throws
     let mut copy = File::new();
     let did_create = copy.open_was_created(target); // Throws
     if !did_create && !overwrite_existing {
@@ -767,7 +787,6 @@ pub fn get_free_space(path: &[u8]) -> i64 {
 // --- File::MapBase -----------------------------------------------------------------
 
 /// `File::MapBase`: a part of a file in memory.
-#[repr(C)]
 pub struct MapBase {
     /// Null if nothing is mapped.
     addr: *mut u8,
@@ -776,19 +795,9 @@ pub struct MapBase {
     reservation_size: usize,
     offset: u64,
     fd: i32,
-    access_mode: i32,
+    access_mode: Access,
     encrypted_mapping: Option<Box<EncryptedFileMapping>>,
 }
-
-const _: () = {
-    assert!(size_of::<MapBase>() == L::MapBase_SIZE);
-    assert!(offset_of!(MapBase, addr) == L::MapBase_m_addr && offset_of!(MapBase, size) == L::MapBase_m_size);
-    assert!(offset_of!(MapBase, reservation_size) == L::MapBase_m_reservation_size);
-    assert!(offset_of!(MapBase, offset) == L::MapBase_m_offset && offset_of!(MapBase, fd) == L::MapBase_m_fd);
-    assert!(offset_of!(MapBase, access_mode) == L::MapBase_m_access_mode);
-    assert!(offset_of!(MapBase, encrypted_mapping) == L::MapBase_m_encrypted_mapping);
-};
-
 
 impl MapBase {
     pub(crate) const fn new() -> Self {
@@ -798,7 +807,7 @@ impl MapBase {
             reservation_size: 0,
             offset: 0,
             fd: -1,
-            access_mode: L::File_access_ReadOnly,
+            access_mode: Access::ReadOnly,
             encrypted_mapping: None,
         }
     }
@@ -817,7 +826,7 @@ impl MapBase {
     }
 
     /// `map(file, access, size, offset)`
-    pub(crate) fn map(&mut self, file: &File, access: i32, size: usize, offset: i64) {
+    pub(crate) fn map(&mut self, file: &File, access: Access, size: usize, offset: i64) {
         let attrs = FileAttributes { fd: file.fd.get(), access, encryption: file.encryption() };
         self.addr = mmap_export(&attrs, size, offset as u64, &mut self.encrypted_mapping); // Throws
         self.size = size;
@@ -828,7 +837,7 @@ impl MapBase {
     }
 
     /// `remap(file, access, size)`: maps another part of the file. Returns its address.
-    pub(crate) fn remap(&mut self, file: &File, access: i32, size: usize) -> *mut u8 {
+    pub(crate) fn remap(&mut self, file: &File, access: Access, size: usize) -> *mut u8 {
         self.unmap(); // Throws
         self.map(file, access, size, 0); // Throws
         self.addr
@@ -861,7 +870,7 @@ impl MapBase {
     }
 
     /// `try_reserve(file, access, size, offset)`: gets memory, but maps nothing yet.
-    pub(crate) fn try_reserve(&mut self, file: &File, access: i32, size: usize, offset: i64) -> bool {
+    pub(crate) fn try_reserve(&mut self, file: &File, access: Access, size: usize, offset: i64) -> bool {
         // SAFETY: a new private mapping affects no other memory.
         let addr = unsafe { libc::mmap(null_mut(), size, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0) }.cast::<u8>();
         if addr == MAP_FAILED {
@@ -928,14 +937,14 @@ impl MapBase {
     /// Decrypts the pages, so that they can be read, and also written if the map allows that.
     pub(crate) fn read_barrier(&self) {
         if let Some(mapping) = &self.encrypted_mapping {
-            mapping.read_barrier(self.addr, self.size, self.access_mode == L::File_access_ReadWrite); // Throws
+            mapping.read_barrier(self.addr, self.size, self.access_mode == Access::ReadWrite); // Throws
         }
     }
 
     /// As [`Self::read_barrier`], for `size` bytes at `offset`.
     pub(crate) fn read_barrier_at(&self, offset: usize, size: usize) {
         if let Some(mapping) = &self.encrypted_mapping {
-            let to_modify = self.access_mode == L::File_access_ReadWrite;
+            let to_modify = self.access_mode == Access::ReadWrite;
             mapping.read_barrier(self.addr.wrapping_add(offset), size, to_modify); // Throws
         }
     }
@@ -962,7 +971,7 @@ impl Drop for MapBase {
 pub fn mapbase_map(
     this: &mut MapBase,
     file: &File,
-    access: i32,
+    access: Access,
     size: usize,
     offset: i64,
     observer: Option<&Arc<WriteMonitor>>,
@@ -975,7 +984,7 @@ pub fn mapbase_map(
 pub fn mapbase_try_reserve(
     this: &mut MapBase,
     file: &File,
-    access: i32,
+    access: Access,
     size: usize,
     offset: i64,
     observer: Option<&Arc<WriteMonitor>>,

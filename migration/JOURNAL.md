@@ -8067,6 +8067,12 @@ commit helper's named pipe, `realm_<hash>`, must stay what C++ gives, because bo
 It agrees with libstdc++ on 4,000 random inputs of 0 to 199 bytes. `realm_wrap_exceptions` keeps its C++ name: it is
 part of the C API.
 
+## File modes are enums
+
+`File::AccessMode`, `CreateMode` and `Mode` were the C++ enum values from `abi/layout.rs`; they are the Rust enums
+`file::{Access, Create, Mode}` now, and `File::open` lost its flags argument, which every caller passed as 0. Only
+`Mode::Append` (the backup log) sets a flag, and nothing truncates. `MapBase` is no longer `repr(C)`.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of

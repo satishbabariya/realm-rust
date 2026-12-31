@@ -7,6 +7,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::file::Access;
 use crate::throw::throw_db_bad_version;
 use core::cell::{Cell, UnsafeCell};
 use core::marker::PhantomData;
@@ -451,7 +452,7 @@ impl LockFileMap {
     fn remap(&self, size: usize) -> NonNull<SharedInfo> {
         // SAFETY: the `DB` owns the file and this. The caller has the lock for the map, and no
         // reference into the old map.
-        let info = unsafe { (*self.map.get()).remap(self.file.as_ref(), L::File_access_ReadWrite, size) }; // Throws
+        let info = unsafe { (*self.map.get()).remap(self.file.as_ref(), Access::ReadWrite, size) }; // Throws
         NonNull::new(info.cast()).expect("a mapped file has an address")
     }
 }

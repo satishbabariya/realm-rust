@@ -9,6 +9,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::file::Access;
 use crate::throw::{Class, format, throw, throw_format, throw_runtime_error};
 use core::ptr::null_mut;
 
@@ -23,7 +24,7 @@ use crate::types::Printable;
 pub struct FileAttributes<'a> {
     pub(crate) fd: i32,
     /// `File::AccessMode`
-    pub(crate) access: i32,
+    pub(crate) access: Access,
     /// Null if the file is not encrypted.
     pub(crate) encryption: Option<&'a EncryptedFile>,
 }
@@ -94,8 +95,8 @@ impl Drop for UnmapOnUnwind {
 }
 
 /// The protection for a `File::AccessMode`.
-fn protection(access: i32) -> i32 {
-    if access == L::File_access_ReadWrite {
+fn protection(access: Access) -> i32 {
+    if access == Access::ReadWrite {
         PROT_READ | PROT_WRITE
     } else {
         PROT_READ
@@ -166,7 +167,7 @@ pub unsafe fn mmap_fixed(
     fd: i32,
     address_request: *mut u8,
     size: usize,
-    access: i32,
+    access: Access,
     offset: u64,
 ) -> *mut u8 {
     let flags = MAP_SHARED | MAP_FIXED;
