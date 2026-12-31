@@ -105,9 +105,10 @@ def with_null_of(expected: list[int], actual: list[int]) -> list[int]:
 
     Such an array has the number that means null in its first element. With a width of 64 bits
     that is any number that is not in the array, and Realm uses the address of a variable on the stack
-    (`ArrayIntNull::choose_random_null`). So it is different each time.
+    (`ArrayIntNull::choose_random_null`). So it is different each time. On ARM the number can have 49 bits: the address has
+    48, and a multiple of a number just below 2^32 is added.
     """
-    if not expected or not actual or not all(1 << 40 <= values[0] < 1 << 48 for values in (expected, actual)):
+    if not expected or not actual or not all(1 << 40 <= values[0] < 1 << 49 for values in (expected, actual)):
         return actual
     # If the new number were already there, a value would become null.
     if expected[0] != actual[0] and expected[0] in actual:
@@ -275,6 +276,10 @@ def null_self_test() -> None:
     assert with_null_of([a, 1, b], [b, 1, a]) == [b, 1, a]
     assert with_null_of([5, 1], [6, 1]) == [6, 1]
     assert with_null_of([a, 1], [6, 1]) == [6, 1]
+    # A number of 49 bits means null, one of 50 bits is a value.
+    c, d = (1 << 48) + 5, (1 << 49) - 1
+    assert with_null_of([c, 1, c], [d, 1, d]) == [c, 1, c]
+    assert with_null_of([c, 1], [d + 1, 1]) == [d + 1, 1]
 
 
 def self_test(data: bytes) -> tuple[int, int]:
