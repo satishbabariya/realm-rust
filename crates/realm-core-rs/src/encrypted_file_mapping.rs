@@ -30,7 +30,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::backtrace::backtrace_text;
-use crate::error::{noexcept, Error, OrThrow};
+use crate::error::{noexcept, Error};
 use crate::file::Access as FileAccess;
 use crate::throw::{format, Class};
 use core::cell::{Cell, OnceCell, UnsafeCell};
@@ -42,6 +42,7 @@ use std::sync::Arc;
 use crate::abi::layout as L;
 use crate::cxx::OnUnwind;
 use crate::db::WriteMonitor;
+use crate::file_mapper::{errno, system_error};
 use crate::file::{get_size_static_fd, read_static, write_static};
 use crate::mutex::{Locked, Mutex};
 use crate::sha_crypto::hmac_sha224;
@@ -272,14 +273,14 @@ impl AESCryptor {
 
     /// The IVs of a page, which are also put in the cache. They are read from the file again if
     /// `refetch` is true.
-    fn get_iv_table(&mut self, fd: i32, data_pos: i64, refetch: bool) -> &mut IvTable {
+    fn get_iv_table(&mut self, fd: i32, data_pos: i64, refetch: bool) -> Result<&mut IvTable, Error> {
         let ndx = page_index(data_pos);
         if refetch || !self.has_iv(ndx) {
-            noexcept(|| self.read_iv_block(fd, data_pos).or_throw());
+            self.read_iv_block(fd, data_pos)?;
         }
         let table = &mut self.iv_buffer.as_mut_slice()[ndx];
         self.iv_buffer_cache.as_mut_slice()[ndx] = *table;
-        table
+        Ok(table)
     }
 
     /// Reads the block with the IVs of a page.
@@ -379,7 +380,7 @@ impl AESCryptor {
         dst: *mut u8,
         refetch: bool,
     ) -> Result<(ReadResult, Hmac), Error> {
-        let table = *self.get_iv_table(fd, pos, refetch);
+        let table = *self.get_iv_table(fd, pos, refetch)?;
         if table.current.counter == 0 {
             return Ok((ReadResult::Uninitialized, [0; 28]));
         }
@@ -436,7 +437,7 @@ impl AESCryptor {
     /// `src` must be readable for a page.
     unsafe fn write(&mut self, fd: i32, pos: i64, src: *const u8, marker: Option<&WriteMonitor>) -> Result<(), Error> {
         let ndx = page_index(pos);
-        let mut table = *self.get_iv_table(fd, pos, false);
+        let mut table = *self.get_iv_table(fd, pos, false)?;
         // A page can always be read, as it has the current or the previous IV. If a process was killed after it wrote the IV, the
         // page has the previous one, which must stay then. C++ replaces it, so that a second crash destroys the page.
         if let Some(n) = self.interrupted.iter().position(|&page| page == ndx) {
@@ -462,12 +463,17 @@ impl AESCryptor {
             marker.mark(pos as u64); // Throws
         }
         // SAFETY: the table and the buffer have these sizes.
-        unsafe {
-            write_static(fd, iv_table_pos(pos), (&raw const table).cast(), IVT)?;
-            write_static(fd, data_pos_to_file_pos(pos), self.rw_buffer.as_ptr(), PAGE)?;
-        }
+        let written = unsafe {
+            write_static(fd, iv_table_pos(pos), (&raw const table).cast(), IVT)
+                .and_then(|()| write_static(fd, data_pos_to_file_pos(pos), self.rw_buffer.as_ptr(), PAGE))
+        };
         if let Some(marker) = marker {
             marker.unmark(); // Throws
+        }
+        if written.is_err() {
+            // The page can have the previous IV, as if the process had ended here.
+            self.note_interrupted(ndx);
+            return written;
         }
         self.iv_buffer_cache.as_mut_slice()[ndx] = table;
         Ok(())
@@ -606,13 +612,14 @@ pub struct EncryptedFileMapping {
     marker: OnceCell<Arc<WriteMonitor>>,
 }
 
-/// `~EncryptedFileMapping()`: writes the changed pages.
+/// `~EncryptedFileMapping()`: writes the changed pages. An error is lost, so who has to know of it calls `flush` before. C++ ends the
+/// process then.
 impl Drop for EncryptedFileMapping {
     fn drop(&mut self) {
         noexcept(|| {
             let mut access = self.file().lock(); // Throws
             if self.access == FileAccess::ReadWrite {
-                self.do_flush(&mut access);
+                let _ = self.do_flush(&mut access);
             }
             let mappings = &access.file.mappings;
             let this = &raw const *self;
@@ -783,7 +790,7 @@ impl EncryptedFileMapping {
     /// Makes a page up to date. It needs no data in the file if it will be modified.
     fn refresh_page(&self, access: &mut Access, page: usize, to_modify: bool) -> Result<(), Error> {
         if self.copy_up_to_date_page(access, page)
-            || noexcept(|| self.check_possibly_stale_page(access, page).or_throw())
+            || self.check_possibly_stale_page(access, page)?
         {
             return Ok(());
         }
@@ -846,15 +853,13 @@ impl EncryptedFileMapping {
         self.change_state(page, WRITABLE, DIRTY);
     }
 
-    /// Writes the changed pages.
-    fn do_flush(&self, access: &mut Access) {
+    /// Writes the changed pages. After an error, those that are not written are still marked as changed.
+    fn do_flush(&self, access: &mut Access) -> Result<(), Error> {
         for page in 0..self.page_state.len() {
             if self.has_state(page, DIRTY) {
                 let (src, marker) = (self.page_addr(page), self.marker.get().map(|marker| &**marker));
                 // SAFETY: this has the page.
-                noexcept(|| unsafe {
-                    access.cryptor.write(access.file.fd, self.page_pos(page), src, marker).or_throw()
-                });
+                unsafe { access.cryptor.write(access.file.fd, self.page_pos(page), src, marker) }?;
                 self.change_state(page, DIRTY, 0);
                 for (other, other_page) in self.others_with(access, page) {
                     if other.has_state(other_page, INCOMPLETE) {
@@ -863,20 +868,21 @@ impl EncryptedFileMapping {
                 }
             }
         }
+        Ok(())
     }
 
-    fn do_sync(&self, access: &mut Access) {
-        self.do_flush(access);
+    pub(crate) fn flush(&self) -> Result<(), Error> {
+        self.do_flush(&mut self.file().lock())
+    }
+
+    pub(crate) fn sync(&self) -> Result<(), Error> {
+        let mut access = self.file().lock(); // Throws
+        self.do_flush(&mut access)?;
         // SAFETY: this only needs a descriptor.
-        unsafe { libc::fsync(access.file.fd) };
-    }
-
-    pub(crate) fn flush(&self) {
-        noexcept(|| self.do_flush(&mut self.file().lock()))
-    }
-
-    pub(crate) fn sync(&self) {
-        noexcept(|| self.do_sync(&mut self.file().lock()))
+        if unsafe { libc::fsync(access.file.fd) } != 0 {
+            return Err(system_error(errno(), b"fsync() failed"));
+        }
+        Ok(())
     }
 
     /// Marks bytes as changed.
@@ -920,18 +926,16 @@ impl EncryptedFileMapping {
         access.cryptor.set_data_size(offset.wrapping_add(new_size as i64)); // Throws
     }
 
-    /// Writes the changed pages, and then maps another part of the file at `new_addr`.
+    /// Maps a part of the file at `new_addr`. This must have no pages yet.
     ///
     /// # Safety
     /// As for [`EncryptedFile::add_mapping`].
     unsafe fn set(&self, new_addr: *mut u8, new_size: usize, new_file_offset: i64) {
-        let mut access = self.file().lock(); // Throws
+        let access = self.file().lock(); // Throws
         access.cryptor.set_data_size(new_file_offset.wrapping_add(new_size as i64)); // Throws
 
-        self.do_flush(&mut access);
         self.addr.set(new_addr);
         self.first_page.set(page_index(new_file_offset));
-        self.page_state.clear();
         self.page_state.resize(new_size / PAGE, 0); // Throws
     }
 }

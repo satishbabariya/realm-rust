@@ -16,10 +16,9 @@ use core::cell::{Cell, OnceCell};
 use core::ffi::CStr;
 use core::ptr::null;
 
-use crate::error::noexcept;
 use crate::array::{ArrayCell, LocalArray};
 use crate::abi::layout as L;
-use crate::error::{catch, Class, Error};
+use crate::error::{catch, noexcept, Class, Error, OrThrow};
 use crate::cxx::OnUnwind;
 use crate::db::async_helper::{db_async_end_write, db_async_sync_to_disk};
 use crate::db::txn::{
@@ -261,12 +260,12 @@ impl Transaction {
     }
 
     /// `db->do_commit(*this, commit_to_disk)`: the new version. This must be a write transaction.
-    fn do_commit(&self, commit_to_disk: bool) -> u64 {
+    fn do_commit(&self, commit_to_disk: bool) -> Result<u64, Error> {
         self.group.check_attached(); // Throws
         self.check_writing(); // Throws
         self.group.flush_accessors_for_commit(); // Throws
         // SAFETY: this is a write transaction of the database, so it has the write lock.
-        unsafe { db_do_commit(self.db(), self, commit_to_disk.into()) } // Throws
+        unsafe { db_do_commit(self.db(), self, commit_to_disk.into()) }
     }
 }
 
@@ -302,8 +301,8 @@ pub fn close(this: &Transaction) {
 }
 
 /// `DB::version_type Transaction::commit()`
-pub fn commit(this: &Transaction) -> u64 {
-    let new_version = this.do_commit(true); // Throws
+pub fn commit(this: &Transaction) -> Result<u64, Error> {
+    let new_version = this.do_commit(true)?;
     // The version of the commit stays in `read_lock` for `wait_for_change`, without a lock.
     let lock_after_commit = this.grab_latest(); // Throws
     db_release_read_lock(this.db(), &lock_after_commit);
@@ -311,7 +310,7 @@ pub fn commit(this: &Transaction) -> u64 {
     unsafe { this.end_write() };
     do_end_read(this);
     this.read_lock.set(lock_after_commit);
-    new_version
+    Ok(new_version)
 }
 
 /// `void Transaction::rollback()`
@@ -333,8 +332,8 @@ pub fn rollback(this: &Transaction) {
 }
 
 /// `VersionID Transaction::commit_and_continue_as_read(bool commit_to_disk)`
-pub fn commit_and_continue_as_read(this: &Transaction, commit_to_disk: bool) -> VersionId {
-    let version = this.do_commit(commit_to_disk); // Throws
+pub fn commit_and_continue_as_read(this: &Transaction, commit_to_disk: bool) -> Result<VersionId, Error> {
+    let version = this.do_commit(commit_to_disk)?;
 
     // Throws
     let index = catch(Class::StdException, || this.continue_as_read(commit_to_disk)).unwrap_or_else(|error| {
@@ -344,7 +343,7 @@ pub fn commit_and_continue_as_read(this: &Transaction, commit_to_disk: bool) -> 
         this.stage.set(Stage::Ready);
         error.throw()
     });
-    VersionId { version, index }
+    Ok(VersionId { version, index })
 }
 
 impl Transaction {
@@ -386,8 +385,8 @@ impl Transaction {
 }
 
 /// `VersionID Transaction::commit_and_continue_writing()`
-pub fn commit_and_continue_writing(this: &Transaction) -> VersionId {
-    let version = this.do_commit(true); // Throws
+pub fn commit_and_continue_writing(this: &Transaction) -> Result<VersionId, Error> {
+    let version = this.do_commit(true)?;
     let lock_after_commit = this.grab_latest(); // Throws
     db_release_read_lock(this.db(), &this.read_lock.get());
     this.read_lock.set(lock_after_commit);
@@ -397,7 +396,7 @@ pub fn commit_and_continue_writing(this: &Transaction) -> VersionId {
     }
     // SAFETY: the transaction has a lock on this version, and still the write lock.
     unsafe { this.group.remap_and_update_refs(&lock_after_commit, true) }; // Throws
-    VersionId { version, index: lock_after_commit.reader_idx }
+    Ok(VersionId { version, index: lock_after_commit.reader_idx })
 }
 
 impl Transaction {
@@ -551,7 +550,7 @@ pub fn complete_async_commit(this: &Transaction) {
         this.trace(c"Tr %1: Committing ref %2 to disk", &[this.log_id(), Printable::uint(top_ref)]); // Throws
         let mut committer = GroupCommitter::new(this, durability::FULL, None); // Throws
         // SAFETY: the transaction has the write lock, and the ref is that of the last commit.
-        unsafe { committer.commit(top_ref as usize) }; // Throws
+        unsafe { committer.commit(top_ref as usize) }.or_throw(); // Throws
         // Release before the callback, which may request the write mutex again.
         db_release_read_lock(this.db(), &read_lock.get());
         this.release_oldest();

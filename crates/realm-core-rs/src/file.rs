@@ -432,9 +432,8 @@ impl File {
         // SAFETY: the map has room for the data.
         unsafe { map.addr.copy_from_nonoverlapping(data.as_ptr(), data.len()) };
         map.write_barrier();
-        Ok(())
+        map.flush()
     }
-
 }
 
 /// The errors of `open_internal`.
@@ -896,10 +895,8 @@ impl MapBase {
     }
 
     /// `flush()`
-    pub(crate) fn flush(&self) {
-        if let Some(mapping) = self.encryption() {
-            mapping.flush();
-        }
+    pub(crate) fn flush(&self) -> Result<(), Error> {
+        self.encryption().map_or(Ok(()), EncryptedFileMapping::flush)
     }
 
     /// `try_reserve(file, access, size, offset)`: gets memory, but maps nothing yet.
@@ -961,10 +958,7 @@ impl MapBase {
     /// `sync()`
     pub(crate) fn sync(&self) -> Result<(), Error> {
         match &self.encrypted_mapping {
-            Some(mapping) => {
-                mapping.sync();
-                Ok(())
-            }
+            Some(mapping) => mapping.sync(),
             // SAFETY: this owns the shared mapping at `addr`.
             None => unsafe { msync_export(self.fd, self.addr, self.size) },
         }

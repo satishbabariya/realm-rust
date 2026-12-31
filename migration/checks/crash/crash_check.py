@@ -55,6 +55,37 @@ def text(data: bytes) -> str:
     return data.decode(errors="replace")
 
 
+def only_fails_better(oracle: bytes, hybrid: bytes) -> bool:
+    """Whether the stacks differ only in the two ways that are meant to differ after a call to the system has failed.
+
+    - C++ ends the process, and the port does not. If the commit gives an error, it must be that of the call.
+    - C++ says that an encrypted commit is on the disk although its `fsync` failed, and the port gives that error.
+
+    `powercut_probe` checks in both stacks that the file has the old content or the new one.
+    """
+    old, new = ([part.split("\n") for part in text(output).split("\nfailure ")] for output in (oracle, hybrid))
+    if len(old) != len(new):
+        return False
+    error = re.compile(r' FAILS commit 0 error \d+/\d+ "\w+\(\) failed: [^"]*" writable 1 rollback 1$')
+    for ours, theirs in zip(new, old):
+        if ours == theirs:
+            continue
+        if ours[0] != theirs[0] or len(ours) < 2 or len(theirs) != 2 + (theirs[-1] == ""):
+            return False
+        (call, was), end = (ours[1], theirs[1]), [line for line in ours if line][-1]
+        if not re.search(r" close 1 has the (old|new) content$", end) or "signal" in "".join(ours):
+            return False
+        if re.fullmatch(r"  the call fails now: signal 6 has the (old|new) content", was):
+            if not error.search(call) and not re.search(r" FAILS commit 1 close 1 has the new content$", call):
+                return False
+        else:
+            # The calls until the one that fails are the same.
+            until = re.match(r"(.* fsync FAILS) commit 1 close 1 has the new content$", was)
+            if not until or not call.startswith(until[1] + ' commit 0 error 1999/36 "fsync() failed') or not error.search(call):
+                return False
+    return True
+
+
 class PowerCut:
     """`powercut_probe` prints the same in both stacks, and each stack reads what a crash of the other left."""
 
@@ -83,7 +114,7 @@ class PowerCut:
             outputs[stack] = done.stdout.replace(f"/{stack}/".encode(), b"/")
             if found := re.search(rb"(\d+) files after a crash", done.stderr):
                 files += int(found[1])
-        if len(set(outputs.values())) != 1:
+        if len(set(outputs.values())) != 1 and not (mode == "fail" and only_fails_better(outputs["oracle"], outputs["hybrid"])):
             raise Failed(f"{name}: the stacks do something else, see {top}/*.txt")
         for path in sorted(top.glob("*/*.kept?")):
             if not encrypted:

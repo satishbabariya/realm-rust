@@ -8316,19 +8316,36 @@ built with `panic = "abort"` cannot unwind, so it ended for a mistake in a query
   `file_mapper.rs`, `encrypted_file_mapping.rs`, attaching and mapping in `alloc_slab/`, `db/open.rs`, `backup_restore.rs`, the pipe for
   notifications, and `RealmCoordinator`, and the schema: `object_store.rs`, `shared_realm/schema.rs`, and what a function for a migration
   returns. Also reading and writing: objects, properties, lists, sets, dictionaries, results and aggregates, in `obj/`, `table/objects.rs`,
-  `lst/`, `set/`, `dictionary/`, `object_store/` and `c_api/conversion.rs`. Not done: errors while a query runs, and those of saving.
+  `lst/`, `set/`, `dictionary/`, `object_store/` and `c_api/conversion.rs`. And saving: `group_writer/`,
+  `group/write.rs`, commits, copies and `compact`. Not done: errors while a query runs.
 - Some errors of reads and writes still unwind, because the safe API cannot cause them: a stale accessor, a write outside of a write
   transaction, no memory, a failed mapping, and a broken encrypted page. `StringIndex::set` unwinds too: its text is at most 64 bytes.
 - An `Error` is one pointer, so a `Result` with a small value stays small. The setters are called for every value.
 - **A text or binary over 16,777,199 bytes in an `Any`, a list, a set or a dictionary was lost without an error**, as in C++: only the
   setters of a property with one text or binary check the length. `Value::to_mixed` refuses it for the Rust API. The C API is as before.
-- `noexcept` stays where C++ has it, also around a function that is converted: a failed read of the IVs of a page still ends the process.
+- `noexcept` stays where C++ has it, except where the disk can fail. **C++ ends the process when a page of an encrypted file cannot be
+  written or its IVs cannot be read**, such as for an encrypted copy on a full disk. The port returns the error. A destructor of a map
+  cannot return one, so whoever has written to a map calls `flush` or `sync` first. After an error, the page counts as interrupted, as
+  if the process had ended there, so that the next write keeps the IV that the page has.
+- **An encrypted commit said that it was on the disk when `fsync` had failed**, as in C++: the mapping did not look at the result, and
+  Linux reports such an error only once, so the `fsync` after it was fine.
+- **`make crash-check` accepts exactly two differences** after a call to the system has failed (`only_fails_better` in `crash_check.py`): C++
+  ends with signal 6 and the port goes on, and C++ says that an encrypted commit worked although its `fsync` failed, where the port has
+  the error of `fsync`. All else must be the same, and the probe checks in both stacks that the file has the old or the new content.
+  Decided on 2026-12-31 by the coordinator, after Satish had left the open decisions to Claude. To undo it, remove that function and its
+  call: then the port must end the process for these errors again.
+- C++ writes each window once more in its destructor, when everything is on the disk already. `WriteWindowMgr::finish` does this only so
+  that the calls to the system stay the same.
+- An error in `compact` after the old file is closed left the database without a file. Now it opens the file again, which is the old or the
+  new one, and then returns the error.
+- `examples/bad_saves.rs` uses `ulimit -f`. By hand, 80 runs on a small `tmpfs` with 0 to 39 free pages, and runs with the n-th `fsync` or
+  `msync` failing (`LD_PRELOAD`), for every n of a commit and of `compact`: always an error, no data lost, also with `panic = "abort"`.
 - A guard that cleans up only while something unwinds (`OnUnwind`) does nothing for an `Err`. Look for them in what you convert. `OnDrop`
   with `cancel()` is right for both.
 - `GeoWithinCompare::new` looks for the columns of the place, which C++ does in `set_base_table`. The driver gives the expression to a
   query right after that, so the user sees the same error.
-- `crates/realm/tests/abort.rs` runs `examples/bad_queries.rs`, `bad_opens.rs`, `bad_schemas.rs` and `bad_writes.rs` built with
-  `panic = "abort"`. Add an example for each part that is done.
+- `crates/realm/tests/abort.rs` runs `examples/bad_queries.rs`, `bad_opens.rs`, `bad_schemas.rs`, `bad_writes.rs` and `bad_saves.rs` built
+  with `panic = "abort"`. Add an example for each part that is done.
 
 ## The license, and the sort without the text of libstdc++
 

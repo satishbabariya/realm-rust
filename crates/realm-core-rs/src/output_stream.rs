@@ -7,6 +7,7 @@
 
 use core::cell::{Cell, RefCell};
 
+use crate::error::Error;
 use crate::file_stream::FileStream;
 
 /// What is in place of the checksum of a node: "AAAA".
@@ -16,7 +17,7 @@ pub(crate) const DUMMY_CHECKSUM: [u8; 4] = *b"AAAA";
 pub(crate) trait ArrayWriter {
     /// `write_array(data, size, checksum)`: writes a node, with [`DUMMY_CHECKSUM`] in place of its first four
     /// bytes. Returns the ref that it has there.
-    fn write_array(&self, node: &[u8]) -> usize;
+    fn write_array(&self, node: &[u8]) -> Result<usize, Error>;
 }
 
 /// `_impl::OutputStream`: writes the nodes of a new file, one after the other.
@@ -31,14 +32,15 @@ impl<'a> OutputStream<'a> {
     }
 
     /// `write(data, size)`
-    pub(crate) fn write(&self, bytes: &[u8]) {
-        self.stream.borrow_mut().write(bytes); // Throws
-        self.advance(bytes.len()); // Throws
+    pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), Error> {
+        self.stream.borrow_mut().write(bytes)?;
+        self.advance(bytes.len());
+        Ok(())
     }
 
     /// Writes what is still in the buffer.
-    pub(crate) fn flush(&self) {
-        self.stream.borrow_mut().flush(); // Throws
+    pub(crate) fn flush(&self) -> Result<(), Error> {
+        self.stream.borrow_mut().flush()
     }
 
     /// `get_ref_of_next_array()`
@@ -53,10 +55,10 @@ impl<'a> OutputStream<'a> {
 }
 
 impl ArrayWriter for OutputStream<'_> {
-    fn write_array(&self, node: &[u8]) -> usize {
+    fn write_array(&self, node: &[u8]) -> Result<usize, Error> {
         let mut stream = self.stream.borrow_mut();
-        stream.write(&DUMMY_CHECKSUM); // Throws
-        stream.write(&node[DUMMY_CHECKSUM.len()..]); // Throws
-        self.advance(node.len()) // Throws
+        stream.write(&DUMMY_CHECKSUM)?;
+        stream.write(&node[DUMMY_CHECKSUM.len()..])?;
+        Ok(self.advance(node.len()))
     }
 }

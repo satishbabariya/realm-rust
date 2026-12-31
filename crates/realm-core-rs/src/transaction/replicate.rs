@@ -181,7 +181,7 @@ fn add_class(repl: &mut CopyReplication<'_>, table: &Table) {
 ///
 /// `destination` must be a write transaction. It can be the same one as `source`.
 fn replicate<'a>(source: &'a Group, destination: &Transaction, repl: &mut CopyReplication<'a>) {
-    let commit = || commit_and_continue_writing(destination); // Throws
+    let commit = || commit_and_continue_writing(destination).or_throw(); // Throws
     let is_public = |name: &[u8]| name.starts_with(b"class_"); // only the public tables
     let keys = source.table_keys(is_public); // Throws
     let tables = || keys.iter().map(|&key| source.attached_table(key)); // Throws

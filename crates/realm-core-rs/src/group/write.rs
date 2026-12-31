@@ -4,12 +4,12 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use super::{target_file_format_version, DestroyGuard, Group, HistoryVersion, TYPE_HAS_REFS, TYPE_NORMAL};
-use crate::error::OrThrow;
-use crate::file::{Access, Create};
-use crate::array::{write_ref, LocalArray, HEADER_SIZE};
 use crate::abi::layout as L;
 use crate::alloc_slab::{Header, SlabAlloc, StreamingFooter};
+use crate::array::{write_ref, LocalArray, HEADER_SIZE};
 use crate::cxx::with_object;
+use crate::error::Error;
+use crate::file::{Access, Create};
 use crate::file::{page_size, set_encryption_key, File};
 use crate::file_mapper::round_up_to_page_size;
 use crate::file_stream::FileStream;
@@ -44,21 +44,21 @@ pub(crate) enum HistoryPart {
 impl Group {
     /// `DefaultTableWriter::write_history(out)`: nothing for a group without a history, or if the history is not
     /// wanted.
-    fn write_history(&self, out: &OutputStream, part: HistoryPart) -> HistoryInfo {
+    fn write_history(&self, out: &OutputStream, part: HistoryPart) -> Result<HistoryInfo, Error> {
         let mut info = HistoryInfo::default();
         if let Some(history_ref) = self.history_ref() {
             let HistoryVersion { history_type, history_schema_version, .. } = HistoryVersion::of(self.top());
             if part == HistoryPart::None || history_type == 0 {
-                return info;
+                return Ok(info);
             }
             info.history_type = history_type;
             info.history_schema_version = history_schema_version;
-            info.history_ref = write_ref(history_ref, self.slab_alloc().alloc_ref(), out, false); // Throws
+            info.history_ref = write_ref(history_ref, self.slab_alloc().alloc_ref(), out, false)?;
         }
         if part != HistoryPart::WithoutFileId {
             info.sync_file_id = self.sync_file_id();
         }
-        info
+        Ok(info)
     }
 }
 
@@ -68,8 +68,8 @@ impl Group {
 
 /// Writes all but the header and the footer. Returns the ref of the top array, and the size of the file up
 /// to its end.
-fn write_nodes(out: &OutputStream, group: &Group, version: u64, part: HistoryPart) -> (usize, usize) {
-    let (names_ref, tables_ref) = (group.table_names().write(out, false), group.tables().write(out, false)); // Throws
+fn write_nodes(out: &OutputStream, group: &Group, version: u64, part: HistoryPart) -> Result<(usize, usize), Error> {
+    let (names_ref, tables_ref) = (group.table_names().write(out, false)?, group.tables().write(out, false)?);
 
     let write_top = |alloc: &SlabAlloc| {
         alloc.attach_empty(); // Throws
@@ -84,7 +84,7 @@ fn write_nodes(out: &OutputStream, group: &Group, version: u64, part: HistoryPar
         let mut top_len = 3;
 
         if version != 0 {
-            let history = group.write_history(out, part); // Throws
+            let history = group.write_history(out, part)?;
 
             // The free list: the positions, sizes and versions of the free chunks.
             let lists = [new_array(), new_array(), new_array()];
@@ -95,8 +95,8 @@ fn write_nodes(out: &OutputStream, group: &Group, version: u64, part: HistoryPar
             let _sizes_guard = DestroyGuard(sizes);
             versions.create(TYPE_NORMAL, false, 0, 0); // Throws
             let _versions_guard = DestroyGuard(versions);
-            for list_ref in lists.each_ref().map(|list| list.write(out, false)) {
-                top.push(list_ref as i64); // Throws
+            for list in &lists {
+                top.push(list.write(out, false)? as i64); // Throws
             }
             top.push(tagged(version)); // Throws
             top_len = 7;
@@ -117,8 +117,8 @@ fn write_nodes(out: &OutputStream, group: &Group, version: u64, part: HistoryPar
         top.ensure_minimum_width(tagged(max_file_size as u64)); // Throws
         let file_size = top_ref + top.byte_size();
         top.set(L::Group_s_file_size_ndx, tagged(file_size as u64)); // Throws
-        top.write_shallow(out); // Throws
-        (top_ref, file_size)
+        top.write_shallow(out)?;
+        Ok((top_ref, file_size))
     };
     // SAFETY: this constructs the allocator, and nothing uses its nodes afterwards.
     unsafe { with_object(|alloc| SlabAlloc::construct(alloc), |alloc| alloc.drop_in_place(), write_top) } // Throws
@@ -132,48 +132,66 @@ fn padding_before_footer(file_size: usize) -> usize {
 
 impl Group {
     /// `write(out, pad_for_encryption, version, writer)`. Without a version, only the tables are written.
-    fn write(&self, out: &OutputStream, pad_for_encryption: bool, version: u64, part: HistoryPart) {
+    fn write(
+        &self,
+        out: &OutputStream,
+        pad_for_encryption: bool,
+        version: u64,
+        part: HistoryPart,
+    ) -> Result<(), Error> {
         let has_top_array = self.top().is_attached();
         let file_format_version = match self.file_format_version() {
             _ if !has_top_array => 0,
             0 => target_file_format_version(0, 0),
             version => version,
         };
-        out.write(Header::streaming(file_format_version).as_bytes()); // Throws
+        out.write(Header::streaming(file_format_version).as_bytes())?;
 
         let (top_ref, file_size) =
-            if has_top_array { write_nodes(out, self, version, part) } else { (0, size_of::<Header>()) }; // Throws
+            if has_top_array { write_nodes(out, self, version, part)? } else { (0, size_of::<Header>()) };
         if pad_for_encryption {
-            out.write(&vec![0; padding_before_footer(file_size)]); // Throws
+            out.write(&vec![0; padding_before_footer(file_size)])?;
         }
 
         // `StreamingFooter`
         let mut footer = [0; size_of::<StreamingFooter>()];
         footer[..8].copy_from_slice(&(top_ref as u64).to_ne_bytes());
         footer[8..].copy_from_slice(&L::SlabAlloc_footer_magic_cookie.to_ne_bytes());
-        out.write(&footer); // Throws
+        out.write(&footer)
     }
 
     /// `write(file, encryption_key, version, writer)`
-    pub(crate) fn write_file(&self, file: &File, key: Option<&[u8; 64]>, version: u64, part: HistoryPart) {
+    pub(crate) fn write_file(
+        &self,
+        file: &File,
+        key: Option<&[u8; 64]>,
+        version: u64,
+        part: HistoryPart,
+    ) -> Result<(), Error> {
         /// The largest buffer: 1/256 of the data, at most this.
         const MAX_BUFFER_SIZE: usize = 64 * 1024 * 1024;
-        set_encryption_key(file, key).or_throw();
+        set_encryption_key(file, key)?;
         let min_size = (self.used_space() >> 8).min(MAX_BUFFER_SIZE);
         let mut buffer_size = page_size();
         while buffer_size < min_size {
             buffer_size <<= 1;
         }
         let out = OutputStream::new(FileStream::new(file, buffer_size));
-        self.write(&out, key.is_some(), version, part); // Throws
-        out.flush(); // Throws
+        self.write(&out, key.is_some(), version, part)?;
+        out.flush()
     }
 
     /// `write(path, encryption_key, version, write_history)`: makes a new file.
-    pub(crate) fn write_path(&self, path: &[u8], key: Option<&[u8; 64]>, version: u64, write_history: bool) {
+    pub(crate) fn write_path(
+        &self,
+        path: &[u8],
+        key: Option<&[u8; 64]>,
+        version: u64,
+        write_history: bool,
+    ) -> Result<(), Error> {
         let part = if write_history { HistoryPart::All } else { HistoryPart::None };
         let mut file = File::new();
-        file.open(path, Access::ReadWrite, Create::Must).or_throw();
-        self.write_file(&file, key, version, part); // Throws
+        file.open(path, Access::ReadWrite, Create::Must)?;
+        self.write_file(&file, key, version, part)
     }
 }

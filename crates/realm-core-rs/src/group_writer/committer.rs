@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use super::windows::WriteWindowMgr;
-use crate::error::OrThrow;
 use crate::abi::layout as L;
 use crate::alloc_slab::{Header, SlabAlloc};
 use crate::db::{durability, WriteMonitor};
+use crate::error::Error;
 use crate::file::barrier;
 use crate::transaction::Transaction;
 
@@ -32,15 +32,15 @@ impl<'a> GroupCommitter<'a> {
     /// # Safety
     /// A file must be attached, for which this thread has the write lock. `new_top_ref` must be from
     /// `GroupWriter::write_group`.
-    pub(crate) unsafe fn commit(&mut self, new_top_ref: usize) {
+    pub(crate) unsafe fn commit(&mut self, new_top_ref: usize) -> Result<(), Error> {
         let to_disk = self.durability != durability::UNSAFE;
         let file_format = self.group.group().file_format_version() as u8;
         let header;
         let new_flags;
         {
-            let window = self.window_mgr.window(0, size_of::<Header>()); // Throws
+            let window = self.window_mgr.window(0, size_of::<Header>())?;
             header = window.translate(0).cast::<Header>();
-            window.read_barrier(header.cast(), size_of::<Header>()); // Throws
+            window.read_barrier(header.cast(), size_of::<Header>())?;
             // SAFETY: same contract. The window has the header, and only this thread writes to it. A
             // reader looks only at the part that the flags select, which stays the same.
             unsafe {
@@ -54,25 +54,27 @@ impl<'a> GroupCommitter<'a> {
             }
             window.write_barrier(header.cast(), size_of::<Header>());
         }
-        self.window_mgr.flush_all_mappings(); // Throws
+        self.window_mgr.flush_all_mappings()?;
         if to_disk {
-            self.window_mgr.sync_all_mappings(); // Throws
-            barrier(self.alloc.file()).or_throw();
+            self.window_mgr.sync_all_mappings()?;
+            barrier(self.alloc.file())?;
         }
 
         // The window is still there, because nothing else was mapped.
-        let window = self.window_mgr.window(0, size_of::<Header>());
-        window.read_barrier(header.cast(), size_of::<Header>()); // Throws
+        let window = self.window_mgr.window(0, size_of::<Header>())?;
+        window.read_barrier(header.cast(), size_of::<Header>())?;
         // SAFETY: as before. This selects the new version.
         let flags = unsafe {
             (*header).flags = new_flags;
             &raw const (*header).flags
         };
         window.write_barrier(flags, 1);
-        window.flush(); // Throws
+        window.flush()?;
         if to_disk {
-            window.sync(); // Throws
-            barrier(self.alloc.file()).or_throw();
+            window.sync()?;
+            barrier(self.alloc.file())?;
         }
+        self.window_mgr.finish();
+        Ok(())
     }
 }

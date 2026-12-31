@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use super::{RealmCoordinator, Shared};
 use crate::db::txn::TransactionRef;
 use crate::db::{db_get_version_of_latest_snapshot, VersionId};
+use crate::error::Error;
 use crate::object_store::change_info::TransactionChangeInfo;
 use crate::object_store::collection_notifier::{lock, Notifier};
 use crate::object_store::shared_realm::Realm;
@@ -302,13 +303,13 @@ impl RealmCoordinator {
     }
 
     /// `commit_write(realm, commit_to_disk)`: commits the write transaction of the realm.
-    pub(crate) fn commit_write(&self, realm: &Realm, commit_to_disk: bool) {
+    pub(crate) fn commit_write(&self, realm: &Realm, commit_to_disk: bool) -> Result<(), Error> {
         let transaction = transaction_of(realm);
         {
             // Need to acquire this lock before committing or another process could perform a write and notify us before
             // we get the chance to set the skip version
             let mut state = lock(&self.shared.notifiers.state);
-            commit_and_continue_as_read(&transaction, commit_to_disk); // Throws
+            commit_and_continue_as_read(&transaction, commit_to_disk)?;
 
             // Don't need to check `new` because those don't skip versions
             let mut of_realm = state.notifiers.iter().filter(|notifier| notifier.is_for_realm(realm));
@@ -319,5 +320,6 @@ impl RealmCoordinator {
         if let Some(context) = realm.binding_context() {
             context.did_change(realm.current_transaction_version().map(|version| version.version)); // Throws
         }
+        Ok(())
     }
 }

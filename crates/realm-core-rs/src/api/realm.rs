@@ -164,11 +164,11 @@ impl Realm {
         }
         let mut file = File::new();
         file.open(bytes, Access::ReadWrite, Create::Must).map_err(Error::of)?;
-        let written = attempt(|| {
-            self.view.realm.transaction().group().write_file(&file, key.as_ref(), 0, HistoryPart::All); // Throws
-            file_sync(&file).map_err(Error::of)
+        let written = run(|| {
+            let transaction = self.view.realm.transaction(); // Throws
+            transaction.group().write_file(&file, key.as_ref(), 0, HistoryPart::All)?;
+            file_sync(&file)
         });
-        let written = written.and_then(|synced| synced);
         if written.is_err() {
             // A part of a realm, such as when the disk is full. A second try would fail because of it.
             let _ = std::fs::remove_file(path);
@@ -181,22 +181,22 @@ impl Realm {
     /// [`Watch`](super::Watch). The realm is at the newest version after this, as after [`refresh`](Self::refresh).
     pub fn compact(&mut self) -> Result<bool> {
         self.refresh()?;
-        attempt(|| {
+        run(|| {
             let realm = &self.view.realm;
             // A `Watch` that was dropped must not count.
             realm.coordinator().settle_notifiers();
-            let is_done = realm.compact(); // Throws
+            let is_done = realm.compact()?;
             realm.transaction(); // Throws
-            is_done
+            Ok(is_done)
         })
     }
 
     /// This version of the realm, for all threads. It never changes.
     pub fn freeze(&self) -> Result<Frozen> {
-        attempt(|| {
-            let realm = self.view.realm.freeze(); // Throws
+        run(|| {
+            let realm = self.view.realm.freeze()?;
             realm.transaction(); // Throws. Nothing begins one in another thread then.
-            Frozen(View::new(realm))
+            Ok(Frozen(View::new(realm)))
         })
     }
 
@@ -297,7 +297,7 @@ impl Drop for Transaction<'_> {
 impl Transaction<'_> {
     /// Saves the changes in the file.
     pub fn commit(self) -> Result<()> {
-        attempt(|| self.realm.view.realm.commit_transaction())
+        run(|| self.realm.view.realm.commit_transaction())
     }
 
     /// Creates an object of a class without a primary key.

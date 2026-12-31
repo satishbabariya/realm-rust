@@ -22,10 +22,9 @@ use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use crate::error::{noexcept, OrThrow};
+use crate::error::{attempt, noexcept, Error, OrThrow};
 use crate::array::{ArrayCell, LocalArray, MemRef};
 use crate::alloc::{Allocator, AllocatorKind, RefTranslation, SECTION_SIZE};
-use crate::error::attempt;
 use crate::db::WriteMonitor;
 use crate::file::{file_sync, prealloc, File};
 use crate::mutex::Mutex;
@@ -513,11 +512,11 @@ impl SlabAlloc {
     // --- The file ---
 
     /// `resize_file(size)`: makes the file larger.
-    pub(crate) fn resize_file(&self, size: usize) {
+    pub(crate) fn resize_file(&self, size: usize) -> Result<(), Error> {
         if self.attach_mode.get() == AttachMode::SharedFile {
-            prealloc(self.file(), size as i64).or_throw();
+            prealloc(self.file(), size as i64)?;
             if self.config.get().syncs_to_disk() {
-                file_sync(self.file()).or_throw();
+                file_sync(self.file())?;
             }
         } else {
             if size > self.memory_size() {
@@ -525,6 +524,7 @@ impl SlabAlloc {
             }
             self.virtual_file_size.set(size);
         }
+        Ok(())
     }
 
     /// `find_section_in_range(start, free_size, size)`: the first place in `[start, start + free_size)`

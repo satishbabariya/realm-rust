@@ -331,7 +331,7 @@ impl RealmCoordinator {
             let (mut free_space, mut used_space) = (0, 0);
             // getting stats requires committing a write transaction beforehand.
             if let Some(transaction) = db.try_start_write() {
-                commit(&transaction); // Throws
+                commit(&transaction)?;
                 (free_space, used_space) = db.space();
             }
             if free_space > 0 && should_compact(free_space + used_space, used_space) {

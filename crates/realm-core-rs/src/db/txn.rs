@@ -4,7 +4,7 @@ use core::mem::ManuallyDrop;
 
 use super::options::durability;
 use super::*;
-use crate::error::OrThrow;
+use crate::error::Error;
 use crate::file::sync_data;
 use crate::group::HistoryVersion;
 use crate::group_writer::committer::GroupCommitter;
@@ -230,7 +230,7 @@ pub unsafe fn db_end_write_on_correct_thread(this: &Db) {
 ///
 /// # Safety
 /// `transaction` must be a write transaction of this database, which has the write lock.
-pub unsafe fn db_do_commit(this: &Db, transaction: &Transaction, commit_to_disk: u32) -> u64 {
+pub unsafe fn db_do_commit(this: &Db, transaction: &Transaction, commit_to_disk: u32) -> Result<u64, Error> {
     let (current_version, _) = this.version_manager().latest_snapshot(); // Throws
 
     let new_version;
@@ -238,15 +238,15 @@ pub unsafe fn db_do_commit(this: &Db, transaction: &Transaction, commit_to_disk:
         // If something throws, the replication has nothing to undo.
         new_version = replication.prepare_commit(current_version); // Throws
         // SAFETY: same contract.
-        unsafe { db_low_level_commit(this, new_version, transaction, commit_to_disk) }; // Throws
+        unsafe { db_low_level_commit(this, new_version, transaction, commit_to_disk) }?;
     } else {
         new_version = current_version.wrapping_add(1);
         // SAFETY: same contract.
-        unsafe { db_low_level_commit(this, new_version, transaction, 1) }; // Throws
+        unsafe { db_low_level_commit(this, new_version, transaction, 1) }?;
     }
 
     this.notify_listeners(); // Throws
-    new_version
+    Ok(new_version)
 }
 
 /// `void DB::low_level_commit(uint_fast64_t new_version, Transaction&, bool commit_to_disk)`
@@ -258,7 +258,7 @@ pub unsafe fn db_low_level_commit(
     new_version: u64,
     transaction: &Transaction,
     commit_to_disk: u32,
-) {
+) -> Result<(), Error> {
     let commit_to_disk = commit_to_disk as u8 != 0;
     let info = this.info();
     let mut top_refs = TopRefMap::new();
@@ -306,13 +306,13 @@ pub unsafe fn db_low_level_commit(
                 if durability == durability::FULL && !is_own {
                     // The last writer may have ended between the change of the header and its sync. The version that the disk
                     // still has as the current one must not be overwritten.
-                    sync_data(this.alloc.file()).or_throw();
+                    sync_data(this.alloc.file())?;
                 }
-                if let Some(top_ref) = has_file.then(|| top_ref_before_unfinished_commit(this)).flatten() {
+                if let Some(top_ref) = has_file.then(|| top_ref_before_unfinished_commit(this)).transpose()?.flatten() {
                     // Throws
-                    GroupCommitter::new(transaction, durability, this.write_monitor()).commit(top_ref); // Throws
+                    GroupCommitter::new(transaction, durability, this.write_monitor()).commit(top_ref)?;
                 }
-                new_top_ref = out.write_group(); // Throws
+                new_top_ref = out.write_group()?;
             }
             {
                 let _lock = this.mutex.lock(); // Throws
@@ -321,10 +321,10 @@ pub unsafe fn db_low_level_commit(
                 this.locked_space.set(out.locked_space_size());
                 this.used_space.set(out.logical_size().wrapping_sub(free_space));
                 this.evac_stage.store(out.evacuation_stage(), Ordering::SeqCst);
-                out.sync_according_to_durability(); // Throws
+                out.sync_according_to_durability()?;
                 if has_file && commit_to_disk {
                     let mut out = GroupCommitter::new(transaction, durability, this.write_monitor()); // Throws
-                    out.commit(new_top_ref); // Throws
+                    out.commit(new_top_ref)?;
                 }
                 let new_file_size = out.logical_size();
                 this.alloc.reset_free_space_tracking(); // Throws
@@ -354,6 +354,8 @@ pub unsafe fn db_low_level_commit(
                     log(b" (no commit to disk)"); // Throws
                 }
             }
+            out.finish();
+            Ok(())
         })
     }
 }
@@ -365,30 +367,30 @@ pub unsafe fn db_low_level_commit(
 /// does that. If that commit does not come to its end either, the header has a version that is partly overwritten, and the file is lost.
 ///
 /// This thread must have the write lock and the control mutex, and must have written nothing yet.
-fn top_ref_before_unfinished_commit(this: &Db) -> Option<usize> {
+fn top_ref_before_unfinished_commit(this: &Db) -> Result<Option<usize>, Error> {
     let latest = ReadLockGuard::new(this, this.grab_read_lock(LockType::Live, VersionId::LATEST)); // Throws
-    let current = this.alloc.current_top_ref().or_throw();
+    let current = this.alloc.current_top_ref()?;
     if current as u64 == latest.top_ref || current == 0 {
-        return None;
+        return Ok(None);
     }
     // An asynchronous commit changes the header later, so the version there can also be an older one. What is not mapped is new.
     let is_newer = current >= this.alloc.baseline() || {
         // SAFETY: this is mapped, and no commit has used the part of the file with that version again.
         unsafe { this.alloc.with_top_array(current, HistoryVersion::of) }.version > latest.version
     };
-    is_newer.then_some(latest.top_ref as usize)
+    Ok(is_newer.then_some(latest.top_ref as usize))
 }
 
 /// Calls `f` with `GroupWriter(transaction, durability, monitor)`.
 ///
 /// # Safety
 /// `transaction` must be in a write transaction.
-unsafe fn with_writer<'a>(
+unsafe fn with_writer<'a, R>(
     transaction: &'a Transaction,
     durability: u16,
     monitor: Option<&Arc<WriteMonitor>>,
-    f: impl FnOnce(&GroupWriter<'a>),
-) {
+    f: impl FnOnce(&GroupWriter<'a>) -> R,
+) -> R {
     // SAFETY: same contract. This constructs the writer.
     unsafe {
         crate::cxx::with_object(
