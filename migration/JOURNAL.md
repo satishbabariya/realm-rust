@@ -8271,3 +8271,19 @@ dictionary has mixed values, which have no null number, so `realm_tree.py` skips
   `Compare<Equal>::find_first` for `mixed.@type IN {'int', 'null'}`; the oracle has no such report.
   Both bytes are now zero, as for `PropertyNode`. Valgrind on the query probe (seeds 1-4, 7) now reports
   only the `msync` of pages the oracle reports too.
+
+## Errors without unwinding
+
+An error of the engine is an `Error` that unwinds (`Error::throw`) to the next `attempt`, as an exception does in C++. A program
+built with `panic = "abort"` cannot unwind, so it ended for a mistake in a query. The port changes to `Result`, module by module:
+
+- A converted function returns `Result<_, Error>` and has no `throw`. A call in it that can still unwind keeps its `// Throws`, so the
+  comments show what is left.
+- A caller that is not converted yet uses `or_throw()`.
+- The errors, their order and their classes stay as they are, because `make api-check` compares them. Where C++ catches one class and
+  throws another (`ListNode` with types, `IN` with a list of other types), the port looks at the class of the `Err`.
+- Done: what reads a query and builds it (`parser/`, `query/q_build.rs`, `expr/geo.rs`). Not done: errors while a query runs, and all of
+  the storage and the object store.
+- `GeoWithinCompare::new` looks for the columns of the place, which C++ does in `set_base_table`. The driver gives the expression to a
+  query right after that, so the user sees the same error.
+- `crates/realm/tests/abort.rs` runs `examples/bad_queries.rs` built with `panic = "abort"`. Add an example for each part that is done.

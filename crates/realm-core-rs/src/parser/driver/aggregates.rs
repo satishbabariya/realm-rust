@@ -12,12 +12,12 @@ const OBJECT_LINK: i64 = 0x0800;
 
 impl PostOp {
     /// `PostOpNode::visit`
-    pub(super) fn apply(&self, property: Subexpr) -> Subexpr {
+    pub(super) fn apply(&self, property: Subexpr) -> Result<Subexpr> {
         let data_type = property.data_type();
         let result = if self.is_size { size_of(property) } else { type_of(property) }; // Throws
-        result.unwrap_or_else(|| {
+        result.ok_or_else(|| {
             let fmt = c"Operation '%1' is not supported on property of type '%2'";
-            throw_fmt(QueryError::Query, fmt, &[Printable::bytes(&self.name), type_name(data_type)])
+            error_fmt(QueryError::Query, fmt, &[Printable::bytes(&self.name), type_name(data_type)])
         })
     }
 }
@@ -51,7 +51,7 @@ fn type_of(property: Subexpr) -> Option<Subexpr> {
 }
 
 /// `AggrNode::aggregate(property)`
-pub(super) fn aggregate(op: AggregateOp, property: &Subexpr) -> Subexpr {
+pub(super) fn aggregate(op: AggregateOp, property: &Subexpr) -> Result<Subexpr> {
     let result = if let Some(list) = property.0.as_column_list() {
         match op {
             AggregateOp::Max => list.max_of(),
@@ -69,26 +69,30 @@ pub(super) fn aggregate(op: AggregateOp, property: &Subexpr) -> Subexpr {
     } else {
         None
     }; // Throws
-    result.map(Subexpr).unwrap_or_else(|| {
+    result.map(Subexpr).ok_or_else(|| {
         let fmt = c"Cannot use aggregate '%1' for this type of property";
-        throw_fmt(QueryError::Query, fmt, &[Printable::bytes(op.text())])
+        error_fmt(QueryError::Query, fmt, &[Printable::bytes(op.text())])
     })
 }
 
 impl Driver<'_> {
     /// `LinkAggrNode::visit`: the aggregate of a property of the linked objects.
-    pub(super) fn link_aggregate(&self, property: &mut Property, op: AggregateOp, name: &[u8]) -> Subexpr {
-        let (links, chain) = self.property(property); // Throws
+    pub(super) fn link_aggregate(&self, property: &mut Property, op: AggregateOp, name: &[u8]) -> Result<Subexpr> {
+        let (links, chain) = self.property(property)?;
         let Some(links) = links.link_column() else {
             let fmt = c"Operation '%1' cannot apply to property '%2' because it is not a list";
-            throw_fmt(QueryError::Query, fmt, &[Printable::bytes(op.text()), Printable::bytes(&property.identifier)])
+            return Err(error_fmt(
+                QueryError::Query,
+                fmt,
+                &[Printable::bytes(op.text()), Printable::bytes(&property.identifier)],
+            ));
         };
-        let name = self.mapping.translate(chain.current_table, name); // Throws
+        let name = self.mapping.translate(chain.current_table, name)?;
         let column = column_key(chain.current_table, &name).unwrap_or(crate::table::COLKEY_NULL);
         let Some(values) = links.sub_column(column) else {
             let fmt = c"collection aggregate not supported for type '%1'";
-            throw_fmt(QueryError::Query, fmt, &[type_name(crate::col_key::col_type(column))])
+            return Err(error_fmt(QueryError::Query, fmt, &[type_name(crate::col_key::col_type(column))]));
         };
-        aggregate(op, &values) // Throws
+        aggregate(op, &values)
     }
 }

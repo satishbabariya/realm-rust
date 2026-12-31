@@ -17,7 +17,6 @@ use crate::object_id::ObjectId;
 use crate::uuid::Uuid;
 use crate::serializer::{print_value_double, print_value_float, print_value_object_id, print_value_timestamp, print_value_uuid};
 use crate::string_data::hash_bytes;
-use crate::throw::throw_invalid_argument;
 use crate::types::{Mixed, Timestamp};
 
 const INT_TIME: f64 = 0.25;
@@ -530,10 +529,10 @@ fn fixed_bytes<C: Listed>(op: Op, value: Option<C::Item>, column: i64) -> Node {
     if op == Op::Equal { OneOf::<C>::node(value, column) } else { Compare::<C>::node(op, value, column) }
 }
 
-fn fixed_bytes_in<C: Listed>(values: &[Mixed], column: i64) -> Node {
+fn fixed_bytes_in<C: Listed>(values: &[Mixed], column: i64) -> Option<Node> {
     match OneOf::<C>::node_of_list(None, values, column) {
-        (node, false) => node,
-        _ => throw_invalid_argument(b"No arguments to compare to"),
+        (node, false) => Some(node),
+        _ => None,
     }
 }
 
@@ -542,7 +541,7 @@ pub(crate) fn object_id(op: Op, value: Option<ObjectId>, column: i64) -> Node {
 }
 
 /// Throws if none of the values can be in the column.
-pub(crate) fn object_id_in(values: &[Mixed], column: i64) -> Node {
+pub(crate) fn object_id_in(values: &[Mixed], column: i64) -> Option<Node> {
     fixed_bytes_in::<ObjectIds>(values, column)
 }
 
@@ -551,6 +550,6 @@ pub(crate) fn uuid(op: Op, value: Option<Uuid>, column: i64) -> Node {
 }
 
 /// Throws if none of the values can be in the column.
-pub(crate) fn uuid_in(values: &[Mixed], column: i64) -> Node {
+pub(crate) fn uuid_in(values: &[Mixed], column: i64) -> Option<Node> {
     fixed_bytes_in::<Uuids>(values, column)
 }

@@ -7,7 +7,6 @@ use super::values::ValueKind;
 use super::*;
 use crate::abi::decimal::Decimal128;
 use crate::types::Timestamp;
-use crate::error::catch;
 use crate::mixed::data_types_are_comparable;
 use crate::obj::{mixed_decimal, mixed_key};
 use crate::parser::syntax::{
@@ -33,19 +32,19 @@ fn inner(text: &[u8], start: usize) -> &[u8] {
 }
 
 /// `decode_b64()`, for text like `B64"..."`.
-fn decode_base64(text: &[u8]) -> Vec<u8> {
+fn decode_base64(text: &[u8]) -> Result<Vec<u8>> {
     let encoded = inner(text, 4);
     // base64_decoded_size(encoded.len())
     let mut decoded = vec![0; (encoded.len() * 3).div_ceil(4)];
     let Some(len) = crate::base64::decode(encoded, &mut decoded) else {
-        throw_text(QueryError::Syntax, b"Invalid base64 value")
+        return Err(error_text(QueryError::Syntax, b"Invalid base64 value"));
     };
     decoded.resize(len, 0);
-    decoded
+    Ok(decoded)
 }
 
 /// The date for `YYYY-MM-DD@HH:MM:SS:NANOS`, which can have a `T` in place of the `@`, and no nanoseconds.
-fn parse_date(text: &[u8]) -> (i64, i32) {
+fn parse_date(text: &[u8]) -> Result<(i64, i32)> {
     let mut rest = text;
     // `%d` of `sscanf`
     let mut number = || {
@@ -66,29 +65,29 @@ fn parse_date(text: &[u8]) -> (i64, i32) {
     let [year, month, day, hour, minute, second] = fields;
     let (year, month) = (year.wrapping_sub(1900), month.wrapping_sub(1));
     if year < 0 {
-        throw_text(QueryError::Query, b"Conversion of dates before 1900 is not supported.");
+        return Err(error_text(QueryError::Query, b"Conversion of dates before 1900 is not supported."));
     }
     let seconds = seconds_since_epoch([year, month, day, hour, minute, second]);
     if nanoseconds < 0 {
-        throw_text(QueryError::Syntax, b"The nanoseconds of a Timestamp cannot be negative.");
+        return Err(error_text(QueryError::Syntax, b"The nanoseconds of a Timestamp cannot be negative."));
     }
     // Both parts have the same sign.
-    (seconds, if seconds < 0 { -nanoseconds } else { nanoseconds })
+    Ok((seconds, if seconds < 0 { -nanoseconds } else { nanoseconds }))
 }
 
-fn parse_timestamp(text: &[u8]) -> Mixed<'_> {
+fn parse_timestamp(text: &[u8]) -> Result<Mixed<'_>> {
     let (seconds, nanoseconds) = match text.strip_prefix(b"T") {
         Some(text) => {
             let (seconds, nanoseconds) = split_at_colon(text);
             (parse_integer(seconds), parse_integer(nanoseconds) as i32)
         }
-        None => parse_date(text),
+        None => parse_date(text)?,
     };
     // get_timestamp_if_valid(seconds, nanoseconds)
     if seconds > 0 && nanoseconds < 0 || seconds < 0 && nanoseconds > 0 {
-        throw_text(QueryError::Syntax, b"Invalid timestamp format");
+        return Err(error_text(QueryError::Syntax, b"Invalid timestamp format"));
     }
-    Mixed::Timestamp(Timestamp { seconds, nanoseconds })
+    Ok(Mixed::Timestamp(Timestamp { seconds, nanoseconds }))
 }
 
 /// The texts of the two numbers in `1:2`.
@@ -99,9 +98,9 @@ fn split_at_colon(text: &[u8]) -> (&[u8], &[u8]) {
 
 impl Constant {
     /// `get_value()`, for a constant that is not an argument. A text in it is in the constant, or in `decoded`.
-    fn value<'v>(&'v self, decoded: &'v mut Vec<u8>) -> Mixed<'v> {
+    fn value<'v>(&'v self, decoded: &'v mut Vec<u8>) -> Result<Mixed<'v>> {
         let text = &self.text[..];
-        match self.r#type {
+        Ok(match self.r#type {
             ConstantType::Number => Mixed::from_int(parse_integer(text)),
             ConstantType::Float => match text.strip_suffix(b"f") {
                 Some(number) => mixed_float(parse_float(number)),
@@ -113,14 +112,14 @@ impl Constant {
             ConstantType::String => Mixed::text(Some(inner(text, 1))),
             ConstantType::Binary => Mixed::binary(Some(inner(text, 1))),
             ConstantType::StringBase64 => {
-                *decoded = decode_base64(text); // Throws
+                *decoded = decode_base64(text)?;
                 Mixed::text(Some(decoded))
             }
             ConstantType::BinaryBase64 => {
-                *decoded = decode_base64(text); // Throws
+                *decoded = decode_base64(text)?;
                 Mixed::binary(Some(decoded))
             }
-            ConstantType::Timestamp => parse_timestamp(text), // Throws
+            ConstantType::Timestamp => parse_timestamp(text)?,
             ConstantType::Uuid => {
                 Mixed::Uuid(crate::uuid::Uuid::from_text(inner(text, 5))) // Throws
             }
@@ -136,19 +135,19 @@ impl Constant {
             ConstantType::True => Mixed::from_bool(true),
             ConstantType::False => Mixed::from_bool(false),
             ConstantType::Null | ConstantType::Argument => Mixed::NULL,
-        }
+        })
     }
 
     /// The value as one of the type `hint`, if it can be.
-    fn convert<'v>(&self, value: Mixed<'v>, hint: i32) -> Mixed<'v> {
-        let throw_unsupported = |name: &[u8]| {
-            throw_fmt(QueryError::Query, c"%1 not supported for %2", &[Printable::bytes(name), type_name(hint)])
+    fn convert<'v>(&self, value: Mixed<'v>, hint: i32) -> Result<Mixed<'v>> {
+        let unsupported = |name: &[u8]| {
+            error_fmt(QueryError::Query, c"%1 not supported for %2", &[Printable::bytes(name), type_name(hint)])
         };
-        match value {
+        Ok(match value {
             Mixed::Int(number) if hint == data_type::DECIMAL => mixed_decimal(Decimal128::from_i64(number)),
             Mixed::Double(number) => {
                 if number.is_infinite() && (!is_numeric(hint) || hint == data_type::INT) {
-                    throw_unsupported(b"Infinity");
+                    return Err(unsupported(b"Infinity"));
                 }
                 match hint {
                     data_type::FLOAT => mixed_float(number as f32),
@@ -161,10 +160,10 @@ impl Constant {
             }
             Mixed::Float(number) if hint == data_type::INT => {
                 if number.is_infinite() {
-                    throw_unsupported(b"Infinity");
+                    return Err(unsupported(b"Infinity"));
                 }
                 if number.is_nan() {
-                    throw_unsupported(b"NaN");
+                    return Err(unsupported(b"NaN"));
                 }
                 if is_integer(number.into()) { Mixed::from_int(number as i64) } else { value }
             }
@@ -179,7 +178,7 @@ impl Constant {
                 number.unwrap_or(value)
             }
             _ => value,
-        }
+        })
     }
 }
 
@@ -191,20 +190,20 @@ fn is_integer(number: f64) -> bool {
 
 impl Driver<'_> {
     /// `ConstantNode::visit(driver, hint)`
-    pub(super) fn constant(&self, constant: &Constant, hint: i32) -> Subexpr {
+    pub(super) fn constant(&self, constant: &Constant, hint: i32) -> Result<Subexpr> {
         let is_argument = constant.r#type == ConstantType::Argument;
         let mut explanation = constant.text.clone();
         let mut decoded = Vec::new();
         let mut value = if is_argument {
             let ndx = parse_number(&constant.text[1..]);
-            if self.args.is_list(ndx) {
-                return self.list_argument(constant, ndx, hint); // Throws
+            if self.args.is_list(ndx)? {
+                return self.list_argument(constant, ndx, hint);
             }
             if constant.quantifier.is_some() {
                 let fmt = c"ANY/ALL/NONE are only allowed on arguments which contain a list but '%1' is not a list.";
-                throw_fmt(QueryError::Query, fmt, &[Printable::bytes(&constant.text)]);
+                return Err(error_fmt(QueryError::Query, fmt, &[Printable::bytes(&constant.text)]));
             }
-            let value = if self.args.is_null(ndx) { None } else { Some(self.args.get(ndx).value) };
+            let value = if self.args.is_null(ndx)? { None } else { Some(self.args.get(ndx)?.value) };
             let text = Printable::bytes(&constant.text);
             explanation = match &value {
                 None => format(c"argument '%1' which is NULL", &[text]),
@@ -217,14 +216,14 @@ impl Driver<'_> {
             };
             value.unwrap_or(Mixed::NULL)
         } else {
-            constant.value(&mut decoded) // Throws
+            constant.value(&mut decoded)?
         };
         if let Some(target) = &constant.target_table {
-            value = self.link_to(target, value); // Throws
+            value = self.link_to(target, value)?;
         }
 
         if !value.is_null() {
-            value = constant.convert(value, hint); // Throws
+            value = constant.convert(value, hint)?;
             let data_type = value.data_type();
             let is_comparable = constant.target_table.is_some()
                 || data_types_are_comparable(data_type, hint)
@@ -232,21 +231,21 @@ impl Driver<'_> {
                 || data_type == data_type::STRING && hint == TYPE_OF_VALUE;
             if is_argument && !is_comparable {
                 let values = [Printable::bytes(&explanation), type_name(hint)];
-                throw_fmt(QueryError::Argument, c"Cannot compare %1 to a %2", &values);
+                return Err(error_fmt(QueryError::Argument, c"Cannot compare %1 to a %2", &values));
             }
             if data_type == data_type::STRING && hint == TYPE_OF_VALUE {
                 let name = value.bytes().unwrap_or_default();
-                return Subexpr::of_type(crate::query_value::get_single_from(name)); // Throws
+                return Ok(Subexpr::of_type(crate::query_value::get_single_from(name)?));
             }
         }
-        Subexpr::of_constant(&value, hint).unwrap_or_else(|| {
+        Subexpr::of_constant(&value, hint).ok_or_else(|| {
             let fmt = c"Unsupported comparison between property of type '%1' and constant value: %2";
-            throw_fmt(QueryError::Query, fmt, &[type_name(hint), Printable::bytes(&explanation)])
+            error_fmt(QueryError::Query, fmt, &[type_name(hint), Printable::bytes(&explanation)])
         })
     }
 
     /// The object of a class with this primary key.
-    fn link_to(&self, class: &[u8], primary_key: Mixed) -> Mixed<'static> {
+    fn link_to(&self, class: &[u8], primary_key: Mixed) -> Result<Mixed<'static>> {
         let mut table = self.group().table_ref_by_name(class); // Throws
         if table == TableRef::NULL {
             // Perhaps class prefix is missing
@@ -254,55 +253,62 @@ impl Driver<'_> {
             table = self.group().table_ref_by_name(&name); // Throws
         }
         if table == TableRef::NULL {
-            throw_fmt(QueryError::Query, c"Unknown object type '%1'", &[Printable::bytes(class)]);
+            return Err(error_fmt(QueryError::Query, c"Unknown object type '%1'", &[Printable::bytes(class)]));
         }
         let table = table.table();
         if table.primary_key_col() == crate::table::COLKEY_NULL {
             // C++ does not check this.
-            throw_fmt(QueryError::Query, c"Object type '%1' has no primary key", &[Printable::bytes(class)]);
+            return Err(error_fmt(
+                QueryError::Query,
+                c"Object type '%1' has no primary key",
+                &[Printable::bytes(class)],
+            ));
         }
-        Mixed::from_link(ObjLink::new(find_primary_key(table, primary_key), table.key())) // Throws
+        Ok(Mixed::from_link(ObjLink::new(find_primary_key(table, primary_key), table.key())))
+        // Throws
     }
 
-    fn list_argument(&self, constant: &Constant, ndx: usize, hint: i32) -> Subexpr {
-        let mut values = self.args.list(ndx); // Throws
+    fn list_argument(&self, constant: &Constant, ndx: usize, hint: i32) -> Result<Subexpr> {
+        let mut values = self.args.list(ndx)?;
         for value in values.iter_mut().filter(|value| !value.is_null()) {
-            *value = constant.convert(*value, hint); // Throws
+            *value = constant.convert(*value, hint)?;
         }
-        Subexpr::of_mixed_list(&values, constant.quantifier) // Throws
+        Ok(Subexpr::of_mixed_list(&values, constant.quantifier))
     }
 
     /// `ListNode::visit(driver, hint)`
-    pub(super) fn list(&self, list: &List, hint: i32) -> Subexpr {
+    pub(super) fn list(&self, list: &List, hint: i32) -> Result<Subexpr> {
         if hint == TYPE_OF_VALUE {
             // An error for one of the elements becomes one of the argument.
-            return catch(Class::StdRuntimeError, || self.list_of_types(list))
-                .unwrap_or_else(|error| throw_text(QueryError::Argument, error.what()));
+            return self.list_of_types(list).map_err(|error| match error.is_a(Class::StdRuntimeError) {
+                true => error_text(QueryError::Argument, error.what()),
+                false => error,
+            });
         }
-        let constants: Vec<Subexpr> = list.elements.iter().map(|element| self.constant(element, hint)).collect(); // Throws
-        let first_value = |constant| {
+        let constants = list.elements.iter().map(|element| self.constant(element, hint)).collect::<Result<Vec<_>>>()?;
+        let first_value = |constant| -> Result<Mixed> {
             // An argument with a list in a list is its first value.
             let Some([value, ..]) = Subexpr::values(constant) else {
-                throw_text(QueryError::Query, b"Invalid constant inside constant list")
+                return Err(error_text(QueryError::Query, b"Invalid constant inside constant list"));
             };
-            *value
+            Ok(*value)
         };
-        let values: Vec<Mixed> = constants.iter().map(first_value).collect(); // Throws
-        Subexpr::of_mixed_list(&values, list.quantifier) // Throws
+        let values = constants.iter().map(first_value).collect::<Result<Vec<_>>>()?;
+        Ok(Subexpr::of_mixed_list(&values, list.quantifier))
     }
 
-    fn list_of_types(&self, list: &List) -> Subexpr {
-        let type_of = |element| -> Mixed<'static> {
-            let constant = self.constant(element, TYPE_OF_VALUE); // Throws
+    fn list_of_types(&self, list: &List) -> Result<Subexpr> {
+        let type_of = |element| -> Result<Mixed<'static>> {
+            let constant = self.constant(element, TYPE_OF_VALUE)?;
             match constant.values() {
-                Some([value, ..]) if constant.is_type_of_value() => Mixed::TypeOfValue(value.int_val()),
+                Some([value, ..]) if constant.is_type_of_value() => Ok(Mixed::TypeOfValue(value.int_val())),
                 _ => {
                     let fmt = c"Invalid constant inside constant list: %1";
-                    throw_fmt(QueryError::Query, fmt, &[Printable::bytes(&constant.description())])
+                    Err(error_fmt(QueryError::Query, fmt, &[Printable::bytes(&constant.description())]))
                 }
             }
         };
-        let values: Vec<Mixed> = list.elements.iter().map(type_of).collect(); // Throws
-        Subexpr::of_values(ValueKind::TypeOfValue, true, &values, list.quantifier) // Throws
+        let values = list.elements.iter().map(type_of).collect::<Result<Vec<_>>>()?;
+        Ok(Subexpr::of_values(ValueKind::TypeOfValue, true, &values, list.quantifier))
     }
 }

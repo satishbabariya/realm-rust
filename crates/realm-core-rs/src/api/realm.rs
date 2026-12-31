@@ -78,7 +78,8 @@ impl View {
         let arguments: Vec<_> = values.iter().map(QueryArg::of).collect();
         self.with_table(class, |table| {
             let mapping = keypath_mapping(&self.realm); // Throws
-            let query = table_query(table, text.as_bytes(), &Arguments::Given(&arguments), mapping); // Throws
+            let query =
+                table_query(table, text.as_bytes(), &Arguments::Given(&arguments), mapping).map_err(Error::of)?;
             let ordering = query.ordering.as_deref().map_or_else(DescriptorOrdering::default, Clone::clone);
             Ok(Results::new(&self.realm, CoreResults::of_query(&self.realm, query, ordering))) // Throws
         })

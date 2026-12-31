@@ -5,8 +5,9 @@
 
 #![forbid(unsafe_code)]
 
-use crate::throw::{Class, throw};
 use crate::abi::layout as L;
+use crate::error::Error;
+use crate::throw::{throw, Class};
 use crate::to_string::format;
 use crate::types::{Mixed, Printable};
 
@@ -145,20 +146,19 @@ fn throw_invalid_query_arg_fmt(fmt: &core::ffi::CStr, args: &[&[u8]]) -> ! {
 }
 
 /// `get_single_from(std::string_view)`: case-insensitive (ASCII) lookup.
-pub(crate) fn get_single_from(str_: &[u8]) -> i64 {
+pub(crate) fn get_single_from(str_: &[u8]) -> Result<i64, Error> {
     let found = ATTRIBUTE_MAP.iter().find(|(name, _)| *name == str_.to_ascii_lowercase()).map(|&(_, a)| a);
     match found {
-        Some(a) => a,
+        Some(a) => Ok(a),
         None => {
             let mut all_keys: Vec<u8> = ATTRIBUTE_MAP[0].0.to_vec();
             for (name, _) in &ATTRIBUTE_MAP[1..] {
                 all_keys.extend_from_slice(b", ");
                 all_keys.extend_from_slice(name);
             }
-            throw_invalid_query_arg_fmt(
-                c"Unable to parse the type attribute string '%1', supported case insensitive values are: [%2]",
-                &[str_, &all_keys],
-            )
+            let fmt = c"Unable to parse the type attribute string '%1', supported case insensitive values are: [%2]";
+            let message = format(fmt, &[Printable::bytes(str_), Printable::bytes(&all_keys)]);
+            Err(Error::new(Class::InvalidQueryArgError, L::ErrorCodes_InvalidQueryArg, message))
         }
     }
 }

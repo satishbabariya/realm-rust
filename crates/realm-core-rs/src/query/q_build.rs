@@ -10,13 +10,13 @@ use super::nodes::{self, Node, Op, Path};
 use super::q::Query;
 use crate::abi::decimal::Decimal128;
 use crate::col_key::{col_type, is_nullable};
-use crate::error::{catch, Class};
+use crate::error::{Class, Error};
+use crate::error_codes::code;
 use crate::obj::{NULL_DOUBLE, NULL_FLOAT};
 use crate::object_id::ObjectId;
 use crate::table::aggregates::{mixed_decimal, mixed_double, mixed_float};
 use crate::table::columns::get_opposite_table;
 use crate::table::Table;
-use crate::throw::throw;
 use crate::types::{data_type, Mixed, Timestamp};
 use crate::uuid::Uuid;
 
@@ -87,9 +87,8 @@ impl<'a> Value<'a> {
     }
 }
 
-#[cold]
-fn throw_type_mismatch() -> ! {
-    throw(Class::LogicError, ERROR_TYPE_MISMATCH, b"Could not build query")
+fn type_mismatch() -> Error {
+    Error::new(Class::LogicError, ERROR_TYPE_MISMATCH, b"Could not build query")
 }
 
 /// The condition `<link> == <key>`, where the value is null or a link.
@@ -109,13 +108,13 @@ fn link_node(table: &Table, op: Op, value: Mixed, column: i64) -> Node {
 }
 
 /// `make_condition_node<Op>(table, column, value)`
-fn make_node(table: &Table, column: i64, op: Op, value: Value) -> Node {
+fn make_node(table: &Table, column: i64, op: Op, value: Value) -> Result<Node, Error> {
     table.check_column(column); // Throws
     let is_simple = op.is_comparison() || matches!(op, Op::EqualIns | Op::NotEqualIns);
-    match (col_type(column), value) {
+    Ok(match (col_type(column), value) {
         (data_type::INT, value) if !is_nullable(column) => match (op, value) {
             (Op::Equal | Op::NotEqual | Op::Greater | Op::Less, Value::Int(value)) => nodes::int(op, Some(value), column),
-            _ => throw_type_mismatch(),
+            _ => return Err(type_mismatch()),
         },
         (data_type::INT, Value::Int(value)) if is_simple => nodes::int(op, Some(value), column),
         (data_type::INT, Value::Any(value)) if is_simple => {
@@ -135,8 +134,8 @@ fn make_node(table: &Table, column: i64, op: Op, value: Value) -> Node {
         (data_type::DOUBLE, Value::Any(value)) if is_simple => nodes::double(op, value.as_double().unwrap_or(f64::from_bits(NULL_DOUBLE)), column),
         (data_type::DOUBLE, Value::Null) if is_simple => nodes::double(op, f64::from_bits(NULL_DOUBLE), column),
 
-        (data_type::STRING, Value::Text(text)) => nodes::string(op, text, column), // Throws
-        (data_type::STRING, Value::Null) => nodes::string(op, None, column),
+        (data_type::STRING, Value::Text(text)) => nodes::string(op, text, column)?,
+        (data_type::STRING, Value::Null) => nodes::string(op, None, column)?,
 
         (data_type::BINARY, Value::Binary(data)) => nodes::binary(op, data, column),
         (data_type::BINARY, Value::Any(value)) => nodes::binary(op, value.bytes(), column),
@@ -160,22 +159,28 @@ fn make_node(table: &Table, column: i64, op: Op, value: Value) -> Node {
 
         (TYPE_MIXED, value) => nodes::any_value(op, value.into_mixed(), column),
         (data_type::LINK, Value::Any(value)) if matches!(op, Op::Equal | Op::NotEqual) => link_node(table, op, value, column),
-        _ => throw_type_mismatch(),
-    }
+        _ => return Err(type_mismatch()),
+    })
 }
 
-/// Throws if the column has no full-text index.
-fn check_fulltext(table: &Table, column: i64) {
-    if !table.has_fulltext_index(column) {
-        crate::obj::throw_illegal_operation(b"Column has no fulltext index");
+/// An error if the column has no full-text index.
+fn check_fulltext(table: &Table, column: i64) -> Result<(), Error> {
+    if table.has_fulltext_index(column) {
+        return Ok(());
     }
+    Err(no_fulltext_index())
+}
+
+pub(crate) fn no_fulltext_index() -> Error {
+    Error::new(Class::IllegalOperation, code::IllegalOperation, b"Column has no fulltext index")
 }
 
 impl Query {
     /// `add_condition<Op>(column, value)`
-    pub(crate) fn add_condition(&mut self, column: i64, op: Op, value: Value) {
-        let node = make_node(self.table(), column, op, value); // Throws
+    pub(crate) fn add_condition(&mut self, column: i64, op: Op, value: Value) -> Result<(), Error> {
+        let node = make_node(self.table(), column, op, value)?;
         self.add_node(node); // Throws
+        Ok(())
     }
 
     /// `between(column, from, to)`
@@ -194,33 +199,34 @@ impl Query {
     }
 
     /// `fulltext(column, text)`
-    pub(crate) fn fulltext(&mut self, column: i64, text: Option<&[u8]>) {
-        check_fulltext(self.table(), column); // Throws
+    pub(crate) fn fulltext(&mut self, column: i64, text: Option<&[u8]>) -> Result<(), Error> {
+        check_fulltext(self.table(), column)?;
         self.add_node(nodes::fulltext(text, column, Path::new())); // Throws
+        Ok(())
     }
 
     /// `fulltext(column, text, link_map)`: the column is in the table at the end of the path, which must have a table.
-    pub(crate) fn fulltext_by_path(&mut self, column: i64, text: Option<&[u8]>, path: Path) {
-        check_fulltext(path.target(), column); // Throws
+    pub(crate) fn fulltext_by_path(&mut self, column: i64, text: Option<&[u8]>, path: Path) -> Result<(), Error> {
+        check_fulltext(path.target(), column)?;
         self.add_node(nodes::fulltext(text, column, path)); // Throws
+        Ok(())
     }
 
     /// `in(column, begin, end)`
-    pub(crate) fn is_one_of(&mut self, column: i64, values: &[Mixed]) {
+    pub(crate) fn is_one_of(&mut self, column: i64, values: &[Mixed]) -> Result<(), Error> {
         let column_type = col_type(column);
-        let make = || match column_type {
-            _ if values.is_empty() => nodes::never(),
-            data_type::UUID => nodes::uuid_in(values, column), // Throws
-            data_type::OBJECT_ID => nodes::object_id_in(values, column), // Throws
-            data_type::STRING => nodes::string_in(values, column), // Throws
-            _ => nodes::int_in(values, column),
-        };
         if values.is_empty() || matches!(column_type, data_type::UUID | data_type::OBJECT_ID | data_type::STRING | data_type::INT) {
-            let node = catch(Class::InvalidArgument, make).unwrap_or_else(|_| nodes::never());
-            self.add_node(node); // Throws
-            return;
+            let node = match column_type {
+                _ if values.is_empty() => None,
+                data_type::UUID => nodes::uuid_in(values, column), // Throws
+                data_type::OBJECT_ID => nodes::object_id_in(values, column), // Throws
+                data_type::STRING => nodes::string_in(values, column), // Throws
+                _ => Some(nodes::int_in(values, column)),
+            };
+            self.add_node(node.unwrap_or_else(nodes::never)); // Throws
+            return Ok(());
         }
-        let add_others = || {
+        let add_others = || -> Result<Query, Error> {
             let mut query = Query::of_table(self.table().own_ref()); // Throws
             for value in values {
                 let value = match value.data_type() {
@@ -229,14 +235,16 @@ impl Query {
                     _ if value.is_null() && is_nullable(column) => Value::Null,
                     _ => continue,
                 };
-                query.add_condition(column, Op::Equal, value); // Throws
+                query.add_condition(column, Op::Equal, value)?; // Throws
                 query.or(); // Throws
             }
-            query.clone() // Throws
+            Ok(query.clone()) // Throws
         };
-        match catch(Class::InvalidArgument, add_others) {
+        match add_others() {
             Ok(mut query) => self.and_query(&mut query), // Throws
-            Err(_) => self.add_node(nodes::never()), // Throws
+            Err(error) if error.is_a(Class::InvalidArgument) => self.add_node(nodes::never()), // Throws
+            Err(error) => return Err(error),
         }
+        Ok(())
     }
 }
