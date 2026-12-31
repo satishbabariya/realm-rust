@@ -8051,6 +8051,14 @@ n in all) is `reserve_exact(n - len)`. `EncryptedFile` and `EncryptedFileMapping
 address of its box. Times are `CLOCK_MONOTONIC` (`db::monotonic_nanos`). errno values, open, flock and mmap flags, `SEEK_*`
 and `_SC_PAGESIZE` come from `libc`, since they differ between targets.
 
+## Path elements are an ordinary enum
+
+`PathElement` was a C++ `mpark::variant`-like union (a `std::string` or a word, then a type tag at offset 32),
+and `Path` a `std::vector` of them grown as libstdc++ grows it. No C++ reads either any more, so
+`PathElement` is `enum { Column(i64), Key(Vec<u8>), Index(usize), All }` and `Path` a `Vec`. The copies that C++
+made on the way (`with_copied_key`, `erase(begin())` copy-assigning each element) only fixed the order of heap
+allocations, which no longer reaches a compared byte. The dead `StdString` growth members went with it.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of
