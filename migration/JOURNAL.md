@@ -8139,7 +8139,7 @@ the C ones for 16 million random pairs: numbers near the limits, invalid encodin
 What the comparison found is about texts:
 
 - The library reads `.` as 0, and ignores what is after the exponent (`1e5abc`). `5snan` is a signaling NaN.
-- `-0..` is a NaN with a sign, `-..` one without.
+- `-.0.` is a NaN with a sign, `-..` one without.
 - A text with more than 34 digits whose exponent is 33 below the lowest one: if its first 17 digits are more than 5 * 10^16, the library
   forgets the digits after the 34th, so an exact half is rounded to an even digit though the number is larger. The port does it too.
 - For a text with more than 100 digits, the library reads past the end of a buffer to round. The port uses the digits of the text.

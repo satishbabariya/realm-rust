@@ -658,16 +658,17 @@ fn parse_number(is_negative: bool, text: &[u8]) -> Bits {
     pack_rounded(is_negative, Wide::from(coefficient + u128::from(is_up)), exponent, false)
 }
 
-/// The number after an `E`. At most 7 digits count.
+/// The number after an `E`. At most 7 digits count. Of the zeros at the start, only the first is one of them.
 fn parse_exponent(text: &[u8]) -> Option<i32> {
     let (is_negative, text) = match text {
         [b'-', after @ ..] => (true, after),
         [b'+', after @ ..] => (false, after),
         _ => (false, text),
     };
-    text.first().filter(|byte| byte.is_ascii_digit())?;
+    let first = text.first().filter(|byte| byte.is_ascii_digit())?;
+    let max_digits = if *first == b'0' { 6 } else { 7 };
     let digits = text.iter().take_while(|byte| byte.is_ascii_digit()).skip_while(|byte| **byte == b'0');
-    let value = digits.take(7).fold(0, |value, digit| value * 10 + i32::from(digit - b'0'));
+    let value = digits.take(max_digits).fold(0, |value, digit| value * 10 + i32::from(digit - b'0'));
     Some(if is_negative { -value } else { value })
 }
 
@@ -718,6 +719,8 @@ mod tests {
         check(multiply(number("1E6144"), number("10")), "+Inf");
         check(number("1E6144"), "+1000000000000000000000000000000000E+6111");
         check(number("-15E-6177"), "-2E-6176");
+        // The exponent is 100000, without the last digit.
+        check(number(&format!("0.{}1E01000000", "0".repeat(99_999))), "+1E+0");
         check(divide(number("1"), number("-0")), "-Inf");
         check(divide(number("0"), number("0")), "+NaN");
         check(add(number("Inf"), number("-Inf")), "+NaN");
