@@ -12,7 +12,7 @@ use std::sync::Arc;
 use super::SlabAlloc;
 use crate::abi::layout as L;
 use crate::db::WriteMonitor;
-use crate::file::{mapbase_map, page_size, File, MapBase};
+use crate::file::{mapbase_map, page_size, read_raw, File, MapBase};
 use crate::types::Printable;
 
 /// `SlabAlloc::Header`: the start of a file.
@@ -203,14 +203,23 @@ pub(super) unsafe fn read_and_validate_header(
             validate_header(header, footer, size, path, file.encryption().is_some())
         }
     };
-    read().map_err(|error| match error.class() {
+    let result = read().map_err(|error| match error.class() {
         Class::InvalidDatabase => error,
         Class::DecryptionFailed => {
             let args = [Printable::bytes(error.what())];
             invalid_database_format(c_text!("Database file decryption failed (%1)"), &args, path).with_wrong_key()
         }
         _ => invalid_database(error.what(), path),
-    })
+    });
+    // The start of a file that is not encrypted can look like that of an encrypted one that a crash interrupted.
+    result.map_err(|error| if is_plain_file_with_key(file) { error.with_wrong_key() } else { error })
+}
+
+/// Whether there is a key for this file, but the file is a database that is not encrypted.
+fn is_plain_file_with_key(file: &File) -> bool {
+    let mut mnemonic = [0; MNEMONIC.len()];
+    let is_read = file.encryption().is_some() && read_raw(file, offset_of!(Header, mnemonic) as i64, &mut mnemonic).is_ok();
+    is_read && mnemonic == MNEMONIC
 }
 
 impl SlabAlloc {

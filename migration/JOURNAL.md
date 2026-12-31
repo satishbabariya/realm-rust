@@ -8489,6 +8489,9 @@ that the code compiles for iOS and Android. The comparison with C++ still runs o
 - macOS can wait forever for a shared lock on a file, says C++, so there the code asks again until it has it.
 - Notifications use `kqueue` on Apple systems (`object_store/poller.rs`). There is no `posix_fallocate`, so the engine writes zeros, because a
   write to memory without space on the disk would end the process.
+- **Pages of 16 KiB.** A Mac with an Apple processor has them, so the smallest file is 16 KiB. That showed an error that Linux has too: with a
+  key, a plain file whose first bytes look like an interrupted encrypted one was `InvalidFile` and not `WrongKey`. To test such pages on
+  Linux, let `page_size()` return 16384 for a while.
 - `Mutex` and `Condition` are those of the standard library, and `backtrace.rs` too. A wrong key does not put the stack in the message any more.
 
 **`make hybrid` could link an old library.** CMake remembers the path of the Rust library. When the crate got another name, the old file was
