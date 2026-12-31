@@ -1,7 +1,8 @@
 //! Realms and transactions.
 
 use core::marker::PhantomData;
-use core::ops::Deref;
+use core::mem::ManuallyDrop;
+use core::ops::{Deref, DerefMut};
 
 use super::error::{attempt, Error, Result};
 use super::object::{Object, ObjectKey, ObjectMut};
@@ -24,7 +25,7 @@ const NULL_COL_KEY: i64 = i64::MAX;
 const NULL_OBJ_KEY: i64 = -1;
 
 
-/// What can be read from a realm: one version of it. A [`Realm`] and a [`Transaction`] both are this.
+/// What can be read from a realm: one version of it. A [`Realm`], a [`Transaction`] and a [`Frozen`] realm all are this.
 pub struct View {
     realm: RealmRef,
     /// The realm is for the thread that opened it.
@@ -32,6 +33,15 @@ pub struct View {
 }
 
 impl View {
+    pub(super) fn new(realm: RealmRef) -> Self {
+        View { realm, thread: PhantomData }
+    }
+
+    /// The version of the classes, as [`Config::schema_version`](super::Config::schema_version) set it.
+    pub fn schema_version(&self) -> u64 {
+        self.realm.schema_version()
+    }
+
     /// The table of a class. Can throw.
     fn table(&self, class: &str) -> Result<TableRef> {
         let schema = self.realm.schema();
@@ -120,12 +130,21 @@ impl Deref for Realm {
 
 impl Realm {
     pub(super) fn new(realm: RealmRef) -> Self {
-        Realm(View { realm, thread: PhantomData })
+        Realm(View::new(realm))
     }
 
     /// Goes to the newest version. True if there was a newer one.
     pub fn refresh(&mut self) -> Result<bool> {
         attempt(|| self.0.realm.refresh())
+    }
+
+    /// This version of the realm, for all threads. It never changes.
+    pub fn freeze(&self) -> Result<Frozen> {
+        attempt(|| {
+            let realm = self.0.realm.freeze(); // Throws
+            realm.transaction(); // Throws. Nothing begins one in another thread then.
+            Frozen(View::new(realm))
+        })
     }
 
     /// Runs `body` in a transaction, and saves what it did if it returns `Ok`. After an error or a panic, nothing has changed.
@@ -140,6 +159,57 @@ impl Realm {
     pub fn begin(&mut self) -> Result<Transaction<'_>> {
         attempt(|| self.0.realm.begin_transaction())?;
         Ok(Transaction { realm: self })
+    }
+}
+
+/// A version of a realm that all threads can read at the same time.
+///
+/// The file cannot use the space of data that was deleted later as long as this exists.
+pub struct Frozen(View);
+
+// SAFETY: a realm that is frozen never changes. Its fields that are set later are behind locks, as are those of its transaction and
+// tables, because the C API lets several threads read it too. The objects and results that a thread gets stay in that thread.
+unsafe impl Send for Frozen {}
+// SAFETY: as above.
+unsafe impl Sync for Frozen {}
+
+impl Deref for Frozen {
+    type Target = View;
+
+    fn deref(&self) -> &View {
+        &self.0
+    }
+}
+
+/// The realm during a migration: a transaction that has the new classes. It is saved after the function of
+/// [`Config::migration`](super::Config::migration).
+pub struct Migration<'a>(ManuallyDrop<Transaction<'a>>);
+
+impl<'a> Deref for Migration<'a> {
+    type Target = Transaction<'a>;
+
+    fn deref(&self) -> &Transaction<'a> {
+        &self.0
+    }
+}
+
+impl DerefMut for Migration<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Migration<'_> {
+    /// Runs `body` with `realm`, which must be in a transaction that ends later.
+    pub(super) fn run<T>(realm: RealmRef, body: impl FnOnce(&mut Migration) -> T) -> T {
+        let mut realm = Realm::new(realm);
+        // Dropping the transaction would cancel it.
+        body(&mut Migration(ManuallyDrop::new(Transaction { realm: &mut realm })))
+    }
+
+    /// Gives the values of the old property to a new one with the same type.
+    pub fn rename_property(&mut self, class: &str, old: &str, new: &str) -> Result<()> {
+        attempt(|| self.0.realm.0.realm.rename_property_in_migration(class.as_bytes(), old.as_bytes(), new.as_bytes()))
     }
 }
 

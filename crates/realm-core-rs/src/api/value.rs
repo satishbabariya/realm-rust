@@ -1,7 +1,10 @@
 //! [`Value`], and the Rust types that a property can have.
 
+use std::ffi::CString;
+
 use super::error::{Error, Result};
 use super::object::ObjectKey;
+use crate::abi::decimal::Decimal128;
 use crate::error_codes::code;
 use crate::types::{Mixed, ObjLink, Timestamp};
 
@@ -20,6 +23,7 @@ pub enum Value<'a> {
     Timestamp(i64, i32),
     ObjectId([u8; 12]),
     Uuid([u8; 16]),
+    Decimal(Decimal),
     Link(ObjectKey),
 }
 
@@ -42,7 +46,8 @@ impl<'a> Value<'a> {
             Mixed::Uuid(id) => Value::Uuid(id.0),
             Mixed::Link(key) => Value::Link(ObjectKey { class, key }),
             Mixed::TypedLink(link) => Value::Link(ObjectKey { class: link.table, key: link.key }),
-            Mixed::Decimal(_) | Mixed::List(_) | Mixed::Set(_) | Mixed::Dictionary(_) | Mixed::TypeOfValue(_) => {
+            Mixed::Decimal(value) => Value::Decimal(Decimal(value)),
+            Mixed::List(_) | Mixed::Set(_) | Mixed::Dictionary(_) | Mixed::TypeOfValue(_) => {
                 return Err(unsupported())
             }
         })
@@ -60,8 +65,52 @@ impl<'a> Value<'a> {
             Value::Timestamp(seconds, nanoseconds) => Mixed::Timestamp(Timestamp { seconds, nanoseconds }),
             Value::ObjectId(id) => Mixed::ObjectId(crate::object_id::ObjectId(id)),
             Value::Uuid(id) => Mixed::Uuid(crate::uuid::Uuid(id)),
+            Value::Decimal(value) => Mixed::Decimal(value.0),
             Value::Link(ObjectKey { class, key }) => Mixed::TypedLink(ObjLink::new(key, class)),
         }
+    }
+}
+
+/// A decimal number with 34 digits.
+#[derive(Clone, Copy)]
+pub struct Decimal(Decimal128);
+
+impl PartialEq for Decimal {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.cxx_eq(&other.0)
+    }
+}
+
+impl From<i64> for Decimal {
+    fn from(value: i64) -> Self {
+        Decimal(Decimal128::from_i64(value))
+    }
+}
+
+impl core::str::FromStr for Decimal {
+    type Err = Error;
+
+    /// Reads a number such as `-12.5` or `1E+3`, `Inf` or `NaN`.
+    fn from_str(text: &str) -> Result<Self> {
+        let invalid = || Error::new(code::InvalidArgument, format!("{text:?} is not a decimal number"));
+        let number = Decimal128::from_c_str(&CString::new(text).map_err(|_| invalid())?);
+        let digits = text.trim_start_matches(['+', '-']);
+        if number.is_nan() && !digits.eq_ignore_ascii_case("nan") {
+            return Err(invalid());
+        }
+        Ok(Decimal(number))
+    }
+}
+
+impl core::fmt::Display for Decimal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.0.to_text())
+    }
+}
+
+impl core::fmt::Debug for Decimal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(self, f)
     }
 }
 
@@ -119,6 +168,7 @@ types! {
     f64: Double;
     &'a str: String;
     &'a [u8]: Binary;
+    Decimal: Decimal;
     ObjectKey: Link;
 }
 

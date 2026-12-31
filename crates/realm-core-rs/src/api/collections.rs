@@ -1,0 +1,278 @@
+//! Lists, sets and dictionaries.
+
+use core::ops::Deref;
+
+use super::error::{attempt, Error, Result};
+use super::iter::{Iter, Source};
+use super::object::{not_embedded, Object, ObjectMut};
+use super::value::{convert, FromValue, Value};
+use crate::c_api::conversion::{check_value_assignable, is_value_assignable};
+use crate::dictionary::validate_key;
+use crate::error_codes::code;
+use crate::obj::Obj;
+use crate::object_store::collection::{Accessor, Collection, Dictionary as CoreDictionary, List as CoreList, Set as CoreSet};
+use crate::object_store::object_schema::{Property, PropertyType};
+use crate::object_store::shared_realm::RealmRef;
+use crate::types::Mixed;
+
+/// The accessor for a collection of an object of the realm. Can throw.
+fn accessor<T: Accessor>(realm: &RealmRef, obj: &Obj, property: &Property, kind: u16, kind_name: &str) -> Result<T> {
+    if !property.property_type.has(kind) {
+        let name = String::from_utf8_lossy(&property.name);
+        return Err(Error::new(code::TypeMismatch, format!("The property {name:?} has no {kind_name}")));
+    }
+    Ok(Collection::of_object(realm, obj, property.column_key)) // Throws
+}
+
+/// An accessor whose realm is borrowed during `'a`.
+struct Borrowed<'a, C> {
+    core: C,
+    realm: &'a RealmRef,
+}
+
+impl<'a, C> Borrowed<'a, C> {
+    /// Values of the collection.
+    fn values<const N: usize>(
+        &self,
+        read: impl for<'c> FnOnce(&'c C) -> Option<[Mixed<'c>; N]>,
+    ) -> Result<Option<[Value<'a>; N]>> {
+        let Some(values) = attempt(|| read(&self.core))? else { return Ok(None) };
+        let mut result = [Value::Null; N];
+        for (result, value) in result.iter_mut().zip(values) {
+            // SAFETY: the data is in the file or in the memory of the realm. It stays there as long as the realm is borrowed,
+            // because only what has the realm alone writes to it or goes to another version.
+            *result = Value::from_mixed(unsafe { value.outliving() }, 0)?;
+        }
+        Ok(Some(result))
+    }
+
+    /// The value of the collection that `read` returns.
+    fn value<T: FromValue<'a>>(&self, read: impl for<'c> FnOnce(&'c C) -> Mixed<'c>) -> Result<T> {
+        let values = self.values(|core| Some([read(core)]))?;
+        convert(values.map_or(Value::Null, |[value]| value))
+    }
+}
+
+impl<C: Deref<Target = Collection>> Borrowed<'_, C> {
+    /// An embedded object that `create` adds to the collection. The caller must have the transaction alone.
+    fn embedded(&self, create: impl FnOnce(&C) -> Obj) -> Result<ObjectMut<'_>> {
+        if !self.core.is_embedded() {
+            return Err(not_embedded());
+        }
+        attempt(|| create(&self.core)).map(|obj| ObjectMut::new(Object::new(self.realm, obj)))
+    }
+}
+
+macro_rules! collection {
+    ($name:ident, $mut:ident, $core:ty, $kind:ident, $text:literal) => {
+        #[doc = concat!("The ", $text, " of a property, for reading. It borrows the realm.")]
+        pub struct $name<'a>(Borrowed<'a, $core>);
+
+        impl<'a> $name<'a> {
+            /// `property` must be one of the object, and that one of the realm. Can throw.
+            pub(super) fn new(realm: &'a RealmRef, obj: &Obj, property: &Property) -> Result<Self> {
+                let core = accessor(realm, obj, property, PropertyType::$kind, $text)?; // Throws
+                Ok(Self(Borrowed { core, realm }))
+            }
+
+            pub fn len(&self) -> Result<usize> {
+                attempt(|| self.0.core.len())
+            }
+
+            pub fn is_empty(&self) -> Result<bool> {
+                self.len().map(|len| len == 0)
+            }
+        }
+
+        #[doc = concat!("The ", $text, " of a property, for changes. It borrows the object, and with it the transaction.")]
+        pub struct $mut<'a>($name<'a>);
+
+        impl<'a> $mut<'a> {
+            /// The argument must be the only one that uses the transaction.
+            pub(super) fn new(collection: $name<'a>) -> Self {
+                Self(collection)
+            }
+
+            #[doc = concat!("The ", $text, " for reading. What it returns can be used until the next change.")]
+            pub fn view(&self) -> &$name<'_> {
+                &self.0
+            }
+
+            /// Removes all elements. Objects that they are links to stay, if they are not embedded.
+            pub fn clear(&mut self) -> Result<()> {
+                attempt(|| self.0.0.core.remove_all())
+            }
+        }
+    };
+}
+collection!(List, ListMut, CoreList, ARRAY, "list");
+collection!(Set, SetMut, CoreSet, SET, "set");
+collection!(Dictionary, DictionaryMut, CoreDictionary, DICTIONARY, "dictionary");
+
+impl<'a> List<'a> {
+    /// The element at `index`. Fails if there is none.
+    pub fn get<T: FromValue<'a>>(&self, index: usize) -> Result<T> {
+        self.0.value(|core| core.get_any(index))
+    }
+
+    /// The object that the element at `index` is a link to.
+    pub fn object(&self, index: usize) -> Result<Object<'a>> {
+        let not_a_link = || Error::new(code::TypeMismatch, "The elements are not links to objects of one class");
+        attempt(|| self.0.core.object(index))?.map(|obj| Object::new(self.0.realm, obj)).ok_or_else(not_a_link)
+    }
+
+    pub fn iter<T: FromValue<'a>>(&self) -> Iter<'_, Self, T> {
+        Iter::new(self)
+    }
+}
+
+impl<'a, T: FromValue<'a>> Source<T> for List<'a> {
+    fn count(&self) -> Result<usize> {
+        self.len()
+    }
+
+    fn at(&self, index: usize) -> Result<T> {
+        self.get(index)
+    }
+}
+
+impl ListMut<'_> {
+    /// Adds a value at the end.
+    pub fn push<'v>(&mut self, value: impl Into<Value<'v>>) -> Result<()> {
+        self.insert(self.0.len()?, value)
+    }
+
+    pub fn insert<'v>(&mut self, index: usize, value: impl Into<Value<'v>>) -> Result<()> {
+        let value = value.into().to_mixed();
+        attempt(|| {
+            check_value_assignable(&self.0.0.core, &value); // Throws
+            self.0.0.core.insert_any(index, value) // Throws
+        })
+    }
+
+    pub fn set<'v>(&mut self, index: usize, value: impl Into<Value<'v>>) -> Result<()> {
+        let value = value.into().to_mixed();
+        attempt(|| {
+            check_value_assignable(&self.0.0.core, &value); // Throws
+            self.0.0.core.set_any(index, value) // Throws
+        })
+    }
+
+    /// Creates an embedded object at the end.
+    pub fn push_embedded(&mut self) -> Result<ObjectMut<'_>> {
+        let end = self.0.len()?;
+        self.insert_embedded(end)
+    }
+
+    /// Creates an embedded object at `index`.
+    pub fn insert_embedded(&mut self, index: usize) -> Result<ObjectMut<'_>> {
+        let len = self.0.len()?;
+        if index > len {
+            // The object would exist without a link to it after the error of the list.
+            return Err(Error::new(code::OutOfBounds, format!("The index {index} is past the end of a list with {len} elements")));
+        }
+        self.0 .0.embedded(|core| core.insert_embedded(index))
+    }
+
+    pub fn remove(&mut self, index: usize) -> Result<()> {
+        attempt(|| self.0.0.core.remove(index))
+    }
+}
+
+impl<'a> Set<'a> {
+    pub fn contains<'v>(&self, value: impl Into<Value<'v>>) -> Result<bool> {
+        let value = value.into().to_mixed();
+        attempt(|| is_value_assignable(&self.0.core, &value) && self.0.core.find_any(value) < self.0.core.len())
+    }
+
+    /// The elements, in the order of the file.
+    pub fn iter<T: FromValue<'a>>(&self) -> Iter<'_, Self, T> {
+        Iter::new(self)
+    }
+}
+
+impl<'a, T: FromValue<'a>> Source<T> for Set<'a> {
+    fn count(&self) -> Result<usize> {
+        self.len()
+    }
+
+    fn at(&self, index: usize) -> Result<T> {
+        self.0.value(|core| core.get_any(index))
+    }
+}
+
+impl SetMut<'_> {
+    /// Adds a value. False if the set has it already.
+    pub fn insert<'v>(&mut self, value: impl Into<Value<'v>>) -> Result<bool> {
+        let value = value.into().to_mixed();
+        attempt(|| {
+            check_value_assignable(&self.0.0.core, &value); // Throws
+            self.0.0.core.insert_any(value).ok // Throws
+        })
+    }
+
+    /// Removes a value. False if the set does not have it.
+    pub fn remove<'v>(&mut self, value: impl Into<Value<'v>>) -> Result<bool> {
+        let value = value.into().to_mixed();
+        attempt(|| {
+            check_value_assignable(&self.0.0.core, &value); // Throws
+            self.0.0.core.remove_any(value).ok // Throws
+        })
+    }
+}
+
+impl<'a> Dictionary<'a> {
+    /// The value for a key.
+    pub fn get<T: FromValue<'a>>(&self, key: &str) -> Result<Option<T>> {
+        let value = self.0.values(|core| core.try_get_any(Some(key.as_bytes())).map(|value| [value]))?;
+        value.map(|[value]| convert(value)).transpose()
+    }
+
+    pub fn contains_key(&self, key: &str) -> Result<bool> {
+        attempt(|| self.0.core.contains(Some(key.as_bytes())))
+    }
+
+    /// The keys and their values, in the order of the file.
+    pub fn iter<T: FromValue<'a>>(&self) -> Iter<'_, Self, (&'a str, T)> {
+        Iter::new(self)
+    }
+}
+
+impl<'a, T: FromValue<'a>> Source<(&'a str, T)> for Dictionary<'a> {
+    fn count(&self) -> Result<usize> {
+        self.len()
+    }
+
+    fn at(&self, index: usize) -> Result<(&'a str, T)> {
+        let [key, value] = self.0.values(|core| {
+            let (key, value) = core.pair(index);
+            Some([Mixed::text(key), value])
+        })?.unwrap_or([Value::Null; 2]);
+        Ok((convert(key)?, convert(value)?))
+    }
+}
+
+impl DictionaryMut<'_> {
+    /// Sets the value for a key. True if the key is new.
+    pub fn insert<'v>(&mut self, key: &str, value: impl Into<Value<'v>>) -> Result<bool> {
+        let value = value.into().to_mixed();
+        attempt(|| {
+            check_value_assignable(&self.0.0.core, &value); // Throws
+            self.0.0.core.insert_any(Some(key.as_bytes()), value).1 // Throws
+        })
+    }
+
+    /// Creates an embedded object as the value for a key.
+    pub fn insert_embedded(&mut self, key: &str) -> Result<ObjectMut<'_>> {
+        self.0 .0.embedded(|core| {
+            // The object would exist without a link to it after the error of the dictionary.
+            validate_key(&Mixed::String(key.as_bytes())); // Throws
+            core.insert_embedded(Some(key.as_bytes())) // Throws
+        })
+    }
+
+    /// Removes a key with its value. False if the dictionary does not have it.
+    pub fn remove(&mut self, key: &str) -> Result<bool> {
+        attempt(|| self.0.0.core.try_erase(Some(key.as_bytes())))
+    }
+}

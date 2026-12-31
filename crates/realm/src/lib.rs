@@ -78,6 +78,12 @@ pub use realm_core_rs::api::*;
 /// fn f<T: Send>() {}
 /// f::<realm::Realm>();
 /// ```
+/// An object of a frozen realm that goes to another thread:
+/// ```compile_fail,E0277
+/// fn f<T: Send>() {}
+/// f::<realm::Frozen>();
+/// f::<realm::Object>();
+/// ```
 /// Results in another thread:
 /// ```compile_fail,E0277
 /// fn f<T: Sync>() {}
