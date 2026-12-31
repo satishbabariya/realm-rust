@@ -1,0 +1,143 @@
+//! [`Value`], and the Rust types that a property can have.
+
+use super::error::{Error, Result};
+use super::object::ObjectKey;
+use crate::error_codes::code;
+use crate::types::{Mixed, ObjLink, Timestamp};
+
+/// A value of a property or of an element of a list. Texts and bytes that were read are those in the file, without a copy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Value<'a> {
+    Null,
+    Int(i64),
+    Bool(bool),
+    Float(f32),
+    Double(f64),
+    String(&'a str),
+    Binary(&'a [u8]),
+    /// The seconds since the start of 1970, and the nanoseconds. Both have the same sign.
+    Timestamp(i64, i32),
+    ObjectId([u8; 12]),
+    Uuid([u8; 16]),
+    Link(ObjectKey),
+}
+
+impl<'a> Value<'a> {
+    /// `class` is the key of the class that a link without one is to.
+    pub(super) fn from_mixed(value: Mixed<'a>, class: u32) -> Result<Self> {
+        let unsupported = || Error::new(code::IllegalOperation, "Values of this type are not supported yet");
+        Ok(match value {
+            Mixed::Null => Value::Null,
+            Mixed::Int(value) => Value::Int(value),
+            Mixed::Bool(value) => Value::Bool(value),
+            Mixed::Float(value) => Value::Float(value),
+            Mixed::Double(value) => Value::Double(value),
+            Mixed::String(text) => Value::String(
+                core::str::from_utf8(text).map_err(|_| Error::new(code::RuntimeError, "The text is not valid UTF-8"))?,
+            ),
+            Mixed::Binary(bytes) => Value::Binary(bytes),
+            Mixed::Timestamp(value) => Value::Timestamp(value.seconds, value.nanoseconds),
+            Mixed::ObjectId(id) => Value::ObjectId(id.0),
+            Mixed::Uuid(id) => Value::Uuid(id.0),
+            Mixed::Link(key) => Value::Link(ObjectKey { class, key }),
+            Mixed::TypedLink(link) => Value::Link(ObjectKey { class: link.table, key: link.key }),
+            Mixed::Decimal(_) | Mixed::List(_) | Mixed::Set(_) | Mixed::Dictionary(_) | Mixed::TypeOfValue(_) => {
+                return Err(unsupported())
+            }
+        })
+    }
+
+    pub(super) fn to_mixed(self) -> Mixed<'a> {
+        match self {
+            Value::Null => Mixed::Null,
+            Value::Int(value) => Mixed::Int(value),
+            Value::Bool(value) => Mixed::Bool(value),
+            Value::Float(value) => Mixed::Float(value),
+            Value::Double(value) => Mixed::Double(value),
+            Value::String(text) => Mixed::String(text.as_bytes()),
+            Value::Binary(bytes) => Mixed::Binary(bytes),
+            Value::Timestamp(seconds, nanoseconds) => Mixed::Timestamp(Timestamp { seconds, nanoseconds }),
+            Value::ObjectId(id) => Mixed::ObjectId(crate::object_id::ObjectId(id)),
+            Value::Uuid(id) => Mixed::Uuid(crate::uuid::Uuid(id)),
+            Value::Link(ObjectKey { class, key }) => Mixed::TypedLink(ObjLink::new(key, class)),
+        }
+    }
+}
+
+/// A type that a value can be read as.
+pub trait FromValue<'a>: Sized {
+    /// `None` if the value has another type.
+    fn from_value(value: Value<'a>) -> Option<Self>;
+}
+
+impl<'a> FromValue<'a> for Value<'a> {
+    fn from_value(value: Value<'a>) -> Option<Self> {
+        Some(value)
+    }
+}
+
+impl<'a, T: FromValue<'a>> FromValue<'a> for Option<T> {
+    fn from_value(value: Value<'a>) -> Option<Self> {
+        if value == Value::Null { Some(None) } else { T::from_value(value).map(Some) }
+    }
+}
+
+impl FromValue<'_> for String {
+    fn from_value(value: Value<'_>) -> Option<Self> {
+        <&str>::from_value(value).map(str::to_owned)
+    }
+}
+
+impl<'a, T: Into<Value<'a>>> From<Option<T>> for Value<'a> {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Value::Null, Into::into)
+    }
+}
+
+macro_rules! types {
+    ($($type:ty: $variant:ident;)*) => {$(
+        impl<'a> FromValue<'a> for $type {
+            fn from_value(value: Value<'a>) -> Option<Self> {
+                match value {
+                    Value::$variant(value) => Some(value),
+                    _ => None,
+                }
+            }
+        }
+        impl<'a> From<$type> for Value<'a> {
+            fn from(value: $type) -> Self {
+                Value::$variant(value)
+            }
+        }
+    )*};
+}
+types! {
+    i64: Int;
+    bool: Bool;
+    f32: Float;
+    f64: Double;
+    &'a str: String;
+    &'a [u8]: Binary;
+    ObjectKey: Link;
+}
+
+impl From<i32> for Value<'_> {
+    fn from(value: i32) -> Self {
+        Value::Int(value.into())
+    }
+}
+
+impl<'a> From<&'a String> for Value<'a> {
+    fn from(value: &'a String) -> Self {
+        Value::String(value)
+    }
+}
+
+/// Reads `value` as a `T`.
+pub(super) fn convert<'a, T: FromValue<'a>>(value: Value<'a>) -> Result<T> {
+    T::from_value(value).ok_or_else(|| {
+        let message = format!("{value:?} cannot be read as {}", core::any::type_name::<T>());
+        Error::new(code::TypeMismatch, message)
+    })
+}

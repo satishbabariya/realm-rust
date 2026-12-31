@@ -1,0 +1,9 @@
+[package]
+name = "realm"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Realm for Rust, without anything unsafe in the API."
+
+[dependencies]
+realm-core-rs = { path = "../realm-core-rs", default-features = false, features = ["external"] }

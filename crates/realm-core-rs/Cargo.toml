@@ -8,9 +8,11 @@ description = "Rust replacements for realm-core translation units, linked into t
 [lib]
 # staticlib so the hybrid CMake target can link it ahead of the C++ archives and
 # have these definitions win. crate-type must stay staticlib: rlib alone produces
-# no linkable archive for a C++ consumer.
-crate-type = ["staticlib"]
+# no linkable archive for a C++ consumer. The rlib is for the crate `realm`.
+crate-type = ["staticlib", "rlib"]
 name = "realm_core_rs"
+# A program in Rust links the crate only with the feature `external`. The examples are in the crate `realm`.
+doctest = false
 
 # NOTE: [profile.*] lives in the workspace root Cargo.toml. Cargo ignores profiles in
 # member packages and only warns about it, which is exactly the kind of silently-
@@ -18,3 +20,13 @@ name = "realm_core_rs"
 
 [dependencies]
 libc = "0.2"
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+
+[features]
+default = ["abort-on-panic"]
+# A panic ends the process, as a failed assertion does in C++. That is for the hybrid: a program in Rust decides itself.
+abort-on-panic = []
+# Compiles the C and C++ code that is not ported yet: S2 (geometry) and the decimal numbers of Intel. The hybrid has it from CMake.
+external = ["dep:cc"]

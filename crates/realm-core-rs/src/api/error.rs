@@ -1,0 +1,36 @@
+//! [`Error`]
+
+use crate::error;
+
+/// Why an operation failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error {
+    code: i32,
+    message: String,
+}
+
+pub type Result<T> = core::result::Result<T, Error>;
+
+impl Error {
+    pub(super) fn new(code: i32, message: impl Into<String>) -> Self {
+        Error { code, message: message.into() }
+    }
+
+    /// The number of the error, which is a `realm_errno_e` of the C API.
+    pub fn code(&self) -> i32 {
+        self.code
+    }
+}
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Runs `body`, which can throw.
+pub(super) fn attempt<T>(body: impl FnOnce() -> T) -> Result<T> {
+    error::attempt(body).map_err(|error| Error::new(error.code(), String::from_utf8_lossy(error.what())))
+}

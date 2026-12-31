@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/realm-core-rs"]
+members = ["crates/realm-core-rs", "crates/realm"]
+# `make hybrid` builds only the staticlib.
+default-members = ["crates/realm-core-rs"]
 
 # A root workspace so all artifacts land in ./target/, which is where
 # harness/CMakeLists.txt looks for librealm_core_rs.a. Without this, cargo would

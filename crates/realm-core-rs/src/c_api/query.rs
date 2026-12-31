@@ -63,7 +63,7 @@ fn query_terminate(msg: &core::ffi::CStr, line: i64) -> ! {
 /// `populate_keypath_mapping(mapping, realm)` (keypath_helpers.hpp): table
 /// aliases, public property names and the `@links` names of linking-object
 /// properties. Each class's table is looked up once, on first use.
-fn keypath_mapping(realm: &Realm) -> KeyPathMapping {
+pub(crate) fn keypath_mapping(realm: &Realm) -> KeyPathMapping {
     let mut mapping = KeyPathMapping::default();
     for class in realm.schema().iter() {
         let table = LazyCell::new(|| realm.transaction().group().table_ref(class.table_key).table()); // Throws

@@ -1,0 +1,87 @@
+//! Realm for Rust: a database in one file, with objects, links and queries. It reads and writes the same files as the other SDKs.
+//!
+//! What reads a realm borrows it, and what changes it needs it alone. So the compiler rules out what other SDKs check when the
+//! program runs: an object that is used after a write that could have deleted it, or a text that is not in the file any more.
+//!
+//! ```no_run
+//! use realm::{Class, Config, Property, Type};
+//!
+//! # fn main() -> realm::Result<()> {
+//! let person = Class::new("Person")
+//!     .primary_key("id", Type::Int)
+//!     .property(Property::new("name", Type::String).indexed())
+//!     .property(Property::new("friends", Type::Link("Person".into())).list());
+//! let mut realm = Config::new("people.realm").class(person).open()?;
+//!
+//! realm.write(|tx| {
+//!     tx.create_with_key("Person", 1)?.set("name", "Ada")?;
+//!     Ok(())
+//! })?;
+//!
+//! for person in &realm.query("Person", "name BEGINSWITH $0 SORT(name ASC)", &["A".into()])? {
+//!     println!("{}", person?.get::<&str>("name")?);
+//! }
+//! # Ok(())
+//! # }
+//! ```
+
+#![forbid(unsafe_code)]
+
+pub use realm_core_rs::api::*;
+
+/// What the compiler must reject.
+///
+/// Results that are used after the realm went to another version:
+/// ```compile_fail,E0502
+/// fn f(realm: &mut realm::Realm) -> realm::Result<()> {
+///     let all = realm.all("Person")?;
+///     realm.refresh()?;
+///     all.len()?;
+///     Ok(())
+/// }
+/// ```
+/// An object that is used after it could have been deleted:
+/// ```compile_fail,E0502
+/// fn f(tx: &mut realm::Transaction) -> realm::Result<()> {
+///     let person = tx.find("Person", 1)?.unwrap();
+///     tx.delete_all("Person")?;
+///     person.get::<&str>("name")?;
+///     Ok(())
+/// }
+/// ```
+/// A text that is used after its property has changed:
+/// ```compile_fail,E0502
+/// fn f(person: &mut realm::ObjectMut) -> realm::Result<usize> {
+///     let name: &str = person.get("name")?;
+///     person.set("name", "Grace")?;
+///     Ok(name.len())
+/// }
+/// ```
+/// A text that leaves the transaction:
+/// ```compile_fail
+/// fn f(realm: &mut realm::Realm) -> realm::Result<&str> {
+///     realm.write(|tx| tx.find("Person", 1)?.unwrap().get("name"))
+/// }
+/// ```
+/// Two objects that can change at the same time:
+/// ```compile_fail,E0499
+/// fn f(tx: &mut realm::Transaction) -> realm::Result<()> {
+///     let mut a = tx.create("Animal")?;
+///     let mut b = tx.create("Animal")?;
+///     a.set("name", "Cat")?;
+///     b.set("name", "Dog")?;
+///     Ok(())
+/// }
+/// ```
+/// A realm that goes to another thread:
+/// ```compile_fail,E0277
+/// fn f<T: Send>() {}
+/// f::<realm::Realm>();
+/// ```
+/// Results in another thread:
+/// ```compile_fail,E0277
+/// fn f<T: Sync>() {}
+/// f::<realm::Results>();
+/// ```
+#[cfg(doctest)]
+struct Rejected;
