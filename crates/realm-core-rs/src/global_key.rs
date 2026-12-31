@@ -1,7 +1,6 @@
 //! Port of `upstream/src/realm/global_key.cpp`: `GlobalKey`.
 //!
-//! `GlobalKey` is `{ uint64_t m_lo; uint64_t m_hi; }`; the default value is
-//! `{-1, -1}`.
+//! A key made of two 64-bit halves; the default value has all bits set in both.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -9,7 +8,7 @@
 use crate::sha_crypto::sha1;
 use crate::types::Mixed;
 
-/// A C++ `GlobalKey`. It is returned in RAX (lo) and RDX (hi).
+/// `GlobalKey`: the key of an object that all copies of a realm agree on.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct GlobalKey {
     lo: u64,

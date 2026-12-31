@@ -88,7 +88,8 @@ fn has_duplicates_in_list(list: &KeyList, column: &ClusterColumn) -> bool {
 enum Entry<'a> {
     /// The key of the one object.
     Object(i64),
-    List(List<'a>),
+    /// In a box, because a list is large: an entry is returned at each level of a search.
+    List(Box<List<'a>>),
     /// An index for the next bytes of the values.
     Index(NodeView<'a>),
 }
@@ -100,7 +101,7 @@ impl<'a> Entry<'a> {
             // It is a tagged integer.
             None => Entry::Object((leaf.elements().get(ndx) as u64 >> 1) as i64),
             Some(node) if node.header.context_flag() => Entry::Index(node),
-            Some(_) => Entry::List(List::of_view(leaf, ndx)),
+            Some(_) => Entry::List(Box::new(List::of_view(leaf, ndx))),
         }
     }
 }
@@ -134,7 +135,7 @@ fn find_in_level(mut node: NodeView<'_>, key: i32) -> Option<Entry<'_>> {
 enum Found<'a> {
     /// The key of an object, and what its value has in common with the one that was looked for.
     Object(i64, Option<&'a [u8]>),
-    List(List<'a>),
+    List(Box<List<'a>>),
 }
 
 /// Looks up the parts of a value, from one index to the next.

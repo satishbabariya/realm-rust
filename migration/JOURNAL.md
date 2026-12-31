@@ -8118,7 +8118,15 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
 - **New memory for the values of an expression for each object.** `Compare` and `Operator` keep theirs.
 - **A `Mixed` for each value of a sum.** `QueryState::match_rows` adds the numbers of a leaf directly, in the same order, so the
   sum of doubles is the same to the last bit.
-- What is left: a list or a list of results takes several locks of the realm for each element.
+- **Locks and reference counts for checks.** A lock that no other thread holds still costs about 20 ns here, and C++ has none.
+  The mode of a realm and whether it delivers notifications are atomics; `DescriptorOrdering` keeps its length in an atomic,
+  so an empty one is seen without its lock; `can_invoke` of a scheduler is still called without any lock, because it can call
+  the user.
+- **Large values that are moved.** A `Leaf` had the size of its largest kind, `MixedValues` (672 bytes), and was copied each
+  time that a cluster gave one out. That kind is boxed now (a leaf is 320 bytes). The string index boxes the list of keys that
+  it finds (a tree of about 1.4 KB) instead of moving it from level to level.
+- What is left: a list takes the lock of the scheduler and of the transaction of its realm for each element, which C++ reads
+  without one. A frozen realm is read by several threads, and closing it replaces both, so the locks stay.
 
 ## The API for Rust
 
