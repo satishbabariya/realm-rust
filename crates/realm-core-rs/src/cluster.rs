@@ -572,15 +572,16 @@ impl Cluster {
         new_leaf.array.node_ref()
     }
 
-    /// `bool Cluster::try_get(RowKey, State&) const noexcept`
-    pub(crate) fn try_get(&self, key_value: u64, state: &mut State) -> bool {
-        state.set_mem(self.array.mem());
-        let ndx = self.lower_bound_key(key_value);
-        let found = ndx < self.len() && self.key_value(ndx) == key_value;
-        if found || self.keys().is_some() {
-            state.index = ndx;
+    /// The index of the object with this [`key_value`](ClusterNode::key_value) in the node of a cluster, without an accessor.
+    pub(crate) fn find_in(node: NodeView<'_>, key_value: u64) -> Option<usize> {
+        match node.child(0) {
+            Some(keys) => {
+                let keys = keys.unsigned_elements();
+                let ndx = keys.lower_bound(key_value);
+                (ndx < keys.len() && keys.get(ndx) == key_value).then_some(ndx)
+            }
+            None => (key_value < node.elements().get(0) as u64 >> 1).then_some(key_value as usize),
         }
-        found
     }
 
     /// `ObjKey Cluster::get(size_t, State&) const`

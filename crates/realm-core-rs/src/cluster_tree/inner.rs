@@ -316,10 +316,23 @@ impl Inner {
         }
     }
 
-    /// `try_get(key, state)`: as [`Node::try_get`].
-    pub(super) fn try_get(&self, key: u64, state: &mut State) -> bool {
-        let Some(child) = self.find_child(key) else { return false };
-        self.found_child(&child).try_get(child.key, state)
+    /// Where the child is that a key belongs to, and the key relative to its offset. It reads only the node, which must be one of
+    /// this kind: a lookup is much faster without an accessor for each node on its way.
+    pub(super) fn step_down(node: NodeView<'_>, key: u64) -> Option<(NodeRef, u64)> {
+        let (ndx, offset) = match node.child(KEYS) {
+            Some(keys) => {
+                let keys = keys.unsigned_elements();
+                let ndx = keys.upper_bound(key).checked_sub(1)?;
+                (ndx, keys.get(ndx))
+            }
+            None => {
+                let depth = node.elements().get(DEPTH) as i32 >> 1;
+                let shift = depth.wrapping_mul(SHIFT_PER_LEVEL) as u32;
+                let ndx = (key.wrapping_shr(shift) as usize).min(node.header.size() - FIRST_CHILD - 1);
+                (ndx, (ndx as u64).wrapping_shl(shift))
+            }
+        };
+        Some((node.child_at(ndx + FIRST_CHILD), key.wrapping_sub(offset)))
     }
 
     /// `get(ndx, state)`: as [`Node::get`].

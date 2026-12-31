@@ -1,6 +1,8 @@
 //! What a query or an aggregate does with the objects that match: `QueryStateCount`, `QueryStateFindAll`,
 //! `QueryStateSum`, `QueryStateMin` and `QueryStateMax`.
 
+use core::ops::Range;
+
 use crate::abi::decimal::Decimal128;
 use crate::cluster::Cluster;
 use crate::leaf::Leaf;
@@ -55,6 +57,29 @@ impl Total {
             Total::Decimal(sum) => return accumulate_numeric_to(value, sum),
         }
         true
+    }
+}
+
+impl Total {
+    /// Adds the values of these rows, if this is faster than one at a time. Returns how many count.
+    fn add_rows(&mut self, leaf: &Leaf, rows: Range<usize>) -> Option<usize> {
+        fn add_numbers(sum: &mut f64, numbers: impl Iterator<Item = f64>) -> usize {
+            // Null is a NaN too.
+            numbers.filter(|number| !number.is_nan()).fold(0, |count, number| {
+                *sum += number;
+                count + 1
+            })
+        }
+        match (self, leaf) {
+            (Total::Int(sum), Leaf::Int(array)) => {
+                assert!(rows.end <= array.len());
+                *sum = sum.wrapping_add(array.elements().sum(rows.clone()));
+                Some(rows.len())
+            }
+            (Total::Double(sum), Leaf::Double(numbers)) => Some(add_numbers(sum, numbers.numbers(rows))),
+            (Total::Double(sum), Leaf::Float(numbers)) => Some(add_numbers(sum, numbers.numbers(rows).map(f64::from))),
+            _ => None,
+        }
     }
 }
 
@@ -139,6 +164,20 @@ impl<'a> QueryState<'a> {
         };
         let is_added = self.collect.add(|| cluster.key(row), value);
         self.count(is_added)
+    }
+
+    /// As [`match_row`](Self::match_row) for each of these rows.
+    pub(crate) fn match_rows(&mut self, cluster: &Cluster, mut rows: Range<usize>) -> bool {
+        // There is no limit for a sum.
+        let added = match (&mut self.collect, &self.source) {
+            (Collect::Sum(total), Some((_, leaf))) => total.add_rows(leaf, rows.clone()),
+            _ => None,
+        };
+        if let Some(count) = added {
+            self.match_count += count;
+            return true;
+        }
+        rows.all(|row| self.match_row(cluster, row))
     }
 
     /// An object matches that is not looked up in a cluster. Returns whether to go on.

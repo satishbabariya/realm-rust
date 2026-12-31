@@ -20,6 +20,11 @@ pub(super) trait Column {
     /// Panics if the leaf is of another kind.
     fn of(leaf: &Leaf) -> &Self::Leaf;
     fn read(leaf: &Self::Leaf, ndx: usize) -> Self::Value<'_>;
+    /// Calls `visit` with each of these rows and its value until it returns false. Returns whether it never did.
+    #[inline]
+    fn try_each<'a>(leaf: &'a Self::Leaf, mut rows: Range<usize>, mut visit: impl FnMut(usize, Self::Value<'a>) -> bool) -> bool {
+        rows.all(|row| visit(row, Self::read(leaf, row)))
+    }
 }
 
 macro_rules! columns {
@@ -40,7 +45,6 @@ macro_rules! columns {
     )*};
 }
 columns! {
-    Ints: array, Array => Option<i64>, |leaf, ndx| Some(leaf.get(ndx));
     NullableInts: nullable_ints, leaf::NullableInts => Option<i64>, |leaf, ndx| leaf.get(ndx);
     Bools: array, Array => Option<bool>, |leaf, ndx| leaf::bool_of(leaf.get(ndx));
     /// Null is a NaN.
@@ -51,11 +55,46 @@ columns! {
     Decimals: decimals, leaf::Decimals => Decimal128, |leaf, ndx| leaf.get(ndx);
     ObjectIds: object_ids, leaf::Fixed<12> => Option<ObjectId>, |leaf, ndx| leaf.get(ndx).map(ObjectId);
     Uuids: uuids, leaf::Fixed<16> => Option<Uuid>, |leaf, ndx| leaf.get(ndx).map(Uuid);
-    Strings: texts, leaf::Texts => Option<&'a [u8]>, |leaf, ndx| leaf.get(ndx);
     Binaries: binaries, leaf::Binaries => Option<&'a [u8]>, |leaf, ndx| leaf.get(ndx);
     AnyValues: mixed, leaf::MixedValues => Mixed<'a>, |leaf, ndx| leaf.get(ndx);
     /// The refs of the collections of a column, which are 0 for the empty ones.
     Refs: array, Array => Option<NodeRef>, |leaf, ndx| leaf.node_at(ndx);
+}
+
+/// Integers that are not null.
+pub(super) struct Ints;
+impl Column for Ints {
+    type Leaf = Array;
+    type Value<'a> = Option<i64>;
+    fn of(leaf: &Leaf) -> &Array {
+        leaf.array()
+    }
+    #[inline]
+    fn read(leaf: &Array, ndx: usize) -> Option<i64> {
+        Some(leaf.get(ndx))
+    }
+    #[inline]
+    fn try_each<'a>(leaf: &'a Array, rows: Range<usize>, mut visit: impl FnMut(usize, Self::Value<'a>) -> bool) -> bool {
+        assert!(rows.end <= leaf.len());
+        leaf.elements().try_each(rows, |row, value| visit(row, Some(value)))
+    }
+}
+
+pub(super) struct Strings;
+impl Column for Strings {
+    type Leaf = leaf::Texts;
+    type Value<'a> = Option<&'a [u8]>;
+    fn of(leaf: &Leaf) -> &leaf::Texts {
+        leaf.texts()
+    }
+    #[inline]
+    fn read(leaf: &leaf::Texts, ndx: usize) -> Option<&[u8]> {
+        leaf.get(ndx)
+    }
+    #[inline]
+    fn try_each<'a>(leaf: &'a leaf::Texts, rows: Range<usize>, visit: impl FnMut(usize, Self::Value<'a>) -> bool) -> bool {
+        leaf.try_each(rows, visit)
+    }
 }
 
 /// The key of the target of a link, or the null key.
@@ -104,21 +143,35 @@ impl<C: Column> Reader<C> {
         C::of(self.leaf.as_ref().expect("the query is at a cluster"))
     }
 
-    /// The values of these rows.
+    /// Calls `visit` with each of these rows and its value until it returns false. Returns whether it never did.
     #[inline]
-    pub(super) fn values(&self, rows: Range<usize>) -> impl Iterator<Item = (usize, C::Value<'_>)> {
-        let leaf = (!rows.is_empty()).then(|| self.leaf());
-        leaf.into_iter().flat_map(move |leaf| rows.clone().map(move |row| (row, C::read(leaf, row))))
+    pub(super) fn try_each<'a>(&'a self, rows: Range<usize>, visit: impl FnMut(usize, C::Value<'a>) -> bool) -> bool {
+        rows.is_empty() || C::try_each(self.leaf(), rows, visit)
     }
 
     /// The first of these rows with a value for which `is_match` is true.
     #[inline]
-    pub(super) fn find(&self, mut rows: Range<usize>, mut is_match: impl FnMut(C::Value<'_>) -> bool) -> Option<usize> {
-        if rows.is_empty() {
-            return None;
-        }
-        let leaf = self.leaf();
-        rows.find(|&row| is_match(C::read(leaf, row)))
+    pub(super) fn find(&self, rows: Range<usize>, mut is_match: impl FnMut(C::Value<'_>) -> bool) -> Option<usize> {
+        let mut found = None;
+        self.try_each(rows, |row, value| {
+            found = is_match(value).then_some(row);
+            found.is_none()
+        });
+        found
+    }
+}
+
+impl Reader<Ints> {
+    /// The first of these rows with this value.
+    pub(super) fn find_int(&self, rows: Range<usize>, value: i64) -> Option<usize> {
+        if rows.is_empty() { None } else { self.leaf().find(value, rows) }
+    }
+}
+
+impl Reader<NullableInts> {
+    /// The first of these rows with this value, or null.
+    pub(super) fn find_int(&self, rows: Range<usize>, value: Option<i64>) -> Option<usize> {
+        if rows.is_empty() { None } else { self.leaf().find(value, rows) }
     }
 }
 
@@ -154,12 +207,17 @@ pub(super) trait Ranged: Column {
 
 impl Ranged for Ints {
     type Bound = i64;
-    fn find_between(leaf: &Array, mut rows: Range<usize>, from: i64, to: i64) -> Option<usize> {
+    fn find_between(leaf: &Array, rows: Range<usize>, from: i64, to: i64) -> Option<usize> {
         let (least, greatest) = leaf.bounds();
         if greatest < from || least > to {
             return None;
         }
-        rows.find(|&row| (from..=to).contains(&leaf.get(row)))
+        let mut found = None;
+        leaf.elements().try_each(rows, |row, value| {
+            found = (from..=to).contains(&value).then_some(row);
+            found.is_none()
+        });
+        found
     }
 }
 

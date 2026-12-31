@@ -8059,7 +8059,7 @@ allocations no longer counts. `attach_file`, `read_only_version_check` and the h
 
 ## ARM
 
-The gate runs on x86-64 and on ARM (`verify-arm`). The C++ stack for ARM writes the same files as the one for x86-64 for every trace.
+The C++ stack for ARM writes the same files as the one for x86-64 for every trace, and so does the hybrid.
 
 - A C++ function that returns an object with a copy constructor gets the address for it in x8 on ARM, and as its first argument on
   x86-64. A Rust function with a large result does the same on both, so `Returned` in `geospatial/s2.rs` makes the result large. A
@@ -8068,6 +8068,21 @@ The gate runs on x86-64 and on ARM (`verify-arm`). The C++ stack for ARM writes 
 - `layout.rs` must be the same for both. The size of a `pthread_mutex_t` is not: 40 bytes on x86-64, 48 on ARM.
 - To try ARM on another machine: cross-compile with `aarch64-linux-gnu-g++` and run the binaries with `qemu-aarch64-static -L
   /usr/aarch64-linux-gnu`. Encrypted realms are slow there, so a seed can need some minutes.
+- On a real ARM machine `api-check` fails, because the comparison does not know that the number that means null in an array of nullable
+  integers can have 49 bits there: a stack address with 48 bits, plus a multiple of a number just below 2^32 (`with_null_of`).
+
+## Speed
+
+`make speed` compares both stacks for common operations. What made the port slow, up to 4 times the time of C++:
+
+- **An accessor for each node on the way to an object.** An accessor of a cluster has three nodes and is moved a few times.
+  `ClusterTree::locate` reads the nodes only.
+- **The width of an array was looked at for each element.** `Elements::try_each`, `find_first`, `partition_point` and
+  `format::copy_to` look at it once. `find_first` compares 32 elements, or 64 bits of small ones, at a time.
+- **New memory for the values of an expression for each object.** `Compare` and `Operator` keep theirs.
+- **A `Mixed` for each value of a sum.** `QueryState::match_rows` adds the numbers of a leaf directly, in the same order, so the
+  sum of doubles is the same to the last bit.
+- What is left: a list or a list of results takes several locks of the realm for each element.
 
 ## The parser writes both bytes of a disengaged comparison type
 

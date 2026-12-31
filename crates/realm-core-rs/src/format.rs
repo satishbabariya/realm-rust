@@ -270,10 +270,21 @@ pub fn set_w(payload: &mut [u8], width: usize, ndx: usize, value: i64) {
 /// last element down, so no element is overwritten before it is read.
 pub fn widen(payload: &mut [u8], old_width: usize, new_width: usize, range: Range<usize>, shift: usize) {
     debug_assert!(new_width >= old_width);
-    for i in range.rev() {
-        let v = get_w(payload, old_width, i);
-        set_w(payload, new_width, i + shift, v);
-    }
+    with_width!(old_width, OLD => with_width!(new_width, NEW => {
+        for i in range.rev() {
+            let v = get::<OLD>(payload, i);
+            set::<NEW>(payload, i + shift, v);
+        }
+    }))
+}
+
+/// Copy `elements` to `to`, where they have `width` and start at `dest`.
+pub fn copy_to(elements: Elements, range: Range<usize>, to: &mut [u8], width: usize, dest: usize) {
+    with_width!(elements.width, FROM => with_width!(width, TO => {
+        for (i, dest) in range.zip(dest..) {
+            set::<TO>(to, dest, get::<FROM>(elements.payload, i));
+        }
+    }))
 }
 
 /// Copy the elements in `range` to `dest`, lowest first (`Array::move` for
@@ -283,6 +294,49 @@ pub fn copy_down(payload: &mut [u8], width: usize, range: Range<usize>, dest: us
         let v = get_w(payload, width, i);
         set_w(payload, width, to, v);
     }
+}
+
+/// The first element in `range` with these bits, which are below 8. It looks at the elements in 8 bytes at a time.
+fn find_bits<const W: usize>(payload: &[u8], value: i64, range: Range<usize>) -> Option<usize> {
+    let per_word = 64 / W;
+    /// A 1 in each element.
+    const fn ones(width: usize) -> u64 {
+        u64::MAX / ((1 << width) - 1)
+    }
+    let by_one = |mut range: Range<usize>| range.find(|&i| get::<W>(payload, i) == value);
+    let first_word = range.start.next_multiple_of(per_word).min(range.end);
+    if let Some(found) = by_one(range.start..first_word) {
+        return Some(found);
+    }
+    let pattern = ones(W).wrapping_mul(value as u64);
+    let words = (range.end - first_word) / per_word;
+    let start = first_word * W / 8;
+    for (ndx, word) in payload[start..start + words * 8].as_chunks::<8>().0.iter().enumerate() {
+        // An element of this is 0 if it is the value. The lowest bit of `zeros` is that of the first such element.
+        let differences = u64::from_le_bytes(*word) ^ pattern;
+        let zeros = differences.wrapping_sub(ones(W)) & !differences & (ones(W) << (W - 1));
+        if zeros != 0 {
+            return Some(first_word + ndx * per_word + zeros.trailing_zeros() as usize / W);
+        }
+    }
+    by_one(first_word + words * per_word..range.end)
+}
+
+/// The first element in `range` with these `N` bytes. The compiler makes vector instructions of the inner loop.
+fn find_bytes<const N: usize, T: PartialEq + Copy>(
+    payload: &[u8],
+    value: [u8; N],
+    read: fn([u8; N]) -> T,
+    range: Range<usize>,
+) -> Option<usize> {
+    const AT_A_TIME: usize = 32;
+    let value = read(value);
+    let elements = payload[range.start * N..range.end * N].as_chunks::<N>().0;
+    let (blocks, _) = elements.as_chunks::<AT_A_TIME>();
+    let is_in = |block: &&[[u8; N]; AT_A_TIME]| block.iter().fold(false, |found, bytes| found | (read(*bytes) == value));
+    let skipped = blocks.iter().take_while(|block| !is_in(block)).count() * AT_A_TIME;
+    let found = elements[skipped..].iter().position(|bytes| read(*bytes) == value)?;
+    Some(range.start + skipped + found)
 }
 
 /// A read-only view of an array's elements.
@@ -319,12 +373,28 @@ impl<'a> Elements<'a> {
     }
 
     /// The first element in `range` that is `value`. An empty range can start anywhere.
-    pub fn find_first(&self, value: i64, mut range: Range<usize>) -> Option<usize> {
+    pub fn find_first(&self, value: i64, range: Range<usize>) -> Option<usize> {
         let (lbound, ubound) = bounds_for_width(self.width);
-        if value < lbound || value > ubound {
+        if value < lbound || value > ubound || range.is_empty() {
             return None;
         }
-        with_width!(self.width, W => range.find(|&i| get::<W>(self.payload, i) == value))
+        let payload = self.payload;
+        match self.width {
+            0 => Some(range.start),
+            1 => find_bits::<1>(payload, value, range),
+            2 => find_bits::<2>(payload, value, range),
+            4 => find_bits::<4>(payload, value, range),
+            8 => find_bytes(payload, (value as i8).to_le_bytes(), i8::from_le_bytes, range),
+            16 => find_bytes(payload, (value as i16).to_le_bytes(), i16::from_le_bytes, range),
+            32 => find_bytes(payload, (value as i32).to_le_bytes(), i32::from_le_bytes, range),
+            _ => find_bytes(payload, value.to_le_bytes(), i64::from_le_bytes, range),
+        }
+    }
+
+    /// Calls `visit` with the index and the value of each element in `range` until it returns false. Returns whether it never did.
+    #[inline]
+    pub fn try_each(&self, mut range: Range<usize>, mut visit: impl FnMut(usize, i64) -> bool) -> bool {
+        with_width!(self.width, W => range.all(|i| visit(i, get::<W>(self.payload, i))))
     }
 
     /// The first element for which `go_up` is false (`lower_bound` /
@@ -333,17 +403,17 @@ impl<'a> Elements<'a> {
     /// and with it the result, matches the C++.
     #[inline]
     pub fn partition_point(&self, go_up: impl Fn(i64) -> bool) -> usize {
-        let mut size = self.size;
-        let mut low = 0;
-        while size > 0 {
-            let half = size / 2;
-            let other_half = size - half;
-            if go_up(self.get(low + half)) {
-                low += other_half;
+        with_width!(self.width, W => {
+            let mut size = self.size;
+            let mut low = 0;
+            while size > 0 {
+                let half = size / 2;
+                // No branch: the processor cannot predict it.
+                low += (size - half) * usize::from(go_up(get::<W>(self.payload, low + half)));
+                size = half;
             }
-            size = half;
-        }
-        low
+            low
+        })
     }
 }
 
@@ -451,6 +521,30 @@ mod tests {
         assert_eq!(h.payload_len(5, 16), 16);
         h.clear_width();
         assert_eq!((h.width(), h.payload_len(5, 0)), (0, 0));
+    }
+
+    #[test]
+    fn find_first_agrees_with_a_simple_search() {
+        for width in WIDTHS {
+            let (least, greatest) = bounds_for_width(width);
+            let len = 200;
+            let mut payload = vec![0; (len * width).div_ceil(64) * 8];
+            for i in 0..len {
+                // Most elements are the least value, and a few are others.
+                let value = if i % 71 == 70 { greatest } else if i % 90 == 89 { greatest / 2 } else { least };
+                set_w(&mut payload, width, i, value);
+            }
+            let elements = Elements::new(&payload, width, len);
+            for value in [least, greatest, greatest / 2, 1, 0, -1, i64::MAX] {
+                for start in (0..len).step_by(3) {
+                    for end in [start, start + 1, start + 33, start + 70, len] {
+                        let range = start..end.min(len);
+                        let expected = range.clone().find(|&i| elements.get(i) == value);
+                        assert_eq!(elements.find_first(value, range.clone()), expected, "width {width}, {value} in {range:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

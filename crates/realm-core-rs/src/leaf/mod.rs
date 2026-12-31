@@ -20,6 +20,8 @@ mod small_blobs;
 mod texts;
 mod timestamps;
 
+use core::ops::Range;
+
 use crate::alloc::AllocRef;
 
 pub(crate) use binaries::{binary_in, Binaries};
@@ -33,6 +35,7 @@ pub(crate) use texts::{text_in, Texts};
 pub(crate) use timestamps::Timestamps;
 
 use backlinks::Backlinks;
+use reals::Real;
 use links::TypedLinks;
 
 use crate::array::{Array, Place};
@@ -273,6 +276,24 @@ impl Leaf {
             },
             Leaf::TypedLink(links) => Mixed::from_link(links.get(ndx)),
             Leaf::Ref(_) => unreachable!("no caller asks for these"),
+        }
+    }
+
+    /// Calls `visit` with the value of each element in `range`, as [`get_any`](Self::get_any) gives it.
+    #[inline]
+    pub(crate) fn for_each<'a>(&'a self, range: Range<usize>, mut visit: impl FnMut(Mixed<'a>)) {
+        match self {
+            Leaf::Int(array) => {
+                assert!(range.end <= array.len());
+                array.elements().try_each(range, |_, value| {
+                    visit(Mixed::Int(value));
+                    true
+                });
+            }
+            Leaf::Double(numbers) => numbers.numbers(range).for_each(|number| {
+                visit(if number.is_null() { Mixed::Null } else { Mixed::Double(number) });
+            }),
+            _ => range.for_each(|ndx| visit(self.get_any(ndx))),
         }
     }
 
