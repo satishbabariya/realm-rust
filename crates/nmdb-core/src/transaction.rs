@@ -15,11 +15,11 @@
 use core::cell::{Cell, OnceCell};
 use core::ffi::CStr;
 use core::ptr::null;
+use std::sync::Arc;
 
 use crate::array::{ArrayCell, LocalArray};
 use crate::abi::layout as L;
 use crate::error::{catch, noexcept, Class, Error, OrThrow};
-use crate::cxx::OnUnwind;
 use crate::db::async_helper::{db_async_end_write, db_async_sync_to_disk};
 use crate::db::txn::{
     db_do_begin_possibly_async_write, db_do_commit, db_do_release_read_lock, db_end_write_on_correct_thread,
@@ -119,35 +119,29 @@ impl Transaction {
     /// `Transaction(db, alloc, read_lock, stage)`: takes over the read lock.
     ///
     /// # Safety
-    /// `this` must be writable, and the object must stay in place. `alloc` must be that of `db`. For [`Stage::Writing`], this thread must have the write lock.
-    pub(crate) unsafe fn construct(
-        this: *mut Self,
-        db: DbRef,
-        alloc: *mut u8,
-        read_lock: &ReadLockInfo,
-        stage: Stage,
-    ) {
-        // SAFETY: same contract. This writes all fields before it makes a reference.
-        let (this, on_unwind) = unsafe {
-            Group::construct(&raw mut (*this).group, this, alloc.cast());
-            (&raw mut (*this).db).write(Cell::new(Some(db)));
-            (&raw mut (*this).history_read).write(OnceCell::new());
-            (&raw mut (*this).history).write(Cell::new(null()));
-            (&raw mut (*this).read_lock).write(Cell::new(*read_lock));
-            (&raw mut (*this).oldest_version_not_persisted).write(Cell::new(None));
-            (&raw mut (*this).commit_exception).write(Cell::new(None));
-            (&raw mut (*this).async_commit_has_failed).write(Cell::new(false));
-            (&raw mut (*this).async_mutex).write(Mutex::new());
-            (&raw mut (*this).async_condition).write(Condition::new());
-            (&raw mut (*this).async_stage).write(Cell::new(AsyncStage::Idle));
-            (&raw mut (*this).request_time).write(Cell::new(Instant::ZERO));
-            (&raw mut (*this).waiting_for_write_lock).write(Cell::new(false));
-            (&raw mut (*this).waiting_for_sync).write(Cell::new(false));
-            (&raw mut (*this).stage).write(Cell::new(stage));
+    /// The lock must be one of `db`. For [`Stage::Writing`], this thread must have the write lock.
+    pub(crate) unsafe fn start(db: DbRef, read_lock: &ReadLockInfo, stage: Stage) -> Arc<Self> {
+        let alloc = db.alloc().clone();
+        let this = Arc::new_cyclic(|this| Transaction {
+            group: Group::new(this, alloc),
+            db: Cell::new(Some(db)),
+            history_read: OnceCell::new(),
+            history: Cell::new(null()),
+            read_lock: Cell::new(*read_lock),
+            oldest_version_not_persisted: Cell::new(None),
+            commit_exception: Cell::new(None),
+            async_commit_has_failed: Cell::new(false),
+            async_mutex: Mutex::new(),
+            async_condition: Condition::new(),
+            async_stage: Cell::new(AsyncStage::Idle),
+            request_time: Cell::new(Instant::ZERO),
+            waiting_for_write_lock: Cell::new(false),
+            waiting_for_sync: Cell::new(false),
+            // If something fails, this ends without a transaction, and the caller still has the lock.
+            stage: Cell::new(Stage::Ready),
             // util::gen_log_id(this)
-            (&raw mut (*this).log_id).write(((this as usize >> 4) & 0xffff) as u32);
-            (&*this, OnUnwind::new(this, |this| Self::destroy_members(this)))
-        };
+            log_id: ((this.as_ptr() as usize >> 4) & 0xffff) as u32,
+        });
         // SAFETY: the read lock keeps the version, and the caller has the write lock if this can write.
         unsafe { this.group.attach_shared(read_lock, stage == Stage::Writing) }; // Throws
         if this.db().logger().is_some() {
@@ -161,21 +155,8 @@ impl Transaction {
                 ],
             ); // Throws
         }
-        on_unwind.disarm();
-    }
-
-    /// Destroys a transaction that was not started.
-    ///
-    /// # Safety
-    /// `this` must be constructed, and is not used again.
-    unsafe fn destroy_members(this: *mut Self) {
-        // SAFETY: same contract. The other members need no destructor.
-        unsafe {
-            (&raw mut (*this).commit_exception).drop_in_place();
-            (&raw mut (*this).history_read).drop_in_place();
-            (&raw mut (*this).db).drop_in_place();
-            (&raw mut (*this).group).drop_in_place();
-        }
+        this.stage.set(stage);
+        this
     }
 
     /// The group that the transaction is.

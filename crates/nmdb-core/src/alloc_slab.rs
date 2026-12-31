@@ -194,7 +194,8 @@ impl<T> Drop for Taken<'_, T> {
 #[repr(C)]
 pub struct SlabAlloc {
     base: Allocator,
-    config: Cell<Config>,
+    /// Whether changes to the file must be on the disk before others depend on them.
+    syncs_to_disk: Cell<bool>,
     /// `m_block_map`: the blocks in slabs that are free.
     free_blocks: UnsafeCell<RbTree<SizeClass>>,
     /// Finds out that two threads allocate or free nodes.
@@ -250,20 +251,12 @@ impl Drop for SlabAlloc {
 }
 
 impl SlabAlloc {
-    /// `SlabAlloc()`
-    ///
-    /// # Safety
-    /// `this` must be writable. The allocator must stay in place.
-    pub(crate) unsafe fn construct(this: *mut Self) {
-        macro_rules! init {
-            ($($field:ident: $value:expr,)*) => {
-                // SAFETY: same contract.
-                unsafe { $((&raw mut (*this).$field).write($value);)* }
-            };
-        }
-        init! {
+    /// `SlabAlloc()`. It stays in place, because nodes have pointers to it.
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(SlabAlloc {
             base: Allocator::new(AllocatorKind::Slab),
-            config: Cell::new(Config::DEFAULT),
+            syncs_to_disk: Cell::new(true),
+            free_blocks: UnsafeCell::new(RbTree::new()),
             changes: RaceDetector::new(),
             mappings: Member::new(),
             translations: Member::new(),
@@ -271,6 +264,7 @@ impl SlabAlloc {
             mapping_version: AtomicU64::new(1),
             youngest_live_version: Cell::new(1),
             mapping_mutex: Mutex::new(),
+            file: UnsafeCell::new(File::new()),
             old_mappings: Member::new(),
             old_translations: Member::new(),
             data: Cell::new(null_mut()),
@@ -280,17 +274,12 @@ impl SlabAlloc {
             free_space: Cell::new(FreeSpace::Clean),
             slabs: Member::new(),
             memory: Member::new(),
+            free_in_file: UnsafeCell::new(RbTree::new()),
             write_monitor: Default::default(),
             commit_size: Cell::new(0),
             virtual_file_size: Cell::new(0),
             debug_out: false,
-        }
-        // SAFETY: same contract. These stay in place with the allocator.
-        unsafe {
-            (&raw mut (*this).free_blocks).write(UnsafeCell::new(RbTree::new()));
-            (&raw mut (*this).file).write(UnsafeCell::new(File::new()));
-            (&raw mut (*this).free_in_file).write(UnsafeCell::new(RbTree::new()));
-        }
+        })
     }
 
     pub(crate) fn as_ptr(&self) -> *mut u8 {
@@ -516,7 +505,7 @@ impl SlabAlloc {
     pub(crate) fn resize_file(&self, size: usize) -> Result<(), Error> {
         if self.attach_mode.get() == AttachMode::SharedFile {
             prealloc(self.file(), size as i64)?;
-            if self.config.get().syncs_to_disk() {
+            if self.syncs_to_disk.get() {
                 file_sync(self.file())?;
             }
         } else {

@@ -7,6 +7,7 @@
 use core::cell::{Cell, RefCell};
 use core::ptr::NonNull;
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::thread::{Builder, JoinHandle};
 
 use super::txn::{db_do_begin_write, db_do_end_write};
@@ -49,8 +50,8 @@ impl AsyncCommitHelper {
     ///
     /// # Safety
     /// `db` must be a `DB` that exists for longer than this.
-    pub(super) unsafe fn new(db: &Db) -> Box<Self> {
-        Box::new(AsyncCommitHelper {
+    pub(super) unsafe fn new(db: &Db) -> Arc<Self> {
+        Arc::new(AsyncCommitHelper {
             db: db.into(),
             thread: Cell::new(None),
             mutex: Mutex::new(),
@@ -104,7 +105,7 @@ impl AsyncCommitHelper {
 
         let helper = Helper(self.into());
         let main = move || {
-            // SAFETY: the destructor waits for the end of the thread, and the helper stays in its box.
+            // SAFETY: the destructor waits for the end of the thread, and the helper stays in place.
             let helper = unsafe { helper.get() };
             noexcept(|| helper.main());
         };
@@ -253,9 +254,9 @@ impl AsyncCommitHelper {
     }
 }
 
-/// `~AsyncCommitHelper()`: waits for the end of the thread.
-impl Drop for AsyncCommitHelper {
-    fn drop(&mut self) {
+impl AsyncCommitHelper {
+    /// `~AsyncCommitHelper()`: waits for the end of the thread.
+    pub(super) fn stop(&self) {
         {
             let _lock = self.mutex.lock(); // Throws
             if !self.running.replace(false) {
@@ -266,5 +267,11 @@ impl Drop for AsyncCommitHelper {
         if let Some(thread) = self.thread.take() {
             thread.join().expect("the thread does not panic");
         }
+    }
+}
+
+impl Drop for AsyncCommitHelper {
+    fn drop(&mut self) {
+        self.stop();
     }
 }

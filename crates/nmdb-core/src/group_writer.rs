@@ -32,7 +32,6 @@ use crate::array::{destroy_ref, ArrayCell, DestroyDeepGuard, LocalArray};
 use crate::abi::layout as L;
 use crate::alloc_slab::SlabAlloc;
 use crate::array::write_ref;
-use crate::cxx::OnUnwind;
 use crate::db::durability;
 use crate::error_codes::code;
 use crate::file_mapper::round_up_to_page_size;
@@ -204,55 +203,34 @@ pub struct GroupWriter<'a> {
 }
 
 impl<'a> GroupWriter<'a> {
-    /// `GroupWriter(transaction, durability, monitor)`
-    ///
-    /// # Safety
-    /// `this` must be writable, and the writer must stay in place. The transaction must be in a write
-    /// transaction.
-    pub(crate) unsafe fn construct(this: *mut Self, group: &'a Transaction, durability: u16, monitor: Option<&Arc<WriteMonitor>>) {
+    /// `GroupWriter(transaction, durability, monitor)`. This must be a write transaction.
+    pub(crate) fn new(group: &'a Transaction, durability: u16, monitor: Option<&Arc<WriteMonitor>>) -> Self {
         let alloc = group.group().slab_alloc();
-        // SAFETY: same contract. This constructs all fields, and then the guard destroys the writer if
-        // something throws.
-        unsafe {
-            let window_mgr = WriteWindowMgr::new(alloc, durability, monitor); // Throws
-            (&raw mut (*this).group).write(group);
-            (&raw mut (*this).alloc).write(alloc);
-            (&raw mut (*this).durability).write(durability);
-            (&raw mut (*this).window_mgr).write(UnsafeCell::new(window_mgr));
-            for list in [
-                &raw mut (*this).free_positions,
-                &raw mut (*this).free_lengths,
-                &raw mut (*this).free_versions,
-            ] {
-                list.write(ArrayCell::new(alloc.alloc_ref()));
-            }
-            (&raw mut (*this).current_version).write(Cell::new(0));
-            (&raw mut (*this).oldest_reachable_version).write(Cell::new(0));
-            (&raw mut (*this).top_ref_map).write(UnsafeCell::new(TopRefMap::new()));
-            (&raw mut (*this).any_new_unreachables).write(Cell::new(false));
-            (&raw mut (*this).free_space_size).write(Cell::new(0));
-            (&raw mut (*this).locked_space_size).write(Cell::new(0));
-            (&raw mut (*this).evacuation_limit).write(Cell::new(0));
-            (&raw mut (*this).backoff).write(Cell::new(0));
-            (&raw mut (*this).logical_size).write(Cell::new(0));
-            (&raw mut (*this).not_free_in_file).write(VecCell::new());
-            (&raw mut (*this).under_evacuation).write(VecCell::new());
-            (&raw mut (*this).size_map).write(UnsafeCell::new(SizeMap::new()));
-            (&raw mut (*this).evacuation_progress).write(VecCell::new());
-
-            let guard = OnUnwind::new(this, Self::destroy);
-            (*this).attach_free_lists(); // Throws
-            guard.disarm();
-        }
-    }
-
-    /// `~GroupWriter()`
-    ///
-    /// # Safety
-    /// `this` must be constructed, and is not used again.
-    pub(crate) unsafe fn destroy(this: *mut Self) {
-        // SAFETY: same contract.
-        unsafe { this.drop_in_place() }
+        let new_list = || ArrayCell::new(alloc.alloc_ref());
+        let this = GroupWriter {
+            group,
+            alloc,
+            durability,
+            window_mgr: UnsafeCell::new(WriteWindowMgr::new(alloc, durability, monitor)), // Throws
+            free_positions: new_list(),
+            free_lengths: new_list(),
+            free_versions: new_list(),
+            current_version: Cell::new(0),
+            oldest_reachable_version: Cell::new(0),
+            top_ref_map: UnsafeCell::new(TopRefMap::new()),
+            any_new_unreachables: Cell::new(false),
+            free_space_size: Cell::new(0),
+            locked_space_size: Cell::new(0),
+            evacuation_limit: Cell::new(0),
+            backoff: Cell::new(0),
+            logical_size: Cell::new(0),
+            not_free_in_file: VecCell::new(),
+            under_evacuation: VecCell::new(),
+            size_map: UnsafeCell::new(SizeMap::new()),
+            evacuation_progress: VecCell::new(),
+        };
+        this.attach_free_lists(); // Throws
+        this
     }
 
     /// `m_group.m_top`

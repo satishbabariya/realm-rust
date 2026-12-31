@@ -12,7 +12,7 @@ use crate::unique_function::UniqueFunction;
 
 impl Db {
     /// `*m_commit_helper`
-    fn async_helper(&self) -> &AsyncCommitHelper {
+    fn async_helper(&self) -> Arc<AsyncCommitHelper> {
         self.commit_helper().expect("the database has asynchronous writes")
     }
 }
@@ -36,66 +36,34 @@ pub fn db_async_sync_to_disk(this: &Db, f: &mut UniqueFunction) {
 // ---------------------------------------------------------------------------
 
 impl Db {
-    /// `DB(Private(), DBOptions())`
-    ///
-    /// # Safety
-    /// `this` must be writable. The object must stay in place.
-    unsafe fn construct(this: *mut Self) {
-        // SAFETY: same contract. The members are written one by one, because some of them must stay in place.
-        unsafe {
-            (&raw mut (*this).weak_this).write(OnceCell::new());
-            (&raw mut (*this).mutex).write(Mutex::new());
-            (&raw mut (*this).transaction_count).write(Cell::new(0));
-            SlabAlloc::construct(&raw mut (*this).alloc); // Throws
-            (&raw mut (*this).history).write(OnceCell::new());
-            (&raw mut (*this).version_manager).write(MemberCell::new(None));
-            (&raw mut (*this).write_monitor).write(MemberCell::new(None));
-            (&raw mut (*this).replication).write(Cell::new(core::ptr::null()));
-            (&raw mut (*this).free_space).write(Cell::new(0));
-            (&raw mut (*this).locked_space).write(Cell::new(0));
-            (&raw mut (*this).used_space).write(Cell::new(0));
-            (&raw mut (*this).local_locks_held).write(VecCell::new());
-            (&raw mut (*this).evac_stage).write(AtomicI32::new(0));
-            (&raw mut (*this).own_version).write(AtomicU64::new(0));
-            (&raw mut (*this).file).write(MemberCell::new(File::new()));
-            (&raw mut (*this).file_map).write(MemberCell::new(MapBase::new()));
-            (&raw mut (*this).in_memory_info).write(MemberCell::new(None));
-            (&raw mut (*this).info).write(Cell::new(core::ptr::null()));
-            (&raw mut (*this).wait_for_change_enabled).write(Cell::new(true));
-            (&raw mut (*this).write_transaction_open).write(Cell::new(false));
-            (&raw mut (*this).db_path).write(MemberCell::new(Vec::new()));
-            (&raw mut (*this).file_format_version).write(Cell::new(0));
-            (&raw mut (*this).writemutex).write(InterprocessMutex::new());
-            (&raw mut (*this).fake_read_lock_if_immutable).write(MemberCell::new(None));
-            (&raw mut (*this).controlmutex).write(InterprocessMutex::new());
-            (&raw mut (*this).versionlist_mutex).write(InterprocessMutex::new());
-            (&raw mut (*this).new_commit_available).write(InterprocessCondVar::new());
-            (&raw mut (*this).pick_next_writer).write(InterprocessCondVar::new());
-            (&raw mut (*this).commit_helper).write(MemberCell::new(None));
-            (&raw mut (*this).logger).write(MemberCell::new(None));
-            (&raw mut (*this).commit_listeners).write(std::sync::Mutex::default());
-            (&raw mut (*this).is_sync_agent).write(Cell::new(false));
-            (&raw mut (*this).log_id).write((this.addr() >> 4) as u32 & 0xffff);
+    /// `DB(Private(), DBOptions())`: a database that is not open.
+    fn new(weak_this: &Weak<Db>, path: &[u8], history: Option<Replication>) -> Self {
+        Db {
+            log_id: (weak_this.as_ptr().addr() >> 4) as u32 & 0xffff,
+            is_sync_agent: Cell::new(false),
+            commit_listeners: Default::default(),
+            logger: OnceCell::new(),
+            commit_helper: SharedCell::new(None),
+            fake_read_lock_if_immutable: Cell::new(None),
+            file_format_version: Cell::new(0),
+            path: path.to_vec(),
+            write_transaction_open: Cell::new(false),
+            session: SharedCell::new(None),
+            evac_stage: AtomicI32::new(0),
+            own_version: AtomicU64::new(0),
+            local_locks_held: VecCell::new(),
+            used_space: Cell::new(0),
+            locked_space: Cell::new(0),
+            free_space: Cell::new(0),
+            write_monitor: SharedCell::new(None),
+            version_manager: SharedCell::new(None),
+            history: history.map(Box::new),
+            alloc: SlabAlloc::new(),
+            transaction_count: Cell::new(0),
+            mutex: Mutex::new(),
+            weak_this: weak_this.clone(),
         }
     }
-}
-
-/// `auto db = std::make_shared<DB>(Private(), options); open(*db); return db;`
-fn create(options: &DbOptions, open: impl FnOnce(&Db) -> Result<(), Error>) -> Result<DbRef, Error> {
-    let mut db = Arc::<Db>::new_uninit();
-    // SAFETY: this constructs the database, which stays in place.
-    let mut db = unsafe {
-        Db::construct(Arc::get_mut(&mut db).expect("there is one reference").as_mut_ptr()); // Throws
-        db.assume_init()
-    };
-    let this = Arc::get_mut(&mut db).expect("there is one reference");
-    if options.enable_async_writes {
-        // SAFETY: the member has no value yet.
-        unsafe { this.commit_helper.replace(Some(AsyncCommitHelper::new(this))) }; // Throws
-    }
-    _ = db.weak_this.set(Arc::downgrade(&db));
-    open(&db)?;
-    Ok(DbRef(db))
 }
 
 /// How [`DbRef::open`] opens a database.
@@ -123,25 +91,29 @@ impl DbRef {
         options.is_immutable = is_immutable;
         options.no_create = is_immutable;
         options.allow_file_format_upgrade = allow_file_format_upgrade;
-        options.encryption_key = encryption_key.map_or(core::ptr::null(), |key| key.as_ptr());
+        options.encryption_key = encryption_key;
         options.logger = Some(crate::logger::default_logger());
         if let Some(temp_dir) = temp_dir {
             options.temp_dir = temp_dir.to_vec();
         }
-        let options = &options;
-        // SAFETY: the key has 64 bytes. The database keeps the new history.
-        create(options, |db| unsafe {
-            if is_immutable {
-                return open::db_open(db, path, options);
-            }
-            let history = db.history.get_or_init(|| Box::new(Replication::new()));
-            if path.is_empty() {
-                open::db_open_in_memory(db, history, options); // Throws
-                Ok(())
+        let history = (!is_immutable).then(Replication::new);
+        let db = DbRef(Arc::new_cyclic(|weak_this| Db::new(weak_this, path, history)));
+        if options.enable_async_writes {
+            // SAFETY: the helper ends when the database does.
+            db.commit_helper.set(Some(unsafe { AsyncCommitHelper::new(&db) }));
+        }
+        if let Some(history) = db.replication() {
+            history.initialize(&db); // Throws
+        }
+        // SAFETY: nothing else has the database yet.
+        unsafe {
+            if path.is_empty() && !is_immutable {
+                open::db_open_in_memory(&db, &options)?;
             } else {
-                open::db_open_repl(db, history, path, options)
+                open::db_open(&db, &options)?;
             }
-        })
+        }
+        Ok(db)
     }
 }
 

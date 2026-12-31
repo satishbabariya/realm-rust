@@ -7,7 +7,6 @@ use super::{target_file_format_version, DestroyGuard, Group, HistoryVersion, TYP
 use crate::abi::layout as L;
 use crate::alloc_slab::{Header, SlabAlloc, StreamingFooter};
 use crate::array::{write_ref, LocalArray, HEADER_SIZE};
-use crate::cxx::with_object;
 use crate::error::Error;
 use crate::file::{Access, Create};
 use crate::file::{page_size, set_encryption_key, File};
@@ -120,8 +119,7 @@ fn write_nodes(out: &OutputStream, group: &Group, version: u64, part: HistoryPar
         top.write_shallow(out)?;
         Ok((top_ref, file_size))
     };
-    // SAFETY: this constructs the allocator, and nothing uses its nodes afterwards.
-    unsafe { with_object(|alloc| SlabAlloc::construct(alloc), |alloc| alloc.drop_in_place(), write_top) } // Throws
+    write_top(&SlabAlloc::new()) // Throws
 }
 
 /// The bytes from here to the end of the last page, if the footer of the file is to be at that end.

@@ -7,22 +7,21 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::error::OrThrow;
+use crate::error::{Error, OrThrow};
 use crate::file::Access;
 use crate::throw::throw_db_bad_version;
-use core::cell::{Cell, UnsafeCell};
+use core::cell::Cell;
 use core::marker::PhantomData;
 use core::mem::offset_of;
 use core::ptr::NonNull;
 use core::sync::atomic::{compiler_fence, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
-use crate::file::{get_size, prealloc, File, MapBase};
+use crate::file::{prealloc, rw_unlock, File, MapBase};
 use crate::interprocess_condvar::{interprocess_condvar_init_shared_part, SharedCondVar};
-use crate::mutex::{InterprocessMutex, Mutex, RobustMutex};
+use crate::mutex::RobustMutex;
 use crate::top_ref_map::TopRefMap;
-use crate::vec_cell::VecCell;
 
 // --- SharedInfo ---------------------------------------------------------------
 
@@ -136,12 +135,6 @@ impl SharedInfo {
             interprocess_condvar_init_shared_part((&raw mut (*this).new_commit_available).cast()); // Throws
             interprocess_condvar_init_shared_part((&raw mut (*this).pick_next_writer).cast()); // Throws
         }
-    }
-
-    /// `VersionList::init_versioning` of an object on the heap, which has only the first entries.
-    pub(super) fn init_versioning(&self, top_ref: u64, file_size: u64, version: u64) {
-        // SAFETY: the entries are part of the object.
-        unsafe { VersionList::new(self.into(), INIT_READERS_SIZE) }.init_versioning(top_ref, file_size, version);
     }
 
     /// Waits until the turn of the writers is not `served` anymore, at most for some milliseconds or `timeout`. The caller must
@@ -405,175 +398,166 @@ pub(super) struct CleanedVersions {
     pub(super) any_new_unreachables: bool,
 }
 
+// --- Session --------------------------------------------------------------------
+
+/// The memory with the [`SharedInfo`] of a database that is open: the lock file, or an object of this process for a database in
+/// memory. The lock file is locked as long as this exists, so that other processes know that it is in use.
+pub(super) enum Session {
+    LockFile { map: MapBase, file: File },
+    Heap(Box<SharedInfo>),
+}
+
+impl Session {
+    /// The session of a lock file, of which the first part is in `map`.
+    ///
+    /// # Safety
+    /// `map` must have a whole `SharedInfo` that is initialized, and `file` must have the shared lock.
+    pub(super) unsafe fn of_file(file: File, map: MapBase) -> Arc<Self> {
+        Arc::new(Session::LockFile { map, file })
+    }
+
+    /// The session of a database in memory.
+    pub(super) fn on_heap(history_type: i8, history_schema_version: u16) -> Arc<Self> {
+        let mut info = Box::<SharedInfo>::new_uninit();
+        // SAFETY: this constructs the object, which stays in its box.
+        Arc::new(Session::Heap(unsafe {
+            SharedInfo::construct(info.as_mut_ptr(), super::durability::MEM_ONLY, history_type, history_schema_version); // Throws
+            info.assume_init()
+        }))
+    }
+
+    pub(super) fn is_in_memory(&self) -> bool {
+        matches!(self, Session::Heap(_))
+    }
+}
+
+impl core::ops::Deref for Session {
+    type Target = SharedInfo;
+    fn deref(&self) -> &SharedInfo {
+        match self {
+            // SAFETY: the contract of `of_file`. Other processes change only what are cells and atomics here.
+            Session::LockFile { map, .. } => unsafe { &*map.addr().cast::<SharedInfo>() },
+            Session::Heap(info) => info,
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Session::LockFile { file, .. } = self {
+            rw_unlock(file);
+        }
+    }
+}
+
 // --- VersionManager ---------------------------------------------------------------
 
 /// `VersionManager`: the version list, and a copy of the read locks of this `DB` object, so that
-/// most of the locks need no lock of the file.
+/// most of the locks need no lock of the file. The version list mutex comes before `mapped`.
 pub(super) struct VersionManager {
-    /// `None` for a database in memory.
-    file_map: Option<LockFileMap>,
-    /// The version list mutex of the `DB`.
-    mutex: NonNull<InterprocessMutex>,
-    local_readers_mutex: Mutex,
-    /// Protected by `local_readers_mutex`.
-    local_readers: VecCell<ReadCount>,
-    info_mutex: Mutex,
-    /// The number of entries of the version list that are in memory. Protected by `info_mutex`.
-    local_max_entry: Cell<u32>,
-    /// Protected by `info_mutex`.
-    info: Cell<NonNull<SharedInfo>>,
+    session: Arc<Session>,
+    local_readers: std::sync::Mutex<Vec<ReadCount>>,
+    mapped: std::sync::Mutex<Mapped>,
 }
 
-/// What a `FileVersionManager` has: its own map of the lock file, which grows with the version list.
-struct LockFileMap {
-    file: NonNull<File>,
-    /// Protected by `info_mutex`.
-    map: UnsafeCell<MapBase>,
+/// The version list as far as it is in memory. A lock file has a map of its own for it, which grows with the list.
+struct Mapped {
+    map: Option<MapBase>,
+    info: NonNull<SharedInfo>,
+    /// The number of entries that are in memory.
+    entries: u32,
 }
 
-impl VersionManager {
-    fn new(file_map: Option<LockFileMap>, mutex: &InterprocessMutex, info: NonNull<SharedInfo>, entries: u32) -> Self {
-        VersionManager {
-            file_map,
-            mutex: mutex.into(),
-            local_readers_mutex: Mutex::new(),
-            local_readers: VecCell::new(),
-            info_mutex: Mutex::new(),
-            local_max_entry: Cell::new(entries),
-            info: Cell::new(info),
-        }
-    }
-
-    fn mutex(&self) -> &InterprocessMutex {
-        // SAFETY: the mutex is a member of the `DB`, which owns this.
-        unsafe { self.mutex.as_ref() }
-    }
-
-    /// The caller must have `info_mutex`.
+impl Mapped {
     fn versions(&self) -> VersionList<'_> {
-        // SAFETY: the entries are in memory until the next change of the map. That needs
-        // `info_mutex`, and the functions here get the list again after it.
-        unsafe { VersionList::new(self.info.get(), self.local_max_entry.get()) }
+        // SAFETY: the entries are in memory until the next change of the map, which needs the only reference to this.
+        unsafe { VersionList::new(self.info, self.entries) }
     }
 
-    /// The memory of the lock file. The caller must have `info_mutex`.
     fn info(&self) -> &SharedInfo {
         // SAFETY: as in `versions`.
-        unsafe { self.info.get().as_ref() }
+        unsafe { self.info.as_ref() }
+    }
+
+    /// Maps the lock file, which has room for so many `entries` in the version list.
+    fn remap(&mut self, file: &File, entries: u32) -> Result<(), Error> {
+        let mut map = MapBase::new();
+        map.map(file, Access::ReadWrite, SharedInfo::size_with(entries), 0)?;
+        self.info = NonNull::new(map.addr().cast()).expect("a mapped file has an address");
+        self.entries = entries;
+        self.map = Some(map);
+        Ok(())
     }
 }
 
-impl Drop for VersionManager {
-    fn drop(&mut self) {
-        self.local_readers.free();
-    }
-}
-
-impl LockFileMap {
-    /// Maps the lock file with `entries` in the version list, or its first `size` bytes. The caller
-    /// must have `info_mutex`, or the only reference to this.
-    fn remap(&self, size: usize) -> NonNull<SharedInfo> {
-        // SAFETY: the `DB` owns the file and this. The caller has the lock for the map, and no
-        // reference into the old map.
-        let info = unsafe { (*self.map.get()).remap(self.file.as_ref(), Access::ReadWrite, size) }.or_throw();
-        NonNull::new(info.cast()).expect("a mapped file has an address")
-    }
+fn locked<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl VersionManager {
-    /// `std::make_unique<FileVersionManager>(file, mutex)`
-    ///
-    /// # Safety
-    /// `file` and `mutex` must stay in place for longer than this. `file` must be an open lock file
-    /// that is initialized, and `mutex` its version list mutex.
-    pub(super) unsafe fn for_file(file: &File, mutex: &InterprocessMutex) -> Arc<Self> {
-        let file_map = LockFileMap { file: file.into(), map: UnsafeCell::new(MapBase::new()) };
-        let manager = VersionManager::new(Some(file_map), mutex, NonNull::dangling(), 0);
-        let mut size = 0;
-        let mut required_size = size_of::<SharedInfo>();
-        while size < required_size {
-            size = get_size(file).or_throw() as usize;
-            manager.remap(size); // Throws
-            let _lock = mutex.lock(); // Throws
-            let entries = manager.info().readers.entries.get();
-            manager.local_max_entry.set(entries);
-            required_size = SharedInfo::size_with(entries);
+    /// `std::make_unique<FileVersionManager>(file, mutex)` or `std::make_unique<InMemoryVersionManager>(info, mutex)`
+    pub(super) fn new(session: &Arc<Session>) -> Result<Arc<Self>, Error> {
+        let mut mapped = Mapped { map: None, info: NonNull::from(&***session), entries: session.readers.entries.get() };
+        if let Session::LockFile { file, .. } = &**session {
+            // The file grows before the number of entries does, and both need this mutex.
+            let _lock = session.versionlist_mutex.lock(); // Throws
+            mapped.remap(file, session.readers.entries.get())?;
         }
-        Arc::new(manager)
-    }
-
-    /// `std::make_unique<InMemoryVersionManager>(info, mutex)`
-    ///
-    /// # Safety
-    /// `info` and `mutex` must stay in place for longer than this. `mutex` must be the version list
-    /// mutex.
-    pub(super) unsafe fn in_memory(info: &SharedInfo, mutex: &InterprocessMutex) -> Arc<Self> {
-        Arc::new(VersionManager::new(None, mutex, info.into(), info.readers.entries.get()))
-    }
-
-    /// Maps the first `size` bytes of the lock file, if there is one. The locks are as for [`LockFileMap::remap`].
-    fn remap(&self, size: usize) {
-        if let Some(file) = &self.file_map {
-            self.info.set(file.remap(size)); // Throws
-        }
+        let (local_readers, mapped) = (Default::default(), std::sync::Mutex::new(mapped));
+        Ok(Arc::new(VersionManager { session: session.clone(), local_readers, mapped }))
     }
 
     /// `ensure_reader_mapping(required)`: maps all of the entries if the one at `required` is not in
-    /// memory. The caller must have both locks of the version list.
-    fn ensure_reader_mapping(&self, required: u32) {
-        if self.file_map.is_none() || required < self.local_max_entry.get() {
-            return;
-        }
-        let entries = self.versions().head().entries.get();
-        if entries > self.local_max_entry.get() {
-            self.remap(SharedInfo::size_with(entries)); // Throws
-            self.local_max_entry.set(entries);
+    /// memory. The caller must have the version list mutex.
+    fn ensure_reader_mapping(&self, mapped: &mut Mapped, required: u32) {
+        let Session::LockFile { file, .. } = &*self.session else { return };
+        let entries = mapped.versions().head().entries.get();
+        if required >= mapped.entries && entries > mapped.entries {
+            mapped.remap(file, entries).or_throw();
         }
     }
 
     /// `cleanup_versions(..)`: `VersionList::purge_versions`.
     pub(super) fn cleanup_versions(&self, top_refs: &mut TopRefMap) -> CleanedVersions {
-        let _lock = self.mutex().lock(); // Throws
-        let _info = self.info_mutex.lock(); // Throws
-        self.ensure_reader_mapping(NIL); // Throws
-        self.versions().purge_versions(top_refs) // Throws
+        let _lock = self.session.versionlist_mutex.lock(); // Throws
+        let mut mapped = locked(&self.mapped);
+        self.ensure_reader_mapping(&mut mapped, NIL); // Throws
+        mapped.versions().purge_versions(top_refs) // Throws
     }
 
     /// `get_version_id_of_latest_snapshot()`: the version and its index.
     pub(super) fn latest_snapshot(&self) -> (u64, u32) {
         {
-            let _readers = self.local_readers_mutex.lock(); // Throws
-            let _info = self.info_mutex.lock(); // Throws
-            let index = self.versions().head().newest.load(Ordering::SeqCst);
-            if let Some(reader) = self.local_readers.get(index as usize).filter(ReadCount::is_active) {
+            let (readers, mapped) = (locked(&self.local_readers), locked(&self.mapped));
+            let index = mapped.versions().head().newest.load(Ordering::SeqCst);
+            if let Some(reader) = readers.get(index as usize).filter(|reader| reader.is_active()) {
                 return (reader.version, index);
             }
         }
-        let _lock = self.mutex().lock(); // Throws
-        let _info = self.info_mutex.lock(); // Throws
-        let index = self.versions().head().newest.load(Ordering::SeqCst);
-        self.ensure_reader_mapping(index); // Throws
-        (self.versions().entry(index).get().version, index)
+        let _lock = self.session.versionlist_mutex.lock(); // Throws
+        let mut mapped = locked(&self.mapped);
+        let index = mapped.versions().head().newest.load(Ordering::SeqCst);
+        self.ensure_reader_mapping(&mut mapped, index); // Throws
+        (mapped.versions().entry(index).get().version, index)
     }
 
     /// `release_read_lock(lock)`
     pub(super) fn release_read_lock(&self, lock: &ReadLockInfo) {
         {
-            let _readers = self.local_readers_mutex.lock(); // Throws
+            let mut readers = locked(&self.local_readers);
             let ndx = lock.reader_idx as usize;
-            let mut reader = self.local_readers.at(ndx);
+            let reader = &mut readers[ndx];
             let left = reader.unlock(lock.lock_type);
             if reader.live == 0 && reader.full == 0 && reader.frozen == 0 {
                 reader.version = 0;
             }
-            self.local_readers.set(ndx, reader);
             if left > 0 {
                 return;
             }
         }
-        let _lock = self.mutex().lock(); // Throws
-        let _info = self.info_mutex.lock(); // Throws
-        let entry = self.versions().entry(lock.reader_idx as u32);
+        let _lock = self.session.versionlist_mutex.lock(); // Throws
+        let mapped = locked(&self.mapped);
+        let entry = mapped.versions().entry(lock.reader_idx as u32);
         let mut count = entry.get();
         count.unlock(lock.lock_type);
         entry.set(count);
@@ -585,19 +569,17 @@ impl VersionManager {
         let index = match version {
             Some((_, index)) => index,
             None => {
-                let _info = self.info_mutex.lock(); // Throws
-                self.versions().head().newest.load(Ordering::SeqCst)
+                let mapped = locked(&self.mapped);
+                mapped.versions().head().newest.load(Ordering::SeqCst)
             }
         };
-        let _readers = self.local_readers_mutex.lock(); // Throws
-        let mut reader = self.local_readers.get(index as usize)?;
+        let mut readers = locked(&self.local_readers);
+        let reader = readers.get_mut(index as usize)?;
         let is_other = version.is_some_and(|(version, _)| version != reader.version);
         if !reader.is_active() || is_other || *reader.count(lock_type) == 0 {
             return None;
         }
-        let lock = reader.lock(lock_type, index);
-        self.local_readers.set(index as usize, reader);
-        Some(lock)
+        Some(reader.lock(lock_type, index))
     }
 
     /// `grab_read_lock(type, version_id)`. The version and its index are `None` for the newest one.
@@ -608,12 +590,12 @@ impl VersionManager {
             return lock;
         }
         let lock = {
-            let _lock = self.mutex().lock(); // Throws
-            let _info = self.info_mutex.lock(); // Throws
-            let newest = self.versions().head().newest.load(Ordering::SeqCst);
+            let _lock = self.session.versionlist_mutex.lock(); // Throws
+            let mut mapped = locked(&self.mapped);
+            let newest = mapped.versions().head().newest.load(Ordering::SeqCst);
             let index = version.map_or(newest, |(_, index)| index);
-            self.ensure_reader_mapping(index); // Throws
-            let entry = self.versions().entry(index);
+            self.ensure_reader_mapping(&mut mapped, index); // Throws
+            let entry = mapped.versions().entry(index);
             let mut count = entry.get();
             if let Some((version, _)) = version {
                 // A live lock also keeps the version for a frozen transaction.
@@ -626,14 +608,14 @@ impl VersionManager {
             entry.set(count);
             lock
         };
-        let _readers = self.local_readers_mutex.lock(); // Throws
+        let mut readers = locked(&self.local_readers);
         let ndx = lock.reader_idx as usize;
-        if ndx >= self.local_readers.len() {
-            self.local_readers.resize(ndx + 1, ReadCount::FREE); // Throws
+        if ndx >= readers.len() {
+            readers.resize(ndx + 1, ReadCount::FREE); // Throws
         }
-        let mut reader = self.local_readers.at(ndx);
+        let reader = &mut readers[ndx];
         if !reader.is_active() {
-            reader = ReadCount {
+            *reader = ReadCount {
                 version: lock.version,
                 file_size: lock.file_size,
                 top_ref: lock.top_ref,
@@ -641,35 +623,33 @@ impl VersionManager {
             };
         }
         *reader.count(lock_type) = 1;
-        self.local_readers.set(ndx, reader);
         lock
     }
 
     /// `init_versioning(top_ref, file_size, initial_version)`
     pub(super) fn init_versioning(&self, top_ref: u64, file_size: u64, version: u64) {
-        let _lock = self.mutex().lock(); // Throws
-        let _info = self.info_mutex.lock(); // Throws
-        self.versions().init_versioning(top_ref, file_size, version);
+        let _lock = self.session.versionlist_mutex.lock(); // Throws
+        let mapped = locked(&self.mapped);
+        mapped.versions().init_versioning(top_ref, file_size, version);
     }
 
     /// `add_version(new_top_ref, new_file_size, new_version)`
     pub(super) fn add_version(&self, top_ref: u64, file_size: u64, version: u64) {
-        let _lock = self.mutex().lock(); // Throws
-        let _info = self.info_mutex.lock(); // Throws
-        self.ensure_reader_mapping(NIL); // Throws
-        if self.versions().try_allocate_entry(top_ref, file_size, version) {
+        let _lock = self.session.versionlist_mutex.lock(); // Throws
+        let mut mapped = locked(&self.mapped);
+        self.ensure_reader_mapping(&mut mapped, NIL); // Throws
+        if mapped.versions().try_allocate_entry(top_ref, file_size, version) {
             return;
         }
         // expand_version_list(). C++ writes behind the object if there is no file.
-        let file = self.file_map.as_ref().expect("the version list of a database without a file is full");
-        let entries = self.versions().head().entries.get().wrapping_add(32);
-        let size = SharedInfo::size_with(entries);
-        // SAFETY: the `DB` owns the file and this.
-        prealloc(unsafe { file.file.as_ref() }, size as i64).or_throw();
-        self.remap(size); // Throws
-        self.local_max_entry.set(entries);
-        self.versions().reserve(entries);
-        self.versions().try_allocate_entry(top_ref, file_size, version);
+        let Session::LockFile { file, .. } = &*self.session else {
+            panic!("the version list of a database without a file is full");
+        };
+        let entries = mapped.versions().head().entries.get().wrapping_add(32);
+        prealloc(file, SharedInfo::size_with(entries) as i64).or_throw();
+        mapped.remap(file, entries).or_throw();
+        mapped.versions().reserve(entries);
+        mapped.versions().try_allocate_entry(top_ref, file_size, version);
     }
 }
 
@@ -698,8 +678,8 @@ impl WriteMonitor {
     /// Runs `f` with the memory of the lock file. `None` if the database is closed.
     fn with_info<R>(&self, f: impl FnOnce(&SharedInfo) -> R) -> Option<R> {
         let versions = self.versions.upgrade()?;
-        let _info = versions.info_mutex.lock(); // Throws
-        Some(f(versions.info()))
+        let mapped = locked(&versions.mapped);
+        Some(f(mapped.info()))
     }
 
     /// `mark(pos)`: this process starts to write the page at `pos`.

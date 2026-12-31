@@ -120,7 +120,8 @@ impl Drop for ReadLockGuard<'_> {
 /// `bool DB::do_try_begin_write()`
 pub fn db_do_try_begin_write(this: &Db) -> bool {
     // Throws
-    let Some(lock) = this.writemutex.try_lock() else {
+    let info = this.info();
+    let Some(lock) = info.writemutex.try_lock() else {
         return false;
     };
     lock.keep();
@@ -137,7 +138,7 @@ pub fn db_do_begin_write(this: &Db) {
     let info = this.info();
     let my_ticket = info.next_ticket.fetch_add(1, Ordering::Relaxed);
     // The lock is for the caller, and stays also if waiting for the turn throws.
-    this.writemutex.lock().keep(); // Throws
+    info.writemutex.lock().keep(); // Throws
     let others_are_first = |served: u32| my_ticket.wrapping_sub(served) as i32 > 0;
     let start = std::time::Instant::now();
     loop {
@@ -147,9 +148,9 @@ pub fn db_do_begin_write(this: &Db) {
             break;
         }
         // SAFETY: this thread has the lock, and takes it again.
-        unsafe { this.writemutex.unlock() };
+        unsafe { info.writemutex.unlock() };
         info.wait_for_next_turn(served, MAX_WAIT - waited);
-        this.writemutex.lock().keep(); // Throws
+        info.writemutex.lock().keep(); // Throws
     }
     // The others may have given up.
     info.next_served.store(my_ticket, Ordering::SeqCst);
@@ -165,7 +166,7 @@ pub fn db_do_begin_write(this: &Db) {
 pub unsafe fn db_finish_begin_write(this: &Db) {
     if this.info().commit_in_critical_phase.load(Ordering::SeqCst) != 0 {
         // SAFETY: same contract.
-        unsafe { this.writemutex.unlock() };
+        unsafe { this.info().writemutex.unlock() };
         throw_runtime_error(code::BrokenInvariant, b"Crash of other process detected, session restart required");
     }
     {
@@ -186,7 +187,8 @@ pub unsafe fn db_finish_begin_write(this: &Db) {
 /// This thread must have the write lock.
 pub unsafe fn db_do_end_write(this: &Db) {
     noexcept(|| {
-        this.info().next_served.fetch_add(1, Ordering::Relaxed);
+        let info = this.info();
+        info.next_served.fetch_add(1, Ordering::Relaxed);
         if let Some(monitor) = this.write_monitor() {
             monitor.end_write();
         }
@@ -194,10 +196,10 @@ pub unsafe fn db_do_end_write(this: &Db) {
         this.alloc.set_read_only(true);
         this.write_transaction_open.set(false);
         // Processes with the C++ code wait for this. If there are none, it does nothing.
-        this.pick_next_writer.notify_all();
+        info.pick_next_writer.notify_all();
         // SAFETY: same contract.
-        unsafe { this.writemutex.unlock() };
-        this.info().wake_waiting_writers();
+        unsafe { info.writemutex.unlock() };
+        info.wake_waiting_writers();
         this.log_transaction(LEVEL_TRACE, c"writemutex released", &[]); // Throws
     })
 }
@@ -261,6 +263,8 @@ pub unsafe fn db_low_level_commit(
 ) -> Result<(), Error> {
     let commit_to_disk = commit_to_disk as u8 != 0;
     let info = this.info();
+    let monitor = this.write_monitor();
+    let monitor = monitor.as_ref();
     let mut top_refs = TopRefMap::new();
 
     let cleaned;
@@ -281,83 +285,86 @@ pub unsafe fn db_low_level_commit(
     let durability = info.durability;
     let has_file = matches!(durability, durability::FULL | durability::UNSAFE);
 
-    // SAFETY: same contract. The writer gets the map, of which it leaves an empty one.
-    unsafe {
-        with_writer(transaction, durability, this.write_monitor(), |out| {
-            out.set_versions(new_version, &mut top_refs, cleaned.any_new_unreachables);
-            out.prepare_evacuation(); // Throws
+    let out = GroupWriter::new(transaction, durability, monitor); // Throws
+    // SAFETY: the refs are those of the versions in the file. The writer leaves an empty map.
+    unsafe { out.set_versions(new_version, &mut top_refs, cleaned.any_new_unreachables) };
+    out.prepare_evacuation(); // Throws
 
-            let start = Instant::now();
-            let commit_size = this.alloc.commit_size();
-            let version = Printable::uint(new_version);
-            this.log_transaction(LEVEL_DEBUG, c"Initiate commit version: %1", &[version]); // Throws
-            let limit = out.evacuation_limit();
-            if limit != 0 {
-                // Move some of the data behind the limit, so that the file can become smaller.
-                let work_limit = commit_size / 2 + out.free_list_size() + 0x1000;
-                // Throws
-                out.with_evacuation_progress(|progress| cow_outliers(transaction, progress, limit, work_limit));
-            }
-
-            let new_top_ref;
-            {
-                let _lock = this.controlmutex.lock(); // Throws
-                let is_own = this.own_version.swap(0, Ordering::SeqCst) == new_version - 1;
-                if durability == durability::FULL && !is_own {
-                    // The last writer may have ended between the change of the header and its sync. The version that the disk
-                    // still has as the current one must not be overwritten.
-                    sync_data(this.alloc.file())?;
-                }
-                if let Some(top_ref) = has_file.then(|| top_ref_before_unfinished_commit(this)).transpose()?.flatten() {
-                    // Throws
-                    GroupCommitter::new(transaction, durability, this.write_monitor()).commit(top_ref)?;
-                }
-                new_top_ref = out.write_group()?;
-            }
-            {
-                let _lock = this.mutex.lock(); // Throws
-                let free_space = out.free_space_size();
-                this.free_space.set(free_space);
-                this.locked_space.set(out.locked_space_size());
-                this.used_space.set(out.logical_size().wrapping_sub(free_space));
-                this.evac_stage.store(out.evacuation_stage(), Ordering::SeqCst);
-                out.sync_according_to_durability()?;
-                if has_file && commit_to_disk {
-                    let mut out = GroupCommitter::new(transaction, durability, this.write_monitor()); // Throws
-                    out.commit(new_top_ref)?;
-                }
-                let new_file_size = out.logical_size();
-                this.alloc.reset_free_space_tracking(); // Throws
-                // If this process ends now, the others must not write.
-                info.commit_in_critical_phase.store(1, Ordering::SeqCst);
-                this.version_manager().add_version(new_top_ref as u64, new_file_size as u64, new_version); // Throws
-                info.commit_in_critical_phase.store(0, Ordering::SeqCst);
-                this.own_version.store(new_version, Ordering::SeqCst);
-            }
-            {
-                let _lock = this.controlmutex.lock(); // Throws
-                info.number_of_versions.store(live_versions as u64 + 1, Ordering::SeqCst);
-                info.latest_version_number.set(new_version);
-                this.new_commit_available.notify_all();
-            }
-
-            let end = Instant::now();
-            if this.logger().is_some() {
-                let log = |to_disk: &[u8]| {
-                    let size = Printable::uint(commit_size as u64);
-                    let args = [size, start.microseconds_until(end), Printable::bytes(to_disk)];
-                    this.log_transaction(LEVEL_DEBUG, c"Commit of size %1 done in %2 us%3", &args); // Throws
-                };
-                if commit_to_disk {
-                    with_format(c" ref %1", &[Printable::uint(new_top_ref as u64)], log); // Throws
-                } else {
-                    log(b" (no commit to disk)"); // Throws
-                }
-            }
-            out.finish();
-            Ok(())
-        })
+    let start = Instant::now();
+    let commit_size = this.alloc.commit_size();
+    let version = Printable::uint(new_version);
+    this.log_transaction(LEVEL_DEBUG, c"Initiate commit version: %1", &[version]); // Throws
+    let limit = out.evacuation_limit();
+    if limit != 0 {
+        // Move some of the data behind the limit, so that the file can become smaller.
+        let work_limit = commit_size / 2 + out.free_list_size() + 0x1000;
+        // SAFETY: this is a write transaction.
+        out.with_evacuation_progress(|progress| unsafe { cow_outliers(transaction, progress, limit, work_limit) });
+        // Throws
     }
+
+    let new_top_ref;
+    {
+        let _lock = info.controlmutex.lock(); // Throws
+        let is_own = this.own_version.swap(0, Ordering::SeqCst) == new_version - 1;
+        if durability == durability::FULL && !is_own {
+            // The last writer may have ended between the change of the header and its sync. The version that the disk
+            // still has as the current one must not be overwritten.
+            sync_data(this.alloc.file())?;
+        }
+        if let Some(top_ref) = has_file.then(|| top_ref_before_unfinished_commit(this)).transpose()?.flatten() {
+            let mut out = GroupCommitter::new(transaction, durability, monitor); // Throws
+            // SAFETY: the ref is that of a version in the file, and this has the write lock.
+            unsafe { out.commit(top_ref) }?;
+        }
+        new_top_ref = out.write_group()?;
+    }
+    {
+        let _lock = this.mutex.lock(); // Throws
+        let free_space = out.free_space_size();
+        this.free_space.set(free_space);
+        this.locked_space.set(out.locked_space_size());
+        this.used_space.set(out.logical_size().wrapping_sub(free_space));
+        this.evac_stage.store(out.evacuation_stage(), Ordering::SeqCst);
+        out.sync_according_to_durability()?;
+        if has_file && commit_to_disk {
+            let mut out = GroupCommitter::new(transaction, durability, monitor); // Throws
+            // SAFETY: the writer has just written this version.
+            unsafe { out.commit(new_top_ref) }?;
+        }
+        let new_file_size = out.logical_size();
+        // SAFETY: all changes are in the file now.
+        unsafe { this.alloc.reset_free_space_tracking() }; // Throws
+        // If this process ends now, the others must not write.
+        info.commit_in_critical_phase.store(1, Ordering::SeqCst);
+        this.version_manager().add_version(new_top_ref as u64, new_file_size as u64, new_version); // Throws
+        info.commit_in_critical_phase.store(0, Ordering::SeqCst);
+        this.own_version.store(new_version, Ordering::SeqCst);
+    }
+    {
+        let _lock = info.controlmutex.lock(); // Throws
+        info.number_of_versions.store(live_versions as u64 + 1, Ordering::SeqCst);
+        info.latest_version_number.set(new_version);
+        info.new_commit_available.notify_all();
+    }
+
+    let end = Instant::now();
+    if this.logger().is_some() {
+        let log = |to_disk: &[u8]| {
+            let size = Printable::uint(commit_size as u64);
+            let args = [size, start.microseconds_until(end), Printable::bytes(to_disk)];
+            this.log_transaction(LEVEL_DEBUG, c"Commit of size %1 done in %2 us%3", &args);
+            // Throws
+        };
+        if commit_to_disk {
+            with_format(c" ref %1", &[Printable::uint(new_top_ref as u64)], log);
+        // Throws
+        } else {
+            log(b" (no commit to disk)"); // Throws
+        }
+    }
+    out.finish();
+    Ok(())
 }
 
 /// The top ref of the latest version, if the header of the file has a newer one.
@@ -382,26 +389,6 @@ fn top_ref_before_unfinished_commit(this: &Db) -> Result<Option<usize>, Error> {
     Ok(is_newer.then_some(latest.top_ref as usize))
 }
 
-/// Calls `f` with `GroupWriter(transaction, durability, monitor)`.
-///
-/// # Safety
-/// `transaction` must be in a write transaction.
-unsafe fn with_writer<'a, R>(
-    transaction: &'a Transaction,
-    durability: u16,
-    monitor: Option<&Arc<WriteMonitor>>,
-    f: impl FnOnce(&GroupWriter<'a>) -> R,
-) -> R {
-    // SAFETY: same contract. This constructs the writer.
-    unsafe {
-        crate::cxx::with_object(
-            |this| GroupWriter::construct(this, transaction, durability, monitor), // Throws
-            GroupWriter::destroy,
-            f,
-        ) // Throws
-    }
-}
-
 // --- Starting transactions ---------------------------------------------------------
 
 /// `TransactionRef`. The last one closes the transaction.
@@ -409,10 +396,6 @@ unsafe fn with_writer<'a, R>(
 pub(crate) struct TransactionRef(Arc<Transaction>);
 
 impl TransactionRef {
-    pub(crate) fn new(transaction: Arc<Transaction>) -> Self {
-        TransactionRef(transaction)
-    }
-
     pub(super) fn downgrade(&self) -> Weak<Transaction> {
         Arc::downgrade(&self.0)
     }
@@ -427,8 +410,12 @@ impl core::ops::Deref for TransactionRef {
 
 impl Db {
     /// A new transaction, with the file format of this database.
-    fn new_transaction(&self, lock: &ReadLockInfo, stage: Stage) -> TransactionRef {
-        let transaction = self.make_transaction_ref(lock, stage); // Throws
+    ///
+    /// # Safety
+    /// As for [`Transaction::start`].
+    unsafe fn new_transaction(&self, lock: &ReadLockInfo, stage: Stage) -> TransactionRef {
+        // SAFETY: same contract.
+        let transaction = TransactionRef(unsafe { Transaction::start(self.shared_from_this(), lock, stage) }); // Throws
         transaction.group().set_file_format_version(self.file_format_version.get());
         transaction
     }
@@ -439,11 +426,13 @@ impl Db {
             throw_stale_accessor(b"Stale transaction");
         }
         if let Some(fake) = self.fake_read_lock() {
-            return self.new_transaction(fake, stage); // Throws
+            // SAFETY: the version is all that there is of a file that is only read.
+            return unsafe { self.new_transaction(&fake, stage) }; // Throws
         }
         let lock = ReadLockGuard::new(self, self.grab_read_lock(lock_type, version_id)); // Throws
         read_lock_check(&lock);
-        let transaction = self.new_transaction(&lock, stage); // Throws
+        // SAFETY: the lock is of this database, and the stage is not that of a write transaction.
+        let transaction = unsafe { self.new_transaction(&lock, stage) }; // Throws
         lock.release();
         transaction
     }
@@ -490,7 +479,8 @@ impl Db {
         }
         let lock = ReadLockGuard::new(self, self.grab_read_lock(LockType::Live, VersionId::LATEST)); // Throws
         read_lock_check(&lock);
-        let transaction = self.new_transaction(&lock, Stage::Writing); // Throws
+        // SAFETY: this thread has the write lock.
+        let transaction = unsafe { self.new_transaction(&lock, Stage::Writing) }; // Throws
         self.alloc.init_mapping_management(lock.version);
         if let Some(replication) = self.replication() {
             // SAFETY: the transaction is a group.
