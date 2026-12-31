@@ -1,5 +1,6 @@
 //! `WriteWindowMgr`: the parts of the file that a commit has in memory to write to them.
 
+use crate::file::Access;
 use std::sync::Arc;
 
 use crate::abi::layout as L;
@@ -34,7 +35,7 @@ impl MapWindow {
         let base_ref = align_down(start_ref, alignment);
         let window_size = window_size(file, base_ref, alignment, start_ref, size); // Throws
         let mut map = MapBase::new();
-        map.map(file, L::File_access_ReadWrite, window_size, base_ref as i64); // Throws
+        map.map(file, Access::ReadWrite, window_size, base_ref as i64); // Throws
         if let Some(mapping) = map.encryption() {
             mapping.set_marker(monitor);
         }
@@ -56,7 +57,7 @@ impl MapWindow {
         let window_size = window_size(file, self.base_ref, self.alignment, start_ref, size); // Throws
         self.map.sync(); // Throws
         self.map.unmap();
-        self.map.map(file, L::File_access_ReadWrite, window_size, self.base_ref as i64); // Throws
+        self.map.map(file, Access::ReadWrite, window_size, self.base_ref as i64); // Throws
         true
     }
 

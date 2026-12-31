@@ -1,6 +1,7 @@
 //! `DB::open` (all four), `close`, `~DB`, `compact`, `write_copy`, `create_new_history`,
 //! `upgrade_file_format` and `needs_file_format_upgrade`.
 
+use crate::file::{Access, Create};
 use core::ptr::null;
 
 use super::options::{durability, DbOptions};
@@ -272,12 +273,12 @@ impl Opening<'_> {
         // SAFETY: same contract: only this function uses the file and its map.
         let file = unsafe {
             let file = db.file.get_mut();
-            file.open(self.lockfile_path, L::File_access_ReadWrite, L::File_create_Auto, 0); // Throws
+            file.open(self.lockfile_path, Access::ReadWrite, Create::Auto); // Throws
             db.file.get()
         };
         let close = OnDrop::new(|| file.close());
         // SAFETY: as above. When the map goes away, there is no reference to its memory.
-        let map = |size| unsafe { db.file_map.get_mut().map(file, L::File_access_ReadWrite, size, 0) }; // Throws
+        let map = |size| unsafe { db.file_map.get_mut().map(file, Access::ReadWrite, size, 0) }; // Throws
         // SAFETY: as above.
         let unmap = || unsafe { db.file_map.get_mut().unmap() };
         let shared_info = || db.file_map.get().addr().cast::<SharedInfo>();
@@ -754,7 +755,7 @@ impl Db {
             });
             {
                 let mut file = File::new();
-                file.open(tmp_path, L::File_access_ReadWrite, L::File_create_Must, 0); // Throws
+                file.open(tmp_path, Access::ReadWrite, Create::Must); // Throws
                 let version = info.latest_version_number.get() + u64::from(bump_version_number);
                 // SAFETY: same contract.
                 let write_key = unsafe { write_key.cast::<[u8; 64]>().as_ref() };
@@ -815,7 +816,7 @@ pub unsafe fn db_write_copy(
     let path = unsafe { core::slice::from_raw_parts(path, path_len) };
     let transaction = this.start_read(VersionId::LATEST); // Throws
     let mut file = File::new();
-    file.open(path, L::File_access_ReadWrite, L::File_create_Must, 0); // Throws
+    file.open(path, Access::ReadWrite, Create::Must); // Throws
     resize(&file, 0); // Throws
     let start = Instant::now();
     let version = this.info().latest_version_number.get();

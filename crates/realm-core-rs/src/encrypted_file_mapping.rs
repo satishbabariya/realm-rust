@@ -29,6 +29,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::file::{Access as FileAccess};
 use crate::backtrace::backtrace_text;
 use crate::throw::{Class, format, throw_runtime_error};
 use core::cell::{Cell, OnceCell, UnsafeCell};
@@ -502,7 +503,7 @@ impl EncryptedFile {
         file_offset: i64,
         addr: *mut u8,
         size: usize,
-        access: i32,
+        access: FileAccess,
     ) -> Box<EncryptedFileMapping> {
         // SAFETY: same contract.
         let mapping = Box::new(unsafe { EncryptedFileMapping::new(self, file_offset, addr, size, access) }); // Throws
@@ -540,7 +541,7 @@ pub struct EncryptedFileMapping {
     first_page: Cell<usize>,
     /// For each page the bits of its state.
     page_state: VecCell<u8>,
-    access: i32,
+    access: FileAccess,
     /// Finds out about writes of others.
     observer: OnceCell<Arc<WriteMonitor>>,
     /// Tells others about writes.
@@ -552,7 +553,7 @@ impl Drop for EncryptedFileMapping {
     fn drop(&mut self) {
         noexcept(|| {
             let mut access = self.file().lock(); // Throws
-            if self.access == L::File_access_ReadWrite {
+            if self.access == FileAccess::ReadWrite {
                 self.do_flush(&mut access);
             }
             let mappings = &access.file.mappings;
@@ -573,7 +574,7 @@ impl EncryptedFileMapping {
         file_offset: i64,
         addr: *mut u8,
         size: usize,
-        access: i32,
+        access: FileAccess,
     ) -> Self {
         // If this fails, the pages have no states to flush, and only the vector is freed.
         let this = ManuallyDrop::new(EncryptedFileMapping {

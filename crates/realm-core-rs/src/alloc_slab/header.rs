@@ -1,5 +1,6 @@
 //! The header of a file, and the checks of it.
 
+use crate::file::Access;
 use crate::error::attempt;
 use crate::throw::{Class, format};
 use core::ffi::CStr;
@@ -169,7 +170,7 @@ impl File {
     /// A new map of a part of the file, for reading. Its pages are decrypted.
     fn map_part(&self, offset: usize, size: usize, monitor: Option<&Arc<WriteMonitor>>) -> MapBase {
         let mut map = MapBase::new();
-        mapbase_map(&mut map, self, L::File_access_ReadOnly, size, offset as i64, monitor); // Throws
+        mapbase_map(&mut map, self, Access::ReadOnly, size, offset as i64, monitor); // Throws
         map
     }
 }
@@ -247,7 +248,7 @@ impl SlabAlloc {
             return;
         }
         let mut map = MapBase::new();
-        map.map(self.file(), L::File_access_ReadWrite, HEADER_SIZE, 0); // Throws
+        map.map(self.file(), Access::ReadWrite, HEADER_SIZE, 0); // Throws
         let header = map.addr().cast::<Header>();
         let change = |change: &dyn Fn(&mut Header)| {
             map.read_barrier(); // Throws

@@ -4,6 +4,7 @@
 //! Other threads read the table without a lock, so a table that is replaced is kept until no transaction
 //! can use it. All else here is protected by the mapping mutex, once more than one thread uses the file.
 
+use crate::file::Access;
 use core::ptr::null_mut;
 use core::sync::atomic::Ordering;
 
@@ -168,7 +169,7 @@ impl SlabAlloc {
     /// Maps `size` bytes of the file at `offset`, for reading.
     fn map(&self, mapping: &mut MapBase, size: usize, offset: usize) {
         let monitor = self.write_monitor();
-        mapbase_map(mapping, self.file(), L::File_access_ReadOnly, size, offset as i64, monitor.as_ref()) // Throws
+        mapbase_map(mapping, self.file(), Access::ReadOnly, size, offset as i64, monitor.as_ref()) // Throws
     }
 
     /// The mapping of the section at `start`, of which the file has `size` bytes.
@@ -177,7 +178,7 @@ impl SlabAlloc {
         let mapping = &mut entry.primary;
         if size < SECTION_SIZE {
             let monitor = self.write_monitor();
-            let (access, offset) = (L::File_access_ReadOnly, start as i64);
+            let (access, offset) = (Access::ReadOnly, start as i64);
             let reserved =
                 mapbase_try_reserve(mapping, self.file(), access, SECTION_SIZE, offset, monitor.as_ref()); // Throws
             if reserved {

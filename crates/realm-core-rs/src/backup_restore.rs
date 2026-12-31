@@ -9,6 +9,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::file::Mode;
 use core::ffi::CStr;
 use std::time::SystemTime;
 
@@ -74,7 +75,7 @@ impl<'a> BackupHandler<'a> {
     /// Adds a line to the log, if a new logger logs this level. `fmt` gets the time, the name and the age.
     fn log(&self, level: i32, fmt: &CStr, name: &[u8], age: Option<f64>) {
         let log_path = [self.path, b".backup-log"].concat();
-        let file = File::open_new(&log_path, L::File_mode_Append); // Throws
+        let file = File::open_new(&log_path, Mode::Append); // Throws
         let time = time_text(now()); // Throws
         if LogCategory::Storage.default_level() > level {
             return;

@@ -3,6 +3,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::file::{Access, Create};
 use super::{target_file_format_version, DestroyGuard, Group, HistoryVersion, TYPE_HAS_REFS, TYPE_NORMAL};
 use crate::array::{write_ref, LocalArray, HEADER_SIZE};
 use crate::abi::layout as L;
@@ -171,7 +172,7 @@ impl Group {
     pub(crate) fn write_path(&self, path: &[u8], key: Option<&[u8; 64]>, version: u64, write_history: bool) {
         let part = if write_history { HistoryPart::All } else { HistoryPart::None };
         let mut file = File::new();
-        file.open(path, L::File_access_ReadWrite, L::File_create_Must, 0); // Throws
+        file.open(path, Access::ReadWrite, Create::Must); // Throws
         self.write_file(&file, key, version, part); // Throws
     }
 }
