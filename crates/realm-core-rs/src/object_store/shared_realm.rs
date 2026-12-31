@@ -16,7 +16,7 @@ pub(crate) use writes::{delete_files, throw_invalid_encryption_key};
 use core::cell::{Cell, OnceCell, RefCell};
 use core::ops::Deref;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
 
 use crate::error::noexcept;
@@ -141,6 +141,10 @@ pub(crate) struct Realm {
     transaction: OptionCell<TransactionRef>,
     scheduler: SharedCell<Option<Arc<dyn Scheduler>>>,
     config: SharedCell<RealmConfig>,
+    /// `config.schema_mode` and `config.automatic_change_notifications`, which the checks of each read use: these
+    /// need no lock.
+    mode: AtomicU8,
+    automatic_notifications: AtomicBool,
     /// `None` when the realm is closed.
     coordinator: OptionCell<Arc<RealmCoordinator>>,
     this: OnceCell<WeakRealmRef>,
@@ -195,6 +199,8 @@ impl Realm {
             schema: SharedCell::default(),
             transaction: OptionCell::default(),
             scheduler: SharedCell::new(config.scheduler.clone()),
+            mode: AtomicU8::new(config.schema_mode),
+            automatic_notifications: AtomicBool::new(config.automatic_change_notifications),
             config: SharedCell::new(config),
             coordinator: OptionCell::default(),
             this: OnceCell::new(),
@@ -248,7 +254,7 @@ impl Realm {
     // --- The settings ---
 
     fn mode(&self) -> u8 {
-        self.config.with(|config| config.schema_mode)
+        self.mode.load(Ordering::Relaxed)
     }
 
     fn subset_mode(&self) -> SubsetMode {
@@ -328,7 +334,7 @@ impl Realm {
     }
 
     pub(crate) fn is_in_transaction(&self) -> bool {
-        self.stage() == Some(Stage::Writing) && !self.is_immutable()
+        !self.is_immutable() && self.stage() == Some(Stage::Writing)
     }
 
     pub(crate) fn is_in_async_transaction(&self) -> bool {
@@ -378,8 +384,9 @@ impl Realm {
     }
 
     pub(crate) fn can_deliver_notifications(&self) -> bool {
-        let is_automatic = |config: &RealmConfig| config.schema_mode != MODE_IMMUTABLE && config.automatic_change_notifications;
-        self.config.with(is_automatic) && self.scheduler.get().is_some_and(|scheduler| scheduler.can_invoke())
+        let is_automatic = !self.is_immutable() && self.automatic_notifications.load(Ordering::Relaxed);
+        // `can_invoke` can call the user, so it runs without the lock.
+        is_automatic && self.scheduler.get().is_some_and(|scheduler| scheduler.can_invoke())
     }
 
     fn check_can_create_write_transaction(&self) {
@@ -457,7 +464,10 @@ impl Realm {
         drop(context);
         self.coordinator.set(None);
         self.scheduler.set(None);
-        self.config.set(RealmConfig::default());
+        let config = RealmConfig::default();
+        self.mode.store(config.schema_mode, Ordering::Relaxed);
+        self.automatic_notifications.store(config.automatic_change_notifications, Ordering::Relaxed);
+        self.config.set(config);
     }
 }
 

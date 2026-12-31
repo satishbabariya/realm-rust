@@ -111,7 +111,8 @@ leaf! {
     Double(Reals<f64>) Reals::new,
     String(Texts) Texts::new,
     Binary(Binaries) Binaries::new,
-    Mixed(MixedValues) MixedValues::new,
+    /// Boxed: it is more than twice the size of the others, and every leaf would have its size.
+    Mixed(Box<MixedValues>) |alloc| Box::new(MixedValues::new(alloc)),
     Timestamp(Timestamps) Timestamps::new,
     Decimal(Decimals) Decimals::new,
     /// An `ObjectId` that is not null, which a cluster itself reads as [`Kind::ObjectIdNull`].

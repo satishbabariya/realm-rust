@@ -154,7 +154,7 @@ impl Folded {
     pub(crate) fn is_in_by(&self, text: &[u8], table: &SkipTable) -> bool {
         let Some(last) = self.len().checked_sub(1) else { return !text.is_empty() };
         let ends = [self.upper[last], self.lower[last]];
-        find_by(text, self.len(), table, |c, part| ends.contains(&c) && self.equals(part))
+        find_by(text, self.len(), table, |c| ends.contains(&c), |part| self.equals(part))
     }
 
     /// Whether `text` matches this as a pattern.
@@ -163,16 +163,21 @@ impl Folded {
     }
 }
 
-/// Goes through the places where a text of `len` bytes can be, by its [`SkipTable`]. `is_match` gets the last byte of the
-/// place, and all of it.
-fn find_by(text: &[u8], len: usize, table: &SkipTable, is_match: impl Fn(u8, &[u8]) -> bool) -> bool {
-    let mut end = len;
-    while let Some(part) = text.get(..end) {
-        let c = part[end - 1];
-        if is_match(c, &part[end - len..]) {
+/// Goes through the places where a text of `len` bytes can be, by its [`SkipTable`]. `ends_with` gets the last byte of a
+/// place, and `is_match` all of it if that byte can be the last one.
+fn find_by(
+    text: &[u8],
+    len: usize,
+    table: &SkipTable,
+    ends_with: impl Fn(u8) -> bool,
+    is_match: impl Fn(&[u8]) -> bool,
+) -> bool {
+    let Some(mut last) = len.checked_sub(1) else { return true };
+    while let Some(&c) = text.get(last) {
+        if ends_with(c) && is_match(&text[last - (len - 1)..=last]) {
             return true;
         }
-        end += match table[usize::from(c)] {
+        last += match table[usize::from(c)] {
             0 => len,
             skip => usize::from(skip),
         };
@@ -194,7 +199,7 @@ pub(crate) fn skip_table(text: &[u8]) -> SkipTable {
 pub(crate) fn contains_by(text: &[u8], needle: &[u8], table: &SkipTable) -> bool {
     match needle.last() {
         None => true,
-        Some(&last) => find_by(text, needle.len(), table, |c, part| c == last && part == needle),
+        Some(&last) => find_by(text, needle.len(), table, |c| c == last, |part| part == needle),
     }
 }
 

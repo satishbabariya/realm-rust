@@ -8,14 +8,13 @@
 //! The order of a sort does not depend on the algorithm: the `Sorter` compares the index in the
 //! view last, so no two pairs are equal. `std::sort` of libstdc++ ([`crate::std_sort`]) is used
 //! anyway, so that the comparisons, and the objects that they read, are those of C++.
-//!
-//! [`cxx`] keeps the `ExtendedColumnKey` of C++ layout that the link chains of the parser and the
-//! `LinkMap` of query expressions still use.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::RefCell;
+use core::ops::{Deref, DerefMut};
+use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::col_key::{ATTR_COLLECTION, ATTR_DICTIONARY, ATTR_LIST};
@@ -510,24 +509,60 @@ pub(crate) fn execute_on_keys(descriptor: &Descriptor, keys: &VecCell<i64>) {
 /// threads at once, as reads of a `std::vector` can in C++, so the vector is behind a lock and not a
 /// `RefCell`, whose borrow count is not atomic. Nothing calls back into the same ordering while it holds
 /// the lock.
-struct Locked<T>(Mutex<Vec<T>>);
+struct Locked<T> {
+    items: Mutex<Vec<T>>,
+    /// The length of the vector when the lock was last given back, so that the checks of the common empty case
+    /// need no atomic read-modify-write.
+    len: AtomicUsize,
+}
+
+/// The vector while the lock is held. It updates the length when it is dropped.
+struct Guard<'a, T> {
+    items: MutexGuard<'a, Vec<T>>,
+    len: &'a AtomicUsize,
+}
+
+impl<T> Deref for Guard<'_, T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        &self.items
+    }
+}
+
+impl<T> DerefMut for Guard<'_, T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        &mut self.items
+    }
+}
+
+impl<T> Drop for Guard<'_, T> {
+    fn drop(&mut self) {
+        self.len.store(self.items.len(), Ordering::Release);
+    }
+}
 
 impl<T> Locked<T> {
     const fn new() -> Self {
-        Locked(Mutex::new(Vec::new()))
+        Locked { items: Mutex::new(Vec::new()), len: AtomicUsize::new(0) }
     }
 
-    fn borrow(&self) -> MutexGuard<'_, Vec<T>> {
+    fn borrow(&self) -> Guard<'_, T> {
         // A panic while the lock was held left the vector whole: each change is one call on it.
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        let items = self.items.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        Guard { items, len: &self.len }
     }
 
-    fn borrow_mut(&self) -> MutexGuard<'_, Vec<T>> {
+    fn borrow_mut(&self) -> Guard<'_, T> {
         self.borrow()
     }
 
     fn replace(&self, value: Vec<T>) -> Vec<T> {
         core::mem::replace(&mut *self.borrow(), value)
+    }
+
+    /// The length, without the lock.
+    fn len(&self) -> usize {
+        self.len.load(Ordering::Acquire)
     }
 }
 
@@ -572,7 +607,7 @@ impl DescriptorOrdering {
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.descriptors.borrow().len()
+        self.descriptors.len()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -675,6 +710,9 @@ impl DescriptorOrdering {
 
     /// `get_versions(group, versions)`: adds the versions of the tables that the descriptors use.
     pub(crate) fn add_versions(&self, group: Option<&Group>, versions: &mut TableVersions) {
+        if self.dependencies.len() == 0 {
+            return;
+        }
         for &key in self.dependencies.borrow().iter() {
             let group = group.expect("an ordering with dependencies has a group");
             let content_version = group.attached_table(key).content_version(); // Throws
