@@ -22,7 +22,7 @@ use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use crate::error::noexcept;
+use crate::error::{noexcept, OrThrow};
 use crate::array::{ArrayCell, LocalArray, MemRef};
 use crate::alloc::{Allocator, AllocatorKind, RefTranslation, SECTION_SIZE};
 use crate::error::attempt;
@@ -244,7 +244,7 @@ impl Drop for SlabAlloc {
             self.old_translations.free();
             self.old_mappings.free();
             self.translations.free();
-            (*self.file.get()).close(); // Its `Drop` finds it closed.
+            (*self.file.get()).close().or_throw(); // Its `Drop` finds it closed.
             self.mappings.free();
         })
     }
@@ -515,9 +515,9 @@ impl SlabAlloc {
     /// `resize_file(size)`: makes the file larger.
     pub(crate) fn resize_file(&self, size: usize) {
         if self.attach_mode.get() == AttachMode::SharedFile {
-            prealloc(self.file(), size as i64); // Throws
+            prealloc(self.file(), size as i64).or_throw();
             if self.config.get().syncs_to_disk() {
-                file_sync(self.file()); // Throws
+                file_sync(self.file()).or_throw();
             }
         } else {
             if size > self.memory_size() {
@@ -568,7 +568,7 @@ impl SlabAlloc {
                 self.mappings.clear();
                 self.youngest_live_version.set(0);
                 if !keep_file_open {
-                    self.file().close();
+                    self.file().close().or_throw();
                 }
             }
             AttachMode::Heap => self.data.set(null_mut()),

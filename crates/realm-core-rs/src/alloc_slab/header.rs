@@ -1,8 +1,8 @@
 //! The header of a file, and the checks of it.
 
+use crate::error::Error;
 use crate::file::Access;
-use crate::error::attempt;
-use crate::throw::{Class, format};
+use crate::throw::{format, Class};
 use core::ffi::CStr;
 use core::fmt::Write;
 use core::mem::offset_of;
@@ -95,19 +95,17 @@ impl Write for FixedText {
     }
 }
 
-/// `throw InvalidDatabase(util::format(fmt, args...), path)`
-#[cold]
-fn throw_invalid_database_format(fmt: &CStr, args: &[Printable], path: &[u8]) -> ! {
-    throw_invalid_database(&format(fmt, args), path)
+/// `InvalidDatabase(util::format(fmt, args...), path)`
+fn invalid_database_format(fmt: &CStr, args: &[Printable], path: &[u8]) -> Error {
+    invalid_database(&format(fmt, args), path)
 }
 
-/// `throw InvalidDatabase(message, path)`
-#[cold]
-pub(crate) fn throw_invalid_database(message: &[u8], path: &[u8]) -> ! {
-    crate::throw::throw_invalid_database(message, path)
+/// `InvalidDatabase(message, path)`
+pub(crate) fn invalid_database(message: &[u8], path: &[u8]) -> Error {
+    crate::throw::invalid_database(message, path)
 }
 
-/// `validate_header(header, footer, size, path, is_encrypted)`: throws `InvalidDatabase` if this is not the
+/// `validate_header(header, footer, size, path, is_encrypted)`: fails with `InvalidDatabase` if this is not the
 /// header of a file with this size. Returns the top ref.
 ///
 /// # Safety
@@ -119,32 +117,32 @@ unsafe fn validate_header(
     size: usize,
     path: &[u8],
     is_encrypted: bool,
-) -> usize {
+) -> Result<usize, Error> {
     let size_arg = Printable::uint(size as u64);
     if size < HEADER_SIZE {
         let fmt = c"file is non-empty but too small (%1 bytes) to be a valid Realm.";
-        throw_invalid_database_format(fmt, &[size_arg], path);
+        return Err(invalid_database_format(fmt, &[size_arg], path));
     }
     if !size.is_multiple_of(8) {
-        throw_invalid_database_format(c"file has an invalid size (%1).", &[size_arg], path);
+        return Err(invalid_database_format(c"file has an invalid size (%1).", &[size_arg], path));
     }
     // SAFETY: same contract.
     let header = unsafe { header.read_unaligned() };
-    let throw = |message: &[u8]| -> ! { throw_header_exception(message, &header, path) };
+    let error = |message: &[u8]| header_exception(message, &header, path);
     if header.mnemonic != MNEMONIC {
-        throw(if is_encrypted {
+        return Err(error(if is_encrypted {
             b"header has invalid mnemonic. The file does not appear to be Realm file."
         } else {
             b"header has invalid mnemonic. The file is either not a Realm file, is an encrypted Realm file but no \
               encryption key was supplied, or is corrupted."
-        });
+        }));
     }
 
     let mut top_ref = header.top_refs[header.slot()];
     if header.is_streaming() {
         if size < HEADER_SIZE + FOOTER_SIZE {
             let fmt = c"file is in streaming format but too small (%1 bytes) to be a valid Realm.";
-            throw_invalid_database_format(fmt, &[size_arg], path);
+            return Err(invalid_database_format(fmt, &[size_arg], path));
         }
         // SAFETY: same contract.
         let footer = unsafe { footer.read_unaligned() };
@@ -152,30 +150,30 @@ unsafe fn validate_header(
         if footer.magic_cookie != L::SlabAlloc_footer_magic_cookie {
             let fmt =
                 c"file is in streaming format but has an invalid footer cookie (%1). The file is probably truncated.";
-            throw_invalid_database_format(fmt, &[Printable::uint(footer.magic_cookie)], path);
+            return Err(invalid_database_format(fmt, &[Printable::uint(footer.magic_cookie)], path));
         }
     }
     if top_ref % 8 != 0 {
-        throw(b"top ref is not aligned");
+        return Err(error(b"top ref is not aligned"));
     }
     if top_ref >= size as u64 {
         let fmt = c"top ref is outside of the file (size: %1, top_ref: %2). The file has probably been truncated.";
         let args = [size_arg, Printable::uint(top_ref)];
-        throw_header_exception(&format(fmt, &args), &header, path)
+        return Err(header_exception(&format(fmt, &args), &header, path));
     }
-    top_ref as usize
+    Ok(top_ref as usize)
 }
 
 impl File {
     /// A new map of a part of the file, for reading. Its pages are decrypted.
-    fn map_part(&self, offset: usize, size: usize, monitor: Option<&Arc<WriteMonitor>>) -> MapBase {
+    fn map_part(&self, offset: usize, size: usize, monitor: Option<&Arc<WriteMonitor>>) -> Result<MapBase, Error> {
         let mut map = MapBase::new();
-        mapbase_map(&mut map, self, Access::ReadOnly, size, offset as i64, monitor); // Throws
-        map
+        mapbase_map(&mut map, self, Access::ReadOnly, size, offset as i64, monitor)?;
+        Ok(map)
     }
 }
 
-/// `read_and_validate_header(file, path, size, session_initiator, monitor)`: throws
+/// `read_and_validate_header(file, path, size, session_initiator, monitor)`: fails with
 /// `InvalidDatabase` if the file is not a database. Returns the top ref.
 ///
 /// # Safety
@@ -185,39 +183,34 @@ pub(super) unsafe fn read_and_validate_header(
     path: &[u8],
     size: usize,
     monitor: Option<&Arc<WriteMonitor>>,
-) -> usize {
-    let mut top_ref = 0;
-    let read = || {
+) -> Result<usize, Error> {
+    let read = || -> Result<usize, Error> {
         // SAFETY: same contract. The maps end in here. The header is in the first one, and the footer in the
         // second one if there is a footer.
         unsafe {
-            let map = file.map_part(0, HEADER_SIZE, monitor); // Throws
-            map.read_barrier(); // Throws
+            let map = file.map_part(0, HEADER_SIZE, monitor)?;
+            map.read_barrier()?;
             let header = map.addr().cast::<Header>();
-            let mut footer_map = MapBase::new();
+            let footer_map;
             let mut footer = null();
             if (*header).is_streaming() && size >= FOOTER_SIZE + HEADER_SIZE {
                 let footer_ref = size - FOOTER_SIZE;
                 let offset = footer_ref % page_size();
-                footer_map = file.map_part(footer_ref - offset, FOOTER_SIZE + offset, monitor); // Throws
-                footer_map.read_barrier_at(offset, FOOTER_SIZE); // Throws
+                footer_map = file.map_part(footer_ref - offset, FOOTER_SIZE + offset, monitor)?;
+                footer_map.read_barrier_at(offset, FOOTER_SIZE)?;
                 footer = footer_map.addr().wrapping_add(offset).cast();
             }
-            top_ref = validate_header(header, footer, size, path, file.encryption().is_some()); // Throws
-            drop(footer_map);
+            validate_header(header, footer, size, path, file.encryption().is_some())
         }
     };
-    if let Err(error) = attempt(read) {
-        match error.class() {
-            Class::InvalidDatabase => error.throw(),
-            Class::DecryptionFailed => {
-                let args = [Printable::bytes(error.what())];
-                throw_invalid_database_format(c"Realm file decryption failed (%1)", &args, path)
-            }
-            _ => throw_invalid_database(error.what(), path),
+    read().map_err(|error| match error.class() {
+        Class::InvalidDatabase => error,
+        Class::DecryptionFailed => {
+            let args = [Printable::bytes(error.what())];
+            invalid_database_format(c"Realm file decryption failed (%1)", &args, path)
         }
-    }
-    top_ref
+        _ => invalid_database(error.what(), path),
+    })
 }
 
 impl SlabAlloc {
@@ -229,24 +222,24 @@ impl SlabAlloc {
     /// The header as it is now, for the case that another process changed it. Something must be attached.
     ///
     /// `header()` is the start of the mapping that the file was attached with. If the file has grown, that mapping can be gone.
-    fn current_header(&self) -> Header {
+    fn current_header(&self) -> Result<Header, Error> {
         let _lock = self.mapping_mutex.lock(); // Throws
-        self.refresh_start_of_file(); // Throws
+        self.refresh_start_of_file()?;
         let start = self.mappings.get(0, |first| first.primary.addr()).unwrap_or(self.data.get());
         assert!(!start.is_null());
         // SAFETY: what is attached starts with a header, and stays mapped while this has the mutex.
-        unsafe { start.cast::<Header>().read_unaligned() }
+        Ok(unsafe { start.cast::<Header>().read_unaligned() })
     }
 
     /// `get_committed_file_format_version()`. Something must be attached.
-    pub(crate) fn committed_file_format_version(&self) -> i32 {
-        self.current_header().file_format_version()
+    pub(crate) fn committed_file_format_version(&self) -> Result<i32, Error> {
+        Ok(self.current_header()?.file_format_version())
     }
 
     /// The top ref in the header of the attached file.
-    pub(crate) fn current_top_ref(&self) -> usize {
-        let header = self.current_header(); // Throws
-        header.top_refs[header.slot()] as usize
+    pub(crate) fn current_top_ref(&self) -> Result<usize, Error> {
+        let header = self.current_header()?;
+        Ok(header.top_refs[header.slot()] as usize)
     }
 
     /// `convert_from_streaming_form(top_ref)`: moves the top ref from the footer to the header. A file must
@@ -254,35 +247,36 @@ impl SlabAlloc {
     ///
     /// # Safety
     /// This process must be the only one that has the file open, and `top_ref` must be its top ref.
-    pub(crate) unsafe fn convert_from_streaming_form(&self, top_ref: usize) {
+    pub(crate) unsafe fn convert_from_streaming_form(&self, top_ref: usize) -> Result<(), Error> {
         // SAFETY: the attached file starts with a header.
         if !unsafe { *self.header() }.is_streaming() {
-            return;
+            return Ok(());
         }
         let mut map = MapBase::new();
-        map.map(self.file(), Access::ReadWrite, HEADER_SIZE, 0); // Throws
+        map.map(self.file(), Access::ReadWrite, HEADER_SIZE, 0)?;
         let header = map.addr().cast::<Header>();
-        let change = |change: &dyn Fn(&mut Header)| {
-            map.read_barrier(); // Throws
+        let change = |change: &dyn Fn(&mut Header)| -> Result<(), Error> {
+            map.read_barrier()?;
             // SAFETY: the map has the header, which nothing else uses now.
             change(unsafe { &mut *header });
             map.write_barrier();
-            map.sync(); // Throws
+            map.sync()
         };
         // The new top ref must be on the disk before it is selected.
         change(&|header| {
             header.top_refs[1] = top_ref as u64;
             header.file_formats[1] = header.file_formats[0];
-        });
-        change(&|header| header.flags |= L::SlabAlloc_flags_SelectBit);
-        self.refresh_start_of_file(); // Throws
+        })?;
+        change(&|header| header.flags |= L::SlabAlloc_flags_SelectBit)?;
+        self.refresh_start_of_file()?;
+        Ok(())
     }
 }
 
 // --- C++ names -------------------------------------------------------------------------
 
 /// `static void throw_header_exception(std::string msg, const Header&, const std::string& path)`
-pub fn throw_header_exception(message: &[u8], header: &Header, path: &[u8]) -> ! {
+pub fn header_exception(message: &[u8], header: &Header, path: &[u8]) -> Error {
     let mut text = FixedText { bytes: [0; 255], len: 0 };
     let Header { top_refs, mnemonic, file_formats, flags, .. } = header;
     let _ = write!(text, " top_ref[0]: {:X}, top_ref[1]: {:X}, mnemonic:", top_refs[0], top_refs[1]);
@@ -290,5 +284,5 @@ pub fn throw_header_exception(message: &[u8], header: &Header, path: &[u8]) -> !
         let _ = write!(text, " {byte:X}");
     });
     let _ = write!(text, ", fmt[0]: {}, fmt[1]: {}, flags: {flags:X}", file_formats[0], file_formats[1]);
-    throw_invalid_database(&[message, &text.bytes[..text.len]].concat(), path)
+    invalid_database(&[message, &text.bytes[..text.len]].concat(), path)
 }

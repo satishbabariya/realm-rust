@@ -13,9 +13,13 @@ use std::time::Duration;
 use crate::array::ArrayCell;
 use crate::alloc_slab::{Config, Header, SlabAlloc};
 use crate::backup_restore::{is_accepted_file_format, BackupHandler};
-use crate::error::{attempt, catch, Class};
 use crate::cxx::with_object_mut;
-use crate::throw::{format, throw_file_format_upgrade_required, throw_incompatible_histories, throw_incompatible_lock_file, throw_invalid_database, throw_unsupported_file_format_version};
+use crate::db::wrong_transaction_state;
+use crate::error::{Class, Error, OrThrow};
+use crate::throw::{
+    file_format_upgrade_required, format, incompatible_histories, incompatible_lock_file, invalid_database,
+    unsupported_file_format_version,
+};
 use crate::file::{file_move, file_remove, file_sync, get_size, prealloc, resize, rw_unlock, try_make_dir};
 use crate::group::{
     read_only_version_check, target_file_format_version, validate_top_array, Group, HistoryPart, HistoryVersion,
@@ -63,31 +67,30 @@ impl MinStdRand0 {
 }
 
 /// `std::random_device r; r()`: a random number from the system.
-fn random_device_value() -> u32 {
+fn random_device_value() -> Result<u32, Error> {
     let mut value = [0u8; 4];
     // SAFETY: the buffer has 4 writable bytes.
     let n = unsafe { libc::getrandom(value.as_mut_ptr().cast(), value.len(), 0) };
     if n != 4 {
         let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-        crate::file_mapper::throw_system_error(err, b"random_device::random_device(const std::string&): device not available");
+        let what = b"random_device::random_device(const std::string&): device not available";
+        return Err(crate::file_mapper::system_error(err, what));
     }
-    u32::from_ne_bytes(value)
+    Ok(u32::from_ne_bytes(value))
 }
 
 // ---------------------------------------------------------------------------
 // Exceptions
 // ---------------------------------------------------------------------------
 
-/// `throw IncompatibleLockFile(path, util::format(fmt, args...))`
-#[cold]
-fn throw_lock_file(path: &[u8], fmt: &CStr, args: &[Printable]) -> ! {
-    throw_incompatible_lock_file(path, &format(fmt, args))
+/// `IncompatibleLockFile(path, util::format(fmt, args...))`
+fn unfit_lock_file(path: &[u8], fmt: &CStr, args: &[Printable]) -> Error {
+    incompatible_lock_file(path, &format(fmt, args))
 }
 
-/// `throw IncompatibleHistories(util::format(fmt, args...), path)`
-#[cold]
-fn throw_histories(path: &[u8], fmt: &CStr, args: &[Printable]) -> ! {
-    throw_incompatible_histories(&format(fmt, args), path)
+/// `IncompatibleHistories(util::format(fmt, args...), path)`
+fn unfit_histories(path: &[u8], fmt: &CStr, args: &[Printable]) -> Error {
+    incompatible_histories(&format(fmt, args), path)
 }
 
 // ---------------------------------------------------------------------------
@@ -127,7 +130,7 @@ struct Opening<'a> {
 /// # Safety
 /// Nothing else may use the database yet, and it must not be open. The encryption key in the options must
 /// be null or have 64 bytes.
-pub unsafe fn db_open(this: &Db, path: &[u8], options: &DbOptions) {
+pub unsafe fn db_open(this: &Db, path: &[u8], options: &DbOptions) -> Result<(), Error> {
     // SAFETY: same contract.
     unsafe {
         *this.db_path.get_mut() = path.to_vec();
@@ -137,7 +140,7 @@ pub unsafe fn db_open(this: &Db, path: &[u8], options: &DbOptions) {
         }
         this.log(LEVEL_DETAIL, c"Open file: %1", &[Printable::bytes(path)]); // Throws
         if options.is_immutable {
-            return this.open_immutable(path, options); // Throws
+            return this.open_immutable(path, options);
         }
     }
 
@@ -161,15 +164,16 @@ pub unsafe fn db_open(this: &Db, path: &[u8], options: &DbOptions) {
                 stored_history_schema_version: -1,
             };
             // SAFETY: same contract.
-            unsafe { opening.open_session() }; // Throws
+            unsafe { opening.open_session() }?;
             opening.log(); // Throws
-            // SAFETY: if something throws, nothing uses the database any more.
-            let close = OnDrop::new(|| unsafe { db_close(this, 0) });
-            opening.upgrade(); // Throws
+            // SAFETY: if something fails, nothing uses the database any more.
+            let close = OnDrop::new(|| unsafe { db_close(this, 0) }.or_throw());
+            opening.upgrade()?;
             close.cancel();
             this.alloc.set_read_only(true);
         }
     }
+    Ok(())
 }
 
 impl Db {
@@ -189,17 +193,18 @@ impl Db {
     ///
     /// # Safety
     /// As for [`db_open`].
-    unsafe fn open_immutable(&self, path: &[u8], options: &DbOptions) {
+    unsafe fn open_immutable(&self, path: &[u8], options: &DbOptions) -> Result<(), Error> {
         let mut config =
             Config { read_only: true, no_create: true, encryption_key: options.encryption_key, ..Config::DEFAULT };
         // SAFETY: same contract.
         unsafe {
-            let top_ref = self.alloc.attach_file(path, &mut config, None); // Throws
+            let top_ref = self.alloc.attach_file(path, &mut config, None)?;
             let detach = OnDrop::new(|| self.alloc.detach());
-            read_only_version_check(&self.alloc, top_ref, path); // Throws
+            read_only_version_check(&self.alloc, top_ref, path)?;
             self.set_fake_read_lock(top_ref, self.alloc.baseline()); // Throws
             detach.cancel();
         }
+        Ok(())
     }
 
     /// `m_fake_read_lock_if_immutable = ReadLockInfo::make_fake(top_ref, file_size)`
@@ -247,19 +252,19 @@ impl Opening<'_> {
     ///
     /// # Safety
     /// As for [`db_open`].
-    unsafe fn open_session(&mut self) {
+    unsafe fn open_session(&mut self) -> Result<(), Error> {
         let mut random = MinStdRand0::new();
         loop {
             let used = Self::MAX_RETRIES - self.retries_left;
             if used > 0 {
                 if used == 1 {
-                    random.seed(random_device_value()); // Throws
+                    random.seed(random_device_value()?);
                 }
                 sleep(Duration::from_millis(random.next() % (used as u64 * 10)));
             }
             // SAFETY: same contract.
-            if let Attempt::Done = unsafe { self.try_open() } {
-                return; // Throws
+            if let Attempt::Done = unsafe { self.try_open() }? {
+                return Ok(());
             }
         }
     }
@@ -268,28 +273,27 @@ impl Opening<'_> {
     ///
     /// # Safety
     /// As for [`db_open`].
-    unsafe fn try_open(&mut self) -> Attempt {
+    unsafe fn try_open(&mut self) -> Result<Attempt, Error> {
         let db = self.db;
         // SAFETY: same contract: only this function uses the file and its map.
         let file = unsafe {
             let file = db.file.get_mut();
-            file.open(self.lockfile_path, Access::ReadWrite, Create::Auto); // Throws
+            file.open(self.lockfile_path, Access::ReadWrite, Create::Auto)?;
             db.file.get()
         };
-        let close = OnDrop::new(|| file.close());
+        let close = OnDrop::new(|| file.close().or_throw());
         // SAFETY: as above. When the map goes away, there is no reference to its memory.
-        let map = |size| unsafe { db.file_map.get_mut().map(file, Access::ReadWrite, size, 0) }; // Throws
+        let map = |size| unsafe { db.file_map.get_mut().map(file, Access::ReadWrite, size, 0) };
         // SAFETY: as above.
-        let unmap = || unsafe { db.file_map.get_mut().unmap() };
+        let unmap = || unsafe { db.file_map.get_mut().unmap() }.or_throw();
         let shared_info = || db.file_map.get().addr().cast::<SharedInfo>();
 
-        // Throws
-        if rw_lock(file, 1, 1) {
+        if rw_lock(file, 1, 1)? {
             // No other process has the file open, so what is in it is old.
             let _unlock = OnDrop::new(|| rw_unlock(file));
-            resize(file, 0); // Throws
-            prealloc(file, size_of::<SharedInfo>() as i64); // Throws
-            map(size_of::<SharedInfo>()); // Throws
+            resize(file, 0)?;
+            prealloc(file, size_of::<SharedInfo>() as i64)?;
+            map(size_of::<SharedInfo>())?;
             let _unmap = OnDrop::new(unmap);
             let history_type = self.history_type as i8;
             let schema_version = self.history_schema_version as u16;
@@ -301,21 +305,20 @@ impl Opening<'_> {
         }
 
         // The shared lock tells other processes that the file is in use.
-        rw_lock(file, 0, 0); // Throws
+        rw_lock(file, 0, 0)?;
         let unlock = OnDrop::new(|| rw_unlock(file));
-        try_make_dir(self.coordination_dir); // Throws
+        try_make_dir(self.coordination_dir)?;
 
-        let size = match usize::try_from(get_size(file)) {
-            Ok(0) | Err(_) => return Attempt::Retry,
+        let size = match usize::try_from(get_size(file)?) {
+            Ok(0) | Err(_) => return Ok(Attempt::Retry),
             Ok(size) => size.min(size_of::<SharedInfo>()),
         };
-        map(size); // Throws
+        map(size)?;
         let unmap = OnDrop::new(unmap);
         // SAFETY: the map has at least one page, and other processes change only what are cells here.
         let info = unsafe { &*shared_info() };
-        // Throws
-        if info.init_complete.load(Ordering::SeqCst) == 0 || !self.lock_file_fits(info, size) {
-            return Attempt::Retry;
+        if info.init_complete.load(Ordering::SeqCst) == 0 || !self.lock_file_fits(info, size)? {
+            return Ok(Attempt::Retry);
         }
         // SAFETY: the mutexes are initialized. `close` or the guards are the last to use them.
         unsafe {
@@ -324,11 +327,11 @@ impl Opening<'_> {
             db.versionlist_mutex.set_shared_part(&info.versionlist_mutex);
         }
         if !info.controlmutex.is_valid() {
-            throw_lock_file(
+            return Err(unfit_lock_file(
                 self.path,
                 c"Control mutex is invalid. This suggests that incompatible pthread libraries are in use.",
                 &[],
-            );
+            ));
         }
 
         {
@@ -336,19 +339,19 @@ impl Opening<'_> {
             // SAFETY: the version manager goes away before the file and the mutex.
             let mut version_manager = Some(unsafe { VersionManager::for_file(file, &db.versionlist_mutex) });
             // SAFETY: same contract.
-            if let Attempt::Retry = unsafe { self.attach(info, &mut version_manager) } {
-                return Attempt::Retry; // Throws
+            if let Attempt::Retry = unsafe { self.attach(info, &mut version_manager) }? {
+                return Ok(Attempt::Retry);
             }
             unmap.cancel();
             close.cancel();
         }
         unlock.cancel();
-        Attempt::Done
+        Ok(Attempt::Done)
     }
 
     /// Checks that this program can use the lock file, of which `size` bytes are in memory. If not, it may be
-    /// that another process creates it, so this only throws after some retries.
-    fn lock_file_fits(&mut self, info: &SharedInfo, size: usize) -> bool {
+    /// that another process creates it, so this only fails after some retries.
+    fn lock_file_fits(&mut self, info: &SharedInfo, size: usize) -> Result<bool, Error> {
         let (mutex_size, condvar_size) = (size_of::<RobustMutex>(), size_of::<SharedCondVar>());
         let (fmt, found, expected) = if size < size_of::<SharedInfo>() {
             let fmt = c"Architecture mismatch: SharedInfo size is %1 but should be %2.";
@@ -363,13 +366,13 @@ impl Opening<'_> {
             let fmt = c"Architecture mismatch: Condition variable size is %1 but should be %2.";
             (fmt, info.size_of_condvar.into(), condvar_size)
         } else {
-            return true;
+            return Ok(true);
         };
         if self.retries_left != 0 {
             self.retries_left -= 1;
-            return false;
+            return Ok(false);
         }
-        throw_lock_file(self.path, fmt, &[Printable::uint(found as u64), Printable::uint(expected as u64)])
+        Err(unfit_lock_file(self.path, fmt, &[Printable::uint(found as u64), Printable::uint(expected as u64)]))
     }
 
     /// Attaches the database file, and starts or joins the session. Takes the version manager if that is done.
@@ -377,7 +380,11 @@ impl Opening<'_> {
     /// # Safety
     /// As for [`db_open`]. The control mutex must be locked, and `info` must be the one in the mapped lock
     /// file.
-    unsafe fn attach(&mut self, info: &SharedInfo, version_manager: &mut Option<Arc<VersionManager>>) -> Attempt {
+    unsafe fn attach(
+        &mut self,
+        info: &SharedInfo,
+        version_manager: &mut Option<Arc<VersionManager>>,
+    ) -> Result<Attempt, Error> {
         let (db, options) = (self.db, self.options);
         let versions = version_manager.as_ref().expect("the caller made it");
         let is_first = info.num_participants.get() == 0;
@@ -395,46 +402,45 @@ impl Opening<'_> {
         unsafe {
             let monitor = WriteMonitor::new(versions);
             drop(db.write_monitor.replace(Some(monitor)));
-            let attach = || self.top_ref = db.alloc.attach_file(self.path, &mut config, db.write_monitor()); // Throws
-            if catch(Class::Retry, attach).is_err() {
-                return Attempt::Retry;
-            }
+            self.top_ref = match db.alloc.attach_file(self.path, &mut config, db.write_monitor()) {
+                Err(error) if error.is_a(Class::Retry) => return Ok(Attempt::Retry),
+                attached => attached?,
+            };
         }
-        self.file_format_version = db.alloc.committed_file_format_version();
+        self.file_format_version = db.alloc.committed_file_format_version()?;
         self.target_file_format_version = target_file_format_version(self.file_format_version, self.history_type);
 
         let backup = BackupHandler::new(self.path);
         let mut attach = || {
-            // Throws
-            if backup.must_restore(self.file_format_version) {
+            if backup.must_restore(self.file_format_version)? {
                 // SAFETY: nothing uses the file yet.
                 unsafe { db.alloc.detach() };
-                backup.restore(); // Throws
-                return Attempt::Retry;
+                backup.restore()?;
+                return Ok(Attempt::Retry);
             }
-            backup.delete_old_backups(); // Throws
+            backup.delete_old_backups();
 
             // SAFETY: nothing uses the file if this does not succeed.
             let detach = OnDrop::new(|| unsafe { db.alloc.detach() });
-            self.validate(); // Throws
+            self.validate()?;
             if options.backup_at_file_format_change {
-                backup.back_up_if_needed(self.file_format_version, self.target_file_format_version); // Throws
+                backup.back_up_if_needed(self.file_format_version, self.target_file_format_version)?;
             }
             let is_accepted = match self.file_format_version {
                 0 => self.top_ref == 0,
                 version => is_accepted_file_format(version),
             };
             if !is_accepted {
-                throw_unsupported_file_format_version(self.file_format_version);
+                return Err(unsupported_file_format_version(self.file_format_version));
             }
 
             if is_first {
                 // SAFETY: same contract, and there is no other process.
-                if let Attempt::Retry = unsafe { self.begin_session(info, versions, &config) } {
-                    return Attempt::Retry; // Throws
+                if let Attempt::Retry = unsafe { self.begin_session(info, versions, &config) }? {
+                    return Ok(Attempt::Retry);
                 }
             } else {
-                self.join_session(info); // Throws
+                self.join_session(info)?;
             }
 
             // SAFETY: `close` closes the condition variables before it unmaps the lock file.
@@ -442,32 +448,28 @@ impl Opening<'_> {
             info.num_participants.set(info.num_participants.get().wrapping_add(1));
             db.info.set(info);
             detach.cancel();
-            Attempt::Done
+            Ok(Attempt::Done)
         };
-        let attempt = attach(); // Throws
+        let attempt = attach()?;
         if let Attempt::Done = attempt {
             // SAFETY: nothing uses the old one, which is null.
             drop(unsafe { db.version_manager.replace(version_manager.take()) });
         }
-        attempt
+        Ok(attempt)
     }
 
-    /// Checks the top array. Throws `InvalidDatabase`.
-    fn validate(&self) {
+    /// Checks the top array. Fails with `InvalidDatabase`.
+    fn validate(&self) -> Result<(), Error> {
         if self.top_ref == 0 {
-            return;
+            return Ok(());
         }
         let alloc = &self.db.alloc;
         // SAFETY: the file is attached, and this is its top ref.
-        let validate = || unsafe {
-            alloc.with_top_array(self.top_ref, |top| validate_top_array(top, alloc, None, None)) // Throws
-        };
-        if let Err(error) = catch(Class::InvalidDatabase, validate) {
-            if error.path().is_empty() {
-                throw_invalid_database(error.what(), self.path);
-            }
-            error.throw();
-        }
+        let result = unsafe { alloc.with_top_array(self.top_ref, |top| validate_top_array(top, alloc, None, None)) }; // Throws
+        result.map_err(|error| match error.path().is_empty() && error.is_a(Class::InvalidDatabase) {
+            true => invalid_database(error.what(), self.path),
+            false => error,
+        })
     }
 
     /// Checks that the file fits to the history of this process, and prepares the file and `info` for a new
@@ -476,21 +478,28 @@ impl Opening<'_> {
     /// # Safety
     /// The file must be attached, and no other process may use it. `info` and `versions` must be of the
     /// mapped lock file.
-    unsafe fn begin_session(&mut self, info: &SharedInfo, versions: &VersionManager, config: &Config) -> Attempt {
+    unsafe fn begin_session(
+        &mut self,
+        info: &SharedInfo,
+        versions: &VersionManager,
+        config: &Config,
+    ) -> Result<Attempt, Error> {
         let (alloc, top_ref) = (&self.db.alloc, self.top_ref);
         // SAFETY: this is the top ref of the attached file.
         let HistoryVersion { version, history_type, history_schema_version } =
             unsafe { alloc.with_top_array(top_ref, HistoryVersion::of) };
         self.stored_history_schema_version = history_schema_version;
-        self.check_history(history_type); // Throws
+        self.check_history(history_type)?;
 
         // SAFETY: same contract.
         unsafe {
-            alloc.convert_from_streaming_form(top_ref); // Throws
-            let mut size_changed = false;
-            let align = || size_changed = alloc.align_filesize_for_mmap(top_ref, config); // Throws
-            if catch(Class::Retry, align).is_err() || size_changed {
-                return Attempt::Retry;
+            alloc.convert_from_streaming_form(top_ref)?;
+            let size_changed = match alloc.align_filesize_for_mmap(top_ref, config) {
+                Err(error) if error.is_a(Class::Retry) => true,
+                aligned => aligned?,
+            };
+            if size_changed {
+                return Ok(Attempt::Retry);
             }
         }
         if !self.options.encryption_key.is_null() {
@@ -503,12 +512,12 @@ impl Opening<'_> {
         // SAFETY: this is the top ref of the attached file.
         let file_size = unsafe { self.db.file_size_at(top_ref) };
         versions.init_versioning(top_ref as u64, file_size as u64, version); // Throws
-        Attempt::Done
+        Ok(Attempt::Done)
     }
 
-    /// Throws if the file has another kind of history than this process, or needs an upgrade that is not
+    /// Fails if the file has another kind of history than this process, or needs an upgrade that is not
     /// allowed.
-    fn check_history(&self, stored_type: i32) {
+    fn check_history(&self, stored_type: i32) -> Result<(), Error> {
         let has_data = self.top_ref != 0;
         let mismatch = match self.history_type {
             history::NONE if stored_type != history::NONE => {
@@ -527,43 +536,44 @@ impl Opening<'_> {
         };
         if let Some(fmt) = mismatch {
             let name = history_name(stored_type);
-            throw_histories(self.path, fmt, &[
-                Printable::bytes(self.path),
-                Printable::bytes(name.to_bytes()),
-            ]);
+            let values = [Printable::bytes(self.path), Printable::bytes(name.to_bytes())];
+            return Err(unfit_histories(self.path, fmt, &values));
         }
 
         let (stored, current) = (self.stored_history_schema_version, self.history_schema_version);
         let versions = [Printable::int(stored.into()), Printable::int(current.into())];
         if stored > current {
-            throw_histories(self.path, c"Unexpected future history schema version %1, current schema %2", &versions);
+            let fmt = c"Unexpected future history schema version %1, current schema %2";
+            return Err(unfit_histories(self.path, fmt, &versions));
         }
         let needs_history_upgrade = stored < current && has_data;
         let needs_format_upgrade = self.file_format_version < self.target_file_format_version && has_data;
         if !self.options.allow_file_format_upgrade && (needs_history_upgrade || needs_format_upgrade) {
-            throw_file_format_upgrade_required(self.db.db_path.get());
+            return Err(file_format_upgrade_required(self.db.db_path.get()));
         }
+        Ok(())
     }
 
-    /// Checks that this process uses the file as the ones that have it open. Throws if not.
-    fn join_session(&self, info: &SharedInfo) {
+    /// Checks that this process uses the file as the ones that have it open. Fails if not.
+    fn join_session(&self, info: &SharedInfo) -> Result<(), Error> {
+        let inconsistent = |message: &[u8]| Error::new(Class::RuntimeError, code::IncompatibleSession, message);
         if info.durability != self.options.durability {
-            throw_runtime_error(code::IncompatibleSession, b"Durability not consistent");
+            return Err(inconsistent(b"Durability not consistent"));
         }
         if i32::from(info.history_type) != self.history_type {
-            throw_runtime_error(code::IncompatibleSession, b"History type not consistent");
+            return Err(inconsistent(b"History type not consistent"));
         }
         if i32::from(info.history_schema_version) != self.history_schema_version {
-            throw_runtime_error(code::IncompatibleSession, b"History schema version not consistent");
+            return Err(inconsistent(b"History schema version not consistent"));
         }
         let version = i32::from(info.file_format_version.get());
         if version != self.target_file_format_version {
-            throw_lock_file(self.path, c"Version mismatch: File format version is %1 but should be %2.", &[
-                Printable::int(version.into()),
-                Printable::int(self.target_file_format_version.into()),
-            ]);
+            let fmt = c"Version mismatch: File format version is %1 but should be %2.";
+            let values = [version, self.target_file_format_version].map(|version| Printable::int(version.into()));
+            return Err(unfit_lock_file(self.path, fmt, &values));
         }
         self.db.alloc.init_mapping_management(info.latest_version_number.get());
+        Ok(())
     }
 
     /// Logs what was opened.
@@ -601,7 +611,7 @@ impl Opening<'_> {
     }
 
     /// Upgrades the file format and the history schema.
-    fn upgrade(&mut self) {
+    fn upgrade(&mut self) -> Result<(), Error> {
         let db = self.db;
         if self.stored_history_schema_version == -1 {
             let transaction = db.start_read(VersionId::LATEST); // Throws
@@ -618,8 +628,9 @@ impl Opening<'_> {
                 self.target_file_format_version,
                 self.stored_history_schema_version,
                 self.history_schema_version,
-            ); // Throws
+            )?;
         }
+        Ok(())
     }
 }
 
@@ -636,11 +647,11 @@ pub unsafe fn db_open_repl(
     replication: &Replication,
     file: &[u8],
     options: &DbOptions,
-) {
+) -> Result<(), Error> {
     replication.initialize(this); // Throws
     this.replication.set(replication);
     // SAFETY: same contract.
-    unsafe { db_open(this, file, options) } // Throws
+    unsafe { db_open(this, file, options) }
 }
 
 /// `void DB::open(Replication& repl, const DBOptions& options)`: a database in memory.
@@ -704,14 +715,14 @@ pub unsafe fn db_compact(
     bump_version_number: u32,
     output_key: *const u8,
     has_output_key: u32,
-) -> bool {
+) -> Result<bool, Error> {
     let bump_version_number = bump_version_number as u8 != 0;
     let db_path = this.db_path.get();
     // SAFETY: this constructs the string.
     let tmp_path = &[db_path, &b".tmp_compaction_space"[..]].concat();
     if !this.is_attached() {
         let message = [db_path, &b": compact must be done on an open/attached DB"[..]].concat();
-        crate::throw::throw(Class::Exception, code::IllegalOperation, &message);
+        return Err(Error::new(Class::Exception, code::IllegalOperation, message));
     }
     let mut key_buffer = None;
     let write_key = if has_output_key as u8 != 0 {
@@ -722,7 +733,7 @@ pub unsafe fn db_compact(
         null()
     };
     // SAFETY: same contract.
-    unsafe { this.compact_to(tmp_path, bump_version_number, write_key) } // Throws
+    unsafe { this.compact_to(tmp_path, bump_version_number, write_key) }
 }
 
 impl Db {
@@ -731,37 +742,42 @@ impl Db {
     ///
     /// # Safety
     /// The key must be null or have 64 bytes.
-    unsafe fn compact_to(&self, tmp_path: &[u8], bump_version_number: bool, write_key: *const u8) -> bool {
+    unsafe fn compact_to(
+        &self,
+        tmp_path: &[u8],
+        bump_version_number: bool,
+        write_key: *const u8,
+    ) -> Result<bool, Error> {
         let info = self.info();
         let alloc = &self.alloc;
         let _lock = self.controlmutex.lock(); // Throws
         let start = Instant::now();
         // The control mutex keeps other processes from joining.
         if info.num_participants.get() > 1 {
-            return false;
+            return Ok(false);
         }
         let transaction = self.start_read(VersionId::LATEST); // Throws
         let size_before = transaction.group().logical_file_size();
         let _local_lock = self.mutex.lock(); // Throws
         // Only the transaction from above may exist.
         if self.transaction_count.get() != 1 {
-            return false;
+            return Ok(false);
         }
 
-        file_try_remove(tmp_path); // Throws
+        file_try_remove(tmp_path)?;
         {
             let remove = OnDrop::new(|| {
-                file_try_remove(tmp_path); // Throws
+                file_try_remove(tmp_path).or_throw();
             });
             {
                 let mut file = File::new();
-                file.open(tmp_path, Access::ReadWrite, Create::Must); // Throws
+                file.open(tmp_path, Access::ReadWrite, Create::Must)?;
                 let version = info.latest_version_number.get() + u64::from(bump_version_number);
                 // SAFETY: same contract.
                 let write_key = unsafe { write_key.cast::<[u8; 64]>().as_ref() };
                 transaction.group().write_file(&file, write_key, version, HistoryPart::All); // Throws
                 if info.durability != durability::UNSAFE {
-                    file_sync(&file); // Throws
+                    file_sync(&file)?;
                 }
             }
             remove.cancel();
@@ -775,7 +791,7 @@ impl Db {
         let top_ref = unsafe {
             close_read_with_lock(&transaction); // Throws
             alloc.detach();
-            file_move(tmp_path, self.db_path.get()); // Throws
+            file_move(tmp_path, self.db_path.get())?;
             let mut config = Config {
                 session_initiator: true,
                 is_shared: true,
@@ -783,8 +799,8 @@ impl Db {
                 encryption_key: write_key,
                 ..Config::DEFAULT
             };
-            let top_ref = alloc.attach_file(self.db_path.get(), &mut config, self.write_monitor()); // Throws
-            alloc.convert_from_streaming_form(top_ref); // Throws
+            let top_ref = alloc.attach_file(self.db_path.get(), &mut config, self.write_monitor())?;
+            alloc.convert_from_streaming_form(top_ref)?;
             top_ref
         };
         let version = info.latest_version_number.get();
@@ -798,7 +814,7 @@ impl Db {
             let args = [Printable::uint(size_before as u64), Printable::uint(size as u64), time];
             self.log(LEVEL_INFO, c"DB compacted from: %1 to %2 in %3 us", &args); // Throws
         }
-        true
+        Ok(true)
     }
 }
 
@@ -811,13 +827,13 @@ pub unsafe fn db_write_copy(
     path_len: usize,
     path: *const u8,
     output_encryption_key: *const u8,
-) {
+) -> Result<(), Error> {
     // SAFETY: same contract.
     let path = unsafe { core::slice::from_raw_parts(path, path_len) };
     let transaction = this.start_read(VersionId::LATEST); // Throws
     let mut file = File::new();
-    file.open(path, Access::ReadWrite, Create::Must); // Throws
-    resize(&file, 0); // Throws
+    file.open(path, Access::ReadWrite, Create::Must)?;
+    resize(&file, 0)?;
     let start = Instant::now();
     let version = this.info().latest_version_number.get();
     // SAFETY: same contract.
@@ -827,6 +843,7 @@ pub unsafe fn db_write_copy(
         let args = [Printable::bytes(path), start.microseconds_until(Instant::now())];
         this.log(LEVEL_INFO, c"DB written to '%1' in %2 us", &args); // Throws
     }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -835,15 +852,15 @@ pub unsafe fn db_write_copy(
 
 impl Db {
     /// `compact()`: makes the file as small as possible. False if other transactions prevent it.
-    pub(crate) fn compact(&self) -> bool {
+    pub(crate) fn compact(&self) -> Result<bool, Error> {
         // SAFETY: there is no new encryption key.
-        unsafe { db_compact(self, 0, null(), 0) } // Throws
+        unsafe { db_compact(self, 0, null(), 0) }
     }
 
     /// `write_copy(path, key)`: writes the latest version to a new file.
-    pub(crate) fn write_copy(&self, path: &[u8], key: Option<&[u8; 64]>) {
+    pub(crate) fn write_copy(&self, path: &[u8], key: Option<&[u8; 64]>) -> Result<(), Error> {
         // SAFETY: the path has this length, and the key 64 bytes.
-        unsafe { db_write_copy(self, path.len(), path.as_ptr(), key.map_or(null(), |key| key.as_ptr())) } // Throws
+        unsafe { db_write_copy(self, path.len(), path.as_ptr(), key.map_or(null(), |key| key.as_ptr())) }
     }
 }
 
@@ -851,20 +868,19 @@ impl Db {
 ///
 /// # Safety
 /// Nothing else may use the database during this.
-pub unsafe fn db_close(this: &Db, allow_open_read_transactions: u32) {
+pub unsafe fn db_close(this: &Db, allow_open_read_transactions: u32) -> Result<(), Error> {
     // SAFETY: same contract. The thread of the helper ends when this drops it, and until then it uses the
     // database. The helper is no longer a member then, as after `reset()`.
     drop(unsafe { this.commit_helper.replace(None) });
     if this.fake_read_lock().is_none() {
         let mut lock = UniqueIpcLock { mutex: Some(&this.controlmutex), owns: false };
         // SAFETY: same contract.
-        unsafe { db_close_internal(this, &mut lock, allow_open_read_transactions) } // Throws
-        return;
+        return unsafe { db_close_internal(this, &mut lock, allow_open_read_transactions) };
     }
     {
         let _lock = this.mutex.lock(); // Throws
         if allow_open_read_transactions as u8 == 0 && this.transaction_count.get() != 0 {
-            throw_wrong_transaction_state(b"Closing with open read transactions");
+            return Err(wrong_transaction_state(b"Closing with open read transactions"));
         }
     }
     // SAFETY: same contract.
@@ -872,6 +888,7 @@ pub unsafe fn db_close(this: &Db, allow_open_read_transactions: u32) {
         this.detach();
         this.fake_read_lock_if_immutable.replace(None);
     }
+    Ok(())
 }
 
 /// `std::unique_lock<util::InterprocessMutex>`
@@ -923,17 +940,17 @@ pub unsafe fn db_close_internal(
     this: &Db,
     lock: &mut UniqueIpcLock,
     allow_open_read_transactions: u32,
-) {
+) -> Result<(), Error> {
     if !this.is_attached() {
-        return;
+        return Ok(());
     }
     {
         let _lock = this.mutex.lock(); // Throws
         if this.write_transaction_open.get() {
-            throw_wrong_transaction_state(b"Closing with open write transactions");
+            return Err(wrong_transaction_state(b"Closing with open write transactions"));
         }
         if allow_open_read_transactions as u8 == 0 && this.transaction_count.get() != 0 {
-            throw_wrong_transaction_state(b"Closing with open read transactions");
+            return Err(wrong_transaction_state(b"Closing with open read transactions"));
         }
     }
     let is_in_memory = this.in_memory_info.get().is_some();
@@ -950,7 +967,7 @@ pub unsafe fn db_close_internal(
         info.num_participants.set(participants);
         if participants == 0 && info.durability == durability::MEM_ONLY && !is_in_memory {
             // The session ends, and the file is only a buffer for it. It does not matter if that fails.
-            _ = attempt(|| file_remove(this.db_path.get()));
+            _ = file_remove(this.db_path.get());
         }
         lock.unlock();
     }
@@ -964,14 +981,15 @@ pub unsafe fn db_close_internal(
             drop(this.in_memory_info.replace(None));
         } else {
             // The other processes see that this one ends when the lock on the file goes away.
-            this.file_map.get_mut().unmap();
+            this.file_map.get_mut().unmap()?;
             drop(this.version_manager.replace(None));
             let file = this.file.get();
             rw_unlock(file);
-            file.close();
+            file.close()?;
         }
     }
     this.log(LEVEL_DETAIL, c"DB closed", &[]); // Throws
+    Ok(())
 }
 
 /// `DB::~DB() noexcept`
@@ -979,7 +997,7 @@ impl Drop for Db {
     fn drop(&mut self) {
         // SAFETY: nothing else has a reference.
         noexcept(|| unsafe {
-            db_close(self, 0); // Throws
+            db_close(self, 0).or_throw();
         })
     }
 }
@@ -996,33 +1014,34 @@ pub fn db_upgrade_file_format(
     target_file_format_version: i32,
     current_history_schema_version: i32,
     target_history_schema_version: i32,
-) {
+) -> Result<(), Error> {
     if this.file_format_version.get() >= target_file_format_version
         && current_history_schema_version >= target_history_schema_version
     {
-        return;
+        return Ok(());
     }
     // Another process may upgrade the file first, so check again with the write lock.
     let transaction = this.start_write(); // Throws
     let group = transaction.group();
     let check_allowed = || {
         if allow_file_format_upgrade as u8 == 0 {
-            throw_file_format_upgrade_required(this.db_path.get());
+            return Err(file_format_upgrade_required(this.db_path.get()));
         }
+        Ok(())
     };
     let mut is_dirty = false;
 
     let history_schema_version = group.history_schema_version();
     if history_schema_version < target_history_schema_version {
-        check_allowed();
+        check_allowed()?;
         // There is nothing to change in the history itself.
         group.set_history_schema_version(target_history_schema_version); // Throws
         is_dirty = true;
     }
 
-    let file_format_version = this.alloc.committed_file_format_version();
+    let file_format_version = this.alloc.committed_file_format_version()?;
     if file_format_version < target_file_format_version {
-        check_allowed();
+        check_allowed()?;
         // SAFETY: the transaction can write.
         unsafe { upgrade_file_format(&transaction, target_file_format_version) }; // Throws
         is_dirty = true;
@@ -1032,29 +1051,25 @@ pub fn db_upgrade_file_format(
     if is_dirty {
         commit(&transaction); // Throws
     }
+    Ok(())
 }
 
 /// `bool DB::needs_file_format_upgrade(const std::string& file, Span<const char> encryption_key)`
 ///
 /// # Safety
 /// `key` must be readable for `key_len` bytes, which is 0 or 64.
-pub unsafe fn db_needs_file_format_upgrade(file: &[u8], key: *const u8, key_len: usize) -> bool {
+pub unsafe fn db_needs_file_format_upgrade(file: &[u8], key: *const u8, key_len: usize) -> Result<bool, Error> {
     let encryption_key = if key_len == 0 { null() } else { key };
     let mut config = Config { read_only: true, no_create: true, encryption_key, ..Config::DEFAULT };
     let needs_upgrade = |alloc: &mut SlabAlloc| {
-        let mut result = false;
-        let attach = || {
-            // SAFETY: same contract.
-            unsafe { alloc.attach_file(file, &mut config, None) }; // Throws
-            let version = alloc.committed_file_format_version();
-            result = version != 0 && version < L::Group_g_current_file_format_version;
-        };
-        match catch(Class::FileAccessError, attach) {
-            Err(error) if error.code() != code::FileNotFound => error.throw(),
-            _ => {}
+        // SAFETY: same contract.
+        let attached = unsafe { alloc.attach_file(file, &mut config, None) };
+        match attached.and_then(|_| alloc.committed_file_format_version()) {
+            Ok(version) => Ok(version != 0 && version < L::Group_g_current_file_format_version),
+            Err(error) if error.is_a(Class::FileAccessError) && error.code() == code::FileNotFound => Ok(false),
+            Err(error) => Err(error),
         }
-        result
     };
     // SAFETY: the first function constructs the allocator.
-    unsafe { with_object_mut(|this| SlabAlloc::construct(this), |this| this.drop_in_place(), needs_upgrade) } // Throws
+    unsafe { with_object_mut(|this| SlabAlloc::construct(this), |this| this.drop_in_place(), needs_upgrade) }
 }

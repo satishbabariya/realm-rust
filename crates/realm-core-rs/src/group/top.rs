@@ -3,7 +3,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::throw::{format, throw_file_access_error};
+use crate::error::Error;
+use crate::throw::{file_access_error, format};
 use core::ffi::CStr;
 use core::sync::atomic::{AtomicI32, Ordering};
 
@@ -50,20 +51,19 @@ fn with_child<R>(top: &ArrayCell, ndx: usize, f: impl FnOnce(&ArrayCell) -> R) -
 // Checks
 // ---------------------------------------------------------------------------
 
-/// `throw InvalidDatabase(util::format(fmt, args...), "")`
-#[cold]
-fn throw_invalid_database(fmt: &CStr, args: &[Printable]) -> ! {
-    crate::throw::throw_invalid_database(&format(fmt, args), b"")
+/// `InvalidDatabase(util::format(fmt, args...), "")`
+fn invalid_database(fmt: &CStr, args: &[Printable]) -> Error {
+    crate::throw::invalid_database(&format(fmt, args), b"")
 }
 
-/// `validate_top_array(top, alloc, read_lock_file_size, read_lock_version)`: throws `InvalidDatabase` if this
+/// `validate_top_array(top, alloc, read_lock_file_size, read_lock_version)`: fails with `InvalidDatabase` if this
 /// can not be the top array of a group.
 pub(crate) fn validate_top_array(
     top: &ArrayCell,
     alloc: &SlabAlloc,
     read_lock_file_size: Option<u64>,
     read_lock_version: Option<u64>,
-) {
+) -> Result<(), Error> {
     let uint = |value: usize| Printable::uint(value as u64);
     let read_lock = [read_lock_file_size, read_lock_version].map(Printable::Optional);
 
@@ -71,33 +71,34 @@ pub(crate) fn validate_top_array(
     if !matches!(top.len(), 3 | 5 | 7 | 9 | 10 | 11 | 12) {
         let args = [uint(top.node_ref()), uint(top.len()), uint(logical_file_size), read_lock[0], read_lock[1]];
         let fmt = c"Invalid top array size (ref: %1, array size: %2) file size: %3, read lock size: %4, read lock version: %5";
-        throw_invalid_database(fmt, &args);
+        return Err(invalid_database(fmt, &args));
     }
     let file_size = alloc.baseline();
     if logical_file_size > file_size {
         let args = [uint(logical_file_size), uint(file_size), read_lock[0], read_lock[1]];
         let fmt = c"Invalid logical file size: %1, actual file size: %2, read lock file size: %3, read lock version: %4";
-        throw_invalid_database(fmt, &args);
+        return Err(invalid_database(fmt, &args));
     }
     let refs = [TABLE_NAMES_NDX, TABLE_REFS_NDX].map(|ndx| top.get(ndx) as u64 as usize);
     if refs.iter().any(|r#ref| *r#ref == 0 || r#ref % 8 != 0 || *r#ref > logical_file_size) {
         let args = [uint(top.node_ref()), uint(refs[0]), uint(refs[1]), read_lock[0], read_lock[1]];
         let fmt = c"Invalid top array (top_ref, [0], [1]): %1, %2, %3, read lock size: %4, read lock version: %5";
-        throw_invalid_database(fmt, &args);
+        return Err(invalid_database(fmt, &args));
     }
+    Ok(())
 }
 
-/// `read_only_version_check(alloc, top_ref, path)`: the format of the attached file. Throws
+/// `read_only_version_check(alloc, top_ref, path)`: the format of the attached file. Fails with
 /// `FileAccessError` if it can only be opened after an upgrade.
-pub(crate) fn read_only_version_check(alloc: &SlabAlloc, top_ref: usize, path: &[u8]) -> i32 {
-    let version = alloc.committed_file_format_version();
+pub(crate) fn read_only_version_check(alloc: &SlabAlloc, top_ref: usize, path: &[u8]) -> Result<i32, Error> {
+    let version = alloc.committed_file_format_version()?;
     let is_empty_file = version == 0 && top_ref == 0;
     if is_empty_file || version == L::Group_g_current_file_format_version {
-        return version;
+        return Ok(version);
     }
     let args = [Printable::bytes(path), Printable::int(version.into())];
     let fmt = c"Realm file at path '%1' cannot be opened in read-only mode because it has a file format version (%2) which requires an upgrade";
-    throw_file_access_error(code::FileFormatUpgradeRequired, &format(fmt, &args), path, 0)
+    Err(file_access_error(code::FileFormatUpgradeRequired, &format(fmt, &args), path, 0))
 }
 
 // ---------------------------------------------------------------------------

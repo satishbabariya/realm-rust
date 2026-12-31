@@ -20,6 +20,7 @@ pub(crate) use self::top::{
     fake_target_file_format, read_only_version_check, target_file_format_version, validate_top_array, HistoryVersion,
 };
 pub(crate) use self::write::HistoryPart;
+use crate::error::OrThrow;
 use crate::array::{ArrayCell, ArrayParent, DestroyDeepGuard, Place};
 use crate::abi::layout as L;
 use crate::alloc_slab::{Header, SlabAlloc};
@@ -255,7 +256,7 @@ impl Group {
             // SAFETY: same contract. The top array has the refs of the other two.
             unsafe {
                 self.top.init_from_ref(NodeRef::new(top_ref));
-                validate_top_array(&self.top, self.slab_alloc(), Some(file_size as u64), Some(version)); // Throws
+                validate_top_array(&self.top, self.slab_alloc(), Some(file_size as u64), Some(version)).or_throw();
                 self.attach_children();
             }
         } else if missing == Missing::Create {
@@ -278,7 +279,7 @@ impl Group {
     /// The version must stay in the file while the group is attached. If it is to be writable, this
     /// thread must have the write lock.
     pub(crate) unsafe fn attach_shared(&self, lock: &ReadLockInfo, writable: bool) {
-        self.slab_alloc().update_reader_view(lock.file_size as usize); // Throws
+        self.slab_alloc().update_reader_view(lock.file_size as usize).or_throw();
         self.update_allocator_wrappers(writable);
         let missing = if writable { Missing::Create } else { Missing::Leave };
         let (top_ref, file_size) = (lock.top_ref as usize, lock.file_size as usize);
@@ -304,7 +305,7 @@ impl Group {
     /// # Safety
     /// As for [`attach_shared`](Self::attach_shared).
     pub(crate) unsafe fn remap_and_update_refs(&self, lock: &ReadLockInfo, writable: bool) {
-        self.slab_alloc().update_reader_view(lock.file_size as usize); // Throws
+        self.slab_alloc().update_reader_view(lock.file_size as usize).or_throw();
         self.update_allocator_wrappers(writable);
         self.last_seen_mapping_version.set(self.slab_alloc().mapping_version());
         // SAFETY: same contract.

@@ -18,6 +18,7 @@ use super::handle::{AnyHandle, Content, Handle, OwnedHandle};
 use super::handles::RealmHandle;
 use super::wrap_err;
 use crate::db::p_bytes;
+use crate::error::OrThrow;
 use crate::error_codes::code;
 use crate::object_store::object_schema::{ObjectSchema, Property, PropertyType};
 use crate::object_store::object_store::{class_name, schema_version, verify_valid};
@@ -337,7 +338,7 @@ pub(crate) extern "C-unwind" fn realm_get_schema_version(realm: &RealmHandle) ->
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_get_persisted_schema_version(config: &ConfigHandle) -> u64 {
     let RealmConfig { path, encryption_key, .. } = config.config.clone();
-    let realm = Realm::open(RealmConfig { path, encryption_key, ..RealmConfig::default() }); // Throws
+    let realm = Realm::open(RealmConfig { path, encryption_key, ..RealmConfig::default() }).or_throw();
     let transaction = realm.transaction(); // Throws
     schema_version(transaction.group())
 }

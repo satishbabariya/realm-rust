@@ -8,7 +8,8 @@
 
 use std::sync::Arc;
 
-use super::{throw_invalid_encryption_key, RealmRef, MODE_AUTOMATIC, NOT_VERSIONED};
+use super::{invalid_encryption_key, RealmRef, MODE_AUTOMATIC, NOT_VERSIONED};
+use crate::error::Error;
 use crate::db::open::db_needs_file_format_upgrade;
 use crate::object_store::object_schema::Name;
 use crate::object_store::scheduler::Scheduler;
@@ -75,17 +76,17 @@ impl Default for RealmConfig {
 
 impl RealmConfig {
     /// `needs_file_format_upgrade()`
-    pub(crate) fn needs_file_format_upgrade(&self) -> bool {
+    pub(crate) fn needs_file_format_upgrade(&self) -> Result<bool, Error> {
         let key = &self.encryption_key;
         // SAFETY: the key has this length.
-        unsafe { db_needs_file_format_upgrade(&self.path, key.as_ptr(), key.len()) } // Throws
+        unsafe { db_needs_file_format_upgrade(&self.path, key.as_ptr(), key.len()) }
     }
 
-    /// The key as the storage wants it. Throws if it has another length.
-    pub(super) fn encryption_key(&self) -> Option<&[u8; 64]> {
+    /// The key as the storage wants it. An error if it has another length.
+    pub(super) fn encryption_key(&self) -> Result<Option<&[u8; 64]>, Error> {
         if self.encryption_key.is_empty() {
-            return None;
+            return Ok(None);
         }
-        Some(self.encryption_key.as_slice().try_into().unwrap_or_else(|_| throw_invalid_encryption_key())) // Throws
+        self.encryption_key.as_slice().try_into().map(Some).map_err(|_| invalid_encryption_key())
     }
 }

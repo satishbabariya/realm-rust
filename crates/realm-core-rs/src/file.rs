@@ -33,7 +33,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::throw::{throw_file_access_error, throw_out_of_disk_space};
+use crate::error::{noexcept, Class, Error, OrThrow};
+use crate::error_codes::code;
+use crate::throw::file_access_error;
 use core::cell::Cell;
 use core::ffi::CStr;
 use std::ffi::CString;
@@ -41,14 +43,13 @@ use core::ptr::null_mut;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use crate::error::{attempt, noexcept};
 use crate::abi::layout as L;
 use crate::db::WriteMonitor;
 use crate::encrypted_file_mapping::{
     data_size_to_encrypted_size, encrypted_size_to_data_size, EncryptedFile, EncryptedFileMapping,
 };
 use crate::file_mapper::{
-    error_message, mmap_export, mmap_fixed, msync_export, munmap_export, throw_system_error, FileAttributes,
+    error_message, mmap_export, mmap_fixed, msync_export, munmap_export, system_error, FileAttributes,
 };
 use crate::terminate::terminate;
 use crate::to_string::format;
@@ -118,26 +119,23 @@ pub(crate) fn format_errno(fmt: &CStr, err: i32, args: &[Printable]) -> Vec<u8> 
     format(fmt, &[&[Printable::bytes(&message)], args].concat())
 }
 
-/// `throw FileAccessError(code, format_errno(fmt, err, path), path, err)`
-#[cold]
-fn throw_path_error(code: i32, fmt: &CStr, err: i32, path: &[u8]) -> ! {
-    throw_file_error(code, fmt, err, path)
+/// `FileAccessError(code, format_errno(fmt, err, path), path, err)`
+fn path_error(code: i32, fmt: &CStr, err: i32, path: &[u8]) -> Error {
+    file_error(code, fmt, err, path)
 }
 
-/// Throws a `FileAccessError`. In the format, `%1` is the text for the error, and `%2` the path.
-#[cold]
-pub(crate) fn throw_file_error(code: i32, fmt: &CStr, err: i32, path: &[u8]) -> ! {
-    throw_file_access_error(code, &format_errno(fmt, err, &[Printable::bytes(path)]), path, err)
+/// A `FileAccessError`. In the format, `%1` is the text for the error, and `%2` the path.
+pub(crate) fn file_error(code: i32, fmt: &CStr, err: i32, path: &[u8]) -> Error {
+    file_access_error(code, &format_errno(fmt, err, &[Printable::bytes(path)]), path, err)
 }
 
-/// Throws `OutOfDiskSpace` if that is the error, and else a `SystemError`.
-#[cold]
-fn throw_write_error(fmt: &CStr, err: i32) -> ! {
-    let msg = &format_errno(fmt, err, &[]);
+/// `OutOfDiskSpace` if that is the error, and else a `SystemError`.
+fn write_error(fmt: &CStr, err: i32) -> Error {
+    let msg = format_errno(fmt, err, &[]);
     if err == libc::ENOSPC || err == libc::EDQUOT {
-        throw_out_of_disk_space(msg);
+        return Error::new(Class::OutOfDiskSpace, code::OutOfDiskSpace, msg);
     }
-    throw_system_error(err, msg)
+    system_error(err, &msg)
 }
 
 /// The error code for a failure to change or remove something. `denied` are the errors that
@@ -153,44 +151,44 @@ fn failure_code(err: i32, denied: &[i32]) -> i32 {
 // --- free functions --------------------------------------------------------------
 
 /// `bool try_make_dir(const std::string& path)`.
-pub fn try_make_dir(path: &[u8]) -> bool {
+pub fn try_make_dir(path: &[u8]) -> Result<bool, Error> {
     // SAFETY: the path is a C string.
     if unsafe { libc::mkdir(c_path(path).as_ptr(), 0o755) } == 0 {
-        return true;
+        return Ok(true);
     }
     let err = errno();
     if err == libc::EEXIST {
-        return false;
+        return Ok(false);
     }
     let code = failure_code(err, &[libc::EACCES, libc::EROFS]);
-    throw_path_error(code, c"Failed to create directory at '%2': %1", err, path)
+    Err(path_error(code, c"Failed to create directory at '%2': %1", err, path))
 }
 
 /// `bool try_remove_dir(const std::string& path)`.
-pub fn try_remove_dir(path: &[u8]) -> bool {
+pub fn try_remove_dir(path: &[u8]) -> Result<bool, Error> {
     // SAFETY: the path is a C string.
     if unsafe { libc::rmdir(c_path(path).as_ptr()) } == 0 {
-        return true;
+        return Ok(true);
     }
     let err = errno();
     if err == libc::ENOENT {
-        return false;
+        return Ok(false);
     }
     let code = failure_code(err, &[libc::EACCES, libc::EROFS, libc::EBUSY, libc::EPERM, libc::EEXIST, libc::ENOTEMPTY]);
-    throw_path_error(code, c"Failed to remove directory '%2': %1", err, path)
+    Err(path_error(code, c"Failed to remove directory '%2': %1", err, path))
 }
 
 /// `bool try_remove_dir_recursive(const std::string& path)`.
-pub fn try_remove_dir_recursive(path: &[u8]) -> bool {
+pub fn try_remove_dir_recursive(path: &[u8]) -> Result<bool, Error> {
     {
-        let entries = DirScanner::open(path, true); // Throws
+        let entries = DirScanner::open(path, true)?;
         let mut name = Vec::new();
-        while entries.next(&mut name) {
-            let subpath = resolve(&name, path); // Throws
-            if file_is_dir(&subpath) {
-                try_remove_dir_recursive(&subpath); // Throws
+        while entries.next(&mut name)? {
+            let subpath = resolve(&name, path);
+            if file_is_dir(&subpath)? {
+                try_remove_dir_recursive(&subpath)?;
             } else {
-                file_remove(&subpath); // Throws
+                file_remove(&subpath)?;
             }
         }
     }
@@ -251,15 +249,15 @@ pub struct File {
 }
 
 /// `static void _unlock(int fd)`.
-fn unlock_fd(fd: i32) {
+fn unlock_fd(fd: i32) -> Result<(), Error> {
     loop {
         // SAFETY: this only needs a descriptor, which may be bad.
         if unsafe { libc::flock(fd, libc::LOCK_UN) } == 0 {
-            return;
+            return Ok(());
         }
         let err = errno();
         if err != libc::EINTR {
-            throw_system_error(err, b"File::unlock() has failed");
+            return Err(system_error(err, b"File::unlock() has failed"));
         }
     }
 }
@@ -267,7 +265,7 @@ fn unlock_fd(fd: i32) {
 /// `~File()`
 impl Drop for File {
     fn drop(&mut self) {
-        noexcept(|| self.close()) // `close` frees the encryption.
+        noexcept(|| self.close().or_throw()) // `close` frees the encryption.
     }
 }
 
@@ -278,10 +276,10 @@ impl File {
     }
 
     /// `File(path, mode)`
-    pub(crate) fn open_new(path: &[u8], mode: Mode) -> Self {
+    pub(crate) fn open_new(path: &[u8], mode: Mode) -> Result<Self, Error> {
         let mut file = Self::new();
-        file.open_mode(path, mode); // Throws
-        file
+        file.open_mode(path, mode)?;
+        Ok(file)
     }
 
     /// `get_path()`: the path it was last opened with.
@@ -319,23 +317,32 @@ impl File {
     }
 
     /// `open(path, mode)`
-    fn open_mode(&mut self, path: &[u8], mode: Mode) {
+    fn open_mode(&mut self, path: &[u8], mode: Mode) -> Result<(), Error> {
         let (read_write, auto) = (Access::ReadWrite, Create::Auto);
         let (access, create, append) = match mode {
             Mode::Read => (Access::ReadOnly, Create::Never, false),
             Mode::Append => (read_write, auto, true),
         };
-        self.try_open(path, access, create, append, false); // Throws
+        self.try_open(path, access, create, append, false)?;
+        Ok(())
     }
 
     /// `open(path, access, create)`
-    pub(crate) fn open(&mut self, path: &[u8], access: Access, create: Create) {
-        self.try_open(path, access, create, false, false); // Throws
+    pub(crate) fn open(&mut self, path: &[u8], access: Access, create: Create) -> Result<(), Error> {
+        self.try_open(path, access, create, false, false)?;
+        Ok(())
     }
 
     /// `open_internal`. Returns false only if `may_fail` is true, and the file exists but must
     /// not, or does not exist but must.
-    fn try_open(&mut self, path: &[u8], access: Access, create: Create, append: bool, may_fail: bool) -> bool {
+    fn try_open(
+        &mut self,
+        path: &[u8],
+        access: Access,
+        create: Create,
+        append: bool,
+        may_fail: bool,
+    ) -> Result<bool, Error> {
         if self.is_attached() {
             assert_failed(c"Assertion failed: !is_attached()", 473);
         }
@@ -357,79 +364,81 @@ impl File {
         if fd >= 0 {
             self.fd.set(fd);
             self.have_lock.set(false);
-            return true;
+            return Ok(true);
         }
         let err = errno();
         if may_fail
             && ((err == libc::EEXIST && create == Create::Must)
                 || (err == libc::ENOENT && create == Create::Never))
         {
-            return false;
+            return Ok(false);
         }
-        throw_open_error(path, err, create)
+        Err(open_error(path, err, create))
     }
 
     /// `libc::open(path, bool& was_created)`: returns `was_created`.
-    fn open_was_created(&mut self, path: &[u8]) -> bool {
+    fn open_was_created(&mut self, path: &[u8]) -> Result<bool, Error> {
         loop {
-            if self.try_open(path, Access::ReadWrite, Create::Must, false, true) {
-                return true;
+            if self.try_open(path, Access::ReadWrite, Create::Must, false, true)? {
+                return Ok(true);
             }
-            if self.try_open(path, Access::ReadWrite, Create::Never, false, true) {
-                return false;
+            if self.try_open(path, Access::ReadWrite, Create::Never, false, true)? {
+                return Ok(false);
             }
         }
     }
 
     /// `libc::close()`
-    pub(crate) fn close(&self) {
+    pub(crate) fn close(&self) -> Result<(), Error> {
         self.set_encryption(None);
         let fd = self.fd.get();
         if fd == -1 {
-            return;
+            return Ok(());
         }
-        self.release_lock(); // Throws
+        self.release_lock()?;
         // SAFETY: this owns the descriptor, which is not used again.
         if unsafe { libc::close(fd) } != 0 {
             assert_failed(c"Assertion failed: r == 0", 618);
         }
         self.fd.set(-1);
+        Ok(())
     }
 
-    fn release_lock(&self) {
+    fn release_lock(&self) -> Result<(), Error> {
         if self.have_lock.get() {
-            unlock_fd(self.fd.get()); // Throws
+            unlock_fd(self.fd.get())?;
             self.have_lock.set(false);
         }
+        Ok(())
     }
 
     /// `read(pos, data)`: returns the number of bytes that are read, which is less than the
     /// size of `data` only at the end of the file.
-    pub(crate) fn read(&self, pos: i64, data: &mut [u8]) -> usize {
+    pub(crate) fn read(&self, pos: i64, data: &mut [u8]) -> Result<usize, Error> {
         // SAFETY: the slice is writable.
-        unsafe { file_read(self, pos, data.as_mut_ptr(), data.len()) } // Throws
+        unsafe { file_read(self, pos, data.as_mut_ptr(), data.len()) }
     }
 
     /// `write(pos, data)`
-    pub(crate) fn write(&self, pos: i64, data: &[u8]) {
+    pub(crate) fn write(&self, pos: i64, data: &[u8]) -> Result<(), Error> {
         self.assert_attached(746);
         if !self.is_encrypted() {
             // SAFETY: the slice is readable.
-            return unsafe { write_static(self.fd.get(), pos, data.as_ptr(), data.len()) }; // Throws
+            return unsafe { write_static(self.fd.get(), pos, data.as_ptr(), data.len()) };
         }
         let mut map = MapBase::new();
-        map.map(self, Access::ReadWrite, data.len(), pos); // Throws
-        map.read_barrier(); // Throws
+        map.map(self, Access::ReadWrite, data.len(), pos)?;
+        map.read_barrier()?;
         // SAFETY: the map has room for the data.
         unsafe { map.addr.copy_from_nonoverlapping(data.as_ptr(), data.len()) };
-        map.write_barrier(); // Throws
+        map.write_barrier();
+        Ok(())
     }
 
 }
 
-/// The exceptions of `open_internal`.
-#[cold]
-fn throw_open_error(path: &[u8], err: i32, create: Create) -> ! {
+/// The errors of `open_internal`.
+fn open_error(path: &[u8], err: i32, create: Create) -> Error {
     let args = [Printable::bytes(path)];
     let mut msg = format_errno(c"Failed to open file at path '%2': %1", err, &args);
     let code = match err {
@@ -441,21 +450,21 @@ fn throw_open_error(path: &[u8], err: i32, create: Create) -> ! {
             }
             L::ErrorCodes_FileNotFound
         }
-        libc::EEXIST => throw_file_access_error(L::ErrorCodes_FileAlreadyExists, &msg, path, 0),
+        libc::EEXIST => return file_access_error(L::ErrorCodes_FileAlreadyExists, &msg, path, 0),
         libc::ENOTDIR => {
             msg = format(c"Failed to open file at path '%1': parent path is not a directory", &args);
             L::ErrorCodes_FileOperationFailed
         }
         _ => L::ErrorCodes_FileOperationFailed,
     };
-    throw_file_access_error(code, &msg, path, err)
+    file_access_error(code, &msg, path, err)
 }
 
 /// `static size_t read_static(FileDesc, SizeType pos, char*, size_t)`.
 ///
 /// # Safety
 /// `data` must be writable for `size` bytes.
-pub unsafe fn read_static(fd: i32, pos: i64, data: *mut u8, size: usize) -> usize {
+pub unsafe fn read_static(fd: i32, pos: i64, data: *mut u8, size: usize) -> Result<usize, Error> {
     let mut done = 0;
     while done < size {
         let n = (size - done).min(SSIZE_MAX);
@@ -465,46 +474,46 @@ pub unsafe fn read_static(fd: i32, pos: i64, data: *mut u8, size: usize) -> usiz
             break;
         }
         if r < 0 {
-            throw_system_error(errno(), b"read() failed");
+            return Err(system_error(errno(), b"read() failed"));
         }
         if r as usize > n {
             assert_failed(c"Assertion failed: size_t(r) <= n", 660);
         }
         done += r as usize;
     }
-    done
+    Ok(done)
 }
 
 /// `size_t read(SizeType pos, char* data, size_t size)`.
 ///
 /// # Safety
 /// `data` must be writable for `size` bytes.
-pub unsafe fn file_read(this: &File, pos: i64, data: *mut u8, size: usize) -> usize {
+pub unsafe fn file_read(this: &File, pos: i64, data: *mut u8, size: usize) -> Result<usize, Error> {
     this.assert_attached(677);
     if !this.is_encrypted() {
         // SAFETY: same contract.
-        return unsafe { read_static(this.fd.get(), pos, data, size) }; // Throws
+        return unsafe { read_static(this.fd.get(), pos, data, size) };
     }
     let mut map = MapBase::new();
-    map.map(this, Access::ReadOnly, size, pos); // Throws
-    map.read_barrier(); // Throws
+    map.map(this, Access::ReadOnly, size, pos)?;
+    map.read_barrier()?;
     // SAFETY: same contract. The map has `size` bytes.
     unsafe { data.copy_from_nonoverlapping(map.addr, size) };
-    size
+    Ok(size)
 }
 
 /// `static void write_static(FileDesc, SizeType pos, const char*, size_t)`.
 ///
 /// # Safety
 /// `data` must be readable for `size` bytes.
-pub unsafe fn write_static(fd: i32, pos: i64, data: *const u8, size: usize) {
+pub unsafe fn write_static(fd: i32, pos: i64, data: *const u8, size: usize) -> Result<(), Error> {
     let mut done = 0;
     while done < size {
         let n = (size - done).min(SSIZE_MAX);
         // SAFETY: same contract.
         let r = unsafe { libc::pwrite(fd, data.add(done).cast(), n, pos.wrapping_add(done as i64)) };
         if r < 0 {
-            throw_write_error(c"write() failed: %1", errno());
+            return Err(write_error(c"write() failed: %1", errno()));
         }
         if r == 0 {
             assert_failed(c"Assertion failed: r != 0", 723);
@@ -514,135 +523,141 @@ pub unsafe fn write_static(fd: i32, pos: i64, data: *const u8, size: usize) {
         }
         done += r as usize;
     }
+    Ok(())
 }
 
 /// `SizeType get_file_pos()`.
-pub(crate) fn get_file_pos(this: &File) -> i64 {
+pub(crate) fn get_file_pos(this: &File) -> Result<i64, Error> {
     // SAFETY: this only needs a descriptor.
     let pos = unsafe { libc::lseek(this.fd.get(), 0, libc::SEEK_CUR) };
     if pos < 0 {
-        throw_system_error(errno(), b"lseek() failed");
+        return Err(system_error(errno(), b"lseek() failed"));
     }
-    pos
+    Ok(pos)
 }
 
 /// `static SizeType get_size_static(const std::string& path)`: opens it
 /// read-only (`File f(path)`).
-pub fn get_size_static_path(path: &[u8]) -> i64 {
-    get_size(&File::open_new(path, Mode::Read)) // Throws
+pub fn get_size_static_path(path: &[u8]) -> Result<i64, Error> {
+    get_size(&File::open_new(path, Mode::Read)?)
 }
 
 /// `static SizeType get_size_static(FileDesc)`.
-pub fn get_size_static_fd(fd: i32) -> i64 {
+pub fn get_size_static_fd(fd: i32) -> Result<i64, Error> {
     match stat_fd(fd) {
-        Ok(st) => st.st_size,
-        Err(err) => throw_system_error(err, b"fstat() failed"),
+        Ok(st) => Ok(st.st_size),
+        Err(err) => Err(system_error(err, b"fstat() failed")),
     }
 }
 
 /// `SizeType get_size() const`.
-pub fn get_size(this: &File) -> i64 {
+pub fn get_size(this: &File) -> Result<i64, Error> {
     this.assert_attached(816);
-    let size = get_size_static_fd(this.fd.get()); // Throws
-    if this.is_encrypted() { encrypted_size_to_data_size(size) } else { size }
+    let size = get_size_static_fd(this.fd.get())?;
+    Ok(if this.is_encrypted() { encrypted_size_to_data_size(size) } else { size })
 }
 
 /// `void resize(SizeType size)`.
-pub extern "C-unwind" fn resize(this: &File, size: i64) {
+pub fn resize(this: &File, size: i64) -> Result<(), Error> {
     this.assert_attached(828);
     let size = if this.is_encrypted() { data_size_to_encrypted_size(size) } else { size };
     // SAFETY: this only needs a descriptor.
     if unsafe { libc::ftruncate(this.fd.get(), size) } != 0 {
-        throw_write_error(c"ftruncate() failed: %1", errno());
+        return Err(write_error(c"ftruncate() failed: %1", errno()));
     }
+    Ok(())
 }
 
 /// `void prealloc(SizeType size)`.
-pub fn prealloc(this: &File, size: i64) {
+pub fn prealloc(this: &File, size: i64) -> Result<(), Error> {
     this.assert_attached(866);
-    if size <= get_size(this) {
-        return;
+    if size <= get_size(this)? {
+        return Ok(());
     }
     let new_size = if this.is_encrypted() { data_size_to_encrypted_size(size) } else { size };
-    if prealloc_if_supported(this, 0, new_size) {
-        return;
+    if prealloc_if_supported(this, 0, new_size)? {
+        return Ok(());
     }
     // manually_consume_space()
     const CHUNK_SIZE: usize = 4096;
     let fd = this.fd.get();
-    let mut write_pos = get_size_static_fd(fd); // Throws
+    let mut write_pos = get_size_static_fd(fd)?;
     let zeros = [0; CHUNK_SIZE];
     while write_pos < new_size {
         let n = (new_size - write_pos).min(CHUNK_SIZE as i64);
         // SAFETY: there are `CHUNK_SIZE` zeros.
-        unsafe { write_static(fd, write_pos, zeros.as_ptr(), n as usize) }; // Throws
+        unsafe { write_static(fd, write_pos, zeros.as_ptr(), n as usize) }?;
         write_pos += n;
     }
+    Ok(())
 }
 
 /// `bool prealloc_if_supported(SizeType offset, SizeType size)`.
-pub fn prealloc_if_supported(this: &File, offset: i64, size: i64) -> bool {
+pub fn prealloc_if_supported(this: &File, offset: i64, size: i64) -> Result<bool, Error> {
     this.assert_attached(965);
     if size == 0 {
-        return true;
+        return Ok(true);
     }
     loop {
         // SAFETY: this only needs a descriptor.
         match unsafe { libc::posix_fallocate(this.fd.get(), offset, size) } {
-            0 => return true,
+            0 => return Ok(true),
             libc::EINTR => {}
-            libc::EINVAL | libc::EPERM | libc::EOPNOTSUPP => return false,
-            err => throw_write_error(c"posix_fallocate() failed: %1", err),
+            libc::EINVAL | libc::EPERM | libc::EOPNOTSUPP => return Ok(false),
+            err => return Err(write_error(c"posix_fallocate() failed: %1", err)),
         }
     }
 }
 
 /// `void seek(SizeType position)`.
-pub(crate) fn seek(this: &File, position: i64) {
+pub(crate) fn seek(this: &File, position: i64) -> Result<(), Error> {
     this.assert_attached(1029);
-    seek_static(this.fd.get(), position) // Throws
+    seek_static(this.fd.get(), position)
 }
 
 /// `static void seek_static(FileDesc, SizeType position)`.
-pub fn seek_static(fd: i32, position: i64) {
+pub fn seek_static(fd: i32, position: i64) -> Result<(), Error> {
     // SAFETY: this only needs a descriptor.
     if unsafe { libc::lseek(fd, position, libc::SEEK_SET) } < 0 {
-        throw_system_error(errno(), b"lseek() failed");
+        return Err(system_error(errno(), b"lseek() failed"));
     }
+    Ok(())
 }
 
 /// `void sync()`.
-pub fn file_sync(this: &File) {
+pub fn file_sync(this: &File) -> Result<(), Error> {
     this.assert_attached(1063);
     // SAFETY: this only needs a descriptor.
     if unsafe { libc::fsync(this.fd.get()) } != 0 {
-        throw_system_error(errno(), b"fsync() failed");
+        return Err(system_error(errno(), b"fsync() failed"));
     }
+    Ok(())
 }
 
 /// Writes to the disk what this and other processes have changed in the file, also through a mapping.
-pub(crate) fn sync_data(this: &File) {
+pub(crate) fn sync_data(this: &File) -> Result<(), Error> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     // SAFETY: this only passes numbers.
     if unsafe { libc::fdatasync(this.fd.get()) } != 0 {
-        throw_system_error(errno(), b"fdatasync() failed");
+        return Err(system_error(errno(), b"fdatasync() failed"));
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    file_sync(this); // Throws
+    file_sync(this)?;
+    Ok(())
 }
 
 /// `void barrier()`: `sync()` off Apple platforms.
-pub fn barrier(this: &File) {
-    file_sync(this) // Throws
+pub fn barrier(this: &File) -> Result<(), Error> {
+    file_sync(this)
 }
 
 /// `bool rw_lock(bool exclusive, bool non_blocking)`.
-pub fn rw_lock(this: &File, exclusive: u32, non_blocking: u32) -> bool {
-    lock(this, exclusive, non_blocking) // Throws
+pub fn rw_lock(this: &File, exclusive: u32, non_blocking: u32) -> Result<bool, Error> {
+    lock(this, exclusive, non_blocking)
 }
 
 /// `bool lock(bool exclusive, bool non_blocking)`.
-pub extern "C-unwind" fn lock(this: &File, exclusive: u32, non_blocking: u32) -> bool {
+pub fn lock(this: &File, exclusive: u32, non_blocking: u32) -> Result<bool, Error> {
     this.assert_attached(1216);
     if this.have_lock.get() {
         assert_failed(c"Assertion failed: !m_have_lock", 1217);
@@ -655,19 +670,19 @@ pub extern "C-unwind" fn lock(this: &File, exclusive: u32, non_blocking: u32) ->
         // SAFETY: this only needs a descriptor.
         if unsafe { libc::flock(this.fd.get(), operation) } == 0 {
             this.have_lock.set(true);
-            return true;
+            return Ok(true);
         }
         match errno() {
             libc::EINTR => {}
-            libc::EWOULDBLOCK => return false,
-            err => throw_system_error(err, b"flock() failed"),
+            libc::EWOULDBLOCK => return Ok(false),
+            err => return Err(system_error(err, b"flock() failed")),
         }
     }
 }
 
 /// `void unlock() noexcept`.
 pub extern "C" fn unlock(this: &File) {
-    noexcept(|| this.release_lock())
+    noexcept(|| this.release_lock().or_throw())
 }
 
 /// `void rw_unlock() noexcept`: `unlock()`.
@@ -676,53 +691,54 @@ pub extern "C" fn rw_unlock(this: &File) {
 }
 
 /// `static bool exists(const std::string& path)`.
-pub fn file_exists(path: &[u8]) -> bool {
+pub fn file_exists(path: &[u8]) -> Result<bool, Error> {
     // SAFETY: the path is a C string.
     if unsafe { libc::access(c_path(path).as_ptr(), libc::F_OK) } == 0 {
-        return true;
+        return Ok(true);
     }
     match errno() {
-        libc::EACCES | libc::ENOENT | libc::ENOTDIR => false,
-        err => throw_system_error(err, b"access() failed"),
+        libc::EACCES | libc::ENOENT | libc::ENOTDIR => Ok(false),
+        err => Err(system_error(err, b"access() failed")),
     }
 }
 
 /// `static bool is_dir(const std::string& path)`.
-pub fn file_is_dir(path: &[u8]) -> bool {
+pub fn file_is_dir(path: &[u8]) -> Result<bool, Error> {
     match stat_path(path) {
-        Ok(st) => st.st_mode & libc::S_IFMT == libc::S_IFDIR,
-        Err(libc::EACCES | libc::ENOENT | libc::ENOTDIR) => false,
-        Err(err) => throw_system_error(err, b"stat() failed"),
+        Ok(st) => Ok(st.st_mode & libc::S_IFMT == libc::S_IFDIR),
+        Err(libc::EACCES | libc::ENOENT | libc::ENOTDIR) => Ok(false),
+        Err(err) => Err(system_error(err, b"stat() failed")),
     }
 }
 
 /// `static void remove(const std::string& path)`.
-pub fn file_remove(path: &[u8]) {
-    if !file_try_remove(path) {
-        throw_path_error(L::ErrorCodes_FileNotFound, c"Failed to delete file at '%2': %1", libc::ENOENT, path);
+pub fn file_remove(path: &[u8]) -> Result<(), Error> {
+    if !file_try_remove(path)? {
+        return Err(path_error(L::ErrorCodes_FileNotFound, c"Failed to delete file at '%2': %1", libc::ENOENT, path));
     }
+    Ok(())
 }
 
 /// `static bool try_remove(const std::string& path)`.
-pub fn file_try_remove(path: &[u8]) -> bool {
+pub fn file_try_remove(path: &[u8]) -> Result<bool, Error> {
     // SAFETY: the path is a C string.
     if unsafe { libc::unlink(c_path(path).as_ptr()) } == 0 {
-        return true;
+        return Ok(true);
     }
     let err = errno();
     if err == libc::ENOENT {
-        return false;
+        return Ok(false);
     }
     let code = failure_code(err, &[libc::EACCES, libc::EROFS, libc::ETXTBSY, libc::EBUSY, libc::EPERM]);
-    throw_path_error(code, c"Failed to delete file at '%2': %1", err, path)
+    Err(path_error(code, c"Failed to delete file at '%2': %1", err, path))
 }
 
 /// `static void move(const std::string& old_path, const std::string& new_path)`.
-pub fn file_move(old_path: &[u8], new_path: &[u8]) {
+pub fn file_move(old_path: &[u8], new_path: &[u8]) -> Result<(), Error> {
     let (old, new) = (c_path(old_path), c_path(new_path));
     // SAFETY: the paths are C strings.
     if unsafe { libc::rename(old.as_ptr(), new.as_ptr()) } == 0 {
-        return;
+        return Ok(());
     }
     let err = errno();
     let args = [old_path, new_path].map(Printable::bytes);
@@ -732,27 +748,27 @@ pub fn file_move(old_path: &[u8], new_path: &[u8]) {
     } else {
         failure_code(err, &[libc::EACCES, libc::EROFS, libc::ETXTBSY, libc::EBUSY, libc::EPERM, libc::EEXIST, libc::ENOTEMPTY])
     };
-    throw_file_access_error(code, &msg, old_path, err)
+    Err(file_access_error(code, &msg, old_path, err))
 }
 
 /// `static bool copy(const std::string& origin, const std::string& target,
 /// bool overwrite_existing)`.
-pub fn file_copy(origin: &[u8], target: &[u8], overwrite_existing: bool) -> bool {
+pub fn file_copy(origin: &[u8], target: &[u8], overwrite_existing: bool) -> Result<bool, Error> {
     const BUFFER_SIZE: usize = 4096;
-    let origin = File::open_new(origin, Mode::Read); // Throws
+    let origin = File::open_new(origin, Mode::Read)?;
     let mut copy = File::new();
-    let did_create = copy.open_was_created(target); // Throws
+    let did_create = copy.open_was_created(target)?;
     if !did_create && !overwrite_existing {
-        return false;
+        return Ok(false);
     }
     let mut buffer = vec![0; BUFFER_SIZE];
     let mut pos: i64 = 0;
     loop {
-        let n = origin.read(pos, &mut buffer); // Throws
-        copy.write(pos, &buffer[..n]); // Throws
+        let n = origin.read(pos, &mut buffer)?;
+        copy.write(pos, &buffer[..n])?;
         pos += n as i64;
         if n < BUFFER_SIZE {
-            return true;
+            return Ok(true);
         }
     }
 }
@@ -772,26 +788,30 @@ pub fn resolve(path: &[u8], base_dir: &[u8]) -> Vec<u8> {
 }
 
 /// `void set_encryption_key(const char* key)`. `key` is null or has 64 bytes.
-pub fn set_encryption_key(this: &File, key: Option<&[u8; 64]>) {
-    let file = key.map(|key| Box::new(EncryptedFile::new(key, this.fd.get()))); // Throws
+pub fn set_encryption_key(this: &File, key: Option<&[u8; 64]>) -> Result<(), Error> {
+    let file = match key {
+        Some(key) => Some(Box::new(EncryptedFile::new(key, this.fd.get())?)),
+        None => None,
+    };
     this.set_encryption(file);
+    Ok(())
 }
 
 /// `static std::time_t last_write_time(const std::string& path)`.
-pub fn last_write_time(path: &[u8]) -> i64 {
+pub fn last_write_time(path: &[u8]) -> Result<i64, Error> {
     match stat_path(path) {
-        Ok(st) => st.st_mtime,
-        Err(err) => throw_system_error(err, b"stat() failed"),
+        Ok(st) => Ok(st.st_mtime),
+        Err(err) => Err(system_error(err, b"stat() failed")),
     }
 }
 
 /// `static SizeType get_free_space(const std::string& path)`.
-pub fn get_free_space(path: &[u8]) -> i64 {
+pub fn get_free_space(path: &[u8]) -> Result<i64, Error> {
     let path = c_path(path);
     // SAFETY: `statvfs` writes the struct when it succeeds.
     match unsafe { stored(|st: *mut Statvfs| libc::statvfs(path.as_ptr(), st)) } {
-        Ok(st) => st.f_bavail.wrapping_mul(st.f_bsize) as i64,
-        Err(err) => throw_system_error(err, b"statvfs() failed"),
+        Ok(st) => Ok(st.f_bavail.wrapping_mul(st.f_bsize) as i64),
+        Err(err) => Err(system_error(err, b"statvfs() failed")),
     }
 }
 
@@ -824,34 +844,36 @@ impl MapBase {
     }
 
     /// `unmap()`
-    pub(crate) fn unmap(&mut self) {
+    pub(crate) fn unmap(&mut self) -> Result<(), Error> {
         if self.addr.is_null() {
-            return;
+            return Ok(());
         }
         self.encrypted_mapping = None;
         // SAFETY: this owns the memory, which is not used again.
-        unsafe { munmap_export(self.addr, self.reservation_size) }; // Throws
+        unsafe { munmap_export(self.addr, self.reservation_size) }?;
         self.addr = null_mut();
         self.size = 0;
         self.reservation_size = 0;
+        Ok(())
     }
 
     /// `map(file, access, size, offset)`
-    pub(crate) fn map(&mut self, file: &File, access: Access, size: usize, offset: i64) {
+    pub(crate) fn map(&mut self, file: &File, access: Access, size: usize, offset: i64) -> Result<(), Error> {
         let attrs = FileAttributes { fd: file.fd.get(), access, encryption: file.encryption() };
-        self.addr = mmap_export(&attrs, size, offset as u64, &mut self.encrypted_mapping); // Throws
+        self.addr = mmap_export(&attrs, size, offset as u64, &mut self.encrypted_mapping)?;
         self.size = size;
         self.reservation_size = size;
         self.fd = attrs.fd;
         self.offset = offset as u64;
         self.access_mode = access;
+        Ok(())
     }
 
     /// `remap(file, access, size)`: maps another part of the file. Returns its address.
-    pub(crate) fn remap(&mut self, file: &File, access: Access, size: usize) -> *mut u8 {
-        self.unmap(); // Throws
-        self.map(file, access, size, 0); // Throws
-        self.addr
+    pub(crate) fn remap(&mut self, file: &File, access: Access, size: usize) -> Result<*mut u8, Error> {
+        self.unmap()?;
+        self.map(file, access, size, 0)?;
+        Ok(self.addr)
     }
 
     /// The address of the memory, or null if nothing is mapped.
@@ -881,11 +903,11 @@ impl MapBase {
     }
 
     /// `try_reserve(file, access, size, offset)`: gets memory, but maps nothing yet.
-    pub(crate) fn try_reserve(&mut self, file: &File, access: Access, size: usize, offset: i64) -> bool {
+    pub(crate) fn try_reserve(&mut self, file: &File, access: Access, size: usize, offset: i64) -> Result<bool, Error> {
         // SAFETY: a new private mapping affects no other memory.
         let addr = unsafe { libc::mmap(null_mut(), size, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0) }.cast::<u8>();
         if addr == MAP_FAILED {
-            return false;
+            return Ok(false);
         }
         self.addr = addr;
         self.access_mode = access;
@@ -894,9 +916,9 @@ impl MapBase {
         self.offset = offset as u64;
         if let Some(encryption) = file.encryption() {
             // SAFETY: the mapping has no pages yet. This frees it before the memory.
-            self.encrypted_mapping = Some(unsafe { encryption.add_mapping(offset, addr, 0, access) }); // Throws
+            self.encrypted_mapping = Some(unsafe { encryption.add_mapping(offset, addr, 0, access) });
         }
-        true
+        Ok(true)
     }
 
     /// Lets an encrypted mapping find out about writes of others.
@@ -907,9 +929,9 @@ impl MapBase {
     }
 
     /// `try_extend_to(size)`: maps more of the memory that is reserved.
-    pub(crate) fn try_extend_to(&mut self, size: usize) -> bool {
+    pub(crate) fn try_extend_to(&mut self, size: usize) -> Result<bool, Error> {
         if size > self.reservation_size {
-            return false;
+            return Ok(false);
         }
         let start = self.addr.wrapping_add(self.size);
         let extension = size.wrapping_sub(self.size);
@@ -919,45 +941,50 @@ impl MapBase {
             unsafe {
                 let addr = libc::mmap(start.cast(), extension, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0).cast::<u8>();
                 if addr == MAP_FAILED {
-                    return false;
+                    return Ok(false);
                 }
                 self.size = size;
-                mapping.extend_to(self.offset as i64, size); // Throws
+                mapping.extend_to(self.offset as i64, size);
             }
-            return true;
+            return Ok(true);
         }
         let offset = self.offset.wrapping_add(self.size as u64);
         // SAFETY: the pages are reserved for this, and nothing uses them yet.
-        let mapped = attempt(|| unsafe { mmap_fixed(self.fd, start, extension, self.access_mode, offset) });
+        let mapped = unsafe { mmap_fixed(self.fd, start, extension, self.access_mode, offset) };
         if !mapped.is_ok_and(|addr| addr == start) {
-            return false;
+            return Ok(false);
         }
         self.size = size;
-        true
+        Ok(true)
     }
 
     /// `sync()`
-    pub(crate) fn sync(&self) {
+    pub(crate) fn sync(&self) -> Result<(), Error> {
         match &self.encrypted_mapping {
-            Some(mapping) => mapping.sync(),
+            Some(mapping) => {
+                mapping.sync();
+                Ok(())
+            }
             // SAFETY: this owns the shared mapping at `addr`.
-            None => unsafe { msync_export(self.fd, self.addr, self.size) }, // Throws
+            None => unsafe { msync_export(self.fd, self.addr, self.size) },
         }
     }
 
     /// Decrypts the pages, so that they can be read, and also written if the map allows that.
-    pub(crate) fn read_barrier(&self) {
+    pub(crate) fn read_barrier(&self) -> Result<(), Error> {
         if let Some(mapping) = &self.encrypted_mapping {
-            mapping.read_barrier(self.addr, self.size, self.access_mode == Access::ReadWrite); // Throws
+            mapping.read_barrier(self.addr, self.size, self.access_mode == Access::ReadWrite)?;
         }
+        Ok(())
     }
 
     /// As [`Self::read_barrier`], for `size` bytes at `offset`.
-    pub(crate) fn read_barrier_at(&self, offset: usize, size: usize) {
+    pub(crate) fn read_barrier_at(&self, offset: usize, size: usize) -> Result<(), Error> {
         if let Some(mapping) = &self.encrypted_mapping {
             let to_modify = self.access_mode == Access::ReadWrite;
-            mapping.read_barrier(self.addr.wrapping_add(offset), size, to_modify); // Throws
+            mapping.read_barrier(self.addr.wrapping_add(offset), size, to_modify)?;
         }
+        Ok(())
     }
 
     /// Marks the pages as changed.
@@ -972,7 +999,7 @@ impl MapBase {
 impl Drop for MapBase {
     fn drop(&mut self) {
         noexcept(|| {
-            self.unmap();
+            self.unmap().or_throw();
             self.encrypted_mapping = None;
         })
     }
@@ -986,9 +1013,10 @@ pub fn mapbase_map(
     size: usize,
     offset: i64,
     observer: Option<&Arc<WriteMonitor>>,
-) {
-    this.map(file, access, size, offset); // Throws
-    this.set_observer(observer)
+) -> Result<(), Error> {
+    this.map(file, access, size, offset)?;
+    this.set_observer(observer);
+    Ok(())
 }
 
 /// `bool try_reserve(const File&, AccessMode, size_t size, SizeType offset, WriteObserver*)`.
@@ -999,12 +1027,12 @@ pub fn mapbase_try_reserve(
     size: usize,
     offset: i64,
     observer: Option<&Arc<WriteMonitor>>,
-) -> bool {
-    let reserved = this.try_reserve(file, access, size, offset); // Throws
+) -> Result<bool, Error> {
+    let reserved = this.try_reserve(file, access, size, offset)?;
     if reserved {
         this.set_observer(observer)
     }
-    reserved
+    Ok(reserved)
 }
 
 // --- DirScanner --------------------------------------------------------------------
@@ -1015,7 +1043,7 @@ pub struct DirScanner {
 }
 
 impl DirScanner {
-    fn open(path: &[u8], allow_missing: bool) -> Self {
+    fn open(path: &[u8], allow_missing: bool) -> Result<Self, Error> {
         let c_path = c_path(path);
         // SAFETY: the path is a C string.
         let dirp = unsafe { libc::opendir(c_path.as_ptr()) };
@@ -1026,16 +1054,16 @@ impl DirScanner {
                     libc::ENOENT => L::ErrorCodes_FileNotFound,
                     _ => failure_code(err, &[libc::EACCES]),
                 };
-                throw_path_error(code, c"opendir() failed: %1", err, path);
+                return Err(path_error(code, c"opendir() failed: %1", err, path));
             }
         }
-        DirScanner { dirp }
+        Ok(DirScanner { dirp })
     }
 
     /// Puts the next name in `name`, without `.` and `..`. Returns false after the last one.
-    fn next(&self, name: &mut Vec<u8>) -> bool {
+    fn next(&self, name: &mut Vec<u8>) -> Result<bool, Error> {
         if self.dirp.is_null() {
-            return false;
+            return Ok(false);
         }
         loop {
             let entry = loop {
@@ -1051,9 +1079,9 @@ impl DirScanner {
             if entry.is_null() {
                 let err = errno();
                 if err != 0 {
-                    throw_system_error(err, b"readdir() failed");
+                    return Err(system_error(err, b"readdir() failed"));
                 }
-                return false;
+                return Ok(false);
             }
             // SAFETY: the entry has a C string, which stays there until the next call.
             let entry = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
@@ -1061,7 +1089,7 @@ impl DirScanner {
             if !matches!(entry, b"." | b"..") {
                 name.clear();
                 name.extend_from_slice(entry);
-                return true;
+                return Ok(true);
             }
         }
     }

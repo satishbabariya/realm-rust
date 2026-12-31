@@ -9,8 +9,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::{Error, OrThrow};
 use crate::file::Access;
-use crate::throw::{Class, format, throw, throw_format, throw_runtime_error};
+use crate::throw::{format, Class};
 use core::ptr::null_mut;
 
 use libc::{MAP_ANON, MAP_FAILED, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, PROT_READ, PROT_WRITE};
@@ -51,26 +52,23 @@ pub(crate) fn error_message(err: i32) -> Vec<u8> {
 
 // --- exceptions ------------------------------------------------------------------
 
-/// `throw AddressSpaceExhausted(msg)`:
+/// `AddressSpaceExhausted(msg)`:
 /// `RuntimeError(ErrorCodes::AddressSpaceExhausted, msg)`.
-#[cold]
-fn throw_address_space_exhausted(msg: Vec<u8>) -> ! {
-    throw(Class::AddressSpaceExhausted, L::ErrorCodes_AddressSpaceExhausted, &msg)
+fn address_space_exhausted(msg: Vec<u8>) -> Error {
+    Error::new(Class::AddressSpaceExhausted, L::ErrorCodes_AddressSpaceExhausted, msg)
 }
 
-/// `throw SystemError(err_no, msg)`.
-#[cold]
-pub(crate) fn throw_system_error(err_no: i32, msg: &[u8]) -> ! {
+/// `SystemError(err_no, msg)`.
+pub(crate) fn system_error(err_no: i32, msg: &[u8]) -> Error {
     let message = error_message(err_no);
     let args = [Printable::bytes(msg), Printable::bytes(&message), Printable::int(err_no.into())];
-    throw_format(Class::SystemError, L::ErrorCodes_SystemError, c"%1: %2 (%3)", &args)
+    Error::new(Class::SystemError, L::ErrorCodes_SystemError, format(c"%1: %2 (%3)", &args))
 }
 
-/// `throw std::system_error(err, std::system_category(), what)`:
+/// `std::system_error(err, std::system_category(), what)`:
 /// `runtime_error(what + (": " + ec.message()))`, then `_M_code`.
-#[cold]
-pub(crate) fn throw_std_system_error(err: i32, what: &[u8]) -> ! {
-    throw_runtime_error(&[what, b": ", &error_message(err)].concat())
+pub(crate) fn std_system_error(err: i32, what: &[u8]) -> Error {
+    Error::foreign(Class::StdRuntimeError, [what, b": ", &error_message(err)].concat())
 }
 
 // --- mappings --------------------------------------------------------------------
@@ -90,7 +88,7 @@ struct UnmapOnUnwind {
 impl Drop for UnmapOnUnwind {
     fn drop(&mut self) {
         // SAFETY: the mapping has this size, and nothing uses it.
-        unsafe { munmap_export(self.addr, self.size) } // Throws
+        _ = unsafe { munmap_export(self.addr, self.size) };
     }
 }
 
@@ -110,39 +108,39 @@ pub fn mmap_export(
     mut size: usize,
     offset: u64,
     mapping: &mut Option<Box<EncryptedFileMapping>>,
-) -> *mut u8 {
+) -> Result<*mut u8, Error> {
     // _impl::SimulatedFailure::trigger_mmap(size) is empty in this build.
     if let Some(encryption) = file.encryption {
         let page_start = offset & !(page_size() as u64).wrapping_sub(1);
         size = size.wrapping_add(offset.wrapping_sub(page_start) as usize);
         size = round_up_to_page_size(size);
-        let addr = mmap_anon(size); // Throws
+        let addr = mmap_anon(size)?;
         let cleanup = UnmapOnUnwind { addr, size };
         // SAFETY: the new memory has `size` bytes. The caller unmaps it after the mapping is destroyed.
-        let fresh = unsafe { encryption.add_mapping(page_start as i64, addr, size, file.access) }; // Throws
+        let fresh = unsafe { encryption.add_mapping(page_start as i64, addr, size, file.access) };
         core::mem::forget(cleanup);
         *mapping = Some(fresh);
-        return addr.wrapping_sub(page_start as usize).wrapping_add(offset as usize);
+        return Ok(addr.wrapping_sub(page_start as usize).wrapping_add(offset as usize));
     }
 
     *mapping = None;
     // SAFETY: a new shared mapping affects no other memory.
     let addr = unsafe { libc::mmap(null_mut(), size, protection(file.access), MAP_SHARED, file.fd, offset as i64) };
     if addr != MAP_FAILED {
-        return addr.cast();
+        return Ok(addr.cast());
     }
     let err = errno();
     let (size, offset) = (Printable::uint(size as u64), Printable::uint(offset));
     if is_mmap_memory_error(err) {
-        let message = error_message(err); // Throws
+        let message = error_message(err);
         let values = [Printable::bytes(&message), size, offset];
-        throw_address_space_exhausted(format(c"mmap() failed: %1 (size: %2, offset: %3)", &values));
+        return Err(address_space_exhausted(format(c"mmap() failed: %1 (size: %2, offset: %3)", &values)));
     }
-    throw_system_error(err, &format(c"mmap() failed (size: %1, offset: %2", &[size, offset]))
+    Err(system_error(err, &format(c"mmap() failed (size: %1, offset: %2", &[size, offset])))
 }
 
 /// `void* mmap_anon(size_t)`.
-pub fn mmap_anon(size: usize) -> *mut u8 {
+pub fn mmap_anon(size: usize) -> Result<*mut u8, Error> {
     // SAFETY: a new private mapping affects no other memory.
     let addr = unsafe { libc::mmap(null_mut(), size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0) };
     if addr == MAP_FAILED {
@@ -150,12 +148,12 @@ pub fn mmap_anon(size: usize) -> *mut u8 {
         if is_mmap_memory_error(err) {
             let message = error_message(err);
             let values = [Printable::bytes(&message), Printable::uint(size as u64)];
-            throw_address_space_exhausted(format(c"mmap() failed: %1 size: %2", &values));
+            return Err(address_space_exhausted(format(c"mmap() failed: %1 size: %2", &values)));
         }
         let what = format(c"mmap() failed (size: %1, offset is 0)", &[Printable::uint(size as u64)]);
-        throw_std_system_error(err, &what);
+        return Err(std_system_error(err, &what));
     }
-    addr.cast()
+    Ok(addr.cast())
 }
 
 /// `void* mmap_fixed(FileDesc, void* address_request, size_t, File::AccessMode,
@@ -169,28 +167,29 @@ pub unsafe fn mmap_fixed(
     size: usize,
     access: Access,
     offset: u64,
-) -> *mut u8 {
+) -> Result<*mut u8, Error> {
     let flags = MAP_SHARED | MAP_FIXED;
     // SAFETY: same contract.
     let addr = unsafe { libc::mmap(address_request.cast(), size, protection(access), flags, fd, offset as i64) };
     if addr != MAP_FAILED && addr.cast() != address_request {
         let mut msg = [b"mmap() failed: ", error_message(errno()).as_slice()].concat();
         msg.extend_from_slice(b", when mapping an already reserved memory area");
-        throw_runtime_error(&msg);
+        return Err(Error::foreign(Class::StdRuntimeError, msg));
     }
-    addr.cast()
+    Ok(addr.cast())
 }
 
 /// `void munmap(void* addr, size_t size)`: page-aligns `addr` downwards first.
 ///
 /// # Safety
 /// The pages must be a mapping that is not used again.
-pub unsafe fn munmap_export(addr: *mut u8, size: usize) {
+pub unsafe fn munmap_export(addr: *mut u8, size: usize) -> Result<(), Error> {
     let shift = addr.addr() & page_size().wrapping_sub(1);
     // SAFETY: same contract.
     if unsafe { libc::munmap(addr.wrapping_sub(shift).cast(), size.wrapping_add(shift)) } != 0 {
-        throw_std_system_error(errno(), b"munmap() failed");
+        return Err(std_system_error(errno(), b"munmap() failed"));
     }
+    Ok(())
 }
 
 /// `void msync(FileDesc, void* addr, size_t size)`: retries on EINTR, at most
@@ -198,19 +197,20 @@ pub unsafe fn munmap_export(addr: *mut u8, size: usize) {
 ///
 /// # Safety
 /// The pages must be a shared mapping.
-pub unsafe fn msync_export(_fd: i32, addr: *mut u8, size: usize) {
+pub unsafe fn msync_export(_fd: i32, addr: *mut u8, size: usize) -> Result<(), Error> {
     let mut retries_left = 1000;
     // SAFETY: same contract.
     while unsafe { libc::msync(addr.cast(), size, libc::MS_SYNC) } != 0 {
         let err = errno();
         if retries_left == 0 {
-            throw_std_system_error(err, b"msync() retries exhausted");
+            return Err(std_system_error(err, b"msync() retries exhausted"));
         }
         retries_left -= 1;
         if err != libc::EINTR {
-            throw_std_system_error(err, b"msync() failed");
+            return Err(std_system_error(err, b"msync() failed"));
         }
     }
+    Ok(())
 }
 
 /// `void do_encryption_read_barrier(const void*, size_t, EncryptedFileMapping*, bool)`.
@@ -225,5 +225,5 @@ pub unsafe fn do_encryption_read_barrier(
 ) {
     // SAFETY: same contract.
     let mapping = unsafe { EncryptedFileMapping::from_ptr(mapping) };
-    mapping.read_barrier(addr, size, to_modify) // Throws
+    mapping.read_barrier(addr, size, to_modify).or_throw()
 }

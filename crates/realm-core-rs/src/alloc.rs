@@ -16,7 +16,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::throw::{throw, throw_bad_alloc, Class};
+use crate::throw::{bad_alloc, throw, Class};
 use core::cell::Cell;
 use core::mem::offset_of;
 use core::ptr::NonNull;
@@ -115,7 +115,7 @@ static DEFAULT_ALLOC: Allocator = Allocator::new(AllocatorKind::Default);
 /// The node that `malloc` or `realloc` returned.
 fn node_at(addr: *mut u8) -> MemRef {
     if addr.is_null() {
-        throw_bad_alloc();
+        bad_alloc().throw();
     }
     // SAFETY: this is the new node. Its ref is its address.
     unsafe { MemRef::new(addr, addr as usize) }

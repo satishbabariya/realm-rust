@@ -57,8 +57,8 @@ fn open(path: &str) -> Result<Realm, Error> {
 }
 
 fn main() {
-    let path = std::env::args().nth(1).expect("the path of a new realm");
-    let realm = open(&path).expect("the realm opens");
+    let directory = std::env::args().nth(1).expect("an empty directory");
+    let realm = open(&format!("{directory}/queries.realm")).expect("the realm opens");
     let mut wrong = 0;
     for (query, part) in QUERIES {
         // The last line says which query ended the program.

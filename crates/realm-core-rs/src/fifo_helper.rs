@@ -29,49 +29,48 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileTypeExt;
 
 use crate::abi::layout as L;
-use crate::error::attempt;
-use crate::file_mapper::{errno, error_message, throw_system_error};
-use crate::throw::{format, throw_file_access_error};
+use crate::error::Error;
+use crate::file_mapper::{errno, error_message, system_error};
+use crate::throw::{file_access_error, format};
 use crate::types::Printable;
 
-#[cold]
-fn throw_not_a_fifo(path: &[u8]) -> ! {
+fn not_a_fifo(path: &[u8]) -> Error {
     let fmt = c"Cannot create fifo at path '%1': a non-fifo entry already exists at that path.";
-    throw_file_access_error(L::ErrorCodes_FileAlreadyExists, &format(fmt, &[Printable::bytes(path)]), path, 0)
+    file_access_error(L::ErrorCodes_FileAlreadyExists, &format(fmt, &[Printable::bytes(path)]), path, 0)
 }
 
-/// `throw SystemError(err, format_errno("Failed to create fifo at '%2': %1", err, path))`
-#[cold]
-fn throw_create_failed(err: i32, path: &[u8]) -> ! {
-    throw_system_error(err, &format(c"Failed to create fifo at '%2': %1", &[&error_message(err), path].map(Printable::bytes)))
+/// `SystemError(err, format_errno("Failed to create fifo at '%2': %1", err, path))`
+fn create_failed(err: i32, path: &[u8]) -> Error {
+    system_error(err, &format(c"Failed to create fifo at '%2': %1", &[&error_message(err), path].map(Printable::bytes)))
 }
 
 /// The anonymous-namespace `check_is_fifo(path)`.
-fn check_is_fifo(path: &CStr) {
+fn check_is_fifo(path: &CStr) -> Result<(), Error> {
     let path = path.to_bytes();
     if fs::metadata(OsStr::from_bytes(path)).is_ok_and(|entry| !entry.file_type().is_fifo()) {
-        throw_not_a_fifo(path);
+        return Err(not_a_fifo(path));
     }
+    Ok(())
 }
 
-fn create(path: &CStr) {
+fn create(path: &CStr) -> Result<(), Error> {
     // SAFETY: the path is a C string.
     if unsafe { libc::mkfifo(path.as_ptr(), 0o666) } != -1 {
-        return;
+        return Ok(());
     }
     match errno() {
-        libc::ENOSYS | libc::EEXIST => check_is_fifo(path), // Throws
-        err => throw_create_failed(err, path.to_bytes()),
+        libc::ENOSYS | libc::EEXIST => check_is_fifo(path),
+        err => Err(create_failed(err, path.to_bytes())),
     }
 }
 
 /// Makes a named pipe, unless there is one. False if that did not work, and there are other paths to try.
-pub(crate) fn try_create(path: &[u8], has_more_fallbacks: bool) -> bool {
+pub(crate) fn try_create(path: &[u8], has_more_fallbacks: bool) -> Result<bool, Error> {
     let path = [path, b"\0"].concat();
     let path = CStr::from_bytes_until_nul(&path).expect("there is a NUL at the end");
     if has_more_fallbacks {
-        return attempt(|| create(path)).is_ok();
+        return Ok(create(path).is_ok());
     }
-    create(path); // Throws
-    true
+    create(path)?;
+    Ok(true)
 }

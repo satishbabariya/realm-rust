@@ -7,6 +7,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::OrThrow;
 use crate::file::Access;
 use crate::throw::throw_db_bad_version;
 use core::cell::{Cell, UnsafeCell};
@@ -474,7 +475,7 @@ impl LockFileMap {
     fn remap(&self, size: usize) -> NonNull<SharedInfo> {
         // SAFETY: the `DB` owns the file and this. The caller has the lock for the map, and no
         // reference into the old map.
-        let info = unsafe { (*self.map.get()).remap(self.file.as_ref(), Access::ReadWrite, size) }; // Throws
+        let info = unsafe { (*self.map.get()).remap(self.file.as_ref(), Access::ReadWrite, size) }.or_throw();
         NonNull::new(info.cast()).expect("a mapped file has an address")
     }
 }
@@ -491,7 +492,7 @@ impl VersionManager {
         let mut size = 0;
         let mut required_size = size_of::<SharedInfo>();
         while size < required_size {
-            size = get_size(file) as usize; // Throws
+            size = get_size(file).or_throw() as usize;
             manager.remap(size); // Throws
             let _lock = mutex.lock(); // Throws
             let entries = manager.info().readers.entries.get();
@@ -664,7 +665,7 @@ impl VersionManager {
         let entries = self.versions().head().entries.get().wrapping_add(32);
         let size = SharedInfo::size_with(entries);
         // SAFETY: the `DB` owns the file and this.
-        prealloc(unsafe { file.file.as_ref() }, size as i64); // Throws
+        prealloc(unsafe { file.file.as_ref() }, size as i64).or_throw();
         self.remap(size); // Throws
         self.local_max_entry.set(entries);
         self.versions().reserve(entries);
