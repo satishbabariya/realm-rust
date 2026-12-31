@@ -86,31 +86,6 @@ impl StdString {
         }
     }
 
-    /// `basic_string(basic_string&&)`: takes a heap buffer, or copies a local one. `src`
-    /// is left empty.
-    ///
-    /// # Safety
-    /// `this` must be writable, and `src` constructed. Both must stay in place.
-    pub(crate) unsafe fn move_construct(this: *mut Self, src: *mut Self) {
-        // SAFETY: same contract. A local buffer has room for the NUL too.
-        unsafe {
-            let (src_local, len) = (Self::local_buf(src), (*src).len);
-            if (*src).ptr == src_local {
-                let local = Self::local_buf(this);
-                local.copy_from_nonoverlapping(src_local, len + 1);
-                (&raw mut (*this).ptr).write(local);
-            } else {
-                (&raw mut (*this).ptr).write((*src).ptr);
-                let capacity = (&raw const (*src).buf).cast::<usize>().read();
-                (&raw mut (*this).buf).cast::<usize>().write(capacity);
-            }
-            (&raw mut (*this).len).write(len);
-            (*src).ptr = src_local;
-            (*src).len = 0;
-            src_local.write(0);
-        }
-    }
-
     /// `~basic_string()`.
     ///
     /// # Safety
@@ -123,84 +98,6 @@ impl StdString {
                 operator_delete(ptr, (&raw const (*this).buf).cast::<usize>().read() + 1);
             }
         }
-    }
-}
-
-/// The members that change a string grow it as libstdc++ does, because the sequence of
-/// allocations can reach the file. A string must stay in place.
-impl StdString {
-    fn is_local(&self) -> bool {
-        self.ptr.cast_const() == (&raw const self.buf).cast()
-    }
-
-    /// `capacity()`.
-    pub(crate) fn capacity(&self) -> usize {
-        if self.is_local() {
-            L::StdString_local_capacity
-        } else {
-            // SAFETY: the word is set when the buffer is not local.
-            unsafe { (&raw const self.buf).cast::<usize>().read() }
-        }
-    }
-
-    /// Makes the string `len` bytes long.
-    ///
-    /// # Safety
-    /// They must fit in the buffer and be initialized.
-    pub(crate) unsafe fn set_len(&mut self, len: usize) {
-        self.len = len;
-        // SAFETY: a buffer has room for the NUL after its capacity.
-        unsafe { self.ptr.add(len).write(0) };
-    }
-
-    /// `_M_create`: a new buffer for `len` bytes. If the string grows, the new capacity is at
-    /// least double the old one.
-    fn create(&self, len: usize) -> (*mut u8, usize) {
-        let old = self.capacity();
-        let capacity = if len > old { len.max(2 * old) } else { len };
-        // SAFETY: any size can be asked for.
-        (unsafe { operator_new(capacity + 1) }, capacity) // Throws
-    }
-
-    /// Frees the buffer and takes the new one.
-    ///
-    /// # Safety
-    /// `new` must be from [`Self::create`]. The caller then sets the length.
-    unsafe fn replace_buffer(&mut self, new: (*mut u8, usize)) {
-        // SAFETY: the string is constructed. The new buffer is not local, so its capacity is
-        // stored.
-        unsafe {
-            Self::destroy(self);
-            self.ptr = new.0;
-            (&raw mut self.buf).cast::<usize>().write(new.1);
-        }
-    }
-
-    /// `_M_replace(pos, removed, src)`: puts `src` where `removed` bytes were. Panics if there
-    /// are fewer bytes.
-    fn replace(&mut self, pos: usize, removed: usize, src: &[u8]) {
-        let tail = self.as_bytes()[pos..][removed..].len();
-        let len = pos + src.len() + tail;
-        // SAFETY: both parts fit in the buffer that is written, which has room for `len` bytes.
-        // `src` is not part of the string, which is borrowed mutably.
-        unsafe {
-            if len <= self.capacity() {
-                self.ptr.add(pos + src.len()).copy_from(self.ptr.add(pos + removed), tail);
-                self.ptr.add(pos).copy_from(src.as_ptr(), src.len());
-            } else {
-                let new = self.create(len); // Throws
-                new.0.copy_from_nonoverlapping(self.ptr, pos);
-                new.0.add(pos).copy_from_nonoverlapping(src.as_ptr(), src.len());
-                new.0.add(pos + src.len()).copy_from_nonoverlapping(self.ptr.add(pos + removed), tail);
-                self.replace_buffer(new);
-            }
-            self.set_len(len);
-        }
-    }
-
-    /// `assign(src)` or `= string_view`.
-    pub(crate) fn assign(&mut self, src: &[u8]) {
-        self.replace(0, self.len, src); // Throws
     }
 }
 
@@ -230,12 +127,6 @@ impl<T> StdVec<T> {
     /// `end - begin` elements are constructed and owned by the new vector.
     pub(crate) const unsafe fn from_raw_parts(begin: *mut T, end: *mut T, cap: *mut T) -> Self {
         StdVec { begin, end, cap }
-    }
-    pub(crate) fn begin(&self) -> *mut T {
-        self.begin
-    }
-    pub(crate) fn end(&self) -> *mut T {
-        self.end
     }
     pub(crate) fn len(&self) -> usize {
         (self.end as usize - self.begin as usize) / size_of::<T>()
