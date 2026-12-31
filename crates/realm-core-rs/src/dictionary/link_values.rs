@@ -1,5 +1,6 @@
 //! `DictionaryLinkValues`: a dictionary of links as a list of objects, for a query or a view.
 
+use crate::error::OrThrow;
 use super::Dictionary;
 use crate::obj::Obj;
 use crate::obj_list::ObjList;
@@ -26,7 +27,7 @@ impl ObjList for DictionaryLinkValues {
 
     /// Null if the value is not a link.
     fn key(&self, ndx: usize) -> i64 {
-        let value = self.source.get_any(ndx); // Throws
+        let value = self.source.get_any(ndx).or_throw(); // Throws
         if value.is_type(data_type::LINK) || value.is_type(data_type::TYPED_LINK) {
             value.int_val()
         } else {
@@ -35,7 +36,7 @@ impl ObjList for DictionaryLinkValues {
     }
 
     fn object(&self, ndx: usize) -> Obj {
-        self.source.linked_object(&self.source.get_any(ndx)) // Throws
+        self.source.linked_object(&self.source.get_any(ndx).or_throw()) // Throws
     }
 
     fn sync_if_needed(&self) {

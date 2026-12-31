@@ -1,5 +1,6 @@
 //! The collections of an object.
 
+use crate::error::OrThrow;
 use super::*;
 use crate::collection::base::{CollectionBase, CollectionParent, CollectionPtr, CollectionType, ListBase, SetBase, UpdateStatus};
 use crate::types::NodeRef;
@@ -16,7 +17,7 @@ use crate::transact_log::StableIndex;
 fn value_at<'a>(collection: &'a dyn CollectionBase, element: &PathElement) -> Mixed<'a> {
     match collection.as_dictionary() {
         Some(dictionary) => dictionary.get(&Mixed::text(Some(element.get_key()))), // Throws
-        None => collection.get_any(element.get_index()),                                // Throws
+        None => collection.get_any(element.get_index()).or_throw(),                                // Throws
     }
 }
 
@@ -118,7 +119,7 @@ fn enter_by_index(collection: &mut CollectionPtr, index: u64) -> bool {
         if ndx == usize::MAX {
             return false;
         }
-        let data_type = dictionary.get_any(ndx).data_type(); // Throws
+        let data_type = dictionary.get_any(ndx).or_throw().data_type(); // Throws
         let key = dictionary.get_key(ndx); // Throws
         let key = string_bytes(&key).to_vec();
         return PathElement::with_key(&key, |element| enter(collection, element, data_type)); // Throws

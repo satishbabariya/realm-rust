@@ -107,9 +107,12 @@ impl Class {
     }
 }
 
-/// An error that unwinds the stack.
+/// An error. It is one pointer, so that a `Result` with it is about as small as its value.
 #[derive(Clone, Debug)]
-pub(crate) struct Error {
+pub(crate) struct Error(Box<Details>);
+
+#[derive(Clone, Debug)]
+struct Details {
     class: Class,
     code: i32,
     message: Vec<u8>,
@@ -121,7 +124,7 @@ pub(crate) struct Error {
 impl Error {
     /// One of the classes of `realm::Exception`.
     pub(crate) fn new(class: Class, code: i32, message: impl Into<Vec<u8>>) -> Self {
-        Error { class, code, message: message.into(), path: Vec::new(), errno: 0, user_error: 0 }
+        Error(Box::new(Details { class, code, message: message.into(), path: Vec::new(), errno: 0, user_error: 0 }))
     }
 
     /// One of the other classes, which have no code of their own.
@@ -131,43 +134,47 @@ impl Error {
 
     /// `FileAccessError`, or a class that derives from it.
     pub(crate) fn file(class: Class, code: i32, message: impl Into<Vec<u8>>, path: &[u8], errno: i32) -> Self {
-        Error { path: path.to_vec(), errno, ..Self::new(class, code, message) }
+        let mut error = Self::new(class, code, message);
+        error.0.path = path.to_vec();
+        error.0.errno = errno;
+        error
     }
 
     /// `CallbackFailed`. `user_error` is the address of what the user registered, or 0.
     pub(crate) fn callback_failed(user_error: usize) -> Self {
-        let message = b"User-provided callback failed";
-        Error { user_error, ..Self::new(Class::CallbackFailed, code::CallbackFailed, message) }
+        let mut error = Self::new(Class::CallbackFailed, code::CallbackFailed, b"User-provided callback failed");
+        error.0.user_error = user_error;
+        error
     }
 
     pub(crate) fn is_a(&self, class: Class) -> bool {
-        self.class.is_a(class)
+        self.0.class.is_a(class)
     }
 
     pub(crate) fn class(&self) -> Class {
-        self.class
+        self.0.class
     }
 
     pub(crate) fn code(&self) -> i32 {
-        self.code
+        self.0.code
     }
 
     /// `what()`: a C string, so it ends at the first NUL of the message.
     pub(crate) fn what(&self) -> &[u8] {
-        self.message.split(|byte| *byte == 0).next().unwrap_or_default()
+        self.0.message.split(|byte| *byte == 0).next().unwrap_or_default()
     }
 
     /// The path of a file error. Empty for others.
     pub(crate) fn path(&self) -> &[u8] {
-        &self.path
+        &self.0.path
     }
 
     pub(crate) fn errno(&self) -> i32 {
-        self.errno
+        self.0.errno
     }
 
     pub(crate) fn user_error(&self) -> usize {
-        self.user_error
+        self.0.user_error
     }
 
     #[cold]

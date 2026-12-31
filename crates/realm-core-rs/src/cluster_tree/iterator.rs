@@ -4,7 +4,7 @@ use super::ClusterTree;
 use crate::cluster::{Cluster, Owner};
 use crate::error_codes::code;
 use crate::obj::{Obj, NULL_KEY};
-use crate::throw::{throw, throw_out_of_bounds, Class};
+use crate::throw::{index_error, throw, Class};
 
 /// `ClusterTree::Iterator`: a position among the objects of a table, which stays valid when others are inserted or removed.
 ///
@@ -117,7 +117,7 @@ impl TreeIterator {
     /// `go(ndx)`. Throws if there are not that many objects.
     pub(crate) fn go(&mut self, tree: &ClusterTree, ndx: usize) {
         if ndx >= tree.len() {
-            throw_out_of_bounds(b"go() on Iterator", ndx, tree.len());
+            index_error(b"go() on Iterator", ndx, tree.len()).throw();
         }
         self.position = ndx;
         // Throws

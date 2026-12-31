@@ -6,13 +6,14 @@ use crate::collection::base::{Aggregate, CollectionBase, CollectionBaseImpl, Lis
 use crate::collection::unresolved::{is_unresolved, Unresolved};
 use crate::collection::{check_for_last_unresolved, out_of_bounds};
 use crate::collection_parent::elem::Elem;
+use crate::error::{Error, OrThrow};
 use crate::error_codes::code;
 use crate::obj::Obj;
 use crate::obj_list::ObjList;
 use crate::table::objects::{batch_erase_rows, create_linked_object, create_object, get_class_name};
 use crate::table::{Table, TableVersions};
 use crate::terminate::terminate;
-use crate::throw::{throw_format, Class};
+use crate::throw::{error_format, Class};
 use crate::to_string::OStream;
 use crate::types::Printable;
 use crate::dictionary::json::LinkPrinter;
@@ -96,12 +97,12 @@ impl LnkLst {
     }
 
     /// `get(ndx)`
-    pub(crate) fn get(&self, ndx: usize) -> i64 {
+    pub(crate) fn get(&self, ndx: usize) -> Result<i64, Error> {
         let len = self.len(); // Throws
         if ndx >= len {
-            out_of_bounds(self, c"get()", ndx, len)
+            return Err(out_of_bounds(self, c"get()", ndx, len));
         }
-        self.list.tree().get(self.unresolved.to_real(ndx)) // Throws
+        Ok(self.list.tree().get(self.unresolved.to_real(ndx))) // Throws
     }
 
     /// `find_first(key)`: `npos` if the list does not have it.
@@ -117,9 +118,9 @@ impl LnkLst {
     }
 
     /// `get_object(ndx)`
-    pub(crate) fn object(&self, ndx: usize) -> Obj {
-        let key = self.get(ndx); // Throws
-        self.with_target_table(|table| table.clusters.get(key)) // Throws
+    pub(crate) fn object(&self, ndx: usize) -> Result<Obj, Error> {
+        let key = self.get(ndx)?;
+        Ok(self.with_target_table(|table| table.clusters.get(key))) // Throws
     }
 }
 
@@ -127,37 +128,37 @@ impl LnkLst {
 impl LnkLst {
     /// Only [`create_and_insert`](Self::create_and_insert) and [`create_and_set`](Self::create_and_set)
     /// can make links to embedded objects.
-    fn check_not_embedded(&self, key: i64) {
+    fn check_not_embedded(&self, key: i64) -> Result<(), Error> {
         // Throws
         if key == NULL_KEY || !self.with_target_table(|table| table.table_type() == L::Table_Type_Embedded) {
-            return;
+            return Ok(());
         }
         let property = Printable::bytes(self.property_name()); // Throws
         let names = [Printable::bytes(get_class_name(self.list.base().checked_table())), property]; // Throws
         let message = c"Cannot insert an already managed object into list of embedded objects '%1.%2'";
-        throw_format(Class::IllegalOperation, code::IllegalOperation, message, &names)
+        Err(error_format(Class::IllegalOperation, code::IllegalOperation, message, &names))
     }
 
     /// `set(ndx, key)`: gives the old key.
-    pub(crate) fn set(&self, ndx: usize, key: i64) -> i64 {
-        self.check_not_embedded(key); // Throws
+    pub(crate) fn set(&self, ndx: usize, key: i64) -> Result<i64, Error> {
+        self.check_not_embedded(key)?; // Throws
         self.update_if_needed(); // Throws
         self.list.set(self.unresolved.to_real(ndx), key) // Throws
     }
 
     /// `remove(ndx)`: gives the old key.
-    pub(crate) fn remove(&self, ndx: usize) -> i64 {
+    pub(crate) fn remove(&self, ndx: usize) -> Result<i64, Error> {
         self.update_if_needed(); // Throws
-        let old = self.list.remove(self.unresolved.to_real(ndx)); // Throws
+        let old = self.list.remove(self.unresolved.to_real(ndx))?; // Throws
         self.update_unresolved(); // Throws
-        old
+        Ok(old)
     }
 
-    fn create_target(&self) -> Obj {
+    fn create_target(&self) -> Result<Obj, Error> {
         // Throws
         self.with_target_table(|table| {
             if table.table_type() == L::Table_Type_Embedded {
-                create_linked_object(table)
+                Ok(create_linked_object(table))
             } else {
                 create_object(table, NULL_KEY, &[])
             }
@@ -165,18 +166,18 @@ impl LnkLst {
     }
 
     /// `create_and_insert_linked_object(ndx)`. The index is one in the list with the unresolved links.
-    pub(crate) fn create_and_insert(&self, ndx: usize) -> Obj {
-        let object = self.create_target(); // Throws
-        self.list.insert(ndx, object.key); // Throws
-        object
+    pub(crate) fn create_and_insert(&self, ndx: usize) -> Result<Obj, Error> {
+        let object = self.create_target()?; // Throws
+        self.list.insert(ndx, object.key)?; // Throws
+        Ok(object)
     }
 
     /// `create_and_set_linked_object(ndx)`. The index is as for
     /// [`create_and_insert`](Self::create_and_insert).
-    pub(crate) fn create_and_set(&self, ndx: usize) -> Obj {
-        let object = self.create_target(); // Throws
-        self.list.set(ndx, object.key); // Throws
-        object
+    pub(crate) fn create_and_set(&self, ndx: usize) -> Result<Obj, Error> {
+        let object = self.create_target()?; // Throws
+        self.list.set(ndx, object.key)?; // Throws
+        Ok(object)
     }
 
     /// `remove_all_target_rows()`
@@ -223,10 +224,11 @@ impl CollectionBase for LnkLst {
     }
 
     /// A typed link to the target table.
-    fn get_any(&self, ndx: usize) -> Mixed<'_> {
+    fn get_any(&self, ndx: usize) -> Result<Mixed<'_>, Error> {
         self.update_if_needed(); // Throws
-        let key = self.list.get(self.unresolved.to_real(ndx)); // Throws
-        Mixed::from_link(ObjLink::new(key, self.with_target_table(Table::key))) // Throws
+        let key = self.list.do_get(self.unresolved.to_real(ndx), c"get()")?;
+        Ok(Mixed::from_link(ObjLink::new(key, self.with_target_table(Table::key))))
+        // Throws
     }
 
     fn find_any(&self, value: Mixed) -> usize {
@@ -279,23 +281,25 @@ impl CollectionBase for LnkLst {
 
 /// These update the indices first, and then change the inner list at the real ones.
 impl ListBase for LnkLst {
-    fn insert_any(&self, ndx: usize, value: Mixed) {
+    fn insert_any(&self, ndx: usize, value: Mixed) -> Result<(), Error> {
         self.update_if_needed(); // Throws
         self.list.insert(self.unresolved.to_real(ndx), self.list.value_of(&value)) // Throws
     }
 
-    fn set_any(&self, ndx: usize, value: Mixed) {
+    fn set_any(&self, ndx: usize, value: Mixed) -> Result<(), Error> {
         self.update_if_needed(); // Throws
-        self.list.set(self.unresolved.to_real(ndx), self.list.value_of(&value)); // Throws
+        self.list.set(self.unresolved.to_real(ndx), self.list.value_of(&value))?; // Throws
+        Ok(())
     }
 
-    fn remove_range(&self, from: usize, to: usize) {
+    fn remove_range(&self, from: usize, to: usize) -> Result<(), Error> {
         self.update_if_needed(); // Throws
-        self.list.remove_range(self.unresolved.to_real(from), self.unresolved.to_real(to)); // Throws
+        self.list.remove_range(self.unresolved.to_real(from), self.unresolved.to_real(to))?; // Throws
         self.update_unresolved(); // Throws
+        Ok(())
     }
 
-    fn move_element(&self, from: usize, to: usize) {
+    fn move_element(&self, from: usize, to: usize) -> Result<(), Error> {
         self.update_if_needed(); // Throws
         self.list.move_element(self.unresolved.to_real(from), self.unresolved.to_real(to)) // Throws
     }
@@ -311,11 +315,11 @@ impl ObjList for LnkLst {
     }
 
     fn key(&self, ndx: usize) -> i64 {
-        self.get(ndx)
+        self.get(ndx).or_throw()
     }
 
     fn object(&self, ndx: usize) -> Obj {
-        self.object(ndx)
+        self.object(ndx).or_throw()
     }
 
     fn sync_if_needed(&self) {

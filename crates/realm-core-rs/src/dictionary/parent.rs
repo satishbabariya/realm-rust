@@ -5,6 +5,7 @@ use super::{string_bytes, throw_stale, Dictionary};
 use crate::collection::base::{
     Aggregate, CollectionBase, CollectionBaseImpl, CollectionParent, CollectionPtr, CollectionType, UpdateStatus,
 };
+use crate::error::Error;
 use crate::error::noexcept;
 use crate::obj::Obj;
 use crate::obj_list::ObjList;
@@ -21,7 +22,7 @@ impl CollectionBase for Dictionary {
     fn len(&self) -> usize {
         self.len()
     }
-    fn get_any(&self, ndx: usize) -> Mixed<'_> {
+    fn get_any(&self, ndx: usize) -> Result<Mixed<'_>, Error> {
         self.get_any(ndx)
     }
     fn find_any(&self, value: Mixed) -> usize {
@@ -39,7 +40,7 @@ impl CollectionBase for Dictionary {
     fn to_json(&self, out: &mut OStream, mode: i32, print_link: LinkPrinter<'_>) {
         self.to_json(out, mode, print_link)
     }
-    fn insert_collection(&self, element: &PathElement, collection_type: CollectionType) {
+    fn insert_collection(&self, element: &PathElement, collection_type: CollectionType) -> Result<(), Error> {
         self.insert_collection(element, collection_type)
     }
     fn dictionary_at(&self, element: &PathElement) -> CollectionPtr {

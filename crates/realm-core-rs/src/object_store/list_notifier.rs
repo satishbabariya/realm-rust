@@ -3,6 +3,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::OrThrow;
 use std::sync::Arc;
 
 use super::change_info::TransactionChangeInfo;
@@ -108,7 +109,7 @@ impl Source for ListSource {
             let mut objects = run.objects.checker(target); // Throws
             let changes = &mut *run.changes;
             let mut is_changed = |index| {
-                let link = list.get_any(index); // Throws
+                let link = list.get_any(index).or_throw(); // Throws
                 !link.is_null() && objects.is_changed(link.int_val()) // Throws
             };
             for index in 0..self.prev_size {

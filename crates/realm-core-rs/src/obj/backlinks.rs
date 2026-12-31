@@ -1,6 +1,7 @@
 //! The backlinks of an object: for each column with links to its table, the keys of the objects that
 //! have such a link. And what changes the links to an object that goes away or gets another key.
 
+use crate::error::OrThrow;
 use super::*;
 use crate::collection_parent::elem::MixE;
 use crate::collection_parent::set_t::{Set, SetElem};
@@ -47,7 +48,7 @@ impl Obj {
 
     /// `get_backlink(ColKey, size_t)`. Panics if there are fewer backlinks.
     pub(crate) fn backlink(&self, col: i64, ndx: usize) -> i64 {
-        self.table().check_column(col); // Throws
+        self.table().check_column(col).or_throw(); // Throws
         self.backlinks(col).backlinks().key(self.row.get(), ndx) // Throws
     }
 
@@ -78,7 +79,7 @@ impl Obj {
     /// `get_all_backlinks(ColKey)`
     pub(crate) fn all_backlinks(&self, col: i64) -> Vec<i64> {
         self.checked_refresh(); // Throws
-        self.table().check_column(col); // Throws
+        self.table().check_column(col).or_throw(); // Throws
         self.backlinks(col).backlinks().keys(self.row.get()) // Throws
     }
 
@@ -207,7 +208,7 @@ impl Obj {
         let table = self.table(); // Throws
         let primary_key_col = table.primary_key_col();
         if primary_key_col != COL_NULL {
-            self.set_value(primary_key_col, other.value(primary_key_col), false); // Throws
+            self.set_value(primary_key_col, other.value(primary_key_col), false).or_throw(); // Throws
         }
         let tombstone_count = || table.tombstones().map_or(0, ClusterTree::len);
         let old_count = tombstone_count();
@@ -243,7 +244,7 @@ impl Obj {
             let origin_col = get_opposite_column(table, col);
             let keys = self.all_backlinks(col); // Throws
             for key in keys.iter() {
-                let copy = create_object(table, NULL_KEY, &[]); // Throws
+                let copy = create_object(table, NULL_KEY, &[]).or_throw(); // Throws
                 converter.track(self, &copy); // Throws
                 let origin = origin_table.clusters.get(*key); // Throws
                 translate(&origin, origin_col, &mut EmbeddedObjectLinkMigrator { old: self, new: copy }); // Throws
@@ -314,7 +315,7 @@ struct LinkReplacer<'a> {
 fn replace_in_set<E: SetElem>(origin: &Obj, col: i64, old: E::V<'_>, new: E::V<'_>) {
     Set::<E>::with_owner(origin, col, |set| {
         set.erase(old); // Throws
-        set.insert(new); // Throws
+        set.insert(new).or_throw(); // Throws
     })
 }
 
@@ -348,7 +349,7 @@ impl LinkVisitor for LinkReplacer<'_> {
             data_type::LIST => {
                 LstMixed::with_owner(origin, col, |list| list.replace_link(old, new)); // Throws
             }
-            _ => origin.set_mixed(col, new.into(), false), // Throws
+            _ => origin.set_mixed(col, new.into(), false).or_throw(), // Throws
         }
     }
 }
@@ -362,27 +363,27 @@ struct EmbeddedObjectLinkMigrator<'a> {
 
 impl LinkVisitor for EmbeddedObjectLinkMigrator<'_> {
     fn list_of_links(&mut self, _origin: &Obj, _col: i64, list: &LnkLst) {
-        list.set(list.find_first(self.old.key), self.new.key); // Throws
+        list.set(list.find_first(self.old.key), self.new.key).or_throw(); // Throws
     }
     fn list_of_mixed(&mut self, _origin: &Obj, _col: i64, list: &LstMixed) {
-        list.insert(list.find_first(self.old.link().into()), self.new.link().into()) // Throws
+        list.insert(list.find_first(self.old.link().into()), self.new.link().into()).or_throw() // Throws
     }
     fn set_of_links(&mut self, _origin: &Obj, _col: i64, _set: &LnkSet) {
         unreachable_code(1916)
     }
     fn set_of_mixed(&mut self, _origin: &Obj, _col: i64, set: &Set<MixE>) {
         set.erase(self.old.link().into()); // Throws
-        set.insert(self.new.link().into()); // Throws
+        set.insert(self.new.link().into()).or_throw(); // Throws
     }
     fn dictionary(&mut self, _origin: &Obj, _col: i64, dictionary: &Dictionary) {
         let ndx = dictionary.find_first(self.old.link().into()); // Throws
         let key = dictionary.get_key(ndx.unwrap_or(usize::MAX)); // Throws
-        dictionary.insert(key, self.new.link().into()); // Throws
+        dictionary.insert(key, self.new.link().into()).or_throw(); // Throws
     }
     fn link_property(&mut self, origin: &Obj, col: i64) {
-        origin.set_link_key(col, self.new.key, false); // Throws
+        origin.set_link_key(col, self.new.key, false).or_throw(); // Throws
     }
     fn mixed_property(&mut self, origin: &Obj, col: i64) {
-        origin.set_value(col, self.new.link().into(), false); // Throws
+        origin.set_value(col, self.new.link().into(), false).or_throw(); // Throws
     }
 }

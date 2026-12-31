@@ -2,13 +2,14 @@
 
 use core::ops::Deref;
 
-use super::error::{attempt, Error, Result};
+use super::error::{attempt, run, Error, Result};
 use super::iter::{Iter, Source};
 use super::object::{not_embedded, Object, ObjectMut};
 use super::value::{convert, FromValue, Value};
 use super::watch::{converting, Changes, KeyChanges, Watch};
 use crate::c_api::conversion::{check_value_assignable, is_value_assignable};
 use crate::dictionary::validate_key;
+use crate::error;
 use crate::error_codes::code;
 use crate::obj::Obj;
 use crate::object_store::collection::{
@@ -56,9 +57,9 @@ impl<'a, C> Borrowed<'a, C> {
     /// Values of the collection.
     fn values<const N: usize>(
         &self,
-        read: impl for<'c> FnOnce(&'c C) -> Option<[Mixed<'c>; N]>,
+        read: impl for<'c> FnOnce(&'c C) -> core::result::Result<Option<[Mixed<'c>; N]>, error::Error>,
     ) -> Result<Option<[Value<'a>; N]>> {
-        let Some(values) = attempt(|| read(&self.core))? else { return Ok(None) };
+        let Some(values) = run(|| read(&self.core))? else { return Ok(None) };
         let mut result = [Value::Null; N];
         for (result, value) in result.iter_mut().zip(values) {
             // SAFETY: the data is in the file or in the memory of the realm. It stays there as long as the realm is borrowed,
@@ -69,8 +70,11 @@ impl<'a, C> Borrowed<'a, C> {
     }
 
     /// The value of the collection that `read` returns.
-    fn value<T: FromValue<'a>>(&self, read: impl for<'c> FnOnce(&'c C) -> Mixed<'c>) -> Result<T> {
-        let values = self.values(|core| Some([read(core)]))?;
+    fn value<T: FromValue<'a>>(
+        &self,
+        read: impl for<'c> FnOnce(&'c C) -> core::result::Result<Mixed<'c>, error::Error>,
+    ) -> Result<T> {
+        let values = self.values(|core| Ok(Some([read(core)?])))?;
         convert(values.map_or(Value::Null, |[value]| value))
     }
 }
@@ -85,11 +89,11 @@ impl<'a, C: Deref<Target = Collection>> Borrowed<'a, C> {
     }
 
     /// An embedded object that `create` adds to the collection. The caller must have the transaction alone.
-    fn embedded(&self, create: impl FnOnce(&C) -> Obj) -> Result<ObjectMut<'_>> {
+    fn embedded(&self, create: impl FnOnce(&C) -> core::result::Result<Obj, error::Error>) -> Result<ObjectMut<'_>> {
         if !self.core.is_embedded() {
             return Err(not_embedded());
         }
-        attempt(|| create(&self.core)).map(|obj| ObjectMut::new(Object::new(self.realm, obj)))
+        run(|| create(&self.core)).map(|obj| ObjectMut::new(Object::new(self.realm, obj)))
     }
 }
 
@@ -166,7 +170,7 @@ impl<'a> List<'a> {
 
     /// The object that the element at `index` is a link to.
     pub fn object(&self, index: usize) -> Result<Object<'a>> {
-        match attempt(|| self.0.core.object(index))? {
+        match run(|| self.0.core.object(index))? {
             Some(obj) => Ok(Object::new(self.0.realm, obj)),
             // The elements are not links to objects of one class, but one of any type can be a link.
             None => linked(self.0.realm, self.get(index)?),
@@ -176,9 +180,10 @@ impl<'a> List<'a> {
     /// Where a value is for the first time.
     pub fn index_of<'v>(&self, value: impl Into<Value<'v>>) -> Result<Option<usize>> {
         let value = value.into().to_mixed()?;
-        attempt(|| {
-            let index = if is_value_assignable(&self.0.core, &value) { self.0.core.find_any(value) } else { usize::MAX }; // Throws
-            (index < self.0.core.len()).then_some(index)
+        run(|| {
+            let index =
+                if is_value_assignable(&self.0.core, &value)? { self.0.core.find_any(value) } else { usize::MAX }; // Throws
+            Ok((index < self.0.core.len()).then_some(index))
         })
     }
 
@@ -193,7 +198,7 @@ impl<'a> List<'a> {
     }
 
     fn nested<T: Accessor>(&self, index: usize) -> Result<Borrowed<'a, T>> {
-        let value = attempt(|| self.0.core.get_any(index))?;
+        let value = run(|| self.0.core.get_any(index))?;
         self.0.nested(&PathElement::index(index), &value)
     }
 
@@ -235,17 +240,17 @@ impl ListMut<'_> {
 
     pub fn insert<'v>(&mut self, index: usize, value: impl Into<Value<'v>>) -> Result<()> {
         let value = value.into().to_mixed()?;
-        attempt(|| {
-            check_value_assignable(&self.0.0.core, &value); // Throws
-            self.0.0.core.insert_any(index, value) // Throws
+        run(|| {
+            check_value_assignable(&self.0 .0.core, &value)?;
+            self.0 .0.core.insert_any(index, value) // Throws
         })
     }
 
     pub fn set<'v>(&mut self, index: usize, value: impl Into<Value<'v>>) -> Result<()> {
         let value = value.into().to_mixed()?;
-        attempt(|| {
-            check_value_assignable(&self.0.0.core, &value); // Throws
-            self.0.0.core.set_any(index, value) // Throws
+        run(|| {
+            check_value_assignable(&self.0 .0.core, &value)?;
+            self.0 .0.core.set_any(index, value) // Throws
         })
     }
 
@@ -282,18 +287,18 @@ impl ListMut<'_> {
 
     /// Inserts an empty list, into a list of values of any type.
     pub fn insert_list(&mut self, index: usize) -> Result<ListMut<'_>> {
-        attempt(|| self.0.0.core.insert_collection(&PathElement::index(index), Kind::List))?;
+        run(|| self.0 .0.core.insert_collection(&PathElement::index(index), Kind::List))?;
         self.list(index)
     }
 
     /// Inserts an empty dictionary, into a list of values of any type.
     pub fn insert_dictionary(&mut self, index: usize) -> Result<DictionaryMut<'_>> {
-        attempt(|| self.0.0.core.insert_collection(&PathElement::index(index), Kind::Dictionary))?;
+        run(|| self.0 .0.core.insert_collection(&PathElement::index(index), Kind::Dictionary))?;
         self.dictionary(index)
     }
 
     pub fn remove(&mut self, index: usize) -> Result<()> {
-        attempt(|| self.0.0.core.remove(index))
+        run(|| self.0 .0.core.remove(index))
     }
 }
 
@@ -308,7 +313,7 @@ impl<'a> Set<'a> {
 
     pub fn contains<'v>(&self, value: impl Into<Value<'v>>) -> Result<bool> {
         let value = value.into().to_mixed()?;
-        attempt(|| is_value_assignable(&self.0.core, &value) && self.0.core.find_any(value) < self.0.core.len())
+        run(|| Ok(is_value_assignable(&self.0.core, &value)? && self.0.core.find_any(value) < self.0.core.len()))
     }
 
     /// The elements, in the order of the file.
@@ -346,18 +351,18 @@ impl SetMut<'_> {
     /// Adds a value. False if the set has it already.
     pub fn insert<'v>(&mut self, value: impl Into<Value<'v>>) -> Result<bool> {
         let value = value.into().to_mixed()?;
-        attempt(|| {
-            check_value_assignable(&self.0.0.core, &value); // Throws
-            self.0.0.core.insert_any(value).ok // Throws
+        run(|| {
+            check_value_assignable(&self.0 .0.core, &value)?;
+            Ok(self.0 .0.core.insert_any(value)?.ok)
         })
     }
 
     /// Removes a value. False if the set does not have it.
     pub fn remove<'v>(&mut self, value: impl Into<Value<'v>>) -> Result<bool> {
         let value = value.into().to_mixed()?;
-        attempt(|| {
-            check_value_assignable(&self.0.0.core, &value); // Throws
-            self.0.0.core.remove_any(value).ok // Throws
+        run(|| {
+            check_value_assignable(&self.0 .0.core, &value)?;
+            Ok(self.0 .0.core.remove_any(value).ok) // Throws
         })
     }
 }
@@ -374,7 +379,7 @@ impl<'a> Dictionary<'a> {
 
     /// The value for a key.
     pub fn get<T: FromValue<'a>>(&self, key: &str) -> Result<Option<T>> {
-        let value = self.0.values(|core| core.try_get_any(Some(key.as_bytes())).map(|value| [value]))?;
+        let value = self.0.values(|core| Ok(core.try_get_any(Some(key.as_bytes())).map(|value| [value])))?;
         value.map(|[value]| convert(value)).transpose()
     }
 
@@ -415,10 +420,13 @@ impl<'a, T: FromValue<'a>> Source<(&'a str, T)> for Dictionary<'a> {
     }
 
     fn at(&self, index: usize) -> Result<(&'a str, T)> {
-        let [key, value] = self.0.values(|core| {
-            let (key, value) = core.pair(index);
-            Some([Mixed::text(key), value])
-        })?.unwrap_or([Value::Null; 2]);
+        let [key, value] = self
+            .0
+            .values(|core| {
+                let (key, value) = core.pair(index)?;
+                Ok(Some([Mixed::text(key), value]))
+            })?
+            .unwrap_or([Value::Null; 2]);
         Ok((convert(key)?, convert(value)?))
     }
 }
@@ -427,9 +435,9 @@ impl DictionaryMut<'_> {
     /// Sets the value for a key. True if the key is new.
     pub fn insert<'v>(&mut self, key: &str, value: impl Into<Value<'v>>) -> Result<bool> {
         let value = value.into().to_mixed()?;
-        attempt(|| {
-            check_value_assignable(&self.0.0.core, &value); // Throws
-            self.0.0.core.insert_any(Some(key.as_bytes()), value).1 // Throws
+        run(|| {
+            check_value_assignable(&self.0 .0.core, &value)?;
+            self.0 .0.core.insert_any(Some(key.as_bytes()), value).map(|(_, is_new)| is_new)
         })
     }
 
@@ -437,7 +445,7 @@ impl DictionaryMut<'_> {
     pub fn insert_embedded(&mut self, key: &str) -> Result<ObjectMut<'_>> {
         self.0 .0.embedded(|core| {
             // The object would exist without a link to it after the error of the dictionary.
-            validate_key(&Mixed::String(key.as_bytes())); // Throws
+            validate_key(&Mixed::String(key.as_bytes()))?;
             core.insert_embedded(Some(key.as_bytes())) // Throws
         })
     }
@@ -467,9 +475,9 @@ impl DictionaryMut<'_> {
     fn insert_nested<T: Accessor>(&mut self, key: &str) -> Result<Borrowed<'_, T>> {
         let dictionary = &self.0.0;
         PathElement::with_key(key.as_bytes(), |element| {
-            attempt(|| {
-                dictionary.core.insert_collection(element, T::KIND); // Throws
-                dictionary.core.nested(element) // Throws
+            run(|| {
+                dictionary.core.insert_collection(element, T::KIND)?;
+                Ok(dictionary.core.nested(element)) // Throws
             })
         })
         .map(|core| Borrowed { core, realm: dictionary.realm })
@@ -477,6 +485,6 @@ impl DictionaryMut<'_> {
 
     /// Removes a key with its value. False if the dictionary does not have it.
     pub fn remove(&mut self, key: &str) -> Result<bool> {
-        attempt(|| self.0.0.core.try_erase(Some(key.as_bytes())))
+        run(|| self.0 .0.core.try_erase(Some(key.as_bytes())))
     }
 }

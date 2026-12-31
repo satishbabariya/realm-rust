@@ -20,10 +20,10 @@ use crate::collection::base::{
 };
 use crate::collection_parent::elem::{Elem, MixE};
 use crate::collection_parent::throw_invalid_column_key;
-use crate::error::noexcept;
 use crate::dictionary::json::{element_to_json, LinkPrinter};
 use crate::dictionary::nested::{salt_of, stable_index};
 use crate::dictionary::Dictionary;
+use crate::error::{noexcept, Error, OrThrow};
 use crate::error_codes::code;
 use crate::obj::{CascadeState, Obj, MODE_ALL, MODE_STRONG};
 use crate::path_element::{FullPath, Path, PathElement};
@@ -194,14 +194,14 @@ impl LstMixed {
     }
 
     /// `do_get(ndx, msg)`
-    fn do_get(&self, ndx: usize, msg: &CStr) -> Mixed<'_> {
-        validate_index(self, msg, ndx, self.len()); // Throws
-        self.element(ndx) // Throws
+    fn do_get(&self, ndx: usize, msg: &CStr) -> Result<Mixed<'_>, Error> {
+        validate_index(self, msg, ndx, self.len())?;
+        Ok(self.element(ndx)) // Throws
     }
 
     /// `get(ndx)`
     pub(crate) fn get(&self, ndx: usize) -> Mixed<'_> {
-        self.do_get(ndx, c"get()") // Throws
+        self.do_get(ndx, c"get()").or_throw() // Throws
     }
 
     /// `find_first(value)`: `npos` if the list does not have it. An unresolved link is found as null.
@@ -240,26 +240,26 @@ impl LstMixed {
 /// Changes. The data of a string or binary value must not be in the list, because it can move.
 impl LstMixed {
     /// `set(ndx, value)`: gives the old value.
-    pub(crate) fn set(&self, ndx: usize, value: Mixed) -> Mixed<'_> {
-        let old = self.do_get(ndx, c"set()"); // Throws
+    pub(crate) fn set(&self, ndx: usize, value: Mixed) -> Result<Mixed<'_>, Error> {
+        let old = self.do_get(ndx, c"set()")?; // Throws
         if let Some(replication) = self.base().replication() {
             replication.list_set(self, ndx, value); // Throws
         }
         if value.data_type() != old.data_type() || !MixE::eq(&value, &old) {
-            self.do_set(ndx, value); // Throws
+            self.do_set(ndx, value)?; // Throws
             self.give_key(ndx, &value); // Throws
             self.base().bump_content_version(); // Throws
         }
-        old
+        Ok(old)
     }
 
     /// `insert(ndx, value)`
-    pub(crate) fn insert(&self, ndx: usize, value: Mixed) {
+    pub(crate) fn insert(&self, ndx: usize, value: Mixed) -> Result<(), Error> {
         self.ensure_created(); // Throws
         let len = self.len(); // Throws
-        validate_index(self, c"insert()", ndx, len + 1); // Throws
+        validate_index(self, c"insert()", ndx, len + 1)?;
         if value.is_type(data_type::TYPED_LINK) {
-            validate_link(self.base().checked_table(), value.link()); // Throws
+            validate_link(self.base().checked_table(), value.link())?; // Throws
         }
         if let Some(replication) = self.base().replication() {
             replication.list_insert(self, ndx, value); // Throws
@@ -267,6 +267,7 @@ impl LstMixed {
         self.do_insert(ndx, value); // Throws
         self.give_key(ndx, &value); // Throws
         self.base().bump_content_version(); // Throws
+        Ok(())
     }
 
     /// Gives the element a key if it is a collection.
@@ -279,11 +280,11 @@ impl LstMixed {
     /// `do_set(ndx, value)`
     ///
     /// The list must have been created.
-    fn do_set(&self, ndx: usize, value: Mixed) {
+    fn do_set(&self, ndx: usize, value: Mixed) -> Result<(), Error> {
         let old_link = typed_link(&self.tree().get(ndx)); // Throws
         let new_link = typed_link(&value);
         if value.is_type(data_type::TYPED_LINK) {
-            validate_link(self.base().table(), new_link); // Throws
+            validate_link(self.base().table(), new_link)?; // Throws
         }
         let mode = if old_link.is_unresolved() { MODE_ALL } else { MODE_STRONG };
         let mut state = CascadeState::new(mode);
@@ -292,6 +293,7 @@ impl LstMixed {
         if recurse {
             remove_recursive(self.base().table(), &mut state); // Throws
         }
+        Ok(())
     }
 
     /// `do_insert(ndx, value)`
@@ -313,21 +315,22 @@ impl LstMixed {
     }
 
     /// `remove(ndx)`: gives the old value.
-    pub(crate) fn remove(&self, ndx: usize) -> Mixed<'_> {
-        let old = self.do_get(ndx, c"remove()"); // Throws
+    pub(crate) fn remove(&self, ndx: usize) -> Result<Mixed<'_>, Error> {
+        let old = self.do_get(ndx, c"remove()")?; // Throws
         if let Some(replication) = self.base().replication() {
             replication.list_erase(self, ndx); // Throws
         }
         self.do_remove(ndx); // Throws
         self.base().bump_content_version(); // Throws
-        old
+        Ok(old)
     }
 
     /// `remove(from, to)`: from the back.
-    fn remove_range(&self, from: usize, to: usize) {
+    fn remove_range(&self, from: usize, to: usize) -> Result<(), Error> {
         for ndx in (from..to).rev() {
-            self.remove(ndx); // Throws
+            self.remove(ndx)?; // Throws
         }
+        Ok(())
     }
 
     /// `clear()`
@@ -352,12 +355,12 @@ impl LstMixed {
     }
 
     /// `move(from, to)`
-    fn move_element(&self, from: usize, to: usize) {
+    fn move_element(&self, from: usize, to: usize) -> Result<(), Error> {
         let len = self.len(); // Throws
-        validate_index(self, c"move()", from, len); // Throws
-        validate_index(self, c"move()", to, len); // Throws
+        validate_index(self, c"move()", from, len)?;
+        validate_index(self, c"move()", to, len)?;
         if from == to {
-            return;
+            return Ok(());
         }
         if let Some(replication) = self.base().replication() {
             replication.list_move(self, from, to); // Throws
@@ -368,12 +371,14 @@ impl LstMixed {
         tree.swap(from, to); // Throws
         tree.erase(from); // Throws
         self.base().bump_content_version(); // Throws
+        Ok(())
     }
 }
 
 /// `group->validate(link)`: throws if the group of the table does not have the object.
-pub(crate) fn validate_link(table: &Table, link: ObjLink) {
-    table.group().validate(link) // Throws
+pub(crate) fn validate_link(table: &Table, link: ObjLink) -> Result<(), Error> {
+    table.group().validate(link)?; // Throws
+    Ok(())
 }
 
 /// Links.
@@ -433,7 +438,7 @@ impl LstMixed {
     /// `replace_link(old_link, new_link)`: the first one, as for [`nullify`](Self::nullify).
     pub(crate) fn replace_link(&self, old_link: ObjLink, new_link: ObjLink) -> bool {
         if let Some(ndx) = self.find_link(old_link) {
-            self.set(ndx, Mixed::from_link(new_link)); // Throws
+            self.set(ndx, Mixed::from_link(new_link)).or_throw(); // Throws
             return true;
         }
         self.any_nested(
@@ -445,24 +450,26 @@ impl LstMixed {
 
 /// Nested collections. An index of one is the key of the element.
 impl LstMixed {
-    fn check_nested(&self, collection_type: CollectionType) {
+    fn check_nested(&self, collection_type: CollectionType) -> Result<(), Error> {
         if matches!(collection_type, CollectionType::Set) {
             let message = b"Set nested in List<Mixed> is not supported";
-            throw(Class::IllegalOperation, code::IllegalOperation, message);
+            return Err(Error::new(Class::IllegalOperation, code::IllegalOperation, message));
         }
-        check_level(self.level); // Throws
+        check_level(self.level)?;
+        Ok(())
     }
 
     /// `insert_collection(ndx, type)`
-    pub(crate) fn insert_collection(&self, ndx: usize, collection_type: CollectionType) {
-        self.check_nested(collection_type); // Throws
+    pub(crate) fn insert_collection(&self, ndx: usize, collection_type: CollectionType) -> Result<(), Error> {
+        self.check_nested(collection_type)?;
         self.insert(ndx, collection_type.mixed(None)) // Throws
     }
 
     /// `set_collection(ndx, type)`
-    pub(crate) fn set_collection(&self, ndx: usize, collection_type: CollectionType) {
-        self.check_nested(collection_type); // Throws
-        self.set(ndx, collection_type.mixed(None)); // Throws
+    pub(crate) fn set_collection(&self, ndx: usize, collection_type: CollectionType) -> Result<(), Error> {
+        self.check_nested(collection_type)?;
+        self.set(ndx, collection_type.mixed(None))?; // Throws
+        Ok(())
     }
 
     /// The index of the collection that this element is.
@@ -503,8 +510,8 @@ impl CollectionBase for LstMixed {
     fn len(&self) -> usize {
         self.len()
     }
-    fn get_any(&self, ndx: usize) -> Mixed<'_> {
-        self.get(ndx)
+    fn get_any(&self, ndx: usize) -> Result<Mixed<'_>, Error> {
+        self.do_get(ndx, c"get()")
     }
     fn find_any(&self, value: Mixed) -> usize {
         self.find_first(value)
@@ -521,11 +528,12 @@ impl CollectionBase for LstMixed {
     fn to_json(&self, out: &mut OStream, mode: i32, print_link: LinkPrinter<'_>) {
         self.to_json(out, mode, print_link)
     }
-    fn insert_collection(&self, element: &PathElement, collection_type: CollectionType) {
+    fn insert_collection(&self, element: &PathElement, collection_type: CollectionType) -> Result<(), Error> {
         self.insert_collection(element.get_index(), collection_type) // Throws
     }
-    fn set_collection(&self, element: &PathElement, collection_type: CollectionType) {
-        self.set_collection(element.get_index(), collection_type) // Throws
+    fn set_collection(&self, element: &PathElement, collection_type: CollectionType) -> Result<(), Error> {
+        self.set_collection(element.get_index(), collection_type)?; // Throws
+        Ok(())
     }
     fn dictionary_at(&self, element: &PathElement) -> CollectionPtr {
         self.dictionary_at(element.get_index()) // Throws
@@ -546,16 +554,17 @@ impl CollectionBase for LstMixed {
 }
 
 impl ListBase for LstMixed {
-    fn insert_any(&self, ndx: usize, value: Mixed) {
+    fn insert_any(&self, ndx: usize, value: Mixed) -> Result<(), Error> {
         self.insert(ndx, value)
     }
-    fn set_any(&self, ndx: usize, value: Mixed) {
-        self.set(ndx, value);
+    fn set_any(&self, ndx: usize, value: Mixed) -> Result<(), Error> {
+        self.set(ndx, value)?;
+        Ok(())
     }
-    fn remove_range(&self, from: usize, to: usize) {
+    fn remove_range(&self, from: usize, to: usize) -> Result<(), Error> {
         self.remove_range(from, to)
     }
-    fn move_element(&self, from: usize, to: usize) {
+    fn move_element(&self, from: usize, to: usize) -> Result<(), Error> {
         self.move_element(from, to)
     }
     fn data_type(&self) -> i32 {

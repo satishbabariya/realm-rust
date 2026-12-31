@@ -7,11 +7,12 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 pub(crate) use super::collection::List;
+use crate::error::Error;
 use super::collection::not_implemented;
 use crate::collection::base::ListBase;
 use crate::lst::lnk_lst::LnkLst;
+use crate::obj::{illegal_operation, Obj};
 use crate::obj_list::ObjList;
-use crate::obj::{throw_illegal_operation, Obj};
 use crate::query::q::Query;
 use crate::types::{Mixed, TableRef};
 
@@ -42,7 +43,7 @@ impl List {
         Query::of_list(table, links.clone_list()) // Throws
     }
 
-    pub(crate) fn get_any(&self, ndx: usize) -> Mixed<'_> {
+    pub(crate) fn get_any(&self, ndx: usize) -> Result<Mixed<'_>, Error> {
         self.verify_attached();
         self.core().get_any(ndx) // Throws
     }
@@ -54,25 +55,26 @@ impl List {
     }
 
     /// `insert_any(ndx, value)`
-    pub(crate) fn insert_any(&self, ndx: usize, value: Mixed) {
+    pub(crate) fn insert_any(&self, ndx: usize, value: Mixed) -> Result<(), Error> {
         self.verify_in_transaction();
         self.elements().insert_any(ndx, value) // Throws
     }
 
     /// `set_any(ndx, value)`
-    pub(crate) fn set_any(&self, ndx: usize, value: Mixed) {
+    pub(crate) fn set_any(&self, ndx: usize, value: Mixed) -> Result<(), Error> {
         self.verify_in_transaction();
-        self.elements().set_any(ndx, value) // Throws
+        self.elements().set_any(ndx, value)?; // Throws
+        Ok(())
     }
 
     /// `move(from, to)`
-    pub(crate) fn move_element(&self, from: usize, to: usize) {
+    pub(crate) fn move_element(&self, from: usize, to: usize) -> Result<(), Error> {
         self.verify_in_transaction();
         self.elements().move_element(from, to) // Throws
     }
 
     /// `remove(ndx)`
-    pub(crate) fn remove(&self, ndx: usize) {
+    pub(crate) fn remove(&self, ndx: usize) -> Result<(), Error> {
         self.verify_in_transaction();
         self.elements().remove_range(ndx, ndx.wrapping_add(1)) // Throws
     }
@@ -93,27 +95,27 @@ impl List {
     }
 
     /// The list of links, if the linked objects are embedded in it.
-    fn embedded_links(&self) -> &LnkLst {
+    fn embedded_links(&self) -> Result<&LnkLst, Error> {
         self.verify_in_transaction();
         match self.links() {
-            Some(links) if self.is_embedded() => links,
-            _ => throw_illegal_operation(b"Not a list of embedded objects"),
+            Some(links) if self.is_embedded() => Ok(links),
+            _ => Err(illegal_operation(b"Not a list of embedded objects")),
         }
     }
 
     /// `set_embedded(ndx)`: replaces the object there by a new one.
-    pub(crate) fn set_embedded(&self, ndx: usize) -> Obj {
-        self.embedded_links().create_and_set(ndx) // Throws
+    pub(crate) fn set_embedded(&self, ndx: usize) -> Result<Obj, Error> {
+        self.embedded_links()?.create_and_set(ndx)
     }
 
     /// `insert_embedded(ndx)`: a new object there.
-    pub(crate) fn insert_embedded(&self, ndx: usize) -> Obj {
-        self.embedded_links().create_and_insert(ndx) // Throws
+    pub(crate) fn insert_embedded(&self, ndx: usize) -> Result<Obj, Error> {
+        self.embedded_links()?.create_and_insert(ndx)
     }
 
     /// `get_object(ndx)`: the linked object, or `None` if the elements are not links.
-    pub(crate) fn object(&self, ndx: usize) -> Option<Obj> {
+    pub(crate) fn object(&self, ndx: usize) -> Result<Option<Obj>, Error> {
         self.verify_attached();
-        self.links().map(|links| links.object(ndx)) // Throws
+        self.links().map(|links| links.object(ndx)).transpose()
     }
 }

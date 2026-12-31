@@ -5,6 +5,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::Error;
 use crate::alloc::AllocRef;
 use core::cell::{Cell, OnceCell};
 use core::ptr::NonNull;
@@ -91,8 +92,8 @@ pub(crate) enum Aggregate {
 pub(crate) type CollectionPtr = Arc<dyn CollectionBase>;
 
 #[cold]
-fn throw_not_legal(message: &[u8]) -> ! {
-    throw(Class::IllegalOperation, code::IllegalOperation, message)
+fn not_legal(message: &[u8]) -> Error {
+    Error::new(Class::IllegalOperation, code::IllegalOperation, message)
 }
 
 /// Any list, set or dictionary. The owner of a collection is alive for as long as the collection is used, if it has
@@ -104,7 +105,7 @@ pub(crate) trait CollectionBase {
     fn len(&self) -> usize;
 
     /// `get_any(ndx)`
-    fn get_any(&self, ndx: usize) -> Mixed<'_>;
+    fn get_any(&self, ndx: usize) -> Result<Mixed<'_>, Error>;
 
     /// `find_any(value)`: the index of the first element that is equal, or `usize::MAX`.
     fn find_any(&self, value: Mixed) -> usize;
@@ -123,23 +124,23 @@ pub(crate) trait CollectionBase {
     fn to_json(&self, _out: &mut OStream, _mode: i32, _print_link: LinkPrinter<'_>) {}
 
     /// `insert_collection(element, type)`
-    fn insert_collection(&self, _element: &PathElement, _collection_type: CollectionType) {
-        throw_not_legal(b"insert_collection is not legal on this collection type")
+    fn insert_collection(&self, _element: &PathElement, _collection_type: CollectionType) -> Result<(), Error> {
+        Err(not_legal(b"insert_collection is not legal on this collection type"))
     }
 
     /// `set_collection(element, type)`
-    fn set_collection(&self, _element: &PathElement, _collection_type: CollectionType) {
-        throw_not_legal(b"set_collection is not legal on this collection type")
+    fn set_collection(&self, _element: &PathElement, _collection_type: CollectionType) -> Result<(), Error> {
+        Err(not_legal(b"set_collection is not legal on this collection type"))
     }
 
     /// `get_dictionary(element)`: the [`Dictionary`] that this element is.
     fn dictionary_at(&self, _element: &PathElement) -> CollectionPtr {
-        throw_not_legal(b"get_dictionary for this collection is not allowed")
+        not_legal(b"get_dictionary for this collection is not allowed").throw()
     }
 
     /// `get_list(element)`: the [`LstMixed`] that this element is.
     fn list_at(&self, _element: &PathElement) -> CollectionPtr {
-        throw_not_legal(b"get_list for this collection is not allowed")
+        not_legal(b"get_list for this collection is not allowed").throw()
     }
 
     /// `get_path_element(ndx)`: calls `f` with the element of a path for this index.
@@ -254,16 +255,16 @@ pub(crate) trait CollectionBase {
 /// `LstBase`: any list.
 pub(crate) trait ListBase: CollectionBase {
     /// `insert_any(ndx, value)`
-    fn insert_any(&self, ndx: usize, value: Mixed);
+    fn insert_any(&self, ndx: usize, value: Mixed) -> Result<(), Error>;
 
     /// `set_any(ndx, value)`
-    fn set_any(&self, ndx: usize, value: Mixed);
+    fn set_any(&self, ndx: usize, value: Mixed) -> Result<(), Error>;
 
     /// `remove(from, to)`: removes the elements from `from` to before `to`.
-    fn remove_range(&self, from: usize, to: usize);
+    fn remove_range(&self, from: usize, to: usize) -> Result<(), Error>;
 
     /// `move(from, to)`
-    fn move_element(&self, from: usize, to: usize);
+    fn move_element(&self, from: usize, to: usize) -> Result<(), Error>;
 
     /// `get_data_type()`
     fn data_type(&self) -> i32;
@@ -272,18 +273,19 @@ pub(crate) trait ListBase: CollectionBase {
 /// `SetBase`: any set.
 pub(crate) trait SetBase: CollectionBase {
     /// `insert_any(value)`: the index, and whether the value is new.
-    fn insert_any(&self, value: Mixed) -> Pair;
+    fn insert_any(&self, value: Mixed) -> Result<Pair, Error>;
 
     /// `erase_any(value)`: the index, and whether the value was there.
     fn erase_any(&self, value: Mixed) -> Pair;
 }
 
 /// `check_level()`, for a collection at this level that gets another in it.
-pub(crate) fn check_level(level: u8) {
+pub(crate) fn check_level(level: u8) -> Result<(), Error> {
     const MAX_LEVEL: u8 = 100;
     if level >= MAX_LEVEL {
-        throw(Class::LogicError, code::LimitExceeded, b"Max nesting level reached");
+        return Err(Error::new(Class::LogicError, code::LimitExceeded, b"Max nesting level reached"));
     }
+    Ok(())
 }
 
 /// What has a collection: an object, or another collection.

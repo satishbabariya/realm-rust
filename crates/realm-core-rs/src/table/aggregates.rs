@@ -2,6 +2,7 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::OrThrow;
 use super::*;
 use crate::abi::decimal::Decimal128;
 use crate::cluster_tree::Step;
@@ -55,7 +56,7 @@ pub(crate) fn aggregate(t: &Table, state: &mut QueryState) {
 
 /// Whether the column has a value for each object. Throws if the table does not have the column.
 pub(crate) fn is_scalar(t: &Table, col_key: i64) -> bool {
-    t.check_column(col_key); // Throws
+    t.check_column(col_key).or_throw(); // Throws
     col_attrs(col_key) & ATTR_COLLECTION == 0
 }
 

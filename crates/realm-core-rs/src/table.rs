@@ -12,6 +12,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::Error;
 use crate::alloc::AllocRef;
 use std::sync::Arc;
 use index::IndexAccessors;
@@ -327,11 +328,12 @@ impl Table {
         col_key != COLKEY_NULL && self.leaf_ndx2colkey(col_index(col_key)) == col_key
     }
 
-    /// `check_column(ColKey)`: throws if the table does not have the column.
-    pub(crate) fn check_column(&self, col_key: i64) {
+    /// `check_column(ColKey)`: fails if the table does not have the column.
+    pub(crate) fn check_column(&self, col_key: i64) -> Result<(), Error> {
         if !self.has_column(col_key) {
-            crate::collection_parent::throw_invalid_column_key() // Throws
+            return Err(crate::collection_parent::invalid_column_key());
         }
+        Ok(())
     }
 
     /// `get_storage_version()`: it changes when a node of the table can be at another place.

@@ -13,6 +13,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::{Error, OrThrow};
 use crate::abi::layout as L;
 use crate::btree::BTree;
 use crate::collection::base::CollectionBase;
@@ -26,7 +27,7 @@ use crate::lst::{KeyE, LstE};
 use crate::obj::{CascadeState, MODE_ALL, MODE_STRONG};
 use crate::table::columns::{get_opposite_table_key, remove_recursive};
 use crate::to_json::mixed_to_json;
-use crate::throw::{throw_format, Class};
+use crate::throw::{error_format, Class};
 use crate::to_string::OStream;
 use crate::types::Printable;
 use crate::types::{data_type, Mixed, ObjLink};
@@ -43,7 +44,7 @@ pub(crate) fn set_to_json(set: &dyn CollectionBase, out: &mut OStream, mode: i32
         if ndx > 0 {
             out.write(b","); // Throws
         }
-        let value = set.get_any(ndx); // Throws
+        let value = set.get_any(ndx).or_throw(); // Throws
         if value.is_type(data_type::LINK) || value.is_type(data_type::TYPED_LINK) {
             print_link(out, &value); // Throws
         } else {
@@ -56,11 +57,11 @@ pub(crate) fn set_to_json(set: &dyn CollectionBase, out: &mut OStream, mode: i32
     }
 }
 
-/// `throw_invalid_null()`
+/// `InvalidArgument`: null in a set that cannot have it
 #[cold]
-pub(crate) fn throw_invalid_null(set: &dyn CollectionBase) -> ! {
+pub(crate) fn invalid_null(set: &dyn CollectionBase) -> Error {
     let name = Printable::bytes(set.property_name()); // Throws
-    throw_format(Class::InvalidArgument, code::PropertyNotNullable, c"Set: %1", &[name]) // Throws
+    error_format(Class::InvalidArgument, code::PropertyNotNullable, c"Set: %1", &[name]) // Throws
 }
 
 /// `set_sorted_indices(len, indices, ascending)`: all indices, in one direction.
@@ -81,8 +82,8 @@ fn resort_range<E: SetElem>(set: &Set<E>, start: usize, end: usize) {
     fill_indices(&mut indices, end - start, true); // Throws
     crate::std_sort::sort(&mut indices, |&a, &b| {
         // The right operand is read first.
-        let b = set.get_any(start + b); // Throws
-        let a = set.get_any(start + a); // Throws
+        let b = set.get_any(start + b).or_throw(); // Throws
+        let a = set.get_any(start + a).or_throw(); // Throws
         crate::mixed::compare(&b, &a) > 0
     });
     for i in 0..indices.len() {
@@ -142,12 +143,13 @@ impl SetElem for KeyE {
     fn check_column_type(col: i64) {
         <Self as LstE>::check_column_type(col) // Throws
     }
-    fn do_insert(set: &Set<Self>, ndx: usize, target_key: i64) {
+    fn do_insert(set: &Set<Self>, ndx: usize, target_key: i64) -> Result<(), Error> {
         set.base.set_backlink(set.link_to(target_key)); // Throws
         set.tree().insert(ndx, target_key); // Throws
         if is_unresolved(target_key) {
             set.set_has_unresolved(true);
         }
+        Ok(())
     }
     fn do_erase(set: &Set<Self>, ndx: usize) {
         let old_key = set.get(ndx); // Throws
@@ -166,9 +168,10 @@ impl SetElem for LinkE {
     fn check_column_type(col: i64) {
         <Self as LstE>::check_column_type(col) // Throws
     }
-    fn do_insert(set: &Set<Self>, ndx: usize, target_link: ObjLink) {
+    fn do_insert(set: &Set<Self>, ndx: usize, target_link: ObjLink) -> Result<(), Error> {
         set.base.set_backlink(target_link); // Throws
-        set.tree().insert(ndx, target_link) // Throws
+        set.tree().insert(ndx, target_link); // Throws
+        Ok(())
     }
     fn do_erase(set: &Set<Self>, ndx: usize) {
         erase_link(set, ndx, set.get(ndx)) // Throws
@@ -179,13 +182,14 @@ impl SetElem for MixE {
     fn check_column_type(col: i64) {
         check_column_type_mixed(col) // Throws
     }
-    fn do_insert(set: &Set<Self>, ndx: usize, value: Mixed) {
+    fn do_insert(set: &Set<Self>, ndx: usize, value: Mixed) -> Result<(), Error> {
         if value.is_type(data_type::TYPED_LINK) {
             let link = value.link();
-            set.base.table().group().validate(link); // Throws
+            set.base.table().group().validate(link)?; // Throws
             set.base.set_backlink(link); // Throws
         }
-        set.tree().insert(ndx, value) // Throws
+        set.tree().insert(ndx, value); // Throws
+        Ok(())
     }
     fn do_erase(set: &Set<Self>, ndx: usize) {
         let old = set.get(ndx); // Throws

@@ -1,15 +1,16 @@
 //! `LnkSet`: a `Set<ObjKey>` that hides its unresolved links (collection/unresolved.rs).
 
-use crate::throw::{format, throw_out_of_bounds};
 use super::set_to_json;
 use crate::collection::base::{Aggregate, CollectionBase, CollectionBaseImpl, SetBase, UpdateStatus};
 use crate::collection::unresolved::{is_unresolved, Unresolved};
 use crate::collection_parent::set_t::{Pair, Set};
+use crate::error::Error;
 use crate::lst::KeyE;
 use crate::obj::Obj;
 use crate::obj_list::ObjList;
 use crate::table::objects::batch_erase_rows;
 use crate::table::{Table, TableVersions};
+use crate::throw::{format, index_error};
 use crate::to_string::OStream;
 use crate::types::Printable;
 use crate::dictionary::json::LinkPrinter;
@@ -85,18 +86,18 @@ impl LnkSet {
         self.set.len() - self.unresolved.len() // Throws
     }
 
-    /// `throw OutOfBounds(util::format("Invalid index into set: %1", get_property_name()), ndx, len)`
+    /// `OutOfBounds(util::format("Invalid index into set: %1", get_property_name()), ndx, len)`
     #[cold]
-    fn throw_out_of_bounds(&self, ndx: usize, len: usize) -> ! {
+    fn out_of_bounds(&self, ndx: usize, len: usize) -> Error {
         let name = Printable::bytes(self.property_name()); // Throws
-        throw_out_of_bounds(&format(c"Invalid index into set: %1", &[name]), ndx, len) // Throws
+        index_error(&format(c"Invalid index into set: %1", &[name]), ndx, len) // Throws
     }
 
     /// `get(ndx)`
     pub(crate) fn get(&self, ndx: usize) -> i64 {
         let len = self.len(); // Throws
         if ndx >= len {
-            self.throw_out_of_bounds(ndx, len);
+            self.out_of_bounds(ndx, len).throw();
         }
         self.set.tree().get(self.unresolved.to_real(ndx)) // Throws
     }
@@ -158,10 +159,11 @@ impl CollectionBase for LnkSet {
     }
 
     /// A typed link to the target table.
-    fn get_any(&self, ndx: usize) -> Mixed<'_> {
+    fn get_any(&self, ndx: usize) -> Result<Mixed<'_>, Error> {
         self.update_if_needed(); // Throws
-        let key = self.set.get(self.unresolved.to_real(ndx)); // Throws
-        Mixed::from_link(ObjLink::new(key, self.with_target_table(Table::key))) // Throws
+        let key = self.set.try_get(self.unresolved.to_real(ndx))?;
+        Ok(Mixed::from_link(ObjLink::new(key, self.with_target_table(Table::key))))
+        // Throws
     }
 
     fn find_any(&self, value: Mixed) -> usize {
@@ -210,9 +212,9 @@ impl CollectionBase for LnkSet {
 }
 
 impl SetBase for LnkSet {
-    fn insert_any(&self, value: Mixed) -> Pair {
+    fn insert_any(&self, value: Mixed) -> Result<Pair, Error> {
         self.update_if_needed(); // Throws
-        self.inserted(self.set.insert_any(value)) // Throws
+        Ok(self.inserted(self.set.insert_any(value)?)) // Throws
     }
 
     /// As in C++, this does not update the set first.

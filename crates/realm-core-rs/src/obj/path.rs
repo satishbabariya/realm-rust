@@ -1,5 +1,6 @@
 //! The path of an object: where an embedded object is in the object that is not embedded.
 
+use crate::error::OrThrow;
 use super::*;
 use crate::collection_parent::elem::MixE;
 use crate::collection_parent::set_t::Set;
@@ -35,7 +36,7 @@ impl LinkVisitor for BacklinkTraverser<'_> {
     }
     fn dictionary(&mut self, _origin: &Obj, _col: i64, dictionary: &Dictionary) {
         let target = self.target.link(); // Throws
-        let mut pairs = (0..dictionary.len()).map(|ndx| dictionary.get_pair(ndx)); // Throws
+        let mut pairs = (0..dictionary.len()).map(|ndx| dictionary.get_pair(ndx).or_throw()); // Throws
         let is_target = |value: &Mixed| value.as_link() == Some(target);
         if let Some((key, _)) = pairs.find(|(_, value)| is_target(value)) {
             // SAFETY: the key is in the dictionary of the object, which does not change while the target is looked for.

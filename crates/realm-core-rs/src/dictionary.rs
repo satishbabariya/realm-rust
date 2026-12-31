@@ -21,7 +21,7 @@ use core::cmp::Ordering;
 use core::ffi::CStr;
 use std::sync::{Arc, Weak};
 
-use crate::error::noexcept;
+use crate::error::{noexcept, Error, OrThrow};
 use crate::array::ArrayCell;
 use crate::abi::layout as L;
 use crate::btree::{BTree, Element};
@@ -198,19 +198,20 @@ pub(crate) fn string_bytes<'a>(value: &Mixed<'a>) -> &'a [u8] {
 }
 
 /// `validate_key_value(key)`
-pub(crate) fn validate_key(key: &Mixed) {
+pub(crate) fn validate_key(key: &Mixed) -> Result<(), Error> {
     if !key.is_type(data_type::STRING) {
-        return;
+        return Ok(());
     }
     let bytes = string_bytes(key);
     if bytes.first() == Some(&b'$') {
         let message = b"Dictionary::insert: key must not start with '$'";
-        throw(Class::Exception, code::InvalidDictionaryKey, message);
+        return Err(Error::new(Class::Exception, code::InvalidDictionaryKey, message));
     }
     if bytes.contains(&b'.') {
         let message = b"Dictionary::insert: key must not contain '.'";
-        throw(Class::Exception, code::InvalidDictionaryKey, message);
+        return Err(Error::new(Class::Exception, code::InvalidDictionaryKey, message));
     }
+    Ok(())
 }
 
 fn throw_stale(message: &[u8]) -> ! {
@@ -481,28 +482,29 @@ impl Dictionary {
         keys.for_each(|key, _| f(StrE::to_mixed(key))); // Throws
     }
 
-    fn check_index(&self, message: &CStr, ndx: usize) {
+    fn check_index(&self, message: &CStr, ndx: usize) -> Result<(), Error> {
         let len = self.len(); // Throws
         if ndx >= len {
-            out_of_bounds(self, message, ndx, len)
+            return Err(out_of_bounds(self, message, ndx, len));
         }
+        Ok(())
     }
 
     /// `get_any(ndx)`
-    pub(crate) fn get_any(&self, ndx: usize) -> Mixed<'_> {
-        self.check_index(c"get_any()", ndx); // Throws
-        self.value(ndx) // Throws
+    pub(crate) fn get_any(&self, ndx: usize) -> Result<Mixed<'_>, Error> {
+        self.check_index(c"get_any()", ndx)?; // Throws
+        Ok(self.value(ndx)) // Throws
     }
 
     /// `get_pair(ndx)`: the key and the value.
-    pub(crate) fn get_pair(&self, ndx: usize) -> (Mixed<'_>, Mixed<'_>) {
-        self.check_index(c"get_pair()", ndx); // Throws
-        self.pair(ndx) // Throws
+    pub(crate) fn get_pair(&self, ndx: usize) -> Result<(Mixed<'_>, Mixed<'_>), Error> {
+        self.check_index(c"get_pair()", ndx)?; // Throws
+        Ok(self.pair(ndx)) // Throws
     }
 
     /// `get_key(ndx)`
     pub(crate) fn get_key(&self, ndx: usize) -> Mixed<'_> {
-        self.check_index(c"get_key()", ndx); // Throws
+        self.check_index(c"get_key()", ndx).or_throw(); // Throws
         self.key(ndx) // Throws
     }
 
@@ -572,21 +574,21 @@ impl Dictionary {
 /// move.
 impl Dictionary {
     /// Throws if the dictionary can't have this value.
-    fn check_value(&self, table: &Table, value: &Mixed) {
+    fn check_value(&self, table: &Table, value: &Mixed) -> Result<(), Error> {
         let col = self.base().col_key();
         if col == L::ColKey_null_value {
-            return;
+            return Ok(());
         }
         let nullable = u64::from(crate::table::ATTR_NULLABLE) << 22;
         let col_type = self.value_type();
         let message: &[u8] = if value.is_null() {
             if col as u64 & nullable != 0 {
-                return;
+                return Ok(());
             }
             b"Dictionary::insert: Value cannot be null"
         } else if col_type == COL_TYPE_LINK && value.is_type(data_type::TYPED_LINK) {
             if get_opposite_table_key(table, col) == value.link().table {
-                return;
+                return Ok(());
             }
             b"Dictionary::insert: Wrong object type"
         } else if col_type != COL_TYPE_MIXED && !value.is_type(col_type) {
@@ -594,47 +596,47 @@ impl Dictionary {
         } else if value.is_type(data_type::LINK) && col_type != COL_TYPE_LINK {
             b"Dictionary::insert: No target table for link"
         } else {
-            return;
+            return Ok(());
         };
-        throw(Class::InvalidArgument, code::InvalidDictionaryValue, message)
+        Err(Error::new(Class::InvalidArgument, code::InvalidDictionaryValue, message))
     }
 
     /// `value` as it is stored: a link to an object of the target table becomes a typed link. Throws
     /// if there is no such object.
-    fn check_link<'a>(&self, table: &Table, value: Mixed<'a>) -> Mixed<'a> {
+    fn check_link<'a>(&self, table: &Table, value: Mixed<'a>) -> Result<Mixed<'a>, Error> {
         if let Some(link) = value.as_link() {
             if !link.is_unresolved() {
-                validate_link(table, link); // Throws
+                validate_link(table, link)?; // Throws
             }
-            return value;
+            return Ok(value);
         }
         if !value.is_type(data_type::LINK) {
-            return value;
+            return Ok(value);
         }
         let target = get_opposite_table(table, self.base().col_key()); // Throws
         let target = target.table(); // Throws
         let link = ObjLink::new(value.int_val(), target.key());
         if !link.is_unresolved() && (link.key == NULL_KEY || !target.clusters.contains(link.key)) {
-            throw(Class::InvalidArgument, code::KeyNotFound, b"Target object not found");
+            return Err(Error::new(Class::InvalidArgument, code::KeyNotFound, b"Target object not found"));
         }
-        Mixed::from_link(link)
+        Ok(Mixed::from_link(link))
     }
 
     /// `insert(key, value)`: sets the value if the dictionary has the key. The result is the index
     /// of the key, and whether that is new.
-    pub(crate) fn insert(&self, key: Mixed, value: Mixed) -> (usize, bool) {
+    pub(crate) fn insert(&self, key: Mixed, value: Mixed) -> Result<(usize, bool), Error> {
         let table = self.base().table(); // Throws
         if key.data_type() != self.key_type() {
-            throw(Class::InvalidArgument, code::InvalidDictionaryKey, b"Dictionary::insert: Invalid key type");
+            return Err(Error::new(Class::InvalidArgument, code::InvalidDictionaryKey, b"Dictionary::insert: Invalid key type"));
         }
-        self.check_value(table, &value); // Throws
-        validate_key(&key); // Throws
+        self.check_value(table, &value)?;
+        validate_key(&key)?;
         self.ensure_created(); // Throws
-        let value = self.check_link(table, value); // Throws
+        let value = self.check_link(table, value)?; // Throws
         if !self.is_attached() {
-            throw_stale(b"Stale dictionary");
+            return Err(Error::new(Class::StaleAccessor, code::StaleAccessor, b"Stale dictionary"));
         }
-        self.insert_checked(table, key, value) // Throws
+        Ok(self.insert_checked(table, key, value)) // Throws
     }
 
     /// The rest of [`insert`](Self::insert).
@@ -683,32 +685,32 @@ impl Dictionary {
     }
 
     /// `create_and_insert_linked_object(key)`
-    pub(crate) fn create_and_insert(&self, key: Mixed) -> Obj {
+    pub(crate) fn create_and_insert(&self, key: Mixed) -> Result<Obj, Error> {
         let target = self.base().target_table(); // Throws
         let target = target.table(); // Throws
         let object = if target.table_type() == L::Table_Type_Embedded {
             create_linked_object(target) // Throws
         } else {
-            create_object(target, NULL_KEY, &[]) // Throws
+            create_object(target, NULL_KEY, &[])? // Throws
         };
-        self.insert(key, KeyE::to_mixed(object.key)); // Throws
-        object
+        self.insert(key, KeyE::to_mixed(object.key))?; // Throws
+        Ok(object)
     }
 
     /// `try_erase(key)`: whether the dictionary had the key.
-    pub(crate) fn try_erase(&self, key: Mixed) -> bool {
-        validate_key(&key); // Throws
+    pub(crate) fn try_erase(&self, key: Mixed) -> Result<bool, Error> {
+        validate_key(&key)?;
         if !self.update() {
-            return false;
+            return Ok(false);
         }
-        let Some(ndx) = self.key_ndx(&key) else { return false }; // Throws
+        let Some(ndx) = self.key_ndx(&key) else { return Ok(false) }; // Throws
         self.do_erase(ndx, key); // Throws
-        true
+        Ok(true)
     }
 
     /// `erase(iterator)`: gives the index of the iterator that C++ returns.
     pub(crate) fn erase_at(&self, ndx: usize) -> usize {
-        self.check_index(c"erase()", ndx); // Throws
+        self.check_index(c"erase()", ndx).or_throw(); // Throws
         self.do_erase(ndx, self.key(ndx)); // Throws
         // C++ steps over the element that takes the place of the erased one.
         ndx + usize::from(ndx < self.len()) // Throws

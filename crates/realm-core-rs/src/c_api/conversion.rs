@@ -1,6 +1,6 @@
 //! The values of the C API, and what `object-store/c_api/conversion.hpp` and `c_api/util.hpp` do with them:
 //! `from_capi(realm_value_t)`, `to_capi(Mixed)`, `schema_for_table`,
-//! `report_type_mismatch` and `check_value_assignable`.
+//! `type_mismatch` and `check_value_assignable`.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -14,7 +14,8 @@ use crate::object_store::object_schema::ObjectSchema;
 use crate::object_store::shared_realm::Realm;
 use crate::terminate::terminate;
 use crate::error_codes::code;
-use crate::throw::{throw_format, Class};
+use crate::error::Error;
+use crate::throw::{error_format, Class};
 use crate::table::aggregates::{mixed_decimal, mixed_double, mixed_float};
 use crate::table::columns::get_link_target as table_get_link_target;
 use crate::types::{bytes_at, Mixed, ObjLink, Timestamp};
@@ -170,24 +171,27 @@ pub(crate) fn to_capi(value: &Mixed) -> RealmValue {
     RealmValue { value, ty }
 }
 
-/// `schema_for_table(realm, key)`: calls `read` with the class of this table. Throws if there is none.
-pub(crate) fn with_class<R>(realm: &Realm, key: u32, read: impl FnOnce(&ObjectSchema) -> R) -> R {
+/// `schema_for_table(realm, key)`: calls `read` with the class of this table. Fails if there is none.
+pub(crate) fn with_class<R>(realm: &Realm, key: u32, read: impl FnOnce(&ObjectSchema) -> R) -> Result<R, Error> {
     let _ = realm.transaction().group().table_ref(key); // Throws
     let schema = realm.schema();
-    read(schema.find_table(key).unwrap_or_else(|| crate::group::throw_no_such_table()))
+    schema.find_table(key).map(read).ok_or_else(crate::group::no_such_table)
 }
 
-/// Throws an exception about a property. The format has the names of the class and the property.
-fn throw_property_error(realm: &Realm, table: &Table, col: i64, code: i32, format: &core::ffi::CStr) -> ! {
-    let class = with_class(realm, table.key(), |class| class.name.to_vec()); // Throws
+/// An error about a property. The format has the names of the class and the property.
+fn property_error(realm: &Realm, table: &Table, col: i64, code: i32, format: &core::ffi::CStr) -> Error {
+    let class = match with_class(realm, table.key(), |class| class.name.to_vec()) {
+        Ok(name) => name,
+        Err(error) => return error,
+    };
     let column = table.column_name(col); // Throws
-    throw_format(Class::InvalidArgument, code, format, &[p_bytes(&class), p_bytes(column)])
+    error_format(Class::InvalidArgument, code, format, &[p_bytes(&class), p_bytes(column)])
 }
 
 /// `void report_type_mismatch(const SharedRealm&, const Table&, ColKey)` (util.hpp:48)
 #[cold]
-pub(crate) fn report_type_mismatch(realm: &Realm, table: &Table, col: i64) -> ! {
-    throw_property_error(realm, table, col, code::TypeMismatch, c"Type mismatch for property '%1.%2'.")
+pub(crate) fn type_mismatch(realm: &Realm, table: &Table, col: i64) -> Error {
+    property_error(realm, table, col, code::TypeMismatch, c"Type mismatch for property '%1.%2'.")
 }
 
 /// Why a column cannot have a value.
@@ -214,15 +218,15 @@ fn find_mismatch(table: &Table, col: i64, val: &Mixed) -> Option<Mismatch> {
     (!is_type_ok).then_some(Mismatch::Type)
 }
 
-/// `check_value_assignable(const SharedRealm&, const Table&, ColKey, Mixed)` (util.hpp:57): throws if the column cannot
+/// `check_value_assignable(const SharedRealm&, const Table&, ColKey, Mixed)` (util.hpp:57): fails if the column cannot
 /// have the value.
-pub(crate) fn check_value_assignable_in(realm: &Realm, table: &Table, col: i64, val: &Mixed) {
+pub(crate) fn check_value_assignable_in(realm: &Realm, table: &Table, col: i64, val: &Mixed) -> Result<(), Error> {
     match find_mismatch(table, col, val) {
-        None => {}
-        Some(Mismatch::Type) => report_type_mismatch(realm, table, col), // Throws
+        None => Ok(()),
+        Some(Mismatch::Type) => Err(type_mismatch(realm, table, col)), // Throws
         Some(Mismatch::NotNullable) => {
             let format = c"Invalid null value for non-nullable property '%1.%2'.";
-            throw_property_error(realm, table, col, code::PropertyNotNullable, format) // Throws
+            Err(property_error(realm, table, col, code::PropertyNotNullable, format)) // Throws
         }
     }
 }
@@ -236,18 +240,18 @@ fn with_column<R>(collection: &Collection, f: impl FnOnce(&Realm, &Table, i64) -
     f(realm, table, collection.parent_column_key()) // Throws
 }
 
-/// `check_value_assignable(const object_store::Collection&, Mixed)`: throws if the collection cannot have this value.
-pub(crate) fn check_value_assignable(collection: &Collection, val: &Mixed) {
-    with_column(collection, |realm, table, col| check_value_assignable_in(realm, table, col, val)) // Throws
+/// `check_value_assignable(const object_store::Collection&, Mixed)`: fails if the collection cannot have this value.
+pub(crate) fn check_value_assignable(collection: &Collection, val: &Mixed) -> Result<(), Error> {
+    with_column(collection, |realm, table, col| check_value_assignable_in(realm, table, col, val))
 }
 
 /// Whether the collection can have this value.
-pub(crate) fn is_value_assignable(collection: &Collection, val: &Mixed) -> bool {
+pub(crate) fn is_value_assignable(collection: &Collection, val: &Mixed) -> Result<bool, Error> {
     with_column(collection, |realm, table, col| {
         let is_assignable = find_mismatch(table, col, val).is_none(); // Throws
         if !is_assignable {
-            with_class(realm, collection.parent_table_key(), |_| ()); // Throws if the schema does not have the class
+            with_class(realm, collection.parent_table_key(), |_| ())?; // Fails if the schema does not have the class
         }
-        is_assignable
+        Ok(is_assignable)
     })
 }

@@ -16,10 +16,11 @@ use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::cluster_tree::ClusterTree;
 use crate::db::{p_bytes, Printable};
+use crate::error::Error;
 use crate::error_codes::code;
 use crate::group::Group;
 use crate::table::Table;
-use crate::throw::{throw, throw_format, Class};
+use crate::throw::{error_format, throw, throw_format, Class};
 use crate::types::{data_type, Mixed, ObjectKeys};
 pub(crate) use crate::table::columns::{
     get_opposite_column as table_get_opposite_column,
@@ -300,13 +301,13 @@ impl Obj {
         si_is_collection(index) || self.collection_key(si_index(index)) == si_salt(index) // Throws
     }
 
-    /// `throw NotNullable(class_name, column_name)`
+    /// `NotNullable(class_name, column_name)`
     #[cold]
-    pub(crate) fn throw_not_nullable(&self, col: i64) -> ! {
+    pub(crate) fn not_nullable(&self, col: i64) -> Error {
         let table = self.table(); // Throws
         let names = [Printable::bytes(table_get_class_name(table)), Printable::bytes(table.column_name(col))];
         let fmt = c"Invalid null value for non-nullable property '%1.%2'.";
-        throw_format(Class::NotNullable, code::PropertyNotNullable, fmt, &names)
+        error_format(Class::NotNullable, code::PropertyNotNullable, fmt, &names)
     }
 }
 
@@ -451,15 +452,15 @@ pub(crate) fn throw_invalid_argument(code: i32, msg: &[u8]) -> ! {
 pub(crate) fn throw_invalid_argument_fmt(code: i32, fmt: &core::ffi::CStr, args: &[Printable]) -> ! {
     throw_format(Class::InvalidArgument, code, fmt, args)
 }
+/// `IllegalOperation(msg)`
+#[cold]
+pub(crate) fn illegal_operation(msg: &[u8]) -> Error {
+    Error::new(Class::IllegalOperation, code::IllegalOperation, msg)
+}
 /// `throw IllegalOperation(msg)`
 #[cold]
 pub(crate) fn throw_illegal_operation(msg: &[u8]) -> ! {
     throw(Class::IllegalOperation, code::IllegalOperation, msg)
-}
-/// `throw IllegalOperation(util::format(fmt, args...))`
-#[cold]
-pub(crate) fn throw_illegal_operation_fmt(fmt: &core::ffi::CStr, args: &[Printable]) -> ! {
-    throw_format(Class::IllegalOperation, code::IllegalOperation, fmt, args)
 }
 /// `throw LogicError(code, msg)`
 #[cold]

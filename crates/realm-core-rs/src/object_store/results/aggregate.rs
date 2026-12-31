@@ -3,39 +3,41 @@
 use super::{is_table, Evaluate, Mode, PropertyType, Results, State};
 use crate::collection::base::Aggregate;
 use crate::db::p_bytes;
-use crate::obj::throw_illegal_operation_fmt;
+use crate::error::Error;
+use crate::error_codes::code;
 use crate::table::aggregates::{self as table, Extreme};
 use crate::table::objects::get_class_name;
 use crate::table::Table;
 use crate::table_view as view;
+use crate::throw::{error_format, Class};
 use crate::types::Mixed;
 
 const COLLECTION_MASK: i64 = 0x3800_0000;
 const NULLABLE: i64 = 0x400_0000;
 
 impl Results {
-    pub(crate) fn min(&self, column: i64) -> Option<Mixed<'_>> {
+    pub(crate) fn min(&self, column: i64) -> Result<Option<Mixed<'_>>, Error> {
         self.aggregate(column, Aggregate::Min) // Throws
     }
 
-    pub(crate) fn max(&self, column: i64) -> Option<Mixed<'_>> {
+    pub(crate) fn max(&self, column: i64) -> Result<Option<Mixed<'_>>, Error> {
         self.aggregate(column, Aggregate::Max) // Throws
     }
 
-    pub(crate) fn sum(&self, column: i64) -> Option<Mixed<'_>> {
+    pub(crate) fn sum(&self, column: i64) -> Result<Option<Mixed<'_>>, Error> {
         self.aggregate(column, Aggregate::Sum) // Throws
     }
 
-    pub(crate) fn average(&self, column: i64) -> Option<Mixed<'_>> {
+    pub(crate) fn average(&self, column: i64) -> Result<Option<Mixed<'_>>, Error> {
         self.aggregate(column, Aggregate::Avg) // Throws
     }
 
     /// `None` if there is nothing to aggregate.
-    fn aggregate(&self, column: i64, aggregate: Aggregate) -> Option<Mixed<'_>> {
+    fn aggregate(&self, column: i64, aggregate: Aggregate) -> Result<Option<Mixed<'_>>, Error> {
         let state = &mut *self.state();
         self.validate_read(); // Throws
         if !is_table(&self.table) && self.collection.is_none() {
-            return None;
+            return Ok(None);
         }
         self.ensure_up_to_date(state, Evaluate::Normal); // Throws
         let has_values = !self.has_objects(state);
@@ -57,14 +59,14 @@ impl Results {
         };
         if let Some(result) = result {
             // SAFETY: the data is in the file, and not in the state, which this has locked. It stays there until the next change.
-            return (!result.is_null()).then_some(unsafe { result.outliving() });
+            return Ok((!result.is_null()).then_some(unsafe { result.outliving() }));
         }
         // Name the column and the table that this used: those of the collection, unless it is one of links.
         if has_values {
             let elements = self.elements();
-            throw_unsupported(elements.col_key(), elements.table(), aggregate)
+            Err(unsupported(elements.col_key(), elements.table(), aggregate))
         } else {
-            throw_unsupported(column, self.table_ref(), aggregate)
+            Err(unsupported(column, self.table_ref(), aggregate))
         }
     }
 
@@ -89,7 +91,7 @@ impl Results {
 
 /// `unsupported_operation(column, table, operation)`
 #[cold]
-fn throw_unsupported(column: i64, table: &Table, aggregate: Aggregate) -> ! {
+fn unsupported(column: i64, table: &Table, aggregate: Aggregate) -> Error {
     let ty = PropertyType::of_column(column);
     let operation: &[u8] = match aggregate {
         Aggregate::Min => b"min",
@@ -108,7 +110,9 @@ fn throw_unsupported(column: i64, table: &Table, aggregate: Aggregate) -> ! {
     };
     let nullable: &[u8] = if column & NULLABLE != 0 { b"?" } else { b"" };
     let (class_name, column_name) = (get_class_name(table), table.column_name(column));
-    throw_illegal_operation_fmt(
+    error_format(
+        Class::IllegalOperation,
+        code::IllegalOperation,
         c"Operation '%1' not supported for %2%3 %4 '%5.%6'",
         &[
             p_bytes(operation),

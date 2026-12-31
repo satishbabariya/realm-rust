@@ -1,6 +1,7 @@
 //! The collections and the paths in a dictionary. The index of a nested collection is the key that
 //! its element has in the tree of values.
 
+use crate::error::Error;
 use std::sync::Arc;
 
 use super::Dictionary;
@@ -10,7 +11,7 @@ use crate::error::noexcept;
 use crate::error_codes::code;
 use crate::lst::mixed::LstMixed;
 use crate::path_element::PathElement;
-use crate::throw::{throw, Class};
+use crate::throw::Class;
 use crate::types::Mixed;
 
 const _: () = assert!(L::StableIndex_m_salt == 4 && L::StableIndex_SIZE == 8);
@@ -27,13 +28,18 @@ pub(crate) fn salt_of(index: u64) -> i64 {
 
 impl Dictionary {
     /// `insert_collection(path_elem, type)`
-    pub(crate) fn insert_collection(&self, element: &PathElement, collection_type: CollectionType) {
+    pub(crate) fn insert_collection(
+        &self,
+        element: &PathElement,
+        collection_type: CollectionType,
+    ) -> Result<(), Error> {
         if matches!(collection_type, CollectionType::Set) {
             let message = b"Set nested in Dictionary is not supported";
-            throw(Class::IllegalOperation, code::IllegalOperation, message);
+            return Err(Error::new(Class::IllegalOperation, code::IllegalOperation, message));
         }
-        check_level(self.level); // Throws
-        self.insert(Mixed::text(Some(element.get_key())), collection_type.mixed(None)); // Throws
+        check_level(self.level)?;
+        self.insert(Mixed::text(Some(element.get_key())), collection_type.mixed(None))?; // Throws
+        Ok(())
     }
 
     /// `build_index(key)`: the index of the collection with this key.

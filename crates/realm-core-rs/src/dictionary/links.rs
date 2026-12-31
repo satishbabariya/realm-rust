@@ -1,5 +1,6 @@
 //! The links in a dictionary: their backlinks, and what happens when the target goes away.
 
+use crate::error::OrThrow;
 use super::link_values::DictionaryLinkValues;
 use super::nested::stable_index;
 use super::{string_bytes, Dictionary};
@@ -74,7 +75,7 @@ impl Dictionary {
     /// `replace_link(old_link, replace_link)`: the first such link, here or in a nested collection.
     pub(crate) fn replace_link(&self, old_link: ObjLink, new_link: ObjLink) -> bool {
         if let Some(ndx) = self.find_link(old_link) {
-            self.insert(self.key(ndx), Mixed::from_link(new_link)); // Throws
+            self.insert(self.key(ndx), Mixed::from_link(new_link)).or_throw(); // Throws
             return true;
         }
         self.any_nested(

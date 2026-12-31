@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::changed::{Changed, Signal};
-use super::error::{attempt, Error, Result};
+use super::error::{attempt, run, Error, Result};
 use super::object::{Object, ObjectKey, ObjectMut};
 use super::results::Results;
 use super::value::Value;
@@ -107,11 +107,11 @@ impl View {
 
     /// The object with this key, if it still exists.
     pub fn get(&self, key: ObjectKey) -> Result<Option<Object<'_>>> {
-        attempt(|| {
+        run(|| {
             let transaction = self.realm.transaction(); // Throws
-            let table = transaction.group().table_ref(key.class); // Throws
-            let objects = &table.table().clusters;
-            objects.contains(key.key).then(|| self.object(objects.get(key.key))) // Throws
+            let objects = &transaction.group().find_attached_table(key.class)?.clusters;
+            Ok(objects.contains(key.key).then(|| self.object(objects.get(key.key))))
+            // Throws
         })
     }
 }
@@ -307,7 +307,7 @@ impl Transaction<'_> {
                 let message = format!("An object of the class {class:?} needs a primary key");
                 return Err(Error::new(code::MissingPrimaryKey, message));
             }
-            Ok(self.object(create_object(table, NULL_OBJ_KEY, &[]))) // Throws
+            Ok(self.object(create_object(table, NULL_OBJ_KEY, &[]).map_err(Error::of)?))
         })?;
         Ok(ObjectMut::new(object))
     }
@@ -327,7 +327,7 @@ impl Transaction<'_> {
         let (object, is_new) = self.with_table(class, |table| {
             primary_key_of(table, class)?;
             let mut is_new = false;
-            let obj = create_object_with_primary_key(table, &value, Some(&mut is_new)); // Throws
+            let obj = create_object_with_primary_key(table, &value, Some(&mut is_new)).map_err(Error::of)?;
             Ok((self.object(obj), is_new))
         })?;
         Ok((ObjectMut::new(object), is_new))

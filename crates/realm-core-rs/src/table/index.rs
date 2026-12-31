@@ -3,6 +3,7 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::OrThrow;
 use super::columns::terminate;
 use super::misc::{text, throw_illegal_operation};
 use super::*;
@@ -222,7 +223,7 @@ impl Table {
 
 /// `void Table::add_search_index(ColKey, IndexType)`
 pub fn add_search_index(t: &Table, col_key: i64, index_type: i32) {
-    t.check_column(col_key); // Throws
+    t.check_column(col_key).or_throw(); // Throws
     // As it is before the other index is removed, so it can end up with both attributes.
     let attr = t.column_attr(col_key);
     if col_key == t.primary_key_col() && index_type == INDEX_FULLTEXT {
@@ -245,7 +246,7 @@ pub fn add_search_index(t: &Table, col_key: i64, index_type: i32) {
 
 /// `void Table::remove_search_index(ColKey)`
 pub fn remove_search_index(t: &Table, col_key: i64) {
-    t.check_column(col_key); // Throws
+    t.check_column(col_key).or_throw(); // Throws
     let col_ndx = col_index(col_key);
     let Some(index) = t.index(col_ndx) else { return };
     index.destroy();
@@ -278,13 +279,13 @@ pub fn search_index_type(t: &Table, col_key: i64) -> i32 {
 impl Table {
     /// `get_string_index(column)->is_fulltext_index()`. Throws if the table does not have the column.
     pub(crate) fn has_fulltext_index(&self, col_key: i64) -> bool {
-        self.check_column(col_key); // Throws
+        self.check_column(col_key).or_throw(); // Throws
         search_index_type(self, col_key) == INDEX_FULLTEXT
     }
 }
 
 /// `Table::get_search_index(ColKey)`. Throws if the table does not have the column.
 pub(crate) fn get_search_index(t: &Table, col_key: i64) -> Option<Arc<StringIndex>> {
-    t.check_column(col_key); // Throws
+    t.check_column(col_key).or_throw(); // Throws
     t.index(col_index(col_key))
 }

@@ -40,13 +40,13 @@ impl<'a> Object<'a> {
     }
 
     /// Runs `read` with the property of the class with this name.
-    pub(super) fn with_property<T>(&self, name: &str, read: impl FnOnce(&Property) -> T) -> Result<T> {
+    pub(super) fn with_property<T>(&self, name: &str, read: impl FnOnce(&Property) -> Result<T>) -> Result<T> {
         attempt(|| {
             let schema = self.realm.schema();
             let class = schema.find_table(self.obj.table().key())?;
             class.persisted_properties.iter().find(|property| *property.name == *name.as_bytes()).map(read) // Throws
         })?
-        .ok_or_else(|| Error::new(code::InvalidProperty, format!("The class has no property {name:?}")))
+        .unwrap_or_else(|| Err(Error::new(code::InvalidProperty, format!("The class has no property {name:?}"))))
     }
 
     /// The value of a property. Texts and bytes are those in the file.
@@ -57,7 +57,7 @@ impl<'a> Object<'a> {
             // SAFETY: the data is in the file or in the memory of the realm. It stays there as long as the realm is borrowed,
             // because only what has the realm alone writes to it or goes to another version.
             Ok((unsafe { value.outliving() }, self.target(property, &value))) // Throws
-        })??;
+        })?;
         convert(Value::from_mixed(value, class)?)
     }
 
@@ -75,21 +75,21 @@ impl<'a> Object<'a> {
             check_no_collection(property)?;
             let linked = self.obj.linked(property.column_key); // Throws
             Ok(linked.truthy().then(|| Object::new(self.realm, linked)))
-        })?
+        })
     }
 
     /// The list of a property. That can be a property of any type whose value is a list now.
     pub fn list(&self, name: &str) -> Result<List<'a>> {
-        self.with_property(name, |property| List::new(self.realm, &self.obj, property))? // Throws
+        self.with_property(name, |property| List::new(self.realm, &self.obj, property)) // Throws
     }
 
     pub fn set_of(&self, name: &str) -> Result<Set<'a>> {
-        self.with_property(name, |property| Set::new(self.realm, &self.obj, property))? // Throws
+        self.with_property(name, |property| Set::new(self.realm, &self.obj, property)) // Throws
     }
 
     /// The dictionary of a property. That can be a property of any type whose value is a dictionary now.
     pub fn dictionary(&self, name: &str) -> Result<Dictionary<'a>> {
-        self.with_property(name, |property| Dictionary::new(self.realm, &self.obj, property))? // Throws
+        self.with_property(name, |property| Dictionary::new(self.realm, &self.obj, property)) // Throws
     }
 
     /// Finds which properties of the object change. A change in an object that a link leads to counts as one of that property, up
@@ -164,10 +164,10 @@ impl<'a> ObjectMut<'a> {
             check_no_collection(property)?;
             check_not_primary(property)?;
             let table = object.obj.table(); // Throws
-            check_value_assignable_in(object.realm, table, property.column_key, &value); // Throws
-            object.obj.set_value(property.column_key, value, false); // Throws
+            check_value_assignable_in(object.realm, table, property.column_key, &value).map_err(Error::of)?;
+            object.obj.set_value(property.column_key, value, false).map_err(Error::of)?;
             Ok(())
-        })??;
+        })?;
         Ok(self)
     }
 
@@ -180,8 +180,8 @@ impl<'a> ObjectMut<'a> {
             if !is_link || !object.obj.target_table(property.column_key).table().is_embedded() {
                 return Err(not_embedded());
             }
-            Ok(object.obj.create_and_set_linked(property.column_key, false)) // Throws
-        })??;
+            object.obj.create_and_set_linked(property.column_key, false).map_err(Error::of)
+        })?;
         Ok(ObjectMut::new(Object::new(object.realm, embedded)))
     }
 
@@ -191,9 +191,9 @@ impl<'a> ObjectMut<'a> {
         object.with_property(name, |property| {
             check_no_collection(property)?;
             check_not_primary(property)?;
-            object.obj.add_int(property.column_key, difference); // Throws
+            object.obj.add_int(property.column_key, difference).map_err(Error::of)?;
             Ok(())
-        })??;
+        })?;
         Ok(self)
     }
 
@@ -216,9 +216,9 @@ impl<'a> ObjectMut<'a> {
             if !property.property_type.is(PropertyType::MIXED) {
                 return Err(Error::new(code::TypeMismatch, format!("The property {name:?} is not one of any type")));
             }
-            self.object.obj.set_collection(property.column_key, kind); // Throws
+            self.object.obj.set_collection(property.column_key, kind).map_err(Error::of)?;
             Ok(())
-        })?
+        })
     }
 
     pub fn list(&mut self, name: &str) -> Result<ListMut<'_>> {

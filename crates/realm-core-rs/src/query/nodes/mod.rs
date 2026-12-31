@@ -9,6 +9,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::OrThrow;
 use core::any::Any;
 use core::ops::Range;
 
@@ -78,7 +79,7 @@ impl Base {
     /// The search index of the column, if it has one.
     fn index(&self) -> Option<std::sync::Arc<StringIndex>> {
         let table = self.table(); // Throws
-        table.check_column(self.column); // Throws
+        table.check_column(self.column).or_throw(); // Throws
         table.index(col_index(self.column))
     }
 

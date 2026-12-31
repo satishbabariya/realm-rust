@@ -3,6 +3,7 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::OrThrow;
 use super::columns::{do_insert_root_column, erase_root_column, generate_col_key, remove_column};
 use super::index::{do_add_search_index, search_index_type, INDEX_NONE};
 use super::misc::text;
@@ -194,7 +195,7 @@ pub fn set_nullability(t: &Table, col_key: i64, nullable: bool, throw_on_null: b
     if (attr & ATTR_NULLABLE != 0) == nullable {
         return col_key;
     }
-    t.check_column(col_key); // Throws
+    t.check_column(col_key).or_throw(); // Throws
     let index_type = search_index_type(t, col_key);
     let column_name = t.column_name(col_key).to_vec();
     {

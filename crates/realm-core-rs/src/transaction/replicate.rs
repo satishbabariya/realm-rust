@@ -4,6 +4,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::OrThrow;
 use super::{commit_and_continue_writing, Transaction};
 use crate::cluster_tree::Step;
 use crate::collection::base::{CollectionType, ListBase};
@@ -71,7 +72,7 @@ fn update<'a>(repl: &mut CopyReplication<'a>, embedded: Option<Embedded<'a, '_>>
 /// `add_list_to_repl(list, repl, embedded)`: inserts all elements.
 fn add_list<'a>(list: &dyn ListBase, repl: &mut CopyReplication<'a>, embedded: Option<Embedded<'a, '_>>) {
     for ndx in 0..list.len() {
-        let value = list.get_any(ndx); // Throws
+        let value = list.get_any(ndx).or_throw(); // Throws
         if value.is_type(data_type::LIST) {
             repl.list_insert(list, ndx, LIST); // Throws
             let nested = list.list_at(&PathElement::index(ndx)); // Throws
@@ -90,7 +91,7 @@ fn add_list<'a>(list: &dyn ListBase, repl: &mut CopyReplication<'a>, embedded: O
 /// `add_dictionary_to_repl(dict, repl, embedded)`: inserts all entries.
 fn add_dictionary<'a>(dictionary: &Dictionary, repl: &mut CopyReplication<'a>, embedded: Option<Embedded<'a, '_>>) {
     for ndx in 0..dictionary.len() {
-        let (key, value) = dictionary.get_pair(ndx); // Throws
+        let (key, value) = dictionary.get_pair(ndx).or_throw(); // Throws
         if value.is_type(data_type::LIST) {
             repl.dictionary_insert(dictionary, key, LIST); // Throws
             let nested = PathElement::with_key(string_bytes(&key), |key| dictionary.list_at(key)); // Throws
@@ -120,7 +121,7 @@ fn add_properties<'a>(repl: &mut CopyReplication<'a>, object: &Obj, columns: &[C
         } else if attrs & ATTR_SET != 0 {
             let set = object.set(col_key); // Throws
             for ndx in 0..set.len() {
-                let value = set.get_any(ndx); // Throws
+                let value = set.get_any(ndx).or_throw(); // Throws
                 repl.set_insert(&*set, value); // Throws
             }
         } else if attrs & ATTR_DICTIONARY != 0 {

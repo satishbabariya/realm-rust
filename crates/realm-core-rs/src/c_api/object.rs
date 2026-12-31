@@ -6,13 +6,14 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::OrThrow;
 use core::ffi::{c_char, CStr};
 use core::mem::MaybeUninit;
 use core::ptr::{null, NonNull};
 
 use super::collection::{catch_resolve_errors, put, throw_tsr_mismatch, CollectionHandle};
 use super::conversion::{RealmLink, 
-    check_value_assignable_in, from_capi, report_type_mismatch, to_capi, with_class, RealmValue,
+    check_value_assignable_in, from_capi, type_mismatch, to_capi, with_class, RealmValue,
 };
 use super::handle::{AnyHandle, Content, Handle, OwnedHandle};
 use super::handles::{RealmHandle, ResultsHandle};
@@ -126,7 +127,7 @@ fn table_of(realm: &RealmHandle, key: u32) -> &Table {
 /// `throw PropertyTypeMismatch{schema.name, column_name}`
 #[cold]
 fn throw_type_mismatch(object: &Object, table: &Table, col: i64) -> ! {
-    report_type_mismatch(object.realm(), table, col)
+    type_mismatch(object.realm(), table, col).throw()
 }
 
 /// The values of an argument that points to `len` of them.
@@ -245,11 +246,11 @@ pub(crate) extern "C-unwind" fn realm_object_create(realm: &RealmHandle, class: 
     wrap_err(|| {
         let table = table_of(realm, class); // Throws
         if get_primary_key_column(table) != NULL_COL_KEY {
-            let name = with_class(realm.realm(), class, |class| class.name.to_vec()); // Throws
+            let name = with_class(realm.realm(), class, |class| class.name.to_vec()).or_throw(); // Throws
             let format = c"'%1' does not have a primary key defined";
             throw_format(Class::LogicError, code::MissingPrimaryKey, format, &[p_bytes(&name)]);
         }
-        let obj = create_object(table, NULL_OBJ_KEY, &[]); // Throws
+        let obj = create_object(table, NULL_OBJ_KEY, &[]).or_throw(); // Throws
         // SAFETY: the object is one of this realm.
         Some(unsafe { ObjectHandle::for_object(realm.realm(), obj) }) // Throws
     })
@@ -258,7 +259,7 @@ pub(crate) extern "C-unwind" fn realm_object_create(realm: &RealmHandle, class: 
 /// The object with this primary key, and whether it is a new one.
 fn get_or_create(realm: &RealmHandle, table: &Table, pk: &Mixed) -> (Box<ObjectHandle>, bool) {
     let mut created = false;
-    let obj = create_object_with_primary_key(table, pk, Some(&mut created)); // Throws
+    let obj = create_object_with_primary_key(table, pk, Some(&mut created)).or_throw(); // Throws
     // SAFETY: the table is one of this realm.
     (unsafe { ObjectHandle::for_object(realm.realm(), obj) }, created) // Throws
 }
@@ -393,7 +394,7 @@ pub(crate) extern "C-unwind" fn realm_object_resolve_in(
 pub(crate) extern "C-unwind" fn realm_object_add_int(object: &ObjectHandle, property: i64, value: i64) -> bool {
     wrap_err(|| {
         object.value.verify_attached(); // Throws
-        object.value.obj().add_int(property, value); // Throws
+        object.value.obj().add_int(property, value).or_throw(); // Throws
         true
     })
 }
@@ -496,7 +497,7 @@ pub(super) fn value_by_property_index(object: &Object, index: usize) -> RealmVal
     let column = object.with_schema(|class| {
         let properties = &class.unwrap_or_else(|| crate::group::throw_no_such_table()).persisted_properties;
         let Some(property) = properties.get(index) else {
-            crate::throw::throw_out_of_bounds(b"realm_get_value_by_property_index()", index, properties.len());
+            crate::throw::index_error(b"realm_get_value_by_property_index()", index, properties.len()).throw();
         };
         property.column_key
     });
@@ -509,14 +510,14 @@ fn set_values<'a>(object: &Object, values: impl Iterator<Item = (i64, Mixed<'a>)
     let obj = object.obj();
     let table = obj.table(); // Throws
     for (col, value) in values.clone() {
-        table.check_column(col); // Throws
+        table.check_column(col).or_throw(); // Throws
         if col & COL_ATTR_COLLECTION != 0 {
             throw_type_mismatch(object, table, col);
         }
-        check_value_assignable_in(object.realm(), table, col, &value); // Throws
+        check_value_assignable_in(object.realm(), table, col, &value).or_throw(); // Throws
     }
     for (col, value) in values {
-        obj.set_value(col, value, is_default); // Throws
+        obj.set_value(col, value, is_default).or_throw(); // Throws
     }
 }
 
@@ -590,7 +591,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_set_json(object: &ObjectHandle, pro
 pub(crate) extern "C-unwind" fn realm_set_embedded(object: &ObjectHandle, property: i64) -> Option<Box<ObjectHandle>> {
     wrap_err(|| {
         object.value.verify_attached(); // Throws
-        let embedded = object.value.obj().create_and_set_linked(property, false); // Throws
+        let embedded = object.value.obj().create_and_set_linked(property, false).or_throw(); // Throws
         // SAFETY: the embedded object is in the same realm.
         Some(unsafe { ObjectHandle::for_object(object.value.realm(), embedded) }) // Throws
     })
@@ -618,7 +619,7 @@ fn new_collection<T: Accessor + Content>(object: &Object, property: i64) -> Opti
 pub(crate) extern "C-unwind" fn realm_set_list(object: &ObjectHandle, property: i64) -> Option<Box<CollectionHandle<List>>> {
     wrap_err(|| {
         object.value.verify_attached(); // Throws
-        object.value.obj().set_collection(property, CollectionType::List); // Throws
+        object.value.obj().set_collection(property, CollectionType::List).or_throw(); // Throws
         new_collection(&object.value, property) // Throws
     })
 }
@@ -631,7 +632,7 @@ pub(crate) extern "C-unwind" fn realm_set_dictionary(
 ) -> Option<Box<CollectionHandle<Dictionary>>> {
     wrap_err(|| {
         object.value.verify_attached(); // Throws
-        object.value.obj().set_collection(property, CollectionType::Dictionary); // Throws
+        object.value.obj().set_collection(property, CollectionType::Dictionary).or_throw(); // Throws
         new_collection(&object.value, property) // Throws
     })
 }
@@ -641,7 +642,7 @@ fn get_collection<T: Accessor + Content>(object: &Object, property: i64, attribu
     wrap_err(|| {
         object.verify_attached(); // Throws
         let table = object.obj().table(); // Throws
-        table.check_column(property); // Throws
+        table.check_column(property).or_throw(); // Throws
         if property & attribute == 0 && col_type(property) != COL_TYPE_MIXED {
             throw_type_mismatch(object, table, property);
         }

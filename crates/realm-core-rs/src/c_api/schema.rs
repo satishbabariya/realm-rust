@@ -432,7 +432,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_find_class(
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_get_class(realm: &RealmHandle, key: u32, out_class_info: &mut MaybeUninit<ClassInfo>) -> bool {
     wrap_err(|| {
-        out_class_info.write(with_class(realm.realm(), key, class_to_capi)); // Throws
+        out_class_info.write(with_class(realm.realm(), key, class_to_capi).or_throw()); // Throws
         true
     })
 }
@@ -453,7 +453,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_get_class_properties(
         with_class(realm.realm(), key, |class| {
             // SAFETY: same contract.
             unsafe { put_all(all_properties(class).map(property_to_capi), out_properties, max, out_n) }
-        }); // Throws
+        }).or_throw(); // Throws
         true
     })
 }
@@ -474,7 +474,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_get_property_keys(
         with_class(realm.realm(), key, |class| {
             // SAFETY: same contract.
             unsafe { put_all(all_properties(class).map(|property| property.column_key), out_keys, max, out_n) }
-        }); // Throws
+        }).or_throw(); // Throws
         true
     })
 }
@@ -502,7 +502,7 @@ pub(crate) extern "C-unwind" fn realm_get_property(
 ) -> bool {
     wrap_err(|| {
         let find = |class: &ObjectSchema| class.properties().find(|property| property.column_key == key).map(property_to_capi);
-        let Some(property) = with_class(realm.realm(), class_key, find) else {
+        let Some(property) = with_class(realm.realm(), class_key, find).or_throw() else {
             let class = class_name(realm.realm().transaction().group(), class_key); // Throws
             let format = c"Invalid property for object type: %1";
             throw_format(Class::InvalidColumnKey, code::InvalidProperty, format, &[p_bytes(&class)])
@@ -529,7 +529,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_find_property(
             // SAFETY: same contract.
             let property = unsafe { text(name) }.and_then(|name| class.property(name));
             put_found(property, property_to_capi, out_found, out_property_info);
-        }); // Throws
+        }).or_throw(); // Throws
         true
     })
 }
@@ -551,7 +551,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_find_property_by_public_name(
             // SAFETY: same contract.
             let property = unsafe { text(public_name) }.and_then(|name| class.public_property(name));
             put_found(property, property_to_capi, out_found, out_property_info);
-        }); // Throws
+        }).or_throw(); // Throws
         true
     })
 }

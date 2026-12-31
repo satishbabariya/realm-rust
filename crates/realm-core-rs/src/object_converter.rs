@@ -15,6 +15,7 @@
 
 mod nested;
 
+use crate::error::OrThrow;
 use core::cell::Cell;
 
 use nested::{handle_dictionary_in_mixed, handle_list_in_mixed};
@@ -37,7 +38,7 @@ fn compare(a: &Mixed, b: &Mixed) -> i32 {
 
 /// Makes a new object in a table without a primary key.
 fn new_object(table: &Table) -> Obj {
-    create_object(table, NULL_KEY, &[]) // Throws
+    create_object(table, NULL_KEY, &[]).or_throw() // Throws
 }
 
 // ---------------------------------------------------------------------------
@@ -307,8 +308,8 @@ impl<'a> ValueConverter<'a> {
         let len_dst_orig = dst.len(); // Throws
         let len_min = len_src.min(len_dst_orig);
         let mut is_equal = |src_ndx: usize, dst_ndx: usize| {
-            let dst_value = dst.get_any(dst_ndx); // Throws
-            let src_value = src.get_any(src_ndx); // Throws
+            let dst_value = dst.get_any(dst_ndx).or_throw(); // Throws
+            let src_value = src.get_any(src_ndx).or_throw(); // Throws
             self.cmp(src_value, dst_value, update_out.as_deref_mut()) == 0 // Throws
         };
 
@@ -335,43 +336,43 @@ impl<'a> ValueConverter<'a> {
 
         let mut dst_to_erase = Vec::<usize>::new();
         for ndx in ndx..len_min - suffix_len {
-            let src_value = src.get_any(ndx); // Throws
-            let dst_value = dst.get_any(ndx); // Throws
+            let src_value = src.get_any(ndx).or_throw(); // Throws
+            let dst_value = dst.get_any(ndx).or_throw(); // Throws
             let (cmp, converted) = self.convert_for(src_value, dst_value, update_out.as_deref_mut()); // Throws
             if cmp == 0 {
                 continue;
             }
             // Throws
             if converted.requires_new_embedded_object {
-                self.track(&converted.src_embedded_to_check, &link_list().create_and_set(ndx));
+                self.track(&converted.src_embedded_to_check, &link_list().create_and_set(ndx).or_throw());
             } else if is_link_to_deleted_object(&converted.converted_value) {
                 // Lists cannot hold a null link: erase it afterwards.
                 dst_to_erase.push(ndx);
             } else {
-                dst.set_any(ndx, converted.converted_value);
+                dst.set_any(ndx, converted.converted_value).or_throw();
             }
             updated = true;
         }
 
         // New elements are inserted in dst.
         for ndx in len_min - suffix_len..len_src - suffix_len {
-            let converted = self.convert(src.get_any(ndx), update_out.as_deref_mut()); // Throws
+            let converted = self.convert(src.get_any(ndx).or_throw(), update_out.as_deref_mut()); // Throws
             let dst_ndx = dst.len() - suffix_len; // Throws
             // Throws
             if converted.requires_new_embedded_object {
-                self.track(&converted.src_embedded_to_check, &link_list().create_and_insert(dst_ndx));
+                self.track(&converted.src_embedded_to_check, &link_list().create_and_insert(dst_ndx).or_throw());
             } else if !is_link_to_deleted_object(&converted.converted_value) {
-                dst.insert_any(dst_ndx, converted.converted_value);
+                dst.insert_any(dst_ndx, converted.converted_value).or_throw();
             }
             updated = true;
         }
         // Excess elements are removed from dst.
         if dst.len() > len_src {
-            dst.remove_range(len_src - suffix_len, dst.len() - suffix_len); // Throws
+            dst.remove_range(len_src - suffix_len, dst.len() - suffix_len).or_throw(); // Throws
             updated = true;
         }
         while let Some(ndx) = dst_to_erase.pop() {
-            link_list().remove(ndx); // Throws
+            link_list().remove(ndx).or_throw(); // Throws
         }
         if let Some(update_out) = update_out.filter(|_| updated) {
             *update_out = true;
@@ -392,9 +393,9 @@ impl<'a> ValueConverter<'a> {
                 (src_ndx..src_len).for_each(|ndx| changes.to_insert.push(ndx)); // Throws
                 break;
             }
-            let src_value = src.get_any(src_ndx); // Throws
+            let src_value = src.get_any(src_ndx).or_throw(); // Throws
             while dst_ndx < dst_len {
-                let dst_value = dst.get_any(dst_ndx); // Throws
+                let dst_value = dst.get_any(dst_ndx).or_throw(); // Throws
                 let cmp = self.cmp(src_value, dst_value, update_out.as_deref_mut()); // Throws
                 if cmp > 0 {
                     changes.to_delete.push(dst_ndx); // Throws
@@ -415,11 +416,11 @@ impl<'a> ValueConverter<'a> {
         // std::sort: the result is the same for any sort of distinct indices.
         changes.to_delete.sort_unstable();
         for &ndx in changes.to_delete.iter().rev() {
-            dst.erase_any(dst.get_any(ndx)); // Throws
+            dst.erase_any(dst.get_any(ndx).or_throw()); // Throws
         }
         for &ndx in changes.to_insert.iter() {
-            let converted = self.convert(src.get_any(ndx), update_out.as_deref_mut()); // Throws
-            dst.insert_any(converted.converted_value); // Throws
+            let converted = self.convert(src.get_any(ndx).or_throw(), update_out.as_deref_mut()); // Throws
+            dst.insert_any(converted.converted_value).or_throw(); // Throws
         }
         changes.report(update_out);
     }
@@ -438,9 +439,9 @@ impl<'a> ValueConverter<'a> {
                 }
                 break;
             }
-            let (src_key, src_value) = src.get_pair(src_ndx); // Throws
+            let (src_key, src_value) = src.get_pair(src_ndx).or_throw(); // Throws
             while dst_ndx < dst.len() {
-                let (dst_key, dst_value) = dst.get_pair(dst_ndx); // Throws
+                let (dst_key, dst_value) = dst.get_pair(dst_ndx).or_throw(); // Throws
                 let cmp = compare(&src_key, &dst_key);
                 if cmp > 0 {
                     changes.to_delete.push(dst_ndx); // Throws
@@ -468,12 +469,12 @@ impl<'a> ValueConverter<'a> {
             dst.erase_at(ndx); // Throws
         }
         for &ndx in changes.to_insert.iter() {
-            let (key, value) = src.get_pair(ndx); // Throws
+            let (key, value) = src.get_pair(ndx).or_throw(); // Throws
             let converted = self.convert(value, update_out.as_deref_mut()); // Throws
             if converted.requires_new_embedded_object {
-                self.track(&converted.src_embedded_to_check, &dst.create_and_insert(key)); // Throws
+                self.track(&converted.src_embedded_to_check, &dst.create_and_insert(key).or_throw()); // Throws
             } else {
-                dst.insert(key, converted.converted_value); // Throws
+                dst.insert(key, converted.converted_value).or_throw(); // Throws
             }
         }
         changes.report(update_out);
@@ -517,11 +518,11 @@ impl<'a> ValueConverter<'a> {
             // Throws
             match nested_type(&src_value) {
                 Some(CollectionType::List) => {
-                    dst_obj.set_collection(dst_col, CollectionType::List);
+                    dst_obj.set_collection(dst_col, CollectionType::List).or_throw();
                     copy_mixed_list();
                 }
                 Some(collection_type) => {
-                    dst_obj.set_collection(dst_col, collection_type);
+                    dst_obj.set_collection(dst_col, collection_type).or_throw();
                     Dictionary::with_owner(src_obj, src_col, |src| {
                         Dictionary::with_owner(dst_obj, dst_col, |dst| handle_dictionary_in_mixed(self, src, dst))
                     });
@@ -532,10 +533,10 @@ impl<'a> ValueConverter<'a> {
                         return;
                     }
                     if converted.requires_new_embedded_object {
-                        let new_embedded = dst_obj.create_and_set_linked(dst_col, false);
+                        let new_embedded = dst_obj.create_and_set_linked(dst_col, false).or_throw();
                         self.track(&converted.src_embedded_to_check, &new_embedded);
                     } else {
-                        dst_obj.set_value(dst_col, converted.converted_value, false);
+                        dst_obj.set_value(dst_col, converted.converted_value, false).or_throw();
                     }
                 }
             }

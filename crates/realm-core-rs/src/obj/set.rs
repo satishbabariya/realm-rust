@@ -8,16 +8,18 @@ use crate::array::{ArrayCell, LocalArray};
 use crate::collection::base::CollectionType;
 use crate::collection_parent::generate_key;
 use crate::dictionary::Dictionary;
+use crate::error::Error;
 use crate::index_string::StringIndex;
 use crate::leaf::{Accessor, Leaf};
 use crate::lst::mixed::LstMixed;
 use crate::table::columns::remove_recursive;
 use crate::table::objects::{create_linked_object, create_object};
+use crate::throw::error_format;
 use crate::types::{NodeRef, Printable};
 use std::sync::Arc;
 
 /// The largest string and binary that can be stored.
-const MAX_STRING_LEN: usize = 0xFF_FFEF;
+pub(crate) const MAX_STRING_LEN: usize = 0xFF_FFEF;
 const MAX_BINARY_LEN: usize = 0xFF_FFF0;
 
 /// The name that messages have for a type of column.
@@ -70,17 +72,18 @@ impl Obj {
     }
 
     /// `m_table->get_search_index(col_key)`. Throws if the table does not have the column.
-    fn search_index(&self, col: i64) -> Option<Arc<StringIndex>> {
+    fn search_index(&self, col: i64) -> Result<Option<Arc<StringIndex>>, Error> {
         let table = self.table(); // Throws
-        table.check_column(col); // Throws
-        table.index(col_idx(col) as usize)
+        table.check_column(col)?;
+        Ok(table.index(col_idx(col) as usize))
     }
 
     /// `index->set(m_key, value)`, unless the object is a tombstone.
-    fn set_in_index(&self, col: i64, value: &Mixed) {
-        if let Some(index) = self.search_index(col).filter(|_| !key_unresolved(self.key)) {
+    fn set_in_index(&self, col: i64, value: &Mixed) -> Result<(), Error> {
+        if let Some(index) = self.search_index(col)?.filter(|_| !key_unresolved(self.key)) {
             index.set(self.key, value); // Throws
         }
+        Ok(())
     }
 
     /// `repl->set(table, col_key, m_key, value, instr)`
@@ -92,54 +95,55 @@ impl Obj {
     }
 
     /// Updates the accessor, and throws if the table does not have the column.
-    fn check_can_set(&self, col: i64) {
+    fn check_can_set(&self, col: i64) -> Result<(), Error> {
         self.checked_refresh(); // Throws
-        self.table().check_column(col); // Throws
+        self.table().check_column(col)
     }
 
     /// Stores a value in a column that is not a collection. The value must be null or of the type of
     /// the column, which must not be one of links or of values of any type.
-    fn write_field(&self, col: i64, value: Mixed, is_default: bool) {
+    fn write_field(&self, col: i64, value: Mixed, is_default: bool) -> Result<(), Error> {
         assert!(!col_has(col, ATTR_COLLECTION));
-        self.set_in_index(col, &value); // Throws
+        self.set_in_index(col, &value)?; // Throws
         self.table().bump_content_version();
         self.change_leaf(col_idx(col), |leaf, row| leaf.set_value(row, &value)); // Throws
         self.replicate_set(col, value, is_default); // Throws
+        Ok(())
     }
 
     /// `set<T>(ColKey, T, bool)` for a type of column without links. The value must be null or of the
     /// type. Throws if the column is not of the type, or cannot be null.
-    pub(super) fn set_field(&self, col: i64, column_type: u64, value: Mixed, is_default: bool) {
+    pub(super) fn set_field(&self, col: i64, column_type: u64, value: Mixed, is_default: bool) -> Result<(), Error> {
         assert!(value.is_null() || value.data_type() == column_type as i32);
-        self.check_can_set(col); // Throws
+        self.check_can_set(col)?; // Throws
         if col_type(col) != column_type {
             let name = pb(column_type_name(column_type));
-            throw_invalid_argument_fmt(code::TypeMismatch, c"Property not a %1", &[name]);
+            return Err(error_format(Class::InvalidArgument, code::TypeMismatch, c"Property not a %1", &[name]));
         }
         if value.is_null() && !col_has(col, ATTR_NULLABLE) {
-            self.throw_not_nullable(col);
+            return Err(self.not_nullable(col));
         }
         let len = value.bytes().map_or(0, <[u8]>::len);
         if value.is_type(data_type::STRING) && len > MAX_STRING_LEN {
-            throw_logic_error(code::LimitExceeded, b"String too big");
+            return Err(Error::new(Class::LogicError, code::LimitExceeded, b"String too big"));
         }
         if value.is_type(data_type::BINARY) && len > MAX_BINARY_LEN {
-            throw_logic_error(code::LimitExceeded, b"Binary too big");
+            return Err(Error::new(Class::LogicError, code::LimitExceeded, b"Binary too big"));
         }
-        self.write_field(col, value, is_default); // Throws
+        self.write_field(col, value, is_default) // Throws
     }
 
     /// `set<Mixed>(ColKey, Mixed, bool)`
-    pub(crate) fn set_mixed(&self, col: i64, value: Mixed, is_default: bool) {
-        self.check_can_set(col); // Throws
+    pub(crate) fn set_mixed(&self, col: i64, value: Mixed, is_default: bool) -> Result<(), Error> {
+        self.check_can_set(col)?; // Throws
         if col_type(col) != CT_MIXED {
-            throw_invalid_argument(code::TypeMismatch, b"Property not a Mixed");
+            return Err(Error::new(Class::InvalidArgument, code::TypeMismatch, b"Property not a Mixed"));
         }
         if value.is_null() && !col_has(col, ATTR_NULLABLE) {
-            self.throw_not_nullable(col);
+            return Err(self.not_nullable(col));
         }
         if value.is_type(data_type::LINK) {
-            throw_invalid_argument(code::TypeMismatch, b"Link must be fully qualified");
+            return Err(Error::new(Class::InvalidArgument, code::TypeMismatch, b"Link must be fully qualified"));
         }
         assert!(!col_has(col, ATTR_COLLECTION));
         let table = self.table(); // Throws
@@ -158,13 +162,13 @@ impl Obj {
             };
             if let Some(link) = value.as_link() {
                 if table.is_asymmetric() {
-                    throw_illegal_operation(b"Links not allowed in asymmetric tables");
+                    return Err(illegal_operation(b"Links not allowed in asymmetric tables"));
                 }
-                table.parent_group().expect("the table is in a group").validate(link); // Throws
+                table.parent_group().expect("the table is in a group").validate(link)?; // Throws
                 self.set_backlink(col, link); // Throws
             }
             let indexed = if value.is_unresolved_link() { Mixed::NULL } else { value };
-            self.set_in_index(col, &indexed); // Throws
+            self.set_in_index(col, &indexed)?; // Throws
             table.bump_content_version();
             self.change_leaf(col_idx(col), |leaf, row| {
                 let values = leaf.mixed_mut();
@@ -179,10 +183,11 @@ impl Obj {
         if recurse {
             remove_recursive(table, &mut state); // Throws
         }
+        Ok(())
     }
 
     /// `set_any(ColKey, Mixed, bool)`. The value must be null or of the type of the column.
-    pub(crate) fn set_value(&self, col: i64, value: Mixed, is_default: bool) {
+    pub(crate) fn set_value(&self, col: i64, value: Mixed, is_default: bool) -> Result<(), Error> {
         if value.is_null() {
             return self.set_null(col, is_default); // Throws
         }
@@ -190,18 +195,18 @@ impl Obj {
             CT_MIXED => self.set_mixed(col, value, is_default), // Throws
             CT_LINK => self.set_link_key(col, value.int_val(), is_default), // Throws
             CT_TYPEDLINK => self.set_typed_link(col, value.as_link().expect("the value is a typed link"), is_default), // Throws
-            CT_BACKLINK => {}
+            CT_BACKLINK => Ok(()),
             // The value has the type of the column.
             column_type => self.set_field(col, column_type, value, is_default), // Throws
         }
     }
 
-    /// `add_int(ColKey, int64_t)`. Throws if there is no integer.
-    pub(crate) fn add_int(&self, col: i64, value: i64) {
-        self.check_can_set(col); // Throws
+    /// `add_int(ColKey, int64_t)`. Fails if there is no integer.
+    pub(crate) fn add_int(&self, col: i64, value: i64) -> Result<(), Error> {
+        self.check_can_set(col)?; // Throws
         let table = self.table(); // Throws
         table.bump_content_version();
-        let index = self.search_index(col); // Throws
+        let index = self.search_index(col)?; // Throws
         // The value after the addition.
         let add = |old: i64| {
             let new = old.wrapping_add(value);
@@ -211,24 +216,28 @@ impl Obj {
             new
         };
         assert!(!col_has(col, ATTR_COLLECTION));
-        self.change_leaf(col_idx(col), |leaf, row| match leaf {
-            Leaf::Mixed(values) => {
-                let old = values.get(row);
-                if !old.is_type(data_type::INT) {
-                    throw_illegal_operation(b"Value not an int");
+        self.change_leaf(col_idx(col), |leaf, row| {
+            match leaf {
+                Leaf::Mixed(values) => {
+                    let old = values.get(row);
+                    if !old.is_type(data_type::INT) {
+                        return Err(illegal_operation(b"Value not an int"));
+                    }
+                    values.set(row, &Mixed::from_int(add(old.int_val()))) // Throws
                 }
-                values.set(row, &Mixed::from_int(add(old.int_val()))) // Throws
+                Leaf::IntNull(ints) => {
+                    let old = ints.get(row).ok_or_else(|| illegal_operation(b"No prior value"))?;
+                    ints.set(row, Some(add(old))) // Throws
+                }
+                Leaf::Int(ints) => ints.set(row, add(ints.get(row))), // Throws
+                _ => return Err(illegal_operation(b"Property not an int")),
             }
-            Leaf::IntNull(ints) => {
-                let old = ints.get(row).unwrap_or_else(|| throw_illegal_operation(b"No prior value"));
-                ints.set(row, Some(add(old))) // Throws
-            }
-            Leaf::Int(ints) => ints.set(row, add(ints.get(row))), // Throws
-            _ => throw_illegal_operation(b"Property not an int"),
-        }); // Throws
+            Ok(())
+        })?; // Throws
         if let Some(repl) = table.repl() {
             repl.add_int(table, col, self.key, value); // Throws
         }
+        Ok(())
     }
 
     /// Stores the key of a link, or [`NULL_KEY`]. The backlinks do not change.
@@ -241,10 +250,10 @@ impl Obj {
     }
 
     /// `set<ObjKey>(ColKey, ObjKey, bool)`: a link, or none for [`NULL_KEY`].
-    pub(crate) fn set_link_key(&self, col: i64, target_key: i64, is_default: bool) {
-        self.check_can_set(col); // Throws
+    pub(crate) fn set_link_key(&self, col: i64, target_key: i64, is_default: bool) -> Result<(), Error> {
+        self.check_can_set(col)?; // Throws
         if col_type(col) != CT_LINK {
-            throw_invalid_argument(code::TypeMismatch, b"Property not a link");
+            return Err(Error::new(Class::InvalidArgument, code::TypeMismatch, b"Property not a link"));
         }
         let target = self.target_table(col); // Throws
         let target = target.table(); // Throws
@@ -253,7 +262,12 @@ impl Obj {
             // C++ makes an exception here if the target does not exist, but does not throw it.
             if target.is_embedded() {
                 let name = Printable::bytes(self.table().column_name(col));
-                throw_illegal_operation_fmt(c"Setting not allowed on embedded object: %1", &[name]);
+                return Err(error_format(
+                    Class::IllegalOperation,
+                    code::IllegalOperation,
+                    c"Setting not allowed on embedded object: %1",
+                    &[name],
+                ));
             }
         }
         let old_key = self.int_field(col_idx(col)).wrapping_sub(1); // Throws
@@ -268,17 +282,18 @@ impl Obj {
         if recurse {
             remove_recursive(target, &mut state); // Throws
         }
+        Ok(())
     }
 
     /// `set<ObjLink>(ColKey, ObjLink, bool)`
-    pub(super) fn set_typed_link(&self, col: i64, target: ObjLink, is_default: bool) {
-        self.check_can_set(col); // Throws
+    pub(super) fn set_typed_link(&self, col: i64, target: ObjLink, is_default: bool) -> Result<(), Error> {
+        self.check_can_set(col)?; // Throws
         if col_type(col) != CT_TYPEDLINK {
-            throw_invalid_argument(code::TypeMismatch, b"Property not a typed link");
+            return Err(Error::new(Class::InvalidArgument, code::TypeMismatch, b"Property not a typed link"));
         }
         assert!(!col_has(col, ATTR_COLLECTION));
         let table = self.table(); // Throws
-        table.parent_group().expect("the table is in a group").validate(target); // Throws
+        table.parent_group().expect("the table is in a group").validate(target)?; // Throws
         self.refresh(); // Throws
         let old = self.current_leaf(col_idx(col)).links().get(self.row.get());
         let mut state = CascadeState::new(if key_unresolved(old.key) { MODE_ALL } else { MODE_STRONG });
@@ -293,20 +308,21 @@ impl Obj {
         if recurse {
             remove_recursive(table, &mut state); // Throws
         }
+        Ok(())
     }
 
     /// `create_and_set_linked_object(ColKey, bool)`
-    pub(crate) fn create_and_set_linked(&self, col: i64, is_default: bool) -> Obj {
-        self.check_can_set(col); // Throws
+    pub(crate) fn create_and_set_linked(&self, col: i64, is_default: bool) -> Result<Obj, Error> {
+        self.check_can_set(col)?; // Throws
         if col_type(col) != CT_LINK {
-            throw_invalid_argument(code::TypeMismatch, b"Property not a link type");
+            return Err(Error::new(Class::InvalidArgument, code::TypeMismatch, b"Property not a link type"));
         }
         let target = self.target_table(col); // Throws
         let target = target.table(); // Throws
         let created = if target.is_embedded() {
             create_linked_object(target) // Throws
         } else {
-            create_object(target, NULL_KEY, &[]) // Throws
+            create_object(target, NULL_KEY, &[])? // Throws
         };
         let old_key = self.link_key(col); // Throws
         if old_key != NULL_KEY && target.is_embedded() {
@@ -320,7 +336,7 @@ impl Obj {
         if recurse {
             remove_recursive(target, &mut state); // Throws
         }
-        created
+        Ok(created)
     }
 
     /// `set_int(ColKey::Idx, int64_t)`: what the leaf has, without anything else that a setter does.
@@ -343,31 +359,33 @@ impl Obj {
     }
 
     /// `set_null(ColKey, bool)`
-    pub(super) fn set_null(&self, col: i64, is_default: bool) {
+    pub(super) fn set_null(&self, col: i64, is_default: bool) -> Result<(), Error> {
         match col_type(col) {
             CT_LINK => return self.set_link_key(col, NULL_KEY, is_default), // Throws
             CT_MIXED => return self.set_mixed(col, Mixed::NULL, is_default), // Throws
             _ => {}
         }
         if !col_has(col, ATTR_NULLABLE) {
-            self.throw_not_nullable(col);
+            return Err(self.not_nullable(col));
         }
         self.checked_refresh(); // Throws
         match col_type(col) {
             CT_TYPEDLINK | CT_BACKLINK => unreachable_code(2366),
-            _ => self.write_field(col, Mixed::NULL, is_default), // Throws
+            _ => self.write_field(col, Mixed::NULL, is_default)?, // Throws
         }
+        Ok(())
     }
 
     /// `set_collection(ColKey, CollectionType)`: an empty list or dictionary as the value, if the
     /// column is not one of such collections.
-    pub(crate) fn set_collection(&self, col: i64, collection_type: CollectionType) {
+    pub(crate) fn set_collection(&self, col: i64, collection_type: CollectionType) -> Result<(), Error> {
         match collection_type {
             CollectionType::Dictionary if col_has(col, ATTR_DICTIONARY) => {}
             CollectionType::List if col_has(col, ATTR_LIST) => {}
-            CollectionType::Set => throw_illegal_operation(b"Set nested in Mixed is not supported"),
-            _ => self.set_mixed(col, collection_type.mixed(None), false), // Throws
+            CollectionType::Set => return Err(illegal_operation(b"Set nested in Mixed is not supported")),
+            _ => self.set_mixed(col, collection_type.mixed(None), false)?, // Throws
         }
+        Ok(())
     }
 
     /// `get_collection_ref(StableIndex, CollectionType)`. Throws if the index has no such collection.
