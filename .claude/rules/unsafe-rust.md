@@ -2,6 +2,7 @@
 description: Rules for unsafe code in the Rust crate. New code follows all of them; existing code is converted module by module.
 paths:
   - "crates/**/*.rs"
+  - "nmdb/crates/**/*.rs"
 ---
 
 # Unsafe Rust

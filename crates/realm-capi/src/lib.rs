@@ -13,7 +13,7 @@
 
 #[macro_use]
 mod names;
-include!("../../nmdb-core/src/modules.rs");
+include!("../../../nmdb/crates/nmdb-core/src/modules.rs");
 
 mod c_api;
 mod panic_abort;

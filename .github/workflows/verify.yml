@@ -3,6 +3,7 @@ name: verify
 # Runs the full gate (`make verify`) on Linux for every PR and every push to master.
 # This is the independent evidence for a port: the same commands CLAUDE.md defines
 # as "done", on a machine nobody configured by hand. It runs on x86-64 and on ARM.
+# The tests of the engine and of the Rust API are in the repository nmdb.
 
 on:
   pull_request:
@@ -54,20 +55,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: ccache-${{ matrix.cache }}-${{ hashFiles('.gitmodules', 'harness/**', 'crates/**', 'Makefile') }}
+          key: ccache-${{ matrix.cache }}-${{ hashFiles('.gitmodules', 'harness/**', 'crates/**', 'nmdb/crates/**', 'Makefile') }}
           restore-keys: ccache-${{ matrix.cache }}-
 
       - name: Unsafe count must not rise
         run: python3 migration/tools/unsafe_count.py
-
-      - name: Rust unit tests
-        run: cargo test --release
-
-      - name: Tests of the Rust API
-        run: cargo test --release -p nmdb
-
-      - name: Tests of the example
-        run: cargo test --release -p notes
 
       - name: Seed legacy corpus
         run: make corpus
@@ -78,44 +70,3 @@ jobs:
       - name: ccache stats
         if: always()
         run: ccache -s
-
-  # The Rust tests on systems that the C++ comparison does not run on. `linux-file-locks` has the locks of Android.
-  systems:
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macos
-            os: macos-latest
-            check: aarch64-apple-ios
-          - name: linux-file-locks
-            os: ubuntu-24.04
-            check: aarch64-linux-android
-            flags: --cfg nmdb_locks_in_files
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    env:
-      RUSTFLAGS: ${{ matrix.flags }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install toolchain
-        run: |
-          rustup toolchain install stable --profile minimal --target ${{ matrix.check }}
-          rustup default stable
-
-      - name: Rust unit tests
-        run: cargo test --release -p nmdb-core
-
-      - name: Tests of the Rust API
-        if: ${{ !cancelled() }}
-        run: cargo test --release -p nmdb --no-fail-fast
-
-      - name: Tests of the example
-        if: ${{ !cancelled() }}
-        run: cargo test --release -p notes
-
-      - name: Check the build for ${{ matrix.check }}
-        if: ${{ !cancelled() }}
-        run: cargo check --release -p nmdb --target ${{ matrix.check }}

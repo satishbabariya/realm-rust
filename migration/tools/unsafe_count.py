@@ -14,7 +14,7 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SOURCES = [ROOT / "crates/nmdb-core/src", ROOT / "crates/realm-capi/src"]
+SOURCES = [ROOT / "nmdb/crates/nmdb-core/src", ROOT / "crates/realm-capi/src"]
 BASELINE = ROOT / "migration/unsafe_baseline.json"
 METRICS = {
     "unsafe_fn": "functions marked unsafe",
@@ -84,7 +84,7 @@ def scan():
     counts = collections.defaultdict(collections.Counter)
     exported, declared = set(), []
     for path in sorted(path for source in SOURCES for path in source.rglob("*.rs")):
-        name = str(path.relative_to(ROOT / "crates"))
+        name = str(path).split("crates/")[-1]
         text = path.read_text()
         code, lines = strip_comments(text), text.split("\n")
         counts[name]["unsafe_fn"] = len(UNSAFE_FN.findall(code))
