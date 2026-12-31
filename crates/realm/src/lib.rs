@@ -46,6 +46,7 @@
 //! ```no_run
 //! # fn f(realm: &mut realm::Realm) -> realm::Result<()> {
 //! let mut watch = realm.query("Person", "TRUEPREDICATE SORT(name ASC)", &[])?.watch()?;
+//! realm.changed().wait(std::time::Duration::from_secs(60))?; // or `realm.changed().await?`
 //! realm.refresh()?;
 //! for changes in watch.changes() {
 //!     println!("new rows: {:?}, rows that are gone: {:?}", changes.insertions, changes.deletions);
@@ -100,6 +101,14 @@ pub use realm_core_rs::api::*;
 ///     a.set("name", "Cat")?;
 ///     b.set("name", "Dog")?;
 ///     Ok(())
+/// }
+/// ```
+/// A realm that changes while something waits for the next version:
+/// ```compile_fail,E0502
+/// fn f(realm: &mut realm::Realm) -> realm::Result<bool> {
+///     let changed = realm.changed();
+///     realm.refresh()?;
+///     changed.wait(std::time::Duration::MAX)
 /// }
 /// ```
 /// A list in a dictionary that is used after another change to the dictionary:

@@ -374,7 +374,7 @@ impl RealmCoordinator {
     }
 
     /// `can_advance(realm)`: true if there is a newer version.
-    pub(super) fn can_advance(&self, realm: &Realm) -> bool {
+    pub(crate) fn can_advance(&self, realm: &Realm) -> bool {
         realm.schema_transaction_version.get() != db_get_version_of_latest_snapshot(&self.db())
     }
 

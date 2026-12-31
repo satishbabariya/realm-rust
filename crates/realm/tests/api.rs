@@ -1,6 +1,12 @@
 //! The API, as a program uses it.
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::pin;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::task::{Context, Wake, Waker};
+use std::time::Duration;
 
 use realm::{Class, Config, Error, Property, Realm, Result, Type, Value};
 
@@ -695,4 +701,65 @@ fn collections_as_values() -> Result<()> {
     assert_eq!(realm.get(page)?.unwrap().get::<Value>("value")?, Value::Int(1));
     assert!(realm.get(page)?.unwrap().list("list")?.list(0).is_err());
     Ok(())
+}
+
+/// Not an own test: `waiting_for_others` runs it in another process, with the path of the realm.
+#[test]
+fn write_in_another_process() -> Result<()> {
+    let Some(path) = std::env::var_os("REALM_TEST_WRITE") else { return Ok(()) };
+    let mut realm = Config::new(PathBuf::from(path)).open()?;
+    realm.write(|tx| tx.create_with_key("Person", 4)?.set("name", "Edsger").map(|_| ()))
+}
+
+#[test]
+fn waiting_for_others() -> Result<()> {
+    let limit = Duration::from_secs(60);
+    let directory = Directory::new("waiting");
+    let mut realm = people(&directory);
+    // An own write is no change of another.
+    assert!(!realm.changed().wait(Duration::ZERO)?);
+    assert!(!realm.changed().wait(Duration::from_millis(50))?);
+
+    // Another process.
+    let mut others = realm.query("Person", "name == 'Edsger'", &[])?.watch()?;
+    realm.refresh()?;
+    others.changes();
+    let mut process = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "write_in_another_process"])
+        .env("REALM_TEST_WRITE", directory.0.join("test.realm"))
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(realm.changed().wait(limit)?);
+    assert!(process.wait().unwrap().success());
+    // It waits for a version that is newer than the one of the realm, so it returns until that is refreshed.
+    assert!(realm.changed().wait(Duration::MAX)? && realm.find("Person", 4)?.is_none());
+    assert!(realm.refresh()?);
+    assert_eq!(others.changes()[0].insertions, [0]);
+    assert!(!realm.changed().wait(Duration::ZERO)?);
+
+    // Another thread, and a future. The waker must be called for each of many versions.
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let config = directory.config();
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            let mut realm = config.open()?;
+            (10..60).try_for_each(|id| realm.write(|tx| tx.create_with_key("Person", id).map(|_| ())))
+        });
+        while realm.all("Person")?.len()? < 54 {
+            let mut changed = pin!(realm.changed());
+            while changed.as_mut().poll(&mut context)?.is_pending() {
+                std::thread::park_timeout(limit);
+            }
+            assert!(realm.refresh()?);
+        }
+        writer.join().unwrap()
+    })
 }

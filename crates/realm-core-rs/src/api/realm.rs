@@ -3,7 +3,9 @@
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
+use super::changed::{Changed, Signal};
 use super::error::{attempt, Error, Result};
 use super::object::{Object, ObjectKey, ObjectMut};
 use super::results::Results;
@@ -118,30 +120,39 @@ fn primary_key_of(table: &Table, class: &str) -> Result<i64> {
 }
 
 /// An open realm. It shows one version of the data, which only [`write`](Self::write) and [`refresh`](Self::refresh) change.
-pub struct Realm(View);
+pub struct Realm {
+    view: View,
+    signal: Arc<Signal>,
+}
 
 impl Deref for Realm {
     type Target = View;
 
     fn deref(&self) -> &View {
-        &self.0
+        &self.view
     }
 }
 
 impl Realm {
-    pub(super) fn new(realm: RealmRef) -> Self {
-        Realm(View::new(realm))
+    /// The signal must be the one of the scheduler of the realm.
+    pub(super) fn new(realm: RealmRef, signal: Arc<Signal>) -> Self {
+        Realm { view: View::new(realm), signal }
+    }
+
+    /// Waits until another thread or process has written a newer version than this one.
+    pub fn changed(&self) -> Changed<'_> {
+        Changed::new(&self.view.realm, &self.signal)
     }
 
     /// Goes to the newest version. True if there was a newer one.
     pub fn refresh(&mut self) -> Result<bool> {
-        attempt(|| self.0.realm.refresh())
+        attempt(|| self.view.realm.refresh())
     }
 
     /// This version of the realm, for all threads. It never changes.
     pub fn freeze(&self) -> Result<Frozen> {
         attempt(|| {
-            let realm = self.0.realm.freeze(); // Throws
+            let realm = self.view.realm.freeze(); // Throws
             realm.transaction(); // Throws. Nothing begins one in another thread then.
             Frozen(View::new(realm))
         })
@@ -157,7 +168,7 @@ impl Realm {
 
     /// Starts a transaction. It waits for one of another thread or process.
     pub fn begin(&mut self) -> Result<Transaction<'_>> {
-        attempt(|| self.0.realm.begin_transaction())?;
+        attempt(|| self.view.realm.begin_transaction())?;
         Ok(Transaction { realm: self })
     }
 }
@@ -202,14 +213,14 @@ impl DerefMut for Migration<'_> {
 impl Migration<'_> {
     /// Runs `body` with `realm`, which must be in a transaction that ends later.
     pub(super) fn run<T>(realm: RealmRef, body: impl FnOnce(&mut Migration) -> T) -> T {
-        let mut realm = Realm::new(realm);
+        let mut realm = Realm::new(realm, Arc::default());
         // Dropping the transaction would cancel it.
         body(&mut Migration(ManuallyDrop::new(Transaction { realm: &mut realm })))
     }
 
     /// Gives the values of the old property to a new one with the same type.
     pub fn rename_property(&mut self, class: &str, old: &str, new: &str) -> Result<()> {
-        attempt(|| self.0.realm.0.realm.rename_property_in_migration(class.as_bytes(), old.as_bytes(), new.as_bytes()))
+        attempt(|| self.0.realm.view.realm.rename_property_in_migration(class.as_bytes(), old.as_bytes(), new.as_bytes()))
     }
 }
 
@@ -222,13 +233,13 @@ impl Deref for Transaction<'_> {
     type Target = View;
 
     fn deref(&self) -> &View {
-        &self.realm.0
+        &self.realm.view
     }
 }
 
 impl Drop for Transaction<'_> {
     fn drop(&mut self) {
-        let realm = &self.realm.0.realm;
+        let realm = &self.realm.view.realm;
         // There is nobody to tell about an error. The transaction ends with the realm then.
         let _ = attempt(|| {
             if realm.is_in_transaction() {
@@ -241,7 +252,7 @@ impl Drop for Transaction<'_> {
 impl Transaction<'_> {
     /// Saves the changes in the file.
     pub fn commit(self) -> Result<()> {
-        attempt(|| self.realm.0.realm.commit_transaction())
+        attempt(|| self.realm.view.realm.commit_transaction())
     }
 
     /// Creates an object of a class without a primary key.
@@ -287,7 +298,7 @@ impl Transaction<'_> {
         let exists = self.get(key)?.is_some();
         if exists {
             attempt(|| {
-                let table = self.realm.0.realm.transaction().group().table_ref(key.class); // Throws
+                let table = self.realm.view.realm.transaction().group().table_ref(key.class); // Throws
                 remove_object(table.table(), key.key) // Throws
             })?;
         }

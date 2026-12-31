@@ -8108,7 +8108,11 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
 - `lib.rs` names the libraries that a program in Rust links: OpenSSL, and the C++ standard library for exceptions. The hybrid has them from
   CMake.
 - The feature `abort-on-panic` is on for the hybrid only. A panic in a program in Rust unwinds, and the transaction is rolled back.
-- The scheduler of such a realm only knows its thread. The realm changes when the program calls `refresh` or `write`.
+- The realm changes only when the program calls `refresh` or `write`. Its scheduler drops the function that it should run, and sets a signal.
+  `Realm::changed` waits for that, as a future or with `wait`, and then compares the versions, so an own write or an old signal wakes it but
+  does not end it. It takes no function from the program, because the core would call it while a mutex of the file is locked, and a
+  function that opens a realm would wait for ever.
+- `automatic_change_notifications` is on, although the realm does not change by itself. Without it, other processes do not hear of a write.
 - `crates/realm` is not in `default-members`, so `make hybrid` and `cargo test` do not build it. `cargo test --release -p realm` does.
 - A migration gets the old realm as a `View` and the new one as a `Migration`, which is a transaction that the function cannot end. After
   `rename_property`, the realm gets a changed copy of its schema, because the column key of the property is another one. The C API gives
@@ -8127,7 +8131,6 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
   reads it, and checks first what the value is now, because the core finds a wrong kind only at the first use. Such a value cannot be
   written or compared with. `set_list` and `insert_list` keep a list that is there, as in C++.
 - `any` is a word of the query language, so a query cannot name a property like that.
-- Not there yet: waiting for a change of another process.
 
 ## S2 in Rust
 
