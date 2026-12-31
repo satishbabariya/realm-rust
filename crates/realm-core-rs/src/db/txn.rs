@@ -4,6 +4,7 @@ use core::mem::ManuallyDrop;
 
 use super::options::durability;
 use super::*;
+use crate::file::sync_data;
 use crate::group::HistoryVersion;
 use crate::group_writer::committer::GroupCommitter;
 use crate::group_writer::GroupWriter;
@@ -300,6 +301,12 @@ pub unsafe fn db_low_level_commit(
             let new_top_ref;
             {
                 let _lock = this.controlmutex.lock(); // Throws
+                let is_own = this.own_version.swap(0, Ordering::SeqCst) == new_version - 1;
+                if durability == durability::FULL && !is_own {
+                    // The last writer may have ended between the change of the header and its sync. The version that the disk
+                    // still has as the current one must not be overwritten.
+                    sync_data(this.alloc.file()); // Throws
+                }
                 if let Some(top_ref) = has_file.then(|| top_ref_before_unfinished_commit(this)).flatten() {
                     // Throws
                     GroupCommitter::new(transaction, durability, this.write_monitor()).commit(top_ref); // Throws
@@ -324,6 +331,7 @@ pub unsafe fn db_low_level_commit(
                 info.commit_in_critical_phase.store(1, Ordering::SeqCst);
                 this.version_manager().add_version(new_top_ref as u64, new_file_size as u64, new_version); // Throws
                 info.commit_in_critical_phase.store(0, Ordering::SeqCst);
+                this.own_version.store(new_version, Ordering::SeqCst);
             }
             {
                 let _lock = this.controlmutex.lock(); // Throws

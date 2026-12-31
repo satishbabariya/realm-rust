@@ -620,6 +620,17 @@ pub fn file_sync(this: &File) {
     }
 }
 
+/// Writes to the disk what this and other processes have changed in the file, also through a mapping.
+pub(crate) fn sync_data(this: &File) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: this only passes numbers.
+    if unsafe { libc::fdatasync(this.fd.get()) } != 0 {
+        throw_system_error(errno(), b"fdatasync() failed");
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    file_sync(this); // Throws
+}
+
 /// `void barrier()`: `sync()` off Apple platforms.
 pub fn barrier(this: &File) {
     file_sync(this) // Throws
