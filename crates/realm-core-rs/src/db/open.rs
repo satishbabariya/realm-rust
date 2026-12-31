@@ -767,7 +767,7 @@ impl Db {
         file_try_remove(tmp_path)?;
         {
             let remove = OnDrop::new(|| {
-                file_try_remove(tmp_path).or_throw();
+                let _ = file_try_remove(tmp_path); // The error is the one from before.
             });
             {
                 let mut file = File::new();
@@ -775,7 +775,7 @@ impl Db {
                 let version = info.latest_version_number.get() + u64::from(bump_version_number);
                 // SAFETY: same contract.
                 let write_key = unsafe { write_key.cast::<[u8; 64]>().as_ref() };
-                transaction.group().write_file(&file, write_key, version, HistoryPart::All); // Throws
+                transaction.group().write_file(&file, write_key, version, HistoryPart::All)?;
                 if info.durability != durability::UNSAFE {
                     file_sync(&file)?;
                 }
@@ -786,22 +786,31 @@ impl Db {
             info.latest_version_number.set(info.latest_version_number.get() + 1);
         }
 
+        let old_key = alloc.file().encryption().map(|encryption| encryption.key());
+        let attach = |encryption_key: *const u8| {
+            let mut config =
+                Config { session_initiator: true, is_shared: true, no_create: true, encryption_key, ..Config::DEFAULT };
+            // SAFETY: the same contract for the key. Nothing is attached.
+            let top_ref = unsafe { alloc.attach_file(self.db_path.get(), &mut config, self.write_monitor()) }?;
+            // SAFETY: this is the only process that uses the file.
+            let converted = unsafe { alloc.convert_from_streaming_form(top_ref) };
+            // SAFETY: nothing uses the file yet.
+            converted.map(|()| top_ref).inspect_err(|_| unsafe { alloc.detach() })
+        };
         // SAFETY: this is the only process and the only transaction that uses the file, and this has the mutex
         // of the database.
-        let top_ref = unsafe {
+        unsafe {
             close_read_with_lock(&transaction); // Throws
             alloc.detach();
-            file_move(tmp_path, self.db_path.get())?;
-            let mut config = Config {
-                session_initiator: true,
-                is_shared: true,
-                no_create: true,
-                encryption_key: write_key,
-                ..Config::DEFAULT
-            };
-            let top_ref = alloc.attach_file(self.db_path.get(), &mut config, self.write_monitor())?;
-            alloc.convert_from_streaming_form(top_ref)?;
-            top_ref
+        }
+        // An error can come here while the disk still has a complete file: the old one or the new one. C++ leaves the database without
+        // a file then.
+        let (top_ref, error) = match file_move(tmp_path, self.db_path.get()) {
+            Err(error) => (attach(old_key.as_ref().map_or(null(), |key| key.as_ptr()))?, Some(error)),
+            Ok(()) => match attach(write_key) {
+                Err(error) => (attach(write_key)?, Some(error)),
+                Ok(top_ref) => (top_ref, None),
+            },
         };
         let version = info.latest_version_number.get();
         alloc.init_mapping_management(version);
@@ -809,6 +818,9 @@ impl Db {
         // SAFETY: this is the top ref of the attached file.
         let size = unsafe { self.file_size_at(top_ref) };
         self.version_manager().init_versioning(top_ref as u64, size as u64, version); // Throws
+        if let Some(error) = error {
+            return Err(error);
+        }
         if self.logger().is_some() {
             let time = start.microseconds_until(Instant::now());
             let args = [Printable::uint(size_before as u64), Printable::uint(size as u64), time];
@@ -838,7 +850,7 @@ pub unsafe fn db_write_copy(
     let version = this.info().latest_version_number.get();
     // SAFETY: same contract.
     let key = unsafe { output_encryption_key.cast::<[u8; 64]>().as_ref() };
-    transaction.group().write_file(&file, key, version, HistoryPart::WithoutFileId); // Throws
+    transaction.group().write_file(&file, key, version, HistoryPart::WithoutFileId)?;
     if this.logger().is_some() {
         let args = [Printable::bytes(path), start.microseconds_until(Instant::now())];
         this.log(LEVEL_INFO, c"DB written to '%1' in %2 us", &args); // Throws
@@ -1049,7 +1061,7 @@ pub fn db_upgrade_file_format(
     group.set_file_format_version(target_file_format_version);
     this.file_format_version.set(target_file_format_version);
     if is_dirty {
-        commit(&transaction); // Throws
+        commit(&transaction)?;
     }
     Ok(())
 }

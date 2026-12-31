@@ -432,23 +432,23 @@ impl Realm {
 
     // --- Freezing, compaction and closing ---
 
-    pub(crate) fn freeze(&self) -> RealmRef {
+    pub(crate) fn freeze(&self) -> Result<RealmRef, Error> {
         self.transaction(); // Throws. Freezing requires a read transaction
-        self.coordinator().freeze_realm(self).or_throw()
+        self.coordinator().freeze_realm(self)
     }
 
     /// `compact()`: false if other realms prevent it.
-    pub(crate) fn compact(&self) -> bool {
+    pub(crate) fn compact(&self) -> Result<bool, Error> {
         self.verify_thread(); // Throws
         self.verify_open(); // Throws
         if matches!(self.mode(), MODE_IMMUTABLE | MODE_READ_ONLY) {
-            throw_wrong_transaction_state(b"Can't compact a read-only Realm");
+            return Err(crate::db::wrong_transaction_state(b"Can't compact a read-only Realm"));
         }
         if self.is_in_transaction() {
-            throw_wrong_transaction_state(b"Can't compact a Realm within a write transaction");
+            return Err(crate::db::wrong_transaction_state(b"Can't compact a Realm within a write transaction"));
         }
         self.transaction.set(None);
-        self.coordinator().db().compact().or_throw()
+        self.coordinator().db().compact()
     }
 
     pub(crate) fn close(&self) {

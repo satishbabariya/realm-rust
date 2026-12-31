@@ -33,6 +33,7 @@ use core::slice;
 use crate::abi::layout as L;
 use crate::alloc::AllocRef;
 pub(crate) use crate::format::HEADER_SIZE;
+use crate::error::Error;
 use crate::format::{self, with_width, Elements, Header};
 pub(crate) use crate::node::{ArrayParent, Place};
 use crate::node::{new_node, type_flags, Node};
@@ -127,12 +128,17 @@ pub(crate) unsafe fn destroy_deep_ref(r#ref: NodeRef, alloc: AllocRef) {
 
 /// `static ref_type Array::write(ref_type, Allocator&, ArrayWriterBase&, bool)`: writes the node and those below it.
 /// Returns the ref that it has then, which is the same if `only_if_modified` is set and it is in the file already.
-pub(crate) fn write_ref(r#ref: NodeRef, alloc: AllocRef, out: &dyn ArrayWriter, only_if_modified: bool) -> usize {
+pub(crate) fn write_ref(
+    r#ref: NodeRef,
+    alloc: AllocRef,
+    out: &dyn ArrayWriter,
+    only_if_modified: bool,
+) -> Result<usize, Error> {
     if only_if_modified && alloc.is_read_only(r#ref.get()) {
-        return r#ref.get();
+        return Ok(r#ref.get());
     }
     // SAFETY: writing changes no node.
-    unsafe { NodeView::new(r#ref, alloc) }.write(out, only_if_modified) // Throws
+    unsafe { NodeView::new(r#ref, alloc) }.write(out, only_if_modified)
 }
 
 /// A node that nothing changes during `'a`.
@@ -197,24 +203,27 @@ impl<'a> NodeView<'a> {
     }
 
     /// Writes the node, and first those below it. Returns the ref that it has then.
-    fn write(self, out: &dyn ArrayWriter, only_if_modified: bool) -> usize {
+    fn write(self, out: &dyn ArrayWriter, only_if_modified: bool) -> Result<usize, Error> {
         if !self.header.has_refs() {
-            return out.write_array(self.bytes()); // Throws
+            return out.write_array(self.bytes());
         }
         // A copy with the new refs.
         let mut copy = Array::new(AllocRef::heap());
         let is_inner = self.header.is_inner_bptree_node();
         let r#type = if is_inner { L::NodeHeader_type_InnerBptreeNode } else { L::NodeHeader_type_HasRefs };
         copy.create(r#type, self.header.context_flag(), 0, 0); // Throws
-        for value in self.elements().iter() {
-            copy.push(match as_ref(value) {
-                Some(r#ref) => write_ref(r#ref, self.alloc, out, only_if_modified) as i64, // Throws
-                None => value,
-            }); // Throws
-        }
-        let r#ref = out.write_array(copy.view().bytes()); // Throws
+        let mut write_all = || {
+            for value in self.elements().iter() {
+                copy.push(match as_ref(value) {
+                    Some(r#ref) => write_ref(r#ref, self.alloc, out, only_if_modified)? as i64,
+                    None => value,
+                }); // Throws
+            }
+            out.write_array(copy.view().bytes())
+        };
+        let written = write_all();
         copy.destroy();
-        r#ref
+        written
     }
 
     /// `_mem_usage(mem)`: the size of the node and of those below it.
@@ -906,16 +915,16 @@ impl ArrayCell {
 
     /// `write(out, deep = true, only_if_modified)`: writes the node and those below it. Returns the ref that it has
     /// then.
-    pub(crate) fn write(&self, out: &dyn ArrayWriter, only_if_modified: bool) -> usize {
+    pub(crate) fn write(&self, out: &dyn ArrayWriter, only_if_modified: bool) -> Result<usize, Error> {
         if only_if_modified && self.is_read_only() {
-            return self.node_ref();
+            return Ok(self.node_ref());
         }
-        self.array().view().write(out, only_if_modified) // Throws
+        self.array().view().write(out, only_if_modified)
     }
 
     /// `write(out, deep = false)`: writes just this node, also if it is in the file already.
-    pub(crate) fn write_shallow(&self, out: &dyn ArrayWriter) -> usize {
-        self.with_bytes(|bytes| out.write_array(bytes)) // Throws
+    pub(crate) fn write_shallow(&self, out: &dyn ArrayWriter) -> Result<usize, Error> {
+        self.with_bytes(|bytes| out.write_array(bytes))
     }
 
     /// `copy_on_write(min_size)`: if the node is in the file, attaches the array to a copy with room

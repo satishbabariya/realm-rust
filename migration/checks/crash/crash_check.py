@@ -7,6 +7,7 @@ See the comment of `crash-check` in the Makefile. What fails stays in <directory
 from __future__ import annotations
 
 import argparse
+import errno
 import mmap
 import os
 import random
@@ -55,6 +56,76 @@ def text(data: bytes) -> str:
     return data.decode(errors="replace")
 
 
+def error_of(call: str, name: str) -> str:
+    """How `powercut_probe` prints the error of a commit in which this call to the system gave the error with this name."""
+    number = getattr(errno, name)
+    cause = os.strerror(number)
+    if call == "msync":
+        return f'error 1000/4 "msync() failed: {cause}"'
+    if call == "fsync":
+        return f'error 1999/36 "fsync() failed: {cause} ({number})"'
+    function = {"pwrite": "write", "fallocate": "posix_fallocate"}.get(call, call)
+    if name in ("ENOSPC", "EDQUOT"):
+        return f'error 1004/4 "{function}() failed: {cause}"'
+    return f'error 1999/36 "{function}() failed: {cause}: {cause} ({number})"'
+
+
+def only_fails_better(oracle: bytes, hybrid: bytes) -> bool:
+    """Whether the stacks differ only in the two ways that are meant to differ after a call to the system has failed.
+
+    - C++ ends the process, and the port does not. If the commit gives an error, it must be that of the call. The one call that a
+      commit may ignore is an `msync`: the one of the destructor in C++, when everything is on the disk already.
+    - C++ says that an encrypted commit is on the disk although its `fsync` failed, and the port gives that error.
+
+    `powercut_probe` checks in both stacks that the file has the old content or the new one.
+    """
+    old, new = ([part.split("\n") for part in text(output).split("\nfailure ")] for output in (oracle, hybrid))
+    if len(old) != len(new):
+        return False
+    for ours, theirs in zip(new, old):
+        if ours == theirs:
+            continue
+        if ours[0] != theirs[0] or len(ours) < 2 or len(theirs) != 2 + (theirs[-1] == ""):
+            return False
+        (call, was), end = (ours[1], theirs[1]), [line for line in ours if line][-1]
+        if not re.search(r" close 1 has the (old|new) content$", end) or "signal" in "".join(ours):
+            return False
+        given = re.search(r"gives (\w+):", ours[0])
+        failing = re.match(r"(  the call fails now:.* (\w+)( \d+\+\d+)? FAILS) ", call)
+        if not given or not failing:
+            return False
+        has_error = call == f"{failing[1]} commit 0 {error_of(failing[2], given[1])} writable 1 rollback 1"
+        if re.fullmatch(r"  the call fails now: signal 6 has the (old|new) content", was):
+            is_done = failing[2] == "msync" and call == f"{failing[1]} commit 1 close 1 has the new content"
+            if not has_error and not is_done:
+                return False
+        # The calls until the one that fails are the same.
+        elif failing[2] != "fsync" or not has_error or was != f"{failing[1]} commit 1 close 1 has the new content":
+            return False
+    return True
+
+
+def test_only_fails_better() -> None:
+    """It must not accept anything else."""
+    start = "failure 0: call 2 gives EIO:\n  the call fails now: pwrite 0+64"
+    done = " commit 1 close 1 has the new content"
+    after = " writable 1 rollback 1\n  after it, commit 1: close 1 has the new content"
+    ended = "failure 0: call 2 gives EIO:\n  the call fails now: signal 6 has the old content"
+
+    def accepts(oracle: str, hybrid: str) -> bool:
+        return only_fails_better(oracle.encode(), hybrid.encode())
+
+    write, sync = (f" FAILS commit 0 {error_of(call, 'EIO')}" for call in ("pwrite", "fsync"))
+    assert accepts(ended, start + write + after)
+    assert accepts(start + " fsync FAILS" + done, start + " fsync" + sync + after)
+    assert not accepts(ended, start + sync + after), "the error of another call"
+    assert not accepts(ended, start + write.replace("1999/36", "1000/4") + after), "another code"
+    assert not accepts(ended, start + f" FAILS commit 0 {error_of('pwrite', 'ENOSPC')}" + after), "another cause"
+    assert not accepts(ended, start + " FAILS" + done), "no error"
+    assert not accepts(ended, start + write + after.replace("new", "WRONG")), "another content"
+    assert not accepts(start + " fsync FAILS" + done, start + " fsync pwrite 0+64" + write + after), "another call"
+
+
 class PowerCut:
     """`powercut_probe` prints the same in both stacks, and each stack reads what a crash of the other left."""
 
@@ -83,7 +154,7 @@ class PowerCut:
             outputs[stack] = done.stdout.replace(f"/{stack}/".encode(), b"/")
             if found := re.search(rb"(\d+) files after a crash", done.stderr):
                 files += int(found[1])
-        if len(set(outputs.values())) != 1:
+        if len(set(outputs.values())) != 1 and not (mode == "fail" and only_fails_better(outputs["oracle"], outputs["hybrid"])):
             raise Failed(f"{name}: the stacks do something else, see {top}/*.txt")
         for path in sorted(top.glob("*/*.kept?")):
             if not encrypted:
@@ -208,6 +279,7 @@ def main() -> int:
     args.directory = args.directory.resolve()
     seeds = range(args.first_seed, args.first_seed + args.seeds)
     print("crash-check:")
+    test_only_fails_better()
     power_cut, crowd = PowerCut(args), Crowd(args)
     failed = 0
 
@@ -223,6 +295,8 @@ def main() -> int:
     runs = [(mode, seed, args.operations // (1 if mode == "run" else 2), encrypted)
             for seed in seeds for mode in ("run", "fail", "retry") for encrypted in (False, True)]
     runs += [("create", 1, 0, encrypted) for encrypted in (False, True)]
+    # In failure 36 of this one, the version that failed is only in part in what the process has mapped of the file.
+    runs.append(("fail", 4, 37, True))
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         files = sum(int(result or 0) for result in pool.map(lambda run: report(power_cut, *run), runs))
     if not failed:

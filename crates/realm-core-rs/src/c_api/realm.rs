@@ -255,7 +255,7 @@ pub(crate) extern "C-unwind" fn realm_convert_with_config(
     merge_with_existing: bool,
 ) -> bool {
     wrap_err(|| {
-        realm.realm().clone().convert(&config.config, merge_with_existing); // Throws
+        realm.realm().clone().convert(&config.config, merge_with_existing).or_throw(); // Throws
         true
     })
 }
@@ -287,7 +287,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_convert_with_path(
             // SAFETY: same contract.
             config.encryption_key = unsafe { core::slice::from_raw_parts(encryption_key.data, encryption_key.size) }.to_vec();
         }
-        realm.realm().clone().convert(&config, merge_with_existing); // Throws
+        realm.realm().clone().convert(&config, merge_with_existing).or_throw(); // Throws
         true
     })
 }
@@ -367,10 +367,17 @@ realm_call! {
     realm_begin_read => transaction;
     /// `bool realm_begin_write(realm_t*)`
     realm_begin_write => begin_transaction;
-    /// `bool realm_commit(realm_t*)`
-    realm_commit => commit_transaction;
     /// `bool realm_rollback(realm_t*)`
     realm_rollback => cancel_transaction;
+}
+
+/// `bool realm_commit(realm_t*)`
+#[no_mangle]
+pub(crate) extern "C-unwind" fn realm_commit(realm: &RealmHandle) -> bool {
+    wrap_err(|| {
+        realm.realm().clone().commit_transaction().or_throw(); // Throws
+        true
+    })
 }
 
 /// `bool realm_async_begin_write(realm_t*, realm_async_begin_write_func_t, realm_userdata_t, realm_free_userdata_func_t, bool notify_only, unsigned* transaction_id)`
@@ -435,14 +442,14 @@ pub(crate) extern "C-unwind" fn realm_refresh(realm: &RealmHandle, did_refresh: 
 /// `realm_t* realm_freeze(const realm_t*)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_freeze(live_realm: &RealmHandle) -> Option<Box<RealmHandle>> {
-    wrap_err(|| Some(Handle::new(live_realm.realm().freeze()))) // Throws
+    wrap_err(|| Some(Handle::new(live_realm.realm().freeze().or_throw()))) // Throws
 }
 
 /// `bool realm_compact(realm_t*, bool* did_compact)`
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_compact(realm: &RealmHandle, did_compact: Option<&mut MaybeUninit<bool>>) -> bool {
     wrap_err(|| {
-        put(did_compact, realm.realm().clone().compact()); // Throws
+        put(did_compact, realm.realm().clone().compact().or_throw()); // Throws
         true
     })
 }

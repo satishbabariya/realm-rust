@@ -314,7 +314,7 @@ impl Realm {
         self.coordinator().clear_schema_cache(version);
 
         if !in_transaction {
-            self.coordinator().commit_write(self, true); // Throws
+            self.coordinator().commit_write(self, true)?;
             self.cache_new_schema(); // Throws
         }
 

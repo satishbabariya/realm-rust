@@ -38,7 +38,8 @@ use crate::error_codes::code;
 use crate::file_mapper::round_up_to_page_size;
 use crate::output_stream::{ArrayWriter, DUMMY_CHECKSUM};
 use crate::rb_tree::{Cursor, RbTree};
-use crate::throw::Class;
+use crate::error::Error;
+use crate::throw::{error_format, Class};
 use crate::top_ref_map::TopRefMap;
 use crate::transaction::Transaction;
 use crate::types::Printable;
@@ -389,12 +390,17 @@ impl<'a> GroupWriter<'a> {
         self.evacuation_progress.move_from(progress);
     }
 
+    /// The end of `~GroupWriter()`, after a commit without an error.
+    pub(crate) fn finish(&self) {
+        self.with_windows(|windows| windows.finish())
+    }
+
     /// `sync_according_to_durability()`
-    pub(crate) fn sync_according_to_durability(&self) {
+    pub(crate) fn sync_according_to_durability(&self) -> Result<(), Error> {
         match self.durability {
-            durability::FULL | durability::UNSAFE => self.with_windows(|windows| windows.sync_all_mappings()), // Throws
-            durability::MEM_ONLY => self.with_windows(|windows| windows.flush_all_mappings()), // Throws
-            _ => {}
+            durability::FULL | durability::UNSAFE => self.with_windows(|windows| windows.sync_all_mappings()),
+            durability::MEM_ONLY => self.with_windows(|windows| windows.flush_all_mappings()),
+            _ => Ok(()),
         }
     }
 
@@ -704,9 +710,9 @@ impl GroupWriter<'_> {
     // --- The search for free space -------------------------------------------------------
 
     /// `get_free_space(size)`: takes free space, and makes the file larger if there is not enough.
-    fn get_free_space(&self, size: usize) -> usize {
+    fn get_free_space(&self, size: usize) -> Result<usize, Error> {
         self.with_chunks(|chunks| {
-            self.reserve_free_space(chunks, size); // Throws
+            self.reserve_free_space(chunks, size)?;
             let Chunk { size: chunk_size, position } = chunks.chunk();
             check_aligned(position, c"Assertion failed: !(chunk_pos & 7)", 1157, c"(chunk_pos)");
             check_aligned(chunk_size, c"Assertion failed: !(chunk_size & 7)", 1158, c"(chunk_size)");
@@ -715,7 +721,7 @@ impl GroupWriter<'_> {
             if rest > 0 {
                 chunks.add_chunk(rest, position.wrapping_add(size)); // Throws
             }
-            position
+            Ok(position)
         })
     }
 
@@ -762,7 +768,7 @@ impl GroupWriter<'_> {
     }
 
     /// `reserve_free_space(size)`: goes to a chunk of at least this size.
-    fn reserve_free_space(&self, chunks: &mut ChunkCursor<'_>, size: usize) {
+    fn reserve_free_space(&self, chunks: &mut ChunkCursor<'_>, size: usize) -> Result<(), Error> {
         // Throws
         let mut found = self.search_in_chunks(chunks, size);
         while !found {
@@ -773,33 +779,34 @@ impl GroupWriter<'_> {
                 self.give_up_evacuation(); // Throws
                 found = self.search_in_chunks(chunks, size); // Throws
             } else {
-                self.extend_free_space(chunks, size); // Throws
+                self.extend_free_space(chunks, size)?;
                 found = self.search_in_chunk(chunks, size); // Throws
             }
         }
+        Ok(())
     }
 
     /// `extend_free_space(requested_size)`: makes the file larger, and goes to the new chunk.
-    fn extend_free_space(&self, chunks: &mut ChunkCursor<'_>, requested_size: usize) {
+    fn extend_free_space(&self, chunks: &mut ChunkCursor<'_>, requested_size: usize) -> Result<(), Error> {
         const GROWTH_BOUNDARY: usize = 1024 * 1024;
         let top = self.top();
         let old_size = (top.get(FILE_SIZE_NDX) / 2) as usize;
         let growth = if old_size < GROWTH_BOUNDARY { old_size } else { GROWTH_BOUNDARY };
         let wanted_size = old_size.wrapping_add(growth).max(old_size.wrapping_add(requested_size));
         if wanted_size > usize::MAX / 4 * 3 {
-            crate::throw::throw_format(
+            return Err(error_format(
                 Class::MaximumFileSizeExceeded,
                 code::MaximumFileSizeExceeded,
                 c"GroupWriter cannot extend free space: %1 + %2",
                 &[Printable::uint(old_size as u64), Printable::uint(requested_size as u64)],
-            )
+            ));
         }
         // The size must be that of whole pages, but must not cross the end of a section.
         let section_size = 1usize << L::Allocator_section_shift;
         let section_end = wanted_size.next_multiple_of(section_size);
         let new_size = round_up_to_page_size(wanted_size).min(section_end);
         check_aligned(new_size, c"Assertion failed: !(new_file_size & 7)", 1311, c"(new_file_size)");
-        self.alloc.resize_file(new_size); // Throws
+        self.alloc.resize_file(new_size)?;
 
         let chunk_size = new_size.wrapping_sub(old_size);
         check_aligned(chunk_size, c"Assertion failed: !(chunk_size & 7)", 1326, c"(chunk_size)");
@@ -807,6 +814,7 @@ impl GroupWriter<'_> {
         chunks.add_chunk(chunk_size, old_size); // Throws
         self.logical_size.set(new_size);
         top.set_tagged(FILE_SIZE_NDX, new_size as u64); // Throws
+        Ok(())
     }
 }
 
@@ -823,22 +831,22 @@ struct Layout {
 
 impl GroupWriter<'_> {
     /// `write_group()`: writes all changes to free space. Returns the ref of the new top array.
-    pub(crate) fn write_group(&self) -> usize {
+    pub(crate) fn write_group(&self) -> Result<usize, Error> {
         self.read_in_freelist(); // Throws
 
         let alloc = self.alloc;
         let group = self.group.group();
         let top = group.top();
-        let names_ref = group.table_names().write(self, true); // Throws
-        let tables_ref = group.tables().write(self, true); // Throws
+        let names_ref = group.table_names().write(self, true)?;
+        let tables_ref = group.tables().write(self, true)?;
         top.set(L::Group_s_table_name_ndx, names_ref as i64); // Throws
         top.set(L::Group_s_table_refs_ndx, tables_ref as i64); // Throws
         if let Some(history_ref) = crate::group::Group::history_ref_in(top) {
-            let history_ref = write_ref(history_ref, top.allocator(), self, true); // Throws
+            let history_ref = write_ref(history_ref, top.allocator(), self, true)?;
             top.set(HISTORY_NDX, history_ref as i64); // Throws
         }
         if top.len() > EVACUATION_NDX {
-            self.write_evacuation_state(); // Throws
+            self.write_evacuation_state()?;
         }
 
         if self.any_new_unreachables.get() {
@@ -854,9 +862,9 @@ impl GroupWriter<'_> {
         let max_top_size = L::Array_header_size + top.len() * 8;
         let max_space_needed = max_top_size + self.size_per_free_list_entry().wrapping_mul(max_free_list_size);
         let reserved = self.with_chunks(|chunks| {
-            self.reserve_free_space(chunks, max_space_needed + 8); // Throws
-            chunks.chunk()
-        });
+            self.reserve_free_space(chunks, max_space_needed + 8)?;
+            Ok(chunks.chunk())
+        })?;
         self.finish_evacuation_if_possible(); // Throws
 
         // From here on, the top array must not change its size.
@@ -885,16 +893,16 @@ impl GroupWriter<'_> {
             versions: versions_ref,
             top: top_ref,
             end,
-        }); // Throws
-        top_ref
+        })?;
+        Ok(top_ref)
     }
 
     /// Writes how far the move of data is, or removes that if there is none.
-    fn write_evacuation_state(&self) {
+    fn write_evacuation_state(&self) -> Result<(), Error> {
         let top = self.top();
         if self.evacuation_limit.get() == 0 && self.backoff.get() == 0 {
             self.clear_evacuation_state(); // Throws
-            return;
+            return Ok(());
         }
         let state = self.new_array();
         state.init_from_ref(top.child_at(EVACUATION_NDX));
@@ -906,8 +914,9 @@ impl GroupWriter<'_> {
         }
         state.set(1, self.backoff.get()); // Throws
         self.evacuation_progress.iter().for_each(|ndx| state.push(ndx as i64)); // Throws
-        let state_ref = if state.is_read_only() { state.node_ref() } else { state.write_shallow(self) }; // Throws
+        let state_ref = if state.is_read_only() { state.node_ref() } else { state.write_shallow(self)? };
         top.set(EVACUATION_NDX, state_ref as i64); // Throws
+        Ok(())
     }
 
     /// Frees the array with the state of the evacuation, if there is one.
@@ -978,7 +987,7 @@ impl GroupWriter<'_> {
     }
 
     /// Writes the lists of free space and the top array.
-    fn write_last_nodes(&self, layout: &Layout) {
+    fn write_last_nodes(&self, layout: &Layout) -> Result<(), Error> {
         let (positions, lengths, versions) = (&self.free_positions, &self.free_lengths, &self.free_versions);
         let top = self.top();
         if self.alloc.is_in_memory() {
@@ -993,13 +1002,13 @@ impl GroupWriter<'_> {
                 // SAFETY: the space is reserved for this.
                 unsafe { Self::write_node_of(array, self.alloc.translate_memory_pos(r#ref)) }
             }
-            return;
+            return Ok(());
         }
         let start = layout.positions;
         let used = layout.end - start;
         self.with_windows(|windows| {
-            let window = windows.window(start, used); // Throws
-            window.read_barrier(window.translate(start), used); // Throws
+            let window = windows.window(start, used)?;
+            window.read_barrier(window.translate(start), used)?;
             // SAFETY: the window has all of the space, which is reserved for this.
             unsafe {
                 Self::write_node_of(positions, window.translate(layout.positions));
@@ -1040,15 +1049,16 @@ impl GroupWriter<'_> {
             // SAFETY: as before.
             unsafe { Self::write_node_of(top, window.translate(layout.top)) };
             window.write_barrier(window.translate(start), used);
+            Ok(())
         })
     }
 }
 
 impl ArrayWriter for GroupWriter<'_> {
     /// Writes a node to free space, in the file or (as `InMemoryWriter` does in C++) in memory.
-    fn write_array(&self, node: &[u8]) -> usize {
+    fn write_array(&self, node: &[u8]) -> Result<usize, Error> {
         let size = node.len();
-        let position = self.get_free_space(size); // Throws
+        let position = self.get_free_space(size)?;
         if self.alloc.is_in_memory() {
             let dest = self.alloc.translate_memory_pos(position);
             check(
@@ -1058,17 +1068,17 @@ impl ArrayWriter for GroupWriter<'_> {
             );
             // SAFETY: the file has free space there.
             unsafe { write_node(dest, node) };
-            return position;
+            return Ok(position);
         }
         self.with_windows(|windows| {
-            let window = windows.window(position, size); // Throws
+            let window = windows.window(position, size)?;
             let dest = window.translate(position);
             check(dest.addr() & 7 == 0, c"Assertion failed: is_aligned(dest_addr)", 1355);
-            window.read_barrier(dest, size); // Throws
+            window.read_barrier(dest, size)?;
             // SAFETY: the window has the space, which is free.
             unsafe { write_node(dest, node) };
             window.write_barrier(dest, size);
-        });
-        position
+            Ok(position)
+        })
     }
 }

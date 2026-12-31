@@ -307,7 +307,7 @@ impl Realm {
         // do in-buffer-cache commit_transaction();
         let handle = self.queues.new_handle();
         self.queues.commits.borrow_mut().push(AsyncCommit { when_completed: Some(when_completed), handle });
-        if let Err(error) = attempt(|| self.coordinator().commit_write(self, false)) {
+        if let Err(error) = attempt(|| self.coordinator().commit_write(self, false)).and_then(|result| result) {
             // If the exception happened before the commit, we need to roll back the
             // transaction and remove the completion handler from the queue
             if self.is_in_transaction() {
@@ -375,13 +375,13 @@ impl Realm {
         drop(sending_notifications);
     }
 
-    pub(crate) fn commit_transaction(&self) {
+    pub(crate) fn commit_transaction(&self) -> Result<(), Error> {
         self.check_can_create_write_transaction(); // Throws
         if !self.is_in_transaction() {
             throw_wrong_transaction_state(b"Can't commit a non-existing write transaction");
         }
 
-        self.coordinator().commit_write(self, true); // Throws
+        self.coordinator().commit_write(self, true)?;
         self.cache_new_schema(); // Throws
 
         // Realm might have been closed
@@ -391,6 +391,7 @@ impl Realm {
             // If we have pending async writes we need to rerequest the write mutex
             self.check_pending_write_requests(); // Throws
         }
+        Ok(())
     }
 
     pub(crate) fn cancel_transaction(&self) {
@@ -494,24 +495,23 @@ impl Realm {
     // --- Copies ---
 
     /// `convert(config, merge_into_existing)`: copies the data to the file of `config`.
-    pub(crate) fn convert(&self, config: &RealmConfig, merge_into_existing: bool) {
+    pub(crate) fn convert(&self, config: &RealmConfig, merge_into_existing: bool) -> Result<(), Error> {
         self.verify_thread(); // Throws
         self.verify_open(); // Throws
 
-        if merge_into_existing && file_exists(&config.path).or_throw() {
-            let destination = Realm::open(config.clone()).or_throw();
+        if merge_into_existing && file_exists(&config.path)? {
+            let destination = Realm::open(config.clone())?;
             destination.begin_transaction(); // Throws
             copy_to(self.transaction().group(), &destination.transaction()); // Throws
-            destination.commit_transaction(); // Throws
-            return;
+            return destination.commit_transaction();
         }
 
-        let key = config.encryption_key().or_throw();
+        let key = config.encryption_key()?;
         let transaction = self.transaction(); // Throws
         if config.force_sync_history {
-            self.coordinator().db().write_copy(&config.path, key).or_throw();
+            self.coordinator().db().write_copy(&config.path, key)
         } else {
-            transaction.group().write_path(&config.path, key, 0, true); // Throws
+            transaction.group().write_path(&config.path, key, 0, true)
         }
     }
 }
