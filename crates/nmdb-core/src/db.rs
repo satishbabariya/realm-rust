@@ -422,7 +422,7 @@ pub fn db_delete_files(base_path: &[u8], did_delete: Option<&mut bool>, delete_l
 pub(crate) fn call_with_lock(realm_path: &[u8], callback: impl FnOnce(&[u8]) -> Result<(), Error>) -> Result<bool, Error> {
     let mut lockfile = File::new();
     lockfile.open(&CoreFile::Lock.path(realm_path), Access::ReadWrite, Create::Auto)?;
-    let is_locked = rw_lock(&lockfile, 1, 1)?;
+    let is_locked = rw_lock(&lockfile, true, true)?;
     if is_locked {
         callback(realm_path)?;
     }

@@ -38,7 +38,7 @@ impl MapEntry {
 impl Drop for MapEntry {
     fn drop(&mut self) {
         // C++ destroys the last member first.
-        self.xover.unmap().or_throw();
+        self.xover.unmap();
     }
 }
 
@@ -182,10 +182,10 @@ impl SlabAlloc {
         if size < SECTION_SIZE {
             let monitor = self.write_monitor();
             let (access, offset) = (Access::ReadOnly, start as i64);
-            let reserved = mapbase_try_reserve(mapping, self.file(), access, SECTION_SIZE, offset, monitor.as_ref())?;
+            let reserved = mapbase_try_reserve(mapping, self.file(), access, SECTION_SIZE, offset, monitor.as_ref());
             if reserved {
                 // The mapping can grow with the file.
-                if !mapping.try_extend_to(size)? {
+                if !mapping.try_extend_to(size) {
                     return Err(bad_alloc());
                 }
                 return Ok(entry);
@@ -209,7 +209,7 @@ impl SlabAlloc {
             let mut mappings = self.mappings.take();
             let last = &mut mappings.as_mut_slice()[num_kept - 1].primary;
             let (_, size) = sections(num_kept - 1, new_size).next().expect("the file has this section");
-            if !last.try_extend_to(size)? {
+            if !last.try_extend_to(size) {
                 replace_last = true;
                 num_kept -= 1;
             }

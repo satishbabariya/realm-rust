@@ -168,7 +168,7 @@ impl Group {
     ) -> Result<(), Error> {
         /// The largest buffer: 1/256 of the data, at most this.
         const MAX_BUFFER_SIZE: usize = 64 * 1024 * 1024;
-        set_encryption_key(file, key)?;
+        set_encryption_key(file, key);
         let min_size = (self.used_space() >> 8).min(MAX_BUFFER_SIZE);
         let mut buffer_size = page_size();
         while buffer_size < min_size {

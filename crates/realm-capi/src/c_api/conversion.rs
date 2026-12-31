@@ -11,8 +11,18 @@ use crate::parser::driver::QueryArg;
 use crate::table::aggregates::{mixed_decimal, mixed_double, mixed_float};
 use crate::terminate::terminate;
 use crate::throw::{throw_foreign, Class};
-use crate::types::{bytes_at, data_type, Mixed, ObjLink, Timestamp};
+use crate::types::{data_type, Mixed, ObjLink, Timestamp};
 use crate::uuid::Uuid;
+
+/// The bytes of a `realm::StringData` or `realm::BinaryData`, or `None` for null, whose address is null.
+///
+/// # Safety
+/// `data` must be null or readable for `size` bytes, which must not change during `'a`.
+#[inline]
+pub(super) unsafe fn bytes_at<'a>(data: *const u8, size: usize) -> Option<&'a [u8]> {
+    // SAFETY: the pointer is not null; the rest is the same contract.
+    (!data.is_null()).then(|| unsafe { core::slice::from_raw_parts(data, size) })
+}
 
 /// `realm_string_t` or `realm_binary_t`
 #[repr(C)]

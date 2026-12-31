@@ -11,6 +11,8 @@ pub mod scheduler;
 pub mod collection;
 pub mod set;
 pub mod list;
+mod shared_ptr;
+mod vtable;
 mod handle;
 pub mod handles;
 pub mod dictionary;

@@ -1,11 +1,6 @@
 // The modules of the engine. `lib.rs` includes this file, and so does the crate `realm-capi`: it compiles the engine once more
 // as a part of itself, so that the C API can use what is private here.
 
-// What a program in Rust has to link. The hybrid has it from CMake.
-#[cfg_attr(target_vendor = "apple", link(name = "c++"))]
-#[cfg_attr(not(target_vendor = "apple"), link(name = "stdc++"), link(name = "crypto"))]
-unsafe extern "C" {}
-
 #[cfg(not(test))]
 mod cxx;
 #[cfg(not(test))]
@@ -163,8 +158,6 @@ mod json;
 #[cfg(not(test))]
 mod path_element;
 mod rb_tree;
-#[cfg(not(test))]
-mod shared_ptr;
 #[cfg(not(test))]
 #[cfg(not(test))]
 pub(crate) mod file;
