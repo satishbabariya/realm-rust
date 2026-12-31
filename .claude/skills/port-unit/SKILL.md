@@ -37,7 +37,7 @@ to port it yet — say so and park it.
 
 ### 2. Write the Rust
 
-In `crates/realm-core-rs/src/`. The surface is `#[no_mangle] pub extern "C"` with
+In `crates/nmdb-core/src/`. The surface is `#[no_mangle] pub extern "C"` with
 symbol names matching the C++ mangled symbols the hybrid link needs to satisfy.
 
 Idiomatic Rust is welcome *behind* the boundary. It is not welcome in anything that

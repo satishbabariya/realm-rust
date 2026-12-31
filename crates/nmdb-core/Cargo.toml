@@ -1,5 +1,5 @@
 [package]
-name = "realm-core-rs"
+name = "nmdb-core"
 version = "0.0.0"
 edition = "2021"
 license = "Apache-2.0"
@@ -11,7 +11,7 @@ description = "Rust replacements for realm-core translation units, linked into t
 # have these definitions win. crate-type must stay staticlib: rlib alone produces
 # no linkable archive for a C++ consumer. The rlib is for the crate `nmdb`.
 crate-type = ["staticlib", "rlib"]
-name = "realm_core_rs"
+name = "nmdb_core"
 # The examples are in the crate `nmdb`.
 doctest = false
 

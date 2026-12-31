@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate crates/realm-core-rs/src/parser/bison_tables.rs from the oracle's
+"""Generate crates/nmdb-core/src/parser/bison_tables.rs from the oracle's
 bison output (upstream/src/realm/parser/generated/query_bison.cpp and .hpp):
 the LALR tables, and the names of the tokens as error messages show them.
 

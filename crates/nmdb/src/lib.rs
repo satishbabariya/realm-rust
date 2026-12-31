@@ -57,7 +57,7 @@
 
 #![forbid(unsafe_code)]
 
-pub use realm_core_rs::api::*;
+pub use nmdb_core::api::*;
 
 /// What the compiler must reject.
 ///

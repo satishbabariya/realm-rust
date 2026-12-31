@@ -65,7 +65,7 @@ Use `/port-unit <path>` — it enforces the sequence. The short version:
 
 1. Read the C++ unit *and* its call sites. Note every place element width, alignment,
    or ref encoding is decided.
-2. Write the Rust in `crates/realm-core-rs/src/` behind a `#[no_mangle] extern "C"`
+2. Write the Rust in `crates/nmdb-core/src/` behind a `#[no_mangle] extern "C"`
    surface matching the C++ symbol exactly.
 3. Wire it into the hybrid build by removing the C++ TU from the hybrid target.
 4. `make diff-test`. On divergence, read the offset that `compare_realm.py` reports —

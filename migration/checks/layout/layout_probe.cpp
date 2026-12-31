@@ -2,7 +2,7 @@
 // toolchain, and print them as Rust constants.
 //
 // `make layout-check` compiles this with the oracle's exact flags and diffs its
-// output against crates/realm-core-rs/src/abi/layout.rs. Any drift (new compiler,
+// output against crates/nmdb-core/src/abi/layout.rs. Any drift (new compiler,
 // libstdc++ vs libc++, a member added upstream) fails the gate instead of producing
 // a Rust port that reads the wrong field.
 //
