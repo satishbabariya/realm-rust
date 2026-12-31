@@ -285,22 +285,24 @@ unsafe impl<F: Send> Send for Callback<F> {}
 unsafe impl<F: Sync> Sync for Callback<F> {}
 
 impl Callback<MigrationFn> {
-    fn call(&self, old_realm: &RealmRef, realm: &RealmRef, schema: &Arc<Schema>) {
+    fn call(&self, old_realm: &RealmRef, realm: &RealmRef, schema: &Arc<Schema>) -> Result<(), Error> {
         let (old_realm, realm) = (RealmHandle::new(old_realm.clone()), RealmHandle::new(realm.clone()));
         let schema = SchemaHandle::new(SchemaSource::Owned(schema.clone()));
         // SAFETY: the user gave the function for this `userdata`.
         if !user_code::call(|| unsafe { (self.function)(self.userdata, &old_realm, &realm, &schema) }) {
-            Error::callback_failed(take_user_error()).throw()
+            return Err(Error::callback_failed(take_user_error()));
         }
+        Ok(())
     }
 }
 
 impl Callback<InitializationFn> {
-    fn call(&self, realm: &RealmRef) {
+    fn call(&self, realm: &RealmRef) -> Result<(), Error> {
         // SAFETY: the user gave the function for this `userdata`.
         if !user_code::call(|| unsafe { (self.function)(self.userdata, &RealmHandle::new(realm.clone())) }) {
-            Error::callback_failed(take_user_error()).throw()
+            return Err(Error::callback_failed(take_user_error()));
         }
+        Ok(())
     }
 }
 

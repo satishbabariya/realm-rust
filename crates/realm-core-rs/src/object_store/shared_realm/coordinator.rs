@@ -243,13 +243,13 @@ impl RealmCoordinator {
         if cache && version.is_some() {
             // Other threads can get this realm when the state is unlocked, so its schema must be complete by then.
             if let Some(schema) = schema.take() {
-                realm.update_schema(schema, 0, None, None, false); // Throws
+                realm.update_schema(schema, 0, None, None, false)?;
             }
         }
         drop(state);
 
         if let Some(schema) = schema {
-            realm.update_schema(schema, schema_version, migration.as_ref(), initialization.as_ref(), false); // Throws
+            realm.update_schema(schema, schema_version, migration.as_ref(), initialization.as_ref(), false)?;
         }
         if version.is_some() {
             realm.transaction(); // Throws

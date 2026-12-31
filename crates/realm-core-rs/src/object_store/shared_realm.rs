@@ -218,7 +218,7 @@ impl Realm {
                 realm.schema_transaction_version.set(cached.transaction_version);
             } else {
                 realm.transaction.set(Some(coordinator.begin_read(VersionId::LATEST, false))); // Throws
-                realm.read_schema_from_group_if_needed(); // Throws
+                realm.read_schema_from_group_if_needed().or_throw();
                 let transaction_version = realm.schema_transaction_version.get();
                 coordinator.cache_schema(&realm.schema(), realm.schema_version(), transaction_version);
                 realm.transaction.set(None);
@@ -326,7 +326,7 @@ impl Realm {
         self.transaction.set(Some(transaction.clone()));
         self.add_schema_change_handler(&transaction);
         drop(transaction);
-        self.read_schema_from_group_if_needed(); // Throws
+        self.read_schema_from_group_if_needed().or_throw();
     }
 
     fn stage(&self) -> Option<Stage> {

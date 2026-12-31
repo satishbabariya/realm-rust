@@ -220,9 +220,7 @@ impl Config {
     {
         self.migration = Some(Arc::new(move |old: &RealmRef, new: &RealmRef, _: &Arc<Schema>| {
             let old = View::new(old.clone());
-            if let Err(error) = Migration::run(new.clone(), |new| migrate(&old, new)) {
-                error.throw() // Throws
-            }
+            Migration::run(new.clone(), |new| migrate(&old, new)).map_err(Error::into_core)
         }));
         self
     }

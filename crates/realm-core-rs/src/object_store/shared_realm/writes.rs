@@ -358,7 +358,7 @@ impl Realm {
     fn with_schema_errors(&self, advance: impl FnOnce()) {
         // Throws
         if let Err(error) = catch(Class::UnsupportedSchemaChange, advance) {
-            self.translate_schema_error(); // Throws
+            self.translate_schema_error().or_throw();
             // Something strange happened so just rethrow the old exception
             error.throw() // Throws
         }
