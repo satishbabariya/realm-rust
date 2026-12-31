@@ -2,7 +2,7 @@ name: verify
 
 # Runs the full gate (`make verify`) on Linux for every PR and every push to master.
 # This is the independent evidence for a port: the same commands CLAUDE.md defines
-# as "done", on a machine nobody configured by hand.
+# as "done", on a machine nobody configured by hand. It runs on x86-64 and on ARM.
 
 on:
   pull_request:
@@ -16,7 +16,18 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: ubuntu-24.04
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: verify
+            os: ubuntu-24.04
+            cache: Linux
+          - name: verify-arm
+            os: ubuntu-24.04-arm
+            cache: LinuxARM
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -43,8 +54,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: ccache-${{ runner.os }}-${{ hashFiles('.gitmodules', 'harness/**', 'crates/**', 'Makefile') }}
-          restore-keys: ccache-${{ runner.os }}-
+          key: ccache-${{ matrix.cache }}-${{ hashFiles('.gitmodules', 'harness/**', 'crates/**', 'Makefile') }}
+          restore-keys: ccache-${{ matrix.cache }}-
 
       - name: Unsafe count must not rise
         run: python3 migration/tools/unsafe_count.py
