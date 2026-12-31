@@ -8320,3 +8320,9 @@ The project and the crate for programs in Rust are called `nmdb` now, and the cr
 - `crates/realm-core-rs` keeps its name: `harness/CMakeLists.txt` links `librealm_core_rs.a`, and it is the part that stands in for realm-core.
 - The names in the C API (`realm_*`), the symbols of C++, and all that is in a file stay, because the comparison with C++ needs them.
 - The types of the API (`Realm`, `Object`) stay until the new API.
+
+## Compacting right after a watch is dropped
+
+`Realm::compact` of the Rust API returned false now and then, though nothing used the file: the thread that runs notifiers was still busy with
+one whose `Watch` was gone, and its transactions counted. It happened in 1 of 12 runs of all tests together, and never alone. `compact` of
+the API now waits for that thread and removes the dead notifiers first. The C API does as C++ does, and can still return false then.
