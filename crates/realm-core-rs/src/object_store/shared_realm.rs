@@ -16,6 +16,7 @@ pub(crate) use writes::{delete_files, throw_invalid_encryption_key};
 use core::cell::{Cell, OnceCell, RefCell};
 use core::ops::Deref;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use crate::error::noexcept;
@@ -88,6 +89,42 @@ impl WeakRealmRef {
 // Realm
 // ---------------------------------------------------------------------------
 
+/// An optional value in a [`SharedCell`], with a flag that says without the lock whether there is one. The checks that
+/// every access of an object makes only read the flag.
+struct OptionCell<T> {
+    cell: SharedCell<Option<T>>,
+    is_some: AtomicBool,
+}
+
+impl<T> Default for OptionCell<T> {
+    fn default() -> Self {
+        OptionCell { cell: SharedCell::new(None), is_some: AtomicBool::new(false) }
+    }
+}
+
+impl<T: Clone> OptionCell<T> {
+    fn get(&self) -> Option<T> {
+        self.cell.get()
+    }
+
+    /// Calls `read`, which must not use the cell.
+    fn with<R>(&self, read: impl FnOnce(&Option<T>) -> R) -> R {
+        self.cell.with(read)
+    }
+
+    /// Replaces the value. The old one is dropped when the cell has the new one: its destructor can use the cell.
+    fn set(&self, value: Option<T>) {
+        let is_some = value.is_some();
+        let old = self.cell.replace(value);
+        self.is_some.store(is_some, Ordering::Release);
+        drop(old);
+    }
+
+    fn is_some(&self) -> bool {
+        self.is_some.load(Ordering::Acquire)
+    }
+}
+
 /// `realm::Realm`
 ///
 /// Only its own thread uses it. Realms that are frozen are an exception: all threads can read them at the same time, which
@@ -101,11 +138,11 @@ pub(crate) struct Realm {
     /// The schema in the file, if it has changed, until the coordinator knows it.
     new_schema: RefCell<Option<Schema>>,
     schema: SharedCell<Arc<Schema>>,
-    transaction: SharedCell<Option<TransactionRef>>,
+    transaction: OptionCell<TransactionRef>,
     scheduler: SharedCell<Option<Arc<dyn Scheduler>>>,
     config: SharedCell<RealmConfig>,
     /// `None` when the realm is closed.
-    coordinator: SharedCell<Option<Arc<RealmCoordinator>>>,
+    coordinator: OptionCell<Arc<RealmCoordinator>>,
     this: OnceCell<WeakRealmRef>,
 
     frozen_version: Option<VersionId>,
@@ -156,10 +193,10 @@ impl Realm {
             queues: AsyncQueues::default(),
             new_schema: RefCell::default(),
             schema: SharedCell::default(),
-            transaction: SharedCell::default(),
+            transaction: OptionCell::default(),
             scheduler: SharedCell::new(config.scheduler.clone()),
             config: SharedCell::new(config),
-            coordinator: SharedCell::default(),
+            coordinator: OptionCell::default(),
             this: OnceCell::new(),
             frozen_version,
             auto_refresh: Cell::new(frozen_version.is_none()),
@@ -268,7 +305,7 @@ impl Realm {
 
     /// `is_in_read_transaction()`
     pub(crate) fn has_transaction(&self) -> bool {
-        self.transaction.with(Option::is_some)
+        self.transaction.is_some()
     }
 
     /// `duplicate()`: another transaction with the version of this realm, which must have one.
@@ -302,7 +339,7 @@ impl Realm {
 
     /// `is_closed()`
     pub(crate) fn is_closed(&self) -> bool {
-        !self.has_transaction() && self.coordinator.with(Option::is_none)
+        !self.has_transaction() && !self.coordinator.is_some()
     }
 
     pub(crate) fn verify_thread(&self) {
