@@ -2,6 +2,7 @@
 //
 //   powercut_probe run <seed> <operations> <new.realm> [encrypted]    crashes at each step of random commits
 //   powercut_probe fail <seed> <operations> <new.realm> [encrypted]   a call to the system fails during each commit
+//   powercut_probe retry <seed> <operations> <new.realm> [encrypted]  the same, and then crashes in the commits after that
 //   powercut_probe dump <file.realm> [encrypted]                      prints the whole content of a file
 //
 // The probe has its own `msync`, `fsync`, `pwrite` and so on, which this program calls in place of those of the system. They
@@ -15,6 +16,9 @@
 // Such files are made in memory, and opened after the operation. Each must have exactly the content of before the commit
 // that was going on, or of after it, and it must be possible to write to it. When a commit has returned, only the content of
 // after it is right.
+//
+// `retry` is only for the port. After a commit that failed in its last step, C++ writes into the part of the file that the header still
+// has as the current version.
 //
 // It prints the calls in their order, so both stacks must also sync the same parts of the file at the same moments.
 #include "../c_api/probe.hpp"
@@ -197,7 +201,10 @@ struct Disk {
     int before(const std::string& name, const char* what, size_t offset, size_t size)
     {
         ++events;
-        if (name != path && std::strcmp(what, "pwrite") == 0) {
+        if (failed) {
+            // The port first takes back the commit that failed. C++ does not, so the calls differ.
+        }
+        else if (name != path && std::strcmp(what, "pwrite") == 0) {
             // The stacks divide the bytes of a compacted copy into other parts.
             copied += size;
         }
@@ -418,6 +425,8 @@ struct Driver {
     realm_class_key_t cls = 0;
     std::map<std::string, realm_property_key_t> keys;
     std::string old_content;
+    /// The content of a commit that returned an error. It can be in the file until the next commit is there.
+    std::string failed_content;
     size_t checked = 0, commits = 0, kept = 0;
 
     Driver(uint64_t seed, const char* path)
@@ -566,7 +575,7 @@ struct Driver {
             if (!copy)
                 fail_image("it cannot be opened");
             auto actual = content(copy.get());
-            if (actual != new_content && !(image.may_be_old && actual == old_content))
+            if (actual != new_content && !(image.may_be_old && (actual == old_content || (!failed_content.empty() && actual == failed_content))))
                 fail_image(actual == old_content ? "a commit that returned is missing" : "the content is wrong");
             // Another commit must be possible, and leave the rest.
             check(realm_begin_write(copy.get()), "begin");
@@ -587,6 +596,7 @@ struct Driver {
         disk.images.clear();
         disk.hashes.clear();
         old_content = std::move(new_content);
+        failed_content.clear();
     }
 
     void operation()
@@ -696,7 +706,7 @@ int run_create(const char* path)
 }
 
 /// Makes one call to the system fail, and checks what is there after it. The process can end because of it.
-int run_fail(uint64_t seed, size_t operations, const char* path)
+int run_fail(uint64_t seed, size_t operations, const char* path, bool retry)
 {
     static const int errors[] = {ENOSPC, EIO, EDQUOT};
     Random random{seed * 7919};
@@ -737,7 +747,8 @@ int run_fail(uint64_t seed, size_t operations, const char* path)
             check(realm_begin_write(driver.realm.get()), "realm_begin_write");
             for (size_t k = 0, n = 1 + driver.random.below(20); k < n; ++k)
                 driver.change();
-            send(content(driver.realm.get()));
+            const auto changed = content(driver.realm.get());
+            send(changed);
             std::fflush(stdout);
             bool ok = realm_commit(driver.realm.get());
             std::printf(" commit %d", ok);
@@ -755,9 +766,20 @@ int run_fail(uint64_t seed, size_t operations, const char* path)
             if (!ok) {
                 // When there is room again, the same realm must work.
                 driver.ids = ids;
+                if (retry) {
+                    std::lock_guard lock(disk.mutex);
+                    disk.failing = 0;
+                    // The crashes before this are the matter of `run`.
+                    disk.images.clear();
+                    disk.hashes.clear();
+                    driver.old_content = content(driver.realm.get());
+                    driver.failed_content = changed;
+                }
                 for (size_t k = 0; k < 3; ++k) {
                     std::printf("\n  after it, ");
                     driver.operation();
+                    if (retry)
+                        driver.check_images();
                     std::fflush(stdout);
                 }
                 send(content(driver.realm.get()));
@@ -820,7 +842,9 @@ int main(int argc, char** argv)
     if (argc == 5 && std::strcmp(argv[1], "run") == 0)
         return run(std::strtoull(argv[2], nullptr, 10), std::strtoull(argv[3], nullptr, 10), argv[4]);
     if (argc == 5 && std::strcmp(argv[1], "fail") == 0)
-        return run_fail(std::strtoull(argv[2], nullptr, 10), std::strtoull(argv[3], nullptr, 10), argv[4]);
+        return run_fail(std::strtoull(argv[2], nullptr, 10), std::strtoull(argv[3], nullptr, 10), argv[4], false);
+    if (argc == 5 && std::strcmp(argv[1], "retry") == 0)
+        return run_fail(std::strtoull(argv[2], nullptr, 10), std::strtoull(argv[3], nullptr, 10), argv[4], true);
     if (argc == 3 && std::strcmp(argv[1], "create") == 0)
         return run_create(argv[2]);
     if (argc == 3 && std::strcmp(argv[1], "dump") == 0) {
@@ -829,7 +853,7 @@ int main(int argc, char** argv)
         dump(realm.get());
         return 0;
     }
-    std::fprintf(stderr, "usage: run|fail <seed> <operations> <new.realm> [encrypted]\n"
+    std::fprintf(stderr, "usage: run|fail|retry <seed> <operations> <new.realm> [encrypted]\n"
                          "       create|dump <file.realm> [encrypted]\n");
     return 2;
 }

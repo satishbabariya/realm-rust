@@ -8228,6 +8228,15 @@ What they found is in C++ too, by its code. The port does something else now:
 - **Two crashes in the write of the same encrypted page** would destroy it: after the first, the page has the previous IV, and the next
   write replaced that one. `interrupted` has these pages. A process that is killed in a commit leaves the old version, so the next writer
   would not look at the pages again. `WriteMonitor::others_have_written` tells it to. (From the code and a review, not seen.)
+- **Two commits in a row that do not come to their end** lose the file. The header is changed before the new version is in the lock file.
+  If the process is killed between the two, or the last sync returns an error, the header has a version that nobody knows, and the next
+  commit writes into its part of the file. If that one is not finished either, the file does not open or has mixed content. The same
+  happens to a process that opens the file for the first time while that commit is under way. Now the next commit first makes the header
+  select the latest known version again (`top_ref_before_unfinished_commit`), which costs three syncs and is only done in this case.
+  `powercut_probe retry` tests it, only with the port: C++ loses the file there.
+- `SlabAlloc::header()` is the start of the mapping that the file was attached with. If the first mapping was replaced by a larger one, that
+  memory is gone, so only the code that attaches a file may use it. `current_header` takes the first mapping of now, also for
+  `get_committed_file_format_version`, which reads the old memory in C++ if another process has made the file larger. (From the code.)
 - `copy_changes` writes only the words of a decrypted page that differ, because other threads read nodes in it. C++ does this only for the
   thread sanitizer.
 - `FileStream` encrypted a page several times when it was written in parts.
