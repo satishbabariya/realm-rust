@@ -553,7 +553,7 @@ struct Commits {
 };
 
 /// The `main` of a probe. `run` does the random operations.
-int probe_main(int argc, char** argv, int (*run)(uint64_t seed, size_t operations, const char* path))
+[[maybe_unused]] int probe_main(int argc, char** argv, int (*run)(uint64_t seed, size_t operations, const char* path))
 {
     realm_set_log_level(RLM_LOG_LEVEL_OFF);
     if (argc == 5 && std::strcmp(argv[1], "run") == 0) {

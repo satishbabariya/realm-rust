@@ -34,6 +34,12 @@ impl Values {
         Values { from_list: false, sorted: false, values: vec![keep(value)] }
     }
 
+    /// Makes this one null value again. It keeps its memory for the next values.
+    pub(crate) fn reset(&mut self) {
+        self.values.clear();
+        self.init(false, 1);
+    }
+
     /// `init(from_link_list, nb_values)`. Values that are kept from before stay; new ones are null.
     pub(crate) fn init(&mut self, from_list: bool, size: usize) {
         self.from_list = from_list;
@@ -90,6 +96,11 @@ impl Values {
     /// `set<T>(i, value)` for a typed value: a float or double null (the NaN of `null::is_null_float`) becomes null.
     pub(crate) fn set_typed(&mut self, i: usize, value: Mixed) {
         self.values[i] = keep(normalize(value));
+    }
+
+    /// Adds a typed value at the end, as [`set_typed`](Self::set_typed) sets it.
+    pub(crate) fn push_typed(&mut self, value: Mixed) {
+        self.values.push(keep(normalize(value)));
     }
 
     /// `operator=`: the values of another.

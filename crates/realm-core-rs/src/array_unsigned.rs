@@ -79,9 +79,12 @@ impl ArrayUnsigned {
         self.node.payload(self.width.into())
     }
 
+    fn elements(&self) -> ints::Elements<'_> {
+        ints::Elements::new(self.payload(), self.width, self.len())
+    }
+
     pub(crate) fn get(&self, ndx: usize) -> u64 {
-        assert!(ndx < self.node.len());
-        ints::get(self.payload(), self.width, ndx)
+        self.elements().get(ndx)
     }
 
     /// Makes the array writable, with room for `len` elements of `width`.
@@ -139,16 +142,6 @@ impl ArrayUnsigned {
         }
     }
 
-    /// The first element for which `go_right` is false. It gets each element and
-    /// `value`, as signed integers if the width is below 8, as C++ compares them.
-    fn bound(&self, value: u64, unsigned: fn(u64, u64) -> bool, signed: fn(i64, i64) -> bool) -> usize {
-        let (payload, width, len) = (self.payload(), self.width, self.node.len());
-        if width < 8 {
-            return ints::partition_point(len, |i| signed(ints::get(payload, width, i) as i64, value as i64));
-        }
-        ints::partition_point(len, |i| unsigned(ints::get(payload, width, i), value))
-    }
-
     /// `create(len, max)`: attaches the array to a new node, for values up to `max`.
     pub(crate) fn create(&mut self, len: usize, max: u64) {
         let width = ints::bit_width(max).into();
@@ -163,18 +156,32 @@ impl ArrayUnsigned {
 
     /// The index of the first element that is not below `value`. The array must be sorted.
     pub(crate) fn lower_bound(&self, value: u64) -> usize {
-        self.bound(value, |v, value| v < value, |v, value| v < value)
+        self.elements().lower_bound(value)
     }
 
     /// The index of the first element above `value`. The array must be sorted.
     pub(crate) fn upper_bound(&self, value: u64) -> usize {
-        self.bound(value, |v, value| v <= value, |v, value| v <= value)
+        self.elements().upper_bound(value)
     }
 
     /// `adjust(begin, size(), diff)`: adds `diff` to each element from `begin` on.
     pub(crate) fn adjust_from(&mut self, begin: usize, diff: i64) {
-        for ndx in begin..self.len() {
-            self.set(ndx, self.get(ndx).wrapping_add_signed(diff)); // Throws
+        let (len, width) = (self.len(), self.width);
+        if begin >= len {
+            return;
+        }
+        let adjusted = |value: u64| value.wrapping_add_signed(diff);
+        let elements = self.elements();
+        if (begin..len).any(|ndx| adjusted(elements.get(ndx)) > ints::max_value(width)) {
+            for ndx in begin..len {
+                self.set(ndx, adjusted(self.get(ndx))); // Throws
+            }
+            return;
+        }
+        self.node.copy_on_write(0); // Throws
+        let payload = self.node.payload_mut();
+        for ndx in begin..len {
+            ints::set(payload, width, ndx, adjusted(ints::get(payload, width, ndx)));
         }
     }
 }

@@ -105,11 +105,6 @@ impl Node {
         dispatch!(self, insert(key, values, state)) // Throws
     }
 
-    /// `try_get(key, state)`: finds an object by its key.
-    pub(crate) fn try_get(&self, key: u64, state: &mut State) -> bool {
-        dispatch!(self, try_get(key, state))
-    }
-
     /// `get(ndx, state)`: finds an object by its index, and returns its key.
     pub(super) fn get(&self, ndx: usize, state: &mut State) -> i64 {
         dispatch!(self, get(ndx, state))

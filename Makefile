@@ -77,7 +77,7 @@ else
   N :=
 endif
 
-.PHONY: layout-check compare-check api-check help doctor oracle hybrid harness traces determinism-check diff-test \
+.PHONY: layout-check compare-check api-check speed help doctor oracle hybrid harness traces determinism-check diff-test \
         format-compat verify corpus shim-report clean clean-out rust fault-check
 
 help:
@@ -94,6 +94,7 @@ help:
 	@echo "  make verify             everything above, in order"
 	@echo
 	@echo "  make corpus             seed migration/corpus/ from upstream test fixtures"
+	@echo "  make speed              how long common operations take in both stacks (not a gate)"
 	@echo "  make shim-report        how much C++ the hybrid still depends on"
 	@echo "  make clean              remove build/"
 
@@ -436,6 +437,14 @@ api-check: oracle hybrid diff-test
 	  -o $(BUILD)/api/$(p)-hybrid &&) true
 	@python3 $(MIGRATION)/checks/c_api/api_check.py --seeds $(API_SEEDS) --no-aslr "$(NOASLR)" \
 	  --compare $(HARNESS)/compare_realm.py $(BUILD)/api $(OUT) $(API_PROBES) --port-only $(API_PORT_ONLY)
+
+# How long common operations take in both stacks. Nothing depends on this: the times are those of this machine.
+SPEED_OBJECTS ?= 100000
+speed: oracle hybrid
+	@mkdir -p $(BUILD)/api
+	@$(call api_link,speed,$(ORACLE_DIR),) -o $(BUILD)/api/speed-oracle
+	@$(call api_link,speed,$(HYBRID_DIR),$(RUST_LIB)) -Wl,-Map=$(BUILD)/api/speed-hybrid.map -o $(BUILD)/api/speed-hybrid
+	@python3 $(MIGRATION)/checks/c_api/speed.py $(BUILD)/api --objects $(SPEED_OBJECTS)
 
 verify: doctor oracle layout-check hybrid determinism-check compare-check diff-test api-check format-compat fault-check
 	@echo

@@ -227,7 +227,7 @@ impl<C: Scalar> Condition for Compare<C> {
         let (value, nullable) = (self.value, self.nullable);
         with_comparison!(self.op, compare => {
             let is_match = |other| compare(&C::item(other, nullable), &value);
-            self.leaf.values(rows).all(|(row, other)| !is_match(other) || state.match_row(cluster, row))
+            self.leaf.try_each(rows, |row, other| !is_match(other) || state.match_row(cluster, row))
         }, else true)
     }
 
@@ -268,6 +268,13 @@ trait Listed: Scalar<Item: Needle> {
     const IGNORES_LIMIT: bool = false;
     /// The value for an element of a list, or `None` if no object can have it.
     fn of_mixed(value: &Mixed) -> Option<Option<Self::Item>>;
+    /// The first of these rows with this value, or null.
+    fn find(leaf: &Reader<Self>, rows: Range<usize>, value: Option<Self::Item>) -> Option<usize>
+    where
+        Self: Sized,
+    {
+        leaf.find(rows, |other| super::op::equal(&Self::item(other, true), &value))
+    }
 }
 
 /// The integer that is equal to an `int` or a `double`.
@@ -287,12 +294,18 @@ impl Listed for Ints {
     fn of_mixed(value: &Mixed) -> Option<Option<i64>> {
         integer_of(value).map(Some)
     }
+    fn find(leaf: &Reader<Self>, rows: Range<usize>, value: Option<i64>) -> Option<usize> {
+        leaf.find_int(rows, value?)
+    }
 }
 
 impl Listed for NullableInts {
     const IGNORES_LIMIT: bool = true;
     fn of_mixed(value: &Mixed) -> Option<Option<i64>> {
         if value.is_null() { Some(None) } else { integer_of(value).map(Some) }
+    }
+    fn find(leaf: &Reader<Self>, rows: Range<usize>, value: Option<i64>) -> Option<usize> {
+        leaf.find_int(rows, value)
     }
 }
 
@@ -367,16 +380,22 @@ impl<C: Listed> Condition for OneOf<C> {
         if let Some(evaluator) = &mut self.evaluator {
             return evaluator.search(cluster, rows);
         }
-        self.leaf.find(rows, |value| super::op::equal(&C::item(value, true), &self.value))
+        C::find(&self.leaf, rows, self.value)
     }
 
-    fn find_all(&mut self, _base: &Base, cluster: &Cluster, rows: Range<usize>, state: &mut QueryState) -> bool {
-        let mut values = self.leaf.values(rows).map(|(row, value)| (row, C::item(value, true)));
-        if self.needles.is_empty() {
-            values.all(|(row, value)| !super::op::equal(&value, &self.value) || state.match_row(cluster, row))
-        } else {
-            values.all(|(row, value)| !self.needles.contains(&value) || state.match_row(cluster, row) || C::IGNORES_LIMIT)
+    fn find_all(&mut self, _base: &Base, cluster: &Cluster, mut rows: Range<usize>, state: &mut QueryState) -> bool {
+        if !self.needles.is_empty() {
+            return self.leaf.try_each(rows, |row, value| {
+                !self.needles.contains(&C::item(value, true)) || state.match_row(cluster, row) || C::IGNORES_LIMIT
+            });
         }
+        while let Some(row) = C::find(&self.leaf, rows.clone(), self.value) {
+            if !state.match_row(cluster, row) {
+                return false;
+            }
+            rows.start = row + 1;
+        }
+        true
     }
 
     fn matches_by_index(&self) -> Option<&Evaluator> {

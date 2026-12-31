@@ -22,45 +22,9 @@ impl Arithmetic {
         }
     }
 
-    fn text(self) -> &'static [u8] {
-        match self {
-            Arithmetic::Plus => b"+",
-            Arithmetic::Minus => b"-",
-            Arithmetic::Mul => b"*",
-            Arithmetic::Div => b"/",
-        }
-    }
-}
-
-/// `Operator<oper>`: `left oper right`, for each pair of values.
-#[derive(Clone)]
-pub(crate) struct Operator {
-    oper: Arithmetic,
-    left: Box<dyn Subexpr>,
-    right: Box<dyn Subexpr>,
-    left_is_const: bool,
-    right_is_const: bool,
-    /// Its data is in one of the two operands.
-    const_value: Mixed<'static>,
-}
-
-impl Operator {
-    pub(crate) fn new(oper: Arithmetic, left: Box<dyn Subexpr>, right: Box<dyn Subexpr>) -> Self {
-        let left_is_const = left.has_single_value();
-        let right_is_const = right.has_single_value();
-        let const_value = match (left_is_const, right_is_const) {
-            (true, _) => left.get_mixed(),
-            (_, true) => right.get_mixed(),
-            _ => Mixed::NULL,
-        };
-        // SAFETY: the data is that of the operand, which this has.
-        let const_value = unsafe { const_value.outliving() };
-        Operator { oper, left, right, left_is_const, right_is_const, const_value }
-    }
-
-    /// `ValueBase::fun<oper>(left, right)`
-    fn fun(&self, left: &Values, right: &Values, result: &mut Values) {
-        let o = |a: &Mixed, b: &Mixed| self.oper.apply(a, b);
+/// `ValueBase::fun<oper>(left, right)`
+    fn apply_all(self, left: &Values, right: &Values, result: &mut Values) {
+        let o = |a: &Mixed, b: &Mixed| self.apply(a, b);
         match (left.from_list, right.from_list) {
             (false, false) => {
                 // One value is one row: no links.
@@ -89,6 +53,46 @@ impl Operator {
                 }
             }
         }
+    }
+
+    fn text(self) -> &'static [u8] {
+        match self {
+            Arithmetic::Plus => b"+",
+            Arithmetic::Minus => b"-",
+            Arithmetic::Mul => b"*",
+            Arithmetic::Div => b"/",
+        }
+    }
+}
+
+/// `Operator<oper>`: `left oper right`, for each pair of values.
+#[derive(Clone)]
+pub(crate) struct Operator {
+    oper: Arithmetic,
+    left: Box<dyn Subexpr>,
+    right: Box<dyn Subexpr>,
+    left_is_const: bool,
+    right_is_const: bool,
+    /// Its data is in one of the two operands.
+    const_value: Mixed<'static>,
+    /// The values of the operands. They are here only so that their memory is used again.
+    left_values: Values,
+    right_values: Values,
+}
+
+impl Operator {
+    pub(crate) fn new(oper: Arithmetic, left: Box<dyn Subexpr>, right: Box<dyn Subexpr>) -> Self {
+        let left_is_const = left.has_single_value();
+        let right_is_const = right.has_single_value();
+        let const_value = match (left_is_const, right_is_const) {
+            (true, _) => left.get_mixed(),
+            (_, true) => right.get_mixed(),
+            _ => Mixed::NULL,
+        };
+        // SAFETY: the data is that of the operand, which this has.
+        let const_value = unsafe { const_value.outliving() };
+        let (left_values, right_values) = Default::default();
+        Operator { oper, left, right, left_is_const, right_is_const, const_value, left_values, right_values }
     }
 }
 
@@ -135,27 +139,26 @@ impl Subexpr for Operator {
     }
 
     fn evaluate(&mut self, index: &mut Index, destination: &mut Values) {
-        let mut result = Values::default();
-        let mut left = Values::default();
-        let mut right = Values::default();
+        let Self { oper, const_value, left_values: left, right_values: right, .. } = self;
+        left.reset();
+        right.reset();
         if self.left_is_const {
-            self.right.evaluate(index, &mut right); // Throws
-            result.init(right.from_list, right.len());
+            self.right.evaluate(index, right); // Throws
+            destination.init(right.from_list, right.len());
             for i in 0..right.len() {
-                result.set(i, self.oper.apply(&self.const_value, &right.get(i)));
+                destination.set(i, oper.apply(const_value, &right.get(i)));
             }
         } else if self.right_is_const {
-            self.left.evaluate(index, &mut left); // Throws
-            result.init(left.from_list, left.len());
+            self.left.evaluate(index, left); // Throws
+            destination.init(left.from_list, left.len());
             for i in 0..left.len() {
-                result.set(i, self.oper.apply(&left.get(i), &self.const_value));
+                destination.set(i, oper.apply(&left.get(i), const_value));
             }
         } else {
-            self.left.evaluate(index, &mut left); // Throws
-            self.right.evaluate(index, &mut right); // Throws
-            self.fun(&left, &right, &mut result); // Throws
+            self.left.evaluate(index, left); // Throws
+            self.right.evaluate(index, right); // Throws
+            oper.apply_all(left, right, destination); // Throws
         }
-        destination.assign(&result);
     }
 
     fn get_comparison_type(&self) -> Option<Comparison> {

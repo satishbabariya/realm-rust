@@ -80,6 +80,20 @@ impl SmallBlobs {
         Some(&self.blob.bytes()[start..end - usize::from(self.has_zero)])
     }
 
+    /// Calls `visit` with the index and the value of each element in `range` until it returns false. Returns whether it never did.
+    pub(super) fn try_each<'a>(&'a self, mut range: Range<usize>, mut visit: impl FnMut(usize, Option<&'a [u8]>) -> bool) -> bool {
+        assert!(range.end <= self.len());
+        let (ends, nulls, bytes) = (self.ends.elements(), self.nulls.elements(), self.blob.bytes());
+        let has_zero = usize::from(self.has_zero);
+        let mut start = self.start(range.start);
+        range.all(|ndx| {
+            let end = ends.get(ndx) as usize;
+            let value = (nulls.get(ndx) == 0).then(|| &bytes[start..end - has_zero]);
+            start = end;
+            visit(ndx, value)
+        })
+    }
+
     fn stored_len(&self, value: Option<&[u8]>) -> usize {
         value.map_or(0, <[u8]>::len) + usize::from(self.has_zero)
     }

@@ -144,6 +144,9 @@ pub(crate) struct Compare {
     matches: Vec<i64>,
     index_get: core::cell::Cell<usize>,
     index_end: usize,
+    /// The values of the sides that are not constants. They are here only so that their memory is used again.
+    left_values: Values,
+    right_values: Values,
 }
 
 impl Clone for Compare {
@@ -172,6 +175,8 @@ impl Compare {
             matches: Vec::new(),
             index_get: core::cell::Cell::new(0),
             index_end: 0,
+            left_values: Values::default(),
+            right_values: Values::default(),
         }
     }
 
@@ -272,8 +277,9 @@ impl Expression for Compare {
         if self.has_matches {
             return self.find_first_with_matches(start, end);
         }
-        let mut left_buf = Values::default();
-        let mut right_buf = Values::default();
+        let (left_buf, right_buf) = (&mut self.left_values, &mut self.right_values);
+        left_buf.reset();
+        right_buf.reset();
         let left_cmp_type = self.left.get_comparison_type();
         let right_cmp_type = self.right.get_comparison_type();
         let (left_const, right_const) = (self.left_const, self.right_const);
@@ -284,14 +290,14 @@ impl Expression for Compare {
             loop {
                 let mut left_index = Index::new(start);
                 if !right_const {
-                    self.right.evaluate(&mut right_index, &mut right_buf); // Throws
+                    self.right.evaluate(&mut right_index, right_buf); // Throws
                 }
                 loop {
                     if !left_const {
-                        self.left.evaluate(&mut left_index, &mut left_buf); // Throws
+                        self.left.evaluate(&mut left_index, left_buf); // Throws
                     }
-                    let left = if left_const { self.left.as_values_mut().expect("a constant") } else { &mut left_buf };
-                    let right = if right_const { self.right.as_values_mut().expect("a constant") } else { &mut right_buf };
+                    let left = if left_const { self.left.as_values_mut().expect("a constant") } else { &mut *left_buf };
+                    let right = if right_const { self.right.as_values_mut().expect("a constant") } else { &mut *right_buf };
                     let m = compare_values(self.cond, left, right, left_cmp_type, right_cmp_type);
                     if m != NPOS && m.wrapping_add(start) < end {
                         return start + m;
@@ -304,8 +310,8 @@ impl Expression for Compare {
                     break;
                 }
             }
-            let left = if left_const { self.left.as_values().expect("a constant") } else { &left_buf };
-            let right = if right_const { self.right.as_values().expect("a constant") } else { &right_buf };
+            let left = if left_const { self.left.as_values().expect("a constant") } else { &*left_buf };
+            let right = if right_const { self.right.as_values().expect("a constant") } else { &*right_buf };
             let rows = if left.from_list || right.from_list { 1 } else { right.len().min(left.len()) };
             start += rows;
         }
