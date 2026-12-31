@@ -119,12 +119,21 @@ struct Details {
     path: Vec<u8>,
     errno: i32,
     user_error: usize,
+    wrong_key: bool,
 }
 
 impl Error {
     /// One of the classes of `realm::Exception`.
     pub(crate) fn new(class: Class, code: i32, message: impl Into<Vec<u8>>) -> Self {
-        Error(Box::new(Details { class, code, message: message.into(), path: Vec::new(), errno: 0, user_error: 0 }))
+        Error(Box::new(Details {
+            class,
+            code,
+            message: message.into(),
+            path: Vec::new(),
+            errno: 0,
+            user_error: 0,
+            wrong_key: false,
+        }))
     }
 
     /// One of the other classes, which have no code of their own.
@@ -138,6 +147,22 @@ impl Error {
         error.0.path = path.to_vec();
         error.0.errno = errno;
         error
+    }
+
+    /// The same error, because the key does not fit the file. C++ does not tell this from a damaged file, except in the text.
+    pub(crate) fn with_wrong_key(mut self) -> Self {
+        self.0.wrong_key = true;
+        self
+    }
+
+    pub(crate) fn is_wrong_key(&self) -> bool {
+        self.0.wrong_key
+    }
+
+    /// The same error, which the operating system gave with the number `errno`.
+    pub(crate) fn with_errno(mut self, errno: i32) -> Self {
+        self.0.errno = errno;
+        self
     }
 
     /// `CallbackFailed`. `user_error` is the address of what the user registered, or 0.
@@ -169,6 +194,7 @@ impl Error {
         &self.0.path
     }
 
+    /// The number that the operating system gave, or 0. In C++, only a file error has one.
     pub(crate) fn errno(&self) -> i32 {
         self.0.errno
     }

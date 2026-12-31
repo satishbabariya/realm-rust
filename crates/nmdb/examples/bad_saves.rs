@@ -12,10 +12,10 @@ use nmdb::{Class, Config, Property, Realm, Type};
 const LIMIT: usize = 4096;
 
 /// Fails with the error of the engine, which it prints.
-fn refuse<T>(what: &str, result: Result<T, impl std::fmt::Display>) {
+fn refuse<T>(what: &str, result: Result<T, nmdb::Error>) {
     match result {
         Ok(_) => panic!("{what}: saved"),
-        Err(error) => println!("{what}: {error}"),
+        Err(error) => println!("{what}: {:?}: {error}", error.kind()),
     }
 }
 

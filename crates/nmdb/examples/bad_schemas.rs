@@ -17,7 +17,7 @@ fn config(path: &Path, version: u64, class: Class) -> Config {
 /// The result must be an error with this message.
 fn refuse<T>(what: &str, result: Result<T, Error>, expected: &str) {
     let Err(error) = result else { panic!("{what}: no error") };
-    println!("{what}: {error}");
+    println!("{what}: {:?}: {error}", error.kind());
     assert!(error.to_string().contains(expected), "{what}: not '{expected}'");
 }
 

@@ -54,6 +54,19 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! An [`Error`] has a kind, so that a program can decide what to do:
+//!
+//! ```no_run
+//! # fn f(config: nmdb::Config) -> nmdb::Result<()> {
+//! match config.open() {
+//!     Ok(realm) => println!("{} people", realm.all("Person")?.len()?),
+//!     Err(error) if error.kind() == nmdb::ErrorKind::WrongKey => println!("This is not the right password."),
+//!     Err(error) => return Err(error),
+//! }
+//! # Ok(())
+//! # }
+//! ```
 
 #![forbid(unsafe_code)]
 

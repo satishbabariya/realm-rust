@@ -17,7 +17,7 @@ fn refuse(what: &str, config: &Config, expected: &str) {
         Ok(_) => panic!("{what}: opened"),
         Err(error) => {
             let message = error.to_string();
-            println!("{what}: {}", message.lines().next().unwrap_or_default());
+            println!("{what}: {:?}: {}", error.kind(), message.lines().next().unwrap_or_default());
             assert!(message.contains(expected), "{what}: {message}");
         }
     }

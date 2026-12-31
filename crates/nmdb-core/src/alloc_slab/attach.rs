@@ -113,7 +113,9 @@ impl SlabAlloc {
         }
         if size == 0 && physical_size != 0 && !config.encryption_key.is_null() {
             // The file is too small for an encrypted one.
-            return Err(invalid_database(b"Attempt to open unencrypted file with encryption key", path));
+            return Err(
+                invalid_database(b"Attempt to open unencrypted file with encryption key", path).with_wrong_key()
+            );
         }
         if size == 0 {
             if config.read_only {

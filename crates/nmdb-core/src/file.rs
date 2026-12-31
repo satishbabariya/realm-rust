@@ -133,7 +133,7 @@ pub(crate) fn file_error(code: i32, fmt: &CStr, err: i32, path: &[u8]) -> Error 
 fn write_error(fmt: &CStr, err: i32) -> Error {
     let msg = format_errno(fmt, err, &[]);
     if err == libc::ENOSPC || err == libc::EDQUOT {
-        return Error::new(Class::OutOfDiskSpace, code::OutOfDiskSpace, msg);
+        return Error::new(Class::OutOfDiskSpace, code::OutOfDiskSpace, msg).with_errno(err);
     }
     system_error(err, &msg)
 }

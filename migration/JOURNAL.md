@@ -8190,8 +8190,7 @@ What was awkward in real code, for a later API:
 - **The indexes in `Changes` need the old list.** To print the title of a deleted note, the program keeps a copy of the list. If there are several
   steps at once, the indexes of those in the middle belong to lists that nobody has. `wait`, `refresh` and `changes` must also come in this
   order.
-- **An error is a number and a text.** There are no names for the numbers, so a program cannot tell a file that exists from a wrong query. A
-  closure for `write` often needs `Ok::<_, Error>(())`.
+- A closure for `write` often needs `Ok::<_, Error>(())`. (An error was only a number and a text. It has a kind now: "The kinds of errors".)
 - **Conditions are joined as text,** and the numbers of `$0` and `$1` are counted by hand.
 - There are no automatic keys. The program takes the largest one plus 1, which is safe because only one transaction writes at a time.
 - Comfortable: a realm per request or thread, `ObjectKey` between writes, texts without copies, and a transaction that an error takes back.
@@ -8388,6 +8387,17 @@ the engine without it, so a program in Rust has no `realm_*` functions and none 
 - `cargo check -p nmdb` allows code that is never used, because what only the C API uses is still in the engine: JSON, asynchronous
   commits, copies without the history, key paths. Without `allow(dead_code)` in `lib.rs`, that check prints the list. It says what the new
   API can still offer.
+
+## The kinds of errors
+
+`nmdb::Error` has an `ErrorKind`, the path of the file, and the `io::Error` of the operating system. The numbers of the C API are not public.
+The errors of the engine keep the texts and numbers of C++, because the comparison sees them. `api/error.rs` makes the other ones.
+
+- C++ has the same number for a wrong key and a damaged file. The engine marks an error of the key (`with_wrong_key`), and the C API ignores it.
+- An encrypted file without a key looks like any file that is no database. This is `InvalidFile`.
+- The text of a system error in C++ has its cause twice, such as `write() failed: File too large: File too large (27)`. The engine keeps the
+  number now, and the text for the user is made from that.
+- The engine's own texts still say "Realm file" and "Realm at path".
 
 ## Compacting right after a watch is dropped
 

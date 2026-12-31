@@ -17,7 +17,7 @@ mod watch;
 pub use changed::Changed;
 pub use collections::{Dictionary, DictionaryMut, List, ListMut, Set, SetMut};
 pub use config::{Class, Config, Property, Type};
-pub use error::{Error, Result};
+pub use error::{Error, ErrorKind, Result};
 pub use iter::Iter;
 pub use object::{Object, ObjectMut, ObjectKey};
 pub use realm::{Frozen, Migration, Realm, Transaction, View};

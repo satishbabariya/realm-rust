@@ -207,7 +207,7 @@ pub(super) unsafe fn read_and_validate_header(
         Class::InvalidDatabase => error,
         Class::DecryptionFailed => {
             let args = [Printable::bytes(error.what())];
-            invalid_database_format(c"Realm file decryption failed (%1)", &args, path)
+            invalid_database_format(c"Realm file decryption failed (%1)", &args, path).with_wrong_key()
         }
         _ => invalid_database(error.what(), path),
     })
