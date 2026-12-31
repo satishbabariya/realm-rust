@@ -11,6 +11,7 @@ mod object;
 mod realm;
 mod results;
 mod value;
+mod watch;
 
 pub use collections::{Dictionary, DictionaryMut, List, ListMut, Set, SetMut};
 pub use config::{Class, Config, Property, Type};
@@ -20,3 +21,4 @@ pub use object::{Object, ObjectMut, ObjectKey};
 pub use realm::{Frozen, Migration, Realm, Transaction, View};
 pub use results::Results;
 pub use value::{Decimal, FromValue, Value};
+pub use watch::{Changes, KeyChanges, ObjectChanges, Watch};

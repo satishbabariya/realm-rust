@@ -5,8 +5,10 @@ use core::marker::PhantomData;
 use super::error::{attempt, Error, Result};
 use super::collections::{Dictionary, DictionaryMut, List, ListMut, Set, SetMut};
 use super::value::{convert, FromValue, Value};
+use super::watch::{converting, ObjectChanges, Watch};
 use crate::error_codes::code;
 use crate::obj::Obj;
+use crate::object_store::object::Object as CoreObject;
 use crate::object_store::object_schema::{Property, PropertyType};
 use crate::c_api::conversion::check_value_assignable_in;
 use crate::object_store::shared_realm::RealmRef;
@@ -85,6 +87,23 @@ impl<'a> Object<'a> {
 
     pub fn dictionary(&self, name: &str) -> Result<Dictionary<'a>> {
         self.with_property(name, |property| Dictionary::new(self.realm, &self.obj, property))? // Throws
+    }
+
+    /// Finds which properties of the object change. A change in an object that a link leads to counts as one of that property, up
+    /// to four links away.
+    pub fn watch(&self) -> Result<Watch<ObjectChanges>> {
+        let (object, names) = attempt(|| {
+            let object = CoreObject::new(self.realm, self.obj.clone()); // Throws
+            let names: Vec<_> = object.with_schema(|class| {
+                let properties = class.into_iter().flat_map(|class| class.persisted_properties.iter());
+                properties.map(|property| (property.column_key, String::from_utf8_lossy(&property.name).into_owned())).collect()
+            });
+            (object, names)
+        })?;
+        Watch::new(object, |object, receive| {
+            let convert = move |changes: &_| ObjectChanges::new(changes, &names);
+            object.add_notification_callback(converting(receive, convert), None) // Throws
+        })
     }
 }
 

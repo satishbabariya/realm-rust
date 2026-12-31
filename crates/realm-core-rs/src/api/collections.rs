@@ -6,6 +6,7 @@ use super::error::{attempt, Error, Result};
 use super::iter::{Iter, Source};
 use super::object::{not_embedded, Object, ObjectMut};
 use super::value::{convert, FromValue, Value};
+use super::watch::{converting, Changes, KeyChanges, Watch};
 use crate::c_api::conversion::{check_value_assignable, is_value_assignable};
 use crate::dictionary::validate_key;
 use crate::error_codes::code;
@@ -110,6 +111,14 @@ collection!(Set, SetMut, CoreSet, SET, "set");
 collection!(Dictionary, DictionaryMut, CoreDictionary, DICTIONARY, "dictionary");
 
 impl<'a> List<'a> {
+    /// Finds what changes in the list: which elements come, go or change. A change in an object that a link of the elements leads
+    /// to counts too, up to four links away.
+    pub fn watch(&self) -> Result<Watch<Changes>> {
+        Watch::new(self.0.core.clone(), |list, receive| {
+            list.add_notification_callback(converting(receive, Changes::new), None) // Throws
+        })
+    }
+
     /// The element at `index`. Fails if there is none.
     pub fn get<T: FromValue<'a>>(&self, index: usize) -> Result<T> {
         self.0.value(|core| core.get_any(index))
@@ -180,6 +189,14 @@ impl ListMut<'_> {
 }
 
 impl<'a> Set<'a> {
+    /// Finds what changes in the set: which elements come, go or change. A change in an object that a link of the elements leads
+    /// to counts too, up to four links away.
+    pub fn watch(&self) -> Result<Watch<Changes>> {
+        Watch::new(self.0.core.clone(), |set, receive| {
+            set.add_notification_callback(converting(receive, Changes::new), None) // Throws
+        })
+    }
+
     pub fn contains<'v>(&self, value: impl Into<Value<'v>>) -> Result<bool> {
         let value = value.into().to_mixed();
         attempt(|| is_value_assignable(&self.0.core, &value) && self.0.core.find_any(value) < self.0.core.len())
@@ -222,6 +239,15 @@ impl SetMut<'_> {
 }
 
 impl<'a> Dictionary<'a> {
+    /// Finds which keys come, go or get another value. A change in an object that a link of the values leads to counts too, up to
+    /// four links away.
+    pub fn watch(&self) -> Result<Watch<KeyChanges>> {
+        Watch::new(self.0.core.clone(), |dictionary, receive| {
+            let receive = move |changes| receive(KeyChanges::new(changes));
+            dictionary.add_key_based_notification_callback(receive, None) // Throws
+        })
+    }
+
     /// The value for a key.
     pub fn get<T: FromValue<'a>>(&self, key: &str) -> Result<Option<T>> {
         let value = self.0.values(|core| core.try_get_any(Some(key.as_bytes())).map(|value| [value]))?;

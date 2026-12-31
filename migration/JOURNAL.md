@@ -8113,12 +8113,17 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
 - A migration gets the old realm as a `View` and the new one as a `Migration`, which is a transaction that the function cannot end. After
   `rename_property`, the realm gets a changed copy of its schema, because the column key of the property is another one. The C API gives
   that copy to nobody, so a program in C must look up the key again.
-- A `Frozen` realm is `Send` and `Sync`. ThreadSanitizer finds no race in the crate when four threads read one. It needs
-  `-Cunsafe-allow-abi-mismatch=sanitizer`, and `std` is not instrumented, so join the threads with their handles or it reports races.
+- A `Frozen` realm is `Send` and `Sync`. ThreadSanitizer finds no race in the tests of the API. It must know the locks in `std`, or it
+  reports races that are none: `rustup component add rust-src`, then `RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Zsanitizer=thread cargo test -Zbuild-std
+  -p realm --test api --target x86_64-unknown-linux-gnu`.
 - Valgrind reports uninitialised bytes for an encrypted realm only. They are the padding of arrays, which the file has too.
 - An embedded object for an index past the end of a list, or for a key that starts with `$`, stays in the file without a link to it, as
   in C++. The API checks the index and the key first.
-- Not there yet: collections in a property of any type, and notifications.
+- **Changes come from a `Watch`, not from callbacks** (`api/watch.rs`). A callback runs inside of `refresh`, when the realm is borrowed, so
+  it could not use the realm. `Watch` has a callback that puts the changes into a list, and `changes()` returns them after `refresh`.
+  It owns a copy of the results or the accessor, because a notifier ends with its owner. The first element is empty, as the first call in the
+  C API: what changed before the notifier ran for the first time is in no element.
+- Not there yet: collections in a property of any type, and waiting for a change of another process.
 
 ## S2 in Rust
 

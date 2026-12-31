@@ -24,6 +24,19 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! A program that shows data can ask for what changed since the last time. The changes of other threads and processes are in it too:
+//!
+//! ```no_run
+//! # fn f(realm: &mut realm::Realm) -> realm::Result<()> {
+//! let mut watch = realm.query("Person", "TRUEPREDICATE SORT(name ASC)", &[])?.watch()?;
+//! realm.refresh()?;
+//! for changes in watch.changes() {
+//!     println!("new rows: {:?}, rows that are gone: {:?}", changes.insertions, changes.deletions);
+//! }
+//! # Ok(())
+//! # }
+//! ```
 
 #![forbid(unsafe_code)]
 
@@ -83,6 +96,11 @@ pub use realm_core_rs::api::*;
 /// fn f<T: Send>() {}
 /// f::<realm::Frozen>();
 /// f::<realm::Object>();
+/// ```
+/// A watch that goes to another thread:
+/// ```compile_fail,E0277
+/// fn f<T: Send>() {}
+/// f::<realm::Watch<realm::Changes>>();
 /// ```
 /// Results in another thread:
 /// ```compile_fail,E0277

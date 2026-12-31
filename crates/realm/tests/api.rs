@@ -468,3 +468,137 @@ fn values_of_every_type() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn watching() -> Result<()> {
+    let directory = Directory::new("watching");
+    let mut realm = people(&directory);
+    let mut by_name = realm.query("Person", "TRUEPREDICATE SORT(name ASC)", &[])?.watch()?;
+    let mut ada = realm.find("Person", 1)?.unwrap().watch()?;
+    let mut friends = realm.find("Person", 1)?.unwrap().list("friends")?.watch()?;
+    assert!(by_name.changes().is_empty());
+
+    // The first element has no changes.
+    realm.refresh()?;
+    let [first] = &*by_name.changes() else { panic!() };
+    assert!(first.is_empty());
+    let [first] = &*ada.changes() else { panic!() };
+    assert!(first.is_empty());
+    friends.changes();
+    realm.refresh()?;
+    assert!(by_name.changes().is_empty());
+
+    let before = names(&realm, "TRUEPREDICATE SORT(name ASC)", &[])?;
+    // The changes of another thread and those of this one
+    let path = directory.0.join("test.realm");
+    std::thread::spawn(move || {
+        let mut realm = Config::new(path).open().unwrap();
+        realm.write(|tx| tx.create_with_key("Person", 100)?.set("name", "Aaron").map(drop)).unwrap();
+    })
+    .join()
+    .unwrap();
+    assert!(realm.refresh()?);
+    let [changes] = &*by_name.changes() else { panic!() };
+    assert_eq!(changes.insertions, [0]);
+    assert!(changes.deletions.is_empty() && changes.modifications.is_empty());
+
+    realm.write(|tx| {
+        tx.find_or_create("Person", 1)?.0.set("age", 50)?.add("age", 1)?;
+        Ok::<_, Error>(())
+    })?;
+    realm.refresh()?;
+    let position = before.iter().position(|name| name == "Ada").unwrap() + 1;
+    let [changes] = &*by_name.changes() else { panic!() };
+    assert_eq!((&*changes.modifications, &*changes.new_modifications), (&[position][..], &[position][..]));
+    let [changes] = &*ada.changes() else { panic!() };
+    assert_eq!(changes.properties, ["age"]);
+
+    realm.write(|tx| tx.delete_all("Person"))?;
+    realm.refresh()?;
+    let [changes] = &*by_name.changes() else { panic!() };
+    assert_eq!(changes.deletions.len(), before.len() + 1);
+    assert!(ada.changes()[0].is_deleted);
+    assert!(friends.changes().last().unwrap().is_deleted);
+    Ok(())
+}
+
+#[test]
+fn watching_collections() -> Result<()> {
+    let directory = Directory::new("watching-collections");
+    let class = Class::new("Shelf")
+        .property(Property::new("set", Type::Int).set())
+        .property(Property::new("dictionary", Type::Int).dictionary());
+    let mut realm = directory.config().class(class).open()?;
+    let shelf = realm.write(|tx| {
+        let mut shelf = tx.create("Shelf")?;
+        for (key, value) in [("a", 1), ("b", 2), ("c", 3)] {
+            shelf.set_of("set")?.insert(value)?;
+            shelf.dictionary("dictionary")?.insert(key, value)?;
+        }
+        Ok::<_, Error>(shelf.key())
+    })?;
+    let mut set = realm.get(shelf)?.unwrap().set_of("set")?.watch()?;
+    let mut dictionary = realm.get(shelf)?.unwrap().dictionary("dictionary")?.watch()?;
+    let unused = realm.get(shelf)?.unwrap().dictionary("dictionary")?.watch()?;
+    realm.refresh()?;
+    drop(unused);
+    assert!(set.changes()[0].is_empty() && dictionary.changes()[0].is_empty());
+
+    for step in [1, 2] {
+        realm.write(|tx| {
+            let mut shelf = tx.get_mut(shelf)?.unwrap();
+            if step == 1 {
+                shelf.set_of("set")?.insert(0)?;
+                shelf.dictionary("dictionary")?.remove("a")?;
+                shelf.dictionary("dictionary")?.insert("d", 4)?;
+            } else {
+                shelf.set_of("set")?.remove(3)?;
+                shelf.dictionary("dictionary")?.insert("b", 20)?;
+            }
+            Ok::<_, Error>(())
+        })?;
+        realm.refresh()?;
+    }
+    // Two versions, so there are two elements.
+    let changes = set.changes();
+    assert_eq!((&*changes[0].insertions, &*changes[1].deletions), (&[0][..], &[3][..]));
+    let changes = dictionary.changes();
+    assert_eq!((&*changes[0].deletions, &*changes[0].insertions), (&["a".into()][..], &["d".into()][..]));
+    assert_eq!(changes[1].modifications, ["b"]);
+    assert_eq!((changes.len(), dictionary.changes().len()), (2, 0));
+
+    // A frozen realm never changes.
+    assert!(realm.freeze()?.all("Shelf")?.watch().is_err());
+    // The realm stays open for these.
+    drop(realm);
+    assert!(set.changes().is_empty());
+    Ok(())
+}
+
+#[test]
+fn watching_while_others_write() -> Result<()> {
+    let directory = Directory::new("watching-others");
+    let mut realm = people(&directory);
+    let mut watch = realm.all("Person")?.watch()?;
+    realm.refresh()?;
+    watch.changes();
+    let writers: Vec<_> = (0..3)
+        .map(|writer| {
+            let path = directory.0.join("test.realm");
+            std::thread::spawn(move || {
+                let mut realm = Config::new(path).open().unwrap();
+                for i in 0..20 {
+                    realm.write(|tx| tx.create_with_key("Person", 1000 * (writer + 1) + i).map(drop)).unwrap();
+                }
+            })
+        })
+        .collect();
+    let mut count = 3;
+    while count < 63 {
+        realm.refresh()?;
+        count += watch.changes().iter().map(|changes| changes.insertions.len()).sum::<usize>();
+        assert_eq!(count, realm.all("Person")?.len()?);
+    }
+    writers.into_iter().for_each(|writer| writer.join().unwrap());
+    Ok(())
+}
