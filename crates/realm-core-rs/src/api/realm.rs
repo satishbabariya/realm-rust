@@ -260,7 +260,10 @@ impl Migration<'_> {
 
     /// Gives the values of the old property to a new one with the same type.
     pub fn rename_property(&mut self, class: &str, old: &str, new: &str) -> Result<()> {
-        attempt(|| self.0.realm.view.realm.rename_property_in_migration(class.as_bytes(), old.as_bytes(), new.as_bytes()))
+        attempt(|| {
+            self.0.realm.view.realm.rename_property_in_migration(class.as_bytes(), old.as_bytes(), new.as_bytes())
+        })?
+        .map_err(Error::of)
     }
 }
 

@@ -15,10 +15,10 @@ use crate::object_store::object_schema::Name;
 use crate::object_store::scheduler::Scheduler;
 use crate::object_store::schema::{Schema, SubsetMode};
 
-/// Gets the realm as it was before the migration, the realm that is being migrated, and its schema. Can throw.
-pub(crate) type MigrationFunction = Arc<dyn Fn(&RealmRef, &RealmRef, &Arc<Schema>) + Send + Sync>;
-/// Gets a realm whose file is new. Can throw.
-pub(crate) type InitializationFunction = Arc<dyn Fn(&RealmRef) + Send + Sync>;
+/// Gets the realm as it was before the migration, the realm that is being migrated, and its schema.
+pub(crate) type MigrationFunction = Arc<dyn Fn(&RealmRef, &RealmRef, &Arc<Schema>) -> Result<(), Error> + Send + Sync>;
+/// Gets a realm whose file is new.
+pub(crate) type InitializationFunction = Arc<dyn Fn(&RealmRef) -> Result<(), Error> + Send + Sync>;
 /// Gets the size of the file and the size of the data in it. Can throw.
 pub(crate) type ShouldCompactFunction = Arc<dyn Fn(usize, usize) -> bool + Send + Sync>;
 

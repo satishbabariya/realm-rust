@@ -33,3 +33,8 @@ fn mistakes_in_queries_are_errors_without_unwinding() {
 fn files_that_do_not_open_are_errors_without_unwinding() {
     run_with_abort("bad_opens");
 }
+
+#[test]
+fn classes_that_do_not_fit_are_errors_without_unwinding() {
+    run_with_abort("bad_schemas");
+}

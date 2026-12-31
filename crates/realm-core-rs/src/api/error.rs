@@ -21,9 +21,9 @@ impl Error {
         Error { code, message: message.into() }
     }
 
-    /// Unwinds to the next [`attempt`].
-    pub(super) fn throw(self) -> ! {
-        error::Error::new(error::Class::RuntimeError, self.code, self.message).throw()
+    /// The error of a function of the user, for the engine.
+    pub(super) fn into_core(self) -> error::Error {
+        error::Error::new(error::Class::RuntimeError, self.code, self.message)
     }
 
     /// The number of the error, which is a `realm_errno_e` of the C API.

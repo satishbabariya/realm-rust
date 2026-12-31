@@ -4,7 +4,7 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::error::attempt;
+use crate::error::{attempt, Error};
 
 use super::columns::{
     get_opposite_column, get_opposite_table_key, nullify_links, remove_recursive, terminate,
@@ -21,7 +21,7 @@ use crate::cluster_tree::FieldValue;
 use crate::error_codes::code;
 use crate::global_key::GlobalKey;
 use crate::obj::{key_unresolved, CascadeState, Obj, MODE_NONE, MODE_STRONG, NULL_KEY};
-use crate::throw::{throw_format, Class};
+use crate::throw::{format, throw_format, Class};
 use crate::types::{Mixed, ObjectKeys, Printable};
 
 // The slots of the collision map: three arrays with an element for each object in it.
@@ -564,18 +564,19 @@ pub fn do_set_primary_key_column(t: &Table, col_key: i64) {
 }
 
 /// `void Table::set_primary_key_column(ColKey)`
-pub fn set_primary_key_column(t: &Table, col_key: i64) {
+pub fn set_primary_key_column(t: &Table, col_key: i64) -> Result<(), Error> {
     if col_key == t.primary_key_col() {
-        return;
+        return Ok(());
     }
     if col_key < 0 {
         terminate(c"Assertion failed: col_key.value >= 0", 2909);
     }
     if col_key != COLKEY_NULL {
         t.check_column(col_key); // Throws
-        validate_column_is_unique(t, col_key); // Throws
+        validate_column_is_unique(t, col_key)?;
     }
     do_set_primary_key_column(t, col_key); // Throws
+    Ok(())
 }
 
 /// `bool Table::contains_unique_values(ColKey) const`
@@ -591,23 +592,27 @@ pub fn contains_unique_values(t: &Table, col_key: i64) -> bool {
 }
 
 /// `void Table::validate_column_is_unique(ColKey) const`
-pub fn validate_column_is_unique(t: &Table, col_key: i64) {
+pub fn validate_column_is_unique(t: &Table, col_key: i64) -> Result<(), Error> {
     if !contains_unique_values(t, col_key) {
-        throw_format(
+        return Err(Error::new(
             Class::MigrationFailed,
             code::MigrationFailed,
-            c"Primary key property '%1.%2' has duplicate values after migration.",
-            &[text(get_class_name(t)), text(t.column_name(col_key))],
-        );
+            format(
+                c"Primary key property '%1.%2' has duplicate values after migration.",
+                &[text(get_class_name(t)), text(t.column_name(col_key))],
+            ),
+        ));
     }
+    Ok(())
 }
 
 /// `void Table::validate_primary_column()`
-pub fn validate_primary_column(t: &Table) {
+pub fn validate_primary_column(t: &Table) -> Result<(), Error> {
     let col_key = t.primary_key_col();
     if col_key != COLKEY_NULL {
-        validate_column_is_unique(t, col_key); // Throws
+        validate_column_is_unique(t, col_key)?;
     }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

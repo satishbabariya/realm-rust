@@ -8314,14 +8314,15 @@ built with `panic = "abort"` cannot unwind, so it ended for a mistake in a query
   throws another (`ListNode` with types, `IN` with a list of other types), the port looks at the class of the `Err`.
 - Done: what reads a query and builds it (`parser/`, `query/q_build.rs`, `expr/geo.rs`), and what opens a file: `file.rs`,
   `file_mapper.rs`, `encrypted_file_mapping.rs`, attaching and mapping in `alloc_slab/`, `db/open.rs`, `backup_restore.rs`, the pipe for
-  notifications, and `RealmCoordinator`. Not done: errors while a query runs, the schema and migrations, reads and writes.
+  notifications, and `RealmCoordinator`, and the schema: `object_store.rs`, `shared_realm/schema.rs`, and what a function for a migration
+  returns. Not done: errors while a query runs, reads and writes.
 - `noexcept` stays where C++ has it, also around a function that is converted: a failed read of the IVs of a page still ends the process.
 - A guard that cleans up only while something unwinds (`OnUnwind`) does nothing for an `Err`. Look for them in what you convert. `OnDrop`
   with `cancel()` is right for both.
 - `GeoWithinCompare::new` looks for the columns of the place, which C++ does in `set_base_table`. The driver gives the expression to a
   query right after that, so the user sees the same error.
-- `crates/realm/tests/abort.rs` runs `examples/bad_queries.rs` and `bad_opens.rs` built with `panic = "abort"`. Add an example for each
-  part that is done.
+- `crates/realm/tests/abort.rs` runs `examples/bad_queries.rs`, `bad_opens.rs` and `bad_schemas.rs` built with `panic = "abort"`. Add an
+  example for each part that is done.
 
 ## The license, and the sort without the text of libstdc++
 

@@ -16,6 +16,7 @@ use super::object_schema::{
 use super::schema::{ChangeKind, IndexType, Schema, SchemaChange};
 use std::sync::Arc;
 use crate::db::{p_bytes, p_int, p_uint, LEVEL_DEBUG};
+use crate::error::Error;
 use crate::error_codes::code;
 use crate::group::Group;
 use crate::logger::Logger;
@@ -26,7 +27,7 @@ use crate::table::nullability::set_nullability;
 use crate::table::objects::{create_object, set_primary_key_column};
 use crate::table::Table;
 use crate::table_ref::TableRef;
-use crate::throw::{throw, throw_format, Class};
+use crate::throw::{format, Class};
 use crate::transaction::Transaction;
 use crate::types::Mixed;
 
@@ -226,10 +227,10 @@ fn explain(change: &SchemaChange, errors: &mut Errors) {
     }
 }
 
-/// Throws the messages, if there are any.
-fn throw_errors(errors: &Errors, code: i32, header: &str, footer: &[u8]) {
+/// An error with the messages, if there are any.
+fn check_errors(errors: &Errors, code: i32, header: &str, footer: &[u8]) -> Result<(), Error> {
     if errors.0.is_empty() {
-        return;
+        return Ok(());
     }
     let mut message: Vec<u8> = header.into();
     for error in &errors.0 {
@@ -237,17 +238,17 @@ fn throw_errors(errors: &Errors, code: i32, header: &str, footer: &[u8]) {
         message.extend_from_slice(error);
     }
     message.extend_from_slice(footer);
-    throw(Class::LogicError, code, &message)
+    Err(Error::new(Class::LogicError, code, message))
 }
 
-/// `throw SchemaValidationException(errors)`, if there are any.
-pub(crate) fn verify_valid(errors: &Errors) {
-    throw_errors(errors, code::SchemaValidationFailed, "Schema validation failed due to the following errors:", b"");
+/// `SchemaValidationException(errors)`, if there are any.
+pub(crate) fn verify_valid(errors: &Errors) -> Result<(), Error> {
+    check_errors(errors, code::SchemaValidationFailed, "Schema validation failed due to the following errors:", b"")
 }
 
-/// `throw SchemaMismatchException(errors)`, if there are any.
-fn verify_no_mismatch(errors: &Errors) {
-    throw_errors(errors, code::SchemaMismatch, "Migration is required due to the following errors:", b"");
+/// `SchemaMismatchException(errors)`, if there are any.
+fn verify_no_mismatch(errors: &Errors) -> Result<(), Error> {
+    check_errors(errors, code::SchemaMismatch, "Migration is required due to the following errors:", b"")
 }
 
 /// `needs_migration(changes)`
@@ -269,14 +270,14 @@ pub(super) fn needs_migration(changes: &[SchemaChange]) -> bool {
 }
 
 /// `verify_no_changes_required(changes)`
-pub(super) fn verify_no_changes_required(changes: &[SchemaChange]) {
+pub(super) fn verify_no_changes_required(changes: &[SchemaChange]) -> Result<(), Error> {
     let mut errors = Errors::default();
     changes.iter().for_each(|change| explain(change, &mut errors));
-    verify_no_mismatch(&errors);
+    verify_no_mismatch(&errors)
 }
 
 /// `verify_valid_additive_changes(changes, update_indexes)`: whether the file has to be changed.
-pub(super) fn verify_valid_additive_changes(changes: &[SchemaChange], update_indexes: bool) -> bool {
+pub(super) fn verify_valid_additive_changes(changes: &[SchemaChange], update_indexes: bool) -> Result<bool, Error> {
     let mut errors = Errors::default();
     let (mut index_changes, mut other_changes) = (false, false);
     for change in changes {
@@ -288,12 +289,12 @@ pub(super) fn verify_valid_additive_changes(changes: &[SchemaChange], update_ind
         }
     }
     let header = "The following changes cannot be made in additive-only schema mode:";
-    throw_errors(&errors, code::InvalidSchemaChange, header, DEVELOPMENT_MODE_MESSAGE);
-    other_changes || (index_changes && update_indexes)
+    check_errors(&errors, code::InvalidSchemaChange, header, DEVELOPMENT_MODE_MESSAGE)?;
+    Ok(other_changes || (index_changes && update_indexes))
 }
 
 /// `verify_valid_external_changes(changes)`
-pub(super) fn verify_valid_external_changes(changes: &[SchemaChange]) {
+pub(super) fn verify_valid_external_changes(changes: &[SchemaChange]) -> Result<(), Error> {
     let mut errors = Errors::default();
     for change in changes {
         match change.kind {
@@ -307,11 +308,11 @@ pub(super) fn verify_valid_external_changes(changes: &[SchemaChange]) {
         }
     }
     let header = "Unsupported schema changes were made by another client or process:";
-    throw_errors(&errors, code::InvalidSchemaChange, header, DEVELOPMENT_MODE_MESSAGE);
+    check_errors(&errors, code::InvalidSchemaChange, header, DEVELOPMENT_MODE_MESSAGE)
 }
 
 /// `verify_compatible_for_immutable_and_readonly(changes)`
-pub(super) fn verify_compatible_for_immutable_and_readonly(changes: &[SchemaChange]) {
+pub(super) fn verify_compatible_for_immutable_and_readonly(changes: &[SchemaChange]) -> Result<(), Error> {
     let mut errors = Errors::default();
     for change in changes {
         match change.kind {
@@ -324,7 +325,12 @@ pub(super) fn verify_compatible_for_immutable_and_readonly(changes: &[SchemaChan
             _ => explain(change, &mut errors),
         }
     }
-    throw_errors(&errors, code::InvalidSchemaChange, "The following changes cannot be made in read-only schema mode:", b"");
+    check_errors(
+        &errors,
+        code::InvalidSchemaChange,
+        "The following changes cannot be made in read-only schema mode:",
+        b"",
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -383,25 +389,26 @@ fn make_property_required(group: &Group, table: &Table, property: &Property) {
 }
 
 /// `set_primary_key(table, property)`
-fn set_primary_key(table: &Table, property: Option<&Property>) {
-    set_primary_key_column(table, property.map_or(NULL_COL_KEY, |property| column_of(table, property))); // Throws
+fn set_primary_key(table: &Table, property: Option<&Property>) -> Result<(), Error> {
+    set_primary_key_column(table, property.map_or(NULL_COL_KEY, |property| column_of(table, property)))
 }
 
 /// `create_initial_tables(group, changes)`
-fn create_initial_tables(group: &Group, changes: &[SchemaChange]) {
+fn create_initial_tables(group: &Group, changes: &[SchemaChange]) -> Result<(), Error> {
     for change in changes {
         let class = change.class;
         match change.kind {
             ChangeKind::ChangeTableType { new, .. } => set_table_type(table_of(group, &class.name), new, false), // Throws
             ChangeKind::RemoveProperty(property) => remove_column(table_of(group, &class.name), property.column_key), // Throws
-            ChangeKind::ChangePrimaryKey(property) => set_primary_key(table_of(group, &class.name), property), // Throws
-            _ => apply_before_migration(group, change), // Throws
+            ChangeKind::ChangePrimaryKey(property) => set_primary_key(table_of(group, &class.name), property)?,
+            _ => apply_before_migration(group, change)?,
         }
     }
+    Ok(())
 }
 
 /// `apply_pre_migration_changes`, for one change.
-fn apply_before_migration(group: &Group, change: &SchemaChange) {
+fn apply_before_migration(group: &Group, change: &SchemaChange) -> Result<(), Error> {
     let class = change.class;
     let table = || table_of(group, &class.name);
     match change.kind {
@@ -413,7 +420,7 @@ fn apply_before_migration(group: &Group, change: &SchemaChange) {
         }
         ChangeKind::MakePropertyRequired(property) => make_property_required(group, table(), property),
         // The new one is set after the migration.
-        ChangeKind::ChangePrimaryKey(_) => set_primary_key_column(table(), NULL_COL_KEY),
+        ChangeKind::ChangePrimaryKey(_) => set_primary_key_column(table(), NULL_COL_KEY)?,
         ChangeKind::AddIndex(property, ty) => add_search_index(table(), column_of(table(), property), ty as i32),
         ChangeKind::RemoveIndex(property) => remove_search_index(table(), column_of(table(), property)),
         ChangeKind::ChangePropertyType { old, new } => {
@@ -422,6 +429,7 @@ fn apply_before_migration(group: &Group, change: &SchemaChange) {
         }
         ChangeKind::RemoveTable | ChangeKind::ChangeTableType { .. } | ChangeKind::RemoveProperty(_) => {}
     }
+    Ok(())
 }
 
 /// `apply_additive_changes(group, changes, true)`
@@ -439,8 +447,8 @@ fn apply_additive_changes(group: &Group, changes: &[SchemaChange]) {
     }
 }
 
-/// `apply_non_migration_changes(group, changes)`: throws after it has made all others if a change needs a migration.
-fn apply_non_migration_changes(group: &Group, changes: &[SchemaChange]) {
+/// `apply_non_migration_changes(group, changes)`: fails after it has made all others if a change needs a migration.
+fn apply_non_migration_changes(group: &Group, changes: &[SchemaChange]) -> Result<(), Error> {
     let mut errors = Errors::default();
     for change in changes {
         let table = || table_of(group, &change.class.name);
@@ -452,7 +460,7 @@ fn apply_non_migration_changes(group: &Group, changes: &[SchemaChange]) {
             _ => explain(change, &mut errors),
         }
     }
-    verify_no_mismatch(&errors);
+    verify_no_mismatch(&errors)
 }
 
 /// `apply_post_migration_changes(group, changes, initial_schema, did_reread_schema, handle_backlinks_automatically)`.
@@ -462,7 +470,7 @@ fn apply_post_migration_changes(
     changes: &[SchemaChange],
     initial_schema: Option<&Schema>,
     handle_backlinks: bool,
-) {
+) -> Result<(), Error> {
     for change in changes {
         let class = change.class;
         let table = || table_of(group, &class.name);
@@ -470,26 +478,24 @@ fn apply_post_migration_changes(
             ChangeKind::RemoveProperty(property) => {
                 if let Some(schema) = initial_schema.filter(|schema| !schema.is_empty()) {
                     if schema.find(&class.name).and_then(|class| class.property(&property.name)).is_none() {
-                        throw_format(
-                            Class::LogicError,
-                            code::InvalidProperty,
-                            c"Renamed property '%1.%2' does not exist.",
-                            &[p_bytes(&class.name), p_bytes(&property.name)],
-                        );
+                        let values = [p_bytes(&class.name), p_bytes(&property.name)];
+                        let message = format(c"Renamed property '%1.%2' does not exist.", &values);
+                        return Err(Error::new(Class::LogicError, code::InvalidProperty, message));
                     }
                 }
                 remove_column(table(), property.column_key);
             }
-            ChangeKind::ChangePrimaryKey(property) => set_primary_key(table(), property),
+            ChangeKind::ChangePrimaryKey(property) => set_primary_key(table(), property)?,
             ChangeKind::AddTable => create_table(group, class),
             ChangeKind::AddInitialProperties if initial_schema.is_some() => add_initial_columns(group, class),
             ChangeKind::AddIndex(property, ty) => add_search_index(table(), property.column_key, ty as i32),
             ChangeKind::RemoveIndex(property) => remove_search_index(table(), property.column_key),
             ChangeKind::ChangeTableType { new, .. } => set_table_type(table(), new, handle_backlinks),
-            ChangeKind::ChangePropertyType { new, .. } if new.is_primary => set_primary_key(table(), Some(new)),
+            ChangeKind::ChangePropertyType { new, .. } if new.is_primary => set_primary_key(table(), Some(new))?,
             _ => {}
         }
     }
+    Ok(())
 }
 
 /// Logs how long the migration took when it goes out of scope.
@@ -518,6 +524,9 @@ impl MigrationLogger {
     }
 }
 
+/// Gets the target schema.
+type MigrationStep<'a> = dyn FnMut(&mut Schema) -> Result<(), Error> + 'a;
+
 /// What a realm asks for with `apply_schema_changes`.
 pub(super) struct Migration<'a> {
     /// The version that the file has, or [`NOT_VERSIONED`].
@@ -525,13 +534,18 @@ pub(super) struct Migration<'a> {
     pub(super) to_version: u64,
     pub(super) mode: u8,
     pub(super) handle_backlinks: bool,
-    /// The function of the user. It gets the target schema.
-    pub(super) function: Option<&'a mut dyn FnMut(&mut Schema)>,
+    /// Calls the function of the user.
+    pub(super) function: Option<&'a mut MigrationStep<'a>>,
 }
 
 /// `apply_schema_changes(transaction, schema_version, target_schema, target_schema_version, mode, changes,
 /// handle_automatically_backlinks, migration_function)`
-pub(super) fn apply_schema_changes(transaction: &Transaction, target: &mut Schema, changes: &[SchemaChange], migration: Migration) {
+pub(super) fn apply_schema_changes(
+    transaction: &Transaction,
+    target: &mut Schema,
+    changes: &[SchemaChange],
+    migration: Migration,
+) -> Result<(), Error> {
     let Migration { from_version, to_version, mode, handle_backlinks, function } = migration;
     let mode_name = p_bytes(MODE_NAMES.get(usize::from(mode)).copied().unwrap_or_default());
     let start = Instant::now();
@@ -551,78 +565,86 @@ pub(super) fn apply_schema_changes(transaction: &Transaction, target: &mut Schem
         apply_additive_changes(group, changes); // Throws
         set_schema_version(group, to_version); // Throws
         set_schema_keys(group, target);
-        return;
+        return Ok(());
     }
 
     if from_version == NOT_VERSIONED {
         if mode != MODE_READ_ONLY {
-            create_initial_tables(group, changes); // Throws
+            create_initial_tables(group, changes)?;
         }
         set_schema_version(group, to_version); // Throws
         set_schema_keys(group, target);
-        return;
+        return Ok(());
     }
 
-    let run = |function: &mut dyn FnMut(&mut Schema), target: &mut Schema| {
+    let run = |function: &mut MigrationStep, target: &mut Schema| -> Result<(), Error> {
         timer.logger.log(c"Calling migration function", &[]);
         let start = Instant::now();
-        function(target); // Throws
+        function(target)?;
         timer.logger.log(c"Migration function did run in %1 us", &[p_int(start.elapsed().as_micros() as i64)]);
+        Ok(())
     };
 
     if mode == MODE_MANUAL {
         if let Some(function) = function {
-            run(function, target); // Throws
+            run(function, target)?;
         }
-        verify_no_changes_required(&schema_from_group(group).compare(target, false, false)); // Throws
-        group.validate_primary_columns(); // Throws
+        verify_no_changes_required(&schema_from_group(group).compare(target, false, false))?;
+        group.validate_primary_columns()?;
         set_schema_keys(group, target);
         set_schema_version(group, to_version); // Throws
-        return;
+        return Ok(());
     }
 
     if from_version == to_version {
-        apply_non_migration_changes(group, changes); // Throws
+        apply_non_migration_changes(group, changes)?;
         set_schema_keys(group, target);
-        return;
+        return Ok(());
     }
 
     let old_schema = schema_from_group(group); // Throws
-    changes.iter().for_each(|change| apply_before_migration(group, change)); // Throws
+    changes.iter().try_for_each(|change| apply_before_migration(group, change))?;
     if let Some(function) = function {
         set_schema_keys(group, target);
-        run(function, target); // Throws
+        run(function, target)?;
 
         // The migration function may have changed the schema, so read it again
         let schema = schema_from_group(group); // Throws
         let changes = schema.compare(target, false, false);
-        apply_post_migration_changes(group, &changes, Some(&old_schema), handle_backlinks); // Throws
-        group.validate_primary_columns(); // Throws
+        apply_post_migration_changes(group, &changes, Some(&old_schema), handle_backlinks)?;
+        group.validate_primary_columns()?;
     } else {
-        apply_post_migration_changes(group, changes, None, handle_backlinks); // Throws
+        apply_post_migration_changes(group, changes, None, handle_backlinks)?;
     }
     set_schema_version(group, to_version); // Throws
     set_schema_keys(group, target);
+    Ok(())
 }
 
 /// `rename_property(group, target_schema, object_type, old_name, new_name)`
-pub(crate) fn rename_property(group: &Group, target_schema: &mut Schema, class: &[u8], old_name: &[u8], new_name: &[u8]) {
-    let fail = |code, format, more: &[&[u8]]| -> ! {
+pub(crate) fn rename_property(
+    group: &Group,
+    target_schema: &mut Schema,
+    class: &[u8],
+    old_name: &[u8],
+    new_name: &[u8],
+) -> Result<(), Error> {
+    let fail = |code, fmt, more: &[&[u8]]| {
         let values: Vec<_> = [class, old_name, new_name].iter().chain(more).map(|value| p_bytes(value)).collect();
-        throw_format(Class::LogicError, code, format, &values)
+        Err(Error::new(Class::LogicError, code, format(fmt, &values)))
     };
     let Some(table) = find_table(group, class) else {
-        fail(code::NoSuchTable, c"Cannot rename properties for type '%1' because it does not exist.", &[])
+        return fail(code::NoSuchTable, c"Cannot rename properties for type '%1' because it does not exist.", &[]);
     };
     let Some(target) = target_schema.find_mut(class) else {
-        fail(
+        return fail(
             code::NoSuchTable,
             c"Cannot rename properties for type '%1' because it has been removed from the Realm.",
             &[],
-        )
+        );
     };
     if target.property(old_name).is_some() {
-        fail(
+        return fail(
             code::IllegalOperation,
             c"Cannot rename property '%1.%2' to '%3' because the source property still exists.",
             &[],
@@ -630,23 +652,23 @@ pub(crate) fn rename_property(group: &Group, target_schema: &mut Schema, class: 
     }
     let existing = class_from_table(group, class, table); // Throws
     let Some(old) = existing.property(old_name) else {
-        fail(code::InvalidProperty, c"Cannot rename property '%1.%2' because it does not exist.", &[])
+        return fail(code::InvalidProperty, c"Cannot rename property '%1.%2' because it does not exist.", &[]);
     };
     let Some(new) = existing.property(new_name) else {
         // The new name is that of a version between the old one and the new one, so there is nothing more to check.
         rename_column(table, old.column_key, new_name); // Throws
-        return;
+        return Ok(());
     };
     let (old_type, new_type) = (old.property_type, new.property_type);
     if !new_type.is(old_type.base()) || old.object_type != new.object_type {
-        fail(
+        return fail(
             code::IllegalOperation,
             c"Cannot rename property '%1.%2' to '%3' because it would change from type '%4' to '%5'.",
             &[&old.type_string(), &new.type_string()],
         );
     }
     if old_type.is_nullable() && !new_type.is_nullable() {
-        fail(
+        return fail(
             code::IllegalOperation,
             c"Cannot rename property '%1.%2' to '%3' because it would change from optional to required.",
             &[],
@@ -661,4 +683,5 @@ pub(crate) fn rename_property(group: &Group, target_schema: &mut Schema, class: 
     if new_type.is_nullable() && !old_type.is_nullable() {
         set_nullability(table, old.column_key, true, false); // Throws
     }
+    Ok(())
 }
