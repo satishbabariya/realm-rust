@@ -8073,6 +8073,13 @@ part of the C API.
 `file::{Access, Create, Mode}` now, and `File::open` lost its flags argument, which every caller passed as 0. Only
 `Mode::Append` (the backup log) sets a flag, and nothing truncates. `MapBase` is no longer `repr(C)`.
 
+## Only the lock file keeps a C++ layout in db/
+
+`Transaction`, `ReadLockInfo`, `VersionId` and the `unique_lock` of the control mutex are no longer `repr(C)`, and
+`std::optional<ReadLockInfo>` is an `Option`. `SharedInfo`, the version list (`Readers`, `ReadCount`) and the mutexes
+and condition variables in it keep their C++ layout and asserts: they live in the `.lock` file, which a C++ process
+can share with a Rust one.
+
 ## Databases, transactions and realms are in `Arc`
 
 `DbRef`, `TransactionRef` and `RealmRef` hold an `Arc`, and `Db`, `Transaction`, `Group` and `SlabAlloc` have a `Drop`. The control blocks of

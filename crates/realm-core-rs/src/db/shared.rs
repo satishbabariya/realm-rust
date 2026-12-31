@@ -16,7 +16,6 @@ use core::ptr::NonNull;
 use core::sync::atomic::{compiler_fence, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
 
-use crate::abi::layout as L;
 use crate::file::{get_size, prealloc, File, MapBase};
 use crate::interprocess_condvar::{interprocess_condvar_init_shared_part, SharedCondVar};
 use crate::mutex::{InterprocessMutex, Mutex, RobustMutex};
@@ -178,7 +177,6 @@ pub(crate) enum LockType {
 }
 
 /// `DB::ReadLockInfo`: a lock on a version, so that its part of the file is not used again.
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct ReadLockInfo {
     pub(crate) version: u64,
@@ -188,14 +186,6 @@ pub(crate) struct ReadLockInfo {
     pub(crate) file_size: u64,
     pub(crate) lock_type: LockType,
 }
-const _: () = {
-    assert!(size_of::<ReadLockInfo>() == L::RLI_SIZE && offset_of!(ReadLockInfo, version) == L::RLI_m_version);
-    assert!(offset_of!(ReadLockInfo, reader_idx) == L::RLI_m_reader_idx);
-    assert!(offset_of!(ReadLockInfo, top_ref) == L::RLI_m_top_ref);
-    assert!(offset_of!(ReadLockInfo, file_size) == L::RLI_m_file_size);
-    assert!(offset_of!(ReadLockInfo, lock_type) == L::RLI_m_type);
-};
-
 impl ReadLockInfo {
     /// `ReadLockInfo()`: a lock on no version.
     pub(crate) const NONE: ReadLockInfo =
