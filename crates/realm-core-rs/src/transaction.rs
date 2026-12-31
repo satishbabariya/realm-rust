@@ -708,7 +708,7 @@ pub unsafe fn upgrade_file_format(this: &Transaction, target: i32) {
             let table = group.attached_table(key); // Throws
             let col_key = table.primary_key_col();
             if col_key != COLKEY_NULL {
-                do_add_search_index(table, col_key, INDEX_TYPE_GENERAL); // Throws
+                do_add_search_index(table, col_key, INDEX_TYPE_GENERAL).or_throw(); // Throws
             }
         });
     }

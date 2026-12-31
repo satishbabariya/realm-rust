@@ -4,7 +4,8 @@ use core::marker::PhantomData;
 use core::mem::take;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::error::{attempt, Result};
+use super::error::{run, Result};
+use crate::error;
 use crate::object_store::collection_change_builder::CollectionChangeSet;
 use crate::object_store::collection_notifier::{Callback, NotificationToken};
 use crate::object_store::dictionary::DictionaryChangeSet;
@@ -32,7 +33,7 @@ impl<C> Watch<C> {
     /// Calls `add` with the target, and a function that `add` gives to the target.
     pub(super) fn new<T: 'static>(
         mut target: T,
-        add: impl FnOnce(&mut T, Box<dyn Fn(C) + Send + Sync>) -> NotificationToken,
+        add: impl FnOnce(&mut T, Box<dyn Fn(C) + Send + Sync>) -> core::result::Result<NotificationToken, error::Error>,
     ) -> Result<Self>
     where
         C: Send + 'static,
@@ -40,7 +41,7 @@ impl<C> Watch<C> {
         let received = Received::default();
         let receiver = received.clone();
         let receive = move |changes| receiver.lock().unwrap_or_else(PoisonError::into_inner).push(changes);
-        let token = attempt(|| add(&mut target, Box::new(receive)))?;
+        let token = run(|| add(&mut target, Box::new(receive)))?;
         Ok(Watch { _token: token, _target: Box::new(target), received, thread: PhantomData })
     }
 

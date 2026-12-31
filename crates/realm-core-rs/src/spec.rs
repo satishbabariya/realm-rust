@@ -24,9 +24,10 @@ use core::ffi::CStr;
 
 use crate::array::{create_static, Array, ArrayCell, LocalArray, MemRef, Place};
 use crate::abi::layout as L;
+use crate::error::Error;
 use crate::leaf::child::Accessor;
 use crate::leaf::short_texts::ShortTexts;
-use crate::obj::throw_invalid_argument_fmt;
+use crate::throw::{error_format, Class};
 use crate::printable::Printable;
 
 const ENUM_KEYS_NDX: usize = 4;
@@ -138,10 +139,10 @@ impl Spec {
     }
 }
 
-/// `throw InvalidArgument(ErrorCodes::InvalidName, util::format(fmt, name))`.
+/// `InvalidArgument(ErrorCodes::InvalidName, util::format(fmt, name))`.
 #[cold]
-fn throw_invalid_name(fmt: &CStr, name: &[u8]) -> ! {
-    throw_invalid_argument_fmt(L::ErrorCodes_InvalidName, fmt, &[Printable::bytes(name)])
+fn invalid_name(fmt: &CStr, name: &[u8]) -> Error {
+    error_format(Class::InvalidArgument, L::ErrorCodes_InvalidName, fmt, &[Printable::bytes(name)])
 }
 
 /// `void Spec::detach() noexcept`
@@ -190,12 +191,12 @@ pub fn insert_column(
     r#type: i32,
     name: &[u8],
     attr: i32,
-) {
+) -> Result<(), Error> {
     if name.len() > L::Table_max_column_name_length {
-        throw_invalid_name(c"Name too long: %1", name);
+        return Err(invalid_name(c"Name too long: %1", name));
     }
     if this.column_ndx(name).is_some() {
-        throw_invalid_name(c"Property name in use: %1", name);
+        return Err(invalid_name(c"Property name in use: %1", name));
     }
 
     let backlink = i64::from(r#type) == L::col_type_BackLink;
@@ -211,6 +212,7 @@ pub fn insert_column(
     if this.enumkeys.is_attached() && !backlink {
         this.enumkeys.insert(column_ndx, 0); // Throws
     }
+    Ok(())
 }
 
 /// `bool Spec::is_string_enum_type(size_t) const noexcept`

@@ -15,6 +15,7 @@ use super::object_changeset::ObjectChangeSet;
 use super::shared_realm::RealmRef;
 use crate::collection::base::CollectionPtr;
 use crate::db::txn::TransactionRef;
+use crate::error::OrThrow;
 use crate::obj::{table_get_class_name, NULL_KEY};
 use crate::query::q::Query;
 use crate::transaction::import::import_collection;
@@ -76,7 +77,7 @@ impl ViewInTransaction {
     /// Advances the transaction to this version, if there is one.
     fn advance_to(&self, target: &Transaction) {
         if let Some(transaction) = &self.transaction {
-            transaction.advance_read(None, target.version_id()); // Throws
+            transaction.advance_read(None, target.version_id()).or_throw(); // Throws
         }
     }
 

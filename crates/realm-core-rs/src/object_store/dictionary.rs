@@ -17,7 +17,7 @@ use super::collection_notifier::{lock, NotificationToken};
 use super::deep_change_checker::KeyPathArray;
 use super::index_set::IndexSet;
 use super::results::Results;
-use crate::error::Error;
+use crate::error::{Error, OrThrow};
 use crate::sort_descriptor::DescriptorOrdering;
 use crate::types::Mixed;
 use std::sync::{Arc, Mutex};
@@ -207,7 +207,7 @@ impl Dictionary {
         &mut self,
         callback: impl Fn(DictionaryChangeSet) + Send + Sync + 'static,
         key_paths: Option<KeyPathArray>,
-    ) -> NotificationToken {
+    ) -> Result<NotificationToken, Error> {
         self.elements(); // Throws
         let dictionary = self.core_ptr().clone();
         let transaction = transaction_of(&*dictionary).duplicate(); // Throws
@@ -228,7 +228,8 @@ impl Dictionary {
                 if c.collection_root_was_deleted {
                     *previous = None;
                 } else if let Some(previous) = previous {
-                    previous.transaction.advance_read(None, transaction_of(&**current).version_id()); // Throws
+                    previous.transaction.advance_read(None, transaction_of(&**current).version_id()).or_throw();
+                    // Throws
                 }
                 changes
             };

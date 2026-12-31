@@ -3,7 +3,7 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::error::OrThrow;
+use crate::error::{Error, OrThrow};
 use core::ffi::CStr;
 
 use super::index::refresh_index_accessors;
@@ -12,7 +12,7 @@ use super::*;
 use crate::array::Place;
 use crate::collection::base::CollectionType;
 use crate::obj::CascadeState;
-use crate::throw::{throw, Class};
+use crate::throw::Class;
 
 // `Table::Type`
 pub(crate) const TYPE_TOP_LEVEL: u8 = 0;
@@ -27,10 +27,10 @@ pub(super) fn terminate(message: &CStr, line: i64) -> ! {
     crate::terminate::terminate(message, TABLE_CPP, line)
 }
 
-/// `throw IllegalOperation(message)`
+/// `IllegalOperation(message)`
 #[cold]
-pub(super) fn throw_illegal(message: &[u8]) -> ! {
-    throw(Class::IllegalOperation, crate::error_codes::code::IllegalOperation, message)
+fn illegal(message: &[u8]) -> Error {
+    Error::new(Class::IllegalOperation, crate::error_codes::code::IllegalOperation, message)
 }
 
 /// `ColKey(Idx, ColumnType, ColumnAttrMask, tag)`
@@ -90,9 +90,9 @@ pub fn add_column(
     nullable: bool,
     collection: Option<CollectionType>,
     key_type: i32,
-) -> i64 {
+) -> Result<i64, Error> {
     if data_type == COL_TYPE_TYPEDLINK {
-        throw_illegal(b"TypedLink properties not yet supported");
+        return Err(illegal(b"TypedLink properties not yet supported"));
     }
     let mut attr = match collection {
         Some(CollectionType::List) => ATTR_LIST,
@@ -114,7 +114,7 @@ pub fn add_link_column(
     name: &[u8],
     collection: Option<CollectionType>,
     key_type: i32,
-) -> i64 {
+) -> Result<i64, Error> {
     let (Some(origin_group), Some(target_group)) = (t.parent_group(), target.parent_group()) else {
         terminate(c"Assertion failed: origin_group && target_group", 426);
     };
@@ -122,14 +122,14 @@ pub fn add_link_column(
         terminate(c"Assertion failed: origin_group == target_group", 427);
     }
     if target.table_type() == TYPE_TOP_LEVEL_ASYMMETRIC {
-        throw_illegal(b"Ephemeral objects not supported");
+        return Err(illegal(b"Ephemeral objects not supported"));
     }
     t.reset_has_any_embedded_objects();
     let attr = match collection {
         None => ATTR_NULLABLE,
         Some(CollectionType::List) => ATTR_LIST,
         Some(CollectionType::Set) if target.table_type() == TYPE_EMBEDDED => {
-            throw_illegal(b"Set of embedded objects not supported")
+            return Err(illegal(b"Set of embedded objects not supported"))
         }
         Some(CollectionType::Set) => ATTR_SET,
         Some(CollectionType::Dictionary) => ATTR_DICTIONARY | ATTR_NULLABLE,
@@ -157,18 +157,18 @@ pub fn do_insert_column(
     name: &[u8],
     target_table: Option<&Table>,
     key_type: i32,
-) -> i64 {
-    let col_key = do_insert_root_column(t, col_key, data_type, name, key_type); // Throws
+) -> Result<i64, Error> {
+    let col_key = do_insert_root_column(t, col_key, data_type, name, key_type)?; // Throws
     if let Some(target) = target_table {
-        let backlink_col_key = do_insert_root_column(target, COLKEY_NULL, COL_TYPE_BACKLINK, b"", 0); // Throws
-        target.check_column(backlink_col_key).or_throw(); // Throws
+        let backlink_col_key = do_insert_root_column(target, COLKEY_NULL, COL_TYPE_BACKLINK, b"", 0)?; // Throws
+        target.check_column(backlink_col_key)?;
         set_opposite_column(t, col_key, target.key(), backlink_col_key); // Throws
         set_opposite_column(target, backlink_col_key, t.key(), col_key); // Throws
     }
     if let Some(repl) = t.repl() {
         repl.insert_column(t, col_key, data_type, name, target_table); // Throws
     }
-    col_key
+    Ok(col_key)
 }
 
 /// `ColKey Table::do_insert_root_column(ColKey, ColumnType, StringData, DataType)`
@@ -178,18 +178,19 @@ pub fn do_insert_root_column(
     column_type: i32,
     name: &[u8],
     key_type: i32,
-) -> i64 {
+) -> Result<i64, Error> {
     // The columns for backlinks are after the others.
     let is_backlink = column_type == COL_TYPE_BACKLINK;
     let spec_ndx = t.with_spec(|spec| if is_backlink { spec.column_count() } else { spec.public_column_count() });
     let col_key = if col_key == COLKEY_NULL { generate_col_key(t, column_type, 0) } else { col_key };
     let attrs = col_attrs(col_key);
     t.with_spec(|spec| {
-        crate::spec::insert_column(spec, spec_ndx, col_key, column_type, name, attrs as i32); // Throws
+        crate::spec::insert_column(spec, spec_ndx, col_key, column_type, name, attrs as i32)?; // Throws
         if attrs & ATTR_DICTIONARY != 0 {
             spec.set_dictionary_key_type(spec_ndx, key_type); // Throws
         }
-    });
+        Ok(())
+    })?;
     let col_ndx = col_index(col_key);
     build_column_mapping(t); // Throws
 
@@ -206,7 +207,7 @@ pub fn do_insert_root_column(
         tombstones.insert_column(col_key); // Throws
     }
     t.bump_storage_version();
-    col_key
+    Ok(col_key)
 }
 
 // ---------------------------------------------------------------------------
@@ -265,7 +266,7 @@ pub fn remove_column(t: &Table, col_key: i64) {
     }
     let primary_key_col = t.primary_key_col();
     if col_key == primary_key_col {
-        do_set_primary_key_column(t, COLKEY_NULL); // Throws
+        do_set_primary_key_column(t, COLKEY_NULL).or_throw(); // Throws
     } else if col_index(primary_key_col) == col_index(col_key) {
         terminate(c"Assertion failed: m_primary_key_col.get_index().val != col_key.get_index().val", 533);
     }
@@ -459,7 +460,7 @@ pub fn find_or_add_backlink_column(t: &Table, origin_col_key: i64, origin_table:
     if found != COLKEY_NULL {
         return found;
     }
-    let backlink_col_key = do_insert_root_column(t, COLKEY_NULL, COL_TYPE_BACKLINK, b"", 0); // Throws
+    let backlink_col_key = do_insert_root_column(t, COLKEY_NULL, COL_TYPE_BACKLINK, b"", 0).or_throw(); // Throws
     set_opposite_column(t, backlink_col_key, origin_table, origin_col_key); // Throws
     if let Some(repl) = t.repl() {
         repl.typed_link_change(t.group().table(origin_table), origin_col_key, t.key()); // Throws

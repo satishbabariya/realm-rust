@@ -23,7 +23,8 @@ use crate::collection::base::{CollectionBase, CollectionPtr};
 use crate::db::{p_bytes, throw_stale_accessor, throw_wrong_transaction_state};
 use crate::error_codes::code;
 use crate::mixed;
-use crate::obj::{throw_illegal_operation, throw_invalid_argument_fmt, throw_logic_error, Obj, NULL_KEY};
+use crate::throw::Class;
+use crate::obj::{throw_illegal_operation, throw_invalid_argument_fmt, Obj, NULL_KEY};
 use crate::query::q::Query;
 use crate::sort_descriptor::DescriptorOrdering;
 use crate::table::objects::{clear as clear_table, get_class_name};
@@ -316,7 +317,7 @@ impl Results {
                 if state.notifier.is_some() {
                     self.take_view_of_notifier(state); // Throws
                 } else if evaluate != Evaluate::Snapshot {
-                    self.prepare_async(state, false); // Throws
+                    self.prepare_async(state, false).or_throw(); // Throws
                 }
                 state.view.sync_if_needed(); // Throws
             }
@@ -367,7 +368,7 @@ impl Results {
         state.view = state.query.find_all_ordered(&self.ordering); // Throws
         state.mode = Mode::View;
         if evaluate != Evaluate::Snapshot && state.notifier.is_none() {
-            self.prepare_async(state, false); // Throws
+            self.prepare_async(state, false).or_throw(); // Throws
         }
     }
 
@@ -699,23 +700,26 @@ impl Results {
     // -----------------------------------------------------------------------
 
     /// `prepare_async(for_callback)`: makes a notifier, if there can be one.
-    fn prepare_async(&self, state: &mut State, for_callback: bool) {
+    fn prepare_async(&self, state: &mut State, for_callback: bool) -> Result<(), Error> {
         if state.notifier.is_some() {
-            return;
+            return Ok(());
         }
         let realm = self.expect_realm();
-        if !realm.verify_notifications_available(for_callback) {
-            return;
+        if for_callback {
+            realm.check_notifications_available()?;
+        } else if !realm.are_notifications_available() {
+            return Ok(());
         }
         if state.is_snapshot {
             if for_callback {
-                throw_logic_error(code::IllegalOperation, b"Cannot create asynchronous query for snapshotted Results.");
+                let message = b"Cannot create asynchronous query for snapshotted Results.";
+                return Err(Error::new(Class::LogicError, code::IllegalOperation, message));
             }
-            return;
+            return Ok(());
         }
         // No updates in the background that nothing can deliver, or that have nothing to run.
         if !for_callback && (!realm.can_deliver_notifications() || !state.query.has_table() && self.ordering.is_empty()) {
-            return;
+            return Ok(());
         }
         let notifier: Arc<Notifier> = if self.has_objects(state) {
             let query = self.do_get_query(state); // Throws
@@ -725,17 +729,18 @@ impl Results {
         };
         state.notifier = Some(NotifierHandle::new(notifier.clone()));
         realm.coordinator().register_notifier(notifier); // Throws
+        Ok(())
     }
 
-    pub(crate) fn add_notification_callback(&self, callback: Callback, key_paths: Option<KeyPathArray>) -> NotificationToken {
+    pub(crate) fn add_notification_callback(&self, callback: Callback, key_paths: Option<KeyPathArray>) -> Result<NotificationToken, Error> {
         let notifier = {
             // C++ has no lock here.
             let mut state = self.state.borrow_mut();
-            self.prepare_async(&mut state, true); // Throws
+            self.prepare_async(&mut state, true)?; // Throws
             state.notifier().expect("a callback needs a notifier").clone()
         };
         // This can call the user, who can use these results.
-        notifier.add_callback(callback, key_paths) // Throws
+        Ok(notifier.add_callback(callback, key_paths)) // Throws
     }
 }
 

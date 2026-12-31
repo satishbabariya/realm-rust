@@ -10,7 +10,7 @@ use super::columns::{
     get_opposite_column, get_opposite_table_key, nullify_links, remove_recursive, terminate,
 };
 use super::index::{
-    do_add_search_index, remove_search_index, search_index_type, throw_fulltext_primary_key, INDEX_GENERAL,
+    do_add_search_index, remove_search_index, search_index_type, fulltext_primary_key, INDEX_GENERAL,
 };
 use super::misc::text;
 use super::*;
@@ -552,9 +552,9 @@ pub fn clear(t: &Table) {
 // ---------------------------------------------------------------------------
 
 /// `void Table::do_set_primary_key_column(ColKey)`
-pub fn do_set_primary_key_column(t: &Table, col_key: i64) {
+pub fn do_set_primary_key_column(t: &Table, col_key: i64) -> Result<(), Error> {
     if col_key != COLKEY_NULL && t.column_attr(col_key) & ATTR_FULLTEXT_INDEXED != 0 {
-        throw_fulltext_primary_key();
+        return Err(fulltext_primary_key());
     }
     let old_col_key = t.primary_key_col();
     // The index of the old column stays if it has one of its own.
@@ -563,11 +563,12 @@ pub fn do_set_primary_key_column(t: &Table, col_key: i64) {
     }
     if col_key != COLKEY_NULL {
         t.top.set_tagged(TOP_PK_COL, col_key as u64); // Throws
-        do_add_search_index(t, col_key, INDEX_GENERAL); // Throws
+        do_add_search_index(t, col_key, INDEX_GENERAL)?; // Throws
     } else {
         t.top.set(TOP_PK_COL, 0); // Throws
     }
     t.primary_key_col.set(col_key);
+    Ok(())
 }
 
 /// `void Table::set_primary_key_column(ColKey)`
@@ -582,8 +583,7 @@ pub fn set_primary_key_column(t: &Table, col_key: i64) -> Result<(), Error> {
         t.check_column(col_key)?;
         validate_column_is_unique(t, col_key)?;
     }
-    do_set_primary_key_column(t, col_key); // Throws
-    Ok(())
+    do_set_primary_key_column(t, col_key) // Throws
 }
 
 /// `bool Table::contains_unique_values(ColKey) const`

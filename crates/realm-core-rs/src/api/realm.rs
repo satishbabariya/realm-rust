@@ -151,7 +151,7 @@ impl Realm {
 
     /// Goes to the newest version. True if there was a newer one.
     pub fn refresh(&mut self) -> Result<bool> {
-        attempt(|| self.view.realm.refresh())
+        run(|| self.view.realm.refresh())
     }
 
     /// Writes this version of the realm to a new file, which has no free space. It is encrypted with `key`, or not at all: the key of the
@@ -210,7 +210,7 @@ impl Realm {
 
     /// Starts a transaction. It waits for one of another thread or process.
     pub fn begin(&mut self) -> Result<Transaction<'_>> {
-        attempt(|| self.view.realm.begin_transaction())?;
+        run(|| self.view.realm.begin_transaction())?;
         Ok(Transaction { realm: self })
     }
 }

@@ -218,7 +218,7 @@ impl Realm {
             }
             drop(transaction);
 
-            self.do_begin_transaction(); // Throws
+            self.do_begin_transaction().or_throw(); // Throws
 
             // It must not be in the queue any more when it runs
             let write = queues.writes.borrow_mut().pop_front();
@@ -344,35 +344,36 @@ impl Realm {
 
     // --- Synchronous writes ---
 
-    pub(crate) fn begin_transaction(&self) {
+    pub(crate) fn begin_transaction(&self) -> Result<(), Error> {
         self.check_can_create_write_transaction(); // Throws
         if self.is_in_transaction() {
-            throw_wrong_transaction_state(b"The Realm is already in a write transaction");
+            return Err(crate::db::wrong_transaction_state(b"The Realm is already in a write transaction"));
         }
         // make sure we have a read transaction
         self.transaction(); // Throws
-        self.do_begin_transaction(); // Throws
+        self.do_begin_transaction()
     }
 
     /// Calls `advance`, which can find that another process has changed the schema.
-    fn with_schema_errors(&self, advance: impl FnOnce()) {
-        // Throws
-        if let Err(error) = catch(Class::UnsupportedSchemaChange, advance) {
-            self.translate_schema_error().or_throw();
-            // Something strange happened so just rethrow the old exception
-            error.throw() // Throws
+    fn with_schema_errors<R>(&self, advance: impl FnOnce() -> Result<R, Error>) -> Result<R, Error> {
+        let result = advance(); // Throws
+        if result.as_ref().is_err_and(|error| error.is_a(Class::UnsupportedSchemaChange)) {
+            self.translate_schema_error()?;
+            // Something strange happened, so this is just the old error.
         }
+        result
     }
 
     /// `do_begin_transaction()`
-    fn do_begin_transaction(&self) {
+    fn do_begin_transaction(&self) -> Result<(), Error> {
         let sending_notifications = CountGuard::new(&self.sending_notifications);
-        self.with_schema_errors(|| self.coordinator().promote_to_write(self)); // Throws
+        self.with_schema_errors(|| self.coordinator().promote_to_write(self))?;
         self.cache_new_schema(); // Throws
         if self.current_transaction().is_some_and(|transaction| !transaction.has_unsynced_commits()) {
             self.call_completion_callbacks(); // Throws
         }
         drop(sending_notifications);
+        Ok(())
     }
 
     pub(crate) fn commit_transaction(&self) -> Result<(), Error> {
@@ -440,7 +441,7 @@ impl Realm {
             coordinator.process_available_async(self); // Throws
         } else if self.auto_refresh.get() {
             if self.has_transaction() {
-                self.with_schema_errors(|| coordinator.advance_to_ready(self)); // Throws
+                self.with_schema_errors(|| coordinator.advance_to_ready(self)).or_throw(); // Throws
                 self.cache_new_schema(); // Throws
             } else {
                 if let Some(context) = self.binding_context() {
@@ -455,41 +456,40 @@ impl Realm {
     }
 
     /// `refresh()`: true if the version changed, or there was none.
-    pub(crate) fn refresh(&self) -> bool {
+    pub(crate) fn refresh(&self) -> Result<bool, Error> {
         self.verify_thread(); // Throws
-        self.do_refresh() // Throws
+        self.do_refresh()
     }
 
-    pub(super) fn do_refresh(&self) -> bool {
+    pub(super) fn do_refresh(&self) -> Result<bool, Error> {
         // Frozen Realms never change.
         if self.is_frozen() {
-            return false;
+            return Ok(false);
         }
         if self.is_immutable() {
-            throw_wrong_transaction_state(b"Can't refresh an immutable Realm.");
+            return Err(crate::db::wrong_transaction_state(b"Can't refresh an immutable Realm."));
         }
         // can't be any new changes if we're in a write transaction
         // don't advance if we're already in the process of advancing as that just
         // makes things needlessly complicated
         if self.is_in_transaction() || self.sending_notifications.get() != 0 {
-            return false;
+            return Ok(false);
         }
 
         let sending_notifications = CountGuard::new(&self.sending_notifications);
         if self.has_transaction() {
-            let mut version_changed = false;
-            self.with_schema_errors(|| {
-                version_changed = self.coordinator().advance_to_latest(self) && !self.is_closed(); // Throws
+            return self.with_schema_errors(|| {
+                let version_changed = self.coordinator().advance_to_latest(self)? && !self.is_closed();
                 self.cache_new_schema(); // Throws
+                Ok(version_changed)
             });
-            return version_changed;
         }
 
         // No current read transaction, so just create a new one
         self.transaction(); // Throws
         self.coordinator().process_available_async(self); // Throws
         drop(sending_notifications);
-        true
+        Ok(true)
     }
 
     // --- Copies ---
@@ -501,7 +501,7 @@ impl Realm {
 
         if merge_into_existing && file_exists(&config.path)? {
             let destination = Realm::open(config.clone())?;
-            destination.begin_transaction(); // Throws
+            destination.begin_transaction()?;
             copy_to(self.transaction().group(), &destination.transaction()); // Throws
             return destination.commit_transaction();
         }

@@ -14,6 +14,7 @@ use super::handle::{Content, Handle, OwnedHandle};
 use super::handles::{RealmHandle, ResultsHandle};
 use super::object::ObjectHandle;
 use super::{user_code, wrap_err};
+use crate::error::{Error, OrThrow};
 use crate::error::noexcept;
 use crate::object_store::collection::{Dictionary, List, Set};
 use crate::object_store::collection_change_builder::{CollectionChangeSet, Move};
@@ -134,11 +135,11 @@ impl UserCallback<CollectionChangeSet> {
 fn add_callback<T>(
     callback: UserCallback<T>,
     key_paths: Option<&mut KeyPathHandle>,
-    add: impl FnOnce(UserCallback<T>, Option<KeyPathArray>) -> NotificationToken,
+    add: impl FnOnce(UserCallback<T>, Option<KeyPathArray>) -> Result<NotificationToken, Error>,
 ) -> Option<Box<TokenHandle>> {
     wrap_err(move || {
         let key_paths = key_paths.map(|handle| core::mem::take(&mut handle.value));
-        Some(Handle::new(add(callback, key_paths))) // Throws
+        Some(Handle::new(add(callback, key_paths).or_throw())) // Throws
     })
 }
 

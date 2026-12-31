@@ -8317,7 +8317,8 @@ built with `panic = "abort"` cannot unwind, so it ended for a mistake in a query
   notifications, and `RealmCoordinator`, and the schema: `object_store.rs`, `shared_realm/schema.rs`, and what a function for a migration
   returns. Also reading and writing: objects, properties, lists, sets, dictionaries, results and aggregates, in `obj/`, `table/objects.rs`,
   `lst/`, `set/`, `dictionary/`, `object_store/` and `c_api/conversion.rs`. And saving: `group_writer/`,
-  `group/write.rs`, commits, copies and `compact`. Not done: errors while a query runs.
+  `group/write.rs`, commits, copies and `compact`. And going to a version in which another process has changed the classes, `watch`, and
+  what adds classes, columns and indexes (`group/tables.rs`, `spec.rs`, `table/`). Not done: errors while a query runs.
 - Some errors of reads and writes still unwind, because the safe API cannot cause them: a stale accessor, a write outside of a write
   transaction, no memory, a failed mapping, and a broken encrypted page. `StringIndex::set` unwinds too: its text is at most 64 bytes.
 - An `Error` is one pointer, so a `Result` with a small value stays small. The setters are called for every value.
@@ -8343,14 +8344,17 @@ built with `panic = "abort"` cannot unwind, so it ended for a mistake in a query
   `SlabAlloc::has_whole_node` looks at its header first: what is mapped only in part is newer. Another process that was killed can leave
   the same. Only 1 of 2,000 failures had it, and `crash_check.py` runs that one. After the fix, 12,000 others had nothing like it.
 - If the page of an interrupted write cannot be read, the page still counts as interrupted.
+- **C++ ends the process when another process changes the classes while something is watched**: the thread that finds the changes cannot go
+  to that version, and nothing catches its exception. In the port that thread stays at the version that it has, and the thread of the
+  realm gets the error from `refresh`, `begin` or `compact`. New notifiers stay new then, because they have not run yet.
 - `examples/bad_saves.rs` uses `ulimit -f`. By hand, 80 runs on a small `tmpfs` with 0 to 39 free pages, and runs with the n-th `fsync` or
   `msync` failing (`LD_PRELOAD`), for every n of a commit and of `compact`: always an error, no data lost, also with `panic = "abort"`.
 - A guard that cleans up only while something unwinds (`OnUnwind`) does nothing for an `Err`. Look for them in what you convert. `OnDrop`
   with `cancel()` is right for both.
 - `GeoWithinCompare::new` looks for the columns of the place, which C++ does in `set_base_table`. The driver gives the expression to a
   query right after that, so the user sees the same error.
-- `crates/realm/tests/abort.rs` runs `examples/bad_queries.rs`, `bad_opens.rs`, `bad_schemas.rs`, `bad_writes.rs` and `bad_saves.rs` built
-  with `panic = "abort"`. Add an example for each part that is done.
+- `crates/realm/tests/abort.rs` runs `examples/bad_queries.rs`, `bad_opens.rs`, `bad_schemas.rs`, `bad_writes.rs`, `bad_saves.rs` and
+  `bad_updates.rs` built with `panic = "abort"`. Add an example for each part that is done.
 
 ## The license, and the sort without the text of libstdc++
 

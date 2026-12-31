@@ -10,12 +10,13 @@ use core::ffi::CStr;
 use super::index::refresh_index_accessors;
 use super::objects::{get_class_name, remove_object};
 use super::*;
-use crate::logger::Logger;
 use crate::array::{create_static, DestroyDeepGuard, LocalArray, MemRef, OwnedNode};
 use crate::cluster::{create_empty_cluster, Cluster};
 use crate::cluster_tree::Step;
+use crate::error::Error;
 use crate::error_codes::code::{IllegalOperation, MigrationFailed};
-use crate::throw::{throw_format, Class};
+use crate::logger::Logger;
+use crate::throw::{error_format, Class};
 use crate::types::Printable;
 
 // ---------------------------------------------------------------------------
@@ -201,22 +202,22 @@ pub(super) fn text(s: &[u8]) -> Printable<'_> {
 
 /// `throw IllegalOperation(util::format(fmt, names...))`
 #[cold]
-pub(super) fn throw_illegal_operation(fmt: &CStr, names: &[Printable]) -> ! {
-    throw_format(Class::IllegalOperation, IllegalOperation, fmt, names)
+pub(super) fn illegal_operation(fmt: &CStr, names: &[Printable]) -> Error {
+    error_format(Class::IllegalOperation, IllegalOperation, fmt, names)
 }
 
 /// `void Table::set_table_type(Type, bool)`
-pub fn set_table_type(t: &Table, table_type: u8, handle_backlinks: bool) {
+pub fn set_table_type(t: &Table, table_type: u8, handle_backlinks: bool) -> Result<(), Error> {
     let old_type = t.table_type.get();
     if table_type == old_type {
-        return;
+        return Ok(());
     }
     if old_type == TYPE_TOP_LEVEL_ASYMMETRIC || table_type == TYPE_TOP_LEVEL_ASYMMETRIC {
         let types = [old_type, table_type].map(crate::replication::print_table_type);
         let args = [text(get_class_name(t)), types[0], types[1]];
-        throw_format(Class::LogicError, MigrationFailed, c"Cannot change '%1' from %2 to %3", &args);
+        return Err(error_format(Class::LogicError, MigrationFailed, c"Cannot change '%1' from %2 to %3", &args));
     }
-    set_embedded(t, table_type == TYPE_EMBEDDED, handle_backlinks); // Throws
+    set_embedded(t, table_type == TYPE_EMBEDDED, handle_backlinks) // Throws
 }
 
 /// How many links an object has to it.
@@ -229,7 +230,7 @@ enum LinkCount {
 }
 
 /// Counts the links to the objects of a cluster in `counts`.
-fn count_incoming_links(t: &Table, cluster: &Cluster, counts: &mut [LinkCount]) {
+fn count_incoming_links(t: &Table, cluster: &Cluster, counts: &mut [LinkCount]) -> Result<(), Error> {
     for col_key in t.backlink_columns() {
         let leaf = cluster.leaf(col_key);
         for ndx in 0..leaf.len() {
@@ -247,51 +248,66 @@ fn count_incoming_links(t: &Table, cluster: &Cluster, counts: &mut [LinkCount]) 
                 // GCC evaluates the arguments right to left.
                 let source_name = source.column_name(source_col);
                 let source_class = get_class_name(source);
-                throw_illegal_operation(
+                return Err(illegal_operation(
                     c"Cannot convert '%1' to embedded: there is an incoming link from the Mixed property '%2.%3', which does not support linking to embedded objects.",
                     &[text(get_class_name(t)), text(source_class), text(source_name)],
-                );
+                ));
             }
         }
     }
+    Ok(())
 }
 
 /// `void Table::set_embedded(bool, bool)`
-pub fn set_embedded(t: &Table, embedded: bool, handle_backlinks: bool) {
+pub fn set_embedded(t: &Table, embedded: bool, handle_backlinks: bool) -> Result<(), Error> {
     if !embedded {
-        return do_set_table_type(t, TYPE_TOP_LEVEL); // Throws
+        do_set_table_type(t, TYPE_TOP_LEVEL); // Throws
+        return Ok(());
     }
-    let fail = |fmt| throw_illegal_operation(fmt, &[text(get_class_name(t))]);
+    let fail = |fmt| illegal_operation(fmt, &[text(get_class_name(t))]);
     if t.primary_key_col.get() != COLKEY_NULL {
-        fail(c"Cannot change '%1' to embedded when using a primary key.");
+        return Err(fail(c"Cannot change '%1' to embedded when using a primary key."));
     }
     if t.clusters.len() == 0 {
-        return do_set_table_type(t, TYPE_EMBEDDED); // Throws
+        do_set_table_type(t, TYPE_EMBEDDED); // Throws
+        return Ok(());
     }
 
     let mut counts = Vec::new();
     // The objects that cannot be embedded as they are.
     let mut orphans = Vec::new();
     let mut multiple = Vec::new();
-    t.clusters.traverse(|cluster| {
+    let mut check = |cluster: &Cluster| {
         counts.clear();
         counts.resize(cluster.len(), LinkCount::None);
-        count_incoming_links(t, cluster, &mut counts); // Throws
+        count_incoming_links(t, cluster, &mut counts)?; // Throws
         for (ndx, count) in counts.iter().enumerate() {
             match count {
                 LinkCount::One => {}
                 LinkCount::None if handle_backlinks => orphans.push(cluster.key(ndx)), // Throws
                 LinkCount::Multiple if handle_backlinks => multiple.push(cluster.key(ndx)), // Throws
-                LinkCount::None => fail(
+                LinkCount::None => return Err(fail(
                     c"Cannot convert '%1' to embedded: at least one object has no incoming links and would be deleted.",
-                ),
+                )),
                 LinkCount::Multiple => {
-                    fail(c"Cannot convert '%1' to embedded: at least one object has more than one incoming link.")
+                    return Err(fail(
+                        c"Cannot convert '%1' to embedded: at least one object has more than one incoming link.",
+                    ))
                 }
             }
         }
-        Step::Next
-    }); // Throws
+        Ok(())
+    };
+    let mut result = Ok(());
+    t.clusters.traverse(|cluster| {
+        result = check(cluster); // Throws
+        if result.is_ok() {
+            Step::Next
+        } else {
+            Step::Stop
+        }
+    });
+    result?;
 
     // An embedded object must have exactly one link to it.
     for key in orphans.iter() {
@@ -303,4 +319,5 @@ pub fn set_embedded(t: &Table, embedded: bool, handle_backlinks: bool) {
         obj.remove(); // Throws
     }
     do_set_table_type(t, TYPE_EMBEDDED); // Throws
+    Ok(())
 }

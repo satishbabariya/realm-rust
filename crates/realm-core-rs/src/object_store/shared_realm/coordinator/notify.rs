@@ -94,18 +94,19 @@ impl Shared {
     pub(super) fn on_change(&self) {
         {
             let _running = lock(&self.notifiers.running);
-            self.run_async_notifiers(); // Throws
+            // An error is for the thread of the realm, which gets it when it goes to the new version. C++ ends the process here.
+            let _ = self.run_async_notifiers(); // Throws
         }
         lock(&self.state).realms.iter().for_each(|registered| registered.notify()); // Throws
     }
 
     /// `run_async_notifiers()`, with the other mutex locked.
-    fn run_async_notifiers(&self) {
+    fn run_async_notifiers(&self) -> Result<(), Error> {
         let db = self.db();
         let mut state = lock(&self.notifiers.state);
         state.clean_up_dead_notifiers();
         if state.notifiers.is_empty() && state.new.is_empty() {
-            return;
+            return Ok(());
         }
         let transaction = state.transaction.get_or_insert_with(|| db.start_read(VersionId::LATEST)).clone(); // Throws
 
@@ -117,26 +118,49 @@ impl Shared {
         // Without changes only the new notifiers have to run.
         let is_unchanged = version.version == transaction.version();
         if is_unchanged && state.new.is_empty() {
-            return;
+            return Ok(());
         }
         let notifiers = if is_unchanged { Vec::new() } else { state.notifiers.clone() };
         let new_notifiers = core::mem::take(&mut state.new);
         state.notifiers.extend_from_slice(&new_notifiers);
         drop(state);
 
+        let result = self.advance_notifiers(&transaction, &newest, &notifiers, &new_notifiers, skip_version);
+        if result.is_err() {
+            // The new notifiers have to run for the first time still.
+            let mut state = lock(&self.notifiers.state);
+            state.notifiers.retain(|notifier| !new_notifiers.iter().any(|new| Arc::ptr_eq(new, notifier)));
+            state.new.splice(0..0, new_notifiers);
+        }
+        result
+    }
+
+    /// The part of `run_async_notifiers()` without the lock of the state. Fails if another process has changed the schema in a way that
+    /// is not supported. The transaction still has a version before that then.
+    fn advance_notifiers(
+        &self,
+        transaction: &TransactionRef,
+        newest: &TransactionRef,
+        notifiers: &NotifierVec,
+        new_notifiers: &NotifierVec,
+        skip_version: Option<TransactionRef>,
+    ) -> Result<(), Error> {
+        let version = newest.version_id();
         // Advance all of the new notifiers to the most recent version, if any
         let mut new_notifier_changes: Vec<_> = new_notifiers
             .iter()
             .map(|notifier| {
                 let old_version = notifier.version().version;
-                (old_version != version.version).then(|| {
-                    let mut info = TransactionChangeInfo::default();
-                    let slot = notifier.add_required_change_info(&mut info); // Throws
-                    transact_log::parse(&newest, &mut info, old_version, version.version); // Throws
-                    (info, slot)
-                })
+                (old_version != version.version)
+                    .then(|| {
+                        let mut info = TransactionChangeInfo::default();
+                        let slot = notifier.add_required_change_info(&mut info); // Throws
+                        transact_log::parse(newest, &mut info, old_version, version.version)?; // Throws
+                        Ok((info, slot))
+                    })
+                    .transpose()
             })
-            .collect();
+            .collect::<Result<_, Error>>()?;
 
         let require = |info: &mut TransactionChangeInfo| -> Vec<_> {
             notifiers.iter().map(|notifier| notifier.add_required_change_info(info)).collect() // Throws
@@ -145,7 +169,7 @@ impl Shared {
         if let Some(skip) = skip_version.filter(|skip| skip.version() != version.version) {
             let mut info = TransactionChangeInfo::default();
             let slots = require(&mut info); // Throws
-            transact_log::advance_observed(&transaction, &mut info, skip.version_id()); // Throws
+            transact_log::advance_observed(transaction, &mut info, skip.version_id())?; // Throws
             for (notifier, slot) in notifiers.iter().zip(slots) {
                 notifier.run(Some(&mut info), slot); // Throws
             }
@@ -157,7 +181,7 @@ impl Shared {
         // no new ones)
         let mut info = TransactionChangeInfo::default();
         let slots = require(&mut info); // Throws
-        transact_log::advance_observed(&transaction, &mut info, version); // Throws
+        transact_log::advance_observed(transaction, &mut info, version)?; // Throws
         info.copy_changes_to_duplicates();
 
         // Attach the new notifiers to the main transaction, and run all of them.
@@ -174,16 +198,21 @@ impl Shared {
 
         // Reacquire the lock while updating the fields that are actually read on other threads
         let mut state = lock(&self.notifiers.state);
-        new_notifiers.iter().chain(&notifiers).for_each(|notifier| notifier.prepare_handover()); // Throws
+        new_notifiers.iter().chain(notifiers).for_each(|notifier| notifier.prepare_handover()); // Throws
         state.clean_up_dead_notifiers();
         if !state.notifiers.is_empty() {
-            state.handover = Some(db.start_read(version)); // Throws
+            state.handover = Some(self.db().start_read(version)); // Throws
         }
+        Ok(())
     }
 
     /// `package_notifiers(notifiers, target_version)`: waits until the notifiers have results for this version, and
     /// removes those that have nothing to deliver. The result has the version of the others.
-    fn package_notifiers(&self, notifiers: &mut NotifierVec, target_version: u64) -> Option<TransactionRef> {
+    fn package_notifiers(
+        &self,
+        notifiers: &mut NotifierVec,
+        target_version: u64,
+    ) -> Result<Option<TransactionRef>, Error> {
         let is_ready = |notifiers: &NotifierVec| {
             let state = lock(&self.notifiers.state);
             let is_up_to_date = state.handover.as_ref().is_some_and(|handover| handover.version() >= target_version);
@@ -193,7 +222,7 @@ impl Shared {
             let _running = lock(&self.notifiers.running);
             // The worker thread may have run them while this waited.
             if !is_ready(notifiers) {
-                self.run_async_notifiers(); // Throws
+                self.run_async_notifiers()?; // Throws
             }
         }
 
@@ -201,10 +230,10 @@ impl Shared {
         // If the notifiers were not run, there is nothing to deliver: they have no callbacks.
         let Some(handover) = state.handover.as_ref().filter(|handover| handover.version() >= target_version) else {
             notifiers.clear();
-            return None;
+            return Ok(None);
         };
         notifiers.retain(|notifier| notifier.has_run() && notifier.package_for_delivery()); // Throws
-        (!notifiers.is_empty()).then(|| handover.clone())
+        Ok((!notifiers.is_empty()).then(|| handover.clone()))
     }
 }
 
@@ -225,19 +254,19 @@ impl RealmCoordinator {
 
     /// `advance_to_ready(realm)`: advances the realm to the version for which its notifiers have results, and calls them.
     /// Does nothing if they have none.
-    pub(crate) fn advance_to_ready(&self, realm: &Realm) {
+    pub(crate) fn advance_to_ready(&self, realm: &Realm) -> Result<(), Error> {
         let transaction = transaction_of(realm);
         let current_version = transaction.version();
         let mut notifiers = Vec::new();
         let state = lock(&self.shared.notifiers.state);
         // If there are any new notifiers for this Realm then by definition they haven't run yet and aren't ready
         if state.new.iter().any(|notifier| notifier.is_for_realm(realm)) {
-            return;
+            return Ok(());
         }
         for notifier in state.notifiers.iter().filter(|notifier| notifier.is_for_realm(realm)) {
             // If the notifier hasn't run it isn't ready and we should do nothing
             if !notifier.has_run() {
-                return;
+                return Ok(());
             }
             // `package_for_delivery()` returning false indicates that the notifier has been unregistered but not yet
             // cleaned up, so it effectively doesn't exist
@@ -250,38 +279,41 @@ impl RealmCoordinator {
 
         // If we have no notifiers for this Realm, just advance to latest
         if notifiers.is_empty() {
-            transact_log::advance(&transaction, realm.binding_context(), NotifierPackage::default()); // Throws
-            return;
+            return transact_log::advance(&transaction, realm.binding_context(), NotifierPackage::default());
         }
         // If we have notifiers but no transaction, then they've never run before. If the notifiers are for a version
         // before the one of this Realm, we have to wait for them.
-        let Some(handover) = handover.filter(|handover| handover.version() >= current_version) else { return };
+        let Some(handover) = handover.filter(|handover| handover.version() >= current_version) else { return Ok(()) };
         if handover.version() == current_version {
             notifiers.iter().for_each(|notifier| notifier.after_advance()); // Throws
-            return;
+            return Ok(());
         }
         // We have notifiers for a newer version, so advance to that
         let package = NotifierPackage { notifiers, pin: Some(handover), package: None };
-        transact_log::advance(&transaction, realm.binding_context(), package); // Throws
+        transact_log::advance(&transaction, realm.binding_context(), package)
     }
 
     /// `advance_to_latest(realm)`: advances the realm to the latest version, and calls its notifiers. True if the version
     /// changed.
-    pub(crate) fn advance_to_latest(&self, realm: &Realm) -> bool {
+    pub(crate) fn advance_to_latest(&self, realm: &Realm) -> Result<bool, Error> {
         let transaction = transaction_of(realm);
         let mut notifiers = lock(&self.shared.notifiers.state).of_realm(realm);
-        let pin = self.shared.package_notifiers(&mut notifiers, db_get_version_of_latest_snapshot(&self.db())); // Throws
+        let pin = self.shared.package_notifiers(&mut notifiers, db_get_version_of_latest_snapshot(&self.db()))?; // Throws
         let old_version = transaction.version();
-        transact_log::advance(&transaction, realm.binding_context(), NotifierPackage { notifiers, pin, package: None }); // Throws
-        !realm.is_closed() && old_version != transaction.version()
+        transact_log::advance(
+            &transaction,
+            realm.binding_context(),
+            NotifierPackage { notifiers, pin, package: None },
+        )?;
+        Ok(!realm.is_closed() && old_version != transaction.version())
     }
 
     /// `promote_to_write(realm)`: starts to write at the latest version, and calls the notifiers.
-    pub(crate) fn promote_to_write(&self, realm: &Realm) {
+    pub(crate) fn promote_to_write(&self, realm: &Realm) -> Result<(), Error> {
         let notifiers = lock(&self.shared.notifiers.state).of_realm(realm);
         let package = |notifiers: &mut NotifierVec, version| self.shared.package_notifiers(notifiers, version);
         let package = NotifierPackage { notifiers, pin: None, package: Some(&package) };
-        transact_log::begin(&transaction_of(realm), realm.binding_context(), package); // Throws
+        transact_log::begin(&transaction_of(realm), realm.binding_context(), package)
     }
 
     /// `process_available_async(realm)`: calls the notifiers that have results for the version of the realm.
