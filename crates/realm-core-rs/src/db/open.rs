@@ -13,7 +13,7 @@ use crate::array::ArrayCell;
 use crate::alloc_slab::{Config, Header, SlabAlloc};
 use crate::backup_restore::{is_accepted_file_format, BackupHandler};
 use crate::error::{attempt, catch, Class};
-use crate::cxx::{operator_new_array, with_object_mut, with_string};
+use crate::cxx::with_object_mut;
 use crate::throw::{format, throw_file_format_upgrade_required, throw_incompatible_histories, throw_incompatible_lock_file, throw_invalid_database, throw_unsupported_file_format_version};
 use crate::file::{file_move, file_remove, file_sync, get_size, prealloc, resize, rw_unlock, try_make_dir};
 use crate::group::{
@@ -61,27 +61,16 @@ impl MinStdRand0 {
     }
 }
 
-/// `std::random_device r; r()`
+/// `std::random_device r; r()`: a random number from the system.
 fn random_device_value() -> u32 {
-    extern "C-unwind" {
-        #[link_name = "_ZNSt13random_device7_M_initERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-        fn random_device_init(this: *mut u8, token: *const u8);
-        #[link_name = "_ZNSt13random_device9_M_getvalEv"]
-        fn random_device_getval(this: *mut u8) -> u32;
-        #[link_name = "_ZNSt13random_device7_M_finiEv"]
-        fn random_device_fini(this: *mut u8);
+    let mut value = [0u8; 4];
+    // SAFETY: the buffer has 4 writable bytes.
+    let n = unsafe { libc::getrandom(value.as_mut_ptr().cast(), value.len(), 0) };
+    if n != 4 {
+        let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        crate::file_mapper::throw_system_error(err, b"random_device::random_device(const std::string&): device not available");
     }
-    type Storage = MaybeUninit<[u64; 5000 / 8]>;
-    // SAFETY: this constructs the device, which has the size of the storage.
-    unsafe {
-        with_object_mut(
-            |this: *mut Storage| {
-                with_string(b"default", |token| random_device_init(this.cast(), (&raw const *token).cast())) // Throws
-            },
-            |this| random_device_fini(this.cast()),
-            |device| random_device_getval((&raw mut *device).cast()), // Throws
-        )
-    }
+    u32::from_ne_bytes(value)
 }
 
 // ---------------------------------------------------------------------------
@@ -219,9 +208,8 @@ impl Db {
     unsafe fn set_fake_read_lock(&self, top_ref: usize, file_size: usize) {
         let (top_ref, file_size) = (top_ref as u64, file_size as u64);
         let lock = ReadLockInfo { version: 1, reader_idx: 0, top_ref, file_size, lock_type: LockType::Live };
-        let lock = CxxBox::new(lock); // Throws
         // SAFETY: same contract.
-        drop(unsafe { self.fake_read_lock_if_immutable.replace(Some(lock)) });
+        unsafe { self.fake_read_lock_if_immutable.replace(Some(lock)) };
     }
 
     /// The size of the file with this top array.
@@ -674,9 +662,9 @@ pub unsafe fn db_open_in_memory(this: &Db, replication: &Replication, options: &
     // SAFETY: this constructs the object, which exists until the mutexes and condition variables are closed.
     // The database does not use another one.
     let info = unsafe {
-        let info = CxxBox::construct(|info| {
-            SharedInfo::construct(info, durability::MEM_ONLY, history_type as i8, schema_version as u16) // Throws
-        });
+        let mut info = Box::<SharedInfo>::new_uninit();
+        SharedInfo::construct(info.as_mut_ptr(), durability::MEM_ONLY, history_type as i8, schema_version as u16);
+        let info = info.assume_init();
         drop(this.in_memory_info.replace(Some(info)));
         let info: &SharedInfo = this.in_memory_info.get().as_ref().expect("the object was just made");
         this.writemutex.set_shared_part(&info.writemutex);
@@ -706,31 +694,6 @@ pub unsafe fn db_open_in_memory(this: &Db, replication: &Replication, options: &
 // compact / write_copy
 // ---------------------------------------------------------------------------
 
-/// `std::unique_ptr<char[]>` with an encryption key.
-struct KeyBuffer(*mut [u8; 64]);
-
-impl KeyBuffer {
-    fn new(key: [u8; 64]) -> Self {
-        // SAFETY: the buffer has the size of the key.
-        unsafe {
-            let buffer = operator_new_array(64).cast::<[u8; 64]>(); // Throws
-            buffer.write(key);
-            KeyBuffer(buffer)
-        }
-    }
-}
-
-impl Drop for KeyBuffer {
-    fn drop(&mut self) {
-        extern "C" {
-            #[link_name = "_ZdaPv"]
-            fn operator_delete_array(p: *mut u8);
-        }
-        // SAFETY: the buffer is from `new char[]`.
-        unsafe { operator_delete_array(self.0.cast()) }
-    }
-}
-
 /// `bool DB::compact(bool bump_version_number, std::optional<const char*> output_encryption_key)`
 ///
 /// # Safety
@@ -753,8 +716,7 @@ pub unsafe fn db_compact(
     let write_key = if has_output_key as u8 != 0 {
         output_key
     } else if let Some(encryption) = this.alloc.file().encryption() {
-        let buffer = key_buffer.insert(KeyBuffer::new(encryption.key())); // Throws
-        buffer.0.cast_const().cast()
+        key_buffer.insert(Box::new(encryption.key())).as_ptr()
     } else {
         null()
     };
@@ -907,7 +869,7 @@ pub unsafe fn db_close(this: &Db, allow_open_read_transactions: u32) {
     // SAFETY: same contract.
     unsafe {
         this.detach();
-        drop(this.fake_read_lock_if_immutable.replace(None));
+        this.fake_read_lock_if_immutable.replace(None);
     }
 }
 

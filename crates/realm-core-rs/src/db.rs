@@ -28,7 +28,7 @@
 
 use core::cell::{OnceCell, Cell, UnsafeCell};
 use core::ffi::CStr;
-use core::mem::{offset_of, MaybeUninit};
+use core::mem::offset_of;
 use core::sync::atomic::{AtomicI32, Ordering};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
@@ -42,7 +42,6 @@ use crate::cxx::OnDrop;
 use crate::error_codes::code;
 use crate::file::{file_try_remove, rw_lock, try_remove_dir_recursive, File, MapBase};
 use crate::interprocess_condvar::InterprocessCondVar;
-use crate::libstdcxx::CxxBox;
 use crate::logger::{LogCategory, Logger};
 use crate::mutex::{InterprocessMutex, Mutex};
 use crate::replication::Replication;
@@ -69,9 +68,12 @@ pub(crate) use async_helper::OpenSettings;
 const DB_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.cpp");
 const DB_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.hpp");
 
-extern "C" {
-    #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
-    fn steady_clock_now() -> i64;
+/// `CLOCK_MONOTONIC` in nanoseconds, which is what `steady_clock` reads.
+fn monotonic_nanos() -> i64 {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: the struct is writable; this clock always exists on Linux.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
+    time.tv_sec.wrapping_mul(1_000_000_000).wrapping_add(time.tv_nsec)
 }
 
 /// A time in nanoseconds, to measure how long something takes.
@@ -84,8 +86,7 @@ impl Instant {
 
     /// `std::chrono::steady_clock::now()`
     pub(crate) fn now() -> Self {
-        // SAFETY: the function has no requirements.
-        Instant(unsafe { steady_clock_now() })
+        Instant(monotonic_nanos())
     }
 
     /// The microseconds from this time to `end`, for a message.
@@ -148,7 +149,7 @@ pub struct Db {
     versionlist_mutex: InterprocessMutex,
     controlmutex: InterprocessMutex,
     /// The only version, if the database is immutable.
-    fake_read_lock_if_immutable: MemberCell<Option<CxxBox<ReadLockInfo>>>,
+    fake_read_lock_if_immutable: MemberCell<Option<ReadLockInfo>>,
     writemutex: InterprocessMutex,
     file_format_version: Cell<i32>,
     db_path: MemberCell<Vec<u8>>,
@@ -158,7 +159,7 @@ pub struct Db {
     wait_for_change_enabled: Cell<bool>,
     /// The lock file in memory, or `in_memory_info`. Null if the database is not open.
     info: Cell<*const SharedInfo>,
-    in_memory_info: MemberCell<Option<CxxBox<SharedInfo>>>,
+    in_memory_info: MemberCell<Option<Box<SharedInfo>>>,
     file_map: MemberCell<MapBase>,
     /// The lock file.
     file: MemberCell<File>,
@@ -207,7 +208,7 @@ impl Db {
 
     /// `m_fake_read_lock_if_immutable`
     fn fake_read_lock(&self) -> Option<&ReadLockInfo> {
-        self.fake_read_lock_if_immutable.get().as_deref()
+        self.fake_read_lock_if_immutable.get().as_ref()
     }
 
     fn commit_helper(&self) -> Option<&AsyncCommitHelper> {
