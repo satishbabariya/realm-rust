@@ -8108,17 +8108,29 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
 - `lib.rs` names the libraries that a program in Rust links: OpenSSL, and the C++ standard library for exceptions. The hybrid has them from
   CMake.
 - The feature `abort-on-panic` is on for the hybrid only. A panic in a program in Rust unwinds, and the transaction is rolled back.
-- The scheduler of such a realm only knows its thread. The realm changes when the program calls `refresh` or `write`.
+- The realm changes only when the program calls `refresh` or `write`. Its scheduler drops the function that it should run, and sets a signal.
+  `Realm::changed` waits for that, as a future or with `wait`, and then compares the versions, so an own write or an old signal wakes it but
+  does not end it. It takes no function from the program, because the core would call it while a mutex of the file is locked, and a
+  function that opens a realm would wait for ever.
+- `automatic_change_notifications` is on, although the realm does not change by itself. Without it, other processes do not hear of a write.
 - `crates/realm` is not in `default-members`, so `make hybrid` and `cargo test` do not build it. `cargo test --release -p realm` does.
 - A migration gets the old realm as a `View` and the new one as a `Migration`, which is a transaction that the function cannot end. After
   `rename_property`, the realm gets a changed copy of its schema, because the column key of the property is another one. The C API gives
   that copy to nobody, so a program in C must look up the key again.
-- A `Frozen` realm is `Send` and `Sync`. ThreadSanitizer finds no race in the crate when four threads read one. It needs
-  `-Cunsafe-allow-abi-mismatch=sanitizer`, and `std` is not instrumented, so join the threads with their handles or it reports races.
+- A `Frozen` realm is `Send` and `Sync`. ThreadSanitizer finds no race in the tests of the API. It must know the locks in `std`, or it
+  reports races that are none: `rustup component add rust-src`, then `RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Zsanitizer=thread cargo test -Zbuild-std
+  -p realm --test api --target x86_64-unknown-linux-gnu`.
 - Valgrind reports uninitialised bytes for an encrypted realm only. They are the padding of arrays, which the file has too.
 - An embedded object for an index past the end of a list, or for a key that starts with `$`, stays in the file without a link to it, as
   in C++. The API checks the index and the key first.
-- Not there yet: collections in a property of any type, and notifications.
+- **Changes come from a `Watch`, not from callbacks** (`api/watch.rs`). A callback runs inside of `refresh`, when the realm is borrowed, so
+  it could not use the realm. `Watch` has a callback that puts the changes into a list, and `changes()` returns them after `refresh`.
+  It owns a copy of the results or the accessor, because a notifier ends with its owner. The first element is empty, as the first call in the
+  C API: what changed before the notifier ran for the first time is in no element.
+- **`Value::List` and `Value::Dictionary` only say what a value is.** The function `list` or `dictionary` of the same object or collection
+  reads it, and checks first what the value is now, because the core finds a wrong kind only at the first use. Such a value cannot be
+  written or compared with. `set_list` and `insert_list` keep a list that is there, as in C++.
+- `any` is a word of the query language, so a query cannot name a property like that.
 
 ## S2 in Rust
 

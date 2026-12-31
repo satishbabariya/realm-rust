@@ -3,12 +3,11 @@
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::thread::ThreadId;
 
+use super::changed::{OneThread, Signal};
 use super::error::{attempt, Result};
 use super::realm::{Migration, Realm, View};
 use crate::object_store::object_schema::{ObjectSchema, EMBEDDED, TOP_LEVEL, Property as CoreProperty, PropertyType};
-use crate::object_store::scheduler::{Scheduler, Work};
 use crate::object_store::schema::Schema;
 use crate::object_store::shared_realm::config::MigrationFunction;
 use crate::object_store::shared_realm::{Realm as CoreRealm, RealmConfig, RealmRef};
@@ -214,13 +213,14 @@ impl Config {
     }
 
     pub fn open(&self) -> Result<Realm> {
+        let signal = Arc::new(Signal::default());
         let mut config = RealmConfig {
             path: self.path.as_os_str().as_bytes().into(),
             encryption_key: self.encryption_key.as_ref().map(|key| key.to_vec()).unwrap_or_default(),
             in_memory: self.in_memory,
-            // The realm changes only when the program says so.
-            automatic_change_notifications: false,
-            scheduler: Some(Arc::new(OneThread(std::thread::current().id()))),
+            // Other processes only hear of a write if this is on.
+            automatic_change_notifications: true,
+            scheduler: Some(Arc::new(OneThread::new(signal.clone()))),
             ..RealmConfig::default()
         };
         if !self.classes.is_empty() {
@@ -231,27 +231,7 @@ impl Config {
         attempt(|| {
             let realm = CoreRealm::open(config); // Throws
             realm.transaction(); // Throws
-            Realm::new(realm)
+            Realm::new(realm, signal)
         })
-    }
-}
-
-/// The scheduler of a realm that is for one thread and gets no notifications.
-struct OneThread(ThreadId);
-
-impl Scheduler for OneThread {
-    fn invoke(&self, _: Work) {}
-
-    fn is_on_thread(&self) -> bool {
-        self.0 == std::thread::current().id()
-    }
-
-    fn is_same_as(&self, other: &dyn Scheduler) -> bool {
-        let other: &dyn core::any::Any = other;
-        other.downcast_ref::<Self>().is_some_and(|other| other.0 == self.0)
-    }
-
-    fn can_invoke(&self) -> bool {
-        false
     }
 }

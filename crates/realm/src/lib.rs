@@ -24,6 +24,36 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! A property of [`Type::Any`] can have a list or a dictionary as its value, and these can have others in them:
+//!
+//! ```no_run
+//! # fn f(realm: &mut realm::Realm) -> realm::Result<()> {
+//! realm.write(|tx| {
+//!     let mut page = tx.create("Page")?;
+//!     let mut content = page.set_dictionary("content")?;
+//!     content.insert("title", "Rust")?;
+//!     content.insert_list("authors")?.push("Ada")?;
+//!     Ok::<_, realm::Error>(())
+//! })?;
+//! let pages = realm.query("Page", "content.authors[0] == 'Ada'", &[])?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! A program that shows data can ask for what changed since the last time. The changes of other threads and processes are in it too:
+//!
+//! ```no_run
+//! # fn f(realm: &mut realm::Realm) -> realm::Result<()> {
+//! let mut watch = realm.query("Person", "TRUEPREDICATE SORT(name ASC)", &[])?.watch()?;
+//! realm.changed().wait(std::time::Duration::from_secs(60))?; // or `realm.changed().await?`
+//! realm.refresh()?;
+//! for changes in watch.changes() {
+//!     println!("new rows: {:?}, rows that are gone: {:?}", changes.insertions, changes.deletions);
+//! }
+//! # Ok(())
+//! # }
+//! ```
 
 #![forbid(unsafe_code)]
 
@@ -73,6 +103,22 @@ pub use realm_core_rs::api::*;
 ///     Ok(())
 /// }
 /// ```
+/// A realm that changes while something waits for the next version:
+/// ```compile_fail,E0502
+/// fn f(realm: &mut realm::Realm) -> realm::Result<bool> {
+///     let changed = realm.changed();
+///     realm.refresh()?;
+///     changed.wait(std::time::Duration::MAX)
+/// }
+/// ```
+/// A list in a dictionary that is used after another change to the dictionary:
+/// ```compile_fail,E0499
+/// fn f(content: &mut realm::DictionaryMut) -> realm::Result<()> {
+///     let mut authors = content.insert_list("authors")?;
+///     content.clear()?;
+///     authors.push("Ada")
+/// }
+/// ```
 /// A realm that goes to another thread:
 /// ```compile_fail,E0277
 /// fn f<T: Send>() {}
@@ -83,6 +129,11 @@ pub use realm_core_rs::api::*;
 /// fn f<T: Send>() {}
 /// f::<realm::Frozen>();
 /// f::<realm::Object>();
+/// ```
+/// A watch that goes to another thread:
+/// ```compile_fail,E0277
+/// fn f<T: Send>() {}
+/// f::<realm::Watch<realm::Changes>>();
 /// ```
 /// Results in another thread:
 /// ```compile_fail,E0277

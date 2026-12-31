@@ -5,6 +5,7 @@ use core::marker::PhantomData;
 use super::error::{attempt, Result};
 use super::iter::{Iter, Source};
 use super::object::Object;
+use super::watch::{converting, Changes, Watch};
 use crate::object_store::results::Results as CoreResults;
 use crate::object_store::shared_realm::RealmRef;
 
@@ -37,6 +38,14 @@ impl<'a> Results<'a> {
 
     pub fn first(&self) -> Result<Option<Object<'a>>> {
         if self.is_empty()? { Ok(None) } else { self.get(0).map(Some) }
+    }
+
+    /// Finds what changes in the results: which objects come, go or change. A change in an object that a link of these objects
+    /// leads to counts too, up to four links away.
+    pub fn watch(&self) -> Result<Watch<Changes>> {
+        Watch::new(attempt(|| self.results.clone())?, |results, receive| {
+            results.add_notification_callback(converting(receive, Changes::new), None) // Throws
+        })
     }
 
     /// Deletes the objects.

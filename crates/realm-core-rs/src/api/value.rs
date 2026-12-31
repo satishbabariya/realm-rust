@@ -25,6 +25,10 @@ pub enum Value<'a> {
     Uuid([u8; 16]),
     Decimal(Decimal),
     Link(ObjectKey),
+    /// A list in a property of any type. The function `list` of what has the value reads it, and `set_list` and its like make one.
+    List,
+    /// A dictionary in a property of any type. The function `dictionary` of what has the value reads it.
+    Dictionary,
 }
 
 impl<'a> Value<'a> {
@@ -47,14 +51,15 @@ impl<'a> Value<'a> {
             Mixed::Link(key) => Value::Link(ObjectKey { class, key }),
             Mixed::TypedLink(link) => Value::Link(ObjectKey { class: link.table, key: link.key }),
             Mixed::Decimal(value) => Value::Decimal(Decimal(value)),
-            Mixed::List(_) | Mixed::Set(_) | Mixed::Dictionary(_) | Mixed::TypeOfValue(_) => {
-                return Err(unsupported())
-            }
+            Mixed::List(_) => Value::List,
+            Mixed::Dictionary(_) => Value::Dictionary,
+            Mixed::Set(_) | Mixed::TypeOfValue(_) => return Err(unsupported()),
         })
     }
 
-    pub(super) fn to_mixed(self) -> Mixed<'a> {
-        match self {
+    /// Fails for a list or a dictionary, which are not values to write or compare with.
+    pub(super) fn to_mixed(self) -> Result<Mixed<'a>> {
+        Ok(match self {
             Value::Null => Mixed::Null,
             Value::Int(value) => Mixed::Int(value),
             Value::Bool(value) => Mixed::Bool(value),
@@ -67,7 +72,11 @@ impl<'a> Value<'a> {
             Value::Uuid(id) => Mixed::Uuid(crate::uuid::Uuid(id)),
             Value::Decimal(value) => Mixed::Decimal(value.0),
             Value::Link(ObjectKey { class, key }) => Mixed::TypedLink(ObjLink::new(key, class)),
-        }
+            Value::List | Value::Dictionary => {
+                let message = "A list or dictionary is not a value to write or compare with. Create it empty, such as with set_list";
+                return Err(Error::new(code::IllegalOperation, message));
+            }
+        })
     }
 }
 

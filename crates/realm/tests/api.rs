@@ -1,6 +1,12 @@
 //! The API, as a program uses it.
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::pin;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::task::{Context, Wake, Waker};
+use std::time::Duration;
 
 use realm::{Class, Config, Error, Property, Realm, Result, Type, Value};
 
@@ -467,4 +473,293 @@ fn values_of_every_type() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn watching() -> Result<()> {
+    let directory = Directory::new("watching");
+    let mut realm = people(&directory);
+    let mut by_name = realm.query("Person", "TRUEPREDICATE SORT(name ASC)", &[])?.watch()?;
+    let mut ada = realm.find("Person", 1)?.unwrap().watch()?;
+    let mut friends = realm.find("Person", 1)?.unwrap().list("friends")?.watch()?;
+    assert!(by_name.changes().is_empty());
+
+    // The first element has no changes.
+    realm.refresh()?;
+    let [first] = &*by_name.changes() else { panic!() };
+    assert!(first.is_empty());
+    let [first] = &*ada.changes() else { panic!() };
+    assert!(first.is_empty());
+    friends.changes();
+    realm.refresh()?;
+    assert!(by_name.changes().is_empty());
+
+    let before = names(&realm, "TRUEPREDICATE SORT(name ASC)", &[])?;
+    // The changes of another thread and those of this one
+    let path = directory.0.join("test.realm");
+    std::thread::spawn(move || {
+        let mut realm = Config::new(path).open().unwrap();
+        realm.write(|tx| tx.create_with_key("Person", 100)?.set("name", "Aaron").map(drop)).unwrap();
+    })
+    .join()
+    .unwrap();
+    assert!(realm.refresh()?);
+    let [changes] = &*by_name.changes() else { panic!() };
+    assert_eq!(changes.insertions, [0]);
+    assert!(changes.deletions.is_empty() && changes.modifications.is_empty());
+
+    realm.write(|tx| {
+        tx.find_or_create("Person", 1)?.0.set("age", 50)?.add("age", 1)?;
+        Ok::<_, Error>(())
+    })?;
+    realm.refresh()?;
+    let position = before.iter().position(|name| name == "Ada").unwrap() + 1;
+    let [changes] = &*by_name.changes() else { panic!() };
+    assert_eq!((&*changes.modifications, &*changes.new_modifications), (&[position][..], &[position][..]));
+    let [changes] = &*ada.changes() else { panic!() };
+    assert_eq!(changes.properties, ["age"]);
+
+    realm.write(|tx| tx.delete_all("Person"))?;
+    realm.refresh()?;
+    let [changes] = &*by_name.changes() else { panic!() };
+    assert_eq!(changes.deletions.len(), before.len() + 1);
+    assert!(ada.changes()[0].is_deleted);
+    assert!(friends.changes().last().unwrap().is_deleted);
+    Ok(())
+}
+
+#[test]
+fn watching_collections() -> Result<()> {
+    let directory = Directory::new("watching-collections");
+    let class = Class::new("Shelf")
+        .property(Property::new("set", Type::Int).set())
+        .property(Property::new("dictionary", Type::Int).dictionary());
+    let mut realm = directory.config().class(class).open()?;
+    let shelf = realm.write(|tx| {
+        let mut shelf = tx.create("Shelf")?;
+        for (key, value) in [("a", 1), ("b", 2), ("c", 3)] {
+            shelf.set_of("set")?.insert(value)?;
+            shelf.dictionary("dictionary")?.insert(key, value)?;
+        }
+        Ok::<_, Error>(shelf.key())
+    })?;
+    let mut set = realm.get(shelf)?.unwrap().set_of("set")?.watch()?;
+    let mut dictionary = realm.get(shelf)?.unwrap().dictionary("dictionary")?.watch()?;
+    let unused = realm.get(shelf)?.unwrap().dictionary("dictionary")?.watch()?;
+    realm.refresh()?;
+    drop(unused);
+    assert!(set.changes()[0].is_empty() && dictionary.changes()[0].is_empty());
+
+    for step in [1, 2] {
+        realm.write(|tx| {
+            let mut shelf = tx.get_mut(shelf)?.unwrap();
+            if step == 1 {
+                shelf.set_of("set")?.insert(0)?;
+                shelf.dictionary("dictionary")?.remove("a")?;
+                shelf.dictionary("dictionary")?.insert("d", 4)?;
+            } else {
+                shelf.set_of("set")?.remove(3)?;
+                shelf.dictionary("dictionary")?.insert("b", 20)?;
+            }
+            Ok::<_, Error>(())
+        })?;
+        realm.refresh()?;
+    }
+    // Two versions, so there are two elements.
+    let changes = set.changes();
+    assert_eq!((&*changes[0].insertions, &*changes[1].deletions), (&[0][..], &[3][..]));
+    let changes = dictionary.changes();
+    assert_eq!((&*changes[0].deletions, &*changes[0].insertions), (&["a".into()][..], &["d".into()][..]));
+    assert_eq!(changes[1].modifications, ["b"]);
+    assert_eq!((changes.len(), dictionary.changes().len()), (2, 0));
+
+    // A frozen realm never changes.
+    assert!(realm.freeze()?.all("Shelf")?.watch().is_err());
+    // The realm stays open for these.
+    drop(realm);
+    assert!(set.changes().is_empty());
+    Ok(())
+}
+
+#[test]
+fn watching_while_others_write() -> Result<()> {
+    let directory = Directory::new("watching-others");
+    let mut realm = people(&directory);
+    let mut watch = realm.all("Person")?.watch()?;
+    realm.refresh()?;
+    watch.changes();
+    let writers: Vec<_> = (0..3)
+        .map(|writer| {
+            let path = directory.0.join("test.realm");
+            std::thread::spawn(move || {
+                let mut realm = Config::new(path).open().unwrap();
+                for i in 0..20 {
+                    realm.write(|tx| tx.create_with_key("Person", 1000 * (writer + 1) + i).map(drop)).unwrap();
+                }
+            })
+        })
+        .collect();
+    let mut count = 3;
+    while count < 63 {
+        realm.refresh()?;
+        count += watch.changes().iter().map(|changes| changes.insertions.len()).sum::<usize>();
+        assert_eq!(count, realm.all("Person")?.len()?);
+    }
+    writers.into_iter().for_each(|writer| writer.join().unwrap());
+    Ok(())
+}
+
+/// Lists and dictionaries as values, in properties of any type.
+#[test]
+fn collections_as_values() -> Result<()> {
+    let directory = Directory::new("nested");
+    let class = Class::new("Page")
+        .property(Property::new("value", Type::Any))
+        .property(Property::new("indexed", Type::Any).indexed())
+        .property(Property::new("list", Type::Any).list())
+        .property(Property::new("set", Type::Any).set())
+        .property(Property::new("ints", Type::Int).list())
+        .property(Property::new("int", Type::Int));
+    let config = directory.config().class(class);
+    let mut realm = config.clone().open()?;
+    let page = realm.write(|tx| {
+        let mut page = tx.create("Page")?;
+        assert!(page.list("value").is_err() && page.dictionary("value").is_err());
+        let mut any = page.set_dictionary("value")?;
+        any.insert("title", "Rust")?;
+        let mut authors = any.insert_list("authors")?;
+        authors.push("Ada")?;
+        authors.insert_dictionary(1)?.insert("name", "Grace")?;
+        authors.insert_list(0)?;
+        assert!(authors.insert_list(4).is_err() && authors.list(1).is_err() && authors.list(4).is_err());
+        any.insert_dictionary("empty")?;
+        assert!(any.insert_list("a.b").is_err() && any.dictionary("nobody")?.is_none() && any.list("title").is_err());
+
+        // What was there stays, if it is of the same kind.
+        assert_eq!(any.insert_list("authors")?.view().len()?, 3);
+        assert_eq!(page.set_dictionary("value")?.view().len()?, 3);
+        assert_eq!(page.view().list("value").err().unwrap().to_string(), "The property \"value\" has no list");
+        page.set_dictionary("indexed")?;
+        page.set_list("indexed")?.push(1)?;
+        page.list("list")?.insert_list(0)?.push(2)?;
+
+        // They are not values to write.
+        for value in [Value::List, Value::Dictionary] {
+            assert!(page.set("value", value).is_err() && page.list("list")?.push(value).is_err());
+            assert!(page.set_of("set")?.insert(value).is_err() && page.set_of("set")?.view().contains(value).is_err());
+        }
+        // Other properties cannot have them.
+        assert!(page.set_list("int").is_err() && page.set_list("ints").is_err() && page.set_list("list").is_err());
+        assert!(page.list("ints")?.insert_list(0).is_err());
+        assert_eq!(page.list("ints")?.view().len()?, 0);
+        Ok::<_, Error>(page.key())
+    })?;
+    drop(realm);
+
+    let mut realm = config.open()?;
+    assert!(realm.query("Page", "value == $0", &[Value::List]).is_err());
+    assert_eq!(realm.query("Page", "value.authors[1] == 'Ada'", &[])?.len()?, 1);
+    let mut watch = {
+        let page = realm.get(page)?.unwrap();
+        assert_eq!(page.get::<Value>("value")?, Value::Dictionary);
+        let any = page.dictionary("value")?;
+        let mut values: Vec<(&str, Value)> = any.iter().collect::<Result<_>>()?;
+        values.sort_by_key(|(key, _)| *key);
+        assert_eq!(values, [("authors", Value::List), ("empty", Value::Dictionary), ("title", Value::String("Rust"))]);
+        let authors = any.list("authors")?.unwrap();
+        let name: &str = {
+            // The text lives as long as the realm is borrowed, also when the accessors are gone.
+            let grace = page.dictionary("value")?.list("authors")?.unwrap().dictionary(2)?;
+            grace.get("name")?.unwrap()
+        };
+        assert_eq!((name, authors.get::<Value>(0)?, authors.list(0)?.len()?), ("Grace", Value::List, 0));
+        assert_eq!(page.list("list")?.list(0)?.get::<i64>(0)?, 2);
+        assert_eq!(page.list("indexed")?.get::<i64>(0)?, 1);
+        authors.watch()?
+    };
+    realm.refresh()?;
+    watch.changes();
+
+    realm.write(|tx| {
+        let mut page = tx.get_mut(page)?.unwrap();
+        page.dictionary("value")?.list("authors")?.unwrap().dictionary(2)?.insert("name", "Alan")?;
+        page.dictionary("value")?.list("authors")?.unwrap().remove(0)?;
+        Ok::<_, Error>(())
+    })?;
+    realm.refresh()?;
+    let changes = watch.changes();
+    assert_eq!((&*changes[0].deletions, &*changes[0].modifications), (&[0][..], &[2][..]));
+
+    realm.write(|tx| {
+        let mut page = tx.get_mut(page)?.unwrap();
+        page.set("value", 1)?.set("indexed", Value::Null)?;
+        page.list("list")?.set(0, "text")?;
+        Ok::<_, Error>(())
+    })?;
+    realm.refresh()?;
+    assert_eq!(watch.changes().last().unwrap().deletions, [0, 1]);
+    assert_eq!(realm.get(page)?.unwrap().get::<Value>("value")?, Value::Int(1));
+    assert!(realm.get(page)?.unwrap().list("list")?.list(0).is_err());
+    Ok(())
+}
+
+/// Not an own test: `waiting_for_others` runs it in another process, with the path of the realm.
+#[test]
+fn write_in_another_process() -> Result<()> {
+    let Some(path) = std::env::var_os("REALM_TEST_WRITE") else { return Ok(()) };
+    let mut realm = Config::new(PathBuf::from(path)).open()?;
+    realm.write(|tx| tx.create_with_key("Person", 4)?.set("name", "Edsger").map(|_| ()))
+}
+
+#[test]
+fn waiting_for_others() -> Result<()> {
+    let limit = Duration::from_secs(60);
+    let directory = Directory::new("waiting");
+    let mut realm = people(&directory);
+    // An own write is no change of another.
+    assert!(!realm.changed().wait(Duration::ZERO)?);
+    assert!(!realm.changed().wait(Duration::from_millis(50))?);
+
+    // Another process.
+    let mut others = realm.query("Person", "name == 'Edsger'", &[])?.watch()?;
+    realm.refresh()?;
+    others.changes();
+    let mut process = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "write_in_another_process"])
+        .env("REALM_TEST_WRITE", directory.0.join("test.realm"))
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(realm.changed().wait(limit)?);
+    assert!(process.wait().unwrap().success());
+    // It waits for a version that is newer than the one of the realm, so it returns until that is refreshed.
+    assert!(realm.changed().wait(Duration::MAX)? && realm.find("Person", 4)?.is_none());
+    assert!(realm.refresh()?);
+    assert_eq!(others.changes()[0].insertions, [0]);
+    assert!(!realm.changed().wait(Duration::ZERO)?);
+
+    // Another thread, and a future. The waker must be called for each of many versions.
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let config = directory.config();
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            let mut realm = config.open()?;
+            (10..60).try_for_each(|id| realm.write(|tx| tx.create_with_key("Person", id).map(|_| ())))
+        });
+        while realm.all("Person")?.len()? < 54 {
+            let mut changed = pin!(realm.changed());
+            while changed.as_mut().poll(&mut context)?.is_pending() {
+                std::thread::park_timeout(limit);
+            }
+            assert!(realm.refresh()?);
+        }
+        writer.join().unwrap()
+    })
 }
