@@ -1,0 +1,18 @@
+nmdb
+Copyright 2026 Satish Babariya
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It is a derivative work of Realm Core 14.14.0 (https://github.com/realm/realm-core), which is
+Copyright Realm Inc. and MongoDB, Inc., and is licensed under the Apache License, Version 2.0.
+
+The code in crates/ was changed: it is a translation of Realm Core from C++ to Rust, and much of
+it was then written again in another form. The comments in a file name the file of Realm Core that
+it comes from. The directory upstream/ is a link to Realm Core itself, without changes. It is used
+for comparison, and is not part of the library.
+
+This is an independent project. It is not made, endorsed or supported by MongoDB, Inc. "Realm" is a
+trademark of MongoDB, Inc. The name is used here only to say where the code comes from and which
+files it can read.
+
+Parts of the code come from other projects. Their notices are in THIRD-PARTY-NOTICES.

@@ -8203,3 +8203,14 @@ What the comparison found is about texts:
   `Compare<Equal>::find_first` for `mixed.@type IN {'int', 'null'}`; the oracle has no such report.
   Both bytes are now zero, as for `PropertyNode`. Valgrind on the query probe (seeds 1-4, 7) now reports
   only the `msync` of pages the oracle reports too.
+
+## The license, and the sort without the text of libstdc++
+
+- realm-core is under Apache 2.0, and a translation is a derivative work, so the port is under Apache 2.0 too. `NOTICE` says where the code
+  comes from and that it was changed. `THIRD-PARTY-NOTICES` has the notices of what realm-core itself took from others and the Rust code
+  still follows.
+- **Do not translate the source of libstdc++.** It is under the GPL, and its exception covers programs that are compiled with it, not a
+  translation of its text. Copy only its behaviour: describe the method, and write it down again. `std_sort.rs` was close to the original,
+  function by function, so it is written anew.
+- The new sort asks `less` the same questions in the same order as the old one. A test program outside of the repository compared both for
+  60,000 lists, 15,000 of which were made to need the heap. The unit tests have numbers from `std::sort` of GCC 13.
