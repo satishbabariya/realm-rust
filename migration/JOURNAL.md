@@ -8163,7 +8163,7 @@ The C++ stack for ARM writes the same files as the one for x86-64 for every trac
 - **`Value::List` and `Value::Dictionary` only say what a value is.** The function `list` or `dictionary` of the same object or collection
   reads it, and checks first what the value is now, because the core finds a wrong kind only at the first use. Such a value cannot be
   written or compared with. `set_list` and `insert_list` keep a list that is there, as in C++.
-- `any` is a word of the query language, so a query cannot name a property like that.
+- `any` is a word of the query language, so a query as a text cannot name a property like that. The typed API can ("Structs are classes").
 
 ## The sample app
 
@@ -8517,3 +8517,59 @@ commit 5010a02 of this repository. It is the submodule `nmdb/` here. Paths in th
 - nmdb is not a member of the workspace here: it has a workspace and a `Cargo.lock` of its own. Two lock files can have different versions of
   the few dependencies (`aes`, `sha2` and so on), so update both together.
 - The unsafe count, the layout check and the generators stay here, and read and write files in `nmdb/`.
+
+## A writer that is killed in a commit
+
+In C++, a writer that is killed between the start and the end of `low_level_commit` blocks all others: they get "session restart required"
+until every process has closed the file at the same moment. That was the failed first CI run in nmdb ("nobody writes any more").
+
+Now the next writer completes it (`finish_dead_commit` in `db/txn.rs`), which is a difference from C++. The version list says what
+happened: either it names the new version, and only `latest_version_number` is missing, or it does not, and the entry is free. So
+`latest_version_number` is set before the flag `commit_in_critical_phase` is cleared, or a death between the two would hide the version. The
+bytes of the database file do not change, and the file comparison cannot see any of this. A C++ process that finds the flag still refuses.
+
+## Windows
+
+`system/` in nmdb has what differs between Unix and Windows. The job `windows` there runs the tests on a real machine.
+
+- **A file in memory grows in place**, so the engine reserves addresses with placeholders (`VirtualAlloc2`, `MapViewOfFile3`) and replaces
+  them. Windows 10 has them since version 1803, and there is no code for older versions.
+- **Locks** are the ones in files, with version 1000 of the lock file, as on macOS. Windows refuses ordinary reads and writes of a part
+  that another handle has locked. The engine only uses the memory of the lock file, but a test that changes the file must be for Unix only.
+- The last page of a file can be mapped only if the file ends at the end of a page, which a copy of a database does not until it is opened.
+- **A file that is mapped cannot be cut.** So a session unmaps the lock file before it releases the lock, because the next process empties it.
+- **A changed page gets to the disk for sure only if it is mapped** (`FlushViewOfFile`, then `FlushFileBuffers`). A writer that died has no
+  mapping any more, so the next one maps the header for its sync (`sync_header`).
+- **Notifications:** a commit changes the time of a small file, and the others wait for a change in that directory. If the directory is
+  deleted, waiting is an error ("Access is denied"), and the thread ends. Wine has no error there.
+- Wine can run most tests, but it needs an empty environment (`env -i`). It is no proof: only the CI job is.
+- Unsafe functions went from 175 to 172, because the memory knows which of its pages are only reserved.
+
+## Tests on Android and iOS
+
+The jobs `android` and `ios` in nmdb run the tests in an emulator and in the simulator of an iPhone. On Android, the user of `adb shell`
+must not make a FIFO or lock some files, and a real app may. So `.github/run-on-android.sh` installs an app without code and runs the
+tests as its user, in its directory (`run-as`). Tests that start cargo do not run on either.
+
+## The engine stays one crate
+
+It has 60 modules that need each other in circles: the tables know the transactions, and the queries know both. A split would need traits
+or public internals only for the borders. It would save little, because a check takes 1.3 s and a release build 23 s. Only the macro is a
+crate of its own (`nmdb-macros`), because Rust wants that.
+
+## Structs are classes
+
+`#[derive(Model)]` makes a class of a struct (`api/typed/` and `nmdb-macros` in nmdb). The API with names as texts is `nmdb::dynamic`.
+
+- **A condition is a closure, not a macro.** `|p| p.age.gt(30)` gets a struct with a column for each field. So it is ordinary Rust, it can
+  use values of the program, and the compiler's messages point at the right place. The macros of SwiftData fail on some captured values.
+- **A condition becomes a query as a text with arguments** and goes through the parser. So there is one way into the engine, and it is the
+  one that the comparison with C++ tests.
+- **A `Key<T>` borrows nothing.** A link in a struct is an `Option<Key<T>>`, because the object can be deleted. In a list or a set, the
+  link goes away with the object. In a dictionary, the key stays and has no value.
+- **Names that are words of the query language** (`any`, `nil`) get an alias in the schema for queries, `nmdb_name_` and the name in
+  hexadecimal. It is the `public_name` of the property, which is not in the file.
+- **A condition in `any_is` cannot use the outer object.** In a subquery, the language looks up every name in the inner class, so such a
+  condition would mean something else without an error. The typed API finds it and the query fails.
+- **`SUBQUERY` works on a set of links**, where C++ has an error. No probe has this case. The engine had all it needs for it.
+- A key that is missing in a dictionary is not null in a query, so `is_none` is the opposite of `is_some` and not a comparison with null.
