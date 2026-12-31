@@ -93,6 +93,17 @@ impl<'a, C: Deref<Target = Collection>> Borrowed<'a, C> {
     }
 }
 
+/// The object that `value` is a link to.
+fn linked<'a>(realm: &'a RealmRef, value: Value) -> Result<Object<'a>> {
+    let Value::Link(key) = value else {
+        return Err(Error::new(code::TypeMismatch, "The element is no link to an object"));
+    };
+    attempt(|| {
+        let table = realm.transaction().group().table_ref(key.class); // Throws
+        Object::new(realm, table.table().clusters.get(key.key)) // Throws
+    })
+}
+
 macro_rules! collection {
     ($name:ident, $mut:ident, $core:ty, $kind:ident, $text:literal) => {
         #[doc = concat!("The ", $text, " of a property, for reading. It borrows the realm.")]
@@ -155,8 +166,20 @@ impl<'a> List<'a> {
 
     /// The object that the element at `index` is a link to.
     pub fn object(&self, index: usize) -> Result<Object<'a>> {
-        let not_a_link = || Error::new(code::TypeMismatch, "The elements are not links to objects of one class");
-        attempt(|| self.0.core.object(index))?.map(|obj| Object::new(self.0.realm, obj)).ok_or_else(not_a_link)
+        match attempt(|| self.0.core.object(index))? {
+            Some(obj) => Ok(Object::new(self.0.realm, obj)),
+            // The elements are not links to objects of one class, but one of any type can be a link.
+            None => linked(self.0.realm, self.get(index)?),
+        }
+    }
+
+    /// Where a value is for the first time.
+    pub fn index_of<'v>(&self, value: impl Into<Value<'v>>) -> Result<Option<usize>> {
+        let value = value.into().to_mixed()?;
+        attempt(|| {
+            let index = if is_value_assignable(&self.0.core, &value) { self.0.core.find_any(value) } else { usize::MAX }; // Throws
+            (index < self.0.core.len()).then_some(index)
+        })
     }
 
     /// The list that is the element at `index`, in a list of values of any type.
@@ -176,6 +199,21 @@ impl<'a> List<'a> {
 
     pub fn iter<T: FromValue<'a>>(&self) -> Iter<'_, Self, T> {
         Iter::new(self)
+    }
+
+    /// The objects that the elements are links to.
+    pub fn objects(&self) -> Iter<'_, Self, Object<'a>> {
+        Iter::new(self)
+    }
+}
+
+impl<'a> Source<Object<'a>> for List<'a> {
+    fn count(&self) -> Result<usize> {
+        self.len()
+    }
+
+    fn at(&self, index: usize) -> Result<Object<'a>> {
+        self.object(index)
     }
 }
 
@@ -272,6 +310,21 @@ impl<'a> Set<'a> {
     pub fn iter<T: FromValue<'a>>(&self) -> Iter<'_, Self, T> {
         Iter::new(self)
     }
+
+    /// The objects that the elements are links to.
+    pub fn objects(&self) -> Iter<'_, Self, Object<'a>> {
+        Iter::new(self)
+    }
+}
+
+impl<'a> Source<Object<'a>> for Set<'a> {
+    fn count(&self) -> Result<usize> {
+        self.len()
+    }
+
+    fn at(&self, index: usize) -> Result<Object<'a>> {
+        linked(self.0.realm, self.0.value(|core| core.get_any(index))?)
+    }
 }
 
 impl<'a, T: FromValue<'a>> Source<T> for Set<'a> {
@@ -323,6 +376,12 @@ impl<'a> Dictionary<'a> {
     /// The list that is the value for a key, in a dictionary with values of any type.
     pub fn list(&self, key: &str) -> Result<Option<List<'a>>> {
         Ok(self.nested(key)?.map(List))
+    }
+
+    /// The object that the value for a key is a link to. `None` if the dictionary does not have the key, or if the value is null.
+    pub fn object(&self, key: &str) -> Result<Option<Object<'a>>> {
+        let value: Option<Option<Value>> = self.get(key)?;
+        value.flatten().map(|value| linked(self.0.realm, value)).transpose()
     }
 
     /// The dictionary that is the value for a key, in a dictionary with values of any type.

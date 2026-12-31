@@ -66,6 +66,9 @@ jobs:
       - name: Tests of the Rust API
         run: cargo test --release -p realm
 
+      - name: Tests of the example
+        run: cargo test --release -p notes
+
       - name: Seed legacy corpus
         run: make corpus
 

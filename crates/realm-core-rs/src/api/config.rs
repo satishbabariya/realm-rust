@@ -2,11 +2,12 @@
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 
 use super::changed::{OneThread, Signal};
 use super::error::{attempt, Result};
 use super::realm::{Migration, Realm, View};
+use crate::logger::{level, set_default_level, LogCategory};
 use crate::object_store::object_schema::{ObjectSchema, EMBEDDED, TOP_LEVEL, Property as CoreProperty, PropertyType};
 use crate::object_store::schema::Schema;
 use crate::object_store::shared_realm::config::MigrationFunction;
@@ -20,7 +21,9 @@ pub enum Type {
     Bool,
     Float,
     Double,
+    /// A text with less than 16 MiB.
     String,
+    /// Bytes, less than 16 MiB. A larger file must be in several objects or elements of a list.
     Binary,
     Timestamp,
     ObjectId,
@@ -39,13 +42,14 @@ pub struct Property {
     value: Type,
     is_optional: bool,
     is_indexed: bool,
+    is_full_text: bool,
     /// The flag of the collection, or 0.
     collection: u16,
 }
 
 impl Property {
     pub fn new(name: impl Into<String>, value: Type) -> Self {
-        Property { name: name.into(), value, is_optional: false, is_indexed: false, collection: 0 }
+        Property { name: name.into(), value, is_optional: false, is_indexed: false, is_full_text: false, collection: 0 }
     }
 
     /// The value, or an element of the collection, can be null. Values of any type and links always can, except for links in a list or a set.
@@ -57,6 +61,13 @@ impl Property {
     /// The property has an index, which makes queries for equal values fast.
     pub fn indexed(mut self) -> Self {
         self.is_indexed = true;
+        self
+    }
+
+    /// The property has an index of the words in its texts, which a query with `TEXT` needs. `body TEXT 'rust -file data*'` finds the
+    /// texts with the word `rust` and one that starts with `data`, but without `file`.
+    pub fn full_text(mut self) -> Self {
+        self.is_full_text = true;
         self
     }
 
@@ -106,6 +117,7 @@ impl Property {
             object_type: if let Type::Link(class) = &self.value { class.as_bytes().into() } else { Default::default() },
             is_primary,
             is_indexed: self.is_indexed,
+            is_fulltext_indexed: self.is_full_text,
             ..Default::default()
         }
     }
@@ -212,7 +224,11 @@ impl Config {
         self
     }
 
+    /// Opens the realm. Only warnings and errors that no function returns are written to `stderr`.
     pub fn open(&self) -> Result<Realm> {
+        static QUIET: Once = Once::new();
+        // The core would also tell when it makes the file smaller, for example.
+        QUIET.call_once(|| set_default_level(LogCategory::Realm, level::WARN));
         let signal = Arc::new(Signal::default());
         let mut config = RealmConfig {
             path: self.path.as_os_str().as_bytes().into(),

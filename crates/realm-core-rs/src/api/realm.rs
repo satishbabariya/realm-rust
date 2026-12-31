@@ -3,6 +3,9 @@
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
+use std::fs::File;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::sync::Arc;
 
 use super::changed::{Changed, Signal};
@@ -15,7 +18,7 @@ use crate::c_api::query::keypath_mapping;
 use crate::error_codes::code;
 use crate::obj::Obj;
 use crate::object_store::results::Results as CoreResults;
-use crate::object_store::shared_realm::RealmRef;
+use crate::object_store::shared_realm::{RealmConfig, RealmRef};
 use crate::parser::driver::{table_query, Arguments, QueryArg};
 use crate::sort_descriptor::DescriptorOrdering;
 use crate::table::objects::{create_object, create_object_with_primary_key, find_primary_key, get_primary_key_column, remove_object};
@@ -147,6 +150,40 @@ impl Realm {
     /// Goes to the newest version. True if there was a newer one.
     pub fn refresh(&mut self) -> Result<bool> {
         attempt(|| self.view.realm.refresh())
+    }
+
+    /// Writes this version of the realm to a new file, which has no free space. It is encrypted with `key`, or not at all: the key of the
+    /// realm does not count. Fails if there is a file at `path`.
+    pub fn write_copy(&self, path: impl AsRef<Path>, key: Option<[u8; 64]>) -> Result<()> {
+        let path = path.as_ref();
+        let config = RealmConfig {
+            path: path.as_os_str().as_bytes().into(),
+            encryption_key: key.map(Vec::from).unwrap_or_default(),
+            ..RealmConfig::default()
+        };
+        let written = attempt(|| self.view.realm.convert(&config, false)).and_then(|()| {
+            // The core does not wait until the disk has the data.
+            let synced = File::open(path).and_then(|file| file.sync_all());
+            synced.map_err(|error| Error::new(code::FileOperationFailed, format!("{}: {error}", path.display())))
+        });
+        if written.as_ref().is_err_and(|error| error.code() != code::FileAlreadyExists) {
+            // A part of a realm, such as when the disk is full. A second try would fail because of it.
+            let _ = std::fs::remove_file(path);
+        }
+        written
+    }
+
+    /// Makes the file as small as possible, by writing the newest version to a new file that takes its place. False if that is not
+    /// possible now, because another process or thread has the realm open, or because of a [`Frozen`] realm or a
+    /// [`Watch`](super::Watch). The realm is at the newest version after this, as after [`refresh`](Self::refresh).
+    pub fn compact(&mut self) -> Result<bool> {
+        self.refresh()?;
+        attempt(|| {
+            let realm = &self.view.realm;
+            let is_done = realm.compact(); // Throws
+            realm.transaction(); // Throws
+            is_done
+        })
     }
 
     /// This version of the realm, for all threads. It never changes.
@@ -291,6 +328,19 @@ impl Transaction<'_> {
     /// The object with this key for changes, if it still exists.
     pub fn get_mut(&mut self, key: ObjectKey) -> Result<Option<ObjectMut<'_>>> {
         Ok(self.get(key)?.map(ObjectMut::new))
+    }
+
+    /// The object with this value of the primary key, for changes.
+    pub fn find_mut<'v>(&mut self, class: &str, primary_key: impl Into<Value<'v>>) -> Result<Option<ObjectMut<'_>>> {
+        Ok(self.find(class, primary_key)?.map(ObjectMut::new))
+    }
+
+    /// Deletes the objects that a query finds, as [`query`](View::query) does. Returns how many there were.
+    pub fn delete_where(&mut self, class: &str, text: &str, arguments: &[Value]) -> Result<usize> {
+        let found = self.query(class, text, arguments)?;
+        let count = found.len()?;
+        found.clear()?;
+        Ok(count)
     }
 
     /// Deletes an object. False if it did not exist any more.

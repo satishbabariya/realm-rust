@@ -1,6 +1,7 @@
 //! [`Value`], and the Rust types that a property can have.
 
 use std::ffi::CString;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::error::{Error, Result};
 use super::object::ObjectKey;
@@ -19,7 +20,8 @@ pub enum Value<'a> {
     Double(f64),
     String(&'a str),
     Binary(&'a [u8]),
-    /// The seconds since the start of 1970, and the nanoseconds. Both have the same sign.
+    /// The seconds since the start of 1970, and the nanoseconds. Both have the same sign. It can be read and written as a
+    /// [`SystemTime`].
     Timestamp(i64, i32),
     ObjectId([u8; 12]),
     Uuid([u8; 16]),
@@ -179,6 +181,27 @@ types! {
     &'a [u8]: Binary;
     Decimal: Decimal;
     ObjectKey: Link;
+}
+
+impl From<SystemTime> for Value<'_> {
+    fn from(time: SystemTime) -> Self {
+        // The seconds of the clock are an `i64` too.
+        match time.duration_since(UNIX_EPOCH) {
+            Ok(after) => Value::Timestamp(after.as_secs() as i64, after.subsec_nanos() as i32),
+            Err(before) => {
+                let before = before.duration();
+                Value::Timestamp((before.as_secs() as i64).wrapping_neg(), -(before.subsec_nanos() as i32))
+            }
+        }
+    }
+}
+
+impl FromValue<'_> for SystemTime {
+    fn from_value(value: Value<'_>) -> Option<Self> {
+        let Value::Timestamp(seconds, nanoseconds) = value else { return None };
+        let distance = Duration::new(seconds.unsigned_abs(), nanoseconds.unsigned_abs());
+        if seconds < 0 || nanoseconds < 0 { UNIX_EPOCH.checked_sub(distance) } else { UNIX_EPOCH.checked_add(distance) }
+    }
 }
 
 impl From<i32> for Value<'_> {

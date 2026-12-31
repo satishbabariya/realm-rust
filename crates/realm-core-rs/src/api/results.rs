@@ -2,12 +2,15 @@
 
 use core::marker::PhantomData;
 
-use super::error::{attempt, Result};
+use super::error::{attempt, Error, Result};
 use super::iter::{Iter, Source};
 use super::object::Object;
+use super::value::{convert, FromValue, Value};
 use super::watch::{converting, Changes, Watch};
+use crate::error_codes::code;
 use crate::object_store::results::Results as CoreResults;
 use crate::object_store::shared_realm::RealmRef;
+use crate::types::Mixed;
 
 /// The objects that a query found, for reading. The query runs when something asks for them.
 pub struct Results<'a> {
@@ -46,6 +49,45 @@ impl<'a> Results<'a> {
         Watch::new(attempt(|| self.results.clone())?, |results, receive| {
             results.add_notification_callback(converting(receive, Changes::new), None) // Throws
         })
+    }
+
+    /// The smallest value of a property. `None` if there is none.
+    pub fn min<'r, T: FromValue<'r>>(&'r self, property: &str) -> Result<Option<T>> {
+        self.aggregate(property, CoreResults::min)
+    }
+
+    /// The largest value of a property. `None` if there is none.
+    pub fn max<'r, T: FromValue<'r>>(&'r self, property: &str) -> Result<Option<T>> {
+        self.aggregate(property, CoreResults::max)
+    }
+
+    /// The sum of a property: an `i64` for integers, a [`Decimal`](super::Decimal) for these and for values of any type, and otherwise
+    /// an `f64`. It is 0 if there are no values.
+    pub fn sum<'r, T: FromValue<'r>>(&'r self, property: &str) -> Result<T> {
+        self.aggregate(property, CoreResults::sum)?.map_or_else(|| convert(Value::Int(0)), Ok)
+    }
+
+    /// The average of a property: a [`Decimal`](super::Decimal) for these and for values of any type, and otherwise an `f64`. `None` if
+    /// there are no values.
+    pub fn average<'r, T: FromValue<'r>>(&'r self, property: &str) -> Result<Option<T>> {
+        self.aggregate(property, CoreResults::average)
+    }
+
+    fn aggregate<'r, T: FromValue<'r>>(
+        &'r self,
+        name: &str,
+        aggregate: impl FnOnce(&'r CoreResults, i64) -> Option<Mixed<'r>>,
+    ) -> Result<Option<T>> {
+        let value = attempt(|| {
+            let schema = self.realm.schema();
+            let class = schema.find_table(self.results.table().table().key())?;
+            let column = class.persisted_properties.iter().find(|property| *property.name == *name.as_bytes())?.column_key;
+            Some(aggregate(&self.results, column)) // Throws
+        })?;
+        let Some(value) = value else {
+            return Err(Error::new(code::InvalidProperty, format!("The class has no property {name:?}")));
+        };
+        convert(Value::from_mixed(value.unwrap_or(Mixed::Null), 0)?)
     }
 
     /// Deletes the objects.

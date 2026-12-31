@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notes</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#d9d9d2, #3b3d38); --back: light-dark(#fbfbf8, #1c1e1b);
+    --side: light-dark(#f0f0ea, #242622); --text: light-dark(#24261f, #e6e7e0); --quiet: light-dark(#65685c, #a3a698);
+    --accent: light-dark(#2f6b3c, #8fcf9c); --selected: light-dark(#dfe9dc, #32402f); }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100dvh; display: grid; grid-template-columns: 22rem 1fr; font: 16px/1.5 system-ui, sans-serif;
+    color: var(--text); background: var(--back); }
+  aside { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  .tools { padding: 1rem; display: grid; gap: .6rem; }
+  .row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+  input, textarea, button, select { font: inherit; color: inherit; background: var(--back); border: 1px solid var(--line); border-radius: 6px;
+    padding: .4rem .6rem; }
+  button { cursor: pointer; }
+  button.main { background: var(--accent); color: var(--back); border-color: transparent; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #words, #tag { flex: 1; min-width: 0; }
+  #list { list-style: none; margin: 0; padding: 0; overflow: auto; flex: 1; }
+  #list button { width: 100%; text-align: left; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; padding: .6rem 1rem; }
+  #list button[aria-current=true] { background: var(--selected); }
+  #list strong { display: block; overflow-wrap: anywhere; font-weight: 600; }
+  small, .quiet { color: var(--quiet); font-size: .85rem; }
+  main { overflow: auto; padding: 1.5rem 2rem; min-width: 0; }
+  form { max-width: 46rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: .8rem; }
+  a { color: var(--accent); }
+  #title { font-size: 1.4rem; font-weight: 600; }
+  #body { min-height: 45vh; resize: vertical; }
+  #message { min-height: 1.5rem; }
+  @media (max-width: 700px) { body { grid-template: minmax(0, 40dvh) minmax(0, 1fr) / minmax(0, 1fr); } aside { border: 0; border-bottom: 1px solid var(--line); }
+    main { padding: 1rem; } }
+</style>
+<aside>
+  <div class="tools">
+    <div class="row"><input id="words" type="search" placeholder="Search" aria-label="Search the notes"><button id="new" class="main">New</button></div>
+    <div class="row"><select id="tag" aria-label="Tag"></select><label><input id="trash" type="checkbox"> Trash</label></div>
+    <small id="count" role="status"></small>
+  </div>
+  <ul id="list"></ul>
+</aside>
+<main>
+  <form id="form">
+    <input id="title" name="title" placeholder="Title" aria-label="Title" required>
+    <input id="tags" name="tags" placeholder="Tags, such as home, garden" aria-label="Tags">
+    <textarea id="body" name="body" placeholder="Text" aria-label="Text"></textarea>
+    <div class="row"><button class="main">Save</button><button type="button" id="pin">Pin</button><button type="button" id="delete">Delete</button></div>
+    <div id="message" class="quiet" role="status"></div>
+    <div id="more" class="quiet"></div>
+  </form>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  let open = null, dirty = false, asked = 0;
+
+  async function ask(path, values) {
+    const answer = await fetch(path, values && { method: "POST", body: new URLSearchParams(values) });
+    if (!answer.ok) throw new Error(await answer.text());
+    return answer.json();
+  }
+  // Only the text of the notes, never as HTML.
+  function element(name, text, properties = {}) {
+    return Object.assign(document.createElement(name), { textContent: text }, properties);
+  }
+  const attempt = action => async event => {
+    event?.preventDefault();
+    try { await action(event); } catch (error) { $("message").textContent = error.message; }
+  };
+
+  async function list() {
+    const mine = ++asked;
+    const query = new URLSearchParams({ words: $("words").value, tag: $("tag").value, trash: $("trash").checked ? 1 : 0 });
+    const [notes, tags] = await Promise.all([ask("/api/notes?" + query), ask("/api/tags")]);
+    if (mine != asked) return;
+    const tag = $("tag").value;
+    if (tag && !tags.some(({ name }) => name == tag)) tags.push({ name: tag, count: 0 });
+    $("tag").replaceChildren(element("option", "All tags", { value: "" }), ...tags.map(({ name, count }) =>
+      element("option", `${name} (${count})`, { value: name, selected: name == tag })));
+    $("count").textContent = notes.length > 200 ? `The first 200 of ${notes.length} notes` : `${notes.length} notes`;
+    $("list").replaceChildren(...notes.slice(0, 200).map(note => {
+      const button = element("button", "", { onclick: attempt(() => show(note.id)) });
+      button.setAttribute("aria-current", note.id == open?.id);
+      button.append(element("strong", (note.pinned ? "★ " : "") + note.title),
+        element("small", [note.changed, ...note.tags.map(tag => "#" + tag)].join("  ")));
+      const item = element("li", "");
+      item.append(button);
+      return item;
+    }));
+  }
+
+  function fill(note) {
+    open = note;
+    dirty = false;
+    for (const name of ["title", "body"]) $(name).value = note?.[name] ?? "";
+    $("tags").value = note?.tags.join(", ") ?? "";
+    $("pin").hidden = $("delete").hidden = !note;
+    $("pin").textContent = note?.pinned ? "Unpin" : "Pin";
+    $("delete").textContent = note?.trash ? "Restore" : "Delete";
+    $("message").textContent = "";
+    const links = (label, notes) => notes.map(({ id, title }) => {
+      const line = element("div", label + " ");
+      line.append(element("a", title, { href: "#", onclick: attempt(() => show(id)) }));
+      return line;
+    });
+    const files = note?.files.map(({ name, size }) => {
+      const line = element("div", "File ");
+      line.append(element("a", name, { href: `/api/files/${note.id}/${encodeURIComponent(name)}`, download: name }), ` (${size} bytes)`);
+      return line;
+    });
+    $("more").replaceChildren(...(note ? [...links("Link to", note.links), ...links("Link from", note.linkedFrom), ...files,
+      ...Object.entries(note.details).map(([key, value]) => element("div", `${key}: ${value}`)), element("div", `Created ${note.created}`)] : []));
+  }
+  async function show(id) {
+    if (dirty && !confirm("Leave this note without saving it?")) return;
+    fill(await ask("/api/notes/" + id));
+    await list();
+  }
+
+  $("form").oninput = () => { dirty = true; };
+  $("form").onsubmit = attempt(async () => {
+    const values = Object.fromEntries(new FormData($("form")));
+    const id = open ? open.id : await ask("/api/notes", values);
+    if (open) await ask("/api/notes/" + id, values);
+    dirty = false;
+    await show(id);
+    $("message").textContent = "Saved.";
+  });
+  const act = (yes, no, is) => attempt(async () => {
+    const action = is() ? no : yes;
+    await ask(`/api/notes/${open.id}/${action}`, {});
+    if (action == "delete") { fill(null); await list(); } else await show(open.id);
+  });
+  $("pin").onclick = act("pin", "unpin", () => open.pinned);
+  $("delete").onclick = act("delete", "restore", () => open.trash);
+  $("new").onclick = () => { if (!dirty || confirm("Leave this note without saving it?")) { fill(null); $("title").focus(); list(); } };
+  $("words").oninput = $("tag").onchange = $("trash").onchange = attempt(list);
+
+  // Another program or window changed something. What the user is writing stays.
+  const changes = new EventSource("/api/changes");
+  changes.onmessage = changes.onopen = attempt(async () => {
+    await list();
+    if (open && !dirty) {
+      const id = open.id, note = await ask("/api/notes/" + id).catch(() => null);
+      if (open?.id == id && !dirty && JSON.stringify(note) != JSON.stringify(open)) fill(note);
+    } else if (open) {
+      $("message").textContent = "The notes changed while you were writing. Saving replaces this note.";
+    }
+  });
+  fill(null);
+</script>
+</html>
