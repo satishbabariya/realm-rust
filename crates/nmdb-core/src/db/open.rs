@@ -521,16 +521,16 @@ impl Opening<'_> {
         let has_data = self.top_ref != 0;
         let mismatch = match self.history_type {
             history::NONE if stored_type != history::NONE => {
-                Some(c"Realm file at path '%1' has history type '%2', but is being opened with replication disabled.")
+                Some(c_text!("Database file at path '%1' has history type '%2', but is being opened with replication disabled."))
             }
             history::IN_REALM if !matches!(stored_type, history::NONE | history::IN_REALM) => {
-                Some(c"Realm file at path '%1' has history type '%2', but is being opened in local history mode.")
+                Some(c_text!("Database file at path '%1' has history type '%2', but is being opened in local history mode."))
             }
             history::SYNC_CLIENT if stored_type != history::SYNC_CLIENT && has_data => Some(
-                c"Realm file at path '%1' has history type '%2', but is being opened in synchronized history mode.",
+                c_text!("Database file at path '%1' has history type '%2', but is being opened in synchronized history mode."),
             ),
             history::SYNC_SERVER if stored_type != history::SYNC_SERVER && has_data => {
-                Some(c"Realm file at path '%1' has history type '%2', but is being opened in server history mode.")
+                Some(c_text!("Database file at path '%1' has history type '%2', but is being opened in server history mode."))
             }
             _ => None,
         };
@@ -667,7 +667,7 @@ pub unsafe fn db_open_in_memory(this: &Db, replication: &Replication, options: &
         this.init_logger(options); // Throws
         replication.set_logger(this.logger.get().clone());
     }
-    this.log(LEVEL_DETAIL, c"Open memory-only realm", &[]); // Throws
+    this.log(LEVEL_DETAIL, c_text!("Open memory-only database"), &[]); // Throws
 
     let history_type = replication.history_type();
     let schema_version = replication.history_schema_version();

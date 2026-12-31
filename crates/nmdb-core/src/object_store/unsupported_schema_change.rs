@@ -8,6 +8,6 @@ use crate::error::{Class, Error};
 /// `TransactLogValidationMixin::schema_error()`
 #[cold]
 pub(super) fn unsupported_schema_change() -> Error {
-    let message = b"Schema mismatch detected: another process has modified the Realm file's schema in an incompatible way";
+    let message = text!("Schema mismatch detected: another process has modified the database file's schema in an incompatible way").as_bytes();
     Error::foreign(Class::UnsupportedSchemaChange, message)
 }

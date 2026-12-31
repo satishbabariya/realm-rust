@@ -8,4 +8,4 @@ description = "A database for objects in one file, without anything unsafe in th
 readme = "README.md"
 
 [dependencies]
-nmdb-core = { path = "../nmdb-core", default-features = false }
+nmdb-core = { path = "../nmdb-core" }

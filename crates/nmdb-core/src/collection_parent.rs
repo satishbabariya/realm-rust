@@ -119,7 +119,7 @@ impl Make<'_> {
 }
 
 fn unsupported_column_type() -> ! {
-    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/collection_parent.cpp");
+    const FILE: &str = cpp_file!("/collection_parent.cpp");
     crate::terminate::terminate(c"Unsupported column type.", FILE, 127)
 }
 

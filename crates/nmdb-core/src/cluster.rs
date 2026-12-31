@@ -204,8 +204,9 @@ impl Table {
 
 /// `REALM_UNREACHABLE()` at a line of `cluster.cpp`.
 #[cold]
+#[track_caller]
 fn unreachable_at(line: i64) -> ! {
-    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/cluster.cpp");
+    const FILE: &str = cpp_file!("/cluster.cpp");
     crate::terminate::terminate(c"Unreachable code", FILE, line)
 }
 

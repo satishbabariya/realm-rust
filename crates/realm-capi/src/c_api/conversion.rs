@@ -92,7 +92,7 @@ pub(crate) const RLM_TYPE_UUID: u32 = 11;
 pub(crate) const RLM_TYPE_LIST: u32 = 12;
 pub(crate) const RLM_TYPE_DICTIONARY: u32 = 13;
 
-const CONVERSION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/conversion.hpp");
+const CONVERSION_HPP: &str = cpp_file!("/object-store/c_api/conversion.hpp");
 
 /// `REALM_TERMINATE(msg)` at `conversion.hpp:line`.
 #[cold]

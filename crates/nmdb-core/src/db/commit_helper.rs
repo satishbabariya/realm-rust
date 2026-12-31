@@ -108,7 +108,7 @@ impl AsyncCommitHelper {
             let helper = unsafe { helper.get() };
             noexcept(|| helper.main());
         };
-        let thread = Builder::new().name("realm-commit".into()).stack_size(8 << 20).spawn(main);
+        let thread = Builder::new().name(text!("nmdb-commit").into()).stack_size(8 << 20).spawn(main);
         self.thread.set(Some(thread.expect("the system can start a thread")));
     }
 

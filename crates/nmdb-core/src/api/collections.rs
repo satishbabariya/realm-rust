@@ -110,7 +110,7 @@ fn linked<'a>(realm: &'a RealmRef, value: Value) -> Result<Object<'a>> {
 
 macro_rules! collection {
     ($name:ident, $mut:ident, $core:ty, $kind:ident, $text:literal) => {
-        #[doc = concat!("The ", $text, " of a property, for reading. It borrows the realm.")]
+        #[doc = concat!("The ", $text, " of a property, for reading. It borrows the database.")]
         pub struct $name<'a>(Borrowed<'a, $core>);
 
         impl<'a> $name<'a> {

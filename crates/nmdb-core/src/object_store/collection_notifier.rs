@@ -429,7 +429,7 @@ impl Notifier {
         describe: impl FnOnce(&NotificationLogger) -> Option<Vec<u8>>,
         message: &CStr,
     ) -> Arc<Notifier> {
-        let transaction = realm.current_transaction().expect("the realm has a transaction");
+        let transaction = realm.current_transaction().expect("the database has a transaction");
         let logger = NotificationLogger::new(&transaction);
         let description = logger.as_ref().and_then(describe); // Throws
         if let (Some(logger), Some(description)) = (&logger, &description) {

@@ -86,7 +86,7 @@ impl Notifiers {
 
 /// The transaction of a realm that has one.
 fn transaction_of(realm: &Realm) -> TransactionRef {
-    realm.current_transaction().expect("the realm has a transaction")
+    realm.current_transaction().expect("the database has a transaction")
 }
 
 impl Shared {

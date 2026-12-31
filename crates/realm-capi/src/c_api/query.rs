@@ -30,7 +30,7 @@ use crate::table_view::TableView;
 use crate::throw::{throw, throw_foreign, Class};
 use crate::types::{Mixed, TableRef};
 
-const QUERY_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/query.cpp");
+const QUERY_CPP: &str = cpp_file!("/object-store/c_api/query.cpp");
 /// `REALM_ASSERT_RELEASE` in `realm_query_find_all`.
 const LINE_FIND_ALL: i64 = 305;
 

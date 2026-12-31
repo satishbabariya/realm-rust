@@ -19,10 +19,11 @@ pub(crate) const TYPE_TOP_LEVEL: u8 = 0;
 pub(crate) const TYPE_EMBEDDED: u8 = 1;
 pub(crate) const TYPE_TOP_LEVEL_ASYMMETRIC: u8 = 2;
 
-const TABLE_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/table.cpp");
+const TABLE_CPP: &str = cpp_file!("/table.cpp");
 
 /// `util::terminate(message, __FILE__, line)` in table.cpp.
 #[cold]
+#[track_caller]
 pub(super) fn terminate(message: &CStr, line: i64) -> ! {
     crate::terminate::terminate(message, TABLE_CPP, line)
 }

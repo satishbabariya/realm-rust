@@ -77,25 +77,24 @@ pub(crate) fn invalid_database(message: &[u8], path: &[u8]) -> Error {
     let message = if path.is_empty() {
         [b"Failed to memory buffer:", message].concat()
     } else {
-        format(c"Failed to open Realm file at path '%1': %2", &[path, message].map(Printable::bytes))
+        format(c_text!("Failed to open database file at path '%1': %2"), &[path, message].map(Printable::bytes))
     };
     Error::file(Class::InvalidDatabase, code::InvalidDatabase, message, path, 0)
 }
 
 /// `IncompatibleLockFile(path, message)`
 pub(crate) fn incompatible_lock_file(path: &[u8], message: &[u8]) -> Error {
-    let fmt = c"Realm file '%1' is currently open in another process which cannot share access with this \
-                process. This could either be due to the existing process being a different architecture or due \
-                to the existing process using an incompatible version of Realm. If the other process is Realm \
-                Studio, you may need to update it (or update Realm if your Studio version is too new), and if \
-                using an iOS simulator, make sure that you are using a 64-bit simulator. Underlying problem: %2";
+    let fmt = c_text!(
+        "Database file '%1' is currently open in another process which cannot share access with this process: it has a \
+         different architecture, or an incompatible version. Underlying problem: %2"
+    );
     let message = format(fmt, &[path, message].map(Printable::bytes));
     Error::file(Class::IncompatibleLockFile, code::IncompatibleLockFile, message, path, 0)
 }
 
 /// `IncompatibleHistories(message, path)`
 pub(crate) fn incompatible_histories(message: &[u8], path: &[u8]) -> Error {
-    let suffix = b" Synchronized Realms cannot be opened in non-sync mode, and vice versa.";
+    let suffix = text!(" Synchronized databases cannot be opened in non-sync mode, and vice versa.").as_bytes();
     let message = [message, suffix].concat();
     Error::file(Class::IncompatibleHistories, code::IncompatibleHistories, message, path, 0)
 }

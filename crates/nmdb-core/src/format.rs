@@ -10,8 +10,8 @@
 //!
 //! The module has no dependency on C++, so `cargo test` covers it directly.
 //! Code that holds a raw C++ `Array*` turns it into a slice once, in
-//! `abi/array.rs`, and calls in here. An index outside the slice panics, which
-//! aborts the process (`panic_abort.rs`) instead of touching foreign memory.
+//! `abi/array.rs`, and calls in here. An index outside the slice panics
+//! instead of touching foreign memory.
 
 #![forbid(unsafe_code)]
 

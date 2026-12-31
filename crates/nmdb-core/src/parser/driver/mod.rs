@@ -109,7 +109,7 @@ fn class_name(table: &Table) -> Printable<'_> {
 }
 
 /// `REALM_ASSERT` in `driver.cpp`.
-const DRIVER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/parser/driver.cpp");
+const DRIVER_CPP: &str = cpp_file!("/parser/driver.cpp");
 
 /// `item.get_key()`. An error if the item is not a name.
 fn key_of(item: &PathItem) -> Result<&[u8]> {

@@ -35,9 +35,10 @@ pub(crate) fn current_id() -> usize {
 
 /// `REALM_TERMINATE(message)` at `line` of thread.cpp.
 #[cold]
+#[track_caller]
 fn terminate(message: &'static CStr, line: i64) -> ! {
     // `__FILE__` as the oracle was compiled.
-    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/util/thread.cpp");
+    const FILE: &str = cpp_file!("/util/thread.cpp");
     util_terminate(message, FILE, line)
 }
 

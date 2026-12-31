@@ -65,21 +65,21 @@ impl LogCategory {
     /// The name, which starts with that of the category that this is a part of.
     pub(crate) const fn name(self) -> &'static CStr {
         match self {
-            Self::Realm => c"Realm",
-            Self::Storage => c"Realm.Storage",
-            Self::Transaction => c"Realm.Storage.Transaction",
-            Self::Query => c"Realm.Storage.Query",
-            Self::Object => c"Realm.Storage.Object",
-            Self::Notification => c"Realm.Storage.Notification",
-            Self::Sync => c"Realm.Sync",
-            Self::Client => c"Realm.Sync.Client",
-            Self::Session => c"Realm.Sync.Client.Session",
-            Self::Changeset => c"Realm.Sync.Client.Changeset",
-            Self::Network => c"Realm.Sync.Client.Network",
-            Self::Reset => c"Realm.Sync.Client.Reset",
-            Self::Server => c"Realm.Sync.Server",
-            Self::App => c"Realm.App",
-            Self::Sdk => c"Realm.SDK",
+            Self::Realm => c_text!("nmdb"),
+            Self::Storage => c_text!("nmdb.Storage"),
+            Self::Transaction => c_text!("nmdb.Storage.Transaction"),
+            Self::Query => c_text!("nmdb.Storage.Query"),
+            Self::Object => c_text!("nmdb.Storage.Object"),
+            Self::Notification => c_text!("nmdb.Storage.Notification"),
+            Self::Sync => c_text!("nmdb.Sync"),
+            Self::Client => c_text!("nmdb.Sync.Client"),
+            Self::Session => c_text!("nmdb.Sync.Client.Session"),
+            Self::Changeset => c_text!("nmdb.Sync.Client.Changeset"),
+            Self::Network => c_text!("nmdb.Sync.Client.Network"),
+            Self::Reset => c_text!("nmdb.Sync.Client.Reset"),
+            Self::Server => c_text!("nmdb.Sync.Server"),
+            Self::App => c_text!("nmdb.App"),
+            Self::Sdk => c_text!("nmdb.SDK"),
         }
     }
 
@@ -118,7 +118,7 @@ mod tests {
             assert!(!LogCategory::ALL[..n].contains(&category));
             assert_eq!(LogCategory::by_name(category.name()), Some(category));
         }
-        assert_eq!(LogCategory::by_name(c"Realm.Storag"), None);
+        assert_eq!(LogCategory::by_name(c_text!("nmdb.Storag")), None);
     }
 
     #[test]

@@ -264,7 +264,7 @@ impl Collection {
         let message = if self.core.is_none() {
             c"%1 was never initialized and is invalid."
         } else {
-            c"%1 is no longer valid. Either the parent object was deleted or the containing Realm has been invalidated or closed."
+            c_text!("%1 is no longer valid. Either the parent object was deleted or the containing database has been invalidated or closed.")
         };
         throw_format(Class::LogicError, code::InvalidatedObject, message, &[p_bytes(self.kind.name())])
     }

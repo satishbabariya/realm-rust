@@ -23,8 +23,8 @@ The guide to the Rust crate is in [`crates/nmdb`](crates/nmdb), and [`examples/n
 nmdb began as a port of [Realm Core](https://github.com/realm/realm-core) 14.14 from C++ to Rust, and it reads and writes the same files. It is
 an independent project: MongoDB, the owner of Realm, does not make, endorse or support it. "Realm" is a trademark of MongoDB, Inc.
 
-Names from Realm are still in the code. The `realm_*` functions in `crates/nmdb-core` are there because the tests compare them with the
-original, and types such as `Realm` stay until the new API replaces them.
+Names from Realm are still in the code. The `realm_*` functions are in `crates/realm-capi`, only for the tests that compare them with
+the original, and types such as `Realm` stay until the new API replaces them.
 
 ## How it is tested
 

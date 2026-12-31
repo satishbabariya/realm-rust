@@ -26,7 +26,7 @@ use crate::throw::throw_invalid_argument;
 type DictionaryHandle = CollectionHandle<Dictionary>;
 type ListHandle = CollectionHandle<List>;
 
-const DICTIONARY_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/dictionary.cpp");
+const DICTIONARY_CPP: &str = cpp_file!("/object-store/c_api/dictionary.cpp");
 
 /// `StringData k{key.string.data, key.string.size}`, whatever the type.
 ///

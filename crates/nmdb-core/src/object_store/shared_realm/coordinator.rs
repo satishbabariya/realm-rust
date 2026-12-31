@@ -21,7 +21,7 @@ use crate::throw::format;
 use crate::transaction::commit;
 use notify::Notifiers;
 
-const REALM_COORDINATOR_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/impl/realm_coordinator.cpp");
+const REALM_COORDINATOR_CPP: &str = cpp_file!("/object-store/impl/realm_coordinator.cpp");
 
 // ---------------------------------------------------------------------------
 // RealmCoordinator
@@ -125,16 +125,16 @@ fn check_config(config: &RealmConfig) -> Result<(), Error> {
     let has_initialization = config.initialization_function.is_some();
     let key = config.encryption_key()?;
     let is_additive = matches!(mode, MODE_ADDITIVE_DISCOVERED | MODE_ADDITIVE_EXPLICIT);
-    refuse_if(is_additive && has_migration, b"Realms opened in Additive-only schema mode do not use a migration function")?;
+    refuse_if(is_additive && has_migration, text!("Databases opened in Additive-only schema mode do not use a migration function").as_bytes())?;
     let is_immutable = mode == MODE_IMMUTABLE;
-    refuse_if(is_immutable && has_migration, b"Realms opened in immutable mode do not use a migration function")?;
+    refuse_if(is_immutable && has_migration, text!("Databases opened in immutable mode do not use a migration function").as_bytes())?;
     let is_read_only = mode == MODE_READ_ONLY;
-    refuse_if(is_read_only && has_migration, b"Realms opened in read-only mode do not use a migration function")?;
-    refuse_if(is_immutable && has_initialization, b"Realms opened in immutable mode do not use an initialization function")?;
-    refuse_if(is_read_only && has_initialization, b"Realms opened in read-only mode do not use an initialization function")?;
+    refuse_if(is_read_only && has_migration, text!("Databases opened in read-only mode do not use a migration function").as_bytes())?;
+    refuse_if(is_immutable && has_initialization, text!("Databases opened in immutable mode do not use an initialization function").as_bytes())?;
+    refuse_if(is_read_only && has_initialization, text!("Databases opened in read-only mode do not use an initialization function").as_bytes())?;
     let lacks_version = config.schema.is_some() && config.schema_version == NOT_VERSIONED;
     refuse_if(lacks_version, b"A schema version must be specified when the schema is specified")?;
-    refuse_if(config.in_memory && key.is_some(), b"Encryption is not supported for in-memory realms")
+    refuse_if(config.in_memory && key.is_some(), text!("Encryption is not supported for in-memory databases").as_bytes())
 }
 
 /// The realm that was found for these settings, unless nothing has read its schema yet. An error if its schema is another
@@ -142,7 +142,7 @@ fn check_config(config: &RealmConfig) -> Result<(), Error> {
 fn check_cached_realm(realm: &Option<RealmRef>, config: &RealmConfig) -> Result<Option<RealmRef>, Error> {
     let Some(realm) = realm.as_ref().filter(|realm| realm.schema_version() != NOT_VERSIONED) else { return Ok(None) };
     if config.schema.as_ref().is_some_and(|schema| *schema != *realm.schema()) {
-        let fmt = c"Realm at path '%1' already opened on current thread with different schema.";
+        let fmt = c_text!("Database at path '%1' already opened on current thread with different schema.");
         return Err(mismatched_config(fmt, config));
     }
     Ok(Some(realm.clone()))
@@ -186,21 +186,21 @@ impl RealmCoordinator {
         let (mode, first_mode) = (config.schema_mode, first.schema_mode);
         refuse_if(
             (mode == MODE_IMMUTABLE) != (first_mode == MODE_IMMUTABLE),
-            c"Realm at path '%1' already opened with different read permissions.",
+            c_text!("Database at path '%1' already opened with different read permissions."),
         )?;
         refuse_if(
             first.in_memory != config.in_memory,
-            c"Realm at path '%1' already opened with different inMemory settings.",
+            c_text!("Database at path '%1' already opened with different inMemory settings."),
         )?;
         refuse_if(
             first.encryption_key != config.encryption_key,
-            c"Realm at path '%1' already opened with a different encryption key.",
+            c_text!("Database at path '%1' already opened with a different encryption key."),
         )?;
-        refuse_if(mode != first_mode, c"Realm at path '%1' already opened with a different schema mode.")?;
+        refuse_if(mode != first_mode, c_text!("Database at path '%1' already opened with a different schema mode."))?;
         let version = lock(&self.schema_cache).version;
         refuse_if(
             config.schema.is_some() && version.is_some_and(|version| version != config.schema_version),
-            c"Realm at path '%1' already opened with different schema version.",
+            c_text!("Database at path '%1' already opened with different schema version."),
         )?;
         first.cache = config.cache;
         Ok(())
@@ -281,7 +281,7 @@ impl RealmCoordinator {
     pub(super) fn bind_to_context(&self, realm: &Realm) {
         let mut state = lock(&self.shared.state);
         let Some(registered) = state.realms.iter_mut().find(|registered| registered.realm.is_for(realm)) else {
-            terminate(c"Invalid Realm passed to bind_to_context()", REALM_COORDINATOR_CPP, 412)
+            terminate(c_text!("Invalid database passed to bind_to_context()"), REALM_COORDINATOR_CPP, 412)
         };
         registered.scheduler = realm.scheduler.get();
     }
@@ -304,7 +304,7 @@ impl RealmCoordinator {
             return Ok(());
         }
         if config.force_sync_history {
-            terminate(c"Realm was not built with sync enabled", REALM_COORDINATOR_CPP, 467);
+            terminate(c_text!("Database was not built with sync enabled"), REALM_COORDINATOR_CPP, 467);
         }
         let resets_file = matches!(config.schema_mode, MODE_SOFT_RESET | MODE_HARD_RESET);
         let fallback_path = &config.fifo_files_fallback_path;
@@ -447,6 +447,6 @@ impl Drop for RealmCoordinator {
 
 impl Shared {
     fn db(&self) -> DbRef {
-        self.db.get().expect("a realm of the file is open")
+        self.db.get().expect("a database of the file is open")
     }
 }

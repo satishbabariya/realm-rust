@@ -84,7 +84,7 @@ impl Object {
 
     /// The realm. The accessor must have had an object.
     pub(crate) fn realm(&self) -> &RealmRef {
-        self.realm.as_ref().expect("an object has a realm")
+        self.realm.as_ref().expect("an object has a database")
     }
 
     pub(crate) fn obj(&self) -> &Obj {

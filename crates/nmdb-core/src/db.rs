@@ -54,8 +54,8 @@ pub(crate) use shared::{LockType, ReadLockInfo};
 pub(crate) use txn::TransactionRef;
 pub(crate) use async_helper::OpenSettings;
 
-const DB_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.cpp");
-const DB_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.hpp");
+const DB_CPP: &str = cpp_file!("/db.cpp");
+const DB_HPP: &str = cpp_file!("/db.hpp");
 
 /// `CLOCK_MONOTONIC` in nanoseconds, which is what `steady_clock` reads.
 pub(crate) fn monotonic_nanos() -> i64 {
@@ -326,6 +326,7 @@ fn throw_runtime_error(code: i32, msg: &[u8]) -> ! {
 
 /// `REALM_ASSERT_RELEASE(c)` / `REALM_UNREACHABLE()` failure in db.cpp.
 #[cold]
+#[track_caller]
 fn db_terminate(msg: &CStr, line: i64) -> ! {
     crate::terminate::terminate(msg, DB_CPP, line)
 }

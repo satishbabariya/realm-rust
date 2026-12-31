@@ -4,27 +4,11 @@ version = "0.0.0"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
-description = "Rust replacements for realm-core translation units, linked into the hybrid stack."
+description = "The engine of nmdb. Use the crate nmdb."
 
 [lib]
-# staticlib so the hybrid CMake target can link it ahead of the C++ archives and
-# have these definitions win. crate-type must stay staticlib: rlib alone produces
-# no linkable archive for a C++ consumer. The rlib is for the crate `nmdb`.
-crate-type = ["staticlib", "rlib"]
-name = "nmdb_core"
 # The examples are in the crate `nmdb`.
 doctest = false
 
-# NOTE: [profile.*] lives in the workspace root Cargo.toml. Cargo ignores profiles in
-# member packages and only warns about it, which is exactly the kind of silently-
-# ineffective setting this project cannot afford.
-
 [dependencies]
 libc = "0.2"
-
-[features]
-default = ["abort-on-panic", "c-api"]
-# A panic ends the process, as a failed assertion does in C++. That is for the hybrid: a program in Rust decides itself.
-abort-on-panic = []
-# The C API of Realm (`realm_*`), which the comparison with C++ uses. A program in Rust does not get it.
-c-api = []

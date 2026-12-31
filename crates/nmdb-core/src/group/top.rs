@@ -97,7 +97,7 @@ pub(crate) fn read_only_version_check(alloc: &SlabAlloc, top_ref: usize, path: &
         return Ok(version);
     }
     let args = [Printable::bytes(path), Printable::int(version.into())];
-    let fmt = c"Realm file at path '%1' cannot be opened in read-only mode because it has a file format version (%2) which requires an upgrade";
+    let fmt = c_text!("Database file at path '%1' cannot be opened in read-only mode because it has a file format version (%2) which requires an upgrade");
     Err(file_access_error(code::FileFormatUpgradeRequired, &format(fmt, &args), path, 0))
 }
 

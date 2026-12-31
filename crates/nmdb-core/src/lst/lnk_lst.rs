@@ -208,9 +208,10 @@ impl LnkLst {
 
 /// `REALM_TERMINATE("Not implemented yet")` at `line` of list.hpp.
 #[cold]
+#[track_caller]
 fn not_implemented(line: i64) -> ! {
     // `__FILE__` as the oracle was compiled.
-    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/list.hpp");
+    const FILE: &str = cpp_file!("/list.hpp");
     terminate(c"Not implemented yet", FILE, line)
 }
 

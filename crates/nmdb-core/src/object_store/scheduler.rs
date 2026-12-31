@@ -66,7 +66,7 @@ pub(crate) fn make_frozen(version: u64) -> Arc<dyn Scheduler> {
 pub(crate) fn make_default() -> Arc<dyn Scheduler> {
     terminate(
         c"No built-in scheduler implementation for this platform. Register your own with Scheduler::set_default_factory()",
-        concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/util/scheduler.cpp"),
+        cpp_file!("/object-store/util/scheduler.cpp"),
         142,
     )
 }

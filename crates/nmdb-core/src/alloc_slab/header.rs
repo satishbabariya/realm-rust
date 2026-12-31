@@ -120,7 +120,7 @@ unsafe fn validate_header(
 ) -> Result<usize, Error> {
     let size_arg = Printable::uint(size as u64);
     if size < HEADER_SIZE {
-        let fmt = c"file is non-empty but too small (%1 bytes) to be a valid Realm.";
+        let fmt = c_text!("file is non-empty but too small (%1 bytes) to be a valid database.");
         return Err(invalid_database_format(fmt, &[size_arg], path));
     }
     if !size.is_multiple_of(8) {
@@ -131,17 +131,17 @@ unsafe fn validate_header(
     let error = |message: &[u8]| header_exception(message, &header, path);
     if header.mnemonic != MNEMONIC {
         return Err(error(if is_encrypted {
-            b"header has invalid mnemonic. The file does not appear to be Realm file."
+            text!("header has invalid mnemonic. The file does not appear to be a database file.").as_bytes()
         } else {
-            b"header has invalid mnemonic. The file is either not a Realm file, is an encrypted Realm file but no \
-              encryption key was supplied, or is corrupted."
+            text!("header has invalid mnemonic. The file is either not a database file, is an encrypted database file but no \
+              encryption key was supplied, or is corrupted.").as_bytes()
         }));
     }
 
     let mut top_ref = header.top_refs[header.slot()];
     if header.is_streaming() {
         if size < HEADER_SIZE + FOOTER_SIZE {
-            let fmt = c"file is in streaming format but too small (%1 bytes) to be a valid Realm.";
+            let fmt = c_text!("file is in streaming format but too small (%1 bytes) to be a valid database.");
             return Err(invalid_database_format(fmt, &[size_arg], path));
         }
         // SAFETY: same contract.
@@ -207,7 +207,7 @@ pub(super) unsafe fn read_and_validate_header(
         Class::InvalidDatabase => error,
         Class::DecryptionFailed => {
             let args = [Printable::bytes(error.what())];
-            invalid_database_format(c"Realm file decryption failed (%1)", &args, path).with_wrong_key()
+            invalid_database_format(c_text!("Database file decryption failed (%1)"), &args, path).with_wrong_key()
         }
         _ => invalid_database(error.what(), path),
     })

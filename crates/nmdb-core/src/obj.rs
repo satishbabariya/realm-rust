@@ -475,8 +475,9 @@ pub(crate) fn throw_stale_accessor(msg: &[u8]) -> ! {
 
 /// `REALM_UNREACHABLE()` in obj.cpp.
 #[cold]
+#[track_caller]
 pub(crate) fn unreachable_code(line: i64) -> ! {
-    const OBJ_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/obj.cpp");
+    const OBJ_CPP: &str = cpp_file!("/obj.cpp");
     crate::terminate::terminate(c"Unreachable code", OBJ_CPP, line)
 }
 

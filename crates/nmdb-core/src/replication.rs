@@ -329,8 +329,8 @@ impl Replication {
 pub(crate) fn history_name(history_type: i32) -> &'static CStr {
     match history_type {
         L::Replication_hist_None => c"None",
-        L::Replication_hist_OutOfRealm => c"Local out of Realm",
-        L::Replication_hist_InRealm => c"Local in-Realm",
+        L::Replication_hist_OutOfRealm => c_text!("Local out of database"),
+        L::Replication_hist_InRealm => c_text!("Local in-database"),
         L::Replication_hist_SyncClient => c"SyncClient",
         L::Replication_hist_SyncServer => c"SyncServer",
         _ => c"Unknown",

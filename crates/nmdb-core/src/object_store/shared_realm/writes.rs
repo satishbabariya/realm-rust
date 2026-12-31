@@ -347,7 +347,7 @@ impl Realm {
     pub(crate) fn begin_transaction(&self) -> Result<(), Error> {
         self.check_can_create_write_transaction(); // Throws
         if self.is_in_transaction() {
-            return Err(crate::db::wrong_transaction_state(b"The Realm is already in a write transaction"));
+            return Err(crate::db::wrong_transaction_state(text!("The database is already in a write transaction").as_bytes()));
         }
         // make sure we have a read transaction
         self.transaction(); // Throws
@@ -467,7 +467,7 @@ impl Realm {
             return Ok(false);
         }
         if self.is_immutable() {
-            return Err(crate::db::wrong_transaction_state(b"Can't refresh an immutable Realm."));
+            return Err(crate::db::wrong_transaction_state(text!("Can't refresh an immutable database.").as_bytes()));
         }
         // can't be any new changes if we're in a write transaction
         // don't advance if we're already in the process of advancing as that just
@@ -538,7 +538,7 @@ pub(crate) fn delete_files(path: &[u8], mut did_delete: Option<&mut bool>) -> Re
         Err(error) => return Err(error),
     };
     if !is_locked {
-        let message = format(c"Cannot delete files of an open Realm: '%1' is still in use.", &[p_bytes(path)]);
+        let message = format(c_text!("Cannot delete files of an open database: '%1' is still in use."), &[p_bytes(path)]);
         return Err(file_access_error(code::DeleteOnOpenRealm, &message, path, 0));
     }
     Ok(())
