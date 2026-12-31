@@ -875,12 +875,10 @@ pub unsafe fn db_close(this: &Db, allow_open_read_transactions: u32) {
 }
 
 /// `std::unique_lock<util::InterprocessMutex>`
-#[repr(C)]
 pub struct UniqueIpcLock<'a> {
     mutex: Option<&'a InterprocessMutex>,
     owns: bool,
 }
-const _: () = assert!(size_of::<UniqueIpcLock>() == 16 && offset_of!(UniqueIpcLock, owns) == 8);
 
 impl UniqueIpcLock<'_> {
     fn lock(&mut self) {

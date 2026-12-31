@@ -14,7 +14,6 @@
 
 use core::cell::{Cell, OnceCell};
 use core::ffi::CStr;
-use core::mem::offset_of;
 use core::ptr::null;
 
 use crate::error::noexcept;
@@ -85,31 +84,9 @@ enum AsyncStage {
     Syncing = 4,
 }
 
-/// `std::optional<ReadLockInfo>`
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct OptionalReadLock {
-    lock: ReadLockInfo,
-    has_lock: bool,
-}
-const _: () = assert!(offset_of!(OptionalReadLock, has_lock) == L::RLI_SIZE);
-
-impl OptionalReadLock {
-    const NONE: Self = OptionalReadLock { lock: ReadLockInfo::NONE, has_lock: false };
-
-    fn some(lock: ReadLockInfo) -> Self {
-        OptionalReadLock { lock, has_lock: true }
-    }
-
-    fn get(self) -> Option<ReadLockInfo> {
-        self.has_lock.then_some(self.lock)
-    }
-}
-
 /// `Transaction`: a group at one version of a database.
 ///
 /// It must stay in place, so there is only a [`TransactionRef`] to one. The thread of the commit helper uses the part for asynchronous writes, which `async_mutex` protects.
-#[repr(C)]
 pub struct Transaction {
     /// The base class.
     group: Group,
@@ -120,7 +97,7 @@ pub struct Transaction {
     history: Cell<*const History>,
     read_lock: Cell<ReadLockInfo>,
     /// The version of the last commit on disk, if there are commits which are not.
-    oldest_version_not_persisted: Cell<OptionalReadLock>,
+    oldest_version_not_persisted: Cell<Option<ReadLockInfo>>,
     /// Why the last asynchronous commit failed.
     commit_exception: Cell<Option<Error>>,
     async_commit_has_failed: Cell<bool>,
@@ -158,7 +135,7 @@ impl Transaction {
             (&raw mut (*this).history_read).write(OnceCell::new());
             (&raw mut (*this).history).write(Cell::new(null()));
             (&raw mut (*this).read_lock).write(Cell::new(*read_lock));
-            (&raw mut (*this).oldest_version_not_persisted).write(Cell::new(OptionalReadLock::NONE));
+            (&raw mut (*this).oldest_version_not_persisted).write(Cell::new(None));
             (&raw mut (*this).commit_exception).write(Cell::new(None));
             (&raw mut (*this).async_commit_has_failed).write(Cell::new(false));
             (&raw mut (*this).async_mutex).write(Mutex::new());
@@ -268,9 +245,9 @@ impl Transaction {
 
     /// Releases the lock of the last version on disk, if there is one.
     fn release_oldest(&self) {
-        if let Some(oldest) = self.oldest_version_not_persisted.get().get() {
+        if let Some(oldest) = self.oldest_version_not_persisted.get() {
             db_release_read_lock(self.db(), &oldest);
-            self.oldest_version_not_persisted.set(OptionalReadLock::NONE);
+            self.oldest_version_not_persisted.set(None);
         }
     }
 
@@ -379,10 +356,10 @@ impl Transaction {
         self.history.set(null());
         self.stage.set(Stage::Reading);
         let old_read_lock = self.read_lock.get();
-        if commit_to_disk || self.oldest_version_not_persisted.get().has_lock {
+        if commit_to_disk || self.oldest_version_not_persisted.get().is_some() {
             db_release_read_lock(self.db(), &old_read_lock);
         } else {
-            self.oldest_version_not_persisted.set(OptionalReadLock::some(old_read_lock));
+            self.oldest_version_not_persisted.set(Some(old_read_lock));
         }
         if commit_to_disk {
             self.release_oldest();
@@ -496,7 +473,7 @@ impl Transaction {
     /// `has_unsynced_commits()`
     pub(crate) fn has_unsynced_commits(&self) -> bool {
         let _lock = self.async_mutex.lock(); // Throws
-        self.oldest_version_not_persisted.get().has_lock
+        self.oldest_version_not_persisted.get().is_some()
     }
 
     /// `get_commit_exception()`: moves it out, so that it is null after this.
@@ -635,7 +612,7 @@ pub fn prepare_for_close(this: &Transaction) {
                 unsafe { this.db().reset_free_space_tracking() }; // Throws
                 this.stage.set(Stage::Reading);
             }
-            if this.oldest_version_not_persisted.get().has_lock {
+            if this.oldest_version_not_persisted.get().is_some() {
                 complete_async_commit(this);
             }
             // SAFETY: the transaction has the write lock.
@@ -690,7 +667,7 @@ pub fn do_end_read(this: &Transaction) {
         // Async commits that failed are lost; the version the top pointer
         // references must not be released (overwriting it would corrupt the
         // file).
-        if let Some(oldest) = this.oldest_version_not_persisted.get().get() {
+        if let Some(oldest) = this.oldest_version_not_persisted.get() {
             db_leak_read_lock(this.db(), &oldest);
         }
         db_release_read_lock(this.db(), &this.read_lock.get());

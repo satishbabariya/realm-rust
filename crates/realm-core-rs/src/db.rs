@@ -4,19 +4,8 @@
 //! `VersionList`, the version managers, `EncryptionMarkerObserver`,
 //! `AsyncCommitHelper`, `DBLogger`) and `DisableReplication`.
 //!
-//! Layout. `DB` and friends are C++-shaped memory: the member offsets come from
-//! the layout probe (`DB_*`, `RLI_*`, `DBOptions_*`, `Transaction_*`), the
-//! private helper classes' offsets and heap sizes from the oracle's object code
-//! (see `shared.rs`). Every heap allocation db.cpp makes before a commit can
-//! reach the file through `Array::do_write_deep`'s padding, so allocation sizes
-//! and their order are mirrored (strings via the libstdc++ growth helpers in
-//! `serializer.rs`, vectors via the `size + max(size, n)` rule).
-//!
-//! db.o is the first archive member to emit several comdats (the
-//! `IncompatibleLockFile` / `IncompatibleHistories` / `FileFormatUpgradeRequired`
-//! / `DB::BadVersion` exception classes, the `DBLogger` class, the
-//! `make_shared<DB>` control block, ...): the errors are
-//! [`crate::error::Error`] now.
+//! Layout. Only the lock file has a C++ layout (`SharedInfo`, the version list and the mutexes in `shared.rs`),
+//! because the C++ library can open the same realm. `DB`, `Transaction` and the read locks are ordinary Rust types.
 //!
 //! Release build: `REALM_ASSERT[_3]` compile to nothing; `REALM_ASSERT_RELEASE`
 //! and `REALM_UNREACHABLE` call `util::terminate`. Simulated failures are
@@ -29,7 +18,6 @@
 use crate::file::{Access, Create};
 use core::cell::{OnceCell, Cell, UnsafeCell};
 use core::ffi::CStr;
-use core::mem::offset_of;
 use core::sync::atomic::{AtomicI32, Ordering};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
@@ -381,10 +369,7 @@ pub fn db_get_number_of_versions(this: &Db) -> u64 {
     this.info().number_of_versions.load(Ordering::SeqCst)
 }
 
-/// `VersionID { version_type version = max; uint_fast32_t index = 0; }` (two
-/// 64-bit words), returned
-/// in rax:rdx.
-#[repr(C)]
+/// `VersionID { version_type version = max; uint_fast32_t index = 0; }`
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct VersionId {
     pub version: u64,
