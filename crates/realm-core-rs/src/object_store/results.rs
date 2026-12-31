@@ -29,7 +29,8 @@ use crate::sort_descriptor::DescriptorOrdering;
 use crate::table::objects::{clear as clear_table, get_class_name};
 use crate::table::Table;
 use crate::table_view::TableView;
-use crate::throw::throw_out_of_bounds;
+use crate::error::{Error, OrThrow};
+use crate::throw::index_error;
 use crate::transaction::import::{import_collection, import_table};
 use crate::types::{data_type, Mixed, ObjLink, TableRef};
 
@@ -413,7 +414,7 @@ impl Results {
     }
 
     /// `get_any(index)`
-    pub(crate) fn get(&self, index: usize) -> Mixed<'_> {
+    pub(crate) fn get(&self, index: usize) -> Result<Mixed<'_>, Error> {
         let state = &mut *self.state();
         self.validate_read(); // Throws
         self.ensure_up_to_date(state, Evaluate::Normal); // Throws
@@ -422,7 +423,7 @@ impl Results {
             Mode::Table => {
                 if !self.table.is_null() && index < self.table_ref().clusters.len() {
                     let object = self.object_in_table(state, index); // Throws
-                    return Mixed::from_link(ObjLink::new(object.key, self.table_ref().key()));
+                    return Ok(Mixed::from_link(ObjLink::new(object.key, self.table_ref().key())));
                 }
             }
             Mode::Collection => {
@@ -436,27 +437,27 @@ impl Results {
                     let key = state.view.key(index);
                     // Throws
                     if state.is_snapshot && (key == NULL_KEY || !state.view.table().clusters.contains(key)) {
-                        return Mixed::NULL;
+                        return Ok(Mixed::NULL);
                     }
-                    return Mixed::from_link(ObjLink::new(key, self.table_ref().key())); // Throws
+                    return Ok(Mixed::from_link(ObjLink::new(key, self.table_ref().key()))); // Throws
                 }
             }
         }
-        throw_out_of_bounds(b"get_any() on Results", index, self.do_len(state)) // Throws
+        Err(index_error(b"get_any() on Results", index, self.do_len(state))) // Throws
     }
 
     /// `try_get<Obj>(index)`
-    fn find_object(&self, state: &mut State, index: usize) -> Option<Obj> {
+    fn find_object(&self, state: &mut State, index: usize) -> Result<Option<Obj>, Error> {
         self.validate_read(); // Throws
         self.ensure_up_to_date(state, Evaluate::Normal); // Throws
-        match state.mode {
+        Ok(match state.mode {
             Mode::Empty => None,
             Mode::Table if is_table(&self.table) && index < self.table_ref().clusters.len() => {
                 Some(self.object_in_table(state, index)) // Throws
             }
             Mode::Table => None,
             Mode::Collection if index < self.elements().len() => {
-                let value = self.elements().get_any(index); // Throws
+                let value = self.elements().get_any(index)?;
                 if value.is_null() {
                     Some(Obj::null())
                 } else if value.is_type(data_type::LINK) {
@@ -474,31 +475,31 @@ impl Results {
                 Some(object.unwrap_or(Obj::null()))
             }
             Mode::View => None,
-        }
+        })
     }
 
     /// `get<Obj>(index)`
-    pub(crate) fn object(&self, index: usize) -> Obj {
+    pub(crate) fn object(&self, index: usize) -> Result<Obj, Error> {
         let state = &mut *self.state();
-        let object = self.find_object(state, index); // Throws
-        object.unwrap_or_else(|| throw_out_of_bounds(b"get() on Results", index, self.do_len(state)))
+        let object = self.find_object(state, index)?;
+        object.ok_or_else(|| index_error(b"get() on Results", index, self.do_len(state)))
     }
 
     /// `get_list(index)` or `get_dictionary(index)`, for the kind of `T`: the nested collection there.
-    pub(crate) fn nested<T: Accessor>(&self, index: usize) -> T {
+    pub(crate) fn nested<T: Accessor>(&self, index: usize) -> Result<T, Error> {
         let state = &mut *self.state();
         self.ensure_up_to_date(state, Evaluate::Normal); // Throws
         let elements = self.elements();
         let Some(index_in_collection) = self.index_in_collection(state, index) else {
             let what: &[u8] = if T::KIND == Kind::List { b"get_list() on Results" } else { b"get_dictionary() on Results" };
-            throw_out_of_bounds(what, index, elements.len());
+            return Err(index_error(what, index, elements.len()));
         };
         let mut nested = None;
         elements.with_path_element(index_in_collection, &mut |element| {
             // SAFETY: the collection is one of this realm.
             nested = Some(unsafe { Collection::nested_in(self.expect_realm(), elements, element) }); // Throws
         });
-        nested.expect("the function is called")
+        Ok(nested.expect("the function is called"))
     }
 
     /// `index_of(value)`: `usize::MAX` if there is none.
@@ -518,7 +519,7 @@ impl Results {
             }
             Mode::Collection => match &state.list_indices {
                 Some(indices) => index_or_npos(indices.iter().position(|index| {
-                    let element = self.elements().get_any(*index); // Throws
+                    let element = self.elements().get_any(*index).or_throw(); // Throws
                     mixed::compare(value, &element) == 0
                 })),
                 None => self.elements().find_any(*value), // Throws

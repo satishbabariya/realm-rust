@@ -5,6 +5,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::OrThrow;
 use core::mem::MaybeUninit;
 
 use super::collection::{from_reference, put, resolve_in, size, CollectionHandle};
@@ -42,7 +43,7 @@ pub(crate) extern "C-unwind" fn realm_set_get(
 ) -> bool {
     wrap_err(|| {
         set.value.verify_attached(); // Throws
-        let value = set.value.get_any(index); // Throws
+        let value = set.value.get_any(index).or_throw(); // Throws
         if let Some(out) = out_value {
             out.write(to_capi(&value));
         }
@@ -66,7 +67,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_set_find(
         set.value.verify_attached(); // Throws
         // SAFETY: same contract.
         let value = unsafe { from_capi(value) };
-        if !is_value_assignable(&set.value, &value) {
+        if !is_value_assignable(&set.value, &value).or_throw() {
             put(out_index, usize::MAX);
             put(out_found, false);
             return true;
@@ -94,8 +95,8 @@ pub(crate) unsafe extern "C-unwind" fn realm_set_insert(
     // SAFETY: same contract.
     wrap_err(|| unsafe {
         let value = from_capi(value);
-        check_value_assignable(&set.value, &value); // Throws
-        let result = set.value.insert_any(value); // Throws
+        check_value_assignable(&set.value, &value).or_throw(); // Throws
+        let result = set.value.insert_any(value).or_throw(); // Throws
         put(out_index, result.ndx);
         put(out_inserted, result.ok);
         true
@@ -115,7 +116,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_set_erase(
     // SAFETY: same contract.
     wrap_err(|| unsafe {
         let value = from_capi(value);
-        put(out_erased, is_value_assignable(&set.value, &value) && set.value.remove_any(value).ok); // Throws
+        put(out_erased, is_value_assignable(&set.value, &value).or_throw() && set.value.remove_any(value).ok); // Throws
         true
     })
 }

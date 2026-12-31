@@ -109,7 +109,7 @@ fn link_node(table: &Table, op: Op, value: Mixed, column: i64) -> Node {
 
 /// `make_condition_node<Op>(table, column, value)`
 fn make_node(table: &Table, column: i64, op: Op, value: Value) -> Result<Node, Error> {
-    table.check_column(column); // Throws
+    table.check_column(column)?;
     let is_simple = op.is_comparison() || matches!(op, Op::EqualIns | Op::NotEqualIns);
     Ok(match (col_type(column), value) {
         (data_type::INT, value) if !is_nullable(column) => match (op, value) {

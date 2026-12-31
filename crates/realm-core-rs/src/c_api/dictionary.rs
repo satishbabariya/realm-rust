@@ -6,6 +6,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::OrThrow;
 use core::mem::MaybeUninit;
 
 use super::collection::{from_reference, put, resolve_in, size, CollectionHandle};
@@ -100,7 +101,7 @@ pub(crate) extern "C-unwind" fn realm_dictionary_get(
     out_value: Option<&mut MaybeUninit<RealmValue>>,
 ) -> bool {
     wrap_err(|| {
-        let (key, value) = dict.value.pair(index); // Throws
+        let (key, value) = dict.value.pair(index).or_throw(); // Throws
         if let Some(out) = out_key {
             out.write(to_capi(&Mixed::text(key)));
         }
@@ -127,8 +128,8 @@ pub(crate) unsafe extern "C-unwind" fn realm_dictionary_insert(
     wrap_err(|| unsafe {
         let key = string_key(&key); // Throws
         let value = from_capi(value);
-        check_value_assignable(&dict.value, &value); // Throws
-        let (index, inserted) = dict.value.insert_any(key, value); // Throws
+        check_value_assignable(&dict.value, &value).or_throw(); // Throws
+        let (index, inserted) = dict.value.insert_any(key, value).or_throw(); // Throws
         put(out_index, index);
         put(out_inserted, inserted);
         true
@@ -143,7 +144,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_dictionary_insert(
 pub(crate) unsafe extern "C-unwind" fn realm_dictionary_insert_embedded(dict: &DictionaryHandle, key: RealmValue) -> Option<Box<ObjectHandle>> {
     // SAFETY: same contract. The object is one of this realm.
     wrap_err(|| unsafe {
-        let obj = dict.value.insert_embedded(string_key(&key)); // Throws
+        let obj = dict.value.insert_embedded(string_key(&key)).or_throw(); // Throws
         Some(ObjectHandle::for_object(dict.value.realm(), obj)) // Throws
     })
 }
@@ -158,7 +159,7 @@ fn insert_nested<T: Accessor + Content>(dict: &Dictionary, key: &RealmValue) -> 
     // SAFETY: same contract.
     wrap_err(|| unsafe {
         let key = string_key(key); // Throws
-        PathElement::with_key(key.unwrap_or_default(), |element| dict.insert_collection(element, T::KIND)); // Throws
+        PathElement::with_key(key.unwrap_or_default(), |element| dict.insert_collection(element, T::KIND).or_throw()); // Throws
         nested(dict, key) // Throws
     })
 }
@@ -243,7 +244,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_dictionary_erase(
 ) -> bool {
     // SAFETY: same contract.
     wrap_err(|| unsafe {
-        put(out_erased, key.ty == RLM_TYPE_STRING && dict.value.try_erase(key_string(&key))); // Throws
+        put(out_erased, key.ty == RLM_TYPE_STRING && dict.value.try_erase(key_string(&key)).or_throw()); // Throws
         true
     })
 }

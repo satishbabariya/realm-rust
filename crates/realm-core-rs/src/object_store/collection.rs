@@ -7,6 +7,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::Error;
 use core::ops::{Deref, DerefMut};
 
 use super::collection_notifier::{Callback, NotificationToken, NotifierHandle};
@@ -312,15 +313,16 @@ impl Collection {
 
 impl Collection {
     /// `insert_collection(element, type)`: at the element, which must be new.
-    pub(crate) fn insert_collection(&self, element: &PathElement, kind: Kind) {
+    pub(crate) fn insert_collection(&self, element: &PathElement, kind: Kind) -> Result<(), Error> {
         self.verify_in_transaction();
         self.core().insert_collection(element, kind.collection_type()) // Throws
     }
 
     /// `set_collection(element, type)`: replaces the element.
-    pub(crate) fn set_collection(&self, element: &PathElement, kind: Kind) {
+    pub(crate) fn set_collection(&self, element: &PathElement, kind: Kind) -> Result<(), Error> {
         self.verify_in_transaction();
-        self.core().set_collection(element, kind.collection_type()) // Throws
+        self.core().set_collection(element, kind.collection_type())?; // Throws
+        Ok(())
     }
 
     /// `get_list(element)` or `get_dictionary(element)`, for the kind of `T`.

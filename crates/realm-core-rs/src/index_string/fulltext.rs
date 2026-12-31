@@ -4,6 +4,7 @@ use super::{Matches, StringIndex, Value};
 use crate::btree::BTree;
 use crate::cluster::Cluster;
 use crate::collection_parent::elem::StrE;
+use crate::error::OrThrow;
 use crate::error_codes::code;
 use crate::leaf::Leaf;
 use crate::lst::Lst;
@@ -25,7 +26,7 @@ impl StringIndex {
     fn insert_value(&self, object: i64, value: Value) {
         if self.column.get().tokenize {
             let words = value.string().map(all_tokens).unwrap_or_default();
-            words.iter().for_each(|word| self.check_length(Some(word))); // Throws
+            words.iter().for_each(|word| self.check_length(Some(word)).or_throw()); // Throws
             for word in words {
                 self.insert_word(object, &word); // Throws
             }
@@ -42,7 +43,7 @@ impl StringIndex {
         if column.tokenize {
             let old_words = all_tokens(old_value.index_data(&mut [0; 16]).unwrap_or_default());
             let new_words = all_tokens(new_value.string().unwrap_or_default());
-            new_words.difference(&old_words).for_each(|word| self.check_length(Some(word))); // Throws
+            new_words.difference(&old_words).for_each(|word| self.check_length(Some(word)).or_throw()); // Throws
             // In the order of the words, as the order of the changes decides the bytes in the file.
             for word in old_words.symmetric_difference(&new_words) {
                 if old_words.contains(word) {

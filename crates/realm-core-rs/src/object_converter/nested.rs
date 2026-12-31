@@ -1,5 +1,6 @@
 //! `InterRealmValueConverter` for the lists and dictionaries that a `Mixed` can be.
 
+use crate::error::OrThrow;
 use super::{compare, nested_type, ValueConverter};
 use crate::collection::base::CollectionType;
 use crate::dictionary::{string_bytes, Dictionary};
@@ -46,7 +47,7 @@ pub(crate) fn handle_list_in_mixed(this: &ValueConverter<'_>, src: &LstMixed, ds
         if let Some(collection_type) = nested_type(&src_value) {
             if dst_value.data_type() != src_value.data_type() {
                 // Primitive vs collection, or different collection types.
-                dst.set_collection(ndx, collection_type);
+                dst.set_collection(ndx, collection_type).or_throw();
                 copy_list_in_mixed(this, src, dst, ndx, ndx, collection_type);
             } else if !matches(ndx, ndx) {
                 // Same collection type, different contents.
@@ -57,14 +58,14 @@ pub(crate) fn handle_list_in_mixed(this: &ValueConverter<'_>, src: &LstMixed, ds
             if is_link_to_deleted_object(&src_value, &converted.converted_value) {
                 dst_to_erase.push(ndx);
             } else {
-                dst.set(ndx, converted.converted_value);
+                dst.set(ndx, converted.converted_value).or_throw();
             }
         }
     }
 
     // Remove the dst elements not in src.
     for ndx in (src_end..dst_end).rev() {
-        dst.remove(ndx); // Throws
+        dst.remove(ndx).or_throw(); // Throws
     }
 
     // Append the remaining src elements to dst.
@@ -72,18 +73,18 @@ pub(crate) fn handle_list_in_mixed(this: &ValueConverter<'_>, src: &LstMixed, ds
         let src_value = src.get(ndx); // Throws
         // Throws
         if let Some(collection_type) = nested_type(&src_value) {
-            dst.insert_collection(ndx, collection_type);
+            dst.insert_collection(ndx, collection_type).or_throw();
             copy_list_in_mixed(this, src, dst, ndx, ndx, collection_type);
         } else {
             let converted = this.convert(src_value, None);
             if !is_link_to_deleted_object(&src_value, &converted.converted_value) {
-                dst.insert(ndx, converted.converted_value);
+                dst.insert(ndx, converted.converted_value).or_throw();
             }
         }
     }
 
     while let Some(ndx) = dst_to_erase.pop() {
-        dst.remove(ndx); // Throws
+        dst.remove(ndx).or_throw(); // Throws
     }
 }
 
@@ -95,8 +96,8 @@ pub fn handle_dictionary_in_mixed(this: &ValueConverter<'_>, src: &Dictionary, d
     let mut src_ndx = 0;
     let mut dst_ndx = 0;
     while src_ndx < src.len() && dst_ndx < dst.len() {
-        let (src_key, src_value) = src.get_pair(src_ndx); // Throws
-        let (dst_key, dst_value) = dst.get_pair(dst_ndx); // Throws
+        let (src_key, src_value) = src.get_pair(src_ndx).or_throw(); // Throws
+        let (dst_key, dst_value) = dst.get_pair(dst_ndx).or_throw(); // Throws
         let cmp = compare(&src_key, &dst_key);
         if cmp > 0 {
             to_delete.push(dst_ndx); // Throws
@@ -132,15 +133,15 @@ pub fn handle_dictionary_in_mixed(this: &ValueConverter<'_>, src: &Dictionary, d
     }
     // Insert into dst.
     for &ndx in to_insert.iter() {
-        let (key, value) = src.get_pair(ndx); // Throws
+        let (key, value) = src.get_pair(ndx).or_throw(); // Throws
         // Throws
         if let Some(collection_type) = nested_type(&value) {
-            with_element(&key, |element| dst.insert_collection(element, collection_type));
+            with_element(&key, |element| dst.insert_collection(element, collection_type).or_throw());
             copy_nested_in_dictionary(this, src, dst, &key, collection_type);
         } else {
             let mut is_converted = false;
             let converted = this.convert(value, Some(&mut is_converted));
-            dst.insert(key, if is_converted { converted.converted_value } else { value });
+            dst.insert(key, if is_converted { converted.converted_value } else { value }).or_throw();
         }
     }
 }

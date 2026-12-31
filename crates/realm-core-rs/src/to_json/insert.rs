@@ -3,6 +3,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::OrThrow;
 use std::collections::BTreeMap;
 
 use crate::abi::layout as L;
@@ -30,16 +31,16 @@ fn insert_members(dict: &Dictionary, members: &BTreeMap<String, Json>) {
     for (key, value) in members {
         let key = key.as_bytes();
         if let Some(value) = scalar(value) {
-            dict.insert(Mixed::text(Some(key)), value); // Throws
+            dict.insert(Mixed::text(Some(key)), value).or_throw(); // Throws
             continue;
         }
         PathElement::with_key(key, |key| match value {
             Json::Object(members) => {
-                dict.insert_collection(key, CollectionType::Dictionary); // Throws
+                dict.insert_collection(key, CollectionType::Dictionary).or_throw(); // Throws
                 insert_members(&dict.dictionary_at(key), members); // Throws
             }
             Json::Array(elements) => {
-                dict.insert_collection(key, CollectionType::List); // Throws
+                dict.insert_collection(key, CollectionType::List).or_throw(); // Throws
                 add_elements(&dict.list_at(key), elements); // Throws
             }
             _ => {}
@@ -52,16 +53,16 @@ fn add_elements(list: &LstMixed, elements: &[Json]) {
         let ndx = list.len(); // Throws
         match value {
             Json::Object(members) => {
-                list.insert_collection(ndx, CollectionType::Dictionary); // Throws
+                list.insert_collection(ndx, CollectionType::Dictionary).or_throw(); // Throws
                 insert_members(&list.dictionary_at(ndx), members); // Throws
             }
             Json::Array(elements) => {
-                list.insert_collection(ndx, CollectionType::List); // Throws
+                list.insert_collection(ndx, CollectionType::List).or_throw(); // Throws
                 add_elements(&list.list_at(ndx), elements); // Throws
             }
             value => {
                 if let Some(value) = scalar(value) {
-                    list.insert(ndx, value); // Throws
+                    list.insert(ndx, value).or_throw(); // Throws
                 }
             }
         }
@@ -77,11 +78,11 @@ pub(crate) fn obj_set_json(obj: &mut Obj, col: i64, json: &[u8]) {
     };
     match &document {
         Json::Object(members) => {
-            obj.set_collection(col, CollectionType::Dictionary); // Throws
+            obj.set_collection(col, CollectionType::Dictionary).or_throw(); // Throws
             Dictionary::with_owner(obj, col, |dict| insert_members(dict, members)); // Throws
         }
         Json::Array(elements) => {
-            obj.set_collection(col, CollectionType::List); // Throws
+            obj.set_collection(col, CollectionType::List).or_throw(); // Throws
             LstMixed::with_owner(obj, col, |list| {
                 list.clear(); // Throws
                 add_elements(list, elements); // Throws
@@ -89,7 +90,7 @@ pub(crate) fn obj_set_json(obj: &mut Obj, col: i64, json: &[u8]) {
         }
         value => {
             if let Some(value) = scalar(value) {
-                obj.set_mixed(col, value, false); // Throws
+                obj.set_mixed(col, value, false).or_throw(); // Throws
             }
         }
     }

@@ -8,6 +8,7 @@ pub(crate) mod elem;
 mod key_generator;
 pub(crate) mod set_t;
 
+use crate::error::Error;
 use std::sync::Arc;
 
 pub(crate) use key_generator::generate_key;
@@ -52,10 +53,16 @@ fn col_type(col: i64) -> i64 {
     (col >> 16) & 0x3f
 }
 
+/// `InvalidColumnKey()`
+#[cold]
+pub(crate) fn invalid_column_key() -> Error {
+    Error::new(Class::InvalidColumnKey, code::InvalidProperty, b"Invalid column key")
+}
+
 /// `throw InvalidColumnKey()`
 #[cold]
 pub(crate) fn throw_invalid_column_key() -> ! {
-    throw(Class::InvalidColumnKey, code::InvalidProperty, b"Invalid column key")
+    invalid_column_key().throw()
 }
 
 /// Throws if the column is not of this type. The null key is allowed.

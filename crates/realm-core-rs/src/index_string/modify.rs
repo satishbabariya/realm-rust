@@ -2,6 +2,7 @@
 //!
 //! The order and the kind of the changes to the arrays decide the bytes in the file, so they are those of the C++ functions.
 
+use crate::error::{Error, OrThrow};
 use core::cmp::{max, min};
 
 use super::find::{find_end, find_start};
@@ -11,7 +12,7 @@ use crate::array::{ArrayCell, LocalArray, NodeView};
 use crate::abi::layout as L;
 use crate::db::p_uint;
 use crate::error_codes::code;
-use crate::throw::{throw_format, Class};
+use crate::throw::{error_format, Class};
 use crate::tokenizer::all_tokens;
 use crate::array::header_of;
 use crate::types::NodeRef;
@@ -82,12 +83,12 @@ impl<'a> Entry<'a> {
     }
 }
 
-/// `throw LogicError(ErrorCodes::LimitExceeded, ..)`
+/// `LogicError(ErrorCodes::LimitExceeded, ..)`
 #[cold]
-fn throw_limit_exceeded(len: usize) -> ! {
+fn limit_exceeded(len: usize) -> Error {
     let args = [p_uint(len as u64), p_uint(MAX_OFFSET as u64)];
     let fmt = c"String of length %1 exceeds maximum string length of %2.";
-    throw_format(Class::LogicError, code::LimitExceeded, fmt, &args)
+    error_format(Class::LogicError, code::LimitExceeded, fmt, &args)
 }
 
 /// The slot for one object key.
@@ -502,29 +503,30 @@ impl<'a> Node<'a> {
 }
 
 impl StringIndex {
-    /// Throws if the index cannot have this text. An index with the complete texts has a level for each 4 bytes of them.
+    /// Fails if the index cannot have this text. An index with the complete texts has a level for each 4 bytes of them.
     ///
     /// C++ only notices that at the last level. The other levels are then there, and the entry of the first one has no
     /// slot, so that the index is damaged for all later changes. So this has to be called before any change.
-    pub(crate) fn check_length(&self, text: Option<&[u8]>) {
+    pub(crate) fn check_length(&self, text: Option<&[u8]>) -> Result<(), Error> {
         let len = text.map_or(0, <[u8]>::len);
         if len > MAX_OFFSET && self.column.get().full_word {
-            throw_limit_exceeded(len);
+            return Err(limit_exceeded(len));
         }
+        Ok(())
     }
 
     /// [`Self::check_length`] of each entry that this text gets.
-    pub(crate) fn check_text(&self, text: Option<&[u8]>) {
+    pub(crate) fn check_text(&self, text: Option<&[u8]>) -> Result<(), Error> {
         if self.column.get().tokenize {
-            all_tokens(text.unwrap_or_default()).iter().for_each(|word| self.check_length(Some(word))); // Throws
+            all_tokens(text.unwrap_or_default()).iter().try_for_each(|word| self.check_length(Some(word))) // Throws
         } else {
-            self.check_length(text); // Throws
+            self.check_length(text)
         }
     }
 
     /// Adds an entry for an object.
     pub(super) fn insert_entry(&self, object: i64, value: Value, index_data: Option<&[u8]>) {
-        self.check_length(index_data); // Throws
+        self.check_length(index_data).or_throw(); // Throws
         let column = self.column.get();
         Node { array: &self.root, column: &column }.insert(&Entry::new(object, value, index_data)) // Throws
     }

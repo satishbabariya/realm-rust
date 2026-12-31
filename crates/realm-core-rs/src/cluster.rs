@@ -10,6 +10,7 @@
 
 mod erase;
 
+use crate::error::OrThrow;
 use crate::alloc::AllocRef;
 use core::cell::{Cell, UnsafeCell};
 use core::marker::PhantomData;
@@ -338,7 +339,7 @@ impl Cluster {
     pub(crate) fn attach_leaf(&self, col_key: i64, leaf: &mut Leaf) {
         assert!(leaf_kind(col_key) == Some(leaf.kind()));
         if let Some(table) = self.owner().table() {
-            table.check_column(col_key); // Throws
+            table.check_column(col_key).or_throw(); // Throws
         }
         let col_ndx = col_index(col_key);
         leaf.set_spec(self.owner(), col_ndx);

@@ -16,7 +16,7 @@ use super::object_schema::{
 use super::schema::{ChangeKind, IndexType, Schema, SchemaChange};
 use std::sync::Arc;
 use crate::db::{p_bytes, p_int, p_uint, LEVEL_DEBUG};
-use crate::error::Error;
+use crate::error::{Error, OrThrow};
 use crate::error_codes::code;
 use crate::group::Group;
 use crate::logger::Logger;
@@ -107,14 +107,14 @@ fn create_metadata_table(group: &Group) {
     let table = group.get_or_add_table(METADATA_TABLE, TOP_LEVEL); // Throws
     if table.public_column_count() == 0 {
         table_add_column(table, PropertyType::INT.core_type(), VERSION_COLUMN, false, None, KEY_TYPE); // Throws
-        create_object(table, -1, &[]); // Throws
+        create_object(table, -1, &[]).or_throw(); // Throws
         write_version(table, NOT_VERSIONED);
     }
 }
 
 fn write_version(metadata: &Table, version: u64) {
     let object = metadata.clusters.get_at(0); // Throws
-    object.set_value(metadata.column_key(VERSION_COLUMN), Mixed::from_int(version as i64), false); // Throws
+    object.set_value(metadata.column_key(VERSION_COLUMN), Mixed::from_int(version as i64), false).or_throw(); // Throws
 }
 
 /// `set_schema_version(group, version)`

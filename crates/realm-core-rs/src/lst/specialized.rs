@@ -5,6 +5,7 @@ use super::{KeyE, Lst, LstE};
 use crate::abi::layout as L;
 use crate::collection::{check_for_last_unresolved, to_real_index};
 use crate::collection_parent::elem::{Elem, LinkE, StrE};
+use crate::error::{Error, OrThrow};
 use crate::index_string::StringIndex;
 use crate::obj::{CascadeState, MODE_ALL, MODE_STRONG};
 use crate::table::columns::{get_opposite_column, get_opposite_table_key, remove_recursive};
@@ -53,21 +54,24 @@ impl Lst<StrE> {
 impl LstE for StrE {
     const DATA_TYPE: i32 = L::DataType_String;
 
-    fn do_set(list: &Lst<Self>, ndx: usize, value: Option<&[u8]>) {
+    fn do_set(list: &Lst<Self>, ndx: usize, value: Option<&[u8]>) -> Result<(), Error> {
         if let Some(index) = list.string_index() {
-            index.check_text(value); // Throws
+            index.check_text(value)?;
             list.remove_from_index(&index, ndx); // Throws
             index.insert(list.base().owner_key(), &StrE::to_mixed(value)); // Throws
         }
-        list.tree().set(ndx, value) // Throws
+        list.tree().set(ndx, value); // Throws
+        Ok(())
     }
 
-    fn do_insert(list: &Lst<Self>, ndx: usize, value: Option<&[u8]>) {
+    fn do_insert(list: &Lst<Self>, ndx: usize, value: Option<&[u8]>) -> Result<(), Error> {
         if let Some(index) = list.string_index() {
+            index.check_text(value)?;
             // Inserting a value that is already there changes nothing.
             index.insert(list.base().owner_key(), &StrE::to_mixed(value)); // Throws
         }
-        list.tree().insert(ndx, value) // Throws
+        list.tree().insert(ndx, value); // Throws
+        Ok(())
     }
 
     fn do_remove(list: &Lst<Self>, ndx: usize) {
@@ -128,7 +132,7 @@ impl LstE for KeyE {
         crate::collection_parent::check_column_type_objkey(col); // Throws
     }
 
-    fn do_set(list: &Lst<Self>, ndx: usize, target_key: i64) {
+    fn do_set(list: &Lst<Self>, ndx: usize, target_key: i64) -> Result<(), Error> {
         let new_link = list.link_to(target_key); // Throws
         let old_key = list.get(ndx); // Throws
         let old_link = ObjLink::new(old_key, new_link.table);
@@ -144,14 +148,16 @@ impl LstE for KeyE {
             (true, false) => list.check_for_last_unresolved(), // Throws
             _ => {}
         }
+        Ok(())
     }
 
-    fn do_insert(list: &Lst<Self>, ndx: usize, target_key: i64) {
+    fn do_insert(list: &Lst<Self>, ndx: usize, target_key: i64) -> Result<(), Error> {
         list.base().set_backlink(list.link_to(target_key)); // Throws
         list.tree().insert(ndx, target_key); // Throws
         if is_unresolved(target_key) {
             list.set_has_unresolved(true);
         }
+        Ok(())
     }
 
     fn do_remove(list: &Lst<Self>, ndx: usize) {
@@ -177,7 +183,7 @@ impl LstE for KeyE {
             return;
         }
         for ndx in (0..len).rev() {
-            Self::do_set(list, ndx, NULL_KEY); // Throws
+            Self::do_set(list, ndx, NULL_KEY).or_throw(); // Throws
             list.tree().erase(ndx); // Throws
         }
         list.set_has_unresolved(false);
@@ -195,7 +201,7 @@ impl LstE for KeyE {
 impl LstE for LinkE {
     const DATA_TYPE: i32 = L::DataType_TypedLink;
 
-    fn do_set(list: &Lst<Self>, ndx: usize, target_link: ObjLink) {
+    fn do_set(list: &Lst<Self>, ndx: usize, target_link: ObjLink) -> Result<(), Error> {
         let old_link = list.get(ndx); // Throws
         let mut state = CascadeState::new(cascade_mode(old_link.key));
         let recurse = list.base().replace_backlink(old_link, target_link, &mut state); // Throws
@@ -203,11 +209,13 @@ impl LstE for LinkE {
         if recurse {
             remove_recursive(list.base().table(), &mut state); // Throws
         }
+        Ok(())
     }
 
-    fn do_insert(list: &Lst<Self>, ndx: usize, target_link: ObjLink) {
+    fn do_insert(list: &Lst<Self>, ndx: usize, target_link: ObjLink) -> Result<(), Error> {
         list.base().set_backlink(target_link); // Throws
-        list.tree().insert(ndx, target_link) // Throws
+        list.tree().insert(ndx, target_link); // Throws
+        Ok(())
     }
 
     fn do_remove(list: &Lst<Self>, ndx: usize) {

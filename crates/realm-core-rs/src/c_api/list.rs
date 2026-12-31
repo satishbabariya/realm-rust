@@ -5,6 +5,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::OrThrow;
 use core::mem::MaybeUninit;
 
 use super::collection::{from_reference, put, resolve_in, size, CollectionHandle};
@@ -45,7 +46,7 @@ pub(crate) extern "C-unwind" fn realm_list_get(
 ) -> bool {
     wrap_err(|| {
         list.value.verify_attached(); // Throws
-        let value = list.value.get_any(index); // Throws
+        let value = list.value.get_any(index).or_throw(); // Throws
         if let Some(out) = out_value {
             out.write(to_capi(&value));
         }
@@ -72,7 +73,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_list_find(
         // SAFETY: same contract.
         let index = unsafe {
             let value = from_capi(*value);
-            check_value_assignable(&list.value, &value); // Throws
+            check_value_assignable(&list.value, &value).or_throw(); // Throws
             list.value.find_any(value) // Throws
         };
         put(out_index, index);
@@ -92,8 +93,8 @@ pub(crate) unsafe extern "C-unwind" fn realm_list_insert(list: &ListHandle, inde
     // SAFETY: same contract.
     wrap_err(|| unsafe {
         let value = from_capi(value);
-        check_value_assignable(&list.value, &value); // Throws
-        list.value.insert_any(index, value); // Throws
+        check_value_assignable(&list.value, &value).or_throw(); // Throws
+        list.value.insert_any(index, value).or_throw(); // Throws
         true
     })
 }
@@ -107,8 +108,8 @@ pub(crate) unsafe extern "C-unwind" fn realm_list_set(list: &ListHandle, index: 
     // SAFETY: same contract.
     wrap_err(|| unsafe {
         let value = from_capi(value);
-        check_value_assignable(&list.value, &value); // Throws
-        list.value.set_any(index, value); // Throws
+        check_value_assignable(&list.value, &value).or_throw(); // Throws
+        list.value.set_any(index, value).or_throw(); // Throws
         true
     })
 }
@@ -119,14 +120,14 @@ fn nested<T: Accessor + Content>(list: &List, index: usize) -> Option<Box<Collec
 
 fn insert_nested<T: Accessor + Content>(list: &List, index: usize) -> Option<Box<CollectionHandle<T>>> {
     wrap_err(|| {
-        list.insert_collection(&PathElement::index(index), T::KIND); // Throws
+        list.insert_collection(&PathElement::index(index), T::KIND).or_throw(); // Throws
         nested(list, index) // Throws
     })
 }
 
 fn set_nested<T: Accessor + Content>(list: &List, index: usize) -> Option<Box<CollectionHandle<T>>> {
     wrap_err(|| {
-        list.set_collection(&PathElement::index(index), T::KIND); // Throws
+        list.set_collection(&PathElement::index(index), T::KIND).or_throw(); // Throws
         nested(list, index) // Throws
     })
 }
@@ -171,7 +172,7 @@ pub(crate) extern "C-unwind" fn realm_list_get_dictionary(list: &ListHandle, ind
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_list_move(list: &ListHandle, from_index: usize, to_index: usize) -> bool {
     wrap_err(|| {
-        list.value.move_element(from_index, to_index); // Throws
+        list.value.move_element(from_index, to_index).or_throw(); // Throws
         true
     })
 }
@@ -180,7 +181,7 @@ pub(crate) extern "C-unwind" fn realm_list_move(list: &ListHandle, from_index: u
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_list_insert_embedded(list: &ListHandle, index: usize) -> Option<Box<ObjectHandle>> {
     wrap_err(|| {
-        let obj = list.value.insert_embedded(index); // Throws
+        let obj = list.value.insert_embedded(index).or_throw(); // Throws
         // SAFETY: the object is one of this realm.
         Some(unsafe { ObjectHandle::for_object(list.value.realm(), obj) }) // Throws
     })
@@ -191,7 +192,7 @@ pub(crate) extern "C-unwind" fn realm_list_insert_embedded(list: &ListHandle, in
 pub(crate) extern "C-unwind" fn realm_list_set_embedded(list: &ListHandle, index: usize) -> Option<Box<ObjectHandle>> {
     wrap_err(|| {
         list.value.verify_attached(); // Throws
-        let obj = list.value.set_embedded(index); // Throws
+        let obj = list.value.set_embedded(index).or_throw(); // Throws
         // SAFETY: the object is one of this realm.
         Some(unsafe { ObjectHandle::for_object(list.value.realm(), obj) }) // Throws
     })
@@ -204,7 +205,7 @@ pub(crate) extern "C-unwind" fn realm_list_get_linked_object(list: &ListHandle, 
         list.value.verify_attached(); // Throws
         // SAFETY: the object is one of this realm.
         let handle = |obj| unsafe { ObjectHandle::for_object(list.value.realm(), obj) }; // Throws
-        list.value.object(index).map(handle) // Throws
+        list.value.object(index).or_throw().map(handle) // Throws
     })
 }
 
@@ -212,7 +213,7 @@ pub(crate) extern "C-unwind" fn realm_list_get_linked_object(list: &ListHandle, 
 #[no_mangle]
 pub(crate) extern "C-unwind" fn realm_list_erase(list: &ListHandle, index: usize) -> bool {
     wrap_err(|| {
-        list.value.remove(index); // Throws
+        list.value.remove(index).or_throw(); // Throws
         true
     })
 }

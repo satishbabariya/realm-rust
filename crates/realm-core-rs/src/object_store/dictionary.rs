@@ -17,6 +17,7 @@ use super::collection_notifier::{lock, NotificationToken};
 use super::deep_change_checker::KeyPathArray;
 use super::index_set::IndexSet;
 use super::results::Results;
+use crate::error::Error;
 use crate::sort_descriptor::DescriptorOrdering;
 use crate::types::Mixed;
 use std::sync::{Arc, Mutex};
@@ -45,17 +46,17 @@ impl Dictionary {
     }
 
     /// `insert_embedded(key)`: a new object with this key.
-    pub(crate) fn insert_embedded(&self, key: Option<&[u8]>) -> Obj {
+    pub(crate) fn insert_embedded(&self, key: Option<&[u8]>) -> Result<Obj, Error> {
         self.elements().create_and_insert(Mixed::text(key)) // Throws
     }
 
     /// `insert_any(key, value)`: the index, and whether the key is new.
-    pub(crate) fn insert_any(&self, key: Option<&[u8]>, value: Mixed) -> (usize, bool) {
+    pub(crate) fn insert_any(&self, key: Option<&[u8]>, value: Mixed) -> Result<(usize, bool), Error> {
         self.elements().insert(Mixed::text(key), value) // Throws
     }
 
     /// `try_erase(key)`: whether it was there.
-    pub(crate) fn try_erase(&self, key: Option<&[u8]>) -> bool {
+    pub(crate) fn try_erase(&self, key: Option<&[u8]>) -> Result<bool, Error> {
         self.verify_in_transaction();
         self.elements().try_erase(Mixed::text(key)) // Throws
     }
@@ -76,10 +77,10 @@ impl Dictionary {
     }
 
     /// `get_pair(ndx)`: the key and the value.
-    pub(crate) fn pair(&self, ndx: usize) -> (Option<&[u8]>, Mixed<'_>) {
+    pub(crate) fn pair(&self, ndx: usize) -> Result<(Option<&[u8]>, Mixed<'_>), Error> {
         self.verify_attached();
-        let (key, value) = self.elements().get_pair(ndx); // Throws
-        (key.bytes(), value)
+        let (key, value) = self.elements().get_pair(ndx)?; // Throws
+        Ok((key.bytes(), value))
     }
 
     /// `contains(key)`
@@ -131,8 +132,8 @@ impl CollectionBase for Keys {
         self.dictionary().len() // Throws
     }
 
-    fn get_any(&self, ndx: usize) -> Mixed<'_> {
-        self.dictionary().get_key(ndx) // Throws
+    fn get_any(&self, ndx: usize) -> Result<Mixed<'_>, Error> {
+        Ok(self.dictionary().get_key(ndx)) // Throws
     }
 
     fn find_any(&self, value: Mixed) -> usize {

@@ -40,6 +40,11 @@ impl core::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// As [`attempt`], for a body that has the errors that are not rare as a result.
+pub(super) fn run<T>(body: impl FnOnce() -> core::result::Result<T, error::Error>) -> Result<T> {
+    attempt(body)?.map_err(Error::of)
+}
+
 /// Runs `body`, which can throw.
 pub(super) fn attempt<T>(body: impl FnOnce() -> T) -> Result<T> {
     error::attempt(body).map_err(Error::of)

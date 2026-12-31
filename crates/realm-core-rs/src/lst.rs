@@ -25,10 +25,11 @@ use crate::collection::out_of_bounds;
 use crate::collection_parent::elem::{self as el};
 use crate::collection_parent::M;
 use crate::dictionary::json::LinkPrinter;
+use crate::error::{Error, OrThrow};
 use crate::error_codes::code;
 use crate::obj::Obj;
 use crate::path_element::FullPath;
-use crate::throw::{throw, throw_format, Class};
+use crate::throw::{error_format, throw, Class};
 use crate::to_json::mixed_to_json;
 use crate::to_string::OStream;
 use crate::types::data_type;
@@ -53,17 +54,18 @@ fn col_type(col: i64) -> i32 {
 // What the lists share
 
 /// `validate_index(msg, ndx, size)`
-fn validate_index(list: &dyn CollectionBase, msg: &CStr, ndx: usize, size: usize) {
+fn validate_index(list: &dyn CollectionBase, msg: &CStr, ndx: usize, size: usize) -> Result<(), Error> {
     if ndx >= size {
-        out_of_bounds(list, msg, ndx, size)
+        return Err(out_of_bounds(list, msg, ndx, size));
     }
+    Ok(())
 }
 
-/// `throw InvalidArgument(ErrorCodes::PropertyNotNullable, util::format("List: %1", get_property_name()))`
+/// `InvalidArgument(ErrorCodes::PropertyNotNullable, util::format("List: %1", get_property_name()))`
 #[cold]
-fn throw_not_nullable(list: &dyn CollectionBase) -> ! {
+fn not_nullable(list: &dyn CollectionBase) -> Error {
     let name = crate::types::Printable::bytes(list.property_name()); // Throws
-    throw_format(Class::InvalidArgument, code::PropertyNotNullable, c"List: %1", &[name])
+    error_format(Class::InvalidArgument, code::PropertyNotNullable, c"List: %1", &[name])
 }
 
 // ---------------------------------------------------------------------------
@@ -88,15 +90,17 @@ pub(crate) trait LstE: Element + 'static {
     /// `do_set(ndx, value)`
     ///
     /// The list must have been created.
-    fn do_set(list: &Lst<Self>, ndx: usize, value: Self::V<'_>) {
-        list.tree().set(ndx, value) // Throws
+    fn do_set(list: &Lst<Self>, ndx: usize, value: Self::V<'_>) -> Result<(), Error> {
+        list.tree().set(ndx, value); // Throws
+        Ok(())
     }
 
     /// `do_insert(ndx, value)`
     ///
     /// The list must have been created.
-    fn do_insert(list: &Lst<Self>, ndx: usize, value: Self::V<'_>) {
-        list.tree().insert(ndx, value) // Throws
+    fn do_insert(list: &Lst<Self>, ndx: usize, value: Self::V<'_>) -> Result<(), Error> {
+        list.tree().insert(ndx, value); // Throws
+        Ok(())
     }
 
     /// `do_remove(ndx)`
@@ -238,19 +242,19 @@ impl<E: LstE> Lst<E> {
     }
 
     /// `do_get(ndx, msg)`
-    fn do_get(&self, ndx: usize, msg: &CStr) -> E::V<'_> {
-        validate_index(self, msg, ndx, self.len()); // Throws
-        self.tree().get(ndx) // Throws
+    fn do_get(&self, ndx: usize, msg: &CStr) -> Result<E::V<'_>, Error> {
+        validate_index(self, msg, ndx, self.len())?;
+        Ok(self.tree().get(ndx)) // Throws
     }
 
     /// `get(ndx)`
     pub(crate) fn get(&self, ndx: usize) -> E::V<'_> {
-        self.do_get(ndx, c"get()") // Throws
+        self.do_get(ndx, c"get()").or_throw() // Throws
     }
 
     /// `get_any(ndx)`
-    fn get_any(&self, ndx: usize) -> M<'_> {
-        E::to_mixed(self.get(ndx)) // Throws
+    fn get_any(&self, ndx: usize) -> Result<M<'_>, Error> {
+        self.do_get(ndx, c"get()").map(E::to_mixed)
     }
 
     /// `find_first(value)`: `npos` if the list does not have it.
@@ -283,55 +287,58 @@ impl<E: LstE> Lst<E> {
 
 /// Changes. The data of a string or binary value must not be in the list, because it can move.
 impl<E: LstE> Lst<E> {
-    fn check_nullable(&self, value: &E::V<'_>) {
+    fn check_nullable(&self, value: &E::V<'_>) -> Result<(), Error> {
         if E::is_null(value) && !self.base().is_nullable() {
-            throw_not_nullable(self);
+            return Err(not_nullable(self));
         }
+        Ok(())
     }
 
     /// `set(ndx, value)`: gives the old value.
-    pub(crate) fn set(&self, ndx: usize, value: E::V<'_>) -> E::V<'_> {
-        self.check_nullable(&value); // Throws
-        let old = self.do_get(ndx, c"set()"); // Throws
+    pub(crate) fn set(&self, ndx: usize, value: E::V<'_>) -> Result<E::V<'_>, Error> {
+        self.check_nullable(&value)?;
+        let old = self.do_get(ndx, c"set()")?; // Throws
         if let Some(replication) = self.base().replication() {
             replication.list_set(self, ndx, E::to_mixed(value)); // Throws
         }
         if !E::eq(&old, &value) {
-            E::do_set(self, ndx, value); // Throws
+            E::do_set(self, ndx, value)?; // Throws
             self.base().bump_content_version(); // Throws
         }
-        old
+        Ok(old)
     }
 
     /// `insert(ndx, value)`
-    pub(crate) fn insert(&self, ndx: usize, value: E::V<'_>) {
-        self.check_nullable(&value); // Throws
+    pub(crate) fn insert(&self, ndx: usize, value: E::V<'_>) -> Result<(), Error> {
+        self.check_nullable(&value)?;
         let len = self.len(); // Throws
-        validate_index(self, c"insert()", ndx, len + 1); // Throws
+        validate_index(self, c"insert()", ndx, len + 1)?;
         self.ensure_created(); // Throws
         if let Some(replication) = self.base().replication() {
             replication.list_insert(self, ndx, E::to_mixed(value)); // Throws
         }
-        E::do_insert(self, ndx, value); // Throws
+        E::do_insert(self, ndx, value)?; // Throws
         self.base().bump_content_version(); // Throws
+        Ok(())
     }
 
     /// `remove(ndx)`: gives the old value.
-    fn remove(&self, ndx: usize) -> E::V<'_> {
-        let old = self.do_get(ndx, c"remove()"); // Throws
+    fn remove(&self, ndx: usize) -> Result<E::V<'_>, Error> {
+        let old = self.do_get(ndx, c"remove()")?; // Throws
         if let Some(replication) = self.base().replication() {
             replication.list_erase(self, ndx); // Throws
         }
         E::do_remove(self, ndx); // Throws
         self.base().bump_content_version(); // Throws
-        old
+        Ok(old)
     }
 
     /// `remove(from, to)`: from the back.
-    pub(crate) fn remove_range(&self, from: usize, to: usize) {
+    pub(crate) fn remove_range(&self, from: usize, to: usize) -> Result<(), Error> {
         for ndx in (from..to).rev() {
-            self.remove(ndx); // Throws
+            self.remove(ndx)?; // Throws
         }
+        Ok(())
     }
 
     /// `clear()`
@@ -348,12 +355,12 @@ impl<E: LstE> Lst<E> {
     }
 
     /// `move(from, to)`
-    fn move_element(&self, from: usize, to: usize) {
+    fn move_element(&self, from: usize, to: usize) -> Result<(), Error> {
         let len = self.len(); // Throws
-        validate_index(self, c"move()", from, len); // Throws
-        validate_index(self, c"move()", to, len); // Throws
+        validate_index(self, c"move()", from, len)?;
+        validate_index(self, c"move()", to, len)?;
         if from == to {
-            return;
+            return Ok(());
         }
         if let Some(replication) = self.base().replication() {
             replication.list_move(self, from, to); // Throws
@@ -364,6 +371,7 @@ impl<E: LstE> Lst<E> {
         tree.swap(from, to); // Throws
         tree.erase(from); // Throws
         self.base().bump_content_version(); // Throws
+        Ok(())
     }
 }
 
@@ -393,7 +401,7 @@ fn list_to_json(list: &dyn CollectionBase, out: &mut OStream, mode: i32, print_l
         if ndx > 0 {
             out.write(b","); // Throws
         }
-        let value = list.get_any(ndx); // Throws
+        let value = list.get_any(ndx).or_throw(); // Throws
         if value.is_type(data_type::LINK) || value.is_type(data_type::TYPED_LINK) {
             print_link(out, &value); // Throws
         } else {
@@ -410,7 +418,7 @@ impl<E: LstE> CollectionBase for Lst<E> {
     fn len(&self) -> usize {
         self.len()
     }
-    fn get_any(&self, ndx: usize) -> M<'_> {
+    fn get_any(&self, ndx: usize) -> Result<M<'_>, Error> {
         self.get_any(ndx)
     }
     fn find_any(&self, value: M) -> usize {
@@ -437,16 +445,17 @@ impl<E: LstE> CollectionBase for Lst<E> {
 }
 
 impl<E: LstE> ListBase for Lst<E> {
-    fn insert_any(&self, ndx: usize, value: M) {
+    fn insert_any(&self, ndx: usize, value: M) -> Result<(), Error> {
         self.insert(ndx, self.value_of(&value))
     }
-    fn set_any(&self, ndx: usize, value: M) {
-        self.set(ndx, self.value_of(&value));
+    fn set_any(&self, ndx: usize, value: M) -> Result<(), Error> {
+        self.set(ndx, self.value_of(&value))?;
+        Ok(())
     }
-    fn remove_range(&self, from: usize, to: usize) {
+    fn remove_range(&self, from: usize, to: usize) -> Result<(), Error> {
         self.remove_range(from, to)
     }
-    fn move_element(&self, from: usize, to: usize) {
+    fn move_element(&self, from: usize, to: usize) -> Result<(), Error> {
         self.move_element(from, to)
     }
     fn data_type(&self) -> i32 {

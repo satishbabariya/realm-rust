@@ -4,7 +4,7 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::error::{attempt, Error};
+use crate::error::{attempt, Error, OrThrow};
 
 use super::columns::{
     get_opposite_column, get_opposite_table_key, nullify_links, remove_recursive, terminate,
@@ -12,7 +12,7 @@ use super::columns::{
 use super::index::{
     do_add_search_index, remove_search_index, search_index_type, throw_fulltext_primary_key, INDEX_GENERAL,
 };
-use super::misc::{text, throw_illegal_operation};
+use super::misc::text;
 use super::*;
 use crate::btree::BTree;
 use crate::lst::key::KeyE;
@@ -21,7 +21,7 @@ use crate::cluster_tree::FieldValue;
 use crate::error_codes::code;
 use crate::global_key::GlobalKey;
 use crate::obj::{key_unresolved, CascadeState, Obj, MODE_NONE, MODE_STRONG, NULL_KEY};
-use crate::throw::{format, throw_format, Class};
+use crate::throw::{error_format, format, throw_format, Class};
 use crate::types::{Mixed, ObjectKeys, Printable};
 
 // The slots of the collision map: three arrays with an element for each object in it.
@@ -157,22 +157,28 @@ pub fn has_any_embedded_objects(t: &Table) -> bool {
 // Creating objects
 // ---------------------------------------------------------------------------
 
-/// Throws if objects in this table cannot be created without a primary key.
-fn check_can_create_without_primary_key(t: &Table) {
+/// `IllegalOperation(util::format(fmt, get_name()))`
+fn illegal_operation(fmt: &core::ffi::CStr, t: &Table) -> Error {
+    error_format(Class::IllegalOperation, code::IllegalOperation, fmt, &[text(get_name(t))])
+}
+
+/// Fails if objects in this table cannot be created without a primary key.
+fn check_can_create_without_primary_key(t: &Table) -> Result<(), Error> {
     if t.table_type() == TYPE_EMBEDDED {
         let fmt = c"Explicit creation of embedded object not allowed in: %1";
-        throw_illegal_operation(fmt, &[text(get_name(t))]);
+        return Err(illegal_operation(fmt, t));
     }
     if t.primary_key_col() != COLKEY_NULL {
-        throw_illegal_operation(c"Table has primary key: %1", &[text(get_name(t))]);
+        return Err(illegal_operation(c"Table has primary key: %1", t));
     }
+    Ok(())
 }
 
 /// `Obj Table::create_object(ObjKey, const FieldValues&)`
-pub fn create_object(t: &Table, key: i64, values: &[FieldValue]) -> Obj {
-    check_can_create_without_primary_key(t); // Throws
+pub fn create_object(t: &Table, key: i64, values: &[FieldValue]) -> Result<Obj, Error> {
+    check_can_create_without_primary_key(t)?;
     if key != NULL_KEY {
-        return t.clusters.insert(key, values); // Throws
+        return Ok(t.clusters.insert(key, values)); // Throws
     }
     let (object_id, key) = loop {
         let object_id = allocate_object_id_squeezed(t); // Throws
@@ -184,7 +190,7 @@ pub fn create_object(t: &Table, key: i64, values: &[FieldValue]) -> Obj {
     if let Some(repl) = t.repl() {
         repl.create_object(t, object_id); // Throws
     }
-    t.clusters.insert(key, values) // Throws
+    Ok(t.clusters.insert(key, values)) // Throws
 }
 
 /// `Obj Table::create_linked_object()`
@@ -208,21 +214,22 @@ pub(crate) fn throw_object_already_exists(class_name: &[u8], primary_key: &Mixed
     )
 }
 
-/// Throws if this cannot be the primary key of an object in the table.
-fn check_primary_key(t: &Table, primary_key: &Mixed) {
-    let fail = |code, fmt, name| throw_format(Class::InvalidArgument, code, fmt, &[text(name)]);
+/// Fails if this cannot be the primary key of an object in the table.
+fn check_primary_key(t: &Table, primary_key: &Mixed) -> Result<(), Error> {
+    let fail = |code, fmt, name| Err(error_format(Class::InvalidArgument, code, fmt, &[text(name)]));
     let primary_key_col = t.primary_key_col();
     if t.table_type() == TYPE_EMBEDDED || primary_key_col == COLKEY_NULL {
-        fail(code::UnexpectedPrimaryKey, c"Table has no primary key: %1", get_name(t));
+        return fail(code::UnexpectedPrimaryKey, c"Table has no primary key: %1", get_name(t));
     }
     let nullable = col_attrs(primary_key_col) & ATTR_NULLABLE != 0;
     if primary_key.is_null() {
         if !nullable {
-            fail(code::PropertyNotNullable, c"Primary key for class %1 cannot be NULL", get_class_name(t));
+            return fail(code::PropertyNotNullable, c"Primary key for class %1 cannot be NULL", get_class_name(t));
         }
     } else if !primary_key.is_type(col_type(primary_key_col)) {
-        fail(code::TypeMismatch, c"Wrong primary key type for class %1", get_class_name(t));
+        return fail(code::TypeMismatch, c"Wrong primary key type for class %1", get_class_name(t));
     }
+    Ok(())
 }
 
 /// `Obj Table::create_object_with_primary_key(const Mixed&, FieldValues&&, UpdateMode, bool*)`, for no other
@@ -231,8 +238,8 @@ pub fn create_object_with_primary_key(
     t: &Table,
     primary_key: &Mixed,
     did_create: Option<&mut bool>,
-) -> Obj {
-    check_primary_key(t, primary_key); // Throws
+) -> Result<Obj, Error> {
+    check_primary_key(t, primary_key)?;
     let mut unused = false;
     let did_create = did_create.unwrap_or(&mut unused);
     *did_create = false;
@@ -240,7 +247,7 @@ pub fn create_object_with_primary_key(
     let primary_key_col = t.primary_key_col();
     let index = t.index(col_index(primary_key_col)).expect("a primary key has an index");
     if let Some(key) = index.find_first(primary_key) {
-        return t.clusters.get(key); // Throws
+        return Ok(t.clusters.get(key)); // Throws
     }
 
     let tombstone_key = t.tombstones().and_then(|tombstones| {
@@ -266,7 +273,7 @@ pub fn create_object_with_primary_key(
         }
         replace_tombstone(t, tombstone_key, &mut obj); // Throws
     }
-    obj
+    Ok(obj)
 }
 
 /// Gives `obj` the primary key and the backlinks of a tombstone, which it then removes.
@@ -572,7 +579,7 @@ pub fn set_primary_key_column(t: &Table, col_key: i64) -> Result<(), Error> {
         terminate(c"Assertion failed: col_key.value >= 0", 2909);
     }
     if col_key != COLKEY_NULL {
-        t.check_column(col_key); // Throws
+        t.check_column(col_key)?;
         validate_column_is_unique(t, col_key)?;
     }
     do_set_primary_key_column(t, col_key); // Throws
@@ -582,7 +589,7 @@ pub fn set_primary_key_column(t: &Table, col_key: i64) -> Result<(), Error> {
 /// `bool Table::contains_unique_values(ColKey) const`
 pub fn contains_unique_values(t: &Table, col_key: i64) -> bool {
     if search_index_type(t, col_key) == INDEX_GENERAL {
-        t.check_column(col_key); // Throws
+        t.check_column(col_key).or_throw(); // Throws
         return !t.index(col_index(col_key)).unwrap().has_duplicate_values();
     }
     let view = crate::query::q::Query::of_table(t.own_ref()).find_all(usize::MAX); // Throws

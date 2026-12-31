@@ -13,10 +13,11 @@ use crate::btree::{BTree, Element};
 use crate::collection::base::{Aggregate, CollectionBase, CollectionBaseImpl, CollectionType, SetBase, TreeCell, UpdateStatus};
 use crate::collection::out_of_bounds;
 use crate::dictionary::json::LinkPrinter;
+use crate::error::{Error, OrThrow};
 use crate::error_codes::code;
 use crate::lst::{LstE};
 use crate::obj::Obj;
-use crate::set::{set_to_json, throw_invalid_null};
+use crate::set::{invalid_null, set_to_json};
 use crate::throw::{throw, Class};
 use crate::to_string::OStream;
 
@@ -35,8 +36,9 @@ pub(crate) trait SetElem: Element + 'static {
     /// `do_insert(ndx, value)`
     ///
     /// The set must have been created.
-    fn do_insert(set: &Set<Self>, ndx: usize, value: Self::V<'_>) {
-        set.tree().insert(ndx, value) // Throws
+    fn do_insert(set: &Set<Self>, ndx: usize, value: Self::V<'_>) -> Result<(), Error> {
+        set.tree().insert(ndx, value); // Throws
+        Ok(())
     }
 
     /// `do_erase(ndx)`
@@ -151,13 +153,18 @@ impl<E: SetElem> Set<E> {
         self.updated_tree().map_or(0, BTree::len) // Throws
     }
 
-    /// `get(ndx)`
-    pub(crate) fn get(&self, ndx: usize) -> E::V<'_> {
+    /// `get(ndx)`. Fails if there is no such element.
+    pub(crate) fn try_get(&self, ndx: usize) -> Result<E::V<'_>, Error> {
         let len = self.len(); // Throws
         if ndx >= len {
-            out_of_bounds(self, c"get()", ndx, len)
+            return Err(out_of_bounds(self, c"get()", ndx, len));
         }
-        self.tree().get(ndx) // Throws
+        Ok(self.tree().get(ndx)) // Throws
+    }
+
+    /// `get(ndx)`. Throws if there is no such element.
+    pub(crate) fn get(&self, ndx: usize) -> E::V<'_> {
+        self.try_get(ndx).or_throw() // Throws
     }
 
     /// `std::partition_point`: the index of the first element from `first` on that is not in the
@@ -208,22 +215,22 @@ impl<E: SetElem> Set<E> {
     }
 
     /// `insert(value)`: where the value is, and whether it is new.
-    pub(crate) fn insert(&self, value: E::V<'_>) -> Pair {
+    pub(crate) fn insert(&self, value: E::V<'_>) -> Result<Pair, Error> {
         self.ensure_created(); // Throws
         if !self.base.is_nullable() && E::is_null(&value) {
-            throw_invalid_null(self)
+            return Err(invalid_null(self));
         }
         // Throws
         let ndx = match self.search(&value) {
-            Ok(ndx) => return Pair { ndx, ok: false },
+            Ok(ndx) => return Ok(Pair { ndx, ok: false }),
             Err(ndx) => ndx,
         };
         if let Some(replication) = self.base.replication() {
             replication.set_insert(self, ndx, E::to_mixed(value)); // Throws
         }
-        E::do_insert(self, ndx, value); // Throws
+        E::do_insert(self, ndx, value)?; // Throws
         self.base.bump_content_version();
-        Pair { ndx, ok: true }
+        Ok(Pair { ndx, ok: true })
     }
 
     /// `erase(value)`: where the value was, and whether it was there.
@@ -273,11 +280,11 @@ impl<E: SetElem> Set<E> {
 
 /// The members that take or give a `Mixed`.
 impl<E: SetElem> Set<E> {
-    pub(crate) fn get_any(&self, ndx: usize) -> M<'_> {
-        E::to_mixed(self.get(ndx)) // Throws
+    pub(crate) fn get_any(&self, ndx: usize) -> Result<M<'_>, Error> {
+        self.try_get(ndx).map(E::to_mixed)
     }
     /// If the value is not null, it must have the type of the elements.
-    pub(crate) fn insert_any(&self, value: M) -> Pair {
+    pub(crate) fn insert_any(&self, value: M) -> Result<Pair, Error> {
         self.insert(self.value_of(&value)) // Throws
     }
 
@@ -294,7 +301,7 @@ impl<E: SetElem> CollectionBase for Set<E> {
     fn len(&self) -> usize {
         self.len()
     }
-    fn get_any(&self, ndx: usize) -> M<'_> {
+    fn get_any(&self, ndx: usize) -> Result<M<'_>, Error> {
         self.get_any(ndx)
     }
     fn find_any(&self, value: M) -> usize {
@@ -318,7 +325,7 @@ impl<E: SetElem> CollectionBase for Set<E> {
 }
 
 impl<E: SetElem> SetBase for Set<E> {
-    fn insert_any(&self, value: M) -> Pair {
+    fn insert_any(&self, value: M) -> Result<Pair, Error> {
         self.insert_any(value)
     }
     fn erase_any(&self, value: M) -> Pair {

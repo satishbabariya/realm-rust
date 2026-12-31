@@ -3,6 +3,7 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::OrThrow;
 use core::ffi::CStr;
 
 use super::index::refresh_index_accessors;
@@ -160,7 +161,7 @@ pub fn do_insert_column(
     let col_key = do_insert_root_column(t, col_key, data_type, name, key_type); // Throws
     if let Some(target) = target_table {
         let backlink_col_key = do_insert_root_column(target, COLKEY_NULL, COL_TYPE_BACKLINK, b"", 0); // Throws
-        target.check_column(backlink_col_key); // Throws
+        target.check_column(backlink_col_key).or_throw(); // Throws
         set_opposite_column(t, col_key, target.key(), backlink_col_key); // Throws
         set_opposite_column(target, backlink_col_key, t.key(), col_key); // Throws
     }
@@ -258,7 +259,7 @@ pub fn remove_columns(t: &Table) {
 
 /// `void Table::remove_column(ColKey)`
 pub fn remove_column(t: &Table, col_key: i64) {
-    t.check_column(col_key); // Throws
+    t.check_column(col_key).or_throw(); // Throws
     if let Some(repl) = t.repl() {
         repl.erase_column(t, col_key); // Throws
     }
@@ -274,7 +275,7 @@ pub fn remove_column(t: &Table, col_key: i64) {
 
 /// `void Table::rename_column(ColKey, StringData)`
 pub fn rename_column(t: &Table, col_key: i64, name: &[u8]) {
-    t.check_column(col_key); // Throws
+    t.check_column(col_key).or_throw(); // Throws
     let spec_ndx = t.colkey2spec_ndx(col_key);
     t.with_spec(|spec| spec.rename_column(spec_ndx, name)); // Throws
     t.bump_content_version();

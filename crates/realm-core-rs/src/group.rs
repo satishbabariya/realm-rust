@@ -15,7 +15,7 @@ use core::ptr::NonNull;
 use core::cell::{Cell, UnsafeCell};
 
 use self::accessors::TableAccessors;
-pub(crate) use self::tables::throw_no_such_table;
+pub(crate) use self::tables::{no_such_table, throw_no_such_table};
 pub(crate) use self::top::{
     fake_target_file_format, read_only_version_check, target_file_format_version, validate_top_array, HistoryVersion,
 };

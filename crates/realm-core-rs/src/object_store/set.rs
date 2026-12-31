@@ -7,13 +7,14 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 pub(crate) use super::collection::Set;
-use super::collection::not_implemented;
 use crate::collection::base::SetBase;
 use crate::collection_parent::set_t::Pair;
+use crate::error::Error;
 use crate::query::q::Query;
 use crate::obj_list::ObjList;
 use crate::set::lnk_set::LnkSet;
 use crate::types::{Mixed, TableRef};
+use super::collection::not_implemented;
 
 impl Set {
     fn elements(&self) -> &dyn SetBase {
@@ -42,7 +43,7 @@ impl Set {
         Query::of_list(table, links.clone_list()) // Throws
     }
 
-    pub(crate) fn get_any(&self, ndx: usize) -> Mixed<'_> {
+    pub(crate) fn get_any(&self, ndx: usize) -> Result<Mixed<'_>, Error> {
         self.verify_attached();
         self.core().get_any(ndx) // Throws
     }
@@ -54,7 +55,7 @@ impl Set {
     }
 
     /// `insert_any(value)`: the index, and whether the value is new.
-    pub(crate) fn insert_any(&self, value: Mixed) -> Pair {
+    pub(crate) fn insert_any(&self, value: Mixed) -> Result<Pair, Error> {
         self.verify_in_transaction();
         self.elements().insert_any(value) // Throws
     }

@@ -6,7 +6,7 @@
 
 use super::Group;
 use crate::abi::layout as L;
-use crate::error::Error;
+use crate::error::{Error, OrThrow};
 use crate::leaf::short_texts::ShortTexts;
 use crate::cluster_tree::ClusterTree;
 use crate::error_codes::code;
@@ -24,7 +24,13 @@ use crate::types::{ObjLink, TableRef};
 /// `throw NoSuchTable()`
 #[cold]
 pub(crate) fn throw_no_such_table() -> ! {
-    throw(Class::NoSuchTable, code::NoSuchTable, b"No such table exists")
+    no_such_table().throw()
+}
+
+/// `NoSuchTable()`
+#[cold]
+pub(crate) fn no_such_table() -> Error {
+    Error::new(Class::NoSuchTable, code::NoSuchTable, b"No such table exists")
 }
 
 /// `throw TableNameInUse()`
@@ -70,14 +76,20 @@ impl Group {
         }
     }
 
-    /// `key2ndx_checked(TableKey)`. Throws if there is no such table.
-    pub(crate) fn table_ndx(&self, key: u32) -> usize {
+    /// `key2ndx_checked(TableKey)`. Fails if there is no such table.
+    fn find_table_key(&self, key: u32) -> Result<usize, Error> {
         let ndx = key_ndx(key);
         if self.accessors.get(ndx).is_some_and(|table| table.key() == key) {
-            return ndx;
+            return Ok(ndx);
         }
         // An accessor can have the key of an earlier table, after another version was attached.
-        if self.tables.is_attached() && self.stored_key_at(ndx) == Some(key) { ndx } else { throw_no_such_table() }
+        let has_table = self.tables.is_attached() && self.stored_key_at(ndx) == Some(key);
+        has_table.then_some(ndx).ok_or_else(no_such_table)
+    }
+
+    /// `key2ndx_checked(TableKey)`. Throws if there is no such table.
+    pub(crate) fn table_ndx(&self, key: u32) -> usize {
+        self.find_table_key(key).or_throw() // Throws
     }
 
     /// `size()`: the number of tables.
@@ -101,6 +113,12 @@ impl Group {
     pub(crate) fn attached_table(&self, key: u32) -> &'static Table {
         self.check_attached(); // Throws
         self.table(key) // Throws
+    }
+
+    /// As [`attached_table`](Self::attached_table), for a key that can be one of another file.
+    pub(crate) fn find_attached_table(&self, key: u32) -> Result<&'static Table, Error> {
+        self.check_attached(); // Throws
+        self.find_table_key(key).map(|ndx| self.table_at(ndx)) // Throws
     }
 
     /// `get_table(TableKey)`. Throws as [`attached_table`](Self::attached_table).
@@ -346,21 +364,26 @@ impl Group {
         tree_for(table, link).expect("a table with an unresolved object has a tree for it").get(link.key) // Throws
     }
 
-    /// `validate(ObjLink)`. Throws if nothing can link to the object. A link to no table is valid.
-    pub(crate) fn validate(&self, link: ObjLink) {
+    /// `validate(ObjLink)`. Fails if nothing can link to the object. A link to no table is valid.
+    pub(crate) fn validate(&self, link: ObjLink) -> Result<(), Error> {
         if link.table == TABLEKEY_NULL {
-            return;
+            return Ok(());
         }
-        let table = self.attached_table(link.table); // Throws
+        let table = self.find_attached_table(link.table)?;
         if !tree_for(table, link).is_some_and(|tree| tree.contains(link.key)) {
-            throw(Class::InvalidArgument, code::KeyNotFound, b"Target object not found");
+            return Err(Error::new(Class::InvalidArgument, code::KeyNotFound, b"Target object not found"));
         }
         if table.is_embedded() {
-            throw(Class::IllegalOperation, code::IllegalOperation, b"Cannot link to embedded object");
+            return Err(Error::new(Class::IllegalOperation, code::IllegalOperation, b"Cannot link to embedded object"));
         }
         if table.is_asymmetric() {
-            throw(Class::IllegalOperation, code::IllegalOperation, b"Cannot link to ephemeral object");
+            return Err(Error::new(
+                Class::IllegalOperation,
+                code::IllegalOperation,
+                b"Cannot link to ephemeral object",
+            ));
         }
+        Ok(())
     }
 }
 

@@ -2,11 +2,12 @@
 
 use core::marker::PhantomData;
 
-use super::error::{attempt, Error, Result};
+use super::error::{attempt, run, Error, Result};
 use super::iter::{Iter, Source};
 use super::object::Object;
 use super::value::{convert, FromValue, Value};
 use super::watch::{converting, Changes, Watch};
+use crate::error;
 use crate::error_codes::code;
 use crate::object_store::results::Results as CoreResults;
 use crate::object_store::shared_realm::RealmRef;
@@ -36,7 +37,7 @@ impl<'a> Results<'a> {
 
     /// The object at `index`. Fails if there is none.
     pub fn get(&self, index: usize) -> Result<Object<'a>> {
-        attempt(|| self.results.object(index)).map(|obj| Object::new(self.realm, obj))
+        run(|| self.results.object(index)).map(|obj| Object::new(self.realm, obj))
     }
 
     pub fn first(&self) -> Result<Option<Object<'a>>> {
@@ -76,17 +77,18 @@ impl<'a> Results<'a> {
     fn aggregate<'r, T: FromValue<'r>>(
         &'r self,
         name: &str,
-        aggregate: impl FnOnce(&'r CoreResults, i64) -> Option<Mixed<'r>>,
+        aggregate: impl FnOnce(&'r CoreResults, i64) -> core::result::Result<Option<Mixed<'r>>, error::Error>,
     ) -> Result<Option<T>> {
-        let value = attempt(|| {
+        let column = attempt(|| {
             let schema = self.realm.schema();
             let class = schema.find_table(self.results.table().table().key())?;
-            let column = class.persisted_properties.iter().find(|property| *property.name == *name.as_bytes())?.column_key;
-            Some(aggregate(&self.results, column)) // Throws
+            let column = class.persisted_properties.iter().find(|property| *property.name == *name.as_bytes())?;
+            Some(column.column_key)
         })?;
-        let Some(value) = value else {
+        let Some(column) = column else {
             return Err(Error::new(code::InvalidProperty, format!("The class has no property {name:?}")));
         };
+        let value = run(|| aggregate(&self.results, column))?;
         convert(Value::from_mixed(value.unwrap_or(Mixed::Null), 0)?)
     }
 

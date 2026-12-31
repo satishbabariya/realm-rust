@@ -23,15 +23,21 @@ pub(crate) fn throw_format(class: Class, code: i32, fmt: &CStr, args: &[Printabl
     throw(class, code, &format(fmt, args))
 }
 
-/// `throw OutOfBounds(message, ndx, len)`
+/// `Class(code, util::format(fmt, args...))`. The format may use no more than `args`.
 #[cold]
-pub(crate) fn throw_out_of_bounds(message: &[u8], ndx: usize, len: usize) -> ! {
+pub(crate) fn error_format(class: Class, code: i32, fmt: &CStr, args: &[Printable]) -> Error {
+    Error::new(class, code, format(fmt, args))
+}
+
+/// `OutOfBounds(message, ndx, len)`
+#[cold]
+pub(crate) fn index_error(message: &[u8], ndx: usize, len: usize) -> Error {
     let args = [Printable::uint(ndx as u64), Printable::bytes(message), Printable::uint((len as u64).wrapping_sub(1))];
     let (fmt, args) = match len {
         0 => (c"Requested index %1 calling %2 when empty", &args[..2]),
         _ => (c"Requested index %1 calling %2 when max is %3", &args[..]),
     };
-    throw_format(Class::OutOfBounds, code::OutOfBounds, fmt, args)
+    error_format(Class::OutOfBounds, code::OutOfBounds, fmt, args)
 }
 
 /// `throw InvalidArgument(message)`

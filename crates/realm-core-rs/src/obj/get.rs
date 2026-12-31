@@ -1,5 +1,6 @@
 //! Reading the values of an object.
 
+use crate::error::OrThrow;
 use super::*;
 use crate::array::NodeView;
 use crate::cluster::leaf_kind;
@@ -80,7 +81,7 @@ impl Obj {
 
     /// `get<ObjKey>(ColKey)`: the key that a link has, or [`NULL_KEY`].
     pub(crate) fn link_key(&self, col: i64) -> i64 {
-        self.table().check_column(col); // Throws
+        self.table().check_column(col).or_throw(); // Throws
         assert!(col_type(col) == CT_LINK && !col_has(col, ATTR_COLLECTION));
         self.link_field(col_idx(col)) // Throws
     }
@@ -88,7 +89,7 @@ impl Obj {
     /// `get_any(ColKey)`. It throws if the object is not valid, or has no such column.
     pub(crate) fn value(&self, col: i64) -> Mixed<'_> {
         let table = self.table(); // Throws
-        table.check_column(col); // Throws
+        table.check_column(col).or_throw(); // Throws
         let idx = col_idx(col);
         if col_has(col, ATTR_COLLECTION) {
             let root = self.root_field(idx); // Throws

@@ -38,3 +38,8 @@ fn files_that_do_not_open_are_errors_without_unwinding() {
 fn classes_that_do_not_fit_are_errors_without_unwinding() {
     run_with_abort("bad_schemas");
 }
+
+#[test]
+fn values_that_do_not_fit_are_errors_without_unwinding() {
+    run_with_abort("bad_writes");
+}

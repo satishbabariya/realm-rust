@@ -11,6 +11,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::error::OrThrow;
 use core::ffi::CStr;
 use std::collections::HashMap;
 
@@ -162,7 +163,7 @@ impl<'a> CopyReplication<'a> {
         let (source, destination) = match collection_type(destination_col) {
             Some(CollectionType::List) => {
                 let ndx = index.int_val() as usize;
-                let in_list = |owner: &Obj, col_key| LnkLst::with_owner(owner, col_key, |list| list.object(ndx));
+                let in_list = |owner: &Obj, col_key| LnkLst::with_owner(owner, col_key, |list| list.object(ndx).or_throw());
                 (in_list(parent, col_key), in_list(&destination, destination_col))
             }
             Some(CollectionType::Dictionary) => {
@@ -297,7 +298,8 @@ impl<'a> CopyReplication<'a> {
             table,
             &primary_key,
             None,
-        ); // Throws
+        )
+        .or_throw(); // Throws
     }
 
     /// `void set(const Table* t, ColKey col_key, ObjKey key, Mixed value, _impl::Instruction)`
@@ -315,7 +317,7 @@ impl<'a> CopyReplication<'a> {
                 // The object can have an embedded object already.
                 let object = &mut this.current.destination;
                 *object = match object.link_key(destination_col) {
-                    NULL_KEY => object.create_and_set_linked(destination_col, false),
+                    NULL_KEY => object.create_and_set_linked(destination_col, false).or_throw(),
                     key => target.table().clusters.get(key),
                 }; // Throws
             }); // Throws
@@ -323,7 +325,7 @@ impl<'a> CopyReplication<'a> {
                 return;
             }
         }
-        self.current.destination.set_value(destination_col, value, false); // Throws
+        self.current.destination.set_value(destination_col, value, false).or_throw(); // Throws
     }
 
     /// `void list_clear(const CollectionBase& coll)`
@@ -351,13 +353,13 @@ impl<'a> CopyReplication<'a> {
             value = self.handle_link(col_key, value, |this, _| {
                 // The list was cleared first, so there is no old object.
                 let object = &mut this.current.destination;
-                *object = LnkLst::with_owner(object, destination_col, |list| list.create_and_insert(ndx)); // Throws
+                *object = LnkLst::with_owner(object, destination_col, |list| list.create_and_insert(ndx).or_throw()); // Throws
             }); // Throws
             if value.is_null() {
                 return;
             }
         }
-        list.insert_any(ndx, value) // Throws
+        list.insert_any(ndx, value).or_throw() // Throws
     }
 
     /// `void set_insert(const CollectionBase& coll, size_t, Mixed value)`
@@ -374,7 +376,7 @@ impl<'a> CopyReplication<'a> {
             // There are no sets of embedded objects.
             value = self.handle_link(col_key, value, |_, _| ()); // Throws
         }
-        set.insert_any(value); // Throws
+        set.insert_any(value).or_throw(); // Throws
     }
 
     /// `void dictionary_insert(const CollectionBase& source_coll, size_t, Mixed key, Mixed value)`
@@ -394,18 +396,18 @@ impl<'a> CopyReplication<'a> {
         if value.is_link() {
             value = self.handle_link(col_key, value, |this, target| {
                 // The key can have an embedded object already.
-                let existing = dictionary.find_key(&key).map(|ndx| dictionary.get_any(ndx)); // Throws
+                let existing = dictionary.find_key(&key).map(|ndx| dictionary.get_any(ndx).or_throw()); // Throws
                 this.current.destination = match existing {
                     Some(link) if link.is_type(data_type::LINK) => {
                         target.table().clusters.get(link.int_val()) // Throws
                     }
-                    _ => dictionary.create_and_insert(key), // Throws
+                    _ => dictionary.create_and_insert(key).or_throw(), // Throws
                 };
             }); // Throws
             if value.is_null() {
                 return;
             }
         }
-        dictionary.insert(key, value); // Throws
+        dictionary.insert(key, value).or_throw(); // Throws
     }
 }

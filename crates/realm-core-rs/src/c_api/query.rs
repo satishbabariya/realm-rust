@@ -458,7 +458,7 @@ pub(crate) extern "C-unwind" fn realm_results_get(
     out_value: Option<&mut MaybeUninit<RealmValue>>,
 ) -> bool {
     wrap_err(|| {
-        put(out_value, to_capi(&results.get(index))); // Throws
+        put(out_value, to_capi(&results.get(index).or_throw())); // Throws
         true
     })
 }
@@ -466,7 +466,7 @@ pub(crate) extern "C-unwind" fn realm_results_get(
 /// `results->get_list(index)` or `get_dictionary(index)`: null if the nested collection is not valid.
 fn nested_collection<T: Accessor + Content>(results: &ResultsHandle, index: usize) -> Option<Box<CollectionHandle<T>>> {
     wrap_err(|| {
-        let nested: T = results.nested(index); // Throws
+        let nested: T = results.nested(index).or_throw(); // Throws
         nested.is_valid().then(|| CollectionHandle::new(nested)) // Throws
     })
 }
@@ -525,7 +525,7 @@ pub(crate) unsafe extern "C-unwind" fn realm_results_find(
 pub(crate) extern "C-unwind" fn realm_results_get_object(results: &ResultsHandle, index: usize) -> Option<Box<ObjectHandle>> {
     wrap_err(|| {
         let realm = realm_of(results).clone();
-        let object = results.object(index); // Throws
+        let object = results.object(index).or_throw(); // Throws
         // SAFETY: the object is one of the realm of the results.
         Some(unsafe { ObjectHandle::for_object(&realm, object) }) // Throws
     })
@@ -581,7 +581,7 @@ pub(crate) extern "C-unwind" fn realm_results_min(
     out_found: Option<&mut MaybeUninit<bool>>,
 ) -> bool {
     wrap_err(|| {
-        let value = results.min(column); // Throws
+        let value = results.min(column).or_throw(); // Throws
         put(out_found, value.is_some());
         put_aggregate(out_value, value);
         true
@@ -597,7 +597,7 @@ pub(crate) extern "C-unwind" fn realm_results_max(
     out_found: Option<&mut MaybeUninit<bool>>,
 ) -> bool {
     wrap_err(|| {
-        let value = results.max(column); // Throws
+        let value = results.max(column).or_throw(); // Throws
         put(out_found, value.is_some());
         put_aggregate(out_value, value);
         true
@@ -617,7 +617,7 @@ pub(crate) extern "C-unwind" fn realm_results_sum(
         if let Some(out_found) = out_found {
             out_found.write(results.len() != 0); // Throws
         }
-        put_aggregate(out_value, results.sum(column)); // Throws
+        put_aggregate(out_value, results.sum(column).or_throw()); // Throws
         true
     })
 }
@@ -631,7 +631,7 @@ pub(crate) extern "C-unwind" fn realm_results_average(
     out_found: Option<&mut MaybeUninit<bool>>,
 ) -> bool {
     wrap_err(|| {
-        let value = results.average(column); // Throws
+        let value = results.average(column).or_throw(); // Throws
         put(out_found, value.is_some());
         put_aggregate(out_value, value);
         true

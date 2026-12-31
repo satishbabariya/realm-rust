@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::error::OrThrow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::change_info::TransactionChangeInfo;
@@ -156,7 +157,7 @@ fn any_link(table: &Table, obj: &Obj, col: i64, f: &mut dyn FnMut(ObjLink, Optio
         let target = target_table(table, col);
         let mut check = |key: i64| key > NULL_KEY && f(ObjLink::new(key, target.key()), Some(target));
         return if col_has(col, ATTR_LIST) {
-            LnkLst::with_owner(obj, col, |list| (0..list.len()).any(|i| check(list.get(i))))
+            LnkLst::with_owner(obj, col, |list| (0..list.len()).any(|i| check(list.get(i).or_throw())))
         } else if col_has(col, ATTR_SET) {
             LnkSet::with_owner(obj, col, |set| (0..set.len()).any(|i| check(set.get(i))))
         } else {

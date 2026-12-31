@@ -7,6 +7,7 @@ use super::error::{Error, Result};
 use super::object::ObjectKey;
 use crate::abi::decimal::Decimal128;
 use crate::error_codes::code;
+use crate::obj::set::MAX_STRING_LEN;
 use crate::types::{Mixed, ObjLink, Timestamp};
 
 /// A value of a property or of an element of a list. Texts and bytes that were read are those in the file, without a copy.
@@ -59,8 +60,21 @@ impl<'a> Value<'a> {
         })
     }
 
-    /// Fails for a list or a dictionary, which are not values to write or compare with.
+    /// Fails for a list or a dictionary, which are not values to write or compare with, and for more bytes than the file can
+    /// have in one value.
     pub(super) fn to_mixed(self) -> Result<Mixed<'a>> {
+        let len = match self {
+            Value::String(text) => text.len(),
+            Value::Binary(bytes) => bytes.len(),
+            _ => 0,
+        };
+        // The engine checks this only for the properties with one text or binary. Others would lose the value.
+        if len > MAX_STRING_LEN {
+            return Err(Error::new(
+                code::LimitExceeded,
+                format!("A value cannot have {len} bytes, only up to {MAX_STRING_LEN}"),
+            ));
+        }
         Ok(match self {
             Value::Null => Mixed::Null,
             Value::Int(value) => Mixed::Int(value),

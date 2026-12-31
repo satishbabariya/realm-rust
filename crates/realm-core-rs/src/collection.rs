@@ -10,7 +10,8 @@ pub(crate) mod base;
 pub(crate) mod unresolved;
 
 use crate::alloc::AllocRef;
-use crate::throw::{format, throw_out_of_bounds};
+use crate::error::Error;
+use crate::throw::{format, index_error};
 use core::ffi::CStr;
 
 use crate::array::NodeView;
@@ -75,9 +76,9 @@ fn collection_size(node: NodeView<'_>) -> usize {
 // CollectionBase
 // ---------------------------------------------------------------------------
 
-/// `void CollectionBase::out_of_bounds(const char*, size_t, size_t) const`: throws `OutOfBounds` with
+/// `void CollectionBase::out_of_bounds(const char*, size_t, size_t) const`: `OutOfBounds` with
 /// the place of the collection.
-pub(crate) fn out_of_bounds(this: &dyn CollectionBase, msg: &CStr, index: usize, size: usize) -> ! {
+pub(crate) fn out_of_bounds(this: &dyn CollectionBase, msg: &CStr, index: usize, size: usize) -> Error {
     let mut path = this.short_path(); // Throws
     path.erase_first(); // Throws
     let property = this.property_name(); // Throws
@@ -91,5 +92,5 @@ pub(crate) fn out_of_bounds(this: &dyn CollectionBase, msg: &CStr, index: usize,
         Printable::bytes(property),
         Printable::Value(&path),
     ];
-    throw_out_of_bounds(&format(c"%1 on %2 '%3.%4%5'", &args), index, size) // Throws
+    index_error(&format(c"%1 on %2 '%3.%4%5'", &args), index, size) // Throws
 }
